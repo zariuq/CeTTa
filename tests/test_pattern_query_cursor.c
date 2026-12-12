@@ -48,11 +48,11 @@ static PettaMachineStep next(PettaMachine *machine, Atom **answer) {
     return step;
 }
 
-static Atom *first_row(Atom *hit) {
+static Atom *first_atom(Atom *hit) {
     assert(atom_is_symbol(hit->expr.elems[0], "pat:hit"));
-    Atom *rows = hit->expr.elems[1];
-    assert(rows->expr.len >= 1u);
-    return rows->expr.elems[0];
+    Atom *atoms = hit->expr.elems[1];
+    assert(atoms->expr.len >= 1u);
+    return atoms->expr.elems[0];
 }
 
 static size_t drain(PettaMachine *machine) {
@@ -91,7 +91,7 @@ static void check_collection(Space *space, Arena *persistent, Arena *arena,
     Atom *first;
     PettaMachineStep first_step = next(&machine, &first);
     assert(first_step == PETTA_MACHINE_STEP_ANSWER);
-    assert(first_row(first)->expr.elems[1]->expr.elems[3]->ground.ival == 0);
+    assert(first_atom(first)->expr.elems[1]->expr.elems[3]->ground.ival == 0);
     PettaMachineStats stats;
     assert(petta_machine_stats(&machine, &stats));
     fprintf(stderr, "directional cursor collections: %llu, reclaimed: %llu\n",
@@ -255,7 +255,7 @@ int main(void) {
     assert(petta_machine_init(&machine, &space, &answers, query, NULL, &host));
     Atom *first, *second;
     assert(next(&machine, &first) == PETTA_MACHINE_STEP_ANSWER);
-    Atom *first_id = first_row(first)->expr.elems[1];
+    Atom *first_id = first_atom(first)->expr.elems[1];
     assert(first_id->expr.elems[3]->ground.ival == 0);
     CettaOwnedContinuation left, right;
     cetta_owned_continuation_init(&left);
@@ -267,14 +267,14 @@ int main(void) {
     assert(captured == CETTA_CONTINUATION_READY);
     assert(cetta_continuation_capture(owner, &right) == CETTA_CONTINUATION_READY);
     assert(next(&machine, &second) == PETTA_MACHINE_STEP_ANSWER);
-    assert(first_row(second)->expr.elems[1]->expr.elems[3]->ground.ival == 1);
+    assert(first_atom(second)->expr.elems[1]->expr.elems[3]->ground.ival == 1);
     assert(drain(&machine) == 0u);
     assert(cetta_continuation_restore(owner, &left) == CETTA_CONTINUATION_READY);
     assert(drain(&machine) == 1u);
     assert(cetta_continuation_restore(owner, &right) == CETTA_CONTINUATION_READY);
     assert(drain(&machine) == 1u);
     petta_machine_destroy(&machine);
-    /* Returned witnesses and rows outlive the producer and both saved images. */
+    /* Returned witnesses and atoms outlive the producer and both saved images. */
     cetta_owned_continuation_destroy(&left);
     cetta_owned_continuation_destroy(&right);
     Atom *pattern = query->expr.elems[3]->expr.elems[1];
@@ -308,7 +308,7 @@ int main(void) {
     }
     assert(captures >= 4u);
 
-    /* An active occurrence choice keeps the rows present when it started. */
+    /* An active occurrence choice keeps the atoms present when it started. */
     authority.budget = SIZE_MAX;
     check_collection(&space, &persistent, &answers, &host);
     Atom *single = parse(&answers, "(pat:query &self match% (p a))");

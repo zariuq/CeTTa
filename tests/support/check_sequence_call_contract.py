@@ -18,7 +18,7 @@ EFFECTS = '''(: mark (-> Number %Undefined%))
 '''
 LIVE = '''(= (project $value) (car-atom (later $value)))
 !(project 0)
-!(add-atom &self (unrelated row))
+!(add-atom &self (unrelated atom))
 !(project 1)
 !(add-atom &self (= (later $value) (answer $value)))
 !(project 2)
@@ -117,7 +117,7 @@ def main():
                 ('he', ['--lang', 'he'], False, False),
                 ('he-compat', ['--lang', 'he', '--profile', 'he-compat'], False, False),
                 ('he-extended', ['--lang', 'he', '--profile', 'extended'], False, False)]
-    rows = []
+    atoms = []
     for profile, options, petta, modern in profiles:
         for name, source, expected in cases(profile, petta, modern):
             path = args.out / (profile + '-' + name + '.metta')
@@ -129,16 +129,16 @@ def main():
                                      cwd=args.out, env=env, capture_output=True,
                                      text=True, timeout=30)
                 actual = (run.returncode, run.stdout, run.stderr)
-                row = dict(profile=profile, case=name, machine=machine,
+                atom = dict(profile=profile, case=name, machine=machine,
                            reference=reference, correct=actual == expected,
                            rc=run.returncode, stdout=run.stdout, stderr=run.stderr)
-                rows.append(row)
+                atoms.append(atom)
                 if actual != expected:
-                    (args.out / 'observations.json').write_text(json.dumps(rows, indent=2) + '\n')
+                    (args.out / 'observations.json').write_text(json.dumps(atoms, indent=2) + '\n')
                     raise AssertionError((profile, name, machine, reference, actual, expected))
-    result = dict(binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), rows=rows)
+    result = dict(binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), atoms=atoms)
     (args.out / 'observations.json').write_text(json.dumps(result, indent=2) + '\n')
-    print(f'PASS: {len(rows)} projection observations preserve empty-value policy, '
+    print(f'PASS: {len(atoms)} projection observations preserve empty-value policy, '
           'repeated replies, effects and versioned live callability')
 
 

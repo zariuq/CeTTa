@@ -1,0 +1,30 @@
+; Binding table for the Megalodon bounded `aby` search module (MegalodonAbySearch.module,
+; theory AbySearch; see docs/rulec.txt). Every representation and component is generic and
+; backed by proved Lean laws; nothing here calls the native Megalodon kernel or mg_aby.c.
+
+(rep "Nat" unary "nat.z" "nat.s")
+(rep "Name" intern)
+(rep "Tp" intern)
+(rep "Tm" intern)
+(rep "Pf" intern)
+(rep "TmList" intern)
+(rep "DefEntry" intern)
+(rep "DefTrie" intern)
+(rep "SpArg" intern)
+(rep "Spine" intern)
+(rep "FactList" intern)
+
+; naturals: immediates (Megalodon/RuleModuleBindings.lean)
+(block "natural order" "nat.cmp" (nat-order "cmp.lt" "cmp.eq" "cmp.gt") "proved" "natCmp_iff, natCmp_binding (Megalodon/RuleModuleBindings.lean); trusted: uint64_t order")
+(block "natural equality" "nat.eq" (equal "bool.t" "bool.f") "proved" "natEq_iff, natEq_binding (Megalodon/RuleModuleBindings.lean); trusted: immediate identity")
+(block "natural addition" "nat.add" (nat-add) "proved" "natAdd_iff, cNatAdd_binding (Megalodon/RuleModuleBindings.lean); checked at run time: immediate range")
+
+; names, types, terms: interned pointer identity (Megalodon/RuleModuleBindings.lean)
+(block "name equality" "name.eq" (equal "bool.t" "bool.f") "proved" "nameEq_iff, nameEq_binding (Megalodon/RuleModuleBindings.lean); trusted: interned pointer identity")
+(block "type equality" "tp.eq" (equal "bool.t" "bool.f") "proved" "tpEq_iff, tpEq_binding (Megalodon/RuleModuleBindings.lean); trusted: interned pointer identity")
+(block "term equality" "tm.eq" (equal "bool.t" "bool.f") "proved" "tmEq_iff, tmEq_binding (Megalodon/RuleModuleBindings.lean); trusted: interned pointer identity")
+
+; memoized deterministic helpers (HOLLight/RuleModuleComponents.lean)
+(memo "weak head normal form" "tm.whnf" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c")
+(memo "term shift" "tm.shift" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c")
+(memo "term instantiation" "tm.inst" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c")

@@ -1,4 +1,4 @@
-#include "proof_row.h"
+#include "proof_atom.h"
 #include "parser.h"
 #include "symbol.h"
 #include "fallible_alloc.h"
@@ -15,14 +15,14 @@ static bool conversion;
 static unsigned constructors, refuse_constructor, mallocs, refuse_malloc;
 static bool refuse_payload, refuse_materialization;
 static unsigned materializations;
-CettaProofRowStatus __real_cetta_proof_row_materialize(
-    TermUniverse *, const CettaProofRowLayout *, const CettaProofWord *,
-    CettaProofRowRetain, void *, AtomId *, CettaProofRowWork *);
-CettaProofRowStatus __wrap_cetta_proof_row_materialize(
-    TermUniverse *u, const CettaProofRowLayout *layout, const CettaProofWord *word,
-    CettaProofRowRetain retain, void *context, AtomId *out, CettaProofRowWork *work) {
-    if (refuse_materialization) { materializations++; return CETTA_PROOF_ROW_CAPACITY; }
-    return __real_cetta_proof_row_materialize(u, layout, word, retain, context, out, work);
+CettaProofAtomStatus __real_cetta_proof_atom_materialize(
+    TermUniverse *, const CettaProofAtomLayout *, const CettaProofWord *,
+    CettaProofAtomRetain, void *, AtomId *, CettaProofAtomWork *);
+CettaProofAtomStatus __wrap_cetta_proof_atom_materialize(
+    TermUniverse *u, const CettaProofAtomLayout *layout, const CettaProofWord *word,
+    CettaProofAtomRetain retain, void *context, AtomId *out, CettaProofAtomWork *work) {
+    if (refuse_materialization) { materializations++; return CETTA_PROOF_ATOM_CAPACITY; }
+    return __real_cetta_proof_atom_materialize(u, layout, word, retain, context, out, work);
 }
 static TermUniverse *collect_at_commit;
 AtomId __real_tu_expr_from_ids(TermUniverse *, const AtomId *, CettaExprLen);
@@ -56,8 +56,8 @@ static AtomId key(TermUniverse *u, Arena *a, const char *text) {
     AtomId id = term_universe_store_alpha_key(u, parse(a, text));
     assert(id != CETTA_ATOM_ID_NONE); return id;
 }
-static CettaProofRowLayout layout(TermUniverse *u, Arena *a) {
-    return (CettaProofRowLayout){.proof = {.length = 2u, .child = {3u, 2u}},
+static CettaProofAtomLayout layout(TermUniverse *u, Arena *a) {
+    return (CettaProofAtomLayout){.proof = {.length = 2u, .child = {3u, 2u}},
         .arity = {4u, 3u}, .head = {parse(a, "proofs")->sym_id, parse(a, "C")->sym_id},
         .universe_instance = u->instance_id, .storage_epoch = u->storage_epoch};
 }
@@ -91,17 +91,17 @@ static void bag(Space *s, Arena *a, bool prefix) {
     unsigned seen[5] = {0};
     assert(space_length64(s) == 5u + prefix);
     for (CettaIndex i = 0u; i < space_length64(s); i++) {
-        Atom *row = space_get_at64(s, i); assert(row);
-        if (prefix && atom_alpha_eq(row, parse(a, "(unrelated 9)"))) continue;
+        Atom *atom = space_get_at64(s, i); assert(atom);
+        if (prefix && atom_alpha_eq(atom, parse(a, "(unrelated 9)"))) continue;
         bool found = false;
         for (unsigned j = 0; j < 5u; j++)
-            if (atom_alpha_eq(row, parse(a, expected[j]))) { seen[j]++; found = true; break; }
+            if (atom_alpha_eq(atom, parse(a, expected[j]))) { seen[j]++; found = true; break; }
         assert(found);
     }
     for (unsigned j = 0u; j < 5u; j++) assert(seen[j] == 1u);
 }
 static void attach(Space *s, TermUniverse *u, Arena *a, CettaProofImage *im,
-                   CettaProofRowLayout *l) {
+                   CettaProofAtomLayout *l) {
     space_init_with_universe(s, u); s->kind = SPACE_KIND_SET;
     uint64_t revision = s->revision, equation = s->equation_revision;
     assert(space_attach_proof_image(s, l->head[0], l, im) == SPACE_PROOF_IMAGE_READY);
@@ -148,26 +148,26 @@ bool __wrap_term_universe_add_root_provider(TermUniverse *u,TermUniverseRootProv
 }
 
 static void cursor_values(SpaceOccurrenceCursor *cursor, Arena *a,
-                           const char *const *expected_rows, size_t n) {
+                           const char *const *expected_atoms, size_t n) {
     bool seen[16] = {0}; size_t count = 0u;
-    Atom *pattern = parse(a, expected_rows[0]);
+    Atom *pattern = parse(a, expected_atoms[0]);
     CettaIndex ceiling = cursor->ceiling;
     for (;;) {
-        Atom *row = NULL; CettaIndex ordinal = UINT64_MAX;
-        SpaceOccurrenceCursorStep step = space_occurrence_cursor_next(cursor, &ordinal, &row);
+        Atom *atom = NULL; CettaIndex ordinal = UINT64_MAX;
+        SpaceOccurrenceCursorStep step = space_occurrence_cursor_next(cursor, &ordinal, &atom);
         if (step == SPACE_OCCURRENCE_CURSOR_END) break;
-        assert(step == SPACE_OCCURRENCE_CURSOR_ITEM && row && ordinal < ceiling);
+        assert(step == SPACE_OCCURRENCE_CURSOR_ITEM && atom && ordinal < ceiling);
         /* Occurrence cursors return candidates. This fixture's patterns are
          * literal heads over independent variables, so head filtering is exact. */
-        if (row->kind != ATOM_EXPR || row->expr.len == 0u ||
-            !atom_eq(row->expr.elems[0], pattern->expr.elems[0])) continue;
+        if (atom->kind != ATOM_EXPR || atom->expr.len == 0u ||
+            !atom_eq(atom->expr.elems[0], pattern->expr.elems[0])) continue;
         assert(count++ < n);
         bool found = false;
         for (size_t j = 0u; j < n; j++)
-            if (atom_alpha_eq(row, parse(a, expected_rows[j]))) {
+            if (atom_alpha_eq(atom, parse(a, expected_atoms[j]))) {
                 assert(!seen[j]); seen[j] = true; found = true; break;
             }
-        if (!found) { fputs("unexpected captured row: ", stderr); atom_print(row,stderr); fprintf(stderr," (expected %s, ordinal %llu)\n",expected_rows[0],(unsigned long long)ordinal); }
+        if (!found) { fputs("unexpected captured atom: ", stderr); atom_print(atom,stderr); fprintf(stderr," (expected %s, ordinal %llu)\n",expected_atoms[0],(unsigned long long)ordinal); }
         assert(found);
     }
     assert(count == n);
@@ -180,7 +180,7 @@ static void check_words(TermUniverse *u, CettaProofCursor *cursor, Arena *a) {
     for (;;) {
         CettaProofWord word; CettaProofNext next = cetta_proof_cursor_peek(cursor, &budget, &word);
         if (next == CETTA_PROOF_END) break;
-        assert(next == CETTA_PROOF_ROW && count++ < 5u && word.state < 3u);
+        assert(next == CETTA_PROOF_ATOM && count++ < 5u && word.state < 3u);
         assert(word.state_key == key(u, a, states[word.state]));
         AtomId labels[2] = {0};
         if (word.label_count) labels[0] = word.outer_labels[0];
@@ -199,13 +199,13 @@ static void check_words(TermUniverse *u, CettaProofCursor *cursor, Arena *a) {
     }
     assert(count == 5u);
 }
-static void proof_count(Space *s, Arena *a, CettaProofRowLayout *l, uint64_t total) {
+static void proof_count(Space *s, Arena *a, CettaProofAtomLayout *l, uint64_t total) {
     assert(space_has_proof_image(s, l->head[0]));
     Atom *pattern = parse(a, "(proofs $r $h $p)"); uint64_t count = 0u; CettaIndex work = 0u;
     assert(space_match_count_flat_linear64(s, a, pattern, &count, &work) && count == 5u);
     assert(space_length64(s) == total && space_has_proof_image(s, l->head[0]));
 }
-static void append_views(TermUniverse *u, Arena *a, CettaProofImage *im, CettaProofRowLayout *l) {
+static void append_views(TermUniverse *u, Arena *a, CettaProofImage *im, CettaProofAtomLayout *l) {
     Space s; space_init_with_universe(&s, u); s.kind = SPACE_KIND_SET;
     space_add(&s, parse(a, "(unrelated 9)"));
     assert(space_attach_proof_image(&s, l->head[0], l, im) == SPACE_PROOF_IMAGE_READY);
@@ -213,7 +213,7 @@ static void append_views(TermUniverse *u, Arena *a, CettaProofImage *im, CettaPr
     assert(space_occurrence_cursor_init(&s, parse(a, "(unrelated $x)"), &old));
     CettaProofCursor *proof = NULL; assert(cetta_proof_cursor_new(im, CETTA_PROOF_ALL_STATES, &proof) == CETTA_PROOF_OK);
     CettaProofBudget budget = {100u, 0u}; CettaProofWord pending;
-    assert(cetta_proof_cursor_peek(proof, &budget, &pending) == CETTA_PROOF_ROW);
+    assert(cetta_proof_cursor_peek(proof, &budget, &pending) == CETTA_PROOF_ATOM);
     uint64_t pending_token = pending.token;
     SpaceReadToken before = space_read_token(&s); SpaceTheoryToken program = space_theory_token(&s);
     AtomId first[] = {key(u,a,"(final 1)"),key(u,a,"(final 2)"),key(u,a,"(final 1)")};
@@ -223,7 +223,7 @@ static void append_views(TermUniverse *u, Arena *a, CettaProofImage *im, CettaPr
     assert(!space_read_token_prefix_intact(before) && space_theory_token_matches_live_space(program, &s));
     proof_count(&s, a, l, 8u);
     assert(term_universe_collect(u, NULL));
-    const char *old_rows[] = {"(unrelated 9)"}; cursor_values(&old, a, old_rows, 1u);
+    const char *old_atoms[] = {"(unrelated 9)"}; cursor_values(&old, a, old_atoms, 1u);
     space_occurrence_cursor_release(&old);
     SpaceOccurrenceCursor mid; space_occurrence_cursor_init_empty(&mid);
     assert(space_occurrence_cursor_init(&s, parse(a,"(final $x)"), &mid));
@@ -231,28 +231,28 @@ static void append_views(TermUniverse *u, Arena *a, CettaProofImage *im, CettaPr
     assert(space_add_alpha_keys_batch(&s, second, 2u) && materializations == 0u);
     assert(s.native.len == 5u); proof_count(&s, a, l, 10u);
     assert(term_universe_collect(u, NULL));
-    assert(cetta_proof_cursor_peek(proof, &budget, &pending) == CETTA_PROOF_ROW && pending.token == pending_token);
-    const char *mid_rows[] = {"(final 1)","(final 2)"}; cursor_values(&mid, a, mid_rows, 2u);
+    assert(cetta_proof_cursor_peek(proof, &budget, &pending) == CETTA_PROOF_ATOM && pending.token == pending_token);
+    const char *mid_atoms[] = {"(final 1)","(final 2)"}; cursor_values(&mid, a, mid_atoms, 2u);
     space_occurrence_cursor_release(&mid);
     SpaceOccurrenceCursor now; space_occurrence_cursor_init_empty(&now);
     assert(space_occurrence_cursor_init(&s,parse(a,"(final $x)"),&now));
-    const char *new_rows[] = {"(final 1)","(final 2)","(final 3)"}; cursor_values(&now,a,new_rows,3u);
+    const char *new_atoms[] = {"(final 1)","(final 2)","(final 3)"}; cursor_values(&now,a,new_atoms,3u);
     space_occurrence_cursor_release(&now);
     check_words(u, proof, a); cetta_proof_cursor_free(proof);
     refuse_materialization = false;
     assert(space_settle_proof_images(&s) == SPACE_PROOF_IMAGE_READY && s.native.len == 10u);
     unsigned seen[5] = {0};
     for (CettaIndex i = 0u; i < space_length64(&s); i++) {
-        Atom *row = space_get_at64(&s,i); assert(row);
-        for (unsigned j = 0u; j < 5u; j++) if (atom_alpha_eq(row,parse(a,expected[j]))) seen[j]++;
+        Atom *atom = space_get_at64(&s,i); assert(atom);
+        for (unsigned j = 0u; j < 5u; j++) if (atom_alpha_eq(atom,parse(a,expected[j]))) seen[j]++;
     }
     for (unsigned j=0u;j<5u;j++) assert(seen[j]==1u);
     space_free(&s);
     puts("PASS: disjoint batches retain five proof words, old/new ordinary captures, pending proof cursor and truthful prefix stamps");
 }
-static void captured_retirement(TermUniverse *u,Arena *a,CettaProofImage *im,CettaProofRowLayout *l){
+static void captured_retirement(TermUniverse *u,Arena *a,CettaProofImage *im,CettaProofAtomLayout *l){
     Space s;space_init_with_universe(&s,u);s.kind=SPACE_KIND_SET;
-    Atom *row=parse(a,"(unrelated-retired 999)");space_add(&s,row);
+    Atom *atom=parse(a,"(unrelated-retired 999)");space_add(&s,atom);
     assert(space_attach_proof_image(&s,l->head[0],l,im)==SPACE_PROOF_IMAGE_READY);
     SpaceOccurrenceCursor old;space_occurrence_cursor_init_empty(&old);
     assert(space_occurrence_cursor_init(&s,parse(a,"(unrelated-retired $x)"),&old));
@@ -263,12 +263,12 @@ static void captured_retirement(TermUniverse *u,Arena *a,CettaProofImage *im,Cet
     assert(space_has_proof_image(&s,l->head[0]));
     space_free(&s);assert(term_universe_collect(u,NULL));
     assert(term_universe_lookup_atom_id(u,parse(a,"(after-retired 1000)"))==CETTA_ATOM_ID_NONE);
-    const char *rows[]={"(unrelated-retired 999)"};cursor_values(&old,a,rows,1u);
+    const char *atom_indices[]={"(unrelated-retired 999)"};cursor_values(&old,a,atom_indices,1u);
     check_words(u,proof,a);cetta_proof_cursor_free(proof);space_occurrence_cursor_release(&old);
     assert(term_universe_collect(u,NULL));
-    assert(term_universe_lookup_atom_id(u,row)==CETTA_ATOM_ID_NONE);
+    assert(term_universe_lookup_atom_id(u,atom)==CETTA_ATOM_ID_NONE);
     refuse_materialization=false;
-    puts("PASS: detached ordinary capture and proof cursor outlive source retirement and collection; later-only prefix rows retire");
+    puts("PASS: detached ordinary capture and proof cursor outlive source retirement and collection; later-only prefix atoms retire");
 }
 typedef struct{TermUniverse*u;Arena*a;Space*s;unsigned refs,calls;}AppendFinalizer;
 static void append_finalizer_retain(void *p){((AppendFinalizer*)p)->refs++;}
@@ -279,7 +279,7 @@ static void append_finalizer_release(void *p){
     assert(space_add_alpha_keys_batch(f->s,ids,2u));
     assert(f->u->collection_inhibit==1u);
 }
-static void collection_callback(TermUniverse*u,Arena*a,CettaProofImage*im,CettaProofRowLayout*l){
+static void collection_callback(TermUniverse*u,Arena*a,CettaProofImage*im,CettaProofAtomLayout*l){
     Space s;space_init_with_universe(&s,u);s.kind=SPACE_KIND_SET;space_add(&s,parse(a,"(callback-old 72)"));
     assert(space_attach_proof_image(&s,l->head[0],l,im)==SPACE_PROOF_IMAGE_READY);
     SpaceOccurrenceCursor old;space_occurrence_cursor_init_empty(&old);
@@ -292,14 +292,14 @@ static void collection_callback(TermUniverse*u,Arena*a,CettaProofImage*im,CettaP
     refuse_materialization=true;materializations=0u;
     assert(term_universe_collect(u,NULL)&&finalizer.calls==1u&&finalizer.refs==0u);
     assert(materializations==0u&&s.native.len==3u);proof_count(&s,a,l,8u);
-    const char *rows[]={"(callback-old 72)"};cursor_values(&old,a,rows,1u);space_occurrence_cursor_release(&old);
+    const char *atom_indices[]={"(callback-old 72)"};cursor_values(&old,a,atom_indices,1u);space_occurrence_cursor_release(&old);
     SpaceOccurrenceCursor now;space_occurrence_cursor_init_empty(&now);
     assert(space_occurrence_cursor_init(&s,parse(a,"(callback-added $x)"),&now));
     const char *added[]={"(callback-added 73)","(callback-added 74)"};cursor_values(&now,a,added,2u);
     space_occurrence_cursor_release(&now);refuse_materialization=false;space_free(&s);
-    puts("PASS: actual opaque finalizer appends disjoint rows during counted sweep and transfers a captured prefix without materialization");
+    puts("PASS: actual opaque finalizer appends disjoint atoms during counted sweep and transfers a captured prefix without materialization");
 }
-static void prefix_key_roots(TermUniverse*u,Arena*a,CettaProofImage*im,CettaProofRowLayout*l){
+static void prefix_key_roots(TermUniverse*u,Arena*a,CettaProofImage*im,CettaProofAtomLayout*l){
     Space s;space_init_with_universe(&s,u);s.kind=SPACE_KIND_SET;
     Atom *original=parse(a,"(open-prefix $captured $captured)");space_add(&s,original);
     AtomId stored=space_get_atom_id_at64(&s,0u);
@@ -321,7 +321,7 @@ static void prefix_key_roots(TermUniverse*u,Arena*a,CettaProofImage*im,CettaProo
     refuse_materialization=false;
     puts("PASS: incremental prefix presence owns a distinct alpha key across warm GC and releases it with its Space");
 }
-static unsigned fault_case(TermUniverse *u, Arena *a, CettaProofImage *im, CettaProofRowLayout *l,
+static unsigned fault_case(TermUniverse *u, Arena *a, CettaProofImage *im, CettaProofAtomLayout *l,
                             unsigned fail_malloc, unsigned fail_index, bool fail_provider) {
     Space s; space_init_with_universe(&s,u); s.kind=SPACE_KIND_SET;
     space_add(&s,parse(a,"(unrelated 9)"));
@@ -330,7 +330,7 @@ static unsigned fault_case(TermUniverse *u, Arena *a, CettaProofImage *im, Cetta
     }
     assert(s.native.len==s.native.cap&&s.native.len==64u);
     assert(space_attach_proof_image(&s,l->head[0],l,im)==SPACE_PROOF_IMAGE_READY);
-    CettaCount prefix_rows=s.native.len;
+    CettaCount prefix_atoms=s.native.len;
     SpaceOccurrenceCursor old;space_occurrence_cursor_init_empty(&old);
     assert(space_occurrence_cursor_init(&s,parse(a,"(unrelated $x)"),&old));
     AtomId ids[]={key(u,a,"(fresh $x $x)"),key(u,a,"(fresh $y $y)"),key(u,a,"(fresh $x $y)")};
@@ -345,20 +345,20 @@ static unsigned fault_case(TermUniverse *u, Arena *a, CettaProofImage *im, Cetta
     conversion=false;refuse_malloc=0u;fail_index_allocation=0u;
     assert(materializations==0u);
     if(fail_malloc||fail_index||fail_provider){
-        assert(!success&&s.revision==rev&&s.prefix_epoch==prefix&&s.native.len==prefix_rows);
-        proof_count(&s,a,l,prefix_rows+5u);
+        assert(!success&&s.revision==rev&&s.prefix_epoch==prefix&&s.native.len==prefix_atoms);
+        proof_count(&s,a,l,prefix_atoms+5u);
         assert(space_match_backend_last_error_code()==SPACE_MATCH_BACKEND_ERROR_ALLOCATION_FAILED);
         space_match_backend_clear_error();
         assert(space_add_alpha_keys_batch(&s,ids,3u));
     }else assert(success);
-    assert(s.native.len==prefix_rows+2u);proof_count(&s,a,l,prefix_rows+7u);
+    assert(s.native.len==prefix_atoms+2u);proof_count(&s,a,l,prefix_atoms+7u);
     rev=s.revision;
-    assert(space_add_alpha_keys_batch(&s,ids,3u)&&s.native.len==prefix_rows+2u&&s.revision==rev);
-    const char *old_rows[]={"(unrelated 9)"};cursor_values(&old,a,old_rows,1u);
+    assert(space_add_alpha_keys_batch(&s,ids,3u)&&s.native.len==prefix_atoms+2u&&s.revision==rev);
+    const char *old_atoms[]={"(unrelated 9)"};cursor_values(&old,a,old_atoms,1u);
     space_occurrence_cursor_release(&old);
     SpaceOccurrenceCursor fresh;space_occurrence_cursor_init_empty(&fresh);
     assert(space_occurrence_cursor_init(&s,parse(a,"(fresh $x $y)"),&fresh));
-    const char *fresh_rows[]={"(fresh $a $a)","(fresh $a $b)"};cursor_values(&fresh,a,fresh_rows,2u);
+    const char *fresh_atoms[]={"(fresh $a $a)","(fresh $a $b)"};cursor_values(&fresh,a,fresh_atoms,2u);
     space_occurrence_cursor_release(&fresh);
     refuse_materialization=false;space_free(&s);return allocations;
 }
@@ -366,7 +366,7 @@ static unsigned store_callback_calls;
 static bool observe_store_id(Space *s,AtomId id,Atom *atom){
     (void)s;(void)id;(void)atom;store_callback_calls++;return false;
 }
-static void fallbacks(TermUniverse *u,Arena *a,CettaProofImage *im,CettaProofRowLayout *l){
+static void fallbacks(TermUniverse *u,Arena *a,CettaProofImage *im,CettaProofAtomLayout *l){
     Space s;attach(&s,u,a,im,l);
     AtomId mixed[]={key(u,a,"(unrelated 7)"),key(u,a,expected[0])};
     uint64_t revision=s.revision;
@@ -404,7 +404,7 @@ int main(void){
         Arena a,persistent;arena_init_detached(&a);arena_init_detached(&persistent);
         TermUniverse u;assert(term_universe_init_with_store_format(&u,format?TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1:TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1));
         term_universe_set_persistent_arena(&u,&persistent);term_universe_set_collection_mode(&u,TERM_UNIVERSE_COLLECTION_RECLAIM);
-        CettaProofRowLayout l=layout(&u,&a);CettaProofImage*im=image(&u,&a);
+        CettaProofAtomLayout l=layout(&u,&a);CettaProofImage*im=image(&u,&a);
         append_views(&u,&a,im,&l);
         captured_retirement(&u,&a,im,&l);
         collection_callback(&u,&a,im,&l);
@@ -413,7 +413,7 @@ int main(void){
         for(unsigned i=1u;i<=3u;i++)fault_case(&u,&a,im,&l,i,0u,false);
         for(unsigned i=1u;i<=allocations;i++)fault_case(&u,&a,im,&l,0u,i,false);
         fault_case(&u,&a,im,&l,0u,0u,true);
-        printf("PASS: %s three staging, %u real index-allocation and capture-provider refusals preserve captures and retry without duplicate rows\n",format?"wide":"compact",allocations);
+        printf("PASS: %s three staging, %u real index-allocation and capture-provider refusals preserve captures and retry without duplicate atoms\n",format?"wide":"compact",allocations);
         fallbacks(&u,&a,im,&l);
         cetta_proof_image_release(im);assert(term_universe_collect(&u,NULL));
         term_universe_free(&u);arena_free(&a);arena_free(&persistent);

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Churning a set space costs work linear in the churn: removing a row and
-adding another, N times over N rows of 65 variables each, costs at most ten
+"""Churning a set space costs work linear in the churn: removing an atom and
+adding another, N times over N atoms of 65 variables each, costs at most ten
 times as much for 8N as for N.  Rebuilding the presence bits after every
 removal costs about sixty-four times; so did the compiled tier when it
 looked up the cells host goals took by scanning every one taken before
@@ -62,10 +62,10 @@ def main():
     large = instructions(cetta, program(3200), ["done", "done", "3200"]) - startup
     ratio = large / max(small, 1)
     if ratio > 10.0:
-        print(f"FAIL: set churn grows {ratio:.1f}x for 8x the rows "
+        print(f"FAIL: set churn grows {ratio:.1f}x for 8x the atoms "
               f"({small / 1e6:.1f}M instructions at 400, {large / 1e6:.1f}M at 3200)")
         sys.exit(1)
-    print(f"PASS: set churn grows {ratio:.1f}x for 8x the rows "
+    print(f"PASS: set churn grows {ratio:.1f}x for 8x the atoms "
           f"({small / 1e6:.1f}M instructions at 400, {large / 1e6:.1f}M at 3200)")
 
 

@@ -7,7 +7,7 @@
 #include "../tcalc/tcalc_records.h"
 
 /* tcalc's x86 kernel (tcalc_native.c). Each call borrows the core's term
- * store and solver tables as the regions of one p1 program and returns its
+ * store and solver tables as the regions of one t-ISA program and returns its
  * answer; it retains no pointer and makes no term. */
 
 /* One unification (tcunify.metta). state holds TU_FACTS words. */

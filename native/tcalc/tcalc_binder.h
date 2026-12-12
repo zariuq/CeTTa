@@ -3,8 +3,8 @@
 
 #include "tcalc_core.h"
 
-/* Application heads from the source are symbols. These tags are integer
- * heads of internal tuples, disjoint from those applications. */
+/* Binding operations have a distinct head kind in interpreted terms. Older
+ * compiled rule images use the equivalent integer tags in their templates. */
 typedef enum {
     TC_SYNTAX = 0,
     TC_BINDER_LAMBDA = -1,
@@ -12,7 +12,8 @@ typedef enum {
     TC_BINDER_NAME = -3,
     TC_BINDER_APPLY = -4,
     TC_BINDER_BUILD_APPLY = -5,
-    TC_BINDER_BUILD_FRESH = -6
+    TC_BINDER_BUILD_FRESH = -6,
+    TC_BINDER_TEXT = -7
 } TcBinderTag;
 
 typedef struct TcBinder TcBinder;
@@ -22,8 +23,22 @@ void tc_binder_free(TcBinder *binder);
 void tc_binder_forget_recycled(TcBinder *binder);
 TcBinderTag tc_binder_tag(const TcTerms *terms, TcTerm value);
 TcTerm tc_binder_term(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count);
+TcTerm tc_binding_form(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count);
 
+TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
+/* Remove the binder at index; argument is written outside that binder. */
+TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument);
+
+typedef struct {
+    uint32_t index;
+    TcTerm value;
+} TcBinderImage;
+
+/* Simultaneous substitution on the free indices of body. An index with no
+ * image makes the substitution undefined. Images are in the target scope. */
+TcDecision tc_binder_substitute_scope(TcBinder *binder, TcTerm body, const TcBinderImage *image,
+                                      uint32_t count, TcTerm *result);
 TcTerm tc_binder_apply(TcBinder *binder, TcTerm function, const TcTerm *args, uint32_t count);
 TcTerm tc_binder_make(TcBinder *binder, TcTerm closed_template, uint64_t first_fresh, uint32_t fresh);
 

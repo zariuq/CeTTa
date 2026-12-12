@@ -2,13 +2,13 @@
 """Removing an atom a space does not hold costs the same in a space eight
 times larger.
 
-A space holds N rows (r i), and a second space the rest of 512,000 rows, so
+A space holds N atoms (r i), and a second space the rest of 512,000 atoms, so
 that both timed runs hold the same live data.  128,000 removals of
-(r i absent), which no row holds and none unifies with, must cost about the
+(r i absent), which no atom holds and none unifies with, must cost about the
 same for N = 512,000 as for N = 64,000: at most twice (a scan of the space
 per removal costs about eight times).  Their cost is a run's less the same
 run without them.  A separate small run checks the answers: the removals
-leave the space as it was, a row (r $y absent) added after them is still
+leave the space as it was, an atom (r $y absent) added after them is still
 removed by (remove-atom &s (r 7 absent)), which unifies with it, and (r 5)
 still goes.
 
@@ -46,7 +46,7 @@ ANSWERS = """!(size-atom (collapse (get-atoms &s)))
 """
 
 REMOVALS = 128000
-# Rows held in all, the target space and a second one together: both runs
+# Atoms held in all, the target space and a second one together: both runs
 # hold the same live data, so only the size of the space removed from differs.
 LIVE = 512000
 
@@ -90,11 +90,11 @@ def main():
     large = removal_cost(cetta, 512000)
     ratio = large / max(small, 0.05)
     if ratio > 2.0:
-        print(f"FAIL: 128,000 absent removals took {large:.2f} s in 512,000 rows "
+        print(f"FAIL: 128,000 absent removals took {large:.2f} s in 512,000 atoms "
               f"against {small:.2f} s in 64,000 ({ratio:.1f}x)")
         sys.exit(1)
     print(f"PASS: removing an absent atom costs the same in a larger space: "
-          f"128,000 removals {large:.2f} s in 512,000 rows, {small:.2f} s in "
+          f"128,000 removals {large:.2f} s in 512,000 atoms, {small:.2f} s in "
           f"64,000 ({ratio:.1f}x)")
 
 

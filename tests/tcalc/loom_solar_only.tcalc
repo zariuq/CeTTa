@@ -1,5 +1,5 @@
 ; The positive of loom_balanced: with only the solar reactions enabled, no two
-; reactions compete for a row, and the one outcome is star-lantern.
+; reactions compete for an atom, and the one outcome is star-lantern.
 (step one)
 (essence ember) (essence dew) (essence seed) (essence echo)
 (enabled solar-starter) (enabled solar-middle) (enabled solar-terminal)

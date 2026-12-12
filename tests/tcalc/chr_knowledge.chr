@@ -1,5 +1,5 @@
 % profile: step=one
-% A row may hold an unknown, written as a variable in a fact; rows that name
+% An atom may hold an unknown, written as a variable in a fact; atoms that name
 % the same variable share it.  Here a head matches by unification: reading
 % p(a) decides U = a, in q(U) as well.  CHR's own head matching never binds a
 % constraint's variables, so in CHR this rule would wait until U is known.

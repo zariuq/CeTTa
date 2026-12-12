@@ -11,6 +11,8 @@
 
 #if CETTA_BUILD_WITH_GMP
 #include <gmp.h>
+#else
+#include "decimal_integer.h"
 #endif
 
 /* SWI's number types, in its promotion order: an operation on two numbers
@@ -29,8 +31,19 @@ typedef struct {
 #if CETTA_BUILD_WITH_GMP
     mpz_t z;
     mpq_t q;
+#else
+    /* Without GMP the big integers and rationals of decimal_integer.h,
+     * computed on exactly as GMP computes: both builds answer alike. */
+    CettaDecInt z;
+    CettaDecRat q;
 #endif
 } PaNumber;
+
+#if !CETTA_BUILD_WITH_GMP
+/* A decimal operation fails only when memory runs out, which GMP's own
+ * allocation ends the process for. */
+#define PA_DEC(call) do { if (!(call)) cetta_oom(0u); } while (0)
+#endif
 
 typedef struct {
     Arena *arena;
@@ -54,6 +67,11 @@ static void pa_clear(PaNumber *n) {
         mpz_clear(n->z);
     else if (n->type == PA_MPQ)
         mpq_clear(n->q);
+#else
+    if (n->type == PA_MPZ)
+        cetta_decint_free(&n->z);
+    else if (n->type == PA_MPQ)
+        cetta_decrat_free(&n->q);
 #endif
     n->type = PA_INT;
     n->i = 0;
@@ -137,8 +155,10 @@ static Atom *pa_number_atom(Arena *arena, const PaNumber *n) {
     case PA_MPQ:
         return atom_rational_from_mpq(arena, n->q);
 #else
-    default:
-        break;
+    case PA_MPZ:
+        return cetta_decint_atom(arena, &n->z);
+    case PA_MPQ:
+        return cetta_decrat_atom(arena, &n->q);
 #endif
     }
     return NULL;
@@ -209,6 +229,81 @@ static double pa_mpz_nearest_double(const mpz_t z) {
     mpq_clear(q);
     return value;
 }
+#else
+static bool pa_dec_is_one(const CettaDecInt *x) {
+    return x->len == 1u && x->limb[0] == 1u && !x->neg;
+}
+
+/* A big integer that fits a machine integer becomes one, and a rational
+ * whose denominator is 1 an integer: SWI's canonical forms. */
+static void pa_normalize(PaNumber *n) {
+    if (n->type == PA_MPQ && pa_dec_is_one(&n->q.den)) {
+        cetta_decint_init(&n->z);
+        PA_DEC(cetta_decint_set(&n->z, &n->q.num));
+        cetta_decrat_free(&n->q);
+        n->type = PA_MPZ;
+    }
+    int64_t value = 0;
+    if (n->type == PA_MPZ && cetta_decint_fits_i64(&n->z, &value)) {
+        cetta_decint_free(&n->z);
+        pa_set_int(n, value);
+    }
+}
+
+/* The double nearest to the exact rational q, ties to even, as the GMP
+ * build gives it: the truncated double, or its neighbour away from zero
+ * when q lies past their midpoint. */
+static double pa_decrat_nearest_double(const CettaDecRat *q) {
+    int sign = cetta_decrat_sign(q);
+    if (sign == 0)
+        return 0.0;
+    double near = cetta_decrat_get_d(q);
+    if (isinf(near))
+        return near;
+    double far = nextafter(near, sign > 0 ? INFINITY : -INFINITY);
+    CettaDecRat magnitude, midpoint, step, two;
+    cetta_decrat_init(&magnitude);
+    cetta_decrat_init(&midpoint);
+    cetta_decrat_init(&step);
+    cetta_decrat_init(&two);
+    PA_DEC(cetta_decint_abs(&magnitude.num, &q->num) &&
+           cetta_decint_set(&magnitude.den, &q->den) &&
+           cetta_decint_set_i64(&two.num, 2));
+    if (isinf(far)) {
+        /* Past DBL_MAX: the midpoint is half a unit of DBL_MAX above it. */
+        double below = nextafter(fabs(near), 0.0);
+        PA_DEC(cetta_decrat_set_d(&midpoint, fabs(near)) &&
+               cetta_decrat_set_d(&step, fabs(near) - below) &&
+               cetta_decrat_div(&step, &step, &two) &&
+               cetta_decrat_add(&midpoint, &midpoint, &step));
+    } else {
+        PA_DEC(cetta_decrat_set_d(&midpoint, fabs(near)) &&
+               cetta_decrat_set_d(&step, fabs(far)) &&
+               cetta_decrat_add(&midpoint, &midpoint, &step) &&
+               cetta_decrat_div(&midpoint, &midpoint, &two));
+    }
+    int order = cetta_decrat_cmp(&magnitude, &midpoint);
+    cetta_decrat_free(&magnitude);
+    cetta_decrat_free(&midpoint);
+    cetta_decrat_free(&step);
+    cetta_decrat_free(&two);
+    if (order > 0)
+        return far;
+    if (order < 0)
+        return near;
+    uint64_t bits = 0u;
+    memcpy(&bits, &near, sizeof(bits));
+    return (bits & 1u) ? far : near;
+}
+
+static double pa_decint_nearest_double(const CettaDecInt *z) {
+    CettaDecRat q;
+    cetta_decrat_init(&q);
+    PA_DEC(cetta_decrat_set_int(&q, z));
+    double value = pa_decrat_nearest_double(&q);
+    cetta_decrat_free(&q);
+    return value;
+}
 #endif
 
 /* ── Float results ──────────────────────────────────────────────────── */
@@ -273,9 +368,18 @@ static bool pa_to_float(PaEval *ev, PaNumber *n) {
         return pa_check_float(ev, n);
     }
 #else
-    default:
-        (void)ev;
-        return false;
+    case PA_MPZ: {
+        double value = pa_decint_nearest_double(&n->z);
+        pa_clear(n);
+        pa_set_float(n, value);
+        return pa_check_float(ev, n);
+    }
+    case PA_MPQ: {
+        double value = pa_decrat_nearest_double(&n->q);
+        pa_clear(n);
+        pa_set_float(n, value);
+        return pa_check_float(ev, n);
+    }
 #endif
     }
     return false;
@@ -299,6 +403,25 @@ static void pa_to_mpq(PaNumber *n) {
         n->type = PA_MPQ;
     }
 }
+#else
+static void pa_to_mpz(PaNumber *n) {
+    if (n->type == PA_INT) {
+        int64_t value = n->i;
+        cetta_decint_init(&n->z);
+        PA_DEC(cetta_decint_set_i64(&n->z, value));
+        n->type = PA_MPZ;
+    }
+}
+
+static void pa_to_mpq(PaNumber *n) {
+    if (n->type == PA_INT || n->type == PA_MPZ) {
+        pa_to_mpz(n);
+        cetta_decrat_init(&n->q);
+        PA_DEC(cetta_decrat_set_int(&n->q, &n->z));
+        cetta_decint_free(&n->z);
+        n->type = PA_MPQ;
+    }
+}
 #endif
 
 /* Bring both numbers to the later of their types. */
@@ -314,14 +437,12 @@ static bool pa_same_type(PaEval *ev, PaNumber *a, PaNumber *b) {
             if (!pa_to_float(ev, n))
                 return false;
             break;
-#if CETTA_BUILD_WITH_GMP
         case PA_MPQ:
             pa_to_mpq(n);
             break;
         case PA_MPZ:
             pa_to_mpz(n);
             break;
-#endif
         default:
             break;
         }
@@ -341,8 +462,10 @@ static int pa_sign(const PaNumber *n) {
     case PA_MPQ:
         return mpq_sgn(n->q);
 #else
-    default:
-        break;
+    case PA_MPZ:
+        return cetta_decint_sign(&n->z);
+    case PA_MPQ:
+        return cetta_decrat_sign(&n->q);
 #endif
     }
     return 0;
@@ -438,8 +561,19 @@ static bool pa_operand(PaEval *ev, Atom *atom, PaNumber *out) {
             return true;
 #else
         case GV_BIGINT:
-            pa_set_float(out, strtod(atom_bigint_cstr(atom), NULL));
-            return pa_check_float(ev, out);
+            cetta_decint_init(&out->z);
+            out->type = PA_MPZ;
+            if (!cetta_decint_set_atom(&out->z, atom))
+                break;
+            pa_normalize(out);
+            return true;
+        case GV_RATIONAL:
+            cetta_decrat_init(&out->q);
+            out->type = PA_MPQ;
+            if (!cetta_decrat_set_atom(&out->q, atom))
+                break;
+            pa_normalize(out);
+            return true;
 #endif
         default:
             break;
@@ -469,13 +603,8 @@ static bool pa_ring(PaEval *ev, PaRingOp op, PaNumber *a, PaNumber *b,
             pa_set_int(r, value);
             return true;
         }
-#if CETTA_BUILD_WITH_GMP
         pa_to_mpz(a);
         pa_to_mpz(b);
-#else
-        if (!pa_to_float(ev, a) || !pa_to_float(ev, b))
-            return false;
-#endif
     }
     if (!pa_same_type(ev, a, b))
         return false;
@@ -495,6 +624,23 @@ static bool pa_ring(PaEval *ev, PaRingOp op, PaNumber *a, PaNumber *b,
         if (op == PA_ADD) mpq_add(r->q, a->q, b->q);
         else if (op == PA_SUB) mpq_sub(r->q, a->q, b->q);
         else mpq_mul(r->q, a->q, b->q);
+        pa_normalize(r);
+        return true;
+#else
+    case PA_MPZ:
+        cetta_decint_init(&r->z);
+        r->type = PA_MPZ;
+        PA_DEC(op == PA_ADD ? cetta_decint_add(&r->z, &a->z, &b->z)
+               : op == PA_SUB ? cetta_decint_sub(&r->z, &a->z, &b->z)
+               : cetta_decint_mul(&r->z, &a->z, &b->z));
+        pa_normalize(r);
+        return true;
+    case PA_MPQ:
+        cetta_decrat_init(&r->q);
+        r->type = PA_MPQ;
+        PA_DEC(op == PA_ADD ? cetta_decrat_add(&r->q, &a->q, &b->q)
+               : op == PA_SUB ? cetta_decrat_sub(&r->q, &a->q, &b->q)
+               : cetta_decrat_mul(&r->q, &a->q, &b->q));
         pa_normalize(r);
         return true;
 #endif
@@ -551,6 +697,19 @@ static bool pa_divide(PaEval *ev, PaNumber *a, PaNumber *b, PaNumber *r) {
         mpq_div(r->q, a->q, b->q);
         pa_normalize(r);
         return true;
+#else
+    case PA_MPZ:
+        if (cetta_decint_sign(&b->z) == 0)
+            return pa_zero_divisor(ev, pa_sign(a), r, "/");
+        break;
+    case PA_MPQ:
+        if (cetta_decrat_sign(&b->q) == 0)
+            return pa_zero_divisor(ev, pa_sign(a), r, "/");
+        cetta_decrat_init(&r->q);
+        r->type = PA_MPQ;
+        PA_DEC(cetta_decrat_div(&r->q, &a->q, &b->q));
+        pa_normalize(r);
+        return true;
 #endif
     default:
         break;
@@ -572,6 +731,33 @@ static bool pa_divide(PaEval *ev, PaNumber *a, PaNumber *b, PaNumber *r) {
             mpz_set(mpq_numref(r->q), a->z);
             mpz_set(mpq_denref(r->q), b->z);
             mpq_canonicalize(r->q);
+            pa_normalize(r);
+            return true;
+        }
+    }
+#else
+    if (pa_is_integer(a)) {
+        pa_to_mpz(a);
+        pa_to_mpz(b);
+        CettaDecInt quotient, remainder;
+        cetta_decint_init(&quotient);
+        cetta_decint_init(&remainder);
+        PA_DEC(cetta_decint_tdivmod(&quotient, &remainder, &a->z, &b->z));
+        bool exact = cetta_decint_sign(&remainder) == 0;
+        cetta_decint_free(&remainder);
+        if (exact) {
+            r->z = quotient;
+            r->type = PA_MPZ;
+            pa_normalize(r);
+            return true;
+        }
+        cetta_decint_free(&quotient);
+        if (ev->flags.prefer_rationals) {
+            cetta_decrat_init(&r->q);
+            r->type = PA_MPQ;
+            PA_DEC(cetta_decint_set(&r->q.num, &a->z) &&
+                   cetta_decint_set(&r->q.den, &b->z) &&
+                   cetta_decrat_canonicalize(&r->q));
             pa_normalize(r);
             return true;
         }
@@ -652,7 +838,15 @@ static bool pa_integer_division(PaEval *ev, PaIntegerDivision kind,
     pa_normalize(r);
     return true;
 #else
-    return pa_evaluation_error(ev, "int_overflow", NULL);
+    pa_to_mpz(a);
+    pa_to_mpz(b);
+    cetta_decint_init(&r->z);
+    r->type = PA_MPZ;
+    PA_DEC(kind == PA_MOD ? cetta_decint_fdivmod(NULL, &r->z, &a->z, &b->z)
+           : kind == PA_TDIV ? cetta_decint_tdivmod(&r->z, NULL, &a->z, &b->z)
+           : cetta_decint_fdivmod(&r->z, NULL, &a->z, &b->z));
+    pa_normalize(r);
+    return true;
 #endif
 }
 
@@ -694,8 +888,14 @@ static int pa_compare_numbers(PaEval *ev, PaNumber *a, PaNumber *b) {
         return (c > 0) - (c < 0);
     }
 #else
-    default:
-        break;
+    case PA_MPZ: {
+        int c = cetta_decint_cmp(&a->z, &b->z);
+        return (c > 0) - (c < 0);
+    }
+    case PA_MPQ: {
+        int c = cetta_decrat_cmp(&a->q, &b->q);
+        return (c > 0) - (c < 0);
+    }
 #endif
     }
     return 2;
@@ -715,6 +915,15 @@ static void pa_copy(PaNumber *to, const PaNumber *from) {
     } else if (from->type == PA_MPQ) {
         mpq_init(to->q);
         mpq_set(to->q, from->q);
+    }
+#else
+    if (from->type == PA_MPZ) {
+        cetta_decint_init(&to->z);
+        PA_DEC(cetta_decint_set(&to->z, &from->z));
+    } else if (from->type == PA_MPQ) {
+        cetta_decrat_init(&to->q);
+        PA_DEC(cetta_decint_set(&to->q.num, &from->q.num) &&
+               cetta_decint_set(&to->q.den, &from->q.den));
     }
 #endif
 }
@@ -752,19 +961,34 @@ static bool pa_min_max(PaEval *ev, bool minimum, PaNumber *a, PaNumber *b,
     return true;
 }
 
-#if CETTA_BUILD_WITH_GMP
 /* An integer power too large for memory is SWI's resource error rather
- * than an allocation the process cannot survive. */
-static bool pa_power_fits(PaEval *ev, const mpz_t base, uint64_t power) {
-    uint64_t bits = (uint64_t)mpz_sizeinbase(base, 2);
+ * than an allocation the process cannot survive: a base of BITS bits, UNIT
+ * when its magnitude is at most 1. */
+static bool pa_power_fits_bits(PaEval *ev, bool unit, uint64_t bits, uint64_t power) {
     uint64_t total = 0u;
-    if (mpz_cmpabs_ui(base, 1u) <= 0 ||
-        (!__builtin_mul_overflow(bits, power, &total) &&
-         total <= (UINT64_C(1) << 33)))
+    if (unit || (!__builtin_mul_overflow(bits, power, &total) &&
+                 total <= (UINT64_C(1) << 33)))
         return true;
     Atom *formal = pa_compound(ev->arena, "resource_error",
                                atom_symbol(ev->arena, "memory"), NULL);
     return pa_raise(ev, formal, pa_unbound(ev->arena));
+}
+
+#if CETTA_BUILD_WITH_GMP
+static bool pa_power_fits(PaEval *ev, const mpz_t base, uint64_t power) {
+    return pa_power_fits_bits(ev, mpz_cmpabs_ui(base, 1u) <= 0,
+                              (uint64_t)mpz_sizeinbase(base, 2), power);
+}
+#else
+static bool pa_power_fits(PaEval *ev, const CettaDecInt *base, uint64_t power) {
+    return pa_power_fits_bits(ev, base->len == 0u || (base->len == 1u && base->limb[0] == 1u),
+                              cetta_decint_bit_length(base), power);
+}
+
+/* A positive decimal integer as a machine word, or 0 when it is none. */
+static uint64_t pa_dec_word(const CettaDecInt *x) {
+    int64_t value = 0;
+    return cetta_decint_fits_i64(x, &value) && value > 0 ? (uint64_t)value : 0u;
 }
 #endif
 
@@ -795,7 +1019,7 @@ static bool pa_power(PaEval *ev, PaNumber *a, PaNumber *b, PaNumber *r) {
 #if CETTA_BUILD_WITH_GMP
                                           : mpz_even_p(b->z)
 #else
-                                          : false
+                                          : cetta_decint_mod_u64(&b->z, 2u) == 0u
 #endif
                 ;
             pa_set_int(r, even ? 1 : -1);
@@ -921,6 +1145,131 @@ static bool pa_power(PaEval *ev, PaNumber *a, PaNumber *b, PaNumber *r) {
         }
     }
 real:
+#else
+    if (pa_is_integer(a) && pa_is_integer(b)) {
+        if (b->type == PA_MPZ)
+            return pa_evaluation_error(ev, "int_overflow", NULL);
+        if (exp_sign < 0) {
+            if (!ev->flags.prefer_rationals)
+                goto real;
+            pa_to_mpq(a);
+            goto rational_power;
+        }
+        pa_to_mpz(a);
+        if (!pa_power_fits(ev, &a->z, (uint64_t)b->i))
+            return false;
+        cetta_decint_init(&r->z);
+        r->type = PA_MPZ;
+        PA_DEC(cetta_decint_pow(&r->z, &a->z, (uint64_t)b->i));
+        pa_normalize(r);
+        return true;
+    }
+    if (a->type == PA_MPQ && pa_is_integer(b)) {
+        if (b->type == PA_MPZ)
+            return pa_evaluation_error(ev, "int_overflow", NULL);
+    rational_power:;
+        uint64_t power = b->i < 0 ? (uint64_t)(-(b->i + 1)) + 1u
+                                  : (uint64_t)b->i;
+        if (!pa_power_fits(ev, &a->q.num, power) ||
+            !pa_power_fits(ev, &a->q.den, power))
+            return false;
+        CettaDecInt num, den;
+        cetta_decint_init(&num);
+        cetta_decint_init(&den);
+        PA_DEC(cetta_decint_pow(&num, &a->q.num, power) &&
+               cetta_decint_pow(&den, &a->q.den, power));
+        if (exp_sign < 0 && cetta_decint_sign(&num) == 0) {
+            cetta_decint_free(&num);
+            cetta_decint_free(&den);
+            pa_set_int(r, 0);
+            return pa_zero_divisor(ev, 1, r, "**");
+        }
+        cetta_decrat_init(&r->q);
+        r->type = PA_MPQ;
+        PA_DEC(cetta_decint_set(&r->q.num, exp_sign > 0 ? &num : &den) &&
+               cetta_decint_set(&r->q.den, exp_sign > 0 ? &den : &num) &&
+               cetta_decrat_canonicalize(&r->q));
+        cetta_decint_free(&num);
+        cetta_decint_free(&den);
+        pa_normalize(r);
+        return true;
+    }
+    if (b->type == PA_MPQ) {
+        /* X ** P/Q: an exact root when there is one, else a float. */
+        uint64_t den = pa_dec_word(&b->q.den);
+        CettaDecInt magnitude;
+        cetta_decint_init(&magnitude);
+        PA_DEC(cetta_decint_abs(&magnitude, &b->q.num));
+        uint64_t num = pa_dec_word(&magnitude);
+        cetta_decint_free(&magnitude);
+        if (den != 0u && num != 0u && pa_is_integer(a)) {
+            pa_to_mpz(a);
+            if (cetta_decint_sign(&a->z) < 0 && !(den & 1u)) {
+                pa_set_float(r, NAN);
+                return pa_check_float(ev, r);
+            }
+            CettaDecInt root;
+            bool exact = false;
+            cetta_decint_init(&root);
+            PA_DEC(cetta_decint_root(&root, &a->z, den, &exact));
+            if (exact) {
+                PA_DEC(cetta_decint_pow(&root, &root, num));
+                if (exp_sign > 0) {
+                    r->z = root;
+                    r->type = PA_MPZ;
+                } else {
+                    cetta_decrat_init(&r->q);
+                    r->type = PA_MPQ;
+                    PA_DEC(cetta_decint_set_i64(&r->q.num, 1) &&
+                           cetta_decint_set(&r->q.den, &root) &&
+                           cetta_decrat_canonicalize(&r->q));
+                    cetta_decint_free(&root);
+                }
+                pa_normalize(r);
+                return true;
+            }
+            cetta_decint_free(&root);
+        } else if (den != 0u && num != 0u && a->type == PA_MPQ) {
+            if (cetta_decrat_sign(&a->q) < 0 && !(den & 1u)) {
+                pa_set_float(r, NAN);
+                return pa_check_float(ev, r);
+            }
+            CettaDecInt rn, rd;
+            bool exact_n = false, exact_d = false;
+            cetta_decint_init(&rn);
+            cetta_decint_init(&rd);
+            PA_DEC(cetta_decint_root(&rn, &a->q.num, den, &exact_n) &&
+                   cetta_decint_root(&rd, &a->q.den, den, &exact_d));
+            if (exact_n && exact_d) {
+                PA_DEC(cetta_decint_pow(&rn, &rn, num) && cetta_decint_pow(&rd, &rd, num));
+                cetta_decrat_init(&r->q);
+                r->type = PA_MPQ;
+                PA_DEC(cetta_decint_set(&r->q.num, exp_sign > 0 ? &rn : &rd) &&
+                       cetta_decint_set(&r->q.den, exp_sign > 0 ? &rd : &rn) &&
+                       cetta_decrat_canonicalize(&r->q));
+                cetta_decint_free(&rn);
+                cetta_decint_free(&rd);
+                pa_normalize(r);
+                return true;
+            }
+            cetta_decint_free(&rn);
+            cetta_decint_free(&rd);
+        } else if (a->type == PA_FLOAT && a->f < 0.0 && den != 0u &&
+                   !(den & 1u)) {
+            pa_set_float(r, NAN);
+            return pa_check_float(ev, r);
+        }
+        if (a->type == PA_FLOAT && a->f < 0.0 && den != 0u && (den & 1u)) {
+            bool odd = (num & 1u) != 0u;
+            double base = -a->f;
+            if (!pa_to_float(ev, b))
+                return false;
+            double value = pow(base, b->f);
+            pa_set_float(r, odd ? -value : value);
+            return pa_check_float(ev, r);
+        }
+    }
+real:
 #endif
     {
         int zero_div_sign = 1;
@@ -973,7 +1322,22 @@ static bool pa_abs(PaEval *ev, PaNumber *a, PaNumber *r) {
         mpq_abs(r->q, a->q);
         return true;
 #else
-        pa_set_float(r, -(double)INT64_MIN);
+        pa_to_mpz(a);
+        cetta_decint_init(&r->z);
+        r->type = PA_MPZ;
+        PA_DEC(cetta_decint_abs(&r->z, &a->z));
+        return true;
+    case PA_MPZ:
+        cetta_decint_init(&r->z);
+        r->type = PA_MPZ;
+        PA_DEC(cetta_decint_abs(&r->z, &a->z));
+        pa_normalize(r);
+        return true;
+    case PA_MPQ:
+        cetta_decrat_init(&r->q);
+        r->type = PA_MPQ;
+        PA_DEC(cetta_decint_abs(&r->q.num, &a->q.num) &&
+               cetta_decint_set(&r->q.den, &a->q.den));
         return true;
 #endif
     case PA_FLOAT:
@@ -992,9 +1356,7 @@ typedef enum { PA_TRUNCATE, PA_CEIL, PA_FLOOR, PA_ROUND } PaRounding;
 static bool pa_round(PaEval *ev, PaRounding kind, PaNumber *a, PaNumber *r) {
     switch (a->type) {
     case PA_INT:
-#if CETTA_BUILD_WITH_GMP
     case PA_MPZ:
-#endif
         pa_move(r, a);
         return true;
 #if CETTA_BUILD_WITH_GMP
@@ -1020,6 +1382,31 @@ static bool pa_round(PaEval *ev, PaRounding kind, PaNumber *a, PaNumber *r) {
         }
         pa_normalize(r);
         return true;
+#else
+    case PA_MPQ:
+        cetta_decint_init(&r->z);
+        r->type = PA_MPZ;
+        if (kind == PA_TRUNCATE) {
+            PA_DEC(cetta_decrat_trunc(&r->z, &a->q));
+        } else if (kind == PA_CEIL) {
+            PA_DEC(cetta_decrat_ceil(&r->z, &a->q));
+        } else if (kind == PA_FLOOR) {
+            PA_DEC(cetta_decrat_floor(&r->z, &a->q));
+        } else {
+            /* Half away from zero: q plus or minus a half, truncated. */
+            CettaDecRat half, q;
+            cetta_decrat_init(&half);
+            cetta_decrat_init(&q);
+            PA_DEC(cetta_decrat_set_text(&half, "1/2") &&
+                   (cetta_decrat_sign(&a->q) > 0
+                        ? cetta_decrat_add(&q, &a->q, &half)
+                        : cetta_decrat_sub(&q, &a->q, &half)) &&
+                   cetta_decrat_trunc(&r->z, &q));
+            cetta_decrat_free(&half);
+            cetta_decrat_free(&q);
+        }
+        pa_normalize(r);
+        return true;
 #endif
     case PA_FLOAT: {
         if (isnan(a->f) || isinf(a->f)) {
@@ -1039,7 +1426,10 @@ static bool pa_round(PaEval *ev, PaRounding kind, PaNumber *a, PaNumber *r) {
         r->type = PA_MPZ;
         return true;
 #else
-        return pa_evaluation_error(ev, "int_overflow", NULL);
+        cetta_decint_init(&r->z);
+        r->type = PA_MPZ;
+        PA_DEC(cetta_decint_set_d(&r->z, value));
+        return true;
 #endif
     }
     default:

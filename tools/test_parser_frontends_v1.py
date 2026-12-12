@@ -4,7 +4,7 @@
 import argparse
 from pathlib import Path
 
-from test_parser_artifacts_v1 import form, headed, lets, run
+from test_parser_artifacts_v1 import form, headed, lets, prime_built, run
 from parser_artifact_build_v1 import text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +44,7 @@ def main():
         rows.append(("module-parser", lbnf_parser(args.module_grammar.resolve(), "module-parser", "Module"),
                      "Module Example { space NilSpace }", "Module Example {"))
     checks = 0
-    for language in args.language or ("prime", "he", "petta"):
+    for language in args.language or (("prime",) if prime_built(binary) else ()) + ("he", "petta"):
         for name, construction, positive, negative in rows:
             path = output / f"{language}-{name}.tpp"
             program = ('!(import! &self "' + str(ROOT / "lib/lib_bnf.metta") + '")\n'

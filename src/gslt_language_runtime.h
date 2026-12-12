@@ -23,7 +23,7 @@ typedef struct {
  *
  * The producer must close before its bag is passed to the observer.  This
  * makes empty-bag observations depend on completion evidence rather than on
- * the transient absence of rows. */
+ * the transient absence of atoms. */
 typedef struct {
     const char *classify_relation;
     const char *produce_relation;

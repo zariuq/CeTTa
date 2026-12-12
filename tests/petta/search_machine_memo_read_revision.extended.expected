@@ -1,0 +1,47 @@
+true
+true
+true
+true
+(b)
+true
+(b)
+true
+(b c)
+true
+(c)
+true
+(replacement)
+((cache_miss 4) (cache_hit 1))
+true
+(Wrapped (replacement))
+true
+(Wrapped (replacement next))
+true
+(unrelated)
+true
+(unrelated new)
+true
+true
+true
+true
+((Old first (first second third)) (Old second))
+(first second third)
+((cache_hit 1) (cache_miss 2))
+true
+true
+true
+true
+true
+(Pair (l1) (r1))
+true
+(Pair (l1) (r1))
+(Pair () ())
+(Pair (l1) (r1))
+(Pair () ())
+(Pair (l1) (r1))
+true
+(Pair (l1 l2) (r1))
+true
+(Pair (l1 l2) (r1 r2))
+(Pair (l1 l2) (r1 r2))
+((cache_hit 4) (cache_miss 5))

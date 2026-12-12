@@ -1,0 +1,76 @@
+#ifndef CETTA_TCALC_DERIVATION_H
+#define CETTA_TCALC_DERIVATION_H
+
+#include "tcalc_context.h"
+
+typedef struct {
+    TcTerm statement;
+    TcTerm proof;
+    TcTerm output;
+    TcTerm sort;
+} TcPremiseAnswer;
+
+typedef struct {
+    TcTerm form, sort, head;
+    uint32_t first, count;
+} TcRelationEndpoint;
+
+bool tc_relation_endpoint(const TcTerms *terms, TcTerm form, TcRelationEndpoint *endpoint);
+uint32_t tc_relation_position(const TcTerms *terms, TcRelationEndpoint endpoint, uint32_t field);
+
+bool tc_form_head(const TcTerms *terms, TcTerm form, const char *name);
+TcTerm tc_proof_assumption(const TcTerms *terms, const ProgramView *program, TcTerm citation);
+TcTerm tc_encode_endpoint_sorts(TcTerms *terms, TcTerm source, TcTerm target);
+bool tc_decode_endpoint_sorts(const TcTerms *terms, TcTerm pair, TcTerm *source, TcTerm *target);
+TcTerm tc_private_name(TcTerms *terms);
+TcTerm tc_close_premise_scope(TcTerms *terms, TcTerm term, TcOpenScope scope);
+TcTerm tc_close_telescope(TcTerms *terms, TcOpenScope scope, TcTerm tail);
+TcDecision tc_open_premise_proof(TcTerms *terms, TcTerm proof, TcOpenScope scope, TcTerm *claim);
+TcDecision tc_fresh_proof_scope(TcTerms *terms, TcTerm proof, TcSortEntry **names, size_t *count);
+TcTerm tc_relation_table(const TcTerms *terms, const ProgramView *program, TcTerm name, TcTerm sorts);
+TcTerm tc_relation_statement(TcTerms *terms, TcTerm name, TcTerm sorts, TcTerm tuple);
+TcDecision tc_check_relation_fact(const TcTerms *terms, const ProgramView *program, TcTerm fact, uint64_t *remaining);
+TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
+                        TcContextMove move, const TcContextSelector *place);
+
+typedef enum {
+    TC_STEP_EDGE,
+    TC_EQUATION_EDGE,
+    TC_EDGE_RELATIONS,
+    TC_REACHABILITY = TC_EDGE_RELATIONS,
+    TC_MODULO_STEP,
+    TC_EQUIVALENCE
+} TcPremiseRelation;
+bool tc_transition_premise(const TcTerms *terms, TcTerm form, TcPremiseRelation *relation);
+
+TcContextMoves *tc_derive_moves(TcTerms *terms, const ProgramView *program,
+                                const TcInterpretation *how, TcTerm source, TcTerm sort,
+                                TcPremiseRelation relation, bool witness, uint64_t *remaining);
+typedef struct {
+    TcDecision status;
+    bool ready, pending;
+} TcPremiseRound;
+
+TcPremiseTable *tc_premise_table_new(const ProgramView *program);
+void tc_premise_table_free(TcPremiseTable *table);
+TcPremiseRound tc_premise_round(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
+                                 TcPremiseTable *table, bool witness, TcContextMoves **first, uint64_t *remaining);
+TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
+                                   TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
+                                   size_t *request, size_t *answers);
+size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request);
+TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
+                                  TcOpenScope scope);
+void tc_premise_unresolved(TcPremiseTable *table);
+
+/* A frontier over the table's certified step and equation answers. */
+typedef struct TcReachability TcReachability;
+TcReachability *tc_reachability_new(TcTerm sort, TcTerm value, TcPremiseRelation relation);
+void tc_reachability_free(TcReachability *reach);
+TcDecision tc_reachability_advance(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
+                                    TcReachability *reach, TcOpenScope scope, TcInternalPolicy internal, bool witness,
+                                    bool *advanced, uint64_t *remaining);
+size_t tc_reachability_count(const TcReachability *reach);
+TcPremiseAnswer tc_reachability_answer(TcTerms *terms, const TcReachability *reach, size_t index, TcOpenScope scope);
+
+#endif

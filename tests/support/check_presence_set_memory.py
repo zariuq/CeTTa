@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Small sets cost what they hold, however large the universe: 800 sets of
-three atoms each, kept by rows of &self, in a universe of 400,000 ids, peak
+three atoms each, kept by atoms of &self, in a universe of 400,000 ids, peak
 at most 10 MB above the same program with plain spaces (a presence bitset
 over the universe's ids costs 64 KB a set, 50 MB for the 800).
 

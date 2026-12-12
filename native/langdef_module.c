@@ -3413,8 +3413,8 @@ static bool langdef_activate_program(CettaLangDefV1 *resource,
             goto done;
         }
     }
-    space_replace_contents(space, work);
-    ok = true;
+    ok = space_replace_contents(space, work);
+    if (!ok) langdef_set_error(error, error_size, "langdef program transaction failed");
 
 done:
     if (work) {
@@ -7433,9 +7433,10 @@ static Atom *langdef_publish_values(CettaLangDefV1 *resource,
                 arena, source, "langdef import transaction failed");
         }
     }
-    space_replace_contents(space, work);
+    bool published = space_replace_contents(space, work);
     space_free(work);
     free(work);
+    if (!published) return langdef_error(arena, source, "langdef import transaction failed");
     {
         Atom *arguments[3] = {
             atom_symbol(arena, resource->name),
@@ -9539,7 +9540,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         if (!cetta_langdef_text_arg(args[1], &name))
             return atom_error(arena, head, atom_string(arena, "expected a module name"));
         CETTA_SCOPED_SPACE_OBSERVE(observation, space);
-        SpaceTheoryView theory = space_theory_view_open(space);
+        SpaceView theory = space_view(space);
         bool linking=atom_is_symbol(head,"__cetta_lib_module_link_space_v1");
         SpaceHeadSnapshot snapshot;
         ModuleWorkV1 work = {.arena = arena, .remaining = limit};
@@ -9549,7 +9550,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         SpaceReadToken version = space_read_token(theory.space);
         if (space_head_snapshot_init(theory.space, &snapshot)) {
             SpaceOccurrenceCursor cursor;
-            ok = linking ? space_occurrence_cursor_clone(&snapshot.rows, &cursor) :
+            ok = linking ? space_occurrence_cursor_clone(&snapshot.cursor, &cursor) :
                 space_head_snapshot_select(&snapshot, &requested, 1u, &cursor);
             if (ok) {
                 Atom *row;

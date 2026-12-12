@@ -121,7 +121,7 @@ CettaTensorStatus cetta_tensor_get(const CettaTensor *tensor, size_t flat,
 CettaTensorStatus cetta_tensor_view(const CettaTensor *tensor, const size_t *shape,
     const ptrdiff_t *strides, size_t rank, size_t offset, CettaTensor **out);
 CettaTensorStatus cetta_tensor_copy(const CettaTensor *tensor, CettaTensor **out);
-/* Logical row-order reshape: preserves a contiguous view's selected offset;
+/* Logical atom-order reshape: preserves a contiguous view's selected offset;
  * noncontiguous dense inputs copy, and sparse support keeps flat ordinals. */
 CettaTensorStatus cetta_tensor_reshape(const CettaTensor *tensor,const size_t *shape,
     size_t rank,CettaTensor **out);

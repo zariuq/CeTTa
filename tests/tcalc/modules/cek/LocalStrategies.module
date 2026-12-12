@@ -1,0 +1,43 @@
+Module LocalStrategies {
+  Theory Lambda() {
+    Types {
+      Term;
+    }
+    Terms {
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "App" . function:Term, argument:Term |- function argument : Term;
+      "Ok" .  |- "ok" : Term;
+    }
+    Equations {
+    }
+    Rewrites {
+      "Beta" . argument:Term |- "App"("Lam"(^.body), argument) ~> [argument/#0]body;
+    }
+  }
+  Theory Spare() {
+    Types { Value; }
+    Terms {
+      "Stop" . |- "stop" : Value;
+      Focus . seq:Value, for:Value |- "focus" seq for : Value;
+    }
+    Equations {}
+    Rewrites {}
+  }
+  Strategy ByValue for Lambda {
+    Value { Lam(_); Ok; }
+    Eval { seq App(function, argument); }
+  }
+  Strategy ByName for Lambda {
+    Value { Lam(_); Ok; }
+    Focus { App(■, _); }
+  }
+  Strategy ByName for Spare {
+    Value { Stop; } Eval {}
+  }
+  Strategy BadField for Lambda {
+    Value { Ok; } Eval { seq App(missing); }
+  }
+  Strategy Twice for Lambda { Value { Ok; } Eval {} }
+  Strategy Twice for Lambda { Value { Lam(_); Ok; } Focus {} }
+  theory Lambda()
+}

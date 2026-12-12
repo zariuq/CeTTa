@@ -100,7 +100,7 @@
 !(collapse (transform &u (, (take (k $n)) (unique (p $x))) (p $n) &u))
 !(count &u (k $n))
 
-; the template's own syntax decides how many instances a row gives
+; the template's own syntax decides how many instances a firing gives
 !(bind! &cs (new-space))
 !(bind! &cd (new-space))
 !(add-atom &cs (pair (, a b)))

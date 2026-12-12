@@ -4,8 +4,8 @@
  *   cap_tcalc CETTA PROGRAM.tcalc WORKDIR NAME CAPTURE...
  * Capture lines:  n ID CTOR KID-ID ...   a node of module data
  *                 c JUDGMENT ARG-ID ... = R   a call and its result (a node id, none, or error)
- *                 r RELATION ARITY ID ...     the relation's rows from now on
- * Per call: PROGRAM, the relations' rows and (demand CALL) run under `CETTA --lang tcalc`; every row
+ *                 r RELATION ARITY ID ...     the relation's atoms from now on
+ * Per call: PROGRAM, the relations' atoms and (demand CALL) run under `CETTA --lang tcalc`; every atom
  * (value CALL V) of the outcome is collected.  A captured error has no counterpart in the reading and
  * is counted apart.  Verdicts: agree, differ, several values, unfinished.
  */
@@ -31,7 +31,7 @@ static void puts_text(Text *b, const char *s) { put(b, s, strlen(s)); }
 typedef struct { char *ctor; int n; int *kid; char *text; } Node;
 static Node *node;
 static int nnode, capnode;
-typedef struct { char *name; int arity, nrows; int *ids; } Rel;
+typedef struct { char *name; int arity, natoms; int *ids; } Rel;
 static Rel *rel;
 static int nrel, caprel;
 
@@ -79,6 +79,7 @@ int main(int argc, char **argv) {
     for (int fi = 5; fi < argc; fi++) {
         FILE *f = fopen(argv[fi], "r");
         if (!f) { perror(argv[fi]); return 2; }
+        int initial_calls = calls;
         for (int i = 1; i < nnode; i++) { free(node[i].ctor); free(node[i].kid); free(node[i].text); }
         nnode = 1;   /* node ids start at 1; slot 0 is never used */
         for (int i = 0; i < nrel; i++) { free(rel[i].name); free(rel[i].ids); }
@@ -111,8 +112,8 @@ int main(int argc, char **argv) {
                     rel[r].ids = grow(rel[r].ids, (size_t)(count + 1) * sizeof(int));
                     rel[r].ids[count++] = atoi(k);
                 }
-                if (arity <= 0 || count % arity) { fputs("cap_tcalc: a relation line without whole rows\n", stderr); return 3; }
-                rel[r].nrows = count / arity;
+                if (arity <= 0 || count % arity) { fputs("cap_tcalc: a relation line without whole atoms\n", stderr); return 3; }
+                rel[r].natoms = count / arity;
             } else if (!strcmp(tok, "c")) {
                 calls++;
                 Text call = {0};
@@ -131,7 +132,7 @@ int main(int argc, char **argv) {
                 if (!o) { perror(path.s); return 2; }
                 fprintf(o, "%s(budget 1000000000)\n", prog);
                 for (int r = 0; r < nrel; r++)
-                    for (int w = 0; w < rel[r].nrows; w++) {
+                    for (int w = 0; w < rel[r].natoms; w++) {
                         fprintf(o, "(%s", rel[r].name);
                         for (int a = 0; a < rel[r].arity; a++) fprintf(o, " %s", text(rel[r].ids[w * rel[r].arity + a]));
                         fputs(")\n", o);
@@ -159,9 +160,14 @@ int main(int argc, char **argv) {
             }
         }
         free(line);
+        if (ferror(f)) { perror(argv[fi]); fclose(f); return 2; }
         fclose(f);
+        if (initial_calls == calls) {
+            fprintf(stderr, "cap_tcalc: no calls to compare in %s\n", argv[fi]);
+            return 2;
+        }
     }
     printf("%s: calls %d: agree %d, differ %d, several values %d, unfinished %d; captured errors %d\n",
            name, calls, agree, differ, several, unfinished, errors);
-    return differ || several || unfinished;
+    return differ || several || unfinished || errors;
 }

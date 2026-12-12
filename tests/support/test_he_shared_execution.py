@@ -24,8 +24,8 @@ CASES = [
      "!(== (dag 40 1) (dag 40 2))\n", "[True]\n[False]\n", False),
     ("duplicates", "(= (choose) 1)\n(= (choose) 1)\n(= (choose) 2)\n"
      "!(let $v (choose) ($v $v))\n", "[(1 1), (1 1), (2 2)]\n", False),
-    ("ordered-bindings", "(= (row 1) a)\n(= (row 1) a)\n(= (row 2) b)\n"
-     "!(let $v (row $k) ($k $v $k))\n", "[(1 a 1), (1 a 1), (2 b 2)]\n", True),
+    ("ordered-bindings", "(= (atom 1) a)\n(= (atom 1) a)\n(= (atom 2) b)\n"
+     "!(let $v (atom $k) ($k $v $k))\n", "[(1 a 1), (1 a 1), (2 b 2)]\n", True),
     ("caller-alias", "(= (same $x $x) ok)\n"
      "!(let $v (same $a 2) ($a $v))\n", "[(2 ok)]\n", True),
     ("caller-variable", "(= (fresh $x) (box $x $hole))\n!(fresh $caller)\n",
@@ -96,8 +96,8 @@ CASES = [
      "[7, 7, 8]\n", False),
     ("minimal-raw-delimiter-completes", "(= (code) (function (return (+ 1 2))))\n"
      "!(eval (code))\n", "[(+ 1 2)]\n", False),
-    ("match-caller-alias", "(row 1 a)\n(row 1 a)\n(row 2 b)\n"
-     "(= (select $x) (match &self (row $x $v) (let $w $v ($x $w))))\n"
+    ("match-caller-alias", "(atom 1 a)\n(atom 1 a)\n(atom 2 b)\n"
+     "(= (select $x) (match &self (atom $x $v) (let $w $v ($x $w))))\n"
      "!(let $out (select $caller) ($caller $out))\n",
      "[(1 (1 a)), (1 (1 a)), (2 (2 b))]\n", False),
     ("native-source-fault", "!(import! &self mork)\n"
@@ -110,20 +110,20 @@ CASES = [
      "first\nsecond\n[(), ()]\n", False),
     ("bind-completed-producer", "(= (producer) (let $u (println! first) 1))\n"
      "(= (producer) (let $u (println! second) 2))\n"
-     "!(bind! &kept (producer))\n! &kept\n", "first\nsecond\n[()]\n[1]\n", False),
-    ("collapse-bind-aliases", "(= (row 1) a)\n(= (row 1) a)\n(= (row 2) b)\n"
-     "!(let $pairs (collapse-bind (row $k)) "
+     "!(bind! &kept (producer))\n! &kept\n", "first\nsecond\n[(), ()]\n[2]\n", False),
+    ("collapse-bind-aliases", "(= (atom 1) a)\n(= (atom 1) a)\n(= (atom 2) b)\n"
+     "!(let $pairs (collapse-bind (atom $k)) "
      "(let $v (superpose-bind $pairs) ($k $v)))\n",
      "[(1 a), (1 a), (2 b)]\n", False),
-    ("minimal-capture-keeps-caller-alias", "(= (row 1) a)\n"
-     "(= (row 1) a)\n(= (row 2) b)\n"
-     "!(let $pairs (collapse-bind (eval (row $key))) "
+    ("minimal-capture-keeps-caller-alias", "(= (atom 1) a)\n"
+     "(= (atom 1) a)\n(= (atom 2) b)\n"
+     "!(let $pairs (collapse-bind (eval (atom $key))) "
      "(let $value (superpose-bind $pairs) ($key $value)))\n",
      "[(1 a), (1 a), (2 b)]\n", False),
-    ("minimal-capture-through-wrapper", "(= (row 1) a)\n"
-     "(= (row 1) a)\n(= (row 2) b)\n"
+    ("minimal-capture-through-wrapper", "(= (atom 1) a)\n"
+     "(= (atom 1) a)\n(= (atom 2) b)\n"
      "(= (restore $pairs) (superpose-bind $pairs))\n"
-     "!(let $pairs (collapse-bind (eval (row $key))) "
+     "!(let $pairs (collapse-bind (eval (atom $key))) "
      "(let $value (restore $pairs) ($key $value)))\n",
      "[(1 a), (1 a), (2 b)]\n", False),
     ("state-values", "!(let $n (/ 0.0 0.0) "
@@ -878,8 +878,8 @@ def main():
         # data beside its formatting, so neither consumer interprets the
         # expansion merely to compare it. Preparation before the observation
         # may choose a different fresh-name schedule.
-        expected = next(row[2] for row in CASES
-                        if row[0] == 'raw-expansion-after-failure')
+        expected = next(atom[2] for atom in CASES
+                        if atom[0] == 'raw-expansion-after-failure')
         body = '''!(let $raw (eval (_minimal-map-atom (1 2) $x (return $x)))
           (let $args (cons-atom $raw ())
             (let $rendered (format-args "{}" $args)
@@ -1052,10 +1052,10 @@ def main():
         # later alternative allocates enough to require frontier collection.
         # Both copies of each completed answer must keep the same bindings.
         source = """(= (burn $n) (if (== $n 0) 7 (burn (- $n 1))))
-(= (rows $k) (box $k $k))
-(= (rows $k) (let $u (burn 18000) (box $u $k)))
-(= (rows $k) (let $u (burn 18000) (box $u $k)))
-!(let $v (rows 7) ($v $v))
+(= (atoms $k) (box $k $k))
+(= (atoms $k) (let $u (burn 18000) (box $u $k)))
+(= (atoms $k) (let $u (burn 18000) (box $u $k)))
+!(let $v (atoms 7) ($v $v))
 """
         path = Path(directory) / "completion-bank-relocation.metta"
         path.write_text(source)

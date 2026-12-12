@@ -84,7 +84,10 @@ def main():
     # still publish every occurrence through canonical fallback; later small
     # invocations must not inherit that attempt's exhausted purse.
     environment = dict(os.environ, CETTA_GC="1", CETTA_GC_BUDGET_MB="1")
-    for language in ("he", "petta", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.binary.resolve()), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    for language in ("he", "petta") + (("prime",) if prime_built else ()):
         streams = [["(leaf)"] * count for count in (2, 32768, 2)]
         expected = "".join(
             ("\n".join(stream) if language == "petta"

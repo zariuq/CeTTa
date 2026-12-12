@@ -45,7 +45,7 @@
  *   (seal:open USER BOX KEY)      -> DATA, checking the current policy for
  *                                    the offered key at this call
  *   (seal:reader USER)            -> a facet limited to portable space reads
- *   (seal:read-space READER BOX KEY) -> portable rows of a sealed space;
+ *   (seal:read-space READER BOX KEY) -> portable atoms of a sealed space;
  *                                    USER may also make this call
  *
  * USER and ADMIN are capsules of a brand private to this module; no MeTTa
@@ -512,7 +512,7 @@ static bool op_open(Arena *a, Atom *head, Atom **args, uint32_t nargs,
     }
     Atom *result = data;
     if (read_space) {
-        /* A copy alone can retain authority hidden in a row (including a
+        /* A copy alone can retain authority hidden in an atom (including a
          * nested space). ServiceView.lean uses this same portable boundary.
          * Other holders may mutate the source; this is not a concurrent
          * transaction or a revocation of their aliases. */

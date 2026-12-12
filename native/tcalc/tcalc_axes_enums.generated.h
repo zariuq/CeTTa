@@ -2,7 +2,7 @@
 #ifndef CETTA_TCALC_AXES_ENUMS_GENERATED_H
 #define CETTA_TCALC_AXES_ENUMS_GENERATED_H 1
 
-#if defined(TcStep) || defined(TcAsk) || defined(TcStore) || defined(TcMatches) || defined(TcBackend) || defined(TcObserve)
+#if defined(TcStep) || defined(TcAsk) || defined(TcStore) || defined(TcMatches) || defined(TcBackend) || defined(TcInternalPolicy) || defined(TcObserve)
 #error an exported name is defined as a preprocessor macro
 #endif
 typedef enum {
@@ -39,6 +39,13 @@ typedef enum {
     TC_BACKEND_X86_FLAT = 1,
     TC_BACKEND_COUNT = 2
 } TcBackend;
+
+typedef enum {
+    TC_INTERNAL_PRESENTATION = 0,
+    TC_INTERNAL_EQUATIONAL = 1,
+    TC_INTERNAL_PRESENTED = 2,
+    TC_INTERNAL_COUNT = 3
+} TcInternalPolicy;
 
 typedef enum {
     TC_OBSERVE_OUTCOMES = 0,

@@ -31,8 +31,8 @@
    (case $term
      (((Syntax:Expr $children)
        (if (== $children ()) ()
-         (let $nested (foldl-atom (cdr-atom $children) () $rows $child
-                        (union-atom $rows (rule-heads:collect $child)))
+         (let $nested (foldl-atom (cdr-atom $children) () $atoms $child
+                        (union-atom $atoms (rule-heads:collect $child)))
            (case (car-atom $children)
              (((Syntax:Literal Symbol $bytes)
                (cons-atom ((binary:from-utf8 $bytes) (- (size-atom $children) 1)) $nested))
@@ -48,16 +48,16 @@
                   (not (source-context:declaration-at? $reader ":" $name $arity False)))))))))
 (= (rule-heads:constructors (Syntax:Document $version $reader $forms))
    (if (rule-heads:declarations-only? $forms)
-     (let* (($rows (foldl-atom $forms () $rows $form
+     (let* (($atoms (foldl-atom $forms () $atoms $form
                (case $form
                  (((Syntax:Form $names (Syntax:Expr ($equals (Syntax:Expr $left) $body)))
                    (if (and (source-library:literal-symbol? $equals "=") (not (== $left ())))
-                     (union-atom $rows (foldl-atom (cdr-atom $left) () $out $arg
-                       (union-atom $out (rule-heads:collect $arg)))) $rows))
-                  ($other $rows)))))
-            ($unique (foldl-atom $rows () $out $row
-               (if (binary-schema:member? $row $out) $out (cons-atom $row $out)))))
-       (filter-atom $unique $row (rule-heads:safe? $forms $reader $row))) ()))
+                     (union-atom $atoms (foldl-atom (cdr-atom $left) () $out $arg
+                       (union-atom $out (rule-heads:collect $arg)))) $atoms))
+                  ($other $atoms)))))
+            ($unique (foldl-atom $atoms () $out $atom
+               (if (binary-schema:member? $atom $out) $out (cons-atom $atom $out)))))
+       (filter-atom $unique $atom (rule-heads:safe? $forms $reader $atom))) ()))
 (= (rule-heads:pattern? $constructors $term)
    (case $term
      (((Syntax:Variable $index) True)

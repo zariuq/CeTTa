@@ -8,10 +8,10 @@
 #include <stdlib.h>
 
 static bool presentation_equation_head(Atom *atom, SymbolId *head_out) {
-    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u ||
-        !atom_is_symbol(atom->expr.elems[0], "="))
+    CettaRuleDescriptor rule;
+    if (!cetta_rule_view(atom, CETTA_RULE_SYNTAX_ORDINARY, &rule))
         return false;
-    SymbolId head = atom_head_symbol_id(atom->expr.elems[1]);
+    SymbolId head = atom_head_symbol_id(rule.head);
     if (head == SYMBOL_ID_NONE)
         return false;
     *head_out = head;
@@ -19,22 +19,20 @@ static bool presentation_equation_head(Atom *atom, SymbolId *head_out) {
 }
 
 static bool presentation_declaration_subject(Atom *atom, SymbolId *subject_out) {
-    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u ||
-        !atom_is_symbol(atom->expr.elems[0], ":") ||
-        atom->expr.elems[1]->kind != ATOM_SYMBOL)
-        return false;
-    *subject_out = atom->expr.elems[1]->sym_id;
-    return true;
+    bool compound = false;
+    return space_theory_classify_atom(atom, subject_out, &compound) ==
+               SPACE_THEORY_ATOM_TYPE_ASSIGNMENT &&
+           *subject_out != SYMBOL_ID_NONE && !compound;
 }
 
 /* The live declarations of `subject` are exactly the library's, in order. */
 static bool presentation_declarations_exact(Arena *scratch, Space *program,
-                                         SymbolId subject, Atom **library,
-                                         size_t library_len) {
+                                            SpaceTypeReading reading,
+                                            SymbolId subject, Atom **library,
+                                            size_t library_len) {
     Atom **types = NULL;
-    SpaceTheoryView view = space_theory_view_borrow(program);
-    uint32_t ntypes = space_theory_view_declared_types(
-        &view, scratch, atom_symbol_id(scratch, subject), &types);
+    uint32_t ntypes = space_declared_types(
+        program, reading, scratch, atom_symbol_id(scratch, subject), &types);
     bool exact = ntypes == library_len;
     for (size_t i = 0u; exact && i < library_len; i++)
         exact = atom_alpha_eq(types[i], library[i]->expr.elems[2]);
@@ -42,7 +40,8 @@ static bool presentation_declarations_exact(Arena *scratch, Space *program,
     return exact;
 }
 
-bool cetta_library_presentation_exact(Space *program, const char *path,
+bool cetta_library_presentation_exact(Space *program, SpaceTypeReading reading,
+                                      const char *path,
                                       const char *const *constructors,
                                       size_t nconstructors,
                                       const char *trace_tag, SpaceTheoryReads *reads) {
@@ -92,7 +91,7 @@ bool cetta_library_presentation_exact(Space *program, const char *path,
             admitted = cetta_equation_presentation_exact_atoms(
                 &scratch, program, head, eq, equations);
         admitted = admitted && presentation_declarations_exact(
-            &scratch, program, head, decl, declarations);
+            &scratch, program, reading, head, decl, declarations);
         if (!admitted && trace_tag)
             fprintf(stderr, "[%s] presentation differs at %s\n", trace_tag,
                     symbol_bytes(g_symbols, head));

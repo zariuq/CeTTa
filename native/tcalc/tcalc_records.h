@@ -10,6 +10,7 @@ typedef struct {
     uint8_t kind;
     uint8_t ground;   /* mentions no local and no unknown                       */
     uint8_t binder_flags; /* memoized by the binder walk, cleared on ID reuse */
+    uint8_t binding;      /* contains a native binding form */
     uint32_t length;  /* expression: items; symbol, string: bytes              */
     uint32_t start;   /* expression: first item; symbol, string: first byte    */
     uint32_t loose;   /* low word of the cached loose de Bruijn range */
@@ -38,6 +39,7 @@ struct TcTerms {
     size_t decided_len, decided_cap;
     bool failed;
     bool measure;
+    bool has_binding;
     uint64_t hits, misses, probes, max_probe, comparisons, collections, copied_bytes;
     uint64_t parent_hits, parent_inserts;
 };
@@ -67,27 +69,52 @@ typedef struct {
     uint32_t checks;  /* first check */
     uint32_t takes, reads, tells, check_count, makes, locals;
     uint32_t same;    /* the first rule equal to this one up to renaming      */
+    bool contextual;
+    TcDirection direction;
+    TcTerm sort, target_sort;
 } TcStoredRule;
 
-/* A state: a bag of rows (tcalc_store.c, the table of states). */
+/* A borrowed view of the declarations, separate from the term table they
+ * are interpreted in. */
+typedef struct {
+    const TcStoredRule *rule; size_t rules;
+    const TcTerm *term; size_t terms;
+    const uint64_t *check; size_t checks;
+    const char *name;
+    const struct FlatPlan *prepared; size_t prepared_count;
+    const uint32_t *plan; size_t plan_len;
+    const TcTerm *halt; size_t halts;
+    const TcContextPort *port; size_t ports;
+    const TcCollectionLaw *collection; size_t collections;
+    const TcConstructor *constructor; size_t constructors;
+    TcCancellation cancellation;
+    bool contextual;
+    bool equations;
+    const TcTerm *relation; size_t relations;
+    TcTerm proof_assumptions;  /* local premises of the current open proof */
+} ProgramView;
+
+ProgramView tc_program_view(const TcProgram *program);
+
+/* A state: a bag of atoms (tcalc_store.c, the table of states). */
 typedef struct {
     uint64_t hash;        /* its identity hash                                      */
-    uint64_t sum;         /* the sum of its rows of fixed terms' hashes, a copy
+    uint64_t sum;         /* the sum of its atoms of fixed terms' hashes, a copy
                              counted each time                                       */
-    uint32_t rows;        /* its rows of fixed terms: a map of (run, row) -> copies */
-    uint32_t size;        /* its rows, copies counted                               */
-    uint32_t loose, looses;  /* its rows with unknowns, canonical: in the loose pool */
+    uint32_t atoms;       /* its atoms of fixed terms: a map (run, atom) -> copies  */
+    uint32_t size;        /* its atoms, copies counted                              */
+    uint32_t loose, looses;  /* its atoms with unknowns, canonical: in the loose pool */
     uint32_t unknowns;    /* the unknowns they mention: 0 .. unknowns-1             */
     uint32_t parent;      /* the state it was made from, UINT32_MAX none            */
-    uint32_t diff, diffs; /* its rows of fixed terms changed from the parent's: the
-                             diffs (row, copies added) pairs from word diff of the
+    uint32_t diff, diffs; /* its atoms of fixed terms changed from the parent's: the
+                             diffs (atom, copies added) pairs from word diff of the
                              diff pool                                              */
 } TcState;
 
-/* A match at a state: a rule and the rows it selects for its take and read
- * patterns; whether it is admitted on its own, and then the state its firing
- * reaches on its own.  Each match is met once, as the interpretation counts
- * matches (TcMatches). */
+/* A match at a state: a rule and the occurrences it selects for its take and
+ * read patterns; whether it is admitted on its own, and then the state its
+ * firing reaches on its own.  Each match is met once, as the interpretation
+ * counts matches (TcMatches). */
 typedef struct {
     uint32_t rule;
     uint32_t start;       /* its selection in the selection pool: takes, then reads */

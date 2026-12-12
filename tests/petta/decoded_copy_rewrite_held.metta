@@ -1,10 +1,10 @@
 ; One state atom rewritten (argv 1) times while older decoded copies stay
-; live through the whole loop: a row the run read before the loop and keeps
+; live through the whole loop: an atom the run read before the loop and keeps
 ; until after it, and a generator suspended on its first answer with its
 ; second still to give.  The epochs holding them stay; the loop's are freed.
 !(bind! &st (new-space))
 !(bind! &keep (new-space))
-!(add-atom &keep (K (kept row (part 1) (part 2) (part 3))))
+!(add-atom &keep (K (kept atom (part 1) (part 2) (part 3))))
 !(add-atom &keep (G 1 (first payload a b c)))
 !(add-atom &keep (G 2 (second payload d e f)))
 (= (st-set $k $v)

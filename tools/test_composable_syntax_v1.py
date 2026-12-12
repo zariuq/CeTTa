@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Public syntax-value lifecycle and refusal controls, without private calls."""
 import argparse
+import functools
 import json
 import os
 from pathlib import Path
@@ -227,11 +228,19 @@ def program():
     return '!(import! &self langdef)\n' + '\n'.join(queries) + '\n', count
 
 
+@functools.cache
+def prime_built(binary):
+    """Prime is opt-in (ENABLE_LANG_PRIME=1): its lanes run in a binary built with it."""
+    probe = subprocess.run([str(binary), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    return b'Prime is not built into this binary' not in probe.stderr
+
+
 def run(binary, scratch):
     source, count = program()
     path = scratch / 'composable-syntax-client.metta'
     path.write_text(source)
-    for language, profile in [('prime', None), ('he', 'extended'), ('petta', 'extended')]:
+    lanes = [('he', 'extended'), ('petta', 'extended')]
+    for language, profile in ([('prime', None)] if prime_built(binary) else []) + lanes:
         command = [str(binary), '--lang', language]
         if profile:
             command += ['--profile', profile]

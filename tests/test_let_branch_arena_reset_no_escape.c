@@ -8,7 +8,7 @@
  * scratch after the effect commits is sound and caps peak scratch at O(1).
  *
  * This probe simulates N branches: mark the scratch arena, build heavy scratch
- * plus a row atom, store the row in a native Space, then reset the scratch to
+ * plus an atom atom, store the atom in a native Space, then reset the scratch to
  * the mark.  After all resets, every stored atom must still be queryable, and
  * the per-branch scratch peak must be O(1) in N.  A second check confirms the
  * unit atom is stable across resets when hash-consing is active.
@@ -81,11 +81,15 @@ void space_match_backend_note_native_shadow_add(Space *s, AtomId atom_id,
     (void)atom_idx;
 }
 void space_match_backend_note_remove(Space *s) { (void)s; }
-void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
+void space_match_backend_note_replace(Space *s, CettaIndex raw,
+                                      AtomId old_id, AtomId new_id) {
+    (void)s; (void)raw; (void)old_id; (void)new_id;
+}
+void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_atom,
                                           AtomId removed_id,
                                           CettaIndex moved_from,
                                           AtomId moved_id) {
-    (void)s; (void)removed_row; (void)removed_id; (void)moved_from; (void)moved_id;
+    (void)s; (void)removed_atom; (void)removed_id; (void)moved_from; (void)moved_id;
 }
 void space_match_native_note_indexed_query(Space *space) { (void)space; }
 void space_query_conjunction(Space *s, Arena *a, Atom **patterns,
@@ -414,18 +418,18 @@ int main(void) {
         ArenaMark mark = arena_mark(&scratch);
 
         /* Heavy per-branch scratch: substitution body, intermediates. */
-        Atom *row = atom_expr3(&scratch,
+        Atom *atom = atom_expr3(&scratch,
                                atom_symbol_id(&scratch, friend),
                                atom_symbol_id(&scratch, sam),
                                atom_int(&scratch, i));
         for (int k = 0; k < 16; k++) {
-            Atom *junk = atom_expr2(&scratch, row, atom_int(&scratch, k));
+            Atom *junk = atom_expr2(&scratch, atom, atom_int(&scratch, k));
             (void)atom_expr2(&scratch, junk, junk);
         }
 
-        /* The effect: store the row into the native space (deep-copies into
+        /* The effect: store the atom into the native space (deep-copies into
          * the persistent term universe, NOT into `scratch`). */
-        space_add(&space, row);
+        space_add(&space, atom);
 
         /* Sample per-branch scratch peak right before the reset. */
         if (scratch.live_bytes > peak_branch_live)
@@ -436,7 +440,7 @@ int main(void) {
         /* --- end simulated let-direct branch --- */
     }
 
-    /* Survival: every stored row must still be present and queryable after all
+    /* Survival: every stored atom must still be present and queryable after all
      * the per-branch resets. */
     assert(space_length64(&space) == (CettaCount)N);
     int checked = 0;

@@ -12,7 +12,10 @@ binary = str(args.binary.resolve())
 tests = Path(__file__).resolve().parents[1]
 source = (tests / "prepared_pure_dispatch_authority.metta").read_text()
 
-for dialect in ("he", "prime"):
+# Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+prime = subprocess.run([binary, "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+prime_built = b"Prime is not built into this binary" not in prime.stderr
+for dialect in ("he",) + (("prime",) if prime_built else ()):
     result = subprocess.run([binary, "--lang", dialect, "-e", source],
                             capture_output=True, text=True, timeout=30)
     expected = (tests / f"prepared_pure_dispatch_authority.{dialect}.expected").read_text()
@@ -36,4 +39,4 @@ result = subprocess.run([binary, "--lang", "petta", "-e", source],
                         capture_output=True, text=True, timeout=30)
 expected = (tests / "prepared_pure_dispatch_authority.petta.expected").read_text()
 assert (result.returncode, result.stdout, result.stderr) == (0, expected, ""), result
-print("PASS: HE/Prime dispatch, PeTTa static refusals, builtin calls and ordinary occurrences")
+print(f"PASS: {'HE/Prime' if prime_built else 'HE'} dispatch, PeTTa static refusals, builtin calls and ordinary occurrences")

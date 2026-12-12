@@ -1,9 +1,9 @@
-; Reads alone do not make a program confluent.  The row (row $x) is still
-; open: reading it as (row a) decides $x = a, and reading it as (row b)
+; Reads alone do not make a program confluent.  The atom (slot $x) is still
+; open: reading it as (slot a) decides $x = a, and reading it as (slot b)
 ; decides $x = b.  Even with a set store, the two firings end in two outcomes;
-; a single fixpoint needs ground rows that no firing refines.
+; a single fixpoint needs ground atoms that no firing refines.
 (step one)
 (store set)
-(row $x)
-(rule pick-a (read (row a)) (make (chosen a)))
-(rule pick-b (read (row b)) (make (chosen b)))
+(slot $x)
+(rule pick-a (read (slot a)) (make (chosen a)))
+(rule pick-b (read (slot b)) (make (chosen b)))

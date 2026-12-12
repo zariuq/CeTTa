@@ -85,11 +85,11 @@ static void representation_facts(const char *bytes) {
     CHECK(small_copy->ground.sval != small->ground.sval && atom_eq(small, small_copy));
     Atom *large = atom_string_n(&source, bytes, 4096u);
     CHECK(atom_string_storage_references_test(large) == 1u);
-    Atom *row = atom_expr2(&source, large, small);
-    CHECK(!(row->structural_facts & ATOM_STRUCTURAL_STRING_STORAGE));
-    Atom *suffix = atom_expr_suffix(&source, row, 1u);
+    Atom *atom = atom_expr2(&source, large, small);
+    CHECK(!(atom->structural_facts & ATOM_STRUCTURAL_STRING_STORAGE));
+    Atom *suffix = atom_expr_suffix(&source, atom, 1u);
     CHECK(!(suffix->structural_facts & ATOM_STRUCTURAL_STRING_STORAGE));
-    Atom *copy = atom_deep_copy(&destination, row);
+    Atom *copy = atom_deep_copy(&destination, atom);
     CHECK(copy && !(copy->structural_facts & ATOM_STRUCTURAL_STRING_STORAGE));
     CHECK(copy->expr.elems[0]->ground.sval == large->ground.sval);
     Atom *empty = atom_string_n(&source, "", 0u);

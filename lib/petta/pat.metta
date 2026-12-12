@@ -5,8 +5,8 @@
 (: pat:solve (-> Atom Atom Atom))
 (: pat:apply (-> %Undefined% Atom Atom))
 (: pat:view (-> %Undefined% Atom))
-; Each query returns (pat:hit rows witness), with one
-; (pat:row occurrence original instantiated) per premise, in source order.
+; Each query returns (pat:hit atoms witness), with one
+; (pat:atom occurrence original instantiated) per premise, in source order.
 (: pat:query (-> %Undefined% Atom Atom Atom))
 (: pat:match% (-> %Undefined% Atom Atom %Undefined%))
 (: pat:%match (-> %Undefined% Atom Atom Atom %Undefined%))

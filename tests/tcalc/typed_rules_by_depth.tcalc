@@ -1,5 +1,5 @@
 ; Forward chaining over typed rules, on the knowledge base of the forward
-; chaining test of the DTL chainer (trueagi-io/chaining, dtl/tests).  A row
+; chaining test of the DTL chainer (trueagi-io/chaining, dtl/tests).  An atom
 ; (: PROOF PROPOSITION) is a proof; a rule is read off its type, here
 ; (-> (→ $p $q) $p $q): its premises are read, its conclusion is made, and the
 ; proof made is the rule applied to the proofs read.

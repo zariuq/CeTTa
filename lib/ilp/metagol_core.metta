@@ -120,21 +120,21 @@
 
 ; Frozen facts are ordered occurrences, not a set. Only preparation in the
 ; pruning library grants permission to use their closed-data failure guards.
-(= (mil:fact-outputs $rows $program $input)
-   (if (== $rows ()) (superpose ())
-     (case (car-atom $rows)
+(= (mil:fact-outputs $facts $program $input)
+   (if (== $facts ()) (superpose ())
+     (case (car-atom $facts)
        (((MIL.Edge $name $source $output)
          (if (and (mil:same-atom $program $name) (mil:same-atom $input $source))
            $output (superpose ())))
-        ($invalid-row (superpose ()))))))
-(= (mil:fact-outputs $rows $program $input)
-   (if (== $rows ()) (superpose ()) (mil:fact-outputs (cdr-atom $rows) $program $input)))
+        ($invalid-fact (superpose ()))))))
+(= (mil:fact-outputs $facts $program $input)
+   (if (== $facts ()) (superpose ()) (mil:fact-outputs (cdr-atom $facts) $program $input)))
 
 ; A concrete semantic constructor uses ordinary structural dispatch.
-(= (mil:run (MIL.FrozenFacts $rows) $program $input)
-   (mil:fact-outputs $rows $program $input))
-(= (mil:run (MIL.FrozenFacts $rows) (MIL.HO1 MIL.MapOp $program) $input)
-   (mil:map-run (MIL.FrozenFacts $rows) $program $input))
+(= (mil:run (MIL.FrozenFacts $facts) $program $input)
+   (mil:fact-outputs $facts $program $input))
+(= (mil:run (MIL.FrozenFacts $facts) (MIL.HO1 MIL.MapOp $program) $input)
+   (mil:map-run (MIL.FrozenFacts $facts) $program $input))
 
 ; Primitive fallbacks come last. Fact-backed relations are the preferred
 ; representation for genuinely relational BK because absence then means zero
@@ -267,19 +267,19 @@
 ; executable background. Declaration occurrences retain their multiplicity.
 (= (mil:typed-vocabulary $bias)
    (case $bias
-     (((MIL.TypeVocabulary $rows) (MIL.TypeVocabulary $rows))
+     (((MIL.TypeVocabulary $facts) (MIL.TypeVocabulary $facts))
       ($space
-       (let $rows (collapse
+       (let $facts (collapse
          (match $space (: $program (MIL.Rel $source $target))
-           (MIL.TypeRow $program (MIL.Rel $source $target))))
-         (MIL.TypeVocabulary $rows))))))
-(= (mil:typed-rows $rows $program $type)
-   (if (== $rows ()) (superpose ())
-     (case (mil:typed-row-result (car-atom $rows) $program $type)
+           (MIL.TypeFact $program (MIL.Rel $source $target))))
+         (MIL.TypeVocabulary $facts))))))
+(= (mil:typed-facts $facts $program $type)
+   (if (== $facts ()) (superpose ())
+     (case (mil:typed-fact-result (car-atom $facts) $program $type)
        (((MIL.Selected $selected) $selected) ($not-a-declaration (superpose ()))))))
-(= (mil:typed-rows $rows $program $type)
-   (if (== $rows ()) (superpose ()) (mil:typed-rows (cdr-atom $rows) $program $type)))
-(= (mil:typed-row-result (MIL.TypeRow $program $type) $program $type) (MIL.Selected $program))
+(= (mil:typed-facts $facts $program $type)
+   (if (== $facts ()) (superpose ()) (mil:typed-facts (cdr-atom $facts) $program $type)))
+(= (mil:typed-fact-result (MIL.TypeFact $program $type) $program $type) (MIL.Selected $program))
 
 ; Normalize the input skeleton before retaining its structural generator.
 ; Reflection on arbitrary input syntax stays at this preparation boundary.

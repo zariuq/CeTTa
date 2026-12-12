@@ -32,7 +32,7 @@ typedef struct {
     Bindings *items;
     size_t len;
     size_t cap;
-} MatchRowsV1;
+} MatchSolutionsV1;
 
 typedef enum {
     SOURCE_FACTOR_BTM_V1 = 0,
@@ -530,7 +530,7 @@ static bool select_directive(
 static bool support_match_atom(SupportSpaceV1 *space, Atom *pattern,
                                Atom *target, Bindings *bindings) {
     CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
-    /* MM2 rows are open relational terms, not ground database records.  Each
+    /* MM2 solutions are open relational terms, not ground database records.  Each
      * use receives a fresh variable scope, including two factors that reuse
      * the same support atom. */
     Atom *fresh_target = atom_has_vars(target)
@@ -540,30 +540,30 @@ static bool support_match_atom(SupportSpaceV1 *space, Atom *pattern,
                match_atoms(pattern, fresh_target, bindings, space->arena);
 }
 
-static void match_rows_free(MatchRowsV1 *rows) {
-    if (!rows)
+static void match_solutions_free(MatchSolutionsV1 *matches) {
+    if (!matches)
         return;
-    for (size_t index = 0u; index < rows->len; index++)
-        bindings_free(&rows->items[index]);
-    free(rows->items);
-    memset(rows, 0, sizeof(*rows));
+    for (size_t index = 0u; index < matches->len; index++)
+        bindings_free(&matches->items[index]);
+    free(matches->items);
+    memset(matches, 0, sizeof(*matches));
 }
 
-static bool match_rows_append(MatchRowsV1 *rows, const Bindings *bindings,
+static bool match_solutions_append(MatchSolutionsV1 *matches, const Bindings *bindings,
                               char *error, size_t error_size) {
-    if (rows->len == rows->cap) {
-        size_t next = rows->cap ? rows->cap * 2u : 16u;
-        if (next < rows->cap || next > SIZE_MAX / sizeof(*rows->items))
+    if (matches->len == matches->cap) {
+        size_t next = matches->cap ? matches->cap * 2u : 16u;
+        if (next < matches->cap || next > SIZE_MAX / sizeof(*matches->items))
             return runtime_error(error, error_size,
                                  "support-transform match bag is too large");
-        rows->items = cetta_realloc(rows->items, next * sizeof(*rows->items));
-        rows->cap = next;
+        matches->items = cetta_realloc(matches->items, next * sizeof(*matches->items));
+        matches->cap = next;
     }
-    bindings_init(&rows->items[rows->len]);
-    if (!bindings_clone(&rows->items[rows->len], bindings))
+    bindings_init(&matches->items[matches->len]);
+    if (!bindings_clone(&matches->items[matches->len], bindings))
         return runtime_error(error, error_size,
                              "cannot retain a support-transform match");
-    rows->len++;
+    matches->len++;
     return true;
 }
 
@@ -635,10 +635,10 @@ static bool match_input_recurse(
     SupportSpaceV1 *space, const InputViewV1 *input,
     const size_t *candidates, size_t candidate_count,
     CettaExprIndex position, Bindings *bindings,
-    MatchRowsV1 *rows, char *error, size_t error_size) {
+    MatchSolutionsV1 *matches, char *error, size_t error_size) {
     CettaExprLen factor_count = input->input->expr.len - 1u;
     if (position == factor_count)
-        return match_rows_append(rows, bindings, error, error_size);
+        return match_solutions_append(matches, bindings, error, error_size);
 
     SourceFactorKindV1 kind;
     Atom *pattern = NULL;
@@ -674,7 +674,7 @@ static bool match_input_recurse(
         if (matched) {
             bool ok = match_input_recurse(
                 profile, space, input, candidates, candidate_count,
-                position + 1u, &next, rows, error, error_size);
+                position + 1u, &next, matches, error, error_size);
             bindings_free(&next);
             if (!ok)
                 return false;
@@ -687,7 +687,7 @@ static bool match_input_recurse(
 
 static bool collect_matches(
     const CettaGsltSupportTransformProfileV1 *profile,
-    SupportSpaceV1 *space, const InputViewV1 *input, MatchRowsV1 *rows,
+    SupportSpaceV1 *space, const InputViewV1 *input, MatchSolutionsV1 *matches,
     char *error, size_t error_size) {
     size_t candidate_count = 0u;
     size_t *candidates = present_indices_sorted(space, &candidate_count);
@@ -695,7 +695,7 @@ static bool collect_matches(
     bindings_init(&empty);
     bool ok = match_input_recurse(
         profile, space, input, candidates, candidate_count, 0u,
-        &empty, rows, error, error_size);
+        &empty, matches, error, error_size);
     bindings_free(&empty);
     free(candidates);
     return ok;
@@ -784,21 +784,21 @@ static bool prepare_staged_sinks_v1(
 }
 
 static bool stage_outputs_v1(
-    SupportSpaceV1 *space, const MatchRowsV1 *rows,
+    SupportSpaceV1 *space, const MatchSolutionsV1 *matches,
     StagedSinkV1 *sinks, size_t sink_count,
     char *error, size_t error_size) {
-    for (size_t row_index = 0u; row_index < rows->len; row_index++) {
+    for (size_t solution_index = 0u; solution_index < matches->len; solution_index++) {
         for (size_t sink_index = 0u;
              sink_index < sink_count; sink_index++) {
             StagedSinkV1 *sink = &sinks[sink_index];
             Atom *instantiated = NULL;
             if (sink->kind == SINK_GROUP_CARDINALITY_V1) {
                 Atom *parts[3] = {
-                    bindings_apply(&rows->items[row_index], space->arena,
+                    bindings_apply(&matches->items[solution_index], space->arena,
                                    sink->body),
-                    bindings_apply(&rows->items[row_index], space->arena,
+                    bindings_apply(&matches->items[solution_index], space->arena,
                                    sink->group_counter),
-                    bindings_apply(&rows->items[row_index], space->arena,
+                    bindings_apply(&matches->items[solution_index], space->arena,
                                    sink->group_witness),
                 };
                 if (parts[0] && parts[1] && parts[2])
@@ -806,12 +806,12 @@ static bool stage_outputs_v1(
             } else if (sink->kind ==
                        SINK_EVALUATE_PROJECT_PURE_F64_V1) {
                 Atom *result_template = bindings_apply(
-                    &rows->items[row_index], space->arena, sink->body);
+                    &matches->items[solution_index], space->arena, sink->body);
                 Atom *pattern = bindings_apply(
-                    &rows->items[row_index], space->arena,
+                    &matches->items[solution_index], space->arena,
                     sink->evaluation_pattern);
                 Atom *call = bindings_apply(
-                    &rows->items[row_index], space->arena,
+                    &matches->items[solution_index], space->arena,
                     sink->evaluation_call);
                 Atom *value = NULL;
                 CettaGsltPureOutcomeV1 outcome = call
@@ -839,7 +839,7 @@ static bool stage_outputs_v1(
                     continue;
             } else {
                 instantiated = bindings_apply(
-                    &rows->items[row_index], space->arena, sink->body);
+                    &matches->items[solution_index], space->arena, sink->body);
             }
             if (!instantiated)
                 return runtime_error(
@@ -892,18 +892,18 @@ static bool finalize_group_cardinality_v1(
         SupportEntryV1 *entry = &sink->staged.entries[staged_index];
         if (!entry->present)
             continue;
-        Atom *row = entry->atom;
-        if (!row || row->kind != ATOM_EXPR || row->expr.len != 3u) {
+        Atom *atom = entry->atom;
+        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u) {
             cardinality_groups_free_v1(groups, group_count);
             return runtime_error(error, error_size,
-                                 "group-cardinality staging row is malformed");
+                                 "group-cardinality staging solution is malformed");
         }
         size_t group_index = 0u;
         while (group_index < group_count &&
                !(atom_eq(groups[group_index].result_template,
-                         row->expr.elems[0]) &&
+                         atom->expr.elems[0]) &&
                  atom_eq(groups[group_index].counter,
-                         row->expr.elems[1])))
+                         atom->expr.elems[1])))
             group_index++;
         if (group_index == group_count) {
             if (group_count == group_cap) {
@@ -920,12 +920,12 @@ static bool finalize_group_cardinality_v1(
             }
             CardinalityGroupV1 *group = &groups[group_count++];
             memset(group, 0, sizeof(*group));
-            group->result_template = row->expr.elems[0];
-            group->counter = row->expr.elems[1];
+            group->result_template = atom->expr.elems[0];
+            group->counter = atom->expr.elems[1];
             group->witnesses.arena = space->arena;
         }
         if (!support_add(&groups[group_index].witnesses,
-                         row->expr.elems[2], error, error_size)) {
+                         atom->expr.elems[2], error, error_size)) {
             cardinality_groups_free_v1(groups, group_count);
             return false;
         }
@@ -1024,10 +1024,10 @@ static bool execute_one(
         return true;
     }
 
-    MatchRowsV1 rows = {0};
-    if (!collect_matches(profile, space, &directive.input, &rows,
+    MatchSolutionsV1 matches = {0};
+    if (!collect_matches(profile, space, &directive.input, &matches,
                          error, error_size)) {
-        match_rows_free(&rows);
+        match_solutions_free(&matches);
         return false;
     }
     StagedSinkV1 *sinks = NULL;
@@ -1036,20 +1036,20 @@ static bool execute_one(
             profile, space, &directive.output, &sinks, &sink_count,
             error, error_size) ||
         !stage_outputs_v1(
-            space, &rows, sinks, sink_count, error, error_size)) {
+            space, &matches, sinks, sink_count, error, error_size)) {
         staged_sinks_free_v1(sinks, sink_count);
-        match_rows_free(&rows);
+        match_solutions_free(&matches);
         return false;
     }
     space->entries[directive.entry_index].present = false;
     if (!apply_staged_outputs_v1(
             space, sinks, sink_count, error, error_size)) {
         staged_sinks_free_v1(sinks, sink_count);
-        match_rows_free(&rows);
+        match_solutions_free(&matches);
         return false;
     }
     staged_sinks_free_v1(sinks, sink_count);
-    match_rows_free(&rows);
+    match_solutions_free(&matches);
     *moved = true;
     return true;
 }

@@ -49,8 +49,8 @@ int main(void) {
     Atom **facets = service.term->expr.elems;
     Atom *space = eval_new_managed_space(&session->space, &arena);
     assert(space && space->kind == ATOM_GROUNDED && space->ground.gkind == GV_SPACE);
-    Atom *row = atom_symbol(&arena, "entry");
-    assert(space_admit_scoped_atom(space->ground.ptr, &arena, row));
+    Atom *atom = atom_symbol(&arena, "entry");
+    assert(space_admit_scoped_atom(space->ground.ptr, &arena, atom));
     CettaCallOutcome box = call(&arena, "__cetta_lib_seal_lock",
         (Atom *[]){facets[3], key.term, space}, 3);
     assert(box.kind == CETTA_CALL_VALUE && box.term);
@@ -65,7 +65,7 @@ int main(void) {
     CettaCallOutcome retry = call(&arena, "__cetta_lib_seal_read-space", request, 3);
     assert(retry.kind == CETTA_CALL_VALUE && retry.term && retry.term->kind == ATOM_EXPR);
     assert(retry.term->expr.len == 2 && atom_is_symbol(retry.term->expr.elems[0], "seal:snapshot"));
-    assert(atom_eq(retry.term->expr.elems[1], row));
+    assert(atom_eq(retry.term->expr.elems[1], atom));
     assert(call(&arena, "__cetta_lib_seal_read-space", request, 3).kind == CETTA_CALL_RAISED);
 
     arena_free(&arena);

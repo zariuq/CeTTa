@@ -56,7 +56,7 @@ assert run([actual, 'payload.data', '--source-origin', 'λ'], 'relative-negative
 
 for directory in (logical, physical):
     (directory / 'consumer.metta').write_text('!(import! &self ' + str(original) + ')\n')
-text = '(Row one)\n(Row one)\n!(import! &self consumer)\n!(collapse (match &self (Row $x) $x))\n'
+text = '(Record one)\n(Record one)\n!(import! &self consumer)\n!(collapse (match &self (Record $x) $x))\n'
 original.write_text(text)
 actual.write_text(text)
 expected = compare('module-identity-authored-duplicates', [original], [actual], [(0, original)])

@@ -41,13 +41,15 @@ typedef struct RcInstanceApi {
     int (*ctor_arg_sort)(int ctor, int i);               /* the sort of a constructor's child i */
     void (*run_begin)(void);
     void (*run_end)(void);
+    void (*reset)(void);                                 /* rewind young space within a run (rc_runtime_reset) */
     void (*free_store)(void);                            /* free the interning store and the constants */
     void (*retain)(size_t bytes);                        /* young memory kept from run to run (rc_runtime_retain) */
     struct T *(*call)(int judgment, struct T **args);    /* NULL: no result */
     /* as call, but the frames the run leaves stay pending above stop_mark (stopped or ended) */
     struct T *(*start)(int judgment, struct T **args);
-    int (*view)(int sort, struct T *x, struct T **kids); /* the value's constructor and children */
+    int (*view)(int sort, struct T *x, struct T **kids); /* -1 on a wrong constructor; NULL kids reads only the tag */
     bool (*value_u64)(int sort, struct T *x, uint64_t *v);
+    struct T *(*value_of_u64)(int sort, uint64_t v);
     bool (*value_bytes)(int sort, struct T *x, const uint8_t **p, size_t *n);
     struct T *(*bytes_input)(const uint8_t *b, size_t n); /* the run's input as a slices value */
     /* the items of a value (rc_value_items), or of whole consecutive elements of a list
@@ -68,6 +70,17 @@ typedef struct RcInstanceApi {
     const size_t *depth;
     void (*pend_drop)(size_t depth);                     /* forget the frames above depth */
     struct T *(*pend_apply)(size_t mark, struct T *v);   /* apply the frames above mark to v, the newest first */
+    /* read up to cap pending frames from `from` matching wrapper `w` whose first two arguments are
+     * u64 values of sorts (s0, s1) directly into out0/out1; returns number of frames read (stops on mismatch) */
+    size_t (*pend_u64_2)(size_t from, int w, int s0, int s1, uint64_t *out0, uint64_t *out1, size_t cap);
+    /* read up to cap elements from a 3-ary cons list `*cur` matching `cons_ctor(v0:s0, v1:s1, tail)`
+     * directly into out0/out1, advancing `*cur` past the read elements; returns elements read */
+    size_t (*list_u64_2)(int list_sort, struct T **cur, int cons_ctor, int s0, int s1,
+                         uint64_t *out0, uint64_t *out1, size_t cap);
+    /* read up to cap elements from a 2-ary cons list `*cur` matching `cons_ctor(v0:s0, tail)`
+     * directly into out0, advancing `*cur` past the read elements; returns elements read */
+    size_t (*list_u64_1)(int list_sort, struct T **cur, int cons_ctor, int s0,
+                         uint64_t *out0, size_t cap);
 } RcInstanceApi;
 
 #endif

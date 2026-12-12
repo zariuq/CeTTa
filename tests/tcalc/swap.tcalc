@@ -1,6 +1,6 @@
 ; Two cells exchange their values.  Each rule takes its own cell and reads the
 ; other's old value.  Only a step whose members are each enabled on their own
-; (synchronous) can do both at once, since each reads the row the other takes:
+; (synchronous) can do both at once, since each reads the atom the other takes:
 ; it alone swaps.  Fired one at a time, the first move overwrites a value the
 ; second needed, and the second never fires.
 (a 1 old) (b 2 old)

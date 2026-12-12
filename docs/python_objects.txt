@@ -2,7 +2,7 @@ Python objects and streams
 ==========================
 
 The explicitly imported py library exposes synchronous Python protocols in
-PeTTa and HE, in Python-enabled executables and the cetta Python package.
+PeTTa and HE, in executables built with CPython and the cetta Python package.
 Arbitrary MeTTa symbols never trigger implicit Python lookup.
 
     !(import! &self (library py))

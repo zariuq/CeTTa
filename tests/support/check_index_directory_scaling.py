@@ -4,7 +4,7 @@
 Every head is asked by the same bound column, then all heads are revisited
 in rounds: the space builds the column's index once, however many heads
 ask, and each lookup finds it within the allowance.  Adds of every head
-then update that one index once each.  The fixture retains native rows so
+then update that one index once each.  The fixture retains native atoms so
 the relation shortcut cannot bypass the directory. Event counters must
 establish that the intended route ran.
 Usage: check_index_directory_scaling.py CETTA_WITH_RUNTIME_STATS
@@ -55,7 +55,7 @@ def run(binary, heads, updates=False):
         raise SystemExit(f"FAIL: {heads} heads built {builds} indexes; one index "
                          f"of a kind serves every head")
     if updates:
-        visits = counters.get("match-position-index-append-row", 0)
+        visits = counters.get("match-position-index-append-occurrence", 0)
         if not 0 < visits <= 2 * heads:
             raise SystemExit(f"FAIL: {heads} adds of every head: {visits} index updates, "
                              f"{builds} builds; at most two updates per add without rebuilding")

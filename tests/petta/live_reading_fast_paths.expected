@@ -55,3 +55,6 @@ true
 (TranslatedInstalled 7)
 (TypingFields (: 20 T))
 (Destination 5)
+(CertifiedBehind (box27 9))
+(Front (pair28 (late28) true))
+(AfterGoal (pair29 true 9))

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from test_composable_syntax_v1 import form, lets, operand, origin, parts, rule, text
+from test_composable_syntax_v1 import form, lets, operand, origin, parts, prime_built, rule, text
 from test_lbnf_values_v1 import CFLEX, headed, library_import, lower_read, output_values
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,7 +61,7 @@ def main():
             form("langdef:load-syntax-gslt-parser", "$stored-syntax")), '"line\\n"'),
     ]
     count = 0
-    for language in ("prime", "he", "petta"):
+    for language in (("prime",) if prime_built(binary) else ()) + ("he", "petta"):
         for name, load, sample in cases:
             path = output / f"{language}-{name}.tpp"
             source = library_import() + "!" + lets([

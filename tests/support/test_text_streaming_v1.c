@@ -106,8 +106,8 @@ int main(void) {
             (Atom *[]){buffer, atom_string(&arena, pieces[i]), atom_bool(&arena, i == 2u)});
         check(atom_eq(fused, collected));
         check(atom_eq(advanced, collected->expr.elems[2]));
-        for (Atom *rows = collected->expr.elems[1]; !atom_is_symbol(rows, "LNil"); rows = rows->expr.elems[2]) {
-            Atom *record = rows->expr.elems[1];
+        for (Atom *atoms = collected->expr.elems[1]; !atom_is_symbol(atoms, "LNil"); atoms = atoms->expr.elems[2]) {
+            Atom *record = atoms->expr.elems[1];
             const char *expected[] = {"first", "", "last"};
             check(number < 3u && same_bytes(record->expr.elems[2], expected[number], strlen(expected[number])));
             check(record->expr.elems[1]->ground.ival == (int64_t)++number);
@@ -128,7 +128,7 @@ int main(void) {
         Atom *segments = invoke(&current, "line-segments", (Atom *[]){atom_string_n(&current, part, sizeof(part)), atom_false(&current)});
         Atom *collected = invoke(&current, "collect-lines", (Atom *[]){long_buffer, segments, atom_false(&current)});
         check(atom_is_symbol(collected->expr.elems[1], "LNil"));
-        /* Keep the pending graph, without retaining superseded output rows. */
+        /* Keep the pending graph, without retaining superseded output atoms. */
         if (i % 64u == 63u) {
             long_buffer = atom_deep_copy(&next, collected->expr.elems[2]);
             arena_free(&current);

@@ -246,7 +246,7 @@ static bool dense_read_rows(CettaDenseQuery *query, Space *space,
     const CettaDenseRelation *bits = space_dense_relation(space, relation->head);
     if (bits) {
         DenseBitsReader reader = {query, relation};
-        return space_dense_head_rows_absent(space, relation->head) &&
+        return space_dense_head_occurrences_absent(space, relation->head) &&
             cetta_dense_relation_each(bits, CETTA_DENSE_ANY, CETTA_DENSE_ANY,
                                       dense_read_pair, &reader);
     }

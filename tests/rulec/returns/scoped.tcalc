@@ -1,0 +1,33 @@
+(store set)
+(prefix "scoped_")
+(signature
+  (ctor Box 1 :sort Expr :fields (Expr) :abs)
+  (ctor Other 1 :sort Expr :fields (Expr) :abs))
+(mode branches (in $mode $x) (out $one $two))
+(mode closes (in $mode) (out $closure) export)
+(mode checked (in $mode) (out $value $evidence))
+(state-token ticket 2)
+(store-map published)
+
+(infer agree --- (branches Same $x (Box $x) (Box $x)))
+(infer disagree --- (branches Different $x (Box $x) (Other $x)))
+(infer abstract-pair
+  (fresh $x (branches $mode $x ($Body $x) ($Body $x)))
+  ---
+  (closes $mode (a. ($Body a))))
+(infer to-return (closes $mode $body) --- (checked $mode $mode $body))
+
+(admit receive-proof
+  (take (ticket $grant $nonce))
+  (read (receive $grant $nonce $mode $value $proof))
+  (checked $mode $value (x. ($Body x)))
+  (check (= $proof (x. ($Body x))))
+  ---
+  (ticket $grant (s $nonce))
+  (published $nonce $proof))
+(admit rotate-grant
+  (take (ticket $old $nonce))
+  (read (rotate $old $new))
+  (check (/= $old $new))
+  ---
+  (ticket $new $nonce))

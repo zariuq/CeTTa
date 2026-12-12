@@ -19,10 +19,10 @@ uint32_t cetta_pattern_operation_arity(SymbolId head);
 CettaTermMatchStatus cetta_pattern_bind_many(Arena *arena,
     const CettaTermMatchPair *pairs, size_t count, BindingsBuilder *builder);
 /* Publish a completed retrieval into the calling dialect's environment.
- * A converse retrieval binds only its explicit stored-row output; identity
+ * A converse retrieval binds only its explicit stored-atom output; identity
  * constraints retain every protected query variable during publication. */
 CettaTermMatchStatus cetta_pattern_bind_retrieval(Arena *arena,
-    Atom *patterns, Atom *rows, Atom *stored_output, bool conjunction,
+    Atom *patterns, Atom *atoms, Atom *stored_output, bool conjunction,
     BindingsBuilder *builder);
 bool cetta_pattern_module_call(CettaLibraryContext *context, Space *space,
     Arena *arena, Atom *head, Atom **arguments, uint32_t count, CettaCallOutcome *out);

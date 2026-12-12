@@ -1,9 +1,9 @@
-; A two-take rule fires where a join match finds its rows, right after a
-; removal settled the space: the marks it left reached the live rows, so the
-; rows were contracted and the space's indexes carried over.  The second
-; take's reader begins while the first one's is open, and reads the rows as
-; they stand.  The space keeps more than a handful of rows, and the first
-; take's pattern is one the space selects by another index.
+; A two-take rule fires where a join match finds its atoms, right after a
+; removal settled the space: the marks it left reached the live occurrences,
+; so the occurrences were contracted and the space's indexes carried over.
+; The second take's reader begins while the first one's is open, and reads
+; the atoms as they stand.  The space keeps more than a handful of atoms, and
+; the first take's pattern is one the space selects by another index.
 !(import! &self (library lib_transform))
 (= (seen $x) (saw $x))
 !(bind! &p (new-space))
@@ -60,7 +60,7 @@
 !(add-atom &p (alt (s (s (s (s z)))) (v 17) h2))
 !(add-atom &p (alt (s (s z)) (v 18) h0))
 !(add-atom &p (alt (s (s (s z))) (v 19) h1))
-; a read of the rows the second take reads, before the removal
+; a read of the atoms the second take reads, before the removal
 !(warm (sort-atom (collapse (transform &p (alt (s $d) $w $h) (seen $d)))))
 !(remove-atom &p (junk $i))
 !(join (sort-atom (collapse (match &p (, (st on (s $d) $x) (alt (s $d) $w $h)) $d))))

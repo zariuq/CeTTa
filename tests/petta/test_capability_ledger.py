@@ -115,7 +115,7 @@ def main() -> None:
         "--ledger",
         default="tests/petta/unsupported/capabilities.tsv",
     )
-    parser.add_argument("--without-python", action="store_true")
+    parser.add_argument("--without-cpython", action="store_true")
     arguments = parser.parse_args()
 
     root = Path(__file__).resolve().parents[2]
@@ -182,7 +182,7 @@ def main() -> None:
         )
 
         positive_contract = positive_expected
-        if arguments.without_python and capability == "foreign-language modules":
+        if arguments.without_cpython and capability == "foreign-language modules":
             positive_contract = repository_path(
                 root,
                 "tests/petta/unsupported/python_bridge.inert.expected",
@@ -206,7 +206,7 @@ def main() -> None:
             "negative",
         )
 
-    if arguments.without_python:
+    if arguments.without_cpython:
         print(
             "PASS: 13 PeTTa capability clusters have positive contracts; "
             "foreign syntax is inert without an adapter; all 14 have "

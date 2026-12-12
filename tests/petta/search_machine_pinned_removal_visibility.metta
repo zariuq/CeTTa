@@ -5,25 +5,25 @@
 
 ; The first removal consumes both copies; the pinned read still answers its
 ; second occurrence, whose removal finds nothing.
-!(add-atom &pinned-duplicates (row same))
-!(add-atom &pinned-duplicates (row same))
-!(let $value (match &pinned-duplicates (row $_) (row $_))
+!(add-atom &pinned-duplicates (atom same))
+!(add-atom &pinned-duplicates (atom same))
+!(let $value (match &pinned-duplicates (atom $_) (atom $_))
       (let $removed (remove-atom &pinned-duplicates $value) (removed $removed)))
 !(test (collapse (get-atoms &pinned-duplicates)) ())
 
-; The listing inside the continuation omits the removed rows.
-!(add-atom &pinned-listing (row same))
-!(add-atom &pinned-listing (row same))
+; The listing inside the continuation omits the removed atoms.
+!(add-atom &pinned-listing (atom same))
+!(add-atom &pinned-listing (atom same))
 !(add-atom &pinned-listing (other keep))
-!(let $value (match &pinned-listing (row $_) (row $_))
+!(let $value (match &pinned-listing (atom $_) (atom $_))
       (let $removed (remove-atom &pinned-listing $value)
            (seen (collapse (get-atoms &pinned-listing)))))
 
-; A removed row that is added back appears once.
-!(add-atom &pinned-readd (row a))
-!(let $value (match &pinned-readd (row $x) $x)
-      (let $removed (remove-atom &pinned-readd (row a))
-           (let $added (add-atom &pinned-readd (row a))
+; A removed atom that is added back appears once.
+!(add-atom &pinned-readd (atom a))
+!(let $value (match &pinned-readd (atom $x) $x)
+      (let $removed (remove-atom &pinned-readd (atom a))
+           (let $added (add-atom &pinned-readd (atom a))
                 (listed (collapse (get-atoms &pinned-readd))))))
 
 ; A removed equation takes no part in a later call.

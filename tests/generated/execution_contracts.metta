@@ -40,15 +40,15 @@
   ((joined n0 v0) (joined n1 v1)))
 
 ; A template running get-atoms is relational: the pull declines
-; and the oracle answers per row.
+; and the oracle answers per solution.
 !(collapse
   (match &effect-space (left $name $key)
     (get-atoms &effect-space)))
 
 ; A cyclic substitution is additive zero, not a transport fault.
-!(bind! &row-space (new-space pathmap))
-!(add-atom &row-space (edge $stored $stored))
-!(add-atom &row-space (edge a (f a)))
+!(bind! &solution-space (new-space pathmap))
+!(add-atom &solution-space (edge $stored $stored))
+!(add-atom &solution-space (edge a (f a)))
 !(assertEqualToResult
-  (collapse (match &row-space (edge $query (f $query)) (ok $query)))
+  (collapse (match &solution-space (edge $query (f $query)) (ok $query)))
   (((ok a))))

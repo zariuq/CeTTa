@@ -1,0 +1,9 @@
+true
+true
+(Split immediate ("Clean") declined ("Written") exhausted)
+(Split immediate ("Clean") declined ("Written") exhausted)
+(Split preview ("Clean") declined ("Clean") exhausted)
+(UnitSlices ("Clean") ("Written") exhausted)
+(Whole declined ("Written"))
+(WorkCut ("Clean") declined ("Written") stale)
+(Replacement stale ("Clean"))

@@ -2,7 +2,7 @@
 -- outer to a and the inner to b; an application of a term that is no abstraction is an application
 -- of $eval.
 Module Chains {
-  Theory Chains() {
+  Theory Abstractions() {
     Types { Term; }
     Terms {
       "A" .  |- "a" : Term;
@@ -14,6 +14,18 @@ Module Chains {
     }
     Rewrites {
       "Beta2" . a:Term, b:Term |- "App2"("Lam2"(f), a, b) ~> (subst (subst f a) b);
+    }
+  }
+  -- Object application retains its two term arguments as syntax.
+  Theory Application() {
+    Abstractions()
+    Terms { "Invoke" . g:Term, a:Term |- "invoke" g a : Term; }
+    Rewrites { ObjectApp : "Invoke"(g, a) ~> "App"(g, a); }
+  }
+  -- The raw evaluator accepts this form. In a typed application g needs an arrow.
+  Theory Chains() {
+    Abstractions()
+    Rewrites {
       "Opaque" . g:Term, a:Term |- "App"(g, a) ~> (subst g a);
     }
   }

@@ -618,7 +618,6 @@ bool cetta_gslt_composition_build_v1(
     char *error, size_t error_size) {
     GsltCompositionBuilderV1 builder = {0};
     GsltNameSetV1 presentation_names = {0};
-    GsltNameSetV1 rewrite_names = {0};
     bool ok = false;
 
     if (composition_out == NULL || presentations == NULL ||
@@ -629,9 +628,16 @@ bool cetta_gslt_composition_build_v1(
     if (error != NULL && error_size > 0u)
         error[0] = '\0';
     for (size_t index = 0u; index < presentation_count; index++) {
-        if (!gslt_collect_presentation_v1(
-                &builder, presentations[index], &presentation_names,
-                &rewrite_names, error, error_size))
+        /* a rule is named within its presentation: two presentations may each
+         * have a rule of one name, told apart by the presentation each rewrite
+         * carries (a composition of separately authored modules, such as a
+         * language's stages compiled into one program) */
+        GsltNameSetV1 rewrite_names = {0};
+        bool collected = gslt_collect_presentation_v1(
+            &builder, presentations[index], &presentation_names,
+            &rewrite_names, error, error_size);
+        free(rewrite_names.slots);
+        if (!collected)
             goto done;
     }
     *composition_out = builder.value;
@@ -639,7 +645,6 @@ bool cetta_gslt_composition_build_v1(
     ok = true;
 
 done:
-    free(rewrite_names.slots);
     free(presentation_names.slots);
     cetta_gslt_composition_free_v1(&builder.value);
     return ok;

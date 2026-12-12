@@ -1,0 +1,51 @@
+Module ConditionalImages {
+  Theory Signature() {
+    Types { Term; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      Pair . l:Term, r:Term |- "pair" l r : Term;
+      Probe . x:Term |- "probe" x : Term;
+      Measured . x:Term |- "measured" x : Term;
+      Ready . x:Term |- "ready" x : Term;
+      Gate . x:Term |- "gate" x : Term;
+      Waiting . x:Term |- "waiting" x : Term;
+      Done . x:Term |- "done" x : Term;
+      Hidden . x:Term |- "hidden" x : Term;
+      PartlySeen . x:Term |- "partly-seen" x : Term;
+      Seen . x:Term |- "seen" x : Term;
+      Box . ^v.f:[Term -> Term] |- "box" f : Term;
+    }
+    Rewrites { Beneath : if P ~> Q then "Box"(^.P) ~> "Box"(^.Q); }
+  }
+  Theory Source() {
+    Signature()
+    Equations { Expose . x:Term | "Allowed"(x) |- "Hidden"(x) = "Seen"(x); }
+    Rewrites {
+      Inspect . y:Term |- "Probe"("Pair"("A",y)) ~> "Ready"("Pair"("A",y));
+      Cross . x:Term | "Allowed"(x), scopedStep([Term], Term,
+        "Probe"("Pair"(x,#0)), "Ready"("Pair"(x,#0))) |- "Gate"(x) ~> "Done"(x);
+    }
+  }
+  Theory Target() {
+    Signature()
+    Equations {
+      FirstLook . value:Term | "Allowed"(value) |- "Hidden"(value) = "PartlySeen"(value);
+      LastLook . value:Term | "Allowed"(value) |- "PartlySeen"(value) = "Seen"(value);
+    }
+    Rewrites {
+      Measure . y:Term |- "Probe"("Pair"("A",y)) ~> "Measured"("Pair"("A",y));
+      Validate . y:Term |- "Measured"("Pair"("A",y)) ~> "Ready"("Pair"("A",y));
+      Start . value:Term | "Allowed"(value) |- "Gate"(value) ~> "Waiting"(value);
+      Release . value:Term | scopedPath([Term], Term, "Probe"("Pair"(value,#0)), "Ready"("Pair"(value,#0))),
+        scopedPath([Term], Term, "Probe"("Pair"(value,#0)), "Ready"("Pair"(value,#0)))
+        |- "Waiting"(value) ~> "Done"(value);
+    }
+  }
+  Theory Later(base:Target) {
+    base
+    Replacements { Done => Completed . x:Term |- "completed" x : Term; }
+  }
+  Theory Extended() { Later(Target()) }
+  theory Source()
+}

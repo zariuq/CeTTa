@@ -21,7 +21,8 @@ bool cetta_patterns_overlap(Atom *left, Atom *right);
 
 /* A native library specializes the literal, authored heads. When the
  * head participates in a space equation, leave its interpretation to the
- * dialect. Otherwise inspect both kinds of visible function definitions. */
+ * dialect. Otherwise inspect both kinds of visible function definitions.
+ * The caller may use the borrowed cursor only when this returns true. */
 bool cetta_presentation_open_cursor(Space *space, SymbolId head, SpaceEquationCursor *cursor);
 
 /* Whether the equations `space` holds for the head `head_name` are exactly

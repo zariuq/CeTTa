@@ -108,8 +108,11 @@ def main():
     expected_rows = ['(Row ' + ' '.join(expectations[i:i + 10]) + ')'
                      for i in range(0, len(expectations), 10)]
     total = 0
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
     for language, profile in [('petta', None), ('petta', 'extended'),
-                              ('he', 'extended'), ('prime', None)]:
+                              ('he', 'extended')] + ([('prime', None)] if prime_built else []):
         for reference in (False, True):
             module = '(library postings)' if language.startswith('petta') else 'postings'
             kind = 'reference' if reference else 'native'
@@ -171,9 +174,9 @@ def main():
         ($mutated (add-atom $source (Block ("after") 0 2))))
    (== (postings:inspect-table $snapshot) (("before" ((0 (1)))))))
 '''
-    # Exact constructor matching ignores a wrong-width row; the optimized
+    # Exact constructor matching ignores a wrong-width atom; the optimized
     # attempt must decline before publishing, then the authored projection
-    # observes only valid rows. Both shorter and longer rows are adversarial.
+    # observes only valid atoms. Both shorter and longer atoms are adversarial.
     for row in ['(Block ("bad") 0)', '(Block ("bad") 0 1 extra)',
                 '(Block ("bad") 0 1 extra more)']:
         space_source += f'''!(let* (($s (new-space))

@@ -1,1 +1,1 @@
-(tcalc:gslt-refused "the variables of a rule have no unique sort" (row "Open" (illSorted "x" (tbase "Elem") (tbase "Proc"))))
+(tcalc:gslt-refused "the variables of a rule have no unique sort" (declaration "Open" (illSorted "x" (tbase "Elem") (tbase "Proc"))))

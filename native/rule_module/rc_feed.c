@@ -109,7 +109,7 @@ static void rf_child(RbRow *w, int i, int s) {
     }
     if (w->nil[i] < 0 || w->cons[i] < 0) {
         fprintf(stderr, "rc_feed: child %d of %s, of sort %s, holds no operand (a number, a byte string or a list of numbers)\n",
-                i, rc_ctor_name[w->ctor], rc_sort_name[s]);
+                i, rc_ctor_name(w->ctor), rc_sort_name(s));
         exit(3);
     }
     w->how[i] = rc_ctor_arity[w->cons[i]] == 2 ? RB_LIST1 : RB_LIST2;
@@ -132,7 +132,7 @@ static void rf_setup(const RcFeed *f) {
     rf.k_wcons = rf_reader_ctor("WordsCons"); rf.k_wnil = rf_reader_ctor("WordsNil"); rf.k_pairs = rf_reader_ctor("BPairs");
     rf.k_pcons = rf_reader_ctor("PairsCons"); rf.k_pnil = rf_reader_ctor("PairsNil"); rf.k_pair = rf_reader_ctor("BPair");
     rf.stream_sort = -1;
-    for (int s = 0; s < rc_nsorts; s++) if (!strcmp(rc_sort_name[s], f->stream_sort)) rf.stream_sort = s;
+    for (int s = 0; s < rc_nsorts; s++) if (!strcmp(rc_sort_name(s), f->stream_sort)) rf.stream_sort = s;
     if (rf.stream_sort < 0) { fprintf(stderr, "rc_feed: no sort %s\n", f->stream_sort); exit(3); }
     for (size_t i = 0; i < sizeof rf.row_of / sizeof rf.row_of[0]; i++) rf.row_of[i] = -1;
     free(rf.rows);

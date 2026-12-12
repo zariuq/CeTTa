@@ -1,3 +1,4 @@
+; source-digest 051b41c6f293190a10a78c6d713462944ab6b7f1cbe0ee719e64826346bc515e
 (wire-module "HOLRStream" "Format")
 (TypeDecl "Bit" CarrierAst)
 (TypeDecl "Byte" CarrierAst)

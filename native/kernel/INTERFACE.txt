@@ -15,11 +15,11 @@ imports or callbacks does not mean zero host work: indexing, interning,
 successor construction, allocation and publication remain C services.
 
 C uses independent C algorithms. x86 executes prelinked images compiled from
-the authored p1 programs and the direct assembly batch entry described below.
+the authored t-ISA programs and the direct assembly batch entry described below.
 The production library contains no t-ISA interpreter.
 The integration exposes no interpreter switch, component flag or fallback.
 Its policy and observation controls use independent C oracles. The compiler
-reference model is confined to the vendored compiler development checks. Hybrid
+reference model is confined to the matching library's development checks. Hybrid
 currently uses C for scalar matching, general construction and prepared rule
 batches: the assembly batch has not beaten equally prepared C consistently.
 Grounded
@@ -87,7 +87,7 @@ explicit custody can retain plans through the public interface.
 
 tcalc's unifier and term builder
 --------------------------------
-tcalc's x86 kernel is two p1 programs over tcalc's own term store
+tcalc's x86 kernel is two t-ISA programs over tcalc's own term store
 (tcalc_bridge.h, tcalc_native.c): native_tcunify (tcunify.metta) solves one
 equation as unify_c does, and native_tcbuild (tcbuild.metta) lists how to
 make terms with the assignments applied, as resolve_from and close_from make
@@ -152,7 +152,7 @@ effects never retries through another implementation.
 
 Qualification
 -------------
-The vendored source package and authored component inputs are hash-pinned.
+The authored component inputs are hash-pinned (IMAGES.json).
 Startup compares linked code against its expected image. Development checks
 compare IR emission against those bytes. Normal builds
 need no neighboring tcalc checkout. Image regeneration is a development task.

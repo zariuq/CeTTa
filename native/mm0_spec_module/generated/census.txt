@@ -1,0 +1,104 @@
+rule census of Spec, theory Spec
+
+sorts 95; constructors 758 (data 297, judgments 461); rules 1167; premises 1225
+mode: every judgment (in, ..., in) -> out; every premise source has its inputs bound (checked)
+judgments det 226 (541 rules), semidet 235 (626 rules); groups covering every input 389 of 461
+share of rules in det judgments: 46.4%; judgments whose determinism is not established (an overlap not shown exclusive): 0 (0 rules)
+premises with a refutable target (a constructor pattern or a bound variable that can fail): 1 of 1225
+premise targets that test a variable already bound (an equality test): 0
+overlapping left sides in one judgment: 0 pairs; shown exclusive by their premises: 0 (by lockstep targets 0, by evaluated guards 0); not shown: 0
+relation premises (queries of the module's relations): 0, of which 0 bind a variable; judgments with one that binds (possibly several answers): 0
+rules whose last premise is a tail call: 479; recursive judgments (self or mutual): 172
+rules in functional form (calls nested in a right side or a premise's arguments, read call by value): 524, their calls made premises: 1177
+rules whose recursion passes its result to a wrapper (tail recursion modulo the wrapper: the wrapper's frame pushed, no C stack): 0
+
+dispatch-group sizes (rules per judgment): 1:127 2:242 3:46 4-5:24 6-9:9 10-16:8 17-32:4 >32:1
+
+largest dispatch groups:
+  judgment                         rules arity    class  nodes  tests max-test argument sorts
+  next.decl.disp                      58     7  semidet     83     24        4 Kw,Bool,SortMods,Want,Bytes,Bytes,SpecState
+  lex.kw.2                            21     3      det     22      1        1 Kw,Bytes,Bytes
+  lex.prec.max                        21     2      det     23      2        2 KwRes,Bytes
+  next.decl.mods.1                    21     8  semidet     44     23        3 KwRes,Nat,Bool,Bool,Bool,Bool,Want,SpecState
+  stmt.simple-nota.4                  21     6  semidet     24      3        3 KwRes,Nat,Nat,Kw,Bytes,SpecState
+  check.expr.step                     16     5  semidet     28     12        5 UCmdList,SExprList,SExprList,Table,CeMeta
+  dflag.or                            16     2  semidet     60     43        7 Nat,Nat
+  nib.nat                             16     1      det     17      1        1 Nibble
+  nib4                                16     4      det     31     15        4 Bit,Bit,Bit,Bit
+  spec.check-utf8.loop                14     3      det     28     14       11 Bool,Bytes,Bytes
+  parse.step                          13     5  semidet     42     28        8 ParseMode,Bytes,ExprSort,FrameList,ParseCtx
+  nat.sub-ascii0                      10     1  semidet     56     45        7 Nat
+  spec.check-nul                      10     1      det     20     10       10 Bytes
+  nat.add.c                            9     2      det     13      4        2 Nat,Nat
+  nat.cmp.go                           9     3      det     13      4        2 Nat,Nat,Cmp
+  dflag.has-right                      7     1      det     10      3        2 Nat
+  nat.add                              7     2      det     10      3        2 Nat,Nat
+  parse.binders.addv1                  6     5  semidet     19     12        8 BinderNameList,GrpCtx,BinderHdr,BinderAcc,SpecState
+  parse.binders.addv2                  6     6  semidet     24     17       10 Bool,Nat,BinderNameList,GrpCtx,BinderGrp,SpecState
+  parse.binders.grp                    6     3  semidet     14      8        5 BinderNamesRes,BinderGrp,SpecState
+  stmt.simple-nota.pref                6     6  semidet     21     14        7 Cell,Nat,Nat,Nat,Nat,SpecState
+  tr.set                               6     3      det      9      3        2 Trie,Nat,Cell
+  bytes.take                           5     2  semidet      8      3        2 Nat,Bytes
+  deep.eq                              5     1      det     10      5        4 ExprPairList
+  parse.arrow.1                        5     4  semidet     17     12        5 Bool,BinderHdr,BinderAcc,SpecState
+
+premise data flow: 555 later premises read an earlier premise's output, 134 read only the left side; at most 60 premises in a rule
+
+judgments whose arguments are names or numerals only (candidates for native primitives):
+  dflag.or                     numerals   16 rules  (semidet)
+  nat.sub-ascii0               numerals   10 rules  (semidet)
+  nat.add.c                    numerals    9 rules  (det)
+  nat.add                      numerals    7 rules  (det)
+  nat.pred                     numerals    4 rules  (semidet)
+  nat.inc                      numerals    3 rules  (det)
+  byte.to-nat                  names+nums   1 rules  (det)
+  coe.idx                      numerals    1 rules  (det)
+  const.app-prec               numerals    1 rules  (det)
+  const.prec-lim               numerals    1 rules  (det)
+  const.prec-max               numerals    1 rules  (det)
+  const.prec-max-m1            numerals    1 rules  (det)
+  nat.mul10                    numerals    1 rules  (det)
+  nat.mul128                   numerals    1 rules  (det)
+  nat.mul16                    numerals    1 rules  (det)
+
+justified blocks (the judgment's rules are the contract):
+  block                  judgment                   rules  label    implementation                 justification
+  natural order          nat.cmp                        1  proved   (nat-order cmp.lt cmp.eq cmp.gt) natCmp_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t order
+  natural equality       nat.eq                         1  proved   (equal bool.t bool.f)          natEq_iff (MM0/RuleModuleBindings.lean); trusted: immediate equality
+  natural less           nat.lt                         1  proved   (nat-lt bool.t bool.f)         natLt_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t order
+  natural less-equal     nat.le                         1  proved   (nat-le bool.t bool.f)         natLe_binding (HOLLight/RuleModuleByteScans.lean); trusted: uint64_t order
+  natural increment      nat.inc                        3  proved   (nat-succ)                     natInc_iff (MM0/RuleModuleBindings.lean); checked at run time: immediate range
+  natural pred           nat.pred                       4  proved   (nat-pred)                     natPred_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t predecessor
+  natural addition       nat.add                        7  proved   (nat-add)                      natAdd_iff (MM0/RuleModuleBindings.lean); checked at run time: immediate range
+  byte to nat            byte.to-nat                    1  proved   (word-to-nat)                  wordToNat_binding (HOLLight/RuleModuleByteScans.lean); trusted: immediate word representation
+  bitset push            bn.push                        3  proved   (nat-push-bit)                 dsPush_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat
+  bitset or              bn.or                          3  proved   (nat-or)                       dsOr_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat
+  bitset eq              bn.eq                          4  proved   (equal bool.t bool.f)          dsEq_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat canonical uniqueness
+  bitset inc             bn.inc                         3  proved   (nat-succ)                     natInc_binding (HOLLight/RuleModuleReader.lean); trusted: rc_bignat
+  symbol order           sym.cmp                        4  proved   (bytes-order cmp.lt cmp.eq cmp.gt) bytesOrder_binding (HOLLight/RuleModuleComponents.lean); trusted: rc_bytes_cmp
+  symbol eq              sym.eq                         1  proved   (equal bool.t bool.f)          bytesEq_binding (HOLLight/RuleModuleComponents.lean); trusted: rc_intern_bytes identity
+  bytes eq               bytes.eq                       4  proved   (bytes-equal bool.t bool.f)    bytesEqual_binding (HOLLight/RuleModuleReader.lean); trusted: rc_sl_equal
+  slice to bytes         bytes.to-sym                   2  proved   (slice-to-bytes)               sliceToBytes_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_intern_bytes
+  bytes take             bytes.take                     5  proved   (bytes-take take.ok take.need) bytesTakeNat_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_slices
+  bytes take to sym      bytes.take-sym                 1  proved   (bytes-take-bytes)             bytesTakeBytes_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_slices, rc_intern_bytes
+  reject NUL byte        spec.check-nul                10  proved   (bytes-reject-byte 0x00 bc.ok bc.err err.nul) bytesRejectByte_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_find_byte
+  UTF-8 and blank check  spec.check-utf8                1  proved   (bytes-check-utf8 0x0000000000003a00 0x0 bc.ok bc.err err.bad-ws err.bad-utf8) bytesCheckUtf8_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_check_utf8
+  skip math blanks       ws.math                        2  proved   (bytes-drop-while 0x0000000100000400 0x0 0x0 0x0) bytesDropWhile_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_span_mask
+  skip comment body      bytes.drop-non-nl              2  proved   (bytes-drop-while 0xfffffffffffffbff 0xffffffffffffffff 0xffffffffffffffff 0xffffffffffffffff) bytesDropWhile_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_find_byte
+  span ident bytes       bytes.span-ident               2  proved   (bytes-span 0x03ff000000000000 0x07fffffe87fffffe 0x0 0x0 bp.mk) bytesSpan_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_span_mask
+  span new-tok bytes     bytes.span-new-tok             2  proved   (bytes-span 0xffffffeefffffbff 0xffffffffffffffff 0xffffffffffffffff 0xffffffffffffffff bp.mk) bytesSpan_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_span_mask
+  table empty            tbl.empty                      1  proved   (table-empty)                  emptyTable_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c
+  table get              tbl.get                        1  proved   (table-get)                    tableGet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
+  table put              tbl.put                        1  proved   (table-put)                    tablePut_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
+  table set              tbl.set                        1  proved   (table-set)                    tableSet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
+  table next             tbl.next                       1  proved   (table-next)                   tableNext_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
+  symmap get             sm.get                         2  proved   (symmap-get on.none on.some)   strSymMapGet_refines (HOLLight/RuleModuleSymMap.lean); trusted: rc_symmap.c; checked at run time: linear version
+  symmap put             sm.put                         2  proved   (symmap-put)                   strSymMapPut_refines, strSymMapPut_equiv_inorder (HOLLight/RuleModuleSymMap.lean); trusted: rc_symmap.c; checked at run time: linear version
+sorts with a native representation: 7
+  Byte       word_3
+  Bytes      slices_4
+  Sym        bytes
+  Nat        nat
+  BNat       binary_9
+  SymMap     symmap
+  Table      table

@@ -11,9 +11,9 @@
 ; The rewritten program imports lib_transform, lib_petta_by_transform and this
 ; library (for code that is built and run at run time).
 ;
-;   (match S P T)         (let True (to:read S (quote P)) T): a read whose row of
+;   (match S P T)         (let True (to:read S (quote P)) T): a read whose tuple of
 ;                         bindings the caller binds, then T as written
-;   (add-atom S A)        (to:add-atom S A): an empty row that makes A
+;   (add-atom S A)        (to:add-atom S A): an empty solution that makes A
 ;   (remove-atom S A)     (to:remove-atom S A): one firing that takes every match
 ;   (get-atoms S)         (to:get-atoms S)
 ;                         (with &self written for S: to:read-own, to:add-own,
@@ -23,7 +23,7 @@
 ;                         and one equation of F for its arity that reads the
 ;                         rule heads
 ;
-; A firing hands the caller a row of bindings as data and the caller binds them,
+; A firing hands the caller a tuple of bindings as data and the caller binds them,
 ; so a value is never evaluated again and a held position holds the value.
 ;
 ; The program's own space is a store of its atoms, &pt-own: its facts, its
@@ -31,11 +31,11 @@
 ; names that store (but for import!, which loads into the host's &self); an
 ; equation added to it or removed from it is also defined or undefined.  An
 ; equation or a declaration is kept there as (pt:own ATOM), because a host may
-; take a bare equation row in any space for a definition; match and get-atoms
+; take a bare equation atom in any space for a definition; match and get-atoms
 ; on the store see the atom as written.  The host's &self holds the libraries
 ; and the compiled equations, which are no atoms of the program.  A library
 ; imported as written sees the host's &self, and a function as written that
-; is handed the store sees the kept rows.
+; is handed the store sees the kept atoms.
 ;
 ; What stays with the evaluator: the order in which a call's arguments are
 ; evaluated, binding (let, let*), branching (if, case), choice (superpose,
@@ -57,9 +57,9 @@
 ;   (let* ((P E) ...) B)  the lets, nested
 ;   (if C T E)            (to:k SITE V ... (== C True)) with one equation for
 ;                         True and one for False
-;   (case E ((P B) ...))  (to:k SITE V ... E) with one equation for each row;
-;                         every row but the last cuts, so the first row whose
-;                         pattern meets the value is the one taken.  A row
+;   (case E ((P B) ...))  (to:k SITE V ... E) with one equation for each branch;
+;                         every branch but the last cuts, so the first branch whose
+;                         pattern meets the value is the one taken.  A branch
 ;                         (Empty B) is a second alternative, taken when no
 ;                         value of E stored the form's mark
 ;   (superpose (a b ...)) (to:k SITE V ...) with one equation for each element
@@ -259,7 +259,7 @@
           (to:list3 $head (to:list2 to:execution-space $space) $item)))
       ($other (to:application $head $e)))))
 
-; A read: the firing answers the row of the pattern's bindings and pt:read binds
+; A read: the firing answers the tuple of the pattern's bindings and pt:read binds
 ; them in the caller; the template is then ordinary code.
 (= (to:match $e)
    (let ($match $space $pattern $template) $e
@@ -461,43 +461,43 @@
              (to:list1 (to:list3 == (to:expression $condition) True))))
          (to:list3 $if (to:expression $condition) (to:expression $then)))))
 
-; (to:rows PLAIN EMPTY): the rows without the Empty row, and (to:some BODY) for
-; the first Empty row, or to:none.
-(= (to:case-rows $rows)
-   (if (== $rows ()) (to:rows () to:none)
-     (let ($row $more) (decons-atom $rows)
-       (let (to:rows $plain $empty) (to:case-rows $more)
-         (if (== (car-atom $row) Empty)
-             (to:rows $plain (to:list2 to:some (to:second $row)))
-             (to:rows (cons-atom $row $plain) $empty))))))
+; (to:branches PLAIN EMPTY): the branches without the Empty branch, and (to:some BODY) for
+; the first Empty solution, or to:none.
+(= (to:case-branches $branches)
+   (if (== $branches ()) (to:branches () to:none)
+     (let ($branch $more) (decons-atom $branches)
+       (let (to:branches $plain $empty) (to:case-branches $more)
+         (if (== (car-atom $branch) Empty)
+             (to:branches $plain (to:list2 to:some (to:second $branch)))
+             (to:branches (cons-atom $branch $plain) $empty))))))
 
-; Every row but the last cuts once its pattern has met the value.
-(= (to:case-equations $site $variables $rows)
-   (if (== $rows ()) done
-     (let ($row $more) (decons-atom $rows)
-       (let* (($body (to:second $row))
+; Every branch but the last cuts once its pattern has met the value.
+(= (to:case-equations $site $variables $branches)
+   (if (== $branches ()) done
+     (let ($branch $more) (decons-atom $branches)
+       (let* (($body (to:second $branch))
               ($code (if (== $more ()) $body (to:list3 progn (quote (cut)) $body)))
-              ($_one (to:lift! (to:list3 = (to:k-head $site $variables (to:list1 (car-atom $row)))
+              ($_one (to:lift! (to:list3 = (to:k-head $site $variables (to:list1 (car-atom $branch)))
                                            $code))))
          (to:case-equations $site $variables $more)))))
 
-(= (to:case-written $case $expression $rows)
-   (to:list3 $case (to:expression $expression) (to:pairs $rows)))
+(= (to:case-written $case $expression $branches)
+   (to:list3 $case (to:expression $expression) (to:pairs $branches)))
 
-; With a row (Empty BODY) the key's values are still met one at a time: each
-; value stores a mark and is then offered to the other rows; a second
+; With a branch (Empty BODY) the key's values are still met one at a time: each
+; value stores a mark and is then offered to the other branches; a second
 ; alternative, tried when the values are done, runs BODY if the mark is not
 ; stored.  The key is then code of a generated function, so a key that cuts is
 ; left as written.
-(= (to:case-lifted $case $expression $rows)
-   (let (to:rows $plain $empty) (to:case-rows $rows)
+(= (to:case-lifted $case $expression $branches)
+   (let (to:branches $plain $empty) (to:case-branches $branches)
      (if (== $empty to:none)
-         (if (== $plain ()) (to:case-written $case $expression $rows)
+         (if (== $plain ()) (to:case-written $case $expression $branches)
            (let* (($site (to:site))
                   ($variables (to:variables-of $plain))
                   ($_defined (to:case-equations $site $variables $plain)))
              (to:k-head $site $variables (to:list1 (to:expression $expression)))))
-         (if (to:cuts $expression) (to:case-written $case $expression $rows)
+         (if (to:cuts $expression) (to:case-written $case $expression $branches)
            (let* (((to:some $body) $empty)
                   ($mark (to:variable))
                   ($value (to:variable))
@@ -512,11 +512,11 @@
                      (to:list4 let pt:absent (to:list2 pt:unmarked $mark) $body))))))))))
 
 (= (to:case $e)
-   (let ($case $expression $rows) $e
-     (if (== (get-metatype $rows) Expression)
-         (if (and (to:lifts branching $rows) (to:all-pairs $rows))
-             (to:case-lifted $case $expression $rows)
-             (to:case-written $case $expression $rows))
+   (let ($case $expression $branches) $e
+     (if (== (get-metatype $branches) Expression)
+         (if (and (to:lifts branching $branches) (to:all-pairs $branches))
+             (to:case-lifted $case $expression $branches)
+             (to:case-written $case $expression $branches))
          $e)))
 
 ;; ---- statements -------------------------------------------------------------------
@@ -682,18 +682,18 @@
 ; A form of the program is an atom of its own store.  An equation is also
 ; compiled and a declaration is also given to the host; any other atom is kept
 ; in the own store only.
-(= (to:own-row $form)
+(= (to:own-atom $form)
    (if (to:rewrites space) (to:print-query (to:list3 add-atom &pt-own (to:kept $form))) skipped))
 
 (= (to:fact $form)
-   (if (to:rewrites space) (to:own-row $form) (to:print $form)))
+   (if (to:rewrites space) (to:own-atom $form) (to:print $form)))
 
 (= (to:statement-static $form)
    (if (to:symbol-headed $form)
        (case (to:key (car-atom $form) (size-atom $form))
-         (((to:key = 3) (let $_own (to:own-row $form) (to:equation $form)))
+         (((to:key = 3) (let $_own (to:own-atom $form) (to:equation $form)))
           ((to:key : 3)
-            (let* (($_noted (to:declaration $form)) ($_own (to:own-row $form))) (to:print $form)))
+            (let* (($_noted (to:declaration $form)) ($_own (to:own-atom $form))) (to:print $form)))
           ($other (to:fact $form))))
        (to:fact $form)))
 
@@ -714,15 +714,15 @@
 (= (to:kept $atom)
    (if (to:headed-by $atom (quote (= :))) (to:list2 pt:own $atom) $atom))
 
-(= (to:wrapped $row)
-   (if (== (get-metatype $row) Expression)
-       (if (== (size-atom $row) 2) (== (car-atom $row) pt:own) False)
+(= (to:wrapped $atom)
+   (if (== (get-metatype $atom) Expression)
+       (if (== (size-atom $atom) 2) (== (car-atom $atom) pt:own) False)
        False))
 
-(= (to:unwrap $row) (if (to:wrapped $row) (to:second $row) $row))
+(= (to:unwrap $atom) (if (to:wrapped $atom) (to:second $atom) $atom))
 
 ; The atoms of the own store as written, in order.
-(= (to:own-atoms) (let $row (pt:get-atoms &pt-own) (to:unwrap $row)))
+(= (to:own-atoms) (let $atom (pt:get-atoms &pt-own) (to:unwrap $atom)))
 
 (= (to:get-atoms $space)
    (if (to:is-own $space) (to:own-atoms) (pt:get-atoms $space)))
@@ -767,7 +767,7 @@
    (if (to:is-own $space) (to:eval $code) (evalc $code $space)))
 
 ; Declarations are installed with the executable equations. Ordinary
-; atom reads keep using the separate source-row view.
+; atom reads keep using the separate source-atom view.
 (= (to:execution-space $space)
    (if (to:is-own $space) &self $space))
 
@@ -776,9 +776,9 @@
 (= (to:add-atom $space $atom)
    (if (to:is-own $space) (to:add-own $atom) (pt:add-atom $space $atom)))
 
-; A host reducer writes its ordinary row representation. For logical self,
+; A host reducer writes its ordinary atom representation. For logical self,
 ; collect its writes in a private space, then publish each through the same
-; row/definition adapter as a source add. Other destinations need no adapter.
+; atom/definition adapter as a source add. Other destinations need no adapter.
 (: to:add-reduct (-> %Undefined% Atom %Undefined%))
 (= (to:add-reduct $space $atom)
    (if (to:is-own $space)
@@ -788,9 +788,9 @@
              $answer)))
        (add-reduct $space $atom)))
 
-(= (to:publish-reducts $staging $rows)
-   (if (== $rows ()) done
-       (let ($atom $more) (decons-atom $rows)
+(= (to:publish-reducts $staging $atoms)
+   (if (== $atoms ()) done
+       (let ($atom $more) (decons-atom $atoms)
          (let* (($_added (to:add-own $atom))
                 ($_drained (remove-atom $staging $atom)))
            (to:publish-reducts $staging $more)))))
@@ -850,7 +850,7 @@
    (let $kept (to:kept $atom)
      (if (to:is-equation $atom)
          (let $gone (to:undefine $atom)
-           (let $_row (pt:remove-atom &pt-own $kept) $gone))
+           (let $_atom (pt:remove-atom &pt-own $kept) $gone))
          (pt:remove-atom &pt-own $kept))))
 
 (= (to:undefine $equation)

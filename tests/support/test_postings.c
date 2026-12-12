@@ -21,7 +21,7 @@ static unsigned checks;
  * source-view admission without constructing a second runtime test matrix. */
 static unsigned read_depth, admissions, direct_visits, native_visits;
 static bool exact_source = true;
-static Atom *observed_row;
+static Atom *observed_atom;
 void space_guard_section_enter(CettaGuardSection *section, const Space *space,
                                CettaGuardMode mode) {
     assert(space && mode != 0u);
@@ -45,7 +45,7 @@ CettaCount space_length64(const Space *space) {
 Atom *space_get_at64(const Space *space, CettaIndex index) {
     assert(space && read_depth && index == 0u);
     native_visits++;
-    return observed_row;
+    return observed_atom;
 }
 SpaceMatchPullVisitResult space_match_backend_try_visit_atoms_direct(
     Space *space, Arena *scratch, CettaMorkAtomVisitor visitor, void *context) {
@@ -53,7 +53,7 @@ SpaceMatchPullVisitResult space_match_backend_try_visit_atoms_direct(
     direct_visits++;
     if (space->match_backend.kind != SPACE_ENGINE_PATHMAP)
         return SPACE_MATCH_PULL_VISIT_DECLINED;
-    return visitor(observed_row, context)
+    return visitor(observed_atom, context)
         ? SPACE_MATCH_PULL_VISIT_COMPLETE : SPACE_MATCH_PULL_VISIT_TERMINATED;
 }
 static long fail_after = -1;
@@ -83,7 +83,7 @@ static void protected_projection(CettaLibraryContext *context, Arena *arena) {
     Space space = {0};
     Atom *empty = atom_expr(arena, NULL, 0u);
     Atom *head = atom_symbol(arena, "Block");
-    observed_row = atom_expr(arena, (Atom *[]){head,
+    observed_atom = atom_expr(arena, (Atom *[]){head,
         atom_expr(arena, (Atom *[]){atom_string(arena, "k")}, 1u),
         atom_int(arena, 2), atom_int(arena, 3)}, 4u);
     Atom *layout = atom_expr(arena, (Atom *[]){

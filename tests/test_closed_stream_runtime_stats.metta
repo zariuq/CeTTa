@@ -1,7 +1,7 @@
 !(import! &self list)
 
 !(reset-runtime-stats!)
-!(bind! &small-rows
+!(bind! &small-atoms
    (collapse
      (let $xs (list:range 50)
        (let $i (superpose $xs)
@@ -9,14 +9,14 @@
 !(bind! &small-stats (runtime-stats!))
 
 !(reset-runtime-stats!)
-!(bind! &rows
+!(bind! &atoms
    (collapse
      (let $xs (list:range 5000)
        (let $i (superpose $xs)
          (+ $i 1)))))
 !(bind! &stats (runtime-stats!))
-!(assertEqualToResult (size-atom &small-rows) (50))
-!(assertEqualToResult (size-atom &rows) (5000))
+!(assertEqualToResult (size-atom &small-atoms) (50))
+!(assertEqualToResult (size-atom &atoms) (5000))
 !(assertEqualToResult
   (match &stats (runtime-counter rename-vars $n) (< $n 50))
   (True))

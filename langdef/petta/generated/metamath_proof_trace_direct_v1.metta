@@ -1707,8 +1707,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=11 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-sequence-append-cons-v1 target=mode relation=ProofSequenceAppendV1 input=111 functional=semidet
 (= (gslt:fn:ProofSequenceAppendV1:111 (cons ProofSequenceConsV1 (cons $v0 (cons $v1 ()))) $v2 (cons ProofSequenceConsV1 (cons $v0 (cons $v3 ()))))
-   (let gslt:result:ProofSequenceAppendV1:111 (gslt:fn:ProofSequenceAppendV1:111 $v1 $v2 $v3)
-   (quote gslt:result:ProofSequenceAppendV1:111)))
+   (gslt:fn:ProofSequenceAppendV1:111 $v1 $v2 $v3))
 
 ; gslt-lowered-equation-v1 source-rewrite=12 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-sequence-append-nil-v1 target=mode relation=ProofSequenceAppendV1 input=111 functional=semidet
 (= (gslt:fn:ProofSequenceAppendV1:111 (cons ProofSequenceNilV1 ()) $v0 $v0)
@@ -1850,13 +1849,11 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=28 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-frame-project-variable-v1 target=mode relation=ProofTraceFrameProjectV1 input=111 functional=semidet
 (= (gslt:fn:ProofTraceFrameProjectV1:111 (cons ProofTraceFrameConsV1 (cons (cons ProofTraceFrameVariableV1 (cons $variable (cons $typecode ()))) (cons $rest ()))) (cons ProofAssertionListConsV1 (cons (cons ProofAssertionVariableV1 (cons $variable (cons $typecode ()))) (cons $variables ()))) $essentials)
-   (let gslt:result:ProofTraceFrameProjectV1:111 (gslt:fn:ProofTraceFrameProjectV1:111 $rest $variables $essentials)
-   (quote gslt:result:ProofTraceFrameProjectV1:111)))
+   (gslt:fn:ProofTraceFrameProjectV1:111 $rest $variables $essentials))
 
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-frame-project-essential-v1 target=mode relation=ProofTraceFrameProjectV1 input=111 functional=semidet
 (= (gslt:fn:ProofTraceFrameProjectV1:111 (cons ProofTraceFrameConsV1 (cons (cons ProofTraceFrameEssentialV1 (cons $template ())) (cons $rest ()))) $variables (cons ProofAssertionListConsV1 (cons (cons ProofAssertionEssentialV1 (cons $template ())) (cons $essentials ()))))
-   (let gslt:result:ProofTraceFrameProjectV1:111 (gslt:fn:ProofTraceFrameProjectV1:111 $rest $variables $essentials)
-   (quote gslt:result:ProofTraceFrameProjectV1:111)))
+   (gslt:fn:ProofTraceFrameProjectV1:111 $rest $variables $essentials))
 
 ; gslt-lowered-equation-v1 source-rewrite=27 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-frame-project-nil-v1 target=mode relation=ProofTraceFrameProjectV1 input=011 functional=relational
 (= (gslt:mode:ProofTraceFrameProjectV1:011 (cons ProofAssertionListNilV1 ()) (cons ProofAssertionListNilV1 ()))
@@ -1946,8 +1943,7 @@
 (= (gslt:fn:ProofTraceCheckEssentialsResultV1:1111 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionEssentialV1 (cons $template ())) (cons $essentials ()))) (cons ProofAssertionListConsV1 (cons $actual (cons $actuals ()))) $environment $result)
    (let (cons gslt:result:ProofSequenceInstantiateV1:110 (cons $expected ())) (gslt:fn:ProofSequenceInstantiateV1:110 $template $environment)
    (let gslt:result:ProofSequenceCompareV1:111 (gslt:fn:ProofSequenceCompareV1:111 $expected $actual ProofSequenceEqualV1)
-   (let gslt:result:ProofTraceCheckEssentialsResultV1:1111 (gslt:fn:ProofTraceCheckEssentialsResultV1:1111 $essentials $actuals $environment $result)
-   (quote gslt:result:ProofTraceCheckEssentialsResultV1:1111)))))
+   (gslt:fn:ProofTraceCheckEssentialsResultV1:1111 $essentials $actuals $environment $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=49 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-check-essentials-result-cons-different-v1 target=mode relation=ProofTraceCheckEssentialsResultV1 input=1111 functional=semidet
 (= (gslt:fn:ProofTraceCheckEssentialsResultV1:1111 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionEssentialV1 (cons $template ())) (cons $essentials ()))) (cons ProofAssertionListConsV1 (cons $actual (cons $actuals ()))) $environment (cons ProofTraceRefusedEssentialMismatchV1 (cons $template (cons $expected (cons $actual ())))))
@@ -1963,8 +1959,7 @@
 (= (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionEssentialV1 (cons $template ())) (cons $essentials ()))) (cons ProofAssertionListConsV1 (cons $actual (cons $actuals ()))) $environment)
    (let (cons gslt:result:ProofSequenceInstantiateV1:110 (cons $expected ())) (gslt:fn:ProofSequenceInstantiateV1:110 $template $environment)
    (let gslt:result:ProofSequenceCompareV1:111 (gslt:fn:ProofSequenceCompareV1:111 $expected $actual ProofSequenceEqualV1)
-   (let (cons gslt:result:ProofTraceCheckEssentialsResultV1:1110 (cons $result ())) (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 $essentials $actuals $environment)
-   (quote (gslt:result:ProofTraceCheckEssentialsResultV1:1110 $result))))))
+   (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 $essentials $actuals $environment))))
 
 ; gslt-lowered-equation-v1 source-rewrite=49 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-check-essentials-result-cons-different-v1 target=mode relation=ProofTraceCheckEssentialsResultV1 input=1110 functional=semidet
 (= (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionEssentialV1 (cons $template ())) (cons $essentials ()))) (cons ProofAssertionListConsV1 (cons $actual (cons $actuals ()))) $environment)
@@ -2216,8 +2211,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=83 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-saved-lookup-from-succ-v1 target=mode relation=ProofTraceSavedLookupFromV1 input=1110 functional=semidet
 (= (gslt:fn:ProofTraceSavedLookupFromV1:1110 $requested (cons ProofTraceNatSuccV1 (cons $index ())) (cons ProofTraceSavedConsV1 (cons $head (cons $rest ()))))
-   (let (cons gslt:result:ProofTraceSavedLookupFromV1:1110 (cons $result ())) (gslt:fn:ProofTraceSavedLookupFromV1:1110 $requested $index $rest)
-   (quote (gslt:result:ProofTraceSavedLookupFromV1:1110 $result))))
+   (gslt:fn:ProofTraceSavedLookupFromV1:1110 $requested $index $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=84 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-saved-lookup-from-missing-v1 target=mode relation=ProofTraceSavedLookupFromV1 input=1110 functional=semidet
 (= (gslt:fn:ProofTraceSavedLookupFromV1:1110 $requested $index ProofTraceSavedNilV1)
@@ -2246,8 +2240,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=94 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-frame-stack-depth-cons-v1 target=mode relation=ProofTraceFrameStackDepthV1 input=110 functional=semidet
 (= (gslt:fn:ProofTraceFrameStackDepthV1:110 (cons ProofTraceFrameConsV1 (cons $entry (cons $frame-rest ()))) (cons ProofTraceStackConsV1 (cons $formula (cons $stack-rest ()))))
-   (let (cons gslt:result:ProofTraceFrameStackDepthV1:110 (cons $result ())) (gslt:fn:ProofTraceFrameStackDepthV1:110 $frame-rest $stack-rest)
-   (quote (gslt:result:ProofTraceFrameStackDepthV1:110 $result))))
+   (gslt:fn:ProofTraceFrameStackDepthV1:110 $frame-rest $stack-rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=95 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-nil-v1 target=mode relation=ProofTraceExecStateResultV1 input=11110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:11110 $context ProofTraceNilV1 $stack $saved)
@@ -2575,8 +2568,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=163 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-all-different-cons-v1 target=mode relation=ProofTraceHeaderAllDifferentFromV1 input=11 functional=semidet
 (= (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label (cons ProofTraceLabelConsV1 (cons $head (cons $tail ()))))
    (let gslt:result:source-proof-trace-input-label-different-v1:11 (gslt:fn:source-proof-trace-input-label-different-v1:11 $label $head)
-   (let gslt:result:ProofTraceHeaderAllDifferentFromV1:11 (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label $tail)
-   (quote gslt:result:ProofTraceHeaderAllDifferentFromV1:11))))
+   (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label $tail)))
 
 ; gslt-lowered-equation-v1 source-rewrite=162 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-all-different-nil-v1 target=mode relation=ProofTraceHeaderAllDifferentFromV1 input=01 functional=relational
 (= (gslt:mode:ProofTraceHeaderAllDifferentFromV1:01 ProofTraceLabelNilV1)
@@ -2635,8 +2627,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=169 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-lists-disjoint-cons-v1 target=mode relation=ProofTraceHeaderListsDisjointV1 input=11 functional=semidet
 (= (gslt:fn:ProofTraceHeaderListsDisjointV1:11 $initial (cons ProofTraceLabelConsV1 (cons $label (cons $explicit ()))))
    (let gslt:result:ProofTraceHeaderAllDifferentFromV1:11 (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label $initial)
-   (let gslt:result:ProofTraceHeaderListsDisjointV1:11 (gslt:fn:ProofTraceHeaderListsDisjointV1:11 $initial $explicit)
-   (quote gslt:result:ProofTraceHeaderListsDisjointV1:11))))
+   (gslt:fn:ProofTraceHeaderListsDisjointV1:11 $initial $explicit)))
 
 ; gslt-lowered-equation-v1 source-rewrite=168 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-lists-disjoint-nil-v1 target=mode relation=ProofTraceHeaderListsDisjointV1 input=10 functional=relational
 (= (gslt:mode:ProofTraceHeaderListsDisjointV1:10 $initial)
@@ -3095,8 +3086,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=223 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-build-frame-cons-v1 target=mode relation=ProofTraceInputBuildFrameV1 input=1111 functional=semidet
 (= (gslt:fn:ProofTraceInputBuildFrameV1:1111 $assertion $index $count (cons ProofTraceFrameConsV1 (cons $entry (cons $frame ()))))
    (let gslt:result:source-proof-trace-input-frame-v1:111 (gslt:fn:source-proof-trace-input-frame-v1:111 $assertion $index $entry)
-   (let gslt:result:ProofTraceInputBuildFrameV1:1111 (gslt:fn:ProofTraceInputBuildFrameV1:1111 $assertion (quote (ProofTraceNatSuccV1 $index)) $count $frame)
-   (quote gslt:result:ProofTraceInputBuildFrameV1:1111))))
+   (gslt:fn:ProofTraceInputBuildFrameV1:1111 $assertion (quote (ProofTraceNatSuccV1 $index)) $count $frame)))
 
 ; gslt-lowered-equation-v1 source-rewrite=222 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-build-frame-nil-v1 target=mode relation=ProofTraceInputBuildFrameV1 input=1110 functional=relational
 (= (gslt:mode:ProofTraceInputBuildFrameV1:1110 $assertion $count $count)
@@ -3125,8 +3115,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=225 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-build-apartness-cons-v1 target=mode relation=ProofTraceInputBuildApartnessV1 input=1111 functional=semidet
 (= (gslt:fn:ProofTraceInputBuildApartnessV1:1111 $assertion $index $count (cons ProofAssertionListConsV1 (cons (cons ProofAssertionDisjointV1 (cons $left (cons $right ()))) (cons $apartness ()))))
    (let $_ (gslt:source-proof-trace-input-apartness-v1 (source-proof-trace-input-apartness-v1 $assertion $index $left $right))
-   (let gslt:result:ProofTraceInputBuildApartnessV1:1111 (gslt:fn:ProofTraceInputBuildApartnessV1:1111 $assertion (quote (ProofTraceNatSuccV1 $index)) $count $apartness)
-   (quote gslt:result:ProofTraceInputBuildApartnessV1:1111))))
+   (gslt:fn:ProofTraceInputBuildApartnessV1:1111 $assertion (quote (ProofTraceNatSuccV1 $index)) $count $apartness)))
 
 ; gslt-lowered-equation-v1 source-rewrite=224 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-build-apartness-nil-v1 target=mode relation=ProofTraceInputBuildApartnessV1 input=1110 functional=relational
 (= (gslt:mode:ProofTraceInputBuildApartnessV1:1110 $assertion $count $count)

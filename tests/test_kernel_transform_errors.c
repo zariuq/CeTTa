@@ -16,11 +16,11 @@ int main(void) {
         Atom *invalid=atom_expr2(&source,atom_symbol(&source,"take"),atom_symbol(&source,"unused"));
         if (!form) invalid=atom_expr(&source,invalid->expr.elems,1u);
         else { invalid->expr.elems[0]=atom_symbol(&source,"let"); }
-        Atom *parts[]={atom_symbol(&source,"tf:run"),atom_int(&source,42),invalid,
-            atom_symbol(&source,"answer"),atom_symbol(&source,"tf:caller")};
-        CettaTransformHost host={.dialect=CETTA_TRANSFORM_DIALECT_HE};
-        Atom *answer=cetta_transform_lower(&owner,atom_expr(&source,parts,5u),&host);
-        assert(answer);arena_free(&source);
+        /* HE refuses the malformed source with an error made in the caller's arena. */
+        Atom *conjuncts=NULL,*instance=NULL,*answer=NULL;
+        bool prepared=cetta_transform_prepare(&owner,invalid,atom_symbol(&source,"answer"),
+            CETTA_TRANSFORM_DIALECT_HE,true,false,&conjuncts,&instance,&answer);
+        assert(!prepared && !conjuncts && !instance && answer);arena_free(&source);
         /* Reuse released scratch blocks before observing any returned field. */
         for (unsigned round=0;round<8;++round) {
             Arena churn;arena_init_detached(&churn);

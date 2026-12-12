@@ -8,7 +8,7 @@ import time
 from gslt2parse_schema_v1 import StringLiteral, Symbol
 from test_composable_syntax_v1 import form, lets, parts, rule, text
 from test_lbnf_values_v1 import headed
-from test_parser_artifacts_v1 import run, run_file
+from test_parser_artifacts_v1 import run, run_file, prime_built
 from test_regex_selection_v1 import observe, portable_patterns, python_observation, source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,7 +129,7 @@ def check_generated(binary, output, count, seed):
         queries.append("!" + lets(bindings, form("function", form("return",
             form("RegexGeneratedV1", *variables)))))
     checks = 0
-    for host in ("he", "petta", "prime"):
+    for host in ("he", "petta") + (("prime",) if prime_built(binary) else ()):
         for retained, program_queries in ((False, queries), (True, retained_queries)):
             name = "generated-retained" if retained else "generated"
             values = run(binary, host, output, name, "!(import! &self re)\n" + "\n".join(program_queries) + "\n")
@@ -165,7 +165,7 @@ def check_count_identities(binary, output, count, seed):
                         ("$closed-two", form("re:close", "$direct")),
                     ], '(function (return (RegexCountIdentityV1 $same)))'))
     checks = 0
-    for host in ("he", "petta", "prime"):
+    for host in ("he", "petta") + (("prime",) if prime_built(binary) else ()):
         values = run(binary, host, output, "count-identities", "!(import! &self re)\n" + "\n".join(queries) + "\n")
         rows = [value for value in values if headed(value, "RegexCountIdentityV1", 1)]
         assert len(rows) == len(queries), (host, "missing identity observations")
@@ -598,7 +598,7 @@ def main():
         "elided-group": dict(outcome="match", groups=[[0, 0]]),
         "elided-suffix": dict(outcome="match", groups=[[0, 1], [0, 1]]),
     }
-    for host in ("he", "petta", "petta-1.1.c", "prime"):
+    for host in ("he", "petta", "petta-1.1.c") + (("prime",) if prime_built(args.cetta.resolve()) else ()):
         library = ROOT / ("lib/petta/lib_module.metta" if host.startswith("petta") else "lib/lib_module.metta")
         program = "!(import! &self re)\n!(import! &self str)\n!(import! &self " + text(str(library)) + ")\n" + "\n".join(queries) + "\n"
         values = run(args.cetta.resolve(), host, args.output.resolve(), "workflow", program)

@@ -233,39 +233,32 @@ static bool name_key_ensure_bucket_capacity_locked(NameKeyTable *table,
     return name_key_rehash_locked(table, count);
 }
 
-NameId name_key_intern(NameKeyTable *table, Atom *key) {
-    if (!table || !name_key_is_admissible(key)) return NAME_ID_NONE;
+static NameId name_key_intern_locked(NameKeyTable *table, Atom *key) {
     uint32_t digest = atom_hash(key) & table->hash_mask;
 
-    pthread_mutex_lock(&table->mutex);
     size_t bucket = (size_t)digest & (table->bucket_count - 1u);
     for (NameKeyEntry *entry = table->buckets[bucket]; entry;
          entry = entry->next) {
         if (entry->digest == digest &&
             (CETTA_NAME_KEY_MUTATION == 1 || atom_eq(entry->key, key))) {
-            NameId id = entry->id;
-            pthread_mutex_unlock(&table->mutex);
-            return id;
+            return entry->id;
         }
     }
     if (table->len == UINT32_MAX) {
-        pthread_mutex_unlock(&table->mutex);
         return NAME_ID_NONE;
     }
     NameId id = table->len + 1u;
     if (!name_key_by_id_grow(table, id) ||
         !name_key_ensure_bucket_capacity_locked(table, id)) {
-        pthread_mutex_unlock(&table->mutex);
         return NAME_ID_NONE;
     }
     bucket = (size_t)digest & (table->bucket_count - 1u);
     Atom *owned = atom_deep_copy(&table->arena, key);
     if (!owned) {
-        pthread_mutex_unlock(&table->mutex);
         return NAME_ID_NONE;
     }
     NameKeyEntry *entry = cetta_malloc(sizeof(*entry));
-    if (!entry) { pthread_mutex_unlock(&table->mutex); return NAME_ID_NONE; }
+    if (!entry) return NAME_ID_NONE;
     entry->digest = digest;
     entry->id = id;
     entry->key = owned;
@@ -273,8 +266,44 @@ NameId name_key_intern(NameKeyTable *table, Atom *key) {
     table->buckets[bucket] = entry;
     table->by_id[id] = entry;
     table->len++;
+    return id;
+}
+
+NameId name_key_intern(NameKeyTable *table, Atom *key) {
+    if (!table || !name_key_is_admissible(key)) return NAME_ID_NONE;
+    pthread_mutex_lock(&table->mutex);
+    NameId id = name_key_intern_locked(table, key);
     pthread_mutex_unlock(&table->mutex);
     return id;
+}
+
+bool name_key_intern_batch(NameKeyTable *table, NameKeyRequest *requests,
+                           size_t count) {
+    if (!count) return true;
+    if (!table || !requests) return false;
+    pthread_mutex_lock(&table->mutex);
+    uint32_t previous = table->len;
+    ArenaMark mark = arena_mark(&table->arena);
+    for (size_t i = 0; i < count; ++i) {
+        Atom *key = requests[i].key;
+        if (name_key_is_admissible(key) &&
+            (requests[i].id = name_key_intern_locked(table, key)) != NAME_ID_NONE)
+            continue;
+        while (table->len > previous) {
+            NameKeyEntry *entry = table->by_id[table->len];
+            NameKeyEntry **link =
+                &table->buckets[entry->digest & (table->bucket_count - 1u)];
+            while (*link != entry) link = &(*link)->next;
+            *link = entry->next;
+            table->by_id[table->len--] = NULL;
+            free(entry);
+        }
+        arena_reset(&table->arena, mark);
+        pthread_mutex_unlock(&table->mutex);
+        return false;
+    }
+    pthread_mutex_unlock(&table->mutex);
+    return true;
 }
 
 NameId name_key_find(const NameKeyTable *table, Atom *key) {

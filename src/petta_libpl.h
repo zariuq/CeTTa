@@ -30,7 +30,7 @@ PeTTaFunctionTable *petta_libpl_function_table(
 /*
  * Plan-time resolution of a source application head against the live
  * engine, mirroring the reference translator: a name current_predicate/1
- * enumerates (or an arity/2 row declares) is registered as an import on
+ * enumerates (or an arity/2 atom declares) is registered as an import on
  * first proof of existence, so every runtime seam afterwards sees it
  * through the ordinary registry.  Data positions never consult this — the
  * reference calls engine predicates only where it compiles calls.
@@ -43,24 +43,24 @@ PeTTaNamedArity petta_libpl_named_arity_resolving(
     CettaExprLen supplied);
 
 /* Ordered occurrences from one changed predicate. Each occurrence is either
- * a borrowed syntax row or an immutable literal id in the sink's universe.
+ * a borrowed syntax atom or an immutable literal id in the sink's universe.
  * The two representations never stand for two occurrences. The sink owns
  * retained syntax before this synchronous visit returns. */
 typedef struct {
     Arena *arena;
-    Atom **rows;
+    Atom **atoms;
     const AtomId *literal_ids;
     uint32_t count;
-} PettaLibplStaticRows;
+} PettaLibplStaticAtoms;
 
 /* Begin is delivered once before the clause query opens. A sink may supply
  * its universe to admit ground literal data directly; NULL requires syntax
- * for every row. Equations, declarations, callables and non-literal terms
- * always use syntax. An open clause query owns the borrowed row batch. */
+ * for every atom. Equations, declarations, callables and non-literal terms
+ * always use syntax. An open clause query owns the borrowed atom batch. */
 typedef bool (*PettaLibplStaticPredicateVisit)(
     void *context, Atom *target, CettaExprLen length, bool multifile,
     bool begin, TermUniverse **literal_universe,
-    const PettaLibplStaticRows *batch);
+    const PettaLibplStaticAtoms *batch);
 
 /* static-import! (SWI-PeTTa's lib_import): load `file`, relative to the
  * working directory, as the reference's importer does, from its .qlf, else its
@@ -86,7 +86,7 @@ bool petta_libpl_static_import_source(
     CettaCallOutcome *end);
 
 /* SWI's warning that a load redefined the static procedure name/arity, as
- * its consult prints it: rows a space held that a static-import! load
+ * its consult prints it: atoms a space held that a static-import! load
  * redefined. */
 void petta_libpl_warn_redefined(
     CettaLibPrologRuntime *runtime, SymbolId name, size_t arity);

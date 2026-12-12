@@ -765,6 +765,17 @@ static void eval_work_leave(const EvalWorkScope *saved) {
 static void eval_work_take_general(EvalWork *work, Arena *a, uint64_t limit,
                                    Atom ***out, size_t *out_len,
                                    size_t *out_cap) {
+    /* A required live input is authority for the suspended step as well
+     * as for publication. Check it before spending the next allowance. */
+    for (PettaEvalTransaction *transaction = work->context->transaction;
+         transaction; transaction = transaction->parent) {
+        if (!petta_eval_transaction_sources_current(transaction, false)) {
+            eval_work_fail(work, PETTA_MACHINE_STEP_INVALIDATED);
+            petta_machine_destroy(&work->machine);
+            work->machine_ready = false;
+            return;
+        }
+    }
     if (!eval_work_rearm_native_authority(work))
         return;
     EvalWorkScope saved = eval_work_enter(work);
@@ -891,7 +902,7 @@ static Atom *eval_work_take(Space *space, Arena *a, Atom *call,
     return atom_expr(a, parts, 3u);
 }
 
-/* A constant scalar template produces one answer per matching row in both
+/* A constant scalar template produces one answer per matching atom in both
  * dialects. In particular, neither an open template nor a callable tree is
  * admitted by this law. The general producer interprets those templates. */
 static bool eval_work_factor_count_source(EvalWork *work,

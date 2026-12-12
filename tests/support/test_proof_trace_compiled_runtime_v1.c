@@ -43,14 +43,14 @@ static uint64_t compiled_worklist_pending_peak;
 static uint64_t compiled_worklist_state_bytes_peak;
 static uint64_t provider_queries;
 static uint64_t provider_indexed_queries;
-static uint64_t provider_rows_considered;
-static uint64_t provider_rows_skipped;
+static uint64_t provider_records_considered;
+static uint64_t provider_records_skipped;
 static size_t provider_indexed_relations;
 
 typedef struct {
     CettaGsltHornProgram *program;
-    Atom **rows;
-    size_t row_count;
+    Atom **atoms;
+    size_t atom_count;
 } FactSource;
 
 #define CHECK(condition, label)                                              \
@@ -102,7 +102,7 @@ static Atom *parse_query_file(Arena *arena, const char *path) {
     return query;
 }
 
-static bool provider_row(const Atom *head) {
+static bool provider_record(const Atom *head) {
     if (!head || head->kind != ATOM_EXPR || head->expr.len == 0u ||
         !head->expr.elems[0] ||
         head->expr.elems[0]->kind != ATOM_SYMBOL)
@@ -151,28 +151,28 @@ static bool load_fact_source(
         return false;
     }
     size_t rule_count = cetta_gslt_horn_program_rule_count(source->program);
-    source->rows = rule_count
-        ? calloc(rule_count, sizeof(*source->rows)) : NULL;
-    if (rule_count > 0u && !source->rows)
+    source->atoms = rule_count
+        ? calloc(rule_count, sizeof(*source->atoms)) : NULL;
+    if (rule_count > 0u && !source->atoms)
         return false;
     for (size_t index = 0u; index < rule_count; index++) {
         CettaGsltHornRuleViewV1 view;
         if (!cetta_gslt_horn_program_rule_view_v1(
                 source->program, index, &view) || !view.head)
             return false;
-        if (!provider_row(view.head))
+        if (!provider_record(view.head))
             continue;
         if (view.body_count != 0u)
             return false;
-        source->rows[source->row_count++] = (Atom *)view.head;
+        source->atoms[source->atom_count++] = (Atom *)view.head;
     }
-    return source->row_count > 0u;
+    return source->atom_count > 0u;
 }
 
 static void free_fact_source(FactSource *source) {
     if (!source)
         return;
-    free(source->rows);
+    free(source->atoms);
     cetta_gslt_horn_program_free(source->program);
     memset(source, 0, sizeof(*source));
 }
@@ -380,12 +380,12 @@ int main(int argc, char **argv) {
     if (normal_facts.program && compressed_facts.program) {
         CettaGsltFiniteFactSpanV1 spans[2] = {
             {
-                .rows = normal_facts.rows,
-                .row_count = normal_facts.row_count,
+                .facts = normal_facts.atoms,
+                .fact_count = normal_facts.atom_count,
             },
             {
-                .rows = compressed_facts.rows,
-                .row_count = compressed_facts.row_count,
+                .facts = compressed_facts.atoms,
+                .fact_count = compressed_facts.atom_count,
             },
         };
         memset(error, 0, sizeof(error));
@@ -397,10 +397,10 @@ int main(int argc, char **argv) {
         if (!provider_set)
             fprintf(stderr, "provider-set diagnostic: %s\n", error);
         CHECK(provider_set &&
-                  cetta_gslt_finite_fact_provider_set_row_count_v1(
+                  cetta_gslt_finite_fact_provider_set_fact_count_v1(
                       provider_set) ==
-                      normal_facts.row_count + compressed_facts.row_count,
-              "generated catalog admits the variable-length chronological rows");
+                      normal_facts.atom_count + compressed_facts.atom_count,
+              "generated catalog admits the variable-length chronological records");
     }
     memset(error, 0, sizeof(error));
     CHECK(cetta_gslt_language_load_embedded_for_realization(
@@ -473,15 +473,15 @@ int main(int argc, char **argv) {
             provider_set, &provider_stats);
         provider_queries = provider_stats.queries;
         provider_indexed_queries = provider_stats.indexed_queries;
-        provider_rows_considered = provider_stats.rows_considered;
-        provider_rows_skipped = provider_stats.rows_skipped;
+        provider_records_considered = provider_stats.facts_considered;
+        provider_records_skipped = provider_stats.facts_skipped;
         provider_indexed_relations = provider_stats.indexed_relations;
         CHECK(provider_indexed_relations != 0u,
               "ground provider inventory admits rigid relation indexes");
         CHECK(provider_indexed_queries != 0u,
               "proof-trace execution exercises rigid provider indexes");
-        CHECK(provider_rows_skipped != 0u,
-              "rigid provider indexes skip physical row matches");
+        CHECK(provider_records_skipped != 0u,
+              "rigid provider indexes skip physical record matches");
     }
 
     cetta_gslt_language_free(compiled_language);
@@ -526,8 +526,8 @@ int main(int argc, char **argv) {
            " compiled-worklist-state-bytes-peak=%" PRIu64
            " provider-queries=%" PRIu64
            " provider-indexed-queries=%" PRIu64
-           " provider-rows-considered=%" PRIu64
-           " provider-rows-skipped=%" PRIu64
+           " provider-records-considered=%" PRIu64
+           " provider-records-skipped=%" PRIu64
            " provider-indexed-relations=%zu"
            ")\n",
            checks, source_rule_attempts, compiled_rule_attempts,
@@ -553,8 +553,8 @@ int main(int argc, char **argv) {
            compiled_worklist_state_bytes_peak,
            provider_queries,
            provider_indexed_queries,
-           provider_rows_considered,
-           provider_rows_skipped,
+           provider_records_considered,
+           provider_records_skipped,
            provider_indexed_relations);
     return 0;
 }

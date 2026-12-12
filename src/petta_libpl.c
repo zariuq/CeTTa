@@ -974,8 +974,8 @@ static foreign_t petta_libpl_standard_add_builtin_signatures(
 /*
  * The embedded engine does not load PeTTa's metta.pl.  Standard predicates
  * that are neither CeTTa-native nor supplied by SWI therefore live in this
- * explicit bridge table.  The table is also the installation invariant: a
- * row cannot advertise an arity without registering its implementation.
+ * explicit bridge table.  The table is also the installation invariant: an
+ * atom cannot advertise an arity without registering its implementation.
  */
 static const PettaLibplStandardBridge petta_libpl_standard_bridges[] = {
     {
@@ -1049,7 +1049,7 @@ static bool petta_libpl_install_standard_bridges(
 
 /* Symbol-named PeTTa spaces are dynamic predicates in the embedded module.
  * The adapter deliberately does not load the reference's metta.pl/spaces.pl,
- * so install the one relational rule needed to enumerate rows of any arity.
+ * so install the one relational rule needed to enumerate atoms of any arity.
  * Native/token spaces remain owned by CeTTa and never enter this clause. */
 static bool petta_libpl_install_symbol_space_rules(
     CettaLibPrologRuntime *runtime) {
@@ -2688,10 +2688,10 @@ static void petta_libpl_probe_miss_add(
     runtime->probe_misses[runtime->probe_miss_len++] = head;
 }
 
-/* arity/2 rows are the reference's own escape hatch for autoload targets
+/* arity/2 atoms are the reference's own escape hatch for autoload targets
  * that current_predicate/1 will not enumerate: its call compiler accepts
  * `current_predicate(F/A) ; arity(F, A)`, and PeTTaChainer asserts such
- * rows for the heap library.  The stored arity is the predicate arity;
+ * atoms for the heap library.  The stored arity is the predicate arity;
  * the function convention drops the appended result argument. */
 static void petta_libpl_probe_arity_facts(
     CettaLibPrologRuntime *runtime,
@@ -2736,7 +2736,7 @@ static void petta_libpl_probe_arity_facts(
         if (status == PL_S_LAST)
             break;
     }
-    /* arity/2 rows are internal; the release is unconditional (discharge
+    /* arity/2 atoms are internal; the release is unconditional (discharge
      * even after a partial scan) and unconditionally cleared by the helper.
      */
     (void)petta_libpl_release_query(NULL, NULL, query,
@@ -3082,9 +3082,9 @@ static bool petta_libpl_to_callable(
      * Predicate/1 is the explicit list-to-Prolog-compound constructor, and
      * a cons cell inside it is LIST syntax: (cons S (r1 .. rn)) denotes the
      * list [S, r1, .., rn], whose compound image is S(r1, .., rn).  This is
-     * how the chainer builds space rows (Term =.. [Space | Row] on the
+     * how the chainer builds space atoms (Term =.. [Space | Atom] on the
      * reference); marshalling the cell structurally as cons/2 would store
-     * every row under the wrong predicate.
+     * every atom under the wrong predicate.
      */
     if (atom->expr.len == 3u &&
         petta_semantics_form(atom->expr.elems[0]->sym_id) ==
@@ -3095,7 +3095,7 @@ static bool petta_libpl_to_callable(
         /*
          * The tail denotes a LOGICAL list: a flat expression carries its
          * elements literally, while an open-cons chain carries one element
-         * per cell (the chainer's rows arrive that way).  Univ over the
+         * per cell (the chainer's atoms arrive that way).  Univ over the
          * logical elements, never over a carrier's implementation fields.
          */
         CettaExprLen logical_arity = 0u;
@@ -3276,7 +3276,7 @@ static bool petta_libpl_to_term(
         /*
          * An open-cons carrier is one logical list cell; marshalling its
          * three implementation fields would leak the private carrier tag
-         * into the engine as data (the chainer's ccls rows were stored that
+         * into the engine as data (the chainer's ccls atoms were stored that
          * way).  Emit real './2' cells: a closed chain becomes a proper
          * list, an unbound tail a partial one.
          */
@@ -6316,7 +6316,7 @@ bool petta_libpl_standard_function_current(
 /*
  * SWI-PeTTa's static-import! (lib_import.pl): a file's facts are read from its
  * .qlf, else from its .pl compiled to a .qlf, else from its .metta converted
- * to both, as the reference converts it (one row per line, its outer
+ * to both, as the reference converts it (one atom per line, its outer
  * parentheses dropped, parentheses to brackets and spaces to commas outside
  * strings), then compiled and consulted, as the reference does both in one
  * module, into the one module that holds every file the session imports.  So
@@ -6325,11 +6325,11 @@ bool petta_libpl_standard_function_current(
  * of every file, and any other predicate a file defines is redefined, its
  * earlier facts gone.  A load reports the predicates it changed, by their
  * modification generations, with whether each is multifile; a predicate's
- * facts are then read as rows [Rel, Arg...].  Predicates a file imports from
+ * facts are then read as atoms [Rel, Arg...].  Predicates a file imports from
  * a library are not its own and are never reported.
  */
 static const char *const petta_libpl_static_import_clauses[] = {
-    "('$cetta_static_rows'(Head, Visitor) :- "
+    "('$cetta_static_atoms'(Head, Visitor) :- "
     "( predicate_property(Head, static), "
     "predicate_property(Head, number_of_rules(0)), "
     "\\+ predicate_property(Head, tabled) "
@@ -6534,9 +6534,9 @@ static SymbolId petta_libpl_atom_symbols_find(PettaLibplAtomSymbols *cache,
     return symbol;
 }
 
-/* One fact P(Arg...) as the row (Arg...): an atom or an integer that fits is
+/* One fact P(Arg...) as the atom (Arg...): an atom or an integer that fits is
  * read as it stands, and any other argument as every term crossing is. */
-static Atom *petta_libpl_static_row(Arena *arena, term_t arguments, int arity,
+static Atom *petta_libpl_static_atom(Arena *arena, term_t arguments, int arity,
                                     PettaLibplAtomSymbols *cache) {
     Atom *inline_items[8];
     Atom **items = arity <= 8
@@ -6573,12 +6573,12 @@ static Atom *petta_libpl_static_row(Arena *arena, term_t arguments, int arity,
         items[index] = item;
         ok = item != NULL;
     }
-    Atom *row = ok ? atom_expr(arena, items, (CettaExprLen)arity) : NULL;
+    Atom *atom = ok ? atom_expr(arena, items, (CettaExprLen)arity) : NULL;
     petta_libpl_var_map_free(&variables);
     petta_libpl_back_map_free(&unknown);
     if (items != inline_items)
         free(items);
-    return row;
+    return atom;
 }
 
 /* Copy scalar coordinates out of a clause solution. Integers are admitted
@@ -6639,18 +6639,18 @@ typedef struct {
 
 static bool petta_libpl_static_encode(
     PettaLibplStaticEncoding *encoding, AtomId *ids, uint32_t count) {
-    for (uint32_t row = 0u; row < count; row++)
-        ids[row] = CETTA_ATOM_ID_NONE;
+    for (uint32_t atom_index = 0u; atom_index < count; atom_index++)
+        ids[atom_index] = CETTA_ATOM_ID_NONE;
     if (!encoding->universe)
         return true;
     /* Interning reaches only the term universe, which brackets its own
      * insertions. */
     size_t integers = 0u;
-    for (uint32_t row = 0u; row < count; row++) {
-        if (!encoding->present[row])
+    for (uint32_t atom_index = 0u; atom_index < count; atom_index++) {
+        if (!encoding->present[atom_index])
             continue;
         for (uint32_t column = 0u; column < encoding->arity; column++) {
-            size_t index = (size_t)row * encoding->arity + column;
+            size_t index = (size_t)atom_index * encoding->arity + column;
             if (encoding->coordinates[index] == CETTA_ATOM_ID_NONE)
                 encoding->values[integers++] = encoding->integers[index];
         }
@@ -6659,11 +6659,11 @@ static bool petta_libpl_static_encode(
                         encoding->value_ids))
         return false;
     size_t next = 0u;
-    for (uint32_t row = 0u; row < count; row++) {
-        if (!encoding->present[row])
+    for (uint32_t atom_index = 0u; atom_index < count; atom_index++) {
+        if (!encoding->present[atom_index])
             continue;
         AtomId *coordinates = encoding->arity
-            ? encoding->coordinates + (size_t)row * encoding->arity : NULL;
+            ? encoding->coordinates + (size_t)atom_index * encoding->arity : NULL;
         for (uint32_t column = 0u; column < encoding->arity; column++)
             if (coordinates[column] == CETTA_ATOM_ID_NONE)
                 coordinates[column] = encoding->value_ids[next++];
@@ -6675,7 +6675,7 @@ static bool petta_libpl_static_encode(
 /* A query-owned sink. The foreign arguments are borrowed only for the
  * callback; a bounded batch contains native coordinates or owning syntax,
  * never SWI references. Nested invocations restore the preceding sink. */
-enum { PETTA_STATIC_BATCH_ROWS = 256, PETTA_STATIC_BATCH_BYTES = 64 * 1024 };
+enum { PETTA_STATIC_BATCH_ATOMS = 256, PETTA_STATIC_BATCH_BYTES = 64 * 1024 };
 typedef struct {
     PettaLibplStaticPredicateVisit visit;
     void *context;
@@ -6687,16 +6687,16 @@ typedef struct {
     PettaLibplStaticEncoding encoding;
     Arena scratch;
     ArenaMark origin;
-    Atom *rows[PETTA_STATIC_BATCH_ROWS];
-    AtomId literal_ids[PETTA_STATIC_BATCH_ROWS];
+    Atom *atoms[PETTA_STATIC_BATCH_ATOMS];
+    AtomId literal_ids[PETTA_STATIC_BATCH_ATOMS];
     uint32_t count, limit;
 } PettaLibplStaticSink;
 static _Thread_local PettaLibplStaticSink *g_petta_static_sink;
 
 static bool petta_libpl_static_sink_flush(PettaLibplStaticSink *sink) {
     if (!sink->count) return sink->ok;
-    PettaLibplStaticRows batch = {
-        .arena = &sink->scratch, .rows = sink->rows,
+    PettaLibplStaticAtoms batch = {
+        .arena = &sink->scratch, .atoms = sink->atoms,
         .literal_ids = sink->literal_ids, .count = sink->count,
     };
     sink->ok = petta_libpl_static_encode(&sink->encoding, sink->literal_ids, sink->count) &&
@@ -6707,25 +6707,25 @@ static bool petta_libpl_static_sink_flush(PettaLibplStaticSink *sink) {
     return sink->ok;
 }
 
-static foreign_t petta_libpl_static_sink_row(term_t arguments, int arity,
+static foreign_t petta_libpl_static_sink_atom(term_t arguments, int arity,
                                             control_t control) {
     (void)control;
     PettaLibplStaticSink *sink = g_petta_static_sink;
     if (!sink || !sink->ok || arity != sink->arity) return FALSE;
-    uint32_t row = sink->count;
-    sink->encoding.present[row] = sink->encoding.universe &&
+    uint32_t atom_index = sink->count;
+    sink->encoding.present[atom_index] = sink->encoding.universe &&
         petta_libpl_static_literal(sink->encoding.universe, arguments, arity,
             &sink->cache,
-            arity ? sink->encoding.coordinates + (size_t)row * arity : NULL,
-            arity ? sink->encoding.integers + (size_t)row * arity : NULL);
-    sink->rows[row] = NULL;
-    if (!sink->encoding.present[row]) {
+            arity ? sink->encoding.coordinates + (size_t)atom_index * arity : NULL,
+            arity ? sink->encoding.integers + (size_t)atom_index * arity : NULL);
+    sink->atoms[atom_index] = NULL;
+    if (!sink->encoding.present[atom_index]) {
         fid_t frame = PL_open_foreign_frame();
-        sink->rows[row] = frame ? petta_libpl_static_row(
+        sink->atoms[atom_index] = frame ? petta_libpl_static_atom(
             &sink->scratch, arguments, arity, &sink->cache) : NULL;
         if (frame) PL_discard_foreign_frame(frame);
     }
-    sink->ok = sink->rows[row] || sink->encoding.present[row];
+    sink->ok = sink->atoms[atom_index] || sink->encoding.present[atom_index];
     sink->count++;
     if (sink->ok && (sink->count == sink->limit ||
         arena_accounted_live_bytes(&sink->scratch) >= PETTA_STATIC_BATCH_BYTES))
@@ -6749,7 +6749,7 @@ static bool petta_libpl_static_import_predicate(
     if (!target || arity < 0) return false;
     PettaLibplStaticSink sink = {
         .visit = visit, .context = context, .target = target, .arity = arity,
-        .multifile = multifile, .ok = true, .limit = PETTA_STATIC_BATCH_ROWS,
+        .multifile = multifile, .ok = true, .limit = PETTA_STATIC_BATCH_ATOMS,
     };
     if (!visit(context, target, (CettaExprLen)arity, multifile, true, &sink.universe, NULL))
         return false;
@@ -6758,7 +6758,7 @@ static bool petta_libpl_static_import_predicate(
         sink.encoding.arity = (uint32_t)arity;
         if (arity) {
             size_t limit = PETTA_STATIC_BATCH_BYTES / (4u*sizeof(AtomId)*(size_t)arity);
-            sink.limit = limit < PETTA_STATIC_BATCH_ROWS ? (uint32_t)limit : PETTA_STATIC_BATCH_ROWS;
+            sink.limit = limit < PETTA_STATIC_BATCH_ATOMS ? (uint32_t)limit : PETTA_STATIC_BATCH_ATOMS;
             size_t cells = (size_t)sink.limit * (size_t)arity;
             sink.encoding.coordinates = cetta_malloc(cells*sizeof(*sink.encoding.coordinates));
             sink.encoding.integers = cetta_malloc(cells*sizeof(*sink.encoding.integers));
@@ -6773,20 +6773,20 @@ static bool petta_libpl_static_import_predicate(
     term_t head = PL_new_term_ref();
     term_t visitor_args = arity ? PL_new_term_refs(arity) : 0;
     atom_t colon = PL_new_atom(":");
-    atom_t visitor = PL_new_atom("$cetta_static_row");
+    atom_t visitor = PL_new_atom("$cetta_static_atom");
     functor_t qualified = PL_new_functor(colon,2);
     functor_t visitor_functor = PL_new_functor(visitor,(size_t)arity);
     PL_unregister_atom(colon); PL_unregister_atom(visitor);
     bool ok = forall_args && head && (!arity || visitor_args) &&
         PL_get_atom(predicate,&name) &&
-        PL_register_foreign_in_module(runtime->module_name,"$cetta_static_row",arity,
-            (pl_function_t)petta_libpl_static_sink_row,PL_FA_VARARGS) &&
+        PL_register_foreign_in_module(runtime->module_name,"$cetta_static_atom",arity,
+            (pl_function_t)petta_libpl_static_sink_atom,PL_FA_VARARGS) &&
         PL_put_functor(head,PL_new_functor(name,(size_t)arity));
     for (int i=0;ok && i<arity;i++) ok=PL_get_arg(i+1,head,visitor_args+i);
     ok = ok && PL_cons_functor(forall_args,qualified,module,head) &&
         (arity ? PL_cons_functor_v(forall_args+1,visitor_functor,visitor_args)
                : PL_put_functor(forall_args+1,visitor_functor));
-    predicate_t forall_predicate = PL_predicate("$cetta_static_rows",2,runtime->module_name);
+    predicate_t forall_predicate = PL_predicate("$cetta_static_atoms",2,runtime->module_name);
     qid_t query = ok ? PL_open_query(runtime->module,
         PETTA_LIBPL_QUERY_FLAGS,forall_predicate,forall_args) : 0;
     PettaLibplStaticSink *previous = g_petta_static_sink;

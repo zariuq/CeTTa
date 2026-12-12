@@ -201,19 +201,19 @@ static void petta_routes(const char *profile, bool foreign) {
     }
 
     /* Data only: the clock stays. */
-    stays(engine, "a data row added by add-atom",
+    stays(engine, "a data atom added by add-atom",
           "!(add-atom &self (lc-fact 1))");
-    stays(engine, "a data row removed by remove-atom",
+    stays(engine, "a data atom removed by remove-atom",
           "!(remove-atom &self (lc-fact 1))");
-    stays(engine, "a data row added through a variable target",
+    stays(engine, "a data atom added through a variable target",
           "!(lc-put &self 2)");
-    stays(engine, "a data row removed through a variable target",
+    stays(engine, "a data atom removed through a variable target",
           "!(lc-take &self 2)");
-    stays(engine, "a data row added inside an equation body",
+    stays(engine, "a data atom added inside an equation body",
           "!(lc-dbody 3)");
-    stays(engine, "a data row added to another space",
+    stays(engine, "a data atom added to another space",
           "!(add-atom &lcd (lc-fact 4))");
-    stays(engine, "data rows removed by a match",
+    stays(engine, "data atoms removed by a match",
           "!(match &self (lc-fact $x) (remove-atom &self (lc-fact $x)))");
     stays(engine, "a space made", "!(new-space)");
     /* PeTTa keeps a state under a name (bind! of new-state); new-state
@@ -246,11 +246,11 @@ static void he_routes(void) {
           "!(add-atom &self (: lc-decl2 (-> Number Number)))");
     moves(engine, "a declaration removed by remove-atom",
           "!(remove-atom &self (: lc-decl2 (-> Number Number)))");
-    stays(engine, "a data row added by add-atom",
+    stays(engine, "a data atom added by add-atom",
           "!(add-atom &self (lc-fact 1))");
-    stays(engine, "a data row removed by remove-atom",
+    stays(engine, "a data atom removed by remove-atom",
           "!(remove-atom &self (lc-fact 1))");
-    stays(engine, "a data row added to another space",
+    stays(engine, "a data atom added to another space",
           "!(add-atom &lcd (lc-fact 2))");
     stays(engine, "an equation called", "!(lc-doc 5)");
     cetta_embed_engine_release(engine);
@@ -287,8 +287,8 @@ static void space_routes(void) {
         {"space_remove of an equation", 1, true},
         {"space_add of a declaration", 2, true},
         {"space_remove of a declaration", 3, true},
-        {"space_add of a data row", 4, false},
-        {"space_remove of a data row", 5, false},
+        {"space_add of a data atom", 4, false},
+        {"space_remove of a data atom", 5, false},
         {"space_replace_contents with equations", 6, true},
         {"space_free of a space that held equations", 7, true},
         {"space_free of a space that held only data", 8, false},

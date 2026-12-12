@@ -1,5 +1,5 @@
 ; Relations kept as bits or tables are read inside equations as at the top
-; level: a match there lends the relation's facts after the rows, so the
+; level: a match there lends the relation's facts after the atoms, so the
 ; relation stays, and every way of reading answers alike: columns fixed or
 ; bound by an earlier match, joins of two and three columns, the same
 ; variable in two columns, and matches whose answers add to and remove from
@@ -45,7 +45,7 @@
 !(size-atom (collapse (drop-tones)))
 !(collapse (match &kb (kv $k tone 0) $k))
 !(size-atom (collapse (match &kb (kv $k tone $t) $k)))
-; a fact with a variable stays a row, and is read with the relation
+; a fact with a variable stays an atom, and is read with the relation
 !(add-atom &kb (kv 200 color $any))
 (= (colored $k) (match &kb (kv $k color $v) yes))
 !(collapse (colored 200))

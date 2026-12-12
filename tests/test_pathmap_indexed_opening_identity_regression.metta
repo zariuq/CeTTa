@@ -11,8 +11,8 @@
      (match $ss (: $x1 $a1) (: $x1 $a1))
      (match $ss (: $x2 $a2) (: $x2 $a2))))
 
-(= (opening-id-pair $rb $rows)
-   (let ($r1 $tail) (decons-atom $rows)
+(= (opening-id-pair $rb $atoms)
+   (let ($r1 $tail) (decons-atom $atoms)
      (let ($r2 $_rest) (decons-atom $tail)
        (opening-id-fs2 $rb $r1 $r2))))
 
@@ -21,9 +21,9 @@
 
 !(bind! &opening-id-ss (new-space pathmap))
 !(add-atom &opening-id-ss (: ax-1 (→ $p (→ $q $p))))
-!(let $rows (collapse (opening-id-fs &opening-id-rb &opening-id-ss))
-   (let $row (superpose $rows)
-     (add-atom &opening-id-ss $row)))
+!(let $atoms (collapse (opening-id-fs &opening-id-rb &opening-id-ss))
+   (let $atom (superpose $atoms)
+     (add-atom &opening-id-ss $atom)))
 
 !(assertAlphaEqualToResult
   (match &opening-id-ss (: (ax-mp ax-1 ax-1) $type) $type)
@@ -33,13 +33,13 @@
 ; term and source VarIds are identical.  Collapsing one indexed match must not
 ; make the two answer occurrences share their freshly opened variables.
 !(bind! &opening-id-duplicates (new-space pathmap))
-!(let $row (: ax-1 (→ $p (→ $q $p)))
-   (let $_unit (add-atom &opening-id-duplicates $row)
-     (add-atom &opening-id-duplicates $row)))
+!(let $atom (: ax-1 (→ $p (→ $q $p)))
+   (let $_unit (add-atom &opening-id-duplicates $atom)
+     (add-atom &opening-id-duplicates $atom)))
 !(assertAlphaEqualToResult
-  (let $rows
+  (let $atoms
     (collapse
       (match &opening-id-duplicates (: $x $a) (: $x $a)))
-    (opening-id-pair &opening-id-rb $rows))
+    (opening-id-pair &opening-id-rb $atoms))
   ((: (ax-mp ax-1 ax-1)
       (→ $outer (→ $middle (→ $inner $middle))))))

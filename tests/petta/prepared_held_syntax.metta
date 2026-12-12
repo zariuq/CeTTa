@@ -59,9 +59,9 @@
 !(hc:scalar-site -1)
 !(hc:scalar-site 1)
 !(bind! &hc-space (new-space))
-!(add-atom &hc-space (row a))
-!(add-atom &hc-space (row b))
-(= (hc:space-site) (hc:select &hc-space (row $value) (Found $value) missing))
+!(add-atom &hc-space (atom a))
+!(add-atom &hc-space (atom b))
+(= (hc:space-site) (hc:select &hc-space (atom $value) (Found $value) missing))
 !(sort-atom (collapse (hc:space-site)))
 
 (: hc:unify (-> Atom Atom %Undefined%))

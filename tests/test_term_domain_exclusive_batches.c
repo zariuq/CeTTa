@@ -5,7 +5,7 @@
 
 typedef struct {
     CettaTermDomain *domain;
-    CettaProofRowLayout layout;
+    CettaProofAtomLayout layout;
     AtomId root, seed;
     unsigned called;
 } ClosedFactory;
@@ -30,15 +30,15 @@ static void batch_case(TermUniverseStoreFormat format) {
     freed_universes = freed_symbols = 0u;
     Arena syntax;
     arena_init_detached(&syntax);
-    AtomId root = key(observed_universe, parse(&syntax, "(rows 2 (C a))"));
+    AtomId root = key(observed_universe, parse(&syntax, "(atoms 2 (C a))"));
     AtomId seed = key(observed_universe, parse(&syntax, "I"));
-    CettaProofRowLayout layout = {.proof = {.length = 2u, .child = {2u, 2u}},
-        .arity = {3u, 3u}, .head = {parse(&syntax, "rows")->sym_id, parse(&syntax, "C")->sym_id},
+    CettaProofAtomLayout layout = {.proof = {.length = 2u, .child = {2u, 2u}},
+        .arity = {3u, 3u}, .head = {parse(&syntax, "atoms")->sym_id, parse(&syntax, "C")->sym_id},
         .universe_instance = observed_universe->instance_id, .storage_epoch = observed_universe->storage_epoch};
     Payload payload = {.domain = domain, .space_live = true};
     space_init_with_universe(&payload.space, observed_universe);
     payload.space.kind = SPACE_KIND_SET;
-    space_add(&payload.space, parse(&syntax, "(rows 2 (C a I))"));
+    space_add(&payload.space, parse(&syntax, "(atoms 2 (C a I))"));
     assert(space_promote_proof_seed(&payload.space, &layout, root, seed,
         (CettaProofLimits){8u, 8u, 8u, 64u, 64u},
         (CettaProofBatchLifetime){domain, cetta_term_domain_retain,
@@ -64,9 +64,9 @@ static void batch_case(TermUniverseStoreFormat format) {
     arena_init_detached(&syntax);
     TermUniverse *u = cetta_term_domain_universe(domain);
     ClosedFactory f = {.domain = domain,
-        .root = key(u, parse(&syntax, "(rows 2 (C a))")), .seed = key(u, parse(&syntax, "I"))};
-    f.layout = (CettaProofRowLayout){.proof = {.length = 2u, .child = {2u, 2u}},
-        .arity = {3u, 3u}, .head = {parse(&syntax, "rows")->sym_id, parse(&syntax, "C")->sym_id},
+        .root = key(u, parse(&syntax, "(atoms 2 (C a))")), .seed = key(u, parse(&syntax, "I"))};
+    f.layout = (CettaProofAtomLayout){.proof = {.length = 2u, .child = {2u, 2u}},
+        .arity = {3u, 3u}, .head = {parse(&syntax, "atoms")->sym_id, parse(&syntax, "C")->sym_id},
         .universe_instance = u->instance_id, .storage_epoch = u->storage_epoch};
     arena_free(&syntax);
     assert(cetta_term_domain_close_if_last(&scope, domain, closed_factory, &f));

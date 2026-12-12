@@ -30,7 +30,7 @@
 (= (held-bound $x) (bound-later $x))
 !(held-bound (+ 4 2))
 
-; Controls of the row: no collapse, and the item listed with cons-atom.
+; Controls of the atom: no collapse, and the item listed with cons-atom.
 (= (l2 $a $b) (cons-atom $a (cons-atom $b ())))
 (= (plain $list) (let ($first $rest) (decons-atom $list) (h $first $rest)))
 (: held-plain (-> Atom %Undefined%))

@@ -1,12 +1,12 @@
--- The order in which tcalc decides one match (a rule and a selection of rows
--- for its patterns, already unified): the solver's trail is marked, the tells
--- and the checks are asked in the order of the ask axis, an admitted match
--- records its successor, a solvable one records itself as a member that only
--- joint, synchronous and maximal bags admit, and the trail is undone on every
--- path.  after_tells: the checks see the match's own tells
--- (RuleSyntax/Core.lean); otherwise they see the knowledge and the matching
--- alone.  A match whose row terms were met before reuses that decision and
--- does not come here.
+-- The order in which tcalc decides one match (a rule and a selection of
+-- occurrences for its patterns, already unified): the solver's trail is
+-- marked, the tells and the checks are asked in the order of the ask axis,
+-- an admitted match records its successor, a solvable one records itself as
+-- a member that only joint, synchronous and maximal bags admit, and the
+-- trail is undone on every path.  after_tells: the checks see the match's
+-- own tells (RuleSyntax/Core.lean); otherwise they see the knowledge and
+-- the matching alone.  A match whose atom terms were met before reuses that
+-- decision and does not come here.
 Module Fire {
   Theory Protocols() {
     Empty Equations {

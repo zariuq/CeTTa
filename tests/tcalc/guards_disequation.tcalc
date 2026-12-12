@@ -1,5 +1,5 @@
 ; A guard (check (/= A B)) admits a match whose two sides no solution makes
-; one term: on ground values, term disequality.  It reads no row; it filters
+; one term: on ground values, term disequality.  It reads no atom; it filters
 ; the matches of its rule.  Positive: (pair 1 2) and (pair (f 1) (f 2)) pass.
 ; Negative: (pair 3 3) and (pair (f 1) (f 1)) do not.  With an unknown, the
 ; guard asks every solution: (pair ?a 4) can be made (pair 4 4), so it fails;

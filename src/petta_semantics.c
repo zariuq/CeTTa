@@ -689,8 +689,8 @@ PeTTaNamedArity petta_semantics_named_arity(
         return info;
 
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(
-        space, scratch, head_atom, &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, scratch, head_atom, &types);
     for (uint32_t index = 0u; index < count; index++) {
         Atom *type = types[index];
         if (!type || type->kind != ATOM_EXPR ||
@@ -1423,7 +1423,8 @@ bool petta_semantics_parameter_declared_atom(
         !space_head_has_arrow_signature(space, head->sym_id, arity))
         return false;
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(space, arena, head, &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, arena, head, &types);
     bool declared = false;
     for (uint32_t t = 0u; t < count && !declared; t++) {
         Atom *type = types[t];
@@ -2101,7 +2102,7 @@ enum { PETTA_MATCH_INDEX_DEPTH = 256u };
  * since its elements may be chains too.  A chain whose tail is not a complete
  * list may spell lists of any length, so it is read as a fresh wildcard of
  * its own, as is a part past the depth bound; either clears *EXACT.  The
- * pattern's other parts select rows as they would in a flat key.  NULL only
+ * pattern's other parts select atoms as they would in a flat key.  NULL only
  * when allocation fails. */
 static Atom *petta_match_index_part(Arena *arena, Atom *part,
                                     uint32_t depth, bool *exact) {
@@ -2136,7 +2137,7 @@ static Atom *petta_match_index_part(Arena *arena, Atom *part,
     }
     return rebuilt ? atom_expr(arena, rebuilt, part->expr.len) : part;
 wildcard:
-    /* The wildcard is the index's alone: the rows it offers are unified
+    /* The wildcard is the index's alone: the atoms it offers are unified
      * with the original pattern, whose cells keep their bindings
      * (MatchIndexProjection). */
     *exact = false;
@@ -2911,6 +2912,7 @@ static bool petta_cons_match_pair_push(
 
 static bool petta_cons_shape_pair_push(
     PeTTaConsShapePair **pairs, size_t *length, size_t *capacity,
+    PeTTaConsShapePair *inline_buf,
     const Atom *pattern, const Atom *value, bool data) {
     if (*length == *capacity) {
         size_t next = *capacity ? *capacity * 2u : 32u;
@@ -2918,9 +2920,15 @@ static bool petta_cons_shape_pair_push(
             next > SIZE_MAX / sizeof(**pairs)) {
             return false;
         }
-        *pairs = *pairs
-            ? cetta_realloc(*pairs, sizeof(**pairs) * next)
-            : cetta_malloc(sizeof(**pairs) * next);
+        if (*pairs == inline_buf) {
+            PeTTaConsShapePair *heap = cetta_malloc(sizeof(*heap) * next);
+            memcpy(heap, inline_buf, sizeof(*heap) * (*length));
+            *pairs = heap;
+        } else {
+            *pairs = *pairs
+                ? cetta_realloc(*pairs, sizeof(**pairs) * next)
+                : cetta_malloc(sizeof(**pairs) * next);
+        }
         *capacity = next;
     }
     (*pairs)[(*length)++] =
@@ -2934,19 +2942,23 @@ static bool petta_cons_shape_pair_push(
 
 bool petta_semantics_cons_pattern_may_match(
     const Atom *pattern, const Atom *value) {
-    if (!pattern || !value)
+    if (!pattern || !value ||
+        pattern->kind != ATOM_EXPR || pattern->expr.len == 0u ||
+        value->kind == ATOM_VAR)
         return true;
     PeTTaConsShapeFacts facts;
     if (!petta_semantics_cons_shape_facts(&facts))
         return true;
 
-    PeTTaConsShapePair *pairs = NULL;
-    size_t length = 0u;
-    size_t capacity = 0u;
-    if (!petta_cons_shape_pair_push(
-            &pairs, &length, &capacity, pattern, value, false)) {
-        return true;
-    }
+    PeTTaConsShapePair inline_pairs[32];
+    PeTTaConsShapePair *pairs = inline_pairs;
+    size_t length = 1u;
+    size_t capacity = 32u;
+    inline_pairs[0] = (PeTTaConsShapePair){
+        .pattern = pattern,
+        .value = value,
+        .data = false,
+    };
 
     while (length > 0u) {
         PeTTaConsShapePair pair = pairs[--length];
@@ -2975,9 +2987,10 @@ bool petta_semantics_cons_pattern_may_match(
                    petta_semantics_facts_is_cons_constraint(&facts, spine) &&
                    !petta_semantics_facts_is_open_cons_value(&facts, spine)) {
                 if (!petta_cons_shape_pair_push(
-                        &pairs, &length, &capacity,
+                        &pairs, &length, &capacity, inline_pairs,
                         spine->expr.elems[1], value->expr.elems[at], true)) {
-                    free(pairs);
+                    if (pairs != inline_pairs)
+                        free(pairs);
                     return true;
                 }
                 spine = spine->expr.elems[2];
@@ -3013,21 +3026,29 @@ bool petta_semantics_cons_pattern_may_match(
         for (CettaExprIndex index = pattern->expr.len;
              index > 0u; index--) {
             CettaExprIndex child = index - 1u;
-                if (!petta_cons_shape_pair_push(
-                        &pairs, &length, &capacity,
-                        pattern->expr.elems[child],
-                        value->expr.elems[child], false)) {
-                free(pairs);
+            const Atom *pchild = pattern->expr.elems[child];
+            const Atom *vchild = value->expr.elems[child];
+            if (!pchild || !vchild ||
+                pchild->kind != ATOM_EXPR || pchild->expr.len == 0u ||
+                vchild->kind == ATOM_VAR)
+                continue;
+            if (!petta_cons_shape_pair_push(
+                    &pairs, &length, &capacity, inline_pairs,
+                    pchild, vchild, false)) {
+                if (pairs != inline_pairs)
+                    free(pairs);
                 return true;
             }
         }
     }
 
-    free(pairs);
+    if (pairs != inline_pairs)
+        free(pairs);
     return true;
 
 impossible:
-    free(pairs);
+    if (pairs != inline_pairs)
+        free(pairs);
     return !petta_semantics_cons_shape_facts_current(&facts);
 }
 

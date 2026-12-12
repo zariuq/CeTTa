@@ -55,13 +55,13 @@ def _context_lock(root, *, exclusive=False):
 
 
 def _context_identity(root):
-    rows = []
+    entries = []
     for directory in (root / "lib", root / "langdef"):
         if directory.exists():
             for path in sorted(directory.rglob("*")):
                 if path.is_file():
-                    rows.append((str(path.relative_to(root)), digest(path.read_bytes())))
-    return dict(root=str(root), sha256=digest(json.dumps(rows).encode()), files=rows)
+                    entries.append((str(path.relative_to(root)), digest(path.read_bytes())))
+    return dict(root=str(root), sha256=digest(json.dumps(entries).encode()), files=entries)
 
 
 def context_identity(root=ROOT):

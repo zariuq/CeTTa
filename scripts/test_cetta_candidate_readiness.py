@@ -35,7 +35,7 @@ class CandidateReadinessTests(unittest.TestCase):
         return b"test compiler version 1\n"
 
     def args(self, **overrides):
-        values = dict(minutes=1, jobs=1, target=[], build="python", dry_run=False,
+        values = dict(minutes=1, jobs=1, target=[], build="cpython", dry_run=False,
                       fresh=False, reuse_common_from=None, reuse_common_summary_sha256=None)
         return Namespace(**(values | overrides))
 
@@ -136,7 +136,7 @@ class CandidateReadinessTests(unittest.TestCase):
     def test_focused_pass_is_not_full_candidate_qualification(self):
         self.assertEqual(0, self.invoke([("test-small", self.child("pass"), True)], target=["test-small"]))
         self.assertEqual("focused", self.latest()["scope"])
-        plan = runner.commands("python", 2, ["test-small"])
+        plan = runner.commands("cpython", 2, ["test-small"])
         self.assertEqual(["build", "test-small"], [name for name, _, _ in plan])
 
 

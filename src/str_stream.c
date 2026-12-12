@@ -110,10 +110,10 @@ static bool line_boundary(uint32_t scalar) {
         scalar == 0x2028u || scalar == 0x2029u;
 }
 
-static Atom *reverse_rows(Arena *arena, Atom *rows) {
+static Atom *reverse_cells(Arena *arena, Atom *cells) {
     Atom *ordered = atom_symbol(arena, "LNil");
-    for (Atom *row = rows; !atom_is_symbol(row, "LNil"); row = row->expr.elems[2])
-        ordered = atom_expr3(arena, atom_symbol(arena, "LCons"), row->expr.elems[1], ordered);
+    for (Atom *cell = cells; !atom_is_symbol(cell, "LNil"); cell = cell->expr.elems[2])
+        ordered = atom_expr3(arena, atom_symbol(arena, "LCons"), cell->expr.elems[1], ordered);
     return ordered;
 }
 
@@ -152,7 +152,7 @@ Atom *cetta_str_line_segments(Arena *arena, Atom *const *args, CettaStrRefusal *
             atom_string_n(arena, text + start, length - start), atom_false(arena));
         parts = atom_expr3(arena, atom_symbol(arena, "LCons"), part, parts);
     }
-    return atom_expr3(arena, atom_symbol(arena, "LineSegmentsV1"), reverse_rows(arena, parts),
+    return atom_expr3(arena, atom_symbol(arena, "LineSegmentsV1"), reverse_cells(arena, parts),
                        atom_bool(arena, trailing_cr));
 }
 
@@ -206,16 +206,16 @@ Atom *cetta_str_collect_lines(Arena *arena, Atom *const *args, CettaStrRefusal *
     int64_t number = counter->ground.ival;
     Atom *fragments = buffer->expr.elems[1], *lines = atom_symbol(arena, "LNil");
     Atom *fast = segments->expr.elems[1];
-    for (Atom *row = segments->expr.elems[1]; !atom_is_symbol(row, "LNil"); row = row->expr.elems[2]) {
-        if (!headed(row, "LCons", 3u) || !headed(row->expr.elems[1], "LinePartV1", 3u))
+    for (Atom *cell = segments->expr.elems[1]; !atom_is_symbol(cell, "LNil"); cell = cell->expr.elems[2]) {
+        if (!headed(cell, "LCons", 3u) || !headed(cell->expr.elems[1], "LinePartV1", 3u))
             return expects(refusal, "expected finite list of line parts");
-        Atom *part = row->expr.elems[1];
+        Atom *part = cell->expr.elems[1];
         const char *bytes;
         size_t size;
         bool complete;
         if (!bytes_arg(part->expr.elems[1], &bytes, &size) || !bool_arg(part->expr.elems[2], &complete))
             return expects(refusal, "line part must contain bytes and completion Boolean");
-        if (list_cycle_step(row->expr.elems[2], &fast))
+        if (list_cycle_step(cell->expr.elems[2], &fast))
             return expects(refusal, "expected acyclic list of line parts");
         if (size) fragments = atom_expr3(arena, atom_symbol(arena, "LCons"), part->expr.elems[1], fragments);
         if (complete) {
@@ -237,7 +237,7 @@ Atom *cetta_str_collect_lines(Arena *arena, Atom *const *args, CettaStrRefusal *
     }
     Atom *next = atom_expr(arena, (Atom *[]){atom_symbol(arena, "LineBufferV1"),
         fragments, atom_int(arena, number), atom_bool(arena, next_cr)}, 4u);
-    return atom_expr3(arena, atom_symbol(arena, "LinesCollectedV1"), reverse_rows(arena, lines), next);
+    return atom_expr3(arena, atom_symbol(arena, "LinesCollectedV1"), reverse_cells(arena, lines), next);
 }
 
 /* A position-only observer need not assemble completed lines it will discard.
@@ -255,7 +255,7 @@ static Atom *feed_lines(Arena *arena, Atom *const *args, CettaStrRefusal *refusa
     if (counter->kind != ATOM_GROUNDED || counter->ground.gkind != GV_INT || counter->ground.ival < 0)
         return expects(refusal, "line number must be a nonnegative integer");
     int64_t number = counter->ground.ival;
-    Atom *fragments = buffer->expr.elems[1], *rows = atom_symbol(arena, "LNil");
+    Atom *fragments = buffer->expr.elems[1], *cells = atom_symbol(arena, "LNil");
     size_t start = previous_cr && length && text[0] == '\n' ? 1u : 0u;
     bool trailing_cr = previous_cr && !length;
     for (size_t offset = start; offset < length;) {
@@ -270,8 +270,8 @@ static Atom *feed_lines(Arena *arena, Atom *const *args, CettaStrRefusal *refusa
                         atom_string_n(arena, text + start, offset - start), fragments);
                 Atom *line = join_fragments(arena, fragments, refusal);
                 if (!line) return NULL;
-                rows = atom_expr3(arena, atom_symbol(arena, "LCons"),
-                    atom_expr3(arena, atom_symbol(arena, "LineV1"), atom_int(arena, number), line), rows);
+                cells = atom_expr3(arena, atom_symbol(arena, "LCons"),
+                    atom_expr3(arena, atom_symbol(arena, "LineV1"), atom_int(arena, number), line), cells);
             }
             number++;
             fragments = atom_symbol(arena, "LNil");
@@ -289,8 +289,8 @@ static Atom *feed_lines(Arena *arena, Atom *const *args, CettaStrRefusal *refusa
         if (publish) {
             Atom *line = join_fragments(arena, fragments, refusal);
             if (!line) return NULL;
-            rows = atom_expr3(arena, atom_symbol(arena, "LCons"),
-                atom_expr3(arena, atom_symbol(arena, "LineV1"), atom_int(arena, number), line), rows);
+            cells = atom_expr3(arena, atom_symbol(arena, "LCons"),
+                atom_expr3(arena, atom_symbol(arena, "LineV1"), atom_int(arena, number), line), cells);
         }
         number++;
         fragments = atom_symbol(arena, "LNil");
@@ -298,7 +298,7 @@ static Atom *feed_lines(Arena *arena, Atom *const *args, CettaStrRefusal *refusa
     Atom *next = atom_expr(arena, (Atom *[]){atom_symbol(arena, "LineBufferV1"),
         fragments, atom_int(arena, number), atom_bool(arena, trailing_cr)}, 4u);
     return publish ? atom_expr3(arena, atom_symbol(arena, "LinesCollectedV1"),
-                                reverse_rows(arena, rows), next) : next;
+                                reverse_cells(arena, cells), next) : next;
 }
 
 Atom *cetta_str_feed_lines(Arena *arena, Atom *const *args, CettaStrRefusal *refusal) {

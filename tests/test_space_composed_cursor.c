@@ -12,12 +12,12 @@
 #include "symbol.h"
 
 /* A cursor over a space with dependencies reads as match composes the space:
- * its own rows, then each dependency's own rows (past its imported prefix),
- * in import order.  Each dependency is pinned when the cursor opens, so a row
- * added to one later is not read; an index lent reads back its row while the
+ * its own facts, then each dependency's own facts (past its imported prefix),
+ * in import order.  Each dependency is pinned when the cursor opens, so a fact
+ * added to one later is not read; an index lent reads back its fact while the
  * cursor lives; a clone continues from its source's place, and a rewound
  * clone reads from the start.  Every cursor over one state of the store names
- * a dependency's row alike, whatever its pattern selects among the facts the
+ * a dependency's fact alike, whatever its pattern selects among the facts the
  * space's relations hold. */
 
 typedef struct {
@@ -25,7 +25,7 @@ typedef struct {
     Atom *atom;
 } Lent;
 
-static Atom *row(Arena *arena, const char *head, int64_t value) {
+static Atom *fact(Arena *arena, const char *head, int64_t value) {
     Atom *items[2] = {atom_symbol(arena, head), atom_int(arena, value)};
     return atom_expr(arena, items, 2u);
 }
@@ -78,7 +78,7 @@ static void expect(const Lent *lent, size_t n, const int64_t *values,
     }
 }
 
-/* The index lent for the row (e LEFT RIGHT). */
+/* The index lent for the fact (e LEFT RIGHT). */
 static CettaIndex index_of(const Lent *lent, size_t n, int64_t left,
                            int64_t right) {
     for (size_t i = 0u; i < n; i++) {
@@ -87,11 +87,11 @@ static CettaIndex index_of(const Lent *lent, size_t n, int64_t left,
             column(lent[i].atom, 2u) == right)
             return lent[i].index;
     }
-    assert(!"the row was not lent");
+    assert(!"the fact was not lent");
     return 0u;
 }
 
-/* The relation's facts among the rows lent: (e i 1000+i). */
+/* The relation's facts among the facts lent: (e i 1000+i). */
 static size_t facts_lent(const Lent *lent, size_t n) {
     size_t facts = 0u;
     for (size_t i = 0u; i < n; i++)
@@ -116,23 +116,23 @@ int main(void) {
 
     /* The space: (p 1) (p 2) (p 3).  A module: (p 90) imported into it
      * before it was linked, then its own (p 9) (p 8) (p 10).  A second
-     * module: (p 20).  Small spaces read every row: the cursor lends each
-     * row as a candidate, in row order. */
+     * module: (p 20).  Small spaces read every fact: the cursor lends each
+     * fact as a candidate, in fact order. */
     Space self, module, second;
     space_init_with_universe(&module, &universe);
     space_init_with_universe(&second, &universe);
     /* The imported guards rank below the owner. Opening the joined view
      * must discover and acquire this set before taking maintenance locks. */
     space_init_with_universe(&self, &universe);
-    space_add_atom_id(&self, store(&universe, row(&scratch, "p", 1)));
-    space_add_atom_id(&self, store(&universe, row(&scratch, "p", 2)));
-    space_add_atom_id(&self, store(&universe, row(&scratch, "p", 3)));
-    space_add_atom_id(&module, store(&universe, row(&scratch, "p", 90)));
+    space_add_atom_id(&self, store(&universe, fact(&scratch, "p", 1)));
+    space_add_atom_id(&self, store(&universe, fact(&scratch, "p", 2)));
+    space_add_atom_id(&self, store(&universe, fact(&scratch, "p", 3)));
+    space_add_atom_id(&module, store(&universe, fact(&scratch, "p", 90)));
     assert(space_mark_imported_prefix(&module));
-    space_add_atom_id(&module, store(&universe, row(&scratch, "p", 9)));
-    space_add_atom_id(&module, store(&universe, row(&scratch, "p", 8)));
-    space_add_atom_id(&module, store(&universe, row(&scratch, "p", 10)));
-    space_add_atom_id(&second, store(&universe, row(&scratch, "p", 20)));
+    space_add_atom_id(&module, store(&universe, fact(&scratch, "p", 9)));
+    space_add_atom_id(&module, store(&universe, fact(&scratch, "p", 8)));
+    space_add_atom_id(&module, store(&universe, fact(&scratch, "p", 10)));
+    space_add_atom_id(&second, store(&universe, fact(&scratch, "p", 20)));
     assert(space_add_dependency(&self, &module));
     assert(space_add_dependency(&self, &second));
 
@@ -144,8 +144,8 @@ int main(void) {
     cetta_shared_transition_scope_enter();
     space_occurrence_cursor_init_empty(&cursor);
     assert(space_occurrence_cursor_init(&self, pattern, &cursor));
-    /* own (p 1) (p 2) (p 3); the module's own rows after the space's three;
-     * the second module's (p 20) after the module's three own rows.  The
+    /* own (p 1) (p 2) (p 3); the module's own facts after the space's three;
+     * the second module's (p 20) after the module's three own facts.  The
      * module's imported (p 90) is not read through it. */
     const int64_t all_values[] = {1, 2, 3, 9, 8, 10, 20};
     const CettaIndex all_indexes[] = {0u, 1u, 2u, 3u, 4u, 5u, 6u};
@@ -189,12 +189,12 @@ int main(void) {
     expect(lent, drain(&cursor, lent, 16u), second_values, second_indexes, 1u);
     space_occurrence_cursor_release(&cursor);
 
-    /* Rows added to the dependencies after the cursor opened are not read
+    /* Facts added to the dependencies after the cursor opened are not read
      * by it; a cursor opened after them reads them in their places. */
     space_occurrence_cursor_init_empty(&cursor);
     assert(space_occurrence_cursor_init(&self, pattern, &cursor));
-    space_add_atom_id(&second, store(&universe, row(&scratch, "p", 30)));
-    space_add_atom_id(&module, store(&universe, row(&scratch, "p", 31)));
+    space_add_atom_id(&second, store(&universe, fact(&scratch, "p", 30)));
+    space_add_atom_id(&module, store(&universe, fact(&scratch, "p", 31)));
     expect(lent, drain(&cursor, lent, 16u), all_values, all_indexes, 7u);
     space_occurrence_cursor_release(&cursor);
     space_occurrence_cursor_init_empty(&cursor);
@@ -206,10 +206,10 @@ int main(void) {
     cetta_shared_transition_scope_leave();
 
     /* A space of (f 0) imports a module whose relation holds (e 0 1000)
-     * (e 1 1001) (e 2 1002) beside its row (f 1), then a module of (e 0 5)
+     * (e 1 1001) (e 2 1002) beside its fact (f 1), then a module of (e 0 5)
      * (f 2).  A cursor for (f $x) leaves the relation as it is; one for
-     * (e $x $y), opened after it, gives the relation back to rows.  Both
-     * name (e 0 5) alike, past every index the first module's rows and
+     * (e $x $y), opened after it, gives the relation back to facts.  Both
+     * name (e 0 5) alike, past every index the first module's facts and
      * facts can take. */
     SymbolId e = symbol_intern_cstr(g_symbols, "e");
     AtomId e_head = store(&universe, atom_symbol_id(&scratch, e));
@@ -222,14 +222,14 @@ int main(void) {
     space_init_with_universe(&composed, &universe);
     space_init_with_universe(&related, &universe);
     space_init_with_universe(&after, &universe);
-    /* The row first: from then on the space takes its facts as relations. */
-    space_add_atom_id(&related, store(&universe, row(&scratch, "f", 1)));
+    /* The fact first: from then on the space takes its facts as relations. */
+    space_add_atom_id(&related, store(&universe, fact(&scratch, "f", 1)));
     related.dense_from_first = true;
     assert(space_add_dense_tuples(&related, e, e_head, 2u, columns, 3u));
     assert(space_dense_facts(&related) == 3u);
     space_add_atom_id(&after, store(&universe, pair(&scratch, "e", 0, 5)));
-    space_add_atom_id(&after, store(&universe, row(&scratch, "f", 2)));
-    space_add_atom_id(&composed, store(&universe, row(&scratch, "f", 0)));
+    space_add_atom_id(&after, store(&universe, fact(&scratch, "f", 2)));
+    space_add_atom_id(&composed, store(&universe, fact(&scratch, "f", 0)));
     assert(space_add_dependency(&composed, &related));
     assert(space_add_dependency(&composed, &after));
     Atom *f_items[2] = {atom_symbol(&scratch, "f"), atom_var(&scratch, "x")};
@@ -264,8 +264,8 @@ int main(void) {
     term_universe_free(&universe);
     arena_free(&scratch);
     arena_free(&persistent);
-    printf("PASS: a cursor over a space with dependencies reads its own rows, "
-           "then each dependency's own rows as they were when it opened, "
+    printf("PASS: a cursor over a space with dependencies reads its own facts, "
+           "then each dependency's own facts as they were when it opened, "
            "names them alike whatever its pattern, and clones keep their "
            "place\n");
     return 0;

@@ -21,18 +21,18 @@
 ; control: code written in the template itself runs, once per branch
 !(template-code-runs (collapse (transform &held (arith $b) (seen1 (+ 1 1)))))
 
-; A row read in a function's body is the row, as at the top.
-!(bind! &rows (new-space))
-!(add-atom &rows (kept (+ 41 1)))
-(= (rows-of $space) (transform $space (read $atom) $atom))
-!(row-top (collapse (transform &rows (read $atom) $atom)))
-!(row-body (collapse (rows-of &rows)))
+; An atom read in a function's body is the atom, as at the top.
+!(bind! &atoms (new-space))
+!(add-atom &atoms (kept (+ 41 1)))
+(= (atoms-of $space) (transform $space (read $atom) $atom))
+!(atom-top (collapse (transform &atoms (read $atom) $atom)))
+!(atom-body (collapse (atoms-of &atoms)))
 ; a template that is a source variable bound to a list of clauses holding code
-!(add-atom &rows (c ((p 1) (q 2))))
-!(add-atom &rows (c ((+ 1 2) (q 2))))
+!(add-atom &atoms (c ((p 1) (q 2))))
+!(add-atom &atoms (c ((+ 1 2) (q 2))))
 (= (clauses-of $space) (transform $space (c $cand) $cand))
-!(clause-lists (sort-atom (collapse (clauses-of &rows))))
-!(clause-lists-let (sort-atom (collapse (let $x (clauses-of &rows) (k $x)))))
+!(clause-lists (sort-atom (collapse (clauses-of &atoms))))
+!(clause-lists-let (sort-atom (collapse (let $x (clauses-of &atoms) (k $x)))))
 
 ; A function destination receives each instance as it is; a parameter
 ; declared Atom keeps it unevaluated.
@@ -50,8 +50,8 @@
 ; the first answer alone routes its instance as the whole transform does
 (= (keepu $x) (got-u $x))
 !(once-fn-dest (once (transform &dest (let $new (quote (r (+ 1 2)))) $new keepu)))
-!(once-fn-dest-row (once (transform &rows (read (kept $v)) (w $v) keepu)))
-!(once-caller-row (once (transform &rows (read (kept $v)) (seen1 $v))))
+!(once-fn-dest-atom (once (transform &atoms (read (kept $v)) (w $v) keepu)))
+!(once-caller-atom (once (transform &atoms (read (kept $v)) (seen1 $v))))
 
 ; A let's value from a parameter declared Atom stays the value.
 !(bind! &param (new-space))
@@ -97,13 +97,13 @@
 !(bind! &open (new-space))
 !(add-atom &open (cell $z (uses $z)))
 !(let-binds-stored (collapse (transform &open (, (take (cell $c $u)) (let True (same $c 7))) (cell2 $c $u) &open)))
-!(let-binds-stored-row (collapse (get-atoms &open)))
+!(let-binds-stored-atom (collapse (get-atoms &open)))
 ; controls: code that binds nothing, and a binding the code refuses
 !(let-binds-nothing (collapse (transform &n (, (read (n $m)) (let $k (+ $m 1))) (got $k))))
 !(let-binding-refused (collapse (transform &n (, (read (n $m)) (let True (same $m 4))) (got $m))))
 
 ; An error a let's code raises is the caller's to catch, whatever route the
-; transform takes, and the row its firing would have taken stays.
+; transform takes, and the atom its firing would have taken stays.
 !(bind! &t (new-space))
 !(add-atom &t (s 1))
 !(let-error-space (catch (collapse (transform &t (, (take (s $x)) (let $v (+ 1 2 3))) (made $v) &t))))
@@ -111,10 +111,10 @@
 !(let-error-once (catch (once (transform &t (, (take (s $x)) (let $v (+ 1 2 3))) (made $v)))))
 !(let-error-bare (catch (let $r (transform &t (, (take (s $x)) (let $v (+ 1 2 3))) (made2 $v)) $r)))
 !(let-error-all (catch (collapse (transform &t (all (, (take (s $x)) (let $v (+ 1 2 3)))) (made $v)))))
-!(let-error-row-stays (collapse (get-atoms &t)))
+!(let-error-atom-stays (collapse (get-atoms &t)))
 ; control: code that catches its own error answers it as a value, and fires
 !(let-error-caught-inside (collapse (transform &t (, (take (s $x)) (let $v (catch (+ 1 2 3)))) (made $v))))
-!(let-error-row-taken (collapse (get-atoms &t)))
+!(let-error-atom-taken (collapse (get-atoms &t)))
 
 ; Computed list values unify through their private carrier. An authored
 ; constructor spelled cons remains data; it does not acquire list meaning.

@@ -149,7 +149,10 @@ struct Mm0Theory {
     size_t norder, cap_order;
     Mm0NameMap sort_names, term_names, thm_names;
     uint64_t identity;    /* process-unique, for refusing foreign values */
+    void *compiled;       /* compiled MM0Kernel.module warm theory cache (opaque) */
 };
+
+void mm0_compiled_theory_free(Mm0Theory *theory);
 
 /* Theory mutation, used by the checked routes only.  Each appends a
  * declaration whose data already lives in the theory arena. */
@@ -275,5 +278,68 @@ Mm0Status mm0_spec_thm(Mm0Spec *spec, const MmbTables *tables, uint32_t index,
 Mm0Status mm0_spec_finish(Mm0Spec *spec, const MmbTables *tables, Mm0Error *error);
 /* Release per-statement memory (the names of the last match). */
 void mm0_spec_release(Mm0Spec *spec);
+
+/* Hand-written native specification oracle (mm0_spec.c, preserved for diff and native-oracle modes). */
+Mm0Spec *mm0_spec_new_native_oracle(const char *text, size_t len, Mm0Steps *steps);
+void mm0_spec_free_native_oracle(Mm0Spec *spec);
+Mm0Status mm0_spec_sort_native_oracle(Mm0Spec *spec, const MmbTables *tables, uint32_t index,
+                                      Mm0SpecNames *names, Mm0Error *error);
+Mm0Status mm0_spec_term_native_oracle(Mm0Spec *spec, const MmbTables *tables, uint32_t index,
+                                      Mm0SpecNames *names, Mm0Error *error);
+Mm0Status mm0_spec_thm_native_oracle(Mm0Spec *spec, const MmbTables *tables, uint32_t index,
+                                     bool axiom, Mm0SpecNames *names, Mm0Error *error);
+Mm0Status mm0_spec_finish_native_oracle(Mm0Spec *spec, const MmbTables *tables, Mm0Error *error);
+void mm0_spec_release_native_oracle(Mm0Spec *spec);
+
+/* ---- hand-written native MMB & semantic oracles and pure retention helpers -- */
+Mm0Status mm0_load_mmb_native_oracle(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
+                                     const char *spec, size_t spec_len,
+                                     const Mm0Options *options, Mm0Error *error);
+
+#include "mm0_semantic.h"
+
+Mm0Decl *mm0_decl_new_native_oracle(Mm0Theory *theory, const Mm0Options *options);
+void mm0_decl_free_native_oracle(Mm0Decl *decl);
+const Mm0Error *mm0_decl_error_native_oracle(const Mm0Decl *decl);
+Mm0Status mm0_decl_resume_native_oracle(Mm0Decl *decl, const Mm0Options *options);
+Mm0Status mm0_decl_binder_native_oracle(Mm0Decl *decl, const char *name, uint32_t sort, bool bound,
+                                        const uint32_t *deps, uint32_t ndeps);
+Mm0Status mm0_decl_dummy_native_oracle(Mm0Decl *decl, const char *name, uint32_t sort);
+uint32_t mm0_decl_nbinders_native_oracle(const Mm0Decl *decl);
+Mm0Node *mm0_decl_var_native_oracle(Mm0Decl *decl, uint32_t index);
+Mm0Node *mm0_decl_app_native_oracle(Mm0Decl *decl, uint32_t term, Mm0Node *const *args, uint32_t nargs);
+uint32_t mm0_node_sort_native_oracle(const Mm0Node *node);
+Mm0Status mm0_decl_hyp_native_oracle(Mm0Decl *decl, Mm0Node *hyp);
+Mm0Status mm0_decl_concl_native_oracle(Mm0Decl *decl, Mm0Node *concl);
+bool mm0_conv_refl_native_oracle(Mm0Decl *decl, Mm0Node *e, Mm0Conv *out);
+bool mm0_conv_symm_native_oracle(Mm0Decl *decl, const Mm0Conv *c, Mm0Conv *out);
+bool mm0_conv_trans_native_oracle(Mm0Decl *decl, const Mm0Conv *first, const Mm0Conv *second, Mm0Conv *out);
+bool mm0_conv_cong_native_oracle(Mm0Decl *decl, uint32_t term, const Mm0Conv *children, uint32_t n, Mm0Conv *out);
+bool mm0_conv_unfold_native_oracle(Mm0Decl *decl, uint32_t term, Mm0Node *const *args, uint32_t nargs,
+                                   const uint32_t *images, uint32_t nimages, Mm0Conv *out);
+Mm0Node *mm0_conv_left_native_oracle(const Mm0Decl *decl, Mm0Conv conv);
+Mm0Node *mm0_conv_right_native_oracle(const Mm0Decl *decl, Mm0Conv conv);
+Mm0Status mm0_row_hyp_native_oracle(Mm0Decl *decl, uint32_t hyp, Mm0Node *claim, uint32_t *row);
+Mm0Status mm0_row_thm_native_oracle(Mm0Decl *decl, uint32_t thm, Mm0Node *const *args, uint32_t nargs,
+                                    const uint32_t *parents, uint32_t nparents, Mm0Node *claim, uint32_t *row);
+Mm0Status mm0_row_conv_native_oracle(Mm0Decl *decl, const Mm0Conv *conv, uint32_t parent, Mm0Node *claim,
+                                     uint32_t *row);
+Mm0Node *mm0_row_concl_native_oracle(const Mm0Decl *decl, uint32_t row);
+Mm0Status mm0_add_sort_native_oracle(Mm0Theory *theory, const char *name, uint8_t mods, Mm0Error *error);
+Mm0Status mm0_decl_finish_term_native_oracle(Mm0Decl *decl, const char *name, uint32_t ret_sort,
+                                             const uint32_t *ret_deps, uint32_t nret_deps, uint32_t *index);
+Mm0Status mm0_decl_finish_def_native_oracle(Mm0Decl *decl, const char *name, uint32_t ret_sort,
+                                            const uint32_t *ret_deps, uint32_t nret_deps, Mm0Node *body,
+                                            uint32_t *index);
+Mm0Status mm0_decl_finish_axiom_native_oracle(Mm0Decl *decl, const char *name, uint32_t *index);
+Mm0Status mm0_decl_finish_theorem_native_oracle(Mm0Decl *decl, const char *name, uint32_t root, uint32_t *index);
+
+typedef struct Mm0MmbRetainer Mm0MmbRetainer;
+Mm0MmbRetainer *mm0_mmb_retainer_new(Mm0Theory *theory, const MmbTables *tables, Mm0Error *error);
+void mm0_mmb_retainer_free(Mm0MmbRetainer *r);
+bool mm0_mmb_retainer_sort(Mm0MmbRetainer *r, uint32_t index, const Mm0SpecNames *names);
+bool mm0_mmb_retainer_term(Mm0MmbRetainer *r, uint32_t index, bool local, const Mm0SpecNames *names);
+bool mm0_mmb_retainer_thm(Mm0MmbRetainer *r, uint32_t index, bool axiom, bool local,
+                          const Mm0SpecNames *names);
 
 #endif

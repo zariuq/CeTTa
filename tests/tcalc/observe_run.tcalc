@@ -1,5 +1,5 @@
 ; One run of the dining philosophers instead of every outcome.  Each step goes
-; to the least successor in the structural order of states (rows compared as
+; to the least successor in the structural order of states (atoms compared as
 ; terms): at the first choice the state where b took fork 2 keeps (fork 1),
 ; which is less than (fork 2), so this run feeds b first and never deadlocks.
 (step one)

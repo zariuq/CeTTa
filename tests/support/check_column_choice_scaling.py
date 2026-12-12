@@ -5,16 +5,16 @@ Usage: check_column_choice_scaling.py CETTA_RUNTIME_STATS_BINARY
 
 A relation (SPO s r o) over four relations, beside a relation (KV k v tag)
 of the same size, is probed by (SPO $s r1 $o) inside (probe $o): the
-pattern binds the constant r1 and the object, which selects a row or two.
-At N and 4 N facts, with N / 10 probes, the rows the position indexes offer
+pattern binds the constant r1 and the object, which selects an atom or two.
+At N and 4 N facts, with N / 10 probes, the atoms the position indexes offer
 per probe do not grow: the first column after the variable offers a quarter
 of the relation, and the object column is built once the probes have read
-as many rows as its build.  The control (KV $k $v tag) inside (probe-k $v)
+as many atoms as its build.  The control (KV $k $v tag) inside (probe-k $v)
 binds a selective first column and a constant tag: it builds one index and
-reads the same rows per probe at both sizes.
+reads the same atoms per probe at both sizes.
 
 Query fusion and dense relations have separate gates. This control disables
-them so it exercises row-position indexes and measures their offered rows.
+them so it exercises atom-position indexes and measures their offered atoms.
 """
 import os
 import random
@@ -42,17 +42,17 @@ def program(n, shape):
     lines += [f"(KV k{k} v{v} tag)" for k, v in kv]
     if shape == "object":
         lines += [f"(probe o{o})" for o in probes]
-        object_rows = {}
+        object_atoms = {}
         for s, r, o in spo:
             if r == 1:
-                object_rows[o] = object_rows.get(o, 0) + 1
-        answers = sum(object_rows.get(o, 0) for o in probes)
+                object_atoms[o] = object_atoms.get(o, 0) + 1
+        answers = sum(object_atoms.get(o, 0) for o in probes)
         return "\n".join(lines) + "\n" + OBJECT_QUERY, answers, len(probes)
     lines += [f"(probe-k v{v})" for v in probes]
-    value_rows = {}
+    value_atoms = {}
     for _, v in kv:
-        value_rows[v] = value_rows.get(v, 0) + 1
-    answers = sum(value_rows.get(v, 0) for v in probes)
+        value_atoms[v] = value_atoms.get(v, 0) + 1
+    answers = sum(value_atoms.get(v, 0) for v in probes)
     return "\n".join(lines) + "\n" + CONTROL_QUERY, answers, len(probes)
 
 
@@ -92,10 +92,10 @@ def main():
     for shape in ("object", "control"):
         small, large = results[shape, SIZES[0]][0], results[shape, SIZES[1]][0]
         if small <= 0 or large <= 0:
-            print(f"FAIL: {shape} probes offered no position-index rows")
+            print(f"FAIL: {shape} probes offered no position-index atoms")
             return 1
         if large > GROWTH * small + 1:
-            print(f"FAIL: {shape} probes read {small:.1f} rows each over {SIZES[0]} "
+            print(f"FAIL: {shape} probes read {small:.1f} atoms each over {SIZES[0]} "
                   f"facts and {large:.1f} over {SIZES[1]}")
             return 1
     builds = [results["control", n][1] for n in SIZES]
@@ -104,7 +104,7 @@ def main():
         return 1
     print("PASS: a lookup reads its most selective bound column: "
           f"{results['object', SIZES[0]][0]:.1f} and {results['object', SIZES[1]][0]:.1f} "
-          f"rows a probe over {SIZES[0]} and {SIZES[1]} facts; the control "
+          f"atoms a probe over {SIZES[0]} and {SIZES[1]} facts; the control "
           f"{results['control', SIZES[0]][0]:.1f} and {results['control', SIZES[1]][0]:.1f} "
           "with one index")
     return 0

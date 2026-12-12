@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "root": "(pair (lam (lam (pair (v 0) (v 1)))) (lam (lam (pair (v 0) (v 1)))))",
+  "moves": [
+    {"name":"permuted-use","sourcePath":[1,0,0],"targetPath":[0,0,0],"sourceDepth":2,"targetDepth":2,"capture":["(v 0)","(v 1)"],"supply":["(v 1)","(v 0)"],"expected":"(pair (lam (lam (pair (v 1) (v 0)))) (lam (lam (pair (v 0) (v 1)))))"},
+    {"name":"repeated-use","sourcePath":[1,0,0],"targetPath":[0,0,0],"sourceDepth":2,"targetDepth":2,"capture":["(v 0)","(v 1)"],"supply":["(v 0)","(v 0)"],"expected":"(pair (lam (lam (pair (v 0) (v 0)))) (lam (lam (pair (v 0) (v 1)))))"},
+    {"name":"compound-use","sourcePath":[1,0,0],"targetPath":[0,0,0],"sourceDepth":2,"targetDepth":2,"capture":["(v 0)","(v 1)"],"supply":["(pair (v 0) (v 1))","unit"],"expected":"(pair (lam (lam (pair (pair (v 0) (v 1)) unit))) (lam (lam (pair (v 0) (v 1)))))"},
+    {"name":"reordered-capture","sourcePath":[1,0,0],"targetPath":[0,0,0],"sourceDepth":2,"targetDepth":2,"capture":["(v 1)","(v 0)"],"supply":["(v 0)","(v 1)"],"expected":"(pair (lam (lam (pair (v 1) (v 0)))) (lam (lam (pair (v 0) (v 1)))))"},
+    {"name":"missing-parameter","sourcePath":[1,0,0],"targetPath":[0,0,0],"sourceDepth":2,"targetDepth":2,"capture":["(v 0)"],"supply":["(v 0)"],"expected":null},
+    {"name":"repeated-capture","sourcePath":[1,0,0],"targetPath":[0,0,0],"sourceDepth":2,"targetDepth":2,"capture":["(v 0)","(v 0)"],"supply":["(v 0)","(v 1)"],"expected":null},
+    {"name":"compound-capture","sourcePath":[1,0,0],"targetPath":[0,0,0],"sourceDepth":2,"targetDepth":2,"capture":["(pair (v 0) (v 1))","(v 1)"],"supply":["(v 0)","(v 1)"],"expected":null},
+    {"name":"absent-port","sourcePath":[2],"targetPath":[0,0,0],"sourceDepth":2,"targetDepth":2,"capture":["(v 0)","(v 1)"],"supply":["(v 0)","(v 1)"],"expected":null},
+    {"name":"wrong-destination-scope","sourcePath":[1,0,0],"targetPath":[0],"sourceDepth":2,"targetDepth":2,"capture":["(v 0)","(v 1)"],"supply":["(v 0)","(v 1)"],"expected":null}
+  ],
+  "swaps": [
+    {"first":0,"second":1,"allowed":true},
+    {"first":1,"second":0,"allowed":true},
+    {"first":0,"second":0,"allowed":false},
+    {"first":1,"second":1,"allowed":false}
+  ]
+}

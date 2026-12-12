@@ -222,12 +222,12 @@ static void test_stable_alignment(void) {
            cached.parts[0].at < lifetime.cells &&
            cached.parts[1].id == CETTA_ATOM_ID_NONE &&
            cached.parts[0].at == cached.parts[1].at);
-    for (uint32_t row = 0u; row < 2u; row++) {
+    for (uint32_t atom_index = 0u; atom_index < 2u; atom_index++) {
         uint32_t fact_frame = cetta_mol_frame(&m);
-        AtomId value = row ? b : a;
+        AtomId value = atom_index ? b : a;
         AtomId holes[2] = {value, value};
         assert(cetta_mol_unify_aligned(&m, &cached, holes, fact_frame) == CETTA_MOL_OK);
-        assert(mol_key(&m, pattern, frame) == (row ? bb : aa));
+        assert(mol_key(&m, pattern, frame) == (atom_index ? bb : aa));
         cetta_mol_undo(&m, lifetime);
         assert(m.cell_len == lifetime.cells && m.var_len == lifetime.vars &&
                m.trail_len == lifetime.trail && m.frames == lifetime.frames);
@@ -244,18 +244,18 @@ static void test_stable_alignment(void) {
     AtomId occurs[2] = {gx, x};
     assert(cetta_mol_unify_aligned(&m, &cached, occurs, cetta_mol_frame(&m)) == CETTA_MOL_FAIL);
     cetta_mol_undo(&m, lifetime);
-    /* A prior leg's alias is fixed throughout this inner row loop. */
+    /* A prior leg's alias is fixed throughout this inner atom loop. */
     uint32_t earlier_frame = cetta_mol_frame(&m);
     assert(cetta_mol_unify(&m, (CettaMol){x, frame}, (CettaMol){x, earlier_frame}) == CETTA_MOL_OK);
     CettaMolMark inner = cetta_mol_mark(&m);
     assert(cetta_mol_align(&m, (CettaMol){pattern, earlier_frame}, &spine, &original) == CETTA_MOL_OK);
     assert(cetta_mol_aligned_stable_cells(&m, &original, inner) == CETTA_MOL_OK);
     assert(original.parts[0].id == CETTA_ATOM_ID_NONE && original.parts[0].at == cached.parts[0].at);
-    for (uint32_t row = 0u; row < 2u; row++) {
-        AtomId value = row ? b : a;
+    for (uint32_t atom_index = 0u; atom_index < 2u; atom_index++) {
+        AtomId value = atom_index ? b : a;
         AtomId holes[2] = {value, value};
         assert(cetta_mol_unify_aligned(&m, &original, holes, cetta_mol_frame(&m)) == CETTA_MOL_OK);
-        assert(mol_key(&m, pattern, earlier_frame) == (row ? bb : aa));
+        assert(mol_key(&m, pattern, earlier_frame) == (atom_index ? bb : aa));
         cetta_mol_undo(&m, inner);
         assert(m.trail_len == inner.trail);
     }
@@ -280,7 +280,7 @@ static void test_stable_alignment(void) {
     assert(mol_key(&m, x, frame) == a && mol_key(&m, y, frame) != a);
     cetta_mol_store_free(&m);
 
-    /* A cell created by normalization is younger than the row mark. Undo
+    /* A cell created by normalization is younger than the atom mark. Undo
      * removes it; reusing its index for another value must not capture it. */
     cetta_mol_store_init(&m, &g_universe);
     frame = cetta_mol_frame(&m);

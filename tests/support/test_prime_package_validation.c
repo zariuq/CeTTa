@@ -1328,7 +1328,7 @@ int main(int argc, char **argv) {
     }
     eval_outcome_free(&decons_fault);
 
-#if CETTA_BUILD_WITH_PYTHON
+#if CETTA_BUILD_WITH_CPYTHON
     /* The symbolic Python convenience syntax must preserve its occurrence
        bag in Prime.  In particular, zero and many results cannot be encoded
        as the Empty datum and one tuple-shaped datum. */

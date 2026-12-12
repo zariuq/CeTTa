@@ -7,7 +7,7 @@ from pathlib import Path
 from gslt2parse_schema_v1 import StringLiteral, Symbol
 from test_composable_syntax_v1 import form, lets, text
 from test_lbnf_values_v1 import headed, output_values
-from test_parser_artifacts_v1 import run, run_file
+from test_parser_artifacts_v1 import run, run_file, prime_built
 from test_regex_workflow_v1 import match
 
 
@@ -171,7 +171,7 @@ def main():
     args = parser.parse_args()
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
     count = 0; capabilities = {}
-    for host in ("he", "petta", "petta-1.1.c", "prime"):
+    for host in ("he", "petta", "petta-1.1.c") + (("prime",) if prime_built(args.cetta.resolve()) else ()):
         passed, capabilities[host] = check_host(args.cetta.resolve(), host, output)
         count += passed
     (output / "capabilities.json").write_text(json.dumps(capabilities, indent=2) + "\n")

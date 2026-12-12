@@ -35,10 +35,10 @@
 ; meets the declaration's result check.  Stable-fixed SWI-PeTTa c3adb86
 ; (2026-11-05) answers the unchecked result on these routes, while the
 ; direct call (visibility-step 1 0) answers nothing in both engines.
-; 15. Rows that repeat one declaration are one declaration.  A call answers
-;     once for them in both implementations; SWI's get-type lists every row,
+; 15. Atoms that repeat one declaration are one declaration.  A call answers
+;     once for them in both implementations; SWI's get-type lists every atom,
 ;     CeTTa's lists the declaration once, so the version a typed relation
-;     keeps does not depend on a repeated row.
+;     keeps does not depend on a repeated atom.
 ;     Decided: Zar, 2026-11-05 ("duplicated declarations should probably be
 ;     idempotent. Different declarations are another matter").
 ; 18. A constructor field declared _ is unchecked by get-type, as one

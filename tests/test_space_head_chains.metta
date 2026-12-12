@@ -43,7 +43,7 @@
 (= (later) found)
 !(later)
 
-; A subject or call whose head is an expression is read through the rows
+; A subject or call whose head is an expression is read through the atoms
 ; without a symbol head.
 (: ((make 1) item) Made)
 !(get-type ((make 1) item))

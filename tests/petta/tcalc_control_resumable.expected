@@ -1,0 +1,48 @@
+true
+true
+true
+true
+true
+true
+true
+(fc-zero paused)
+(fc-cut paused)
+(fc-before ((p a) (p b)))
+true
+(fc-root (TCalc:Committed (q a)))
+(fc-after ((p a) (p b) (q a)))
+true
+(bc-root (TCalc:Committed (p b)))
+true
+(neg-cut paused)
+true
+(neg-status TCalc:Stale)
+(neg-after (base))
+true
+(neg-fresh TCalc:Exhausted)
+true
+(update-cut paused)
+true
+(update-status TCalc:Stale)
+(update-after (base))
+true
+true
+true
+(restored-status TCalc:Stale)
+true
+true
+true
+true
+(conn-cut paused)
+(conn-root (TCalc:Committed b))
+(conn-left ((neg b) (pos a)))
+(conn-after (base (closed b)))
+true
+true
+(grant-root TCalc:Exhausted)
+(grant-after (base unrelated))
+(invalid-source (Error no-such-source (Work:Fault InvalidSource)))
+(invalid-sources (Error broken InvalidTransformSources))
+(zero-sources (TCalc:Committed root))
+(held-answer (TCalc:Committed (add-atom &journal rogue)))
+(held-after (base (closed b)))

@@ -1,3 +1,3 @@
-(own-view-row 97)
+(own-view-atom 97)
 (: imported-view-type ImportedType)
 (= (imported-view-function) imported-value)

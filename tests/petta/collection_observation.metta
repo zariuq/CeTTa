@@ -3,8 +3,8 @@
 ; A space query retains occurrences. Equal keys do not imply replacement.
 !(let* (($s (new-space))
         ($added (add-atoms $s ((Entry k 7) (Entry k 7) (Entry k 9) (Entry q 4))))
-        ($rows (sort-atom (collapse (match $s (Entry k $value) $value)))))
-   (Occurrences $rows (size-atom $rows) (unique-atom $rows)))
+        ($atoms (sort-atom (collapse (match $s (Entry k $value) $value)))))
+   (Occurrences $atoms (size-atom $atoms) (unique-atom $atoms)))
 
 ; A captured value is a snapshot; observing the source again sees mutation.
 !(let* (($s (new-space)) ($added (add-atom $s (Item a)))
@@ -13,9 +13,9 @@
    (Snapshot $snapshot (sort-atom (collapse (match $s (Item $x) $x)))))
 
 ; Deduplication is explicit and changes additive evidence.
-!(let* (($rows ((k 2) (k 2)))
-        ($distinct (unique-atom $rows)))
-   (Evidence (list:group-sums-number $rows)
+!(let* (($atoms ((k 2) (k 2)))
+        ($distinct (unique-atom $atoms)))
+   (Evidence (list:group-sums-number $atoms)
              (list:group-sums-number $distinct)))
 
 ; Binary64 addition does not descend to an unordered bag fold.

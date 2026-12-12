@@ -52,7 +52,7 @@
 (state beside 0 (IC 0))
 !(run beside 0)
 
-; A first leg with two rows: the conjunction's rows complete before any
+; A first leg with two atoms: the conjunction's atoms complete before any
 ; template changes the space.
 (program legs 0 (INC 0))
 (program legs 1 H)

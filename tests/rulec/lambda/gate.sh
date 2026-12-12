@@ -2,7 +2,7 @@
 # The lambda-calculus client of rulec's generic components (Lambda.module): the module compiled with
 # every rule as written (no binding table) and compiled through the components (lambda.bindings)
 # give expected.txt on every case of cases.txt, and in check mode every component call and kept
-# result equals its rules.  CeTTa's own reader prints the module's rows.
+# result equals its rules.  CeTTa's own reader prints the module's atoms.
 #   sh tests/rulec/lambda/gate.sh [CETTA-BINARY]        (from the CeTTa root)
 set -eu
 L=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$L/../../.." && pwd)
@@ -19,8 +19,12 @@ build() {   # build OUT [BINDINGS] [DEFS]
   "$W/rulec" "$W/Lambda.wire" --dag "$W/$1/Lambda.dag" --cache-constants ${2:+--bindings "$2"} \
     --emit "$W/$1/lambda.c" --emit-h "$W/$1/lambda_ids.h" 2> "$W/$1/rulec.err"
   "$W/rulec_validate" "$W/Lambda.wire" "$W/$1/Lambda.dag" "$W/$1/lambda.c" > "$W/$1/validate.out"
-  $CC -O2 -std=gnu11 ${3:-} -I"$ROOT/native/rule_runtime" -I"$ROOT/native/rule_components" -I"$W/$1" \
-    "$W/$1/lambda.c" "$L/lam.c" "$ROOT/native/rule_runtime/rc_rt.c" "$ROOT"/native/rule_components/*.c -o "$W/$1/lam"
+  $CC -O2 -std=gnu11 ${3:-} -I"$ROOT" -I"$ROOT/native/rule_runtime" -I"$ROOT/native/rule_components" -I"$W/$1" \
+    "$W/$1/lambda.c" "$L/lam.c" "$ROOT/native/rule_runtime/rc_rt.c" \
+    "$ROOT/native/rule_components/rc_intern.c" "$ROOT/native/rule_components/rc_bytes.c" \
+    "$ROOT/native/rule_components/rc_bignat.c" "$ROOT/native/rule_components/rc_order.c" \
+    "$ROOT/native/rule_components/rc_memo.c" "$ROOT/native/rule_components/rc_set.c" \
+    -o "$W/$1/lam"
 }
 build rules
 build components "$L/lambda.bindings"

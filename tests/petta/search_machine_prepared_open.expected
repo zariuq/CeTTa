@@ -1,0 +1,16 @@
+"entered once"
+(kept updated updated)
+(lookup-observed Variable)
+(head-observed Variable)
+(Tuple a b fixed)
+(after-repeat matched key)
+(overlap one)
+(closed 2)
+Symbol
+true
+Grounded
+true
+Symbol
+(Tuple a b fixed)
+((Began $V0) (Began $V1) (After $V2))
+(Began known)

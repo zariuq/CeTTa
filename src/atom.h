@@ -150,6 +150,10 @@ typedef enum {
      * search machine makes one, inside a head it evaluates
      * (petta_machine_try_staged_typed_call); it is never a value. */
     CETTA_INTERNAL_TAG_PETTA_TYPE_EVIDENCE = 13,
+    CETTA_INTERNAL_TAG_TCALC_LAMBDA = 14,
+    CETTA_INTERNAL_TAG_TCALC_BOUND = 15,
+    CETTA_INTERNAL_TAG_TCALC_NAME = 16,
+    CETTA_INTERNAL_TAG_TCALC_APPLY = 17,
 } CettaInternalTag;
 
 static inline bool cetta_internal_tag_is_list(int64_t tag) {
@@ -164,6 +168,8 @@ static inline bool cetta_internal_tag_is_callable(int64_t tag) {
 }
 
 static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
+    if (tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_APPLY)
+        return true;
     return cetta_internal_tag_is_list(tag) ||
            cetta_internal_tag_is_callable(tag);
 }
@@ -457,7 +463,7 @@ static inline bool atom_is_internal_tag(
  * cons cells, a Prolog compound, a partial application, a callable.  What it
  * spells is not its encoding (cons cells continue into their tail; a rest
  * stands for any number of elements), so no index prunes by the encoding:
- * at its place an index offers every row, as it does for a variable, and
+ * at its place an index offers every occurrence, as it does for a variable, and
  * the matcher decides.  tu_is_carrier asks the same of a stored term. */
 static inline bool atom_is_carrier(const Atom *atom) {
     return atom && atom->kind == ATOM_EXPR && atom->expr.len > 0u &&
@@ -1892,6 +1898,14 @@ bool cetta_he_promoted_kind_equal(int left_kind, int64_t left_int,
                                   double left_float, int right_kind,
                                   int64_t right_int, double right_float);
 bool cetta_he_promoted_numbers_equal(const Atom *left, const Atom *right);
+/* HE's equality of two numbers, of any kinds, whatever the current lane:
+ * the exact values when EXACT (every HE profile but he-compat), and
+ * he-compat's rule otherwise, which relates integers and floats alone.  A
+ * NaN equals nothing.  False when either is no number. */
+bool cetta_he_numbers_equal(const Atom *left, const Atom *right, bool exact);
+/* A number's value as a double: two numbers of equal value, whatever their
+ * kinds, give the same double.  0.0 for an atom that is no number. */
+double cetta_number_value_double(const Atom *atom);
 /* When value is an HE float that is an exact int64, *out receives it.
  * Candidate lookup uses this to visit the integer branch too. */
 bool cetta_he_float_exact_int(double value, int64_t *out);

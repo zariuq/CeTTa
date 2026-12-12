@@ -29,6 +29,7 @@ bool cetta_tcalc_eval_mode_is_always(void) __attribute__((weak));
  * letting the evaluator skip argument substitution and cache lookup cleanly. */
 bool cetta_tcalc_space_head_auto_eligible(Space *space, SymbolId head,
                                           CettaLanguageId language_id,
+                                          unsigned rule_forms,
                                           bool early)
     __attribute__((weak));
 

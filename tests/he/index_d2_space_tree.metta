@@ -1,5 +1,5 @@
-; A read in the statement that adds its row may name the row's own
-; variables: the substitution tree must still keep the row apart.
+; A read in the statement that adds its atom may name the atom's own
+; variables: the substitution tree must still keep the atom apart.
 !(bind! &s (new-space))
 !(add-atom &s (q $x0 $y0 $z0 r0))
 !(add-atom &s (q $x1 $y1 $z1 r1))

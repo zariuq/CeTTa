@@ -735,7 +735,7 @@ PettaRelationSafety petta_program_relation_safety(
 /* Whether running SOURCE under PLAN may change the program, or, for a
  * nonzero BEFORE_CHILD, running the goals SOURCE runs before that child (a
  * binding's pattern is data, not a goal).  May change: a goal reaches an
- * effect on the program (any effect but a data row's addition or removal),
+ * effect on the program (any effect but a data atom's addition or removal),
  * a dynamically headed application, or a relation the safety proof above,
  * counting only such effects, does not show free of both, in the current
  * program.  Conservative: false is a proof that the program stays as it is.

@@ -214,7 +214,7 @@ PeTTaCountConsumer petta_semantics_count_consumer(SymbolId head);
 bool petta_semantics_count_use_children_executable(SymbolId head);
 /* `(== () (R (once (match S P T))))`, in either order, where `R` is
  * `reify`, `collapse` or `primary_reify`: the equality observes only whether
- * the match has a row, which the search machine may answer by membership.
+ * the match has an atom, which the search machine may answer by membership.
  * The shape is syntactic; the machine decides the rest when it runs. */
 bool petta_semantics_match_existence_observer_shape(
     const Atom *expression, SymbolId primary_reify);
@@ -222,7 +222,7 @@ bool petta_semantics_match_existence_observer_shape(
  * `(== R ())`, R `(reify (once M))` or `(reify M)`; `(== (size-atom R) 0)`
  * or `(== 0 (size-atom R))`; and each with `!=`, which observes the
  * negation.  M is `(match S P T)`; a collection of M's answers is empty
- * exactly when M has no row, whatever its template answers. */
+ * exactly when M has no atom, whatever its template answers. */
 typedef struct {
     CettaExprIndex observed;   /* the side holding the reification */
     bool counted;              /* the side is (size-atom R), the other 0 */
@@ -509,7 +509,7 @@ Atom *petta_semantics_cyclic_term_error(
 /* permission_error(modify, static_procedure, Name/Arity) in
  * context(system:Predicate/1, _): Predicate (assertz for an addition,
  * retract, which the reference's removal calls first, for a removal) met the
- * static predicate that static-import! made of a space's rows. */
+ * static predicate that static-import! made of a space's atoms. */
 Atom *petta_semantics_static_procedure_error(
     Arena *arena, SymbolId name, int64_t arity, const char *predicate);
 /* permission_error(modify, static_procedure, Name/Arity) alone: a write to a
@@ -687,7 +687,7 @@ bool petta_semantics_contains_cons_constraint(const Atom *atom);
 /* The index's reading of a resolved match pattern, in either dialect: the
  * selector the space's indexes see, never a unification pattern. Closed
  * spines of cells, at any depth, become the flat expressions they spell, so
- * a key built as cons cells selects the rows the same flat key selects. A
+ * a key built as cons cells selects the atoms the same flat key selects. A
  * spine that is not closed is a private wildcard at its own place, and the
  * rest of the pattern still selects. A pattern holding no cell, as every HE
  * pattern does, is its own selector: numbers keep their kinds, and the

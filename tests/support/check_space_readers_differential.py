@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Readers left on a space's rows answer as readers given their own copy.
+"""Readers left on a space's atoms answer as readers given their own copy.
 
-A removal that only marks rows leaves the readers open on the space where
-they are (space.c, "Frozen views"); before, every removal copied the rows for
+A removal that only marks atoms leaves the readers open on the space where
+they are (space.c, "Frozen views"); before, every removal copied the atoms for
 them, and CETTA_SPACE_READERS_REFERENCE=1 still does.  The two must be the
 same store to every reader.  Each program here opens readers and removes,
-adds and takes under them: a reader removing what it reads, removing rows it
-has yet to read, removing rows it has read; readers inside readers; a
+adds and takes under them: a reader removing what it reads, removing atoms it
+has yet to read, removing atoms it has read; readers inside readers; a
 transform taking under its own reader; pops under a reader of a priority
 space; at sizes on both sides of where a space reads its indexes and where a
-frozen view counts its removed rows by bits.  Every program runs both ways,
+frozen view counts its removed atoms by bits.  Every program runs both ways,
 in PeTTa and in HE, and each reader's answers must be the same bag.  (What
-a reader that removes as it reads meets depends on the order it visits rows
-in; both ways visit them alike, the same cursor over the same rows, which is
+a reader that removes as it reads meets depends on the order it visits atoms
+in; both ways visit them alike, the same cursor over the same atoms, which is
 what makes the mechanisms comparable.  No order of answers is promised.)
 """
 import os
@@ -66,7 +66,7 @@ PRIORITY_READERS = (
 
 def program(space, reader, n):
     lines = ["!(bind! &s %s)" % space]
-    # Out of order, with a tag row among the jobs so no index covers the space.
+    # Out of order, with a tag atom among the jobs so no index covers the space.
     for i in range(n):
         j = (i * 7 + 3) % n
         lines.append("!(add-atom &s (job %d))" % j)
@@ -155,7 +155,7 @@ def main():
                     copied = run(binary, lang, text, True)
                     if kept != copied:
                         print("FAIL: %s space of %d, %s, %s" % (space_name, n, reader_name, lang))
-                        print("  reader left on the rows:", kept[0], kept[1][:2], kept[2])
+                        print("  reader left on the atoms:", kept[0], kept[1][:2], kept[2])
                         print("  reader given a copy    :", copied[0], copied[1][:2], copied[2])
                         for a, b in zip(kept[1], copied[1]):
                             if a != b:
@@ -163,7 +163,7 @@ def main():
                                 break
                         return 1
                     compared += 1
-    print("PASS: readers left on a space's rows answer as readers given a copy: %d "
+    print("PASS: readers left on a space's atoms answer as readers given a copy: %d "
           "programs (%d readers, %d kinds of space, four sizes, PeTTa and HE)"
           % (compared, len(READERS) + len(PRIORITY_READERS), len(SPACES)))
     return 0

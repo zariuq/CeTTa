@@ -8,7 +8,7 @@
  * A skeleton: the spine a head's deep facts share, in preorder.  A node is
  * an expression whose first element is a symbol, followed by the nodes of
  * its other elements, or a hole.  A fact the skeleton fits is its holes'
- * parts, in preorder: the row a relation keeps, with no record of the fact
+ * parts, in preorder: the occurrence a relation keeps, with no record of the fact
  * or of its spine.  Cutting a fact and building it back are inverse
  * (Mettapedia/Machines/ShapeStore.lean, dec_injective and reassemble_dec).
  */

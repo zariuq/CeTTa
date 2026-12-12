@@ -2,7 +2,7 @@
  *
  * A program is a sequence of S-expressions in MeTTa's lexical conventions
  * (';' starts a comment).  The forms whose head is one of the reserved words
- * below are declarations; every other top-level form is a row of the initial
+ * below are declarations; every other top-level form is an atom of the initial
  * state, exactly as in a MeTTa file.
  *
  *   (tcalc 0.1)            the version of the calculus the program is written for
@@ -17,19 +17,45 @@
  *   (region NAME ...)      every and unique: the rules they range over
  *   (rule NAME CLAUSE ...) a rule; its clauses, each any number of times:
  *        (take P ...) (read P ...) (make P ...)
- *        (tell (= A B) ...)  (absent P)  (count N P)  (census P)
+ *        (tell (= A B) ...)  (absent P)  (count N P)  (query P)
  *        (check C ...), each C an equation (= A B) or a guard (/= A B), (< A B),
  *        (<= A B); an operand of < and <= may be a sum (+ A B).  A guard reads
  *        only variables of the rule's take and read patterns (tcalc_core.h).
- *   (put T)                a row whose head is a reserved word
+ *   (put T)                an atom whose head is a reserved word
+ *   (native-binder lam)    spelling for an abstraction, also written (x. T)
+ *   (rewrite NAME P ~> Q) one take-and-make rule at the selected place
+ *   (equation NAME (at SORT P = Q) ...) typed equations at a place
+ *   A rule's endpoint sorts can use its variables. Formation checks each
+ *   sort in the selected rule instance, with the same substitution as P and Q.
+ *   (telescope HEAD TYPE) constructor formation. Each (Pi SORT (x. REST))
+ *        checks the next field and binds it in REST. The final (result SORT)
+ *        gives the formed constructor its sort.
+ *   (congruence HEAD PORT SORT [body]) typed structural equality at a port
+ *   (prove SORT P = Q) or (prove SORT P ~> Q) search for a finite witness
+ *   (context HEAD PORT [body])   congruence at a port, optionally into its binder body
+ *   (mode J (in ...) (out ...))   ports of an interpreted judgment
+ *   (infer NAME PREMISE ... --- CONCLUSION)
+ *   (query J INPUT ...)    return the ordered evidenced answers of a judgment
+ * A premise can call a declared judgment, introduce a fresh name, extend or
+ * reset its assumption context, or check a condition in that context.
  *
  * Each declaration is made at most once, and rule names are distinct.  In a
- * rule, $name is one of the rule's own unknowns.  In a row, $name is an unknown
- * of the initial state, shared by the rows that mention it. */
+ * rule, $name is one of the rule's own unknowns.  In an atom, $name is an unknown
+ * of the initial state, shared by the atoms that mention it. */
 #ifndef CETTA_TCALC_SYNTAX_H
 #define CETTA_TCALC_SYNTAX_H
 
 #include "tcalc_core.h"
+
+typedef struct TcJudgments TcJudgments;
+
+/* A host supplies one entry view and receives an admitted replacement.
+ * `size` counts distinct occurrence handles, and `copies` gives their counts. */
+typedef struct {
+    TcStoreOps ops;
+    size_t (*size)(void *store);
+    uint64_t (*revision)(void *store);
+} TcJudgmentStore;
 
 typedef struct {
     bool has_version, has_step, has_ask, has_store, has_matches, has_backend, has_observe,
@@ -45,6 +71,12 @@ typedef struct {
     uint64_t budget;
     uint32_t *region;   /* rule indices; owned, free() it */
     uint32_t regions;
+    TcJudgments *judgments;
+    TcGoal goal;
+    TcTerm proof_claim;
+    TcTerm proof_assumptions;
+    TcTerm presentations;
+    bool check_proof, shared_proof_reading;
 } TcDeclarations;
 
 typedef struct {
@@ -56,6 +88,34 @@ typedef struct {
  * runs out (error->line is then 0). */
 TcProgram *tc_read_program(TcTerms *terms, const char *text, size_t length,
                            TcDeclarations *declarations, TcSyntaxError *error);
+/* Compare declarations in one term arena, using alpha-normalized locals
+ * for each contextual rule while retaining each occurrence and its label. */
+TcProgram *tc_read_program_for_rule_comparison(TcTerms *terms, const char *text, size_t length,
+                                               TcDeclarations *declarations, TcSyntaxError *error);
+void tc_judgments_free(TcJudgments *judgments);
+int tc_judgments_run(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how, FILE *out, FILE *err);
+int tc_judgments_run_on(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how,
+                        const TcJudgmentStore *host, FILE *out, FILE *err);
+
+typedef struct TcJudgmentRead TcJudgmentRead;
+typedef enum {
+    TC_JUDGMENT_READ_PAUSED,
+    TC_JUDGMENT_READ_FINISHED,
+    TC_JUDGMENT_READ_INVALIDATED
+} TcJudgmentReadStatus;
+
+/* A parsed read-only query over a captured host revision. The declarations,
+ * program and host store stay alive until close. The store supplies a new
+ * revision for every change. Query is a zero-based index in the parsed sequence. The cursor owns its opened scopes,
+ * retained candidates and evidence. Advance offers frontier turns and
+ * reports the actual source work spent from the interpretation's budget.
+ * The terminal report can be written once, using the usual query notation. */
+TcJudgmentRead *tc_judgment_read_open(TcJudgments *judgments, TcProgram *program,
+                                     const TcInterpretation *how, const TcJudgmentStore *host,
+                                     size_t query);
+TcJudgmentReadStatus tc_judgment_read_advance(TcJudgmentRead *read, size_t turns, size_t *work_used);
+bool tc_judgment_read_print(TcJudgmentRead *read, FILE *out);
+void tc_judgment_read_close(TcJudgmentRead *read);
 
 /* The spellings of the axes, shared by the reader, the CLI and the output. */
 const char *tc_step_name(TcStep step);
@@ -66,6 +126,8 @@ const char *tc_backend_name(TcBackend backend);
 bool tc_backend_from_name(const char *name, size_t length, TcBackend *backend);
 const char *tc_observe_name(TcObserve observe);
 bool tc_observe_from_name(const char *name, size_t length, TcObserve *observe);
+const char *tc_internal_name(TcInternalPolicy policy);
+bool tc_internal_from_name(const char *name, size_t length, TcInternalPolicy *policy);
 bool tc_step_from_name(const char *name, size_t length, TcStep *step);
 bool tc_ask_from_name(const char *name, size_t length, TcAsk *ask);
 bool tc_store_from_name(const char *name, size_t length, TcStore *store);

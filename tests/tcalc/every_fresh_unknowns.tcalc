@@ -1,8 +1,8 @@
-; Not steps after the first: a made row with a local no pattern reads is a
+; Not steps after the first: a made atom with a local no pattern reads is a
 ; fresh unknown, a new one at each firing, so a state with it is not of fixed
 ; terms.  Under step every over a set store, grow's match reads (a), which is
-; there from the start, and each step makes another (item ?): two rows that
-; may differ.  Meeting only the matches that read a fresh row would stop after
+; there from the start, and each step makes another (item ?): two atoms that
+; may differ.  Meeting only the matches that read a fresh atom would stop after
 ; one, so this program's steps meet every match, until the budget is spent.
 (store set)
 (step every)

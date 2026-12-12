@@ -33,7 +33,7 @@ def reference(initial, plan, answer):
         clauses = [("take", pc(before), *take), ("make", *after, *make)]
         if read:
             clauses.append(("read", *read))
-        clauses.extend(("absent", row) for row in absent)
+        clauses.extend(("absent", fact) for fact in absent)
         rules.append(("rule", "r" + str(len(rules)), *clauses))
 
     ids = itertools.count(1)
@@ -47,8 +47,8 @@ def reference(initial, plan, answer):
                 for branch in op[1:]:
                     compile_plan(branch, entry, dest)
             else:
-                row = ("at", op[1], op[2])
-                edge(entry, [pc(dest)], **{op[0]: [row]})
+                fact = ("at", op[1], op[2])
+                edge(entry, [pc(dest)], **{op[0]: [fact]})
             entry = dest
         edge(entry, [pc(end)])
 
@@ -81,14 +81,14 @@ def live(initial, plan, answer):
 
     lines = ["!(import! &self (library lib_tcalc_control))",
              "!(bind! &left (new-space))", "!(bind! &right (new-space))"]
-    lines += ["!" + text(("add-atom", "&" + loc, row)) for _, loc, row in initial]
+    lines += ["!" + text(("add-atom", "&" + loc, fact)) for _, loc, fact in initial]
     lines += ["!" + text(("answer", ("collapse", ("tcalc:commit-first", locate(plan), answer))))]
     lines += ["!" + text((loc, ("collapse", ("get-atoms", "&" + loc)))) for loc in ("left", "right")]
     return "\n".join(lines)
 
 
-def bag(rows):
-    return tuple(sorted(rows, key=repr))
+def bag(facts):
+    return tuple(sorted(facts, key=repr))
 
 
 def run(binary, lang, path, source, options=None):
@@ -101,7 +101,7 @@ def run(binary, lang, path, source, options=None):
 def compare(binary, work, case, initial, plan, answer, options):
     program = reference(initial, plan, answer)
     states = run(binary, "tcalc", work / "control.tcalc", program)
-    if not any(row[0] == "explored" and ("finished", "true") in row for row in states):
+    if not any(fact[0] == "explored" and ("finished", "true") in fact for fact in states):
         raise AssertionError(f"{case}: reference exploration was incomplete: {states}")
     winners = set()
     for entry in states:
@@ -109,12 +109,12 @@ def compare(binary, work, case, initial, plan, answer, options):
             results = [r[1] for r in entry[1:] if r[0] == "result"]
             if results:
                 assert len(results) == 1
-                winners.add(((results[0],), bag(row for row in entry[1:] if row[0] == "at")))
+                winners.add(((results[0],), bag(fact for fact in entry[1:] if fact[0] == "at")))
     if not winners:
         winners.add(((), bag(initial)))
 
     observed = run(binary, "petta", work / "live.metta", live(initial, plan, answer), options)
-    values = {row[0]: row[1] for row in observed if isinstance(row, tuple) and len(row) == 2}
+    values = {fact[0]: fact[1] for fact in observed if isinstance(fact, tuple) and len(fact) == 2}
     actual = (values["answer"], bag(("at", loc, t) for loc in ("left", "right") for t in values[loc]))
     if actual not in winners:
         raise AssertionError(f"{case}: got {actual}, expected one of {winners}\n{program}")

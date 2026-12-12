@@ -254,4 +254,4 @@
 !(import! &self leaf)
 !(import! &self leaf)
 !(import! &self leaf)
-!(panel-row 7)
+!(panel-record 7)

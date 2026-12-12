@@ -1,6 +1,6 @@
 ; profile: step=one
-; Two firings that take different rows but do not commute: first makes the
-; row whose absence second needs.  Second can follow first's sibling, never
+; Two firings that take different atoms but do not commute: first makes the
+; atom whose absence second needs.  Second can follow first's sibling, never
 ; first itself.
 (a)
 (b)

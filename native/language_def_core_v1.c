@@ -1225,11 +1225,11 @@ static bool ld_bindings_decode(CettaLdRuleBindingSpecV1 *out,
     out->dependency_len = len;
     for (uint32_t i = 0; i < len; ++i, dependencies = ld_list_tail(dependencies)) {
         CettaLdRuleDependencyV1 *dependency = &out->dependencies[i];
-        const CettaOpLangV1SExpr *row = ld_list_head(dependencies);
-        if (!ld_application(row, "RuleDependency", 2u))
+        const CettaOpLangV1SExpr *entry = ld_list_head(dependencies);
+        if (!ld_application(entry, "RuleDependency", 2u))
             return ld_fail(context, CETTA_LD_CORE_V1_MALFORMED_WIRE, "malformed rule dependency");
-        if (!ld_text_decode(&dependency->name, ld_argument(row, 0u), context, depth + 1u) ||
-            !ld_types_decode(&dependency->sorts, &dependency->sort_len, ld_argument(row, 1u), context, depth + 1u)) return false;
+        if (!ld_text_decode(&dependency->name, ld_argument(entry, 0u), context, depth + 1u) ||
+            !ld_types_decode(&dependency->sorts, &dependency->sort_len, ld_argument(entry, 1u), context, depth + 1u)) return false;
     }
     if (!ld_list_len(occurrences, &len, context)) return false;
     out->occurrences = calloc(len ? len : 1u, sizeof(*out->occurrences));
@@ -1237,11 +1237,11 @@ static bool ld_bindings_decode(CettaLdRuleBindingSpecV1 *out,
     out->occurrence_len = len;
     for (uint32_t i = 0; i < len; ++i, occurrences = ld_list_tail(occurrences)) {
         CettaLdRuleOccurrenceV1 *occurrence = &out->occurrences[i];
-        const CettaOpLangV1SExpr *row = ld_list_head(occurrences);
-        if (!ld_application(row, "RuleOccurrence", 4u))
+        const CettaOpLangV1SExpr *entry = ld_list_head(occurrences);
+        if (!ld_application(entry, "RuleOccurrence", 4u))
             return ld_fail(context, CETTA_LD_CORE_V1_MALFORMED_WIRE, "malformed rule occurrence");
-        if (!ld_text_decode(&occurrence->name, ld_argument(row, 0u), context, depth + 1u)) return false;
-        const CettaOpLangV1SExpr *site = ld_argument(row, 1u);
+        if (!ld_text_decode(&occurrence->name, ld_argument(entry, 0u), context, depth + 1u)) return false;
+        const CettaOpLangV1SExpr *site = ld_argument(entry, 1u);
         if (cetta_op_lang_v1_symbol_is(site, "RuleLeft")) occurrence->site = CETTA_LD_RULE_LEFT_V1;
         else if (cetta_op_lang_v1_symbol_is(site, "RuleRight")) occurrence->site = CETTA_LD_RULE_RIGHT_V1;
         else if (ld_application(site, "RulePremise", 3u)) {
@@ -1250,7 +1250,7 @@ static bool ld_bindings_decode(CettaLdRuleBindingSpecV1 *out,
                 !ld_natural_decode(&occurrence->quantifiers, ld_argument(site, 1u), context, depth + 1u) ||
                 !ld_natural_decode(&occurrence->argument, ld_argument(site, 2u), context, depth + 1u)) return false;
         } else return ld_fail(context, CETTA_LD_CORE_V1_MALFORMED_WIRE, "malformed occurrence site");
-        const CettaOpLangV1SExpr *path = ld_argument(row, 2u);
+        const CettaOpLangV1SExpr *path = ld_argument(entry, 2u);
         uint32_t path_len;
         if (!ld_list_len(path, &path_len, context)) return false;
         occurrence->path = calloc(path_len ? path_len : 1u, sizeof(*occurrence->path));
@@ -1258,7 +1258,7 @@ static bool ld_bindings_decode(CettaLdRuleBindingSpecV1 *out,
         occurrence->path_len = path_len;
         for (uint32_t j = 0; j < path_len; ++j, path = ld_list_tail(path))
             if (!ld_natural_decode(&occurrence->path[j], ld_list_head(path), context, depth + 1u)) return false;
-        if (!ld_pattern_list_decode(&occurrence->arguments, ld_argument(row, 3u), context, depth + 1u)) return false;
+        if (!ld_pattern_list_decode(&occurrence->arguments, ld_argument(entry, 3u), context, depth + 1u)) return false;
     }
     return true;
 }

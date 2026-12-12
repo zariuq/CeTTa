@@ -7,30 +7,30 @@
 ;
 ;     (pm:rule KEY SOURCES TEMPLATE)
 ;
-; a row of the table &pm-rules, fired as (transform &pm SOURCES TEMPLATE &pm):
+; an atom of the table &pm-rules, fired as (transform &pm SOURCES TEMPLATE &pm):
 ; it takes the state, reads what it needs, and makes the next state.  A driver
 ; fires the rules of the state's key until the machine is done.  (The same rules
 ; can be fired by the host's own match, remove-atom and add-atom: see "how a rule
 ; is fired".)  A program is
-; data for these rules: its equations are rows (pm:clause F INDEX HEAD BODY),
-; each with its head again in a row (pm:heads F INDEX HEAD).
+; data for these rules: its equations are atoms (pm:clause F INDEX HEAD BODY),
+; each with its head again in an atom (pm:heads F INDEX HEAD).
 ;
 ;   (pm:state CONTROL CONTINUATION DEPTH pm:nil)      the machine's state
 ;                                                     CONTINUATION: pm:halt, (pm:k
 ;                                                     FRAME CONTINUATION), or (pm:top
 ;                                                     ID LINK) where the frames the
 ;                                                     state keeps end
-;   (pm:alt DEPTH CONTROL CONTINUATION)               a choice point, a row of
-;                                                     its own: a stored row is
+;   (pm:alt DEPTH CONTROL CONTINUATION)               a choice point, an atom of
+;                                                     its own: a stored atom is
 ;                                                     a copy, so what the taken
 ;                                                     branch binds later does
 ;                                                     not reach it
 ;   (pm:below ID LINK FRAMES)                         the frames of the continuation
 ;                                                     below those the state keeps
 ;   (pm:bag DEPTH ITEMS)                              the answers a collapse has
-;                                                     so far, a row of its own:
+;                                                     so far, an atom of its own:
 ;                                                     it outlives backtracking
-;   (pm:unseen DEPTH)                                 a case with an Empty row
+;   (pm:unseen DEPTH)                                 a case with an Empty branch
 ;                                                     has had no value yet
 ;   (pm:open-journals JOURNALS)                       the transactions open now,
 ;                                                     each the changes made to
@@ -51,7 +51,7 @@
 ;           (pm:enter-to F ARGS INDEX VALUE DEPTH)
 ;           (pm:chains F TERMS WRITTEN SIGNATURES)
 ;           (pm:jargs TERMS WRITTEN SIGNATURES SEEN F)
-;           (pm:select VALUE ROWS)  (pm:meet-row VALUE PATTERN CODE)  (pm:collected DEPTH)
+;           (pm:select VALUE BRANCHES)  (pm:meet-branch VALUE PATTERN CODE)  (pm:collected DEPTH)
 ;           (pm:cut-find CONTINUATION)  (pm:cut-to DEPTH)
 ;           (pm:raise ERROR)  (pm:raise-find ERROR CONTINUATION)  (pm:raise-to DEPTH ERROR)
 ;           (pm:uncaught ERROR)  (pm:tx-failed)  (pm:over-end ERROR)  (pm:over-seen)
@@ -61,16 +61,16 @@
 ;           (pm:host F ITEMS)  (pm:apply ITEMS)  (pm:each E)  (pm:reval E)
 ;           (pm:view VARIABLE H T CODE)  (pm:toward TERM VALUE CODE)
 ;           (pm:add S A)  (pm:remove S A)  (pm:match S P T)  (pm:atoms S)
-;           (pm:once E)  (pm:collapse E)  (pm:case E ROWS)  (pm:seq A B)  pm:cut
+;           (pm:once E)  (pm:collapse E)  (pm:case E BRANCHES)  (pm:seq A B)  pm:cut
 ;           (pm:tx E)
-;           (pm:case-e E ROWS EMPTY-BODY)
+;           (pm:case-e E BRANCHES EMPTY-BODY)
 ; ITEMS     pm:nil  (pm:items FIRST REST)
 ; INDEX     a number: the clause's place among its name's clauses
 ; DEPTH     z  (s DEPTH)
 ;
 ; A let binds by a take: the rule's pattern names the returned value and the
 ; let's pattern with one variable, so the state is taken only when they unify.
-; Clause choice is a read of the head rows that meet the call's arguments: the one
+; Clause choice is a read of the head atoms that meet the call's arguments: the one
 ; such clause is entered with no choice point; of several, the later ones wait
 ; behind one.
 ; Backtracking takes the newest choice point.  What a rule cannot do by
@@ -87,9 +87,9 @@
 ;
 ; once keeps the depth it was entered at; its first answer takes the choice
 ; points made above that depth, one rule firing each, so the alternatives they
-; hold never run.  collapse keeps its answers in a row of its own and leaves a
+; hold never run.  collapse keeps its answers in an atom of its own and leaves a
 ; choice point that returns them when the expression has no answer left.
-; case offers its value to the rows in order.  A clause's body runs under a
+; case offers its value to the branches in order.  A clause's body runs under a
 ; frame that keeps the depth the call was made at; cut finds the nearest such
 ; frame and takes the choice points above it.
 ;
@@ -110,16 +110,16 @@
 ; inputs answers Atom.  Whether a value has a type is asked of the host,
 ; whose relation get-type a program can extend.
 ; An equation added to &self or removed from it while the program runs
-; becomes or stops being a clause row, and when a name gains its first equation
+; becomes or stops being a clause atom, and when a name gains its first equation
 ; or loses its last, the stored bodies that mention it are compiled again; a
 ; body that is running keeps its term.  A name of the program applied to fewer
 ; values than its equations take is the value (partial NAME VALUES), which can
 ; be applied in turn; applied to more, its answer is applied to the rest.
 ;
-; A pattern (of an equation's head, a let, a case row) may use PeTTa's list
+; A pattern (of an equation's head, a let, a case branch) may use PeTTa's list
 ; view (cons H T), and may hold a call of a function of the program or of an
 ; operation of the host: what stands there is an answer of the call, which runs
-; toward that value (in a case row: before the rows are offered).  A case row
+; toward that value (in a case branch: before the branches are offered).  A case branch
 ; with a list view is taken only if the view opens.
 ; A lambda (|-> PARAMETERS BODY) is a value; applied, its
 ; body runs on the machine.  Handed to an operation of the host it is an
@@ -131,7 +131,7 @@
 ; applied values, lambdas, cons, foldall, maplist, prog1, the host's operations (those that answer one value and
 ; change nothing are computed by a rule, the list pm:primitives; the others
 ; are requests), unique, union, intersection, subtraction, add-atom,
-; remove-atom, match, once, collapse, case (with or without an Empty row),
+; remove-atom, match, once, collapse, case (with or without an Empty branch),
 ; progn, cut, catch and errors raised by the host's operations, call, reduce,
 ; forall, declared types, and map-atom, filter-atom and foldl-atom with a body.  Not provided for: a cut inside a collapse of the same body; a
 ; declaration given after the equations that call its name were loaded; an
@@ -147,7 +147,7 @@
 ; atom a rule takes in what the rule makes, a value computed in a `let`
 ; conjunct included.
 ;
-;   (pm:program (EQUATION ...))    load equations as clause rows
+;   (pm:program (EQUATION ...))    load equations as clause atoms
 ;   (pm:type! (: NAME TYPE))       a declaration of the program, before the
 ;                                  equations that call NAME
 ;   (pm:answers EXPRESSION)        the answers of EXPRESSION, in order, as a list
@@ -201,13 +201,13 @@
 
 (= (pm:peano $n) (if (== $n 0) z (pm:list2 s (pm:peano (- $n 1)))))
 
-; The indices of collected head rows (pm:heads F INDEX HEAD), least first.
+; The indices of collected head atoms (pm:heads F INDEX HEAD), least first.
 (= (pm:indices-in-order $heads) (pm:items-of (msort (pm:indices-of $heads))))
 
 (= (pm:indices-of $heads)
    (if (== $heads ()) ()
-     (let ($row $more) (decons-atom $heads)
-       (let ($_h $_f $index $_head) $row
+     (let ($atom $more) (decons-atom $heads)
+       (let ($_h $_f $index $_head) $atom
          (let $tail (pm:indices-of $more) (cons-atom $index $tail))))))
 
 ;; ---- terms: a program's expressions as data for the rules ---------------------------
@@ -266,7 +266,7 @@
 ; stands, and (pm:c VARIABLE CALL) among the views; the code the pattern guards
 ; runs the call toward the variable's value first (pm:toward).
 ; (pm:plain PATTERN VIEWS): the pattern without list views and calls, and those.
-; WHERE the pattern stands is pm:head (an equation's head, a case's row) or
+; WHERE the pattern stands is pm:head (an equation's head, a case's branch) or
 ; pm:let: a let's pattern is read as an expression, so (quote P) there stands
 ; for P as written.
 (: pm:plain-pattern (-> %Undefined% Atom %Undefined%))
@@ -448,7 +448,7 @@
    (if (is-member $head (quote (unique union intersection subtraction)))
        (pm:stream $head $args)
    (if (== $head case)
-       (let ($key $rows) $args (pm:case-term (pm:term $key) $rows))
+       (let ($key $branches) $args (pm:case-term (pm:term $key) $branches))
    (if (== $head progn) (pm:sequence $args)
    (if (== $head cut) pm:cut
    (if (== $head add-atom)
@@ -650,14 +650,14 @@
                (pm:list2 pm:apply
                  (pm:list3 pm:items (pm:list2 pm:lit $head) (pm:terms $args))))))))
 
-; The numbers of arguments a name's equations take: rows written when its
+; The numbers of arguments a name's equations take: atoms written when its
 ; equations are declared, before any of them is compiled, so that an equation
 ; can call its own name and names declared with it.
 (= (pm:arities $name) (collapse (match &pm (pm:arity $name $count) $count)))
 
 (= (pm:note-arity $name $count)
    (if (== (collapse (match &pm (pm:arity $name $count) known)) ())
-       (let $row (pm:list3 pm:arity $name $count) (add-atom &pm $row))
+       (let $atom (pm:list3 pm:arity $name $count) (add-atom &pm $atom))
        known))
 
 (= (pm:items-length $items)
@@ -677,7 +677,7 @@
          (pm:list2 (cons-atom $item $front) $rest)))))
 
 ; A declaration (: NAME (-> T1 ... Tn T)) types NAME's calls.  A name's
-; declarations are one row, (pm:decls NAME CHAINS), each chain the list
+; declarations are one atom, (pm:decls NAME CHAINS), each chain the list
 ; (T1 ... Tn T), in the order given; a chain that is a renaming of one already
 ; there is not kept again.  Declarations are given before the equations that
 ; call the name are loaded, as the host's reader takes a file's declarations
@@ -695,13 +695,13 @@
    (let $known (pm:chains-of $name)
      (if (pm:has-variant $chain $known) known
        (let* (($_gone (pm:clear-matching &pm (pm:decls $name $any)))
-              ($row (pm:list3 pm:decls $name (pm:appended $known (cons-atom $chain ())))))
-         (add-atom &pm $row)))))
+              ($atom (pm:list3 pm:decls $name (pm:appended $known (cons-atom $chain ())))))
+         (add-atom &pm $atom)))))
 
 ; A name's chains, each a copy with type variables of its own.
 (= (pm:chains-of $name)
-   (let $rows (collapse (match &pm (pm:decls $name $chains) $chains))
-     (if (== $rows ()) () (car-atom $rows))))
+   (let $atoms (collapse (match &pm (pm:decls $name $chains) $chains))
+     (if (== $atoms ()) () (car-atom $atoms))))
 
 (= (pm:has-variant $chain $chains)
    (if (== $chains ()) False
@@ -808,52 +808,52 @@
        (let $one (pm:list2 pm:collapse (pm:term $e))
          (let $rest (pm:collected-each $more) (pm:list3 pm:items $one $rest))))))
 
-; The rows of a case, (pm:rows-of ROWS CALLS).  A row is (pm:row PATTERN BODY),
-; or, when its pattern has list views, (pm:row-v PATTERN CODE): the views, and
-; inside them (pm:commit BODY); the row is taken only if its views open, and
-; the next row is offered otherwise.  CALLS are the calls written in the rows'
-; patterns: they run before the rows are offered, each row's pattern holding
+; The branches of a case, (pm:branches-of BRANCHES CALLS).  A branch is (pm:branch PATTERN BODY),
+; or, when its pattern has list views, (pm:branch-v PATTERN CODE): the views, and
+; inside them (pm:commit BODY); the branch is taken only if its views open, and
+; the next branch is offered otherwise.  CALLS are the calls written in the branches'
+; patterns: they run before the branches are offered, each branch's pattern holding
 ; the variable its call answers into.
-(: pm:rows (-> Atom %Undefined%))
-(= (pm:rows $rows)
-   (if (== $rows ()) (pm:list3 pm:rows-of pm:nil ())
-     (let ($row $more) (decons-atom $rows)
-       (let ($pattern $body) $row
+(: pm:branches (-> Atom %Undefined%))
+(= (pm:branches $branches)
+   (if (== $branches ()) (pm:list3 pm:branches-of pm:nil ())
+     (let ($branch $more) (decons-atom $branches)
+       (let ($pattern $body) $branch
          (let* (((pm:plain $pattern2 $views) (pm:plain-pattern pm:head $pattern))
                 ($code (pm:term $body))
                 ($lists (pm:views-of pm:v $views))
                 ($calls (pm:views-of pm:c $views))
-                ($one (if (== $lists ()) (pm:list3 pm:row $pattern2 $code)
-                        (pm:list3 pm:row-v $pattern2 (pm:wrapped $lists (pm:list2 pm:commit $code)))))
-                ((pm:rows-of $rest $later) (pm:rows $more)))
-           (pm:list3 pm:rows-of (pm:list3 pm:items $one $rest) (pm:appended $calls $later)))))))
+                ($one (if (== $lists ()) (pm:list3 pm:branch $pattern2 $code)
+                        (pm:list3 pm:branch-v $pattern2 (pm:wrapped $lists (pm:list2 pm:commit $code)))))
+                ((pm:branches-of $rest $later) (pm:branches $more)))
+           (pm:list3 pm:branches-of (pm:list3 pm:items $one $rest) (pm:appended $calls $later)))))))
 
-; The calls of a case's rows, in order, around the code that offers the rows.
+; The calls of a case's branches, in order, around the code that offers the branches.
 (= (pm:hoisted $calls $code)
    (if (== $calls ()) $code
      (let ($call $more) (decons-atom $calls)
        (let (pm:c $l $term) $call
          (let $inner (pm:hoisted $more $code) (pm:list4 pm:let $l $term $inner))))))
 
-; A case with a row (Empty BODY) keeps that row apart: it is taken when the key
+; A case with a branch (Empty BODY) keeps that branch apart: it is taken when the key
 ; has no value at all.
-(: pm:split-rows (-> Atom %Undefined%))
-(= (pm:split-rows $rows)
-   (if (== $rows ()) (pm:split () pm:none)
-     (let ($row $more) (decons-atom $rows)
-       (let (pm:split $plain $empty) (pm:split-rows $more)
-         (let ($pattern $body) $row
+(: pm:split-branches (-> Atom %Undefined%))
+(= (pm:split-branches $branches)
+   (if (== $branches ()) (pm:split () pm:none)
+     (let ($branch $more) (decons-atom $branches)
+       (let (pm:split $plain $empty) (pm:split-branches $more)
+         (let ($pattern $body) $branch
            (if (== $pattern Empty)
                (pm:split $plain (pm:list2 pm:some $body))
-               (pm:split (cons-atom $row $plain) $empty)))))))
+               (pm:split (cons-atom $branch $plain) $empty)))))))
 
 (: pm:case-term (-> %Undefined% Atom %Undefined%))
-(= (pm:case-term $key $rows)
-   (let (pm:split $plain $empty) (pm:split-rows $rows)
-     (let (pm:rows-of $items $calls) (pm:rows $plain)
+(= (pm:case-term $key $branches)
+   (let (pm:split $plain $empty) (pm:split-branches $branches)
+     (let (pm:branches-of $items $calls) (pm:branches $plain)
        (if (== $empty pm:none)
            (if (== $calls ()) (pm:list3 pm:case $key $items)
-             ; the key first, then the rows' calls, then the rows
+             ; the key first, then the branches' calls, then the branches
              (let $value (pm:fresh-variable)
                (pm:list4 pm:let $value $key
                  (pm:hoisted $calls (pm:list3 pm:case (pm:list2 pm:lit $value) $items)))))
@@ -889,19 +889,19 @@
          (let* (($name (car-atom $head)) ($tail (pm:new-names $more)))
            (if (or (pm:defined $name) (is-member $name $tail)) $tail (cons-atom $name $tail)))))))
 
-; A name's equations as written, one row (pm:sources NAME EQUATIONS), in order.
-; The clause rows are compiled from them: when a name gains its first equation
+; A name's equations as written, one atom (pm:sources NAME EQUATIONS), in order.
+; The clause atoms are compiled from them: when a name gains its first equation
 ; or loses its last, the bodies that mention it are compiled again, so that an
 ; occurrence compiled as data becomes a call, or a call becomes data again.  A
 ; body that is running holds the term it was entered with and keeps it.
 (= (pm:sources-of $name)
-   (let $rows (collapse (match &pm (pm:sources $name $equations) $equations))
-     (if (== $rows ()) () (car-atom $rows))))
+   (let $atoms (collapse (match &pm (pm:sources $name $equations) $equations))
+     (if (== $atoms ()) () (car-atom $atoms))))
 
 (= (pm:set-sources $name $equations)
    (let $_gone (pm:clear-matching &pm (pm:sources $name $any))
      (if (== $equations ()) cleared
-       (let $row (pm:list3 pm:sources $name $equations) (add-atom &pm $row)))))
+       (let $atom (pm:list3 pm:sources $name $equations) (add-atom &pm $atom)))))
 
 (= (pm:rebuild $name)
    (let* (($_cleared (pm:clear-matching &pm (pm:clause $name $i $h $b)))
@@ -988,7 +988,7 @@
      (let ($equation $more) (decons-atom $equations)
        (let $_one (pm:compile-one $equation) (pm:compile-each $more)))))
 
-; One equation as a clause row, after the name's rows so far.
+; One equation as a clause atom, after the name's atoms so far.
 (: pm:compile-one (-> Atom %Undefined%))
 (= (pm:compile-one $equation)
    (let ($_eq $head $body) $equation
@@ -1261,12 +1261,12 @@
     (take (pm:state (pm:eval (pm:catch $e)) $k $d $r))
     (pm:state (pm:eval $e) (pm:k (pm:k-catch $d) $k) $d $r))
 !(pm:rule! (eval pm:case)
-    (take (pm:state (pm:eval (pm:case $e $rows)) $k $d $r))
-    (pm:state (pm:eval $e) (pm:k (pm:k-case $rows) $k) $d $r))
+    (take (pm:state (pm:eval (pm:case $e $branches)) $k $d $r))
+    (pm:state (pm:eval $e) (pm:k (pm:k-case $branches) $k) $d $r))
 !(pm:rule! (eval pm:case-e)
-    (take (pm:state (pm:eval (pm:case-e $e $rows $empty)) $k $d $r))
-    (, (pm:state (pm:eval $e) (pm:k (pm:k-case-e (s $d) $rows) $k) (s $d) $r)
-       (pm:alt (s $d) (pm:empty-row (s $d) $empty) $k)
+    (take (pm:state (pm:eval (pm:case-e $e $branches $empty)) $k $d $r))
+    (, (pm:state (pm:eval $e) (pm:k (pm:k-case-e (s $d) $branches) $k) (s $d) $r)
+       (pm:alt (s $d) (pm:empty-branch (s $d) $empty) $k)
        (pm:unseen (s $d))))
 !(pm:rule! (eval pm:cut)
     (take (pm:state (pm:eval pm:cut) $k $d $r))
@@ -1451,7 +1451,7 @@
        (let $term (pm:lambda-applied $f $args)))
     (pm:state (pm:eval $term) $k $d $r))
 ; a name of the program applied to values: by their number, as at compile time
-; An equation of exactly this many arguments is a row (pm:arity NAME COUNT): the
+; An equation of exactly this many arguments is an atom (pm:arity NAME COUNT): the
 ; rules that call read it, and the rules for any other number of values state
 ; its absence.  So "no equation takes this many" is a condition of those two
 ; rules and of no other, and an equation added later overturns it.
@@ -1898,52 +1898,52 @@
        (let $list (pm:reversed $items ())))
     (pm:state (pm:ret $list) $k $d $r))
 
-; case: the value is offered to the rows in order; a row whose pattern meets it
+; case: the value is offered to the branches in order; a branch whose pattern meets it
 ; is taken, any other is passed over
 !(pm:rule! (ret pm:k-case)
-    (take (pm:state (pm:ret $v) (pm:k (pm:k-case $rows) $k) $d $r))
-    (pm:state (pm:select $v $rows) $k $d $r))
+    (take (pm:state (pm:ret $v) (pm:k (pm:k-case $branches) $k) $d $r))
+    (pm:state (pm:select $v $branches) $k $d $r))
 !(pm:rule! (ctl pm:select)
-    (take (pm:state (pm:select $v (pm:items (pm:row $v $b) $more)) $k $d $r))
+    (take (pm:state (pm:select $v (pm:items (pm:branch $v $b) $more)) $k $d $r))
     (pm:state (pm:eval $b) $k $d $r))
-; a row with list views: the rows after it wait in a choice point, which holds
-; the value as it was; the row's pattern meets the value, its views open, and
-; then the row is taken for good (the choice point goes)
+; a branch with list views: the branches after it wait in a choice point, which holds
+; the value as it was; the branch's pattern meets the value, its views open, and
+; then the branch is taken for good (the choice point goes)
 !(pm:rule! (ctl pm:select)
-    (take (pm:state (pm:select $v (pm:items (pm:row-v $p $code) $more)) $k $d $r))
-    (, (pm:state (pm:meet-row $v $p $code) (pm:k (pm:k-row $d) $k) (s $d) $r)
+    (take (pm:state (pm:select $v (pm:items (pm:branch-v $p $code) $more)) $k $d $r))
+    (, (pm:state (pm:meet-branch $v $p $code) (pm:k (pm:k-atom $d) $k) (s $d) $r)
        (pm:alt (s $d) (pm:select $v $more) $k)))
-!(pm:rule! (ctl pm:meet-row)
-    (take (pm:state (pm:meet-row $v $v $code) $k $d $r))
+!(pm:rule! (ctl pm:meet-branch)
+    (take (pm:state (pm:meet-branch $v $v $code) $k $d $r))
     (pm:state (pm:eval $code) $k $d $r))
-!(pm:rule! (ctl pm:meet-row)
-    (take (pm:state (pm:meet-row $v $p $code) $k $d $r))
+!(pm:rule! (ctl pm:meet-branch)
+    (take (pm:state (pm:meet-branch $v $p $code) $k $d $r))
     (pm:state pm:fail $k $d $r))
 !(pm:rule! (eval pm:commit)
-    (take (pm:state (pm:eval (pm:commit $b)) (pm:k (pm:k-row $d0) $k) $d $r))
+    (take (pm:state (pm:eval (pm:commit $b)) (pm:k (pm:k-atom $d0) $k) $d $r))
     (pm:state (pm:cut-to $d0) (pm:k (pm:k-seq $b) $k) $d $r))
 !(pm:rule! (ctl pm:select)
-    (take (pm:state (pm:select $v (pm:items $row $more)) $k $d $r))
+    (take (pm:state (pm:select $v (pm:items $branch $more)) $k $d $r))
     (pm:state (pm:select $v $more) $k $d $r))
 !(pm:rule! (ctl pm:select)
     (take (pm:state (pm:select $v pm:nil) $k $d $r))
     (pm:state pm:fail $k $d $r))
 
-; case with an Empty row: the key's first value takes the mark made at entry;
-; the choice point made at entry runs the Empty row only if the mark is still
+; case with an Empty branch: the key's first value takes the mark made at entry;
+; the choice point made at entry runs the Empty branch only if the mark is still
 ; there, that is, if the key had no value
 !(pm:rule! (ret pm:k-case-e)
-    (, (take (pm:state (pm:ret $v) (pm:k (pm:k-case-e $id $rows) $k) $d $r))
+    (, (take (pm:state (pm:ret $v) (pm:k (pm:k-case-e $id $branches) $k) $d $r))
        (take (pm:unseen $id)))
-    (pm:state (pm:select $v $rows) $k $d $r))
+    (pm:state (pm:select $v $branches) $k $d $r))
 !(pm:rule! (ret pm:k-case-e)
-    (take (pm:state (pm:ret $v) (pm:k (pm:k-case-e $id $rows) $k) $d $r))
-    (pm:state (pm:select $v $rows) $k $d $r))
-!(pm:rule! (ctl pm:empty-row)
-    (, (take (pm:state (pm:empty-row $id $body) $k $d $r)) (take (pm:unseen $id)))
+    (take (pm:state (pm:ret $v) (pm:k (pm:k-case-e $id $branches) $k) $d $r))
+    (pm:state (pm:select $v $branches) $k $d $r))
+!(pm:rule! (ctl pm:empty-branch)
+    (, (take (pm:state (pm:empty-branch $id $body) $k $d $r)) (take (pm:unseen $id)))
     (pm:state (pm:eval $body) $k $d $r))
-!(pm:rule! (ctl pm:empty-row)
-    (take (pm:state (pm:empty-row $id $body) $k $d $r))
+!(pm:rule! (ctl pm:empty-branch)
+    (take (pm:state (pm:empty-branch $id $body) $k $d $r))
     (pm:state pm:fail $k $d $r))
 
 ; cut: the nearest clause frame names the depth its call was made at; the
@@ -1983,13 +1983,13 @@
     (pm:state (pm:cut-to $d0) $k $d $r))
 
 ; The continuation in parts.  The state keeps the newest frames; when 12 or more
-; are there, the driver's offer of this rule moves all but the newest 6 into a
-; row of their own, (pm:below ID LINK FRAMES), and the kept frames end in
+; are there, the driver's offer of this rule moves all but the newest 6 into an
+; atom of their own, (pm:below ID LINK FRAMES), and the kept frames end in
 ; (pm:top ID LINK).  LINK holds the variables the two parts share (the answers
 ; so far share none with the frames: they came from states that failed): the state
 ; goes on binding its copy, and when a value returns to (pm:top ID LINK) the
-; row is read with the same LINK, so the frames come back with what was bound
-; meanwhile.  The row stays: a choice point made above it names it too.
+; atom is read with the same LINK, so the frames come back with what was bound
+; meanwhile.  The atom stays: a choice point made above it names it too.
 !(pm:rule! (spill)
     (, (take (pm:state $c (pm:k $f1 (pm:k $f2 (pm:k $f3 (pm:k $f4 (pm:k $f5 (pm:k $f6 (pm:k $g1 (pm:k $g2 (pm:k $g3 (pm:k $g4 (pm:k $g5 (pm:k $g6 $rest)))))))))))) $d $r))
        (let (pm:linked $id $link)
@@ -2329,10 +2329,10 @@
      (if (== $tag pm:remove)
          (let ($_t $space $atom) $request
            (let* (($observe (or (pm:in-transaction) (pm:equation-pattern? $space $atom)))
-                  ($before (if $observe (pm:rows-meeting $space $atom) ()))
+                  ($before (if $observe (pm:atoms-meeting $space $atom) ()))
                   ($gone (pm:removed $space $atom))
                   ($removed (if $observe
-                                (pm:without-each (pm:rows-meeting $space $atom) $before) ()))
+                                (pm:without-each (pm:atoms-meeting $space $atom) $before) ()))
                   ($_noted (pm:note-removed $space $removed))
                   ($_clauses (pm:unprogram-each $space $removed)))
              (pm:list2 pm:ret $gone)))
@@ -2548,7 +2548,7 @@
 (= (pm:hide-loaded!)
    (let* (($_old (pm:clear-matching &pm-hidden (pm:own $any)))
           ($_all (collapse (let $atom (get-atoms &self)
-                             (let $row (pm:list2 pm:own $atom) (add-atom &pm-hidden $row))))))
+                             (let $held (pm:list2 pm:own $atom) (add-atom &pm-hidden $held))))))
      hidden))
 
 ; What a match of the program finds in &self: the host's answers without those
@@ -2568,17 +2568,17 @@
              (pm:without-each $own $found))
            $found))))
 
-(= (pm:without-each $gone $rows)
-   (if (== $gone ()) $rows
+(= (pm:without-each $gone $atoms)
+   (if (== $gone ()) $atoms
      (let ($one $more) (decons-atom $gone)
-       (pm:without-each $more (pm:without-one $one $rows)))))
+       (pm:without-each $more (pm:without-one $one $atoms)))))
 
 ; A removal the program asks for.  From &self, an atom the machine's own atoms
 ; do not unify with is removed by the host as it is.  One they do unify with
-; (a pattern as wide as an equation or a declaration) is removed row by row:
-; each row of the program it meets, unless the machine has an atom that row
-; unifies with; a row that is an equation of the program stops being a clause
-; row.  (The host is not asked about such an atom at all, not even on an empty
+; (a pattern as wide as an equation or a declaration) is removed atom by atom:
+; each atom of the program it meets, unless the machine has an atom that atom
+; unifies with; an atom that is an equation of the program stops being a clause
+; atom.  (The host is not asked about such an atom at all, not even on an empty
 ; space: on SWI-PeTTa removing an equation from any space removes the
 ; function, and this one may be the machine's.  What the host would raise for
 ; the atom, as SWI-PeTTa does for an equation whose function name is unknown,
@@ -2590,19 +2590,19 @@
          (if (== (collapse (once (match &pm-hidden (pm:own $atom) met))) ())
              (remove-atom $space $atom)
              (pm:remove-each (pm:without-each (pm:hidden-meeting $atom)
-                                              (pm:rows-meeting $space $atom)))))
+                                              (pm:atoms-meeting $space $atom)))))
        (remove-atom $space $atom)))
 
 (= (pm:hidden-meeting $atom)
-   (collapse (let $row (match &pm-hidden (pm:own $own) $own)
-               (if (== (collapse (let $atom $row met)) ()) (empty) $row))))
+   (collapse (let $held (match &pm-hidden (pm:own $own) $own)
+               (if (== (collapse (let $atom $held met)) ()) (empty) $held))))
 
-(= (pm:remove-each $rows)
-   (if (== $rows ()) false
-     (let ($row $more) (decons-atom $rows)
+(= (pm:remove-each $atoms)
+   (if (== $atoms ()) false
+     (let ($atom $more) (decons-atom $atoms)
        (let $rest (pm:remove-each $more)
-         (if (== (collapse (once (match &pm-hidden (pm:own $row) met))) ())
-             (let $_gone (remove-atom &self $row) true)
+         (if (== (collapse (once (match &pm-hidden (pm:own $atom) met))) ())
+             (let $_gone (remove-atom &self $atom) true)
              $rest)))))
 
 ; Broad equation patterns also require updating the private clause store.
@@ -2613,7 +2613,7 @@
        False))
 
 ; An equation of the program's own space: added while the program runs it
-; becomes a clause row as well, and removed, its clause rows go.
+; becomes a clause atom as well, and removed, its clause atoms go.
 (= (pm:own-equation $space $atom)
    (if (== $space &self)
        (if (== (get-metatype $atom) Expression)
@@ -2637,21 +2637,21 @@
             ($_rebuilt (pm:rebuild $name)))
        (if (== $kept ()) (pm:refresh-users $name) kept))))
 
-(= (pm:unprogram-each $space $rows)
-   (if (== $rows ()) removed
-     (let ($row $more) (decons-atom $rows)
-       (let $_one (if (pm:own-equation $space $row) (pm:unprogram $row) skipped)
+(= (pm:unprogram-each $space $atoms)
+   (if (== $atoms ()) removed
+     (let ($atom $more) (decons-atom $atoms)
+       (let $_one (if (pm:own-equation $space $atom) (pm:unprogram $atom) skipped)
          (pm:unprogram-each $space $more)))))
 
 ;; ---- transactions ----------------------------------------------------------------
 ;
 ; (pm:open-journals JOURNALS): the transactions open now, the innermost first,
 ; each the changes made to spaces while it ran, the newest first:
-; (pm:added SPACE ATOM) and (pm:removed SPACE ROWS), ROWS the atoms the
+; (pm:added SPACE ATOM) and (pm:removed SPACE ATOMS), ATOMS the atoms the
 ; removal took, measured before and after the host operation. Undoing an
-; addition clears the matching rows and restores all but one added occurrence,
+; addition clears the matching atoms and restores all but one added occurrence,
 ; so both one-occurrence and all-occurrence host removals keep the right bag.
-; The rows a removal takes, and the rows an undone addition meets, are found
+; The atoms a removal takes, and the atoms an undone addition meets, are found
 ; by reading the whole space: a removal inside a transaction and an undone
 ; addition cost the size of the space.  Only the machine's own add-atom and
 ; remove-atom requests are noted; what a host operation changes is not.
@@ -2666,23 +2666,23 @@
        (let (pm:in $changes $outer) (car-atom $found)
          (let* (($_gone (pm:clear-matching &pm (pm:open-journals $any)))
                 ($noted (pm:list3 pm:items $change $changes))
-                ($row (pm:list2 pm:open-journals (pm:list3 pm:items $noted $outer)))
-                ($_put (add-atom &pm $row)))
+                ($atom (pm:list2 pm:open-journals (pm:list3 pm:items $noted $outer)))
+                ($_put (add-atom &pm $atom)))
            noted)))))
 
 (= (pm:note-added $request)
    (let ($_t $space $atom) $request
      (pm:note-change (pm:list3 pm:added $space $atom))))
 
-(= (pm:note-removed $space $rows)
+(= (pm:note-removed $space $atoms)
    (if (pm:in-transaction)
-       (pm:note-change (pm:list3 pm:removed $space $rows))
+       (pm:note-change (pm:list3 pm:removed $space $atoms))
        skipped))
 
 ; The atoms of a space an atom unifies with, as they are stored.
-(= (pm:rows-meeting $space $atom)
-   (collapse (let $row (get-atoms $space)
-               (if (== (collapse (let $atom $row met)) ()) (empty) $row))))
+(= (pm:atoms-meeting $space $atom)
+   (collapse (let $held (get-atoms $space)
+               (if (== (collapse (let $atom $held met)) ()) (empty) $held))))
 
 ; A transaction's answer hands its changes to the transaction around it.
 (= (pm:handed-on $changes $open)
@@ -2696,8 +2696,8 @@
      (if (== $found ()) undone
        (let (pm:in $changes $outer) (car-atom $found)
          (let* (($_gone (pm:clear-matching &pm (pm:open-journals $any)))
-                ($row (pm:list2 pm:open-journals $outer))
-                ($_put (add-atom &pm $row)))
+                ($atom (pm:list2 pm:open-journals $outer))
+                ($_put (add-atom &pm $atom)))
            (pm:undo $changes))))))
 
 (= (pm:undo $changes)
@@ -2708,35 +2708,35 @@
 (= (pm:undo-change $change)
    (if (== (car-atom $change) pm:added)
        (let ($_t $space $atom) $change
-         (let* (($rows (pm:rows-meeting $space $atom))
+         (let* (($atoms (pm:atoms-meeting $space $atom))
                 ($_gone (pm:clear-matching $space $atom))
-                ($others (pm:without-one $atom $rows))
+                ($others (pm:without-one $atom $atoms))
                 ($_back (pm:add-each $space $others))
                 ($_clause (if (pm:own-equation $space $atom)
-                              (let $_out (pm:unprogram-each $space $rows) (pm:program-own $space $others))
+                              (let $_out (pm:unprogram-each $space $atoms) (pm:program-own $space $others))
                               skipped)))
            undone))
-       (let ($_t $space $rows) $change
-         (let $_back (pm:add-each $space $rows) (pm:program-own $space $rows)))))
+       (let ($_t $space $atoms) $change
+         (let $_back (pm:add-each $space $atoms) (pm:program-own $space $atoms)))))
 
-; The rows without the first that is the atom up to the names of its variables.
-(= (pm:without-one $atom $rows)
-   (if (== $rows ()) ()
-     (let ($row $more) (decons-atom $rows)
-       (if (=alpha $row $atom) $more
-         (let $tail (pm:without-one $atom $more) (cons-atom $row $tail))))))
+; The atoms without the first that is the atom up to the names of its variables.
+(= (pm:without-one $atom $atoms)
+   (if (== $atoms ()) ()
+     (let ($held $more) (decons-atom $atoms)
+       (if (=alpha $held $atom) $more
+         (let $tail (pm:without-one $atom $more) (cons-atom $held $tail))))))
 
-(= (pm:add-each $space $rows)
-   (if (== $rows ()) added
-     (let ($row $more) (decons-atom $rows)
-       (let $_one (add-atom $space $row) (pm:add-each $space $more)))))
+(= (pm:add-each $space $atoms)
+   (if (== $atoms ()) added
+     (let ($atom $more) (decons-atom $atoms)
+       (let $_one (add-atom $space $atom) (pm:add-each $space $more)))))
 
-; The rows that are equations of the program are the machine's clauses again.
-(= (pm:program-own $space $rows)
-   (if (== $rows ()) programmed
-     (let ($row $more) (decons-atom $rows)
-       (let $_one (if (pm:own-equation $space $row)
-                      (let $one (cons-atom $row ()) (pm:program $one))
+; The atoms that are equations of the program are the machine's clauses again.
+(= (pm:program-own $space $atoms)
+   (if (== $atoms ()) programmed
+     (let ($atom $more) (decons-atom $atoms)
+       (let $_one (if (pm:own-equation $space $atom)
+                      (let $one (cons-atom $atom ()) (pm:program $one))
                       skipped)
          (pm:program-own $space $more)))))
 
@@ -2787,7 +2787,7 @@
      (let $_gone (pm:clear-matching &pm-copies (pm:pending $id $any)) $found)))
 
 (= (pm:hold-back $id $item)
-   (let $row (pm:list3 pm:pending $id $item) (add-atom &pm-copies $row)))
+   (let $atom (pm:list3 pm:pending $id $item) (add-atom &pm-copies $atom)))
 
 (= (pm:in-turn $request)
    (let* (($id (pm:next-turn))
@@ -2874,7 +2874,7 @@
 (= (pm:step)
    (if (pm:spilled) pm:stepped (pm:step-on)))
 
-; Every sixth rule the frames below the newest are offered to a row of their own.
+; Every sixth rule the frames below the newest are offered to an atom of their own.
 (= (pm:spilled)
    (if (== (% (get-state &pm-count) 6) 0) (== (pm:fire (spill)) 1) False))
 
@@ -2919,7 +2919,7 @@
    (let $end (get-state &pm-turn-end)
      (if (== $end none) False (>= (get-state &pm-count) $end))))
 
-; Clear private bookkeeping on hosts that remove one or all matching rows.
+; Clear private bookkeeping on hosts that remove one or all matching atoms.
 (= (pm:clear-matching $space $pattern)
    (if (remove-atom $space $pattern) (pm:clear-matching $space $pattern) ()))
 
@@ -2942,7 +2942,7 @@
 (= (pm:answers $expression)
    (let* (($_begun (pm:begin $expression)) ($_run (pm:advance none))) (pm:end)))
 
-; A run can be driven in turns.  The machine's whole state is rows of the store,
+; A run can be driven in turns.  The machine's whole state is atoms of the store,
 ; so a run goes on where a turn left it.
 ;   (pm:begin EXPRESSION)   the machine at the start of EXPRESSION
 ;   (pm:advance STEPS)      fire rules until the run ends or STEPS more have fired

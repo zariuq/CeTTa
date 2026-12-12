@@ -1984,8 +1984,8 @@ static bool prime_regular_declaration_charge(
 static uint64_t prime_regular_declaration_lookup_work(
     const SpaceDeclaredTypeLookupCost *cost) {
     uint64_t work = prime_u64_add_sat(
-        cost->indexed_lookups, cost->indexed_rows_examined);
-    return prime_u64_add_sat(work, cost->full_space_rows_examined);
+        cost->indexed_lookups, cost->indexed_occurrences_examined);
+    return prime_u64_add_sat(work, cost->full_space_occurrences_examined);
 }
 
 typedef enum {
@@ -2541,8 +2541,8 @@ prime_resolve_declared_regular_name(
 
     Atom **declared_types = NULL;
     SpaceDeclaredTypeLookupCost cost = {0};
-    uint32_t declared_count = space_get_declared_types_costed(
-        space, arena, name, &declared_types, &cost);
+    uint32_t declared_count = space_declared_types_costed(
+        space, SPACE_TYPES_SCHEMATIC_IN_ORDER, arena, name, &declared_types, &cost);
     bool charged = prime_regular_declaration_charge(
         budget, prime_regular_declaration_lookup_work(&cost));
     if (!charged) {

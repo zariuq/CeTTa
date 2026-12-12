@@ -1,6 +1,6 @@
 ; An answer built in a binding image of its own joins the consumer's frame:
 ; the image names the callee's variables it saw by a schema, the consumer's
-; frame numbers its slots by position, and their union holds both. Rows with
+; frame numbers its slots by position, and their union holds both. Atoms with
 ; a variable shared between fields bind two query variables to one value, so
 ; the second leg's answer reaches the first leg's variables only through it.
 (r $u $u)
@@ -11,7 +11,7 @@
 !(nested)
 !(let $answers (join) (sort-atom $answers))
 !(match &self (r $x $n) (match &self (s $n $y) ($x $y)))
-; A space small enough to be scanned row by row.
+; A space small enough to be scanned atom by atom.
 !(bind! &k (new-space))
 !(add-atom &k (r $u $u))
 !(add-atom &k (s 1 one))
@@ -30,7 +30,7 @@
 (= (join-w) (collapse (match &w (, (r $x $n) (s $n $y)) ($x $y))))
 !(let $answers (nested-w) (sort-atom $answers))
 !(let $answers (join-w) (sort-atom $answers))
-; Rows read through an imported module.
+; Atoms read through an imported module.
 !(import! &self ./support/frame_schema_facts.metta)
 (= (nested-m) (collapse (match &self (mr $x $n) (match &self (ms $n $y) ($x $y)))))
 (= (join-m) (collapse (match &self (, (mr $x $n) (ms $n $y)) ($x $y))))

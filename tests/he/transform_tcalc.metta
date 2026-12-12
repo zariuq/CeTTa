@@ -21,7 +21,7 @@
 !(collapse (join-spaces &left &right))
 !(collapse (join-spaces &left &left))
 
-; Row openings preserve distinct unknowns and aliases within a row.
+; Opening a stored atom preserves distinct unknowns and aliases within the atom.
 !(bind! &open (new-space))
 !(add-atom &open (independent $u $v))
 !(add-atom &open (aliased $u $u))

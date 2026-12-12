@@ -2232,7 +2232,7 @@ static CettaPrimeTypedValueV1 *prime_native_hyp_denotation_receipt(
 
 /* Materialize the exact source fibre as one ordered occurrence bag.  The
  * provider was checked once at admission; this operation only filters its
- * complete rows and applies intrinsic Sigma/List constructors. */
+ * complete facts and applies intrinsic Sigma/List constructors. */
 static PrimeNativePlanBuildV1 prime_native_hyp_finite_search(
     Arena *owner, Space *space,
     const PrimeNativeRelationProviderV1 *provider,

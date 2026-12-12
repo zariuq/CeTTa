@@ -67,10 +67,10 @@ struct RunReport {
 };
 
 struct RunReportDoc {
-    struct DocRow {
+    struct DocEntry {
         uint64_t query_id;
         RunReport *report;
-    } *rows;
+    } *entries;
     size_t len, cap;
     RunReport *boundary;
     bool rejected;
@@ -343,33 +343,33 @@ RunReportDoc *run_report_doc_begin(void) {
 }
 void run_report_doc_free(RunReportDoc *d) {
     if (!d) return;
-    for (size_t i=0;i<d->len;i++) run_report_free(d->rows[i].report);
-    run_report_free(d->boundary); free(d->rows); free(d);
+    for (size_t i=0;i<d->len;i++) run_report_free(d->entries[i].report);
+    run_report_free(d->boundary); free(d->entries); free(d);
 }
 RunReport *run_report_doc_boundary(RunReportDoc *d) { return d ? d->boundary : NULL; }
 
 bool run_report_doc_declare_query(RunReportDoc *d,uint64_t id) {
     if (!d || d->boundary->settled) { if (d) d->rejected=true; return false; }
     for (size_t i=0;i<d->len;i++)
-        if (d->rows[i].query_id==id) { d->rejected=true; return false; }
+        if (d->entries[i].query_id==id) { d->rejected=true; return false; }
     if (d->len==d->cap) {
         size_t cap=d->cap ? d->cap*2u : 8u;
-        if (cap<d->cap || cap>SIZE_MAX/sizeof(*d->rows)) { d->rejected=true; return false; }
-        struct DocRow *v=realloc(d->rows,cap*sizeof(*v));
+        if (cap<d->cap || cap>SIZE_MAX/sizeof(*d->entries)) { d->rejected=true; return false; }
+        struct DocEntry *v=realloc(d->entries,cap*sizeof(*v));
         if (!v) { d->rejected=true; return false; }
-        d->rows=v; d->cap=cap;
+        d->entries=v; d->cap=cap;
     }
-    d->rows[d->len++]=(struct DocRow){.query_id=id};
+    d->entries[d->len++]=(struct DocEntry){.query_id=id};
     return true;
 }
 RunReport *run_report_doc_open_query(RunReportDoc *d,uint64_t id,
                                      RunReportDemand demand,uint64_t budget) {
     if (!d || d->boundary->settled) { if (d) d->rejected=true; return NULL; }
-    for (size_t i=0;i<d->len;i++) if (d->rows[i].query_id==id) {
-        if (d->rows[i].report) { d->rejected=true; return NULL; }
-        d->rows[i].report=run_report_begin(demand,budget);
-        if (!d->rows[i].report) d->rejected=true;
-        return d->rows[i].report;
+    for (size_t i=0;i<d->len;i++) if (d->entries[i].query_id==id) {
+        if (d->entries[i].report) { d->rejected=true; return NULL; }
+        d->entries[i].report=run_report_begin(demand,budget);
+        if (!d->entries[i].report) d->rejected=true;
+        return d->entries[i].report;
     }
     d->rejected=true;
     return NULL;
@@ -382,7 +382,7 @@ bool run_report_doc_verify(const RunReportDoc *d,RunReportDocStatus *out) {
     bool failed=d->rejected || b.exit_code;
     bool fault=b.exit_code==2;
     for (size_t i=0;i<d->len;i++) {
-        const RunReport *r=d->rows[i].report;
+        const RunReport *r=d->entries[i].report;
         if (!r || !r->settled) { out->queries_unsettled++; failed=true; continue; }
         RunReportOutcome o=outcome(r);
         if (o.exit_code==2) { out->queries_settled_exit2++; fault=true; }
@@ -396,10 +396,10 @@ bool run_report_doc_verify(const RunReportDoc *d,RunReportDocStatus *out) {
 bool run_report_doc_query_at(const RunReportDoc *d, size_t index,
                             uint64_t *id, RunReportOutcome *out) {
     if (!d || index >= d->len || !out) return false;
-    if (id) *id = d->rows[index].query_id;
-    if (!d->rows[index].report) {
+    if (id) *id = d->entries[index].query_id;
+    if (!d->entries[index].report) {
         *out = (RunReportOutcome){.exit_code=1};
         return true;
     }
-    return run_report_finalize(d->rows[index].report, out);
+    return run_report_finalize(d->entries[index].report, out);
 }

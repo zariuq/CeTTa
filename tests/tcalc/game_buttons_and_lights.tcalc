@@ -1,8 +1,8 @@
 ; Buttons and Lights from the IGGP benchmark, in its own game description:
 ; each clause (<= HEAD BODY...) is one rule that reads its body and makes its
 ; head, and GDL's (not (true X)) is (absent (true X)): known absent. One state
-; of an episode is its (true X) rows and the move (does robot M); a step under
-; every derives the next state's (next X) rows, the goal and termination.
+; of an episode is its (true X) atoms and the move (does robot M); a step under
+; every derives the next state's (next X) atoms, the goal and termination.
 (store set)
 (step every)
 (true q) (true 3) (does robot b)

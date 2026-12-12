@@ -37,8 +37,11 @@ def main():
     checks += len(fixture.stdout.splitlines())
     (ROOT / "runtime").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="prefix-search-", dir=ROOT / "runtime") as directory:
+        # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+        prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+        prime_built = b"Prime is not built into this binary" not in prime.stderr
         for language, profile in (("petta", None), ("petta", "extended"),
-                                  ("he", "extended"), ("prime", None)):
+                                  ("he", "extended")) + ((("prime", None),) if prime_built else ()):
             library = "lib/petta/list.metta" if language.startswith("petta") else "lib/list.metta"
             calls = []
             for values, bound in cases:

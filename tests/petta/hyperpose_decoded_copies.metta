@@ -1,14 +1,14 @@
-; Hyperpose branches read a space's rows as decoded copies, rewrite stored
+; Hyperpose branches read a space's atoms as decoded copies, rewrite stored
 ; state, and answer with what they read.  A branch's answers are copied out
 ; as it publishes them, so once the workers have left, the epochs they read
 ; close and are freed while the program keeps reading, and the answers stay.
-!(bind! &rows (new-space))
+!(bind! &atoms (new-space))
 (= (fill $n)
    (if (<= $n 0) done
-       (let $_ (add-atom &rows (row $n (payload $n (part a $n) (part b $n))))
+       (let $_ (add-atom &atoms (atom $n (payload $n (part a $n) (part b $n))))
          (fill (- $n 1)))))
 !(fill 300)
-(= (pick $k) (match &rows (row $k $p) $p))
+(= (pick $k) (match &atoms (atom $k $p) $p))
 (= (spin $n $last)
    (if (<= $n 0) $last (spin (- $n 1) (pick (+ 1 (% $n 300))))))
 !(sort-atom (collapse (hyperpose ((pick 1) (pick 2) (spin 4000 none) (pick 3)))))

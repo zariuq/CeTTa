@@ -58,7 +58,7 @@ int node_intern(Node *n) {
     return id;
 }
 
-Pat wildcard = {-2, -1, 0, NULL, -1, 0};
+Pat wildcard = {-2, -1, 0, NULL, -1, 0, 0};
 
 /* the constructors tested on the path from the root to the node being compiled */
 static int dag_judgment, path_occ[512], path_ctor[512], npath;
@@ -68,7 +68,7 @@ static int known_term(const int *p, int len) {
         const Occ *o = &occs[path_occ[i]];
         if (o->len != len || memcmp(o->p, p, (size_t)len * sizeof(int))) continue;
         const Ctor *c = &ctors[path_ctor[i]];
-        int kids[16], q[256];
+        int kids[UT_KIDS], q[256];
         if (len >= 255) die("pattern too deep");
         memcpy(q, p, (size_t)len * sizeof(int));
         for (int x = 0; x < c->arity; x++) { q[len] = x; kids[x] = known_term(q, len + 1); }
@@ -106,7 +106,8 @@ int dag_compile(int ncol, const int *occ, const int *osort, Row *rows, int nrow)
         int input = -1;
         if (nrow > 1) {
             u_reset();
-            int kids[16], arity = ctors[dag_judgment].arity;
+            int kids[UT_KIDS], arity = ctors[dag_judgment].arity;
+            if (arity > UT_KIDS) die("a judgment of more than 32 arguments");
             for (int a = 0; a < arity; a++) kids[a] = known_term(&a, 1);
             input = ut_push(dag_judgment, arity, kids);
         }

@@ -136,7 +136,7 @@ def run_model(store, form, key, ground, first_only):
     return answers
 
 
-def program(rng, space, ordered, in_order, size, open_rows):
+def program(rng, space, ordered, in_order, size, open_atoms):
     lines = ["!(import! &self (library lib_transform))", "!(bind! &s %s)" % space]
     expected = {}
     store = Store(ordered)
@@ -156,7 +156,7 @@ def program(rng, space, ordered, in_order, size, open_rows):
         roll = rng.random()
         if roll < 0.62 or not store.atoms:
             head = rng.choice(KEYS)
-            if open_rows and rng.random() < 0.12:
+            if open_atoms and rng.random() < 0.12:
                 head = VAR
             atom = expr(head, rng.choice(PAYLOADS))
             if rng.random() < 0.08:
@@ -196,10 +196,10 @@ def program(rng, space, ordered, in_order, size, open_rows):
     return lines, expected
 
 
-def relation_program(rng, space, ordered, in_order, open_rows):
+def relation_program(rng, space, ordered, in_order, open_atoms):
     """Takes from more facts of one head than the size (4,096) at which an
     atom space keeps them as a relation: distinct facts, a few of them twice,
-    and, with OPEN_ROWS, atoms a variable begins beside them."""
+    and, with OPEN_ATOMS, atoms a variable begins beside them."""
     lines = ["!(import! &self (library lib_transform))", "!(bind! &s %s)" % space]
     expected = {}
     store = Store(ordered)
@@ -214,7 +214,7 @@ def relation_program(rng, space, ordered, in_order, open_rows):
 
     facts = [expr(head, i) for i in range(4500)]
     facts += [expr(head, rng.randrange(4500)) for _ in range(30)]
-    if open_rows:
+    if open_atoms:
         facts += [expr(VAR, rng.randrange(4500)) for _ in range(5)]
     rng.shuffle(facts)
     for atom in facts:
@@ -317,17 +317,17 @@ def main():
     for seed in range(rounds):
         for size in (14, 60, 220):
             for name, space, ordered, in_order in SPACES:
-                for open_rows in (False, True):
-                    rng = random.Random(seed * 104729 + size + (7 if open_rows else 0))
+                for open_atoms in (False, True):
+                    rng = random.Random(seed * 104729 + size + (7 if open_atoms else 0))
                     lines, expected = program(rng, space, ordered, in_order, size,
-                                              open_rows)
+                                              open_atoms)
                     code, answers, stderr = run(binary, lines)
                     same = as_bag
                     for tag in sorted(expected):
                         if same(answers.get(tag) or "") != same(blank(expected[tag])):
                             print("FAIL: seed %d, %d steps, %s space%s, answer %d" %
                                   (seed, size, name,
-                                   " with open atoms" if open_rows else "", tag))
+                                   " with open atoms" if open_atoms else "", tag))
                             print("  asked   :", [l for l in lines
                                                   if l.startswith("!(r %d " % tag)][0])
                             print("  model   :", blank(expected[tag]))
@@ -343,14 +343,14 @@ def main():
                     checked += len(expected)
     # Past the size at which an atom space keeps one head's facts as a relation.
     for name, space, ordered, in_order in SPACES:
-        for open_rows in (False, True):
-            rng = random.Random(4096 + (7 if open_rows else 0))
-            lines, expected = relation_program(rng, space, ordered, in_order, open_rows)
+        for open_atoms in (False, True):
+            rng = random.Random(4096 + (7 if open_atoms else 0))
+            lines, expected = relation_program(rng, space, ordered, in_order, open_atoms)
             code, answers, stderr = run(binary, lines)
             for tag in sorted(expected):
                 if as_bag(answers.get(tag) or "") != as_bag(blank(expected[tag])):
                     print("FAIL: 4,500 facts of one head, %s space%s, answer %d" %
-                          (name, " with open atoms" if open_rows else "", tag))
+                          (name, " with open atoms" if open_atoms else "", tag))
                     print("  asked   :", [l for l in lines
                                           if l.startswith("!(r %d " % tag)][0][:200])
                     print("  model   :", blank(expected[tag])[:200])

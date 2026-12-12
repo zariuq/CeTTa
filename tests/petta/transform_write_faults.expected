@@ -1,0 +1,18 @@
+true
+true
+true
+true
+true
+(fault map-makes ((a 1) (b 2) (k 0)) committed ((b 2) (k 9) (m 5)))
+true
+true
+(fault set-makes ((a 1) (b 2)) committed ((b 2) (c 3) (d 4)))
+true
+true
+true
+true
+(fault set-edits ((n a) (n h) (n c) (n y)) committed ((n x) (n a) (n y)))
+true
+true
+true
+(fault map-edits ((k 1) (j 2) (m 3)) committed ((j 9) (m 4)))

@@ -1,5 +1,5 @@
 ; One state atom rewritten (argv 1) times.  Each rewrite reads the stored
-; state, a decoded copy of the space's row, removes it and adds the next, so
+; state, a decoded copy of the space's atom, removes it and adds the next, so
 ; the program's live data stays the same whatever the number of rewrites.
 !(bind! &st (new-space))
 (= (st-set $k $v)

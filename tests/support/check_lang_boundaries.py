@@ -12,7 +12,7 @@ from check_lang_library import raw, quote
 
 
 def field(record, key):
-    return next(row[2] for row in record[1:] if row[:2] == [S('Field'), quote(key)])
+    return next(item[2] for item in record[1:] if item[:2] == [S('Field'), quote(key)])
 
 
 def record(**fields):
@@ -70,8 +70,8 @@ def main():
 !(test (boundary:error (langdef:source-compiler-call (NativeHandle "cetta.source-compiler.v1" 1) "read" LNil)) ErrorSeen)
 '''
     package=read_forms((engine/'langdef/lang/Datalog.module').read_text())[0]
-    compiler=next(row for row in field(package[1],'exports')[1:] if field(row,'name')==quote('compiler'))
-    resource=next(row for row in field(compiler,'spec')[1:] if row[1]==quote('resource'))
+    compiler=next(item for item in field(package[1],'exports')[1:] if field(item,'name')==quote('compiler'))
+    resource=next(item for item in field(compiler,'spec')[1:] if item[1]==quote('resource'))
     resource[2]=quote(str(engine/'runtime/lang/datalog-compiler.so'))
     dependency=work/'dependency.module'
     dependency.write_text('; this spelling, including the newline, is committed\n' + show(package) + '\n')
@@ -130,13 +130,13 @@ def main():
         entries=field(altered[1],'exports')[1:]
         if changed in ('core','syntax'):
             entry=next(e for e in entries if field(e,'name')==quote(changed))
-            next(row for row in entry[1:] if row[1]==quote('spec'))[2]=quote('different declared meaning')
+            next(item for item in entry[1:] if item[1]==quote('spec'))[2]=quote('different declared meaning')
         elif changed=='selection':
             entry=next(e for e in entries if field(e,'name')==quote('parserPlan'))
-            next(row for row in field(entry,'spec')[1:] if row[1]==quote('selection'))[2]=quote('(source-selection-v1 LNil)')
+            next(item for item in field(entry,'spec')[1:] if item[1]==quote('selection'))[2]=quote('(source-selection-v1 LNil)')
         else:
             entry=next(e for e in entries if field(e,'name')==quote('compiler'))
-            next(row for row in field(entry,'spec')[1:] if row[1]==quote('observe'))[2]=quote('prepare')
+            next(item for item in field(entry,'spec')[1:] if item[1]==quote('observe'))[2]=quote('prepare')
         wrong=work/('wrong-'+changed+'.module');wrong.write_text(show(altered))
         cases['binding-rejects-'+changed]=f'''!(test (boundary:language (lang:load {quote(str(wrong))})) Unadmitted)
 !(test (boundary:read (lang:run (lang:load {quote(str(wrong))}) &self {raw(reach)})) Unadmitted)

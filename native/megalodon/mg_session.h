@@ -19,6 +19,7 @@
  */
 
 #include "mg_core.h"
+#include "mg_comparison_view_v1.h"
 
 typedef enum {
     MG_SESSION_FINISHED = 0,
@@ -150,6 +151,12 @@ bool mg_thm_valid_in(const MgThm *thm, MgEnv env);
 MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
                      MgThm *const *premises, uint32_t count,
                      MgBudget *budget, const char **reason, MgThm **out);
+/* The caller also states the result context. Minimal witnesses on a compiled
+ * lazy theory check the nonrecursive premises of the corresponding authored
+ * rule on the retained operands. A completed witness keeps its usual checks. */
+MgStatus mg_thm_step_at(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
+                        MgThm *const *premises, uint32_t count,
+                        MgBudget *budget, const char **reason, MgThm **out);
 /* A checked proof tree in an explicitly supplied context. */
 MgStatus mg_thm_check_tree(MgTheory *theory, MgCtx *ctx, MgPf *proof,
                            MgBudget *budget, const char **reason,
@@ -174,5 +181,33 @@ MgStatus mg_thm_from_known(MgTheory *theory, uint32_t name,
 MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
                         MgTm *claim, MgBudget *budget, const char **reason,
                         const MgDecl **out);
+
+typedef struct {
+    MgEnv view;
+    MgCtx *context;
+    MgTm *source, *target;
+} MgConversionCut;
+
+typedef struct {
+    uint64_t revision;
+    const MgConversionStep *steps;
+    size_t count;
+    /* A live receipt borrows the cut for the duration of publication.
+     * The owner retains its theory and endpoints until the call returns. */
+    const MgConversionCut *cut;
+} MgConversionReceipt;
+
+/* Publish using the supplied primitive conversion in the recorded revision.
+ * The ordinary theorem, authority, freshness and dependency checks apply. */
+MgStatus mg_thm_publish_replayed(MgTheory *theory, MgThm *thm, uint32_t name,
+                                 MgTm *claim, const MgConversionReceipt *receipt,
+                                 MgBudget *budget, const char **reason, const MgDecl **out);
+
+/* Check the positioned proof of the claim at the borrowed cut, then publish.
+ * The caller retains the cut and holds the theory lock through the call. */
+MgStatus mg_thm_publish_positioned(MgTheory *theory, MgThm *thm, uint32_t name,
+                                    const MgConversionCut *cut, MgProjectPositioned project,
+                                    void *evidence, MgBudget *budget, const char **reason,
+                                    const MgDecl **out);
 
 #endif /* CETTA_MEGALODON_SESSION_H */

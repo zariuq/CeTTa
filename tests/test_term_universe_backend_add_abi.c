@@ -31,28 +31,28 @@ static const uint8_t *g_bridge_value_bytes[8];
 static size_t g_bridge_value_lens[8];
 static uint32_t g_bridge_value_count = 0;
 static uint64_t g_bridge_size_override = UINT64_MAX;
-static uint64_t g_bridge_dump_expr_rows_override = UINT64_MAX;
+static uint64_t g_bridge_dump_expr_atoms_override = UINT64_MAX;
 static uint32_t g_bridge_cursor_pos = UINT32_MAX;
 static bool g_bridge_expr_cursor_enabled = true;
 static bool g_query_cursor_enabled = false;
 static uint32_t g_query_cursor_pos = UINT32_MAX;
 static uint32_t g_query_cursor_new_calls = 0;
-static bool g_bridge_logical_rows_result = false;
-static uint64_t g_bridge_logical_rows_added = 0;
-static uint32_t g_bridge_logical_rows_calls = 0;
+static bool g_bridge_logical_atoms_result = false;
+static uint64_t g_bridge_logical_atoms_added = 0;
+static uint32_t g_bridge_logical_atoms_calls = 0;
 static const uint8_t *g_bridge_contextual_query_packet = NULL;
 static size_t g_bridge_contextual_query_packet_len = 0;
-static uint64_t g_bridge_contextual_query_rows = 0;
+static uint64_t g_bridge_contextual_query_atoms = 0;
 static const uint8_t *g_bridge_contextual_exact_packet = NULL;
 static size_t g_bridge_contextual_exact_packet_len = 0;
-static uint64_t g_bridge_contextual_exact_rows = 0;
+static uint64_t g_bridge_contextual_exact_atoms = 0;
 
 static bool test_copy_packet_override(const uint8_t *packet,
                                       size_t packet_len,
-                                      uint64_t rows,
+                                      uint64_t atom_count,
                                       uint8_t **out_packet,
                                       size_t *out_len,
-                                      uint64_t *out_rows);
+                                      uint64_t *out_atoms);
 
 static void reset_test_counters(void) {
     test_runtime_stats_reset_counters();
@@ -85,21 +85,21 @@ static void reset_bridge_capture(void) {
     memset(g_bridge_value_lens, 0, sizeof(g_bridge_value_lens));
     g_bridge_value_count = 0;
     g_bridge_size_override = UINT64_MAX;
-    g_bridge_dump_expr_rows_override = UINT64_MAX;
+    g_bridge_dump_expr_atoms_override = UINT64_MAX;
     g_bridge_cursor_pos = UINT32_MAX;
     g_bridge_expr_cursor_enabled = true;
     g_query_cursor_enabled = false;
     g_query_cursor_pos = UINT32_MAX;
     g_query_cursor_new_calls = 0;
-    g_bridge_logical_rows_result = false;
-    g_bridge_logical_rows_added = 0;
-    g_bridge_logical_rows_calls = 0;
+    g_bridge_logical_atoms_result = false;
+    g_bridge_logical_atoms_added = 0;
+    g_bridge_logical_atoms_calls = 0;
     g_bridge_contextual_query_packet = NULL;
     g_bridge_contextual_query_packet_len = 0;
-    g_bridge_contextual_query_rows = 0;
+    g_bridge_contextual_query_atoms = 0;
     g_bridge_contextual_exact_packet = NULL;
     g_bridge_contextual_exact_packet_len = 0;
-    g_bridge_contextual_exact_rows = 0;
+    g_bridge_contextual_exact_atoms = 0;
     space_match_backend_diag_reset();
 }
 
@@ -328,15 +328,15 @@ bool cetta_mork_bridge_space_add_expr_bytes_batch(CettaMorkSpaceHandle *space,
     return false;
 }
 
-bool cetta_mork_bridge_space_add_logical_rows_from(
+bool cetta_mork_bridge_space_add_logical_atoms_from(
     CettaMorkSpaceHandle *dst, const CettaMorkSpaceHandle *src,
     uint64_t *out_added) {
     (void)dst;
     (void)src;
     if (out_added)
-        *out_added = g_bridge_logical_rows_added;
-    g_bridge_logical_rows_calls++;
-    return g_bridge_logical_rows_result;
+        *out_added = g_bridge_logical_atoms_added;
+    g_bridge_logical_atoms_calls++;
+    return g_bridge_logical_atoms_result;
 }
 
 CettaMorkCursorHandle *cetta_mork_bridge_cursor_new(
@@ -392,29 +392,29 @@ bool cetta_mork_bridge_cursor_path_bytes(const CettaMorkCursorHandle *cursor,
     return true;
 }
 
-bool cetta_mork_bridge_cursor_next_expr_rows(CettaMorkCursorHandle *cursor,
-                                             uint64_t max_rows,
+bool cetta_mork_bridge_cursor_next_expr_atoms(CettaMorkCursorHandle *cursor,
+                                             uint64_t max_atoms,
                                              uint64_t max_bytes,
                                              uint8_t **out_packet,
                                              size_t *out_len,
-                                             uint64_t *out_rows) {
+                                             uint64_t *out_atoms) {
     if (out_packet)
         *out_packet = NULL;
     if (out_len)
         *out_len = 0;
-    if (out_rows)
-        *out_rows = 0;
-    if (cursor != g_fake_bridge_cursor || max_rows == 0 || max_bytes == 0)
+    if (out_atoms)
+        *out_atoms = 0;
+    if (cursor != g_fake_bridge_cursor || max_atoms == 0 || max_bytes == 0)
         return false;
-    if (g_bridge_dump_expr_rows_override != UINT64_MAX) {
+    if (g_bridge_dump_expr_atoms_override != UINT64_MAX) {
         uint8_t *packet = malloc(1u);
         assert(packet != NULL);
         if (out_packet)
             *out_packet = packet;
         else
             free(packet);
-        if (out_rows)
-            *out_rows = g_bridge_dump_expr_rows_override;
+        if (out_atoms)
+            *out_atoms = g_bridge_dump_expr_atoms_override;
         return true;
     }
 
@@ -423,18 +423,18 @@ bool cetta_mork_bridge_cursor_next_expr_rows(CettaMorkCursorHandle *cursor,
     if (g_bridge_cursor_pos >= g_bridge_value_count)
         return true;
 
-    uint64_t rows64 = (uint64_t)g_bridge_value_count - g_bridge_cursor_pos;
-    if (rows64 > max_rows)
-        rows64 = max_rows;
-    uint32_t rows = (uint32_t)rows64;
+    uint64_t atoms64 = (uint64_t)g_bridge_value_count - g_bridge_cursor_pos;
+    if (atoms64 > max_atoms)
+        atoms64 = max_atoms;
+    uint32_t atom_count = (uint32_t)atoms64;
     size_t packet_len = 0;
-    for (uint32_t i = 0; i < rows; i++)
+    for (uint32_t i = 0; i < atom_count; i++)
         packet_len += 4u + g_bridge_value_lens[g_bridge_cursor_pos + i];
 
     uint8_t *packet = malloc(packet_len ? packet_len : 1u);
     assert(packet != NULL);
     size_t off = 0;
-    for (uint32_t i = 0; i < rows; i++) {
+    for (uint32_t i = 0; i < atom_count; i++) {
         uint32_t len32 = (uint32_t)g_bridge_value_lens[g_bridge_cursor_pos + i];
         packet[off++] = (uint8_t)(len32 >> 24);
         packet[off++] = (uint8_t)(len32 >> 16);
@@ -445,15 +445,15 @@ bool cetta_mork_bridge_cursor_next_expr_rows(CettaMorkCursorHandle *cursor,
             off += len32;
         }
     }
-    g_bridge_cursor_pos += rows;
+    g_bridge_cursor_pos += atom_count;
     if (out_packet)
         *out_packet = packet;
     else
         free(packet);
     if (out_len)
         *out_len = packet_len;
-    if (out_rows)
-        *out_rows = rows;
+    if (out_atoms)
+        *out_atoms = atom_count;
     return true;
 }
 
@@ -572,27 +572,27 @@ CettaMorkSpaceHandle *cetta_mork_bridge_space_clone(
     return space == g_fake_bridge_space ? g_fake_bridge_space : NULL;
 }
 
-bool cetta_mork_bridge_space_dump_expr_rows(CettaMorkSpaceHandle *space,
+bool cetta_mork_bridge_space_dump_expr_atoms(CettaMorkSpaceHandle *space,
                                             uint8_t **out_packet,
                                             size_t *out_len,
-                                            uint64_t *out_rows) {
+                                            uint64_t *out_atoms) {
     if (out_packet)
         *out_packet = NULL;
     if (out_len)
         *out_len = 0;
-    if (out_rows)
-        *out_rows = 0;
+    if (out_atoms)
+        *out_atoms = 0;
     if (space != g_fake_bridge_space)
         return false;
-    if (g_bridge_dump_expr_rows_override != UINT64_MAX) {
+    if (g_bridge_dump_expr_atoms_override != UINT64_MAX) {
         uint8_t *packet = malloc(1u);
         assert(packet != NULL);
         if (out_packet)
             *out_packet = packet;
         else
             free(packet);
-        if (out_rows)
-            *out_rows = g_bridge_dump_expr_rows_override;
+        if (out_atoms)
+            *out_atoms = g_bridge_dump_expr_atoms_override;
         return true;
     }
 
@@ -620,27 +620,27 @@ bool cetta_mork_bridge_space_dump_expr_rows(CettaMorkSpaceHandle *space,
         *out_packet = packet;
     if (out_len)
         *out_len = packet_len;
-    if (out_rows)
-        *out_rows = g_bridge_value_count;
+    if (out_atoms)
+        *out_atoms = g_bridge_value_count;
     return true;
 }
 
-bool cetta_mork_bridge_space_dump_contextual_exact_rows(CettaMorkSpaceHandle *space,
+bool cetta_mork_bridge_space_dump_contextual_exact_atoms(CettaMorkSpaceHandle *space,
                                                uint8_t **out_packet,
                                                size_t *out_len,
-                                               uint64_t *out_rows) {
+                                               uint64_t *out_atoms) {
     if (out_packet)
         *out_packet = NULL;
     if (out_len)
         *out_len = 0;
-    if (out_rows)
-        *out_rows = 0;
+    if (out_atoms)
+        *out_atoms = 0;
     if (space == g_fake_bridge_space && g_bridge_contextual_exact_packet) {
         return test_copy_packet_override(
             g_bridge_contextual_exact_packet,
             g_bridge_contextual_exact_packet_len,
-            g_bridge_contextual_exact_rows,
-            out_packet, out_len, out_rows);
+            g_bridge_contextual_exact_atoms,
+            out_packet, out_len, out_atoms);
     }
     return false;
 }
@@ -648,14 +648,14 @@ bool cetta_mork_bridge_space_dump_contextual_exact_rows(CettaMorkSpaceHandle *sp
 bool cetta_mork_bridge_space_dump(CettaMorkSpaceHandle *space,
                                   uint8_t **out_packet,
                                   size_t *out_len,
-                                  uint64_t *out_rows) {
+                                  uint64_t *out_atoms) {
     (void)space;
     if (out_packet)
         *out_packet = NULL;
     if (out_len)
         *out_len = 0;
-    if (out_rows)
-        *out_rows = 0;
+    if (out_atoms)
+        *out_atoms = 0;
     return false;
 }
 
@@ -686,7 +686,7 @@ bool cetta_mork_bridge_space_query_bindings_query_only_v2(CettaMorkSpaceHandle *
                                                           size_t len,
                                                           uint8_t **out_packet,
                                                           size_t *out_len,
-                                                          uint64_t *out_rows) {
+                                                          uint64_t *out_atoms) {
     (void)space;
     (void)pattern;
     (void)len;
@@ -694,8 +694,8 @@ bool cetta_mork_bridge_space_query_bindings_query_only_v2(CettaMorkSpaceHandle *
         *out_packet = NULL;
     if (out_len)
         *out_len = 0;
-    if (out_rows)
-        *out_rows = 0;
+    if (out_atoms)
+        *out_atoms = 0;
     return false;
 }
 
@@ -704,7 +704,7 @@ bool cetta_mork_bridge_space_query_bindings_multi_ref_v3(CettaMorkSpaceHandle *s
                                                          size_t len,
                                                          uint8_t **out_packet,
                                                          size_t *out_len,
-                                                         uint64_t *out_rows) {
+                                                         uint64_t *out_atoms) {
     (void)space;
     (void)pattern;
     (void)len;
@@ -712,8 +712,8 @@ bool cetta_mork_bridge_space_query_bindings_multi_ref_v3(CettaMorkSpaceHandle *s
         *out_packet = NULL;
     if (out_len)
         *out_len = 0;
-    if (out_rows)
-        *out_rows = 0;
+    if (out_atoms)
+        *out_atoms = 0;
     return false;
 }
 
@@ -742,10 +742,10 @@ static void test_store_u64_be(uint8_t *dst, uint64_t value) {
 
 static bool test_copy_packet_override(const uint8_t *packet,
                                       size_t packet_len,
-                                      uint64_t rows,
+                                      uint64_t atom_count,
                                       uint8_t **out_packet,
                                       size_t *out_len,
-                                      uint64_t *out_rows) {
+                                      uint64_t *out_atoms) {
     uint8_t *copy = NULL;
     if (!packet && packet_len != 0)
         return false;
@@ -759,8 +759,8 @@ static bool test_copy_packet_override(const uint8_t *packet,
         free(copy);
     if (out_len)
         *out_len = packet_len;
-    if (out_rows)
-        *out_rows = rows;
+    if (out_atoms)
+        *out_atoms = atom_count;
     return true;
 }
 
@@ -846,19 +846,19 @@ void cetta_mork_bridge_query_cursor_free(CettaMorkQueryCursorHandle *cursor) {
 }
 
 bool cetta_mork_bridge_query_cursor_next(CettaMorkQueryCursorHandle *cursor,
-                                         uint64_t max_rows,
+                                         uint64_t max_atoms,
                                          uint64_t max_bytes,
                                          uint8_t **out_packet,
                                          size_t *out_len,
-                                         uint64_t *out_rows) {
+                                         uint64_t *out_atoms) {
     if (out_packet)
         *out_packet = NULL;
     if (out_len)
         *out_len = 0;
-    if (out_rows)
-        *out_rows = 0;
+    if (out_atoms)
+        *out_atoms = 0;
     if (cursor != g_fake_query_cursor || !g_query_cursor_enabled ||
-        max_rows == 0 || max_bytes < 24 || !out_packet || !out_len || !out_rows)
+        max_atoms == 0 || max_bytes < 24 || !out_packet || !out_len || !out_atoms)
         return false;
     if (g_query_cursor_pos++ > 0)
         return true;
@@ -873,30 +873,30 @@ bool cetta_mork_bridge_query_cursor_next(CettaMorkQueryCursorHandle *cursor,
     test_store_u32_be(packet + 20, 0u);
     *out_packet = packet;
     *out_len = 24;
-    *out_rows = 1;
+    *out_atoms = 1;
     return true;
 }
 
-bool cetta_mork_bridge_space_query_contextual_rows(CettaMorkSpaceHandle *space,
+bool cetta_mork_bridge_space_query_contextual_solutions(CettaMorkSpaceHandle *space,
                                                    const uint8_t *pattern,
                                                    size_t len,
                                                    uint8_t **out_packet,
                                                    size_t *out_len,
-                                                   uint64_t *out_rows) {
+                                                   uint64_t *out_atoms) {
     (void)pattern;
     (void)len;
     if (out_packet)
         *out_packet = NULL;
     if (out_len)
         *out_len = 0;
-    if (out_rows)
-        *out_rows = 0;
+    if (out_atoms)
+        *out_atoms = 0;
     if (space == g_fake_bridge_space && g_bridge_contextual_query_packet) {
         return test_copy_packet_override(
             g_bridge_contextual_query_packet,
             g_bridge_contextual_query_packet_len,
-            g_bridge_contextual_query_rows,
-            out_packet, out_len, out_rows);
+            g_bridge_contextual_query_atoms,
+            out_packet, out_len, out_atoms);
     }
     return false;
 }
@@ -1024,7 +1024,7 @@ static void test_native_add_boundary(TermUniverse *universe, Arena *scratch) {
 }
 
 /* Whether the occurrence read of PATTERN, the reading a match scan opens,
- * lends a row: a row it may meet, which the matcher then decides. */
+ * lends an atom: an atom it may meet, which the matcher then decides. */
 static bool occurrence_read_finds(Space *space, Atom *pattern) {
     SpaceOccurrenceCursor cursor;
     space_occurrence_cursor_init_empty(&cursor);
@@ -1070,7 +1070,7 @@ static void test_native_ground_exact_candidate_frontier(void) {
     space_add(&space, present);
 
     /* An all-exact store answers membership from its exact index, and the
-       shared occurrence read lends the present row. */
+       shared occurrence read lends the present atom. */
     assert(space_match_exists_ground_exact(&space, present, &applicable));
     assert(applicable);
     assert(!space_match_exists_ground_exact(&space, missing, &applicable));
@@ -1082,11 +1082,11 @@ static void test_native_ground_exact_candidate_frontier(void) {
         space_add(&space, unrelated_ground);
     assert(space_length64(&space) > MATCH_TRIE_THRESHOLD);
 
-    /* A cold scan deliberately retains open rows, even under another head.
+    /* A cold scan deliberately retains open atoms, even under another head.
        Membership still answers the present pattern, which matches its own
-       row, and the exact index's count of open rows by head proves that the
-       open row under another head cannot match the missing one.  The
-       ordinary view still finds the row. */
+       atom, and the exact index's count of open atoms by head proves that the
+       open atom under another head cannot match the missing one.  The
+       ordinary view still finds the atom. */
     applicable = false;
     assert(space_match_exists_ground_exact(&space, present, &applicable));
     assert(applicable);
@@ -1096,14 +1096,14 @@ static void test_native_ground_exact_candidate_frontier(void) {
     assert(occurrence_read_finds(&space, present));
     space_match_native_ensure_trie(&space);
 
-    /* The complete frontier excludes an open row beneath a different rigid
+    /* The complete frontier excludes an open atom beneath a different rigid
        head, so exact membership decides both the positive and negative case. */
     assert(space_match_exists_ground_exact(&space, present, &applicable));
     assert(applicable);
     assert(!space_match_exists_ground_exact(&space, missing, &applicable));
     assert(applicable);
 
-    /* A newly appended open row beneath the queried head belongs to the
+    /* A newly appended open atom beneath the queried head belongs to the
        frontier.  Structural equality is then insufficient and must decline. */
     space_add(&space, related_open);
     applicable = true;
@@ -1112,7 +1112,7 @@ static void test_native_ground_exact_candidate_frontier(void) {
     applicable = true;
     assert(!space_match_exists_ground_exact(&space, related_open, &applicable));
     assert(!applicable);
-    /* The open row may meet the missing pattern: the read offers it. */
+    /* The open atom may meet the missing pattern: the read offers it. */
     assert(occurrence_read_finds(&space, present));
     assert(occurrence_read_finds(&space, missing));
 
@@ -1144,13 +1144,13 @@ static void test_native_flat_view_dead_binding_count(void) {
     Atom *same = var(&scratch, "same", var_id_from_base(76101u));
     Atom *left = var(&scratch, "left", var_id_from_base(76102u));
     Atom *right = var(&scratch, "right", var_id_from_base(76103u));
-    Atom *same_row = expr3(&scratch, pair, same, same);
-    Atom *independent_row = expr3(&scratch, pair, left, right);
-    Atom *ground_row = expr3(&scratch, pair, a, b);
-    space_add(&space, same_row);
-    space_add(&space, independent_row);
-    space_add(&space, ground_row);
-    space_add(&space, ground_row);
+    Atom *same_atom = expr3(&scratch, pair, same, same);
+    Atom *independent_atom = expr3(&scratch, pair, left, right);
+    Atom *ground_atom = expr3(&scratch, pair, a, b);
+    space_add(&space, same_atom);
+    space_add(&space, independent_atom);
+    space_add(&space, ground_atom);
+    space_add(&space, ground_atom);
 
     Atom *query_aa = expr3(&scratch, pair, a, a);
     CettaGsltTermViewV1 query_aa_view = {.source = query_aa};
@@ -1198,9 +1198,9 @@ static void test_native_flat_view_dead_binding_count(void) {
 
     Atom *wrap = sym(&scratch, "wrap");
     Atom *inner = var(&scratch, "inner", var_id_from_base(76106u));
-    Atom *nested_row = expr3(
+    Atom *nested_atom = expr3(
         &scratch, pair, expr2(&scratch, wrap, inner), tail);
-    space_add(&space, nested_row);
+    space_add(&space, nested_atom);
     Atom *query_open_tail = expr3(&scratch, pair, query_left, tail);
     CettaGsltTermViewV1 query_open_tail_view = {
         .source = query_open_tail,
@@ -1288,9 +1288,9 @@ static void test_native_conjunction_count_fold(void) {
        four semantic occurrences, not one set element. */
     Atom *same = var(&scratch, "same", var_id_from_base(76204u));
     Atom *relation = sym(&scratch, "count-fold-relation");
-    Atom *same_row = expr3(&scratch, relation, same, same);
-    space_add(&space, same_row);
-    space_add(&space, same_row);
+    Atom *same_atom = expr3(&scratch, relation, same, same);
+    space_add(&space, same_atom);
+    space_add(&space, same_atom);
     Atom *q = var(&scratch, "q", var_id_from_base(76205u));
     Atom *stored_variable_join[] = {
         expr3(&scratch, relation, a, q),
@@ -1663,21 +1663,21 @@ static void test_byte_backed_rematch_delay(TermUniverse *universe, Arena *scratc
     space_free(&space);
 }
 
-static bool test_rows_are(const CettaIndex *rows, CettaIndex nrows,
+static bool test_atoms_are(const CettaIndex *atom_indices, CettaIndex natoms,
                           CettaIndex first, CettaIndex second) {
-    return nrows == 2u &&
-           ((rows[0] == first && rows[1] == second) ||
-            (rows[0] == second && rows[1] == first));
+    return natoms == 2u &&
+           ((atom_indices[0] == first && atom_indices[1] == second) ||
+            (atom_indices[0] == second && atom_indices[1] == first));
 }
 
-static void test_subst_tree_selects_rows(Arena *scratch) {
-    /* The tree only selects rows.  Its walk binds an indexed variable to
+static void test_subst_tree_selects_atoms(Arena *scratch) {
+    /* The tree only selects atoms.  Its walk binds an indexed variable to
      * the query term it meets, so a repeated variable must meet terms that
-     * unify; the rows it reaches are named by position, without bindings
+     * unify; the atoms it reaches are named by position, without bindings
      * and without copying any. */
     SubstBucket bucket;
-    CettaIndex *rows = NULL;
-    CettaIndex nrows = 0u, crows = 0u;
+    CettaIndex *atom_indices = NULL;
+    CettaIndex natoms = 0u, catoms = 0u;
     Atom *repeated = var(scratch, "z", var_id_from_base(4103));
     Atom *query = expr3(scratch, sym(scratch, "pair"),
                         sym(scratch, "A"), sym(scratch, "B"));
@@ -1698,38 +1698,38 @@ static void test_subst_tree_selects_rows(Arena *scratch) {
 
     /* (pair $y C) differs at C, and the repeated $z meets A and B. */
     reset_test_counters();
-    stree_query_bucket(&bucket, scratch, query, &rows, &nrows, &crows);
-    assert(nrows == 1u && rows[0] == 0u);
+    stree_query_bucket(&bucket, scratch, query, &atom_indices, &natoms, &catoms);
+    assert(natoms == 1u && atom_indices[0] == 0u);
     assert(test_counter(CETTA_RUNTIME_COUNTER_BINDINGS_CLONE) == 0);
 
     /* A query variable meets any indexed term and binds nothing: the
      * repeated $z then meets C alone.  Each consumer's match decides. */
-    nrows = 0u;
+    natoms = 0u;
     stree_query_bucket(
         &bucket, scratch,
         expr3(scratch, sym(scratch, "pair"),
               var(scratch, "q", var_id_from_base(4104)), sym(scratch, "C")),
-        &rows, &nrows, &crows);
-    assert(test_rows_are(rows, nrows, 1u, 2u));
+        &atom_indices, &natoms, &catoms);
+    assert(test_atoms_are(atom_indices, natoms, 1u, 2u));
 
-    /* A walk appends its rows: several walks share one vector, as a
-     * space's query gathers the rows of several buckets. */
-    nrows = 0u;
-    stree_query_bucket(&bucket, scratch, query, &rows, &nrows, &crows);
-    stree_query_bucket(&bucket, scratch, query, &rows, &nrows, &crows);
-    assert(nrows == 2u && rows[0] == 0u && rows[1] == 0u);
+    /* A walk appends its atoms: several walks share one vector, as a
+     * space's query gathers the atoms of several buckets. */
+    natoms = 0u;
+    stree_query_bucket(&bucket, scratch, query, &atom_indices, &natoms, &catoms);
+    stree_query_bucket(&bucket, scratch, query, &atom_indices, &natoms, &catoms);
+    assert(natoms == 2u && atom_indices[0] == 0u && atom_indices[1] == 0u);
 
-    free(rows);
+    free(atom_indices);
     stree_bucket_free(&bucket);
 }
 
-static void test_subst_tree_rows_hold_no_identity_bounded(
+static void test_subst_tree_atoms_hold_no_identity_bounded(
         TermUniverse *universe, Arena *scratch) {
     /* More occurrences than the live frame inventory, which the caller
-     * bounds to 2^16 handles: no row, ground or open, holds a frame
+     * bounds to 2^16 handles: no atom, ground or open, holds a frame
      * identity, so every occurrence is filed, no acquisition is refused,
      * and a reader still finds the inventory free.  Duplicate occurrences
-     * remain rows, and two occurrences of one open row stay two rows: their
+     * remain atoms, and two occurrences of one open atom stay two atoms: their
      * scopes are kept apart by each reader's renaming. */
     const CettaIndex count = ((CettaIndex)1u << 16) + 1u;
     Atom *ground = atom_int(scratch, 71819);
@@ -1761,14 +1761,14 @@ static void test_subst_tree_rows_hold_no_identity_bounded(
             assert(cetta_frame_identity_acquire(&probe));
             cetta_frame_identity_release(probe);
 
-            /* The ground query the rows meet selects every occurrence. */
-            CettaIndex *rows = NULL;
-            CettaIndex nrows = 0u, crows = 0u;
-            stree_query_bucket(&bucket, scratch, ground, &rows, &nrows, &crows);
-            assert(nrows == count);
+            /* The ground query the atoms meet selects every occurrence. */
+            CettaIndex *atom_indices = NULL;
+            CettaIndex natoms = 0u, catoms = 0u;
+            stree_query_bucket(&bucket, scratch, ground, &atom_indices, &natoms, &catoms);
+            assert(natoms == count);
             for (CettaIndex i = 0; i < count; i++)
-                assert(rows[i] == i);
-            free(rows);
+                assert(atom_indices[i] == i);
+            free(atom_indices);
             stree_bucket_free(&bucket);
         }
     }
@@ -1776,14 +1776,14 @@ static void test_subst_tree_rows_hold_no_identity_bounded(
 
 /* In a child, so that bounding the handle table leaves the rest of the
  * suite's identities alone. */
-static void test_subst_tree_rows_hold_no_identity(TermUniverse *universe,
+static void test_subst_tree_atoms_hold_no_identity(TermUniverse *universe,
                                                   Arena *scratch) {
     fflush(NULL);
     pid_t child = fork();
     assert(child >= 0);
     if (child == 0) {
         cetta_frame_identity_limit_handles(1u << 16);
-        test_subst_tree_rows_hold_no_identity_bounded(universe, scratch);
+        test_subst_tree_atoms_hold_no_identity_bounded(universe, scratch);
         _exit(0);
     }
     int status = 0;
@@ -1824,12 +1824,12 @@ static void test_subst_tree_adversarial_int_fanout(Arena *scratch) {
     assert(max_run < SNODE_HASH_THRESHOLD);
 
     for (uint32_t i = 0; i < KEY_COUNT; i++) {
-        CettaIndex *rows = NULL;
-        CettaIndex nrows = 0u, crows = 0u;
+        CettaIndex *atom_indices = NULL;
+        CettaIndex natoms = 0u, catoms = 0u;
         stree_query_bucket(&bucket, scratch, atom_int(scratch, keys[i]),
-                           &rows, &nrows, &crows);
-        assert(nrows == 1u && rows[0] == i);
-        free(rows);
+                           &atom_indices, &natoms, &catoms);
+        assert(natoms == 1u && atom_indices[0] == i);
+        free(atom_indices);
     }
     stree_bucket_free(&bucket);
 }
@@ -2136,7 +2136,7 @@ static void test_bridge_materialize_packet_over_capacity_reports_packet_too_larg
 
     reset_bridge_capture();
     assert(packet_limit < UINT64_MAX);
-    g_bridge_dump_expr_rows_override = packet_limit + 1u;
+    g_bridge_dump_expr_atoms_override = packet_limit + 1u;
     imported_space.match_backend.pathmap.bridge.bridge_active = true;
     imported_space.match_backend.pathmap.bridge.bridge_space = g_fake_bridge_space;
     imported_space.match_backend.pathmap.bridge.projection_valid = false;
@@ -2173,7 +2173,7 @@ test_bridge_contextual_query_context_count_ceiling_falls_back_materialized(
     space_match_backend_diag_set_packet_materialization_limit_override(1u);
     g_bridge_contextual_query_packet = packet;
     g_bridge_contextual_query_packet_len = sizeof(packet);
-    g_bridge_contextual_query_rows = 1u;
+    g_bridge_contextual_query_atoms = 1u;
     g_bridge_value_bytes[0] = ctx_query_foo;
     g_bridge_value_lens[0] = sizeof(ctx_query_foo);
     g_bridge_value_count = 1u;
@@ -2219,7 +2219,7 @@ test_bridge_contextual_exact_entry_count_ceiling_falls_back_expr_dump(
     space_match_backend_diag_set_packet_materialization_limit_override(1u);
     g_bridge_contextual_exact_packet = packet;
     g_bridge_contextual_exact_packet_len = sizeof(packet);
-    g_bridge_contextual_exact_rows = 1u;
+    g_bridge_contextual_exact_atoms = 1u;
     g_bridge_expr_cursor_enabled = false;
     g_bridge_value_bytes[0] = wide_pair_a_17;
     g_bridge_value_lens[0] = sizeof(wide_pair_a_17);
@@ -2244,7 +2244,7 @@ test_bridge_contextual_exact_entry_count_ceiling_falls_back_expr_dump(
     reset_bridge_capture();
 }
 
-static void test_bridge_import_falls_back_to_expr_row_dump(
+static void test_bridge_import_falls_back_to_expr_atom_dump(
     TermUniverse *universe,
     Arena *scratch) {
     static const uint8_t wide_pair_b_23[] = {
@@ -2397,7 +2397,7 @@ static void test_binding_set_growth_has_named_ceiling(void) {
 
     binding_set_init(&set);
     bindings_init(&empty);
-    assert(CETTA_BINDING_SET_MAX_ROWS == UINT64_MAX);
+    assert(CETTA_BINDING_SET_MAX_SOLUTIONS == UINT64_MAX);
     assert(binding_set_push(&set, &empty));
     assert(set.len == 1);
     binding_set_free(&set);
@@ -2405,8 +2405,8 @@ static void test_binding_set_growth_has_named_ceiling(void) {
 
     binding_set_init(&set);
     bindings_init(&empty);
-    set.len = CETTA_BINDING_SET_MAX_ROWS;
-    set.cap = CETTA_BINDING_SET_MAX_ROWS;
+    set.len = CETTA_BINDING_SET_MAX_SOLUTIONS;
+    set.cap = CETTA_BINDING_SET_MAX_SOLUTIONS;
     assert(!binding_set_push(&set, &empty));
     set.len = 0;
     set.cap = 0;
@@ -2415,8 +2415,8 @@ static void test_binding_set_growth_has_named_ceiling(void) {
 
     binding_set_init(&set);
     bindings_init(&moved);
-    set.len = CETTA_BINDING_SET_MAX_ROWS;
-    set.cap = CETTA_BINDING_SET_MAX_ROWS;
+    set.len = CETTA_BINDING_SET_MAX_SOLUTIONS;
+    set.cap = CETTA_BINDING_SET_MAX_SOLUTIONS;
     assert(!binding_set_push_move(&set, &moved));
     set.len = 0;
     set.cap = 0;
@@ -2475,7 +2475,7 @@ test_space_to_space_large_logical_transfer_fallback_reports_native_space_too_lar
 static void test_mork_direct_query_slot_ceiling_falls_back_materialized(
     Arena *scratch
 ) {
-    static const uint8_t direct_slot_row[] = {
+    static const uint8_t direct_slot_atom[] = {
         2u,
         0xD4u, 'd', 'i', 'r', 'e', 'c', 't', '-', 's', 'l', 'o', 't', '-',
         'o', 'v', 'e', 'r', 'f', 'l', 'o', 'w',
@@ -2490,8 +2490,8 @@ static void test_mork_direct_query_slot_ceiling_falls_back_materialized(
     Atom *query = large_var_query(scratch, "direct-slot-overflow", 0u, 4u);
 
     reset_bridge_capture();
-    g_bridge_value_bytes[0] = direct_slot_row;
-    g_bridge_value_lens[0] = sizeof(direct_slot_row);
+    g_bridge_value_bytes[0] = direct_slot_atom;
+    g_bridge_value_lens[0] = sizeof(direct_slot_atom);
     g_bridge_value_count = 1u;
     space_match_backend_diag_set_contextual_query_slot_limit_override(3u);
     space_match_backend_clear_error();
@@ -2553,7 +2553,7 @@ static void test_space_to_space_bridge_unavailable_falls_back(TermUniverse *univ
     assert(space_match_backend_transfer_resolved_result(
                dst_endpoint, src_endpoint, NULL, &added) ==
            SPACE_TRANSFER_OK);
-    assert(g_bridge_logical_rows_calls == 0);
+    assert(g_bridge_logical_atoms_calls == 0);
     assert(added == 1);
     assert(space_length64(&dst) == 1);
 
@@ -2578,8 +2578,8 @@ static void test_space_to_space_bridge_attempt_failure_is_error(TermUniverse *un
     }
 
     reset_bridge_capture();
-    g_bridge_logical_rows_result = false;
-    g_bridge_logical_rows_added = 1;
+    g_bridge_logical_atoms_result = false;
+    g_bridge_logical_atoms_added = 1;
 
     dst_endpoint = (SpaceTransferEndpoint){
         .kind = SPACE_TRANSFER_ENDPOINT_SPACE,
@@ -2593,7 +2593,7 @@ static void test_space_to_space_bridge_attempt_failure_is_error(TermUniverse *un
     assert(space_match_backend_transfer_resolved_result(
                dst_endpoint, src_endpoint, NULL, &added) ==
            SPACE_TRANSFER_ERROR);
-    assert(g_bridge_logical_rows_calls == 1);
+    assert(g_bridge_logical_atoms_calls == 1);
     assert(added == 0);
     assert(space_length64(&dst) == 0);
 
@@ -2685,7 +2685,7 @@ static void test_subst_match_normalize_compacted_duplicate_runs(Arena *scratch) 
     smset_free(&matches);
     for (size_t i = 0; i < 2u; i++) {
         cetta_frame_identity_release(epochs[i]);
-        /* Compaction must release discarded rows as well as retained rows. */
+        /* Compaction must release discarded atoms as well as retained atoms. */
         assert(!cetta_frame_identity_retain(epochs[i]));
     }
     bindings_free(&b);
@@ -2777,8 +2777,8 @@ int main(void) {
     test_native_conjunction_count_fold();
     test_imported_chunk_switchback_regression(&universe, &scratch);
     test_byte_backed_rematch_delay(&universe, &scratch);
-    test_subst_tree_selects_rows(&scratch);
-    test_subst_tree_rows_hold_no_identity(&universe, &scratch);
+    test_subst_tree_selects_atoms(&scratch);
+    test_subst_tree_atoms_hold_no_identity(&universe, &scratch);
     test_subst_tree_adversarial_int_fanout(&scratch);
     test_parser_direct_add_boundary(&universe, &scratch);
     test_bridge_structural_import_boundary(&universe, &scratch);
@@ -2789,7 +2789,7 @@ int main(void) {
         &scratch);
     test_bridge_contextual_exact_entry_count_ceiling_falls_back_expr_dump(
         &universe);
-    test_bridge_import_falls_back_to_expr_row_dump(&universe, &scratch);
+    test_bridge_import_falls_back_to_expr_atom_dump(&universe, &scratch);
     test_bridge_projection_storage_migrates_with_universe();
     test_binding_set_growth_has_named_ceiling();
     test_space_to_space_large_logical_transfer_fallback_reports_native_space_too_large(

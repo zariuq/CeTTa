@@ -133,7 +133,7 @@ decl_r2l='(evaluation (values "Lam" "Ok") (strict "App" 1 0))'
 
 run_expr eval_generate_cbv \
     "(case (tcalc:control-generate \"$lambda\" \"\" LNil $decl_cbv) (((tcalc:control-generated \$l \$c \$r \$n) (generated \$c \$r (> \$n 0))) (\$o \$o)))" \
-    '(generated (control evaluation) (LCons "Beta/Lam" (LCons "Beta/Ok" (LCons "App/eval0" (LCons "App/eval1/Lam" (LCons "App/eval1/Ok" LNil))))) true)'
+    '(generated (control evaluation) (LCons "Beta/Lam" (LCons "Beta/Ok" (LCons "App/eval0" (LCons "App/eval1" (LCons "Value/Lam" (LCons "Value/Ok" LNil)))))) true)'
 
 run_expr eval_generate_cbn \
     "(case (tcalc:control-generate \"$lambda\" \"\" LNil $decl_cbn) (((tcalc:control-generated \$l \$c \$r \$n) (generated \$c \$r (> \$n 0))) (\$o \$o)))" \
@@ -292,9 +292,19 @@ run_expr ref_eval_dup_values \
     "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values \"Lam\") (values \"Ok\") (strict \"App\" 0)))" \
     '(tcalc:control-refused "an evaluation declaration repeats (values ...)" *)'
 
-run_expr ref_eval_empty_values \
-    "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values) (strict \"App\" 0)))" \
-    '(tcalc:control-refused "an evaluation declaration lists at least one value" *)'
+# Without a Term value the function can still step, but the strict beta rule cannot fire.
+run_expr unreturning_function_keeps_context \
+    "(let (tcalc:control-generated \$l \$c \$rs \$n) (tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values) (strict \"App\" 0))) \$rs)" \
+    '(LCons "App/eval0" LNil)'
+
+guards="$here/ValueGuards.module"
+three='(evaluation (values "A" "B") (strict "Three" 0 1 2))'
+run_expr linear_value_guards \
+    "(case (tcalc:control-generate \"$guards\" \"\" LNil $three) (((tcalc:control-generated \$l \$c \$r \$n) (labels \$r)) (\$o \$o)))" \
+    '(labels (LCons "Pulse" (LCons "Three/eval0" (LCons "Three/eval1" (LCons "Three/eval2" (LCons "Value/A" (LCons "Value/B" LNil)))))))'
+run_expr guard_all_previous_values "(tcalc:control-observe (observe (target (term \"\\\"Three\\\"(\\\"B\\\", \\\"A\\\", \\\"A\\\")\"))) \"$guards\" \"\" LNil $three \"Exp\" \"\\\"Three\\\"(\\\"B\\\", \\\"A\\\", \\\"Tick\\\")\")" '(observed yes)'
+run_expr guard_second_still_pending "(tcalc:control-observe (observe (target (term \"\\\"Three\\\"(\\\"B\\\", \\\"Tick\\\", \\\"A\\\")\"))) \"$guards\" \"\" LNil $three \"Exp\" \"\\\"Three\\\"(\\\"B\\\", \\\"Tick\\\", \\\"Tick\\\")\")" '(observed no)'
+run_expr empty_value_and_strict_tables "(tcalc:control-observe (observe (target (term \"\\\"A\\\"\"))) \"$guards\" \"\" LNil (evaluation (values)) \"Exp\" \"\\\"Tick\\\"\")" '(observed yes)'
 
 # Positive capture-hygiene control (evaluation): authored body variable literally named argumentAt1V0
 # (\x. ok) (\y. y) MUST reduce to ok; if captured nonlinearly it would fail!

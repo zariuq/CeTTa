@@ -7,14 +7,14 @@ import re
 import subprocess
 
 p=argparse.ArgumentParser(description=__doc__)
-p.add_argument("--component", choices=("pair","observe","constructor","word","tcunify","tcbuild"), default="pair");p.add_argument("--cetta",required=True);p.add_argument("--p1run",required=True);p.add_argument("--out",type=Path,required=True)
+p.add_argument("--component", choices=("pair","observe","constructor","word","tcunify","tcbuild"), default="pair");p.add_argument("--cetta",required=True);p.add_argument("--tisarun",required=True);p.add_argument("--out",type=Path,required=True)
 a=p.parse_args();here=Path(__file__).resolve().parent;out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
 component=a.component
 prefix={"pair":"np","observe":"no","constructor":"nc","word":"nw","tcunify":"tu","tcbuild":"tb"}[component]
 program=out/("native_"+component+"_prog.txt")
 subprocess.run([a.cetta,"--no-results",str(here/(component+".metta")),str(program),str(out/("native_"+component+".notes"))],check=True)
 model=out/("native_"+component+".hol")
-subprocess.run([a.p1run,"--image",str(model),"native_"+component,str(program)],check=True,stdout=subprocess.DEVNULL)
+subprocess.run([a.tisarun,"--image",str(model),"native_"+component,str(program)],check=True,stdout=subprocess.DEVNULL)
 encoded=re.findall(r'"([0-9a-f]{64,})"',model.read_text());assert len(encoded)==1
 body=bytes.fromhex(encoded[0]);lines=["/* Generated from pair.metta by export_pair.py. */",".text",".p2align 4",
     ".globl ck_pair_entry",".hidden ck_pair_entry",".type ck_pair_entry, @function","ck_pair_entry:",

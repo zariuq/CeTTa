@@ -2,6 +2,7 @@
 #include "binding/frame_identity.h"
 #include "binding/frame_identity_diag.h"
 #include "atom.h"
+#include "checked.h"
 #include "state_cell.h"
 #include "u64_index.h"
 #include "run_cli.h"
@@ -39,6 +40,7 @@
 #include "native/hol_light/hol_cli.h"
 #include "native/lean/lean_cli.h"
 #include "native/tcalc/tcalc_cli.h"
+#include "native/tcalc/tcalc_space.h"
 #include "native/kernel/kernel.h"
 #include "lang.h"
 #include "compile.h"
@@ -902,10 +904,10 @@ static bool mm2_read_u32_be(const uint8_t *packet, size_t packet_len,
     return true;
 }
 
-static bool mm2_decode_expr_rows(Arena *arena,
+static bool mm2_decode_expr_atoms(Arena *arena,
                                  const uint8_t *packet,
                                  size_t packet_len,
-                                 uint64_t row_count,
+                                 uint64_t atom_count,
                                  Atom ***out_atoms,
                                  const char **out_error) {
     if (out_atoms)
@@ -913,27 +915,27 @@ static bool mm2_decode_expr_rows(Arena *arena,
     if (out_error)
         *out_error = NULL;
     if (!arena || (!packet && packet_len != 0u) || !out_atoms ||
-        row_count > SIZE_MAX / sizeof(Atom *)) {
+        atom_count > SIZE_MAX / sizeof(Atom *)) {
         if (out_error)
             *out_error = "invalid MM2 bridge observation packet";
         return false;
     }
 
-    Atom **atoms = row_count
-        ? cetta_malloc(sizeof(Atom *) * (size_t)row_count)
+    Atom **atoms = atom_count
+        ? cetta_malloc(sizeof(Atom *) * (size_t)atom_count)
         : NULL;
     size_t offset = 0u;
-    for (uint64_t row = 0u; row < row_count; row++) {
+    for (uint64_t atom_index = 0u; atom_index < atom_count; atom_index++) {
         uint32_t expr_len = 0u;
         if (!mm2_read_u32_be(packet, packet_len, &offset, &expr_len) ||
             expr_len == 0u || offset > packet_len ||
             (size_t)expr_len > packet_len - offset ||
             !cetta_mm2_bridge_expr_packet_to_atom(
                 arena, packet + offset, expr_len,
-                &atoms[(size_t)row], out_error)) {
+                &atoms[(size_t)atom_index], out_error)) {
             free(atoms);
             if (out_error && !*out_error)
-                *out_error = "malformed MM2 bridge observation row";
+                *out_error = "malformed MM2 bridge observation atom";
             return false;
         }
         offset += expr_len;
@@ -941,7 +943,7 @@ static bool mm2_decode_expr_rows(Arena *arena,
     if (offset != packet_len) {
         free(atoms);
         if (out_error)
-            *out_error = "MM2 bridge observation has trailing rows";
+            *out_error = "MM2 bridge observation has trailing atoms";
         return false;
     }
     *out_atoms = atoms;
@@ -986,7 +988,7 @@ static int run_mm2_program_via_mork(Arena *arena, Atom **atoms, int n,
     uint64_t size = 0;
     uint8_t *dump = NULL;
     size_t dump_len = 0;
-    uint64_t dump_rows = 0;
+    uint64_t dump_atoms = 0;
     int rc = 0;
 
     if (!cetta_mork_bridge_is_available()) {
@@ -1031,7 +1033,7 @@ static int run_mm2_program_via_mork(Arena *arena, Atom **atoms, int n,
         goto done;
     }
 
-    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_rows)) {
+    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_atoms)) {
         fprintf(stderr, "error: MM2 runtime could not dump final space: %s\n",
                 cetta_mork_bridge_last_error());
         rc = 1;
@@ -1042,7 +1044,7 @@ static int run_mm2_program_via_mork(Arena *arena, Atom **atoms, int n,
         rc = 1;
         goto done;
     }
-    (void)dump_rows;
+    (void)dump_atoms;
 
 done:
     cetta_mork_bridge_bytes_free(dump, dump_len);
@@ -1071,9 +1073,9 @@ static int run_mm2_program_via_gslt(
         uint64_t ignored = 0u;
         uint64_t performed = 0u;
         uint64_t final_size = 0u;
-        uint8_t *rows_packet = NULL;
-        size_t rows_packet_len = 0u;
-        uint64_t dump_rows = 0u;
+        uint8_t *atoms_packet = NULL;
+        size_t atoms_packet_len = 0u;
+        uint64_t dump_atoms = 0u;
         bool has_work = false;
         int physical_rc = 0;
         for (int index = 0; index < n; index++) {
@@ -1110,27 +1112,27 @@ static int run_mm2_program_via_gslt(
         } else {
             Atom **observed = NULL;
             const char *decode_error = NULL;
-            if (!cetta_mork_bridge_space_dump_expr_rows(
-                    space, &rows_packet, &rows_packet_len, &dump_rows)) {
+            if (!cetta_mork_bridge_space_dump_expr_atoms(
+                    space, &atoms_packet, &atoms_packet_len, &dump_atoms)) {
                 fprintf(stderr,
                         "error: MM2 GSLT physical observation failed: %s\n",
                         cetta_mork_bridge_last_error());
                 physical_rc = 1;
                 goto physical_done;
             }
-            if (dump_rows != final_size ||
-                !mm2_decode_expr_rows(
-                    arena, rows_packet, rows_packet_len, dump_rows,
+            if (dump_atoms != final_size ||
+                !mm2_decode_expr_atoms(
+                    arena, atoms_packet, atoms_packet_len, dump_atoms,
                     &observed, &decode_error)) {
                 fprintf(stderr,
                         "error: MM2 GSLT physical observation decode failed: %s\n",
-                        decode_error ? decode_error : "row count mismatch");
+                        decode_error ? decode_error : "atom count mismatch");
                 physical_rc = 1;
                 goto physical_done;
             }
-            for (uint64_t row = 0u; row < dump_rows; row++) {
+            for (uint64_t atom_index = 0u; atom_index < dump_atoms; atom_index++) {
                 Atom *syntax = cetta_mm2_canonical_syntax_atom(
-                    arena, observed[(size_t)row], &decode_error);
+                    arena, observed[(size_t)atom_index], &decode_error);
                 if (!syntax) {
                     fprintf(stderr,
                             "error: MM2 GSLT physical observation could not "
@@ -1154,7 +1156,7 @@ static int run_mm2_program_via_gslt(
         }
 
 physical_done:
-        cetta_mork_bridge_bytes_free(rows_packet, rows_packet_len);
+        cetta_mork_bridge_bytes_free(atoms_packet, atoms_packet_len);
         cetta_mork_bridge_space_free(space);
         return physical_rc;
     }
@@ -1210,7 +1212,7 @@ static int run_mm2_file_via_mork(const char *filepath, bool count_only,
     uint64_t size = 0;
     uint8_t *dump = NULL;
     size_t dump_len = 0;
-    uint64_t dump_rows = 0;
+    uint64_t dump_atoms = 0;
     int rc = 0;
 
     if (!cetta_mork_bridge_is_available()) {
@@ -1258,7 +1260,7 @@ static int run_mm2_file_via_mork(const char *filepath, bool count_only,
         goto done;
     }
 
-    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_rows)) {
+    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_atoms)) {
         fprintf(stderr, "error: MM2 runtime could not dump final space: %s\n",
                 cetta_mork_bridge_last_error());
         rc = 1;
@@ -1269,7 +1271,7 @@ static int run_mm2_file_via_mork(const char *filepath, bool count_only,
         rc = 1;
         goto done;
     }
-    (void)dump_rows;
+    (void)dump_atoms;
 
 done:
     cetta_mork_bridge_bytes_free(dump, dump_len);
@@ -1519,7 +1521,7 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
         return false;
     }
     /* tcalc reads its own profile, a tuple of axis settings (see
-     * native/tcalc/tcalc_cli.h); its versions are rows like the others. */
+     * native/tcalc/tcalc_cli.h); its versions are atoms like the others. */
     if (endpoint->lang->id == CETTA_LANGUAGE_TCALC)
         return endpoint_resolve_version(endpoint, role);
     if (endpoint->profile_name) {
@@ -1541,6 +1543,14 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
     }
     if (!endpoint_resolve_version(endpoint, role))
         return false;
+#if !CETTA_BUILD_WITH_LANG_PRIME
+    /* Prime is opt-in: a build without it (ENABLE_LANG_PRIME=0) refuses each spelling of it that
+     * names a version and profile it has. */
+    if (endpoint->lang->id == CETTA_LANGUAGE_PRIME) {
+        fprintf(stderr, "error: Prime is not built into this binary (it is built with ENABLE_LANG_PRIME=1)\n");
+        return false;
+    }
+#endif
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_PRIME)
         endpoint->profile = cetta_profile_prime_default();
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_HOL_LIGHT)
@@ -1889,6 +1899,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang petta --profile extended --syntax <cstyle|pystyle|rhostyle|sexpr> <file> # read by a GSLT presentation compiled at build time\n", out);
     fputs("       cetta --lang petta --syntax <cstyle-gll|pystyle-gll> <file>   # the same presentation by run-time GLL in lib/presentation\n", out);
     fputs("       cetta --lang petta [--syntax S] --print-syntax T <file> # print the document's atoms in presentation T (metta, cstyle, pystyle, rhostyle, sexpr)\n", out);
+    fputs("       cetta --lang petta --syntax S --print-tokens <file> # every token of the file as presentation S lexes it (JSON, one a line)\n", out);
     fputs("       cetta --lang petta --print-syntax T --print-hard-keywords <file> # backquote every keyword-spelled symbol, as the run-time route reads it\n", out);
     fputs("       cetta --presentations                           # the compiled presentations: name, version, source digest, certificate\n", out);
     fputs("       cetta --lang petta --syntax S --check-looks <file> # report data looks written where code runs (and calls where data is held)\n", out);
@@ -1896,13 +1907,14 @@ static void print_usage(FILE *out) {
     fputs("       cetta [--lang he[@0.2.10] --profile <he|he-compat|extended|he-prime>] <file.metta>\n", out);
     fputs("       note: HE is CeTTa's fork of Hyperon Experimental 0.2.10; he-compat keeps Rust's behavior where he differs\n", out);
     fputs("       cetta --lang prime@0.0.1 <file.metta> # frozen Prime draft\n", out);
-    fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] <proof.holr>\n", out);
+    fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] [--hol-max-depth N] <proof.holr>\n", out);
     fputs("       note: hol aliases hol-light; HOLR is a checked proof stream, not OCaml source\n", out);
     fputs("       cetta --lang lean [--profile <standard|open|sealed|vericore|vericore-open|vericore-sealed|checked|c11>] [--verified-tcalc] [--explain] [--root <name>] [--steps N] [--allow-unsafe] [--allow-partial] <export.ndjson>\n", out);
     fputs("       note: lean4 aliases lean; checks lean4export NDJSON v3.1.0 through tcalc rules\n", out);
     fputs("       --verified-tcalc selects checked mode with C11 and x86 comparisons\n", out);
     fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
+    fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space where it holds the run (step one, multiset store), else tcalc's own store\n", out);
     fputs("       cetta --translate --lang tcalc [--syntax S] --lang tcalc --syntax <tcalc|rho|chr> <file> # the program in another notation\n", out);
     fputs("       note: tcalc is a moving target, a family of transform steps that differ in a few choices; a run prints\n"
           "             the point of the family it computed (its interpretation) before its outcomes, and with no step\n"
@@ -1952,6 +1964,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang mm2 --profile gslt [--space-engine <native|pathmap>] [--steps <n>] <file.mm2>\n", out);
     fputs("       cetta --space-engine <name> <file.metta>\n", out);
     fputs("       cetta --kernel <c|x86|hybrid> [--kernel-stats] <file>\n", out);
+    fputs("       cetta --check <SPEC> <file>      # run checked execution: SPEC = SETTING{,SETTING}, SETTING = MODE | ENTRY=MODE (also CETTA_CHECK)\n", out);
     fputs("       cetta --space-match-backend <name> <file.metta>   # alias for --space-engine\n", out);
     fputs("       cetta --lang <zero|subzero|gslt-il|zerouv|metta-interact> --gslt-realization <compiled-worklist|horn-oracle> <file.metta>\n", out);
     fputs("       cetta --lang zero <file.metta> # direct (eval subject) and (zero-query pattern template) requests; ! is not Zero syntax\n", out);
@@ -2143,7 +2156,7 @@ typedef struct {
     AtomId *atom_ids;
     int atom_count;
     /* The first form the run has yet to finish: forms before it ran, or
-     * were loaded into a space, which holds them as rows. */
+     * were loaded into a space, which holds them as atoms. */
     int atom_first;
     FILE *output_spool;
     Arena *arena;
@@ -2298,7 +2311,7 @@ static bool cetta_main_cleanup(CettaMainCleanup *cleanup) {
  * effects run. Both source bytes and constructor count can demand slices:
  * deep facts can make many temporary records from relatively few bytes.
  * Slices are bounded by parsed nodes as well as forms, so extra nesting
- * reduces their row count rather than increasing their temporary heap. */
+ * reduces their atom count rather than increasing their temporary heap. */
 enum {
     MAIN_PETTA_SLICE_FORMS = 1u << 18,
     MAIN_PETTA_SLICE_TOKENS = 1u << 16,
@@ -2649,6 +2662,80 @@ static bool main_load_planned_declaration_block(
     return ok;
 }
 
+/* Whether a language definition's manifest is a pipeline of stages: its root
+ * is (gslt-language-pipeline-v1 ...). */
+static bool main_langdef_manifest_is_pipeline(const char *path) {
+    static const char root[] = "gslt-language-pipeline-v1";
+    FILE *in = fopen(path, "rb");
+    if (!in) return false;
+    char text[256];
+    size_t n = fread(text, 1, sizeof text - 1u, in);
+    fclose(in);
+    text[n] = '\0';
+    size_t i = 0;
+    for (;;) {
+        while (i < n && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) i++;
+        if (i < n && text[i] == ';') { while (i < n && text[i] != '\n') i++; continue; }
+        break;
+    }
+    if (i >= n || text[i] != '(') return false;
+    i++;
+    size_t len = strlen(root);
+    return n - i >= len && memcmp(text + i, root, len) == 0 &&
+           (i + len == n || strchr(" \t\r\n()", text[i + len]) != NULL);
+}
+
+#include "native/compiled_pipeline.h"
+
+/* A language defined by a pipeline of stages runs with its stages' programs compiled when it is a
+ * compiled language (native/compiled_pipeline.c), else on the PeTTa lane by
+ * lib/language_pipeline.metta. */
+static int main_run_language_pipeline(const char *argv0, const char *manifest_path,
+                                      const char *source_path, const char *stage,
+                                      int prog_argc, char *const *prog_argv) {
+    int compiled = cetta_compiled_pipeline_run(manifest_path, source_path, stage,
+                                               prog_argc, prog_argv);
+    if (compiled >= 0) return compiled;
+    char root[PATH_MAX], runner[PATH_MAX];
+    if (!cetta_library_root_for_exec_path(argv0, root, sizeof root)) {
+        fputs("error: cannot locate the CeTTa library for the language pipeline\n", stderr);
+        return 1;
+    }
+    int written = snprintf(runner, sizeof runner, "%s/lib/language_pipeline.metta", root);
+    if (written < 0 || (size_t)written >= sizeof runner) {
+        fputs("error: language pipeline path is too long\n", stderr);
+        return 1;
+    }
+    size_t extra = prog_argc > 0 && prog_argv ? (size_t)prog_argc + 1u : 0u;
+    const char **args = malloc((11u + extra) * sizeof(*args));
+    if (!args) {
+        fputs("error: out of memory running language pipeline\n", stderr);
+        return 1;
+    }
+    size_t k = 0;
+    args[k++] = argv0;
+    args[k++] = "--lang";
+    args[k++] = "petta";
+    args[k++] = "--no-results";
+    args[k++] = runner;
+    args[k++] = "--";   /* the manifest is data, not one more program */
+    args[k++] = manifest_path;
+    args[k++] = source_path;
+    if (stage) args[k++] = stage;
+    if (prog_argc > 0 && prog_argv) {
+        args[k++] = "--";
+        for (int i = 0; i < prog_argc; i++) args[k++] = prog_argv[i];
+    }
+    args[k] = NULL;
+    fflush(stdout);
+    fflush(stderr);
+    execv("/proc/self/exe", (char *const *)args);
+    execvp(argv0, (char *const *)args);
+    fprintf(stderr, "error: cannot run the language pipeline: %s\n", strerror(errno));
+    free(args);
+    return 1;
+}
+
 static int main_run_langdef_source(const char *manifest_path,
                                    const char *filename,
                                    const char *inline_text,
@@ -2956,6 +3043,8 @@ static int cetta_main(int argc, char **argv) {
     const char *filename = NULL;
     const char *inline_text = NULL;
     const char *presentation_syntax = NULL;
+    /* --stage NAME: a pipeline language stops after its stage NAME */
+    const char *pipeline_stage = NULL;
     /* the compiled presentation read, at the version asked for */
     const GSLTPresentationTablesV1 *presentation_tables = NULL;
     /* the run-time GLL route of a presentation (--syntax NAME-gll) */
@@ -2966,6 +3055,9 @@ static int cetta_main(int argc, char **argv) {
     /* --check-looks: report data written where code runs, and calls
        written where data is held, in a presentation text; run nothing */
     bool check_looks = false;
+    /* --print-tokens: every token of a presentation text, as its reader
+       lexes it and resolves its layout; run nothing */
+    bool print_tokens = false;
     char *inline_buf = NULL;
     size_t inline_len = 0;
     size_t inline_cap = 0;
@@ -3000,6 +3092,7 @@ static int cetta_main(int argc, char **argv) {
     bool prefer_rationals_cli = false;
     int fuel_override = -1;
     bool fuel_override_requested = false;
+    uint32_t hol_max_depth = 0;
     uint32_t num_threads = 1u;
     bool num_threads_requested = false;
     uint32_t rho_reduction_limit = CETTA_RHOCALC_DEFAULT_REDUCTION_LIMIT;
@@ -3079,6 +3172,15 @@ static int cetta_main(int argc, char **argv) {
             }
             kernel_selected = true;
             explicit_kernel = mode;
+            continue;
+        }
+        if (strcmp(argv[i], "--check") == 0 || strncmp(argv[i], "--check=", 8u) == 0) {
+            const char *spec = argv[i] + 8;
+            if (strcmp(argv[i], "--check") == 0) {
+                if (++i >= argc) { fputs("error: --check needs a specification, such as checked or kernel.hol=fast\n", stderr); return 2; }
+                spec = argv[i];
+            }
+            if (!cetta_check_configure(spec, "--check", stderr)) return 2;
             continue;
         }
         if (strncmp(argv[i], "--name-s", 8u) == 0 &&
@@ -3205,8 +3307,20 @@ static int cetta_main(int argc, char **argv) {
             check_looks = true;
             continue;
         }
+        if (strcmp(argv[i], "--print-tokens") == 0) {
+            print_tokens = true;
+            continue;
+        }
         if (strcmp(argv[i], "--emit-runtime-stats") == 0) {
             emit_runtime_stats = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--stage") == 0) {
+            if (i + 1 >= argc) {
+                print_usage(stderr);
+                return 1;
+            }
+            pipeline_stage = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--langdef-proof-backend") == 0) {
@@ -3298,6 +3412,20 @@ static int cetta_main(int argc, char **argv) {
             }
             fuel_override = (int)parsed;
             fuel_override_requested = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--hol-max-depth") == 0) {
+            if (i + 1 >= argc) { print_usage(stderr); return 1; }
+            const char *value = argv[++i];
+            char *end;
+            errno = 0;
+            unsigned long long parsed = strtoull(value, &end, 10);
+            if (!isdigit((unsigned char)value[0]) || *end != '\0' ||
+                errno == ERANGE || parsed == 0 || parsed > UINT32_MAX) {
+                fprintf(stderr, "error: invalid HOL term depth '%s'\n", value);
+                return 2;
+            }
+            hol_max_depth = (uint32_t)parsed;
             continue;
         }
         if (strcmp(argv[i], "--num-threads") == 0) {
@@ -3618,7 +3746,7 @@ static int cetta_main(int argc, char **argv) {
             import_mode_overridden ||
             emit_prime_need_trace || prime_rewrite_frontier ||
             prefer_rationals_cli || eval_hashcons ||
-            fuel_override_requested ||
+            fuel_override_requested || hol_max_depth ||
             num_threads_requested || rho_reduction_limit_requested ||
             rho_scheduler_requested ||
             mm2_step_limit != CETTA_MM2_DEFAULT_RUN_STEPS ||
@@ -3633,6 +3761,24 @@ static int cetta_main(int argc, char **argv) {
             print_usage(stderr);
             free(inline_buf);
             return 1;
+        }
+        if (main_langdef_manifest_is_pipeline(source_endpoint.langdef_manifest_path)) {
+            if (!filename) {
+                fputs("error: a pipeline language reads its source from a file\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            free(inline_buf);
+            int prog_argc = (script_arg_start >= 0 && script_arg_start < argc)
+                ? (argc - script_arg_start) : 0;
+            char *const *prog_argv = prog_argc > 0 ? (argv + script_arg_start) : NULL;
+            return main_run_language_pipeline(argv[0], source_endpoint.langdef_manifest_path,
+                                              filename, pipeline_stage, prog_argc, prog_argv);
+        }
+        if (pipeline_stage) {
+            fputs("error: --stage selects a stage of a pipeline language\n", stderr);
+            free(inline_buf);
+            return 2;
         }
         int langdef_rc = main_run_langdef_source(
             source_endpoint.langdef_manifest_path,
@@ -3650,6 +3796,11 @@ static int cetta_main(int argc, char **argv) {
     }
 
     const CettaLanguageSpec *lang = source_endpoint.lang;
+    if (hol_max_depth && (!lang || lang->id != CETTA_LANGUAGE_HOL_LIGHT)) {
+        fputs("error: --hol-max-depth requires --lang hol-light\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
     profile = source_endpoint.profile;
     if (lang->id == CETTA_LANGUAGE_PETTA && filename && !inline_text) {
         petta_file_arg_cursor = filename_arg_index;
@@ -3766,15 +3917,38 @@ static int cetta_main(int argc, char **argv) {
     if (lang->id == CETTA_LANGUAGE_TCALC) {
         if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
-            import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
+            import_mode_overridden || eval_hashcons || prefer_rationals_cli ||
             gslt_realization_requested || langdef_proof_execution_requested ||
             mm2_step_limit != CETTA_MM2_DEFAULT_RUN_STEPS) {
             fputs("error: tcalc reads a program file; evaluator-specific options do not apply\n", stderr);
             free(inline_buf);
             return 2;
         }
-        int tcalc_rc = cetta_tcalc_run_file(filename, source_endpoint.profile_name,
-                                            source_endpoint.version_name, cetta_syntax_name(syntax));
+        /* --space-engine: the atoms of the run's states live in a CeTTa space
+         * of that engine (native/tcalc/tcalc_space.c), not in tcalc's own
+         * store. */
+        if (space_engine_requested && space_engine != SPACE_ENGINE_NATIVE &&
+            space_engine != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) {
+            fprintf(stderr, "error: tcalc keeps its atoms in a native CeTTa space; the %s engine is not one\n",
+                    space_match_backend_kind_name(space_engine));
+            free(inline_buf);
+            return 2;
+        }
+        if (emit_runtime_stats) {
+            cetta_runtime_stats_reset();
+            cetta_runtime_stats_enable();
+        }
+        int tcalc_rc = space_engine_requested
+            ? cetta_tcalc_space_run_file(filename, source_endpoint.profile_name,
+                                         source_endpoint.version_name, cetta_syntax_name(syntax),
+                                         space_engine)
+            : cetta_tcalc_default_run_file(filename, source_endpoint.profile_name,
+                                   source_endpoint.version_name, cetta_syntax_name(syntax));
+        if (emit_runtime_stats) {
+            CettaRuntimeStats stats;
+            cetta_runtime_stats_snapshot(&stats);
+            cetta_runtime_stats_print(stderr, &stats);
+        }
         free(inline_buf);
         return tcalc_rc;
     }
@@ -3792,7 +3966,7 @@ static int cetta_main(int argc, char **argv) {
         HolAxiomPolicy policy = profile && profile->id == CETTA_PROFILE_HOL_OPEN ? HOL_AXIOMS_OPEN :
             profile && profile->id == CETTA_PROFILE_HOL_SEALED ? HOL_AXIOMS_SEALED : HOL_AXIOMS_STANDARD;
         uint64_t fuel = fuel_override_requested ? (fuel_override < 0 ? 0 : (uint64_t)fuel_override) : 0;
-        int hol_rc = cetta_hol_run_file(filename, policy, fuel, count_only, g_no_results, emit_runtime_stats);
+        int hol_rc = cetta_hol_run_file(filename, policy, fuel, hol_max_depth, count_only, g_no_results, emit_runtime_stats);
         free(inline_buf);
         return hol_rc;
     }
@@ -4280,6 +4454,12 @@ static int cetta_main(int argc, char **argv) {
             rc = 2;
             goto cleanup;
         }
+        if (print_tokens && (!presentation_syntax || presentation_gll || inline_text || !filename)) {
+            fprintf(stderr, "error: --print-tokens reads a file written in a compiled presentation "
+                            "(--syntax %s)\n", gslt_presentation_v1_names());
+            rc = 2;
+            goto cleanup;
+        }
         if (presentation_syntax && !inline_text && filename && presentation_gll) {
             presentation_text = main_presentation_read(presentation_syntax, filename,
                 document_reader_error, sizeof(document_reader_error));
@@ -4300,6 +4480,19 @@ static int cetta_main(int argc, char **argv) {
             }
             const GSLTPresentationTablesV1 *read_tables =
                 presentation_tables ? presentation_tables : gslt_presentation_v1_find(presentation_syntax);
+            if (print_tokens) {
+                int dumped = gslt_presentation_v1_print_tokens(read_tables, (const char *)source, source_len,
+                                                               stdout, document_reader_error,
+                                                               sizeof(document_reader_error));
+                free(source);
+                if (dumped < 0) {
+                    fprintf(stderr, "error: %s: %s\n", filename, document_reader_error);
+                    rc = 1;
+                    goto cleanup;
+                }
+                rc = 0;
+                goto cleanup;
+            }
             if (check_looks) {
                 /* the lint: a report on standard error, nothing runs */
                 char *report = NULL;

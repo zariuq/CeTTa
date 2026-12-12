@@ -106,7 +106,7 @@
 ; A declared projection may borrow an exact immutable space snapshot and feed
 ; the same table builder without first constructing its ordinary block tree.
 ; This is deliberately an attempt: its caller owns the authored fallback.
-; (Postings:BlockLayout head row-width keys-field group-field position-field
+; (Postings:BlockLayout head atom-width keys-field group-field position-field
 ;   prefix-keys forbidden-heads) uses zero-based fields, including the head
 ; at zero. Row width counts the head too. A mismatched width declines before
 ; projection; this does not broaden the caller's exact constructor match.

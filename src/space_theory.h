@@ -8,24 +8,9 @@
 #ifndef CETTA_SPACE_THEORY_H
 #define CETTA_SPACE_THEORY_H
 
-/*
- * Live Space Theory View (`SpaceTheoryView`), Atom Classifier,
- * Versioned Theory Token (`SpaceTheoryToken`), Version-Counter Guards,
- * Lazy Per-Head Version Counters & Sealing (`SpaceHeadClocks`),
- * Observation Lattice, and Region Validity Checks (`SpaceRegionGuard`).
- *
- * A live MeTTa Space presents an executable theory over the shared Atom
- * signature:
- *   - ordinary atoms remain inspectable data,
- *   - `(= lhs rhs)` / `(=% lhs rhs)` atoms are its ordered function definitions,
- *   - `(: subject type)` / `(:< sub super)` atoms are its type and subtype assignments,
- *   - `(=e ...)` / `(=e> ...)` / `(=e< ...)` atoms are its scoped ground equations.
- *
- * Every dialect (HE, PeTTa, Prime), write-time classifier, and compiled fast
- * path consults and validates this single view via name-stable head SymbolIds
- * and the unified program-clock discipline (read clock before token; re-arm
- * clock only after confirming the token is still current).
- */
+/* A profile reads stored occurrences as rules, equations and declarations.
+ * Classification maintains the indexes and revision counters shared by those
+ * readers. Every occurrence stays available to raw matching. */
 
 /* ── Theory Coordinate Token ────────────────────────────────────────────── */
 
@@ -186,32 +171,25 @@ static inline bool space_theory_atomic_clock_guard_is_current(
            space_theory_atomic_clock_guard_recheck(guard);
 }
 
-/* ── Live Borrowed Theory View ──────────────────────────────────────────── */
+/* A view records the program revision for a later currentness check.
+ * Its caller keeps the Space alive while reading or validating it. */
 
-typedef struct SpaceTheoryView {
+typedef struct SpaceView {
     Space *space;
     SpaceTheoryToken token;
     uint64_t program_clock;
-} SpaceTheoryView;
+} SpaceView;
 
-static inline SpaceTheoryView space_theory_view_open(Space *space) {
+static inline SpaceView space_view(Space *space) {
     uint64_t clock = space_global_program_epoch();
-    return (SpaceTheoryView){
+    return (SpaceView){
         .space = space,
         .token = space_theory_token(space),
         .program_clock = clock,
     };
 }
 
-/* Zero-overhead borrowed view for hot intra-turn dispatch predicates where
- * the caller does not retain the view across mutations. */
-static inline SpaceTheoryView space_theory_view_borrow(Space *space) {
-    return (SpaceTheoryView){
-        .space = space,
-    };
-}
-
-static inline bool space_theory_view_is_current(const SpaceTheoryView *view) {
+static inline bool space_view_current(const SpaceView *view) {
     if (!view || !view->space)
         return false;
     if (space_theory_token_cacheable(view->token) &&
@@ -221,7 +199,7 @@ static inline bool space_theory_view_is_current(const SpaceTheoryView *view) {
 }
 
 /* Suffix-tracked cache for incremental O(delta) equation collection over
- * plain native spaces (`space_theory_view_collect_equations`). */
+ * plain native spaces (`space_collect_aliases`). */
 typedef struct SpaceTheoryEquationCache {
     AtomId *own_alias_ids;
     size_t own_alias_len;
@@ -236,24 +214,24 @@ typedef struct SpaceTheoryEquationCache {
 
 void space_theory_equation_cache_free(SpaceTheoryEquationCache *cache);
 
-/* Cold equation-definition presence helper invoked by `space_theory_view_head_has_rules`. */
-bool space_theory_view_head_has_alias_rules_slow(
-    const SpaceTheoryView *view, SymbolId head, unsigned admitted_forms)
+/* Cold equation-definition presence helper invoked by `space_head_may_have_rules`. */
+bool space_head_has_alias_rules_slow(
+    Space *space, SymbolId head, unsigned admitted_forms)
     __attribute__((cold, noinline));
 
 /* Unified definition collector for `head` across ordinary, directional, and
  * equational-alias definitions in exact source order.  When `out_via_alias` is
  * non-NULL, reports whether active `=e` equations participated.  Caller frees
  * `*out_equations`. */
-bool space_theory_view_collect_head_rules(
-    const SpaceTheoryView *view, SymbolId head, unsigned admitted_forms,
+bool space_collect_head_rules(
+    Space *space, SymbolId head, unsigned admitted_forms,
     Atom ***out_equations, size_t *out_count, bool *out_via_alias);
 
 /* Collect all active equation atoms (`=e`, `=e>`, `=e<`) visible through
- * `view` (own atoms plus dependencies/overlays), updating `cache` when
+ * the Space and its dependencies or overlays, updating `cache` when
  * non-NULL.  Caller frees `*out_atoms`. */
-bool space_theory_view_collect_equations(
-    const SpaceTheoryView *view, SpaceTheoryEquationCache *cache,
+bool space_collect_aliases(
+    Space *space, SpaceTheoryEquationCache *cache,
     Atom ***out_atoms, size_t *out_count);
 
 /* ── Name-Stable Head Hashing & Atom Classification ─────────────────────── */
@@ -271,15 +249,15 @@ static inline uint32_t space_theory_symbol_id_mix(SymbolId head) {
 }
 
 static inline const SpaceHeadChain *space_theory_head_chain_find(
-        const SpaceHeadChains *rows, SymbolId head) {
+        const SpaceHeadChains *chains, SymbolId head) {
     if (head == SYMBOL_ID_NONE)
-        return &rows->headless;
-    if (rows->chain_cap == 0u)
+        return &chains->headless;
+    if (chains->chain_cap == 0u)
         return NULL;
-    uint32_t mask = rows->chain_cap - 1u;
+    uint32_t mask = chains->chain_cap - 1u;
     for (uint32_t slot = space_theory_symbol_id_mix(head) & mask;;
          slot = (slot + 1u) & mask) {
-        const SpaceHeadChain *chain = &rows->chains[slot];
+        const SpaceHeadChain *chain = &chains->chains[slot];
         if (chain->head == head)
             return chain;
         if (chain->head == SYMBOL_ID_NONE)
@@ -398,7 +376,7 @@ enum {
     SPACE_THEORY_ROLE_RULES  = 1u << 0, /* (= (h ...) _), (=% (h ...) _) */
     SPACE_THEORY_ROLE_DECLS  = 1u << 1, /* (: h _), (: (h ...) _), (:< _ _) */
     SPACE_THEORY_ROLE_ALIAS  = 1u << 2, /* (=e ...), (=e> ...), (=e< ...) */
-    SPACE_THEORY_ROLE_DATA   = 1u << 3, /* (h ...) data rows */
+    SPACE_THEORY_ROLE_DATA   = 1u << 3, /* (h ...) data occurrences */
     SPACE_THEORY_ROLE_ALL    = SPACE_THEORY_ROLE_RULES |
                                SPACE_THEORY_ROLE_DECLS |
                                SPACE_THEORY_ROLE_ALIAS |
@@ -489,7 +467,7 @@ bool space_theory_head_set_clock_current(
  * loses precision, never a dependency. Hold a space observation across the
  * inspection and capture; no borrowed atom is retained in this receipt. */
 typedef struct {
-    SpaceTheoryView source;
+    SpaceView source;
     SpaceHeadSetStamp stamp;
     SymbolId heads[32];
     struct {
@@ -502,7 +480,7 @@ typedef struct {
 } SpaceTheoryReads;
 
 void space_theory_reads_note(SpaceTheoryReads *reads, SymbolId head);
-void space_theory_reads_capture(SpaceTheoryReads *reads, SpaceTheoryView view);
+void space_theory_reads_capture(SpaceTheoryReads *reads, SpaceView view);
 bool space_theory_reads_current(const SpaceTheoryReads *reads, Space *space);
 
 /* True iff `importer` imports `module`, `module` seals `head` for all
@@ -551,11 +529,12 @@ static inline bool space_theory_any_head_authority_seals_active(void) {
 }
 
 void space_head_authority_seals_free(struct SpaceHeadAuthoritySeals *seals);
-struct SpaceHeadAuthoritySeals *space_head_authority_seals_clone_space(
-    const Space *src);
-struct SpaceHeadAuthoritySeals *space_head_authority_seals_take(Space *s);
-bool space_head_authority_seals_merge(
-    Space *dst, const struct SpaceHeadAuthoritySeals *src);
+/* Copy the effective named and wildcard checks into a disposable snapshot.
+ * A failed partial copy must be discarded with its destination. */
+bool space_head_authority_copy_snapshot(Space *dst, const Space *src);
+bool space_has_local_write_seals(const Space *space);
+bool space_prepare_write_seals(const Space *dst, const Space *src,
+                               struct SpaceHeadClocks **prepared);
 
 bool space_theory_head_attach_write_seal(
     Space *s, SymbolId head, struct CettaSealObject *brand_anchor,
@@ -569,7 +548,8 @@ bool space_theory_head_is_authority_sealed(const Space *s, SymbolId head);
  * instance's own name of it (SYMBOL_ID_NONE when VIEW gives no such name);
  * NULL for a space that is no such view. */
 typedef const Space *(*SpaceTheoryRenamedViewInstance)(
-    const Space *view, SymbolId given, SymbolId *own_out);
+    const Space *view, SymbolId given, SymbolId *own_out,
+    const SymbolId **given_names, uint32_t *name_count);
 void space_theory_set_renamed_view_instance(
     SpaceTheoryRenamedViewInstance hook);
 
@@ -658,6 +638,7 @@ typedef struct SpaceRegionGuard {
     bool has_data_head;
     SpaceTheoryToken theory;
     SpaceReadToken data;
+    uint64_t data_equational_revision;
     SpaceReadToken discovery;
     SpaceHeadClockStamp theory_head;
     SpaceHeadClockStamp data_head;
@@ -687,6 +668,7 @@ static inline SpaceRegionGuard space_region_guard_for_data(
         .has_discovery = false,
         .theory = space_theory_token(theory_space),
         .data = space_read_token(data_space),
+        .data_equational_revision = space_equational_revision(data_space),
     };
 }
 
@@ -694,7 +676,8 @@ static inline SpaceRegionGuard space_region_guard_for_data(
  * is stamped per head symbol (`theory_roles | ALIAS`); when `theory_roles == 0`,
  * the full `SpaceTheoryToken` of `theory_space` is required.  When
  * `data_space != NULL && data_roles != 0`, `data_space` is stamped per head
- * symbol (`data_roles | ALIAS`). */
+ * symbol (`data_roles | ALIAS`). A supplied space without a named projection
+ * uses its whole-space token. */
 SpaceRegionGuard space_region_guard_for_head(
     SpaceObserverKind proved_observer,
     Space *theory_space, uint8_t theory_roles,
@@ -734,41 +717,30 @@ static inline bool space_region_guard_valid(
                                                           live_theory)) {
             return false;
         }
-        if (guard->has_data_head) {
-            if (space_theory_head_clock_current(live_data,
-                                                &guard->data_head))
-                return true;
-            if (requested == SPACE_OBSERVER_PRESENCE &&
-                guard->positive_witness_present &&
-                guard->data_dependency_free &&
-                live_data && guard->data.space == live_data &&
-                space_read_token_prefix_intact(guard->data) &&
-                guard->data_head.equational_revision ==
-                    space_equational_revision(live_data)) {
-                return true;
-            }
+        if (!guard->data.space)
+            return true;
+    } else {
+        if (!space_theory_token_matches_live_space(guard->theory, live_theory))
             return false;
-        }
+        if (guard->footprint == SPACE_FOOTPRINT_THEORY_ONLY)
+            return true;
+    }
+    if (guard->has_data_head) {
+        if (space_theory_head_clock_current(live_data, &guard->data_head))
+            return true;
+    } else if (space_read_token_matches_live_space(guard->data, live_data)) {
         return true;
     }
-    if (!space_theory_token_matches_live_space(guard->theory, live_theory))
-        return false;
-    if (guard->footprint == SPACE_FOOTPRINT_THEORY_AND_DATA) {
-        if (space_read_token_matches_live_space(guard->data, live_data))
-            return true;
-        /* Positive monotone presence survives append-only growth on a
-         * dependency-free space.  Count, bag, first-witness, ordered, timed,
-         * and absence/negative presence all require the exact data revision. */
-        if (requested == SPACE_OBSERVER_PRESENCE &&
-            guard->positive_witness_present &&
-            guard->data_dependency_free &&
-            live_data && guard->data.space == live_data &&
-            space_read_token_prefix_intact(guard->data)) {
-            return true;
-        }
-        return false;
-    }
-    return true;
+    /* A positive witness survives append-only data growth when its source
+     * stays unlinked and retains both its prefix and its equational theory. */
+    return requested == SPACE_OBSERVER_PRESENCE &&
+           guard->positive_witness_present &&
+           guard->data_dependency_free &&
+           live_data && guard->data.space == live_data &&
+           space_dependency_count(live_data) == 0u &&
+           guard->data_equational_revision ==
+               space_equational_revision(live_data) &&
+           space_read_token_prefix_intact(guard->data);
 }
 
 #endif /* CETTA_SPACE_THEORY_H */

@@ -127,7 +127,7 @@
       "observation": "first thirteen primitive storage, match and removal assertions",
       "classification": "intended_agreement",
       "rule": "P-SPACE-1/4/5 + F3",
-      "assessment": "Retained; separately qualified with duplicate occurrences and unrelated rows.",
+      "assessment": "Retained; separately qualified with duplicate occurrences and unrelated atoms.",
       "contract_probe": "tests/petta/primitive_space_mutations.metta"
     },
     {

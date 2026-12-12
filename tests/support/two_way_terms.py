@@ -7,7 +7,7 @@ A term is one of
   ('v', name)          a variable
   ('e', (t1, ..., tn)) an expression
 The reference unifier is the textbook one (Robinson's, with an occurs
-check), written apart from CeTTa: a stored row is renamed apart from the
+check), written apart from CeTTa: a stored atom is renamed apart from the
 query before every use, and answers are compared as bags modulo a renaming
 of each answer's variables.  With PROMOTE (HE), an integer and a float of
 one value are equal leaves; otherwise (PeTTa) numbers of different kinds

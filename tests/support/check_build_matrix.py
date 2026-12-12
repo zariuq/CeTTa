@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILES = {
     "core": {"BUILD": "core"},
     "minimal": {"BUILD": "core", "ENABLE_GMP": "0", "ENABLE_LIB_PROLOG": "0"},
-    "python": {"BUILD": "python"},
+    "cpython": {"BUILD": "cpython"},
     "mork": {"BUILD": "mork"},
     "main": {"BUILD": "main"},
     "pathmap": {"BUILD": "pathmap"},
@@ -31,13 +31,13 @@ PROFILES = {
     "http": {"BUILD": "core", "ENABLE_HTTP": "1", "ENABLE_LIB_PROLOG": "0"},
     "durable": {"BUILD": "core", "ENABLE_DURABLE": "1", "ENABLE_LIB_PROLOG": "0"},
 }
-DEFAULT_PROFILES = ["core", "minimal", "python", "stats"]
+DEFAULT_PROFILES = ["core", "minimal", "cpython", "stats"]
 SMOKE = """(= (matrix-step $x) (+ $x 1))
-(matrix-row 1)
-(matrix-row 1)
-(matrix-row 2)
+(matrix-atom 1)
+(matrix-atom 1)
+(matrix-atom 2)
 !(matrix-step 2)
-!(match &self (matrix-row $value) $value)
+!(match &self (matrix-atom $value) $value)
 """
 
 
@@ -90,7 +90,7 @@ def run_case(compiler, profile, arguments, directory, run_id):
     command += [key + "=" + value for key, value in settings.items()]
     command += ["OP_LANG_PREPARE_TOOL_V1=" + str(case / "emit-operational-reader"),
                 "all", "test-list-value-v1", "test-process-stream-v1",
-                "test-python-build-config", "test-lib-prolog-build-config"]
+                "test-cpython-build-config", "test-lib-prolog-build-config"]
     started = time.monotonic()
     result = {"compiler": compiler, "compiler_version": version, "profile": profile,
               "settings": settings, "command": command, "passed": False}
@@ -110,7 +110,7 @@ def run_case(compiler, profile, arguments, directory, run_id):
         # cannot be mistaken for CeTTa's translation unit with the same name.
         owned = [record["arguments"] for record in compiled if
                  Path(record["cwd"]) == ROOT and
-                 "vendor/sqlite/sqlite3.c" not in record["arguments"]]
+                 "ext/sqlite/sqlite3.c" not in record["arguments"]]
         if not owned or any("-Werror" not in call for call in owned):
             result["error"] = "fresh warning-strict source compilation was not established"
             return result
@@ -121,7 +121,7 @@ def run_case(compiler, profile, arguments, directory, run_id):
             return result
         result["compiled_translation_units"] = len(compiled)
         result["warning_strict_translation_units"] = len(owned)
-        result["vendor_translation_units"] = len(compiled) - len(owned)
+        result["third_party_translation_units"] = len(compiled) - len(owned)
         stats = settings.get("ENABLE_RUNTIME_STATS") == "1"
         binary = ROOT / "runtime" / ("cetta-" + tag + ("-runtime-stats" if stats else ""))
         result["binary_sha256"] = file_hash(binary)
@@ -139,7 +139,11 @@ def run_case(compiler, profile, arguments, directory, run_id):
         source = case / "smoke.metta"
         source.write_text(SMOKE)
         observations = []
-        for language in ["petta", "he", "prime"]:
+        # Prime is opt-in (ENABLE_LANG_PRIME=1): its smoke runs in a binary built with it.
+        prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], cwd=ROOT, env=environment,
+                               capture_output=True, timeout=30)
+        prime_built = b"Prime is not built into this binary" not in prime.stderr
+        for language in ["petta", "he"] + (["prime"] if prime_built else []):
             observed = subprocess.run([str(binary), "--lang", language, str(source)],
                                       cwd=ROOT, env=environment, capture_output=True,
                                       text=True, timeout=60)
@@ -184,7 +188,7 @@ def main():
             (directory / "results.json").write_text(json.dumps(results, indent=2) + "\n")
             print(("PASS" if result["passed"] else "FAIL") + ": " + compiler + " / " + profile,
                   flush=True)
-    passed = sum(row["passed"] for row in results)
+    passed = sum(atom["passed"] for atom in results)
     print("Build matrix: " + str(passed) + "/" + str(len(results)) + " passed")
     return 0 if passed == len(results) else 1
 

@@ -37,11 +37,22 @@
  * Every input reaches exactly one leaf (each switch is exhaustive by W); by S, E and X at most one
  * rule applies to it, and that rule is listed at its leaf.  Paths whose tests contradict each other
  * are reached by no input and are skipped.
+ * D  decided tests: per leaf and rule, the premises the path decides (a ctor-different test of a left
+ *    side's variable against a constructor the path's tests at the variable's occurrence exclude); a test
+ *    the generated C does not write must be decided on every path to the code it is left out of, and a rule
+ *    written as a table's leaf (no code) must have every premise so decided, or evaluated by the compiler:
+ *    a call of one of the atoms representation's data operations (rows (fold NAME JUDGMENT (OPERATION) ...)
+ *    of the DAG file) on ground arguments (no variable but those such premises before it bound), its target
+ *    a variable first bound there and matched by no later premise, which holds on them: the expression of
+ *    the arguments and a boolean always do, append needs two expressions and cons an expression second (an
+ *    expression: the atoms sort's expression or empty constructor, a constructor named (S N) of N children,
+ *    or the value of such a premise of an expression).
  */
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,7 +80,13 @@ static X *rd(const char **pp) {
     } else if (*p == '"') {
         p++;
         char *b = malloc(strlen(p) + 1); int n = 0;
-        while (*p != '"') { if (!*p) die("unterminated string"); if (*p == '\\') p++; b[n++] = *p++; }
+        /* the wire's escapes, as rulec reads them: \n a newline, \t a tab, \" and \\ themselves */
+        while (*p != '"') {
+            if (!*p) die("unterminated string");
+            char c = *p++;
+            if (c == '\\') { c = *p++; if (c == 'n') c = '\n'; else if (c == 't') c = '\t'; }
+            b[n++] = c;
+        }
         p++; b[n] = 0; x->s = b;
     } else {
         const char *q = p;
@@ -97,14 +114,20 @@ typedef struct { char *label; int head; P *lhs, *rhs; int nv; Q *prem; int np; }
 static R rules[MAXC]; static int nr;
 static bool *binding_query_rule;   /* the rule has a relation query with an argument unbound before it */
 static bool nondet_j[MAXC];        /* judgments the DAG file marks nondet */
+static bool blocked_j[MAXC];       /* judgments the DAG file marks as having a block */
 /* tests: relation name -> component kind; integer literals of the atoms sort */
-enum { T_EQUAL, T_DIFFERENT, T_LESS, T_NOT_LESS, T_GAP, T_NO_GAP, T_SCALAR, T_NON_SCALAR, T_KINDS };
-static const char *const t_name[T_KINDS] = {"term-equal", "term-different", "int-less", "int-not-less", "int-gap", "int-no-gap",
-                                            "unicode-scalar", "non-unicode-scalar"};
-static const int t_complement[T_KINDS] = {T_DIFFERENT, T_EQUAL, T_NOT_LESS, T_LESS, T_NO_GAP, T_GAP, T_NON_SCALAR, T_SCALAR};
+enum { T_EQUAL, T_DIFFERENT, T_HEAD_APART, T_LESS, T_NOT_LESS, T_GAP, T_NO_GAP, T_SCALAR, T_NON_SCALAR, T_CTOR_DIFFERENT, T_KINDS };
+static const char *const t_name[T_KINDS] = {"term-equal", "term-different", "head-apart", "int-less", "int-not-less", "int-gap", "int-no-gap",
+                                            "unicode-scalar", "non-unicode-scalar", "ctor-different"};
+static const int t_complement[T_KINDS] = {T_DIFFERENT, T_EQUAL, -1, T_NOT_LESS, T_LESS, T_NO_GAP, T_GAP, T_NON_SCALAR, T_SCALAR, -1};
 static char *test_rel[256]; static int test_kind[256], ntests;
 static bool clit[MAXC]; static long long clit_v[MAXC];
-static char *vnames[256]; static int nvnames;   /* the variables of the rule being read */
+/* the atoms representation's data operations (fold rows): judgment -> operation; its expression and empty constructors */
+enum { F_NONE, F_EXPRESSION, F_APPEND, F_CONS, F_BOOLEAN };
+static int fold_j[MAXC];
+static int atoms_sort = -1, atoms_expr_c = -1, atoms_empty_c = -1;
+#define MAXRV 8192                              /* the variables of one rule, at most */
+static char *vnames[MAXRV]; static int nvnames;   /* the variables of the rule being read */
 
 static int list_items(X *x, X ***out) {
     int n = 0, cap = 0; X **v = NULL;
@@ -117,7 +140,7 @@ static P *pat(X *x) {
     if (hd(x, "FVar")) {
         p->var = 1; p->vi = -1;
         for (int i = 0; i < nvnames; i++) if (!strcmp(vnames[i], x->v[1]->s)) p->vi = i;
-        if (p->vi < 0) { if (nvnames == 256) die("too many variables in a rule"); vnames[nvnames] = x->v[1]->s; p->vi = nvnames++; }
+        if (p->vi < 0) { if (nvnames == MAXRV) die("too many variables in a rule"); vnames[nvnames] = x->v[1]->s; p->vi = nvnames++; }
         return p;
     }
     if (!hd(x, "PApp")) die("bad pattern");
@@ -144,10 +167,10 @@ static P *vflatten(R *r, P *p, Q *out, int *nout) {
     if (p->var) return p;
     for (int i = 0; i < p->n; i++) p->k[i] = vflatten(r, p->k[i], out, nout);
     if (!judgment[p->c]) return p;
-    if (r->nv == 256) die("too many variables in rule %s", r->label);
+    if (r->nv == MAXRV) die("too many variables in rule %s", r->label);
     P *v = calloc(1, sizeof *v);
     v->var = 1; v->vi = r->nv++;
-    if (*nout == 512) die("too many premises");
+    if (*nout == MAXRV) die("too many premises");
     out[*nout].rel = false; out[*nout].src = p; out[*nout].tgt = v;
     (*nout)++;
     P *w = calloc(1, sizeof *w);
@@ -172,6 +195,10 @@ static Test path[512]; static int depth;
 static long npaths, nerr, nleaves;
 static bool *rule_reached;
 static int cur_j;
+static uint64_t **dmask;   /* per leaf node, per rule it lists (dwords[node] words each): the premises (bits)
+                              decided on every path to it */
+static int *dwords;
+#define DBIT(m, j) ((m)[(j) / 64] >> ((j) % 64) & 1u)
 
 static bool occ_eq(const int *a, int al, const int *b, int bl) { return al == bl && !memcmp(a, b, (size_t)al * sizeof(int)); }
 
@@ -233,7 +260,8 @@ static void report(const char *what) {
 }
 
 /* ---- G: premises evaluated on a path's input ---- */
-typedef struct { int c; int n; int k[16]; int ref; } GN;   /* c >= 0 a constructor; c == -1 an unknown (ref: its value, or -1) */
+#define MAXK 64                                 /* the children of a term, the arguments of a judgment */
+typedef struct { int c; int n; int k[MAXK]; int ref; } GN;   /* c >= 0 a constructor; c == -1 an unknown (ref: its value, or -1) */
 static GN *gn; static int ngn, gncap;
 static int *gtrail; static int ngtrail, gtrailcap;
 static long gwork;
@@ -275,8 +303,8 @@ static bool gsame(int a, int b) {
 /* a pattern with the rule's unknowns vars[] (made on first use) */
 static int ginst(const P *p, int *vars) {
     if (p->var) { if (vars[p->vi] < 0) vars[p->vi] = gnew(-1, 0); return vars[p->vi]; }
-    if (p->n > 16) die("constructor arity above 16");
-    int k[16];
+    if (p->n > MAXK) die("constructor arity above 64");
+    int k[MAXK];
     for (int i = 0; i < p->n; i++) k[i] = ginst(p->k[i], vars);
     int t = gnew(p->c, p->n);
     memcpy(gn[t].k, k, (size_t)p->n * sizeof(int));
@@ -287,7 +315,7 @@ static int gcopy(int t, int since, bool *own) {
     t = gderef(t);
     if (gn[t].c < 0) { if (t >= since) *own = true; return t; }
     if (!gn[t].n) return t;
-    int k[16], n = gn[t].n, c = gn[t].c;
+    int k[MAXK], n = gn[t].n, c = gn[t].c;
     for (int i = 0; i < n; i++) k[i] = gcopy(gn[t].k[i], since, own);
     int u = gnew(c, n);
     memcpy(gn[u].k, k, (size_t)n * sizeof(int));
@@ -309,16 +337,34 @@ static bool int_holds(int k, const long long *v) {
     default: return true;
     }
 }
+static bool gsame_expr_head(const char *a, const char *b) {
+    if (!a || !b || a[0] != '(' || b[0] != '(') return false;
+    const char *sa = strrchr(a, ' '), *sb = strrchr(b, ' ');
+    if (!sa || !sb) return false;
+    size_t la = (size_t)(sa - (a + 1)), lb = (size_t)(sb - (b + 1));
+    return la == lb && memcmp(a + 1, b + 1, la) == 0;
+}
 /* the tests met since mark cannot all hold */
 static bool gtests_fail(int mark) {
     for (int i = mark; i < ngt; i++) {
         if (gt[i].kind == T_DIFFERENT && gsame(gt[i].a[0], gt[i].a[1])) return true;
+        if (gt[i].kind == T_HEAD_APART) {
+            int a0 = gderef(gt[i].a[0]), a1 = gderef(gt[i].a[1]);
+            if (gn[a0].c >= 0 && gn[a1].c >= 0 && gsame_expr_head(cname[gn[a0].c], cname[gn[a1].c])) return true;
+        }
+        if (gt[i].kind == T_CTOR_DIFFERENT) {
+            int a0 = gderef(gt[i].a[0]), a1 = gderef(gt[i].a[1]);
+            if (gn[a0].c >= 0 && gn[a0].c == gn[a1].c) return true;
+        }
         long long v[2] = {0, 0};
-        if (gt[i].kind >= T_LESS && glit(gt[i].a[0], &v[0]) && (gt[i].n < 2 || glit(gt[i].a[1], &v[1])) && !int_holds(gt[i].kind, v)) return true;
-        for (int j = mark; j < i; j++)
-            if (gt[j].kind == t_complement[gt[i].kind] && gt[j].n == gt[i].n && gsame(gt[i].a[0], gt[j].a[0]) &&
-                (gt[i].n < 2 || gsame(gt[i].a[1], gt[j].a[1])))
-                return true;
+        if (gt[i].kind >= T_LESS && gt[i].kind <= T_NON_SCALAR && glit(gt[i].a[0], &v[0]) && (gt[i].n < 2 || glit(gt[i].a[1], &v[1])) && !int_holds(gt[i].kind, v)) return true;
+        int comp = t_complement[gt[i].kind];
+        if (comp >= 0) {
+            for (int j = mark; j < i; j++)
+                if (gt[j].kind == comp && gt[j].n == gt[i].n && gsame(gt[i].a[0], gt[j].a[0]) &&
+                    (gt[i].n < 2 || gsame(gt[i].a[1], gt[j].a[1])))
+                    return true;
+        }
     }
     return false;
 }
@@ -341,23 +387,39 @@ static bool gprems(const R *r, int *vars, int depth) {
     }
     return true;
 }
+static bool glhs_may_unify(const P *lhs, int t) {
+    if (lhs->var) return true;
+    t = gderef(t);
+    if (gn[t].c < 0) return true;
+    if (gn[t].c != lhs->c || gn[t].n != lhs->n) return false;
+    for (int i = 0; i < lhs->n; i++)
+        if (!glhs_may_unify(lhs->k[i], gn[t].k[i])) return false;
+    return true;
+}
 /* the value of a call: G_NONE when no rule can apply, a term every applicable rule gives, or G_UNKNOWN */
 static int gcall(int t, int depth) {
     t = gderef(t);
     if (gn[t].c < 0 || !judgment[gn[t].c]) return G_UNKNOWN;
     if (depth > 64 || ++gwork > 400000) return G_UNKNOWN;
     int val = G_NONE, head = gn[t].c;
+    if (blocked_j[head]) {
+        bool any = false;
+        for (int r = 0; r < nr; r++) if (rules[r].head == head) { any = true; break; }
+        if (!any) return G_UNKNOWN;
+    }
     for (int r = 0; r < nr; r++) {
         if (rules[r].head != head) continue;
-        int mark = ngtrail, since = ngn, vars[256], tmark = ngt;
+        if (!glhs_may_unify(rules[r].lhs, t)) continue;
+        if (++gwork > 400000) return G_UNKNOWN;
+        int mark = ngtrail, since = ngn, vars[MAXRV], tmark = ngt;
         for (int v = 0; v < rules[r].nv; v++) vars[v] = -1;
         bool out = !gunify(ginst(rules[r].lhs, vars), t) || !gprems(&rules[r], vars, depth) || gtests_fail(tmark);
         ngt = tmark;
-        if (out) { gundo(mark); continue; }
+        if (out) { gundo(mark); ngn = since; continue; }
         bool own = false;
         int res = gcopy(ginst(rules[r].rhs, vars), since, &own);
         gundo(mark);
-        if (own) return G_UNKNOWN;
+        if (own) { ngn = since; return G_UNKNOWN; }
         if (val == G_NONE) val = res;
         else if (!gsame(val, res)) return G_UNKNOWN;
     }
@@ -367,8 +429,8 @@ static int gcall(int t, int depth) {
 static int gpath(int *occ, int olen) {
     int c = fixed_at(occ, olen);
     if (c < 0) return gnew(-1, 0);
-    int k[16];
-    if (carity[c] > 16) die("constructor arity above 16");
+    int k[MAXK];
+    if (carity[c] > MAXK) die("constructor arity above 64");
     for (int i = 0; i < carity[c]; i++) { occ[olen] = i; k[i] = gpath(occ, olen + 1); }
     int t = gnew(c, carity[c]);
     memcpy(gn[t].k, k, (size_t)carity[c] * sizeof(int));
@@ -376,7 +438,8 @@ static int gpath(int *occ, int olen) {
 }
 static int gpath_input(void) {
     ngn = 0; ngtrail = 0; gwork = 0;
-    int k[16], occ[64];
+    int k[MAXK], occ[64];
+    if (carity[cur_j] > MAXK) die("a judgment of more than 64 arguments");
     for (int a = 0; a < carity[cur_j]; a++) { occ[0] = a; k[a] = gpath(occ, 1); }
     int t = gnew(cur_j, carity[cur_j]);
     memcpy(gn[t].k, k, (size_t)carity[cur_j] * sizeof(int));
@@ -384,7 +447,7 @@ static int gpath_input(void) {
 }
 /* E by G: rule s's premises cannot hold for any input on the path */
 static bool g_excluded(int s) {
-    int in = gpath_input(), vars[256];
+    int in = gpath_input(), vars[MAXRV];
     ngt = 0;
     for (int v = 0; v < rules[s].nv; v++) vars[v] = -1;
     return !gunify(ginst(rules[s].lhs, vars), in) || !gprems(&rules[s], vars, 0) || gtests_fail(0);
@@ -419,7 +482,7 @@ static bool g_saturated_clash(int a, int b, int *va, int *vb) {
     return false;
 }
 static bool g_exclusive(int a, int b) {
-    int in = gpath_input(), va[256], vb[256];
+    int in = gpath_input(), va[MAXRV], vb[MAXRV];
     ngt = 0;
     for (int v = 0; v < rules[a].nv; v++) va[v] = -1;
     for (int v = 0; v < rules[b].nv; v++) vb[v] = -1;
@@ -430,7 +493,10 @@ static bool g_exclusive(int a, int b) {
         if (!gsame(ginst(qa->src, va), ginst(qb->src, vb))) break;
         if (!gunify(ginst(qa->tgt, va), ginst(qb->tgt, vb))) return true;
     }
-    if (!gprems(&rules[a], va, 0) || !gprems(&rules[b], vb, 0) || gtests_fail(0)) return true;
+    gwork = 0;
+    if (!gprems(&rules[a], va, 0)) return true;
+    gwork = 0;
+    if (!gprems(&rules[b], vb, 0) || gtests_fail(0)) return true;
     /* again, saturated: the results of calls both make on the same arguments unified first */
     in = gpath_input();
     ngt = 0;
@@ -439,9 +505,81 @@ static bool g_exclusive(int a, int b) {
     gunify(ginst(rules[a].lhs, va), in);
     gunify(ginst(rules[b].lhs, vb), in);
     if (g_saturated_clash(a, b, va, vb)) return true;
-    return !gprems(&rules[a], va, 0) || !gprems(&rules[b], vb, 0) || gtests_fail(0);
+    gwork = 0;
+    if (!gprems(&rules[a], va, 0)) return true;
+    gwork = 0;
+    return !gprems(&rules[b], vb, 0) || gtests_fail(0);
 }
 static long nexcluded, nexclusive_pairs;
+
+/* D: premise q a ctor-different test of a variable against a constructor's skeleton: its constructor */
+static bool ctor_test(const Q *q, int *C) {
+    if (!q->rel || q->test != T_CTOR_DIFFERENT || q->nrel != 2 || !q->args[0]->var || q->args[1]->var) return false;
+    *C = q->args[1]->c;
+    return true;
+}
+/* premises of rule r the compiler evaluates (D): ev[vi] 1 a value, 2 an expression, for the variables they bind */
+static bool f_ground(const P *p, const signed char *ev) {
+    if (p->var) return ev[p->vi] != 0;
+    for (int i = 0; i < p->n; i++) if (!f_ground(p->k[i], ev)) return false;
+    return true;
+}
+static bool f_expression(const P *p, const signed char *ev) {
+    if (p->var) return ev[p->vi] == 2;
+    if (p->c == atoms_expr_c || p->c == atoms_empty_c) return true;
+    const char *nm = cname[p->c], *sp = strrchr(nm, ' ');
+    if (judgment[p->c] || csort[p->c] != atoms_sort || nm[0] != '(' || !sp || sp <= nm + 1) return false;
+    char *e; long n = strtol(sp + 1, &e, 10);
+    return e[0] == ')' && !e[1] && n == carity[p->c] && n == p->n;
+}
+static bool f_mentions(const P *p, int vi) {
+    if (p->var) return p->vi == vi;
+    for (int i = 0; i < p->n; i++) if (f_mentions(p->k[i], vi)) return true;
+    return false;
+}
+static void evaluated_premises(const R *r, bool *out) {
+    signed char *ev = calloc((size_t)(r->nv ? r->nv : 1), 1);
+    bool *bound = calloc((size_t)(r->nv ? r->nv : 1), 1);
+    mark_vars(r->lhs, bound);
+    for (int j = 0; j < r->np; j++) {
+        const Q *q = &r->prem[j];
+        out[j] = false;
+        if (q->rel) continue;
+        int k = fold_j[q->src->c];
+        bool ok = k && q->tgt->var && !bound[q->tgt->vi];
+        for (int a = 0; ok && a < q->src->n; a++) if (!f_ground(q->src->k[a], ev)) ok = false;
+        for (int m = j + 1; ok && m < r->np; m++) if (!r->prem[m].rel && f_mentions(r->prem[m].tgt, q->tgt->vi)) ok = false;
+        if (ok && k == F_APPEND) ok = q->src->n == 2 && f_expression(q->src->k[0], ev) && f_expression(q->src->k[1], ev);
+        if (ok && k == F_CONS) ok = q->src->n == 2 && f_expression(q->src->k[1], ev);
+        if (ok) { out[j] = true; ev[q->tgt->vi] = k == F_BOOLEAN ? 1 : 2; }
+        mark_vars(q->tgt, bound);
+    }
+    free(ev); free(bound);
+}
+static bool var_occ(const P *p, int vi, int *occ, int *olen) {
+    if (p->var) return p->vi == vi;
+    for (int i = 0; i < p->n; i++) {
+        if (*olen >= 63) return false;
+        occ[(*olen)++] = i;
+        if (var_occ(p->k[i], vi, occ, olen)) return true;
+        (*olen)--;
+    }
+    return false;
+}
+/* the premises of rule r the path's tests decide, into m (words of bits) */
+static void path_decided(int r, uint64_t *m) {
+    for (int j = 0; j < rules[r].np; j++) m[j / 64] &= ~(UINT64_C(1) << (j % 64));
+    for (int j = 0; j < rules[r].np; j++) {
+        int C, occ[64], olen = 0;
+        if (!ctor_test(&rules[r].prem[j], &C) || !var_occ(rules[r].lhs, rules[r].prem[j].args[0]->vi, occ, &olen)) continue;
+        for (int t = 0; t < depth; t++) {
+            if (!occ_eq(path[t].occ, path[t].olen, occ, olen)) continue;
+            bool dec = path[t].pos ? path[t].c != C : false;
+            for (int i = 0; !path[t].pos && i < path[t].nneg; i++) if (path[t].neg[i] == C) dec = true;
+            if (dec) { m[j / 64] |= UINT64_C(1) << (j % 64); break; }
+        }
+    }
+}
 
 static void walk(int id) {
     N *x = &nodes[id];
@@ -484,6 +622,21 @@ static void walk(int id) {
         nleaves++;
         if (rules[r].head != cur_j) { report("leaf names a rule of another judgment"); return; }
         rule_reached[r] = true;
+        if (!dmask[id]) {
+            int w = 1;
+            for (int q = 0; q < ncand; q++) if ((rules[x->cand[q]].np + 63) / 64 > w) w = (rules[x->cand[q]].np + 63) / 64;
+            dwords[id] = w;
+            dmask[id] = malloc((size_t)(ncand * w) * sizeof(uint64_t));
+            for (int q = 0; q < ncand * w; q++) dmask[id][q] = ~UINT64_C(0);
+        }
+        {
+            uint64_t pm[256];
+            int w = dwords[id];
+            if (w > 256) die("a rule of more than 16384 premises");
+            for (int q = 0; q < w; q++) pm[q] = ~UINT64_C(0);
+            path_decided(r, pm);
+            for (int q = 0; q < w; q++) dmask[id][ci * w + q] &= pm[q];
+        }
         /* S: every constructor of r's left side is fixed by the path */
         /* the work list of a leaf's check (walk recurses only above leaves, so one list serves all) */
         static struct { const P *p; int occ[64]; int olen; } st[1024];
@@ -531,7 +684,93 @@ static void walk(int id) {
  * order ("{ /" "* <label> *" "/" for the first, "c<node>_<i>: { ..." for the others), each ending its
  * trial with rc_trial_end(tm_, <rule id>).
  * Labels: r<rule> a leaf of one rule, l<node> a leaf of several, f a failure, n<id> a switch.  This
- * checks that the code is the DAG. */
+ * checks that the code is the DAG.
+ * A judgment written as a block of its one caller is the same code inside the caller's rule: its first
+ * line "{ /" "* b<J> NAME: a0=X a1=Y ... *" "/" names the judgment and what its arguments are called
+ * there (an occurrence's root is one of those names), its failure label is f<J>, and its last line is
+ * "} /" "* end b<J> *" "/"; blocks nest. */
+#define MAXBLK 64
+/* the ctor-different tests the C writes, by the code they are in: a rule alone at its leaves (node -1) or
+ * candidate ci of the trial leaf node */
+typedef struct { int rule, node, ci, c, olen; int occ[16]; } Tested;   /* olen -1: the value's occurrence not known */
+static Tested *tested; static long ntested, tested_cap;
+static bool *table_leaf_rule;   /* a rule written as a table's leaf */
+static int parse_occ(const char *s, int *occ, int *olen);
+/* the locals the code being read holds occurrences in (T *v<N> = <occurrence>;), by block depth */
+typedef struct { char name[48]; int occ[16], olen, depth; } VLoc;
+static VLoc vloc[1024]; static int nvloc;
+static void note_tested(int rule, int node, int ci, const char *line) {
+    const char *t = strstr(line, "rc_test_");
+    if (!t || rule < 0) return;
+    t += 8;
+    while (isdigit((unsigned char)*t)) t++;
+    if (strncmp(t, "_tag(", 5)) return;
+    t += 5;
+    const char *arg = t;
+    int d = 1; const char *last = NULL;
+    for (; *t && d; t++) {
+        if (*t == '(') d++;
+        else if (*t == ')') d--;
+        else if (*t == ',' && d == 1) last = t;
+    }
+    if (d || !last) return;
+    if (ntested == tested_cap) { tested_cap = tested_cap ? 2 * tested_cap : 1024; tested = realloc(tested, (size_t)tested_cap * sizeof *tested); }
+    Tested *x = &tested[ntested++];
+    *x = (Tested){rule, node, ci, atoi(last + 1), -1, {0}};
+    /* the tested value: an occurrence written out, or a local holding one */
+    char e[512];
+    size_t n = (size_t)(last - arg);
+    if (n >= sizeof e) return;
+    memcpy(e, arg, n); e[n] = 0;
+    int occ[64], olen = 0;
+    for (int i = nvloc - 1; i >= 0; i--)
+        if (!strcmp(vloc[i].name, e)) { memcpy(x->occ, vloc[i].occ, sizeof x->occ); x->olen = vloc[i].olen; return; }
+    if (parse_occ(e, occ, &olen) == (int)n && olen <= 16) { memcpy(x->occ, occ, (size_t)olen * sizeof(int)); x->olen = olen; }
+}
+/* a local T *v<N> = <occurrence>; of the code being read */
+static void note_local(const char *p, int depth) {
+    char name[48]; int k;
+    if (sscanf(p, "T *%47[A-Za-z0-9_] = %n", name, &k) != 1 || name[0] != 'v' || nvloc == 1024) return;
+    const char *e = p + k;
+    size_t n = strlen(e);
+    if (!n || e[n - 1] != ';') return;
+    char b[512];
+    if (n - 1 >= sizeof b) return;
+    memcpy(b, e, n - 1); b[n - 1] = 0;
+    int occ[64], olen = 0;
+    if (parse_occ(b, occ, &olen) != (int)(n - 1) || olen > 16) return;
+    VLoc *v = &vloc[nvloc++];
+    snprintf(v->name, sizeof v->name, "%s", name); memcpy(v->occ, occ, (size_t)olen * sizeof(int)); v->olen = olen; v->depth = depth;
+}
+static void forget_locals(int depth) { while (nvloc && vloc[nvloc - 1].depth >= depth) nvloc--; }
+/* the code of rule (node, ci) writes a test against c of the value at occ */
+static bool was_tested(int rule, int node, int ci, int c, const int *occ, int olen) {
+    for (long i = 0; i < ntested; i++)
+        if (tested[i].rule == rule && tested[i].node == node && tested[i].ci == ci && tested[i].c == c &&
+            (tested[i].olen < 0 || (tested[i].olen == olen && !memcmp(tested[i].occ, occ, (size_t)olen * sizeof(int)))))
+            return true;
+    return false;
+}
+/* a table (rc_td<J>, rc_tl<J>) being read: its node records and leaves */
+typedef struct { int id, off, arg, ncase, dflt; int *cs; } TabNode;
+static TabNode *tnodes; static int ntnodes, tnode_cap, tab_off;
+static int *tleaf; static int ntleaf, tleaf_cap;
+static int parse_ints(const char *p, int *out, int cap) {   /* comma-separated integers (INT32_MIN allowed) */
+    int n = 0;
+    while (*p) {
+        while (*p == ' ' || *p == ',') p++;
+        if (!*p) break;
+        if (!strncmp(p, "INT32_MIN", 9)) { if (n < cap) out[n] = INT32_MIN; n++; p += 9; continue; }
+        char *e; long v = strtol(p, &e, 10);
+        if (e == p) return -1;
+        if (n < cap) out[n] = (int)v;
+        n++; p = e;
+    }
+    return n;
+}
+static char blk_names[MAXBLK][16][48];   /* per open block: its arguments' names */
+static int blk_nargs[MAXBLK], blk_top = -1;
+static char fail_label[24] = "f";
 static int parse_occ(const char *s, int *occ, int *olen) {   /* returns characters consumed or -1 */
     const char *p = s;
     if (!strncmp(p, "RC_KID_", 7)) {
@@ -548,6 +787,17 @@ static int parse_occ(const char *s, int *occ, int *olen) {   /* returns characte
         p = e + 1;
         return (int)(p - s);
     }
+    if (blk_top >= 0) {   /* in a block: one of its arguments' names */
+        int n = 0;
+        while (isalnum((unsigned char)p[n]) || p[n] == '_') n++;
+        for (int a = 0; a < blk_nargs[blk_top]; a++)
+            if ((int)strlen(blk_names[blk_top][a]) == n && !strncmp(p, blk_names[blk_top][a], (size_t)n)) {
+                *olen = 0;
+                occ[(*olen)++] = a;
+                return (int)(p + n - s);
+            }
+        return -1;
+    }
     if (*p != 'a') return -1;
     char *e; long a = strtol(p + 1, &e, 10);
     if (e == p + 1) return -1;
@@ -560,7 +810,7 @@ static bool label_is(const char *lab, int child) {
     char want[32];
     if (x->kind == 1 && x->ncand > 1) snprintf(want, sizeof want, "l%d", child);
     else if (x->kind == 1) snprintf(want, sizeof want, "r%d", x->rule);
-    else if (x->kind == 0) snprintf(want, sizeof want, "f");
+    else if (x->kind == 0) snprintf(want, sizeof want, "%s", fail_label);
     else snprintf(want, sizeof want, "n%d", child);
     return !strcmp(lab, want);
 }
@@ -579,7 +829,11 @@ static long check_c(const char *cpath) {
     int blk_rule = -1;
     int trial = -1, trial_i = 0, trial_rule = -1;   /* the trial block being read, its next candidate, the current one */
     bool *seen_trial = calloc((size_t)nn, 1);
-    long ntrial = 0;
+    long ntrial = 0, ntables = 0, ntable_leaves = 0;
+    int own_rule = -1, own_node = -1, own_ci = -1;   /* whose code the tests read now are in */
+    int tab_mode = 0, tab_j = -1;                    /* reading a table's nodes (1) or leaves (2) */
+    table_leaf_rule = calloc((size_t)nr, 1);
+    int *ints = malloc(65536 * sizeof(int));
 #define BAD(...) do { bad++; if (bad <= 20) { fprintf(stderr, "rulec_validate: generated C: "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
     for (char *line = strtok(src, "\n"); line; line = strtok(NULL, "\n")) {
         int j; char tail[64];
@@ -589,8 +843,61 @@ static long check_c(const char *cpath) {
                 trial = -1;
             }
         }
-        bool nd_proc = sscanf(line, "static int p%d%63[^(]", &j, tail) >= 1 && strchr(line, '{');
-        if (nd_proc || (sscanf(line, "static T *p%d%63[^(]", &j, tail) >= 1 && strchr(line, '{'))) {
+        {   /* a block: the caller's state kept, the judgment's read */
+            const char *q = line;
+            while (*q == ' ') q++;
+            int bj;
+            static struct { int cur, blk_rule; bool expect_root; char fail[24]; int own_rule, own_node, own_ci; } saved[MAXBLK];
+            static bool *saved_reach[MAXBLK];
+            if (sscanf(q, "{ /* b%d ", &bj) == 1) {
+                if (cur < 0 || blk_top + 1 >= MAXBLK) { BAD("block b%d outside a procedure, or blocks nested too deep", bj); continue; }
+                if (bj < 0 || bj >= nc || !judgment[bj]) { BAD("block b%d is not a judgment", bj); continue; }
+                blk_top++;
+                saved[blk_top].cur = cur; saved[blk_top].blk_rule = blk_rule; saved[blk_top].expect_root = expect_root;
+                saved[blk_top].own_rule = own_rule; saved[blk_top].own_node = own_node; saved[blk_top].own_ci = own_ci;
+                memcpy(saved[blk_top].fail, fail_label, sizeof fail_label);
+                if (!saved_reach[blk_top]) saved_reach[blk_top] = calloc((size_t)nn, 1);
+                memcpy(saved_reach[blk_top], reachable, (size_t)nn);
+                blk_nargs[blk_top] = 0;
+                for (const char *t = strstr(q, ": "); t && (t = strstr(t, " a")); ) {
+                    int ai; char nm[48];
+                    if (sscanf(t, " a%d=%47[A-Za-z0-9_]", &ai, nm) != 2) { t += 2; continue; }
+                    if (ai != blk_nargs[blk_top] || ai >= 16) { BAD("block b%d names its arguments out of order", bj); break; }
+                    snprintf(blk_names[blk_top][ai], sizeof blk_names[0][0], "%s", nm);
+                    blk_nargs[blk_top]++;
+                    t += 2;
+                }
+                if (blk_nargs[blk_top] != carity[bj]) BAD("block b%d names %d arguments of %s's %d", bj, blk_nargs[blk_top], cname[bj], carity[bj]);
+                for (int a = 0; a < blk_nargs[blk_top]; a++) for (int b2 = 0; b2 < a; b2++)
+                    if (!strcmp(blk_names[blk_top][a], blk_names[blk_top][b2])) BAD("block b%d names two arguments alike", bj);
+                if (proc_seen[bj]) BAD("%s is written twice", cname[bj]);
+                proc_seen[bj] = true;
+                cur = bj; expect_root = true; blk_rule = -1;
+                snprintf(fail_label, sizeof fail_label, "f%d", bj);
+                memset(reachable, 0, (size_t)nn);
+                if (root_of[bj] >= 0) reach(root_of[bj], reachable);
+                continue;
+            }
+            if (sscanf(q, "} /* end b%d */", &bj) == 1) {
+                if (blk_top < 0 || cur != bj) { BAD("the end of block b%d does not close it", bj); continue; }
+                cur = saved[blk_top].cur; blk_rule = saved[blk_top].blk_rule; expect_root = saved[blk_top].expect_root;
+                own_rule = saved[blk_top].own_rule; own_node = saved[blk_top].own_node; own_ci = saved[blk_top].own_ci;
+                memcpy(fail_label, saved[blk_top].fail, sizeof fail_label);
+                memcpy(reachable, saved_reach[blk_top], (size_t)nn);
+                blk_top--;
+                forget_locals(blk_top + 2);
+                continue;
+            }
+        }
+        /* a procedure's definition: "static [attributes ]T *p<J>..." or "static int p<J>..." */
+        const char *hd = line;
+        char hbuf[160];
+        if (!strncmp(line, "static __attribute__((", 22) && strstr(line, ")) ")) {
+            snprintf(hbuf, sizeof hbuf, "static %s", strstr(line, ")) ") + 3);
+            hd = hbuf;
+        }
+        bool nd_proc = sscanf(hd, "static int p%d%63[^(]", &j, tail) >= 1 && strchr(line, '{');
+        if (nd_proc || (sscanf(hd, "static T *p%d%63[^(]", &j, tail) >= 1 && strchr(line, '{'))) {
             bool rules_version = !nd_proc && !strncmp(tail, "_rules", 6);
             if (j < 0 || j >= nc || !judgment[j]) { BAD("procedure p%d is not a judgment", j); cur = -1; continue; }
             if (nd_proc != nondet_j[j]) BAD("p%d (%s) is %s, its DAG says %s", j, cname[j], nd_proc ? "nondet" : "not nondet", nondet_j[j] ? "nondet" : "not");
@@ -609,6 +916,80 @@ static long check_c(const char *cpath) {
         if (cur < 0) continue;
         const char *p = line;
         while (*p == ' ') p++;
+        {   /* a table: its node records, one per line, then its leaves (rule, value index) */
+            int tj;
+            if (sscanf(p, "static const int32_t rc_td%d[] = {", &tj) == 1) {
+                if (tj != cur) BAD("table rc_td%d in the code of %s", tj, cname[cur]);
+                tab_mode = 1; tab_j = tj; ntnodes = 0; tab_off = 0; ntleaf = 0; expect_root = false; ntables++;
+                continue;
+            }
+            if (sscanf(p, "static const uint16_t rc_tl%d[] = {", &tj) == 1) {
+                if (tj != tab_j) BAD("leaves rc_tl%d without their table", tj);
+                tab_mode = 2;
+                continue;
+            }
+            if (tab_mode && !strncmp(p, "};", 2)) {
+                if (tab_mode == 2) {   /* the table read: its records against the DAG */
+                    if (!ntnodes || tnodes[0].id != root_of[cur]) BAD("table rc_td%d does not start at %s's DAG root", tab_j, cname[cur]);
+                    for (int i = 0; i < ntleaf / 2; i++) {
+                        int r = tleaf[2 * i];
+                        if (r < 0 || r >= nr || rules[r].head != cur) { BAD("table rc_td%d: leaf %d names no rule of %s", tab_j, i, cname[cur]); continue; }
+                        seen_blk[r] = true; table_leaf_rule[r] = true; ntable_leaves++;
+                    }
+                    for (int i = 0; i < ntnodes; i++) {
+                        TabNode *t = &tnodes[i];
+                        if (t->id < 0 || t->id >= nn || nodes[t->id].kind != 2) { BAD("table rc_td%d: n%d is not a switch node", tab_j, t->id); continue; }
+                        if (!reachable[t->id]) { BAD("table rc_td%d: n%d is not reachable from %s's root", tab_j, t->id, cname[cur]); continue; }
+                        N *x = &nodes[t->id];
+                        seen_sw[t->id] = true; nsw++;
+                        if (x->olen != 1 || x->occ[0] != t->arg) BAD("table rc_td%d: n%d tests another occurrence than the DAG", tab_j, t->id);
+                        if (t->ncase != x->ncase) { BAD("table rc_td%d: n%d's cases differ from the DAG", tab_j, t->id); continue; }
+                        /* a target: a node's offset, ~leaf, or INT32_MIN (no rule) */
+                        #define TARGET_IS(tg, child) ( \
+                            nodes[child].kind == 0 ? (tg) == INT32_MIN : \
+                            nodes[child].kind == 1 ? ((tg) < 0 && (tg) != INT32_MIN && ~(tg) < ntleaf / 2 && nodes[child].ncand == 1 && tleaf[2 * ~(tg)] == nodes[child].rule) : \
+                            ({ bool f_ = false; for (int q_ = 0; q_ < ntnodes; q_++) if (tnodes[q_].off == (tg) && tnodes[q_].id == (child)) f_ = true; f_; }))
+                        for (int c = 0; c < t->ncase; c++) {
+                            int tag = t->cs[2 * c], tg = t->cs[2 * c + 1], k = -1;
+                            if (c && tag <= t->cs[2 * c - 2]) BAD("table rc_td%d: n%d's tags are not ascending", tab_j, t->id);
+                            for (int q = 0; q < x->ncase; q++) if (x->cc[q] == tag) k = q;
+                            if (k < 0 || !TARGET_IS(tg, x->ch[k])) BAD("table rc_td%d: n%d's case %d differs from the DAG", tab_j, t->id, tag);
+                        }
+                        if (x->dflt >= 0 ? !TARGET_IS(t->dflt, x->dflt) : t->dflt != INT32_MIN) BAD("table rc_td%d: n%d's default differs from the DAG", tab_j, t->id);
+                        #undef TARGET_IS
+                    }
+                    for (int i = 0; i < ntnodes; i++) free(tnodes[i].cs);
+                }
+                tab_mode = tab_mode == 1 ? -1 : 0;   /* -1: between the nodes and the leaves */
+                continue;
+            }
+            if (tab_mode == 1) {
+                int id;
+                const char *q = strstr(p, "*/");
+                if (sscanf(p, "/* n%d */", &id) != 1 || !q) { BAD("table rc_td%d: a line that is no node record", tab_j); continue; }
+                int n = parse_ints(q + 2, ints, 65536);
+                if (n < 3 || n > 65536 || n != 3 + 2 * ints[1]) { BAD("table rc_td%d: n%d's record is malformed", tab_j, id); continue; }
+                if (ntnodes == tnode_cap) { tnode_cap = tnode_cap ? 2 * tnode_cap : 64; tnodes = realloc(tnodes, (size_t)tnode_cap * sizeof *tnodes); }
+                TabNode *t = &tnodes[ntnodes++];
+                t->id = id; t->off = tab_off; t->arg = ints[0]; t->ncase = ints[1]; t->dflt = ints[2];
+                t->cs = malloc((size_t)(2 * t->ncase + 1) * sizeof(int));
+                memcpy(t->cs, ints + 3, (size_t)(2 * t->ncase) * sizeof(int));
+                tab_off += n;
+                continue;
+            }
+            if (tab_mode == 2) {
+                int n = parse_ints(p, ints, 65536);
+                if (n < 0 || n > 65536) { BAD("table rc_td%d: a malformed leaf line", tab_j); continue; }
+                for (int i = 0; i < n; i++) {
+                    if (ntleaf == tleaf_cap) { tleaf_cap = tleaf_cap ? 2 * tleaf_cap : 256; tleaf = realloc(tleaf, (size_t)tleaf_cap * sizeof(int)); }
+                    tleaf[ntleaf++] = ints[i];
+                }
+                continue;
+            }
+            if (tab_mode == -1) tab_mode = 0;
+        }
+        if (strstr(p, "rc_test_")) note_tested(own_rule, own_node, own_ci, p);
+        if (p[0] == 'T' && p[1] == ' ') note_local(p, blk_top + 1);
         if (expect_root && !strncmp(p, "goto ", 5)) {
             char lab[32];
             if (sscanf(p, "goto %31[^;];", lab) == 1 && !label_is(lab, root_of[cur])) BAD("p%d (%s) starts at %s, not at its DAG root", cur, cname[cur], lab);
@@ -642,7 +1023,7 @@ static long check_c(const char *cpath) {
             }
             const char *dd = strstr(line, "default: goto ");
             if (!dd || sscanf(dd, "default: goto %31[^;];", dlab) != 1) ok = false;
-            else if (x->dflt >= 0 ? !label_is(dlab, x->dflt) : strcmp(dlab, "f")) ok = false;
+            else if (x->dflt >= 0 ? !label_is(dlab, x->dflt) : strcmp(dlab, fail_label)) ok = false;
             if (!ok || ncase != x->ncase) BAD("n%d's cases differ from the DAG", id);
             continue;
         }
@@ -655,6 +1036,8 @@ static long check_c(const char *cpath) {
             if (rules[id].head != cur) BAD("block of rule %s is in p%d, not in its judgment's procedure", rules[id].label, cur);
             seen_blk[id] = true;
             blk_rule = id;
+            own_rule = id; own_node = -1; own_ci = -1;
+            forget_locals(blk_top + 1);
             continue;
         }
         if (line[0] == 'l' && sscanf(line, "l%d: {", &id) == 1) {
@@ -675,6 +1058,8 @@ static long check_c(const char *cpath) {
                 if (first && trial_i != 0) BAD("trial block l%d: an unlabelled candidate after the first", trial);
                 trial_rule = nodes[trial].cand[trial_i];
                 if (sscanf(lb, "/* %255s", label) != 1 || strcmp(label, rules[trial_rule].label)) BAD("trial block l%d: candidate %d is not %s", trial, trial_i, rules[trial_rule].label);
+                own_rule = trial_rule; own_node = trial; own_ci = trial_i;
+                forget_locals(blk_top + 1);
                 trial_i++;
                 continue;
             }
@@ -711,8 +1096,50 @@ static long check_c(const char *cpath) {
         free(rch);
     }
     for (int r = 0; r < nr; r++) if (alone[r] && !seen_blk[r]) BAD("rule %s has no block", rules[r].label);
-    free(alone); free(seen_trial);
-    printf("rulec_validate: generated C: %ld switch lines, %ld rule blocks, %ld trial blocks checked against the DAG: %ld problems\n", nsw, nblk, ntrial, bad);
+    /* D: a test not written is decided on every path to the code it is left out of; a table's leaf writes none */
+    long ndecided = 0, nevaluated = 0;
+    for (int r = 0; r < nr; r++) {
+        if (!alone[r]) continue;
+        bool ev[MAXRV];
+        if (table_leaf_rule[r]) evaluated_premises(&rules[r], ev);
+        int w = (rules[r].np + 63) / 64;
+        uint64_t *m = malloc((size_t)(w ? w : 1) * sizeof(uint64_t));
+        for (int q = 0; q < w; q++) m[q] = ~UINT64_C(0);
+        for (int i = 0; i < nn; i++) if (nodes[i].kind == 1 && nodes[i].ncand == 1 && nodes[i].rule == r && dmask[i]) for (int q = 0; q < w; q++) m[q] &= dmask[i][q];
+        for (int j = 0; j < rules[r].np; j++) {
+            int C;
+            bool test = ctor_test(&rules[r].prem[j], &C), dec = DBIT(m, j);
+            if (table_leaf_rule[r]) {
+                if (test && dec) ndecided++;
+                else if (ev[j]) nevaluated++;
+                else BAD("rule %s is a table's leaf, but its premise %d is neither a test the dispatch decides nor evaluated by the compiler", rules[r].label, j);
+                continue;
+            }
+            int occ[64], olen = 0;
+            if (!test || !var_occ(rules[r].lhs, rules[r].prem[j].args[0]->vi, occ, &olen) || was_tested(r, -1, -1, C, occ, olen)) continue;
+            if (dec) ndecided++;
+            else BAD("rule %s: its test against %s is not written, and the dispatch does not decide it", rules[r].label, cname[C]);
+        }
+        free(m);
+    }
+    for (int x = 0; x < nn; x++) {
+        if (!seen_trial[x] || !dmask[x]) continue;
+        for (int ci = 0; ci < nodes[x].ncand; ci++) {
+            int r = nodes[x].cand[ci];
+            for (int j = 0; j < rules[r].np; j++) {
+                int C;
+                int occ[64], olen = 0;
+                if (!ctor_test(&rules[r].prem[j], &C) || !var_occ(rules[r].lhs, rules[r].prem[j].args[0]->vi, occ, &olen) ||
+                    was_tested(r, x, ci, C, occ, olen)) continue;
+                if (DBIT(dmask[x] + ci * dwords[x], j)) ndecided++;
+                else BAD("rule %s (a candidate of l%d): its test against %s is not written, and the dispatch does not decide it", rules[r].label, x, cname[C]);
+            }
+        }
+    }
+    free(alone); free(seen_trial); free(ints);
+    printf("rulec_validate: generated C: %ld switch lines, %ld rule blocks, %ld trial blocks, %ld tables (%ld leaves) checked against the DAG; "
+           "%ld tests not written, each decided by the dispatch; %ld premises evaluated by the compiler: %ld problems\n", nsw, nblk, ntrial, ntables,
+           ntable_leaves, ndecided, nevaluated, bad);
     free(src);
     return bad;
 }
@@ -763,7 +1190,7 @@ int main(int argc, char **argv) {
             X **ps; r->np = list_items(x->v[3], &ps);
             r->prem = calloc((size_t)(r->np ? r->np : 1), sizeof(Q));
             /* variables bound so far: those of the left side, then each premise's target */
-            bool bound[256] = {0};
+            bool bound[MAXRV] = {0};
             mark_vars(r->lhs, bound);
             for (int j = 0; j < r->np; j++) {
                 if (hd(ps[j], "Congruence")) {
@@ -793,10 +1220,10 @@ int main(int argc, char **argv) {
      * premise), as the module's reading of such rules says; written here independently of rulec */
     for (int i = 0; i < nr; i++) {
         R *r = &rules[i];
-        static Q out[512]; int nout = 0;
+        static Q out[MAXRV]; int nout = 0;
         for (int j = 0; j < r->np; j++) {
             if (!r->prem[j].rel) for (int a = 0; a < r->prem[j].src->n; a++) r->prem[j].src->k[a] = vflatten(r, r->prem[j].src->k[a], out, &nout);
-            if (nout == 512) die("too many premises");
+            if (nout == MAXRV) die("too many premises");
             out[nout++] = r->prem[j];
         }
         r->rhs = vflatten(r, r->rhs, out, &nout);
@@ -853,15 +1280,32 @@ int main(int argc, char **argv) {
             if (c < 0 || !judgment[c]) die("root for %s, which is no judgment", x->v[1]->s);
             root_of[c] = atoi(x->v[2]->s);
             if (x->n == 4 && is(x->v[3], "nondet")) nondet_j[c] = true;
+        } else if (hd(x, "block") && x->n >= 3) {
+            int c = ctor_of(x->v[2]->s);
+            if (c >= 0) blocked_j[c] = true;
         } else if (hd(x, "test")) {
             if (x->n < 4 || !x->v[3]->list || x->v[3]->n != 1 || ntests == 256) die("bad test row");
             int k = -1;
             for (int i = 0; i < T_KINDS; i++) if (is(x->v[3]->v[0], t_name[i])) k = i;
             if (k < 0) die("unknown test component %s", x->v[3]->v[0]->s);
             test_rel[ntests] = x->v[2]->s; test_kind[ntests++] = k;
-        } else if (hd(x, "rep") && x->n == 3 && !strncmp(x->v[2]->s, "atoms_", 6)) {
-            /* the atoms sort: a nullary constructor named by a decimal integer is that integer */
+        } else if (hd(x, "fold")) {
+            if (x->n < 4 || !x->v[3]->list || x->v[3]->n < 1) die("bad fold row");
+            int c = ctor_of(x->v[2]->s), k = F_NONE;
+            if (c < 0 || !judgment[c]) die("fold row for %s, which is no judgment", x->v[2]->s);
+            if (is(x->v[3]->v[0], "expression")) k = F_EXPRESSION;
+            else if (is(x->v[3]->v[0], "append")) k = F_APPEND;
+            else if (is(x->v[3]->v[0], "cons")) k = F_CONS;
+            else if (is(x->v[3]->v[0], "boolean")) k = F_BOOLEAN;
+            else die("unknown fold operation %s", x->v[3]->v[0]->s);
+            fold_j[c] = k;
+        } else if (hd(x, "rep") && x->n >= 3 && !strncmp(x->v[2]->s, "atoms_", 6)) {
+            /* the atoms sort: a nullary constructor named by a decimal integer is that integer; its expression
+             * and empty constructors */
             int s = sort_of(x->v[1]->s);
+            atoms_sort = s;
+            if (x->n >= 4) atoms_expr_c = ctor_of(x->v[3]->s);
+            if (x->n >= 5) atoms_empty_c = ctor_of(x->v[4]->s);
             for (int c = 0; c < nc; c++) {
                 if (csort[c] != s || judgment[c] || carity[c]) continue;
                 char *e; const char *q = cname[c];
@@ -891,6 +1335,8 @@ int main(int argc, char **argv) {
             }
     }
     rule_reached = calloc((size_t)nr, 1);
+    dmask = calloc((size_t)(nn ? nn : 1), sizeof *dmask);
+    dwords = calloc((size_t)(nn ? nn : 1), sizeof *dwords);
     int nj = 0;
     for (int c = 0; c < nc; c++) {
         if (!judgment[c]) continue;

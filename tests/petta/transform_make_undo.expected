@@ -1,0 +1,21 @@
+true
+true
+true
+true
+true
+(set-before ((p b) (q 1)))
+(set-refused (SealFault head-sealed))
+(set-after ((p b) (q 1)))
+true
+true
+true
+(replace-before ((k 0) (j 5)))
+(replace-refused (SealFault head-sealed))
+(replace-after ((k 0) (j 5)))
+true
+true
+(refuse-before ((k 0) (j 5)))
+(refuse-refused add-atom (k 9) DuplicateKey)
+(refuse-after ((k 0) (j 5)))
+(made 2)
+(control-after ((k 7) (j 5) (n 1)))

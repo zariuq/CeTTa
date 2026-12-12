@@ -15,7 +15,7 @@ class RouteInventoryControls(unittest.TestCase):
         routes = route_table()
         self.assertEqual(routes["scalar-fold"]["evidence"]["kind"], "named-return")
         self.assertEqual(routes["grouped-count"]["evidence"]["kind"], "inlined-checkpoint")
-        self.assertEqual(routes["row-takeover"]["evidence"]["kind"], "operation-trace")
+        self.assertEqual(routes["occurrence-takeover"]["evidence"]["kind"], "operation-trace")
         self.assertTrue(all("offset" in item for item in routes["dead-rule"]["evidence"]["checkpoints"]))
 
     def test_languages_and_drivers_are_explicit(self):

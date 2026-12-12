@@ -11,7 +11,7 @@ Two findings of the adversarial audit, fixed, kept fixed here:
   growing with the depth grows it sixteenfold; and its answers, sorted, are
   exactly 0 to N - 1, each once.
 * A recursive loop of `remove-atom` calls slowed as it ran: 64k to 512k
-  calls took 0.1 to 1.17 s.  Removing N atoms from a space of N rows, and
+  calls took 0.1 to 1.17 s.  Removing N atoms from a space of N atoms, and
   then 4 N from 4 N, its time may grow at most sixfold as well, and the
   space ends empty.
 
@@ -39,8 +39,8 @@ def law(n):
 
 
 def removals(n):
-    rows = "".join(f"(x {i})\n" for i in range(1, n + 1))
-    return (rows +
+    atoms = "".join(f"(x {i})\n" for i in range(1, n + 1))
+    return (atoms +
             "(= (drop $n) (if (== $n 0) done"
             " (let $_ (remove-atom &self (x $n)) (drop (- $n 1)))))\n"
             f"!(drop {n})\n!(size-atom (collapse (match &self (x $i) $i)))\n")

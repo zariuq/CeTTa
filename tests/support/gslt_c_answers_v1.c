@@ -4,7 +4,7 @@
  *   cc -O2 -I. -DGSLT_C_PROGRAM='"PROGRAM.c"' tests/support/gslt_c_answers_v1.c -o gslt-c-answers
  *   gslt-c-answers RECORDED...
  *
- * A RECORDED file holds rows of one of two forms:
+ * A RECORDED file holds atoms of one of two forms:
  *   (demand CALL), (petta-answers CALL (answer OUT ...) ...), (out-of-domain CALL REASON)
  *       as tests/langdef/bnf/plain_bnf_tcalc_recorded_calls_v1.tcalc: what PeTTa answered each call,
  *       and the calls outside the relations' declared domain, which no answer is specified for;
@@ -116,12 +116,12 @@ static void index_ctors(void) {
     while (ctor_slots < 4u * (size_t)rc_nctors) ctor_slots *= 2;
     ctor_slot = xalloc(ctor_slots * sizeof *ctor_slot);
     for (int c = 0; c < rc_nctors; c++)
-        for (size_t i = hash_name(rc_ctor_name[c]) & (ctor_slots - 1);; i = (i + 1) & (ctor_slots - 1))
+        for (size_t i = hash_name(rc_ctor_name(c)) & (ctor_slots - 1);; i = (i + 1) & (ctor_slots - 1))
             if (!ctor_slot[i]) { ctor_slot[i] = c + 1; break; }
 }
 static int ctor_named(const char *name) {
     for (size_t i = hash_name(name) & (ctor_slots - 1); ctor_slot[i]; i = (i + 1) & (ctor_slots - 1))
-        if (!strcmp(rc_ctor_name[ctor_slot[i] - 1], name)) return ctor_slot[i] - 1;
+        if (!strcmp(rc_ctor_name(ctor_slot[i] - 1), name)) return ctor_slot[i] - 1;
     return -1;
 }
 static int c_int, c_string, c_symbol, c_expression, s_term;
@@ -170,7 +170,7 @@ static void print_term(FILE *o, T *x, int depth) {
         else fprintf(o, "%.*s", (int)x->n, (const char *)rc_bytes(x));
         return;
     }
-    const char *name = rc_ctor_name[x->tag];
+    const char *name = rc_ctor_name(x->tag);
     if (x->tag == c_expression) {
         fputc('(', o);
         for (uint32_t i = 0; i < x->n; i++) { if (i) fputc(' ', o); print_term(o, x->k[i], depth + 1); }
@@ -207,7 +207,7 @@ static void collect(const RcK *k, T *a) {
 
 /* the outputs of an answer of judgment J: its one output, a tuple's children, or none */
 static size_t outputs_of(int j, T *a, T **out, size_t cap) {
-    const char *sort = rc_sort_name[rc_ctor_sort[j]];
+    const char *sort = rc_sort_name(rc_ctor_sort[j]);
     if (!strcmp(sort, "Term")) { out[0] = a; return 1; }
     if (!strcmp(sort, "Unit")) return 0;
     for (uint32_t i = 0; i < a->n && i < cap; i++) out[i] = a->k[i];
@@ -294,14 +294,14 @@ static bool same_node(const Node *a, const Node *b) {
 static void run_file(const char *path) {
     char *text = slurp(path);
     const char *p = text;
-    Node **rows = NULL;
-    size_t nrows = 0, cap = 0;
+    Node **atoms = NULL;
+    size_t natoms = 0, cap = 0;
     for (Node *x; (x = parse(&p));) {
-        if (nrows == cap) { cap = cap ? 2 * cap : 64; rows = realloc(rows, cap * sizeof *rows); if (!rows) exit(2); }
-        rows[nrows++] = x;
+        if (natoms == cap) { cap = cap ? 2 * cap : 64; atoms = realloc(atoms, cap * sizeof *atoms); if (!atoms) exit(2); }
+        atoms[natoms++] = x;
     }
-    for (size_t r = 0; r < nrows; r++) {
-        Node *x = rows[r];
+    for (size_t r = 0; r < natoms; r++) {
+        Node *x = atoms[r];
         if (x->kind != N_LIST || !x->n) continue;
         if (is_sym(x->kid[0], "out-of-domain") && x->n == 3) {
             printf("out of domain: %s: %s\n", x->kid[1]->kid[0]->text, x->kid[2]->kind == N_STR ? x->kid[2]->text : "");
@@ -310,8 +310,8 @@ static void run_file(const char *path) {
         }
         if (is_sym(x->kid[0], "petta-answers") && x->n >= 2) {
             bool excluded = false;
-            for (size_t q = 0; q < nrows && !excluded; q++)
-                if (is_sym(rows[q]->kid[0], "out-of-domain") && rows[q]->n == 3 && same_node(rows[q]->kid[1], x->kid[1])) excluded = true;
+            for (size_t q = 0; q < natoms && !excluded; q++)
+                if (is_sym(atoms[q]->kid[0], "out-of-domain") && atoms[q]->n == 3 && same_node(atoms[q]->kid[1], x->kid[1])) excluded = true;
             if (!excluded) check_call(x->kid[1], x->kid + 2, x->n - 2, 1);
             continue;
         }
@@ -325,8 +325,8 @@ static void run_file(const char *path) {
             free(call.kid);
         }
     }
-    for (size_t r = 0; r < nrows; r++) node_free(rows[r]);
-    free(rows);
+    for (size_t r = 0; r < natoms; r++) node_free(atoms[r]);
+    free(atoms);
     free(text);
 }
 

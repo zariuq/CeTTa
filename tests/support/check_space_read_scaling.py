@@ -7,8 +7,8 @@ A drain takes one job at a time and records it done, as an MM2 rule set or a
 work queue does: by transform (native and authored), and by a loop over
 `once` of a match.  Each firing reads the first job, removes it and adds a
 record.  At two sizes, each drain answers every job, and its work per firing
-stays within a bound that does not depend on the size: the candidate rows
-its reads offer, the rows contractions of removed rows move, and the rows
+stays within a bound that does not depend on the size: the candidate atoms
+its reads offer, the atoms contractions of removed atoms move, and the atoms
 copied for readers pinned to the space when it changed.  A read that
 prepared every candidate, a contraction per removal, or a reader copying the
 space per removal, makes one of them grow with the space.
@@ -17,19 +17,19 @@ Keyed shapes run at sizes on both sides of the one at which a space forms
 relations, in PeTTa and in HE: a key that stands after a variable, read,
 taken and removed in a full priority space, and a number as the key in HE,
 which the space's general indexes select where the order's front does not;
-a keyed take drain beside one row no search of the order places (a list
+a keyed take drain beside one atom no search of the order places (a list
 value with an open tail, a partial application) or places without a key (70
 variables, a variable 600 deep); and takes of stored atoms that hold a
-variable.  A read that walked every row of its front, a search that gave up
+variable.  A read that walked every atom of its front, a search that gave up
 for one stranger, or a take that gathered its whole front, exceeds a bound.
 
 Readers of a priority space that stay open across removals and additions
-walk its order once: the rows an ordered walk reaches or passes stay within
-a bound per row of the space.  An outer reader removing what it reads with
-an inner reader doing the same over other rows; and one reader that, at its
-first answer, removes the rows it has yet to read and adds as many that
-stand after them.  A walk that began again from its last row at each step
-passed the removed or the added rows once per step.
+walk its order once: the atoms an ordered walk reaches or passes stay within
+a bound per atom of the space.  An outer reader removing what it reads with
+an inner reader doing the same over other atoms; and one reader that, at its
+first answer, removes the atoms it has yet to read and adds as many that
+stand after them.  A walk that began again from its last atom at each step
+passed the removed or the added atoms once per step.
 """
 import os
 import subprocess
@@ -39,18 +39,18 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SIZES = (300, 1200)
 BOUNDS = {
-    # Rows a read by head is offered.
-    "space-head-index-row": 8,
-    # Rows an ordered walk reaches before the row it answers with, and the
-    # comparisons of its searches: a walk from the least row, or candidates
+    # Atoms a read by head is offered.
+    "space-head-index-occurrence": 8,
+    # Atoms an ordered walk reaches before the atom it answers with, and the
+    # comparisons of its searches: a walk from the least atom, or candidates
     # gathered and sorted at each read, grows with the space.
-    "space-order-walk-row": 8,
+    "space-order-walk-occurrence": 8,
     "space-order-compare": 400,
     "match-native-candidates": 8,
-    "space-mark-settle-row": 8,
-    "space-pinned-occurrences-detached-row": 0,
-    "space-order-copy-row": 0,
-    "space-stable-mask-source-row": 8,
+    "space-mark-settle-occurrence": 8,
+    "space-pinned-occurrences-detached-occurrence": 0,
+    "space-order-copy-occurrence": 0,
+    "space-stable-mask-source-occurrence": 8,
 }
 # Drains whose reads by head are not bounded per firing, with the reason.
 # The authored library is ordinary MeTTa and lists every match of a source
@@ -58,8 +58,8 @@ BOUNDS = {
 # every candidate before it validates any (the library's rule, which the
 # native engine keeps), so each call reads every job.
 UNBOUNDED = {
-    "authored transform": ("space-head-index-row",),
-    "transform with a computed source": ("space-head-index-row",),
+    "authored transform": ("space-head-index-occurrence",),
+    "transform with a computed source": ("space-head-index-occurrence",),
 }
 # Work that must not grow with the drain at all.
 ONCE = {
@@ -146,17 +146,17 @@ STRIPPED_WALK = """!(bind! &p (new-space priority))
 !(- (space-len &p) 2)
 """
 
-# name, program, the atoms added per unit of size, bounds per row
+# name, program, the atoms added per unit of size, bounds per atom
 WALKS = (
     ("nested readers removing what they read", NESTED_WALK,
      lambda i: ("!(add-atom &p (a %d))" % i, "!(add-atom &p (z %d))" % i)),
-    ("a reader whose unread rows are removed and others added", STRIPPED_WALK,
+    ("a reader whose unread atoms are removed and others added", STRIPPED_WALK,
      lambda i: ("!(add-atom &p (b %d))" % i,)),
 )
 WALK_BOUNDS = {
-    "space-order-walk-row": 12,
-    "space-pinned-occurrences-detached-row": 0,
-    "space-order-copy-row": 0,
+    "space-order-walk-occurrence": 12,
+    "space-pinned-occurrences-detached-occurrence": 0,
+    "space-order-copy-occurrence": 0,
 }
 
 # The once-match loop on a space that also holds as many atoms headed by a
@@ -186,12 +186,12 @@ COMPOSITE = """!(import! &self (library lib_transform))
 COMPOSITE_FULL = COMPOSITE.replace("(new-space priority)", "(new-space priority full)")
 
 # Reads, takes and removals keyed in ways the order's front does not decide,
-# and drains beside rows no search of the order places.  Each fills its own
+# and drains beside atoms no search of the order places.  Each fills its own
 # store, on both sides of the size at which a space forms relations, and
 # answers its size twice.
 KEYED_SIZES = (1200, 5000)
 FILL_LATE = "(= (fill $n) (if (== $n 0) done (let $_ (add-atom &p (k a $n)) (fill (- $n 1)))))"
-# A key after a variable, (k $y K): a full space's indexes find its one row.
+# A key after a variable, (k $y K): a full space's indexes find its one atom.
 LATE_MATCH = """!(bind! &p (new-space priority full))
 """ + FILL_LATE + """
 (= (probe $k $hits) (if (== $k 0) $hits (let $r (collapse (once (match &p (k $y $k) $y))) (probe (- $k 1) (+ $hits (size-atom $r))))))
@@ -215,7 +215,7 @@ LATE_REMOVE = """!(bind! &p (new-space priority full))
 !(let $_ (strip {size}) (+ {size} (space-len &p)))
 """
 # The same read in a full space holding lists stored as cons cells: the
-# general indexes take such a row as standing for anything at its place, so
+# general indexes take such an atom as standing for anything at its place, so
 # they keep serving the read however many there are.
 LATE_MATCH_ODD = """!(bind! &p (new-space priority full))
 """ + FILL_LATE + """
@@ -227,7 +227,7 @@ LATE_MATCH_ODD = """!(bind! &p (new-space priority full))
 !(- (space-len &p) {count})
 """
 # A number as the key: HE compares numbers by value, so the order's front
-# ends before it and the indexes find the row.
+# ends before it and the indexes find the atom.
 NUMERIC = """!(bind! &p (new-space priority full))
 (= (fill $n) (if (== $n 0) done (let* (($_ (add-atom &p (a $n))) ($_2 (add-atom &p (job $n)))) (fill (- $n 1)))))
 (= (probe $k $hits) (if (== $k 0) $hits (let $r (collapse (once (match &p (job $k) $k))) (probe (- $k 1) (+ $hits (size-atom $r))))))
@@ -235,7 +235,7 @@ NUMERIC = """!(bind! &p (new-space priority full))
 !(probe {size} 0)
 !(- (space-len &p) {size})
 """
-# The keyed take drain beside one row no search of the order places, or
+# The keyed take drain beside one atom no search of the order places, or
 # places without an ordering key.
 STRANGER = """!(import! &self (library lib_transform))
 !(bind! &p (new-space {kind}))
@@ -254,8 +254,8 @@ STRANGERS = {
     "a list value with an open tail": "!(let $l (cons 1 $t) (add-atom &p (zz $l)))",
     "a partial application": "!(let $f (+ 1) (add-atom &p (zz $f $x)))",
 }
-# Odd rows in counts with no limit: lists stored as cons cells (an open
-# tail, an improper end, a rest where a list ends inside a row of the very
+# Odd atoms in counts with no limit: lists stored as cons cells (an open
+# tail, an improper end, a rest where a list ends inside an atom of the very
 # head the drain reads), partial applications.  Each count is added by a
 # loop before the drain; the work per read must not grow with the count.
 ODD_COUNTS = (1, 17, 100, 1000)
@@ -264,7 +264,7 @@ ODD_FORMS = {
         "(let $l (cons-atom $n $t) (add-atom &p (zz $l)))",
     "lists with an improper end":
         "(let $l (cons-atom $n b) (add-atom &p (zz $l)))",
-    "lists ending in a rest inside rows of the drained head":
+    "lists ending in a rest inside atoms of the drained head":
         "(let $l (cons-atom $n $t) (add-atom &p (job $l extra)))",
     "partial applications":
         "(let $f (+ $n) (add-atom &p (zz $f $x)))",
@@ -313,12 +313,12 @@ KEYED = (
     for kind in ("priority", "priority full")
 )
 KEYED_BOUNDS = {
-    "space-order-walk-row": 8,
+    "space-order-walk-occurrence": 8,
     "space-order-compare": 400,
     "match-native-candidates": 8,
-    "space-head-index-row": 8,
-    "space-pinned-occurrences-detached-row": 0,
-    "space-order-copy-row": 0,
+    "space-head-index-occurrence": 8,
+    "space-pinned-occurrences-detached-occurrence": 0,
+    "space-order-copy-occurrence": 0,
 }
 
 DRAINS = (
@@ -394,9 +394,9 @@ def main():
                         print(f"FAIL: {name} drain of {size}: {counter} {value} "
                               f"exceeds {bound} in all")
                         failed = True
-        for name, source, rows in WALKS:
+        for name, source, atoms in WALKS:
             for size in SIZES:
-                adds = "\n".join(line for i in range(1, size + 1) for line in rows(i))
+                adds = "\n".join(line for i in range(1, size + 1) for line in atoms(i))
                 path = os.path.join(work, f"walk_{size}.metta")
                 with open(path, "w") as f:
                     f.write(source.format(adds=adds, size=size, last=size))
@@ -407,20 +407,20 @@ def main():
                                    timeout=600)
                 answers = [l for l in p.stdout.splitlines() if l != "true"]
                 if p.returncode != 0 or answers[-2:] != [str(size), str(size)]:
-                    print(f"FAIL: {name}, {size} rows: answered {answers[-2:]}")
+                    print(f"FAIL: {name}, {size} atoms: answered {answers[-2:]}")
                     failed = True
                     continue
                 found = counters(p.stdout + p.stderr)
                 for counter, bound in WALK_BOUNDS.items():
                     value = found.get(counter, 0)
                     if value > bound * size:
-                        print(f"FAIL: {name}, {size} rows: {counter} {value} "
-                              f"exceeds {bound} per row")
+                        print(f"FAIL: {name}, {size} atoms: {counter} {value} "
+                              f"exceeds {bound} per atom")
                         failed = True
                 for counter, bound in ONCE.items():
                     value = found.get(counter, 0)
                     if value > bound:
-                        print(f"FAIL: {name}, {size} rows: {counter} {value} "
+                        print(f"FAIL: {name}, {size} atoms: {counter} {value} "
                               f"exceeds {bound} in all")
                         failed = True
         for name, lang, source in KEYED:
@@ -436,31 +436,31 @@ def main():
                 answers = [l.strip("[]") for l in p.stdout.splitlines()
                            if l not in ("true", "[()]", "()", "[done]", "done")]
                 if p.returncode != 0 or answers[-2:] != [str(size), str(size)]:
-                    print(f"FAIL: {name}, {size} rows: answered {answers[-2:]}")
+                    print(f"FAIL: {name}, {size} atoms: answered {answers[-2:]}")
                     failed = True
                     continue
                 found = counters(p.stdout + p.stderr)
                 for counter, bound in KEYED_BOUNDS.items():
                     value = found.get(counter, 0)
                     if value > bound * size:
-                        print(f"FAIL: {name}, {size} rows: {counter} {value} "
+                        print(f"FAIL: {name}, {size} atoms: {counter} {value} "
                               f"exceeds {bound} per read")
                         failed = True
                 for counter, bound in ONCE.items():
                     value = found.get(counter, 0)
                     if value > bound:
-                        print(f"FAIL: {name}, {size} rows: {counter} {value} "
+                        print(f"FAIL: {name}, {size} atoms: {counter} {value} "
                               f"exceeds {bound} in all")
                         failed = True
         if failed:
             return 1
     print(f"PASS: {len(KEYED)} keyed shapes (a key after a variable read, taken "
           f"and removed; a number as the key in HE; keyed take drains beside a "
-          f"keyless row and beside 1 to 1,000 lists stored as cells or partial "
+          f"keyless atom and beside 1 to 1,000 lists stored as cells or partial "
           f"applications; takes of atoms holding a variable) take bounded work "
-          f"per read at {KEYED_SIZES[0]} and {KEYED_SIZES[1]} rows")
+          f"per read at {KEYED_SIZES[0]} and {KEYED_SIZES[1]} atoms")
     print(f"PASS: {len(WALKS)} walks of a priority space by readers open across "
-          f"removals and additions pass a bounded number of rows per row")
+          f"removals and additions pass a bounded number of atoms per atom")
     print(f"PASS: {len(DRAINS)} drains (by transform into a space and answering "
           f"its caller, with a computed source, as authored, by a once-match loop, "
           f"by one reader removing what it reads, and of a priority space, strict "

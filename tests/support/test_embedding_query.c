@@ -371,11 +371,11 @@ static void effects_and_cancel(cetta_engine_t *engine) {
 
 static void compare_ordinary(cetta_engine_t *engine) {
     cetta_result_t *setup = document(engine,
-        "(row 4) (row 8) (= (pick) 5) (= (pick) 5) (= (pick) 9) (= (echo $x) $x)");
+        "(atom 4) (atom 8) (= (pick) 5) (= (pick) 5) (= (pick) 9) (= (echo $x) $x)");
     cetta_embed_result_release(setup);
     const char *sources[] = {
         "(+ 1 2)", "(if (== 1 1) 7 8)", "(let $x (superpose (1 2)) (+ $x 10))",
-        "(match &self (row $x) $x)", "(collapse (superpose (1 2 2)))",
+        "(match &self (atom $x) $x)", "(collapse (superpose (1 2 2)))",
         "(unknown (+ 1 2))", "(catch (/ 1 0))", "(/ 1 0)",
         "(Error data reason)", "(echo (superpose (1 2 2)))", "(pick)",
         "(superpose ())", "(head-atom (a b))", "(if false a b)",

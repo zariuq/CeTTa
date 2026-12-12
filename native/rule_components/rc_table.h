@@ -25,10 +25,10 @@
 
 void rc_table_init(uint16_t table, uint16_t leaf, uint16_t node, uint16_t none);
 uint16_t rc_table_ctor(void);
-T *rc_table_get(T *tb, T *n);
-T *rc_table_put(T *tb, T *c);
-T *rc_table_set(T *tb, T *n, T *c);
-T *rc_table_next(T *tb);
+RC_COLD T *rc_table_get(T *tb, T *n);
+RC_COLD T *rc_table_put(T *tb, T *c);
+RC_COLD T *rc_table_set(T *tb, T *n, T *c);
+RC_COLD T *rc_table_next(T *tb);
 T *rc_table_empty(void);
 void rc_table_reset(void);                              /* frees every array (a run's end) */
 void rc_table_roots(int major, T *(*evac)(T *x));       /* rc_extra_roots_hook */

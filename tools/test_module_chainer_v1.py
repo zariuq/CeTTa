@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import shutil
 
 from gslt2parse_schema_v1 import Symbol, StringLiteral, Variable, parse_sexprs, render
 from module_chainer_v1 import export_rules, render_metta
@@ -16,7 +15,9 @@ from test_module_values_v1 import reader_load
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from petta_chainer_compat import load_manifest, materialize_sources, materialize_executable
+from petta_chainer_compat import archive_tree, load_manifest, manifest_file
+
+MANIFEST = ROOT / "tests/petta/chainer_compat/manifest.json"
 
 
 def exported(binary, reader, output, theory):
@@ -44,13 +45,11 @@ def exported(binary, reader, output, theory):
     return values[0]
 
 
-def controls(binary, reader, output, chainer, petta):
-    image = output / "chainer-sources"
-    image.mkdir(parents=True, exist_ok=True)
-    manifest = load_manifest(ROOT / "tests/petta/chainer_compat/manifest.json")
-    materialize_sources(image, manifest, chainer, petta)
-    shutil.copyfile(ROOT / "lib/petta/langdef.metta", image / "lib/langdef.metta")
-    image_binary = materialize_executable(binary, image)
+def controls(binary, reader, output, chainer):
+    manifest = load_manifest(MANIFEST)
+    image = archive_tree(chainer, manifest["chainer"]["revision"], output / "chainer-sources",
+                         manifest["chainer"]["subtree"])
+    prelude = manifest_file(MANIFEST, manifest["cetta"]["prelude"], "prelude")
     views = {name: exported(binary, reader, output, name)
              for name in ("Together", "DuplicatePaths", "NamedZero", "Combined")}
     calls = []
@@ -79,8 +78,8 @@ def controls(binary, reader, output, chainer, petta):
     source = image / "module-chainer.metta"
     source.write_text(program)
     env = dict(os.environ, CETTA_PETTA_SEARCH_MACHINE="1", PYTHONDONTWRITEBYTECODE="1")
-    completed = subprocess.run([str(image_binary), "--lang", "petta", "--profile", "extended",
-        "--space-engine", "native", str(source)], cwd=image, env=env,
+    completed = subprocess.run([str(binary), "--lang", "petta", "--profile", manifest["cetta"]["profile"],
+        "--space-engine", "native", str(prelude), str(source)], cwd=image, env=env,
         capture_output=True, text=True, timeout=300)
     (output / "chainer.stdout").write_text(completed.stdout)
     (output / "chainer.stderr").write_text(completed.stderr)
@@ -113,12 +112,11 @@ def main():
     parser.add_argument("--cetta", type=Path, required=True)
     parser.add_argument("--reader-artifact", type=Path)
     parser.add_argument("--chainer-root", type=Path, required=True)
-    parser.add_argument("--petta-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     controls(args.cetta.resolve(), args.reader_artifact.resolve() if args.reader_artifact else None, args.output.resolve(),
-             args.chainer_root.resolve(), args.petta_root.resolve())
+             args.chainer_root.resolve())
 
 
 if __name__ == "__main__":

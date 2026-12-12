@@ -1,0 +1,49 @@
+(cesta ownership-unit/1
+  (check-unit)
+
+  ;; The authority-token witness is used locally before copying out scalars.
+  (record SpaceReadToken (field space (borrow read nullable)))
+  (record CettaNikDirectAuthorityV1
+    (field alias (static nullable))
+    (field system_id (static nullable)))
+  (record CettaHeCollectionContractV1 (field name (static nullable)))
+  (record CettaHeSearchStrategyContractV1 (field name (static nullable)))
+
+  (unchecked space_global_mutation_epoch
+    (obligation "Loads the atomic global Space mutation epoch."))
+  (foreign space_read_token
+    (opaque 0)
+    (returns-record ((space) (borrow 0)))
+    (obligation "Captures the revision and the identity of the supplied live space."))
+  (foreign space_read_token_matches_live_space
+    (opaque 1)
+    (obligation "Checks the token against the independently live supplied space."))
+  (foreign cetta_nik_direct_authority_v1_is_valid
+    (nullable 0)
+    (obligation "Inspects immutable authority metadata for the duration of the call."))
+  (foreign cetta_nik_direct_authority_v1_token
+    (nullable 0) (nullable 2) (nullable 3)
+    (initializes 3 when-true)
+    (obligation "Writes a plain-data token into the output on success and retains no references."))
+  (foreign cetta_nik_direct_authority_token_v1_equal
+    (obligation "Compares two plain-data authority tokens by value."))
+
+  (unchecked (cetta_he_typing_core_direct_service_v1_is_valid
+              cetta_he_profiled_type_inference_direct_service_v1_is_valid
+              cetta_he_inference_contract_v1
+              cetta_he_inference_contracts_v1_are_valid
+              cetta_he_search_strategy_contract_v1
+              cetta_he_search_strategy_contracts_v1_are_valid)
+    (obligation "Inspects static immutable metadata and returns only scalars or references to that storage."))
+  (function he_direct_authority_token
+    (opaque 1) (nullable 1) (nullable 3))
+  (unchecked cetta_he_typing_core_direct_authority_token_v1
+    (opaque 0) (nullable 0) (nullable 2) (initializes 2 when-true)
+    (obligation "Calls checked he_direct_authority_token with the address of a static const descriptor."))
+  (function cetta_he_typing_core_direct_authority_token_v1_is_current
+    (nullable 0) (opaque 1) (nullable 1))
+  (unchecked cetta_he_profiled_type_inference_direct_authority_token_v1
+    (opaque 0) (nullable 0) (nullable 2) (initializes 2 when-true)
+    (obligation "Calls checked he_direct_authority_token with the address of a static const descriptor."))
+  (function cetta_he_profiled_type_inference_direct_authority_token_v1_is_current
+    (nullable 0) (opaque 1) (nullable 1)))

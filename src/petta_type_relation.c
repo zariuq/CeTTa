@@ -28,7 +28,7 @@ typedef struct PettaTypeResourceScope {
     CettaEvalCStackBoundary stack;
     CettaEvalCompletion completion;
     struct PettaTypeResourceScope *parent;
-    /* PeTTa's ai profile (sealed sorts): a function's rows type the answers
+    /* PeTTa's ai profile (sealed sorts): a function's atoms type the answers
      * of its calls and never an application of it, which has its tuple
      * type.  Read once per query. */
     bool sealed;
@@ -57,8 +57,8 @@ static bool petta_type_sealed(void) {
     return g_petta_type_resource_scope && g_petta_type_resource_scope->sealed;
 }
 
-/* Whether the application headed by HEAD is typed by no row of HEAD: under
- * sealed sorts, HEAD names a function, whose rows type its calls' answers
+/* Whether the application headed by HEAD is typed by no atom of HEAD: under
+ * sealed sorts, HEAD names a function, whose atoms type its calls' answers
  * only. */
 static bool petta_type_head_sealed(Space *space, const Atom *head) {
     return head && head->kind == ATOM_SYMBOL && petta_type_sealed() &&
@@ -83,7 +83,7 @@ typedef struct {
 } PeTTaTypeFact;
 
 /* The intrinsic service has one PeTTa authority in every profile but ai,
- * whose sealed sorts type no application of a function by its rows; the
+ * whose sealed sorts type no application of a function by its atoms; the
  * facts are kept apart by that mode.  They are private to the executing
  * thread and the request arena's allocation epoch. Source pointers come
  * from that arena or hash-cons storage; any hash-cons reclamation
@@ -159,12 +159,11 @@ static bool petta_type_fact_key(Space *space, Arena *arena, Atom *subject,
         petta_type_facts.enabled = !reference || strcmp(reference, "1") != 0;
         petta_type_facts.configured = true;
     }
-    SpaceTheoryView theory_view = space_theory_view_borrow(space);
     if (!petta_type_facts.enabled ||
         !petta_type_fact_operand(arena, subject) ||
         (target && target->kind != ATOM_VAR &&
          !petta_type_fact_operand(arena, target)) ||
-        !space_theory_view_type_annotations_symbol_only(&theory_view))
+        !space_type_subjects_are_symbols(space))
         return false;
     uint64_t hashcons_epoch = hashcons_reclamation_epoch();
     if (hashcons_epoch == UINT64_MAX) {
@@ -460,8 +459,10 @@ static bool petta_type_list_elements(
 static bool petta_type_push_declared(
     Space *space, Arena *arena, Atom *subject, PeTTaTypeList *out) {
     Atom **declared = NULL;
-    uint32_t count = space_get_subject_declared_types(
-        space, arena, subject, &declared);
+    /* An open subject can bind its own variables only in a relational query. */
+    SpaceTypeReading reading = subject && !atom_has_vars(subject)
+        ? SPACE_TYPES_SCHEMATIC_DISTINCT : SPACE_TYPES_WRITTEN_DISTINCT;
+    uint32_t count = space_declared_types(space, reading, arena, subject, &declared);
     bool ok = true;
     for (uint32_t i = 0u; ok && i < count; i++)
         ok = petta_type_list_push(out, declared[i]);
@@ -546,8 +547,8 @@ static bool petta_type_function_answers(
     Atom *head = frame->length > 0u ? frame->elements[0] : NULL;
     if (head && head->kind != ATOM_VAR && !petta_type_head_sealed(space, head)) {
         Atom **declared = NULL;
-        uint32_t count = space_get_declared_types(
-            space, arena, head, &declared);
+        uint32_t count = space_declared_types(
+            space, SPACE_TYPES_WRITTEN_DISTINCT, arena, head, &declared);
         bool ok = true;
         for (uint32_t i = 0u; ok && i < count; i++) {
             Atom *type = declared[i];
@@ -568,7 +569,7 @@ static bool petta_type_function_answers(
     return true;
 }
 
-/* Complete a list after its function trial: structural rows only when that
+/* Complete a list after its function trial: structural atoms only when that
  * trial was answerless, followed by the subject's declarations. */
 static bool petta_type_list_answers(
     Space *space, Arena *arena, const PeTTaTypeFrame *frame,
@@ -585,17 +586,17 @@ static bool petta_type_list_answers(
         }
         uint32_t *indices = length ? calloc((size_t)length, sizeof(*indices))
                                    : NULL;
-        Atom **row = length ? malloc(sizeof(*row) * (size_t)length) : NULL;
-        if (length && (!indices || !row)) {
+        Atom **atoms = length ? malloc(sizeof(*atoms) * (size_t)length) : NULL;
+        if (length && (!indices || !atoms)) {
             free(indices);
-            free(row);
+            free(atoms);
             return false;
         }
         bool ok = true;
         for (uint64_t produced = 0u; ok && produced < total; produced++) {
             for (CettaExprIndex i = 0u; i < length; i++)
-                row[i] = frame->element_types[i].items[indices[i]];
-            ok = petta_type_list_push(out, atom_expr(arena, row, length));
+                atoms[i] = frame->element_types[i].items[indices[i]];
+            ok = petta_type_list_push(out, atom_expr(arena, atoms, length));
             for (CettaExprIndex i = length; i > 0u; i--) {
                 if (++indices[i - 1u] < frame->element_types[i - 1u].length)
                     break;
@@ -603,7 +604,7 @@ static bool petta_type_list_answers(
             }
         }
         free(indices);
-        free(row);
+        free(atoms);
         if (!ok)
             return false;
     }
@@ -764,11 +765,11 @@ static bool petta_type_answers_fresh(
     return ok;
 }
 
-/* A supplied closed row already fixes its spine. Query its elements with
+/* A supplied closed atom already fixes its spine. Query its elements with
  * their actual requirements, keeping deterministic positions iterative. */
 static bool petta_type_bound_elements(
     Space *space, Arena *arena, Atom *const *elements, CettaExprLen length,
-    Atom *row, CettaExprIndex index, Bindings *bindings, PeTTaTypeList *out) {
+    Atom *atom, CettaExprIndex index, Bindings *bindings, PeTTaTypeList *out) {
     while (index < length) {
         Atom *subject = bindings_apply_if_vars(bindings, arena, elements[index]);
         if (!subject)
@@ -780,14 +781,14 @@ static bool petta_type_bound_elements(
             index++;
             continue;
         }
-        Atom *formal = bindings_apply_if_vars(bindings, arena, row->expr.elems[index]);
+        Atom *formal = bindings_apply_if_vars(bindings, arena, atom->expr.elems[index]);
         PeTTaTypeList answers = {0};
         if (!formal || !petta_type_answers_bound(
                 space, arena, subject, formal, &answers)) {
             free(answers.items);
             return false;
         }
-        /* The row trial is private to this branch. Keep its refined store
+        /* The atom trial is private to this branch. Keep its refined store
          * for a singleton; each of several answers still gets its own copy. */
         if (answers.length == 1u) {
             bool matched = match_atoms(answers.items[0], formal, bindings, arena);
@@ -805,13 +806,13 @@ static bool petta_type_bound_elements(
                 ok = false;
             else if (match_atoms(answers.items[i], formal, &trial, arena))
                 ok = petta_type_bound_elements(
-                    space, arena, elements, length, row, index + 1u, &trial, out);
+                    space, arena, elements, length, atom, index + 1u, &trial, out);
             bindings_free(&trial);
         }
         free(answers.items);
         return ok;
     }
-    return petta_type_list_push(out, bindings_apply_if_vars(bindings, arena, row));
+    return petta_type_list_push(out, bindings_apply_if_vars(bindings, arena, atom));
 }
 
 /* maplist constructs one output cell before querying that element. An
@@ -991,7 +992,8 @@ static Atom *petta_type_walk_declaration(Space *space, Arena *arena,
             return heads[i].declaration;
     }
     Atom **declared = NULL;
-    uint32_t found = space_get_declared_types(space, arena, head, &declared);
+    uint32_t found = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, arena, head, &declared);
     Atom *declaration = found == 1u ? declared[0] : NULL;
     free(declared);
     if (*count < PETTA_TYPE_WALK_HEADS) {
@@ -1014,10 +1016,9 @@ static Atom *petta_type_walk_declaration(Space *space, Arena *arena,
  * which decides every other case, failures included. */
 static bool petta_type_walk_once(Space *space, Arena *arena, Atom *subject,
                                  Atom *target) {
-    SpaceTheoryView theory_view = space_theory_view_borrow(space);
     if (!subject || subject->kind != ATOM_EXPR || atom_has_vars(subject) ||
         !target || atom_has_vars(target) || target->kind == ATOM_VAR ||
-        !space_theory_view_type_annotations_symbol_only(&theory_view))
+        !space_type_subjects_are_symbols(space))
         return false;
     PettaTypeWalkHead heads[PETTA_TYPE_WALK_HEADS];
     uint32_t head_count = 0u;
@@ -1233,8 +1234,8 @@ static bool petta_type_answers_bound_uncached(
             if (length > 0u && elements[0]->kind != ATOM_VAR &&
                 !petta_type_head_sealed(space, elements[0])) {
                 Atom **declared = NULL;
-                uint32_t count = space_get_declared_types(
-                    space, arena, elements[0], &declared);
+                uint32_t count = space_declared_types(
+                    space, SPACE_TYPES_WRITTEN_DISTINCT, arena, elements[0], &declared);
                 for (uint32_t i = 0u; ok && i < count; i++) {
                     PettaTypeCall call;
                     if (!petta_type_call_open(declared[i], length - 1u, &call))
@@ -1270,18 +1271,18 @@ static bool petta_type_answers_bound_uncached(
             free(candidates.items);
             candidates = (PeTTaTypeList){0};
             if (ok && tuple_possible && !function_present) {
-                /* Matching fresh private fields against an ordinary row
+                /* Matching fresh private fields against an ordinary atom
                  * only aliases them to its requirements. Use those fields
                  * directly; the child queries still refine shared caller
                  * variables and retain every ordered alternative. Other
                  * representations keep their normal shape unification. */
-                bool direct_row = target->kind == ATOM_EXPR &&
+                bool direct_atom = target->kind == ATOM_EXPR &&
                     target->expr.len == length && !atom_is_list_form(target) &&
                     !petta_semantics_is_open_cons_value(target) &&
                     atom_petta_value_representation(target) == PETTA_VALUE_ORDINARY;
                 Bindings bindings;
                 bindings_init(&bindings);
-                ok = direct_row
+                ok = direct_atom
                     ? petta_type_bound_elements(
                         space, arena, frame.elements, length, target, 0u, &bindings, out)
                     : petta_type_bound_spine(
@@ -1406,8 +1407,9 @@ static bool petta_type_inert_subject(Space *space, Atom *atom,
         return true;
     case ATOM_GROUNDED:
         return true;
-    case ATOM_SYMBOL:
-        return !space_type_annotation_may_match_subject(space, atom);
+    case ATOM_SYMBOL: {
+        return !space_declaration_may_match_subject(space, atom);
+    }
     case ATOM_EXPR:
         if (!petta_type_inert_tuple(atom))
             return false;

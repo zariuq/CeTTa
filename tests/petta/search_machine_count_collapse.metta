@@ -71,7 +71,7 @@
 !(catch (length (collapse (counted-control-choice))))
 
 ; A ground conjunction leg contributes its exact occurrence multiplicity to
-; the surrounding count.  Alpha's duplicated guard and the three tail rows
+; the surrounding count.  Alpha's duplicated guard and the three tail atoms
 ; therefore denote six answers; beta is pruned by the absent ground guard.
 !(length
    (collapse
@@ -83,7 +83,7 @@
 
 ; A computed template is not a one-datum producer.  It retains the ordinary
 ; conjunction path and its zero outcomes rather than inheriting the count
-; weight merely from the matching rows.
+; weight merely from the matching atoms.
 !(length
    (collapse
      (match &self

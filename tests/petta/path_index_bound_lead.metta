@@ -58,7 +58,7 @@
 !(sort-atom (collapse (match &self (k b $v) $v)))
 !(collapse (match &self (num 3 $v) $v))
 !(collapse (match &self (num 3 $v) $v))
-; Removal by marks: the lookups skip the marked rows.
+; Removal by marks: the lookups skip the marked atoms.
 !(remove-atom &self (k a 3))
 !(sort-atom (collapse (match &self (k a $v) $v)))
 !(remove-atom &self (num 3 v3))

@@ -19,9 +19,9 @@ typedef struct {
     uint32_t invocation;
 } ModuleAssemblyV1;
 
-static Atom *presentation(ModuleAssemblyV1 *a, Atom *rows, Atom *families, Atom *sources) {
+static Atom *presentation(ModuleAssemblyV1 *a, Atom *atoms, Atom *families, Atom *sources) {
     Atom *fields[] = {a->root, atom_symbol(a->work.arena,
-        a->policy == CETTA_GSLT_ORIGIN_COHERENT_V1 ? "OriginCoherentV1" : "OriginViewV1"), rows, families, sources};
+        a->policy == CETTA_GSLT_ORIGIN_COHERENT_V1 ? "OriginCoherentV1" : "OriginViewV1"), atoms, families, sources};
     return module_make_v1(a->work.arena, "ModulePresentationV1", fields, 5u);
 }
 
@@ -39,15 +39,15 @@ done:
     module_clear_v1(&l); module_clear_v1(&r); return out;
 }
 
-static bool entries(ModuleAssemblyV1 *a, Atom *value, ModuleValuesV1 *rows) {
+static bool entries(ModuleAssemblyV1 *a, Atom *value, ModuleValuesV1 *records) {
     if (!module_form_v1(value, "ModulePresentationV1", 5u) ||
         !atom_is_symbol(value->expr.elems[2], a->policy == CETTA_GSLT_ORIGIN_COHERENT_V1 ? "OriginCoherentV1" : "OriginViewV1"))
         return module_fail_v1(&a->work, "presentation-policy", "Expected a presentation with the selected origin policy.");
-    if (!module_unlist_v1(&a->work, value->expr.elems[3], rows)) return false;
-    for (size_t i = 0; i < rows->len; ++i) {
-        Atom *row = rows->items[i];
-        if (!module_form_v1(row, "ModuleEntryV1", 3u) || !module_form_v1(row->expr.elems[1], "SyntaxOriginV1", 2u) ||
-            !module_string_v1(row->expr.elems[1]->expr.elems[1]) || !module_string_v1(row->expr.elems[1]->expr.elems[2]))
+    if (!module_unlist_v1(&a->work, value->expr.elems[3], records)) return false;
+    for (size_t i = 0; i < records->len; ++i) {
+        Atom *atom = records->items[i];
+        if (!module_form_v1(atom, "ModuleEntryV1", 3u) || !module_form_v1(atom->expr.elems[1], "SyntaxOriginV1", 2u) ||
+            !module_string_v1(atom->expr.elems[1]->expr.elems[1]) || !module_string_v1(atom->expr.elems[1]->expr.elems[2]))
             return module_fail_v1(&a->work, "malformed-entry", "Expected origin-bearing module declarations.");
     }
     return true;
@@ -57,14 +57,14 @@ static Atom *entry_key(ModuleAssemblyV1 *a, Atom *body, Atom *site) {
     static const char *typed[] = {"ModuleCoreTypeV1", "ModuleCoreTermV1", "ModuleCoreEquationV1", "ModuleCoreRewriteV1"};
     static const char *groups[] = {"ModuleTypeKeyV1", "ModuleTermKeyV1", "ModuleEquationKeyV1", "ModuleRewriteKeyV1"};
     for (size_t i = 0; i < 4u; ++i) if (module_form_v1(body, typed[i], 1u)) {
-        Atom *row = body->expr.elems[1];
-        if (!row || row->kind != ATOM_EXPR || row->expr.len < 2u) return NULL;
+        Atom *atom = body->expr.elems[1];
+        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len < 2u) return NULL;
         if (i == 1u) {
-            if (!module_form_v1(row, "GrammarRuleV2", 6u)) return NULL;
-            Atom *fields[] = {row->expr.elems[1], row->expr.elems[2], site};
+            if (!module_form_v1(atom, "GrammarRuleV2", 6u)) return NULL;
+            Atom *fields[] = {atom->expr.elems[1], atom->expr.elems[2], site};
             return module_make_v1(a->work.arena, groups[i], fields, 3u);
         }
-        return module_make_v1(a->work.arena, groups[i], &row->expr.elems[1], 1u);
+        return module_make_v1(a->work.arena, groups[i], &atom->expr.elems[1], 1u);
     }
     Atom *fields[3];
     if (module_form_v1(body, "ModuleTermV1", 4u)) {
@@ -125,11 +125,11 @@ static Atom *catalog_lookup(ModuleAssemblyV1 *a, Atom *location) {
     Atom *catalog = a->catalog, *out = NULL;
     while (module_form_v1(catalog, "LCons", 2u)) {
         if (!module_spend_v1(&a->work)) return NULL;
-        Atom *row = catalog->expr.elems[1];
-        if (!module_form_v1(row, "ModuleCatalogEntryV1", 2u)) { module_fail_v1(&a->work, "malformed-catalog", "Expected explicitly located module values."); return NULL; }
-        if (atom_eq(row->expr.elems[1], location)) {
+        Atom *atom = catalog->expr.elems[1];
+        if (!module_form_v1(atom, "ModuleCatalogEntryV1", 2u)) { module_fail_v1(&a->work, "malformed-catalog", "Expected explicitly located module values."); return NULL; }
+        if (atom_eq(atom->expr.elems[1], location)) {
             if (out) { module_fail_v1(&a->work, "catalog-conflict", "A catalog location must resolve uniquely."); return NULL; }
-            out = row->expr.elems[2];
+            out = atom->expr.elems[2];
         }
         catalog = catalog->expr.elems[2];
     }
@@ -150,11 +150,11 @@ static Atom *resolve(ModuleAssemblyV1 *a, Atom *module, Atom *path, Atom **owner
             Atom *location = NULL, *imports = module->expr.elems[3];
             while (module_form_v1(imports, "LCons", 2u)) {
                 if (!module_spend_v1(&a->work)) return NULL;
-                Atom *row = imports->expr.elems[1];
-                if (module_form_v1(row, "ModuleImportAsV1", 2u) && module_string_v1(row->expr.elems[2]) &&
-                    strlen(row->expr.elems[2]->ground.sval) == length && !strncmp(row->expr.elems[2]->ground.sval, name, length)) {
+                Atom *atom = imports->expr.elems[1];
+                if (module_form_v1(atom, "ModuleImportAsV1", 2u) && module_string_v1(atom->expr.elems[2]) &&
+                    strlen(atom->expr.elems[2]->ground.sval) == length && !strncmp(atom->expr.elems[2]->ground.sval, name, length)) {
                     if (location) { module_fail_v1(&a->work, "import-conflict", "An import alias must resolve uniquely."); return NULL; }
-                    location = row->expr.elems[1];
+                    location = atom->expr.elems[1];
                 }
                 imports = imports->expr.elems[2];
             }
@@ -167,11 +167,11 @@ static Atom *resolve(ModuleAssemblyV1 *a, Atom *module, Atom *path, Atom **owner
     Atom *list = selected->expr.elems[4], *theory = NULL;
     while (module_form_v1(list, "LCons", 2u)) {
         if (!module_spend_v1(&a->work)) return NULL;
-        Atom *row = list->expr.elems[1];
-        if (!module_form_v1(row, "ModuleTheoryV1", 3u) || !module_string_v1(row->expr.elems[1])) break;
-        if (!strcmp(row->expr.elems[1]->ground.sval, name)) {
+        Atom *atom = list->expr.elems[1];
+        if (!module_form_v1(atom, "ModuleTheoryV1", 3u) || !module_string_v1(atom->expr.elems[1])) break;
+        if (!strcmp(atom->expr.elems[1]->ground.sval, name)) {
             if (theory) { module_fail_v1(&a->work, "duplicate-theory", "A theory path must resolve uniquely."); return NULL; }
-            theory = row;
+            theory = atom;
         }
         list = list->expr.elems[2];
     }
@@ -180,10 +180,10 @@ static Atom *resolve(ModuleAssemblyV1 *a, Atom *module, Atom *path, Atom **owner
         Atom *imports = module->expr.elems[3];
         while (module_form_v1(imports, "LCons", 2u)) {
             if (!module_spend_v1(&a->work)) return NULL;
-            Atom *row = imports->expr.elems[1];
-            if (module_form_v1(row, "ModuleImportFromV1", 2u) && module_string_v1(row->expr.elems[1]) && !strcmp(row->expr.elems[1]->ground.sval, name)) {
+            Atom *atom = imports->expr.elems[1];
+            if (module_form_v1(atom, "ModuleImportFromV1", 2u) && module_string_v1(atom->expr.elems[1]) && !strcmp(atom->expr.elems[1]->ground.sval, name)) {
                 if (theory) { module_fail_v1(&a->work, "import-conflict", "An imported theory must resolve uniquely."); return NULL; }
-                Atom *imported = catalog_lookup(a, row->expr.elems[2]);
+                Atom *imported = catalog_lookup(a, atom->expr.elems[2]);
                 if (!imported) return NULL;
                 ++a->work.depth; theory = resolve(a, imported, path, &selected); --a->work.depth;
                 if (!theory) return NULL;
@@ -331,10 +331,10 @@ done:
 }
 
 static Atom *replace(ModuleAssemblyV1 *a, Atom *base, Atom *replacements) {
-    ModuleValuesV1 rows = {0}, requests = {0}, changed = {0};
+    ModuleValuesV1 records = {0}, requests = {0}, changed = {0};
     ModuleRenameV1 *maps = NULL; Atom **bodies = NULL; Atom *out = NULL;
-    if (!entries(a, base, &rows) || !module_unlist_v1(&a->work, replacements, &requests)) goto done;
-    maps = calloc(requests.len ? requests.len : 1u, sizeof(*maps)); bodies = calloc(rows.len ? rows.len : 1u, sizeof(*bodies));
+    if (!entries(a, base, &records) || !module_unlist_v1(&a->work, replacements, &requests)) goto done;
+    maps = calloc(requests.len ? requests.len : 1u, sizeof(*maps)); bodies = calloc(records.len ? records.len : 1u, sizeof(*bodies));
     if (!maps || !bodies) { module_fail_v1(&a->work, "allocation-failure", "Replacement allocation failed."); goto done; }
     for (size_t i = 0; i < requests.len; ++i) {
         Atom *request = requests.items[i]; ModuleValuesV1 perm = {0}, from = {0}, to = {0}; bool valid = false;
@@ -343,8 +343,8 @@ static Atom *replace(ModuleAssemblyV1 *a, Atom *base, Atom *replacements) {
         if (!module_form_v1(replacement, "ModuleTermV1", 4u) || !atom_eq(replacement->expr.elems[2], request->expr.elems[3])) goto request_done;
         for (size_t j = 0; j < i; ++j) if (atom_eq(maps[j].old_label, request->expr.elems[2])) goto request_done;
         size_t matches = 0u;
-        for (size_t j = 0; j < rows.len; ++j) {
-            Atom *old = rows.items[j]->expr.elems[3];
+        for (size_t j = 0; j < records.len; ++j) {
+            Atom *old = records.items[j]->expr.elems[3];
             if (!module_form_v1(old, "ModuleTermV1", 4u) || !atom_eq(old->expr.elems[1], request->expr.elems[2]) || !atom_eq(old->expr.elems[2], request->expr.elems[3])) continue;
             ++matches;
             if (!argument_profiles(a, old, &from) || !argument_profiles(a, replacement, &to) ||
@@ -382,29 +382,29 @@ request_done:
         for (size_t j = 0; j < i; ++j) if (atom_eq(maps[i].new_label, maps[j].new_label)) {
             module_fail_v1(&a->work, "replacement-capture", "Different constructors cannot be replaced by the same exposed name."); goto done;
         }
-        for (size_t j = 0; j < rows.len; ++j) {
-            Atom *body = rows.items[j]->expr.elems[3];
+        for (size_t j = 0; j < records.len; ++j) {
+            Atom *body = records.items[j]->expr.elems[3];
             if (!bodies[j] && module_form_v1(body, "ModuleTermV1", 4u) && atom_eq(body->expr.elems[1], maps[i].new_label)) {
                 module_fail_v1(&a->work, "replacement-capture", "A replacement cannot capture an unaffected constructor name."); goto done;
             }
         }
     }
-    for (size_t i = 0; i < rows.len; ++i) {
-        Atom *row = rows.items[i], *body = bodies[i] ? bodies[i] : transport(a, row->expr.elems[3], maps, requests.len, NULL, NULL);
+    for (size_t i = 0; i < records.len; ++i) {
+        Atom *atom = records.items[i], *body = bodies[i] ? bodies[i] : transport(a, atom->expr.elems[3], maps, requests.len, NULL, NULL);
         if (!body) goto done;
-        Atom *site = module_form_v1(row->expr.elems[2], "ModuleTermKeyV1", 3u) ? row->expr.elems[2]->expr.elems[3] : row->expr.elems[1]->expr.elems[2];
-        Atom *fields[] = {row->expr.elems[1], entry_key(a, body, site), body};
+        Atom *site = module_form_v1(atom->expr.elems[2], "ModuleTermKeyV1", 3u) ? atom->expr.elems[2]->expr.elems[3] : atom->expr.elems[1]->expr.elems[2];
+        Atom *fields[] = {atom->expr.elems[1], entry_key(a, body, site), body};
         if (!module_push_v1(&a->work, &changed, module_make_v1(a->work.arena, "ModuleEntryV1", fields, 3u))) goto done;
     }
     Atom *nil = atom_symbol(a->work.arena, "LNil");
     Atom *candidate = presentation(a, module_list_v1(a->work.arena, &changed), base->expr.elems[4], base->expr.elems[5]);
     out = candidate ? join(a, presentation(a, nil, nil, nil), candidate, 0u) : NULL;
 done:
-    free(maps); free(bodies); module_clear_v1(&rows); module_clear_v1(&requests); module_clear_v1(&changed); return out;
+    free(maps); free(bodies); module_clear_v1(&records); module_clear_v1(&requests); module_clear_v1(&changed); return out;
 }
 
 static Atom *add_exports(ModuleAssemblyV1 *a, Atom *base, Atom *exports, Atom *invocation) {
-    ModuleValuesV1 rows = {0}, requests = {0}; Atom *out = base;
+    ModuleValuesV1 records = {0}, requests = {0}; Atom *out = base;
     if (!module_unlist_v1(&a->work, exports, &requests)) { out = NULL; goto done; }
     for (size_t i = 0; i < requests.len; ++i) {
         Atom *request = requests.items[i], *declared_site = NULL;
@@ -425,27 +425,27 @@ static Atom *add_exports(ModuleAssemblyV1 *a, Atom *base, Atom *exports, Atom *i
             Atom *right = presentation(a, module_list_v1(a->work.arena, &one), nil, nil);
             out = right ? join(a, out, right, 0u) : NULL;
         } else {
-            if (!entries(a, out, &rows)) { out = NULL; break; }
+            if (!entries(a, out, &records)) { out = NULL; break; }
             bool found = false, valid = true;
-            for (size_t j = 0; j < rows.len; ++j) {
-                Atom *row = rows.items[j], *body = row->expr.elems[3];
+            for (size_t j = 0; j < records.len; ++j) {
+                Atom *atom = records.items[j], *body = atom->expr.elems[3];
                 if (module_form_v1(body, "ModuleExportV1", 2u) && atom_eq(body->expr.elems[2], request->expr.elems[1])) found = true;
                 body = transport(a, body, NULL, 0u, request->expr.elems[1], request->expr.elems[2]);
                 if (!body) { valid = false; break; }
-                Atom *site = module_form_v1(row->expr.elems[2], "ModuleTermKeyV1", 3u) ? row->expr.elems[2]->expr.elems[3] : row->expr.elems[1]->expr.elems[2];
-                Atom *fields[] = {row->expr.elems[1], entry_key(a, body, site), body};
-                rows.items[j] = module_make_v1(a->work.arena, "ModuleEntryV1", fields, 3u);
-                if (!rows.items[j]) { valid = false; break; }
+                Atom *site = module_form_v1(atom->expr.elems[2], "ModuleTermKeyV1", 3u) ? atom->expr.elems[2]->expr.elems[3] : atom->expr.elems[1]->expr.elems[2];
+                Atom *fields[] = {atom->expr.elems[1], entry_key(a, body, site), body};
+                records.items[j] = module_make_v1(a->work.arena, "ModuleEntryV1", fields, 3u);
+                if (!records.items[j]) { valid = false; break; }
             }
             if (!found) { module_fail_v1(&a->work, "missing-export", "Renaming requires an existing exported category."); out = NULL; }
-            else if (valid) out = presentation(a, module_list_v1(a->work.arena, &rows), out->expr.elems[4], out->expr.elems[5]);
+            else if (valid) out = presentation(a, module_list_v1(a->work.arena, &records), out->expr.elems[4], out->expr.elems[5]);
             else out = NULL;
-            module_clear_v1(&rows);
+            module_clear_v1(&records);
         }
         if (!out) break;
     }
 done:
-    module_clear_v1(&rows); module_clear_v1(&requests); return out;
+    module_clear_v1(&records); module_clear_v1(&requests); return out;
 }
 
 static Atom *assemble_builder(ModuleAssemblyV1 *a, Atom *module, Atom *builder,
@@ -506,10 +506,10 @@ bool cetta_module_value_v1_assemble(Arena *arena, Atom *module, Atom *path, Atom
     Atom *catalog, CettaGsltOriginPolicyV1 policy, Atom *instance_key, uint32_t limit, Atom **out, Atom **refusal) {
     if (!arena || !out || !refusal) return false;
     ModuleAssemblyV1 a = {.work = {.arena = arena, .remaining = limit}, .root = instance_key, .catalog = catalog, .policy = policy};
-    Atom *result = NULL; ModuleValuesV1 catalog_rows = {0};
+    Atom *result = NULL; ModuleValuesV1 catalog_records = {0};
     if (module_string_v1(instance_key) && (policy == CETTA_GSLT_ORIGIN_COHERENT_V1 || policy == CETTA_GSLT_ORIGIN_VIEW_V1) &&
-        module_unlist_v1(&a.work, catalog, &catalog_rows)) result = apply(&a, module, path, arguments, false, NULL);
-    module_clear_v1(&catalog_rows);
+        module_unlist_v1(&a.work, catalog, &catalog_records)) result = apply(&a, module, path, arguments, false, NULL);
+    module_clear_v1(&catalog_records);
     if (!result) { module_fail_v1(&a.work, "malformed-assembly", "Expected a module, explicit catalog, policy and portable instance key."); *refusal = atom_deep_copy(arena, a.work.refusal); return false; }
     Atom *owned = atom_deep_copy(arena, result);
     if (!owned) { module_fail_v1(&a.work, "allocation-failure", "Presentation ownership allocation failed."); *refusal = atom_deep_copy(arena, a.work.refusal); return false; }

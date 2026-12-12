@@ -100,6 +100,17 @@ explicitly grant representation provenance; their rendered variable names may
 change while quoted string contents remain literal. The fixed-clock program is an additional
 control, not a replacement of the original date example.
 
+make test-petta-chainer-compat runs the pinned PeTTaChainer revision, taken
+with git archive from the repository PETTA_CHAINER_ROOT names, and fails on
+any disagreement. PeTTaChainer is a program of PeTTa's 1.2 typed line: it runs
+in the extended profile, whose `data` and `@` as-pattern it uses, after two
+equations that give `the` and `brand` the erasure the typed line performs at
+compile time; CeTTa itself reads both forms as data in every profile. Each
+example's run is framed and compared as above with the reference revision's
+run, recorded in tests/petta/chainer_compat/golden by
+scripts/petta_chainer_compat.py record; a forbidden output line, standard
+error or failed exit also fails.
+
 The corpus tool is diagnostic and returns successfully after recording its
 observations; it is not the semantic gate. Equal failures do not qualify a
 program. Differing output is not automatically an implementation defect. There

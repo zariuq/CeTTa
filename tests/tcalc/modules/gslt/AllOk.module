@@ -1,7 +1,7 @@
 -- Quantified premises: check({...L}) steps to ok when every element of the bag L steps to ok; all(^.{...L})
 -- likewise, each element captured where L is, under the binder, so the bound #0 steps to ok in place.
 Module AllOk {
-  Theory AllOk() {
+  Theory Scoped() {
     Types {
       Term;
       Items;
@@ -16,10 +16,15 @@ Module AllOk {
     }
     Rewrites {
       "ZeroOk" .  |- "Zero" ~> "Ok";
-      "BoundOk" .  |- #0 ~> "Ok";
       AllOk : if forAll(L, x, x ~> "Ok") then "Check"({...L}) ~> "Ok";
       AllUnder : if forAll(L, x, x ~> "Ok") then "All"(^.{...L}) ~> "Ok";
     }
+  }
+  -- The raw reachability examples interpret #0 at the current depth.
+  -- Typed checking instead supplies the step as a hypothesis under one binder.
+  Theory AllOk() {
+    Scoped()
+    Rewrites { "BoundOk" . |- #0 ~> "Ok"; }
   }
   theory AllOk()
 }

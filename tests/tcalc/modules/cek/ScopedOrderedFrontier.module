@@ -1,0 +1,27 @@
+Module ScopedOrderedFrontier {
+  Theory ScopedChoice() {
+    Types { Term; }
+    Terms {
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "Choice" . left:Term, right:Term |- "choice" left right : Term;
+      "Pair" . left:Term, right:Term |- "pair" left right : Term;
+      "Spin" . |- "spin" : Term;
+      "Use" . function:Term, argument:Term |- "use" function argument : Term;
+    }
+    Equations {}
+    Rewrites {
+      First : "Choice"(l, r) ~> l;
+      FirstAgain : "Choice"(l, r) ~> l;
+      Second : "Choice"(l, r) ~> r;
+      Repeat : "Spin" ~> "Spin";
+      "Insert" . argument:Term |- "Use"("Lam"(^.body), argument) ~> [argument/#0]body;
+    }
+  }
+  Strategy SearchScopes for ScopedChoice {
+    Lam: body;
+    Choice: root;
+    Spin: root;
+    Use: root;
+  }
+  theory ScopedChoice()
+}

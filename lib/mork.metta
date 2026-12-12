@@ -159,7 +159,7 @@
   (@return "Unit on success"))
 
 (@doc mork:dump!
-  (@desc "Canonical MORK umbrella helper for ACT export. Compiles the current unordered MorkSpace into a PathMap .act artifact at the given path using structural multiplicities only; the old mirrored-row ACT sidecar path is no longer part of the bridge contract.")
+  (@desc "Canonical MORK umbrella helper for ACT export. Compiles the current unordered MorkSpace into a PathMap .act artifact at the given path using structural multiplicities only; the old mirrored-atom ACT sidecar path is no longer part of the bridge contract.")
   (@params (
     (@param "MorkSpace to compile into a .act artifact")
     (@param "Output ACT filename")))
@@ -194,7 +194,7 @@
   (@return "Unit on success"))
 
 (@doc mork:subtract
-  (@desc "PathMap structural subtraction. Mutates the left destination space in place. Exact opening-context metadata is cleared, even when some structural rows survive.")
+  (@desc "PathMap structural subtraction. Mutates the left destination space in place. Exact opening-context metadata is cleared, even when some structural atoms survive.")
   (@params (
     (@param "Destination MorkSpace to mutate")
     (@param "Right MorkSpace")))

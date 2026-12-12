@@ -1,0 +1,78 @@
+Module ScopedPremiseJoins {
+  Theory ScopedCalls() {
+    Types { Term; }
+    Terms {
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "Box" . ^body:[Term] |- "box" body : Term;
+      "Join" . ^body:[Term] |- "join" body : Term;
+      "Choice" . left:Term, right:Term |- "choice" left right : Term;
+      "Pair" . left:Term, right:Term |- "pair" left right : Term;
+      "Same" . left:Term, right:Term |- "same" left right : Term;
+      "Ok" . |- "ok" : Term;
+      "Tree" . child:Term |- "tree" child : Term;
+      "FirstChoice" . child:Term |- "first-choice" child : Term;
+      "LastChoice" . child:Term |- "last-choice" child : Term;
+      "StrictBox" . ^body:[Term], ^held:[Term] |- "strict-box" body held : Term;
+      "Early" . |- "early" : Term;
+      "Trio" . ^body:[Term] |- "trio" body : Term;
+      "Gather" . child:Term |- "gather" child : Term;
+      "Duo" . ^body:[Term -> Term -> Term] |- "duo" body : Term;
+    }
+    Equations {}
+    Rewrites {
+      First : "Choice"(l, r) ~> l;
+      FirstAgain : "Choice"(l, r) ~> l;
+      Second : "Choice"(l, r) ~> r;
+      Agree : "Same"(t, t) ~> "Ok";
+      Open : if body ~> value then "Box"(^.body) ~> "Lam"(^.value);
+      JoinReplies : if body ~> value, body ~> value
+        then "Join"(^.body) ~> "Lam"(^.value);
+      Descend : if part ~> value then "Tree"(part) ~> value;
+      Quick : "FirstChoice"(part) ~> "Early";
+      Later : if part ~> value then "FirstChoice"(part) ~> value;
+      Earlier : if part ~> value then "LastChoice"(part) ~> value;
+      Last : "LastChoice"(part) ~> "Early";
+      Strict : if body ~> value, held ~> value
+        then "StrictBox"(^.body, ^.held) ~> "Lam"(^.value);
+      JoinThree : if body ~> value, body ~> value, body ~> value
+        then "Trio"(^.body) ~> "Lam"(^.value);
+      GatherStep : if scopedStep([], Term, "Same"(l,r), value) then "Gather"("Same"(l,r)) ~> value;
+      OpenPair : if scopedStep([Term, Term], Term, "Choice"(l,r), value),
+                    scopedStep([Term, Term], Term, "Choice"(l,r), value)
+        then "Duo"(^.^."Choice"(l,r)) ~> "Lam"(^."Lam"(^.value));
+      OpenSame : if scopedStep([Term, Term], Term, "Same"(l,r), value)
+        then "Duo"(^.^."Same"(l,r)) ~> "Lam"(^."Lam"(^.value));
+    }
+  }
+  Theory SingleCalls() {
+    Types { Term; }
+    Terms {
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "Box" . ^body:[Term] |- "box" body : Term;
+      "Leaf" . |- "leaf" : Term;
+      "Ok" . |- "ok" : Term;
+    }
+    Equations {}
+    Rewrites {
+      ReduceLeaf : "Leaf" ~> "Ok";
+      Open : if scopedStep([Term], Term, body, value) then "Box"(^.body) ~> "Lam"(^.value);
+    }
+  }
+  Strategy JoinScopes for ScopedCalls {
+    Lam: body;
+    Box: root;
+    Join: root;
+    StrictBox: root;
+    Trio: root;
+    Gather: root;
+    Duo: root;
+    Choice: root;
+    Same: root;
+  }
+  Strategy SingleScope for SingleCalls {
+    Lam: body;
+    Box: root;
+  }
+
+  theory ScopedCalls()
+}

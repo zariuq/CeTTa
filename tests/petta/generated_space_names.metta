@@ -7,8 +7,8 @@
 ; (with atom_codes) is an ordinary symbol, which names a space of its own
 ; once written to and never reaches the generated one, while that space
 ; lives and after it has been collected and its memory used again.  A name
-; held in a row, a closure, a collected bag, a pending alternative or
-; another space's row keeps its space alive, and a live name never changes.
+; held in an atom, a closure, a collected bag, a pending alternative or
+; another space's atom keeps its space alive, and a live name never changes.
 ; A new name never collides with a name in use, a symbol a program wrote to
 ; as a space included.  Which numeral a name holds is not specified: every
 ; check below holds whatever names the spaces are given.
@@ -53,7 +53,7 @@
 !(let* (($a (new-space)) ($b (new-space))) (Distinct (== $a $b) (== $a $a) (== (repr $a) (repr $b))))
 
 ; The text built again refuses access to the live space: a read finds none
-; of its rows, and a write lands in the symbol's own space.
+; of its atoms, and a write lands in the symbol's own space.
 !(let* (($s (new-space)) ($_ (add-atom $s (secret 1))) ($t (repr $s)) ($forged (atom_concat $t ""))) (Forged (get-metatype $forged) (== $forged $s) (collapse (match $forged (secret $x) $x))))
 !(let* (($s (new-space)) ($t (repr $s)) ($forged (atom_concat $t "")) ($_ (add-atom $forged (planted 2)))) (Planted (collapse (match $s (planted $x) $x)) (collapse (match $forged (planted $x) $x))))
 !(let* (($s (new-space)) ($_ (add-atom $s (secret 1))) ($t (repr $s)) ($_ (translatePredicate (atom_codes $t $cs))) ($_ (translatePredicate (atom_codes $read $cs)))) (Read (get-metatype $read) (== $read $s) (collapse (match $read (secret $x) $x))))
@@ -84,7 +84,7 @@
 
 ; A new name never collides with a name in use: with the texts &space(1)
 ; to &space(100) each written to as a space, each new name equals none of
-; them and its space holds none of their rows.
+; them and its space holds none of their atoms.
 !(occupy 1 100)
 !(let $s (new-space) (Fresh (collisions $s 1 100) (spelled-name? (repr $s)) (collapse (match $s (occupied $x) $x))))
 !(let $s (new-space) (Fresh (collisions $s 1 100) (spelled-name? (repr $s)) (collapse (match $s (occupied $x) $x))))

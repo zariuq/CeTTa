@@ -1,5 +1,5 @@
 ; Direct equation slots may use the live trail only for an admitted query shape.
-; This open row shares variables across traversal and removal.  The optimized
+; This open atom shares variables across traversal and removal.  The optimized
 ; and isolated matchers must both remove its exact occurrence.
 (= (collect-vars $term $acc)
    (if (is-var $term)
@@ -31,19 +31,19 @@
 (= (slot-duplicate $value) (duplicate $value))
 
 !(add-atom &equation-slot-admission-space
-   (stored-row 0 (shared-form $left $right)))
+   (stored-atom 0 (shared-form $left $right)))
 
 !(let*
-   (((stored-row $score $form)
+   (((stored-atom $score $form)
        (once (match &equation-slot-admission-space
-          (stored-row $candidate-score $candidate-form)
-          (stored-row $candidate-score $candidate-form))))
+          (stored-atom $candidate-score $candidate-form)
+          (stored-atom $candidate-score $candidate-form))))
     ($_capture (once (collect-vars $form ())))
     ($_remove (remove-atom &equation-slot-admission-space
-       (stored-row $score $form))))
-   (equation-slot-rows-left
+       (stored-atom $score $form))))
+   (equation-slot-atoms-left
       (size-atom (collapse
-         (match &equation-slot-admission-space $row $row)))))
+         (match &equation-slot-admission-space $atom $atom)))))
 
 !(let* (((bound $left $right)
           (slot-bind-structure $shape)))

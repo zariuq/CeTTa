@@ -7,7 +7,7 @@ static Atom *refused(ModuleWorkV1 *w, const char *reason, const char *detail) {
     return w->refusal;
 }
 
-static bool layers(ModuleWorkV1 *w, Atom *value, Atom **core, ModuleValuesV1 *rows) {
+static bool layers(ModuleWorkV1 *w, Atom *value, Atom **core, ModuleValuesV1 *entries) {
     if (module_form_v1(value, "GSLTLanguageDefWireV1", 5u)) {
         *core = value;
         return true;
@@ -16,28 +16,28 @@ static bool layers(ModuleWorkV1 *w, Atom *value, Atom **core, ModuleValuesV1 *ro
         !module_form_v1(value->expr.elems[1], "GSLTLanguageDefWireV1", 5u))
         return module_fail_v1(w, "malformed-layers", "Expected an authoritative core with raw declaration layers.");
     *core = value->expr.elems[1];
-    if (!module_unlist_v1(w, value->expr.elems[2], rows)) return false;
-    for (size_t i = 0; i < rows->len; ++i) {
-        Atom *row = rows->items[i];
-        if (!module_form_v1(row, "ModuleLayerV1", 4u) ||
-            !module_form_v1(row->expr.elems[1], "SyntaxOriginV1", 2u) ||
-            !module_string_v1(row->expr.elems[1]->expr.elems[1]) ||
-            !module_string_v1(row->expr.elems[1]->expr.elems[2]) ||
-            !module_form_v1(row->expr.elems[2], "GSLTLanguageDefWireV1", 5u) ||
-            !module_string_v1(row->expr.elems[3]))
+    if (!module_unlist_v1(w, value->expr.elems[2], entries)) return false;
+    for (size_t i = 0; i < entries->len; ++i) {
+        Atom *atom = entries->items[i];
+        if (!module_form_v1(atom, "ModuleLayerV1", 4u) ||
+            !module_form_v1(atom->expr.elems[1], "SyntaxOriginV1", 2u) ||
+            !module_string_v1(atom->expr.elems[1]->expr.elems[1]) ||
+            !module_string_v1(atom->expr.elems[1]->expr.elems[2]) ||
+            !module_form_v1(atom->expr.elems[2], "GSLTLanguageDefWireV1", 5u) ||
+            !module_string_v1(atom->expr.elems[3]))
             return module_fail_v1(w, "malformed-layer", "Expected a portable layer origin and authoring signature.");
         ModuleValuesV1 fields = {0};
-        bool finite = module_unlist_v1(w, row->expr.elems[4], &fields);
+        bool finite = module_unlist_v1(w, atom->expr.elems[4], &fields);
         module_clear_v1(&fields);
         if (!finite) return false;
-        for (size_t j = 0; j < i; ++j) if (atom_eq(row->expr.elems[1], rows->items[j]->expr.elems[1]))
+        for (size_t j = 0; j < i; ++j) if (atom_eq(atom->expr.elems[1], entries->items[j]->expr.elems[1]))
             return module_fail_v1(w, "duplicate-layer", "A stored layer key must occur once.");
     }
     return true;
 }
 
-static Atom *extended(ModuleWorkV1 *w, Atom *core, ModuleValuesV1 *rows) {
-    Atom *fields[] = {core, module_list_v1(w->arena, rows)};
+static Atom *extended(ModuleWorkV1 *w, Atom *core, ModuleValuesV1 *entries) {
+    Atom *fields[] = {core, module_list_v1(w->arena, entries)};
     Atom *value = module_make_v1(w->arena, "ModuleExtendedLanguageV1", fields, 2u);
     Atom *owned = value ? atom_deep_copy(w->arena, value) : NULL;
     return owned ? owned : refused(w, "allocation-failure", "Layer publication failed.");
@@ -75,15 +75,15 @@ Atom *cetta_module_attach_layer_v1(Arena *arena, Atom *base, Atom *key,
                 error[0] ? error : "The field is not admitted by its authoring language."); goto done;
         }
     }
-    Atom *row_fields[] = {key, schema, category, fields};
-    Atom *row = module_make_v1(arena, "ModuleLayerV1", row_fields, 4u);
+    Atom *entry_fields[] = {key, schema, category, fields};
+    Atom *atom = module_make_v1(arena, "ModuleLayerV1", entry_fields, 4u);
     for (size_t i = 0; i < prior.len; ++i) if (atom_eq(prior.items[i]->expr.elems[1], key)) {
-        if (!atom_eq(prior.items[i], row)) {
+        if (!atom_eq(prior.items[i], atom)) {
             result = refused(&w, "layer-origin-conflict", "The same layer origin has incompatible declaration data."); goto done;
         }
         result = extended(&w, core, &prior); goto done;
     }
-    if (!module_push_v1(&w, &prior, row)) goto failed;
+    if (!module_push_v1(&w, &prior, atom)) goto failed;
     result = extended(&w, core, &prior); goto done;
 failed:
     result = w.refusal ? w.refusal : refused(&w, "malformed-layer", "Layer attachment failed.");
@@ -117,7 +117,7 @@ static Atom *join_layers(Arena *arena, Atom *target, Atom *left, Atom *right) {
         }
         if (!shared && !module_push_v1(&w, &l, r.items[i])) goto failed;
     }
-    /* These rows are terms of their own stored schema, not references into
+    /* These entries are terms of their own stored schema, not references into
      * the decorated core. Explicit change of base therefore leaves them
      * unchanged. This does not construct a theory morphism or certify its
      * conservativity. Core-relative payloads need their own transport. */
@@ -138,19 +138,19 @@ Atom *cetta_module_join_layers_over_v1(Arena *arena, Atom *target, Atom *left, A
 
 Atom *cetta_module_base_core_v1(Arena *arena, Atom *value) {
     ModuleWorkV1 w = {.arena = arena, .remaining = 1000000u};
-    ModuleValuesV1 rows = {0}; Atom *core = NULL;
-    Atom *result = layers(&w, value, &core, &rows) ? atom_deep_copy(arena, core) : w.refusal;
-    module_clear_v1(&rows); return result;
+    ModuleValuesV1 entries = {0}; Atom *core = NULL;
+    Atom *result = layers(&w, value, &core, &entries) ? atom_deep_copy(arena, core) : w.refusal;
+    module_clear_v1(&entries); return result;
 }
 
 Atom *cetta_module_layer_fields_v1(Arena *arena, Atom *value, Atom *key) {
     ModuleWorkV1 w = {.arena = arena, .remaining = 1000000u, .site = key};
-    ModuleValuesV1 rows = {0}; Atom *core = NULL, *result = NULL;
-    if (!layers(&w, value, &core, &rows)) { result = w.refusal; goto done; }
-    for (size_t i = 0; i < rows.len; ++i) if (atom_eq(rows.items[i]->expr.elems[1], key)) {
-        result = atom_deep_copy(arena, rows.items[i]->expr.elems[4]); goto done;
+    ModuleValuesV1 entries = {0}; Atom *core = NULL, *result = NULL;
+    if (!layers(&w, value, &core, &entries)) { result = w.refusal; goto done; }
+    for (size_t i = 0; i < entries.len; ++i) if (atom_eq(entries.items[i]->expr.elems[1], key)) {
+        result = atom_deep_copy(arena, entries.items[i]->expr.elems[4]); goto done;
     }
     result = refused(&w, "missing-layer", "No declaration layer has this portable origin.");
 done:
-    module_clear_v1(&rows); return result;
+    module_clear_v1(&entries); return result;
 }

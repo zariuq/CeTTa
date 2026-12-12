@@ -4,4 +4,5 @@
  (table-enum "../../lib/transform_axes.data" Stores (enum TcStore) (prefix TC_STORE_) (id id) (name code) (count TC_STORE_COUNT))
  (table-enum "../../lib/transform_axes.data" Matches (enum TcMatches) (prefix TC_MATCHES_) (id id) (name code) (count TC_MATCHES_COUNT))
  (table-enum "tcalc_axes.data" Backends (enum TcBackend) (prefix TC_BACKEND_) (id id) (name code) (count TC_BACKEND_COUNT))
+ (table-enum "tcalc_axes.data" InternalPolicies (enum TcInternalPolicy) (prefix TC_INTERNAL_) (id id) (name code) (count TC_INTERNAL_COUNT))
  (table-enum "tcalc_axes.data" Observes (enum TcObserve) (prefix TC_OBSERVE_) (id id) (name code) (count TC_OBSERVE_COUNT)))

@@ -1,0 +1,21 @@
+; Cons cells, open calls, repeated wildcards and held output, each beside
+; a rival clause: the selection keeps every clause that matches.
+(= (dotted-order (cons $x b)) first)
+(= (dotted-order (cons a $y)) second)
+!(collapse (dotted-order (cons-atom a b)))
+(= (dotted-reverse (cons a $y)) second)
+(= (dotted-reverse (cons $x b)) first)
+!(collapse (dotted-reverse (cons-atom a b)))
+(= (open-order a) first)
+(= (open-order b) second)
+!(collapse (open-order $x))
+(= (open-reverse b) second)
+(= (open-reverse a) first)
+!(collapse (open-reverse $x))
+(= (probe-anon $_ $_) yes)
+!(collapse (probe-anon a b))
+(: probe-held-output (-> Atom))
+(= (probe-effect) evaluated)
+(= (probe-held-output) (probe-effect))
+!(probe-held-output)
+

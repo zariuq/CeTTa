@@ -4,6 +4,8 @@
 (: re:compile-value (-> Atom Atom))
 (: re:compile (-> %Undefined% %Undefined%))
 (: re:compile-with (-> %Undefined% Atom Atom))
+(: re:compile-source (-> Atom Atom Atom Atom Atom))
+(: re:find-at (-> %Undefined% %Undefined% Atom Atom Atom Atom Atom))
 (: re:prepare (-> Atom %Undefined%))
 (: re-internal:prepared (-> %Undefined% %Undefined%))
 (: re:find (-> %Undefined% %Undefined% Atom))
@@ -55,7 +57,21 @@
       ($already $already))))
 (= (re:compile-with $text $policy)
    (function (chain (eval (__cetta_lib_re compile-text ($text $policy))) $value (return $value))))
+; A pattern given as the layer's constructors (re:seq, re:alt, re:capture,
+; re:class, re:atomic, re:if-group, ...), compiled with its groups declared,
+; (LCons (re:group INDEX NAME) ...), NAME "" for none, and the code points that
+; are words for its word boundaries, (LCons (re:range LOW HIGH) ...) sorted and
+; disjoint: a language's own words, where re:compile's are Unicode's; and its
+; selection, Backtracking (the first accepting path, a loop's empty iteration
+; keeping its captures, as a backtracking language's do) or Default (the
+; layer's choice, which may keep one path per instruction and position).
+(= (re:compile-source $pattern $groups $words $selection)
+   (function (chain (eval (__cetta_lib_re compile-source ($pattern $groups $words $selection))) $value (return $value))))
 
+; A text searched is read as generalized UTF-8 (lib/str.metta): a lone
+; surrogate, which a language whose strings are code points keeps, is one code
+; point, and no class of scalars contains it; malformed bytes are refused.  A
+; pattern's source is strict UTF-8.
 (= (re:find $pattern $text)
    (function (let $prepared (re-internal:prepared $pattern)
      (chain (eval (__cetta_lib_re find ($prepared $text))) $value (return $value)))))
@@ -80,6 +96,15 @@
 (= (re:replace-template $pattern $text $parts)
    (function (let $prepared (re-internal:prepared $pattern)
      (chain (eval (__cetta_lib_re replace-template ($prepared $text $parts))) $value (return $value)))))
+; A selection in TEXT's first END code points from the code point START, MODE
+; Search, Prefix (a match beginning at START) or Full (one beginning at START
+; and ending at END), ADVANCE 1 when no answer may be an empty match at START
+; (an iteration's next search after one): (re:spans S0 E0 S1 E1 ...) in code
+; points, -1 -1 for a group that took no part, or re:no-match.  Assertions see
+; the text before START.
+(= (re:find-at $pattern $text $mode $start $end $advance)
+   (function (let $prepared (re-internal:prepared $pattern)
+     (chain (eval (__cetta_lib_re find-at ($prepared $text $mode $start $end $advance))) $value (return $value)))))
 (= (re:find-bounded $pattern $text $work)
    (function (let $prepared (re-internal:prepared $pattern)
      (chain (eval (__cetta_lib_re find-bounded ($prepared $text $work))) $value (return $value)))))

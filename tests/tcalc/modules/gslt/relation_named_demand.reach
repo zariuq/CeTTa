@@ -1,4 +1,4 @@
--- A relation named demand: its rows are (relation "demand" ROW), apart from the run's own rows.
+-- A relation named demand: its atoms are (relation "demand" ARGUMENTS), apart from the run's own atoms.
 module ../refused_relation_demand.module
 sort Node
 depth 1

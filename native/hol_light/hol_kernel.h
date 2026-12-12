@@ -63,7 +63,8 @@ typedef enum {
     HOL_NOMEM,       /* allocation failed; nothing was published             */
     HOL_LIMIT,       /* configured depth/size limit exceeded; nothing published */
     HOL_INTERRUPTED, /* interrupt flag or fuel exhausted; nothing published  */
-    HOL_POLICY       /* the environment's axiom policy refuses the request   */
+    HOL_POLICY,      /* the environment's axiom policy refuses the request   */
+    HOL_DISAGREEMENT /* independent kernel operations disagree on a result  */
 } HolStatus;
 
 typedef enum {

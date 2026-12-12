@@ -1,5 +1,5 @@
 -- theory: Calc
--- A relation named "demand": its rows would be the reading's own demand rows, so its query would read
+-- A relation named "demand": its atoms would be the reading's own demand atoms, so its query would read
 -- the calls asked instead of the relation (g(a) would get the value a, which the module does not give).
 -- The reading refuses the module.
 Module ClashDemand {

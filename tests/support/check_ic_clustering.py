@@ -227,7 +227,7 @@ def main():
     empty = archive([], array((0, 2), []), array((0, 2), [], 'BoolTensor'), 0.0)
     add(f'(ic:prepare-fit Numeric:Clusters {byte_tensor(empty)} (TP:ClusterRegion () () 1) ())',
         ["IC:FitRefused", "ClusterTask"])
-    # A scalar is no matrix: its shape has no row count to read.
+    # A scalar is no matrix: its shape has no atom count to read.
     scalar = archive([], array((), [1.0]), array((), [True], 'BoolTensor'), 0.0)
     add(f'(ic:prepare-fit Numeric:Clusters {byte_tensor(scalar)} (TP:ClusterRegion (2) (0) 1) ())',
         ["IC:FitRefused", "ClusterTask"])

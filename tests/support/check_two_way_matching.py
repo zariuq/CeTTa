@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""Two-way matching over stored rows with variables, against a reference model.
+"""Two-way matching over stored atoms with variables, against a reference model.
 
-Matching is two-way: a query and a stored row are unified, so the row's
-variables bind as well, and every use of a stored row renames it apart: two
-conjuncts, or a read nested in another, that meet one row meet two
-renamings of it.  Seeded scenarios (two_way_scenarios.py) put rows with
+Matching is two-way: a query and a stored atom are unified, so the atom's
+variables bind as well, and every use of a stored atom renames it apart: two
+conjuncts, or a read nested in another, that meet one atom meet two
+renamings of it.  Seeded scenarios (two_way_scenarios.py) put atoms with
 repeated variables, nested terms and variable heads into atom, set, strict
 and &self spaces, past the sizes at which a space reads its indexes (the
 match trie, the path index, the substitution tree, a dense relation), and
 interleave single reads, conjunctions that share a variable, reads inside
 function bodies, equation calls, memoized calls, transform reads and takes,
-additions and removals; the collision scenarios add a row and read it in one
-statement, with a pattern that may name the row's own variables.  Every
+additions and removals; the collision scenarios add an atom and read it in one
+statement, with a pattern that may name the atom's own variables.  Every
 answer bag is compared with the reference model in each dialect: HE, and
 PeTTa on both evaluator routes (CETTA_PETTA_SEARCH_MACHINE=0 and 1).  Every
 match is also counted and observed for emptiness by the routes that answer
 only those, and each must agree with the same run's enumeration.  Each
 difference is shown with its scenario's plain formulation, a space that reads
-its rows in turn, run in the same configuration: whether that agrees with the
+its atoms in turn, run in the same configuration: whether that agrees with the
 model tells an index's fault from a dialect law the model lacks.
 Comparisons are counts and bags of answers modulo renaming, never timings.
 The scenarios depend only on their seeds.
@@ -66,22 +66,22 @@ def generate(seeds):
     """(name, ops, needs_transform) for every seed and flavour."""
     for seed in range(seeds):
         for kind in ('atom', 'set', 'strict', 'self'):
-            for nrows in (10, 40, 150):
-                s = seed * 1000 + nrows + {'atom': 1, 'set': 2, 'strict': 3, 'self': 4}[kind]
-                yield ('space-%s-%d-s%d' % (kind, nrows, seed),
-                       scenarios.flavour_space(s, kind, nrows, 26 if nrows < 100 else 45),
+            for natoms in (10, 40, 150):
+                s = seed * 1000 + natoms + {'atom': 1, 'set': 2, 'strict': 3, 'self': 4}[kind]
+                yield ('space-%s-%d-s%d' % (kind, natoms, seed),
+                       scenarios.flavour_space(s, kind, natoms, 26 if natoms < 100 else 45),
                        False)
         for kind in ('atom', 'set'):
-            for nrows in (12, 60):
-                s = seed * 1000 + nrows + 7 + (kind == 'set')
-                yield ('transform-%s-%d-s%d' % (kind, nrows, seed),
-                       scenarios.flavour_space(s, kind, nrows, 24, with_transform=True),
+            for natoms in (12, 60):
+                s = seed * 1000 + natoms + 7 + (kind == 'set')
+                yield ('transform-%s-%d-s%d' % (kind, natoms, seed),
+                       scenarios.flavour_space(s, kind, natoms, 24, with_transform=True),
                        True)
         for kind in ('atom', 'self'):
-            for nrows in (12, 80):
-                s = seed * 1000 + nrows + 11 + (kind == 'self')
-                yield ('function-%s-%d-s%d' % (kind, nrows, seed),
-                       scenarios.flavour_function(s, kind, nrows, 8), False)
+            for natoms in (12, 80):
+                s = seed * 1000 + natoms + 11 + (kind == 'self')
+                yield ('function-%s-%d-s%d' % (kind, natoms, seed),
+                       scenarios.flavour_function(s, kind, natoms, 8), False)
         for neqs in (4, 20, 64):
             for late in (0, 3):
                 s = seed * 1000 + neqs + 13 + late
@@ -92,21 +92,21 @@ def generate(seeds):
                 s = seed * 1000 + neqs + 19 + arity
                 yield ('memo-%d-a%d-s%d' % (neqs, arity, seed),
                        scenarios.flavour_memo(s, neqs, 10, arity), False)
-        for nrows in (41, 90):
-            s = seed * 1000 + nrows + 23
-            yield ('collide-%d-s%d' % (nrows, seed),
-                   scenarios.flavour_collide(s, nrows, 20), False)
+        for natoms in (41, 90):
+            s = seed * 1000 + natoms + 23
+            yield ('collide-%d-s%d' % (natoms, seed),
+                   scenarios.flavour_collide(s, natoms, 20), False)
         s = seed * 1000 + 29
         yield ('collideq-64-s%d' % seed,
                scenarios.flavour_collide_equations(s, 64, 12), False)
-        for nrows in (12, 60, 160):
-            s = seed * 1000 + nrows + 31
-            yield ('promote-%d-s%d' % (nrows, seed),
-                   scenarios.flavour_promote(s, nrows, 24), False)
-        for nrows in (10, 60):
-            s = seed * 1000 + nrows + 37
-            yield ('module-%d-s%d' % (nrows, seed),
-                   scenarios.flavour_module(s, nrows, 8, 16), True)
+        for natoms in (12, 60, 160):
+            s = seed * 1000 + natoms + 31
+            yield ('promote-%d-s%d' % (natoms, seed),
+                   scenarios.flavour_promote(s, natoms, 24), False)
+        for natoms in (10, 60):
+            s = seed * 1000 + natoms + 37
+            yield ('module-%d-s%d' % (natoms, seed),
+                   scenarios.flavour_module(s, natoms, 8, 16), True)
         if seed < 3:
             yield ('dense-s%d' % seed,
                    scenarios.flavour_dense(seed * 1000 + 17, 4400, 12, 40), False)
@@ -292,7 +292,7 @@ def main():
                 differing.append((key, diffs))
 
         # The plain formulation of every scenario that differs, in the same
-        # configuration: rows read in turn.
+        # configuration: atoms read in turn.
         plain_jobs, plain_ops = [], {}
         for key, _ in differing:
             name, config = key

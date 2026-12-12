@@ -26,7 +26,7 @@ what a compile costs; last, that rule itself: a short recursion and a step
 entered many times that makes no call of its own are never compiled, a long
 recursion is, and each answers as its register code does.
 
-usage: check_prepared_pure_native.py CETTA [--programs N] [--seed S]"""
+usage: check_prepared_pure_native.py CETTA [--programs N] [--seed S] [--borrowed-entry] [--scalar-slots]"""
 import argparse
 import os
 import random
@@ -187,6 +187,67 @@ TIERED = [
      STEP + "!(foldl fold-step (" + " ".join(str(i) for i in range(1, 3001)) + ") 0)\n", False),
 ]
 
+PICK = """(= (pick $a $b $n) (if (<= $n 0) $a (pick $b $a (- $n 1))))
+!(pick (Left (Payload A)) (Right (Payload B)) 0)
+!(pick (Left (Payload A)) (Right (Payload B)) 1)
+!(pick 7 15 1)
+!(pick (Left (Payload C)) (Right (Payload D)) 2)
+!(pick (Left (Payload A)) (Right (Payload B)) 3)
+"""
+
+# Each case must reach the native compiler. Shape tests and equality need
+# expression contents, so those images must use the existing heap format.
+BORROWING = [
+    ("pick-he", "he", PICK, 4),
+    ("pick-petta", "petta@1.0.6", PICK, 4),
+    ("open-expression", "he", """(= (second (Pair $a $b)) $b)
+!(second (Pair (Tree A) (Tree B)))
+""", 0),
+    ("compare-expression", "petta@1.0.6", """(= (same-value $a $b) (== $a $b))
+!(same-value (Tree A) (Tree A))
+!(same-value (Tree A) (Tree B))
+""", 0),
+    ("build-expression", "he", """(= (wrap $x) (Box $x))
+!(wrap (Tree A))
+""", 0),
+]
+
+SCALAR_SLOTS = [
+    ("parallel-tail", """(= (finish $a $b) (- $a $b))
+(= (walk $n $a $b)
+   (if (<= $n 5) (finish $a $b) (walk (- $n 1) $b (+ $n $a))))
+!(walk 1800 17 42)
+!(walk 18 123 456)
+"""),
+    ("late-bignum", """(= (accumulate $n $delta $a)
+   (if (<= $n 0) $a (accumulate (- $n 1) $delta (+ $a $delta))))
+!(accumulate 30 1 9223372036854775801)
+!(accumulate 30 -1 -9223372036854775801)
+"""),
+    ("held-value", """(= (carry $n $value)
+   (if (<= $n 0) $value (carry (- $n 1) $value)))
+!(carry 1800 (Payload (Leaves Left Right)))
+!(carry 1800 15)
+"""),
+]
+
+STRUCTURAL_LOOP = """(= (walk $n $box $acc)
+   (if (<= $n 0) $acc
+       (let (Wrapped $item) $box (walk (- $n 1) $box (+ $acc $item)))))
+!(walk 1800 (Wrapped 4) 0)
+"""
+
+TAIL_HANDOFFS = [
+    ("native-tail-answer", """(= (carry $n $left $right)
+   (if (<= $n 0) $left (carry (- $n 1) $right $left)))
+!(carry 5001 (Payload (Leaves Left)) (Payload (Leaves Right)))
+""", True),
+    ("native-tail-refusal", """(= (accumulate $n $a)
+   (if (<= $n 0) $a (accumulate (- $n 1) (+ $a 1))))
+!(accumulate 5000 9223372036854774300)
+""", False),
+]
+
 ANSWERED = [
     """(= (app Nil $ys) $ys)
 (= (app (Cons $x $xs) $ys) (Cons $x (app $xs $ys)))
@@ -230,14 +291,19 @@ ANSWERED = [
 ]
 
 
-def run(cetta, path, lang, native):
+def run(cetta, path, lang, native, extra=(), scalar_slots=None):
     env = dict(os.environ)
     env["CETTA_PREPARED_PURE_DEBUG"] = "1"
     env["CETTA_PREPARED_PURE_NATIVE"] = "eager" if native else "0"
-    result = subprocess.run([cetta, "--lang", lang, path], env=env,
+    if scalar_slots is not None:
+        env["CETTA_PREPARED_SCALAR_SLOTS"] = str(int(scalar_slots))
+    result = subprocess.run([cetta, "--lang", lang, *extra, path], env=env,
                             capture_output=True, text=True, timeout=120)
     lowered = result.stderr.count("register code lowered to native code")
-    return result.returncode, result.stdout, lowered
+    borrowed = result.stderr.count("native: borrowed entry term")
+    unboxed = sum(int(line.rsplit(" ", 1)[1]) for line in result.stderr.splitlines()
+                  if line.startswith("prepared-pure register: unboxed tail steps "))
+    return result.returncode, result.stdout, lowered, borrowed, unboxed
 
 
 def main():
@@ -245,6 +311,10 @@ def main():
     parser.add_argument("cetta")
     parser.add_argument("--programs", type=int, default=200)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--borrowed-entry", action="store_true",
+                        help="require borrowed entries in a term-loan build")
+    parser.add_argument("--scalar-slots", action="store_true",
+                        help="compare boxed and unboxed execution in a scalar-slot build")
     args = parser.parse_args()
     rng = random.Random(args.seed)
     lowered = {"he": 0, "petta": 0, "terms": 0}
@@ -264,6 +334,13 @@ def main():
                 print(source)
                 print("--- register code\n%s--- native\n%s" % (reference[1], native[1]))
                 return 1
+            if args.scalar_slots:
+                boxed = run(args.cetta, path, lang, False, scalar_slots=False)
+                if boxed[:2] != reference[:2]:
+                    print(f"FAIL: program {index} (--lang {lang}): scalar slot readback differs")
+                    print(source)
+                    print(f"--- boxed\n{boxed[1]}--- unboxed\n{reference[1]}")
+                    return 1
             lowered["terms" if terms else lang] += native[2]
         for index, source in enumerate(ANSWERED):
             path = os.path.join(work, "answered%d.metta" % index)
@@ -283,6 +360,79 @@ def main():
                 print("--- register code\n%s--- native\n%s" % (reference[1], result.stdout))
                 print("\n".join(l for l in result.stderr.splitlines() if "native" in l))
                 return 1
+        for name, lang, source, expected in BORROWING:
+            if not args.borrowed_entry:
+                expected = 0
+            path = os.path.join(work, name + ".metta")
+            with open(path, "w") as handle:
+                handle.write(source)
+            native = run(args.cetta, path, lang, True)
+            reference = run(args.cetta, path, lang, False)
+            if native[:2] != reference[:2] or native[2] == 0 or native[3] != expected:
+                print(f"FAIL: {name}: expected {expected} borrowed entries, saw {native[3]} "
+                      f"across {native[2]} lowered images")
+                print(f"--- register code\n{reference[1]}--- native\n{native[1]}")
+                return 1
+            native_cut = run(args.cetta, path, lang, True, ("--fuel", "8"))
+            reference_cut = run(args.cetta, path, lang, False, ("--fuel", "8"))
+            if native_cut[:2] != reference_cut[:2] or native_cut[3] != 0:
+                print(f"FAIL: {name}: borrowed entry changed finite-fuel evaluation")
+                return 1
+        if args.scalar_slots:
+            for name, source in SCALAR_SLOTS:
+                path = os.path.join(work, name + ".metta")
+                with open(path, "w") as handle:
+                    handle.write(source)
+                for lang in ("he", "petta@1.0.6"):
+                    boxed = run(args.cetta, path, lang, False, scalar_slots=False)
+                    unboxed = run(args.cetta, path, lang, False, scalar_slots=True)
+                    if boxed[:2] != unboxed[:2] or boxed[4] != 0 or unboxed[4] == 0:
+                        print(f"FAIL: {name} (--lang {lang}): unboxed path or readback")
+                        print(f"--- boxed\n{boxed[1]}--- unboxed\n{unboxed[1]}")
+                        return 1
+                    boxed = run(args.cetta, path, lang, False, ("--fuel", "16"), False)
+                    unboxed = run(args.cetta, path, lang, False, ("--fuel", "16"), True)
+                    if boxed[:2] != unboxed[:2] or unboxed[4] != 0:
+                        print(f"FAIL: {name} (--lang {lang}): unboxed path changed the finite cut")
+                        return 1
+            structural = os.path.join(work, "structural-loop.metta")
+            with open(structural, "w") as handle:
+                handle.write(STRUCTURAL_LOOP)
+            for lang in ("he", "petta@1.0.6"):
+                boxed = run(args.cetta, structural, lang, False, scalar_slots=False)
+                unboxed = run(args.cetta, structural, lang, False, scalar_slots=True)
+                if boxed[:2] != unboxed[:2] or unboxed[4] != 0 or "7200" not in boxed[1]:
+                    print(f"FAIL: structural loop (--lang {lang}): scalar admission")
+                    return 1
+            for name, source, answered in TAIL_HANDOFFS:
+                path = os.path.join(work, name + ".metta")
+                with open(path, "w") as handle:
+                    handle.write(source)
+                for lang in ("he", "petta@1.0.6"):
+                    reference = run(args.cetta, path, lang, False, scalar_slots=False)
+                    env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1",
+                               CETTA_PREPARED_PURE_NATIVE="by-work",
+                               CETTA_PREPARED_SCALAR_SLOTS="1")
+                    auto = subprocess.run([args.cetta, "--lang", lang, path], env=env,
+                                          capture_output=True, text=True, timeout=120)
+                    expected = ("native: reached tail entry" if answered
+                                else "native: run declined")
+                    if ((auto.returncode, auto.stdout) != reference[:2]
+                            or auto.stderr.count(expected) != 1
+                            or "register: unboxed tail steps " not in auto.stderr
+                            or "a compile's worth of turns spent" in auto.stderr):
+                        print(f"FAIL: {name} (--lang {lang}): reached native handoff")
+                        print(f"--- boxed\n{reference[1]}--- automatic\n{auto.stdout}")
+                        print(auto.stderr)
+                        return 1
+                    reference = run(args.cetta, path, lang, False, ("--fuel", "24"), False)
+                    auto = subprocess.run([args.cetta, "--lang", lang, "--fuel", "24", path],
+                                          env=env, capture_output=True, text=True, timeout=120)
+                    if ((auto.returncode, auto.stdout) != reference[:2]
+                            or "reached tail entry" in auto.stderr
+                            or "register code lowered to native code" in auto.stderr):
+                        print(f"FAIL: {name} (--lang {lang}): finite native handoff")
+                        return 1
     for kind, count in lowered.items():
         if count == 0:
             print("FAIL: no %s program was lowered to native code" % kind)
@@ -306,7 +456,8 @@ def main():
                 return 1
     print("PASS: %d random programs answer alike natively and on the register code "
           "(lowered to native code: integers %d in HE, %d in PeTTa; terms %d); "
-          "short runs stay on the register code and long ones are compiled"
+          "short runs stay on the register code and long ones are compiled; "
+          "entry transport agrees on structural observations and finite fuel"
           % (args.programs, lowered["he"], lowered["petta"], lowered["terms"]))
     return 0
 

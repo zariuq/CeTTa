@@ -1,4 +1,4 @@
-; Reading tcalc's term store (native/tcalc/tcalc_core.c) in a p1 program:
+; Reading tcalc's term store (native/tcalc/tcalc_core.c) in a t-ISA program:
 ; the conventions of native_tcunify and native_tcbuild. Their regions are
 ; named node, item, local and unknown; v11 holds their state words and v10
 ; the node region's base throughout, and v8 the bound of every loop. Every

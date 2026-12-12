@@ -1,5 +1,5 @@
 ; RuleSyntax/JointFirings/Absence, Between: two tokens, a rule that spends a
-; token, and a neighbour that reads a token and a spent row together.  The
+; token, and a neighbour that reads a token and a spent atom together.  The
 ; neighbour fires neither at the start nor after both spends, only between
 ; them (peek_not_at_entry, peek_not_after, peek_between_first and _second).
 ; So one match at a time can reach (seen), and a step that spends both

@@ -1,0 +1,102 @@
+(cesta-tables/1
+  ; Checked execution: each entry is a pair of routes that compute the same observations, a fast
+  ; route and a reference route, with the schema by which their observations are compared and the
+  ; points at which they are observed.  One switch chooses, for each entry, which routes run:
+  ;   CETTA_CHECK=SPEC (or --check SPEC), SPEC = SETTING{,SETTING}, SETTING = MODE | ENTRY=MODE,
+  ;   read left to right; a bare MODE applies to every entry that admits it.
+  ; Unset, every entry runs as built (its default mode).  Counts of verdicts are written only to
+  ; CETTA_CHECK_REPORT=FILE.  Entries are spelled owner.subject.
+  (Table Modes
+    (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
+    (Key id) (Unique code) (Unique spelling) (Dense id)
+    (Rows
+      (Row 0 FAST "fast" "the fast route alone")
+      (Row 1 REFERENCE "reference" "the reference route alone")
+      (Row 2 CHECKED "checked" "both routes at every observation point, compared under the entry's schema; the entry's answer route answers and a disagreement meets the entry's reaction")
+      (Row 3 SAMPLED "sampled" "sampled:N, both routes at one observation point in N (the first, then every N-th), as checked; the other points run as built")))
+  (Table Causes
+    (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
+    (Key code) (Unique id) (Unique spelling)
+    (Rows
+      (Row 0 RESOURCE "resource" "a route ran out of memory, or of a fuel or budget the other route does not count alike, or was interrupted: its outcome says nothing of the other's")
+      (Row 1 HOLES "holes" "a hole-aware load, which only the reference route admits")
+      (Row 2 FAULT_INJECTION "fault-injection" "an armed allocation-fault injection, which perturbs one route on purpose")))
+  (Table Schemas
+    (Columns (Column id Nat) (Column code Identifier) (Column spelling Text)
+             (Column relation (Enum exact sequence bag)) (Column renaming (Enum none fresh))
+             (Column equality (Enum identity bits dialect)) (Column definition Text))
+    (Key code) (Unique id) (Unique spelling)
+    (Rows
+      (Row 0 TRANSFORM_DECISION "transform-decision" exact none bits "per footprint the admission verdict; per read of a native query the items read, in order, atoms equal as terms; per carrier decision the decision")
+      (Row 1 SUCCESSOR_STATE "successor-state" exact none identity "per successor looked up and per successor state built the interned state reached; per delta step the made atoms, in order, as interned terms")
+      (Row 2 MM0_THEORY "mm0-theory" exact none bits "per load the status and, on a fresh theory, the theory built; per sort added and per declaration finished the status and the theory extended; per semantic step the status; per step of the specification reader the status and the names read; the step budget, given to both kernels and counted alike, is part of the status, but where the native specification reader runs without one")
+      (Row 3 HOL_RESULT "hol-result" exact none identity "per operation the status, the reason and the result, hash-consed")
+      (Row 4 MG_ACCEPTANCE "mg-acceptance" exact none bits "per checked item, theorem or known name whether it is accepted, its authority and the axioms and holes it depends on")))
+  (Table SchemaCauses
+    (Columns (Column schema (Ref Schemas code)) (Column cause (Ref Causes code)))
+    (Key schema cause)
+    (Rows
+      (Row TRANSFORM_DECISION RESOURCE)
+      (Row SUCCESSOR_STATE RESOURCE)
+      (Row MM0_THEORY RESOURCE)
+      (Row MM0_THEORY HOLES)
+      (Row HOL_RESULT RESOURCE)
+      (Row HOL_RESULT FAULT_INJECTION)
+      (Row MG_ACCEPTANCE RESOURCE)))
+  (Table Routes
+    (Columns (Column id Nat) (Column code Identifier) (Column spelling Text)
+             (Column owner (Enum evaluator transform tcalc kernel region))
+             (Column fast Text) (Column reference Text) (Column theorem Text)
+             (Column schema (Ref Schemas code))
+             (Column answer (Enum fast reference)) (Column default_mode (Enum fast reference))
+             (Column admits_fast Bool) (Column admits_reference Bool)
+             (Column admits_checked Bool) (Column admits_sampled Bool)
+             (Column reaction (Enum abort error flag)))
+    (Key code) (Unique id) (Unique spelling)
+    (Rows
+      (Row 0 TRANSFORM_TCALC "transform.tcalc" transform
+        "the shared tcalc firing protocol deciding a footprint, a native query read or a carrier"
+        "the host's own validation, query visit and terms decision"
+        "gate: test-transform-tcalc, test-transform-read-batch and the tmetta protocol checks, run checked"
+        TRANSFORM_DECISION fast fast true false true false error)
+      (Row 1 TCALC_SHORTCUTS "tcalc.shortcuts" tcalc
+        "successors derived from an independent pair met before, built by changing the shared store, and delta steps"
+        "every successor fired and built in full, and every step meeting every match"
+        "RuleSyntax Independent (admitsOwn_iff_members, any_order) for derived successors and SetStoreFamilies (Propagates, completed_outcomes_agree) for delta steps; gate: test-tcalc-core, every fixture taken and checked"
+        SUCCESSOR_STATE reference fast true true true true flag)
+      (Row 2 KERNEL_MM0 "kernel.mm0" kernel
+        "the hand-written C kernel and specification reader"
+        "the rulec-compiled MM0Kernel.module and MM0Spec.module"
+        "gate: test-native-mm0-mutation, every mutant of the compiled route killed or equivalent"
+        MM0_THEORY reference reference true true true false abort)
+      (Row 3 KERNEL_HOL "kernel.hol" kernel
+        "the hand-written C kernel"
+        "the rulec-compiled HOLLightKernel.module"
+        "gate: test-hol-light-kernel in each mode"
+        HOL_RESULT reference reference true true true false abort)
+      (Row 4 KERNEL_MG "kernel.mg" kernel
+        "the hand-written C kernel"
+        "the rulec-compiled MegalodonKernel.module"
+        "gate: test-megalodon-core and the mg-check verdict corpus, run checked"
+        MG_ACCEPTANCE fast reference true true true false error)))
+  (Table Points
+    (Columns (Column id Nat) (Column code Identifier) (Column route (Ref Routes code)) (Column spelling Text)
+             (Column definition Text))
+    (Key id) (Unique code) (Unique route spelling) (Dense id)
+    (Rows
+      (Row 0 TRANSFORM_TCALC_ADMISSION TRANSFORM_TCALC "admission" "the protocol answers no firing for a footprint the host admits")
+      (Row 1 TRANSFORM_TCALC_QUERY_READ TRANSFORM_TCALC "query-read" "a native query read through the protocol reads the items the query visit reads")
+      (Row 2 TRANSFORM_TCALC_CARRIER TRANSFORM_TCALC "carrier" "the terms carrier decides as the reference decides")
+      (Row 3 TCALC_SHORTCUTS_SUCCESSOR TCALC_SHORTCUTS "successor" "a successor looked up, the second order of an independent pair met before, is the successor computed")
+      (Row 4 TCALC_SHORTCUTS_STATE TCALC_SHORTCUTS "state" "a successor state built by changing only the atoms that left and arrived is the state built in full")
+      (Row 5 TCALC_SHORTCUTS_DELTA_STEP TCALC_SHORTCUTS "delta-step" "a step meeting only the matches that read an atom the step before added makes the atoms the step meeting every match makes")
+      (Row 6 KERNEL_MM0_LOAD KERNEL_MM0 "load" "one load of a proof file")
+      (Row 7 KERNEL_MM0_SORT KERNEL_MM0 "sort" "one sort added")
+      (Row 8 KERNEL_MM0_STEP KERNEL_MM0 "step" "one semantic step of a declaration")
+      (Row 9 KERNEL_MM0_FINISH KERNEL_MM0 "finish" "one declaration finished: the theory it extends")
+      (Row 10 KERNEL_MM0_SPEC KERNEL_MM0 "spec" "one step of the specification reader")
+      (Row 11 KERNEL_HOL_OPERATION KERNEL_HOL "operation" "one primitive operation of the logic")
+      (Row 12 KERNEL_HOL_ENVIRONMENT KERNEL_HOL "environment" "one operation on the environment of types, constants, axioms and definitions")
+      (Row 13 KERNEL_MG_THEOREM KERNEL_MG "theorem" "one proof checked against its claim")
+      (Row 14 KERNEL_MG_ITEM KERNEL_MG "item" "one item of a document checked")
+      (Row 15 KERNEL_MG_KNOWN KERNEL_MG "known" "one known name looked up with its authority and dependencies"))))

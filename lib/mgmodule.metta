@@ -11,8 +11,8 @@
 ; (mgm:stats): (mgm:stats CALLS READ-NS BUILD-NS MODULE-NS VIEW-NS NODES-READ NODES-VIEWED HOLDS HELD)
 ;   since the process started (the boundary's costs: reading atoms (calls and holds), building module
 ;   data, the module, results; HOLDS the holds made, HELD the values kept now).
-; (mgm:set-relation NAME ROWS): ROWS = ((A ...) ...), the rows of a relation the module's rules query
-;   (the module's "identity"), for the calls that follow; () empties it.  (mgm:rows N) or
+; (mgm:set-relation NAME TUPLES): TUPLES = ((A ...) ...), the tuples of a relation the module's rules query
+;   (the module's "identity"), for the calls that follow; () empties it.  (mgm:tuples N) or
 ;   (mgm:error "message").
 
 (: mgm:call (-> Atom Atom))
@@ -22,8 +22,8 @@
 
 (: mgm:set-relation (-> %Undefined% Atom Atom))
 (: __cetta_lib_mgm_set-relation (-> Atom Atom Atom))
-(= (mgm:set-relation $name $rows)
-   (function (chain (eval (__cetta_lib_mgm_set-relation $name $rows)) $result (return $result))))
+(= (mgm:set-relation $name $tuples)
+   (function (chain (eval (__cetta_lib_mgm_set-relation $name $tuples)) $result (return $result))))
 
 (: mgm:stats (-> Atom))
 (: __cetta_lib_mgm_stats (-> Atom))

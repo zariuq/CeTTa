@@ -5,8 +5,8 @@ HE compares numbers by value: 1, 1.0 and 2/2 are different atoms that are
 equal, so (remove-atom S (k 1)) removes a stored (k 1.0), and a transform's
 (take (k 1)) takes it.  PeTTa compares them as terms: (k 1) and (k 1.0) are
 different, and neither removes the other.  A kind of space that finds equal
-rows through an index of its own (a priority space's order, an exact index)
-must give the same answers as the plain atom space, which reads its rows.
+atoms through an index of its own (a priority space's order, an exact index)
+must give the same answers as the plain atom space, which reads its atoms.
 
 Each case runs on every kind of space, strict ones among them, in both
 dialects, and is compared with the plain atom space of the same dialect: the answer of

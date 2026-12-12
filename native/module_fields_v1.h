@@ -9,7 +9,7 @@
 Atom *cetta_module_attach_layer_v1(Arena *, Atom *base, Atom *key,
     Atom *schema, const CettaLanguageDefCoreV1 *, Atom *category, Atom *fields);
 Atom *cetta_module_join_layers_v1(Arena *, Atom *left, Atom *right);
-/* Explicitly change the base of core-independent raw rows. The caller
+/* Explicitly change the base of core-independent raw entries. The caller
  * supplies the assembled target; this is not an implicit core union. */
 Atom *cetta_module_join_layers_over_v1(Arena *, Atom *target, Atom *left, Atom *right);
 Atom *cetta_module_base_core_v1(Arena *, Atom *value);

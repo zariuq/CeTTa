@@ -8,13 +8,13 @@ true
 (built-eval ((double 4)))
 (other-argument ((triple 5)))
 (other-arity ((foo 4 4)))
-((row 8))
+((atom 8))
 (bare-symbol ((sym 1)))
-((sym-row 5))
+((sym-atom 5))
 true
 ((seven 7))
 ((plain (a 3)))
-((other-row 9))
+((other-atom 9))
 1
 8
 (named-reduce (10))

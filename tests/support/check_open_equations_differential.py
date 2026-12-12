@@ -812,10 +812,10 @@ CLASSICS = [
 !(proof 3 (, (Atom a) (, $x (Atom c))))
 !(proof 2 $w)
 """,
-    # Matches over spaces on the tier: rows with variables are freshened per
+    # Matches over spaces on the tier: atoms with variables are freshened per
     # match, a conjunction matches its patterns in turn, a template may call
     # a relation that matches again, a named space is read like `&self`, a
-    # reference that names no space has no rows, and rows added by an answer
+    # reference that names no space has no atoms, and atoms added by an answer
     # are invisible to the match that was already running.
     """!(bind! &kb2 (new-space))
 !(add-atom &kb2 (p z 7))
@@ -923,7 +923,7 @@ CLASSICS = [
     # partial application, a symbol with equations) and is data otherwise.
     # A ground add-atom is admitted as the machine admits it, a program
     # change included; a let binder only counting operations read takes its
-    # producer's count, and a counted match yields its rows' number.
+    # producer's count, and a counted match yields its atoms' number.
     """(= (f $x) (fa $x))
 (= (g $x) (gb $x))
 (= (h $x) ((f $x) (g $x)))
@@ -943,7 +943,7 @@ CLASSICS = [
 (= (appnd $x) ((two $x) $x))
 (= (ad $x) (let $_ (add-atom &self (item $x)) (collapse (match &self (item $y) $y))))
 (= (adm $x) (let $_ (add-atom &self (= (gen $x) made)) (gen $x)))
-(= (rows) (match &self (item $y) $y))
+(= (atoms) (match &self (item $y) $y))
 (= (cnt) (let $items (collapse (match &self (item $y) $y)) (length $items)))
 (= (cnt2) (let* (($a (collapse (superpose (1 2 3)))) ($b (size-atom $a))) ($b (length $a))))
 (= (nocnt) (let $items (collapse (superpose (1 2))) (pair (length $items) $items)))
@@ -956,8 +956,8 @@ CLASSICS = [
 !(appnd q)
 !(ad 1)
 !(adm 5)
-!(length (collapse (rows)))
-!(let $_ (add-atom &self (item 1)) (length (collapse (rows))))
+!(length (collapse (atoms)))
+!(let $_ (add-atom &self (item 1)) (length (collapse (atoms))))
 !(cnt)
 !(cnt2)
 !(nocnt)
@@ -1183,8 +1183,11 @@ PETTA_FIXED = [
 ]
 
 
-def run(binary, path, reference, stats, extended=False):
+def run(binary, path, reference, stats, extended=False, strict_open=False):
     env = dict(os.environ)
+    if strict_open:
+        env["CETTA_PREPARED_PURE_REFERENCE"] = "1"
+        env["CETTA_OPEN_QUERY_BODIES"] = "0"
     if reference:
         env["CETTA_OPEN_EQUATIONS_REFERENCE"] = "1"
     else:
@@ -1198,6 +1201,40 @@ def run(binary, path, reference, stats, extended=False):
     result = subprocess.run(command, env=env, capture_output=True, text=True,
                             timeout=120)
     return result.returncode, result.stdout, result.stderr
+
+
+def check_wide_heads(binary, directory, stats):
+    path = os.path.join(directory, "indexed-heads.metta")
+    for count in (64, 65, 257):
+        for cons in (False, True):
+            def pattern(head, first, second):
+                if cons:
+                    return f"(cons {head} (cons {first} (cons {second} ())))"
+                return f"({head} {first} {second})"
+
+            first = pattern("Key", "$same", "$same")
+            later = pattern("Key", "$left", "$right")
+            clauses = ["(= (indexed $value) early)",
+                       f"(= (indexed {first}) equal)"]
+            clauses.extend(f"(= (indexed {pattern(f'Tag{i}', '$x', '$y')}) wrong)"
+                           for i in range(count - 5))
+            clauses.extend([f"(= (indexed {later}) hit)",
+                            "(= (indexed $value) middle)",
+                            f"(= (indexed {later}) hit)"])
+            queries = ["!(collapse (indexed (quote (Key A B))))",
+                       "!(collapse (indexed (quote (Key A A))))",
+                       "!(collapse (indexed (quote (Missing A B))))",
+                       "!(collapse (indexed (cons Key (cons A (cons B ())))))"]
+            with open(path, "w") as handle:
+                handle.write("\n".join(clauses + queries) + "\n")
+            expected = "(early hit middle hit)\n(early equal hit middle hit)\n(early middle)\n(early hit middle hit)\n"
+            for reference in (False, True):
+                status, result, stderr = run(binary, path, reference,
+                                             stats and not reference, strict_open=True)
+                assert status == 0 and result == expected, (count, cons, reference, result, stderr)
+                if stats and not reference:
+                    assert any(line.startswith("runtime-counter open-equation-answer ") and
+                               int(line.split()[-1]) >= 4 for line in stderr.splitlines()), stderr
 
 
 def main():
@@ -1245,6 +1282,7 @@ def main():
             extended.add(len(documents))
             documents.append(document)
     with tempfile.TemporaryDirectory(prefix="open-equations-") as directory:
+        check_wide_heads(binary, directory, stats)
         queries = 0
         for index, text in enumerate(documents):
             query_index = 0

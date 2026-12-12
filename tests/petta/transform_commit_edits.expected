@@ -1,0 +1,22 @@
+true
+true
+true
+true
+true
+(swap-before ((k 1) (j 2) (m 3)))
+(swap-refused (PartEditRefused absent))
+(swap-after ((j 2) (m 3) (k 1)))
+true
+true
+true
+true
+true
+(set-before ((p a) (p b) (q 1)) ((k 1) (j 2)))
+(set-refused (PartEditRefused absent))
+(set-after ((p b) (q 1) (p a)) ((j 2) (k 1)))
+true
+true
+(refuse-refused add-atom (j 9) DuplicateKey)
+(refuse-after ((k 1) (j 2)))
+((m 4))
+(control-after ((j 2) (m 4) (k 1)))

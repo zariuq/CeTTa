@@ -19,18 +19,40 @@
 
 #include <stdio.h>
 
+/* Checked execution, entry kernel.hol (src/checked.h), as in hol_core.c: each
+ * operation on the environment run by both kernels and compared, not while an
+ * allocation fault is armed. */
 static bool env_diff_active(const HolKernel *k) {
-    return k->kernel_mode == RC_KERNEL_DIFF && !k->fail_at && !k->failing;
+    if (k->kernel_mode != RC_KERNEL_DIFF) return false;
+    if (!k->fail_at && !k->failing) return true;
+    cetta_check_uncovered(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_ENVIRONMENT,
+                          CETTA_CHECK_CAUSE_FAULT_INJECTION);
+    return false;
 }
 
 static bool env_diff_is_resource(HolStatus st) {
     return st == HOL_NOMEM || st == HOL_INTERRUPTED || st == HOL_LIMIT;
 }
 
+/* Whether both kernels' outcomes say something of the operation. */
+static bool env_diff_covered(HolStatus sc, HolStatus sn) {
+    if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn)) return true;
+    cetta_check_uncovered(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_ENVIRONMENT,
+                          CETTA_CHECK_CAUSE_RESOURCE);
+    return false;
+}
+
+/* The verdict of a covered operation, counted; true when the kernels differ. */
+static bool env_diff_differs(bool differ) {
+    if (differ) cetta_check_disagree(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_ENVIRONMENT);
+    else cetta_check_agree(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_ENVIRONMENT);
+    return differ;
+}
+
 static void env_diff_abort(const char *op, HolStatus sc, HolReason rc,
                            HolStatus sn, HolReason rn, const char *detail) {
     fprintf(stderr,
-            "HOL_KERNEL=diff MISMATCH in %s: compiled=(%d/%d) native=(%d/%d) %s\n",
+            "kernel.hol=checked MISMATCH in %s: compiled=(%d/%d) native=(%d/%d) %s\n",
             op, (int)sc, (int)rc, (int)sn, (int)rn, detail ? detail : "");
     abort();
 }
@@ -360,8 +382,8 @@ HolType *hk_mk_type_in(HolKernel *k, HolDecl *env, HolName name,
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (env_diff_covered(sc, sn) &&
+            env_diff_differs(sc != sn || rrc != rrn || rc != rn))
             env_diff_abort("mk_type", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
         return rc;
     }
@@ -406,8 +428,8 @@ HolTerm *hk_mk_const_in(HolKernel *k, HolDecl *env, HolName name,
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (env_diff_covered(sc, sn) &&
+            env_diff_differs(sc != sn || rrc != rrn || rc != rn))
             env_diff_abort("mk_const", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
         return rc;
     }
@@ -462,8 +484,8 @@ HolTerm *hk_mk_const_at(HolKernel *k, HolDecl *env, HolName name, HolType *ty) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (env_diff_covered(sc, sn) &&
+            env_diff_differs(sc != sn || rrc != rrn || rc != rn))
             env_diff_abort("mk_const_at", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
         return rc;
     }
@@ -507,8 +529,8 @@ HolDecl *hk_env_new_type(HolKernel *k, HolDecl *env, HolName name, uint32_t arit
             HolStatus sn = k->status; HolReason rrn = k->reason;
             k->status = sc; k->reason = rrc;
             k->kernel_mode = saved;
-            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
-                (sc != sn || rrc != rrn || ok != ok_n))
+            if (env_diff_covered(sc, sn) &&
+                env_diff_differs(sc != sn || rrc != rrn || ok != ok_n))
                 env_diff_abort("new_type", sc, rrc, sn, rrn, "");
         } else {
             k->kernel_mode = saved;
@@ -556,8 +578,8 @@ HolDecl *hk_env_new_constant(HolKernel *k, HolDecl *env, HolName name, HolType *
             HolStatus sn = k->status; HolReason rrn = k->reason;
             k->status = sc; k->reason = rrc;
             k->kernel_mode = saved;
-            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
-                (sc != sn || rrc != rrn || ok != ok_n))
+            if (env_diff_covered(sc, sn) &&
+                env_diff_differs(sc != sn || rrc != rrn || ok != ok_n))
                 env_diff_abort("new_constant", sc, rrc, sn, rrn, "");
         } else {
             k->kernel_mode = saved;
@@ -630,8 +652,8 @@ HolDecl *hk_env_new_axiom(HolKernel *k, HolDecl *env, HolTerm *tm, HolThm **th_o
             HolStatus sn = k->status; HolReason rrn = k->reason;
             k->status = sc; k->reason = rrc;
             k->kernel_mode = saved;
-            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
-                (sc != sn || rrc != rrn || ok != ok_n || (ok && std != std_n)))
+            if (env_diff_covered(sc, sn) &&
+                env_diff_differs(sc != sn || rrc != rrn || ok != ok_n || (ok && std != std_n)))
                 env_diff_abort("new_axiom", sc, rrc, sn, rrn,
                                ok && std != std_n ? "std_auth differs" : "");
         } else {
@@ -730,8 +752,8 @@ HolDecl *hk_env_new_definition(HolKernel *k, HolDecl *env, HolTerm *tm, HolThm *
             HolStatus sn = k->status; HolReason rrn = k->reason;
             k->status = sc; k->reason = rrc;
             k->kernel_mode = saved;
-            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
-                (sc != sn || rrc != rrn || ok != ok_n ||
+            if (env_diff_covered(sc, sn) &&
+                env_diff_differs(sc != sn || rrc != rrn || ok != ok_n ||
                  (ok && (cname != cn_n || ctype != ct_n || rhs != r_n))))
                 env_diff_abort("new_basic_definition", sc, rrc, sn, rrn, "");
         } else {
@@ -866,8 +888,8 @@ HolDecl *hk_env_new_type_definition(HolKernel *k, HolDecl *env, HolName tyname,
             k->kernel_mode = saved;
             bool tv_eq = (tv.n == tv_n.n);
             for (size_t i = 0; tv_eq && i < tv.n; i++) tv_eq = (tv.v[i] == tv_n.v[i]);
-            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
-                (sc != sn || rrc != rrn || ok != ok_n ||
+            if (env_diff_covered(sc, sn) &&
+                env_diff_differs(sc != sn || rrc != rrn || ok != ok_n ||
                  (ok && (!tv_eq || P != P_n || rty != rty_n)))) {
                 hk_vec_free(k, &tv_n);
                 hk_vec_free(k, &tv);
@@ -919,7 +941,7 @@ HolDecl *hk_env_new_type_definition(HolKernel *k, HolDecl *env, HolName tyname,
             HolStatus sn = k->status; HolReason rrn = k->reason;
             k->status = sc; k->reason = rrc;
             k->kernel_mode = saved;
-            if (!env_diff_is_resource(sn) && (!fok_n || th1 != th1_n || th2 != th2_n))
+            if (env_diff_covered(HOL_OK, sn) && env_diff_differs(!fok_n || th1 != th1_n || th2 != th2_n))
                 env_diff_abort("new_basic_type_definition(thms)", sc, rrc, sn, rrn,
                                "theorems differ");
         } else {
@@ -1095,8 +1117,8 @@ int hk_decl_standard(HolKernel *k, HolDecl *d) {
             HolStatus sn = k->status; HolReason rrn = k->reason;
             k->status = sc; k->reason = rrc;
             k->kernel_mode = saved;
-            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
-                (sc != sn || rrc != rrn || ok != ok_n))
+            if (env_diff_covered(sc, sn) &&
+                env_diff_differs(sc != sn || rrc != rrn || ok != ok_n))
                 env_diff_abort("decl_standard", sc, rrc, sn, rrn, "");
         } else {
             k->kernel_mode = saved;

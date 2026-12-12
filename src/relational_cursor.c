@@ -118,7 +118,7 @@ bool cetta_relational_count_cursor_open(const CettaRelationalPlan *plan,
     const Space *space, CettaRelationalCountCursor **out) {
     CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     if (!out || !cetta_relational_plan_valid_for(plan, space) ||
-        plan->rows_unsorted || plan->open_part_count)
+        plan->tuples_unsorted || plan->open_part_count)
         return false;
     CettaRelationalCountCursor *cursor = relational_cursor_initialize(plan);
     if (!cursor)
@@ -395,7 +395,7 @@ bool cetta_relational_plan_count(const CettaRelationalPlan *plan, const Space *s
     uint64_t *count, CettaRelationalWork *work) {
     CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     if (!count || !cetta_relational_plan_valid_for(plan, space) ||
-        plan->rows_unsorted)
+        plan->tuples_unsorted)
         return false;
     CettaRelationalCountCursor *cursor = relational_cursor_initialize(plan);
     if (!cursor)
@@ -404,7 +404,7 @@ bool cetta_relational_plan_count(const CettaRelationalPlan *plan, const Space *s
     bool counted = cetta_relational_plan_valid_for(plan, space) &&
         relational_cursor_publish(cursor, count, work);
     cetta_relational_count_cursor_free(cursor);
-    /* Each open row's part counts the combinations holding that row. */
+    /* Each open tuple's part counts the combinations holding that tuple. */
     for (size_t i = 0u; counted && i < plan->open_part_count; i++) {
         const RelationalOpenPart *part = &plan->open_parts[i];
         uint64_t part_count = 1u;
@@ -442,7 +442,7 @@ static bool relational_part_visit(void *context, const AtomId *values,
 }
 
 /* The count's navigation, with a visitor at its leaves.  The factors hold
- * every row the plan was prepared from, so the run reads no live state and
+ * every tuple the plan was prepared from, so the run reads no live state and
  * needs no validity check once it has started. */
 bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
     const Space *space, CettaRelationalVisit visit, void *context,
@@ -450,8 +450,8 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
     CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
     if (!visit || !count || !cetta_relational_plan_valid_for(plan, space))
         return false;
-    if (plan->rows_unsorted) {
-        /* One pattern: each row below scan_rows that matches it is a
+    if (plan->tuples_unsorted) {
+        /* One pattern: each tuple below scan_tuples that matches it is a
          * solution of weight one, matched again in turn. */
         const RelationalFactor *factor = &plan->factors[0];
         const TermUniverse *universe = space->native.universe;
@@ -465,8 +465,8 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
         }
         bool stopped = false;
         uint64_t total = 0u;
-        for (CettaIndex row = 0u; !stopped && row < plan->scan_rows; row++) {
-            AtomId id = space_get_atom_id_at64(space, row);
+        for (CettaIndex tuple_index = 0u; !stopped && tuple_index < plan->scan_tuples; tuple_index++) {
+            AtomId id = space_get_atom_id_at64(space, tuple_index);
             if (tu_kind(universe, id) != ATOM_EXPR ||
                 tu_arity(universe, id) != plan->scan_len)
                 continue;
@@ -519,7 +519,7 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
     cetta_relational_count_cursor_free(cursor);
     if (!complete || !plan->open_part_count)
         return complete;
-    /* Each open row's part gives the solutions holding that row. */
+    /* Each open tuple's part gives the solutions holding that tuple. */
     AtomId *values = relational_array(variables, sizeof(*values));
     RelationalPartVisit run = {
         .visit = visit, .context = context, .values = values,

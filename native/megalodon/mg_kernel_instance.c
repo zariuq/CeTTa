@@ -7,6 +7,7 @@
 #endif
 #include "runtime/generated/megalodon/kernel_v1_names.h"
 #define RC_KERNEL_MODULE_IDS_H "native/megalodon_module/generated/mgk_module_ids.h"
+#define RC_KERNEL_HOST_VIEWS_H "native/megalodon/mg_host_views.inc"
 #define RC_KERNEL_MODULE_C "native/megalodon_module/generated/mgk_module.c"
 #include "native/rule_module/rc_kernel_instance.inc"
 #include "native/megalodon/mg_compiled_kernel.c"

@@ -77,6 +77,11 @@ bool cetta_prepared_pure_parameter_range(Space *space, SymbolId head,
 bool cetta_prepared_pure_value_signature(
     Space *space, SymbolId head, CettaExprLen arity, bool *checks_range,
     bool *structural_range);
+/* Whether `head` takes every argument as a value and answers a value it is
+ * given no type for, so that the machine gives it the syntax an argument of
+ * range Atom answers (a callee of that syntax). */
+bool cetta_prepared_pure_head_takes_values(Space *space, SymbolId head,
+                                           CettaExprLen arity);
 /* Authored dialect restrictions are shared by source admission, lowering
  * and execution. Unscoped intrinsics retain their existing policy. */
 bool cetta_prepared_pure_intrinsic_scope_supported(SymbolId head, CettaExprLen arity);
@@ -438,9 +443,10 @@ bool cetta_prepared_pure_program_execute_controlled(
 
 /* Execute using a caller-owned scratch arena.  A nonzero nursery budget
  * enables copying collection at the machine's generated-root loop boundary;
- * zero preserves the same execution without collection.  A collected result
- * can reside in the program's invocation survivor arena, so publish it only
- * after copying or materializing it; see release_closed_execution below. */
+ * zero preserves the same execution without collection. A result can borrow
+ * an entry value or reside in the program's invocation survivor arena.
+ * Keep the entry alive through handback. Copy or materialize the result
+ * before publishing it beyond that scope; see release_closed_execution. */
 bool cetta_prepared_pure_program_execute_closed(
     CettaPreparedPureProgram *program, Arena *arena,
     size_t nursery_budget_bytes,

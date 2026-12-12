@@ -22,7 +22,7 @@ typedef struct {
     CettaLdPatternV1 equal;
     CettaLdPatternV1 different;
     CettaLdPatternV1 invented;
-    CettaLdPatternV1 row[3];
+    CettaLdPatternV1 atom[3];
 } EqualityProvider;
 
 static bool expect(TestCounts *counts, bool condition, const char *name) {
@@ -185,9 +185,9 @@ static bool equality_provider_query(
     const CettaLdTextV1 *relation,
     const CettaLdPatternV1 *arguments,
     uint32_t argument_len,
-    uint32_t row_index,
-    const CettaLdPatternV1 **row,
-    uint32_t *row_len,
+    uint32_t atom_index,
+    const CettaLdPatternV1 **atom,
+    uint32_t *atom_len,
     uint64_t *receipt_id,
     bool *present,
     char *error,
@@ -195,10 +195,10 @@ static bool equality_provider_query(
     EqualityProvider *provider = opaque;
     uint32_t count;
     const CettaLdPatternV1 *decision;
-    if (!provider || !row || !row_len || !receipt_id || !present)
+    if (!provider || !atom || !atom_len || !receipt_id || !present)
         return false;
-    *row = NULL;
-    *row_len = 0u;
+    *atom = NULL;
+    *atom_len = 0u;
     *receipt_id = 0u;
     *present = false;
     if (provider->mode == PROVIDER_EQUALITY_FAILURE) {
@@ -211,7 +211,7 @@ static bool equality_provider_query(
         argument_len != 3u)
         return true;
     count = provider->mode == PROVIDER_EQUALITY_DUPLICATE ? 2u : 1u;
-    if (row_index >= count)
+    if (atom_index >= count)
         return true;
     if (provider->mode == PROVIDER_EQUALITY_INVENTED) {
         decision = &provider->invented;
@@ -220,12 +220,12 @@ static bool equality_provider_query(
     } else {
         decision = &provider->different;
     }
-    provider->row[0] = arguments[0];
-    provider->row[1] = arguments[1];
-    provider->row[2] = *decision;
-    *row = provider->row;
-    *row_len = 3u;
-    *receipt_id = UINT64_C(1000) + row_index;
+    provider->atom[0] = arguments[0];
+    provider->atom[1] = arguments[1];
+    provider->atom[2] = *decision;
+    *atom = provider->atom;
+    *atom_len = 3u;
+    *receipt_id = UINT64_C(1000) + atom_index;
     *present = true;
     return true;
 }

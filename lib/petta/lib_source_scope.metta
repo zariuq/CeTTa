@@ -51,7 +51,7 @@
            (case $terms
              ((($bindings $body)
                (case $bindings
-                 (((Syntax:Expr $rows) (source-scope:bindings? $operations $bound $count $rows $body))
+                 (((Syntax:Expr $entries) (source-scope:bindings? $operations $bound $count $entries $body))
                   ($other False)))) ($other False)))
            (if (== $name "foldl-atom")
              (source-scope:fold? $operations $bound $count $terms)
@@ -69,16 +69,16 @@
                  (let $opened (cons-atom $index $bound)
                    (source-scope:term? $operations $opened $count $body False))) ($other False)))))))
       ($other False))))
-(= (source-scope:bindings? $operations $bound $count $rows $body)
-   (if (== $rows ()) (source-scope:term? $operations $bound $count $body False)
-     (case (car-atom $rows)
+(= (source-scope:bindings? $operations $bound $count $entries $body)
+   (if (== $entries ()) (source-scope:term? $operations $bound $count $body False)
+     (case (car-atom $entries)
        (((Syntax:Expr ($binder $input))
          (and (source-scope:fresh? $bound $count $binder)
            (and (source-scope:term? $operations $bound $count $input False)
              (case $binder
                (((Syntax:Variable $index)
                  (let $opened (cons-atom $index $bound)
-                   (source-scope:bindings? $operations $opened $count (cdr-atom $rows) $body)))
+                   (source-scope:bindings? $operations $opened $count (cdr-atom $entries) $body)))
                 ($other False)))))) ($other False)))))
 (= (source-scope:fold? $operations $bound $count $terms)
    (case $terms

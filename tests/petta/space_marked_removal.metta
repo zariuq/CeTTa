@@ -1,4 +1,4 @@
-; Removal leaves the rows it did not remove, each occurrence once, whatever
+; Removal leaves the atoms it did not remove, each occurrence once, whatever
 ; reads the space next: a query, a count, a listing, a match that is running.
 ; A read answers a bag, so each listing is printed sorted.
 
@@ -44,7 +44,7 @@
 (A 15 13)
 (= (double $x) (* 2 $x))
 
-; Removal inside a match over the same space: the match reads the rows it
+; Removal inside a match over the same space: the match reads the atoms it
 ; began with.
 !(collapse (match &self (A $i $x) (if (> $x 10) (remove-atom &self (A $i $x)) (empty))))
 !(sort-atom (collapse (match &self (A $i $x) (A $i $x))))
@@ -55,11 +55,11 @@
      (if (< $x 3) (let $r (remove-atom &self (A $k $x)) (add-atom &self (A $k 100))) (empty))))
 !(sort-atom (collapse (match &self (A $i $x) (A $i $x))))
 
-; Counts and listings read the same rows.
+; Counts and listings read the same atoms.
 !(size-atom (collapse (match &self (A $i $x) $i)))
 !(size-atom (collapse (match &self (F $k) $k)))
 
-; An equation is still found after data rows before it were removed.
+; An equation is still found after data atoms before it were removed.
 !(remove-atom &self (F 0))
 !(remove-atom &self (F 1))
 !(double 21)
@@ -70,14 +70,14 @@
 !(add-atom &self (= (double $x) (+ $x $x)))
 !(double 21)
 
-; Remove every A row, then add rows again.
+; Remove every An atom, then add atoms again.
 !(collapse (match &self (A $i $x) (remove-atom &self (A $i $x))))
 !(collapse (match &self (A $i $x) (A $i $x)))
 !(add-atom &self (A 0 zero))
 !(add-atom &self (A 1 one))
 !(sort-atom (collapse (match &self (A $i $x) (A $i $x))))
 
-; Remove every F row: more removed rows than live ones.
+; Remove every F atom: more removed atoms than live ones.
 !(collapse (match &self (F $k) (remove-atom &self (F $k))))
 !(collapse (match &self (F $k) $k))
 !(sort-atom (collapse (match &self (A $i $x) (A $i $x))))

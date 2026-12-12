@@ -1,5 +1,5 @@
 ; A match answers from the store as it is when it is called: the code that
-; consumes its answers removes a row not answered yet, or adds one.
+; consumes its answers removes an atom not answered yet, or adds one.
 !(bind! &t (new-space))
 !(add-atom &t (p 1))
 !(add-atom &t (p 2))
@@ -13,7 +13,7 @@
 (= (add-two $x) (let $_made (add-atom &u (q 2)) $x))
 !(test (collapse (add-two (every))) (1))
 
-; CeTTa reads a conjunction from one snapshot. A row added by the consumer
+; CeTTa reads a conjunction from one snapshot. An atom added by the consumer
 ; of the first answer belongs to a later read, not the current conjunction.
 !(bind! &s (new-space))
 !(add-atom &s (left a))

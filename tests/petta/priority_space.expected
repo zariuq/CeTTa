@@ -30,7 +30,7 @@ true
 true
 true
 true
-(open-rows (a b))
+(open-atoms (a b))
 (numbers (1.0 1 1))
 (same-open true)
 (same-numbers true)

@@ -2,7 +2,7 @@
  * For each case of the cases file (the grammar of tests/rulec/lambda/lam.c):
  *   - the call is built as module data and run through the module rulec compiled (rules as written);
  *   - PROGRAM (the module read by demand), with (demand CALL), runs under `CETTA --lang tcalc`, and
- *     every row (value CALL V) of its outcome is collected;
+ *     every atom (value CALL V) of its outcome is collected;
  *   - rulec's result, or none, must be tcalc's one value, or none.
  * A case with two values or more, or whose run did not finish, is reported as such.
  *   lam_tcalc CETTA PROGRAM.tcalc CASES WORKDIR
@@ -59,7 +59,7 @@ static void text(Text *b, int sort, T *x) {
     if (!k) { perror("lam_tcalc"); exit(3); }
     int c = rc_view(sort, x, k);
     int n = rc_ctor_arity[c];
-    puts_text(b, "("); puts_text(b, rc_ctor_name[c]);
+    puts_text(b, "("); puts_text(b, rc_ctor_name(c));
     for (int i = 0; i < n; i++) { puts_text(b, " "); text(b, rc_ctor_asort[rc_ctor_asort_off[c] + i], k[i]); }
     puts_text(b, ")");
     free(k);
@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
         } else continue;
         cases++;
         Text call = {0};
-        puts_text(&call, "("); puts_text(&call, rc_ctor_name[j]);
+        puts_text(&call, "("); puts_text(&call, rc_ctor_name(j));
         for (int i = 0; i < rc_ctor_arity[j]; i++) {
             puts_text(&call, " ");
             text(&call, rc_ctor_asort[rc_ctor_asort_off[j] + i], a[i]);

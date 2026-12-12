@@ -12,7 +12,7 @@
  *
  * This module is NOT a canonical or general-purpose GSLT interpreter: CeTTa
  * executes languages and GSLTs through fiber-appropriate compiled/admitted
- * realizations (SpaceTheoryView machines, rule_machine, tcalc, compiled
+ * realizations (Space-backed machines, rule_machine, tcalc, compiled
  * worklists, and direct native checkers).  The backtracking solver here exists
  * only as an opt-in differential oracle for finite-Horn fiber fixtures. */
 

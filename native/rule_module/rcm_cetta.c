@@ -131,7 +131,7 @@ static void rcm_init(void) {
     rcm_ctor_atom = calloc((size_t)rc_nctors, sizeof *rcm_ctor_atom);
     for (size_t i = 0; i < rcm_sym_cap; i++) rcm_sym_ctor[i] = -1;
     for (int c = 0; c < rc_nctors; c++) {
-        SymbolId id = atom_symbol_literal_id(rc_ctor_name[c]);
+        SymbolId id = atom_symbol_literal_id(rc_ctor_name(c));
         rcm_ctor_sym[c] = id;
         size_t h = rcm_sym_slot(id);
         while (rcm_sym_ctor[h] >= 0) h = (h + 1) & (rcm_sym_cap - 1);
@@ -140,7 +140,7 @@ static void rcm_init(void) {
     }
     /* the glue reads and writes constructors of at most 16 children (its child arrays) */
     for (int c = 0; c < rc_nctors && !rcm_too_wide; c++)
-        if (!rc_ctor_judgment[c] && rc_ctor_arity[c] > 16) rcm_too_wide = rc_ctor_name[c];
+        if (!rc_ctor_judgment[c] && rc_ctor_arity[c] > 16) rcm_too_wide = rc_ctor_name(c);
     rcm_handle_sym = atom_symbol_literal_id(RCM_TAG ":handle");
     rcm_stream_sym = atom_symbol_literal_id(RCM_TAG ":stream");
     rcm_outlives = calloc((size_t)rc_nsorts + 1, sizeof(bool));
@@ -202,7 +202,7 @@ static RcmTree *rcm_tree(Atom *x, int sort, char *err, size_t errcap) {
     if (h >= 0) {
         if (!rcm_held_valid((size_t)h)) { snprintf(err, errcap, "stale handle %ld", h); return NULL; }
         if (sort >= 0 && rcm_held[h].sort != sort) {
-            snprintf(err, errcap, "handle %ld holds a value of sort %s, not %s", h, rc_sort_name[rcm_held[h].sort], rc_sort_name[sort]);
+            snprintf(err, errcap, "handle %ld holds a value of sort %s, not %s", h, rc_sort_name(rcm_held[h].sort), rc_sort_name(sort));
             return NULL;
         }
         RcmTree *t = calloc(1, sizeof *t);
@@ -218,10 +218,10 @@ static RcmTree *rcm_tree(Atom *x, int sort, char *err, size_t errcap) {
     }
     if (!head) { snprintf(err, errcap, "not module data (a constructor application expected)"); return NULL; }
     int c = rcm_ctor_of(head->sym_id);
-    name = c >= 0 ? rc_ctor_name[c] : atom_name_cstr(head);
+    name = c >= 0 ? rc_ctor_name(c) : atom_name_cstr(head);
     if (c < 0) { snprintf(err, errcap, "unknown constructor %s", name); return NULL; }
     if (sort >= 0 && (rc_ctor_judgment[c] || rc_ctor_sort[c] != sort)) {
-        snprintf(err, errcap, "%s is not a constructor of sort %s", name, rc_sort_name[sort]);
+        snprintf(err, errcap, "%s is not a constructor of sort %s", name, rc_sort_name(sort));
         return NULL;
     }
     if (n != rc_ctor_arity[c]) { snprintf(err, errcap, "%s takes %u arguments, given %u", name, (unsigned)rc_ctor_arity[c], (unsigned)n); return NULL; }
@@ -328,7 +328,7 @@ static T *rcm_value(Atom *x, int sort) {
     if (h >= 0) {
         if (!rcm_held_valid((size_t)h)) rcm_input_error("stale handle %ld", h);
         if (rcm_held[h].sort != sort)
-            rcm_input_error("handle %ld holds a value of sort %s, not %s", h, rc_sort_name[rcm_held[h].sort], rc_sort_name[sort]);
+            rcm_input_error("handle %ld holds a value of sort %s, not %s", h, rc_sort_name(rcm_held[h].sort), rc_sort_name(sort));
         return rcm_held[h].value;
     }
     Atom *head = NULL, **kids = NULL;
@@ -342,8 +342,8 @@ static T *rcm_value(Atom *x, int sort) {
     if (!head) rcm_input_error("not module data (a constructor application expected)");
     int c = rcm_ctor_of(head->sym_id);
     if (c < 0) rcm_input_error("unknown constructor %s", atom_name_cstr(head));
-    if (rc_ctor_judgment[c] || rc_ctor_sort[c] != sort) rcm_input_error("%s is not a constructor of sort %s", rc_ctor_name[c], rc_sort_name[sort]);
-    if (n != rc_ctor_arity[c]) rcm_input_error("%s takes %u arguments, given %u", rc_ctor_name[c], (unsigned)rc_ctor_arity[c], (unsigned)n);
+    if (rc_ctor_judgment[c] || rc_ctor_sort[c] != sort) rcm_input_error("%s is not a constructor of sort %s", rc_ctor_name(c), rc_sort_name(sort));
+    if (n != rc_ctor_arity[c]) rcm_input_error("%s takes %u arguments, given %u", rc_ctor_name(c), (unsigned)rc_ctor_arity[c], (unsigned)n);
     if (!n) return rc_construct(c, NULL);
     /* the structural hash CeTTa keeps (0: none kept, the atom is not reused) */
     uint32_t hx = atom_hash_cache_load(x);
@@ -462,7 +462,7 @@ static int rcm_cap_node(int ctor, int n, const int *k) {
     rcm_cap_tab[j] = (RcmCapSlot){h, rcm_cap_next, ctor, n, (int)rcm_cap_nkids};
     rcm_cap_nkids += (size_t)n;
     rcm_cap_used++;
-    fprintf(rcm_cap, "n %d %s", rcm_cap_next, rc_ctor_name[ctor]);
+    fprintf(rcm_cap, "n %d %s", rcm_cap_next, rc_ctor_name(ctor));
     for (int i = 0; i < n; i++) fprintf(rcm_cap, " %d", k[i]);
     fputc('\n', rcm_cap);
     return rcm_cap_next++;
@@ -670,8 +670,8 @@ static int rcm_call_head(Atom *term, Atom *const **kids, uint32_t *n, char *err,
     int c = rcm_ctor_of(head->sym_id);
     if (c < 0) { snprintf(err, errcap, "unknown constructor %s", atom_name_cstr(head)); return -1; }
     if (!rc_ctor_judgment[c]) { snprintf(err, errcap, "the head is a data constructor, not a judgment"); return -1; }
-    if (*n != rc_ctor_arity[c]) { snprintf(err, errcap, "%s takes %u arguments, given %u", rc_ctor_name[c], (unsigned)rc_ctor_arity[c], (unsigned)*n); return -1; }
-    if (*n > 16) { snprintf(err, errcap, "%s has more than 16 arguments", rc_ctor_name[c]); return -1; }
+    if (*n != rc_ctor_arity[c]) { snprintf(err, errcap, "%s takes %u arguments, given %u", rc_ctor_name(c), (unsigned)rc_ctor_arity[c], (unsigned)*n); return -1; }
+    if (*n > 16) { snprintf(err, errcap, "%s has more than 16 arguments", rc_ctor_name(c)); return -1; }
     return c;
 }
 /* the capture of a call: its arguments' nodes and its result */
@@ -680,7 +680,7 @@ static void rcm_capture_call(const RcmRun *run) {
     int j = run->judgment;
     for (int i = 0; i < run->nargs; i++) k[i] = rcm_cap_value(run->args[i], rc_ctor_asort[rc_ctor_asort_off[j] + i]);
     int rid = !run->violation[0] && run->result ? rcm_cap_value(run->result, rc_ctor_sort[j]) : 0;
-    fprintf(rcm_cap, "c %s", rc_ctor_name[j]);
+    fprintf(rcm_cap, "c %s", rc_ctor_name(j));
     for (int i = 0; i < run->nargs; i++) fprintf(rcm_cap, " %d", k[i]);
     if (run->violation[0]) fputs(" = error\n", rcm_cap);
     else if (!run->result) fputs(" = none\n", rcm_cap);
@@ -734,7 +734,7 @@ static Atom *rcm_set_relation(Arena *a, Atom *name_atom, Atom *rows) {
     const char *name;
     if (!rcm_text(name_atom, &name)) return rcm_error(a, "expected a relation name");
     int rel = -1;
-    for (int i = 0; i < rc_nrelations; i++) if (!strcmp(rc_relation_names[i], name)) rel = i;
+    for (int i = 0; i < rc_nrelations; i++) if (!strcmp(rc_relation_name(i), name)) rel = i;
     if (rel < 0) return rcm_error(a, "the module's rules query no relation of that name");
     if (!rows || rows->kind != ATOM_EXPR) return rcm_error(a, "expected the rows as an expression ((A ...) ...)");
     RcmRelation fresh = {0, 0, -1, NULL, NULL};
@@ -820,12 +820,12 @@ static Atom *rcm_feed_call(Arena *a, Atom *path_atom, Atom *term, bool measure) 
     int j = rcm_call_head(term, &kids, &n, err, sizeof err);
     if (j < 0) return rcm_error(a, err);
     int stream_sort = -1, stream = -1, streams = 0;
-    for (int s = 0; s < rc_nsorts; s++) if (!strcmp(rc_sort_name[s], RCM_FEED.stream_sort)) stream_sort = s;
+    for (int s = 0; s < rc_nsorts; s++) if (!strcmp(rc_sort_name(s), RCM_FEED.stream_sort)) stream_sort = s;
     for (uint32_t i = 0; i < n; i++) {
         Atom *x = kids[i];
         if (!(x && x->kind == ATOM_EXPR && x->expr.len == 1 && x->expr.elems[0]->kind == ATOM_SYMBOL && x->expr.elems[0]->sym_id == rcm_stream_sym)) continue;
         if (rc_ctor_asort[rc_ctor_asort_off[j] + i] != stream_sort) {
-            snprintf(err, sizeof err, "argument %u of %s is not of the stream's sort %s", i + 1, rc_ctor_name[j], RCM_FEED.stream_sort);
+            snprintf(err, sizeof err, "argument %u of %s is not of the stream's sort %s", i + 1, rc_ctor_name(j), RCM_FEED.stream_sort);
             return rcm_error(a, err);
         }
         stream = (int)i;

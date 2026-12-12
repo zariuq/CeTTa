@@ -606,14 +606,14 @@ static void exercise_finite_fact_provider(
     arena_init(&source_arena);
     arena_init(&output);
     Atom *program = make_provider_program(&fact_arena);
-    Atom *rows[3] = {
+    Atom *facts[3] = {
         make_space_provider_fact(&fact_arena, program, "alpha"),
         make_space_provider_fact(&fact_arena, program, "alpha"),
         make_space_provider_fact(&fact_arena, program, "beta"),
     };
     CettaGsltFiniteFactSpanV1 spans[2] = {
-        {.rows = rows, .row_count = 1u},
-        {.rows = rows + 1u, .row_count = 2u},
+        {.facts = facts, .fact_count = 1u},
+        {.facts = facts + 1u, .fact_count = 2u},
     };
     CettaGsltFiniteFactProviderSetV1 *set =
         cetta_gslt_finite_fact_provider_set_create_borrowed_v1(
@@ -627,7 +627,7 @@ static void exercise_finite_fact_provider(
     if (!set)
         fprintf(stderr, "DETAIL: %s: %s\n", label, error);
     CHECK(set &&
-              cetta_gslt_finite_fact_provider_set_row_count_v1(set) == 3u,
+              cetta_gslt_finite_fact_provider_set_fact_count_v1(set) == 3u,
           label);
 
     CettaGsltFiniteFactRelationViewV1 relation_view = {0};
@@ -645,18 +645,18 @@ static void exercise_finite_fact_provider(
               strcmp(relation_view.requirement->semantic_id,
                      "canary.completed-bag.v1") == 0 &&
               relation_view.requirement->arity == 2u &&
-              relation_view.row_count == 3u &&
-              relation_view.rows[0] == rows[0] &&
-              relation_view.rows[1] == rows[1] &&
-              relation_view.rows[2] == rows[2],
-          "finite provider exposes each validated relation and ordered rows");
+              relation_view.fact_count == 3u &&
+              relation_view.facts[0] == facts[0] &&
+              relation_view.facts[1] == facts[1] &&
+              relation_view.facts[2] == facts[2],
+          "finite provider exposes each validated relation and ordered facts");
     CHECK(set &&
               !cetta_gslt_finite_fact_provider_set_relation_view_v1(
                   set,
                   cetta_gslt_finite_fact_provider_set_relation_count_v1(set),
                   &relation_view) &&
-              !relation_view.requirement && !relation_view.rows &&
-              relation_view.row_count == 0u,
+              !relation_view.requirement && !relation_view.facts &&
+              relation_view.fact_count == 0u,
           "finite provider rejects an out-of-range relation view");
     CHECK(!cetta_gslt_finite_fact_provider_set_relation_view_v1(
               set, 0u, NULL),
@@ -700,7 +700,7 @@ static void exercise_finite_fact_provider(
     }
     (void)snprintf(
         label, sizeof(label),
-        "%s preserves finite-row occurrence order and multiplicity",
+        "%s preserves finite-fact occurrence order and multiplicity",
         realization_name);
     if (!ok)
         fprintf(stderr, "DETAIL: %s: %s\n", label, error);
@@ -712,8 +712,8 @@ static void exercise_finite_fact_provider(
 
     Atom *wrong = make_wrong_space_provider_fact(&fact_arena, program);
     CettaGsltFiniteFactSpanV1 wrong_span = {
-        .rows = &wrong,
-        .row_count = 1u,
+        .facts = &wrong,
+        .fact_count = 1u,
     };
     memset(error, 0, sizeof(error));
     CettaGsltFiniteFactProviderSetV1 *wrong_set =
@@ -722,7 +722,7 @@ static void exercise_finite_fact_provider(
             cetta_gslt_provider_canary_catalog_v1.requirement_count,
             &wrong_span, 1u, error, sizeof(error));
     CHECK(!wrong_set && error[0] != '\0',
-          "finite provider rejects a row outside its generated inventory");
+          "finite provider rejects a fact outside its generated inventory");
     cetta_gslt_finite_fact_provider_set_free_v1(wrong_set);
 
     Atom **open_forms = NULL;
@@ -731,8 +731,8 @@ static void exercise_finite_fact_provider(
         &fact_arena, &open_forms);
     Atom *open = open_count == 1 && open_forms ? open_forms[0] : NULL;
     CettaGsltFiniteFactSpanV1 open_span = {
-        .rows = &open,
-        .row_count = open ? 1u : 0u,
+        .facts = &open,
+        .fact_count = open ? 1u : 0u,
     };
     memset(error, 0, sizeof(error));
     CettaGsltFiniteFactProviderSetV1 *open_set = open
@@ -742,7 +742,7 @@ static void exercise_finite_fact_provider(
               &open_span, 1u, error, sizeof(error))
         : NULL;
     CHECK(open && !open_set && error[0] != '\0',
-          "finite provider rejects an open row");
+          "finite provider rejects an open fact");
     cetta_gslt_finite_fact_provider_set_free_v1(open_set);
     free(open_forms);
 
@@ -759,23 +759,23 @@ static void exercise_finite_fact_rigid_index(void) {
     Arena answer_arena;
     arena_init(&fact_arena);
     arena_init(&answer_arena);
-    Atom **rows = NULL;
-    int row_count = parse_metta_text(
+    Atom **facts = NULL;
+    int fact_count = parse_metta_text(
         "(indexed-fact common alpha)\n"
         "(indexed-fact common alpha)\n"
         "(indexed-fact common beta)\n",
-        &fact_arena, &rows);
+        &fact_arena, &facts);
     CettaGsltProviderRequirementV1 requirement = {
         .relation = "indexed-fact",
         .arity = 2u,
         .semantic_id = "canary.ordered-rigid-index.v1",
     };
     CettaGsltFiniteFactSpanV1 span = {
-        .rows = rows,
-        .row_count = row_count == 3 ? 3u : 0u,
+        .facts = facts,
+        .fact_count = fact_count == 3 ? 3u : 0u,
     };
     char error[ERROR_CAP] = {0};
-    CettaGsltFiniteFactProviderSetV1 *set = row_count == 3
+    CettaGsltFiniteFactProviderSetV1 *set = fact_count == 3
         ? cetta_gslt_finite_fact_provider_set_create_borrowed_v1(
               &requirement, 1u, &span, 1u, error, sizeof(error))
         : NULL;
@@ -784,16 +784,16 @@ static void exercise_finite_fact_rigid_index(void) {
     const CettaGsltProviderRegistryV1 *registry =
         cetta_gslt_finite_fact_provider_set_registry_v1(set);
     const CettaGsltProviderV1 *provider = set
-        ? cetta_gslt_provider_find_v1(registry, rows[0]) : NULL;
+        ? cetta_gslt_provider_find_v1(registry, facts[0]) : NULL;
     CettaGsltProviderAnswersV1 answers = {0};
     CettaGsltProviderOutcomeV1 outcome = provider
-        ? provider->query(provider->context, &answer_arena, rows[0], 10u,
+        ? provider->query(provider->context, &answer_arena, facts[0], 10u,
               &answers, error, sizeof(error))
         : CETTA_GSLT_PROVIDER_FAULT;
     CHECK(outcome == CETTA_GSLT_PROVIDER_COMPLETED &&
               answers.answer_count == 2u &&
-              atom_eq(answers.answers[0], rows[0]) &&
-              atom_eq(answers.answers[1], rows[1]),
+              atom_eq(answers.answers[0], facts[0]) &&
+              atom_eq(answers.answers[1], facts[1]),
           "rigid finite-provider index preserves duplicate occurrence order");
     cetta_gslt_provider_answers_free_v1(&answers);
 
@@ -817,13 +817,13 @@ static void exercise_finite_fact_rigid_index(void) {
     CettaGsltFiniteFactProviderStatsV1 stats;
     cetta_gslt_finite_fact_provider_set_stats_v1(set, &stats);
     CHECK(stats.queries == 2u && stats.indexed_queries == 1u &&
-              stats.rows_considered == 5u && stats.rows_skipped == 1u &&
+              stats.facts_considered == 5u && stats.facts_skipped == 1u &&
               stats.indexed_relations == 1u,
-          "finite-provider counters witness physical row discrimination");
+          "finite-provider counters witness physical fact discrimination");
 
     free(open_forms);
     cetta_gslt_finite_fact_provider_set_free_v1(set);
-    free(rows);
+    free(facts);
     arena_free(&answer_arena);
     arena_free(&fact_arena);
 }

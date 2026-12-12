@@ -10,14 +10,14 @@
 ; clauses remain distinct. A template containing only their values loses this
 ; provenance. The clause witness is reusable on its original literal syntax.
 (= (forward $kb $new)
-   (let (pat:hit ((pat:row $occ (clause $name $old) $view)) $row-witness)
+   (let (pat:hit ((pat:atom $occ (clause $name $old) $view)) $row-witness)
         (pat:query $kb match% (clause $label $body))
      (let $w (pat:subsume set $old $new)
        (cover $occ $name $old (pat:apply $w $old)))))
 
 ; Backward: which existing clauses does the new clause cover?
 (= (backward $kb $new)
-   (let (pat:hit ((pat:row $occ (clause $name $old) $view)) $row-witness)
+   (let (pat:hit ((pat:atom $occ (clause $name $old) $view)) $row-witness)
         (pat:query $kb match% (clause $label $body))
      (let $w (pat:subsume set $new $old)
        (cover $occ $name $old (pat:apply $w $new)))))

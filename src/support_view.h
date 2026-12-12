@@ -9,7 +9,7 @@
  * (lib/petta/lib_support.metta) realized incrementally while the library's
  * presentation is live.  The library matches every directive over the whole
  * view in every round and recomputes the founded atoms on every retraction.
- * This realization matches only the rows that read an atom a change added
+ * This realization matches only the occurrences that read an atom a change added
  * (exec_saturation.h's semi-naive walk), and keeps the founded atoms by
  * source pointers (native/support/support_v1.h) over the derivations it
  * records.  It writes the library's records into the handle's log space, so

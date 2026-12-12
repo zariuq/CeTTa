@@ -6,8 +6,8 @@ from pathlib import Path
 from gslt2parse_schema_v1 import Symbol
 from test_composable_syntax_v1 import form, lets, text
 from test_lbnf_values_v1 import headed
-from test_module_values_v1 import HOSTILE_CONSTRUCTORS, reader_load, rows
-from test_parser_artifacts_v1 import run
+from test_module_values_v1 import HOSTILE_CONSTRUCTORS, reader_load, entries
+from test_parser_artifacts_v1 import run, prime_built
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,7 +61,7 @@ def controls(binary, language, output):
         result = values[index]
         if name in found:
             assert headed(result, "ModuleInterpretationFoundV1", 4), (name, result)
-            matches = rows(result[4])
+            matches = entries(result[4])
             assert len(matches) == 6, (name, matches)
             checks += 2
         else:
@@ -94,7 +94,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--language", action="append", choices=("he", "petta", "prime"))
     args = parser.parse_args()
-    for language in args.language or ("he", "petta", "prime"):
+    for language in args.language or ("he", "petta") + (("prime",) if prime_built(args.cetta.resolve()) else ()):
         controls(args.cetta.resolve(), language, args.output / language)
 
 

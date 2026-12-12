@@ -753,13 +753,13 @@
 ;                                        with its theorem closed over them:
 ;                                        P1 -> .. -> Pk -> T = T2
 (= (conv:open-premises $E $ctx) (conv:premises-of (conv:undecided $E $ctx) ()))
-(= (conv:premises-of $rows $found)
-   (if (== $rows ()) $found
-       (case (car-atom $rows)
+(= (conv:premises-of $atoms $found)
+   (if (== $atoms ()) $found
+       (case (car-atom $atoms)
          (((Undecided $t $name (Open $premise))
-           (conv:premises-of (cdr-atom $rows)
+           (conv:premises-of (cdr-atom $atoms)
                              (if (== (mgt:position $premise $found 0) None) (mgt:snoc $found $premise) $found)))
-          ($other (conv:premises-of (cdr-atom $rows) $found))))))
+          ($other (conv:premises-of (cdr-atom $atoms) $found))))))
 (= (conv:assuming $E $ctx $premises)
    (if (== $premises ()) $ctx
        (case (mg:try-proof-binder (eq:theory $E) $ctx (car-atom $premises))
@@ -782,10 +782,10 @@
 ; value came from, record what was done; rules and declarations say what
 ; holds.  Evidence is kept in the program's own space unless a space is
 ; given for it, (conv:keep-evidence-in SPACE); in a space of its own it does
-; not change what a query of the program's space answers.  A row is kept
+; not change what a query of the program's space answers.  An atom is kept
 ; under the NAME of the theory's equality, not under the theory: a sealed
 ; object inside a query cannot be looked up by an index, and every stored
-; row would be read.  So one evidence space serves one theory.
+; atom would be read.  So one evidence space serves one theory.
 (= (conv:evidence)
    (let $given (collapse (match &self (ConvEvidence space $space) $space))
      (if (== $given ()) &self (car-atom $given))))
@@ -794,13 +794,13 @@
      (if (== $before ()) (add-atom &self (ConvEvidence space $space))
          (let* (($old (car-atom $before)) ($gone (remove-atom &self (ConvEvidence space $old))))
            (add-atom &self (ConvEvidence space $space))))))
-; A row must not hold a theorem.  A space cannot look up by an index the
-; rows that hold a sealed object: it reads every such row at every lookup.
+; An atom must not hold a theorem.  A space cannot look up by an index the
+; atoms that hold a sealed object: it reads every such atom at every lookup.
 ; So a theorem made in the empty context is put in its theory under a name
-; of its own (megalodon_kept_N) and the row holds (Named NAME); the theory
+; of its own (megalodon_kept_N) and the atom holds (Named NAME); the theory
 ; is where theorems are kept.  A theorem made under binders or hypotheses
-; cannot be a known of the theory: its row holds it, (Held THEOREM), and
-; such rows go to a second space so that they slow only one another.
+; cannot be a known of the theory: its atom holds it, (Held THEOREM), and
+; such atoms go to a second space so that they slow only one another.
 (= (conv:in-empty-context $ctx) (let $empty (mg:empty-context) (== $ctx $empty)))
 (= (conv:seal-out $E $ctx $theorem)
    (case (conv:close-in $theorem $ctx)
@@ -818,7 +818,7 @@
 ; them: every hypothesis discharged, innermost first, then every variable
 ; generalized.  That is a theorem of the empty context, which the theory
 ; keeps under a name; opened in the context again (at its variables, by its
-; hypotheses) it is the theorem it was.  So the rows of every context are
+; hypotheses) it is the theorem it was.  So the atoms of every context are
 ; plain, and none is read that a lookup does not ask for.
 (= (conv:close-in $theorem (Megalodon.context $depth $types $hypotheses))
    (if (== $depth 0)
@@ -862,7 +862,7 @@
           ($m (+ $n 1))
           ($done (add-atom &self (ConvKeptCount count $m))))
      (format-args "megalodon_kept_{}" ($m))))
-; The space for rows about CONTEXT: the evidence space, or for a context
+; The space for atoms about CONTEXT: the evidence space, or for a context
 ; with binders or hypotheses the space of held theorems.
 (= (conv:evidence-for $ctx)
    (if (conv:in-empty-context $ctx) (conv:evidence)
@@ -872,18 +872,18 @@
              (car-atom $given)))))
 (= (conv:answer-out $E $ctx $answer)
    (case $answer ((Same Same) ((Conv $value $theorem) (let $kept (conv:seal-out $E $ctx $theorem) (Conv $value $kept))))))
-(= (conv:answer-in $E $ctx $row)
-   (case $row ((Same Same) ((Conv $value $kept) (let $theorem (conv:seal-in $E $ctx $kept) (Conv $value $theorem))))))
-(= (conv:answers-in $E $ctx $rows)
-   (if (== $rows ()) ()
-       (let* (($first (conv:answer-in $E $ctx (car-atom $rows))) ($rest (conv:answers-in $E $ctx (cdr-atom $rows))))
+(= (conv:answer-in $E $ctx $atom)
+   (case $atom ((Same Same) ((Conv $value $kept) (let $theorem (conv:seal-in $E $ctx $kept) (Conv $value $theorem))))))
+(= (conv:answers-in $E $ctx $atoms)
+   (if (== $atoms ()) ()
+       (let* (($first (conv:answer-in $E $ctx (car-atom $atoms))) ($rest (conv:answers-in $E $ctx (cdr-atom $atoms))))
          (cons-atom $first $rest))))
 (= (conv:kept $E $ctx $conversion $t)
    (let* (($evidence (conv:evidence-for $ctx)) ($key (eq:name $E)))
      (conv:answers-in $E $ctx (collapse (match $evidence (ConvFact $key $ctx $conversion $t $answer) $answer)))))
 (= (conv:keep $E $ctx $conversion $t $answer)
-   (let* (($evidence (conv:evidence-for $ctx)) ($key (eq:name $E)) ($row (conv:answer-out $E $ctx $answer)))
-     (add-atom $evidence (ConvFact $key $ctx $conversion $t $row))))
+   (let* (($evidence (conv:evidence-for $ctx)) ($key (eq:name $E)) ($atom (conv:answer-out $E $ctx $answer)))
+     (add-atom $evidence (ConvFact $key $ctx $conversion $t $atom))))
 (= (conv:keep-origin $E $ctx $value $t $theorem)
    (let* (($evidence (conv:evidence-for $ctx)) ($key (eq:name $E)) ($kept (conv:seal-out $E $ctx $theorem)))
      (add-atom $evidence (ConvOrigin $key $ctx $value $t $kept))))
@@ -966,11 +966,11 @@
 (= (conv:known-facts $E $ctx)
    (let* (($evidence (conv:evidence-for $ctx)) ($key (eq:name $E)))
      (conv:facts-in $E $ctx (collapse (match $evidence (ConvKnownFact $key $ctx $p $kept) (Fact $p $kept))))))
-(= (conv:facts-in $E $ctx $rows)
-   (if (== $rows ()) ()
-       (let* (((Fact $p $kept) (car-atom $rows))
+(= (conv:facts-in $E $ctx $atoms)
+   (if (== $atoms ()) ()
+       (let* (((Fact $p $kept) (car-atom $atoms))
               ($theorem (conv:seal-in $E $ctx $kept))
-              ($rest (conv:facts-in $E $ctx (cdr-atom $rows))))
+              ($rest (conv:facts-in $E $ctx (cdr-atom $atoms))))
          (cons-atom (Fact $p $theorem) $rest))))
 (= (conv:rule-instance $E $ctx $prover $default $known $statement $binds $t)
    (case (rule:instantiate $E $ctx $prover $default $known $statement 0 $binds)
@@ -1108,11 +1108,11 @@
 (= (conv:origins $E $ctx $value)
    (let* (($evidence (conv:evidence-for $ctx)) ($key (eq:name $E)))
      (conv:origins-in $E $ctx (collapse (match $evidence (ConvOrigin $key $ctx $value $term $kept) (Origin $term $kept))))))
-(= (conv:origins-in $E $ctx $rows)
-   (if (== $rows ()) ()
-       (let* (((Origin $term $kept) (car-atom $rows))
+(= (conv:origins-in $E $ctx $atoms)
+   (if (== $atoms ()) ()
+       (let* (((Origin $term $kept) (car-atom $atoms))
               ($theorem (conv:seal-in $E $ctx $kept))
-              ($rest (conv:origins-in $E $ctx (cdr-atom $rows))))
+              ($rest (conv:origins-in $E $ctx (cdr-atom $atoms))))
          (cons-atom (Origin $term $theorem) $rest))))
 (= (conv:eval-fresh $E $ctx $self $t)
    (let* (($flags (conv:eval-flags $E $ctx $self (mgt:head $t)))

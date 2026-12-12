@@ -3,8 +3,8 @@
 %   candidate(1) <=> true.
 %   candidate(N) <=> prime(N), candidate(N - 1).
 %   absorb @ prime(Y) \ prime(X) <=> X mod Y =:= 0 | true.
-% tcalc@0.1 has no arithmetic, so a number is a name, N - 1 is a row pred(N, M)
-% and X mod Y = 0 is a row divides(Y, X), both kept heads of the rules.  The
+% tcalc@0.1 has no arithmetic, so a number is a name, N - 1 is an atom pred(N, M)
+% and X mod Y = 0 is an atom divides(Y, X), both kept heads of the rules.  The
 % candidates are counted down while absorb strikes, in any order; one outcome
 % remains, the primes 2, 3, 5, 7 and 11.
 candidate(n12).

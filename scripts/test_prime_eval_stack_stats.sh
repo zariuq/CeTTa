@@ -236,7 +236,7 @@ run_live_data_projection_probe() {
         counter "$stats_file" he-unary-marker-index-lookup
     )
     marker_fallback_rows=$(
-        counter "$stats_file" he-unary-marker-fallback-row
+        counter "$stats_file" he-unary-marker-fallback-occurrence
     )
     released_capacity=$(
         counter "$stats_file" bindings-released-entry-capacity

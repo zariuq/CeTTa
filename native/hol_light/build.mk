@@ -13,15 +13,16 @@ HOL_COMPILED_KERNEL_API = hol_ck_new hol_ck_free hol_ck_for_kernel \
 	hol_ck_stats hol_ck_stats_for_kernel hol_ck_stats_reset hol_ck_set_timing hol_ck_dump_profile
 HOL_COMPILED_KERNEL_DEPS = $(HOL_COMPILED_KERNEL_NAMES) \
 	native/hol_light/hol_compiled_kernel.c native/hol_light/hol_compiled_kernel.h \
+	native/hol_light/hol_host_views.inc \
 	native/hol_light_module/generated/hol_module.c native/hol_light_module/generated/hol_module_ids.h \
 	native/rule_module/rc_kernel_mode.h native/rule_module/rc_kernel_host.h \
 	native/rule_module/rc_kernel_host.c native/rule_module/rc_kernel_instance.inc \
 	native/rule_runtime/rc_rt.h native/rule_runtime/rc_rt.c \
-	$(wildcard native/rule_components/*.h native/rule_components/*.c)
+	$(wildcard native/rule_components/*.h native/rule_components/*.c) $(CHECKED_DEPS)
 
 HOL_LIGHT_CORE_SRC = $(addprefix native/hol_light/,hol_core.c hol_env.c hol_gc.c hol_api.c hol_print.c hol_export.c hol_stream.c) \
 	$(HOL_COMPILED_KERNEL_SRC)
-SRC += $(HOL_LIGHT_CORE_SRC) native/hol_light/hol_cetta_module.c native/hol_light/hol_cli.c
+SRC += $(HOL_LIGHT_CORE_SRC) native/hol_light/hol_cetta_module.c native/hol_light/hol_tcalc_graph.c native/hol_light/hol_graph_store.c native/hol_light/hol_physical.c native/kernel/proof_worker.c native/hol_light/hol_cli.c
 
 .PRECIOUS: $(HOL_COMPILED_KERNEL_NAMES)
 
@@ -48,7 +49,7 @@ $(HOL_LIGHT_TEST_DIR):
 	mkdir -p $@
 
 $(HOL_LIGHT_TEST_DIR)/%: tests/hol_light/%.c tests/hol_light/test_util.h $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_HEADERS) | $(HOL_LIGHT_TEST_DIR)
-	$(CC) $(HOL_LIGHT_TEST_CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -Inative/hol_light $< $(HOL_LIGHT_CORE_SRC) -lpthread -o $@
+	$(CC) $(HOL_LIGHT_TEST_CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -Inative/hol_light $< $(HOL_LIGHT_CORE_SRC) $(CHECKED_SRC) -lpthread -o $@
 
 .PHONY: test-hol-light-kernel test-hol-light-host
 test-hol-light-kernel: $(HOL_LIGHT_TEST_BINS)
@@ -56,24 +57,31 @@ test-hol-light-kernel: $(HOL_LIGHT_TEST_BINS)
 	$(HOL_LIGHT_TEST_DIR)/test_stream
 	$(HOL_LIGHT_TEST_DIR)/test_boundaries
 
+test-prime-suite: test-hol-light-host
 test-hol-light-host: $(BIN) tests/hol_light/test_host.py
 	python3 tests/hol_light/test_host.py $(abspath $(BIN))
 
+.PHONY: test-hol-tcalc-graph
+test-hol-tcalc-graph: $(BIN) tests/hol_light/test_tcalc_graph.py
+	python3 tests/hol_light/test_tcalc_graph.py --cetta "$(BIN)" --worker "$(or $(TCALC_HOL_BIN),hol_tcalc)" $(if $(filter 0,$(ENABLE_LANG_PRIME)),--language petta --language he)
+
+test-hol-light-host: test-hol-tcalc-graph
+
 HOL_LIGHT_BRIDGE_TEST_BIN = runtime/test_hol_bridge-$(BUILD_OBJ_TAG)
-HOL_LIGHT_BRIDGE_SRC = native/hol_light/hol_cetta_module.c native/hol_light/hol_cli.c \
-	src/seal.c src/native_handle.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c
-$(HOL_LIGHT_BRIDGE_TEST_BIN): tests/hol_light/test_bridge.c tests/hol_light/test_util.h $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(HOL_LIGHT_HEADERS) $(BUILD_CONFIG_HEADER)
+HOL_LIGHT_BRIDGE_SRC = native/hol_light/hol_cetta_module.c native/hol_light/hol_tcalc_graph.c native/hol_light/hol_graph_store.c native/hol_light/hol_physical.c native/kernel/proof_worker.c native/hol_light/hol_cli.c \
+	$(TCALC_CORE_SRC) src/seal.c src/native_handle.c src/u64_index.c src/gslt_u32_index_v1.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c $(CHECKED_SRC)
+$(HOL_LIGHT_BRIDGE_TEST_BIN): tests/hol_light/test_bridge.c tests/hol_light/test_util.h $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(HOL_LIGHT_HEADERS) $(BUILD_CONFIG_HEADER) $(TCALC_REF_SOLVER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_TEST_HOOKS -I. -Inative/hol_light -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_TEST_HOOKS -I. -Inative/hol_light -I$(TCALC_REF_DIR) -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=hol_EQ_MP \
 		-o $@ $< $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(LDFLAGS)
 
 .PHONY: test-hol-light-bridge
 test-hol-light-bridge: $(HOL_LIGHT_BRIDGE_TEST_BIN)
 	$(HOL_LIGHT_BRIDGE_TEST_BIN)
 
-$(HOL_LIGHT_BRIDGE_TEST_BIN)-sanitized: tests/hol_light/test_bridge.c tests/hol_light/test_util.h $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(HOL_LIGHT_HEADERS) $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -DCETTA_TEST_HOOKS -I. -Inative/hol_light \
-		-ffunction-sections -fdata-sections -Wl,--gc-sections \
+$(HOL_LIGHT_BRIDGE_TEST_BIN)-sanitized: tests/hol_light/test_bridge.c tests/hol_light/test_util.h $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(HOL_LIGHT_HEADERS) $(BUILD_CONFIG_HEADER) $(TCALC_REF_SOLVER)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -DCETTA_TEST_HOOKS -I. -Inative/hol_light -I$(TCALC_REF_DIR) \
+		-ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=hol_EQ_MP \
 		-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		-o $@ $< $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(LDFLAGS)
 
@@ -84,17 +92,17 @@ test-hol-light-bridge-sanitized: $(HOL_LIGHT_BRIDGE_TEST_BIN)-sanitized
 test-all: test-hol-light-kernel test-hol-light-host test-hol-light-bridge
 
 $(HOL_LIGHT_TEST_DIR)/bench_kernel: benchmarks/hol_light/bench_kernel.c $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_HEADERS) | $(HOL_LIGHT_TEST_DIR)
-	$(CC) $(HOL_LIGHT_TEST_CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -Inative/hol_light $< $(HOL_LIGHT_CORE_SRC) -lpthread -o $@
+	$(CC) $(HOL_LIGHT_TEST_CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -Inative/hol_light $< $(HOL_LIGHT_CORE_SRC) $(CHECKED_SRC) -lpthread -o $@
 
 $(HOL_LIGHT_TEST_DIR)/gen_streams: benchmarks/hol_light/gen_streams.c $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_HEADERS) | $(HOL_LIGHT_TEST_DIR)
-	$(CC) $(HOL_LIGHT_TEST_CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -Inative/hol_light $< $(HOL_LIGHT_CORE_SRC) -lpthread -o $@
+	$(CC) $(HOL_LIGHT_TEST_CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -Inative/hol_light $< $(HOL_LIGHT_CORE_SRC) $(CHECKED_SRC) -lpthread -o $@
 
 .PHONY: bench-hol-light
 bench-hol-light: $(HOL_LIGHT_TEST_DIR)/bench_kernel
 	$(HOL_LIGHT_TEST_DIR)/bench_kernel
 
 $(HOL_LIGHT_TEST_DIR)/bench_lifetimes: benchmarks/hol_light/bench_lifetimes.c $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_HEADERS) | $(HOL_LIGHT_TEST_DIR)
-	$(CC) $(HOL_LIGHT_TEST_CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -Inative/hol_light $< $(HOL_LIGHT_CORE_SRC) -lpthread -o $@
+	$(CC) $(HOL_LIGHT_TEST_CFLAGS) -D_POSIX_C_SOURCE=200809L -I. -Inative/hol_light $< $(HOL_LIGHT_CORE_SRC) $(CHECKED_SRC) -lpthread -o $@
 
 .PHONY: bench-hol-light-lifetimes
 bench-hol-light-lifetimes: $(HOL_LIGHT_TEST_DIR)/bench_lifetimes

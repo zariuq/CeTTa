@@ -1,0 +1,37 @@
+Module QuantifiedPremises {
+  Theory QuantifiedPremises() {
+    Types { Term; Items; Sequence; Set; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      Ok . |- "ok" : Term;
+      Pass . x:Term |- "pass" x : Term;
+      Seen . x:Term |- "seen" x : Term;
+      Bag . items:HashBag(Term) |- "{" items sep(",") "}" : Items;
+      Check . i:Items |- "check" i : Term;
+      Under . ^b:[Term -> Items] |- "under" b : Term;
+      Keep . x:Term, i:Items |- "keep" x i : Term;
+      Nested . i:Items |- "nested" i : Term;
+      Members . items:HashSet(Term) |- "#{" items sep(",") "}" : Set;
+      Distinct . i:Set |- "distinct" i : Term;
+      Tape . items:Vec(Term) |- "[" items sep(",") "]" : Sequence;
+      Ordered . i:Sequence |- "ordered" i : Term;
+    }
+    Rewrites {
+      Visit . x:Term |- "Pass"(x) ~> "Seen"(x);
+      All . items:HashBag(Term), answer:Term |
+        forAll(items, x, x ~> answer) |- "Check"({...items}) ~> "Ok";
+      AllUnder . items:HashBag(Term), answer:Term |
+        forAll(items, x, x ~> answer) |- "Under"(^.{...items}) ~> "Ok";
+      Shadow . x:Term, items:HashBag(Term) |
+        forAll(items, x, x ~> "Seen"("B")) |- "Keep"(x,{...items}) ~> x;
+      Twice . items:HashBag(Term), answer:Term |
+        forAll(items, x, forAll(items, y, y ~> answer)) |- "Nested"({...items}) ~> "Ok";
+      AllDistinct . items:HashSet(Term), answer:Term |
+        forAll(items, x, x ~> answer) |- "Distinct"(#{...items}) ~> "Ok";
+      AllOrdered . items:Vec(Term), answer:Term |
+        forAll(items, x, x ~> answer) |- "Ordered"([...items]) ~> "Ok";
+    }
+  }
+  theory QuantifiedPremises()
+}

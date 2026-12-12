@@ -1,6 +1,6 @@
 ; A guarded join under step every over a set store: the program only reads
 ; and makes, and its guards only filter matches, so the steps after the first
-; meet only the matches that read a row the step before made.  Its outcome
+; meet only the matches that read an atom the step before made.  Its outcome
 ; and count of states are those of meeting every match.  (reach x y): a path
 ; from x to y over edges that rise; (cycle-free x) cannot be derived, since
 ; the guard keeps every path rising.

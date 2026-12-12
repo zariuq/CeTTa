@@ -1,0 +1,31 @@
+(step one)
+(native-binder lam)
+(Request (x. (y. (pair x y))))
+(Text (x. x))
+(@apply (lam ^0) (Seed))
+(Compare (x. x) (y. y))
+(Compare (x. x) (y. Constant))
+
+(rule nonlinear
+  (take (Compare $f $f))
+  (make Identical))
+
+(rule permute
+  (take (Request (a. (b. (@apply $f b a)))))
+  (make (Answer (@apply $f Left Right))))
+
+(rule escape
+  (take (Request (a. (b. $f))))
+  (make Incorrect))
+
+(rule quote-body
+  (take (Text (x. (@text $body))))
+  (make (Copied (y. (@text $body)))))
+
+(rule quote-escape
+  (take (Text (x. (@text $body))))
+  (make (Incorrect $body)))
+
+(rule exposed-head
+  (take (Seed))
+  (make Normalized))

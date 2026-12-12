@@ -13,7 +13,7 @@
  * Implements the Lean-proved contract in
  * Mettapedia.GSLT.Contracts.ScopedAliasDispatch and
  * Mettapedia.GSLT.Contracts.LiveTheoryProjections:
- *   - `(=e lhs rhs)` rows remain stored as ordinary raw atoms in the Space.
+ *   - `(=e lhs rhs)` atoms remain stored as ordinary raw atoms in the Space.
  *   - Active-equation emptiness is read from the compiled alias table
  *     (`active_edge_count > 0`), never from `equational_revision == 0`
  *     (`empty_after_edit`: install+remove leaves empty content at revision 2).
@@ -28,7 +28,7 @@ struct SpaceAliasTable;
 
 void space_alias_table_free(struct SpaceAliasTable *table);
 
-/* Process-wide counter incremented only when an `=e` row (or opaque external
+/* Process-wide counter incremented only when an `=e` atom (or opaque external
  * backend write) is published.  While zero, every Space in the process is
  * guaranteed free of `=e` aliases, collapsing all alias guards to one branch. */
 extern _Atomic uint64_t cetta_space_global_equational_epoch;
@@ -76,6 +76,12 @@ bool space_alias_head_has_rules(Space *s, SymbolId head,
  * if `head` has no symbol aliases).  Caller frees `*out_syms`. */
 bool space_alias_collect_symbol_class(Space *s, SymbolId head,
                                       SymbolId **out_syms, size_t *out_count);
+
+/* All literal heads in this symbol-only alias selection, including HEAD.
+ * Zero declines a precise footprint; it does not mean an empty selection.
+ * The caller must track wildcard rules and changes to the alias graph. */
+uint32_t space_alias_symbol_head_dependencies(
+    Space *s, SymbolId head, SymbolId *out, uint32_t capacity);
 
 /* Visit each non-trivial equivalence class of symbols in `s` (size >= 2)
  * outside any space maintenance lock.  Returns false only if `visitor` aborts

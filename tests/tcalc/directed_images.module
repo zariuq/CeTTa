@@ -1,0 +1,72 @@
+Module DirectedImages {
+  Theory Source() {
+    Types { Term; }
+    Terms {
+      Seed . |- "seed" : Term;
+      Go . x:Term |- "go" x : Term;
+      Alias . x:Term |- "alias" x : Term;
+      Done . x:Term |- "done" x : Term;
+      Both . x:Term |- "both" x : Term;
+      Box . ^v.f:[Term -> Term] |- "box" f : Term;
+      HideBefore . x:Term |- "hide-before" x : Term;
+      HideAfter . x:Term |- "hide-after" x : Term;
+    }
+    Equations { Expose . x:Term |- "Alias"(x) = "Go"(x); }
+    Rewrites {
+      Advance . x:Term |- "Go"(x) ~> "Done"(x);
+      Hide . x:Term |- "HideBefore"(x) ~> "HideAfter"(x);
+      InBoth : if P ~> Q then "Both"(P) ~> "Both"(Q);
+      InBox : if P ~> Q then "Box"(^.P) ~> "Box"(^.Q);
+    }
+  }
+  Theory First() {
+    Types { Term; }
+    Terms {
+      Seed . |- "seed" : Term;
+      Begin . x:Term |- "begin" x : Term;
+      Open . x:Term |- "open" x : Term;
+      Finish . x:Term |- "finish" x : Term;
+      Mark . x:Term |- "mark" x : Term;
+      Pair . l:Term, r:Term |- "pair" l r : Term;
+      Keep . ^v.f:[Term -> Term] |- "keep" f : Term;
+    }
+    Equations { Unmark . x:Term |- "Mark"(x) = "Begin"(x); }
+    Rewrites {
+      Prepare . x:Term |- "Begin"(x) ~> "Open"(x);
+      Left : if P ~> Q then "Pair"(P,r) ~> "Pair"(Q,r);
+      Right : if P ~> Q then "Pair"(l,P) ~> "Pair"(l,Q);
+      InKeep : if P ~> Q then "Keep"(^.P) ~> "Keep"(^.Q);
+    }
+  }
+  Theory Target() {
+    First()
+    Rewrites { Commit . x:Term |- "Open"(x) ~> "Finish"(x); }
+  }
+  Theory ExtendTarget(base:Target) {
+    base
+    Exports { Term => Value; }
+    Replacements { Begin => FirstValue . x:Value |- "first-value" x : Value; }
+  }
+  Theory Extended() { ExtendTarget(Target()) }
+  Theory TypedSource() {
+    Types { Entry; Answer; }
+    Terms {
+      Start . |- "start" : Entry;
+      Result . |- "result" : Answer;
+    }
+    Rewrites { Compute : "Start" ~> "Result"; }
+  }
+  Theory TypedTarget() {
+    Types { Entry; State; Answer; }
+    Terms {
+      Start . |- "start" : Entry;
+      Running . |- "running" : State;
+      Result . |- "result" : Answer;
+    }
+    Rewrites {
+      StartRun : "Start" ~> "Running";
+      EndRun : "Running" ~> "Result";
+    }
+  }
+  theory Source()
+}

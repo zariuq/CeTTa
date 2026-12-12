@@ -31,6 +31,8 @@
 #include "library_re.h"
 #include "library_json.h"
 #include "str_natives.h"
+#include "float_natives.h"
+#include "integer_natives.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -45,6 +47,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 #include <stdatomic.h>
 #include <assert.h>
@@ -179,6 +182,8 @@ enum {
     CETTA_LIBRARY_SAT = 1u << 23,
     CETTA_LIBRARY_IPASIR = 1u << 24,
     CETTA_LIBRARY_SMT = 1u << 25,
+    CETTA_LIBRARY_FLOAT = 1u << 26,
+    CETTA_LIBRARY_INTEGER = 1u << 27,
 #if CETTA_BUILD_WITH_JSON_GSLT
     CETTA_LIBRARY_JSON = 1u << 12
 #endif
@@ -195,6 +200,9 @@ static const CettaLibrarySpec CETTA_LIBRARIES[] = {
     {"proc", CETTA_LIBRARY_PROC, NULL},
     {"fs", CETTA_LIBRARY_FS, NULL},
     {"str", CETTA_LIBRARY_STR, NULL},
+    {"float", CETTA_LIBRARY_FLOAT, NULL},
+    {"integer", CETTA_LIBRARY_INTEGER, NULL},
+    {"part", CETTA_LIBRARY_PART, NULL},
     {"re", CETTA_LIBRARY_RE, NULL},
     {"postings", CETTA_LIBRARY_POSTINGS, NULL},
     {"tensor", CETTA_LIBRARY_TENSOR, NULL},
@@ -555,6 +563,7 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
     ctx->cmdline_arg_len = 0;
     ctx->loaded_modules = NULL;
     ctx->loaded_module_len = ctx->loaded_module_cap = 0u;
+    ctx->native_modules_loaded = 0u;
     ctx->module_token_scope = NULL;
     ctx->he_module_failures = NULL;
     ctx->he_module_run_scope = NULL;
@@ -569,6 +578,7 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
     ctx->retired_module_cap = 0u;
     ctx->native_handle_registry = NULL;
     ctx->native_handle_next_id = 1;
+    ctx->retain_handles = false;
     ctx->petta_translator_rules = NULL;
     ctx->petta_translator_rule_len = 0u;
     ctx->petta_translator_rule_cap = 0u;
@@ -688,7 +698,7 @@ void cetta_library_context_free(CettaLibraryContext *ctx) {
     if (ctx->transform_definitions_ready)
         arena_free(&ctx->transform_definitions);
     ctx->transform_definitions_ready = false;
-    ctx->transform_definition_rows = NULL;
+    ctx->transform_definition_atoms = NULL;
     ctx->import_dirs = NULL;
     ctx->import_dir_len = ctx->import_dir_cap = 0u;
     library_he_failures_free(ctx->he_module_failures);
@@ -748,6 +758,7 @@ void cetta_library_context_free(CettaLibraryContext *ctx) {
     free(ctx->loaded_modules);
     ctx->loaded_modules = NULL;
     ctx->loaded_module_len = ctx->loaded_module_cap = 0u;
+    ctx->native_modules_loaded = 0u;
     free(ctx->imported_files);
     ctx->imported_files = NULL;
     ctx->imported_file_len = ctx->imported_file_cap = 0u;
@@ -2104,6 +2115,7 @@ static void discard_loaded_module(CettaLibraryContext *ctx,
 static void rollback_loaded_modules(CettaLibraryContext *ctx, uint32_t rollback_len) {
     while (ctx->loaded_module_len > rollback_len) {
         ctx->loaded_module_len--;
+        cetta_native_modules_note_loaded(ctx);
         discard_loaded_module(ctx, ctx->loaded_modules[ctx->loaded_module_len]);
         ctx->loaded_modules[ctx->loaded_module_len] = NULL;
     }
@@ -2129,6 +2141,7 @@ static void rollback_one_loaded_module(CettaLibraryContext *ctx,
         memmove(&ctx->loaded_modules[i], &ctx->loaded_modules[i + 1u],
                 (size_t)(ctx->loaded_module_len - i) * sizeof(*ctx->loaded_modules));
         ctx->loaded_modules[ctx->loaded_module_len] = NULL;
+        cetta_native_modules_note_loaded(ctx);
         discard_loaded_module(ctx, module);
         return;
     }
@@ -4533,87 +4546,6 @@ static Atom *library_u64_be_list_atom(Arena *a, const uint8_t *bytes, size_t len
     return atom_expr(a, elems, (CettaExprLen)count);
 }
 
-static bool library_read_text_file(const char *path, CettaStringBuf *out,
-                                   char *errbuf, size_t errbuf_sz) {
-    FILE *fp = fopen(path, "rb");
-    char chunk[4096];
-    size_t nread;
-
-    if (!fp) {
-        if (errbuf && errbuf_sz > 0) {
-            snprintf(errbuf, errbuf_sz, "cannot open file: %s", strerror(errno));
-        }
-        return false;
-    }
-
-    cetta_sb_init(out);
-    while ((nread = fread(chunk, 1, sizeof(chunk), fp)) > 0) {
-        cetta_sb_append_n(out, chunk, nread);
-    }
-    if (ferror(fp)) {
-        if (errbuf && errbuf_sz > 0) {
-            snprintf(errbuf, errbuf_sz, "cannot read file: %s", strerror(errno));
-        }
-        fclose(fp);
-        cetta_sb_free(out);
-        return false;
-    }
-
-    fclose(fp);
-    return true;
-}
-
-/* The standard stream a device path names, or NULL.  Opening such a path
- * anew would truncate a redirected regular file under the program's own
- * output, so its text goes through the stream, in order with what the
- * program has printed. */
-static FILE *library_standard_stream(const char *path) {
-    if (strcmp(path, "/dev/stdout") == 0 || strcmp(path, "/dev/fd/1") == 0 ||
-        strcmp(path, "/proc/self/fd/1") == 0)
-        return stdout;
-    if (strcmp(path, "/dev/stderr") == 0 || strcmp(path, "/dev/fd/2") == 0 ||
-        strcmp(path, "/proc/self/fd/2") == 0)
-        return stderr;
-    return NULL;
-}
-
-static bool library_write_file(const char *path, const char *text, size_t len,
-                               bool append, char *errbuf, size_t errbuf_sz) {
-    FILE *stream = library_standard_stream(path);
-    if (stream) {
-        if ((len > 0 && fwrite(text, 1, len, stream) != len) || fflush(stream) != 0) {
-            if (errbuf && errbuf_sz > 0) {
-                snprintf(errbuf, errbuf_sz, "cannot write file: %s", strerror(errno));
-            }
-            return false;
-        }
-        return true;
-    }
-    FILE *fp = fopen(path, append ? "ab" : "wb");
-
-    if (!fp) {
-        if (errbuf && errbuf_sz > 0) {
-            snprintf(errbuf, errbuf_sz, "cannot open file: %s", strerror(errno));
-        }
-        return false;
-    }
-
-    if (len > 0 && fwrite(text, 1, len, fp) != len) {
-        if (errbuf && errbuf_sz > 0) {
-            snprintf(errbuf, errbuf_sz, "cannot write file: %s", strerror(errno));
-        }
-        fclose(fp);
-        return false;
-    }
-    if (fclose(fp) != 0) {
-        if (errbuf && errbuf_sz > 0) {
-            snprintf(errbuf, errbuf_sz, "cannot close file: %s", strerror(errno));
-        }
-        return false;
-    }
-    return true;
-}
-
 static bool system_zero_arg_ok(Atom **args, uint32_t nargs) {
     return nargs == 0 || (nargs == 1 && args[0] && atom_is_expr(args[0]) &&
                           args[0]->expr.len == 0);
@@ -4629,7 +4561,9 @@ static Atom *system_cli_args(const CettaLibraryContext *ctx, Arena *a, Atom *hea
                                   (ctx && ctx->cmdline_arg_len ? ctx->cmdline_arg_len : 1));
     uint32_t nitems = ctx ? ctx->cmdline_arg_len : 0;
     for (uint32_t i = 0; i < nitems; i++) {
-        items[i] = atom_symbol(a, ctx->cmdline_args[i]);
+        items[i] = ctx->cmdline_args[i][0]
+            ? atom_symbol(a, ctx->cmdline_args[i])
+            : atom_string(a, "");
     }
     return atom_expr(a, items, nitems);
 }
@@ -4734,6 +4668,17 @@ static Atom *system_write(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     return atom_unit(a);
 }
 
+/* (system:read-line): the next line of the standard input with its end of
+ * line, as getline reads it; "" at the end of the input. */
+static Atom *system_read_line(Arena *a) {
+    char *line = NULL;
+    size_t capacity = 0u;
+    ssize_t length = getline(&line, &capacity, stdin);
+    Atom *text = atom_string_n(a, length > 0 ? line : "", length > 0 ? (size_t)length : 0u);
+    free(line);
+    return text;
+}
+
 static Atom *system_cwd(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     char path[PATH_MAX];
     if (!system_zero_arg_ok(args, nargs)) {
@@ -4744,6 +4689,41 @@ static Atom *system_cwd(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
                                        "cannot determine current directory");
     }
     return atom_string(a, path);
+}
+
+extern char **environ;
+
+/* (system:environ): the process environment's (NAME VALUE) pairs in the
+   order the process holds them; an entry without '=' names no pair */
+static Atom *system_environ(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
+    if (!system_zero_arg_ok(args, nargs))
+        return library_signature_error(a, head, args, nargs, "expected: (system:environ)");
+    uint32_t n = 0;
+    for (char **e = environ; e && *e; e++)
+        if (strchr(*e, '=')) n++;
+    Atom **items = arena_alloc(a, sizeof(Atom *) * (n ? n : 1));
+    uint32_t i = 0;
+    for (char **e = environ; e && *e && i < n; e++) {
+        const char *eq = strchr(*e, '=');
+        if (!eq) continue;
+        size_t len = (size_t)(eq - *e);
+        char *name = arena_alloc(a, len + 1u);
+        memcpy(name, *e, len);
+        name[len] = '\0';
+        items[i++] = atom_expr2(a, atom_string(a, name), atom_string(a, eq + 1));
+    }
+    return atom_expr(a, items, i);
+}
+
+/* (system:uname): (SYSNAME NODENAME RELEASE VERSION MACHINE) */
+static Atom *system_uname(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
+    struct utsname u;
+    if (!system_zero_arg_ok(args, nargs))
+        return library_signature_error(a, head, args, nargs, "expected: (system:uname)");
+    if (uname(&u) < 0)
+        return library_signature_error(a, head, args, nargs, "uname failed");
+    return atom_expr(a, (Atom *[]){atom_string(a, u.sysname), atom_string(a, u.nodename),
+        atom_string(a, u.release), atom_string(a, u.version), atom_string(a, u.machine)}, 5u);
 }
 
 static Atom *system_monotonic_ns(Arena *a, Atom *head, Atom **args,
@@ -4802,6 +4782,11 @@ static Atom *cetta_library_dispatch_system(CettaLibraryContext *ctx,
         return library_entry_directory(ctx)[0] ? atom_string(a, library_entry_directory(ctx))
             : library_signature_error(a, head, args, nargs, "entry directory is not established");
     }
+    if (atom_is_symbol(head, "__cetta_lib_system_read_line")) {
+        if (!system_zero_arg_ok(args, nargs))
+            return library_signature_error(a, head, args, nargs, "expected: (system:read-line)");
+        return system_read_line(a);
+    }
     if (atom_is_symbol(head, "__cetta_lib_system_runtime_root")) {
         if (!system_zero_arg_ok(args, nargs))
             return library_signature_error(a, head, args, nargs, "expected: (system:runtime-root)");
@@ -4810,6 +4795,22 @@ static Atom *cetta_library_dispatch_system(CettaLibraryContext *ctx,
     }
     if (head_id == g_builtin_syms.lib_system_monotonic_ns) {
         return system_monotonic_ns(a, head, args, nargs);
+    }
+    if (atom_is_symbol(head, "__cetta_lib_system_environ"))
+        return system_environ(a, head, args, nargs);
+    if (atom_is_symbol(head, "__cetta_lib_system_uname"))
+        return system_uname(a, head, args, nargs);
+    if (atom_is_symbol(head, "__cetta_lib_system_getpid")) {
+        if (!system_zero_arg_ok(args, nargs))
+            return library_signature_error(a, head, args, nargs, "expected: (system:getpid)");
+        return atom_int(a, (int64_t)getpid());
+    }
+    if (atom_is_symbol(head, "__cetta_lib_system_cpu_count")) {
+        /* the processors online; unknown as the empty expression */
+        if (!system_zero_arg_ok(args, nargs))
+            return library_signature_error(a, head, args, nargs, "expected: (system:cpu-count)");
+        long count = sysconf(_SC_NPROCESSORS_ONLN);
+        return count > 0 ? atom_int(a, (int64_t)count) : atom_unit(a);
     }
     return NULL;
 }
@@ -5289,11 +5290,10 @@ static Atom *cetta_library_dispatch_rhometta(const CettaLibraryContext *ctx,
 
 static Atom *fs_exists(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     const char *path;
-    struct stat st;
     if (nargs != 1 || !(path = library_text_arg(args[0]))) {
         return library_signature_error(a, head, args, nargs, "expected filename");
     }
-    return stat(path, &st) == 0 ? atom_true(a) : atom_false(a);
+    return cetta_fs_exists(path) ? atom_true(a) : atom_false(a);
 }
 
 static Atom *fs_canonical_path(Arena *a, Atom *head, Atom **args,
@@ -5469,17 +5469,17 @@ static Atom *fs_try_canonical_under(Arena *a, Atom *head, Atom **args,
 
 static Atom *fs_read_text(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     const char *path;
-    CettaStringBuf text;
     char errbuf[160];
-    Atom *result;
+    size_t len = 0u;
     if (nargs != 1 || !(path = library_text_arg(args[0]))) {
         return library_signature_error(a, head, args, nargs, "expected filename");
     }
-    if (!library_read_text_file(path, &text, errbuf, sizeof(errbuf))) {
+    char *text = cetta_fs_read_file(path, &len, errbuf, sizeof(errbuf));
+    if (!text) {
         return atom_error(a, library_call_expr(a, head, args, nargs), atom_string(a, errbuf));
     }
-    result = atom_string_n(a, text.buf ? text.buf : "", text.len);
-    cetta_sb_free(&text);
+    Atom *result = atom_string_n(a, text, len);
+    free(text);
     return result;
 }
 
@@ -5501,7 +5501,7 @@ static Atom *fs_write_like(Arena *a, Atom *head, Atom **args, uint32_t nargs, bo
         return library_signature_error(a, head, args, nargs,
                                        "expected filename and text");
     }
-    if (!library_write_file(path, text, len, append, errbuf, sizeof(errbuf))) {
+    if (!cetta_fs_write_file(path, text, len, append, errbuf, sizeof(errbuf))) {
         return atom_error(a, library_call_expr(a, head, args, nargs), atom_string(a, errbuf));
     }
     return atom_unit(a);
@@ -5517,7 +5517,6 @@ static Atom *fs_append_text(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
 
 static Atom *fs_read_lines(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     const char *path;
-    CettaStringBuf text;
     char errbuf[160];
     Atom **items = NULL;
     uint32_t nitems = 0;
@@ -5529,23 +5528,22 @@ static Atom *fs_read_lines(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     if (nargs != 1 || !(path = library_text_arg(args[0]))) {
         return library_signature_error(a, head, args, nargs, "expected filename");
     }
-    if (!library_read_text_file(path, &text, errbuf, sizeof(errbuf))) {
+    char *text = cetta_fs_read_file(path, &len, errbuf, sizeof(errbuf));
+    if (!text) {
         return atom_error(a, library_call_expr(a, head, args, nargs), atom_string(a, errbuf));
     }
 
-    len = text.len;
     if (len == 0) {
-        result = atom_expr(a, NULL, 0);
-        cetta_sb_free(&text);
-        return result;
+        free(text);
+        return atom_expr(a, NULL, 0);
     }
 
     for (size_t i = 0; i <= len; i++) {
         bool at_end = (i == len);
-        bool at_break = (!at_end && text.buf[i] == '\n');
+        bool at_break = (!at_end && text[i] == '\n');
         if (!at_end && !at_break) continue;
         size_t stop = i;
-        if (stop > start && text.buf[stop - 1] == '\r') {
+        if (stop > start && text[stop - 1] == '\r') {
             stop--;
         }
         if (!(at_end && start == len)) {
@@ -5553,14 +5551,14 @@ static Atom *fs_read_lines(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
                 cap = cap ? cap * 2 : 8;
                 items = cetta_realloc(items, sizeof(Atom *) * cap);
             }
-            items[nitems++] = atom_string_n(a, text.buf + start, stop - start);
+            items[nitems++] = atom_string_n(a, text + start, stop - start);
         }
         start = i + 1;
     }
 
     result = atom_expr(a, items, nitems);
     free(items);
-    cetta_sb_free(&text);
+    free(text);
     return result;
 }
 
@@ -5654,6 +5652,70 @@ static Atom *cetta_library_dispatch_str(Arena *a, Atom *head,
                           atom_expr2(a, atom_symbol(a, refusal.reason),
                                      atom_int(a, (int64_t)refusal.offset)), values);
     return str_operation_refusal(a, call, atom_symbol(a, refusal.expected), values);
+}
+
+/* ── lib/float: IEEE 754 binary64 as C computes it ────────────────────────
+ * (__cetta_lib_float name args...) is the float: operation `name` of the
+ * native table; a call outside an operation's signature is
+ * (Error (float:name args...) expectation). */
+
+static Atom *cetta_library_dispatch_float(Arena *a, Atom *head,
+                                          Atom **args, uint32_t nargs,
+                                          CettaCallResultForm *result_form) {
+    if (head->kind != ATOM_SYMBOL || head->sym_id != g_builtin_syms.lib_float)
+        return NULL;
+    const char *name = nargs > 0u && args[0] && args[0]->kind == ATOM_SYMBOL
+        ? atom_name_cstr(args[0]) : NULL;
+    const CettaFloatNative *native = cetta_float_native(name);
+    if (!native)
+        return atom_error(a, library_call_expr(a, head, args, nargs),
+                          atom_string(a, "unknown float operation"));
+    Atom **operands = args + 1u;
+    uint32_t count = nargs - 1u;
+    CettaFloatRefusal refusal = {0};
+    Atom *result = count == native->arity ? native->fn(a, operands, &refusal) : NULL;
+    if (result) {
+        *result_form = CETTA_CALL_RESULT_COMPLETED_VALUE;
+        return result;
+    }
+    size_t public_len = strlen(name) + 7u;
+    char *public_name = arena_alloc(a, public_len);
+    snprintf(public_name, public_len, "float:%s", name);
+    Atom *call = library_call_expr(a, atom_symbol(a, public_name), operands, count);
+    return atom_error(a, call, atom_string(a, count != native->arity
+        ? "wrong number of arguments" : refusal.expected));
+}
+
+/* ── lib/integer: integers of any size as two's complement bit strings ────
+ * (__cetta_lib_integer name args...) is the integer: operation `name` of the
+ * native table; a call outside an operation's signature is
+ * (Error (integer:name args...) expectation). */
+
+static Atom *cetta_library_dispatch_integer(Arena *a, Atom *head,
+                                            Atom **args, uint32_t nargs,
+                                            CettaCallResultForm *result_form) {
+    if (head->kind != ATOM_SYMBOL || head->sym_id != g_builtin_syms.lib_integer)
+        return NULL;
+    const char *name = nargs > 0u && args[0] && args[0]->kind == ATOM_SYMBOL
+        ? atom_name_cstr(args[0]) : NULL;
+    const CettaIntegerNative *native = cetta_integer_native(name);
+    if (!native)
+        return atom_error(a, library_call_expr(a, head, args, nargs),
+                          atom_string(a, "unknown integer operation"));
+    Atom **operands = args + 1u;
+    uint32_t count = nargs - 1u;
+    CettaIntegerRefusal refusal = {0};
+    Atom *result = count == native->arity ? native->fn(a, operands, &refusal) : NULL;
+    if (result) {
+        *result_form = CETTA_CALL_RESULT_COMPLETED_VALUE;
+        return result;
+    }
+    size_t public_len = strlen(name) + 9u;
+    char *public_name = arena_alloc(a, public_len);
+    snprintf(public_name, public_len, "integer:%s", name);
+    Atom *call = library_call_expr(a, atom_symbol(a, public_name), operands, count);
+    return atom_error(a, call, atom_string(a, count != native->arity
+        ? "wrong number of arguments" : refusal.expected));
 }
 
 static CettaMorkSpaceResource *library_mork_space_resource(CettaLibraryContext *ctx,
@@ -5813,7 +5875,7 @@ static __attribute__((unused)) bool library_mork_materialize_temp_space(CettaLib
                                                                         Atom **error_out) {
     uint8_t *packet = NULL;
     size_t packet_len = 0;
-    uint64_t packet_rows = 0;
+    uint64_t packet_atoms = 0;
     Arena *persistent_arena;
     bool ok = false;
 
@@ -5822,7 +5884,7 @@ static __attribute__((unused)) bool library_mork_materialize_temp_space(CettaLib
     if (!ctx || !resource || !resource->bridge_space || !out_space)
         return false;
     if (!cetta_mork_bridge_space_dump(resource->bridge_space, &packet, &packet_len,
-                                      &packet_rows)) {
+                                      &packet_atoms)) {
         return false;
     }
 
@@ -5847,7 +5909,7 @@ static __attribute__((unused)) bool library_mork_materialize_temp_space(CettaLib
 
 cleanup:
     cetta_mork_bridge_bytes_free(packet, packet_len);
-    (void)packet_rows;
+    (void)packet_atoms;
     if (!ok)
         space_free(out_space);
     return ok;
@@ -6097,7 +6159,7 @@ static bool mork_bridge_import_act_additive(CettaMorkSpaceHandle *dst_bridge,
             loaded_bridge, (const uint8_t *)path, strlen(path), &loaded)) {
         goto cleanup;
     }
-    if (!cetta_mork_bridge_space_add_logical_rows_from(
+    if (!cetta_mork_bridge_space_add_logical_atoms_from(
             dst_bridge, loaded_bridge, &added)) {
         goto cleanup;
     }
@@ -6220,85 +6282,85 @@ typedef struct {
     Atom **items;
     CettaCount len;
     CettaCount cap;
-} LibraryMorkMatchRows;
+} LibraryMorkMatchAtoms;
 
-static CettaCount library_mork_atom_rows_capacity_limit(void) {
+static CettaCount library_mork_atoms_capacity_limit(void) {
     return (CettaCount)(SIZE_MAX / sizeof(Atom *));
 }
 
-static bool library_mork_match_rows_push(LibraryMorkMatchRows *rows,
+static bool library_mork_match_atoms_push(LibraryMorkMatchAtoms *atoms,
                                          Atom *atom) {
     CettaCount limit;
     CettaCount next;
-    if (!rows || !atom)
+    if (!atoms || !atom)
         return false;
-    limit = library_mork_atom_rows_capacity_limit();
-    if (rows->len >= limit) {
+    limit = library_mork_atoms_capacity_limit();
+    if (atoms->len >= limit) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_PACKET_TOO_LARGE);
         return false;
     }
-    if (rows->len >= rows->cap) {
-        next = rows->cap ? rows->cap * 2u : 8u;
-        if (next <= rows->cap || next < rows->len + 1u)
-            next = rows->len + 1u;
+    if (atoms->len >= atoms->cap) {
+        next = atoms->cap ? atoms->cap * 2u : 8u;
+        if (next <= atoms->cap || next < atoms->len + 1u)
+            next = atoms->len + 1u;
         if (next > limit)
             next = limit;
-        if (next < rows->len + 1u) {
+        if (next < atoms->len + 1u) {
             space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_PACKET_TOO_LARGE);
             return false;
         }
-        rows->items = cetta_realloc(rows->items, sizeof(Atom *) * (size_t)next);
-        rows->cap = next;
+        atoms->items = cetta_realloc(atoms->items, sizeof(Atom *) * (size_t)next);
+        atoms->cap = next;
     }
-    rows->items[rows->len++] = atom;
+    atoms->items[atoms->len++] = atom;
     return true;
 }
 
-static bool library_mork_match_visit_row(const Bindings *bindings, void *ctx) {
-    LibraryMorkMatchRows *rows = ctx;
-    if (!rows || !bindings)
+static bool library_mork_match_visit_atom(const Bindings *bindings, void *ctx) {
+    LibraryMorkMatchAtoms *atoms = ctx;
+    if (!atoms || !bindings)
         return false;
-    Atom *applied = bindings_apply_if_vars(bindings, rows->arena,
-                                           rows->template_atom);
-    return library_mork_match_rows_push(rows,
-                                        library_quote_atom(rows->arena, applied));
+    Atom *applied = bindings_apply_if_vars(bindings, atoms->arena,
+                                           atoms->template_atom);
+    return library_mork_match_atoms_push(atoms,
+                                        library_quote_atom(atoms->arena, applied));
 }
 
 typedef struct {
     Atom **items;
     CettaCount len;
     CettaCount cap;
-} LibraryMorkAtomRows;
+} LibraryMorkAtoms;
 
-static bool library_mork_atom_rows_push(LibraryMorkAtomRows *rows, Atom *atom) {
+static bool library_mork_atoms_push(LibraryMorkAtoms *atoms, Atom *atom) {
     CettaCount limit;
     CettaCount next;
-    if (!rows || !atom)
+    if (!atoms || !atom)
         return false;
-    limit = library_mork_atom_rows_capacity_limit();
-    if (rows->len >= limit) {
+    limit = library_mork_atoms_capacity_limit();
+    if (atoms->len >= limit) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_PACKET_TOO_LARGE);
         return false;
     }
-    if (rows->len >= rows->cap) {
-        next = rows->cap ? rows->cap * 2u : 8u;
-        if (next <= rows->cap || next < rows->len + 1u)
-            next = rows->len + 1u;
+    if (atoms->len >= atoms->cap) {
+        next = atoms->cap ? atoms->cap * 2u : 8u;
+        if (next <= atoms->cap || next < atoms->len + 1u)
+            next = atoms->len + 1u;
         if (next > limit)
             next = limit;
-        if (next < rows->len + 1u) {
+        if (next < atoms->len + 1u) {
             space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_PACKET_TOO_LARGE);
             return false;
         }
-        rows->items = cetta_realloc(rows->items, sizeof(Atom *) * (size_t)next);
-        rows->cap = next;
+        atoms->items = cetta_realloc(atoms->items, sizeof(Atom *) * (size_t)next);
+        atoms->cap = next;
     }
-    rows->items[rows->len++] = atom;
+    atoms->items[atoms->len++] = atom;
     return true;
 }
 
-static bool library_mork_atoms_visit_row(Atom *atom, void *ctx) {
-    return library_mork_atom_rows_push((LibraryMorkAtomRows *)ctx, atom);
+static bool library_mork_atoms_visit_atom(Atom *atom, void *ctx) {
+    return library_mork_atoms_push((LibraryMorkAtoms *)ctx, atom);
 }
 
 static Atom *mork_space_syntax_native(CettaLibraryContext *ctx,
@@ -6308,7 +6370,7 @@ static Atom *mork_space_syntax_native(CettaLibraryContext *ctx,
     CettaMorkSpaceHandle *bridge = NULL;
 
     if (which == g_builtin_syms.lib_mork_space_match) {
-        LibraryMorkMatchRows rows = {
+        LibraryMorkMatchAtoms atoms = {
             .arena = a,
             .template_atom = NULL,
             .items = NULL,
@@ -6328,7 +6390,7 @@ static Atom *mork_space_syntax_native(CettaLibraryContext *ctx,
 
         Atom *pattern = args[1];
         Atom *template = args[2];
-        rows.template_atom = template;
+        atoms.template_atom = template;
         if (!library_mork_space_bridge(target, &bridge) || !bridge) {
             Atom *space_error = library_space_backend_error(a, head, args, nargs);
             if (space_error)
@@ -6342,15 +6404,15 @@ static Atom *mork_space_syntax_native(CettaLibraryContext *ctx,
             direct_ok = space_match_backend_mork_visit_conjunction_direct(
                     bridge, a, pattern->expr.elems + 1,
                     pattern->expr.len - 1, NULL,
-                    library_mork_match_visit_row, &rows);
+                    library_mork_match_visit_atom, &atoms);
         } else {
             direct_ok = space_match_backend_mork_visit_bindings_direct(
-                bridge, a, pattern, library_mork_match_visit_row, &rows);
+                bridge, a, pattern, library_mork_match_visit_atom, &atoms);
         }
 
         if (!direct_ok) {
             Atom *space_error = library_space_backend_error(a, head, args, nargs);
-            free(rows.items);
+            free(atoms.items);
             if (space_error)
                 return space_error;
             return library_mork_bridge_error(a, head, args, nargs,
@@ -6358,18 +6420,18 @@ static Atom *mork_space_syntax_native(CettaLibraryContext *ctx,
         }
 
         Atom *result = atom_expr(a, NULL, 0);
-        if (rows.len > 0) {
+        if (atoms.len > 0) {
             CettaExprLen result_len = 0;
-            if (!library_atom_expr_len_checked(rows.len, &result_len)) {
-                free(rows.items);
+            if (!library_atom_expr_len_checked(atoms.len, &result_len)) {
+                free(atoms.items);
                 return atom_error(a, library_call_expr(a, head, args, nargs),
                                   atom_symbol(a, "ArityTooLarge"));
             }
-            Atom **elems = arena_alloc(a, sizeof(Atom *) * rows.len);
-            memcpy(elems, rows.items, sizeof(Atom *) * rows.len);
+            Atom **elems = arena_alloc(a, sizeof(Atom *) * atoms.len);
+            memcpy(elems, atoms.items, sizeof(Atom *) * atoms.len);
             result = atom_expr(a, elems, result_len);
         }
-        free(rows.items);
+        free(atoms.items);
         return library_quote_atom(a, result);
     }
 
@@ -6641,8 +6703,8 @@ static Atom *mork_space_syntax_native(CettaLibraryContext *ctx,
     if (which == g_builtin_syms.lib_mork_space_atoms) {
         uint8_t *packet = NULL;
         size_t len = 0;
-        uint64_t rows = 0;
-        LibraryMorkAtomRows atom_rows = {0};
+        uint64_t atoms = 0;
+        LibraryMorkAtoms listed_atoms = {0};
 
         if (nargs != 1) {
             return library_signature_error(a, head, args, nargs,
@@ -6659,37 +6721,37 @@ static Atom *mork_space_syntax_native(CettaLibraryContext *ctx,
             arena_init(&scratch);
             arena_set_runtime_kind(&scratch, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
             bool ok = space_match_backend_mork_visit_atoms_direct(
-                bridge, universe, &scratch, library_mork_atoms_visit_row,
-                &atom_rows);
+                bridge, universe, &scratch, library_mork_atoms_visit_atom,
+                &listed_atoms);
             arena_free(&scratch);
             if (!ok) {
                 Atom *space_error = library_space_backend_error(a, head, args, nargs);
-                free(atom_rows.items);
+                free(listed_atoms.items);
                 if (space_error)
                     return space_error;
                 return library_mork_bridge_error(a, head, args, nargs,
                                                  "MORK get-atoms failed: ");
             }
             Atom *result = atom_expr(a, NULL, 0);
-            if (atom_rows.len > 0) {
+            if (listed_atoms.len > 0) {
                 CettaExprLen result_len = 0;
-                if (!library_atom_expr_len_checked(atom_rows.len, &result_len)) {
-                    free(atom_rows.items);
+                if (!library_atom_expr_len_checked(listed_atoms.len, &result_len)) {
+                    free(listed_atoms.items);
                     return atom_error(a, library_call_expr(a, head, args, nargs),
                                       atom_symbol(a, "ArityTooLarge"));
                 }
-                Atom **elems = arena_alloc(a, sizeof(Atom *) * atom_rows.len);
-                memcpy(elems, atom_rows.items, sizeof(Atom *) * atom_rows.len);
+                Atom **elems = arena_alloc(a, sizeof(Atom *) * listed_atoms.len);
+                memcpy(elems, listed_atoms.items, sizeof(Atom *) * listed_atoms.len);
                 result = atom_expr(a, elems, result_len);
             }
-            free(atom_rows.items);
+            free(listed_atoms.items);
             return library_quote_atom(a, result);
         }
-        if (!cetta_mork_bridge_space_dump(bridge, &packet, &len, &rows)) {
+        if (!cetta_mork_bridge_space_dump(bridge, &packet, &len, &atoms)) {
             return library_mork_bridge_error(a, head, args, nargs,
                                              "MORK get-atoms failed: ");
         }
-        if (!library_atom_expr_len_checked(rows, NULL)) {
+        if (!library_atom_expr_len_checked(atoms, NULL)) {
             cetta_mork_bridge_bytes_free(packet, len);
             return atom_error(a, library_call_expr(a, head, args, nargs),
                               atom_symbol(a, "ArityTooLarge"));
@@ -6697,7 +6759,7 @@ static Atom *mork_space_syntax_native(CettaLibraryContext *ctx,
         Atom *result = library_atoms_from_text(
             a, packet, len, library_call_expr(a, head, args, nargs));
         cetta_mork_bridge_bytes_free(packet, len);
-        (void)rows;
+        (void)atoms;
         return library_quote_atom(a, result);
     }
 
@@ -8365,7 +8427,7 @@ static Atom *mm2_program_atoms_native(CettaLibraryContext *ctx, Arena *a,
     CettaMorkProgramHandle *program;
     uint8_t *packet = NULL;
     size_t len = 0;
-    uint64_t rows = 0;
+    uint64_t atom_count = 0;
     Atom *result;
     if (nargs != 1) {
         return library_signature_error(a, head, args, nargs,
@@ -8376,13 +8438,13 @@ static Atom *mm2_program_atoms_native(CettaLibraryContext *ctx, Arena *a,
         return library_signature_error(a, head, args, nargs,
                                        "expected mork-program handle");
     }
-    if (!cetta_mork_bridge_program_dump(program, &packet, &len, &rows)) {
+    if (!cetta_mork_bridge_program_dump(program, &packet, &len, &atom_count)) {
         return library_mm2_bridge_error(a, head, args, nargs,
                                         "MM2 program dump failed: ");
     }
     result = library_atoms_from_text(a, packet, len, library_call_expr(a, head, args, nargs));
     cetta_mork_bridge_bytes_free(packet, len);
-    (void)rows;
+    (void)atom_count;
     return result;
 }
 
@@ -8557,7 +8619,7 @@ static Atom *mm2_context_atoms_native(CettaLibraryContext *ctx, Arena *a,
     CettaMorkContextHandle *context;
     uint8_t *packet = NULL;
     size_t len = 0;
-    uint64_t rows = 0;
+    uint64_t atom_count = 0;
     Atom *result;
     if (nargs != 1) {
         return library_signature_error(a, head, args, nargs,
@@ -8568,13 +8630,13 @@ static Atom *mm2_context_atoms_native(CettaLibraryContext *ctx, Arena *a,
         return library_signature_error(a, head, args, nargs,
                                        "expected mork-context handle");
     }
-    if (!cetta_mork_bridge_context_dump(context, &packet, &len, &rows)) {
+    if (!cetta_mork_bridge_context_dump(context, &packet, &len, &atom_count)) {
         return library_mm2_bridge_error(a, head, args, nargs,
                                         "MM2 context dump failed: ");
     }
     result = library_atoms_from_text(a, packet, len, library_call_expr(a, head, args, nargs));
     cetta_mork_bridge_bytes_free(packet, len);
-    (void)rows;
+    (void)atom_count;
     return result;
 }
 
@@ -9030,7 +9092,7 @@ static bool cetta_library_petta_execute_listed_document_ids(
             Atom *definition_error = eval_petta_builtin_definition_error(
                 eval_arena, registry, work_space, source);
             if (definition_error) {
-                /* PeTTa stores the equation row before its compiler's
+                /* PeTTa stores the equation atom before its compiler's
                  * assertz rejects the protected executable predicate. */
                 space_add_atom_id(work_space, block_atom_id);
                 petta_program_declaration_block_free(block);
@@ -9271,7 +9333,7 @@ static bool load_module_act_file(CettaLibraryContext *ctx, const char *path,
     Space imported;
     uint8_t *packet = NULL;
     size_t packet_len = 0;
-    uint64_t rows = 0;
+    uint64_t atom_count = 0;
     bool imported_init = false;
     bool ok = false;
 
@@ -9327,7 +9389,7 @@ static bool load_module_act_file(CettaLibraryContext *ctx, const char *path,
         }
         break;
     case SPACE_TRANSFER_NEEDS_TEXT_FALLBACK:
-        if (!cetta_mork_bridge_space_dump(bridge, &packet, &packet_len, &rows)) {
+        if (!cetta_mork_bridge_space_dump(bridge, &packet, &packet_len, &atom_count)) {
             *error_out = module_reason_with_detail(
                 ctx, eval_arena, "ModuleCompiledDumpFailed", path,
                 atom_string(eval_arena, cetta_mork_bridge_last_error()));
@@ -9353,7 +9415,7 @@ cleanup:
     if (imported_init)
         space_free(&imported);
     cetta_mork_bridge_space_free(bridge);
-    (void)rows;
+    (void)atom_count;
     return ok;
 }
 
@@ -9902,13 +9964,13 @@ static bool petta_document_form_reads(void *context, const char *form,
  * read: the reference's syntax error, its context naming the file (P-ERR-5).
  * NULL when the document reads, or cannot be opened. */
 static Atom *petta_document_read_error(Arena *arena, const char *path) {
-    CettaStringBuf text;
-    if (!arena || !path || !library_read_text_file(path, &text, NULL, 0u))
+    size_t len = 0u;
+    char *text = arena && path ? cetta_fs_read_file(path, &len, NULL, 0u) : NULL;
+    if (!text)
         return NULL;
     Atom *error = petta_semantics_document_syntax_error(
-        arena, text.buf ? text.buf : "", text.len, path,
-        petta_document_form_reads, NULL);
-    cetta_sb_free(&text);
+        arena, text, len, path, petta_document_form_reads, NULL);
+    free(text);
     return error;
 }
 
@@ -10147,19 +10209,19 @@ static bool load_module_file_transactional(CettaLibraryContext *ctx, const char 
         return false;
     }
 
-    if (ctx->petta_program &&
-        !petta_program_replace_space(
-            ctx->petta_program, target, work_space)) {
+    SpaceReplacement publication = {.destination = target, .source = work_space};
+    if (!space_prepare_replacements(&publication, 1, NULL, NULL) ||
+        (ctx->petta_program && !petta_program_replace_space(ctx->petta_program, target, work_space))) {
+        space_discard_replacement(&publication);
         rollback_imported_files(ctx, imported_len_before);
-        petta_program_forget_space(
-            ctx->petta_program, work_space);
+        if (ctx->petta_program) petta_program_forget_space(ctx->petta_program, work_space);
         space_free(work_space);
         free(work_space);
-        *error_out = atom_symbol(
-            eval_arena, "PeTTaProgramCommitFailed");
+        *error_out = atom_symbol(eval_arena, "PeTTaProgramCommitFailed");
         return false;
     }
-    space_replace_contents(target, work_space);
+    space_commit_replacement(&publication);
+    space_discard_replacement(&publication);
     if (ctx->petta_program)
         petta_program_forget_space(
             ctx->petta_program, work_space);
@@ -10184,7 +10246,7 @@ static bool transform_native_head(SymbolId head) {
     return false;
 }
 
-static bool transform_native_row(Atom *atom) {
+static bool transform_native_atom(Atom *atom) {
     CettaRuleDescriptor rule;
     if (cetta_rule_view(atom,
                         CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
@@ -10228,18 +10290,18 @@ static bool transform_record_views(CettaLibraryContext *ctx, const Space *space)
 
 /* Only definition occurrences are held, never the mutable fact store. A
  * prefix rewrite may have removed data while an unrelated equation was
- * added, so row positions alone cannot decide semantic currency. */
+ * added, so atom positions alone cannot decide semantic currency. */
 static bool transform_definitions_match(CettaLibraryContext *ctx, Space *space) {
-    Atom *saved = ctx->transform_definition_rows;
+    Atom *saved = ctx->transform_definition_atoms;
     if (!saved)
         return false;
     CettaExprLen at = 0u;
-    CettaCount rows = space_length64(space);
-    for (CettaIndex i = 0u; i < rows; i++) {
-        Atom *row = space_get_at64(space, i);
-        if (!transform_native_row(row))
+    CettaCount atom_count = space_length64(space);
+    for (CettaIndex i = 0u; i < atom_count; i++) {
+        Atom *atom = space_get_at64(space, i);
+        if (!transform_native_atom(atom))
             continue;
-        if (at == saved->expr.len || !atom_eq(row, saved->expr.elems[at++]))
+        if (at == saved->expr.len || !atom_eq(atom, saved->expr.elems[at++]))
             return false;
     }
     return at == saved->expr.len;
@@ -10250,22 +10312,22 @@ static bool transform_record_definitions(CettaLibraryContext *ctx, Space *space)
         arena_free(&ctx->transform_definitions);
     arena_init(&ctx->transform_definitions);
     ctx->transform_definitions_ready = true;
-    ctx->transform_definition_rows = NULL;
-    ResultSet rows;
-    result_set_init(&rows);
+    ctx->transform_definition_atoms = NULL;
+    ResultSet atoms;
+    result_set_init(&atoms);
     CettaCount count = space_length64(space);
     for (CettaIndex i = 0u; i < count; i++) {
-        Atom *row = space_get_at64(space, i);
-        if (transform_native_row(row)) {
-            Atom *copy = atom_deep_copy(&ctx->transform_definitions, row);
-            if (!copy) { result_set_free(&rows); return false; }
-            result_set_add(&rows, copy);
+        Atom *atom = space_get_at64(space, i);
+        if (transform_native_atom(atom)) {
+            Atom *copy = atom_deep_copy(&ctx->transform_definitions, atom);
+            if (!copy) { result_set_free(&atoms); return false; }
+            result_set_add(&atoms, copy);
         }
     }
-    ctx->transform_definition_rows = atom_expr(&ctx->transform_definitions,
-        rows.items, rows.len);
-    result_set_free(&rows);
-    return ctx->transform_definition_rows != NULL;
+    ctx->transform_definition_atoms = atom_expr(&ctx->transform_definitions,
+        atoms.items, atoms.len);
+    result_set_free(&atoms);
+    return ctx->transform_definition_atoms != NULL;
 }
 
 bool cetta_library_transform_program_current(CettaLibraryContext *ctx, Space *space) {
@@ -10274,25 +10336,25 @@ bool cetta_library_transform_program_current(CettaLibraryContext *ctx, Space *sp
     SpaceTheoryToken now = space_theory_token(space);
     if (space_theory_token_eq(ctx->transform_program, now))
         return true;
-    CettaCount rows = space_length64(space);
+    CettaCount atom_count = space_length64(space);
     if (transform_views_current(ctx, space)) {
         ctx->transform_program = now;
         ctx->transform_read = space_read_token(space);
-        ctx->transform_scanned_rows = rows;
+        ctx->transform_scanned_atoms = atom_count;
         return true;
     }
     /* Currency is the definitions a space holds, not which space the import
      * named: another space holding exactly the library's definitions (the
      * library imported by a module that its importer then holds, say) runs
-     * transform natively too, once its rows are read. */
+     * transform natively too, once its atoms are read. */
     bool appended = ctx->transform_read.space == space &&
         space_read_token_prefix_intact(ctx->transform_read) &&
         space_read_token(space).base_dependency_epoch ==
             ctx->transform_read.base_dependency_epoch &&
-        rows >= ctx->transform_scanned_rows;
+        atom_count >= ctx->transform_scanned_atoms;
     if (appended) {
-        for (CettaIndex index = ctx->transform_scanned_rows; index < rows; index++)
-            if (transform_native_row(space_get_at64(space, index)))
+        for (CettaIndex index = ctx->transform_scanned_atoms; index < atom_count; index++)
+            if (transform_native_atom(space_get_at64(space, index)))
                 return false;
     } else if (!transform_definitions_match(ctx, space)) {
         return false;
@@ -10301,7 +10363,7 @@ bool cetta_library_transform_program_current(CettaLibraryContext *ctx, Space *sp
         return false;
     ctx->transform_program = now;
     ctx->transform_read = space_read_token(space);
-    ctx->transform_scanned_rows = rows;
+    ctx->transform_scanned_atoms = atom_count;
     return true;
 }
 
@@ -10314,7 +10376,7 @@ static bool record_transform_import(CettaLibraryContext *ctx,
         Space *space = plan->execution_target_space;
         ctx->transform_program = space_theory_token(space);
         ctx->transform_read = space_read_token(space);
-        ctx->transform_scanned_rows = space_length64(space);
+        ctx->transform_scanned_atoms = space_length64(space);
         ctx->transform_program_valid = true;
         if (!transform_record_views(ctx, space) ||
             !transform_record_definitions(ctx, space)) {
@@ -10414,6 +10476,7 @@ static CettaLoadedModule *remember_loaded_module(CettaLibraryContext *ctx,
     }
     ctx->loaded_modules[ctx->loaded_module_len++] = entry;
     snprintf(entry->display_name, sizeof(entry->display_name), "%s", plan->spec.raw_spec);
+    cetta_native_modules_note_loaded(ctx);
     snprintf(entry->canonical_path, sizeof(entry->canonical_path), "%s", plan->canonical_path);
     entry->provider_kind = plan->provider_kind;
     entry->format = plan->format;
@@ -12899,8 +12962,11 @@ static bool import_as_importer_holds_given(const Space *importer,
 
 /* space_theory's hook: the instance VIEW shows and, for GIVEN, the
  * module's own name of it, by which the instance's seals hold. */
-static const Space *import_as_view_instance(const Space *view, SymbolId given,
-                                            SymbolId *own_out) {
+const Space *cetta_library_import_as_view_instance(const Space *view, SymbolId given,
+                                            SymbolId *own_out,
+                                            const SymbolId **given_names, uint32_t *name_count) {
+    if (given_names) *given_names = NULL;
+    if (name_count) *name_count = 0;
     CettaLoadedModule *entry = view ? view->renamed_view : NULL;
     if (own_out)
         *own_out = SYMBOL_ID_NONE;
@@ -12910,6 +12976,8 @@ static const Space *import_as_view_instance(const Space *view, SymbolId given,
         const CettaImportAsView *record = &entry->import_as_views[v];
         if (record->space != view)
             continue;
+        if (given_names) *given_names = record->given_from;
+        if (name_count) *name_count = record->names_len;
         if (given != SYMBOL_ID_NONE && own_out) {
             ImportAsRenames names = import_as_view_given_names(record);
             SymbolId own = import_as_renamed(&names, given);
@@ -12997,7 +13065,7 @@ static Space *library_get_or_build_import_as_view(
     }
     space_init_with_universe(view, u);
     view->renamed_view = entry;
-    space_theory_set_renamed_view_instance(import_as_view_instance);
+    space_theory_set_renamed_view_instance(cetta_library_import_as_view_instance);
     /* The view reads the shared data, then the modules the instance imports
      * under their own names. */
     bool ok = library_link_he_module(view, entry->shared_data_space,
@@ -13751,6 +13819,14 @@ static Atom *cetta_library_dispatch_native_value(
         Atom *result = cetta_library_dispatch_str(a, head, args, nargs, result_form);
         if (result) return result;
     }
+    if (ctx->active_mask & CETTA_LIBRARY_FLOAT) {
+        Atom *result = cetta_library_dispatch_float(a, head, args, nargs, result_form);
+        if (result) return result;
+    }
+    if (ctx->active_mask & CETTA_LIBRARY_INTEGER) {
+        Atom *result = cetta_library_dispatch_integer(a, head, args, nargs, result_form);
+        if (result) return result;
+    }
     if (ctx->active_mask & CETTA_LIBRARY_RHOMETTA) {
         Atom *result = cetta_library_dispatch_rhometta(ctx, space, a, head,
                                                        args, nargs, result_form);
@@ -14023,9 +14099,53 @@ static bool library_call_native(CettaLibraryContext *ctx, Space *space,
     if (ctx && cetta_native_module_call_active(ctx, space, a, head, args, nargs,
                                                ctx->active_mask, out))
         return true;
+    if (ctx && (ctx->active_mask & CETTA_LIBRARY_PART) &&
+        cetta_eval_part_call(space, a, head, args, nargs, out))
+        return true;
+    /* Whether a write is admitted is asked of the evaluator, whose contract
+     * it is, in every session: no import turns it on. */
+    if (ctx && cetta_eval_transform_admit_call(space, a, head, args, nargs, out))
+        return true;
     return ctx && ctx->foreign_runtime &&
            cetta_foreign_call_native(ctx->foreign_runtime,
                                      space, a, head, args, nargs, out);
+}
+
+static bool library_call_sessionless_in(CettaLibraryContext *empty, Arena *a, Atom *head, Atom **args,
+                                        uint32_t nargs, CettaCallOutcome *out) {
+    if (cetta_fs_call(empty, a, head, args, nargs, out)) return true;
+    if (cetta_re_call(empty, a, head, args, nargs, out)) return true;
+    Atom *value = cetta_library_dispatch_system(empty, a, head, args, nargs);
+    if (!value) value = cetta_library_dispatch_fs(a, head, args, nargs);
+    if (!value) return cetta_native_module_call_named(empty, a, head, args, nargs, out);
+    *out = atom_is_petta_no_result(value)
+        ? cetta_call_failure()
+        : (CettaCallOutcome){.kind = CETTA_CALL_VALUE, .term = value, .result_form = CETTA_CALL_RESULT_EXPRESSION};
+    return true;
+}
+
+bool cetta_library_call_sessionless(Arena *a, Atom *head, Atom **args, uint32_t nargs,
+                                    CettaCallOutcome *out) {
+    static CettaLibraryContext *empty;
+    if (!head || head->kind != ATOM_SYMBOL) return false;
+    if (!empty) {
+        empty = calloc(1, sizeof *empty);
+        if (!empty) return false;
+        /* the handles its operations make (a compiled regex's) are kept until closed */
+        empty->native_handle_next_id = 1;
+        empty->retain_handles = true;
+    }
+    empty->active_mask = CETTA_LIBRARY_SYSTEM | CETTA_LIBRARY_FS | CETTA_LIBRARY_RE;
+    bool handled = library_call_sessionless_in(empty, a, head, args, nargs, out);
+    /* the process exit the operation asks for (system:exit): with no session there are no
+     * answers to publish before it, so it is carried out now */
+    if (cetta_eval_session_process_exit_requested(&empty->session)) {
+        int code = cetta_eval_session_process_exit_code(&empty->session);
+        fflush(stdout);
+        fflush(stderr);
+        exit(code);
+    }
+    return handled;
 }
 
 bool cetta_library_result_pretenure_enabled(const CettaLibraryContext *ctx) {

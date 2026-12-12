@@ -1,0 +1,22 @@
+; Build the typed identity under a binder, return it, then use it in another view.
+!(import! &self tcalc)
+
+!(let* (($s (dk:tcalc)) ($dag (tcalc:view $s dag))
+        ($flat (tcalc:view $s flat)) ($frames (tcalc:view $s frames))
+        ($empty (tcalc:node $s EMPTY ())) ($type (tcalc:node $s TYPE ()))
+        ($sort (tcalc:infer $dag INFER ($empty $type)))
+        ($A (tcalc:declare $s DECLARE ("A" $sort)))
+        ($a-sorted (tcalc:infer $dag INFER ($empty $A)))
+        ($bound (tcalc:node $s EXTEND ($a-sorted))) ($zero (tcalc:node $s DB (0)))
+        ($_begin (tcalc:begin $frames ABS)) ($_domain (tcalc:cite $frames $a-sorted))
+        ($body (tcalc:infer $frames INFER ($bound $zero)))
+        ($identity (tcalc:return $frames))
+        ($c (tcalc:declare $s DECLARE ("c" $a-sorted)))
+        ($argument (tcalc:infer $dag INFER ($empty $c)))
+        ($_f (tcalc:reg-set $flat 0 $identity)) ($_x (tcalc:reg-set $flat 1 $argument))
+        ($result (tcalc:reg-infer $flat 2 APPLY (0 1))))
+   (dedukti-identity
+      (has-type-A (tcalc:same (tcalc:inspect $s TYPEOF ($result)) $A))
+      (result-register (tcalc:same $result (tcalc:reg-get $flat 2)))
+      (premises (case (tcalc:inspect $s PARENTS ($result))
+        ((($left $right) (if (tcalc:same $identity $left) (tcalc:same $argument $right) False)))))))

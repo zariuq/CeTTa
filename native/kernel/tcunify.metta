@@ -12,7 +12,7 @@
 ;
 ; Registers (tcstore.metta): v11 the state, v10 the term nodes, v8 the bound
 ; of every loop; v9 is the index of the main loop, v1..v7 are free in each step.
-!(import! &self "../../vendor/tcalc-native/native/p1/p1.metta")
+!(import! &self "../tcalc/tisa/text/tisa.metta")
 !(import! &self "tcstore.metta")
 !(import! &self "tcunify_layout.metta")
 
@@ -219,7 +219,7 @@
      (Imm v1 0) (tu:put phase v1)))
 
 (= (tu:program)
-   (p1:program native_tcunify
+   (tisa:program native_tcunify
      (Regions (Region node RO 32 8) (Region item RO 4 4) (Region local RW 4 4) (Region unknown RW 4 4)
        (Region trail RW 4 4) (Region work RW 16 4) (Region seen RW 4 4) (Region state RW 208 8))
      (Registers) (Init)
@@ -231,4 +231,4 @@
          (tu:get v1 wlen) (tu:get v2 floor) (Cmp Ule v3 v1 v2)
          (If v3 (tu:done solved) (tu:step)))
        (tu:done yield))))
-!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (p1:write tu:program $text $notes))
+!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (tisa:write tu:program $text $notes))

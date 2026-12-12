@@ -18,7 +18,7 @@
 ;
 ; Registers (tcstore.metta): v11 the state, v10 the term nodes, v8 the bound
 ; of every loop; v9 is the index of the main loop, v1..v7 are free in each step.
-!(import! &self "../../vendor/tcalc-native/native/p1/p1.metta")
+!(import! &self "../tcalc/tisa/text/tisa.metta")
 !(import! &self "tcstore.metta")
 !(import! &self "tcbuild_layout.metta")
 
@@ -137,7 +137,7 @@
      (tb:visit)))
 
 (= (tb:program)
-   (p1:program native_tcbuild
+   (tisa:program native_tcbuild
      (Regions (Region node RO 32 8) (Region item RO 4 4) (Region local RO 4 4) (Region unknown RO 4 4)
        (Region seen RW 4 4) (Region memo RW 4 4) (Region out RW 8 4) (Region stack RW 16 4) (Region state RW 152 8))
      (Registers) (Init)
@@ -151,4 +151,4 @@
          (tb:get v1 cur) (CmpI Eq v2 v1 (tb:none))
          (If v2 (tb:root) (tb:step)))
        (tb:done yield))))
-!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (p1:write tb:program $text $notes))
+!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (tisa:write tb:program $text $notes))

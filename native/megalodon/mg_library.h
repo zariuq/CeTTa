@@ -24,6 +24,7 @@
 
 #include "mg_core.h"
 #include "mg_session.h"
+#include "../rule_module/rc_hole_ledger.h"
 
 #include <stdio.h>
 
@@ -127,6 +128,15 @@ bool mg_admit_axiom(MgAdmission *a, const char *name, const char *hash, uint32_t
                     MgTm *prop, uint64_t line);
 bool mg_admit_theorem(MgAdmission *a, const char *name, const char *hash, uint32_t levels,
                       MgTm *prop, uint64_t line);
+/* Admit a typed hole hypothesis (admit/aby/Admitted) into the kernel via
+ * MG_ITEM_HOLE (type-checking `prop`) and record its metadata in the ledger's
+ * RcHoleLedger.  Returns the interned kernel name id in *out_hole_name_id. */
+bool mg_admit_hole(MgAdmission *a, const char *hole_name, const char *owner,
+                   uint32_t owner_id, uint32_t index, uint64_t line,
+                   const char *kind, const char *statement,
+                   const char *const *hints, uint32_t hint_count,
+                   uint32_t levels, MgTm *prop, uint32_t *out_hole_name_id);
+bool mg_admission_exhausted(const MgAdmission *a);
 bool mg_admit_proof(MgAdmission *a, MgPf *proof);
 bool mg_admit_unproved(MgAdmission *a);
 MgStatus mg_admission_finish(MgAdmission *a);
@@ -141,11 +151,11 @@ typedef enum {
 
 /* What became of a theorem. */
 typedef enum {
-    MG_VERDICT_CHECKED = 1,   /* the kernel checked its proof */
-    MG_VERDICT_REPROVED,      /* checked; its proposition was already known */
-    MG_VERDICT_DEPENDENT,     /* its proof cites a theorem without authority */
-    MG_VERDICT_ADMITTED,      /* the document admits it (Admitted, admit) */
-    MG_VERDICT_ABY,           /* the document leaves steps to automation (aby) */
+    MG_VERDICT_CHECKED = 1,   /* the kernel checked its proof with zero open holes */
+    MG_VERDICT_REPROVED,      /* checked with zero open holes; proposition was already known */
+    MG_VERDICT_DEPENDENT,     /* checked relative to open holes of cited theorems (or cites EXHAUSTED/PENDING) */
+    MG_VERDICT_ADMITTED,      /* checked relative to its own open admit hole(s) */
+    MG_VERDICT_ABY,           /* checked relative to its own open aby hole(s) */
     MG_VERDICT_PENDING,       /* the document ended inside its proof */
     MG_VERDICT_EXHAUSTED,     /* checking it used up its work budget: undecided */
 } MgVerdict;
@@ -167,9 +177,13 @@ typedef struct {
      * ascending).  Signature axioms are the theory and are not listed. */
     const uint32_t *axioms;
     uint32_t axiom_count;
-    /* A dependent theorem's cited theorems without authority. */
+    /* A dependent theorem's cited theorems without authority (EXHAUSTED/PENDING). */
     const uint32_t *unproved;
     uint32_t unproved_count;
+    /* Open hole hypotheses this theorem currently rests on (0-based hole ids in
+     * mg_ledger_holes(l), ascending).  Empty once all holes are filled. */
+    const uint32_t *holes;
+    uint32_t hole_count;
     /* Cited knowns admitted before this ledger began (their verdicts are
      * recorded elsewhere). */
     uint32_t external_count;
@@ -189,8 +203,14 @@ void mg_ledger_free(MgLedger *l);
  * not a verdict. */
 bool mg_ledger_complete(const MgLedger *l);
 uint32_t mg_ledger_len(const MgLedger *l);
-/* Entry i; its arrays stay valid until the ledger next records. */
+/* Entry i; its arrays stay valid until the ledger next records or fills a hole. */
 void mg_ledger_get(const MgLedger *l, uint32_t i, MgLedgerEntry *out);
+/* The generic hole ledger recording every hole hypothesis introduced during admission. */
+const RcHoleLedger *mg_ledger_holes(const MgLedger *l);
+/* Fill an open hole in `theory` with `proof`, update `ledger`, and upgrade all
+ * dependent theorems in `ledger` via transitive resolution with no proof rechecks. */
+MgStatus mg_ledger_fill_hole(MgTheory *theory, MgLedger *ledger, MgBudget *budget,
+                             const char *hole_name, MgPf *proof);
 
 /* Record this admission's axioms and theorems in `ledger`, which the
  * caller owns and which outlives the admission. */

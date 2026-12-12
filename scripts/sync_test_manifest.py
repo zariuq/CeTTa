@@ -511,7 +511,7 @@ def generated_row(repo: Path, test_path: str, sets: dict[str, set[str]]) -> Mani
         expect, note = generated_expect_and_note(
             repo,
             test_path,
-            "Python-enabled build golden regression",
+            "CPython build golden regression",
         )
         return ManifestRow(
             test_path, "he", "metta", "extended", "python", "native",

@@ -130,7 +130,7 @@ def tables(binary: Path):
             fields = [nullary(arg) for arg in arguments[1:]]
             schemas = {
                 "BlockLayout": ("Postings:BlockLayout", {
-                    "RowHead", "RowWidth", "KeysField", "GroupField",
+                    "AtomHead", "AtomWidth", "KeysField", "GroupField",
                     "PositionField", "PrefixKeys", "ForbiddenHeads"}),
                 "ColumnsLayout": ("Postings:Columns", {"LabelsColumn", "ValueColumns"}),
             }

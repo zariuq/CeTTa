@@ -258,8 +258,8 @@ class ConfigurationPlanTests(unittest.TestCase):
         # output redirection ends the make's words
         self.assertEqual(runner.make_words(" -s goal > log 2>&1", "gate"), ([], ["goal"]))
         # the shell's quotes are not part of the words make receives
-        self.assertEqual(runner.make_words(' -s SOURCE="vendor/a b" \'goal\'', "gate"),
-                         (["SOURCE=vendor/a b"], ["goal"]))
+        self.assertEqual(runner.make_words(' -s SOURCE="ext/a b" \'goal\'', "gate"),
+                         (["SOURCE=ext/a b"], ["goal"]))
         self.assertIsNone(runner.make_words(' -s SOURCE="open goal', "gate"))
         # a dry run makes nothing, whatever its other flags
         self.assertEqual(runner.make_words(" --no-print-directory -B -n goal", "gate"), "dry")

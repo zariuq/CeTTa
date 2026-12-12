@@ -1,5 +1,5 @@
 -- theory: Calc
--- Reachability over a relation "edge" whose rows are given with the demand: a judgment with several
+-- Reachability over a relation "edge" whose atoms are given with the demand: a judgment with several
 -- values for one call, and a cycle.  rulec refuses it (the two rules overlap and their premises are
 -- not exclusive); the reading by demand gives every value and ends, since a demand is asked once.
 Module Reach {

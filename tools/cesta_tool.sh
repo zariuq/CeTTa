@@ -5,7 +5,8 @@
 #   cesta_tool.sh build SOURCE OUTPUT    build the tool from SOURCE as OUTPUT
 #
 # Source identity excludes build products, tests, examples, Markdown and
-# provenance metadata. Tool identity also names the compiler and build recipe.
+# provenance metadata. Tool identity names only the sources the tool's build
+# reads (cesta_source.py TOOL_SOURCES), the compiler and the build recipe.
 # build runs in a private copy whose path is mapped out of the debug
 # information: the same source and compiler give the same executable wherever
 # they are built.  Concurrent builds of one output take turns, and the output
@@ -13,7 +14,7 @@
 set -eu
 
 files() {
-    python3 -c 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from cesta_source import files; root=Path(sys.argv[2]); sys.stdout.buffer.write(b"".join(str(p.relative_to(root)).encode()+b"\0" for p in files(root)))' "$(dirname "$0")" "$1"
+    python3 -c 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from cesta_source import tool_files; root=Path(sys.argv[2]); sys.stdout.buffer.write(b"".join(str(p.relative_to(root)).encode()+b"\0" for p in tool_files(root)))' "$(dirname "$0")" "$1"
 }
 
 case ${1:-} in

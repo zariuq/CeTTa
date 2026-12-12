@@ -15,16 +15,16 @@ typedef struct {
     const CettaOwnedReturn *returned;
     void *owner;
     void (*release)(void *owner);
-} CettaSharedReturnRow;
+} CettaSharedReturnEntry;
 
 /* Capture the complete return, including provenance, environment, constraints,
  * delayed work and resources it can reach, independently of the computation.
  * True transfers one ownership share to out; false retains all attempted
  * allocations in the callback. Neither result advances the computation. */
 typedef bool (*CettaSharedReturnCapture)(
-    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnRow *out);
+    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnEntry *out);
 /* The host checks captured dependencies and authority at resumption and
- * buffered delivery. Refusal keeps the complete execution and unread rows.
+ * buffered delivery. Refusal keeps the complete execution and unread entries.
  * A successful check does not grant context transport or shared-choice laws. */
 typedef bool (*CettaSharedReturnCompatible)(void *context);
 
@@ -40,7 +40,7 @@ typedef bool (*CettaSharedReturnCompatible)(void *context);
  * image through owned_return_image.h before acknowledging its occurrence.
  * Compatibility and permission to share this computation remain host checks. */
 bool cetta_shared_return_capture_image(
-    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnRow *out);
+    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnEntry *out);
 
 typedef enum {
     CETTA_SHARED_RETURN_PAUSED,
@@ -76,7 +76,7 @@ typedef struct {
  * and clears the source handle. Failure leaves it unchanged. The callback
  * context and the execution's source authority must outlive the producer. */
 CettaSharedReturnProducer *cetta_shared_return_producer_new(
-    CettaOwnedExecution *execution, size_t consumers, size_t row_limit,
+    CettaOwnedExecution *execution, size_t consumers, size_t entry_limit,
     CettaSharedReturnCapture capture, CettaSharedReturnCompatible compatible,
     void *context);
 void cetta_shared_return_producer_free(CettaSharedReturnProducer *producer);

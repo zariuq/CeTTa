@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""A collect-then-superpose region whose effects add rows to the space its
+"""A collect-then-superpose region whose effects add atoms to the space its
 match reads answers on the snapshot the collection is, at a scale where the
 native path makes its effects in several chunks.
 
 Usage: check_snapshot_regions.py CETTA_BINARY
 
 `(let $ps (collapse (match &q (q $x) (match &q (q $y) (p $x $y)))) ...)`
-over 100 rows: the collection holds 10,000 pairs, every one read before any
-row is added; the native run must count 10,000 additions, as the ordinary
+over 100 atoms: the collection holds 10,000 pairs, every one read before any
+atom is added; the native run must count 10,000 additions, as the ordinary
 path does, though they outnumber a chunk of effects.
 """
 import os
@@ -16,12 +16,12 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-ROWS = 100
+ATOMS = 100
 
 
 def program():
     lines = ["!(bind! &q (new-space))"]
-    lines += [f"!(add-atom &q (q {i}))" for i in range(ROWS)]
+    lines += [f"!(add-atom &q (q {i}))" for i in range(ATOMS)]
     lines.append("!(let $ps (collapse (match &q (q $x) (match &q (q $y) (p $x $y)))) "
                  "(size-atom (collapse (let $a (superpose $ps) (add-atom &q (q $a))))))")
     lines.append("!(size-atom (collapse (match &q $z $z)))")
@@ -46,11 +46,11 @@ def main():
             f.write(program())
         native = run(binary, path, False)
         reference = run(binary, path, True)
-    expected = (0, [str(ROWS * ROWS), str(ROWS + ROWS * ROWS)])
+    expected = (0, [str(ATOMS * ATOMS), str(ATOMS + ATOMS * ATOMS)])
     if reference != expected or native != reference:
         print(f"FAIL: native {native}, reference {reference}, expected {expected}")
         return 1
-    print(f"PASS: a snapshot region adds {ROWS * ROWS} rows to the space it reads "
+    print(f"PASS: a snapshot region adds {ATOMS * ATOMS} atoms to the space it reads "
           f"and counts them as the collection does")
     return 0
 

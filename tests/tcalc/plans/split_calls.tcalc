@@ -1,5 +1,5 @@
 ; Demands of two calls are one relation; each call's searches hold its own
-; head symbol first, so each call has its index, keeping only its rows.
+; head symbol first, so each call has its index, keeping only its atoms.
 (step every)
 (store set)
 (rule len-nil (read (demand (Len nil))) (make (value (Len nil) z)))

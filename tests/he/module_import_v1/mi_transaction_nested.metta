@@ -1,2 +1,2 @@
-(row nested)
-!(assertEqualToResult (match &self (row $x) $x) (initial first nested))
+(atom nested)
+!(assertEqualToResult (match &self (atom $x) $x) (initial first nested))

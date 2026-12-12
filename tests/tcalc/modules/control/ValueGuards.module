@@ -1,0 +1,15 @@
+Module ValueGuards {
+  Theory Example() {
+    Types { Exp; ValueJudgment; }
+    Terms {
+      "A" . |- "a" : Exp;
+      "B" . |- "b" : Exp;
+      "Tick" . |- "tick" : Exp;
+      "ValueOf_Exp" . |- "reserved" : Exp;
+      "ValueHolds" . |- "reserved-holds" : ValueJudgment;
+      "Three" . x:Exp, y:Exp, z:Exp |- x y z : Exp;
+    }
+    Rewrites { Pulse : "Tick" ~> "A"; }
+  }
+  theory Example()
+}

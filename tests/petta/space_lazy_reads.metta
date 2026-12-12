@@ -1,5 +1,5 @@
 ; Reads of a space by head over variables, lazily and through removals, give
-; the rows a scan gives: every occurrence, with its bindings.  A space answers
+; the atoms a scan gives: every occurrence, with its bindings.  A space answers
 ; a bag, so each read is printed sorted.
 (= (shown $x) (if (== (get-metatype $x) Variable) open $x))
 !(bind! &s (new-space))

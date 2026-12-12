@@ -28,25 +28,25 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="petta-import-batches.",
                                  dir=args.artifacts)).resolve()
     large = "λ" * 100000
-    rows = [f'(row {i} (nested {i} "q Ω"))' for i in range(1000)]
-    rows[255:255] = ['(row 17 (nested 17 "q Ω"))'] * 3
-    rows.insert(700, f'(huge text "{large}")')
+    atoms = [f'(atom {i} (nested {i} "q Ω"))' for i in range(1000)]
+    atoms[255:255] = ['(atom 17 (nested 17 "q Ω"))'] * 3
+    atoms.insert(700, f'(huge text "{large}")')
     expected = ("true\ntrue\n1004\n1003\n"
                 "((nested 17 \"q Ω\") (nested 17 \"q Ω\") "
                 "(nested 17 \"q Ω\") (nested 17 \"q Ω\"))\n"
                 "true\ntrue\n1004\ntrue\n1004\ntrue\n1004\n")
     program = f'''!(import! &self (library lib_import))
-!(static-import! batch rows)
+!(static-import! batch atoms)
 !(size-atom (collapse (get-atoms batch)))
-!(size-atom (collapse (match batch (row $i $n) $i)))
-!(collapse (match batch (row 17 $n) $n))
+!(size-atom (collapse (match batch (atom $i $n) $i)))
+!(collapse (match batch (atom 17 $n) $n))
 !(match batch (huge text $s) (== $s "{large}"))
-!(static-import! batch rows)
+!(static-import! batch atoms)
 !(size-atom (collapse (get-atoms batch)))
 !(static-import! batch more)
-!(size-atom (collapse (match batch (row $i $n) $i)))
-!(static-import! batch rows)
-!(size-atom (collapse (match batch (row $i $n) $i)))
+!(size-atom (collapse (match batch (atom $i $n) $i)))
+!(static-import! batch atoms)
+!(size-atom (collapse (match batch (atom $i $n) $i)))
 '''
     variables = '''!(import! &self (library lib_import))
 !(static-import! variables aliases)
@@ -74,8 +74,8 @@ def main():
     for route in ("0", "1"):
         directory = root / route
         directory.mkdir()
-        (directory / "rows.metta").write_text("\n".join(rows) + "\n")
-        (directory / "more.metta").write_text('(row 1000 (nested 1000 "q Ω"))\n')
+        (directory / "atoms.metta").write_text("\n".join(atoms) + "\n")
+        (directory / "more.metta").write_text('(atom 1000 (nested 1000 "q Ω"))\n')
         (directory / "import.metta").write_text(program)
         (directory / "aliases.pl").write_text(
             ":- multifile variables/3.\n" +
@@ -86,18 +86,18 @@ def main():
         # A direct fact call must never execute a stored rule body, and a
         # tabled predicate must retain duplicate stored clause occurrences.
         (directory / "guarded.pl").write_text(
-            "mixedfacts(row,1).\nmixedfacts(row,1).\n"
-            "mixedfacts(row,999) :- throw(import_executed_a_rule).\n"
+            "mixedfacts(atom,1).\nmixedfacts(atom,1).\n"
+            "mixedfacts(atom,999) :- throw(import_executed_a_rule).\n"
             ":- table storedtable/2.\n"
-            "storedtable(row,2).\nstoredtable(row,2).\n"
+            "storedtable(atom,2).\nstoredtable(atom,2).\n"
             ":- dynamic dynamicfacts/2.\n"
-            "dynamicfacts(row,3).\ndynamicfacts(row,3).\n")
+            "dynamicfacts(atom,3).\ndynamicfacts(atom,3).\n")
         (directory / "guarded.metta").write_text(
             "!(import! &self (library lib_import))\n"
             "!(static-import! unused guarded)\n"
-            "!(collapse (match mixedfacts (row $x) $x))\n"
-            "!(collapse (match storedtable (row $x) $x))\n"
-            "!(collapse (match dynamicfacts (row $x) $x))\n")
+            "!(collapse (match mixedfacts (atom $x) $x))\n"
+            "!(collapse (match storedtable (atom $x) $x))\n"
+            "!(collapse (match dynamicfacts (atom $x) $x))\n")
         for phase in ("cold", "warm"):
             run(binary, directory / "import.metta", expected, route, phase)
             run(binary, directory / "literals.metta", literal_expected, route, phase)
@@ -105,7 +105,7 @@ def main():
                 "true\ntrue\n600\n600\nfalse\n", route, phase)
             run(binary, directory / "guarded.metta",
                 "true\ntrue\n(1 1)\n(2 2)\n(3 3)\n", route, phase)
-    print("PASS: import batches own nested/oversized rows, retain occurrences "
+    print("PASS: import batches own nested/oversized atoms, retain occurrences "
           "and isolate clause variables across literal/syntax batches on cold and warm routes")
 
 

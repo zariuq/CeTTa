@@ -1,9 +1,9 @@
 ; Conway's game of life on a 5 by 5 torus, one generation a step under every.
-; A live cell is (on (c X Y)); each live cell also makes one (lit C) row for
+; A live cell is (on (c X Y)); each live cell also makes one (lit C) atom for
 ; each of its eight neighbours C, so a cell's live neighbours are counted by
-; (count K (lit C)).  The (succ A B) rows give the neighbours.  In one step
-; every lit row is taken, and each cell live in the next generation makes its
-; lit rows anew, so each member counts the generation the step starts from.
+; (count K (lit C)).  The (succ A B) atoms give the neighbours.  In one step
+; every lit atom is taken, and each cell live in the next generation makes its
+; lit atoms anew, so each member counts the generation the step starts from.
 ; A blinker turns from vertical to horizontal and back: one run, a cycle, and
 ; no outcome.
 (step every)

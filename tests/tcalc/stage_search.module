@@ -1,0 +1,98 @@
+Module StageSearch {
+  Theory Signature() {
+    Types { Term; }
+    Terms {
+      Seed . |- "seed" : Term;
+      Start . x:Term |- "start" x : Term;
+      Begin . x:Term |- "begin" x : Term;
+      Middle . x:Term |- "middle" x : Term;
+      Ready . x:Term |- "ready" x : Term;
+      Next . x:Term |- "next" x : Term;
+      Goal . x:Term |- "goal" x : Term;
+      Box . ^v.f:[Term -> Term] |- "box" f : Term;
+    }
+    Rewrites { Beneath : if P ~> Q then "Box"(^.P) ~> "Box"(^.Q); }
+  }
+  Theory Left() {
+    Signature()
+    Rewrites { Prepare . x:Term |- "Start"(x) ~> "Ready"(x); }
+  }
+  Theory Right() { Signature() }
+  Theory RightCopy() { Signature() }
+  Theory Growing() {
+    Signature()
+    Rewrites {
+      Once . x:Term |- "Start"(x) ~> "Start"("Box"(^v.x));
+      First . x:Term |- "Begin"(x) ~> "Middle"("Box"(^v.v));
+      Second . x:Term |- "Middle"(x) ~> "Begin"("Box"(^v."Box"(^w.x)));
+      Halt . x:Term |- "Ready"(x) ~> "Seed";
+      Resume . x:Term |- "Ready"(x) ~> "Start"(x);
+    }
+  }
+  Theory Inspecting() {
+    Growing()
+    Rewrites { Branch : "Start"("Seed") ~> "Seed"; }
+  }
+  Theory NewEdge(base:Growing) {
+    base
+    Rewrites { Choose . x:Term |- "Start"(x) ~> "Ready"(x); }
+  }
+  Theory Redundant() {
+    Growing()
+    Rewrites { More : "Start"("Seed") ~> "Start"("Seed"); }
+  }
+  Theory PayloadChanges() {
+    Growing()
+    Equations {
+      Inside . |- "Seed" = "Next"("Seed");
+      AtRoot . x:Term |- "Start"(x) = "Start"("Next"(x));
+    }
+  }
+  Theory Crosses() {
+    Growing()
+    Equations { Exit . x:Term |- "Ready"(x) = "Start"(x); }
+  }
+  Theory Loops() {
+    Signature()
+    Rewrites {
+      Repeat . x:Term |- "Start"(x) ~> "Start"(x);
+      Open . x:Term |- "Begin"(x) ~> "Middle"(x);
+      Return . x:Term |- "Middle"(x) ~> "Begin"(x);
+      Stop . x:Term |- "Ready"(x) ~> "Seed";
+      Continue . x:Term |- "Ready"(x) ~> "Start"(x);
+    }
+  }
+  Theory Early() {
+    Signature()
+    Rewrites {
+      Open . x:Term |- "Begin"(x) ~> "Middle"(x);
+      Arrive . x:Term |- "Middle"(x) ~> "Ready"(x);
+      Wander . x:Term |- "Ready"(x) ~> "Ready"("Next"(x));
+    }
+  }
+  Theory AddFlag(base:Early) {
+    base
+    Terms { Flag . x:Term |- "flag" x : Term; }
+    Rewrites { Mark . x:Term |- "Goal"(x) ~> "Goal"("Flag"(x)); }
+  }
+  Theory Grow(base:Early) {
+    base
+    Exports { Term => Value; }
+    Replacements { Ready => Prepared . x:Value |- "prepared" x : Value; }
+    Rewrites { Finish . x:Value | "Enabled"("Seed") |- "Prepared"(x) ~> "Goal"(x); }
+  }
+  Theory Joined() { Grow(Early()) }
+  Theory Empty() { Types { } }
+  Theory Keep(base:Empty) { base }
+  Theory Tokens() {
+    Types { Token; }
+    Terms {
+      Before . |- "before" : Token;
+      After . |- "after" : Token;
+    }
+    Rewrites { Consume . |- "Before" ~> "After"; }
+  }
+  Theory Enrich(base:Early, tokens:Tokens) { base \/ tokens }
+  Theory Enriched() { Enrich(AddFlag(Early()), Tokens()) }
+  theory Left()
+}

@@ -155,7 +155,7 @@ int main(int argc, char **argv) {
             ",\"prefixes\":%" PRIu64 ",\"leaf_assignments\":%" PRIu64
             ",\"navigation_quantum\":%" PRIu64 ",\"navigation_steps\":%" PRIu64 ",\"slices\":%" PRIu64 "}\n",
             argv[1], width, attempt, (uint64_t)space.native.len, count, load_ns,
-            prepared - start, counted - prepared, info.scanned_rows, info.retained_bytes,
+            prepared - start, counted - prepared, info.scanned_tuples, info.retained_bytes,
             info.preparation_peak_bytes, work.peak_bytes, before, retained, freed, usage.ru_maxrss,
             work.key_seeks, work.key_comparisons, work.candidate_prefixes, work.leaf_assignments,
             quantum, navigation_steps, slices);

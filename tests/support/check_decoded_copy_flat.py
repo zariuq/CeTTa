@@ -5,7 +5,7 @@ usage: check_decoded_copy_flat.py REWRITES PROGRAM... [--answers-only]
 
 Each program rewrites one stored state atom as many times as its first
 argument says, reading the state each time as a decoded copy of the space's
-row; its live data does not grow with the number of rewrites.  Each runs at
+atom; its live data does not grow with the number of rewrites.  Each runs at
 REWRITES and at four times as many, with decoded-copy epochs off and on, and
 must answer the same in all four runs.  From one size to the other its peak
 memory with epochs off grows by what the decoded copies of the extra

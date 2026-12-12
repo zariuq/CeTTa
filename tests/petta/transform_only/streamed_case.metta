@@ -1,4 +1,4 @@
-; case takes the first row whose pattern meets the key's value; a row (Empty B)
+; case takes the first arm whose pattern meets the key's value; an arm (Empty B)
 ; is taken only when the key has no value; the key is evaluated once and its
 ; values are met one at a time.
 !(bind! &ticks (new-state 0))
@@ -16,6 +16,6 @@
 !(test (once (case (let $v (superpose (5 6 7)) (let $_ (tick!) $v)) ((6 six) (Empty none)))) six)
 !(test (get-state &ticks) 3)
 !(test (collapse (let $y (superpose (1 2 1)) (case (if (== $y 1) 5 (empty)) ((5 five) (Empty none))))) (five none five))
-; A pattern binds for its own row.
+; A pattern binds for its own arm.
 !(test (case (pair 3 4) (((pair $a $a) same) ((pair $a $b) (differ $a $b)))) (differ 3 4))
 !(test (case (pair 4 4) (((pair $a $a) same) ((pair $a $b) (differ $a $b)))) same)

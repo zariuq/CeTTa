@@ -94,7 +94,7 @@ def main():
           ((2 (Summary 1 0.25)) (3 (Summary 1 0.25))
            (-2 (Summary 1 -1.0)) (-3 (Summary 1 -1.0)))))''')
     # Column observation retains first-group order, field dtypes and scalar
-    # bits. It is the ordinary row observation followed by typed construction.
+    # bits. It is the ordinary atom observation followed by typed construction.
     column_blocks = '((("a" "a") 9 0) (("b") -2 0) (("a") 9 3))'
     for queries, bound in [('()', 4), ('(("a" 0.25) ("b" 0.5))', 0),
                            ('(("a" 0.25) ("b" 0.5))', 1),
@@ -279,7 +279,10 @@ def main():
            (postings:columns-from-rows (i64 f64)
              (postings:fold-table-by-reference $p (("a" 0.25)) 2
                fold-bucket (Summary 0 0.0) fold-summary))) ColumnsOK ColumnsBad))'''
-    for language, flags in [('he', ['--profile', 'extended']), ('prime', [])]:
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
+    for language, flags in [('he', ['--profile', 'extended'])] + ([('prime', [])] if prime_built else []):
         run = subprocess.run([str(args.cetta.resolve()), '--lang', language, *flags,
                               '-e', public_api], cwd=ROOT, text=True, capture_output=True, timeout=30)
         assert run.returncode == 0 and run.stdout.splitlines()[-2:] == [

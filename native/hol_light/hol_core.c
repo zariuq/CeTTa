@@ -12,18 +12,43 @@
 
 #define HOL_TICK_INTERVAL 1024u
 
+/* Checked execution, entry kernel.hol (src/checked.h): checked runs each
+ * operation on the compiled kernel and again on the native one, and compares
+ * them.  Not while an allocation fault is armed, which perturbs one kernel on
+ * purpose: such an operation is counted as not covered. */
 static bool hol_diff_active(const HolKernel *k) {
-    return k->kernel_mode == RC_KERNEL_DIFF && !k->fail_at && !k->failing;
+    if (k->kernel_mode != RC_KERNEL_DIFF) return false;
+    if (!k->fail_at && !k->failing) return true;
+    cetta_check_uncovered(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION,
+                          CETTA_CHECK_CAUSE_FAULT_INJECTION);
+    return false;
 }
 
 static bool hol_diff_is_resource(HolStatus st) {
     return st == HOL_NOMEM || st == HOL_INTERRUPTED || st == HOL_LIMIT;
 }
 
+/* Whether both kernels' outcomes say something of the operation: a resource
+ * outcome on either side (memory, interruption, a limit) covers nothing. */
+static bool hol_diff_covered(HolStatus sc, HolStatus sn) {
+    if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn)) return true;
+    cetta_check_uncovered(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION,
+                          CETTA_CHECK_CAUSE_RESOURCE);
+    return false;
+}
+
+/* The verdict of a covered operation, counted; true when the kernels differ,
+ * which the caller reports with hol_diff_abort. */
+static bool hol_diff_differs(bool differ) {
+    if (differ) cetta_check_disagree(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION);
+    else cetta_check_agree(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION);
+    return differ;
+}
+
 static void hol_diff_abort(const char *op, HolStatus sc, HolReason rc,
                            HolStatus sn, HolReason rn, const char *detail) {
     fprintf(stderr,
-            "HOL_KERNEL=diff MISMATCH in %s: compiled=(%d/%d) native=(%d/%d) %s\n",
+            "kernel.hol=checked MISMATCH in %s: compiled=(%d/%d) native=(%d/%d) %s\n",
             op, (int)sc, (int)rc, (int)sn, (int)rn, detail ? detail : "");
     abort();
 }
@@ -501,8 +526,8 @@ HolType *hk_type_subst(HolKernel *k, const HolTySubst *s, HolType *ty) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
             hol_diff_abort("type_subst", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
         return rc;
     }
@@ -764,8 +789,8 @@ HolTerm *hk_tm_comb(HolKernel *k, HolTerm *f, HolTerm *x) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
             hol_diff_abort("mk_comb", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
         return rc;
     }
@@ -800,8 +825,8 @@ HolTerm *hk_tm_abs(HolKernel *k, HolTerm *v, HolTerm *body) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
             hol_diff_abort("mk_abs", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
         return rc;
     }
@@ -821,7 +846,7 @@ HolType *hk_type_of(HolKernel *k, HolTerm *tm) {
     if (diff) {
         HolStatus sc = k->status; HolReason rrc = k->reason;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && (sc != HOL_OK || rc != tm->type))
+        if (hol_diff_covered(sc, HOL_OK) && hol_diff_differs(sc != HOL_OK || rc != tm->type))
             hol_diff_abort("type_of", sc, rrc, HOL_OK, HOL_R_NONE, "result differs");
         return rc;
     }
@@ -983,8 +1008,8 @@ int hk_alphaorder(HolKernel *k, HolTerm *a, HolTerm *b, int *out) {
         k->kernel_mode = saved;
         int sgn_c = (out_c > 0) - (out_c < 0);
         int sgn_n = (out_n > 0) - (out_n < 0);
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn || (rc == 0 && sgn_c != sgn_n)))
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn || (rc == 0 && sgn_c != sgn_n)))
             hol_diff_abort("alphaorder", sc, rrc, sn, rrn, "result differs");
         return rc;
     }
@@ -1064,8 +1089,8 @@ int hk_vfree_in(HolKernel *k, HolTerm *v, HolTerm *tm) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
             hol_diff_abort("vfree_in", sc, rrc, sn, rrn, "result differs");
         return rc;
     }
@@ -1131,8 +1156,8 @@ int hk_freesin(HolKernel *k, HolTerm *const *acc, size_t n, HolTerm *tm) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
             hol_diff_abort("freesin", sc, rrc, sn, rrn, "result differs");
         return rc;
     }
@@ -1228,8 +1253,8 @@ int hk_frees_exact(HolKernel *k, HolTerm *tm, HolVec *out) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn || (rc == 0 && !hol_diff_vec_eq(out, base, &out_n)))) {
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn || (rc == 0 && !hol_diff_vec_eq(out, base, &out_n)))) {
             hk_vec_free(k, &out_n);
             hol_diff_abort("frees", sc, rrc, sn, rrn, "result differs");
         }
@@ -1282,8 +1307,8 @@ int hk_tyvars_exact(HolKernel *k, HolType *ty, HolVec *out) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn || (rc == 0 && !hol_diff_vec_eq(out, base, &out_n)))) {
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn || (rc == 0 && !hol_diff_vec_eq(out, base, &out_n)))) {
             hk_vec_free(k, &out_n);
             hol_diff_abort("tyvars", sc, rrc, sn, rrn, "result differs");
         }
@@ -1337,8 +1362,8 @@ int hk_type_vars_in_term_exact(HolKernel *k, HolTerm *tm, HolVec *out) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn || (rc == 0 && !hol_diff_vec_eq(out, base, &out_n)))) {
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn || (rc == 0 && !hol_diff_vec_eq(out, base, &out_n)))) {
             hk_vec_free(k, &out_n);
             hol_diff_abort("type_vars_in_term", sc, rrc, sn, rrn, "result differs");
         }
@@ -1389,8 +1414,8 @@ HolTerm *hk_variant(HolKernel *k, HolTerm *const *avoid, size_t n, HolTerm *v) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
             hol_diff_abort("variant", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
         return rc;
     }
@@ -1571,8 +1596,8 @@ HolTerm *hk_vsubst(HolKernel *k, const HolTmPair *p, size_t n, HolTerm *tm) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
             hol_diff_abort("vsubst", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
         return rc;
     }
@@ -1804,8 +1829,8 @@ HolTerm *hk_inst(HolKernel *k, const HolTyPair *p, size_t n, HolTerm *tm) {
         HolStatus sn = k->status; HolReason rrn = k->reason;
         k->status = sc; k->reason = rrc;
         k->kernel_mode = saved;
-        if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&
-            (sc != sn || rrc != rrn || rc != rn))
+        if (hol_diff_covered(sc, sn) &&
+            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
             hol_diff_abort("inst", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
         return rc;
     }
@@ -2043,8 +2068,8 @@ fail:
             HolStatus sn = k->status; HolReason rrn = k->reason;                       \
             k->status = sc; k->reason = rrc;                                           \
             k->kernel_mode = saved;                                                    \
-            if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn) &&              \
-                (sc != sn || rrc != rrn || rc != rn))                                  \
+            if (hol_diff_covered(sc, sn) &&                                            \
+                hol_diff_differs(sc != sn || rrc != rrn || rc != rn))                  \
                 hol_diff_abort(opname, sc, rrc, sn, rrn,                               \
                                rc != rn ? "theorem differs" : "");                     \
             return rc;                                                                 \

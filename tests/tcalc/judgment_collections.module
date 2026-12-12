@@ -1,0 +1,18 @@
+Module JudgmentCollections {
+  Theory Collections() {
+    Types { Point; Items; Set; Tape; }
+    Terms {
+      Bag . items:HashBag(Point) |- "{" items sep(",") "}" : Items;
+      Members . items:HashSet(Point) |- "#{" items sep(",") "}" : Set;
+      Sequence . items:Vec(Point) |- "[" items sep(",") "]" : Tape;
+      Dot . |- "dot" : Point;
+    }
+    Judgments { agrees(Items, Items); empty(Items); ready(); }
+    Inferences {
+      Self . xs:Items |- agrees(xs,xs);
+      Empty . |- empty({});
+      Use . xs:Items | agrees(xs,xs), empty(xs) |- ready();
+    }
+  }
+  theory Collections()
+}

@@ -1,0 +1,65 @@
+Module PremiseValueRoots {
+  Theory Proofs() {
+    Types { Term; Tag; }
+    Terms {
+      "L" . |- "l" : Tag;
+      "R" . |- "r" : Tag;
+      "Leaf" . |- "leaf" : Term;
+      "OnlyL" . |- "onlyL" : Term;
+      "OnlyR" . |- "onlyR" : Term;
+      "Value" . tag:Tag |- "val" tag : Term;
+      "Box" . item:Term |- "box" item : Term;
+      "Run" . item:Term |- "run" item : Term;
+      "Join" . a:Term, b:Term |- "join" a b : Term;
+      "Pick" . item:Term |- "pick" item : Term;
+      "Nested" . item:Term |- "nested" item : Term;
+      "Result" . item:Term |- "result" item : Term;
+    }
+    Equations {}
+    Rewrites {
+      First : "Leaf" ~> "Value"("L");
+      Again : "Leaf" ~> "Value"("L");
+      Third : "Leaf" ~> "Value"("R");
+      LeftOnly : "OnlyL" ~> "Value"("L");
+      RightOnly : "OnlyR" ~> "Value"("R");
+      Under : if x ~> y then "Box"(x) ~> "Box"(y);
+      Publish : if x ~> y then "Run"(x) ~> "Result"(y);
+      Agree : if x ~> y, z ~> y then "Join"(x,z) ~> "Result"(y);
+      AcceptL : if x ~> "Value"("L") then "Pick"(x) ~> "Result"(x);
+      Literal : "Pick"("OnlyR") ~> "Result"("OnlyR");
+      Deep : if x ~> y then "Nested"("Box"(x)) ~> "Result"(y);
+    }
+  }
+  Theory Cycles() {
+    Types { Term; }
+    Terms {
+      "Spin" . |- "spin" : Term;
+      "Quiet" . |- "quiet" : Term;
+      "Done" . |- "done" : Term;
+      "Begin" . |- "begin" : Term;
+      "More" . |- "more" : Term;
+      "Nest" . child:Term |- "nest" child : Term;
+      "Try" . child:Term |- "try" child : Term;
+    }
+    Equations {}
+    Rewrites {
+      SpinAgain : "Spin" ~> "Spin";
+      Carry : if x ~> y then "Try"(x) ~> "Try"(y);
+      Finish : "Try"("Spin") ~> "Done";
+      NestStep : if x ~> y then "Nest"(x) ~> "Nest"(y);
+      FirstAnswer : "Begin" ~> "Done";
+      NextBranch : "Begin" ~> "More";
+      NextQuery : "More" ~> "Try"("Nest"("Nest"("Nest"("Nest"("Quiet")))));
+    }
+  }
+  Strategy Inspect for Proofs {
+    Value { Leaf; OnlyL; OnlyR; Value(_); Box(_); Run(_); Join(_,_); Pick(_); Nested(_); Result(_); }
+    Leaf: ; OnlyL: ; OnlyR: ; Box: ;
+    Run: root; Join: root; Pick: root; Nested: root;
+  }
+  Strategy Watch for Cycles {
+    Value { Spin; Quiet; Done; Nest(_); Try(_); }
+    Spin: ; Nest: ; Try: root;
+  }
+  theory Proofs()
+}

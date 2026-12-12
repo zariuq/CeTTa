@@ -49,18 +49,18 @@ static uint64_t outcome_digest(const TcOutcomes *outcomes) {
     size_t count = tc_outcomes_count(outcomes);
     hash = mix(hash, count);
     for (size_t i = 0; i < count; ++i) {
-        size_t rows = 0;
-        const TcTerm *row = tc_outcome_rows(outcomes, i, &rows);
-        hash = mix(hash, rows);
-        for (size_t j = 0; j < rows; ++j) hash = mix(hash, row[j]);
+        size_t atoms = 0;
+        const TcTerm *atom = tc_outcome_atoms(outcomes, i, &atoms);
+        hash = mix(hash, atoms);
+        for (size_t j = 0; j < atoms; ++j) hash = mix(hash, atom[j]);
     }
     size_t ambiguous = tc_outcomes_ambiguous(outcomes);
     hash = mix(hash, ambiguous);
     for (size_t i = 0; i < ambiguous; ++i) {
-        size_t rows = 0, matches = 0;
-        const TcTerm *row = tc_ambiguous_rows(outcomes, i, &rows, &matches);
-        hash = mix(mix(hash, rows), matches);
-        for (size_t j = 0; j < rows; ++j) hash = mix(hash, row[j]);
+        size_t atoms = 0, matches = 0;
+        const TcTerm *atom = tc_ambiguous_atoms(outcomes, i, &atoms, &matches);
+        hash = mix(mix(hash, atoms), matches);
+        for (size_t j = 0; j < atoms; ++j) hash = mix(hash, atom[j]);
     }
     hash = mix(hash, tc_outcomes_finished(outcomes));
     hash = mix(hash, tc_outcomes_states(outcomes));

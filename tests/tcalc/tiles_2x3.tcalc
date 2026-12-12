@@ -1,4 +1,4 @@
-; A sliding puzzle on a board of two rows of three: the blank trades places
+; A sliding puzzle on a board of two atoms of three: the blank trades places
 ; with a neighbouring tile. Exploration visits each reachable board once, so
 ; the explored states are the 6!/2 = 360 boards of the start's parity; every
 ; board can move, so there is no outcome and the run is a cycle. On the 3x3

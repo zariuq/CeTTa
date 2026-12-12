@@ -1,0 +1,18 @@
+Module ConstructedUse {
+  Theory Scope() {
+    Types { Proc; Name; }
+    Terms {
+      "Start" . p:Proc |- "start" p : Proc;
+      "Result" . p:Proc |- "result" p : Proc;
+      "Nu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+      "Out" . c:Name, d:Name |- c "!" d : Proc;
+      "Join" . a:Name, b:Name |- "join" a b : Name;
+    }
+    Equations {}
+    Rewrites {
+      "Use" . p:Proc |- "Start"("Nu"(^x."Nu"(^y.p))) ~>
+        "Result"("Nu"(^a."Nu"(^b.(subst (subst ^x.^y.p b) "Join"(b,a)))));
+    }
+  }
+  theory Scope()
+}

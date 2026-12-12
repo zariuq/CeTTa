@@ -1,8 +1,8 @@
 /* Growth gates for the tcalc core: each program runs at a size n and at 2n,
- * and the work the core counts (tc_outcomes_unifications, rows_met,
- * rows_stored) is compared.  Work linear in the size doubles; quadratic work
+ * and the work the core counts (tc_outcomes_unifications, atoms_met,
+ * atoms_stored) is compared.  Work linear in the size doubles; quadratic work
  * quadruples.  A gate fails only when the ratio says the growth class is
- * wrong (a total at least 3 where 2 is linear; a count per row derived at
+ * wrong (a total at least 3 where 2 is linear; a count per atom derived at
  * least 1.5 where it is flat), never on a count itself, and the counts do
  * not depend on time or load.
  *
@@ -10,55 +10,55 @@
  *   tcalc_growth_test step-one the gate of a branching program under step one
  *
  * Gates of step every over a set store, a program that only reads and makes:
- *   chain      reach along a chain of n edges: n steps, each adding one row.
- *              Work and rows held grow linearly: a step meets the row the step
+ *   chain      reach along a chain of n edges: n steps, each adding one atom.
+ *              Work and atoms held grow linearly: a step meets the atom the step
  *              before added, joined through an index, and the store is one.
- *   closure    the transitive closure of a chain: n^2/2 rows derived.  Work
- *              per row derived stays flat (semi-naive: linear in derivations).
- *   demand     the length of a list of n cells read by demand: a value row
+ *   closure    the transitive closure of a chain: n^2/2 atoms derived.  Work
+ *              per atom derived stays flat (semi-naive: linear in derivations).
+ *   demand     the length of a list of n cells read by demand: a value atom
  *              meets only the demand it answers, through the fixed items of
  *              the demand's call, never every demand.
  *   joins      the same list beside k relations whose rules read demands and
  *              values of their own calls, none asked: a step starts only from
- *              the rule patterns waiting on the rows it adds (their call's
+ *              the rule patterns waiting on the atoms it adds (their call's
  *              head), so the patterns tried do not grow with k.
  * Gates of the rules' join plans (tcalc_plan.c), each beside a degraded
  * variant that must show the class it rules out:
- *   keyed      A(x), B(x,y), C(y) of n rows each, the rule written A, C, B: the
+ *   keyed      A(x), B(x,y), C(y) of n atoms each, the rule written A, C, B: the
  *              plan meets B by x after A, then C by y, so the unifications
- *              per row derived stay flat in n; joined through equations
+ *              per atom derived stay flat in n; joined through equations
  *              instead of shared locals (degraded), no key binds B or C and
- *              each A row meets every B row.
+ *              each atom of A meets every atom of B.
  *   guard      a guard on A's value, the rule written B, A: the plan meets A
  *              first and decides the guard before B, so the unifications per
- *              row of A stay flat in n where a guard that reads both
- *              patterns (degraded) is decided after B, linear per A row.
+ *              atom of A stay flat in n where a guard that reads both
+ *              patterns (degraded) is decided after B, linear per atom of A.
  *   indexes    k rules each searching one relation by a prefix of its
  *              arguments, the first i for rule i: one index serves them all
  *              (a chain of searches), so the indexes held stay flat in k;
  *              searching it by argument i alone (degraded), no search holds
  *              another and each needs its own index.
  * The gates of step one (tcalc_growth_test step-one), where a state is a map
- * of rows shared with the state it was made from:
- *   step-one   two tokens taken, in either order, beside n rows no rule
- *              touches: four states.  The rows held per state, beyond the
- *              rows of the first state, must not grow with the rows no step
+ * of atoms shared with the state it was made from:
+ *   step-one   two tokens taken, in either order, beside n atoms no rule
+ *              touches: four states.  The atoms held per state, beyond the
+ *              atoms of the first state, must not grow with the atoms no step
  *              changes (the store is not copied per state).
- *   takes      a run of n steps, each taking a row of a store of 2n rows (a
- *              branch that removes rows): the rows held per state, beyond the
+ *   takes      a run of n steps, each taking an atom of a store of 2n atoms (a
+ *              branch that removes atoms): the atoms held per state, beyond the
  *              first state's, stay flat.
- *   bag        a multiset store: c copies of one row, a step taking one copy
- *              at a time: a copy is a count, not a row held, so the rows held
+ *   bag        a multiset store: c copies of one atom, a step taking one copy
+ *              at a time: a copy is a count, not an atom held, so the atoms held
  *              per state stay flat in c.
- *   dedup      k tokens taken in every order beside n rows: the 2^k states
+ *   dedup      k tokens taken in every order beside n atoms: the 2^k states
  *              (two orders reaching one state are one state), and the work of
  *              deciding that per state (map nodes compared: a node both states
  *              share is not read) stays flat in n.  Every firing is computed
  *              (shortcuts none: no second order is looked up), so each order
  *              reaches its state by its own successor, found equal.
- * Each runs beside a degraded variant: the same program whose untouched rows
+ * Each runs beside a degraded variant: the same program whose untouched atoms
  * mention unknowns.  The canonical names of unknowns are a state's own, so
- * those rows are kept by each state anew, which is the class the gate rules
+ * those atoms are kept by each state anew, which is the class the gate rules
  * out; the gate's count must see it (a ratio at least the bound), or the gate
  * proves nothing. */
 #include "tcalc_core.h"
@@ -125,7 +125,7 @@ static void joins(Text *t, long n) {
     }
 }
 
-/* The rows no step touches, beside a branching program: fixed, or (degraded)
+/* The atoms no step touches, beside a branching program: fixed, or (degraded)
  * each mentioning an unknown of its own. */
 static bool degraded;
 
@@ -207,7 +207,7 @@ static void indexes(Text *t, long n) {
 
 typedef struct {
     uint64_t unifications, met, stored, states, tried, identity, indexes;
-    size_t rows, first;   /* the outcome's rows; the first state's */
+    size_t atoms, first;   /* the outcome's atoms; the first state's */
 } Work;
 
 static Work run(void (*make)(Text *, long), long n, TcStep step, TcStore store) {
@@ -227,11 +227,11 @@ static Work run(void (*make)(Text *, long), long n, TcStep step, TcStore store) 
         fprintf(stderr, "FAIL: a growth program did not reach its one outcome\n");
         exit(1);
     }
-    Work w = {tc_outcomes_unifications(o), tc_outcomes_rows_met(o), tc_outcomes_rows_stored(o),
+    Work w = {tc_outcomes_unifications(o), tc_outcomes_atoms_met(o), tc_outcomes_atoms_stored(o),
               tc_outcomes_states(o), tc_outcomes_patterns_tried(o), tc_outcomes_identity_work(o),
               tc_outcomes_indexes(o), 0, 0};
-    tc_outcome_rows(o, 0, &w.rows);
-    tc_program_rows(p, &w.first);
+    tc_outcome_atoms(o, 0, &w.atoms);
+    tc_program_atoms(p, &w.first);
     tc_outcomes_free(o);
     tc_program_free(p);
     tc_terms_free(terms);
@@ -252,9 +252,9 @@ static void gate(const char *name, const char *count, double at_n, double at_2n,
     if (!ok) failures++;
 }
 
-/* Rows held per state, beyond the rows of the first state. */
+/* Atoms held per state, beyond the atoms of the first state. */
 static double held_per_state(Work w) { return ((double)w.stored - (double)w.first) / (double)w.states; }
-static double rows_per_state(Work w) { return (double)w.stored / (double)w.states; }
+static double atoms_per_state(Work w) { return (double)w.stored / (double)w.states; }
 static double identity_per_state(Work w) { return (double)w.identity / (double)w.states; }
 
 /* A gate of step one: the count per state at n and at 2n, flat (below 1.5)
@@ -302,9 +302,9 @@ static void plan_gate(const char *name, const char *count, void (*make)(Text *, 
 
 static double unifications_per_derived(Work w, long n) {
     (void)n;
-    return (double)w.unifications / (double)(w.rows > w.first ? w.rows - w.first : 1);
+    return (double)w.unifications / (double)(w.atoms > w.first ? w.atoms - w.first : 1);
 }
-static double unifications_per_row(Work w, long n) { return (double)w.unifications / (double)n; }
+static double unifications_per_atom(Work w, long n) { return (double)w.unifications / (double)n; }
 static double indexes_held(Work w, long n) { (void)n; return (double)w.indexes; }
 
 static void index_gate(void) {
@@ -327,11 +327,11 @@ static void index_gate(void) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "step-one") == 0) {
-        branching_gate("step-one", "rows held per state", step_one, 400, held_per_state, 4, 4,
+        branching_gate("step-one", "atoms held per state", step_one, 400, held_per_state, 4, 4,
                        "the store is shared by the states", "every state holds a copy of the store");
-        branching_gate("takes", "rows held per state", takes, 300, held_per_state, 301, 601,
+        branching_gate("takes", "atoms held per state", takes, 300, held_per_state, 301, 601,
                        "a step copies only the paths it changes", "every state holds a copy of the store");
-        branching_gate("bag", "rows held per state", bag, 300, rows_per_state, 301, 601,
+        branching_gate("bag", "atoms held per state", bag, 300, atoms_per_state, 301, 601,
                        "copies are counts", "every state holds its copies");
         dedup_k = 6;
         shortcuts = TC_SHORTCUTS_NONE;
@@ -343,27 +343,27 @@ int main(int argc, char **argv) {
     long n = 400;
     Work a = run(chain, n, TC_STEP_EVERY, TC_STORE_SET), b = run(chain, 2 * n, TC_STEP_EVERY, TC_STORE_SET);
     if (a.states != (uint64_t)n + 1 || b.states != (uint64_t)(2 * n) + 1) {
-        fprintf(stderr, "FAIL: chain: a step a row\n");
+        fprintf(stderr, "FAIL: chain: a step an atom\n");
         return 1;
     }
     gate("chain", "unifications", (double)a.unifications, (double)b.unifications, 3.0);
-    gate("chain", "rows met", (double)a.met, (double)b.met, 3.0);
-    gate("chain", "rows held", (double)a.stored, (double)b.stored, 3.0);
+    gate("chain", "atoms met", (double)a.met, (double)b.met, 3.0);
+    gate("chain", "atoms held", (double)a.stored, (double)b.stored, 3.0);
 
     n = 60;
     a = run(closure, n, TC_STEP_EVERY, TC_STORE_SET);
     b = run(closure, 2 * n, TC_STEP_EVERY, TC_STORE_SET);
-    /* per row derived: the closure derives n(n+1)/2 rows */
-    gate("closure", "unifications per row derived", (double)a.unifications / (double)a.rows,
-         (double)b.unifications / (double)b.rows, 1.5);
-    gate("closure", "rows met per row derived", (double)a.met / (double)a.rows,
-         (double)b.met / (double)b.rows, 1.5);
+    /* per atom derived: the closure derives n(n+1)/2 atoms */
+    gate("closure", "unifications per atom derived", (double)a.unifications / (double)a.atoms,
+         (double)b.unifications / (double)b.atoms, 1.5);
+    gate("closure", "atoms met per atom derived", (double)a.met / (double)a.atoms,
+         (double)b.met / (double)b.atoms, 1.5);
 
     n = 300;
     a = run(demand, n, TC_STEP_EVERY, TC_STORE_SET);
     b = run(demand, 2 * n, TC_STEP_EVERY, TC_STORE_SET);
     gate("demand", "unifications", (double)a.unifications, (double)b.unifications, 3.0);
-    gate("demand", "rows met", (double)a.met, (double)b.met, 3.0);
+    gate("demand", "atoms met", (double)a.met, (double)b.met, 3.0);
 
     joins_k = 50;
     a = run(joins, 200, TC_STEP_EVERY, TC_STORE_SET);
@@ -371,9 +371,9 @@ int main(int argc, char **argv) {
     b = run(joins, 200, TC_STEP_EVERY, TC_STORE_SET);
     gate("joins", "rule patterns tried, at 2k relations over k", (double)a.tried, (double)b.tried, 1.5);
 
-    plan_gate("keyed", "unifications per row derived", keyed, 200, 400, unifications_per_derived,
+    plan_gate("keyed", "unifications per atom derived", keyed, 200, 400, unifications_per_derived,
               "each pattern after the first met by a key", "a cross product");
-    plan_gate("guard", "unifications per row of A", guard, 200, 400, unifications_per_row,
+    plan_gate("guard", "unifications per atom of A", guard, 200, 400, unifications_per_atom,
               "the guard decided after the first pattern", "the guard decided after the last");
     index_gate();
     return failures ? 1 : 0;

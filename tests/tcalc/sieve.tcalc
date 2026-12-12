@@ -3,8 +3,8 @@
 ; it stands, C how far its next multiple of P is, and R how far 10 is.  Each
 ; number to 5 has a cursor, which strikes its multiples.  Under every the
 ; cursors walk at once, one position a step.  The cursor of P reaches M at
-; step M - P, so no two cursors strike one row in one step, and a cursor
-; passes a row another has struck.  The outcome is the primes to 10.
+; step M - P, so no two cursors strike one atom in one step, and a cursor
+; passes an atom another has struck.  The outcome is the primes to 10.
 (step every)
 (num (s (s z)))
 (num (s (s (s z))))

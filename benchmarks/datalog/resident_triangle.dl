@@ -1,0 +1,9 @@
+.decl R(a:symbol,b:symbol)
+.decl S(b:symbol,c:symbol)
+.decl T(a:symbol,c:symbol)
+.input R
+.input S
+.input T
+.decl Triangle(a:symbol,b:symbol,c:symbol)
+.output Triangle
+Triangle(A,B,C) :- R(A,B), S(B,C), T(A,C).

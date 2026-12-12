@@ -1,4 +1,4 @@
-; A snapshot an atom of a row still holds outlives the request that made it,
+; A snapshot an atom inside a stored atom still holds outlives the request that made it,
 ; and keeps the view it froze.
 !(bind! &escape (new-space))
 !(add-atom &escape (item a))

@@ -15,7 +15,7 @@
  * numbers however far apart they lie.  Rows by the second column are kept too once probes binding only
  * the second column have paid for them by reading every row.  The relation
  * is a set: a space that holds a pair more than once keeps the other copies
- * as rows.
+ * as occurrences.
  *
  * Ids are the universe's: the store neither interns nor reads terms.  Each
  * number counts the columns of the pairs holding it; an add tells its caller

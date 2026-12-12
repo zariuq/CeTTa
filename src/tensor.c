@@ -48,7 +48,7 @@ struct CettaTensor {
     CettaTensorDType dtype;
     CettaTensorLayout layout;
     size_t rank, count, offset, segment_count;
-    /* CSC permutation maps canonical row-order entries to physical entries.
+    /* CSC permutation maps canonical atom-order entries to physical entries.
      * Values themselves follow the physical compressed layout. */
     size_t *shape, *segments, *permutation, *minor;
     ptrdiff_t *strides;

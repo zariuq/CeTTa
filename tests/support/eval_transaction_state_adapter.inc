@@ -89,6 +89,182 @@ finish:
 #undef TRANSACTION_STATE_REQUIRE
 }
 
+/* A receiver unable to admit the structural name must refuse every part of
+ * the transaction, including an earlier symbolic bind and a dirty space. */
+void cetta_test_transaction_registry_publication(Space *root, Arena *arena) {
+    Registry outer;
+    registry_init(&outer);
+    Registry *previous = g_registry;
+    g_registry = &outer;
+    Atom *symbol = atom_symbol(arena, "transaction-registry-left");
+    Atom *key = atom_expr2(arena, symbol, atom_int(arena, 5));
+    Atom *old = atom_int(arena, 11), *fresh = atom_int(arena, 12);
+    registry_bind_id(&outer, symbol->sym_id, old);
+    uint64_t before = space_length64(root);
+    for (unsigned retry = 0; retry < 2; ++retry) {
+        PettaEvalMachineContext context = {.fuel = -1};
+        void *handle = NULL;
+        Space *working = NULL;
+        assert(petta_eval_machine_transaction_begin(&context, root, arena, &handle, &working));
+        PettaEvalTransaction *tx = handle;
+        assert(space_admit_atom(working, arena, symbol));
+        registry_bind_id(&tx->registry, symbol->sym_id, fresh);
+        assert(registry_bind_name(&tx->registry, key, fresh));
+        NameKeyTable *receiver = outer.name_keys;
+        if (!retry) outer.name_keys = NULL;
+        bool published = petta_eval_machine_transaction_commit(&context, handle);
+        outer.name_keys = receiver;
+        assert(published == (retry != 0));
+        if (!published) petta_eval_machine_transaction_rollback(&context, handle);
+        assert(space_length64(root) == before + retry);
+        assert(atom_eq(registry_lookup_id(&outer, symbol->sym_id), retry ? fresh : old));
+        Atom *bound = registry_lookup_name(&outer, key);
+        assert(retry ? (bound && atom_eq(bound, fresh)) : !bound);
+    }
+    registry_free(&outer);
+    g_registry = previous;
+}
+
+#include "proof_atom.h"
+#include "seal.h"
+
+extern bool cetta_test_refuse_proof_materialization;
+extern unsigned cetta_test_refused_proof_materializations;
+
+void cetta_test_transaction_space_publication(Space *root, Arena *arena) {
+    TermUniverse *u = root->native.universe;
+    Space proof, dependency;
+    space_init_with_universe(&proof, u);
+    proof.kind = SPACE_KIND_SET;
+    space_init_with_universe(&dependency, u);
+    Atom *head = atom_symbol(arena, "published-proof");
+    Atom *seed = atom_symbol(arena, "unit-proof");
+    CettaProofBuilder *builder = NULL;
+    CettaProofImage *image = NULL;
+    assert(cetta_proof_builder_new(u, term_universe_store_alpha_key(u, atom_expr(arena, &head, 1)),
+        term_universe_store_alpha_key(u, seed), (CettaProofLimits){8,8,4,100,100}, &builder) == CETTA_PROOF_OK);
+    assert(cetta_proof_builder_seal(builder, &image) == CETTA_PROOF_OK);
+    cetta_proof_builder_free(builder);
+    CettaProofAtomLayout layout = {.proof = {.length = 1, .child = {1}}, .arity = {2},
+        .head = {head->sym_id}, .universe_instance = u->instance_id, .storage_epoch = u->storage_epoch};
+    Registry outer;
+    registry_init(&outer);
+    Registry *saved = g_registry;
+    g_registry = &outer;
+    Atom *binding = atom_symbol(arena, "atomic-binding");
+    Atom *old = atom_int(arena, 31), *next = atom_int(arena, 37);
+    registry_bind_id(&outer, binding->sym_id, old);
+    Atom *p = atom_symbol(arena, "retained-authority"), *q = atom_symbol(arena, "new-authority");
+    Atom *old_atom = atom_expr2(arena, p, old), *new_atom = atom_expr2(arena, q, next);
+    CettaSealStatus status;
+    CettaSealObject *a = cetta_seal_brand_new("original", &status);
+    CettaSealObject *b = cetta_seal_brand_new("transaction", &status);
+    assert(a && b && space_theory_head_attach_write_seal(root, p->sym_id, a, NULL));
+    SpaceReadToken version = space_read_token(root), proof_version = space_read_token(&proof);
+    CettaCount held = space_length64(root);
+    for (unsigned retry = 0; retry < 2; ++retry) {
+        PettaEvalMachineContext context = {.fuel = -1};
+        void *handle = NULL;
+        Space *work = NULL;
+        assert(petta_eval_machine_transaction_begin(&context, root, arena, &handle, &work));
+        assert(!space_theory_atom_check_head_seal(work, old_atom, b, NULL));
+        assert(space_theory_atom_check_head_seal(work, old_atom, a, NULL));
+        Space *pending_proof = petta_eval_transaction_clone_space(handle, &proof);
+        Space *pending_dep = petta_eval_transaction_clone_space(handle, &dependency);
+        assert(pending_proof && pending_dep);
+        assert(space_theory_head_attach_write_seal(work, q->sym_id, b, NULL));
+        space_add(work, next);
+        assert(space_add_dependency(work, pending_dep));
+        assert(space_attach_proof_image(pending_proof, head->sym_id, &layout, image) == SPACE_PROOF_IMAGE_READY);
+        registry_bind_id(&((PettaEvalTransaction *)handle)->registry, binding->sym_id, next);
+        cetta_test_refuse_proof_materialization = !retry;
+        bool committed = petta_eval_machine_transaction_commit(&context, handle);
+        cetta_test_refuse_proof_materialization = false;
+        assert(committed == (retry != 0));
+        if (!committed) petta_eval_machine_transaction_rollback(&context, handle);
+        assert(cetta_test_refused_proof_materializations == 1);
+        assert(space_read_token_matches_live_space(version, root) == !retry);
+        assert(space_read_token_matches_live_space(proof_version, &proof) == !retry);
+        assert(space_length64(root) == held + retry && space_length64(&proof) == retry);
+        assert(atom_eq(registry_lookup_id(&outer, binding->sym_id), retry ? next : old));
+        assert(space_dependency_count(root) == retry);
+        if (retry) assert(space_dependency_at(root, 0) == &dependency);
+        assert(!space_theory_atom_check_head_seal(root, old_atom, b, NULL));
+        assert(space_theory_atom_check_head_seal(root, old_atom, a, NULL));
+        assert(space_theory_atom_check_head_seal(root, new_atom, a, NULL) == !retry);
+        assert(space_theory_atom_check_head_seal(root, new_atom, b, NULL));
+    }
+    /* Attaching a seal alone is a dirty semantic change; a repeated attachment
+     * with the same brand leaves a live snapshot current. */
+    PettaEvalMachineContext context = {.fuel = -1};
+    void *handle = NULL;
+    Space *work = NULL;
+    assert(petta_eval_machine_transaction_begin(&context, root, arena, &handle, &work));
+    assert(space_theory_head_attach_write_seal(work, binding->sym_id, a, NULL));
+    assert(petta_eval_machine_transaction_commit(&context, handle));
+    assert(space_theory_head_is_authority_sealed(root, binding->sym_id));
+    version = space_read_token(root);
+    assert(space_theory_head_attach_write_seal(root, binding->sym_id, a, NULL));
+    assert(space_read_token_matches_live_space(version, root));
+    cetta_seal_release(a);
+    cetta_seal_release(b);
+    cetta_proof_image_release(image);
+    registry_free(&outer);
+    g_registry = saved;
+    space_free(&dependency);
+    space_free(&proof);
+}
+
+extern void *cetta_test_refuse_realloc_target;
+extern unsigned cetta_test_refused_link_reserves;
+
+void cetta_test_transaction_dependency_reservation(TermUniverse *u, Arena *arena) {
+    Space left, right, dependency, watchers[4];
+    space_init_with_universe(&left, u);
+    space_init_with_universe(&right, u);
+    space_init_with_universe(&dependency, u);
+    for (size_t i = 0; i < 4; ++i) {
+        space_init_with_universe(&watchers[i], u);
+        assert(space_add_dependency(&watchers[i], &dependency));
+    }
+    assert(dependency.importer_count == 4 && dependency.importer_cap == 4);
+    Registry bindings;
+    registry_init(&bindings);
+    Registry *saved = g_registry;
+    g_registry = &bindings;
+    Atom *key = atom_symbol(arena, "published-with-imports"), *atom = atom_int(arena, 44);
+    for (unsigned retry = 0; retry < 2; ++retry) {
+        PettaEvalMachineContext context = {.fuel = -1};
+        Space *a = NULL;
+        void *handle = NULL;
+        assert(petta_eval_machine_transaction_begin(&context, &left, arena, &handle, &a));
+        Space *b = petta_eval_transaction_clone_space(handle, &right);
+        Space *dep = petta_eval_transaction_clone_space(handle, &dependency);
+        assert(b && dep && space_add_dependency(a, dep) && space_add_dependency(b, dep));
+        space_add(a, atom);
+        space_add(b, atom);
+        registry_bind_id(&((PettaEvalTransaction *)handle)->registry, key->sym_id, atom);
+        cetta_test_refuse_realloc_target = retry ? NULL : dependency.importers;
+        bool committed = petta_eval_machine_transaction_commit(&context, handle);
+        cetta_test_refuse_realloc_target = NULL;
+        assert(committed == (retry != 0));
+        if (!committed) petta_eval_machine_transaction_rollback(&context, handle);
+        assert(cetta_test_refused_link_reserves == 1);
+        assert(space_length64(&left) == retry && space_length64(&right) == retry);
+        assert(space_dependency_count(&left) == retry && space_dependency_count(&right) == retry);
+        assert(dependency.importer_count == 4 + retry * 2);
+        assert((registry_lookup_id(&bindings, key->sym_id) != NULL) == (retry != 0));
+        if (retry) assert(space_dependency_at(&left, 0) == &dependency && space_dependency_at(&right, 0) == &dependency);
+    }
+    space_free(&dependency);
+    assert(!space_dependency_count(&left) && !space_dependency_count(&right));
+    for (size_t i = 0; i < 4; ++i) space_free(&watchers[i]);
+    space_free(&right);
+    space_free(&left);
+    registry_free(&bindings);
+    g_registry = saved;
+}
+
 static size_t cetta_test_context_provider_count(const TermUniverse *universe,
                                                 const Space *space) {
     size_t count = 0u;
@@ -396,12 +572,12 @@ static void *cetta_test_resource_reader_thread(void *argument) {
     cetta_test_resource_barrier(test);
     /* The kept space is a stack, so its reads answer newest first. */
     for (size_t i = 0u; i < 3u; i++) {
-        size_t row = 2u - i;
+        size_t atom_index = 2u - i;
         Atom *atom = NULL;
         CettaIndex index = UINT64_MAX;
         assert(space_occurrence_cursor_next(&cursor, &index, &atom) ==
                SPACE_OCCURRENCE_CURSOR_ITEM);
-        assert(index == row && atom && atom_eq(atom, test->fact[row]));
+        assert(index == atom_index && atom && atom_eq(atom, test->fact[atom_index]));
     }
     assert(space_occurrence_cursor_next(&cursor, NULL, NULL) ==
            SPACE_OCCURRENCE_CURSOR_END);
@@ -567,7 +743,7 @@ static bool cetta_test_worker_storage_owner_case(Space *root, Arena *persistent,
     const int64_t expected[] = {29};
     cetta_test_capture_answers(space, &work, foreign->expr.elems[3], query, expected, 1u);
     arena_free(&work);
-    Atom *variable = atom_var_with_id(persistent, "$worker-owned-row", fresh_var_id());
+    Atom *variable = atom_var_with_id(persistent, "$worker-owned-atom", fresh_var_id());
     Atom *pattern = detached_cursor
         ? atom_expr3(persistent, atom_symbol_id(persistent, g_builtin_syms.equals), query, variable)
         : atom_expr2(persistent, atom_symbol_id(persistent, key), variable);
@@ -578,8 +754,8 @@ static bool cetta_test_worker_storage_owner_case(Space *root, Arena *persistent,
         assert(space_remove_atom_id(space, rule_id));
         assert(!space->match_backend.native.pinned);
     }
-    AtomId row = space_get_atom_id_at64(root, 0u);
-    assert(row != CETTA_ATOM_ID_NONE && space_remove_atom_id(root, row));
+    AtomId atom_id = space_get_atom_id_at64(root, 0u);
+    assert(atom_id != CETTA_ATOM_ID_NONE && space_remove_atom_id(root, atom_id));
     assert(space_length64(root) == 0u);
     assert(term_universe_collect(universe, NULL));
     arena_free(&observing);
@@ -589,7 +765,7 @@ static bool cetta_test_worker_storage_owner_case(Space *root, Arena *persistent,
     arena_free(&copied);
     assert(atomic_load_explicit(&g_hyperpose_storage_owners_live,
                                memory_order_relaxed) == owners_before + 1u);
-    const int64_t expected_rows[] = {detached_cursor ? 29 : 17, 19};
+    const int64_t expected_atoms[] = {detached_cursor ? 29 : 17, 19};
     const size_t expected_count = detached_cursor ? 1u : 2u;
     if (detached_cursor)
         assert(term_universe_collect(space_occurrence_cursor_universe(&cursor), NULL));
@@ -618,8 +794,8 @@ static bool cetta_test_worker_storage_owner_case(Space *root, Arena *persistent,
             assert(value && value->kind == ATOM_GROUNDED &&
                    value->ground.gkind == GV_INT);
             int64_t integer = value->ground.ival;
-            size_t selected = integer == expected_rows[0] ? 0u : 1u;
-            assert(integer == expected_rows[selected] && !seen[selected]);
+            size_t selected = integer == expected_atoms[0] ? 0u : 1u;
+            assert(integer == expected_atoms[selected] && !seen[selected]);
             seen[selected] = true;
             answers++;
         }
@@ -672,7 +848,7 @@ static bool cetta_test_worker_storage_owner_case(Space *root, Arena *persistent,
 static bool cetta_test_worker_storage_owner_constructor_failure(Space *root) {
     const size_t owners_before = atomic_load_explicit(
         &g_hyperpose_storage_owners_live, memory_order_relaxed);
-    const CettaCount rows_before = space_length64(root);
+    const CettaCount atoms_before = space_length64(root);
     HyperposeThreadBranch branch = {0};
     bindings_init(&branch.capture_env);
     registry_init(&branch.registry);
@@ -691,7 +867,7 @@ static bool cetta_test_worker_storage_owner_constructor_failure(Space *root) {
         atom_symbol_id(&branch.storage->eval_arena, g_builtin_syms.capture));
     assert(!failed && !g_hyperpose_fail_descriptor_note);
     assert(eval_completion_child_end(&completion) == CETTA_EVAL_INCOMPLETE_CAPACITY);
-    assert(space_length64(root) == rows_before &&
+    assert(space_length64(root) == atoms_before &&
            atomic_load_explicit(&branch.storage->references,
                                 memory_order_relaxed) == 1u);
     EvalTrackedSpace *inventory = g_made_spaces.items;
@@ -748,7 +924,7 @@ static bool cetta_test_worker_overlay_owner_order(Space *root) {
     hyperpose_thread_branch_free(&base_branch);
     assert(atomic_load_explicit(&g_hyperpose_storage_owners_live,
                                memory_order_relaxed) == owners_before + 2u);
-    /* The overlay's final base lease must survive its own provider/row
+    /* The overlay's final base lease must survive its own provider/atom
      * teardown, which still addresses the base owner's private universe. */
     hyperpose_thread_branch_free(&overlay_branch);
     /* An outstanding record observer keeps the foreign universe, while the
@@ -1178,12 +1354,12 @@ bool cetta_test_worker_private_collection(Space *root) {
     assert(kept_id != CETTA_ATOM_ID_NONE);
     Space *left = cetta_test_new_managed_space(root, &source);
     Space *right = cetta_test_new_managed_space(root, &source);
-    Atom *left_row = atom_expr2(&source, atom_symbol(&source, "edge"),
+    Atom *left_atom = atom_expr2(&source, atom_symbol(&source, "edge"),
                                 atom_space(&source, right));
-    Atom *right_row = atom_expr2(&source, atom_symbol(&source, "edge"),
+    Atom *right_atom = atom_expr2(&source, atom_symbol(&source, "edge"),
                                  atom_space(&source, left));
-    assert(space_admit_atom(left, &source, left_row));
-    assert(space_admit_atom(right, &source, right_row));
+    assert(space_admit_atom(left, &source, left_atom));
+    assert(space_admit_atom(right, &source, right_atom));
     Atom *scoped = space_view_at64(left, 0u, &borrowed);
     assert(scoped && scoped->kind == ATOM_EXPR);
     arena_free(&source);
@@ -1248,7 +1424,7 @@ bool cetta_test_worker_private_collection(Space *root) {
 }
 
 /* Real snapshot borrowing: the clone's allocation owner and record owner
- * differ. Copies of its wrapper must retain both through final row teardown. */
+ * differ. Copies of its wrapper must retain both through final atom teardown. */
 bool cetta_test_foreign_snapshot_universe(Space *root, bool in_worker,
                                            unsigned clone_route) {
     assert(clone_route < 3u && (clone_route != 2u || in_worker));
@@ -1352,7 +1528,7 @@ bool cetta_test_foreign_snapshot_universe(Space *root, bool in_worker,
     if (!in_worker && clone_route == 0u) {
         Arena matching;
         arena_init_detached(&matching);
-        Atom *pattern = atom_var_with_id(&matching, "$snapshot-row", fresh_var_id());
+        Atom *pattern = atom_var_with_id(&matching, "$snapshot-atom", fresh_var_id());
         SpaceOccurrenceCursor cursor;
         assert(space_occurrence_cursor_init(snapshot, pattern, &cursor));
         assert(space_reclaim_unheld());
@@ -1361,7 +1537,7 @@ bool cetta_test_foreign_snapshot_universe(Space *root, bool in_worker,
         assert(atomic_load_explicit(&g_hyperpose_storage_owners_live,
                                    memory_order_relaxed) == baseline + 1u);
         assert(term_universe_collect(space_occurrence_cursor_universe(&cursor), NULL));
-        size_t rows = 0u;
+        size_t atom_count = 0u;
         for (;;) {
             AtomId id = CETTA_ATOM_ID_NONE;
             size_t kept = SIZE_MAX;
@@ -1369,17 +1545,17 @@ bool cetta_test_foreign_snapshot_universe(Space *root, bool in_worker,
                 &cursor, NULL, &id, &kept);
             if (step == SPACE_OCCURRENCE_CURSOR_END)
                 break;
-            assert(step == SPACE_OCCURRENCE_CURSOR_ITEM && rows < 2u);
+            assert(step == SPACE_OCCURRENCE_CURSOR_ITEM && atom_count < 2u);
             if (kept != SIZE_MAX)
                 id = space_occurrence_cursor_lend_kept(&cursor, kept);
             Atom *value = term_universe_view_atom(
                 space_occurrence_cursor_universe(&cursor), &matching, id);
             assert(value && value->kind == ATOM_EXPR && value->expr.len == 2u &&
                    value->expr.elems[1]->ground.gkind == GV_INT &&
-                   value->expr.elems[1]->ground.ival == (rows ? 19 : 17));
-            rows++;
+                   value->expr.elems[1]->ground.ival == (atom_count ? 19 : 17));
+            atom_count++;
         }
-        assert(rows == 2u);
+        assert(atom_count == 2u);
         arena_free(&matching);
         space_occurrence_cursor_release(&cursor);
     } else {

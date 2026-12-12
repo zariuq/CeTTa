@@ -1,0 +1,35 @@
+Module NonlinearValueRoots {
+  Theory Repeated() {
+    Types { Term; Tree; Bit; }
+    Terms {
+      "Zero" . |- "0" : Bit;
+      "One" . |- "1" : Bit;
+      "Leaf" . bit:Bit |- "leaf" bit : Tree;
+      "Fork" . left:Tree, right:Tree |- "fork" left right : Tree;
+      "Pending" . |- "pending" : Tree;
+      "Yes" . |- "yes" : Term;
+      "Also" . |- "also" : Term;
+      "Kept" . item:Tree |- "kept" item : Term;
+      "Check" . a:Tree, b:Tree, c:Tree |- "check" a b c : Term;
+      "Outer" . t:Term |- "outer" t : Term;
+    }
+    Equations {}
+    Rewrites {
+      Hidden : "Yes" ~> "Also";
+      Settle : "Pending" ~> "Leaf"("Zero");
+      Twice : "Check"(cekK,cekK,y) ~> "Yes";
+      Again : "Check"(dv0,dv0,z) ~> "Yes";
+      AllThree : "Check"(x,x,x) ~> "Also";
+      Inside : "Check"("Fork"(x,x),y,y) ~> "Kept"(x);
+      Literal : "Check"(x,y,"Leaf"("One")) ~> "Kept"(y);
+      Unwrap : "Outer"(x) ~> x;
+    }
+  }
+  Strategy Inspect for Repeated {
+    Value { Leaf(_); Fork(_,_); Yes; Also; Kept(_); Check(Value,_,_); }
+    Yes: ;
+    Check: a, root;
+    Outer: root;
+  }
+  theory Repeated()
+}

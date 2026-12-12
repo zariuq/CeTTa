@@ -1,3 +1,3 @@
-(row initial)
+(atom initial)
 !(include mi_transaction_part)
-(= (module-rows) (tx-rows))
+(= (module-atoms) (tx-atoms))

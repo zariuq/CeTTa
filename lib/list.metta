@@ -22,26 +22,26 @@
    (function
      (let $items (tuple:from $blocks)
        (case (__cetta_lib_list_group_sums_blocks $items)
-         (((List:GroupedSums $rows) (return $rows))
+         (((List:GroupedSums $sums) (return $sums))
           ($other
             (let* (($flat (foldl-atom $items () $out $block (union-atom $out $block)))
-                   ($fallback-rows (list:group-sums-number-reference $flat)))
-              (return $fallback-rows))))))))
+                   ($fallback-sums (list:group-sums-number-reference $flat)))
+              (return $fallback-sums))))))))
 (= (list:group-sums-number $entries)
    (function
      (let $items (tuple:from $entries)
        (case (__cetta_lib_list_group_sums $items)
-         (((List:GroupedSums $rows) (return $rows))
-          ($other (let $fallback-rows (list:group-sums-number-reference $items)
-                    (return $fallback-rows))))))))
+         (((List:GroupedSums $sums) (return $sums))
+          ($other (let $fallback-sums (list:group-sums-number-reference $items)
+                    (return $fallback-sums))))))))
 (= (list:group-sums-number-reference $entries)
-   (let* (($all-keys (map-atom $entries $row (car-atom $row)))
+   (let* (($all-keys (map-atom $entries $entry (car-atom $entry)))
           ($keys (unique-atom $all-keys)))
      (map-atom $keys $key
-       (let* (($rows (filter-atom $entries $row
-                        (let $row-key (car-atom $row) (== $row-key $key))))
-              ($amount (foldl-atom $rows 0 $total $row
-                         (let $value (index-atom $row 1) (+ $total $value)))))
+       (let* (($keyed (filter-atom $entries $entry
+                        (let $entry-key (car-atom $entry) (== $entry-key $key))))
+              ($amount (foldl-atom $keyed 0 $total $entry
+                         (let $value (index-atom $entry 1) (+ $total $value)))))
          ($key $amount)))))
 
 ; Stable first-matching-key encoding. Codes retain every occurrence; keys

@@ -32,6 +32,10 @@ bool mg_atom_witness(MgStore *s, Atom *atom, MgWitness *out,
  * *parents (grown with mg_sys_realloc, owned by the caller). */
 bool mg_atom_row(MgStore *s, Atom *atom, MgRow *out, uint64_t **parents,
                  uint32_t *parents_cap, MgStatus *status);
+/* (Megalodon.conversion REVISION (step RULE DIRECTION (at FIELD ...) NEXT) ...).
+ * Successful decoding owns its step and path buffer. */
+bool mg_atom_conversion(MgStore *s, Atom *atom, MgConversionReceipt *out, MgStatus *status);
+void mg_atom_conversion_free(MgConversionReceipt *receipt);
 /* A natural number atom (GV_INT >= 0). */
 bool mg_atom_natural(const Atom *atom, uint64_t *out);
 /* The text of a string or symbol atom (borrowed), or NULL. */

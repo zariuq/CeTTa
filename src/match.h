@@ -34,7 +34,7 @@ static inline bool bindings_frame_ref_is_valid(BindingsFrameRef ref) {
  * be transported at an ownership boundary.  The substitution itself is not
  * captured here: subsequent branch refinements remain observable.  Context
  * is stored by value, never as a pointer into a matcher's stack. Branch-local
- * row coordinates are read-view metadata, not lexical context.
+ * slot coordinates are read-view metadata, not lexical context.
  *
  * Two words: the skeleton, and its context word, declared as the
  * BindingContext layout in langdef/layouts/runtime_words.module: the frame
@@ -254,7 +254,7 @@ typedef struct {
  * while traversing it. Traversal order is unspecified. */
 typedef struct {
     const Bindings *bindings;
-    uint32_t row;
+    uint32_t entry_index;
     uint32_t frame;
     uint32_t slot;
 } BindingsIterator;
@@ -274,7 +274,7 @@ typedef struct {
     CettaCount len, cap;
 } BindingSet;
 
-#define CETTA_BINDING_SET_MAX_ROWS UINT64_MAX
+#define CETTA_BINDING_SET_MAX_SOLUTIONS UINT64_MAX
 
 typedef struct {
     uint32_t len;
@@ -324,7 +324,7 @@ typedef struct {
     uint32_t trail_cap;
     /* Reverse chronological current-value writes for contextual slots.
      * Checkpoints store an index into this log, so rollback restores slots
-     * directly rather than reconstructing them from chronological rows. */
+     * directly rather than reconstructing them from chronological entries. */
     BindingsFrameUndoEntry *frame_undo;
     uint32_t frame_undo_len;
     uint32_t frame_undo_cap;
@@ -428,10 +428,10 @@ void      bindings_free(Bindings *b);
 bool      bindings_clone(Bindings *dst, const Bindings *src);
 bool      bindings_copy(Bindings *dst, const Bindings *src);
 /* Import the context-free part of an external substitution into one machine
- * frame. Modern VarId rows become authoritative frame slots, and open
+ * frame. Modern VarId entries become authoritative frame slots, and open
  * materialized values become syntax interpreted in that same frame. Existing
  * contextual frames, Prime state, and entry order for
- * the remaining external rows are preserved. The operation is transactional. */
+ * the remaining external entries are preserved. The operation is transactional. */
 typedef struct CettaVarMap CettaVarMap;
 bool      bindings_contextualize_unframed(Bindings *bindings, Arena *arena,
                                           CettaVarMap *inventory, CettaFrameIdentity epoch);
@@ -770,13 +770,13 @@ bool      bindings_clone_merge(Bindings *dst, const Bindings *base,
 bool      bindings_contains_private_variant_slots(const Bindings *b);
 void      bindings_assert_no_private_variant_slots(const Bindings *b);
 /* True when the substitution has at least one authoritative current value,
- * whether that value is represented by a chronological row or only by its
+ * whether that value is represented by a chronological entry or only by its
  * owning frame slot. */
 bool      bindings_has_bound_values(const Bindings *b);
 size_t    bindings_frame_binding_count(const Bindings *bindings,
                                        BindingsFrameRef frame);
 /* Count authoritative logical assignments independently of their storage.
- * Framed variables contribute their bound slots; unframed rows are disjoint.
+ * Framed variables contribute their bound slots; unframed entries are disjoint.
  * This operation is constant time. */
 bool      bindings_current_binding_count(const Bindings *bindings,
                                          size_t *count_out);
@@ -1274,7 +1274,7 @@ char *arena_tagged_var_name(Arena *a, const char *name, CettaFrameIdentity suffi
    current bindings?  The bind paths refuse such an edge when it is written,
    so an environment built through them is acyclic after every successful
    bind.  This audit is for environments that arrive from outside those
-   paths (parsed or decoded rows, wholesale key rewrites) and for the trial
+   paths (parsed or decoded entries, wholesale key rewrites) and for the trial
    write inside the bind when cheaper evidence cannot decide. */
 bool bindings_has_loop(const Bindings *b);
 

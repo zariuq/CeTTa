@@ -208,8 +208,8 @@ Seed("written").
 '''
     cases['parser-cutoff-resume'] = edges + f'''!(let* (($dl (lang:load Datalog))
  ($components (lang-internal:components $dl))
- ($rows (lang-internal:freeze-inputs (collapse (get-atoms &self))))
- ($cursor (langdef:source-cursor (LangCursorStateV1 (LangReadV1 (LangInvocationV1 $dl $components) (SourceTextV1 SourceInlineV1 {raw(source)}) (LangPublishV1 &self) (SourceInputRowsV1 $rows) 1 1 1 NoSourceForestV1))))
+ ($atoms (lang-internal:freeze-inputs (collapse (get-atoms &self))))
+ ($cursor (langdef:source-cursor (LangCursorStateV1 (LangReadV1 (LangInvocationV1 $dl $components) (SourceTextV1 SourceInlineV1 {raw(source)}) (LangPublishV1 &self) (SourceInputOccurrencesV1 $atoms) 1 1 1 NoSourceForestV1))))
  ($pending (LangPendingV1 $cursor))
  ($first (lang:resume $pending 1))
  ($complete (lang:resume $pending 1000)))
@@ -319,7 +319,7 @@ Seed("written").
         cases['captured-malformed-removed-' + name] = f'''!(let* (($input (new-space))
  ($_ (add-atom $input {bad}))
  ($pending (lang:eval (lang:load Datalog) $input 0 {raw(source)}))
- ($_ (collapse (match $input $row (remove-atom $input $row)))))
+ ($_ (collapse (match $input $atom (remove-atom $input $atom)))))
  (test (check:status (lang:resume $pending 1000)) Rejected))
 '''
     cases['separate-resume'] = f'''!(let* (($input (new-space)) ($output (new-space))

@@ -270,13 +270,13 @@ static bool policy_accepts(CettaCodeTreeObservation observation, uint32_t tag) {
 static void policy_cases(void) {
     enum { D = 5, N = 47, A = 7 };
     uint32_t patterns[N][D];
-    const uint32_t *rows[N];
+    const uint32_t *atom_indices[N];
     for (uint32_t i = 0u; i < N; i++) {
-        rows[i] = patterns[i];
+        atom_indices[i] = patterns[i];
         for (uint32_t d = 0u; d < D; d++)
             patterns[i][d] = rng() % 3u ? rng() % A : CETTA_CODE_TREE_UNKNOWN;
     }
-    CettaCodeTree *tree = cetta_code_tree_build(D, rows, N);
+    CettaCodeTree *tree = cetta_code_tree_build(D, atom_indices, N);
     CettaCodeTreeCursor *cursor = cetta_code_tree_cursor_new(tree);
     CHECK(tree && cursor, "policy tree and reusable cursor build");
     if (!tree || !cursor) goto done;

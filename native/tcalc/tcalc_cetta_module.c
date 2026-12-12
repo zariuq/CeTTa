@@ -5,18 +5,18 @@
  *                                          forms in the canonical form
  *   (tcalc:outcomes PROGRAM PROFILE)       a run, as `cetta --lang tcalc` prints it:
  *                                          per interpretation its line, then
- *                                          (outcome ROW ...), (ambiguous ...) and
+ *                                          (outcome ATOM ...), (ambiguous ...) and
  *                                          (explored ...)
  *   (tcalc:step PROGRAM PROFILE STATE)     one step from a state, an expression of
- *                                          rows: (successor ROW ...) per state reached
- *   (tcalc:query PROGRAM PROFILE PATTERN)  in each outcome, the rows a read of
+ *                                          atoms: (successor ATOM ...) per state reached
+ *   (tcalc:query PROGRAM PROFILE PATTERN)  in each outcome, the atoms a read of
  *                                          PATTERN can select:
- *                                          (answers (outcome ROW ...) ROW ...)
+ *                                          (answers (outcome ATOM ...) ATOM ...)
  *
  * PROGRAM is an expression of the program's forms as a .tcalc file writes them,
  * ((step one) (token 1) (rule a ...)), so a program is MeTTa data that MeTTa
  * can build and take apart.  PROFILE is a string of axis settings, "" for none.
- * A variable in a row is an unknown of the state; an unknown in an answer is
+ * A variable in an atom is an unknown of the state; an unknown in an answer is
  * the variable $uN.  A refusal is an Error holding the runner's message.
  *
  * Every operation runs the same runner as the command line, on the canonical
@@ -24,8 +24,11 @@
 #define _POSIX_C_SOURCE 200809L   /* open_memstream */
 
 #include "tcalc_cetta_module.h"
+#include "tcalc_binder.h"
 #include "tcalc_cli.h"
-#include "tcalc_surface.h"
+#include "tcalc_derivation.h"
+#include "tcalc_notation.h"
+#include "tcalc_records.h"
 #include "tcalc_syntax.h"
 #include "eval.h"
 #include "grounded.h"
@@ -35,6 +38,7 @@
 #include "relational_plan.h"
 #include "space_theory.h"
 #include "he_type_policy.h"
+#include "term_equality.h"
 
 #include <ctype.h>
 #include <inttypes.h>
@@ -44,6 +48,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "guest_session.h"
 
 #define TCALC_HEAD "__cetta_lib_tcalc_"
 
@@ -71,16 +77,16 @@ static void print_form(Atom *x, FILE *f) {
 }
 
 /* Text the runner reads: each item of an expression on a line of its own,
- * each written as (put ITEM) when `rows`. */
-static char *lines_of(Atom *items, bool rows, size_t *length) {
+ * each written as (put ITEM) when `state`. */
+static char *lines_of(Atom *items, bool state, size_t *length) {
     char *buf = NULL;
     *length = 0;
     FILE *f = open_memstream(&buf, length);
     if (!f) return NULL;
     for (CettaExprLen i = 0; i < items->expr.len; i++) {
-        if (rows) fputs("(put ", f);
+        if (state) fputs("(put ", f);
         print_form(items->expr.elems[i], f);
-        fputs(rows ? ")\n" : "\n", f);
+        fputs(state ? ")\n" : "\n", f);
     }
     fclose(f);
     return buf;
@@ -97,15 +103,22 @@ static char *text_of(Atom *x, size_t *length) {
 }
 
 /* The runner's output as atoms, one per line.  An unknown, which tcalc prints
- * ?N, is written as the variable $uN, so that rows read back as a state keep
+ * ?N, is written as the variable $uN, so that terms read back as a state keep
  * their unknowns. */
 static Atom *output_atoms(Arena *a, const char *text) {
     size_t n = strlen(text);
     char *rewritten = malloc(2 * n + 1);
     if (!rewritten) return NULL;
     char *w = rewritten;
+    bool quoted = false;
     for (size_t i = 0; i < n; i++) {
-        bool starts = text[i] == '?' && i + 1 < n && isdigit((unsigned char)text[i + 1]) &&
+        if (quoted && text[i] == '\\' && i + 1 < n) {
+            *w++ = text[i++];
+            *w++ = text[i];
+            continue;
+        }
+        if (text[i] == '"') quoted = !quoted;
+        bool starts = !quoted && text[i] == '?' && i + 1 < n && isdigit((unsigned char)text[i + 1]) &&
                       (i == 0 || text[i - 1] == ' ' || text[i - 1] == '(');
         if (starts) { *w++ = '$'; *w++ = 'u'; continue; }
         *w++ = text[i];
@@ -138,6 +151,135 @@ static Atom *refusal(Arena *a, Atom *head, Atom **args, uint32_t nargs, const ch
     return atom_error(a, atom_expr(a, items, nargs + 1u), atom_string(a, trimmed));
 }
 
+/* Read the alpha classes assigned by ordinary rule admission. */
+static Atom *rule_classes(Arena *arena, Atom *input, char *error, size_t capacity) {
+    bool text_input = is_string(input);
+    if (!text_input && input->kind != ATOM_EXPR) {
+        snprintf(error, capacity, "rule-classes needs a program as forms or text");
+        return NULL;
+    }
+    size_t length = 0;
+    char *buffer = text_input ? NULL : lines_of(input, false, &length);
+    const char *text = text_input ? input->ground.sval : buffer;
+    if (text_input) length = strlen(text);
+    TcTerms *terms = text ? tc_terms_new() : NULL;
+    TcDeclarations declarations;
+    TcSyntaxError syntax = {0};
+    TcProgram *program = terms ? tc_read_program_for_rule_comparison(terms, text, length, &declarations, &syntax) : NULL;
+    free(buffer);
+    Atom *answer = NULL;
+    if (!program) {
+        snprintf(error, capacity, "%s", syntax.message[0] ? syntax.message : "out of memory");
+    } else {
+        ProgramView view = tc_program_view(program);
+        Atom **entries = arena_alloc(arena, (view.rules ? view.rules : 1) * sizeof(*entries));
+        for (size_t i = 0; i < view.rules; ++i) {
+            const TcStoredRule *rule = &view.rule[i];
+            Atom *entry[] = {atom_string(arena, view.name + rule->name), atom_int(arena, rule->same)};
+            entries[i] = atom_expr(arena, entry, 2);
+        }
+        Atom *result[] = {atom_symbol(arena, "RuleClasses"), atom_expr(arena, entries, (CettaExprLen)view.rules)};
+        answer = atom_expr(arena, result, 2);
+        free(declarations.region);
+        tc_judgments_free(declarations.judgments);
+    }
+    tc_program_free(program);
+    tc_terms_free(terms);
+    return answer;
+}
+
+/* Sort occurrences by the same order used to assemble a carrier. The
+ * arguments can be closed over a shared scope that is opened for comparison. */
+static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *error, size_t capacity) {
+    if (members->kind != ATOM_EXPR || open->kind != ATOM_GROUNDED ||
+        open->ground.gkind != GV_INT || open->ground.ival < 0) {
+        snprintf(error, capacity, "collection-order takes a sequence and a nonnegative opening count");
+        return NULL;
+    }
+    if (members->expr.len > UINT32_MAX) {
+        snprintf(error, capacity, "too many collection members");
+        return NULL;
+    }
+    if (!members->expr.len) {
+        Atom *empty[] = {atom_symbol(arena, "CollectionOrder"), atom_expr(arena, NULL, 0)};
+        return atom_expr(arena, empty, 2);
+    }
+    char *text = NULL;
+    size_t length = 0;
+    FILE *stream = open_memstream(&text, &length);
+    if (!stream) { snprintf(error, capacity, "out of memory"); return NULL; }
+    fputs("(native-binder lam)\n", stream);
+    for (CettaExprLen i = 0; i < members->expr.len; ++i) {
+        fputs("(put ", stream);
+        print_form(members->expr.elems[i], stream);
+        fputs(")\n", stream);
+    }
+    bool written = !ferror(stream);
+    written = fclose(stream) == 0 && written;
+    TcTerms *terms = written ? tc_terms_new() : NULL;
+    TcDeclarations declarations;
+    TcSyntaxError syntax;
+    TcProgram *program = terms ? tc_read_program(terms, text, length, &declarations, &syntax) : NULL;
+    free(text);
+    Atom *answer = NULL;
+    TcTerm *values = NULL;
+    uint32_t *positions = NULL;
+    TcBinder *binder = NULL;
+    if (!program) {
+        if (terms) snprintf(error, capacity, "%s", syntax.message);
+        else snprintf(error, capacity, "out of memory");
+        goto done;
+    }
+    free(declarations.region);
+    tc_judgments_free(declarations.judgments);
+    size_t count;
+    const TcTerm *atoms = tc_program_atoms(program, &count);
+    if (count != members->expr.len) {
+        snprintf(error, capacity, "each member must read as one term");
+        goto done;
+    }
+    values = calloc(count, sizeof(*values));
+    positions = calloc(count, sizeof(*positions));
+    if (open->ground.ival) binder = tc_binder_new(terms);
+    if (!values || !positions || (open->ground.ival && !binder)) {
+        snprintf(error, capacity, "out of memory");
+        goto done;
+    }
+    memcpy(values, atoms, count * sizeof(*values));
+    for (int64_t depth = 0; depth < open->ground.ival; ++depth) {
+        TcTerm name = tc_private_name(terms);
+        if (!name) { snprintf(error, capacity, "out of memory"); goto done; }
+        for (size_t i = 0; i < count; ++i) {
+            if (tc_binder_tag(terms, values[i]) != TC_BINDER_LAMBDA || tc_length(terms, values[i]) != 2) {
+                snprintf(error, capacity, "members must close over the stated openings");
+                goto done;
+            }
+            values[i] = tc_binder_substitute(binder, tc_item(terms, values[i], 1), name);
+            if (!values[i]) { snprintf(error, capacity, "out of memory"); goto done; }
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!tc_ground(terms, values[i])) { snprintf(error, capacity, "members must be ground"); goto done; }
+        size_t j = i;
+        while (j && tc_term_order(terms, values[positions[j - 1]], values[i]) > 0) {
+            positions[j] = positions[j - 1];
+            --j;
+        }
+        positions[j] = (uint32_t)i;
+    }
+    Atom **indices = arena_alloc(arena, count * sizeof(*indices));
+    for (size_t i = 0; i < count; ++i) indices[i] = atom_int(arena, positions[i]);
+    Atom *ordered[] = {atom_symbol(arena, "CollectionOrder"), atom_expr(arena, indices, (CettaExprLen)count)};
+    answer = atom_expr(arena, ordered, 2);
+done:
+    tc_binder_free(binder);
+    free(values);
+    free(positions);
+    tc_program_free(program);
+    tc_terms_free(terms);
+    return answer;
+}
+
 /* The program of a file, in the notation its suffix names, as canonical text. */
 static char *load_text(const char *path, char *message, size_t message_size) {
     FILE *f = fopen(path, "rb");
@@ -157,11 +299,11 @@ static char *load_text(const char *path, char *message, size_t message_size) {
     }
     fclose(f);
     text[length] = 0;
-    TcSurface surface = tc_surface_of_path(path);
-    if (surface == TC_SURFACE_TCALC) return text;
+    TcNotation notation = tc_notation_of_path(path);
+    if (notation == TC_NOTATION_TCALC) return text;
     TcCanonical c;
     TcSyntaxError e;
-    bool ok = tc_surface_translate(surface, text, length, &c, &e);
+    bool ok = tc_notation_translate(notation, text, length, &c, &e);
     free(text);
     if (!ok) {
         snprintf(message, message_size, "error: %zu:%zu: %s", e.line, e.column, e.message);
@@ -381,6 +523,7 @@ typedef struct {
     uint64_t space_instance_id;
     SymbolId entry_head;
     CettaLanguageId language_id;
+    unsigned rule_forms;
     bool presence_only;
     bool compile_declined;
     bool has_recursion;
@@ -408,6 +551,9 @@ typedef struct {
     TcTerm deriv_sym;
     TcTerm bool_sym;
     TcTerm float_sym;
+    /* The dialect's equality compares numbers by value (HE); else a leaf
+     * is equal to itself alone (cetta_term_equality_of). */
+    bool numbers_by_value;
     TcTerm true_sym_tc;
     TcTerm false_sym_tc;
     TcTerm true_lower_tc;
@@ -687,10 +833,11 @@ static inline bool tcalc_term_as_float(const TcTerms *terms, TcTerm float_sym,
     return false;
 }
 
+/* A float keeps its bits, -0.0 included: the dialect's equality, not the
+ * encoding, decides whether 0.0 and -0.0 are one value. */
 static inline TcTerm tcalc_encode_float(TcTerms *terms, TcTerm float_sym,
                                         double d) {
     if (!isfinite(d) || !float_sym) return 0u;
-    if (d == 0.0) d = 0.0;
     int64_t bits = 0;
     memcpy(&bits, &d, sizeof(bits));
     TcTerm b = tc_integer(terms, bits);
@@ -753,17 +900,20 @@ static const char *tcalc_prim_op_name(TcalcPrimOp op) {
     }
 }
 
-static bool tcalc_space_if_is_standard(Space *space, CettaLanguageId language_id) {
-    if (!space) return false;
+static bool tcalc_space_if_is_standard(Space *space, CettaLanguageId language_id,
+                                       unsigned rule_forms) {
+    if (!space ||
+        ((rule_forms & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
+         space_directional_rules_may_match_known_head(space, g_builtin_syms.if_text)))
+        return false;
     if (language_id == CETTA_LANGUAGE_PETTA)
         return !space_equations_may_match_known_head(space, g_builtin_syms.if_text);
-    SpaceTheoryView view = space_theory_view_open(space);
     Atom **eqs = NULL;
     size_t eq_len = 0u;
     bool via_alias = false;
-    if (!space_theory_view_collect_head_rules(
-            &view, g_builtin_syms.if_text,
-            CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
+    if (!space_collect_head_rules(
+            space, g_builtin_syms.if_text,
+            rule_forms,
             &eqs, &eq_len, &via_alias))
         return false;
     if (via_alias || eq_len == 0u) {
@@ -891,6 +1041,12 @@ static Atom *tcalc_tc_to_atom(const TcTerms *terms, TcTerm bool_sym,
     }
     case TC_INTEGER:
         return atom_int(a, tc_value(terms, t));
+    case TC_BINDING: {
+        int64_t operation = tc_value(terms, t);
+        if (operation <= TC_BINDER_LAMBDA && operation >= TC_BINDER_APPLY)
+            return atom_internal_tag(a, (CettaInternalTag)(CETTA_INTERNAL_TAG_TCALC_LAMBDA - 1 - operation));
+        return NULL;
+    }
     case TC_STRING: {
         size_t len = 0u;
         const char *bytes = tc_bytes(terms, t, &len);
@@ -1228,12 +1384,11 @@ static bool tcalc_space_symbol_has_bare_rule(Space *space, SymbolId sym) {
     if (!space || sym == SYMBOL_ID_NONE ||
         !space_equations_may_match_known_head(space, sym))
         return false;
-    SpaceTheoryView view = space_theory_view_open(space);
     Atom **eqs = NULL;
     size_t eq_len = 0u;
     bool via_alias = false;
-    if (!space_theory_view_collect_head_rules(
-            &view, sym, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
+    if (!space_collect_head_rules(
+            space, sym, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
             &eqs, &eq_len, &via_alias)) {
         return true;
     }
@@ -1525,7 +1680,8 @@ static bool tcalc_lower_rhs(TcalcEqLower *L, const Atom *atom,
 
         /* (if COND THEN ELSE) -> lazy conditional with disjoint branch scopes. */
         if (sym == g_builtin_syms.if_text && atom->expr.len == 4u) {
-            if (!tcalc_space_if_is_standard(L->space, L->language_id)) {
+            if (!tcalc_space_if_is_standard(
+                    L->space, L->language_id, L->entry->rule_forms)) {
                 snprintf(L->err, L->err_cap, "non-standard 'if' definition");
                 return false;
             }
@@ -2110,8 +2266,7 @@ static bool tcalc_lower_rhs(TcalcEqLower *L, const Atom *atom,
          * it is built, as the interpreter does.  The head is a dependency, so
          * an assignment made later recompiles and refuses here. */
         if (!is_defined && L->language_id == CETTA_LANGUAGE_HE) {
-            SpaceTheoryView view = space_theory_view_borrow(L->space);
-            if (space_theory_view_head_declares_type(&view, sym)) {
+            if (space_head_declares_type(L->space, sym)) {
                 snprintf(L->err, L->err_cap,
                          "constructor '%s' has a type assignment handled by the evaluator",
                          symbol_bytes(g_symbols, sym));
@@ -2181,7 +2336,7 @@ static bool tcalc_entry_push_rule(TcalcSpaceCacheEntry *entry, const char *name,
 
 /* Discover all head symbols with function definitions reachable from ENTRY_HEAD. */
 static bool tcalc_collect_reachable_heads(
-        Space *space, const SpaceTheoryView *view, SymbolId entry_head,
+        Space *space, SymbolId entry_head,
         CettaLanguageId language_id,
         SymbolId **defined_out, uint32_t *defined_len_out,
         char *err, size_t err_cap) {
@@ -2196,8 +2351,8 @@ static bool tcalc_collect_reachable_heads(
         Atom **eqs = NULL;
         size_t eq_len = 0u;
         bool via_alias = false;
-        if (!space_theory_view_collect_head_rules(
-                view, h, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
+        if (!space_collect_head_rules(
+                space, h, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
                 &eqs, &eq_len, &via_alias)) {
             free(queue);
             snprintf(err, err_cap, "failed to inspect function definitions for head '%s'",
@@ -2225,7 +2380,7 @@ static bool tcalc_collect_reachable_heads(
                      symbol_bytes(g_symbols, h));
             return false;
         }
-        if (space_theory_view_head_declares_type(view, h)) {
+        if (space_head_declares_type(space, h)) {
             free(eqs);
             free(queue);
             snprintf(err, err_cap,
@@ -2377,7 +2532,7 @@ static bool tcalc_collect_reachable_heads(
                     const Atom *arg = cur->expr.elems[i];
                     if (arg && arg->kind == ATOM_SYMBOL &&
                         !tcalc_space_head_is_reserved_op(arg->sym_id, language_id) &&
-                        !space_theory_view_head_declares_type(view, arg->sym_id) &&
+                        !space_head_declares_type(space, arg->sym_id) &&
                         space_equations_may_match_known_head(space, arg->sym_id)) {
                         /* Enqueue function heads passed as higher-order values. */
                         (void)tcalc_sym_set_add(&queue, &qlen, &qcap, arg->sym_id);
@@ -2788,6 +2943,7 @@ static bool tcalc_entry_push_clause(TcalcSpaceCacheEntry *entry,
 static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
                                      Space *space, SymbolId entry_head,
                                      CettaLanguageId language_id,
+                                     unsigned rule_forms,
                                      bool presence_only,
                                      char *err, size_t err_cap) {
     if (!space) {
@@ -2813,14 +2969,15 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
     entry->space_instance_id = space_instance_id(space);
     entry->entry_head = entry_head;
     entry->language_id = language_id;
+    entry->rule_forms = rule_forms;
     entry->presence_only = presence_only;
     entry->compile_declined = false;
     entry->declined_reason[0] = '\0';
 
-    SpaceTheoryView view = space_theory_view_open(space);
+    SpaceView view = space_view(space);
     SymbolId *defined = NULL;
     uint32_t defined_len = 0u;
-    if (!tcalc_collect_reachable_heads(space, &view, entry_head, language_id,
+    if (!tcalc_collect_reachable_heads(space, entry_head, language_id,
                                        &defined, &defined_len, err, err_cap)) {
         return false;
     }
@@ -2838,8 +2995,14 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
     entry->matched_sym = tc_symbol(terms, "__matched", 9u);
     entry->dedge_sym = tc_symbol(terms, "__dedge", 7u);
     entry->deriv_sym = tc_symbol(terms, "__deriv", 7u);
-    entry->bool_sym = tc_symbol(terms, "__tc_bool", 9u);
-    entry->float_sym = tc_symbol(terms, "__tc_float", 10u);
+    /* A boolean and a float are written (MARK VALUE) under a mark no atom
+     * can spell: a string holding a NUL byte, which the encoding of an atom
+     * refuses (tcalc_ground_atom_to_tc), so no term of the program reads as
+     * an encoded value. */
+    entry->bool_sym = tc_string(terms, "\0bool", 5u);
+    entry->float_sym = tc_string(terms, "\0float", 6u);
+    entry->numbers_by_value =
+        cetta_term_equality_of(language_id)->numbers_by_value;
     entry->true_sym_tc = tc_symbol(terms, "True", 4u);
     entry->false_sym_tc = tc_symbol(terms, "False", 5u);
     entry->true_lower_tc = tc_symbol(terms, "true", 4u);
@@ -2870,8 +3033,8 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
         Atom **eqs = NULL;
         size_t eq_len = 0u;
         bool via_alias = false;
-        if (!h_tc || !space_theory_view_collect_head_rules(
-                &view, h, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
+        if (!h_tc || !space_collect_head_rules(
+                view.space, h, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
                 &eqs, &eq_len, &via_alias) || via_alias) {
             free(eqs);
             snprintf(err, err_cap, "failed to inspect definitions for '%s'",
@@ -3330,7 +3493,7 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
     free(rule_deps);
     free(data_deps);
 
-    if (ok && !space_theory_view_is_current(&view)) {
+    if (ok && !space_view_current(&view)) {
         snprintf(err, err_cap, "space changed during compilation");
         ok = false;
     }
@@ -3344,7 +3507,7 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
 
 static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
         TcalcSpaceCache *cache, Space *space, SymbolId entry_head,
-        CettaLanguageId language_id, bool presence_only,
+        CettaLanguageId language_id, unsigned rule_forms, bool presence_only,
         bool count_hit, char *err, size_t err_cap) {
     uint64_t inst = space_instance_id(space);
     TcalcSpaceCacheEntry *slot = NULL;
@@ -3352,7 +3515,7 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
         TcalcSpaceCacheEntry *e = &cache->entries[i];
         if (e->space == space && e->space_instance_id == inst &&
             e->entry_head == entry_head && e->language_id == language_id &&
-            e->presence_only == presence_only) {
+            e->rule_forms == rule_forms && e->presence_only == presence_only) {
             slot = e;
             break;
         }
@@ -3392,12 +3555,13 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
     }
     uint64_t prev_compiles = slot->compile_count;
     bool was_reset = slot->terms_need_reset;
-    if (!tcalc_space_compile_into(slot, space, entry_head, language_id,
+    if (!tcalc_space_compile_into(slot, space, entry_head, language_id, rule_forms,
                                   presence_only, err, err_cap)) {
         slot->space = space;
         slot->space_instance_id = inst;
         slot->entry_head = entry_head;
         slot->language_id = language_id;
+        slot->rule_forms = rule_forms;
         slot->presence_only = presence_only;
         slot->compile_declined = true;
         slot->declined_token = space_theory_token(space);
@@ -3501,13 +3665,52 @@ static bool tcalc_mult_map_add(TcalcMultMap *m, TcTerm call_tc, TcTerm val_tc,
     return true;
 }
 
+typedef struct {
+    uint64_t key;
+    size_t at;
+} TcalcAnswerKey;
+
+static int tcalc_answer_key_order(const void *left, const void *right) {
+    const TcalcAnswerKey *x = left, *y = right;
+    if (x->key != y->key) return x->key < y->key ? -1 : 1;
+    return x->at < y->at ? -1 : x->at > y->at;
+}
+
+/* Whether the answers ATOMS[0..LEN) are pairwise distinct under the
+ * dialect's equality.  Distinct terms of the evaluator can be one atom of
+ * the dialect: 1 and 1.0 in HE, an encoded truth and the symbol `true` in
+ * PeTTa.  Answers whose keys differ are distinct; only answers sharing a key
+ * are compared. */
+static bool tcalc_answers_distinct(CettaLanguageId language_id,
+                                   Atom *const *atoms, size_t len) {
+    if (len < 2u) return true;
+    const CettaTermEquality *eq = cetta_term_equality_of(language_id);
+    TcalcAnswerKey *keys = malloc(len * sizeof(*keys));
+    if (!keys) return false;
+    for (size_t i = 0u; i < len; i++) {
+        keys[i].at = i;
+        if (!eq->key_atom(atoms[i], &keys[i].key)) keys[i].key = 0u;
+    }
+    qsort(keys, len, sizeof(*keys), tcalc_answer_key_order);
+    bool distinct = true;
+    for (size_t i = 0u; distinct && i < len; i++) {
+        for (size_t j = i + 1u; distinct && j < len && keys[j].key == keys[i].key; j++)
+            distinct = !eq->equal_atoms(atoms[keys[i].at], atoms[keys[j].at]);
+    }
+    free(keys);
+    return distinct;
+}
+
 /* Emit decoded answers directly into *OUT as exact MeTTa answers (failure,
- * single completed value, or completed frontier of individual answers). */
+ * single completed value, or completed frontier of individual answers).
+ * DISTINCT: the answers are a set's (presence), so two of them the
+ * dialect's equality relates decline the evaluation, leaving the choice of
+ * the answer to the interpreter. */
 static bool tcalc_emit_answers_outcome(const TcalcSpaceCacheEntry *entry,
                                        CettaLanguageId language_id, Arena *a,
                                        const TcTerm *vals, const uint64_t *counts,
                                        size_t distinct_len, uint64_t total_answers,
-                                       CettaCallOutcome *out) {
+                                       bool distinct, CettaCallOutcome *out) {
     if (total_answers == 0u) {
         *out = cetta_call_failure();
         return true;
@@ -3542,6 +3745,9 @@ static bool tcalc_emit_answers_outcome(const TcalcSpaceCacheEntry *entry,
     }
     frontier = atom_expr_builder_finish(a, frontier);
     if (!frontier) return false;
+    if (distinct && !tcalc_answers_distinct(language_id, frontier->expr.elems,
+                                            frontier->expr.len))
+        return false;
     *out = cetta_call_completed_frontier(frontier);
     return true;
 }
@@ -3951,6 +4157,7 @@ typedef struct {
     uint64_t decl_rev;
     SymbolId head;
     uint8_t lang;
+    uint8_t rule_forms;
     uint8_t flags;
 } TcalcBranchProbeSlot;
 
@@ -3958,18 +4165,20 @@ static _Thread_local TcalcBranchProbeSlot g_tcalc_branch_probe[64];
 
 static inline TcalcBranchProbeSlot *tcalc_probe_slot(
         const Space *space, SymbolId entry_head, CettaLanguageId language_id,
-        uint64_t inst, uint64_t eq_rev, uint64_t decl_rev) {
+        unsigned rule_forms, uint64_t inst, uint64_t eq_rev, uint64_t decl_rev) {
     uint32_t slot_idx = ((uint32_t)entry_head * 2654435761u) & 63u;
     TcalcBranchProbeSlot *slot = &g_tcalc_branch_probe[slot_idx];
     if (slot->space != space || slot->instance_id != inst ||
         slot->eq_rev != eq_rev || slot->decl_rev != decl_rev ||
-        slot->head != entry_head || slot->lang != (uint8_t)language_id) {
+        slot->head != entry_head || slot->lang != (uint8_t)language_id ||
+        slot->rule_forms != rule_forms) {
         *slot = (TcalcBranchProbeSlot){
             .space = space,
             .instance_id = inst,
             .eq_rev = eq_rev,
             .decl_rev = decl_rev,
             .head = entry_head,
+            .rule_forms = (uint8_t)rule_forms,
             .lang = (uint8_t)language_id,
             .flags = 0u,
         };
@@ -4043,6 +4252,7 @@ static bool tcalc_head_has_effectful_definition(Space *space, SymbolId entry_hea
 
 bool cetta_tcalc_space_head_auto_eligible(Space *space, SymbolId entry_head,
                                           CettaLanguageId language_id,
+                                          unsigned rule_forms,
                                           bool early) {
     if (!space || entry_head == SYMBOL_ID_NONE)
         return false;
@@ -4057,7 +4267,7 @@ bool cetta_tcalc_space_head_auto_eligible(Space *space, SymbolId entry_head,
         uint64_t eq_rev = space_equation_revision(space);
         uint64_t decl_rev = space_declaration_revision(space);
         probe_slot = tcalc_probe_slot(
-            space, entry_head, language_id, inst, eq_rev, decl_rev);
+            space, entry_head, language_id, rule_forms, inst, eq_rev, decl_rev);
         if (probe_slot->flags &
             (TCALC_PROBE_RESERVED | TCALC_PROBE_NO_EQ | TCALC_PROBE_DECLINED))
             return false;
@@ -4123,6 +4333,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
         call->expr.elems[0]->kind != ATOM_SYMBOL)
         return false;
     SymbolId entry_head = call->expr.elems[0]->sym_id;
+    unsigned rule_forms = cetta_rule_forms(language_id, ctx->session.profile);
     bool is_auto_early = (observation == CETTA_TCALC_OBSERVE_MULTISET_AUTO_EARLY);
     bool is_auto = is_auto_early || (observation == CETTA_TCALC_OBSERVE_MULTISET_AUTO);
     bool presence_only = (observation == CETTA_TCALC_OBSERVE_PRESENCE);
@@ -4132,7 +4343,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
         uint64_t eq_rev = space_equation_revision(space);
         uint64_t decl_rev = space_declaration_revision(space);
         probe_slot = tcalc_probe_slot(
-            space, entry_head, language_id, inst, eq_rev, decl_rev);
+            space, entry_head, language_id, rule_forms, inst, eq_rev, decl_rev);
         if (probe_slot->flags &
             (TCALC_PROBE_RESERVED | TCALC_PROBE_NO_EQ | TCALC_PROBE_DECLINED))
             return false;
@@ -4192,7 +4403,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
             TcalcSpaceCacheEntry *e = &cache->entries[i];
             if (e->space == space && e->space_instance_id == inst &&
                 e->entry_head == entry_head && e->language_id == language_id &&
-                e->presence_only == presence_only && e->terms &&
+                e->rule_forms == rule_forms && e->presence_only == presence_only && e->terms &&
                 !e->terms_need_reset && e->rule_stamp.active &&
                 space_theory_head_set_clock_current(
                     space, e->rule_dep_heads, e->rule_dep_len, &e->rule_stamp) &&
@@ -4202,7 +4413,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
             }
         }
         TcalcSpaceCacheEntry *probe = tcalc_space_acquire_locked(
-            cache, space, entry_head, language_id, presence_only,
+            cache, space, entry_head, language_id, rule_forms, presence_only,
             false, message, sizeof message);
         bool eligible = tcalc_entry_auto_eligible(probe, language_id, observation);
         if (!probe && probe_slot)
@@ -4224,7 +4435,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
             TcalcSpaceCacheEntry *e = &cache->entries[i];
             if (e->space == space && e->space_instance_id == inst &&
                 e->entry_head == entry_head && e->language_id == language_id &&
-                e->presence_only == presence_only && e->terms &&
+                e->rule_forms == rule_forms && e->presence_only == presence_only && e->terms &&
                 !e->terms_need_reset && e->rule_stamp.active &&
                 space_theory_head_set_clock_current(
                     space, e->rule_dep_heads, e->rule_dep_len, &e->rule_stamp) &&
@@ -4235,7 +4446,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
         }
     }
     TcalcSpaceCacheEntry *entry = tcalc_space_acquire_locked(
-        cache, space, entry_head, language_id, presence_only,
+        cache, space, entry_head, language_id, rule_forms, presence_only,
         false, message, sizeof message);
     if (!entry && probe_slot)
         probe_slot->flags |= TCALC_PROBE_DECLINED;
@@ -4343,6 +4554,8 @@ typedef enum {
     OP_OUTCOMES,
     OP_STEP,
     OP_QUERY,
+    OP_COLLECTION_ORDER,
+    OP_RULE_CLASSES,
     OP_SPACE_EVAL,
     OP_SPACE_PROGRAM,
     OP_SPACE_CACHE_STATS
@@ -4354,12 +4567,18 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     const char *name = atom_name_cstr(head);
     if (strncmp(name, TCALC_HEAD, strlen(TCALC_HEAD)) != 0) return false;
     name += strlen(TCALC_HEAD);
+    if (!strncmp(name, "guest_", 6)) {
+        *out = cetta_call_completed_value(tcalc_guest_call(a,name+6,args,nargs));
+        return true;
+    }
     Operation op;
     uint32_t arity;
     if (strcmp(name, "load") == 0) op = OP_LOAD, arity = 1;
     else if (strcmp(name, "outcomes") == 0) op = OP_OUTCOMES, arity = 2;
     else if (strcmp(name, "step") == 0) op = OP_STEP, arity = 3;
     else if (strcmp(name, "query") == 0) op = OP_QUERY, arity = 3;
+    else if (strcmp(name, "collection_order") == 0) op = OP_COLLECTION_ORDER, arity = 2;
+    else if (strcmp(name, "rule_classes") == 0) op = OP_RULE_CLASSES, arity = 1;
     else if (strcmp(name, "space_eval") == 0) op = OP_SPACE_EVAL, arity = 2;
     else if (strcmp(name, "space_program") == 0) op = OP_SPACE_PROGRAM, arity = 2;
     else if (strcmp(name, "space_cache_stats") == 0) op = OP_SPACE_CACHE_STATS, arity = 2;
@@ -4369,6 +4588,16 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     if (nargs != arity) {
         snprintf(message, sizeof message, "tcalc:%s takes %u arguments", name, arity);
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (op == OP_COLLECTION_ORDER) {
+        Atom *order = collection_order(a, args[0], args[1], message, sizeof message);
+        *out = cetta_call_completed_value(order ? order : refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (op == OP_RULE_CLASSES) {
+        Atom *classes = rule_classes(a, args[0], message, sizeof message);
+        *out = cetta_call_completed_value(classes ? classes : refusal(a, head, args, nargs, message));
         return true;
     }
     if (op == OP_SPACE_EVAL || op == OP_SPACE_PROGRAM || op == OP_SPACE_CACHE_STATS) {
@@ -4385,6 +4614,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             return true;
         }
         CettaLanguageId language_id = ctx->session.language_id;
+        unsigned rule_forms = cetta_rule_forms(language_id, ctx->session.profile);
         if (op == OP_SPACE_CACHE_STATS) {
             if (!args[1] || args[1]->kind != ATOM_SYMBOL) {
                 snprintf(message, sizeof message, "second argument must be a head symbol");
@@ -4400,7 +4630,8 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             for (size_t i = 0u; i < cache->len; i++) {
                 TcalcSpaceCacheEntry *e = &cache->entries[i];
                 if (e->space == target && e->space_instance_id == inst &&
-                    e->entry_head == eh && e->language_id == language_id) {
+                    e->entry_head == eh && e->language_id == language_id &&
+                    e->rule_forms == rule_forms) {
                     compiles += e->compile_count;
                     hits += e->hit_count;
                     if (!deps_copy && e->rule_dep_len > 0u) {
@@ -4440,7 +4671,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             }
             pthread_mutex_lock(&cache->lock);
             TcalcSpaceCacheEntry *entry = tcalc_space_acquire_locked(
-                cache, target, args[1]->sym_id, language_id, false, false,
+                cache, target, args[1]->sym_id, language_id, rule_forms, false, false,
                 message, sizeof message);
             Atom *prog_atom = entry ? tcalc_space_build_program_atom(entry, language_id, a) : NULL;
             pthread_mutex_unlock(&cache->lock);
@@ -4483,6 +4714,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             TcProgram *p = terms ? tc_read_program(terms, text, strlen(text), &d, &e) : NULL;
             if (p) {
                 free(d.region);
+                tc_judgments_free(d.judgments);
                 result = output_atoms(a, text);
             } else if (text) {
                 snprintf(message, sizeof message, "error: %zu:%zu: %s", e.line, e.column, e.message);
@@ -4496,19 +4728,22 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     }
 
     /* the program and the profile, as the runner reads them */
-    if (args[0]->kind != ATOM_EXPR || !is_string(args[1])) {
+    bool program_text = is_string(args[0]);
+    if ((!program_text && args[0]->kind != ATOM_EXPR) || !is_string(args[1])) {
         snprintf(message, sizeof message,
-                 "tcalc:%s takes a program, an expression of its forms, and a profile string", name);
+                 "tcalc:%s takes a program as forms or text and a profile string", name);
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
         return true;
     }
     if (op == OP_STEP && args[2]->kind != ATOM_EXPR) {
-        snprintf(message, sizeof message, "tcalc:step takes a state, an expression of rows");
+        snprintf(message, sizeof message, "tcalc:step takes a state, an expression of atoms");
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
         return true;
     }
     size_t program_length = 0, third_length = 0;
-    char *program = lines_of(args[0], false, &program_length);
+    char *printed = program_text ? NULL : lines_of(args[0], false, &program_length);
+    const char *program = program_text ? args[0]->ground.sval : printed;
+    if (program_text) program_length = args[0]->ground.slen;
     char *third = op == OP_STEP ? lines_of(args[2], true, &third_length)
                 : op == OP_QUERY ? text_of(args[2], &third_length) : NULL;
     const char *profile = args[1]->ground.sval;
@@ -4531,7 +4766,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     if (!value)
         value = refusal(a, head, args, nargs,
                         error_text && error_text[0] ? error_text : "error: out of memory");
-    free(program); free(third); free(result_text); free(error_text);
+    free(printed); free(third); free(result_text); free(error_text);
     *out = cetta_call_completed_value(value);
     return true;
 }

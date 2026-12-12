@@ -66,8 +66,8 @@ static void *writer(void *opaque) {
     Fixture *f = opaque;
     begin(f);
     for (unsigned i = 0; i < EDIT_ROUNDS; ++i) {
-        /* Neither state has a transient match. In one, the row is present
-         * but its keys differ; in the other, the keys agree but the row is
+        /* Neither state has a transient match. In one, the atom is present
+         * but its keys differ; in the other, the keys agree but the atom is
          * absent. Only comparing across the cut could invent an answer. */
         {
             CETTA_SCOPED_SPACE_WRITE(publish, f->edit);

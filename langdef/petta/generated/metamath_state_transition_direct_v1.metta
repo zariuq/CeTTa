@@ -2545,8 +2545,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=5 source-presentation=RelationalStateTransitionCoreV1 source-rule=nat-compare-succ-succ-v1 target=mode relation=NatCompareV1 input=110 functional=semidet
 (= (gslt:fn:NatCompareV1:110 (cons NatSuccV1 (cons $a ())) (cons NatSuccV1 (cons $b ())))
-   (let (cons gslt:result:NatCompareV1:110 (cons $result ())) (gslt:fn:NatCompareV1:110 $a $b)
-   (quote (gslt:result:NatCompareV1:110 $result))))
+   (gslt:fn:NatCompareV1:110 $a $b))
 
 ; gslt-lowered-equation-v1 source-rewrite=6 source-presentation=RelationalStateTransitionCoreV1 source-rule=nat-add-zero-v1 target=mode relation=NatAddV1 input=000 functional=relational
 (= (gslt:mode:NatAddV1:000)
@@ -2765,8 +2764,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=48 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-realized-v1 target=mode relation=ValuesViewV1 input=11 functional=semidet
 (= (gslt:fn:ValuesViewV1:11 (cons StateValueSequenceV1 (cons $stream (cons $sequenceId ()))) $view)
    (let (cons gslt:result:ValueSequenceRealizationV1:10 (cons $sequence ())) (gslt:fn:ValueSequenceRealizationV1:10 (quote (StateValueSequenceV1 $stream $sequenceId)))
-   (let gslt:result:ValuesViewV1:11 (gslt:fn:ValuesViewV1:11 $sequence $view)
-   (quote gslt:result:ValuesViewV1:11))))
+   (gslt:fn:ValuesViewV1:11 $sequence $view)))
 
 ; gslt-lowered-equation-v1 source-rewrite=49 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-empty-v1 target=mode relation=ValuesViewV1 input=11 functional=semidet
 (= (gslt:fn:ValuesViewV1:11 (cons ValuesSequenceV1 (cons ValuesTreeEmptyV1 (cons ValuesTreeStackNilV1 ()))) ValuesEmptyViewV1)
@@ -2774,8 +2772,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=50 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-pop-v1 target=mode relation=ValuesViewV1 input=11 functional=semidet
 (= (gslt:fn:ValuesViewV1:11 (cons ValuesSequenceV1 (cons ValuesTreeEmptyV1 (cons (cons ValuesTreeStackConsV1 (cons $tree (cons $stack ()))) ()))) $view)
-   (let gslt:result:ValuesViewV1:11 (gslt:fn:ValuesViewV1:11 (quote (ValuesSequenceV1 $tree $stack)) $view)
-   (quote gslt:result:ValuesViewV1:11)))
+   (gslt:fn:ValuesViewV1:11 (quote (ValuesSequenceV1 $tree $stack)) $view))
 
 ; gslt-lowered-equation-v1 source-rewrite=51 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-leaf-v1 target=mode relation=ValuesViewV1 input=11 functional=semidet
 (= (gslt:fn:ValuesViewV1:11 (cons ValuesSequenceV1 (cons (cons ValuesTreeLeafV1 (cons $value ())) (cons $stack ()))) (cons ValuesUnconsViewV1 (cons $value (cons (cons ValuesSequenceV1 (cons ValuesTreeEmptyV1 (cons $stack ()))) ()))))
@@ -2783,8 +2780,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-node-v1 target=mode relation=ValuesViewV1 input=11 functional=semidet
 (= (gslt:fn:ValuesViewV1:11 (cons ValuesSequenceV1 (cons (cons ValuesTreeNodeV1 (cons $left (cons $right ()))) (cons $stack ()))) $view)
-   (let gslt:result:ValuesViewV1:11 (gslt:fn:ValuesViewV1:11 (quote (ValuesSequenceV1 $left (ValuesTreeStackConsV1 $right $stack))) $view)
-   (quote gslt:result:ValuesViewV1:11)))
+   (gslt:fn:ValuesViewV1:11 (quote (ValuesSequenceV1 $left (ValuesTreeStackConsV1 $right $stack))) $view))
 
 ; gslt-lowered-equation-v1 source-rewrite=46 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-list-empty-v1 target=mode relation=ValuesViewV1 input=01 functional=relational
 (= (gslt:mode:ValuesViewV1:01 ValuesEmptyViewV1)
@@ -2829,8 +2825,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=48 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-realized-v1 target=mode relation=ValuesViewV1 input=10 functional=semidet
 (= (gslt:fn:ValuesViewV1:10 (cons StateValueSequenceV1 (cons $stream (cons $sequenceId ()))))
    (let (cons gslt:result:ValueSequenceRealizationV1:10 (cons $sequence ())) (gslt:fn:ValueSequenceRealizationV1:10 (quote (StateValueSequenceV1 $stream $sequenceId)))
-   (let (cons gslt:result:ValuesViewV1:10 (cons $view ())) (gslt:fn:ValuesViewV1:10 $sequence)
-   (quote (gslt:result:ValuesViewV1:10 $view)))))
+   (gslt:fn:ValuesViewV1:10 $sequence)))
 
 ; gslt-lowered-equation-v1 source-rewrite=49 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-empty-v1 target=mode relation=ValuesViewV1 input=10 functional=semidet
 (= (gslt:fn:ValuesViewV1:10 (cons ValuesSequenceV1 (cons ValuesTreeEmptyV1 (cons ValuesTreeStackNilV1 ()))))
@@ -2838,8 +2833,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=50 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-pop-v1 target=mode relation=ValuesViewV1 input=10 functional=semidet
 (= (gslt:fn:ValuesViewV1:10 (cons ValuesSequenceV1 (cons ValuesTreeEmptyV1 (cons (cons ValuesTreeStackConsV1 (cons $tree (cons $stack ()))) ()))))
-   (let (cons gslt:result:ValuesViewV1:10 (cons $view ())) (gslt:fn:ValuesViewV1:10 (quote (ValuesSequenceV1 $tree $stack)))
-   (quote (gslt:result:ValuesViewV1:10 $view))))
+   (gslt:fn:ValuesViewV1:10 (quote (ValuesSequenceV1 $tree $stack))))
 
 ; gslt-lowered-equation-v1 source-rewrite=51 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-leaf-v1 target=mode relation=ValuesViewV1 input=10 functional=semidet
 (= (gslt:fn:ValuesViewV1:10 (cons ValuesSequenceV1 (cons (cons ValuesTreeLeafV1 (cons $value ())) (cons $stack ()))))
@@ -2847,8 +2841,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-node-v1 target=mode relation=ValuesViewV1 input=10 functional=semidet
 (= (gslt:fn:ValuesViewV1:10 (cons ValuesSequenceV1 (cons (cons ValuesTreeNodeV1 (cons $left (cons $right ()))) (cons $stack ()))))
-   (let (cons gslt:result:ValuesViewV1:10 (cons $view ())) (gslt:fn:ValuesViewV1:10 (quote (ValuesSequenceV1 $left (ValuesTreeStackConsV1 $right $stack))))
-   (quote (gslt:result:ValuesViewV1:10 $view))))
+   (gslt:fn:ValuesViewV1:10 (quote (ValuesSequenceV1 $left (ValuesTreeStackConsV1 $right $stack)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=56 source-presentation=RelationalStateTransitionCoreV1 source-rule=occurrence-role-nonempty-v1 target=mode relation=OccurrenceRoleNonemptyV1 input=00 functional=relational
 (= (gslt:mode:OccurrenceRoleNonemptyV1:00)
@@ -2932,8 +2925,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=68 source-presentation=RelationalStateTransitionCoreV1 source-rule=seen-lookup-miss-v1 target=mode relation=SeenLookupV1 input=111 functional=semidet
 (= (gslt:fn:SeenLookupV1:111 (cons SeenConsV1 (cons $other (cons $position (cons $rest ())))) $value $result)
    (let gslt:result:StateValueCompareV1:111 (gslt:fn:StateValueCompareV1:111 $value $other CompareDifferentV1)
-   (let gslt:result:SeenLookupV1:111 (gslt:fn:SeenLookupV1:111 $rest $value $result)
-   (quote gslt:result:SeenLookupV1:111))))
+   (gslt:fn:SeenLookupV1:111 $rest $value $result)))
 
 ; gslt-lowered-equation-v1 source-rewrite=66 source-presentation=RelationalStateTransitionCoreV1 source-rule=seen-lookup-nil-v1 target=mode relation=SeenLookupV1 input=110 functional=semidet
 (= (gslt:fn:SeenLookupV1:110 SeenNilV1 $value)
@@ -2947,8 +2939,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=68 source-presentation=RelationalStateTransitionCoreV1 source-rule=seen-lookup-miss-v1 target=mode relation=SeenLookupV1 input=110 functional=semidet
 (= (gslt:fn:SeenLookupV1:110 (cons SeenConsV1 (cons $other (cons $position (cons $rest ())))) $value)
    (let gslt:result:StateValueCompareV1:111 (gslt:fn:StateValueCompareV1:111 $value $other CompareDifferentV1)
-   (let (cons gslt:result:SeenLookupV1:110 (cons $result ())) (gslt:fn:SeenLookupV1:110 $rest $value)
-   (quote (gslt:result:SeenLookupV1:110 $result)))))
+   (gslt:fn:SeenLookupV1:110 $rest $value)))
 
 ; gslt-lowered-equation-v1 source-rewrite=69 source-presentation=RelationalStateTransitionCoreV1 source-rule=distinct-scan-nil-v1 target=mode relation=DistinctScanV1 input=1111 functional=semidet
 (= (gslt:fn:DistinctScanV1:1111 $values $index $seen DistinctOkV1)
@@ -2965,8 +2956,7 @@
 (= (gslt:fn:DistinctScanV1:1111 $values $index $seen $result)
    (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
    (let gslt:result:SeenLookupV1:111 (gslt:fn:SeenLookupV1:111 $seen $value SeenAbsentV1)
-   (let gslt:result:DistinctScanV1:1111 (gslt:fn:DistinctScanV1:1111 $rest (quote (NatSuccV1 $index)) (quote (SeenConsV1 $value $index $seen)) $result)
-   (quote gslt:result:DistinctScanV1:1111)))))
+   (gslt:fn:DistinctScanV1:1111 $rest (quote (NatSuccV1 $index)) (quote (SeenConsV1 $value $index $seen)) $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=69 source-presentation=RelationalStateTransitionCoreV1 source-rule=distinct-scan-nil-v1 target=mode relation=DistinctScanV1 input=1110 functional=semidet
 (= (gslt:fn:DistinctScanV1:1110 $values $index $seen)
@@ -2983,8 +2973,7 @@
 (= (gslt:fn:DistinctScanV1:1110 $values $index $seen)
    (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
    (let gslt:result:SeenLookupV1:111 (gslt:fn:SeenLookupV1:111 $seen $value SeenAbsentV1)
-   (let (cons gslt:result:DistinctScanV1:1110 (cons $result ())) (gslt:fn:DistinctScanV1:1110 $rest (quote (NatSuccV1 $index)) (quote (SeenConsV1 $value $index $seen)))
-   (quote (gslt:result:DistinctScanV1:1110 $result))))))
+   (gslt:fn:DistinctScanV1:1110 $rest (quote (NatSuccV1 $index)) (quote (SeenConsV1 $value $index $seen))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=72 source-presentation=RelationalStateTransitionCoreV1 source-rule=pairs-with-nil-v1 target=mode relation=PairsWithV1 input=110 functional=semidet
 (= (gslt:fn:PairsWithV1:110 $value $values)
@@ -3038,8 +3027,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=79 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-lookup-succ-v1 target=mode relation=ValuesLookupV1 input=110 functional=semidet
 (= (gslt:fn:ValuesLookupV1:110 $values (cons NatSuccV1 (cons $index ())))
    (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $head (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
-   (let (cons gslt:result:ValuesLookupV1:110 (cons $value ())) (gslt:fn:ValuesLookupV1:110 $rest $index)
-   (quote (gslt:result:ValuesLookupV1:110 $value)))))
+   (gslt:fn:ValuesLookupV1:110 $rest $index)))
 
 ; gslt-lowered-equation-v1 source-rewrite=80 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-lookup-zero-v1 target=mode relation=RowLookupV1 input=000 functional=relational
 (= (gslt:mode:RowLookupV1:000)
@@ -3056,8 +3044,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=81 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-lookup-succ-v1 target=mode relation=RowLookupV1 input=110 functional=semidet
 (= (gslt:fn:RowLookupV1:110 (cons RowConsV1 (cons $head (cons $rest ()))) (cons NatSuccV1 (cons $index ())))
-   (let (cons gslt:result:RowLookupV1:110 (cons $value ())) (gslt:fn:RowLookupV1:110 $rest $index)
-   (quote (gslt:result:RowLookupV1:110 $value))))
+   (gslt:fn:RowLookupV1:110 $rest $index))
 
 ; gslt-lowered-equation-v1 source-rewrite=82 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-expr-eval-nil-v1 target=mode relation=RowExprEvalV1 input=11110 functional=relational
 (= (gslt:mode:RowExprEvalV1:11110 StateRowNilV1 $occurrence $input $source)

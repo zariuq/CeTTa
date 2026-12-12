@@ -4,7 +4,7 @@
 #include <stdlib.h>
 
 /* Linked only into the stream-control fault executable.  The third clone is
- * the second p row re-entering its q join level in the focused program. */
+ * the second p atom re-entering its q join level in the focused program. */
 bool __real_space_occurrence_cursor_clone(
     const SpaceOccurrenceCursor *source, SpaceOccurrenceCursor *dest);
 

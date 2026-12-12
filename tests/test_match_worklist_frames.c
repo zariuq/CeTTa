@@ -7,8 +7,8 @@
 
 static bool lookup_frame_value(const Bindings *bindings, VarId id, BindingValue *value) {
     bool known = false;
-    uint32_t row = 0u;
-    if (!bindings_frame_index_test_lookup(bindings, id, &known, &row) || !known)
+    uint32_t entry_index = 0u;
+    if (!bindings_frame_index_test_lookup(bindings, id, &known, &entry_index) || !known)
         return false;
     *value = bindings_lookup_value_id((Bindings *)bindings, id);
     return true;
@@ -604,9 +604,9 @@ static void materialized_frame_branch_lifetime(Arena *a) {
     bindings_builder_free(&builder);
 }
 
-/* Author contextual rows directly while their production writers are being
+/* Author contextual entries directly while their production writers are being
  * migrated.  Compare dependency projection with independently materialized
- * rows and exercise both the incremental and whole-graph cycle authorities. */
+ * entries and exercise both the incremental and whole-graph cycle authorities. */
 static void contextual_binding_dependencies(Arena *a) {
     Atom *x = atom_var_with_id(a, "dependency-x", var_id_from_base(UINT64_C(47001)));
     Atom *y = atom_var_with_id(a, "dependency-y", var_id_from_base(UINT64_C(47002)));
@@ -632,7 +632,7 @@ static void contextual_binding_dependencies(Arena *a) {
                 padding_ready = padding_ready && bindings_add_id(
                     &source, var_id_from_base(UINT64_C(48000) + i), SYMBOL_ID_NONE, atom_int(a, i));
             CHECK(padding_ready, "unrelated bindings exercise indexed dependency traversal");
-            CHECK(bindings_prepare_logical_write(&source), "own dependency rows before changing representation");
+            CHECK(bindings_prepare_logical_write(&source), "own dependency entries before changing representation");
             CHECK(bindings_rewrite_value_id(&source, xa->var_id,
                       binding_value_from_context(
                           multi ? atom_expr3(a, box, y, z) : atom_expr2(a, box, y), (CettaFrameIdentity){201u})) &&
@@ -1099,7 +1099,7 @@ static void contextual_constraints(Arena *a) {
           "constraint serialization reifies effective identities");
     CHECK(atom_eq(bindings_apply_value(&projected, a, seed.constraints[0].lhs),
                   atom_expr2(a, head, xa)),
-          "typed observation qualifies a constraint even with no binding rows");
+          "typed observation qualifies a constraint even with no binding entries");
     Arena destination;
     arena_init(&destination);
     Bindings transported;
@@ -1935,7 +1935,7 @@ static void contextual_root_preview(Arena *a) {
     CHECK(bindings_resolve_value_preview(NULL, binding_value_from_context(source, (CettaFrameIdentity){492u}), &result) &&
           result.skeleton == source && binding_value_epoch(result).word == 492u,
           "empty substitution preserves a contextual root");
-    CHECK(bindings_prepare_logical_write(&b), "own rows for cyclic alias fixture");
+    CHECK(bindings_prepare_logical_write(&b), "own entries for cyclic alias fixture");
     b.entries[0].value = binding_value_from_atom(q);
     b.entries[1].value = binding_value_from_atom(p);
     bindings_invalidate_after_key_rewrite(&b);
@@ -2314,7 +2314,7 @@ static void exclusive_candidate_frame(Arena *a) {
           "candidate-local slot accepts a successful rule binding");
     CHECK(builder.current.len == 0u &&
           !bindings_exclusive_frame_has_external_writes(frame),
-          "candidate-local rule binding publishes neither row nor schema");
+          "candidate-local rule binding publishes neither entry nor schema");
     Atom *observed = bindings_apply_exclusive_frame_then_all(
         &builder, a, slot, frame);
     CHECK(observed == seven,
@@ -2359,7 +2359,7 @@ static void exclusive_candidate_frame(Arena *a) {
           bindings_apply_epoch_then_all(
               &builder.current, a, slot, (CettaFrameIdentity){604u}, 0u) == seven &&
           bindings_builder_frame_write_boundary(&builder) > write_before,
-          "authoritative publication writes and observes a versioned slot without a row");
+          "authoritative publication writes and observes a versioned slot without an entry");
     Bindings observed_reference;
     bindings_init(&observed_reference);
     CHECK(bindings_add_id(
@@ -2397,7 +2397,7 @@ static void exclusive_candidate_frame(Arena *a) {
               &builder.current,
               var_epoch_id(slot->var_id, (CettaFrameIdentity){604u})).skeleton &&
           builder.current.len == 0u,
-          "rollback restores an authoritative frame-only slot without rows");
+          "rollback restores an authoritative frame-only slot without entries");
 
     uint32_t retained_mark = bindings_builder_save(&builder);
     CHECK(bindings_exclusive_frame_begin(frame, schema, (CettaFrameIdentity){605u}) &&

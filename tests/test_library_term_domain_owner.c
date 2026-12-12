@@ -53,7 +53,7 @@ int main(void) {
     assert(cetta_library_context_term_domain(&library) == domain);
     Arena syntax;
     arena_init_detached(&syntax);
-    AtomId root = key(observed_universe, parse(&syntax, "(rows 2 (C (pair $x $x)))"));
+    AtomId root = key(observed_universe, parse(&syntax, "(atoms 2 (C (pair $x $x)))"));
     AtomId seed = key(observed_universe, parse(&syntax, "I"));
     DomainCapture old = capture_new(domain, root, seed);
     Space space;

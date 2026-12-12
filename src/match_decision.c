@@ -449,17 +449,30 @@ static bool match_decision_compile_equalities(
     return true;
 }
 
-/* The pattern at a coordinate, or NULL when it has none there.  Below a list
- * pattern no coordinate lines up with a list's, so none is observed. */
+/* The pattern a source tests at a coordinate, or NULL where the source is a
+ * wildcard there.  A coordinate is reached from the call's arguments, and a
+ * source tests it only through structure: every node on the way, the
+ * coordinate's own included, must be structural for that source.  At or
+ * below an opaque node (a list pattern, a cons cell, a callable) the
+ * source's spelling does not line up with the value's, so whatever another
+ * source keys there, this one is a wildcard.  A source with no node there
+ * is a wildcard too: a shorter spelling is refuted, where it is, at the
+ * coordinate above. */
 static Atom *match_decision_pattern_at_path(
-    Atom *pattern, const CettaExprIndex *path, uint32_t path_len) {
+    CettaMatchDecisionClassifyPatternFn classify, void *classify_context,
+    uint32_t source_ref, Atom *pattern,
+    const CettaExprIndex *path, uint32_t path_len) {
     Atom *node = pattern;
     for (uint32_t depth = 0u; depth < path_len; depth++) {
         if (!node || node->kind != ATOM_EXPR ||
-            path[depth] >= node->expr.len || atom_is_list_rest(node)) {
+            path[depth] >= node->expr.len)
             return NULL;
-        }
         node = node->expr.elems[path[depth]];
+        if (match_decision_classify(
+                classify, classify_context, source_ref,
+                path, depth + 1u, node) ==
+            CETTA_MATCH_DECISION_PATTERN_OPAQUE)
+            return NULL;
     }
     return node;
 }
@@ -694,15 +707,12 @@ static bool match_decision_compile_path(
     for (size_t equation = 0u; equation < decision->equation_count; equation++) {
         const CettaMatchDecisionEquation *source = &decision->equations[equation];
         Atom *node = match_decision_pattern_at_path(
+            classify, classify_context, source->source_ref,
             source->pattern, descriptor->path, descriptor->path_len);
         CettaMatchDecisionKeyKind kind = 0;
         CettaExprLen expression_length = 0u;
         Atom *key_atom = NULL;
         bool keyed = node &&
-            match_decision_classify(
-                classify, classify_context, source->source_ref,
-                descriptor->path, descriptor->path_len, node) ==
-                CETTA_MATCH_DECISION_PATTERN_STRUCTURAL &&
             match_decision_key_from_pattern(
                 node, &kind, &expression_length, &key_atom);
         if (!keyed) {

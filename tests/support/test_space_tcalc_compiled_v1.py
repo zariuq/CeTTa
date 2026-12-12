@@ -21,9 +21,10 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 
-def run_cetta(cetta: str, lang: str, code: str, extra_env=None) -> list[str]:
+def run_cetta(cetta: str, lang: str, code: str, extra_env=None, *, profile=None) -> list[str]:
     env = os.environ.copy()
     # The route is opt-in: this test exercises it explicitly.
     env.setdefault("CETTA_TCALC_EVAL", "auto")
@@ -36,7 +37,8 @@ def run_cetta(cetta: str, lang: str, code: str, extra_env=None) -> list[str]:
         path = tf.name
     try:
         proc = subprocess.run(
-            [cetta, "--lang", lang, "--quiet", path],
+            [cetta, "--lang", lang, "--quiet",
+             *(["--profile", profile] if profile else []), path],
             capture_output=True,
             text=True,
             timeout=30,
@@ -334,8 +336,50 @@ def test_undefined_and_uncovered_fallback(cetta: str, lang: str) -> None:
     assert out[3] == "tcalc-not-compiled", f"{lang} post-wildcard program inspection mismatch: {out}"
 
 
+def test_conditional_rule_edits(cetta: str) -> None:
+    code = """
+!(import! &self tcalc)
+(= (choose $condition) (if $condition yes no))
+!(collapse (tcalc:space-eval &self (quote (choose True))))
+!(add-atom &self (=% (if True $then $else) extra))
+!(collapse (choose True))
+!(collapse (tcalc:space-eval &self (quote (choose True))))
+!(let $p (tcalc:space-program &self choose) (car-atom $p))
+!(remove-atom &self (=% (if True $then $else) extra))
+!(collapse (tcalc:space-eval &self (quote (choose True))))
+!(let $p (tcalc:space-program &self choose) (car-atom $p))
+"""
+    for profile in (None, "extended"):
+        expected = "(yes extra)" if profile else "(yes)"
+        status = "tcalc-not-compiled" if profile else "(store multiset)"
+        got = run_cetta(cetta, "petta", code, profile=profile)
+        assert got == [
+            "true", "(yes)", "true", expected, expected, status, "true",
+            "(yes)", "(store multiset)",
+        ], (profile, got)
+
+    with tempfile.TemporaryDirectory() as work:
+        extension = Path(work) / "conditional.metta"
+        extension.write_text("(=% (if True $then $else) imported)\n", encoding="utf-8")
+        code = f"""
+!(import! &self tcalc)
+(= (choose $condition) (if $condition yes no))
+!(collapse (tcalc:space-eval &self (quote (choose True))))
+!(import! &self "{extension}")
+!(collapse (choose True))
+!(collapse (tcalc:space-eval &self (quote (choose True))))
+!(let $p (tcalc:space-program &self choose) (car-atom $p))
+"""
+        got = run_cetta(cetta, "petta", code, profile="extended")
+        assert got == [
+            "true", "(yes)", "true", "(yes imported)", "(yes imported)",
+            "tcalc-not-compiled",
+        ], got
+
+
 def main() -> int:
     cetta = sys.argv[1] if len(sys.argv) > 1 else "./cetta"
+    test_conditional_rule_edits(cetta)
     for lang in ("he", "petta"):
         test_exact_multiplicities_and_answers(cetta, lang)
         test_exact_multiplicities_and_answers(

@@ -279,6 +279,7 @@ checkout, outside the tests; once it is built, its checks run:
 
     make build-lang-compilers METTAPEDIA_LEAN_ROOT=PATH_TO_METTAPEDIA_LEAN
     make test-lang-library-datalog test-lang-datalog-reference SOUFFLE=PATH_TO_SOUFFLE
+    make test-lang-datalog-native SOUFFLE=PATH_TO_SOUFFLE
     make lean-lang-provider-coexistence METTAPEDIA_LEAN_ROOT=PATH_TO_METTAPEDIA_LEAN
 
 The CHR package needs no build step. test-lang-chr-reference compares its
@@ -292,8 +293,13 @@ regenerates the files from a Mettapedia checkout and compares them.
 lean-lang-provider-coexistence builds a custom Datalog provider and loads it
 beside the packaged CHR provider in both orders. Ordinary lang calls load native code or MeTTa in process; they do
 not launch Python, Lean or SWI.
-Datalog inference still runs through the shared emitted MeTTa reference route.
-Native join/saturation acceleration requires a separately justified lowering.
+The Datalog package can select a compiled RuleC plan for an admitted program.
+The compiled plan uses the captured Space through the shared matcher and keeps
+its call tables across lang:resume. The package checks the exact program wire and
+the observation before it selects the image. It also offers an emitted MeTTa
+implementation. test-lang-datalog-native builds the image from the public
+reader's program, compares the resumed result with Soufflé, and exercises the
+MeTTa implementation on a different program in the same package.
 
 The Lean provider pins process-lifetime module code/constants. Its one-time Lean
 and scalar-codec initialization is annotated as a permanent allocation scope for LeakSanitizer;

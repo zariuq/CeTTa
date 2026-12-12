@@ -1,0 +1,31 @@
+"open condition"
+"open case"
+(Triple $V0 $V1 $V0)
+(Triple first second first)
+true
+($V0 fixed)
+true
+true
+(Triple $V0 $V1 $V0)
+(Pair selected selected)
+(Both K (Pair payload payload))
+(Parts a linked ((b linked)))
+(Parts a 1 ((b 2)))
+(Parts linked linked ((kept linked)))
+()
+(Stored ($V0 $V1) (Parts $V0 $V1 ((b 2))))
+(Triple 9223372036854775808 false carried)
+(Triple 1 true $V0)
+(Triple 4.5 false $V0)
+(Reached Ready resolved)
+(Other closed)
+(Ready)
+(CaseResult resolved)
+(CaseClosed closed)
+((Choice A marker) (Choice A marker) (Choice B marker))
+true
+false
+(NativeTuple $V0 8 $V1 $V0)
+(NativeTuple closed 8 input closed)
+(NativeTuple $V0 8 $V0 $V0)
+(alias $V0 $V1 $V2 $V3 $V4 $V5 $V6 $V7 $V8 $V9 $V10 $V11 $V12 $V13 $V14 $V15 $V16 $V17 alias)

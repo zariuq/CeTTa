@@ -1,4 +1,4 @@
-; A set keeps its rows through removals and adds; each add after a removal
+; A set keeps its atoms through removals and adds; each add after a removal
 ; meets the presence bits the removal kept current.
 !(bind! &s (new-space set))
 (= (fill $n) (if (== $n 0) done (let $u (add-atom &s (r $n $X)) (fill (- $n 1)))))

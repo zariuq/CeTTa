@@ -18,7 +18,7 @@
 ; Converse matching retrieves stored patterns covering this fixed query.
 ; Keep the original row, its instantiated view, and its occurrence identity.
 !(collapse
-   (let (pat:hit ((pat:row $occurrence $original $view)) $w)
+   (let (pat:hit ((pat:atom $occurrence $original $view)) $w)
         (pat:query &self %match (edge a b))
      (retrieved $occurrence $original $view (pat:apply $w $original))))
 ; Variant checking preserves the repeated-variable structure under renaming.

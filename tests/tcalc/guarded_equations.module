@@ -1,0 +1,74 @@
+Module GuardedEquations {
+  Theory GuardedEquations() {
+    Types { Term; Reading; Ticket; Pool; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      Accepted . |- "accepted" : Term;
+      Pass . |- "pass" : Ticket;
+      Fail . |- "fail" : Ticket;
+      Ready . x:Term |- "ready" x : Term;
+      Selected . x:Term |- "selected" x : Term;
+      Inspect . x:Term |- "inspect" x : Reading;
+      Check . t:Ticket |- "check" t : Ticket;
+      Tagged . x:Term |- "tagged" x : Term;
+      TestBody . x:Term |- "test-body" x : Term;
+      Left . ^p:[Term -> Term] |- "left" p : Term;
+      Right . ^p:[Term -> Term] |- "right" p : Term;
+      Cells . values:HashSet(Term) |- "cells" "{" values sep(",") "}" : Pool;
+      Want . pool:Pool |- "want" pool : Term;
+      Got . pool:Pool |- "got" pool : Term;
+      Clean . x:Term |- "clean" x : Term;
+      Plain . x:Term |- "plain" x : Term;
+      Ask . x:Term |- "ask" x : Term;
+      Reply . x:Term |- "reply" x : Term;
+      Hidden . x:Term |- "hidden" x : Term;
+      Open . |- "open" : Term;
+      Yield . |- "yield" : Term;
+    }
+    Equations {
+      Select . x:Term, ticket:Ticket |
+        "Inspect"(x) ~> ticket, "Check"(ticket) ~> "Pass" |- "Ready"(x) = "Selected"(x);
+      Under . p:Term | scopedStep([Term], Term, "TestBody"(p), "Accepted")
+        |- "Left"(^x.p) = "Right"(^x.p);
+      All . items:HashSet(Term) | forAll(items, x, "Inspect"(x) ~> "Pass")
+        |- "Want"(#{...items}) = "Got"(#{...items});
+      Absent . x:Term | reserved # x |- "Clean"(x) = "Plain"(x);
+      Declared . x:Term | "Permitted"(x) |- "Ask"(x) = "Reply"(x);
+      Disclose . x:Term | "Inspect"(x) ~> "Pass" |- "Hidden"(x) = "Open";
+    }
+    Rewrites {
+      InspectA : "Inspect"("A") ~> "Pass";
+      InspectB : "Inspect"("B") ~> "Fail";
+      Validate : "Check"("Pass") ~> "Pass";
+      Body . x:Term |- "TestBody"("Tagged"(x)) ~> "Accepted";
+      Fire . x:Term |- "Selected"(x) ~> "Accepted";
+      Emit : "Yield" ~> "Open";
+    }
+  }
+  Theory Repaint(base:GuardedEquations) {
+    base
+    Exports { Term => Expr; }
+    Replacements { Hidden => AHidden . x:Expr |- "latent" x : Expr; }
+  }
+  Theory CheckedProofs(base:GuardedEquations) {
+    base
+    Judgments {
+      equality(Term, Term);
+      transition(Term, Term);
+      repeatedProof(Term, Term);
+      scopedProof(Term, Term);
+      localTag(Term);
+    }
+    Inferences {
+      ByEquation . x:Term, y:Term | [Term] x == y |- equality(x,y);
+      ByStep . x:Term, y:Term | [Term] x ~> y |- transition(x,y);
+      Twice . x:Term, y:Term | [Term] x == y, [Term] x == y |- repeatedProof(x,y);
+      AcrossContexts . x:Term, y:Term |
+        with localTag("A") in {[Term] x == y}, with localTag("B") in {[Term] x == y}
+        |- scopedProof(x,y);
+    }
+  }
+  Theory Checked() { CheckedProofs(GuardedEquations()) }
+  theory GuardedEquations()
+}

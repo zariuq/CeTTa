@@ -1,19 +1,19 @@
 ; Counted-PathMap pull-consumer regression.
 ;
-; A non-ground row for an unrelated relation must not disable indexed pull
-; for `row`.  The direct collapse preserves occurrence order and duplicates.
+; A non-ground atom for an unrelated relation must not disable indexed pull
+; for `atom`.  The direct collapse preserves occurrence order and duplicates.
 !(bind! &pull (new-space pathmap))
-!(add-atom &pull (row a 1))
-!(add-atom &pull (row a 1))
-!(add-atom &pull (row b 2))
+!(add-atom &pull (atom a 1))
+!(add-atom &pull (atom a 1))
+!(add-atom &pull (atom b 2))
 !(add-atom &pull (irrelevant $value))
 
 ; Keep the streamed-template witness genuinely pure.  A variable-headed
 ; expression is conservatively relational under the generated effect law and
 ; therefore belongs on the oracle path, not in this positive discriminator.
-!(assertEqualToResult (match &pull (row $key $value) $value) (1 1 2))
+!(assertEqualToResult (match &pull (atom $key $value) $value) (1 1 2))
 
-; Ground-exact and stored-variable rows in the queried relation form disjoint
+; Ground-exact and stored-variable atoms in the queried relation form disjoint
 ; indexed and residual partitions.  One cursor presents their exact bag to
 ; every consumer without materializing the whole space.
 !(add-atom &pull (fallback red any))
@@ -45,7 +45,7 @@
   (5))
 
 ; Shared-variable conjunctions multiply counted occurrences separately in
-; the exact and residual partitions: (2 + 3) left rows times 5 right rows.
+; the exact and residual partitions: (2 + 3) left atoms times 5 right atoms.
 !(bind! &mixed-join (new-space pathmap))
 !(add-atom &mixed-join (left a k))
 !(add-atom &mixed-join (left a k))
@@ -81,7 +81,7 @@
      (eval (cons-atom $item $acc)))
    (sort-atom $folded))
 
-; The expr-row cursor does not carry stored-variable opening contexts yet.
+; The expr-atom cursor does not carry stored-variable opening contexts yet.
 ; Such spaces must decline before cursor admission and remain on the exact
 ; materializing oracle rather than alpha-corrupting their atoms.
 !(bind! &vars (new-space pathmap))
@@ -115,7 +115,7 @@
           (superpose $items)))))
   (1))
 
-; Preserve collapse's producer-error law: any ordinary row suppresses stored
+; Preserve collapse's producer-error law: any ordinary atom suppresses stored
 ; producer errors, while an all-error bag retains every error occurrence.
 !(bind! &superposed-mixed (new-space pathmap))
 !(add-atom &superposed-mixed (Error source hidden))
@@ -135,7 +135,7 @@
 
 ; Demand must bound physical readback.  Populate a much larger exact space,
 ; verify its latent cardinality, then observe one atom.  The runtime gate
-; requires this consumer to visit one row rather than materializing all 4096.
+; requires this consumer to visit one atom rather than materializing all 4096.
 !(import! &self list)
 !(bind! &bulk (new-space pathmap))
 !(let $ignored
@@ -150,8 +150,8 @@
   (1))
 
 ; A nested match belongs to the relation-level conjunction planner.  The
-; row-pull accelerator must decline before opening its outer cursor rather
-; than issuing one inner query per outer row.
+; atom-pull accelerator must decline before opening its outer cursor rather
+; than issuing one inner query per outer atom.
 !(bind! &joined (new-space pathmap))
 !(add-atom &joined (left n0 k0))
 !(add-atom &joined (right k0 v0))

@@ -18,8 +18,8 @@ void rc_bytes_init(uint16_t nil, uint16_t cons, uint16_t byte, const uint16_t ni
         T *t = malloc(sizeof(TH) + 2 * sizeof(T *));
         if (!t) rc_refinement_fail("memory for the byte terms");
         t->tag = byte; t->space = RC_SPACE_STATIC; t->flags = 0; t->n = 2;
-        t->k[0] = (T *)&rc_nul[nib[v >> 4]];
-        t->k[1] = (T *)&rc_nul[nib[v & 15]];
+        t->k[0] = (T *)(uintptr_t)&rc_nul[nib[v >> 4]];
+        t->k[1] = (T *)(uintptr_t)&rc_nul[nib[v & 15]];
         byte_terms[v] = t;
     }
 }

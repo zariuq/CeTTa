@@ -87,12 +87,12 @@
 (= (classify-stop $q $d) (if (classify $d) True False))
 !(collapse (hop upd classify-stop (S (S (S Z))) (reach a $y)))
 
-; A declared symbol among the matched rows: the space is not uninterpreted,
+; A declared symbol among the matched atoms: the space is not uninterpreted,
 ; the version is refused at entry and the protocol answers.
 (: d Nat)
 !(sort-atom (collapse (hop upd stop (S (S (S (S Z)))) (reach a $y))))
 
-; Rows added later are judged again at the next entry.
+; Atoms added later are judged again at the next entry.
 !(remove-atom &self (: d Nat))
 !(add-atom &hokb (link d e))
 !(sort-atom (collapse (hop upd stop (S (S (S (S (S Z))))) (reach a $y))))

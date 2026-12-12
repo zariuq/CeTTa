@@ -421,7 +421,7 @@ static bool space_has_unary_marker(Space *space, SymbolId marker,
     CettaCount len = space_view_length64(space);
     for (CettaIndex i = 0; i < len; i++) {
         cetta_runtime_stats_inc(
-            CETTA_RUNTIME_COUNTER_HE_UNARY_MARKER_FALLBACK_ROW);
+            CETTA_RUNTIME_COUNTER_HE_UNARY_MARKER_FALLBACK_OCCURRENCE);
         Atom *at = space_view_get_at64(space, i);
         if (!at || at->kind != ATOM_EXPR || at->expr.len != 2) continue;
         if (!atom_is_symbol_id(at->expr.elems[0], marker)) continue;
@@ -820,14 +820,14 @@ static HeTypeValidity check_type_refinements(Arena *a, Space *space,
         if (ty && ty->kind == ATOM_EXPR && ty->expr.len > 0) {
             CettaCount space_len = space_view_length64(space);
             for (CettaIndex i = 0; i < space_len; i++) {
-                Atom *row = space_view_get_at64(space, i);
-                if (!row || row->kind != ATOM_EXPR || row->expr.len != 4)
+                Atom *atom = space_view_get_at64(space, i);
+                if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 4)
                     continue;
-                if (!atom_is_symbol(row->expr.elems[0],
+                if (!atom_is_symbol(atom->expr.elems[0],
                                     "type-index-refinement"))
                     continue;
-                if (!atom_eq(row->expr.elems[1], ty->expr.elems[0])) continue;
-                Atom *idx = row->expr.elems[2];
+                if (!atom_eq(atom->expr.elems[1], ty->expr.elems[0])) continue;
+                Atom *idx = atom->expr.elems[2];
                 if (!(idx->kind == ATOM_GROUNDED &&
                       idx->ground.gkind == GV_INT) ||
                     idx->ground.ival < 0 ||
@@ -838,7 +838,7 @@ static HeTypeValidity check_type_refinements(Arena *a, Space *space,
                     if (stack != inline_stack) free(stack);
                     return HE_TYPE_INVALID;
                 }
-                Atom *predicate = row->expr.elems[3];
+                Atom *predicate = atom->expr.elems[3];
                 if (!space_has_unary_marker(
                         space, g_builtin_syms.type_level_function,
                         predicate)) {
@@ -1632,11 +1632,11 @@ static bool chain_index_build(ChainContext *ctx) {
     if (view_len > UINT32_MAX) return false;
     len = (uint32_t)view_len;
     for (uint32_t i = 0; i < len; i++) {
-        Atom *row = space_view_get_at64(ctx->space, i);
-        if (!row || row->kind != ATOM_EXPR || row->expr.len != 3) continue;
-        if (!atom_is_symbol_id(row->expr.elems[0], g_builtin_syms.colon)) continue;
-        Atom *term = row->expr.elems[1];
-        Atom *type = row->expr.elems[2];
+        Atom *atom = space_view_get_at64(ctx->space, i);
+        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3) continue;
+        if (!atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.colon)) continue;
+        Atom *term = atom->expr.elems[1];
+        Atom *type = atom->expr.elems[2];
         bool rule = is_arrow(type) &&
                     space_has_unary_marker(
                         ctx->space, g_builtin_syms.chaining_rule, term);
@@ -3333,9 +3333,9 @@ static Atom *chain_forward_step(Arena *a, Space *space, uint64_t *fuel,
     for (uint32_t i = 0; i < all.count; i++) {
         Atom *decl[3] = {atom_symbol(a, ":"), all.items[i].identity.proof,
                          all.items[i].identity.type};
-        Atom *row = atom_expr(a, decl, 3);
-        if (!space_contains_exact(space, row)) {
-            space_add(space, row);
+        Atom *atom = atom_expr(a, decl, 3);
+        if (!space_contains_exact(space, atom)) {
+            space_add(space, atom);
             added++;
         }
     }

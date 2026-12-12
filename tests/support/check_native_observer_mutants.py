@@ -24,7 +24,7 @@ PROFILES = {
     "filtered-unfiltered": (("filtered-match",), "fab934a00b8849bfd26051933016835d9fd48320d6c4ada19b609c992e5ed5f8"),
     "grouped-key-ignored": (("grouped-count",), "7ae2ced40a5324950c60a1a61e7add7e42ebbeda706aba1ef90404ed6bb9e478"),
     "grouped-absent-one": (("grouped-count",), "0ce4820d1b3093d7025ccb9d99b0ff58400e84177c01ccf4cf445a5bbf7f19a9"),
-    "listed-rows-dropped": (("listed-match",), "662a0aae7c5383cbe5b046f94c5b96cac65afb9c7a75f890cce6106fe40ba34c"),
+    "listed-facts-dropped": (("listed-match",), "662a0aae7c5383cbe5b046f94c5b96cac65afb9c7a75f890cce6106fe40ba34c"),
     "listed-bag-set": (("listed-match",), "01e10dc043b1675b6db75e29278b0d924ab14a451ef837dccd17ce08a572bb1b"),
     "frame-per-hole": (("open-join",), "d29c058dcf889331a7d4fafb3d70faae06b2f8d9164ffa3135c119d81a849e9f"),
     "guard-ignored": (("guard-batch",), "9d97ded9ebfd386bad72630715cddb8168203acbf923f6822d8d3b1b21f69176"),

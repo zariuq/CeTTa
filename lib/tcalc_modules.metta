@@ -18,9 +18,9 @@
 ; and the rules
 ;     L/i.ask  reads stage i-1 and makes (demand K(a))           premise i the call K(a) ~> t
 ;     L/i      reads stage i-1 and (value K(a) t), makes stage i
-;     L/i      reads stage i-1 and the row R(a), makes stage i     premise i the relation query R(a)
+;     L/i      reads stage i-1 and the atom R(a), makes stage i    premise i the relation query R(a)
 ;     L        reads stage n and makes (value J(p) r)
-; where stage 0 is (demand J(p)).  A relation's rows are rows of the store, given with the demands.
+; where stage 0 is (demand J(p)).  A relation's atoms are in the store, given with the demands.
 ; Every rule only reads and makes, so every run of the program reaches one store: the calls asked,
 ; transitively, each with every value the rules give it (a call with no value has none).
 ;
@@ -47,8 +47,8 @@
            (tcalc-module:judgments $rest (LCons $j $acc))))
       ($other (tcalc-module:judgments $rest $acc)))))
 
-; ---- relation names: their rows are rows of the store beside the reading's own (demand, value and
-; the stages L/i), so a relation named like one of those would read the reading's rows ----
+; ---- relation names: their atoms sit in the store beside the reading's own (demand, value and
+; the stages L/i), so a relation named like one of those would read the reading's atoms ----
 (= (tcalc-module:relations LNil $acc) $acc)
 (= (tcalc-module:relations (LCons $rule $rest) $acc)
    (case $rule
@@ -156,7 +156,7 @@
 (= (tcalc-module:stage $l $i $d $ts) (format-args "({}/{} {} {})" ($l $i $d $ts)))
 (= (tcalc-module:join $a $b) (if (== $a "") $b (format-args "{} {}" ($a $b))))
 
-; the rules of premises I.. given stage I-1's row text PREV and its targets text TS
+; the rules of premises I.. given stage I-1's atom text PREV and its targets text TS
 (= (tcalc-module:steps $l $i $d LNil $prev $ts $r)
    (let $rt (tcalc-module:text $r)
      (format-args "(rule {} (read {}) (make (value {} {})))\n" ($l $prev $d $rt))))
@@ -198,7 +198,7 @@
                        (Read (tcalc-module:steps $l 1 $d $all $first "" $r)))
                      (Refused $l "a variable used before any read binds it"))))))
       ((rewrite $l $c $ps $lhs $rhs $other) (Refused $l "a binding annotation"))
-      ($other (Refused "?" "a row other than a rewrite rule")))))
+      ($other (Refused "?" "a declaration other than a rewrite rule")))))
 
 ; (Rules TEXT REFUSED): the program's rules, and (LABEL REASON) per rule refused
 (= (tcalc-module:rules $js $rels LNil) (Rules "" LNil))
@@ -216,7 +216,7 @@
                 ($rels (tcalc-module:relations $rws LNil))
                 ((Rules $body $refused) (tcalc-module:rules $js $rels $rws)))
            (if (or (tcalc-module:member "demand" $rels) (tcalc-module:member "value" $rels))
-             (tcalc:module-refused "a relation named demand or value would read the reading's own rows" $rels)
+             (tcalc:module-refused "a relation named demand or value would read the reading's own atoms" $rels)
            (case $refused
              ((LNil (format-args "; module {}, theory {}, read by demand\n(store set)\n(step every)\n{}" ($name $theory $body)))
               ($some (tcalc:module-refused "rules the reading does not have" $some)))))))

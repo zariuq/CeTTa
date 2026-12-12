@@ -59,23 +59,23 @@ static bool source_policy_read(SourceFamilyPolicy *out, const PPABIV1Pack *pack,
     if (!filters) return false;
     bool ok = false;
     for (uint32_t i = 0u; i < count; ++i, list = list->expr.elems[2]) {
-        Atom *row = list->expr.elems[1];
-        bool reject = source_form(row, "reject-words", 2u);
-        bool complement = source_form(row, "maximal-except", 3u);
-        if (!reject && !complement && !source_form(row, "maximal-token", 3u)) goto done;
+        Atom *atom = list->expr.elems[1];
+        bool reject = source_form(atom, "reject-words", 2u);
+        bool complement = source_form(atom, "maximal-except", 3u);
+        if (!reject && !complement && !source_form(atom, "maximal-token", 3u)) goto done;
         uint32_t state = 0u;
-        while (state < pack->state_len && !atom_eq(pack->states[state].identity, row->expr.elems[1])) ++state;
+        while (state < pack->state_len && !atom_eq(pack->states[state].identity, atom->expr.elems[1])) ++state;
         if (state == pack->state_len) goto done;
         filters[i].state = pack->states[state].dense_id;
         filters[i].reject_words = reject;
         filters[i].complement = complement;
         if (reject) {
-            if (!source_words(row->expr.elems[2])) goto done;
-            filters[i].words = row->expr.elems[2];
+            if (!source_words(atom->expr.elems[2])) goto done;
+            filters[i].words = atom->expr.elems[2];
         } else {
-            if (!source_points(row->expr.elems[2]) || !source_words(row->expr.elems[3])) goto done;
-            filters[i].points = row->expr.elems[2];
-            filters[i].openers = row->expr.elems[3];
+            if (!source_points(atom->expr.elems[2]) || !source_words(atom->expr.elems[3])) goto done;
+            filters[i].points = atom->expr.elems[2];
+            filters[i].openers = atom->expr.elems[3];
         }
     }
     if (!atom_is_symbol(list, "LNil")) goto done;

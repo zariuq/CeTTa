@@ -9,8 +9,8 @@
 !(test (collapse (let %Undefined% (get-type (quote (confirmation-shared (confirmation-pattern $x)))) wrong)) ())
 (: confirmation-request (-> Number A))
 !(test (collapse (let $x (get-type (quote (confirmation-request $x))) $x)) (A))
-; Rows that repeat one declaration are one declaration, so the repeated
-; %Undefined% row confirms once.
+; Atoms that repeat one declaration are one declaration, so the repeated
+; %Undefined% atom confirms once.
 (: confirmation-mixed A)
 (: confirmation-mixed %Undefined%)
 (: confirmation-mixed B)

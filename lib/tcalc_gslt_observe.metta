@@ -1,5 +1,5 @@
 ; An observation of a GSLT module's runs: one declaration with parameters, written over the query
-; writer's program, its rows and halt, and answered by a run.  docs/tcalc.md, section 11
+; writer's program, its atoms and halt, and answered by a run.  docs/tcalc.md, section 11
 ; (Observations).
 ;
 ;   !(import! &self "lib/tcalc_gslt_observe.metta")
@@ -30,7 +30,7 @@
 ; search it was written under and why.
 ;
 ; An answer is returned on a prefix of the exploration when it is allowed for every completion of
-; that prefix.  Rows that, once made, stay (a target reached, k of them, a violation, a cycle that
+; that prefix.  Atoms that, once made, stay (a target reached, k of them, a violation, a cycle that
 ; avoids a target, a monitor's good or bad prefix) end the run by halt; an answer that needs the
 ; whole exploration (no, for may; yes, for invariant and must; all witnesses; a count; a normal form,
 ; which is the absence of any move; a formula's verdict on a run that ends or cycles before its
@@ -106,9 +106,9 @@
 ; the exploration: (origin X) the start, (seen X) every term reached, (after X) every term reached by
 ; a step, (oneStep X) the start's successors, (edge X Y) a step.  Under raw search a move is the query
 ; writer's: a rule's step or an equation's, so every spelling is reached and an equation move is a
-; transition; under canonical search the rows hold representatives and a transition is a rule's step
+; transition; under canonical search the atoms hold representatives and a transition is a rule's step
 ; between classes (equation moves stay within a class).  With a depth, the query writer's counted
-; reach rows, (frontier) once a term is reached with no move left to count.
+; reach atoms, (frontier) once a term is reached with no move left to count.
 (= (gslt:obs-explore-rules raw none)
    (LCons (tcrule obs/seed (LCons (read (seen (var 0))) (LCons (make (demand move (var 0))) LNil)))
    (LCons (tcrule obs/move (LCons (read (seen (var 0)) (answer move (var 0) (var 1))) (LCons (make (seen (var 1)) (after (var 1)) (edge (var 0) (var 1))) LNil)))
@@ -131,7 +131,7 @@
    (LCons (tcrule obs/start (LCons (read (start (var 0) (var 1)) (answer canonPlace (var 1) (var 2))) (LCons (make (origin (var 2))) LNil)))
    (LCons (tcrule obs/frontier (LCons (read (reach z (var 0))) (LCons (make (frontier)) LNil)))
      (gslt:obs-class-steps (reach (s (var 5)) (at (var 0) (var 1) (var 2))) (LCons (make (after (var 4)) (edge (at (var 0) (var 1) (var 2)) (var 4))) LNil)))))))
-; a rule's steps between classes from the rows SOURCE (at C T X) reads, and the start's: (oneStep R)
+; a rule's steps between classes from the atoms SOURCE (at C T X) reads, and the start's: (oneStep R)
 (= (gslt:obs-class-steps $source $made)
    (LCons (tcrule obs/step.ask (LCons (read $source) (LCons (make (demand step (var 2))) LNil)))
    (LCons (tcrule obs/step.canon (LCons (read $source (answer step (var 2) (var 3))) (LCons (make (demand canonPlace (at (var 0) (var 1) (var 3)))) LNil)))
@@ -139,12 +139,12 @@
    (LCons (tcrule obs/once (LCons (read (origin (at (var 0) (var 1) (var 2))) (answer step (var 2) (var 3)) (answer canonPlace (at (var 0) (var 1) (var 3)) (var 4)))
                              (LCons (make (oneStep (var 4))) LNil)))
    LNil)))))
-; the start rows of each exploration
-(= (gslt:obs-start-rows raw none $place) (LCons (origin $place) (LCons (seen $place) LNil)))
-(= (gslt:obs-start-rows canonical none $place) (LCons (startAt $place) LNil))
-(= (gslt:obs-start-rows raw (some $n) $place) (LCons (origin $place) (LCons (reach (gslt:numeral $n) $place) LNil)))
-(= (gslt:obs-start-rows canonical (some $n) $place) (LCons (start (gslt:numeral $n) $place) (LCons (demand canonPlace $place) LNil)))
-; the rows a target is read from: =>* and =>! every term reached, =>+ those reached by a move, =>1
+; the start atoms of each exploration
+(= (gslt:obs-start-atoms raw none $place) (LCons (origin $place) (LCons (seen $place) LNil)))
+(= (gslt:obs-start-atoms canonical none $place) (LCons (startAt $place) LNil))
+(= (gslt:obs-start-atoms raw (some $n) $place) (LCons (origin $place) (LCons (reach (gslt:numeral $n) $place) LNil)))
+(= (gslt:obs-start-atoms canonical (some $n) $place) (LCons (start (gslt:numeral $n) $place) (LCons (demand canonPlace $place) LNil)))
+; the atoms a target is read from: =>* and =>! every term reached, =>+ those reached by a move, =>1
 ; the start's successors (=>! keeps, at the run's end, the normal forms among them)
 (= (gslt:obs-via =>*) seen)
 (= (gslt:obs-via =>!) seen)
@@ -185,10 +185,10 @@
          (LCons (format-args "(rule obs/hit.{} (read ({} (at $obsBound $obsType {}))) (make (hit {} (at $obsBound $obsType {}))))"
                   ($i (gslt:obs-via $arrow) $text $i $text)) $rest))
         ($o $rest)))))
-; the rows a target asks: the representative of its place
-(= (gslt:obs-target-rows $search LNil) LNil)
-(= (gslt:obs-target-rows $search (LCons $t $ts))
-   (let $rest (gslt:obs-target-rows $search $ts)
+; the atoms a target asks: the representative of its place
+(= (gslt:obs-target-atoms $search LNil) LNil)
+(= (gslt:obs-target-atoms $search (LCons $t $ts))
+   (let $rest (gslt:obs-target-atoms $search $ts)
      (case $t
        (((placed term $p) (if (== $search raw) $rest (LCons (demand canonPlace $p) $rest)))
         ((placed class $p2) (LCons (demand canonPlace $p2) $rest))
@@ -196,8 +196,8 @@
 ; the targets read in the module's notation: (placed KIND PLACE), a pattern kept as its text
 (= (gslt:obs-place $reader $lang $sort $t)
    (case $t
-     (((term $x) (placed term (gslt:place-row LNil (tbase $sort) (gslt:read-term $reader $lang $x))))
-      ((class $x2) (placed class (gslt:place-row LNil (tbase $sort) (gslt:read-term $reader $lang $x2))))
+     (((term $x) (placed term (gslt:place-term LNil (tbase $sort) (gslt:read-term $reader $lang $x))))
+      ((class $x2) (placed class (gslt:place-term LNil (tbase $sort) (gslt:read-term $reader $lang $x2))))
       ((pattern $p) (placed pattern $p))
       (branching (placed branching none))
       (normal-form (placed normal-form none)))))
@@ -356,7 +356,7 @@
             (LCons (cons-atom read (gslt:list-to-tuple (LCons (mon $q (var 0)) (LCons (edge (var 0) (var 1)) (gslt:ltl-literals $atoms $case (var 1))))))
               (LCons (make (mon (gslt:ltl-at $op $q $case) (var 1))) LNil)))
      (gslt:ltl-step-cases $op $atoms $q $cases (+ $k 1))))
-; the halt rows: each a row that, once made, stays, and fixes the answer for every run that
+; the halt atoms: each an atom that, once made, stays, and fixes the answer for every run that
 ; continues the one that made it
 (= (gslt:obs-at-end $arrow $placed) (or (== $arrow =>!) (gslt:obs-has-normal-form $placed)))
 (= (gslt:obs-has-normal-form LNil) False)
@@ -382,10 +382,10 @@
          ((none (Chose canonical "admitted: every equation oriented, every critical pair joined, every overlap covered"))
           ((some (Refusal $class $name))
            (if (== $fuel none)
-               (ObsRefused "a module observed raw, its search by representatives refused, with no fuel" (row $class $name))
+               (ObsRefused "a module observed raw, its search by representatives refused, with no fuel" (refusal $class $name))
                (Chose raw (format-args "the search by representatives refused: {} {}" ((gslt:refusal-reason $class) $name)))))))))
 (= (gslt:obs-fuel $fuel) (if (== $fuel none) 1000000 $fuel))
-; the rows a target is read from: the arrow's, but every term reached where a monitor reads the
+; the atoms a target is read from: the arrow's, but every term reached where a monitor reads the
 ; targets as properties of the terms of a run (an invariant over several targets each, a formula)
 (= (gslt:obs-hit-arrow $modality $several $formula $arrow)
    (if (or (and (== $modality invariant) $several) (not (== $formula none))) =>* $arrow))
@@ -406,7 +406,7 @@
                (((Ok $clauses)
                  (case (gslt:demand-rules 0 $clauses LNil)
                    (((Rules $rules)
-                     (let* (($place (gslt:place-row LNil (tbase $sort) (gslt:read-term $reader $lang $start)))
+                     (let* (($place (gslt:place-term LNil (tbase $sort) (gslt:read-term $reader $lang $start)))
                             ($monitor
                               (if (not (== $formula none))
                                   (case $formula (((some $f) (gslt:ltl-rules $search $f $ours-placed)) ($o LNil)))
@@ -417,16 +417,16 @@
                             ($ours (gslt:append (gslt:obs-explore-rules $search $d)
                                    (gslt:append (gslt:obs-hit-rules $search (gslt:obs-hit-arrow $modality $several $formula $arrow) 1 $placed)
                                    (gslt:append (gslt:obs-certificate-rules $na $cardinality) $monitor))))
-                            ($rows (gslt:append (gslt:obs-start-rows $search $d $place)
-                                   (gslt:append (gslt:obs-target-rows $search $placed) (gslt:relation-rows $reader $lang $relations))))
-                            ($ranks (gslt:rank-rows $compiled-search (gslt:append $clauses (LCons $place (gslt:append $placed $rows)))))
+                            ($atoms (gslt:append (gslt:obs-start-atoms $search $d $place)
+                                   (gslt:append (gslt:obs-target-atoms $search $placed) (gslt:relation-facts $reader $lang $relations))))
+                            ($ranks (gslt:rank-facts $compiled-search (gslt:append $clauses (LCons $place (gslt:append $placed $atoms)))))
                             ($lines (gslt:rules-text-onto (gslt:append (gslt:reverse $rules) $ours) LNil)))
                        (Text (format-args "; observation: search {}, {}\n(store set)\n(step every)\n(budget {})\n{}\n{}\n{}"
                                ($search $why (gslt:obs-fuel $fuel)
                                 (gslt:lines-text (gslt:obs-halts $modality $combine $arrow $cardinality $returned $ours-placed $formula))
                                 (gslt:join-lines (gslt:reverse $lines))
                                 (gslt:lines-text (gslt:append (gslt:obs-pattern-lines (gslt:obs-hit-arrow $modality $several $formula $arrow) 1 $placed)
-                                                 (gslt:append (gslt:repr-lines $rows) $ranks)))))
+                                                 (gslt:append (gslt:repr-lines $atoms) $ranks)))))
                              $search)))
                     ((Unmoded $key) (tcalc:gslt-refused "a clause that is not moded" $key)))))
                 ((Refusal $class $name) (gslt:refusal $class $name))))))
@@ -480,39 +480,39 @@
 
 (= (gslt:obs-with-search (Obs $t $c $m $a $d $f $k $r $given $l) $search) (Obs $t $c $m $a $d $f $k $r $search $l))
 
-; ---- the run and its rows ----
-; (Ran ROWS FINISHED HALTED): the outcome's rows, whether the run finished within its fuel, and
-; whether a halt row ended it
+; ---- the run and its atoms ----
+; (Ran OUTCOME FINISHED HALTED): the outcome's atoms, whether the run finished within its fuel, and
+; whether a halt atom ended it
 (= (gslt:obs-run $text)
    (let $program (parse (str:concat "(" (str:concat (gslt:obs-after-first-line $text) ")")))
      (gslt:obs-ran (gslt:tuple-list (tcalc:outcomes (quote $program) "")))))
 (= (gslt:obs-after-first-line $text)
    (let ($first $rest) (decons-atom (str:split "\n" $text)) (str:join "\n" $rest)))
 (= (gslt:obs-ran $items) (gslt:obs-ran-from $items LNil False))
-(= (gslt:obs-ran-from LNil $rows $finished) (Ran $rows $finished (gslt:obs-halted $rows)))
-(= (gslt:obs-ran-from (LCons $item $rest) $rows $finished)
+(= (gslt:obs-ran-from LNil $outcome $finished) (Ran $outcome $finished (gslt:obs-halted $outcome)))
+(= (gslt:obs-ran-from (LCons $item $rest) $outcome $finished)
    (let ($head $tail) (decons-atom $item)
      (if (== $head outcome) (gslt:obs-ran-from $rest (gslt:tuple-list $tail) $finished)
-     (if (== $head explored) (gslt:obs-ran-from $rest $rows (gslt:member (finished true) (gslt:tuple-list $tail)))
-         (gslt:obs-ran-from $rest $rows $finished)))))
-(= (gslt:obs-halted $rows)
-   (or (gslt:member (hitAny) $rows) (or (gslt:member (hitAll) $rows) (or (gslt:member (hitK) $rows) (or (gslt:member (mustFails) $rows)
-     (or (gslt:member (metAll) $rows) (or (gslt:member (ltlAccept) $rows) (gslt:member (ltlReject) $rows))))))))
+     (if (== $head explored) (gslt:obs-ran-from $rest $outcome (gslt:member (finished true) (gslt:tuple-list $tail)))
+         (gslt:obs-ran-from $rest $outcome $finished)))))
+(= (gslt:obs-halted $outcome)
+   (or (gslt:member (hitAny) $outcome) (or (gslt:member (hitAll) $outcome) (or (gslt:member (hitK) $outcome) (or (gslt:member (mustFails) $outcome)
+     (or (gslt:member (metAll) $outcome) (or (gslt:member (ltlAccept) $outcome) (gslt:member (ltlReject) $outcome))))))))
 ; B's targets numbered after A's: their hits renumbered from 1, A's dropped; the run read as ended
-(= (gslt:obs-shift $na (Ran $rows $finished $halted) $ended)
-   (Ran (gslt:obs-shift-rows $na $rows) $finished False))
-(= (gslt:obs-shift-rows $na LNil) LNil)
-(= (gslt:obs-shift-rows $na (LCons $r $rs))
-   (let $rest (gslt:obs-shift-rows $na $rs)
+(= (gslt:obs-shift $na (Ran $outcome $finished $halted) $ended)
+   (Ran (gslt:obs-shift-atoms $na $outcome) $finished False))
+(= (gslt:obs-shift-atoms $na LNil) LNil)
+(= (gslt:obs-shift-atoms $na (LCons $r $rs))
+   (let $rest (gslt:obs-shift-atoms $na $rs)
      (case $r
        (((hit $i $x) (if (> $i $na) (LCons (hit (- $i $na) $x) $rest) $rest))
         ((hitAny) $rest) ((hitAll) $rest) ((hitK) $rest) ((mustFails) $rest) ((metAll) $rest) ((ltlAccept) $rest) ((ltlReject) $rest)
         ($o (LCons $r $rest))))))
-(= (gslt:obs-rows-of $head LNil) LNil)
-(= (gslt:obs-rows-of $head (LCons $r $rs))
+(= (gslt:obs-atoms-of $head LNil) LNil)
+(= (gslt:obs-atoms-of $head (LCons $r $rs))
    (if (== (get-metatype $r) Expression)
-       (let ($h $t) (decons-atom $r) (if (== $h $head) (LCons $r (gslt:obs-rows-of $head $rs)) (gslt:obs-rows-of $head $rs)))
-       (gslt:obs-rows-of $head $rs)))
+       (let ($h $t) (decons-atom $r) (if (== $h $head) (LCons $r (gslt:obs-atoms-of $head $rs)) (gslt:obs-atoms-of $head $rs)))
+       (gslt:obs-atoms-of $head $rs)))
 (= (gslt:obs-term $place) (case $place (((at $c $t $x) $x) ($o $place))))
 (= (gslt:obs-terms LNil) LNil)
 (= (gslt:obs-terms (LCons $p $ps)) (LCons (gslt:obs-term $p) (gslt:obs-terms $ps)))
@@ -522,12 +522,12 @@
 ; the terms whose moves were asked and that have none: the normal forms, known at the run's end
 (= (gslt:obs-moved LNil) LNil)
 (= (gslt:obs-moved (LCons (answer $rel $x $y) $rs)) (LCons $x (gslt:obs-moved $rs)))
-(= (gslt:obs-normal-forms raw $rows)
-   (let* (($asked (gslt:obs-asked move (gslt:obs-rows-of demand $rows))) ($moved (gslt:obs-moved (gslt:obs-answers-of move $rows))))
+(= (gslt:obs-normal-forms raw $outcome)
+   (let* (($asked (gslt:obs-asked move (gslt:obs-atoms-of demand $outcome))) ($moved (gslt:obs-moved (gslt:obs-answers-of move $outcome))))
      (gslt:obs-without $asked $moved)))
-(= (gslt:obs-normal-forms canonical $rows)
-   (let* (($asked (gslt:obs-asked step (gslt:obs-rows-of demand $rows))) ($moved (gslt:obs-moved (gslt:obs-answers-of step $rows))))
-     (gslt:obs-places-of (gslt:obs-firsts (gslt:obs-rows-of seen $rows)) (gslt:obs-without $asked $moved))))
+(= (gslt:obs-normal-forms canonical $outcome)
+   (let* (($asked (gslt:obs-asked step (gslt:obs-atoms-of demand $outcome))) ($moved (gslt:obs-moved (gslt:obs-answers-of step $outcome))))
+     (gslt:obs-places-of (gslt:obs-firsts (gslt:obs-atoms-of seen $outcome)) (gslt:obs-without $asked $moved))))
 (= (gslt:obs-places-of LNil $terms) LNil)
 (= (gslt:obs-places-of (LCons $p $ps) $terms) (if (gslt:member (gslt:obs-term $p) $terms) (LCons $p (gslt:obs-places-of $ps $terms)) (gslt:obs-places-of $ps $terms)))
 (= (gslt:obs-asked $rel LNil) LNil)
@@ -538,15 +538,15 @@
 (= (gslt:obs-without LNil $ys) LNil)
 (= (gslt:obs-without (LCons $x $xs) $ys) (if (gslt:member $x $ys) (gslt:obs-without $xs $ys) (LCons $x (gslt:obs-without $xs $ys))))
 (= (gslt:obs-dedup $xs) (gslt:dedup $xs))
-; the hits that count: (hit I X) rows, and under =>! or a normal-form target the normal forms among
+; the hits that count: (hit I X) atoms, and under =>! or a normal-form target the normal forms among
 ; the terms the arrow reads (a normal-form target is every normal form)
-(= (gslt:obs-hits $search $arrow $placed $rows)
-   (let* (($nf (gslt:obs-normal-forms $search $rows))
-          ($hits (gslt:obs-rows-of hit $rows))
-          ($marked (gslt:obs-normal-hits 1 $placed $nf (gslt:obs-via-rows $arrow $rows))))
+(= (gslt:obs-hits $search $arrow $placed $outcome)
+   (let* (($nf (gslt:obs-normal-forms $search $outcome))
+          ($hits (gslt:obs-atoms-of hit $outcome))
+          ($marked (gslt:obs-normal-hits 1 $placed $nf (gslt:obs-via-atoms $arrow $outcome))))
      (gslt:append $marked (if (== $arrow =>!) (gslt:obs-hits-in $hits $nf) $hits))))
-(= (gslt:obs-via-rows $arrow $rows)
-   (gslt:obs-firsts (gslt:obs-rows-of (gslt:obs-via $arrow) $rows)))
+(= (gslt:obs-via-atoms $arrow $outcome)
+   (gslt:obs-firsts (gslt:obs-atoms-of (gslt:obs-via $arrow) $outcome)))
 (= (gslt:obs-firsts LNil) LNil)
 (= (gslt:obs-firsts (LCons $r $rs)) (case $r ((($h $x) (LCons $x (gslt:obs-firsts $rs))) ($o (gslt:obs-firsts $rs)))))
 (= (gslt:obs-normal-hits $i LNil $nf $via) LNil)
@@ -601,31 +601,31 @@
 (= (gslt:obs-first-in LNil $ys) none)
 (= (gslt:obs-first-in (LCons $x $xs) $ys) (if (gslt:member $x $ys) (some $x) (gslt:obs-first-in $xs $ys)))
 ; the answer of an observation from its run
-(= (gslt:obs-answer (Obs $targets $combine $modality $arrow $depth $fuel $cardinality $returned $search $formula) (Ran $rows $finished $halted))
+(= (gslt:obs-answer (Obs $targets $combine $modality $arrow $depth $fuel $cardinality $returned $search $formula) (Ran $outcome $finished $halted))
    (let* (($placed (gslt:obs-placed-kinds $targets))
           ($several (and (== $combine all) (> (gslt:length $targets) 1)))
-          ($hits (gslt:obs-hits $search (gslt:obs-hit-arrow $modality $several $formula $arrow) $placed $rows))
+          ($hits (gslt:obs-hits $search (gslt:obs-hit-arrow $modality $several $formula $arrow) $placed $outcome))
           ($states (gslt:obs-dedup (gslt:obs-hit-states $hits)))
-          ($edges (gslt:obs-edges (gslt:obs-rows-of edge $rows)))
-          ($origin (case (gslt:obs-firsts (gslt:obs-rows-of origin $rows)) (((LCons $o $os) $o) (LNil none))))
+          ($edges (gslt:obs-edges (gslt:obs-atoms-of edge $outcome)))
+          ($origin (case (gslt:obs-firsts (gslt:obs-atoms-of origin $outcome)) (((LCons $o $os) $o) (LNil none))))
           ($bounded (case $modality (((bounded $n) True) ($m False))))
-          ($complete (and $finished (or $bounded (not (gslt:member (frontier) $rows)))))
+          ($complete (and $finished (or $bounded (not (gslt:member (frontier) $outcome)))))
           ($bound (if $finished (bound depth) (bound fuel)))
           ($reached (if (== $combine any) (not (== $states LNil)) (gslt:obs-every-index 1 (gslt:length $targets) (gslt:obs-hit-indices $hits)))))
      (if (not (== $formula none))
-         (case $formula (((some $f) (gslt:ltl-answer $f (if $bounded may $modality) $search $rows $hits $edges $origin $complete $bound $returned $bounded))))
+         (case $formula (((some $f) (gslt:ltl-answer $f (if $bounded may $modality) $search $outcome $hits $edges $origin $complete $bound $returned $bounded))))
      (case $modality
        ((invariant
          (if $several
-             (if (gslt:member (metAll) $rows) (gslt:obs-returned no $returned (gslt:obs-firsts (gslt:obs-rows-of violation $rows)) $edges $origin first)
+             (if (gslt:member (metAll) $outcome) (gslt:obs-returned no $returned (gslt:obs-firsts (gslt:obs-atoms-of violation $outcome)) $edges $origin first)
                  (if $complete (gslt:obs-returned yes $returned LNil $edges $origin first) (observed unknown $bound)))
              (if (not (== $states LNil)) (gslt:obs-returned no $returned $states $edges $origin $cardinality)
                  (if $complete (gslt:obs-returned yes $returned LNil $edges $origin $cardinality) (observed unknown $bound)))))
         (must
-         (if (gslt:member (mustFails) $rows)
-             (gslt:obs-returned no $returned (gslt:obs-escapes (gslt:obs-rows-of escapes $rows)) $edges $origin first)
+         (if (gslt:member (mustFails) $outcome)
+             (gslt:obs-returned no $returned (gslt:obs-escapes (gslt:obs-atoms-of escapes $outcome)) $edges $origin first)
              (if $complete
-                 (case (gslt:obs-must-groups-fail (if $several (gslt:obs-groups 1 $hits (gslt:length $targets)) (LCons $states LNil)) $edges $origin $arrow (gslt:obs-normal-forms $search $rows))
+                 (case (gslt:obs-must-groups-fail (if $several (gslt:obs-groups 1 $hits (gslt:length $targets)) (LCons $states LNil)) $edges $origin $arrow (gslt:obs-normal-forms $search $outcome))
                    (((some $x) (gslt:obs-returned no $returned (LCons $x LNil) $edges $origin first))
                     (none (gslt:obs-returned yes $returned LNil $edges $origin first))))
                  (observed unknown $bound))))
@@ -662,25 +662,25 @@
 ; run that ends or cycles where the formula holds on it; must, no at a rejecting state reached (a
 ; bad prefix), or at the run's end a run that ends or cycles where it fails; the product of the
 ; explored terms and the monitor, at the run's end, from the atoms each term holds
-(= (gslt:ltl-answer (Formula $neg $op $atoms) $modality $search $rows $hits $edges $origin $complete $bound $returned $bounded)
+(= (gslt:ltl-answer (Formula $neg $op $atoms) $modality $search $outcome $hits $edges $origin $complete $bound $returned $bounded)
    (let* (($accept (gslt:ltl-accept $neg)) ($reject (gslt:ltl-reject $neg)))
-     (if (and (== $modality may) (gslt:member (ltlAccept) $rows))
-         (gslt:obs-returned yes $returned (gslt:obs-decided $accept $rows) $edges $origin first)
-     (if (and (== $modality must) (gslt:member (ltlReject) $rows))
-         (gslt:obs-returned no $returned (gslt:obs-decided $reject $rows) $edges $origin first)
+     (if (and (== $modality may) (gslt:member (ltlAccept) $outcome))
+         (gslt:obs-returned yes $returned (gslt:obs-decided $accept $outcome) $edges $origin first)
+     (if (and (== $modality must) (gslt:member (ltlReject) $outcome))
+         (gslt:obs-returned no $returned (gslt:obs-decided $reject $outcome) $edges $origin first)
      (if (not $complete) (observed unknown $bound)
          (let* (($start (gslt:ltl-node $op wait $origin $hits $atoms))
                 ($nodes (gslt:ltl-explore $op $atoms $hits $edges (LCons $start LNil) (LCons $start LNil)))
-                ($nf (gslt:obs-normal-forms $search $rows))
+                ($nf (gslt:obs-normal-forms $search $outcome))
                 ($holds (gslt:ltl-runs $op $neg $atoms $hits $edges $nodes $nodes $nf True $bounded))
                 ($fails (gslt:ltl-runs $op $neg $atoms $hits $edges $nodes $nodes $nf False $bounded)))
            (if (== $modality may)
                (case $holds (((some $x) (gslt:obs-returned yes $returned (LCons $x LNil) $edges $origin first)) (none (gslt:obs-returned no $returned LNil $edges $origin first))))
                (case $fails (((some $x2) (gslt:obs-returned no $returned (LCons $x2 LNil) $edges $origin first)) (none (gslt:obs-returned yes $returned LNil $edges $origin first)))))))))))
-(= (gslt:obs-decided $q $rows) (gslt:obs-decided-of $q (gslt:obs-rows-of mon $rows)))
+(= (gslt:obs-decided $q $outcome) (gslt:obs-decided-of $q (gslt:obs-atoms-of mon $outcome)))
 (= (gslt:obs-decided-of $q LNil) LNil)
 (= (gslt:obs-decided-of $q (LCons (mon $q2 $x) $ms)) (if (== $q2 $q) (LCons $x (gslt:obs-decided-of $q $ms)) (gslt:obs-decided-of $q $ms)))
-; the atoms' truth at a term, from the rows (hit I X)
+; the atoms' truth at a term, from the hits (hit I X)
 (= (gslt:ltl-truth $i $x $hits) (gslt:member (hit $i $x) $hits))
 (= (gslt:ltl-node $op $q $x $hits $atoms)
    (Node (gslt:ltl-delta $op $q (gslt:ltl-truth 1 $x $hits) (gslt:ltl-truth (if (gslt:ltl-two $atoms) 2 1) $x $hits)) $x))

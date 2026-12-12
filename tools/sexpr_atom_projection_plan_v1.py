@@ -126,15 +126,15 @@ def reader_node_labels(reader: schema.Presentation) -> set[str]:
 def load_profile(
     projection: schema.Presentation, profile_name: str
 ) -> Profile:
-    rows = [
-        row
-        for row in facts(projection, "sexpr-atom-profile", 8)
-        if symbol(row[0], "projection profile") == profile_name
+    profile_facts = [
+        fact
+        for fact in facts(projection, "sexpr-atom-profile", 8)
+        if symbol(fact[0], "projection profile") == profile_name
     ]
-    if len(rows) != 1:
+    if len(profile_facts) != 1:
         raise PlanError(f"{profile_name}: expected exactly one profile fact")
-    row = rows[0]
-    return Profile(profile_name, *(symbol(value, profile_name) for value in row[1:]))
+    fact = profile_facts[0]
+    return Profile(profile_name, *(symbol(value, profile_name) for value in fact[1:]))
 
 
 def compile_plan(
@@ -151,12 +151,12 @@ def compile_plan(
 
     compiled_rules: list[schema.SExpr] = []
     source_labels: set[str] = set()
-    for row in facts(projection, "sexpr-atom-rule", 4):
-        if symbol(row[0], "atom-rule profile") != profile_name:
+    for fact in facts(projection, "sexpr-atom-rule", 4):
+        if symbol(fact[0], "atom-rule profile") != profile_name:
             continue
-        source = symbol(row[1], "atom-rule source")
-        output_kind = symbol(row[2], "atom-rule output kind")
-        text_mode = symbol(row[3], "atom-rule text mode")
+        source = symbol(fact[1], "atom-rule source")
+        output_kind = symbol(fact[2], "atom-rule output kind")
+        text_mode = symbol(fact[3], "atom-rule text mode")
         if output_kind not in {"symbol", "string"}:
             raise PlanError(f"{source}: unsupported output kind {output_kind}")
         if text_mode not in {"raw", "decoded", "decoded-quoted"}:
@@ -173,12 +173,12 @@ def compile_plan(
             )
         )
 
-    for row in facts(projection, "sexpr-variable-rule", 4):
-        if symbol(row[0], "variable-rule profile") != profile_name:
+    for fact in facts(projection, "sexpr-variable-rule", 4):
+        if symbol(fact[0], "variable-rule profile") != profile_name:
             continue
-        source = symbol(row[1], "variable-rule source")
-        text_mode = symbol(row[2], "variable-rule text mode")
-        anonymous = symbol(row[3], "variable-rule anonymous policy")
+        source = symbol(fact[1], "variable-rule source")
+        text_mode = symbol(fact[2], "variable-rule text mode")
+        anonymous = symbol(fact[3], "variable-rule anonymous policy")
         if text_mode != "raw":
             raise PlanError(f"{source}: v1 variable text must be raw")
         if anonymous != "no-anonymous":
@@ -197,11 +197,11 @@ def compile_plan(
 
     compiled_wrappers: list[schema.SExpr] = []
     wrapper_labels: set[str] = set()
-    for row in facts(projection, "sexpr-wrapper-map", 4):
-        if symbol(row[0], "wrapper-map profile") != profile_name:
+    for fact in facts(projection, "sexpr-wrapper-map", 4):
+        if symbol(fact[0], "wrapper-map profile") != profile_name:
             continue
-        label = symbol(row[1], "wrapper-map label")
-        default = symbol(row[2], "wrapper-map default")
+        label = symbol(fact[1], "wrapper-map label")
+        default = symbol(fact[2], "wrapper-map default")
         if default not in {"identity", "reject"}:
             raise PlanError(f"{label}: unsupported wrapper-map default")
         if label in wrapper_labels:
@@ -209,7 +209,7 @@ def compile_plan(
         wrapper_labels.add(label)
         mappings: list[schema.SExpr] = []
         seen_inputs: set[int] = set()
-        for mapping in decode_list(row[3], f"{label} codepoint map"):
+        for mapping in decode_list(fact[3], f"{label} codepoint map"):
             items = form(mapping, f"{label} codepoint map")
             if len(items) != 3 or symbol(items[0], label) != "sexpr-codepoint-map":
                 raise PlanError(f"{label}: malformed codepoint map")
@@ -234,14 +234,14 @@ def compile_plan(
             )
         )
 
-    for row in facts(projection, "sexpr-wrapper-hex", 6):
-        if symbol(row[0], "wrapper-hex profile") != profile_name:
+    for fact in facts(projection, "sexpr-wrapper-hex", 6):
+        if symbol(fact[0], "wrapper-hex profile") != profile_name:
             continue
-        label = symbol(row[1], "wrapper-hex label")
+        label = symbol(fact[1], "wrapper-hex label")
         if label in wrapper_labels:
             raise PlanError(f"duplicate text wrapper {label}")
         wrapper_labels.add(label)
-        numbers = row[2:]
+        numbers = fact[2:]
         if any(not isinstance(value, int) for value in numbers):
             raise PlanError(f"{label}: hex bounds must be integers")
         min_digits, max_digits, max_value, radix = numbers

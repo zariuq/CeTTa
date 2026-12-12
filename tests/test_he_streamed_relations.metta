@@ -1,6 +1,6 @@
 ; Calls that may stream their answers, and the boundaries that keep a call on
 ; the completed path: unmatched calls, typed heads, Empty and errors beside
-; answers, stored rows with variables and numbers compared by value.
+; answers, stored atoms with variables and numbers compared by value.
 
 (edge a b)
 (edge b c)

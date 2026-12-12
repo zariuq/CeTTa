@@ -4,7 +4,7 @@
 Each ordinary source runs twice through (lang:load CHR):
   * query posting: lang:eval over an empty Space, the source query posted;
   * capture posting: the source query is removed and its constraints are
-    rows of a fresh Space, in query order; lang:run transforms that Space.
+    atoms of a fresh Space, in query order; lang:run transforms that Space.
 Both final stores are compared as multisets with SWI-Prolog library(chr)
 running the original source under the refined profile (optimise off).
 The reference runs only in this test; lang calls launch no subprocess.
@@ -124,7 +124,7 @@ def prolog_constraint(term):
     raise ValueError('not a constraint: ' + repr(term))
 
 
-# ---- MeTTa output rows
+# ---- MeTTa output atoms
 # The output codec chooses strings for truth names, empty names and NUL;
 # input strings and symbols both denote C0 atom names.
 def symbol_name(name):
@@ -218,17 +218,17 @@ def main():
         if expected['status'] == 'completed':
             expected_store = Counter(prolog_constraint(t) for t in prolog_term(expected['store'])[1])
         program, queries = split_query(text)
-        # The query's constraints, in order, as rows of the capture Space.
-        rows = []
+        # The query's constraints, in order, as atoms of the capture Space.
+        atoms = []
         for query in queries:
             body = query.strip()[2:].strip().rstrip('.')
             parsed = prolog_term('[' + body + ']')[1]
-            rows += [prolog_constraint(t) for t in parsed if t != ('atom', 'true')]
-        space_rows = ' '.join(f'($_ (add-atom $space ({" ".join([metta_text(row[0]), *map(metta_atom, row[1:])])})))' for row in rows)
+            atoms += [prolog_constraint(t) for t in parsed if t != ('atom', 'true')]
+        space_atoms = ' '.join(f'($_ (add-atom $space ({" ".join([metta_text(atom[0]), *map(metta_atom, atom[1:])])})))' for atom in atoms)
         workload = directory / 'lang.metta'
         workload.write_text(f'''!(import! &self lang)
 !(println! (QueryPosting (lang:eval (lang:load CHR) (new-space) {raw(text)})))
-!(let* (($space (new-space)) {space_rows}
+!(let* (($space (new-space)) {space_atoms}
         ($done (lang:run (lang:load CHR) $space {raw(program)})))
    (println! (CapturePosting $done (collapse (get-atoms $space)))))
 ''')
@@ -247,7 +247,7 @@ def main():
             outcome = outputs[label][0]
             if isinstance(outcome, list) and outcome and outcome[0] == 'LangCompleteV1':
                 store = outputs[label][1] if label == 'CapturePosting' else outcome[1]
-                return ('completed', Counter(metta_constraint(row) for row in store))
+                return ('completed', Counter(metta_constraint(atom) for atom in store))
             if outcome == 'LangGuestFailureV1':
                 return ('failed', None)
             if isinstance(outcome, list) and outcome and outcome[0] == 'LangGuestFaultV1':

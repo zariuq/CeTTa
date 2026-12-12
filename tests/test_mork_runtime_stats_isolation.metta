@@ -2,7 +2,7 @@
 !(import! &self mork)
 
 !(reset-runtime-stats!)
-!(bind! &rows
+!(bind! &atoms
    (collapse
      (let $xs (eval (list:range 500))
        (let $i (superpose $xs)

@@ -74,7 +74,7 @@
    (let
      (gslt:result:MM0TextualEnvironmentFromAstV1:1000
        MM0AcceptedV1 $environment $history)
-     (gslt:mode:MM0TextualEnvironmentFromAstV1:1000 $ast)
+     (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)
      MM0TermEnvironmentSWIAcceptedV1))
 
 !(let* (($set (mm0:term-swi:name:set))
@@ -88,7 +88,7 @@
        (MM0RefusedPureTermTargetV1
          (NatSuccV1 NatZeroV1) $constant $set)
        $environment $history)
-     (gslt:mode:MM0TextualEnvironmentFromAstV1:1000 $ast)
+     (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)
      MM0TermEnvironmentSWIPureTargetRefusedV1))
 
 !(let* (($name (mm0:term-swi:name:all))
@@ -98,6 +98,6 @@
    (let
      (gslt:result:MM0ValidateTermSignatureV1:111110
        (MM0CheckAcceptedV1 $signature))
-     (gslt:mode:MM0ValidateTermSignatureV1:111110
+     (gslt:fn:MM0ValidateTermSignatureV1:111110
        NatZeroV1 $name $sorts $binders $arrow)
      MM0TermEnvironmentSWIDependentSignatureAcceptedV1))

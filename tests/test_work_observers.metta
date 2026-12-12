@@ -49,7 +49,7 @@
    (let $a (work-exists $h)
      (let $b (work-exists $h)
        (let $c (work-count $h) ($a $b $c (collapse (match &self (touched 9) yes)))))))
-; An effectful template is interpreted normally, not treated as one row per result.
+; An effectful template is interpreted normally, not treated as one atom per result.
 !(let $h (work-new (match &self (p $x) (touch $x)))
    (let $a (work-count $h)
      (let $touched (collapse (match &self (touched $v) $v))

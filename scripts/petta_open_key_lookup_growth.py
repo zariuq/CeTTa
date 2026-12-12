@@ -7,7 +7,7 @@ rules, a key is built from the rule's head with cons-atom, and that key's
 rules and fact are looked up, as SupplyNet's exact library does.  The program
 runs at n and at 2n, and the space's reads are counted: the reads opened
 (space-occurrence-cursor-open) and the rows they offer to unification
-(space-occurrence-cursor-row).  The rows per read is the work the index leaves
+(space-occurrence-cursor-occurrence).  The rows per read is the work the index leaves
 to unification.  The gate fails only on its growth class (a ratio of at least
 1.5 at 2n where it must be flat), never on a count, and the counts depend
 neither on time nor on load.
@@ -93,7 +93,7 @@ def run(binary: str, work: Path, name: str, n: int) -> tuple[int, int]:
                            f"expected {expected}")
     found = counters(completed.stderr)
     opened = found.get("space-occurrence-cursor-open")
-    rows = found.get("space-occurrence-cursor-row")
+    rows = found.get("space-occurrence-cursor-occurrence")
     if not opened or rows is None:
         raise RuntimeError(f"{name} at {n}: the space's read counters are "
                            "absent (a build without runtime stats?)")

@@ -1,4 +1,4 @@
-"""Measure native replacement of a single row while its payload stays fixed."""
+"""Measure native replacement of a single atom while its payload stays fixed."""
 
 import argparse
 from pathlib import Path
@@ -10,13 +10,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def program(width, steps):
     payload = "(" + " ".join(f"(cell {i})" for i in range(width)) + ")"
-    source = ["!(bind! &rows (new-space))", f"!(add-atom &rows (state 0 {payload}))"]
+    source = ["!(bind! &atoms (new-space))", f"!(add-atom &atoms (state 0 {payload}))"]
     for i in range(steps):
         # Increment only the small field. No interpreter or per-step program
         # compilation is needed to reproduce the large-state transport.
-        source.append(f"!(let $_ (transform &rows (take (state {i} $payload)) "
-                      f"(state {i + 1} $payload) &rows) (empty))")
-    source.append("!(contents (collapse (match &rows $row $row)))")
+        source.append(f"!(let $_ (transform &atoms (take (state {i} $payload)) "
+                      f"(state {i + 1} $payload) &atoms) (empty))")
+    source.append("!(contents (collapse (match &atoms $a $a)))")
     return "\n".join(source) + "\n", f"(contents ((state {steps} {payload})))"
 
 

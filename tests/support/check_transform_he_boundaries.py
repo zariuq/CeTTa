@@ -61,9 +61,9 @@ def main():
         ('source error prevents take', setup + directive(handle(term('transform', '&q',
             term(',', term('let', '$v', err), '(take (job $j))'), 'done'))) + jobs,
             ['[()]', '[()]', '[caught]', '[(a)]']),
-        ('routing error retains completed take', setup +
+        ('routing error takes nothing', setup +
             directive(handle('(transform &q (take (job $j)) done 42)')) + jobs,
-            ['[()]', '[()]', '[caught]', '[()]']),
+            ['[()]', '[()]', '[caught]', '[(a)]']),
         ('values displace source errors', directive(term('transform', '&self',
             term('let', '$v', mixed), 'yes')), ['[yes]']),
         ('pattern failure does not revive an error', directive(term('transform', '&self',
@@ -114,7 +114,7 @@ def main():
             ['[()]', '[()]', '[()]', '[()]']),
         ('error stops later firings', setup + '!(add-atom &q (job b))\n' +
             directive(handle('(once (transform &q (take (job $j)) done 42))')) + jobs,
-            ['[()]', '[()]', '[()]', '[caught]', '[(b)]']),
+            ['[()]', '[()]', '[()]', '[caught]', '[(a b)]']),
     ]
     for name, body, expected in first_cases:
         for route in ({}, {'CETTA_HE_SHARED_EXECUTION': '0'}):

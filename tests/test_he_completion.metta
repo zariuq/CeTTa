@@ -74,7 +74,7 @@
       ($otherwise shared))))
 
 ; A match's bindings reach the let body when the let's pattern is one of
-; the match's variables, and when a row's value still reduces.
+; the match's variables, and when an atom's value still reduces.
 (q 1 2)
 (q 3 4)
 (= (subset a) (let $x (match &self (q $x $y) $x) (Pair $x $y)))

@@ -99,13 +99,13 @@ def check_evidence(answers):
     first_ids, second_ids = [], []
     for proof in proofs:
         assert proof[:2] == ('derivation', ('reachable', 'alice', 'carol'))
-        rows = proof[2]
-        assert len(rows) == 2
-        for row, label, left, right in zip(rows, ('sensor-a', 'sensor-b'),
+        atoms = proof[2]
+        assert len(atoms) == 2
+        for atom, label, left, right in zip(atoms, ('sensor-a', 'sensor-b'),
                                          ('alice', 'bob'), ('bob', 'carol')):
-            assert row[0] == 'pat:row' and row[1][0] == 'pat:occurrence'
-            assert row[2] == row[3] == ('evidence', label, ('edge', left, right))
-        first_ids.append(rows[0][1]); second_ids.append(rows[1][1])
+            assert atom[0] == 'pat:atom' and atom[1][0] == 'pat:occurrence'
+            assert atom[2] == atom[3] == ('evidence', label, ('edge', left, right))
+        first_ids.append(atoms[0][1]); second_ids.append(atoms[1][1])
     assert first_ids[0] != first_ids[1] and second_ids[0] == second_ids[1]
     assert first_ids[0][1:3] == first_ids[1][1:3] == second_ids[0][1:3]
 
@@ -116,13 +116,13 @@ def larger_proofs(binary, language, reference):
     facts = []
     for chain in range(chains):
         for leg in range(legs):
-            row = f'(p{leg} (node {chain} {leg}) (node {chain} {leg + 1}))'
-            facts.extend([row] * (2 if leg in duplicate_legs else 1))
+            atom = f'(p{leg} (node {chain} {leg}) (node {chain} {leg + 1}))'
+            facts.extend([atom] * (2 if leg in duplicate_legs else 1))
     patterns = ' '.join(f'(p{i} $v{i} $v{i+1})' for i in range(legs))
     values = ' '.join(f'$v{i}' for i in range(legs + 1))
-    query = (f'!(collapse (let (pat:hit $rows $w) '
+    query = (f'!(collapse (let (pat:hit $atoms $w) '
              f'(pat:query &self match% (, {patterns})) '
-             f'(proof $rows (pat:apply $w ({values})))))')
+             f'(proof $atoms (pat:apply $w ({values})))))')
     # An open stored prefix must not become a fabricated extra chain.
     facts += ['(p0 $protected (node missing 1))', '(p1 (node missing 1) absent)']
     answers = run(binary, language, source='!(import! &self pat)\n' + '\n'.join(facts) + '\n' + query,
@@ -135,13 +135,13 @@ def larger_proofs(binary, language, reference):
     endpoints = []
     for proof in proofs:
         assert proof[0] == 'proof' and len(proof[1]) == legs
-        rows, nodes = proof[1:]
+        atoms, nodes = proof[1:]
         chain = int(nodes[0][1]); endpoints.append(chain)
         assert nodes == tuple(('node', str(chain), str(i)) for i in range(legs + 1))
         ids = []
-        for leg, row in enumerate(rows):
-            tag, identity, original, view = row
-            assert tag == 'pat:row' and identity[0] == 'pat:occurrence'
+        for leg, atom in enumerate(atoms):
+            tag, identity, original, view = atom
+            assert tag == 'pat:atom' and identity[0] == 'pat:occurrence'
             wanted = (f'p{leg}', nodes[leg], nodes[leg+1])
             assert original == view == wanted
             assert occurrence_values.setdefault(identity, wanted) == wanted
@@ -164,7 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     args = parser.parse_args(); binary = args.binary.resolve()
-    checked = proofs = rows = 0
+    checked = proofs = atoms = 0
     for language in ('he', 'petta'):
         for reference in (False, True):
             for name, (skip, expected) in EXPECTED.items():
@@ -176,7 +176,7 @@ def main():
             check_evidence(run(binary, language, path=EXAMPLES / '06-evidence.metta', reference=reference))
             checked += 1
             count, n = larger_proofs(binary, language, reference)
-            proofs += count; rows += n
+            proofs += count; atoms += n
         if language == 'petta':
             for name in ('01-backward', '08-tables.petta', '09-nil-size.petta'):
                 skip, expected = EXPECTED[name]
@@ -186,7 +186,7 @@ def main():
     assert alpha(parse('(pair $x $x)')) != alpha(parse('(pair $x $y)'))
     assert alpha(parse('(text "$x")')) != alpha(parse('(text "$y")'))
     assert parse('(a a)') != parse('(a)')
-    print(f'PASS: {checked} tutorial runs; {proofs} larger proofs and {rows} evidence rows checked')
+    print(f'PASS: {checked} tutorial runs; {proofs} larger proofs and {atoms} evidence atoms checked')
 
 
 if __name__ == '__main__':

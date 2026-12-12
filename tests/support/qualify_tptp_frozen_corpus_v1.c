@@ -3,7 +3,7 @@
 /* Frozen-path corpus walk of Problems .p files, Axioms .ax files and
  * optional TSTP files.  Each input of a file goes through the compact
  * morphism under the mixed leaf policy and the printer as the read yields it,
- * and the printed text must read back to the same records.  Every row carries
+ * and the printed text must read back to the same records.  Every atom carries
  * the time of each stage. */
 #include "native/tptp_official_snapshot_v1.h"
 #include "parser.h"
@@ -240,7 +240,7 @@ static void bump_family(Totals *t, const char *fam, int is_ax, int is_tstp) {
         t->other++;
 }
 
-/* The stage columns of a row: the read, then for an accepted file the
+/* The stage columns of an atom: the read, then for an accepted file the
  * outcome and time of each later stage, its record count and printed size. */
 static void print_stages(FILE *tsv, double read_s, const TptpStageCostV1 *stage) {
     if (!stage) {

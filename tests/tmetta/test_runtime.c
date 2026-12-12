@@ -91,8 +91,8 @@ static Atom *ask_atom(Fixture *fixture, Atom *source) {
 static Atom *ask(Fixture *fixture, const char *source) { return ask_atom(fixture, parse(fixture, source)); }
 
 static void define(Fixture *fixture, const char *source) {
-    Atom *row = parse(fixture, source);
-    assert(space_admit_atom_from_source_arena(&fixture->runtime.space, NULL, &fixture->source, row));
+    Atom *atom = parse(fixture, source);
+    assert(space_admit_atom_from_source_arena(&fixture->runtime.space, NULL, &fixture->source, atom));
 }
 
 static void number(Atom *value, int64_t expected) {
@@ -213,11 +213,11 @@ static void counted_query_captures(Fixture *fixture) {
     TmAnswers *bag = tm_answers_get(&fixture->runtime.libraries, pair->expr.elems[2]);
     assert(bag && !bag->ordered && bag->bank.len == 4);
     for (CettaIndex i = 0; i < bag->bank.len; ++i) {
-        const AnswerRecord *row = answer_bank_get(&bag->bank, i);
+        const AnswerRecord *atom = answer_bank_get(&bag->bank, i);
         Bindings caller;
         bindings_init(&caller);
         Atom *result = NULL;
-        assert(tm_answer_open(&fixture->retained, row, &caller, &result) == 1);
+        assert(tm_answer_open(&fixture->retained, atom, &caller, &result) == 1);
         assert(tm_named(bindings_apply_graph(&caller, &fixture->retained, result), "b"));
         assert(tm_named(bindings_apply_graph(&caller, &fixture->retained, capture), "a"));
         bindings_free(&caller);
@@ -678,8 +678,8 @@ static void stored_frame_words(Fixture *fixture) {
     Atom *captured[2] = {NULL, NULL};
     TmAnswers *bags[] = {first, second};
     for (size_t bag = 0; bag < 2; ++bag) {
-        for (CettaIndex row = 0; row < bags[bag]->bank.len; ++row) {
-            Atom *record = answer_bank_get(&bags[bag]->bank, row)->result;
+        for (CettaIndex atom_index = 0; atom_index < bags[bag]->bank.len; ++atom_index) {
+            Atom *record = answer_bank_get(&bags[bag]->bank, atom_index)->result;
             assert(record->kind == ATOM_EXPR && record->expr.len == 5);
             Atom **fields = record->expr.elems;
             assert(atom_eq(fields[1], fields[2]));
@@ -828,14 +828,14 @@ static Atom *resume_after_match_refusal(Fixture *fixture, const char *text, unsi
 
 static void match_capacity_failure(Fixture *fixture) {
     ask(fixture, "(bind! &query-retry (new-space))");
-    ask(fixture, "(add-atom &query-retry (row 7))");
-    ask(fixture, "(add-atom &query-retry (row 8))");
+    ask(fixture, "(add-atom &query-retry (atom 7))");
+    ask(fixture, "(add-atom &query-retry (atom 8))");
     Atom *bag = resume_after_match_refusal(fixture,
-        "(reify (match &query-retry (row $x) $x))", 2);
-    TmAnswers *saved_rows = tm_answers_get(&fixture->runtime.libraries, bag);
-    assert(saved_rows && saved_rows->bank.len == 2);
-    number(answer_bank_get(&saved_rows->bank, 0)->result, 8);
-    number(answer_bank_get(&saved_rows->bank, 1)->result, 7);
+        "(reify (match &query-retry (atom $x) $x))", 2);
+    TmAnswers *saved_atoms = tm_answers_get(&fixture->runtime.libraries, bag);
+    assert(saved_atoms && saved_atoms->bank.len == 2);
+    number(answer_bank_get(&saved_atoms->bank, 0)->result, 8);
+    number(answer_bank_get(&saved_atoms->bank, 1)->result, 7);
 
     define(fixture, "(= (budgeted (Tag $x)) match-available)");
     assert(tm_named(resume_after_match_refusal(fixture, "(budgeted (Tag 7))", 1),
@@ -847,18 +847,18 @@ static void match_capacity_failure(Fixture *fixture) {
     Atom *result = resume_after_match_refusal(fixture, "(budgeted-scalar 7 8)", 2);
     TmAnswers *answers = tm_answers_get(&fixture->runtime.libraries, result);
     assert(answers && answers->bank.len == 1);
-    const AnswerRecord *row = answer_bank_get(&answers->bank, 0);
+    const AnswerRecord *atom = answer_bank_get(&answers->bank, 0);
     size_t count;
-    assert(bindings_current_binding_count(&row->bindings, &count) && count == 2);
-    assert(atom_eq(row->result, parse(fixture, "(Pair 7 8)")));
+    assert(bindings_current_binding_count(&atom->bindings, &count) && count == 2);
+    assert(atom_eq(atom->result, parse(fixture, "(Pair 7 8)")));
 }
 
 static void retry_unpublished_read(Fixture *fixture) {
     CettaRuntimeSession *session = &fixture->runtime;
     Atom *named = parse(fixture, "&query-retry");
-    Space *rows = resolve_space(&session->registry, named);
-    assert(rows);
-    Atom *source = parse(fixture, "(reify (reify (match &query-retry (row $x) $x)))");
+    Space *atoms = resolve_space(&session->registry, named);
+    assert(atoms);
+    Atom *source = parse(fixture, "(reify (reify (match &query-retry (atom $x) $x)))");
     CettaNativeMemory *owner = cetta_native_memory_new(UINT64_MAX);
     CettaNativeMemoryScope memory;
     assert(owner);
@@ -876,7 +876,7 @@ static void retry_unpublished_read(Fixture *fixture) {
     assert(info.collecting == 2 && info.observed_spaces == 0);
     eval_outcome_free(&result);
     cetta_native_memory_clear_failure(owner);
-    assert(space_admit_atom(rows, NULL, parse(fixture, "(row 9)")));
+    assert(space_admit_atom(atoms, NULL, parse(fixture, "(atom 9)")));
     eval_outcome_init(&result);
     cetta_tmetta_resume(&session->libraries, &session->space, &session->registry,
         &fixture->output, paused, -1, &result);
@@ -897,11 +897,11 @@ static void retry_unpublished_read(Fixture *fixture) {
 static void wake_mixed_equations(Fixture *fixture) {
     CettaRuntimeSession *session = &fixture->runtime;
     Arena *output = &fixture->output;
-    ask(fixture, "(bind! &wake-rows (new-space))");
-    ask(fixture, "(add-atom &wake-rows seed)");
-    Space *rows = resolve_space(&session->registry, parse(fixture, "&wake-rows"));
-    assert(rows);
-    Atom *source = parse(fixture, "(reify (reify (chain (match &wake-rows seed ok) $_ (amb "
+    ask(fixture, "(bind! &wake-atoms (new-space))");
+    ask(fixture, "(add-atom &wake-atoms seed)");
+    Space *atoms = resolve_space(&session->registry, parse(fixture, "&wake-atoms"));
+    assert(atoms);
+    Atom *source = parse(fixture, "(reify (reify (chain (match &wake-atoms seed ok) $_ (amb "
         "(chain (unify (Pair (lam (ctx $f (idx 0) (idx 0))) "
         "                    (lam (ctx $g (Pair (idx 0)) (idx 0))) $saved) "
         "              (Pair (lam a) (lam b) retained)) $_ $saved) sibling))))");
@@ -936,7 +936,7 @@ static void wake_mixed_equations(Fixture *fixture) {
             eval_outcome_init(&result);
             Atom *second = parse(fixture, "(Contextual 2 (lam (lam b)))");
             bool stale = trial == 2;
-            if (stale) assert(space_admit_atom(rows, NULL, parse(fixture, "new-row")));
+            if (stale) assert(space_admit_atom(atoms, NULL, parse(fixture, "new-atom")));
             size_t advanced = cetta_tmetta_resume_with_value(&session->libraries, &session->space,
                 &session->registry, output, frontier, g, second, -1, &result);
             if (stale) {
@@ -1014,12 +1014,12 @@ static void stale_collector_cannot_wake_writer(Fixture *fixture) {
     ask(fixture, "(bind! &wake-effect (new-space))");
     ask(fixture, "(add-atom &wake-effect coin)");
     CettaRuntimeSession *session = &fixture->runtime;
-    Space *rows = resolve_space(&session->registry, parse(fixture, "&wake-rows"));
+    Space *atoms = resolve_space(&session->registry, parse(fixture, "&wake-atoms"));
     Space *effects = resolve_space(&session->registry, parse(fixture, "&wake-effect"));
-    assert(rows && effects);
+    assert(atoms && effects);
     Atom *source = parse(fixture,
         "(amb (if $permit (remove-atom &wake-effect coin) held) "
-        "(reify (match &wake-rows seed seen)))");
+        "(reify (match &wake-atoms seed seen)))");
     Atom *permit = source->expr.elems[1]->expr.elems[1];
     EvalOutcome result;
     eval_outcome_init(&result);
@@ -1036,7 +1036,7 @@ static void stale_collector_cannot_wake_writer(Fixture *fixture) {
     assert(info.collecting == 1 && info.observed_spaces == 1 && info.suspended == 1);
     eval_outcome_free(&result);
 
-    assert(space_admit_atom(rows, NULL, parse(fixture, "later-write")));
+    assert(space_admit_atom(atoms, NULL, parse(fixture, "later-write")));
     SpaceReadToken version = space_read_token(effects);
     eval_outcome_init(&result);
     assert(!cetta_tmetta_resume_with_value(&session->libraries, &session->space,
@@ -1053,8 +1053,8 @@ static void sibling_write_stales_pending_collection(Fixture *fixture) {
     ask(fixture, "(bind! &sibling-read (new-space))");
     ask(fixture, "(add-atom &sibling-read seed)");
     CettaRuntimeSession *session = &fixture->runtime;
-    Space *rows = resolve_space(&session->registry, parse(fixture, "&sibling-read"));
-    assert(rows);
+    Space *atoms = resolve_space(&session->registry, parse(fixture, "&sibling-read"));
+    assert(atoms);
     Atom *source = parse(fixture,
         "(amb (reify (chain (match &sibling-read seed seen) $_ (if $permit yes no))) "
         " (add-atom &sibling-read sibling))");
@@ -1064,20 +1064,20 @@ static void sibling_write_stales_pending_collection(Fixture *fixture) {
     cetta_tmetta_eval(&session->libraries, &session->space, &session->registry,
         &fixture->output, source, -1, &result);
     assert(result.completion == CETTA_EVAL_INCOMPLETE_SUSPENDED && result.frontier);
-    assert(space_contains_exact(rows, parse(fixture, "sibling")));
+    assert(space_contains_exact(atoms, parse(fixture, "sibling")));
     CettaTmettaFrontier info;
     assert(cetta_tmetta_frontier_info(&session->libraries, result.frontier, &info));
     assert(info.collecting == 1 && info.observed_spaces == 1 && info.suspended == 1);
     Atom *frontier = result.frontier;
     eval_outcome_free(&result);
 
-    SpaceReadToken version = space_read_token(rows);
+    SpaceReadToken version = space_read_token(atoms);
     eval_outcome_init(&result);
     assert(!cetta_tmetta_resume_with_value(&session->libraries, &session->space,
         &session->registry, &fixture->output, frontier, permit,
         atom_bool(&fixture->source, true), -1, &result));
     assert(result.completion == CETTA_EVAL_INCOMPLETE_INVALIDATED && !result.results.len);
-    assert(space_read_token_matches_live_space(version, rows));
+    assert(space_read_token_matches_live_space(version, atoms));
     eval_outcome_free(&result);
     arena_reset(&fixture->output, (ArenaMark){0});
 }

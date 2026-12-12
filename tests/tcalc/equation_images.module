@@ -1,0 +1,86 @@
+Module EquationImages {
+  Theory Source() {
+    Types { Term; }
+    Terms {
+      Seed . |- "seed" : Term;
+      Fold . x:Term |- "fold" x : Term;
+      Both . x:Term |- "both" x : Term;
+      Together . l:Term, r:Term |- "together" l r : Term;
+      Hide . x:Term |- "hide" x : Term;
+      Box . ^v.f:[Term -> Term] |- "box" f : Term;
+    }
+    Equations {
+      Unfold . x:Term |- "Fold"(x) = x;
+      Hidden . x:Term |- "Hide"(x) = "Seed"();
+    }
+  }
+  Theory First() {
+    Types { Term; }
+    Terms {
+      Seed . |- "seed" : Term;
+      Top . x:Term |- "top" x : Term;
+      Middle . x:Term |- "middle" x : Term;
+      Pair . l:Term, r:Term |- "pair" l r : Term;
+      Keep . ^v.f:[Term -> Term] |- "keep" f : Term;
+    }
+    Equations { TopMiddle . x:Term |- "Top"(x) = "Middle"(x); }
+  }
+  Theory Target() {
+    First()
+    Equations { MiddleDone . x:Term |- "Middle"(x) = x; }
+  }
+  Theory ComparisonSource() {
+    Source()
+    Judgments {
+      sourceEq(Term) == (Term);
+      compared(Term, Term);
+      locally(Term);
+      abstracted(Term, Term);
+    }
+    Inferences {
+      Compare . a:Term, b:Term | sourceEq(a,b), sourceEq(a,b) |- compared(a,b);
+      Open . f:Term -> Term -> Term, g:Term -> Term -> Term |
+        fresh x:Term in {fresh y:Term in {with locally(x) in {compared(?f[x,y],?g[x,y])}}}
+        |- abstracted("Box"(^x."Box"(^y.?f[x,y])),"Box"(^x."Box"(^y.?g[x,y])));
+    }
+  }
+  Theory ComparisonTarget() {
+    Target()
+    Judgments {
+      otherEq(Term) == (Term);
+      marked(Term);
+      targetEq(Term) == (Term);
+      compared(Term, Term);
+      locally(Term);
+      abstracted(Term, Term);
+    }
+    Inferences {
+      Mark . |- marked("Seed"());
+      Compare . a:Term, b:Term | targetEq(a,b), targetEq(a,b) |- compared(a,b);
+      Open . f:Term -> Term -> Term, g:Term -> Term -> Term |
+        fresh y:Term in {fresh x:Term in {with locally(x) in {compared(?f[x,y],?g[x,y])}}}
+        |- abstracted("Keep"(^x."Keep"(^y.?f[x,y])),"Keep"(^x."Keep"(^y.?g[x,y])));
+    }
+  }
+  Theory MoreComparisons(base:ComparisonTarget) {
+    base
+    Exports { Term => Value; }
+    Replacements { Top => Front . x:Value |- "front" x : Value; }
+    Judgments { extra(Value); }
+    Inferences { Extra . |- extra("Seed"()); }
+  }
+  Theory ComparisonExtended() { MoreComparisons(ComparisonTarget()) }
+  Theory ReadySource() {
+    Source()
+    Judgments { ready(Term); }
+    Inferences { SeedReady . |- ready("Seed"()); }
+  }
+  Theory ReadyTarget() {
+    Target()
+    Judgments { ready(Term); }
+    Inferences {
+      SeedReady . | [Term] "Top"("Seed"()) == "Seed"() |- ready("Seed"());
+    }
+  }
+  theory Source()
+}

@@ -7,8 +7,8 @@ source_path, output_path = map(Path, sys.argv[1:3])
 kind = sys.argv[3] if len(sys.argv) > 3 else "unbounded"
 source = source_path.read_text()
 if kind == "unbounded":
-    start = source.index("static __attribute__((noinline)) bool oem_lazy_rows_fetch_filtered(")
-    end = source.index("static inline __attribute__((always_inline)) bool oem_lazy_rows_fetch(", start)
+    start = source.index("static __attribute__((noinline)) bool oem_lazy_atoms_fetch_filtered(")
+    end = source.index("static inline __attribute__((always_inline)) bool oem_lazy_atoms_fetch(", start)
     old = "        if (remaining-- == 0u)\n            return true;"
     new = "        if (((void)remaining, false))\n            return true;"
 elif kind == "scalar-owner":

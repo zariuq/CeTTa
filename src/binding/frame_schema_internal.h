@@ -16,7 +16,7 @@ struct BindingsFrameSchema {
     /* Presentation belongs to the contextual variable inventory, not to a
      * chronological binding update.  Keeping it with the immutable schema
      * lets frame-only values cross the observation boundary without
-     * reconstructing their keys from a row store. */
+     * reconstructing their keys from an occurrence store. */
     SymbolId *spellings;
     Atom **name_keys;
     VarId source_ids[];

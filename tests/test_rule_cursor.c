@@ -8,6 +8,12 @@ static Atom *equation(Arena *arena, const char *marker, Atom *argument, int valu
         atom_expr2(arena, atom_symbol(arena, "f"), argument), atom_int(arena, value));
 }
 
+static bool defer_materialization(Space *space, Arena *arena) {
+    (void)space;
+    (void)arena;
+    return false;
+}
+
 typedef struct {
     Arena *arena;
     Atom *variable;
@@ -99,6 +105,7 @@ int main(void) {
 
     SpaceEquationCursor cursor;
     assert(space_rule_cursor_init(&space, head, both, &cursor));
+    assert(!cursor.overlay); /* Mixed known-head rules have indexed postings. */
     SpaceEquationOccurrenceId id;
     assert(space_equation_cursor_next(&cursor, &id) == SPACE_EQUATION_CURSOR_ITEM);
     space_add(&space, equation(&arena, "=%", a, 6));
@@ -187,6 +194,86 @@ int main(void) {
            !space_rule_cursor_init(&facts, head, CETTA_RULE_SYNTAX_NAMED_HEAD, &cursor));
     space_free(&importer);
     space_free(&facts);
+
+    Space mixed;
+    space_init_with_universe(&mixed, &universe);
+    space_add(&mixed, equation(&arena, "=%", a, 8));
+    space_add(&mixed, equation(&arena, "=", a, 9));
+    assert(space_mark_imported_prefix(&mixed));
+    space_add(&mixed, atom_int(&arena, 90));
+    space_add(&mixed, equation(&arena, "=", a, 10));
+    Atom *percent = atom_symbol(&arena, "=%");
+    space_add(&mixed, atom_expr3(&arena, percent,
+        atom_expr2(&arena, atom_var(&arena, "h"), a), atom_int(&arena, 11)));
+    space_add(&mixed, atom_expr3(&arena, percent,
+        atom_symbol(&arena, "f"), atom_int(&arena, 12)));
+    space_add(&mixed, equation(&arena, "=%", a, 13));
+    assert(space_add_dependency(&mixed, &dependency));
+    Answers with_imports = run(&mixed, &arena, a, both);
+    const int import_values[] = {10, 11, 13, 8, 9, 5};
+    assert(with_imports.length == sizeof(import_values) / sizeof(import_values[0]));
+    for (unsigned i = 0u; i < with_imports.length; i++)
+        assert(with_imports.values[i] == import_values[i]);
+
+    const uint8_t remove_data[] = {0, 0, 1, 0, 0, 0, 0};
+    CettaCount removed = 0u;
+    assert(space_remove_occurrence_mask_stable(&mixed, remove_data, 7u, &removed));
+    assert(removed == 1u);
+    const unsigned named_directional = CETTA_RULE_SYNTAX_DIRECTIONAL |
+                                       CETTA_RULE_SYNTAX_NAMED_HEAD;
+    Answers remaining_named = run(&mixed, &arena, a, named_directional);
+    assert(remaining_named.length == 3u && remaining_named.values[0] == 13 &&
+           remaining_named.values[1] == 8 && remaining_named.values[2] == 5);
+    Answers after_data = run(&mixed, &arena, a, both);
+    assert(after_data.length == with_imports.length);
+    for (unsigned i = 0u; i < after_data.length; i++)
+        assert(after_data.values[i] == import_values[i]);
+    space_free(&mixed);
+
+    Space aliases;
+    space_init_with_universe(&aliases, &universe);
+    space_add(&aliases, equation(&arena, "=", a, 20));
+    assert(space_mark_imported_prefix(&aliases));
+    Atom *f = atom_symbol(&arena, "f"), *g = atom_symbol(&arena, "g");
+    space_add(&aliases, atom_expr3(&arena, atom_symbol(&arena, "=e"), f, g));
+    Atom *via_g = atom_expr3(&arena, percent, atom_expr2(&arena, g, a), atom_int(&arena, 21));
+    space_add(&aliases, via_g);
+    space_add(&aliases, variable_headed);
+    space_add(&aliases, via_g);
+    space_add(&aliases, symbol_headed);
+    Atom **rules = NULL;
+    size_t count = 0u;
+    assert(space_alias_collect_head_rules(&aliases, head,
+        both | CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS, &rules, &count));
+    const int aliased_values[] = {20, 21, 2, 21};
+    assert(count == sizeof(aliased_values) / sizeof(aliased_values[0]));
+    for (size_t i = 0u; i < count; i++) {
+        CettaRuleDescriptor rule;
+        assert(cetta_rule_view(rules[i], both, &rule));
+        assert(atom_eq(rule.body, atom_int(&arena, aliased_values[i])));
+    }
+    free(rules);
+    space_free(&aliases);
+
+    Space partial;
+    space_init_with_universe(&partial, &universe);
+    space_begin_secondary_index_deferral(&partial);
+    space_add(&partial, equation(&arena, "=", a, 30));
+    space_add(&partial, equation(&arena, "=%", a, 31));
+    space_end_secondary_index_deferral(&partial);
+    const SpaceMatchBackendOps *native = partial.match_backend.ops;
+    SpaceMatchBackendOps deferred = *native;
+    deferred.materialize_native_storage = defer_materialization;
+    partial.match_backend.ops = &deferred;
+    assert(partial.native.eq_idx_dirty);
+    assert(space_equations_may_match_known_head(&partial, head));
+    Answers scan = run(&partial, &arena, a, CETTA_RULE_SYNTAX_ORDINARY);
+    assert(scan.length == 1u && scan.values[0] == 30);
+    Answers mixed_scan = run(&partial, &arena, a, both);
+    assert(mixed_scan.length == 2u && mixed_scan.values[0] == 30 && mixed_scan.values[1] == 31);
+    partial.match_backend.ops = native;
+    space_free(&partial);
+
     space_free(&space);
     space_free(&dependency);
     term_universe_free(&universe);

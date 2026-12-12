@@ -169,18 +169,21 @@ def main():
                     raise AssertionError((source_text, fuel, run.returncode,
                                           run.stdout, run.stderr))
                 checks += 2
-        # The existing Prime adapter retains Error-shaped data as a value.
-        source = directory / 'prime-data.metta'
-        source.write_text(python_call(
-            "import hyperon\n"
-            "rows=hyperon.MeTTa().run('(Error payload datum)')\n"
-            "if [[str(a) for a in r] for r in rows] != [['(Error payload datum)']]:\n"
-            " raise AssertionError(rows)\n"
-            "print('callback-completion {\\\"prime_data\\\": true}')\n"))
-        run, reports = observe(binary, source, language='prime')
-        if run.returncode or run.stderr or reports != [{'prime_data': True}]:
-            raise AssertionError((run.returncode, run.stdout, run.stderr))
-        checks += 1
+        # The existing Prime adapter retains Error-shaped data as a value.  Prime is opt-in
+        # (ENABLE_LANG_PRIME=1): this check runs in a binary built with it.
+        prime = subprocess.run([str(binary), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+        if b'Prime is not built into this binary' not in prime.stderr:
+            source = directory / 'prime-data.metta'
+            source.write_text(python_call(
+                "import hyperon\n"
+                "rows=hyperon.MeTTa().run('(Error payload datum)')\n"
+                "if [[str(a) for a in r] for r in rows] != [['(Error payload datum)']]:\n"
+                " raise AssertionError(rows)\n"
+                "print('callback-completion {\\\"prime_data\\\": true}')\n"))
+            run, reports = observe(binary, source, language='prime')
+            if run.returncode or run.stderr or reports != [{'prime_data': True}]:
+                raise AssertionError((run.returncode, run.stdout, run.stderr))
+            checks += 1
     print(f'PASS: {checks} Python callback controls retain data, raised control, '
           'completion, effect prefixes and enclosing authority')
 

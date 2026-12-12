@@ -32,11 +32,11 @@ static void fresh_reads_release_temporary_terms(cetta_engine_t *engine) {
     Arena input;
     arena_init_detached(&input);
     Atom *reference = atom_symbol(&input, "&self");
-    Atom *head = atom_symbol(&input, "fresh-row");
-    Atom *row = atom_expr2(&engine->persistent,
-        atom_symbol(&engine->persistent, "fresh-row"),
+    Atom *head = atom_symbol(&input, "fresh-atom");
+    Atom *stored = atom_expr2(&engine->persistent,
+        atom_symbol(&engine->persistent, "fresh-atom"),
         atom_var_with_id(&engine->persistent, "stored", fresh_var_id()));
-    space_add(&engine->session.space, row);
+    space_add(&engine->session.space, stored);
     Atom *pattern = atom_expr2(&input, head, atom_symbol(&input, "value"));
     Atom *value = atom_symbol(&input, "found");
     HashConsTable table;
@@ -64,7 +64,7 @@ static void fresh_reads_release_temporary_terms(cetta_engine_t *engine) {
     g_hashcons = previous;
     hashcons_free(&table);
     arena_free(&input);
-    puts("PASS: repeated reads of a variable-bearing row do not retain fresh terms in the process interner");
+    puts("PASS: repeated reads of a variable-bearing atom do not retain fresh terms in the process interner");
 }
 
 int main(void) {
@@ -80,8 +80,8 @@ int main(void) {
     Atom *pattern = atom_expr2(&arena, atom_symbol(&arena, "job"),
         atom_var_with_id(&arena, "x", fresh_var_id()));
     Atom *value = atom_symbol(&arena, "found");
-    for (int rows = 0; rows <= 1; rows++) {
-        if (rows) {
+    for (int facts = 0; facts <= 1; facts++) {
+        if (facts) {
             Atom *fact = atom_expr2(&engine->persistent,
                 atom_symbol(&engine->persistent, "job"),
                 atom_symbol(&engine->persistent, "a"));
@@ -101,13 +101,13 @@ int main(void) {
                 assert(meter.spent <= budget);
                 if (mode == CETTA_STEP_READS_ENGINE) {
                     assert(outcome == CETTA_TRANSFORM_DECLINED && meter.spent == 0u);
-                } else if (budget < (rows ? 4u : 2u)) {
+                } else if (budget < (facts ? 4u : 2u)) {
                     assert(outcome == CETTA_TRANSFORM_INTERRUPTED && meter.exhausted);
                     assert(!answers && count == 0u);
                 } else {
                     assert(outcome == CETTA_TRANSFORM_FIRED && !meter.exhausted);
-                    assert(answers && answers->expr.len == (CettaExprLen)rows);
-                    assert(count == (uint64_t)rows);
+                    assert(answers && answers->expr.len == (CettaExprLen)facts);
+                    assert(count == (uint64_t)facts);
                 }
                 uint64_t spent = meter.spent;
                 meter = (Meter){&engine->session.space, budget, 0u, false};
@@ -115,7 +115,7 @@ int main(void) {
                     &arena, reference, pattern, value, (CettaStepReads)mode,
                     true, &answers, &count);
                 assert(counted == outcome && meter.spent == spent && !answers);
-                assert(count == (counted == CETTA_TRANSFORM_FIRED ? (uint64_t)rows : 0u));
+                assert(count == (counted == CETTA_TRANSFORM_FIRED ? (uint64_t)facts : 0u));
             }
         }
     }

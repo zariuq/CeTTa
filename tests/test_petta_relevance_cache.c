@@ -112,7 +112,8 @@ static void collision_and_lru(PettaRelevanceProgram program, SymbolId sources[9]
         SymbolId source = sources[random % 9u];
         if (random & (UINT64_C(1) << 31)) {
             PettaRelationRelevance value = step % 7u == 0u
-                ? PETTA_RELATION_RELEVANCE_UNKNOWN : (source & 1u)
+                ? PETTA_RELATION_RELEVANCE_UNKNOWN : source % 3u == 0u
+                    ? PETTA_RELATION_RELEVANCE_POSSIBLE : (source & 1u)
                     ? PETTA_RELATION_RELEVANCE_CERTAIN
                     : PETTA_RELATION_RELEVANCE_IRRELEVANT;
             reference_put(&ref, source, value);
@@ -183,13 +184,13 @@ int main(void) {
     SymbolId colliders[9];
     collide(program, colliders);
     assert(sizeof(g_petta_relation_relevance_cache) ==
-           256u * sizeof(PettaRelationRelevanceCacheSlot) &&
-           sizeof(g_petta_relation_relevance_recency) == 64u);
+           2048u * sizeof(PettaRelationRelevanceCacheSlot) &&
+           sizeof(g_petta_relation_relevance_recency) == 512u);
     collision_and_lru(program, colliders);
     complete_key_guards(program, &other, colliders[0], &second);
     g_symbols = NULL;
     symbol_table_free(&second);
     symbol_table_free(&first);
-    puts("PASS: cache retains 256 entries plus 64 recency bytes per thread");
+    puts("PASS: cache retains 2048 entries plus 512 recency bytes per thread");
     return 0;
 }

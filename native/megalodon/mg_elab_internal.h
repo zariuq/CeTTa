@@ -260,6 +260,7 @@ struct MgElab {
     uint32_t thm_levels;
     MgTm *thm_prop;            /* gpgtm, closed over the sections */
     uint32_t thm_hash;
+    uint32_t thm_hole_count;   /* holes introduced in current theorem (0, 1, ...) */
     const PfSt *pfstate;
     bool admitted;             /* prooffun raises AdmittedPf */
     bool admit_used, aby_used; /* why: an admit, an aby */
@@ -274,8 +275,11 @@ struct MgElab {
         ma_tuple_2_0_eq, ma_tuple_2_1_eq, ma_tuple_2_Sigma, ma_tuple_2_setprod, ma_tuple_2_eta,
         ma_ap0_Sigma, ma_ap1_Sigma, ma_tuple_Sigma_eta, ma_lam_ext, ma_lam_Pi, ma_ap_Pi, ma_beta,
         ma_Pi_ext, ma_Pi_eta, ma_Pi_cod_ext;
-    /* native aby (mg_aby.c): on when prove_aby; its variable names */
+    /* bounded aby search & hole-policy flags */
     bool prove_aby;
+    MgAbyMode aby_mode;
+    bool strict_aby;
+    bool forbid_holes;
     uint64_t aby_max_steps;
     uint32_t aby_max_depth;
     uint64_t aby_tried, aby_proved;

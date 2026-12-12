@@ -24,9 +24,9 @@ typedef struct {
     bool overlay;
     bool pinned;
     SpaceHeadSnapshot snapshot;
-    Atom **rows;           /* copied mode: every logical occurrence */
+    Atom **atoms;           /* copied mode: every logical occurrence */
     CettaIndex *positions; /* copied mode: their logical coordinates */
-    CettaCount row_len;
+    CettaCount atom_len;
     CettaIndex *selected;  /* coordinates of the last selection */
     CettaCount selected_len;
     bool has_selection;
@@ -36,7 +36,7 @@ typedef struct {
 static void release(void *raw) {
     OccurrenceView *view = raw;
     if (view->pinned) space_head_snapshot_release(&view->snapshot);
-    free(view->rows);
+    free(view->atoms);
     free(view->positions);
     free(view->selected);
     arena_free(&view->storage);
@@ -175,10 +175,10 @@ static void encode_atom(Text *text, Atom *atom, unsigned depth) {
     }
 }
 
-static SymbolId row_head(Atom *row) {
-    if (row && row->kind == ATOM_SYMBOL) return row->sym_id;
-    if (row && row->kind == ATOM_EXPR && row->expr.len && row->expr.elems[0]->kind == ATOM_SYMBOL)
-        return row->expr.elems[0]->sym_id;
+static SymbolId occurrence_head(Atom *atom) {
+    if (atom && atom->kind == ATOM_SYMBOL) return atom->sym_id;
+    if (atom && atom->kind == ATOM_EXPR && atom->expr.len && atom->expr.elems[0]->kind == ATOM_SYMBOL)
+        return atom->expr.elems[0]->sym_id;
     return SYMBOL_ID_NONE;
 }
 
@@ -192,26 +192,26 @@ typedef struct {
     size_t len;
 } StringHead;
 
-static bool row_string_head(Atom *row, const char **text, size_t *len) {
+static bool occurrence_string_head(Atom *atom, const char **text, size_t *len) {
     Atom *head = NULL;
-    if (row && row->kind == ATOM_GROUNDED && row->ground.gkind == GV_STRING)
-        head = row;
-    else if (row && row->kind == ATOM_EXPR && row->expr.len &&
-             row->expr.elems[0]->kind == ATOM_GROUNDED &&
-             row->expr.elems[0]->ground.gkind == GV_STRING)
-        head = row->expr.elems[0];
+    if (atom && atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_STRING)
+        head = atom;
+    else if (atom && atom->kind == ATOM_EXPR && atom->expr.len &&
+             atom->expr.elems[0]->kind == ATOM_GROUNDED &&
+             atom->expr.elems[0]->ground.gkind == GV_STRING)
+        head = atom->expr.elems[0];
     if (!head) return false;
     *text = head->ground.sval;
     *len = atom_string_len(head);
     return true;
 }
 
-static bool selected_row(Atom *row, const SymbolId *heads, size_t count,
+static bool selected_occurrence(Atom *atom, const SymbolId *heads, size_t count,
                          const StringHead *strings, size_t string_count) {
-    if (selected_head(row_head(row), heads, count)) return true;
+    if (selected_head(occurrence_head(atom), heads, count)) return true;
     const char *text = NULL;
     size_t len = 0u;
-    if (string_count && row_string_head(row, &text, &len))
+    if (string_count && occurrence_string_head(atom, &text, &len))
         for (size_t i = 0; i < string_count; i++)
             if (strings[i].len == len && memcmp(strings[i].text, text, len) == 0) return true;
     return false;
@@ -242,26 +242,26 @@ static Atom *capture(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **args
     view->overlay = space->overlay_base != NULL;
     if (space_head_snapshot_init(space, &view->snapshot)) {
         view->pinned = true;
-        view->token = view->snapshot.rows.read;
+        view->token = view->snapshot.cursor.read;
     } else {
         /* Layouts without a head index keep a copy of every logical
          * occurrence with its coordinate, taken in one shared transition. */
         view->token = space_read_token(space);
         CettaCount length = space_length64(space);
         if (length > SIZE_MAX / sizeof(Atom *)) { release(view); return error(a, head, "input too large"); }
-        view->rows = length ? malloc((size_t)length * sizeof(Atom *)) : NULL;
+        view->atoms = length ? malloc((size_t)length * sizeof(Atom *)) : NULL;
         view->positions = length ? malloc((size_t)length * sizeof(CettaIndex)) : NULL;
-        if (length && (!view->rows || !view->positions)) {
+        if (length && (!view->atoms || !view->positions)) {
             release(view); return error(a, head, "occurrence copy allocation failed");
         }
         for (CettaIndex i = 0; i < length; i++) {
-            Atom *row = space_get_at64(space, i);
-            Atom *copy = row ? atom_deep_copy(&view->storage, row) : NULL;
+            Atom *atom = space_get_at64(space, i);
+            Atom *copy = atom ? atom_deep_copy(&view->storage, atom) : NULL;
             if (!copy) { release(view); return error(a, head, "occurrence copy failed"); }
-            view->rows[i] = copy;
+            view->atoms[i] = copy;
             view->positions[i] = i;
         }
-        view->row_len = length;
+        view->atom_len = length;
     }
     uint64_t id;
     if (!cetta_native_handle_alloc(ctx, KIND, view, release, &id)) {
@@ -272,7 +272,7 @@ static Atom *capture(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **args
     return form1(a, "SourceOccurrenceViewV1", owner);
 }
 
-static Atom *select_rows(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **args, uint32_t nargs) {
+static Atom *select_occurrences(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     OccurrenceView *view = nargs == 2u ? cetta_native_handle_get_owned(ctx, args[0], KIND) : NULL;
     Atom *names = nargs == 2u ? args[1] : NULL;
     if (!view || !names || names->kind != ATOM_EXPR)
@@ -302,10 +302,10 @@ static Atom *select_rows(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **
     bool complete = true;
     if (view->pinned) {
         /* String heads are not in the head index: those selections read
-         * every pinned row in logical order. */
+         * every pinned occurrence in logical order. */
         SpaceOccurrenceCursor cursor;
         bool ready = string_count
-            ? space_occurrence_cursor_clone(&view->snapshot.rows, &cursor)
+            ? space_occurrence_cursor_clone(&view->snapshot.cursor, &cursor)
             : space_head_snapshot_select(&view->snapshot, heads, count, &cursor);
         if (!ready) {
             free(heads); free(strings); free(text.bytes);
@@ -313,21 +313,21 @@ static Atom *select_rows(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **
         }
         SpaceOccurrenceCursorStep step;
         CettaIndex logical = 0u;
-        Atom *row = NULL;
-        while ((step = space_occurrence_cursor_next(&cursor, &logical, &row)) == SPACE_OCCURRENCE_CURSOR_ITEM) {
-            if (!selected_row(row, heads, count, strings, string_count)) continue;
+        Atom *atom = NULL;
+        while ((step = space_occurrence_cursor_next(&cursor, &logical, &atom)) == SPACE_OCCURRENCE_CURSOR_ITEM) {
+            if (!selected_occurrence(atom, heads, count, strings, string_count)) continue;
             if (length) text_cstr(&text, ",");
-            encode_atom(&text, row, 0u);
+            encode_atom(&text, atom, 0u);
             if (!append_coordinate(&selected, &length, &capacity, logical)) { complete = false; break; }
         }
         if (step != SPACE_OCCURRENCE_CURSOR_END) complete = false;
         space_occurrence_cursor_release(&cursor);
     } else {
-        for (CettaCount i = 0; i < view->row_len; i++) {
-            Atom *row = view->rows[i];
-            if (!selected_row(row, heads, count, strings, string_count)) continue;
+        for (CettaCount i = 0; i < view->atom_len; i++) {
+            Atom *atom = view->atoms[i];
+            if (!selected_occurrence(atom, heads, count, strings, string_count)) continue;
             if (length) text_cstr(&text, ",");
-            encode_atom(&text, row, 0u);
+            encode_atom(&text, atom, 0u);
             if (!append_coordinate(&selected, &length, &capacity, view->positions[i])) { complete = false; break; }
         }
     }
@@ -397,8 +397,8 @@ static Atom *contract(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **arg
     Atom **removed = malloc((size_t)count * sizeof(*removed));
     if (!removed) { free(positions); arena_free(&removed_storage); return error(a, head, "contraction allocation failed"); }
     for (CettaCount i = 0; i < count; i++) {
-        Atom *row = space_get_at64(live, positions[i]);
-        removed[i] = row ? atom_deep_copy(&removed_storage, row) : NULL;
+        Atom *atom = space_get_at64(live, positions[i]);
+        removed[i] = atom ? atom_deep_copy(&removed_storage, atom) : NULL;
         if (!removed[i]) {
             free(positions); free(removed); arena_free(&removed_storage);
             return error(a, head, "contraction could not read a captured occurrence");
@@ -449,6 +449,6 @@ Atom *cetta_source_occurrence_view_dispatch_v1(CettaLibraryContext *ctx, Arena *
     }
     CETTA_SCOPED_SPACE_WRITE(transition, space);
     if (captures) return capture(ctx, a, head, args, nargs);
-    if (selects) return select_rows(ctx, a, head, args, nargs);
+    if (selects) return select_occurrences(ctx, a, head, args, nargs);
     return contract(ctx, a, head, args, nargs);
 }

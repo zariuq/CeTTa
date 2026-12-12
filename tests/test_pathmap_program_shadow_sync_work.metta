@@ -34,11 +34,11 @@
 (shadow-right k15 v15)
 
 !(assertEqualToResult
-  (let $rows
+  (let $atoms
     (collapse
       (match &self (shadow-left $x $k)
         (match &self (shadow-right $k $y) ($x $y))))
-    (size-atom $rows))
+    (size-atom $atoms))
   (16))
 
 ; Mutating the backend-primary program space invalidates the derived shadow.
@@ -50,7 +50,7 @@
 !(remove-atom &self (= (shadow-f token) changed))
 !(assertEqualToResult (shadow-f token) ((shadow-f token)))
 
-; Type annotations are the other dispatch-descriptor row class.  Adding and
+; Type annotations are the other dispatch-descriptor atom class.  Adding and
 ; removing one must invalidate that descriptor even when exact fact mutations
 ; retain it.
 !(add-atom &self (: shadow-typed ShadowType))

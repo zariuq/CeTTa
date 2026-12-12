@@ -1,5 +1,5 @@
 !(import! &self lts)
-!(import! &self ../../../Mettapedia/MettaKernel/Curriculum/VerifiedMeTTa/05_metta_self_interp.metta)
+!(import! &self ../../MeTTapedia/MettaKernel/Curriculum/VerifiedMeTTa/05_metta_self_interp.metta)
 
 ; Classification: derived CeTTa-side LTS syntax test over the existing
 ; VerifiedMeTTa rule table.  This is an adapter to lib/lts.metta, not a kernel

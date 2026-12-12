@@ -42,11 +42,12 @@ bool pat_equal(const Pat *a, const Pat *b) {
  * Terms of the analysis live in one store (UT) with one variable space; each rule taken into the
  * analysis gets fresh variables.  Bindings are recorded on a trail so that a trial can be undone. */
 bool census_only;
+bool *entry_judgment;
 int n_overlaps, n_overlaps_exclusive, n_overlaps_unresolved;
 int n_overlaps_class[OV_COUNT];
 OverlapPair *overlap_pairs; int noverlap_pairs, overlap_pair_cap;
 const char *overlap_class_name[OV_COUNT] = {"exclusive-by-targets", "exclusive-by-evaluated-guards", "unresolved"};
-typedef struct { int var; int ctor; int n; int k[16]; } UT;   /* var >= 0: variable; else constructor */
+typedef struct { int var; int ctor; int n; int k[UT_KIDS]; } UT;   /* var >= 0: variable; else constructor */
 UT *ut; int nut, utcap;
 int *ubind; int nubind, ubindcap;
 int *utrail; int nutrail, utrailcap;
@@ -56,7 +57,7 @@ int ut_from(const Pat *p, int off) {
     else if (p->var == -2) die("internal: wildcard in a rule");
     else {
         x.ctor = p->ctor; x.n = p->n;
-        if (p->n > 16) die("constructor arity above 16");
+        if (p->n > UT_KIDS) die("constructor arity above 32");
         for (int i = 0; i < p->n; i++) x.k[i] = ut_from(p->k[i], off);
     }
     VEC_PUSH(ut, nut, utcap, x);
@@ -141,22 +142,48 @@ static bool lit_int_of(int t, int64_t *v) {
     *v = ctors[ut[t].ctor].ival;
     return true;
 }
+static bool same_expr_head_name(const char *a, const char *b) {
+    if (!a || !b || a[0] != '(' || b[0] != '(') return false;
+    const char *sa = strrchr(a, ' '), *sb = strrchr(b, ' ');
+    if (!sa || !sb) return false;
+    size_t la = (size_t)(sa - (a + 1)), lb = (size_t)(sb - (b + 1));
+    return la == lb && memcmp(a + 1, b + 1, la) == 0;
+}
+static bool has_block_row(const char *jname) {
+    for (int i = 0; i < nblock_rows; i++)
+        if (!block_rows[i].law && !strcmp(block_rows[i].judgment, jname)) return true;
+    return false;
+}
 static bool tests_fail(int mark) {
     for (int i = mark; i < npending; i++) {
         const PendingTest *x = &pending[i];
         if (x->kind == TEST_DIFFERENT && u_equal(x->arg[0], x->arg[1])) return true;
-        if (x->kind >= TEST_INT_LESS) {
+        if (x->kind == TEST_HEAD_APART) {
+            int a0 = u_resolve(x->arg[0]), a1 = u_resolve(x->arg[1]);
+            if (ut[a0].var < 0 && ut[a1].var < 0 && ut[a0].ctor >= 0 && ut[a1].ctor >= 0 &&
+                same_expr_head_name(ctors[ut[a0].ctor].name, ctors[ut[a1].ctor].name))
+                return true;
+        }
+        if (x->kind == TEST_CTOR_DIFFERENT) {
+            int a0 = u_resolve(x->arg[0]), a1 = u_resolve(x->arg[1]);
+            if (ut[a0].var < 0 && ut[a1].var < 0 && ut[a0].ctor >= 0 && ut[a0].ctor == ut[a1].ctor)
+                return true;
+        }
+        if (TEST_IS_INTEGER(x->kind)) {
             int64_t v[2];
             bool lit = true;
             for (int a = 0; a < x->n; a++) lit = lit && lit_int_of(x->arg[a], &v[a]);
             if (lit && !test_holds_on(x->kind, v)) return true;
         }
-        for (int j = mark; j < i; j++) {
-            const PendingTest *y = &pending[j];
-            if (y->kind != test_complement(x->kind) || y->n != x->n) continue;
-            bool same = true;
-            for (int a = 0; a < x->n; a++) same = same && u_equal(x->arg[a], y->arg[a]);
-            if (same) return true;
+        int comp = test_complement(x->kind);
+        if (comp >= 0) {
+            for (int j = mark; j < i; j++) {
+                const PendingTest *y = &pending[j];
+                if (y->kind != comp || y->n != x->n) continue;
+                bool same = true;
+                for (int a = 0; a < x->n; a++) same = same && u_equal(x->arg[a], y->arg[a]);
+                if (same) return true;
+            }
         }
     }
     return false;
@@ -180,6 +207,15 @@ static bool eval_premises(const Rule *r, int base, int depth) {
     }
     return true;
 }
+static bool lhs_may_unify(const Pat *lhs, int t) {
+    if (lhs->var != -1) return true;
+    t = u_resolve(t);
+    if (ut[t].var >= 0) return true;
+    if (ut[t].ctor != lhs->ctor || ut[t].n != lhs->n) return false;
+    for (int i = 0; i < lhs->n; i++)
+        if (!lhs_may_unify(lhs->k[i], ut[t].k[i])) return false;
+    return true;
+}
 static int eval_call(int t, int depth) {
     t = u_resolve(t);
     if (ut[t].var >= 0) return EV_UNKNOWN;
@@ -187,17 +223,21 @@ static int eval_call(int t, int depth) {
     if (c < 0 || !ctors[c].defined) return EV_UNKNOWN;
     if (depth > 64 || --ev_budget < 0) return EV_UNKNOWN;
     const Ctor *k = &ctors[c];
+    if (k->nrules == 0 && (native_op_of(c) >= 0 || has_block_row(k->name))) return EV_UNKNOWN;
     int result = EV_NONE;
     for (int i = 0; i < k->nrules; i++) {
         const Rule *r = &rules[k->rules[i]];
-        int mark = nutrail, base = u_fresh(r->nv), tmark = npending;
+        if (!lhs_may_unify(r->lhs, t)) continue;
+        if (--ev_budget < 0) return EV_UNKNOWN;
+        int mark = nutrail, ut_mark = nut, bind_mark = nubind, base = u_fresh(r->nv), tmark = npending;
         bool excluded = !u_unify(ut_from(r->lhs, base), t) || !eval_premises(r, base, depth) || tests_fail(tmark);
         npending = tmark;
-        if (excluded) { u_undo(mark); continue; }
+        if (excluded) { u_undo(mark); nut = ut_mark; nubind = bind_mark; continue; }
         bool local = false;
         int rv = u_zonk(ut_from(r->rhs, base), base, &local);
         u_undo(mark);
-        if (local) return EV_UNKNOWN;
+        nubind = bind_mark;
+        if (local) { nut = ut_mark; return EV_UNKNOWN; }
         if (result == EV_NONE) result = rv;
         else if (!u_equal(result, rv)) return EV_UNKNOWN;
     }
@@ -281,9 +321,11 @@ int overlap_class(const Rule *a, const Rule *b) {
         if (!u_equal(ut_from(pa->src, oa), ut_from(pb->src, ob))) break;
         if (!u_unify(ut_from(pa->tgt, oa), ut_from(pb->tgt, ob))) return OV_TARGETS;
     }
-    ev_budget = 200000;
     int tmark = npending;
-    bool evaluated = !eval_premises(a, oa, 0) || !eval_premises(b, ob, 0) || tests_fail(tmark);
+    ev_budget = 200000;
+    bool evaluated = !eval_premises(a, oa, 0);
+    if (!evaluated) { ev_budget = 200000; evaluated = !eval_premises(b, ob, 0); }
+    if (!evaluated) evaluated = tests_fail(tmark);
     npending = tmark;
     if (evaluated) return OV_EVALUATED;
     /* the same, after unifying the results of calls both rules make on the same arguments */
@@ -292,7 +334,9 @@ int overlap_class(const Rule *a, const Rule *b) {
     u_unify(ut_from(a->lhs, oa), ut_from(b->lhs, ob));
     if (saturation_clash(a, oa, b, ob)) return OV_TARGETS;
     ev_budget = 200000;
-    evaluated = !eval_premises(a, oa, 0) || !eval_premises(b, ob, 0) || tests_fail(tmark);
+    evaluated = !eval_premises(a, oa, 0);
+    if (!evaluated) { ev_budget = 200000; evaluated = !eval_premises(b, ob, 0); }
+    if (!evaluated) evaluated = tests_fail(tmark);
     npending = tmark;
     if (evaluated) return OV_EVALUATED;
     return OV_UNRESOLVED;
@@ -312,7 +356,7 @@ bool rule_excluded_at(const Rule *r, int input) {
 }
 int ut_push(int ctor, int n, const int *kids) {
     UT x = {-1, ctor, n, {0}};
-    if (n > 16) die("constructor arity above 16");
+    if (n > UT_KIDS) die("constructor arity above 32");
     for (int i = 0; i < n; i++) x.k[i] = kids[i];
     VEC_PUSH(ut, nut, utcap, x);
     return nut - 1;
@@ -326,6 +370,14 @@ int ut_var(void) {
 /* judgments (the heads of left sides) and the data constructors of each sort; the binding table is
  * read after this and before check_rules (its tests take part in the overlap analysis) */
 void check_heads(void) {
+    if (ndeclared_entries) {
+        entry_judgment = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+        for (int i = 0; i < ndeclared_entries; i++) {
+            int c = map_get(&ctor_map, declared_entries[i]);
+            if (c < 0) die("(Entry %s): no such constructor", declared_entries[i]);
+            entry_judgment[c] = true;
+        }
+    }
     for (int i = 0; i < ndeclared_judgments; i++) {
         int c = map_get(&ctor_map, declared_judgments[i]);
         if (c < 0) die("(Judgment %s): no such constructor", declared_judgments[i]);
@@ -523,6 +575,7 @@ void analyse_calls(void) {
  * reaching the safepoint), made a pending wrapper (emit_c.c): then at the safepoint no frame below
  * holds a term, and a run can stop there and be resumed from the safepoint's arguments */
 bool *pend_required;   /* per rule: its call into the safepoint is made a pending wrapper */
+bool *safepoint_reach;
 static bool pend_shape(const Rule *r, int j) {
     if (!r->tail || j != r->np - 2 || r->np < 2) return false;
     const Prem *pj = &r->p[j], *pw = &r->p[r->np - 1];
@@ -538,7 +591,7 @@ static bool pend_shape(const Rule *r, int j) {
 }
 void check_safepoint(void) {
     pend_required = xcalloc((size_t)(nrules ? nrules : 1), 1);
-    if (!safepoint_name) return;
+    if (!safepoint_name) { check_region_reach(NULL); return; }
     safepoint_ctor = map_get(&ctor_map, safepoint_name);
     if (safepoint_ctor < 0 || !ctors[safepoint_ctor].defined) die("safepoint %s is not a judgment", safepoint_name);
     bool *in = xcalloc((size_t)nctors, 1);
@@ -568,6 +621,7 @@ void check_safepoint(void) {
     for (int c = 0; c < nctors; c++) if (in[c]) n++;
     fprintf(stderr, "rulec: safepoint %s reached through tail calls only, from %d judgments\n", safepoint_name, n);
     check_memo_safepoint(in);
-    free(in);
+    check_region_reach(in);
+    safepoint_reach = in;   /* kept: the C target writes it (rc_safepoint_reach) */
 }
 

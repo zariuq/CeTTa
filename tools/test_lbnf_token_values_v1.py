@@ -15,7 +15,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cetta", type=Path, required=True)
     args = parser.parse_args()
-    for language, profile in [("prime", None), ("he", "extended"), ("petta", "extended")]:
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    lanes = [("he", "extended"), ("petta", "extended")]
+    for language, profile in ([("prime", None)] if prime_built else []) + lanes:
         command = [str(args.cetta.resolve()), "--lang", language]
         if profile:
             command += ["--profile", profile]

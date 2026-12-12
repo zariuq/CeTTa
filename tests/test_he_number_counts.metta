@@ -292,7 +292,7 @@
 !(let $c (collapse (match &self (k a 9007199254740992) found)) (sort-atom $c))
 ; Floats whose identity and value part: -0.0 is 0.0 by value, a NaN meets
 ; nothing, itself included, yet a variable binds it; infinities and a
-; subnormal meet themselves.  A small space reads its rows one at a time,
+; subnormal meet themselves.  A small space reads its atoms one at a time,
 ; &self through its indexes; both answer as match does.
 (f 1.0) (f 0.0) (f -0.0)
 (s 4.9406564584124654e-324) (s 2.2250738585072014e-308)

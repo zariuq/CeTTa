@@ -90,7 +90,7 @@ typedef struct TmProgram {
 struct CettaTmettaRuntime {
     TmProgram *cached_program;
     pthread_mutex_t mutex;
-    /* The capture world: identities that stored rows keep, in their own
+    /* The capture world: identities that stored occurrences keep, in their own
      * namespace, and the knowledge committed about them. */
     CettaFrameIdentityScope capture_scope;
     CettaFrameIdentity capture_epoch;

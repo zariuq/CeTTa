@@ -1,7 +1,7 @@
 !(import! &self (library lib_transform))
 (= (show $s) (sort-atom (collapse (match $s $a $a))))
 
-; An open stored row keeps its variables in the guided take.  Its completed
+; An open stored atom keeps its variables in the guided take.  Its completed
 ; selection is retained for publication; the result and store stay ordinary.
 !(bind! &open (new-space))
 !(add-atom &open (item $stored))

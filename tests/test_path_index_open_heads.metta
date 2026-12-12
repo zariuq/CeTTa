@@ -1,7 +1,7 @@
-; A query's head may find its open rows' posting empty and the slot it
-; probed may then be taken by another head's open rows.  Each space
+; A query's head may find its open atoms' posting empty and the slot it
+; probed may then be taken by another head's open atoms.  Each space
 ; below keys its third column; after the first query reads the head A,
-; rows of eleven other heads open at the column are added, then a row of
+; atoms of eleven other heads open at the column are added, then an atom of
 ; A open there, which the second query of A must meet.
 !(bind! &open-heads-0 (new-space))
 !(add-atom &open-heads-0 (fill0 f0 0 x))

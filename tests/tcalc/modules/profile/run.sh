@@ -98,9 +98,9 @@ LDECL='(logic (holds "Yes") (mode "Edge" (in out)) (mode "Path" (in out)) (mode 
 DDECL='(dispatch (head "Match") (mode first-match) (order "CaseA" "CaseB") (otherwise "Default") (exhaustive true))'
 
 # ==============================================================================
-# 1. Proportionality Witness: Linear Value-Judgment (7 rules) vs Cartesian (21)
+# 1. Four values give 16 guarded roots, two context rules and four value rules.
 # ==============================================================================
-run_prog "proportionality_linear_7_vs_cartesian_21_vs_cek_9" "(counts 21 7 9 true)" \
+run_prog "proportionality_linear_7_vs_cartesian_22_vs_cek_9" "(counts 22 7 9 true)" \
 "!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
 !(let* ((\$cCart (case (tcalc:control-generate \"$pair_mod\" \"\" LNil $PAIR)
                    (((tcalc:control-generated \$l1 \$k1 \$ns1 \$n1) (cek:length \$ns1)))))
@@ -115,13 +115,50 @@ run_prog "proportionality_linear_7_vs_cartesian_21_vs_cek_9" "(counts 21 7 9 tru
 # ==============================================================================
 check_3way() {
     name=$1; expected=$2; mod=$3; decl=$4; sort=$5; start=$6; target=$7
+    cek_target=${8:-"(value $target)"}
     run_prog "${name}_3way" "(triple $expected $expected $expected)" \
 "!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
 !(let* ((\$rCart (tcalc:control-observe (observe (target (term $target)) (fuel 4000)) \"$mod\" \"\" LNil $decl \"$sort\" $start))
         (\$rLin  (tcalc:eval-linear-observe (observe (target (term $target)) (fuel 4000)) \"$mod\" \"\" LNil $decl \"$sort\" $start))
-        (\$rCek  (tcalc:cek-observe (observe (target (value $target)) (fuel 4000)) \"$mod\" \"\" LNil $decl \"$sort\" $start)))
+        (\$rCek  (tcalc:cek-observe (observe (target $cek_target) (fuel 4000)) \"$mod\" \"\" LNil $decl \"$sort\" $start)))
    (triple \$rCart \$rLin \$rCek))"
 }
+
+unreturning="$root/tests/tcalc/modules/cek/UnreturningOperand.module"
+pair_start='"\"Pair\"(\"Tick\",\"Work\")"'
+left_first='(evaluation (values "Done" "Ok") (strict "Pair" 0 1))'
+right_first='(evaluation (values "Done" "Ok") (strict "Pair" 1 0))'
+check_3way left_still_steps '(observed yes)' "$unreturning" "$left_first" Result "$pair_start" \
+    '"\"Pair\"(\"Still\",\"Work\")"' '(term "\"CekEval_Left\"(\"Still\",\"CekFrame_Pair_0\"(\"Work\",\"CekHalt_Result\"))")'
+check_3way later_operand_blocked '(observed no)' "$unreturning" "$left_first" Result "$pair_start" \
+    '"\"Pair\"(\"Still\",\"Done\")"' '(term "\"CekEval_Right\"(\"Done\",\"CekFrame_Pair_1\"(\"Still\",\"CekHalt_Result\"))")'
+check_3way right_can_step_first '(observed yes)' "$unreturning" "$right_first" Result "$pair_start" \
+    '"\"Pair\"(\"Tick\",\"Done\")"' '(term "\"CekEval_Right\"(\"Done\",\"CekFrame_Pair_0\"(\"Tick\",\"CekHalt_Result\"))")'
+check_3way unreturning_root_blocked '(observed no)' "$unreturning" "$right_first" Result "$pair_start" '"\"Ok\""'
+check_3way both_sorts_return '(observed yes)' "$unreturning" \
+    '(evaluation (values "Done" "Still" "Ok") (strict "Pair" 0 1))' Result "$pair_start" '"\"Ok\""'
+check_3way no_operands_demanded '(observed yes)' "$unreturning" \
+    '(evaluation (values "Ok") (strict "Pair"))' Result "$pair_start" '"\"Ok\""'
+
+for slot in bogus 0.5 1.0 -1; do
+    expected="\"a strict position must be a nonnegative integer\" (Pt \"Pair\" $slot)"
+    run_prog "invalid_slot_$slot" "(three (tcalc:control-refused $expected) (tcalc:cek-refused $expected) (tcalc:cek-refused $expected))" \
+"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+!(let \$decl (evaluation (values \"Ok\") (strict \"Pair\" $slot))
+   (three (tcalc:control-generate \"$unreturning\" \"\" LNil \$decl)
+          (tcalc:eval-linear-generate \"$unreturning\" \"\" LNil \$decl)
+          (tcalc:cek-generate \"$unreturning\" \"\" LNil \$decl)))"
+done
+
+raw_bad='(tcalc:gslt-refused "a binding declaration the clauses do not read" (refusal declaredBinding "Use"))'
+cek_bad='(tcalc:cek-refused "an invalid source binding declaration" "Use")'
+run_prog invalid_binding_at_dead_root "(three $raw_bad $raw_bad $cek_bad)" \
+"!(import! &self \"$cek/compound_uses.metta\")
+!(let \$loaded (import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+   (let* ((\$wrong (cu:spec (cu:bind) (cu:images (apply \"Out\" (cu:bind)) (bvar 0))))
+          (\$lang (cu:source \"$cek/CompoundOperands.module\" \$wrong))
+          (\$decl (evaluation (values) (strict \"Start\" 0))))
+     (three (control:generate \$lang \$decl) (evlin:generate \$lang \$decl) (cek:generate \$lang \$decl))))"
 
 check_3way "cbv_beta_value_arg" "(observed yes)" "$cbv_mod" "$CBV" "Term" \
     '"\"App\"(\"Lam\"(^. \"Ok\"), \"App\"(\"Lam\"(^. #0), \"Ok\"))"' '"\"Ok\""'

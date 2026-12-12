@@ -28,13 +28,13 @@ static int op_of(const char *name, uint32_t arity) {
     if (arity) snprintf(spelled, sizeof spelled, "(%s %u)", name, arity);
     else snprintf(spelled, sizeof spelled, "%s", name);
     for (int c = 0; c < rc_nctors; c++)
-        if (!rc_ctor_judgment[c] && strcmp(rc_ctor_name[c], spelled) == 0)
+        if (!rc_ctor_judgment[c] && strcmp(rc_ctor_name(c), spelled) == 0)
             return c;
     return -1;
 }
 static int judgment_of(const char *mode) {
     for (int c = 0; c < rc_nctors; c++)
-        if (rc_ctor_judgment[c] && strcmp(rc_ctor_name[c], mode) == 0)
+        if (rc_ctor_judgment[c] && strcmp(rc_ctor_name(c), mode) == 0)
             return c;
     return -1;
 }
@@ -84,7 +84,7 @@ static T *step(int judgment, T **args) {
     if (!trace_prefix[0])
         return rc_call(judgment, args);
     char path[1200];
-    snprintf(path, sizeof path, "%s.%s", trace_prefix, rc_ctor_name[judgment]);
+    snprintf(path, sizeof path, "%s.%s", trace_prefix, rc_ctor_name(judgment));
     trace_file = fopen(path, "ab");
     if (!trace_file)
         return rc_call(judgment, args);
@@ -117,7 +117,7 @@ void mg_gslt_node(const MgGsltValue *value, MgGsltNode *out) {
         out->len = v->n;
         return;
     }
-    const char *name = rc_ctor_name[v->tag];
+    const char *name = rc_ctor_name(v->tag);
     if (v->tag == op_of("other expression", 0)) {
         out->kind = MG_GSLT_APPLY;
         out->name = "";

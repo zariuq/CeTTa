@@ -1,0 +1,82 @@
+; Binding table for MM0Kernel.module (see docs/rulec.txt).
+; Every component is generic; nothing here calls the native MM0 verifier.
+; Checked under -DRC_CHECK_NATIVE against MM0Kernel.module's own rules.
+
+; representations
+(rep "Nat" nat "nat.z" "nat.b0" "nat.b1")
+(rep "DepSet" binary "ds.z" "ds.bit" "b0" "b1")
+(rep "Table" array-table "tbl" "tleaf" "tnode" "c.none")
+; interned & host-viewed sorts (host views in native/mm0/mm0_host_views.inc)
+(rep "SortMods" intern)
+(rep "IdSet" intern)
+(rep "Deps" intern)
+(rep "MbTy" intern)
+(rep "MbTyList" intern)
+(rep "UCmd" intern)
+(rep "UCmdList" intern)
+(rep "PCmd" intern)
+(rep "PCmdList" intern)
+(rep "TermEntry" intern)
+(rep "ThmEntry" intern)
+(rep "HoleTrie" intern)
+(rep "ThmMeta" intern)
+(rep "MbExpr" intern)
+(rep "MbExprList" intern)
+(rep "MbSlot" intern)
+(rep "UHeapEntry" intern)
+(rep "Cell" intern)
+; Phase B semantic hash-consed sorts (strictly distinct from MbExpr)
+(rep "SemBinder" intern)
+(rep "SemBinderList" intern)
+(rep "OptBinder" intern)
+(rep "NatList" intern)
+(rep "Expr" intern)
+(rep "ExprList" intern)
+(rep "OptExpr" intern)
+(rep "DefBody" intern)
+(rep "SemTermTrie" intern)
+(rep "SemTyped" intern)
+(rep "SemDepRes" intern)
+(rep "SemExprRes" intern)
+(rep "SemExprsRes" intern)
+
+; naturals: binary immediates
+(block "natural order" "nat.cmp" (nat-order "cmp.lt" "cmp.eq" "cmp.gt") "proved" "natCmp_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t order")
+(block "natural equality" "nat.eq" (equal "bool.t" "bool.f") "proved" "natEq_iff (MM0/RuleModuleBindings.lean); trusted: immediate equality")
+(block "natural less" "nat.lt" (nat-lt "bool.t" "bool.f") "proved" "natLt_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t order")
+(block "natural increment" "nat.inc" (nat-succ) "proved" "natInc_iff (MM0/RuleModuleBindings.lean); checked at run time: immediate range")
+(block "natural pred" "nat.pred" (nat-pred) "proved" "natPred_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t predecessor")
+(block "natural addition" "nat.add" (nat-add) "proved" "natAdd_iff (MM0/RuleModuleBindings.lean); checked at run time: immediate range")
+
+; canonical binary bitsets (DepSet, backed by rc_bignat)
+(block "bitset push" "ds.push" (nat-push-bit) "proved" "dsPush_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat")
+(block "bitset or" "ds.or" (nat-or) "proved" "dsOr_binding (MM0/RuleModuleBindings.lean: Nat.lor); trusted: rc_bignat")
+(block "bitset and" "ds.and" (nat-and) "proved" "dsAnd_binding (MM0/RuleModuleBindings.lean: Nat.land); trusted: rc_bignat")
+(block "bitset andnot" "ds.andnot" (nat-andnot) "proved" "dsAndnot_binding (MM0/RuleModuleBindings.lean: Nat.ldiff); trusted: rc_bignat")
+(block "bitset equality" "ds.eq" (equal "bool.t" "bool.f") "proved" "dsEq_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat canonical uniqueness")
+
+; radix IdSet (transitive axiom/hole IDs in Deps) and Deps equality
+(block "id set equality" "ns.eq" (equal "bool.t" "bool.f") "proved" "nsEq_binding (Megalodon/RuleModuleHoleSoundness.lean + MM0/RuleModuleBindings.lean); trusted: interned pointer identity")
+(law "id set union fast path" "ns.union" (join-unit "ns.nil") "proved" "radixTrie_joinUnit_sound (HOLLight/RuleModuleJoinLaws.lean), nsHas_union_iff (MM0/RuleModuleHoleSoundness.lean)")
+(block "deps equality" "deps.eq" (equal "bool.t" "bool.f") "proved" "depsEq_binding (MM0/RuleModuleBindings.lean); trusted: host-view canonical identity")
+(memo "deps union" "deps.union" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model")
+
+; bitset single-bit and low-k mask caches (O(1) 256-entry direct-mapped cache for k = 0..54+)
+(memo "bitset single" "ds.single" "proved" "memo_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model")
+(memo "bitset mask" "ds.mask" "proved" "memo_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model")
+
+; MMB allocation identity (each MbExpr carries a unique monotonic alloc Nat)
+(block "mb allocation identity" "mb.same" (equal "bool.t" "bool.f") "proved" "mbSame_binding (MM0/RuleModuleBindings.lean): fresh alloc id invariant makes pointer identity coincide with alloc equality")
+
+; array-backed tables (st, tt, kt, hp, uh)
+(block "table empty" "tbl.empty" (table-empty) "proved" "emptyTable_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c")
+(block "table get" "tbl.get" (table-get) "proved" "tableGet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
+(block "table put" "tbl.put" (table-put) "proved" "tablePut_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
+(block "table set" "tbl.set" (table-set) "proved" "tableSet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
+(block "table next" "tbl.next" (table-next) "proved" "tableNext_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
+
+; Phase B semantic hash-consed expression equality and DAG memoization
+(block "expr equality" "expr.eq" (equal "bool.t" "bool.f") "proved" "exprEq_binding (MM0/RuleModuleSemanticSoundness.lean + HOLLight/RuleModuleInterning.lean); trusted: rc_intern pointer identity")
+(memo "sem subst" "sem.subst" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model")
+(memo "sem infer" "sem.infer.m" "proved" "memo3_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model")
+(memo "sem fv" "sem.fv.m" "proved" "memo3_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model")

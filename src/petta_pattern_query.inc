@@ -1,12 +1,12 @@
 /* Directional joins reuse the machine's ordinary occurrence choices. The
- * template slot owns an immutable batch: policy, space, patterns, rows,
+ * template slot owns an immutable batch: policy, space, patterns, atoms,
  * occurrence identities, matching images, protected identities and original
  * call. An extension checks only the new premise. Every saved prefix is
  * ordinary owned syntax, so collection, backtracking and multi-shot capture
  * use the existing machine visitors. No unfinished leg publishes bindings. */
 enum {
     PAT_QUERY_POLICY, PAT_QUERY_SPACE, PAT_QUERY_PATTERNS,
-    PAT_QUERY_ROWS, PAT_QUERY_OCCURRENCES, PAT_QUERY_WITNESS,
+    PAT_QUERY_ATOMS, PAT_QUERY_OCCURRENCES, PAT_QUERY_WITNESS,
     PAT_QUERY_SOURCE, PAT_QUERY_VARIABLES, PAT_QUERY_VALUES, PAT_QUERY_PROTECTED,
     PAT_QUERY_FIELDS
 };
@@ -82,14 +82,14 @@ static Atom *petta_pattern_index_pattern(Arena *arena, Atom **parts, Atom *patte
 }
 
 static CettaTermMatchStatus petta_pattern_extend(Arena *arena, Atom **parts,
-    Atom *row) {
-    CettaExprLen index = parts[PAT_QUERY_ROWS]->expr.len;
+    Atom *atom) {
+    CettaExprLen index = parts[PAT_QUERY_ATOMS]->expr.len;
     Atom *pattern = parts[PAT_QUERY_PATTERNS]->expr.elems[index];
     if (atom_is_symbol(parts[PAT_QUERY_POLICY], "unify")) {
         Bindings bindings;
         if (!bindings_restore_captured_value(parts[PAT_QUERY_WITNESS], &bindings))
             return CETTA_TERM_MATCH_NO_MEMORY;
-        bool matched = match_atoms(pattern, row, &bindings, arena);
+        bool matched = match_atoms(pattern, atom, &bindings, arena);
         Atom *witness = matched ? bindings_capture_value(arena, &bindings) : NULL;
         bindings_free(&bindings);
         if (!matched) return CETTA_TERM_MATCH_MISMATCH;
@@ -98,7 +98,7 @@ static CettaTermMatchStatus petta_pattern_extend(Arena *arena, Atom **parts,
         return CETTA_TERM_MATCH_OK;
     }
     CettaTermMatchState prefix = petta_pattern_prefix(parts), next;
-    CettaTermMatchPair pair = {pattern, row};
+    CettaTermMatchPair pair = {pattern, atom};
     CettaTermMatchStatus status = term_graph_match_extend(arena, &prefix, &pair,
         1u, prefix.mode, atom_eq, &next);
     if (status != CETTA_TERM_MATCH_OK) return status;
@@ -116,13 +116,13 @@ static bool petta_machine_pattern_next(PettaMachineImpl *machine, Atom *state,
     PettaMachineStep *failure) {
     Atom **parts = state->expr.elems;
     Atom *patterns = parts[PAT_QUERY_PATTERNS];
-    Atom *rows = parts[PAT_QUERY_ROWS];
+    Atom *atoms = parts[PAT_QUERY_ATOMS];
     Atom *witness = parts[PAT_QUERY_WITNESS];
-    if (!rows->expr.len && !patterns->expr.len &&
+    if (!atoms->expr.len && !patterns->expr.len &&
         !petta_pattern_resolve_space(machine, parts[PAT_QUERY_SPACE]))
         return petta_machine_pattern_query_fault(machine, parts[PAT_QUERY_SPACE],
             "ExpectedSpace");
-    if (rows->expr.len == patterns->expr.len) {
+    if (atoms->expr.len == patterns->expr.len) {
         Atom *source = parts[PAT_QUERY_SOURCE];
         SymbolId head = atom_head_symbol_id(source);
         SymbolId resolved = eval_current_pattern_head ? eval_current_pattern_head(head) : SYMBOL_ID_NONE;
@@ -137,7 +137,7 @@ static bool petta_machine_pattern_next(PettaMachineImpl *machine, Atom *state,
                 return false;
             }
             CettaTermMatchStatus status = cetta_pattern_bind_retrieval(&machine->heap,
-                patterns, rows, output,
+                patterns, atoms, output,
                 atom_head_symbol_id(source->expr.elems[2]) == g_builtin_syms.comma,
                 search_context_builder(&machine->search));
             if (status == CETTA_TERM_MATCH_MISMATCH) return false;
@@ -161,28 +161,28 @@ static bool petta_machine_pattern_next(PettaMachineImpl *machine, Atom *state,
                 return false;
             }
         }
-        Atom **hits = rows->expr.len ? arena_alloc(&machine->heap,
-            (size_t)rows->expr.len * sizeof(*hits)) : NULL;
-        for (CettaExprIndex i = 0u; i < rows->expr.len; ++i) {
-            Atom *row = rows->expr.elems[i];
-            /* A variant witness maps query variables to row variables; it
-             * is not a substitution on the row. */
+        Atom **hits = atoms->expr.len ? arena_alloc(&machine->heap,
+            (size_t)atoms->expr.len * sizeof(*hits)) : NULL;
+        for (CettaExprIndex i = 0u; i < atoms->expr.len; ++i) {
+            Atom *atom = atoms->expr.elems[i];
+            /* A variant witness maps query variables to atom variables; it
+             * is not a substitution on the atom. */
             Atom *view = atom_is_symbol(parts[PAT_QUERY_POLICY], "variant")
-                ? row : bindings_apply_saved(&machine->heap, witness, row);
+                ? atom : bindings_apply_saved(&machine->heap, witness, atom);
             if (!view) {
                 *failure = PETTA_MACHINE_STEP_CAPACITY;
                 return false;
             }
-            Atom *fields[] = {atom_symbol(&machine->heap, "pat:row"),
-                parts[PAT_QUERY_OCCURRENCES]->expr.elems[i], row, view};
+            Atom *fields[] = {atom_symbol(&machine->heap, "pat:atom"),
+                parts[PAT_QUERY_OCCURRENCES]->expr.elems[i], atom, view};
             hits[i] = atom_expr(&machine->heap, fields, 4u);
         }
         Atom *fields[] = {atom_symbol(&machine->heap, "pat:hit"),
-            atom_expr(&machine->heap, hits, rows->expr.len), witness};
+            atom_expr(&machine->heap, hits, atoms->expr.len), witness};
         return petta_push_unify(machine, atom_expr(&machine->heap, fields, 3u),
             expected, barrier);
     }
-    Atom *pattern = patterns->expr.elems[rows->expr.len];
+    Atom *pattern = patterns->expr.elems[atoms->expr.len];
     pattern = petta_pattern_index_pattern(&machine->heap, parts, pattern);
     Space *target = petta_pattern_resolve_space(machine, parts[PAT_QUERY_SPACE]);
     if (!target)
@@ -207,19 +207,19 @@ static bool petta_machine_pattern_candidate(PettaMachineImpl *machine,
     machine->stats.match_candidates++;
     Atom *state = choice->as.match.template;
     CETTA_FRAME_IDENTITY_SCOPE(frame);
-    Atom *row = atom_has_vars(candidate)
+    Atom *atom = atom_has_vars(candidate)
         ? petta_machine_freshen_atom(machine, candidate,
             cetta_frame_identity_scope_fresh(&frame)) : candidate;
-    if (!row) {
+    if (!atom) {
         *failure = PETTA_MACHINE_STEP_CAPACITY;
         return false;
     }
     Atom *parts[PAT_QUERY_FIELDS];
     memcpy(parts, state->expr.elems, sizeof(parts));
-    CettaTermMatchStatus status = petta_pattern_extend(&machine->heap, parts, row);
+    CettaTermMatchStatus status = petta_pattern_extend(&machine->heap, parts, atom);
     if (status == CETTA_TERM_MATCH_MISMATCH) return false;
     if (status == CETTA_TERM_MATCH_INVALID)
-        return petta_machine_pattern_query_fault(machine, row, "InvalidTermGraph");
+        return petta_machine_pattern_query_fault(machine, atom, "InvalidTermGraph");
     if (status != CETTA_TERM_MATCH_OK || occurrence > INT64_MAX ||
         choice->as.match.read.instance_id > INT64_MAX ||
         choice->as.match.read.revision > INT64_MAX) {
@@ -237,10 +237,10 @@ static bool petta_machine_pattern_candidate(PettaMachineImpl *machine,
         *failure = PETTA_MACHINE_STEP_CAPACITY;
         return false;
     }
-    parts[PAT_QUERY_ROWS] = petta_pattern_append(&machine->heap,
-        state->expr.elems[PAT_QUERY_ROWS], row);
+    parts[PAT_QUERY_ATOMS] = petta_pattern_append(&machine->heap,
+        state->expr.elems[PAT_QUERY_ATOMS], atom);
     parts[PAT_QUERY_OCCURRENCES] = occurrences;
-    if (!parts[PAT_QUERY_ROWS]) {
+    if (!parts[PAT_QUERY_ATOMS]) {
         *failure = PETTA_MACHINE_STEP_CAPACITY;
         return false;
     }

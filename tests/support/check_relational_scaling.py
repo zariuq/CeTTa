@@ -5,14 +5,14 @@ Usage: check_relational_scaling.py CETTA_RUNTIME_STATS_BINARY [--reference]
 
 The graph is a star, a hub with an edge to and from each of N spokes, beside
 a few disjoint triangles and four-cliques.  Over the star a join of two
-`edge` rows on their shared node meets the hub N times N times, and no
+`edge` atoms on their shared node meets the hub N times N times, and no
 triangle or four-clique of the queries crosses it.  Over the graph at two
 sizes, four times apart, a triangle query and a four-clique query are
 counted, and the triangle query's answers are collected into a set space,
 which is then counted.  The answers must equal the graph's, and the work
 the run does for them (unification attempts, plus the keys the joins seek)
 may grow at most eight times when the graph grows four times: a join that
-pairs rows first grows sixteen times.  Rows of bits are left out, so that
+pairs atoms first grows sixteen times.  Rows of bits are left out, so that
 the relational plan's intersections answer.  With --reference neither the
 native query path nor the relational count runs, and the check is expected
 to fail.

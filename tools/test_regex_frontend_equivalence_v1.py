@@ -7,7 +7,7 @@ import subprocess
 
 from test_composable_syntax_v1 import form, lets, operand, rule, text
 from test_lbnf_values_v1 import headed
-from test_parser_artifacts_v1 import run, run_file
+from test_parser_artifacts_v1 import run, run_file, prime_built
 
 ROOT = Path(__file__).resolve().parents[1]
 SELECTION = ('(ParserSelectionV1 (LCons (ParserRejectFollowingClassV1 '
@@ -26,7 +26,7 @@ def main():
                 "(a?)*", "(?<word>[a-z]+)", "[a--b]", "(a)(b)\\12", "(?<=([ab]+)([bc]+))$",
                 "|".join(f"keyword{i:05d}" for i in range(256)), "(", "[", "a{", "a\\"]
     checks = 0
-    for host in ("he", "petta", "petta-1.1.c", "prime"):
+    for host in ("he", "petta", "petta-1.1.c") + (("prime",) if prime_built(args.cetta.resolve()) else ()):
         program = '!(import! &self langdef)\n'
         for index, pattern in enumerate(patterns):
             program += "!" + lets([

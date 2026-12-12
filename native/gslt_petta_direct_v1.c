@@ -20,6 +20,9 @@ typedef struct {
     const DirectOperatorsV1 *closed_horn_relations;
     DirectOperatorsV1 required_generic_relations;
     bool retain_generic_dependencies;
+    /* no authored target equation can define a generated helper's name
+     * (direct_generated_names_closed_v1) */
+    bool generated_names_closed;
 } DirectBufferV1;
 
 static bool direct_target_is_he_v1(const DirectBufferV1 *program) {
@@ -294,7 +297,7 @@ static bool direct_push_operator_v1(DirectOperatorsV1 *operators,
 
 static bool direct_push_rule_v1(
     DirectRulesV1 *rules, const CettaGsltRewriteV1 *source,
-    size_t source_index, char *error, size_t error_size) {
+    size_t source_index, bool external, char *error, size_t error_size) {
     if (rules->len == rules->cap) {
         size_t next = rules->cap == 0u ? 64u : rules->cap * 2u;
         DirectRuleV1 *grown;
@@ -315,6 +318,7 @@ static bool direct_push_rule_v1(
             .source_index = source_index,
             .head = source->head,
             .body = source->body,
+            .external = external,
         };
     return true;
 }
@@ -337,6 +341,17 @@ static bool direct_has_operator_v1(const DirectOperatorsV1 *operators,
             return true;
     }
     return false;
+}
+
+/* The declared modes of a capability, or NULL for a guard. */
+static const char *direct_capability_modes_v1(const DirectOperatorsV1 *capabilities,
+                                              const char *name, size_t arity) {
+    for (size_t index = 0u; index < capabilities->len; index++) {
+        if (capabilities->items[index].arity == arity &&
+            strcmp(capabilities->items[index].name, name) == 0)
+            return capabilities->items[index].modes;
+    }
+    return NULL;
 }
 
 /* Closed Horn components cannot reach an external primitive. Target
@@ -425,6 +440,89 @@ static bool direct_same_variable_v1(const Atom *left, const Atom *right) {
            direct_is_source_variable_v1(right) &&
            strcmp(direct_variable_name_v1(left),
                   direct_variable_name_v1(right)) == 0;
+}
+
+/* The capability's record, or NULL. */
+static const DirectOperatorV1 *direct_capability_v1(
+    const DirectOperatorsV1 *capabilities, const char *name, size_t arity) {
+    for (size_t index = 0u; index < capabilities->len; index++) {
+        if (capabilities->items[index].arity == arity &&
+            strcmp(capabilities->items[index].name, name) == 0)
+            return &capabilities->items[index];
+    }
+    return NULL;
+}
+
+/* The function that computes a capability's one output from its inputs: F
+ * when the capability's modes are its inputs and then one output, and its one
+ * PeTTa realization is
+ *     (= (gslt:NAME (NAME ?a0 .. ?o)) (let ?x (F ?a0 ..) (quote (NAME ?a0 .. ?x))))
+ * its inputs distinct variables passed to F in order and given back as they
+ * came.  NULL for any other capability or realization. */
+static const char *direct_capability_function_v1(
+    const DirectRulesV1 *target_equations, const DirectOperatorV1 *capability) {
+    size_t arity = capability->arity;
+    if (capability->modes == NULL || arity == 0u ||
+        capability->modes[arity - 1u] != '0')
+        return NULL;
+    for (size_t k = 0u; k + 1u < arity; k++) {
+        if (capability->modes[k] != '1')
+            return NULL;
+    }
+    char wrapper[512];
+    int written = snprintf(wrapper, sizeof(wrapper), "gslt:%s", capability->name);
+    if (written < 0 || (size_t)written >= sizeof(wrapper))
+        return NULL;
+    const char *function = NULL;
+    for (size_t index = 0u; index < target_equations->len; index++) {
+        const Atom *equation = target_equations->items[index].head;
+        const Atom *left, *relation, *right, *x, *call, *result;
+        if (!direct_head_v1(equation, "metta-equation", 2u) ||
+            !(left = equation->expr.elems[1]) ||
+            !direct_head_v1(left, wrapper, 1u) ||
+            !(relation = left->expr.elems[1]) ||
+            !direct_head_v1(relation, capability->name, (CettaExprLen)arity))
+            continue;
+        if (function != NULL)
+            return NULL;
+        right = equation->expr.elems[2];
+        if (!direct_head_v1(right, "let", 3u) ||
+            !direct_is_source_variable_v1(x = right->expr.elems[1]) ||
+            !(call = right->expr.elems[2]) || call->kind != ATOM_EXPR ||
+            call->expr.len != arity || call->expr.elems[0]->kind != ATOM_SYMBOL ||
+            !direct_head_v1(right->expr.elems[3], "quote", 1u) ||
+            !(result = right->expr.elems[3]->expr.elems[1]) ||
+            !direct_head_v1(result, capability->name, (CettaExprLen)arity) ||
+            !direct_is_source_variable_v1(relation->expr.elems[arity]) ||
+            !direct_same_variable_v1(x, result->expr.elems[arity]) ||
+            direct_same_variable_v1(x, relation->expr.elems[arity]))
+            return NULL;
+        for (size_t k = 0u; k + 1u < arity; k++) {
+            const Atom *input = relation->expr.elems[k + 1u];
+            if (!direct_is_source_variable_v1(input) ||
+                direct_same_variable_v1(input, x) ||
+                direct_same_variable_v1(input, relation->expr.elems[arity]) ||
+                !direct_same_variable_v1(input, call->expr.elems[k + 1u]) ||
+                !direct_same_variable_v1(input, result->expr.elems[k + 1u]))
+                return NULL;
+            for (size_t j = 0u; j < k; j++) {
+                if (direct_same_variable_v1(input, relation->expr.elems[j + 1u]))
+                    return NULL;
+            }
+        }
+        function = atom_name_cstr(call->expr.elems[0]);
+    }
+    return function;
+}
+
+/* Each capability's function, where its realization has one (always true:
+ * a capability without one keeps NULL and is called as a relation). */
+static bool direct_capability_functions_v1(
+    DirectOperatorsV1 *capabilities, const DirectRulesV1 *target_equations) {
+    for (size_t index = 0u; index < capabilities->len; index++)
+        capabilities->items[index].function = direct_capability_function_v1(
+            target_equations, &capabilities->items[index]);
+    return true;
 }
 
 static bool direct_variables_contains_v1(const DirectVariablesV1 *variables,
@@ -769,6 +867,35 @@ static bool direct_validate_rules_v1(
                 return false;
         }
     }
+    /* a capability's modes: one declaration, after its own, with a digit
+       per argument */
+    for (size_t index = 0u; index < rules->len; index++) {
+        Atom *head = rules->items[index].head;
+        if (!direct_head_v1(head, "oslf-external-relation-modes-v1", 2u) ||
+            rules->items[index].body->expr.len != 1u)
+            continue;
+        Atom *name = head->expr.elems[1], *bits = head->expr.elems[2];
+        if (name->kind != ATOM_SYMBOL || bits->kind != ATOM_GROUNDED || bits->ground.gkind != GV_STRING)
+            return direct_error_v1(error, error_size,
+                                   "capability modes are declared with a symbolic name and a string of digits");
+        const char *capability_name = atom_name_cstr(name), *digits = bits->ground.sval;
+        size_t arity = strlen(digits);
+        DirectOperatorV1 *found = NULL;
+        for (size_t k = 0u; k < capabilities->len; k++)
+            if (capabilities->items[k].arity == arity && strcmp(capabilities->items[k].name, capability_name) == 0)
+                found = &capabilities->items[k];
+        if (found == NULL)
+            return direct_error_v1(error, error_size,
+                                   "modes for %s/%zu, which is no declared capability", capability_name, arity);
+        if (found->modes != NULL)
+            return direct_error_v1(error, error_size, "two mode declarations for %s/%zu", capability_name, arity);
+        for (size_t k = 0u; k < arity; k++)
+            if (digits[k] != '0' && digits[k] != '1')
+                return direct_error_v1(error, error_size,
+                                       "modes of %s/%zu: a digit per argument, 1 an input, 0 an output",
+                                       capability_name, arity);
+        found->modes = digits;
+    }
     for (size_t rule_index = 0u; rule_index < rules->len; rule_index++) {
         Atom *body = rules->items[rule_index].body;
         for (CettaExprIndex body_index = 1u;
@@ -897,6 +1024,31 @@ static bool direct_analyze_binding_mode_v1(
                                 relation, arity, callee_relation);
                     free(callee_input);
                     continue;
+                } else {
+                    const char *capability_modes = direct_capability_modes_v1(
+                        capabilities, callee_relation, callee_arity);
+                    bool inputs_ground = true;
+                    for (size_t argument = 0u; capability_modes && argument < callee_arity; argument++)
+                        if (capability_modes[argument] == '1' && !callee_input[argument])
+                            inputs_ground = false;
+                    if (capability_modes && !inputs_ground) {
+                        /* the host cannot answer without its inputs: in this
+                           mode the rule has no execution */
+                        rule_reachable = false;
+                        if (trace)
+                            fprintf(stderr,
+                                    "[gslt-direct-mode] %s/%zu binding-body=%s inputs-not-ground=1\n",
+                                    relation, arity, callee_relation);
+                        free(callee_input);
+                        continue;
+                    }
+                    for (size_t argument = 0u; capability_modes && rule_ok && argument < callee_arity; argument++) {
+                        if (capability_modes[argument] == '0' &&
+                            !direct_variables_add_term_v1(
+                                &known, goal->expr.elems[argument + 1u],
+                                error, error_size))
+                            rule_ok = false;
+                    }
                 }
             }
             free(callee_input);
@@ -1912,6 +2064,13 @@ static bool direct_capability_call_is_ground_semidet_v1(
     if (!direct_target_equations_define_capability_v1(
             target_equations, &capability))
         return true;
+    const char *capability_modes = direct_capability_modes_v1(capabilities, relation, arity);
+    if (capability_modes != NULL) {
+        for (size_t argument = 0u; argument < arity; argument++)
+            if (capability_modes[argument] == '1' && !input_ground[argument])
+                return false;
+        return true;
+    }
     for (size_t argument = 0u; argument < arity; argument++) {
         if (!input_ground[argument])
             return false;
@@ -2789,13 +2948,11 @@ done:
     return admitted;
 }
 
-static void direct_admit_self_streams_v1(
-    const DirectRulesV1 *rules, const DirectRuleIndexV1 *index,
-    const DirectOperatorsV1 *capabilities, const DirectRulesV1 *target_equations,
-    DirectBindingModesV1 *modes) {
-    /* A raw authored target equation can interpose on generated helpers.
-     * Only equations confined to declared foreign wrappers are known not to.
-     * Names with a colon may overlap a generated mode/entry namespace. */
+/* A raw authored target equation can interpose on generated helpers.  Only
+ * equations confined to declared foreign wrappers are known not to.  Names
+ * with a colon may overlap a generated mode/entry namespace. */
+static bool direct_generated_names_closed_v1(
+    const DirectOperatorsV1 *capabilities, const DirectRulesV1 *target_equations) {
     for (size_t i = 0u; i < target_equations->len; i++) {
         bool scoped = false;
         for (size_t j = 0u; j < capabilities->len && !scoped; j++) {
@@ -2805,8 +2962,17 @@ static void direct_admit_self_streams_v1(
                     target_equations->items[i].head, capability);
         }
         if (!scoped)
-            return;
+            return false;
     }
+    return true;
+}
+
+static void direct_admit_self_streams_v1(
+    const DirectRulesV1 *rules, const DirectRuleIndexV1 *index,
+    const DirectOperatorsV1 *capabilities, const DirectRulesV1 *target_equations,
+    DirectBindingModesV1 *modes) {
+    if (!direct_generated_names_closed_v1(capabilities, target_equations))
+        return;
     for (size_t i = 0u; i < modes->len; i++)
         modes->items[i].decreasing_self =
             direct_mode_decreases_to_self_v1(rules, index, modes, &modes->items[i]);
@@ -2893,6 +3059,19 @@ static bool direct_rule_has_functional_body_v1(
                 functional = false;
                 goto done;
             }
+            {
+                /* a moded capability's outputs are bound after it */
+                const char *capability_modes = direct_capability_modes_v1(capabilities, relation, arity);
+                for (size_t argument = 0u; capability_modes && argument < arity; argument++) {
+                    if (capability_modes[argument] == '0' &&
+                        !direct_variables_add_term_v1(
+                            &known, goal->expr.elems[argument + 1u],
+                            error, error_size)) {
+                        functional = false;
+                        goto done;
+                    }
+                }
+            }
             continue;
         }
         callee_mode = direct_find_binding_mode_v1(
@@ -2912,8 +3091,7 @@ static bool direct_rule_has_functional_body_v1(
                     callee_mode == mode ? 1u : 0u);
         }
         free(input_ground);
-        if (callee_mode == NULL ||
-            (!callee_mode->functional && callee_mode != mode)) {
+        if (callee_mode == NULL || !callee_mode->functional) {
             functional = false;
             goto done;
         }
@@ -2941,100 +3119,50 @@ static bool direct_analyze_functional_modes_v1(
     DirectBindingModesV1 *modes,
     const DirectIntegerNativeTypesV1 *native_types,
     char *error, size_t error_size) {
-    const char *trace_relation = getenv("CETTA_GSLT_DIRECT_MODE_TRACE");
-    size_t functional_count = 0u;
-    bool advanced;
-    do {
-        size_t functional_before = functional_count;
-        uint8_t *candidates = (uint8_t *)calloc(modes->len, 1u);
-        bool changed;
+    /* The candidate modes describe a closed family of proofs of
+     * uniqueness. In two finite derivations, body calls and the guards
+     * establishing exclusivity have smaller derivations than their
+     * enclosing rules. A recursive dependency may therefore participate
+     * in the same family. Reject any mode whose local proof or dependency
+     * is missing, including a dependency rejected on a later pass. */
+    for (size_t i = 0u; i < modes->len; i++) {
+        DirectBindingModeV1 *mode = &modes->items[i];
+        mode->functional = direct_mode_success_is_ground_v1(mode);
+        if (!mode->functional)
+            continue;
+        mode->input_heads_disjoint = direct_mode_heads_are_disjoint_v1(
+            rules, rule_index, mode, error, error_size);
+        if (error != NULL && error[0] != '\0')
+            return false;
+    }
 
-        if (candidates == NULL)
-            return direct_error_v1(
-                error, error_size,
-                "out of memory deriving direct PeTTa functional modes");
-        for (size_t mode_index = 0u;
-             mode_index < modes->len; mode_index++) {
-            DirectBindingModeV1 *mode = &modes->items[mode_index];
-            if (mode->functional || !direct_mode_success_is_ground_v1(mode))
+    bool changed;
+    do {
+        changed = false;
+        for (size_t i = 0u; i < modes->len; i++) {
+            DirectBindingModeV1 *mode = &modes->items[i];
+            if (!mode->functional)
                 continue;
-            if (trace_relation != NULL &&
-                (strcmp(trace_relation, "*") == 0 ||
-                 strcmp(trace_relation, mode->relation) == 0)) {
-                size_t trace_begin;
-                size_t trace_end;
-                direct_rule_index_range_v1(
-                    rule_index, mode->relation, mode->arity,
-                    &trace_begin, &trace_end);
-                fprintf(stderr, "[gslt-direct-mode] analyze %s/%zu input=",
-                        mode->relation, mode->arity);
-                for (size_t argument = 0u;
-                     argument < mode->arity; argument++)
-                    fprintf(stderr, "%u",
-                            (unsigned)mode->input_ground[argument]);
-                fprintf(stderr, " rules=%zu\n", trace_end - trace_begin);
-            }
-            mode->input_heads_disjoint = (uint8_t)
-                direct_mode_heads_are_disjoint_v1(
-                    rules, rule_index, mode, error, error_size);
-            if (error != NULL && error[0] != '\0') {
-                free(candidates);
-                return false;
-            }
-            candidates[mode_index] = (uint8_t)(
-                mode->input_heads_disjoint ||
+            bool functional = mode->input_heads_disjoint ||
                 direct_mode_rules_are_guard_exclusive_v1(
                     rules, rule_index, mode, modes, target_equations,
-                    capabilities, native_types, error, error_size));
-            if (error != NULL && error[0] != '\0') {
-                free(candidates);
+                    capabilities, native_types, error, error_size);
+            size_t begin, end;
+            direct_rule_index_range_v1(rule_index, mode->relation, mode->arity, &begin, &end);
+            for (size_t offset = begin; functional && offset < end; offset++) {
+                const DirectRuleV1 *rule = &rules->items[rule_index->items[offset].source_index];
+                functional = direct_rule_has_functional_body_v1(
+                    rule, mode, relations, capabilities, target_equations,
+                    modes, native_types, error, error_size);
+            }
+            if (error != NULL && error[0] != '\0')
                 return false;
+            if (!functional) {
+                mode->functional = 0u;
+                changed = true;
             }
         }
-        for (size_t mode_index = 0u;
-             mode_index < modes->len; mode_index++) {
-            if (candidates[mode_index])
-                modes->items[mode_index].functional = 1u;
-        }
-        free(candidates);
-
-        do {
-            changed = false;
-            for (size_t mode_index = 0u;
-                 mode_index < modes->len; mode_index++) {
-                DirectBindingModeV1 *mode = &modes->items[mode_index];
-                size_t begin;
-                size_t end;
-                if (!mode->functional)
-                    continue;
-                direct_rule_index_range_v1(
-                    rule_index, mode->relation, mode->arity,
-                    &begin, &end);
-                for (size_t offset = begin; offset < end; offset++) {
-                    const DirectRuleV1 *rule = &rules->items[
-                        rule_index->items[offset].source_index];
-                    if (!direct_rule_has_functional_body_v1(
-                            rule, mode, relations, capabilities,
-                            target_equations, modes, native_types,
-                            error, error_size)) {
-                        if (error != NULL && error[0] != '\0')
-                            return false;
-                        mode->functional = 0u;
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-        } while (changed);
-
-        functional_count = 0u;
-        for (size_t mode_index = 0u;
-             mode_index < modes->len; mode_index++) {
-            if (modes->items[mode_index].functional)
-                functional_count++;
-        }
-        advanced = functional_count > functional_before;
-    } while (advanced);
+    } while (changed);
     return true;
 }
 
@@ -3093,6 +3221,21 @@ static bool direct_select_rule_mode_calls_v1(
                     relation, arity);
                 ok = false;
                 goto done;
+            }
+            /* a moded capability grounds its outputs, as the analysis and
+               the renderer count them */
+            const char *capability_modes = modes->capabilities != NULL
+                ? direct_capability_modes_v1(modes->capabilities, relation, arity)
+                : NULL;
+            for (size_t argument = 0u;
+                 capability_modes != NULL && argument < arity; argument++) {
+                if (capability_modes[argument] == '0' &&
+                    !direct_variables_add_term_v1(
+                        &known, goal->expr.elems[argument + 1u],
+                        error, error_size)) {
+                    ok = false;
+                    goto done;
+                }
             }
             continue;
         }
@@ -3206,12 +3349,50 @@ static bool direct_render_binding_modes_v1(
     return direct_byte_v1(program, (uint8_t)'\n');
 }
 
+/* Whether every rule of a relation comes from an extern source (and there is
+ * one): its type is the owning program's to render. */
+static bool direct_relation_is_external_v1(
+    const DirectRulesV1 *rules, const DirectOperatorV1 *relation) {
+    bool any = false;
+    for (size_t index = 0u; index < rules->len; index++) {
+        const Atom *head = rules->items[index].head;
+        if ((size_t)head->expr.len - 1u != relation->arity ||
+            strcmp(atom_name_cstr(head->expr.elems[0]), relation->name) != 0)
+            continue;
+        if (!rules->items[index].external)
+            return false;
+        any = true;
+    }
+    return any;
+}
+
+/* Whether a capability is declared only in extern sources: its type, its HE
+ * declaration and its default are the owning program's to render. */
+static bool direct_capability_is_external_v1(
+    const DirectRulesV1 *rules, const DirectOperatorV1 *capability) {
+    bool any = false;
+    for (size_t index = 0u; index < rules->len; index++) {
+        const DirectRuleV1 *rule = &rules->items[index];
+        size_t arity;
+        if (!direct_head_v1(rule->head, "oslf-external-relation-decl-v1", 2u) ||
+            rule->head->expr.elems[1]->kind != ATOM_SYMBOL ||
+            strcmp(atom_name_cstr(rule->head->expr.elems[1]), capability->name) != 0 ||
+            !direct_positive_arity_v1(rule->head->expr.elems[2], &arity) ||
+            arity != capability->arity)
+            continue;
+        if (!rule->external)
+            return false;
+        any = true;
+    }
+    return any;
+}
+
 static const char *direct_source_rewrite_kind_v1(
     const CettaGsltRewriteV1 *rewrite) {
     if (direct_head_v1(rewrite->head, "metta-equation", 2u))
         return "target-equation";
-    if (direct_head_v1(
-            rewrite->head, "oslf-external-relation-decl-v1", 2u) &&
+    if ((direct_head_v1(rewrite->head, "oslf-external-relation-decl-v1", 2u) ||
+         direct_head_v1(rewrite->head, "oslf-external-relation-modes-v1", 2u)) &&
         rewrite->body->expr.len == 1u)
         return "capability-declaration";
     return "relation";
@@ -3316,6 +3497,35 @@ static bool direct_render_call_v1(DirectBufferV1 *program,
            direct_byte_v1(program, (uint8_t)')');
 }
 
+/* A premise calling a moded capability, after "(let ": with a function (see
+ * direct_capability_function_v1), its output's pattern and the function
+ * applied to its ground inputs, (let OUT (F IN ..) ..); else the capability's
+ * relation term and its realization called with the outputs open,
+ * (let (NAME ..) (gslt:NAME (NAME ..)) ..), the answer binding the outputs */
+static bool direct_render_capability_premise_v1(
+    DirectBufferV1 *program, const Atom *goal,
+    const DirectOperatorV1 *capability, Arena *scratch) {
+    size_t arity = (size_t)goal->expr.len - 1u;
+    if (capability != NULL && capability->function != NULL &&
+        !direct_target_is_he_v1(program)) {
+        if (!direct_render_data_pattern_v1(
+                program, goal->expr.elems[arity], scratch) ||
+            !direct_literal_v1(program, " (") ||
+            !direct_literal_v1(program, capability->function))
+            return false;
+        for (size_t k = 0u; k + 1u < arity; k++) {
+            if (!direct_byte_v1(program, (uint8_t)' ') ||
+                !direct_render_term_v1(
+                    program, goal->expr.elems[k + 1u], scratch))
+                return false;
+        }
+        return direct_byte_v1(program, (uint8_t)')');
+    }
+    return direct_render_data_pattern_v1(program, goal, scratch) &&
+           direct_byte_v1(program, (uint8_t)' ') &&
+           direct_render_call_v1(program, goal, scratch, false);
+}
+
 static bool direct_render_mode_name_v1(
     DirectBufferV1 *program, const char *prefix,
     const DirectBindingModeV1 *mode) {
@@ -3391,6 +3601,7 @@ static bool direct_render_he_declarations_v1(
     const char *const *entries, size_t entry_count,
     const DirectOperatorsV1 *relations,
     const DirectOperatorsV1 *capabilities,
+    const DirectRulesV1 *rules,
     bool shared_constructors) {
     if (!direct_target_is_he_v1(program))
         return true;
@@ -3432,7 +3643,8 @@ static bool direct_render_he_declarations_v1(
          index++) {
         const DirectOperatorV1 *capability = &capabilities->items[index];
         if (direct_has_operator_v1(
-                relations, capability->name, capability->arity))
+                relations, capability->name, capability->arity) ||
+            direct_capability_is_external_v1(rules, capability))
             continue;
         if (!direct_literal_v1(program, "(: ") ||
             !direct_literal_v1(program, capability->name) ||
@@ -3644,9 +3856,7 @@ static bool direct_render_relational_binder_v1(
 
 static bool direct_render_selected_mode_call_v1(
     DirectBufferV1 *program, const Atom *application,
-    const DirectBindingModeV1 *mode,
-    const DirectBindingModeV1 *caller_mode,
-    Arena *scratch) {
+    const DirectBindingModeV1 *mode, Arena *scratch) {
     if (mode == NULL || !mode->selected)
         return false;
     if (!mode->functional)
@@ -3656,19 +3866,8 @@ static bool direct_render_selected_mode_call_v1(
                direct_render_function_call_v1(
                    program, application, mode, scratch) &&
                direct_literal_v1(program, "))");
-    /* A semidet callee has at most one answer by the binding-mode analysis.
-     * PeTTa still cuts its choice point with once; HE has no once and needs
-     * none, its answers being a set. */
-    if ((caller_mode == NULL || !caller_mode->functional) &&
-        !direct_target_is_he_v1(program))
-        return direct_literal_v1(program, "(once ") &&
-               direct_render_function_call_v1(
-                   program, application, mode, scratch) &&
-               direct_byte_v1(program, (uint8_t)')');
-    /* The projected callee is a statically named equation in this program.
-     * Emit an ordinary call. PeTTa's eval translates its raw argument, so
-     * eval(quote(call)) returns call data rather than executing the callee.
-     * This is not a general eval/quote fusion law for dynamic source terms. */
+    /* A semidet mode can have a divergent alternative after its answer.
+     * An ordinary call keeps that alternative for consumers of completion. */
     return direct_render_function_call_v1(
         program, application, mode, scratch);
 }
@@ -3722,28 +3921,53 @@ static bool direct_render_function_value_v1(
            direct_byte_v1(program, (uint8_t)')');
 }
 
-/* The continuation of this self-call only repackages its result. Each
- * output is the same free, distinct variable in the clause and premise;
- * no pattern could filter the answer and no constructor needs rebuilding.
- * Returning the callee itself makes this a real tail call, not a chain of
- * one identity continuation per ancestor for every answer. */
+/* The occurrences of the source variable VARIABLE in TERM. */
+static size_t direct_variable_occurrences_v1(const Atom *term,
+                                             const Atom *variable) {
+    if (direct_same_variable_v1(term, variable))
+        return 1u;
+    if (term->kind != ATOM_EXPR)
+        return 0u;
+    size_t count = 0u;
+    for (CettaExprIndex child = 0u; child < term->expr.len; child++)
+        count += direct_variable_occurrences_v1(term->expr.elems[child], variable);
+    return count;
+}
+
+/* The continuation of a rule's last premise, a call of the rule's own mode
+ * (CALLEE, the mode its inputs select), only repackages its result: each
+ * output is the same variable in the clause and the premise and occurs
+ * nowhere else in the rule, so no pattern could filter the answer and no
+ * constructor needs rebuilding.  Returning the callee itself makes this a
+ * real tail call, not a chain of one identity continuation per ancestor for
+ * every answer.  A relational mode returns its stream so for its one
+ * recursive premise when the recursion descends (decreasing_self).  A
+ * functional mode does after any premises when no authored equation can
+ * define a generated name: every answer of the mode then has the result's
+ * shape, and a call no equation matches has no answer on PeTTa, under
+ * either form. */
 static bool direct_rule_forwards_self_v1(
-    const DirectRuleV1 *rule, const DirectBindingModeV1 *mode,
+    const DirectBufferV1 *program, const DirectRuleV1 *rule,
+    const DirectBindingModeV1 *mode, const DirectBindingModeV1 *callee,
     const DirectVariablesV1 *known) {
-    if (!mode->decreasing_self || rule->body->expr.len != 2u)
+    size_t premises = (size_t)rule->body->expr.len - 1u;
+    if (direct_target_is_he_v1(program) || callee != mode || premises == 0u)
         return false;
-    const Atom *goal = rule->body->expr.elems[1];
+    if (mode->functional ? !program->generated_names_closed
+                         : !mode->decreasing_self || premises != 1u)
+        return false;
+    const Atom *goal = rule->body->expr.elems[premises];
+    if (!direct_head_v1(goal, mode->relation, mode->arity))
+        return false;
     for (size_t i = 0u; i < mode->arity; i++) {
         if (mode->input_ground[i])
             continue;
         const Atom *output = rule->head->expr.elems[i + 1u];
         if (!direct_same_variable_v1(output, goal->expr.elems[i + 1u]) ||
-            direct_variables_contains_v1(known, output))
+            direct_variables_contains_v1(known, output) ||
+            direct_variable_occurrences_v1(rule->head, output) +
+                direct_variable_occurrences_v1(rule->body, output) != 2u)
             return false;
-        for (size_t j = 0u; j < i; j++)
-            if (!mode->input_ground[j] &&
-                direct_same_variable_v1(output, rule->head->expr.elems[j + 1u]))
-                return false;
     }
     return true;
 }
@@ -3766,10 +3990,9 @@ static bool direct_render_function_rule_v1(
                 NULL, 0u))
             goto done;
     }
-    bool forward_self = !direct_target_is_he_v1(program) &&
-        direct_rule_forwards_self_v1(rule, mode, &known);
-    if (forward_self)
-        body_count = 0u;
+    /* the last premise when it is forwarded as the rule's tail call */
+    const Atom *forwarded = NULL;
+    size_t let_count = 0u;
     if (!direct_render_rule_realization_v1(
             program, rule, "mode", mode) ||
         !direct_literal_v1(program, "(= ") ||
@@ -3807,14 +4030,29 @@ static bool direct_render_function_rule_v1(
         callee_mode = direct_find_binding_mode_v1(
             modes, relation, arity, input_ground);
         free(input_ground);
+        if (index + 1u == body_count &&
+            direct_rule_forwards_self_v1(program, rule, mode, callee_mode, &known)) {
+            forwarded = goal;
+            break;
+        }
+        const char *capability_modes = callee_mode == NULL && modes->capabilities != NULL
+            ? direct_capability_modes_v1(modes->capabilities, relation, arity) : NULL;
         if (!direct_literal_v1(program, "   (let "))
             goto done;
+        let_count++;
         if (direct_project_premise_v1(program, callee_mode)) {
             if (!direct_render_function_result_v1(
                     program, goal, callee_mode, scratch, true) ||
                 !direct_byte_v1(program, (uint8_t)' ') ||
                 !direct_render_selected_mode_call_v1(
-                    program, goal, callee_mode, mode, scratch))
+                    program, goal, callee_mode, scratch))
+                goto done;
+        } else if (capability_modes != NULL) {
+            /* a moded capability: the host's answer binds the goal's outputs */
+            if (!direct_render_capability_premise_v1(
+                    program, goal,
+                    direct_capability_v1(modes->capabilities, relation, arity),
+                    scratch))
                 goto done;
         } else if (!direct_render_relational_binder_v1(program, goal, index, scratch) ||
                    !direct_render_call_v1(program, goal, scratch, false)) {
@@ -3822,6 +4060,12 @@ static bool direct_render_function_rule_v1(
         }
         if (!direct_byte_v1(program, (uint8_t)'\n'))
             goto done;
+        for (size_t argument = 0u; capability_modes != NULL && argument < arity; argument++) {
+            if (capability_modes[argument] == '0' &&
+                !direct_variables_add_term_v1(
+                    &known, goal->expr.elems[argument + 1u], NULL, 0u))
+                goto done;
+        }
         if (callee_mode != NULL) {
             for (size_t argument = 0u; argument < arity; argument++) {
                 if (callee_mode->success_ground[argument] &&
@@ -3833,12 +4077,11 @@ static bool direct_render_function_rule_v1(
         }
     }
     if (!direct_literal_v1(program, "   ") ||
-        !(forward_self
-              ? direct_render_function_call_v1(program, rule->body->expr.elems[1],
-                                                mode, scratch)
+        !(forwarded != NULL
+              ? direct_render_function_call_v1(program, forwarded, mode, scratch)
               : direct_render_function_value_v1(program, rule->head, mode, scratch)))
         goto done;
-    for (size_t index = 0u; index < body_count; index++) {
+    for (size_t index = 0u; index < let_count; index++) {
         if (!direct_byte_v1(program, (uint8_t)')'))
             goto done;
     }
@@ -4656,6 +4899,8 @@ static bool direct_render_rule_v1(DirectBufferV1 *program,
         callee_mode = direct_find_binding_mode_v1(
             modes, relation, arity, input_ground);
         free(input_ground);
+        const char *capability_modes = callee_mode == NULL && modes->capabilities != NULL
+            ? direct_capability_modes_v1(modes->capabilities, relation, arity) : NULL;
         if (!direct_literal_v1(program, "   (let "))
             goto done;
         if (direct_project_premise_v1(program, callee_mode)) {
@@ -4663,7 +4908,14 @@ static bool direct_render_rule_v1(DirectBufferV1 *program,
                     program, goal, callee_mode, scratch, true) ||
                 !direct_byte_v1(program, (uint8_t)' ') ||
                 !direct_render_selected_mode_call_v1(
-                    program, goal, callee_mode, NULL, scratch))
+                    program, goal, callee_mode, scratch))
+                goto done;
+        } else if (capability_modes != NULL) {
+            /* a moded capability: the host's answer binds the goal's outputs */
+            if (!direct_render_capability_premise_v1(
+                    program, goal,
+                    direct_capability_v1(modes->capabilities, relation, arity),
+                    scratch))
                 goto done;
         } else if (!direct_render_relational_binder_v1(program, goal, index, scratch) ||
                    !direct_render_call_v1(program, goal, scratch, false)) {
@@ -4671,6 +4923,12 @@ static bool direct_render_rule_v1(DirectBufferV1 *program,
         }
         if (!direct_byte_v1(program, (uint8_t)'\n'))
             goto done;
+        for (size_t argument = 0u; capability_modes != NULL && argument < arity; argument++) {
+            if (capability_modes[argument] == '0' &&
+                !direct_variables_add_term_v1(
+                    &known, goal->expr.elems[argument + 1u], NULL, 0u))
+                goto done;
+        }
         if (callee_mode != NULL) {
             for (size_t argument = 0u; argument < arity; argument++) {
                 if (callee_mode->success_ground[argument] &&
@@ -4768,13 +5026,18 @@ static bool direct_target_equations_define_capability_v1(
 static bool direct_render_target_equations_v1(
     DirectBufferV1 *program, const DirectRulesV1 *target_equations,
     Arena *scratch) {
-    if (target_equations->len == 0u)
+    size_t own = 0u;
+    for (size_t index = 0u; index < target_equations->len; index++)
+        own += target_equations->items[index].external ? 0u : 1u;
+    if (own == 0u)
         return true;
     if (!direct_literal_v1(program, "; authored target equations\n"))
         return false;
     for (size_t index = 0u; index < target_equations->len; index++) {
         const DirectRuleV1 *rule = &target_equations->items[index];
         const Atom *equation = rule->head;
+        if (rule->external)
+            continue;
         if (!direct_render_rule_realization_v1(
                 program, rule, "authored-target-equation", NULL) ||
             !direct_literal_v1(program, "(= ") ||
@@ -4791,6 +5054,7 @@ static bool direct_render_target_equations_v1(
 
 static bool direct_compile_petta_v1(
     Atom *const *presentations,
+    const bool *external,
     size_t presentation_count,
     CettaGsltDirectTargetV1 target,
     const char *const *entry_modes,
@@ -4815,6 +5079,7 @@ static bool direct_compile_petta_v1(
     DirectRulesV1 target_equations = {0};
     DirectRuleIndexV1 rule_index = {0};
     DirectBindingModesV1 binding_modes = {0};
+    binding_modes.capabilities = &capabilities;
     DirectIntegerNativeTypesV1 native_types = {0};
     DirectAdmissionDomainsV1 domains = {0};
     DirectBufferV1 program = {0};
@@ -4855,6 +5120,27 @@ static bool direct_compile_petta_v1(
     }
     for (size_t index = 0u; index < composition.rewrite_count; index++) {
         CettaGsltRewriteV1 *rewrite = &composition.rewrites[index];
+        bool from_extern = false;
+        for (size_t p = 0u; external != NULL && p < composition.presentation_count; p++) {
+            const CettaGsltPresentationV1 *presentation = &composition.presentations[p];
+            if (index >= presentation->rewrite_begin &&
+                index - presentation->rewrite_begin < presentation->rewrite_count)
+                from_extern = p < presentation_count && external[p];
+        }
+        if (from_extern && target == CETTA_GSLT_DIRECT_TARGET_C_V1) {
+            (void)direct_error_v1(
+                error, error_size,
+                "the C target compiles a closed program: it takes no extern source");
+            goto done;
+        }
+        if (from_extern &&
+            strcmp(direct_source_rewrite_kind_v1(rewrite), "relation") == 0) {
+            (void)direct_error_v1(
+                error, error_size,
+                "extern source %s declares host relations only: its rule %s is a relation rule",
+                rewrite->presentation_name, rewrite->name);
+            goto done;
+        }
         if (direct_head_v1(rewrite->head, "metta-equation", 2u)) {
             if (rewrite->body->expr.len != 1u) {
                 (void)direct_error_v1(
@@ -4863,11 +5149,11 @@ static bool direct_compile_petta_v1(
                 goto done;
             }
             if (!direct_push_rule_v1(
-                    &target_equations, rewrite, index,
+                    &target_equations, rewrite, index, from_extern,
                     error, error_size))
                 goto done;
         } else if (!direct_push_rule_v1(
-                       &rules, rewrite, index,
+                       &rules, rewrite, index, from_extern,
                        error, error_size)) {
             goto done;
         }
@@ -4882,6 +5168,7 @@ static bool direct_compile_petta_v1(
         !direct_validate_rules_v1(
             &rules, &operators, &relations, &capabilities,
             error, error_size) ||
+        !direct_capability_functions_v1(&capabilities, &target_equations) ||
         !direct_authenticate_integer_native_types_v1(
             native_type_packet, presentations, presentation_count,
             &target_equations, &relations, &native_types, &scratch,
@@ -4943,6 +5230,8 @@ static bool direct_compile_petta_v1(
         goto done;
 
     if (target == CETTA_GSLT_DIRECT_TARGET_PETTA_V1) {
+        program.generated_names_closed =
+            direct_generated_names_closed_v1(&capabilities, &target_equations);
         direct_admit_self_streams_v1(
             &rules, &rule_index, &capabilities, &target_equations, &binding_modes);
         if (!direct_closed_horn_relations_v1(
@@ -5016,7 +5305,8 @@ static bool direct_compile_petta_v1(
         goto allocation_failure;
     for (size_t index = 0u; index < relations.len; index++) {
         if (admitted_language != NULL) break;
-        if (!direct_render_type_v1(&program, &relations.items[index]))
+        if (!direct_relation_is_external_v1(&rules, &relations.items[index]) &&
+            !direct_render_type_v1(&program, &relations.items[index]))
             goto allocation_failure;
     }
     for (size_t index = 0u; index < capabilities.len; index++) {
@@ -5024,6 +5314,7 @@ static bool direct_compile_petta_v1(
         if (!direct_has_operator_v1(
                 &relations, capabilities.items[index].name,
                 capabilities.items[index].arity) &&
+            !direct_capability_is_external_v1(&rules, &capabilities.items[index]) &&
             !direct_render_type_v1(&program, &capabilities.items[index]))
             goto allocation_failure;
     }
@@ -5034,13 +5325,14 @@ static bool direct_compile_petta_v1(
      * heads are new. */
     if (!direct_render_he_declarations_v1(
             &program, &binding_modes, entry_modes, entry_mode_count,
-            &relations, &capabilities, admitted_language == NULL))
+            &relations, &capabilities, &rules, admitted_language == NULL))
         goto allocation_failure;
     for (size_t index = 0u; index < capabilities.len; index++) {
         if (admitted_language != NULL) break;
         const DirectOperatorV1 *capability = &capabilities.items[index];
         if (!direct_has_operator_v1(
                 &relations, capability->name, capability->arity) &&
+            !direct_capability_is_external_v1(&rules, capability) &&
             !direct_target_equations_define_capability_v1(
                 &target_equations, capability)) {
             const DirectRuleV1 *source_rule =
@@ -5107,6 +5399,8 @@ static bool direct_compile_petta_v1(
                 goto allocation_failure;
         }
         for (size_t index = 0u; index < rules.len; index++) {
+            if (rules.items[index].external)
+                continue;
             if (!direct_render_rule_v1(
                     &program, &rules.items[index], &binding_modes,
                     &scratch) ||
@@ -5123,7 +5417,11 @@ static bool direct_compile_petta_v1(
 
     *program_out = program.bytes;
     *program_len_out = program.len;
-    *rule_count_out = rules.len + target_equations.len;
+    *rule_count_out = 0u;
+    for (size_t index = 0u; index < rules.len; index++)
+        *rule_count_out += rules.items[index].external ? 0u : 1u;
+    for (size_t index = 0u; index < target_equations.len; index++)
+        *rule_count_out += target_equations.items[index].external ? 0u : 1u;
     program.bytes = NULL;
     ok = true;
     goto done;
@@ -5163,7 +5461,7 @@ bool cetta_gslt_petta_direct_selected_v1(
     char *error,
     size_t error_size) {
     return direct_compile_petta_v1(
-        presentations, presentation_count, target, entry_modes, entry_mode_count,
+        presentations, NULL, presentation_count, target, entry_modes, entry_mode_count,
         false, NULL, NULL, NULL, 0u, 0u, NULL, program_out, program_len_out, rule_count_out,
         source_digest_out, error, error_size);
 }
@@ -5181,8 +5479,22 @@ bool cetta_gslt_petta_direct_closed_v1(
     char *error,
     size_t error_size) {
     return direct_compile_petta_v1(
-        presentations, presentation_count, target, entry_modes, entry_mode_count,
+        presentations, NULL, presentation_count, target, entry_modes, entry_mode_count,
         true, NULL, NULL, NULL, 0u, 0u, NULL, program_out, program_len_out, rule_count_out,
+        source_digest_out, error, error_size);
+}
+
+bool cetta_gslt_petta_direct_linked_v1(
+    Atom *const *presentations, const bool *external, size_t presentation_count,
+    CettaGsltDirectTargetV1 target,
+    const char *const *entry_modes, size_t entry_mode_count,
+    bool closed_entry_residual,
+    uint8_t **program_out, size_t *program_len_out, size_t *rule_count_out,
+    char source_digest_out[65], char *error, size_t error_size) {
+    return direct_compile_petta_v1(
+        presentations, external, presentation_count, target, entry_modes,
+        entry_mode_count, closed_entry_residual, NULL, NULL, NULL, 0u, 0u,
+        NULL, program_out, program_len_out, rule_count_out,
         source_digest_out, error, error_size);
 }
 
@@ -5214,7 +5526,7 @@ bool cetta_gslt_petta_direct_native_types_v1(
         return direct_error_v1(error, error_size,
                                "missing integer native-type packet");
     return direct_compile_petta_v1(
-        presentations, presentation_count, target, entry_modes, entry_mode_count,
+        presentations, NULL, presentation_count, target, entry_modes, entry_mode_count,
         closed_entry_residual, native_type_packet,
         NULL, NULL, 0u, 0u,
         NULL, program_out, program_len_out, rule_count_out,
@@ -5275,7 +5587,7 @@ bool cetta_gslt_petta_direct_admitted_v1(
      * domains, so both compile to the same procedures), and the admitted entry runs it on its input
      * whatever the language service answers; the check is left out, not refused */
     if (target == CETTA_GSLT_DIRECT_TARGET_C_V1)
-        return direct_compile_petta_v1(presentations, presentation_count, target,
+        return direct_compile_petta_v1(presentations, NULL, presentation_count, target,
             entry_modes, entry_mode_count, true, native_type_packet,
             NULL, NULL, 0u, 0u, selected,
             program_out, program_len_out, rule_count_out, source_digest_out, error, error_size);
@@ -5291,11 +5603,11 @@ bool cetta_gslt_petta_direct_admitted_v1(
     if (relation == NULL) goto done;
     memcpy(relation, admission_entry, relation_len);
     relation[relation_len] = '\0';
-    if (!direct_compile_petta_v1(presentations, presentation_count, target,
+    if (!direct_compile_petta_v1(presentations, NULL, presentation_count, target,
             entry_modes, entry_mode_count, true, native_type_packet,
             NULL, NULL, 0u, 0u, NULL, &raw, &raw_len, rule_count_out,
             source_digest_out, error, error_size) ||
-        !direct_compile_petta_v1(presentations, presentation_count, target,
+        !direct_compile_petta_v1(presentations, NULL, presentation_count, target,
             &selected, 1u, true, native_type_packet,
             admission_language, relation, input, type, NULL,
             &typed, &typed_len, &typed_count, typed_digest, error, error_size)) goto done;

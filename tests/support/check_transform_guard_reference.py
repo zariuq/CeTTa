@@ -19,7 +19,7 @@ comparison, holding and failing, with operands that are variables, integers
 and single operations; over small integers, where the join answers; over
 integers at the ends of their range, where a sum or a product leaves it and
 the join must decline; over negative numbers and zero divisors, whose
-division is the dialect's; and over rows holding a float or a symbol.
+division is the dialect's; and over atoms holding a float or a symbol.
 
 The two evaluations are siblings and could be wrong together, so each of
 these tests is also put to `match`, which knows nothing of transforms: the
@@ -29,11 +29,11 @@ a division the dialect does not evaluate inside a comparison) the transform
 must raise that same error.
 
 After a take, where the order of the candidates decides which firings
-succeed and no join may reorder them, the same tests are put to each row of
-the take as it is stored, before it is matched: a row a test certainly
+succeed and no join may reorder them, the same tests are put to each atom the
+take meets as it is stored, before it is matched: an atom a test certainly
 refuses is passed over.  Rules that take under tests are compared with the
 reference by their answers and by the store they leave: a sieve, takes
-under each comparison, a test only some of whose integers the row gives,
+under each comparison, a test only some of whose integers the atom gives,
 and stores holding floats, symbols and atoms with variables.
 """
 import os
@@ -121,9 +121,9 @@ def bag(lines):
     return out
 
 
-def as_match_does(name, head, rows, tests):
+def as_match_does(name, head, atoms, tests):
     """The transform's answers, or the error it raises, are match's."""
-    lines = list(head) + ["!(add-atom &s %s)" % row for row in rows]
+    lines = list(head) + ["!(add-atom &s %s)" % atom for atom in atoms]
     by_transform = run(lines + ["!(g (collapse (transform &s (, (p $k $x $y) %s) (v $k))))"
                                 % tests], False)
     by_match = run(lines + ["!(g (collapse (match &s (p $k $x $y) %s)))"
@@ -173,10 +173,10 @@ def main():
         ("small integers", ["(p %d %d %d)" % (k, a, b) for k, (a, b) in enumerate(small)], 1),
         ("integers to the ends of their range",
          ["(p %d %d %d)" % (k, a, b) for k, (a, b) in enumerate(wide)], 0),
-        ("a row holding a float",
+        ("an atom holding a float",
          ["(p %d %d %d)" % (k, a, b) for k, (a, b) in enumerate(small[:20])]
          + ["(p 900 2.5 3)"], 0),
-        ("a row holding a symbol",
+        ("an atom holding a symbol",
          ["(p %d %d %d)" % (k, a, b) for k, (a, b) in enumerate(small[:20])]
          + ["(p 901 z 3)"], 0),
     )
@@ -192,15 +192,15 @@ def main():
             tests.append("(let %d (%s $x $y))" % (wanted, op))
     tests.append("(let True (> $x $y)) (let 0 (% $x $y))")
     tests.append("(let True (< $x $y)) (let False (== $x 2)) (let 1 (% $y 2))")
-    for name, rows, wanted in tables:
+    for name, atoms, wanted in tables:
         for test in tests:
-            lines = list(head) + ["!(add-atom &s %s)" % row for row in rows]
+            lines = list(head) + ["!(add-atom &s %s)" % atom for atom in atoms]
             lines.append("!(g (collapse (transform &s (, (p $k $x $y) %s) (v $k))))" % test)
             # A division by zero, and a comparison of a symbol, raise on
             # either route: then neither answers.
             if not same("%s over %s" % (test, name), lines, 0):
                 return 1
-            if not as_match_does("%s over %s" % (test, name), head, rows, test):
+            if not as_match_does("%s over %s" % (test, name), head, atoms, test):
                 return 1
             checked += 2
     # Two reads joined under a test, and a test over a variable bound before.
@@ -238,10 +238,10 @@ def main():
     take_tests += ["(let 1 (% $v 2))", "(let 0 (- $v 7))",
                    "(let True (> $v 2)) (let $w (* $v 2)) (let True (< $w 20))",
                    "(let True (> $v $k))"]
-    for name, rows in stores:
+    for name, atoms in stores:
         for test in take_tests:
             for first_only in (False, True):
-                lines = list(head) + ["!(add-atom &s %s)" % row for row in rows]
+                lines = list(head) + ["!(add-atom &s %s)" % atom for atom in atoms]
                 call = "(transform &s (, (take (q $k $v)) %s) (took $v))" % test
                 lines.append("!(g (collapse %s))"
                              % ("(once %s)" % call if first_only else call))

@@ -1,6 +1,6 @@
 ; One matching decision over scoped facts; storage and library operations
 ; remain explicit actions carried out by the host.
-!(import! &self "../../vendor/tcalc-native/native/p1/p1.metta")
+!(import! &self "../tcalc/tisa/text/tisa.metta")
 !(import! &self "pair_layout.metta")
 (= (np:get $r $f) (Load facts $r v11 (* 8 (np:f $f))))
 (= (np:return $a) (Seq (Imm v1 (np:a $a)) (Return FIRED v1)))
@@ -88,7 +88,7 @@
      (np:get v1 left-length) (np:get v2 right-length) (Cmp Eq v7 v1 v2)
      (If v7 (Seq (np:store 0 v1) (np:return expression)) (np:return reject))))
 (= (np:program)
-   (p1:program native_pair
+   (tisa:program native_pair
      (Regions (Region facts RO 224 8) (Region result RW 32 8)) (Registers) (Init)
      (Seq (Base v11 facts) (Base v10 result) (Imm v1 0)
        (Store result v10 0 v1) (Store result v10 8 v1) (Store result v10 16 v1) (Store result v10 24 v1)
@@ -97,4 +97,4 @@
        (CmpI Eq v7 v1 1) (If v7 (np:after-closed) Skip)
        (CmpI Eq v7 v1 2) (If v7 (np:truth) Skip)
        (Imm v1 1) (Return UNSUPPORTED v1))))
-!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (p1:write np:program $text $notes))
+!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (tisa:write np:program $text $notes))

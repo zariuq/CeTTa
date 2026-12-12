@@ -11,7 +11,7 @@ if kind == "order":
 elif kind == "clone":
     edits = [("memcpy(dst->leaf_pos, src->leaf_pos,", "memset(dst->leaf_pos, 0,")]
 elif kind == "ceiling":
-    # The row at the ceiling, added after the cursor opened, is read in
+    # The atom at the ceiling, added after the cursor opened, is read in
     # either direction.
     edits = [("if (leaf >= cursor->ceiling) {", "if (leaf > cursor->ceiling) {"),
              ("if (leaf < cursor->ceiling) {", "if (leaf <= cursor->ceiling) {")]

@@ -1,0 +1,64 @@
+Module FormationEquations {
+  Theory Base() {
+    Types { Expr; Index; Phase; }
+    Terms {
+      Left . |- "left" : Expr;
+      Right . |- "right" : Expr;
+      Other . |- "other" : Expr;
+      Alias . |- "alias" : Expr;
+      Wrap . a:Expr |- "wrap" a : Expr;
+      Here . |- "here" : Index;
+      There . |- "there" : Index;
+      Start . |- "start" : Phase;
+      Done . |- "done" : Phase;
+      End . |- "end" : Phase;
+    }
+    Judgments {
+      convertible(Expr, Expr) -> (Index);
+      permit(Phase) -> (Phase);
+    }
+    Formation { Expr : convertible; }
+    Inferences {
+      LeftForm . |- convertible("Left", "Left", "Here");
+      RightForm . |- convertible("Right", "Right", "Here");
+      OtherForm . |- convertible("Other", "Other", "There");
+      AliasForm . |- convertible("Alias", "Alias", "Here");
+      PermitStart . |- permit("Start", "Done");
+      PermitDone . |- permit("Done", "End");
+      WrapCongruence . a:Expr, b:Expr, i:Index | convertible(a, b, i)
+        |- convertible("Wrap"(a), "Wrap"(b), i);
+    }
+    Equations {
+      SameIndex . |- "Left" = "Right";
+      CrossIndex . |- "Left" = "Other";
+      Checked . | "Start" ~> "Done" |- "Right" = "Left";
+      Cited . i:Phase | permit("Start", i), permit(i, "End") |- "Left" = "Alias";
+      Unlicensed . i:Phase | permit("Start", i), permit(i, "Start") |- "Right" = "Alias";
+    }
+    Rewrites { Advance : "Start" ~> "Done"; }
+  }
+  Theory Extend(base:Base) {
+    base
+    Terms { Extra . |- "extra" : Expr; }
+    Inferences { ExtraForm . |- convertible("Extra", "Extra", "Here"); }
+  }
+  Theory Extended() { Extend(Base()) }
+  Theory Signals() {
+    Types { Signal; Channel; }
+    Terms {
+      Red . |- "red" : Signal;
+      Green . |- "green" : Signal;
+      Local . |- "local" : Channel;
+    }
+    Judgments { signalEq(Signal, Signal) -> (Channel); }
+    Formation { Signal : signalEq; }
+    Inferences {
+      RedForm . |- signalEq("Red", "Red", "Local");
+      GreenForm . |- signalEq("Green", "Green", "Local");
+    }
+    Equations { SameIndex . |- "Red" = "Green"; }
+  }
+  Theory WithSignals(base:Base) { (base \/ Signals()) }
+  Theory Joined() { WithSignals(Base()) }
+  theory Base()
+}

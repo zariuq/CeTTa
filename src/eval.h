@@ -259,7 +259,7 @@ void eval_top_with_registry_outcome(
     EvalOutcome *outcome, CettaPrimeNeedAnswerObserver observer,
     void *observer_context);
 /* Re-entrant callback used only by the optional PeTTa/libpl adapter. An
- * incomplete callback exports no partial rows; completion is mandatory. */
+ * incomplete callback exports no partial atoms; completion is mandatory. */
 bool eval_petta_from_lib_prolog(Arena *a, Atom *expr, ResultSet *results,
                               CettaEvalCompletion *completion);
 /* Reclaim completed top-level temporaries. During a callback into an active
@@ -311,6 +311,23 @@ bool eval_type_stamp_atom_epoch(const Space *space, const Atom *atom,
                                 uint32_t *arena, uint64_t *epoch)
     __attribute__((weak));
 CettaLanguageId eval_current_language_id(void) __attribute__((weak));
+unsigned eval_admitted_rule_forms(void);
+
+/* HE types a declared head at every arity. Other callers ask whether
+ * the reached arity has a signature. */
+static inline bool cetta_call_untyped(Space *space, CettaLanguageId language,
+                                     SymbolId head, CettaExprLen arity) {
+    return language == CETTA_LANGUAGE_HE
+        ? !space_head_declares_type(space, head)
+        : !space_head_has_arrow_signature(space, head, arity);
+}
+
+static inline SpaceTypeReading cetta_type_reading(CettaLanguageId language) {
+    return language == CETTA_LANGUAGE_PETTA
+        ? SPACE_TYPES_WRITTEN_DISTINCT : SPACE_TYPES_SCHEMATIC_IN_ORDER;
+}
+
+CettaLanguageId eval_set_active_language_id(CettaLanguageId next) __attribute__((weak));
 /* The error a minimal instruction answers for arguments outside `expected`:
  * (Error <call> "expected: <expected>, found: <call>"). */
 Atom *cetta_call_signature_error(Arena *a, Atom *call, const char *expected);

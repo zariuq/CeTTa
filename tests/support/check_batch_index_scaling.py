@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Batches of derived rows reach the indexes as they are added.
+"""Batches of derived atoms reach the indexes as they are added.
 
 Usage: check_batch_index_scaling.py CETTA_RUNTIME_STATS_BINARY
 
 A set holds (e k) for 50 values of k.  Each round derives (f r k) for every
 (e k) in one batch, then joins (f $y 7) with (e $y), a read its path index
-serves.  At R rounds and at 4 R, the rows the indexes take per round, built
+serves.  At R rounds and at 4 R, the atoms the indexes take per round, built
 and appended, do not grow with the rounds: a batch tells every index the
 space keeps.  An index the batch leaves behind is rebuilt whole by its next
-reader, which takes every row so far in every round.
+reader, which takes every atom so far in every round.
 """
 import os
 import subprocess
@@ -18,8 +18,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ROUNDS = (20, 80)
 GROWTH = 1.25
-INDEX_ROWS = ("match-position-index-build-row", "match-position-index-append-row",
-              "space-head-index-build-row", "native-pattern-index-build-row")
+INDEX_ATOMS = ("match-position-index-build-occurrence", "match-position-index-append-occurrence",
+              "space-head-index-build-occurrence", "native-pattern-index-build-occurrence")
 
 PROGRAM = """!(bind! &t (new-space set))
 (= (seed $k $n) (if (>= $k $n) () (let $a (add-atom &t (e $k)) (seed (+ $k 1) $n))))
@@ -58,15 +58,15 @@ def main():
             for line in (p.stdout + p.stderr).splitlines():
                 fields = line.split()
                 if len(fields) >= 3 and fields[0] == "runtime-counter" and \
-                        fields[1] in INDEX_ROWS:
+                        fields[1] in INDEX_ATOMS:
                     taken += int(fields[2])
             per_round.append(taken / rounds)
     if per_round[1] > GROWTH * per_round[0] + 1:
-        print(f"FAIL: the indexes take {per_round[0]:.1f} rows a round over "
+        print(f"FAIL: the indexes take {per_round[0]:.1f} atoms a round over "
               f"{ROUNDS[0]} rounds and {per_round[1]:.1f} over {ROUNDS[1]}")
         return 1
-    print(f"PASS: batches of derived rows reach the indexes as they are added: "
-          f"{per_round[0]:.1f} and {per_round[1]:.1f} rows a round over "
+    print(f"PASS: batches of derived atoms reach the indexes as they are added: "
+          f"{per_round[0]:.1f} and {per_round[1]:.1f} atoms a round over "
           f"{ROUNDS[0]} and {ROUNDS[1]} rounds")
     return 0
 

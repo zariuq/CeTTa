@@ -595,31 +595,23 @@
 #define S_Exec 58
 #define S_Out 59
 extern const int rc_nctors, rc_nrules, rc_nsorts, rc_nnative_ops;
-extern const char *const rc_sort_name[];
-extern const char *const rc_ctor_name[];
 extern const uint8_t rc_ctor_arity[];
 extern const uint16_t rc_ctor_sort[];
 extern const uint8_t rc_ctor_judgment[];
+extern const uint32_t rc_ctor_index_mask;
+extern const int32_t rc_ctor_index[];
+extern const int rc_safepoint_judgment;
+extern const uint8_t rc_safepoint_reach[];
 extern const uint16_t rc_ctor_asort_off[];
 extern const uint16_t rc_ctor_asort[];
 extern const uint8_t rc_sort_rep[];
-extern const char *const rc_rule_label[];
 extern const uint16_t rc_rule_head[];
 extern const int8_t rc_rule_layer[];
 extern const int rc_nlayers;
-extern const char *const rc_layer_name[];
-extern const char *const rc_native_op_name[];
-extern const char *const rc_native_op_justification[];
-extern const char *const rc_law_name[];
-extern const char *const rc_law_justification[];
 extern const int rc_nlaws;
-extern const char *const rc_native_op_block[];
-extern const char *const rc_native_op_label[];
-extern const char *const rc_law_label[];
 void rc_reset_constants(void);
 void rc_components_init(void);
 extern const int rc_nmemo;
-extern const char *const rc_memo_name[];
 T *rc_construct(int ctor, T *const *kids);
 int rc_view(int sort, T *x, T **kids);
 bool rc_value_equal(int sort, T *a, T *b);

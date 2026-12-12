@@ -51,7 +51,7 @@ PRELUDE = (TRANSFORM + "\n" + FORMS + "\n"
            "   (let $a (sort-atom (collapse (eval $written)))\n"
            "     (let $b (sort-atom (collapse (eval $by-transform)))\n"
            "       (if (=alpha $a $b) (holds $name) (FAILS $name $a $b)))))\n"
-           "(= (rows $s) (sort-atom (collapse (match $s $row $row))))\n")
+           "(= (show $s) (sort-atom (collapse (match $s $a $a))))\n")
 
 STORED_CODE_PROBE = (TRANSFORM + "\n(= (seen1 $x) (saw $x))\n!(bind! &r (new-space))\n"
                      "!(add-atom &r (arith (made a (+ 41 1))))\n"
@@ -152,8 +152,8 @@ def store_program(rng, number):
     """Reads and writes on two spaces filled alike."""
     lines = [PRELUDE, "!(bind! &a (new-space))\n!(bind! &b (new-space))\n"]
     for _ in range(rng.randint(4, 10)):
-        row = fact(rng)
-        lines.append(f"!(add-atom &a {row})\n!(add-atom &b {row})\n")
+        atom = fact(rng)
+        lines.append(f"!(add-atom &a {atom})\n!(add-atom &b {atom})\n")
     for index in range(rng.randint(5, 9)):
         kind = rng.choice(["match", "match", "join", "add", "add", "remove", "remove", "atoms"])
         name = f"s{number}-{index}-{kind}"
@@ -168,14 +168,14 @@ def store_program(rng, number):
             t = f"(out {' '.join(names)})" if names else "(out)"
             lines.append(f"!(law {name} (match &a (, {p} {q}) {t}) (pt:match &b (, {p} {q}) {t}))\n")
         elif kind == "add":
-            row = fact(rng) if rng.random() < 0.8 else f"(, {fact(rng)} {fact(rng)})"
-            lines.append(f"!(law {name} (add-atom &a {row}) (pt:add-atom &b {row}))\n")
+            atom = fact(rng) if rng.random() < 0.8 else f"(, {fact(rng)} {fact(rng)})"
+            lines.append(f"!(law {name} (add-atom &a {atom}) (pt:add-atom &b {atom}))\n")
         elif kind == "remove":
-            row = fact(rng) if rng.random() < 0.5 else pattern(rng)[0]
-            lines.append(f"!(law {name} (remove-atom &a {row}) (pt:remove-atom &b {row}))\n")
+            atom = fact(rng) if rng.random() < 0.5 else pattern(rng)[0]
+            lines.append(f"!(law {name} (remove-atom &a {atom}) (pt:remove-atom &b {atom}))\n")
         else:
             lines.append(f"!(law {name} (get-atoms &a) (pt:get-atoms &b))\n")
-        lines.append(f"!(law {name}-store (rows &a) (rows &b))\n")
+        lines.append(f"!(law {name}-store (show &a) (show &b))\n")
     return "".join(lines)
 
 
@@ -225,12 +225,12 @@ def expression_program(rng, index):
             lines.append(f"!(law {name} (if {test} {yes} {no}) (pt:if {test} {yes} {no}))\n")
         else:
             value = rng.choice([numbers(rng), f"(pair {number(rng)} {number(rng)})"])
-            rows = [f"({number(rng)} (lit {at}))", "((pair $l $r) (+ $l $r))"]
-            rng.shuffle(rows)
+            arms = [f"({number(rng)} (lit {at}))", "((pair $l $r) (+ $l $r))"]
+            rng.shuffle(arms)
             if rng.random() < 0.7:
-                rows.append("($other (other $other))")
-            table = "(" + " ".join(rows) + ")"
-            lines.append(f"!(law {name} (case {value} {table}) (pt:case {value} {table}))\n")
+                arms.append("($other (other $other))")
+            arm_list = "(" + " ".join(arms) + ")"
+            lines.append(f"!(law {name} (case {value} {arm_list}) (pt:case {value} {arm_list}))\n")
     return "".join(lines)
 
 
@@ -290,7 +290,7 @@ def main():
             specs_import = f"!(import! &self {derived})"
         # a law that does not hold must be reported: a form given other elements
         _, out, _ = cetta(binary, PRELUDE + "!(law control (superpose (1 2)) (pt:superpose (1 3)))\n"
-                          "!(law control-store (rows &self) (rows &pt-work))\n",
+                          "!(law control-store (show &self) (show &pt-work))\n",
                           work, "control")
         holds, fails = laws_of(out)
         if holds or len(fails) != 2:

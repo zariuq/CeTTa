@@ -46,6 +46,8 @@ cp "$ROOT/native/hol_light_module/hlm_instance.c" "$ROOT/native/hol_light_module
    "$ROOT/native/hol_light_module/holm_cetta_module.h" "$STAGE/native/hol_light_module/"
 sh "$ROOT/tools/rulec/instance_names.sh" "$STAGE/native/hol_light_module/hlm_instance.c" "$SG/hol_instance_names.h" hlm_ cetta_holm_dispatch \
   -std=c11 -pthread -I"$ROOT/src" -I"$ROOT"
-cp "$SG/hol_module.c" "$SG/hol_module_ids.h" "$SG/hol_instance_names.h" "$WORK/HOLLightKernel.dag" "$WORK/census.txt" "$GEN/"
+# the core rows with the module's digest: the build regenerates the rulec outputs from them (build.mk)
+{ echo "; source-digest $SHA"; cat "$WORK/HOLLightKernel.wire"; } > "$SG/HOLLightKernel.wire"
+cp "$SG/hol_module.c" "$SG/hol_module_ids.h" "$SG/hol_instance_names.h" "$WORK/HOLLightKernel.dag" "$WORK/census.txt" "$SG/HOLLightKernel.wire" "$GEN/"
 rm -rf "$STAGE"
 echo "regenerated $GEN from module SHA-256 $SHA"

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Differential check of scoped `=e` aliases against a reference specification.
 
-Random programs over atomic aliases: ground rows (with duplicates), alias rows
+Random programs over atomic aliases: ground atoms (with duplicates), alias atoms
 `(=e a1 ... an)`, `(=e> a1 ... an)` and `(=e< a1 ... an)`, removals of unique
-rows and of alias rows, and queries:
+atoms and of alias atoms, and queries:
 
-* `eq:match` with a ground pattern (every equal row, with multiplicity);
+* `eq:match` with a ground pattern (every equal atom, with multiplicity);
 * `eq:match` with an open pattern, linear or with a repeated variable (the raw
   bindings, in the space's order);
 * `eq:norm`, `eq:class` and `eq:same`.
@@ -14,7 +14,7 @@ The specification is independent of the C: classes are the equivalence closure
 of neighbouring members; a class is printed by the members of the sink
 components of the preference edges (`=e>` prefers each right neighbour, `=e<`
 each left), the smallest first and then by name; `eq:class` lists the printed
-member and then the others by size and name; a row equals a pattern instance
+member and then the others by size and name; an atom equals a pattern instance
 when they have one shape and equivalent symbols, a variable binding the raw
 subterm at its first occurrence.  Answers come in the space's own order, the
 order `get-atoms` reports just before the query.
@@ -38,10 +38,10 @@ def show(t):
 
 class Spec:
     def __init__(self):
-        self.rows = []  # terms, in order; alias rows included
+        self.atoms = []  # terms, in order; alias atoms included
 
-    def alias_rows(self):
-        return [r for r in self.rows if isinstance(r, tuple) and r[0] in ALIAS_FORMS]
+    def alias_atoms(self):
+        return [r for r in self.atoms if isinstance(r, tuple) and r[0] in ALIAS_FORMS]
 
     def classes(self):
         parent = {}
@@ -54,8 +54,8 @@ class Spec:
             return x
 
         prefs = []
-        for row in self.alias_rows():
-            form, members = row[0], row[1:]
+        for atom in self.alias_atoms():
+            form, members = atom[0], atom[1:]
             for a, b in zip(members, members[1:]):
                 if a == b:
                     continue
@@ -97,18 +97,18 @@ class Spec:
     def same_sym(self, a, b, cls):
         return a == b or (a in cls and b in cls and cls[a][0] == cls[b][0])
 
-    def match(self, pattern, row, cls, env):
+    def match(self, pattern, atom, cls, env):
         if isinstance(pattern, str) and pattern.startswith("$"):
             if pattern in env:
-                return self.equal(env[pattern], row, cls)
-            env[pattern] = row
+                return self.equal(env[pattern], atom, cls)
+            env[pattern] = atom
             return True
-        if isinstance(pattern, str) or isinstance(row, str):
-            return (isinstance(pattern, str) and isinstance(row, str)
-                    and self.same_sym(pattern, row, cls))
-        if len(pattern) != len(row):
+        if isinstance(pattern, str) or isinstance(atom, str):
+            return (isinstance(pattern, str) and isinstance(atom, str)
+                    and self.same_sym(pattern, atom, cls))
+        if len(pattern) != len(atom):
             return False
-        return all(self.match(p, r, cls, env) for p, r in zip(pattern, row))
+        return all(self.match(p, r, cls, env) for p, r in zip(pattern, atom))
 
     def equal(self, a, b, cls):
         if isinstance(a, str) or isinstance(b, str):
@@ -118,11 +118,11 @@ class Spec:
     def eq_match(self, pattern, template_var, order=None):
         cls = self.classes()
         out = []
-        for row in (order if order is not None else self.rows):
-            if isinstance(row, tuple) and row[0] in ALIAS_FORMS:
+        for atom in (order if order is not None else self.atoms):
+            if isinstance(atom, tuple) and atom[0] in ALIAS_FORMS:
                 continue
             env = {}
-            if self.match(pattern, row, cls, env):
+            if self.match(pattern, atom, cls, env):
                 out.append(env[template_var] if template_var else "hit")
         return out
 
@@ -134,11 +134,11 @@ def random_term(rng, depth):
     return (head,) + tuple(random_term(rng, depth - 1) for _ in range(rng.randint(1, 2)))
 
 
-def random_row(rng, nested=False):
+def random_atom(rng, nested=False):
     head = rng.choice(HEADS)
     args = [random_term(rng, 1) for _ in range(rng.randint(1, 2))]
     if nested and all(isinstance(a, str) for a in args):
-        # A compound argument keeps the row out of the flat fact relations,
+        # A compound argument keeps the atom out of the flat fact relations,
         # so these programs read the expansion-merge route.
         args[0] = (rng.choice(HEADS), args[0])
     return (head,) + tuple(args)
@@ -150,39 +150,39 @@ def make_program(seed):
     spec = Spec()
     lines, expected = [], []
 
-    def add(row):
-        lines.append(f"!(add-atom &self {show(row)})")
+    def add(atom):
+        lines.append(f"!(add-atom &self {show(atom)})")
         expected.append(("ack", None))
-        spec.rows.append(row)
+        spec.atoms.append(atom)
 
-    def remove(row):
-        lines.append(f"!(remove-atom &self {show(row)})")
+    def remove(atom):
+        lines.append(f"!(remove-atom &self {show(atom)})")
         expected.append(("ack", None))
-        spec.rows.remove(row)
+        spec.atoms.remove(atom)
 
     for _ in range(rng.randint(4, 9)):
-        add(random_row(rng, nested))
+        add(random_atom(rng, nested))
     for step in range(rng.randint(14, 26)):
         r = rng.random()
         if r < 0.22:
-            row = random_row(rng, nested)
-            add(row)
+            atom = random_atom(rng, nested)
+            add(atom)
             if rng.random() < 0.3:
-                add(row)  # a duplicate occurrence
+                add(atom)  # a duplicate occurrence
         elif r < 0.40:
             k = rng.randint(2, 3)
             members = tuple(rng.choice(SYMS + HEADS) for _ in range(k))
             if len(set(members)) > 1:
                 add((rng.choice(ALIAS_FORMS),) + members)
         elif r < 0.50:
-            unique = [x for x in spec.rows if spec.rows.count(x) == 1]
+            unique = [x for x in spec.atoms if spec.atoms.count(x) == 1]
             if unique:
                 remove(rng.choice(unique))
         elif r < 0.66:
-            if spec.rows and rng.random() < 0.7:
-                base = rng.choice([x for x in spec.rows if x[0] not in ALIAS_FORMS] or [random_row(rng, nested)])
+            if spec.atoms and rng.random() < 0.7:
+                base = rng.choice([x for x in spec.atoms if x[0] not in ALIAS_FORMS] or [random_atom(rng, nested)])
             else:
-                base = random_row(rng, nested)
+                base = random_atom(rng, nested)
             q = tuple(rng.choice(SYMS + HEADS) if isinstance(x, str) and rng.random() < 0.3 else x
                       for x in base)
             lines.append("!(collapse (get-atoms &self))")
@@ -308,7 +308,7 @@ MODULE_CASE = {
                    "!(collapse (eq:match &self (Probe Warm) hit))\n"
                    "!(collapse (eq:class &self Hot))\n"),
 }
-# An imported module's aliases and rows join the importer's: one class
+# An imported module's aliases and atoms join the importer's: one class
 # {Cold, Warm, Hot}, printed Cold (the sinks are Cold and Hot).
 MODULE_EXPECTED = ["true", "true", "Cold", "(hit hit)", "(Cold Hot Warm)"]
 

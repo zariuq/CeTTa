@@ -8,7 +8,7 @@
 typedef struct { uint32_t hash; uint32_t pad; RcINode *node; } Slot;
 static Slot *slot;              /* open addressing, power-of-two capacity; the hash beside the node */
 static size_t cap, count;
-static uint64_t bytes_live, bytes_since, ncollect, nfreed;
+static uint64_t bytes_live, bytes_live_base, bytes_since, ncollect, nfreed;
 static bool fresh, active;
 T **rc_intern_nullary_tab;      /* nullary[c]: the node of constructor c, made at first use */
 size_t rc_intern_nnullary;
@@ -39,7 +39,7 @@ static inline size_t node_payload(const RcINode *x) {
         : ((size_t)x->n + (size_t)x->nslots) * sizeof(T *);
 }
 
-#define KEEP_BYTES ((uint64_t)64 << 20)
+#define KEEP_BYTES ((uint64_t)16 << 20)
 
 static _Noreturn void oom(void) { rc_refinement_fail("the interning store is out of memory"); }
 
@@ -134,9 +134,15 @@ static inline bool same_kids(T *const *a, T *const *b, uint32_t n) {
 #endif
 typedef struct { uint16_t c; uint8_t n; uint8_t shared; uint32_t h; T *k[3]; RcINode *x; } FrontEntry;
 typedef struct { uint32_t h; uint16_t c; uint16_t shared; T *k0; T *k1; RcINode *x; } Front2;
-static FrontEntry front[(size_t)1 << RC_INTERN_FRONT_BITS];
-static Front2 front2[(size_t)1 << RC_INTERN_FRONT2_BITS];
-static void front_clear(void) { memset(front, 0, sizeof front); memset(front2, 0, sizeof front2); }
+static FrontEntry *front;
+static Front2 *front2;
+#define RC_INTERN_FRONT_LEN  ((size_t)1 << RC_INTERN_FRONT_BITS)
+#define RC_INTERN_FRONT2_LEN ((size_t)1 << RC_INTERN_FRONT2_BITS)
+#define RC_INTERN_FRONT_MIN  1024u
+static void front_clear(void) {
+    if (front) memset(front, 0, RC_INTERN_FRONT_LEN * sizeof *front);
+    if (front2) memset(front2, 0, RC_INTERN_FRONT2_LEN * sizeof *front2);
+}
 static inline uint32_t hash_node2(uint16_t c, T *k0, T *k1) {
     uint64_t a = ((uint64_t)(uintptr_t)k0 ^ ((uint64_t)c * 0x9e3779b97f4a7c15ull)) * 0xff51afd7ed558ccdull;
     uint64_t b = ((uint64_t)(uintptr_t)k1 ^ 0x517cc1b727220a95ull) * 0xc4ceb9fe1a85ec53ull;
@@ -151,12 +157,18 @@ static inline uint32_t hash_node2(uint16_t c, T *k0, T *k1) {
 T *rc_intern_node2(uint16_t c, T *k0, T *k1) {
     if (__builtin_expect(!active, 0)) rc_intern_begin();
     uint32_t h = hash_node2(c, k0, k1);
-    Front2 *f = &front2[h >> (32 - RC_INTERN_FRONT2_BITS)];
-    if (__builtin_expect(f->x != NULL && f->h == h && f->c == c && f->k0 == k0 && f->k1 == k1, 1)) {
+    Front2 *f = NULL;
+    if (__builtin_expect(front2 != NULL, 1)) {
+        f = &front2[h >> (32 - RC_INTERN_FRONT2_BITS)];
+        if (__builtin_expect(f->x != NULL && f->h == h && f->c == c && f->k0 == k0 && f->k1 == k1, 1)) {
 #if RC_INTERN_TRACK_DAG
-        if (__builtin_expect(!f->shared, 0)) { f->x->meta |= RC_INODE_SHARED; f->shared = 1; }
+            if (__builtin_expect(!f->shared, 0)) { f->x->meta |= RC_INODE_SHARED; f->shared = 1; }
 #endif
-        return RC_IVAL(f->x);
+            return RC_IVAL(f->x);
+        }
+    } else if (__builtin_expect(count >= RC_INTERN_FRONT_MIN, 0)) {
+        front2 = calloc(RC_INTERN_FRONT2_LEN, sizeof *front2);
+        if (front2) f = &front2[h >> (32 - RC_INTERN_FRONT2_BITS)];
     }
     if (__builtin_expect(2 * (count + 1) > cap, 0)) grow();
     size_t mask = cap - 1;
@@ -167,9 +179,9 @@ T *rc_intern_node2(uint16_t c, T *k0, T *k1) {
             if (x->ctor == c && x->n == 2u && x->kid[0] == k0 && x->kid[1] == k1) {
 #if RC_INTERN_TRACK_DAG
                 if (__builtin_expect(!(x->meta & RC_INODE_SHARED), 0)) x->meta |= RC_INODE_SHARED;
-                f->shared = 1;
+                if (f) f->shared = 1;
 #endif
-                f->h = h; f->c = c; f->k0 = k0; f->k1 = k1; f->x = x;
+                if (f) { f->h = h; f->c = c; f->k0 = k0; f->k1 = k1; f->x = x; }
                 return RC_IVAL(x);
             }
         }
@@ -202,19 +214,27 @@ T *rc_intern_node2(uint16_t c, T *k0, T *k1) {
     for (uint32_t i = 0; i < ns; i++) x->kid[2u + i] = NULL;
     slot[j].hash = h; slot[j].node = x;
     count++;
-    f->h = h; f->c = c; f->shared = 0; f->k0 = k0; f->k1 = k1; f->x = x;
+    if (f) { f->h = h; f->c = c; f->shared = 0; f->k0 = k0; f->k1 = k1; f->x = x; }
     return RC_IVAL(x);
 }
 T *rc_intern_node(uint16_t c, uint32_t n, T *const *kids) {
     if (n == 2u) return rc_intern_node2(c, kids[0], kids[1]);
     if (!active) rc_intern_begin();
     uint32_t h = hash_node(c, n, kids);
-    FrontEntry *f = &front[h >> (32 - RC_INTERN_FRONT_BITS)];
-    if (n <= 3 && f->x && f->h == h && f->c == c && f->n == n && same_kids(f->k, kids, n)) {
+    FrontEntry *f = NULL;
+    if (n <= 3) {
+        if (__builtin_expect(front != NULL, 1)) {
+            f = &front[h >> (32 - RC_INTERN_FRONT_BITS)];
+            if (f->x && f->h == h && f->c == c && f->n == n && same_kids(f->k, kids, n)) {
 #if RC_INTERN_TRACK_DAG
-        if (__builtin_expect(!f->shared, 0)) { f->x->meta |= RC_INODE_SHARED; f->shared = 1; }
+                if (__builtin_expect(!f->shared, 0)) { f->x->meta |= RC_INODE_SHARED; f->shared = 1; }
 #endif
-        return RC_IVAL(f->x);
+                return RC_IVAL(f->x);
+            }
+        } else if (__builtin_expect(count >= RC_INTERN_FRONT_MIN, 0)) {
+            front = calloc(RC_INTERN_FRONT_LEN, sizeof *front);
+            if (front) f = &front[h >> (32 - RC_INTERN_FRONT_BITS)];
+        }
     }
     if (2 * (count + 1) > cap) grow();
     size_t j = h & (cap - 1);
@@ -224,9 +244,9 @@ T *rc_intern_node(uint16_t c, uint32_t n, T *const *kids) {
             if (x->ctor == c && x->n == n && same_kids(x->kid, kids, n)) {
 #if RC_INTERN_TRACK_DAG
                 if (!(x->meta & RC_INODE_SHARED)) x->meta |= RC_INODE_SHARED;
-                if (n <= 3) f->shared = 1;
+                if (f) f->shared = 1;
 #endif
-                if (n <= 3) { f->c = c; f->n = (uint8_t)n; f->h = h; for (uint32_t i = 0; i < n; i++) f->k[i] = kids[i]; f->x = x; }
+                if (f) { f->c = c; f->n = (uint8_t)n; f->h = h; for (uint32_t i = 0; i < n; i++) f->k[i] = kids[i]; f->x = x; }
                 return RC_IVAL(x);
             }
         }
@@ -260,7 +280,7 @@ T *rc_intern_node(uint16_t c, uint32_t n, T *const *kids) {
     for (uint32_t i = 0; i < ns; i++) x->kid[n + i] = NULL;
     slot[j].hash = h; slot[j].node = x;
     count++;
-    if (n <= 3) { f->c = c; f->n = (uint8_t)n; f->shared = 0; f->h = h; for (uint32_t i = 0; i < n; i++) f->k[i] = kids[i]; f->x = x; }
+    if (f) { f->c = c; f->n = (uint8_t)n; f->shared = 0; f->h = h; for (uint32_t i = 0; i < n; i++) f->k[i] = kids[i]; f->x = x; }
     return RC_IVAL(x);
 }
 
@@ -328,13 +348,16 @@ void rc_intern_on_collect(void (*fn)(void)) {
 
 size_t (*rc_intern_held_hook)(void (*mark)(T *v));
 static uint64_t epoch;
+static uint64_t collect_gen = 1;
 uint64_t rc_intern_epoch(void) { return epoch; }
+uint64_t rc_intern_collect_gen(void) { return collect_gen; }
 static void mark_held(T *v) { mark_value(v, NULL); }
 
 /* the live values are those rc_walk_live reaches and the host's held values: call after rc_major_now
  * (or with an empty heap) */
 void rc_intern_collect(int nroots) {
-    if (!active) return;
+    if (!active || !cap) return;
+    collect_gen++;
     front_clear();
     for (int i = 0; i < non_collect; i++) on_collect[i]();
     rc_walk_live(nroots, mark_value, NULL);
@@ -375,15 +398,20 @@ void rc_intern_collect(int nroots) {
     slot = ns;
     cap = ncap;
     count = live;
+    bytes_live_base = bytes_live;
     bytes_since = 0;
     ncollect++;
 }
 
-void rc_intern_safepoint(int nroots) {
-    uint64_t limit = bytes_live > KEEP_BYTES ? bytes_live : KEEP_BYTES;
-    if (!active || bytes_since <= limit) return;
+static __attribute__((noinline)) void rc_intern_safepoint_slow(int nroots) {
     rc_major_now(nroots);
     rc_intern_collect(nroots);
+}
+
+void rc_intern_safepoint(int nroots) {
+    uint64_t limit = bytes_live_base > KEEP_BYTES ? bytes_live_base : KEEP_BYTES;
+    if (__builtin_expect(!active || bytes_since <= limit, 1)) return;
+    rc_intern_safepoint_slow(nroots);
 }
 
 /* ---- life ---- */
@@ -391,7 +419,11 @@ void rc_intern_fresh(bool f) { fresh = f; }
 bool rc_intern_active(void) { return active; }
 void rc_intern_free(void) {
     if (!active) return;
-    front_clear();
+    collect_gen++;
+    free(front);
+    front = NULL;
+    free(front2);
+    front2 = NULL;
     for (int i = 0; i < non_collect; i++) on_collect[i]();
     for (size_t i = 0; i < cap; i++) {
         RcINode *x = slot[i].node;
@@ -412,7 +444,7 @@ void rc_intern_free(void) {
     free(rc_intern_nullary_tab);
     rc_intern_nullary_tab = NULL;
     rc_intern_nnullary = 0;
-    bytes_live = bytes_since = 0;
+    bytes_live = bytes_live_base = bytes_since = 0;
     active = false;
     epoch++;
     rc_free_statics();
@@ -422,7 +454,6 @@ void rc_intern_begin(void) {
     if (active && !fresh) return;
     rc_intern_free();
     active = true;
-    grow();
 }
 void rc_intern_end(void) {
     if (!active) return;

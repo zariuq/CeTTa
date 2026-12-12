@@ -748,8 +748,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=1 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-nat-succ target=mode relation=proof-nat input=1 functional=semidet
 (= (gslt:fn:proof-nat:1 (cons proof-succ-v1 (cons $value ())))
-   (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $value)
-   (quote gslt:result:proof-nat:1)))
+   (gslt:fn:proof-nat:1 $value))
 
 ; gslt-lowered-equation-v1 source-rewrite=2 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-nat-add-zero target=mode relation=proof-nat-add input=000 functional=relational
 (= (gslt:mode:proof-nat-add:000)
@@ -788,8 +787,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=5 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-nat-less-succ target=mode relation=proof-nat-less input=11 functional=semidet
 (= (gslt:fn:proof-nat-less:11 (cons proof-succ-v1 (cons $left ())) (cons proof-succ-v1 (cons $right ())))
-   (let gslt:result:proof-nat-less:11 (gslt:fn:proof-nat-less:11 $left $right)
-   (quote gslt:result:proof-nat-less:11)))
+   (gslt:fn:proof-nat-less:11 $left $right))
 
 ; gslt-lowered-equation-v1 source-rewrite=4 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-nat-less-zero target=mode relation=proof-nat-less input=01 functional=relational
 (= (gslt:mode:proof-nat-less:01 (cons proof-succ-v1 (cons $right ())))
@@ -816,8 +814,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=7 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-list-length-cons target=mode relation=proof-list-length input=11 functional=semidet
 (= (gslt:fn:proof-list-length:11 (cons proof-list-cons-v1 (cons $item (cons $rest ()))) (cons proof-succ-v1 (cons $length ())))
-   (let gslt:result:proof-list-length:11 (gslt:fn:proof-list-length:11 $rest $length)
-   (quote gslt:result:proof-list-length:11)))
+   (gslt:fn:proof-list-length:11 $rest $length))
 
 ; gslt-lowered-equation-v1 source-rewrite=6 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-list-length-nil target=mode relation=proof-list-length input=01 functional=relational
 (= (gslt:mode:proof-list-length:01 proof-zero-v1)
@@ -995,8 +992,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=25 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-formals-valid-cons target=mode relation=proof-formals-valid input=1 functional=semidet
 (= (gslt:fn:proof-formals-valid:1 (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons $name (cons $depth ()))) (cons $rest ()))))
    (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $depth)
-   (let gslt:result:proof-formals-valid:1 (gslt:fn:proof-formals-valid:1 $rest)
-   (quote gslt:result:proof-formals-valid:1))))
+   (gslt:fn:proof-formals-valid:1 $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=26 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-bvar target=mode relation=proof-data-pattern input=1111 functional=relational
 (= (gslt:mode:proof-data-pattern:1111 $owner $formals $depth (cons proof-bvar-v1 (cons $index ())))
@@ -1306,8 +1302,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=60 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-reference-list-valid-cons target=mode relation=proof-reference-list-valid input=1 functional=semidet
 (= (gslt:fn:proof-reference-list-valid:1 (cons proof-list-cons-v1 (cons $reference (cons $rest ()))))
    (let gslt:result:proof-reference-valid:1 (gslt:fn:proof-reference-valid:1 $reference)
-   (let gslt:result:proof-reference-list-valid:1 (gslt:fn:proof-reference-list-valid:1 $rest)
-   (quote gslt:result:proof-reference-list-valid:1))))
+   (gslt:fn:proof-reference-list-valid:1 $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=61 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-node-valid target=mode relation=proof-node-valid input=00 functional=relational
 (= (gslt:mode:proof-node-valid:00)

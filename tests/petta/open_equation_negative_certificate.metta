@@ -14,7 +14,7 @@
          (add-atom &self (= (negative-certificate-unrelated $n) $n))
          (let $_value
            (negative-certificate-target &self
-             (negative-certificate-row $n))
+             (negative-certificate-atom $n))
            (negative-certificate-loop (- $n 1))))))
 
 !(negative-certificate-loop 200)

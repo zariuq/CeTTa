@@ -129,15 +129,15 @@ Optional:
 - Rust/Cargo and `MORK` and `PathMap` checkouts, for the bridge builds below
 
 The Prolog library supplies some PeTTa primitives in addition to the native
-ones; it is separate from Python support. With `ENABLE_LIB_PROLOG=0`, an
+ones; it is separate from the CPython build. With `ENABLE_LIB_PROLOG=0`, an
 unregistered operation stays uninterpreted. Optimized execution follows the
 same availability rule as ordinary execution.
 
 ## Build
 
 ```bash
-make                # ./cetta, with Python support
-make BUILD=core     # a smaller binary without Python
+make                # ./cetta
+make BUILD=cpython  # ./cetta with the embedded CPython interpreter, for Python foreign modules
 ```
 
 The build bootstraps the stdlib in two stages. `./cetta --version` prints the
@@ -148,12 +148,12 @@ When relocating a binary, keep `lib/` beside it or in its parent directory so
 explicit imports can find their source libraries. Running from the checkout
 also makes those libraries available.
 
-| Mode | Includes | Python |
-|------|----------|--------|
-| `BUILD=python` or plain `make` | the default build | yes |
-| `BUILD=core` | small standalone binary | no |
-| `BUILD=main` | the default build plus the MORK/MM2 bridge and `(new-space pathmap)` | yes |
-| `BUILD=mork` | the bridge build without Python | no |
+| Mode | Includes | CPython |
+|------|----------|---------|
+| `BUILD=core` or plain `make` | the default build, a small standalone binary | no |
+| `BUILD=cpython` | the default build plus the embedded CPython interpreter, for Python foreign modules | yes |
+| `BUILD=main` | the CPython build plus the MORK/MM2 bridge and `(new-space pathmap)` | yes |
+| `BUILD=mork` | the bridge build without CPython | no |
 
 `BUILD=full` and `BUILD=pathmap` remain accepted spellings of `BUILD=main` and
 `BUILD=mork`.
@@ -316,7 +316,7 @@ for the runtime-stats lane. Sanitizer lanes use the same build selection:
 
 ```bash
 make BUILD=core test-asan
-make BUILD=python test-tsan
+make BUILD=cpython test-tsan
 make test-asan-main
 ```
 

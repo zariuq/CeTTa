@@ -103,13 +103,13 @@ typedef struct HeCanonicalFrame {
     EvalObservationDemandGuard observation;
     Space **match_spaces;
     bool sourced_match;
-    /* A chain of more than two legs planned on a certificate: each row's
+    /* A chain of more than two legs planned on a certificate: each solution's
      * body is shown pure before it runs. */
     bool match_certifying;
     /* The certificate failed once: the chain runs on the source schedule. */
     bool match_uncertified;
-    /* A one-pattern match reads its rows through a scan, one row each time
-     * a body is reached; NULL when its rows were read at once. */
+    /* A one-pattern match reads its solutions through a scan, one solution each time
+     * a body is reached; NULL when its solutions were read at once. */
     MatchScanState *match_scan;
     DeferredSpaceSet deferred_spaces;
     CettaOwnedFrameStack instructions;
@@ -2284,12 +2284,12 @@ static void he_canonical_match_initialize(HeCanonicalFrame *frame) {
 
 typedef struct {
     Arena *arena;
-    OutcomeSet *rows;
-} HeCanonicalJoinedRows;
+    OutcomeSet *solutions;
+} HeCanonicalJoinedSolutions;
 
-static bool he_canonical_joined_row(const Bindings *row, void *raw) {
-    HeCanonicalJoinedRows *joined = raw;
-    outcome_set_add(joined->rows, atom_unit(joined->arena), row);
+static bool he_canonical_joined_solution(const Bindings *solution, void *raw) {
+    HeCanonicalJoinedSolutions *joined = raw;
+    outcome_set_add(joined->solutions, atom_unit(joined->arena), solution);
     return true;
 }
 
@@ -2342,14 +2342,14 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
             body = body->expr.elems[3];
             bodies[count++] = body;
         }
-        /* Reading a later leg before an earlier row's body runs, or the
+        /* Reading a later leg before an earlier solution's body runs, or the
          * legs in another order than written, is the source schedule only
          * where no body touches anything.  A chain of more than two legs is
          * planned on a certificate where its template may be pure; any other
          * fuses two legs, and each later leg is a match of its own, read
          * when its branch is reached.  Two fused legs are the source
-         * schedule: the second is read for each row of the first when that
-         * row is reached. */
+         * schedule: the second is read for each solution of the first when that
+         * solution is reached. */
         frame->match_certifying = false;
         if (count > 2u) {
             if (!frame->match_uncertified &&
@@ -2369,9 +2369,9 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
             registers->prefix[i] = atom_space(a, steps[i].space);
         }
     }
-    /* One pattern: its rows are read through a scan, each when its body is
+    /* One pattern: its solutions are read through a scan, each when its body is
      * reached.  The scan reads the space as it stood now, as a read of
-     * every row would, whatever the bodies write. */
+     * every solution would, whatever the bodies write. */
     if (!frame->sourced_match && registers->len == 1u &&
         !match_pattern_is_connective(registers->source[0])) {
         MatchScanState *state = cetta_malloc(sizeof(*state));
@@ -2394,18 +2394,18 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
      * acquires it; a completed window is never silently reopened. */
     CettaExprLen prefix = !frame->sourced_match && count > 1u ? count - 1u : count;
     /* No body runs before the prefix completes, so where its legs read one
-     * PathMap space their conjunction gives the same rows through the
+     * PathMap space their conjunction gives the same solutions through the
      * space's index. */
     CettaExprIndex first_leg = 0u;
     if (!frame->sourced_match && prefix > 1u &&
         he_canonical_legs_share_pathmap(frame, prefix)) {
         OutcomeSet joined;
         outcome_set_init(&joined);
-        HeCanonicalJoinedRows sink = {.arena = a, .rows = &joined};
+        HeCanonicalJoinedSolutions sink = {.arena = a, .solutions = &joined};
         SpaceMatchPullVisitResult visited =
             space_match_backend_try_visit_conjunction_indexed(
                 frame->match_spaces[0], a, registers->source, prefix, NULL,
-                he_canonical_joined_row, &sink);
+                he_canonical_joined_solution, &sink);
         if (visited == SPACE_MATCH_PULL_VISIT_TERMINATED) {
             outcome_set_free(&joined);
             eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
@@ -2424,16 +2424,16 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
         OutcomeSet next;
         outcome_set_init(&next);
         for (CettaCount i = 0u; i < frame->work.len; i++) {
-            BindingSet rows;
+            BindingSet solutions;
             if (!match_query_bindings(frame->match_spaces[leg], a,
-                    registers->source[leg], &frame->work.items[i].env, &rows)) {
+                    registers->source[leg], &frame->work.items[i].env, &solutions)) {
                 eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
                 outcome_set_free(&next);
                 return;
             }
-            for (CettaIndex j = 0u; j < rows.len; j++)
-                outcome_set_add(&next, atom_unit(a), &rows.items[j]);
-            binding_set_free(&rows);
+            for (CettaIndex j = 0u; j < solutions.len; j++)
+                outcome_set_add(&next, atom_unit(a), &solutions.items[j]);
+            binding_set_free(&solutions);
         }
         outcome_set_free(&frame->work);
         outcome_set_init(&frame->work);
@@ -2511,7 +2511,7 @@ static void he_canonical_resume_space(HeCanonicalFrame *frame) {
     he_canonical_pop();
 }
 
-/* A row of a certified chain whose body is not shown pure.  Every body run
+/* A solution of a certified chain whose body is not shown pure.  Every body run
  * so far only answered, so the answers are dropped, and the chain is planned
  * again from its first leg on the source schedule. */
 static void he_canonical_match_replan(HeCanonicalFrame *frame) {
@@ -2583,10 +2583,10 @@ static void he_canonical_resume_match(HeCanonicalFrame *frame) {
         MatchScanState *state = frame->match_scan;
         state->reader.pattern = registers->source[0];
         state->reader.arena = a;
-        Bindings row;
+        Bindings solution;
         SpaceMatchScanStep step =
-            match_scan_next(&state->scan, &state->reader, &row);
-        if (step != SPACE_MATCH_SCAN_ROW) {
+            match_scan_next(&state->scan, &state->reader, &solution);
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             he_canonical_match_scan_close(frame);
             if (step == SPACE_MATCH_SCAN_END) {
                 he_relay_finish(frame, &frame->paths, false, false);
@@ -2598,8 +2598,8 @@ static void he_canonical_resume_match(HeCanonicalFrame *frame) {
             }
             return;
         }
-        outcome_set_add(&frame->child, atom_unit(a), &row);
-        bindings_free(&row);
+        outcome_set_add(&frame->child, atom_unit(a), &solution);
+        bindings_free(&solution);
         frame->head_index = 0u;
         frame->phase = 4u;
     } else if (frame->phase == 3u) {
@@ -2611,17 +2611,17 @@ static void he_canonical_resume_match(HeCanonicalFrame *frame) {
         Outcome *prefix = &frame->work.items[frame->index++];
         if (!frame->sourced_match && registers->len > 1u) {
             CettaExprIndex last = registers->len - 1u;
-            BindingSet rows;
+            BindingSet solutions;
             bool ok = match_query_bindings(frame->match_spaces[last], a,
-                    registers->source[last], &prefix->env, &rows);
+                    registers->source[last], &prefix->env, &solutions);
             outcome_free_fields(prefix);
             if (!ok) {
                 eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
                 return;
             }
-            for (CettaIndex i = 0u; i < rows.len; i++)
-                outcome_set_add(&frame->child, atom_unit(a), &rows.items[i]);
-            binding_set_free(&rows);
+            for (CettaIndex i = 0u; i < solutions.len; i++)
+                outcome_set_add(&frame->child, atom_unit(a), &solutions.items[i]);
+            binding_set_free(&solutions);
         } else
             outcome_set_add_existing_move(&frame->child, prefix);
         frame->head_index = 0u;
@@ -2634,7 +2634,7 @@ static void he_canonical_resume_match(HeCanonicalFrame *frame) {
             frame->phase = 3u;
             return;
         }
-        Outcome *row = &frame->child.items[frame->head_index++];
+        Outcome *solution = &frame->child.items[frame->head_index++];
         MatchVisibleVarSet visible;
         match_visible_var_set_init(&visible);
         bool valid = true;
@@ -2642,7 +2642,7 @@ static void he_canonical_resume_match(HeCanonicalFrame *frame) {
             valid = collect_match_visible_vars_rec(registers->source[i], &visible);
         Bindings projected;
         bindings_init(&projected);
-        valid = valid && project_match_visible_bindings(a, &visible, &row->env, &projected);
+        valid = valid && project_match_visible_bindings(a, &visible, &solution->env, &projected);
         match_visible_var_set_free(&visible);
         if (!valid) {
             bindings_free(&projected);

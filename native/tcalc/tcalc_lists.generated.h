@@ -38,7 +38,7 @@
 #pragma push_macro("accepted")
 #undef accepted
 
-/* Append one 32-bit value (a term, a row position); 1, or 0 with the list unchanged. */
+/* Append one 32-bit value (a term, an atom's position); 1, or 0 with the list unchanged. */
 static inline int tc_push_u32(void *(*resize)(void *old, size_t), uint32_t **buffer, size_t *length, size_t *capacity, uint32_t value) {
   _Static_assert((size_t) -1 > 0, "worklist count must be unsigned");
   size_t next_capacity;

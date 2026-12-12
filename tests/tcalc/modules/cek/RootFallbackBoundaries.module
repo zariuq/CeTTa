@@ -1,0 +1,66 @@
+import "RelocatedCaptures.module" as data
+import "BranchingPremises.module" as branch
+import "NonDescendingRequest.module" as growing
+
+Module RootFallbackBoundaries {
+  Theory Quotient() {
+    Types { T; }
+    Terms {
+      "L" . |- "l" : T;
+      "R" . |- "r" : T;
+      "Test" . left:T, right:T |- "test" left right : T;
+    }
+    Equations { "Alias" . |- "L" = "R"; }
+    Rewrites { Equal : "Test"(x,x) ~> "L"; }
+  }
+  Theory Collision() {
+    Types { T; }
+    Terms {
+      "CekCompare" . |- "lit" : T;
+      "Test" . left:T, right:T |- "test" left right : T;
+    }
+    Equations {}
+    Rewrites { Equal : "Test"(x,x) ~> "CekCompare"; }
+  }
+  Theory Bagged() {
+    Types { T; }
+    Terms {
+      "Unit" . |- "unit" : T;
+      "Soup" . parts:HashBag(T) |- "{" parts sep("|") "}" : T ![flatten, unit "Unit"];
+      "Test" . left:T, right:T |- "test" left right : T;
+    }
+    Equations {}
+    Rewrites { Equal : "Test"(x,x) ~> "Unit"; }
+  }
+  Theory OpenTable() {
+    Types { T; }
+    Terms {
+      "Yes" . |- "yes" : T;
+      "Watch" . item:T |- "watch" item : T;
+    }
+    Equations {}
+    Rewrites {
+      Guard : if allowed(x) then "Watch"(x) ~> "Yes";
+    }
+  }
+  Theory Feed() {
+    Types { T; }
+    Terms {
+      "Yes" . |- "yes" : T;
+      "Watch" . item:T |- "watch" item : T;
+    }
+    Equations {}
+    Rewrites {
+      Chained : if x ~> y, y ~> z then "Watch"(x) ~> z;
+    }
+  }
+  Strategy SameIsValue for data.Before { Value { Same(_); Pair(_,_); Envelope(_,_); Note; Ok; } Same: root; }
+  Strategy WrapIsValue for branch.Branches { Value { Wrap(_); Ok; } Wrap: root; }
+  Strategy Examine for Quotient { Value { L; R; Test(_,_); } Test: root; }
+  Strategy Examine for Collision { Value { CekCompare; Test(_,_); } Test: root; }
+  Strategy Examine for Bagged { Value { Unit; Test(_,_); } Test: root; }
+  Strategy Examine for growing.Context { Value { Wrap(_); Ok; } Wrap: root; }
+  Strategy Examine for OpenTable { Value { Watch(_); Yes; } Watch: root; }
+  Strategy Examine for Feed { Value { Watch(_); Yes; } Watch: root; }
+  theory data.Before()
+}

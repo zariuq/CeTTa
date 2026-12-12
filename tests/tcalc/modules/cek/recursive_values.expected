@@ -1,0 +1,38 @@
+true
+true
+(observed yes)
+(observed no)
+(observed yes)
+(observed no)
+(observed yes)
+(observed no)
+(observed yes)
+(observed yes)
+(observed no)
+(observed yes)
+(tcalc:must yes)
+(tcalc:cek-refused "the demand order must visit exactly the recursive value fields" (at "Pair" (LCons 0 (LCons 1 LNil)) (LCons 0 LNil)))
+(("Ok" 0) ("Pair" 2 (requires (0 1))) ("Envelope" 2 (requires (0))))
+(observed yes)
+(observed no)
+(observed no)
+(tcalc:cek-refused "the demand order must visit exactly the recursive value fields" (at "Pair" (LCons 0 (LCons 0 LNil)) (LCons 0 (LCons 1 LNil))))
+(tcalc:cek-refused "a strict position out of range" (Pt "Pair" 2))
+(tcalc:answers (LCons (ap "Pair" (cell (ap "Ok" nil) (cell (ap "Ok" nil) nil))) (LCons (ap "Pair" (cell (ap "Ok" nil) (cell (ap "Ok" nil) nil))) LNil)) exhausted)
+(observed yes)
+(observed yes)
+(observed yes)
+(tcalc:cek-refused "invalid Strategy selection" (binding-field ("Lam" "body")))
+(tcalc:control-refused "recursive value fields require the linear or CEK lowering" (value-at "Pair" 0 1))
+(tcalc:answers (LCons (ap "Pair" (cell (ap "Ok" nil) (cell (ap "Ok" nil) nil))) LNil) satisfied)
+(tcalc:answers (LCons (ap "Pair" (cell (ap "Ok" nil) (cell (ap "Ok" nil) nil))) LNil) pending)
+no
+(tcalc:eval-linear-refused "the demand order must visit exactly the recursive value fields" (at "Pair" (LCons 0 (LCons 1 LNil)) (LCons 0 LNil)))
+(tcalc:cek-refused "a recursive value requires one declared constructor" (ambiguous-constructor "Pair"))
+2
+7
+12
+5
+5
+7
+2

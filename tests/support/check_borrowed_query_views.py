@@ -66,8 +66,8 @@ CASES = [{'name': 'flat-values',
   'petta': '2\n',
   'he': '[2]\n'},
  {'name': 'occurs-check',
-  'source': '(cycle-row $a (box $a))\n'
-            '(= (lookup) (match &self (cycle-row $x $x) hit))\n'
+  'source': '(cycle-atom $a (box $a))\n'
+            '(= (lookup) (match &self (cycle-atom $x $x) hit))\n'
             '!(lookup)\n',
   'petta': '',
   'he': ''},
@@ -77,7 +77,7 @@ CASES = [{'name': 'flat-values',
             '!(lookup [1 2])\n',
   'petta': '7\n',
   'he': '[7]\n'},
- {'name': 'stored-row-freshening',
+ {'name': 'stored-atom-freshening',
   'source': '(probe $x $x)\n'
             '(probe 1 2)\n'
             '(= (lookup $key) (match &self (probe $key $x) $x))\n'

@@ -1,4 +1,4 @@
-; A match call reads its space once, when it runs; its rows' bodies run in
+; A match call reads its space once, when it runs; its atoms' bodies run in
 ; the order of that read, each to completion; a match nested in a body reads
 ; when its branch reaches it; a write takes effect at once.  How the write is
 ; spelled, and how the matches are nested, change nothing.  Each case reads
@@ -81,8 +81,8 @@
      (match &s7 (edge $z $w) (add-atom &out7 (path $x $w)))))) (size-atom $r))
 !(let $r (collapse (match &out7 (path $x $w) ($x $w))) (size-atom $r))
 
-; Removing the rows a read returned: the read is complete, so each row's
-; body runs, and the rows are gone afterwards.
+; Removing the atoms a read returned: the read is complete, so each atom's
+; body runs, and the atoms are gone afterwards.
 !(bind! &s8 (new-space))
 !(add-atom &s8 (t 1))
 !(add-atom &s8 (t 2))
@@ -100,7 +100,7 @@
 !(let $r (collapse (match &s9 (edge $x $y) (match &s9 (edge $y $z)
      (match &s9 (edge $z $w) (path $x $w))))) (size-atom $r))
 
-; Rows hold code.  The body (path $x $w) is a constructor, but the third leg
+; Atoms hold code.  The body (path $x $w) is a constructor, but the third leg
 ; binds $w to a stored (add-atom ...), which evaluating the body runs.  The
 ; later legs are then read after that write: 2 answers, one write.
 !(bind! &s10 (new-space))

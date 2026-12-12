@@ -1,6 +1,6 @@
 ; Scope-independent control for contextual output observation. The host lends
 ; read-only descriptor facts and performs the declared allocation/storage action.
-!(import! &self "../../vendor/tcalc-native/native/p1/p1.metta")
+!(import! &self "../tcalc/tisa/text/tisa.metta")
 !(import! &self "observe_layout.metta")
 (= (no:get $r $f) (Load facts $r v11 (* 8 (no:f $f))))
 (= (no:return $a) (Seq (Imm v1 (no:a $a)) (Return FIRED v1)))
@@ -23,10 +23,10 @@
      (no:get v1 next) (no:get v2 length) (Cmp Ult v7 v1 v2)
      (If v7 (no:return next-child) (no:return finish))))
 (= (no:program)
-   (p1:program native_observe (Regions (Region facts RO 104 8)) (Registers) (Init)
+   (tisa:program native_observe (Regions (Region facts RO 104 8)) (Registers) (Init)
      (Seq (Base v11 facts) (TFund 1) (no:get v1 phase)
        (CmpI Eq v7 v1 0) (If v7 (no:descend) Skip)
        (CmpI Eq v7 v1 1) (If v7 (no:variable) Skip)
        (CmpI Eq v7 v1 2) (If v7 (no:ascend) Skip)
        (Imm v1 1) (Return UNSUPPORTED v1))))
-!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (p1:write no:program $text $notes))
+!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (tisa:write no:program $text $notes))

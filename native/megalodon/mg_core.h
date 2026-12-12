@@ -170,6 +170,9 @@ struct MgTm {
     /* Environment-dependent cache: delta-normal form computed at dnf_rev. */
     MgTm *dnf;
     uint64_t dnf_rev;
+    /* Compiled-kernel per-node memo slots (epoch-stamped by rc_memo_gen). */
+    uint64_t rc_slot_gen;
+    void *rc_slots[4];
 };
 
 typedef enum {
@@ -188,6 +191,7 @@ typedef struct MgPf MgPf;
 struct MgPf {
     uint8_t tag;
     bool payload_protected;  /* SourceScopeInvariant.ProofPayload */
+    bool has_gpa;            /* contains an MG_PF_GPA leaf anywhere */
     uint32_t n;              /* HYP index, KNOWN / GPA name id */
     MgPf *p, *q;             /* function/body, argument */
     MgTm *t;                 /* TMAP argument, PLAM proposition */
@@ -195,6 +199,9 @@ struct MgPf {
     uint32_t hash;
     uint32_t height;
     uint64_t size;           /* tree size (saturating) */
+    /* Compiled-kernel per-node memo slot (epoch-stamped by rc_memo_gen). */
+    uint64_t rc_slot_gen;
+    void *rc_slot;
 };
 
 /* Interned cons lists, sharing tails. */
@@ -346,8 +353,25 @@ typedef enum {
     MG_DECL_PARAMETER = 1,
     MG_DECL_DEFINITION,
     MG_DECL_AXIOM,       /* known admitted under the selected authority */
+    MG_DECL_HOLE,        /* known admitted as a typed hole hypothesis */
     MG_DECL_THEOREM,     /* known admitted from a checked proof */
 } MgDeclKind;
+
+typedef enum {
+    MG_AUTH_AXIOM = 1,
+    MG_AUTH_HOLE,
+    MG_AUTH_THM,
+} MgKnownAuth;
+
+/* Kernel-computed transitive known dependencies (sorted unique MG_NS_KNOWN name ids). */
+typedef struct {
+    uint32_t *axioms;
+    uint32_t axiom_count;
+    uint32_t *holes;
+    uint32_t hole_count;
+} MgKnownDeps;
+
+void mg_known_deps_free(MgKnownDeps *deps);
 
 struct MgDecl {
     uint32_t name;
@@ -356,6 +380,7 @@ struct MgDecl {
     uint64_t seq;            /* admission order */
     uint64_t added_rev;
     uint64_t removed_rev;    /* UINT64_MAX while live */
+    uint64_t filled_rev;     /* for MG_DECL_HOLE: rev when filled, else UINT64_MAX */
     MgTp *type;              /* term declarations */
     MgTm *def;               /* definitions (beta-eta normal) */
     MgTm *source_def;        /* the source body when an import normalized it
@@ -369,6 +394,17 @@ struct MgDecl {
     /* Names this declaration's admission consulted directly; withdrawal
      * of any of them withdraws this declaration too. */
     MgFootprint deps;
+    /* Kernel-computed transitive known dependencies at admission (and after
+     * filling, for MG_DECL_HOLE).  Sorted unique MG_NS_KNOWN name ids. */
+    uint32_t *known_axioms;
+    uint32_t known_axiom_count;
+    uint32_t *known_holes;
+    uint32_t known_hole_count;
+    MgPf *fill_proof;
+    uint32_t *fill_axioms;
+    uint32_t fill_axiom_count;
+    uint32_t *fill_holes;
+    uint32_t fill_hole_count;
     /* Theorem evidence: the proof tree (store-interned: checked, or the
      * tree an LCF derivation is), or rows owned by the declaration
      * (published from a value with a finished session's root inside). */
@@ -422,14 +458,85 @@ typedef struct {
 
 #include "../rule_module/rc_kernel_mode.h"
 
-typedef RcKernelMode MgKernelMode;
-#define MG_KERNEL_COMPILED RC_KERNEL_COMPILED
-#define MG_KERNEL_NATIVE_ORACLE RC_KERNEL_NATIVE_ORACLE
-#define MG_KERNEL_DIFF RC_KERNEL_DIFF
+typedef enum {
+    MG_KERNEL_COMPILED = RC_KERNEL_COMPILED,
+    MG_KERNEL_NATIVE_ORACLE = RC_KERNEL_NATIVE_ORACLE,
+    MG_KERNEL_DIFF = RC_KERNEL_DIFF,
+    MG_KERNEL_TCALC_BINDER = 3,
+    MG_KERNEL_PAPER = 4
+} MgKernelMode;
+
+static inline const char *mg_kernel_mode_name(MgKernelMode mode) {
+    switch (mode) {
+    case MG_KERNEL_COMPILED: return "compiled";
+    case MG_KERNEL_NATIVE_ORACLE: return "native-oracle";
+    case MG_KERNEL_DIFF: return "diff";
+    case MG_KERNEL_TCALC_BINDER: return "tcalc-binder";
+    case MG_KERNEL_PAPER: return "paper";
+    }
+    return "unknown";
+}
+
+/* Parse an opt-in Megalodon compiled kernel selector.
+ * The hand-written C oracle (checked/fast) is reached exclusively through the
+ * checked-execution registry entry kernel.mg (src/checked.h), not --kernel=. */
+static inline bool mg_kernel_mode_parse_value(const char *val, MgKernelMode *out) {
+    if (!val || !out)
+        return false;
+    if (strcmp(val, "compiled") == 0) {
+        *out = MG_KERNEL_COMPILED;
+        return true;
+    }
+    if (strcmp(val, "tcalc-binder") == 0) {
+        *out = MG_KERNEL_TCALC_BINDER;
+        return true;
+    }
+    if (strcmp(val, "paper") == 0) {
+        *out = MG_KERNEL_PAPER;
+        return true;
+    }
+    return false;
+}
+
+static inline bool mg_kernel_mode_conflicts_checked(MgKernelMode mode) {
+    return (mode == MG_KERNEL_TCALC_BINDER || mode == MG_KERNEL_PAPER) &&
+           rc_kernel_mode_of(CETTA_CHECK_KERNEL_MG) != RC_KERNEL_COMPILED;
+}
+
+static inline bool mg_kernel_mode_parse_flag(const char *arg, MgKernelMode *out) {
+    static const char prefix[] = "--kernel=";
+    if (!arg || strncmp(arg, prefix, sizeof(prefix) - 1u) != 0)
+        return false;
+    return mg_kernel_mode_parse_value(arg + (sizeof(prefix) - 1u), out);
+}
+
+static inline bool mg_kernel_mode_parse_env(const char *env_var, const char *tool_name,
+                                            MgKernelMode *out) {
+    if (!env_var || !out)
+        return true;
+    const char *v = getenv(env_var);
+    if (!v || !*v)
+        return true;
+    if (mg_kernel_mode_parse_value(v, out))
+        return true;
+    fprintf(stderr,
+            "%s: unknown %s='%s' (expected 'compiled', 'tcalc-binder', or 'paper'; "
+            "use CETTA_CHECK/kernel.mg for checked or fast)\n",
+            tool_name ? tool_name : "kernel", env_var, v);
+    return false;
+}
 
 typedef struct MgCkState MgCkState;
+typedef struct MgBkState MgBkState;
+typedef struct MgPkState MgPkState;
+
+typedef struct {
+    MgDecl *decl;
+    uint64_t rev;
+} MgHoleFill;
 
 typedef struct MgTheory MgTheory;
+typedef struct MgAuthoredComparison MgAuthoredComparison;
 struct MgTheory {
     atomic_size_t holders;
     pthread_mutex_t lock;
@@ -447,6 +554,9 @@ struct MgTheory {
     /* Admission log. */
     MgDecl **decls;
     uint64_t decl_len, decl_cap;
+    /* Hole-fill log (incremental sync into the compiled kernel's KnownTrie). */
+    MgHoleFill *fills;
+    uint32_t fill_len, fill_cap;
     uint64_t rev;               /* live revision */
     /* Revisions at which a visible declaration's meaning changed (a
      * withdrawal, or a realization); env-dependent caches never cross one. */
@@ -460,12 +570,19 @@ struct MgTheory {
     /* Decide theorem items by full normal forms (the reference algorithm)
      * instead of lazy conversion; both give the same verdicts. */
     bool reference_conversion;
-    /* Active checking backend: compiled MegalodonKernel.module, native oracle,
-     * or differential (both, refusing on any disagreement). */
+    /* Active checking backend: compiled MegalodonKernel.module (default),
+     * opt-in rulec --tcalc-binder / --tcalc-paper compiled binder kernels,
+     * native oracle, or differential (both, refusing on any disagreement).
+     * Initialized when the theory is made from the entry kernel.mg of checked
+     * execution (reference, fast, checked; src/checked.h). */
     MgKernelMode kernel_mode;
     MgCkState *ck;
+    MgBkState *bk;
+    MgPkState *pk;
     /* Teardown: no operation may use the theory once closed. */
     bool closed;
+    /* A document audit owns this view for the duration of its proof checks. */
+    MgAuthoredComparison *authored;
 };
 
 /* A snapshot: immutable view of a theory at a revision. */
@@ -592,6 +709,8 @@ bool mg_tm_is_beta_eta_normal(MgCheck *c, MgTm *m);
 
 /* inferTerm: NULL with c->status REFUSED when ill-typed. */
 MgTp *mg_infer(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m);
+/* Independent receiving-theory formation for proof receipts. */
+MgTp *mg_infer_native(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m);
 /* checkProposition (prefix type-universals allowed). */
 bool mg_check_proposition(MgCheck *c, uint32_t depth, MgTpList *terms,
                           MgTm *m);
@@ -607,6 +726,32 @@ bool mg_env_decl_visible(MgEnv env, const MgDecl *decl);
  * with the reference verdict; see mg_conv.c).  Undecided outcomes are
  * returned as such. */
 MgStatus mg_conv(MgCheck *c, MgTm *a, MgTm *b, bool *equal);
+
+typedef enum {
+    MG_CONV_BETA, MG_CONV_TYPE_BETA, MG_CONV_ETA, MG_CONV_TYPE_ETA, MG_CONV_UNFOLD
+} MgConversionRule;
+
+typedef enum {
+    MG_CONV_APP_FN, MG_CONV_APP_ARG, MG_CONV_LAM_BODY, MG_CONV_TYPE_APP_FN,
+    MG_CONV_TYPE_LAM_BODY, MG_CONV_IMP_LEFT, MG_CONV_IMP_RIGHT, MG_CONV_ALL_BODY,
+    MG_CONV_TYPE_ALL_BODY
+} MgConversionField;
+
+/* A directed primitive firing. The next term is explicit in both directions. */
+typedef struct {
+    MgConversionRule rule;
+    bool backwards;
+    const uint8_t *path;
+    size_t path_len;
+    MgTm *next;
+} MgConversionStep;
+
+/* Check a supplied path between propositions in the current snapshot and
+ * context. The caller supplies terms interned by that theory's store. */
+MgStatus mg_replay_prop_conversion(MgCheck *c, MgCtx *ctx, MgTm *first, MgTm *last,
+                                   const MgConversionStep *steps, size_t count);
+MgStatus mg_conv_scoped(MgCheck *c, MgCtx *ctx, MgTm *a, MgTm *b, bool *equal);
+
 /* Beta (both sorts) and delta at the head only. */
 MgTm *mg_whnf(MgCheck *c, MgTm *m);
 /* inferProof with propositions kept unnormalized: *prop is convertible with
@@ -735,6 +880,8 @@ typedef enum {
     MG_ITEM_PARAMETER = 1,
     MG_ITEM_DEFINITION,
     MG_ITEM_KNOWN,
+    MG_ITEM_HOLE,
+    MG_ITEM_FILL_HOLE,
     MG_ITEM_THEOREM,
     MG_ITEM_CONJECTURE,
 } MgItemKind;
@@ -753,13 +900,34 @@ typedef struct {
 
 /* Check an item against snapshot `env` without changing the theory. */
 MgStatus mg_item_check(MgCheck *c, const MgItem *item);
+/* Check an item and (for MG_ITEM_THEOREM / MG_ITEM_FILL_HOLE) return its
+ * kernel-computed transitive (axioms, holes) dependencies in *out_deps. */
+MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_deps);
 /* Whether a closed proof proves `claim` (already checked to be a
  * proposition), by the theory's selected conversion algorithm. */
 MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof);
+MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
+                                     MgKnownDeps *out_deps);
 /* Prepare + commit an item atomically on the live theory (caller holds the
  * lock).  `expected_rev` 0 means "the live revision". */
 MgStatus mg_theory_admit(MgTheory *t, MgBudget *budget, const MgItem *item,
                          uint64_t expected_rev, const MgDecl **out);
+/* Fill an open hole hypothesis with a checked proof (refusing cyclic fills
+ * whose transitive dependencies include `name`).  Returns the fill proof's
+ * resolved dependencies in optional `out_deps`. */
+MgStatus mg_theory_fill_hole(MgTheory *t, MgBudget *budget, uint32_t name,
+                             MgPf *proof, uint64_t expected_rev,
+                             MgKnownDeps *out_deps);
+/* Check a reproof of an existing known `name`; if `name` is a theorem with
+ * open holes and `proof` has zero open holes, upgrade `name`'s kernel
+ * dependencies atomically so later dependents inherit the hole-free proof. */
+MgStatus mg_theory_reprove_theorem(MgTheory *t, MgBudget *budget,
+                                   uint32_t name, MgTm *prop, MgPf *proof,
+                                   MgKnownDeps *out_deps);
+/* Query a live known's current authority and resolved transitive (axioms,
+ * open holes) directly through the active kernel (without rechecking proofs). */
+MgStatus mg_theory_known_meta(MgTheory *t, uint32_t name,
+                              MgKnownAuth *out_auth, MgKnownDeps *out_deps);
 /* Commit a checked closed theorem as a known (NativePublication.commit).
  * `evidence` (may be NULL) passes to the declaration on success and is
  * destroyed otherwise. */

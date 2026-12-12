@@ -41,7 +41,7 @@
 (= (branched) (let $c (collapse (superpose (f f))) (if True $c no)))
 !(branched)
 
-; Stored as it is; a match template evaluates the stored row.
+; Stored as it is; a match template evaluates the stored atom.
 (= (stored-it) (let $c (collapse (superpose (f f))) (add-atom &self (stored $c))))
 !(stored-it)
 !(match &self (stored $s) $s)

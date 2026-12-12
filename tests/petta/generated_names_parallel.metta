@@ -26,7 +26,7 @@
         ($all (cons-atom $before (cons-atom $after (collapse (text-of (superpose $pairs)))))))
    (Fresh (size-atom $all) (size-atom (unique-atom $all))))
 
-; A space a branch made keeps its rows at the root, and its name's text,
+; A space a branch made keeps its atoms at the root, and its name's text,
 ; built again, is a symbol of its own.
 !(let (Held $label $s $t) (hyperpose ((holding f0 7))) (Forged (collapse (match $s (held $x) $x)) (collapse (match (atom_concat $t "") (held $x) $x)) (== (atom_concat $t "") $s)))
 

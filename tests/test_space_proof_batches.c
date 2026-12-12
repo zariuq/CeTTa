@@ -55,7 +55,7 @@ typedef struct {
     TermUniverse *universe;
     Arena syntax;
     Space space;
-    CettaProofRowLayout layout;
+    CettaProofAtomLayout layout;
     AtomId root, seed;
 } Fixture;
 static void init(Fixture *f) {
@@ -64,7 +64,7 @@ static void init(Fixture *f) {
     assert(f->domain && cetta_term_domain_enter(f->domain, &f->scope));
     f->universe = cetta_term_domain_universe(f->domain);
     arena_init_detached(&f->syntax);
-    f->layout = (CettaProofRowLayout){.proof = {.length = 2u, .child = {3u, 2u}},
+    f->layout = (CettaProofAtomLayout){.proof = {.length = 2u, .child = {3u, 2u}},
         .arity = {4u, 3u}, .head = {parse(&f->syntax, "proofs")->sym_id, parse(&f->syntax, "C")->sym_id},
         .universe_instance = f->universe->instance_id, .storage_epoch = f->universe->storage_epoch};
     f->root = key(f->universe, &f->syntax, "(proofs 4 2 (C (pair $a $a)))");
@@ -88,7 +88,7 @@ static CettaProofBatchStore *store(Fixture *f) {
 static void populate(Fixture *f) {
     uint64_t revision = f->space.revision;
     assert(promote(f) == SPACE_PROOF_IMAGE_READY);
-    assert(!space_dense_head_rows_absent(&f->space, f->layout.head[0]));
+    assert(!space_dense_head_occurrences_absent(&f->space, f->layout.head[0]));
     assert(f->space.revision == revision && f->space.native.len == 1u && space_length64(&f->space) == 1u);
     CettaProofBatchStore *s = store(f); CettaProofBatchView *parent = NULL;
     assert(cetta_proof_batch_seal_rank(s, 0u, &parent) == CETTA_PROOF_BATCH_OK);
@@ -99,19 +99,19 @@ static void populate(Fixture *f) {
     assert(cetta_proof_batch_offer(t, parent, 0u, m, child, &offered) == CETTA_PROOF_BATCH_OK);
     assert(cetta_proof_batch_offer(t, parent, 0u, one, child, &offered) == CETTA_PROOF_BATCH_OK);
     assert(space_publish_proof_batch(&f->space, f->layout.head[0], t, &result) == CETTA_PROOF_BATCH_OK);
-    assert(result.appended_rows == 2u && f->space.revision == revision + 1u);
+    assert(result.appended_atoms == 2u && f->space.revision == revision + 1u);
     cetta_proof_batch_transaction_release(t); t = NULL;
     assert(cetta_proof_batch_begin(s, &t) == CETTA_PROOF_BATCH_OK);
     assert(cetta_proof_batch_offer(t, parent, 0u, m, child, &offered) == CETTA_PROOF_BATCH_DUPLICATE);
     assert(space_publish_proof_batch(&f->space, f->layout.head[0], t, &result) == CETTA_PROOF_BATCH_OK);
-    assert(!result.appended_rows && result.producer_occurrences == 1u && f->space.revision == revision + 1u);
+    assert(!result.appended_atoms && result.producer_occurrences == 1u && f->space.revision == revision + 1u);
     cetta_proof_batch_transaction_release(t); t = NULL; cetta_proof_batch_view_release(parent); parent = NULL;
     assert(cetta_proof_batch_seal_rank(s, 1u, &parent) == CETTA_PROOF_BATCH_OK);
     assert(cetta_proof_batch_begin(s, &t) == CETTA_PROOF_BATCH_OK);
     assert(cetta_proof_batch_offer(t, parent, 0u, key(f->universe, &f->syntax, "3"),
         key(f->universe, &f->syntax, "(proofs 2 0 (C (pair $b $a)))"), &offered) == CETTA_PROOF_BATCH_OK);
     assert(space_publish_proof_batch(&f->space, f->layout.head[0], t, &result) == CETTA_PROOF_BATCH_OK);
-    assert(result.appended_rows == 2u && result.producer_occurrences == 2u &&
+    assert(result.appended_atoms == 2u && result.producer_occurrences == 2u &&
         f->space.revision == revision + 2u && f->space.native.len == 1u && space_length64(&f->space) == 5u);
     cetta_proof_batch_transaction_release(t); cetta_proof_batch_view_release(parent);
 }
@@ -119,10 +119,10 @@ static void bag(Fixture *f, bool unrelated) {
     assert(space_length64(&f->space) == 5u + unrelated);
     unsigned seen[5] = {0};
     for (CettaIndex i = 0u; i < space_length64(&f->space); i++) {
-        Atom *row = space_get_at64(&f->space, i); assert(row);
-        if (unrelated && atom_alpha_eq(row, parse(&f->syntax, "(unrelated 9)"))) continue;
+        Atom *atom = space_get_at64(&f->space, i); assert(atom);
+        if (unrelated && atom_alpha_eq(atom, parse(&f->syntax, "(unrelated 9)"))) continue;
         bool found = false;
-        for (unsigned j = 0u; j < 5u; j++) if (atom_alpha_eq(row, parse(&f->syntax, expected[j]))) {
+        for (unsigned j = 0u; j < 5u; j++) if (atom_alpha_eq(atom, parse(&f->syntax, expected[j]))) {
             seen[j]++; found = true; break;
         }
         assert(found);
@@ -169,7 +169,7 @@ static void refusal_retry(void) {
         }
         assert(f.space.revision == revision); bag(&f, false); cleanup(&f);
     }
-    puts("PASS: actual constructor and final destination-buffer refusal preserve compressed rows/revisions and retry without replay");
+    puts("PASS: actual constructor and final destination-buffer refusal preserve compressed atoms/revisions and retry without replay");
 }
 static void promotion_and_publish_controls(void) {
     Fixture f; init(&f); uint64_t revision = f.space.revision;
@@ -189,7 +189,7 @@ static void promotion_and_publish_controls(void) {
         key(f.universe,&f.syntax,"M"),key(f.universe,&f.syntax,"(proofs 3 1 (C a))"), &alien_offer) == CETTA_PROOF_BATCH_OK);
     assert(space_publish_proof_batch(&f.space, f.layout.head[0], alien_tx, NULL) == CETTA_PROOF_BATCH_DECLINED);
     assert(space_length64(&f.space) == 1u && f.space.revision == revision &&
-        cetta_proof_batch_store_stats(alien).stored_rows == 1u);
+        cetta_proof_batch_store_stats(alien).stored_atoms == 1u);
     cetta_proof_batch_transaction_release(alien_tx); cetta_proof_batch_view_release(alien_parent);
     cetta_proof_batch_store_release(alien);
 
@@ -211,7 +211,7 @@ static void promotion_and_publish_controls(void) {
     f.root = key(f.universe, &f.syntax, "(proofs 4 2 (C (pair $a $b)))");
     assert(promote(&f) == SPACE_PROOF_IMAGE_DECLINED && !f.space.has_proof_image);
     cleanup(&f);
-    puts("PASS: promotion refusal/mismatched alias seed and stale publication leave actual Space unchanged; seed-only fallback neither loses nor duplicates row");
+    puts("PASS: promotion refusal/mismatched alias seed and stale publication leave actual Space unchanged; seed-only fallback neither loses nor duplicates atom");
 }
 static void captured_ordinary_seed(void) {
     Fixture f; init(&f); Space overlay; space_init_overlay(&overlay, &f.space);
@@ -255,7 +255,7 @@ static void captured_prefix_lifetime(void) {
     assert(tu_hdr(f.universe, later) == NULL && cetta_proof_batch_view_current(old));
     CettaProofBatchCursor *cursor = NULL; assert(cetta_proof_batch_cursor_new(old, CETTA_PROOF_BATCH_ALL_STATES, &cursor) == CETTA_PROOF_BATCH_OK);
     CettaProofBudget budget = {64u, 0u}; CettaProofBatchWord pending;
-    assert(cetta_proof_batch_cursor_peek(cursor, &budget, &pending) == CETTA_PROOF_BATCH_ROW &&
+    assert(cetta_proof_batch_cursor_peek(cursor, &budget, &pending) == CETTA_PROOF_BATCH_ATOM &&
         pending.has_ordinal && pending.ordinal == 0u && pending.word.label_count == 0u && pending.word.state_key == f.root);
     assert(cetta_proof_batch_cursor_commit(cursor, pending.word.token));
     budget = (CettaProofBudget){64u, 0u};

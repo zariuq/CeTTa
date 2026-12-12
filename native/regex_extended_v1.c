@@ -24,7 +24,7 @@ typedef struct {
     size_t *initial, *best;
     uint8_t *initial_open, *best_open;
     uint32_t entry;
-    size_t start, goal, best_start;
+    size_t start, goal, best_start, best_end;
     bool require_end, backwards, behind, negative, found, complete;
 } ReTask;
 
@@ -40,6 +40,9 @@ typedef struct {
     ReTask *tasks;
     size_t task_len, task_capacity;
     bool relation, yielded;
+    /* no top-level answer is an empty match at advance_at (a search that must advance) */
+    bool advance;
+    size_t advance_at;
 } ReExtended;
 
 struct CettaReRelationV1 {
@@ -262,6 +265,7 @@ static bool remember(ReExtended *r, ReTask *t, const size_t *caps, const uint8_t
         if (r->task_len == 1u) t->best[1] = pos;
         memcpy(t->best_open, open, r->program->group_len);
         t->best_start = t->start;
+        t->best_end = pos;
     }
     t->found = true; return true;
 }
@@ -358,7 +362,8 @@ static void step(ReExtended *r, ReTask *t) {
     }
     frame->stage = 2u;
     if (op.opcode == CETTA_RE_V1_MATCH) {
-        if (!t->require_end || frame->pos == t->goal) {
+        if ((!t->require_end || frame->pos == t->goal) &&
+            !(r->advance && r->task_len == 1u && frame->pos == r->advance_at)) {
             if (r->relation && r->task_len == 1u) t->found = false;
             if (!remember(r, t, caps, open, frame->pos)) return;
             if (r->relation && r->task_len == 1u) r->yielded = true;
@@ -402,6 +407,12 @@ static void step(ReExtended *r, ReTask *t) {
         return;
     }
     if (op.opcode == CETTA_RE_V1_ASSERT && !assertion(r, op.argument, pos)) return;
+    if (op.opcode == CETTA_RE_V1_GROUP_EXISTS) {
+        size_t left = caps[2u * op.argument], right = caps[2u * op.argument + 1u];
+        bool exists = !open[op.argument] && left != SIZE_MAX && right != SIZE_MAX;
+        (void)push(r, t, exists ? op.next : op.second, pos, caps, open);
+        return;
+    }
     if (op.opcode == CETTA_RE_V1_BACKREF) {
         if (r->relation) {
             size_t left = caps[2u * op.argument], right = caps[2u * op.argument + 1u];
@@ -450,8 +461,10 @@ static bool run(ReExtended *r) {
         if (t->found != t->negative) {
             const size_t *caps = t->negative ? parent->captures + frame_index * r->slots : t->best;
             const uint8_t *open = t->negative ? parent->open + frame_index * r->program->group_len : t->best_open;
+            /* a consuming observation (an atomic group) continues at its winner's end */
+            bool consumes = op.opcode == CETTA_RE_V1_LOOKAHEAD && (op.argument & 4u) != 0u;
             if (t->negative || priority_add(r, parent, t->best_priority, t->best_priority_len))
-                (void)push(r, parent, op.next, frame->pos, caps, open);
+                (void)push(r, parent, op.next, consumes ? t->best_end : frame->pos, caps, open);
         }
         task_free(t); --r->task_len;
     }
@@ -556,11 +569,11 @@ CettaReResultV1 cetta_re_v1_relation_next(CettaReRelationV1 *cursor,
 }
 
 CettaReResultV1 cetta_re_v1_extended_find(const CettaReProgramV1 *p, const uint8_t *bytes,
-    size_t len, size_t start, CettaReModeV1 mode, const CettaReExecutionPolicyV1 *policy) {
+    size_t len, size_t start, CettaReModeV1 mode, bool advance, const CettaReExecutionPolicyV1 *policy) {
     CettaReResultV1 result = {.outcome = CETTA_RE_V1_NO_MATCH};
     ReExtended r = {.program = p, .bytes = bytes, .byte_len = len,
         .slots = (size_t)p->group_len * 2u, .budget = policy ? policy->work_budget : 0u,
-        .policy = policy, .failure = CETTA_RE_V1_FOUND};
+        .policy = policy, .failure = CETTA_RE_V1_FOUND, .advance = advance, .advance_at = start};
     size_t *caps = malloc(r.slots * sizeof(*caps));
     uint8_t *open = calloc(p->group_len, 1u);
     r.scratch = malloc(r.slots * sizeof(*r.scratch));

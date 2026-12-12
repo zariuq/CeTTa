@@ -99,12 +99,15 @@ def main():
     os.environ.pop("CETTA_PREPARED_PURE_DEBUG", None)
     runtime = Path("runtime")
     runtime.mkdir(exist_ok=True)
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
     checks = 0
     with tempfile.TemporaryDirectory(prefix="prepared-numeric-", dir=runtime) as tmp:
         source = Path(tmp) / "program.metta"
         for name, program, outputs, compiled in programs():
             source.write_text(program)
-            for language in ("petta", "he", "prime"):
+            for language in ("petta", "he") + (("prime",) if prime_built else ()):
                 expected_error = {
                     "exceptional-floats": "(evaluation_error zero_divisor)",
                     "unsupported": "(type_error evaluable (/ datum 0))",

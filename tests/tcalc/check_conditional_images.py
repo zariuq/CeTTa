@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Derive guarded images from open premises, then replay closed instances."""
+
+import argparse
+import json
+from pathlib import Path
+
+from check_authored_judgments import compile_theory
+from check_contextual_gslt import run
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cetta", type=Path)
+    parser.add_argument("work", type=Path)
+    options = parser.parse_args()
+    binary = options.cetta.resolve(strict=True)
+    work = options.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    here = Path(__file__).resolve().parent
+    module = here / "conditional_images.module"
+    library = here.parents[1] / "lib/tcalc_gslt_theory_maps.metta"
+    opening = f"!(import! &self {json.dumps(str(library))})"
+    source, target, extended = (work / f"{name}.tcalc" for name in ("source", "target", "extended"))
+    driver = work / "compile.metta"
+    driver.write_text("\n".join((opening, compile_theory(module, "Source", source),
+                                 compile_theory(module, "Target", target),
+                                 compile_theory(module, "Extended", extended), "")))
+    compiled = run(binary, driver).splitlines()[1:]
+    assert compiled == ['(compiled "Source" 2 1)', '(compiled "Target" 4 1)', '(compiled "Extended" 4 1)'], compiled
+
+    allowed = '(relation-table "Allowed" (sorts "Term") (tuple ("A")))'
+    revoked = '(relation-table "Allowed" (sorts "Term"))'
+
+    def native(name, prelude, relation, command):
+        path = work / f"{name}.tcalc"
+        path.write_text("\n".join((prelude.read_text(), relation, command, "")))
+        return run(binary, "--lang", "tcalc", path).splitlines()
+
+    def proof(name, statement):
+        trace = native(name, source, allowed, f"(prove {statement})")
+        assert trace[-1].startswith("(proof proved "), trace
+        return f"(prove {statement} {trace[0]})"
+
+    source_step = proof("step", '"Term" ("Box" (a. ("Gate" ("A")))) ~> ("Box" (a. ("Done" ("A"))))')
+    source_eq = proof("equation", '"Term" ("Hidden" ("A")) = ("Seen" ("A"))')
+    malformed = work / "different-conclusion.module"
+    original = module.read_text()
+    changed = original.replace('|- "Waiting"(value) ~> "Done"(value);',
+                               '|- "Waiting"(value) ~> "Seen"(value);', 1)
+    assert changed != original
+    malformed.write_text(changed)
+    location = json.dumps(str(module))
+    driver = work / "interpret.metta"
+    driver.write_text(f'''{opening}
+(= (mapping $target)
+   (gslt:check-transform-path-map ({location} "Source") ($target "Target") LNil
+     (interpret (sorts) (operators) (judgments)) "budget=6000"))
+(= (checked) (mapping {location}))
+(= (step-image)
+   (gslt:transport-theory-path-in (checked) {source_step} (relations {allowed}) (relations {allowed}) "budget=6000"))
+!(case (checked)
+   (((TheoryMapWitnesses (MapSource $syntax $source $rules $boundary
+        (ComputationImages $laws $renames $source-modes $target-modes (RewriteImages $mode $rewrites)))
+        $target $observer $proofs)
+     (case (gslt:find-rule-image "Cross" $rewrites)
+       (((some (ConditionalImage $rule $formals $grades $claim)) (open-image $claim))
+        ($bad $bad))))
+    ($bad $bad)))
+!(step-image)
+!(gslt:transport-theory-computation-in (checked) {source_eq}
+     (relations {allowed}) (relations {allowed}) "budget=6000")
+!(gslt:transport-theory-path-in (checked) {source_step} (relations {allowed}) (relations {revoked}) "budget=6000")
+!(mapping {json.dumps(str(malformed))})
+!(let (Transported $path) (step-image)
+   (let (CompiledRoute $map $before $after) (gslt:compile-transform-route {location} "Target" "Later" LNil)
+     (let* (((Ok $s) (gslt:relation-environment $before (relations {allowed})))
+            ((Ok $t) (gslt:relation-environment $after (relations {allowed}))))
+       (gslt:transport-transform-proof (CompiledRoute $map $s $t) $path "budget=6000"))))
+''')
+    readings = run(binary, driver).splitlines()[1:]
+    assert len(readings) == 6, [line[:220] for line in readings]
+    open_image, step, equation, denied, no_image, later = readings
+    assert open_image.startswith("(open-image (prove "), open_image
+    assert open_image.count("(hypothesis 1)") == 1 and open_image.count("(hypothesis 2)") == 2, open_image
+    schematic = open_image.removeprefix("(open-image ")[:-1]
+    trace = native("open-as-closed", target, allowed, f"(read-proof {schematic})")
+    assert trace[-1].startswith("(proof invalid-witness "), trace
+
+    for label, line, program, rules in (("step", step, target, ("Start", "Release", "Measure", "Validate")),
+                                        ("equation", equation, target, ("FirstLook", "LastLook")),
+                                        ("later", later, extended, ("Start", "Release", "Measure", "Validate"))):
+        assert line.startswith("(Transported "), line
+        assert all(f'"{rule}"' in line for rule in rules) and "(hypothesis " not in line, line
+        image = line.removeprefix("(Transported ")[:-1]
+        trace = native(f"receiving-{label}", program, allowed, f"(read-proof {image})")
+        assert trace[-1].startswith("(proof checked "), trace
+        expanded = trace[0].removeprefix("(proof-reading ")[:-1]
+        assert len(image) < len(expanded), (label, len(image), len(expanded))
+        assert '(@apply (lam (witness' in image, image
+        if label == "equation":
+            assert image.count('(fact "Allowed"') == 1 and expanded.count('(fact "Allowed"') == 2
+        else:
+            assert '(scope (sorts "Term" "Term")' in image and image.count('(rewrite "Measure"') == 1, image
+            assert "(premises ^0 ^0)" in image and expanded.count('(rewrite "Measure"') == 2, expanded
+            assert ('"Completed"' if label == "later" else '"Done"') in image
+    path = step.removeprefix("(Transported ")[:-1]
+    wrong_scope = path.replace('(scope (sorts "Term" "Term")', '(scope (sorts "Term")', 1)
+    assert wrong_scope != path
+    trace = native("wrong-proof-argument-scope", target, allowed, f"(check-proof {wrong_scope})")
+    assert trace[-1].startswith("(proof invalid-witness "), trace
+    forged = path.replace('(rewrite "Measure"', '(rewrite "Validate"', 1)
+    assert forged != path
+    trace = native("wrong-proof-argument-action", target, allowed, f"(check-proof {forged})")
+    assert trace[-1].startswith("(proof invalid-witness "), trace
+
+    # A nested witness can introduce a premise atom while the claim's
+    # enclosing object binder is still in scope.
+    scoped = work / "nested-proof-application.tcalc"
+    scoped.write_text(target.read_text() + '''
+(rewrite "Carry" (at "Term" ("Gate" $x) ~> ("Done" $x)
+  (when (relation "Allowed" (sorts "Term") ("A"))
+        (relation "Allowed" (sorts "Term") ("A")))))
+''')
+    claim = '''(scope (sorts "Term") (x.
+  (prove "Term" ("Gate" x) ~>* ("Done" x) (witness
+    (prove "Term" ("Gate" x) ~> ("Done" x)
+      (@apply (item. (witness (rewrite "Carry" (at) ("Done" x)
+        (premises (fact "Allowed" (sorts "Term") (tuple item))
+                  (fact "Allowed" (sorts "Term") (tuple item)))))) ("A")))))))'''
+    trace = native("nested-proof-shares-scope", scoped, allowed, f"(read-proof {claim})")
+    assert trace[-1].startswith("(proof checked "), trace
+    assert trace[0].count('(fact "Allowed" (sorts "Term") (tuple ("A")))') == 2, trace
+    wrong_capture = claim.replace('(rewrite "Carry" (at) ("Done" x)', '(rewrite "Carry" (at) ("Done" item)')
+    assert wrong_capture != claim
+    trace = native("nested-proof-wrong-capture", scoped, allowed, f"(check-proof {wrong_capture})")
+    assert trace[-1].startswith("(proof invalid-witness "), trace
+
+    assert denied.startswith('(gslt:refused "the target does not replay the image of the computation"'), denied
+    assert no_image == '(TransportPending rewrite-premises "Cross")', no_image
+    print("Conditional rule images replay with shared scoped proof arguments across stages.")
+
+
+if __name__ == "__main__":
+    main()

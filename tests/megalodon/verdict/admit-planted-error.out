@@ -1,0 +1,4 @@
+mg-check: admit-planted-error.mg (theory egal, 0 signatures)
+theorem BadOutsideAdmit line 1: unfinished at the end of the document
+summary: 1 theorems: 0 checked (0 verified), 0 admitted, 0 aby, 0 dependent, 1 unfinished, 0 out of budget; 0 document axioms (0 approved); 1 holes (1 open)
+verdict: failed: Failure at line 5 char 11: Proof term proves _1 but expected to prove _0

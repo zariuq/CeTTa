@@ -10,32 +10,32 @@ typedef struct CettaGsltFiniteFactProviderSetV1
     CettaGsltFiniteFactProviderSetV1;
 
 typedef struct {
-    Atom *const *rows;
-    size_t row_count;
+    Atom *const *facts;
+    size_t fact_count;
 } CettaGsltFiniteFactSpanV1;
 
 typedef struct {
     const CettaGsltProviderRequirementV1 *requirement;
-    Atom *const *rows;
-    size_t row_count;
+    Atom *const *facts;
+    size_t fact_count;
 } CettaGsltFiniteFactRelationViewV1;
 
 typedef struct {
     uint64_t queries;
     uint64_t indexed_queries;
-    uint64_t rows_considered;
-    uint64_t rows_skipped;
+    uint64_t facts_considered;
+    uint64_t facts_skipped;
     size_t indexed_relations;
 } CettaGsltFiniteFactProviderStatsV1;
 
 /*
  * Build one physical provider registry over a finite bag of immutable ground
- * rows.  The requirement inventory supplies every relation, arity, and
+ * facts.  The requirement inventory supplies every relation, arity, and
  * semantic identity; the implementation contains no fixed relation list.
  *
- * Rows and requirement strings are borrowed and must outlive the provider
- * set.  Row occurrences are preserved, including duplicates.  A row outside
- * the declared inventory, an open row, or a duplicate dispatch/semantic
+ * Facts and requirement strings are borrowed and must outlive the provider
+ * set.  Fact occurrences are preserved, including duplicates.  A fact outside
+ * the declared inventory, an open fact, or a duplicate dispatch/semantic
  * identity rejects the whole construction transactionally.
  */
 CettaGsltFiniteFactProviderSetV1 *
@@ -54,11 +54,11 @@ const CettaGsltProviderRegistryV1 *
 cetta_gslt_finite_fact_provider_set_registry_v1(
     const CettaGsltFiniteFactProviderSetV1 *set);
 
-size_t cetta_gslt_finite_fact_provider_set_row_count_v1(
+size_t cetta_gslt_finite_fact_provider_set_fact_count_v1(
     const CettaGsltFiniteFactProviderSetV1 *set);
 
 /* Borrow a relation inventory view from the validated provider set.  The
- * requirement and rows remain owned by their original inputs and the set;
+ * requirement and facts remain owned by their original inputs and the set;
  * the view is valid only while both remain alive. */
 size_t cetta_gslt_finite_fact_provider_set_relation_count_v1(
     const CettaGsltFiniteFactProviderSetV1 *set);

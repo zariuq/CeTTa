@@ -5,11 +5,11 @@
 
 /*
  * The whole answer bag of a match, computed in one join loop, for an
- * observer that takes every answer.  The patterns' rows must form finite
+ * observer that takes every answer.  The patterns' atoms must form finite
  * ground relations (relational_plan.h); the conjunction then runs as a
  * variable-at-a-time intersection over flat bindings.  A space answers a
  * bag, so the order of the solutions is free.  Templates are data: each
- * solution instantiates them once per row combination giving that
+ * solution instantiates them once per atom combination giving that
  * solution, without evaluating them.
  */
 
@@ -21,7 +21,7 @@ typedef enum {
 } CettaNativeQueryConsumer;
 
 /* An addition of a data template's instance into a target space, or the
- * removal of every row equal to it.  `call` is the source of the effect,
+ * removal of every atom equal to it.  `call` is the source of the effect,
  * the template in place of the instance, for the dialect. */
 typedef struct {
     bool removal;
@@ -33,7 +33,7 @@ typedef struct {
      * (`space_theory_is_theory_head`) declines the run. */
     bool refuse_theory_heads;
     /* An addition made once for each distinct instance its target does
-     * not hold: the effect of adding a row only where it is absent. */
+     * not hold: the effect of adding an atom only where it is absent. */
     bool insert;
 } CettaNativeQueryEffect;
 
@@ -123,18 +123,18 @@ typedef struct {
      * waits for the end of the run. */
     bool snapshot;
     /* When set, the one pattern meets the elements of this expression, all
-     * ground, in place of the source's rows; the source then names only the
+     * ground, in place of the source's atoms; the source then names only the
      * term universe. */
-    Atom *rows;
+    Atom *atoms;
     /* When set, the space each pattern reads, in order, all over the
      * source's term universe; otherwise every pattern reads the source. */
     Space *const *sources;
-    /* When set (EFFECTS only), each solution first asks whether a row of
+    /* When set (EFFECTS only), each solution first asks whether an atom of
      * guard_space is the instance of guard_pattern, which the solution
      * makes ground: with none it makes the effects and answers
      * template_atom; with one it makes none and answers else_atom, or
-     * nothing when else_empty.  The rows asked are those the query began
-     * with: no effect changes a row the guard reads, but an insert
+     * nothing when else_empty.  The atoms asked are those the query began
+     * with: no effect changes an atom the guard reads, but an insert
      * (CettaNativeQueryEffect.insert), which adds the guard's own instance,
      * and a solution meeting an instance an earlier one inserted reads it
      * held. */
@@ -165,13 +165,13 @@ typedef struct {
      * declines the run, which must then have made no effect: it collects,
      * or its effects wait for the end. */
     Atom *distinct_key;
-    /* EFFECTS over the space's rows: the patterns the dialect reads afresh
+    /* EFFECTS over the space's atoms: the patterns the dialect reads afresh
      * for each solution of the patterns before them, after the effects
-     * those solutions made, where an effect may change a row they read
+     * those solutions made, where an effect may change an atom they read
      * (bit i for pattern i).  The run reads them with the patterns before
      * each read in their order, and makes its effects only if no instance
      * of one meets such a pattern under bindings it was read with: then
-     * every read saw the rows the query began with.  Otherwise it
+     * every read saw the atoms the query began with.  Otherwise it
      * declines, having made none. */
     uint64_t afresh;
     /* Request the read-only instance of the shared firing protocol. A
@@ -189,7 +189,7 @@ typedef enum {
 } CettaNativeQueryStatus;
 
 typedef struct {
-    /* The number of answers: one per solution and row combination. */
+    /* The number of answers: one per solution and atom combination. */
     uint64_t answers;
     /* Unless the query counts only, the expression of the answers,
      * allocated in the caller's arena. */

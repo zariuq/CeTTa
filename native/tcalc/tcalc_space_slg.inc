@@ -42,6 +42,9 @@ static inline bool tcalc_term_as_bool(const TcTerms *terms,
     return false;
 }
 
+/* Two terms compared with numbers by value, an integer and a float alike:
+ * HE's equality, and PeTTa's `==` (not its matching, which keeps the kinds
+ * apart: tcalc_slg_terms_equal). */
 static bool tcalc_terms_equal(const TcTerms *terms, TcTerm float_sym,
                               TcTerm a, TcTerm b, uint32_t depth,
                               bool *fallback) {
@@ -85,7 +88,19 @@ static bool tcalc_terms_equal(const TcTerms *terms, TcTerm float_sym,
     return true;
 }
 
-static bool tcalc_slg_match(const TcTerms *terms, TcTerm float_sym,
+/* Whether two terms are one value under the dialect's equality: by value
+ * where it compares numbers so (HE), and otherwise a term equals itself
+ * alone, the evaluator's terms being hash-consed. */
+static bool tcalc_slg_terms_equal(const TcTerms *terms,
+                                  const TcalcSpaceCacheEntry *entry,
+                                  TcTerm a, TcTerm b, bool *fallback) {
+    if (a == b) return true;
+    return entry->numbers_by_value &&
+           tcalc_terms_equal(terms, entry->float_sym, a, b, 0u, fallback);
+}
+
+static bool tcalc_slg_match(const TcTerms *terms,
+                            const TcalcSpaceCacheEntry *entry,
                             TcTerm pat, TcTerm val, TcTerm *locals,
                             uint32_t depth, bool *fallback) {
     if (depth > TCALC_SPACE_MAX_DEPTH) {
@@ -99,17 +114,17 @@ static bool tcalc_slg_match(const TcTerms *terms, TcTerm float_sym,
             locals[idx] = val;
             return true;
         }
-        return tcalc_terms_equal(terms, float_sym, locals[idx], val, 0u, fallback);
+        return tcalc_slg_terms_equal(terms, entry, locals[idx], val, fallback);
     }
     if (pat == val) return true;
     if (pk != TC_EXPRESSION || tc_kind(terms, val) != TC_EXPRESSION)
-        return tcalc_terms_equal(terms, float_sym, pat, val, 0u, fallback);
-    if (tc_length(terms, pat) == 2u && tc_item(terms, pat, 0u) == float_sym)
-        return tcalc_terms_equal(terms, float_sym, pat, val, 0u, fallback);
+        return tcalc_slg_terms_equal(terms, entry, pat, val, fallback);
+    if (tc_length(terms, pat) == 2u && tc_item(terms, pat, 0u) == entry->float_sym)
+        return tcalc_slg_terms_equal(terms, entry, pat, val, fallback);
     uint32_t n = tc_length(terms, pat);
     if (n != tc_length(terms, val)) return false;
     for (uint32_t i = 0u; i < n; i++) {
-        if (!tcalc_slg_match(terms, float_sym, tc_item(terms, pat, i),
+        if (!tcalc_slg_match(terms, entry, tc_item(terms, pat, i),
                              tc_item(terms, val, i), locals, depth + 1u, fallback))
             return false;
         if (*fallback) return false;
@@ -926,7 +941,7 @@ static void tcalc_slg_exec_indexed_query(
             TcTerm atom_tc = rel->atoms[occ];
             if (tc_length(terms, atom_tc) != arity) continue;
             memcpy(trial, locals, (size_t)cl->nlocals * sizeof(*trial));
-            if (tcalc_slg_match(terms, entry->float_sym, pat_tc, atom_tc,
+            if (tcalc_slg_match(terms, entry, pat_tc, atom_tc,
                                 trial, 0u, &st->fallback) && !st->fallback) {
                 uint32_t bo = (sub_len == 0u) ? ++st->branch_seq : branch_ord;
                 if (more_legs) {
@@ -946,7 +961,7 @@ static void tcalc_slg_exec_indexed_query(
             TcTerm atom_tc = rel->atoms[occ];
             if (tc_length(terms, atom_tc) != arity) continue;
             memcpy(trial, locals, (size_t)cl->nlocals * sizeof(*trial));
-            if (tcalc_slg_match(terms, entry->float_sym, pat_tc, atom_tc,
+            if (tcalc_slg_match(terms, entry, pat_tc, atom_tc,
                                 trial, 0u, &st->fallback) && !st->fallback) {
                 uint32_t bo = (sub_len == 0u) ? ++st->branch_seq : branch_ord;
                 if (more_legs) {
@@ -1003,7 +1018,7 @@ static void tcalc_slg_run_frame(TcalcSlgState *st, uint32_t caller_id,
                 ? trial_small : malloc((size_t)cl->nlocals * sizeof(*trial));
             if (!trial) { st->fallback = true; return; }
             memcpy(trial, locals, (size_t)cl->nlocals * sizeof(*trial));
-            bool ok = tcalc_slg_match(terms, entry->float_sym, op->target, v,
+            bool ok = tcalc_slg_match(terms, entry, op->target, v,
                                       trial, 0u, &st->fallback);
             if (!ok || st->fallback) {
                 if (trial != trial_small) free(trial);
@@ -1022,7 +1037,7 @@ static void tcalc_slg_run_frame(TcalcSlgState *st, uint32_t caller_id,
                 ? trial_small : malloc((size_t)cl->nlocals * sizeof(*trial));
             if (!trial) { st->fallback = true; return; }
             memcpy(trial, locals, (size_t)cl->nlocals * sizeof(*trial));
-            bool ok = tcalc_slg_match(terms, entry->float_sym, op->target, v,
+            bool ok = tcalc_slg_match(terms, entry, op->target, v,
                                       trial, 0u, &st->fallback);
             if (st->fallback) {
                 if (trial != trial_small) free(trial);
@@ -1479,7 +1494,7 @@ static bool tcalc_space_exec_slg(TcalcSpaceCacheEntry *entry, TcTerm call_tc,
                     ? locals_small : malloc((size_t)cl->nlocals * sizeof(*locals));
                 if (!locals) { st.fallback = true; break; }
                 memset(locals, 0, (size_t)cl->nlocals * sizeof(*locals));
-                if (tcalc_slg_match(terms, entry->float_sym, cl->lhs_tc, c_tc,
+                if (tcalc_slg_match(terms, entry, cl->lhs_tc, c_tc,
                                     locals, 0u, &st.fallback) && !st.fallback) {
                     st.call_matched[cid] = 1u;
                     tcalc_slg_run_frame(&st, cid, cidx, 0u, 0u, locals, 0u, 0u, 0u);
@@ -1609,7 +1624,7 @@ static bool tcalc_space_exec_slg(TcalcSpaceCacheEntry *entry, TcTerm call_tc,
             if (!locals) { st.fallback = true; break; }
             memcpy(locals, st.local_slab + w.local_off,
                    (size_t)cl->nlocals * sizeof(*locals));
-            if (!tcalc_slg_match(terms, entry->float_sym, w.target_pat,
+            if (!tcalc_slg_match(terms, entry, w.target_pat,
                                  task.val, locals, 0u, &st.fallback) || st.fallback) {
                 if (locals != locals_small) free(locals);
                 continue;
@@ -1670,7 +1685,7 @@ static bool tcalc_space_exec_slg(TcalcSpaceCacheEntry *entry, TcTerm call_tc,
             vi++;
         }
         ok = tcalc_emit_answers_outcome(entry, language_id, a, vals, counts,
-                                        vi, (uint64_t)vi, out);
+                                        vi, (uint64_t)vi, true, out);
         free(vals);
         free(counts);
         goto cleanup;
@@ -1920,7 +1935,7 @@ static bool tcalc_space_exec_slg(TcalcSpaceCacheEntry *entry, TcTerm call_tc,
         } else {
             ok = tcalc_emit_answers_outcome(entry, language_id, a, root_vals,
                                             root_counts, root_distinct,
-                                            total_answers, out);
+                                            total_answers, false, out);
         }
     ms_done:
         free(root_counts);

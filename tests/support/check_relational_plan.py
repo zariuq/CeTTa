@@ -41,9 +41,9 @@ def main():
             "binding": (f"!(let $x 0 (answer {expression}))\n", None, None),
             "changes": (f"!{expression}\n!(add-atom &self (r 0 0 99))\n"
                         f"!{expression}\n!(remove-atom &self (r 0 0 99))\n!{expression}\n", True, None),
-            "open-row": ("(r $a $b 99)\n" + f"!{expression}\n", True, None),
-            "whole-variable-row": ("!(add-atom &self $whole)\n" + f"!{expression}\n", False, None),
-            "whole-variable-batch": ("!(let $rows ($whole) (add-atoms &self $rows))\n" +
+            "open-fact": ("(r $a $b 99)\n" + f"!{expression}\n", True, None),
+            "whole-variable-atom": ("!(add-atom &self $whole)\n" + f"!{expression}\n", False, None),
+            "whole-variable-batch": ("!(let $atoms ($whole) (add-atoms &self $atoms))\n" +
                                      f"!{expression}\n", False, None),
             "whole-variable-reduct": ("!(add-reduct &self $whole)\n" + f"!{expression}\n", False, None),
             "numeric-equality": ("(r 0.0 0 99)\n" + f"!{expression}\n", False, None),
@@ -64,7 +64,7 @@ def main():
         for name, (suffix, admitted, expected) in cases.items():
             path = out / f"{name}-{language}.metta"
             path.write_text(declarations(factors) + suffix)
-            if language == "petta" and name in ("whole-variable-row", "whole-variable-batch"):
+            if language == "petta" and name in ("whole-variable-atom", "whole-variable-batch"):
                 # PeTTa adds no bare variable: add-atom and add-atoms raise
                 # the reference's (Error instantiation_error _) before they
                 # read the space, on either path, so no count ever meets
@@ -101,7 +101,7 @@ def main():
                     name, language, observed)
             records.append({"case": name, "language": language, "expected_admission": admitted,
                             "observed": observed, "stdout": actual.stdout})
-    # Binary relations, each row once, dense enough for rows of bits: the
+    # Binary relations, each atom once, dense enough for rows of bits: the
     # counts agree with the reference and with the graph's own, and the
     # cyclic one is counted by rows of bits (an acyclic chain may be counted
     # by the flat chain count first).

@@ -152,8 +152,8 @@ static void resumption(TermUniverse *universe, Arena *arena) {
     for (size_t f = 0u; f < 3u; f++) {
         for (size_t x = 0u; x < 3u; x++) {
             for (size_t y = 0u; y < 3u; y++) {
-                Atom *row[] = {atom_symbol(arena, heads[f]), atom_int(arena, x), atom_int(arena, y)};
-                space_add(&space, atom_expr(arena, row, 3u));
+                Atom *atom[] = {atom_symbol(arena, heads[f]), atom_int(arena, x), atom_int(arena, y)};
+                space_add(&space, atom_expr(arena, atom, 3u));
             }
         }
     }
@@ -297,7 +297,7 @@ static void controls(TermUniverse *universe, Arena *arena) {
     add(&space, arena, "(s c c)");
     add(&space, arena, "(t c a)");
     add(&space, arena, "(t c a)");
-    /* An unrelated open equation is not part of these rigid-head rows. */
+    /* An unrelated open equation is not part of these rigid-head atoms. */
     add(&space, arena, "(= (id $x) $x)");
     Atom *family = parse(arena,"(, (r $x $y) (s $y $z) (t $z $x))");
     Atom **triangle = family->expr.elems + 1u;
@@ -388,7 +388,7 @@ static bool add_weights(void *context, const AtomId *values, uint64_t weight) {
     return true;
 }
 
-/* A plan over rows holding stored variables counts as nested loops do; its
+/* A plan over atoms holding stored variables counts as nested loops do; its
  * enumeration answers the same weights, or declines when a solution would
  * keep a stored variable unbound. */
 static void check_open(Space *space, Arena *arena, Atom **patterns,
@@ -416,8 +416,8 @@ static void check_open(Space *space, Arena *arena, Atom **patterns,
 }
 
 /* A stored variable standing for a whole column acts as a wildcard: its
- * row is joined on its own, with the factors before it reading only rows
- * without stored variables, so each row combination is met once. */
+ * atom is joined on its own, with the factors before it reading only atoms
+ * without stored variables, so each atom combination is met once. */
 static void stored_variables(TermUniverse *universe, Arena *arena) {
     Atom *family = parse(arena, "(, (r $x $y) (s $y $z) (t $z $x))");
     Atom **triangle = family->expr.elems + 1u;
@@ -432,11 +432,11 @@ static void stored_variables(TermUniverse *universe, Arena *arena) {
     for (size_t i = 0u; i < sizeof(facts) / sizeof(*facts); i++)
         add(&space, arena, facts[i]);
     check_open(&space, arena, triangle, 3u, true);
-    /* A row leaving x to the stored variables of two factors at once has
+    /* An atom leaving x to the stored variables of two factors at once has
      * solutions that keep it unbound: the enumeration declines. */
     add(&space, arena, "(t c $w)");
     check_open(&space, arena, triangle, 3u, false);
-    /* One pattern: the open row is a solution of its own. */
+    /* One pattern: the open atom is a solution of its own. */
     Atom *single[] = {parse(arena, "(r $x b)")};
     CettaRelationalPlan *plan = NULL;
     assert(cetta_relational_plan_prepare(&space, arena, single, 1u, NULL,
@@ -449,19 +449,19 @@ static void stored_variables(TermUniverse *universe, Arena *arena) {
 }
 
 /* A conjunction over dense binary relations is counted by rows of bits:
- * the count equals nested loops', with and without a seed.  A repeated row
- * leaves it to the plan, which keeps the row's multiplicity. */
+ * the count equals nested loops', with and without a seed.  A repeated atom
+ * leaves it to the plan, which keeps the atom's multiplicity. */
 static void dense_counts(TermUniverse *universe, Arena *arena) {
     Atom *family = parse(arena, "(, (edge $x $y) (edge $y $z) (edge $z $x))");
     Atom **triangle = family->expr.elems + 1u;
     Space space;
     space_init_with_universe(&space, universe);
-    char row[32];
+    char atom_index[32];
     for (int u = 0; u < 8; u++) {
         for (int v = 0; v < 8; v++) {
             if ((u * 7 + v * 3) % 5 < 2) {
-                snprintf(row, sizeof(row), "(edge %d %d)", u, v);
-                add(&space, arena, row);
+                snprintf(atom_index, sizeof(atom_index), "(edge %d %d)", u, v);
+                add(&space, arena, atom_index);
             }
         }
     }
@@ -730,8 +730,8 @@ static void sparse_trail_retention(TermUniverse *universe, Arena *arena) {
             Atom *query[] = {head, names[f], names[f + 1u]};
             patterns[f] = atom_expr(arena, query, 3u);
             for (size_t value = 0u; value < 2u; value++) {
-                Atom *row[] = {head, atom_int(arena, value), atom_int(arena, value)};
-                space_add(&space, atom_expr(arena, row, 3u));
+                Atom *atom[] = {head, atom_int(arena, value), atom_int(arena, value)};
+                space_add(&space, atom_expr(arena, atom, 3u));
             }
         }
         CettaRelationalPlan *plan = NULL;
@@ -770,7 +770,7 @@ static void randomized(TermUniverse *universe, Arena *arena) {
         space.kind = SPACE_KIND_STACK;
         const char *heads[] = {"r", "s", "t", "u"};
         for (size_t f = 0u; f < 4u; f++) {
-            for (size_t row = 0u; row < 7u; row++) {
+            for (size_t atom_index = 0u; atom_index < 7u; atom_index++) {
                 Atom *items[] = {atom_symbol(arena, heads[f]),
                     atom_int(arena, random_word(&state) % 4u),
                     atom_int(arena, random_word(&state) % 4u)};
@@ -810,8 +810,8 @@ static bool dense_diagonal_visit(void *context, const AtomId *values,
     assert(x >= 0 && (size_t)x < visit->expected && x == z && weight == 1u);
     if (!visit->projected)
         assert(tu_int(visit->universe, values[1]) == x);
-    /* Keys are numbered as the rows are read, and a stack reads its newest
-     * rows first: those of x = 0, added last, so the answers ascend. */
+    /* Keys are numbered as the atoms are read, and a stack reads its newest
+     * atoms first: those of x = 0, added last, so the answers ascend. */
     assert((size_t)x == visit->count);
     assert(!visit->seen[x]);
     visit->seen[x] = true;
@@ -822,20 +822,20 @@ static bool dense_diagonal_visit(void *context, const AtomId *values,
 static void dense_diagonal_space(Space *space, Arena *arena, size_t n) {
     for (size_t x = n; x; x--) {
         for (size_t y = n; y; y--) {
-            Atom *row[] = {atom_symbol(arena, "hr"),
+            Atom *atom[] = {atom_symbol(arena, "hr"),
                 atom_int(arena, (int64_t)(x - 1u)), atom_int(arena, (int64_t)(y - 1u))};
-            space_add(space, atom_expr(arena, row, 3u));
+            space_add(space, atom_expr(arena, atom, 3u));
         }
         const char *heads[] = {"hs", "ht"};
         for (size_t h = 0u; h < 2u; h++) {
-            Atom *row[] = {atom_symbol(arena, heads[h]),
+            Atom *atom[] = {atom_symbol(arena, heads[h]),
                 atom_int(arena, (int64_t)(x - 1u)), atom_int(arena, (int64_t)(x - 1u))};
-            space_add(space, atom_expr(arena, row, 3u));
+            space_add(space, atom_expr(arena, atom, 3u));
         }
     }
 }
 
-/* One full relation beside singleton conditional rows: the sparse branch
+/* One full relation beside singleton conditional atoms: the sparse branch
  * must account its probes and avoid a word-universe scan per (x,y). */
 static void dense_conditional_domains(TermUniverse *universe, Arena *arena) {
     for (size_t n = 64u; n <= 256u; n *= 2u) {
@@ -898,7 +898,7 @@ static void dense_conditional_domains(TermUniverse *universe, Arena *arena) {
         cetta_dense_query_free(query);
         space_free(&space);
     }
-    puts("PASS: conditional sparse domains preserve complete bags, projected OR, reverse rows and fixed bases with quadratic measured work");
+    puts("PASS: conditional sparse domains preserve complete bags, projected OR, reverse atoms and fixed bases with quadratic measured work");
 }
 
 typedef struct {
@@ -915,7 +915,7 @@ static bool dense_pair_visit(void *context, const AtomId *values, uint64_t weigh
     return true;
 }
 
-/* Two-entry asymmetric rows exercise actual sparse sorting and reverse
+/* Two-entry asymmetric atoms exercise actual sparse sorting and reverse
  * indexes. Exact callback order is the original dense key order. */
 static void dense_sparse_order(TermUniverse *universe, Arena *arena) {
     const size_t n = 256u;
@@ -924,18 +924,18 @@ static void dense_sparse_order(TermUniverse *universe, Arena *arena) {
     space.kind = SPACE_KIND_STACK;
     for (size_t x = n; x; x--) {
         for (size_t y = n; y; y--) {
-            Atom *row[] = {atom_symbol(arena, "order-r"),
+            Atom *atom[] = {atom_symbol(arena, "order-r"),
                 atom_int(arena, (int64_t)(x - 1u)), atom_int(arena, (int64_t)(y - 1u))};
-            space_add(&space, atom_expr(arena, row, 3u));
+            space_add(&space, atom_expr(arena, atom, 3u));
         }
     }
     for (size_t x = 0u; x < n; x++) {
         const char *heads[] = {"order-s", "order-t"};
         for (size_t h = 0u; h < 2u; h++) {
             for (size_t d = 0u; d < 2u; d++) {
-                Atom *row[] = {atom_symbol(arena, heads[h]), atom_int(arena, x),
+                Atom *atom[] = {atom_symbol(arena, heads[h]), atom_int(arena, x),
                     atom_int(arena, (int64_t)((x + d) % n))};
-                space_add(&space, atom_expr(arena, row, 3u));
+                space_add(&space, atom_expr(arena, atom, 3u));
             }
         }
     }
@@ -943,7 +943,7 @@ static void dense_sparse_order(TermUniverse *universe, Arena *arena) {
         Atom *family = parse(arena, reverse
             ? "(, (order-r $x $y) (order-s $z $y) (order-t $z $x))"
             : "(, (order-r $x $y) (order-s $y $z) (order-t $x $z))");
-        /* The stack reads its newest order-r rows first, those of x = 0
+        /* The stack reads its newest order-r atoms first, those of x = 0
          * and y = 0, so the keys ascend with the integers. */
         DensePairVisit expected = {.universe = universe};
         for (size_t x = 0u; x < n; x++) {
@@ -975,7 +975,7 @@ static void dense_sparse_order(TermUniverse *universe, Arena *arena) {
         cetta_dense_query_free(query);
     }
     space_free(&space);
-    puts("PASS: asymmetric two-key sparse rows preserve every tuple and exact callback order in both index directions");
+    puts("PASS: asymmetric two-key sparse atoms preserve every tuple and exact callback order in both index directions");
 }
 
 #ifdef CETTA_RELATIONAL_FAULT_CONTROLS
@@ -1050,6 +1050,6 @@ int main(void) {
     var_intern_free(&variables);
     g_symbols = NULL;
     symbol_table_free(&symbols);
-    puts("PASS: prepared relational intersections preserve ground occurrence counts, aliases, seeds and revision boundaries, join rows holding stored variables as wildcards, and count dense binary relations by rows of bits");
+    puts("PASS: prepared relational intersections preserve ground occurrence counts, aliases, seeds and revision boundaries, join atoms holding stored variables as wildcards, and count dense binary relations by rows of bits");
     return 0;
 }

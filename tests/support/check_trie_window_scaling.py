@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Lookups keyed past the match trie's window read their own rows.
+"""Lookups keyed past the match trie's window read their own atoms.
 
 Usage: check_trie_window_scaling.py CETTA_BINARY
 
-The trie reads a row's first 511 elements and 8 levels.  Rows of 522
+The trie reads an atom's first 511 elements and 8 levels.  Atoms of 522
 columns asked by their last bound column, and facts ten deep asked by a
 value below the trie's levels (fewer than make a relation), each asked
-once per row: from N to 4 N rows the lookups' time (best of three) grows at
-most eightfold, where reading every row per lookup grows it sixteenfold,
+once per atom: from N to 4 N atoms the lookups' time (best of three) grows at
+most eightfold, where reading every atom per lookup grows it sixteenfold,
 and every lookup answers.
 """
 import os
@@ -19,32 +19,32 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def wide(rows, key_column=521):
+def wide(atoms, key_column=521):
     def columns(key):
         cols = [f"c{j}" for j in range(521)]
         cols[key_column - 1] = key
         return " ".join(cols)
-    lines = [f"(wide {columns(str(i))} v{i})" for i in range(rows)]
+    lines = [f"(wide {columns(str(i))} v{i})" for i in range(atoms)]
     lines.append(f"(= (ask $i) (match &self (wide {columns('$i')} $v) $v))")
     return lines
 
 
-def deep(rows):
+def deep(atoms):
     def nest(t):
         for _ in range(10):
             t = f"(w {t})"
         return t
-    lines = [f"(d {nest(f'(k {i} v{i})')})" for i in range(rows)]
+    lines = [f"(d {nest(f'(k {i} v{i})')})" for i in range(atoms)]
     lines.append(f"(= (ask $i) (match &self (d {nest('(k $i $v)')}) $v))")
     return lines
 
 
-def run(binary, work, name, lines, rows):
+def run(binary, work, name, lines, atoms):
     lines = lines + [
         "(= (all $n $acc) (if (== $n 0) $acc "
         "(let $v (ask (- $n 1)) (all (- $n 1) (+ $acc 1)))))",
-        f"!(all {rows} 0)"]
-    path = os.path.join(work, f"{name}_{rows}.metta")
+        f"!(all {atoms} 0)"]
+    path = os.path.join(work, f"{name}_{atoms}.metta")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
     best = None
@@ -53,8 +53,8 @@ def run(binary, work, name, lines, rows):
         p = subprocess.run([binary, "--lang", "petta", path], cwd=ROOT,
                            capture_output=True, text=True, timeout=900)
         took = time.perf_counter() - began
-        if p.returncode != 0 or p.stdout.split() != [str(rows)]:
-            print(f"FAIL: {name} over {rows} rows answered {p.stdout.split()[:3]}")
+        if p.returncode != 0 or p.stdout.split() != [str(atoms)]:
+            print(f"FAIL: {name} over {atoms} atoms answered {p.stdout.split()[:3]}")
             return None
         best = took if best is None else min(best, took)
     return best
@@ -72,11 +72,11 @@ def main():
             if None in per:
                 return 1
             if per[1] > 8 * per[0] + 0.05:
-                print(f"FAIL: {name} lookups took {per[0]:.3f} s over {small} rows "
+                print(f"FAIL: {name} lookups took {per[0]:.3f} s over {small} atoms "
                       f"and {per[1]:.3f} s over {large}")
                 return 1
             print(f"PASS: {name} lookups past the trie's window: {per[0]:.3f} s and "
-                  f"{per[1]:.3f} s over {small} and {large} rows")
+                  f"{per[1]:.3f} s over {small} and {large} atoms")
     return 0
 
 

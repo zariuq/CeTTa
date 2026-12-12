@@ -11,7 +11,7 @@ def main():
     chart = Path(sys.argv[1]).resolve()
     source = Path("langdef/gslt-il/semantics/finite_indexed_command_v1.metta")
     query = ("(gslt-il-program-atom (gslt-il-program-cons left value "
-             "(gslt-il-program-cons right value gslt-il-program-nil)) ?row ?value)")
+             "(gslt-il-program-cons right value gslt-il-program-nil)) ?occurrence ?value)")
     complete = executor.answers(chart, (source,), query)
     assert len(complete) == 2
     try:
@@ -20,7 +20,7 @@ def main():
         assert "unfinished: RoundLimitWithResults" in str(error), str(error)
     else:
         raise AssertionError("an unfinished prefix was accepted as complete")
-    empty = executor.answers(chart, (source,), "(gslt-il-classify row unknown ?request)")
+    empty = executor.answers(chart, (source,), "(gslt-il-classify occurrence unknown ?request)")
     assert empty == []
     print("PASS: complete relation bags, completed emptiness and unfinished prefixes remain distinct")
 

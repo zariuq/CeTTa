@@ -8,11 +8,11 @@
 ; to each; tf:caller evaluates each instance as match evaluates its template.
 ;
 ; Sources are one conjunct, a conjunction (, c1 ... cn), or () for one empty
-; row.  p reads, (take [S] p) consumes, (absent [S] p) requires no match,
+; match.  p reads, (take [S] p) consumes, (absent [S] p) requires no match,
 ; (unique c) requires one, (collect c C) collects every match, (let P E)
 ; evaluates before the commit, (all c) fires every extension, and (once c)
 ; commits the first extension that holds.  A template (, t1 ... tn) gives n
-; instances per row by its own syntax.
+; instances per firing by its own syntax.
 ;
 ; Proposals are made once against the store at entry.  Each becomes one
 ; branch; a branch fires only when continued, against the store then current.
@@ -22,6 +22,17 @@
 ; a bag where the consumer takes every answer.  A take removes the copies the
 ; firing takes: stored atoms that are the taken atom, the same or the same but
 ; for the names of its variables, and no atom it only unifies with.
+; A firing's takes and makes commit together.  A take remove-atom would
+; refuse, or a make add-atom would refuse (a sealed head, a static atom, a
+; name the space may not spell), is refused before the firing takes
+; anything: the firing raises the refusal and the store is unchanged, every
+; occurrence in its position, so a later `once` chooses as it would have.  A
+; failure no check can foresee (an allocation as an atom is removed or added)
+; puts back the atoms the firing took, after the atoms that stayed.  An atom
+; the space does not take back, or a made atom the destination does not give
+; up, is never dropped silently: the firing then raises (Error TEMPLATE
+; (TransformUndoIncomplete CAUSE (lost (SPACE ATOM COPIES) ...) (left (SPACE
+; ATOM COPIES) ...))), CAUSE the error it met.
 ; When a take or destination transform supplies once's result, once selects
 ; its first successful firing and then seeks an answer in that firing's
 ; instances. A returned call or an identity let forwards the demand. When

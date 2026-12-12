@@ -1,0 +1,57 @@
+Module LocalPremises {
+  Theory Core() {
+    Types { Term; Name; }
+    Terms {
+      App . f:Term, a:Term |- f a : Term;
+      Lam . ^body:[Term -> Term] |- "lam" body : Term;
+      Ask . ^body:[Term -> Term] |- "ask" body : Term;
+      Answer . ^body:[Term -> Term] |- "answer" body : Term;
+      Use . n:Name, t:Term |- "use" n t : Term;
+      Gate . |- "gate" : Term;
+      Ready . |- "ready" : Term;
+    }
+    Rewrites {
+      Beta : "App"("Lam"(^.body), arg) ~> [arg/#0]body;
+    }
+  }
+  Theory Local() {
+    Core()
+    Rewrites {
+      Twice . b:Term, r:Term, v:Term | b ~> r, r ~> v |- "Ask"(^.b) ~> "Answer"(^.v);
+      Confirm . | scopedStep([Term, Name], Term,
+          "App"("Lam"(^y.y), "Use"(#1,#0)), "Use"(#1,#0))
+        |- "Gate" ~> "Ready";
+      Weaken . r:Term | scopedStep([Term], Term, "App"("Lam"(^z.z), #0), r)
+        |- "Ready" ~> "Answer"(^a."Lam"(^a.r));
+    }
+  }
+  Theory Escape() {
+    Core()
+    Rewrites {
+      Invalid . | scopedStep([Term], Term, #0, #1) |- "Gate" ~> "Ready";
+    }
+  }
+  Theory EscapeResult() {
+    Core()
+    Rewrites {
+      InvalidResult . b:Term, r:Term | b ~> r |- "Ask"(^.b) ~> r;
+    }
+  }
+  -- BinderControls.binderLanguage, with a named binder on each side.
+  Theory ScopedCongruence() {
+    Types { T; }
+    Terms {
+      Z . |- "z" : T;
+      C . |- "c" : T;
+      F . arg:T |- "f" arg : T;
+      G . first:T, second:T |- "g" first second : T;
+      Lam . ^body:[T -> T] |- "lam" body : T;
+    }
+    Rewrites {
+      Drop . m:T |- "F"(m) ~> m;
+      LamCong . m:T, n:T | scopedStep([T], T, m, n) |- "Lam"(^x.m) ~> "Lam"(^x.n);
+      Pair . m:T |- "G"(m, m) ~> "C";
+    }
+  }
+  theory Local()
+}

@@ -20,7 +20,7 @@
 !(import! &self (library lib_random_closure))
 !(import! &self (library lib_evidence_ledger))
 
-; A schema row's tag is a positive natural.
+; A schema atom's tag is a positive natural.
 !(binary-schema:shape? ((Binary:Form tag C ())))
 !(binary-schema:shape? ((Binary:Form 1 C ())))
 

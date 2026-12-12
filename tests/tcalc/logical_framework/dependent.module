@@ -1,0 +1,195 @@
+Module Dependent {
+  Theory Rules() {
+    Types { Expr; Level; }
+    Terms {
+      Sort . s:Level |- "sort" s : Expr;
+      Const . n:Expr |- "constant" n : Expr;
+      Pi . A:Expr, ^x.B:[Expr -> Expr] |- "pi" A B : Expr;
+      Lam . A:Expr, ^x.b:[Expr -> Expr] |- "lam" A b : Expr;
+      App . f:Expr, a:Expr |- "app" f a : Expr;
+    }
+    Judgments {
+      sortAxiom(Level) -> (Level);
+      productSort(Level, Level) -> (Level);
+      declaration(Expr) -> (Expr);
+      typing(Expr) -> (Expr);
+      beta(Expr) -> (Expr, Expr);
+    }
+    Inferences {
+      SortIntro . s:Level, t:Level | sortAxiom(s,t) |- typing("Sort"(s),"Sort"(t));
+      Constant . name:Expr, A:Expr | declaration(name,A) |- typing("Const"(name),A);
+      Product . A:Expr, B:Expr -> Expr, s:Level, t:Level, u:Level |
+        typing(A,"Sort"(s)),
+        fresh x:Expr in {with typing(x,A) in {typing(?B[x],"Sort"(t))}},
+        productSort(s,t,u)
+        |- typing("Pi"(A,^x.?B[x]),"Sort"(u));
+      Abstraction . A:Expr, b:Expr -> Expr, B:Expr -> Expr, s:Level, t:Level, u:Level |
+        typing(A,"Sort"(s)),
+        fresh x:Expr in {with typing(x,A) in {typing(?b[x],?B[x]), typing(?B[x],"Sort"(t))}},
+        productSort(s,t,u)
+        |- typing("Lam"(A,^x.?b[x]),"Pi"(A,^x.?B[x]));
+      Application . f:Expr, a:Expr, A:Expr, B:Expr -> Expr |
+        typing(f,"Pi"(A,^x.?B[x])), typing(a,A)
+        |- typing("App"(f,a),?B[a]);
+      Beta . A:Expr, a:Expr, b:Expr -> Expr, B:Expr -> Expr, s:Level, t:Level, u:Level |
+        typing(A,"Sort"(s)), typing(a,A),
+        fresh x:Expr in {with typing(x,A) in {typing(?b[x],?B[x]), typing(?B[x],"Sort"(t))}},
+        productSort(s,t,u)
+        |- beta("App"("Lam"(A,^x.?b[x]),a),?b[a],?B[a]);
+    }
+  }
+  Theory LF(base:Rules) {
+    base
+    Terms {
+      Type . |- "type" : Level;
+      Kind . |- "kind" : Level;
+      Nat . |- "nat" : Expr;
+      Family . |- "family" : Expr;
+      Zero . |- "zero" : Expr;
+      One . |- "one" : Expr;
+    }
+    Inferences {
+      Universe . |- sortAxiom("Type","Kind");
+      ProductType . |- productSort("Type","Type","Type");
+      ProductKind . |- productSort("Type","Kind","Kind");
+      NatType . |- declaration("Nat","Sort"("Type"));
+      FamilyType . |- declaration("Family","Pi"("Const"("Nat"),^n."Sort"("Type")));
+      ZeroType . |- declaration("Zero","Const"("Nat"));
+      OneType . |- declaration("One","Const"("Nat"));
+    }
+  }
+  Theory Standard() { LF(Rules()) }
+  Theory Polymorphic(base:Standard) {
+    base Inferences { ProductOverTypes . |- productSort("Kind","Type","Type"); }
+  }
+  Theory Constructions() { Polymorphic(Standard()) }
+  Theory PolyVocabulary(base:Standard) {
+    base Terms { ExtraNat . |- "extra-nat" : Expr; }
+  }
+  Theory PolyShared() { PolyVocabulary(Standard()) }
+  Theory DeclareExtraNat(base:PolyShared) {
+    base Inferences { ExtraNatType . |- declaration("ExtraNat","Const"("Nat")); }
+  }
+  Theory PolySort() { Polymorphic(PolyShared()) }
+  Theory PolySymbol() { DeclareExtraNat(PolyShared()) }
+  Theory PolyJoin() { let base = PolyShared() in (Polymorphic(base) \/ DeclareExtraNat(base)) }
+  Theory Renamed(base:Standard) {
+    base Exports { Expr => Term; }
+    Replacements { Family => Fibre . |- "fibre" : Term; }
+  }
+  Theory RenamedLF() { Renamed(Standard()) }
+  Theory Interface(base:Standard) {
+    base
+    Judgments { echo(Expr) -> (Expr); }
+    Inferences { Echo . x:Expr |- echo(x,x); }
+  }
+  Theory CheckedInterface() { Interface(Standard()) }
+  Theory WithComputation(base:Standard) {
+    base
+    Terms {
+      AliasFamily . n:Expr |- "alias" n : Expr;
+      Mark . n:Expr |- "mark" n : Expr;
+      Payload . x:Expr |- "payload" x : Level;
+      Member . |- "member" : Expr;
+    }
+    Equations {
+      UnfoldAlias . n:Expr |- "AliasFamily"(n) = "App"("Const"("Family"),n);
+    }
+    Rewrites {
+      Expose . n:Expr |- "Mark"(n) ~> "AliasFamily"(n);
+      Unpack . a:Expr |- "Payload"(a) ~> a;
+    }
+    Judgments {
+      convertible(Expr, Expr);
+      productConversion(Expr, Expr);
+      typeViaConversion(Expr, Expr);
+      computes(Expr, Expr);
+      readsPayload(Level, Expr);
+    }
+    Inferences {
+      MemberType . |- declaration("Member","App"("Const"("Family"),"Const"("Zero")));
+      AliasType . n:Expr | typing(n,"Const"("Nat")) |- typing("AliasFamily"(n),"Sort"("Type"));
+      MarkType . n:Expr | typing(n,"Const"("Nat")) |- typing("Mark"(n),"Sort"("Type"));
+      TypeEquality . A:Expr, B:Expr |
+        typing(A,"Sort"("Type")), typing(B,"Sort"("Type")), [Expr] A == B |- convertible(A,B);
+      ConversionUnderPi . A:Expr, B:Expr -> Expr, C:Expr -> Expr |
+        typing(A,"Sort"("Type")),
+        fresh x:Expr in {with typing(x,A) in {convertible(?B[x],?C[x])}}
+        |- productConversion("Pi"(A,^x.?B[x]),"Pi"(A,^x.?C[x]));
+      ConvertType . a:Expr, A:Expr, B:Expr | typing(a,A), convertible(A,B) |- typeViaConversion(a,B);
+      OneStep . a:Expr, b:Expr | [Expr] a ~> b |- computes(a,b);
+      DecodePayload . a:Level, b:Expr | [Level, Expr] a ~> b |- readsPayload(a,b);
+    }
+  }
+  Theory ComputingLF() { WithComputation(Standard()) }
+  Theory RenamedComputation(base:ComputingLF) {
+    base Exports { Expr => Term; }
+    Replacements { Family => Fibre . |- "fibre" : Term; }
+  }
+  Theory ComputingRenamed() { RenamedComputation(ComputingLF()) }
+  Theory Prelude() {
+    Types { Notice; }
+    Terms { Seen . |- "seen" : Notice; }
+    Judgments { localNotice(Notice); acknowledged(Notice); }
+    Inferences {
+      Acknowledge . x:Notice | with localNotice(x) in {localNotice(x)} |- acknowledged(x);
+    }
+  }
+  Theory RelocateProofs(base:ComputingLF) {
+    (Prelude() \/ base)
+    Exports { Expr => Term; }
+    Replacements { Family => Fibre . |- "fibre" : Term; }
+  }
+  Theory RelocatedProofs() { RelocateProofs(ComputingLF()) }
+  Theory RenameProofs(base:ComputingLF) {
+    base Exports { Term => Core; }
+    Replacements { Fibre => IndexFamily . |- "index-family" : Core; }
+  }
+  Theory ProofRoute(base:ComputingLF) {
+    let middle = RelocateProofs(base) in RenameProofs(middle)
+  }
+  Theory WithAnswers(base:ComputingLF) {
+    base
+    Terms {
+      Choice . x:Expr |- "choice" x : Expr;
+      Pump . x:Expr |- "pump" x : Expr;
+      Tick . x:Expr |- "tick" x : Expr;
+    }
+    Equations { Grow . x:Expr |- "Pump"(x) = "Pump"("Tick"(x)); }
+    Rewrites {
+      Keep . x:Expr |- "Choice"(x) ~> x;
+      ChooseOne . x:Expr |- "Choice"(x) ~> "Const"("One");
+      Loop . x:Expr |- "Tick"(x) ~> "Tick"(x);
+    }
+    Judgments {
+      stepOf(Expr) ~> (Expr);
+      equationClass(Expr) == (Expr);
+      payloadStep(Level) ~> (Expr);
+      underAnswer(Expr) -> (Expr);
+      twoAnswers(Expr) -> (Expr,Expr);
+      oneOnly(Expr);
+      interleaved(Expr) -> (Expr);
+      exactInterleaved(Expr) -> (Expr);
+      reachesOne(Expr);
+    }
+    Inferences {
+      ThroughBinder . A:Expr, b:Expr -> Expr, c:Expr -> Expr |
+        typing(A,"Sort"("Type")), fresh x:Expr in {with typing(x,A) in {stepOf(?b[x],?c[x])}}
+        |- underAnswer("Lam"(A,^x.?b[x]),"Lam"(A,^x.?c[x]));
+      Ordered . a:Expr, b:Expr, c:Expr | stepOf(a,b), stepOf(a,c) |- twoAnswers(a,b,c);
+      OnlyOne . |- oneOnly("Const"("One"));
+      Unbounded . a:Expr, b:Expr | equationClass("Pump"(a),b), oneOnly(b) |- interleaved(a,b);
+      Finite . a:Expr, b:Expr | stepOf("Choice"(a),b), oneOnly(b) |- interleaved(a,b);
+      UnboundedProof . a:Expr | [Expr] "Pump"(a) == "Const"("Nat") |- exactInterleaved(a,"Const"("Nat"));
+      FiniteProof . a:Expr | [Expr] "Choice"(a) ~> "Const"("One") |- exactInterleaved(a,"Const"("One"));
+      Reached . |- reachesOne("Const"("One"));
+      Reach . a:Expr, b:Expr | stepOf(a,b), reachesOne(b) |- reachesOne(a);
+    }
+  }
+  Theory AnswersLF() { WithAnswers(ComputingLF()) }
+  Theory AnswersLater(base:AnswersLF) {
+    base Rewrites { ChooseNat . x:Expr |- "Choice"(x) ~> "Const"("Nat"); }
+  }
+  Theory AnswersExtended() { AnswersLater(AnswersLF()) }
+  theory Standard()
+}

@@ -1,6 +1,6 @@
-; Declarations written as open rows, ($d a $cell), can answer the type query
-; with state cells too.  A space with an open row keeps no typing for any
-; expression, and adding the row invalidates what was kept before it.
+; Declarations written as open atoms, ($d a $cell), can answer the type query
+; with state cells too.  A space with an open atom keeps no typing for any
+; expression, and adding the atom invalidates what was kept before it.
 (: h H)
 !(let $t1 (new-state 1)
    (let $t2 (new-state 1)

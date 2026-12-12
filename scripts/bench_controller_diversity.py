@@ -571,9 +571,14 @@ def run_current(
     runs: int,
     timeout_seconds: float,
 ) -> list[dict[str, Any]]:
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its workloads run in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
     results: list[dict[str, Any]] = []
     for row in rows:
         if row["availability"] != "runnable":
+            continue
+        if row["language"] == "prime" and not prime_built:
             continue
         if row["id"] == "compression-induction":
             baseline_samples: list[dict[str, Any]] = []

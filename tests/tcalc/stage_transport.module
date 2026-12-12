@@ -1,0 +1,81 @@
+Module StageTransport {
+  Theory Initial() {
+    Types { Term; Token; Choices; Sequence; }
+    Terms {
+      Begin . a:Term |- "begin" a : Term;
+      End . a:Term |- "end" a : Term;
+      Request . a:Term |- "request" a : Term;
+      Reply . a:Term |- "reply" a : Term;
+      Box . header:Token, marker:Token, ^body:[Term -> Term] |- "box" header marker body : Term;
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      C . |- "c" : Term;
+      Tag . a:Term |- "tag" a : Term;
+      Combined . |- "combined" : Term;
+      EmptyBag . |- "empty-bag" : Term;
+      EmptySet . |- "empty-set" : Term;
+      PoolBag . items:HashBag(Term) |- "{" items sep(",") "}" : Term ![bare, flatten, unit "EmptyBag"];
+      PoolSet . items:HashSet(Term) |- "#{" items sep(",") "}" : Term ![bare, flatten, unit "EmptySet"];
+      SetData . items:HashSet(Term) |- "choices" "{" items sep(",") "}" : Choices;
+      Tape . items:Vec(Term) |- "[" items sep(",") "]" : Sequence;
+      Check . data:Choices |- "check" data : Term;
+      CheckUnder . ^body:[Term -> Choices] |- "under" body : Term;
+      CheckBoth . data:Choices |- "both" data : Term;
+      CheckTape . data:Sequence |- "check-tape" data : Term;
+      Harvest . data:Choices |- "harvest" data : Choices;
+      CheckReturned . data:Choices |- "returned" data : Term;
+      Choose . data:Choices |- "choose" data : Term;
+      Seen . value:Term |- "seen" value : Term;
+      Ok . |- "ok" : Term;
+    }
+    Rewrites {
+      Base . x:Term |- "Begin"(x) ~> "End"(x);
+      Local . x:Term | scopedStep([Term], Term, "Begin"(#0), "End"(#0))
+        |- "Request"(x) ~> "Reply"(x);
+      Body : if P ~> Q then "Box"(h,m,^.P) ~> "Box"(h,m,^.Q);
+      JoinBag : {"A","B"} ~> "Combined";
+      JoinSet : #{"A","B"} ~> "Combined";
+      JoinTagged . x:Term |- {"A","Tag"(x)} ~> "Combined";
+      BagPart : if P ~> Q then {P,...rest} ~> {Q,...rest};
+      SetPart : if P ~> Q then #{P,...rest} ~> #{Q,...rest};
+      Visit . x:Term |- "Tag"(x) ~> "Seen"(x);
+      All . items:HashSet(Term), answer:Term |
+        forAll(items, x, x ~> answer) |- "Check"(#{...items}) ~> "Ok";
+      AllUnder . items:HashSet(Term), answer:Term |
+        forAll(items, x, x ~> answer) |- "CheckUnder"(^.#{...items}) ~> "Ok";
+      Twice . items:HashSet(Term), answer:Term |
+        forAll(items, x, forAll(items, y, y ~> answer)) |- "CheckBoth"(#{...items}) ~> "Ok";
+      AllTape . items:Vec(Term), answer:Term |
+        forAll(items, x, x ~> answer) |- "CheckTape"([...items]) ~> "Ok";
+      Release . data:Choices |- "Harvest"(data) ~> data;
+      AllReturned . request:Choices, items:HashSet(Term), answer:Term |
+        request ~> #{...items}, forAll(items, x, x ~> answer) |- "CheckReturned"(request) ~> "Ok";
+      Pick . items:HashSet(Term), x:Term | "PickMember"(items,x) |- "Choose"(#{...items}) ~> x;
+    }
+  }
+  Theory Later(base:Initial) {
+    base
+    Exports { Term => Expr; }
+    Replacements {
+      Begin => Start . a:Expr |- "start" a : Expr;
+      End => Finish . a:Expr |- "finish" a : Expr;
+      Box => Frame . ^body:[Expr -> Expr], marker:Token, header:Token |- "frame" body marker header : Expr;
+      A => Z . |- "z" : Expr;
+    }
+  }
+  Theory Independent(base:Initial) { Initial() }
+  Theory Shared(base:Initial) { base \/ base }
+  Theory Colliding(base:Initial) { base \/ Initial() }
+  Theory Middle() { Later(Initial()) }
+  Theory Final(base:Initial) {
+    base
+    Exports { Expr => Core; }
+    Replacements {
+      Frame => Packet . marker:Token, ^body:[Core -> Core], header:Token |- "packet" marker body header : Core;
+    }
+  }
+  Theory Full(base:Initial) {
+    let middle = Later(base) in Final(middle)
+  }
+  theory Initial()
+}

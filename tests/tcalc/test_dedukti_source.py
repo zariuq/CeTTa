@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Compare .dk sources read by the CeTTa GSLT and issued in a live session with stock Dedukti."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+BASE = "A : Type. a : A. private secret : A. def captured : A -> A. [] captured _ --> ?_1.\n"
+CASES = {
+    "Identity": ("require Base. thm id (x : Base.A) : Base.A := x. #ASSERT id Base.a : Base.A.", "accept"),
+    "CapturedImport": ("require Base. #ASSERT Base.captured Base.a == Base.a.", "accept"),
+    "Dependent": ("A : Type. P : A -> Type. thm pick (x : A) (y : P x) : P x := y. "
+                  "#ASSERT pick : x : A -> P x -> P x.", "accept"),
+    "Shadow": ("A : Type. B : Type. thm last (x : A) (x : B) : B := x.", "accept"),
+    "WrongShadow": ("A : Type. B : Type. thm last (x : A) (x : B) : A := x.", "refuse"),
+    "Implicit": ("A : Type. thm id : A -> A := x => x. def copy := id. #ASSERT copy == id.", "accept"),
+    "Comment": ("A (; (; nested ;) ignored : Type. ;) : Type. {|x(;y|} : A. #ASSERT {|x(;y|} : A.", "accept"),
+    "OpenComment": ("A : Type. (; (; closed only once ;)", "parse"),
+    "MissingImport": ("require Missing. A : Type.", "refuse"),
+    "PrivateImport": ("require Base. #ASSERT Base.secret : Base.A.", "refuse"),
+    "RuleGroup": ("A : Type. a : A. b : A. def f : A -> A. "
+                  "[] f a --> a [] f b --> a. #ASSERT f b == a.", "accept"),
+    "RuleOrder": ("A : Type. a : A. B : A -> Type. pair : y : A -> B y -> A. "
+                  "def choose : y : A -> B y -> A. [v : B u,u : A] choose u v --> pair u v. "
+                  "b : B a. #ASSERT choose a b == pair a b.", "accept"),
+    "WrongRule": ("A : Type. a : A. B : Type. b : B. def f : A -> A. [x] f x --> b.", "refuse"),
+    "BadAssertion": ("A : Type. a : A. b : A. #ASSERT a == b.", "refuse"),
+    "BadNegativeEquality": ("A : Type. a : A. #ASSERTNOT missing == a.", "refuse"),
+    "FalseCheck": ("A : Type. B : Type. a : A. #CHECK a : B. #ASSERT a : A.", "accept"),
+    "NamedConstraint": ("A : Type. P : A -> Type. a : A. p : P a. def keep : x : A -> P x -> P x. "
+                        "[x] keep x p --> p. #ASSERT keep a p == p.", "accept"),
+    "JokerConstraint": ("A : Type. P : A -> Type. a : A. p : P a. def keep : x : A -> P x -> P x. "
+                        "[] keep _ p --> p. #ASSERT keep a p == p.", "accept"),
+    "JokerReference": ("A : Type. a : A. def f : A -> A. [] f _ --> ?_1. #ASSERT f a == a.", "accept"),
+    "TwoJokers": ("A : Type. a : A. b : A. def pick : A -> A -> A. [] pick _ _ --> ?_2. "
+                  "#ASSERT pick a b == b. #ASSERTNOT pick a b == a.", "accept"),
+    "LexicalUnderNegation": ("A : Type. #ASSERTNOT é.x : A.", "parse"),
+    "BetaPattern": ("A : Type. def f : A -> A. [x] f ((z => z) x) --> x.", "refuse"),
+    "Malformed": ("def no : := Type.", "parse"),
+}
+
+
+def run(args, cwd, env=None, ok=True):
+    proc = subprocess.run(args, cwd=cwd, env=env, text=True, errors="replace", capture_output=True, timeout=100)
+    if ok and proc.returncode:
+        raise AssertionError(f"{args[0]} exited {proc.returncode}: {proc.stderr[-1800:]}")
+    return proc
+
+
+def tests(tmp, stock, cases):
+    (tmp / "Base.dk").write_text(BASE, encoding="utf-8")
+    run([stock, "check", "-e", "Base.dk"], tmp)
+    for name, (source, expectation) in cases.items():
+        path = tmp / f"{name}.dk"
+        path.write_text(source + "\n", encoding="utf-8")
+        proc = run([stock, "check", path.name], tmp, ok=False)
+        if (proc.returncode == 0) != (expectation == "accept"):
+            raise AssertionError(f"stock {name}: {proc.stdout[-400:]} {proc.stderr[-1500:]}")
+    manifest = tmp / "manifest.json"
+    manifest.write_text(json.dumps({"version": 1, "profile": "lf", "imports": [
+        {"path": "Base.dk", "sha256": hashlib.sha256((tmp / "Base.dk").read_bytes()).hexdigest()}
+    ]}), encoding="utf-8")
+    env = dict(os.environ, TCALC_GUEST_TRANSPORT="native", TCALC_DK_PROFILE="lf",
+               TCALC_DK_MANIFEST=str(manifest), TCALC_DK_MANIFEST_SHA256=hashlib.sha256(manifest.read_bytes()).hexdigest())
+    return env
+
+
+PRELUDE = '''!(import! &self (library dk_source))
+(= (verdict $x) (case $x (
+  ((dk:module $s $p) accept) ((dk:checked $p) accept)
+  ((dk:stopped $i (tcalc:refused $why)) refuse)
+  ((dk:stopped $i (tcalc:incomplete $why)) incomplete)
+  ((dk:parse-failed $why) parse) ($other (unexpected $other)))))
+(= (across $parser $path)
+   (case (dk:load-file $parser $path)
+     (((dk:module $s $checked)
+       (let* (($fn (tcalc:node $s CONST ("id")))
+              ($arg (tcalc:node $s GCONST ("Base" "a")))
+              ($A (tcalc:node $s GCONST ("Base" "A")))
+              ($ctx (tcalc:node $s EMPTY ()))
+              ($dag (tcalc:view $s dag)) ($flat (tcalc:view $s flat)) ($frame (tcalc:view $s frames))
+              ($f (tcalc:infer $dag INFER ($ctx $fn))) ($a (tcalc:infer $dag INFER ($ctx $arg)))
+              ($set0 (tcalc:reg-set $flat 0 $f)) ($set1 (tcalc:reg-set $flat 1 $a))
+              ($ap (tcalc:reg-infer $flat 2 APPLY (0 1)))
+              ($begin (tcalc:begin $frame APPLY)) ($cite0 (tcalc:cite $frame $f))
+              ($cite1 (tcalc:cite $frame $a)) ($ret (tcalc:return $frame)))
+         (shared (tcalc:same (tcalc:inspect $s TYPEOF ($checked)) $A)
+                 (tcalc:same (tcalc:inspect $s TERM ($ret)) (tcalc:inspect $s TERM ($ap)))
+                 (tcalc:same (tcalc:inspect $s TYPEOF ($ret)) $A)
+                 (case (tcalc:inspect $s PARENTS ($ret))
+                   ((($l $r) (and (tcalc:same $f $l) (tcalc:same $a $r))))))))
+      ($other (unexpected $other)))))
+(= (effects $p)
+  (let* (($s (dk:tcalc))
+         ($prefix (dk:read-text $s $p "A : Type. a : A. def f : A -> A. def g : A -> A."))
+         ($before (tcalc:inspect $s REVISION ()))
+         ($bad (dk:read-text $s $p "[x] f x --> x [x] g x --> Type."))
+         ($ambiguous (dk:read-text $s $p "[?_1] f _ --> ?_1."))
+         ($after (tcalc:inspect $s REVISION ()))
+         ($absent (dk:read-text $s $p "#ASSERTNOT f a == a."))
+         ($valid (dk:read-text $s $p "[x] f x --> x."))
+         ($limited (tcalc:declare $s BUDGET (1)))
+         ($stop (dk:read-text $s $p "#ASSERTNOT f (f a) == a."))
+         ($reset (tcalc:declare $s BUDGET (0)))
+         ($retry (dk:read-text $s $p "#ASSERT f (f a) == a.")))
+    (state (verdict $prefix) (verdict $bad) (verdict $ambiguous) (== $before $after)
+           (verdict $absent) (verdict $valid) (verdict $stop) (verdict $retry))))
+'''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cetta", type=Path, default=ROOT / "cetta")
+    parser.add_argument("--stock-dk", default="dk")
+    parser.add_argument("--language", action="append", choices=["he", "petta", "prime"])
+    parser.add_argument("--upstream-examples", type=Path, help="stock Dedukti examples directory")
+    args = parser.parse_args()
+    cases = dict(CASES)
+    if args.upstream_examples:
+        for name in ("plus", "append", "church"):
+            source = (args.upstream_examples / (name + ".dk")).read_text(encoding="utf-8")
+            if name == "append":
+                source += ("\nc : A.\n#ASSERT append Z nil Z nil == nil.\n"
+                           "#ASSERT append (S Z) (cons Z c nil) Z nil == cons Z c nil.\n")
+            cases[name] = (source, "accept")
+    with tempfile.TemporaryDirectory(prefix="cetta-dk-source-") as directory:
+        tmp = Path(directory)
+        env = tests(tmp, args.stock_dk, cases)
+        checks = [f"(verdict (dk:load-file $p {json.dumps(str(tmp / (name + '.dk')))}))" for name in cases]
+        checks.extend([f"(across $p {json.dumps(str(tmp / 'Identity.dk'))})", "(effects $p)"])
+        expected = [verdict for _, verdict in cases.values()] + [
+            "(shared true true true true)", "(state accept refuse incomplete true accept accept incomplete accept)"]
+        driver = tmp / "qualify.metta"
+        driver.write_text(PRELUDE + "!(let* (($p (dk:source-parser)) ($answers (observations " +
+                          " ".join(checks) + ")) ($_ (langdef:close-parser $p))) $answers)\n", encoding="utf-8")
+        for dialect in args.language or ["he", "petta", "prime"]:
+            proc = run([args.cetta.resolve(), "--quiet", "--lang", dialect, driver], ROOT, env)
+            answer = proc.stdout.strip().splitlines()[-1].strip("[]").replace("True", "true").replace("False", "false")
+            if answer != "(observations " + " ".join(expected) + ")":
+                raise AssertionError(f"{dialect}: {answer}\n{proc.stderr[-800:]}")
+            print(f"{dialect}: {len(cases)} source verdicts agree with stock, "
+                  "view reuse and rollback/budget controls passed")
+
+
+if __name__ == "__main__":
+    main()

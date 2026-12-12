@@ -1,0 +1,25 @@
+Module BranchingPremises {
+  Theory Branches() {
+    Types { Term; }
+    Terms {
+      "Leaf" . |- "leaf" : Term;
+      "Ok" . |- "ok" : Term;
+      "Other" . |- "other" : Term;
+      "Wrap" . x:Term |- "wrap" x : Term;
+      "Run" . x:Term |- "run" x : Term;
+      "Both" . x:Term, z:Term |- "both" x z : Term;
+      "Result" . x:Term |- "result" x : Term;
+    }
+    Equations {}
+    Rewrites {
+      First : "Leaf" ~> "Ok";
+      Second : "Leaf" ~> "Ok";
+      Third : "Leaf" ~> "Other";
+      InWrap : if x ~> y then "Wrap"(x) ~> "Wrap"(y);
+      Publish : if x ~> y then "Run"(x) ~> "Result"(y);
+      Agree : if x ~> y, z ~> y then "Both"(x,z) ~> "Result"(y);
+    }
+  }
+  Strategy LeafValue for Branches { Value { Leaf; Result(_); Ok; Other; } Eval {} }
+  theory Branches()
+}

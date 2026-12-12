@@ -88,18 +88,18 @@
              (= (join-effect (effect $expression) world-write)
                 (effect $expression)))))
 
-(gslt streamed-row-disposition
+(gslt streamed-solution-disposition
   (sort Disposition)
   (value contribute)
   (value additive-zero)
   (value transport-fault)
   (value consumer-stop)
-  (rule malformed-row
-    (= (classify-row malformed $cycle-state) transport-fault))
-  (rule cyclic-row
-    (= (classify-row decoded cyclic) additive-zero))
-  (rule valid-row
-    (= (classify-row decoded acyclic) contribute))
+  (rule malformed-solution
+    (= (classify-solution malformed $cycle-state) transport-fault))
+  (rule cyclic-solution
+    (= (classify-solution decoded cyclic) additive-zero))
+  (rule valid-solution
+    (= (classify-solution decoded acyclic) contribute))
   (rule stopped-consumer
     (= (after-consumer contribute stop) consumer-stop)))
 
@@ -720,7 +720,7 @@
              (exists $program (not (exact $program))))))
 
 (composition cetta-execution-contracts
-  (components relational-may-effect streamed-row-disposition
+  (components relational-may-effect streamed-solution-disposition
               observation-profile resource-lifetime
               determinate-equation-continuation
               total-expression-normalization
@@ -984,9 +984,9 @@
   (pattern-pair-operands all switch 2 1)
   (pattern-pair-operands all switch-minimal 2 1)
   (pull-admission pure)
-  (row malformed transport-fault)
-  (row cyclic additive-zero)
-  (row valid contribute)
+  (solution malformed transport-fault)
+  (solution cyclic additive-zero)
+  (solution valid contribute)
   (observation match-chain-progress default erase)
   (observation match-chain-progress diagnostic emit)
   (observation determinate-rule-use default erase)

@@ -180,66 +180,66 @@ int main(void) {
     space_init_with_universe(&space, &universe);
     /* Select the existing eager representation for this small fixture. */
     space.dense_from_first = true;
-    Atom *warm = parse_boundary(&source, "(read-ahead-boundary-row 0 (bad -1))");
+    Atom *warm = parse_boundary(&source, "(read-ahead-boundary-atom 0 (bad -1))");
     assert(space_admit_atom(&space, &source, warm));
     AtomId warm_id = term_universe_lookup_atom_id(&universe, warm);
     assert(warm_id != CETTA_ATOM_ID_NONE);
-    enum { ROWS = 512 };
-    for (unsigned row = 0u; row < ROWS; row++) {
+    enum { ATOMS = 512 };
+    for (unsigned atom_index = 0u; atom_index < ATOMS; atom_index++) {
         char text[96];
-        snprintf(text, sizeof(text), "(read-ahead-boundary-row 0 (bad %u))", row);
+        snprintf(text, sizeof(text), "(read-ahead-boundary-atom 0 (bad %u))", atom_index);
         assert(space_admit_atom(&space, &source, parse_boundary(&source, text)));
     }
     assert(space_remove_atom_id(&space, warm_id));
-    Atom *coarse = parse_boundary(&source, "(read-ahead-boundary-row $key $value)");
-    Atom *pattern = parse_boundary(&source, "(read-ahead-boundary-row 0 (wanted $x))");
-    OemLazyRows lazy = {0};
+    Atom *coarse = parse_boundary(&source, "(read-ahead-boundary-atom $key $value)");
+    Atom *pattern = parse_boundary(&source, "(read-ahead-boundary-atom 0 (wanted $x))");
+    OemLazyAtoms lazy = {0};
     assert(space_match_scan_open(&lazy.scan, &space, &source, coarse,
                                  SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
            SPACE_MATCH_CURSOR_READY);
     assert(space_match_scan_universe(&lazy.scan) == &universe);
-    assert(space_dense_facts(&space) == ROWS);
+    assert(space_dense_facts(&space) == ATOMS);
     assert(space_match_scan_lends_kept(&lazy.scan));
     CettaOpenEquationCursor cursor = {0};
     uint64_t examined = 0u;
-    for (unsigned offered = 0u; offered < ROWS / 33u; offered++) {
-        assert(oem_lazy_rows_fetch(&cursor, &lazy, pattern));
+    for (unsigned offered = 0u; offered < ATOMS / 33u; offered++) {
+        assert(oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
         examined += 33u;
         assert(cursor.stats.match_candidates == examined);
         assert(lazy.next.id == CETTA_ATOM_ID_NONE &&
                lazy.next.kept == examined - 1u);
     }
-    assert(!oem_lazy_rows_fetch(&cursor, &lazy, pattern));
-    assert(cursor.stats.match_candidates == ROWS);
-    assert(!oem_lazy_rows_fetch(&cursor, &lazy, pattern));
-    assert(cursor.stats.match_candidates == ROWS);
+    assert(!oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
+    assert(cursor.stats.match_candidates == ATOMS);
+    assert(!oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
+    assert(cursor.stats.match_candidates == ATOMS);
     space_match_scan_release(&lazy.scan);
-    lazy = (OemLazyRows){0};
+    lazy = (OemLazyAtoms){0};
     assert(space_match_scan_open(&lazy.scan, &space, &source, coarse,
                                  SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
            SPACE_MATCH_CURSOR_READY);
     cursor = (CettaOpenEquationCursor){0};
-    assert(oem_lazy_rows_fetch(&cursor, &lazy, NULL));
+    assert(oem_lazy_atoms_fetch(&cursor, &lazy, NULL));
     assert(lazy.next.id == CETTA_ATOM_ID_NONE && lazy.next.kept == 0u);
     assert(cursor.stats.match_candidates == 1u);
     space_match_scan_release(&lazy.scan);
     space_free(&space);
 
     space_init_with_universe(&space, &universe);
-    Atom *ordinary = parse_boundary(&source, "stored-row");
+    Atom *ordinary = parse_boundary(&source, "stored-atom");
     AtomId id = term_universe_store_atom_id(&universe, NULL, ordinary);
     assert(id != CETTA_ATOM_ID_NONE);
     space_add_atom_id(&space, id);
-    lazy = (OemLazyRows){0};
+    lazy = (OemLazyAtoms){0};
     assert(space_match_scan_open(&lazy.scan, &space, &source,
-                                 parse_boundary(&source, "$any-row"),
+                                 parse_boundary(&source, "$any-atom"),
                                  SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
            SPACE_MATCH_CURSOR_READY);
     cursor = (CettaOpenEquationCursor){0};
-    assert(oem_lazy_rows_fetch(&cursor, &lazy, pattern));
+    assert(oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
     assert(lazy.next.id == id && lazy.next.kept == SIZE_MAX);
     assert(cursor.stats.match_candidates == 1u);
-    assert(!oem_lazy_rows_fetch(&cursor, &lazy, pattern));
+    assert(!oem_lazy_atoms_fetch(&cursor, &lazy, pattern));
     assert(cursor.stats.match_candidates == 1u);
     space_match_scan_release(&lazy.scan);
     space_free(&space);
@@ -248,6 +248,6 @@ int main(void) {
     arena_free(&persistent);
     symbol_table_free(&symbols);
     g_symbols = NULL;
-    puts("PASS: stored rows take one fetch; rejected kept rows screen 32 and return the 33rd unfiltered with exact candidate accounting");
+    puts("PASS: stored atoms take one fetch; rejected kept atoms screen 32 and return the 33rd unfiltered with exact candidate accounting");
     return 0;
 }

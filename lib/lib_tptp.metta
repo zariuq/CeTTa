@@ -52,9 +52,9 @@
 (= (tptp:official-reader-cache-path)
    "runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/pack.sexpr")
 (= (tptp:official-snapshot-path)
-   "runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/tables.tpp1")
+   "langdef/tptp/generated/official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/tables.tpp1")
 (= (tptp:corpus-compatible-snapshot-path)
-   "runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/corpus-compatible/tables.tpp1")
+   "langdef/tptp/generated/official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/corpus-compatible/tables.tpp1")
 (= (tptp:snapshot-construct $pack $out)
    (function
      (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $out)

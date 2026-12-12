@@ -10,12 +10,12 @@ _Static_assert(offsetof(FlatPlan,constant)==TC_BP_CONSTANT && offsetof(FlatPlan,
     offsetof(FlatPlan,make)==TC_BP_MAKE && offsetof(FlatPlan,makes)==TC_BP_MAKES,"flat plan ABI");
 
 /* Admission validates constants and every carried prefix. Each newly chosen
- * row is checked before its guards run, so field projections need no repeated
- * shape or bounds checks within the stable borrowed call. */
+ * occurrence is checked before its guards run, so field projections need no
+ * repeated shape or bounds checks within the stable borrowed call. */
 static bool reference(const TcBatchInput *in,const uint32_t *selected,uint32_t ref,uint32_t *value) {
     uint32_t r=ref&255u,c=ref>>8;
     *value=r==in->patterns ? in->plan->constant[c] :
-        in->item[(uint64_t)in->node[in->row[selected[r]]].start+c];
+        in->item[(uint64_t)in->node[in->occurrence[selected[r]]].start+c];
     return *value && *value<in->nodes;
 }
 
@@ -64,7 +64,7 @@ uint64_t tc_batch_c(const TcBatchInput *in,TcBatchWork *w) {
         bool clash=false;
         for (uint32_t j=0;j<(k<in->takes ? k : in->takes);++j) if (selected[j]==pos) clash=true;
         if (clash) continue;
-        uint32_t id=in->row[pos];
+        uint32_t id=in->occurrence[pos];
         if (!id || id>=in->nodes) return w->status=TC_BATCH_INVALID;
         if (in->flags&TC_BATCH_ONE) { if (id==tried[k]) continue;tried[k]=id; }
         TcNode n=in->node[id];
@@ -108,7 +108,7 @@ static bool physical(const TcBatchInput *in,TcBatchWork *w) {
     Span s[9];
     if (!span(s,in,1,sizeof *in,_Alignof(TcBatchInput),false) ||
         !span(s+1,in->node,in->nodes,sizeof *in->node,_Alignof(TcNode),false) ||
-        !span(s+2,in->item,in->items,4,4,false) || !span(s+3,in->row,in->rows,4,4,false) ||
+        !span(s+2,in->item,in->items,4,4,false) || !span(s+3,in->occurrence,in->occurrences,4,4,false) ||
         !span(s+4,in->plan,1,sizeof *in->plan,_Alignof(FlatPlan),false) ||
         !span(s+5,in->stage,in->patterns,TC_BATCH_STAGE_WORDS*4,4,false) ||
         !span(s+6,w,1,sizeof *w,_Alignof(TcBatchWork),true) ||
@@ -122,7 +122,7 @@ static bool physical(const TcBatchInput *in,TcBatchWork *w) {
 /* Validate the physical call boundary for both executors. */
 bool tc_batch_valid(const TcBatchInput *in,TcBatchWork *w) {
     if (!in || !w || !in->node || !in->plan || !w->cursor || !w->output ||
-        (in->items && !in->item) || (in->rows && !in->row) || (in->patterns && !in->stage) ||
+        (in->items && !in->item) || (in->occurrences && !in->occurrence) || (in->patterns && !in->stage) ||
         in->patterns>TC_BATCH_PATTERNS || in->takes>in->patterns ||
         w->cursor_words<TC_BATCH_CURSOR_WORDS || w->used>in->budget ||
         in->plan->constants>FLAT_CONSTANTS || in->plan->guards>FLAT_GUARDS || in->plan->makes>FLAT_MAKES ||
@@ -130,16 +130,16 @@ bool tc_batch_valid(const TcBatchInput *in,TcBatchWork *w) {
     uint32_t previous_guard=0;
     for (uint32_t k=0;k<in->patterns;++k) {
         const uint32_t *s=in->stage+TC_BATCH_STAGE_WORDS*k;
-        if (!s[TC_BATCH_LENGTH] || s[TC_BATCH_LENGTH]>FLAT_ROW ||
+        if (!s[TC_BATCH_LENGTH] || s[TC_BATCH_LENGTH]>FLAT_ITEMS ||
             s[TC_BATCH_LO0]>s[TC_BATCH_HI0] || s[TC_BATCH_HI0]>s[TC_BATCH_LO1] ||
-            s[TC_BATCH_LO1]>s[TC_BATCH_HI1] || s[TC_BATCH_HI1]>in->rows ||
+            s[TC_BATCH_LO1]>s[TC_BATCH_HI1] || s[TC_BATCH_HI1]>in->occurrences ||
             (s[TC_BATCH_TWIN]!=UINT32_MAX && s[TC_BATCH_TWIN]>=k) ||
             s[TC_BATCH_GUARD_BEGIN]!=previous_guard || s[TC_BATCH_GUARD_BEGIN]>s[TC_BATCH_GUARD_END] || s[TC_BATCH_GUARD_END]>in->plan->guards) return false;
         for (uint32_t g=s[TC_BATCH_GUARD_BEGIN];g<s[TC_BATCH_GUARD_END];++g)
             if ((in->plan->guard[g]&255u)!=k || !ref_valid(in,in->plan->guard[g]&65535u,k) || !ref_valid(in,in->plan->guard[g]>>16,k)) return false;
         previous_guard=s[TC_BATCH_GUARD_END];
     }
-    if (previous_guard!=in->plan->guards || in->rows>UINT32_MAX || (in->flags&~UINT64_C(3))) return false;
+    if (previous_guard!=in->plan->guards || in->occurrences>UINT32_MAX || (in->flags&~UINT64_C(3))) return false;
     for (uint32_t m=0;m<in->plan->makes;++m)
         if (!ref_valid(in,in->plan->make[m],(uint32_t)in->patterns)) return false;
     if (!physical(in,w)) return false;
@@ -150,13 +150,13 @@ bool tc_batch_valid(const TcBatchInput *in,TcBatchWork *w) {
     if (w->cursor[0]==1) {
         for (uint32_t k=0;k<w->cursor[1];++k) {
             uint32_t at=w->cursor[TC_BATCH_SELECTED+k];
-            if (at>=in->rows || w->cursor[TC_BATCH_NEXT+k]>in->rows) return false;
-            uint32_t id=in->row[at];if (!id || id>=in->nodes) return false;
+            if (at>=in->occurrences || w->cursor[TC_BATCH_NEXT+k]>in->occurrences) return false;
+            uint32_t id=in->occurrence[at];if (!id || id>=in->nodes) return false;
             TcNode n=in->node[id];
             if (!n.ground || n.kind!=TC_EXPRESSION || n.length!=in->stage[k*TC_BATCH_STAGE_WORDS+TC_BATCH_LENGTH] ||
                 n.start>in->items || n.length>in->items-n.start) return false;
         }
-        if (w->cursor[1]<in->patterns && w->cursor[TC_BATCH_NEXT+w->cursor[1]]>in->rows) return false;
+        if (w->cursor[1]<in->patterns && w->cursor[TC_BATCH_NEXT+w->cursor[1]]>in->occurrences) return false;
     }
     return w->output_words>=(in->patterns+in->plan->makes ? in->patterns+in->plan->makes : 1);
 }

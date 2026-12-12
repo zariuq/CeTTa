@@ -65,8 +65,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="held-reader-", dir="runtime") as tmp:
             source = Path(tmp) / "reader.metta"
             for count in (4, 400):
-                source.write_text("""(held-reader-row)
-(= (held-reader $value) (match &self (held-reader-row) $value))
+                source.write_text("""(held-reader-atom)
+(= (held-reader $value) (match &self (held-reader-atom) $value))
 (= (held-repeat $n $total)
    (if (== $n 0) $total
        (held-repeat (- $n 1) (+ $total (held-reader 1)))))

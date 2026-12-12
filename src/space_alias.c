@@ -45,6 +45,7 @@ typedef struct SpaceAliasTable {
     uint64_t built_global_equational_epoch;
     uint64_t built_equational_revision;
     uint64_t built_overlay_equational_epoch;
+    uint64_t built_position_epoch;
     uint64_t built_module_dep_epoch;
     uint64_t built_universe_instance;
     uint64_t built_universe_storage_epoch;
@@ -55,6 +56,7 @@ typedef struct SpaceAliasTable {
      * equal exactly when one is the other with members swapped for members
      * of their classes. */
     bool atomic_only;
+    bool symbol_only;
 
     /* Set of all SymbolIds appearing anywhere in non-reflexive `=e` edges. */
     SymbolId *carrier_syms;
@@ -91,7 +93,7 @@ typedef struct SpaceAliasTable {
     AtomId *class_members;
     uint32_t class_members_len;
 
-    /* Suffix-tracked equation collection cache owned by SpaceTheoryView. */
+    /* Suffix-tracked inputs to the alias index. */
     SpaceTheoryEquationCache equation_cache;
 } SpaceAliasTable;
 
@@ -149,6 +151,7 @@ static void space_alias_clear_maps(SpaceAliasTable *t) {
     t->class_members = NULL;
     t->class_members_len = 0u;
     t->atomic_only = false;
+    t->symbol_only = false;
     t->carrier_syms = NULL;
     t->carrier_sym_cap = 0u;
     t->sym_alias = NULL;
@@ -500,7 +503,7 @@ static void collect_term_symbols(const Atom *atom, SymbolId **syms,
     }
 }
 
-/* One equation between neighbours of an alias row.  PREFER says which side a
+/* One equation between neighbours of an alias atom.  PREFER says which side a
  * preference edge points to: none for `=e`, the right for `=e>`, the left
  * for `=e<`. */
 typedef enum {
@@ -662,12 +665,11 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     AliasEdgePair *edges = NULL;
     size_t edge_len = 0u, edge_cap = 0u;
 
-    /* Collect active equation atoms through SpaceTheoryView (preserving
+    /* Collect active alias atoms (preserving
      * O(delta) suffix catch-up on plain native spaces). */
-    SpaceTheoryView view = space_theory_view_open(s);
     Atom **equation_atoms = NULL;
     size_t equation_count = 0u;
-    if (space_theory_view_collect_equations(&view, &t->equation_cache,
+    if (space_collect_aliases(s, &t->equation_cache,
                                             &equation_atoms, &equation_count)) {
         for (size_t i = 0u; i < equation_count; i++) {
             space_alias_append_equation_edges(equation_atoms[i], &edges,
@@ -753,7 +755,7 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     /* The printed member of each class: among the members of the sink
      * components of the preference edges, the smallest, then the first in
      * the standard order of terms.  Without preference edges every member is
-     * its own sink.  Nothing depends on AtomIds, row order or unrelated rows. */
+     * its own sink.  Nothing depends on AtomIds, atom order or unrelated atoms. */
     bool *sink = alias_calloc(builder.node_len, sizeof(*sink));
     alias_preference_sinks(builder.node_len, pref_from, pref_to, pref_len, sink);
     free(pref_from);
@@ -762,12 +764,14 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     uint32_t *class_count = alias_calloc(builder.node_len, sizeof(*class_count));
     for (uint32_t i = 0u; i < builder.node_len; i++)
         class_rep[i] = UINT32_MAX;
-    bool atomic_only = true;
+    bool atomic_only = true, symbol_only = true;
     for (uint32_t i = 0u; i < builder.node_len; i++) {
         uint32_t root = alias_uf_find(builder.nodes, i);
         class_count[root]++;
         if (builder.nodes[i].arity != 0u)
             atomic_only = false;
+        if (builder.nodes[i].sym == SYMBOL_ID_NONE)
+            symbol_only = false;
         if (!sink[i])
             continue;
         uint32_t best = class_rep[root];
@@ -802,6 +806,7 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     t->active_edge_count = edge_len;
     t->has_non_symbol_leaf_alias = has_grounded;
     t->atomic_only = atomic_only;
+    t->symbol_only = symbol_only;
 
     /* Populate carrier_syms set. */
     if (raw_carrier_len > 0u) {
@@ -993,6 +998,22 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     alias_builder_free(&builder);
 }
 
+/* A mask addresses backing positions, not just equation occurrences.
+ * The existing prefix/module generations are globally increasing. */
+static uint64_t space_alias_position_epoch(const Space *s) {
+    uint64_t newest = s->overlay_base ? space_overlay_dependency_epoch(s) : 0u;
+    uint32_t count = space_dependency_count(s);
+    for (uint32_t d = 0u; d < count; ++d) {
+        const Space *dep = space_dependency_at(s, d);
+        if (dep && dep->overlay_base) {
+            uint64_t backing = space_overlay_dependency_epoch(dep);
+            if (newest < backing)
+                newest = backing;
+        }
+    }
+    return newest;
+}
+
 static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
     if (!s || !space_may_have_equational_aliases(s))
         return NULL;
@@ -1002,7 +1023,12 @@ static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
     uint64_t u_inst = s->native.universe ? s->native.universe->instance_id : 0u;
     uint64_t u_epoch = s->native.universe ? s->native.universe->storage_epoch : 0u;
     SpaceAliasTable *t = s->alias_table;
+    uint64_t positions = (s->overlay_base || s->dep_count)
+        ? space_alias_position_epoch(s) : 0u;
+    if (positions == UINT64_MAX)
+        return NULL;
     if (t &&
+        t->built_position_epoch == positions &&
         t->built_global_equational_epoch == global_eq_epoch &&
         t->built_module_dep_epoch == mod_dep_epoch &&
         t->built_universe_instance == u_inst &&
@@ -1015,6 +1041,7 @@ static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
     uint64_t eq_rev = space_equational_revision(s);
     uint64_t overlay_stamp = space_alias_overlay_equational_stamp(s);
     if (t &&
+        t->built_position_epoch == positions &&
         t->built_equational_revision == eq_rev &&
         t->built_overlay_equational_epoch == overlay_stamp &&
         t->built_module_dep_epoch == mod_dep_epoch &&
@@ -1029,6 +1056,7 @@ static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
             return NULL;
         s->alias_table = t;
     }
+    t->built_position_epoch = positions;
     space_alias_rebuild_locked(s, t, global_eq_epoch, eq_rev, overlay_stamp,
                                mod_dep_epoch);
     return t;
@@ -1318,6 +1346,30 @@ bool space_alias_collect_symbol_class(Space *s, SymbolId head,
     return true;
 }
 
+uint32_t space_alias_symbol_head_dependencies(
+        Space *s, SymbolId head, SymbolId *out, uint32_t capacity) {
+    if (!space_may_have_equational_aliases(s) || head == SYMBOL_ID_NONE ||
+        !out || capacity == 0u)
+        return 0u;
+    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    SPACE_MAINTAIN(maint, s);
+    SpaceAliasTable *t = space_alias_ensure_locked(s);
+    /* With symbol-only representatives, equality of normalized heads
+     * is exactly membership in the symbol class. A compound or numeric
+     * representative may require comparing representations instead. */
+    if (!t || !t->symbol_only || !carrier_sym_contains(t, head))
+        return 0u;
+    const SymClassSlot *cls = sym_class_find(t, head);
+    if (!cls) {
+        out[0] = head;
+        return 1u;
+    }
+    if (cls->count > capacity)
+        return 0u;
+    memcpy(out, t->sym_class_members + cls->offset, sizeof(*out) * cls->count);
+    return cls->count;
+}
+
 bool space_alias_visit_symbol_classes(Space *s,
                                       SpaceAliasSymbolClassVisitor visitor,
                                       void *ctx) {
@@ -1488,6 +1540,10 @@ CettaCount space_alias_query_equation_visit(Space *s, Atom *equation,
 
 /* ── Source-Ordered Candidate Collection (Head Aliases + Wildcards) ─────── */
 
+static bool alias_collect_indexed_head_rules(
+    Space *space, SymbolId head, unsigned admitted_forms,
+    Atom ***out_rules, size_t *out_count);
+
 bool space_alias_collect_head_rules(Space *s, SymbolId head,
                                     unsigned admitted_forms,
                                     Atom ***out_equations, size_t *out_count) {
@@ -1531,6 +1587,10 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
         return true;
     }
 
+    if (alias_collect_indexed_head_rules(s, head, admitted_forms,
+                                       out_equations, out_count))
+        return true;
+
     /* When `head` is itself in the alias carrier (e.g. `(=e Pet Companion)`),
      * scan the composed view in exact source order so rules of every symbol
      * equivalent to `head` (plus wildcard rules) appear in exact authored
@@ -1541,9 +1601,11 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
     Atom *head_norm = space_alias_normalize_atom(s, &scratch, head_atom);
     CettaCount total = space_view_length64(s);
     for (CettaIndex i = 0u; i < total; i++) {
-        Atom *row = space_view_get_at64(s, i);
+        if (!space_view_occurrence_may_be_rule(s, i))
+            continue;
+        Atom *atom = space_view_get_at64(s, i);
         CettaRuleDescriptor rule;
-        if (!cetta_rule_view(row, admitted_forms, &rule))
+        if (!cetta_rule_view(atom, admitted_forms, &rule))
             continue;
         bool match_head = false;
         if (rule.head->kind == ATOM_VAR) {
@@ -1565,7 +1627,7 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
             items = cetta_realloc(items, sizeof(*items) * next);
             cap = next;
         }
-        items[len++] = row;
+        items[len++] = atom;
     }
     arena_free(&scratch);
     *out_equations = items;
@@ -1573,16 +1635,16 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
     return true;
 }
 
-/* ── Candidate Rows for eq:match ────────────────────────────────────────── */
+/* ── Candidate Atoms for eq:match ────────────────────────────────────────── */
 
-/* The rows that can equal an instance of a pattern modulo the classes, as a
+/* The atoms that can equal an instance of a pattern modulo the classes, as a
  * superset in the space's own order; the caller's modulo match decides each.
  *
- * Over atomic classes the quotient is free, so those rows are exactly the
- * rows matching one of the pattern's expansions: every aliased atom replaced
+ * Over atomic classes the quotient is free, so those atoms are exactly the
+ * atoms matching one of the pattern's expansions: every aliased atom replaced
  * by each member of its class.  Up to ALIAS_EXPANSION_LIMIT expansions are
  * asked of the space's index and merged by position, where positions are the
- * space's own row indices (alias_positions_global).  Otherwise one
+ * space's own atom indices (alias_positions_global).  Otherwise one
  * generalized pattern is asked, whose single scan keeps the space's order:
  * every subterm the classes can reach replaced by a fresh variable.  No index
  * of this module's own is kept, so a write costs nothing here. */
@@ -1590,7 +1652,7 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
 
 typedef struct {
     CettaIndex position;
-    Atom *row;
+    Atom *atom;
 } AliasCandidate;
 
 typedef struct {
@@ -1598,21 +1660,28 @@ typedef struct {
     size_t len, cap;
 } AliasCandidates;
 
-static void alias_candidates_push(AliasCandidates *c, CettaIndex position,
-                                  Atom *row) {
+static bool alias_candidates_push(AliasCandidates *c, CettaIndex position,
+                                  Atom *atom) {
     if (c->len == c->cap) {
-        c->cap = c->cap ? c->cap * 2u : 16u;
-        c->items = cetta_realloc(c->items, sizeof(*c->items) * c->cap);
+        if (c->cap > SIZE_MAX / sizeof(*c->items) / 2u)
+            return false;
+        size_t capacity = c->cap ? c->cap * 2u : 16u;
+        AliasCandidate *items = cetta_realloc(c->items, sizeof(*c->items) * capacity);
+        if (!items)
+            return false;
+        c->items = items;
+        c->cap = capacity;
     }
-    c->items[c->len++] = (AliasCandidate){position, row};
+    c->items[c->len++] = (AliasCandidate){position, atom};
+    return true;
 }
 
-/* The rows a scan of the space selects for PATTERN, copied into ARENA.
+/* The atoms a scan of the space selects for PATTERN, copied into ARENA.
  * False when the scan declines or the view moves while it is read. */
 static bool alias_collect_selected(Space *s, Arena *arena, Atom *pattern,
                                    AliasCandidates *out) {
     if (!s->match_backend.ops)
-        return false; /* no cursor execution: the caller reads every row */
+        return false; /* no cursor execution: the caller reads every atom */
     SpaceMatchScan scan;
     if (space_match_scan_open(&scan, s, arena, pattern,
                               SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
@@ -1620,23 +1689,22 @@ static bool alias_collect_selected(Space *s, Arena *arena, Atom *pattern,
         return false;
     bool ok = true;
     for (;;) {
-        SpaceMatchScanRow read;
-        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &read);
+        SpaceMatchScanOccurrence read;
+        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &read);
         if (step == SPACE_MATCH_SCAN_END)
             break;
-        if (step != SPACE_MATCH_SCAN_ROW) {
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             ok = false;
             break;
         }
-        Atom *row = space_match_scan_row_stored(&scan, read);
-        if (!row)
+        Atom *atom = space_match_scan_occurrence_stored(&scan, read);
+        if (!atom)
             continue;
-        Atom *copy = atom_deep_copy(arena, row);
-        if (!copy) {
+        Atom *copy = atom_deep_copy(arena, atom);
+        if (!copy || !alias_candidates_push(out, read.index, copy)) {
             ok = false;
             break;
         }
-        alias_candidates_push(out, read.index, copy);
     }
     space_match_scan_release(&scan);
     return ok;
@@ -1741,7 +1809,7 @@ static Atom *alias_generalize(const Space *s, const SpaceAliasTable *t,
     return changed ? atom_expr(arena, elems, len) : pattern;
 }
 
-/* Whether scan positions name the space's own rows, comparable across scans
+/* Whether scan positions name the space's own atoms, comparable across scans
  * and in the space's order: no facts kept in relations (whose positions
  * count each scan's own kept facts), no composed members, and no kind that
  * orders its reads. */
@@ -1756,61 +1824,123 @@ static int alias_candidate_position_order(const void *left, const void *right) {
     return a < b ? -1 : a > b;
 }
 
-static bool alias_candidates_finish(AliasCandidates *c, Atom ***out_rows,
+/* A wildcard appears in every head's candidate list. Keep an occurrence
+ * once by coordinate, including separate occurrences of the same atom. */
+static void alias_candidates_sort_unique(AliasCandidates *candidates) {
+    if (candidates->len < 2u)
+        return;
+    qsort(candidates->items, candidates->len, sizeof(*candidates->items),
+          alias_candidate_position_order);
+    size_t keep = 1u;
+    for (size_t i = 1u; i < candidates->len; i++)
+        if (candidates->items[keep - 1u].position != candidates->items[i].position)
+            candidates->items[keep++] = candidates->items[i];
+    candidates->len = keep;
+}
+
+static bool alias_candidates_finish(AliasCandidates *c, Atom ***out_atoms,
                                     size_t *out_count) {
     if (c->len == 0u) {
         free(c->items);
         return true;
     }
-    Atom **rows = cetta_malloc(sizeof(*rows) * c->len);
+    Atom **atoms = cetta_malloc(sizeof(*atoms) * c->len);
+    if (!atoms) {
+        free(c->items);
+        return false;
+    }
     for (size_t i = 0u; i < c->len; i++)
-        rows[i] = c->items[i].row;
-    *out_rows = rows;
+        atoms[i] = c->items[i].atom;
+    *out_atoms = atoms;
     *out_count = c->len;
     free(c->items);
     return true;
 }
 
-/* Every row of the view, as a last resort when the index declines. */
-static bool alias_all_rows(Space *s, Arena *arena, Atom ***out_rows,
+/* A symbolic alias class in one Space can use the existing rule cursors.
+ * Reading back by occurrence position gives the composed-view order for
+ * that Space, even when the cursor visits its imported prefix last. */
+static bool alias_collect_indexed_head_rules(
+    Space *space, SymbolId head, unsigned admitted_forms,
+    Atom ***out_rules, size_t *out_count) {
+    if (!alias_positions_global(space))
+        return false;
+    SpaceReadToken version = space_read_token(space);
+    SymbolId members[ALIAS_EXPANSION_LIMIT];
+    uint32_t count = space_alias_symbol_head_dependencies(
+        space, head, members, ALIAS_EXPANSION_LIMIT);
+    if (count == 0u)
+        return false;
+
+    AliasCandidates found = {0};
+    bool complete = true;
+    for (uint32_t i = 0u; complete && i < count; i++) {
+        SpaceEquationCursor cursor;
+        /* Any named head sees the same open-head rules. Read them once. */
+        unsigned forms = i == 0u ? admitted_forms
+                                 : admitted_forms | CETTA_RULE_SYNTAX_NAMED_HEAD;
+        complete = space_rule_cursor_init(space, members[i], forms, &cursor);
+        if (!complete)
+            break;
+        SpaceEquationOccurrence occurrence;
+        SpaceEquationCursorStep step;
+        while ((step = space_rule_cursor_read(&cursor, &occurrence)) ==
+               SPACE_EQUATION_CURSOR_ITEM) {
+            if (occurrence.lhs->kind != ATOM_SYMBOL &&
+                !alias_candidates_push(&found, occurrence.id.logical_index,
+                                       occurrence.equation))
+                break;
+        }
+        complete = step == SPACE_EQUATION_CURSOR_END;
+    }
+    if (!complete || !space_read_token_is_current(version)) {
+        free(found.items);
+        return false;
+    }
+    alias_candidates_sort_unique(&found);
+    return alias_candidates_finish(&found, out_rules, out_count);
+}
+
+/* Every atom of the view, as a last resort when the index declines. */
+static bool alias_all_atoms(Space *s, Arena *arena, Atom ***out_atoms,
                            size_t *out_count) {
     CettaCount total = space_view_length64(s);
     if (total == 0u)
         return true;
-    Atom **rows = cetta_malloc(sizeof(*rows) * (size_t)total);
+    Atom **atoms = cetta_malloc(sizeof(*atoms) * (size_t)total);
     size_t owned = 0;
     for (CettaIndex i = 0u; i < total; i++) {
-        Atom *row = space_view_get_at64(s, i);
-        if (!row)
+        Atom *atom = space_view_get_at64(s, i);
+        if (!atom)
             continue;
-        Atom *copy = atom_deep_copy(arena, row);
+        Atom *copy = atom_deep_copy(arena, atom);
         if (!copy) {
-            free(rows);
+            free(atoms);
             return false;
         }
-        rows[owned++] = copy;
+        atoms[owned++] = copy;
     }
-    *out_rows = rows;
+    *out_atoms = atoms;
     *out_count = owned;
     return true;
 }
 
-static bool alias_candidate_rows(Space *s, Arena *arena, Atom *pattern,
-                                 Atom ***out_rows, size_t *out_count) {
-    if (out_rows)
-        *out_rows = NULL;
+static bool alias_candidate_atoms(Space *s, Arena *arena, Atom *pattern,
+                                 Atom ***out_atoms, size_t *out_count) {
+    if (out_atoms)
+        *out_atoms = NULL;
     if (out_count)
         *out_count = 0u;
-    if (!s || !arena || !pattern || !out_rows || !out_count)
+    if (!s || !arena || !pattern || !out_atoms || !out_count)
         return false;
     AliasCandidates found = {0};
     if (!space_has_active_equations(s)) {
-        /* No classes: the rows the pattern itself selects. */
+        /* No classes: the atoms the pattern itself selects. */
         if (!alias_collect_selected(s, arena, pattern, &found)) {
             free(found.items);
-            return alias_all_rows(s, arena, out_rows, out_count);
+            return alias_all_atoms(s, arena, out_atoms, out_count);
         }
-        return alias_candidates_finish(&found, out_rows, out_count);
+        return alias_candidates_finish(&found, out_atoms, out_count);
     }
     const SpaceAliasTable *t;
     Atom *selector = NULL;
@@ -1832,9 +1962,9 @@ static bool alias_candidate_rows(Space *s, Arena *arena, Atom *pattern,
     if (selector) {
         if (!alias_collect_selected(s, arena, selector, &found)) {
             free(found.items);
-            return alias_all_rows(s, arena, out_rows, out_count);
+            return alias_all_atoms(s, arena, out_atoms, out_count);
         }
-        return alias_candidates_finish(&found, out_rows, out_count);
+        return alias_candidates_finish(&found, out_atoms, out_count);
     }
     for (uint64_t e = 0u; e < expansions; e++) {
         Atom *expanded;
@@ -1848,21 +1978,12 @@ static bool alias_candidate_rows(Space *s, Arena *arena, Atom *pattern,
         }
         if (!alias_collect_selected(s, arena, expanded, &found)) {
             free(found.items);
-            return alias_all_rows(s, arena, out_rows, out_count);
+            return alias_all_atoms(s, arena, out_atoms, out_count);
         }
     }
-    if (expansions > 1u && found.len > 1u) {
-        /* One occurrence once, in the space's order. */
-        qsort(found.items, found.len, sizeof(*found.items),
-              alias_candidate_position_order);
-        size_t keep = 0u;
-        for (size_t i = 0u; i < found.len; i++)
-            if (keep == 0u ||
-                found.items[keep - 1u].position != found.items[i].position)
-                found.items[keep++] = found.items[i];
-        found.len = keep;
-    }
-    return alias_candidates_finish(&found, out_rows, out_count);
+    if (expansions > 1u)
+        alias_candidates_sort_unique(&found);
+    return alias_candidates_finish(&found, out_atoms, out_count);
 }
 
 bool space_alias_instantiate_matches(Space *s, Arena *arena, Atom *pattern,
@@ -1875,34 +1996,34 @@ bool space_alias_instantiate_matches(Space *s, Arena *arena, Atom *pattern,
     if (!s || !arena || !pattern || !template || !out || !out_count)
         return false;
     CETTA_SCOPED_SPACE_OBSERVE(match_cut, s);
-    Atom **rows = NULL;
+    Atom **atoms = NULL;
     size_t count = 0;
-    if (!alias_candidate_rows(s, arena, pattern, &rows, &count))
+    if (!alias_candidate_atoms(s, arena, pattern, &atoms, &count))
         return false;
 
-    /* Candidate rows already belong to arena, including the scan fallback.
+    /* Candidate atoms already belong to arena, including the scan fallback.
      * Compact the vector in place to hold their instantiated templates. */
     size_t found = 0;
     CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
     for (size_t i = 0; i < count; ++i) {
-        Atom *row = rows[i];
-        if (atom_has_vars(row)) {
+        Atom *atom = atoms[i];
+        if (atom_has_vars(atom)) {
             CettaFrameIdentity fresh =
                 cetta_frame_identity_scope_fresh(&frame_identity_scope);
-            row = atom_freshen_epoch(arena, row, fresh);
-            if (!row)
+            atom = atom_freshen_epoch(arena, atom, fresh);
+            if (!atom)
                 continue;
         }
         Bindings env;
         bindings_init(&env);
-        if (space_alias_match_pattern(s, arena, pattern, row, &env)) {
+        if (space_alias_match_pattern(s, arena, pattern, atom, &env)) {
             Atom *instance = bindings_apply_if_vars(&env, arena, template);
             if (instance)
-                rows[found++] = instance;
+                atoms[found++] = instance;
         }
         bindings_free(&env);
     }
-    *out = rows;
+    *out = atoms;
     *out_count = found;
     return true;
 }
