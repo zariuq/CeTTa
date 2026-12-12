@@ -304,7 +304,7 @@ test-profiles: ; @echo profiles
                         return_value=("base", ["tests/he/one.metta"])):
             status, output = self.run_suite(changed_from="base")
         self.assertEqual(status, 0)
-        self.assertIn("ITERATION PASS", output)
+        self.assertIn("ITERATION PASS: asymptotic, correctness, 2 gates", output)
         self.assertEqual([r[0] for r in self.recorded()], ["test-grow", "test-he-example"])
         with mock.patch("cetta_suite_scope.changed_paths",
                         return_value=("base", ["src/main.c"])):
@@ -313,6 +313,12 @@ test-profiles: ; @echo profiles
         self.assertIn("FULL suite", output)
         self.assertIn(["test-fail", "comprehensive", "fail"], self.recorded())
         self.assertEqual(self.recorded()[-1], ["test-profiles", "profiles", "pass"])
+
+    def test_empty_retry_claims_no_stage_pass(self):
+        status, output = self.run_suite(failed=True)
+        self.assertEqual(status, 0)
+        self.assertNotIn("SUITE PASS", output)
+        self.assertIn("no failed or blocked gates", output)
 
     def test_parallel_sweeps_still_visit_every_occurrence_in_order(self):
         import importlib.util
@@ -481,7 +487,7 @@ test-prime-large-examples: ; @false
         status, output = self.run_suite(target=["test-x"])
         self.assertEqual(status, 0)
         self.assertEqual(self.recorded(), [["test-x", "correctness", "pass"]])
-        self.assertIn("SUITE PASS: asymptotic, correctness, examples, comprehensive, 1 gates", output)
+        self.assertIn("SUITE PASS: correctness, 1 gate,", output)
 
     def test_target_matching_nothing(self):
         errors = io.StringIO()

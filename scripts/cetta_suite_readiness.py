@@ -556,5 +556,9 @@ def run_stages(args, root, state, jobs):
         print(f"{label} FAIL at the {', '.join(failed_stages)} stage, "
               f"{summary['seconds']:.0f}s; logs in {(state / 'logs').relative_to(root)}")
         return 1
-    print(f"{label} PASS: {', '.join(chosen)}, {ran} gates, {summary['seconds']:.0f}s")
+    if active:
+        print(f"{label} PASS: {', '.join(active)}, {ran} gate{'s' if ran != 1 else ''}, "
+              f"{summary['seconds']:.0f}s")
+    else:
+        print(f"{label}: no failed or blocked gates to retry")
     return 0
