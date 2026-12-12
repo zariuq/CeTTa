@@ -9,7 +9,7 @@ machine alone are skipped and listed.
 
 Usage: check_open_query_bodies.py CETTA [PROGRAM ...]
 """
-import concurrent.futures
+from petta_corpus_jobs import comparisons
 import glob
 import os
 import subprocess
@@ -108,15 +108,13 @@ def main():
     cetta = os.path.abspath(sys.argv[1])
     programs = sys.argv[2:] or sorted(glob.glob("tests/petta/*.metta"))
     failures, skipped = [], []
-    workers = 2
-    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        for program, problem in pool.map(lambda p: compare(cetta, p), programs):
-            if problem is None:
-                continue
-            if problem.startswith("skipped"):
-                skipped.append((program, problem))
-            else:
-                failures.append((program, problem))
+    for program, problem in comparisons(programs, lambda p: compare(cetta, p)):
+        if problem is None:
+            continue
+        if problem.startswith("skipped"):
+            skipped.append((program, problem))
+        else:
+            failures.append((program, problem))
     for program, problem in failures:
         print(f"FAIL: {program}: {problem}")
     if failures:

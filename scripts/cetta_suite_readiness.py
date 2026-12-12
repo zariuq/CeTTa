@@ -1,32 +1,13 @@
-"""The complete suite, one stage at a time, cheapest first.
-
-The stages are the Makefile's: the gates in SUITE_CORRECTNESS_GATES check
-correctness, then come those in SUITE_ASYMPTOTIC_GATES, SUITE_EXAMPLES_GATES
-and SUITE_COMPREHENSIVE_GATES.  make test-all and the other stage targets run
-this suite; a stage target has no prerequisites, so no make reaches the gates
-except through it.  Each gate runs with CETTA_SUITE_STAGE set: the Makefile
-then keeps the stage's configuration for every gate, instead of choosing one
-for a gate it is asked for alone.
-
-Within a stage, the gates that failed when last run go first, then the
-longest.  One make first brings the files of the stage's configuration up to
-date, and those of its runtime-stats build, so no two makes build the same
-file.  The gates that build another configuration then run one after another
-in one lane; the others run beside them, --jobs at a time in all, each in its
-own make.  The asymptotic checks run one at a time, as other runs would
-disturb what they measure.  A gate that is a prerequisite of another gate of
-its stage runs inside that gate; a gate that only gathers others runs as
-those gates.  A named target inside a gate runs as a gate of its own.  The
-run stops after the first stage with a failure.
-
-Each gate's latest output is runtime/main-readiness/suite/logs/GATE.log, and
-every result is appended to runtime/main-readiness/suite/results.tsv.
+"""CeTTa's staged suite. Measure performance alone, then check correctness,
+examples and comprehensive sweeps. Make still owns each gate's prerequisites
+and assertions. The scheduler accounts for the parallelism of nested builds
+and uses the measured costs of past runs to choose the next eligible gate.
 """
 
 from __future__ import annotations
 
 import collections
-import concurrent.futures
+import json
 import fcntl
 import os
 import re
@@ -35,8 +16,12 @@ import sys
 import time
 from pathlib import Path
 
-STAGES = ("correctness", "asymptotic", "examples", "comprehensive")
-STAGE_TARGETS = {"test-all"} | {f"test-{stage}" for stage in STAGES[1:]}
+from cetta_suite_schedule import (CORPUS_WORKERS, Job, cpu_jobs, memory_budget,
+                                 ordered_jobs, schedule)
+
+STAGES = ("asymptotic", "correctness", "examples", "comprehensive")
+STAGE_TARGETS = {"test-all", "test-asymptotic", "test-examples", "test-comprehensive",
+                 "test-qualify", "test-changed", "test-changed-plan"}
 STAGE_VARIABLES = {stage: f"SUITE_{stage.upper()}_GATES" for stage in STAGES}
 # Settings that name a build configuration.  A make that sets none of them, or
 # only the configuration it already has, builds nothing new.
@@ -72,17 +57,24 @@ def make_database(root, settings=(), stage="correctness"):
     """Prerequisites, recipes, phony targets and the stages' gate lists, as
     make itself reads them.
 
-    The goal has no rule, so make prints what it read and runs nothing, not even
-    the recipe lines that -n runs; its name starts with test, as test-all's
-    does, so the Makefile reads the configuration test-all gets."""
-    text = subprocess.run(["make", "-pq", *settings, "test-suite-readiness-database"],
-                          cwd=root, capture_output=True, text=True,
-                          env=gate_environment(stage)).stdout
+    A synthetic empty test goal uses the same isolated configuration
+    as test-all. A malformed Makefile must never look like an empty suite.
+    """
+    goal = "test-suite-readiness-database"
+    run = subprocess.run(["make", "-pq", *settings, f"--eval={goal}: ;", goal],
+                         cwd=root, capture_output=True, text=True,
+                         env=gate_environment(stage))
+    if run.returncode not in (0, 1):
+        raise SystemExit(f"FAIL: cannot read the Makefile: {run.stderr.strip()}")
+    text = run.stdout
     prerequisites = collections.defaultdict(list)
     recipes = collections.defaultdict(str)
     phony, ordered = set(), set()
     variables, values = {}, {}
     current = None
+    # Updating an included makefile restarts make. Only the final
+    # database describes the configuration that will run.
+    text = text.rsplit("\n# Make data base, printed on ", 1)[-1]
     for line in text.splitlines():
         variable = re.match(r"^(SUITE_[A-Z]+_GATES) :?= ?(.*)$", line)
         if variable:
@@ -247,20 +239,35 @@ def last_results(path):
     return results
 
 
-def run_gate(root, state, stage, gate, jobs):
-    log_path = state / "logs" / f"{gate}.log"
-    started = time.monotonic()
-    with log_path.open("w") as log:
-        status = subprocess.run(["make", "-s", f"-j{jobs}", gate], cwd=root, stdout=log,
-                                stderr=subprocess.STDOUT,
-                                env=gate_environment(stage)).returncode
-    seconds = time.monotonic() - started
-    result = "pass" if status == 0 else "fail"
-    with (state / "results.tsv").open("a") as results:
-        results.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{gate}\t{stage}\t{result}\t"
-                      f"{seconds:.1f}\n")
-    print(f"{result:4s} {seconds:7.1f}s  {gate}", flush=True)
-    return gate, result
+def previous_peaks(path):
+    peaks = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            fields = line.split("\t")
+            if len(fields) == 4 and fields[3].isdigit():
+                gate = fields[1]
+                peaks[gate] = max(peaks.get(gate, 0), int(fields[3]))
+    return peaks
+
+
+def launch_make(root, state, stage, job, goals=None, build_jobs=1):
+    env = gate_environment(stage)
+    if stage == "profiles":
+        env.pop("CETTA_SUITE_STAGE", None)
+    if job.build:
+        env["CETTA_SUITE_BUILD_JOBS"] = str(job.slots)
+    elif job.name == "test-ordinary-performance":
+        # A cold reference may compile in parallel before any samples run.
+        env["CETTA_SUITE_BUILD_JOBS"] = str(build_jobs)
+    elif job.name in CORPUS_WORKERS or job.name in {
+            "test-prime-fast-fixtures", "test-prime-examples",
+            "test-prime-large-examples", "test-symbol-holder-census"}:
+        env["CETTA_SUITE_FIXTURE_JOBS"] = str(job.slots)
+    parallel = job.build or goals or stage == "profiles"
+    argv = ["make", "-s", f"-j{job.slots if parallel else 1}"]
+    argv.extend(goals if goals else [job.name])
+    with (state / "logs" / f"{job.name}.log").open("w") as log:
+        return subprocess.Popen(argv, cwd=root, stdout=log, stderr=subprocess.STDOUT, env=env)
 
 
 def made_goals(database, target, seen=None):
@@ -311,59 +318,107 @@ def stats_runs(database, stats_database, gate):
     return sorted(goals)
 
 
-def run_stage(root, state, stage, gates, database, stats_database, jobs, last, dry_run):
-    prerequisites = database[0]
-    if stage == "asymptotic":
-        jobs = 1  # growth is measured in time and memory, which other runs disturb
+def stage_roots(gates, prerequisites):
     inside = set()
     for gate in gates:
-        inside |= closure(prerequisites, gate)
-    gates = [gate for gate in gates if gate not in inside]
-    # last time's failures first, then the longest, so none starts last
-    gates.sort(key=lambda gate: (last.get(gate, ("", 0.0))[0] != "fail",
-                                 -last.get(gate, ("", 0.0))[1]))
-    # A gate that makes another configuration runs alone.  A gate that only
-    # makes its runtime-stats build runs with the others, once that build's
-    # files are made: a make whose files are up to date only reads them.
-    stats = {gate: stats_runs(database, stats_database, gate) for gate in gates}
-    building = [gate for gate in gates if stats[gate] is None]
-    others = [gate for gate in gates if stats[gate] is not None]
-    files = sorted(file_prerequisites(database, others))
-    stats_targets = sorted({goal for gate in others for goal in stats[gate]})
-    stats_files = (sorted(file_prerequisites(stats_database(), stats_targets))
-                   if stats_targets else [])
-    print(f"STAGE {stage}: {len(gates)} gates, {len(building)} building other "
-          f"configurations, {len(others)} at {jobs} at a time", flush=True)
-    if dry_run:
-        for gate in building + others:
-            print(f"  {gate}")
-        return [], len(gates)
+        inside.update(closure(prerequisites, gate))
+    return [gate for gate in gates if gate not in inside]
+
+
+def run_stage(root, state, stage, gates, database, stats_database, jobs, last,
+              peaks, budget, dry_run):
     started = time.monotonic()
-    for settings, needed, name in (((), files, "files"),
-                                   (STATS_SETTINGS, stats_files, "stats-files")):
-        if needed:
-            with (state / "logs" / f"{stage}-{name}.log").open("w") as log:
-                subprocess.run(["make", "-s", "-k", f"-j{jobs}", *settings, *needed],
-                               cwd=root, stdout=log,
-                               stderr=subprocess.STDOUT, env=gate_environment(stage))
-    # The gates that build other configurations go one after another in one
-    # lane, beside the others: the files those use are already made.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        lane = pool.submit(lambda: [run_gate(root, state, stage, gate, max(1, jobs - 1))
-                                    for gate in building])
-        rest = list(pool.map(lambda gate: run_gate(root, state, stage, gate, 1), others))
-        outcomes = lane.result() + rest
-    failed = [gate for gate, result in outcomes if result == "fail"]
-    print(f"STAGE {stage} {'FAIL' if failed else 'PASS'}: {len(outcomes)} gates, "
-          f"{len(failed)} failed, {time.monotonic() - started:.0f}s"
-          + (": " + " ".join(failed) if failed else ""), flush=True)
-    return failed, len(outcomes)
+    gates = stage_roots(gates, database[0])
+    stats = {gate: stats_runs(database, stats_database, gate) for gate in gates}
+    builds = {gate for gate in gates if stats[gate] is None}
+    width = 1 if stage == "asymptotic" else jobs
+    plan = ordered_jobs(gates, builds, width, last, peaks)
+    print(f"STAGE {stage}: {len(plan)} gate{'s' if len(plan) != 1 else ''}, "
+          f"{len(builds)} building other configurations, "
+          f"{width} slot{'s' if width != 1 else ''}, memory budget {budget or 'unknown'} MiB",
+          flush=True)
+    record = dict(stage=stage, slots=width, budget_mib=budget, gates=[], builds=[],
+                  planned=[job.name for job in plan])
+    if dry_run:
+        for job in plan:
+            print(f"  {job.name}")
+        return record
+
+    def finished(job, status, seconds, peak, build=False):
+        result = "pass" if status == 0 else "fail"
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        entry = dict(name=job.name, status=result, seconds=round(seconds, 3),
+                     slots=job.slots, peak_mib=peak)
+        record["builds" if build else "gates"].append(entry)
+        if not build:
+            # Keep the existing five-column history for --failed and tools.
+            with (state / "results.tsv").open("a") as results:
+                results.write(f"{stamp}\t{job.name}\t{stage}\t{result}\t{seconds:.1f}\n")
+            with (state / "peaks.tsv").open("a") as log:
+                log.write(f"{stamp}\t{job.name}\t{job.slots}\t{peak}\n")
+        print(f"{result:4s} {seconds:7.1f}s  {job.name}", flush=True)
+
+    def prepare(batch):
+        # Prebuild only this batch's shared files. In particular a cold
+        # stats build for a later gate must not delay ordinary performance.
+        ordinary = [job.name for job in batch if not job.build]
+        files = file_prerequisites(database, ordinary)
+        targets = {goal for gate in ordinary for goal in stats[gate]}
+        stats_files = file_prerequisites(stats_database(), targets) if targets else ()
+        for settings, needed, suffix in (((), files, "files"),
+                                         (STATS_SETTINGS, stats_files, "stats-files")):
+            if not needed:
+                continue
+            name = f"{stage}-{suffix}"
+            if len(batches) > 1 and batch is batches[0]:
+                name = f"performance-{suffix}"
+            task = Job(name, jobs)
+            schedule([task], jobs, budget,
+                     lambda job: launch_make(root, state, stage, job,
+                                             ["-k", *settings, *sorted(needed)]),
+                     lambda *args: finished(*args, build=True))
+            if record["builds"][-1]["status"] == "fail":
+                print(f"FAIL: prebuild {name}, see {state / 'logs' / (name + '.log')}",
+                      flush=True)
+                return False
+        return True
+
+    batches = [plan]
+    if (stage == "asymptotic" and len(plan) > 1 and
+            plan[0].name == "test-ordinary-performance"):
+        batches = [plan[:1], plan[1:]]
+    simultaneous = 0
+    for batch in batches:
+        if stage != "profiles" and not prepare(batch):
+            # Record the blocked roots as retryable, even on a checkout
+            # with no earlier results. Nothing in this batch was checked.
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            ran = {entry["name"] for entry in record["gates"]}
+            with (state / "results.tsv").open("a") as results:
+                for job in plan:
+                    if job.name not in ran:
+                        results.write(f"{stamp}\t{job.name}\t{stage}\tblocked\t0.0\n")
+            break
+        peak = schedule(batch, width, budget,
+                        lambda job: launch_make(root, state, stage, job, build_jobs=jobs),
+                        finished)
+        simultaneous = max(simultaneous, peak)
+    record["seconds"] = round(time.monotonic() - started, 3)
+    record["peak_mib"] = max([simultaneous] + [e["peak_mib"] for e in record["builds"]])
+    failed = [e["name"] for e in record["gates"] + record["builds"] if e["status"] == "fail"]
+    record["failed"] = failed
+    print(f"STAGE {stage} {'FAIL' if failed else 'PASS'}: {len(record['gates'])} gates, "
+          f"{len(failed)} failed, {record['seconds']:.0f}s, "
+          f"peak {record['peak_mib']} MiB" + (": " + " ".join(failed) if failed else ""),
+          flush=True)
+    return record
 
 
 def run_suite(args, root):
-    jobs = args.jobs if args.jobs is not None else 3
-    if jobs < 1:
-        print("FAIL: --jobs must be positive", file=sys.stderr)
+    jobs = args.jobs if args.jobs is not None else cpu_jobs()
+    requested = getattr(args, "memory_mib", None)
+    if jobs < 1 or (requested is not None and requested < 1):
+        print("FAIL: jobs and memory budget must be positive", file=sys.stderr)
         return 2
     state = root / "runtime/main-readiness/suite"
     (state / "logs").mkdir(parents=True, exist_ok=True)
@@ -384,6 +439,8 @@ def select_gates(gates, targets, prerequisites, taken):
     a gate, which runs as a gate of its own unless an earlier stage ran it."""
     chosen, matched, inside = [], set(), None
     for target in targets:
+        if target in taken:
+            continue
         if target in gates:
             found = [target]
         else:
@@ -401,6 +458,13 @@ def select_gates(gates, targets, prerequisites, taken):
 
 
 def run_stages(args, root, state, jobs):
+    started = time.monotonic()
+    scope = getattr(args, "changed_from", None)
+    profiles = getattr(args, "profiles", False)
+    if (scope is not None or profiles) and (args.stage or args.target or args.failed):
+        print("FAIL: full and change-scoped qualification cannot be combined with "
+              "--stage, --target or --failed", file=sys.stderr)
+        return 2
     database = make_database(root)
     stats_cache = []
 
@@ -408,18 +472,27 @@ def run_stages(args, root, state, jobs):
         if not stats_cache:
             stats_cache.append(make_database(root, STATS_SETTINGS))
         return stats_cache[0]
+
     stages = stage_gates(database)
     previous = last_results(state / "results.tsv")
+    peaks = previous_peaks(state / "peaks.tsv")
     chosen = [args.stage] if args.stage else list(STAGES)
     selected, matched, taken = {}, set(), set()
+    retry = [name for name, (status, _) in previous.items()
+             if name != "test-profiles" and status in ("fail", "blocked")]
     for stage in chosen:
         gates = expand_aggregates(stages[stage], database)
         if args.target:
             gates, found = select_gates(gates, args.target, database[0], taken)
             matched |= found
             taken |= set(gates)
-        if args.failed:
-            gates = [gate for gate in gates if previous.get(gate, ("",))[0] == "fail"]
+            if args.failed:
+                gates = [gate for gate in gates if gate in retry]
+        elif args.failed:
+            # A focused run can fail on a nested check which normally runs
+            # only inside its owner. Retry that check just like --target.
+            gates, _ = select_gates(gates, retry, database[0], taken)
+            taken.update(gates)
         selected[stage] = gates
     unmatched = [target for target in args.target if target not in matched]
     if unmatched:
@@ -427,19 +500,52 @@ def run_stages(args, root, state, jobs):
         print(f"FAIL: no gate of {where} is, contains or runs {' '.join(unmatched)}",
               file=sys.stderr)
         return 2
-    started = time.monotonic()
-    ran = 0
-    for stage in chosen:
-        if not selected[stage]:
-            continue
-        failed, count = run_stage(root, state, stage, selected[stage], database,
-                                  stats_database, jobs, previous, args.dry_run)
-        ran += count
-        if failed:
-            print(f"SUITE FAIL at the {stage} stage, {time.monotonic() - started:.0f}s; "
-                  f"logs in {(state / 'logs').relative_to(root)}")
-            return 1
+    summary = dict(stages=[], complete=False, failed_stages=[], changed_from=scope)
+    if scope is not None:
+        from cetta_suite_scope import changed_plan
+        selected, details = changed_plan(root, scope, selected, database, previous)
+        summary.update(details)
+        profiles = profiles or bool(details["fallback"]) or bool(details["check_profiles"])
+    if profiles or (args.failed and not args.stage and not args.target and
+                    previous.get("test-profiles", ("",))[0] == "fail"):
+        chosen.append("profiles")
+        selected["profiles"] = ["test-profiles"]
+
+    def save():
+        summary["seconds"] = round(time.monotonic() - started, 3)
+        temporary = state / "last-run.json.tmp"
+        temporary.write_text(json.dumps(summary, indent=2) + "\n")
+        temporary.replace(state / "last-run.json")
+
+    active = [stage for stage in chosen if selected[stage]]
+    if not active and not args.failed:
+        print("FAIL: no gates selected", file=sys.stderr)
+        return 2
     if not args.dry_run:
-        print(f"SUITE PASS: {', '.join(chosen)}, {ran} gates, "
-              f"{time.monotonic() - started:.0f}s")
+        save()
+    for stage in active:
+        record = run_stage(root, state, stage, selected[stage], database,
+                           stats_database, jobs, previous, peaks,
+                           memory_budget(getattr(args, "memory_mib", None)), args.dry_run)
+        summary["stages"].append(record)
+        if args.dry_run:
+            continue
+        if record["failed"]:
+            summary["failed_stages"].append(stage)
+        save()
+        if record["failed"] and not getattr(args, "keep_going", False):
+            break
+    if args.dry_run:
+        return 0
+    summary["complete"] = (len(summary["stages"]) == len(active) and
+                           all(len(r["planned"]) == len(r["gates"]) for r in summary["stages"]))
+    save()
+    ran = sum(len(r["gates"]) for r in summary["stages"])
+    failed_stages = summary["failed_stages"]
+    label = "ITERATION" if scope is not None and not summary["fallback"] else "SUITE"
+    if failed_stages:
+        print(f"{label} FAIL at the {', '.join(failed_stages)} stage, "
+              f"{summary['seconds']:.0f}s; logs in {(state / 'logs').relative_to(root)}")
+        return 1
+    print(f"{label} PASS: {', '.join(chosen)}, {ran} gates, {summary['seconds']:.0f}s")
     return 0

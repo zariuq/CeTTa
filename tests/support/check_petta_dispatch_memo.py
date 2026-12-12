@@ -12,7 +12,7 @@ after their first evaluation.
 
 Usage: check_petta_dispatch_memo.py CETTA [--key-changes | PROGRAM ...]
 """
-import concurrent.futures
+from petta_corpus_jobs import comparisons
 import glob
 import os
 import re
@@ -125,15 +125,13 @@ def main():
     else:
         programs = sys.argv[2:] or sorted(glob.glob("tests/petta/*.metta"))
     failures, skipped = [], []
-    workers = 2
-    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        for program, problem in pool.map(lambda p: compare(cetta, p), programs):
-            if problem is None:
-                continue
-            if problem.startswith("skipped"):
-                skipped.append((program, problem))
-            else:
-                failures.append((program, problem))
+    for program, problem in comparisons(programs, lambda p: compare(cetta, p)):
+        if problem is None:
+            continue
+        if problem.startswith("skipped"):
+            skipped.append((program, problem))
+        else:
+            failures.append((program, problem))
     for program, problem in failures:
         print(f"FAIL: {program}: {problem}")
     if failures:

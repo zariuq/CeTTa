@@ -384,6 +384,8 @@ kernel checks and what it leaves to the dialect.
 |---|---|---|
 | Semantic contracts | focused source/value, completion and sidecar checks | `make test-execution-semantic-ledger test-petta-corrected-stable` |
 | Regular development | representative suite in the current build | `make test` |
+| Changed files | performance first, then affected checks | `make test-changed SUITE_BASE=HEAD` |
+| Staged qualification | all four stages and profile checks | `make test-qualify` |
 | Dialect/profile changes | admission, imports and dialect boundaries | `make test-profiles` |
 | Performance changes | focused benchmark correctness and cost checks | `make bench-light` |
 | Candidate readiness | bounded PeTTa/HE/Python checks, reusing unchanged passing evidence | `make main-readiness` |
@@ -672,7 +674,15 @@ Choose the smallest lane that matches the decision being made:
 `bench-light` is a development performance smoke test. `bench-heavy` is an
 opt-in scale diagnostic, not a substitute for any correctness lane.
 
-Run the ordinary checked suite for the current build:
+For performance feedback first, run `make test-changed-plan SUITE_BASE=HEAD`
+to inspect the checks selected for work in progress, then
+`make test-changed SUITE_BASE=HEAD`. Build changes and unknown inputs widen the run to
+the full suite. For landing, `make test-qualify` runs all four stages and
+`test-profiles`. Set `ORDINARY_PERFORMANCE_BASELINE_REV` to the revision being
+replaced. See the [staged suite guide](docs/main_readiness.txt) for scheduling,
+failure handling and timings.
+
+Run the ordinary checked suite for the current build.
 
 ```bash
 make test

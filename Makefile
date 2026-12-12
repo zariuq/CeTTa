@@ -4593,9 +4593,29 @@ $(DELAY_SERVICE_TEST_BIN): tests/test_delay_service.c src/delay_service.c src/de
 test-delay-service: $(DELAY_SERVICE_TEST_BIN)
 	@$(call cetta_exec,./$(DELAY_SERVICE_TEST_BIN))
 
-$(BINDINGS_LOOKUP_INDEX_TEST_BIN): tests/test_bindings_lookup_index.c tests/test_runtime_stats_stubs.h $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(BUILD_CONFIG_HEADER)
-	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -o $@ tests/test_bindings_lookup_index.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(LDFLAGS)
+# Only match.c consumes the three fault switches. Keep the other objects
+# and their link order common to the control and the three falsifiers.
+BINDINGS_INDEX_DIR := runtime/bootstrap/bindings-index-$(BUILD_OBJ_TAG).stats-$(ENABLE_RUNTIME_STATS)
+BINDINGS_INDEX_SRC := tests/test_bindings_lookup_index.c $(SYMBOL_STANDALONE_SRC) \
+	src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) \
+	src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c
+BINDINGS_INDEX_FLAGS = $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS)
+BINDINGS_INDEX_OBJ := $(addprefix $(BINDINGS_INDEX_DIR)/,$(BINDINGS_INDEX_SRC:.c=.o))
+BINDINGS_INDEX_FAULTS := LAZY_TAIL_SKIP_INSERT LAZY_TAIL_MUTATE_SHARED SINGLE_REACH_KEEP_ROLLBACK_CACHE
+BINDINGS_INDEX_MUTANTS := $(addprefix $(BINDINGS_INDEX_DIR)/test-,$(BINDINGS_INDEX_FAULTS))
+
+$(BINDINGS_INDEX_OBJ): $(BINDINGS_INDEX_DIR)/%.o: %.c $(BUILD_CONFIG_HEADER) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(BINDINGS_INDEX_FLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
+$(BINDINGS_LOOKUP_INDEX_TEST_BIN): $(BINDINGS_INDEX_OBJ)
+	$(CC) $(CFLAGS) -o $@ $(BINDINGS_INDEX_OBJ) $(LDFLAGS)
+
+$(addsuffix .o,$(BINDINGS_INDEX_MUTANTS)): $(BINDINGS_INDEX_DIR)/test-%.o: src/match.c $(BUILD_CONFIG_HEADER) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(BINDINGS_INDEX_FLAGS) -DCETTA_MUTATION_BINDINGS_$*=1 $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
+$(BINDINGS_INDEX_MUTANTS): %: %.o $(filter-out $(BINDINGS_INDEX_DIR)/src/match.o,$(BINDINGS_INDEX_OBJ))
+	$(CC) $(CFLAGS) -o $@ $(subst $(BINDINGS_INDEX_DIR)/src/match.o,$<,$(BINDINGS_INDEX_OBJ)) $(LDFLAGS)
+-include $(BINDINGS_INDEX_OBJ:.o=.d) $(addsuffix .d,$(BINDINGS_INDEX_MUTANTS))
 
 # The code tree is the match-decision filter compiled (Mettapedia
 # MatchDecisionContract.CodeTree).  It is qualified differentially against the
@@ -4953,39 +4973,17 @@ test-bindings-lookup-index: $(BINDINGS_LOOKUP_INDEX_TEST_BIN) test-match-worklis
 # The index's falsifiers kill its lazy-tail and stale-root mutations.
 .PHONY: test-bindings-lookup-index-mutations
 SUITE_COMPREHENSIVE_GATES += test-bindings-lookup-index-mutations
-test-bindings-lookup-index-mutations: $(BINDINGS_LOOKUP_INDEX_TEST_BIN)
+test-bindings-lookup-index-mutations: $(BINDINGS_LOOKUP_INDEX_TEST_BIN) $(BINDINGS_INDEX_MUTANTS)
 	@set -eu; \
-	mutation_dir=$$(mktemp -d runtime/bindings-lookup-lazy-tail-mutations.XXXXXX); \
-	trap 'rm -rf "$$mutation_dir"' EXIT INT TERM; \
 	ulimit -c 0; \
-	for mutation in SKIP_INSERT MUTATE_SHARED; do \
-		binary="$$mutation_dir/test-$$mutation"; \
-		$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 \
-			-DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) \
-			-DCETTA_MUTATION_BINDINGS_LAZY_TAIL_$$mutation=1 \
-			-o "$$binary" tests/test_bindings_lookup_index.c \
-			$(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) \
-			src/term_canon.c src/variant_shape.c src/variant_instance.c \
-			src/term_universe.c $(LDFLAGS); \
+	for mutation in $(BINDINGS_INDEX_FAULTS); do \
+		binary="$(BINDINGS_INDEX_DIR)/test-$$mutation"; \
 		test -x "$$binary"; \
 		if "$$binary" >/dev/null 2>&1; then \
-			echo "FAIL: lazy-tail binding index $$mutation mutation survived"; \
+			echo "FAIL: binding index $$mutation mutation survived"; \
 			exit 1; \
 		fi; \
 	done; \
-	binary="$$mutation_dir/test-single-reach-rollback"; \
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 \
-		-DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) \
-		-DCETTA_MUTATION_BINDINGS_SINGLE_REACH_KEEP_ROLLBACK_CACHE=1 \
-		-o "$$binary" tests/test_bindings_lookup_index.c \
-		$(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) \
-		src/term_canon.c src/variant_shape.c src/variant_instance.c \
-		src/term_universe.c $(LDFLAGS); \
-	test -x "$$binary"; \
-	if "$$binary" >/dev/null 2>&1; then \
-		echo "FAIL: stale single-reach rollback cache mutation survived"; \
-		exit 1; \
-	fi; \
 	echo "PASS: binding-index falsifiers kill lazy-tail and stale-root mutations"
 .PHONY: test-bindings-lookup-index
 
@@ -5803,7 +5801,7 @@ gc-symbol-archive-regions: $(GC_EPOCH_REGIONS_BIN)
 SUITE_CORRECTNESS_GATES += test-symbol-holder-census-unit
 SUITE_COMPREHENSIVE_GATES += test-symbol-holder-census
 test-symbol-holder-census: $(BIN)
-	@python3 scripts/check_symbol_lifetimes.py --clang $(LLVM_CLANG) \
+	@python3 scripts/check_symbol_lifetimes.py --clang $(LLVM_CLANG) --jobs $(CETTA_SUITE_FIXTURE_JOBS) \
 		--cppflags='$(CPPFLAGS) -DCETTA_PARSER_COMPILER' --sources $(SRC)
 test-symbol-holder-census-unit:
 	@python3 tests/test_symbol_holder_census.py $(LLVM_CLANG)
@@ -8142,21 +8140,29 @@ ifeq ($(ENABLE_SANITIZERS),1)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-count-footprint
 endif
 
+# All four variants of term_universe.c use the same test and support
+# objects. These carry the counting flags, unlike the ordinary control.
+TERM_COUNT_DIR := runtime/bootstrap/term-universe-count-mutations-$(BUILD_OBJ_TAG).stats-$(ENABLE_RUNTIME_STATS)
+TERM_COUNT_SUPPORT := $(filter-out src/term_universe.c,$(TERM_UNIVERSE_COLLECTION_TEST_SRC))
+TERM_COUNT_OBJ := $(addprefix $(TERM_COUNT_DIR)/,$(TERM_COUNT_SUPPORT:.c=.o))
+TERM_COUNT_FLAGS = $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 \
+	-DCETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS=1 $(CFLAGS)
+$(TERM_COUNT_OBJ): $(TERM_COUNT_DIR)/%.o: %.c $(BUILD_CONFIG_HEADER) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(TERM_COUNT_FLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
+-include $(TERM_COUNT_OBJ:.o=.d)
+
 # The counting checks must catch a hold, a release, a cascade or a reused
 # slot's candidacy gone missing.  The mutants check in full at every
 # collection, so the recount itself has to catch each one.
 test-term-universe-collection-mutants: tests/support/mutate_term_universe_counts.py \
-		$(TERM_UNIVERSE_COLLECTION_TEST_SRC) $(BUILD_CONFIG_HEADER)
+		src/term_universe.c $(TERM_COUNT_OBJ)
 	@set -eu; \
-	mutation_dir=runtime/bootstrap/term-universe-count-mutations-$(BUILD_OBJ_TAG); \
-	mkdir -p "$$mutation_dir"; \
+	mutation_dir=$(TERM_COUNT_DIR); \
 	for kind in hold release cascade reuse; do \
 		python3 tests/support/mutate_term_universe_counts.py \
 			src/term_universe.c "$$kind" "$$mutation_dir/term_universe_$$kind.c"; \
-		$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 \
-			-DCETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS=1 $(CFLAGS) \
-			-o "$$mutation_dir/$$kind" \
-			$(filter-out src/term_universe.c,$(TERM_UNIVERSE_COLLECTION_TEST_SRC)) \
+		$(CC) $(TERM_COUNT_FLAGS) -o "$$mutation_dir/$$kind" $(TERM_COUNT_OBJ) \
 			"$$mutation_dir/term_universe_$$kind.c" $(LDFLAGS); \
 		if CETTA_TERM_UNIVERSE_COLLECTION_CHECK_PACE=0 \
 		   "$$mutation_dir/$$kind" > "$$mutation_dir/$$kind.log" 2>&1 || \
@@ -20140,13 +20146,16 @@ test-list-library-petta-v1:
 # The ordinary gate is deliberately one small, representative suite.  New
 # feature targets do not attach themselves to it: focused development invokes
 # them directly, while test-all and main-readiness retain the complete matrix.
+# In a stage make owns the common prerequisite of test and test-main-corpus
+# in one graph. The backend checks still run. A standalone test retains
+# exactly its usual scope.
 NORMAL_TEST_TARGETS := \
 	$(BIN) \
 	test-test-target-scope \
 	test-manifest-strict \
 	test-fail-atomic-build-v1 \
 	test-library-spellings-v1 \
-	test-main-corpus-default \
+	$(if $(CETTA_SUITE_STAGE),test-main-corpus,test-main-corpus-default) \
 	test-term-match-graph \
 	test-frame-support-inventory \
 	test-pattern-queries \
@@ -20228,7 +20237,7 @@ test-test-target-scope:
 		exit 1; \
 	fi; \
 	staged=$$(for makefile in $(MAKEFILE_LIST); do \
-		grep -HEn '^([^#[:space:]=:][^=:]*[[:space:]])?(test-all|test-asymptotic|test-examples|test-comprehensive)([[:space:]][^=:]*)?:([^=]|$$)' "$$makefile" | \
+		grep -HEn '^([^#[:space:]=:][^=:]*[[:space:]])?(test-all|test-asymptotic|test-examples|test-comprehensive|test-qualify|test-changed|test-changed-plan)([[:space:]][^=:]*)?:([^=]|$$)' "$$makefile" | \
 			grep -vE ':[0-9]+:[^:]*:[[:space:]]*$$' || true; \
 	done); \
 	if [ -n "$$staged" ]; then \
@@ -25712,29 +25721,14 @@ test-prime-fast-fixtures: PRIME_FIXTURE_TESTS = $(PRIME_FAST_TESTS)
 test-prime-examples: PRIME_FIXTURE_TESTS = \
 	$(filter-out $(PRIME_LARGE_EXAMPLE_TESTS),$(PRIME_EXAMPLE_TESTS))
 test-prime-large-examples: PRIME_FIXTURE_TESTS = $(PRIME_LARGE_EXAMPLE_TESTS)
-test-prime-fast-fixtures test-prime-examples test-prime-large-examples: $(BIN)
-	@pass=0; fail=0; \
-	for f in $(PRIME_FIXTURE_TESTS); do \
-		exp="$${f%.metta}.expected"; \
-		if [ ! -f "$$exp" ]; then \
-			echo "FAIL: $$f (missing $$exp)"; fail=$$((fail + 1)); continue; \
-		fi; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
-		status=$$?; \
-		if [ $$status -ne 0 ]; then \
-			echo "FAIL: $$f (exit $$status; timeout limit $(PRIME_COMPLETION_TIMEOUT)s)"; \
-			fail=$$((fail + 1)); continue; \
-		fi; \
-		if [ "$$result" = "$$(cat "$$exp")" ]; then \
-			echo "PASS: $$f"; pass=$$((pass + 1)); \
-		else \
-			echo "FAIL: $$f"; \
-			diff <(cat "$$exp") <(echo "$$result") | head -30; \
-			fail=$$((fail + 1)); \
-		fi; \
-	done; \
-	echo "$@: $$pass passed, $$fail failed"; \
-	[ $$fail -eq 0 ]
+# Every file still has its own process, wall deadline and exact answer.
+# The suite assigns slots to the independent invocations. Standalone gates
+# keep their single worker.
+CETTA_SUITE_FIXTURE_JOBS ?= 1
+test-prime-fast-fixtures test-prime-examples test-prime-large-examples: $(BIN) scripts/run_prime_fixtures.py
+	@python3 scripts/run_prime_fixtures.py --gate "$@" --jobs "$(CETTA_SUITE_FIXTURE_JOBS)" \
+		--timeout "$(PRIME_COMPLETION_TIMEOUT)" --command $(CETTA_BIN_INVOKE) \
+		--fixtures $(PRIME_FIXTURE_TESTS)
 
 .PHONY: test-prime-kernel-rules-bounded
 # Covered calls read the space's current admitted rules, kept per thread for
@@ -47477,10 +47471,14 @@ test-ebnf-projection-native-equivalence-extended-v1: $(BIN) langdef/petta/genera
 		bash tests/support/check_ebnf_projection_native_equivalence_v1.sh "$(BIN)" "$$evidence/run" langdef/petta/generated/plain_bnf_semantic_admission_v1.metta extended
 
 .PHONY: test-bnf-native-entry-v1
+# This entry deliberately drops MAKEFLAGS, including the jobserver. Pass
+# the allocation back to each build, keeping the two writers sequential.
 test-bnf-native-entry-v1:
-	@env -u BUILD -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u CETTA_SUITE_STAGE \
-		$(MAKE) --no-print-directory PYTHON_CONFIG=/unavailable-python-config \
-		test-plain-bnf-reader-v1 test-ebnf-workbench-v1
+	@set -e; for target in test-plain-bnf-reader-v1 test-ebnf-workbench-v1; do \
+		env -u BUILD -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u CETTA_SUITE_STAGE \
+			$(MAKE) --no-print-directory $(if $(CETTA_SUITE_BUILD_JOBS),-j$(CETTA_SUITE_BUILD_JOBS)) \
+			PYTHON_CONFIG=/unavailable-python-config $$target; \
+	done
 	@echo '(BnfNativeEntryV1Summary 2 0)'
 
 .PHONY: test-plain-bnf-reader-v1-body
@@ -50473,10 +50471,14 @@ NATIVE_ONLY_GRAMMAR_GATES_V1 := \
 	test-tptp-compact-stale-artifact-v1 \
 	test-tptp-extended-bnf-full-reader-v1 \
 	test-tptp-extended-bnf-meta-parser-v1
-.PHONY: test-grammar-native-only
+# Serial grammar entry points share generated files. Within each one
+# the object builds can use the suite's allocation.
+.PHONY: test-grammar-native-only test-grammar-native-only-body
+.NOTPARALLEL: test-grammar-native-only-body
+test-grammar-native-only-body: $(NATIVE_ONLY_GRAMMAR_GATES_V1)
 SUITE_COMPREHENSIVE_GATES += test-grammar-native-only
 test-grammar-native-only:
-	@env -u CETTA_SUITE_STAGE $(MAKE) -k --no-print-directory $(NATIVE_ONLY_GRAMMAR_GATES_V1)
+	@env -u CETTA_SUITE_STAGE $(MAKE) -k --no-print-directory test-grammar-native-only-body
 
 # The JSON GSLT library in other build configurations: linked by C alone,
 # without HTTP or Prolog, disabled, and bridged to IO without HTTP.
@@ -51305,10 +51307,28 @@ SUITE_CORRECTNESS_GATES += test-bounded-select-wide-count
 # run that passes errors and Empty on before its frames complete
 # (ERRORS_EARLY), and controls that evaluate their source in full before
 # consuming it (SOURCE_WHOLE).
+# Compile the independent injected faults as real, configuration-specific
+# build products. Each has the engine's inputs plus the fault switch. Every
+# test invocation still runs each mutant and checks that it is detected.
 HE_LAZY_SELECTION_MUTATION_DIR ?= runtime/he-lazy-selection-mutations
+HE_TYPE_JUDGMENTS_DIR ?= runtime/he-type-judgments
+HE_MUTANT_TAG = $(BUILD_OBJ_TAG).stats-$(ENABLE_RUNTIME_STATS)
+HE_LAZY_MUTANTS := NO_STOP ERRORS_EARLY SOURCE_WHOLE
+HE_LAZY_BINS := $(addprefix $(HE_LAZY_SELECTION_MUTATION_DIR)/$(HE_MUTANT_TAG)/cetta-,$(HE_LAZY_MUTANTS))
+HE_JUDGMENT_BIN := $(HE_TYPE_JUDGMENTS_DIR)/$(HE_MUTANT_TAG)/cetta-IGNORE_DECLARATIONS
+
+$(HE_LAZY_BINS): HE_FAULT = CETTA_HE_LAZY_MUTATION_$(patsubst cetta-%,%,$(@F))
+$(HE_JUDGMENT_BIN): HE_FAULT = CETTA_HE_TYPE_JUDGMENTS_MUTATION_IGNORE_DECLARATIONS
+$(HE_LAZY_BINS) $(HE_JUDGMENT_BIN): $(BIN) src/eval.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -D$(HE_FAULT)=1 $(DEPFLAGS) -MF "$@.d" -MT "$@" -c src/eval.c -o "$@.o"
+	$(CC) $(filter-out src/eval.$(BUILD_OBJ_TAG).o src/eval.$(BUILD_OBJ_TAG).runtime-stats.o,$(OBJ)) \
+		"$@.o" -o "$@" $(LDFLAGS)
+-include $(addsuffix .d,$(HE_LAZY_BINS) $(HE_JUDGMENT_BIN))
+
 .PHONY: test-he-lazy-selection
 SUITE_CORRECTNESS_GATES += test-he-lazy-selection
-test-he-lazy-selection: $(BIN)
+test-he-lazy-selection: $(BIN) $(HE_LAZY_BINS)
 	@set -eu; \
 	dir=tests/he/lazy_selection; \
 	lazy_answers=$$(printf '!(pragma! select-mode lazy)\n'; cat $$dir/answers.metta); \
@@ -51331,15 +51351,8 @@ test-he-lazy-selection: $(BIN)
 		fi; \
 	done; \
 	echo "PASS: lazy selection does only the work its answers need, with eager selection's answers"; \
-	mkdir -p "$(HE_LAZY_SELECTION_MUTATION_DIR)"; \
-	for mutation in NO_STOP ERRORS_EARLY SOURCE_WHOLE; do \
-		object="$(HE_LAZY_SELECTION_MUTATION_DIR)/eval-$$mutation.o"; \
-		binary="$(HE_LAZY_SELECTION_MUTATION_DIR)/cetta-$$mutation"; \
-		$(CC) $(CPPFLAGS) $(CFLAGS) \
-			-DCETTA_HE_LAZY_MUTATION_$$mutation=1 \
-			-c src/eval.c -o "$$object"; \
-		$(CC) $(filter-out src/eval.$(BUILD_OBJ_TAG).o src/eval.$(BUILD_OBJ_TAG).runtime-stats.o,$(OBJ)) \
-			"$$object" -o "$$binary" $(LDFLAGS); \
+	for mutation in $(HE_LAZY_MUTANTS); do \
+		binary="$(HE_LAZY_SELECTION_MUTATION_DIR)/$(HE_MUTANT_TAG)/cetta-$$mutation"; \
 		set +e; \
 		effects=$$(timeout 60 "$$binary" --lang he --profile extended \
 			$$dir/effects.metta 2>&1); \
@@ -51363,10 +51376,9 @@ test-he-lazy-selection: $(BIN)
 # untyped call stays an evaluation, and the other profiles leave the pragma
 # without effect.  The mutation that keys judgments without the declaration
 # revision must be caught.
-HE_TYPE_JUDGMENTS_DIR ?= runtime/he-type-judgments
 .PHONY: test-he-type-judgments
 SUITE_CORRECTNESS_GATES += test-he-type-judgments
-test-he-type-judgments: $(BIN)
+test-he-type-judgments: $(BIN) $(HE_JUDGMENT_BIN)
 	@set -eu; \
 	src=tests/he/type_judgments; out="$(HE_TYPE_JUDGMENTS_DIR)"; \
 	mkdir -p "$$out"; \
@@ -51399,13 +51411,7 @@ test-he-type-judgments: $(BIN)
 		done; \
 	done; \
 	echo "PASS: type judgments per revision and resolved give per-call checking's answers"; \
-	object="$$out/eval-IGNORE_DECLARATIONS.o"; \
-	binary="$$out/cetta-IGNORE_DECLARATIONS"; \
-	$(CC) $(CPPFLAGS) $(CFLAGS) \
-		-DCETTA_HE_TYPE_JUDGMENTS_MUTATION_IGNORE_DECLARATIONS=1 \
-		-c src/eval.c -o "$$object"; \
-	$(CC) $(filter-out src/eval.$(BUILD_OBJ_TAG).o src/eval.$(BUILD_OBJ_TAG).runtime-stats.o,$(OBJ)) \
-		"$$object" -o "$$binary" $(LDFLAGS); \
+	binary="$(HE_JUDGMENT_BIN)"; \
 	set +e; \
 	actual=$$(timeout 60 "$$binary" --lang he --profile extended \
 		"$$out/declaration_revision.per-revision.metta" 2>&1 | tail -n +2); \
@@ -54098,15 +54104,26 @@ $(OPEN_EQUATION_READ_AHEAD_TEST_BIN): $(OPEN_EQUATION_READ_AHEAD_TEST_OBJ) $(OPE
 test-open-equation-read-ahead: $(OPEN_EQUATION_READ_AHEAD_TEST_BIN)
 	@CETTA_SPACE_DENSE=eager $(call cetta_exec,./$(OPEN_EQUATION_READ_AHEAD_TEST_BIN))
 
-test-open-equation-read-ahead-mutants: $(OPEN_EQUATION_READ_AHEAD_TEST_BIN) $(BIN) tests/support/mutate_oem_read_ahead.py lib/proc.metta tests/support/check_native_mutation_rejected.metta
+# Each variant includes a distinct copy of the worker. Compile those copies
+# independently and track their own headers. An edit elsewhere in the
+# evaluator still relinks the variants and repeats all rejection checks.
+OEM_MUTATION_DIR := runtime/bootstrap/oem-read-ahead-mutations-$(BUILD_OBJ_TAG).stats-$(ENABLE_RUNTIME_STATS)
+OEM_MUTATIONS := unbounded scalar-owner he-mark root-reorder root-collapse child-reorder \
+	$(if $(filter 1,$(ENABLE_MANAGED_SYMBOLS)),spelled-inline stale-alias,)
+OEM_MUTATION_OBJECTS := $(addprefix $(OEM_MUTATION_DIR)/,$(addsuffix .o,$(OEM_MUTATIONS)))
+
+$(OEM_MUTATION_OBJECTS:.o=.c): $(OEM_MUTATION_DIR)/%.c: src/open_equation_machine.c tests/support/mutate_oem_read_ahead.py Makefile
+	@mkdir -p $(@D)
+	python3 tests/support/mutate_oem_read_ahead.py $< $@ $*
+$(OEM_MUTATION_OBJECTS): $(OEM_MUTATION_DIR)/%.o: $(OEM_MUTATION_DIR)/%.c tests/test_open_equation_read_ahead.c $(BUILD_CONFIG_HEADER)
+	$(CC) $(CPPFLAGS) $(CFLAGS) "-DCETTA_OEM_READ_AHEAD_SOURCE=\"$(abspath $<)\"" \
+		$(DEPFLAGS) -MF $(@:.o=.d) -c tests/test_open_equation_read_ahead.c -o $@
+-include $(OEM_MUTATION_OBJECTS:.o=.d)
+
+test-open-equation-read-ahead-mutants: $(OPEN_EQUATION_READ_AHEAD_TEST_BIN) $(BIN) $(OEM_MUTATION_OBJECTS) lib/proc.metta tests/support/check_native_mutation_rejected.metta
 	@set -eu; \
-	mutation_dir=runtime/bootstrap/oem-read-ahead-mutations-$(BUILD_OBJ_TAG); \
-	mkdir -p "$$mutation_dir"; \
-	for kind in unbounded scalar-owner he-mark root-reorder root-collapse child-reorder $(if $(filter 1,$(ENABLE_MANAGED_SYMBOLS)),spelled-inline stale-alias,); do \
-		python3 tests/support/mutate_oem_read_ahead.py src/open_equation_machine.c "$$mutation_dir/$$kind.c" "$$kind"; \
-		mutation_source="$(abspath runtime/bootstrap/oem-read-ahead-mutations-$(BUILD_OBJ_TAG))/$$kind.c"; \
-		$(CC) $(CPPFLAGS) $(CFLAGS) "-DCETTA_OEM_READ_AHEAD_SOURCE=\"$$mutation_source\"" \
-			-c tests/test_open_equation_read_ahead.c -o "$$mutation_dir/$$kind.o"; \
+	mutation_dir=$(OEM_MUTATION_DIR); \
+	for kind in $(OEM_MUTATIONS); do \
 		$(CC) $(CFLAGS) -o "$$mutation_dir/$$kind" "$$mutation_dir/$$kind.o" \
 			$(OPEN_EQUATION_READ_AHEAD_TEST_LINK_OBJ) $(LDFLAGS); \
 		if [ "$$kind" = unbounded ]; then assertion='oem_lazy_rows_fetch(&cursor, &lazy, pattern)'; \
@@ -54381,29 +54398,32 @@ test-petta-string-literal-profile: $(BIN)
 
 test-petta-corrected-stable: test-petta-string-literal-profile
 
-# The complete suite runs in stages, cheapest first: the correctness gates in
-# SUITE_CORRECTNESS_GATES; then the asymptotic checks, each at the smallest
-# sizes that show its growth; then the examples; then the comprehensive
-# sweeps: whole corpora under each switch, the mutation tests, which check
-# that a test catches the defects it is for, and the builds of other
-# configurations.  A gate joins one stage's list.
+# The four stages run in order: isolated performance, correctness, examples
+# and comprehensive checks. A gate joins one stage by its SUITE_*_GATES list.
+# Make owns the prerequisites and checks. The runner schedules independent
+# jobs, prebuilds shared files and stops at the first failing stage by default.
 #
-# scripts/cetta_suite_readiness.py runs the stages.  It brings the stage's
-# configuration up to date once, then runs the gates in that configuration,
-# SUITE_JOBS at a time, last failures and the longest first, and stops after
-# the first stage with a failure.  The stage targets run it and nothing else,
-# so make reaches a gate of the suite only through it:
-#   make test-all                         every stage, in order
-#   make test-all SUITE_STAGE=correctness one stage; or make test-asymptotic,
-#                                         test-examples, test-comprehensive
-#   make test-all SUITE_FAILED=1          the gates that failed when last run
-#   make test-all SUITE_TARGETS='test-a test-b'   only these gates
-# Each gate's log is runtime/main-readiness/suite/logs/GATE.log, and its time
-# and result are appended to runtime/main-readiness/suite/results.tsv.
-SUITE_JOBS ?= 3
-SUITE_RUN = python3 scripts/cetta_main_readiness.py --tier suite --jobs "$(SUITE_JOBS)" \
+#   make test-all                              all four stages
+#   make test-qualify                          all four plus test-profiles
+#   make test-qualify SUITE_KEEP_GOING=1       report later failures too
+#   make test-changed SUITE_BASE=REV           performance and affected checks
+#   make test-changed-plan SUITE_BASE=REV      preview the selection
+#   make test-all SUITE_STAGE=correctness      just one stage
+#   make test-all SUITE_FAILED=1               retry failures
+#   make test-all SUITE_TARGETS='test-a test-b'
+# Logs, timings and memory observations live in runtime/main-readiness/suite.
+SUITE_BASE ?= HEAD^
+SUITE_RUN = python3 scripts/cetta_main_readiness.py --tier suite \
+	$(if $(SUITE_JOBS),--jobs "$(SUITE_JOBS)") $(if $(SUITE_MEMORY_MIB),--memory-mib "$(SUITE_MEMORY_MIB)") \
+	$(if $(filter 1,$(SUITE_KEEP_GOING)),--keep-going) \
 	$(if $(SUITE_FAILED),--failed) $(foreach target,$(SUITE_TARGETS),--target $(target))
-.PHONY: test-all test-asymptotic test-examples test-comprehensive
+.PHONY: test-all test-asymptotic test-examples test-comprehensive test-qualify test-changed test-changed-plan
+test-changed-plan:
+	@$(SUITE_RUN) --changed-from "$(SUITE_BASE)" --dry-run
+test-qualify:
+	@$(SUITE_RUN) --profiles
+test-changed:
+	@$(SUITE_RUN) --changed-from "$(SUITE_BASE)"
 test-all:
 	@$(SUITE_RUN) $(if $(SUITE_STAGE),--stage $(SUITE_STAGE))
 test-asymptotic test-examples test-comprehensive:

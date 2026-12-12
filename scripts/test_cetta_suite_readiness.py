@@ -3,6 +3,8 @@
 from argparse import Namespace
 import contextlib
 import io
+import json
+import subprocess
 import os
 from pathlib import Path
 import tempfile
@@ -123,6 +125,7 @@ class SuiteReadinessTests(unittest.TestCase):
         # the configuration-building gate first; then last failures, then the
         # longest; the nested gate runs inside its parent
         self.assertEqual(ran, [
+            ("test-grow", "asymptotic", "pass"),
             ("test-cfg", "correctness", "pass"),
             ("test-sub2", "correctness", "pass"),
             ("test-a", "correctness", "pass"),
@@ -135,7 +138,6 @@ class SuiteReadinessTests(unittest.TestCase):
             ("test-kept", "correctness", "pass"),
             ("check-z", "correctness", "pass"),
             ("test-undeclared", "correctness", "pass"),
-            ("test-grow", "asymptotic", "pass"),
             ("test-fail", "comprehensive", "fail"),
         ])
         # a rerun of the failures runs only them
@@ -143,6 +145,265 @@ class SuiteReadinessTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(self.recorded()[-1], ["test-fail", "comprehensive", "fail"])
         self.assertEqual(len(self.recorded()), 3 + 14 + 1)
+
+    def test_performance_isolation_and_failure_modes(self):
+        makefile = self.root / "Makefile"
+        makefile.write_text(makefile.read_text() + """
+SUITE_ASYMPTOTIC_GATES += test-ordinary-performance
+SUITE_EXAMPLES_GATES += test-example
+test-example: ; @echo example
+test-ordinary-performance: ; @exit 1
+test-profiles: ; @echo done
+""")
+        status, _ = self.run_suite(jobs=4, profiles=True)
+        self.assertEqual(status, 1)
+        self.assertEqual(self.recorded(), [
+            ["test-ordinary-performance", "asymptotic", "fail"],
+            ["test-grow", "asymptotic", "pass"]])
+        status, output = self.run_suite(jobs=4, profiles=True, keep_going=True)
+        self.assertEqual(status, 1)
+        self.assertIn("asymptotic, comprehensive", output)
+        self.assertEqual(self.recorded()[-1], ["test-profiles", "profiles", "pass"])
+        summary = json.loads((self.state / "last-run.json").read_text())
+        self.assertEqual([r["stage"] for r in summary["stages"]],
+                         [*runner.STAGES, "profiles"])
+        self.assertEqual(summary["stages"][0]["slots"], 1)
+        self.assertEqual(summary["stages"][1]["slots"], 4)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(len(runner.previous_peaks(self.state / "peaks.tsv")),
+                         len({r[0] for r in self.recorded()}))
+
+    def test_failed_prebuild_is_reported(self):
+        with (self.root / "Makefile").open("a") as out:
+            out.write("test-grow: bad-file\nbad-file: ; @exit 1\n")
+        status, output = self.run_suite()
+        self.assertEqual(status, 1)
+        self.assertIn("prebuild", output)
+        self.assertNotIn("STAGE correctness", output)
+        self.assertTrue((self.state / "logs/asymptotic-files.log").is_file())
+        self.assertEqual(self.recorded(), [["test-grow", "asymptotic", "blocked"]])
+        (self.root / "bad-file").touch()
+        self.assertEqual(self.run_suite(failed=True)[0], 0)
+        self.assertEqual(self.recorded()[-1], ["test-grow", "asymptotic", "pass"])
+
+    def test_retry_nested_target_from_an_iteration(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "results.tsv").write_text(
+            "t\ttest-p1\tcorrectness\tfail\t1.0\n"
+            "t\ttest-profiles\tprofiles\tfail\t1.0\n")
+        with (self.root / "Makefile").open("a") as out:
+            out.write("test-profiles: ; @echo done\n")
+        status, _ = self.run_suite(failed=True)
+        self.assertEqual(status, 0)
+        self.assertEqual(self.recorded()[2:], [
+            ["test-p1", "correctness", "pass"],
+            ["test-profiles", "profiles", "pass"]])
+
+    def test_no_two_consumers_repeat_the_main_corpus(self):
+        with (self.root / "Makefile").open("a") as out:
+            out.write("""
+SUITE_CORRECTNESS_GATES += test test-main-corpus
+.PHONY: test test-main-corpus test-main-corpus-default
+.NOTPARALLEL: test
+test: $(if $(CETTA_SUITE_STAGE),test-main-corpus,test-main-corpus-default)
+test-main-corpus: test-main-corpus-default
+	@echo extra >> seen
+test-main-corpus-default:
+	@echo default >> seen
+""")
+        self.assertEqual(self.run_suite(stage="correctness", jobs=3)[0], 0)
+        self.assertEqual((self.root / "seen").read_text().split(), ["default", "extra"])
+
+    def test_memory_and_build_admission(self):
+        from cetta_suite_schedule import choose, job_for, Job
+        a = job_for("cfg1", 8, {"cfg1"}, {})
+        b = job_for("cfg2", 8, {"cfg2"}, {})
+        self.assertEqual(a.slots, 4)
+        self.assertIsNone(choose([b], [(a, 1)], 8, 99999))
+        small = Job("small", 1, 200)
+        large = Job("large", 3, 3000)
+        self.assertIs(choose([large, small], [(small, 200)], 3, 4096), small)
+        self.assertIs(choose([large, small], [(small, 2000)], 8, 4096), small)
+        self.assertIsNone(choose([small], [(large, 100)], 4, 3100))
+        self.assertIs(choose([large], [], 4, 2048), large)
+        learned = job_for("small", 4, set(), {"small": 1200})
+        self.assertGreaterEqual(learned.memory, 1200)
+        tptp = job_for("test-tptp-compact-import-v1", 4, set(), {})
+        stale = job_for("test-tptp-compact-stale-artifact-v1", 4, set(), {})
+        self.assertIsNone(choose([stale], [(tptp, 1)], 4, 4096))
+
+    def test_changed_scope_includes_previous_failures_and_nested_owners(self):
+        import cetta_suite_scope as scope
+        with (self.root / "Makefile").open("a") as out:
+            out.write("""
+SUITE_CORRECTNESS_GATES += test-he-example test-something
+test-he-example: test-ready-call-protocol ; @echo he
+test-ready-call-protocol: ; @echo ready
+test-something: tests/he/case.metta ; @echo also
+""")
+        db = runner.make_database(self.root)
+        stages = runner.stage_gates(db)
+        plan, reason = scope.affected(["tests/he/case.expected"], stages, db,
+                                      {"test-fail": ("fail", 2.0)})
+        self.assertIsNone(reason)
+        self.assertEqual(plan["asymptotic"], ["test-grow"])
+        self.assertEqual(set(plan["correctness"]), {"test-he-example",
+                                                   "test-ready-call-protocol", "test-something"})
+        self.assertEqual(plan["comprehensive"], ["test-fail"])
+        for paths in (["src/main.c"], ["tests/he/case.expected", "unknown"], []):
+            result, reason = scope.affected(paths, stages, db, {})
+            self.assertTrue(reason)
+            self.assertEqual(result, stages)
+
+    def test_git_selection_preserves_removed_and_untracked_paths(self):
+        from cetta_suite_scope import changed_paths
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.root, capture_output=True, check=True)
+
+        git("init", "-q")
+        git("add", "Makefile")
+        git("-c", "user.name=Test", "-c", "user.email=test@invalid", "commit", "-qm", "base")
+        git("mv", "Makefile", "other name")
+        (self.root / "new file").write_text("new")
+        _, paths = changed_paths(self.root, "HEAD")
+        self.assertEqual(paths, ["Makefile", "new file", "other name"])
+        with self.assertRaises(SystemExit):
+            changed_paths(self.root, "missing")
+        with contextlib.redirect_stderr(io.StringIO()):
+            status, _ = self.run_suite(stage="correctness", changed_from="HEAD")
+        self.assertEqual(status, 2)
+
+    def test_prime_fixture_runner_checks_status_output_and_missing_results(self):
+        import run_prime_fixtures as fixtures
+        source = self.root / "one.metta"
+        source.write_text("test")
+        program = str(source)
+        self.assertIn("missing", fixtures.check(program, ["true"], "5"))
+        source.with_suffix(".expected").write_bytes(b"one\ntwo\n")
+        self.assertIsNone(fixtures.check(program, ["sh", "-c", "echo one; echo two >&2"], "5"))
+        self.assertIn("FAIL", fixtures.check(program, ["sh", "-c", "echo one; echo one"], "5"))
+        self.assertIn("exit 7", fixtures.check(program, ["sh", "-c", "echo one; echo two; exit 7"], "5"))
+
+    def test_change_plan_keeps_growth_and_reports_fallback(self):
+        with (self.root / "Makefile").open("a") as out:
+            out.write("""
+SUITE_CORRECTNESS_GATES += test-he-example
+test-he-example: ; @echo he
+test-profiles: ; @echo profiles
+""")
+        with mock.patch("cetta_suite_scope.changed_paths",
+                        return_value=("base", ["tests/he/one.metta"])):
+            status, output = self.run_suite(changed_from="base")
+        self.assertEqual(status, 0)
+        self.assertIn("ITERATION PASS", output)
+        self.assertEqual([r[0] for r in self.recorded()], ["test-grow", "test-he-example"])
+        with mock.patch("cetta_suite_scope.changed_paths",
+                        return_value=("base", ["src/main.c"])):
+            status, output = self.run_suite(changed_from="base", keep_going=True)
+        self.assertEqual(status, 1)
+        self.assertIn("FULL suite", output)
+        self.assertIn(["test-fail", "comprehensive", "fail"], self.recorded())
+        self.assertEqual(self.recorded()[-1], ["test-profiles", "profiles", "pass"])
+
+    def test_parallel_sweeps_still_visit_every_occurrence_in_order(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "corpus", ROOT / "tests/support/petta_corpus_jobs.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        files = ["a.metta", "rational_terms.metta", "a.metta", "b.metta"]
+        called = []
+
+        def observe(name):
+            called.append(name)
+            return name
+
+        with mock.patch.dict(os.environ, CETTA_SUITE_FIXTURE_JOBS="2"):
+            self.assertEqual(list(module.comparisons(files, observe)), files)
+        self.assertCountEqual(files, called)
+        from cetta_suite_schedule import choose, job_for
+        a = job_for("test-open-query-bodies-corpus", 8, set(), {})
+        b = job_for("test-petta-dispatch-memo-corpus", 8, set(), {})
+        self.assertIsNone(choose([a], [(b, 0)], 8, None))
+
+    def test_baseline_key_ignores_only_scheduler_settings(self):
+        import runpy
+        check = runpy.run_path(str(ROOT / "tests/support/check_ordinary_performance.py"))
+        with mock.patch.dict(os.environ, MAKEFLAGS=(
+                "s -- BUILD=core ENABLE_HTTP=1 SUITE_JOBS=8 SUITE_KEEP_GOING=1 "
+                "SUITE_BASE=HEAD^ SUITE_MEMORY_MIB=8192 SUITE_STAGE=correctness "
+                "ORDINARY_PERFORMANCE_BASELINE_REV=old")):
+            self.assertEqual(check["caller_make_overrides"](), ["BUILD=core", "ENABLE_HTTP=1"])
+
+    def test_build_key_across_make_recursion(self):
+        import runpy
+        check = runpy.run_path(str(ROOT / "tests/support/check_ordinary_performance.py"))
+        same = check["same_settings"]
+        key = "sha\nBUILD=core\nSQLITE_LIBS=-L/path -lsqlite3\n"
+        self.assertTrue(same(key, "sha\nSQLITE_LIBS=-L/path -lsqlite3\nBUILD=core\n"))
+        self.assertFalse(same(key, key.replace("core", "python")))
+        self.assertFalse(same(key, key.replace("sha", "other")))
+        self.assertFalse(same(key, key + "EXTRA=1\n"))
+        self.assertFalse(same("s\nA=0\nA=1\n", "s\nA=1\nA=0\n"))
+        self.assertFalse(same("s\nA=$(B)\nB=1\n", "s\nB=1\nA=$(B)\n"))
+
+    def test_working_library_and_binary_never_replace_a_committed_baseline(self):
+        import runpy
+        check = runpy.run_path(str(ROOT / "tests/support/check_ordinary_performance.py"))
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.root, capture_output=True, check=True)
+
+        git("init", "-q")
+        lib = self.root / "lib"
+        lib.mkdir()
+        (lib / "x.metta").write_text("original")
+        (self.root / ".gitignore").write_text("/runtime/\n")
+        git("add", "Makefile", "lib", ".gitignore")
+        git("-c", "user.name=Test", "-c", "user.email=test@invalid", "commit", "-qm", "base")
+        work = self.root / "runtime"
+        work.mkdir(exist_ok=True)
+        candidate = work / "binary"
+        candidate.write_text("original")
+        clean = check["stage_candidate"](self.root, candidate, work)
+        self.assertEqual((clean.parent / "lib/x.metta").read_text(), "original")
+        candidate.write_text("new")
+        (self.root / "Makefile").write_text("dirty")
+        changed = check["stage_candidate"](self.root, candidate, work)
+        self.assertFalse((changed.parent / ".ordinary-candidate-staged").exists())
+        (lib / "x.metta").write_text("new")
+        git("add", "lib")
+        changed = check["stage_candidate"](self.root, candidate, work)
+        self.assertEqual((changed.parent / "lib/x.metta").read_text(), "new")
+        (lib / "x.metta").unlink()
+        (lib / "y.metta").write_text("untracked")
+        changed = check["stage_candidate"](self.root, candidate, work)
+        self.assertFalse((changed.parent / "lib/x.metta").exists())
+        self.assertEqual((changed.parent / "lib/y.metta").read_text(), "untracked")
+        self.assertEqual(check["build_baseline"](self.root, "HEAD", work), clean)
+        self.assertEqual(clean.read_text(), "original")
+
+    def test_engine_changes_have_cross_dialect_checks(self):
+        import cetta_suite_scope as scope
+        with (self.root / "Makefile").open("a") as out:
+            out.write("""
+SUITE_CORRECTNESS_GATES += test-he-example test-prime-normal-fixtures test-petta-semantics
+test-he-example test-prime-normal-fixtures test-petta-semantics: ; @true
+""")
+        db = runner.make_database(self.root)
+        for filename in ("eval.c", "petta_search_machine.c", "open_equation_machine.c",
+                         "prepared_pure_machine.c", "space.c"):
+            plan, reason = scope.affected(["src/" + filename], runner.stage_gates(db), db, {})
+            self.assertIsNone(reason)
+            self.assertEqual(plan["asymptotic"], ["test-grow"])
+            self.assertTrue({"test-he-example", "test-prime-normal-fixtures",
+                             "test-petta-semantics"}.issubset(plan["correctness"]))
+
+    def test_make_failure_never_looks_like_an_empty_suite(self):
+        (self.root / "Makefile").write_text("$(error bad database)\n")
+        with self.assertRaisesRegex(SystemExit, "bad database"):
+            self.run_suite()
 
     def test_target_names_an_aggregate(self):
         status, output = self.run_suite(dry_run=True, stage="correctness", target=["test-agg"])
@@ -155,7 +416,7 @@ class SuiteReadinessTests(unittest.TestCase):
         status, output = self.run_suite(target=["test-x"])
         self.assertEqual(status, 0)
         self.assertEqual(self.recorded(), [["test-x", "correctness", "pass"]])
-        self.assertIn("SUITE PASS: correctness, asymptotic, examples, comprehensive, 1 gates", output)
+        self.assertIn("SUITE PASS: asymptotic, correctness, examples, comprehensive, 1 gates", output)
 
     def test_target_matching_nothing(self):
         errors = io.StringIO()

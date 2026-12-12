@@ -93,19 +93,27 @@ def parse_args() -> argparse.Namespace:
         "--tier",
         choices=("candidate", "suite", "routine", "exhaustive"),
         default="candidate",
-        help=("candidate is bounded; suite runs the complete suite in stages, cheapest "
+        help=("candidate is bounded; suite runs the complete suite in stages, performance "
               "first, as make test-all does; "
               "routine/exhaustive are the legacy broad campaigns"),
     )
     parser.add_argument("--stage",
                         choices=("correctness", "asymptotic", "examples", "comprehensive"),
                         help="suite: run only this stage")
+    parser.add_argument("--memory-mib", type=int,
+                        help="suite: planning budget for concurrent gates, in MiB")
+    parser.add_argument("--keep-going", action="store_true",
+                        help="suite: run subsequent stages even if a stage fails")
+    parser.add_argument("--profiles", action="store_true",
+                        help="suite: include test-profiles after the four stages")
+    parser.add_argument("--changed-from", metavar="REV",
+                        help="suite: run performance and checks affected by changes since REV")
     parser.add_argument("--failed", action="store_true",
                         help="suite: run only the gates that failed when last run")
     parser.add_argument("--minutes", type=float, default=20,
                         help="candidate total wall-clock budget, including builds (default: 20)")
     parser.add_argument("--jobs", type=int,
-                        help="candidate CLI build jobs (default: 2); suite gates at a time (default: 3)")
+                        help="candidate CLI build jobs (default: 2); suite CPU slots (default: half the available CPUs)")
     parser.add_argument("--build", default=os.environ.get("BUILD", "python"),
                         choices=("core", "python", "mork", "main", "pathmap", "full"),
                         help="candidate CLI configuration (default: python)")

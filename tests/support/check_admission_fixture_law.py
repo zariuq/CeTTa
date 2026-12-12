@@ -12,13 +12,17 @@ are fixtures that answer differently from run to run.  A run ended by any
 other signal is a crash, and fails the law.
 
 Usage: check_admission_fixture_law.py BINARY [FIXTURE_DIR ...]"""
-import concurrent.futures
+from petta_corpus_jobs import comparisons
 import glob
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 
+# Keep the fixture's write/read assertions in this run's own directory,
+# as in the other two PeTTa corpus checks.
+FIXTURES = tempfile.TemporaryDirectory(prefix="petta-corpus-fixtures-")
 TIMEOUT = 60
 # The bound under which the machine alone decides which runs are finite.
 TRANSITIONS = "2000000"
@@ -27,7 +31,8 @@ PROFILES = ([], ["--profile", "extended"])
 
 
 def run(binary, path, normalize, profile, bounded):
-    env = dict(os.environ, CETTA_ADMISSION_NORMALIZE=normalize)
+    env = dict(os.environ, CETTA_ADMISSION_NORMALIZE=normalize,
+               CETTA_VALUE_FIXTURE_DIR=FIXTURES.name)
     if bounded:
         env.setdefault("CETTA_PETTA_MACHINE_TRANSITION_LIMIT", TRANSITIONS)
     else:
@@ -103,17 +108,16 @@ def main():
     fixtures = sorted(p for d in directories for p in glob.glob(os.path.join(d, '*.metta'))
                       if os.path.exists(p[:-len('.metta')] + '.expected'))
     differing, skipped, crashes, runs = [], [], [], 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        for path, results in pool.map(lambda p: compare(binary, p), fixtures):
-            for label, result in results:
-                if result is None:
-                    runs += 1
-                elif isinstance(result, str):
-                    skipped.append((path, label, result[len('skipped: '):]))
-                elif result[0] == 'crash':
-                    crashes.append((path, label, result[1], result[2]))
-                else:
-                    differing.append((path, label, result))
+    for path, results in comparisons(fixtures, lambda p: compare(binary, p)):
+        for label, result in results:
+            if result is None:
+                runs += 1
+            elif isinstance(result, str):
+                skipped.append((path, label, result[len('skipped: '):]))
+            elif result[0] == 'crash':
+                crashes.append((path, label, result[1], result[2]))
+            else:
+                differing.append((path, label, result))
     for path, label, which, (code, out, err) in crashes:
         print(f'FAIL: {path} [{label}]: the {which} run ended by signal '
               f'{-code} ({signal.Signals(-code).name})')

@@ -506,7 +506,27 @@ def caller_make_overrides():
     words = [word.replace("\\ ", " ") for word in re.split(r"(?<!\\) ", overrides) if word]
     return [word for word in words
             if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word)
-            and not word.startswith(("ORDINARY_PERFORMANCE_", "BIN="))]
+            and not word.startswith(("ORDINARY_PERFORMANCE_", "BIN=", "SUITE_STAGE=",
+                                     "SUITE_TARGETS=", "SUITE_FAILED=", "SUITE_JOBS=",
+                                     "SUITE_MEMORY_MIB=", "SUITE_BASE=", "SUITE_KEEP_GOING="))]
+
+
+def same_settings(stored, current):
+    """Make reverses overrides when passing through another make level.
+
+    Accept that permutation for distinct literal assignments only. Preserve
+    order for repeated names or references to other Make variables. The first
+    line pins the revision (and for a staged candidate, its binary tag).
+    """
+    if stored == current:
+        return True
+    tag, _, flags = stored.partition("\n")
+    wanted, _, overrides = current.partition("\n")
+    if tag != wanted or "$" in overrides:
+        return False
+    lines = overrides.splitlines()
+    names = {line.partition("=")[0] for line in lines}
+    return len(names) == len(lines) and sorted(flags.splitlines()) == sorted(lines)
 
 
 def own_make_environment():
@@ -525,22 +545,28 @@ def own_make_environment():
 
 
 def stage_candidate(root, candidate, work):
-    """The candidate run as the baseline is: from a clean archive of its own
-    commit. Each executable finds its library beside itself, so a candidate
-    run from the working tree would load that tree's library, build products
-    and all, and the comparison would measure the trees rather than the
-    change. The archive is HEAD: uncommitted library edits are not part of
-    the measured candidate."""
+    """Stage both executables in their own archives, away from build products.
+
+    An iteration may change the library before commit. Include these changes
+    in the measured candidate and keep any working copy binary out of the
+    cache of committed baselines, even when only the C sources changed.
+    """
     full = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
                           capture_output=True, text=True, check=True).stdout.strip()
+    tracked = subprocess.check_output(
+        ["git", "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", full, "--"],
+        cwd=root)
+    extra = subprocess.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard"],
+                                    cwd=root)
+    edits = {os.fsdecode(p) for p in (tracked + extra).split(b"\0") if p}
     tag = full + "-" + hashlib.sha256(candidate.read_bytes()).hexdigest()[:16]
-    directory = work / f"candidate-{tag}"
+    directory = work / (("working-" if edits else "candidate-") + tag)
     binary = directory / "cetta"
     stamp = directory / ".ordinary-candidate-staged"
     # The configuration is recorded too: a later run whose baseline is this
     # commit, in this configuration, reuses this staging instead of building.
     key = tag + "\n" + "\n".join(caller_make_overrides()) + "\n"
-    if binary.is_file() and stamp.is_file() and stamp.read_text() == key:
+    if not edits and binary.is_file() and stamp.is_file() and same_settings(stamp.read_text(), key):
         return binary
     if directory.exists():
         shutil.rmtree(directory)
@@ -550,8 +576,17 @@ def stage_candidate(root, candidate, work):
                    cwd=root, check=True)
     subprocess.run(["tar", "-xf", archive, "-C", directory], check=True)
     archive.unlink()
+    for path in sorted(edits):
+        if not path.startswith("lib/"):
+            continue
+        dest = directory / path
+        dest.unlink(missing_ok=True)
+        if (root / path).is_file():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / path, dest, follow_symlinks=False)
     shutil.copy2(candidate, binary)
-    stamp.write_text(key)
+    if not edits:
+        stamp.write_text(key)
     return binary
 
 
@@ -563,7 +598,7 @@ def build_baseline(root, revision, work):
     binary = directory / "cetta"
     stamp = directory / ".ordinary-baseline-built"
     key = full + "\n" + "\n".join(configuration) + "\n"
-    if binary.is_file() and stamp.is_file() and stamp.read_text() == key:
+    if binary.is_file() and stamp.is_file() and same_settings(stamp.read_text(), key):
         return binary
     # A candidate staged from this commit in this configuration, as the last
     # qualification of the deployed engine left it, is the same executable.
@@ -571,7 +606,9 @@ def build_baseline(root, revision, work):
                          reverse=True):
         mark = staged / ".ordinary-candidate-staged"
         if ((staged / "cetta").is_file() and mark.is_file() and
-                mark.read_text().partition("\n")[2] == "\n".join(configuration) + "\n"):
+                same_settings(mark.read_text(),
+                              staged.name.removeprefix("candidate-") + "\n" +
+                              "\n".join(configuration) + "\n")):
             return staged / "cetta"
     if directory.exists():
         shutil.rmtree(directory)
@@ -581,8 +618,9 @@ def build_baseline(root, revision, work):
                    cwd=root, check=True)
     subprocess.run(["tar", "-xf", archive, "-C", directory], check=True)
     archive.unlink()
+    jobs = int(os.environ.get("CETTA_SUITE_BUILD_JOBS", "3"))
     subprocess.run(["make", "-s", *(configuration or ["BUILD=python"]), "ENABLE_RUNTIME_STATS=0",
-                    "BIN=cetta", "-j3"], cwd=directory, check=True,
+                    "BIN=cetta", f"-j{jobs}"], cwd=directory, check=True,
                    env=own_make_environment())
     stamp.write_text(key)
     return binary
