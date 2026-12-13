@@ -129,6 +129,7 @@ static TmCode *compile(TmProgram *program, Atom *source) {
     code->head = compile(program, items[0]);
     if (!code->head) return NULL;
     code->lexical = code->head->lexical;
+    code->contextual = code->head->contextual || tm_named(items[0], "ctx");
     if (n) {
         code->children = calloc((size_t)n, sizeof *code->children);
         if (!code->children) return NULL;
@@ -136,6 +137,7 @@ static TmCode *compile(TmProgram *program, Atom *source) {
             code->children[i] = compile(program, items[i + 1]);
             if (!code->children[i]) return NULL;
             code->lexical |= code->children[i]->lexical;
+            code->contextual |= code->children[i]->contextual;
         }
     }
     if (atom_is_list_form(source) || tm_named(items[0], "ctx") ||
@@ -145,6 +147,7 @@ static TmCode *compile(TmProgram *program, Atom *source) {
     }
     code->op = TM_CALL;
     if (n == 1 && (tm_named(items[0], "hold") || tm_named(items[0], "quote"))) code->op = TM_HOLD;
+    if (n == 1 && tm_named(items[0], "copy_term")) code->op = TM_COPY_TERM;
     if (n == 1 && (tm_named(items[0], "run") || tm_named(items[0], "eval"))) code->op = TM_RUN;
     if (n == 1 && (tm_named(items[0], "collapse") || tm_named(items[0], "reify"))) code->op = TM_COLLECT;
     if (n == 1 && (tm_named(items[0], "reflect") || tm_named(items[0], "superpose"))) {

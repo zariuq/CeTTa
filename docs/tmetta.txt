@@ -1,0 +1,211 @@
+TMeTTa
+======
+
+Run the knowledge example with either profile.
+
+    ./cetta --lang tmetta --profile native tests/tmetta/knowledge.metta
+    ./cetta --lang tmetta --profile eager tests/tmetta/knowledge.metta
+
+The example discovers two paths, services a request across three spaces,
+then installs and removes an equation. Each ! asks for the results of one
+computation. Repeated answers count separately.
+
+
+Reading knowledge
+-----------------
+
+    (edge a b)
+    (edge b c)
+    (= (via $from)
+       (match &self (, (edge $from $mid) (edge $mid $to))
+              (path $from $mid $to)))
+    !(via a)
+
+The answer is (path a b c). A second copy of each edge gives four answers.
+Comma joins matches under a shared substitution. Each use of a stored
+schema opens its local variables afresh. A name stored by an explicit
+capture retains its identity instead. The same occurrence can satisfy
+multiple reads. The empty conjunction (,) succeeds once. A choice
+(| pattern ...) takes the alternatives of each pattern, keeping duplicate
+answers. The empty choice (|) fails.
+
+A query over (| &left &right) may use an edge from each space. get-atoms
+enumerates opened occurrences. match returns its instantiated template as
+syntax. To execute a template use (let $body (match &s ... ...) (run $body)).
+Selection finishes before a template can perform an effect. A suspended
+collector checks the spaces it observed on resumption. Removing and inserting
+an equal atom in one of those spaces changes the observation.
+
+
+Changing definitions
+--------------------
+
+An entered call keeps the alternatives selected at entry. Later calls,
+including calls inside a saved expression, see the definitions available
+when execution reaches them. The first force of a delayed computation
+reads the current definitions. Subsequent forces in that branch return
+the result it already computed.
+
+The tmetta library also provides read-only root rewriting with saved
+equations. This example replaces a definition after saving both the
+equations and a piece of syntax.
+
+    !(import! &self tmetta)
+    (= (color) (shade))
+    (= (shade) red)
+    !(let* (($world (equations:snapshot &self))
+            ($body (match &self (= (color) $rhs) $rhs))
+            ($_ (transform &self (take (= (shade) red)) (= (shade) green)))
+            ($live (run $body))
+            ($past (equations:reduce $world (color))))
+       (Report $past $live))
+
+The answer is (Report red green). equations:snapshot collects visible
+atoms. equations:lookup returns each matching right side as syntax.
+equations:reduce repeats this operation at the root until no equation
+applies. It uses the same saved collection throughout. Each use makes a
+fresh choice among its alternatives, including duplicate equations.
+
+This interpretation treats equations as schemas. copy_term creates a
+fresh variant of a term, preserving repeated occurrences of a variable
+within that copy. Reopening the entire equation together preserves the
+link between its two sides. Use ordinary live space operations for
+shared capture identities. The saved collection does not freeze foreign
+objects, restore the type environment or execute embedded effects.
+An unmatched expression, including a write, remains data. Cyclic
+equations can keep reducing indefinitely.
+
+
+Choosing what to run
+--------------------
+
+The native profile passes ordinary unmarked operands as data. The eager
+profile computes them once. A type declaration can require data (Atom or
+Code) or a checked value. An explicit hold or run overrides that choice.
+quote and eval spell the same operations. A held computation can be run
+twice. Use delay and force to share one result within a branch.
+
+    (: choose (AbtSignature choose (Fields first second) Bind0))
+    (: (Strategy choose) (seq first))
+    (= (choose $a $b) $a)
+    !(choose (+ 1 2) (empty))
+
+This gives 3 in both profiles. seq visits named fields in the written order.
+Fields left out are held unless a type or activation mark requires a value.
+Additional required operands run in field order. Every value returns to its
+original position. A call retains its chosen order while evaluating operands.
+Later calls see newly installed declarations. An unknown, repeated, ambiguous
+or binding field cannot be selected as an ordinary operand.
+
+An object binder keeps its body as syntax in both profiles. Marks such
+as run and hold inside that body remain in place until the body is
+opened. Activating a contextual application substitutes the supplied
+arguments before choosing which operands to evaluate. An unknown
+contextual head suspends when the current operation demands its value.
+It can still be passed as syntax in a held field.
+
+The file tests/tmetta/strategy.metta changes the order for App while
+keeping one beta rule. Two uses of held code make independent red or blue
+choices. A value computed once gives only the two matching pairs. The
+example also uses delay and force to share a choice on first demand.
+
+An overloaded call starts with declarations of the requested arity.
+A concrete value demand takes precedence. If all surviving declarations
+hold the field, its syntax is passed. Otherwise an unspecified field
+follows the strategy and profile. Checking an operand narrows the available
+declarations for later fields and for the result. The body runs once per
+matching equation occurrence, even when several types accept it.
+
+    (: select-second (-> Number Atom Atom))
+    (: select-second (-> Bool Number Atom))
+    (= (select-second $x $y) $y)
+    !(select-second 2 (+ 1 1))
+    !(select-second True (+ 1 1))
+
+The first call yields (+ 1 1) as data. The second yields 2.
+
+    !(let* (($x 2) ($y (+ $x 3))) (* $x $y))
+    !(case (superpose (a b)) ((a 1) ($other 2)))
+
+let* opens each pattern for the following bindings and body. It gives 10
+above. case takes the first matching arm for each input answer and evaluates
+only that body. An exhaustion with no input answer offers Empty exactly
+once, subject to the same ordering. A suspended input still has work left.
+A selected body that fails never causes case to try a different arm.
+
+
+Comparison and object binders
+-----------------------------
+
+    !(== red blue)
+    !(unify $x red $x no)
+
+The first answer is False. The second is red. Earlier TMeTTa builds treated
+== as a binding operation. Code relying on that reading should use
+(unify a b), which refines the current branch and can fail. The four-operand
+form selects a success or a failure computation. get-type reads the type
+of syntax. get-metatype observes its atom category.
+
+    (: objects (AbtSignatures
+       (AbtNames (SymbolPrefix "?"))
+       (AbtSignature Abs (Fields pat body) (BindPattern pat (Scope body)))
+       (AbtSignature Bind (Fields args body) (BindTelescope args (Scope body) Names))))
+    !(unify (Abs ?x (ctx $F ?x)) (Abs ?y (g ?y)) (ctx $F 5) bad)
+    !(unify (Bind (?x ?y) (ctx $F ?x)) (Bind (?a ?b) ?b) leak safe)
+
+Here ?x and ?y are object names. $F is a logical variable whose explicit
+arguments list the names it may use. The answers are (g 5) and safe.
+A disagreement on repeated or non-variable contextual arguments may remain
+pending. Distinct in-scope parameters give the pattern solver its ordinary
+case.
+
+For an example of reduction under a binder, run tests/tmetta/binders.metta.
+It retrieves both sides of the installed beta-under equation as data and
+reuses them in match and transform. Calling the equation, matching the
+input and consuming the input all compute the same lambda body. Only the
+last operation changes the stored term. The example then saves the
+equations and changes the definition of beta-under. A live call sees
+the new result. Reduction in the saved equations still substitutes
+under both binders.
+
+
+Publication and collections
+---------------------------
+
+    !(bind! &s (new-space))
+    !(add-atom &s (request a))
+    !(add-atom &s (edge a b))
+    !(reflect (transform &s (, (take (request $x)) (read (edge $x $y)))
+                         (answer $x $y)))
+
+One successful firing removes the request, keeps the edge and adds the
+answer. A fourth operand chooses another destination. A read and a take
+require distinct occurrences. A failed firing leaves the spaces unchanged.
+Explicitly construct patterns or templates with hold and pass them through
+variables. Store ordinary equations with add-atom and remove them with
+remove-atom. An unmatched call returns its original syntax.
+
+reify and collapse retain a bag of results with their constraints. count
+observes its size. reflect combines each record with the caller's bindings.
+Use serialize canonical before positional access. Converting to an ordinary
+tuple requires closed results and no new constraints on caller names.
+The tmetta library provides answers:sorted for this case.
+
+Map, filter and fold open fresh local patterns on each visit. The list
+of inputs stays in order. A body with several answers forks the computation
+at that position and retains the prefix for each alternative.
+
+    !(map-atom (1 2 3) $n (* $n 2))
+    !(filter-atom (1 2 3 4) $n (> $n 2))
+    !(foldl-atom (1 2 3) 0 $acc $n (+ (* 10 $acc) $n))
+
+These give (2 4 6), (3 4) and 123. A function head can also be passed
+as an ordinary atom.
+
+    !(import! &self tmetta)
+    (= (twice $x) (* $x 2))
+    !(seq:map twice (1 2 3))
+    !(seq:foldl + 0 (1 2 3))
+    !(answers:sorted (superpose (b a b)))
+
+The three answers after import are (2 4 6), 6 and (a b b).

@@ -77,6 +77,59 @@ def main():
     paths = [f"(path n{a} n{b} n{c})" for x, a in edges if x == 0
              for y, b in edges if y == a for z, c in edges if z == b]
     for profile in ("native", "eager"):
+        # A body already selected keeps its place. A later call reads afresh.
+        run("(= (f) a) !(let* (($first (f)) "
+            "($_ (transform &self (take (= (f) a)) (= (f) b))) ($second (f))) "
+            "(g $first $second))", [["(g a b)"]], profile)
+        run("(= (self-edit) (let $_ (add-atom &self (hold (= (self-edit) b))) a)) "
+            "!(self-edit) !(self-edit)", [["a"], ["a", "b"]], profile)
+        run("(= (dye) (let $_ (remove-atom &self (hold (= (dye) red))) red)) "
+            "(= (dye) red) !(dye) !(dye)", [["red", "red"], ["red"]], profile)
+        run("(= (h) x) !(let* (($code (hold (h))) "
+            "($_ (remove-atom &self (hold (= (h) x))))) (run $code))", [["(h)"]], profile)
+        run("(= (h) x) !(lam (h)) !(lam (add-atom &self touched)) "
+            "!(count (reify (match &self touched seen)))",
+            [["(lam (h))"], ["(lam (add-atom &self touched))"], ["0"]], profile)
+        run("(= (h) x) (= (App (lam (ctx $body (idx 0))) $x) (run (ctx $body $x))) "
+            "!(let* (($thunk (lam (h))) ($_ (transform &self (take (= (h) x)) (= (h) y)))) "
+            "(App $thunk (hold ())))", [["y"]], profile)
+        run("!(run (ctx $F (idx 0)))", [], profile, incomplete="suspended")
+        # A mark inside a binding field belongs to its body.
+        writes = "(= (h) (let $_ (add-atom &self leaked) x)) "
+        observed = " !(count (reify (match &self leaked yes)))"
+        run(writes + "!(lam (run (h))) !(lam (hold (h)))" + observed,
+            [["(lam (run (h)))"], ["(lam (hold (h)))"], ["0"]], profile)
+        run("(: lam (-> Val Expr)) (: x Val) " + writes + "!(lam (h))" + observed,
+            [["(lam (h))"], ["0"]], profile)
+        run("(= (App (lam (ctx $body (idx 0))) $x) (run (ctx $body $x))) "
+            "!(let $f (lam (hold (add-atom &self leaked))) (App $f (hold ())))" + observed,
+            [["(add-atom &self leaked)"], ["0"]], profile)
+        pair = "(pair x ok)" if profile == "eager" else "(pair (h) ok)"
+        run("!(count (reify (run (pair (ctx $F a) ok))))", [["1"]], profile,
+            incomplete="suspended" if profile == "eager" else None)
+        run("!(count (reify (run (pair (hold (ctx $F a)) ok)))) "
+            "!(count (reify (lam (run (ctx $F (idx 0))))))", [["1"], ["1"]], profile)
+        run("(= (h) x) !(unify (lam (ctx $F (idx 0))) (lam (h)) "
+            "(pair (ctx $F a) ok) bad)", [[pair]], profile)
+        run("(= (h) x) "
+            "(= (AppPair (lam (ctx $body (idx 0))) $x) (run (pair (ctx $body $x) ok))) "
+            "(= (LetPair (lam (ctx $body (idx 0))) $x) "
+            "   (let $q (hold (pair (ctx $body $x) ok)) (run $q))) "
+            "!(AppPair (lam (h)) (hold ())) !(LetPair (lam (h)) (hold ()))",
+            [[pair], [pair]], profile)
+        run("!(let $y (copy_term (P $x $x)) (chain (unify $x a) $_ "
+            "(unify $y (P b b) correct wrong))) "
+            "!(let $y (copy_term (P $x $x)) (unify $y (P a b) wrong correct))",
+            [["correct"], ["correct"]], profile)
+        run("(= (f a) answer) (= (arg) a) !(f (arg)) "
+            "!(count (reify (match &self (= (f (arg)) $rhs) $rhs))) !(f (run (arg)))",
+            [["answer" if profile == "eager" else "(f (arg))"], ["0"], ["answer"]], profile)
+        run("(= (f red) (amb same same)) (= (f red) (amb same same)) "
+            "!(count (reify (f red))) !(count (reify (match &self (= (f red) $rhs) $rhs))) "
+            "!(count (reify (let $body (match &self (= (f red) $rhs) $rhs) (run $body))))",
+            [["4"], ["2"], ["4"]], profile)
+        run("(= (empty-f) (empty)) !(count (reify (empty-f))) !(count (reify (missing))) "
+            "!(count (reify (match &self (= (empty-f) $rhs) $rhs)))", [["0"], ["1"], ["1"]], profile)
         run(graph + " !(match &self (, (link n0 $a) (link $a $b) (link $b $c)) (path $a $b $c))",
             [paths], profile)
         run("!(let* (($s (new-space)) ($_ (add-atom $s (job 1))) "

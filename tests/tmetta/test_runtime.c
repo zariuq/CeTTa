@@ -463,6 +463,33 @@ static void wake_inputs(Fixture *fixture) {
     arena_reset(output, (ArenaMark){0});
     number(ask(fixture, "(count (reify (match &self wake-marker hit)))"), 1);
 
+    /* A demanded contextual application waits on its head. A closure
+     * ignoring its parameter can finish without ever learning that input. */
+    define(fixture, "(= (wake-color) blue)");
+    source = parse(fixture, "(chain (add-atom &self before-force) $_ (run (ctx $head $arg)))");
+    Atom *application = source->expr.elems[3]->expr.elems[1];
+    Atom *head = application->expr.elems[1];
+    Atom *argument = application->expr.elems[2];
+    eval_outcome_init(&result);
+    cetta_tmetta_eval(context, root, registry, output, source, -1, &result);
+    assert(result.completion == CETTA_EVAL_INCOMPLETE_SUSPENDED && result.frontier);
+    paused = result.frontier;
+    eval_outcome_free(&result);
+    eval_outcome_init(&result);
+    assert(!cetta_tmetta_resume_with_value(context, root, registry, output,
+        paused, argument, truth, -1, &result));
+    assert(result.completion == CETTA_EVAL_INCOMPLETE_SUSPENDED && !result.results.len);
+    eval_outcome_free(&result);
+    eval_outcome_init(&result);
+    Atom *closure = parse(fixture, "(Contextual 1 (lam (wake-color)))");
+    assert(cetta_tmetta_resume_with_value(context, root, registry, output,
+        paused, head, closure, -1, &result) == 1);
+    assert(result.completion == CETTA_EVAL_COMPLETE && result.results.len == 1);
+    assert(tm_named(result.results.items[0], "blue"));
+    eval_outcome_free(&result);
+    arena_reset(output, (ArenaMark){0});
+    number(ask(fixture, "(count (reify (match &self before-force seen)))"), 1);
+
     /* The empty arm waits for the last alternative and sees the input
      * used to resolve it. Resuming must not re-enter the producer. */
     source = parse(fixture, "(case (chain (add-atom &self case-marker) $_ "

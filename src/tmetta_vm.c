@@ -80,6 +80,7 @@ struct TmContinuation {
     Atom *expected;
     TmArrow *arrows;
     const TmStrategy *strategy;
+    const AbtSignatureEntry *binding;
     uint32_t next_argument;
     CettaIndex *order;
     uint64_t evaluator;
@@ -736,14 +737,18 @@ static Atom *reduce_contextual(TmMachine *machine, Bindings *bindings, Atom *sou
     return result;
 }
 
-static Atom *contextual_normalize(TmMachine *machine, Bindings *bindings, Atom *source, int *status) {
-    if (source && tm_scalar_leaf(source)) return source;
+static Atom *reduce_opened(TmMachine *machine, Bindings *bindings, Atom *opened, int *status) {
     TmReductions memo = {0};
-    Atom *opened = source ? apply_bindings(machine, bindings, source) : NULL;
     Atom *result = opened ? reduce_contextual(machine, bindings, opened, &memo, status) : NULL;
     free(memo.items);
     if (!result && *status == 1) *status = -1;
     return result;
+}
+
+static Atom *contextual_normalize(TmMachine *machine, Bindings *bindings, Atom *source, int *status) {
+    if (source && tm_scalar_leaf(source)) return source;
+    Atom *opened = source ? apply_bindings(machine, bindings, source) : NULL;
+    return reduce_opened(machine, bindings, opened, status);
 }
 
 static Atom *contextual_projection(TmMachine *machine, uint32_t arity, Atom *helper,
@@ -1118,8 +1123,11 @@ static bool refine_arrows(TmMachine *machine, TmBranch *branch, TmArrow *arrows,
 
 static bool argument_is_value(TmMachine *machine, TmCode *code, Atom *head,
     const TmArrow *arrows, uint32_t position, const TmStrategy *strategy,
-    uint32_t visit) {
+    uint32_t visit, const AbtSignatureEntry *binding) {
     TmCode *argument = code->children[position];
+    /* A binding field belongs to its object context. Marks inside it
+     * are part of the body and take effect only after opening. */
+    if (binding && binding->depths[position]) return false;
     if (code->op == TM_UNIFY && position >= 2) return false;
     if (argument->op == TM_HOLD) return false;
     if (argument->op == TM_RUN) return true;
@@ -1288,19 +1296,16 @@ static Atom *opening_slot(Arena *arena, Atom *variable, uint32_t ordinal, void *
 
 static Atom *open_variable(Arena *arena, Atom *variable, void *context) {
     TmOpening *opening = context;
-    if (tm_captured(opening->world, variable->var_id)) return variable;
+    if (opening->world && tm_captured(opening->world, variable->var_id)) return variable;
     return cetta_var_map_get_or_add(&opening->slots, arena, variable, opening_slot, opening);
 }
 
-/* One opening for read and take. The immutable syntax can be lent by a
- * TermUniverse occurrence. Apps with locals use one complete frame. */
-static Atom *open_stored_atom(TmMachine *machine, Bindings *bindings, Atom *stored, bool persistent) {
-    if (!stored) return NULL;
-    Atom *source = persistent ? stored : atom_deep_copy(&machine->arena, stored);
-    source = tm_resolve_captures(machine, source);
+/* Repeated occurrences of a variable share a fresh name within one copy.
+ * A space read also preserves the identities of explicit captures. */
+static Atom *fresh_variant(TmMachine *machine, Bindings *bindings, Atom *source, bool keep_captures) {
     if (!source || !atom_has_vars(source)) return source;
     struct CettaTmettaRuntime *world = tm_world(machine);
-    TmOpening opening = {.machine = machine, .world = world};
+    TmOpening opening = {.machine = machine, .world = keep_captures ? world : NULL};
     cetta_var_map_init(&opening.slots);
     Atom *opened = cetta_atom_rewrite_vars(&machine->arena, source, open_variable, &opening, true);
     uint32_t count = opening.slots.len;
@@ -1317,6 +1322,12 @@ static Atom *open_stored_atom(TmMachine *machine, Bindings *bindings, Atom *stor
         scope->collector = machine->active ? machine->active->collector : &machine->root;
     }
     return opened;
+}
+
+static Atom *open_stored_atom(TmMachine *machine, Bindings *bindings, Atom *stored, bool persistent) {
+    if (!stored) return NULL;
+    Atom *source = persistent ? stored : atom_deep_copy(&machine->arena, stored);
+    return fresh_variant(machine, bindings, tm_resolve_captures(machine, source), true);
 }
 
 typedef struct {
@@ -2288,16 +2299,17 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
 
 static bool call_arguments(TmMachine *machine, TmBranch *branch, TmCode *code,
     uint32_t first, Atom **arguments, Atom *head, TmArrow *arrows,
-    const TmStrategy *strategy) {
+    const TmStrategy *strategy, const AbtSignatureEntry *binding) {
     for (uint32_t visit = first; visit < code->arity; ++visit) {
         uint32_t i = strategy ? strategy->order[visit] : visit;
-        if (argument_is_value(machine, code, head, arrows, i, strategy, visit)) {
+        if (argument_is_value(machine, code, head, arrows, i, strategy, visit, binding)) {
             TmContinuation *frame = continuation(machine, branch, K_ARGUMENT, code);
             if (!frame) return false;
             frame->position = i;
             frame->arguments = arguments;
             frame->arrows = arrows;
             frame->strategy = strategy;
+            frame->binding = binding;
             frame->next_argument = visit + 1;
             branch->continuation = frame;
             branch->code = code->children[i];
@@ -2305,7 +2317,8 @@ static bool call_arguments(TmMachine *machine, TmBranch *branch, TmCode *code,
             return true;
         }
         TmCode *operand = code->children[i];
-        if (operand->op == TM_HOLD) operand = operand->children[0];
+        if (operand->op == TM_HOLD && !(binding && binding->depths[i]))
+            operand = operand->children[0];
         arguments[i + 1] = quote_text(machine, branch, operand, branch->scope);
         if (!arguments[i + 1]) return false;
     }
@@ -2858,7 +2871,7 @@ static bool apply_continuation(TmMachine *machine, TmBranch *branch) {
         branch->code = frame->code;
         Atom *head = value(machine, branch, frame->code->head->source);
         return head && call_arguments(machine, branch, frame->code,
-            frame->next_argument, arguments, head, arrows, frame->strategy);
+            frame->next_argument, arguments, head, arrows, frame->strategy, frame->binding);
     }
     case K_REFLECT:
         if (branch->value->kind == ATOM_VAR) {
@@ -3036,13 +3049,56 @@ static bool apply_continuation(TmMachine *machine, TmBranch *branch) {
     return true;
 }
 
+static bool activate_text(TmMachine *machine, TmBranch *branch, TmCode *child) {
+    Atom *text = child->source;
+    /* Substitute before choosing demand. An applied contextual variable
+     * can reveal a call anywhere inside the activated syntax. */
+    if (text->kind != ATOM_VAR && !child->contextual) {
+        branch->code = child;
+    } else {
+        if (text->kind == ATOM_VAR) {
+            text = value(machine, branch, text);
+        } else {
+            text = quote_text(machine, branch, child, branch->scope);
+            int status = 1;
+            text = reduce_opened(machine, &branch->bindings, text, &status);
+            if (!text && status == 0) {
+                raise_error(machine, child->source, "ContextualArityRefused");
+                return true;
+            }
+        }
+        if (!text) return false;
+        if (text->kind == ATOM_VAR) return suspend_read(machine, branch, text);
+        if (contextual_application(text))
+            return suspend_read(machine, branch, text->expr.elems[1]);
+        Atom *owned = atom_deep_copy_single(&machine->query.arena, text);
+        return enter_runtime_code(machine, branch, owned);
+    }
+    return branch->code != NULL;
+}
+
+/* A contextual operand is code only at a demand site. Quoted and binding
+ * fields never enter argument evaluation. */
+static bool demand_contextual(const TmBranch *branch) {
+    return branch->code && branch->code->op == TM_DATA &&
+        branch->continuation && branch->continuation->kind == K_ARGUMENT &&
+        contextual_application(branch->code->source);
+}
+
 static bool execute(TmMachine *machine, TmBranch *branch) {
     TmCode *code = branch->code;
     if (!code) {
         if (branch->continuation) return apply_continuation(machine, branch);
         return finish_branch(machine, branch, true);
     }
+    if (demand_contextual(branch)) return activate_text(machine, branch, code);
     switch (code->op) {
+    case TM_COPY_TERM: {
+        Atom *text = quote_text(machine, branch, code->children[0], branch->scope);
+        branch->value = fresh_variant(machine, &branch->bindings, text, false);
+        branch->code = NULL;
+        return branch->value != NULL;
+    }
     case TM_DATA: case TM_HOLD:
         if (code->op == TM_HOLD)
             branch->value = quote_text(machine, branch, code->children[0], branch->scope);
@@ -3076,7 +3132,9 @@ static bool execute(TmMachine *machine, TmBranch *branch) {
         /* Pin the chosen order with the declaration across every argument.
          * A later call can see a new strategy after a space edit. */
         const TmStrategy *strategy = NULL;
+        const AbtSignatureEntry *binding = NULL;
         if (code->op == TM_CALL && code->head && head->kind == ATOM_SYMBOL) {
+            binding = abt_signature_lookup(&machine->program->binders, head->sym_id, code->arity);
             for (const TmStrategy *it = machine->program->strategies; it; it = it->next) {
                 if (it->head != head->sym_id) continue;
                 if (it->error) { machine->error = it->error; return true; }
@@ -3085,7 +3143,7 @@ static bool execute(TmMachine *machine, TmBranch *branch) {
             }
         }
         return arguments && call_arguments(machine, branch, code, 0, arguments, head,
-                                           arrows, strategy);
+                                           arrows, strategy, binding);
     }
     case TM_LET_STAR:
         branch->code = code->clause_count ? code->clauses[0] : code->children[1];
@@ -3117,18 +3175,7 @@ static bool execute(TmMachine *machine, TmBranch *branch) {
     }
     case TM_RUN: {
         TmCode *child = code->children[0];
-        if (child->op == TM_HOLD) child = child->children[0];
-        Atom *text = child->source;
-        if (text->kind != ATOM_VAR) {
-            branch->code = child;
-        } else {
-            text = value(machine, branch, text);
-            if (!text) return false;
-            if (text->kind == ATOM_VAR) return suspend_read(machine, branch, text);
-            Atom *owned = atom_deep_copy_single(&machine->query.arena, text);
-            return enter_runtime_code(machine, branch, owned);
-        }
-        return branch->code != NULL;
+        return activate_text(machine, branch, child->op == TM_HOLD ? child->children[0] : child);
     }
     case TM_CHOICE: {
         TmBranch *other = clone_branch(machine, branch);
@@ -3244,6 +3291,7 @@ static bool machine_start(TmMachine *machine, CettaLibraryContext *context,
  * own writes on failure. Control and queue rollback always apply. */
 static bool preserves_bindings_on_failure(const TmBranch *branch) {
     if (branch->code) {
+        if (demand_contextual(branch)) return false;
         switch (branch->code->op) {
         case TM_DATA: case TM_HOLD: case TM_LET: case TM_CHOICE: case TM_FAIL:
         case TM_COLLECT: case TM_REFLECT: case TM_SERIALIZE: case TM_COUNT:

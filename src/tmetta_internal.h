@@ -13,7 +13,7 @@
 #include <stdatomic.h>
 
 typedef enum {
-    TM_DATA, TM_CALL, TM_HOLD, TM_RUN, TM_LET, TM_CHOICE, TM_FAIL,
+    TM_DATA, TM_CALL, TM_HOLD, TM_COPY_TERM, TM_RUN, TM_LET, TM_CHOICE, TM_FAIL,
     TM_COLLECT, TM_REFLECT, TM_SERIALIZE, TM_COUNT, TM_EMPTY, TM_MATCH,
     TM_LET_STAR, TM_CASE, TM_EQUAL, TM_TYPE, TM_MAP, TM_FILTER, TM_FOLDL, TM_IF, TM_CHECK, TM_UNIFY, TM_EFFECT, TM_FOLD, TM_DELAY, TM_FORCE, TM_NEW
 } TmOpcode;
@@ -30,6 +30,7 @@ struct TmCode {
     TmOpcode op;
     bool compiled;
     bool lexical;
+    bool contextual;
     bool superpose;
     /* Authored operand positions, starting at one. Zero means no binder. */
     uint8_t binding;
