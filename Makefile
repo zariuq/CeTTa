@@ -26717,7 +26717,8 @@ test-profiles: $(BIN) test-import-as test-import-errors test-bounded-select-thre
 		arrow_index:"a dependent arrow keeps its own variables" \
 		arrow_later:"a dependent arrow waits for a later argument's index" \
 		branch_context:"each typing of the arguments keeps its own context" \
-		symbolic_conversion:"a type with variables converts by the steps that hold for every value of them"; do \
+		symbolic_conversion:"a type with variables converts by the steps that hold for every value of them" \
+		many_pending:"many arguments waiting on a later one type the call"; do \
 		fixture=tests/profile_he_dtt_$${case%%:*}; name=$${case#*:}; \
 		result=$$($(CETTA_BIN_INVOKE) --profile he-dtt --lang he "$$fixture.metta" 2>&1); \
 		if [ "$$result" = "$$(cat "$$fixture.expected")" ]; then \

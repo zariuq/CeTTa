@@ -2347,7 +2347,13 @@ static void dtt_solve_arguments(DttCheck *c, const Bindings *b, Atom *heads) {
     he_solve_pending(&eq, he_pending_in_order(a, c->pending), b, 0u, &solved);
     for (uint32_t i = 0u; i < solved.len; i++) {
         const HePending *failed = solved.pending[i];
-        if (failed)
+        /* A search that stopped before deciding the equalities establishes
+         * nothing about them: it is reported as the limit it reached, never
+         * as a mismatch at an argument. */
+        if (failed == HE_PENDING_UNFINISHED)
+            dtt_typings_push(c->out, c->fn_type, DTT_ERROR,
+                             dtt_search_limit_error(a, c->atom), NULL);
+        else if (failed)
             dtt_typings_push(c->out, c->fn_type, DTT_ERROR,
                              dtt_bad_arg_type(a, c->atom, failed->position,
                                               failed->parameter, failed->argument), NULL);

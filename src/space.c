@@ -21036,12 +21036,17 @@ typedef struct HePending {
 } HePending;
 
 /* Ways types meet: the bindings of each, with the equalities it leaves
- * pending. Of a solved call, the equality that failed, or NULL. */
+ * pending. Of a solved call, the equality that failed, or NULL, or
+ * HE_PENDING_UNFINISHED where the search stopped before deciding: running
+ * out of work establishes nothing about whether the equalities hold. */
 typedef struct {
     Bindings *bindings;
     const HePending **pending;
     uint32_t len, cap;
 } HeWays;
+
+static const HePending he_pending_unfinished_mark;
+#define HE_PENDING_UNFINISHED (&he_pending_unfinished_mark)
 
 /* How two types are compared, by the checker that asks. */
 typedef struct {
@@ -21294,24 +21299,68 @@ static void he_solve_group(const HeEqualities *eq, const HePending *group,
                            const Bindings *bindings, uint32_t rounds,
                            HeWays *out) {
     Arena *a = eq->arena;
-    HeLater others = {.parts = group->next != NULL};
-    for (const HePending *p = group; p; p = p->next) {
-        HeWays ways = {0};
-        he_match_with_pending(eq, p, bindings, NULL, &others, &ways);
-        const HePending *left = ways.len == 1u ? ways.pending[0] : NULL;
-        if (left && !left->next && left->formal == p->formal &&
-            left->actual == p->actual) {
-            he_ways_free(&ways);
-            continue;
+    /* An equality decided in exactly one way that leaves nothing pending
+     * shrinks the problem: it is settled here, in this frame, and takes no
+     * round. A branch, or an equality that leaves others, recurses and takes
+     * one: the rounds bound the search's branching, not the call's size. */
+    Bindings settled;
+    bindings_init(&settled);
+    const Bindings *current = bindings;
+    for (bool scan = true; scan;) {
+        scan = false;
+        if (!group) {
+            he_ways_push(out, current, NULL);
+            bindings_free(&settled);
+            return;
         }
-        if (ways.len == 0u) he_ways_push(out, bindings, p);
-        for (uint32_t w = 0u; w < ways.len; w++)
-            he_solve_pending(eq, he_pending_join(a, group, p, ways.pending[w]),
-                             &ways.bindings[w], rounds + 1u, out);
-        he_ways_free(&ways);
-        return;
+        HeLater others = {.parts = group->next != NULL};
+        for (const HePending *p = group; p; p = p->next) {
+            HeWays ways = {0};
+            he_match_with_pending(eq, p, current, NULL, &others, &ways);
+            const HePending *left = ways.len == 1u ? ways.pending[0] : NULL;
+            if (left && !left->next && left->formal == p->formal &&
+                left->actual == p->actual) {
+                he_ways_free(&ways);
+                continue;
+            }
+            if (ways.len == 1u && !ways.pending[0]) {
+                if (!type_inference_step(eq->budget, 1)) {
+                    he_ways_free(&ways);
+                    if (eq->budget)
+                        eq->budget->complete = false;
+                    he_ways_push(out, current, HE_PENDING_UNFINISHED);
+                    bindings_free(&settled);
+                    return;
+                }
+                Bindings next;
+                bindings_init(&next);
+                bool copied = bindings_copy(&next, &ways.bindings[0]);
+                he_ways_free(&ways);
+                bindings_free(&settled);
+                bindings_init(&settled);
+                if (!copied || !bindings_copy(&settled, &next)) {
+                    bindings_free(&next);
+                    bindings_free(&settled);
+                    return;
+                }
+                bindings_free(&next);
+                current = &settled;
+                group = p == group ? group->next : he_pending_join(a, group, p, NULL);
+                scan = true;
+                break;
+            }
+            if (ways.len == 0u) he_ways_push(out, current, p);
+            for (uint32_t w = 0u; w < ways.len; w++)
+                he_solve_pending(eq, he_pending_join(a, group, p, ways.pending[w]),
+                                 &ways.bindings[w], rounds + 1u, out);
+            he_ways_free(&ways);
+            bindings_free(&settled);
+            return;
+        }
     }
+    bindings = current;
     uint32_t before = out->len;
+    bool unfinished = false;
     for (const HePending *p = group; p; p = p->next) {
         Bindings met;
         if (!eq->meet(eq->context, p->actual, p->formal, bindings, &met)) continue;
@@ -21320,6 +21369,10 @@ static void he_solve_group(const HeEqualities *eq, const HePending *group,
                          &solved);
         bindings_free(&met);
         for (uint32_t i = 0u; i < solved.len; i++) {
+            if (solved.pending[i] == HE_PENDING_UNFINISHED) {
+                unfinished = true;
+                continue;
+            }
             bool seen = solved.pending[i] != NULL;
             for (uint32_t j = before; j < out->len && !seen; j++)
                 seen = bindings_eq(&out->bindings[j], &solved.bindings[i]);
@@ -21327,7 +21380,9 @@ static void he_solve_group(const HeEqualities *eq, const HePending *group,
         }
         he_ways_free(&solved);
     }
-    if (out->len == before) he_ways_push(out, bindings, group);
+    if (out->len == before)
+        he_ways_push(out, bindings, unfinished ? HE_PENDING_UNFINISHED : group);
+    bindings_free(&settled);
 }
 
 /* Solves the equalities left once every argument is matched, onto `out`.
@@ -21342,7 +21397,9 @@ static void he_solve_pending(const HeEqualities *eq, const HePending *pending,
         return;
     }
     if (rounds >= 256u || !type_inference_step(eq->budget, 1)) {
-        he_ways_push(out, bindings, pending);
+        if (eq->budget)
+            eq->budget->complete = false;
+        he_ways_push(out, bindings, HE_PENDING_UNFINISHED);
         return;
     }
     if (!pending->next) {
@@ -21456,6 +21513,10 @@ static void he_check_arguments(HeApplication *app, CettaExprLen index,
         he_solve_pending(&eq, he_pending_in_order(app->arena, pending), bindings,
                          0u, &solved);
         for (uint32_t i = 0u; i < solved.len; i++) {
+            /* An unfinished search is no evidence of an error: the budget
+             * already records that this typing is incomplete. */
+            if (solved.pending[i] == HE_PENDING_UNFINISHED)
+                continue;
             if (solved.pending[i])
                 he_typings_push(app->out, app->function, true,
                                 HE_TYPING_NO_PARENT, app->budget);
