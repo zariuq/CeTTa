@@ -14390,7 +14390,8 @@ typedef struct {
 
 static Atom *bindings_apply_projected_body_in(const Bindings *visible,
                                               Arena *a, Atom *body,
-                                              ProjectedBodySubstitution *run) {
+                                              ProjectedBodySubstitution *run,
+                                              bool nested) {
     if (!body || !atom_has_vars(body))
         return body;
     if (body->kind == ATOM_VAR) {
@@ -14410,7 +14411,7 @@ static Atom *bindings_apply_projected_body_in(const Bindings *visible,
     for (CettaExprIndex i = 0; i < body->expr.len; i++) {
         Atom *child = body->expr.elems[i];
         Atom *next = atom_has_vars(child)
-            ? bindings_apply_projected_body_in(visible, a, child, run)
+            ? bindings_apply_projected_body_in(visible, a, child, run, true)
             : child;
         if (!next)
             return NULL;
@@ -14422,9 +14423,19 @@ static Atom *bindings_apply_projected_body_in(const Bindings *visible,
         if (new_elems)
             new_elems[i] = next;
     }
-    Atom *result = new_elems ? atom_expr(a, new_elems, body->expr.len) : body;
-    if (new_elems && eval_failure_values())
-        result = bindings_retain_rebuilt_role(a, body, result);
+    /* Rust HE 0.2.10 clears only the substituted root. A previously
+     * evaluated expression inside it stays marked, even after a later
+     * binding makes it reducible. HE-fixed and DTT invalidate it too. */
+    Atom *result = body;
+    if (new_elems) {
+        if (nested && atom_is_he_evaluated(body) &&
+            active_profile_uses_rust_he_compat_semantics() && !eval_he_dtt_active())
+            result = atom_expr_rebuild(a, body, new_elems, body->expr.len);
+        else
+            result = atom_expr(a, new_elems, body->expr.len);
+        if (eval_failure_values())
+            result = bindings_retain_rebuilt_role(a, body, result);
+    }
     const BindingsStructureHooks *hooks = &run->hooks;
     if (result && new_elems && hooks && hooks->own_list &&
         atom_sequence_is_own_list(body))
@@ -14440,7 +14451,7 @@ static Atom *bindings_apply_projected_body_visible(const Bindings *visible,
         return body;
     ProjectedBodySubstitution run = {0};
     if (!bindings_structure_hooks_capture(&run.hooks, bindings_structure_hooks())) return NULL;
-    Atom *result = bindings_apply_projected_body_in(visible, a, body, &run);
+    Atom *result = bindings_apply_projected_body_in(visible, a, body, &run, false);
     cetta_node_memo_free(&run.images);
     bindings_structure_hooks_release(&run.hooks);
     return result;

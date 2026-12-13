@@ -36093,10 +36093,10 @@ SUITE_CORRECTNESS_GATES += test-he-typed-shared-dispatch
 test-he-typed-shared-dispatch: $(BIN) tests/he/typed_shared_dispatch.metta \
 		tests/he/typed_shared_dispatch.expected \
 		tests/he/typed_shared_dispatch.compat.expected \
-		$(foreach f,computed_tuple_values computed_tuple_calls computed_tuple_mixed,tests/he/$(f).metta tests/he/$(f).expected tests/he/$(f).compat.expected) \
+		$(foreach f,computed_tuple_values computed_tuple_calls computed_tuple_mixed nested_substitution,tests/he/$(f).metta tests/he/$(f).expected tests/he/$(f).compat.expected) \
 		tests/he/computed_tuple_mixed.he-dtt.expected
 	@set -eu -o pipefail; \
-	for file in typed_shared_dispatch computed_tuple_values computed_tuple_calls computed_tuple_mixed; do \
+	for file in typed_shared_dispatch computed_tuple_values computed_tuple_calls computed_tuple_mixed nested_substitution; do \
 	for lane in $(HE_PROFILE_LANES); do \
 	expected=tests/he/$$file.expected; \
 	case "$$file:$$lane" in \
