@@ -186,6 +186,13 @@ static bool sp_note(SpRun *r, TcTerm term, AtomId id) {
     return sp_term_note(r, id, term);
 }
 
+/* The term table holds byte spans. The universe reads a decimal C string. */
+static char *sp_decimal(const TcTerms *terms, TcTerm term) {
+    size_t n;
+    const char *text = tc_bytes(terms, term, &n);
+    return strndup(text, n);
+}
+
 /* The universe term of a fixed tcalc term; CETTA_ATOM_ID_NONE for a term
  * with a local or an unknown, or when memory ran out. */
 static AtomId sp_atom(SpRun *r, TcTerm term) {
@@ -203,6 +210,13 @@ static AtomId sp_atom(SpRun *r, TcTerm term) {
     case TC_INTEGER:
         id = tu_intern_int(&r->universe, tc_value(r->terms, term));
         break;
+    case TC_BIG_INTEGER: {
+        char *decimal = sp_decimal(r->terms, term);
+        if (!decimal) break;
+        id = tu_intern_bigint(&r->universe, decimal);
+        free(decimal);
+        break;
+    }
     case TC_BINDING: {
         int64_t operation = tc_value(r->terms, term);
         if (operation <= TC_BINDER_LAMBDA && operation >= TC_BINDER_APPLY)
@@ -247,7 +261,10 @@ static TcTerm sp_term(SpRun *r, AtomId id) {
     }
     case ATOM_GROUNDED:
         if (tu_ground_kind(u, id) == GV_INT) term = tc_integer(r->terms, tu_int(u, id));
-        else if (tu_ground_kind(u, id) == GV_STRING)
+        else if (tu_ground_kind(u, id) == GV_BIGINT) {
+            const char *decimal = tu_bigint_cstr(u, id);
+            if (decimal) term = tc_number(r->terms, decimal, strlen(decimal));
+        } else if (tu_ground_kind(u, id) == GV_STRING)
             term = tc_string(r->terms, tu_string_cstr(u, id), tu_string_len(u, id));
         else if (tu_ground_kind(u, id) == GV_INTERNAL_TAG) {
             int64_t tag = tu_internal_tag(u, id);
@@ -286,6 +303,13 @@ static Atom *sp_pattern(SpRun *r, TcTerm term) {
     }
     case TC_INTEGER:
         return atom_int(&r->scratch, tc_value(r->terms, term));
+    case TC_BIG_INTEGER: {
+        char *decimal = sp_decimal(r->terms, term);
+        if (!decimal) return NULL;
+        Atom *number = atom_bigint(&r->scratch, decimal);
+        free(decimal);
+        return number;
+    }
     case TC_STRING: {
         const char *bytes = tc_bytes(r->terms, term, &n);
         return atom_string_n(&r->scratch, bytes, n);

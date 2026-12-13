@@ -59,6 +59,10 @@ TcTerm tc_ground_expression(TcTerms *terms, TcTerm head, const TcTerm *items, ui
 /* The compiled dispatcher selects rules by authored ID. */
 bool tc_program_add_ordered_rule(TcProgram *program, const TcRule *rule);
 
+/* For programs read by tc_read_program_for_rule_comparison, the first
+ * occurrence with the same sorts, direction, terms and ordered premises. */
+uint32_t tc_program_rule_alpha_class(const TcProgram *program, size_t index);
+
 /* A rule as the program keeps it: its terms are consecutive in the program's
  * term list, in the order take, read, tell (two per equation), make, and its
  * checks are consecutive in the program's check list. Exploration programs
@@ -68,7 +72,7 @@ typedef struct {
     uint32_t terms;   /* first term */
     uint32_t checks;  /* first check */
     uint32_t takes, reads, tells, check_count, makes, locals;
-    uint32_t same;    /* the first rule equal to this one up to renaming      */
+    uint32_t same;    /* first interchangeable firing, distinct for contextual rules */
     bool contextual;
     TcDirection direction;
     TcTerm sort, target_sort;
@@ -92,6 +96,10 @@ typedef struct {
     bool equations;
     const TcTerm *relation; size_t relations;
     TcTerm proof_assumptions;  /* local premises of the current open proof */
+    TcTerm proof_suggestions;  /* closed candidates available only during search */
+    bool proof_alternatives;   /* retain the distinct proofs of a returned statement */
+    const struct TcFormationTable *formed; /* closed formation facts of one proof replay */
+    const uint8_t *carrier_free; size_t carrier_free_count; /* closed syntax without a built-in collection */
 } ProgramView;
 
 ProgramView tc_program_view(const TcProgram *program);

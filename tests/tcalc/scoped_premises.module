@@ -29,5 +29,52 @@ Module ScopedPremises {
         |- "Want"(n,v) ~> "Done"(m,x);
     }
   }
+  Theory Replies() {
+    Types { Term; }
+    Terms {
+      Box . ^v.f:[Term -> Term] |- "box" f : Term;
+      Ask . x:Term |- "ask" x : Term;
+      AskPrivate . x:Term |- "private" x : Term;
+      Echo . z:Term |- "echo" z : Term;
+      Identity . z:Term |- "identity" z : Term;
+      Yes . |- "yes" : Term;
+    }
+    Rewrites {
+      Body : if p ~> q then "Box"(^v.p) ~> "Box"(^v.q);
+      Receive : if "Echo"(x) ~> "Box"(^v.x) then "Ask"(x) ~> "Yes";
+      EchoRule : "Echo"(z) ~> "Box"(^w.z);
+      ReceivePrivate : if "Identity"(x) ~> "Box"(^v.x) then "AskPrivate"(x) ~> "Yes";
+      IdentityRule : "Identity"(z) ~> "Box"(^w.w);
+    }
+  }
+  Theory ReturnedBodies() {
+    Types { Term; }
+    Terms {
+      Box . ^v.f:[Term -> Term] |- "box" f : Term;
+      Pair . a:Term, b:Term |- "pair" a b : Term;
+      MakeId . z:Term |- "id" z : Term;
+      Unpack . z:Term |- "unpack" z : Term;
+      Leave . z:Term |- "leave" z : Term;
+      Split . z:Term |- "split" z : Term;
+      Swap . z:Term |- "swap" z : Term;
+      First . z:Term |- "first" z : Term;
+      Second . z:Term |- "second" z : Term;
+      Request . z:Term |- "request" z : Term;
+      Probe . z:Term |- "probe" z : Term;
+      Yes . |- "yes" : Term;
+    }
+    Rewrites {
+      Body : if p ~> q then "Box"(^v.p) ~> "Box"(^v.q);
+      Identity : "MakeId"(z) ~> "Box"(^w.w);
+      UnpackRule : if "MakeId"(x) ~> "Box"(^v.y) then "Unpack"(x) ~> "Box"(^w.y);
+      Escape : if "MakeId"(x) ~> "Box"(^v.y) then "Leave"(x) ~> y;
+      PairLeft : "Split"(z) ~> "Pair"("Box"(^v.z),z);
+      PairRight : "Swap"(z) ~> "Pair"(z,"Box"(^v.z));
+      FirstRule : if "Split"(x) ~> "Pair"("Box"(^v.y),y) then "First"(x) ~> y;
+      SecondRule : if "Swap"(x) ~> "Pair"(y,"Box"(^v.y)) then "Second"(x) ~> y;
+      ProbeAny : "Probe"(z) ~> "Yes";
+      ReadOutside : if "Probe"(x) ~> "Yes" then "Box"(^v."Request"(x)) ~> "Box"(^w."Yes");
+    }
+  }
   theory ScopedPremises()
 }

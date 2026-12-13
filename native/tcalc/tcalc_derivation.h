@@ -3,6 +3,12 @@
 
 #include "tcalc_context.h"
 
+/* Conditions of a law may use any conversion with a finite derivation.
+ * The outer observer controls only how an ordinary rewrite reads calls. */
+static inline TcInternalPolicy tc_premise_policy(TcInternalPolicy outer, bool equation) {
+    return equation ? TC_INTERNAL_EQUATIONAL : outer;
+}
+
 typedef struct {
     TcTerm statement;
     TcTerm proof;
@@ -51,10 +57,26 @@ typedef struct {
     bool ready, pending;
 } TcPremiseRound;
 
+/* A proof table owns one increasing stream of terms. Each suspension
+ * sees its own prefix in its own scope. An empty choice means that
+ * this index requires a binder unavailable at this site. */
+typedef struct TcTermSupply TcTermSupply;
+void tc_term_supply_free(TcTermSupply *supply);
+TcDecision tc_term_at(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
+                       size_t rank, TcTerm *value, uint64_t *remaining);
+TcDecision tc_term_prefix(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
+                          TcOpenScope scope, TcTerm goal, TcTerm later,
+                          size_t count, TcTerm **values, uint64_t *remaining);
+TcStoreStatus tc_premise_values(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
+                                TcOpenScope scope, TcTerm goal, TcTerm later,
+                                TcTerm **values, size_t *count, uint64_t *remaining);
 TcPremiseTable *tc_premise_table_new(const ProgramView *program);
 void tc_premise_table_free(TcPremiseTable *table);
 TcPremiseRound tc_premise_round(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                  TcPremiseTable *table, bool witness, TcContextMoves **first, uint64_t *remaining);
+TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
+                            TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
+                            TcPlaces places, size_t *request, size_t *answers);
 TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
                                    TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
                                    size_t *request, size_t *answers);

@@ -102,7 +102,7 @@ static bool same_node(const TcTerms *t, TcTerm id, const TcNode *probe,
     if (n->length == 0) return true;
     if (n->kind == TC_EXPRESSION)
         return memcmp(t->item + n->start, items, n->length * sizeof *items) == 0;
-    if (n->kind == TC_SYMBOL || n->kind == TC_STRING)
+    if (tc_kind_has_bytes((TcKind)n->kind))
         return memcmp(t->byte + n->start, bytes, n->length) == 0;
     return true;
 }
@@ -175,7 +175,8 @@ static TcTerm intern(TcTerms *t, TcNode probe, const uint32_t *items, const char
             t->items = start + probe.length;
             memcpy(t->item + start, items, (size_t)probe.length * sizeof *items);
         }
-    } else if (probe.kind == TC_SYMBOL || probe.kind == TC_STRING) {
+    } else if (tc_kind_has_bytes((TcKind)probe.kind)) {
+        if (probe.length > UINT32_MAX - t->bytes) { t->failed = true; return 0; }
         probe.start = (uint32_t)t->bytes;
         for (uint32_t k = 0; k < probe.length; k++)
             if (!tc_push_char(realloc, &t->byte, &t->bytes, &t->byte_cap, bytes[k])) {
@@ -288,6 +289,92 @@ TcTerm tc_string(TcTerms *t, const char *bytes, size_t length) {
 }
 
 TcTerm tc_integer(TcTerms *t, int64_t value) { return leaf(t, TC_INTEGER, value, true); }
+
+TcKind tc_number_kind(const char *text, size_t length, int64_t *small) {
+    bool negative = length && text[0] == '-';
+    size_t i = negative ? 1 : 0;
+    if (i == length) return TC_SYMBOL;
+    const uint64_t limit = (uint64_t)INT64_MAX + (negative ? 1u : 0u);
+    uint64_t magnitude = 0;
+    bool big = false;
+    for (; i < length; ++i) {
+        if (text[i] < '0' || text[i] > '9') return TC_SYMBOL;
+        uint64_t digit = (uint64_t)(text[i] - '0');
+        if (magnitude > (limit - digit) / 10) big = true;
+        if (!big) magnitude = 10 * magnitude + digit;
+    }
+    if (big) return TC_BIG_INTEGER;
+    *small = negative && magnitude ? -(int64_t)(magnitude - 1) - 1 : (int64_t)magnitude;
+    return TC_INTEGER;
+}
+
+TcTerm tc_number(TcTerms *t, const char *text, size_t length) {
+    int64_t small = 0;
+    TcKind kind = tc_number_kind(text, length, &small);
+    if (kind == TC_INTEGER) return tc_integer(t, small);
+    if (kind != TC_BIG_INTEGER) return 0;
+    bool negative = text[0] == '-';
+    size_t i = negative ? 1 : 0;
+    while (i < length && text[i] == '0') ++i;
+    size_t digits = length - i;
+    if (digits > UINT32_MAX - (negative ? 1u : 0u)) { t->failed = true; return 0; }
+    TcNode probe = {.kind = TC_BIG_INTEGER, .ground = 1, .length = (uint32_t)digits + (negative ? 1u : 0u)};
+    if (!negative || i == 1) return intern(t, probe, no_items, negative ? text : text + i);
+    char *canonical = malloc(probe.length);
+    if (!canonical) { t->failed = true; return 0; }
+    canonical[0] = '-';
+    memcpy(canonical + 1, text + i, digits);
+    TcTerm number = intern(t, probe, no_items, canonical);
+    free(canonical);
+    return number;
+}
+
+/* Compare (a + b) and (c + d) by subtracting one decimal place at a time.
+ * The signed remainder at each place is between -9 and 9. Its highest
+ * nonzero place determines the sign since all the lower places together
+ * are smaller. Thus the carry stays small even for two unbounded sums.
+ * A missing addend (term 0) stands for the integer zero. */
+typedef struct {
+    uint64_t magnitude;
+    uint32_t first, past;
+    int sign;
+} IntegerDigits;
+
+static IntegerDigits integer_digits(const TcTerms *t, TcTerm term) {
+    if (!term) return (IntegerDigits){0};
+    TcNode n = term_node(t, term);
+    if (n.kind == TC_BIG_INTEGER) {
+        bool neg = t->byte[n.start] == '-';
+        return (IntegerDigits){0, n.start + (neg ? 1u : 0u), n.start + n.length, neg ? -1 : 1};
+    }
+    uint64_t mag = (uint64_t)n.value;
+    return (IntegerDigits){n.value < 0 ? 0 - mag : mag, 0, 0, n.value < 0 ? -1 : 1};
+}
+
+static bool has_digit(IntegerDigits n) { return n.magnitude || n.first < n.past; }
+
+static int take_digit(const TcTerms *t, IntegerDigits *n) {
+    if (n->first < n->past) {
+        --n->past;
+        return n->sign * (t->byte[n->past] - '0');
+    }
+    int value = n->sign * (int)(n->magnitude % 10);
+    n->magnitude /= 10;
+    return value;
+}
+
+static int integer_order(const TcTerms *t, TcTerm a, TcTerm b, TcTerm c, TcTerm d) {
+    IntegerDigits x = integer_digits(t, a), y = integer_digits(t, b);
+    IntegerDigits u = integer_digits(t, c), v = integer_digits(t, d);
+    int carry = 0, sign = 0;
+    while (has_digit(x) || has_digit(y) || has_digit(u) || has_digit(v)) {
+        int column = carry + take_digit(t, &x) + take_digit(t, &y) - take_digit(t, &u) - take_digit(t, &v);
+        if (column % 10) sign = column < 0 ? -1 : 1;
+        carry = column / 10;
+    }
+    return carry ? (carry < 0 ? -1 : 1) : sign;
+}
+
 TcTerm tc_local(TcTerms *t, uint32_t index) { return leaf(t, TC_LOCAL, index, false); }
 TcTerm tc_unknown(TcTerms *t, uint32_t index) { return leaf(t, TC_UNKNOWN, index, false); }
 TcTerm tc_binding(TcTerms *t, int64_t operation) {
@@ -335,6 +422,7 @@ uint32_t tc_index(const TcTerms *t, TcTerm id) { return (uint32_t)tc_value(t, id
 void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
     const TcNode *n = node_of(t, id);
     switch ((TcKind)n->kind) {
+    case TC_BIG_INTEGER:
     case TC_SYMBOL:  fwrite(t->byte + n->start, 1, n->length, out); return;
     case TC_INTEGER: fprintf(out, "%lld", (long long)n->value); return;
     case TC_LOCAL:   fprintf(out, "$%lld", (long long)n->value); return;
@@ -1227,32 +1315,24 @@ static bool store_check_holds(Explorer *x, TcCheck c, uint32_t base, TcTerm patt
  * when the two sides do not unify (two ground terms: when they are two
  * terms).  < and <= hold when both sides are integers in that order; a side
  * that is no integer (an unknown, which some solution makes a symbol, or any
- * other term) fails them.  A sum written (+ A B) is computed exactly: its
- * value, and how it left the 64-bit range (-1 below, 1 above, by less than
- * 2^64, its value then the sum wrapped), so that two such values compare as
- * the integers they are. */
-typedef struct { int wrap; int64_t value; } GuardInteger;
+ * other term) fails them. Each side is an integer or a rule-written sum. */
+typedef struct { TcTerm first, second; } GuardInteger;
 
 /* The integer a term walks to: false when it is no integer. */
-static bool guard_integer_term(const Explorer *x, TcTerm term, uint32_t base, int64_t *value) {
-    TcNode n = term_node(x->terms, walk(x->terms, &x->solver, term, base));
-    if (n.kind != TC_INTEGER) return false;
-    *value = n.value;
-    return true;
+static bool guard_integer_term(const Explorer *x, TcTerm term, uint32_t base, TcTerm *value) {
+    *value = walk(x->terms, &x->solver, term, base);
+    TcKind kind = tc_kind(x->terms, *value);
+    return kind == TC_INTEGER || kind == TC_BIG_INTEGER;
 }
 
 static bool guard_integer(const Explorer *x, TcTerm operand, uint32_t base, GuardInteger *out) {
     if (!written_sum(x->terms, operand)) {
-        out->wrap = 0;
-        return guard_integer_term(x, operand, base, &out->value);
+        out->second = 0;
+        return guard_integer_term(x, operand, base, &out->first);
     }
     TcNode n = term_node(x->terms, operand);
-    int64_t a = 0, b = 0;
-    if (!guard_integer_term(x, term_item(x->terms, n.start + 1), base, &a) ||
-        !guard_integer_term(x, term_item(x->terms, n.start + 2), base, &b))
-        return false;
-    out->wrap = __builtin_add_overflow(a, b, &out->value) ? (a > 0 ? 1 : -1) : 0;
-    return true;
+    return guard_integer_term(x, term_item(x->terms, n.start + 1), base, &out->first) &&
+           guard_integer_term(x, term_item(x->terms, n.start + 2), base, &out->second);
 }
 
 static bool guard_holds(Explorer *x, TcCheck c, uint32_t base) {
@@ -1269,8 +1349,7 @@ static bool guard_holds(Explorer *x, TcCheck c, uint32_t base) {
     }
     GuardInteger a = {0, 0}, b = {0, 0};
     if (!guard_integer(x, c.left, base, &a) || !guard_integer(x, c.right, base, &b)) return false;
-    int order = a.wrap != b.wrap ? (a.wrap < b.wrap ? -1 : 1)
-              : a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+    int order = integer_order(x->terms, a.first, a.second, b.first, b.second);
     return c.kind == TC_CHECK_LESS ? order < 0 : order <= 0;
 }
 
@@ -3592,10 +3671,22 @@ static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurr
     void *cursor = NULL;
     bool read_premise = premises && leg >= r->takes;
     uint32_t index = read_premise ? leg - r->takes : 0;
+    /* A later obligation can suggest an instance of a parameter shared
+     * with this one. It is still checked in its original position. */
+    TcTerm later = 0;
+    if (read_premise && !tc_ground(x->terms, probe) && index + 1 < r->reads) {
+        size_t start = x->solver.build_len;
+        for (uint32_t j = index + 1; j < r->reads; ++j) {
+            TcTerm form = resolve(x->terms, &x->solver, pattern_at(&x->program, r, r->takes + j), 0);
+            if (!form || !build_push(&x->solver, form)) return TC_DECIDED_NO_MEMORY;
+        }
+        later = build_make(x->terms, &x->solver, start);
+        if (!later) return TC_DECIDED_NO_MEMORY;
+    }
     uint64_t remaining = x->budget.limit - x->budget.spent;
     bool keeps_bindings = false;
     TcStoreStatus status = tc_open_firing_cursor(&x->store, x->terms, probe, read_premise, index,
-                                                 &cursor, &remaining, &keeps_bindings);
+                                                 &cursor, &remaining, &keeps_bindings, later);
     x->budget.spent = x->budget.limit - remaining;
     if (read_premise && status == TC_STORE_END) return TC_DECIDED_DECLINED;
     if (status != TC_STORE_READY) return store_decision(status);
@@ -3619,7 +3710,10 @@ static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurr
             status = import_atom((void *)store, &scope, terms, at, &atom);
         }
         if (status != TC_STORE_READY) { undo(&x->solver, before); result = store_decision(status); break; }
-        if (atom == tried) { undo(&x->solver, before); continue; }   /* another copy of it */
+        if (atom == tried && !(read_premise && x->program.proof_alternatives)) {
+            undo(&x->solver, before);
+            continue;
+        }
         tried = atom;
         if (keeps_bindings || unify(x, pattern, 0, atom, 0)) {
             selected[leg] = at;
@@ -3634,6 +3728,101 @@ static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurr
     }
     close(cursor);
     return result;
+}
+
+static TcDecision common_in(Explorer *x, TcTerm input, uint32_t caller_locals,
+                            TcTerm pattern, uint32_t rule_locals, TcTerm *result) {
+    TcStoredRule joint = {.locals = caller_locals + rule_locals};
+    TcDecision status = TC_DECIDED_NO_MEMORY;
+    /* A caller can have unresolved unknowns from an earlier match.
+     * Fresh variables for the rule start beyond all of those. */
+    uint32_t unknowns = max_unknown(x->terms, input);
+    if (frame(x, 0, &joint) && reserve_unknowns(&x->solver, unknowns) && x->solver.unknown) {
+        memset(x->solver.unknown, 0, unknowns * sizeof(*x->solver.unknown));
+        if (unify_scoped(x->terms, &x->solver, &x->budget, input, 0, pattern, caller_locals)) {
+            TcTerm value = resolve(x->terms, &x->solver, input, 0);
+            if (value) {
+                if (tc_ground(x->terms, value)) { *result = value; status = TC_DECIDED_ADMITTED; }
+                else status = TC_DECIDED_INTERRUPTED;
+            }
+        } else if (!x->solver.failed && !x->terms->failed) {
+            status = x->solver.incomplete ? TC_DECIDED_INTERRUPTED : TC_DECIDED_DECLINED;
+        }
+    }
+    return status;
+}
+
+TcDecision tc_common_input(TcTerms *terms, TcTerm input, uint32_t caller_locals,
+                           TcTerm pattern, uint32_t rule_locals, TcTerm *result, uint64_t *remaining) {
+    *result = 0;
+    if (!*remaining || caller_locals > UINT32_MAX - rule_locals) return TC_DECIDED_INTERRUPTED;
+    Explorer x = {.terms = terms, .budget = {.limit = *remaining}};
+    TcDecision status = common_in(&x, input, caller_locals, pattern, rule_locals, result);
+    *remaining = x.budget.limit - x.budget.spent;
+    explorer_free(&x);
+    return status;
+}
+
+static TcDecision suggested_in(Explorer *x, TcTerm input, uint32_t locals,
+                               TcTerm values, uint32_t width, const TcTerm *stream, uint64_t index,
+                               TcTerm *result) {
+    bool *used = calloc(locals ? locals : 1, sizeof(*used));
+    if (!used) return TC_DECIDED_NO_MEMORY;
+    TcStoredRule request = {.locals = locals};
+    TcDecision status = TC_DECIDED_NO_MEMORY;
+    if (!locals_in(x->terms, input, used, locals, true)) status = TC_DECIDED_INTERRUPTED;
+    else if (frame(x, 0, &request)) {
+        uint32_t left = 0;
+        for (uint32_t slot = 0; slot < locals; ++slot) left += used[slot];
+        /* Enumerate a finite author's list by mixed radix and an open
+         * stream by diagonals. Both supply each used local exactly once. */
+        for (uint32_t slot = 0; slot < locals; ++slot) {
+            if (!used[slot]) continue;
+            --left;
+            TcTerm choice;
+            if (stream) {
+                choice = stream[left ? tc_split_rank(&index) : index];
+                if (!left) index = 0;
+                if (!choice) { status = TC_DECIDED_DECLINED; break; }
+            } else {
+                choice = tc_item(x->terms, values, 1 + (uint32_t)(index % (width - 1)));
+                index /= width - 1;
+            }
+            if (!assign(&x->solver, true, slot, choice)) break;
+        }
+        if (x->solver.failed) status = TC_DECIDED_NO_MEMORY;
+        else if (index || status == TC_DECIDED_DECLINED) status = TC_DECIDED_DECLINED;
+        else {
+            *result = resolve(x->terms, &x->solver, input, 0);
+            status = *result ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
+        }
+    }
+    free(used);
+    return status;
+}
+
+TcDecision tc_suggested_input(TcTerms *terms, TcTerm input, uint32_t locals,
+                              TcTerm values, uint64_t index, TcTerm *result, uint64_t *remaining) {
+    *result = 0;
+    uint32_t width = tc_length(terms, values);
+    if (width < 2 || !tc_ground(terms, values)) return TC_DECIDED_DECLINED;
+    if (!*remaining) return TC_DECIDED_INTERRUPTED;
+    --*remaining;
+    Explorer x = {.terms = terms};
+    TcDecision status = suggested_in(&x, input, locals, values, width, NULL, index, result);
+    explorer_free(&x);
+    return status;
+}
+
+TcDecision tc_diagonal_input(TcTerms *terms, TcTerm input, uint32_t locals, const TcTerm *values,
+                             uint64_t rank, TcTerm *result, uint64_t *remaining) {
+    *result = 0;
+    if (!*remaining) return TC_DECIDED_INTERRUPTED;
+    --*remaining;
+    Explorer x = {.terms = terms};
+    TcDecision status = suggested_in(&x, input, locals, 0, 0, values, rank, result);
+    explorer_free(&x);
+    return status;
 }
 
 static TcDecision firings_ready(Explorer *x, const TcStoredRule *r, TcOccurrence *selected,

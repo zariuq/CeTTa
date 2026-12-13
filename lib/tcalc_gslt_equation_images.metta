@@ -420,10 +420,15 @@
             ($other $other))))
         ($other (TransportPending equation-endpoints $other))))))
 
+; Read proof syntax as data. A reverse equation edge has the same
+; spelling as a list operation in the host language.
+(: gslt:transport-theory-computation (-> %Undefined% Atom %Undefined% %Undefined%))
 (= (gslt:transport-theory-computation $map $claim $profile)
    (gslt:transport-theory-computation-in $map $claim relations relations $profile))
+(: gslt:transport-theory-computation-in (-> %Undefined% Atom %Undefined% %Undefined% %Undefined% %Undefined%))
 (= (gslt:transport-theory-computation-in $map $claim $source-relations $target-relations $profile)
-   (gslt:transport-computation-in equation $map $claim $source-relations $target-relations $profile))
+   (let $body (gslt:computation-input $claim)
+     (gslt:transport-computation-in equation $map $body $source-relations $target-relations $profile)))
 
 ; A computed judgment's declaration supplies its mode and producer site.
 ; Temporary observer rules can move the producer without moving the mode.

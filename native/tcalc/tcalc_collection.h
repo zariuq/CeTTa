@@ -13,8 +13,14 @@ typedef struct {
     size_t length, capacity;
     bool advance;
     bool needs_formation;
+    TcTerm selection;  /* optional exact branch sequence for replay */
 } TcCollectionSearch;
 typedef struct { TcTerm head, part, before, after, selection; } TcCollectionCut;
+
+/* Can a positional comparison account for the collection structure of
+ * both patterns? A negative answer keeps the search for instances open. */
+TcDecision tc_positional_patterns(const TcTerms *terms, const ProgramView *program, TcTerm first,
+                                   TcTerm second, uint64_t *remaining);
 
 /* A pure choice of views of a ground subject. Pattern children select in
  * order. A bag consumes a selected occurrence, a set may retain it, and a
@@ -23,6 +29,9 @@ typedef struct { TcTerm head, part, before, after, selection; } TcCollectionCut;
 TcDecision tc_collection_next(TcTerms *terms, TcCollectionSearch *search, TcTerm pattern,
                               TcTerm subject, const ProgramView *program, const TcSortEntry *opened, size_t openings,
                               TcTerm *view, uint64_t *remaining);
+/* The successive decisions of a pattern, including choices between
+ * equal occurrences. Determined positions take no space. */
+TcTerm tc_collection_choices(TcTerms *terms, const TcCollectionSearch *search);
 void tc_collection_search_free(TcCollectionSearch *search);
 TcCollectionKind tc_builtin_collection_kind(const TcTerms *terms, TcTerm head);
 const TcCollectionLaw *tc_collection_law(const TcCollectionLaw *laws, size_t count, TcTerm head);
@@ -35,6 +44,10 @@ TcDecision tc_collection_cut_next(TcTerms *terms, TcCollectionSearch *search, Tc
 TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollectionLaw *law,
                                 TcTerm selection, TcCollectionCut *cut,
                                   uint64_t *remaining);
+
+/* A conservative structural fact over an immutable graph of proof operands.
+ * The caller owns the returned array, indexed by term id. */
+uint8_t *tc_carrier_free_terms(const TcTerms *terms);
 
 /* Apply the presentation's value laws throughout a term. In a made term a
  * rest splices a value of the same carrier. Sort sets only after their

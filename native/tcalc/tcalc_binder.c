@@ -1,5 +1,6 @@
 #include "tcalc_binder.h"
 #include "tcalc_records.h"
+#include "tcalc_term_memo.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -188,8 +189,6 @@ static inline bool information(TcBinder *binder, TcTerm term, TermInfo *out) {
     return true;
 }
 
-typedef struct { uint64_t key; TcTerm value; } BindingMemo;
-
 typedef struct {
     TcBinder *binder;
     TcTerm replacement;
@@ -197,35 +196,8 @@ typedef struct {
     const TcBinderImage *image;
     uint32_t images;
     bool scoped, missing;
-    BindingMemo *memo;
-    size_t capacity, used;
+    TcTermMemo memo;
 } BinderEdit;
-
-static BindingMemo *memo_slot(BindingMemo *table, size_t capacity, uint64_t key) {
-    uint64_t mixed = (key ^ (key >> 29)) * UINT64_C(0x9e3779b97f4a7c15);
-    size_t slot = (size_t)(mixed ^ (mixed >> 33)) & (capacity - 1);
-    while (table[slot].value && table[slot].key != key) slot = (slot + 1) & (capacity - 1);
-    return table + slot;
-}
-
-static void remember(BinderEdit *edit, uint64_t key, TcTerm value) {
-    if (!value) return;
-    if ((edit->used + 1) * 2 >= edit->capacity) {
-        size_t cap = edit->capacity ? edit->capacity * 2 : 128;
-        BindingMemo *table = calloc(cap, sizeof *table);
-        if (!table) return;
-        for (size_t i = 0; i < edit->capacity; ++i) {
-            BindingMemo item = edit->memo[i];
-            if (item.value) *memo_slot(table, cap, item.key) = item;
-        }
-        free(edit->memo);
-        edit->memo = table;
-        edit->capacity = cap;
-    }
-    BindingMemo *slot = memo_slot(edit->memo, edit->capacity, key);
-    if (!slot->value) ++edit->used;
-    *slot = (BindingMemo){key, value};
-}
 
 static TcTerm edit_term(BinderEdit *edit, TcTerm term, uint32_t depth);
 
@@ -233,7 +205,7 @@ TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount) {
     if (!amount) return value;
     BinderEdit edit = {.binder = binder, .amount = amount};
     TcTerm result = edit_term(&edit, value, 0);
-    free(edit.memo);
+    free(edit.memo.slots);
     return result;
 }
 
@@ -263,7 +235,7 @@ static TcTerm edit_term(BinderEdit *edit, TcTerm term, uint32_t depth) {
             result = term;
             if (info.loose > depth) {
                 uint64_t key = ((uint64_t)term << 32) | depth;
-                result = edit->capacity ? memo_slot(edit->memo, edit->capacity, key)->value : 0;
+                result = tc_memo_get(&edit->memo, key);
                 if (!result) {
                     const TcNode node = t->node[term];
                     TcBinderTag tag = tc_binder_tag(t, term);
@@ -277,7 +249,7 @@ static TcTerm edit_term(BinderEdit *edit, TcTerm term, uint32_t depth) {
                         else if (i == depth) result = tc_binder_shift(binder, edit->replacement, depth);
                         else result = index_term(t, head, i - 1);
                         if (!result) return 0;
-                        remember(edit, key, result);
+                        tc_memo_put(&edit->memo, key, result);
                     } else {
                         if (node.length < 2 || (tag == TC_BINDER_LAMBDA && depth == UINT32_MAX) ||
                             arguments > SIZE_MAX - node.length) return 0;
@@ -315,7 +287,7 @@ static TcTerm edit_term(BinderEdit *edit, TcTerm term, uint32_t depth) {
                                 : tc_expression(t, args, node.length);
                 if (!result) return 0;
             }
-            remember(edit, ((uint64_t)f->term << 32) | f->depth, result);
+            tc_memo_put(&edit->memo, ((uint64_t)f->term << 32) | f->depth, result);
             arguments = f->output;
             --used;
             term = 0;
@@ -329,7 +301,7 @@ TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument) {
     if (cached->body == body && cached->argument == argument && cached->result) return cached->result;
     BinderEdit edit = {.binder = binder, .replacement = argument};
     TcTerm result = edit_term(&edit, body, 0);
-    free(edit.memo);
+    free(edit.memo.slots);
     if (result) *cached = (Substitution){body, argument, result};
     return result;
 }
@@ -338,7 +310,7 @@ TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, Tc
     if (!index) return tc_binder_substitute(binder, body, argument);
     BinderEdit edit = {.binder = binder, .replacement = argument};
     TcTerm result = edit_term(&edit, body, index);
-    free(edit.memo);
+    free(edit.memo.slots);
     return result;
 }
 
@@ -346,7 +318,7 @@ TcDecision tc_binder_substitute_scope(TcBinder *binder, TcTerm body, const TcBin
                                       uint32_t count, TcTerm *result) {
     BinderEdit edit = {.binder = binder, .image = image, .images = count, .scoped = true};
     *result = edit_term(&edit, body, 0);
-    free(edit.memo);
+    free(edit.memo.slots);
     if (edit.missing) return TC_DECIDED_DECLINED;
     return *result ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
 }

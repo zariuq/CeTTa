@@ -34,7 +34,7 @@ Module LocalPremises {
   Theory EscapeResult() {
     Core()
     Rewrites {
-      InvalidResult . b:Term, r:Term | b ~> r |- "Ask"(^.b) ~> r;
+      LeaveScope . b:Term, r:Term | b ~> r |- "Ask"(^.b) ~> r;
     }
   }
   -- BinderControls.binderLanguage, with a named binder on each side.

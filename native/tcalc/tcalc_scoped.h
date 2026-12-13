@@ -26,6 +26,10 @@ struct tr_ctx;
 uint32_t tc_scoped_template(TcTerms *terms, struct tr_ctx *context, TcTerm term);
 TcTerm tc_scoped_value(TcTerms *terms, struct tr_ctx *context, uint32_t term);
 
+/* Read a closed term from a fresh context containing only its subterms,
+ * entered in child-before-parent order. No stack space depends on depth. */
+TcTerm tc_scoped_table_value(TcTerms *terms, struct tr_ctx *context, uint32_t root);
+
 /* Inverse of opening a binder at a fresh name. The result is one
  * abstraction over that name, with inner binders left in scope. */
 TcTerm tc_scoped_abstract(TcTerms *terms, TcTerm name, TcTerm body);

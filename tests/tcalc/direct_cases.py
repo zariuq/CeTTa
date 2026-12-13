@@ -113,6 +113,14 @@ TYPED_ENTRIES = {
 
 
 CASES = {
+    "module/LeanKernel": Case(
+        "E-SPINE",
+        '(prove ("Pair" ("Expr") ("Exprs")) ("e.spine" ("e.app" ("e.sort" ("lv.zero")) '
+        '("e.bvar" ("nat.z"))) ("es.nil")) ~> ("pr.mk" ("Expr") ("Exprs") ("e.sort" ("lv.zero")) '
+        '("es.cons" ("e.bvar" ("nat.z")) ("es.nil"))))',
+        refused='(prove ("Pair" ("Expr") ("Exprs")) ("e.spine.k" ("bool.f") ("e.sort" ("lv.zero")) '
+                '("es.nil")) ~> ("pr.mk" ("Exprs") ("Expr") ("es.nil") ("e.sort" ("lv.zero"))))',
+        citations=("E-SPINE-K-APP", "E-SPINE-K-OTHER")),
     # Give a citation even when computation alone would prove the equation.
     "module/BinaryCollectionJoin": conversion("Monoid:equation:1", "Item",
         '("Word" ((Free "Item") "x") ("One"))', '((Free "Item") "x")', explicit=True),
@@ -170,6 +178,27 @@ CASES = {
         '~> ("Result" ("Nu" (x. ("Nu" (y. ("Packed" y x)))))))',
         refused='(prove "Proc" ("Start" ("Nu" (x. ("Nu" (y. ("Packed" y x)))))) '
         '~> ("Result" ("Nu" (x. ("Nu" (y. ("Packed" x y)))))))'),
+    # The agenda strategy requires premises of the form Proves(p) ~> Yes.
+    # The unrestricted rule can also ask for a step between propositions.
+    "fixtures/modules/control/refused_agenda_bad_premise": Case(
+        "Bad", '(prove "Judgment" ("Proves" ("P")) ~> ("Yes"))',
+        premise='(step "Prop" ("P") ("P"))'),
+    "fixtures/argument_search": Case(
+        "ChooseArgument", '(prove "Prop" ("Argument" ("C")) ~> ("Yes"))',
+        citations=("ChooseArgument", "Beta")),
+    "fixtures/sort_scope": Case(
+        "Apply", '(prove "Item" ("Map" ("Item") ("Red") (a. ("Id" ("Item") a))) ~> ("Red"))',
+        refused='(prove "Item" ("Map" ("Item") ("Red") (a. ("Id" ("Item") ("Red")))) ~> ("Red"))'),
+    "fixtures/scoped_equations": Case(
+        "Agree", '(prove "T" ("Same" ("Bind" (x. x)) ("Bind" (y. y))) ~> ("Bind" (w. w)))',
+        refused='(prove "T" ("Same" ("Bind" (x. x)) ("Bind" (y. ("A")))) ~> ("Bind" (w. w)))'),
+    "fixtures/scoped_guards": Case(
+        "Mixed", '(prove "T" ("Mix" (x. (y. ("Pair" x y)))) ~> ("Send" (u. (v. ("Pair" v u)))))',
+        '(relation-table "both" (sorts "T") (tuple ("Pair" ("Nu" (u. ("Pair" u u))) ("Send" (v. (w. ("Pair" v w)))))))',
+        '(prove "T" ("Mix" (x. (y. ("Pair" x ("A"))))) ~> ("Send" (u. (v. ("Pair" v u)))))'),
+    "fixtures/spine_calls": Case(
+        "Later", '(prove "T" ("Keep" (x. (y. y))) ~> ("A"))',
+        refused='(prove "T" ("Keep" (x. (y. x))) ~> ("A"))', citations=("Later", "Return", "Agree")),
     "fixtures/scoped_premises": Case(
         "Request", '(prove "State" ("InName" (a. ("InValue" (b. ("Want" a b))))) '
         '~> ("InName" (a. ("InValue" (b. ("Done" a b))))))', '(relation-table "Enabled" (sorts) (tuple))'),
@@ -205,11 +234,15 @@ CASES = {
         refused='(prove "Term" ("Eligible") ~> ("A"))', citations=("Select", "Offer", "Pass")),
     "fixtures/modules/control/refused_agenda_unbound": Case(
         "Cut", '(prove "Judgment" ("Proves" ((Free "Ctx") "g") ("P")) ~> ("Yes"))', negative_only=True),
-    # In a step premise y is a free name. Existential search is an additional
-    # observation in the logic interpreter.
+    # A free bag can now be supplied by a child. This theory has no rule
+    # that can step from a bag, so the resulting proof question fails.
+    "fixtures/modules/gslt/refused_premise_shape": Case(
+        "Open", '(prove "T" ("F" ("Zero")) ~> ("Zero"))', negative_only=True),
+    # The intermediate node is supplied by the first premise.
     "fixtures/modules/logic/RelationalLogic": Case(
-        "PathBase", '(prove "Prop" ("Path" ("A") ("B")) ~> ("Yes"))',
-        refused='(prove "Prop" ("Path" ("A") ("C")) ~> ("Yes"))', citations=("PathBase", "EdgeAB")),
+        "PathStep", '(prove "Prop" ("Path" ("A") ("C")) ~> ("Yes"))',
+        refused='(prove "Prop" ("Path" ("A") ("X")) ~> ("Yes"))',
+        citations=("PathStep", "EdgeAB", "PathBase", "EdgeBC")),
     "fixtures/modules/control/refused_eval_has_step": Case(
         "App", '(prove "Term" ("App" ("Ok") ("Ok")) ~> ("Ok"))', negative_only=True),
     "fixtures/modules/gslt/refused_rewrite_binder_premise": Case(
@@ -220,6 +253,9 @@ CASES = {
         '("MapList" ((Free "Type") "B") ((Free "Type") "B") (z. z) ("lnil" ((Free "Type") "B"))) '
         '~> ("lnil" ((Free "Type") "B")))'),
     "module/LeanLogic": variable(),
+    "module/OpenTheory": Case("Check", '(derive (check ("NoNames") ("Nothing") '
+        '("Single" ("Proven" ("Add" ("Var" ((Free "Name") "p") ("Bool")) ("Nil")) '
+        '("Var" ((Free "Name") "p") ("Bool"))))) (shared))', citations=("Variable","Assume")),
     "module/LeanLogicFixtures": Case("LevelZero", '(derive level ("lean:zero") ("lean:zero"))'),
     "module/LeanLogicFormationBlindWitness": Case("LevelOne", '(derive level ("lean:succ" ("lean:zero")) ("lean:succ" ("lean:zero")))'),
     "module/IndexedNatVecAppend": Case("AddSucc", '(prove "Nat" ("Add" ("Succ" ("Zero")) ("Zero")) '
@@ -245,7 +281,6 @@ EQUATION = "an equation needs a scoped formation"
 CAPTURE = "a rewrite needs a declared capture at every occurrence"
 SCOPE = "undeclared binder dependency"
 REFUSALS = {
-    "control/refused_agenda_bad_premise": ("lowering", FORMATION, '"Bad"'),
     "control/refused_sort_mismatch": ("lowering", FORMATION, '"Bad"'),
     "gslt/AllOk": ("lowering", "a rule index is outside its binder", '("BoundOk" (0 0))'),
     "gslt/Chains": ("lowering", "application needs a function type", '("Opaque" ("g" "Term"))'),
@@ -261,7 +296,6 @@ REFUSALS = {
         "reader", "the telescope repeats a name or shadows a family or constructor", '("Cons" "Zero")'),
     "gslt/refused_not_instance": ("reader", "an argument that is not an instance of its parameter's theory",
                                   '("NotInstance.Processes" "n" "NotInstance.Names")'),
-    "gslt/refused_premise_shape": ("lowering", SCOPE, '("Open" "r")'),
     "gslt/refused_rest_of_result": ("lowering", CAPTURE, '("Lose" "Lose")'),
     "gslt/refused_rewrite_binder_scope": ("lowering", CAPTURE, '("Exchange" "Exchange")'),
     "gslt/refused_rewrite_binder_sort": ("lowering", "a rewrite binder argument has the wrong sort",
@@ -272,8 +306,4 @@ REFUSALS = {
 }
 
 # Unresolved readings stay visible, separate from the deliberate refusals.
-GAPS = {
-    "module/LeanKernel": ("presentation", FORMATION, '"E-SPINE-K-OTHER"',
-                          "pr.mk expects Val, its arguments have sorts Expr and Exprs"),
-
-}
+GAPS = {}

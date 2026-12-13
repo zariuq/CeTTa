@@ -8,6 +8,9 @@
 typedef struct { const TcSortEntry *name; size_t count; } TcOpenScope;
 typedef struct { TcSortEntry *entry; size_t count, capacity; } TcInferredScope;
 
+/* A value has a checked sort only after every field checked in this replay. */
+typedef struct TcFormationTable { TcTerm *sort; size_t count; } TcFormationTable;
+
 const TcContextPort *tc_port(const ProgramView *program, TcTerm head, uint32_t port, bool equational);
 const TcConstructor *tc_constructor(const ProgramView *program, TcTerm head);
 bool tc_telescope_field(const TcTerms *terms, TcTerm telescope, TcTerm *domain, TcTerm *abstraction);
@@ -18,6 +21,10 @@ TcDecision tc_constructor_type_at(TcTerms *terms, const TcConstructor *construct
 TcTerm tc_formation_sort(TcTerms *terms, const ProgramView *program, TcTerm value,
                         const TcSortEntry *opened, size_t openings);
 TcTerm tc_element_sort(const TcTerms *terms, const ProgramView *program, TcTerm head);
+/* An occurrence of a variadic abstraction supplies the number of binders. */
+bool tc_variadic_arrow(const TcTerms *terms, TcTerm type);
+TcDecision tc_block_type(TcTerms *terms, TcTerm type, TcTerm block, TcTerm *body_type,
+                         uint64_t *remaining);
 /* With no argument, the range is read under a binder. With an argument,
  * the range is instantiated in the caller's scope. */
 TcDecision tc_function_scope(TcTerms *terms, TcBinder **binder, TcTerm type, TcTerm argument,
@@ -35,7 +42,7 @@ TcDecision tc_telescope_formed(TcTerms *terms, const ProgramView *program, TcTer
 TcDecision tc_goal_scope(TcTerms *terms, const ProgramView *program, TcGoal goal,
                          TcInferredScope *opened, uint64_t *remaining);
 TcTerm tc_free_name(const TcTerms *terms, TcTerm value);
-TcDecision tc_fresh_in(TcTerms *terms, const ProgramView *program, TcTerm name, TcTerm value,
+TcDecision tc_fresh_in(TcTerms *terms, const ProgramView *program, TcTerm name, bool literal, TcTerm value,
                         TcTerm sort, TcOpenScope scope, uint64_t *remaining);
 TcDecision tc_check_contextual_templates(TcTerms *terms, const ProgramView *program, uint32_t *bad_rule);
 

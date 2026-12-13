@@ -17,7 +17,9 @@ typedef struct {
     uint64_t answer_revision;
     TcPremiseRelation relation;
     TcInternalPolicy internal;
-    bool visited, settled, pending;
+    TcPlaces places;
+    size_t input_prefix;
+    bool visited, settled, pending, generating;
 } Demand;
 
 struct TcPremiseTable {
@@ -26,6 +28,9 @@ struct TcPremiseTable {
     uint64_t answer_revision;
     bool with_premises[TC_EDGE_RELATIONS];
     bool unresolved, has_paths;
+    TcTermSupply *supply;
+    size_t input_prefix;
+    bool generating;
 };
 
 static void *grow(void *items, size_t *capacity, size_t item_size) {
@@ -367,7 +372,7 @@ TcDecision tc_check_relation_fact(const TcTerms *terms, const ProgramView *progr
 
 TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
                         TcContextMove move, const TcContextSelector *place) {
-    size_t tail = move.cut ? 2 : 1;
+    size_t tail = 1u + (move.cut != 0) + (move.choices != 0);
     if (move.depth > UINT32_MAX - tail || move.depth > SIZE_MAX / sizeof(TcTerm) - tail) return 0;
     size_t length = move.depth + tail;
     TcTerm small[8];
@@ -382,7 +387,8 @@ TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
         }
         ports[i + 1] = port;
     }
-    if (move.cut) ports[length - 1] = move.cut;
+    if (move.cut) ports[move.depth + 1] = move.cut;
+    if (move.choices) ports[length - 1] = move.choices;
     TcTerm address = tc_expression(terms, ports, (uint32_t)length);
     if (ports != small) free(ports);
     TcStoredRule rule = program->rule[move.rule];
@@ -397,10 +403,16 @@ TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
 TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
                                    TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
                                    size_t *request, size_t *answers) {
-    /* A declared equation is generated from literal premise proofs.
-     * The same source can have more rewrite answers when a different
-     * caller permits conversion at recursive premise boundaries. */
-    if (relation == TC_EQUATION_EDGE || relation == TC_EQUIVALENCE) internal = TC_INTERNAL_PRESENTATION;
+    return tc_request_at(terms, table, sort, source, scope, relation, internal, TC_DECLARED_PLACES,
+                         request, answers);
+}
+
+TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
+                            TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
+                            TcPlaces places, size_t *request, size_t *answers) {
+    /* A request only sees answers already proved. A cycle without a
+     * first answer therefore contributes no evidence to the table. */
+    internal = tc_premise_policy(internal, relation == TC_EQUATION_EDGE || relation == TC_EQUIVALENCE);
     TcTerm sorts = scope.count ? scope_sorts(terms, scope) : 0;
     if (scope.count && !sorts) return TC_STORE_NO_MEMORY;
     TcTerm closed = close_scope(terms, source, scope);
@@ -409,7 +421,7 @@ TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm s
     for (size_t i = 0; i < table->count; ++i) {
         Demand *entry = &table->demand[i];
         if (entry->closed_source != closed || entry->closed_sort != closed_sort || entry->sorts != sorts ||
-            entry->relation != relation || entry->internal != internal) continue;
+            entry->relation != relation || entry->internal != internal || entry->places != places) continue;
         *request = i;
         *answers = entry->answers;
         return TC_STORE_READY;
@@ -431,7 +443,7 @@ TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm s
     if (relation >= TC_EDGE_RELATIONS) table->has_paths = true;
     table->demand[*request] = (Demand){.sort = sort, .source = source, .closed_source = closed, .closed_sort = closed_sort,
                                      .sorts = sorts, .opened = opened, .openings = scope.count,
-                                     .relation = relation, .internal = internal};
+                                     .relation = relation, .internal = internal, .places = places};
     return TC_STORE_READY;
 }
 
@@ -457,6 +469,21 @@ void tc_premise_unresolved(TcPremiseTable *table) {
     table->unresolved = true;
 }
 
+/* An open family requests another finite prefix. It stays runnable even
+ * when no answer has been added since the last round. The proposal pass
+ * at prefix zero is always tried before any generated assignment. */
+TcStoreStatus tc_premise_values(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
+                                TcOpenScope scope, TcTerm goal, TcTerm later,
+                                TcTerm **values, size_t *count, uint64_t *remaining) {
+    table->unresolved = true;
+    table->generating = true;
+    *count = table->input_prefix;
+    TcDecision status = tc_term_prefix(terms, program, &table->supply, scope, goal, later,
+                                       *count, values, remaining);
+    if (status == TC_DECIDED_ADMITTED) return TC_STORE_READY;
+    return status == TC_DECIDED_NO_MEMORY ? TC_STORE_NO_MEMORY : TC_STORE_INTERRUPTED;
+}
+
 static bool answered(const Demand *demand, TcTerm value, TcTerm sort) {
     for (size_t i = 0; i < demand->answers; ++i)
         if (demand->answer[i].output == value && demand->answer[i].sort == sort) return true;
@@ -470,7 +497,8 @@ static bool remember(TcTerms *terms, const ProgramView *program, Demand *demand,
         if (!replies) return false;
         demand->answer = replies;
     }
-    TcTerm head = symbol(terms, demand->relation == TC_STEP_EDGE ? "step" : "equation-step");
+    TcTerm head = symbol(terms, demand->places == TC_COMPATIBLE_PLACES ? "compatible" :
+                        demand->relation == TC_STEP_EDGE ? "step" : "equation-step");
     TcTerm sorts = tc_encode_endpoint_sorts(terms, demand->sort, move.sort);
     TcTerm fields[] = {head, sorts, demand->source, move.value, 0};
     TcOpenScope scope = {demand->opened, demand->openings};
@@ -490,6 +518,9 @@ static bool remember(TcTerms *terms, const ProgramView *program, Demand *demand,
             if (!proof) return false;
         }
     }
+    if (program->proof_alternatives && proof)
+        for (size_t i = 0; i < demand->answers; ++i)
+            if (demand->answer[i].proof == proof) return true;
     demand->answer[demand->answers++] = (TcPremiseAnswer){statement, proof, move.value, move.sort};
     return true;
 }
@@ -512,6 +543,7 @@ void tc_premise_table_free(TcPremiseTable *table) {
         free(table->demand[i].answer);
         tc_reachability_free(table->demand[i].reach);
     }
+    tc_term_supply_free(table->supply);
     free(table->demand);
     free(table);
 }
@@ -523,7 +555,8 @@ size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request) {
 /* Revisit a request after growth of a relevant proof frontier. */
 static bool ready(const TcPremiseTable *table, size_t i) {
     const Demand *demand = &table->demand[i];
-    return !demand->settled && (!demand->visited || demand->answer_revision != table->answer_revision);
+    return !demand->settled && (!demand->visited || demand->generating ||
+                                demand->answer_revision != table->answer_revision);
 }
 
 static TcDecision visit_reachability(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
@@ -567,6 +600,8 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
     bool wakes_goals = !equation || table->has_paths;
     uint64_t revision = table->answer_revision;
     table->unresolved = false;
+    table->generating = false;
+    table->input_prefix = request.input_prefix;
     TcTerm input = request.source, type = request.sort;
     TcOpenScope scope = {request.opened, request.openings};
     TcDecision status = tc_formed_in(terms, program, input, type, scope, remaining);
@@ -578,13 +613,15 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
     if (status != TC_DECIDED_ADMITTED) return status;
     TcInterpretation local = *how;
     local.internal = request.internal;
-    TcContextMoves *moves = tc_labeled_moves_in(terms, program, &local, input, type, equation, witness, table, scope, remaining);
+    TcContextMoves *moves = tc_labeled_moves_in(terms, program, &local, input, type, equation,
+                                                  request.places, witness, table, scope, remaining);
     if (!moves) return TC_DECIDED_NO_MEMORY;
     for (size_t j = 0; j < moves->count; ++j) {
         TcContextMove move = moves->move[j];
         Demand *entry = &table->demand[i];
         if (!move.sort) move.sort = type;
-        if (answered(entry, move.value, move.sort)) continue;
+        if ((!program->proof_alternatives || !witness) &&
+            answered(entry, move.value, move.sort)) continue;
         const TcContextSelector *place = tc_move_place(moves, move);
         TcDecision target = move.formed ? TC_DECIDED_ADMITTED :
             tc_formed_in(terms, program, move.value, move.sort, scope, remaining);
@@ -592,8 +629,10 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
         if (target == TC_DECIDED_INTERRUPTED && *remaining) { table->unresolved = true; continue; }
         if (target != TC_DECIDED_ADMITTED) { status = target; break; }
         move.formed = true;
+        size_t prior = entry->answers;
+        if (!remember(terms, program, entry, move, place, witness)) { status = TC_DECIDED_NO_MEMORY; break; }
+        if (entry->answers == prior) continue;
         if ((wakes_goals && table->answer_revision == UINT64_MAX) ||
-            !remember(terms, program, entry, move, place, witness) ||
             (!i && first && !tc_record_move(first, move, place))) {
             status = TC_DECIDED_NO_MEMORY;
             break;
@@ -610,6 +649,11 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
         table->demand[i].visited = true;
         table->demand[i].settled = !table->with_premises[request.relation];
         table->demand[i].pending = table->unresolved;
+        table->demand[i].generating = table->generating;
+        if (table->generating) {
+            if (request.input_prefix == SIZE_MAX) return TC_DECIDED_INTERRUPTED;
+            table->demand[i].input_prefix = request.input_prefix + 1;
+        }
         table->demand[i].answer_revision = revision;
     }
     return status;

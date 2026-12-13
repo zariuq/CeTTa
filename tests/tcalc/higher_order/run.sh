@@ -3,9 +3,11 @@ set -eu
 test "$#" -eq 1 || test "$#" -eq 2
 cetta=$1
 fixtures=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-for source in binders undecided; do
+python3 -B "$fixtures/check_binder_labels.py" "$cetta"
+for source in binders integers undecided; do
     case $source in
         binders) outcome='(outcome (Answer (pair Right Left)) (Compare (lam ^0) (lam Constant)) (Copied (lam ^0)) Identical Normalized)' ;;
+        integers) outcome='(outcome (Answer (Pair -9223372036854775809 99999999999999999999) 9223372036854775808))' ;;
         undecided) outcome='' ;;
     esac
     for store in default native; do
@@ -23,6 +25,26 @@ for source in binders undecided; do
         fi
     done
 done
+status=0
+result=$("$cetta" --lang tcalc "$fixtures/oversized-count.tcalc" 2>&1) || status=$?
+test "$status" -eq 2
+printf '%s\n' "$result" | grep -Fq 'an occurrence count must fit a signed 64-bit integer'
+result=$("$cetta" --lang tcalc "$fixtures/integer-replies.tcalc")
+expected='(answer expose (arguments -9223372036854775809) (evidence 2))
+(evidence 1 literal (parents))
+(evidence 2 under (parents 1))
+(queried expose answered)
+(queried expose refused)
+(queried expose refused)'
+test "$result" = "$expected"
+result=$("$cetta" --lang tcalc "$fixtures/apartness.tcalc")
+expected='(queried apart answered)
+(queried apart refused)
+(queried other undecided)
+(queried scoped answered)
+(queried other answered)'
+test "$(printf '%s\n' "$result" | sed -n '/^(queried /p')" = "$expected"
+printf '%s\n' "$result" | grep -q '(instance 1 ("v" B))'
 result=$("$cetta" --lang tcalc "$fixtures/premises.tcalc")
 printf '%s\n' "$result" | grep -Fxq '(answer reverse (arguments (lam (lam (Pair ^0 ^1)))) (evidence 2))'
 printf '%s\n' "$result" | grep -Fxq '(evidence 2 scoped (parents 1))'

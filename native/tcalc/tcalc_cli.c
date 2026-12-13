@@ -487,6 +487,7 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
     bool checking = goal.witness || run->d.proof_claim;
     ProgramView program = tc_program_view(run->program);
     program.proof_assumptions = run->d.proof_assumptions;
+    if (!checking) program.proof_suggestions = run->d.proof_suggestions;
     TcDecision status;
     if (run->d.proof_claim) {
         TcTerm reading;
@@ -509,9 +510,12 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
         fputs(status == TC_DECIDED_NO_MEMORY ? "error: out of memory\n" : "error: the proof search failed\n", err);
         return 1;
     }
-    const char *observation = program.proof_assumptions ? "conditional-proof" : goal.outgoing ? "outgoing" :
+    const char *observation = program.proof_assumptions ? "conditional-proof" :
+                              goal.observation == TC_PROOF_DERIVATIONS ? "derivations" :
+                              goal.observation == TC_PROOF_OUTGOING ? "outgoing" :
                               listing ? (goal.path ? "reachable" : "successors") : canonical ? "canonical" : "proof";
-    fprintf(out, "(%s %s (work %" PRIu64 "))\n", observation,
+    fprintf(out, "(%s%s %s (work %" PRIu64 "))\n",
+            goal.places == TC_COMPATIBLE_PLACES ? "compatible-" : "", observation,
             answer, run->how.budget - remaining);
     return ferror(out) ? 1 : 0;
 }

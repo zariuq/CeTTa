@@ -177,8 +177,23 @@
 (= (bs:edges (LCons (edge (prove $types $x ~> $y $w)) $rest) $seen)
    (bs:edges $rest (LCons (point (gslt:reached-sort $types) $y) $seen)))
 
-(= (bs:moves $program $profile (point $sort $term))
-   (bs:edges (gslt:tuple-list (gslt:run-stage-goal $program (outgoing $sort $term) $profile)) LNil))
+; The compatible observation wraps each proof and changes the
+; completion marker. Strip both together before taking successors.
+(= (bs:ordinary-edges (LCons (compatible-outgoing $status $work) LNil))
+   (LCons (outgoing $status $work) LNil))
+(= (bs:ordinary-edges (LCons (edge (compatible $proof)) $rest))
+   (LCons (edge $proof) (bs:ordinary-edges $rest)))
+
+(= (bs:outgoing $theory $profile (point $sort $term))
+   (case $theory
+     (((AllPlaces $program)
+       (bs:ordinary-edges (gslt:tuple-list
+         (gslt:run-stage-goal $program (compatible (outgoing $sort $term)) $profile))))
+      ($program (gslt:tuple-list (gslt:run-stage-goal $program (outgoing $sort $term) $profile))))))
+
+(= (bs:moves $theory $profile $point)
+   (bs:edges (bs:outgoing $theory $profile $point) LNil))
+
 
 (= (bs:inspect $program $profile (pair $x $y))
    (case (Pair (bs:moves $program $profile $x) (bs:moves $program $profile $y))
@@ -210,16 +225,19 @@
 (= (bs:cross (LCons $x $xs) $ys $rest)
    (bs:cross $xs $ys (bs:partners $x $ys $rest)))
 
-(= (bs:discover $program $profile $budget LNil $seen $edges) $edges)
-(= (bs:discover $program $profile $budget (LCons $pair $todo) $seen $edges)
-   (if (== $budget 0) $edges
-       (if (bs:related $pair $seen) (bs:discover $program $profile $budget $todo $seen $edges)
+; The positive relation can close before the whole pair graph does.
+; A negative result additionally requires complete expansion of every
+; reachable off-diagonal pair.
+(= (bs:discover $program $profile $budget LNil $seen $edges $closed) (Survey $edges $closed))
+(= (bs:discover $program $profile $budget (LCons $pair $todo) $seen $edges $closed)
+   (if (bs:related $pair $seen) (bs:discover $program $profile $budget $todo $seen $edges $closed)
+       (if (== $budget 0) (Survey $edges False)
            (let* (($next (- $budget 1)) ($known (LCons $pair $seen)))
              (case (bs:inspect $program $profile $pair)
                (((Edges $p $xs $ys)
                  (bs:discover $program $profile $next (gslt:append $todo (bs:cross $xs $ys LNil))
-                   $known (LCons (Edges $p $xs $ys) $edges)))
-                ($other (bs:discover $program $profile $next $todo $known $edges))))))))
+                   $known (LCons (Edges $p $xs $ys) $edges) $closed))
+                ($other (bs:discover $program $profile $next $todo $known $edges False))))))))
 
 (= (bs:pairs LNil) LNil)
 (= (bs:pairs (LCons (Edges $pair $xs $ys) $rest)) (LCons $pair (bs:pairs $rest)))
@@ -281,8 +299,11 @@
       (none (bs:concrete $program $profile $budget $root)))))
 
 (= (bs:concrete $program $profile $budget $root)
-   (let $pairs (bs:fixed (bs:discover $program $profile $budget (LCons $root LNil) LNil LNil))
-     (if (bs:related $root $pairs) (bisimulation (gslt:list-to-tuple $pairs)) none)))
+   (let* (((Survey $edges $closed)
+           (bs:discover $program $profile $budget (LCons $root LNil) LNil LNil True))
+          ($pairs (bs:fixed $edges)))
+     (if (bs:related $root $pairs) (bisimulation (gslt:list-to-tuple $pairs))
+         (if $closed distinct none))))
 
 (= (bs:check-keys LNil $pairs) (Ok))
 (= (bs:check-keys (LCons $entry $rest) $pairs)

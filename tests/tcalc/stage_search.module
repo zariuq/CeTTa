@@ -94,5 +94,20 @@ Module StageSearch {
   }
   Theory Enrich(base:Early, tokens:Tokens) { base \/ tokens }
   Theory Enriched() { Enrich(AddFlag(Early()), Tokens()) }
+  Theory Requests() {
+    Types { Value; Result; }
+    Terms {
+      Key . |- "key" : Value;
+      Wrap . a:Value |- "wrap" a : Value;
+      Ask . |- "ask" : Result;
+      Look . a:Value |- "look" a : Result;
+      Seen . a:Value |- "seen" a : Result;
+      Pick . a:Value |- "pick" a : Result;
+    }
+    Rewrites {
+      Echo . a:Value |- "Look"(a) ~> "Seen"(a);
+      Select . x:Value, y:Value | "Look"(x) ~> "Seen"(y) |- "Ask" ~> "Pick"(y);
+    }
+  }
   theory Left()
 }

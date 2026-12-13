@@ -12,11 +12,13 @@ TCALC_REF_SOLVER = $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_ref.o tcalc_engine.
 ifeq ($(shell uname -m),x86_64)
 TCALC_REF_SOLVER += $(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o ho_v2.o queries.o eq.o)
 endif
-TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_binder.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_context.c tcalc_derivation.c tcalc_prove.c)
+TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_binder.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_enumeration.c tcalc_context.c tcalc_derivation.c tcalc_proofs.c tcalc_prove.c)
 TCALC_SRC = $(TCALC_CORE_SRC) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_notation.c tcalc_cli.c tcalc_x86.c tcalc_compiled.c tcalc_pool.c tcalc_binary.c)
 native/tcalc/tcalc_scoped.%.o: CFLAGS += -I$(TCALC_REF_DIR)
-native/tcalc/tcalc_syntax.%.o: CFLAGS += -I$(TCALC_REF_DIR)
+native/tcalc/tcalc_syntax.%.o native/tcalc/tcalc_proofs.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc
+native/tcalc/tcalc_syntax.%.o: $(TCALC_REF_DIR)/tcalc_binder_name.h
+$(TCALC_REF_BUILD_DIR)/tcalc_engine.o: $(TCALC_REF_DIR)/tcalc_binder_name.h
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module, its proof guest sessions, and native CeTTa spaces link into the host.
@@ -28,7 +30,7 @@ SRC += native/json_direct_v1.c
 endif
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
-	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_judgments.inc tcalc_presentations.inc tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
+	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_binder.h tcalc_term_memo.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_judgments.inc tcalc_presentations.inc tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \

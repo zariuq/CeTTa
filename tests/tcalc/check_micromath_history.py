@@ -40,7 +40,7 @@ def snapshot(data):
     if end + 32 > len(data):
         raise ValueError("truncated challenge")
     truth, falsehood, goal, metadata = struct.unpack_from("<QQQQ", data, end)
-    if (end + 32 + metadata != len(data) or
+    if (end + 32 + metadata != len(data) or len({truth, falsehood, goal}) != 3 or
             not all(1 < i <= frontier for i in (truth, falsehood, goal))):
         raise ValueError("invalid challenge roles or length")
     grants = list(struct.iter_unpack("<QQQQ", data[24:end]))
@@ -53,13 +53,17 @@ def instructions(frontier, grants, steps):
     """The current slot environment selects previous occurrences, including repeats."""
     active = {i: i + 1 for i in range(len(grants))}
     yield '("Store" ' + ' '.join(map(claim, grants)) + ')'
-    for number, (op, args) in enumerate(steps, len(grants) + 1):
+    number = len(grants)
+    dummy = None
+    for op, args in steps:
         if op in (6, 7):
-            # In the stock checker a never-written slot reads as Proj1 X X.
-            # This client requires explicit origins for every citation.
-            if any(k not in active for k in args[:4]):
-                raise ValueError("implicit dummy slot needs a projection witness")
-            reads = " ".join(str(active[k]) for k in args[:4])
+            # Every unwritten slot reads the same projection in stock
+            # Micromath. Derive it once, at its first actual use.
+            if dummy is None and any(k not in active for k in args[:4]):
+                number += 1
+                dummy = number
+                yield '("Proj1Rule" ("AdmitProj1" ("X") ("X")) ())'
+            reads = " ".join(str(active.get(k, dummy)) for k in args[:4])
             yield f'("Sub{op - 5}" () ({reads}))'
         elif op in (3, 4, 5):
             name = ("Proj1", "Proj2", "Refl")[op - 3]
@@ -84,6 +88,7 @@ def instructions(frontier, grants, steps):
             frontier += 1
         else:
             raise ValueError("bad opcode")
+        number += 1
         if op != 1:
             active[args[-1]] = number
 
@@ -112,20 +117,20 @@ def measure(binary, mode, text, limit, expected=0, timeout=None):
 
 
 def check(binary, theory, frontier, grants, steps, target, prefix):
-    def script(sequence, goal=target):
-        return (theory + "\n".join(instructions(frontier, grants, sequence)) +
-                "\n" + claim(goal) + "\n").encode()
-
-    data = script(steps)
-    baseline = measure(binary, "full", data, min(len(steps), prefix))
-    cited = measure(binary, "cited", data, len(steps))
-    if len(cited) != len(steps) or cited[:len(baseline)] != baseline:
+    initial, *commands = instructions(frontier, grants, steps)
+    data = (theory + "\n".join([initial, *commands, claim(target)]) + "\n").encode()
+    baseline = measure(binary, "full", data, min(len(commands), prefix))
+    cited = measure(binary, "cited", data, len(commands))
+    if len(cited) != len(commands) or cited[:len(baseline)] != baseline:
         raise ValueError("different results in the two readings")
     return cited
 
 
 def controls(binary, theory):
     grants = [(0, 0, 0, 1), (0, 1, 0, 1)]
+    empty = (0, 0, 0, 0)
+    unwritten = [(6, (5, 6, 5, 6, 5)), (7, (5, 6, 5, 6, 6))]
+    assert check(binary, theory, 1, grants, unwritten, empty, 3) == [claim(empty).encode()] * 3
     # Duplicate insertion, repeated read and an overwrite of a cited slot.
     steps = [(5, (0, 2)), (6, (0, 2, 1, 0, 0)), (1, (2,)), (2, (3, 2, 0, 1, 0))]
     goal = (3, 2, 0, 1)

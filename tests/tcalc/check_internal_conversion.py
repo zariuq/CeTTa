@@ -148,14 +148,15 @@ def main():
     assert no_fact.startswith("(proof refused "), no_fact
     [short] = ask("Both", "equational,budget=2")
     assert short.startswith("(proof unfinished "), short
-    # Equation premises always use the literal relation. A rewrite may
-    # still ask for a child modulo those same conditional equations.
+    # A conditional equation may use conversions established by other
+    # rules. A literal rewrite still needs its own literal children.
     cases = work / "conditional.tcalc"
     driver = work / "conditions.metta"
     driver.write_text(f'!(import! &self {json.dumps(str(compiler))})\n{compile_theory(src, "Conditions", cases)}\n')
     assert run(binary, driver).splitlines() == ["true", '(compiled "Conditions" 16 0)']
     conditional = cases.read_text() + '(relation-table "allowed" (sorts "Term" "Term") (tuple ("B") ("C")))'
-    for head, law in [("UsesGood", "Granted"), ("ViaFact", "Given")]:
+    for head, law in [("UsesGood", "Granted"), ("ViaFact", "Given"),
+                      ("UsesBad", "Denied"), ("BlockFact", "Shown")]:
         default = ask(head, declarations=conditional)
         assert default == ask(head, "presentation", declarations=conditional)
         assert default[-1].startswith("(proof refused "), default
@@ -166,41 +167,34 @@ def main():
         assert checked.startswith("(proof checked "), checked
         [literal] = ask(head, "presentation", witness, conditional)
         assert literal.startswith("(proof invalid-witness "), literal
-    for head in ("UsesBad", "BlockFact"):
-        [miss] = ask(head, "equational", declarations=conditional)
-        assert miss.startswith("(proof refused "), miss
     [small] = ask("UsesGood", "equational,budget=2", declarations=conditional)
     assert small.startswith("(proof unfinished "), small
 
-    # Ask ~> Done succeeds as a rewrite premise. Its proof uses Alias.
-    # Reuse the identical child as the guard of Denied. Replaying a shared
-    # term by identity alone would incorrectly accept this proof.
+    # The same child can justify a rewrite and the condition of a law.
     question = f'(step "Term" ("Ask") ("Done") {proofs["Ask"]})'
     literal_fire = '(step "Term" ("B") ("C") (witness (rewrite "Fire" (at) ("C"))))'
     assert question in proofs["UsesGood"] and literal_fire in proofs["UsesGood"]
-    invalid = proofs["UsesGood"].replace('"Through"', '"Circular"').replace('"Granted"', '"Denied"')
-    invalid = invalid.replace('("Good")', '("Bad")').replace(literal_fire, question)
-    assert invalid.count(question) == 2, invalid
-    [wrong] = ask("UsesBad", "equational", invalid, conditional, "-shared")
-    assert wrong.startswith("(proof invalid-witness "), wrong
-    # Changing only that guard to a literal proof makes the very same
-    # two uses of Ask valid under both readings.
+    shared = proofs["UsesBad"]
+    assert shared.count(question) == 2, shared
+    reject("UsesBad", "missing-alias", '(forward "Alias" (at) ("B"))', '', conditional)
     direct = conditional + '\n(rewrite "Direct" (at "Term" ("Ask") ~> ("Done")))'
-    actual = invalid.replace(question, '(step "Term" ("Ask") ("Done") (witness (rewrite "Direct" (at) ("Done"))))')
+    actual = shared.replace(question, '(step "Term" ("Ask") ("Done") (witness (rewrite "Direct" (at) ("Done"))))')
     [correct] = ask("UsesBad", "equational", actual, direct, "-literal")
     assert correct.startswith("(proof checked "), correct
-    # The converted tuple can establish Listed as a rewrite. A condition
-    # on the very same relation must use the tuple as returned.
+    # The tuple is still checked against the actual provider.
     fact = '(fact "allowed" (sorts "Term" "Term") (tuple ("B") ("C")))'
     presented = f'(presented-fact {fact} {left} {right})'
     assert presented in proofs["Listed"] and fact in proofs["ViaFact"]
-    wrong_fact = (proofs["ViaFact"].replace('"GivenStep"', '"ShownStep"')
-                  .replace('"GoodFact"', '"BadFact"').replace('"Given"', '"Shown"')
-                  .replace(fact, presented))
-    [changed] = ask("BlockFact", "equational", wrong_fact, conditional, "-presented")
-    assert changed.startswith("(proof invalid-witness "), changed
-    # Literal and converted reads can also coincide. The reverse
-    # application of Granted still needs a genuine literal child.
+    assert presented in proofs["BlockFact"]
+    reject("BlockFact", "literal-tuple", presented, fact, conditional)
+    reject("BlockFact", "wrong-tuple", fact, fact.replace('("C")', '("D")'), conditional)
+    # Check that an equation guard cannot authorize the same proof at
+    # a subsequent literal rewrite, even when the child terms are shared.
+    outer = conditional + '\n(rewrite "Outer" (at "Term" ("B") ~> ("Done") (when (step "Term" ("Ask") ("Done")))))'
+    composed = f'(witness (forward "Denied" (at) ("B") (premises {question})) (rewrite "Outer" (at) ("Done") (premises {question})))'
+    for mode, expected in [("presentation", "invalid-witness"), ("equational", "checked")]:
+        [answer] = ask("Bad", mode, composed, outer, "-shared")
+        assert answer.startswith(f"(proof {expected} "), answer
     backward = write_goal(work, "reverse", conditional, '(prove "Term" ("B") = ("Good"))')
     proof, proved = run(binary, "--lang", "tcalc", "--profile", "internal=equational", backward).splitlines()
     assert '"Granted"' in proof and literal_fire in proof and proved.startswith("(proof proved "), proof
@@ -225,7 +219,82 @@ def main():
         result = subprocess.run([binary, "--lang", "tcalc", "--profile", "internal=presented", path],
                                 capture_output=True, text=True)
         assert result.returncode == 2 and reason in result.stderr, (tag, result)
-    print("Listed and equational calls replay. Conditional equations keep literal step and relation premises.")
+    check_recursion(binary, work, compiler, src)
+    print("Conditional equations replay with finite evidence. Ungrounded recursion gives no equation.")
+
+
+def check_recursion(binary, work, compiler, src):
+    base, extended = work / "recursion.tcalc", work / "grounded.tcalc"
+    driver = work / "recursive.metta"
+    driver.write_text(f'!(import! &self {json.dumps(str(compiler))})\n' +
+                      compile_theory(src, "Recursion", base) + "\n" +
+                      compile_theory(src, "Grounded", extended) + "\n")
+    compiled = run(binary, driver).splitlines()
+    assert compiled == ["true", '(compiled "Recursion" 2 0)', '(compiled "Grounded" 3 0)'], compiled
+    raw, grounded = base.read_text(), extended.read_text()
+    goal = '(prove "T" ("P") = ("Base"))'
+
+    def observe(label, program, mode, proof=None, claim=goal):
+        where = write_goal(work, label, program, claim, proof)
+        return run(binary, "--lang", "tcalc", "--profile", "internal=" + mode, where).splitlines()
+
+    for mode in ("presentation", "equational"):
+        [no] = observe("cycle-" + mode, raw, mode)
+        assert no.startswith("(proof refused "), no
+        proof, yes = observe("chain-" + mode, grounded, mode)
+        assert yes.startswith("(proof proved "), yes
+        assert all(f'"{name}"' in proof for name in ("ToP", "ToQ", "Finish", "Seed")), proof
+        [ok] = observe("chain-replay-" + mode, grounded, mode, proof)
+        assert ok.startswith("(proof checked "), ok
+        [changed] = observe("chain-seed-" + mode, raw, mode, proof)
+        assert changed.startswith("(proof invalid-witness "), changed
+        [short] = observe("chain-short-" + mode, grounded, mode + ",budget=2")
+        assert short.startswith("(proof unfinished "), short
+        reverse = '(prove "T" ("Base") = ("P"))'
+        back, yes = observe("reverse-chain-" + mode, grounded, mode, claim=reverse)
+        assert yes.startswith("(proof proved ") and '"ToP"' in back, (yes, back)
+        [ok] = observe("reverse-chain-replay-" + mode, grounded, mode, back, reverse)
+        assert ok.startswith("(proof checked "), ok
+        [bad] = observe("reverse-no-seed-" + mode, raw, mode, back, reverse)
+        assert bad.startswith("(proof invalid-witness "), bad
+    declarations = grounded.splitlines()
+    sites = [i for i, line in enumerate(declarations) if line.startswith("(equation ")]
+    assert len(sites) == 2, sites
+    i, j = sites
+    declarations[i], declarations[j] = declarations[j], declarations[i]
+    reordered = "\n".join(declarations)
+    [ok] = observe("reordered", reordered, "equational", proof)
+    assert ok.startswith("(proof checked "), ok
+    assert observe("reordered-search", reordered, "equational")[-1].startswith("(proof proved ")
+    check_growth(binary, work, compiler, src)
+
+
+def check_growth(binary, work, compiler, src):
+    library = json.dumps(str(compiler.with_name("tcalc_gslt_stage_search.metta")))
+    script = work / "growth.metta"
+    setup = f'''!(import! &self {library})
+(= (early) (stage {json.dumps(str(src))} "Recursion"))
+(= (later) (stage {json.dumps(str(src))} ("Ground" "Recursion")))
+(= (before) (at (early) "T" ("P")))
+(= (after) (at (early) "T" ("Base")))
+(= (visit 0) (some (probe (early) (via) (via))))
+(= (visit 1) (some (probe (later) (via (grow "Ground")) (via (grow "Ground")))))
+'''
+    script.write_text(setup + '''
+!(gslt:search-transform-stages visit (before) (after) LNil (rounds 0 0 10000))
+!(gslt:search-transform-stages visit (before) (after) LNil (rounds 1 1 10000))
+''')
+    early, later = run(binary, script).splitlines()[1:]
+    assert early == "(not-yet 1)", early
+    assert later.startswith("(found (probe-at 1 ") and all(
+        f'"{name}"' in later for name in ("ToP", "ToQ", "Seed")), later
+    damaged = later.replace('"Seed"', '"Finish"')
+    script.write_text(setup + f'''
+!(gslt:check-transform-stages visit (before) (after) {later} LNil 10000)
+!(gslt:check-transform-stages visit (before) (after) {damaged} LNil 10000)
+''')
+    good, bad = run(binary, script).splitlines()[1:]
+    assert good.startswith('(Ok (prove "T"') and bad.startswith("(gslt:refused "), (good, bad)
 
 
 if __name__ == "__main__":

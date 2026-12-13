@@ -21,7 +21,7 @@ TcDecision tc_contract_at(TcProgram *program, uint32_t rule, const TcInterpretat
  * cursor supplies grounded conclusions to the same scoped matcher. */
 TcStoreStatus tc_open_firing_cursor(const TcStoreOps *ops, TcTerms *terms, TcTerm pattern,
                                     bool premises, uint32_t index, void **cursor, uint64_t *remaining,
-                                    bool *keeps_bindings);
+                                    bool *keeps_bindings, TcTerm later);
 
 typedef struct { TcTerm source, target; } TcEndpointSorts;
 
@@ -35,6 +35,31 @@ TcDecision tc_contract_at_in_view(TcTerms *terms, const ProgramView *program, ui
                                   const TcInterpretation *how, TcTerm subject, const uint32_t *ports,
                                   size_t depth, TcTerm *result, uint64_t *remaining);
 
+/* Find a closed instance common to two independently scoped templates.
+ * The result is a proposal for a call, never a proof of the call. */
+TcDecision tc_common_input(TcTerms *terms, TcTerm input, uint32_t caller_locals,
+                           TcTerm pattern, uint32_t rule_locals, TcTerm *result, uint64_t *remaining);
+
+/* Enumerate the finite product over just the unassigned locals of a
+ * request. Each occurrence of the same local receives the same term. */
+TcDecision tc_suggested_input(TcTerms *terms, TcTerm input, uint32_t locals,
+                              TcTerm values, uint64_t index, TcTerm *result, uint64_t *remaining);
+
+/* An unbounded product uses a diagonal ordering. Deinterleaving the bits
+ * gives a pair of ranks no larger than their joint rank. */
+static inline uint64_t tc_split_rank(uint64_t *rank) {
+    uint64_t first = 0, rest = 0;
+    for (unsigned bit = 0; *rank; ++bit, *rank >>= 2) {
+        first |= (*rank & 1) << bit;
+        rest |= ((*rank >> 1) & 1) << bit;
+    }
+    *rank = rest;
+    return first;
+}
+
+TcDecision tc_diagonal_input(TcTerms *terms, TcTerm input, uint32_t locals, const TcTerm *values,
+                             uint64_t rank, TcTerm *result, uint64_t *remaining);
+
 /* Search the root and parts licensed by the program's structural permissions.
  * Equal parts at different addresses are visited independently. The caller
  * can observe the replies as a set or retain their multiplicities. */
@@ -47,7 +72,7 @@ typedef struct {
     TcTerm value;
     uint32_t rule;
     size_t place, depth;
-    TcTerm premises, cut;
+    TcTerm premises, cut, choices;
     TcTerm sort;  /* result sort of the whole subject */
     bool formed;
     TcTerm instance;  /* contracted right side before collection normalization */
@@ -63,6 +88,8 @@ typedef struct {
     size_t count, capacity;
     size_t places_count, places_capacity;
     bool witness;
+    TcTerm choices;  /* optional address inside the matched collection */
+    bool compared;   /* both endpoints of this equation were checked */
     TcDecision status;
     TcContextMove move[];
 } TcContextMoves;
@@ -73,7 +100,7 @@ TcDecision tc_check_relation_definition(TcTerms *terms, const ProgramView *progr
                                         uint64_t *remaining);
 TcContextMoves *tc_labeled_moves_in(TcTerms *terms, const ProgramView *program,
                                     const TcInterpretation *how, TcTerm subject, TcTerm sort,
-                                    bool equational, bool witness, TcPremiseTable *table,
+                                    bool equational, TcPlaces places, bool witness, TcPremiseTable *table,
                                     TcOpenScope scope, uint64_t *remaining);
 TcContextMoves *tc_contextual_moves(TcTerms *terms, const ProgramView *program,
                                     const TcInterpretation *how, TcTerm subject, uint64_t *remaining);
@@ -109,8 +136,8 @@ typedef struct {
 TcDecision tc_replay_move(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                           TcTerm source, TcTerm sort, TcTerm written, TcTerm target, TcTerm target_sort,
                           TcDirection direction, TcTerm label,
-                          const TcContextSelector *path, size_t depth, TcTerm cut, TcTerm premises,
-                          TcOpenScope scope, const TcProofRead *read, bool written_place,
+                          const TcContextSelector *path, size_t depth, TcTerm cut, TcTerm choices, TcTerm premises,
+                          TcOpenScope scope, const TcProofRead *read, bool written_place, TcPlaces places,
                           TcTerm *edge, uint64_t *remaining);
 bool tc_contextual_move(const TcContextMoves *moves, size_t index, TcTerm *value);
 TcDecision tc_contextual_status(const TcContextMoves *moves);

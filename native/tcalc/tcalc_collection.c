@@ -2,6 +2,7 @@
 
 #include "tcalc_binder.h"
 #include "tcalc_formation.h"
+#include "tcalc_term_memo.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -64,7 +65,7 @@ static bool rest_term(const TcTerms *terms, TcTerm term) {
 static bool selects_one(const TcTerms *terms, TcTerm pattern, const TcCollectionLaw *law) {
     if (pattern == law->unit) return false;
     TcKind kind = tc_kind(terms, pattern);
-    if (kind == TC_SYMBOL || kind == TC_STRING || kind == TC_INTEGER) return true;
+    if (kind == TC_SYMBOL || kind == TC_STRING || kind == TC_INTEGER || kind == TC_BIG_INTEGER) return true;
     if (kind != TC_EXPRESSION || !tc_length(terms, pattern)) return false;
     TcTerm head = tc_item(terms, pattern, 0);
     TcKind head_kind = tc_kind(terms, head);
@@ -80,6 +81,39 @@ static void *grow(void *items, size_t *capacity, size_t count, size_t unit) {
     void *result = realloc(items, size * unit);
     if (result) *capacity = size;
     return result;
+}
+
+/* Positional unification of two open patterns may propose an instance.
+ * A carrier permits other assignments, including when its constructor
+ * is supplied by the built-in collection grammar. */
+TcDecision tc_positional_patterns(const TcTerms *terms, const ProgramView *program, TcTerm first,
+                                   TcTerm second, uint64_t *remaining) {
+    size_t count = 2, capacity = 0;
+    TcTerm *todo = grow(NULL, &capacity, count, sizeof(*todo));
+    if (!todo) return TC_DECIDED_NO_MEMORY;
+    todo[0] = first;
+    todo[1] = second;
+    TcDecision status = TC_DECIDED_ADMITTED;
+    while (count) {
+        if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
+        --*remaining;
+        TcTerm value = todo[--count];
+        uint32_t n = width(terms, value);
+        if (!n) continue;
+        TcTerm head = tc_item(terms, value, 0);
+        if (head == program->cancellation.outer || tc_builtin_collection_kind(terms, head) ||
+            tc_collection_law(program->collection, program->collections, head)) {
+            status = TC_DECIDED_DECLINED;
+            break;
+        }
+        if (n > SIZE_MAX - count) { status = TC_DECIDED_NO_MEMORY; break; }
+        TcTerm *more = grow(todo, &capacity, count + n, sizeof(*more));
+        if (!more) { status = TC_DECIDED_NO_MEMORY; break; }
+        todo = more;
+        for (uint32_t j = 0; j < n; ++j) todo[count++] = tc_item(terms, value, j);
+    }
+    free(todo);
+    return status;
 }
 
 /* Advance the last choice with an alternative. The shorter prefix names
@@ -105,6 +139,37 @@ static bool choose(TcCollectionSearch *search, size_t at, size_t count, size_t *
     return true;
 }
 
+/* Only a genuine branch contributes an address component. A pinned
+ * component is checked against the alternatives at this very position,
+ * after all choices to its left have taken effect. */
+static TcDecision member_choice(const TcTerms *terms, TcCollectionSearch *search,
+                                size_t *used, size_t count, size_t *index) {
+    if (count == 1) { *index = 0; return TC_DECIDED_ADMITTED; }
+    size_t i = (*used)++;
+    if (!search->selection)
+        return choose(search, i, count, index) ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
+    if (i + 1 >= width(terms, search->selection)) return TC_DECIDED_DECLINED;
+    TcTerm field = tc_item(terms, search->selection, (uint32_t)(i + 1));
+    if (tc_kind(terms, field) != TC_INTEGER) return TC_DECIDED_DECLINED;
+    int64_t k = tc_value(terms, field);
+    if (k < 0 || (uint64_t)k >= count) return TC_DECIDED_DECLINED;
+    *index = (size_t)k;
+    return TC_DECIDED_ADMITTED;
+}
+
+TcTerm tc_collection_choices(TcTerms *terms, const TcCollectionSearch *search) {
+    if (search->selection) return search->selection;
+    if (!search->length || search->length >= UINT32_MAX) return 0;
+    TcTerm *fields = calloc(search->length + 1, sizeof(*fields));
+    if (!fields) return 0;
+    fields[0] = tc_symbol(terms, "choose", 6);
+    for (size_t i = 0; i < search->length; ++i)
+        fields[i + 1] = tc_integer(terms, (int64_t)search->choice[i].index);
+    TcTerm choices = tc_expression(terms, fields, (uint32_t)(search->length + 1));
+    free(fields);
+    return choices;
+}
+
 /* A member of a flattening carrier may itself stand for a subcollection.
  * Vectors split at a boundary, bags partition their occurrences, and sets
  * cover their classes. Leftover members keep their original order. */
@@ -117,8 +182,8 @@ static TcDecision group(TcTerms *terms, TcCollectionSearch *search, size_t *choi
         size_t length;
         size_t alternatives = (size_t)*left + 1;
         if (alternatives == 0) return TC_DECIDED_NO_MEMORY;
-        if (!choose(search, *choices, alternatives, &length)) return TC_DECIDED_NO_MEMORY;
-        if (alternatives > 1) ++*choices;
+        TcDecision status = member_choice(terms, search, choices, alternatives, &length);
+        if (status != TC_DECIDED_ADMITTED) return status;
         prefix = (uint32_t)length;
     }
     uint32_t n = 1;
@@ -128,8 +193,10 @@ static TcDecision group(TcTerms *terms, TcCollectionSearch *search, size_t *choi
         --*remaining;
         size_t action;
         if (kind == TC_VECTOR) action = n <= prefix;
-        else if (!choose(search, (*choices)++, kind == TC_SET ? 3 : 2, &action))
-            return TC_DECIDED_NO_MEMORY;
+        else {
+            TcDecision status = member_choice(terms, search, choices, kind == TC_SET ? 3 : 2, &action);
+            if (status != TC_DECIDED_ADMITTED) return status;
+        }
         if (!action) continue;
         selected[n++] = members[j];
         if (action == 1) { members[j] = 0; --*left; }
@@ -184,8 +251,8 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
                 if (alternatives > SIZE_MAX / 2) goto done;
                 alternatives *= 2;
             }
-            if (!choose(search, *choices, alternatives, &selected)) goto done;
-            if (alternatives > 1) ++*choices;
+            status = member_choice(terms, search, choices, alternatives, &selected);
+            if (status != TC_DECIDED_ADMITTED) goto done;
         }
         bool retain = kind == TC_SET && selected % 2 != 0;
         if (kind == TC_SET) selected /= 2;
@@ -287,11 +354,24 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
     TcTerm *items = NULL;
     size_t depth = 0, capacity = 0, children = 0, item_cap = 0, choices = 0;
     TcTerm result = 0;
+    /* Value assembly is independent of the path. Carrier choices in a
+     * pattern belong to individual occurrences, even on a shared term. */
+    TcTermMemo assembled = {0};
+    bool plain = !search && !program->collections &&
+                 !program->cancellation.outer && !program->cancellation.inner;
     TcDecision status = TC_DECIDED_NO_MEMORY;
     for (;;) {
         if (subject) {
             if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
             --*remaining;
+            if (!search) {
+                result = plain && subject < program->carrier_free_count &&
+                         program->carrier_free[subject] ? subject : tc_memo_get(&assembled, subject);
+                if (result) {
+                    subject = 0;
+                    continue;
+                }
+            }
             uint32_t arity = width(terms, subject);
             TcTerm head = arity ? tc_item(terms, subject, 0) : 0;
             const TcCollectionLaw *law = tc_collection_law(program->collection, program->collections, head);
@@ -302,13 +382,21 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                 const TcCollectionLaw *pattern_law = tc_collection_law(program->collection, program->collections, written);
                 TcCollectionKind selected = pattern_law ? pattern_law->kind : tc_builtin_collection_kind(terms, written);
                 if (selected != TC_NOT_COLLECTION) {
+                    /* The element index may be a pattern. Partition the
+                     * actual carrier, keeping its entire head in the view
+                     * and in any remainder. The regular matcher then
+                     * checks the index with the other occurrences. */
+                    TcTerm carrier = written;
+                    if (!pattern_law && width(terms, written) == 2 && !tc_ground(terms, written) &&
+                        width(terms, head) == 2 && selected == tc_builtin_collection_kind(terms, head))
+                        carrier = head;
                     TcTerm sort = pattern_law && pattern_law->sort && head != written ?
                         tc_formation_sort(terms, program, subject, opened, openings) : 0;
-                    status = align_carrier(terms, search, &choices, pattern, subject, written,
+                    status = align_carrier(terms, search, &choices, pattern, subject, carrier,
                                            selected, pattern_law, sort, &subject, remaining);
                     if (status != TC_DECIDED_ADMITTED) break;
                     arity = tc_length(terms, subject);
-                    head = written;
+                    head = carrier;
                 }
                 TcBinderTag binder = tc_binder_tag(terms, pattern);
                 descend = arity == tc_length(terms, pattern) &&
@@ -354,12 +442,17 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                                   frame->law, &result, remaining);
                 if (status != TC_DECIDED_ADMITTED) break;
             }
+            if (!search && depth > 1) tc_memo_put(&assembled, frame->subject, result);
             children = frame->offset;
             --depth;
             subject = 0;
         }
     }
     if (search && choices < search->length) search->length = choices;
+    if (search && search->selection && status == TC_DECIDED_ADMITTED &&
+        (!choices || choices + 1 != width(terms, search->selection)))
+        status = TC_DECIDED_DECLINED;
+    free(assembled.slots);
     free(stack);
     free(items);
     return status;
@@ -519,6 +612,30 @@ TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollecti
     free(actions);
     if (status == TC_DECIDED_ADMITTED) cut->selection = selection;
     return status;
+}
+
+/* In the absence of declared value laws the only non-identity cases
+ * are built-in carriers. On a closed subtree without one, reassembly
+ * interns the same children under the same head, in either splice mode.
+ * A recycled or later id has no fact until its children are known. */
+uint8_t *tc_carrier_free_terms(const TcTerms *terms) {
+    uint8_t *plain = calloc(terms->nodes, sizeof(*plain));
+    if (!plain) return NULL;
+    for (size_t i = 1; i < terms->nodes; ++i) {
+        const TcNode *node = &terms->node[i];
+        if (node->kind == TC_RECYCLED_NODE || !node->ground || node->binding) continue;
+        if (node->kind == TC_EXPRESSION && node->length) {
+            const TcTerm *children = terms->item + node->start;
+            if (tc_binder_tag(terms, (TcTerm)i) != TC_SYNTAX || tc_free_name(terms, (TcTerm)i) ||
+                symbol_is(terms, children[0], "@bind") ||
+                tc_builtin_collection_kind(terms, children[0]) != TC_NOT_COLLECTION) continue;
+            uint32_t j = 0;
+            while (j < node->length && plain[children[j]]) ++j;
+            if (j != node->length) continue;
+        }
+        plain[i] = 1;
+    }
+    return plain;
 }
 
 TcDecision tc_normalize_value(TcTerms *terms, TcTerm input, bool splice,

@@ -106,6 +106,18 @@
        (case (gslt:argument-of $d $position $names)
          (((some $a) (case (gslt:arguments-from $ds (+ $position 1) $names) (((some $as) (some (LCons $a $as))) (none none))))
           (none none)))))))
+; An implicit occurrence may reuse a whole telescope under other
+; display names. A shared, unambiguous naming can express a permutation
+; (restriction exchange). Otherwise bind by position from the outside.
+(= (gslt:implicit-arguments $deps $names)
+   (let* (($size (gslt:length $deps))
+          ($depth (gslt:length $names))
+          ($positions (if (<= $size $depth) (some (gslt:capture-spine $size $depth)) none)))
+     (if (or (not (== $size (gslt:length (gslt:dedup $deps))))
+             (not (== $depth (gslt:length (gslt:dedup $names)))))
+         $positions
+         (case (gslt:arguments-from $deps 0 $names)
+           (((some $args) (some $args)) (none $positions))))))
 (= (gslt:find-binding $name LNil) none)
 (= (gslt:find-binding $name (LCons (binding $n $ns $sorts $r) $rest)) (if (== $n $name) (some (binding $n $ns $sorts $r)) (gslt:find-binding $name $rest)))
 (= (gslt:left-bindings $terms $context $left $leftSites LNil) (some LNil))
@@ -120,7 +132,7 @@
 (= (gslt:site-occurrences $bindings (LCons (site $name $side $path $names) $rest))
    (case (gslt:find-binding $name $bindings)
      (((some (binding $n $deps $sorts $r))
-       (case (gslt:arguments-from $deps 0 $names)
+       (case (gslt:implicit-arguments $deps $names)
          (((some $args)
            (case (gslt:site-occurrences $bindings $rest) (((some $os) (some (LCons (occurrence $name $side $path $args) $os))) (none none))))
           (none none))))
@@ -219,6 +231,11 @@
 (= (gslt:spine-occurrences $side $path $depth $p)
    (case $p
      (((fvar $name) (LCons (spine $name $side $path $depth) LNil))
+      ; At an explicit application ?f[x], the argument list already
+      ; accounts for scope. Only implicit arguments are inferred here.
+      ((apply "$eval" (LCons (fvar $name) $rest))
+       (LCons (spine $name $side (gslt:append $path (LCons 0 LNil)) (if (== $side implicit) 0 $depth))
+              (gslt:spine-list $side $path $depth 1 $rest)))
       ((apply $l $args) (gslt:spine-list $side $path $depth 0 $args))
       ((lambda $o $b) (gslt:spine-occurrences $side (gslt:append $path (LCons 0 LNil)) (+ $depth 1) $b))
       ((mlambda $k $ns $b) (gslt:spine-occurrences $side (gslt:append $path (LCons 0 LNil)) (+ $depth $k) $b))

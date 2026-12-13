@@ -75,6 +75,7 @@ typedef struct {
     TcGoal goal;
     TcTerm proof_claim;
     TcTerm proof_assumptions;
+    TcTerm proof_suggestions;
     TcTerm presentations;
     bool check_proof, shared_proof_reading;
 } TcDeclarations;

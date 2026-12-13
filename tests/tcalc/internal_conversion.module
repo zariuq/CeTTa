@@ -68,5 +68,28 @@ Module InternalConversion {
       ShownStep . | "BadFact" ~> "C" |- "BlockFact" ~> "Done";
     }
   }
+  Theory Recursion() {
+    Types { T; }
+    Terms {
+      P . |- "p" : T;
+      Q . |- "q" : T;
+      Base . |- "base" : T;
+      End . |- "end" : T;
+      Start . |- "start" : T;
+    }
+    Equations {
+      ToP . | "Q" ~> "End" |- "P" = "Base";
+      ToQ . | "P" ~> "End" |- "Q" = "Base";
+    }
+    Rewrites {
+      Finish : "Base" ~> "End";
+      Use . | "P" ~> "End" |- "Start" ~> "End";
+    }
+  }
+  Theory Ground(base:Recursion) {
+    base
+    Rewrites { Seed : "P" ~> "End"; }
+  }
+  Theory Grounded() { Ground(Recursion()) }
   theory Calls()
 }

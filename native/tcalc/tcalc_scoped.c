@@ -19,6 +19,7 @@ typedef struct {
     uint32_t *variables;
     uint32_t next;
     bool normalizing;
+    bool has_text;
     bool authored;
     bool no_memory;
 } TermView;
@@ -74,6 +75,10 @@ static tr_term project_term(TermView *view, TcTerm term) {
     case TC_INTEGER:
         answer = tr_code(context, tc_value(terms, term));
         break;
+    case TC_BIG_INTEGER:
+        bytes = tc_bytes(terms, term, &length);
+        answer = tr_number(context, bytes, length);
+        break;
     case TC_UNKNOWN:
         answer = tr_local(context, tc_index(terms, term));
         break;
@@ -106,6 +111,7 @@ static tr_term project_term(TermView *view, TcTerm term) {
             answer = project_application(view, term, 1, "@apply");
             break;
         case TC_BINDER_TEXT: {
+            view->has_text = true;
             tr_term body = project_term(view, argument);
             if (body)
                 answer = view->normalizing && tc_ground(terms, argument) ? body : tr_text(context, body);
@@ -158,6 +164,10 @@ static TcTerm decode_term(TermView *view, tr_term term) {
     }
     case TR_CODE:
         answer = tc_integer(terms, tr_term_code(context, term));
+        break;
+    case TR_BIGNAT:
+        bytes = tr_term_bignum(context, term, &length);
+        answer = tc_number(terms, bytes, length);
         break;
     case TR_STRING:
         bytes = tr_term_string(context, term, &length);
@@ -220,6 +230,21 @@ TcTerm tc_scoped_value(TcTerms *terms, tr_ctx *context, tr_term term) {
     return result;
 }
 
+TcTerm tc_scoped_table_value(TcTerms *terms, tr_ctx *context, tr_term root) {
+    uint32_t names;
+    if (!tr_term_closed_scope(context, root, &names) || names) return 0;
+    TermView view = {.terms = terms, .context = context, .authored = true};
+    view.decoded = calloc((size_t)root + 1, sizeof(*view.decoded));
+    if (!view.decoded) return 0;
+    for (size_t i = 1; i <= root; ++i) {
+        tr_term entry = (tr_term)i;
+        if (tr_term_kind(context, entry) == TR_VAR || !decode_term(&view, entry)) break;
+    }
+    TcTerm result = view.decoded[root];
+    free(view.decoded);
+    return result;
+}
+
 TcTerm tc_scoped_abstract(TcTerms *terms, TcTerm name, TcTerm body) {
     TermView view = {.terms = terms, .context = tr_ctx_new()};
     if (!view.context) return 0;
@@ -250,7 +275,7 @@ typedef struct {
     const tr_ctx *context;
     PatternCapture *captures;
     uint32_t count;
-    bool uses_text;
+    uint32_t *seen;
 } PatternCheck;
 
 static bool matching_capture(PatternCheck *check, tr_term term, CaptureKind kind, uint32_t extent) {
@@ -265,6 +290,12 @@ static bool matching_capture(PatternCheck *check, tr_term term, CaptureKind kind
 
 static bool matching_pattern(PatternCheck *check, tr_term term, uint32_t depth) {
     const tr_ctx *context = check->context;
+    /* Capture constraints only accumulate. Revisiting the same vertex
+     * at the same depth adds no condition. A different depth needs a
+     * fresh check, in particular for raw bodies and loose indices. */
+    if (depth == UINT32_MAX) return false;
+    if (check->seen[term] == depth + 1) return true;
+    check->seen[term] = depth + 1;
     tr_kind kind = tr_term_kind(context, term);
     if (kind == TR_BVAR) return tr_bvar_index(context, term) < depth;
     if (kind == TR_LAM) return matching_pattern(check, tr_term_arg(context, term, 0), depth + 1);
@@ -273,7 +304,6 @@ static bool matching_pattern(PatternCheck *check, tr_term term, uint32_t depth) 
     uint32_t count = tr_term_arity(context, term);
     const char *head = tr_symbol_name(context, tr_term_symbol(context, term));
     if (!strcmp(head, "@text")) {
-        check->uses_text = true;
         return depth && count == 1 && matching_capture(check, tr_term_arg(context, term, 0), CAPTURE_BODY, depth);
     }
     if (!strcmp(head, "@apply")) {
@@ -304,7 +334,9 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
     TcScopedVerdict answer = TC_SCOPED_NO_MEMORY;
     tr_state *frame = NULL;
     if (!view.projected || ((solve || normalize) && !instances)) goto done;
-    tr_term a = project_term(&view, left), b = right ? project_term(&view, right) : TR_NONE;
+    tr_term a = project_term(&view, left);
+    bool raw_body = view.has_text;
+    tr_term b = right ? project_term(&view, right) : TR_NONE;
     if (!a || (right && !b)) {
         if (!view.no_memory) answer = TC_SCOPED_UNDECIDED;
         goto done;
@@ -317,13 +349,19 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
     else if (normalize) { firing.makes = &make; firing.nmakes = 1; }
     else { firing.guards = &guard; firing.nguards = 1; }
     bool raw_match = false;
-    if (solve && unknowns && tc_ground(terms, right) && !tr_term_loose(view.context, b)) {
+    if (raw_body && solve && unknowns && tc_ground(terms, right) && !tr_term_loose(view.context, b)) {
         PatternCapture small[16] = {0};
         PatternCapture *captures = unknowns <= 16 ? small : calloc(unknowns, sizeof(*captures));
-        if (!captures) goto done;
-        PatternCheck check = {.context = view.context, .captures = captures, .count = unknowns};
-        raw_match = matching_pattern(&check, a, 0) && check.uses_text;
+        uint32_t *seen = calloc((size_t)a + 1, sizeof(*seen));
+        if (!captures || !seen) {
+            if (captures != small) free(captures);
+            free(seen);
+            goto done;
+        }
+        PatternCheck check = {.context = view.context, .captures = captures, .count = unknowns, .seen = seen};
+        raw_match = matching_pattern(&check, a, 0);
         if (captures != small) free(captures);
+        free(seen);
     }
     tr_firing_ext semantics = {.has_budget = true, .budget = *fuel, .general = solve && !raw_match};
     tr_occ made = 0;

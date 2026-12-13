@@ -8,7 +8,7 @@ static NmViewStatus inspect(void *context, NmHostValue value, NmViewNode *node) 
     if (!live(source,value)) return NM_VIEW_FAULT;
     TcTerm term=(TcTerm)value.syntax;
     switch (tc_kind(source->terms,term)) {
-    case TC_SYMBOL:case TC_INTEGER:case TC_STRING:
+    case TC_SYMBOL:case TC_INTEGER:case TC_BIG_INTEGER:case TC_STRING:
         *node=(NmViewNode){.kind=NM_NODE_CONSTANT,.constant=term};break;
     case TC_LOCAL:
         *node=(NmViewNode){.kind=NM_NODE_VARIABLE,.variable={term,value.context}};break;

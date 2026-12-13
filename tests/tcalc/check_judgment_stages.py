@@ -246,11 +246,19 @@ def check_discovery(evaluate, native, work):
         assert trace[0].startswith("(judgment-proof checked "), (name, trace)
     plain = outputs["Links"].read_text()
     without = native("without-middle", plain + f"\n(derive {questions[0][1]})")
-    assert without == ["(queried path undecided)"], without
+    assert without[-1] == "(queried path answered)", without
+    [direct] = [s for s in without if s.startswith("(derivation ")]
+    assert '(arguments ("Start") ("Right"))' in direct and '(parents 1 2)' in direct, direct
+    assert native("check-middle", plain + f"\n(read-judgment {direct} (conclusion {questions[0][1]}))")[
+        0].startswith("(judgment-proof checked ")
+    changed = direct.replace('("y" ("Right"))', '("y" ("Left"))')
+    assert changed != direct
+    assert native("check-wrong-middle", plain + f"\n(read-judgment {changed})") == ["(judgment-proof invalid)"]
     # Change First into the other valid fact. Its conclusion no longer fits Last.
     first = found[0]
-    different = first.replace('(arguments ("Start") ("Right")) (context)) 1 ',
-                              '(arguments ("Start") ("Left")) (context)) 0 ')
+    assert first.endswith(direct + ")")
+    different = first.replace('(arguments ("Start") ("Right")) arguments (context)) 1 ',
+                              '(arguments ("Start") ("Left")) arguments (context)) 0 ')
     assert first != different
     ok, wrong = evaluate("check-discovery", base, *(f'''(gslt:check-transform-derivation
         (visit-at (stage (source) "Links")) (at (stage (source) "Links") {questions[0][1]})
@@ -304,11 +312,14 @@ def check_candidates(evaluate, native, work):
         '(gslt:derive-transform-stages late-ops (question) LNil (rounds 4 4 2500))',
         '(gslt:derive-transform-stages visit-ops (question) choose-fn LNil (rounds 3 3 2500))')
     assert linked.startswith("(found ") and "(parents 1 2 3)" in linked, linked
-    assert missing == wrong == low == "(not-yet 1)", (missing, wrong, low)
-    assert complete.startswith("(found (probe-at 0 2500)") and "(arguments (lam ^0) (lam ^0))" in complete, complete
-    assert automatic == complete, automatic
-    assert late == complete.replace("(probe-at 0 ", "(probe-at 1 "), late
-    assert retried == complete.replace("(probe-at 0 2500)", "(probe-at 0 5000)"), retried
+    # The grammar supplies the identity even when the first hint is a constant.
+    # An increased allowance or a later visit changes only the probe address.
+    assert missing.startswith("(found (probe-at 0 2500)") and "(arguments (lam ^0) (lam ^0))" in missing, missing
+    assert missing == wrong == low, (missing, wrong, low)
+    probe = "(probe-at 0 2500)"
+    assert complete == automatic == missing.replace(probe, "(probe-at 0 7500)"), (complete, automatic)
+    assert late == missing.replace(probe, "(probe-at 1 10000)"), late
+    assert retried == missing.replace(probe, "(probe-at 0 10000)"), retried
     assert "suggest" not in complete and "choose-fn" not in complete and "observing" not in complete
     false = complete.replace("(lam ^0)", '(lam ("Left"))')
     checks = evaluate("replay-suggest", setup,
@@ -321,8 +332,13 @@ def check_candidates(evaluate, native, work):
     assert checks[2].startswith("(gslt:refused "), checks
     assert checks[3].startswith("(Ok (ready ") and checks[4].startswith("(gslt:refused "), checks
     program = funcs.read_text()
-    rejected = native("only-constant", program + '\n(derive (ready) (suggest (lam ("Left"))))')
-    assert rejected[-1] == "(queried ready undecided)" and not any(x.startswith("(answer ") for x in rejected)
+    for name, proposal in [("no-hint", ""), ("only-constant", ' (suggest (lam ("Left")))')]:
+        result = native(name, program + f'\n(derive (ready){proposal})')
+        assert result[-1] == "(queried ready answered)", result
+        [certificate] = [x for x in result if x.startswith("(derivation ")]
+        assert '("f" (lam ^0))' in certificate and "suggest" not in certificate
+        replay = native(f"check-{name}", program + f'\n(read-judgment {certificate})')
+        assert replay[0].startswith("(judgment-proof checked "), replay
     for i, bad in enumerate(["$candidate", "^0", "@0"]):
         native(f"bad-proposal-{i}", program + f'\n(derive (ready) (suggest {bad}))', True)
     quoted = native("quoted-at", program + '\n(derive (ready) (suggest "@0" (x. x)))')
@@ -337,10 +353,12 @@ def check_collections(evaluate, native):
 (= (at-baskets 0) (some (visit (baskets) (via))))
 (= (wanted) (at (baskets) (ready)))
 '''
-    early, found = evaluate("collection-values", setup,
+    pending, early, found = evaluate("collection-values", setup,
+        '(gslt:derive-transform-stages at-baskets (wanted) LNil (rounds 0 0 1))',
         '(gslt:derive-transform-stages at-baskets (wanted) LNil (rounds 2 2 5000))',
         '(gslt:derive-transform-stages at-baskets (wanted) LNil (rounds 5 5 5000))')
-    assert early == "(not-yet 3)" and '(arguments ("Bag") ("Bag"))' in found, (early, found)
+    assert pending == "(not-yet 1)" and '(arguments ("Bag") ("Bag"))' in found, (pending, found)
+    assert early == found.replace("(probe-at 0 30000)", "(probe-at 0 15000)"), (early, found)
     change = found.replace('("Bag")', '("Members")')
     correct, wrong = evaluate("collection-replay", setup, *[
         f'(gslt:check-transform-derivation at-baskets (wanted) {proof} LNil 5000)' for proof in (found, change)])
@@ -420,20 +438,24 @@ def check_assumptions(evaluate, native, work):
 (= (pairing $p)
    (let $s (stage (facts) "Inherited")
      (gslt:derive-transform-stages (with-argument at-once $s) (at $s (twoNames)) $p LNil (rounds 0 0 12000))))
-(= (read-siblings $proof)
+(= (read-inherited $goal $proof)
    (let $s (stage (facts) "Inherited")
-     (gslt:check-transform-derivation (with-argument at-once $s) (at $s (siblings)) $proof LNil 15000)))
+     (gslt:check-transform-derivation (with-argument at-once $s) (at $s $goal) $proof LNil 15000)))
 '''
     nested, outside, siblings, first, second = evaluate("incoming", incoming,
         '(ask-at "Inherited" (nested) 2)', '(ask-at "Inherited" (wrongScope) 2)',
         '(ask-at "Inherited" (siblings) 2)', '(pairing first-of-two)', '(pairing second-of-two)')
     assert '(instance 7 ("w" @0))' in nested and outside == "(not-yet 3)", (nested, outside)
     assert '(instance 7 ("w" @1))' in siblings, siblings
-    assert '(instance 7 ("w" @0))' in first and second == "(not-yet 1)", (first, second)
+    assert '(instance 7 ("w" @0))' in first and second == first, (first, second)
+    changed = second.replace('("w" @0)', '("w" @1)')
+    original_pair, bad = evaluate("wrong-parameter", incoming,
+        f'(read-inherited (twoNames) {first})', f'(read-inherited (twoNames) {changed})')
+    assert original_pair.startswith("(Ok (twoNames ") and bad.startswith("(gslt:refused "), (original_pair, bad)
     gap = siblings.replace('("w" @1)', '("w" @0)')
     root = siblings[siblings.index("(derivation "):-1]
     original, stale, moved = evaluate("incoming-replay", incoming,
-        f'(read-siblings {siblings})', f'(read-siblings {gap})',
+        f'(read-inherited (siblings) {siblings})', f'(read-inherited (siblings) {gap})',
         f'(gslt:transport-transform-proof (gslt:compile-transform-route (facts) "Inherited" "Extend" LNil) {root} "")')
     assert original.startswith("(Ok (siblings ") and stale.startswith("(gslt:refused "), (original, stale)
     assert moved.startswith("(Transported ") and '(instance 8 ("w" @1))' in moved, moved
@@ -476,9 +498,14 @@ def check_parameters(native):
 (derive (left) (suggest A (Tag A)))
 (derive (right) (suggest B (Tag A)))'''
     attempts = native("typed-substitutions", typed)
-    assert [s for s in attempts if s.startswith("(queried ")] == [
-        "(queried good answered)", "(queried bad undecided)",
-        "(queried left answered)", "(queried right undecided)"], attempts
+    expected = ["(queried good answered)", "(queried bad incomplete)",
+                "(queried left answered)", "(queried right incomplete)"]
+    assert [s for s in attempts if s.startswith("(queried ")] == expected, attempts
+    automatic = native("generated-substitutions", typed.split("(derive ")[0] +
+                       "\n".join(f"(derive ({j}))" for j in ("good", "bad", "left", "right")))
+    assert [s for s in automatic if s.startswith("(queried ")] == expected, automatic
+    assert [s for s in automatic if s.startswith("(derivation ")] == [
+        s for s in attempts if s.startswith("(derivation ")]
     good, left = [s for s in attempts if s.startswith("(derivation ")]
     rules = typed.split("(derive ")[0]
     # The guard is true for the identity. Only its parameter sort differs.

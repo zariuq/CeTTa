@@ -6,17 +6,11 @@
 (= (gslt:transform-name $hint $scope)
    (case $hint
      (((some $name)
-       (if (and (str:is-all-in word $name)
-                (or (str:is-initial-in alpha $name) (str:starts-with $name "_")))
+       (if (gslt:display-name $name)
            (gslt:unused-binder-name $name $scope)
            (gslt:transform-name none $scope)))
       (none (let $depth (gslt:length $scope)
               (gslt:unused-binder-name (format-args "x{}" ($depth)) $scope))))))
-
-(= (gslt:unused-binder-name $name $scope)
-   (if (gslt:member $name $scope)
-       (gslt:unused-binder-name (format-args "{}_" ($name)) $scope)
-       $name))
 
 ; The tree keeps tokens separate from compound terms until it is rendered.
 (= (gslt:transform-text (token $text)) $text)
@@ -82,28 +76,73 @@
      (case (gslt:bare-carrier $rule)
        (((some ($kind $element)) (LCons (tcoll $kind $element) $tail)) ($other $tail)))))
 
-(= (gslt:formation-candidates $terms $context $bound $pattern)
+; A lambda does not carry its domain. Read it under each sort supplied
+; by the signature, its local context and any explicit observation. A
+; newly supplied sort can extend this finite part of the presentation.
+(= (gslt:sort-parts $type)
+   (case $type
+     (((tarrow $a $b) (LCons $type (gslt:append (gslt:sort-parts $a) (gslt:sort-parts $b))))
+      ((tmulti $a) (gslt:sort-parts $a))
+      ((tcoll $k $a) (LCons $type (gslt:sort-parts $a)))
+      ($other (LCons $type LNil)))))
+(= (gslt:sort-support LNil) LNil)
+(= (gslt:sort-support (LCons $type $more))
+   (gslt:append (gslt:sort-parts $type) (gslt:sort-support $more)))
+(= (gslt:signature-sorts LNil) LNil)
+(= (gslt:signature-sorts (LCons (grule $l $c $params $algebra $r) $more))
+   (let $tail (gslt:signature-sorts $more)
+     (case $algebra
+       (((indexed $ns $ts $out) $tail)
+        ($plain (gslt:append (gslt:argument-types $params) $tail))))))
+(= (gslt:domain-sorts (language $name $types $terms $laws $rules) $context $bound)
+   (let $local (gslt:append (scheme:values $context) $bound)
+     (gslt:dedup (gslt:append (gslt:base-types $types)
+          (gslt:sort-support (gslt:append $local (gslt:signature-sorts $terms)))))))
+(= (gslt:abstraction-sort $lang $context $bound $mode $arity $body)
+   (let* (($domain (gslt:choose-formation (gslt:domain-sorts $lang $context $bound)))
+          ($local (gslt:replicate $arity $domain $bound))
+          ($bodies (gslt:formation-candidates $lang $context $local $body))
+          ($result (gslt:choose-formation (if (== $bodies LNil)
+                        (gslt:domain-sorts $lang $context $local) $bodies))))
+     (tarrow (if (== $mode multi) (tmulti $domain) $domain) $result)))
+
+(= (gslt:collection-domains $kind LNil) LNil)
+(= (gslt:collection-domains $kind (LCons $type $more))
+   (let $tail (gslt:collection-domains $kind $more)
+     (case $type (((tcoll $kind $element) (LCons $element $tail)) ($other $tail)))))
+
+(= (gslt:formation-candidates $lang $context $bound $pattern)
    (case $pattern
      (((bvar $index) (gslt:option-list (gslt:bound-type $bound $index)))
+      ((lambda $hint $body)
+       (gslt:tuple-list (collapse (gslt:abstraction-sort $lang $context $bound single 1 $body))))
+      ((mlambda $arity $hints $body)
+       (gslt:tuple-list (collapse (gslt:abstraction-sort $lang $context $bound multi $arity $body))))
       ((apply "$eval" (LCons $function $arguments))
-       (gslt:application-result-sorts (gslt:formation-candidates $terms $context $bound $function)
+       (gslt:application-result-sorts (gslt:formation-candidates $lang $context $bound $function)
                                      $arguments))
       ((subst $body $value)
-       (gslt:substitution-results $terms $context $bound $body $value
-         (gslt:formation-candidates $terms $context $bound $value)))
+       (gslt:substitution-results $lang $context $bound $body $value
+         (gslt:formation-candidates $lang $context $bound $value)))
       ((coll $kind $elements $rest)
-       (gslt:append (gslt:get-or (gslt:root-sorts $terms $context $pattern) LNil)
-                    (gslt:bare-parameter-sorts $kind $terms)))
-      ($other (gslt:get-or (gslt:root-sorts $terms $context $pattern) LNil)))))
+       (let* (($terms (gslt:language-terms $lang))
+              ($known (gslt:get-or (gslt:root-sorts $terms $context $pattern) LNil))
+              ($seen (case $elements
+                  ((LNil LNil) ((LCons $head $tail) (gslt:formation-candidates $lang $context $bound $head)))))
+              ($fields (if (== $seen LNil)
+                 (gslt:collection-domains $kind (gslt:root-types (gslt:language-types $lang))) $seen)))
+         (gslt:dedup (gslt:append $known (gslt:append (gslt:bare-parameter-sorts $kind $terms)
+                          (gslt:map-collection-type $kind $fields))))))
+      ($other (gslt:get-or (gslt:root-sorts (gslt:language-terms $lang) $context $pattern) LNil)))))
 
 (= (gslt:open-types LNil $argument) LNil)
 (= (gslt:open-types (LCons $type $types) $argument)
    (LCons (gslt:open-type $type $argument) (gslt:open-types $types $argument)))
-(= (gslt:substitution-results $terms $context $bound $body $value LNil) LNil)
-(= (gslt:substitution-results $terms $context $bound $body $value (LCons $domain $domains))
+(= (gslt:substitution-results $lang $context $bound $body $value LNil) LNil)
+(= (gslt:substitution-results $lang $context $bound $body $value (LCons $domain $domains))
    (gslt:append
-     (gslt:open-types (gslt:formation-candidates $terms $context (LCons $domain $bound) $body) $value)
-     (gslt:substitution-results $terms $context $bound $body $value $domains)))
+     (gslt:open-types (gslt:formation-candidates $lang $context (LCons $domain $bound) $body) $value)
+     (gslt:substitution-results $lang $context $bound $body $value $domains)))
 
 (= (gslt:application-port $type $argument)
    (case $type
@@ -128,7 +167,7 @@
    (case $args
      (((LCons $function $arguments)
        (let* (($type (gslt:choose-formation
-                      (gslt:formation-candidates (gslt:language-terms $lang) $context $bound $function)))
+                      (gslt:formation-candidates $lang $context $bound $function)))
               ((some (ApplicationTypes $ports $result)) (gslt:application-ports $type $arguments)))
          (if (gslt:same-type $result $expected)
              (gslt:formation-arguments $lang $context $bound $path 0 $args (LCons $type $ports))
@@ -137,6 +176,16 @@
 
 (= (gslt:base-types LNil) LNil)
 (= (gslt:base-types (LCons $name $rest)) (LCons (tbase $name) (gslt:base-types $rest)))
+(= (gslt:base-types (Supported $names $sorts $roots))
+   (gslt:dedup (gslt:append (gslt:base-types $names) $sorts)))
+
+; A query can determine a compound root sort for an unannotated
+; variable rule. It does not declare every binder in the language
+; to range over the newly inferred type.
+(= (gslt:root-types $types)
+   (case $types
+     (((Supported $names $sorts $roots) (gslt:append $roots (gslt:base-types $types)))
+      ($plain (gslt:base-types $plain)))))
 
 (= (gslt:formation-arguments $lang $context $bound $path $index LNil LNil) LNil)
 (= (gslt:formation-arguments $lang $context $bound $path $index (LCons $arg $args) (LCons $type $types))
@@ -146,11 +195,6 @@
      (gslt:append $here $later)))
 (= (gslt:formation-arguments $lang $context $bound $path $index LNil (LCons $type $types)) (empty))
 (= (gslt:formation-arguments $lang $context $bound $path $index (LCons $arg $args) LNil) (empty))
-
-(= (gslt:argument-types LNil) LNil)
-(= (gslt:argument-types (LCons $param $params))
-   (let (some $type) (gslt:parameter-type $param)
-     (LCons $type (gslt:argument-types $params))))
 
 (= (gslt:carrier-annotations $lang $context $bound $path $type $pattern)
    (case $pattern
@@ -172,7 +216,8 @@
                            (LCons ($path (FreeSort $type $bound)) LNil) (empty))))
       ((lambda $hint $body)
        (case $type
-         (((tarrow $domain $codomain)
+         (((tarrow (tmulti $domain) $codomain) (empty))
+          ((tarrow $domain $codomain)
            (gslt:carrier-annotations $lang $context (LCons $domain $bound) (gslt:append $path (LCons 0 LNil))
              (gslt:lift-type 0 1 $codomain) $body))
           ((tpi $name $domain $codomain)
@@ -185,11 +230,11 @@
              (gslt:append $path (LCons 0 LNil)) $codomain $body))
           ($other (empty)))))
       ((subst $body $value)
-       (let* (($guesses (gslt:formation-candidates (gslt:language-terms $lang) $context $bound $value))
+       (let* (($guesses (gslt:formation-candidates $lang $context $bound $value))
               ($domain (gslt:choose-formation
                          (gslt:dedup (gslt:append $guesses (gslt:base-types (gslt:language-types $lang))))))
               ($local (LCons $domain $bound))
-              ($body-sorts (gslt:formation-candidates (gslt:language-terms $lang) $context $local $body))
+              ($body-sorts (gslt:formation-candidates $lang $context $local $body))
               ($body-type (gslt:choose-formation (gslt:dedup (LCons (gslt:lift-type 0 1 $type) $body-sorts))))
               ($argument (gslt:carrier-annotations $lang $context $bound
                           (gslt:append $path (LCons 1 LNil)) $domain $value)))
@@ -230,18 +275,21 @@
 
 ; A bare carrier applied to a whole collection consumes its elements.
 ; A literal already supplies those elements in the collection pattern.
-(= (gslt:application-fields $schema $path $fields)
+(= (gslt:application-fields $schema $path $arguments $fields)
    (case $schema
      (((formed $mode $annotations)
        (if (== (gslt:lookup-type $annotations $path) (some splice))
-           (LCons (form (LCons (token "@rest") $fields)) LNil) $fields))
+           (case ($arguments $fields)
+             ((((LCons (coll $kind $xs $tail) LNil) (LCons (form (LCons $head $items)) LNil)) $items)
+              ($other (LCons (form (LCons (token "@rest") $fields)) LNil))))
+           $fields))
       ($other $fields))))
 
 (= (gslt:transform-pattern $schema $side $scope $path $pattern)
    (case $pattern
      (((apply $name $args)
        (form (LCons (token (if (== $name "$eval") "@apply" (repr $name)))
-               (gslt:application-fields $schema $path
+               (gslt:application-fields $schema $path $args
                  (gslt:transform-arguments $schema $side $scope $path 0 $args)))))
       ((bvar $index)
        (case (gslt:nth $scope $index)
@@ -254,12 +302,12 @@
       ((lambda $hint $body)
        (gslt:transform-binder $schema $side $scope (gslt:append $path (LCons 0 LNil)) $hint $body))
       ((mlambda $arity $names $body)
-       (let $body-path (gslt:append $path (LCons 0 LNil))
-         (case $names
-           ((LNil (gslt:transform-telescope $schema $side $scope $body-path (gslt:replicate $arity none LNil) $body))
-            ($written (if (== (gslt:length $written) $arity)
-                          (gslt:transform-telescope $schema $side $scope $body-path (gslt:somes $written) $body)
-                          (gslt:bad "binder telescope arity" $written)))))))
+       (let* (($path-in (gslt:append $path (LCons 0 LNil)))
+              ($hints (if (== $names LNil) (gslt:replicate $arity none LNil) (gslt:somes $names))))
+         (if (== (gslt:length $hints) $arity)
+             (form (LCons (token "@bind") (LCons (token (repr $arity))
+               (LCons (gslt:transform-telescope $schema $side $scope $path-in $hints $body) LNil))))
+             (gslt:bad "binder telescope arity" $names))))
       ((subst $body $value)
        (form (LCons (token "@apply")
          (LCons (gslt:transform-binder $schema $side $scope (gslt:append $path (LCons 0 LNil)) none $body)
@@ -316,15 +364,36 @@
 ; value of its own, in which case its capture site supplies the depth.
 (= (gslt:premise-dependencies $rule $name)
    (case $rule
-     (((rewrite $label $types $premises $left $right (inputs $bindings))
-       (case (gslt:find-binding $name $bindings)
-         (((some (binding $n $names $sorts $type)) (some $sorts)) (none none))))
+     (((rewrite $label $types $premises $left $right (inputs $origin $bindings))
+       (case (gslt:premise-dependencies (rewrite $label $types $premises $left $right $origin) $name)
+         (((some $declared) (some $declared))
+          (none (case (gslt:find-binding $name $bindings)
+             (((some (binding $n $names $sorts $type)) (some $sorts)) (none none)))))))
       ((rewrite $label $types $premises $left $right (spec $deps $occurrences))
        (if (or (not (== (gslt:capture-depth $name 0 $left) none))
                (not (== (gslt:capture-depth $name 0 $right) none)))
            (gslt:dependencies? (spec $deps $occurrences) $name)
            none))
       ($other none))))
+
+; Argument paths count from the root of their own field. Resolve written
+; names here, before choosing fresh spellings for printed binders.
+(= (gslt:site-scope $path LNil) none)
+(= (gslt:site-scope $path (LCons (site $n $side $at $names) $rest))
+   (if (== $at $path) (some $names) (gslt:site-scope $path $rest)))
+
+(= (gslt:operand-spine $bindings $side $path $name $sorts $depth)
+   (let $standard (gslt:spine-at $depth (some (gslt:length $sorts)))
+     (case $side
+       (((operand $sites)
+         (case ((gslt:find-binding $name $bindings) (gslt:site-scope $path $sites))
+           ((((some (binding $n $deps $types $result)) (some $names))
+             (if (== $types $sorts)
+                 (case (gslt:implicit-arguments $deps $names)
+                   (((some $args) (some $args)) (none $standard)))
+                 $standard))
+            ($other $standard))))
+        ($other $standard)))))
 
 (= (gslt:transform-spine $rule $side $path $name $depth)
    (case $rule
@@ -336,9 +405,9 @@
              (((some $sorts) (gslt:spine-at $depth (some (gslt:length $sorts))))
               (none (gslt:spine-at $depth (gslt:capture-depth $name 0 (gslt:capture-sites-of $left $premises))))))
            (gslt:arguments? $rule (spec $deps $occurrences) $name $side $path)))
-      ((rewrite $label $types $premises $left $right (inputs $bindings))
+      ((rewrite $label $types $premises $left $right (inputs $origin $bindings))
        (case (gslt:premise-dependencies $rule $name)
-         (((some $sorts) (gslt:spine-at $depth (some (gslt:length $sorts))))
+         (((some $sorts) (gslt:operand-spine $bindings $side $path $name $sorts $depth))
           (none (gslt:spine-at $depth (gslt:capture-depth $name 0 (gslt:capture-sites-of $left $premises)))))))
       ($other none))))
 
@@ -350,10 +419,9 @@
               ($index (gslt:get-or (gslt:index-of $name $names 0) 0)))
          (format-args "$!{}" ($index)))))
 
-; Instantiation reads the assignment accumulated so far. A free object
-; name that has no assignment stays itself (ReferenceStep.applyBindingsMoved?).
-; Only patterns on the left and the results of premises can bind it.
-(= (gslt:use-port $side) (case $side (((use $port $bindings) $port) ($other $other))))
+; In a produced term an unassigned object name stays itself. A step
+; premise can supply assignments from either endpoint of its proof.
+(= (gslt:use-port $side) (case $side (((use $port $bindings) $port) ((operand $sites) premise) ($other $other))))
 (= (gslt:transform-use (formed $schema $annotations) $port $scope $path $name $bindings)
    (if (== (gslt:find-binding $name $bindings) none)
        (gslt:transform-variable (formed object $annotations) $port $scope $path $name)
@@ -370,7 +438,7 @@
                     (LCons (token (repr $name)) LNil))))
       ($other (gslt:bad "missing free-name formation" $name)))))
 (= (gslt:transform-variable (formed (schema $rule) $annotations) $side $scope $path $name)
-   (if (== $side premise)
+   (if (== (gslt:use-port $side) premise)
        (case (gslt:premise-dependencies $rule $name)
          (((some $sorts)
            (case ((gslt:lookup-type $annotations $path) (gslt:transform-spine $rule $side $path $name (gslt:length $scope)))
@@ -482,16 +550,22 @@
 
 (= (gslt:rule-formation $mode $calls $language $types $premises $bound $lhs $rhs)
    (let* (($terms (gslt:language-terms $language))
-          ($left-sorts (gslt:formation-candidates $terms $types $bound $lhs))
-          ($right-sorts (gslt:formation-candidates $terms $types $bound $rhs))
+          ($left-sorts (gslt:formation-candidates $language $types $bound $lhs))
+          ($right-sorts (gslt:formation-candidates $language $types $bound $rhs))
           ($seed (if (or (== $left-sorts LNil) (== $right-sorts LNil))
                      (gslt:formation-context $terms $types $premises $bound $lhs $rhs) $types))
           ($sources (gslt:dedup (if (== $left-sorts LNil)
-                                    (gslt:formation-candidates $terms $seed $bound $lhs) $left-sorts)))
+                                    (gslt:formation-candidates $language $seed $bound $lhs) $left-sorts)))
           ($targets (gslt:dedup (if (== $right-sorts LNil)
-                                    (gslt:formation-candidates $terms $seed $bound $rhs) $right-sorts)))
+                                    (gslt:formation-candidates $language $seed $bound $rhs) $right-sorts)))
           (($source $target) (gslt:formation-pair $mode $sources $targets
-                              (gslt:base-types (gslt:language-types $language))))
+                              (gslt:root-types (gslt:language-types $language)))))
+     (gslt:formation-at $calls $language $types $premises $bound $lhs $rhs $source $target)))
+
+; Inferred and ascribed endpoints share one occurrence context. In
+; particular the same free name cannot be assigned two different sorts.
+(= (gslt:formation-at $calls $language $types $premises $bound $lhs $rhs $source $target)
+   (let* (($terms (gslt:language-terms $language))
           ($occurrences (gslt:append (gslt:occurrences $terms $bound $source $lhs)
                                     (gslt:occurrences $terms $bound $target $rhs)))
           ($context (gslt:choose-formation (gslt:dedup
@@ -500,36 +574,32 @@
           ($right (gslt:carrier-annotations $language $context $bound LNil $target $rhs)))
      (Formation $source $target $context $left $right)))
 
-(= (gslt:same-sort-formations LNil) LNil)
-(= (gslt:same-sort-formations (LCons (Formation $source $target $context $left $right) $rest))
-   (let $tail (gslt:same-sort-formations $rest)
-     (if (== $source $target)
-         (LCons (Formation $source $target $context $left $right) $tail)
-         $tail)))
-
-; An implicit rewrite preserves a common reading when it has one.
-; Multiple readings of a bare collection do not declare a cast.
+; Two appearances of a literal can choose their carriers independently
+; in a directional judgment. A repeated formal still has a single sort
+; in the joint context. Equations and context frames remain homogeneous.
 (= (gslt:step-formation $language $types $premises $bound $lhs $rhs)
-   (let $readings (gslt:tuple-list (collapse (gslt:rule-formation directional directional $language $types $premises $bound $lhs $rhs)))
-     (case (gslt:same-sort-formations $readings)
-       ((LNil (gslt:choose-formation $readings))
-        ($uniform (gslt:choose-formation $uniform))))))
+   (gslt:rule-formation directional directional $language $types $premises $bound $lhs $rhs))
 
 (= (gslt:transform-endpoint-sorts $scope $source $target)
    (if (== $source $target) (gslt:transform-type-in $scope $source)
        (format-args "(sorts {} {})" ((gslt:transform-type-in $scope $source) (gslt:transform-type-in $scope $target)))))
 
-(= (gslt:transform-relation-args $language $context $schema $ambient LNil) (Arguments LNil LNil LNil))
-(= (gslt:transform-relation-args $language $context $schema ($bound $scope) (LCons $arg $rest))
-   (let* (($candidates (gslt:formation-candidates (gslt:language-terms $language) $context $bound $arg))
+; A tuple is one ordered sequence of input and output positions. Each
+; field sees its own captures and those received in the earlier fields.
+(= (gslt:transform-relation-args $language $context $schema $ambient $bindings LNil)
+   (Arguments LNil LNil $bindings))
+(= (gslt:transform-relation-args $language $context $schema ($bound $scope) $bindings (LCons $arg $rest))
+   (let* (($candidates (gslt:formation-candidates $language $context $bound $arg))
           ($type (gslt:choose-formation $candidates))
           ($annotation (gslt:carrier-annotations $language $context $bound LNil $type $arg))
-          ($value (gslt:transform-pattern (formed $schema $annotation) premise $scope LNil $arg))
-          ($sites (gslt:sites right LNil LNil $arg))
+          ($sites (gslt:sites right (gslt:replicate (gslt:length $bound) positional LNil) LNil $arg))
           ($here (gslt:formed-first-bindings LNil $annotation $sites (gslt:dedup (gslt:site-names $sites))))
-          ((Arguments $sorts $values $returns) (gslt:transform-relation-args $language $context $schema ($bound $scope) $rest)))
-     (Arguments (LCons (token (gslt:transform-type $type)) $sorts) (LCons $value $values)
-                (gslt:append $here $returns))))
+          ($after (gslt:bind-replies $bindings $here))
+          ($port (gslt:premise-schema $schema (gslt:reply-spines $schema $after)))
+          ($value (gslt:transform-pattern (formed $port $annotation) (operand $sites) $scope LNil $arg))
+          ((Arguments $sorts $values $returns)
+           (gslt:transform-relation-args $language $context $schema ($bound $scope) $after $rest)))
+     (Arguments (LCons (token (gslt:transform-type-in $scope $type)) $sorts) (LCons $value $values) $returns)))
 
 (= (gslt:premise-scope $schema $names LNil) $names)
 (= (gslt:premise-scope $schema $names (LCons $sort $more))
@@ -545,15 +615,101 @@
        (LCons (form (LCons (token "sorts") (gslt:transform-sort-list (gslt:reverse $binders))))
        (LCons (gslt:close-names (gslt:take (gslt:length $binders) $names) $body) LNil))))))
 
+; A formal first required by a call lives in the caller's context. A
+; binder opened only for this premise cannot become one of its arguments.
+(= (gslt:call-inputs $bindings LNil) $bindings)
+(= (gslt:call-inputs $bindings (LCons (binding $n $names $sorts $type) $rest))
+   (gslt:call-inputs
+     (if (== (gslt:find-binding $n $bindings) none)
+         (LCons (binding $n LNil LNil $type) $bindings) $bindings)
+     $rest))
+
+; An implicit variable can only use binders visible at every occurrence.
+; The common part is the outer end of the telescope (innermost first).
+; Repeated variables are therefore independent of which field is read first.
+(= (gslt:shared-depth $x $depth LNil) $depth)
+(= (gslt:shared-depth $x $depth (LCons (spine $n $port $path $k) $rest))
+   (gslt:shared-depth $x (if (and (== $x $n) (< $k $depth)) $k $depth) $rest))
+
+; The caller already knows where each received value was bound.
+; For laws these places come from both sides. Each step adds its own
+; returned sites before the next premise reads them.
+(= (gslt:binding-places LNil) LNil)
+(= (gslt:binding-places (LCons (binding $n $names $sorts $type) $rest))
+   (LCons (mlambda (gslt:length $sorts) LNil (fvar $n)) (gslt:binding-places $rest)))
+
+(= (gslt:premise-support $sites $depth $p)
+   (case $p
+     (((fresh $name $term)
+       (LCons (spine $name implicit LNil $depth) (gslt:spine-occurrences implicit LNil $depth $term)))
+      ((query $name $args) (gslt:spine-list implicit LNil $depth 0 $args))
+      ((allof $collection $parameter $body)
+       (let* (($opened (gslt:max $depth (gslt:in-place-depth $sites (fvar $collection))))
+              ($inside (apply "" (LCons (mlambda $opened LNil (fvar $parameter)) (LCons $sites LNil)))))
+         (gslt:outer-spines $parameter (gslt:premise-support $inside $opened $body))))
+      ((step $s $t) (gslt:call-support (gslt:max $depth (gslt:in-place-depth $sites $s)) $s $t))
+      ((path $s $t) (gslt:call-support (gslt:max $depth (gslt:in-place-depth $sites $s)) $s $t))
+      ((scoped $b $ty $s $t) (gslt:call-support (+ $depth (gslt:length $b)) $s $t))
+      ((scoped-path $b $ty $to $s $t) (gslt:call-support (+ $depth (gslt:length $b)) $s $t))
+      ($other LNil))))
+
+(= (gslt:outer-spines $name LNil) LNil)
+(= (gslt:outer-spines $name (LCons (spine $n $p $path $k) $rest))
+   (let $tail (gslt:outer-spines $name $rest)
+     (if (== $n $name) $tail (LCons (spine $n $p $path $k) $tail))))
+(= (gslt:call-support $depth $s $t)
+   (gslt:spine-list implicit LNil $depth 0 (LCons $s (LCons $t LNil))))
+(= (gslt:premises-support $sites LNil) LNil)
+(= (gslt:premises-support $sites (LCons $p $ps))
+   (gslt:append (gslt:premise-support $sites 0 $p) (gslt:premises-support $sites $ps)))
+
+(= (gslt:scope-spines (lexical $p $b $locals $parent) $bindings)
+   (gslt:scope-spines $parent $bindings))
+(= (gslt:scope-spines (schema (rewrite $label $ctx $ps $lhs $rhs $kind)) $bindings)
+   (let $sites (gslt:capture-sites-of (apply "" (gslt:binding-places $bindings)) $ps)
+     (gslt:append (gslt:call-support 0 $lhs $rhs) (gslt:premises-support $sites $ps))))
+
+; Narrow only the dependency telescope. A premise which invokes a
+; variable in place still opens the variable's original scope.
+(= (gslt:restrict-bindings $uses LNil) LNil)
+(= (gslt:restrict-bindings $uses (LCons (binding $x $names $sorts $type) $rest))
+   (let* (($arity (gslt:length $sorts))
+          ($depth (gslt:shared-depth $x $arity $uses)))
+     (LCons (if (== $depth $arity)
+                (binding $x $names $sorts $type)
+                (binding $x (gslt:replicate $depth positional LNil)
+                  (gslt:reverse (gslt:take $depth (gslt:reverse $sorts))) $type))
+            (gslt:restrict-bindings $uses $rest))))
+
+(= (gslt:has-local-bindings LNil) False)
+(= (gslt:has-local-bindings (LCons (binding $x $names $sorts $type) $rest))
+   (if (== $sorts LNil) (gslt:has-local-bindings $rest) True))
+(= (gslt:reply-spines $schema $bindings)
+   (if (gslt:has-local-bindings $bindings)
+       (gslt:restrict-bindings (gslt:scope-spines $schema $bindings) $bindings)
+       $bindings))
+
+(= (gslt:bind-replies $known LNil) $known)
+(= (gslt:bind-replies $known (LCons (binding $n $names $sorts $type) $rest))
+   (gslt:bind-replies
+     (if (== (gslt:find-binding $n $known) none)
+         (LCons (binding $n $names $sorts $type) $known)
+         $known) $rest))
+
 (= (gslt:render-transition-premise $head $schema $source $target $from $to $left $right $binders ($bound $scope) $dependencies $bindings)
    (let* (($names (gslt:premise-scope $schema $scope $binders))
-          ($input (gslt:transform-pattern (formed $schema $left) (use premise $bindings) $names LNil $from))
-          ($output (gslt:transform-pattern (formed $schema $right) premise $names LNil $to))
-          ($body (form (LCons (token $head) (LCons (token (gslt:transform-endpoint-sorts $names $source $target))
-                       (LCons $input (LCons $output LNil))))))
+          ($requests (gslt:sites left $dependencies LNil $from))
+          ($inputs (gslt:formed-first-bindings $left LNil $requests (gslt:dedup (gslt:site-names $requests))))
+          ($known (gslt:call-inputs $bindings $inputs))
           ($sites (gslt:sites right $dependencies LNil $to))
-          ($returns (gslt:formed-first-bindings LNil $right $sites (gslt:dedup (gslt:site-names $sites)))))
-     (Premise (gslt:scope-goal $binders $names $body) (gslt:append $bindings $returns))))
+          ($returns (gslt:formed-first-bindings LNil $right $sites (gslt:dedup (gslt:site-names $sites))))
+          ($after (gslt:bind-replies $known $returns))
+          ($call (gslt:premise-schema $schema (gslt:reply-spines $schema $after)))
+          ($input (gslt:transform-pattern (formed $call $left) (operand $requests) $names LNil $from))
+          ($output (gslt:transform-pattern (formed $call $right) (operand $sites) $names LNil $to))
+          ($body (form (LCons (token $head) (LCons (token (gslt:transform-endpoint-sorts $names $source $target))
+                       (LCons $input (LCons $output LNil)))))))
+     (Premise (gslt:scope-goal $binders $names $body) $after)))
 
 (= (gslt:render-bound-transition $head $language $context $schema $source $target $input $output $binders ($bound $scope) $dependencies $bindings)
    (let* (($inside (gslt:append $binders $bound))
@@ -565,9 +721,8 @@
 ; telescope names its dependencies by position, even under further binders.
 (= (gslt:implicit-transition $head $language $context $schema $input $output $bindings ($ambient $scope) $captured $source $dependencies)
    (if (or (== $ambient LNil) (== $ambient $captured))
-       (let* (($targets (gslt:formation-candidates (gslt:language-terms $language) $context $captured $output))
-              ($target (if (or (== $targets LNil) (gslt:member $source $targets))
-                          $source (gslt:choose-formation $targets)))
+       (let* (($targets (gslt:formation-candidates $language $context $captured $output))
+              ($target (if (== $targets LNil) $source (gslt:choose-formation $targets)))
               ($new (if (== $ambient LNil) $captured LNil)))
          (gslt:render-bound-transition $head $language $context $schema $source $target $input $output $new ($ambient $scope) $dependencies $bindings))
        (Premise (gslt:bad "incompatible local scopes in a step premise" $input) $bindings)))
@@ -622,12 +777,12 @@
        (gslt:render-bound-transition "path" $language $context $schema $from $to $input $output $binders ($bound $scope)
          (gslt:replicate (+ (gslt:length $bound) (gslt:length $binders)) positional LNil) $bindings))
       ((query $relation $args)
-       (let (Arguments $sorts $values $returns) (gslt:transform-relation-args $language $context $schema ($bound $scope) $args)
+       (let (Arguments $sorts $values $returns) (gslt:transform-relation-args $language $context $schema ($bound $scope) $bindings $args)
          (Premise (form (LCons (token "relation") (LCons (token (repr $relation))
-           (LCons (form (LCons (token "sorts") $sorts)) $values)))) (gslt:append $bindings $returns))))
+           (LCons (form (LCons (token "sorts") $sorts)) $values)))) $returns)))
       ((fresh $name $subject)
        (let* (((Arguments (LCons $sort LNil) $value $ignored)
-                 (gslt:transform-relation-args $language $context $schema ($bound $scope) (LCons $subject LNil)))
+                 (gslt:transform-relation-args $language $context $schema ($bound $scope) $bindings (LCons $subject LNil)))
               ($atom (if (== (gslt:lookup-type $context $name) none)
                          (form (LCons (token "literal-name") (LCons (token (repr $name)) LNil)))
                          (gslt:transform-variable $schema premise $scope LNil $name))))
@@ -641,11 +796,14 @@
       ($other (Premise (gslt:bad "a premise needs a scoped judgment" $other) $bindings)))))
 
 (= (gslt:premise-schema (schema (rewrite $name $ctx $ps $l $r $binding)) $bindings)
-   (schema (rewrite $name $ctx $ps $l $r (inputs $bindings))))
+   (let $origin (case $binding (((inputs $given $prior) $given) ($other $binding)))
+     (schema (rewrite $name $ctx $ps $l $r (inputs $origin $bindings)))))
+(= (gslt:premise-schema (lexical $parameter $binder $locals $parent) $bindings)
+   (lexical $parameter $binder $locals (gslt:premise-schema $parent $bindings)))
 
 (= (gslt:transform-premises $language $context $schema $bindings LNil) (Premises LNil $bindings))
 (= (gslt:transform-premises $language $context $schema $bindings (LCons $premise $rest))
-   (let* (($current (gslt:premise-schema $schema $bindings))
+   (let* (($current (gslt:premise-schema $schema (gslt:reply-spines $schema $bindings)))
           ((Premise $goal $next) (gslt:transform-premise $language $context $current $bindings (LNil LNil) $premise))
           ((Premises $tail $returns) (gslt:transform-premises $language $context $schema $next $rest)))
      (Premises (LCons $goal $tail) $returns)))
@@ -660,7 +818,8 @@
           ($rule (rewrite $name $context $premises $lhs $rhs $binding))
           ($captures (gslt:sites left LNil LNil $lhs))
           ($initial (gslt:formed-first-bindings $left LNil $captures (gslt:dedup (gslt:site-names $captures))))
-          ((Premises $goals $bindings) (gslt:transform-premises $language $context (schema $rule) $initial $premises)))
+          ((Premises $goals $final) (gslt:transform-premises $language $context (schema $rule) $initial $premises))
+          ($bindings (gslt:reply-spines (schema $rule) $final)))
      (case (gslt:formed-rewrite $rule $left $right $captures $bindings)
        (((Ok $declared) (gslt:render-rewrite $declared $source $target $left $right $goals
                           (if (== $binding none) (use right $bindings) right)))
@@ -853,11 +1012,32 @@
             ($bad $bad))))
         ($other (gslt:bad "a rewrite needs a declared capture at every occurrence" $name))))))
 
+; Either endpoint can introduce an implicit parameter. Pick a shortest
+; typed telescope. Ties use the same ordering of local labels when the
+; sides are exchanged. This choice never orients the equation.
+(= (gslt:prefer-telescope (binding $n $ns $sorts $ty) (binding $x $xs $types $result))
+   (let* (($a (gslt:length $sorts)) ($b (gslt:length $types)))
+     (if (or (< $a $b) (and (== $a $b) (< (str:compare (repr ($ns $sorts)) (repr ($xs $types))) 0)))
+         (binding $n $ns $sorts $ty) (binding $x $xs $types $result))))
+(= (gslt:law-parameter $left $right $name LNil) none)
+(= (gslt:law-parameter $left $right $name (LCons (site $n $side $path $names) $rest))
+   (let $others (gslt:law-parameter $left $right $name $rest)
+     (if (== $name $n)
+         (let* (((some (FreeSort $type $bound)) (gslt:site-formation $left $right $side $path))
+                ($here (binding $name $names $bound $type)))
+           (case $others ((none (some $here)) ((some $then) (some (gslt:prefer-telescope $here $then))))))
+         $others)))
+(= (gslt:law-parameters $left $right $sites LNil) LNil)
+(= (gslt:law-parameters $left $right $sites (LCons $name $more))
+   (let (some $here) (gslt:law-parameter $left $right $name $sites)
+     (LCons $here (gslt:law-parameters $left $right $sites $more))))
+
 (= (gslt:equation-instance $language $name $types $premises $lhs $rhs $binding)
    (let* (((Formation $type $same $context $left $right)
             (gslt:rule-formation homogeneous directional $language $types $premises LNil $lhs $rhs))
           ($occurrences (gslt:append (gslt:sites left LNil LNil $lhs) (gslt:sites right LNil LNil $rhs)))
-          ($bindings (gslt:formed-first-bindings $left $right $occurrences (gslt:dedup (gslt:site-names $occurrences))))
+          ($initial (gslt:law-parameters $left $right $occurrences (gslt:dedup (gslt:site-names $occurrences))))
+          ($bindings (gslt:reply-spines (schema (rewrite $name $context $premises $lhs $rhs $binding)) $initial))
           ((spec $deps $sites) (gslt:formed-binding-spec $context $occurrences $bindings $binding)))
      (case (gslt:binding-error equation $lhs $rhs $left $right $deps $sites)
        ((none
@@ -946,11 +1126,6 @@
 (= (gslt:explicit-rule-context $spec (LCons ($name $type) $rest))
    (LCons ($name (gslt:spine-type (gslt:get-or (gslt:dependencies? $spec $name) LNil) $type))
      (gslt:explicit-rule-context $spec $rest)))
-
-(= (gslt:conversion-formals LNil $i $taken) LNil)
-(= (gslt:conversion-formals (LCons $type $rest) $i $taken)
-   (let $name (gslt:unused-binder-name (format-args "index{}" ($i)) $taken)
-     (LCons ($name $type) (gslt:conversion-formals $rest (+ $i 1) (LCons $name $taken)))))
 
 (= (gslt:conversion-variables LNil) LNil)
 (= (gslt:conversion-variables (LCons ($name $type) $rest))
@@ -1082,13 +1257,18 @@
                 (grule $label $category $params $algebra $representation)
                 (gslt:constructor-formation $formations $label $category $params $body)))))))
 
-(= (gslt:transform-language $language) (gslt:transform-language-with-formation $language LNil))
-(= (gslt:transform-language-with-formation (language $name $types $terms $equations $rules) $formations)
+(= (gslt:transform-language $language) (gslt:transform-language-at $language LNil LNil))
+(= (gslt:supported $lang LNil) $lang)
+(= (gslt:supported (language $name $types $terms $equations $rules) (Supply $sorts $roots))
+   (let $new (if (and (== $sorts LNil) (== $roots LNil)) $types (Supported $types $sorts $roots))
+     (language $name $new $terms $equations $rules)))
+(= (gslt:transform-language-at (language $name $types $terms $equations $rules) $formations $support)
    (case (gslt:transform-algebras $terms $terms (gslt:transform-result-sorts $formations $terms ""))
      (((Algebras $body)
-       (case (gslt:transform-equations (language $name $types $terms $equations $rules) $equations $body)
-         (((Equations $declared) (gslt:transform-rules (language $name $types $terms $equations $rules) $rules $declared 0 0))
-          ($refused $refused))))
+       (let $lang (gslt:supported (language $name $types $terms $equations $rules) $support)
+         (case (gslt:transform-equations $lang $equations $body)
+           (((Equations $declared) (gslt:transform-rules $lang $rules $declared 0 0))
+            ($refused $refused)))))
       ($refused $refused))))
 
 ; Term notation has no independent formation. Its body reads in the context
@@ -1170,6 +1350,11 @@
 ; A caller inspecting the authored declarations can compile that very value.
 (= (gslt:transform-presentation $name $value $notation)
    (case (if (== $notation ()) (Ok $value) (gslt:notation-theory $value $notation))
+     (((Ok $interpreted) (gslt:formed-presentation $name (scheme:elaborate $interpreted)))
+      ((gslt:bad $reason $detail) (gslt:refused $reason $detail))
+      ($bad $bad))))
+(= (gslt:formed-presentation $name $elaborated)
+   (case $elaborated
      (((Ok $interpreted)
        (let $named (gslt:qualify-rule-names $interpreted)
          (case (gslt:check-presentation by-sort (gslt:language-of by-sort $name $named))
@@ -1223,3 +1408,299 @@
      (case (gslt:bad-in $table)
        ((none (gslt:transform-text $table))
         ((some (gslt:bad $why $detail)) (gslt:refused $why $detail))))))
+
+; Claims use the same Pattern grammar and constructor occurrences as a rule.
+; Attach their explicit instances to an ordinary Transform program. Closing
+; the reader here lets a client submit a whole batch in one presentation.
+
+(= (gslt:claim-term $reader $lang $text)
+   (case (gslt:read-term $reader $lang $text)
+     (((gslt:refused $why $where) (gslt:bad $why $where))
+      ($term $term))))
+(= (gslt:claim-terms $reader $lang LNil) LNil)
+(= (gslt:claim-terms $reader $lang (LCons $text $rest))
+   (LCons (gslt:claim-term $reader $lang $text) (gslt:claim-terms $reader $lang $rest)))
+(= (gslt:read-claim $reader $lang $claim)
+   (case $claim
+     (((prove $s $op $t)
+       (if (gslt:member $op (gslt:tuple-list ("~>" "~>*" "=")))
+           (compare $op (gslt:claim-term $reader $lang $s) (gslt:claim-term $reader $lang $t))
+           (gslt:bad "a proof uses ~>, ~>* or =" $op)))
+      ((derive $j $args)
+       (if (== (get-metatype $args) Expression)
+           (judgment $j (gslt:claim-terms $reader $lang (gslt:tuple-list $args)))
+           (gslt:bad "a judgment needs a list of arguments" $args)))
+      ((outgoing $s) (observe "outgoing" (gslt:claim-term $reader $lang $s)))
+      ((derivations $s) (observe "derivations" (gslt:claim-term $reader $lang $s)))
+      ($other (gslt:bad "expected a proof, judgment or observation" $claim)))))
+
+; A supplied sort is part of the mathematical question. Parse it with
+; the same grammar as a declaration, then check it against that signature.
+(= (gslt:claim-sort-in $types $type)
+   (case $type
+     (((tbase $name) (gslt:member $name $types))
+      ((tarrow $a $b) (and (gslt:claim-sort-in $types $a) (gslt:claim-sort-in $types $b)))
+      ((tmulti $t) (gslt:claim-sort-in $types $t))
+      ((tcoll $k $t) (gslt:claim-sort-in $types $t))
+      ($other False))))
+(= (gslt:claim-sort-code none $lang $type)
+   (if (gslt:claim-sort-in (gslt:language-types $lang) $type)
+       $type (gslt:bad "undeclared sort in a claim" $type)))
+(= (gslt:claim-sort-code (some (Signature $kind $ks $ops $js $outer)) $lang $type)
+   (scheme:code $ks LNil $type))
+(= (gslt:claim-sort $signature $lang $text)
+   (if (== (get-type $text) String)
+       (case (gslt:category-reader "TypeExpr")
+         (((gslt:reader $parser)
+           (let* (($result (langdef:parse-authored-text $parser $text))
+                  ($closed (langdef:close-authored-parser $parser)))
+             (case $result
+               (((LangDef:AuthoredParseAccepted $id $h1 $h2 ($tree))
+                 (gslt:claim-sort-code $signature $lang (gslt:type $tree)))
+                ($other (gslt:bad "a claim sort does not parse" $text))))))
+          ((gslt:refused $why $where) (gslt:bad $why $where))))
+       (gslt:bad "a claim sort is written in the module notation" $text)))
+(= (gslt:claim-sorts $signature $lang LNil) LNil)
+(= (gslt:claim-sorts $signature $lang (LCons $text $more))
+   (LCons (gslt:claim-sort $signature $lang $text) (gslt:claim-sorts $signature $lang $more)))
+
+; The selected sorts restrict the endpoints. Extra sorts enlarge the
+; finite supply for undetermined parameters, including those hidden
+; inside an application. They never select a witness.
+(= (gslt:request $reader $lang $sig $mode $extra $at $claim)
+   (case $claim
+     (((compatible $goal)
+       (gslt:request $reader $lang $sig compatible $extra $at $goal))
+      ((over $sorts $goal)
+       (if (== (get-metatype $sorts) Expression)
+           (gslt:request $reader $lang $sig $mode
+              (gslt:append (gslt:claim-sorts $sig $lang (gslt:tuple-list $sorts)) $extra) $at $goal)
+           (gslt:bad "over takes a list of sorts" $sorts)))
+      ((at $type $goal)
+       (if (== $at none)
+           (let $pair (case $type
+                  (((sorts $a $b) (Endpoints (gslt:claim-sort $sig $lang $a) (gslt:claim-sort $sig $lang $b)))
+                   ($one (let $t (gslt:claim-sort $sig $lang $one) (Endpoints $t $t)))))
+             (gslt:request $reader $lang $sig $mode $extra $pair $goal))
+           (gslt:bad "a claim has one sort ascription" $goal)))
+      ($ordinary (Request $mode $extra $at (gslt:read-claim $reader $lang $ordinary))))))
+
+(= (gslt:requested-sorts none $extra) $extra)
+(= (gslt:requested-sorts (Endpoints $a $b) $extra) (LCons $a (LCons $b $extra)))
+(= (gslt:support-types none $codes) (gslt:sort-support $codes))
+(= (gslt:support-types (some $sig) $codes) (gslt:sort-support (gslt:indexed-types $codes)))
+(= (gslt:finite-root $term)
+   (case $term
+     (((apply "$eval" $args) False)
+      ((apply $f $args) True)
+      ((coll $k (LCons $first $more) $tail) (gslt:finite-root $first))
+      ($other False))))
+(= (gslt:plain-request none (compare $op $s $t))
+   (let $finite (if (== $op "=") (or (gslt:finite-root $s) (gslt:finite-root $t))
+                                  (and (gslt:finite-root $s) (gslt:finite-root $t)))
+     (Answers $finite (LCons (compare $op $s $t) LNil))))
+(= (gslt:plain-request none (observe $op $s))
+   (Answers (gslt:finite-root $s) (LCons (observe $op $s) LNil)))
+(= (gslt:plain-request none (judgment $j $args)) (Answers True (LCons (judgment $j $args) LNil)))
+(= (gslt:plain-request (Endpoints $a $b) (compare $op $s $t))
+   (Answers True (LCons (proving $op $a $b $s $t) LNil)))
+(= (gslt:plain-request (Endpoints $a $b) (observe $op $s))
+   (Answers True (LCons (at-sort $op $a $s) LNil)))
+
+; Solve the signature constraints once. Every occurrence of a remaining
+; parameter receives the same choice, including the copies in the result.
+(= (gslt:ground-sorts LNil) LNil)
+(= (gslt:ground-sorts (LCons ($name (Kind $code $arity)) $more))
+   (let $rest (gslt:ground-sorts $more)
+     (if (== $arity 0) (LCons (apply $code LNil) $rest) $rest)))
+(= (gslt:implicit-sorts $term)
+   (case $term
+     (((LVar $id $level) (LCons $term LNil))
+      ($other (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+                  (let ($head $tail) (decons-atom $term)
+                    (gslt:append (gslt:implicit-sorts $head) (gslt:implicit-sorts $tail)))
+                  LNil)))))
+(= (gslt:sort-instances $over $value LNil $subst) (logic:walk-deep $subst $value))
+(= (gslt:sort-instances $over $value (LCons $var $more) $subst)
+   (let* (($choice (gslt:choose-formation $over))
+          ((OkS $next $n) (logic:unify $var $choice $subst 0)))
+     (gslt:sort-instances $over $value $more $next)))
+
+(= (gslt:ascribe none $a $b $cs) $cs)
+(= (gslt:ascribe (Endpoints $x $y) $a $b $cs) (LCons (same $a $x) (LCons (same $b $y) $cs)))
+(= (gslt:claim-constraints $sig $at (compare $op $s $t))
+   (let (Ends $a $b $lhs $rhs $cs) (scheme:endpoints $sig LNil LNil claim $s $t)
+     (Constraint (apply (compare $op) (LCons $a (LCons $b (LCons $lhs (LCons $rhs LNil)))))
+           (gslt:ascribe $at $a $b (LCons (scheme:endpoint-constraint $op $a $b) $cs)))))
+(= (gslt:claim-constraints $sig $at (judgment $j $args))
+   (let (Conditions (judgment $head $terms) $cs)
+        (scheme:infer-call $sig claim $j (scheme:arguments $sig LNil LNil claim 0 $args))
+     (Constraint (apply (judgment $head) $terms) $cs)))
+(= (gslt:claim-constraints $sig $at (observe $op $term))
+   (let (Typed $a $t $cs) (scheme:term $sig LNil LNil claim $term)
+     (Constraint (apply (observe $op) (LCons $a (LCons $t LNil))) (gslt:ascribe $at $a $a $cs))))
+(= (gslt:read-instance (apply (compare $op) (LCons $a (LCons $b (LCons $l (LCons $r LNil))))))
+   (proving $op (gslt:indexed-type $a) (gslt:indexed-type $b) $l $r))
+(= (gslt:read-instance (apply (judgment $j) $args)) (judgment $j $args))
+(= (gslt:read-instance (apply (observe $op) (LCons $a (LCons $t LNil))))
+   (at-sort $op (gslt:indexed-type $a) $t))
+(= (gslt:proposals none $over $at $goal)
+   (let $terms (case $goal
+           (((compare $op $s $t) (LCons $s (LCons $t LNil)))
+            ((observe $op $s) (LCons $s LNil))
+            ((judgment $j $args) $args)))
+     (case (gslt:bad-in (gslt:edit-patterns (CheckRule LNil) 0 $terms))
+       (((some $error) $error)
+        (none (gslt:plain-request $at $goal))))))
+(= (gslt:proposals (some $sig) $over $at $goal)
+   (let (Constraint $term $cs) (gslt:claim-constraints $sig $at $goal)
+     (case (gslt:bad-in ($term $cs))
+       (((some $why) $why)
+        (none (case (scheme:solve $cs LNil)
+          (((Ok $subst)
+            (let $value (logic:walk-deep $subst $term)
+              (if (logic:is-ground LNil $value)
+                  (Answers True (LCons (gslt:read-instance $value) LNil))
+                  (let* (((Signature $kind $ks $ops $js $outer) $sig)
+                         ($support (gslt:dedup (gslt:append (gslt:ground-sorts $ks) $over)))
+                         ($vars (gslt:dedup (gslt:implicit-sorts $value))))
+                    (Answers False (gslt:tuple-list (collapse
+                      (gslt:read-instance (gslt:sort-instances $support $value $vars LNil)))))))))
+           ($bad $bad))))))))
+
+; A single reading carries the context and both sets of carrier choices.
+(= (gslt:claim-proof $op $s $t (Formation $a $b $ctx $l $r))
+   (let* (($left (gslt:transform-pattern (formed object $l) right LNil LNil $s))
+          ($right (gslt:transform-pattern (formed object $r) right LNil LNil $t)))
+     (Question (LCons $a (LCons $b LNil))
+       (form (LCons (token "prove") (LCons (token (gslt:transform-endpoint-sorts LNil $a $b))
+         (LCons $left (LCons (token $op) (LCons $right LNil)))))))))
+(= (gslt:claim-form $lang $declared (proving $op $a $b $s $t))
+   (gslt:claim-proof $op $s $t (gslt:formation-at directional $lang LNil LNil LNil $s $t $a $b)))
+(= (gslt:claim-form $lang $declared (judgment $j $args))
+   (let $body (gslt:write-judgment-call-in readings $lang $declared LNil LNil True (judgment $j $args))
+     (Question LNil (form (LCons (token "derive") (LCons $body LNil))))))
+(= (gslt:claim-form $lang $declared (at-sort $op $type $value))
+   (let* (($terms (gslt:language-terms $lang))
+          ($names (gslt:occurrences $terms LNil $type $value))
+          ($schema (schema LNil LNil $value $value))
+          ($context (gslt:choose-formation (gslt:formation-contexts directional $lang $schema $names)))
+          ($info (gslt:carrier-annotations $lang $context LNil LNil $type $value))
+          ($term (gslt:transform-pattern (formed object $info) right LNil LNil $value)))
+     (Question (LCons $type LNil)
+       (form (LCons (token $op) (LCons (token (gslt:transform-type $type)) (LCons $term LNil)))))))
+(= (gslt:claim-form $lang $declared (compare $op $s $t))
+   (let $m (if (== $op "=") homogeneous directional)
+     (gslt:claim-proof $op $s $t (gslt:rule-formation $m directional $lang LNil LNil LNil $s $t))))
+(= (gslt:claim-form $lang $declared (observe $op $s))
+   (let* (($types (gslt:formation-candidates $lang LNil LNil $s))
+          ($type (gslt:choose-formation (if (== $types LNil)
+                     (gslt:base-types (gslt:language-types $lang)) $types))))
+     (gslt:claim-form $lang $declared (at-sort $op $type $s))))
+
+; Only the outer observation sees the compatible closure. The selected
+; reading of each premise retains its declared frames.
+(= (gslt:request-error $mode $at $goal)
+   (case $goal
+     (((judgment $j $args)
+       (if (== $mode compatible) (gslt:bad "compatible takes a reduction" $goal)
+           (if (== $at none) none (gslt:bad "a judgment has its own telescope" $j))))
+      ((compare "=" $s $t)
+       (if (== $mode compatible) (gslt:bad "compatible takes a reduction" $goal)
+           (gslt:single-sort $at)))
+      ((observe $op $s) (gslt:single-sort $at))
+      ($other none))))
+(= (gslt:single-sort none) none)
+(= (gslt:single-sort (Endpoints $a $b))
+   (if (gslt:same-type $a $b) none (gslt:bad "expected a common sort" ($a $b))))
+(= (gslt:observe-claim ordinary $form) $form)
+(= (gslt:observe-claim compatible (Question $sorts $form))
+   (Question $sorts (form (LCons (token "compatible") (LCons $form LNil)))))
+(= (gslt:reading-types LNil) LNil)
+(= (gslt:reading-types (LCons (Question $sorts $form) $more))
+   (gslt:append $sorts (gslt:reading-types $more)))
+(= (gslt:reading-texts LNil) LNil)
+(= (gslt:reading-texts (LCons (Question $sorts $form) $more))
+   (LCons (gslt:transform-text $form) (gslt:reading-texts $more)))
+
+; Keep one group per source claim. Closed singleton groups have the
+; ordinary observation text. Open groups are finite prefixes, even
+; when no instance at the currently supplied sorts exists.
+(= (gslt:group-readings False $forms $goal) (open-readings $forms))
+(= (gslt:group-readings True LNil $goal) (gslt:bad "no formation for this claim" $goal))
+(= (gslt:group-readings True (LCons $text LNil) $goal) $text)
+(= (gslt:group-readings True (LCons $x (LCons $y $tail)) $goal)
+   (readings (LCons $x (LCons $y $tail))))
+(= (gslt:claim-forms $lang $declared $sig (Request $mode $extra $at $goal))
+   (case (gslt:request-error $mode $at $goal)
+     ((none
+       (let* (($codes (gslt:requested-sorts $at $extra))
+              ($support (gslt:dedup (gslt:support-types $sig $codes))))
+         (case (gslt:proposals $sig $codes $at $goal)
+           (((Answers $finite $items)
+             (let* (($local (gslt:supported $lang (Supply $support LNil)))
+                    ($forms (gslt:dedup (gslt:tuple-list (collapse
+                      (gslt:observe-claim $mode
+                       (gslt:claim-form $local $declared (gslt:choose-formation $items))))))))
+               (case (gslt:bad-in $forms)
+                 (((some $bad) $bad)
+                  (none (Reading $support (gslt:reading-types $forms) (gslt:group-readings $finite
+                           (gslt:dedup (gslt:reading-texts $forms)) $goal)))))))
+            ($error $error)))))
+      ($error $error))))
+(= (gslt:write-claims $reader $lang $declared $sig LNil) (Ok LNil LNil LNil))
+(= (gslt:write-claims $reader $lang $declared $sig (LCons $claim $rest))
+   (let* (($req (gslt:request $reader $lang $sig ordinary LNil none $claim))
+          ($result (case (gslt:bad-in $req)
+            (((some $error) $error)
+             (none (gslt:claim-forms $lang $declared $sig $req))))))
+     (case (gslt:bad-in $result)
+       (((some (gslt:bad $why $where)) (gslt:refused $why $where))
+        (none (let (Reading $support $seen $item) $result
+           (case (gslt:write-claims $reader $lang $declared $sig $rest)
+             (((Ok $types $roots $more)
+               (Ok (gslt:append $support $types) (gslt:append $seen $roots) (LCons $item $more)))
+              ($bad $bad)))))))))
+
+(= (gslt:attach-claims $lang $named $source $claims)
+   (case (gslt:pattern-reader)
+     (((gslt:reader $parser)
+       (let* (((gvalue $items $exports $origins $collections $bare) $named)
+              ((JudgmentPresentation $js $is $fs) (gslt:judgment-presentation $items))
+              ($decls (gslt:read-judgment-ports LNil (gslt:declaration-bodies $js)))
+              ($sig (if (scheme:active $source) (some (scheme:signature $source)) none))
+              ($result (gslt:write-claims (gslt:reader $parser) $lang $decls $sig $claims))
+              ($closed (langdef:close-authored-parser $parser)))
+         (case $result
+           (((Ok $types $roots $all)
+             (case (gslt:transform-theory-at $lang $named LNil
+                     (Supply (gslt:dedup $types) (gslt:dedup $roots)))
+               (((Compiled $rules $frames $text) (Claims (Compiled $rules $frames $text) $all))
+                ($bad $bad))))
+            ($bad $bad)))))
+      ($bad $bad))))
+
+; Each observation runs separately against the same declarations.
+(= (gslt:compile-claims $path $theory $library $claims)
+   (case (gslt:read-theory-in $path $theory $library)
+     (((gslt:theory-document $name $value $blocks)
+       (case (gslt:transform-presentation $name $value ())
+         (((Presentation $lang $named)
+           (let (gvalue $source $ex $os $cs $b) $value
+             (gslt:attach-claims $lang $named $source (gslt:tuple-list $claims))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (gslt:compiled-goals $n $frames $text $goals)
+   (let $goal (gslt:choose-formation $goals)
+     (Compiled $n $frames (format-args "{}{}\n" ($text $goal)))))
+(= (gslt:compile-claim $path $theory $library $claim)
+   (case (gslt:compile-claims $path $theory $library ($claim))
+     (((Claims (Compiled $n $frames $text) (LCons $group LNil))
+       (case $group
+         (((readings $goals) (gslt:compiled-goals $n $frames $text $goals))
+          ((open-readings $goals)
+           (superpose ((gslt:compiled-goals $n $frames $text $goals)
+                       (gslt:pending "additional sorts can extend these readings" $claim))))
+          ($goal (Compiled $n $frames (format-args "{}{}\n" ($text $goal)))))))
+      ($bad $bad))))

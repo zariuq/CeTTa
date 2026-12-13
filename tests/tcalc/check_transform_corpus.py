@@ -135,8 +135,8 @@ def check_case(options, program, reading, declarations, index, selected):
 
         result = execute_at("presentation")
         if guarded and kind in ("replay", "negative", "wrong-citation"):
-            # Keep the actual witness fixed. An equation condition is
-            # literal even when the enclosing rewrite allows conversion.
+            # Keep the actual witness fixed. Only the enclosing rewrite
+            # changes its reading. Conditions share one equality theory.
             alternate = execute_at("equational")
             def verdict(trace):
                 return trace[-1].split(" (work ", 1)[0] if trace else "no verdict"
@@ -171,18 +171,38 @@ def check_case(options, program, reading, declarations, index, selected):
         return
     if goal.startswith("(derive "):
         proofs = [item for item in answer if item.startswith("(derivation ")]
-        if len(proofs) != 1 or not any(f" {label} (parents" in item for item in answer):
+        if len(proofs) != 1:
             raise ValueError(f"{label} derivation {answer[-1:]}")
         proof = proofs[0]
-        replay = run("replay", f"(read-judgment {proof})")
+        shared = proof.startswith("(derivation (terms ")
+        expected = ""
+        if shared:
+            from guest_derivations import forms, display
+            [(_, terms, *nodes)] = forms(proof)
+            sites = re.findall(r'^\(infer (\S+)', declarations, re.M)
+            used = [node[2] for node in nodes if node[0] == "inference"]
+            names = [sites[int(site[1] if isinstance(site, tuple) else site)] for site in used]
+            if not names or names[-1] != label or not set(selected.citations).issubset(names):
+                raise ValueError(f"{label} missing a required inference in {names}")
+            [(_, claim, _)] = forms(goal)
+            expected = f" (conclusion {display(claim)})"
+        elif not any(f" {label} (parents" in item for item in answer):
+            raise ValueError(f"{label} missing from derivation")
+        replay = run("replay", f"(read-judgment {proof}{expected})")
         if not replay or not replay[0].startswith("(judgment-proof checked "):
             raise ValueError(f"{label} replay {replay[:1]}")
         forged = re.sub(r"\) \d+ \(fresh ", ") 999999 (fresh ", proof, count=1)
+        if shared and len(nodes[-1][4]) > 1 and nodes[-1][4][1] != "1":
+            # Keep the conclusion, rule and arity. Cite a different, earlier proof.
+            root = nodes[-1]
+            parents = ("parents", "1", *root[4][2:])
+            wrong = (*root[:4], parents, *root[5:])
+            forged = display(("derivation", terms, *nodes[:-1], wrong))
         if forged == proof:
             forged = re.sub(r"\(instance \d+ ", "(instance 999999 ", proof, count=1)
         if forged == proof:
             raise ValueError(f"{label} fixture did not alter a rule citation")
-        refused = run("wrong-citation", f"(read-judgment {forged})")
+        refused = run("wrong-citation", f"(read-judgment {forged}{expected})")
         if not refused or not refused[0].startswith("(judgment-proof invalid"):
             raise ValueError(f"{label} wrong inference {refused[:1]}")
         reading.result = "derivation"
@@ -244,7 +264,7 @@ def check_case(options, program, reading, declarations, index, selected):
 
 
 def compare_logic(options, source, work, reading):
-    """Ask the separate logic client the same ground question as the negative step probe."""
+    """Ask the separate logic client the same ground question as the step probe."""
     implementation = COMPILER.with_name("tcalc_gslt_logic.metta")
     declaration = '(logic (holds "Yes") (mode "Edge" (in out)) (mode "Path" (in out)) (universal "Forall") (fuel 200))'
     target = json.dumps('"Path"("A", "C")')
@@ -254,8 +274,9 @@ def compare_logic(options, source, work, reading):
     trace = execute(options.cetta, [check], options.timeout)
     if trace != ["true", "(logic-proved ())"]:
         raise ValueError(f"logic observation changed {trace[:2]}")
-    reading.other_reading = ("Path(A,C) proved by the schematic logic fixture. "
-                             "Direct ReferenceStep refuses it because y in PathStep is a literal free name.")
+    if reading.result != "replay" or "PathStep" not in reading.observation.split(","):
+        raise ValueError("the direct probe must replay Path(A,C) before comparing the logic client")
+    reading.detail = "Direct Transform and the logic client both derive Path(A,C)."
 
 
 def classify(reading):
@@ -344,17 +365,34 @@ def authored_checks(options, oslf):
         "contextual_gslt": [oslf], "declared_equations": [oslf], "endpoint_sorts": [oslf], "behavior": [oslf],
         "freshness_premises": [oslf], "local_premises": [oslf], "premise_contexts": [oslf],
         "premised_gslt": [oslf], "quantified_premises": [oslf], "relation_steps": [oslf],
-        "indexed_folds": [source], "collection_replacement": [modules / "CollectionIndependentMonoids.module"],
+        "indexed_folds": [source], "sort_parameters": [source], "imported_families": [source],
+        "collection_replacement": [modules / "CollectionIndependentMonoids.module"],
         "kernel_sources": [modules], "micromath_gslt": [modules / "MicromathKernel.module"],
+        "dedukti_gslt": [modules / "DeduktiKernel.module"],
+        "hol_gslt": [modules / "HOLLightKernel.module"],
+        "opentheory_gslt": [modules / "OpenTheory.module"],
+        "opentheory_controls": [modules / "OpenTheory.module"],
+        "megalodon_gslt": [modules / "MegalodonKernel.module"],
+        "mm0_gslt": [modules / "MM0Kernel.module"],
+        "lean_gslt": [modules / "LeanLogicFixtures.module"],
+        "typed_calls": [modules.parent / "examples/CheckedCalls.module"],
+        "micromath_stock": [modules / "MicromathKernel.module"],
         "judgment_stages": [modules],
     }
     for name in ("rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
-                 "authored_judgments", "computed_judgments",
+                 "authored_judgments", "computed_judgments", "judgment_instances",
                  "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
                  "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "growth_probes",
-                 "diagram_separation"):
+                 "diagram_separation", "ind_maps", "presented_diagrams", "argument_maps",
+                 "shared_derivations", "apart_images"):
         scripts[name] = []
     extras = {"indexed_formation": ["--gslt-source", source], "premised_gslt": ["--metta-core", modules / "MeTTaCore.module"]}
+    if options.require_complete:
+        extras["sort_parameters"] = ["--require-complete"]
+        for name in ("dedukti_gslt", "hol_gslt", "opentheory_gslt", "opentheory_controls",
+                     "megalodon_gslt", "mm0_gslt",
+                     "lean_gslt", "micromath_stock"):
+            extras[name] = ["--require-complete"]
     work = options.work / "authored"
     work.mkdir(exist_ok=True)
     failed = []

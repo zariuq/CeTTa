@@ -23,7 +23,11 @@ LocalStrategy . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" Ide
 NormalWords . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" [LocalWordRow] "}" ;
 ValuedWords . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" Ident "{" [ValueHead] "}" [LocalWordRow] "}" ;
 LocalWord . LocalWordRow ::= StrategyName ":" [LocalWordItem] ;
+FallbackWord . LocalWordRow ::= "*" ":" [FallbackItem] ;
 terminator LocalWordRow ";" ;
+FallbackSimple . FallbackItem ::= Ident ;
+FallbackRetry . FallbackItem ::= Ident "(" Ident ")" ;
+separator FallbackItem "," ;
 PlainVisit . LocalVisit ::= StrategyName ;
 UsingVisit . LocalVisit ::= StrategyName "@" StrategyName ;
 WordVisit . LocalWordItem ::= LocalVisit ;
@@ -85,6 +89,7 @@ BReplacements . Block ::= "Replacements" "{" [Replacement] "}" ;
 BEquations    . Block ::= "Equations" "{" [EquationRow] "}" ;
 BRewrites     . Block ::= "Rewrites" "{" [RewriteRow] "}" ;
 BInductives   . Block ::= "Inductives" "{" [InductiveFamily] "}" ;
+-- The word of an Operations block is a name, which the readers check, so a theory may still be named Operations.
 BOperations   . Block ::= Ident "{" [OperationRow] "}" ;
 BJudgments    . Block ::= "Judgments" "{" [JudgmentRow] "}" ;
 BInferences   . Block ::= "Inferences" "{" [InferenceRow] "}" ;
@@ -107,6 +112,7 @@ _ . InductiveTerm ::= InductiveTerm1 ;
 _ . InductiveTerm1 ::= InductiveTerm2 ;
 _ . InductiveTerm2 ::= "(" InductiveTerm ")" ;
 
+-- In a parameter body : [i : Fin n] Nat, i binds in the body type.
 ORow . OperationRow ::= Ident "(" [OperationParam] ")" ":" InductiveTerm ";" ;
 terminator OperationRow "" ;
 OPSimple . OperationParam ::= InductiveBinder ;
@@ -114,6 +120,9 @@ OPLocals . OperationParam ::= Ident ":" "[" [InductiveBinder] "]" InductiveTerm 
 separator OperationParam "," ;
 
 SRow . SortRow ::= Ident ";" ;
+separator nonempty Ident "," ;
+-- Family parameters at a declaration and those of each rule bind independently.
+SFamily . SortRow ::= Ident "(" [Ident] ")" ";" ;
 SCarrier . SortRow ::= Ident "=" Ident ";" ;
 terminator SortRow "" ;
 
@@ -127,6 +136,10 @@ terminator Replacement "" ;
 -- Constructors: Label . context |- syntax : Category ;
 TDecl . TermDecl ::= Ident "." [TermParam] "|-" [SyntaxItem] ":" Ident ";" ;
 TDeclCore . TermDecl ::= String "." [TermParam] "|-" [SyntaxItem] ":" Ident ";" ;
+TPoly . TermDecl ::= Ident "[" [Ident] "]" "." [TermParam] "|-" [SyntaxItem] ":" TypeExpr ";" ;
+TPolyCore . TermDecl ::= String "[" [Ident] "]" "." [TermParam] "|-" [SyntaxItem] ":" TypeExpr ";" ;
+TApplied . TermDecl ::= Ident "." [TermParam] "|-" [SyntaxItem] ":" Ident "(" [TypeArg] ")" ";" ;
+TAppliedCore . TermDecl ::= String "." [TermParam] "|-" [SyntaxItem] ":" Ident "(" [TypeArg] ")" ";" ;
 TDeclQuoted . TermDecl ::= QuotedName "." [TermParam] "|-" [SyntaxItem] ":" Ident ";" ;
 TDeclWrapped . TermDecl ::= Ident "." [TermParam] "|-" [SyntaxItem] ":" Ident "![" "wrapped" "]" ";" ;
 TDeclCoreWrapped . TermDecl ::= String "." [TermParam] "|-" [SyntaxItem] ":" Ident "![" "wrapped" "]" ";" ;
@@ -186,11 +199,17 @@ terminator TermDecl "" ;
 TPSimple . TermParam ::= Ident ":" TypeExpr ;
 TPBinder . TermParam ::= "^" Ident "." Ident ":" "[" TypeExpr "]" ;
 TPAnon   . TermParam ::= "^" Ident ":" "[" TypeExpr "]" ;
+TPMulti . TermParam ::= "^" "[" [Ident] "]" "." Ident ":" "[" TypeExpr "]" ;
+TPMultiEmpty . TermParam ::= "^" "[" "]" "." Ident ":" "[" TypeExpr "]" ;
 separator TermParam "," ;
 
 TyArrow . TypeExpr  ::= TypeExpr1 "->" TypeExpr ;
+TyMultiArrow . TypeExpr ::= Ident "*" "->" TypeExpr ;
 TyColl  . TypeExpr1 ::= Ident "(" TypeExpr ")" ;
 TyBase  . TypeExpr1 ::= Ident ;
+TyArg . TypeArg ::= TypeExpr ;
+separator nonempty TypeArg "," ;
+TyApp . TypeExpr1 ::= Ident "(" TypeExpr "," [TypeArg] ")" ;
 _ . TypeExpr ::= TypeExpr1 ;
 
 SITerminal . SyntaxItem ::= String ;
@@ -204,30 +223,44 @@ EqPlain . EquationRow ::= Pattern "==" Pattern ";" ;
 EqIf    . EquationRow ::= "if" [Premise] "then" Pattern "==" Pattern ";" ;
 -- The core rows of CeTTa's module format: a string label, a typed context, premises after `|`.
 EqCore   . EquationRow ::= String "." [Binding] "|-" Pattern "=" Pattern ";" ;
+EqCorePoly   . EquationRow ::= String "[" [Ident] "]" "." [Binding] "|-" Pattern "=" Pattern ";" ;
 EqCoreIf . EquationRow ::= String "." [Binding] "|" [Premise] "|-" Pattern "=" Pattern ";" ;
+EqCoreIfPoly . EquationRow ::= String "[" [Ident] "]" "." [Binding] "|" [Premise] "|-" Pattern "=" Pattern ";" ;
 EqNamedCore . EquationRow ::= Ident "." [Binding] "|-" Pattern "=" Pattern ";" ;
+EqNamedCorePoly . EquationRow ::= Ident "[" [Ident] "]" "." [Binding] "|-" Pattern "=" Pattern ";" ;
 EqNamedCoreIf . EquationRow ::= Ident "." [Binding] "|" [Premise] "|-" Pattern "=" Pattern ";" ;
+EqNamedCoreIfPoly . EquationRow ::= Ident "[" [Ident] "]" "." [Binding] "|" [Premise] "|-" Pattern "=" Pattern ";" ;
 terminator EquationRow "" ;
 
 RwPlain . RewriteRow ::= Ident ":" Pattern "~>" Pattern ";" ;
 RwLet   . RewriteRow ::= Ident ":" "let" Pattern "~>" Pattern "in" Pattern "~>" Pattern ";" ;
 RwIf    . RewriteRow ::= Ident ":" "if" [Premise] "then" Pattern "~>" Pattern ";" ;
 RwCore   . RewriteRow ::= String "." [Binding] "|-" Pattern "~>" Pattern ";" ;
+RwCorePoly   . RewriteRow ::= String "[" [Ident] "]" "." [Binding] "|-" Pattern "~>" Pattern ";" ;
 RwCoreIf . RewriteRow ::= String "." [Binding] "|" [Premise] "|-" Pattern "~>" Pattern ";" ;
+RwCoreIfPoly . RewriteRow ::= String "[" [Ident] "]" "." [Binding] "|" [Premise] "|-" Pattern "~>" Pattern ";" ;
 RwNamedCore . RewriteRow ::= Ident "." [Binding] "|-" Pattern "~>" Pattern ";" ;
+RwNamedCorePoly . RewriteRow ::= Ident "[" [Ident] "]" "." [Binding] "|-" Pattern "~>" Pattern ";" ;
 RwNamedCoreIf . RewriteRow ::= Ident "." [Binding] "|" [Premise] "|-" Pattern "~>" Pattern ";" ;
+RwNamedCoreIfPoly . RewriteRow ::= Ident "[" [Ident] "]" "." [Binding] "|" [Premise] "|-" Pattern "~>" Pattern ";" ;
 terminator RewriteRow "" ;
 
 JInputs . JudgmentRow ::= Ident "(" [TypeExpr] ")" ";" ;
+JInputsPoly . JudgmentRow ::= Ident "[" [Ident] "]" "(" [TypeExpr] ")" ";" ;
 JOutputs . JudgmentRow ::= Ident "(" [TypeExpr] ")" "->" "(" [TypeExpr] ")" ";" ;
+JOutputsPoly . JudgmentRow ::= Ident "[" [Ident] "]" "(" [TypeExpr] ")" "->" "(" [TypeExpr] ")" ";" ;
 JStep . JudgmentRow ::= Ident "(" [TypeExpr] ")" "~>" "(" [TypeExpr] ")" ";" ;
+JStepPoly . JudgmentRow ::= Ident "[" [Ident] "]" "(" [TypeExpr] ")" "~>" "(" [TypeExpr] ")" ";" ;
 JEquation . JudgmentRow ::= Ident "(" [TypeExpr] ")" "==" "(" [TypeExpr] ")" ";" ;
+JEquationPoly . JudgmentRow ::= Ident "[" [Ident] "]" "(" [TypeExpr] ")" "==" "(" [TypeExpr] ")" ";" ;
 JTelescope . JudgmentRow ::= Ident "[" [OperationParam] "]" ";" ;
 JTelescopeOutputs . JudgmentRow ::= Ident "[" [OperationParam] "]" "->" "[" [OperationParam] "]" ";" ;
 terminator JudgmentRow "" ;
 
 IConclusion . InferenceRow ::= Ident "." [Binding] "|-" JudgmentCall ";" ;
+IConclusionPoly . InferenceRow ::= Ident "[" [Ident] "]" "." [Binding] "|-" JudgmentCall ";" ;
 IConditional . InferenceRow ::= Ident "." [Binding] "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
+IConditionalPoly . InferenceRow ::= Ident "[" [Ident] "]" "." [Binding] "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
 ITelescopeConclusion . InferenceRow ::= Ident "[" [OperationParam] "]" "|-" JudgmentCall ";" ;
 ITelescopeConditional . InferenceRow ::= Ident "[" [OperationParam] "]" "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
 terminator InferenceRow "" ;
@@ -236,6 +269,7 @@ JPCall . JudgmentPremise ::= JudgmentCall ;
 JPFresh . JudgmentPremise ::= Ident Ident ":" TypeExpr "in" "{" [JudgmentPremise] "}" ;
 JPWith . JudgmentPremise ::= Ident JudgmentCall "in" "{" [JudgmentPremise] "}" ;
 JPEquation . JudgmentPremise ::= "[" TypeExpr "]" Pattern "==" Pattern ;
+JPApart . JudgmentPremise ::= "[" TypeExpr "]" Pattern "/=" Pattern ;
 JPStep . JudgmentPremise ::= "[" TypeExpr "]" Pattern "~>" Pattern ;
 JPStepBetween . JudgmentPremise ::= "[" TypeExpr "," TypeExpr "]" Pattern "~>" Pattern ;
 JPPath . JudgmentPremise ::= "[" TypeExpr "]" Pattern "~>*" Pattern ;
@@ -276,9 +310,13 @@ PSetEmpty . Pattern ::= "#{" "}" ;
 PBinder   . Pattern ::= "^" Ident "." Pattern ;
 -- An anonymous binder, its bound variable by index, and the substitution for an open body's bound variable.
 PBinderAnon . Pattern ::= "^" "." Pattern ;
+PMulti . Pattern ::= "^" "[" [Ident] "]" "." Pattern ;
+PMultiEmpty . Pattern ::= "^" "[" "]" "." Pattern ;
+PMultiAnon . Pattern ::= "^" "[" Integer "]" "." Pattern ;
 PIndex    . Pattern ::= "#" Integer ;
 PInstantiate . Pattern ::= "[" Pattern "/" "#" Integer "]" Pattern ;
 PCall     . Pattern ::= String "(" [CallArg] ")" ;
+PInstance . Pattern ::= String "[" [TypeExpr] "]" "(" [CallArg] ")" ;
 PApplyFormal . Pattern ::= "?" Ident "[" [CallArg] "]" ;
 PConst    . Pattern ::= String ;
 

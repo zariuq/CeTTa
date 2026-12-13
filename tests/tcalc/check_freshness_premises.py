@@ -14,7 +14,11 @@ CASES = (
     ("free", '"Pair"(a,"Lam"(^b."Var"(a)))', '"Ok"', ""),
     ("different", '"Pair"(a,"Var"(b))', '"Ok"', "Apart"),
     ("constant", '"Pair"("Constant","Var"(b))', '"Ok"', ""),
-    ("bound-name", '"Lam"(^a."Pair"(a,"Var"(b)))', '"Lam"(^a."Ok")', ""),
+    ("bound-name", '"Lam"(^a."Pair"(a,"Var"(b)))', '"Lam"(^a."Ok")', "Apart"),
+    ("bound-occurs", '"Lam"(^a."Pair"(a,"Var"(a)))', '"Lam"(^a."Ok")', ""),
+    ("bound-shadow", '"Lam"(^a."Pair"(a,"Lam"(^a."Var"(a))))', '"Lam"(^a."Ok")', "Apart"),
+    ("bound-under", '"Lam"(^a."Pair"(a,"Lam"(^b."Var"(a))))', '"Lam"(^a."Ok")', ""),
+    ("sibling", '"Lam"(^a."Lam"(^b."Pair"(a,"Var"(b))))', '"Lam"(^a."Lam"(^b."Ok"))', "Apart"),
     ("literal", '"Check"("Var"(b))', '"Ok"', "Literal"),
     ("literal-occurs", '"Check"("Var"(a))', '"Ok"', ""),
     ("each-fresh", '"CheckAll"(a,{"Lam"(^a."Var"(a)),"Var"(b)})', '"Ok"', "AllApart"),
@@ -66,12 +70,13 @@ def main():
         witnesses[name] = result[0]
 
     for invalid, valid in (("free", "shadowed"), ("constant", "different"), ("literal-occurs", "literal"),
-                           ("each-occurs", "each-fresh")):
+                           ("each-occurs", "each-fresh"), ("bound-occurs", "bound-name"),
+                           ("bound-under", "bound-shadow")):
         declarations, statement = paths[invalid].read_text().rstrip().rsplit("\n", 1)
         forged = write_goal(work, f"{invalid}-forged", declarations, statement, witnesses[valid])
         assert observe(forged).startswith("(proof invalid-witness "), invalid
 
-    print("Freshness reads free atoms, ignores shadowed binders and is rechecked on replay.")
+    print("Freshness checks free and opened names, distinguishes shadowing and is rechecked on replay.")
 
 
 if __name__ == "__main__":

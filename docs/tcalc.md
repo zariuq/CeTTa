@@ -121,6 +121,10 @@ calculus that 0.1 does not have: a named space, `(put SPACE TERM)`
 
 Write a binder as `(x. BODY)`. The declaration `(native-binder lam)` also
 allows `(lam BODY)`, where `^0` names the nearest binder.
+Labels use Lean's identifier characters with the mathematical prime
+`′` as an additional suffix. Examples include `α`, `x₁`, `x'` and `_p`.
+Scope lookup compares the exact UTF-8 spelling. Renaming a binder together
+with its occurrences leaves its meaning unchanged.
 `(@apply F X ...)` applies a function with capture-avoiding
 substitution. A pattern such as `(x. (y. (@apply $f y x)))` captures an
 abstraction over the two arguments in that order. A bare unknown under a
@@ -226,9 +230,22 @@ For example, `(at (sorts Coin Side) (Toss) ~> (Heads))` forms the input at
 Coin and the result at Side. In a proof of this step, conversion before
 the rewrite takes place at Coin and conversion after it takes place at
 Side. A typed frame requires a replacement in the same sort as its hole.
-An authored rewrite with a common reading preserves that reading. A bare
-collection literal can have several readings without changing carrier
-in the course of the rewrite.
+
+In an authored rule, each use of a formal shares its sort. Thus `x ~> x`
+has one reading per sort. The two literals in `{Seed} ~> {Seed}` may each
+have three carriers, giving nine directional readings. Writing
+`(Left {Seed})` fixes that occurrence to the constructor `Left`.
+Equations and explicitly homogeneous premises require a common sort.
+
+The MeTTa call `(gslt:compile-claims FILE THEORY LIBRARY (CLAIM ...))`
+returns one group per question in source order. A unique closed reading
+is a string. `(readings LIST)` gives several choices, and
+`(open-readings LIST)` gives a finite part of an extensible family.
+Use `(at "X -> X" (prove "^a.a" "=" "^b.b"))` to supply a sort or
+`(at (sorts "X" "Y") CLAIM)` for a directional question.
+`(over ("Pair(X,Y)") CLAIM)` extends the available sort arguments.
+`gslt:compile-claim` offers each compiled choice separately and also
+returns `gslt:pending` for an open family, even when its list is empty.
 
 ```lisp
 (result-sort A Term)
@@ -281,6 +298,56 @@ side. A request restricted to successors of sort `Coin` sees neither
 move, while `(outgoing "Coin" ("Toss"))` sees both moves to `Side`.
 Only `(outgoing complete ...)` establishes that the list is exhaustive.
 
+To ask what could reduce at any typed position, wrap a reduction
+observation in `compatible`. For example, suppose a language describes
+`Box` and the rule `A ~> B`, and has no rule for stepping inside a box.
+
+```
+(result-sort A T)
+(result-sort B T)
+(result-sort Box T)
+(congruence Box 0 T)
+(rewrite Change (at T (A) ~> (B)))
+(compatible (outgoing T (Box (A))))
+```
+
+This returns an edge to `(Box (B))` under `(compatible (prove ...))`.
+Ordinary `(outgoing T (Box (A)))` has no edge. Adding `(context Box 0)`
+makes the edge a step of the language itself. The wrapper also accepts
+`prove`, `successors`, `derivations` and `reachable`. Each segment of a
+compatible path retains its reading. Pass a complete claim, including
+the wrapper, to `check-proof` to replay it.
+
+A premise still asks for the language's own step. Even if the outer
+observation and a premise ask about exactly the same subject, they can
+have different answers. The allowed positions are part of the table key.
+
+`(derivations SORT SUBJECT)` keeps the distinct witnesses of a rewrite.
+Each `(edge (prove ...))` is a claim for `check-proof`. Two rules that
+produce the same answer give two witnesses. Citing that answer twice
+gives four ordered choices, including using the same proof at both
+positions. The same applies to the member positions of `each`, in the
+carrier's canonical order. Parallel equations and alternative proofs
+of a condition remain distinct. A conversion path stops before it
+repeats a typed representative. A proper rewrite begins a new path.
+A recursive rule can give infinitely many proofs of one
+answer. In that case the result at a work limit is `unfinished`.
+
+A match inside a collection can have several proofs at the same place.
+In a derivation, the last component of the address records these choices
+as `(choose i j ...)`. Count from zero among the options left at that
+point in the pattern. Skip positions with only one option. For example,
+matching two members of a three-element bag gives six addresses, even
+if all members are equal. A set offers two options per distinct member,
+consume and retain. Replay checks each choice against the residual
+collection and checks that the pattern uses the full address.
+
+A premise can itself return a collection. The witness then records
+`(matched (choose ...) PROOF)` at the point of use. Two callers can
+select different occurrences from the same proved answer. In an
+equation, an address selects from the starting side. A parameter supplied
+only by the other endpoint is checked in the same assignment.
+
 `(reachable SORT SUBJECT)` gives one path per reached pair of sort and
 term, including the input with its empty path. Only the starting sort is
 required. Each `(reached (prove ...))` contains a complete claim for
@@ -318,9 +385,58 @@ its result.
     (when (step (sorts Reading Ticket) (Inspect $x) (Pass)))))
 ```
 
-Each premise reads the variables supplied by the selected source and the
-answers of the preceding premises. In `Disclose`, a checked instance
-from `Hidden` to `Open` supplies the inverse equality by symmetry.
+The source and all the premises share one assignment. A premise can
+also solve an unknown on its input side. For example, the following
+rule asks for an intermediate node that occurs only in the two calls.
+
+```lisp
+(rewrite PathStep
+  (at Prop (Path $x $z) ~> (Yes)
+    (when (step Prop (Edge $x $y) (Yes))
+          (step Prop (Path $y $z) (Yes)))))
+```
+
+Given edges from A to B and B to C and a rule turning an edge into a
+path, the question `Path(A,C)` admits the assignment `$y = B`. The two
+child proofs each record B. Choosing a different node in the second
+proof fails replay. A literal free object such as `((Free Node) "y")`
+remains rigid. An unknown introduced outside a binder cannot acquire
+that binder as a dependency.
+
+The `check_premised_gslt.py` examples export the actual proof trees in
+`proofs.tsv` for `scripts/CheckStepInputs.lean`. The latter reads the source
+module independently and reconstructs the assignments from the cited
+endpoints. Its two counts compare schematic requests with requests whose
+inputs must already be fixed. Both accept the direct edge. Only the
+schematic reading finds the intermediate node in the two-edge proof.
+
+The interpreter first unifies a request with declared rule sources.
+A result or a later premise may suggest an argument. For instance,
+both `λx. Wrap(x)` and `λx. Wrap(a)` can send `a` to `Wrap(a)`.
+If choices remain open the request gets another turn with a longer
+prefix of the term enumeration. Each constructor takes argument tuples
+in diagonal order. A collection or application takes an additional
+coordinate for arity. Abstraction binds indices and the remaining
+indices refer to the caller's names. A name local to the premise is
+unavailable as a new argument of its caller.
+
+Every proposed instance must pass the ordinary formation and proof
+checks. A closed cycle with no possible starting rule cannot supply
+a finite proof. A miss at a finite prefix of an open family reports
+`unfinished`. Replay checks the actual endpoints of the children
+without running the input search again.
+
+A proof query can supply candidate values just as a judgment query can.
+For example, `(prove T (Query) ~> (Got (A)) (suggest (B) (A)))` tries
+the two closed values for each unresolved input parameter. Repeated
+uses of a parameter share its value. Every chosen instance still needs
+a derivation. The witness contains only the ordinary proof and can be
+checked without the suggestions. Exhausting a list of suggestions does
+not settle a question with other possible inputs.
+
+In `Disclose`, a checked instance from `Hidden` to `Open` supplies the
+inverse equality by symmetry. A proof of `Inspect(x) ~> Pass` can also
+determine `x` during a direct reverse use of the equation.
 The interpreter grows the requested step relation from
 completed derivations. Subsequent premises can try every supported answer
 with the caller's bindings restored between alternatives. A premise witness
@@ -369,14 +485,23 @@ the child's witness. Neither an equation alone nor two rewrites
 can discharge a step premise. See `tests/tcalc/internal_conversion.module`
 and `tests/tcalc/check_internal_conversion.py`.
 
-All three readings check an equation's own conditions literally. For
-example, `Good = B` conditional on `B ~> C` can use the written
-rewrite `B ~> C`. A rewrite that asks for `Good ~> C` can then use
-this equation under `internal=equational`. If the equation instead
-requires `A ~> C` and that step itself needs `A = B` to succeed, the
-condition fails. This distinction applies recursively, including
-relation facts and scoped premises. Search and replay distinguish
-uses of the same child under the two readings.
+All three readings share one equation theory. A condition of an
+equation may use an earlier proof of equality. For example, given
+`A = B` and `B ~> C`, the condition `A ~> C` justifies a new equation.
+Its witness includes the change from `A` to `B` and the rewrite to `C`.
+The outer reading still controls the premises of an ordinary rewrite.
+A proof used in both places is checked in each applicable reading.
+
+The meaning is the least fixed point. Imagine starting with identity,
+adding all equations justified so far, closing under contexts, symmetry
+and transitivity, and repeating. The interpreter asks for the needed
+instances and revisits a request when new evidence arrives. Declaration
+order is immaterial. If two conditions depend solely on each other,
+neither supplies a proof. In the `Recursion` example, `P = Base` needs
+`Q ~> End` and `Q = Base` needs `P ~> End`. The rule `Base ~> End`
+alone leaves both equations unproved. Adding `P ~> End` in `Grounded`
+establishes both. A search interrupted before completion reports
+`unfinished`.
 
 A premise `(path SORT INPUT OUTPUT)` asks for a finite path of directed
 steps and declared equations. Its reflexive answer has an empty witness.
@@ -400,12 +525,26 @@ Each member starts from the same assignment. Its proof stays in the
 ordered `(each-proof ...)` witness and its new bindings stay local.
 The source spelling is `forAll(items, x, PREMISE)`.
 
-`(fresh T NAME TERM)` checks whether the free atom `NAME` is absent from
-`TERM`. A captured name must be a `((Free S) NAME)` value. To fix the name
-in the declaration, write `(literal-name NAME)` in that position. The
-author writes `name # term` and replay checks freshness on the actual term.
+`(fresh T NAME TERM)` checks whether `TERM` is independent of `NAME`.
+A name may be a `((Free S) NAME)` value or a variable in the current
+scope. Opened variables are distinguished by their binders, so a second
+binder with the same spelling cannot cause a clash. To fix a free name in
+the declaration, write `(literal-name NAME)`. The source notation is
+`name # term`. Replay checks freshness after instantiation.
+
+For a fixed telescope such as `^[x,y].body:[Key -> Key -> Expr]`,
+the binder names belong to the two successive arrows. For a variadic
+telescope `^[xs].body:[Key* -> Expr]`, each use gives the arity.
+An empty group `^[].Nil` emits `(@bind 0 ("Nil"))`. A named group
+`^[u,v].(Pair u v)` emits `(@bind 2 (u. (v. ("Pair" u v))))`.
+The arity separates the group from any further binders in its body.
+The checker reads every binder at the declared domain.
 
 A relation table supplies the typed tuples for a named premise.
+Each field uses the assignment from the previous fields. A function
+returned in one field can be applied to different arguments in the
+next. The checker reads those arguments in the order written, including
+under nested binders and inside a quantified premise.
 
 ```lisp
 (relation-table Body (sorts Const Args Proc) (tuple (First) (Empty) (Done)))
@@ -527,21 +666,33 @@ given a declared equality `eq(left, right, type)`, the same
 `(derive (eq E F A))` works with inputs `(0 1)` or `(1 0)` and output
 `(2)`. A mode can still leave an internal premise unresolved.
 
-With `(derive (J ARG ...) (suggest TERM ...))`, search can fill a missing
-operand of a premise or local assumption. Alongside ordinary matching,
-it tries assignments to the rule's outer parameters before matching the
-conclusion. This also covers a parameter first needed by a guard, a
-result, or a function applied to a constant. Each branch retains its
-own bindings. The queue visits the combinations incrementally. The
-number of combinations can be exponential in the number of formals.
+For a complete typed question, `(derive (J ARG ...))` can also find a
+missing argument. For example, the intermediate vertex of a path is
+needed at two premises and is absent from the conclusion. The ordinary
+call queue can suspend that rule and try terms from the signature.
+The two premises share one choice of vertex. The rule must prove both
+premises, and the witness records the choice for replay.
+
+`(derive (J ARG ...) (suggest TERM ...))` tries the given closed terms
+first. A typed question can continue beyond the hints. A declared
+parameter can be chosen before a guard checks its value, or when the
+call must invert a function applied to a constant. Each branch retains
+its own bindings, even when the query pauses between two proposals.
 
 Suggestions are closed terms. A quoted string such as `"@0"` remains
 data. For a request with incoming names, a closed abstraction can also
 be applied to those names in increasing order. For example, with
 `@1` and `@4` visible, `(x. (y. x))` proposes `@1`. No intervening
 name is passed. The ordinary rules have to prove every premise. A
-miss after trying a finite supply leaves the query undecided.
+miss after trying only a finite supply leaves the query undecided.
+Running out of work while enumerating terms yields `incomplete`.
 Suggestions never supply evidence of absence or authorize a write.
+
+A judgment premise `[T] u /= v` compares the structure of the two resolved
+values at sort `T`. It compiles to `(check (apart U V))`. The two sides
+can be structurally distinct even if a declared equation relates them.
+Binder labels do not affect the comparison. A missing operand can be
+supplied by the term enumeration or by a suggestion.
 
 `(form-judgment (J ARG ...))` checks the argument formation alone and
 returns the formed judgment for use at another stage.
@@ -555,6 +706,30 @@ inferred by the producer. A checked child can supply a missing argument
 in the caller's scope. For instance, a transitivity proof can recover the
 middle term from the first citation. The checker still requires both
 premises, their contexts and their order to agree with the rule.
+
+Use `(derive (J ARG ...) (shared))` to share repeated terms in a receipt.
+The same suffix follows an input query or a list of suggestions. The
+answer names the root position of the following derivation. Its leading
+`(terms ...)` table gives consecutive one-based positions to integers,
+strings, `(name N)`, `(bound N)`, `(lam BODY)` and `(app "HEAD" ARG ...)`.
+Each child position points strictly backwards. Operand positions in the
+sequents, contexts and instance bindings refer to this table. Parent
+positions still address the proof nodes in order, including repeated uses.
+The ordinary reader checks either spelling. For a shared receipt it prints
+the checked root with a local term table that also supplies the positions
+in any requested instance and premise observations.
+
+The same table can carry a whole rewrite proof or just its witness.
+`(check-proof (shared (terms ...) ROOT))` checks the claim at `ROOT`.
+`(prove SORT LEFT ~> RIGHT (shared (terms ...) ROOT))` pins the endpoints
+independently and uses the witness at `ROOT`. Both forms also work with
+`read-proof`. A named application `(app "Pair" 1 2)` uses the symbol
+`Pair` and two earlier entries. In `(app "," 1 2)` both entries form
+the tuple, including its head. For example, `(app "at")` is the symbol
+`at` and a singleton tuple containing that symbol gives the path `(at)`.
+The closed root must use every entry. Bound indices are checked at their
+uses and the checker preserves repeated premise positions.
+
 It can also recover a local assumption from a unique fact of its family.
 When the choice matters, the inference site can carry a substitution,
 for example `(instance 4 ("x" ("Right")) ("y" ("Left")))`. Replay checks
@@ -563,11 +738,34 @@ order of a set of assumptions does not choose the substitution.
 In premise position a quoted head always calls a declared judgment.
 For example, `("empty" $xs)` calls the judgment named `empty` while
 `(empty (F))` checks the assumption family `F`.
-`(read-sequent (context ENTRY ...) DERIVATION)` checks an open derivation.
-List the variable declarations in dependency order and supply the
-hypotheses they type. The result gives the checked sequent with its
-context. A witness with dependent binders closes its sort telescope and
-its proof over the same names.
+An open question supplies its own context. For example, the following
+rule can cite a local assumption about the declared name.
+
+```text
+(mode nat (in 0) (telescope (Pi Nat (v. (result Claim)))))
+(mode ok (in 0) (telescope (Pi Nat (v. (result Claim)))))
+(family local nat)
+(infer FromNat (nat $x) --- (ok $x))
+(derive-sequent (context (binding @0 Nat) (given (local @0))) (ok @0))
+```
+
+List bindings in dependency order. A gap between `@0` and `@3` leaves
+`@1` and `@2` unavailable. The context belongs to just this question.
+`(form-sequent CONTEXT JUDGMENT)` checks formation without searching.
+`(form-term CONTEXT SORT TERM)` checks one argument, even when its
+parameter goes unused. An open search accepts the same suggestions
+and shared output as `derive`.
+
+`(read-sequent CONTEXT DERIVATION)` checks an open proof. Append
+`(conclusion JUDGMENT)` to check a particular conclusion as well. A
+witness with dependent binders closes its sort telescope and its proof
+over the same names.
+
+A later premise can determine the sort of a name needed earlier in a
+rule. When two answers impose different sorts on a shared name, the
+table passes both alternatives to the caller. The enclosing rule
+checks the combined assignment. A request for derivations retains
+the distinct root inferences, including repeated uses of one child.
 Use `(lemma NAME (context ENTRY ...) DERIVATION)` to retain an open proof.
 The interpreter checks the body once when it loads the judgments. A premise
 `(by NAME (arguments TERM ...) JUDGMENT)` applies that proof to its typed
@@ -776,7 +974,7 @@ are proved to decide a firing's identity, admission and result separately
 | `matches` | `symmetric` | a match is its rule up to renaming and the bags of (pattern, atom) pairs it takes and reads | `symmetric` |
 | | `keys` | a match is its rule and the occurrences selected for its patterns in order (`Member.key`) | |
 | `internal` | `presentation` | child premises use their written endpoints | `presentation` |
-| | `equational` | checked conversion at child steps and returned tuples, literal premises for equations | |
+| | `equational` | checked conversion at child steps and returned tuples, also used in equation conditions | |
 | `backend` | `c` | the C core decides every firing | `c` |
 | | `x86-flat` | ground flat firings decided by the linked `flat_fire` image (section 7) | |
 | `budget` | N | units of work: states expanded, bags examined, orders tried | 100000 |
@@ -1322,6 +1520,118 @@ directory for another checkout. Results go to
 every recorded presentation gap and disagreement between readings.
 Both targets fail on any unexpected result or failed authored suite.
 
+The proof suites check authored rules on proof objects exported by their
+source systems. In a regular run each missing stock checker is reported as
+a skip. The strict run requires them. For long proofs the inference
+interpreter can propose a shared derivation. The original compiled
+rewrites check the proposed result with its exact ordered premises.
+
+Run `python3 tests/tcalc/check_lean_gslt.py ./cetta MODULE WORK` with
+`MODULE` pointing to `metta/gslt/module/LeanLogicFixtures.module`.
+Seven exported terms exercise its typed equality and formation rules.
+The same suite sends 18 definitions and theorems with their original
+universe parameters through `LeanKernel.module`. The first route binds
+variables directly in Transform. The kernel route takes Lean's own
+`Expr` data with its bound indices and keeps display names for readback.
+Nine blocks exercise
+inductive and quotient admission, including computation rules used in
+a proof by recursion. A fresh Lean process rechecks the 18 declarations
+and the polymorphic pair block. The suite also changes each type,
+repeats a block, removes each of the seven kinds of host facts in turn
+and checks that zero fuel has a distinct diagnosis.
+The ten negative source files must reach their expected Lean diagnostics.
+Four ill-typed declarations are also submitted directly to both kernels.
+
+The strict run takes a second route through the polymorphic identity
+and its theorem. `metta/gslt/examples/CheckedCalls.module` imports the
+1,522 kernel rewrites and adds 14 rules. These assemble typed judgments
+from checked computations. A conversion names its source type, a cut
+names the intermediate expression, and an abstraction checks its body in
+the extended context. A beta proof instantiates both the body and its
+type at the checked argument. The `judge.safe` rules check the declaration name,
+universe bounds, type and value before admitting a safe definition or a
+theorem. Both declarations return to stock Lean. Replaying a receipt
+after the name is already present fails.
+
+Use `--curriculum` for the separate inventory of 107 declarations across
+16 Lean chapters, or `--chapter 03` for one chapter. Anonymous examples
+and instances receive names for export. The checker processes their
+local helpers in dependency order. `WORK/course/claims.json` distinguishes
+successful stock readback from pending work. `--search-budget N` bounds
+the work spent proposing each chapter declaration. `--kernel-fuel N`
+sets the object checker's recursion fuel separately. A missing derivation
+leaves the claim open and makes the inventory command exit unsuccessfully.
+Recursive conversion can require substantially more search than the
+selected suite. The authored kernel still excludes nested inductive
+blocks and the canonical declarations of the standard axioms.
+
+With `--typed-derivations` a chapter can use `judge.safe` when proposal
+search is incomplete or `decl.diagnose` reports exhaustion. The ledger
+keeps the original bounded result and names the rule checked for each
+declaration, including local helpers. The typed judgment can succeed even
+when `decl.check` at that fuel has no successful result.
+
+Use `--certify-arithmetic DIR` to check the primitive Nat declaration
+and certify addition. For a different selection repeat `--operation`,
+for example `--operation add --operation mul`. The checker reads the
+finite claims from `metta/gslt/examples/LeanLiteralClaims.json` after
+checking them against the built Lean source. Definitions are admitted
+in dependency order. Their type and recurrence proofs all run with
+arithmetic disabled. Each requested operation becomes available only
+after all premises have checked. Stored proofs in `DIR` are checked
+against the freshly exported prelude each time.
+
+Pass `--typed-proposals DIR` to use typed proofs from a previous
+`WORK/course` directory. The receiver checks the exact declaration,
+arithmetic setting and complete proof under the current environment.
+The Lean development in `Languages/Lean/KernelModule/CheckedCallRules.lean`
+proves that the typed rules give declaration steps under the stated
+host premises and explains how arithmetic survives an extension that
+preserves prior lookups and equations.
+
+The HOL Light proof suite checks primitive requests and decoded HOLR
+streams. A separate OpenTheory suite checks linked articles.
+
+Run `python3 tests/tcalc/check_opentheory_gslt.py ./cetta MODULE WORK`
+with `MODULE` pointing to `metta/gslt/module/OpenTheory.module`. The
+default run checks the first seven base articles. Add `--require-complete`
+for all 95. Use `--poly` for the Poly/ML executable and `--opentheory`
+for the stock source checkout. The reader records each primitive inference
+and definition. Transform checks the ordered premises under the declared
+signature and grants. An imported theorem must already have been exported.
+The writer retains the original binder spellings, since a constant's
+definition in OpenTheory records them. Stock OpenTheory rechecks the
+regenerated articles and compares every export and its axiom support.
+`WORK/status.json` distinguishes replay in progress, independent readback
+and a finished check.
+
+`check_opentheory_controls.py` runs the standalone articles. It reports
+stock reader and export refusals separately from refused primitive calls.
+The typed substitution rule checks the type of every replacement, even
+when the variable does not occur in the input theorem.
+
+`check_dedukti_gslt.py` compares the LF and CoC readings with
+`dk check --type-lhs`. With a module path ending in
+`metta/gslt/module/DeduktiKernel.module`, add `--theory FILE` for another
+standalone LF theory. Repeat the flag for more files. The reader sends
+the commands in order, and stock Dedukti reads the returned module.
+For example, the Cedille and CIC theory files exercise pattern variables
+under lambdas. In `x => y => f y x`, the first argument of `f` comes from
+`y`. The binding rules recover that order, including for dependent types.
+`--budget N` controls the work per derivation and per replay.
+
+`check_mm0_gslt.py` reads proof commands and returns a rebuilt MM0B.
+The strict run checks the proof machine controls and the matched
+`tests/mm0/fixtures/hol.mm0` and `hol.mmb` pair. Supply another pair with
+`--additional SPEC MMB`. For example, the Peano files are in the same
+fixture directory. The status file for a library changes to `checked`
+only after stock MM0 checks the returned proof against that specification.
+
+`check_megalodon_gslt.py` counts proofs separately from conjectures.
+For the eight example documents, `--reader FILE` adds a comparison against
+`mg-sexprinfo`, including all emitted proof terms and dependency events.
+This comparison runs automatically when the local reader is built.
+
 The direct lowering uses the same sorted presentation as
 `(gslt:read-module-in by-sort PATH THEORY LIBRARY)`. This reading distinguishes
 collection carriers at their declared sorts. A rewrite's authored context is
@@ -1395,6 +1705,12 @@ schematic witnesses in proof order, and replays the resulting derivation
 in the target. Each schematic assumption has its own premise position.
 The position selects the cited proof even when two premises have equal
 images.
+
+An interpretation can identify terms. Each structural comparison in a
+source rule runs again on the mapped operands at each use of the rule.
+For example, when a map sends `A` and `C` to `P` and sends `B` to `Q`,
+it transports the distinction between `A` and `B` and refuses the
+distinction between `A` and `C`. The check consumes no citation.
 
 `(gslt:instantiate-transform-image MAP RULE ARGS DERIVATION PARENTS PROFILE)`
 applies one ordinary witness using an explicit instance. `ARGS` lists the actual
@@ -1507,6 +1823,19 @@ index, work allowance, both original endpoints, both routes and the
 checked claim. Use `(gslt:check-transform-stage-path RECEIPT LIBRARY WORK)`
 to check the routes and replay the claim.
 
+An open step request may need an intermediate term that occurs in
+neither endpoint. Each probe invokes the ordinary step interpreter,
+which enumerates terms of the common stage's signature. Increasing
+the probe's work allowance advances that search. The same holds for
+an observer looking for a reachable term.
+
+In the `Requests` theory of `tests/tcalc/stage_search.module`, the rule
+`Select` asks for `Look(x) ~> Seen(y)` before returning `Pick(y)`.
+The rule for `Look` admits every value, so matching its head cannot
+choose `x`. To reach `Pick(Wrap(Key))`, the search eventually proposes
+`Wrap(Key)`. The receiving stage checks the two ordinary rule instances.
+It needs neither the proposal list nor its enumeration order.
+
 A positive number for `UNIT` or `WORK` uses the written forms at internal
 calls. To allow conversion there, use e.g.
 `(rounds 0 3 (work 1000 (internal equational)))` and replay with
@@ -1528,6 +1857,88 @@ A direct
 `(gslt:probe-transform-stage LEFT RIGHT PROBE LIBRARY WORK)` can report
 completion with no path at its named stage. Open-ended search still
 reports `not-yet` until it finds a witness.
+
+### Several questions at a common stage
+
+Import `lib/tcalc_gslt_ind.metta`. A cone gives one continuation from
+each named stage to a common stage. A `word` lists generator positions
+starting at zero. The empty word stays where it starts. In this example
+both arrows run from A to B. The first arrow serves as the leg from A.
+
+```lisp
+(diagram (stages A B)
+  (presented (arrows (arrow A (to B F)) (arrow A (to B G)))
+             (equations (parallel A B (word 0) (word 1))))
+  (cone B (proved (routes (word 0) (word))
+                  (proofs (edits) (edits (use 0 (word) (word)))))))
+```
+
+The two interpretations must agree on every sort, constructor and
+judgment of A. The second square also needs equality of the two words
+in the indexing category. It uses equation 0 with an empty prefix and
+suffix. A `use` can replace the indicated subword in either direction.
+With plain `(arrows ...)` and `(cone B (routes ...))` the observable
+test is agreement on syntax alone.
+
+A fragment `(fragment (stages A B) LISTING (indices 3 4) CONE)`
+checks the indicated generators. Its routes can continue to stages
+outside the fragment. The function `(LISTING N)` returns
+`(some (arrow SOURCE HOP))` or `none`. For equations use
+`(presented LISTING (listed LAWS))`, where `(LAWS N)` similarly offers
+one parallel pair or none. To find a cone, omit it from the shape and
+call `(gslt:search-transform-cone SHAPE LIBRARY ROUNDS)`. Check the
+returned routes and equations against the same shape with
+`(gslt:check-transform-cone SHAPE RECEIPT LIBRARY WORK)`.
+A checked finite fragment establishes just those squares.
+
+Use `(along SOURCE (legs (via ...) ...) TARGET)` to give one map from
+each source stage into a receiving diagram. The continuations of the
+target bring the images together. `(then-map FIRST SECOND)` composes
+two maps. `(supported SHAPE LEGS TARGET)` works on a source fragment
+without a source cone. `(agree-at SHAPE LEFT RIGHT TARGET)` compares
+two families of legs after the shared continuations.
+
+A family search accepts `(fixed MAP)` or
+`(representatives SHAPE SUPPLY TARGET-SHAPE)`. At a given natural
+index, `(SUPPLY STAGE INDEX)` can offer alternatives of the form
+`(some (via ...))` or `none`. The search combines independent choices
+with possible receiving cones. A question can be a path
+`(between LEFT RIGHT)`, a judgment `(judgment-at POINT)`, a sequent,
+or a tuple `(together QUESTION ...)` sharing the selected family.
+
+Here the only authored rule derives `ok(x)` from `nat(x)`. The caller
+sends two distinct parameters to the same target parameter. The image
+of the hypothesis therefore supplies exactly the premise of the rule.
+
+```lisp
+!(import! &self "lib/tcalc_gslt_ind.metta")
+(= (demo:stage) (stage "tests/tcalc/theory_maps.module" "OpenRule"))
+(= (demo:piece)
+   (diagram (stages (demo:stage)) (arrows) (cone (demo:stage) (routes (word)))))
+(= (demo:caller)
+   (into (context (binding @4 "Nat"))
+         (assign @0 "Nat" @4) (assign @1 "Nat" @4)))
+(= (demo:query)
+   (sequent-at (assumptions (at (demo:stage) (demo:caller) (nat @0)))
+               (at (demo:stage) (demo:caller) (ok @1))))
+!(gslt:search-transform-family (fixed (demo:piece)) (demo:query) LNil (rounds 0 0 10000))
+```
+
+Replace `(demo:caller)` at both uses by
+`(context (binding @0 "Nat") (binding @1 "Nat"))` to keep the parameters
+distinct. Then the premise is unavailable. Use `(at STAGE CLAIM)` for
+a closed point. Every point is formed at its origin, and the receiving
+stage checks each assignment, including unused variables and dependencies
+on earlier fields. Hypotheses keep their list positions.
+
+`(gslt:check-transform-family LISTING QUESTION RECEIPT LIBRARY WORK)`
+reconstructs the selected map, all routes and the receiving context.
+It replays the proof at the requested conclusion. A miss at finite
+work leaves the question open as `(not-yet NEXT)`.
+
+See `tests/tcalc/check_presented_diagrams.py` for two independent
+origins, derived operations, repeated premises and changing indexed
+families.
 
 ### Proving absence at a stage
 
@@ -1919,6 +2330,14 @@ where a constructor or an application is labelled: it is one label, written so, 
 `"a:b"("Zero")` are one term, which the rule `(«a:b» x) ~> x` steps to `Zero`, and `(a Zero)` is an
 application of the label `a`, which it does not (`delimited_label`, `delimited_label_spelled`,
 `delimited_label_head`).
+
+The module reader and the Transform printer share the identifier
+alphabet in `lib/tcalc_gslt_ident.metta`. It applies to both module and
+pattern inputs. Names such as `α`, `x₁`, `x'`, `v′`, `_π` and `𝔸` keep their
+spelling. A repeated display name can receive a trailing underscore to
+keep references to the outer binder unambiguous. Module notation reserves
+`?` and `![` for patterns and modifiers. Other LBNF grammars retain their
+own lexical policy.
 
 Beside the format's declarations, CeTTa's grammar reads two extensions. The lexical rules of labelled BNF
 that a presentation writes inside its `Terms` (the format of `lib/presentation`): `comment`,

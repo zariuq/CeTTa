@@ -32,8 +32,6 @@
    (let (some $field) (gslt:nth $fields $i)
      (LCons $field (gslt:select-ports $rest $fields))))
 
-(= (gslt:indexed-types LNil) LNil)
-(= (gslt:indexed-types (LCons $type $rest)) (LCons (gslt:indexed-type $type) (gslt:indexed-types $rest)))
 (= (gslt:port-types (PortTelescope LNil $types)) $types)
 (= (gslt:port-types (PortTelescope (LCons $name $names) $types)) (gslt:indexed-types $types))
 (= (gslt:port-instance (PortTelescope LNil $types) $arguments) $types)
@@ -89,20 +87,29 @@
    (gslt:formed-inference-value $language $context $scope $type
       (gslt:inference-pattern (gslt:language-terms $language) $context $pattern)))
 (= (gslt:formed-inference-value $language $context $scope $type $resolved)
+   (gslt:read-inference-value unique $language $context $scope $type $resolved))
+
+; A declaration names one typed argument. A closed query can ask for
+; every reading of a term at the port's already instantiated sort.
+(= (gslt:read-inference-value $mode $language $context $scope $type $resolved)
    (let $checked (gslt:dedup (gslt:tuple-list (collapse
             (gslt:carrier-annotations $language $context (gslt:opening-sorts $scope) LNil $type $resolved))))
      (case $checked
-       (((LCons $annotations LNil)
-         (gslt:transform-pattern (formed inference $annotations) right (gslt:opening-tokens $scope) LNil $resolved))
-        (LNil (gslt:bad "a judgment argument has the wrong sort" ($resolved $type)))
-        ($other (gslt:bad "a judgment argument has multiple formations" ($resolved $type)))))))
+       ((LNil (gslt:bad "a judgment argument has the wrong sort" ($resolved $type)))
+        ((LCons $first $rest)
+         (if (or (== $mode readings) (== $rest LNil))
+             (let $annotations (gslt:choose-formation $checked)
+               (gslt:transform-pattern (formed inference $annotations) right (gslt:opening-tokens $scope) LNil $resolved))
+             (gslt:bad "a judgment argument has multiple formations" ($resolved $type))))))))
 
-(= (gslt:inference-arguments $lang $context $scope LNil LNil) LNil)
-(= (gslt:inference-arguments $lang $context $scope (LCons $type $types) (LCons $value $values))
-   (LCons (gslt:formed-inference-value $lang $context $scope $type $value)
-          (gslt:inference-arguments $lang $context $scope $types $values)))
+(= (gslt:inference-arguments $mode $lang $context $scope LNil LNil) LNil)
+(= (gslt:inference-arguments $mode $lang $context $scope (LCons $type $types) (LCons $value $values))
+   (LCons (gslt:read-inference-value $mode $lang $context $scope $type $value)
+          (gslt:inference-arguments $mode $lang $context $scope $types $values)))
 
-(= (gslt:write-judgment-call $lang $declared $context $scope $read (judgment $head $arguments))
+(= (gslt:write-judgment-call $lang $declared $context $scope $read $call)
+   (gslt:write-judgment-call-in unique $lang $declared $context $scope $read $call))
+(= (gslt:write-judgment-call-in $mode $lang $declared $context $scope $read (judgment $head $arguments))
    (case (gslt:judgment-ports $head $declared)
      (((some (JudgmentPorts $name $telescope $inputs $outputs $observation))
        (if (or $read (== $observation ordinary))
@@ -110,7 +117,7 @@
                (let* (($values (gslt:inference-patterns (gslt:language-terms $lang) $context $arguments))
                       ($types (gslt:port-instance $telescope $values)))
                  (gslt:project-judgment $head $inputs $outputs
-                   (gslt:inference-arguments $lang $context $scope $types $values)))
+                   (gslt:inference-arguments $mode $lang $context $scope $types $values)))
                (gslt:bad "an inference call has the wrong number of arguments" $head))
            (gslt:bad "a computed judgment is defined by its declared computation" $head)))
       (none (gslt:bad "an inference calls an undeclared judgment" $head)))))
@@ -121,8 +128,11 @@
           ($input (gslt:transform-type-in (gslt:opening-tokens $scope) $a))
           ($output (gslt:transform-type-in (gslt:opening-tokens $scope) $b))
           ($sorts (if (== $a $b) $input (format-args "(sorts {} {})" ($input $output)))))
-     (form (LCons (token "prove") (LCons (token $sorts)
-       (LCons $left (LCons (token $op) (LCons $right LNil))))))))
+     (if (== $op "/=")
+         (form (LCons (token "check") (LCons
+           (form (LCons (token "apart") (LCons $left (LCons $right LNil)))) LNil)))
+         (form (LCons (token "prove") (LCons (token $sorts)
+           (LCons $left (LCons (token $op) (LCons $right LNil)))))))))
 
 ; In a premise these words also introduce operations of the calculus.
 ; A quoted head identifies the named judgment of the source theory.
@@ -253,7 +263,7 @@
           ($families (gslt:dedup (gslt:inference-families (gslt:declaration-bodies $rules)))))
      (JudgmentPresentation $modes $rules $families)))
 
-(= (gslt:transform-calculus $lang $readings $rules $family-names $formation-decls $projected)
+(= (gslt:transform-calculus $lang $readings $rules $family-names $formation-decls $projected $support)
    (let* (($modes (gslt:write-judgment-modes $lang $projected $readings))
           ($rules2 (gslt:write-inferences $lang $readings $rules))
           ($families (gslt:write-judgment-families $family-names))
@@ -268,7 +278,7 @@
                (case (gslt:bad-in $laws)
                  (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
                   (none
-                   (case (gslt:transform-language-with-formation $reading $formations)
+                   (case (gslt:transform-language-at $reading $formations $support)
                      (((Compiled $rewrites $frames $text)
                        (Compiled (+ $rewrites (+ (gslt:length $rules) (gslt:length $laws)))
                          $frames (str:concat $text (gslt:inference-text (gslt:append $program $laws)))))
@@ -278,7 +288,10 @@
 (= (gslt:transform-theory $lang $value)
    (gslt:transform-theory-observing $lang $value LNil))
 
-(= (gslt:transform-theory-observing $lang (gvalue $items $exports $origins $collections $bare) $observations)
+(= (gslt:transform-theory-observing $lang $value $observations)
+   (gslt:transform-theory-at $lang $value $observations LNil))
+
+(= (gslt:transform-theory-at $lang (gvalue $items $exports $origins $collections $bare) $observations $support)
    (let (JudgmentPresentation $judgments $rules $family-names) (gslt:judgment-presentation $items)
      (let* (($declarations (gslt:declaration-bodies $judgments))
             ($formation (gslt:declaration-bodies (gslt:declarations-of-kind formation $items)))
@@ -291,4 +304,4 @@
                (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
                 (none
                  (gslt:transform-calculus $lang $readings (gslt:declaration-bodies $rules)
-                   $family-names $formation (not (== $choices LNil)))))))))))))
+                   $family-names $formation (not (== $choices LNil)) $support)))))))))))

@@ -187,11 +187,20 @@
 (= (gslt:stage-lookup $entries $label)
    (gslt:get-or (gslt:lookup-type $entries $label) $label))
 
-(= (gslt:stage-sort (StageMap $sorts $heads $rules $equations $collections) $type)
+; A family application is a term of the universe. Its head and every
+; index therefore use the same interpretation as ordinary terms. Sort
+; formers such as Pi carry their binding context into nested families.
+(= (gslt:stage-sort $map $type) (gslt:stage-sort-in $map LNil $type))
+(= (gslt:stage-sort-in (StageMap $sorts $heads $rules $equations $collections) $binders $type)
    (if (and (== (get-metatype $type) Expression) (not (== $type ())))
-       (let ($head $args) (decons-atom $type)
-         (cons-atom $head (gslt:list-to-tuple (gslt:stage-sorts
-           (StageMap $sorts $heads $rules $equations $collections) (gslt:tuple-list $args)))))
+       (let* ((($head $args) (decons-atom $type))
+              ($map (StageMap $sorts $heads $rules $equations $collections)))
+         (case (gslt:lookup-type $heads $head)
+           (((some $_) (gslt:stage-image $map $type $binders 0 True))
+            (none
+             (let $under (if (gslt:stage-binder-head $head) (LCons $head $binders) $binders)
+               (cons-atom (gslt:stage-lookup $sorts $head)
+                 (map-atom $args $part (gslt:stage-sort-in $map $under $part))))))))
        (gslt:stage-lookup $sorts $type)))
 (= (gslt:stage-sorts $map LNil) LNil)
 (= (gslt:stage-sorts $map (LCons $sort $rest))
@@ -596,7 +605,8 @@
 (= (gslt:stage-judgment-position (Positions $old $new) $slot)
    (case (gslt:nth $old $slot)
      (((some $origin)
-       (gslt:get-or (gslt:index-of $origin $new 0) (gslt:bad "the target theory lost a cited declaration" $origin)))
+       (gslt:get-or (gslt:index-of (gslt:judgment-target $origin) $new 0)
+         (gslt:bad "the target theory lost a cited declaration" $origin)))
       (none (gslt:bad "the source theory has no such declaration position" $slot)))))
 
 (= (gslt:stage-judgment-input $map (Positions $old $new) $mode $input)
@@ -615,17 +625,49 @@
                     (gslt:stage-term $map $result))))
       ($ordinary (gslt:stage-term $map $output)))))
 
+; The declaration fixes a tuple order, whereas the receiver can choose
+; different inputs from the sender. Construct the complete image tuple
+; before projecting its two parts.
+(= (gslt:argument-tuple LNil) arguments)
+(= (gslt:argument-tuple (LCons $x $xs))
+   (cons-atom arguments (gslt:list-to-tuple (LCons $x $xs))))
+(= (gslt:project-arguments $inputs $outputs $values)
+   (if (== (gslt:length $values) (+ (gslt:length $inputs) (gslt:length $outputs)))
+       (Pair (gslt:argument-tuple (gslt:select-ports $inputs $values))
+             (gslt:argument-tuple (gslt:select-ports $outputs $values)))
+       (let $bad (gslt:bad "an argument tuple differs from the declared arity" $values)
+         (Pair $bad $bad))))
+
+(= (gslt:stage-ports $map (Positions $old $new) $mode $input $output)
+   (case (gslt:nth $old $mode)
+     (((some (PortImage $target $names $fields $ins $outs))
+       (let* (($all (gslt:append (gslt:receipt-fields arguments $input) (gslt:receipt-fields arguments $output)))
+              ($args (gslt:stage-term-arguments $map LNil 0 $all))
+              ($values (gslt:render-image-fields (PortImage $target $names $fields $ins $outs) $args)))
+         (gslt:project-arguments $ins $outs $values)))
+      ($plain
+       (Pair (gslt:stage-judgment-input $map (Positions $old $new) $mode $input)
+             (gslt:stage-judgment-output $map (Positions $old $new) $mode $output))))))
+
+(= (gslt:stage-whole $map (Positions $old $new) $mode $arguments)
+   (case (gslt:nth $old $mode)
+     (((some (PortImage $target $names $fields $ins $outs))
+       (let $args (gslt:stage-term-arguments $map LNil 0 (gslt:receipt-fields arguments $arguments))
+         (gslt:argument-tuple (gslt:render-image-fields (PortImage $target $names $fields $ins $outs) $args))))
+      ($plain (gslt:stage-term $map $arguments)))))
+
 (= (gslt:stage-hypotheses $map $modes $families LNil) LNil)
 (= (gslt:stage-hypotheses $map $modes $families (LCons (binding $name $sort) $rest))
    (LCons (binding $name (gslt:stage-sort $map $sort))
           (gslt:stage-hypotheses $map $modes $families $rest)))
 (= (gslt:stage-hypotheses $map $modes $families (LCons (hypothesis $family $mode $input $output) $rest))
-   (LCons (hypothesis (gslt:stage-judgment-position $families $family) (gslt:stage-judgment-position $modes $mode)
-                      (gslt:stage-judgment-input $map $modes $mode $input) (gslt:stage-term $map $output))
-          (gslt:stage-hypotheses $map $modes $families $rest)))
+   (let (Pair $in $out) (gslt:stage-ports $map $modes $mode $input $output)
+     (LCons (hypothesis (gslt:stage-judgment-position $families $family) (gslt:stage-judgment-position $modes $mode)
+                        $in $out)
+            (gslt:stage-hypotheses $map $modes $families $rest))))
 (= (gslt:stage-hypotheses $map $modes $families (LCons (hypothesis $family $mode $arguments) $rest))
    (LCons (hypothesis (gslt:stage-judgment-position $families $family) (gslt:stage-judgment-position $modes $mode)
-                      (gslt:stage-term $map $arguments))
+                      (gslt:stage-whole $map $modes $mode $arguments))
           (gslt:stage-hypotheses $map $modes $families $rest)))
 
 (= (gslt:stage-context $map $modes $families $context)
@@ -633,11 +675,11 @@
      (cons-atom context (gslt:list-to-tuple (gslt:stage-hypotheses $map $modes $families (gslt:tuple-list $hypotheses))))))
 
 (= (gslt:stage-sequent $map (JudgmentMap $modes $families $rules) (sequent $mode $input $output $context))
-   (sequent (gslt:stage-judgment-position $modes $mode)
-     (gslt:stage-judgment-input $map $modes $mode $input) (gslt:stage-judgment-output $map $modes $mode $output)
-     (gslt:stage-context $map $modes $families $context)))
+   (let (Pair $in $out) (gslt:stage-ports $map $modes $mode $input $output)
+     (sequent (gslt:stage-judgment-position $modes $mode) $in $out
+       (gslt:stage-context $map $modes $families $context))))
 (= (gslt:stage-sequent $map (JudgmentMap $modes $families $rules) (sequent $mode $arguments $context))
-   (sequent (gslt:stage-judgment-position $modes $mode) (gslt:stage-term $map $arguments)
+   (sequent (gslt:stage-judgment-position $modes $mode) (gslt:stage-whole $map $modes $mode $arguments)
      (gslt:stage-context $map $modes $families $context)))
 
 ; A rule instance may include a partial substitution. The declaration

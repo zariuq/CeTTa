@@ -23,6 +23,42 @@ class Case:
     theory: str = ""
     cycle: bool = False
     free: str = "LNil"
+    # Input sort, second result sort, and its normal form.
+    directional: tuple[str, str, str] | None = None
+
+
+def check_endpoints(binary, declarations, case):
+    """Check both observations, including rejection at the wrong result sort."""
+    from guest_derivations import display, execute, forms
+
+    source, target, additional = case.directional
+    before = declarations[-1]
+    rules = "\n".join(declarations[:-1])
+    for sort, value in [(source, x) for x in case.outcomes] + [(target, additional)]:
+        endpoints = source if sort == source else f"(sorts {source} {sort})"
+        goal = f"(prove {endpoints} {before} ~>* {value})"
+        witness, verdict = execute(binary, rules, goal, 100000)
+        assert verdict.startswith("(proof proved "), (goal, verdict)
+        [verified] = execute(binary, rules, goal[:-1] + " " + witness + ")", 100000)
+        assert verified.startswith("(proof checked "), (goal, verified)
+    [wrong] = execute(binary, rules, f"(prove {source} {before} ~>* {additional})", 100000)
+    assert wrong.startswith("(proof refused "), wrong
+
+    # Inverse QuoteDrop admits arbitrarily many representatives. The
+    # finite paths above are independent of exhaustion of the edge set.
+    if any(line.startswith("(equation ") for line in declarations):
+        return
+    successors = execute(binary, rules, f"(successors {source} {before})", 100000)
+    outgoing = execute(binary, rules, f"(outgoing {source} {before})", 100000)
+    assert successors[-1].startswith("(successors complete "), successors
+    assert outgoing[-1].startswith("(outgoing complete "), outgoing
+    typed = {value for _, value, _ in forms("\n".join(successors[:-1]))}
+    edges = [claim for _, claim in forms("\n".join(outgoing[:-1]))]
+    assert typed and typed == {claim[4] for claim in edges if display(claim[1]) == source}
+    assert {display(claim[1]) for claim in edges} == {source, f"(sorts {source} {target})"}
+    for claim in edges:
+        [checked] = execute(binary, rules, display(claim), 100000)
+        assert checked.startswith("(proof checked "), checked
 
 
 def compile_case(case, library, destination):
@@ -67,11 +103,15 @@ def main():
     receive = f'"PInput"({channel}, ^x."POutput"(x, {zero}))'
     send = f'"POutput"({channel}, {zero})'
     send_result = {'("POutput" ("NQuote" ("PZero")) ("PZero"))'}
+    sent_bag = ('"Proc"', '(HashBag "Proc")',
+                '((HashBag "Proc") ("POutput" ("NQuote" ("PZero")) ("PZero")))')
     exchange = ('"PiNu"(^c."PiNu"(^d. {{"PiInp"(c, ^y."PiNu"(^d."PiOut"(y,c)))}, '
                 '"PiNil", {"PiOut"(c,d)}}))')
     exchanged = {'("PiNu" (lam ("PiNu" (lam ("PiNu" (lam ("PiOut" ^1 ^2)))))))'}
     select = '{"Ready", "Choice"({"Mark", "Quiet"}), "Ready", "Stop"}'
     record = {'("Record" ((HashBag "Proc") ("Ready")) ((HashBag "Guard") ("Quiet")))'}
+    record_bag = ('"Proc"', '(HashBag "Proc")',
+                  '((HashBag "Proc") ("Record" ((HashBag "Proc") ("Ready")) ((HashBag "Guard") ("Quiet"))))')
     cases = [
         Case(source, term_sort, identity, 1, 3, {'("Ok")'}),
         Case(source, term_sort, '"Lam"(^y."App"("Lam"(^x.y), "Ok"))', 1, 3, {'("Lam" (lam ^0))'}),
@@ -80,32 +120,37 @@ def main():
         Case(source, term_sort, f'"App"({self_application}, {self_application})', 1, 3, set(), cycle=True),
         Case(growth, term_sort, identity, 1, 3, {'("Ok")'}, theory="Initial"),
         Case(growth, term_sort, identity, 2, 3, {'("Ok")', '("Err")'}, theory="Extended"),
-        Case(petri, marking_sort, '{"A", "B", "A"}', 2, 0, {'("MarkingBag" ("A") ("A") ("D"))'}),
+        Case(petri, marking_sort, '{"A", "B", "A"}', 2, 0, {'("MarkingBag" ("A") ("A") ("D"))'},
+             directional=('"Marking"', '(HashBag "Place")', '((HashBag "Place") ("A") ("A") ("D"))')),
         Case(petri, marking_sort, '{"A", "A"}', 2, 0, {'("MarkingBag" ("A") ("A"))'}),
         Case(pi, proc_sort, exchange, 1, 3, exchanged),
         Case(pi, proc_sort, '"PiNu"(^c."PiNu"(^d. {{"PiOut"(d,c)}, "PiNil", {"PiInp"(c, ^y."PiNil")}}))',
              1, 3, {'("PiNu" (lam ("PiNu" (lam ("PiPar" ("PiInp" ^1 (lam ("PiNil"))) ("PiOut" ^0 ^1))))))'}),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"("PDrop"({channel})), {zero})}}',
-             1, 2, send_result),
+             1, 2, send_result, directional=sent_bag),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({{}}), {zero})}}',
-             1, 2, send_result),
+             1, 2, send_result, directional=sent_bag),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({send}), {zero})}}', 1, 2,
              {'("PPar" ("PInput" ("NQuote" ("PZero")) (lam ("POutput" ^0 ("PZero")))) '
               '("POutput" ("NQuote" ("POutput" ("NQuote" ("PZero")) ("PZero"))) ("PZero")))'}),
         Case(rho, name_sort, f'"NQuote"({{{receive}, {send}}})', 1, 2,
              {'("NQuote" ("PPar" ("PInput" ("NQuote" ("PZero")) (lam ("POutput" ^0 ("PZero")))) '
               '("POutput" ("NQuote" ("PZero")) ("PZero"))))'}),
-        Case(carriers, proc_sort, select, 1, 0, record, theory="Initial"),
-        Case(carriers, proc_sort, select, 1, 0, record, theory="Extended"),
+        Case(carriers, proc_sort, select, 1, 0, record, theory="Initial", directional=record_bag),
+        Case(carriers, proc_sort, select, 1, 0, record, theory="Extended", directional=record_bag),
         Case(carriers, proc_bag, select, 1, 0,
              {'((HashBag "Proc") ("Record" ((HashBag "Proc") ("Ready") ("Stop")) '
-              '((HashBag "Guard") ("Quiet"))))'}, theory="Extended"),
+              '((HashBag "Guard") ("Quiet"))))'}, theory="Extended",
+             directional=('(HashBag "Proc")', '"Proc"',
+                          '("Record" ((HashBag "Proc") ("Ready") ("Stop")) ((HashBag "Guard") ("Quiet")))')),
         Case(carriers, guard_sort, '{"Mark", "Quiet"}', 1, 0, {'("Mark")'}, theory="Extended"),
         Case(carriers, guard_bag, '{"Mark", "Quiet"}', 1, 0,
              {'((HashBag "Guard") ("Mark") ("Quiet"))'}, theory="Extended"),
         Case(carriers, proc_sort, '{"Ready", "Choice"({"Mark", g})}', 1, 0,
              {'("Record" ((HashBag "Proc")) ((HashBag "Guard") ((Free "Guard") "g")))'},
-             theory="Extended", free='(LCons ("g" (tbase "Guard")) LNil)'),
+             theory="Extended", free='(LCons ("g" (tbase "Guard")) LNil)',
+             directional=('"Proc"', '(HashBag "Proc")',
+                          '((HashBag "Proc") ("Record" ((HashBag "Proc")) ((HashBag "Guard") ((Free "Guard") "g"))))')),
         Case(carriers, proc_sort, exchange, 1, 5, exchanged, theory="PiExtended"),
     ]
     libraries = [root / "lib/tcalc_gslt.metta", root / "lib/tcalc_gslt_transform.metta"]
@@ -130,7 +175,11 @@ def main():
         assert sum(line.startswith("(equation ") for line in declarations) == (case.module == rho)
         result = run(binary, "--lang", "tcalc", program).splitlines()
         outcomes = {line[len("(outcome "):-1] for line in result if line.startswith("(outcome ")}
-        assert outcomes == case.outcomes, (i, result)
+        expected = case.outcomes
+        if case.directional:
+            check_endpoints(binary, declarations, case)
+            expected = expected | {case.directional[2]}
+        assert outcomes == expected, (i, result)
         assert "(finished true)" in result[-1] and f"(cycle {str(case.cycle).lower()})" in result[-1], (i, result)
     initial = (work / "case-4.tcalc").read_text().splitlines()
     extended = (work / "case-5.tcalc").read_text().splitlines()

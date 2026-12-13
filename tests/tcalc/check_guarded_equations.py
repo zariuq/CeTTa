@@ -31,6 +31,12 @@ def main():
     open_pool = '("Want" ("Cells" ("Open") ("B")))'
     hidden_pool = '("Want" ("Cells" ("Hidden" ("A")) ("B")))'
     symmetric_pool = f'(prove "Term" {open_pool} = {hidden_pool})'
+    inspect = ('(premises (step (sorts "Reading" "Ticket") ("Inspect" ("A")) ("Pass") '
+               '(witness (rewrite "InspectA" (at) ("Pass")))))')
+    # The source of a symmetry is the normalized Hidden pool. Its
+    # selected member moves after the constructor rename in Repaint.
+    symmetric_witness = ('(witness (symmetry ("Want" ("Cells" ("B") ("Hidden" ("A")))) '
+                         f'(forward "Disclose" (at 0 1) ("Want" ("Cells" ("B") ("Open"))) {inspect})))')
     driver.write_text(f'''!(import! &self {json.dumps(str(lib))})
 !(case (gslt:compile-transform {json.dumps(str(module))} "" LNil)
    (((Compiled $rules $frames $text)
@@ -48,12 +54,16 @@ def main():
          (($witness (proof proved (work $w))) (gslt:run-stage-goal $before {symmetric_pool} "")))
    (gslt:transport-transform-proof (CompiledRoute $map $before $after)
      (prove "Term" {open_pool} = {hidden_pool} $witness) ""))
+!(let $route (gslt:compile-transform-route {json.dumps(str(module))} "" "Repaint" LNil)
+   (gslt:transport-transform-proof $route
+     (prove "Term" {open_pool} = {hidden_pool} {symmetric_witness}) ""))
 ''')
     output = run(binary, driver).splitlines()
     assert "(compiled 6 0)" in output, output
     assert "(compiled-checks 10 0)" in output, output
     assert "scope-refused" in output and "unexpected-compile" not in output, output
-    [transported] = [line for line in output if line.startswith('(Transported (prove "Expr"')]
+    directed, transported = [line for line in output if line.startswith('(Transported (prove "Expr"')]
+    assert '(reverse "Disclose" (at 0 1)' in directed and '"InspectA"' in directed, directed
     assert '(symmetry ' in transported and '(forward "Disclose" (at 0 0)' in transported, transported
     program = source.read_text()
     equations = [line for line in program.splitlines() if line.startswith("(equation ")]
@@ -76,9 +86,9 @@ def main():
 
     [(number, claim)], trace = checked_query("repeatedProof", '("Open")', '("Hidden" ("A"))')
     assert any(f'Twice (parents {number} {number})' in line for line in trace), trace
-    assert '(symmetry ("Hidden" ("A")) (forward "Disclose"' in claim and '"InspectA"' in claim, claim
+    assert '(reverse "Disclose"' in claim and '"InspectA"' in claim, claim
     [(_, claim)], _ = checked_query("transition", '("Yield")', '("Hidden" ("A"))')
-    assert '(rewrite "Emit"' in claim and '(symmetry ' in claim, claim
+    assert '(rewrite "Emit"' in claim and '(reverse "Disclose"' in claim and '"InspectA"' in claim, claim
     [(first, source_claim), (second, target_claim)], trace = checked_query("scopedProof", '("Open")', '("Hidden" ("A"))')
     assert first != second and source_claim == target_claim, trace
     assert any(f'AcrossContexts (parents {first} {second})' in line for line in trace), trace
@@ -126,9 +136,9 @@ def main():
         "fresh": ('(prove "Term" ("Clean" ((Free "Term") "safe")) = ("Plain" ((Free "Term") "safe")))',
                   '"Absent"', '(fresh-proof)'),
         "fact": ('(prove "Term" ("Ask" ("A")) = ("Reply" ("A")))', '"Declared"', '(fact "Permitted"'),
-        "symmetry": (symmetric, '(symmetry ("Hidden" ("A")) (forward "Disclose"'),
+        "guarded-reverse": (symmetric, '(reverse "Disclose"', '"InspectA"'),
         "symmetry-after-rewrite": ('(prove "Term" ("Yield") ~> ("Hidden" ("A")))', '"Emit"', '(symmetry '),
-        "symmetry-at-place": (symmetric_pool, '(symmetry ', '(forward "Disclose" (at 0 1)'),
+        "reverse-at-place": (symmetric_pool, '(reverse "Disclose" (at 0 1)', '"InspectA"'),
     }
     witnesses = {}
     for name, (goal, *required) in goals.items():
@@ -159,11 +169,13 @@ def main():
     assert observe("missing-evidence", equation, forward.split(" (premises", 1)[0] + "))")[0].startswith("(proof invalid-witness ")
     assert observe("wrong-premise", equation, forward.replace('"InspectA"', '"InspectB"', 1))[0].startswith("(proof invalid-witness ")
     assert observe("unlicensed-fact", goals["fact"][0], witnesses["fact"], declarations=program)[0].startswith("(proof invalid-witness ")
-    opening, _, conditions = witnesses["symmetry"].partition(" (premises ")
-    assert opening.startswith("(witness (symmetry ") and conditions.endswith("))"), witnesses["symmetry"]
-    invented_input = '(witness (reverse "Disclose" (at) ("Hidden" ("A")) (premises ' + conditions[:-1]
-    assert observe("invented-input", symmetric, invented_input)[0].startswith("(proof invalid-witness ")
-    wrong_place = witnesses["symmetry-at-place"].replace("(at 0 1)", "(at 0 0)", 1)
+    inverse = f'(witness (symmetry ("Hidden" ("A")) (forward "Disclose" (at) ("Open") {inspect})))'
+    assert observe("symmetry", symmetric, inverse)[0].startswith("(proof checked ")
+    assert observe("symmetry-at-place", symmetric_pool, symmetric_witness)[0].startswith("(proof checked ")
+    invented_input = witnesses["guarded-reverse"].replace('("Hidden" ("A"))', '("Hidden" ("B"))')
+    assert observe("invented-input", symmetric.replace('("A")', '("B")'), invented_input)[0].startswith(
+        "(proof invalid-witness ")
+    wrong_place = symmetric_witness.replace("(at 0 1)", "(at 0 0)", 1)
     assert observe("wrong-inverse-place", symmetric_pool, wrong_place)[0].startswith("(proof invalid-witness ")
     backwards_rewrite = '(witness (symmetry ("Yield") (rewrite "Emit" (at) ("Open"))))'
     backwards_goal = '(prove "Term" ("Open") = ("Yield"))'

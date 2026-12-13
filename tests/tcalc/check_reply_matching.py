@@ -48,11 +48,23 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     src = Path(__file__).with_name("reply_matching.module").resolve(strict=True)
     compiler = src.parents[2] / "lib/tcalc_gslt_transform.metta"
-    driver = work / "compile.metta"
-    dest = work / "rules.tcalc"
-    driver.write_text(f'!(import! &self {json.dumps(str(compiler))})\n{compile_theory(src, "", dest)}\n')
-    assert run(binary, driver).splitlines() == ["true", '(compiled "" 6 2)']
-    theory = dest.read_text()
+    def compile_source(source, name):
+        driver = work / f"{name}.metta"
+        dest = work / f"{name}.tcalc"
+        driver.write_text(f'!(import! &self {json.dumps(str(compiler))})\n{compile_theory(source, "", dest)}\n')
+        assert run(binary, driver).splitlines() == ["true", '(compiled "" 6 2)']
+        return dest.read_text()
+
+    def repeated(member):
+        # Change the source once, so every formation of the bare bag
+        # gives the same two occurrences.
+        variant = work / f"menu-{member}.module"
+        text = src.read_text()
+        assert text.count('{"A","B"}') == 1
+        variant.write_text(text.replace('{"A","B"}', f'{{"{member}","{member}"}}'))
+        return compile_source(variant, f"menu-{member}")
+
+    theory = compile_source(src, "rules")
     assert '(context "Tape" 0)' in theory and '(context (Vec "Term") 0)' in theory
     observed = {}
 
@@ -80,10 +92,10 @@ def main():
 
     choices("alternatives", "Choose", {"A", "B"})
     choices("later", "Eligible", {"B"})
-    choices("neither", "Eligible", set(), theory.replace('("Bag" ("A") ("B"))', '("Bag" ("A") ("A"))'))
+    choices("neither", "Eligible", set(), repeated("A"))
     # The successor observer reports distinct endpoints. Both bag members
     # still occur in the claim of the cited Offer.
-    choices("duplicate", "Eligible", {"B"}, theory.replace('("Bag" ("A") ("B"))', '("Bag" ("B") ("B"))'))
+    choices("duplicate", "Eligible", {"B"}, repeated("B"))
 
     first = '("Tape" ("Test" ("B")) ("A"))'
     later = '("Tape" ("A") ("Test" ("B")))'

@@ -216,7 +216,11 @@ static void check_suggested_values(void) {
     assert(fclose(out) == 0);
     const char *second = strstr(batch + 1, "(answer goal ");
     assert(second && strncmp(batch, second, (size_t)(second - batch)) == 0);
-    assert(strstr(batch, "(queried goal undecided)") && strstr(batch, "(queried found answered)"));
+    /* A bad hint is not an exhaustive domain. The signature itself
+     * supplies One after the third query's single ill-sorted proposal. */
+    const char *third = strstr(second + 1, "(answer goal ");
+    assert(third && strstr(third, "(queried goal answered)") && strstr(third, "(queried found answered)"));
+    assert(!strstr(batch, "(queried goal undecided)") && !strstr(batch, "(queried goal incomplete)"));
     assert(strstr(batch, "(arguments One)") && !strstr(batch, "(arguments True)"));
     out = open_memstream(&parts, &width);
     assert(out);

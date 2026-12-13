@@ -219,7 +219,8 @@
           ($arguments (gslt:map-instance-arguments $syntax (gslt:tuple-list $bindings) (gslt:inference-names $context))))
      (case $arguments
        (((Ok $operands)
-         (case (gslt:lookup-type $proofs $name)
+         (case (gslt:checked-image $proofs $name
+                 (gslt:list-to-tuple (gslt:replace-scope-names $names $operands)) $profile)
            (((some (ImageWitness $family $count $proof $observed))
              (let* (($reverse (gslt:reverse (gslt:receipt-fields derivation $proof)))
                     ((LCons (inference $probe $rule (fresh $first $width) (parents $root) (reads) (members)) $rest) $reverse)
@@ -231,7 +232,8 @@
                  ((none (gslt:compose-proof (ProofMap $syntax $rules $proofs $boundary $calculus)
                           $source (ImageAt $env $root) $ambient $board $profile))
                   ((some $bad) $bad)))))
-            (none (gslt:bad "the source rule has no schematic image" $name)))))
+            (none (gslt:bad "the source rule has no schematic image" $name))
+            ($other $other))))
         ($other $other)))))
 
 (= (gslt:compose-step (ProofMap $syntax $rules $proofs (ScopeBoundary $family-limit $rule-limit $contexts) $calculus)

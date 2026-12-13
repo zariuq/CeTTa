@@ -151,7 +151,7 @@ static Atom *refusal(Arena *a, Atom *head, Atom **args, uint32_t nargs, const ch
     return atom_error(a, atom_expr(a, items, nargs + 1u), atom_string(a, trimmed));
 }
 
-/* Read the alpha classes assigned by ordinary rule admission. */
+/* Compare normalized declarations while preserving their firing identities. */
 static Atom *rule_classes(Arena *arena, Atom *input, char *error, size_t capacity) {
     bool text_input = is_string(input);
     if (!text_input && input->kind != ATOM_EXPR) {
@@ -175,7 +175,8 @@ static Atom *rule_classes(Arena *arena, Atom *input, char *error, size_t capacit
         Atom **entries = arena_alloc(arena, (view.rules ? view.rules : 1) * sizeof(*entries));
         for (size_t i = 0; i < view.rules; ++i) {
             const TcStoredRule *rule = &view.rule[i];
-            Atom *entry[] = {atom_string(arena, view.name + rule->name), atom_int(arena, rule->same)};
+            Atom *entry[] = {atom_string(arena, view.name + rule->name),
+                             atom_int(arena, tc_program_rule_alpha_class(program, i))};
             entries[i] = atom_expr(arena, entry, 2);
         }
         Atom *result[] = {atom_symbol(arena, "RuleClasses"), atom_expr(arena, entries, (CettaExprLen)view.rules)};
@@ -1047,6 +1048,7 @@ static Atom *tcalc_tc_to_atom(const TcTerms *terms, TcTerm bool_sym,
             return atom_internal_tag(a, (CettaInternalTag)(CETTA_INTERNAL_TAG_TCALC_LAMBDA - 1 - operation));
         return NULL;
     }
+    case TC_BIG_INTEGER:
     case TC_STRING: {
         size_t len = 0u;
         const char *bytes = tc_bytes(terms, t, &len);
@@ -1056,7 +1058,7 @@ static Atom *tcalc_tc_to_atom(const TcTerms *terms, TcTerm bool_sym,
         if (!buf) return NULL;
         memcpy(buf, bytes, len);
         buf[len] = '\0';
-        Atom *str = atom_string(a, buf);
+        Atom *str = tc_kind(terms, t) == TC_BIG_INTEGER ? atom_bigint(a, buf) : atom_string(a, buf);
         if (buf != stack_buf) free(buf);
         return str;
     }

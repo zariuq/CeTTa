@@ -42,15 +42,30 @@ def main():
     scoped = work / "congruence.tcalc"
     commands.append(compile_theory(module, "ScopedCongruence", scoped))
     commands.append(f'!(gslt:compile-transform {json.dumps(str(module))} "Escape" LNil)')
-    commands.append(f'!(gslt:compile-transform {json.dumps(str(module))} "EscapeResult" LNil)')
+    leaving = work / "leave-scope.tcalc"
+    commands.append(compile_theory(module, "EscapeResult", leaving))
     driver.write_text("\n".join(imports + commands) + "\n")
     output = run(binary, driver).splitlines()
     assert [line for line in output if line.startswith("(lowered ")] == [f'(lowered "{goal.name}")' for goal in GOALS], output
     assert output[-2].startswith("(gslt:refused ") and '"Invalid"' in output[-2], output
-    assert output[-1].startswith("(gslt:refused ") and '"InvalidResult"' in output[-1], output
+    assert output[-1] == '(compiled "EscapeResult" 2 0)', output
 
     def observe(path):
         return run(binary, "--lang", "tcalc", path)
+
+    # The answer can leave its binder exactly when it is independent
+    # of that binder. Both child reductions have a beta witness.
+    rules = leaving.read_text()
+    closed = '("Ask" (x. ("App" ("Lam" (z. z)) ("Ready"))))'
+    dependent = closed.replace('("Ready")', 'x')
+    claim = f'(prove "Term" {closed} ~> ("Ready"))'
+    proof, verdict = observe(write_goal(work, "closed-return", rules, claim)).splitlines()
+    assert verdict.startswith("(proof proved ") and '"LeaveScope" (at' in proof
+    assert observe(write_goal(work, "replay-return", rules, claim, proof)).startswith("(proof checked ")
+    leaked = claim.replace(closed, dependent)
+    assert observe(write_goal(work, "stolen-return", rules, leaked, proof)).startswith("(proof invalid-witness ")
+    answers = observe(write_goal(work, "no-escape", rules, f'(successors "Term" {dependent})')).splitlines()
+    assert len(answers) == 1 and answers[0].startswith("(successors complete "), answers
 
     witnesses = {}
     for goal in GOALS:

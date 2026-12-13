@@ -114,7 +114,45 @@ def main():
     assert low_work == "(not-yet 1)", low_work
     assert retry.startswith("(found (probe-at 0 ") and '(prove "Term" ("Seed") ~>* ("Seed") (witness))' in retry, retry
     check_readings(binary, work, opening, json.dumps(str(here / "internal_conversion.module")))
+    check_input_values(binary, work, opening, location)
     print("The diagonal search reaches a common authored stage with two checked routes and a replayable path.")
+
+
+def check_input_values(binary, work, opening, location):
+    """The needed value is an application absent from every rule of Requests."""
+    setup = opening + f'''
+(= (where) (stage {location} "Requests"))
+(= (sites 0) (some (probe (where) (via) (via))))
+(= (visits 0) (some (visit (where) (via))))
+(= (start) (at (where) "Result" ("Ask")))
+(= (finish) (at (where) "Result" ("Pick" ("Wrap" ("Key")))))
+(= (observed $stage $sort $term $work) (== $term ("Pick" ("Wrap" ("Key")))))
+'''
+    # The probe itself enumerates inputs. A small allowance leaves the
+    # request open, and the same stage finds the value without a hint.
+    script = work / "request-values.metta"
+    script.write_text(setup + '''
+!(gslt:probe-transform-stage (start) (finish) (probe (where) (via) (via)) LNil 10000)
+!(gslt:search-transform-stages sites (start) (finish) LNil (rounds 0 0 50))
+!(gslt:search-transform-stages sites (start) (finish) LNil (rounds 36 36 1000))
+!(gslt:observe-transform-stages visits (start) observed LNil (rounds 36 36 1000))
+''')
+    direct, early, path, observed = run(binary, script).splitlines()[1:]
+    assert direct.startswith('(Ok (prove "Result"') and '("Look" ("Wrap" ("Key")))' in direct, direct
+    assert early == "(not-yet 1)", early
+    for answer in (path, observed):
+        assert answer.startswith("(found (probe-at 0 37000)"), answer
+        assert '("Look" ("Wrap" ("Key")))' in answer and "(suggest" not in answer, answer
+        assert re.findall(r'\(rewrite "([^"]+)"', answer) == ["Select", "Echo"], answer
+    changed = path.replace('("Look" ("Wrap" ("Key")))', '("Look" ("Key"))', 1)
+    script.write_text(setup + f'''
+!(gslt:check-transform-stages sites (start) (finish) {path} LNil 4000)
+!(gslt:check-transform-observation visits (start) observed {observed} LNil 4000)
+!(gslt:check-transform-stages sites (start) (finish) {changed} LNil 4000)
+''')
+    first, second, refused = run(binary, script).splitlines()[1:]
+    assert first.startswith('(Ok (prove "Result"') and first == second, (first, second)
+    assert refused.startswith('(gslt:refused "the path does not replay'), refused
 
 
 def check_stage_choice(binary, work, request):
@@ -190,13 +228,19 @@ def check_readings(binary, work, opening, location):
 !(find-at "UsesGood" (work 35000 (internal equational)))
 !(find-at "UsesBad" (work 35000 (internal equational)))
 ''')
-    literal, guarded, miss = run(binary, script).splitlines()[1:]
-    assert literal == miss == "(not-yet 1)" and '(forward "Granted"' in guarded, (literal, guarded, miss)
+    literal, guarded, nested = run(binary, script).splitlines()[1:]
+    assert literal == "(not-yet 1)" and '(forward "Granted"' in guarded, (literal, guarded)
+    # One shared proof of Ask serves the rewrite and the condition.
+    assert '(forward "Denied"' in nested and nested.count('(forward "Alias"') == 1, nested
+    assert nested.count('(premises ^0') == 2, nested
     script.write_text(conditional + f'''
 !(gslt:check-transform-stages at-zero (at (single) "Term" ("UsesGood")) (at (single) "Term" ("Done"))
   {guarded} LNil (work 35000 (internal equational)))
+!(gslt:check-transform-stages at-zero (at (single) "Term" ("UsesBad")) (at (single) "Term" ("Done"))
+  {nested} LNil (work 35000 (internal equational)))
 ''')
-    assert run(binary, script).splitlines()[1].startswith('(Ok (prove "Term"')
+    checked = run(binary, script).splitlines()[1:]
+    assert len(checked) == 2 and all(r.startswith('(Ok (prove "Term"') for r in checked), checked
     check_observations(binary, work, setup)
 
 

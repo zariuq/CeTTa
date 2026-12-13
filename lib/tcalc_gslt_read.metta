@@ -53,11 +53,29 @@
 ; no constructor declares is an operation, whose type is not in the module: its arguments determine
 ; no sort, and a variable only operations hold has none.
 
-!(import! &self "lib_lbnf.metta")
-!(import! &self str)
+!(import! &self "tcalc_gslt_ident.metta")
 !(import! &self system)
 !(import! &self fs)
 !(import! &self "tcalc_gslt_module.metta")
+!(import! &self "tcalc_gslt_parameters.metta")
+
+(= (gslt:unused-binder-name $name $scope)
+   (if (gslt:member $name $scope)
+       (gslt:unused-binder-name (format-args "{}_" ($name)) $scope)
+       $name))
+
+(= (gslt:argument-types LNil) LNil)
+(= (gslt:argument-types (LCons $param $params))
+   (let (some $type) (gslt:parameter-type $param)
+     (LCons $type (gslt:argument-types $params))))
+
+(= (gslt:conversion-formals LNil $i $taken) LNil)
+(= (gslt:conversion-formals (LCons $type $rest) $i $taken)
+   (let $name (gslt:unused-binder-name (format-args "index{}" ($i)) $taken)
+     (LCons ($name $type) (gslt:conversion-formals $rest (+ $i 1) (LCons $name $taken)))))
+
+(= (gslt:indexed-types LNil) LNil)
+(= (gslt:indexed-types (LCons $type $rest)) (LCons (gslt:indexed-type $type) (gslt:indexed-types $rest)))
 
 ; ---- lists ----
 (= (gslt:append LNil $ys) $ys)
@@ -111,18 +129,34 @@
 (= (gslt:child $atom $i) (case (gslt:nth (gslt:children $atom) $i) (((some $x) $x) (none (gslt:bad "no child" $i)))))
 
 ; ---- types and parameters ----
+(= (gslt:sort-args LNil) LNil)
+(= (gslt:sort-args (LCons $a $rest))
+   (LCons (gslt:type (gslt:child $a 0)) (gslt:sort-args $rest)))
+(= (gslt:sort-application $head $args)
+   (case ($head $args)
+     ((("HashBag" (LCons $element LNil)) (tcoll bag $element))
+      (("HashSet" (LCons $element LNil)) (tcoll set $element))
+      (("Vec" (LCons $element LNil)) (tcoll vec $element))
+      ($other (tfamily $head $args)))))
 (= (gslt:type $atom)
    (let $l (gslt:label $atom)
      (case $l
        (("TyBase" (tbase (gslt:token (gslt:child $atom 0))))
-        ("TyColl" (let $k (gslt:token (gslt:child $atom 0))
-                    (case $k
-                      (("HashBag" (tcoll bag (gslt:type (gslt:child $atom 1))))
-                       ("HashSet" (tcoll set (gslt:type (gslt:child $atom 1))))
-                       ("Vec" (tcoll vec (gslt:type (gslt:child $atom 1))))
-                       ($other (gslt:bad "an unknown collection" $k))))))
+        ("TyColl" (gslt:sort-application (gslt:token (gslt:child $atom 0))
+                      (LCons (gslt:type (gslt:child $atom 1)) LNil)))
+        ("TyApp" (gslt:sort-application (gslt:token (gslt:child $atom 0))
+                    (LCons (gslt:type (gslt:child $atom 1)) (gslt:sort-args (gslt:items (gslt:child $atom 2))))))
         ("TyArrow" (tarrow (gslt:type (gslt:child $atom 0)) (gslt:type (gslt:child $atom 1))))
+        ("TyMultiArrow" (tarrow (tmulti (tbase (gslt:token (gslt:child $atom 0))))
+                          (gslt:type (gslt:child $atom 1))))
         ($other (gslt:bad "a type form" $l))))))
+; Fixed telescopes have an arrow for every binder. A variadic
+; declaration gives a common domain and each use supplies the arity.
+(= (gslt:binder-field $names $body $type)
+   (if (> (gslt:telescope-depth $type) 0)
+       (pabs (gslt:nth $names 0) $body $type)
+       (pmulti $names $body $type)))
+
 (= (gslt:param $atom)
    (let $l (gslt:label $atom)
      (case $l
@@ -130,6 +164,9 @@
         ("TPBinder" (pabs (some (gslt:token (gslt:child $atom 0))) (gslt:token (gslt:child $atom 1))
                        (gslt:type (gslt:child $atom 2))))
         ("TPAnon" (pabs none (gslt:token (gslt:child $atom 0)) (gslt:type (gslt:child $atom 1))))
+        ("TPMulti" (gslt:binder-field (gslt:strings (gslt:items (gslt:child $atom 0)))
+                     (gslt:token (gslt:child $atom 1)) (gslt:type (gslt:child $atom 2))))
+        ("TPMultiEmpty" (gslt:binder-field LNil (gslt:token (gslt:child $atom 0)) (gslt:type (gslt:child $atom 1))))
         ($other (gslt:bad "a parameter form" $l))))))
 (= (gslt:map-param LNil) LNil)
 (= (gslt:map-param (LCons $a $as)) (LCons (gslt:param $a) (gslt:map-param $as)))
@@ -179,11 +216,28 @@
         ("TLayoutStop" (Grammar (lexLayoutStop (gslt:strings (gslt:items (gslt:child $atom 0))))))
         ("TLayoutTop" (Grammar lexLayoutToplevel))
         ($constructor (gslt:constructor-decl $atom))))))
+(= (gslt:sort-parameters $atom) (gslt:strings (gslt:items (gslt:child $atom 1))))
+(= (gslt:parameterized-constructor $label $parameters $fields $type)
+   (let $category (case $type
+           (((tfamily $name $args) $name) ((tbase $name) $name)
+            ((tcoll $kind $element) (gslt:collection-type-name $kind))
+            ((tarrow $a $b) "Arrow")))
+     (Declared (grule $label $category (gslt:map-param (gslt:items $fields)) (scheme $parameters $type) bare) False)))
+(= (gslt:polymorphic-term $atom $label)
+   (gslt:parameterized-constructor $label (gslt:sort-parameters $atom) (gslt:child $atom 2)
+     (gslt:type (gslt:child $atom 4))))
+(= (gslt:applied-term $atom $label)
+   (gslt:parameterized-constructor $label LNil (gslt:child $atom 1)
+     (gslt:sort-application (gslt:token (gslt:child $atom 3)) (gslt:sort-args (gslt:items (gslt:child $atom 4))))))
 (= (gslt:constructor-decl $atom)
    (let* (($l (gslt:label $atom))
           ($label (gslt:token (gslt:child $atom 0))))
      (case $l
-       (("TRule" (Declared (grule $label (gslt:token (gslt:child $atom 1)) (gslt:rule-item-params (gslt:items (gslt:child $atom 2)) 0) none bare)
+       (("TPoly" (gslt:polymorphic-term $atom $label))
+        ("TPolyCore" (gslt:polymorphic-term $atom $label))
+        ("TApplied" (gslt:applied-term $atom $label))
+        ("TAppliedCore" (gslt:applied-term $atom $label))
+        ("TRule" (Declared (grule $label (gslt:token (gslt:child $atom 1)) (gslt:rule-item-params (gslt:items (gslt:child $atom 2)) 0) none bare)
                    False))
         ($other
           (let* (($params (gslt:map-param (gslt:items (gslt:child $atom 1))))
@@ -245,12 +299,21 @@
         ("PBinder" (let $name (gslt:token (gslt:child $atom 0))
                      (lambda (some $name) (gslt:pattern (LCons $name $b) (gslt:child $atom 1)))))
         ("PBinderAnon" (lambda none (gslt:pattern (LCons "" $b) (gslt:child $atom 0))))
+        ("PMulti" (let $names (gslt:strings (gslt:items (gslt:child $atom 0)))
+                    (mlambda (gslt:length $names) $names
+                      (gslt:pattern (gslt:append (gslt:reverse $names) $b) (gslt:child $atom 1)))))
+        ("PMultiEmpty" (mlambda 0 LNil (gslt:pattern $b (gslt:child $atom 0))))
+        ("PMultiAnon" (let $arity (gslt:parse-index (gslt:token (gslt:child $atom 0)))
+                        (mlambda $arity LNil (gslt:pattern (gslt:replicate $arity "" $b) (gslt:child $atom 1)))))
         ("PIndex" (bvar (gslt:parse-index (gslt:token (gslt:child $atom 0)))))
         ("PInstantiate"
           (if (== (gslt:token (gslt:child $atom 1)) "0")
               (subst (gslt:pattern (LCons "" $b) (gslt:child $atom 2)) (gslt:pattern $b (gslt:child $atom 0)))
               (gslt:bad "a substitution replaces the bound variable #0 of its body" (gslt:token (gslt:child $atom 1)))))
         ("PCall" (apply (gslt:token (gslt:child $atom 0)) (gslt:call-arguments $b (gslt:items (gslt:child $atom 1)))))
+        ("PInstance" (apply (instantiated (gslt:token (gslt:child $atom 0))
+                                          (gslt:scope-types (gslt:items (gslt:child $atom 1))))
+                            (gslt:call-arguments $b (gslt:items (gslt:child $atom 2)))))
         ("PApplyFormal" (apply "$eval" (LCons (gslt:name-at $b (gslt:token (gslt:child $atom 0)))
                                                 (gslt:call-arguments $b (gslt:items (gslt:child $atom 1))))))
         ("PConst" (apply (gslt:token (gslt:child $atom 0)) LNil))
@@ -304,6 +367,10 @@
                           (gslt:pattern LNil (gslt:child $atom 0)) (gslt:pattern LNil (gslt:child $atom 1)) none) (+ $n 1)))
         ("EqIf" (Equation (equation (format-args "{}:equation:{}" ($theory $n)) LNil (gslt:premises (gslt:items (gslt:child $atom 0)))
                        (gslt:pattern LNil (gslt:child $atom 1)) (gslt:pattern LNil (gslt:child $atom 2)) none) (+ $n 1)))
+        ("EqCorePoly" (Equation (gslt:poly-rule $atom equation 3) $n))
+        ("EqCoreIfPoly" (Equation (gslt:poly-rule $atom equation 4) $n))
+        ("EqNamedCorePoly" (Equation (gslt:poly-rule $atom equation 3) $n))
+        ("EqNamedCoreIfPoly" (Equation (gslt:poly-rule $atom equation 4) $n))
         ("EqCore" (Equation (gslt:core-equation $atom LNil 2) $n))
         ("EqNamedCore" (Equation (gslt:core-equation $atom LNil 2) $n))
         ("EqCoreIf" (Equation (gslt:core-equation $atom (gslt:premises (gslt:items (gslt:child $atom 2))) 3) $n))
@@ -312,6 +379,14 @@
 (= (gslt:core-equation $atom $premises $at)
    (equation (gslt:token (gslt:child $atom 0)) (gslt:bindings (gslt:items (gslt:child $atom 1))) $premises
      (gslt:pattern LNil (gslt:child $atom $at)) (gslt:pattern LNil (gslt:child $atom (+ $at 1))) none))
+(= (gslt:poly-rule $atom $kind $at)
+   (let* (($name (gslt:token (gslt:child $atom 0)))
+          ($ctx (gslt:bindings (gslt:items (gslt:child $atom 2))))
+          ($ps (if (== $at 3) LNil (gslt:premises (gslt:items (gslt:child $atom 3)))))
+          ($src (gslt:pattern LNil (gslt:child $atom $at)))
+          ($dst (gslt:pattern LNil (gslt:child $atom (+ $at 1))))
+          ($args (parameters (gslt:sort-parameters $atom))))
+     (if (== $kind equation) (equation $name $ctx $ps $src $dst $args) (rewrite $name $ctx $ps $src $dst $args))))
 (= (gslt:rewrite-decl $atom)
    (let $l (gslt:label $atom)
      (case $l
@@ -323,6 +398,10 @@
                    (gslt:pattern LNil (gslt:child $atom 3)) (gslt:pattern LNil (gslt:child $atom 4)) none))
         ("RwIf" (rewrite (gslt:token (gslt:child $atom 0)) LNil (gslt:premises (gslt:items (gslt:child $atom 1)))
                   (gslt:pattern LNil (gslt:child $atom 2)) (gslt:pattern LNil (gslt:child $atom 3)) none))
+        ("RwCorePoly" (gslt:poly-rule $atom rewrite 3))
+        ("RwCoreIfPoly" (gslt:poly-rule $atom rewrite 4))
+        ("RwNamedCorePoly" (gslt:poly-rule $atom rewrite 3))
+        ("RwNamedCoreIfPoly" (gslt:poly-rule $atom rewrite 4))
         ("RwCore" (gslt:core-rewrite $atom LNil 2))
         ("RwNamedCore" (gslt:core-rewrite $atom LNil 2))
         ("RwCoreIf" (gslt:core-rewrite $atom (gslt:premises (gslt:items (gslt:child $atom 2))) 3))
@@ -399,26 +478,6 @@
 (= (gslt:bare-carrier (grule $l $c $p $a wrapped)) none)
 (= (gslt:bare-carrier (grule $l $c $p $a bare))
    (case $p (((LCons (psimple $n (tcoll $k $e)) LNil) (some ($k $e))) ($other none))))
-; an application of a bare collection constructor to a collection is that collection, at the
-; constructor's kind (CoreReduction.unwrap)
-(= (gslt:unwrap $terms $p)
-   (case $p
-     (((apply $label $args)
-       (let $inner (gslt:unwrap-list $terms $args)
-         (case (gslt:rule-of $label $terms)
-           (((some $rule)
-             (case (gslt:bare-carrier $rule)
-               (((some ($k $e))
-                 (case $inner (((LCons (coll $k2 $elems $rest) LNil) (coll $k $elems $rest)) ($o (apply $label $inner)))))
-                (none (apply $label $inner)))))
-            (none (apply $label $inner))))))
-      ((lambda $o $b) (lambda $o (gslt:unwrap $terms $b)))
-      ((mlambda $k $ns $b) (mlambda $k $ns (gslt:unwrap $terms $b)))
-      ((subst $b $v) (subst (gslt:unwrap $terms $b) (gslt:unwrap $terms $v)))
-      ((coll $k $elems $rest) (coll $k (gslt:unwrap-list $terms $elems) $rest))
-      ($other $other))))
-(= (gslt:unwrap-list $terms LNil) LNil)
-(= (gslt:unwrap-list $terms (LCons $p $ps)) (LCons (gslt:unwrap $terms $p) (gslt:unwrap-list $terms $ps)))
 ; Scope changes use a single traversal. A product binds in its result,
 ; and an explicit substitution binds in its body.
 (= (gslt:edit-index $edit $depth $i)
@@ -561,7 +620,11 @@
    (case $p
      (((apply $label $args) (apply $label (gslt:rekind-args $terms $args (gslt:params-of $label $terms))))
       ((lambda $o $body) (lambda $o (gslt:rekind $terms (gslt:codomain $expected) $body)))
-      ((mlambda $k $ns $body) (mlambda $k $ns (gslt:rekind $terms (gslt:codomain $expected) $body)))
+      ((mlambda $k $ns $body)
+       (let $depth (case $expected (((some $type) (gslt:telescope-depth $type)) (none 0)))
+         (if (gslt:multi-opens $k $ns $depth)
+             (gslt:rekind $terms $expected (gslt:nest-binders $ns $body))
+             (mlambda $k $ns (gslt:rekind $terms (gslt:codomain $expected) $body)))))
       ((subst $body $value) (subst (gslt:rekind $terms $expected $body) (gslt:rekind $terms none $value)))
       ((coll $k $elems $rest)
        (case (case $expected (((some $t) (gslt:collection-sort $terms $k $t)) (none none)))
@@ -587,12 +650,13 @@
       ((pabs $o $n (tarrow $d $c)) (some (tarrow $d $c)))
       ((pabs $o $n (tpi $name $d $c)) (some (tpi $name $d $c)))
       ((pabs $o $n (tbase $b)) (some (tarrow (tbase $b) (tbase $b))))
+      ((pabs $o $n (tfamily $f $as)) (some (tarrow (tfamily $f $as) (tfamily $f $as))))
       ((pmulti $ns $n (tarrow (tmulti $d) $c)) (some (tarrow (tmulti $d) $c)))
       ((pmulti $ns $n (tbase $b)) (some (tarrow (tmulti (tbase $b)) (tbase $b))))
       ($other none))))
-; a term in the representation of the language's terms: unwrapped, applications as
-; substitutions, literals at the kinds of their positions
-(= (gslt:represent-term $terms $p) (gslt:rekind $terms none (gslt:explicit-subst (gslt:unwrap $terms $p))))
+; A written constructor fixes the carrier of its argument. Only the
+; renderer spreads collection elements into the selected constructor.
+(= (gslt:represent-term $terms $p) (gslt:rekind $terms none (gslt:explicit-subst $p)))
 
 ; ---- eta-long abstraction slots (CoreReduction.etaLong): an argument at a parameter opens the
 ; parameter's telescope, a metavariable there under as many binders, and an application of a
@@ -686,8 +750,7 @@
 ; a declaration's patterns, each by a pattern function F: (gslt:map-decl F TERMS DECLARATION)
 (= (gslt:apply-step $step $terms $p)
    (case $step
-     ((unwrap (gslt:unwrap $terms $p))
-      (substitutions (gslt:explicit-subst $p))
+     ((substitutions (gslt:explicit-subst $p))
       (rekind (gslt:rekind $terms none $p)))))
 (= (gslt:step-list $step $terms LNil) LNil)
 (= (gslt:step-list $step $terms (LCons $p $ps)) (LCons (gslt:apply-step $step $terms $p) (gslt:step-list $step $terms $ps)))
@@ -711,12 +774,10 @@
       ((rewrite $n $c $ps $l $r $b)
        (rewrite $n $c (gslt:step-premises $step $terms $ps) (gslt:apply-step $step $terms $l) (gslt:apply-step $step $terms $r) $b))
       ($other $other))))
-; the declarations as the core reads them: unwrapped, eta-long, applications as substitutions, literals at
-; the kinds of their positions (ModuleSource.represent)
+; Retain named collection carriers while elaborating binders and substitutions.
 (= (gslt:represent-decls $terms LNil) LNil)
 (= (gslt:represent-decls $terms (LCons $decl $rest))
-   (let* (($unwrapped (gslt:step-decl unwrap $terms $decl))
-          ($expanded (gslt:eta-decl $terms $unwrapped))
+   (let* (($expanded (gslt:eta-decl $terms $decl))
           ($explicit (gslt:step-decl substitutions $terms $expanded)))
      (LCons (gslt:step-decl rekind $terms $explicit) (gslt:represent-decls $terms $rest))))
 
@@ -931,8 +992,15 @@
      ((LNil (LCons (Ok LNil) LNil))
       ($sorts (gslt:map-ok-occurrences $terms $p $sorts)))))
 (= (gslt:step-readings directional $terms $ctx $s $t)
-   (gslt:extend-readings (gslt:known-endpoint-readings $terms $ctx $s)
-                        (gslt:known-endpoint-readings $terms $ctx $t)))
+   (let* (($left (gslt:root-candidates $terms $ctx $s))
+          ($right (gslt:root-candidates $terms $ctx $t))
+          ($separate (gslt:extend-readings (gslt:known-endpoint-readings $terms $ctx $s)
+                                          (gslt:known-endpoint-readings $terms $ctx $t))))
+     ; A bare parameter can learn its sort from the opposite endpoint.
+     ; Keep the separate reading so another premise can determine a
+     ; different sort. The context checks all occurrences together.
+     (if (== (== $left LNil) (== $right LNil)) $separate
+         (gslt:append $separate (gslt:map-ok-pairs $terms $s $t (gslt:append $left $right))))))
 ; the readings of one argument of a query (SchemaSortInference.argumentReading): at its relation
 ; argument's known sort, unless its root determines other sorts; with none known, at each sort its
 ; root determines.  RS: the known sorts, (argsort RELATION ARITY INDEX SORT)
@@ -1295,21 +1363,23 @@
    (let $read (lbnf:read-file (gslt:grammar-path))
      (case (lbnf:finish-read $read)
        (((LbnfReadValueV1 $binding $origin $document)
-         (let $syntax (lbnf:lower-document $document "ModuleV1" "ModuleFile" (SyntaxLexicalPolicyV1 bnfc-documented))
+         (let $syntax (gslt:module-syntax $document "ModuleFile")
            (case $syntax
              (((SyntaxGSLTAdmittedV1 $entry) (gslt:parser (langdef:load-syntax-gslt-parser $syntax)))
               ($refused (gslt:refused "the module grammar is refused" $refused))))))
         ($failed (gslt:refused "the module grammar does not read" $failed))))))
 
-; A term in the module's notation uses the same grammar at its Pattern entry.
-(= (gslt:pattern-reader)
+; Claim terms and sort ascriptions use the corresponding entry of the
+; module grammar, including its identifier alphabet.
+(= (gslt:pattern-reader) (gslt:category-reader "Pattern"))
+(= (gslt:category-reader $category)
    (let $read (lbnf:read-file (gslt:grammar-path))
      (case (lbnf:finish-read $read)
        (((LbnfReadValueV1 $binding $origin $document)
-         (let $syntax (lbnf:lower-document $document "ModuleV1" "Pattern" (SyntaxLexicalPolicyV1 bnfc-documented))
+         (let $syntax (gslt:module-syntax $document $category)
            (case $syntax
              (((SyntaxGSLTAdmittedV1 $entry) (gslt:reader (langdef:load-syntax-gslt-parser $syntax)))
-              ($refused (gslt:refused "the pattern grammar is refused" $refused))))))
+              ($refused (gslt:refused "the module grammar entry is refused" ($category $refused)))))))
         ($failed (gslt:refused "the module grammar does not read" $failed))))))
 (= (gslt:read-term $reader $lang $text)
    (case $reader
@@ -1405,8 +1475,11 @@
 (= (gslt:read-document-in $reading $path $theory $library)
    (case (gslt:read-theory-in $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
-       (case (gslt:check-presentation $reading (gslt:language-of $reading $name (gslt:qualify-rule-names $value)))
-         (((gslt:language $lang) (gslt:document $lang $blocks)) ($bad $bad))))
+       (case (scheme:elaborate $value)
+         (((Ok $decls)
+           (case (gslt:check-presentation $reading (gslt:language-of $reading $name (gslt:qualify-rule-names $decls)))
+             (((gslt:language $lang) (gslt:document $lang $blocks)) ($bad $bad))))
+          ($bad $bad))))
       ($bad $bad))))
 (= (gslt:read-module-in $path $theory $library) (gslt:read-module-in by-kind $path $theory $library))
 (= (gslt:read-module-in $reading $path $theory $library)

@@ -67,18 +67,83 @@
 (= (gslt:map-port-types $map LNil (LCons $b $bs)) False)
 (= (gslt:map-port-types $map (LCons $a $as) LNil) False)
 
-(= (gslt:check-judgment-images $map $target LNil) ok)
-(= (gslt:check-judgment-images $map $target (LCons (djudgment $j (PortTelescope $names $types) $n $obs) $rest))
-   (let $head (gslt:edit-judgment-name $map $j)
-     (case (gslt:judgment-ports $head $target)
-       (((some (JudgmentPorts $label $telescope $in $out $reading))
-         (let $arguments (gslt:map-port-variables $types 0)
-           (if (and (or (== $obs ordinary) (and (== $obs "=") (== $reading "=")))
-                    (gslt:map-port-types $map (gslt:port-instance (PortTelescope $names $types) $arguments)
-                                              (gslt:port-instance $telescope $arguments)))
-               (gslt:check-judgment-images $map $target $rest)
-               (gslt:bad "a judgment image needs its declared computation or matching port types" ($j $head)))))
-        (none (gslt:bad "a judgment needs a target declaration" $j))))))
+; A declaration (J K (ports P ...)) writes one target term per
+; receiving argument. port0, port1, ... refer to the full source
+; telescope, independent of the current scheduling of inputs.
+(= (gslt:port-templates $parser $items $names $label LNil) (Ok LNil))
+(= (gslt:port-templates $parser $items $names $label (LCons $text $rest))
+   (if (== (get-type $text) String)
+       (case (gslt:read-term-template $parser $items $names $text LNil $label)
+         (((Ok $body)
+           (case (gslt:port-templates $parser $items $names $label $rest)
+             (((Ok $tail) (Ok (LCons (gslt:explicit-subst $body) $tail))) ($bad $bad))))
+          ($bad $bad)))
+       (gslt:bad "a judgment port needs a term template" ($label $text))))
+
+(= (gslt:port-image $parser $items $before $after $from $to $written)
+   (case (Pair (gslt:judgment-ports $from $before) (gslt:judgment-ports $to $after))
+     (((Pair (some (JudgmentPorts $_ $source $_ $_ $kind))
+             (some (JudgmentPorts $_ $target $inputs $outputs $observation)))
+       (if (== $written none) (Ok $to)
+           (if (and (== $kind ordinary) (== $observation ordinary))
+               (let* (($names (gslt:pattern-names-list
+                                (gslt:map-port-variables (gslt:port-types $source) 0)))
+                      ($slots (gslt:receipt-fields ports $written)))
+                 (if (== (gslt:length $slots) (gslt:length (gslt:port-types $target)))
+                     (case (gslt:port-templates $parser $items $names $from $slots)
+                       (((Ok $templates) (Ok (PortImage $to $names $templates $inputs $outputs)))
+                        ($bad $bad)))
+                     (gslt:bad "a judgment image needs one term per target port" ($from $to))))
+               (gslt:bad "computed judgments must keep their observation ports" $from))))
+      ($bad (gslt:bad "an image needs a source and target declaration" ($from $to))))))
+
+(= (gslt:judgment-images $parser $items $before $after LNil $images) (Ok $images))
+(= (gslt:judgment-images $parser $items $before $after (LCons $entry $rest) $images)
+   (let $parts (case $entry
+          ((($from $to) (PortChoice $from $to none))
+           (($from $to $ports)
+            (if (and (== (get-metatype $ports) Expression) (not (== $ports ())))
+                (if (== (car-atom $ports) ports) (PortChoice $from $to $ports)
+                    (gslt:bad "expected ports in a judgment image" $entry))
+                (gslt:bad "expected ports in a judgment image" $entry)))
+           ($bad (gslt:bad "expected a judgment image" $bad))))
+     (case $parts
+       (((PortChoice $name $target $written)
+         (if (gslt:is-none (gslt:lookup-type $images $name))
+             (case (gslt:port-image $parser $items $before $after $name $target $written)
+               (((Ok $image) (gslt:judgment-images $parser $items $before $after $rest
+                               (LCons ($name $image) $images)))
+                ($bad $bad)))
+             (gslt:bad "a declaration has two images" $name)))
+        ($bad $bad)))))
+
+(= (gslt:port-context $map LNil LNil) LNil)
+(= (gslt:port-context $map (LCons $n $ns) (LCons $t $ts))
+   (LCons ($n (gslt:edit-annotation $map $t)) (gslt:port-context $map $ns $ts)))
+
+(= (gslt:check-judgment-images $map $language $target LNil) ok)
+(= (gslt:check-judgment-images $map $language $target
+     (LCons (djudgment $j (PortTelescope $names $types) $n $obs) $rest))
+   (let* (($image (gslt:judgment-image $map $j))
+          ($head (gslt:judgment-target $image))
+          ($arguments (gslt:map-port-variables $types 0))
+          ($source (gslt:port-instance (PortTelescope $names $types) $arguments)))
+     (case $image
+       (((PortImage $label $variables $fields $in $out)
+         (let* (($context (gslt:port-context $map $variables $source))
+                ($formed (gslt:write-judgment-call $language $target $context LNil True
+                           (judgment $label $fields))))
+           (case (gslt:bad-in $formed)
+             ((none (gslt:check-judgment-images $map $language $target $rest))
+              ((some $bad) (gslt:bad "a judgment image has an ill-typed argument" ($j $bad)))))))
+        ($named
+         (case (gslt:judgment-ports $head $target)
+           (((some (JudgmentPorts $label $telescope $in $out $reading))
+             (if (and (or (== $obs ordinary) (== $obs $reading))
+                      (gslt:map-port-types $map $source (gslt:port-instance $telescope $arguments)))
+                 (gslt:check-judgment-images $map $language $target $rest)
+                 (gslt:bad "a judgment image needs its declared computation or matching port types" ($j $head))))
+            (none (gslt:bad "a judgment needs a target declaration" $j)))))))))
 
 ; Open a schematic target proof under the mapped inference's formals and
 ; ordered premises. This observer is separate from the target presentation.
@@ -100,7 +165,52 @@
            (gslt:append (gslt:premise-frames $formals $under $weakened $body) $tail)))
         ((assuming $fact $body)
          (gslt:append (gslt:premise-frames $formals $scope (LCons $fact $hypotheses) $body) $tail))
+        ((proving "/=" $a $b $lhs $rhs) $tail)
         ($leaf (LCons (PremiseFrame $scope $hypotheses $leaf) $tail))))))
+
+; A map may identify some terms. Structural comparisons consume no
+; citation. Check exactly the pairs required by the rule, both on its
+; formal names and at every use of its image. Keep the local binders
+; fixed when comparing a pair under a fresh premise.
+(= (gslt:image-apartness LNil) LNil)
+(= (gslt:image-apartness (LCons $p $ps))
+   (let $tail (gslt:image-apartness $ps)
+     (case $p
+       (((opening $hint $type $body)
+         (let $checks (gslt:image-apartness $body)
+           (if (== $checks LNil) $tail (LCons (opening $hint $type $checks) $tail))))
+        ((assuming $fact $body) (gslt:append (gslt:image-apartness $body) $tail))
+        ((proving "/=" $a $b $lhs $rhs) (LCons $p $tail))
+        ($other $tail)))))
+
+(= (gslt:image-test $context $checks)
+   (if (== $checks LNil) none
+       (let* (($conditions (gslt:transform-join $checks))
+              ($args (gslt:image-parameters (gslt:inference-names $context)))
+              ($goal (gslt:image-call "distinctValues" $args))
+              ($program (format-args "(native-binder lam)\n(mode distinctValues {})\n(infer Check {} --- {})\n(mode distinctFormals (in))\n(infer Formal {} --- (distinctFormals))\n"
+                ((gslt:image-call "in" $args) $conditions $goal (gslt:image-fresh $context $goal)))))
+         (ImageTest $program))))
+
+; A check owns its fresh names. Opening them in the image rule itself
+; would give the resulting proof function spurious extra arguments.
+(= (gslt:image-test-status none $profile) (status answered))
+(= (gslt:image-test-status (ImageTest $program) $profile)
+   (gslt:image-proof-reading (gslt:tuple-list (gslt:run-stage-goal $program (query distinctFormals) $profile))))
+
+(= (gslt:image-test-evidence none $evidence) $evidence)
+(= (gslt:image-test-evidence (ImageTest $program) $evidence) (ConditionalImage $program $evidence))
+
+(= (gslt:checked-image $proofs $site $args $profile)
+   (case (gslt:lookup-type $proofs $site)
+     (((some (ImageWitness $family $count $proof (ConditionalImage $program $evidence)))
+       (let* (($goal (cons-atom query (cons-atom distinctValues $args)))
+              ($trace (gslt:run-stage-goal $program $goal $profile)))
+         (case (gslt:image-proof-reading (gslt:tuple-list $trace))
+           (((status answered) (some (ImageWitness $family $count $proof $evidence)))
+            ((status refused) (gslt:bad "an image identifies terms required to be apart" $site))
+            ($other (TransportPending apartness $site))))))
+      ($other $other))))
 
 (= (gslt:image-parameters LNil) LNil)
 (= (gslt:image-parameters (LCons $name $rest))
@@ -223,22 +333,24 @@
           ($label (format-args "{}{}" ($prefix $next)))
           ($operands (str:concat $prefix "Operands"))
           ($frames (gslt:premise-frames (gslt:inference-names $context) LNil LNil $premises))
+          ($checks (gslt:write-judgment-premises $language $readings $context LNil (gslt:image-apartness $premises)))
           ($claim (gslt:write-judgment-call $language $readings $context LNil True $conclusion)))
-     (case (gslt:bad-in $claim)
+     (case (gslt:bad-in ($claim $checks))
        ((none
          (case (gslt:image-assumptions $mode $language $readings $context $operands $label 0 $frames (gslt:transform-text $claim))
            (((WithPremises $open $families $support)
-             (let* (($body (gslt:image-fresh $context $open))
+             (let* (($test (gslt:image-test $context $checks))
+                    ($body (gslt:image-fresh $context $open))
                     ($text (format-args "{}(mode {} (in))\n(infer {} {} --- ({}))\n" ($support $label $label $body $label))))
                (case (gslt:image-observers $mode $map $language $readings $prefix (+ $next 1) $rest)
-                 (((Ok $tail) (Ok (LCons (ImageObserver $site $label $families $text) $tail)))
+                 (((Ok $tail) (Ok (LCons (ImageObserver $site $label $families $text $test) $tail)))
                   ($bad $bad)))))
             ((TransportPending $phase $premise) (TransportPending $phase $site))
             ($bad $bad))))
         ((some $bad) $bad)))))
 
 (= (gslt:image-families LNil) LNil)
-(= (gslt:image-families (LCons (ImageObserver $site $label $families $text) $rest))
+(= (gslt:image-families (LCons (ImageObserver $site $label $families $text $test) $rest))
    (gslt:append $families (gslt:image-families $rest)))
 
 (= (gslt:image-family-declarations LNil) "")
@@ -248,7 +360,7 @@
    (format-args "(family {} {})\n{}" ($label $head (gslt:image-family-declarations $rest))))
 
 (= (gslt:image-observer-text LNil) "")
-(= (gslt:image-observer-text (LCons (ImageObserver $site $label $families $text) $rest))
+(= (gslt:image-observer-text (LCons (ImageObserver $site $label $families $text $test) $rest))
    (str:concat $text (gslt:image-observer-text $rest)))
 
 (= (gslt:exact-image-families $first LNil) LNil)
@@ -266,20 +378,97 @@
                   (if (== (car-atom $item) derivation) (some $item) (gslt:image-proof-reading $rest))
                   (gslt:image-proof-reading $rest))))))
 
-(= (gslt:replay-image-observers $program LNil $first $profile) (Ok LNil))
-(= (gslt:replay-image-observers $program (LCons (ImageObserver $site $label $families $text) $rest) $first $profile)
-   (let $trace (gslt:run-stage-goal $program (derive (parse $label)) $profile)
-     (case (gslt:image-proof-reading (gslt:tuple-list $trace))
+; When checking a rule image, its conclusion can supply all mapped
+; arguments. The ordinary input projection is retained for replay.
+(= (gslt:port-projections LNil) LNil)
+(= (gslt:port-projections (LCons ($from $image) $rest))
+   (let $tail (gslt:port-projections $rest)
+     (case $image
+       (((PortImage $to $names $fields $inputs (LCons $out $more))
+         (LCons ($to (gslt:list-to-tuple (gslt:range-from 0 (gslt:length $fields)))) $tail))
+        ($other $tail)))))
+
+; Projection emits one tuple in declaration order. Restore only the
+; proof constructors at the boundary, leaving object terms untouched.
+; The original observer program independently checks the result.
+(= (gslt:declared-ports $readings $mode $tuple)
+   (case (gslt:nth $readings $mode)
+     (((some (JudgmentPorts $_ (PortTelescope LNil $_) $ins $outs $_))
+       (some (gslt:project-arguments $ins $outs (gslt:receipt-fields arguments $tuple))))
+      ($local none))))
+
+(= (gslt:declared-fact $readings $fact)
+   (case $fact
+     (((hypothesis $family $mode $tuple)
+       (case (gslt:declared-ports $readings $mode $tuple)
+         (((some (Pair $in $out)) (hypothesis $family $mode $in $out))
+          (none $fact))))
+      ($other $fact))))
+(= (gslt:declared-context $readings $context)
+   (if (== $context context) context
+       (let ($tag $facts) (decons-atom $context)
+         (cons-atom $tag (map-atom $facts $p (gslt:declared-fact $readings $p))))))
+
+(= (gslt:declared-sequent $readings $claim)
+   (case $claim
+     (((sequent $mode $tuple $context)
+       (let $ctx (gslt:declared-context $readings $context)
+         (case (gslt:declared-ports $readings $mode $tuple)
+           (((some (Pair $in $out)) (sequent $mode $in $out $ctx))
+            (none (sequent $mode $tuple $ctx))))))
+      ((sequent $mode $in $out $context)
+       (sequent $mode $in $out (gslt:declared-context $readings $context))))))
+
+(= (gslt:declared-node $readings $node)
+   (case $node
+     (((assumption $claim $slot) (assumption (gslt:declared-sequent $readings $claim) $slot))
+      ((inference $claim $rule $fresh $parents $reads $members)
+       (inference (gslt:declared-sequent $readings $claim) $rule $fresh $parents $reads $members))
+      ((computed $claim $site $proof) (computed (gslt:declared-sequent $readings $claim) $site $proof))
+      ($other $other))))
+(= (gslt:declared-proof $readings $proof)
+   (let ($tag $nodes) (decons-atom $proof)
+     (cons-atom $tag (map-atom $nodes $node (gslt:declared-node $readings $node)))))
+
+(= (gslt:observer-search $language $target (Interpretation $sorts $ops $judgments) $readings $suffix)
+   (let $choices (gslt:dedup (gslt:port-projections $judgments))
+     (if (== $choices LNil) none
+         (case (gslt:transform-theory-observing $language $target $choices)
+           (((Compiled $_ $_ $text) (some $readings (str:concat $text $suffix)))
+            ($unsupported none))))))
+
+(= (gslt:observer-proof $program $label $profile)
+   (gslt:image-proof-reading
+     (gslt:tuple-list (gslt:run-stage-goal $program (derive (parse $label)) $profile))))
+(= (gslt:find-image $program $fallback $label $profile)
+   (let $result (gslt:observer-proof $program $label $profile)
+     (case (Pair $result $fallback)
+       (((Pair (some $proof) $_) $result)
+        ((Pair $_ (some $readings $alternative))
+         (case (gslt:observer-proof $alternative $label $profile)
+           (((some $proof) (some (gslt:declared-proof $readings $proof))) ($other $result))))
+        ($other $result)))))
+
+(= (gslt:replay-image-observers $program $fallback LNil $first $profile) (Ok LNil))
+(= (gslt:replay-image-observers $program $fallback (LCons (ImageObserver $site $label $families $text $test) $rest) $first $profile)
+   (case (gslt:image-test-status $test $profile)
+     (((status answered) (gslt:replay-image-observer $program $fallback $site $label $families $test $rest $first $profile))
+      ((status refused) (gslt:bad "an image identifies terms required to be apart" $site))
+      ($other (TransportPending apartness $site)))))
+
+(= (gslt:replay-image-observer $program $fallback $site $label $families $test $rest $first $profile)
+   (let $result (gslt:find-image $program $fallback $label $profile)
+     (case $result
        (((some $proof)
          (case (gslt:receipt-result (gslt:tuple-list
                  (gslt:run-stage-goal $program (read-judgment $proof (instances scopes computations citations)) $profile)))
            ((((judgment-proof checked $root) $instances $frames $computations)
              (let $count (gslt:length $families)
-               (case (gslt:replay-image-observers $program $rest (+ $first $count) $profile)
+               (case (gslt:replay-image-observers $program $fallback $rest (+ $first $count) $profile)
                  (((Ok $proofs)
                    (let $evidence (ImageEvidence (gslt:receipt-fields computations $computations)
                                       (gslt:exact-image-families $first $families))
-                     (Ok (LCons ($site (ImageWitness $first $count $proof $evidence)) $proofs))))
+                     (Ok (LCons ($site (ImageWitness $first $count $proof (gslt:image-test-evidence $test $evidence))) $proofs))))
                   ($bad $bad)))))
             (((judgment-proof incomplete)) (TransportPending image $site))
             (((judgment-proof undecided)) (TransportPending image $site))
@@ -293,7 +482,7 @@
 
 (= (gslt:context-judgment-names $map LNil) LNil)
 (= (gslt:context-judgment-names $map (LCons $name $rest))
-   (LCons (if (== $name (builtin prove)) $name (gslt:edit-judgment-name $map $name))
+   (LCons (if (== $name (builtin prove)) $name (gslt:judgment-image $map $name))
           (gslt:context-judgment-names $map $rest)))
 
 (= (gslt:derive-map-images $mode $map $source-program $source-language $before $language $target $readings $profile)
@@ -316,14 +505,16 @@
              (let* (($first (gslt:length (gslt:ordinary-judgment-origins $language $items $readings $inferences)))
                     ($declarations (gslt:image-family-declarations (gslt:image-families $plans)))
                     ($operands (str:concat $prefix "Operands"))
-                    ($program (format-args "{}(mode {} (in $values))\n(infer {} --- ({} $values))\n{}{}"
-                              ($text $operands $operands $operands
-                               $declarations (gslt:image-observer-text $plans)))))
+                    ($suffix (format-args "(mode {} (in $values))\n(infer {} --- ({} $values))\n{}{}"
+                              ($operands $operands $operands
+                               $declarations (gslt:image-observer-text $plans))))
+                    ($program (str:concat $text $suffix))
+                    ($fallback (gslt:observer-search $language $target $map $readings $suffix)))
                (case (gslt:equation-images $mode $map $structural $language $text $prefix $profile)
                  (((Ok $laws)
                    (case (gslt:rewrite-images $mode $map $source-language $language $text $prefix $profile)
                      (((Ok $rewrites)
-                       (case (gslt:replay-image-observers $program $plans (gslt:length $families) $profile)
+                       (case (gslt:replay-image-observers $program $fallback $plans (gslt:length $families) $profile)
                          (((Ok $proofs)
                            (let* (((Interpretation $sorts $ops $judgments) $map)
                                   ($computations (ComputationImages $laws $judgments
@@ -351,14 +542,22 @@
          (gslt:form-map-images $mode $map $source $text $before $target $value $readings $profile))
         ($bad $bad)))))
 
+; A declaration observing a single reduction requires single reductions
+; even when the caller only asks to transport reachability. Each source
+; position in an operation context must still have a receiving position.
+(= (gslt:step-observed LNil) False)
+(= (gslt:step-observed (LCons (djudgment $_ $_ $_ $kind) $rest))
+   (or (== $kind "~>") (gslt:step-observed $rest)))
+
 (= (gslt:form-map-images $mode $map $source $text $before $target $value $readings $profile)
-       (case (gslt:check-operation-images $map $target (gslt:language-terms $source))
-         ((ok
-           (case (gslt:check-judgment-images $map $readings
-                   (gslt:declaration-bodies (gslt:declarations-of-kind judgment $before)))
-             ((ok (gslt:derive-map-images $mode $map $text $source $before $target $value $readings $profile))
-              ($bad $bad))))
-          ($bad $bad))))
+   (let $declared (gslt:declaration-bodies (gslt:declarations-of-kind judgment $before))
+     (case (gslt:check-operation-images $map $target (gslt:language-terms $source))
+       ((ok
+         (case (gslt:check-judgment-images $map $target $readings $declared)
+           ((ok (gslt:derive-map-images (if (gslt:step-observed $declared) steps $mode)
+                 $map $text $source $before $target $value $readings $profile))
+            ($bad $bad))))
+        ($bad $bad)))))
 
 (= (gslt:read-interpretation (MapTheory $source (gvalue $before $e $o $b $d))
                             (MapTheory $target (gvalue $after $e2 $o2 $b2 $d2))
@@ -366,26 +565,29 @@
    (let* ((($sort-tag $sort-pairs) (decons-atom $sorts))
           (($op-tag $operator-pairs) (decons-atom $operators))
           (($judgment-tag $judgment-pairs) (decons-atom $judgments))
-          ($places (gslt:declaration-bodies (gslt:declarations-of-kind judgment $before)))
-          ($readings (gslt:declaration-bodies (gslt:declarations-of-kind judgment $after)))
-          ($sort-images (gslt:name-images (gslt:language-types $source) (gslt:language-types $target) (gslt:tuple-list $sort-pairs)))
-          ($judgment-images (gslt:name-images (gslt:judgment-names $places) (gslt:judgment-names $readings) (gslt:tuple-list $judgment-pairs))))
-     (case (Pair $sort-images $judgment-images)
-       (((Pair (Ok $s) (Ok $j))
+          ($places (gslt:read-judgment-ports LNil
+                     (gslt:declaration-bodies (gslt:declarations-of-kind judgment $before))))
+          ($readings (gslt:read-judgment-ports LNil
+                       (gslt:declaration-bodies (gslt:declarations-of-kind judgment $after))))
+          ($sort-images (gslt:name-images (gslt:language-types $source) (gslt:language-types $target) (gslt:tuple-list $sort-pairs))))
+     (case $sort-images
+       (((Ok $s)
          (if (and (== ($sort-tag $op-tag $judgment-tag) (sorts operators judgments))
                   (gslt:all-member (gslt:map-sort-names $s (gslt:language-types $source)) (gslt:language-types $target)))
              (case (gslt:pattern-reader)
                (((gslt:reader $parser)
                  (let* (($result (gslt:operation-images $parser (gslt:language-terms $source) $after
                                    (gslt:tuple-list $operator-pairs) LNil))
+                        ($ports (gslt:judgment-images $parser $after $places $readings
+                                  (gslt:tuple-list $judgment-pairs) LNil))
                         ($closed (langdef:close-authored-parser $parser)))
-                   (case $result
-                     (((Ok $ops) (Ok (Interpretation $s $ops $j) (gslt:read-judgment-ports LNil $readings)))
-                      ($bad $bad)))))
+                   (case (Pair $result $ports)
+                     (((Pair (Ok $ops) (Ok $j)) (Ok (Interpretation $s $ops $j) $readings))
+                      ((Pair (Ok $_) $bad) $bad)
+                      ((Pair $bad $_) $bad)))))
                 ($bad $bad)))
              (gslt:bad "the interpretation needs a target for each source sort" $sorts)))
-        ((Pair (gslt:bad $reason $detail) $other) (gslt:bad $reason $detail))
-        ((Pair $first $bad) $bad)))))
+        ($bad $bad)))))
 
 (= (gslt:map-sort-names $map LNil) LNil)
 (= (gslt:map-sort-names $map (LCons $sort $rest))
@@ -497,7 +699,7 @@
          (TransportPending scoped-image $sequent))))
 
 (= (gslt:extend-transform-image $proofs $site $args $initial $citations $profile)
-   (case (gslt:lookup-type $proofs $site)
+   (case (gslt:checked-image $proofs $site $args $profile)
      (((some (ImageWitness $family $premises $proof (ImageEvidence $computations $proof-families)))
        (let* ((($tag $nodes) (decons-atom $proof))
               ((LCons (inference $probe $rule (fresh $first $count) (parents $root) (reads) (members)) $open)
@@ -522,7 +724,8 @@
                   ($bad $bad)))))
             ($other $other)))
            (TransportPending scoped-image $site))))
-      (none (gslt:bad "the map has no such witnessed inference" $site)))))
+      (none (gslt:bad "the map has no such witnessed inference" $site))
+      ($other $other))))
 
 (= (gslt:check-receiving-proof $target $image $profile)
    (case (gslt:receipt-result (gslt:tuple-list (gslt:run-stage-goal $target (read-judgment $image) $profile)))
@@ -554,15 +757,36 @@
 (= (gslt:template-variables $count)
    (if (> $count 0) (LCons (bvar (- $count 1)) (gslt:template-variables (- $count 1))) LNil))
 
-(= (gslt:render-operator-images LNil) LNil)
-(= (gslt:render-operator-images (LCons (definition $head $formals $body) $rest))
+; Operators and judgment arguments use the same lexical abstraction.
+; Instantiation is an ordinary application in Transform.
+(= (gslt:render-template $formals $body)
    (let* (($count (gslt:length $formals))
           ($open (gslt:instantiate-data $formals (gslt:template-variables $count) $body))
           ($template (gslt:transform-telescope object right LNil LNil (gslt:replicate $count none LNil) $open)))
      (case (gslt:bad-in $template)
-       ((none (LCons ($head (DerivedTemplate $count (parse (gslt:transform-text $template))))
-                     (gslt:render-operator-images $rest)))
+       ((none (DerivedTemplate $count (parse (gslt:transform-text $template))))
         ((some $bad) $bad)))))
+
+(= (gslt:render-operator-images LNil) LNil)
+(= (gslt:render-operator-images (LCons (definition $head $formals $body) $rest))
+   (let $image (gslt:render-template $formals $body)
+     (LCons ($head $image) (gslt:render-operator-images $rest))))
+
+(= (gslt:render-field-list $names $args LNil) LNil)
+(= (gslt:render-field-list $names $args (LCons $body $rest))
+   (let $value (case (gslt:render-template $names $body)
+          (((DerivedTemplate $n $function)
+            (if (== $n 0) $function (cons-atom @apply (cons-atom $function (gslt:list-to-tuple $args)))))
+           ($bad $bad)))
+     (LCons $value (gslt:render-field-list $names $args $rest))))
+
+(= (gslt:render-image-fields $image $args)
+   (case $image
+     (((PortImage $target $names $fields $_ $_)
+       (if (== (gslt:length $names) (gslt:length $args))
+           (gslt:render-field-list $names $args $fields)
+           (LCons (gslt:bad "an argument image needs the complete source telescope" $target) LNil)))
+      ($plain $args))))
 
 (= (gslt:map-instance-arguments $syntax $bindings LNil) (Ok LNil))
 (= (gslt:map-instance-arguments $syntax $bindings (LCons $name $rest))

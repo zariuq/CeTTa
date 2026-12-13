@@ -45,7 +45,7 @@ bool tc_terms_collect(TcTerms *t, size_t pinned, const TcTerm *roots, size_t cou
         const TcNode node = t->node[i];
         ++alive;
         if (node.kind == TC_EXPRESSION) nitem += node.length;
-        else if (node.kind == TC_STRING || node.kind == TC_SYMBOL) nbyte += node.length;
+        else if (tc_kind_has_bytes((TcKind)node.kind)) nbyte += node.length;
     }
     if (nitem > UINT32_MAX || nbyte > UINT32_MAX) goto done;
     size_t indexed = 0;
@@ -75,7 +75,7 @@ bool tc_terms_collect(TcTerms *t, size_t pinned, const TcTerm *roots, size_t cou
             memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
             node->start = (uint32_t)ipos;
             ipos += node->length;
-        } else if (node->kind == TC_STRING || node->kind == TC_SYMBOL) {
+        } else if (tc_kind_has_bytes((TcKind)node->kind)) {
             if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
             node->start = (uint32_t)bpos;
             bpos += node->length;

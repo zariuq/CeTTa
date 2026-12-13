@@ -2,6 +2,7 @@
 
 #include "tcalc_syntax.h"
 #include "tcalc_binder.h"
+#include "tcalc_binder_name.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
 #include "tcalc_formation.h"
@@ -12,7 +13,6 @@
 #include "../../src/runner.h"
 
 #include <ctype.h>
-#include <errno.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,7 +85,7 @@ bool tc_internal_from_name(const char *name, size_t length, TcInternalPolicy *ou
  * The text is read once into a tree of forms; a form is a word (symbol,
  * integer, string, variable) or a list of forms. */
 
-typedef enum { F_SYMBOL, F_INTEGER, F_STRING, F_VARIABLE, F_LIST } FormKind;
+typedef enum { F_SYMBOL, F_INTEGER, F_BIG_INTEGER, F_STRING, F_VARIABLE, F_LIST } FormKind;
 
 typedef struct {
     FormKind kind;
@@ -195,22 +195,10 @@ static bool read_form(Reader *r, uint32_t *out) {
         f.text = r->text + start;
         f.length = r->at - start;
         f.kind = f.text[0] == '$' ? F_VARIABLE : F_SYMBOL;
-        if (f.kind == F_SYMBOL) {   /* an integer: an optional sign and digits */
-            size_t i = (f.text[0] == '-' && f.length > 1) ? 1 : 0;
-            bool digits = i < f.length;
-            for (size_t k = i; k < f.length; k++) digits = digits && f.text[k] >= '0' && f.text[k] <= '9';
-            if (digits) {
-                char buf[32];
-                if (f.length >= sizeof buf) return fail(r, f.line, f.column, "this integer does not fit 64 bits");
-                memcpy(buf, f.text, f.length);
-                buf[f.length] = 0;
-                char *end;
-                errno = 0;
-                long long v = strtoll(buf, &end, 10);
-                if (*end || errno == ERANGE) return fail(r, f.line, f.column, "this integer does not fit 64 bits");
-                f.kind = F_INTEGER;
-                f.value = v;
-            }
+        if (f.kind == F_SYMBOL) {
+            TcKind kind = tc_number_kind(f.text, f.length, &f.value);
+            if (kind == TC_INTEGER) f.kind = F_INTEGER;
+            if (kind == TC_BIG_INTEGER) f.kind = F_BIG_INTEGER;
         }
     }
     f.end = r->at;
@@ -252,14 +240,28 @@ typedef struct {
     const char **name; size_t *length; uint32_t count, cap;   /* variable names */
     const LexicalBinding *lexical;
     uint32_t level, *levels, declared;
+    uint32_t *parents;
+    size_t parent_capacity;
     bool judgment, receipt_names, receipt_binders, parameter_sort;
+    bool witness;
+    uint32_t scope_binders;
 } Scope;
+
+/* The common environment of two occurrences is their deepest shared
+ * ancestor. Parent identifiers strictly decrease towards the root. */
+static uint32_t shared_scope(const Scope *s, uint32_t left, uint32_t right) {
+    while (left != right) {
+        if (left > right) left = s->parents[left - 1];
+        else right = s->parents[right - 1];
+    }
+    return left;
+}
 
 static uint32_t scope_index(Scope *s, const char *name, size_t length) {
     bool anonymous = s->judgment && length >= 2 && name[0] == '$' && name[1] == '_';
     for (uint32_t i = 0; i < (anonymous ? s->declared : s->count); i++)
         if (s->length[i] == length && memcmp(s->name[i], name, length) == 0) {
-            if (s->judgment && s->level < s->levels[i]) s->levels[i] = s->level;
+            if (s->judgment) s->levels[i] = shared_scope(s, s->level, s->levels[i]);
             return i;
         }
     if (s->count == s->cap) {
@@ -283,7 +285,7 @@ static uint32_t scope_index(Scope *s, const char *name, size_t length) {
     return s->count++;
 }
 
-static void scope_free(Scope *s) { free(s->name); free(s->length); free(s->levels); }
+static void scope_free(Scope *s) { free(s->name); free(s->length); free(s->levels); free(s->parents); }
 
 static const LexicalBinding *lexical_binding(const Scope *scope, const Form *term) {
     if (term->kind != F_VARIABLE) return NULL;
@@ -302,17 +304,6 @@ typedef struct BinderScope {
 static TcTerm bound_term(TcTerms *terms, uint64_t index) {
     TcTerm number = tc_integer(terms, (int64_t)index);
     return number ? tc_binding_form(terms, TC_BINDER_INDEX, &number, 1) : 0;
-}
-
-static bool binder_name(const Form *head) {
-    if (head->kind != F_SYMBOL || head->length < 2 || head->text[head->length - 1] != '.') return false;
-    unsigned char first = (unsigned char)head->text[0];
-    if (!(isalpha(first) || first == '_')) return false;
-    for (size_t i = 1; i + 1 < head->length; ++i) {
-        unsigned char c = (unsigned char)head->text[i];
-        if (!(isalnum(c) || c == '_')) return false;
-    }
-    return true;
 }
 
 /* A lexical binder contributes one de Bruijn position. Rule variables still
@@ -349,6 +340,7 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
         return tc_symbol(t, f->text, f->length);
     }
     case F_INTEGER:  return tc_integer(t, f->value);
+    case F_BIG_INTEGER: return tc_number(t, f->text, f->length);
     case F_STRING:   return tc_string(t, word_text(r, f), f->length);
     case F_VARIABLE: {
         if (scope->parameter_sort) {
@@ -371,8 +363,12 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
     case F_LIST: {
         TcBinderTag operation = TC_SYNTAX;
         const Form *head = f->count ? item_of(r, f, 0) : NULL;
-        bool named = head && binder_name(head);
-        bool native = head && ((scope->receipt_binders && is_word(r, head, "lam")) ||
+        bool named = head && head->kind == F_SYMBOL && tr_binder_head(head->text, head->length);
+        if (!named && head && head->kind == F_SYMBOL && head->length && head->text[head->length - 1] == '.') {
+            fail(r, head->line, head->column, "invalid binder label before dot");
+            return 0;
+        }
+        bool native = head && (((scope->receipt_binders || scope->scope_binders) && is_word(r, head, "lam")) ||
             (r->binder && head->kind == F_SYMBOL && head->length == r->binder->length &&
              !memcmp(head->text, r->binder->text, head->length)));
         if (named || native) {
@@ -382,7 +378,10 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
             }
             BinderScope inner = {binders, named ? head->text : NULL, named ? head->length - 1 : 0,
                                  binders ? binders->depth + 1 : 1};
+            uint32_t pending = scope->scope_binders;
+            if (pending) --scope->scope_binders;
             TcTerm body = scoped_term(r, t, item_of(r, f, 1), scope, in_rule, &inner);
+            scope->scope_binders = pending;
             return body ? tc_binding_form(t, TC_BINDER_LAMBDA, &body, 1) : 0;
         }
         bool implicit_application = head && scope->judgment && head->kind == F_VARIABLE;
@@ -407,11 +406,22 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
             if (i == 0 && operation == TC_BINDER_APPLY && scope->lexical) {
                 for (uint32_t j = 1; j < count; ++j) {
                     const LexicalBinding *parameter = lexical_binding(scope, item_of(r, f, j + skip));
-                    if (parameter && !parameter->member && parameter->slot < scope->level)
-                        scope->level = parameter->slot;
+                    if (parameter && !parameter->member)
+                        scope->level = shared_scope(scope, scope->level, scope->parents[parameter->slot]);
                 }
             }
+            /* The proof printer closes private names with one lam per
+             * sort. Read those exact binders even if the program uses
+             * named notation. A constructor named lam remains data. */
+            uint32_t pending = scope->scope_binders;
+            scope->scope_binders = 0;
+            if (scope->witness && i == 2 && f->count == 3 && head && is_word(r, head, "scope")) {
+                const Form *sorts = item_of(r, f, 1);
+                if (sorts->kind == F_LIST && sorts->count && is_word(r, item_of(r, sorts, 0), "sorts"))
+                    scope->scope_binders = sorts->count - 1;
+            }
             items[i] = scoped_term(r, t, item_of(r, f, i + skip), scope, in_rule, binders);
+            scope->scope_binders = pending;
             scope->level = level;
             if (!items[i]) { free(items); return 0; }
         }
@@ -546,6 +556,10 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f) {
                                                          pattern, 0, 0}, clause);
             if (!ok) no_memory(r);
         } else if (is_word(r, head, "count")) {
+            if (clause->count == 3 && item_of(r, clause, 1)->kind == F_BIG_INTEGER) {
+                ok = fail(r, clause->line, clause->column, "an occurrence count must fit a signed 64-bit integer");
+                break;
+            }
             if (clause->count != 3 || item_of(r, clause, 1)->kind != F_INTEGER || item_of(r, clause, 1)->value < 0) {
                 ok = fail(r, clause->line, clause->column, "a count is written (count N P), N a natural number");
                 break;
@@ -739,9 +753,9 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
             fail(r, form->line, form->column, "expected scoped endpoint sorts in the premise");
             return 0;
         }
-        if (!premise_term_in_scope(terms, input, depth, captures) ||
+        if (!premise_term_in_scope(terms, input, depth, locals) ||
             !premise_term_in_scope(terms, output, depth, locals)) {
-            fail(r, form->line, form->column, "a transition premise input uses variables from the left side or earlier premises");
+            fail(r, form->line, form->column, "a transition premise needs scoped rule variables on both sides");
             return 0;
         }
         TcTerm step[] = {tc_item(terms, term, 0), tc_encode_endpoint_sorts(terms, source, target), input, output};
@@ -753,14 +767,13 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         TcKind name = tc_kind(terms, annotation);
         TcTerm sorts = tc_item(terms, term, 2);
         if ((name == TC_SYMBOL || name == TC_STRING) && tc_form_head(terms, sorts, "sorts") &&
-            tc_length(terms, sorts) == length - 2 && tc_ground(terms, sorts) && !tc_has_binding(terms, sorts) &&
+            tc_length(terms, sorts) == length - 2 && premise_term_in_scope(terms, sorts, depth, captures) &&
             premise_term_in_scope(terms, term, depth, locals)) return term;
         fail(r, form->line, form->column, "a relation premise needs a name and a declared sort for each argument");
         return 0;
     }
     if (tc_form_head(terms, term, "fresh") && length == 4) {
-        if (!tc_ground(terms, annotation) || tc_has_binding(terms, annotation) ||
-            !premise_term_in_scope(terms, term, depth, captures)) {
+        if (!premise_term_in_scope(terms, term, depth, captures)) {
             fail(r, form->line, form->column, "freshness reads an available name and subject at a declared sort");
             return 0;
         }
@@ -780,7 +793,10 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
     }
     bool each = tc_form_head(terms, term, "each") && length == 4;
     bool scope = tc_form_head(terms, term, "scope") && length == 3;
-    if ((!each && !scope) || !tc_ground(terms, annotation) || tc_has_binding(terms, annotation)) {
+    /* A parameter in the enclosing telescope can determine both the
+     * element sort of a collection and the domain of a scoped call.
+     * The call's own private binders are introduced after this check. */
+    if ((!each && !scope) || !premise_term_in_scope(terms, annotation, depth, captures)) {
         fail(r, form->line, form->column, "expected a step, path, scope, each, freshness, or relation premise");
         return 0;
     }
@@ -1026,13 +1042,33 @@ static bool read_context_port(Reader *r, TcTerms *terms, TcProgram *program, con
     return status == TC_DECIDED_ADMITTED || fail(r, head->line, head->column, "conflicting frame formations");
 }
 
+static bool read_shared_claim(Reader *r, TcTerms *terms, const Form *form, TcTerm *claim);
+
 static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclarations *declarations) {
     TcGoal *goal = &declarations->goal;
-    bool outgoing = form_head(r, form, "outgoing");
+    /* Compatible closure is an observation of this goal alone. Unwrap
+     * it here so it can never be interpreted as a premise of a rule. */
+    bool reread = form_head(r, form, "read-proof");
+    bool receipt = (reread || form_head(r, form, "check-proof")) && form->count == 2 &&
+                   form_head(r, item_of(r, form, 1), "compatible");
+    if (receipt) form = item_of(r, form, 1);
+    bool compatible = form_head(r, form, "compatible");
+    if (compatible) {
+        if (form->count != 2)
+            return fail(r, form->line, form->column, "compatible takes one reduction observation");
+        form = item_of(r, form, 1);
+        if (receipt ? !form_head(r, form, "prove") || form->count != 6 :
+            !(form_head(r, form, "prove") || (form_head(r, form, "read-proof") && form->count == 6) ||
+              form_head(r, form, "successors") || form_head(r, form, "outgoing") ||
+              form_head(r, form, "derivations") || form_head(r, form, "reachable")))
+            return fail(r, form->line, form->column, "compatible expects a step or reachability observation");
+    }
+    bool derivations = form_head(r, form, "derivations");
+    bool outgoing = derivations || form_head(r, form, "outgoing");
     bool successors = outgoing || form_head(r, form, "successors");
     bool reachable = form_head(r, form, "reachable");
     bool unary = reachable || successors || form_head(r, form, "canonical");
-    bool readback = form_head(r, form, "read-proof");
+    bool readback = reread || form_head(r, form, "read-proof");
     bool check = form_head(r, form, "check-proof");
     if (goal->sort || declarations->proof_claim)
         return fail(r, form->line, form->column, "a program can declare one proof goal");
@@ -1046,15 +1082,20 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
             return fail(r, option->line, option->column, "the shared proof reading is written (citations)");
     }
     if (((readback || check) && form->count == 2) || shared) {
-        Scope scope = {0};
-        declarations->proof_claim = term_of(r, terms, item_of(r, form, 1), &scope, false);
+        const Form *claim = item_of(r, form, 1);
         declarations->check_proof = check;
         declarations->shared_proof_reading = shared;
+        if (form_head(r, claim, "shared"))
+            return read_shared_claim(r, terms, claim, &declarations->proof_claim);
+        Scope scope = {.witness = true};
+        declarations->proof_claim = term_of(r, terms, claim, &scope, false);
         scope_free(&scope);
         return declarations->proof_claim || no_memory(r);
     }
-    if (unary ? form->count != 3 : form->count != 5 && form->count != 6)
-        return fail(r, form->line, form->column, "expected a prove, read-proof, canonical, successors, outgoing, or reachable goal");
+    bool listed_inputs = (reachable || successors) && form->count == 4 &&
+                         form_head(r, item_of(r, form, 3), "suggest");
+    if (unary ? form->count != 3 && !listed_inputs : form->count != 5 && form->count != 6)
+        return fail(r, form->line, form->column, "expected a prove, read-proof, canonical, successors, outgoing, derivations, or reachable goal");
     if (readback && form->count != 6)
         return fail(r, form->line, form->column, "read-proof needs a witness");
     bool step = successors || reachable, path = reachable;
@@ -1066,17 +1107,36 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
             return fail(r, separator->line, separator->column, "a goal uses =, ~>, or ~>*");
     }
     TcTerm sort, target_sort;
+    if (compatible && !step)
+        return fail(r, form->line, form->column, "compatible observes reduction, not equality");
     if ((reachable || outgoing) && form_head(r, item_of(r, form, 1), "sorts"))
         return fail(r, form->line, form->column, "the observation takes the starting sort only");
     if (!read_endpoint_sorts(r, terms, item_of(r, form, 1), step, &sort, &target_sort)) return false;
     Scope scope = {0};
     TcTerm source = term_of(r, terms, item_of(r, form, 2), &scope, false);
     TcTerm target = unary ? 0 : term_of(r, terms, item_of(r, form, 4), &scope, false);
-    TcTerm witness = form->count == 6 ? term_of(r, terms, item_of(r, form, 5), &scope, false) : 0;
+    const Form *last = listed_inputs || form->count == 6 ? item_of(r, form, form->count - 1) : NULL;
+    bool suggest = last && !receipt && !readback && form_head(r, last, "suggest");
+    scope.witness = !suggest;
+    TcTerm extra = 0;
+    if (last && !unary && form_head(r, last, "shared")) {
+        if (!read_shared_claim(r, terms, last, &extra)) {
+            scope_free(&scope);
+            return false;
+        }
+    } else if (last) extra = term_of(r, terms, last, &scope, false);
     scope_free(&scope);
-    if (!source || (!unary && !target) || (form->count == 6 && !witness)) return no_memory(r);
+    if (!source || (!unary && !target) || (last && !extra)) return no_memory(r);
+    if (suggest) {
+        if (last->count < 2 || !tc_ground(terms, extra))
+            return fail(r, last->line, last->column, "suggest needs one or more closed terms");
+        declarations->proof_suggestions = extra;
+    }
     *goal = (TcGoal){.sort = sort, .source = source, .target = target, .step = step, .readback = readback,
-                     .path = path, .witness = witness, .target_sort = target_sort, .outgoing = outgoing};
+                     .path = path, .witness = suggest ? 0 : extra, .target_sort = target_sort,
+                     .places = compatible ? TC_COMPATIBLE_PLACES : TC_DECLARED_PLACES,
+                     .observation = derivations ? TC_PROOF_DERIVATIONS :
+                                    outgoing ? TC_PROOF_OUTGOING : TC_PROOF_ENDPOINTS};
     return true;
 }
 
@@ -1084,7 +1144,8 @@ static bool read_open_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclar
     const Form *premises = form->count == 3 ? item_of(r, form, 1) : NULL;
     const Form *goal = premises ? item_of(r, form, 2) : NULL;
     if (!goal || !form_head(r, premises, "premises") ||
-        (!form_head(r, goal, "prove") && !form_head(r, goal, "read-proof") && !form_head(r, goal, "check-proof")))
+        (!form_head(r, goal, "prove") && !form_head(r, goal, "read-proof") && !form_head(r, goal, "check-proof") &&
+         !form_head(r, goal, "compatible")))
         return fail(r, form->line, form->column, "an open proof is written (under (premises ...) GOAL)");
     if (!read_goal(r, terms, goal, declarations)) return false;
     TcTerm *fields = calloc(premises->count, sizeof(*fields));
@@ -1196,7 +1257,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         if (!d->judgments && (form_head(&r, form, "mode") || form_head(&r, form, "infer") ||
                               form_head(&r, form, "admit") || form_head(&r, form, "read-sequent") ||
                               form_head(&r, form, "host-rel") || form_head(&r, form, "lemma") ||
-                              form_head(&r, form, "parameter"))) {
+                              form_head(&r, form, "parameter") || form_head(&r, form, "form-term"))) {
             d->judgments = calloc(1, sizeof(*d->judgments));
             if (!d->judgments) ok = no_memory(&r);
             else d->judgments->context = tr_ctx_new();
@@ -1235,7 +1296,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         else if (head && is_word(&r, head, "congruence")) ok = read_context_port(&r, t, p, f, true);
         else if (head && (is_word(&r, head, "prove") || is_word(&r, head, "read-proof") || is_word(&r, head, "check-proof") ||
                           is_word(&r, head, "successors") || is_word(&r, head, "outgoing") || is_word(&r, head, "reachable") ||
-                          is_word(&r, head, "canonical")))
+                          is_word(&r, head, "derivations") || is_word(&r, head, "canonical") || is_word(&r, head, "compatible")))
             ok = read_goal(&r, t, f, d);
         else if (head && is_word(&r, head, "under")) ok = read_open_goal(&r, t, f, d);
         else if (head && is_word(&r, head, "presentations")) {
@@ -1260,8 +1321,11 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
                   is_word(&r, head, "lemma") || is_word(&r, head, "parameter"))) continue;
         else if (d->judgments && head && (is_word(&r, head, "infer") || is_word(&r, head, "admit")))
             ok = judgment_rule(&r, t, d->judgments, f, is_word(&r, head, "admit"));
+        else if (d->judgments && head && is_word(&r, head, "form-term"))
+            ok = judgment_form_term(&r, t, d->judgments, f);
         else if (d->judgments && head && (is_word(&r, head, "query") || is_word(&r, head, "fire") ||
-                                         is_word(&r, head, "derive") || is_word(&r, head, "form-judgment")))
+                                         is_word(&r, head, "derive") || is_word(&r, head, "form-judgment") ||
+                                         is_word(&r, head, "derive-sequent") || is_word(&r, head, "form-sequent")))
             ok = judgment_query(&r, t, d->judgments, f, is_word(&r, head, "fire"));
         else if (d->judgments && head && (is_word(&r, head, "read-judgment") || is_word(&r, head, "read-sequent")))
             ok = judgment_read_derivation(&r, t, d->judgments, f, is_word(&r, head, "read-sequent"));

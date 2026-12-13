@@ -974,12 +974,18 @@ bool tc_program_has_contexts(const TcProgram *p) {
 TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
     for (size_t i = 0; i < p->ports; ++i) {
         TcContextPort known = p->port[i];
-        if (known.head != port.head || known.body != port.body || known.equational != port.equational) continue;
+        if (known.head != port.head || known.equational != port.equational) continue;
         bool overlapping = known.port == port.port || known.port == UINT32_MAX || port.port == UINT32_MAX;
-        if (overlapping && ((known.binder_sort && port.binder_sort && known.binder_sort != port.binder_sort) ||
-                            (known.sort && port.sort && known.sort != port.sort)))
+        if (!overlapping) continue;
+        /* Congruence determines formation by head and port, including
+         * ports selected by 'each'. A plain context can separately
+         * license a descent into the body or into the whole field. */
+        if (known.body != port.body && !port.equational) continue;
+        if (known.body != port.body || known.sort != port.sort ||
+            (known.binder_sort != port.binder_sort &&
+             (port.equational || (known.binder_sort && port.binder_sort))))
             return TC_DECIDED_DECLINED;
-        if (known.port == port.port && known.binder_sort == port.binder_sort && known.sort == port.sort)
+        if (known.port == port.port && known.binder_sort == port.binder_sort)
             return TC_DECIDED_ADMITTED;
     }
     if (p->ports == p->port_cap) {
@@ -1198,6 +1204,18 @@ static bool same_rule(const TcProgram *p, const TcStoredRule *a, const TcStoredR
     return true;
 }
 
+static uint32_t first_equal_rule(const TcProgram *p, const TcStoredRule *rule, size_t preceding) {
+    for (size_t i = 0; i < preceding; ++i)
+        if (same_rule(p, &p->rule[i], rule)) return (uint32_t)i;
+    return (uint32_t)preceding;
+}
+
+uint32_t tc_program_rule_alpha_class(const TcProgram *p, size_t index) {
+    if (!p || index >= p->rules) return UINT32_MAX;
+    TcStoredRule rule = p->rule[index];
+    return first_equal_rule(p, &rule, index);
+}
+
 static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
     TcTerms *t = p->terms;
     TcTerm target_sort = r->target_sort ? r->target_sort : r->sort;
@@ -1273,9 +1291,10 @@ static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
     }
     free(map);
     s.locals = symmetric ? next : r->locals;
-    s.same = (uint32_t)p->rules;
-    for (size_t k = 0; symmetric && ok && k < p->rules; k++)
-        if (same_rule(p, &p->rule[k], &s)) { s.same = p->rule[k].same; break; }
+    /* A contextual proof cites a particular declaration occurrence,
+     * even if another declaration has an alpha-equivalent body. */
+    s.same = symmetric && ok && !s.contextual
+           ? first_equal_rule(p, &s, p->rules) : (uint32_t)p->rules;
     if (ok && tc_push_rule(realloc, &p->rule, &p->rules, &p->rule_cap, s)) {
         p->contextual |= r->contextual;
         p->equations |= r->direction != TC_REWRITE;
@@ -1459,6 +1478,12 @@ static bool list_state(TcOutcomes *o, const Trie *tr, const Places *p, const TcT
 static int term_order(const TcTerms *t, TcTerm a, TcTerm b) {
     if (a == b) return 0;
     const TcNode *x = node_of(t, a), *y = node_of(t, b);
+    if (x->kind == TC_BIG_INTEGER || y->kind == TC_BIG_INTEGER) {
+        TcKind left = x->kind == TC_BIG_INTEGER ? TC_INTEGER : (TcKind)x->kind;
+        TcKind right = y->kind == TC_BIG_INTEGER ? TC_INTEGER : (TcKind)y->kind;
+        if (left != right) return left < right ? -1 : 1;
+        return integer_order(t, a, 0, b, 0);
+    }
     if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
     if (x->kind == TC_SYMBOL || x->kind == TC_STRING) {
         uint32_t n = x->length < y->length ? x->length : y->length;

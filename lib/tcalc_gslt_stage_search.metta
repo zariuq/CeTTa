@@ -294,13 +294,17 @@
      (((work $n (internal (by-stage $choose))) (gslt:work-at-reading $n (by-stage $choose)))
       ($fixed (gslt:stage-work $fixed)))))
 
+; A probe selects the stage whose observation is being checked.
+; Other probe forms supply their own projection to the same stage.
+(= (gslt:probe-stage (probe $stage $left $right)) (some $stage))
+(= (gslt:probe-stage (visit $stage $via)) (some $stage))
+
 (= (gslt:at-probe $probe $work)
    (case (gslt:stage-plan $work)
      (((Ok $n (by-stage $choose))
-       (case $probe
-         (((probe $stage $left $right) (gslt:choose-reading $stage $choose $n))
-          ((visit $stage $via) (gslt:choose-reading $stage $choose $n))
-          ($bad (gslt:refused "expected a common stage or a visit" $bad)))))
+       (case (gslt:probe-stage $probe)
+         (((some $stage) (gslt:choose-reading $stage $choose $n))
+          ($bad (gslt:refused "expected a common stage or a visit" $probe)))))
       ($fixed $fixed))))
 
 (= (gslt:choose-reading $stage $choose $n)
@@ -344,6 +348,11 @@
      (((Ok $budget $profile) (gslt:check-at-probe $left $right $probe $claim $library $profile))
       ($bad $bad))))
 
+; Judgment queries can also have a producer of extra arguments.
+(= (gslt:language-candidates $lang $extra $args)
+   (let $constants (gslt:nullary-values (gslt:nullaries (gslt:language-terms $lang)))
+     (gslt:dedup (gslt:append $extra (gslt:append $args $constants)))))
+
 (= (gslt:prove-stage-probe $lang (StageGoal $program (prove $sort $left ~>* $right)) $profile)
    (case (heads:separate $lang $left $right)
      (((closed $keys) (stage-path absent))
@@ -357,6 +366,7 @@
            (gslt:share-computation (prove $sort $left ~>* $right $witness)) $profile))
         (((proof refused (work $w))) (stage-path absent))
         (((proof unfinished (work $w))) (stage-path pending))
+        (() (stage-path pending))
         ($other $other)))))
 
 (= (gslt:probe-transform-stage $left $right $probe $library $work)
@@ -443,8 +453,8 @@
        (((Hit $question $claim) (found (probe-at $index $used) $question $probe $claim))
         ($other $other)))))
 
-; Hold the visit and the finite supply fixed as the work allowance
-; grows. Keep the original visit index in the proof for the receiver.
+; The native step schedules its own missing inputs. A judgment may
+; additionally request a finite supply from the visiting language.
 (= (gslt:question-at $query $index)
    (case $query
      (((derive-at $point $supply)
@@ -481,8 +491,8 @@
 ; predicate separately on both search and replay. Receipts contain data.
 (= (gslt:visit-point $point (visit $stage $via) $library $profile)
    (case (gslt:follow-probe $point $via $library $profile)
-     (((Ok (StagePoint (StageProgram $s $src $program) (Object $sort) $x))
-       (if (== $s $stage) (Ok $program $sort $x)
+     (((Ok (StagePoint (StageProgram $s (Presented $text $lang $named) $program) (Object $sort) $x))
+       (if (== $s $stage) (Ok $program $lang $sort $x)
            (gslt:refused "the route ends at a different stage" ($stage $s))))
       ($bad $bad))))
 
@@ -509,9 +519,12 @@
    (let* (((Ok $budget $mode) (gslt:stage-work $work))
           ($profile (gslt:stage-profile $budget $mode)))
      (case (gslt:visit-point $point (visit $stage $via) $library $profile)
-       (((Ok $program $sort $from)
-         (let $all (gslt:tuple-list (gslt:run-stage-goal $program (reachable $sort $from) $profile))
-           (case (gslt:first-observation $all $observer $stage $budget (Start $program $sort $from) $profile)
+       (((Ok $program $lang $sort $from)
+         (let* (($goal (reachable $sort $from))
+                ($all (gslt:tuple-list (gslt:run-stage-goal $program $goal $profile)))
+                ($start (Start $program $sort $from))
+                ($result (gslt:first-observation $all $observer $stage $budget $start $profile)))
+           (case $result
              (((Ok $claim) (Hit (from $point) $claim))
               ($other $other)))))
         ($bad $bad)))))
@@ -524,7 +537,7 @@
 (= (gslt:check-visited-path $point (visit $stage $via) $observer
                             (prove $types $x ~>* $y $witness) $library (AtWork $budget $profile))
    (case (gslt:visit-point $point (visit $stage $via) $library $profile)
-     (((Ok $program $sort $from)
+     (((Ok $program $lang $sort $from)
        (let* (($result (gslt:reached-sort $types))
               ($goal (StageGoal $program (prove (gslt:probe-path-sort $sort $result) $from ~>* $y))))
          (case (gslt:check-probe-witness $goal (prove $types $x ~>* $y $witness) $profile)
@@ -575,20 +588,30 @@
                            (gslt:bad "no receiving judgment at this position" $target)))
         ((some $bad) $bad)))))
 (= (gslt:claim-image-name (Rename $modes) $index $head $named)
-   (gslt:get-or (gslt:lookup-type $modes $head) $head))
+   (gslt:judgment-target (gslt:get-or (gslt:lookup-type $modes $head) $head)))
 
-(= (gslt:probe-image $map $judgments (Claim $index) $claim
-                    (StageProgram $stage (Presented $text $lang $named) $program) $profile)
-   (let* ((($head $args) (decons-atom $claim))
-          ($name (gslt:claim-image-name $judgments $index (repr $head) $named))
-          ($images (gslt:stage-term-arguments $map LNil 0 (gslt:tuple-list $args))))
+; A point and a generic judgment are transported by the same action.
+; First map the terms and then instantiate the receiving argument list.
+(= (gslt:claim-image $map $judgments $index $head $args $named $ambient $profile)
+   (let* (($name (gslt:claim-image-name $judgments $index $head $named))
+          ($image (case $judgments
+                    (((Rename $entries) (gslt:get-or (gslt:lookup-type $entries $head) $head))
+                     ($ordinary $name))))
+          ($values (gslt:stage-term-arguments $map LNil $ambient $args))
+          ($images (gslt:render-image-fields $image $values)))
      (case (gslt:bad-in ($name $images))
        (((some $bad) $bad)
         (none
-         (case (gslt:normalize-equation-term (cons-atom (parse $name) (gslt:list-to-tuple $images)) 0 $profile)
-           (((Ok $value) (gslt:form-judgment-point
-              (StageProgram $stage (Presented $text $lang $named) $program) $value $profile))
-            ($bad $bad))))))))
+         (case (gslt:normalize-equation-term (cons-atom (parse $name) (gslt:list-to-tuple $images)) $ambient $profile)
+           (((Ok $value) (Ok $name $value)) ($bad $bad))))))))
+
+(= (gslt:probe-image $map $judgments (Claim $index) $claim
+                    (StageProgram $stage (Presented $text $lang $named) $program) $profile)
+   (let ($head $args) (decons-atom $claim)
+     (case (gslt:claim-image $map $judgments $index (repr $head) (gslt:tuple-list $args) $named 0 $profile)
+       (((Ok $name $value) (gslt:form-judgment-point
+           (StageProgram $stage (Presented $text $lang $named) $program) $value $profile))
+        ($bad $bad)))))
 
 (= (gslt:visit-judgment $point $visit $library $settings)
    (gslt:visit-formed-judgment $point $visit $library (gslt:route-profile $settings)))
@@ -685,10 +708,9 @@
 (= (gslt:candidate-values $supply (StageProgram $stage (Presented $text $lang $named) $program) $claim $rank)
    (let* ((($head $args) (decons-atom $claim))
           ($terms (gslt:language-terms $lang))
-          ($constants (gslt:nullary-values (gslt:nullaries $terms)))
           ($extra (if (== $supply none) (gslt:closed-values $terms $rank)
                       (gslt:tuple-list (collapse ($supply $stage $claim $rank))))))
-     (gslt:dedup (gslt:append $extra (gslt:append (gslt:tuple-list $args) $constants)))))
+     (gslt:language-candidates $lang $extra (gslt:tuple-list $args))))
 
 (= (gslt:try-values (StageProgram $stage $source $declared) $claim LNil $profile) none)
 (= (gslt:try-values (StageProgram $stage $source $declared) $claim (LCons $first $rest) $profile)

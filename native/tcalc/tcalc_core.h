@@ -26,7 +26,12 @@ typedef enum {
     TC_UNKNOWN,    /* in a state: an unknown that nothing has determined yet */
     TC_EXPRESSION, /* an ordered tuple (t1 ... tn), n >= 0                    */
     TC_BINDING,    /* the private head of a binding form                         */
+    TC_BIG_INTEGER, /* canonical signed decimal, outside the 64-bit range       */
 } TcKind;
+
+static inline bool tc_kind_has_bytes(TcKind kind) {
+    return kind == TC_SYMBOL || kind == TC_STRING || kind == TC_BIG_INTEGER;
+}
 
 typedef struct TcTerms TcTerms;
 
@@ -35,6 +40,11 @@ void tc_terms_free(TcTerms *terms);
 
 TcTerm tc_symbol(TcTerms *terms, const char *bytes, size_t length);
 TcTerm tc_integer(TcTerms *terms, int64_t value);
+/* An optional minus and decimal digits. A numeral fitting int64_t is always
+ * TC_INTEGER, even if written with leading zeroes. A non-number is classified
+ * as TC_SYMBOL and gives no term from tc_number. */
+TcKind tc_number_kind(const char *text, size_t length, int64_t *small);
+TcTerm tc_number(TcTerms *terms, const char *text, size_t length);
 TcTerm tc_string(TcTerms *terms, const char *bytes, size_t length);
 TcTerm tc_local(TcTerms *terms, uint32_t index);
 TcTerm tc_unknown(TcTerms *terms, uint32_t index);
@@ -47,13 +57,13 @@ bool tc_has_binding(const TcTerms *terms, TcTerm term);
 bool tc_terms_have_binding(const TcTerms *terms);
 uint32_t tc_length(const TcTerms *terms, TcTerm term);     /* expression  */
 TcTerm tc_item(const TcTerms *terms, TcTerm term, uint32_t i);
-const char *tc_bytes(const TcTerms *terms, TcTerm term, size_t *length); /* symbol, string */
-int64_t tc_value(const TcTerms *terms, TcTerm term);        /* integer     */
+const char *tc_bytes(const TcTerms *terms, TcTerm term, size_t *length); /* byte atoms */
+int64_t tc_value(const TcTerms *terms, TcTerm term);        /* TC_INTEGER  */
 uint32_t tc_index(const TcTerms *terms, TcTerm term);       /* local, unknown */
 
 /* Writes a term in MeTTa's notation: a local as $i, an unknown as ?i. */
 void tc_print(const TcTerms *terms, TcTerm term, FILE *out);
-/* A structural order on terms: by kind (as TcKind lists them), then by value,
+/* A structural order on terms: by kind (both integer forms together), then by value,
  * bytes or items, the shorter first; never by term id.  -1, 0 or 1. */
 int tc_term_order(const TcTerms *terms, TcTerm a, TcTerm b);
 
@@ -554,12 +564,35 @@ typedef enum {
     TC_DECIDED_NO_MEMORY      /* before any effect */
 } TcDecision;
 
+typedef enum {
+    TC_PROOF_ENDPOINTS,    /* one proof per value at the requested sort */
+    TC_PROOF_OUTGOING,     /* one proof per pair of target sort and value */
+    TC_PROOF_DERIVATIONS,  /* every distinct rewrite witness, at every target sort */
+    TC_PROOF_WITNESSES     /* every distinct rewrite witness at the requested sort */
+} TcProofObservation;
+
+static inline bool tc_observe_proofs(TcProofObservation observation) {
+    return observation == TC_PROOF_DERIVATIONS || observation == TC_PROOF_WITNESSES;
+}
+
+static inline bool tc_observe_sorts(TcProofObservation observation) {
+    return observation == TC_PROOF_DERIVATIONS || observation == TC_PROOF_OUTGOING;
+}
+
+/* A compatible observation may inspect any well-formed place. A
+ * premise of an authored rule always uses the language's own frames. */
+typedef enum {
+    TC_DECLARED_PLACES,
+    TC_COMPATIBLE_PLACES
+} TcPlaces;
+
 typedef struct {
     TcTerm sort, source, target;   /* target zero observes checked successors when step is set */
     bool step, readback, path;
     TcTerm witness;
     TcTerm target_sort;   /* zero means the input sort */
-    bool outgoing;        /* one rewrite, observing all target sorts */
+    TcProofObservation observation;
+    TcPlaces places;
 } TcGoal;
 
 TcDecision tc_prove(TcProgram *program, const TcInterpretation *how, TcGoal goal,
