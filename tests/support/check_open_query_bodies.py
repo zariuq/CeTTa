@@ -9,7 +9,7 @@ machine alone are skipped and listed.
 
 Usage: check_open_query_bodies.py CETTA [PROGRAM ...]
 """
-from petta_corpus_jobs import comparisons
+from petta_corpus_jobs import comparisons, needs_absent_prolog
 import glob
 import os
 import subprocess
@@ -46,20 +46,9 @@ def run(cetta, program, bodies, timeout, bounded, profile=()):
     return result.returncode, result.stdout, result.stderr
 
 
-def needs_absent_prolog_library(program):
-    """Whether PROGRAM sets a flag through the optional Prolog library and
-    this build lacks it: its hyperpose then has a worker per processor, not
-    the one the flag asks for, and its answers vary from run to run.  The
-    program's own gate skips it the same way."""
-    if os.environ.get("CETTA_LIB_PROLOG_ENABLED", "1") == "1":
-        return False
-    with open(program) as handle:
-        return "set_prolog_flag" in handle.read()
-
-
 def compare(cetta, program):
-    if needs_absent_prolog_library(program):
-        return program, "skipped: sets a flag through the optional Prolog library, absent here"
+    if needs_absent_prolog(program):
+        return program, "skipped: needs the optional Prolog library, absent here"
     for profile in PROFILES:
         name, problem = compare_in(cetta, program, profile)
         if problem is not None:
@@ -121,7 +110,7 @@ def main():
         sys.exit(1)
     print(f"PASS: {len(programs) - len(skipped)} PeTTa programs answer the same "
           f"with their query bodies compiled as on the machine"
-          + (f" ({len(skipped)} skipped: they end abnormally or vary on the machine)"
+          + (f" ({len(skipped)} skipped: they end abnormally or vary on the machine, or need the absent Prolog library)"
              if skipped else ""))
     for program, reason in skipped:
         print(f"  {program}: {reason[len('skipped: '):]}")

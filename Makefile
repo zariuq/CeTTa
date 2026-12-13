@@ -32250,7 +32250,8 @@ test-admission-fixture-law: $(BIN) \
 # admitting spellings by their normal form and without it.
 .PHONY: test-admission-fixture-law-corpus
 test-admission-fixture-law-corpus: $(BIN) tests/support/check_admission_fixture_law.py
-	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_admission_fixture_law.py ./$(BIN) tests/petta
+	@$(CETTA_SCRIPT_RUN_ENV) CETTA_LIB_PROLOG_ENABLED=$(LIB_PROLOG_ENABLED) \
+		python3 tests/support/check_admission_fixture_law.py ./$(BIN) tests/petta
 SUITE_CORRECTNESS_GATES += test-admission-fixture-law
 SUITE_COMPREHENSIVE_GATES += test-admission-fixture-law-corpus
 .PHONY: test-he-large-values-linear

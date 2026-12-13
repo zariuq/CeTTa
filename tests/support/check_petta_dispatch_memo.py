@@ -12,7 +12,7 @@ after their first evaluation.
 
 Usage: check_petta_dispatch_memo.py CETTA [--key-changes | PROGRAM ...]
 """
-from petta_corpus_jobs import comparisons
+from petta_corpus_jobs import comparisons, needs_absent_prolog
 import glob
 import os
 import re
@@ -43,23 +43,12 @@ def run(cetta, program, memo, timeout):
     return result.returncode, result.stdout, result.stderr
 
 
-def needs_absent_prolog_library(program):
-    """Whether PROGRAM sets a flag through the optional Prolog library and
-    this build lacks it: its hyperpose then has a worker per processor, not
-    the one the flag asks for, and its answers vary from run to run.  The
-    program's own gate skips it the same way."""
-    if os.environ.get("CETTA_LIB_PROLOG_ENABLED", "1") == "1":
-        return False
-    with open(program) as handle:
-        return "set_prolog_flag" in handle.read()
-
-
 def compare(cetta, program):
     """None when the program answers alike; a reason to skip (the program
     ends abnormally or answers differently without the memo, run twice);
     or the failure."""
-    if needs_absent_prolog_library(program):
-        return program, "skipped: sets a flag through the optional Prolog library, absent here"
+    if needs_absent_prolog(program):
+        return program, "skipped: needs the optional Prolog library, absent here"
     off = run(cetta, program, "off", TIMEOUT)
     if off is None or off[0] < 0:
         # Still read what checking reports before the program ends.
@@ -138,7 +127,7 @@ def main():
         sys.exit(1)
     print(f"PASS: {len(programs) - len(skipped)} PeTTa programs answer the same "
           f"with every remembered dispatch decision checked as without the memo"
-          + (f" ({len(skipped)} skipped: they end abnormally or vary without it)"
+          + (f" ({len(skipped)} skipped: they end abnormally or vary without it, or need the absent Prolog library)"
              if skipped else ""))
     for program, reason in skipped:
         print(f"  {program}: {reason[len('skipped: '):]}")

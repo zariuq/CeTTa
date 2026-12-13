@@ -8,11 +8,12 @@ Each fixture is first run under a transition bound.  A run that does not
 finish within that bound or the time limit (searches meant for a bounded
 controller, fixtures written for the other profile), or that a resource
 limit stops, is not compared: it is skipped and listed with its reason, as
-are fixtures that answer differently from run to run.  A run ended by any
-other signal is a crash, and fails the law.
+are fixtures that answer differently from run to run.  A fixture that needs
+the optional Prolog library this build lacks is skipped as its own gate
+skips it.  A run ended by any other signal is a crash, and fails the law.
 
 Usage: check_admission_fixture_law.py BINARY [FIXTURE_DIR ...]"""
-from petta_corpus_jobs import comparisons
+from petta_corpus_jobs import comparisons, needs_absent_prolog
 import glob
 import os
 import signal
@@ -95,6 +96,10 @@ def compare_in(binary, path, profile):
 
 
 def compare(binary, path):
+    if needs_absent_prolog(path):
+        return path, [(' '.join(profile) or 'plain',
+                       'skipped: needs the optional Prolog library, absent here')
+                      for profile in PROFILES]
     results = []
     for profile in PROFILES:
         results.append((' '.join(profile) or 'plain',
@@ -133,7 +138,8 @@ def main():
     print(f'PASS: {runs} runs of {len(fixtures)} PeTTa fixtures (plain and extended '
           f'profiles) answer the same with and without admission by normal form '
           f'({len(skipped)} skipped: unfinished within their budget, stopped by '
-          f'a resource limit, or varying by themselves; none crashed)')
+          f'a resource limit, varying by themselves, or needing the absent Prolog '
+          f'library; none crashed)')
     for path, label, reason in skipped:
         print(f'  {os.path.basename(path)} [{label}]: {reason}')
     return 0
