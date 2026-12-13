@@ -102,19 +102,28 @@ static bool private_variable(const TmAnswers *answers, VarId id) {
     return private_frame(answers, id) != SIZE_MAX;
 }
 
-/* A closed answer can erase solved, closed assignments made entirely in its
- * private frames. Captured assignments and residual equations remain data. */
-static int plain_record(Arena *arena, const TmAnswers *answers, const AnswerRecord *record) {
+/* Projection may forget private solutions and closed equations that
+ * are already true in the caller. A new constraint on a shared name
+ * must remain in the answer and is rejoined by reflect. */
+static int plain_record(Arena *arena, const TmAnswers *answers, const AnswerRecord *record,
+                        Bindings *caller) {
     if (atom_has_vars(record->result) || record->bindings.eq_len ||
         bindings_prime_present(&record->bindings) || variant_instance_present(&record->variant))
         return 0;
     BindingsIterator iterator = {.bindings = &record->bindings};
     Binding binding;
     while (bindings_iterator_next(&iterator, &binding)) {
-        if (!private_variable(answers, binding.var_id)) return 0;
         Atom *image = bindings_apply_value(&record->bindings, arena, binding.value);
         if (!image) return -1;
         if (atom_has_vars(image)) return 0;
+        if (!private_variable(answers, binding.var_id)) {
+            BindingValue prior = bindings_lookup_value_id(caller, binding.var_id);
+            if (!prior.skeleton || binding_value_is_contextual(prior) ||
+                binding_value_is_contextual(binding.value)) return 0;
+            Atom *known = bindings_apply_value(caller, arena, prior);
+            if (!known) return -1;
+            if (atom_has_vars(known) || !atom_eq(known, image)) return 0;
+        }
     }
     return 1;
 }
@@ -142,7 +151,7 @@ bool tm_answers_project(CettaLibraryContext *context, Arena *arena, SymbolId hea
     } else if (list || tuple) {
         for (CettaIndex i = 0; i < count; ++i) {
             const AnswerRecord *record = answer_bank_get(&answers->bank, i);
-            int plain = plain_record(arena, answers, record);
+            int plain = plain_record(arena, answers, record, caller);
             if (plain < 0) return true;
             if (!plain) {
                 reason = "ConstrainedAnswerProjection";

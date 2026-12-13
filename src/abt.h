@@ -156,6 +156,13 @@ const AbtSignatureEntry *abt_signature_lookup(const AbtSignature *signature,
    are defined for signatures whose binding entries are all of these two
    kinds. */
 bool abt_is_name(const AbtSignature *signature, const Atom *atom);
+/* A telescope or pattern entry matching the head prefix and field count. */
+const AbtSignatureEntry *abt_named_entry(const AbtSignature *signature, Atom *term);
+
+/* Freshen binders of term against the free object names of the supplied
+   substitution images, without applying the substitution itself. */
+Atom *abt_avoid_capture(const AbtSignature *signature, Arena *arena, Atom *term,
+                        Atom *const *values, size_t count);
 
 /* The distinct free variable names of term, in first-occurrence order, as
    an expression; NULL when the term or signature is malformed. */
@@ -175,6 +182,12 @@ Atom *abt_substitute(const AbtSignature *signature, Arena *arena,
    name of term, and none of avoid. */
 Atom *abt_rename_bound(const AbtSignature *signature, Arena *arena,
                        Atom *avoid, Atom *term);
+
+/* Expose two named binding trees to the indexed contextual matcher.
+   The returned trees live under the extended depth only during matching.
+   Both inputs must already be scoped for the fixed signature. */
+bool abt_named_open_pair(const AbtSignature *named, const AbtSignature *fixed,
+                         Arena *arena, Atom **left, Atom **right, uint64_t *depth);
 
 /* Equality up to the names of binders.  Sets *equal; false when either
    term or the signature is malformed. */

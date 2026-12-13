@@ -13,9 +13,9 @@
 #include <stdatomic.h>
 
 typedef enum {
-    TM_DATA, TM_CALL, TM_HOLD, TM_RUN, TM_LET, TM_CHOICE, TM_FAIL,
+    TM_DATA, TM_CALL, TM_HOLD, TM_COPY_TERM, TM_RUN, TM_LET, TM_CHOICE, TM_FAIL,
     TM_COLLECT, TM_REFLECT, TM_SERIALIZE, TM_COUNT, TM_EMPTY, TM_MATCH,
-    TM_IF, TM_CHECK, TM_UNIFY, TM_EFFECT, TM_FOLD, TM_DELAY, TM_FORCE, TM_NEW
+    TM_LET_STAR, TM_CASE, TM_EQUAL, TM_TYPE, TM_MAP, TM_FILTER, TM_FOLDL, TM_IF, TM_CHECK, TM_UNIFY, TM_EFFECT, TM_FOLD, TM_DELAY, TM_FORCE, TM_NEW
 } TmOpcode;
 
 typedef enum { TM_ORDER_CANONICAL, TM_ORDER_ANY, TM_ORDER_INVALID } TmOrder;
@@ -30,6 +30,7 @@ struct TmCode {
     TmOpcode op;
     bool compiled;
     bool lexical;
+    bool contextual;
     bool superpose;
     /* Authored operand positions, starting at one. Zero means no binder. */
     uint8_t binding;
@@ -38,7 +39,11 @@ struct TmCode {
     TmCode *head;
     TmCode **children;
     uint32_t arity;
+    /* Each let* binding or case arm has the same lexical schema as let. */
+    TmCode **clauses;
+    uint32_t clause_count;
     BindingsFrameSchema *schema;
+    Atom *pattern;
     VarId *bound_names;
     Atom **quote_slots;
     TmCode *allocated_next;
@@ -49,6 +54,7 @@ typedef struct {
     BindingsFrameSchema *schema;
     TmDemand *parameters;
     uint32_t count;
+    uint32_t next;  /* next declaration of the same head, or UINT32_MAX */
 } TmDeclaration;
 
 typedef struct {
@@ -72,11 +78,23 @@ typedef struct {
     size_t ordinal;
 } TmEquationKey;
 
+typedef struct TmStrategy {
+    SymbolId head;
+    Atom *declaration;
+    uint32_t arity, demanded;
+    uint32_t *order;
+    Atom *error;
+    struct TmStrategy *next;
+} TmStrategy;
+
 typedef struct TmProgram {
     SpaceTheoryToken token;
     Arena arena;
     TmCode *allocated;
     AbtSignature binders;
+    /* When present, the complete mixed declaration. Indexed operations
+     * use its fixed fields and named scopes retain their own binders. */
+    AbtSignature mixed;
     Atom *error;
     TmEquation *equations;
     TmEquationKey *by_head;
@@ -84,6 +102,7 @@ typedef struct TmProgram {
     CettaU64Index declaration_index;
     TmDeclaration *declarations;
     uint32_t declaration_count;
+    TmStrategy *strategies;
     _Atomic size_t refs;
 } TmProgram;
 

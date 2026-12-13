@@ -663,6 +663,7 @@ typedef struct {
     Atom *atom;            /* a condition: the pattern it asked, under the
                             * firing's bindings; a collect's
                             * (PATTERN COLLECTION) */
+    CettaIndex slot;       /* one-based logical position for a private batch */
     Atom *path;            /* a read of a part, or a take of one (TF_EDIT):
                             * its path in ATOM, a list of positions; NULL
                             * for a whole atom */
@@ -959,7 +960,8 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
         return f->effects ? TF_ERROR : TF_FAIL;
     TfStatus status = TF_CONTINUE;
     /* Fixed when the scan opens: whether its positions are its own. */
-    bool lends_kept = f->borrow_match && space_match_scan_lends_kept(&scan);
+    bool positions = f->host->logic && f->host->logic->take_selected;
+    bool lends_kept = (f->borrow_match || positions) && space_match_scan_lends_kept(&scan);
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
         SpaceMatchScanOccurrence occurrence;
@@ -976,7 +978,7 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
                                occurrence.id))
             continue;
         Atom *candidate = space_match_scan_occurrence_stored(&scan, occurrence);
-        CettaIndex position = f->borrow_match ? occurrence.index : 0u;
+        CettaIndex position = occurrence.index;
         if (!candidate || (exact && !atom_alpha_eq(candidate, resolved)))
             continue;
         Atom *open = NULL;
@@ -1009,7 +1011,7 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
                 space, space_match_scan_read(&scan), position, candidate,
                 lends_kept};
             f->stored = open;
-            f->current_witness = f->borrow_match ? &witness : NULL;
+            f->current_witness = f->borrow_match || positions ? &witness : NULL;
             status = visit(f, data);
             f->stored = outer;
             f->current_witness = outer_witness;
@@ -1759,6 +1761,18 @@ static TfStatus tf_after_match(TfFire *f, void *data) {
     Atom *path = step->conjunct->part ? f->part_path : NULL;
     if (path && access == TF_TAKE)
         access = TF_EDIT;
+    CettaIndex slot = 0;
+    if (f->host->logic && f->host->logic->take_selected && f->current_witness &&
+        !f->current_witness->kept && !step->conjunct->joint && !path) {
+        slot = f->current_witness->position + 1u;
+        /* Multiple reads can share one occurrence. A take cannot reuse a
+         * read or an earlier take, even if a different slot holds a copy. */
+        for (size_t i = 0; i < f->entries.len; ++i) {
+            const TfEntry *earlier = &f->entries.items[i];
+            if (earlier->space == step->conjunct->space && earlier->slot == slot &&
+                (access == TF_TAKE || earlier->access == TF_TAKE)) return TF_CONTINUE;
+        }
+    }
     size_t witness_origin = f->witness_len;
     uint32_t receipt = 0u;
     if (f->borrow_match && f->current_witness && f->witness_len < UINT32_MAX) {
@@ -1773,7 +1787,7 @@ static TfStatus tf_after_match(TfFire *f, void *data) {
     }
     if (!matched ||
         !tf_entries_push(&f->entries, (TfEntry){
-            .access = access, .receipt = receipt,
+            .access = access, .receipt = receipt, .slot = slot,
             .space_ref = step->conjunct->space_ref,
             .space = step->conjunct->space, .atom = matched, .path = path}))
         return f->effects ? TF_ERROR : TF_FAIL;
@@ -3952,7 +3966,36 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
         }
     }
     f->effects = true;
-    for (size_t i = 0u; i < g->len; i++) {
+    bool selected = false;
+    if (g->len && !edits.len && !f->destination && f->host->logic &&
+        f->host->logic->take_selected) {
+        size_t count = 0;
+        for (size_t i = 0; i < g->len; ++i)
+            if (g->groups[i].entry->access == TF_TAKE) count += g->groups[i].count;
+        if (count > SIZE_MAX / sizeof(CettaTransformSelection)) return TF_ERROR;
+        CettaTransformSelection *batch = count ?
+            arena_alloc(f->answer_arena, count * sizeof *batch) : NULL;
+        if (count && !batch) return TF_ERROR;
+        size_t n = 0;
+        for (size_t part = 0; count && part <= fp->firing_len; ++part) {
+            const TfEntries *entries = part ? &fp->firings[part - 1].entries : fp->kernel;
+            for (size_t j = 0; j < entries->len; ++j) {
+                const TfEntry *e = &entries->items[j];
+                if (e->access == TF_TAKE && e->slot) {
+                    if (n == count) return TF_ERROR;
+                    batch[n++] = (CettaTransformSelection){e->space, e->slot - 1u, e->atom};
+                }
+            }
+        }
+        /* Aggregate selectors can denote copies without identifying slots.
+         * Use the ordinary multiplicity law for such a footprint. */
+        if (n == count && n) {
+            Atom *failure = f->host->logic->take_selected(f->host->context, batch, n);
+            if (failure) { f->error = failure; return TF_ERROR; }
+            selected = true;
+        }
+    }
+    for (size_t i = 0u; !selected && i < g->len; i++) {
         TfGroup *take = &g->groups[i];
         if (take->entry->access != TF_TAKE)
             continue;
