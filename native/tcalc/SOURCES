@@ -1,0 +1,148 @@
+Transform sources used by CeTTa
+================================
+
+CeTTa owns the interpreter, Space adapter, scoped query scheduler and
+Cesta core. The solver underneath these services still implements general
+higher-order decisions. The following pins identify the imported code.
+
+Source                 https://github.com/zariuq/tcalc
+Base revision          0c7a6d4aa093edd847481bed35ccaea695db6867
+Snapshot               working tree, 2026-12-12
+Call records and development challenger refreshed 2026-12-13
+Local file digests     native/tcalc/vendor.sha256
+Licence                native/tcalc/reference/LICENSE (upstream LICENSE)
+
+The base revision alone cannot reproduce this snapshot. It includes local
+changes and files absent from that revision. The manifest identifies the
+exact inputs. Its reference/ entries come from reference/ upstream, apart
+from LICENSE. Its guests/ entries come from the upstream root. CeTTa retains
+two local comment edits in tcalc_engine.c and tcalc_ref.h. The preprocessed
+C of the imported solver units agrees with the source snapshot. The
+reference/lean_rules host integration and the catalogue remain maintained
+here, outside the imported file set.
+
+The development snapshot of reference/tcalc_calls.c has its own pin in
+reference/development.sha256. It is absent from the production manifest
+and the build needs no copy of that C file. The call records in
+reference/tcalc_calls.h still connect the service to premise providers.
+The December 13 header supplies structural apartness and the optional
+parent of each lexical opening. Rebuild consumers of tc_call_rule after
+updating it. The standalone candidate stream in the development interface
+is outside the production query API.
+
+Execution dependencies
+----------------------
+
+Run make audit-transform-link for the symbol inventory of a particular
+configuration. It includes the Lean archive, local services, solver units
+and the private symbols packed into the guest archive. It lists imports
+and their linked providers. Reachability of a particular branch requires
+a separate execution test.
+
+Consumer                            Provider and responsibility
+
+tcalc_syntax.c                      tcalc_inference.c owns the scoped
+  (tcalc_judgments.inc)             frontier, answer tables, nested
+                                    absence probes and evidence history.
+                                    tcalc_replay.inc checks citations.
+                                    tcalc_admission.inc prepares a change
+                                    and rechecks it before publication.
+
+tcalc_context.c, tcalc_derivation.c tcalc_binder.c closes a list of opened
+                                    names directly in the native term pool.
+                                    A bound index is relative to its scope.
+                                    Equal source spellings need not identify
+                                    the same opening.
+
+tcalc_scoped.c                      tcalc_binder.c inverts repeated patterns
+                                    on rigid values and projects comparable
+                                    argument lists. reference/tcalc_ref.c
+                                    still handles general unification,
+                                    residuals, conversion, normalization,
+                                    explicit solver selection and bridging
+                                    terms in both directions.
+
+tcalc_inference.c, tcalc_syntax.c   reference/tcalc_ref.c supplies terms,
+                                    state forks, candidate enumeration,
+                                    solving, guards and the firing checks.
+                                    reference/tcalc_engine.c reads and
+                                    prints solver expressions. The set
+                                    providers and parameter abstraction
+                                    still come from tcalc_premises.c.
+
+Lean archive and compiled rules     The session, term reader, formatter,
+                                    dispatch and compiled rules still use
+                                    the solver term and decision API.
+                                    The Lean host checks its own receipts.
+
+guest_session                       Dedukti and Megalodon enter through
+                                    tc_guest.h. Their two issuers share
+                                    private code from guests/tcalc.c and
+                                    the flat adapter. The guest archive
+                                    can be replaced only at that boundary.
+
+tcalc_ref.c                         The decision backends and the extent
+                                    of external evidence are listed below.
+
+The inference tables, replay and admission algorithms were adapted from
+the pinned tcalc call implementation under reference/LICENSE. The native
+scheduler drives both live and batch reads. A suspended cursor retains the
+request and checks the source again before consuming work. The candidate
+index can skip a run of incompatible rigid constructors only within
+the remaining allowance. Each skipped occurrence consumes its usual work.
+These operations have no dependency on either dialect's evaluation policy.
+
+A replacement for the solver must preserve scope, normalization, residual
+decisions and fuel at every cut. A replacement for a provider must preserve
+the typed input, witness and replay checks at its interface. Neither kind
+of migration authorizes changing a guest's proof rules.
+
+The source list includes both the HO wrapper and its included body. The
+compiler preprocesses the assembly and GNU as assembles the result. This
+keeps byte encodings consistent between GCC and Clang builds. The
+guest's flat runtime, adapter header and binary input are copied with the
+guest build. The host flat runtime has its own record in x86/SOURCES.
+
+Reproduction and refresh
+------------------------
+
+Run make check-tcalc-vendor to check the local sources. The build performs
+this check before compiling the solver. No tcalc checkout is consulted.
+On x86-64 the guest archive is built locally unless TCALC_GUEST_ARCHIVE is
+explicitly supplied. The external archive's provenance is then the caller's
+responsibility.
+
+Use tools/prepare_tcalc_vendor.py REPOSITORY NEW_DIRECTORY --revision REV
+to prepare a candidate from a commit. Use --working-tree explicitly if
+the inputs have not been committed. The program writes a new directory
+only. Review its manifest and sources, including all newly introduced
+includes and assembly inputs, before adopting a candidate. Update the
+inventory when changing that boundary. Keep the existing guest ABI lock
+and test the host and guest headers together with make check-tcalc-guest-abi.
+
+Machine code evidence
+---------------------
+
+make test-tcalc-vericore checks the final executable and runs a separate
+decision control with only the four proof-covered images. Their complete
+.text hashes in tools/check_tcalc_images.py come from the literal byte
+lists of these HOL Light suites at the base revision, in reference/x86/proofs.
+
+  Image      Bytes   Slices    Contract
+  core        4793       17    suite_contract.ml
+  ext         3389        9    ext_suite_contract.ml
+  queries     2395       10    queries_suite_contract.ml
+  eq          5475       21    eq_suite_contract.ml
+
+For an independent comparison with that release, run
+python3 tools/check_tcalc_images.py ./cetta --proof-inputs REFERENCE
+with REFERENCE pointing to its reference directory. The script reads the
+literal slices without running upstream programs. The external HOL Light
+proof replay is a separate operation. Byte equality establishes identity
+with a proof input. The contracts have preconditions and do not certify
+the C scheduler, host callbacks, or an entire CeTTa run.
+
+The linked HO V2 image is 12,053 bytes. It retains the fixes to redex fuel
+and name handling. The earlier 11,956-byte V2 proof input has a different
+layout. The HO hash records runtime identity only. The existing flat image
+has a separate, narrower proof boundary described in x86/SOURCES.

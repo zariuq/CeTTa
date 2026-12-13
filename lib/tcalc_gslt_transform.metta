@@ -13,11 +13,6 @@
       (none (let $depth (gslt:length $scope)
               (gslt:unused-binder-name (format-args "x{}" ($depth)) $scope))))))
 
-(= (gslt:unused-binder-name $name $scope)
-   (if (gslt:member $name $scope)
-       (gslt:unused-binder-name (format-args "{}_" ($name)) $scope)
-       $name))
-
 ; The tree keeps tokens separate from compound terms until it is rendered.
 (= (gslt:transform-text (token $text)) $text)
 (= (gslt:transform-text (form $children))
@@ -146,11 +141,6 @@
      (gslt:append $here $later)))
 (= (gslt:formation-arguments $lang $context $bound $path $index LNil (LCons $type $types)) (empty))
 (= (gslt:formation-arguments $lang $context $bound $path $index (LCons $arg $args) LNil) (empty))
-
-(= (gslt:argument-types LNil) LNil)
-(= (gslt:argument-types (LCons $param $params))
-   (let (some $type) (gslt:parameter-type $param)
-     (LCons $type (gslt:argument-types $params))))
 
 (= (gslt:carrier-annotations $lang $context $bound $path $type $pattern)
    (case $pattern
@@ -947,11 +937,6 @@
    (LCons ($name (gslt:spine-type (gslt:get-or (gslt:dependencies? $spec $name) LNil) $type))
      (gslt:explicit-rule-context $spec $rest)))
 
-(= (gslt:conversion-formals LNil $i $taken) LNil)
-(= (gslt:conversion-formals (LCons $type $rest) $i $taken)
-   (let $name (gslt:unused-binder-name (format-args "index{}" ($i)) $taken)
-     (LCons ($name $type) (gslt:conversion-formals $rest (+ $i 1) (LCons $name $taken)))))
-
 (= (gslt:conversion-variables LNil) LNil)
 (= (gslt:conversion-variables (LCons ($name $type) $rest))
    (LCons (fvar $name) (gslt:conversion-variables $rest)))
@@ -1170,6 +1155,11 @@
 ; A caller inspecting the authored declarations can compile that very value.
 (= (gslt:transform-presentation $name $value $notation)
    (case (if (== $notation ()) (Ok $value) (gslt:notation-theory $value $notation))
+     (((Ok $interpreted) (gslt:formed-presentation $name (scheme:elaborate $interpreted)))
+      ((gslt:bad $reason $detail) (gslt:refused $reason $detail))
+      ($bad $bad))))
+(= (gslt:formed-presentation $name $elaborated)
+   (case $elaborated
      (((Ok $interpreted)
        (let $named (gslt:qualify-rule-names $interpreted)
          (case (gslt:check-presentation by-sort (gslt:language-of by-sort $name $named))

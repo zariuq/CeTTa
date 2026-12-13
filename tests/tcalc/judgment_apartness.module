@@ -1,0 +1,16 @@
+Module Points {
+  Theory Points() {
+    Types { Point; Other; }
+    Terms {
+      Left . |- "left" : Point;
+      Right . |- "right" : Point;
+      Outside . |- "outside" : Other;
+    }
+    Judgments { separate(Point, Point); scoped(); same(); }
+    Inferences {
+      Distinct . x:Point, y:Point | [Point] x /= y |- separate(x,y);
+      TwoNames . | fresh x:Point in {fresh y:Point in {[Point] x /= y}} |- scoped();
+      OneName . | fresh x:Point in {[Point] x /= x} |- same();
+    }
+  }
+}

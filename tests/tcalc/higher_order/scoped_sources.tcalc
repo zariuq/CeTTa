@@ -1,0 +1,39 @@
+(native-binder lam)
+(mode local-value (in $root) (out $key))
+(family Local local-value)
+(mode bind-value (in $root $x) (out $body $value))
+(mode inside (in $root) (out $closure $value))
+(mode outside (in $key) (out $value))
+(mode handoff (in $root) (out $closure $key $value))
+(mode blocked (in $root))
+
+(infer read-body
+  (local-value $root $key)
+  (read (First $key $value))
+  --- (bind-value $root $x (Box $x) $value))
+(infer read-in-scope
+  (fresh $x (bind-value $root $x ($Body $x) $value))
+  --- (inside $root (a. ($Body a)) $value))
+(infer read-after-scope
+  (empty (Local))
+  (read (Second $key $value))
+  --- (outside $key $value))
+(infer blocked (read (Blocked $root)) --- (blocked $root))
+(infer scoped-read
+  (with (Local $root 7) (inside $root $closure $key))
+  (outside $key $value)
+  (absent (blocked $root))
+  --- (handoff $root $closure $key $value))
+(infer cannot-leak
+  (with (Local $root 7) (inside $root $closure $key))
+  (local-value $root $value)
+  --- (handoff $root $closure $key $value))
+
+(admit publish-result
+  (read (publish $root))
+  (handoff $root $closure $key $value)
+  ---
+  (published $root (Result $closure $key $value)))
+
+(query handoff 1)
+(fire publish 1)

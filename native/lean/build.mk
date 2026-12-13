@@ -8,7 +8,7 @@ ifeq ($(LEAN_COMPILED),0)
 LEAN_SHARED_NAMES += tcalc_fast_vm lean_tcalc_fast_execution
 endif
 LEAN_SHARED_OBJS := $(addprefix $(LEAN_TCALC_OBJ_DIR)/,$(addsuffix .$(BUILD_OBJ_TAG).o,$(LEAN_SHARED_NAMES)))
-LEAN_TCALC_PREBUILT := $(TCALC_REF_SOLVER)
+LEAN_TCALC_PREBUILT := $(TCALC_LINK)
 
 LEAN_TCALC_INCLUDES := -I$(TCALC_REF_DIR) -I$(LEAN_RULES_SRC_DIR) \
 	-DCETTA_LEAN_RULES_REL_PATH=\"$(LEAN_RULES_SRC_DIR)/lean_kernel.tcalc\"
@@ -23,9 +23,14 @@ ifeq ($(LEAN_COMPILED),1)
 SRC += native/lean/lean_compiled.c
 LEAN_COMPILED_PROGRAM := $(LEAN_TCALC_OBJ_DIR)/lean_kernel_program.$(BUILD_OBJ_TAG).o
 LEAN_CATALOGUE_SCHEMA ?= native/tcalc/reference/TcalcCatalogue.module
-$(LEAN_COMPILED_PROGRAM): $(LEAN_COMPILED_SOURCE) native/tcalc/tcalc_compiled.h | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) -std=c11 -O0 -Wall -Wextra -Werror -Inative/tcalc -c $< -o $@
+$(LEAN_COMPILED_PROGRAM): $(LEAN_COMPILED_SOURCE) native/tcalc/tcalc_compiled.h native/tcalc/tcalc_core.h | $(LEAN_TCALC_OBJ_DIR)
+	$(CC) -std=c11 -O0 -Wall -Wextra -Werror -Inative/tcalc -MMD -MP -c $< -o $@
 endif
+
+# The generated catalogue embeds TcRule initializers. A change to a
+# transitive header such as tcalc_core.h must also rebuild that catalogue.
+$(LEAN_SHARED_OBJS) $(LEAN_COMPILED_PROGRAM): native/lean/build.mk $(TCALC_VENDOR_LOCK)
+-include $(LEAN_SHARED_OBJS:.o=.d) $(LEAN_COMPILED_PROGRAM:.o=.d)
 
 native/lean/%.o: CFLAGS += $(LEAN_TCALC_INCLUDES)
 native/lean/lean_cli.$(BUILD_OBJ_TAG).stage0.o \
@@ -35,27 +40,6 @@ native/lean/lean_cli.$(BUILD_OBJ_TAG).runtime-stats.o: | $(LEAN_SHARED_ARCHIVE)
 $(LEAN_TCALC_OBJ_DIR):
 	@mkdir -p $@
 
-$(TCALC_REF_BUILD_DIR):
-	@mkdir -p $@
-
-$(TCALC_REF_BUILD_DIR)/tcalc_ref.o: $(TCALC_REF_DIR)/tcalc_ref.c \
-		$(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h \
-		$(wildcard $(TCALC_REF_DIR)/x86/*_abi.h) | $(TCALC_REF_BUILD_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
-
-$(TCALC_REF_BUILD_DIR)/tcalc_engine.o: $(TCALC_REF_DIR)/tcalc_engine.c \
-		$(TCALC_REF_DIR)/tcalc_engine.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h | $(TCALC_REF_BUILD_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
-
-$(TCALC_REF_BUILD_DIR)/tcalc_calls.o $(TCALC_REF_BUILD_DIR)/tcalc_premises.o: $(TCALC_REF_BUILD_DIR)/%.o: $(TCALC_REF_DIR)/%.c \
-		$(TCALC_REF_DIR)/tcalc_calls.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_premises.h | $(TCALC_REF_BUILD_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
-
-$(TCALC_REF_BUILD_DIR)/tcalc_x86_ho_v2.o: $(TCALC_REF_DIR)/x86/tcalc_x86_ho.S
-
-$(TCALC_REF_BUILD_DIR)/tcalc_x86_%.o: $(TCALC_REF_DIR)/x86/tcalc_x86_%.S | $(TCALC_REF_BUILD_DIR)
-	$(CC) -c $< -o $@
-
 $(LEAN_TCALC_OBJ_DIR)/%.$(BUILD_OBJ_TAG).o: $(LEAN_RULES_SRC_DIR)/%.c \
 		$(LEAN_RULES_SRC_DIR)/lean_rules_format.h \
 		$(LEAN_RULES_SRC_DIR)/lean_ndjson_facts.h \
@@ -64,7 +48,7 @@ $(LEAN_TCALC_OBJ_DIR)/%.$(BUILD_OBJ_TAG).o: $(LEAN_RULES_SRC_DIR)/%.c \
 		$(LEAN_RULES_SRC_DIR)/lean_tcalc_execution.h \
 		$(LEAN_RULES_SRC_DIR)/lean_tcalc_session.h \
 		$(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_engine.h | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) -O2 -std=c11 -Wall -Wextra -Werror $(LEAN_TCALC_INCLUDES) -c $< -o $@
+	$(CC) -O2 -std=c11 -Wall -Wextra -Werror $(LEAN_TCALC_INCLUDES) -MMD -MP -c $< -o $@
 
 $(LEAN_SHARED_ARCHIVE): $(LEAN_SHARED_OBJS) $(LEAN_COMPILED_PROGRAM) $(LEAN_TCALC_PREBUILT) | $(LEAN_TCALC_OBJ_DIR)
 	@set -eu; work=$$(mktemp -d "$(@D)/.lean-archive.XXXXXX"); \
@@ -88,26 +72,25 @@ ifeq ($(LEAN_COMPILED),1)
 LEAN_PRODUCT_CONTROL := $(LEAN_TCALC_OBJ_DIR)/binary-product-control.$(BUILD_OBJ_TAG)
 LEAN_PRODUCT_SOURCES := $(TCALC_CORE_SRC) $(addprefix native/tcalc/,tcalc_compiled.c tcalc_pool.c tcalc_binary.c)
 $(LEAN_PRODUCT_CONTROL): tests/lean/binary_product_control.c $(LEAN_COMPILED_SOURCE) $(LEAN_PRODUCT_SOURCES) \
-		native/tcalc/tcalc_binary.h native/tcalc/tcalc_compiled.h native/tcalc/tcalc_records.h $(TCALC_REF_SOLVER) | $(LEAN_TCALC_OBJ_DIR)
+		native/tcalc/tcalc_binary.h native/tcalc/tcalc_compiled.h native/tcalc/tcalc_records.h $(TCALC_LINK) | $(LEAN_TCALC_OBJ_DIR)
 	$(CC) -std=c11 -O0 -Wall -Wextra -Werror $(TCALC_TEST_INCLUDES) -I$(dir $(LEAN_COMPILED_SOURCE)) \
-		tests/lean/binary_product_control.c $(LEAN_PRODUCT_SOURCES) $(TCALC_REF_SOLVER) -o $@
+		tests/lean/binary_product_control.c $(LEAN_PRODUCT_SOURCES) $(TCALC_LINK) -o $@
 
 .PHONY: test-tcalc-binary-product
 test-tcalc-binary-product: $(LEAN_PRODUCT_CONTROL)
 	$(LEAN_PRODUCT_CONTROL)
 
 test-native-lean-host: test-native-lean-module test-tcalc-binary-product
-test-native-lean-module: $(BIN) tests/lean/test_lean_module.py $(LEAN_RULES_SRC_DIR)/LeanKernel.module \
+TCALC_MATCHER_CHECK ?= $(shell command -v tcalc_check_matcher_plan 2>/dev/null)
+test-native-matcher-plan: private PLAN_CHECK = --plan-checker "$(TCALC_MATCHER_CHECK)"
+test-native-lean-module test-native-matcher-plan: $(BIN) $(RULEC_BIN) $(LEAN_PRODUCT_SOURCES) $(TCALC_LINK) \
+		tests/lean/test_lean_module.py $(LEAN_RULES_SRC_DIR)/LeanKernel.module \
 		tests/tcalc/modules/StagedInventory.module tests/tcalc/modules/staged_inventory.c
-	$(MAKE) $(RULEC_BIN)
-	PYTHONDONTWRITEBYTECODE=1 python3 tests/lean/test_lean_module.py $(abspath $(BIN)) $(RULEC_BIN) $(LEAN_RULES_SRC_DIR) $(LEAN_CATALOGUE_SCHEMA)
-
-TCALC_MATCHER_CHECK ?= ../../tcalc/reference/lean/.lake/build/bin/tcalc_check_matcher_plan
-test-native-matcher-plan: $(BIN) tests/lean/test_lean_module.py $(LEAN_RULES_SRC_DIR)/LeanKernel.module \
-		tests/tcalc/modules/StagedInventory.module tests/tcalc/modules/staged_inventory.c
-	$(MAKE) $(RULEC_BIN)
+	@if [ "$@" = test-native-matcher-plan ] && [ ! -x "$(TCALC_MATCHER_CHECK)" ]; then \
+		echo "Set TCALC_MATCHER_CHECK to the matcher plan checker" >&2; exit 1; fi
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/lean/test_lean_module.py $(abspath $(BIN)) $(RULEC_BIN) \
-		$(LEAN_RULES_SRC_DIR) $(LEAN_CATALOGUE_SCHEMA) --plan-checker $(TCALC_MATCHER_CHECK)
+		$(LEAN_RULES_SRC_DIR) $(LEAN_CATALOGUE_SCHEMA) $(PLAN_CHECK) \
+		--tcalc-link $(LEAN_PRODUCT_SOURCES) $(TCALC_LINK)
 endif
 
 ifeq ($(shell uname -m),x86_64)

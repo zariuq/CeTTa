@@ -60,7 +60,9 @@ typedef enum {
   TR_FRESH = 5,
   TR_STRING = 6,
   TR_BVAR = 7,
-  TR_LAM = 8
+  TR_LAM = 8,
+  /* a number outside 64 bits: its canonical decimal text (TCalcSpec: a `.code` of any size) */
+  TR_BIGNAT = 9
 } tr_kind;
 
 typedef struct tr_ctx tr_ctx;
@@ -76,6 +78,12 @@ uint32_t tr_symbol_arity(const tr_ctx *ctx, uint32_t symbol);
 tr_term tr_app(tr_ctx *ctx, uint32_t symbol, const tr_term *args);
 tr_term tr_const(tr_ctx *ctx, const char *name);
 tr_term tr_code(tr_ctx *ctx, int64_t value);
+/* A number of any size from its decimal text, an optional '-' and then digits: a TR_CODE when it
+ * fits in 64 bits, else a TR_BIGNAT of its canonical text (no leading zero). TR_NONE for text that
+ * is no number. */
+tr_term tr_number(tr_ctx *ctx, const char *text, size_t len);
+/* Counts and integers read from text: tcalc_counts.h. */
+#include "tcalc_counts.h"
 tr_term tr_string(tr_ctx *ctx, const char *bytes, size_t len);
 tr_term tr_name(tr_ctx *ctx, uint32_t index);
 tr_term tr_var(tr_ctx *ctx, uint32_t index);
@@ -87,6 +95,10 @@ tr_term tr_bvar(tr_ctx *ctx, uint64_t index);
 tr_term tr_lam(tr_ctx *ctx, tr_term body);
 /* Higher-order beta application: (@apply fn args...) reduces when fn is LAM. */
 tr_term tr_apply(tr_ctx *ctx, tr_term fn, const tr_term *args, uint32_t nargs);
+/* The text marker around an unknown. Written below a binder, an unknown stands for a term from
+ * outside the binder and its value is lifted; behind the marker the value is copied as it stands,
+ * and an index in it is bound by whatever binder now encloses it. */
+tr_term tr_text(tr_ctx *ctx, tr_term unknown);
 tr_term tr_shift_bvar(tr_ctx *ctx, tr_term t, int32_t delta, uint32_t cutoff);
 tr_term tr_subst_bvar(tr_ctx *ctx, tr_term t, uint32_t idx, tr_term replacement);
 tr_term tr_beta_reduce(tr_ctx *ctx, tr_term fn, const tr_term *args, uint32_t nargs);
@@ -97,8 +109,33 @@ uint32_t tr_term_arity(const tr_ctx *ctx, tr_term t);     /* APP, LAM (1) */
 tr_term tr_term_arg(const tr_ctx *ctx, tr_term t, uint32_t i);
 int64_t tr_term_code(const tr_ctx *ctx, tr_term t);       /* CODE */
 const char *tr_term_string(const tr_ctx *ctx, tr_term t, size_t *len); /* STRING */
+const char *tr_term_bignum(const tr_ctx *ctx, tr_term t, size_t *len); /* BIGNAT: its decimal text */
 uint32_t tr_term_index(const tr_ctx *ctx, tr_term t);     /* NAME, VAR, LOCAL, FRESH */
 uint64_t tr_bvar_index(const tr_ctx *ctx, tr_term t);     /* BVAR */
+/* A closed term has no unsolved variables, fresh slots or loose indices.
+ * On success, give the name frontier required to use it in another frame. */
+bool tr_term_closed_scope(const tr_ctx *ctx, tr_term t, uint32_t *names);
+/* How many binders around a term its indices reach: 0 for a term with no loose index, 1 for a binder
+ * body whose only loose index is its binder's (held at 65535 past that). */
+uint32_t tr_term_loose(const tr_ctx *ctx, tr_term t);
+/* Visit the generative names at or above `first` in an arena term. Each
+ * reachable term is visited once, including under binders. */
+bool tr_term_visit_names(const tr_ctx *ctx, tr_term term, uint32_t first,
+                         bool (*visit)(uint32_t name, void *data), void *data);
+
+/* Tokens and atoms of a kind (TCalcSpec/Tokens.lean and Core.lean), shared by the readers, the
+ * premise (atom-kind X K) and the step's check TR_G_KIND.
+ * - tr_number_token: decimal digits, after a minus sign or not: the token of a number of any size.
+ * - tr_symbol_token: one symbol, written as a token that reads back as that symbol (symbolTok): not
+ *   ",", the tuple marker; not empty, with no space, parenthesis or ';' in it and no '"' first, so
+ *   "()" and a name no token writes are excluded; not "@...", the engine's markers; not a numeral or
+ *   an index ^k with k below 2^61, which read back as a number and an index; not "$...", which reads
+ *   back as an unknown.
+ * - tr_atom_kind: x is an atom of the kind k (atomKindOk): symbol (a term of no arguments whose name
+ *   is tr_symbol_token), number, string, or name (a name the state made). */
+bool tr_number_token(const char *tok);
+bool tr_symbol_token(const char *name);
+bool tr_atom_kind(const tr_ctx *ctx, tr_term x, tr_term k);
 
 /* Text reader & printer.
  * Syntax: 12, -3 (codes); "hi" (strings); f(t, ...) or a (symbols); X, Head (locals);
@@ -154,6 +191,9 @@ typedef struct tr_state tr_state;
 
 tr_state *tr_state_new(tr_ctx *ctx);
 tr_state *tr_state_clone(const tr_state *s);
+/* Fork the constraint frame while borrowing an immutable occurrence store.
+ * The owner must outlive the fork. The fork refuses takes and makes. */
+tr_state *tr_state_fork_frame(const tr_state *s);
 void tr_state_free(tr_state *s);
 tr_ctx *tr_state_ctx(const tr_state *s);
 
@@ -179,6 +219,10 @@ bool tr_state_has_theory(const tr_state *s);
 void tr_state_set_born_ledger(tr_state *s, bool enforce);
 bool tr_state_was_born(const tr_state *s, tr_occ id);
 uint64_t tr_state_revision(const tr_state *s);
+/* A prepared firing also pins the state lifetime and matching settings.
+ * Borrowed read-only frames have no publication lifetime. */
+typedef struct { uint64_t lifetime, revision, settings; } tr_state_cut;
+tr_state_cut tr_state_capture(const tr_state *s);
 double tr_state_grade(const tr_state *s);
 bool tr_occ_space(const tr_state *s, tr_occ id, uint32_t *space);
 uint32_t tr_occ_schema(const tr_state *s, tr_occ id);
@@ -221,12 +265,16 @@ typedef enum {
   TR_G_QUERY = 3,     /* region query: region's present occurrences equal `seen` */
   TR_G_HOST = 4,      /* host predicate decided at every solution */
   TR_G_ANY = 5,       /* any: at least one occurrence in space equals pattern a at every sol */
-  TR_G_DIFFERENT = 6, /* different: no solution equates a and b */
+  TR_G_DIFFERENT = 6, /* different: no solution equates a and b; undecided (the firing gets no
+                         verdict) where the solver finds none and the equation is not refuted */
   TR_G_LESS = 7,      /* exact integer a < b (codes or rule-level (+ A B) sums) */
   TR_G_LE = 8,        /* exact integer a <= b (codes or rule-level (+ A B) sums) */
   TR_G_COLLECT = 9,   /* exact identity set matching pattern a in space equals `seen` */
   TR_G_AGGREGATE = 10,/* exact region aggregate (SIZE, SUM, MIN, MAX, BAG) */
-  TR_G_BEST = 11      /* live maximality (isBest / argmax) over region */
+  TR_G_BEST = 11,     /* live maximality (isBest / argmax) over region */
+  TR_G_KIND = 12      /* a is an atom of the kind b at every solution (tr_atom_kind; Core.cAtomKind):
+                         decided on a as the solution writes it; anything else, an unknown among
+                         them, refuses (the one-time reading, sound and incomplete) */
 } tr_guard_kind;
 
 typedef enum {
@@ -283,6 +331,9 @@ typedef struct {
   bool allow_read_of_taken;     /* synchronous entry-snapshot read of a taken occurrence */
   const uint32_t *local_levels; /* optional, length locals; NULL => level 0 */
   const uint32_t *fresh_levels; /* optional, length fresh; NULL => level 0 */
+  bool general;                 /* the firing asks for a most general solution: admitted only if the
+                                   check finds the solver's solution most general among the solutions
+                                   of its equations, no verdict otherwise */
 } tr_firing_ext;
 
 typedef enum {
@@ -291,6 +342,12 @@ typedef enum {
   TR_NO_VERDICT = 2,
   TR_BUDGET_EXHAUSTED = 3
 } tr_verdict;
+
+/* A term under the bindings of a state, written out within the resolve's bounds
+ * (TCalcSpec/ResolveBound.lean, hoResolveChecked): TR_ADMITTED with *out the written-out term, or
+ * TR_BUDGET_EXHAUSTED with *out TR_NONE when the writing reaches its step, growth or nesting bound
+ * (there is no partial value); TR_NO_VERDICT for no term. */
+tr_verdict tr_resolve_checked(const tr_state *s, tr_term in, tr_term *out);
 
 typedef enum {
   TR_OK = 0,
@@ -336,6 +393,8 @@ tr_ctx *tr_view_ctx(const tr_view *v);
 tr_term tr_view_resolve(tr_view *v, tr_term t);
 bool tr_view_ground(tr_view *v, tr_term t);
 bool tr_view_same(tr_view *v, tr_term a, tr_term b);
+/* false only where no solution makes a and b one term: where the solver finds none and the
+ * equation is not refuted, the answer is true. */
 bool tr_view_possible(tr_view *v, tr_term a, tr_term b);
 bool tr_view_code(tr_view *v, tr_term t, int64_t *value);
 tr_occ tr_view_next_present(tr_view *v, tr_occ after, tr_term *label);

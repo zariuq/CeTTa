@@ -628,7 +628,7 @@ static TcScopedVerdict scoped_request(TcTerms *terms, Solver *s, RunBudget *budg
                                                 values, total, &remaining);
     budget->spent += before - remaining;
     if (answer == TC_SCOPED_NO_MEMORY) s->failed = true;
-    if (answer == TC_SCOPED_UNDECIDED) s->incomplete = true;
+    if (answer == TC_SCOPED_UNDECIDED || answer == TC_SCOPED_EXHAUSTED) s->incomplete = true;
     return answer;
 }
 

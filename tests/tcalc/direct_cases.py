@@ -113,6 +113,14 @@ TYPED_ENTRIES = {
 
 
 CASES = {
+    "module/LeanKernel": Case(
+        "E-SPINE",
+        '(prove ("Pair" ("Expr") ("Exprs")) ("e.spine" ("e.app" ("e.sort" ("lv.zero")) '
+        '("e.bvar" ("nat.z"))) ("es.nil")) ~> ("pr.mk" ("Expr") ("Exprs") ("e.sort" ("lv.zero")) '
+        '("es.cons" ("e.bvar" ("nat.z")) ("es.nil"))))',
+        refused='(prove ("Pair" ("Expr") ("Exprs")) ("e.spine.k" ("bool.f") ("e.sort" ("lv.zero")) '
+                '("es.nil")) ~> ("pr.mk" ("Exprs") ("Expr") ("es.nil") ("e.sort" ("lv.zero"))))',
+        citations=("E-SPINE-K-APP", "E-SPINE-K-OTHER")),
     # Give a citation even when computation alone would prove the equation.
     "module/BinaryCollectionJoin": conversion("Monoid:equation:1", "Item",
         '("Word" ((Free "Item") "x") ("One"))', '((Free "Item") "x")', explicit=True),
@@ -182,6 +190,7 @@ CASES = {
     "fixtures/modules/refused_relation_demand": Case(
         "g-r", '(prove "Node" ("n:g" ("n:a")) ~> ("n:a"))',
         '(relation-table "demand" (sorts "Node") (tuple ("n:a")))'),
+    "fixtures/judgment_apartness": Case("TwoNames", "(derive scoped)"),
     "fixtures/judgment_telescopes": Case("Scoped", "(derive scoped)"),
     "fixtures/judgment_search": Case("First", '(derive (path ("Start") ("Right")))'),
     "fixtures/judgment_collections": Case("Use", '(derive (ready) (suggest ("Members") ("Bag")))'),
@@ -272,8 +281,4 @@ REFUSALS = {
 }
 
 # Unresolved readings stay visible, separate from the deliberate refusals.
-GAPS = {
-    "module/LeanKernel": ("presentation", FORMATION, '"E-SPINE-K-OTHER"',
-                          "pr.mk expects Val, its arguments have sorts Expr and Exprs"),
-
-}
+GAPS = {}

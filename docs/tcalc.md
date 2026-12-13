@@ -616,9 +616,92 @@ the entry store and publish a conclusion through `(fire COMMAND INPUT ...)`.
 The command's checked takes and makes are published together in the native
 Space. A refused command leaves the entry store intact.
 
-The interpreter builds against the canonical `tcalc/reference` sources.
-Set `TCALC_REF_DIR` to that directory when it is outside the usual workspace
-layout.
+Scoped judgments use CeTTa's [inference service](../native/tcalc/tcalc_inference.c).
+Batch queries over a versioned Space and resumable clients use the same
+frontier. A turn advances search, a work unit spends source fuel, and
+an answer cites a proof. These counts can differ. For example, two
+occurrences of one fact can give one answer with two proofs.
+
+The [cursor API](../native/tcalc/tcalc_syntax.h) separates observation
+from printing. A finished search can have a partial answer list when its
+fuel ran out. Only a completed negative search establishes absence.
+A live reader checks its source on resumption and before handing out
+answers. A host that opts into stable imports permits reuse of a label
+and its copy count at the same revision. A different rigid head can then
+be skipped while preserving the original ordinal and source charge.
+Conversion-sensitive reads still visit the full candidate sequence.
+
+### Which equality is being asked?
+
+| Operation | Domain and result | State and work |
+| --- | --- | --- |
+| MeTTa match | Atoms in two lexical frames. Bidirectional matching can bind either side. Directional rule matching keeps the caller rigid. | The dialect owns numeric and list equality, cycle rejection, alternative order and rollback. |
+| Transform step on ordinary terms | A finite structural equation between frame variables, rule locals and values. The native kernel can specialize matching within its own domain. | The solver trails assignments and checks cycles. Reads identify occurrences. A failed alternative restores the mark. |
+| Scoped pattern equation | A function applied to distinct bound indices, matched against a rigid value. With two flexible heads a direct projection is possible when one argument list covers the other. | The native trial stages all assignments. It charges one unit per equation and a beta step per repeated use. Declining transfers the original allowance to the general solver. |
+| Judgment premise | A scoped rule instance must satisfy its equations and supply the values used by its checks. | A mismatch of closed rigid arguments in the free algebra can discard a branch before a frame fork. Successful tells retain frame settlement and revision updates. |
+| General scoped decision | The solver handles residual constraints, fresh representatives, scope levels, raw text and configured conversion. A most-general check is requested for general scoped solves except raw matching. | A rejected firing rolls back the trial. A missing verdict and exhausted fuel remain distinct at the decision boundary. Both interrupt a store scan. |
+
+For example, under two binders the pair of requirements
+`F(x,y) = x` and `F(y,x) = y` selects the first projection. Changing the
+second result to `x` makes the requirements inconsistent. The matcher
+inverts the first occurrence and reopens its answer at each occurrence.
+A repeated argument *within* an application, such as `F(x,x)`, is outside
+this specialization. Projection can drop unused parameters when solving
+`F(x,y) = G(y)`. If two heads need a new shared unknown, the general
+solver retains the decision.
+
+Each fresh opening has a parent. A local shared between sibling premises
+can depend on the names of their common ancestors. A name from an exited
+sibling stays out of scope even when both openings use the same spelling.
+A formal declared at the root cannot acquire a later name through another
+local. Replay checks these restrictions again.
+
+A later premise can supply the type of a name used by an earlier one.
+For example, one proof requires that a fresh function return a point and
+another requires that it return a number. Both proofs may produce the
+same answer before a caller states the function type. For calls sharing
+names with their caller, each distinct sequence of typing obligations
+therefore reaches the waiting callers. Repeating the same sequent through
+a cycle introduces no new obligation. The original proof histories keep
+their citations and multiplicities for replay.
+
+At a closed call, a better proof can replace an earlier witness at the
+same answer position and wake the waiting callers. The table keeps the
+first fully formed proof. Formation checks consume source work. A write
+still requires the ordinary publication checks.
+
+A guard with an unresolved operand can still have a witness. Suggestions
+may establish a positive derivation. Exhausting them cannot establish
+absence or authorize a write. In particular `(check (= $x A))` on an
+unassigned local yields an undecided query, while `(check (= A B))` on
+distinct free constants fails. A false closed test may justify absence.
+
+In authored judgments, `[A] x /= y` tests structural apartness at sort
+`A`. Distinct constructors can pass this test even when the theory has
+an equation between them. A map that identifies these constructors
+cannot carry that premise in general.
+
+The scoped controls run in `make test-tcalc-higher-order`. The standalone
+`runtime/tcalc/scoped-capture --measure` exercise uses just the native term
+pool, binder operations and premise closure. For development, run
+`tests/tcalc/ScopedInversion.lean` in a Lean environment containing
+`TCalcSpec.HigherOrder` and `tests/tcalc/ScopedPatternComparison.lean`
+with Lean 4.36. The former checks contracts on mathematical terms. The
+latter compares projections and conflicting uses with the Lean elaborator.
+Its time includes metavariable creation and restoration. The native timer
+starts with terms already interned.
+
+See the [source inventory](../native/tcalc/SOURCES) for the remaining
+solver, Lean and guest dependencies. Run `make check-tcalc-vendor` to
+check the pinned inputs and `make audit-transform-link` to list imports.
+
+The reference solver defaults to C. On x86-64, `TCALC_REF_BACKEND=checked`
+compares eligible decisions with C, and `TCALC_REF_BACKEND=vericore` asks
+for a strict x86 decision that can decline. Neither setting certifies the
+host. `make test-tcalc-vericore` checks the linked bytes of four images
+against the inputs of their external HOL Light proofs. It checks the
+higher-order companion separately against its runtime hash. Its current
+bytes differ from the earlier proof input.
 
 `(absent (J INPUT ...))` advances when the scoped call of `J` completes
 without an answer. Include output patterns after the inputs to test
@@ -1061,8 +1144,8 @@ Run `make check-cesta` with a Cesta that supports `abi-constants` and checked
 C sidecars. Select a separately built tool for these checks with
 `CESTA_CHECKER=../../cesta/build/cesta`. `check-cesta-space` compiles the Space
 authority and equation presentation units and audits their checked definitions.
-`check-tcalc-guest-abi` checks the host header and the header selected by
-`TCALC_GUEST_ROOT` against the guest ABI lock, including the protocol version
+`check-tcalc-guest-abi` checks the host header and the bundled provider header in
+`native/tcalc/guests` against the guest ABI lock, including the protocol version
 and opcode values. Ordinary guest archive builds still compare the two header
 copies byte for byte.
 
@@ -1109,7 +1192,7 @@ step `one`, C offers one copy of each term at each pattern (section 5).
 
 `make test-tcalc-x86` runs every flat fixture under both backends and requires
 the same output. `make tcalc-x86-check` compares each function's bytes in the
-linked `cetta` binary with the image. `make tcalc-x86-sync` refreshes the copy
+linked `cetta` binary with the image. `make tcalc-x86-sync TCALC_COMPILED=DIR` refreshes the copy
 from its origin and refuses a checksum mismatch.
 
 ## 8. Three notations

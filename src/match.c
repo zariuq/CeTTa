@@ -11521,7 +11521,7 @@ static bool simple_match_leaf(Atom *pattern, Atom *target) {
             return cetta_he_promoted_numbers_equal(pattern, target);
         switch (pattern->ground.gkind) {
         case GV_INT:    return pattern->ground.ival == target->ground.ival;
-        case GV_FLOAT:  return pattern->ground.fval == target->ground.fval;
+        case GV_FLOAT:  return atom_float_eq(pattern->ground.fval, target->ground.fval);
         case GV_BOOL:   return pattern->ground.bval == target->ground.bval;
         case GV_STRING: return atom_string_equal(pattern, target);
         case GV_BIGINT:
@@ -15092,7 +15092,7 @@ bool match_stored_grounded_equal(Atom *left,
                left->ground.ival == tu_int(candidate_universe, right_id);
     case GV_FLOAT:
         return tu_ground_kind(candidate_universe, right_id) == GV_FLOAT &&
-               left->ground.fval == tu_float(candidate_universe, right_id);
+               atom_float_eq(left->ground.fval, tu_float(candidate_universe, right_id));
     case GV_BOOL:
         return tu_ground_kind(candidate_universe, right_id) == GV_BOOL &&
                left->ground.bval == tu_bool(candidate_universe, right_id);

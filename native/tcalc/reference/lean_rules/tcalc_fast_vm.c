@@ -815,8 +815,12 @@ fv_term tcalc_fast_vm_import(tcalc_fast_vm *vm, tr_term t) {
             return FV_NONE;
           }
         }
-        res = is_apply ? fv_intern(vm, FV_APPLY, 0, buf, (uint8_t)na)
-                       : fv_mk_app(vm, sym, buf, (uint8_t)na);
+        /* FV_LOCAL already copies the supplied text under binders. */
+        if (na == 1 && sname && strcmp(sname, "@text") == 0 && vm->nodes[buf[0]].kind == FV_LOCAL)
+          res = buf[0];
+        else
+          res = is_apply ? fv_intern(vm, FV_APPLY, 0, buf, (uint8_t)na)
+                         : fv_mk_app(vm, sym, buf, (uint8_t)na);
         if (buf != small) free(buf);
       }
       fv_imp_put(vm, cur, res);

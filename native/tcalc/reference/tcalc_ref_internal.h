@@ -117,16 +117,26 @@ typedef struct {
   uint32_t head_open;  /* +28: 1 if pattern head is open (scan state->first), 0 if bucketed */
 } tr_x86_guard;
 
-/* Shared C view of an occurrence, for building and refreshing the occurrence index. */
+/* Shared C row view for building and refreshing the occurrence index. */
 typedef struct {
   tr_occ id;
   tr_term label;
   uint32_t space;
   uint32_t schema;
-} tr_index_occurrence;
+} tr_index_row;
 
-bool tr_read_index_occurrence(const tr_state *s, tr_occ id, tr_index_occurrence *out);
-void tr_visit_index_occurrences(const tr_state *s, void (*visit)(void *, tr_index_occurrence), void *env);
+bool tr_read_index_row(const tr_state *s, tr_occ id, tr_index_row *out);
+void tr_visit_index_rows(const tr_state *s, void (*visit)(void *, tr_index_row), void *env);
 bool tr_term_is_rigid(const tr_ctx *ctx, tr_term term);
+
+/* Scope of a most general answer. Equations include entry bindings.
+ * The other terms are the makes, disequations and observations.
+ * value writes an unknown under the proposal. TR_NONE means it could
+ * not be written. */
+typedef tr_term (*tr_solution_value)(void *env, tr_term unknown);
+bool tr_general_scope(tr_ctx *ctx, const tr_term *equations, size_t nequations,
+                      const tr_term *other, size_t nother,
+                      const tr_trail_entry *proposal, size_t writes,
+                      tr_solution_value value, void *env);
 
 #endif

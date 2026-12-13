@@ -638,6 +638,10 @@ ifeq ($(CETTA_CHECKED_EXECUTION_OFF),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).checked-execution-off
 endif
 ENABLE_PREPARED_RULEC ?= 0
+# The Lean interpreter and the compiled catalogue supply different drivers.
+ifeq ($(LEAN_COMPILED),0)
+BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).lean-interpreted
+endif
 ifeq ($(ENABLE_PREPARED_RULEC),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).prepared-rulec
 PREPARED_RULEC_CPPFLAGS := -DCETTA_PREPARED_RULEC=1
@@ -4592,7 +4596,7 @@ test-support-views: $(BIN) lib/petta/lib_transform.metta lib/petta/transform_vie
 # only where the library alone can answer.
 .PHONY: test-support-view-differential
 .PHONY: test-support-view-torus-edits
-test-support-view-torus-edits: $(BIN)
+test-support-view-torus-edits: $(BIN) tests/support/check_torus_edits.py
 	@python3 tests/support/check_torus_edits.py ./$(BIN)
 
 test-support-view-differential: $(BIN) lib/petta/lib_transform.metta lib/petta/transform_views.metta tests/petta/support_view_differential.metta tests/petta/support_view_differential.expected
@@ -13253,13 +13257,10 @@ test-gslt-petta-direct-v1: \
 		"$$work/closed-entry-mode.metta"; then echo 'unexpected success in direct compiler negative control' >&2; exit 1; fi; \
 	closed_output=$$(timeout 30 $(CETTA_PETTA_DIRECT_RUN_V1) \
 		"$$work/closed-entry-mode.metta" 2>&1); \
-	printf '%s\n' "$$closed_output" | rg -F -q \
-		'(gslt:result:DirectAncestorV1:10 DirectBobV1)'; \
-	printf '%s\n' "$$closed_output" | rg -F -q \
-		'(gslt:result:DirectAncestorV1:10 DirectCaraV1)'; \
-	printf '%s\n' "$$closed_output" | rg -F -q \
-		'(gslt:result:DirectAncestorV1:10 DirectDaraV1)'; \
-	test "$$(printf '%s\n' "$$closed_output" | rg -c '^[(][)]$$')" -eq 1; \
+	rg -F -q '(gslt:result:DirectAncestorV1:10 DirectBobV1)' <<<"$$closed_output"; \
+	rg -F -q '(gslt:result:DirectAncestorV1:10 DirectCaraV1)' <<<"$$closed_output"; \
+	rg -F -q '(gslt:result:DirectAncestorV1:10 DirectDaraV1)' <<<"$$closed_output"; \
+	test "$$(rg -c '^[(][)]$$' <<<"$$closed_output")" -eq 1; \
 	if $(LANGDEF_COMPILER_V1_BIN) petta-direct \
 		--source $(GSLT_DIRECT_PETTA_PARENT_V1) \
 		--source $(GSLT_DIRECT_PETTA_ANCESTOR_V1) \
@@ -13286,7 +13287,7 @@ test-gslt-petta-direct-v1: \
 		>> "$$work/identity-target-equation.metta"; \
 	identity_output=$$(timeout 30 $(CETTA_PETTA_DIRECT_RUN_V1) \
 		"$$work/identity-target-equation.metta" 2>&1); \
-	printf '%s\n' "$$identity_output" | rg -F -x -q 'true'; \
+	rg -F -x -q 'true' <<<"$$identity_output"; \
 	$(LANGDEF_COMPILER_V1_BIN) petta-direct \
 		--source $(GSLT_DIRECT_PETTA_SOURCE_CONSTRUCTOR_V1) \
 		--entry-mode DirectSourceConsHeadV1:10 \
@@ -13321,23 +13322,22 @@ test-gslt-petta-direct-v1: \
 		>"$$work/source-constructor-run.metta"; \
 	source_constructor_output=$$(timeout 30 $(CETTA_PETTA_DIRECT_RUN_V1) \
 		"$$work/source-constructor-run.metta" 2>&1); \
-	printf '%s\n' "$$source_constructor_output" | rg -F -q \
-		'(gslt:result:DirectSourceConsHeadV1:10 DirectFirstV1)'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q 'SourceConstructorDistinctV1'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q '(gslt:result:DirectSourceConsSameV1:10 (cons A B))'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q 'SourceConstructorRepeatedRefusedV1'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q '(gslt:result:DirectSourceConsScopeV1:10 Scoped)'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q '(gslt:result:DirectSourceNullaryNameV1:10 DirectZeroV1)'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q '(gslt:result:DirectSourceNullaryNameV1:10 (cons A (DirectZeroV1)))'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q '(gslt:result:DirectSourceNullaryV1:10 ActualZeroV1)'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q 'NullaryNameDistinctV1'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q 'NullarySymbolDistinctV1'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q '(DirectSourceNullaryNameV1 (metta-nullary DirectZeroV1) DirectZeroV1)'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q 'NullaryGenericDistinctV1'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q '(gslt:result:DirectSourceHostNameV1:10 KeptV1)'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q 'HostConstructorDistinctV1'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q '(DirectSourceHostNameV1 (DirectHostConstructorV1 KeptV1) KeptV1)'; \
-	printf '%s\n' "$$source_constructor_output" | rg -F -x -q 'HostConstructorGenericDistinctV1'; \
+	rg -F -q '(gslt:result:DirectSourceConsHeadV1:10 DirectFirstV1)' <<<"$$source_constructor_output"; \
+	rg -F -x -q 'SourceConstructorDistinctV1' <<<"$$source_constructor_output"; \
+	rg -F -x -q '(gslt:result:DirectSourceConsSameV1:10 (cons A B))' <<<"$$source_constructor_output"; \
+	rg -F -x -q 'SourceConstructorRepeatedRefusedV1' <<<"$$source_constructor_output"; \
+	rg -F -x -q '(gslt:result:DirectSourceConsScopeV1:10 Scoped)' <<<"$$source_constructor_output"; \
+	rg -F -x -q '(gslt:result:DirectSourceNullaryNameV1:10 DirectZeroV1)' <<<"$$source_constructor_output"; \
+	rg -F -x -q '(gslt:result:DirectSourceNullaryNameV1:10 (cons A (DirectZeroV1)))' <<<"$$source_constructor_output"; \
+	rg -F -x -q '(gslt:result:DirectSourceNullaryV1:10 ActualZeroV1)' <<<"$$source_constructor_output"; \
+	rg -F -x -q 'NullaryNameDistinctV1' <<<"$$source_constructor_output"; \
+	rg -F -x -q 'NullarySymbolDistinctV1' <<<"$$source_constructor_output"; \
+	rg -F -x -q '(DirectSourceNullaryNameV1 (metta-nullary DirectZeroV1) DirectZeroV1)' <<<"$$source_constructor_output"; \
+	rg -F -x -q 'NullaryGenericDistinctV1' <<<"$$source_constructor_output"; \
+	rg -F -x -q '(gslt:result:DirectSourceHostNameV1:10 KeptV1)' <<<"$$source_constructor_output"; \
+	rg -F -x -q 'HostConstructorDistinctV1' <<<"$$source_constructor_output"; \
+	rg -F -x -q '(DirectSourceHostNameV1 (DirectHostConstructorV1 KeptV1) KeptV1)' <<<"$$source_constructor_output"; \
+	rg -F -x -q 'HostConstructorGenericDistinctV1' <<<"$$source_constructor_output"; \
 	$(LANGDEF_COMPILER_V1_BIN) petta-direct \
 		--source $(GSLT_DIRECT_PETTA_BINDING_MODES_V1) \
 		--out "$$work/binding-modes.metta" >/dev/null; \
@@ -13385,11 +13385,9 @@ test-gslt-petta-direct-v1: \
 		> "$$work/ground-relations-run.metta"; \
 	ground_output=$$(timeout 30 $(CETTA_PETTA_DIRECT_RUN_V1) \
 		"$$work/ground-relations-run.metta" 2>&1); \
-	printf '%s\n' "$$ground_output" | rg -F -q \
-		'((DirectGroundDifferentV1 DirectLeftV1 DirectRightV1))'; \
-	printf '%s\n' "$$ground_output" | rg -F -q \
-		'((DirectGroundDifferentTwiceV1 DirectFirstV1 DirectSecondV1 DirectThirdV1))'; \
-	test "$$(printf '%s\n' "$$ground_output" | rg -c '^[(][)]$$')" -eq 2; \
+	rg -F -q '((DirectGroundDifferentV1 DirectLeftV1 DirectRightV1))' <<<"$$ground_output"; \
+	rg -F -q '((DirectGroundDifferentTwiceV1 DirectFirstV1 DirectSecondV1 DirectThirdV1))' <<<"$$ground_output"; \
+	test "$$(rg -c '^[(][)]$$' <<<"$$ground_output")" -eq 2; \
 	rg -F -q \
 		'; gslt-binding-mode ModeListMapV1/2 input=10 success=11' \
 		"$$work/binding-modes.metta"; \
@@ -13540,53 +13538,30 @@ test-gslt-petta-direct-v1: \
 	}' "$$work/binding-modes.metta" > "$$work/binding-modes-run.metta"; \
 	binding_output=$$(timeout 30 $(CETTA_PETTA_DIRECT_RUN_V1) \
 		"$$work/binding-modes-run.metta" 2>&1); \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(gslt:result:ModeListMapV1:10 (ModeConsV1 ModeAtomV1 ModeNilV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeGoodOrderV1 (ModeConsV1 ModeAtomV1 ModeNilV1)))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(gslt:result:ModeUnequalV1:11)'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeGuardedUseV1 ModeGuardedYesV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(gslt:result:ModeGuardCompareV1:110 ModeEqualV1)'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(gslt:result:ModeGuardCompareV1:110 ModeDifferentV1)'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeGuardCompareUseV1 ModeDifferentV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeComposedLookupUseV1 ModeLookupValueZeroV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(ModeOverlappingLookupUseV1 ModeOverlapLeftV1)'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(ModeOverlappingLookupUseV1 ModeOverlapRightV1)'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeDomainViewUseV1 (ModeDomainComposedResultV1 ModeLookupValueZeroV1)))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(ModeOverlappingDomainViewUseV1 ModeOverlapDirectResultV1)'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(ModeOverlappingDomainViewUseV1 (ModeOverlapComposedResultV1 ModeOverlapLeftV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(ModeOverlappingDomainViewUseV1 (ModeOverlapComposedResultV1 ModeOverlapRightV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeGuardSequenceUseV1 ModeSequenceAcceptedV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeGroundResultGuardUseV1 ModeLookupValueZeroV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeRecursiveCompareUseV1 ModeEqualV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeRecursiveFoldUseV1 ModeRecursiveFoldDoneV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(ModeChooseUseV1 ModeChoiceLeftV1)'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'(ModeChooseUseV1 ModeChoiceRightV1)'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModePartialSourceUseV1 ModePartialKnownV1))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeCompoundUseV1 (ModeCompoundValueV1 ModeAnswerV1)))'; \
-	printf '%s\n' "$$binding_output" | rg -F -q \
-		'((ModeRelationalCompoundUseV1 (ModeCompoundValueV1 ModeAnswerV1)))'; \
-	test "$$(printf '%s\n' "$$binding_output" | rg -c '^[(][)]$$')" -ge 1; \
+	rg -F -q '(gslt:result:ModeListMapV1:10 (ModeConsV1 ModeAtomV1 ModeNilV1))' <<<"$$binding_output"; \
+	rg -F -q '((ModeGoodOrderV1 (ModeConsV1 ModeAtomV1 ModeNilV1)))' <<<"$$binding_output"; \
+	rg -F -q '(gslt:result:ModeUnequalV1:11)' <<<"$$binding_output"; \
+	rg -F -q '((ModeGuardedUseV1 ModeGuardedYesV1))' <<<"$$binding_output"; \
+	rg -F -q '(gslt:result:ModeGuardCompareV1:110 ModeEqualV1)' <<<"$$binding_output"; \
+	rg -F -q '(gslt:result:ModeGuardCompareV1:110 ModeDifferentV1)' <<<"$$binding_output"; \
+	rg -F -q '((ModeGuardCompareUseV1 ModeDifferentV1))' <<<"$$binding_output"; \
+	rg -F -q '((ModeComposedLookupUseV1 ModeLookupValueZeroV1))' <<<"$$binding_output"; \
+	rg -F -q '(ModeOverlappingLookupUseV1 ModeOverlapLeftV1)' <<<"$$binding_output"; \
+	rg -F -q '(ModeOverlappingLookupUseV1 ModeOverlapRightV1)' <<<"$$binding_output"; \
+	rg -F -q '((ModeDomainViewUseV1 (ModeDomainComposedResultV1 ModeLookupValueZeroV1)))' <<<"$$binding_output"; \
+	rg -F -q '(ModeOverlappingDomainViewUseV1 ModeOverlapDirectResultV1)' <<<"$$binding_output"; \
+	rg -F -q '(ModeOverlappingDomainViewUseV1 (ModeOverlapComposedResultV1 ModeOverlapLeftV1))' <<<"$$binding_output"; \
+	rg -F -q '(ModeOverlappingDomainViewUseV1 (ModeOverlapComposedResultV1 ModeOverlapRightV1))' <<<"$$binding_output"; \
+	rg -F -q '((ModeGuardSequenceUseV1 ModeSequenceAcceptedV1))' <<<"$$binding_output"; \
+	rg -F -q '((ModeGroundResultGuardUseV1 ModeLookupValueZeroV1))' <<<"$$binding_output"; \
+	rg -F -q '((ModeRecursiveCompareUseV1 ModeEqualV1))' <<<"$$binding_output"; \
+	rg -F -q '((ModeRecursiveFoldUseV1 ModeRecursiveFoldDoneV1))' <<<"$$binding_output"; \
+	rg -F -q '(ModeChooseUseV1 ModeChoiceLeftV1)' <<<"$$binding_output"; \
+	rg -F -q '(ModeChooseUseV1 ModeChoiceRightV1)' <<<"$$binding_output"; \
+	rg -F -q '((ModePartialSourceUseV1 ModePartialKnownV1))' <<<"$$binding_output"; \
+	rg -F -q '((ModeCompoundUseV1 (ModeCompoundValueV1 ModeAnswerV1)))' <<<"$$binding_output"; \
+	rg -F -q '((ModeRelationalCompoundUseV1 (ModeCompoundValueV1 ModeAnswerV1)))' <<<"$$binding_output"; \
+	test "$$(rg -c '^[(][)]$$' <<<"$$binding_output")" -ge 1; \
 	if rg -qi 'HornClause|horn:prove|horn_prove|worklist' \
 		$(GSLT_DIRECT_PETTA_PROGRAM_V1); then \
 		echo 'direct PeTTa artifact contains an interpreter representation' >&2; \
@@ -13598,13 +13573,10 @@ test-gslt-petta-direct-v1: \
 	fi; \
 	output=$$(timeout 30 $(CETTA_PETTA_DIRECT_RUN_V1) \
 		$(GSLT_DIRECT_PETTA_QUERY_V1) 2>&1); \
-	printf '%s\n' "$$output" | rg -F -q \
-		'(DirectAncestorV1 DirectAliceV1 DirectBobV1)'; \
-	printf '%s\n' "$$output" | rg -F -q \
-		'(DirectAncestorV1 DirectAliceV1 DirectCaraV1)'; \
-	printf '%s\n' "$$output" | rg -F -q \
-		'(DirectAncestorV1 DirectAliceV1 DirectDaraV1)'; \
-	test "$$(printf '%s\n' "$$output" | rg -c '^[(][)]$$')" -eq 1; \
+	rg -F -q '(DirectAncestorV1 DirectAliceV1 DirectBobV1)' <<<"$$output"; \
+	rg -F -q '(DirectAncestorV1 DirectAliceV1 DirectCaraV1)' <<<"$$output"; \
+	rg -F -q '(DirectAncestorV1 DirectAliceV1 DirectDaraV1)' <<<"$$output"; \
+	test "$$(rg -c '^[(][)]$$' <<<"$$output")" -eq 1; \
 	$(GSLT_RULE_MUTATOR_V1_BIN) mutate \
 		--source $(GSLT_DIRECT_PETTA_ANCESTOR_V1) \
 		--out "$$work/severed-source.metta" \
@@ -13642,9 +13614,8 @@ test-gslt-petta-direct-v1: \
 		"$$work/severed-program.metta" > "$$work/severed-run.metta"; \
 	severed=$$(timeout 30 $(CETTA_PETTA_DIRECT_RUN_V1) \
 		"$$work/severed-run.metta" 2>&1); \
-	printf '%s\n' "$$severed" | rg -F -q \
-		'((DirectAncestorV1 DirectAliceV1 DirectBobV1))'; \
-	if printf '%s\n' "$$severed" | rg -q 'Direct(Cara|Dara)V1'; then \
+	rg -F -q '((DirectAncestorV1 DirectAliceV1 DirectBobV1))' <<<"$$severed"; \
+	if rg -q 'Direct(Cara|Dara)V1' <<<"$$severed"; then \
 		exit 1; \
 	fi; \
 	printf '%s\n' '(GSLTDirectPeTTaV1Summary 5 3 1 1 0)'
@@ -19746,7 +19717,7 @@ test-list-library-petta-v1:
 # feature targets do not attach themselves to it: focused development invokes
 # them directly, while test-all and main-readiness retain the complete matrix.
 NORMAL_TEST_TARGETS := \
-	$(BIN) \
+	$(BIN) $(TCALC_IMAGE_TESTS) \
 	test-test-target-scope \
 	test-no-local-paths \
 	test-manifest-strict \
@@ -25980,6 +25951,17 @@ test-rulec-memo: $(RULEC_BIN)
 		exit 1; \
 	fi
 
+TCALC_SCOPED_SOURCES_BIN = runtime/tcalc/scoped-sources-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+$(TCALC_SCOPED_SOURCES_BIN): tests/tcalc/tcalc_scoped_sources.c $(BUILD_CONFIG_HEADER) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(TCALC_TEST_INCLUDES) $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(LDFLAGS) -o $@
+
+.PHONY: test-tcalc-scoped-sources
+test-tcalc-scoped-sources: $(TCALC_SCOPED_SOURCES_BIN) tests/tcalc/higher_order/scoped_sources.tcalc
+	@$(TCALC_SCOPED_SOURCES_BIN) tests/tcalc/higher_order/scoped_sources.tcalc
+
+test-tcalc-higher-order: test-tcalc-scoped-sources
+
 .PHONY: test-rulec-scoped-source
 test-rulec-scoped-source: $(RULEC_BIN) $(BUILD_CONFIG_HEADER) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	@set -eu; \
@@ -31690,7 +31672,8 @@ $(SPACE_MAP_SLOTS_TEST_BIN): tests/support/test_space_map_slots.c $(filter-out s
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/support/test_space_map_slots.c $(filter-out src/main.%,$(OBJ)) $(LDFLAGS)
 
-test-map-space: $(BIN) $(SPACE_MAP_SLOTS_TEST_BIN) tests/petta/map_space.metta tests/petta/map_space.expected \
+test-map-space: $(BIN) $(SPACE_MAP_SLOTS_TEST_BIN) tests/support/check_map_matching.py \
+		examples/petta/service_registry.metta tests/petta/map_space.metta tests/petta/map_space.expected \
 		tests/he/map_space.metta tests/he/map_space.expected
 	@set -eu; for lang in petta he; do \
 		$(CETTA_BIN_INVOKE) --lang $$lang --profile extended tests/$$lang/map_space.metta \
@@ -31698,9 +31681,20 @@ test-map-space: $(BIN) $(SPACE_MAP_SLOTS_TEST_BIN) tests/petta/map_space.metta t
 		diff -u tests/$$lang/map_space.expected runtime/map-space-$$lang.out; \
 	done
 	@$(SPACE_MAP_SLOTS_TEST_BIN) runtime/map-space-slots.snapshot
+	@python3 tests/support/check_map_matching.py ./$(BIN)
 	@echo "PASS: a map space keeps one atom for each key, refuses or replaces a held key as declared, reads its atoms in the order their keys came, and shares shapes, in PeTTa and HE"
 
 test-all: test-map-space
+
+MAP_REGISTRY_BENCH = runtime/bench_map_registry-$(BUILD_OBJ_TAG)
+$(MAP_REGISTRY_BENCH): benchmarks/bench_map_registry.c $(filter-out src/main.%,$(OBJ)) $(BUILD_CONFIG_HEADER)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(filter-out src/main.%,$(OBJ)) $(LDFLAGS)
+
+.PHONY: bench-map-registry
+bench-map-registry: $(MAP_REGISTRY_BENCH)
+	@set -e; for n in 1000 10000 100000; do for k in 0 1 8 64; do \
+		for kind in full strict ordinary; do $(MAP_REGISTRY_BENCH) $$kind $$n $$k 10; done; \
+	done; done
 
 .PHONY: test-exact-membership
 # Exact membership answers as the occurrences do: whether an occurrence is a
@@ -34544,9 +34538,9 @@ test-transform-set-frontier: $(BIN) tests/transform_set_frontier.metta tests/tra
 	@echo "PASS: set frontier matches authored rounds in both dialects; empty premises retained and unsupported contracts decline"
 
 runtime/tcalc-r2-decide: tools/tcalc_r2_decide.c $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c \
-		$(TCALC_HEADERS) $(TCALC_REF_SOLVER)
+		$(TCALC_HEADERS) $(TCALC_LINK)
 	@mkdir -p runtime
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_LINK) -o $@
 
 .PHONY: test-tcalc-r2-scope
 test-tcalc-r2-scope: $(BIN) tools/tcalc_r2_scoped_rules.metta tools/tcalc_r2_receipts.metta \
@@ -37560,7 +37554,7 @@ test-pathmap-runtime-stats-lane-body:
 	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_RUNTIME_STATS=1 test-pathmap-match-chain-v3
 
 .PHONY: test-pathmap-indexed-admission-boundaries
-test-pathmap-indexed-admission-boundaries: $(BIN)
+test-pathmap-indexed-admission-boundaries: $(BIN) tests/support/check_pathmap_order_pinned_reads.py
 ifeq ($(ENABLE_RUNTIME_STATS),1)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_pathmap_order_pinned_reads.py ./$(BIN)
 	@positive=$$(CETTA_PATHMAP_QUERY_INDEX=1 CETTA_PATHMAP_PULL_CONSUMERS=1 \
@@ -47612,9 +47606,9 @@ GSLT_TCALC_REFUSED_UNREALIZED_V1 = tests/langdef/gslt_tcalc/refused_unrealized_r
 GSLT_TCALC_REFUSED_UNBOUND_GUARD_V1 = tests/langdef/gslt_tcalc/refused_unbound_guard_v1.metta
 GSLT_TCALC_ANSWERS_V1_BIN = runtime/gslt-tcalc-answers-v1-$(BUILD_OBJ_TAG)
 
-$(GSLT_TCALC_ANSWERS_V1_BIN): tests/support/gslt_tcalc_answers_v1.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER)
+$(GSLT_TCALC_ANSWERS_V1_BIN): tests/support/gslt_tcalc_answers_v1.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK)
 	@mkdir -p $(dir $@)
-	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
+	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_LINK) -o $@
 
 .PHONY: test-gslt-tcalc-direct-v1
 test-gslt-tcalc-direct-v1: $(LANGDEF_COMPILER_V1_BIN) $(GSLT_TCALC_ANSWERS_V1_BIN) \
@@ -52160,7 +52154,7 @@ $(TRANSFORM_COMMIT_FAULT_TEST): tests/support/test_transform_commit_faults.c src
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -o "$$tmp_out" $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS); \
 	mv "$$tmp_out" "$@"
 .PHONY: test-transform-commit
-test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) \
+test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) tests/support/check_transform_occurrences.py \
 		tests/he/transform_commit.metta tests/he/transform_commit.expected \
 		tests/petta/transform_commit.metta tests/petta/transform_commit.expected \
 		tests/he/transform_commit_refusal.metta tests/he/transform_commit_refusal.expected \
@@ -52173,6 +52167,7 @@ test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) \
 		tests/support/check_transform_write_faults.py \
 		tests/reference/lib_transform_he.metta lib/petta/lib_transform_swi.metta \
 		lib/petta/lib_transform_specs.metta
+	@python3 -B tests/support/check_transform_occurrences.py "$(abspath $(BIN))"
 	@set -eu; for engine in direct tcalc; do \
 		CETTA_TRANSFORM_ENGINE=$$engine $(call cetta_exec,./$(TRANSFORM_COMMIT_FAULT_TEST)); \
 	done

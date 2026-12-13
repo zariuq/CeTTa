@@ -186,19 +186,6 @@ bool lean_tcalc_resolve_rules_path(const char *argv0_or_null, char *out, size_t 
     return true;
   }
 #endif
-  const char *rel_cands[] = {
-    "lean_kernel.tcalc",
-    "tcalc/reference/lean_rules/lean_kernel.tcalc",
-    "../../tcalc/reference/lean_rules/lean_kernel.tcalc",
-    "../../../tcalc/reference/lean_rules/lean_kernel.tcalc",
-    NULL
-  };
-  for (size_t i = 0; rel_cands[i]; i++) {
-    if (file_exists(rel_cands[i])) {
-      snprintf(out, out_cap, "%s", rel_cands[i]);
-      return true;
-    }
-  }
 #ifdef __linux__
   char exe[4096];
   if (!argv0_or_null || !strchr(argv0_or_null, '/')) {
@@ -218,8 +205,9 @@ bool lean_tcalc_resolve_rules_path(const char *argv0_or_null, char *out, size_t 
         "/" CETTA_LEAN_RULES_REL_PATH,
 #endif
         "/lean_kernel.tcalc",
-        "/../../tcalc/reference/lean_rules/lean_kernel.tcalc",
-        "/../../../tcalc/reference/lean_rules/lean_kernel.tcalc",
+#ifdef CETTA_LEAN_RULES_REL_PATH
+        "/../" CETTA_LEAN_RULES_REL_PATH,
+#endif
         NULL
       };
       for (size_t i = 0; suffixes[i]; i++) {

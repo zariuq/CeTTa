@@ -21,7 +21,7 @@ def numeral(value):
     return f"(bn_{value % 2} {numeral(value // 2)})"
 
 
-def check_inventory(cetta, rulec, dump_wire, schema, work, checker):
+def check_inventory(cetta, rulec, dump_wire, schema, work, checker, link):
     root = dump_wire.parents[2]
     fixture = root / "tests/tcalc/modules"
     module = fixture / "StagedInventory.module"
@@ -38,9 +38,8 @@ def check_inventory(cetta, rulec, dump_wire, schema, work, checker):
     native = root / "native/tcalc"
     driver = work / "inventory"
     run("cc", "-O2", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Wextra", "-Werror",
-        "-I", native, fixture / "staged_inventory.c", compiled,
-        *(native / name for name in ("tcalc_core.export.c", "tcalc_compiled.c",
-                                      "tcalc_binder.c", "tcalc_pool.c", "tcalc_binary.c")), "-o", driver)
+        "-I", native, "-I", native / "reference", fixture / "staged_inventory.c", compiled,
+        *link, "-o", driver)
     traces = []
     for mode in ("interpreted", "staged", "warm"):
         command = [driver, mode]
@@ -127,6 +126,8 @@ def main():
     for name in ("cetta", "rulec", "source", "schema"):
         parser.add_argument(name, type=lambda path: Path(path).resolve())
     parser.add_argument("--plan-checker", type=lambda path: Path(path).resolve())
+    parser.add_argument("--tcalc-link", nargs="+", required=True, type=Path,
+                        help="the same Transform sources and objects as the binary product control")
     args = parser.parse_args()
     cetta, rulec, source, schema = args.cetta, args.rulec, args.source, args.schema
     dump_wire = Path(__file__).resolve().parents[2] / "tools/rulec/dump_wire.metta"
@@ -163,7 +164,7 @@ def main():
             output = f"(ret done {numeral(value)})"
             assert final == f"(state {output} {output})", final
             assert "(finished true)" in result, result
-        check_inventory(cetta, rulec, dump_wire, schema, work, args.plan_checker)
+        check_inventory(cetta, rulec, dump_wire, schema, work, args.plan_checker, args.tcalc_link)
         if args.plan_checker:
             check_plans(cetta, args.plan_checker, work)
     print("PASS: 53 Lean work rules round-trip through the GSLT compiler and preserve duplicate occurrences")

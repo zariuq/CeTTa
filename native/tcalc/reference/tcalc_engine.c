@@ -6,6 +6,7 @@
 #include "tcalc_ref_internal.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,12 +39,16 @@ typedef struct {
   tr_ctx *c;
 } sexpr_r;
 
+/* What separates tokens: space, tab, return and newline, as TCalcSpec/Oracle.lean reads them
+ * (w11 NC-6: isspace also took vertical tab and form feed). */
+static bool s_space(char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; }
+
 static void s_skip(sexpr_r *r) {
-  while (isspace((unsigned char)*r->p)) r->p++;
+  while (s_space(*r->p)) r->p++;
 }
 
 static bool s_atom_char(char ch) {
-  return ch != '\0' && !isspace((unsigned char)ch) && ch != '(' && ch != ')';
+  return ch != '\0' && !s_space(ch) && ch != '(' && ch != ')';
 }
 
 static char *s_read_atom(sexpr_r *r, size_t *len_out) {
@@ -63,53 +68,88 @@ static char *s_read_atom(sexpr_r *r, size_t *len_out) {
 }
 
 static bool parse_u32_str(const char *s, uint32_t *out) {
-  if (!*s || !isdigit((unsigned char)*s)) return false;
-  char *end = NULL;
-  unsigned long long v = strtoull(s, &end, 10);
-  if (*end != '\0' || v > UINT32_MAX) return false;
+  uint64_t v;
+  if (!tr_parse_count(s, UINT32_MAX, &v)) return false;
   *out = (uint32_t)v;
   return true;
 }
 
-static bool parse_i64_str(const char *s, int64_t *out) {
-  const char *p = s;
-  if (*p == '-') p++;
-  if (!*p || !isdigit((unsigned char)*p)) return false;
-  char *end = NULL;
-  long long v = strtoll(s, &end, 10);
-  if (*end != '\0') return false;
-  *out = (int64_t)v;
-  return true;
+/* An index: decimal digits, below 2^61 (the OCaml twin's integers hold every index the step makes
+ * from it). A longer token is a symbol. */
+static bool parse_index_str(const char *s, uint64_t *out) {
+  return tr_parse_count(s, (UINT64_C(1) << 61) - 1, out);
 }
 
-static tr_term s_parse(sexpr_r *r) {
+static char *estrdup(const char *src) {
+  size_t n = strlen(src);
+  char *d = xrealloc(NULL, n + 1);
+  memcpy(d, src, n + 1);
+  return d;
+}
+
+/* ---- Notation (TCalcSpec/Notation.lean) ------------------------------------------------------ */
+
+/* A parsed expression: a token, a string literal, or a list whose head is a token. */
+typedef struct tc_sx {
+  int kind; /* 0 token, 1 string, 2 list */
+  char *text;
+  size_t len;
+  struct tc_sx **args;
+  uint32_t n, cap;
+} tc_sx;
+
+static void sx_free(tc_sx *x) {
+  if (!x) return;
+  for (uint32_t i = 0; i < x->n; i++) sx_free(x->args[i]);
+  free(x->args);
+  free(x->text);
+  free(x);
+}
+
+static tc_sx *sx_parse(sexpr_r *r) {
   s_skip(r);
-  if (*r->p == '\0') {
+  if (*r->p == '\0' || *r->p == ')') {
     r->bad = true;
-    return TR_NONE;
+    return NULL;
   }
+  tc_sx *x = xrealloc(NULL, sizeof *x);
+  memset(x, 0, sizeof *x);
   if (*r->p == '"') {
     r->p++;
-    char *buf = NULL;
-    size_t len = 0, cap = 0;
+    size_t cap = 0;
     while (*r->p && *r->p != '"') {
       char ch = *r->p++;
       if (ch == '\\' && *r->p) ch = *r->p++;
-      EGROW(buf, len, cap);
-      buf[len++] = ch;
+      EGROW(x->text, x->len, cap);
+      x->text[x->len++] = ch;
     }
     if (*r->p == '"') r->p++;
     else r->bad = true;
-    tr_term t = r->bad ? TR_NONE : tr_string(r->c, buf ? buf : "", len);
-    free(buf);
-    return t;
+    EGROW(x->text, x->len, cap);
+    x->text[x->len] = '\0';
+    x->kind = 1;
+    return x;
   }
   if (*r->p == '(') {
     r->p++;
-    char *head = s_read_atom(r, NULL);
-    if (!head) return TR_NONE;
-    tr_term *args = NULL;
-    uint32_t n = 0, cap = 0;
+    s_skip(r);
+    /* () is the symbol () */
+    if (*r->p == ')') {
+      r->p++;
+      x->text = estrdup("()");
+      x->len = 2;
+      return x;
+    }
+    x->kind = 2;
+    /* a list whose first item is a list or a string literal is the tuple of its items, (, item ...),
+     * as the paper compiler reads :fields ((bind S)) (TCalcSpec/Text.lean, parseSx) */
+    if (*r->p == '(' || *r->p == '"') {
+      x->text = estrdup(",");
+      x->len = 1;
+    } else {
+      x->text = s_read_atom(r, &x->len);
+      if (!x->text) return x;
+    }
     for (;;) {
       s_skip(r);
       if (*r->p == ')') {
@@ -120,50 +160,1006 @@ static tr_term s_parse(sexpr_r *r) {
         r->bad = true;
         break;
       }
-      tr_term a = s_parse(r);
+      tc_sx *a = sx_parse(r);
+      if (a) {
+        EGROW(x->args, x->n, x->cap);
+        x->args[x->n++] = a;
+      }
       if (r->bad) break;
-      EGROW(args, n, cap);
-      args[n++] = a;
     }
-    tr_term t = TR_NONE;
-    if (!r->bad) {
-      if (strcmp(head, "lam") == 0 && n == 1) t = tr_lam(r->c, args[0]);
-      else t = tr_app(r->c, tr_symbol(r->c, head, n), args);
-    }
-    free(args);
-    free(head);
+    return x;
+  }
+  x->text = s_read_atom(r, &x->len);
+  return x;
+}
+
+/* What a token reads as by itself: an index below 2^61; a variable, local, name or fresh name below
+ * 2^32; a number of any size; anything else a symbol. */
+static tr_term atom_term(tr_ctx *c, const char *tok, size_t len) {
+  uint32_t idx = 0;
+  uint64_t bidx = 0;
+  if (len >= 2 && tok[0] == '?' && parse_u32_str(tok + 1, &idx)) return tr_var(c, idx);
+  if (len >= 2 && tok[0] == '$' && parse_u32_str(tok + 1, &idx)) return tr_local(c, idx);
+  if (len >= 2 && tok[0] == '@' && parse_u32_str(tok + 1, &idx)) return tr_name(c, idx);
+  if (len >= 2 && tok[0] == '#' && parse_u32_str(tok + 1, &idx)) return tr_fresh(c, idx);
+  if (len >= 2 && tok[0] == '^' && parse_index_str(tok + 1, &bidx)) return tr_bvar(c, bidx);
+  if (tr_number_token(tok)) return tr_number(c, tok, len);
+  return tr_const(c, tok);
+}
+
+tr_term tc_atom_term(tr_ctx *ctx, const char *tok, size_t len) { return atom_term(ctx, tok, len); }
+
+static bool is_unknown_tok(tr_ctx *c, const char *tok) {
+  tr_term t = atom_term(c, tok, strlen(tok));
+  tr_kind k = tr_term_kind(c, t);
+  return k == TR_VAR || k == TR_LOCAL;
+}
+static bool dot_sym(const char *s) { size_t n = strlen(s); return n > 0 && s[n - 1] == '.'; }
+
+/* The name a binder head "x." binds: a letter, then letters, digits or '_' (length into *len). */
+static bool binder_name(const char *h, size_t *len) {
+  size_t n = strlen(h);
+  if (n < 2 || h[n - 1] != '.' || !isalpha((unsigned char)h[0])) return false;
+  for (size_t i = 1; i + 1 < n; i++)
+    if (!isalnum((unsigned char)h[i]) && h[i] != '_') return false;
+  *len = n - 1;
+  return true;
+}
+
+/* The symbol of the i-th parameter inside an expansion: no token spells it (it has a space). */
+static bool param_idx(const char *s, uint32_t *i) {
+  if (strncmp(s, "@param ", 7) != 0) return false;
+  return parse_u32_str(s + 7, i);
+}
+
+static const tc_notation *find_notation(const tc_notations *nots, const char *h, uint32_t k) {
+  if (!nots) return NULL;
+  for (size_t i = 0; i < nots->n; i++)
+    if (nots->v[i].arity == k && strcmp(nots->v[i].head, h) == 0) return &nots->v[i];
+  return NULL;
+}
+
+/* An expansion with its arguments: the i-th parameter below e binders is the i-th argument lifted by e. */
+static tr_term inst_body(tr_ctx *c, tr_term t, const tr_term *args, uint32_t nargs, uint32_t e) {
+  tr_kind k = tr_term_kind(c, t);
+  if (k == TR_LAM) return tr_lam(c, inst_body(c, tr_term_arg(c, t, 0), args, nargs, e + 1));
+  if (k != TR_APP) return t;
+  uint32_t n = tr_term_arity(c, t), sym = tr_term_symbol(c, t), pi = 0;
+  if (n == 0) {
+    if (param_idx(tr_symbol_name(c, sym), &pi) && pi < nargs) return e ? tr_shift_bvar(c, args[pi], (int32_t)e, 0) : args[pi];
     return t;
   }
-  size_t len = 0;
-  char *tok = s_read_atom(r, &len);
-  if (!tok) return TR_NONE;
-  tr_term out = TR_NONE;
-  uint32_t idx = 0;
-  int64_t num = 0;
-  if (len >= 2 && tok[0] == '?' && parse_u32_str(tok + 1, &idx)) out = tr_var(r->c, idx);
-  else if (len >= 2 && tok[0] == '$' && parse_u32_str(tok + 1, &idx)) out = tr_local(r->c, idx);
-  else if (len >= 2 && tok[0] == '@' && parse_u32_str(tok + 1, &idx)) out = tr_name(r->c, idx);
-  else if (len >= 2 && tok[0] == '#' && parse_u32_str(tok + 1, &idx)) out = tr_fresh(r->c, idx);
-  else if (len >= 2 && tok[0] == '^' && strspn(tok + 1, "0123456789") == len - 1) {
-    out = tr_read(r->c, NULL, tok);
-    if (out == TR_NONE) r->bad = true;
-  }
-  else if (parse_i64_str(tok, &num)) out = tr_code(r->c, num);
-  else out = tr_const(r->c, tok);
-  free(tok);
+  tr_term *buf = xrealloc(NULL, n * sizeof *buf);
+  for (uint32_t i = 0; i < n; i++) buf[i] = inst_body(c, tr_term_arg(c, t, i), args, nargs, e);
+  tr_term out = tr_app(c, sym, buf);
+  free(buf);
   return out;
 }
 
-tr_term tc_parse_sexpr(tr_ctx *ctx, const char *text) {
-  sexpr_r r = {text, false, ctx};
-  tr_term t = s_parse(&r);
+typedef struct {
+  const char **v;
+  uint32_t n, cap;
+} name_env;
+
+static tr_term read_app(tr_ctx *c, const tc_notations *nots, const char *h, tr_term *args, uint32_t n) {
+  /* (h) with no arguments is the symbol h: a head that is a token of another kind has no reading */
+  if (n == 0 && tr_term_kind(c, atom_term(c, h, strlen(h))) != TR_APP) return TR_NONE;
+  if (n > 0 && is_unknown_tok(c, h)) {
+    tr_term *full = xrealloc(NULL, (n + 1) * sizeof *full);
+    full[0] = atom_term(c, h, strlen(h));
+    memcpy(full + 1, args, n * sizeof *args);
+    tr_term out = tr_app(c, tr_symbol(c, "@apply", n + 1), full);
+    free(full);
+    return out;
+  }
+  const tc_notation *nt = find_notation(nots, h, n);
+  if (nt) return inst_body(c, nt->body, args, n, 0);
+  return tr_app(c, tr_symbol(c, h, n), args);
+}
+
+/* Reading (TCalcSpec/Notation.lean, readSx). TR_NONE: no reading. */
+static tr_term read_sx(tr_ctx *c, const tc_notations *nots, name_env *env, const tc_sx *x) {
+  if (x->kind == 1) return tr_string(c, x->text, x->len);
+  if (x->kind == 0) {
+    /* `,` is the generic-tuple marker, not a symbol (TCalcSpec/Notation.lean, readSx) */
+    if (dot_sym(x->text) || strcmp(x->text, ",") == 0) return TR_NONE;
+    for (uint32_t i = env->n; i-- > 0;)
+      if (strcmp(env->v[i], x->text) == 0) return tr_bvar(c, env->n - 1 - i);
+    const tc_notation *nt = find_notation(nots, x->text, 0);
+    if (nt) return nt->body;
+    return atom_term(c, x->text, x->len);
+  }
+  size_t bl = 0;
+  if (x->n == 1) {
+    char *nm = NULL;
+    const char *bind = NULL;
+    if (binder_name(x->text, &bl)) {
+      /* a binder name of any length (w11 NC-1: it was cut at 255 bytes) */
+      nm = xrealloc(NULL, bl + 1);
+      memcpy(nm, x->text, bl);
+      nm[bl] = '\0';
+      bind = nm;
+    } else if (dot_sym(x->text)) return TR_NONE;
+    else if (strcmp(x->text, "lam") == 0) bind = "";
+    if (bind) {
+      EGROW(env->v, env->n, env->cap);
+      env->v[env->n++] = bind;
+      tr_term b = read_sx(c, nots, env, x->args[0]);
+      env->n--;
+      free(nm);
+      return b == TR_NONE ? TR_NONE : tr_lam(c, b);
+    }
+  } else if (dot_sym(x->text)) return TR_NONE;
+  tr_term *args = x->n ? xrealloc(NULL, x->n * sizeof *args) : NULL;
+  for (uint32_t i = 0; i < x->n; i++) {
+    args[i] = read_sx(c, nots, env, x->args[i]);
+    if (args[i] == TR_NONE) {
+      free(args);
+      return TR_NONE;
+    }
+  }
+  tr_term out = read_app(c, nots, x->text, args, x->n);
+  free(args);
+  return out;
+}
+
+static tc_sx *sx_of_text(tr_ctx *c, const char *text) {
+  sexpr_r r = {text, false, c};
+  tc_sx *x = sx_parse(&r);
   s_skip(&r);
-  return (r.bad || *r.p) ? TR_NONE : t;
+  if (r.bad || *r.p) {
+    sx_free(x);
+    return NULL;
+  }
+  return x;
+}
+
+tr_term tc_parse_sexpr_n(tr_ctx *ctx, const tc_notations *nots, const char *text) {
+  tc_sx *x = sx_of_text(ctx, text);
+  if (!x) return TR_NONE;
+  name_env env = {0};
+  tr_term t = read_sx(ctx, nots, &env, x);
+  free(env.v);
+  sx_free(x);
+  return t;
+}
+
+tr_term tc_parse_sexpr(tr_ctx *ctx, const char *text) { return tc_parse_sexpr_n(ctx, NULL, text); }
+
+/* ---- The step's own form, (rule NAME CLAUSE ...), read as tuples (TCalcSpec/Text.lean, readTuple) ---- */
+
+/* A rule form as a tree: a token, or a list of items, its first item the head token. */
+typedef struct rf_node {
+  char *atom; /* NULL: a list */
+  struct rf_node **item;
+  size_t n;
+} rf_node;
+
+static rf_node *rf_atom(const char *a) {
+  rf_node *nd = xrealloc(NULL, sizeof *nd);
+  memset(nd, 0, sizeof *nd);
+  nd->atom = estrdup(a);
+  return nd;
+}
+static rf_node *rf_list(size_t n) {
+  rf_node *nd = xrealloc(NULL, sizeof *nd);
+  memset(nd, 0, sizeof *nd);
+  nd->item = xrealloc(NULL, (n ? n : 1) * sizeof *nd->item);
+  nd->n = n;
+  return nd;
+}
+/* Trees are shared between the readings of a tailed rule; they are kept in one pool and freed at once. */
+typedef struct { rf_node **v; size_t n, cap; } rf_pool;
+static rf_node *rf_keep(rf_pool *pool, rf_node *nd) {
+  EGROW(pool->v, pool->n, pool->cap);
+  pool->v[pool->n++] = nd;
+  return nd;
+}
+static void rf_pool_free(rf_pool *pool) {
+  for (size_t i = 0; i < pool->n; i++) {
+    free(pool->v[i]->atom);
+    free(pool->v[i]->item);
+    free(pool->v[i]);
+  }
+  free(pool->v);
+}
+static void rf_keep_tree(rf_pool *pool, rf_node *nd) {
+  rf_keep(pool, nd);
+  for (size_t i = 0; !nd->atom && i < nd->n; i++) rf_keep_tree(pool, nd->item[i]);
+}
+/* The rule-form syntax, as rule files and lessons are written: a token is a run of characters other
+ * than space, a parenthesis and ';', which starts a comment to the end of the line; a list may be
+ * empty, () being the empty tuple. */
+typedef struct { const char *p; bool bad; } rf_text;
+static void rf_skip(rf_text *r) {
+  for (;;) {
+    while (*r->p && isspace((unsigned char)*r->p)) r->p++;
+    if (*r->p != ';') return;
+    while (*r->p && *r->p != '\n') r->p++;
+  }
+}
+static rf_node *rf_parse(rf_text *r) {
+  rf_skip(r);
+  if (*r->p == '(') {
+    r->p++;
+    rf_node *nd = rf_list(0);
+    size_t cap = 0;
+    for (;;) {
+      rf_skip(r);
+      if (!*r->p) { r->bad = true; return nd; }
+      if (*r->p == ')') { r->p++; return nd; }
+      rf_node *x = rf_parse(r);
+      if (nd->n == cap) {
+        cap = cap ? 2 * cap : 4;
+        nd->item = xrealloc(nd->item, cap * sizeof *nd->item);
+      }
+      nd->item[nd->n++] = x;
+      if (r->bad) return nd;
+    }
+  }
+  if (!*r->p || *r->p == ')') {
+    r->bad = true;
+    return rf_atom("");
+  }
+  const char *start = r->p;
+  while (*r->p && !isspace((unsigned char)*r->p) && *r->p != '(' && *r->p != ')' && *r->p != ';') r->p++;
+  size_t len = (size_t)(r->p - start);
+  char *a = xrealloc(NULL, len + 1);
+  memcpy(a, start, len);
+  a[len] = '\0';
+  rf_node *nd = rf_atom(a);
+  free(a);
+  return nd;
+}
+/* The one form of TEXT, or NULL. */
+static rf_node *rf_of_text(const char *text) {
+  rf_text r = {text, false};
+  rf_node *nd = rf_parse(&r);
+  rf_skip(&r);
+  if (r.bad || *r.p) {
+    rf_pool pool = {0};
+    rf_keep_tree(&pool, nd);
+    rf_pool_free(&pool);
+    return NULL;
+  }
+  return nd;
+}
+static bool rf_is_list(const rf_node *nd, const char *head) {
+  return !nd->atom && nd->n > 0 && nd->item[0]->atom && strcmp(nd->item[0]->atom, head) == 0;
+}
+
+#define RF_MAX_LOCALS 64
+#define RF_LIST_SYMBOL ","
+typedef struct {
+  tr_ctx *c;
+  const char *binder;
+  const char *names[RF_MAX_LOCALS];
+  uint32_t nlocals;
+  char *err;
+} rf_reader;
+
+static void rf_fail(rf_reader *rd, const char *msg, const char *what) {
+  if (rd->err) return;
+  size_t n = strlen(msg) + (what ? strlen(what) + 3 : 0) + 1;
+  rd->err = xrealloc(NULL, n);
+  snprintf(rd->err, n, what ? "%s: %s" : "%s", msg, what ? what : "");
+}
+
+/* A token of digits, perhaps after -. */
+static tr_term rf_term(rf_reader *rd, const rf_node *nd) {
+  if (rd->err) return TR_NONE;
+  if (nd->atom) {
+    if (nd->atom[0] == '$') {
+      for (uint32_t i = 0; i < rd->nlocals; i++)
+        if (strcmp(rd->names[i], nd->atom) == 0) return tr_local(rd->c, i);
+      if (rd->nlocals == RF_MAX_LOCALS) {
+        rf_fail(rd, "too many unknowns in one rule", NULL);
+        return TR_NONE;
+      }
+      rd->names[rd->nlocals] = nd->atom;
+      return tr_local(rd->c, rd->nlocals++);
+    }
+    uint64_t index;
+    /* an index below 2^61, as the engine's reader reads one; a longer ^k is a symbol */
+    if (rd->binder && nd->atom[0] == '^' && parse_index_str(nd->atom + 1, &index)) return tr_bvar(rd->c, index);
+    if (tr_number_token(nd->atom)) return tr_number(rd->c, nd->atom, strlen(nd->atom));
+    if (strcmp(nd->atom, ",") == 0) {
+      rf_fail(rd, "`,` is the tuple marker, not a symbol", NULL);
+      return TR_NONE;
+    }
+    return tr_const(rd->c, nd->atom);
+  }
+  if (nd->n == 0) return tr_const(rd->c, "()");
+  /* (, item ...) is the tuple of its items: the marker is no element (TCalcSpec/Text.lean, readTuple) */
+  size_t from = nd->item[0]->atom && strcmp(nd->item[0]->atom, ",") == 0 ? 1 : 0;
+  tr_term *arg = xrealloc(NULL, (nd->n ? nd->n : 1) * sizeof *arg);
+  for (size_t i = from; i < nd->n; i++) arg[i - from] = rf_term(rd, nd->item[i]);
+  tr_term t = TR_NONE;
+  if (rd->err) {
+    free(arg);
+    return TR_NONE;
+  }
+  if (from) {
+    t = tr_app(rd->c, tr_symbol(rd->c, RF_LIST_SYMBOL, (uint32_t)(nd->n - 1)), arg);
+    free(arg);
+    return t;
+  }
+  if (rd->binder && rf_is_list(nd, rd->binder)) {
+    if (nd->n != 2) rf_fail(rd, "a binder has one body", NULL);
+    else t = tr_lam(rd->c, arg[1]);
+  } else if (rd->binder && rf_is_list(nd, "@apply")) {
+    if (nd->n < 2) rf_fail(rd, "(@apply F T ...) needs F", NULL);
+    else t = tr_apply(rd->c, arg[1], arg + 2, (uint32_t)(nd->n - 2));
+  } else if (rd->binder && rf_is_list(nd, "@text")) {
+    if (nd->n != 2) rf_fail(rd, "(@text $V) takes one unknown", NULL);
+    else t = tr_text(rd->c, arg[1]);
+  } else {
+    t = tr_app(rd->c, tr_symbol(rd->c, RF_LIST_SYMBOL, (uint32_t)nd->n), arg);
+  }
+  free(arg);
+  if (t == TR_NONE) rf_fail(rd, "the step does not build this term", NULL);
+  return t;
+}
+
+/* A side of an order check: a term, or the sum (+ A B) of two. */
+static tr_term rf_guard_side(rf_reader *rd, const rf_node *nd) {
+  if (!nd->atom && nd->n == 3 && nd->item[0]->atom && strcmp(nd->item[0]->atom, "+") == 0) {
+    tr_term arg[2] = {rf_guard_side(rd, nd->item[1]), rf_guard_side(rd, nd->item[2])};
+    return rd->err ? TR_NONE : tr_app(rd->c, tr_symbol(rd->c, "+", 2), arg);
+  }
+  return rf_term(rd, nd);
+}
+
+#define RF_PUSH(arr, n, x) ((arr) = xrealloc((arr), ((n) + 1) * sizeof *(arr)), (arr)[(n)++] = (x))
+
+/* One reading of a rule form without a tail. */
+static bool rf_read_one(tr_ctx *c, const char *binder, const rf_node *nd, tc_rule_form *out, char **err) {
+  rf_reader rd = {.c = c, .binder = binder};
+  memset(out, 0, sizeof *out);
+  out->still = TR_NONE;
+  if (nd->n < 2 || !nd->item[1]->atom) {
+    *err = estrdup("a rule needs a name");
+    return false;
+  }
+  tc_pat *takes = NULL, *reads = NULL;
+  tc_make_pat *makes = NULL;
+  tr_eq *tells = NULL;
+  tr_guard *guards = NULL;
+  size_t ntakes = 0, nreads = 0, nmakes = 0, ntells = 0, nguards = 0;
+  uint32_t nfresh = 0;
+  for (size_t i = 2; i < nd->n && !rd.err; i++) {
+    const rf_node *cl = nd->item[i];
+    if (cl->atom || cl->n == 0 || !cl->item[0]->atom) {
+      rf_fail(&rd, "not a clause", NULL);
+      break;
+    }
+    const char *kw = cl->item[0]->atom;
+    if (cl->n == 1 && strcmp(kw, "open") == 0) { out->open = true; continue; }
+    if (cl->n == 1 && strcmp(kw, "freeze") == 0) { out->freeze = true; continue; }
+    if (cl->n == 1 && strcmp(kw, "general") == 0) { out->general = true; continue; }
+    if (cl->n == 2 && strcmp(kw, "still") == 0) { out->still = rf_term(&rd, cl->item[1]); continue; }
+    /* (symbol $x): the kind check; (name $x): the kind check and (absent (reserved $x)) */
+    if (cl->n == 2 && (strcmp(kw, "symbol") == 0 || strcmp(kw, "name") == 0)) {
+      tr_term x = rf_term(&rd, cl->item[1]);
+      if (rd.err) continue;
+      RF_PUSH(guards, nguards, ((tr_guard){.kind = TR_G_KIND, .a = x, .b = tr_const(c, "symbol")}));
+      if (kw[0] == 'n') {
+        tr_term fact[2] = {tr_const(c, "reserved"), x};
+        RF_PUSH(guards, nguards,
+                ((tr_guard){.kind = TR_G_NONE, .a = tr_app(c, tr_symbol(c, RF_LIST_SYMBOL, 2), fact)}));
+      }
+      continue;
+    }
+    /* (apart A B): the disequation (check (/= A B)) */
+    if (cl->n == 3 && strcmp(kw, "apart") == 0) {
+      tr_term a = rf_term(&rd, cl->item[1]), b = rf_term(&rd, cl->item[2]);
+      RF_PUSH(guards, nguards, ((tr_guard){.kind = TR_G_DIFFERENT, .a = a, .b = b}));
+      continue;
+    }
+    if (strcmp(kw, "new") == 0) {
+      for (size_t j = 1; j < cl->n; j++) {
+        tr_term x = rf_term(&rd, cl->item[j]);
+        RF_PUSH(tells, ntells, ((tr_eq){x, tr_fresh(c, nfresh++)}));
+      }
+      continue;
+    }
+    for (size_t j = 1; j < cl->n && !rd.err; j++) {
+      const rf_node *x = cl->item[j];
+      if (strcmp(kw, "take") == 0) RF_PUSH(takes, ntakes, ((tc_pat){0, rf_term(&rd, x)}));
+      else if (strcmp(kw, "read") == 0) RF_PUSH(reads, nreads, ((tc_pat){0, rf_term(&rd, x)}));
+      else if (strcmp(kw, "make") == 0) RF_PUSH(makes, nmakes, ((tc_make_pat){0, rf_term(&rd, x), 0}));
+      else if (strcmp(kw, "absent") == 0)
+        RF_PUSH(guards, nguards, ((tr_guard){.kind = TR_G_NONE, .a = rf_term(&rd, x)}));
+      else if (strcmp(kw, "tell") == 0 || strcmp(kw, "check") == 0) {
+        if (x->atom || x->n != 3 || !x->item[0]->atom) {
+          rf_fail(&rd, "expected (RELATION A B)", NULL);
+          break;
+        }
+        const char *rel = x->item[0]->atom;
+        bool order = strcmp(kw, "check") == 0 && rel[0] == '<';
+        tr_term a = order ? rf_guard_side(&rd, x->item[1]) : rf_term(&rd, x->item[1]);
+        tr_term b = order ? rf_guard_side(&rd, x->item[2]) : rf_term(&rd, x->item[2]);
+        if (strcmp(kw, "tell") == 0) {
+          if (strcmp(rel, "=") != 0) rf_fail(&rd, "a rule tells equations only", rel);
+          else RF_PUSH(tells, ntells, ((tr_eq){a, b}));
+        } else {
+          tr_guard_kind k = strcmp(rel, "=") == 0 ? TR_G_EQUAL : strcmp(rel, "/=") == 0 ? TR_G_DIFFERENT
+                          : strcmp(rel, "<") == 0 ? TR_G_LESS : strcmp(rel, "<=") == 0 ? TR_G_LE : (tr_guard_kind)-1;
+          if ((int)k < 0) rf_fail(&rd, "a check the step does not read", rel);
+          else RF_PUSH(guards, nguards, ((tr_guard){.kind = k, .a = a, .b = b}));
+        }
+      } else rf_fail(&rd, "a clause the step does not read", kw);
+    }
+  }
+  if (!rd.err && out->still != TR_NONE) {
+    while (out->still_read < nreads && reads[out->still_read].pattern != out->still) out->still_read++;
+    if (out->still_read == nreads) rf_fail(&rd, "(still P): P is one of the rule's read patterns", NULL);
+  }
+  if (rd.err) {
+    free(takes); free(reads); free(makes); free(tells); free(guards);
+    *err = rd.err;
+    return false;
+  }
+  tr_guard_ext *exts = xrealloc(NULL, (nguards ? nguards : 1) * sizeof *exts);
+  memset(exts, 0, (nguards ? nguards : 1) * sizeof *exts);
+  out->rule = (tc_rule){.name = estrdup(nd->item[1]->atom), .locals = rd.nlocals, .fresh = nfresh,
+                        .takes = takes, .ntakes = ntakes, .reads = reads, .nreads = nreads, .makes = makes,
+                        .nmakes = nmakes, .tells = tells, .ntells = ntells, .guards = guards,
+                        .guard_exts = exts, .nguards = nguards};
+  return true;
+}
+
+static bool rf_same(const rf_node *a, const rf_node *b) {
+  if (a->atom || b->atom) return a->atom && b->atom && strcmp(a->atom, b->atom) == 0;
+  if (a->n != b->n) return false;
+  for (size_t i = 0; i < a->n; i++)
+    if (!rf_same(a->item[i], b->item[i])) return false;
+  return true;
+}
+static bool rf_has_tail(const rf_node *nd) {
+  return !nd->atom && nd->n >= 2 && nd->item[nd->n - 2]->atom && strcmp(nd->item[nd->n - 2]->atom, ".") == 0 &&
+         nd->item[nd->n - 1]->atom && nd->item[nd->n - 1]->atom[0] == '$';
+}
+static const rf_node *rf_find_tail(const rf_node *nd) {
+  if (nd->atom) return NULL;
+  if (rf_has_tail(nd)) return nd;
+  for (size_t i = 0; i < nd->n; i++) {
+    const rf_node *f = rf_find_tail(nd->item[i]);
+    if (f) return f;
+  }
+  return NULL;
+}
+/* nd with every list equal to `tailed` replaced by `tuple`, and every other `var` by `list` */
+static rf_node *rf_with_length(rf_pool *pool, const rf_node *nd, const rf_node *tailed, rf_node *tuple,
+                               const char *var, rf_node *list) {
+  if (!nd->atom && rf_same(nd, tailed)) return tuple;
+  if (nd->atom) return strcmp(nd->atom, var) == 0 ? list : (rf_node *)nd;
+  rf_node *out = rf_keep(pool, rf_list(nd->n));
+  for (size_t i = 0; i < nd->n; i++) out->item[i] = rf_with_length(pool, nd->item[i], tailed, tuple, var, list);
+  return out;
+}
+static void rf_of_length(rf_pool *pool, const rf_node *tailed, size_t k, const char *tag, rf_node **tuple,
+                         rf_node **list) {
+  size_t fixed = tailed->n - 2;
+  char name[160];
+  /* no fixed items, length 0: the atom (), as this parser reads `()` (Lean's ofLength: the empty list); both read as () */
+  *tuple = fixed + k == 0 ? rf_keep(pool, rf_atom("()")) : rf_keep(pool, rf_list(fixed + k));
+  *list = rf_keep(pool, rf_atom("end"));
+  for (size_t i = 0; i < fixed; i++) (*tuple)->item[i] = tailed->item[i];
+  for (size_t i = k; i-- > 0;) {
+    snprintf(name, sizeof name, "%s%s.%zu", tailed->item[tailed->n - 1]->atom, tag, i + 1);
+    rf_node *x = rf_keep(pool, rf_atom(name)), *cell = rf_keep(pool, rf_list(3));
+    (*tuple)->item[fixed + i] = x;
+    cell->item[0] = rf_keep(pool, rf_atom("more"));
+    cell->item[1] = x;
+    cell->item[2] = *list;
+    *list = cell;
+  }
+}
+
+typedef struct { tc_rule_form *v; size_t n, cap; } rf_forms;
+
+static bool rf_read_lengths(tr_ctx *c, const char *binder, rf_pool *pool, const rf_node *nd, unsigned *serial,
+                            rf_forms *forms, char **err) {
+  /* in (check ... (/= A B) ...) a tail means every length: one check for each */
+  for (size_t i = 2; i < nd->n; i++) {
+    const rf_node *cl = nd->item[i];
+    if (!rf_is_list(cl, "check")) continue;
+    for (size_t j = 1; j < cl->n; j++) {
+      const rf_node *tailed = rf_is_list(cl->item[j], "/=") ? rf_find_tail(cl->item[j]) : NULL;
+      if (!tailed) continue;
+      rf_node *check = rf_keep(pool, rf_list(cl->n - 1 + TC_MAX_REST + 1));
+      rf_node *rule = rf_keep(pool, rf_list(nd->n));
+      char tag[32];
+      size_t at = 0;
+      snprintf(tag, sizeof tag, "~%u", ++*serial);
+      for (size_t x = 0; x < cl->n; x++) {
+        if (x != j) { check->item[at++] = cl->item[x]; continue; }
+        for (size_t k = 0; k <= TC_MAX_REST; k++) {
+          rf_node *tuple, *list;
+          rf_of_length(pool, tailed, k, tag, &tuple, &list);
+          check->item[at++] = rf_with_length(pool, cl->item[j], tailed, tuple, tailed->item[tailed->n - 1]->atom, list);
+        }
+      }
+      check->n = at;
+      for (size_t x = 0; x < nd->n; x++) rule->item[x] = x == i ? check : nd->item[x];
+      return rf_read_lengths(c, binder, pool, rule, serial, forms, err);
+    }
+  }
+  const rf_node *tailed = rf_find_tail(nd);
+  if (!tailed) {
+    tc_rule_form f;
+    if (!rf_read_one(c, binder, nd, &f, err)) return false;
+    EGROW(forms->v, forms->n, forms->cap);
+    forms->v[forms->n++] = f;
+    return true;
+  }
+  for (size_t k = 0; k <= TC_MAX_REST; k++) {
+    rf_node *tuple, *list;
+    rf_of_length(pool, tailed, k, "", &tuple, &list);
+    if (!rf_read_lengths(c, binder, pool, rf_with_length(pool, nd, tailed, tuple, tailed->item[tailed->n - 1]->atom, list),
+                         serial, forms, err))
+      return false;
+  }
+  return true;
+}
+
+void tc_rule_forms_free(tc_rule_form *forms, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    free((void *)forms[i].rule.name);
+    free((void *)forms[i].rule.takes);
+    free((void *)forms[i].rule.reads);
+    free((void *)forms[i].rule.makes);
+    free((void *)forms[i].rule.tells);
+    free((void *)forms[i].rule.guards);
+    free((void *)forms[i].rule.guard_exts);
+  }
+  free(forms);
+}
+
+tr_term tc_read_tuple(tr_ctx *ctx, const char *binder, const char *text, uint32_t *nlocals, char **err) {
+  rf_node *nd = rf_of_text(text);
+  if (!nd) {
+    if (err) *err = estrdup("no term");
+    return TR_NONE;
+  }
+  rf_pool pool = {0};
+  rf_keep_tree(&pool, nd);
+  rf_reader rd = {.c = ctx, .binder = binder};
+  tr_term t = rf_term(&rd, nd);
+  rf_pool_free(&pool);
+  if (rd.err) {
+    if (err) *err = rd.err;
+    else free(rd.err);
+    return TR_NONE;
+  }
+  if (nlocals) *nlocals = rd.nlocals;
+  return t;
+}
+
+size_t tc_read_rule(tr_ctx *ctx, const char *binder, const char *text, tc_rule_form **out, char **err) {
+  char *msg = NULL;
+  *out = NULL;
+  rf_node *nd = rf_of_text(text);
+  if (!nd || !rf_is_list(nd, "rule")) {
+    if (nd) {
+      rf_pool p0 = {0};
+      rf_keep_tree(&p0, nd);
+      rf_pool_free(&p0);
+    }
+    if (err) *err = estrdup("not a (rule ...) form");
+    return 0;
+  }
+  rf_pool pool = {0};
+  rf_keep_tree(&pool, nd);
+  rf_forms forms = {0};
+  unsigned serial = 0;
+  bool ok = rf_read_lengths(ctx, binder, &pool, nd, &serial, &forms, &msg);
+  rf_pool_free(&pool);
+  if (!ok) {
+    tc_rule_forms_free(forms.v, forms.n);
+    if (err) *err = msg;
+    else free(msg);
+    return 0;
+  }
+  *out = forms.v;
+  return forms.n;
+}
+
+/* ---- Declaring (TCalcSpec/Notation.lean, declare) ---- */
+
+static tr_term paramize(tr_ctx *c, tr_term t, char *const *ps, uint32_t np) {
+  tr_kind k = tr_term_kind(c, t);
+  if (k == TR_LAM) return tr_lam(c, paramize(c, tr_term_arg(c, t, 0), ps, np));
+  if (k != TR_APP) return t;
+  uint32_t n = tr_term_arity(c, t), sym = tr_term_symbol(c, t);
+  if (n == 0) {
+    const char *nm = tr_symbol_name(c, sym);
+    for (uint32_t i = 0; i < np; i++)
+      if (strcmp(nm, ps[i]) == 0) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "@param %u", i);
+        return tr_const(c, buf);
+      }
+    return t;
+  }
+  tr_term *buf = xrealloc(NULL, n * sizeof *buf);
+  for (uint32_t i = 0; i < n; i++) buf[i] = paramize(c, tr_term_arg(c, t, i), ps, np);
+  tr_term out = tr_app(c, sym, buf);
+  free(buf);
+  return out;
+}
+
+static bool mentions(tr_ctx *c, tr_term t, const char *f, uint32_t k) {
+  tr_kind kd = tr_term_kind(c, t);
+  if (kd == TR_LAM) return mentions(c, tr_term_arg(c, t, 0), f, k);
+  if (kd != TR_APP) return false;
+  uint32_t n = tr_term_arity(c, t);
+  if (n == k && strcmp(tr_symbol_name(c, tr_term_symbol(c, t)), f) == 0) return true;
+  for (uint32_t i = 0; i < n; i++)
+    if (mentions(c, tr_term_arg(c, t, i), f, k)) return true;
+  return false;
+}
+
+static bool bare_param(tr_ctx *c, tr_term t) {
+  uint32_t i;
+  return tr_term_kind(c, t) == TR_APP && tr_term_arity(c, t) == 0 &&
+         param_idx(tr_symbol_name(c, tr_term_symbol(c, t)), &i);
+}
+
+/* (b): the two expansions' forms agree wherever neither has a parameter (an over-approximation). */
+static bool may_overlap(tr_ctx *c, tr_term a, tr_term b, uint32_t *fuel) {
+  if (*fuel == 0) return true;
+  (*fuel)--;
+  if (bare_param(c, a) || bare_param(c, b)) return true;
+  tr_kind ka = tr_term_kind(c, a), kb = tr_term_kind(c, b);
+  if (ka == TR_LAM && kb == TR_LAM) return may_overlap(c, tr_term_arg(c, a, 0), tr_term_arg(c, b, 0), fuel);
+  if (ka == TR_APP && kb == TR_APP) {
+    uint32_t n = tr_term_arity(c, a);
+    if (n != tr_term_arity(c, b) ||
+        strcmp(tr_symbol_name(c, tr_term_symbol(c, a)), tr_symbol_name(c, tr_term_symbol(c, b))) != 0)
+      return false;
+    for (uint32_t i = 0; i < n; i++)
+      if (!may_overlap(c, tr_term_arg(c, a, i), tr_term_arg(c, b, i), fuel)) return false;
+    return true;
+  }
+  return a == b;
+}
+
+static bool reserved_head(tr_ctx *c, const char *h) {
+  if (!*h || strcmp(h, "lam") == 0 || strcmp(h, "notation") == 0 || strcmp(h, ",") == 0 || h[0] == '@' || dot_sym(h))
+    return true;
+  tr_term t = atom_term(c, h, strlen(h));
+  return !(tr_term_kind(c, t) == TR_APP && tr_term_arity(c, t) == 0 && strcmp(tr_symbol_name(c, tr_term_symbol(c, t)), h) == 0);
+}
+
+/* An index of t below `depth` binders that points outside t. */
+static bool has_loose(tr_ctx *ctx, tr_term t, uint64_t depth) {
+  switch (tr_term_kind(ctx, t)) {
+  case TR_BVAR: return tr_bvar_index(ctx, t) >= depth;
+  case TR_LAM: return has_loose(ctx, tr_term_arg(ctx, t, 0), depth + 1);
+  case TR_APP:
+    for (uint32_t i = 0; i < tr_term_arity(ctx, t); i++)
+      if (has_loose(ctx, tr_term_arg(ctx, t, i), depth)) return true;
+    return false;
+  default: return false;
+  }
+}
+
+bool tc_declare_notation(tr_ctx *ctx, tc_notations *nots, const char *text, const char **why) {
+  *why = "malformed";
+  tc_sx *x = sx_of_text(ctx, text);
+  if (!x) return false;
+  bool ok = false;
+  char **ps = NULL;
+  uint32_t np = 0;
+  const char *head = NULL;
+  if (x->kind != 2 || strcmp(x->text, "notation") != 0 || x->n != 2) goto out;
+  const tc_sx *lhs = x->args[0], *rhs = x->args[1];
+  if (lhs->kind == 0) head = lhs->text;
+  else if (lhs->kind == 2) {
+    head = lhs->text;
+    ps = xrealloc(NULL, (lhs->n + 1) * sizeof *ps);
+    for (uint32_t i = 0; i < lhs->n; i++) {
+      const tc_sx *a = lhs->args[i];
+      if (a->kind != 0 || a->len < 2 || a->text[0] != '$' || is_unknown_tok(ctx, a->text)) goto out;
+      for (uint32_t j = 0; j < np; j++)
+        if (strcmp(ps[j], a->text) == 0) goto out;
+      ps[np++] = a->text;
+    }
+  } else goto out;
+  if (reserved_head(ctx, head)) {
+    *why = "reserved";
+    goto out;
+  }
+  if (find_notation(nots, head, np)) {
+    *why = "duplicate";
+    goto out;
+  }
+  name_env env = {0};
+  tr_term t = read_sx(ctx, nots, &env, rhs);
+  free(env.v);
+  if (t == TR_NONE) {
+    *why = "unread";
+    goto out;
+  }
+  /* an index no binder of the expansion binds would capture a binder where it is used (w11 NC-4) */
+  if (has_loose(ctx, t, 0)) {
+    *why = "loose";
+    goto out;
+  }
+  tr_term body = paramize(ctx, t, ps, np);
+  bool params_ok = !bare_param(ctx, body);
+  for (uint32_t i = 0; params_ok && i < np; i++) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "@param %u", i);
+    params_ok = mentions(ctx, body, buf, 0);
+  }
+  if (!params_ok) {
+    *why = "params";
+    goto out;
+  }
+  bool cyc = mentions(ctx, body, head, np);
+  for (size_t i = 0; !cyc && i < nots->n; i++)
+    cyc = mentions(ctx, body, nots->v[i].head, nots->v[i].arity) || mentions(ctx, nots->v[i].body, head, np);
+  if (cyc) {
+    *why = "cycle";
+    goto out;
+  }
+  for (size_t i = 0; i < nots->n; i++) {
+    uint32_t fuel = 100000;
+    if (may_overlap(ctx, nots->v[i].body, body, &fuel)) {
+      *why = "overlap";
+      goto out;
+    }
+  }
+  EGROW(nots->v, nots->n, nots->cap);
+  nots->v[nots->n].head = estrdup(head);
+  nots->v[nots->n].arity = np;
+  nots->v[nots->n].body = body;
+  nots->n++;
+  ok = true;
+  *why = NULL;
+out:
+  free(ps);
+  sx_free(x);
+  return ok;
+}
+
+void tc_notations_free(tc_notations *nots) {
+  for (size_t i = 0; i < nots->n; i++) free(nots->v[i].head);
+  free(nots->v);
+  nots->v = NULL;
+  nots->n = nots->cap = 0;
+}
+
+/* ---- Printing in notation mode (TCalcSpec/Notation.lean, printSx) ---- */
+
+/* The term with every index below e absent and the others moved e in, below c binders of its own. */
+static tr_term unlift_up(tr_ctx *c, tr_term t, uint32_t e, uint32_t cut) {
+  tr_kind k = tr_term_kind(c, t);
+  if (k == TR_BVAR) {
+    uint64_t i = tr_bvar_index(c, t);
+    if (i < cut) return t;
+    if (i < (uint64_t)cut + e) return TR_NONE;
+    return tr_bvar(c, i - e);
+  }
+  if (k == TR_LAM) {
+    tr_term b = unlift_up(c, tr_term_arg(c, t, 0), e, cut + 1);
+    return b == TR_NONE ? TR_NONE : tr_lam(c, b);
+  }
+  if (k != TR_APP) return t;
+  uint32_t n = tr_term_arity(c, t);
+  if (n == 0) return t;
+  tr_term *buf = xrealloc(NULL, n * sizeof *buf);
+  for (uint32_t i = 0; i < n; i++) {
+    buf[i] = unlift_up(c, tr_term_arg(c, t, i), e, cut);
+    if (buf[i] == TR_NONE) {
+      free(buf);
+      return TR_NONE;
+    }
+  }
+  tr_term out = tr_app(c, tr_term_symbol(c, t), buf);
+  free(buf);
+  return out;
+}
+
+static bool match_body(tr_ctx *c, tr_term p, tr_term t, uint32_t e, tr_term *sigma, uint32_t ns) {
+  tr_kind kp = tr_term_kind(c, p);
+  if (kp == TR_APP && tr_term_arity(c, p) == 0) {
+    uint32_t i;
+    if (param_idx(tr_symbol_name(c, tr_term_symbol(c, p)), &i) && i < ns) {
+      tr_term u = unlift_up(c, t, e, 0);
+      if (u == TR_NONE) return false;
+      if (sigma[i] == TR_NONE) sigma[i] = u;
+      return sigma[i] == u;
+    }
+    return t == p;
+  }
+  if (kp == TR_APP) {
+    if (tr_term_kind(c, t) != TR_APP || tr_term_symbol(c, t) != tr_term_symbol(c, p) ||
+        tr_term_arity(c, t) != tr_term_arity(c, p))
+      return false;
+    for (uint32_t i = 0; i < tr_term_arity(c, p); i++)
+      if (!match_body(c, tr_term_arg(c, p, i), tr_term_arg(c, t, i), e, sigma, ns)) return false;
+    return true;
+  }
+  if (kp == TR_LAM)
+    return tr_term_kind(c, t) == TR_LAM && match_body(c, tr_term_arg(c, p, 0), tr_term_arg(c, t, 0), e + 1, sigma, ns);
+  return t == p;
+}
+
+static void atoms_of(tr_ctx *c, tr_term t, name_env *out) {
+  tr_kind k = tr_term_kind(c, t);
+  if (k == TR_LAM) {
+    atoms_of(c, tr_term_arg(c, t, 0), out);
+    return;
+  }
+  if (k != TR_APP) return;
+  uint32_t n = tr_term_arity(c, t);
+  if (n == 0) {
+    EGROW(out->v, out->n, out->cap);
+    out->v[out->n++] = tr_symbol_name(c, tr_term_symbol(c, t));
+    return;
+  }
+  for (uint32_t i = 0; i < n; i++) atoms_of(c, tr_term_arg(c, t, i), out);
+}
+
+static bool env_has(const name_env *a, const char *s) {
+  for (uint32_t i = 0; i < a->n; i++)
+    if (strcmp(a->v[i], s) == 0) return true;
+  return false;
+}
+
+/* Whether print_n writes t as a list or a string literal, not a token: a notation of arity above 0
+ * folds it, or it is a binder, an application with arguments, the empty tuple or a string. A generic
+ * tuple whose first element is so written is written without its `,` (TCalcSpec/Text.lean, sxTokens). */
+static bool written_as_list_n(tr_ctx *c, const tc_notations *nots, tr_term t) {
+  for (size_t ni = 0; nots && ni < nots->n; ni++) {
+    const tc_notation *nt = &nots->v[ni];
+    tr_term sig_small[8];
+    tr_term *sigma = nt->arity <= 8 ? sig_small : xrealloc(NULL, nt->arity * sizeof *sigma);
+    for (uint32_t i = 0; i < nt->arity; i++) sigma[i] = TR_NONE;
+    bool m = match_body(c, nt->body, t, 0, sigma, nt->arity);
+    for (uint32_t i = 0; m && i < nt->arity; i++) m = sigma[i] != TR_NONE;
+    if (sigma != sig_small) free(sigma);
+    if (m) return nt->arity > 0;
+  }
+  tr_kind k = tr_term_kind(c, t);
+  if (k == TR_LAM || k == TR_STRING) return true;
+  return k == TR_APP && (tr_term_arity(c, t) > 0 || strcmp(tr_symbol_name(c, tr_term_symbol(c, t)), ",") == 0);
+}
+
+static bool written_as_list(const tr_ctx *c, tr_term t) {
+  tr_kind k = tr_term_kind(c, t);
+  if (k == TR_LAM || k == TR_STRING) return true;
+  return k == TR_APP && (tr_term_arity(c, t) > 0 || strcmp(tr_symbol_name(c, tr_term_symbol(c, t)), ",") == 0);
+}
+
+static void print_n(FILE *out, tr_ctx *c, const tc_notations *nots, name_env *env, tr_term t) {
+  for (size_t ni = 0; nots && ni < nots->n; ni++) {
+    const tc_notation *nt = &nots->v[ni];
+    tr_term sig_small[8];
+    tr_term *sigma = nt->arity <= 8 ? sig_small : xrealloc(NULL, nt->arity * sizeof *sigma);
+    for (uint32_t i = 0; i < nt->arity; i++) sigma[i] = TR_NONE;
+    bool m = match_body(c, nt->body, t, 0, sigma, nt->arity);
+    for (uint32_t i = 0; m && i < nt->arity; i++) m = sigma[i] != TR_NONE;
+    if (m) {
+      if (nt->arity == 0) fputs(nt->head, out);
+      else {
+        fprintf(out, "(%s", nt->head);
+        for (uint32_t i = 0; i < nt->arity; i++) {
+          fputc(' ', out);
+          print_n(out, c, nots, env, sigma[i]);
+        }
+        fputc(')', out);
+      }
+      if (sigma != sig_small) free(sigma);
+      return;
+    }
+    if (sigma != sig_small) free(sigma);
+  }
+  tr_kind k = tr_term_kind(c, t);
+  if (k == TR_LAM) {
+    tr_term b = tr_term_arg(c, t, 0);
+    name_env avoid = {0};
+    for (uint32_t i = 0; i < env->n; i++) {
+      EGROW(avoid.v, avoid.n, avoid.cap);
+      avoid.v[avoid.n++] = env->v[i];
+    }
+    atoms_of(c, b, &avoid);
+    for (size_t ni = 0; nots && ni < nots->n; ni++)
+      if (nots->v[ni].arity == 0) {
+        EGROW(avoid.v, avoid.n, avoid.cap);
+        avoid.v[avoid.n++] = nots->v[ni].head;
+      }
+    char *nm;
+    if (!env_has(&avoid, "x")) nm = estrdup("x");
+    else if (!env_has(&avoid, "y")) nm = estrdup("y");
+    else if (!env_has(&avoid, "z")) nm = estrdup("z");
+    else {
+      /* longer, in characters, than every name to avoid, as Notation.freshName counts (w11 NC-5) */
+      size_t mx = 0;
+      for (uint32_t i = 0; i < avoid.n; i++) {
+        size_t chars = 0;
+        for (const unsigned char *q = (const unsigned char *)avoid.v[i]; *q; q++) chars += (*q & 0xC0) != 0x80;
+        if (chars > mx) mx = chars;
+      }
+      nm = xrealloc(NULL, mx + 2);
+      memset(nm, 'x', mx + 1);
+      nm[mx + 1] = '\0';
+    }
+    free(avoid.v);
+    fprintf(out, "(%s. ", nm);
+    EGROW(env->v, env->n, env->cap);
+    env->v[env->n++] = nm;
+    print_n(out, c, nots, env, b);
+    env->n--;
+    free(nm);
+    fputc(')', out);
+    return;
+  }
+  if (k == TR_BVAR) {
+    uint64_t i = tr_bvar_index(c, t);
+    if (i < env->n && env->v[env->n - 1 - i][0]) {
+      fputs(env->v[env->n - 1 - i], out);
+      return;
+    }
+    tc_print_sexpr(out, c, t);
+    return;
+  }
+  if (k == TR_APP) {
+    uint32_t n = tr_term_arity(c, t);
+    const char *nm = tr_symbol_name(c, tr_term_symbol(c, t));
+    if (strcmp(nm, ",") == 0 && (n == 0 || written_as_list_n(c, nots, tr_term_arg(c, t, 0)))) {
+      /* the empty tuple (,), or a tuple written without its marker */
+      fputs(n == 0 ? "(," : "(", out);
+      for (uint32_t i = 0; i < n; i++) {
+        if (i) fputc(' ', out);
+        print_n(out, c, nots, env, tr_term_arg(c, t, i));
+      }
+      fputc(')', out);
+      return;
+    }
+    if (n == 0) {
+      fputs(nm, out);
+      return;
+    }
+    uint32_t first = 0;
+    if (strcmp(nm, "@apply") == 0 && n >= 2) {
+      tr_kind hk = tr_term_kind(c, tr_term_arg(c, t, 0));
+      if (hk == TR_VAR || hk == TR_LOCAL) {
+        fputc('(', out);
+        tc_print_sexpr(out, c, tr_term_arg(c, t, 0));
+        first = 1;
+      }
+    }
+    if (!first) fprintf(out, "(%s", nm);
+    for (uint32_t i = first; i < n; i++) {
+      fputc(' ', out);
+      print_n(out, c, nots, env, tr_term_arg(c, t, i));
+    }
+    fputc(')', out);
+    return;
+  }
+  tc_print_sexpr(out, c, t);
+}
+
+void tc_print_sexpr_n(FILE *out, tr_ctx *ctx, const tc_notations *nots, tr_term t) {
+  name_env env = {0};
+  print_n(out, ctx, nots, &env, t);
+  free(env.v);
 }
 
 void tc_print_sexpr(FILE *out, const tr_ctx *c, tr_term t) {
   switch (tr_term_kind(c, t)) {
   case TR_CODE: fprintf(out, "%lld", (long long)tr_term_code(c, t)); return;
+  case TR_BIGNAT: {
+    size_t len = 0;
+    const char *d = tr_term_bignum(c, t, &len);
+    fwrite(d, 1, len, out);
+    return;
+  }
   case TR_NAME: fprintf(out, "@%u", tr_term_index(c, t)); return;
   case TR_VAR: fprintf(out, "?%u", tr_term_index(c, t)); return;
   case TR_LOCAL: fprintf(out, "$%u", tr_term_index(c, t)); return;
@@ -188,6 +1184,16 @@ void tc_print_sexpr(FILE *out, const tr_ctx *c, tr_term t) {
   case TR_APP: {
     uint32_t n = tr_term_arity(c, t);
     const char *nm = tr_symbol_name(c, tr_term_symbol(c, t));
+    if (strcmp(nm, ",") == 0 && (n == 0 || written_as_list(c, tr_term_arg(c, t, 0)))) {
+      /* the empty tuple (,), or a tuple written without its marker (TCalcSpec/Text.lean, sxTokens) */
+      fputs(n == 0 ? "(," : "(", out);
+      for (uint32_t i = 0; i < n; i++) {
+        if (i) fputc(' ', out);
+        tc_print_sexpr(out, c, tr_term_arg(c, t, i));
+      }
+      fputc(')', out);
+      return;
+    }
     if (n == 0) {
       fputs(nm, out);
       return;
@@ -423,9 +1429,10 @@ static void occ_map_del(tc_occ_map *m, tr_occ id) {
   }
 }
 
+/* (@apply F T ...) and (@text V): what such a term stands for is known only at a solution. */
 static bool is_apply_sym(const tr_ctx *c, uint32_t sym) {
   const char *nm = tr_symbol_name(c, sym);
-  return nm && nm[0] == '@' && strcmp(nm, "@apply") == 0;
+  return nm && nm[0] == '@' && (strcmp(nm, "@apply") == 0 || strcmp(nm, "@text") == 0);
 }
 
 static bool term_top_is_open(const tr_ctx *c, tr_term t) {
@@ -492,11 +1499,11 @@ static void tc_index_free(tc_index *idx) {
   memset(idx, 0, sizeof *idx);
 }
 
-static uint32_t tc_index_add_occurrence(tc_index *idx, tr_index_occurrence occurrence) {
-  tr_occ id = occurrence.id;
-  tr_term lbl = occurrence.label;
-  uint32_t sp = occurrence.space;
-  uint32_t sl = occurrence.schema;
+static uint32_t tc_index_add_row(tc_index *idx, tr_index_row row) {
+  tr_occ id = row.id;
+  tr_term lbl = row.label;
+  uint32_t sp = row.space;
+  uint32_t sl = row.schema;
   uint32_t existing = occ_map_find(&idx->occ_map, id);
   if (existing != TC_BID_NONE) return existing;
   idx_register_space(idx, sp);
@@ -533,8 +1540,8 @@ static uint32_t tc_index_add_occurrence(tc_index *idx, tr_index_occurrence occur
   return eidx;
 }
 
-static void tc_index_add_visited(void *env, tr_index_occurrence occurrence) {
-  tc_index_add_occurrence(env, occurrence);
+static void tc_index_add_visited(void *env, tr_index_row row) {
+  tc_index_add_row(env, row);
 }
 
 static void tc_index_remove(tc_index *idx, tr_occ id) {
@@ -568,7 +1575,7 @@ static void tc_index_remove(tc_index *idx, tr_occ id) {
 
 static void tc_index_build(tc_index *idx, const tr_state *s) {
   tc_index_init(idx, tr_state_ctx(s));
-  tr_visit_index_occurrences(s, tc_index_add_visited, idx);
+  tr_visit_index_rows(s, tc_index_add_visited, idx);
 }
 
 /* Instantiate a pattern node through current bound locals + state frame bindings. */
@@ -703,14 +1710,18 @@ static void tc_index_plan(const tc_index *idx, const tr_state *s, uint32_t sp,
 /* Sound structural pre-match between a rule leg pattern and a candidate occurrence label.
  * Binds unbound locals ONLY to completely ground subterms so backtracking is O(bindings)
  * and no valid match (including open frame vars, stored schemas, or Miller patterns) can
- * ever be pruned. */
-static bool leg_prematch(const tr_state *s, tr_term pat, tr_term lbl, uint32_t schema_locals,
-                         tr_term *loc_bind, uint32_t nlocals,
-                         uint32_t *loc_trail, size_t *loc_ntrail, int depth) {
+ * ever be pruned. `under` counts the binders of the pattern around `pat`. An unknown below a
+ * binder stands for a term from outside it: its value is the label's subterm lowered, which is
+ * that subterm only when no index of it points past the binder, so below a binder an unknown
+ * is neither bound here nor compared. */
+static bool leg_prematch_at(const tr_state *s, tr_term pat, tr_term lbl, uint32_t schema_locals,
+                            tr_term *loc_bind, uint32_t nlocals,
+                            uint32_t *loc_trail, size_t *loc_ntrail, int depth, int under) {
   if (depth > 16 || pat == TR_NONE || lbl == TR_NONE) return true;
   const tr_ctx *c = tr_state_ctx(s);
   tr_kind pk = tr_term_kind(c, pat);
   if (pk == TR_LOCAL) {
+    if (under > 0) return true;
     uint32_t i = tr_term_index(c, pat);
     if (i < nlocals) {
       if (loc_bind[i] != TR_NONE) {
@@ -728,6 +1739,7 @@ static bool leg_prematch(const tr_state *s, tr_term pat, tr_term lbl, uint32_t s
     }
   }
   if (pk == TR_VAR) {
+    if (under > 0) return true;
     pat = tr_resolve(s, pat);
     pk = tr_term_kind(c, pat);
     if (pk == TR_VAR) return true;
@@ -742,20 +1754,21 @@ static bool leg_prematch(const tr_state *s, tr_term pat, tr_term lbl, uint32_t s
   if (pk != lk) return false;
   switch (pk) {
   case TR_CODE:
+  case TR_BIGNAT:
   case TR_STRING:
   case TR_NAME:
   case TR_BVAR:
     return pat == lbl;
   case TR_LAM:
-    return leg_prematch(s, tr_term_arg(c, pat, 0), tr_term_arg(c, lbl, 0), schema_locals,
-                        loc_bind, nlocals, loc_trail, loc_ntrail, depth + 1);
+    return leg_prematch_at(s, tr_term_arg(c, pat, 0), tr_term_arg(c, lbl, 0), schema_locals,
+                           loc_bind, nlocals, loc_trail, loc_ntrail, depth + 1, under + 1);
   case TR_APP: {
     uint32_t sym = tr_term_symbol(c, pat);
     uint32_t n = tr_term_arity(c, pat);
     if (sym != tr_term_symbol(c, lbl) || n != tr_term_arity(c, lbl)) return false;
     for (uint32_t i = 0; i < n; i++) {
-      if (!leg_prematch(s, tr_term_arg(c, pat, i), tr_term_arg(c, lbl, i), schema_locals,
-                        loc_bind, nlocals, loc_trail, loc_ntrail, depth + 1))
+      if (!leg_prematch_at(s, tr_term_arg(c, pat, i), tr_term_arg(c, lbl, i), schema_locals,
+                           loc_bind, nlocals, loc_trail, loc_ntrail, depth + 1, under))
         return false;
     }
     return true;
@@ -763,6 +1776,12 @@ static bool leg_prematch(const tr_state *s, tr_term pat, tr_term lbl, uint32_t s
   default:
     return true;
   }
+}
+
+static bool leg_prematch(const tr_state *s, tr_term pat, tr_term lbl, uint32_t schema_locals,
+                         tr_term *loc_bind, uint32_t nlocals,
+                         uint32_t *loc_trail, size_t *loc_ntrail, int depth) {
+  return leg_prematch_at(s, pat, lbl, schema_locals, loc_bind, nlocals, loc_trail, loc_ntrail, depth, 0);
 }
 
 void tc_match_list_free(tc_match_list *list) {
@@ -860,7 +1879,7 @@ static void try_rule_instance(match_ctx *mc) {
       mc->ignore_guards ? NULL : r->guards, mc->ignore_guards ? 0 : r->nguards};
   tr_firing_ext ext = {
       make_spaces, mc->ignore_guards ? NULL : r->guard_exts, r->ask_cut, NULL, NULL, false, 0,
-      r->grade == 0.0 ? 1.0 : r->grade, false, NULL, NULL};
+      r->grade == 0.0 ? 1.0 : r->grade, false, NULL, NULL, false};
 
   /* WAM trail-only admission check: ZERO state cloning on candidates! */
   if (tr_admits_ext(mc->work, &f, &ext, NULL) == TR_ADMITTED) {
@@ -1271,7 +2290,7 @@ static tr_verdict try_bag_firing_verdict(tr_state *s, const tc_program *prog,
     tr_firing_ext ext = {
         make_spaces, gi ? guard_exts : NULL,
         all_before_tells ? TR_ASK_BEFORE_TELLS : TR_ASK_AFTER_TELLS,
-        NULL, NULL, has_budget, budget, grade, allow_read_of_taken, NULL, NULL};
+        NULL, NULL, has_budget, budget, grade, allow_read_of_taken, NULL, NULL, false};
     tr_result res = {0};
     res.made = made_ids;
     v = commit ? tr_fire_ext(s, &f, &ext, &res) : tr_admits_ext(s, &f, &ext, NULL);
@@ -1928,6 +2947,7 @@ static void init_rule_meta(tc_session *sess) {
       case TR_G_DIFFERENT:
       case TR_G_LESS:
       case TR_G_LE:
+      case TR_G_KIND:
         rm->has_frame_dep = true;
         break;
       }
@@ -2077,9 +3097,9 @@ static void session_apply_delta(tc_session *sess, const tc_step_delta *d) {
   uint32_t *live_added_eidx = d->nadded ? xrealloc(NULL, d->nadded * sizeof *live_added_eidx) : NULL;
   size_t nlive_added = 0;
   for (size_t i = 0; i < d->nadded; i++) {
-    tr_index_occurrence occurrence;
-    if (tr_read_index_occurrence(sess->s, d->added_ids[i], &occurrence))
-      live_added_eidx[nlive_added++] = tc_index_add_occurrence(&sess->idx, occurrence);
+    tr_index_row row;
+    if (tr_read_index_row(sess->s, d->added_ids[i], &row))
+      live_added_eidx[nlive_added++] = tc_index_add_row(&sess->idx, row);
   }
 
   size_t nr = sess->prog->nrules;
@@ -2300,7 +3320,7 @@ tr_verdict tc_commit_proposal(tr_state *live, const tc_snapshot *snap,
       prop->makes, prop->nmakes, prop->tells, prop->ntells, prop->apart, prop->napart,
       gs, nguards};
   tr_firing_ext ext = {
-      make_spaces, gxs, prop->ask_cut, NULL, NULL, false, 0, 1.0, false, NULL, NULL};
+      make_spaces, gxs, prop->ask_cut, NULL, NULL, false, 0, 1.0, false, NULL, NULL, false};
   tr_verdict v = commit ? tr_fire_ext(live, &f, &ext, NULL) : tr_admits_ext(live, &f, &ext, NULL);
   free(gs);
   free(gxs);

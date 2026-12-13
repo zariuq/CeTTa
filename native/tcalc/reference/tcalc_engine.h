@@ -29,6 +29,28 @@ tr_term tc_parse_sexpr(tr_ctx *ctx, const char *text);
 void    tc_print_sexpr(FILE *out, const tr_ctx *ctx, tr_term t);
 
 /* ---------------------------------------------------------------------------------------------
+ * Notation (TCalcSpec/Notation.lean). The reader reads (x. body) as a binder binding x,
+ * ($P a ...) as (@apply $P a ...), and a declared notation's head with its arguments as its
+ * expansion; a symbol ending in a dot that is not a binder head of one argument has no reading
+ * (TR_NONE). A declaration (notation HEAD RHS) or (notation (HEAD $p ...) RHS) is refused unless
+ * every parameter occurs in the expansion, it overlaps no other, and it uses only earlier notations,
+ * none as a plain symbol. The notation printer folds expansions back and names binders.
+ * ------------------------------------------------------------------------------------------- */
+typedef struct {
+  char    *head;
+  uint32_t arity;
+  tr_term  body;
+} tc_notation;
+typedef struct {
+  tc_notation *v;
+  size_t       n, cap;
+} tc_notations;
+tr_term tc_parse_sexpr_n(tr_ctx *ctx, const tc_notations *nots, const char *text);
+bool    tc_declare_notation(tr_ctx *ctx, tc_notations *nots, const char *text, const char **why);
+void    tc_print_sexpr_n(FILE *out, tr_ctx *ctx, const tc_notations *nots, tr_term t);
+void    tc_notations_free(tc_notations *nots);
+
+/* ---------------------------------------------------------------------------------------------
  * Rules, programs, and step disciplines.
  * ------------------------------------------------------------------------------------------- */
 
@@ -65,6 +87,62 @@ typedef struct {
   const tc_rule *rules;
   size_t         nrules;
 } tc_program;
+
+/* What a token reads as by itself, as the engine's reader reads it (TCalcSpec/Notation.lean,
+ * atomTermL): ^k is an index if k is below 2^61; ?k, $k, @k and #k are a variable, a local, a name
+ * and a fresh name if k is below 2^32; decimal digits, after a minus sign or not, are a number of
+ * any size (tr_number); anything else is a symbol. Readers of other formats read their tokens
+ * through it, so that no reader saturates or cuts a number short. The token of a number is
+ * tr_number_token (tcalc_ref.h). */
+tr_term tc_atom_term(tr_ctx *ctx, const char *tok, size_t len);
+
+/* ---------------------------------------------------------------------------------------------
+ * The step's own form, (rule NAME CLAUSE ...), read as tuples (TCalcSpec/Text.lean, readTuple).
+ *
+ * A list is a tuple: (h a b) is (, h a b), its first element ordinary data like the others, so an
+ * unknown may stand first. Under the declared native binder (BINDER non-null):
+ * - (BINDER B) is a binder;
+ * - (@apply F A ...) is an application the step performs, and (@apply F) is F;
+ * - (@text V) is a text marker;
+ * - ^k is an index if k is below 2^61, as the engine's reader reads one; a longer ^k is a symbol.
+ * A token of digits, perhaps after -, is a number of any size. A token starting with $ is an unknown,
+ * numbered by its first occurrence in the rule. Any other token is a symbol; () is the empty tuple.
+ *
+ * Clauses:
+ * - (take P ...), (read P ...), (make Q ...);
+ * - (absent P ...), as guards that P is absent;
+ * - (tell (= A B) ...);
+ * - (check (= A B) (/= A B) (< A B) (<= A B) ...), where an order's side may be a sum (+ A B);
+ * - (new $x ...), each listed unknown a name the step makes at the firing;
+ * - guards of the step's own kinds, any number of each: (apart A B), the disequation (check (/= A B));
+ *   (symbol $x), the kind check TR_G_KIND that $x is one symbol (tr_atom_kind, kind symbol); (name $x),
+ *   that check and the guard that (reserved $x) is absent: the runner publishes a fact (reserved S)
+ *   for each symbol a theory mentions and each name a lesson declares;
+ * - and, kept beside the rule for the runner: (open), (freeze), (general), (still P) with P one of the
+ *   reads.
+ *
+ * A tail, (a b . $r), is read as the rule once for each length 0..TC_MAX_REST: the tailed list with
+ * that many new unknowns in place of the tail, and $r written elsewhere as the list
+ * (more X1 (more ... end)). In (check (/= A B)) a tail means every length: one check for each.
+ * ------------------------------------------------------------------------------------------- */
+#define TC_MAX_REST 8
+
+typedef struct {
+  tc_rule rule;               /* name, locals, fresh, takes, reads, makes, tells, guards */
+  bool open, freeze, general;
+  tr_term still;              /* (still P): P, one of the reads; or TR_NONE */
+  size_t still_read;          /* which read P is */
+} tc_rule_form;
+
+/* Read the rule form TEXT, under the native binder BINDER (or NULL): its readings, one for each
+ * length of each tail, written to *OUT (free with tc_rule_forms_free). Returns how many. On a form
+ * that is no rule the step reads, returns 0, with *ERR (if ERR is non-null) a message to free. */
+size_t tc_read_rule(tr_ctx *ctx, const char *binder, const char *text, tc_rule_form **out, char **err);
+void tc_rule_forms_free(tc_rule_form *forms, size_t n);
+/* Read the term TEXT as the step's rule form reads its terms, under the native binder BINDER (or NULL),
+ * its unknowns $x numbered by first occurrence: *NLOCALS of them. TR_NONE, with *ERR (if ERR is
+ * non-null) a message to free, if it reads no term. */
+tr_term tc_read_tuple(tr_ctx *ctx, const char *binder, const char *text, uint32_t *nlocals, char **err);
 
 typedef enum {
   TC_STEP_ONE = 0,

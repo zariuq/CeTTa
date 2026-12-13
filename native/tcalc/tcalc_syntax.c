@@ -252,14 +252,26 @@ typedef struct {
     const char **name; size_t *length; uint32_t count, cap;   /* variable names */
     const LexicalBinding *lexical;
     uint32_t level, *levels, declared;
+    uint32_t *parents;
+    size_t parent_capacity;
     bool judgment, receipt_names, receipt_binders, parameter_sort;
 } Scope;
+
+/* A local shared across fresh scopes can mention only names visible
+ * at their deepest common ancestor. Every parent precedes its child. */
+static uint32_t shared_scope(const Scope *scope, uint32_t a, uint32_t b) {
+    while (a != b) {
+        if (a > b) a = scope->parents[a - 1];
+        else b = scope->parents[b - 1];
+    }
+    return a;
+}
 
 static uint32_t scope_index(Scope *s, const char *name, size_t length) {
     bool anonymous = s->judgment && length >= 2 && name[0] == '$' && name[1] == '_';
     for (uint32_t i = 0; i < (anonymous ? s->declared : s->count); i++)
         if (s->length[i] == length && memcmp(s->name[i], name, length) == 0) {
-            if (s->judgment && s->level < s->levels[i]) s->levels[i] = s->level;
+            if (s->judgment) s->levels[i] = shared_scope(s, s->level, s->levels[i]);
             return i;
         }
     if (s->count == s->cap) {
@@ -283,7 +295,7 @@ static uint32_t scope_index(Scope *s, const char *name, size_t length) {
     return s->count++;
 }
 
-static void scope_free(Scope *s) { free(s->name); free(s->length); free(s->levels); }
+static void scope_free(Scope *s) { free(s->name); free(s->length); free(s->levels); free(s->parents); }
 
 static const LexicalBinding *lexical_binding(const Scope *scope, const Form *term) {
     if (term->kind != F_VARIABLE) return NULL;

@@ -11,6 +11,12 @@
 #define CETTA_TCALC_SPACE_H
 
 #include "../../src/space_match_backend.h"
+#include "../../src/search_machine.h"
+
+struct TcJudgmentRead;
+/* Move-only transfer. Keep the slot, program, terms and host alive until
+ * successful restore or cancellation. Only the original slot can resume. */
+CettaContinuationMachine cetta_tcalc_judgment_machine(struct TcJudgmentRead **slot);
 
 /* Exit status as cetta_tcalc_run_file's.  ENGINE is a native engine. */
 int cetta_tcalc_space_run_file(const char *path, const char *profile, const char *version,

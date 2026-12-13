@@ -2,7 +2,6 @@
 
 #include "tcalc_binder.h"
 #include "tcalc_collection.h"
-#include "tcalc_scoped.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -111,7 +110,7 @@ static bool uses_scope_name(const TcTerms *terms, TcTerm term, TcOpenScope scope
 TcTerm tc_close_telescope(TcTerms *terms, TcOpenScope scope, TcTerm tail) {
     for (size_t i = scope.count; tail && i > 0; --i) {
         TcSortEntry field = scope.name[i - 1];
-        TcTerm body = tc_scoped_abstract(terms, field.name, tail);
+        TcTerm body = tc_binder_capture(terms, &field.name, 1, tail);
         TcTerm fields[] = {symbol(terms, "Pi"), field.sort, body};
         tail = body ? tc_expression(terms, fields, 3) : 0;
     }
@@ -134,9 +133,15 @@ static TcTerm scope_sorts(TcTerms *terms, TcOpenScope scope) {
 }
 
 static TcTerm close_scope(TcTerms *terms, TcTerm term, TcOpenScope scope) {
-    for (size_t i = scope.count; i > 0 && term; --i)
-        term = tc_scoped_abstract(terms, scope.name[i - 1].name, term);
-    return term;
+    if (!scope.count) return term;
+    if (scope.count > UINT32_MAX || scope.count > SIZE_MAX / sizeof(TcTerm)) return 0;
+    TcTerm small[8];
+    TcTerm *names = scope.count <= 8 ? small : malloc(scope.count * sizeof *names);
+    if (!names) return 0;
+    for (size_t i = 0; i < scope.count; ++i) names[i] = scope.name[i].name;
+    TcTerm closure = tc_binder_capture(terms, names, (uint32_t)scope.count, term);
+    if (names != small) free(names);
+    return closure;
 }
 
 static TcTerm scope_form(TcTerms *terms, TcTerm sorts, TcTerm closure) {

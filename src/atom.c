@@ -7363,7 +7363,7 @@ static bool atom_petta_leaf_eq(Atom *a, Atom *b);
 /* PeTTa compares floats as Prolog terms, so 0.0 and -0.0 differ and a NaN is
  * itself; HE compares their IEEE values.  The two rules agree except on the
  * two zeros and on a NaN, which alone ask the lane. */
-static inline bool atom_float_eq(double x, double y) {
+bool atom_float_eq(double x, double y) {
     bool same_bits = memcmp(&x, &y, sizeof(x)) == 0;
     if (same_bits ? x == x : x != y)
         return same_bits;

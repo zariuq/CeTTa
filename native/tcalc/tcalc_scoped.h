@@ -7,12 +7,14 @@ typedef enum {
     TC_SCOPED_ADMITTED,
     TC_SCOPED_REFUSED,
     TC_SCOPED_UNDECIDED,
-    TC_SCOPED_NO_MEMORY
+    TC_SCOPED_NO_MEMORY,
+    TC_SCOPED_EXHAUSTED
 } TcScopedVerdict;
 
 typedef enum { TC_SCOPED_SOLVE, TC_SCOPED_EQUAL, TC_SCOPED_DIFFERENT, TC_SCOPED_NORMALIZE } TcScopedRequest;
 
-/* A scoped equation uses the canonical tcalc solver. Its inputs contain
+/* Rigid matches and direct projections use native scoped substitution.
+ * The general solver handles the remaining cases. Inputs contain
  * state unknowns, with rule locals already opened in the caller's frame.
  * An admitted solve gives each old unknown its instance, with new unknowns
  * numbered from `unknowns`. A normalization returns one term in `values`. */
@@ -23,11 +25,18 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
 /* A template for the premised-rule reader. Its operator symbols retain the
  * names from the source theory. */
 struct tr_ctx;
+/* Retain a projection only within one term table and solver context.
+ * The caller zero-initializes the table and releases it after the last read. */
+typedef struct {
+    const TcTerms *terms;
+    const struct tr_ctx *context;
+    uint32_t *items;
+    size_t capacity;
+    uint64_t collections;
+} TcScopedProjection;
+uint32_t tc_scoped_project(TcTerms *terms, struct tr_ctx *context, TcTerm term,
+                           TcScopedProjection *projection);
 uint32_t tc_scoped_template(TcTerms *terms, struct tr_ctx *context, TcTerm term);
 TcTerm tc_scoped_value(TcTerms *terms, struct tr_ctx *context, uint32_t term);
-
-/* Inverse of opening a binder at a fresh name. The result is one
- * abstraction over that name, with inner binders left in scope. */
-TcTerm tc_scoped_abstract(TcTerms *terms, TcTerm name, TcTerm body);
 
 #endif

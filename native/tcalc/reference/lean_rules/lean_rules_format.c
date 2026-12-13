@@ -92,7 +92,10 @@ static bool parse_u32_str(const char *s, uint32_t *out) {
   return true;
 }
 
-static tr_term parse_term(rparse *r) {
+/* RuleFormat 1 inserts the text of a local under a binder. The scoped
+ * solver otherwise lifts a supplied term through the intervening lambdas.
+ * Make the authored substitution explicit while reading the old notation. */
+static tr_term parse_scoped_term(rparse *r, bool under_lam) {
   skip_ws(r);
   if (r->p >= r->end) { rfail(r, "unexpected EOF in term"); return TR_NONE; }
   if (*r->p == '"') {
@@ -121,19 +124,21 @@ static tr_term parse_term(rparse *r) {
     r->p++;
     char *head = read_atom(r, NULL);
     if (!head) return TR_NONE;
+    bool body = strcmp(head, "lam") == 0;
+    bool copy = body || (under_lam && strcmp(head, "@text") != 0);
     tr_term *args = NULL;
     uint32_t n = 0, cap = 0;
     for (;;) {
       skip_ws(r);
       if (r->p >= r->end) { free(args); free(head); rfail(r, "unterminated '('"); return TR_NONE; }
       if (*r->p == ')') { r->p++; break; }
-      tr_term a = parse_term(r);
+      tr_term a = parse_scoped_term(r, copy);
       if (r->bad) { free(args); free(head); return TR_NONE; }
       if (n >= cap) { cap = cap ? cap * 2 : 8; args = (tr_term *)xrealloc(args, cap * sizeof *args); }
       args[n++] = a;
     }
     tr_term t = TR_NONE;
-    if (strcmp(head, "lam") == 0 && n == 1) t = tr_lam(r->ctx, args[0]);
+    if (body && n == 1) t = tr_lam(r->ctx, args[0]);
     else t = tr_app(r->ctx, tr_symbol(r->ctx, head, n), args);
     free(args);
     free(head);
@@ -153,7 +158,13 @@ static tr_term parse_term(rparse *r) {
   else if (parse_i64_str(tok, &num)) out = tr_code(r->ctx, num);
   else out = tr_const(r->ctx, tok);
   free(tok);
+  if (under_lam && out && (tr_term_kind(r->ctx, out) == TR_LOCAL || tr_term_kind(r->ctx, out) == TR_VAR))
+    return tr_text(r->ctx, out);
   return out;
+}
+
+static tr_term parse_term(rparse *r) {
+  return parse_scoped_term(r, false);
 }
 
 static bool expect_ch(rparse *r, char ch) {

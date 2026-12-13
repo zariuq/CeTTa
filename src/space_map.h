@@ -31,11 +31,15 @@ typedef struct SpaceMapIndex SpaceMapIndex;
 /* A shape holds at most this many keys. */
 #define SPACE_MAP_SHAPE_KEYS 32u
 
+/* The same alpha keys serve ordinary spaces and containers backed by slots. */
+AtomId space_map_store_key(TermUniverse *universe, Atom *key);
+AtomId space_map_lookup_key(TermUniverse *universe, Atom *key);
+
 SpaceMapIndex *space_map_index_new(uint64_t universe_id);
 void space_map_index_free(SpaceMapIndex *m);
 /* Forget every key: the empty shape again. */
 void space_map_index_reset(SpaceMapIndex *m);
-/* Begin again as an empty table, to be filled by space_map_index_put. */
+/* Begin again as an empty table, to be filled in insertion order. */
 void space_map_index_begin_table(SpaceMapIndex *m);
 bool space_map_index_is_shaped(const SpaceMapIndex *m);
 
@@ -43,26 +47,21 @@ bool space_map_index_is_shaped(const SpaceMapIndex *m);
  * atom is the space's at *pos) and its place. */
 bool space_map_index_find(const SpaceMapIndex *m, AtomId key, AtomId *atom,
                           CettaIndex *pos);
-/* An absent KEY, a name when `named`, whose ATOM the space appended at POS.
- * False when a shape cannot take it: the space then rebuilds the index as a
- * table, through space_map_index_begin_table and space_map_index_put. */
-bool space_map_index_append(SpaceMapIndex *m, AtomId key, bool named,
-                            AtomId atom, CettaIndex pos);
-/* A table's entry for KEY: its atom at POS.  False when memory runs out. */
-bool space_map_index_put(SpaceMapIndex *m, AtomId key, AtomId atom,
-                         CettaIndex pos);
+/* Append an absent key at POS. A refused shape is rebuilt as a table. */
+bool space_map_index_append(SpaceMapIndex *m, const TermUniverse *universe,
+                            AtomId key, AtomId atom, CettaIndex pos);
+/* Keys that may meet a different ground key, in insertion order. Borrowed
+ * until the next index mutation. The table owns the corresponding ids. */
+const AtomId *space_map_index_open_keys(const SpaceMapIndex *m, size_t *count);
 /* KEY's atom replaced in place by ATOM. */
 void space_map_index_replace(SpaceMapIndex *m, AtomId key, AtomId atom);
 /* ATOM, KEY's, left the space.  False when the index was a shape: the space
  * then rebuilds it as a table from the atoms it keeps. */
 bool space_map_index_remove(SpaceMapIndex *m, AtomId key, AtomId atom);
 
-/* The places a table keeps: whether they are current, and noting them
- * again.  A removal makes them hints. */
-bool space_map_index_places_current(const SpaceMapIndex *m);
-void space_map_index_places_moved(SpaceMapIndex *m);
+/* A lookup checks the hinted slot against the current live occurrence.
+ * A moved entry prompts a refresh of the remaining hints. */
 void space_map_index_note_place(SpaceMapIndex *m, AtomId key, CettaIndex pos);
-void space_map_index_places_noted(SpaceMapIndex *m);
 
 CettaCount space_map_index_count(const SpaceMapIndex *m);
 /* Every key the index records, a shape's or a table's.  A key may be an

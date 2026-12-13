@@ -1863,6 +1863,8 @@ bool atom_graph_any_checked(const Atom *root, AtomTreePredicate predicate,
 /* ── Comparison ─────────────────────────────────────────────────────────── */
 
 bool atom_eq(Atom *a, Atom *b);
+/* Floating leaves of both stored and materialized terms use the dialect equality. */
+bool atom_float_eq(double x, double y);
 
 /* MeTTa's ==: a comparison that never binds.  Expressions compare element
  * by element, and a NaN equals nothing, even itself.
