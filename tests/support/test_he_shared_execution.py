@@ -612,6 +612,14 @@ for name, expected in (
                   expected, False))
 
 PROFILE_CASES = [
+    # Exercise get-doc-params before any user overload of car-atom.
+    ("dtt-documentation-pair",
+     '(: tv-documented (-> Number Number Number))\n'
+     '(@doc tv-documented (@desc "sample") (@params ((@param "x") (@param "y"))) (@return "sum"))\n'
+     '!(get-doc &self tv-documented)\n',
+     '[(@doc-formal (@item tv-documented) (@kind function) (@type (-> Number Number Number)) '
+     '(@desc "sample") (@params ((@param (@type Number) (@desc "x")) '
+     '(@param (@type Number) (@desc "y")))) (@return (@type Number) (@desc "sum")))]\n'),
     # A caller names a missing return. At top level or under an instruction,
     # use the value the body reached, even if a chain is waiting for it.
     ("dtt-function-data", "!(function (+ 1 1))\n",

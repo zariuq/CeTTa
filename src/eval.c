@@ -16136,7 +16136,12 @@ static bool he_value_fits_literal_formal(Atom *value, Atom *formal);
 static bool he_value_checked_formal(Atom *formal);
 static uint32_t he_head_arity_signatures(Space *space, SymbolId head,
                                          CettaExprLen arity, Atom **single);
-static bool he_value_is_tuple(Space *space, const Atom *value);
+static bool he_compat_uncast_tuple(Space *space, const Atom *value);
+
+static inline bool he_check_tuple_values(void) {
+    return eval_current_language_id() == CETTA_LANGUAGE_HE &&
+        (!active_profile_uses_rust_he_compat_semantics() || eval_he_dtt_active());
+}
 static bool he_head_typings_beside(Space *space, SymbolId head);
 static bool he_head_value_typed(Space *space, SymbolId head);
 static bool he_minimal_instruction(Atom *atom);
@@ -16171,6 +16176,7 @@ typedef struct {
     /* HE: the call after its arguments were evaluated, which an equation
      * whose body is NotReducible answers. */
     Atom *he_call;
+    bool tuple_branch;
 } QueryEvalVisitorCtx;
 
 static Atom *prime_need_reify_suspended(
@@ -16260,24 +16266,13 @@ static bool he_raw_case_collect(Space *s, Arena *a, Atom *atom, int fuel,
     return true;
 }
 
-/* HE spec (interpret/metta_call): a produced result is checked against the
-   return type of the SAME signature whose arguments admitted the call.
-   Results that are already inert never reach the evaluator's cast, so the
-   declared return type must be enforced at this boundary.  HE language
-   only: PeTTa deliberately exposes no BadType syntax, and Prime's
-   contract paths perform their own return enforcement.  A successful cast
-   retains its caller-visible type refinement just as the canonical cast
-   does. Returns true when the cast has handled the result. */
-/* Whether HE evaluates `result` as a tuple and returns it as it is: an
- * expression whose head has no function type among its types
- * (interpret_expression's tuple path) and that no row types whole, whose
- * types the type it is expected at would meet (he_value_is_tuple). */
-static bool he_result_is_tuple(Space *s, Arena *a, Atom *result) {
+static bool he_compat_uncast_result(Space *s, Arena *a, Atom *result) {
+    if (he_check_tuple_values()) return false;
     if (!result || result->kind != ATOM_EXPR || result->expr.len == 0u)
         return false;
     SymbolId head = atom_head_symbol_id(result);
     if (head != SYMBOL_ID_NONE || atom_is_he_evaluated(result))
-        return he_value_is_tuple(s, result);
+        return he_compat_uncast_tuple(s, result);
     Atom **types = NULL;
     uint32_t count = eval_get_atom_types_profiled(s, a, result->expr.elems[0],
                                                   &types);
@@ -16288,6 +16283,14 @@ static bool he_result_is_tuple(Space *s, Arena *a, Atom *result) {
     return !function;
 }
 
+/* HE spec (interpret/metta_call): a produced result is checked against the
+   return type of the SAME signature whose arguments admitted the call.
+   Results that are already inert never reach the evaluator's cast, so the
+   declared return type must be enforced at this boundary.  HE language
+   only: PeTTa deliberately exposes no BadType syntax, and Prime's
+   contract paths perform their own return enforcement.  A successful cast
+   retains its caller-visible type refinement just as the canonical cast
+   does. Returns true when the cast has handled the result. */
 static bool he_inert_result_cast(Space *s, Arena *a, Atom *declared_type,
                                  Outcome *seed, bool preserve_bindings,
                                  OutcomeSet *outcomes,
@@ -16310,9 +16313,8 @@ static bool he_inert_result_cast(Space *s, Arena *a, Atom *declared_type,
     if (!result || atom_is_legacy_empty_sentinel(result) ||
         (eval_failure_values() ? ai_outcome_raised(seed) : atom_is_error(result)))
         return false;
-    /* An expression whose head no function type declares is a tuple, which
-     * HE evaluates as one (interpret_tuple) and returns uncast. */
-    if (he_result_is_tuple(s, a, result))
+    /* Rust main returns an interpreted tuple without the demand check. */
+    if (he_compat_uncast_result(s, a, result))
         return false;
     OutcomeSet cast;
     outcome_set_init(&cast);
@@ -16426,8 +16428,18 @@ static bool he_value_typing_errors(Space *s, Arena *a, Atom *value,
         return count != 0u;
     }
     Atom **types = NULL;
-    uint32_t count = eval_get_atom_types_profiled(s, a, value->expr.elems[0],
-                                                  &types);
+    uint32_t count = 0u;
+    Atom *head = value->expr.elems[0];
+    /* A nested operator can have only erroneous typings. The general
+     * classifier may already have turned them into %Undefined%. Read
+     * its arrows, including the rejected ones, from HE's own derivations. */
+    if (head->kind == ATOM_EXPR) {
+        if (!space_he_diagnostic_arrows(s, a, head, &types, &count)) {
+            eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+            return true;
+        }
+    } else
+        count = eval_get_atom_types_profiled(s, a, head, &types);
     HeTypeErrors errors;
     he_type_errors_init(&errors);
     bool admitted = false;
@@ -16575,6 +16587,46 @@ static void he_stuck_call_outcome_of(Arena *a, Outcome *call, Atom *input) {
     if (call->materialized_atom == call->atom)
         call->materialized_atom = value;
     call->atom = value;
+}
+
+/* Only a tuple that did not reduce is a delivered value here. Check the
+ * completed tuple under its own answer bindings, never its source or a
+ * pending reduct. Written Atom and Expression still hold their input. */
+static bool he_cast_tuple_value(Space *space, Arena *arena, Atom *expected,
+                                Atom *value, const Bindings *env, OutcomeSet *target) {
+    if (!expected || !he_check_tuple_values() ||
+        atom_is_symbol_id(expected, g_builtin_syms.undefined_type) ||
+        !value || value->kind != ATOM_EXPR || atom_is_error(value) ||
+        eval_atom_type_demand(arena, value, expected) == HE_TYPE_KEEP)
+        return false;
+    return type_cast_outcomes(space, arena, value, expected, env, target) ||
+           he_value_typing_errors(space, arena, value, expected, env, target);
+}
+
+static bool he_cast_completed_tuple(Space *space, Arena *arena, Atom *expected,
+                                    Outcome *answer, OutcomeSet *target) {
+    return expected && he_check_tuple_values() &&
+        !atom_is_symbol_id(expected, g_builtin_syms.undefined_type) &&
+        he_cast_tuple_value(space, arena, expected, outcome_atom_materialize(arena, answer),
+                            &answer->env, target);
+}
+
+static void he_stuck_tuple_tail(Space *s, Arena *a, Atom *call, Atom *expected,
+                                Atom **tail_next, const Bindings *env, OutcomeSet *os) {
+    if (!call || !*tail_next || !he_not_reducible(*tail_next) ||
+        eval_current_language_id() != CETTA_LANGUAGE_HE)
+        return;
+    Atom *value = he_stuck_call_value(a, call);
+    if (!he_cast_tuple_value(s, a, expected, value, env, os))
+        outcome_set_add(os, value, env);
+    *tail_next = NULL;
+}
+
+static void he_publish_tuple(Space *space, Arena *arena, Atom *source,
+                             Atom *expected, Outcome *answer, OutcomeSet *target) {
+    he_stuck_call_outcome_of(arena, answer, source);
+    if (!he_cast_completed_tuple(space, arena, expected, answer, target))
+        outcome_set_add_existing_move(target, answer);
 }
 
 static void eval_delayed_outcome_for_caller_answers(Space *s, Arena *a,
@@ -16734,10 +16786,22 @@ static bool query_visit_eval_for_caller_common(Atom *result,
         outcome_init(&returned);
         returned.atom = he_stuck_call_value(query_eval->arena,
                                              query_eval->he_call);
-        if (!bindings_clone(&returned.env, attempt.env) ||
-            !outcome_set_add_promoted_existing(query_eval->arena,
-                query_eval->outcomes, &returned, query_eval->preserve_bindings))
+        OutcomeSet checked;
+        outcome_set_init(&checked);
+        if (!bindings_clone(&returned.env, attempt.env)) {
             eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        } else if (query_eval->tuple_branch && he_cast_completed_tuple(
+                query_eval->space, query_eval->arena, query_eval->declared_type,
+                &returned, &checked)) {
+            for (CettaCount i = 0u; i < checked.len; ++i)
+                if (!outcome_set_add_promoted_existing(query_eval->arena,
+                        query_eval->outcomes, &checked.items[i], query_eval->preserve_bindings))
+                    eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        } else if (!outcome_set_add_promoted_existing(query_eval->arena,
+                query_eval->outcomes, &returned, query_eval->preserve_bindings)) {
+            eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        }
+        outcome_set_free(&checked);
         outcome_free_fields(&returned);
         bindings_merge_attempt_finish(search_context_builder(query_eval->context),
                                       &attempt);
@@ -31889,7 +31953,9 @@ static __attribute__((noinline)) bool he_dtt_type_cast_outcomes(
     for (;;) {
         uint32_t depth = space_he_dtt_set_type_depth(bound);
         bool values = space_he_dtt_value_typing(true);
-        bool view = expression ? space_he_dtt_set_applications(true) : false;
+        /* A value cast observes all valid typings. Restricting this to
+         * application ranges loses mixed heads and explicit rows. */
+        bool view = expression ? space_he_dtt_set_applications(false) : false;
         space_he_dtt_unfinished_reset();
         uint32_t ntypes = !any_type && prime_runtime_classifier_changed(s)
             ? prime_runtime_classify(s, a, atom, &types)
@@ -31952,8 +32018,12 @@ static bool he_expression_rows_possible(Space *s, Atom *atom) {
 }
 
 static uint32_t he_value_types(Space *s, Arena *a, Atom *value, Atom ***types) {
-    /* A returned application with its own signature checks its result
-     * once, even if a separate row repeats its declared range. */
+    /* A completed expression may have several independent derivations:
+     * tuple, whole-expression rows (including patterns), and application.
+     * Check the same alternatives as get-type, even if an arrow fits. */
+    if (value && value->kind == ATOM_EXPR && value->expr.len &&
+        he_check_tuple_values() && !eval_he_dtt_active())
+        return eval_he_get_type_answers(s, a, value, types);
     if (he_expression_rows_possible(s, value)) {
         SymbolId head = atom_head_symbol_id(value);
         if (head == SYMBOL_ID_NONE || !he_head_function_typed(s, head))
@@ -32900,10 +32970,10 @@ static Atom *he_application_error_declared_formal(Arena *a, Atom *subject,
 #define HE_TUPLE_TYPINGS_BOUND 65536u
 static uint32_t he_application_typings(Space *s, Arena *a, Atom *subject,
                                        bool as_types, bool all_errors,
-                                       bool *applicable,
-                                       bool *values, Atom ***results,
-                                       uint32_t *result_count,
+                                       bool *applicable, bool *values,
+                                       Atom ***results, uint32_t *result_count,
                                        Atom ***errors);
+
 static uint32_t he_tuple_typings(Space *s, Arena *a, Atom *subject,
                                  Atom ***out) {
     *out = NULL;
@@ -54260,8 +54330,7 @@ query_done:
                     bindings_free(&argument_env);
             }
             if (outcome_skip_call_observation_fast_path(s, &tuples.items[0])) {
-                he_stuck_call_outcome_of(a, &tuples.items[0], atom);
-                outcome_set_add_existing_move(os, &tuples.items[0]);
+                he_publish_tuple(s, a, atom, untyped_result_type, &tuples.items[0], os);
                 outcome_set_free(&tuples);
                 return true;
             }
@@ -54402,6 +54471,7 @@ query_done:
                 .space = s,
                 .arena = a,
                 .declared_type = untyped_result_type,
+                .tuple_branch = true,
                 .fuel = fuel,
                 .base_env = tuple_bindings,
                 .preserve_bindings = preserve_bindings,
@@ -54422,7 +54492,7 @@ query_done:
                     return true;
                 }
                 if (table_tail == QUERY_TABLE_TAIL_SINGLE) {
-                    he_stuck_call_tail(a, call_atom, tail_next, tail_env, os);
+                    he_stuck_tuple_tail(s, a, call_atom, untyped_result_type, tail_next, tail_env, os);
                     outcome_set_free(&tuples);
                     return true;
                 }
@@ -54436,8 +54506,7 @@ query_done:
                     eval_current_language_id() == CETTA_LANGUAGE_PRIME && head_ready
                         ? CETTA_CALL_RESULT_COMPLETED_VALUE
                         : CETTA_CALL_RESULT_EXPRESSION;
-                he_stuck_call_outcome_of(a, &tuples.items[0], atom);
-                outcome_set_add_existing_move(os, &tuples.items[0]);
+                he_publish_tuple(s, a, atom, untyped_result_type, &tuples.items[0], os);
                 outcome_set_free(&tuples);
                 return true;
             }
@@ -54455,7 +54524,7 @@ query_done:
             if (miss_tail == QUERY_TABLE_TAIL_SINGLE ||
                 miss_tail == QUERY_TABLE_TAIL_MULTI) {
                 if (miss_tail == QUERY_TABLE_TAIL_SINGLE)
-                    he_stuck_call_tail(a, call_atom, tail_next, tail_env, os);
+                    he_stuck_tuple_tail(s, a, call_atom, untyped_result_type, tail_next, tail_env, os);
                 outcome_set_free(&tuples);
                 return true;
             }
@@ -54463,8 +54532,7 @@ query_done:
                 eval_current_language_id() == CETTA_LANGUAGE_PRIME && head_ready
                     ? CETTA_CALL_RESULT_COMPLETED_VALUE
                     : CETTA_CALL_RESULT_EXPRESSION;
-            he_stuck_call_outcome_of(a, &tuples.items[0], atom);
-            outcome_set_add_existing_move(os, &tuples.items[0]);
+            he_publish_tuple(s, a, atom, untyped_result_type, &tuples.items[0], os);
             outcome_set_free(&tuples);
             return true;
         }
@@ -54475,8 +54543,7 @@ query_done:
                 continue;
             }
             if (outcome_skip_call_observation_fast_path(s, &tuples.items[ti])) {
-                he_stuck_call_outcome_of(a, &tuples.items[ti], atom);
-                outcome_set_add_existing_move(os, &tuples.items[ti]);
+                he_publish_tuple(s, a, atom, untyped_result_type, &tuples.items[ti], os);
                 continue;
             }
             Atom *call_atom =
@@ -54587,6 +54654,7 @@ query_done:
                 .space = s,
                 .arena = a,
                 .declared_type = untyped_result_type,
+                .tuple_branch = true,
                 .fuel = fuel,
                 .base_env = tuple_bindings,
                 .preserve_bindings = preserve_bindings,
@@ -54606,8 +54674,7 @@ query_done:
                 eval_current_language_id() == CETTA_LANGUAGE_PRIME && head_ready
                     ? CETTA_CALL_RESULT_COMPLETED_VALUE
                     : CETTA_CALL_RESULT_EXPRESSION;
-            he_stuck_call_outcome_of(a, &tuples.items[ti], atom);
-            outcome_set_add_existing_move(os, &tuples.items[ti]);
+            he_publish_tuple(s, a, atom, untyped_result_type, &tuples.items[ti], os);
         }
         outcome_set_free(&tuples);
     }
@@ -101326,7 +101393,7 @@ static void he_host_results_return(Space *s, Arena *a, Atom *invocation,
     Atom *declared_type, int fuel, bool preserve_bindings,
     OutcomeSet *raw, OutcomeSet *outcomes) {
     if (he_canonical_results_schedule(s, a, invocation, invocation,
-            declared_type, fuel, preserve_bindings, raw, outcomes))
+            declared_type, fuel, preserve_bindings, false, raw, outcomes))
         return;
     __attribute__((cleanup(eval_gc_root_frame_leave)))
     EvalGcRootFrame lexical = {0};
@@ -101419,14 +101486,10 @@ static void he_library_answer(Space *s, Arena *a,
     if (call.policy == CETTA_SEQUENCE_HE_LIBRARY_VALUE && value && demand) {
         Bindings empty;
         bindings_init(&empty);
-        /* An element the list's own evaluation left as a tuple (no function
-         * type declares its head) is read by HE as that tuple, which
-         * evaluates to itself uncast (interpret_tuple), whatever rows or a
-         * value type declare it; the evaluated mark it carries here is no
-         * answer of this call's. */
+        /* Legacy HE leaves projected tuples uncast. */
         SymbolId head = value->kind == ATOM_EXPR ? atom_head_symbol_id(value)
                                                  : SYMBOL_ID_NONE;
-        if ((atom_is_he_evaluated(value) &&
+        if ((!he_check_tuple_values() && atom_is_he_evaluated(value) &&
              (head == SYMBOL_ID_NONE || !he_head_facts(s, head).function_typed)) ||
             (he_value_checked_formal(demand) && he_value_fits_literal_formal(value, demand))) {
             outcome_set_add(os, value, &empty);
@@ -107994,9 +108057,9 @@ static void he_complete_prepared_answer(Space *s, Arena *a, Atom *answer,
         he_answer_evaluated_into(s, a, answer, expected, true, true, env, outcomes);
         return;
     }
-    /* An expression HE does not evaluate as a tuple, one rows type whole,
-     * is cast by those rows (he_value_is_tuple). */
-    if (answer->kind == ATOM_EXPR && !he_value_is_tuple(s, answer)) {
+    if (answer->kind == ATOM_EXPR && !he_compat_uncast_tuple(s, answer) &&
+        expected && eval_atom_type_demand(a, answer, expected) != HE_TYPE_KEEP &&
+        !atom_is_symbol_id(expected, g_builtin_syms.undefined_type)) {
         type_cast_outcomes(s, a, answer, expected, env, outcomes);
         return;
     }

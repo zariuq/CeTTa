@@ -83,6 +83,7 @@ typedef struct HeCanonicalFrame {
     OutcomeSet paths;
     int fuel;
     bool preserve_bindings;
+    bool tuple_branch;
     bool typed;
     /* A control frame's if condition was evaluated at its formal
      * (he_if_condition_formal), which cast each answer. */
@@ -1343,6 +1344,7 @@ static void he_canonical_result_push(HeCanonicalFrame *parent,
         NULL, parent->preserve_bindings, target);
     if (frame) {
         frame->live[0] = parent->live[0];
+        frame->tuple_branch = parent->tuple_branch;
         outcome_set_add_existing(&frame->work, seed);
     }
 }
@@ -1351,13 +1353,14 @@ static void he_canonical_result_push(HeCanonicalFrame *parent,
  * advances before each child, so a pause cannot repeat a producer read. */
 static bool he_canonical_results_schedule(Space *s, Arena *a,
     Atom *invocation, Atom *input, Atom *declared_type, int fuel,
-    bool preserve_bindings, OutcomeSet *raw, OutcomeSet *target) {
+    bool preserve_bindings, bool tuple_branch, OutcomeSet *raw, OutcomeSet *target) {
     if (!g_he_canonical_driver || !he_canonical_enabled())
         return false;
     HeCanonicalFrame *result = he_canonical_push(HE_CANONICAL_RESULT,
         s, a, invocation, declared_type, fuel, NULL, preserve_bindings, target);
     if (result) {
         result->live[0] = input;
+        result->tuple_branch = tuple_branch;
         for (CettaCount i = 0u; i < raw->len; i++)
             outcome_set_add_existing_move(&result->work, &raw->items[i]);
         result->phase = 2u;
@@ -1383,11 +1386,13 @@ static void he_canonical_resume_result(HeCanonicalFrame *frame) {
     Atom *preview = outcome_preview_atom(seed);
     Atom *candidate = outcome_atom_materialize(a, seed);
     if (he_not_reducible(candidate)) {
-        outcome_set_add_prefixed(a, frame->target,
-            he_compat_stuck_value(a, he_stuck_call_value(a,
-                he_call_return_atom(frame->atom, candidate)),
-                frame->live[0] ? frame->live[0] : frame->atom),
-            &seed->env, NULL, frame->preserve_bindings);
+        Atom *value = he_compat_stuck_value(a, he_stuck_call_value(a,
+            he_call_return_atom(frame->atom, candidate)),
+            frame->live[0] ? frame->live[0] : frame->atom);
+        if (!frame->tuple_branch || !he_cast_tuple_value(frame->space, a, frame->type,
+                value, &seed->env, frame->target))
+            outcome_set_add_prefixed(a, frame->target, value,
+                &seed->env, NULL, frame->preserve_bindings);
         he_canonical_pop();
         return;
     }
@@ -2609,7 +2614,9 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
             /* What remains is a raw expression result. */
             if (value) {
                 if (he_not_reducible(value)) {
-                    outcome_set_add(sink, he_call_return_atom(source, value), env);
+                    if (frame->selected || !he_cast_tuple_value(
+                            frame->space, a, return_type, source, env, sink))
+                        outcome_set_add(sink, he_call_return_atom(source, value), env);
                 } else if (atom_head_symbol_id(value) == g_builtin_syms.function) {
                     HeCanonicalFrame *returned = he_canonical_push(HE_CANONICAL_RESULT,
                         frame->space, a, source, return_type, frame->fuel,
@@ -2663,7 +2670,9 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
                 call->materialized_atom = value;
             call->atom = value;
         }
-        outcome_set_add_existing(sink, call);
+        if (frame->selected || !he_cast_completed_tuple(
+                frame->space, a, return_type, call, sink))
+            outcome_set_add_existing(sink, call);
         outcome_set_free(&pending);
         return;
     }
@@ -2696,7 +2705,7 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
     }
     /* Save this complete producer frontier in a child return sequencer. */
     he_canonical_results_schedule(frame->space, a, source, frame->atom,
-        return_type, frame->fuel, frame->preserve_bindings, &pending, sink);
+        return_type, frame->fuel, frame->preserve_bindings, !frame->selected, &pending, sink);
     outcome_set_free(&pending);
 }
 

@@ -36092,21 +36092,27 @@ test-he-equality-classes: $(BIN) tests/he/equality_classes.metta \
 SUITE_CORRECTNESS_GATES += test-he-typed-shared-dispatch
 test-he-typed-shared-dispatch: $(BIN) tests/he/typed_shared_dispatch.metta \
 		tests/he/typed_shared_dispatch.expected \
-		tests/he/typed_shared_dispatch.compat.expected
+		tests/he/typed_shared_dispatch.compat.expected \
+		$(foreach f,computed_tuple_values computed_tuple_calls computed_tuple_mixed,tests/he/$(f).metta tests/he/$(f).expected tests/he/$(f).compat.expected) \
+		tests/he/computed_tuple_mixed.he-dtt.expected
 	@set -eu -o pipefail; \
+	for file in typed_shared_dispatch computed_tuple_values computed_tuple_calls computed_tuple_mixed; do \
 	for lane in $(HE_PROFILE_LANES); do \
-	expected=tests/he/typed_shared_dispatch.expected; \
-	case "$$lane" in *he-compat*) \
-		expected=tests/he/typed_shared_dispatch.compat.expected;; esac; \
+	expected=tests/he/$$file.expected; \
+	case "$$file:$$lane" in \
+		*he-compat*) expected=tests/he/$$file.compat.expected;; \
+		computed_tuple_mixed:*he-dtt*) expected=tests/he/$$file.he-dtt.expected;; \
+	esac; \
 	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" \
 			"CETTA_OPEN_EQUATIONS_REFERENCE=1" \
 			"CETTA_HE_CANONICAL_EXECUTION=0" "CETTA_HE_SHARED_EXECUTION=0" \
 			"CETTA_HE_COMPLETED_DELIVERY=0" "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
 		python3 tests/support/compare_answers.py --lang he \
-			--program tests/he/typed_shared_dispatch.metta \
+			--program tests/he/$$file.metta \
 			--expected $$expected \
 			--actual <(env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
-				tests/he/typed_shared_dispatch.metta); \
+				tests/he/$$file.metta); \
+	done; \
 	done; \
 	done; \
 	echo 'PASS: typed calls in HE shared execution answer as HE does, in every HE profile and on every route'

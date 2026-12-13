@@ -80,7 +80,7 @@ static const char *const HE_LIBRARY_DECLARATIONS[] = {
     "(: get-doc-single-atom (-> SpaceType Atom %Undefined%))",
     "(: get-doc-function (-> SpaceType Atom Type %Undefined%))",
     "(: undefined-doc-function-type (-> Expression Type))",
-    "(: get-doc-params (-> Expression Atom Expression (Expression Atom)))",
+    "(: get-doc-params (-> Expression Atom Expression Expression))",
     "(: get-doc-atom (-> SpaceType Atom %Undefined%))",
     "(: help! (-> Atom (->)))",
     "(: help! (-> (->)))",
@@ -284,6 +284,7 @@ struct CettaHeTypeTables {
     HeGroundedTypeSlot slots[HE_GROUNDED_TYPE_SLOTS];
     Arena arena;
     Atom *declarations[HE_LIBRARY_DECLARATION_COUNT];
+    Atom *compat_doc_params;
     Atom *equations[HE_LIBRARY_EQUATION_COUNT];
     Atom *dtt_atoms[HE_DTT_LIBRARY_ATOM_COUNT];
     SymbolId undeclared[sizeof HE_LIBRARY_UNDECLARED_NAMES / sizeof HE_LIBRARY_UNDECLARED_NAMES[0]];
@@ -423,6 +424,14 @@ Atom *he_library_declaration_at(size_t index) {
         ? g_he_library_declarations[index] : NULL;
 }
 
+Atom *he_library_compat_declaration_at(size_t index) {
+    Atom *declaration = he_library_declaration_at(index);
+    if (!declaration) return NULL;
+    Atom *compat = he_type_tables_current()->compat_doc_params;
+    return atom_eq(declaration->expr.elems[1], compat->expr.elems[1])
+        ? compat : declaration;
+}
+
 size_t he_library_equation_count(void) {
     return he_library_tables_init() ? HE_LIBRARY_EQUATION_COUNT : 0u;
 }
@@ -521,6 +530,13 @@ bool he_library_declares_arity(const Atom *subject, CettaExprLen arity) {
 static bool he_library_tables_build(void) {
     if (!arena_try_init_detached(&g_he_grounded_arena)) return false;
     he_type_tables_current()->initialized = true;
+    /* A nested parameter list has a structural type of its own. Only the
+     * legacy catalogue promises the metatype Expression in this field. */
+    Atom *compat = he_parse_catalog_atom(
+        "(: get-doc-params (-> Expression Atom Expression (Expression Atom)))");
+    if (!compat || compat->kind != ATOM_EXPR || compat->expr.len != 3u)
+        return false;
+    he_type_tables_current()->compat_doc_params = compat;
     for (size_t i = 0u; i < HE_LIBRARY_DECLARATION_COUNT; i++) {
         Atom *declaration = he_parse_catalog_atom(HE_LIBRARY_DECLARATIONS[i]);
         if (!declaration || declaration->kind != ATOM_EXPR ||
@@ -556,8 +572,10 @@ static bool he_library_tables_build(void) {
     }
     for (size_t i = 0u; i < sizeof HE_DTT_GROUNDED_TYPES /
                             sizeof HE_DTT_GROUNDED_TYPES[0]; i++) {
-        if (!he_grounded_mark(HE_DTT_GROUNDED_TYPES[i].name,
-                              he_parse_catalog_atom(HE_DTT_GROUNDED_TYPES[i].type)))
+        /* NULL marks a deliberately untyped token. A failed parse of a
+         * declared DTT signature must instead abort catalogue construction. */
+        Atom *type = he_parse_catalog_atom(HE_DTT_GROUNDED_TYPES[i].type);
+        if (!type || !he_grounded_mark(HE_DTT_GROUNDED_TYPES[i].name, type))
             return false;
     }
     for (size_t i = 0u; i < sizeof HE_GROUNDED_EXTENSION_TYPES /

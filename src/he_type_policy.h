@@ -85,6 +85,7 @@ uint32_t he_dtt_grounded_symbol_types(SymbolId symbol, Atom *const **types);
  * library module &self imports. */
 size_t he_library_declaration_count(void);
 Atom *he_library_declaration_at(size_t index);
+Atom *he_library_compat_declaration_at(size_t index);
 /* Standard equations of the same library module. The exact-semantics
  * profile installs them beside the declarations; other profiles do not. */
 size_t he_library_equation_count(void);

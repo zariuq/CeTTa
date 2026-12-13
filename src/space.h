@@ -2327,6 +2327,10 @@ Atom *normalize_type_expr_head(Arena *a, Atom *ty);
  * when nothing types it; none when every typing is an application error. */
 uint32_t space_he_type_answers(Space *s, Arena *a, Atom *atom,
                                Atom ***out_types);
+/* Only for diagnosing an operator with no valid typing. The caller frees
+ * the array. Rejected arrows are never get-type results. */
+bool space_he_diagnostic_arrows(Space *s, Arena *a, Atom *head,
+                                    Atom ***arrows, uint32_t *count);
 uint32_t get_atom_types(Space *s, Arena *a, Atom *atom,
                         Atom ***out_types);
 

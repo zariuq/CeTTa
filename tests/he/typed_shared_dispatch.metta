@@ -89,9 +89,8 @@
 !(collapse (r-cmp-mix 10))
 !(collapse (r-eq-sum 5))
 !(collapse (r-lt-sum 5))
-; A value's type for the check: the rows declaring an expression whole, a
-; tuple (an expression no type declares), which is not cast, and the first
-; of a value's several types, which an equality's second argument must meet.
+; The first operand can fix a demand for the second through either a
+; whole-expression declaration or a structural tuple type.
 (: (foo 1) String)
 (= (ident $x) $x)
 (= (get-foo $x) (foo $x))
@@ -234,18 +233,15 @@
 !(collapse (+ (switch-many 1) 1))
 !(collapse (+ (case (superpose (1 2)) ((1 (id-str "bad")) (2 5))) 1))
 !(collapse (+ (let-many 1) 1))
-; A tuple answer is not cast: HE evaluates an expression whose head has no
-; function type as a tuple and returns it as it is.
+; A delivered tuple meets the same demand as a delivered scalar. Keep
+; valid alternatives and report each failed typing if none survives.
 (= (r3-x) (1 2))
 (= (r3-x) 1)
 (= (r3-w) "w")
 (: r3-a Number)
 !(collapse (== (r3-x) 1))
 !(collapse (== (r3-x) (r3-w)))
-; A let answers its value as it is, its evaluated mark kept (CeTTa's decision,
-; test-he-value-marks), so a typed demand casts the tuple, as it does one a
-; parameter returns; HE, evaluating the let's instance again, returns it
-; uncast.  Main casts no marked value.
+; Passing a value through let preserves the tuple check.
 !(collapse (== (let $v (r3-a r3-a) $v) 1))
 ; A written argument's own typing, before anything runs: a signature of
 ; another arity is IncorrectNumberOfArguments, a computed head is read by its
@@ -365,8 +361,7 @@
 (= (r5-h) (r5-take-pair (r5-g "bad")))
 !(collapse (r5-take-pair (r5-g "bad")))
 !(collapse (r5-h))
-; A tuple returned through a parameter is cast by its typing; one car-atom
-; answers is evaluated again at the demand, as a tuple, uncast.
+; A parameter and a projection both deliver a tuple at the demand.
 (: r5-bar ValueType)
 (= (r5-myid $x) $x)
 !(collapse (+ (r5-myid (1 2)) 1))

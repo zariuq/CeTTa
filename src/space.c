@@ -21714,6 +21714,28 @@ static uint32_t he_close_type_array(Space *s, Arena *a, Atom ***types_io,
 
 #include "space_he_dtt.inc"
 
+bool space_he_diagnostic_arrows(Space *s, Arena *a, Atom *head,
+                                    Atom ***arrows, uint32_t *count) {
+    *arrows = NULL;
+    *count = 0u;
+    HeTypings typings = {0};
+    he_atom_typings(s, a, head, &typings, NULL);
+    for (uint32_t i = 0u; i < typings.len; i++) {
+        if (!he_type_is_function(typings.items[i].type))
+            continue;
+        if (!*arrows) {
+            *arrows = cetta_malloc(sizeof(Atom *) * typings.len);
+            if (!*arrows) {
+                he_typings_free(&typings);
+                return false;
+            }
+        }
+        (*arrows)[(*count)++] = typings.items[i].type;
+    }
+    he_typings_free(&typings);
+    return true;
+}
+
 uint32_t space_he_type_answers(Space *s, Arena *a, Atom *atom,
                                Atom ***out_types) {
     *out_types = NULL;

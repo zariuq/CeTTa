@@ -2906,11 +2906,7 @@ static HeExpectedCast he_cast_reading(HeCastAnalysis *analysis,
             ? he_expected_cast_at(analysis->space, (Atom *)body,
                                   analysis->expected, analysis->open_expected)
             : he_cast_head(analysis, head, arity, depth + 1u);
-    /* An undeclared constructor: HE evaluates its fields and returns it
-     * uncast (interpret_tuple); the machine's cast passes it as well.
-     * Where rows declare such an expression whole, the cast reads the value
-     * as typed (he_value_is_tuple), which the evaluation does not: left to
-     * the canonical call. */
+    /* Leave whole-expression rows to the canonical typing service. */
     if (!facts.no_expression_rows)
         return HE_CAST_DECLINE;
     return HE_CAST_AT_EXPECTED;
@@ -3195,22 +3191,10 @@ static bool he_value_static_type(Space *space, Arena *arena, Atom *value,
     return one || count == 0u;
 }
 
-/* Whether HE's evaluation returns `value` as it is, without a cast at the
- * type expected of it: an expression whose head no function type declares,
- * which HE evaluates as a tuple (interpret_tuple).  A value of a head that rows
- * declare whole, (: (foo 1) T), is cast by them where HE marks it as
- * evaluated as written; where the evaluation builds such an expression the
- * reading leaves the call to the canonical evaluator (he_cast_reading). */
-static bool he_value_is_tuple(Space *space, const Atom *value) {
-    if (!value || value->kind != ATOM_EXPR)
-        return false;
-    /* A value HE marks as evaluated as written is cast by its types (rows,
-     * a tuple typing: HE-fixed's type_cast of an evaluated atom); one a
-     * reduction built is interpreted again, as a tuple.  Rust HE main
-     * casts neither; its dependent-types edition does as HE-fixed. */
-    if (atom_is_he_evaluated(value) &&
-        !(active_profile_uses_rust_he_compat_semantics() &&
-          !eval_current_profile_enables_dependent_telescope()))
+/* The compatibility profile follows Rust main's unchecked tuple route.
+ * All other HE profiles check delivered expressions independently of marks. */
+static bool he_compat_uncast_tuple(Space *space, const Atom *value) {
+    if (!value || value->kind != ATOM_EXPR || he_check_tuple_values())
         return false;
     SymbolId head = atom_head_symbol_id(value);
     if (head == SYMBOL_ID_NONE)
@@ -3220,11 +3204,11 @@ static bool he_value_is_tuple(Space *space, const Atom *value) {
 
 /* The type HE's cast of `value` at a type variable binds it to: its first
  * type (type_cast_outcomes returns on the first that matches); NULL for a
- * variable, a tuple, or %Undefined%, which bind nothing. */
+ * variable, a compatibility tuple, or %Undefined%. */
 static void he_value_cast_type(Space *space, Arena *arena, Atom *value,
                                Atom **type) {
     *type = NULL;
-    if (!value || value->kind == ATOM_VAR || he_value_is_tuple(space, value))
+    if (!value || value->kind == ATOM_VAR || he_compat_uncast_tuple(space, value))
         return;
     if (value->kind == ATOM_SYMBOL && !is_true_atom(value) &&
         !is_false_atom(value) &&
@@ -4658,7 +4642,7 @@ static bool he_machine_cast_argument(void *context, Space *space, Arena *arena,
             return true;
     }
     if (value->kind == ATOM_VAR || atom_is_error(value) ||
-        he_value_is_tuple(space, value) ||
+        he_compat_uncast_tuple(space, value) ||
         (he_value_checked_formal(formal) &&
          he_value_fits_literal_formal(value, formal)))
         return true;

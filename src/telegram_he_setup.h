@@ -47,7 +47,8 @@ static bool telegram_he_prepare_library(Space *space, Arena *arena,
     CettaCount removed = 0u;
     bool ok = space_remove_occurrence_mask_stable(space, mask, len, &removed);
     for (size_t i = 0u; ok && i < he_library_declaration_count(); i++) {
-        Atom *declaration = he_library_declaration_at(i);
+        Atom *declaration = extensions
+            ? he_library_declaration_at(i) : he_library_compat_declaration_at(i);
         if (!space_admit_atom(space, arena, declaration))
             space_add(space, declaration);
     }
