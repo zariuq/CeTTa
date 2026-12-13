@@ -20237,7 +20237,7 @@ test-test-target-scope:
 		exit 1; \
 	fi; \
 	staged=$$(for makefile in $(MAKEFILE_LIST); do \
-		grep -HEn '^([^#[:space:]=:][^=:]*[[:space:]])?(test-all|test-asymptotic|test-examples|test-comprehensive|test-qualify|test-changed|test-changed-plan)([[:space:]][^=:]*)?:([^=]|$$)' "$$makefile" | \
+		grep -HEn '^([^#[:space:]=:][^=:]*[[:space:]])?(test-all|test-asymptotic|test-performance|test-examples|test-comprehensive|test-qualify|test-changed|test-changed-plan)([[:space:]][^=:]*)?:([^=]|$$)' "$$makefile" | \
 			grep -vE ':[0-9]+:[^:]*:[[:space:]]*$$' || true; \
 	done); \
 	if [ -n "$$staged" ]; then \
@@ -25711,21 +25711,28 @@ $(PRIME_CAPABILITY_OPEN_TEST_BIN): tests/test_prime_capability_opening.c src/eva
 # The evaluator paths Prime shares with PeTTa and HE are exercised here too,
 # so a change on those paths cannot regress Prime unseen: the conformance and
 # practical programs as correctness checks, then the examples, the largest
-# with the comprehensive sweeps.
+# against the same-host performance baseline.
 SUITE_CORRECTNESS_GATES += test-prime-fast-fixtures
 SUITE_EXAMPLES_GATES += test-prime-examples
-SUITE_COMPREHENSIVE_GATES += test-prime-large-examples
+SUITE_PERFORMANCE_GATES += test-prime-large-examples
 test-prime: test-prime-examples test-prime-large-examples
 .PHONY: test-prime-examples test-prime-large-examples
 test-prime-fast-fixtures: PRIME_FIXTURE_TESTS = $(PRIME_FAST_TESTS)
 test-prime-examples: PRIME_FIXTURE_TESTS = \
 	$(filter-out $(PRIME_LARGE_EXAMPLE_TESTS),$(PRIME_EXAMPLE_TESTS))
-test-prime-large-examples: PRIME_FIXTURE_TESTS = $(PRIME_LARGE_EXAMPLE_TESTS)
+# Large benchmarks have no machine-independent wall-clock limit.
+test-prime-large-examples: $(BIN) tests/support/check_prime_performance.py tests/support/check_ordinary_performance.py
+	@python3 tests/support/check_prime_performance.py --candidate ./$(BIN) \
+		$(if $(strip $(ORDINARY_PERFORMANCE_BASELINE)),--baseline $(ORDINARY_PERFORMANCE_BASELINE),--baseline-rev $(ORDINARY_PERFORMANCE_BASELINE_REV)) \
+		$(if $(filter 1,$(SANITIZER_REPEATABLE)),--wrapper $(CETTA_EXEC_WRAPPER)) \
+		--work runtime/ordinary-performance --jobs "$(CETTA_SUITE_FIXTURE_JOBS)" \
+		--fixtures $(PRIME_LARGE_EXAMPLE_TESTS)
+
 # Every file still has its own process, wall deadline and exact answer.
 # The suite assigns slots to the independent invocations. Standalone gates
 # keep their single worker.
 CETTA_SUITE_FIXTURE_JOBS ?= 1
-test-prime-fast-fixtures test-prime-examples test-prime-large-examples: $(BIN) scripts/run_prime_fixtures.py
+test-prime-fast-fixtures test-prime-examples: $(BIN) scripts/run_prime_fixtures.py
 	@python3 scripts/run_prime_fixtures.py --gate "$@" --jobs "$(CETTA_SUITE_FIXTURE_JOBS)" \
 		--timeout "$(PRIME_COMPLETION_TIMEOUT)" --command $(CETTA_BIN_INVOKE) \
 		--fixtures $(PRIME_FIXTURE_TESTS)
@@ -54404,13 +54411,13 @@ test-petta-string-literal-profile: $(BIN)
 
 test-petta-corrected-stable: test-petta-string-literal-profile
 
-# The four stages run in order: isolated performance, correctness, examples
+# The five stages run in order: growth, performance, correctness, examples
 # and comprehensive checks. A gate joins one stage by its SUITE_*_GATES list.
 # Make owns the prerequisites and checks. The runner schedules independent
 # jobs, prebuilds shared files and stops at the first failing stage by default.
 #
-#   make test-all                              all four stages
-#   make test-qualify                          all four plus test-profiles
+#   make test-all                              all five stages
+#   make test-qualify                          all five plus test-profiles
 #   make test-qualify SUITE_KEEP_GOING=1       report later failures too
 #   make test-changed SUITE_BASE=REV           performance and affected checks
 #   make test-changed-plan SUITE_BASE=REV      preview the selection
@@ -54423,7 +54430,7 @@ SUITE_RUN = python3 scripts/cetta_main_readiness.py --tier suite \
 	$(if $(SUITE_JOBS),--jobs "$(SUITE_JOBS)") $(if $(SUITE_MEMORY_MIB),--memory-mib "$(SUITE_MEMORY_MIB)") \
 	$(if $(filter 1,$(SUITE_KEEP_GOING)),--keep-going) \
 	$(if $(SUITE_FAILED),--failed) $(foreach target,$(SUITE_TARGETS),--target $(target))
-.PHONY: test-all test-asymptotic test-examples test-comprehensive test-qualify test-changed test-changed-plan
+.PHONY: test-all test-asymptotic test-performance test-examples test-comprehensive test-qualify test-changed test-changed-plan
 test-changed-plan:
 	@$(SUITE_RUN) --changed-from "$(SUITE_BASE)" --dry-run
 test-qualify:
@@ -54432,7 +54439,7 @@ test-changed:
 	@$(SUITE_RUN) --changed-from "$(SUITE_BASE)"
 test-all:
 	@$(SUITE_RUN) $(if $(SUITE_STAGE),--stage $(SUITE_STAGE))
-test-asymptotic test-examples test-comprehensive:
+test-asymptotic test-performance test-examples test-comprehensive:
 	@$(SUITE_RUN) --stage $(patsubst test-%,%,$@)
 
 # Gates that need material outside CeTTa; make test never runs them.

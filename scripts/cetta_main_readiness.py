@@ -98,14 +98,14 @@ def parse_args() -> argparse.Namespace:
               "routine/exhaustive are the legacy broad campaigns"),
     )
     parser.add_argument("--stage",
-                        choices=("correctness", "asymptotic", "examples", "comprehensive"),
+                        choices=("correctness", "asymptotic", "performance", "examples", "comprehensive"),
                         help="suite: run only this stage")
     parser.add_argument("--memory-mib", type=int,
                         help="suite: planning budget for concurrent gates, in MiB")
     parser.add_argument("--keep-going", action="store_true",
                         help="suite: run subsequent stages even if a stage fails")
     parser.add_argument("--profiles", action="store_true",
-                        help="suite: include test-profiles after the four stages")
+                        help="suite: include test-profiles after the five stages")
     parser.add_argument("--changed-from", metavar="REV",
                         help="suite: run performance and checks affected by changes since REV")
     parser.add_argument("--failed", action="store_true",

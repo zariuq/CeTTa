@@ -74,7 +74,7 @@ def tree_rss(pid):
 # and the next header change can force a complete Clang AST walk.
 MEMORY_HINTS = {
     "test-symbol-holder-census": 13000,
-    "test-prime-large-examples": 4096,
+    "test-prime-large-examples": 6144,
     "test-prime-examples": 2048,
     "test-prime-fast-fixtures": 2048,
     "test-open-query-bodies-corpus": 15360,
@@ -134,8 +134,7 @@ def job_for(name, jobs, builds, peaks):
     elif name in {"test-prime-examples", "test-profiles"}:
         slots = min(jobs, 4)
     elif name == "test-prime-large-examples":
-        # Reserve the stage for the three real wall deadlines. The fixture
-        # runner limits concurrency inside this claim to avoid contention.
+        # Each worker compares one candidate to its own baseline.
         slots = jobs
     if (name.startswith(("test-tptp-", "check-tptp-", "prepare-tptp-")) or
             name == "test-grammar-native-only"):

@@ -19,8 +19,8 @@ from pathlib import Path
 from cetta_suite_schedule import (CORPUS_WORKERS, Job, cpu_jobs, memory_budget,
                                  ordered_jobs, schedule)
 
-STAGES = ("asymptotic", "correctness", "examples", "comprehensive")
-STAGE_TARGETS = {"test-all", "test-asymptotic", "test-examples", "test-comprehensive",
+STAGES = ("asymptotic", "performance", "correctness", "examples", "comprehensive")
+STAGE_TARGETS = {"test-all", "test-asymptotic", "test-performance", "test-examples", "test-comprehensive",
                  "test-qualify", "test-changed", "test-changed-plan"}
 STAGE_VARIABLES = {stage: f"SUITE_{stage.upper()}_GATES" for stage in STAGES}
 # Settings that name a build configuration.  A make that sets none of them, or
@@ -260,9 +260,8 @@ def launch_make(root, state, stage, job, goals=None, build_jobs=1):
         # A cold reference may compile in parallel before any samples run.
         env["CETTA_SUITE_BUILD_JOBS"] = str(build_jobs)
     elif job.name == "test-prime-large-examples":
-        # The last fixture has the largest working set. Avoid running it
-        # alongside both IGGP benchmarks under the same wall deadline.
-        env["CETTA_SUITE_FIXTURE_JOBS"] = str(min(job.slots, 2))
+        env["CETTA_SUITE_FIXTURE_JOBS"] = str(min(job.slots, 3))
+        env["CETTA_SUITE_BUILD_JOBS"] = str(build_jobs)
     elif job.name in CORPUS_WORKERS or job.name in {
             "test-prime-fast-fixtures", "test-prime-examples", "test-symbol-holder-census"}:
         env["CETTA_SUITE_FIXTURE_JOBS"] = str(job.slots)

@@ -49,7 +49,7 @@ The cache is local to this checkout and does not certify another machine.
 The complete suite, in stages
 -----------------------------
 
-Run all four stages and then the profile interface checks in one invocation.
+Run all five stages and then the profile interface checks in one invocation.
 
     make test-qualify ORDINARY_PERFORMANCE_BASELINE_REV=HEAD^
 
@@ -61,21 +61,28 @@ Changing only the suite schedule does not invalidate this build.
 The candidate uses its own archive with working library edits applied.
 Only a clean checkout can supply a staged baseline for a future revision.
 
-The four stages of make test-all run in this order.
+The five stages of make test-all run in this order.
 
 1. Asymptotic checks start with test-ordinary-performance. The runner builds
    only that gate's prerequisites before starting it. Growth checks run one
    at a time so other gates cannot disturb their measurements.
-2. Correctness checks cover unit tests and fixtures. In this stage the
+2. Performance runs the three large Prime examples against the same
+   baseline on the same host. Both versions must match the expected output
+   exactly. Each example must meet the ordinary instruction-count rule.
+   A missing counter or an unsuccessful run cannot pass. A candidate taking
+   more than four times the reference duration is stopped as a runaway.
+   Wall time alone never earns a pass. Measurements are written to
+   runtime/ordinary-performance/prime-performance.json.
+3. Correctness checks cover unit tests and fixtures. In this stage the
    ordinary test target includes test-main-corpus, so its default corpus
    runs once and its backend checks still run.
-3. Examples run in their own stage.
-4. Comprehensive checks run the corpora under each switch, generated
+4. Examples run in their own stage.
+5. Comprehensive checks run the corpora under each switch, generated
    programs, mutation tests and alternate build configurations.
 
 The runner stops after a failed stage. To get all failures from one run, use
 make test-qualify SUITE_KEEP_GOING=1. The command still exits unsuccessfully
-if any stage fails. Use make test-all for the four stages without test-profiles.
+if any stage fails. Use make test-all for the five stages without test-profiles.
 
 Iteration
 ~~~~~~~~~
@@ -115,6 +122,7 @@ For a specific diagnosis the existing selectors still work.
     make test-all SUITE_FAILED=1
     make test-all SUITE_STAGE=correctness
     make test-asymptotic
+    make test-performance
     make test-comprehensive
     make test-all SUITE_TARGETS='test-list-numeric-sequences test-main-corpus'
 
@@ -153,7 +161,8 @@ did not run because a prerequisite failed. SUITE_FAILED=1 retries it.
 main-readiness-suite and main-readiness-suite-failed use the same runner.
 
 Declare each gate in the Makefile beside its rule, in exactly one of
-SUITE_ASYMPTOTIC_GATES, SUITE_CORRECTNESS_GATES, SUITE_EXAMPLES_GATES or
+SUITE_ASYMPTOTIC_GATES, SUITE_PERFORMANCE_GATES, SUITE_CORRECTNESS_GATES,
+SUITE_EXAMPLES_GATES or
 SUITE_COMPREHENSIVE_GATES. Stage entry points have no prerequisites. A
 configuration probe belongs in comprehensive. Keep a focused correctness
 check for any feature whose broad sweep runs later.

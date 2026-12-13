@@ -166,7 +166,7 @@ test-profiles: ; @echo done
         self.assertEqual(self.recorded()[-1], ["test-profiles", "profiles", "pass"])
         summary = json.loads((self.state / "last-run.json").read_text())
         self.assertEqual([r["stage"] for r in summary["stages"]],
-                         [*runner.STAGES, "profiles"])
+                         ["asymptotic", "correctness", "examples", "comprehensive", "profiles"])
         self.assertEqual(summary["stages"][0]["slots"], 1)
         self.assertEqual(summary["stages"][1]["slots"], 4)
         self.assertTrue(summary["complete"])
@@ -292,6 +292,36 @@ test-something: tests/he/case.metta ; @echo also
         self.assertIsNone(fixtures.check(program, ["sh", "-c", "echo one; echo two >&2"], "5"))
         self.assertIn("FAIL", fixtures.check(program, ["sh", "-c", "echo one; echo one"], "5"))
         self.assertIn("exit 7", fixtures.check(program, ["sh", "-c", "echo one; echo two; exit 7"], "5"))
+
+    def test_large_prime_examples_measure_relative_cost_and_require_both_outputs(self):
+        import runpy
+        import sys
+        with mock.patch.object(sys, "path", [str(ROOT / "tests/support"), *sys.path]):
+            check = runpy.run_path(str(ROOT / "tests/support/check_prime_performance.py"))
+        verdict = check["verdict"]
+        base = dict(exit=0, matches=True, instructions=10000, seconds=120)
+        candidate = dict(base, seconds=125)
+        self.assertEqual(verdict(base, candidate)[0], "pass")
+        self.assertEqual(verdict(base, dict(candidate, instructions=10100))[0], "fail")
+        for change in (dict(exit=124), dict(matches=False), dict(instructions=None)):
+            self.assertNotEqual(verdict(base, dict(candidate, **change))[0], "pass")
+            self.assertNotEqual(verdict(dict(base, **change), candidate)[0], "pass")
+
+    def test_performance_stage_is_separate_and_before_correctness(self):
+        with (self.root / "Makefile").open("a") as out:
+            out.write("""
+SUITE_PERFORMANCE_GATES += test-prime-large-examples
+test-prime-large-examples: ; @true
+""")
+        status, _ = self.run_suite(keep_going=True)
+        self.assertEqual(status, 1)
+        self.assertEqual(self.recorded()[:2], [
+            ["test-grow", "asymptotic", "pass"],
+            ["test-prime-large-examples", "performance", "pass"]])
+        self.assertEqual(self.recorded()[2][1], "correctness")
+        status, output = self.run_suite(stage="comprehensive", dry_run=True)
+        self.assertEqual(status, 0)
+        self.assertNotIn("test-prime-large-examples", output)
 
     def test_change_plan_keeps_growth_and_reports_fallback(self):
         with (self.root / "Makefile").open("a") as out:
