@@ -48,6 +48,18 @@ def main():
             assert expected[0] == 0 and actual == expected, (ordinary, versioned, expected, actual)
             checks += 1
 
+    # Comparing two unnamed profiles misses a shared failure to enable HE
+    # conversion. Check both the implicit and explicit defaults against the
+    # fixture's answers, including a type index fixed by a later argument.
+    conversion = ROOT / "tests/he/type_conversion_v1.metta"
+    expected = conversion.with_suffix(".expected").read_bytes()
+    for language in ("he", "he@0.2.10", "mettahe@0.2.10"):
+        for profile in ([], ["--profile", "he"]):
+            args = ["--lang", language, *profile, str(conversion)]
+            actual = run(args)
+            assert actual[0] == 0 and actual[1] == expected, (args, actual)
+            checks += 1
+
     for endpoint, profile, reason in (
         ("he@9", None, b"unknown source version"),
         ("prime@9", None, b"unknown source version"),

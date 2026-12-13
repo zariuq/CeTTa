@@ -1612,6 +1612,7 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
     }
     if (!endpoint_resolve_version(endpoint, role))
         return false;
+    endpoint->profile = cetta_resolve_he_default(endpoint->lang->id, endpoint->profile);
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_PRIME)
         endpoint->profile = cetta_profile_prime_default();
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_AI)

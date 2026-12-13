@@ -339,6 +339,12 @@ const CettaProfile *cetta_profile_he_extended(void);
 const CettaProfile *cetta_profile_he_dtt(void);
 const CettaProfile *cetta_profile_prime_default(void);
 const CettaProfile *cetta_profile_petta_extended(void);
+/* HE has one default, including for callers that omit a profile. Preserve
+ * the other dialects' own convention for an unspecified profile. */
+static inline const CettaProfile *cetta_resolve_he_default(
+        CettaLanguageId language, const CettaProfile *profile) {
+    return language == CETTA_LANGUAGE_HE && !profile ? cetta_profile_he_formal() : profile;
+}
 /* Experiments layer on a stable evaluator profile; they do not replace it. */
 const CettaProfile *cetta_profile_base(const CettaProfile *profile);
 #if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2

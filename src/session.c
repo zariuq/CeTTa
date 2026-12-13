@@ -993,6 +993,7 @@ void cetta_eval_session_init(CettaEvalSession *session,
     session->test_verdict_context = NULL;
     session->dialect_id = language_id;
     session->language_id = cetta_language_evaluator_family(language_id);
+    profile = cetta_resolve_he_default(language_id, profile);
     if (language_id == CETTA_LANGUAGE_AI && !profile)
         profile = cetta_profile_petta_extended();
     session->experiments = 0u;

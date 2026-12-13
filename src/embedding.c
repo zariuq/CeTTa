@@ -476,6 +476,7 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     const CettaProfile *profile = config && config->profile
         ? cetta_profile_from_name_for_language(language->id, config->profile) : NULL;
     if (config && config->profile && !profile) return CETTA_INVALID_ARGUMENT;
+    profile = cetta_resolve_he_default(language->id, profile);
     if (config && config->resource_root && strlen(config->resource_root) >= 4096)
         return CETTA_INVALID_ARGUMENT;
     cetta_engine_t *engine = calloc(1, sizeof(*engine));
