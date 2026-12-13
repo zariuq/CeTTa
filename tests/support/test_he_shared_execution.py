@@ -612,6 +612,24 @@ for name, expected in (
                   expected, False))
 
 PROFILE_CASES = [
+    # A caller names a missing return. At top level or under an instruction,
+    # use the value the body reached, even if a chain is waiting for it.
+    ("dtt-function-data", "!(function (+ 1 1))\n",
+     "[(Error (+ 1 1) NoReturn)]\n"),
+    ("dtt-function-step", "!(function (eval (+ 1 1)))\n",
+     "[(Error 2 NoReturn)]\n"),
+    ("dtt-function-fall-through",
+     "!(function (unify A B (return yes) fall-through))\n",
+     "[(Error fall-through NoReturn)]\n"),
+    ("dtt-function-chain", "!(chain (function (SomeValue)) $x $x)\n",
+     "[(Error (SomeValue) NoReturn)]\n"),
+    ("dtt-function-caller",
+     "(= (named) (function (unify A B (return yes) fall-through)))\n!(named)\n",
+     "[(Error (named) NoReturn)]\n"),
+    ("dtt-function-return", "!(function (unify A A (return yes) fall-through))\n",
+     "[yes]\n"),
+    ("dtt-function-held-return", "!(function (return (+ 1 1)))\n",
+     "[(+ 1 1)]\n"),
     ("native-space-profile-contract", "(= (profile-space) "
      "(let $drop (new-space) done))\n!(profile-space)\n!(+ 20 22)\n",
      "[done]\n[42]\n"),

@@ -1297,12 +1297,18 @@ static bool he_instruction_complete_function_return(HeInstructionFrame *frame,
         return false;
     else if (he_function_is_minimal() && !eval_failure_values()) {
         Atom *caller = he_function_noreturn_caller(frame);
-        if (caller)
+        /* In HE-fixed's dependent edition only an actual call names the
+         * error. A waiting instruction such as chain contains the variable
+         * about to receive this result. Blaming it can make that binding
+         * circular. At top level use the value the body reached as well. */
+        if (eval_he_dtt_active() && (!caller || he_minimal_instruction(caller)))
+            value = atom_error(frame->arena, result, atom_symbol(frame->arena, "NoReturn"));
+        else if (caller)
             value = atom_error(frame->arena, caller,
                                atom_symbol(frame->arena, "NoReturn"));
         else if (!active_profile_uses_rust_he_compat_semantics())
-            /* Without a caller, Rust answers an unbound result variable;
-             * he names the function that did not return. */
+            /* he and extended name the source form. Only he-compat keeps
+             * Rust main's original unbound result variable below. */
             value = atom_error(frame->arena, frame->syntax,
                                atom_symbol(frame->arena, "NoReturn"));
         else {
