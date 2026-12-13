@@ -2114,8 +2114,8 @@ static bool abt_prefix_matches(Atom *const *prefix, uint32_t prefix_len,
 }
 
 /* The telescope or pattern entry whose terms include term. */
-static const AbtSignatureEntry *abt_named_entry(const AbtSignature *signature,
-                                                Atom *term) {
+const AbtSignatureEntry *abt_named_entry(const AbtSignature *signature,
+                                         Atom *term) {
     if (!term || term->kind != ATOM_EXPR || term->expr.len == 0u)
         return NULL;
     for (uint32_t i = 0; i < signature->len; i++) {
@@ -2352,6 +2352,7 @@ typedef struct {
     AbtNamedMode mode;
     AbtNamedBinding *bindings;
     size_t bindings_len;
+    uint64_t levels;       /* largest binder level visited by CANON */
     AbtNameSet used;       /* every name of the inputs and every fresh name */
     AbtNameSet avoid;      /* APART: requested names and free names */
     AbtNameSet declared;   /* APART: names of the binders seen so far */
@@ -2429,6 +2430,7 @@ static Atom *abt_named_fresh(AbtNamed *ctx, Atom *name) {
    shadows it. */
 static bool abt_named_would_capture(const AbtNamed *ctx, const AbtFrame *env,
                                     Atom *name) {
+    if (abt_name_set_has(&ctx->avoid, name)) return true;
     for (size_t i = 0; i < ctx->bindings_len; i++) {
         const AbtNamedBinding *binding = &ctx->bindings[i];
         if (abt_frame_lookup(env, binding->name, atom_hash(binding->name)))
@@ -2468,6 +2470,7 @@ static AbtFrame *abt_named_frame(AbtNamed *ctx, const AbtFrame *parent,
     AbtFrame *frame = abt_frame_new(&ctx->frames, parent, name, value);
     if (ctx->mode == ABT_NAMED_CANON && CETTA_ABT_MUTATION != 29) {
         if (frame->level > INT64_MAX) return NULL;
+        if (ctx->levels < frame->level) ctx->levels = frame->level;
         frame->value = atom_expr2(
             ctx->arena, atom_symbol(ctx->arena, "ABTLevel"),
             atom_int(ctx->arena, (int64_t)frame->level));
@@ -2956,6 +2959,25 @@ static bool abt_named_free_set(const AbtSignature *signature, Arena *arena,
     return ok;
 }
 
+/* The values about to replace logical variables belong to the caller.
+ * Keep their free object names free in the receiving syntax. */
+Atom *abt_avoid_capture(const AbtSignature *signature, Arena *arena, Atom *term,
+                        Atom *const *values, size_t count) {
+    if (!signature || !arena || !term || (count && !values)) return NULL;
+    if (!count) return term;
+    AbtNamed ctx;
+    abt_named_init(&ctx, signature, arena, ABT_NAMED_SUBST);
+    Atom *result = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        if (!abt_named_free_set(signature, arena, values[i], &ctx.avoid) ||
+            !abt_named_collect_names(&ctx.used, values[i])) goto done;
+    }
+    if (abt_named_collect_names(&ctx.used, term)) result = abt_named_run(&ctx, term);
+done:
+    abt_named_free(&ctx);
+    return result;
+}
+
 Atom *abt_free_names(const AbtSignature *signature, Arena *arena, Atom *term) {
     if (!signature || !arena || !term || signature->names_len == 0u)
         return NULL;
@@ -3033,18 +3055,48 @@ done:
     return result;
 }
 
+static Atom *abt_named_canonical(const AbtSignature *signature, Arena *arena,
+                                 Atom *term, uint64_t *levels) {
+    AbtNamed ctx;
+    abt_named_init(&ctx, signature, arena, ABT_NAMED_CANON);
+    Atom *result = abt_named_run(&ctx, term);
+    if (levels && *levels < ctx.levels) *levels = ctx.levels;
+    abt_named_free(&ctx);
+    return result;
+}
+
 bool abt_named_alpha_equal(const AbtSignature *signature, Arena *arena,
                            Atom *left, Atom *right, bool *equal) {
     if (!signature || !arena || !left || !right || !equal) return false;
-    AbtNamed ctx;
-    abt_named_init(&ctx, signature, arena, ABT_NAMED_CANON);
-    Atom *left_canonical = abt_named_run(&ctx, left);
-    abt_named_free(&ctx);
-    abt_named_init(&ctx, signature, arena, ABT_NAMED_CANON);
-    Atom *right_canonical = left_canonical ? abt_named_run(&ctx, right) : NULL;
-    abt_named_free(&ctx);
-    if (!left_canonical || !right_canonical) return false;
-    *equal = atom_eq(left_canonical, right_canonical);
+    Atom *a = abt_named_canonical(signature, arena, left, NULL);
+    Atom *b = a ? abt_named_canonical(signature, arena, right, NULL) : NULL;
+    if (!a || !b) return false;
+    *equal = atom_eq(a, b);
+    return true;
+}
+
+/* Compare opened bodies at one common depth. The named traversal resolves
+ * each use at its own declaration (including preceding telescope entries).
+ * Binding the levels also weakens loose indices of enclosing fixed fields.
+ * Only levels that occur in a term can appear in its contextual spine. */
+bool abt_named_open_pair(const AbtSignature *named, const AbtSignature *fixed,
+                         Arena *arena, Atom **left, Atom **right, uint64_t *depth) {
+    if (!named || !fixed || !arena || !left || !*left || !right || !*right || !depth)
+        return false;
+    uint64_t levels = 0;
+    Atom *a = abt_named_canonical(named, arena, *left, &levels);
+    Atom *b = a ? abt_named_canonical(named, arena, *right, &levels) : NULL;
+    if (!b || levels > UINT64_MAX - *depth) return false;
+    for (uint64_t i = 1; i <= levels; ++i) {
+        Atom *name = atom_expr2(arena, atom_symbol(arena, "ABTLevel"), atom_int(arena, (int64_t)i));
+        if (!name) return false;
+        a = abt_bind(fixed, arena, name, a);
+        b = abt_bind(fixed, arena, name, b);
+        if (!a || !b) return false;
+    }
+    *left = a;
+    *right = b;
+    *depth += levels;
     return true;
 }
 

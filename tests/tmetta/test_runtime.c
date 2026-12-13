@@ -463,6 +463,43 @@ static void wake_inputs(Fixture *fixture) {
     arena_reset(output, (ArenaMark){0});
     number(ask(fixture, "(count (reify (match &self wake-marker hit)))"), 1);
 
+    /* The empty arm waits for the last alternative and sees the input
+     * used to resolve it. Resuming must not re-enter the producer. */
+    source = parse(fixture, "(case (chain (add-atom &self case-marker) $_ "
+        "(if $gate (empty) yielded)) ((Empty $gate) ($value $value)))");
+    Atom *gate = source->expr.elems[1]->expr.elems[3]->expr.elems[1];
+    eval_outcome_init(&result);
+    cetta_tmetta_eval(context, root, registry, output, source, -1, &result);
+    assert(result.completion == CETTA_EVAL_INCOMPLETE_SUSPENDED && !result.results.len);
+    paused = result.frontier;
+    eval_outcome_free(&result);
+    eval_outcome_init(&result);
+    assert(cetta_tmetta_resume_with_value(context, root, registry, output,
+        paused, gate, truth, -1, &result) == 1);
+    assert(result.completion == CETTA_EVAL_COMPLETE && result.results.len == 1);
+    assert(atom_eq(result.results.items[0], truth));
+    eval_outcome_free(&result);
+    arena_reset(output, (ArenaMark){0});
+    number(ask(fixture, "(count (reify (match &self case-marker hit)))"), 1);
+
+    source = parse(fixture, "(filter-atom (one two) $item "
+        "(chain (add-atom &self (visited $item)) $_ $accept))");
+    Atom *accept = source->expr.elems[3]->expr.elems[3];
+    eval_outcome_init(&result);
+    cetta_tmetta_eval(context, root, registry, output, source, -1, &result);
+    assert(result.completion == CETTA_EVAL_INCOMPLETE_SUSPENDED && !result.results.len);
+    paused = result.frontier;
+    eval_outcome_free(&result);
+    eval_outcome_init(&result);
+    assert(cetta_tmetta_resume_with_value(context, root, registry, output,
+        paused, accept, truth, -1, &result) == 1);
+    assert(result.completion == CETTA_EVAL_COMPLETE && result.results.len == 1);
+    assert(atom_eq(result.results.items[0], parse(fixture, "(one two)")));
+    eval_outcome_free(&result);
+    arena_reset(output, (ArenaMark){0});
+    number(ask(fixture, "(count (reify (match &self (visited one) hit)))"), 1);
+    number(ask(fixture, "(count (reify (match &self (visited two) hit)))"), 1);
+
     source = parse(fixture, "(chain (unify $alias $input) $_ (+ $alias 1))");
     Atom *input = source->expr.elems[1]->expr.elems[2];
     eval_outcome_init(&result);
@@ -837,6 +874,12 @@ static void match_capacity_failure(Fixture *fixture) {
     number(answer_bank_get(&saved_atoms->bank, 0)->result, 8);
     number(answer_bank_get(&saved_atoms->bank, 1)->result, 7);
 
+    /* Interrupt after the first level has forked and one path succeeded. */
+    number(resume_after_match_refusal(fixture,
+        "(count (reify (match &query-retry (, (atom $x) (atom $y)) (pair $x $y))))", 4), 4);
+    number(resume_after_match_refusal(fixture,
+        "(count (reify (case (amb 1 2) (($x $x) (Empty 0)))))", 1), 2);
+
     define(fixture, "(= (budgeted (Tag $x)) match-available)");
     assert(tm_named(resume_after_match_refusal(fixture, "(budgeted (Tag 7))", 1),
                     "match-available"));
@@ -1131,6 +1174,52 @@ static void sibling_collectors_resume_together(Fixture *fixture, bool contextual
     arena_reset(&fixture->output, (ArenaMark){0});
 }
 
+/* A held two-edge query reads both sources. While its collector is
+ * pending, an unrelated edit is harmless, but removing and reinserting
+ * the second edge cannot restore the old observation. */
+static void suspended_join(Fixture *fixture) {
+    CettaRuntimeSession *session = &fixture->runtime;
+    ask(fixture, "(bind! &left-edge (new-space))");
+    ask(fixture, "(bind! &right-edge (new-space))");
+    ask(fixture, "(bind! &aside (new-space))");
+    ask(fixture, "(add-atom &left-edge (e a b))");
+    ask(fixture, "(add-atom &right-edge (e b c))");
+    for (unsigned replace = 0; replace < 2; ++replace) {
+        Atom *source = parse(fixture, "(reify (chain "
+            "(match (| &left-edge &right-edge) (, (e a $y) (e $y $z)) $z) "
+            "$v (if $gate $v no)))");
+        Atom *gate = source->expr.elems[1]->expr.elems[3]->expr.elems[1];
+        EvalOutcome result;
+        eval_outcome_init(&result);
+        cetta_tmetta_eval(&session->libraries, &session->space, &session->registry,
+            &fixture->output, source, -1, &result);
+        assert(result.completion == CETTA_EVAL_INCOMPLETE_SUSPENDED && !result.results.len);
+        Atom *frontier = atom_deep_copy(&fixture->retained, result.frontier);
+        eval_outcome_free(&result);
+        CettaTmettaFrontier info;
+        assert(cetta_tmetta_frontier_info(&session->libraries, frontier, &info));
+        assert(info.observed_spaces == 2 && info.suspended == 1);
+        if (replace) {
+            ask(fixture, "(remove-atom &right-edge (e b c))");
+            ask(fixture, "(add-atom &right-edge (e b c))");
+        } else ask(fixture, "(add-atom &aside unrelated)");
+        eval_outcome_init(&result);
+        size_t count = cetta_tmetta_resume_with_value(&session->libraries, &session->space,
+            &session->registry, &fixture->output, frontier, gate,
+            atom_bool(&fixture->source, true), -1, &result);
+        if (replace) {
+            assert(!count && result.completion == CETTA_EVAL_INCOMPLETE_INVALIDATED);
+            assert(!result.results.len);
+        } else {
+            assert(count == 1 && result.completion == CETTA_EVAL_COMPLETE && result.results.len == 1);
+            TmAnswers *bag = tm_answers_get(&session->libraries, result.results.items[0]);
+            assert(bag && bag->bank.len == 1 && tm_named(answer_bank_get(&bag->bank, 0)->result, "c"));
+        }
+        eval_outcome_free(&result);
+        arena_reset(&fixture->output, (ArenaMark){0});
+    }
+}
+
 static void wake_equation_candidates(Fixture *fixture) {
     define(fixture, "(= (delayed-head (lam a)) first)");
     define(fixture, "(= (delayed-head (lam b)) second)");
@@ -1280,6 +1369,7 @@ int main(int argc, char **argv) {
     sibling_write_stales_pending_collection(fixture);
     sibling_collectors_resume_together(fixture, false);
     sibling_collectors_resume_together(fixture, true);
+    suspended_join(fixture);
     wake_equation_candidates(fixture);
     fresh_runtime_inputs(fixture);
     arena_free(&fixture->output); arena_free(&fixture->retained);

@@ -172,6 +172,14 @@ typedef struct {
     const Bindings *principal;
 } CettaTransformFiring;
 
+/* A whole occurrence selected in a transaction's private space. A
+ * position is meaningful only in the unchanged view that supplied it. */
+typedef struct {
+    Space *space;
+    CettaIndex position;
+    Atom *stored;
+} CettaTransformSelection;
+
 /* An optional binding theory for the same occurrence/guard/commit protocol.
  * Match results are 1 (solved), 0 (refuted), 2 (residual), -1 (interrupted).
  * Residual and interrupted results must record their cause in the host. */
@@ -188,6 +196,10 @@ typedef struct {
     int (*compatible_publications)(void *, Atom *const *, size_t);
     /* Resource accounting uses live space identity and exact stored atoms. */
     bool exact_occurrences;
+    /* Optional for hosts that stage the whole firing privately. The array
+     * describes all whole takes together before any indices can shift.
+     * Failure discards the entire staged image. */
+    Atom *(*take_selected)(void *, const CettaTransformSelection *, size_t);
 } CettaTransformLogic;
 
 /* A take of a firing, as the admission of its makes reads it: COPIES of
