@@ -31820,10 +31820,10 @@ static uint32_t prime_runtime_classify(
  * grounded operation or a native built-in, other than a constructor. */
 static bool he_dtt_conversion_stops(SymbolId head_id) {
     if (!space_he_dtt_converting()) return false;
-    uint32_t flags = symbol_flags(g_symbols, head_id);
+    /* The shared registry also contains operations belonging to other
+     * languages. In HE those names may denote ordinary equations. */
     bool native = is_grounded_op(head_id) ||
-        ((flags & CETTA_SYMBOL_FLAG_BUILTIN) &&
-         !(flags & CETTA_SYMBOL_FLAG_BUILTIN_CONSTRUCTOR));
+        symbol_id_is_builtin_for(head_id, CETTA_LANGUAGE_HE);
     if (!native || space_he_dtt_conversion_allows(head_id))
         return false;
     space_he_dtt_conversion_block();

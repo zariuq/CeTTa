@@ -1196,10 +1196,7 @@ static bool dtt_conv_is_native(Atom *head) {
         atom_is_symbol_named(head, ":<"))
         return false;
     SymbolId id = atom_symbol_current_id(head);
-    uint32_t flags = symbol_flags(g_symbols, id);
-    return is_grounded_op(id) ||
-        ((flags & CETTA_SYMBOL_FLAG_BUILTIN) &&
-         !(flags & CETTA_SYMBOL_FLAG_BUILTIN_CONSTRUCTOR));
+    return is_grounded_op(id) || symbol_id_is_builtin_for(id, CETTA_LANGUAGE_HE);
 }
 
 static bool dtt_conv_is_value_native(Atom *head) {
