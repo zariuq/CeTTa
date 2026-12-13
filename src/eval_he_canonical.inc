@@ -1345,6 +1345,7 @@ static void he_canonical_result_push(HeCanonicalFrame *parent,
     if (frame) {
         frame->live[0] = parent->live[0];
         frame->tuple_branch = parent->tuple_branch;
+        frame->answers_as_expression = parent->answers_as_expression;
         outcome_set_add_existing(&frame->work, seed);
     }
 }
@@ -1353,7 +1354,8 @@ static void he_canonical_result_push(HeCanonicalFrame *parent,
  * advances before each child, so a pause cannot repeat a producer read. */
 static bool he_canonical_results_schedule(Space *s, Arena *a,
     Atom *invocation, Atom *input, Atom *declared_type, int fuel,
-    bool preserve_bindings, bool tuple_branch, OutcomeSet *raw, OutcomeSet *target) {
+    bool preserve_bindings, bool tuple_branch, bool answers_as_expression,
+    OutcomeSet *raw, OutcomeSet *target) {
     if (!g_he_canonical_driver || !he_canonical_enabled())
         return false;
     HeCanonicalFrame *result = he_canonical_push(HE_CANONICAL_RESULT,
@@ -1361,12 +1363,16 @@ static bool he_canonical_results_schedule(Space *s, Arena *a,
     if (result) {
         result->live[0] = input;
         result->tuple_branch = tuple_branch;
+        result->answers_as_expression = answers_as_expression;
         for (CettaCount i = 0u; i < raw->len; i++)
             outcome_set_add_existing_move(&result->work, &raw->items[i]);
         result->phase = 2u;
     }
     return true;
 }
+
+static void he_canonical_tail_push(HeCanonicalFrame *frame,
+    Atom *body, Atom *type, const Bindings *env, OutcomeSet *target);
 
 static void he_canonical_resume_result(HeCanonicalFrame *frame) {
     Arena *a = frame->arena;
@@ -1447,6 +1453,12 @@ static void he_canonical_resume_result(HeCanonicalFrame *frame) {
         }
     }
     frame->phase = 1u;
+    if (frame->answers_as_expression) {
+        /* As for a single equation, let the pending Expression check
+         * see every answer before the caller selects successes. */
+        he_canonical_tail_push(frame, candidate, frame->type, &seed->env, &frame->child);
+        return;
+    }
     he_canonical_push(HE_CANONICAL_CALLER, frame->space, a,
         outcome_atom_materialize_variant_only(a, seed), frame->type,
         frame->fuel, &seed->env, frame->preserve_bindings,
@@ -2705,38 +2717,9 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
     }
     /* Save this complete producer frontier in a child return sequencer. */
     he_canonical_results_schedule(frame->space, a, source, frame->atom,
-        return_type, frame->fuel, frame->preserve_bindings, !frame->selected, &pending, sink);
+        return_type, frame->fuel, frame->preserve_bindings, !frame->selected,
+        frame->answers_as_expression, &pending, sink);
     outcome_set_free(&pending);
-}
-
-/* Expression demanded as written of a call's complete answers (HE-fixed
- * #1167): an expression, a variable, Empty or an error stays, and a symbol
- * or a grounded atom is cast, which an answer whose type is not Expression
- * fails with BadType. */
-static void he_canonical_answers_as_expression(HeCanonicalFrame *frame) {
-    Arena *a = frame->arena;
-    OutcomeSet cast;
-    outcome_set_init(&cast);
-    __attribute__((cleanup(eval_gc_root_frame_leave)))
-    EvalGcRootFrame cast_root = {0};
-    eval_gc_root_frame_enter_outcome_continuation(&cast_root, NULL, 0u,
-        &cast, NULL);
-    for (CettaCount i = 0u; i < frame->paths.len && !eval_unwinding(); i++) {
-        Outcome *out = &frame->paths.items[i];
-        Atom *value = outcome_atom_materialize(a, out);
-        if (value && (value->kind == ATOM_SYMBOL ||
-                      value->kind == ATOM_GROUNDED) &&
-            !atom_is_legacy_empty_or_error(value))
-            type_cast_outcomes(frame->space, a, value,
-                               atom_expression_type(a), &out->env, &cast);
-        else
-            outcome_set_add_existing(&cast, out);
-    }
-    outcome_set_free(&frame->paths);
-    outcome_set_init(&frame->paths);
-    for (CettaCount i = 0u; i < cast.len; i++)
-        outcome_set_add_existing_move(&frame->paths, &cast.items[i]);
-    outcome_set_free(&cast);
 }
 
 static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
@@ -2896,21 +2879,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
         Atom *declared = frame->live[0] && is_function_type(frame->live[0])
             ? frame->live[0]->expr.elems[frame->live[0]->expr.len - 1u] : NULL;
         frame->live[1] = he_call_result_demand_at(a, declared, codomain,
-                                                  frame->type);
-        /* A result type variable which stands for Atom or Expression does
-         * not hold the result: the body is evaluated with no result demand,
-         * and the meta-type is then demanded of each answer as written,
-         * Atom accepting every answer (HE-fixed #1167). */
-        frame->answers_as_expression = false;
-        if (declared && declared->kind == ATOM_VAR &&
-            he_type_variable_evaluates_metatype_arguments()) {
-            if (atom_is_symbol_id(codomain, g_builtin_syms.atom)) {
-                frame->live[1] = atom_undefined_type(a);
-            } else if (atom_is_symbol_id(codomain, g_builtin_syms.expression)) {
-                frame->live[1] = atom_undefined_type(a);
-                frame->answers_as_expression = true;
-            }
-        }
+            frame->type, &frame->answers_as_expression);
         frame->head_index = 0u;
         outcome_set_free(&frame->child);
         outcome_set_init(&frame->child);
@@ -3043,7 +3012,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
     }
     if (frame->phase == 7u) {
         if (frame->answers_as_expression)
-            he_canonical_answers_as_expression(frame);
+            he_answers_as_expression(frame->space, a, &frame->paths, 0u);
         he_relay_finish(frame, &frame->paths, true, false);
         he_canonical_pop();
     } else if (frame->phase == 8u) {
@@ -4473,6 +4442,7 @@ static bool he_canonical_forward_completed(HeCanonicalFrame *frame) {
         mark = frame->kind == HE_CANONICAL_CALL || frame->kind == HE_CANONICAL_BIND;
         break;
     case HE_CANONICAL_DISPATCH:
+        if (frame->answers_as_expression) return false;
         if (frame->phase != 5u && frame->phase != 7u) return false;
         source = &frame->paths; invocation = true;
         break;

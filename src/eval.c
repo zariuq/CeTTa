@@ -16188,6 +16188,7 @@ typedef struct {
      * whose body is NotReducible answers. */
     Atom *he_call;
     bool tuple_branch;
+    bool answers_as_expression;
 } QueryEvalVisitorCtx;
 
 static Atom *prime_need_reify_suspended(
@@ -16651,10 +16652,14 @@ static void he_publish_tuple(Space *space, Arena *arena, Atom *source,
         outcome_set_add_existing_move(target, answer);
 }
 
+static void he_eval_unselected_body(Space *s, Arena *a, Atom *type, Atom *body,
+                                    int fuel, const Bindings *env, bool preserve_bindings,
+                                    OutcomeSet *outcomes);
+
 static void eval_delayed_outcome_for_caller_answers(Space *s, Arena *a,
                                             Atom *invocation, Atom *declared_type,
                                             Outcome *seed, int fuel,
-                                            bool preserve_bindings,
+                                            bool preserve_bindings, bool defer_selection,
                                             OutcomeSet *outcomes);
 
 static bool he_return_retain_invocation_outcome(Arena *arena,
@@ -16666,11 +16671,11 @@ static bool he_return_retain_invocation_outcome(Arena *arena,
 static void eval_delayed_outcome_for_caller(Space *s, Arena *a,
                                             Atom *invocation, Atom *declared_type,
                                             Outcome *seed, int fuel,
-                                            bool preserve_bindings,
+                                            bool preserve_bindings, bool defer_selection,
                                             OutcomeSet *outcomes) {
     CettaCount first = outcomes ? outcomes->len : 0u;
     eval_delayed_outcome_for_caller_answers(s, a, invocation, declared_type,
-        seed, fuel, preserve_bindings, outcomes);
+        seed, fuel, preserve_bindings, defer_selection, outcomes);
     if (!invocation || !outcomes ||
         eval_current_language_id() != CETTA_LANGUAGE_HE)
         return;
@@ -16686,7 +16691,7 @@ static void eval_delayed_outcome_for_caller(Space *s, Arena *a,
 static void eval_delayed_outcome_for_caller_answers(Space *s, Arena *a,
                                             Atom *invocation, Atom *declared_type,
                                             Outcome *seed, int fuel,
-                                            bool preserve_bindings,
+                                            bool preserve_bindings, bool defer_selection,
                                             OutcomeSet *outcomes) {
     __attribute__((cleanup(prime_need_active_leave)))
     PrimeNeedActiveGuard need_guard;
@@ -16782,6 +16787,11 @@ static void eval_delayed_outcome_for_caller_answers(Space *s, Arena *a,
     Atom *variant_applied = outcome_atom_materialize_variant_only(a, seed);
     if (!variant_applied)
         return;
+    if (defer_selection && !eval_failure_values()) {
+        he_eval_unselected_body(s, a, declared_type, variant_applied, fuel,
+                                &seed->env, preserve_bindings, outcomes);
+        return;
+    }
     eval_for_caller(s, a, declared_type, variant_applied, fuel,
                     &seed->env, preserve_bindings, outcomes);
 }
@@ -16864,7 +16874,7 @@ static bool query_visit_eval_for_caller_common(Atom *result,
                 result_eval_type_hint(query_eval->declared_type, result),
                 &delayed,
                 query_eval->fuel,
-                query_eval->preserve_bindings,
+                query_eval->preserve_bindings, query_eval->answers_as_expression,
                 &generated);
             outcome_set_append_promoted(query_eval->arena,
                                         query_eval->outcomes,
@@ -16887,7 +16897,7 @@ static bool query_visit_eval_for_caller_common(Atom *result,
                 result_eval_type_hint(query_eval->declared_type, result),
                 &delayed,
                 query_eval->fuel,
-                query_eval->preserve_bindings,
+                query_eval->preserve_bindings, query_eval->answers_as_expression,
                 query_eval->outcomes);
             outcome_set_free(&generated);
         }
@@ -16899,7 +16909,7 @@ static bool query_visit_eval_for_caller_common(Atom *result,
             result_eval_type_hint(query_eval->declared_type, result),
             &delayed,
             query_eval->fuel,
-            query_eval->preserve_bindings,
+            query_eval->preserve_bindings, query_eval->answers_as_expression,
             query_eval->outcomes);
     }
     outcome_free_fields(&delayed);
@@ -16952,7 +16962,7 @@ static bool query_visit_eval_for_caller_answer_ref_common(
                 query_eval->declared_type,
                 &delayed,
                 query_eval->fuel,
-                query_eval->preserve_bindings,
+                query_eval->preserve_bindings, query_eval->answers_as_expression,
                 &generated);
             outcome_set_append_promoted(query_eval->arena,
                                         query_eval->outcomes,
@@ -16975,7 +16985,7 @@ static bool query_visit_eval_for_caller_answer_ref_common(
                 query_eval->declared_type,
                 &delayed,
                 query_eval->fuel,
-                query_eval->preserve_bindings,
+                query_eval->preserve_bindings, query_eval->answers_as_expression,
                 query_eval->outcomes);
             outcome_set_free(&generated);
         }
@@ -16987,7 +16997,7 @@ static bool query_visit_eval_for_caller_answer_ref_common(
             query_eval->declared_type,
             &delayed,
             query_eval->fuel,
-            query_eval->preserve_bindings,
+            query_eval->preserve_bindings, query_eval->answers_as_expression,
             query_eval->outcomes);
     }
     outcome_free_fields(&delayed);
@@ -18077,7 +18087,7 @@ static bool query_visit_shadowable_add_atoms_result(Atom *result,
                                             shadow->declared_type, result),
                                         &delayed,
                                         shadow->fuel,
-                                        shadow->preserve_bindings,
+                                        shadow->preserve_bindings, false,
                                         shadow->outcomes);
     }
     outcome_free_fields(&delayed);
@@ -42467,7 +42477,7 @@ static CettaCallOutcome eval_ai_fold_step(Arena *a, Space *space, Atom *step) {
 
 static __attribute__((noinline)) void metta_eval_bind_typed_core(
     Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
-    const Bindings *initial_env, OutcomeSet *os);
+    const Bindings *initial_env, bool defer_selection, OutcomeSet *os);
 
 static __attribute__((noinline)) void metta_eval_bind_typed_ai(
     Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
@@ -42475,7 +42485,7 @@ static __attribute__((noinline)) void metta_eval_bind_typed_ai(
     __attribute__((cleanup(ai_failure_scope_leave))) AiFailureScope ai_scope =
         {a, os, os->len, !g_petta_pending_raise &&
             eval_atom_type_demand(a, atom, type ? type : atom_undefined_type(a)) != HE_TYPE_KEEP};
-    metta_eval_bind_typed_core(s, a, type, atom, fuel, initial_env, os);
+    metta_eval_bind_typed_core(s, a, type, atom, fuel, initial_env, false, os);
 }
 
 static void metta_eval_bind_typed_in_env(
@@ -42483,12 +42493,12 @@ static void metta_eval_bind_typed_in_env(
     const Bindings *initial_env, OutcomeSet *os) {
     if (eval_failure_values())
         return metta_eval_bind_typed_ai(s, a, type, atom, fuel, initial_env, os);
-    return metta_eval_bind_typed_core(s, a, type, atom, fuel, initial_env, os);
+    return metta_eval_bind_typed_core(s, a, type, atom, fuel, initial_env, false, os);
 }
 
 static __attribute__((noinline)) void metta_eval_bind_typed_core(
     Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
-    const Bindings *initial_env, OutcomeSet *os) {
+    const Bindings *initial_env, bool defer_selection, OutcomeSet *os) {
     if (eval_failure_values() && atom_is_error(atom) && !atom_is_he_evaluated(atom) &&
         !atom_is_symbol_id(type, g_builtin_syms.atom) &&
         (eval_current_language_id() != CETTA_LANGUAGE_HE ||
@@ -42639,7 +42649,24 @@ static __attribute__((noinline)) void metta_eval_bind_typed_core(
     if (prime_eval_stack_continuation_generation() !=
         continuation_before)
         return;
-    outcome_set_normalize_visible_frontier(a, os);
+    if (!defer_selection) {
+        /* A later alternative may append to the same set. Its provisional
+         * success cannot discard an earlier alternative's errors. */
+        if (he_language && he_answers_start) {
+            if (os->len <= he_answers_start)
+                return;
+            OutcomeSet suffix = {
+                .items = os->items + he_answers_start,
+                .len = os->len - he_answers_start,
+                .cap = os->cap - he_answers_start,
+                .payload_owner = os->payload_owner,
+            };
+            outcome_set_normalize_visible_frontier(a, &suffix);
+            os->len = he_answers_start + suffix.len;
+        } else {
+            outcome_set_normalize_visible_frontier(a, os);
+        }
+    }
     if (he_language)
         he_mark_answers_of(a, atom, os, he_answers_start);
 }
@@ -43321,6 +43348,23 @@ static void outcome_set_append_prefixed_move(Arena *a, OutcomeSet *dst,
         outcome_set_add_prefixed_outcome(a, dst, &src->items[i],
                                          outer_env, preserve_bindings);
     }
+}
+
+/* A number next to an error is not yet a success. The pending Expression
+ * check can reject it, leaving both errors visible. Defer selection only for
+ * this body. Its nested computations still select their own alternatives. */
+static void he_eval_unselected_body(Space *s, Arena *a, Atom *type, Atom *body,
+                                    int fuel, const Bindings *env, bool preserve_bindings,
+                                    OutcomeSet *outcomes) {
+    if (preserve_bindings) {
+        metta_eval_bind_typed_core(s, a, type, body, fuel, env, true, outcomes);
+        return;
+    }
+    OutcomeSet inner;
+    outcome_set_init(&inner);
+    metta_eval_bind_typed_core(s, a, type, body, fuel, env, true, &inner);
+    outcome_set_append_prefixed_move(a, outcomes, &inner, NULL, false);
+    outcome_set_free(&inner);
 }
 
 /* Admission is distinct from an entered call's result. These ordinary callers
@@ -51433,7 +51477,7 @@ static void prime_need_eval_delayed_against_contracts(
     OutcomeSet evaluated;
     outcome_set_init(&evaluated);
     eval_delayed_outcome_for_caller(
-        s, a, NULL, NULL, seed, fuel, preserve_bindings, &evaluated);
+        s, a, NULL, NULL, seed, fuel, preserve_bindings, false, &evaluated);
 
     for (CettaCount i = 0u; i < evaluated.len; i++) {
         Outcome *candidate = &evaluated.items[i];
@@ -51492,7 +51536,7 @@ static void prime_need_eval_equation_seed(
         ? single_result_contract : declared_type;
     eval_delayed_outcome_for_caller(
         s, a, NULL, result_eval_type_hint(contract, seed->atom),
-        seed, fuel, preserve_bindings, outcomes);
+        seed, fuel, preserve_bindings, false, outcomes);
 }
 
 /* A prepared equation may move an already-shared Need reference or an
@@ -53424,17 +53468,54 @@ static Atom *he_call_result_demand(Arena *a, Atom *codomain, Atom *expected) {
     return he_type_result_demand(a, codomain);
 }
 
-/* The same demand for a codomain a call's argument types have instantiated.
- * Only Expression written in the function type holds the result unchecked.
- * A type variable that an argument's type binds to Expression demands an
- * expression like any other type: Rust HE checks the result at the bound
- * type, so (f e) with (: f (-> $t $t)) and (: e Expression) rejects 42. */
+/* Only Expression written in the signature waives the result check. When a
+ * type variable stands for Atom or Expression, HE-fixed #1167 evaluates the
+ * body without a demand, then checks each answer (Atom accepts them all).
+ * Rust main instead passes the bound metatype to the body, holding syntax. */
 static Atom *he_call_result_demand_at(Arena *a, Atom *written, Atom *instantiated,
-                                      Atom *expected) {
+                                      Atom *expected, bool *answers_as_expression) {
+    *answers_as_expression = false;
+    if (written && written->kind == ATOM_VAR &&
+        he_type_variable_evaluates_metatype_arguments()) {
+        if (atom_is_symbol_id(instantiated, g_builtin_syms.atom))
+            return atom_undefined_type(a);
+        if (atom_is_symbol_id(instantiated, g_builtin_syms.expression)) {
+            *answers_as_expression = true;
+            return atom_undefined_type(a);
+        }
+    }
     if (written && atom_is_symbol_id(instantiated, g_builtin_syms.expression) &&
         !atom_is_symbol_id(written, g_builtin_syms.expression))
         return instantiated;
     return he_call_result_demand(a, instantiated, expected);
+}
+
+/* Only check the answers of this contract. Expressions and variables
+ * already meet the demand. Preserve Empty and errors, and cast symbols
+ * and grounded values in their own bindings without evaluating them again. */
+static void he_answers_as_expression(Space *s, Arena *a, OutcomeSet *answers,
+                                     CettaCount start) {
+    OutcomeSet cast;
+    outcome_set_init(&cast);
+    __attribute__((cleanup(eval_gc_root_frame_leave)))
+    EvalGcRootFrame cast_root = {0};
+    eval_gc_root_frame_enter_outcome_continuation(&cast_root, NULL, 0u,
+        &cast, NULL);
+    for (CettaCount i = start; i < answers->len && !eval_unwinding(); i++) {
+        Outcome *out = &answers->items[i];
+        Atom *value = outcome_atom_materialize(a, out);
+        if (value && (value->kind == ATOM_SYMBOL ||
+                      value->kind == ATOM_GROUNDED) &&
+            !atom_is_legacy_empty_or_error(value))
+            type_cast_outcomes(s, a, value, atom_expression_type(a),
+                               &out->env, &cast);
+        else
+            outcome_set_add_existing(&cast, out);
+    }
+    outcome_set_truncate(answers, start);
+    for (CettaCount i = 0u; i < cast.len; i++)
+        outcome_set_add_existing_move(answers, &cast.items[i]);
+    outcome_set_free(&cast);
 }
 
 static __attribute__((noinline)) bool
@@ -53767,15 +53848,20 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                      contract_index < (correlate_he_contracts
                          ? applicable_paths.len : contracts.len);
                      contract_index++) {
+                    CettaCount first_answer = func_results.len;
+                    bool answers_as_expression = false;
                     Atom *ret_type = correlate_he_contracts
                         ? he_call_result_demand_at(a,
                             get_function_ret_type(fresh_ft),
                             outcome_atom_materialize(
                                 a, &applicable_paths.items[contract_index]),
-                            etype)
+                            etype, &answers_as_expression)
                         : contracts.items[contract_index];
-                    bool single_contract = correlate_he_contracts
-                        ? applicable_paths.len == 1u : contracts.len == 1u;
+                    /* A pending answer check must run here before any caller
+                     * sees the result, even for one deterministic equation. */
+                    bool direct_contract = !answers_as_expression &&
+                        (correlate_he_contracts ? applicable_paths.len
+                                                : contracts.len) == 1u;
                     if (correlate_he_contracts) {
                         for (CettaExprIndex i = 0u; i < func_nargs; i++)
                             arg_types[i] = function_domain_refine(
@@ -53877,6 +53963,8 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                         head_env = correlate_he_contracts
                             ? &applicable_env : &heads.items[hi].env;
 
+                        bool allow_tail = direct_contract && only_function_types &&
+                            n_op_types == 1 && heads.len == 1 && call_terms.len == 1;
                         for (CettaCount ci = 0; ci < call_terms.len; ci++) {
                             if (ai_outcome_raised(&call_terms.items[ci])) {
                                 outcome_set_add_existing_move(&func_results, &call_terms.items[ci]);
@@ -53926,9 +54014,7 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                                 bool instruction_tail = he_eval_typed_instruction(
                                     s, a, call_atom, inst_ret_type, fuel, combo_ctx,
                                     preserve_bindings,
-                                    single_contract && only_function_types &&
-                                        n_op_types == 1 && heads.len == 1 &&
-                                        call_terms.len == 1,
+                                    allow_tail,
                                     tail_next, tail_type, tail_env, &func_results);
                                 dispatched = true;
                                 if (instruction_tail) {
@@ -53946,15 +54032,11 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                                         s, a, h,
                                         call_atom->expr.elems + 1, 0,
                                         inst_ret_type, fuel, combo_ctx,
-                                        single_contract && only_function_types &&
-                                            n_op_types == 1 && heads.len == 1 &&
-                                            call_terms.len == 1,
+                                        allow_tail,
                                         preserve_bindings,
                                         tail_next, tail_type, tail_env,
                                         &func_results)) {
-                                    if (single_contract && only_function_types &&
-                                        n_op_types == 1 && heads.len == 1 &&
-                                        call_terms.len == 1 && *tail_next) {
+                                    if (allow_tail && *tail_next) {
                                         outcome_set_free(&call_terms);
                                         outcome_set_free(&heads);
                                         outcome_set_free(&func_results);
@@ -53989,15 +54071,11 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                                                s, a, h,
                                                call_atom->expr.elems + 1, call_atom->expr.len - 1,
                                                inst_ret_type, fuel, combo_ctx,
-                                               single_contract && only_function_types &&
-                                                   n_op_types == 1 && heads.len == 1 &&
-                                                   call_terms.len == 1,
+                                               allow_tail,
                                                preserve_bindings,
                                                tail_next, tail_type, tail_env,
                                                &func_results)) {
-                                    if (single_contract && only_function_types &&
-                                        n_op_types == 1 && heads.len == 1 &&
-                                        call_terms.len == 1 && *tail_next) {
+                                    if (allow_tail && *tail_next) {
                                         outcome_set_free(&call_terms);
                                         outcome_set_free(&heads);
                                         outcome_set_free(&func_results);
@@ -54032,9 +54110,7 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                                                 preserve_bindings, &func_results);
                                         dispatched = true;
                                     } else if (gr) {
-                                        if (single_contract && only_function_types &&
-                                            n_op_types == 1 && heads.len == 1 &&
-                                            call_terms.len == 1) {
+                                        if (allow_tail) {
                                             *tail_next = gr;
                                             *tail_type = inst_ret_type;
                                             bindings_copy(tail_env, combo_ctx);
@@ -54090,35 +54166,35 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                                 outcome_set_bind_owner_if_missing(
                                     &func_results,
                                     eval_query_episode_result_arena(&query_episode, a));
-                            QueryEvalVisitorCtx query_eval = {
-                                .invocation = call_atom,
-                                .space = s,
-                                .arena = a,
+                                QueryEvalVisitorCtx query_eval = {
+                                    .invocation = call_atom,
+                                    .space = s,
+                                    .arena = a,
                                     .declared_type = inst_ret_type,
+                                    .answers_as_expression = answers_as_expression,
                                     .fuel = fuel,
                                     .base_env = combo_ctx,
                                     .preserve_bindings = preserve_bindings,
                                     .context = &qr_context,
-                                .outcomes = &func_results,
-                                .episode = &query_episode,
-                .he_call = eval_current_language_id() == CETTA_LANGUAGE_HE
-                    ? call_atom : NULL,
-                            };
-                            if (!single_contract) {
-                                CettaCount table_visited = 0u;
-                                if (query_equations_table_hit_visit(
-                                        s, call_atom, query_arena,
-                                        &query_eval, &table_visited) || eval_unwinding()) {
-                                    search_context_free(&qr_context);
-                                    dispatched = table_visited > 0u || eval_unwinding();
-                                    goto query_done;
+                                    .outcomes = &func_results,
+                                    .episode = &query_episode,
+                                    .he_call = correlate_he_contracts ? call_atom : NULL,
+                                };
+                                QueryTableTailState table_tail = QUERY_TABLE_TAIL_MISS;
+                                if (direct_contract) {
+                                    table_tail = query_equations_table_hit_single_tail(
+                                        s, call_atom, &query_episode, query_arena,
+                                        &query_eval, tail_next, tail_type, tail_env);
+                                } else {
+                                    CettaCount table_visited = 0u;
+                                    if (query_equations_table_hit_visit(
+                                            s, call_atom, query_arena, &query_eval,
+                                            &table_visited) || eval_unwinding()) {
+                                        search_context_free(&qr_context);
+                                        dispatched = table_visited > 0u || eval_unwinding();
+                                        goto query_done;
+                                    }
                                 }
-                            }
-                            QueryTableTailState table_tail =
-                                query_equations_table_hit_single_tail(
-                                    s, call_atom, &query_episode, query_arena,
-                                        &query_eval,
-                                        tail_next, tail_type, tail_env);
                                 if (table_tail != QUERY_TABLE_TAIL_MISS) {
                                     search_context_free(&qr_context);
                                     if (table_tail == QUERY_TABLE_TAIL_INCOMPLETE) {
@@ -54146,16 +54222,11 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                                     query_equations_miss_single_tail_stream(
                                         s, call_atom, &query_episode, query_arena,
                                         &query_eval,
-                                        single_contract && only_function_types &&
-                                            n_op_types == 1 && heads.len == 1 &&
-                                            call_terms.len == 1,
+                                        allow_tail,
                                         tail_next, tail_type, tail_env,
                                         tail_replaces_env);
                                 search_context_free(&qr_context);
-                                if (miss_tail == QUERY_TABLE_TAIL_SINGLE &&
-                                    single_contract && only_function_types &&
-                                    n_op_types == 1 && heads.len == 1 &&
-                                    call_terms.len == 1) {
+                                if (miss_tail == QUERY_TABLE_TAIL_SINGLE && allow_tail) {
                                     he_stuck_call_tail(a, call_atom,
                                         tail_next, tail_env, os);
                                     outcome_set_free(&call_terms);
@@ -54180,6 +54251,8 @@ query_done:
                         outcome_set_free(&call_terms);
                     }
                     outcome_set_free(&heads);
+                    if (answers_as_expression)
+                        he_answers_as_expression(s, a, &func_results, first_answer);
                 }
             } else {
                 for (uint32_t ei = 0; ei < errors.len; ei++)
@@ -101430,7 +101503,7 @@ static void he_host_results_return(Space *s, Arena *a, Atom *invocation,
     Atom *declared_type, int fuel, bool preserve_bindings,
     OutcomeSet *raw, OutcomeSet *outcomes) {
     if (he_canonical_results_schedule(s, a, invocation, invocation,
-            declared_type, fuel, preserve_bindings, false, raw, outcomes))
+            declared_type, fuel, preserve_bindings, false, false, raw, outcomes))
         return;
     __attribute__((cleanup(eval_gc_root_frame_leave)))
     EvalGcRootFrame lexical = {0};
@@ -101440,7 +101513,7 @@ static void he_host_results_return(Space *s, Arena *a, Atom *invocation,
     eval_gc_outcome_suspension_begin(&suspension, &lexical, outcomes, raw);
     for (CettaCount i = 0u; i < raw->len && !eval_unwinding(); i++)
         eval_delayed_outcome_for_caller(s, a, invocation, declared_type,
-            &raw->items[i], fuel, preserve_bindings, outcomes);
+            &raw->items[i], fuel, preserve_bindings, false, outcomes);
 }
 
 /* Enter only after the ordinary application interpreter has checked the
