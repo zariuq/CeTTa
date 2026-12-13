@@ -36633,23 +36633,26 @@ test-he-effect-classification: $(BIN) tests/he/effect_classification.metta \
 SUITE_CORRECTNESS_GATES += test-he-completed-delivery
 test-he-completed-delivery: $(BIN) tests/he/completed_delivery.metta \
 		tests/he/completed_delivery.expected \
+		tests/he/completed_delivery.compat.expected \
 		tests/he/completed_delivery_open.metta \
 		tests/he/completed_delivery_open.expected
 	@set -eu -o pipefail; \
-	for lane in he "he --profile he-compat"; do \
+	for spec in "he:tests/he/completed_delivery.expected" \
+			"he --profile he-compat:tests/he/completed_delivery.compat.expected"; do \
+	lane=$${spec%%:*}; expected=$${spec#*:}; \
 	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" "CETTA_GC_BUDGET_MB=1" \
 			"CETTA_GC=0" "CETTA_GC_BUDGET_MB=1 CETTA_PREPARED_PURE_REFERENCE=1"; do \
 		env $$route timeout 60 $(CETTA_BIN_INVOKE) --lang $$lane \
 			tests/he/completed_delivery.metta \
-			| diff -u tests/he/completed_delivery.expected -; \
+			| diff -u $$expected -; \
 	done; \
 	timeout 60 $(CETTA_BIN_INVOKE) --eval-hashcons --lang $$lane \
 		tests/he/completed_delivery.metta \
-		| diff -u tests/he/completed_delivery.expected -; \
+		| diff -u $$expected -; \
 	for route in "CETTA_HE_COMPLETED_DELIVERY=0" "CETTA_HE_CANONICAL_EXECUTION=0"; do \
 		sed 's/dag 60/dag 8/g' tests/he/completed_delivery.metta \
 			| env $$route timeout 60 $(CETTA_BIN_INVOKE) --lang $$lane /dev/stdin \
-			| diff -u tests/he/completed_delivery.expected -; \
+			| diff -u $$expected -; \
 	done; \
 	done; \
 	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" "CETTA_GC_BUDGET_MB=1" \
