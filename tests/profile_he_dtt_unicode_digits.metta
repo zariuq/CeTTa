@@ -1,0 +1,8 @@
+!(+ ٣ １２)
+!(+ 1.٥ 1)
+!(* ٢e٢ 1)
+!(* 2e2 1)
+!(get-metatype x٣)
+!(get-metatype 1.)
+!(get-metatype 0x1.8p1)
+!(- ٣)

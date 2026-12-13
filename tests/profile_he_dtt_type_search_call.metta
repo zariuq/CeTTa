@@ -1,0 +1,6 @@
+(: a (F x))
+(:< (F $x) (F (F $x)))
+(: g (-> Missing Ok))
+(= (g $x) called)
+!(pragma! max-type-depth 2)
+!(g a)

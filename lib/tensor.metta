@@ -97,11 +97,10 @@
 ; Fallback evaluates in the ambient call space. Its control token is plain
 ; data, so a persistent continuation never has to retain a borrowed Space.
 (= (tensor:zip-map $dtype $inputs $projection $captures)
-   (function
-     (case (__cetta_lib_tensor_try_zip_map $dtype $inputs $projection $captures)
-       (((Tensor:Mapped $result) (return $result))
+   (case (__cetta_lib_tensor_try_zip_map $dtype $inputs $projection $captures)
+       (((Tensor:Mapped $result) $result)
         (Tensor:Fallback (let $result (tensor:zip-map-reference $dtype $inputs $projection $captures)
-                  (return $result)))))))
+                  $result)))))
 (= (tensor:same-index-sequence $left $right)
    (if (== (size-atom $left) (size-atom $right)) (== $left $right) False))
 (= (tensor:zip-map-reference $dtype $inputs $projection $captures)

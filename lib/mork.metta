@@ -269,468 +269,282 @@
   (@return "Native mork-overlay-cursor handle"))
 
 (= (mork:new-space)
-  (function
-    (case (__cetta_lib_mork_space_new ())
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_new ()))
 
 (= (mork:new-space $kind)
-  (function
-    (case (__cetta_lib_mork_space_new $kind)
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_new $kind))
 
 (= (mork:add-atom $space $atom)
-  (function
-    (case (__cetta_lib_mork_space_add_atom $space (quote $atom))
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_add_atom $space (quote $atom)))
 
 (= (mork:add-atoms $space $tuple)
-  (function
-    (case (__cetta_lib_mork_space_add_atoms $space $tuple)
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_add_atoms $space $tuple))
 
 (= (mork:remove-atom $space $atom)
-  (function
-    (case (__cetta_lib_mork_space_remove_atom $space (quote $atom))
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_remove_atom $space (quote $atom)))
 (= (mork:size $space)
-  (function
-    (case (__cetta_lib_mork_space_size $space)
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_size $space))
 
 (= (mork:clone $space)
-  (function
-    (case (__cetta_lib_mork_clone $space)
-      (($result (return $result))))))
+  (__cetta_lib_mork_clone $space))
 
 (= (mork:step! $space)
   (mork:step! $space 1))
 
 (= (mork:step! $space $steps)
-  (function
-    (case (__cetta_lib_mork_space_step $space $steps)
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_step $space $steps))
 
 (= (mork:include! $space $spec)
-  (function
-    (case (__cetta_lib_mork_space_include $space $spec)
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_include $space $spec))
 
 (= (mork:open-act $path)
-  (function
-    (case (__cetta_lib_mork_space_open_act $path)
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_open_act $path))
 
 (= (mork:open-act $kind $path)
-  (function
-    (case (__cetta_lib_mork_space_open_act $kind $path)
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_open_act $kind $path))
 
 (= (mork:dump! $space $path)
-  (function
-    (case (__cetta_lib_mork_space_dump_act $space $path)
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_dump_act $space $path))
 
 (= (mork:load-act! $space $path)
-  (function
-    (case (__cetta_lib_mork_space_import_act $space $path)
-      (($result (return $result))))))
+  (__cetta_lib_mork_space_import_act $space $path))
 
 (= (mork:join $lhs $rhs)
-  (function
-    (case (__cetta_lib_mork_join $lhs $rhs)
-      (($result (return $result))))))
+  (__cetta_lib_mork_join $lhs $rhs))
 
 (= (mork:meet $lhs $rhs)
-  (function
-    (case (__cetta_lib_mork_meet $lhs $rhs)
-      (($result (return $result))))))
+  (__cetta_lib_mork_meet $lhs $rhs))
 
 (= (mork:subtract $lhs $rhs)
-  (function
-    (case (__cetta_lib_mork_subtract $lhs $rhs)
-      (($result (return $result))))))
+  (__cetta_lib_mork_subtract $lhs $rhs))
 
 (= (mork:prefix-restrict $lhs $rhs)
-  (function
-    (case (__cetta_lib_mork_restrict $lhs $rhs)
-      (($result (return $result))))))
+  (__cetta_lib_mork_restrict $lhs $rhs))
 
 (= (mork:path-of-atom $atom)
-  (function
-    (case (__cetta_lib_mork_path_of_atom $atom)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_path_of_atom $atom)) $value (return $value))))
 
 (= (mork:zipper $space)
-  (function
-    (case (__cetta_lib_mork_zipper_new $space)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_zipper_new $space)) $value (return $value))))
 
 (= (mork:zipper-close! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_close $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_close $zipper))
 
 (= (mork:zipper-path-exists $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_path_exists $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_path_exists $zipper))
 
 (= (mork:zipper-is-val $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_is_val $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_is_val $zipper))
 
 (= (mork:zipper-child-count $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_child_count $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_child_count $zipper))
 
 (= (mork:zipper-path-bytes $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_path_bytes $zipper)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_zipper_path_bytes $zipper)) $value (return $value))))
 
 (= (mork:zipper-child-bytes $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_child_bytes $zipper)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_zipper_child_bytes $zipper)) $value (return $value))))
 
 (= (mork:zipper-val-count $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_val_count $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_val_count $zipper))
 
 (= (mork:zipper-depth $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_depth $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_depth $zipper))
 
 (= (mork:zipper-reset! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_reset $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_reset $zipper))
 
 (= (mork:zipper-ascend! $zipper $steps)
-  (function
-    (case (__cetta_lib_mork_zipper_ascend $zipper $steps)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_ascend $zipper $steps))
 
 (= (mork:zipper-descend-byte! $zipper $byte)
-  (function
-    (case (__cetta_lib_mork_zipper_descend_byte $zipper $byte)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_descend_byte $zipper $byte))
 
 (= (mork:zipper-descend-index! $zipper $index)
-  (function
-    (case (__cetta_lib_mork_zipper_descend_index $zipper $index)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_descend_index $zipper $index))
 
 (= (mork:zipper-descend-first! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_descend_first $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_descend_first $zipper))
 
 (= (mork:zipper-descend-last! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_descend_last $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_descend_last $zipper))
 
 (= (mork:zipper-descend-until! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_descend_until $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_descend_until $zipper))
 
 (= (mork:zipper-descend-until-max-bytes! $zipper $max-bytes)
-  (function
-    (case (__cetta_lib_mork_zipper_descend_until_max_bytes $zipper $max-bytes)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_descend_until_max_bytes $zipper $max-bytes))
 
 (= (mork:zipper-ascend-until! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_ascend_until $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_ascend_until $zipper))
 
 (= (mork:zipper-ascend-until-branch! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_ascend_until_branch $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_ascend_until_branch $zipper))
 
 (= (mork:zipper-next-sibling-byte! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_next_sibling_byte $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_next_sibling_byte $zipper))
 
 (= (mork:zipper-prev-sibling-byte! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_prev_sibling_byte $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_prev_sibling_byte $zipper))
 
 (= (mork:zipper-next-step! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_next_step $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_next_step $zipper))
 
 (= (mork:zipper-next-val! $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_next_val $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_next_val $zipper))
 
 (= (mork:zipper-fork $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_fork $zipper)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_zipper_fork $zipper)) $value (return $value))))
 
 (= (mork:zipper-make-map $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_make_map $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_make_map $zipper))
 
 (= (mork:zipper-make-snapshot-map $zipper)
-  (function
-    (case (__cetta_lib_mork_zipper_make_snapshot_map $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_zipper_make_snapshot_map $zipper))
 
 (= (mork:product-zipper $lhs $rhs)
-  (function
-    (case (__cetta_lib_mork_product_zipper_new $lhs $rhs)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_product_zipper_new $lhs $rhs)) $value (return $value))))
 
 (= (mork:product-zipper $a $b $c)
-  (function
-    (case (__cetta_lib_mork_product_zipper_new $a $b $c)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_product_zipper_new $a $b $c)) $value (return $value))))
 
 (= (mork:product-zipper $a $b $c $d)
-  (function
-    (case (__cetta_lib_mork_product_zipper_new $a $b $c $d)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_product_zipper_new $a $b $c $d)) $value (return $value))))
 
 (= (mork:product-zipper-close! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_close $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_close $zipper))
 
 (= (mork:product-zipper-path-exists $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_path_exists $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_path_exists $zipper))
 
 (= (mork:product-zipper-is-val $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_is_val $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_is_val $zipper))
 
 (= (mork:product-zipper-child-count $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_child_count $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_child_count $zipper))
 
 (= (mork:product-zipper-path-bytes $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_path_bytes $zipper)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_product_zipper_path_bytes $zipper)) $value (return $value))))
 
 (= (mork:product-zipper-child-bytes $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_child_bytes $zipper)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_product_zipper_child_bytes $zipper)) $value (return $value))))
 
 (= (mork:product-zipper-val-count $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_val_count $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_val_count $zipper))
 
 (= (mork:product-zipper-depth $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_depth $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_depth $zipper))
 
 (= (mork:product-zipper-factor-count $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_factor_count $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_factor_count $zipper))
 
 (= (mork:product-zipper-focus-factor $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_focus_factor $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_focus_factor $zipper))
 
 (= (mork:product-zipper-path-indices $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_path_indices $zipper)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_product_zipper_path_indices $zipper)) $value (return $value))))
 
 (= (mork:product-zipper-reset! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_reset $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_reset $zipper))
 
 (= (mork:product-zipper-ascend! $zipper $steps)
-  (function
-    (case (__cetta_lib_mork_product_zipper_ascend $zipper $steps)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_ascend $zipper $steps))
 
 (= (mork:product-zipper-descend-byte! $zipper $byte)
-  (function
-    (case (__cetta_lib_mork_product_zipper_descend_byte $zipper $byte)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_descend_byte $zipper $byte))
 
 (= (mork:product-zipper-descend-index! $zipper $index)
-  (function
-    (case (__cetta_lib_mork_product_zipper_descend_index $zipper $index)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_descend_index $zipper $index))
 
 (= (mork:product-zipper-descend-first! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_descend_first $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_descend_first $zipper))
 
 (= (mork:product-zipper-descend-last! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_descend_last $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_descend_last $zipper))
 
 (= (mork:product-zipper-descend-until! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_descend_until $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_descend_until $zipper))
 
 (= (mork:product-zipper-descend-until-max-bytes! $zipper $max-bytes)
-  (function
-    (case (__cetta_lib_mork_product_zipper_descend_until_max_bytes $zipper $max-bytes)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_descend_until_max_bytes $zipper $max-bytes))
 
 (= (mork:product-zipper-ascend-until! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_ascend_until $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_ascend_until $zipper))
 
 (= (mork:product-zipper-ascend-until-branch! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_ascend_until_branch $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_ascend_until_branch $zipper))
 
 (= (mork:product-zipper-next-sibling-byte! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_next_sibling_byte $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_next_sibling_byte $zipper))
 
 (= (mork:product-zipper-prev-sibling-byte! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_prev_sibling_byte $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_prev_sibling_byte $zipper))
 
 (= (mork:product-zipper-next-step! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_next_step $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_next_step $zipper))
 
 (= (mork:product-zipper-next-val! $zipper)
-  (function
-    (case (__cetta_lib_mork_product_zipper_next_val $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_product_zipper_next_val $zipper))
 
 (= (mork:overlay-zipper $base $overlay)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_new $base $overlay)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_overlay_zipper_new $base $overlay)) $value (return $value))))
 
 (= (mork:overlay-zipper-close! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_close $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_close $zipper))
 
 (= (mork:overlay-zipper-path-exists $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_path_exists $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_path_exists $zipper))
 
 (= (mork:overlay-zipper-is-val $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_is_val $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_is_val $zipper))
 
 (= (mork:overlay-zipper-child-count $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_child_count $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_child_count $zipper))
 
 (= (mork:overlay-zipper-path-bytes $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_path_bytes $zipper)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_overlay_zipper_path_bytes $zipper)) $value (return $value))))
 
 (= (mork:overlay-zipper-child-bytes $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_child_bytes $zipper)
-      (($result (return $result))))))
+  (function (chain (eval (__cetta_lib_mork_overlay_zipper_child_bytes $zipper)) $value (return $value))))
 
 (= (mork:overlay-zipper-depth $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_depth $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_depth $zipper))
 
 (= (mork:overlay-zipper-reset! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_reset $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_reset $zipper))
 
 (= (mork:overlay-zipper-ascend! $zipper $steps)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_ascend $zipper $steps)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_ascend $zipper $steps))
 
 (= (mork:overlay-zipper-descend-byte! $zipper $byte)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_descend_byte $zipper $byte)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_descend_byte $zipper $byte))
 
 (= (mork:overlay-zipper-descend-index! $zipper $index)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_descend_index $zipper $index)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_descend_index $zipper $index))
 
 (= (mork:overlay-zipper-descend-first! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_descend_first $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_descend_first $zipper))
 
 (= (mork:overlay-zipper-descend-last! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_descend_last $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_descend_last $zipper))
 
 (= (mork:overlay-zipper-descend-until! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_descend_until $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_descend_until $zipper))
 
 (= (mork:overlay-zipper-descend-until-max-bytes! $zipper $max-bytes)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_descend_until_max_bytes $zipper $max-bytes)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_descend_until_max_bytes $zipper $max-bytes))
 
 (= (mork:overlay-zipper-ascend-until! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_ascend_until $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_ascend_until $zipper))
 
 (= (mork:overlay-zipper-ascend-until-branch! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_ascend_until_branch $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_ascend_until_branch $zipper))
 
 (= (mork:overlay-zipper-next-sibling-byte! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_next_sibling_byte $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_next_sibling_byte $zipper))
 
 (= (mork:overlay-zipper-prev-sibling-byte! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_prev_sibling_byte $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_prev_sibling_byte $zipper))
 
 (= (mork:overlay-zipper-next-step! $zipper)
-  (function
-    (case (__cetta_lib_mork_overlay_zipper_next_step $zipper)
-      (($result (return $result))))))
+  (__cetta_lib_mork_overlay_zipper_next_step $zipper))

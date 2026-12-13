@@ -326,6 +326,7 @@ typedef struct {
      * instantiates it, as HE evaluates it there: the machine declines its
      * run at such a tuple.  Set only for a run that can be declined and
      * reads a collected value so. */
+    bool (*row_value_reducible)(void *context, Space *space, Atom *atom);
     bool (*collected_value_reducible)(void *context, Space *space,
                                       Atom *value);
     /* The aggregate of a call of one of HE's library collection functions
@@ -379,6 +380,27 @@ typedef struct {
     /* Optional language-owned application of an already completed primitive.
      * Numeric register instructions retain their common direct path; other
      * calls use the host's domain and result contracts. */
+    /* A typed call whose arguments `computed` marks the machine is about
+     * to evaluate, read before any of them runs: `written` holds the call's
+     * `length` elements as written, `ready` its other arguments' values.
+     * False where the host types no such call.  Otherwise *defer leaves the
+     * call, as written, to the host's evaluation, or formals[i] is what
+     * argument i's value is cast at once it returns (he_cast_argument): a
+     * type, a variable holding another argument's value, whose type it is,
+     * or NULL for no cast; and batches[i] whether that argument may give
+     * more than one answer, which the cast then reads as one batch.
+     * Optional. */
+    bool (*he_argument_formals)(
+        void *context, Space *space, Arena *arena, Atom *const *written,
+        CettaExprLen length, Atom *const *ready, const uint8_t *computed,
+        Atom **formals, uint8_t *batches, bool *defer);
+    /* The cast of an argument's value at its formal: adds nothing where it
+     * passes, otherwise the errors that answer the call.  With `peer`,
+     * `formal` is the value whose type the formal is.  Required with
+     * he_argument_formals. */
+    bool (*he_cast_argument)(
+        void *context, Space *space, Arena *arena, Atom *value,
+        Atom *formal, bool peer, OutcomeSet *errors);
     bool (*grounded_call)(void *context, Space *space, Arena *arena,
         Atom *head, Atom **arguments, uint32_t argument_count,
         CettaCallOutcome *outcome);

@@ -11,7 +11,7 @@ Unversioned language names retain their existing defaults.
                  profiles are variants of it: he (the default, the fork with
                  its deliberate differences), he-compat (Rust's behavior
                  where he differs, used to run Rust's own tests), extended
-                 and he-prime.
+                 and he-dtt.
   petta          Corrected stable PeTTa; extended remains an explicit profile.
                  petta@stable-fixed names this same current contract. Older
                  and upstream versions (1.0.6, upstream 1.1 with its checker,

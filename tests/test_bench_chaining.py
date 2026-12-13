@@ -70,14 +70,14 @@ class ChainingBenchmarkTests(unittest.TestCase):
     def test_cetta_ab_rejects_rows_without_petta_authority(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires a PeTTa lane"):
             BENCH.cetta_ab_specs(
-                {"id": "he-only", "engines": "he-prime"}
+                {"id": "he-only", "engines": "he-and-prime"}
             )
 
     def test_cetta_ab_default_selects_only_petta_rows(self) -> None:
         manifest = {
             "petta": {"id": "petta", "engines": "petta"},
-            "mixed": {"id": "mixed", "engines": "he-prime-petta"},
-            "he-only": {"id": "he-only", "engines": "he-prime"},
+            "mixed": {"id": "mixed", "engines": "he-and-prime-petta"},
+            "he-only": {"id": "he-only", "engines": "he-and-prime"},
         }
         self.assertEqual(
             BENCH.select_rows(manifest, None, cetta_ab=True),
@@ -87,7 +87,7 @@ class ChainingBenchmarkTests(unittest.TestCase):
     def test_cetta_ab_explicit_incompatible_row_fails_before_running(self) -> None:
         manifest = {
             "petta": {"id": "petta", "engines": "petta"},
-            "he-only": {"id": "he-only", "engines": "he-prime"},
+            "he-only": {"id": "he-only", "engines": "he-and-prime"},
         }
         with self.assertRaisesRegex(ValueError, "incompatible.*he-only"):
             BENCH.select_rows(

@@ -1,4 +1,4 @@
-# CeTTa he-prime: typed search over dependent codomains (experimental vertical slice)
+# Typed proof search over dependent codomains in CeTTa Prime
 
 Historical experiment: this page describes an earlier HE typing development
 snapshot. Start with the [main README](README.md) and its
@@ -6,14 +6,12 @@ snapshot. Start with the [main README](README.md) and its
 Python usage. Active Prime exploration lives on
 [`godelclaw/CeTTa`, branch `cetta-ours`](https://github.com/godelclaw/CeTTa/tree/cetta-ours).
 
-A CeTTa worktree with an experimental HE typing extension for the `he-prime` profile, built on
-the shared native HE inference engine: success-typing discipline, dependent-codomain elaboration
-with type-level computation, and proof search as type inhabitation. It runs Nil Geisweiller's dependent-typed PLN rules —
-the Deduction truth value is computed *inside the type* — which his DTL work had to leave
-disabled. Executable evidence throughout; no kernel correspondence is claimed (see the honest
-boundary below).
+The experimental Prime language combines dependent result types, refinement checks
+and proof search. In Nil Geisweiller’s PLN example, the Deduction rule computes
+its truth value inside the result type. The examples below exercise the native
+implementation. The limits of the mathematical correspondence are listed below.
 
-## What it does (each backed by a blessed test or the runnable demo)
+## What the demo shows
 
 - **Functions in dependent result types.** `get-type (Deduction pP pQ pR pPQ pQR)` computes
   `(≞ (→ P R) (STV 0.6333… 0.7))` — the PLN formula executes in the codomain during typing.
@@ -38,21 +36,21 @@ boundary below).
 - **Three-valued honesty end to end.** accept / reject(reason) / unknown(reason); forward
   closure reports `fixpoint` only when one is reached (`resource-incomplete` /
   `rounds-exhausted` otherwise); deep searches report fuel exhaustion instead of a false no.
-- Profile-scoped: the extension operations are he-prime only; under `he`/`he-compat`/`extended`
-  they stay inert, while all four profiles share the same native HE inference engine.
+- **Language boundary.** Prime owns refinement checks and inhabitation search.
+  The same operation names remain ordinary data in the `he`, `he-compat`,
+  `extended` and `he-dtt` profiles of HE.
 
-## Build + run
+## Build and run
 
 ```sh
-make BUILD=core
-./cetta --profile he-prime --lang he showcase/nil_pln_dtt_exact_demo.metta
+make BUILD=core ENABLE_LANG_PRIME=1
+./cetta --lang prime showcase/nil_pln_dtt_exact_demo.metta
+make BUILD=core ENABLE_LANG_PRIME=1 test-prime-typing-operations
 ```
 
-Regression gates (both wired into `make test-profiles`):
-- `tests/profile_he_prime_dtt_chainer_showcase.metta` — the positive capabilities.
-- `tests/profile_he_prime_dtt_adversarial.metta` — the semantic negatives: nested laundering
-  block (products and arrows), top-not-exact, effect exclusion with a no-mutation check,
-  fuel-starved closure honesty. These are the counterexamples a green positive suite misses.
+The test target runs `tests/profile_prime_dtt_chainer_showcase.metta` for successful
+derivations and `tests/profile_prime_dtt_adversarial.metta` for rejected proofs,
+effect exclusion and incomplete searches.
 
 The checks above describe this experiment. Current qualification is recorded
 separately; see the [README test lanes](README.md#tests).
@@ -63,8 +61,7 @@ separately; see the [README test lanes](README.md#tests).
   standalone unit-test binaries (which link grounded.c without he_typing.c) still build.
 - `src/grounded.{c,h}` — `grounded_op_is_type_pure` (the type-level capability, a positive
   list); the `src/space.c`/`src/eval.c` conversion paths gate on it.
-- `src/main.c` — he-prime-only declared types for the typing ops (`Atom` params = staged
-  arguments, the HE-native mechanism).
+- `src/runtime_prelude.c` declares the Prime typing operations and their argument types.
 - `showcase/` — `nil_pln_core.metta` (a derived encoding of Nil's PLN constructor types — not
   an unchanged execution of his source tree) + `nil_pln_dtt_exact_demo.metta`.
 - `he_typing_findings/` — the exploration reports that led here (historical, kept as-is; their
@@ -79,4 +76,4 @@ separately; see the [README test lanes](README.md#tests).
 - Backward search over a computed codomain with free truth-value variables is not handled
   (ground truth values work); deep evidential searches hit fuel and say so.
 - The worktree is rebased on stabilized main and includes its all-profile directional `Atom`
-  matching fix; the extension remains isolated to `he-prime`.
+  matching fix; the extension remains isolated to `Prime`.

@@ -104,7 +104,7 @@ CASES = [
      "!(bind! &bad (Error bad payload))\n"
      "!(mork:add-atom &bad (edge a b))\n",
      '[()]\n[()]\n[(Error (mork:add-atom (Error bad payload) (edge a b)) '
-     'expected MorkSpace as first argument)]\n', False),
+     '(BadArgType 1 MorkSpace ErrorType))]\n', False),
     ("nop-effects", "(= (producer) (let $u (println! first) 1))\n"
      "(= (producer) (let $u (println! second) 2))\n!(nop (producer))\n",
      "first\nsecond\n[(), ()]\n", False),
@@ -443,7 +443,7 @@ CASES.extend([
     ('native-state-write-overwrite-alias', '(= (overwrite-state $n $s) (if (== $n 0) $s (let $write (change-state! $s $n) (overwrite-state (- $n 1) $s))))\n(= (start-overwrite $n) (let $s (new-state 0) (overwrite-state $n $s)))\n!(bind! &a (start-overwrite 32))\n!(bind! &alias &a)\n!(get-state &a)\n!(change-state! &alias 9)\n!(get-state &a)\n', '[()]\n[()]\n[1]\n[(State 9)]\n[9]\n', True),
     ('native-state-write-old-read', '(= (make-and-write) (let $s (new-state 0) (let $w (change-state! $s 7) $s)))\n!(let $s (make-and-write) (let $old (get-state $s) (let $w (change-state! $s 8) (Pair $old (get-state $s)))))\n', '[(Pair 7 8)]\n', True),
     ('native-state-write-type-error', '(= (state-write-type) (let $s (new-state 7) (change-state! $s "S")))\n!(state-write-type)\n', '[(Error (change-state! (State 7) "S") (BadArgType 2 Number String))]\n', True),
-    ('native-state-write-reference-error', '(= (state-write-bad-ref $s) (change-state! $s 9))\n!(state-write-bad-ref 7)\n', '[(Error (change-state! 7 9) (BadArgType 1 (StateMonad $$__state#0) Number))]\n', True),
+    ('native-state-write-reference-error', '(= (state-write-bad-ref $s) (change-state! $s 9))\n!(state-write-bad-ref 7)\n', '[(Error (change-state! 7 9) (BadArgType 1 (StateMonad $tcso#0) Number))]\n', True),
     ('native-state-write-computed-value-barrier', '(= (state-write-computed) (let $s (new-state 0) (change-state! $s (+ 1 2))))\n!(get-state (state-write-computed))\n', '[3]\n', False),
     ('native-state-write-computed-reference-barrier', '(= (state-write-ref) (change-state! (new-state 0) 7))\n!(get-state (state-write-ref))\n', '[7]\n', False),
     ('native-state-write-error-prefix', '(= (state-write-error) (let $s (new-state 0) (let $w (change-state! $s 7) (let $effect (add-atom &self (write-prefix 7)) (+ 1 "S")))))\n!(collapse (state-write-error))\n!(match &self (write-prefix $x) $x)\n!(+ 20 22)\n', '[((Error (+ 1 "S") (BadArgType 2 Number String)))]\n[7]\n[42]\n', True),
@@ -936,7 +936,7 @@ def main():
                     else:
                         env[key] = value
                 result = subprocess.run([str(binary), "--lang", "he",
-                                         "--profile", "he-prime", str(path)],
+                                         "--profile", "he-dtt", str(path)],
                                         cwd=root, env=env, capture_output=True,
                                         text=True, timeout=30)
                 if result.returncode or result.stdout != expected or result.stderr:

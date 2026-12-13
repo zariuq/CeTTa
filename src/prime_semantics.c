@@ -4998,11 +4998,11 @@ bool cetta_prime_typing_direct_authority_token_v1_is_current(
            cetta_nik_direct_authority_token_v1_equal(token, &current);
 }
 
-static const char *const PRIME_OP_NAMES[] = {"prime-package"};
+static const char *const PRIME_OP_NAMES[] = {"prime-package", "prime-structural-eq"};
 
 bool prime_semantics_is_op_id(SymbolId id) {
     return id != SYMBOL_ID_NONE &&
-           id == g_builtin_syms.prime_package;
+           (id == g_builtin_syms.prime_package || id == g_builtin_syms.prime_structural_eq);
 }
 
 bool prime_semantics_is_op(const char *name) {
@@ -5027,6 +5027,13 @@ Atom *prime_semantics_dispatch(Arena *a, Atom *head, Atom **args,
     const char *name = atom_name_cstr(head);
     if (!prime_semantics_is_op(name)) return NULL;
 
+    /* Explicit value comparison leaves the homogeneous signature of == intact. */
+    if (head->sym_id == g_builtin_syms.prime_structural_eq) {
+        if (nargs != 2u)
+            return atom_error(a, atom_expr(a, &head, 1u),
+                              atom_symbol(a, "IncorrectNumberOfArguments"));
+        return atom_value_eq(args[0], args[1]) ? atom_true(a) : atom_false(a);
+    }
     if (strcmp(name, "prime-package") == 0) {
         Atom *call = atom_expr(a, (Atom *[]){head}, 1);
         if (nargs != 1)

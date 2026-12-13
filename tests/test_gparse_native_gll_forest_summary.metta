@@ -4,26 +4,18 @@
 !(import! &self ./support/lib_parse_generalized_toy_grammars.metta)
 
 (= (test-gll-recognize $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_gll_recognize $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_recognize $path $def $start $toks))
 
 (= (test-gll-recognize-token-file $path $def $start $token-path)
-   (function
-     (case (__cetta_lib_gparse_gll_recognize_token_file
-             $path $def $start $token-path)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_recognize_token_file
+             $path $def $start $token-path))
 
 (= (test-gll-span-summary $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_gll_span_summary $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_span_summary $path $def $start $toks))
 
 (= (test-gll-span-summary-token-file $path $def $start $token-path)
-   (function
-     (case (__cetta_lib_gparse_gll_span_summary_token_file
-             $path $def $start $token-path)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_span_summary_token_file
+             $path $def $start $token-path))
 
 !(assertEqual
   (gparse:gll-forest-summary

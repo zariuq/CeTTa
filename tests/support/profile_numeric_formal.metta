@@ -1,4 +1,4 @@
-; Formal HE keeps CeTTa's exact numeric tower and floor-division operator.
+; Extended HE keeps CeTTa's exact numeric tower and floor-division operator.
 
 !(/ 7 3)
 !(pragma! prefer-rationals True)

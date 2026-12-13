@@ -47,7 +47,7 @@ typedef enum {
     CETTA_PROFILE_HE_FORMAL = 0,
     CETTA_PROFILE_HE_COMPAT = 1,
     CETTA_PROFILE_HE_EXTENDED = 2,
-    CETTA_PROFILE_HE_PRIME = 3,
+    CETTA_PROFILE_HE_DTT = 3,
     CETTA_PROFILE_PRIME_DEFAULT = 6,
     CETTA_PROFILE_PETTA_EXTENDED = 7,
     CETTA_PROFILE_PETTA_1_1_C = 15,
@@ -138,7 +138,7 @@ typedef enum {
     cesta_table_apply_0(CETTA_PROFILE_HE_FORMAL_VALUE, CETTA_PROFILE_HE_FORMAL, CETTA_LANGUAGE_HE, "he", "Hyperon Experimental 0.2.10 with CeTTa's deliberate differences; the default.", 1, 0, 0, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10) \
     cesta_table_apply_0(CETTA_PROFILE_HE_COMPAT_VALUE, CETTA_PROFILE_HE_COMPAT, CETTA_LANGUAGE_HE, "he-compat", "Rust Hyperon Experimental 0.2.10's behavior, also where he differs.", 1, 0, 0, 1, CETTA_LANGUAGE_VERSION_HE_0_2_10) \
     cesta_table_apply_0(CETTA_PROFILE_HE_EXTENDED_VALUE, CETTA_PROFILE_HE_EXTENDED, CETTA_LANGUAGE_HE, "extended", "HE-compatible syntax plus labeled CeTTa extensions.", 1, 1, 0, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10) \
-    cesta_table_apply_0(CETTA_PROFILE_HE_PRIME_VALUE, CETTA_PROFILE_HE_PRIME, CETTA_LANGUAGE_HE, "he-prime", "HE typing with explicit dependent binders, checked type-level computation, and typed inhabitation search.", 0, 1, 1, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10) \
+    cesta_table_apply_0(CETTA_PROFILE_HE_DTT_VALUE, CETTA_PROFILE_HE_DTT, CETTA_LANGUAGE_HE, "he-dtt", "HE with dependent typing and conversion over received arguments.", 1, 0, 1, 1, CETTA_LANGUAGE_VERSION_HE_0_2_10) \
     cesta_table_apply_0(CETTA_PROFILE_PRIME_DEFAULT_VALUE, CETTA_PROFILE_PRIME_DEFAULT, CETTA_LANGUAGE_PRIME, "prime-default", "Frozen MeTTa-Prime 0.0.1 draft policy.", 0, 1, 1, 0, CETTA_LANGUAGE_VERSION_PRIME_0_0_1) \
     cesta_table_apply_0(CETTA_PROFILE_PETTA_EXTENDED_VALUE, CETTA_PROFILE_PETTA_EXTENDED, CETTA_LANGUAGE_PETTA, "extended", "Corrected stable PeTTa plus labeled shared CeTTa extensions.", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_STABLE) \
     cesta_table_apply_0(CETTA_PROFILE_PETTA_1_1_C_VALUE, CETTA_PROFILE_PETTA_1_1_C, CETTA_LANGUAGE_PETTA, "petta@1.1.c", "PeTTa's typed line with declarations as call contracts: a failed check raises on every route.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_PETTA_1_1_C) \

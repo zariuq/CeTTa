@@ -29,6 +29,25 @@ class HandoffDeclarations(unittest.TestCase):
         self.assertEqual(spell('(import! &self tensor)'), '(import! &self (library tensor))')
         self.assertEqual(spell('(import! &self tensor)', 'prime'), '(import! &self tensor)')
         self.assertEqual(spell('(import! &self ./custom.metta)'), '(import! &self ./custom.metta)')
+    def test_private_context_in_a_minimal_projection(self):
+        source = ("(= (project $box) (function (chain (context-space) $ctx "
+                  "(chain (metta (case $box (((Box $v) $v))) %Undefined% $ctx) "
+                  "$out (return $out)))))")
+        self.assertIn("(= (project $box) (let (Box $v) $box $v))", spelling(source, "petta"))
+        for changed in (source.replace("$box (((", "$ctx ((("),
+                        source.replace("%Undefined%", "String"),
+                        source.replace("(return $out)", "(return $box)")):
+            self.assertIn("(function (chain (context-space)", spelling(changed, "petta"))
+
+    def test_private_native_handoff_cannot_capture_the_context(self):
+        source = ("(= (read $x) (function (chain (context-space) $ctx "
+                  "(chain (metta (prepare $x) %Undefined% $ctx) $p "
+                  "(chain (eval (__cetta_lib_probe $p)) $v (return $v))))))")
+        self.assertIn("(let $p (prepare $x) (__cetta_lib_probe $p))", spelling(source, "petta"))
+        self.assertIn("(function (case (__cetta_lib_probe $p)", spelling(source, "prime"))
+        capture = source.replace("probe $p", "probe $ctx")
+        self.assertIn("(function (chain (context-space)", spelling(capture, "prime"))
+
     def test_fallback_value_is_computed_before_the_handler_returns(self):
         source='(function (case (N $x) (((Box $v) (return $v)) ($other (let $r (fallback $x) (return $r))))))'
         self.assertEqual(spell(source), '(case (N $x) (((Box $v) $v) ($other (let $r (fallback $x) $r))))')

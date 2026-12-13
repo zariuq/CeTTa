@@ -418,7 +418,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "compat_alias",
           "syntax": "_minimal-foldl-atom"
@@ -427,7 +427,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "foldl-atom-in-space"
@@ -438,7 +438,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "compat_alias",
           "syntax": "foldl-atom"
@@ -449,7 +449,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "compat_alias",
           "syntax": "filter-atom"
@@ -459,7 +459,7 @@
           "profiles": [
             "he",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "range-atom"
@@ -469,7 +469,7 @@
           "profiles": [
             "he",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "repeat-atom"
@@ -479,7 +479,7 @@
           "profiles": [
             "he",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "add-atom-nodup"
@@ -488,7 +488,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "extension_only",
           "syntax": "count-atoms"
@@ -497,7 +497,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "module-inventory!"
@@ -506,7 +506,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "runtime-stats!"
@@ -515,7 +515,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "reset-runtime-stats!"
@@ -526,7 +526,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "register-module!"
@@ -537,7 +537,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "git-module!"
@@ -548,7 +548,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "import!"
@@ -559,7 +559,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "include"
@@ -569,7 +569,7 @@
           "profiles": [
             "he",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "include-space-target"
@@ -580,7 +580,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "mod-space!"
@@ -591,7 +591,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "print-mods!"
@@ -602,7 +602,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "capture"
@@ -613,7 +613,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "quote"
@@ -624,7 +624,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "unquote"
@@ -635,7 +635,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "keep_he_public_builtin",
           "syntax": "sealed"
@@ -644,7 +644,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "compat_alias",
           "syntax": "collect"
@@ -653,7 +653,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "fold"
@@ -662,7 +662,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "fold-by-key"
@@ -671,7 +671,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "compat_alias",
           "syntax": "reduce"
@@ -680,7 +680,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "select"
@@ -689,7 +689,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "compat_alias",
           "syntax": "once"
@@ -700,7 +700,7 @@
             "he",
             "he-compat",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "translator_compat_builtin",
           "syntax": "singleton-visible-witness"
@@ -709,7 +709,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "search-policy"
@@ -718,7 +718,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "new-space-kind"
@@ -728,7 +728,7 @@
           "profiles": [
             "he",
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "with-space-snapshot"
@@ -737,7 +737,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "space-set-backend!"
@@ -746,7 +746,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "compat_alias",
           "syntax": "space-set-match-backend!"
@@ -755,7 +755,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "size"
@@ -764,7 +764,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "space-len"
@@ -773,7 +773,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "space-push"
@@ -782,7 +782,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "space-peek"
@@ -791,7 +791,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "space-pop"
@@ -800,7 +800,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "space-get"
@@ -809,7 +809,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "space-truncate"
@@ -818,7 +818,7 @@
           "profile_mask": "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS",
           "profiles": [
             "extended",
-            "he-prime"
+            "retired-combined-HE"
           ],
           "rationale": "clean_primary_extension",
           "syntax": "step!"
@@ -853,7 +853,7 @@
           "enable_cetta_extensions": true,
           "enable_dependent_telescope": true,
           "he_compatible_builtin": false,
-          "name": "he-prime",
+          "name": "retired-combined-HE",
           "note": "Binder-aware dependent telescope elaboration atop extended.",
           "rust_he_compat_semantics": false
         },

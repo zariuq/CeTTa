@@ -6,6 +6,7 @@
 #include "raw_source_region.h"
 #include "name_key.h"
 #include "petta_numeric.h"
+#include "unicode_category15.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,20 @@ static AtomWalkStep parser_walk_syntax(Atom *root, int depth,
 #endif
 
 static __thread bool g_rational_literals_enabled = true;
+/* PARSER_HE_NUMBERS: number tokens follow HE's grammar, Rust HE's
+ * tokenizer: an integer is [+-]?\d+ and a float [+-]?\d+\.\d+ or
+ * [+-]?\d+(\.\d+)?[eE][+-]?\d+, where \d is a decimal digit of any script;
+ * any other word is a symbol. PARSER_HE_FIXED_NUMBERS: such a number reads
+ * as HE-fixed reads it, its digits of any script by their value and an
+ * integer of any size exactly; without it, as upstream HE, another
+ * script's digits, or an integer outside 64 bits, fail the read. */
+#define PARSER_HE_NUMBERS 1u
+#define PARSER_HE_FIXED_NUMBERS 2u
+/* PARSER_HE_EXPONENTS: in HE, a float may be written with an exponent and
+ * no fraction (1e300), as Hyperon writes it. */
+#define PARSER_HE_EXPONENTS 4u
+static __thread uint8_t g_he_numbers = 0u;
+
 static __thread bool g_universal_name_syntax_enabled = false;
 static __thread bool g_list_syntax_enabled = false;
 static __thread ParserRawSourceScanner g_raw_source_scanner = NULL;
@@ -145,6 +160,25 @@ bool parser_set_rational_literals_enabled(bool enabled) {
 
 bool parser_rational_literals_enabled(void) {
     return g_rational_literals_enabled;
+}
+
+static bool parser_set_he_numbers_bit(uint8_t bit, bool enabled) {
+    bool old = (g_he_numbers & bit) != 0u;
+    g_he_numbers = enabled ? (uint8_t)(g_he_numbers | bit)
+                           : (uint8_t)(g_he_numbers & ~bit);
+    return old;
+}
+
+bool parser_set_he_fixed_numbers(bool enabled) {
+    return parser_set_he_numbers_bit(PARSER_HE_FIXED_NUMBERS, enabled);
+}
+
+bool parser_set_he_number_grammar(bool enabled) {
+    return parser_set_he_numbers_bit(PARSER_HE_NUMBERS, enabled);
+}
+
+bool parser_set_he_exponent_floats(bool enabled) {
+    return parser_set_he_numbers_bit(PARSER_HE_EXPONENTS, enabled);
 }
 
 bool parser_set_namespace_sugar_enabled(bool enabled) {
@@ -263,11 +297,18 @@ static inline bool parser_more(const char *text, size_t text_len, size_t pos) {
                                                   : pos < text_len;
 }
 
-static void skip_whitespace_and_comments(const char *text, size_t text_len,
-                                         size_t *pos) {
+/* Whitespace as the C locale's isspace has it, without its table: space, tab,
+ * newline, vertical tab, form feed and carriage return. The reader's text is
+ * UTF-8, whose other bytes are never whitespace in any locale. */
+static inline bool parser_space(unsigned char c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+static inline __attribute__((always_inline)) void skip_whitespace_and_comments(
+    const char *text, size_t text_len, size_t *pos) {
     for (;;) {
         while (parser_more(text, text_len, *pos) &&
-               isspace((unsigned char)text[*pos]))
+               parser_space((unsigned char)text[*pos]))
             (*pos)++;
         if (parser_more(text, text_len, *pos) && text[*pos] == ';') {
             while (parser_more(text, text_len, *pos) && text[*pos] != '\n')
@@ -278,23 +319,21 @@ static void skip_whitespace_and_comments(const char *text, size_t text_len,
     }
 }
 
-static bool is_token_char(char c) {
-    return c && !isspace((unsigned char)c) && c != '(' && c != ')' && c != ';' && c != '"';
-}
-
-/* Inside a list a token also ends at a bracket. */
-static bool is_list_token_char(char c) {
-    return is_token_char(c) && c != '[' && c != ']';
+/* Brackets end a token only in list context. Index by byte so scanning
+ * UTF-8 needs no locale lookup and never treats continuation bytes as space. */
+static inline bool is_token_char_in(char c, bool in_list) {
+    static const unsigned char delimiter[256] = {
+        [0] = 2, [' '] = 2, ['\t'] = 2, ['\n'] = 2, ['\v'] = 2,
+        ['\f'] = 2, ['\r'] = 2, ['('] = 2, [')'] = 2, [';'] = 2,
+        ['"'] = 2, ['['] = 1, [']'] = 1,
+    };
+    return delimiter[(unsigned char)c] < (in_list ? 1u : 2u);
 }
 
 /* The bar alone, which marks a list's rest; a token may start with it. */
 static bool parser_at_list_bar(const char *text, size_t text_len, size_t pos) {
     return text[pos] == '|' &&
-        (!parser_more(text, text_len, pos + 1u) || !is_list_token_char(text[pos + 1u]));
-}
-
-static bool is_token_char_in(char c, bool in_list) {
-    return in_list ? is_list_token_char(c) : is_token_char(c);
+        (!parser_more(text, text_len, pos + 1u) || !is_token_char_in(text[pos + 1u], true));
 }
 
 static bool namespace_segment_start_char(char c) {
@@ -772,7 +811,124 @@ static ParserSynLowerStatus parser_lower_syn_expression_id(
 typedef struct {
     bool rational_literals;
     bool namespace_sugar;
+    uint8_t he_numbers;
 } ParserWordPolicy;
+
+/* The value of a decimal digit of any script, or -1.  Unicode encodes each
+ * set of decimal digits as ten consecutive code points from zero, so a
+ * digit's value is its distance from the start of its run, modulo ten. */
+static int parser_decimal_digit_value(uint32_t code) {
+    if (code < 0x80u)
+        return code >= '0' && code <= '9' ? (int)(code - '0') : -1;
+    size_t low = 0u, high = CETTA_UNICODE_CATEGORY15_RUNS;
+    while (high - low > 1u) {
+        size_t middle = low + (high - low) / 2u;
+        if (cetta_unicode_category15_starts[middle] <= code) low = middle;
+        else high = middle;
+    }
+    const char *category =
+        cetta_unicode_category15_names[cetta_unicode_category15_values[low]];
+    if (category[0] != 'N' || category[1] != 'd')
+        return -1;
+    return (int)((code - cetta_unicode_category15_starts[low]) % 10u);
+}
+
+typedef enum {
+    PARSER_HE_WORD_SYMBOL,
+    PARSER_HE_WORD_INTEGER,
+    PARSER_HE_WORD_FLOAT,
+} ParserHeWordShape;
+
+/* The end of the run of decimal digits of any script at tok[at..]. */
+static size_t parser_skip_decimal_digits(const char *tok, size_t length, size_t at) {
+    while (at < length) {
+        uint32_t code, width;
+        if (!cetta_utf8_decode_one((const uint8_t *)tok, length, at, &code, &width) ||
+            parser_decimal_digit_value(code) < 0)
+            break;
+        at += width;
+    }
+    return at;
+}
+
+/* [+-]?[0-9]+[eE][+-]?[0-9]+: a float with an exponent and no fraction. */
+static bool parser_ascii_exponent_float(const char *tok) {
+    const char *at = tok;
+    if (*at == '+' || *at == '-')
+        at++;
+    const char *start = at;
+    while (*at >= '0' && *at <= '9')
+        at++;
+    if (at == start || (*at != 'e' && *at != 'E'))
+        return false;
+    at++;
+    if (*at == '+' || *at == '-')
+        at++;
+    start = at;
+    while (*at >= '0' && *at <= '9')
+        at++;
+    return at != start && *at == '\0';
+}
+
+/* What HE's grammar reads `tok` as: [+-]?\d+ an integer, [+-]?\d+\.\d+ or
+ * [+-]?\d+(\.\d+)?[eE][+-]?\d+ a float, anything else a symbol. */
+static ParserHeWordShape parser_he_number_shape(const char *tok, size_t length) {
+    size_t at = 0u;
+    if (at < length && (tok[at] == '+' || tok[at] == '-'))
+        at++;
+    size_t digits = parser_skip_decimal_digits(tok, length, at);
+    if (digits == at)
+        return PARSER_HE_WORD_SYMBOL;
+    at = digits;
+    if (at == length)
+        return PARSER_HE_WORD_INTEGER;
+    if (tok[at] == '.') {
+        digits = parser_skip_decimal_digits(tok, length, at + 1u);
+        if (digits == at + 1u)
+            return PARSER_HE_WORD_SYMBOL;
+        at = digits;
+        if (at == length)
+            return PARSER_HE_WORD_FLOAT;
+    }
+    if (tok[at] != 'e' && tok[at] != 'E')
+        return PARSER_HE_WORD_SYMBOL;
+    at++;
+    if (at < length && (tok[at] == '+' || tok[at] == '-'))
+        at++;
+    digits = parser_skip_decimal_digits(tok, length, at);
+    return digits != at && digits == length ? PARSER_HE_WORD_FLOAT
+                                            : PARSER_HE_WORD_SYMBOL;
+}
+
+/* A token with its decimal digits spelled in ASCII; signs and every other
+ * character stay as written.  The token itself when it is ASCII. */
+static const char *parser_ascii_decimal_digits(Arena *a, const char *tok,
+                                               size_t length) {
+    size_t i = 0u;
+    while (i < length && (unsigned char)tok[i] < 0x80u)
+        i++;
+    if (i == length)
+        return tok;
+    char *out = arena_alloc(a, length + 1u);
+    if (!out)
+        return tok;
+    size_t used = 0u;
+    for (i = 0u; i < length;) {
+        uint32_t code, width;
+        if (!cetta_utf8_decode_one((const uint8_t *)tok, length, i, &code, &width))
+            return tok;
+        int value = parser_decimal_digit_value(code);
+        if (value >= 0 && code >= 0x80u) {
+            out[used++] = (char)('0' + value);
+        } else {
+            memcpy(out + used, tok + i, width);
+            used += width;
+        }
+        i += width;
+    }
+    out[used] = '\0';
+    return out;
+}
 
 /* A NULL universe selects arena construction; otherwise the word is born
  * directly in that universe. Neither target renders or reparses a value. */
@@ -823,6 +979,52 @@ static inline ParserWordValue parser_word_symbol(Arena *a, TermUniverse *univers
                         : (ParserWordValue){.atom = NULL};
     return universe ? (ParserWordValue){.id = tu_intern_symbol(universe, spelling)}
                     : (ParserWordValue){.atom = atom_symbol_id(a, spelling)};
+}
+
+/* A word under HE's grammar. HE's numbers are 64-bit integers and floats,
+ * read from ASCII digits (HE-fixed spells another script's digits in ASCII
+ * first). A number HE cannot represent fails the read, as HE's parser
+ * fails. */
+static inline __attribute__((always_inline)) ParserWordValue parser_ground_he_word(
+    Arena *a, TermUniverse *universe, const char *tok, size_t length,
+    ParserWordPolicy policy) {
+    ParserHeWordShape shape = parser_he_number_shape(tok, length);
+    if (shape == PARSER_HE_WORD_SYMBOL)
+        return parser_word_symbol(a, universe, tok, policy.namespace_sugar);
+    const char *ascii = parser_ascii_decimal_digits(a, tok, length);
+    ParserWordValue unread = universe
+        ? (ParserWordValue){.id = CETTA_ATOM_ID_NONE}
+        : (ParserWordValue){.atom = NULL};
+    if (ascii != tok && !(policy.he_numbers & PARSER_HE_FIXED_NUMBERS))
+        return unread;
+    char *end;
+    errno = 0;
+    if (shape == PARSER_HE_WORD_INTEGER) {
+        long long value = strtoll(ascii, &end, 10);
+        if (*end == '\0' && errno == 0)
+            return parser_word_int(a, universe, (int64_t)value);
+        if (*end == '\0' && errno == ERANGE &&
+            (policy.he_numbers & PARSER_HE_FIXED_NUMBERS))
+            return parser_word_exact(a, universe, ascii, false);
+        return unread;
+    }
+    /* A float out of range is infinite or zero, as HE reads it. */
+    double value = strtod(ascii, &end);
+    return *end == '\0' ? parser_word_float(a, universe, value) : unread;
+}
+
+/* The HE word path kept out of line, which other readers never take: one
+ * copy for each target, so that a reader of atoms alone, as the
+ * parser-only tools are, needs no term-universe constructor. */
+static __attribute__((noinline)) ParserWordValue parser_ground_he_atom(
+    Arena *a, const char *tok, size_t length, ParserWordPolicy policy) {
+    return parser_ground_he_word(a, NULL, tok, length, policy);
+}
+
+static __attribute__((noinline)) ParserWordValue parser_ground_he_id(
+    Arena *a, TermUniverse *universe, const char *tok, size_t length,
+    ParserWordPolicy policy) {
+    return parser_ground_he_word(a, universe, tok, length, policy);
 }
 
 /* The shared word-grounding decision path. Delimiters, strings, variable
@@ -876,30 +1078,63 @@ static inline ParserWordValue parser_ground_word(Arena *a, TermUniverse *univers
         break;
     }
 
+    /* The named constants above are the only numbers beginning with an
+     * ASCII letter. Keep identifiers out of the numeric readers. Non-ASCII
+     * initial bytes may start a decimal digit in the HE grammar. */
+    unsigned char initial = (unsigned char)tok[0];
+    if ((initial >= 'a' && initial <= 'z') || (initial >= 'A' && initial <= 'Z'))
+        return parser_word_symbol(a, universe, tok, policy.namespace_sugar);
+
+    /* Every unsigned decimal word of at most 18 digits fits in int64_t.
+     * Recognize it once for both HE readers. Mixed scripts, signs, suffixes
+     * and longer words still go through the selected grammar below. */
+    if (length <= 18u && initial >= '0' && initial <= '9') {
+        int64_t value = initial - '0';
+        size_t at = 1u;
+        while (at < length && tok[at] >= '0' && tok[at] <= '9')
+            value = value * 10 + (tok[at++] - '0');
+        if (at == length) return parser_word_int(a, universe, value);
+    }
+
+    if (policy.he_numbers & PARSER_HE_NUMBERS)
+        return universe ? parser_ground_he_id(a, universe, tok, length, policy)
+                        : parser_ground_he_atom(a, tok, length, policy);
+
+    const char *number = tok;
     char *endp;
     errno = 0;
-    long long val = strtoll(tok, &endp, 10);
+    long long val = strtoll(number, &endp, 10);
     if (*endp == '\0' && errno == 0)
         return parser_word_int(a, universe, (int64_t)val);
 
-    bool has_dot = strchr(tok, '.') != NULL;
+    bool has_dot = strchr(number, '.') != NULL;
     if (!has_dot) {
-        if (policy.rational_literals && strchr(tok, '/')) {
-            ParserWordValue rational = parser_word_exact(a, universe, tok, true);
+        /* HE also reads a float written with an exponent and no fraction,
+         * such as 1e300 or 2E-3; strtod alone would also take words such
+         * as inf or nan, so the shape is checked first. */
+        if ((policy.he_numbers & PARSER_HE_EXPONENTS) &&
+            (*endp == 'e' || *endp == 'E') && parser_ascii_exponent_float(number)) {
+            char *fendp;
+            double fval = strtod(number, &fendp);
+            if (*fendp == '\0')
+                return parser_word_float(a, universe, fval);
+        }
+        if (policy.rational_literals && strchr(number, '/')) {
+            ParserWordValue rational = parser_word_exact(a, universe, number, true);
             if (universe ? rational.id != CETTA_ATOM_ID_NONE
                          : rational.atom != NULL)
                 return rational;
         }
-        char *canonical = cetta_bigint_canonicalize_owned(tok);
+        char *canonical = cetta_bigint_canonicalize_owned(number);
         if (canonical) {
             free(canonical);
-            return parser_word_exact(a, universe, tok, false);
+            return parser_word_exact(a, universe, number, false);
         }
     } else {
         char *fendp;
         /* Preserve the dot requirement and accept the nearest float even
          * when strtod reports ERANGE (zero, subnormal or infinity). */
-        double fval = strtod(tok, &fendp);
+        double fval = strtod(number, &fendp);
         if (*fendp == '\0')
             return parser_word_float(a, universe, fval);
     }
@@ -912,7 +1147,8 @@ static AtomId parser_project_word_id(TermUniverse *universe, Arena *scratch,
                                      bool namespace_sugar) {
     if (!universe)
         return CETTA_ATOM_ID_NONE;
-    ParserWordPolicy policy = {g_rational_literals_enabled, namespace_sugar};
+    ParserWordPolicy policy = {g_rational_literals_enabled, namespace_sugar,
+                               g_he_numbers};
     return parser_ground_word(scratch, universe, tok, length, policy).id;
 }
 
@@ -1224,7 +1460,7 @@ static inline __attribute__((always_inline)) Atom *parser_read_word_atom(
     }
 
     ParserWordPolicy policy = {
-        g_rational_literals_enabled, g_namespace_sugar_enabled};
+        g_rational_literals_enabled, g_namespace_sugar_enabled, g_he_numbers};
     return parser_ground_word(a, NULL, tok, len, policy).atom;
 }
 
@@ -1615,7 +1851,7 @@ Atom *parse_sexpr_n(Arena *arena, const char *text, size_t text_len, size_t *pos
     ParserVarScope scope;
     parser_var_scope_init(&scope);
     Atom *result = parser_read_scoped(NULL, arena, text, text_len, pos, &scope,
-                                     CETTA_PARSE_DEPTH_LIMIT, NULL).atom;
+                                     CETTA_PARSE_DEPTH_LIMIT, &g_parser_atom_backend).atom;
     parser_var_scope_free(&scope);
     return result;
 }
@@ -1687,7 +1923,7 @@ Atom *parser_read_source_form_n(Arena *a, const char *text, size_t text_len) {
     bool is_exec = parser_more(text, text_len, pos) &&
                    text[pos] == parser_syntax_compact_char(PARSER_SYNTAX_EXEC) &&
                    parser_more(text, text_len, pos + 1u) &&
-                   !is_token_char(text[pos + 1u]);
+                   !is_token_char_in(text[pos + 1u], false);
     if (is_exec)
         pos++;
 

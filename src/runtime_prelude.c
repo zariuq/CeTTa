@@ -86,13 +86,13 @@ static bool runtime_try_add_builtin_type_decls_direct(Space *space,
     return true;
 }
 
-/* he-prime typing ops: the declared types are what STAGE the term/type
+/* Prime's typing ops: the declared types are what STAGE the term/type
  * arguments (Atom = arrives unreduced), so argument evaluation cannot run a
  * computation before the checker has ruled on its admissibility.  Space and
  * fuel arguments evaluate normally.  The atoms double as the ops' visible
  * self-description; the chainer ignores them (arrow-typed declarations
  * without a chaining-rule marker are excluded from its index). */
-static void runtime_add_he_prime_typing_op_decls(Space *space, Arena *arena) {
+static void runtime_add_typing_op_decls(Space *space, Arena *arena) {
     /* u = %Undefined% (evaluated), A = Atom (staged), N = Number */
     static const struct { const char *name; const char *sig; } ops[] = {
         {"normalize-type", "uAN"},
@@ -264,10 +264,68 @@ static bool runtime_builtin_symbol_allowed(CettaLanguageId language_id,
     return cetta_language_allows_builtin_policy(language_id, profile, policy);
 }
 
+/* Only positive witnesses from the retained rows and successful insertions
+ * are reusable. A different Space, a new lifetime at the same address, a
+ * changed prefix or another thread takes the evaluator's full check. */
+static _Thread_local struct {
+    SpaceReadToken prefix;
+    unsigned shapes;
+} he_prelude;
+
+unsigned cetta_he_prelude_shapes(const Space *space) {
+    return space && space == he_prelude.prefix.space &&
+        space_read_token_prefix_intact(he_prelude.prefix) ? he_prelude.shapes : 0u;
+}
+
+static unsigned he_declaration_shape(const Atom *declaration) {
+    if (!declaration || declaration->kind != ATOM_EXPR || declaration->expr.len != 3u ||
+        !atom_is_symbol_id(declaration->expr.elems[0], g_builtin_syms.colon) ||
+        declaration->expr.elems[1]->kind != ATOM_SYMBOL)
+        return 0u;
+    SymbolId id = declaration->expr.elems[1]->sym_id;
+    if (id != g_builtin_syms.once && id != g_builtin_syms.let &&
+        id != g_builtin_syms.foldl_atom_in_space && id != g_builtin_syms.context_space &&
+        id != g_builtin_syms.car_atom && id != g_builtin_syms.cdr_atom)
+        return 0u;
+    Atom *type = declaration->expr.elems[2];
+    if (!he_type_call_open(type, NULL))
+        return 0u;
+    Atom **parts = type->expr.elems;
+    if (type->expr.len == 3u && atom_is_symbol_id(parts[1], g_builtin_syms.expression)) {
+        if (id == g_builtin_syms.car_atom &&
+            atom_is_symbol_id(parts[2], g_builtin_syms.undefined_type))
+            return HE_LIBRARY_CAR;
+        if (id == g_builtin_syms.cdr_atom &&
+            atom_is_symbol_id(parts[2], g_builtin_syms.expression))
+            return HE_LIBRARY_CDR;
+    }
+    if (id == g_builtin_syms.once && type->expr.len == 3u &&
+        atom_is_symbol_id(parts[1], g_builtin_syms.atom))
+        return HE_LIBRARY_ONCE;
+    if (id == g_builtin_syms.let && type->expr.len == 5u &&
+        atom_is_symbol_id(parts[1], g_builtin_syms.atom) &&
+        atom_is_symbol_id(parts[2], g_builtin_syms.undefined_type) &&
+        atom_is_symbol_id(parts[3], g_builtin_syms.atom))
+        return HE_LIBRARY_LET;
+    if (id == g_builtin_syms.context_space && type->expr.len == 2u &&
+        atom_is_symbol(parts[1], "SpaceType"))
+        return HE_LIBRARY_CONTEXT;
+    if (id == g_builtin_syms.foldl_atom_in_space && type->expr.len == 8u &&
+        atom_is_symbol_id(parts[1], g_builtin_syms.expression) &&
+        atom_is_symbol_id(parts[2], g_builtin_syms.atom) &&
+        atom_is_symbol_id(parts[3], g_builtin_syms.variable) &&
+        atom_is_symbol_id(parts[4], g_builtin_syms.variable) &&
+        atom_is_symbol_id(parts[5], g_builtin_syms.atom) &&
+        atom_is_symbol(parts[6], "SpaceType"))
+        return HE_LIBRARY_FOLD;
+    return 0u;
+}
+
 static bool runtime_he_prepare_library(Space *space, Arena *arena,
-                                    const CettaProfile *profile) {
+                                       const CettaProfile *profile, unsigned *shapes) {
     bool extensions = !cetta_language_uses_rust_he_compat_semantics(
         CETTA_LANGUAGE_HE, profile);
+    bool dtt = profile && profile == cetta_profile_he_dtt();
     CettaCount len = space_length64(space);
     uint8_t *mask = calloc(len ? (size_t)len : 1u, 1u);
     AtomId *kept = calloc(len ? (size_t)len : 1u, sizeof(*kept));
@@ -290,7 +348,8 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
                     CETTA_LANGUAGE_HE, profile, head->sym_id) ||
                  (!extensions && pattern->kind == ATOM_EXPR &&
                   he_library_declares(head) &&
-                  !he_library_declares_arity(head, pattern->expr.len - 1u))))
+                  !he_library_declares_arity(head, pattern->expr.len - 1u)) ||
+                 (dtt && he_dtt_library_redefines(head))))
                 mask[i] = 1u;
             continue;
         }
@@ -308,8 +367,10 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
             he_grounded_symbol_types(subject->sym_id,
                 extensions ? HE_GROUNDED_TIER_EXTENSIONS
                            : HE_GROUNDED_TIER_UPSTREAM, NULL) != 0u;
-        if (!grounded && !he_library_names_subject(subject))
+        if (!grounded && !he_library_names_subject(subject)) {
+            *shapes |= he_declaration_shape(atom);
             continue;
+        }
         mask[i] = 1u;
         if (!grounded && extensions && he_library_declares(subject) &&
             type->kind == ATOM_EXPR && type->expr.len >= 2u &&
@@ -320,9 +381,22 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
     CettaCount removed = 0u;
     bool ok = space_remove_occurrence_mask_stable(space, mask, len, &removed);
     for (size_t i = 0u; ok && i < he_library_declaration_count(); i++) {
-        Atom *declaration = he_library_declaration_at(i);
-        if (!space_admit_atom(space, arena, declaration))
+        Atom *declaration = extensions || dtt
+            ? he_library_declaration_at(i) : he_library_compat_declaration_at(i);
+        if (space_admit_atom(space, arena, declaration))
+            *shapes |= he_declaration_shape(declaration);
+        else
             space_add(space, declaration);
+    }
+    /* he-dtt takes HE-fixed's rows where they differ from upstream's. */
+    for (size_t i = 0u; ok && dtt && i < he_dtt_library_atom_count(); i++) {
+        Atom *row = he_dtt_library_atom_at(i);
+        if (!row) {
+            ok = false;
+            break;
+        }
+        if (!space_admit_atom(space, arena, row))
+            space_add(space, row);
     }
     for (CettaCount i = 0u; ok && i < kept_len; i++)
         space_add_atom_id(space, kept[i]);
@@ -334,10 +408,10 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
 static void runtime_add_builtin_type_decls(Space *space, Arena *arena,
                                         CettaLanguageId language_id,
                                         const CettaProfile *profile) {
-    if ((language_id == CETTA_LANGUAGE_HE ||
-         language_id == CETTA_LANGUAGE_PRIME) &&
+    /* The typing operations are Prime's: HE's dependent typing has none. */
+    if (language_id == CETTA_LANGUAGE_PRIME &&
         profile && profile->enable_dependent_telescope)
-        runtime_add_he_prime_typing_op_decls(space, arena);
+        runtime_add_typing_op_decls(space, arena);
     if (language_id == CETTA_LANGUAGE_PRIME)
         runtime_add_prime_semantic_op_decls(space, arena);
     if (runtime_try_add_builtin_type_decls_direct(space, language_id, profile))
@@ -399,11 +473,14 @@ bool cetta_runtime_load_prelude(Space *space, Arena *arena,
         runtime_add_builtin_type_decls(space, arena, language, profile);
     }
     if (language == CETTA_LANGUAGE_HE) {
-        if (!runtime_he_prepare_library(space, arena, profile)) return false;
+        unsigned shapes = 0u;
+        if (!runtime_he_prepare_library(space, arena, profile, &shapes)) return false;
+        if (space_mark_imported_prefix(space) &&
+            space->match_backend.kind == SPACE_ENGINE_NATIVE &&
+            space_mutation_target(space) == space) {
+            he_prelude.prefix = space_read_token(space);
+            he_prelude.shapes = shapes;
+        }
     }
-    /* Extended profiles carry the public wrapper directly, without importing
-     * a module or making the program an importer. */
-    if (language == CETTA_LANGUAGE_HE)
-        (void)space_mark_imported_prefix(space);
     return true;
 }

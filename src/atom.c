@@ -6859,13 +6859,27 @@ bool atom_is_generated_space_name(const Atom *atom) {
            space_generated_name(atom->ground.ptr, NULL);
 }
 
+CettaLanguageId eval_current_language_id(void) __attribute__((weak));
+
+bool he_grounded_operation(SymbolId symbol) __attribute__((weak));
+
+/* In HE a word Hyperon's reader builds a grounded atom for is Grounded, not
+ * Symbol: the HE tables know upstream's grounded tokens. A word the library
+ * defines by equations, such as `if` or `let`, stays a Symbol. */
+bool atom_he_grounded_token(const Atom *atom) {
+    return atom && atom->kind == ATOM_SYMBOL && he_grounded_operation &&
+           eval_current_language_id &&
+           eval_current_language_id() == CETTA_LANGUAGE_HE &&
+           he_grounded_operation(atom->sym_id);
+}
+
 SymbolId atom_meta_type_id(const Atom *atom) {
     switch (atom->kind) {
-    case ATOM_SYMBOL:   return g_builtin_syms.symbol;
+    case ATOM_SYMBOL:
+        return atom_he_grounded_token(atom) ? g_builtin_syms.grounded
+                                            : g_builtin_syms.symbol;
     case ATOM_VAR:      return g_builtin_syms.variable;
-    case ATOM_GROUNDED:
-        return atom_is_generated_space_name(atom)
-            ? g_builtin_syms.symbol : g_builtin_syms.grounded;
+    case ATOM_GROUNDED: return g_builtin_syms.grounded;
     case ATOM_EXPR:
         return atom_is_list(atom) || atom_is_list_rest(atom)
                    ? g_builtin_syms.list_type : g_builtin_syms.expression;
@@ -6875,7 +6889,7 @@ SymbolId atom_meta_type_id(const Atom *atom) {
 
 Atom *get_meta_type(Arena *a, Atom *atom) {
     switch (atom->kind) {
-    case ATOM_SYMBOL:   return atom_symbol_type(a);
+    case ATOM_SYMBOL:   return atom_he_grounded_token(atom) ? atom_grounded_type(a) : atom_symbol_type(a);
     case ATOM_VAR:      return atom_variable_type(a);
     case ATOM_GROUNDED:
         return atom_is_generated_space_name(atom)
@@ -7171,12 +7185,18 @@ bool atom_graph_any_checked(const Atom *root, AtomTreePredicate predicate,
 CettaLanguageId eval_current_language_id(void) __attribute__((weak));
 bool eval_current_uses_rust_he_compat_semantics(void) __attribute__((weak));
 
-/* The HE lane outside he-compat, where numbers compare by exact value. */
+bool space_session_he_dtt(void) __attribute__((weak));
+static bool atom_he_rounds_mixed_numbers(void) {
+    return eval_current_uses_rust_he_compat_semantics &&
+           eval_current_uses_rust_he_compat_semantics() &&
+           !(space_session_he_dtt && space_session_he_dtt());
+}
+
+
 static bool atom_he_exact_semantics(void) {
     return eval_current_language_id &&
            eval_current_language_id() == CETTA_LANGUAGE_HE &&
-           !(eval_current_uses_rust_he_compat_semantics &&
-             eval_current_uses_rust_he_compat_semantics());
+           !atom_he_rounds_mixed_numbers();
 }
 
 static bool cetta_number_kind_as_float(int kind, int64_t ival, double fval,
@@ -7212,10 +7232,7 @@ bool cetta_he_promoted_kind_equal(int left_kind, int64_t left_int,
     if (!cetta_number_kind_as_float(left_kind, left_int, left_float, &left) ||
         !cetta_number_kind_as_float(right_kind, right_int, right_float, &right))
         return false;
-    /* An integer equals only the float of exactly its value, in he-compat
-     * too: Hyperon 0.2.10 compared the integer rounded to a float, finding
-     * 9007199254740993 equal to 9007199254740992.0, and the fixed Hyperon
-     * he-compat follows keeps the integer exact. */
+    if (atom_he_rounds_mixed_numbers()) return left == right;
     return left_kind == GV_INT
         ? float_is_int64(right_float, left_int)
         : float_is_int64(left_float, right_int);
@@ -9065,7 +9082,15 @@ Atom *atom_deep_copy_shared(Arena *dst, Atom *src) {
 
 static _Thread_local bool g_host_display;
 
+bool eval_current_profile_enables_cetta_extensions(void) __attribute__((weak));
+static int cetta_format_float_he(char *buf, size_t size, double value);
+
 int cetta_format_float(char *buf, size_t size, double value) {
+    if (!g_host_display && eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_HE &&
+        !(eval_current_profile_enables_cetta_extensions &&
+          eval_current_profile_enables_cetta_extensions()))
+        return cetta_format_float_he(buf, size, value);
     if (isnan(value)) {
         return snprintf(buf, size, "NaN");
     } else if (isinf(value)) {
@@ -9348,6 +9373,73 @@ static bool petta_float_same_bits(double left, double right) {
     memcpy(&left_bits, &left, sizeof(left_bits));
     memcpy(&right_bits, &right, sizeof(right_bits));
     return left_bits == right_bits;
+}
+
+/* Hyperon prints a float as Rust's `{:?}` does: the shortest digits that
+ * read back to the same bits, in exponent form below 1e-4 and from 1e16 up
+ * (`1e16`, `9e-5`, `1.5e20`), and otherwise in decimal form with at least one
+ * fractional digit (`100.0`, `0.30000000000000004`). */
+static int cetta_format_float_he(char *buf, size_t size, double value) {
+    if (isnan(value))
+        return snprintf(buf, size, "NaN");
+    if (isinf(value))
+        return snprintf(buf, size, "%s", signbit(value) ? "-inf" : "inf");
+    if (value == 0.0)
+        return snprintf(buf, size, "%s", signbit(value) ? "-0.0" : "0.0");
+    pthread_once(&petta_output_locale_once, petta_output_locale_init);
+    locale_t previous = petta_output_locale ? uselocale(petta_output_locale) : (locale_t)0;
+    char scientific[48];
+    int length = -1;
+    for (int fractional = 0; fractional <= 16; fractional++) {
+        length = snprintf(scientific, sizeof(scientific), "%.*e", fractional, value);
+        if (length > 0 && (size_t)length < sizeof(scientific) &&
+            petta_float_same_bits(strtod(scientific, NULL), value))
+            break;
+    }
+    if (previous)
+        (void)uselocale(previous);
+    const char *exponent_text = strchr(scientific, 'e');
+    if (length <= 0 || !exponent_text)
+        return snprintf(buf, size, "%.17g", value);
+    char digits[24];
+    size_t count = 0u;
+    for (const char *cursor = scientific; cursor < exponent_text; cursor++)
+        if (*cursor >= '0' && *cursor <= '9' && count + 1u < sizeof(digits))
+            digits[count++] = *cursor;
+    while (count > 1u && digits[count - 1u] == '0')
+        count--;
+    digits[count] = '\0';
+    long exponent = strtol(exponent_text + 1, NULL, 10);
+    const char *sign = value < 0.0 ? "-" : "";
+    double magnitude = fabs(value);
+    if (magnitude < 1e-4 || magnitude >= 1e16) {
+        return count > 1u
+            ? snprintf(buf, size, "%s%c.%se%ld", sign, digits[0], digits + 1, exponent)
+            : snprintf(buf, size, "%s%ce%ld", sign, digits[0], exponent);
+    }
+    char text[64];
+    size_t at = 0u;
+    if (exponent < 0) {
+        text[at++] = '0';
+        text[at++] = '.';
+        for (long zeros = -exponent - 1; zeros > 0; zeros--)
+            text[at++] = '0';
+        for (size_t i = 0u; i < count; i++)
+            text[at++] = digits[i];
+    } else {
+        size_t whole = (size_t)exponent + 1u;
+        for (size_t i = 0u; i < whole; i++)
+            text[at++] = i < count ? digits[i] : '0';
+        text[at++] = '.';
+        if (count > whole) {
+            for (size_t i = whole; i < count; i++)
+                text[at++] = digits[i];
+        } else {
+            text[at++] = '0';
+        }
+    }
+    text[at] = '\0';
+    return snprintf(buf, size, "%s%s", sign, text);
 }
 
 int cetta_petta_number_format_float(

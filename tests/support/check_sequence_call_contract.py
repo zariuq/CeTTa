@@ -38,7 +38,7 @@ def cases(profile, petta, modern):
     for operation in ('car-atom', 'cdr-atom'):
         for value in ('()', '5'):
             source = f'!({operation} {value})\n'
-            if profile == 'he' and value == '5':
+            if not petta and value == '5':
                 expected = (0, wrap(f'(Error ({operation} {value}) '
                                     '(BadArgType 1 Expression Number))'), '')
             elif not petta:
@@ -103,10 +103,33 @@ def cases(profile, petta, modern):
     return entries
 
 
+def space_operand_cases(petta):
+    """The producer runs once, even if handle classification precedes access."""
+    output = 'true\ndone\n(hit)\n' if petta else '[()]\n[()]\n[done]\n[(hit)]\n'
+    for op, args in [('add-atom', ' bar'), ('remove-atom', ' foo'),
+                     ('get-atoms', ''), ('match', ' foo ok'),
+                     ('space-len', ''), ('count-atoms', ''), ('size', ''), ('step!', '')]:
+        source = f"""!(bind! &s (new-space))
+!(add-atom &s foo)
+(= (src) (let $_ (add-atom &self ran) &s))
+!(let $_ (collapse ({op} (src){args})) done)
+!(collapse (match &self ran hit))
+"""
+        yield 'computed-' + op, source, (0, output, '')
+
+
+def prime_cases():
+    yield 'size-of-projected-code', """(= (boom) (let $_ (add-atom &self fired) (1 2 3 4)))
+!(size (cdr-atom (x boom)))
+!(collapse (match &self fired hit))
+""", (0, '[1]\n[()]\n', '')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cetta', type=Path)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--prime', action='store_true')
     args = parser.parse_args()
     binary = args.cetta.resolve()
     args.out = args.out.resolve()
@@ -117,9 +140,14 @@ def main():
                 ('he', ['--lang', 'he'], False, False),
                 ('he-compat', ['--lang', 'he', '--profile', 'he-compat'], False, False),
                 ('he-extended', ['--lang', 'he', '--profile', 'extended'], False, False)]
+    profiles.append(('he-dtt', ['--lang', 'he', '--profile', 'he-dtt'], False, False))
+    if args.prime:
+        profiles.append(('prime', ['--lang', 'prime'], False, False))
     atoms = []
     for profile, options, petta, modern in profiles:
-        for name, source, expected in cases(profile, petta, modern):
+        entries = list(prime_cases()) if profile == 'prime' else cases(profile, petta, modern)
+        entries.extend(space_operand_cases(petta))
+        for name, source, expected in entries:
             path = args.out / (profile + '-' + name + '.metta')
             path.write_text(source)
             for machine, reference in [('0', '1'), ('1', '0'), ('1', '1')]:

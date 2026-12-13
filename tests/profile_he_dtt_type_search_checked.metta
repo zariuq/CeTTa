@@ -1,0 +1,7 @@
+!(pragma! type-check auto)
+(: a (F x))
+(:< (F $x) (F (F $x)))
+(: f (-> (F (F x)) Ok))
+(= (f $x) accepted)
+!(pragma! max-type-depth 2)
+!(f a)

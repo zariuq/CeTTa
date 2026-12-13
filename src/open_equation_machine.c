@@ -1708,6 +1708,31 @@ static bool oem_is_test(SymbolId head) {
            head == g_builtin_syms.op_eq;
 }
 
+static bool oem_he_arithmetic(SymbolId head) {
+    return head == g_builtin_syms.op_plus || head == g_builtin_syms.op_minus ||
+           head == g_builtin_syms.op_mul || head == g_builtin_syms.op_div ||
+           head == g_builtin_syms.op_mod;
+}
+
+/* Under HE's typed operations, an
+ * arithmetic, order or equality whose reading of its written arguments the
+ * host does not settle (he_operation_plain), which the region leaves to the
+ * machine whole: it would evaluate the arguments into holes, where HE
+ * first checks them as written. */
+static bool oem_he_operation_unsettled(const OemCompile *compile,
+                                       const Atom *expr) {
+    if (!compile->host || !compile->host->he_operation_plain || !expr ||
+        expr->kind != ATOM_EXPR || expr->expr.len != 3u ||
+        expr->expr.elems[0]->kind != ATOM_SYMBOL)
+        return false;
+    SymbolId head = expr->expr.elems[0]->sym_id;
+    if (!oem_he_arithmetic(head) && !oem_is_test(head))
+        return false;
+    return !compile->host->he_operation_plain(compile->host->context,
+                                               compile->program->space,
+                                               (Atom *)expr);
+}
+
 /* The source head of a call occurrence the program plans as a relation. */
 static bool oem_relation_call(Atom *expr, const PettaPlanNode *plan) {
     if (!plan || expr->kind != ATOM_EXPR || expr->expr.len == 0u ||
@@ -3933,6 +3958,8 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
         (plan->computation.control.operation == CETTA_CONTROL_SEQUENCE_MANY && expr->expr.len == 3u))
         return oem_build_bindings(compile, expr, plan, depth, false, out);
     bool symbol_head = expr->expr.elems[0]->kind == ATOM_SYMBOL;
+    if (symbol_head && oem_he_operation_unsettled(compile, expr))
+        return oem_reject(compile, "HE checks the operation's written arguments");
     if (symbol_head && expr->expr.len == 4u &&
         expr->expr.elems[0]->sym_id == g_builtin_syms.match)
         return oem_build_match(compile, expr, plan, depth, false, out);
@@ -4378,6 +4405,9 @@ static bool oem_build_tail_native(OemCompile *compile, Atom *expr,
             !petta_semantics_existence_view(
                 test, compile->host ? compile->host->reify_head
                                     : SYMBOL_ID_NONE, NULL);
+        if (comparison && oem_he_operation_unsettled(compile, test))
+            return oem_reject(compile,
+                              "HE checks the condition's written arguments");
         bool guarded = comparison &&
             oem_builtin_source(compile, test, test_plan);
         if (guarded && compile->host->builtin_equations(
@@ -10793,7 +10823,9 @@ static bool oem_he_equality_classes_differ(
         return false;
     int left = oem_he_grounded_class(args[0]);
     int right = oem_he_grounded_class(args[1]);
-    return left && right && left != right;
+    return (left && right && left != right) ||
+        (cursor->runtime.he_equality_needs_check &&
+         cursor->runtime.he_equality_needs_check(cursor->program->space, args[0], args[1]));
 }
 
 /* `==` of two region terms read in place: the comparison the shared
@@ -10898,6 +10930,8 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
     const OemStep *step, Atom *left, Atom *right, Atom **result_out,
     bool *truth_out, Atom **value_out, const bool he) {
     if (step->kind == OEM_S_TEST && step->op == g_builtin_syms.op_eq &&
+        (!he || (left->kind == ATOM_EXPR && !left->expr.len) ||
+         (right->kind == ATOM_EXPR && !right->expr.len)) &&
         (left->kind == ATOM_EXPR || right->kind == ATOM_EXPR)) {
         int equal = oem_value_eq_in_place(cursor, left, right);
         if (equal >= 0) {
@@ -10921,7 +10955,9 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
     }
     Atom *head = program->templates[step->value].literal;
     if (he && oem_he_equality_classes_differ(cursor, step->op, args, 2u)) {
-        cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_UNSUPPORTED;
+        cursor->handoff = cursor->runtime.withdraws_on_error
+            ? CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN
+            : CETTA_OPEN_EQUATION_HANDOFF_UNSUPPORTED;
         return OEM_RUN_HANDOFF;
     }
     CettaPlainScalar scalar;
@@ -10953,12 +10989,11 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
     if (outcome.kind != CETTA_CALL_VALUE)
         return OEM_RUN_FAILED;
     Atom *result = outcome.term;
-    if ((he && cursor->runtime.withdraws_on_error) && atom_is_error(result)) {
+    if (he && cursor->runtime.withdraws_on_error && atom_is_error(result)) {
         cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
         return OEM_RUN_HANDOFF;
     }
-    if (he && (cursor->runtime.withdraws_on_error ||
-               cursor->runtime.raises_he_errors) && atom_is_error(result))
+    if (he && cursor->runtime.raises_he_errors && atom_is_error(result))
         return oem_publish_raise(cursor, result, value_out);
     if (step->kind == OEM_S_TEST) {
         if (!petta_semantics_truth_value(result, truth_out)) {
@@ -12781,6 +12816,17 @@ static __attribute__((noinline)) OemRun oem_host_with_continuation(
     oem_forget_answer_vars(cursor);
     if (!goal || !destination)
         return OEM_RUN_HANDOFF;
+    /* A run without effects is withdrawn, to be evaluated again, where it
+     * meets an error: a goal that may evaluate a space's rows, whose code
+     * may have effects, withdraws it first, before that code runs. */
+    if (cursor->runtime.withdraws_on_error &&
+        cursor->runtime.he_term_reaches_rows &&
+        cursor->runtime.he_term_reaches_rows(cursor->runtime.context,
+                                             cursor->program->space,
+                                             oem_deref(cursor, goal))) {
+        cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
+        return OEM_RUN_HANDOFF;
+    }
     bool terminal = !resume ? cursor->frame_len == 0u
         : oem_host_returns_only(cursor, resume->program, resume->pc,
                                 resume->parent);

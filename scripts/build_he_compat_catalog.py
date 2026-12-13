@@ -1986,7 +1986,7 @@ def main() -> int:
                     "get-doc and help! follow the documented stdlib documentation "
                     "syntax for the active language/profile; extension-only "
                     "documented syntax forms are hidden. Rust HE 0.2.10 get-doc "
-                    "arity failures are reproduced only by he-compat."
+                    "arity failures are reproduced by he-compat and he-dtt."
                 ),
             },
             "he_compat": {
@@ -2015,7 +2015,7 @@ def main() -> int:
             "official-spec-gap",
             "upstream-he-divergence",
             "intentional-cetta-divergence",
-            "he-prime-only",
+            "prime-only",
             "needs-triage",
         ],
         "summary": summarize(cases),

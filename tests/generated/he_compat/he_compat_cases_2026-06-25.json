@@ -38882,7 +38882,7 @@
     "official-spec-gap",
     "upstream-he-divergence",
     "intentional-cetta-divergence",
-    "he-prime-only",
+    "prime-only",
     "needs-triage"
   ],
   "no_runtime_trace_or_certificate_syntax": true,
@@ -38892,7 +38892,7 @@
   },
   "profile_policy": {
     "formal_he": {
-      "doc_syntax_sentence": "get-doc and help! follow the documented stdlib documentation syntax for the active language/profile; extension-only documented syntax forms are hidden. Rust HE 0.2.10 get-doc arity failures are reproduced only by he-compat.",
+      "doc_syntax_sentence": "get-doc and help! follow the documented stdlib documentation syntax for the active language/profile; extension-only documented syntax forms are hidden. Rust HE 0.2.10 get-doc arity failures are reproduced by he-compat and he-dtt.",
       "eval_syntax_sentence": "When the eval instruction reaches a non-reducible expression E, the user-visible formal-HE result is E itself.",
       "scope": "Spec-faithful HE interpretation used as the formal base for OSLF/NTT/DTT work. This is the default --lang he path and is also available explicitly as --profile he."
     },

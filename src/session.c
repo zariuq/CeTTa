@@ -173,7 +173,7 @@ static uint32_t cetta_language_base_builtin_mask(CettaLanguageId language_id) {
     case CETTA_LANGUAGE_HE:
         return CETTA_PROFILE_MASK_HE_FORMAL;
     case CETTA_LANGUAGE_PRIME:
-        return CETTA_PROFILE_MASK_HE_PRIME;
+        return CETTA_PROFILE_MASK_PRIME;
     case CETTA_LANGUAGE_TMETTA:
         return CETTA_PROFILE_MASK_HE_EXTENDED;
     case CETTA_LANGUAGE_PETTA:
@@ -220,8 +220,8 @@ const CettaProfile *cetta_profile_he_extended(void) {
     return &CETTA_PROFILE_HE_EXTENDED_VALUE;
 }
 
-const CettaProfile *cetta_profile_he_prime(void) {
-    return &CETTA_PROFILE_HE_PRIME_VALUE;
+const CettaProfile *cetta_profile_he_dtt(void) {
+    return &CETTA_PROFILE_HE_DTT_VALUE;
 }
 
 const CettaProfile *cetta_profile_prime_default(void) {
@@ -258,7 +258,7 @@ static const CettaLanguageVersion CETTA_LANGUAGE_VERSIONS[] = {
      CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, true, .is_default = false},
     {CETTA_LANGUAGE_VERSION_HE_0_2_10, CETTA_LANGUAGE_HE, "0.2.10",
      NULL, NULL,
-     "Hyperon Experimental 0.2.10, CeTTa's fork: profiles he (default), he-compat, extended, he-prime",
+     "Hyperon Experimental 0.2.10, CeTTa's fork: profiles he (default), he-compat, extended, he-dtt",
      CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, false, .is_default = true},
     {CETTA_LANGUAGE_VERSION_PRIME_0_0_1, CETTA_LANGUAGE_PRIME, "0.0.1",
      NULL, NULL, "Frozen CeTTa Prime draft; not the evolving Prime runtime",
@@ -359,8 +359,8 @@ const CettaProfile *cetta_profile_from_name_for_language(CettaLanguageId languag
         if (cetta_profile_name_matches(name, &CETTA_PROFILE_HE_EXTENDED_VALUE)) {
             return &CETTA_PROFILE_HE_EXTENDED_VALUE;
         }
-        if (cetta_profile_name_matches(name, &CETTA_PROFILE_HE_PRIME_VALUE)) {
-            return &CETTA_PROFILE_HE_PRIME_VALUE;
+        if (cetta_profile_name_matches(name, &CETTA_PROFILE_HE_DTT_VALUE)) {
+            return &CETTA_PROFILE_HE_DTT_VALUE;
         }
     }
     if (language_id == CETTA_LANGUAGE_RHOCALC) {
@@ -418,10 +418,10 @@ uint32_t cetta_profile_mask(const CettaProfile *profile) {
     case CETTA_PROFILE_TMETTA_NATIVE:
     case CETTA_PROFILE_TMETTA_EAGER:
         return CETTA_PROFILE_MASK_HE_EXTENDED;
-    case CETTA_PROFILE_HE_PRIME:
-        return CETTA_PROFILE_MASK_HE_PRIME;
+    case CETTA_PROFILE_HE_DTT:
+        return CETTA_PROFILE_MASK_HE_COMPAT;
     case CETTA_PROFILE_PRIME_DEFAULT:
-        return CETTA_PROFILE_MASK_HE_PRIME;
+        return CETTA_PROFILE_MASK_PRIME;
     case CETTA_PROFILE_RHOCALC_STRICT_CORE:
     case CETTA_PROFILE_RHOCALC_COST:
     case CETTA_PROFILE_RHOCALC_RHOMETTA:
@@ -491,7 +491,7 @@ void cetta_profile_print_inventory_for_language(FILE *out,
         fprintf(out, "%s\t%s\n",
                 CETTA_PROFILE_HE_EXTENDED_VALUE.name, CETTA_PROFILE_HE_EXTENDED_VALUE.note);
         fprintf(out, "%s\t%s\n",
-                CETTA_PROFILE_HE_PRIME_VALUE.name, CETTA_PROFILE_HE_PRIME_VALUE.note);
+                CETTA_PROFILE_HE_DTT_VALUE.name, CETTA_PROFILE_HE_DTT_VALUE.note);
         return;
     }
     if (language_id == CETTA_LANGUAGE_RHOCALC) {
@@ -616,6 +616,17 @@ bool cetta_language_uses_rust_he_compat_semantics(CettaLanguageId language_id,
 bool cetta_language_reads_lists(CettaLanguageId language_id,
                                 const CettaProfile *profile) {
     if (language_id == CETTA_LANGUAGE_PRIME)
+        return true;
+    return profile &&
+           cetta_profile_is_valid_for_language(language_id, profile) &&
+           profile->enable_cetta_extensions;
+}
+
+/* A rational literal such as 2/3 is also CeTTa's: in HE only the profiles
+ * that enable CeTTa's extensions read one; Hyperon reads 2/3 as a symbol. */
+bool cetta_language_reads_rational_literals(CettaLanguageId language_id,
+                                            const CettaProfile *profile) {
+    if (language_id != CETTA_LANGUAGE_HE)
         return true;
     return profile &&
            cetta_profile_is_valid_for_language(language_id, profile) &&
@@ -890,6 +901,7 @@ void cetta_eval_session_init(CettaEvalSession *session,
     session->test_verdict = NULL;
     session->test_verdict_context = NULL;
     session->language_id = language_id;
+    profile = cetta_resolve_he_default(language_id, profile);
     session->profile = cetta_profile_is_valid_for_language(language_id, profile)
         ? profile
         : NULL;
@@ -905,8 +917,4 @@ void cetta_eval_session_init_he_compat(CettaEvalSession *session) {
 
 void cetta_eval_session_init_he_extended(CettaEvalSession *session) {
     cetta_eval_session_init(session, CETTA_LANGUAGE_HE, cetta_profile_he_extended());
-}
-
-void cetta_eval_session_init_he_prime(CettaEvalSession *session) {
-    cetta_eval_session_init(session, CETTA_LANGUAGE_HE, cetta_profile_he_prime());
 }

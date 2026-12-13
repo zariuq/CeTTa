@@ -5958,6 +5958,46 @@ static void he_plan_same_results(Arena *arena, OutcomeSet *left, OutcomeSet *rig
     }
 }
 
+/* A prefix is never proof of a unique received argument. DTT alone can
+ * forget duplicate derivations here, and only when their values agree. */
+static void he_conversion_controls(void) {
+    Arena arena;
+    arena_init(&arena);
+    EvalOutcome outcome;
+    eval_outcome_init(&outcome);
+    Atom *two = atom_int(&arena, 2);
+    Atom *value = two;
+    assert(he_conversion_result(&outcome, false, true, &value) == HE_CONVERSION_EMPTY);
+    assert(!value);
+    result_set_add(&outcome.results, two);
+    assert(he_conversion_result(&outcome, false, false, &value) == HE_CONVERSION_UNIQUE);
+    assert(value == two);
+    assert(he_conversion_result(&outcome, true, true, &value) == HE_CONVERSION_BLOCKED);
+    assert(!value);
+    outcome.completion = CETTA_EVAL_INCOMPLETE_FUEL;
+    assert(he_conversion_result(&outcome, false, true, &value) == HE_CONVERSION_EXHAUSTED);
+    assert(!value);
+    outcome.completion = CETTA_EVAL_INCOMPLETE_CANCELLED;
+    assert(he_conversion_result(&outcome, false, true, &value) == HE_CONVERSION_INTERRUPTED);
+    assert(!value);
+    outcome.completion = CETTA_EVAL_COMPLETE;
+    result_set_add(&outcome.results, atom_int(&arena, 2));
+    assert(he_conversion_result(&outcome, false, false, &value) == HE_CONVERSION_AMBIGUOUS);
+    assert(!value);
+    assert(he_conversion_result(&outcome, false, true, &value) == HE_CONVERSION_UNIQUE);
+    assert(value == two);
+    result_set_add(&outcome.results, atom_int(&arena, 3));
+    assert(he_conversion_result(&outcome, false, true, &value) == HE_CONVERSION_AMBIGUOUS);
+    assert(!value);
+    eval_outcome_free(&outcome);
+    eval_outcome_init(&outcome);
+    result_set_add(&outcome.results, fixture_atom(&arena, "(Error x wrong)"));
+    assert(he_conversion_result(&outcome, false, true, &value) == HE_CONVERSION_FAULT);
+    assert(!value);
+    eval_outcome_free(&outcome);
+    arena_free(&arena);
+}
+
 static unsigned he_prepared_completion_controls(void) {
     const CettaProfile *profiles[] = {cetta_profile_he_formal(),
         cetta_profile_he_compat(), cetta_profile_he_extended()};
@@ -6302,7 +6342,7 @@ static void he_canonical_plan_run(Space *space, Arena *arena, Atom *carrier,
     g_he_canonical_driver = &driver;
     HeCanonicalFrame parent = {.space = space, .arena = arena, .fuel = -1,
         .preserve_bindings = true};
-    he_canonical_instruction_push(&parent, carrier, atom_symbol(arena, "Atom"),
+    he_canonical_instruction_push(&parent, NULL, carrier, atom_symbol(arena, "Atom"),
         prefix, true, false, target);
     HeCanonicalFrame *entry = (HeCanonicalFrame *)driver.stack.top;
     assert(entry);
@@ -6345,7 +6385,7 @@ static void he_completion_consume(Space *space, Arena *arena, Atom *source,
     g_he_canonical_driver = &driver;
     HeCanonicalFrame parent = {.space = space, .arena = arena, .fuel = -1,
         .preserve_bindings = true};
-    he_canonical_instruction_push(&parent, source, expected, prefix, true,
+    he_canonical_instruction_push(&parent, NULL, source, expected, prefix, true,
         allow_tail, outcomes);
     while (driver.stack.top && !eval_unwinding())
         he_canonical_resume((HeCanonicalFrame *)driver.stack.top);
@@ -6467,7 +6507,7 @@ static unsigned he_instruction_completion_controls(bool receipts) {
                 fixture_atom(&arena, demands[demand]), &prefix, canonical, tail, &outcomes);
             g_eval_completion_tracker = NULL;
             CettaCount effects = space_length64(&space) - before;
-            bool expected_effect = cases[sample].effect && (demand == 1u || demand == 2u);
+            bool expected_effect = cases[sample].effect && demand == 1u;
             if (effects > (expected_effect ? 1u : 0u))
                 fprintf(stderr, "HE completion effect count: profile=%u sample=%u demand=%u canonical=%u tail=%u credits=%u effects=%" PRIu64 "\n",
                         profile, sample, demand, canonical, tail, credits[purse],
@@ -6484,11 +6524,19 @@ static unsigned he_instruction_completion_controls(bool receipts) {
                     if (sample == 2u && profile == 1u)
                         text = cases[sample].source;
                     Atom *actual = outcome_atom_materialize(&arena, &outcomes.items[i]);
-                    if (!atom_eq(actual, fixture_atom(&arena, text)))
+                    Atom *wanted = sample == 3u && demand == 2u
+                        ? atom_expr3(&arena, atom_symbol(&arena, "Error"),
+                              atom_expr3(&arena, atom_symbol(&arena, "add-atom"),
+                                         atom_space(&arena, &space),
+                                         atom_symbol(&arena, "completion-effect")),
+                              fixture_atom(&arena, "(BadType Number (->))"))
+                        : fixture_atom(&arena, text);
+                    if (!atom_eq(actual, wanted))
                         fprintf(stderr, "HE completion profile=%u sample=%u demand=%u canonical=%u tail=%u: %s != %s\n",
                             profile, sample, demand, canonical, tail,
-                            atom_to_string(&arena, actual), text);
-                    assert(atom_eq(actual, fixture_atom(&arena, text)));
+                            atom_to_string(&arena, actual),
+                            atom_to_string(&arena, wanted));
+                    assert(atom_eq(actual, wanted));
                     if (outer)
                         assert(atom_eq(bindings_apply_if_vars(&outcomes.items[i].env,
                             &arena, outer), atom_int(&arena, 99)));
@@ -12034,6 +12082,7 @@ int main(int argc, char **argv) {
         checks += raise_checks;
     }
     if (conditional_only || he_completion_only || ledger_only || argc == 1) {
+        he_conversion_controls();
         unsigned completed_errors = he_completed_error_controls();
         printf("PASS: %u HE completed-error controls normalize once without native re-entry\n", completed_errors);
         checks += completed_errors;

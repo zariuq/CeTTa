@@ -1,5 +1,5 @@
 !(bind! &bag (new-space))
-!(assertEqualToResult (space:stack:peek &bag) ((Error (space:stack:peek &bag) (BadType (Space stack) (Space atom)))))
+!(assertEqualToResult (space:stack:peek &bag) ((Error (space:stack:peek &bag) (BadArgType 1 (Space stack) (Space atom)))))
 !(bind! &stk (new-space stack))
 !(assertEqualToResult (space:stack:pop &stk) ((Error (space:stack:pop &stk) EmptyStackSpace)))
 !(assertEqualToResult (space:stack:get &stk 0) ((Error (space:stack:get &stk 0) IndexOutOfBounds)))

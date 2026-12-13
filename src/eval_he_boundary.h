@@ -46,7 +46,7 @@ static bool he_eval_typed_instruction(
  * Atom demand, and from acquiring an ordinary raw invocation result.
  */
 static void he_eval_invocation_delimiter(
-    Space *s, Arena *a, Atom *atom, Atom *type, int fuel,
+    Space *s, Arena *a, Atom *atom, Atom *invocation, Atom *type, int fuel,
     const Bindings *prefix, bool preserve_bindings, OutcomeSet *os);
 
 #endif

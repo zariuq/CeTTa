@@ -11,13 +11,13 @@ nil_ic_calendar	inference-control	nil-current@2151416f	nil_current/programs/ic_c
 nil_ic_nested_control	inference-control	nil-current@2151416f; PeTTa adaptation	nil_current/programs/ic_nested_control_petta.metta	-	identity-alpha	exact	191	175f1cd8ece5f861e8834428839d77248494368167a0d02099c37ffda5bb5a82	60	petta	PeTTa adaptation: omit same-type annotation on proof extractor; original HE program retained as resource/error negative control
 nil_ic_nested_control_he	inference-control	nil-current@2151416f	nil_current/programs/ic_nested_control.metta	-	identity-alpha	exact	29	32c68db53bd9ab33d028cd76a5783cf650bb6608c56424b1060f163920c2bd24	60	he	Original HE nested-control program; PeTTa adaptation and divergent resource control tracked separately
 nil_polyward	polyward-chaining	nil-current@2151416f	nil_current/programs/polyward.metta	-	identity-alpha	exact	21	cb403c1ad5c9ecfa0b1e502f5049fb6d5807bcfc2f90bf97d0f1c45628376ed9	60	petta	forward reasoning reverts to backward proof search
-nil_metamath_th1	dependent-bc	ngeiswei-chaining	nil_metamath/nilbc_th1.metta	-	identity	count	1	-	60	he-prime-petta	depth-5 nested modus ponens proof
-dtl_curried	curried-bc	ngeiswei-chaining	dtl_curried/curried_bc.metta	-	identity	count	4	-	60	he-prime-petta	curried proof of C at depth 4
-dtl_nary	nary-bc	ngeiswei-chaining	dtl_nary/no_curry_bc.metta	-	identity	count	5	-	60	he-prime-petta	depth-3 synthesis with fan-out
-nil_iterative	iterative-bc	ngeiswei-chaining	iterative/isyn_iter.metta	-	identity	count	1	-	60	he-prime	B-then-C proof reuse
-roman_chain_backward	chain-noise	rTreutlein-PeTTaChainer	roman_chain_noise/gen_kb.sh	-	roman-setup	count	1	-	180	he-prime-petta	generated backward chain plus distractors
-roman_chain_branching	proof-multiplicity	derived-roman	roman_chain_noise/gen_kb_branchy.sh	-	roman-setup	count	1024	-	180	he-prime-petta	generated high-multiplicity branching guard
-pln_selector	pln	PeTTa-PLN	pln_selector/pln_selector_portable.metta	-	result-lines	exact	2	d21f64c39d272b02b5b7072d3dae26e1c0d0988f1e877f4da02f210df8b8069e	120	he-prime-petta	portable modus-ponens and revision selector core
-roman_transitive_closure	closure	rTreutlein-PeTTaChainer	transitive_closure/closure_bc.metta	-	mutation-results	exact	1	00508b8a5ad8731977fafbb0f113c4b965b56caa5aa52ff5429acc04d9e1f369	120	he-prime-petta	portable edge-to-path closure problem
-zero_frontier	typed-frontier	ngeiswei-derived	zero_frontier/zero_bc_fc_frontier.metta	-	mutation-results	exact	2	7644b3ece5ed8f16bcce7d92fbbb6b5456a2dcd205f89473d30b0d8f76b27d9c	120	he-prime-petta-zero	one-step proof frontier with paired Zero presentation
-hexlife_join	relational-join	Vandervorst-derived	hexlife/hexlife_neighbor_join.metta	-	mutation-results	exact	1	b357356ca51e6dd0eee770917443d3a65296edcdc60c19a625ab272a86784c81	120	he-prime-petta	portable adjacent-live relational kernel
+nil_metamath_th1	dependent-bc	ngeiswei-chaining	nil_metamath/nilbc_th1.metta	-	identity	count	1	-	60	he-and-prime-petta	depth-5 nested modus ponens proof
+dtl_curried	curried-bc	ngeiswei-chaining	dtl_curried/curried_bc.metta	-	identity	count	4	-	60	he-and-prime-petta	curried proof of C at depth 4
+dtl_nary	nary-bc	ngeiswei-chaining	dtl_nary/no_curry_bc.metta	-	identity	count	5	-	60	he-and-prime-petta	depth-3 synthesis with fan-out
+nil_iterative	iterative-bc	ngeiswei-chaining	iterative/isyn_iter.metta	-	identity	count	1	-	60	he-and-prime	B-then-C proof reuse
+roman_chain_backward	chain-noise	rTreutlein-PeTTaChainer	roman_chain_noise/gen_kb.sh	-	roman-setup	count	1	-	180	he-and-prime-petta	generated backward chain plus distractors
+roman_chain_branching	proof-multiplicity	derived-roman	roman_chain_noise/gen_kb_branchy.sh	-	roman-setup	count	1024	-	180	he-and-prime-petta	generated high-multiplicity branching guard
+pln_selector	pln	PeTTa-PLN	pln_selector/pln_selector_portable.metta	-	result-lines	exact	2	d21f64c39d272b02b5b7072d3dae26e1c0d0988f1e877f4da02f210df8b8069e	120	he-and-prime-petta	portable modus-ponens and revision selector core
+roman_transitive_closure	closure	rTreutlein-PeTTaChainer	transitive_closure/closure_bc.metta	-	mutation-results	exact	1	00508b8a5ad8731977fafbb0f113c4b965b56caa5aa52ff5429acc04d9e1f369	120	he-and-prime-petta	portable edge-to-path closure problem
+zero_frontier	typed-frontier	ngeiswei-derived	zero_frontier/zero_bc_fc_frontier.metta	-	mutation-results	exact	2	7644b3ece5ed8f16bcce7d92fbbb6b5456a2dcd205f89473d30b0d8f76b27d9c	120	he-and-prime-petta-zero	one-step proof frontier with paired Zero presentation
+hexlife_join	relational-join	Vandervorst-derived	hexlife/hexlife_neighbor_join.metta	-	mutation-results	exact	1	b357356ca51e6dd0eee770917443d3a65296edcdc60c19a625ab272a86784c81	120	he-and-prime-petta	portable adjacent-live relational kernel

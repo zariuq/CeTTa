@@ -56,79 +56,67 @@
 (= (tptp:corpus-compatible-snapshot-path)
    "langdef/tptp/generated/official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/corpus-compatible/tables.tpp1")
 (= (tptp:snapshot-construct $pack $out)
-   (function
-     (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $out)
-       (((return $ok) (return $ok))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $out)
+     (((return $ok) $ok)
+      ($result $result))))
 ; A corpus-compatible pack is constructed against the strict snapshot of the
 ; same SyntaxBNF; the productions its extensions add are the ones a reading
 ; avoids.
 (= (tptp:snapshot-construct-compatible $pack $strict $out)
-   (function
-     (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $strict $out)
-       (((return $ok) (return $ok))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $strict $out)
+     (((return $ok) $ok)
+      ($result $result))))
 (= (tptp:snapshot-info $path)
-   (function
-     (case (__cetta_lib_tptp_snapshot_info_v1 $path)
-       (((return $ok) (return $ok))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_snapshot_info_v1 $path)
+     (((return $ok) $ok)
+      ($result $result))))
 (= (tptp:write-atom $path $atom)
-   (function
-     (case (__cetta_lib_tptp_write_atom_v1 $path $atom)
-       (((return $ok) (return $ok))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_write_atom_v1 $path $atom)
+     (((return $ok) $ok)
+      ($result $result))))
 (= (tptp:read-atom $path)
-   (function
-     (case (__cetta_lib_tptp_read_atom_v1 $path)
-       (((return $atom) (return $atom))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_read_atom_v1 $path)
+     (((return $atom) $atom)
+      ($result $result))))
 (= (tptp:syntaxbnf-digest $path)
-   (function
-     (case (__cetta_lib_tptp_syntaxbnf_digest_v1 $path)
-       (((return $digest) (return $digest))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_syntaxbnf_digest_v1 $path)
+     (((return $digest) $digest)
+      ($result $result))))
 
 ; A reusable reader owns one validated pinned snapshot selected by an explicit
 ; profile. Its lifetime follows the arena that owns the handle; callers do not
 ; need a matching close. The ordinary read operations below select strict.
 (= (tptp:open-reader $profile)
-   (function
-     (case (__cetta_lib_tptp_reader_open_v1 $profile)
-       (((return $reader) (return $reader))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_open_v1 $profile)
+     (((return $reader) $reader)
+      ($result $result))))
 ; A caller can locate the prepared snapshot independently of its working
 ; directory. The same profile, digest and manifest checks still apply.
 (= (tptp:open-reader $profile $snapshot)
-   (function
-     (case (__cetta_lib_tptp_reader_open_v1 $profile $snapshot)
-       (((return $reader) (return $reader))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_open_v1 $profile $snapshot)
+     (((return $reader) $reader)
+      ($result $result))))
 (= (tptp:reader-info $reader)
-   (function
-     (case (__cetta_lib_tptp_reader_info_v1 $reader)
-       (((return $info) (return $info))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_info_v1 $reader)
+     (((return $info) $info)
+      ($result $result))))
 ; Text of a canonical term occupying a position of the named grammar symbol,
 ; printed by the rows of the derived LanguageDef.
 (= (tptp:print-canonical $reader $symbol $term)
    (let $handle $reader
      (let $rule $symbol
-       (function
-         (case (__cetta_lib_tptp_reader_canonical_print_v1 $handle $rule $term)
-           (((return $text) (return $text))
-            ($result (return $result))))))))
+       (case (__cetta_lib_tptp_reader_canonical_print_v1 $handle $rule $term)
+       (((return $text) $text)
+        ($result $result))))))
 ; The LanguageDef of the reader's canonical terms, derived from the grammar.
 (= (tptp:canonical-language $reader)
-   (function
-     (case (__cetta_lib_tptp_reader_canonical_language_v1 $reader)
-       (((return $language) (return $language))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_canonical_language_v1 $reader)
+     (((return $language) $language)
+      ($result $result))))
 (= (tptp:reader-artifact-info $reader)
-   (function
-     (case (__cetta_lib_tptp_reader_artifact_info_v1 $reader)
-       (((return $info) (return $info))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_artifact_info_v1 $reader)
+     (((return $info) $info)
+      ($result $result))))
 
 ; Default public read: the compact records of a file or text, from the pinned
 ; snapshot of the strict profile, under the mixed leaf policy.  A reader of
@@ -144,10 +132,9 @@
 (= (tptp:read-file $reader $path)
    (tptp:read-file $reader mixed $path))
 (= (tptp:read-file $reader $policy $path)
-   (function
-     (case (__cetta_lib_tptp_reader_read_compact_file_v1 $reader $policy $path)
-       (((return $records) (return $records))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_read_compact_file_v1 $reader $policy $path)
+     (((return $records) $records)
+      ($result $result))))
 (= (tptp:read-text $text)
    (case (tptp:open-reader strict)
      (((NativeHandle $kind $id)
@@ -156,10 +143,9 @@
 (= (tptp:read-text $reader $text)
    (tptp:read-text $reader mixed $text))
 (= (tptp:read-text $reader $policy $text)
-   (function
-     (case (__cetta_lib_tptp_reader_read_compact_text_v1 $reader $policy $text)
-       (((return $records) (return $records))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_read_compact_text_v1 $reader $policy $text)
+     (((return $records) $records)
+      ($result $result))))
 (= (tptp:read-input $text)
    (tptp:read-text $text))
 
@@ -173,10 +159,9 @@
       ($fault $fault))))
 (= (tptp:print $reader $records)
    (let $handle $reader
-     (function
-       (case (__cetta_lib_tptp_reader_print_compact_v1 $handle (quote $records))
-         (((return $text) (return $text))
-          ($result (return $result)))))))
+     (case (__cetta_lib_tptp_reader_print_compact_v1 $handle (quote $records))
+       (((return $text) $text)
+        ($result $result)))))
 
 ; Import adds records to a space the caller names, in file order and one atom
 ; per occurrence, so a duplicated input is two atoms, and returns the records
@@ -322,20 +307,18 @@
         (tptp:read-canonical-file (NativeHandle $kind $id) $path))
       ($fault $fault))))
 (= (tptp:read-canonical-file $reader $path)
-   (function
-     (case (__cetta_lib_tptp_reader_read_file_v1 $reader $path)
-       (((return $records) (return $records))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_read_file_v1 $reader $path)
+     (((return $records) $records)
+      ($result $result))))
 (= (tptp:read-canonical-text $text)
    (case (tptp:open-reader strict)
      (((NativeHandle $kind $id)
         (tptp:read-canonical-text (NativeHandle $kind $id) $text))
       ($fault $fault))))
 (= (tptp:read-canonical-text $reader $text)
-   (function
-     (case (__cetta_lib_tptp_reader_read_text_v1 $reader $text)
-       (((return $records) (return $records))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_read_text_v1 $reader $text)
+     (((return $records) $records)
+      ($result $result))))
 
 ; A source document keeps the exact original text beside its records and
 ; the span of each record's input, (TPTP:Span START STOP) in bytes.  The spans
@@ -364,11 +347,10 @@
         (tptp-internal:document (TPTP:FileSource $path) $reader $policy $text)))))
 (= (tptp-internal:document $identity $reader $policy $text)
    (let $handle $reader
-     (let $read (function
-                  (case (__cetta_lib_tptp_reader_read_compact_document_v1
+     (let $read (case (__cetta_lib_tptp_reader_read_compact_document_v1
                           $handle $policy $text)
-                    (((return $value) (return $value))
-                     ($value (return $value)))))
+       (((return $value) $value)
+        ($value $value)))
        (case $read
          (((TPTP:ReadDocument $records $spans)
             (let $digest (str:sha256 $text)

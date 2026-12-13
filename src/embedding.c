@@ -125,6 +125,7 @@ typedef struct {
     CettaEvalGc *collector;
     CettaRuntimeStatsOwner *stats;
     bool rationals, universal, lists, namespaces, petta_scalars;
+    bool he_fixed_numbers, he_numbers, he_exponents;
     CettaSurvivorAllocationScope allocation_role;
     ParserDocumentBackendScope reader;
     CettaEvalCancellationScope cancellation;
@@ -330,7 +331,13 @@ static void scope_enter(cetta_engine_t *engine, EmbeddingScope *scope) {
     scope->imports = (CettaImportFailureScope){.context = engine, .observe = import_failure};
     cetta_library_import_observe_begin(&engine->session.libraries, &scope->imports);
     scope->rationals = parser_set_rational_literals_enabled(
-        !cetta_language_uses_rust_he_compat_semantics(engine->language, engine->profile));
+        cetta_language_reads_rational_literals(engine->language, engine->profile));
+    scope->he_numbers = parser_set_he_number_grammar(
+        cetta_language_uses_rust_he_compat_semantics(engine->language, engine->profile));
+    scope->he_exponents = parser_set_he_exponent_floats(
+        engine->language == CETTA_LANGUAGE_HE);
+    scope->he_fixed_numbers = parser_set_he_fixed_numbers(
+        engine->language == CETTA_LANGUAGE_HE && engine->profile == cetta_profile_he_dtt());
     scope->universal = parser_set_universal_name_syntax_enabled(false);
     scope->lists = parser_set_list_syntax_enabled(
         cetta_language_reads_lists(engine->language, engine->profile));
@@ -354,6 +361,9 @@ static void scope_leave(EmbeddingScope *scope) {
     parser_set_namespace_sugar_enabled(scope->namespaces);
     parser_set_list_syntax_enabled(scope->lists);
     parser_set_universal_name_syntax_enabled(scope->universal);
+    parser_set_he_fixed_numbers(scope->he_fixed_numbers);
+    parser_set_he_number_grammar(scope->he_numbers);
+    parser_set_he_exponent_floats(scope->he_exponents);
     parser_set_rational_literals_enabled(scope->rationals);
     cetta_library_import_observe_end(&engine->session.libraries, &scope->imports);
     eval_exchange_library_context(scope->libraries);
@@ -474,6 +484,7 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     const CettaProfile *profile = config && config->profile
         ? cetta_profile_from_name_for_language(language->id, config->profile) : NULL;
     if (config && config->profile && !profile) return CETTA_INVALID_ARGUMENT;
+    profile = cetta_resolve_he_default(language->id, profile);
     if (config && config->resource_root && strlen(config->resource_root) >= 4096)
         return CETTA_INVALID_ARGUMENT;
     /* Names are given under the mode and seed the environment sets: one

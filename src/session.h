@@ -29,7 +29,7 @@ typedef enum {
     CETTA_PROFILE_MASK_HE_FORMAL = 1u << 0,
     CETTA_PROFILE_MASK_HE_COMPAT = 1u << 1,
     CETTA_PROFILE_MASK_HE_EXTENDED = 1u << 2,
-    CETTA_PROFILE_MASK_HE_PRIME = 1u << 3,
+    CETTA_PROFILE_MASK_PRIME = 1u << 3,
     CETTA_PROFILE_MASK_HE_BASE =
         CETTA_PROFILE_MASK_HE_FORMAL |
         CETTA_PROFILE_MASK_HE_COMPAT,
@@ -37,14 +37,14 @@ typedef enum {
         CETTA_PROFILE_MASK_HE_FORMAL |
         CETTA_PROFILE_MASK_HE_COMPAT |
         CETTA_PROFILE_MASK_HE_EXTENDED |
-        CETTA_PROFILE_MASK_HE_PRIME,
+        CETTA_PROFILE_MASK_PRIME,
     CETTA_PROFILE_MASK_HE_EXTENDED_PLUS =
         CETTA_PROFILE_MASK_HE_EXTENDED |
-        CETTA_PROFILE_MASK_HE_PRIME,
+        CETTA_PROFILE_MASK_PRIME,
     CETTA_PROFILE_MASK_HE_NON_COMPAT =
         CETTA_PROFILE_MASK_HE_FORMAL |
         CETTA_PROFILE_MASK_HE_EXTENDED |
-        CETTA_PROFILE_MASK_HE_PRIME,
+        CETTA_PROFILE_MASK_PRIME,
     /* Plain --lang petta is the reference-compatible dialect.  Its named
        extended profile adds CeTTa capabilities explicitly. */
     CETTA_PROFILE_MASK_PETTA_BASE = 1u << 4,
@@ -260,7 +260,13 @@ typedef struct {
 const CettaProfile *cetta_profile_he_formal(void);
 const CettaProfile *cetta_profile_he_compat(void);
 const CettaProfile *cetta_profile_he_extended(void);
-const CettaProfile *cetta_profile_he_prime(void);
+const CettaProfile *cetta_profile_he_dtt(void);
+/* HE has one default, including for callers that omit a profile. Preserve
+ * the other dialects' own convention for an unspecified profile. */
+static inline const CettaProfile *cetta_resolve_he_default(
+        CettaLanguageId language, const CettaProfile *profile) {
+    return language == CETTA_LANGUAGE_HE && !profile ? cetta_profile_he_formal() : profile;
+}
 const CettaProfile *cetta_profile_prime_default(void);
 const CettaProfile *cetta_profile_petta_extended(void);
 /* Whether `profile` is petta@1.1.c, which runs declarations as call contracts:
@@ -310,6 +316,8 @@ bool cetta_language_enables_dependent_telescope(CettaLanguageId language_id,
                                                 const CettaProfile *profile);
 bool cetta_language_reads_lists(CettaLanguageId language_id,
                                 const CettaProfile *profile);
+bool cetta_language_reads_rational_literals(CettaLanguageId language_id,
+                                            const CettaProfile *profile);
 bool cetta_language_reads_raw_source(CettaLanguageId language_id,
                                      const CettaProfile *profile);
 bool cetta_language_uses_rust_he_compat_semantics(CettaLanguageId language_id,
@@ -370,6 +378,5 @@ void cetta_eval_session_init(CettaEvalSession *session,
                              const CettaProfile *profile);
 void cetta_eval_session_init_he_compat(CettaEvalSession *session);
 void cetta_eval_session_init_he_extended(CettaEvalSession *session);
-void cetta_eval_session_init_he_prime(CettaEvalSession *session);
 
 #endif /* CETTA_SESSION_H */

@@ -762,7 +762,8 @@ static inline SymbolSpelling symbol_spelling(
     X(eq_norm, "eq:norm") \
     X(eq_same, "eq:same") \
     X(eq_class, "eq:class") \
-    X(eq_match, "eq:match")
+    X(eq_match, "eq:match") \
+    X(prime_structural_eq, "prime-structural-eq")
 
 /* Libraries may publish native primitives under their public names. The
  * shared registry supplies dispatch and operand-observation capability;

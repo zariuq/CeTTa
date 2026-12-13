@@ -136,7 +136,7 @@ static inline bool grounded_op_is_pattern(SymbolId id) {
 }
 
 /* Capability: ops admitted into TYPE-LEVEL conversion (normalize_type_expr
-   and the he-prime checked normalizer).  Deterministic, effect-free, and
+   and the typing operations' checked normalizer).  Deterministic, effect-free, and
    independent of live mutable state.  A positive list, not a blocklist: an op
    absent here is left un-dispatched inside a type, so new grounded ops never
    silently become type-runnable.  Deliberately absent: space mutation

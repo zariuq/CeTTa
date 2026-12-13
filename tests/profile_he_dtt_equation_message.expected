@@ -1,0 +1,2 @@
+[()]
+[(Error (= (should-be-invalid $f) ($f Z)) (BadArgType 2 ((-> Nat Nat) Nat) Nat))]

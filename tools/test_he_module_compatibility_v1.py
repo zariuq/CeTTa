@@ -170,7 +170,7 @@ def main() -> None:
             print(f"{'PASS' if record['agrees'] else 'FAIL'} {probe} {name} route={route}")
     policy = []
     lexical_authority = (FIXTURE / "ambient_native_authority.policy.expected").read_text()
-    for profile in (() if args.module_only else ("he", "he-compat", "extended", "he-prime")):
+    for profile in (() if args.module_only else ("he", "he-compat", "extended", "he-dtt")):
         for route in ("0", "1"):
             actual = run([str(binary), "--lang", "he", "--profile", profile,
                           str(FIXTURE / "ambient_native_authority.metta")],

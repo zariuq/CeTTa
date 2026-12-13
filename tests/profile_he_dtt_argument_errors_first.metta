@@ -1,0 +1,6 @@
+(: a A0)
+(: a A1)
+(: b B0)
+(: f (-> A1 X Ok))
+(= (f $x $y) called)
+!(f a b)

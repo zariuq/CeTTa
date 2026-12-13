@@ -12,6 +12,13 @@ static bool he_minimal_instruction(Atom *atom) {
            head == g_builtin_syms.collapse_bind || head == g_builtin_syms.superpose_bind;
 }
 
+/* HE's function runs its body as minimal MeTTa in every HE profile, as Rust
+ * HE does: a non-instruction body is data, and only (return X) returns. */
+static bool he_function_is_minimal(void) {
+    return eval_current_language_id() == CETTA_LANGUAGE_HE ||
+        active_profile_uses_rust_he_compat_semantics();
+}
+
 static bool he_not_reducible(Atom *atom) {
     return atom_is_symbol_id(atom, g_builtin_syms.not_reducible);
 }
@@ -202,21 +209,28 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
         }
         outcome_set_add(&raw, prepared, &env);
         invoked = true;
-    } else if (head == g_builtin_syms.get_type &&
-               (nargs == 1u || nargs == 2u)) {
+    } else if ((head == g_builtin_syms.get_type &&
+                (nargs == 1u || nargs == 2u)) ||
+               (head == g_builtin_syms.get_type_space && nargs == 2u)) {
+        /* get-type-space is HE's grounded (-> SpaceType Atom Atom): its
+         * space first, then the atom it types there. */
+        bool spaced = head == g_builtin_syms.get_type_space;
         Space *typed_space = s;
         Atom *error = NULL;
         if (nargs == 2u)
             typed_space = eval_get_type_space_argument(
-                a, atom, expr_arg(atom, 1), &error);
+                a, atom, expr_arg(atom, spaced ? 0u : 1u), &error);
+        if (!typed_space && spaced)
+            error = atom_error(a, atom, atom_symbol(a,
+                "get-type-space expects a space as the first argument"));
         Atom **types = NULL;
         uint32_t count = 0u;
         CettaEvalCompletion completion = CETTA_EVAL_INCOMPLETE_HOST_FAILURE;
         if (!typed_space) {
             outcome_set_add(&raw, error, &env);
         } else if (!eval_get_type_intrinsic_answers(
-                typed_space, a, expr_arg(atom, 0), NULL, fuel, &types, &count,
-                &completion)) {
+                typed_space, a, expr_arg(atom, spaced ? 1u : 0u), NULL, fuel,
+                &types, &count, &completion)) {
             free(types);
             outcome_set_free(&raw);
             eval_mark_incomplete(completion);
@@ -419,10 +433,12 @@ static bool he_instruction_complete_function_return(HeInstructionFrame *frame,
         value = result->expr.elems[1];
     else if (he_minimal_instruction(result))
         return false;
-    else if (active_profile_uses_rust_he_compat_semantics())
-        value = atom_var_with_id(frame->arena, "result", (VarId){1u, {17u}});
+    else if (active_profile_uses_rust_he_compat_semantics() && !eval_he_dtt_active() &&
+             he_minimal_instruction(frame->syntax))
+        value = atom_var_with_id(frame->arena, "result", fresh_var_id());
     else
-        value = atom_error(frame->arena, frame->syntax, atom_symbol(frame->arena, "NoReturn"));
+        value = atom_error(frame->arena, eval_he_dtt_active() && he_minimal_instruction(frame->syntax)
+            ? result : frame->syntax, atom_symbol(frame->arena, "NoReturn"));
     he_instruction_publish_return(frame, source, value);
     return true;
 }
@@ -431,6 +447,11 @@ static bool he_instruction_complete_function_return(HeInstructionFrame *frame,
  * of later body alternatives. Other instruction/source frontiers keep their
  * ordinary sequencing policy. */
 static void he_instruction_forward_returns(HeInstructionFrame *frame) {
+    /* A suspended metta instruction has already handed its target to
+     * the child. Delivery may reach the owning function before the child
+     * closes, even though this forwarding frame is still on the stack. */
+    if (frame && frame->phase == HE_INSTRUCTION_DONE)
+        frame = frame->target_owner;
     while (frame && frame->phase == HE_INSTRUCTION_FUNCTION) {
         CettaCount before = frame->target->len;
         while (frame->index < frame->inner.len) {
@@ -485,9 +506,8 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
                     body, child_fuel, &item->env, os, NULL, NULL);
                 return;
             } else if (!he_instruction_complete_function_return(frame, item, result)) {
-                Atom *body = atom_expr2(a, atom_symbol(a, "function"), result);
                 he_instruction_push(stack, HE_INSTRUCTION_RUN, s, a,
-                    body, child_fuel, &item->env, os, NULL, NULL);
+                    result, child_fuel, &item->env, &frame->inner, NULL, NULL);
                 return;
             }
         }
@@ -596,7 +616,7 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
         } else {
             frame->phase = HE_INSTRUCTION_FUNCTION;
             Atom *body = expr_arg(atom, control.source);
-            if (!he_minimal_instruction(body) &&
+            if (!he_function_is_minimal() && !he_minimal_instruction(body) &&
                 atom_head_symbol_id(body) != g_builtin_syms.return_text)
                 eval_for_caller(s, a, NULL, body, child_fuel,
                     &frame->env, true, &frame->inner);
@@ -672,7 +692,10 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
         }
     } else if (head == g_builtin_syms.superpose_bind && nargs == 1u) {
         Atom *list = expr_arg(atom, 0);
-        if (list->kind == ATOM_EXPR) {
+        Atom *refusal = he_dtt_superpose_bind_refusal(a, atom, list);
+        if (refusal) {
+            outcome_set_add(os, refusal, &frame->env);
+        } else if (list->kind == ATOM_EXPR) {
             for (CettaExprIndex i = 0u; i < list->expr.len; i++) {
                 Atom *pair = list->expr.elems[i];
                 if (pair->kind != ATOM_EXPR || pair->expr.len != 2u) continue;
@@ -814,7 +837,7 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
 }
 
 static void he_eval_invocation_delimiter(Space *s, Arena *a, Atom *atom,
-                                        Atom *type, int fuel,
+                                        Atom *invocation, Atom *type, int fuel,
                                         const Bindings *prefix,
                                         bool preserve_bindings, OutcomeSet *os) {
     __attribute__((cleanup(bindings_free))) Bindings env;
@@ -834,7 +857,8 @@ static void he_eval_invocation_delimiter(Space *s, Arena *a, Atom *atom,
     eval_gc_outcome_suspension_begin_with_atoms(
         &suspension, &lexical, os, &returned, live, 2u);
     CettaControlOperation operation = he_instruction_control_plan(atom).operation;
-    he_minimal_run(s, a, atom, fuel, &env, &returned);
+    he_instruction_run(HE_INSTRUCTION_RUN, s, a, atom, fuel, &env, &returned,
+                       NULL, operation == CETTA_CONTROL_RETURN_SCOPE ? invocation : NULL);
     for (CettaCount i = 0u; i < returned.len && !eval_unwinding(); i++) {
         Atom *result = outcome_atom_materialize(a, &returned.items[i]);
         HeInstructionCompletion completion = he_instruction_completion(

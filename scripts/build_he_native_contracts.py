@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import re
+import shlex
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -40,6 +41,7 @@ SOURCE_PATHS = {
     "cetta_eval": ROOT / "src" / "eval.c",
     "cetta_library": ROOT / "src" / "library.c",
     "cetta_cli": ROOT / "src" / "main.c",
+    "profile_table": ROOT / "lib" / "profiles.data",
     "cetta_session": ROOT / "src" / "session.c",
     "cetta_session_header": ROOT / "src" / "session.h",
     "symbol_table": ROOT / "src" / "symbol.h",
@@ -57,14 +59,14 @@ SOURCE_PATHS = {
 
 MASK_PROFILES = {
     "CETTA_PROFILE_MASK_HE_FORMAL": ["he"],
-    "CETTA_PROFILE_MASK_HE_BASE": ["he", "he-compat"],
-    "CETTA_PROFILE_MASK_HE_COMPAT": ["he-compat"],
+    "CETTA_PROFILE_MASK_HE_BASE": ["he", "he-compat", "he-dtt"],
+    "CETTA_PROFILE_MASK_HE_COMPAT": ["he-compat", "he-dtt"],
     "CETTA_PROFILE_MASK_HE_EXTENDED": ["extended"],
-    "CETTA_PROFILE_MASK_HE_PRIME": ["he-prime"],
-    "CETTA_PROFILE_MASK_HE_PUBLIC": ["he", "he-compat", "extended", "he-prime"],
-    "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS": ["extended", "he-prime"],
-    "CETTA_PROFILE_MASK_HE_NON_COMPAT": ["he", "extended", "he-prime"],
-    "CETTA_PROFILE_MASK_ALL": ["he", "he-compat", "extended", "he-prime"],
+    "CETTA_PROFILE_MASK_PRIME": [],
+    "CETTA_PROFILE_MASK_HE_PUBLIC": ["he", "he-compat", "extended", "he-dtt"],
+    "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS": ["extended"],
+    "CETTA_PROFILE_MASK_HE_NON_COMPAT": ["he", "extended"],
+    "CETTA_PROFILE_MASK_ALL": ["he", "he-compat", "extended", "he-dtt"],
 }
 
 OSLF_ANCHORS = {
@@ -113,28 +115,21 @@ def git_head(repo: Path) -> dict[str, Any]:
         return {"path": workspace_display(repo), "head": "unknown", "dirty": "unknown"}
 
 
-def parse_profiles(session_c: str) -> list[dict[str, Any]]:
-    pattern = re.compile(
-        r"static const CettaProfile\s+[^=]+=\s*\{(?P<body>.*?)\};",
-        re.DOTALL,
-    )
-    profiles: list[dict[str, Any]] = []
-    for match in pattern.finditer(session_c):
-        body = match.group("body")
-        name = re.search(r'\.name\s*=\s*"([^"]+)"', body)
-        note = re.search(r'\.note\s*=\s*"([^"]+)"', body)
-        if not name:
+def parse_profiles(table: str) -> list[dict[str, Any]]:
+    """Read the HE rows of the table from which Cesta emits the C profile data."""
+    profiles = []
+    flags = ("he_compatible_builtin", "enable_cetta_extensions",
+             "enable_dependent_telescope", "rust_he_compat_semantics")
+    for line in table.splitlines():
+        if not re.match(r"\s*\(Row \d+ CETTA_PROFILE_\w+ \w+ CETTA_LANGUAGE_HE ", line):
             continue
-        profiles.append(
-            {
-                "name": name.group(1),
-                "note": note.group(1) if note else "",
-                "he_compatible_builtin": ".he_compatible_builtin = true" in body,
-                "enable_cetta_extensions": ".enable_cetta_extensions = true" in body,
-                "enable_dependent_telescope": ".enable_dependent_telescope = true" in body,
-                "rust_he_compat_semantics": ".rust_he_compat_semantics = true" in body,
-            }
-        )
+        row = shlex.split(line.strip().strip("()"))
+        if len(row) != 13 or not all(v in ("true", "false") for v in row[7:11]):
+            raise ValueError(f"Malformed HE profile row {line}")
+        profiles.append({"name": row[5], "note": row[6],
+                         **{key: v == "true" for key, v in zip(flags, row[7:11])}})
+    if not profiles:
+        raise ValueError("No HE profiles found")
     return profiles
 
 
@@ -147,13 +142,19 @@ def parse_syntax_policies(session_c: str) -> list[dict[str, Any]]:
     if not table:
         return []
     policies: list[dict[str, Any]] = []
-    entry_pattern = re.compile(r'\{\s*"([^"]+)"\s*,\s*([A-Z0-9_]+)\s*,\s*"([^"]+)"\s*\}')
+    entry_pattern = re.compile(r'\{\s*"([^"]+)"\s*,\s*([A-Z0-9_]+(?:\s*\|\s*[A-Z0-9_]+)*)\s*,\s*"([^"]+)"\s*\}')
     for name, mask, rationale in entry_pattern.findall(table.group("body")):
+        # Only the HE projection belongs in this ledger. A combined mask can
+        # also admit the same spelling in one or more PeTTa profiles.
+        names = []
+        for component in map(str.strip, mask.split("|")):
+            if not component.startswith("CETTA_PROFILE_MASK_PETTA_"):
+                names.extend(MASK_PROFILES[component])
         policies.append(
             {
                 "syntax": name,
                 "profile_mask": mask,
-                "profiles": MASK_PROFILES.get(mask, []),
+                "profiles": list(dict.fromkeys(names)),
                 "rationale": rationale,
             }
         )
@@ -940,7 +941,7 @@ def build_payload(catalog_path: Path) -> dict[str, Any]:
                     *parse_lts_declarations(lts_he, "lts:he"),
                 ],
                 "profile_syntax_policies": parse_syntax_policies(session_c),
-                "profiles": parse_profiles(session_c),
+                "profiles": parse_profiles(SOURCE_PATHS["profile_table"].read_text()),
             },
         },
         "rule_coverage": catalog_rule_coverage(catalog_path),

@@ -1084,6 +1084,9 @@ bool match_binding_value_epoch_builder_rule_local_in_exclusive_frame(
          BindingsBuilder *bb, Arena *a, CettaFrameIdentity right_epoch,
          BindingsExclusiveFrame *exclusive, bool linear);
 bool match_atoms(Atom *left, Atom *right, Bindings *b, Arena *a);
+/* Set while the active session follows HE's custom matching of spaces
+ * (he-dtt): a space then matches the atoms it holds (match_space_custom). */
+extern _Thread_local bool g_match_spaces_custom;
 bool match_atoms_builder(Atom *left, Atom *right, BindingsBuilder *bb,
                          Arena *a);
 /* Same matcher when the caller already holds the attempt frame

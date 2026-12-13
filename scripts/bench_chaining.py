@@ -462,13 +462,13 @@ def engine_specs(row: dict[str, str]) -> list[tuple[str, str]]:
     profiles = {
         "he": [("cetta-he", "he")],
         "petta": [("cetta-petta", "petta"), ("swi-petta", "swi")],
-        "he-prime": [("cetta-he", "he"), ("cetta-prime", "prime")],
-        "he-prime-petta": [
+        "he-and-prime": [("cetta-he", "he"), ("cetta-prime", "prime")],
+        "he-and-prime-petta": [
             ("cetta-he", "he"),
             ("cetta-prime", "prime"),
             ("swi-petta", "swi"),
         ],
-        "he-prime-petta-zero": [
+        "he-and-prime-petta-zero": [
             ("cetta-he", "he"),
             ("cetta-prime", "prime"),
             ("swi-petta", "swi"),

@@ -36375,7 +36375,7 @@
     "official-spec-gap",
     "upstream-he-divergence",
     "intentional-cetta-divergence",
-    "he-prime-only",
+    "retired-combined-HE-only",
     "needs-triage"
   ],
   "no_runtime_trace_or_certificate_syntax": true,

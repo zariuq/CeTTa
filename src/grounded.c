@@ -728,6 +728,7 @@ static bool grounded_op_capabilities_apply(uint8_t capabilities) {
         return true;
     }
     return (capabilities & GROUNDED_OP_CACHE_DEPENDENT_TYPING) != 0u &&
+        language_id != CETTA_LANGUAGE_HE &&
         eval_current_profile_enables_dependent_telescope &&
         eval_current_profile_enables_dependent_telescope();
 }
@@ -1380,14 +1381,48 @@ static Atom *atom_from_rational_square_root(Arena *a, Atom *head, Atom **args,
 static Atom *grounded_division_by_zero(Arena *a, Atom *head, Atom **args,
                                        uint32_t nargs);
 
-/* % pairs with // in "he" as Python pairs them, so that
+/* HE's numbers follow Hyperon in every HE profile but extended: integer
+ * division truncates, the remainder takes the dividend's sign, and a
+ * function outside its domain answers NaN or an infinity. he keeps CeTTa's
+ * exact integers and rationals. */
+static bool grounded_language_is_he(void) {
+    return eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_HE;
+}
+
+/* Hyperon raises a float to an integer power with Rust's powi, which is
+ * compiler-rt's __powidf2: the result multiplied by successive squares of
+ * the base, then inverted for a negative power. */
+static double grounded_rust_powi(double base, int32_t power) {
+    bool reciprocal = power < 0;
+    double result = 1.0;
+    for (;;) {
+        if (power & 1)
+            result *= base;
+        power /= 2;
+        if (power == 0)
+            break;
+        base *= base;
+    }
+    return reciprocal ? 1.0 / result : result;
+}
+
+static bool grounded_uses_rust_numbers(void) {
+    return eval_current_uses_rust_he_compat_semantics() ||
+        (eval_current_language_id &&
+         eval_current_language_id() == CETTA_LANGUAGE_HE &&
+         !(eval_current_profile_enables_cetta_extensions &&
+           eval_current_profile_enables_cetta_extensions()));
+}
+
+/* In extended, % pairs with // as Python pairs them, so that
  * a == (a // b) * b + a % b: the quotient is floored and the remainder takes
- * the divisor's sign.  PeTTa's mod floors integers too.  he-compat keeps
- * Hyperon's truncating remainder, and other dialects keep theirs. */
+ * the divisor's sign.  PeTTa's mod floors integers too; the other HE
+ * profiles keep Hyperon's truncating remainder, and other dialects theirs. */
 static bool grounded_uses_python_division(void) {
     return eval_current_language_id &&
            eval_current_language_id() == CETTA_LANGUAGE_HE &&
-           !eval_current_uses_rust_he_compat_semantics();
+           !grounded_uses_rust_numbers();
 }
 
 static bool grounded_mod_uses_floor_division(void) {
@@ -1847,7 +1882,9 @@ static bool numeric_arg_is_integral(const NumArg *arg) {
 static bool grounded_compares_numbers_exactly(void) {
     CettaLanguageId language = eval_current_language_id
         ? eval_current_language_id() : CETTA_LANGUAGE_HE;
-    return language == CETTA_LANGUAGE_HE;
+    return language == CETTA_LANGUAGE_HE &&
+        (!eval_current_uses_rust_he_compat_semantics() ||
+         (space_session_he_dtt && space_session_he_dtt()));
 }
 
 /* The exact order of an integer and a float.  False for a NaN, which is
@@ -3054,8 +3091,16 @@ static Atom *grounded_parse_text(Arena *a, Atom *head, Atom **args,
                                      atom_symbol(a, "String"), args[0]);
     }
 
+    /* Hyperon's numbers have no rationals: there 2/3 is a symbol. */
     bool old_rational_literals = parser_set_rational_literals_enabled(
-        !eval_current_uses_rust_he_compat_semantics());
+        !grounded_uses_rust_numbers());
+    bool old_he_fixed_numbers = parser_set_he_fixed_numbers(
+        space_session_he_dtt && space_session_he_dtt());
+    bool old_he_numbers = parser_set_he_number_grammar(
+        eval_current_uses_rust_he_compat_semantics());
+    bool old_he_exponents = parser_set_he_exponent_floats(
+        eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_HE);
 
     if (require_all_input && eval_current_language_id &&
         eval_current_language_id() == CETTA_LANGUAGE_PRIME) {
@@ -3071,6 +3116,9 @@ static Atom *grounded_parse_text(Arena *a, Atom *head, Atom **args,
     if (require_all_input &&
         !parser_text_well_formed_n(args[0]->ground.sval, args[0]->ground.slen)) {
         parser_set_rational_literals_enabled(old_rational_literals);
+        parser_set_he_fixed_numbers(old_he_fixed_numbers);
+        parser_set_he_number_grammar(old_he_numbers);
+        parser_set_he_exponent_floats(old_he_exponents);
         return grounded_raise(a, head, args, nargs,
                               atom_symbol(a, "ParseFailed"));
     }
@@ -3079,6 +3127,9 @@ static Atom *grounded_parse_text(Arena *a, Atom *head, Atom **args,
     Atom *parsed = parse_sexpr_n(a, args[0]->ground.sval, args[0]->ground.slen,
                                  &pos);
     parser_set_rational_literals_enabled(old_rational_literals);
+    parser_set_he_fixed_numbers(old_he_fixed_numbers);
+    parser_set_he_number_grammar(old_he_numbers);
+    parser_set_he_exponent_floats(old_he_exponents);
     if (!parsed)
         return grounded_raise(a, head, args, nargs,
                               atom_symbol(a, "ParseFailed"));
@@ -3968,7 +4019,7 @@ static inline __attribute__((always_inline)) Atom *grounded_math_function(
                                              "pow-math expects two arguments: number (base) and number (power)");
             power_val = power.val;
         }
-        bool rust_compat = eval_current_uses_rust_he_compat_semantics();
+        bool rust_compat = grounded_uses_rust_numbers();
         if (!rust_compat && base.val == 0.0 && power.val < 0.0)
             return grounded_math_domain_error(a, head, args, nargs, 1,
                                               "NonZeroBaseWhenExponentNegative");
@@ -4024,7 +4075,10 @@ static inline __attribute__((always_inline)) Atom *grounded_math_function(
                 return result;
         }
 #endif
-        double res = pow(base.val, power_val);
+        double res = grounded_language_is_he() && args[1]->kind == ATOM_GROUNDED &&
+                     args[1]->ground.gkind == GV_INT
+            ? grounded_rust_powi(base.val, (int32_t)args[1]->ground.ival)
+            : pow(base.val, power_val);
         return atom_float(a, res);
     }
 
@@ -4036,7 +4090,7 @@ static inline __attribute__((always_inline)) Atom *grounded_math_function(
             !get_numeric_arg_for_math(args[1], &input))
             return grounded_string_error(a, head, args, nargs,
                                          "log-math expects two arguments: base (number) and input value (number)");
-        bool rust_compat = eval_current_uses_rust_he_compat_semantics();
+        bool rust_compat = grounded_uses_rust_numbers();
         if (!rust_compat && (!(base.val > 0.0) || base.val == 1.0))
             return grounded_math_domain_error(a, head, args, nargs, 1,
                                               "PositiveRealNotOne");
@@ -4099,7 +4153,7 @@ static inline __attribute__((always_inline)) Atom *grounded_math_function(
         }
 
         if (head_id == g_builtin_syms.sqrt_math) {
-            bool rust_compat = eval_current_uses_rust_he_compat_semantics();
+            bool rust_compat = grounded_uses_rust_numbers();
             if (!rust_compat && input.val < 0.0)
                 return grounded_math_domain_error(a, head, args, nargs, 1,
                                                   "NonNegativeReal");
@@ -4209,7 +4263,7 @@ static inline __attribute__((always_inline)) Atom *grounded_math_function(
         if (head_id == g_builtin_syms.sin_math)
             return atom_float(a, sin(input.val));
         if (head_id == g_builtin_syms.asin_math) {
-            bool rust_compat = eval_current_uses_rust_he_compat_semantics();
+            bool rust_compat = grounded_uses_rust_numbers();
             if (!rust_compat && (input.val < -1.0 || input.val > 1.0))
                 return grounded_math_domain_error(a, head, args, nargs, 1,
                                                   "ClosedUnitInterval");
@@ -4218,7 +4272,7 @@ static inline __attribute__((always_inline)) Atom *grounded_math_function(
         if (head_id == g_builtin_syms.cos_math)
             return atom_float(a, cos(input.val));
         if (head_id == g_builtin_syms.acos_math) {
-            bool rust_compat = eval_current_uses_rust_he_compat_semantics();
+            bool rust_compat = grounded_uses_rust_numbers();
             if (!rust_compat && (input.val < -1.0 || input.val > 1.0))
                 return grounded_math_domain_error(a, head, args, nargs, 1,
                                                   "ClosedUnitInterval");
@@ -4379,6 +4433,10 @@ bool grounded_dispatch_declines_head(SymbolId head) {
 static Atom *grounded_dispatch_with_operand_types(Arena *a, Atom *head,
         Atom **args, uint32_t nargs, bool checked) {
     if (head->kind != ATOM_SYMBOL) return NULL;
+    if (space_he_dtt_converting() && !space_he_dtt_conversion_allows(head->sym_id)) {
+        space_he_dtt_conversion_block();
+        return atom_error(a, head, atom_symbol(a, "ConversionStopped"));
+    }
     if (grounded_dispatch_declines_head(head->sym_id))
         return NULL;
     for (uint32_t i = 0u; i < nargs; i++) {
@@ -5004,22 +5062,79 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
             if (args[0]->kind == ATOM_GROUNDED)
                 return grounded_bad_arg_type(a, head, args, nargs, 1,
                                              atom_expression_type(a), args[0]);
+            /* Hyperon refuses a symbol or a variable to index. */
+            if (grounded_language_is_he())
+                return grounded_string_error(a, head, args, nargs,
+                                             "Atom is not an ExpressionAtom");
             return NULL;
         }
-        if (args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_INT) {
+        int64_t idx = 0;
+        bool number_index = args[1]->kind == ATOM_GROUNDED &&
+            (args[1]->ground.gkind == GV_BIGINT ||
+             args[1]->ground.gkind == GV_RATIONAL ||
+             args[1]->ground.gkind == GV_FLOAT);
+        if (number_index && !grounded_current_language_is_petta() &&
+            args[1]->ground.gkind == GV_BIGINT) {
+            /* An integer wider than 64 bits indexes past every expression. */
+            idx = -1;
+        } else if (number_index && args[1]->ground.gkind == GV_RATIONAL &&
+                   grounded_language_is_he()) {
+            /* As a float index: toward zero.  GMP's conversion to double
+             * truncates, so a fraction just below an integer stays below it;
+             * beyond 2^53 every index is out of bounds anyway. */
+            double index = 0.0;
+#if CETTA_BUILD_WITH_GMP
+            mpq_t q;
+            mpq_init(q);
+            if (atom_rational_get_mpq(args[1], q))
+                index = mpq_get_d(q);
+            mpq_clear(q);
+#endif
+            idx = index >= 9223372036854775807.0 ? INT64_MAX
+                : index <= -9223372036854775808.0 ? INT64_MIN
+                : (int64_t)index;
+        } else if (number_index && !grounded_language_is_he() &&
+                   !grounded_current_language_is_petta()) {
+            /* Prime indexes by integers only. */
+            return grounded_raise(a, head, args, nargs,
+                                  atom_string(a, "Index must be an integer"));
+        } else if (args[1]->kind == ATOM_GROUNDED && args[1]->ground.gkind == GV_FLOAT &&
+            grounded_language_is_he()) {
+            /* Hyperon takes any number and converts it as Rust's `as` does:
+             * toward zero, saturating, a NaN to 0. */
+            double index = args[1]->ground.fval;
+            idx = isnan(index) ? 0
+                : index >= 9223372036854775807.0 ? INT64_MAX
+                : index <= -9223372036854775808.0 ? INT64_MIN
+                : (int64_t)index;
+        } else if (args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_INT) {
             if (grounded_current_language_is_petta())
                 return atom_petta_no_result(a);
-            if (args[1]->kind == ATOM_GROUNDED)
+            /* Rust's Hyperon refuses every index that is not a number alike. */
+            if (args[1]->kind == ATOM_GROUNDED &&
+                !eval_current_uses_rust_he_compat_semantics())
                 return grounded_bad_arg_type(a, head, args, nargs, 2,
                                              atom_symbol(a, "Number"), args[1]);
+            /* Hyperon refuses an index that is no number, as it refuses a
+             * symbol to index. */
+            if (grounded_language_is_he())
+                return grounded_string_error(
+                    a, head, args, nargs,
+                    "index-atom expects two arguments: expression and atom");
             return NULL;
+        } else {
+            idx = args[1]->ground.ival;
         }
-        int64_t idx = args[1]->ground.ival;
         if (idx < 0 || (uint64_t)idx >= args[0]->expr.len) {
             if (grounded_current_language_is_petta())
                 return atom_petta_no_result(a);
-            return grounded_raise(a, head, args, nargs,
-                                  atom_string(a, "Index is out of bounds"));
+            /* Hyperon's message is a symbol; Prime keeps a string. */
+            return eval_current_language_id &&
+                   eval_current_language_id() == CETTA_LANGUAGE_HE
+                ? grounded_string_error(a, head, args, nargs,
+                                        "Index is out of bounds")
+                : grounded_raise(a, head, args, nargs,
+                                 atom_string(a, "Index is out of bounds"));
         }
         return args[0]->expr.elems[idx];
     }
@@ -5031,6 +5146,9 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
             if (args[0]->kind == ATOM_GROUNDED)
                 return grounded_bad_arg_type(a, head, args, nargs, 1,
                                              atom_expression_type(a), args[0]);
+            if (grounded_language_is_he())
+                return grounded_string_error(a, head, args, nargs,
+                                             "Atom is not an ExpressionAtom");
             return NULL;
         }
         if (!cetta_expr_len_fits_u32(args[0]->expr.len))
@@ -5203,13 +5321,14 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
     /* Check if this is an arithmetic op that expects numeric args */
     bool is_arith = grounded_op_is_binary_numeric(head_id);
     bool rust_compat = eval_current_uses_rust_he_compat_semantics();
-    if (rust_compat && head_id == g_builtin_syms.op_floor_div)
+    bool rust_numbers = grounded_uses_rust_numbers();
+    if (rust_numbers && head_id == g_builtin_syms.op_floor_div)
         return NULL;
     bool petta = grounded_current_language_is_petta();
     /* SWI-PeTTa defines neither, so both stay data there; Hyperon has no
      * numeric-eq either. */
     if ((petta && petta_semantics_grounded_undefined(head_id)) ||
-        (rust_compat && head_id == g_builtin_syms.numeric_eq))
+        (rust_numbers && head_id == g_builtin_syms.numeric_eq))
         return NULL;
     NumArg na = {0}, nb = {0};
     bool na_ok = get_numeric_arg(args[0], &na);
@@ -5244,6 +5363,15 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
         /* HE and Prime keep an unknown symbol or variable operand
          * unevaluated. */
         Atom *bad_arg = !na_ok ? args[0] : args[1];
+        if (rust_compat) {
+            /* The compatibility division reports an operand error where
+             * the other arithmetic operations leave the call unreduced. */
+            if (head_id == g_builtin_syms.op_div &&
+                !(space_session_he_dtt && space_session_he_dtt()))
+                return grounded_string_error(a, head, args, nargs,
+                    "Divide expects two numbers: dividend and divisor");
+            return NULL;
+        }
         if (bad_arg->kind == ATOM_GROUNDED) {
             /* Formal HE checks the written call before evaluating its
              * operands. The arithmetic operation may then be inapplicable
@@ -5313,7 +5441,7 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
             a, head, head_id, args, nargs, &na, &nb,
             prefer_rationals || (head_id == g_builtin_syms.op_div &&
                                  grounded_petta_prefers_rationals()),
-            rust_compat);
+            rust_numbers);
     }
 
     if (!fl) {
@@ -5321,7 +5449,7 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
         int64_t bi = nb.ival;
 
         CettaExactIntegerV1Operation operation;
-        if (grounded_integer_operation(head_id, rust_compat, &operation)) {
+        if (grounded_integer_operation(head_id, rust_numbers, &operation)) {
             int64_t exact = 0;
             switch (cetta_exact_integer_small(operation, ai, bi, &exact)) {
             case CETTA_EXACT_INTEGER_VALUE:
@@ -5332,15 +5460,15 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
                 break;
             }
             return eval_integer_binary_exact(a, head, head_id, args, nargs, &na, &nb,
-                                           prefer_rationals, rust_compat);
+                                           prefer_rationals, rust_numbers);
         }
         if (head_id == g_builtin_syms.op_div) {
             if (bi == 0)
                 return grounded_division_by_zero(a, head, args, nargs);
             if (ai == INT64_MIN && bi == -1)
                 return eval_integer_binary_exact(a, head, head_id, args, nargs, &na, &nb,
-                                               prefer_rationals, rust_compat);
-            if (ai % bi == 0)
+                                               prefer_rationals, rust_numbers);
+            if (rust_numbers || ai % bi == 0)
                 return atom_int(a, ai / bi);
             if (prefer_rationals || grounded_petta_prefers_rationals())
                 return eval_integer_binary_exact(a, head, head_id, args, nargs, &na, &nb,
@@ -5394,7 +5522,7 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
     }
     /* Hyperon promotes to floats and takes Rust's remainder, which is NaN
      * for a zero divisor. */
-    if (head_id == g_builtin_syms.op_mod && rust_compat)
+    if (head_id == g_builtin_syms.op_mod && rust_numbers)
         return atom_float(a, fmod(na.val, nb.val));
     if (head_id == g_builtin_syms.op_floor_div) return nb.val != 0 ? atom_float(a, floor(na.val / nb.val))
                                                                    : grounded_division_by_zero(a, head, args, nargs);

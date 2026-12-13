@@ -1,0 +1,1 @@
+[(Error (f a) (BadArgType 1 B A)), (Error (f a) (BadArgType 1 B A))]

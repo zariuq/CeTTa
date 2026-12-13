@@ -4,8 +4,10 @@
 !(assertEqual (if-error (Error boom fail) yes no) yes)
 !(assertEqual (if-error boom yes no) no)
 
-!(assertEqual (function (return-on-error Empty later)) Empty)
-!(assertEqual (function (return-on-error (Error boom fail) later)) (Error boom fail))
+; return-on-error is minimal MeTTa: under eval it answers (return (return X))
+; for Empty or an error, so the chain's template returns X from the function.
+!(assertEqual (function (chain (eval (return-on-error Empty later)) $x $x)) Empty)
+!(assertEqual (function (chain (eval (return-on-error (Error boom fail) later)) $x $x)) (Error boom fail))
 ; A minimal chain holds ordinary source syntax; eval explicitly invokes it.
 !(assertEqual (function (chain (eval (return-on-error ok later)) $x (return $x))) later)
 

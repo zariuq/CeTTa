@@ -103,6 +103,8 @@ typedef struct {
                                uint32_t before_child);
     bool (*builtin_equations)(void *context, Space *space, SymbolId head,
                               uint32_t arity);
+    /* When supplied, check typed operations before lowering their operands. */
+    bool (*he_operation_plain)(void *context, Space *space, Atom *expr);
     /* Whether a goal of `head` with `arity` arguments may answer with goals
      * delayed on its variables (delay_service.h), as a call into the
      * embedded Prolog may.  The region moves its variables between its own
@@ -438,6 +440,9 @@ typedef struct {
      * and whose body has no answers still gives the call no value.  False:
      * such a call fails, as PeTTa's does. */
     bool unmatched_call_is_value;
+    /* The host may need declared typings to decide equality or a stored read. */
+    bool (*he_equality_needs_check)(Space *space, Atom *left, Atom *right);
+    bool (*he_term_reaches_rows)(void *context, Space *space, Atom *term);
     /* Under `evaluates_instances`: whether a stored atom holds a part the
      * language would evaluate further (an expression the program can
      * reduce, or a variable).  NULL: no atom is checked. */

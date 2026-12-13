@@ -1,5 +1,5 @@
 ; Ordinary HE performs dependent substitution and leaves user computation
-; residual. he-prime normalizes that same shared inferred type.
+; residual. he-dtt normalizes that same shared inferred type.
 (: SharedTagged (-> Type Type))
 (: shared-decorate-type (-> Type Type))
 (= (shared-decorate-type $x) (SharedTagged $x))

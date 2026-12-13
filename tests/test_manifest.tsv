@@ -65,7 +65,7 @@ tests/prime/conformance/closed_lambda_pi_refine_boundary.metta	prime	metta		any	
 tests/prime/conformance/closed_lambda_pi_synth.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/conformance/empty_observation.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/conformance/language_identity.metta	prime	metta		any	native	test-profiles	property	Prime language-identity side of the independently versioned lane boundary
-tests/prime/conformance/language_identity.metta	he	metta	he-prime	main	native	test-profiles	property	HE-prime inert-syntax side of the independently versioned lane boundary
+tests/prime/conformance/language_identity.metta	he	metta	he-dtt	main	native	test-profiles	property	HE DTT inert-syntax side of the independently versioned lane boundary
 tests/prime/conformance/occurs_check.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/conformance/open_lambda_pi.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/conformance/regular_binders.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
@@ -103,7 +103,7 @@ tests/prime/practical/atp_superposition_replay.metta	prime	metta		any	native	tes
 tests/prime/practical/first_order_resolution_input_demand.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/practical/first_order_resolution_input_unification.metta	prime	metta		any	native	test-prime	golden	TPTP resolution-example regression
 tests/prime/practical/need_control_branch_discriminators.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
-tests/prime/practical/nil_pln_consistency_guards.metta	prime	metta		any	native	test-prime	golden	nil_pln_core consistency guard regression (also he-prime)
+tests/prime/practical/nil_pln_consistency_guards.metta	prime	metta		any	native	test-prime	golden	nil_pln_core consistency guard regression (also he-dtt)
 tests/prime/practical/prism_agenda_policy_contrast.metta	he	metta	extended	main	native	test	property	assertion-only property without golden oracle
 tests/prime/practical/typed_pln_chainer.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression
 tests/prime/prepared_match_decision.metta	prime	metta		any	native	test-prime	golden	Prime normative golden regression

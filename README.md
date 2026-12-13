@@ -83,8 +83,8 @@ implementation, and a program is written for one of them.
 | `--lang` | Language | Profiles (`--profile`) |
 |---|---|---|
 | `petta` (default) | Corrected stable PeTTa | `extended` adds CeTTa's labeled extensions; `ai` adds sealed sorts; `petta@1.1.c` is the typed line with declarations as call contracts |
-| `he` | Hyperon Experimental MeTTa 0.2.10, in CeTTa's fork | `he` (default) is the fork with its deliberate differences; `he-compat` keeps the Rust implementation's behavior where `he` differs; `extended` adds CeTTa's labeled extensions; `he-prime` adds dependent binders and typed inhabitation search |
-| `prime` | Experimental local Prime adapter, very much a work in progress | Frozen compatibility endpoint `prime@0.0.1` |
+| `he` | CeTTa's fork of Hyperon Experimental MeTTa 0.2.10 | `he` is the default. `he-compat` targets the Rust release. `extended` adds CeTTa extensions. `he-dtt` checks dependent types using the values or syntax each argument receives. |
+| `prime` | Experimental local Prime adapter with refinement checks and proof search | Build with `ENABLE_LANG_PRIME=1`. The frozen compatibility endpoint is `prime@0.0.1`. |
 | `hol-light` | the HOL Light kernel, checking HOLR proof streams | `standard` (default), `open`, `sealed` |
 | `rhocalc` | the reflective higher-order rho-calculus | `strict-core`, `cost`, `rhometta` |
 | `mm2` | MM2 programs, lowered directly and run on MORK | `gslt` |
@@ -188,9 +188,11 @@ The same chainer in HE, and the HE stdlib's higher-order operations:
 [(3 4)]
 ```
 
-A local Prime smoke example (experimental):
+Run the dependent typing examples in HE or in the experimental Prime language.
 
 ```bash
+./cetta --lang he --profile he-dtt tests/profile_he_dtt_tutorial_ladder.metta
+make BUILD=core ENABLE_LANG_PRIME=1
 ./cetta --lang prime examples/prime/dependent_telescope.metta
 ```
 

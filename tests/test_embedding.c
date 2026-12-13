@@ -222,6 +222,35 @@ static void public_queries(void) {
     cetta_embed_atom_release(retained);
 }
 
+static void he_profile_delivery(void) {
+    const char *profiles[] = {NULL, "he", "he-dtt", "extended", "he-compat"};
+    const char *quotients[] = {"2", "2", "2", "2.5", "2"};
+    for (size_t i = 0; i < sizeof(profiles) / sizeof(*profiles); ++i) {
+        cetta_engine_config_t config = {sizeof(config), CETTA_EMBED_ABI_VERSION,
+                                        "he", profiles[i], NULL};
+        cetta_engine_t *engine = NULL;
+        assert(cetta_embed_engine_new(&config, &engine) == CETTA_OK);
+        cetta_result_t *result = run(engine, "!(/ 5 2)");
+        cetta_atom_t *answer = NULL;
+        assert(cetta_embed_result_count(result) == 1);
+        assert(cetta_embed_result_get(result, 0, &answer) == CETTA_OK);
+        formatted(answer, quotients[i]);
+        cetta_embed_atom_release(answer);
+        cetta_embed_result_release(result);
+        if (profiles[i] && !strcmp(profiles[i], "he-dtt")) {
+            result = run(engine, "(: Held (-> Atom Type)) "
+                                 "(: mk (-> (: $n Atom) (Held $n))) "
+                                 "!(get-type (mk (+ 1 1)))");
+            assert(cetta_embed_result_count(result) == 1);
+            assert(cetta_embed_result_get(result, 0, &answer) == CETTA_OK);
+            formatted(answer, "(Held (+ 1 1))");
+            cetta_embed_atom_release(answer);
+            cetta_embed_result_release(result);
+        }
+        cetta_embed_engine_release(engine);
+    }
+}
+
 static void public_spaces(void) {
     cetta_engine_t *engine = NULL, *foreign = NULL;
     assert(cetta_embed_engine_new(NULL, &engine) == CETTA_OK);
@@ -241,7 +270,7 @@ static void public_spaces(void) {
     assert(cetta_embed_space_from_atom(foreign, space_atom, &alias) == CETTA_FOREIGN_ENGINE);
     assert(!alias);
     assert(cetta_embed_space_from_atom(engine, space_atom, &alias) == CETTA_OK);
-    assert(cetta_embed_parse(engine, "(atom $x)", 8, &pattern) == CETTA_OK);
+    assert(cetta_embed_parse(engine, "(atom $x)", strlen("(atom $x)"), &pattern) == CETTA_OK);
     cetta_query_t *query = NULL;
     assert(cetta_embed_space_match(space, pattern, NULL, NULL, &query) == CETTA_OK);
     cetta_embed_space_release(space);
@@ -315,6 +344,7 @@ static void public_spaces(void) {
 int main(void) {
     /* Exercise first-use initialization concurrently, before a warm engine. */
     concurrent_engines();
+    he_profile_delivery();
     ready_calls();
     document_contracts();
     public_queries();

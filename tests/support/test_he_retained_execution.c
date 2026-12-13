@@ -306,19 +306,53 @@ static void retained_stream_ownership(const char *source, bool wrap_return, unsi
     retention_provider_release(provider);
 }
 
+/* A positive signature survives an append. A replacement with the same
+ * syntax must not revive evidence from an earlier prefix. */
+static void prelude_evidence(void) {
+    RetainedFixture *fixture = retained_fixture_new();
+    Space *space = &fixture->runtime.space;
+    unsigned shapes = cetta_he_prelude_shapes(space);
+    assert(shapes & HE_LIBRARY_LET);
+    assert(space_admit_atom(space, &fixture->persistent,
+                            atom_symbol(&fixture->persistent, "unrelated")));
+    assert(cetta_he_prelude_shapes(space) == shapes);
+    Atom *declaration = NULL;
+    for (CettaIndex i = 0u; i < space->imported_len; ++i) {
+        Atom *row = space_get_at64(space, i);
+        if (row && row->kind == ATOM_EXPR && row->expr.len == 3u &&
+            atom_is_symbol_id(row->expr.elems[0], g_builtin_syms.colon) &&
+            atom_is_symbol_id(row->expr.elems[1], g_builtin_syms.let)) {
+            declaration = atom_deep_copy(&fixture->persistent, row);
+            break;
+        }
+    }
+    /* The imported prefix is protected from remove-atom. Replacing the
+     * store, even with an equal copy, changes the read generation. */
+    assert(declaration && !space_remove(space, declaration));
+    assert(cetta_he_prelude_shapes(space) == shapes);
+    Space *copy = space_heap_clone_shallow(space);
+    assert(copy && !cetta_he_prelude_shapes(copy));
+    assert(space_replace_contents(space, copy));
+    assert(!cetta_he_prelude_shapes(space));
+    space_free(copy);
+    free(copy);
+    retained_fixture_free(fixture);
+}
+
 int main(int argc, char **argv) {
     bool faults = argc > 1 && !strcmp(argv[1], "--faults");
     if (!faults) {
+        prelude_evidence();
         retained_stream_ownership("(&producer)", false, 0u, false);
-        retained_stream_ownership("(function (&producer))", true, 0u, false);
-        retained_stream_ownership("(let $f capture ($f (function (&producer))))", true, 0u, false);
+        retained_stream_ownership("(function (metta (&producer) %Undefined% &self))", true, 0u, false);
+        retained_stream_ownership("(let $f capture ($f (function (metta (&producer) %Undefined% &self))))", true, 0u, false);
         retained_stream_ownership("(&producer)", false, 0u, true);
-        retained_stream_ownership("(function (&producer))", true, 0u, true);
+        retained_stream_ownership("(function (metta (&producer) %Undefined% &self))", true, 0u, true);
     }
     for (unsigned refusal = 1u; refusal <= 6u; ++refusal)
         retained_stream_ownership(refusal == 5u
             ? "(let $f capture ($f (&producer)))"
-            : refusal == 2u || refusal == 3u || refusal == 6u ? "(function (&producer))" : "(&producer)",
+            : refusal == 2u || refusal == 3u || refusal == 6u ? "(function (metta (&producer) %Undefined% &self))" : "(&producer)",
             refusal == 2u || refusal == 3u || refusal == 6u, refusal, false);
     return 0;
 }

@@ -5,37 +5,29 @@
 !(import! &self str)
 
 (= (gparse:rho-canon->mrho-text $ast)
-   (function
-     (case (__cetta_lib_gparse_rho_canon_mrho_text $ast)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_rho_canon_mrho_text $ast))
 
 (= (gparse:repo-path $rel)
    (str:concat (str:concat (system:cwd) "/") $rel))
 
 (= (gparse:grammar-summary $path $def)
-   (function
-     (case (__cetta_lib_gparse_grammar_summary $path $def)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_grammar_summary $path $def))
 
 (= (gparse:grammar-data $path $def)
-   (function
-     (case (__cetta_lib_gparse_grammar_data $path $def)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_grammar_data $path $def))
 
 (= (gparse:inference-presentation $grammar $source $tokens)
-   (function
-     (case (__cetta_lib_gparse_inference_presentation
+   (case (__cetta_lib_gparse_inference_presentation
              $grammar $source $tokens)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))))
 
 (= (gparse:inference-dag
       $grammar $source $start $tokens $certificate)
-   (function
-     (case (__cetta_lib_gparse_inference_dag
+   (case (__cetta_lib_gparse_inference_dag
              $grammar $source $start $tokens $certificate)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))))
 
 ; Shared proof-DAG mode keeps derivation structure in rule identities and
 ; ordered child references instead of repeating each complete child tree in
@@ -43,111 +35,75 @@
 ; GrammarDerivesNode judgment.  Correspondence to the ordinary tree relation
 ; requires the independent Lean reconstruction theorem.
 (= (gparse:inference-dag-presentation $grammar $source $tokens)
-   (function
-     (case (__cetta_lib_gparse_inference_dag_presentation
+   (case (__cetta_lib_gparse_inference_dag_presentation
              $grammar $source $tokens)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))))
 
 (= (gparse:inference-dag-proof
       $grammar $source $start $tokens $certificate)
-   (function
-     (case (__cetta_lib_gparse_inference_dag_proof
+   (case (__cetta_lib_gparse_inference_dag_proof
              $grammar $source $start $tokens $certificate)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))))
 
 (= (gparse:slr-summary $path $def $start)
-   (function
-     (case (__cetta_lib_gparse_slr_summary $path $def $start)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_slr_summary $path $def $start))
 
 (= (gparse:slr-parse-shared $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_slr_parse_shared $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_slr_parse_shared $path $def $start $toks))
 
 (= (gparse:glr-class $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_glr_class $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_glr_class $path $def $start $toks))
 
 (= (gparse:glr-parse-shared $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_glr_parse_shared $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_glr_parse_shared $path $def $start $toks))
 
 ; Runtime grammars use the same Prod/VarD/LexD Cons/Nil representation as
 ; lib_parse.  This arity keeps live grammar state as ordinary parser input;
 ; no source file or generated definition is required.
 (= (gparse:glr-parse-shared $grammar $start $toks)
-   (function
-     (case (__cetta_lib_gparse_glr_parse_list_shared
-             $grammar $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_glr_parse_list_shared
+             $grammar $start $toks))
 
 (= (gparse:glr-forest-summary $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_glr_forest_summary $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_glr_forest_summary $path $def $start $toks))
 
 (= (gparse:glr-forest-signature $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_glr_forest_signature $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_glr_forest_signature $path $def $start $toks))
 
 (= (gparse:glr-forest-signature-digest $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_glr_forest_signature_digest $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_glr_forest_signature_digest $path $def $start $toks))
 
 (= (gparse:glr-forest-data $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_glr_forest_data $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_glr_forest_data $path $def $start $toks))
 
 (= (gparse:gll-parse-shared $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_gll_parse_shared $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_parse_shared $path $def $start $toks))
 
 (= (gparse:gll-parse-shared $grammar $start $toks)
-   (function
-     (case (__cetta_lib_gparse_gll_parse_list_shared
-             $grammar $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_parse_list_shared
+             $grammar $start $toks))
 
 (= (gparse:gll-forest-summary $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_gll_forest_summary $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_forest_summary $path $def $start $toks))
 
 (= (gparse:gll-forest-summary-token-file $path $def $start $token-path)
-   (function
-     (case (__cetta_lib_gparse_gll_forest_summary_token_file
-             $path $def $start $token-path)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_forest_summary_token_file
+             $path $def $start $token-path))
 
 (= (gparse:gll-forest-signature $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_gll_forest_signature $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_forest_signature $path $def $start $toks))
 
 (= (gparse:gll-forest-signature-digest $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_gll_forest_signature_digest $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_forest_signature_digest $path $def $start $toks))
 
 (= (gparse:gll-forest-signature-digest-token-file $path $def $start $token-path)
-   (function
-     (case (__cetta_lib_gparse_gll_forest_signature_digest_token_file
-             $path $def $start $token-path)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_forest_signature_digest_token_file
+             $path $def $start $token-path))
 
 (= (gparse:gll-forest-data $path $def $start $toks)
-   (function
-     (case (__cetta_lib_gparse_gll_forest_data $path $def $start $toks)
-       (($result (return $result))))))
+   (__cetta_lib_gparse_gll_forest_data $path $def $start $toks))
 
 ; Integrated generalized policy over the two native backends:
 ; GLR is the first integrated generalized backend because it is the practical

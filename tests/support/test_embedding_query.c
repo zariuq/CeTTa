@@ -610,11 +610,11 @@ static void canonical_interleaving(cetta_engine_t *engine) {
 
 static void canonical_function_prefixes(cetta_engine_t *engine) {
     const char *sources[] = {
-        "(function (let $x (superpose (1 2)) (let $u (add-atom &self (function-seen $x)) (return $x))))",
+        "(function (metta (let $x (superpose (1 2)) (let $u (add-atom &self (function-seen $x)) (return $x))) %Undefined% &self))",
         "(function (chain (metta (superpose (1 2)) %Undefined% &self) $x "
         "(chain (metta (let $u (add-atom &self (function-seen $x)) $x) %Undefined% &self) $r (return $r))))",
-        "(let $f capture ($f (function (let $x (superpose (1 2)) "
-        "(let $u (add-atom &self (function-seen $x)) (return $x))))))",
+        "(let $f capture ($f (function (metta (let $x (superpose (1 2)) "
+        "(let $u (add-atom &self (function-seen $x)) (return $x))) %Undefined% &self))))",
     };
     const uint64_t allowances[] = {1, 2, UINT64_MAX};
     for (size_t s = 0; s < sizeof(sources) / sizeof(*sources); ++s) {
@@ -630,11 +630,11 @@ static void canonical_function_prefixes(cetta_engine_t *engine) {
             cetta_embed_result_release(result);
         }
     }
-    source_budgets_on(engine, "(function (let $x (superpose (1 2)) (return $x)))", 64);
+    source_budgets_on(engine, "(function (metta (let $x (superpose (1 2)) (return $x)) %Undefined% &self))", 64);
     source_budgets_on(engine,
         "(function (chain (metta (superpose (1 2)) %Undefined% &self) $x (return $x)))", 64);
     source_budgets_on(engine,
-        "(let $f capture ($f (function (let $x (superpose (1 2)) (return $x)))))", 64);
+        "(let $f capture ($f (function (metta (let $x (superpose (1 2)) (return $x)) %Undefined% &self))))", 64);
 }
 
 static void canonical_captured_options(cetta_engine_t *engine) {
@@ -642,7 +642,7 @@ static void canonical_captured_options(cetta_engine_t *engine) {
         "!(pragma! max-stack-depth 113) !(bind! &saved capture) !(pragma! max-stack-depth 997)");
     cetta_embed_result_release(result);
     Query query = query_new(engine,
-        "(&saved (function (let $x (superpose (1 2)) (return $x))))", -1);
+        "(&saved (function (metta (let $x (superpose (1 2)) (return $x)) %Undefined% &self)))", -1);
     unsigned answers = 0u;
     int outside = 997;
     bool done = false;
@@ -804,7 +804,7 @@ static void canonical_conditional_packet_on(cetta_engine_t *engine, bool functio
     for (unsigned mode = 0u; mode < 3u; ++mode) {
         context.mode = mode;
         unsigned before = context.closed;
-        Query query = query_new(engine, function ? "(function (&conditional))" : "(&conditional)", -1);
+        Query query = query_new(engine, function ? "(function (metta (&conditional) %Undefined% &self))" : "(&conditional)", -1);
         cetta_result_t *result;
         CettaEvalQueryAnswer packet;
         CettaEvalQueryStep step;
@@ -825,7 +825,7 @@ static void canonical_conditional_packet_on(cetta_engine_t *engine, bool functio
         cetta_embed_result_release(result);
         query_close(&query);
         assert(context.closed == before + 1u);
-        const char *source = function ? "!(function (&conditional))" : "!(&conditional)";
+        const char *source = function ? "!(function (metta (&conditional) %Undefined% &self))" : "!(&conditional)";
         cetta_status_t status = cetta_embed_run(engine, source, strlen(source), NULL, &result);
         assert(status == (mode == 2u ? CETTA_CANCELLED : CETTA_OK));
         assert(result->count == (mode == 0u ? 1u : 0u));

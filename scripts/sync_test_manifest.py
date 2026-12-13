@@ -179,7 +179,7 @@ NO_EXPECT_CLASSIFICATION = {
 
 PRIME_TEST_NOTES = {
     "tests/prime/practical/nil_pln_consistency_guards.metta": (
-        "nil_pln_core consistency guard regression (also he-prime)"
+        "nil_pln_core consistency guard regression (also he-dtt)"
     ),
     "tests/prime/practical/atp_agenda_example.metta": (
         "Prime ATP example regression"
@@ -284,12 +284,12 @@ SPECIAL_INVENTORY_ROWS = {
             "tests/prime/conformance/language_identity.metta",
             "he",
             "metta",
-            "he-prime",
+            "he-dtt",
             "main",
             "native",
             "test-profiles",
             "property",
-            "HE-prime inert-syntax side of the independently versioned lane boundary",
+            "HE DTT inert-syntax side of the independently versioned lane boundary",
         ),
     ],
     "tests/spec_module_inventory.metta": [

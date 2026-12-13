@@ -130,7 +130,7 @@
 !(let $answer (type:eq (+ 1 1) 2 100) (ConvertHigh $answer))
 !(let $answer (type:eq (+ 1 1) 2 200) (ConvertHigher $answer))
 
-; A user marker makes computation available to the experimental he-prime
+; A user marker makes computation available to the experimental Prime
 ; layer, but does not admit that equation into Prime's conversion relation.
 (= (user-normal $x) TagA)
 (type-level-function user-normal)

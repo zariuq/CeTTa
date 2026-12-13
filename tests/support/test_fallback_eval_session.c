@@ -18,11 +18,11 @@
 #include <string.h>
 
 static bool grounded_profile_contract(void) {
-    CettaLibraryContext he_prime = {0};
+    CettaLibraryContext he_dtt = {0};
     CettaLibraryContext prime = {0};
     CettaLibraryContext petta = {0};
     cetta_eval_session_init(
-        &he_prime.session, CETTA_LANGUAGE_HE, cetta_profile_he_prime());
+        &he_dtt.session, CETTA_LANGUAGE_HE, cetta_profile_he_dtt());
     cetta_eval_session_init(
         &prime.session, CETTA_LANGUAGE_PRIME, cetta_profile_prime_default());
     cetta_eval_session_init(
@@ -40,9 +40,9 @@ static bool grounded_profile_contract(void) {
         !is_grounded_op(repra) &&
         !is_grounded_op(ordinary);
 
-    eval_set_library_context(&he_prime);
-    bool he_prime_ok =
-        is_grounded_op(typing) && is_grounded_op(typing) &&
+    eval_set_library_context(&he_dtt);
+    bool he_dtt_ok =
+        !is_grounded_op(typing) && !is_grounded_op(typing) &&
         !is_grounded_op(g_builtin_syms.prime_package) &&
         !is_grounded_op(repra) && !is_grounded_op(ordinary);
 
@@ -71,7 +71,7 @@ static bool grounded_profile_contract(void) {
         !is_grounded_op(typing) &&
         !is_grounded_op(g_builtin_syms.prime_package) &&
         !is_grounded_op(repra) && !is_grounded_op(ordinary);
-    return fallback_ok && he_prime_ok && prime_ok && petta_ok &&
+    return fallback_ok && he_dtt_ok && prime_ok && petta_ok &&
            restored_prime_ok && restored_fallback_ok;
 }
 

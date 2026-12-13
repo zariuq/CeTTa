@@ -61,7 +61,7 @@
 [(numbers MapTable)]
 [(open-keys MapTable)]
 [()]
-[(not-a-map (BadType (Space map) (Space atom)))]
+[(not-a-map (BadArgType 1 (Space map) (Space atom)))]
 [()]
 [()]
 [()]

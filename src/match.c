@@ -2593,6 +2593,28 @@ static bool bindings_store_constraint(Bindings *b, BindingValue lhs, BindingValu
     return true;
 }
 
+/* HE's custom matching of a space (eval.c, for he-dtt): 1 when the space
+ * holds an atom matching `other`, 0 when it holds none, and -1 when the rule
+ * does not apply and the ordinary comparison decides. */
+int match_space_custom(Atom *space, Atom *other, Arena *a) __attribute__((weak));
+
+_Thread_local bool g_match_spaces_custom;
+
+static inline bool match_space_leaf(const Atom *atom) {
+    return atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_SPACE;
+}
+
+static bool match_holds_space(const Atom *atom) {
+    /* Only a term with an identity-bearing grounded atom can hold a space,
+     * which its flags tell at once. */
+    if (!atom_has_identity_grounded(atom)) return false;
+    if (match_space_leaf(atom)) return true;
+    if (atom->kind != ATOM_EXPR) return false;
+    for (CettaExprIndex i = 0u; i < atom->expr.len; i++)
+        if (match_holds_space(atom->expr.elems[i])) return true;
+    return false;
+}
+
 static bool match_decoded_atoms_worklist(BindingValue left, BindingValue right,
                                          Bindings *bindings, BindingsBuilder *builder,
                                          Arena *a, bool undefined_is_wildcard);
@@ -12210,8 +12232,9 @@ static bool match_decoded_atoms_worklist(BindingValue left_value, BindingValue r
                                          Bindings *bindings,
                                          BindingsBuilder *builder,
                                          Arena *a, bool undefined_is_wildcard) {
+    const bool spaces_custom = g_match_spaces_custom;
     CettaKernelMode requested=match_kernel_requested();
-    if (!undefined_is_wildcard) {
+    if (!spaces_custom && !undefined_is_wildcard) {
         bool result=false;
         if (match_kernel_dag_try(left_value,right_value,bindings,builder,requested,&result)) return result;
     }
@@ -12309,7 +12332,10 @@ retry_pair:
                 var_id_eq(binding_value_variable_id(left_value), binding_value_variable_id(right_value)) &&
                 (!current || (current->cycle_state == BINDINGS_CYCLE_ACYCLIC)))
                 continue;
-            if (match_shared_ground_reflexivity_try(
+            /* A space matches by what it holds, even itself: an empty one
+             * does not. */
+            if (!(spaces_custom && match_holds_space(left)) &&
+                match_shared_ground_reflexivity_try(
                     left, right, true,
                     match_shared_occurrence_same_environment(
                         binding_value_is_contextual(left_value),
@@ -12318,7 +12344,11 @@ retry_pair:
                 continue;
         }
         bool closed_equal = false;
-        if (!undefined_is_wildcard &&
+        /* Closed equality does not decide a space, which matches by what it
+         * holds; the closed-expression decision is never HE's, whose
+         * sessions alone match spaces so, and the ground comparison asks
+         * whether a space is held only where it would decide. */
+        if (!undefined_is_wildcard && !spaces_custom &&
             match_closed_expression_decision_try(
                 left, right, &closed_equal)) {
             if (!closed_equal)
@@ -12326,6 +12356,10 @@ retry_pair:
             continue;
         }
         if (!undefined_is_wildcard &&
+            !(spaces_custom && left != right &&
+              left->kind == ATOM_EXPR && right->kind == ATOM_EXPR &&
+              !atom_has_vars(left) && !atom_has_vars(right) &&
+              (match_holds_space(left) || match_holds_space(right))) &&
             match_finite_ground_equal_try(left, right, &closed_equal)) {
             if (!closed_equal)
                 goto fail;
@@ -12403,6 +12437,13 @@ retry_pair:
                 goto fail;
             }
             continue;
+        }
+        if (spaces_custom && match_space_custom &&
+            (match_space_leaf(left) || match_space_leaf(right))) {
+            bool first = match_space_leaf(left);
+            int found = match_space_custom(first ? left : right, first ? right : left, a);
+            if (!found) goto fail;
+            if (found == 1) continue;
         }
         if (left->kind == ATOM_GROUNDED && right->kind == ATOM_GROUNDED) {
             if (!atom_eq(left, right)) {

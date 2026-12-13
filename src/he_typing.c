@@ -1,4 +1,4 @@
-/* he_typing.c — he-prime diagnostics, refinements, checked type-level
+/* he_typing.c — Prime's typing operations: diagnostics, refinements, checked type-level
  * computation, and typed inhabitation search over the shared HE type engine.
  * See he_typing.h for the frame.  Comments here state constraints only. */
 
@@ -988,7 +988,7 @@ static HeEdge consistency_bind(Arena *arena, Atom *actual, Atom *expected, uint6
 }
 
 /* All term-type inference comes from the native profile-aware HE engine.
- * he-prime keeps only diagnostics, refinements, checked type computation, and
+ * The typing operations keep only diagnostics, refinements, checked type computation, and
  * proof search over those shared results. */
 static bool infer_shared_types_mode(Arena *a, Space *space, Atom *term,
                                     uint64_t *fuel, HeTypeSet *out,

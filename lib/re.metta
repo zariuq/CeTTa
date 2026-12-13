@@ -73,29 +73,21 @@
 ; point, and no class of scalars contains it; malformed bytes are refused.  A
 ; pattern's source is strict UTF-8.
 (= (re:find $pattern $text)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re find ($prepared $text))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re find ($prepared $text))) $value (return $value))))))
 (= (re:captures $pattern $text)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re captures ($prepared $text))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re captures ($prepared $text))) $value (return $value))))))
 (= (re:full-match $pattern $text)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re full-match ($prepared $text))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re full-match ($prepared $text))) $value (return $value))))))
 (= (re:is-match $pattern $text)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re is-match ($prepared $text))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re is-match ($prepared $text))) $value (return $value))))))
 (= (re:find-all $pattern $text)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re find-all ($prepared $text))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re find-all ($prepared $text))) $value (return $value))))))
 (= (re:split $pattern $text)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re split ($prepared $text))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re split ($prepared $text))) $value (return $value))))))
 (= (re:replace-literal $pattern $text $replacement)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re replace-literal ($prepared $text $replacement))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re replace-literal ($prepared $text $replacement))) $value (return $value))))))
 (= (re:replace-template $pattern $text $parts)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re replace-template ($prepared $text $parts))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re replace-template ($prepared $text $parts))) $value (return $value))))))
 ; A selection in TEXT's first END code points from the code point START, MODE
 ; Search, Prefix (a match beginning at START) or Full (one beginning at START
 ; and ending at END), ADVANCE 1 when no answer may be an empty match at START
@@ -103,14 +95,15 @@
 ; points, -1 -1 for a group that took no part, or re:no-match.  Assertions see
 ; the text before START.
 (= (re:find-at $pattern $text $mode $start $end $advance)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re find-at ($prepared $text $mode $start $end $advance))) $value (return $value)))))
+   (function
+     (chain (context-space) $context
+       (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared
+         (chain (eval (__cetta_lib_re find-at ($prepared $text $mode $start $end $advance)))
+           $value (return $value))))))
 (= (re:find-bounded $pattern $text $work)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re find-bounded ($prepared $text $work))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re find-bounded ($prepared $text $work))) $value (return $value))))))
 (= (re:store $pattern)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re store ($prepared))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re store ($prepared))) $value (return $value))))))
 (= (re:restore $bytes)
    (function (chain (eval (__cetta_lib_re restore ($bytes))) $value (return $value))))
 (= (re:close $pattern)
@@ -122,17 +115,14 @@
 (= (re:symbol-query $pattern)
    (re:symbol-query-with $pattern Search))
 (= (re:symbol-query-with $pattern $mode)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re symbol-query ($prepared $mode))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re symbol-query ($prepared $mode))) $value (return $value))))))
 
 ; Tokens identify immutable positions in a retained occurrence stream.
 ; Re-reading one token repeats its value, not the producer's effects.
 (= (re:relation-open $pattern $text)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re relation-open ($prepared $text))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re relation-open ($prepared $text))) $value (return $value))))))
 (= (re:relation-open-at $pattern $text $mode $start)
-   (function (let $prepared (re-internal:prepared $pattern)
-     (chain (eval (__cetta_lib_re relation-open ($prepared $text $mode $start))) $value (return $value)))))
+   (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re relation-open ($prepared $text $mode $start))) $value (return $value))))))
 (= (re:relation-next $token)
    (function (chain (eval (__cetta_lib_re relation-next ($token))) $value (return $value))))
 (= (re:relation-next-bounded $token $work)

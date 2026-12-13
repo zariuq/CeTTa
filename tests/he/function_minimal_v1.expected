@@ -1,0 +1,6 @@
+[3]
+[((Error (early) NoReturn))]
+[((Error (function (if True (return 0) 5)) NoReturn))]
+[((Error (function (chain (+ 1 2) $x $x)) NoReturn))]
+[()]
+[(1 2)]

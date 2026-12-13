@@ -1,0 +1,5 @@
+(: a A)
+(: a A)
+(: f (-> B Ok))
+(= (f $x) called)
+!(f a)

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Check independently versioned HE-prime and Prime lane contracts."""
+"""Check independently versioned HE DTT and Prime lane contracts."""
 
 from __future__ import annotations
 
 import csv
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -43,7 +44,6 @@ def main() -> int:
 
     for row in rows:
         source = row["source"]
-        he = run(binary, "--profile", "he-prime", "--lang", "he", source)
         he_expected_path = row["he_expected"]
         prime_expected_path = row["prime_expected"]
         if he_expected_path == prime_expected_path:
@@ -51,7 +51,12 @@ def main() -> int:
             failures += 1
             continue
 
-        he_golden = expected(he_expected_path)
+        # Proof search and refinement live in Prime. HE's inert reading
+        # of those operations is tested separately in test-profiles.
+        he = he_golden = None
+        if he_expected_path != "-":
+            he = run(binary, "--profile", "he-dtt", "--lang", "he", source)
+            he_golden = expected(he_expected_path)
         prime = run(binary, "--lang", "prime", source)
         prime_golden = expected(prime_expected_path)
 
@@ -61,16 +66,16 @@ def main() -> int:
             ok = ok and he != prime
 
         if ok:
-            print(f"PASS: {row['id']} (independent lane contracts)")
+            print(f"PASS: {row['id']}", "(Prime only)" if he is None else "(independent contracts)")
             passed += 1
         else:
             print(f"FAIL: {row['id']} (independent lane contracts)")
             if he != he_golden:
-                print("  HE-prime output differs from its golden")
+                print("  HE DTT output differs from its golden")
             if prime != prime_golden:
                 print("  Prime output differs from its golden")
             if row["id"] == "language-identity" and he == prime:
-                print("  Prime-only judgments collapsed into the HE-prime lane")
+                print("  Prime-only judgments collapsed into the HE DTT lane")
             failures += 1
 
     if not identity_boundary_seen:
@@ -85,14 +90,16 @@ def main() -> int:
         stderr=subprocess.STDOUT,
         check=False,
     ).stdout
-    if "--profile he-prime" in make_plan:
-        print("FAIL: normative test-prime target invokes the HE-prime profile")
+    # The reader suite also asks PeTTa to reject an HE profile. Only an
+    # actual HE invocation would make HE responsible for a Prime judgment.
+    if re.search(r"--lang he --profile he-dtt\b|--profile he-dtt --lang he\b", make_plan):
+        print("FAIL: normative test-prime target invokes the HE DTT profile")
         failures += 1
     else:
         print("PASS: normative test-prime target is --lang prime only")
         passed += 1
 
-    print(f"Prime/HE-prime ownership gate: {passed} passed, {failures} failed")
+    print(f"Prime/HE DTT ownership gate: {passed} passed, {failures} failed")
     return 1 if failures else 0
 
 

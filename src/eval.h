@@ -270,6 +270,8 @@ void eval_set_default_fuel(int fuel);
 int eval_get_default_fuel(void);
 int eval_current_effective_fuel_limit(void);
 bool eval_current_prefer_rationals(void);
+bool eval_current_profile_enables_cetta_extensions(void) __attribute__((weak));
+
 bool eval_current_uses_rust_he_compat_semantics(void);
 bool eval_current_builtin_allowed(const char *name) __attribute__((weak));
 /* Whether HEAD's name has a builtin policy, which lists the profiles that
@@ -366,6 +368,12 @@ bool eval_petta_visit_function_heads(
    allocated and must be freed by the caller; atoms live in `a`. */
 uint32_t eval_get_atom_types_profiled(Space *s, Arena *a, Atom *atom,
                                       Atom ***out_types);
+/* Whether a symbol or expression may require a declared or tuple
+ * typing beyond the operand kinds the machine can decide. */
+bool eval_he_value_typed(Space *space, Atom *value);
+/* An equality needs the full HE check when a declaration or tuple
+ * typing on one side could exclude the other. */
+bool eval_he_equality_needs_check(Space *space, Atom *left, Atom *right);
 /* The same profile-aware judgment without publishing the subject or result in
    the persistent memo.  Use for nursery-owned machine values whose identities
    are intentionally shorter-lived than the evaluation episode. */
@@ -491,6 +499,14 @@ bool eval_visit_lexical_free_variables(
 void metta_eval(Space *s, Arena *a, Atom *type, Atom *atom, int fuel, ResultSet *rs);
 /* Evaluate through the same engine as metta_eval while also reporting whether
    the returned frontier is complete for the supplied resource bound. */
+/* he-dtt under automatic type checking: the errors of a form added to the
+ * program, none when it is typed (or the profile does not check forms). */
+uint32_t eval_he_dtt_added_errors(Space *s, Arena *a, Atom *form,
+                                  ResultSet *errors);
+/* he-dtt under automatic type checking: the errors of a query, none when it
+ * has a valid typing (or the profile does not check queries). */
+uint32_t eval_he_dtt_query_errors(Space *s, Arena *a, Atom *query,
+                                  ResultSet *errors);
 void metta_eval_outcome(Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
                         EvalOutcome *outcome);
 
