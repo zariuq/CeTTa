@@ -2893,13 +2893,14 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
         }
         Atom *codomain = outcome_atom_materialize(a,
             &frame->work.items[frame->path_index]);
-        frame->live[1] = he_call_result_demand(a, codomain, frame->type);
+        Atom *declared = frame->live[0] && is_function_type(frame->live[0])
+            ? frame->live[0]->expr.elems[frame->live[0]->expr.len - 1u] : NULL;
+        frame->live[1] = he_call_result_demand_at(a, declared, codomain,
+                                                  frame->type);
         /* A result type variable which stands for Atom or Expression does
          * not hold the result: the body is evaluated with no result demand,
          * and the meta-type is then demanded of each answer as written,
          * Atom accepting every answer (HE-fixed #1167). */
-        Atom *declared = frame->live[0] && is_function_type(frame->live[0])
-            ? frame->live[0]->expr.elems[frame->live[0]->expr.len - 1u] : NULL;
         frame->answers_as_expression = false;
         if (declared && declared->kind == ATOM_VAR &&
             he_type_variable_evaluates_metatype_arguments()) {

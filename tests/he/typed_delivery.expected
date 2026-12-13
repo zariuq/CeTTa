@@ -1,0 +1,8 @@
+[((Error 42 (BadType Expression Number)))]
+[((Error 42 (BadType Expression Number)))]
+[()]
+[((Error "s" (BadType Expression String)))]
+[(42)]
+[((foo 1))]
+[(foo)]
+[((Error 42 (BadType Symbol Number)))]

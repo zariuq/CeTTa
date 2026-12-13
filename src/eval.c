@@ -53424,6 +53424,19 @@ static Atom *he_call_result_demand(Arena *a, Atom *codomain, Atom *expected) {
     return he_type_result_demand(a, codomain);
 }
 
+/* The same demand for a codomain a call's argument types have instantiated.
+ * Only Expression written in the function type holds the result unchecked.
+ * A type variable that an argument's type binds to Expression demands an
+ * expression like any other type: Rust HE checks the result at the bound
+ * type, so (f e) with (: f (-> $t $t)) and (: e Expression) rejects 42. */
+static Atom *he_call_result_demand_at(Arena *a, Atom *written, Atom *instantiated,
+                                      Atom *expected) {
+    if (written && atom_is_symbol_id(instantiated, g_builtin_syms.expression) &&
+        !atom_is_symbol_id(written, g_builtin_syms.expression))
+        return instantiated;
+    return he_call_result_demand(a, instantiated, expected);
+}
+
 static __attribute__((noinline)) bool
 handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                 const Bindings *current_env,
@@ -53755,8 +53768,11 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                          ? applicable_paths.len : contracts.len);
                      contract_index++) {
                     Atom *ret_type = correlate_he_contracts
-                        ? he_call_result_demand(a, outcome_atom_materialize(
-                            a, &applicable_paths.items[contract_index]), etype)
+                        ? he_call_result_demand_at(a,
+                            get_function_ret_type(fresh_ft),
+                            outcome_atom_materialize(
+                                a, &applicable_paths.items[contract_index]),
+                            etype)
                         : contracts.items[contract_index];
                     bool single_contract = correlate_he_contracts
                         ? applicable_paths.len == 1u : contracts.len == 1u;
