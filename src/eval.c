@@ -16186,9 +16186,14 @@ static void outcome_set_add_prefixed(Arena *a, OutcomeSet *os, Atom *atom,
                                      const Bindings *env,
                                      const Bindings *outer,
                                      bool preserve_bindings);
+static bool type_cast_in_view(Space *s, Arena *a, Atom *atom,
+                              Atom *expectedType, const Bindings *prefix,
+                              OutcomeSet *outcomes, bool application);
 static bool type_cast_outcomes(Space *s, Arena *a, Atom *atom,
                                Atom *expectedType, const Bindings *prefix,
-                               OutcomeSet *outcomes);
+                               OutcomeSet *outcomes) {
+    return type_cast_in_view(s, a, atom, expectedType, prefix, outcomes, false);
+}
 
 /* HE-compat minimal case. The scrutinee is captured once. Each occurrence
  * publishes its first substituted branch with the bindings that produced it.
@@ -16318,8 +16323,14 @@ static bool he_inert_result_cast(Space *s, Arena *a, Atom *declared_type,
         return false;
     OutcomeSet cast;
     outcome_set_init(&cast);
-    bool handled = type_cast_outcomes(s, a, result, declared_type,
-                                      &seed->env, &cast);
+    /* This fast path can finish a constructor invocable by its own
+     * signature. A row that repeats that range is not a second invocation.
+     * Completed tuple values still observe every independent typing. */
+    SymbolId head = atom_head_symbol_id(result);
+    bool application = head != SYMBOL_ID_NONE && !atom_is_he_evaluated(result) &&
+        he_head_function_typed(s, head);
+    bool handled = type_cast_in_view(s, a, result, declared_type,
+                                     &seed->env, &cast, application);
     for (CettaCount i = 0u; i < cast.len; i++)
         outcome_set_add_prefixed_outcome(a, outcomes, &cast.items[i],
                                          NULL, preserve_bindings);
@@ -31934,12 +31945,11 @@ static bool he_dtt_type_cast_match(Space *s, Arena *a, Atom *actual,
  * variables untyped, and compares its types up to conversion. Its
  * enumeration is lazy: the first matching type answers, and an enumeration
  * the bound leaves unfinished answers by its error once its types are
- * exhausted. HE checks an expression value by interpreting it, through its
- * head's function types, so only its application typings are candidates;
- * that view of its types is never cached. */
+ * exhausted. Only a selected application restricts the result to the
+ * head's declared ranges. Neither expression view is cached. */
 static __attribute__((noinline)) bool he_dtt_type_cast_outcomes(
     Space *s, Arena *a, Atom *atom, Atom *expectedType, const Bindings *prefix,
-    OutcomeSet *outcomes) {
+    OutcomeSet *outcomes, bool application) {
     __attribute__((cleanup(eval_gc_root_frame_leave)))
     EvalGcRootFrame type_cast_root = {0};
     eval_gc_root_frame_enter_type_cast_continuation(
@@ -31953,9 +31963,7 @@ static __attribute__((noinline)) bool he_dtt_type_cast_outcomes(
     for (;;) {
         uint32_t depth = space_he_dtt_set_type_depth(bound);
         bool values = space_he_dtt_value_typing(true);
-        /* A value cast observes all valid typings. Restricting this to
-         * application ranges loses mixed heads and explicit rows. */
-        bool view = expression ? space_he_dtt_set_applications(false) : false;
+        bool view = expression ? space_he_dtt_set_applications(application) : false;
         space_he_dtt_unfinished_reset();
         uint32_t ntypes = !any_type && prime_runtime_classifier_changed(s)
             ? prime_runtime_classify(s, a, atom, &types)
@@ -32032,18 +32040,20 @@ static uint32_t he_value_types(Space *s, Arena *a, Atom *value, Atom ***types) {
     return eval_get_atom_types_profiled(s, a, value, types);
 }
 
-static bool type_cast_outcomes(Space *s, Arena *a, Atom *atom,
-                               Atom *expectedType, const Bindings *prefix,
-                               OutcomeSet *outcomes) {
+static bool type_cast_in_view(Space *s, Arena *a, Atom *atom,
+                              Atom *expectedType, const Bindings *prefix,
+                              OutcomeSet *outcomes, bool application) {
     if (eval_he_dtt_active())
-        return he_dtt_type_cast_outcomes(s, a, atom, expectedType, prefix, outcomes);
+        return he_dtt_type_cast_outcomes(s, a, atom, expectedType, prefix, outcomes, application);
     __attribute__((cleanup(eval_gc_root_frame_leave)))
     EvalGcRootFrame type_cast_root = {0};
     eval_gc_root_frame_enter_type_cast_continuation(
         &type_cast_root, &atom, &expectedType);
     Atom **types;
     uint32_t ntypes;
-    if (eval_current_language_id() == CETTA_LANGUAGE_HE)
+    if (application)
+        ntypes = eval_get_atom_types_profiled(s, a, atom, &types);
+    else if (eval_current_language_id() == CETTA_LANGUAGE_HE)
         ntypes = he_value_types(s, a, atom, &types);
     else if (atom_is_meta_type(expectedType) ||
              atom_is_symbol_id(expectedType, g_builtin_syms.undefined_type))
