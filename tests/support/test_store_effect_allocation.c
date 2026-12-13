@@ -9,6 +9,48 @@
 
 static bool refuse_allocation;
 static bool refuse_fallible_allocation;
+static Space *refuse_growth;
+
+void *__real_cetta_realloc(void *ptr, size_t bytes);
+void *__wrap_cetta_realloc(void *ptr, size_t bytes) {
+    Space *s = refuse_growth;
+    if (s && s->native.len == s->native.cap && ptr == s->native.atom_ids &&
+        bytes == (size_t)s->native.cap * 2u * (s->native.atom_id_width_bits / 8u)) {
+        refuse_growth = NULL;
+        return NULL;
+    }
+    return __real_cetta_realloc(ptr, bytes);
+}
+
+static void check_declaration_replay(SpaceKind kind, TermUniverse *u, Arena *a) {
+    Space s;
+    space_init_with_universe(&s, u);
+    s.kind = kind;
+    space_set_strict(&s, space_kind_plans[kind].strict);
+    space_add_atom_id(&s, tu_intern_int(u, 0));
+    CettaCount cap = s.native.cap;
+    assert(cap >= 2u && cap <= 1024u);
+    for (CettaIndex i = 1u; i + 1u < cap; i++)
+        space_add_atom_id(&s, tu_intern_int(u, (int64_t)i));
+    assert(s.native.len == cap - 1u);
+    AtomId declarations[3];
+    for (size_t i = 0u; i < 3u; i++) {
+        Atom *items[] = {atom_symbol(a, ":"), atom_int(a, (int64_t)i), atom_symbol(a, "ReplayType")};
+        declarations[i] = term_universe_store_atom_id(u, NULL, atom_expr(a, items, 3u));
+        assert(declarations[i] != CETTA_ATOM_ID_NONE);
+    }
+    refuse_growth = &s;
+    assert(!space_add_atom_ids_batch(&s, declarations, 3u));
+    assert(!refuse_growth && space_length64(&s) == cap);
+    for (CettaIndex i = 0u; i + 1u < cap; i++)
+        assert(space_get_atom_id_at64(&s, i) == tu_intern_int(u, (int64_t)i));
+    assert(space_get_atom_id_at64(&s, cap - 1u) == declarations[0]);
+    assert(space_add_atom_ids_batch(&s, declarations + 1, 2u));
+    assert(space_length64(&s) == cap + 2u);
+    for (size_t i = 0u; i < 3u; i++)
+        assert(space_get_atom_id_at64(&s, cap - 1u + i) == declarations[i]);
+    space_free(&s);
+}
 
 void *__real_cetta_fallible_malloc(size_t bytes);
 void *__wrap_cetta_fallible_malloc(size_t bytes) {
@@ -41,6 +83,8 @@ int main(void) {
     TermUniverse universe;
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &persistent);
+    check_declaration_replay(SPACE_KIND_ATOM, &universe, &scratch);
+    check_declaration_replay(SPACE_KIND_SET, &universe, &scratch);
     Space space;
     space_init_with_universe(&space, &universe);
     Atom *a_atom = atom_symbol(&scratch, "store-effect-allocation-a");

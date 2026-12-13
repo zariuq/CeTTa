@@ -1,0 +1,163 @@
+Module ArgumentMaps {
+  Theory Data() {
+    Types { T; Hue; Scope; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      Red . |- "red" : Hue;
+      Wrap . x:T |- "wrap" x : T;
+      Fork . x:T, y:T |- "fork" x y : T;
+      Box . ^v.f:[T -> T] |- "box" f : Scope;
+    }
+  }
+
+  Theory StepOnly() {
+    Data()
+    Rewrites { Change . |- (A) ~> (B); }
+  }
+  Theory Two() {
+    Data()
+    Rewrites { First . |- (A) ~> (C); Second . |- (C) ~> (B); }
+  }
+  Theory Branch() {
+    StepOnly()
+    Rewrites { Another . |- (A) ~> (C); }
+  }
+  Theory Outside() {
+    StepOnly()
+    Rewrites { Elsewhere . |- (C) ~> (A); }
+  }
+  Theory Alias() {
+    Data()
+    Equations { Equal . |- (A) = (B); }
+  }
+  Theory Returning() {
+    Alias()
+    Rewrites { Leave . |- (A) ~> (C); ComeBack . |- (C) ~> (A); }
+  }
+  Theory Immediate() {
+    StepOnly()
+    Judgments { seen(T) ~> (T); under(Scope) ~> (Scope); }
+  }
+  Theory Later() {
+    Two()
+    Judgments { seen(T) ~> (T); under(Scope) ~> (Scope); }
+  }
+  Theory Written() {
+    StepOnly()
+    Judgments { seen(T,T); under(Scope,Scope); }
+  }
+
+  Theory Framed() {
+    Immediate()
+    Rewrites {
+      Below : if P ~> Q then "Wrap"(P) ~> "Wrap"(Q);
+      Open : if P ~> Q then "Box"(^.P) ~> "Box"(^.Q);
+    }
+  }
+  Theory Below() {
+    Immediate()
+    Rewrites { Lower : if p ~> q then "Wrap"(p) ~> "Wrap"(q); }
+  }
+  Theory LeftPlace() {
+    Immediate()
+    Rewrites { Left : if p ~> q then "Fork"(p,z) ~> "Fork"(q,z); }
+  }
+  Theory RightPlace() {
+    Immediate()
+    Rewrites { Right : if p ~> q then "Fork"(z,p) ~> "Fork"(z,q); }
+  }
+  Theory Derived() {
+    Immediate()
+    Rewrites {
+      Twice : if P ~> Q, P ~> Q then "Wrap"(P) ~> "Wrap"(Q);
+    }
+  }
+  Theory OpenBody() {
+    Framed()
+    Rewrites { Left : if p ~> q then "Fork"(p,z) ~> "Fork"(q,z); }
+  }
+  Theory DerivedBody() {
+    LeftPlace()
+    Rewrites {
+      Lower : if p ~> q then "Wrap"(p) ~> "Wrap"(q);
+      TwiceBody : if p ~> q, p ~> q then "Box"(^.p) ~> "Box"(^.q);
+    }
+  }
+  Theory Source() {
+    Data()
+    Judgments {
+      pair(T) -> (Hue);
+      saved(T,Hue);
+      local(T,Hue);
+    }
+    Inferences {
+      Seed . |- pair((A),(Red));
+      Use . x:T, y:Hue | pair(x,y) |- saved(x,y);
+      Open . x:T, y:Hue | with pair(x,y) in {saved(x,y)} |- local(x,y);
+    }
+  }
+  Theory Target() {
+    Data()
+    Judgments {
+      put(Hue,T);
+      got(Hue) -> (T);
+      branch(Hue,T);
+    }
+    Inferences {
+      PutSeed . |- put((Red),(Wrap (A)));
+      Get . x:T, y:Hue | put(y,(Wrap x)) |- got(y,x);
+      Branch . x:T, y:Hue | with put(y,(Wrap x)) in {got(y,x)} |- branch(y,x);
+    }
+  }
+  Theory BinderSource() {
+    Data()
+    Judgments { hold(T); inside(T); }
+    Inferences {
+      Hold . x:T |- hold(x);
+      Introduce . x:T | fresh z:T in {with hold(z) in {hold(x)}} |- inside(x);
+    }
+  }
+  Theory BinderTarget() {
+    Data()
+    Judgments { bind(Scope); has(T,Scope); }
+    Inferences {
+      Bind . x:T |- bind((Box ^b.(Fork b x)));
+      Has . x:T |
+        fresh w:T in {with bind((Box ^b.(Fork b w))) in {bind((Box ^v.(Fork v x)))}}
+        |- has(x,(Box ^z.(Fork z x)));
+    }
+  }
+  Theory Questions() {
+    Data()
+    Judgments { joint(T,T); }
+  }
+  Theory Answers() {
+    Data()
+    Judgments { result(T,T); }
+  }
+
+  Theory Indexed() {
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (n : Nat) : Nat;
+      }
+      TagValue parameters () indices (n : Nat) : Type {
+        Tag (n : Nat) : TagValue n;
+      }
+    }
+  }
+  Theory Mark() {
+    Indexed()
+    Judgments { mark[n : Nat] -> [v : TagValue n]; }
+    Inferences { Make[n : Nat] |- mark(n, "Tag"(n)); }
+  }
+  Theory View() {
+    Indexed()
+    Judgments { view[k : Nat] -> [t : TagValue k]; }
+    Inferences { Show[k : Nat] |- view(k, "Tag"(k)); }
+  }
+  theory Source()
+}

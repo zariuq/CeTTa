@@ -1,6 +1,9 @@
 #include "tcalc_context.h"
 #include "tcalc_collection.h"
 #include "tcalc_syntax.h"
+#include "tcalc_pool.h"
+#include "tcalc_scoped.h"
+#include "tcalc_ref.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -10,6 +13,7 @@ typedef struct {
     const TcTerm *atoms;
     size_t count, imports;
     uint64_t revision;
+    bool edit_on_import;
 } ReadSource;
 
 static size_t read_size(void *store) { return ((ReadSource *)store)->count; }
@@ -21,8 +25,117 @@ static TcStoreStatus read_import(void *store, TcDecideScope *scope, TcTerms *ter
     ReadSource *source = store;
     assert(occurrence < source->count);
     ++source->imports;
+    if (source->edit_on_import) ++source->revision;
     *out = source->atoms[occurrence];
     return TC_STORE_READY;
+}
+
+/* Each proof cites the ordinal in the complete entry order. The three
+ * copies before the first hit consume three work units even on a reread. */
+static uint64_t read_copies(void *store, TcOccurrence at) {
+    (void)store;
+    return at == 0 ? 3 : at == 2 ? 2 : 1;
+}
+
+static void check_read_ordinals(void) {
+    const char *text =
+        "(Noise a) (Noise b) (Seed A) (Noise c) (Seed B)\n"
+        "(mode ask (in) (out $x))\n"
+        "(infer one (read (Seed $x)) --- (ask $x))\n"
+        "(infer two (read (Seed $x)) --- (ask $x))\n"
+        "(query ask)\n";
+    TcTerms *terms = tc_terms_new();
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &declarations, &error);
+    assert(program && declarations.judgments);
+    ReadSource source = {0};
+    source.atoms = tc_program_atoms(program, &source.count);
+    assert(source.count == 5);
+    TcJudgmentStore host = {
+        .ops = {.store = &source, .import = read_import, .copies = read_copies},
+        .size = read_size, .revision = read_revision};
+    TcInterpretation how = {.budget = 100};
+    const size_t quanta[] = {1, 2, 7, SIZE_MAX};
+    size_t normal_work = 0;
+    for (unsigned route = 0; route <= 1; ++route) {
+        host.stable_imports = route;
+        for (size_t q = 0; q < sizeof(quanta) / sizeof(*quanta); ++q) {
+            source.imports = 0;
+            TcJudgmentRead *cursor = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+            assert(cursor);
+            TcJudgmentResult result;
+            assert(!tc_judgment_read_result(cursor, &result));
+            TcJudgmentReadStatus state;
+            size_t total = 0, used;
+            do {
+                state = tc_judgment_read_advance(cursor, quanta[q], &used);
+                total += used;
+                assert(total <= how.budget);
+            } while (state == TC_JUDGMENT_READ_PAUSED);
+            assert(state == TC_JUDGMENT_READ_FINISHED && tc_judgment_read_result(cursor, &result));
+            assert(result.verdict == TC_JUDGMENT_ANSWERED && result.answers == 2 && result.evidence == 6);
+            const TcOccurrence expected[] = {5, 6, 8, 5, 6, 8};
+            for (size_t i = 0; i < result.evidence; ++i) {
+                TcJudgmentEvidence proof;
+                assert(tc_judgment_read_evidence(cursor, i + 1, &proof));
+                assert(proof.read_count == 1 && proof.reads[0] == expected[i]);
+            }
+            TcJudgmentAnswer first, second;
+            assert(tc_judgment_read_answer(cursor, 0, &first) && first.evidence == 1);
+            assert(tc_judgment_read_answer(cursor, 1, &second) && second.evidence == 3);
+            assert(tc_item(terms, first.arguments, 1) == tc_symbol(terms, "A", 1));
+            assert(tc_item(terms, second.arguments, 1) == tc_symbol(terms, "B", 1));
+            if (!normal_work) normal_work = total;
+            assert(total == normal_work && source.imports == (route ? 5u : 10u));
+            ++source.revision;
+            assert(!tc_judgment_read_answer(cursor, 1, &second));
+            assert(tc_judgment_read_advance(cursor, 99, &used) == TC_JUDGMENT_READ_INVALIDATED && used == 0);
+            tc_judgment_read_close(cursor);
+        }
+    }
+    /* An edit inside an import ends even a single unbounded offer at
+     * exactly the same frontier as a sequence of one-turn offers. */
+    source.edit_on_import = true;
+    size_t frontier = 0;
+    for (size_t q = 0; q < sizeof(quanta) / sizeof(*quanta); ++q) {
+        source.imports = 0;
+        TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+        assert(read);
+        size_t total = 0, used;
+        TcJudgmentReadStatus state;
+        do {
+            state = tc_judgment_read_advance(read, quanta[q], &used);
+            total += used;
+        } while (state == TC_JUDGMENT_READ_PAUSED);
+        if (!q) frontier = total;
+        assert(state == TC_JUDGMENT_READ_INVALIDATED && total == frontier && source.imports == 1);
+        assert(tc_judgment_read_advance(read, SIZE_MAX, &used) == state && used == 0);
+        assert(!tc_judgment_read_result(read, &(TcJudgmentResult){0}));
+        tc_judgment_read_close(read);
+    }
+    source.edit_on_import = false;
+    for (size_t cut = 0; cut <= normal_work; ++cut) {
+        how.budget = cut;
+        TcJudgmentResult plain = {0};
+        size_t plain_work = 0;
+        for (unsigned route = 0; route <= 1; ++route) {
+            host.stable_imports = route;
+            TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+            size_t used;
+            assert(read && tc_judgment_read_advance(read, SIZE_MAX, &used) == TC_JUDGMENT_READ_FINISHED);
+            TcJudgmentResult result;
+            assert(tc_judgment_read_result(read, &result));
+            assert(used <= cut);
+            assert(result.verdict == (cut < normal_work ? TC_JUDGMENT_INCOMPLETE : TC_JUDGMENT_ANSWERED));
+            if (!route) { plain = result; plain_work = used; }
+            assert(plain_work == used && plain.answers == result.answers && plain.evidence == result.evidence);
+            tc_judgment_read_close(read);
+        }
+    }
+    tc_judgments_free(declarations.judgments);
+    tc_program_free(program);
+    tc_terms_free(terms);
 }
 
 static void check_judgment_slices(void) {
@@ -345,7 +458,135 @@ static void check_refused(const char *text, const char *reason) {
     tc_terms_free(terms);
 }
 
+static void check_projection_lifetime(void) {
+    TcTerms *terms = tc_terms_new();
+    tr_ctx *context = tr_ctx_new(), *other = tr_ctx_new();
+    TcScopedProjection projection = {0};
+    TcTerm first = tc_symbol(terms, "First", 5);
+    assert(tc_scoped_project(terms, context, first, &projection) == tr_const(context, "First"));
+    assert(tc_scoped_project(terms, other, first, &projection) == TR_NONE);
+    for (int i = 0; i < 128; ++i) {
+        TcTerm value = tc_integer(terms, i);
+        assert(tc_scoped_project(terms, context, value, &projection) == tr_code(context, i));
+    }
+    assert(tc_terms_collect(terms, 1, NULL, 0));
+    TcTerm second = tc_symbol(terms, "Second", 6);
+    assert(second == first);
+    assert(tc_scoped_project(terms, context, second, &projection) == tr_const(context, "Second"));
+    free(projection.items);
+    tr_ctx_free(other);
+    tr_ctx_free(context);
+    tc_terms_free(terms);
+}
+
+/* Four semantic results. In particular a cut and an unsupported
+ * intersection are neither negative answers nor evidence of absence. */
+static void check_scoped_verdicts(void) {
+    TcTerms *terms = tc_terms_new();
+    TcTerm zero = tc_integer(terms, 0), one = tc_integer(terms, 1);
+    TcTerm a = tc_binding_form(terms, TC_BINDER_INDEX, &zero, 1);
+    TcTerm b = tc_binding_form(terms, TC_BINDER_INDEX, &one, 1);
+    TcTerm x = tc_unknown(terms, 0), y = tc_unknown(terms, 1);
+    TcTerm targets[] = {a, b, tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){y,b}, 2)};
+    TcTerm call = tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){x,a}, 2);
+    for (unsigned d = 0; d < 2; ++d) {
+        call = tc_binding_form(terms, TC_BINDER_LAMBDA, &call, 1);
+        for (size_t i = 0; i < 3; ++i)
+            targets[i] = tc_binding_form(terms, TC_BINDER_LAMBDA, &targets[i], 1);
+    }
+    const TcScopedVerdict expected[] = {TC_SCOPED_ADMITTED, TC_SCOPED_REFUSED, TC_SCOPED_UNDECIDED};
+    for (size_t i = 0; i < 3; ++i) {
+        uint32_t total = 2;
+        uint64_t fuel = 32;
+        TcTerm values[2] = {0,0};
+        assert(tc_scoped_request(terms, TC_SCOPED_SOLVE, call, targets[i], 2, values,
+                                 &total, &fuel) == expected[i]);
+    }
+    for (uint64_t cut = 0; cut < 3; ++cut) {
+        uint64_t fuel = cut;
+        uint32_t total = 2;
+        TcTerm values[2] = {one,one};
+        assert(tc_scoped_request(terms, TC_SCOPED_SOLVE, call, targets[0], 2, values,
+                                 &total, &fuel) == TC_SCOPED_EXHAUSTED);
+        assert(!fuel && total == 2 && values[0] == one && values[1] == one);
+    }
+    tc_terms_free(terms);
+}
+
+/* A local escaping through a constructor must inherit the outer
+ * variable's level. A sibling that made no such link keeps its level. */
+static void check_name_levels(void) {
+    tr_ctx *ctx = tr_ctx_new();
+    tr_state *s = tr_state_new(ctx);
+    tr_state_set_backend(s, TR_BACKEND_C);
+    tr_term vars[2];
+    tr_result opened = {.locals = vars};
+    const uint32_t levels[] = {0, 2}, names[] = {1};
+    tr_firing_ext scope = {.local_levels = levels, .fresh_levels = names};
+    tr_firing open = {.locals = 2, .fresh = 1};
+    assert(tr_fire_ext(s, &open, &scope, &opened) == TR_ADMITTED);
+    assert(tr_vars(s) == 2 && tr_names(s) == 1);
+    tr_state *branch = tr_state_fork_frame(s);
+    tr_term box = tr_app(ctx, tr_symbol(ctx, "Box", 1), &vars[1]);
+    tr_eq link = {vars[0], box};
+    tr_firing tell = {.tells = &link, .ntells = 1};
+    assert(tr_fire(branch, &tell, NULL) == TR_ADMITTED);
+    /* Lowering can give the variable a fresh representative. Ask
+     * about that representative, retaining the original occurrence. */
+    tr_term lowered = TR_NONE;
+    assert(tr_resolve_checked(branch, vars[1], &lowered) == TR_ADMITTED);
+    assert(tr_term_kind(ctx, lowered) == TR_VAR);
+    assert(tr_state_var_level(branch, tr_term_index(ctx, lowered)) == 0);
+    assert(tr_state_var_level(s, tr_term_index(ctx, vars[1])) == 2);
+    link = (tr_eq){vars[1], tr_name(ctx, 0)};
+    uint64_t before = tr_state_revision(branch);
+    assert(tr_fire(branch, &tell, NULL) == TR_REFUSED);
+    assert(tr_state_revision(branch) == before && !tr_bound(branch, tr_term_index(ctx, lowered)));
+    assert(tr_fire(s, &tell, NULL) == TR_ADMITTED);
+    tr_state_free(branch);
+    tr_state_free(s);
+    tr_ctx_free(ctx);
+}
+
+/* Delayed apartness follows variable aliases. A contradictory final
+ * binding must leave the entire history available to another branch. */
+static void check_residuals(void) {
+    tr_ctx *ctx = tr_ctx_new();
+    for (uint32_t count = 2; count <= 64; count *= 2) {
+        tr_state *s = tr_state_new(ctx);
+        tr_state_set_backend(s, TR_BACKEND_C);
+        tr_term vars[64], red = tr_const(ctx, "red"), blue = tr_const(ctx, "blue");
+        tr_result output = {.locals = vars};
+        tr_firing declare = {.locals = count};
+        assert(tr_fire(s, &declare, &output) == TR_ADMITTED);
+        tr_eq forbid = {vars[count - 1], red};
+        assert(tr_fire(s, &(tr_firing){.apart = &forbid, .napart = 1}, NULL) == TR_ADMITTED);
+        for (uint32_t i = count - 1; i; --i) {
+            tr_eq link = {vars[i], vars[i - 1]};
+            assert(tr_fire(s, &(tr_firing){.tells = &link, .ntells = 1}, NULL) == TR_ADMITTED);
+        }
+        tr_state *branch = tr_state_fork_frame(s);
+        tr_eq set = {vars[0], red};
+        tr_firing tell = {.tells = &set, .ntells = 1};
+        uint64_t before = tr_state_revision(branch);
+        assert(tr_fire(branch, &tell, NULL) == TR_REFUSED);
+        assert(tr_state_revision(branch) == before && tr_state_equal(s, branch));
+        set.right = blue;
+        assert(tr_fire(branch, &tell, NULL) == TR_ADMITTED);
+        assert(tr_state_revision(branch) == before + 1 && !tr_apart_count(branch));
+        assert(tr_apart_count(s) == 1 && !tr_bound(s, 0));
+        tr_state_free(branch);
+        tr_state_free(s);
+    }
+    tr_ctx_free(ctx);
+}
+
 int main(void) {
+    check_projection_lifetime();
+    check_scoped_verdicts();
+    check_residuals();
+    check_name_levels();
+    check_read_ordinals();
     check_suggested_values();
     check_judgment_slice_with_lemma();
     check_judgment_formation();

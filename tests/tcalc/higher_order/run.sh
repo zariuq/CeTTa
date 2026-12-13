@@ -115,6 +115,31 @@ test "$(printf '%s\n' "$result" | grep -c '^(evidence [0-9][0-9]* select-repeate
 printf '%s\n' "$result" | grep -Fxq '(evidence 3 select-repeated (parents) (member-read 0 1 (Many A A) A) (member-read 1 0 (Many A A) A))'
 test "$(printf '%s\n' "$result" | grep -c '^(evidence [0-9][0-9]* select-class ')" -eq 2
 printf '%s\n' "$result" | grep -Fxq '(answer read-under (arguments (lam (Pair ^0 A))) (evidence 1))'
+# An unresolved operand may have an instance. A derivation can offer one,
+# but a negative premise cannot publish on the strength of missing evidence.
+expected='(queried possible undecided)
+(queried possible answered)
+(queried missing undecided)
+(fired submit undecided)
+(queried seen refused)
+(queried missing undecided)
+(fired submit undecided)
+(queried possible answered)
+(queried missing refused)
+(fired submit refused)
+(queried missing answered)
+(published (Result Other))
+(fired submit published)
+(queried seen answered)'
+guard_observations() {
+    sed -n '/^(queried /p; /^(fired /p; /^(published /p'
+}
+result=$("$cetta" --lang tcalc --space-engine native "$fixtures/guard_scope.tcalc")
+test "$(printf '%s\n' "$result" | guard_observations)" = "$expected"
+if [ "$#" -eq 2 ]; then
+    result=$("$2" "$fixtures/guard_scope.tcalc")
+    test "$(printf '%s\n' "$result" | guard_observations)" = "$expected"
+fi
 result=$("$cetta" --lang tcalc --space-engine native "$fixtures/borrowed_read.tcalc")
 expected='(queried seeds answered)
 (queried missing refused)
@@ -134,4 +159,5 @@ test "$(printf '%s\n' "$result" | sed -n '/^(answer picked /p')" = "$answers"
 if [ "$#" -eq 2 ]; then
     test "$result" = "$("$2" "$fixtures/borrowed_read.tcalc")"
 fi
+python3 -B "$fixtures/../check_scope_replay.py" "$@"
 printf '%s\n' 'Higher-order matching, scoped returns and proof refusal passed.'

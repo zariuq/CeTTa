@@ -138,7 +138,8 @@ struct SpaceMapIndex {
     SpaceMapEntry *slots;
     size_t mask;
     CettaCount count;
-    bool places_current;
+    AtomId *open_keys;
+    size_t open_count, open_capacity;
 };
 
 SpaceMapIndex *space_map_index_new(uint64_t universe_id) {
@@ -147,25 +148,25 @@ SpaceMapIndex *space_map_index_new(uint64_t universe_id) {
         return NULL;
     m->universe_id = universe_id;
     m->shaped = true;
-    m->places_current = true;
     return m;
 }
 
 void space_map_index_free(SpaceMapIndex *m) {
     if (!m)
         return;
+    free(m->open_keys);
     free(m->slots);
     free(m);
 }
 
 void space_map_index_reset(SpaceMapIndex *m) {
+    m->open_count = 0u;
     free(m->slots);
     m->slots = NULL;
     m->mask = 0u;
     m->count = 0u;
     m->shaped = true;
     m->shape = NULL;
-    m->places_current = true;
 }
 
 void space_map_index_begin_table(SpaceMapIndex *m) {
@@ -235,16 +236,47 @@ static bool space_map_grow(SpaceMapIndex *m) {
     return true;
 }
 
-bool space_map_index_put(SpaceMapIndex *m, AtomId key, AtomId atom,
-                         CettaIndex pos) {
-    SpaceMapEntry *e = space_map_slot(m, key);
-    if (e) {
-        e->atom = atom;
-        e->pos = pos;
+const AtomId *space_map_index_open_keys(const SpaceMapIndex *m, size_t *count) {
+    *count = m->open_count;
+    return m->open_keys;
+}
+
+static bool space_map_record_open_key(SpaceMapIndex *m, AtomId key) {
+    if (m->open_count == m->open_capacity) {
+        if (m->open_capacity > SIZE_MAX / 2u / sizeof(*m->open_keys))
+            return false;
+        size_t capacity = m->open_capacity ? m->open_capacity * 2u : 4u;
+        AtomId *keys = realloc(m->open_keys, capacity * sizeof(*keys));
+        if (!keys)
+            return false;
+        m->open_keys = keys;
+        m->open_capacity = capacity;
+    }
+    m->open_keys[m->open_count++] = key;
+    return true;
+}
+
+bool space_map_index_append(SpaceMapIndex *m, const TermUniverse *universe,
+                            AtomId key, AtomId atom, CettaIndex pos) {
+    if (m->shaped) {
+        AtomKind kind = tu_kind(universe, key);
+        bool named = kind == ATOM_SYMBOL ||
+                     (kind == ATOM_GROUNDED && tu_ground_kind(universe, key) == GV_STRING);
+        uint32_t arity = m->shape ? m->shape->arity : 0u;
+        const SpaceMapShape *child = named && pos == arity
+            ? space_map_shape_child(m->universe_id, m->shape, key) : NULL;
+        if (!child)
+            return false;
+        m->shape = child;
         return true;
     }
     if ((!m->slots || (m->count + 1u) * 4u > (m->mask + 1u) * 3u) &&
         !space_map_grow(m))
+        return false;
+    /* A variable in the value alone does not affect the key. A carrier
+     * can unify by the shape it denotes, including at the atom root. */
+    if ((tu_has_vars(universe, key) || tu_is_carrier(universe, key) ||
+         tu_is_carrier(universe, atom)) && !space_map_record_open_key(m, key))
         return false;
     size_t at = space_map_home(m, key);
     while (m->slots[at].key != CETTA_ATOM_ID_NONE)
@@ -252,21 +284,6 @@ bool space_map_index_put(SpaceMapIndex *m, AtomId key, AtomId atom,
     m->slots[at] = (SpaceMapEntry){key, atom, pos};
     m->count++;
     return true;
-}
-
-bool space_map_index_append(SpaceMapIndex *m, AtomId key, bool named,
-                            AtomId atom, CettaIndex pos) {
-    if (m->shaped) {
-        uint32_t arity = m->shape ? m->shape->arity : 0u;
-        const SpaceMapShape *child =
-            named && pos == arity
-                ? space_map_shape_child(m->universe_id, m->shape, key) : NULL;
-        if (!child)
-            return false;
-        m->shape = child;
-        return true;
-    }
-    return space_map_index_put(m, key, atom, pos);
 }
 
 void space_map_index_replace(SpaceMapIndex *m, AtomId key, AtomId atom) {
@@ -280,7 +297,6 @@ void space_map_index_replace(SpaceMapIndex *m, AtomId key, AtomId atom) {
 bool space_map_index_remove(SpaceMapIndex *m, AtomId key, AtomId atom) {
     if (m->shaped)
         return false;
-    m->places_current = false;
     if (!m->slots)
         return true;
     size_t at = space_map_home(m, key);
@@ -292,6 +308,14 @@ bool space_map_index_remove(SpaceMapIndex *m, AtomId key, AtomId atom) {
     }
     if (m->slots[at].atom != atom)
         return true;
+    for (size_t i = 0; i < m->open_count; ++i) {
+        if (m->open_keys[i] == key) {
+            --m->open_count;
+            memmove(m->open_keys + i, m->open_keys + i + 1u,
+                    (m->open_count - i) * sizeof(*m->open_keys));
+            break;
+        }
+    }
     /* Backward-shift deletion keeps every probe sequence unbroken. */
     size_t hole = at;
     for (size_t next = (hole + 1u) & m->mask;
@@ -311,22 +335,10 @@ bool space_map_index_remove(SpaceMapIndex *m, AtomId key, AtomId atom) {
     return true;
 }
 
-bool space_map_index_places_current(const SpaceMapIndex *m) {
-    return m->shaped || m->places_current;
-}
-
-void space_map_index_places_moved(SpaceMapIndex *m) {
-    m->places_current = false;
-}
-
 void space_map_index_note_place(SpaceMapIndex *m, AtomId key, CettaIndex pos) {
     SpaceMapEntry *e = m->shaped ? NULL : space_map_slot(m, key);
     if (e)
         e->pos = pos;
-}
-
-void space_map_index_places_noted(SpaceMapIndex *m) {
-    m->places_current = true;
 }
 
 void space_map_index_visit_keys(const SpaceMapIndex *m,
@@ -407,38 +419,46 @@ static uint64_t space_map_slots_universe_id(const SpaceMapSlots *m) {
 
 /* KEY, which has variables, with its variables renamed by first occurrence
  * (its alpha key's form), stored or looked up. */
-static AtomId space_map_slots_alpha_key(const SpaceMapSlots *m, Atom *key,
+static AtomId space_map_alpha_key(TermUniverse *universe, Atom *key,
                                         bool store) {
     Arena scratch;
     arena_init(&scratch);
     Atom *canonical = term_universe_alpha_canonicalize_atom(&scratch, key);
     AtomId id = !canonical ? CETTA_ATOM_ID_NONE
-        : store ? term_universe_store_atom_id(m->universe, NULL, canonical)
-                : term_universe_lookup_atom_id(m->universe, canonical);
+        : store ? term_universe_store_atom_id(universe, NULL, canonical)
+                : term_universe_lookup_atom_id(universe, canonical);
     arena_free(&scratch);
     return id;
 }
 
-AtomId space_map_slots_store_key(SpaceMapSlots *m, Atom *key) {
+AtomId space_map_store_key(TermUniverse *universe, Atom *key) {
     if (!key)
         return CETTA_ATOM_ID_NONE;
     if (atom_has_vars(key)) {
-        AtomId id = term_universe_store_alpha_key(m->universe, key);
-        return id != CETTA_ATOM_ID_NONE ? id : space_map_slots_alpha_key(m, key, true);
+        AtomId id = term_universe_store_alpha_key(universe, key);
+        return id != CETTA_ATOM_ID_NONE ? id : space_map_alpha_key(universe, key, true);
     }
-    return term_universe_store_atom_id(m->universe, NULL, key);
+    return term_universe_store_atom_id(universe, NULL, key);
 }
 
-AtomId space_map_slots_lookup_key(const SpaceMapSlots *m, Atom *key) {
+AtomId space_map_lookup_key(TermUniverse *universe, Atom *key) {
     if (!key)
         return CETTA_ATOM_ID_NONE;
     if (atom_has_vars(key)) {
         bool declined = false;
-        AtomId id = term_universe_alpha_key_lookup(m->universe, key, &declined);
+        AtomId id = term_universe_alpha_key_lookup(universe, key, &declined);
         return id != CETTA_ATOM_ID_NONE || !declined
-            ? id : space_map_slots_alpha_key(m, key, false);
+            ? id : space_map_alpha_key(universe, key, false);
     }
-    return term_universe_lookup_atom_id(m->universe, key);
+    return term_universe_lookup_atom_id(universe, key);
+}
+
+AtomId space_map_slots_store_key(SpaceMapSlots *m, Atom *key) {
+    return space_map_store_key(m->universe, key);
+}
+
+AtomId space_map_slots_lookup_key(const SpaceMapSlots *m, Atom *key) {
+    return space_map_lookup_key(m->universe, key);
 }
 
 /* KEY's place in the index: the entry holding KEY's position + 1, or the

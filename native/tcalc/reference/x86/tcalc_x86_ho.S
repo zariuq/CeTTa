@@ -1245,6 +1245,9 @@ tcalc_x86_ho_deref:
         movq    %rdi, %rbx                  /* ho */
         movl    %esi, %r12d                 /* t */
         movl    %edx, 0(%rsp)               /* depth */
+#ifdef TCALC_HO_WIDE_INDICES
+        movq    $0, 16(%rsp)                /* [rsp+16]=steps of redexes in this deref */
+#endif
 
 .Lhd_loop:
         movl    %r12d, %eax
@@ -1379,8 +1382,25 @@ tcalc_x86_ho_deref:
         testq   %rax, %rax
         js      .Lhd_ret
         cmpl    %r12d, %eax
+#ifdef TCALC_HO_WIDE_INDICES
+        /* a redex that steps to itself never ends: its steps are exhausted, it is no value
+         * (w11 R6-1, 2026-12-05) */
+        je      .Lhd_steps_out
+#else
         je      .Lhd_done
+#endif
         movl    %eax, %r12d
+#ifdef TCALC_HO_WIDE_INDICES
+        /* each step of a redex counts against the budget, and the steps are bounded, as in the
+         * host's deref (TR_DEREF_STEPS; w11 R5-7, 2026-12-05) */
+        incq    16(%rsp)
+        cmpq    $10000000, 16(%rsp)
+        ja      .Lhd_steps_out
+        movq    %rbx, %rdi
+        call    .Lho_fuel_tick
+        testq   %rax, %rax
+        js      .Lhd_ret
+#endif
         jmp     .Lhd_loop
 
 .Lhd_chk_pair:
@@ -1453,6 +1473,11 @@ tcalc_x86_ho_deref:
 .Lhd_done:
         movl    %r12d, %eax
         jmp     .Lhd_ret
+#ifdef TCALC_HO_WIDE_INDICES
+.Lhd_steps_out:
+        movq    $TC_BUDGET, %rax
+        jmp     .Lhd_ret
+#endif
 .Lhd_scratch:
         movq    $TC_NEED_SCRATCH, %rax
 .Lhd_ret:
@@ -1830,6 +1855,10 @@ tcalc_x86_ho_same:
         leaq    (%rax, %rax, 4), %rcx
         shlq    $3, %rcx
         addq    VM_NODES(%rbx), %rcx
+#ifdef TCALC_HO_WIDE_INDICES
+        cmpb    $KIND_NAME, NODE_KIND(%rcx)  /* a name argument: the host solves the pattern (closing) */
+        je      .Lhmf_host
+#endif
         cmpb    $KIND_BVAR, NODE_KIND(%rcx)
         jne     .Lhmf_no
         movq    NODE_VAL(%rcx), %rax
@@ -1866,6 +1895,10 @@ tcalc_x86_ho_same:
         xorl    %edx, %edx
         xorl    %ecx, %ecx
         jmp     .Lhmf_ret
+#ifdef TCALC_HO_WIDE_INDICES
+.Lhmf_host:
+        movq    $TC_NEEDS_HOST, %rax
+#endif
 .Lhmf_ret_err:
         xorl    %edx, %edx
         xorl    %ecx, %ecx
@@ -2235,7 +2268,7 @@ tcalc_x86_ho_same:
 .Lhpr_bvar:
 #ifdef TCALC_HO_WIDE_INDICES
         cmpl    $0, NODE_VAL+4(%r14)         /* wide free variable renaming goes to C */
-        jne     .Lhpr_host
+        jne     .Lhpr_host_frame
 #endif
         movl    NODE_VAL(%r14), %eax        /* k */
         movl    256(%rsp), %ecx             /* extra */
@@ -2263,7 +2296,7 @@ tcalc_x86_ho_same:
         subl    %esi, %edx
         addl    %ecx, %edx
 #ifdef TCALC_HO_WIDE_INDICES
-        jc      .Lhpr_host
+        jc      .Lhpr_host_frame
 #endif
         movq    %rbx, %rdi
         movl    $KIND_BVAR, %esi
@@ -2277,11 +2310,11 @@ tcalc_x86_ho_same:
         subl    %edx, %eax
         addl    %ecx, %eax
 #ifdef TCALC_HO_WIDE_INDICES
-        jc      .Lhpr_host
+        jc      .Lhpr_host_frame
 #endif
         addl    4(%r12), %eax
 #ifdef TCALC_HO_WIDE_INDICES
-        jc      .Lhpr_host
+        jc      .Lhpr_host_frame
 #endif
         movq    %rbx, %rdi
         movl    $KIND_BVAR, %esi
@@ -2385,7 +2418,7 @@ tcalc_x86_ho_same:
         movl    256(%rsp), %r14d
         addl    0(%r12), %r14d              /* limit = extra + depth */
 #ifdef TCALC_HO_WIDE_INDICES
-        jc      .Lhpr_host
+        jc      .Lhpr_host_frame
 #endif
 .Lhpr_pa_loop:
         cmpl    %r15d, %ebp
@@ -2402,6 +2435,10 @@ tcalc_x86_ho_same:
         leaq    (%rax, %rax, 4), %rcx
         shlq    $3, %rcx
         addq    VM_NODES(%rbx), %rcx
+#ifdef TCALC_HO_WIDE_INDICES
+        cmpb    $KIND_NAME, NODE_KIND(%rcx)  /* a name argument of an inner pattern: the host prunes it */
+        je      .Lhpr_host_frame
+#endif
         cmpb    $KIND_BVAR, NODE_KIND(%rcx)
         jne     .Lhpr_app_normal
         movq    NODE_VAL(%rcx), %rax
@@ -2635,6 +2672,11 @@ tcalc_x86_ho_same:
 .Lhpr_scratch:
         movq    $TC_NEED_SCRATCH, %rax
         jmp     .Lhpr_ret
+#ifdef TCALC_HO_WIDE_INDICES
+.Lhpr_host_frame:                           /* inside the frame: unwind it before answering (w11 R5-1) */
+        movq    $TC_NEEDS_HOST, %rax
+        jmp     .Lhpr_ret
+#endif
 .Lhpr_ret_t:
         movl    %r13d, %eax
         jmp     .Lhpr_ret
@@ -2912,6 +2954,12 @@ tcalc_x86_ho_unify:
 .Lhur_ff_try2:
         testl   %edx, %edx
         jnz     .Lhur_ff_bind2
+#ifdef TCALC_HO_WIDE_INDICES
+        /* V2: two applied unknowns whose spines are not one within the other, an intersection, are
+         * solved by the host (the V1 image's intersection answered where the host does not) */
+        movq    $TC_NEEDS_HOST, %rax
+        jmp     .Lhur_ret
+#endif
 
         /* General intersection W = [y in ys | y in zs], fresh H at min(L1, L2) */
         cmpl    %ebp, %eax

@@ -1,0 +1,35 @@
+Module ScopedEquations {
+  Theory Tests() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      Bind . ^x.p:[T -> T] |- "bind" p : T;
+      Same . x:T, y:T |- "same" x y : T;
+      Twice . x:T, y:T |- "twice" x y : T;
+      Once . x:T |- "once" x : T;
+      Both . ^u.p:[T -> T], ^v.q:[T -> T] |- "both" p q : T;
+      One . ^u.p:[T -> T] |- "one" p : T;
+      Guard . x:T, y:T |- "guard" x y : T;
+      Mark . x:T, y:T |- "mark" x y : T;
+      Two . ^x.p:[T -> T -> T], ^z.q:[T -> T] |- "two" p q : T;
+      Other . ^z.q:[T -> T], ^x.p:[T -> T -> T] |- "other" q p : T;
+      First . ^x.p:[T -> T -> T] |- "first" p : T;
+      Second . ^x.p:[T -> T -> T] |- "second" p : T;
+      Pair . a:T, b:T |- "pair" a b : T;
+      Across . a:T, ^x.p:[T -> T] |- "across" a p : T;
+      Single . a:T |- "single" a : T;
+    }
+    Equations {
+      Diagonal . p:T |- (Twice p p) = (Once p);
+      Bodies . f:T -> T |- (Both ^x.?f[x] ^y.?f[y]) = (One ^z.?f[z]);
+      Permitted . p:T, q:T | (Same p q) ~> p |- (Guard p q) = (Mark p q);
+      After . f:T -> T -> T |- (Two ^x.^y.?f[x,y] ^z.?f[z,z]) = (First ^u.^v.?f[v,u]);
+      Before . f:T -> T -> T |- (Other ^z.?f[z,z] ^x.^y.?f[x,y]) = (Second ^u.^v.?f[v,u]);
+      AcrossDepth . p:T |- (Across p ^w.p) = (Single p);
+    }
+    Rewrites {
+      Agree . x:T |- (Same x x) ~> x;
+    }
+  }
+  theory Tests()
+}

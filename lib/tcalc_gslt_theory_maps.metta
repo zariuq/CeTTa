@@ -285,11 +285,15 @@
 
 (= (gslt:image-open-premise $mode $language $readings $context $operands $family
      (PremiseFrame $scope $hypotheses (proving $direction $a $b $lhs $rhs)))
-   (let* (($relation (if (and (== $mode paths) (== $direction "~>")) "~>*" $direction))
-          ($claim (gslt:write-judgment-proof $language $context $scope $relation $a $b $lhs $rhs)))
-     (if (and (== $scope LNil) (== $hypotheses LNil))
-         (gslt:image-given $family "(prove)" $claim)
-         (gslt:image-parameter $language $readings $context $scope $hypotheses $family $claim))))
+   ; A map can identify two distinct constructors. Its action on
+   ; equation proofs alone cannot transport structural apartness.
+   (if (== $direction "/=")
+       (gslt:bad "an image of apartness requires a separating map" $family)
+       (let* (($relation (if (and (== $mode paths) (== $direction "~>")) "~>*" $direction))
+              ($claim (gslt:write-judgment-proof $language $context $scope $relation $a $b $lhs $rhs)))
+         (if (and (== $scope LNil) (== $hypotheses LNil))
+             (gslt:image-given $family "(prove)" $claim)
+             (gslt:image-parameter $language $readings $context $scope $hypotheses $family $claim)))))
 
 (= (gslt:image-proof-function $language $readings $context $operands $family $scope $hypotheses $head $claim)
    (let* (($formals (gslt:inference-names $context))

@@ -23,6 +23,19 @@ def main():
     library = fixtures.parents[1] / "lib/tcalc_gslt_theory_maps.metta"
     source_path = json.dumps(str(source))
     open_module = f'!(import! &self {json.dumps(str(library))})'
+    # The images of Left and Right coincide. Importing the source's
+    # apartness as an equation proof would justify a false premise.
+    points = json.dumps(str(fixtures / "judgment_apartness.module"))
+    identifies = work / "identify-points.metta"
+    identifies.write_text(open_module + rf'''
+!(gslt:check-transform-map ({points} "Points") ({points} "Points") LNil
+   (interpret (sorts ("Point" "Point") ("Other" "Other"))
+    (operators ("Left" "\"Left\"()") ("Right" "\"Left\"()") ("Outside" "\"Outside\"()"))
+    (judgments ("separate" "separate") ("scoped" "scoped") ("same" "same"))) "")
+''')
+    verdict = run(binary, identifies).splitlines()[-1]
+    assert verdict.startswith('(gslt:refused "an image of apartness requires a separating map" '), verdict
+
     doubling = '''(interpret (sorts ("Even" "Nat"))
        (operators ("Zero" "\\"Nil\\"()") ("Twice" "\\"Step\\"(\\"Step\\"(x))"))
        (judgments ("even" "nat")))'''

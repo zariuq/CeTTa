@@ -55,6 +55,9 @@ typedef struct {
     TcStoreOps ops;
     size_t (*size)(void *store);
     uint64_t (*revision)(void *store);
+    /* At one revision, repeated imports and copy counts are pure and
+     * independent of the client. False preserves callback-by-callback reads. */
+    bool stable_imports;
 } TcJudgmentStore;
 
 typedef struct {
@@ -102,7 +105,8 @@ typedef struct TcJudgmentRead TcJudgmentRead;
 typedef enum {
     TC_JUDGMENT_READ_PAUSED,
     TC_JUDGMENT_READ_FINISHED,
-    TC_JUDGMENT_READ_INVALIDATED
+    TC_JUDGMENT_READ_INVALIDATED,
+    TC_JUDGMENT_READ_FAILED
 } TcJudgmentReadStatus;
 
 /* A parsed read-only query over a captured host revision. The declarations,
@@ -115,6 +119,41 @@ TcJudgmentRead *tc_judgment_read_open(TcJudgments *judgments, TcProgram *program
                                      const TcInterpretation *how, const TcJudgmentStore *host,
                                      size_t query);
 TcJudgmentReadStatus tc_judgment_read_advance(TcJudgmentRead *read, size_t turns, size_t *work_used);
+/* A finished query may have proved answers and still be incomplete.
+ * Indices in the answer vector are zero-based. Evidence ordinals are
+ * one-based and retain the full proof history, including equal replies. */
+typedef enum {
+    TC_JUDGMENT_ANSWERED, TC_JUDGMENT_REFUSED, TC_JUDGMENT_INCOMPLETE,
+    TC_JUDGMENT_UNDECIDED, TC_JUDGMENT_FORMED
+} TcJudgmentVerdict;
+
+typedef struct {
+    TcJudgmentVerdict verdict;
+    size_t answers, evidence;
+} TcJudgmentResult;
+
+typedef struct {
+    TcTerm arguments;
+    size_t evidence;
+} TcJudgmentAnswer;
+
+/* Non-owning links into one finished proof history. Parents and source
+ * occurrences use the same one-based addresses as the authored receipts. */
+typedef struct {
+    const size_t *parents;
+    size_t parent_count;
+    const TcOccurrence *reads;
+    size_t read_count, absence_count;
+    uint32_t first_name, fresh_count;
+    bool assumed;
+} TcJudgmentEvidence;
+
+/* Readback borrows the program's term pool. Recheck live authority on each
+ * observation, including after the last advance. No observation steps search. */
+bool tc_judgment_read_current(const TcJudgmentRead *read);
+bool tc_judgment_read_result(const TcJudgmentRead *read, TcJudgmentResult *result);
+bool tc_judgment_read_answer(const TcJudgmentRead *read, size_t index, TcJudgmentAnswer *answer);
+bool tc_judgment_read_evidence(const TcJudgmentRead *read, size_t ordinal, TcJudgmentEvidence *out);
 bool tc_judgment_read_print(TcJudgmentRead *read, FILE *out);
 void tc_judgment_read_close(TcJudgmentRead *read);
 

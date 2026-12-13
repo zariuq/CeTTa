@@ -6210,9 +6210,13 @@ static AtomId term_universe_lookup_atom_id_borrowed(
             *complete = false;
         return CETTA_ATOM_ID_NONE;
     }
-    AtomId existing_ptr = term_universe_lookup_ptr_id(universe, src);
-    if (existing_ptr != CETTA_ATOM_ID_NONE)
-        return existing_ptr;
+    /* The bounded walk starts immediately after a failed root lookup
+     * under this same lock. Children and unbounded walks start fresh. */
+    if (!shallow || depth) {
+        AtomId existing_ptr = term_universe_lookup_ptr_id(universe, src);
+        if (existing_ptr != CETTA_ATOM_ID_NONE)
+            return existing_ptr;
+    }
     if (src->kind != ATOM_EXPR)
         return term_universe_leaf_id((TermUniverse *)universe, src, false);
     if (depth >= TERM_UNIVERSE_LOOKUP_MAX_DEPTH ||
@@ -7549,9 +7553,8 @@ static AtomId term_universe_lookup_atom_id_locked(const TermUniverse *universe,
     if (complete)
         return shallow_id;
     bool stable = false;
-    AtomId stable_id =
-        term_universe_stable_atom_id_iterative((TermUniverse *)universe, src,
-                                               false, &stable);
+    AtomId stable_id = term_universe_stable_atom_id_after_root_miss(
+        (TermUniverse *)universe, src, false, &stable);
     if (!stable)
         return CETTA_ATOM_ID_NONE;
     return stable_id;
@@ -7818,7 +7821,11 @@ static void term_universe_track_ptr_id(TermUniverse *universe, AtomId id) {
     if (term_universe_lookup_ptr_id(universe, atom) != CETTA_ATOM_ID_NONE)
         return;
     size_t needed = universe->ptr_slots ? (universe->ptr_mask + 1) : 0;
-    if (needed == 0 || (universe->ptr_used + 1) * 10 > needed * 7) {
+    /* Keep short-lived stores in their first allocation. On grown
+     * tables, misses for freshly built terms traverse whole clusters,
+     * so leave half the slots free. */
+    size_t limit = needed == 1024u ? needed * 7u / 10u : needed / 2u;
+    if (universe->ptr_used >= limit) {
         size_t min_slots = 0;
         if (!term_universe_double_request(universe, needed, 1024,
                                           &min_slots) ||

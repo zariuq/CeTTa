@@ -88,6 +88,24 @@ ADD_FRAG_NDJSON = "\n".join([
 ]) + "\n"
 
 
+def nested_identity(result):
+    """The same proof term under P, Q and x : P, claiming either P or Q."""
+    names = [{"in": i, "str": {"pre": 0, "str": name}}
+             for i, name in enumerate(("P", "Q", "x", "keep"), 1)]
+    exprs = [{"ie": 0, "sort": 0}]
+    exprs.extend({"ie": i + 1, "bvar": i} for i in range(3))
+    # Under x the three indices refer to x, Q, P. Its domain is read
+    # outside x, where index 1 already refers to P.
+    fields = [(3, 2, {"P": 3, "Q": 2}[result]), (2, 0, 4), (1, 0, 5),
+              (3, 2, 1), (2, 0, 7), (1, 0, 8)]
+    for i, (name, domain, body) in enumerate(fields, 4):
+        kind = "forallE" if i < 7 else "lam"
+        exprs.append({"ie": i, kind: {"name": name, "type": domain, "body": body,
+                                       "binderInfo": "default"}})
+    thm = {"thm": {"name": 4, "levelParams": [], "type": 6, "value": 9}}
+    return META_LINE + "\n" + "".join(json.dumps(item) + "\n" for item in [*names, *exprs, thm])
+
+
 def run_cetta(args, env=None):
     e = os.environ.copy()
     if env:
@@ -145,6 +163,14 @@ def main():
         r_chk = run_cetta(["--lang", "lean", "--profile", "checked", "--explain", str(f_closed)])
         assert r_chk.returncode == 0, f"checked failed: {r_chk.stdout} {r_chk.stderr}"
         assert json.loads(r_chk.stdout.strip().splitlines()[0])["checker_backend"] == "tcalc-rules-checked-x86"
+
+        for conclusion, code, verdict in [("P", 0, "accepted"), ("Q", 1, "rejected")]:
+            nested = td / f"return-{conclusion}.ndjson"
+            nested.write_text(nested_identity(conclusion))
+            for profile in ([], ["--profile", "c11"], ["--profile", "checked"], ["--profile", "vericore"]):
+                result = run_cetta(["--lang", "lean", *profile, "--explain", str(nested)])
+                assert result.returncode == code, (conclusion, profile, result.stdout, result.stderr)
+                assert json.loads(result.stdout)["verdict"] == verdict, result.stdout
 
         # 3. Unknown --root MUST fault with exit code 3
         r_miss = run_cetta(["--lang", "lean", "--explain", "--root", "Does.Not.Exist", str(f_closed)])

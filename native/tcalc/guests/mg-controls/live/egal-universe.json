@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "profile": "egal",
+  "theory_id": "29c988c5e6c620410ef4e61bcfcbe4213c77013974af40759d8b732c07d61967",
+  "imports": [
+    {
+      "path": "egal-universe.sexpr",
+      "sha256": "15ac02e65bd50e8730cb6e63852db65f8e5180ceefdcbd30e845cebfe231c734"
+    }
+  ]
+}

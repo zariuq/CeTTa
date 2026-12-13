@@ -1,8 +1,8 @@
 #include "tcalc_scoped.h"
 #include "tcalc_binder.h"
-#include "tcalc_premises.h"
 #include "tcalc_records.h"
 #include "tcalc_ref.h"
+#include "tcalc_premises.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -135,12 +135,42 @@ static tr_term project_term(TermView *view, TcTerm term) {
     return answer;
 }
 
+tr_term tc_scoped_project(TcTerms *terms, tr_ctx *context, TcTerm term,
+                          TcScopedProjection *projection) {
+    if (!terms || !context || !projection || !term || term >= terms->nodes ||
+        terms->node[term].kind == TC_RECYCLED_NODE) return TR_NONE;
+    if (!projection->items) {
+        projection->items = calloc(terms->nodes, sizeof(*projection->items));
+        if (!projection->items) return TR_NONE;
+        projection->capacity = terms->nodes;
+        projection->terms = terms;
+        projection->context = context;
+        projection->collections = terms->collections;
+    }
+    if (projection->terms != terms || projection->context != context) return TR_NONE;
+    if (projection->collections != terms->collections) {
+        memset(projection->items, 0, projection->capacity * sizeof(*projection->items));
+        projection->collections = terms->collections;
+    }
+    if (projection->capacity < terms->nodes) {
+        size_t capacity = terms->nodes;
+        if (projection->capacity <= SIZE_MAX / 2 && capacity < 2 * projection->capacity)
+            capacity = 2 * projection->capacity;
+        if (capacity > SIZE_MAX / sizeof(*projection->items)) return TR_NONE;
+        tr_term *items = realloc(projection->items, capacity * sizeof(*items));
+        if (!items) return TR_NONE;
+        memset(items + projection->capacity, 0, (capacity - projection->capacity) * sizeof(*items));
+        projection->items = items;
+        projection->capacity = capacity;
+    }
+    TermView view = {.terms = terms, .context = context, .authored = true, .projected = projection->items};
+    return project_term(&view, term);
+}
+
 tr_term tc_scoped_template(TcTerms *terms, tr_ctx *context, TcTerm term) {
-    TermView view = {.terms = terms, .context = context, .authored = true};
-    view.projected = calloc(terms->nodes, sizeof(*view.projected));
-    if (!view.projected) return TR_NONE;
-    tr_term result = project_term(&view, term);
-    free(view.projected);
+    TcScopedProjection projection = {0};
+    tr_term result = tc_scoped_project(terms, context, term, &projection);
+    free(projection.items);
     return result;
 }
 
@@ -325,8 +355,18 @@ static bool matching_pattern(PatternCheck *check, tr_term term, uint32_t depth) 
 TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
                                   TcTerm left, TcTerm right, uint32_t unknowns,
                                   TcTerm *values, uint32_t *total, uint64_t *fuel) {
-    if (unknowns >= INT32_MAX || !*fuel) return TC_SCOPED_UNDECIDED;
+    if (!*fuel) return TC_SCOPED_EXHAUSTED;
+    if (unknowns >= INT32_MAX) return TC_SCOPED_UNDECIDED;
     bool solve = request == TC_SCOPED_SOLVE, normalize = request == TC_SCOPED_NORMALIZE;
+    if (solve && unknowns && right && left && tc_has_binding(terms, left)) {
+        /* Respect explicit comparison and strict kernel requests. */
+        const char *backend = getenv("TCALC_REF_BACKEND");
+        if ((!backend || !*backend || !strcmp(backend, "c")) &&
+            tc_binder_solve_pattern(terms, left, right, unknowns, values, fuel)) {
+            *total = unknowns;
+            return TC_SCOPED_ADMITTED;
+        }
+    }
     size_t count = unknowns ? unknowns : 1;
     tr_term *instances = solve || normalize ? calloc(count, sizeof(*instances)) : NULL;
     TermView view = {.terms = terms, .context = tr_ctx_new(), .next = unknowns, .normalizing = normalize};
@@ -371,7 +411,8 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
                                             : tr_admits_ext(frame, &firing, &semantics, &result);
     *fuel = tr_state_last_fuel_remaining(frame);
     if (verdict != TR_ADMITTED) {
-        answer = verdict == TR_REFUSED ? TC_SCOPED_REFUSED : TC_SCOPED_UNDECIDED;
+        answer = verdict == TR_REFUSED ? TC_SCOPED_REFUSED :
+                 verdict == TR_BUDGET_EXHAUSTED ? TC_SCOPED_EXHAUSTED : TC_SCOPED_UNDECIDED;
         goto done;
     }
     if (solve || normalize) {

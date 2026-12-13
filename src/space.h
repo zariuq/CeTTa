@@ -760,8 +760,9 @@ void space_add_atom_id(Space *s, AtomId atom_id);
 bool space_atom_id_requires_authored_order(const Space *s,
                                            AtomId atom_id, const Atom *atom,
                                            bool *open);
-/* Replay one ordered declaration block.  Backends may apply it transactionally
-   as one publication; unsupported fragments retain singular semantics. */
+/* Replay one ordered declaration block. Backends may apply it transactionally
+   as one publication. Singular replay stops at the first refusal and returns
+   false, keeping the prefix already accepted. */
 bool space_add_atom_ids_batch(Space *s, const AtomId *atom_ids,
                               CettaCount atom_count);
 /* As space_add_atom_ids_batch, for atoms each its own alpha key (ground,
@@ -1132,9 +1133,8 @@ bool space_admits_firing(Space *s, Atom *const *taken, size_t taken_count,
 AtomId space_map_atom_of_key(Space *s, AtomId key);
 /* The atom of map space S holding KEY and its logical position. */
 bool space_map_find(Space *s, AtomId key, AtomId *atom_out, CettaIndex *pos_out);
-/* The logical position of the atom a PATTERN may match, read by the map's
- * index when the pattern's key is ground (one position or none).  False
- * where the index cannot answer; *OUT is the caller's to free. */
+/* Candidate logical positions in map order, including unifiable open
+ * keys. False when the index cannot answer. The caller frees *out. */
 bool space_map_candidates(Space *s, Atom *pattern, CettaIndex **out,
                           CettaIndex *count_out);
 Atom *space_map_lookup(Space *s, Atom *key);

@@ -758,6 +758,7 @@ struct CettaPreparedPureProgram {
      * evidence (prepared_pure_binds_meet_destinations). */
     uint32_t checked_bind_nodes;
     bool closed_program;
+    bool extension_failed;
     bool accepts_open_values;
     bool answer_producer;
     bool compile_result_demand_observed;
@@ -9008,9 +9009,17 @@ static bool prepared_pure_compile_pending_heads(
 static bool prepared_pure_runtime_head_index(
     CettaPreparedPureProgram *program, SymbolId head,
     uint32_t *head_index) {
-    return program && program->closed_program && head_index &&
-           prepared_pure_head_index(program, head, head_index) &&
-           prepared_pure_compile_pending_heads(program);
+    if (!program || !program->closed_program || program->extension_failed ||
+        !prepared_pure_head_index(program, head, head_index))
+        return false;
+    /* A cached program can outlive a declined call. Compilation appends
+     * equations and nodes as it goes. Retrying a partial head would count
+     * its old equations again against a new first_equation. */
+    if (!prepared_pure_compile_pending_heads(program)) {
+        program->extension_failed = true;
+        return false;
+    }
+    return true;
 }
 
 static bool prepared_pure_push_frame(

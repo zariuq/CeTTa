@@ -906,6 +906,58 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     return true;
 }
 
+/* A suspended judgment owns its table and its read cursors. The parsed
+ * program, store and slot remain borrowed until release, exactly as for
+ * the active read. A move grants no authority to adopt another source. */
+typedef struct {
+    TcJudgmentRead **slot;
+    TcJudgmentRead *read;
+} ParkedJudgment;
+
+static CettaContinuationStatus sp_capture(void *machine, void **payload) {
+    TcJudgmentRead **slot = machine;
+    if (!*slot) return CETTA_CONTINUATION_UNSUPPORTED;
+    if (!tc_judgment_read_current(*slot)) return CETTA_CONTINUATION_INVALIDATED;
+    ParkedJudgment *parked = malloc(sizeof(*parked));
+    if (!parked) return CETTA_CONTINUATION_CAPACITY;
+    *parked = (ParkedJudgment){slot, *slot};
+    *payload = parked;
+    *slot = NULL;
+    return CETTA_CONTINUATION_READY;
+}
+
+static CettaContinuationStatus sp_restore(void *machine, void **payload) {
+    ParkedJudgment *parked = *payload;
+    if (machine != parked->slot || *parked->slot) return CETTA_CONTINUATION_UNSUPPORTED;
+    if (!tc_judgment_read_current(parked->read)) return CETTA_CONTINUATION_INVALIDATED;
+    *parked->slot = parked->read;
+    *payload = NULL;
+    free(parked);
+    return CETTA_CONTINUATION_READY;
+}
+
+static void sp_destroy(void *payload) {
+    ParkedJudgment *parked = payload;
+    tc_judgment_read_close(parked->read);
+    free(parked);
+}
+
+/* The solver frame has opaque allocations. A controller requiring an
+ * exact byte count must decline this transfer. */
+static bool sp_storage(const void *payload, CettaContinuationStorage *storage) {
+    (void)payload;
+    (void)storage;
+    return false;
+}
+
+CettaContinuationMachine cetta_tcalc_judgment_machine(TcJudgmentRead **slot) {
+    static const CettaContinuationProvider provider = {
+        .representation_name = "scoped-judgment",
+        .ownership = {sp_capture, sp_restore, sp_destroy, sp_storage}
+    };
+    return (CettaContinuationMachine){slot, &provider};
+}
+
 static size_t sp_judgment_size(void *store) { return ((const SpRun *)store)->held_len; }
 
 static uint64_t sp_judgment_revision(void *store) {
@@ -946,7 +998,7 @@ static int sp_judgments(void *env, TcJudgments *program, TcProgram *atoms,
     uint32_t first = sp_initial(r);
     int status = 1;
     if (first != UINT32_MAX && sp_move(r, first)) {
-        TcJudgmentStore store = {.size = sp_judgment_size, .revision = sp_judgment_revision,
+        TcJudgmentStore store = {.stable_imports = true, .size = sp_judgment_size, .revision = sp_judgment_revision,
             .ops = {.store = r, .import = sp_import, .copies = sp_copies, .commit = sp_judgment_commit}};
         status = tc_judgments_run_on(program, atoms, how, &store, out, err);
     }

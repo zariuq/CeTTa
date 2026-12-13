@@ -211,6 +211,7 @@ CASES = {
     "fixtures/modules/refused_relation_demand": Case(
         "g-r", '(prove "Node" ("n:g" ("n:a")) ~> ("n:a"))',
         '(relation-table "demand" (sorts "Node") (tuple ("n:a")))'),
+    "fixtures/judgment_apartness": Case("TwoNames", "(derive scoped)"),
     "fixtures/judgment_telescopes": Case("Scoped", "(derive scoped)"),
     "fixtures/judgment_search": Case("First", '(derive (path ("Start") ("Right")))'),
     "fixtures/judgment_collections": Case("Use", '(derive (ready) (suggest ("Members") ("Bag")))'),

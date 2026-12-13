@@ -1429,8 +1429,9 @@ static CettaIndex native_candidates(Space *s, Atom *pattern, CettaIndex **out) {
     if (space_is_priority(s) && out &&
         space_priority_candidates(s, pattern, out, &count))
         return count;
-    /* A map finds the one atom a pattern with a ground key may match. */
+    /* Ground lookups include the open keys in their original order. */
     if (space_is_map(s) && out &&
+        !space_match_reads_occurrences(s, s->native.len - s->native.marked) &&
         space_map_candidates(s, pattern, out, &count))
         return count;
     return native_candidates_atoms(s, pattern, out);
@@ -11789,7 +11790,9 @@ void space_match_backend_query(Space *s, Arena *a, Atom *query, SubstMatchSet *o
         smset_init(out);
         return;
     }
-    if (space_is_priority(s) &&
+    /* Both indexes supply live ranks. Compacting a map before a query
+     * needlessly moves the other keys and invalidates their slot hints. */
+    if ((space_is_priority(s) || space_is_map(s)) &&
         s->match_backend.kind == SPACE_ENGINE_NATIVE &&
         native_query_in_kind_order(s, query, out))
         return;

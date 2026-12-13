@@ -116,10 +116,9 @@ bool tc_terms_collect(TcTerms *t, size_t pinned, const TcTerm *roots, size_t cou
     t->decided_len = 0;
     if (t->seen_cap) memset(t->seen, 0, t->seen_cap * sizeof *t->seen);
     t->walk = 0;
-    if (t->measure) {
-        ++t->collections;
-        t->copied_bytes += nitem * sizeof *items + nbyte;
-    }
+    /* Retained projections must observe recycling even with counters off. */
+    ++t->collections;
+    if (t->measure) t->copied_bytes += nitem * sizeof *items + nbyte;
     ok = true;
 done:
     free(stack);

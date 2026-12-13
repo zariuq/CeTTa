@@ -1,0 +1,2 @@
+; Counts that select occurrences remain bounded even when term integers grow.
+(rule too-many (count 18446744073709551616 a) (make Incorrect))

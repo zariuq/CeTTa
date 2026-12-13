@@ -1,0 +1,66 @@
+Module ArgumentSearch {
+  Theory Arguments() {
+    Types { Term; Prop; }
+    Terms {
+      C . |- "constant" : Term;
+      Wrap . a:Term |- "wrap" a : Term;
+      Lam . ^body:[Term -> Term] |- "fn" body : Term;
+      App . f:Term, a:Term |- "app" f a : Term;
+      Apply . f:Term -> Term, a:Term |- "call" f a : Term;
+      Under . ^body:[Term -> Prop] |- "under" body : Prop;
+      Yes . |- "yes" : Prop;
+      Deep . a:Term |- "deep" a : Prop;
+      Same . a:Term, b:Term |- "same" a b : Prop;
+      Need . a:Term |- "need" a : Prop;
+      Id . a:Term |- "identity" a : Term;
+      Choose . a:Term |- "choose" a : Prop;
+      Argument . a:Term |- "argument" a : Prop;
+      Function . a:Term |- "function" a : Prop;
+      Abstract . a:Term |- "abstract" a : Prop;
+      Later . a:Term |- "later" a : Prop;
+    }
+    Rewrites {
+      Body : if p ~> q then "Under"(^x.p) ~> "Under"(^x.q);
+      Beta : "App"("Lam"(^f.body), a) ~> [a/#0]body;
+      ApplyBeta : "Apply"(^f.body, a) ~> [a/#0]body;
+      DeepWrap : "Deep"("Wrap"(x)) ~> "Yes";
+      SameRefl : "Same"(x,x) ~> "Yes";
+      NeedsApp : "Need"("App"(f,x)) ~> "Yes";
+      IdStep : "Id"(x) ~> x;
+      ChooseInput . a:Term, y:Term | "Deep"(y) ~> "Yes", "Same"(y,"Wrap"(a)) ~> "Yes"
+        |- "Choose"(a) ~> "Yes";
+      ChooseArgument . a:Term, x:Term | "App"("Lam"(^z."Wrap"(z)),x) ~> "Wrap"(a)
+        |- "Argument"(a) ~> "Yes";
+      ChooseFunction . a:Term, f:Term | "App"(f,a) ~> "Wrap"(a)
+        |- "Function"(a) ~> "Yes";
+      ChooseAbstraction . a:Term, f:Term -> Term | "Apply"(f,a) ~> "Wrap"(a)
+        |- "Abstract"(a) ~> "Yes";
+      UseLater . a:Term, e:Term | "Need"(e) ~> "Yes", "Id"(e) ~> "App"("Lam"(^z."Wrap"(z)),a)
+        |- "Later"(a) ~> "Yes";
+    }
+  }
+  Theory Bare() {
+    Arguments()
+    Terms { SomeInput . a:Term |- "some" a : Prop; }
+    Rewrites {
+      TermInput : if e ~> "Wrap"(a) then "SomeInput"(a) ~> "Yes";
+    }
+  }
+  Theory Private() {
+    Arguments()
+    Terms {
+      Closed . |- "closed" : Prop;
+      Outer . a:Term |- "outer" a : Prop;
+      Escape . |- "escape" : Prop;
+    }
+    Rewrites {
+      AbstractLocal . f:Term | scopedStep([Term], Term, "App"(f,#0), "Wrap"(#0))
+        |- "Closed" ~> "Yes";
+      KeepOuter . a:Term, f:Term | scopedStep([Term], Term, "App"(f,"C"), a)
+        |- "Outer"(a) ~> "Yes";
+      NoEscape . f:Term | scopedStep([Term], Term, "App"(f,"C"), #0)
+        |- "Escape" ~> "Yes";
+    }
+  }
+  theory Arguments()
+}

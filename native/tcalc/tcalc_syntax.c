@@ -247,14 +247,14 @@ typedef struct {
     uint32_t scope_binders;
 } Scope;
 
-/* The common environment of two occurrences is their deepest shared
- * ancestor. Parent identifiers strictly decrease towards the root. */
-static uint32_t shared_scope(const Scope *s, uint32_t left, uint32_t right) {
-    while (left != right) {
-        if (left > right) left = s->parents[left - 1];
-        else right = s->parents[right - 1];
+/* A local shared across fresh scopes can mention only names visible
+ * at their deepest common ancestor. Every parent precedes its child. */
+static uint32_t shared_scope(const Scope *scope, uint32_t a, uint32_t b) {
+    while (a != b) {
+        if (a > b) a = scope->parents[a - 1];
+        else b = scope->parents[b - 1];
     }
-    return left;
+    return a;
 }
 
 static uint32_t scope_index(Scope *s, const char *name, size_t length) {

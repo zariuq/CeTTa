@@ -1110,6 +1110,52 @@ static void assert_equations_match_rebuild(Space *space, Arena *scratch,
     space_free(&reference);
 }
 
+static void check_marked_equation_receipts(TermUniverse *u, Arena *a) {
+    Space s;
+    space_init_with_universe(&s, u);
+    s.kind = SPACE_KIND_STACK;
+    SymbolId head = symbol_intern_cstr(g_symbols, "live-equation-position");
+    Atom *var = atom_var(a, "live-equation-argument");
+    Atom *args[] = {atom_symbol_id(a, head), var};
+    Atom *lhs = atom_expr(a, args, 2u);
+    AtomId ordinary = store_atom(u, binary(a, g_builtin_syms.equals, lhs, var));
+    AtomId directional = store_atom(u, binary(a, g_builtin_syms.equals_percent, lhs, var));
+    for (unsigned i = 0u; i < 96u; i++)
+        space_add_atom_id(&s, i == 16u ? ordinary : i == 48u ? directional :
+                          store_atom(u, atom_int(a, i)));
+    assert(space_remove_logical_positions(&s, (CettaIndex[]){1u}, 1u));
+    assert(space_has_marks(&s));
+    SpacePreparedEquation plan;
+    assert(space_prepare_single_equation(&s, head, CETTA_LANGUAGE_HE, &plan));
+    assert(plan.occurrence.logical_index == 15u);
+    SpaceEquationOccurrence resolved;
+    assert(space_equation_occurrence_resolve(plan.occurrence, &resolved));
+    assert(resolved.equation == plan.equation);
+    const unsigned forms[] = {CETTA_RULE_SYNTAX_ORDINARY,
+                               CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL};
+    SpaceEquationCursor before[2];
+    for (unsigned i = 0u; i < 2u; ++i)
+        assert(space_rule_cursor_init(&s, head, forms[i], &before[i]));
+    space_add_atom_id(&s, ordinary);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        SpaceEquationCursor after;
+        assert(space_rule_cursor_init(&s, head, forms[i], &after));
+        SpaceEquationCursor *readers[] = {&before[i], &after};
+        for (unsigned j = 0u; j < 2u; ++j) {
+            SpaceEquationOccurrenceId item;
+            CettaIndex positions[] = {15u, i ? 47u : 95u, 95u};
+            for (unsigned k = 0; k < 1u+i+j; ++k) {
+                assert(space_equation_cursor_next(readers[j], &item) == SPACE_EQUATION_CURSOR_ITEM);
+                assert(item.logical_index == positions[k]);
+                assert(space_get_atom_id_at64(&s, item.logical_index) ==
+                       (positions[k] == 47u ? directional : ordinary));
+            }
+            assert(space_equation_cursor_next(readers[j], &item) == SPACE_EQUATION_CURSOR_END);
+        }
+    }
+    space_free(&s);
+}
+
 static void test_equation_coordinate_retention(void) {
     for (unsigned format = 0u; format < 2u; format++) {
         for (unsigned warm = 0u; warm < 2u; warm++) {
@@ -1788,6 +1834,24 @@ static void test_store_effect_contract(TermUniverse *universe, Arena *scratch) {
     puts("PASS: prepared store effects preserve duplicates, dense/exact/mask publication, append/stale boundaries and owned receipts");
 }
 
+/* A declaration forces singular replay. It keeps its successful prefix,
+ * reports the refused input and never attempts the suffix. */
+static void check_refused_replay(TermUniverse *universe, Arena *arena, SpaceKind kind) {
+    Space s;
+    space_init_with_universe(&s, universe);
+    s.kind = kind;
+    space_set_strict(&s, space_kind_plans[kind].strict);
+    AtomId prefix = store_atom(universe, binary(arena, symbol_intern_cstr(g_symbols, "="),
+        atom_symbol(arena, "replay-left"), atom_symbol(arena, "replay-right")));
+    AtomId suffix = store_atom(universe, atom_symbol(arena, "unreached"));
+    AtomId request[] = {prefix, CETTA_ATOM_ID_NONE, suffix};
+    assert(!space_add_atom_ids_batch(&s, request, 3u));
+    assert_atom_ids(&s, &prefix, 1u);
+    assert(space_add_atom_ids_batch(&s, &suffix, 1u));
+    assert_atom_ids(&s, (AtomId[]){prefix, suffix}, 2u);
+    space_free(&s);
+}
+
 int main(void) {
     SymbolTable symbols;
     Arena persistent;
@@ -1799,6 +1863,10 @@ int main(void) {
     arena_init(&scratch);
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &persistent);
+
+    check_refused_replay(&universe, &scratch, SPACE_KIND_ATOM);
+    check_refused_replay(&universe, &scratch, SPACE_KIND_SET);
+    check_refused_replay(&universe, &scratch, SPACE_KIND_MAP);
 
 #if CETTA_BUILD_WITH_RUNTIME_STATS
     cetta_runtime_stats_reset();
@@ -1820,6 +1888,7 @@ int main(void) {
     test_small_frontier_retains_live_index(&universe, &scratch);
     test_lazy_merge_and_independent_clones(&universe, &scratch);
     test_full_frontier_sequence(&universe, &scratch);
+    check_marked_equation_receipts(&universe, &scratch);
     test_equation_coordinate_retention();
     test_single_erasure_equation_retention();
     test_declaration_retention();

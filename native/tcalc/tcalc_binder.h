@@ -25,6 +25,13 @@ TcBinderTag tc_binder_tag(const TcTerms *terms, TcTerm value);
 TcTerm tc_binder_term(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count);
 TcTerm tc_binding_form(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count);
 
+/* Capture an opened subject over distinct fresh parameters, outermost first.
+ * Zero means the subject or the application spine could not be closed. */
+TcTerm tc_binder_capture(TcTerms *terms, const TcTerm *names, uint32_t count, TcTerm subject);
+/* Invert scoped applications against a rigid value. False leaves the
+ * source allowance intact and asks the caller for general unification. */
+bool tc_binder_solve_pattern(TcTerms *terms, TcTerm pattern, TcTerm subject,
+                             uint32_t unknowns, TcTerm *values, uint64_t *fuel);
 TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */

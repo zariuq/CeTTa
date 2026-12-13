@@ -106,6 +106,14 @@
        (case (gslt:argument-of $d $position $names)
          (((some $a) (case (gslt:arguments-from $ds (+ $position 1) $names) (((some $as) (some (LCons $a $as))) (none none))))
           (none none)))))))
+; An anonymous position shadows no name. In particular, eta-expanding
+; a function of several arguments introduces consecutive unnamed slots.
+(= (gslt:shadowed-label LNil) False)
+(= (gslt:shadowed-label (LCons $label $rest))
+   (case $label
+     (((some $name) (or (gslt:member $label $rest) (gslt:shadowed-label $rest)))
+      ($other (gslt:shadowed-label $rest)))))
+
 ; An implicit occurrence may reuse a whole telescope under other
 ; display names. A shared, unambiguous naming can express a permutation
 ; (restriction exchange). Otherwise bind by position from the outside.
@@ -113,8 +121,7 @@
    (let* (($size (gslt:length $deps))
           ($depth (gslt:length $names))
           ($positions (if (<= $size $depth) (some (gslt:capture-spine $size $depth)) none)))
-     (if (or (not (== $size (gslt:length (gslt:dedup $deps))))
-             (not (== $depth (gslt:length (gslt:dedup $names)))))
+     (if (or (gslt:shadowed-label $deps) (gslt:shadowed-label $names))
          $positions
          (case (gslt:arguments-from $deps 0 $names)
            (((some $args) (some $args)) (none $positions))))))

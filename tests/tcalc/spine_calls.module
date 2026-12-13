@@ -1,0 +1,36 @@
+Module SpineCalls {
+  Theory Calls() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Same . x:T, y:T |- "same" x y : T;
+      Echo . x:T |- "echo" x : T;
+      Under . ^x.body:[T -> T] |- "under" body : T;
+      Send . ^x.body:[T -> T -> T] |- "send" body : T;
+      Read . ^x.body:[T -> T -> T] |- "read" body : T;
+      Keep . ^x.body:[T -> T -> T] |- "keep" body : T;
+      Receive . ^x.body:[T -> T -> T] |- "receive" body : T;
+      Narrow . ^x.body:[T -> T -> T] |- "narrow" body : T;
+      All . xs:HashBag(HashBag(T)), ^x.body:[T -> T -> T] |- "all" xs body : T;
+    }
+    Rewrites {
+      Agree . x:T |- (Same x x) ~> x;
+      Return . x:T |- (Echo x) ~> x;
+      SwapRequest . f:T -> T -> T | scopedStep([T,T],T,(Same ?f[#1,#0] #1),#1)
+        |- (Send ^x.^y.?f[y,x]) ~> A;
+      SameRequest . f:T -> T -> T | scopedStep([T,T],T,(Same ?f[#0,#1] #1),#1)
+        |- (Read ^x.^y.?f[y,x]) ~> A;
+      Later . f:T -> T -> T | (Echo A) ~> A, scopedStep([T,T],T,(Same ?f[#1,#0] #1),#1)
+        |- (Keep ^x.^y.?f[y,x]) ~> A;
+      SwapReply . f:T -> T -> T, g:T -> T -> T | scopedStep([T,T],T,(Echo ?f[#0,#1]),?g[#1,#0])
+        |- (Receive ^x.^y.?f[y,x]) ~> (Under ^a.(Under ^b.?g[b,a]));
+      Project . f:T -> T -> T, g:T -> T | scopedStep([T,T],T,(Echo ?f[#0,#1]),?g[#1])
+        |- (Narrow ^x.^y.?f[y,x]) ~> (Under ^u.?g[u]);
+      Nested . xs:HashBag(HashBag(T)), f:T -> T -> T |
+        forAll(xs, ys, forAll(ys, z, scopedStep([T,T],T,(Same ?f[#1,#0] #1),#1)))
+        |- (All {...xs} ^x.^y.?f[y,x]) ~> A;
+    }
+  }
+  theory Calls()
+}

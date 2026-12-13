@@ -23,6 +23,37 @@ def query(binary, work, name, program, *queries):
     return [line for line in trace if line.startswith("(queried ")], trace
 
 
+def check_apartness(binary, work, source, library):
+    wrong = work / "wrong-operand.module"
+    wrong.write_text(source.read_text().replace("x /= y", 'x /= "Outside"', 1))
+    # An equation can identify two structurally different values.
+    equated = work / "identified.module"
+    equated.write_text(source.read_text().replace(
+        "Judgments {", 'Equations { Identify . |- "Left" = "Right"; }\n    Judgments {', 1))
+    output = work / "points.tcalc"
+    driver = work / "apart.metta"
+    driver.write_text("\n".join([
+        f'!(import! &self {json.dumps(str(library))})',
+        compile_theory(equated, "Points", output),
+        compile_theory(wrong, "Points", work / "wrong-operand.tcalc"),
+        "",
+    ]))
+    compiled = run(binary, driver).splitlines()
+    assert compiled[1] == '(compiled "Points" 3 0)', compiled
+    assert compiled[2].startswith('(gslt:refused "a judgment argument has the wrong sort" '), compiled
+    equation = work / "points-equation.tcalc"
+    equation.write_text(output.read_text() + '\n(prove "Point" ("Left") = ("Right"))\n')
+    proof = run(binary, "--lang", "tcalc", equation)
+    assert proof.splitlines()[-1].startswith("(proof proved "), proof
+    questions = ['(query separate ("Left") ("Right"))', '(query separate ("Left") ("Left"))',
+                 '(query scoped)', '(query same)']
+    verdicts, trace = query(binary, work, "points", output.read_text(), *questions)
+    assert verdicts == ["(queried separate answered)", "(queried separate refused)",
+                        "(queried scoped answered)", "(queried same refused)"], trace
+    native = run(binary, "--lang", "tcalc", "--space-engine", "native", work / "points-queries.tcalc")
+    assert native.splitlines() == trace, native
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -34,6 +65,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     source = root / "tests/tcalc/logical_framework/dependent.module"
     library = root / "lib/tcalc_gslt_transform.metta"
+    check_apartness(binary, work, root / "tests/tcalc/judgment_apartness.module", library)
     theories = {
         "Standard": 13, "Constructions": 14, "RenamedLF": 13, "CheckedInterface": 14,
         "PolySort": 14, "PolySymbol": 14, "PolyJoin": 15,

@@ -430,7 +430,8 @@ static TcStoreStatus premise_input(TcTerms *terms, PartStore *store, TcTerm *inp
                                                input, &unknowns, remaining);
     if (status == TC_SCOPED_ADMITTED) return TC_STORE_READY;
     if (status == TC_SCOPED_NO_MEMORY) return TC_STORE_NO_MEMORY;
-    return status == TC_SCOPED_UNDECIDED ? TC_STORE_INTERRUPTED : TC_STORE_END;
+    return status == TC_SCOPED_UNDECIDED || status == TC_SCOPED_EXHAUSTED
+        ? TC_STORE_INTERRUPTED : TC_STORE_END;
 }
 
 static TcStoreStatus project_step_answer(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm *fields,
@@ -1017,7 +1018,7 @@ static TcStoreStatus step_answers(TcTerms *terms, PartCursor *read, TcTerm goal,
             for (size_t j = 0; j < scope.local.count; ++j) {
                 if (!*remaining) { status = TC_STORE_INTERRUPTED; break; }
                 --*remaining;
-                TcTerm bound = tc_scoped_abstract(terms, scope.local.name[j].name, values[i]);
+                TcTerm bound = tc_binder_capture(terms, &scope.local.name[j].name, 1, values[i]);
                 if (!bound) { status = TC_STORE_NO_MEMORY; break; }
                 if (tc_item(terms, bound, 1) != values[i]) { values[i] = 0; break; }
             }
@@ -1142,7 +1143,7 @@ static TcCommitStatus part_commit(void *data, const TcTerms *terms, const TcOccu
 }
 
 static TcTerm fill(TcTerms *terms, const ContextFrame *frame, TcTerm part) {
-    if (frame->variable) return tc_scoped_abstract(terms, frame->variable, part);
+    if (frame->variable) return tc_binder_capture(terms, &frame->variable, 1, part);
     uint32_t count = tc_length(terms, frame->parent);
     if (frame->keep && count == UINT32_MAX) return 0;
     uint32_t width = count + (uint32_t)frame->keep;

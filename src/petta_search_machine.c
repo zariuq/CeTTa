@@ -11708,6 +11708,46 @@ static bool petta_machine_match_candidate_by_structure(
            !atom_structural_has_rational(candidate);
 }
 
+/* A stored variable is fresh for this attempt. Only the query can
+ * follow an existing binding, including into a different lexical frame.
+ * An uncertain shape or the end of the prefix leaves the pair to unification. */
+static bool petta_stored_shape_conflict(const Bindings *bindings, BindingValue query,
+        Atom *stored, unsigned *remaining) {
+    if (!*remaining)
+        return false;
+    --*remaining;
+    if (stored->kind == ATOM_VAR)
+        return false;
+    if (query.skeleton->kind == ATOM_VAR &&
+        !bindings_observe_value_root(bindings, query, &query))
+        return false;
+    Atom *reached = query.skeleton;
+    if (reached->kind == ATOM_VAR || atom_structural_has_rational(reached) ||
+        atom_is_carrier(reached) || atom_is_carrier(stored))
+        return false;
+    if (reached->kind == ATOM_SYMBOL && stored->kind == ATOM_SYMBOL)
+        return reached->sym_id != stored->sym_id;
+    if (reached->kind != ATOM_EXPR || stored->kind != ATOM_EXPR)
+        return false;
+    if (reached->expr.len != stored->expr.len)
+        return true;
+    for (CettaExprIndex i = 0; i < stored->expr.len && *remaining; ++i) {
+        BindingValue child = binding_value_with_skeleton(query, reached->expr.elems[i]);
+        if (petta_stored_shape_conflict(bindings, child, stored->expr.elems[i], remaining))
+            return true;
+    }
+    return false;
+}
+
+static bool petta_stored_shape_enabled(void) {
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *setting = getenv("CETTA_PETTA_STORED_SHAPE");
+        enabled = !setting || setting[0] != '0';
+    }
+    return enabled == 1;
+}
+
 /* Match a stored candidate in a fresh lexical frame against current bindings. */
 static bool petta_machine_match_epoch_candidate(
     PettaMachineImpl *machine, Atom *pattern,
@@ -11719,6 +11759,13 @@ static bool petta_machine_match_epoch_candidate(
         search_context_builder(&machine->search);
     machine->stats.match_candidate_epoch_views++;
     machine->stats.unification_calls++;
+    unsigned remaining = 32u;
+    if (universe && petta_stored_shape_enabled() &&
+        petta_stored_shape_conflict(&builder->current, binding_value_from_atom(pattern),
+                                    candidate, &remaining)) {
+        machine->stats.unification_failures++;
+        return false;
+    }
 
     uint64_t growth_before = builder->growth_count;
     size_t heap_before =
@@ -32310,17 +32357,17 @@ static PettaSingleVariable petta_value_single_variable(
     return PETTA_SINGLE_VARIABLE_BOUND;
 }
 
-/* Closed-call admission observes the current image without constructing a
- * substituted term. Root resolution can change lexical context; descendants
- * retain that returned context. Any unresolved variable leaves the call on
- * the ordinary relational path. */
-static bool petta_machine_space_query_is_closed(
-        PettaMachineImpl *machine, const PettaSpaceQueryView *query) {
+/* Both consumers observe the same scoped operands. A completed carrier
+ * check also establishes closedness. An unbound variable refutes closedness
+ * immediately, but another operand can still contain a list cell. */
+static uint8_t petta_machine_inspect_operands(
+        PettaMachineImpl *machine, const PettaSpaceQueryView *query, bool check_carriers) {
     BindingValue inline_pending[32];
     BindingValue *pending = inline_pending;
     size_t capacity = 32u;
     size_t length = 0u;
-    bool closed = false;
+    uint8_t result = PETTA_QUERY_CLOSED_UNKNOWN;
+    bool closed = true;
     PettaValueVisits visits = {0};
     Bindings *bindings = (Bindings *)search_context_bindings(&machine->search);
     for (CettaExprIndex argument = 0u; argument < query->operands.count; argument++) {
@@ -32332,13 +32379,18 @@ static bool petta_machine_space_query_is_closed(
             value = pending[--length];
             if (!value.skeleton)
                 goto done;
-            if (!atom_has_vars(value.skeleton))
-                continue;
-            if (!bindings_resolve_value_preview(bindings, value, &value) ||
-                !value.skeleton || value.skeleton->kind == ATOM_VAR)
+            if (value.skeleton->kind == ATOM_VAR &&
+                !bindings_resolve_value_preview(bindings, value, &value))
+                goto done;
+            if (check_carriers && atom_structural_may_have_list_carrier(value.skeleton))
                 goto done;
             if (!atom_has_vars(value.skeleton))
                 continue;
+            if (value.skeleton->kind == ATOM_VAR) {
+                closed = false;
+                if (!check_carriers) goto finished;
+                continue;
+            }
             if (value.skeleton->kind != ATOM_EXPR)
                 goto done;
             if (!petta_value_visit_first(&visits, value))
@@ -32346,8 +32398,11 @@ static bool petta_machine_space_query_is_closed(
             BindingValue reached;
             PettaSingleVariable single =
                 petta_value_single_variable(bindings, value, &reached);
-            if (single == PETTA_SINGLE_VARIABLE_UNBOUND)
-                goto done;
+            if (single == PETTA_SINGLE_VARIABLE_UNBOUND) {
+                closed = false;
+                if (!check_carriers) goto finished;
+                continue;
+            }
             if (single == PETTA_SINGLE_VARIABLE_BOUND) {
                 pending[length++] = reached;
                 continue;
@@ -32369,17 +32424,20 @@ static bool petta_machine_space_query_is_closed(
                     goto done;
                 }
             }
-            for (CettaExprIndex child = children; child > 0u; child--)
-                pending[length++] = binding_value_from_context_kind(
-                    value.skeleton->expr.elems[child - 1u], binding_value_epoch(value), binding_value_kind(value));
+            for (CettaExprIndex child = children; child > 0u; child--) {
+                Atom *field = value.skeleton->expr.elems[child - 1u];
+                if (atom_has_vars(field))
+                    pending[length++] = binding_value_with_skeleton(value, field);
+            }
         }
     }
-    closed = true;
+finished:
+    result = closed ? PETTA_QUERY_CLOSED_YES : PETTA_QUERY_CLOSED_NO;
 done:
     if (pending != inline_pending)
         free(pending);
     free(visits.slots);
-    return closed;
+    return result;
 }
 
 /* Canonical equation search must own a call when a host observes each
@@ -32408,90 +32466,21 @@ static bool petta_machine_prepared_call_blocked(
             machine, call->expr.elems[0]->sym_id, call->expr.len - 1u);
 }
 
-/* Read closedness at most once per call view.  The view is borrowed for one
- * synchronous admission sequence, so the image cannot change between reads. */
-/* Whether a call may hold a list carrier, read through its bindings on the
- * closedness walk's traversal: ground syntax answers from its structural
- * facts, and only fields with variables are resolved.  A field it cannot
- * read answers true, which costs only the exact materialization. */
+/* A value view is borrowed only for this synchronous admission. */
 static bool petta_machine_space_query_may_hold_carrier(
         PettaMachineImpl *machine, const PettaSpaceQueryView *query) {
-    BindingValue inline_pending[32];
-    BindingValue *pending = inline_pending;
-    size_t capacity = 32u;
-    size_t length = 0u;
-    bool may_hold = true;
-    PettaValueVisits visits = {0};
-    Bindings *bindings = (Bindings *)search_context_bindings(&machine->search);
-    for (CettaExprIndex argument = 0u; argument < query->operands.count; argument++) {
-        BindingValue value;
-        if (!petta_space_query_argument_value(query, argument, &value))
-            goto done;
-        pending[length++] = value;
-        while (length > 0u) {
-            value = pending[--length];
-            if (!value.skeleton ||
-                atom_structural_may_have_list_carrier(value.skeleton))
-                goto done;
-            if (!atom_has_vars(value.skeleton))
-                continue;
-            if (!bindings_resolve_value_preview(bindings, value, &value) ||
-                !value.skeleton ||
-                atom_structural_may_have_list_carrier(value.skeleton))
-                goto done;
-            if (value.skeleton->kind == ATOM_VAR ||
-                !atom_has_vars(value.skeleton))
-                continue;
-            if (value.skeleton->kind != ATOM_EXPR)
-                goto done;
-            if (!petta_value_visit_first(&visits, value))
-                continue;
-            BindingValue reached;
-            PettaSingleVariable single =
-                petta_value_single_variable(bindings, value, &reached);
-            if (single == PETTA_SINGLE_VARIABLE_UNBOUND)
-                continue;
-            if (single == PETTA_SINGLE_VARIABLE_BOUND) {
-                pending[length++] = reached;
-                continue;
-            }
-            CettaExprLen children = value.skeleton->expr.len;
-            if (children > SIZE_MAX - length)
-                goto done;
-            size_t needed = length + children;
-            if (needed > capacity) {
-                if (pending == inline_pending) {
-                    pending = NULL;
-                    capacity = 0u;
-                    if (!petta_machine_reserve((void **)&pending, &capacity,
-                            needed, sizeof(*pending)))
-                        goto done;
-                    memcpy(pending, inline_pending, length * sizeof(*pending));
-                } else if (!petta_machine_reserve((void **)&pending, &capacity,
-                               needed, sizeof(*pending))) {
-                    goto done;
-                }
-            }
-            for (CettaExprIndex child = children; child > 0u; child--)
-                pending[length++] = binding_value_from_context_kind(
-                    value.skeleton->expr.elems[child - 1u], binding_value_epoch(value), binding_value_kind(value));
-        }
-    }
-    may_hold = false;
-done:
-    if (pending != inline_pending)
-        free(pending);
-    free(visits.slots);
-    return may_hold;
+    uint8_t state = petta_machine_inspect_operands(machine, query, true);
+    if (state == PETTA_QUERY_CLOSED_UNKNOWN)
+        return true;
+    ((PettaSpaceQueryView *)query)->closed_state = state;
+    return false;
 }
 
 static bool petta_machine_space_query_closed(
         PettaMachineImpl *machine, const PettaSpaceQueryView *query) {
     PettaSpaceQueryView *view = (PettaSpaceQueryView *)query;
-    if (view->closed_state == PETTA_QUERY_CLOSED_UNKNOWN) {
-        view->closed_state = petta_machine_space_query_is_closed(machine, query)
-            ? PETTA_QUERY_CLOSED_YES : PETTA_QUERY_CLOSED_NO;
-    }
+    if (view->closed_state == PETTA_QUERY_CLOSED_UNKNOWN)
+        view->closed_state = petta_machine_inspect_operands(machine, query, false);
     return view->closed_state == PETTA_QUERY_CLOSED_YES;
 }
 

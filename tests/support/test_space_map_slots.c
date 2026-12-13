@@ -218,6 +218,58 @@ static Atom *matches(Space *s, const char *pattern_text) {
     return atom_expr(&g_arena, items, n);
 }
 
+/* A cursor pins occurrences. A dictionary read always sees the current
+ * holder, even when its alpha key was built from different variable names. */
+static void test_relational_cursor(void) {
+    TermUniverse u;
+    term_universe_init(&u);
+    term_universe_set_persistent_arena(&u, &g_arena);
+    term_universe_set_collection_mode(&u, TERM_UNIVERSE_COLLECTION_RECLAIM);
+    Space m;
+    space_init_with_universe(&m, &u);
+    m.kind = SPACE_KIND_MAP;
+    space_set_map_policy(&m, SPACE_MAP_REPLACE);
+    for (unsigned i = 0; i < 32u; ++i) {
+        char text[32];
+        snprintf(text, sizeof(text), "(name%u value)", i);
+        space_add(&m, read_one(text));
+    }
+    CHECK(space_map_shape_id(&m) != 0u);
+    Atom *general = read_one("((score $person) old)");
+    Atom *exact = read_one("((score alice) exact)");
+    Atom *other = read_one("((score $who) new)");
+    Atom *key = read_one("(score $fresh)");
+    Atom *query = read_one("((score alice) $v)");
+    space_add(&m, general);
+    space_add(&m, exact);
+    CHECK(space_map_shape_id(&m) == 0u);
+    CHECK(same(space_map_lookup(&m, key), general));
+    CHECK(!space_map_lookup(&m, read_one("(score bob)")));
+    SpaceOccurrenceCursor cursor;
+    if (space_occurrence_cursor_init(&m, query, &cursor)) {
+        space_add(&m, other);
+        CHECK(space_remove(&m, exact));
+        CHECK(term_universe_collect(&u, NULL));
+        CHECK(same(space_map_lookup(&m, key), other));
+        AtomId id;
+        CettaIndex at;
+        CHECK(space_occurrence_cursor_next_id(&cursor, &at, &id) == SPACE_OCCURRENCE_CURSOR_ITEM &&
+              at == 32u && same(term_universe_get_atom(&u, id), general));
+        CHECK(space_occurrence_cursor_next_id(&cursor, &at, &id) == SPACE_OCCURRENCE_CURSOR_ITEM &&
+              at == 33u && same(term_universe_get_atom(&u, id), exact));
+        CHECK(space_occurrence_cursor_next_id(&cursor, &at, &id) == SPACE_OCCURRENCE_CURSOR_END);
+        space_occurrence_cursor_release(&cursor);
+    } else {
+        CHECK(false);
+    }
+    CHECK(term_universe_collect(&u, NULL));
+    Atom *now = matches(&m, "((score alice) $v)");
+    CHECK(now && now->kind == ATOM_EXPR && now->expr.len == 1u &&
+          same(now->expr.elems[0], other));
+    space_free(&m);
+    term_universe_free(&u);
+}
+
 static void test_heap(const char *snapshot_path) {
     CettaMutStore *st = mutstore_new();
     CHECK(st != NULL);
@@ -332,7 +384,11 @@ int main(int argc, char **argv) {
     arena_init(&g_arena);
     arena_set_runtime_kind(&g_arena, CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
     test_slots();
+    test_relational_cursor();
     test_heap(argc > 1 ? argv[1] : "runtime/test_space_map_slots.snapshot");
+    arena_free(&g_arena);
+    g_symbols = NULL;
+    symbol_table_free(&symbols);
     if (failures) {
         fprintf(stderr, "test_space_map_slots: %d failures\n", failures);
         return 1;

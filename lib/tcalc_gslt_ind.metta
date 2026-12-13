@@ -1,0 +1,963 @@
+; A finite diagram names each stage once and gives one word per stage.
+; The word entries are indices into the generator list, starting at zero.
+;
+;   (diagram (stages A B) (arrows (arrow A (to B MAP)))
+;     (cone B (routes (word 0) (word))))
+;
+; A fragment replaces the finite generators with a listing and the
+; indices whose commuting squares are being checked.
+;
+;   (fragment (stages A B) listing (indices 0)
+;     (cone C (routes (word 0 1) (word 1))))
+;
+; (along SOURCE (legs (via ...) ...) TARGET) supplies one representative
+; per source stage. (then-map FIRST SECOND) composes two such maps. Image
+; search and replay check an answer in the target at the resulting terms.
+; gslt:transport-transform-at applies a leg to a local path or derivation.
+; gslt:transport-transform-image accepts a receipt from the source diagram.
+; gslt:search-transform-family enumerates concrete pieces or maps, and
+; gslt:check-transform-family checks the exact piece, routes and evidence.
+;
+; A route acts on the source signature. Compare all sorts and judgment
+; heads, and each constructor applied to a full list of rigid parameters.
+; Equality here concerns the resulting syntax action. Distinct indices,
+; proof histories and declaration origins may still have the same action.
+!(import! &self "tcalc_gslt_stage_observations.metta")
+!(import! &self "tcalc_gslt_presented.metta")
+!(import! &self "tcalc_gslt_sequents.metta")
+
+(= (ind:fields $tag $term)
+   (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+       (let ($head $tail) (decons-atom $term)
+         (if (== $tag $head) (Ok (gslt:tuple-list $tail))
+             (gslt:refused "unexpected diagram field" ($tag $term))))
+       (gslt:refused "expected a diagram field" ($tag $term))))
+
+; An abstraction slot denotes a body in a context. Probe it under
+; its declared binders, applying the rigid parameter to every local
+; variable in order. A bare parameter remains an ordinary rigid term.
+(= (ind:formal $index $depth)
+   (if (== $depth 0) (gslt:bound-index-atom $index)
+       (let $body (cons-atom @apply
+                     (cons-atom (gslt:bound-index-atom (+ $index $depth)) (gslt:rigid-arguments $depth)))
+         (gslt:proof-lambdas $body $depth))))
+
+(= (ind:arguments LNil $n) ())
+(= (ind:arguments (LCons $p $ps) $n)
+   (cons-atom (ind:formal (- $n 1) (gslt:slot-depth $p))
+              (ind:arguments $ps (- $n 1))))
+
+; A bare collection has an arbitrary number of members. Its operation
+; is compared by the name of its carrier and the action on the members.
+(= (ind:generators LNil) LNil)
+(= (ind:generators (LCons (grule $f $s $ps $a $r) $tail))
+   (let* (($n (gslt:length $ps))
+          ($op (case (gslt:bare-carrier (grule $f $s $ps $a $r))
+                 ((none (template $n (cons-atom $f (ind:arguments $ps $n))))
+                  ((some $kind) (variadic $f))))))
+     (LCons $op (ind:generators $tail))))
+
+(= (ind:judgments (StageProgram $stage (Presented $q $lang $named) $pg))
+   (gslt:judgment-names (gslt:probe-declarations $named)))
+(= (ind:judgment-slots LNil) LNil)
+(= (ind:judgment-slots (LCons (djudgment $j $types $inputs $obs) $rest))
+   (let $n (gslt:length (gslt:port-types $types))
+     (LCons (predicate $j $n (gslt:rigid-arguments $n)) (ind:judgment-slots $rest))))
+
+(= (ind:identity (StageProgram $stage (Presented $q $lang $named) $pg))
+   (Symbols (gslt:language-types $lang) (ind:generators (gslt:language-terms $lang))
+     (ind:judgment-slots (gslt:probe-declarations $named))))
+
+(= (ind:move-judgments $map $rename $before $named LNil $profile) (Ok LNil))
+(= (ind:move-judgments $map $rename $before $named (LCons (predicate $mode $n $args) $rest) $profile)
+   (case (gslt:index-of $mode $before 0)
+     (((some $i)
+       (case (gslt:claim-image $map $rename $i $mode (gslt:tuple-list $args) $named $n $profile)
+         (((Ok $name $claim)
+           (case (ind:move-judgments $map $rename $before $named $rest $profile)
+             (((Ok $more) (Ok (LCons (predicate $name $n (cdr-atom $claim)) $more)))
+              ($bad $bad))))
+          ($bad $bad))))
+      (none (gslt:bad "an intermediate judgment has no declaration" $mode)))))
+
+(= (ind:operator $map (template $arity $body) $profile)
+   (let $open (gslt:stage-image $map $body LNil $arity False)
+     (case (gslt:bad-in $open)
+       ((none
+         (case (gslt:normalize-equation-term $open $arity $profile)
+           (((Ok $value) (Ok (template $arity $value))) ($bad $bad))))
+        ((some $bad) $bad)))))
+
+(= (ind:operator $map (variadic $f) $profile)
+   (case (gslt:stage-constructor $map $f)
+     ((none (Ok (variadic $f)))
+      ((some (Ctor $g (collect bare))) (Ok (variadic $g)))
+      ((some (Ctor $g (byname $before $after)))
+       (if (== $before $after) (Ok (variadic $g)) (TransportPending carrier-image $f)))
+      ($other (TransportPending carrier-image $f)))))
+
+(= (ind:operators $map LNil $profile) (Ok LNil))
+(= (ind:operators $map (LCons $op $ops) $profile)
+   (case (ind:operator $map $op $profile)
+     (((Ok $image) (case (ind:operators $map $ops $profile)
+                     (((Ok $tail) (Ok (LCons $image $tail))) ($bad $bad))))
+      ($bad $bad))))
+
+(= (ind:apply (Action $map $rename $before $named) (Symbols $sorts $ops $heads) $profile)
+   (case (ind:operators $map $ops $profile)
+     (((Ok $images)
+       (case (ind:move-judgments $map $rename $before $named $heads $profile)
+         (((Ok $names) (Ok (Symbols (gslt:stage-sorts $map $sorts) $images $names)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (ind:route $program LNil $symbols $library $profile) (Ok $program $symbols))
+(= (ind:route (StageProgram $at $source $program) (LCons $hop $rest) $symbols $library $profile)
+   (case (gslt:route-arrow $at $hop $library)
+     (((Ok $dest $written)
+       (let $start (StageProgram $at $source $program)
+         (case (gslt:checked-arrow $start $dest $written $library $profile)
+           (((Ok $map $rename (StageProgram $end (Presented $q $lang $named) $pg))
+             (case (ind:apply (Action $map $rename (ind:judgments $start) $named) $symbols $profile)
+               (((Ok $next)
+                 (ind:route (StageProgram $end (Presented $q $lang $named) $pg)
+                   $rest $next $library $profile))
+                ($bad $bad))))
+            ($bad $bad)))))
+      ($bad $bad))))
+
+(= (ind:action $stage $route $library $profile)
+   (case (ind:fields via $route)
+     (((Ok $hops)
+       (case (gslt:compile-probe-stage $stage $library)
+         (((Ok $program) (ind:route $program $hops (ind:identity $program) $library $profile))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; A finite diagram gives all its generators. A fragment selects only the
+; named generator indices of a listing. Its cone says nothing about unseen
+; generators. The route words may go on to a later stage of that listing.
+(= (ind:naturals LNil) True)
+(= (ind:naturals (LCons $i $tail))
+   (and (gslt:stage-search-natural $i) (ind:naturals $tail)))
+
+(= (ind:entries $listing LNil) (Ok LNil))
+(= (ind:entries $listing (LCons $i $rest))
+   (case (collapse (gslt:arrow-at $listing $i))
+     ((((some (arrow $start $hop)))
+       (case (ind:entries $listing $rest)
+         (((Ok $edges) (Ok (LCons (arrow $start $hop) $edges)))
+          ($bad $bad))))
+      ($other (gslt:refused "a generator index must name exactly one arrow" $i)))))
+
+(= (ind:word $listing $source $word $library)
+   (case (ind:fields word $word)
+     (((Ok $indices)
+       (if (ind:naturals $indices)
+           (case (gslt:listed-route $listing $source $indices LNil $library)
+             ((none (gslt:refused "the route word does not compose from this stage" ($source $word)))
+              ((Ok $dest $route) (Ok $route))
+              ($bad $bad)))
+           (gslt:refused "a route word needs natural generator indices" $word)))
+      ($bad $bad))))
+
+(= (ind:end $stage LNil $library) (Ok $stage))
+(= (ind:end $stage (LCons $hop $tail) $library)
+   (case (gslt:hop-target $stage $hop $library)
+     (((Ok $next) (ind:end $next $tail $library)) ($bad $bad))))
+
+; A cross-diagram leg may reach any represented receiving stage.
+; Postcompose with that stage's cone map before comparing the two routes.
+(= (ind:leg (Indexed $listing) $stage $word $library)
+   (ind:word $listing $stage $word $library))
+(= (ind:leg (Into $target) $stage $via $library)
+   (case (ind:fields via $via)
+     (((Ok $first)
+       (case (ind:end $stage $first $library)
+         (((Ok $dest)
+           (case (gslt:lookup-type $target $dest)
+             (((some (Leg $suffix $image))
+               (Ok (cons-atom via (gslt:list-to-tuple
+                 (gslt:append $first (gslt:receipt-fields via $suffix))))))
+              (none (gslt:refused "a representative ends outside the receiving stages" $dest)))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (ind:legs $kind $tip LNil LNil $library $profile) (Ok LNil))
+(= (ind:legs $kind $tip (LCons $stage $more) (LCons $input $rest) $library $profile)
+   (case (ind:leg $kind $stage $input $library)
+     (((Ok $via)
+       (case (ind:action $stage $via $library $profile)
+         (((Ok (StageProgram $end $source $pg) $symbols)
+           (if (== $tip $end)
+               (case (ind:legs $kind $tip $more $rest $library $profile)
+                 (((Ok $legs) (Ok (LCons ($stage (Leg $via $symbols)) $legs)))
+                  ($bad $bad)))
+               (gslt:refused "a route misses the specified common stage" ($stage $end $tip))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; Check all generators. Commuting with generators implies commuting with
+; composites. Comparing only the two terms in a query would miss a failure
+; on any unused constructor, judgment or sort.
+(= (ind:commutes $legs $tip LNil $library $profile) (Ok))
+(= (ind:commutes $legs $tip (LCons $edge $rest) $library $profile)
+   (case $edge
+     (((arrow $from $hop)
+       (case (gslt:hop-target $from $hop $library)
+         (((Ok $to)
+           (case (Pair (gslt:lookup-type $legs $from) (gslt:lookup-type $legs $to))
+             (((Pair (some (Leg $direct $wanted)) (some (Leg $tail $other)))
+               (let $route (cons-atom via (cons-atom $hop (cdr-atom $tail)))
+                 (if (== $route $direct)
+                     (ind:commutes $legs $tip $rest $library $profile)
+                     (case (ind:action $from $route $library $profile)
+                       (((Ok (StageProgram $end $source $pg) $actual)
+                         (if (== ($tip $wanted) ($end $actual))
+                             (ind:commutes $legs $tip $rest $library $profile)
+                             (gslt:refused "the two routes give different syntax actions" $edge)))
+                        ($bad $bad))))))
+              ($missing (gslt:refused "a generating arrow needs both endpoint stages" $edge)))))
+          ($bad $bad))))
+      ($bad (gslt:refused "expected a generating arrow" $edge)))))
+
+(= (ind:verify $kind $scope $objects $edges $tip $routes $library $profile)
+   (if (and (== (gslt:length $objects) (gslt:length $routes))
+            (== (gslt:dedup $objects) $objects))
+       (case (ind:legs $kind $tip $objects $routes $library $profile)
+         (((Ok $legs)
+           (case (ind:commutes $legs $tip $edges $library $profile)
+             (((Ok) (Cocone $scope $tip $objects $edges $legs)) ($bad $bad))))
+          ($bad $bad)))
+       (gslt:refused "expected exactly one leg per distinct source stage" $objects)))
+
+(= (ind:shape $input)
+   (case $input
+     (((diagram $stages (presented $arrows $equations) $cone)
+       (index:shape $equations (diagram $stages $arrows $cone)))
+      ((fragment $stages (presented $listing $equations) $sample $cone)
+       (index:shape $equations (fragment $stages $listing $sample $cone)))
+      ((diagram $stages $arrows (cone $tip $words))
+       (case (ind:fields arrows $arrows)
+         (((Ok $edges) (Ok finite $stages $arrows $edges $tip $words))
+          ($bad $bad))))
+      ((fragment $stages $listing $sample (cone $tip $words))
+       (case (ind:fields indices $sample)
+         (((Ok $indices)
+           (if (ind:naturals $indices)
+               (case (ind:entries $listing $indices)
+                 (((Ok $edges) (Ok (fragment $sample) $stages $listing $edges $tip $words))
+                  ($bad $bad)))
+               (gslt:refused "expected natural generator indices" $sample)))
+          ($bad $bad))))
+      ($other (gslt:refused "expected a finite diagram or a named fragment" $other)))))
+
+(= (ind:diagram $diagram $library $profile)
+   (case (ind:shape $diagram)
+     (((Ok (presented $scope $equations) $stages $listing $edges $tip $words)
+       (index:verify $scope $equations $stages $listing $edges $tip $words $library $profile))
+      ($plain (ind:plain-diagram $plain $library $profile)))))
+
+(= (ind:plain-diagram $shape $library $profile)
+   (case $shape
+     (((Ok $scope $stages $listing $edges $tip $words)
+       (case (Pair (ind:fields stages $stages) (ind:fields routes $words))
+         (((Pair (Ok $objects) (Ok $routes))
+           (if (and (not (== $objects LNil))
+                    (or (not (== $scope finite)) (gslt:member $tip $objects)))
+               (ind:verify (Indexed $listing) $scope $objects $edges $tip $routes $library $profile)
+               (gslt:refused "a finite diagram needs a common stage among its objects" $tip)))
+          ((Pair (Ok $objects) $bad) $bad)
+          ((Pair $bad $other) $bad))))
+      ($bad $bad))))
+
+; Composition verifies the first family at the intermediate diagram before
+; following the second. A later identification must never hide a bad square.
+(= (ind:domain $term)
+   (case $term (((along $source $via $target) $source)
+                ((supported $source $via $target) $source)
+                ((agree-at $source $a $b $target) $source)
+                ((then-map $first $second) (ind:domain $first))
+                ($diagram $diagram))))
+(= (ind:codomain $term)
+   (case $term (((along $source $via $target) $target)
+                ((supported $source $via $target) $target)
+                ((agree-at $source $a $b $target) $target)
+                ((then-map $first $second) (ind:codomain $second))
+                ($diagram $diagram))))
+
+; A cone witnesses agreement at one presentation. The next map can
+; name a different common stage. Compose at the object chosen by
+; each first leg, before its continuation.
+(= (ind:presentation $shape)
+   (case $shape
+     (((diagram $s $a $cone) (diagram $s $a))
+      ((fragment $s $a $indices $cone) (fragment $s $a $indices))
+      ($bare $bare))))
+
+(= (ind:chosen $source $via $stage)
+   (let* ((($tag $fields) (decons-atom (ind:presentation $source)))
+          ($objects (gslt:receipt-fields stages (car-atom $fields))))
+     (case (gslt:index-of $stage $objects 0)
+       (((some $i)
+         (case (gslt:nth (gslt:receipt-fields legs $via) $i)
+           (((some $leg) (Ok (gslt:receipt-fields via $leg)))
+            (none (TransportPending representative $stage)))))
+        (none (TransportPending representative $stage))))))
+
+(= (ind:representative $term $stage $library)
+   (case $term
+     (((along $s $legs $t) (ind:chosen $s $legs $stage))
+      ((supported $s $legs $t) (ind:chosen $s $legs $stage))
+      ((agree-at $s $first $second $t) (ind:chosen $s $first $stage))
+      ((then-map $first $second)
+       (case (ind:representative $first $stage $library)
+         (((Ok $hops)
+           (case (ind:end $stage $hops $library)
+             (((Ok $middle)
+               (case (ind:representative $second $middle $library)
+                 (((Ok $tail) (Ok (gslt:append $hops $tail)))
+                  ($bad $bad))))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($identity (Ok LNil)))))
+
+(= (ind:routes $term LNil $library) (Ok LNil))
+(= (ind:routes $term (LCons $stage $rest) $library)
+   (case (ind:representative $term $stage $library)
+     (((Ok $hops)
+       (case (ind:routes $term $rest $library)
+         (((Ok $more) (Ok (LCons (cons-atom via (gslt:list-to-tuple $hops)) $more)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (ind:then $first $second $library $profile)
+   (if (== (ind:presentation (ind:codomain $first)) (ind:presentation (ind:domain $second)))
+       (case (ind:read $first $library $profile)
+         (((Cocone $a $left $objects $edges $legs)
+           (case (ind:read $second $library $profile)
+             (((Cocone $b $right $receivers $links $next)
+               (case (ind:routes $first $objects $library)
+                 (((Ok $routes)
+                   (ind:verify (Into $next) (composite $a $b) $objects $edges $right
+                     $routes $library $profile))
+                  ($bad $bad))))
+              ($bad $bad))))
+          ($bad $bad)))
+       (gslt:refused "the maps name different intermediate diagrams" (ind:codomain $first))))
+
+; A representative on a finite support needs the requested source
+; arrows, even when their common source stage lies outside that support.
+; Only the receiver supplies a common continuation.
+(= (ind:support $shape)
+   (case (ind:shape (ind:attach $shape (cone none (routes))))
+     (((Ok $scope $stages $listing $edges $_ $_)
+       (case (ind:fields stages $stages)
+         (((Ok $objects)
+           (if (== (gslt:dedup $objects) $objects)
+               (Support $scope $objects $listing $edges)
+               (gslt:refused "a support repeats a stage" $stages)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (ind:family $scope $objects $edges $via $target $library $profile)
+   (case (ind:diagram $target $library $profile)
+     (((Cocone $other $tip $receivers $links $legs)
+       (case (ind:fields legs $via)
+         (((Ok $routes)
+           (ind:verify (Into $legs) (family $scope $other)
+             $objects $edges $tip $routes $library $profile))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; Compare two representatives only on the indicated support. Their
+; destinations may differ. The receiving cone supplies one shared set
+; of continuations, including for representatives landing at the same
+; object. This checks equality of syntax actions after transport.
+(= (ind:agreement $source $first $second $target $library $profile)
+   (case (index:support $source $library $profile)
+     (((Support $scope $objects $listing $edges)
+       (case (ind:diagram $target $library $profile)
+         (((Cocone $other $tip $receivers $links $legs)
+           (case (Pair (ind:fields legs $first) (ind:fields legs $second))
+             (((Pair (Ok $a) (Ok $b))
+               (case (ind:verify (Into $legs) $scope $objects $edges $tip $a $library $profile)
+                 (((Cocone $_ $_ $_ $_ $left)
+                   (case (ind:verify (Into $legs) $scope $objects $edges $tip $b $library $profile)
+                     (((Cocone $_ $_ $_ $_ $right)
+                       (if (== (ind:images $left) (ind:images $right))
+                           (Cocone (agrees-on $scope $other) $tip $objects $edges $left)
+                           (gslt:refused "the maps have different actions at the common stage" $tip)))
+                      ($bad $bad))))
+                  ($bad $bad))))
+              ((Pair (Ok $_) $bad) $bad)
+              ((Pair $bad $_) $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (ind:read $input $library $profile)
+   (case $input
+     (((along $source $via $target)
+       (case (ind:diagram $source $library $profile)
+         (((Cocone $scope $s $objects $edges $points)
+           (ind:family $scope $objects $edges $via $target $library $profile))
+          ($bad $bad))))
+      ((supported $source $via $target)
+       (case (index:support $source $library $profile)
+         (((Support $scope $objects $listing $edges)
+           (ind:family (on-support $scope) $objects $edges $via $target $library $profile))
+          ($bad $bad))))
+      ((agree-at $source $first $second $target)
+       (ind:agreement $source $first $second $target $library $profile))
+      ((then-map $first $second) (ind:then $first $second $library $profile))
+      ($single (ind:diagram $single $library $profile)))))
+
+(= (ind:tip $map)
+   (case (ind:codomain $map)
+     (((fragment $_ $_ $_ (cone $tip $_)) (some $tip))
+      ((diagram $_ $_ (cone $tip $_)) (some $tip))
+      ($other none))))
+
+(= (gslt:probe-stage (receiving $map)) (ind:tip $map))
+(= (gslt:probe-stage (instance $i $depth $map)) (ind:tip $map))
+(= (gslt:probe-stage (cone $tip $routes)) (some $tip))
+
+(= (ind:prepare $input $library $work)
+   (case (gslt:at-probe (receiving $input) $work)
+     (((Ok $n $reading)
+       (ind:read $input $library (gslt:route-profile (gslt:stage-profile $n $reading))))
+      ($bad $bad))))
+
+(= (gslt:check-transform-cone $input $library $work)
+   (case (ind:prepare $input $library $work)
+     (((Cocone (proved-index $scope) $tip $objects $edges $legs) (Ok (index-cone $scope $tip)))
+      ((Cocone $scope $tip $objects $edges $legs) (Ok (syntax-action $scope $tip)))
+      ($bad $bad))))
+
+; Compare the images of every source signature at the receiver's common
+; stage. Equality on a fragment applies just to the listed representatives.
+(= (ind:images LNil) LNil)
+(= (ind:images (LCons ($stage (Leg $via $action)) $rest))
+   (LCons ($stage $action) (ind:images $rest)))
+
+(= (gslt:compare-transform-maps $first $second $library $work)
+   (if (and (== (ind:domain $first) (ind:domain $second))
+            (== (ind:codomain $first) (ind:codomain $second)))
+       (case (ind:prepare $first $library $work)
+         (((Cocone $a $left $objects $edges $legs)
+           (case (ind:prepare $second $library $work)
+             (((Cocone $b $right $items $arrows $next)
+               (if (and (== $left $right) (== (ind:images $legs) (ind:images $next)))
+                   (Ok (same-syntax-action $a $b $left))
+                   (gslt:refused "the maps have different actions at the common stage" $left)))
+              ($bad $bad))))
+          ($bad $bad)))
+       (gslt:refused "the maps must have the same endpoints" (ind:domain $first))))
+
+; A cone supplies a single candidate common stage. The ordinary stage
+; search and replay machinery still checks every hop and the final proof.
+; A map into a larger theory can establish a new answer in that theory.
+(= (ind:at-zero $sample $index) (if (== $index 0) (some $sample) none))
+
+(= (ind:visit $stage $tip $legs)
+   (case (gslt:lookup-type $legs $stage)
+     (((some (Leg $route $f)) (Ok (visit $tip $route)))
+      (none (gslt:refused "the judgment stage has no representative" $stage)))))
+
+(= (ind:probe $query $tip $legs)
+   (case $query
+     (((path (at $a $t $x) (at $b $u $y))
+       (case (Pair (gslt:lookup-type $legs $a) (gslt:lookup-type $legs $b))
+         (((Pair (some (Leg $first $f)) (some (Leg $second $g)))
+           (Ok (probe $tip $first $second)))
+          ($missing (gslt:refused "a path endpoint has no representative" ($a $b))))))
+      ((claim (at $stage $j)) (ind:visit $stage $tip $legs))
+      ((entails $given $claim) (seq:probe $given $claim $tip $legs))
+      ((region $stage) (ind:visit $stage $tip $legs))
+      ($other (gslt:refused "expected a path or a judgment at named stages" $other)))))
+
+(= (ind:probes $diagram $query $library $work)
+   (case (ind:prepare $diagram $library $work)
+     (((Cocone $scope $tip $objects $edges $legs)
+       (case (ind:probe $query $tip $legs)
+         (((Ok $sample) (Ok (with-argument ind:at-zero $sample)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (gslt:search-transform-image $diagram $left $right $library (rounds $first $last $unit))
+   (case (ind:probes $diagram (path $left $right) $library $unit)
+     (((Ok $probes) (gslt:search-transform-stages $probes $left $right $library (rounds $first $last $unit)))
+      ($bad $bad))))
+
+(: gslt:check-transform-image
+   (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
+(= (gslt:check-transform-image $diagram $left $right $claim $library $work)
+   (case (ind:probes $diagram (path $left $right) $library $work)
+     (((Ok $probes) (gslt:check-transform-stages $probes $left $right $claim $library $work))
+      ($bad $bad))))
+
+(= (gslt:derive-transform-image $diagram $point $library (rounds $first $last $unit))
+   (case (ind:probes $diagram (claim $point) $library $unit)
+     (((Ok $visits) (gslt:derive-transform-stages $visits $point $library (rounds $first $last $unit)))
+      ($bad $bad))))
+
+(: gslt:check-transform-image-derivation
+   (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
+(= (gslt:check-transform-image-derivation $diagram $point $receipt $library $work)
+   (case (ind:probes $diagram (claim $point) $library $work)
+     (((Ok $visits) (gslt:check-transform-derivation $visits $point $receipt $library $work))
+      ($bad $bad))))
+
+; Carry a particular proof along the representative at its witness stage.
+; A leg may interpret an inference by a derived proof or a step by a path.
+; Supply the original provider environments on both sides of each hop.
+(= (ind:proof-action ($file $from) $to (extend $name) $library $profile $strength)
+   (gslt:compile-transform-route $file $from $name $library))
+(= (ind:proof-action $from $to (interpret $s $o $j) $library $profile $strength)
+   (gslt:check-transform-map-in $strength $from $to $library (interpret $s $o $j) $profile))
+
+(= (ind:program-pair $source $target $inputs $outputs)
+   (case (Pair (gslt:relation-environment $source $inputs)
+               (gslt:relation-environment $target $outputs))
+     (((Pair (Ok $a) (Ok $b)) (Ok $a $b))
+      ((Pair (Ok $_) $bad) $bad)
+      ((Pair $bad $_) $bad))))
+
+(= (ind:proof-image $kind (CompiledRoute $map $source $target) $a $b $p $profile)
+   (case (ind:program-pair $source $target $a $b)
+     (((Ok $before $after)
+       (gslt:transport-transform-proof (CompiledRoute $map $before $after) $p $profile))
+      ($bad $bad))))
+
+(= (ind:proof-image $kind
+     (TheoryMapWitnesses (MapSource $syntax $source $rules $boundary $images) $target $observer $proofs)
+     $a $b $p $profile)
+   (case (ind:program-pair $source $target $a $b)
+     (((Ok $before $after)
+       (let $action (TheoryMapWitnesses (MapSource $syntax $before $rules $boundary $images)
+                                       $after $observer $proofs)
+         (if (== $kind path) (gslt:transport-theory-path $action $p $profile)
+             (gslt:transport-theory-proof $action $p $profile))))
+      ($bad $bad))))
+
+(= (ind:carry-hop $kind $here $there $written $proof $library $profile)
+   (let* (((Ok $a $s $inputs) (gslt:stage-specification $here))
+          ((Ok $b $t $outputs) (gslt:stage-specification $there))
+          ($mode (gslt:probe-strength (gslt:receipt-fields relations $inputs)))
+          ($map (ind:proof-action ($a $s) ($b $t) $written $library
+                 (gslt:route-profile $profile) $mode)))
+     (case $map
+       (((CompiledRoute $_ $src $dst)
+         (ind:proof-image $kind $map $inputs $outputs $proof $profile))
+        ((TheoryMapWitnesses $src $dst $obs $_)
+         (ind:proof-image $kind $map $inputs $outputs $proof $profile))
+        ($bad $bad)))))
+
+(= (ind:carry $kind $here LNil $proof $library $profile) (Arrived $here $proof))
+(= (ind:carry $kind $here (LCons $hop $tail) $proof $library $profile)
+   (case (gslt:route-arrow $here $hop $library)
+     (((Ok $there $written)
+       (case (ind:carry-hop $kind $here $there $written $proof $library $profile)
+         (((Transported $image) (ind:carry $kind $there $tail $image $library $profile))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; Check the goal at the actual endpoints on both sides, independently of
+; the route taken by the proof. A fragment may lack a representative for
+; the stage of a witness even when it contains both endpoints.
+(= (ind:goal (between $a $b)) (path $a $b))
+(= (ind:goal (judgment-at $point)) (claim $point))
+(= (ind:replay (between $a $b) $probe $proof $library $profile)
+   (gslt:check-at-probe $a $b $probe $proof $library $profile))
+(= (ind:replay (judgment-at $point) $visit $proof $library $profile)
+   (gslt:check-visited-judgment $point $visit $proof $library $profile))
+
+(= (ind:move $question $source $proof (Cocone $scope $tip $objects $edges $legs) $library $work $profile)
+   (let $goal (ind:goal $question)
+     (case (gslt:lookup-type $legs $source)
+       (((some (Leg $via $symbols))
+         (case (ind:carry (car-atom $goal) $source (gslt:receipt-fields via $via) $proof $library $profile)
+           (((Arrived $at $result)
+             (if (== $at $tip)
+                 (case (ind:probe $goal $tip $legs)
+                   (((Ok $probe)
+                     (case (ind:replay $question $probe $result $library $profile)
+                       (((Ok $confirmed) (found (probe-at 0 $work) $question $probe $result))
+                        ($bad $bad))))
+                    ($bad $bad)))
+                 (gslt:refused "the proof missed the receiving stage" $at)))
+            ($bad $bad))))
+        (none (TransportPending representative $source))))))
+
+(= (ind:send $map $question $stage $probe $proof $library $work $profile)
+   (case (ind:replay $question $probe $proof $library $profile)
+     (((Ok $checked)
+       (case (gslt:at-probe (receiving $map) $work)
+         (((Ok $budget $mode)
+           (let* (($pinned (gslt:stage-allowance $budget $mode))
+                  ($destination (gslt:stage-profile $budget $mode)))
+             (case (ind:read $map $library (gslt:route-profile $destination))
+               (((Cocone $scope $tip $objects $edges $legs)
+                 (ind:move $question $stage $proof (Cocone $scope $tip $objects $edges $legs)
+                   $library $pinned $destination))
+                ($bad $bad)))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(: ind:local (-> %Undefined% %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
+(= (ind:local $map $question $stage $probe $proof $library $work)
+   (case (gslt:at-probe $probe $work)
+     (((Ok $budget $mode)
+       (ind:send $map $question $stage $probe $proof $library $work (gslt:stage-profile $budget $mode)))
+      ($bad $bad))))
+
+; Source and destination can choose different internal readings.
+; Only the concrete receiving reading goes in the new answer.
+(: gslt:transport-transform-at (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
+(= (gslt:transport-transform-at $map $question $proof $library $work)
+   (case $question
+     (((between (at $a $s $x) (at $b $t $y))
+       (if (== $a $b)
+           (ind:local $map $question $a (probe $a (via) (via)) $proof $library $work)
+           (gslt:refused "a local path needs a single source stage" ($a $b))))
+      ((judgment-at (at $a $j))
+       (ind:local $map $question $a (visit $a (via)) $proof $library $work))
+      ($bad (gslt:refused "expected a local judgment or path" $bad)))))
+
+; A source answer may already involve several different origin objects.
+; Its recorded probe must be the one selected by the source diagram.
+(: gslt:transport-transform-image (-> %Undefined% Atom %Undefined% %Undefined% %Undefined%))
+(= (gslt:transport-transform-image $map $receipt $library $work)
+   (case $receipt
+     (((found (probe-at 0 $used) $question $probe $proof)
+       (case $question
+         (((between $x $y) (ind:from-image $map $question $used $probe $proof $library $work))
+          ((judgment-at $j) (ind:from-image $map $question $used $probe $proof $library $work))
+          ($bad (gslt:refused "expected a judgment or path" $bad)))))
+      ($other (gslt:refused "expected an answer of the source diagram" $other)))))
+
+(= (ind:from-image $map $question $used $probe $proof $library $work)
+   (case (ind:prepare (ind:domain $map) $library $work)
+     (((Cocone $scope $source $objects $edges $legs)
+       (case (ind:probe (ind:goal $question) $source $legs)
+         (((Ok $expected)
+           (if (== $expected $probe)
+               (case (gslt:stage-replay-work $probe $used $work)
+                 (((Ok $n $profile) (ind:send $map $question $source $probe $proof $library $work $profile))
+                  ($bad $bad)))
+               (gslt:refused "the proof was found at a different source probe" $probe)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; (representatives SOURCE SUPPLY TARGET) describes an effective family.
+; SOURCE is a finite shape or a fragment, without a cone. SUPPLY takes
+; an object and a rank and offers zero or more (some (via ...)) values.
+; Different objects can require different ranks. TARGET names its
+; generators and any additional squares to check. A receiving fragment
+; includes the stages at which the selected representatives arrive.
+(= (ind:draw $supply LNil $rank $library) (Selected LNil LNil))
+(= (ind:draw $supply (LCons $stage $rest) $rank $library)
+   (let (Pair $index $more) (ind:rank-pair $rest $rank)
+     (case ($supply $stage $index)
+       ((none none)
+        ((some $via)
+         (case (ind:fields via $via)
+           (((Ok $hops)
+             (case (ind:end $stage $hops $library)
+               (((Ok $dest)
+                 (case (ind:draw $supply $rest $more $library)
+                   (((Selected $routes $objects) (Selected (LCons $via $routes) (LCons $dest $objects)))
+                    ($bad $bad))))
+                ($bad $bad))))
+            ($bad $bad))))
+        ($bad (gslt:refused "expected a stage representative" ($stage $index $bad)))))))
+
+(= (ind:receive (diagram $stages $arrows) $objects $destinations)
+   (if (== $objects (gslt:dedup (gslt:append $objects $destinations)))
+       (Ok $objects (diagram $stages $arrows))
+       (gslt:refused "a representative ends outside the receiving stages" $destinations)))
+(= (ind:receive (fragment $stages $listing $indices) $objects $destinations)
+   (let $all (gslt:dedup (gslt:append $objects $destinations))
+     (Ok $all (fragment (cons-atom stages (gslt:list-to-tuple $all)) $listing $indices))))
+
+(= (ind:assemble (ChoicesAt $source $origins $supply $target $stages $scope $arrows $edges $library) $rank)
+   (let (Pair $images $joins) (gslt:route-pair-at $rank 0)
+     (case (ind:draw $supply $origins $images $library)
+       (((Selected $routes $destinations)
+         (case (ind:receive $target $stages $destinations)
+           (((Ok $objects $shape)
+             (case (index:propose $scope $objects $arrows $edges $joins $library)
+               (((some $cone)
+                 (some (supported $source (cons-atom legs (gslt:list-to-tuple $routes))
+                   (ind:attach $shape $cone))))
+                ($other $other))))
+            ($bad $bad))))
+        ($bad $bad)))))
+
+; Check fixed data before starting the search. An unreadable stage is
+; an error in the shape, independent of how far the enumeration has run.
+(= (ind:load LNil $library) (Ok))
+(= (ind:load (LCons $stage $more) $library)
+   (case (gslt:compile-probe-stage $stage $library)
+     (((Ok $program) (ind:load $more $library))
+      ($bad $bad))))
+
+(= (ind:edges $objects LNil $library) (Ok))
+(= (ind:edges $objects (LCons $edge $rest) $library)
+   (case $edge
+     (((arrow $here $hop)
+       (case (gslt:route-arrow $here $hop $library)
+         (((Ok $there $written)
+           (if (and (gslt:member $here $objects) (gslt:member $there $objects))
+               (ind:edges $objects $rest $library)
+               (gslt:refused "a generating arrow needs both endpoint stages" $edge)))
+          ($bad $bad))))
+      ($bad (gslt:refused "expected a generating arrow" $edge)))))
+
+(= (ind:plan $listing $library)
+   (case $listing
+     (((fixed $map) (Ok (with-argument ind:at-zero $map)))
+      ((representatives $source $supply $target)
+       (case (Pair (ind:support $source) (ind:support $target))
+         (((Pair (Support $a LNil $_ $_) $other)
+           (gslt:refused "a representative search needs a source stage" $source))
+          ((Pair (Support $a $origins $_ $edges) (Support $b $objects $arrows $receiving))
+           (case (ind:load (gslt:dedup (gslt:append $origins $objects)) $library)
+             (((Ok)
+               (case (ind:edges $origins $edges $library)
+                 (((Ok) (Ok (with-argument ind:assemble
+                         (ChoicesAt $source $origins $supply $target $objects $b $arrows $receiving $library))))
+                  ($bad $bad))))
+              ($bad $bad))))
+          ((Pair (Support $_ $_ $_ $_) $bad) $bad)
+          ((Pair $bad $_) $bad))))
+      ($given (Ok $given)))))
+
+; Inspect one proposed family without losing individual failures.
+; A failed square at this rank excludes only this candidate.
+(= (gslt:inspect-transform-family $listing $rank $library $work)
+   (if (gslt:stage-search-natural $rank)
+       (case (ind:plan $listing $library)
+         (((Ok $producer)
+           (case (gslt:stage-probes-at $producer $rank)
+             (((some $map)
+               (case (gslt:check-transform-cone $map $library $work)
+                 (((Ok $action) (candidate $map $action))
+                  ($bad $bad))))
+              ($other $other))))
+          ($bad $bad)))
+       (gslt:refused "expected a natural family index" $rank)))
+
+; Effective systems can present a different finite piece at each index.
+; Dovetail the index, the supply of arguments, and the work per attempt.
+; An answer records the exact piece used. Lack of a result in this finite
+; interval has no negative meaning for the unbounded family.
+(= (ind:sample $listing $rank)
+   (let (Pair $i $depth) (gslt:route-pair-at $rank 0)
+     (case (gslt:stage-probes-at $listing $i)
+       (((some $map) (some (instance $i $depth $map)))
+        ($other none)))))
+
+(= (ind:ask (between $a $b) $depth) (between $a $b))
+(= (ind:ask (judgment-at $point) $depth) (derive-at $point none $depth))
+
+; A tuple of goals uses one representative per origin and one
+; receiving stage. The depth supply is independent for each goal.
+(= (ind:solve-one $question $depth $tip $legs $library $work)
+   (case (ind:probe (ind:goal $question) $tip $legs)
+     (((Ok $probe)
+       (case (gslt:try-probe (ind:ask $question $depth) $probe $library $work)
+         (((Hit $asked $proof) (Ok (at-probe $probe $proof)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (ind:solve-many LNil $rank $tip $legs $library $work) (Ok LNil))
+(= (ind:solve-many (LCons $q $tail) $rank $tip $legs $library $work)
+   (let (Pair $first $more) (ind:rank-pair $tail $rank)
+     (case (ind:solve-one $q $first $tip $legs $library $work)
+       (((Ok $answer)
+         (case (ind:solve-many $tail $more $tip $legs $library $work)
+           (((Ok $rest) (Ok (LCons $answer $rest)))
+            ($bad $bad))))
+        ($bad $bad)))))
+
+(= (ind:single $request)
+   (case $request
+     (((between (at $a $s $x) (at $b $t $y)) True)
+      ((judgment-at (at $a $j)) True)
+      ((sequent-at $given $claim) (seq:question $given $claim))
+      ((observe $frames $mode (at $a $t $x) (at $b $u $y)) (and (view:frames $frames) (view:mode $mode)))
+      ((cover $frames $reading $stage $points) (and (view:frames $frames) (gslt:stage-reading $reading)))
+      ($other False))))
+
+(= (ind:valid-goals LNil) True)
+(= (ind:valid-goals (LCons $q $rest)) (and (ind:single $q) (ind:valid-goals $rest)))
+
+(= (ind:questions $request)
+   (if (ind:single $request) (Ok single)
+       (case (ind:fields together $request)
+         (((Ok (LCons $q $rest))
+           (if (ind:valid-goals (LCons $q $rest)) (Ok (LCons $q $rest))
+               (gslt:refused "expected a path or judgment, sequent, observation or closed region at each position" $request)))
+          ($bad (gslt:refused "expected a path, judgment, sequent, observation, closed region or nonempty family of goals" $request))))))
+
+(= (gslt:try-probe (through $question) (instance $i $depth $map) $library $work)
+   (case (ind:prepare $map $library $work)
+     (((Cocone $scope $tip $objects $edges $legs)
+       (case (ind:questions $question)
+         (((Ok single)
+           (case (ind:solve-one $question $depth $tip $legs $library $work)
+             (((Ok $answer) (Hit $question $answer)) ($bad $bad))))
+          ((Ok $questions)
+           (case (ind:solve-many $questions $depth $tip $legs $library $work)
+             (((Ok $answers) (Hit $question (cons-atom together (gslt:list-to-tuple $answers))))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; Inspect one selected map. The receiver can use
+; (gslt:check-transform-family (fixed MAP) QUESTION RECEIPT LIBRARY WORK).
+; A negative response here is local to this map and this reading.
+(= (gslt:inspect-transform-image $map $question $library $work)
+   (let $probe (instance 0 0 $map)
+     (case (gslt:at-probe $probe $work)
+       (((Ok $budget $reading)
+         (gslt:try-at-probe (through $question) $probe $library 0 (Ok $budget $reading)))
+        ($bad $bad)))))
+
+(= (gslt:search-transform-family $listing $question $library $rounds)
+   (case (ind:questions $question)
+     (((Ok $_)
+       (case (ind:plan $listing $library)
+         (((Ok $producer)
+           (gslt:stage-search (with-argument ind:sample $producer) (through $question) $library $rounds))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(: gslt:check-transform-family (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
+(= (gslt:check-transform-family $listing $question $receipt $library $work)
+   (case (ind:plan $listing $library)
+     (((Ok $producer) (ind:check-family $producer $question $receipt $library $work))
+      ($bad $bad))))
+
+(: ind:check-one (-> %Undefined% Atom %Undefined% %Undefined% %Undefined% %Undefined% %Undefined%))
+(= (ind:check-one $question $receipt $tip $legs $library $profile)
+   (case $receipt
+     (((at-probe $probe $proof)
+       (case (ind:probe (ind:goal $question) $tip $legs)
+         (((Ok $expected)
+           (if (== $probe $expected)
+               (view:replay $question $probe $proof $library $profile)
+               (gslt:refused "the route is absent from the named diagram" $probe)))
+          ($bad $bad))))
+      ($bad (gslt:refused "expected a probe and its proof" $bad)))))
+
+(: ind:check-many (-> %Undefined% Atom %Undefined% %Undefined% %Undefined% %Undefined% %Undefined%))
+(= (ind:check-many $questions $records $tip $legs $library $profile)
+   (case (Pair $questions $records)
+     (((Pair LNil LNil) (Ok LNil))
+      ((Pair (LCons $q $qs) (LCons $r $rs))
+       (case (ind:check-one $q $r $tip $legs $library $profile)
+         (((Ok $checked)
+           (case (ind:check-many $qs $rs $tip $legs $library $profile)
+             (((Ok $rest) (Ok (LCons $checked $rest)))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad (gslt:refused "expected one proof per goal" $questions)))))
+
+(: ind:check-results (-> %Undefined% Atom %Undefined% %Undefined% %Undefined% %Undefined% %Undefined%))
+(= (ind:check-results $question $records $tip $legs $library $profile)
+   (case (ind:questions $question)
+     (((Ok single) (ind:check-one $question $records $tip $legs $library $profile))
+      ((Ok $queries)
+       (case (ind:fields together $records)
+         (((Ok $rs)
+           (case (ind:check-many $queries $rs $tip $legs $library $profile)
+             (((Ok $all) (Ok (cons-atom together (gslt:list-to-tuple $all))))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(: ind:check-family (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
+(= (ind:check-family $listing $question $receipt $library $work)
+   (case $receipt
+     (((found (probe-at $rank $used) $asked (instance $i $depth $map) $records)
+       (if (== $asked $question)
+           (case (gslt:listed-probe (with-argument ind:sample $listing) $rank (instance $i $depth $map))
+             (((Ok)
+               (case (gslt:stage-replay-work (receiving $map) $used $work)
+                 (((Ok $budget $profile)
+                   (case (ind:read $map $library (gslt:route-profile $profile))
+                     (((Cocone $scope $tip $objects $edges $legs)
+                       (ind:check-results $question $records $tip $legs $library (ReadingAt $budget $profile)))
+                      ($bad $bad))))
+                  ($bad $bad))))
+              ($bad $bad)))
+           (gslt:refused "the family answer has a different question" $asked)))
+      ($bad (gslt:refused "expected a family answer" $bad)))))
+
+; A rank lists one route word per object. Only composable words reaching
+; one common stage become candidates. The existing stage search dovetails
+; ranks and work, then the same cone checker handles each candidate.
+(= (ind:rank-pair LNil $rank) (Pair $rank 0))
+(= (ind:rank-pair (LCons $head $tail) $rank) (gslt:route-pair-at $rank 0))
+
+(= (ind:candidate $listing LNil $rank (some $tip) $words $library)
+   (some (cone $tip (cons-atom routes (gslt:list-to-tuple (gslt:reverse $words))))))
+(= (ind:candidate $listing (LCons $stage $rest) $rank $seen $words $library)
+   (let* (((Pair $code $more) (ind:rank-pair $rest $rank))
+          ($word (gslt:route-word-at $code)))
+     (case (gslt:listed-route $listing $stage $word LNil $library)
+       (((Ok $tip $route)
+         (if (or (== $seen none) (== $seen (some $tip)))
+             (ind:candidate $listing $rest $more (some $tip)
+               (LCons (cons-atom word (gslt:list-to-tuple $word)) $words) $library)
+             none))
+        ($other none)))))
+
+(= (ind:enumerate (Choices $scope $stages $listing $edges $library) $rank)
+   (index:propose $scope $stages $listing $edges $rank $library))
+
+(= (ind:attach $shape $cone)
+   (case $shape
+     (((diagram $stages $arrows) (diagram $stages $arrows $cone))
+      ((fragment $stages $listing $indices) (fragment $stages $listing $indices $cone))
+      ((along $source $legs $target) (along $source $legs (ind:attach $target $cone)))
+      ((supported $source $legs $target) (supported $source $legs (ind:attach $target $cone)))
+      ((agree-at $source $a $b $target) (agree-at $source $a $b (ind:attach $target $cone)))
+      ((then-map $first $second) (then-map $first (ind:attach $second $cone)))
+      ($bad (invalid-shape $bad)))))
+
+(= (gslt:try-probe (cone-for $shape) $cone $library $work)
+   (case (gslt:check-transform-cone (ind:attach $shape $cone) $library $work)
+     (((Ok $value) (Hit (cone-for $shape) $value))
+      ($bad $bad))))
+
+; With a map, omit the cone of its receiving diagram. The same search
+; finds receiving routes on which the supplied representatives agree.
+(= (gslt:search-transform-cone $shape $library (rounds $first $last $unit))
+   (case (gslt:stage-plan $unit)
+     (((Ok $n $reading)
+       (case (ind:support (ind:codomain $shape))
+         (((Support $scope LNil $listing $edges)
+           (gslt:refused "a cone search needs at least one source stage" $shape))
+          ((Support $scope $objects $listing $edges)
+           (case (ind:load $objects $library)
+             (((Ok)
+               (case (ind:edges $objects $edges $library)
+                 (((Ok)
+                   (let $probes (with-argument ind:enumerate (Choices $scope $objects $listing $edges $library))
+                     (case (gslt:stage-search $probes (cone-for $shape) $library (rounds $first $last $unit))
+                       (((found $at $question $cone $proof) (found $cone))
+                        ($other $other)))))
+                  ($bad $bad))))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; Replay receives the shape independently of the proposed routes.
+(: gslt:check-transform-cone (-> %Undefined% Atom %Undefined% %Undefined% %Undefined%))
+(= (gslt:check-transform-cone $shape $receipt $library $work)
+   (case $receipt
+     (((found $cone) (gslt:check-transform-cone (ind:attach $shape $cone) $library $work))
+      ($bad (gslt:refused "expected a cone witness" $bad)))))
