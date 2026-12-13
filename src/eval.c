@@ -4858,17 +4858,11 @@ static Atom *guard_mork_space_syntax(Arena *a, Atom *call, Space *space,
     return mork_space_syntax_error(a, call, syntax, explicit_syntax);
 }
 
-static Atom *guard_mork_handle_syntax(Space *s, Arena *a, Atom *call,
-                                       Atom *space_expr, int fuel,
-                                       const char *syntax,
-                                       const char *explicit_syntax) {
-    if (!g_registry) return NULL;
-
-    if (atom_resolves_to_mork_handle(s, a, space_expr, fuel)) {
-        return mork_handle_syntax_error(a, call, syntax, explicit_syntax);
-    }
-    return NULL;
-}
+/* The MORK route and the native operation must observe the same evaluation.
+ * A produced expression may be data (e.g. the tail of a Prime expression).
+ * Inspect the delivered answers directly, never run them to classify them. */
+static Space *resolve_space_operand(Space *s, Arena *a, Atom *space_expr,
+                                    int fuel, Atom **handle);
 
 static pthread_once_t g_table_mode_env_once = PTHREAD_ONCE_INIT;
 static const char *g_table_mode_env_repr;
@@ -12376,23 +12370,19 @@ static bool dispatch_native_space_mutation(Space *s, Arena *a, Atom *head,
     SymbolId explicit_head_id = is_add ? g_builtin_syms.mork_add_atom
                                        : g_builtin_syms.mork_remove_atom;
 
-    if (generic_mork_handle_sugar_allowed(s, a, space_ref, fuel)) {
-        Atom **resolved_args = arena_alloc(a, sizeof(Atom *) * nargs);
-        for (uint32_t i = 0; i < nargs; i++)
-            resolved_args[i] = resolve_registry_refs(a, args[i]);
-        if (dispatch_native_alias(s, a, call, explicit_head_id,
-                                   resolved_args, nargs, outcome))
-            return true;
-    }
-
-    Atom *mork_handle_error = guard_mork_handle_syntax(
-        s, a, call, space_ref, fuel, syntax, explicit_syntax);
-    if (mork_handle_error) {
-        *outcome = eval_produced_failure(mork_handle_error);
+    Atom *handle = NULL;
+    Space *read_target = resolve_space_operand(s, a, space_ref, fuel, &handle);
+    if (handle) {
+        if (generic_mork_space_sugar_allowed()) {
+            Atom *resolved_args[] = { handle, resolve_registry_refs(a, payload) };
+            if (dispatch_native_alias(s, a, call, explicit_head_id,
+                                       resolved_args, nargs, outcome))
+                return true;
+        }
+        *outcome = eval_produced_failure(mork_handle_syntax_error(
+            a, call, syntax, explicit_syntax));
         return true;
     }
-
-    Space *read_target = resolve_single_space_arg(s, a, space_ref, fuel);
     Space *storage_target = read_target && read_target->module_own_view
         ? (Space *)read_target->overlay_base : read_target;
     if (storage_target && storage_target->match_backend.kind == SPACE_ENGINE_SOURCE &&
@@ -12578,17 +12568,15 @@ static bool dispatch_native_invocation(Space *s, Arena *a,
     if (head && atom_is_symbol_id(head, g_builtin_syms.size) &&
         nargs == 1) {
         Atom *call = make_call_expr(a, head, args, nargs);
-        if (generic_mork_handle_sugar_allowed(
-                s, a, args[0], eval_get_default_fuel())) {
-            Atom *resolved = resolve_registry_refs(a, args[0]);
-            Atom *mork_args[] = { resolved };
-            return dispatch_native_alias(s, a, call,
-                g_builtin_syms.lib_mork_space_size, mork_args, 1u, outcome);
-        }
-        Atom *handle_error = guard_mork_handle_syntax(
-            s, a, call, args[0], eval_get_default_fuel(), "size", "mork:size");
-        if (handle_error) {
-            *outcome = eval_produced_failure(handle_error);
+        Atom *resolved = resolve_registry_refs(a, args[0]);
+        if (atom_is_mork_space_handle_value(resolved)) {
+            if (generic_mork_space_sugar_allowed()) {
+                Atom *mork_args[] = { resolved };
+                return dispatch_native_alias(s, a, call,
+                    g_builtin_syms.lib_mork_space_size, mork_args, 1u, outcome);
+            }
+            *outcome = eval_produced_failure(mork_handle_syntax_error(
+                a, call, "size", "mork:size"));
             return true;
         }
         if (args[0]->kind == ATOM_GROUNDED &&
@@ -27837,12 +27825,19 @@ static PettaSpaceReadOccurrence petta_classify_space_read(
     return occurrence;
 }
 
+static Atom *space_operand_handle(const ResultSet *values);
+
 static bool petta_collect_space_reads(
     Space *root, Arena *arena, Atom *space_expression, int fuel,
-    PettaSpaceReadSet *reads) {
+    PettaSpaceReadSet *reads, Atom **handle) {
     if (!arena || !space_expression || !reads)
         return false;
 
+    Atom *resolved = resolve_registry_refs(arena, space_expression);
+    if (atom_is_mork_space_handle_value(resolved)) {
+        *handle = resolved;
+        return true;
+    }
     PettaSpaceReadOccurrence direct =
         petta_classify_space_read(root, space_expression);
     if (direct.kind != PETTA_SPACE_READ_INVALID ||
@@ -27853,6 +27848,11 @@ static bool petta_collect_space_reads(
     ResultSet values;
     result_set_init(&values);
     metta_eval(root, arena, NULL, space_expression, fuel, &values);
+    *handle = space_operand_handle(&values);
+    if (*handle) {
+        result_set_free(&values);
+        return true;
+    }
     bool ok = true;
     for (CettaCount index = 0u; index < values.len; index++) {
         if (!petta_space_read_set_push(
@@ -27980,6 +27980,18 @@ static Space *resolve_context_role(Space *s, Arena *a, Atom *space_expr) {
 }
 
 static Space *resolve_single_space_arg(Space *s, Arena *a, Atom *space_expr, int fuel) {
+    return resolve_space_operand(s, a, space_expr, fuel, NULL);
+}
+
+static Atom *space_operand_handle(const ResultSet *values) {
+    for (CettaCount i = 0u; i < values->len; ++i)
+        if (atom_is_mork_space_handle_value(values->items[i]))
+            return values->items[i];
+    return NULL;
+}
+
+static Space *resolve_space_operand(Space *s, Arena *a, Atom *space_expr,
+                                    int fuel, Atom **handle) {
     if (!g_registry) return NULL;
     Space *role = resolve_context_role(s, a, space_expr);
     if (role)
@@ -28009,6 +28021,10 @@ static Space *resolve_single_space_arg(Space *s, Arena *a, Atom *space_expr, int
     }
 
     Atom *direct = resolve_registry_refs(a, space_expr);
+    if (handle && atom_is_mork_space_handle_value(direct)) {
+        *handle = direct;
+        return NULL;
+    }
     Space *sp = resolve_registry_space_payload(g_registry, direct);
     if (sp) {
         if(space_expr && space_expr->kind==ATOM_SYMBOL &&
@@ -28022,6 +28038,10 @@ static Space *resolve_single_space_arg(Space *s, Arena *a, Atom *space_expr, int
     ResultSet rs;
     result_set_init(&rs);
     metta_eval(s, a, NULL, space_expr, fuel, &rs);
+    if (handle && (*handle = space_operand_handle(&rs))) {
+        result_set_free(&rs);
+        return NULL;
+    }
     for (CettaCount i = 0; i < rs.len; i++) {
         Atom *candidate = rs.items[i];
         Space *role = resolve_context_role(s, a, candidate);
@@ -28456,12 +28476,10 @@ static bool try_effect_batch_append_let_units(Space *s, Arena *a,
     ctx.direct_template_instantiation =
         effect_template_vars_are_only(ctx.effect.template_atom, pat->var_id);
 
-    Atom *mork_handle_error = guard_mork_handle_syntax(
-        s, a, body, space_ref, fuel,
-        effect.op_id == g_builtin_syms.add_atom_nodup
-            ? "add-atom-nodup" : "add-atom",
-        "mork:add-atom");
-    if (mork_handle_error) {
+    /* A speculative batch may decline. Leave computed locations to the
+     * per-occurrence operation, which owns their effects. */
+    if (!space_ref || space_ref->kind == ATOM_EXPR ||
+        atom_is_mork_space_handle_value(space_ref)) {
         result_set_free(&ctx.errors);
         return false;
     }
@@ -38364,23 +38382,20 @@ bool eval_space_mutation_contract_kind(
     }
     SymbolId explicit_head = is_remove
         ? g_builtin_syms.mork_remove_atom : g_builtin_syms.mork_add_atom;
-    if (!is_add_nodup && emit_generic_mork_handle_native_syntax(
-            root, arena, call, call->expr.elems + 1u, 2u, fuel,
-            explicit_head, outcomes)) {
-        return true;
-    }
     const char *syntax = is_add
         ? "add-atom" : is_add_nodup ? "add-atom-nodup" : "remove-atom";
-    const char *explicit_syntax = is_remove
-        ? "mork:remove-atom" : "mork:add-atom";
-    Atom *mork_handle_error = guard_mork_handle_syntax(
-        root, arena, call, space_ref, fuel,
-        syntax, explicit_syntax);
-    if (mork_handle_error) {
-        ai_publish_error(arena, outcomes, mork_handle_error, &empty);
+    const char *explicit_syntax = is_remove ? "mork:remove-atom" : "mork:add-atom";
+    Atom *handle = NULL;
+    Space *read_target = resolve_space_operand(root, arena, space_ref, fuel, &handle);
+    if (handle) {
+        Atom *args[] = { handle, call->expr.elems[2] };
+        if (!is_add_nodup && emit_generic_mork_handle_native_syntax(
+                root, arena, call, args, 2u, fuel, explicit_head, outcomes))
+            return true;
+        ai_publish_error(arena, outcomes,
+            mork_handle_syntax_error(arena, call, syntax, explicit_syntax), &empty);
         return true;
     }
-    Space *read_target = resolve_single_space_arg(root, arena, space_ref, fuel);
     Space *storage_target = read_target && read_target->module_own_view
         ? (Space *)read_target->overlay_base : read_target;
     if (storage_target && storage_target->match_backend.kind == SPACE_ENGINE_SOURCE &&
@@ -38660,17 +38675,12 @@ static bool eval_transform_prepare_take(void *context, Atom *space_ref,
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA ||
         !session || cetta_profile_uses_petta_typing(session->profile) ||
         (g_library_context && g_library_context->petta_static_imports) ||
-        !atom_has_vars(atom) ||
-        generic_mork_handle_sugar_allowed(
-            host->root, host->arena, space_ref, host->fuel))
+        !atom_has_vars(atom) || !space_ref || space_ref->kind == ATOM_EXPR ||
+        atom_is_mork_space_handle_value(resolve_registry_refs(host->arena, space_ref)))
         return false;
     Arena *a = host->arena;
     Atom *call = atom_expr3(
         a, atom_symbol_id(a, g_builtin_syms.remove_atom), space_ref, atom);
-    if (guard_mork_handle_syntax(
-            host->root, a, call, space_ref, host->fuel,
-            "remove-atom", "mork:remove-atom"))
-        return false;
     Space *target = resolve_single_space_arg_write(
         host->root, a, space_ref, host->fuel);
     if (!target || space_match_backend_is_attached_compiled(target) ||
@@ -47458,10 +47468,6 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom *type, int fuel,
         return false;
 
     Atom *space_ref = expr_arg(atom, 0);
-    Atom *mork_args[] = { expr_arg(atom, 0), expr_arg(atom, 1), expr_arg(atom, 2) };
-    if (emit_generic_mork_handle_match_syntax(s, a, atom, mork_args, fuel, os)) {
-        return true;
-    }
     Atom *pattern = resolve_registry_refs(a, expr_arg(atom, 1));
     /* A held pattern is the syntax it holds. */
     if (pattern && eval_current_language_id() == CETTA_LANGUAGE_PRIME &&
@@ -47477,24 +47483,29 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom *type, int fuel,
         return true;
     }
     Atom *template = resolve_registry_refs(a, expr_arg(atom, 2));
-    Atom *mork_handle_error = guard_mork_handle_syntax(
-        s, a, atom, space_ref, fuel, "match", "mork:match");
-    if (mork_handle_error) {
-        ai_publish_error(a, os, mork_handle_error, &_empty);
-        return true;
-    }
-    if (eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
+    Atom *handle = NULL;
+    PettaSpaceReadSet reads = {0};
+    bool several = eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
         !petta_space_expression_is_algebra(space_ref) &&
-        !(space_ref->kind == ATOM_GROUNDED &&
-          space_ref->ground.gkind == GV_SPACE)) {
-        PettaSpaceReadSet reads = {0};
-        if (!petta_collect_space_reads(s, a, space_ref, fuel, &reads)) {
+        !(space_ref->kind == ATOM_GROUNDED && space_ref->ground.gkind == GV_SPACE);
+    Space *ms = NULL;
+    if (several) {
+        if (!petta_collect_space_reads(s, a, space_ref, fuel, &reads, &handle)) {
             petta_space_read_set_free(&reads);
-            ai_publish_error(a,
-                os, atom_error(a, atom, atom_symbol(a, "OutOfMemory")),
-                &_empty);
+            ai_publish_error(a, os, atom_error(a, atom, atom_symbol(a, "OutOfMemory")), &_empty);
             return true;
         }
+    } else {
+        ms = resolve_space_operand(s, a, space_ref, fuel, &handle);
+    }
+    if (handle) {
+        Atom *args[] = { handle, expr_arg(atom, 1), expr_arg(atom, 2) };
+        if (!emit_generic_mork_handle_match_syntax(s, a, atom, args, fuel, os))
+            ai_publish_error(a, os, mork_handle_syntax_error(
+                a, atom, "match", "mork:match"), &_empty);
+        return true;
+    }
+    if (several) {
         for (CettaCount index = 0u; index < reads.len; index++) {
             PettaSpaceReadOccurrence read = reads.items[index];
             if (read.kind == PETTA_SPACE_READ_EMPTY_LOCATION)
@@ -47533,7 +47544,6 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom *type, int fuel,
         petta_space_read_set_free(&reads);
         return true;
     }
-    Space *ms = resolve_single_space_arg(s, a, space_ref, fuel);
     if (g_registry && !ms) {
         ai_publish_error(a, os, space_arg_error(a, atom,
             "match expects a space as the first argument"), &_empty);
@@ -102359,17 +102369,16 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                 empty);
             return METTA_DISPATCH_HANDLED;
         }
-        if (emit_generic_mork_handle_native_syntax(
-                s, a, (*call), (*call)->expr.elems + 1, nargs, fuel,
-                g_builtin_syms.lib_mork_space_size, os)) {
-            return METTA_DISPATCH_HANDLED;
-        }
-        Space *target = resolve_single_space_arg(
-            s, a, expr_arg((*call), 0), fuel);
-        Atom *mork_handle_error = guard_mork_handle_syntax(
-            s, a, (*call), expr_arg((*call), 0), fuel, "space-len", "mork:size");
-        if (mork_handle_error) {
-            ai_publish_error(a, os, mork_handle_error, empty);
+        Atom *handle = NULL;
+        Space *target = resolve_space_operand(s, a, expr_arg((*call), 0), fuel, &handle);
+        if (handle) {
+            Atom *args[] = { handle };
+            if (emit_generic_mork_handle_native_syntax(
+                    s, a, (*call), args, nargs, fuel,
+                    g_builtin_syms.lib_mork_space_size, os))
+                return METTA_DISPATCH_HANDLED;
+            ai_publish_error(a, os, mork_handle_syntax_error(
+                a, (*call), "space-len", "mork:size"), empty);
             return METTA_DISPATCH_HANDLED;
         }
         if (!target) {
@@ -102399,18 +102408,18 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                 empty);
             return METTA_DISPATCH_HANDLED;
         }
-        if (emit_generic_mork_handle_native_syntax(
-                s, a, (*call), (*call)->expr.elems + 1, nargs, fuel,
-                g_builtin_syms.lib_mork_space_step, os)) {
+        Atom *handle = NULL;
+        Space *target = resolve_space_operand(s, a, expr_arg((*call), 0), fuel, &handle);
+        if (handle) {
+            Atom *args[] = { handle, nargs == 2 ? expr_arg((*call), 1) : NULL };
+            if (emit_generic_mork_handle_native_syntax(
+                    s, a, (*call), args, nargs, fuel,
+                    g_builtin_syms.lib_mork_space_step, os))
+                return METTA_DISPATCH_HANDLED;
+            ai_publish_error(a, os, mork_handle_syntax_error(
+                a, (*call), "step!", "mork:step!"), empty);
             return METTA_DISPATCH_HANDLED;
         }
-        Atom *mork_handle_error = guard_mork_handle_syntax(
-            s, a, (*call), expr_arg((*call), 0), fuel, "step!", "mork:step!");
-        if (mork_handle_error) {
-            ai_publish_error(a, os, mork_handle_error, empty);
-            return METTA_DISPATCH_HANDLED;
-        }
-        Space *target = resolve_single_space_arg(s, a, expr_arg((*call), 0), fuel);
         if (!target) {
             ai_publish_error(a, os, space_arg_error(a, (*call),
                 "step! expects a space as its first argument"), empty);
@@ -102798,28 +102807,27 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
         return METTA_DISPATCH_GENERIC;
     if (head_id == g_builtin_syms.get_atoms && nargs == 1 && g_registry) {
         Atom *space_ref = expr_arg((*call), 0);
-        if (emit_generic_mork_handle_atoms_syntax(
-                s, a, (*call), space_ref, fuel, os)) {
-            return METTA_DISPATCH_HANDLED;
-        }
-        Atom *mork_handle_error = guard_mork_handle_syntax(
-            s, a, (*call), space_ref, fuel, "get-atoms", "mork:get-atoms");
-        if (mork_handle_error) {
-            ai_publish_error(a, os, mork_handle_error, empty);
-            return METTA_DISPATCH_HANDLED;
-        }
-        if (language_id == CETTA_LANGUAGE_PETTA &&
-            !(space_ref->kind == ATOM_GROUNDED &&
-              space_ref->ground.gkind == GV_SPACE)) {
-            PettaSpaceReadSet reads = {0};
-            if (!petta_collect_space_reads(s, a, space_ref, fuel, &reads)) {
+        Atom *handle = NULL;
+        PettaSpaceReadSet reads = {0};
+        bool several = language_id == CETTA_LANGUAGE_PETTA &&
+            !(space_ref->kind == ATOM_GROUNDED && space_ref->ground.gkind == GV_SPACE);
+        Space *target = NULL;
+        if (several) {
+            if (!petta_collect_space_reads(s, a, space_ref, fuel, &reads, &handle)) {
                 petta_space_read_set_free(&reads);
-                ai_publish_error(a,
-                    os,
-                    atom_error(a, (*call), atom_symbol(a, "OutOfMemory")),
-                    empty);
+                ai_publish_error(a, os, atom_error(a, (*call), atom_symbol(a, "OutOfMemory")), empty);
                 return METTA_DISPATCH_HANDLED;
             }
+        } else {
+            target = resolve_space_operand(s, a, space_ref, fuel, &handle);
+        }
+        if (handle) {
+            if (!emit_generic_mork_handle_atoms_syntax(s, a, (*call), handle, fuel, os))
+                ai_publish_error(a, os, mork_handle_syntax_error(
+                    a, (*call), "get-atoms", "mork:get-atoms"), empty);
+            return METTA_DISPATCH_HANDLED;
+        }
+        if (several) {
             for (CettaCount read_index = 0u;
                  read_index < reads.len; read_index++) {
                 PettaSpaceReadOccurrence read = reads.items[read_index];
@@ -102867,7 +102875,6 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
             petta_space_read_set_free(&reads);
             return METTA_DISPATCH_HANDLED;
         }
-        Space *target = resolve_single_space_arg(s, a, space_ref, fuel);
         if (!target) {
             ai_publish_error(a, os, space_arg_error(a, (*call),
                 "get-atoms expects a space as its argument"), empty);
@@ -102911,14 +102918,13 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
         if (!active_builtin_allowed("count-atoms")) {
             return METTA_DISPATCH_GENERIC;
         }
-        Atom *space_ref = expr_arg((*call), 0);
-        Atom *mork_handle_error = guard_mork_handle_syntax(
-            s, a, (*call), space_ref, fuel, "count-atoms", "mork:count-atoms");
-        if (mork_handle_error) {
-            ai_publish_error(a, os, mork_handle_error, empty);
+        Atom *handle = NULL;
+        Space *target = resolve_space_operand(s, a, expr_arg((*call), 0), fuel, &handle);
+        if (handle) {
+            ai_publish_error(a, os, mork_handle_syntax_error(
+                a, (*call), "count-atoms", "mork:count-atoms"), empty);
             return METTA_DISPATCH_HANDLED;
         }
-        Space *target = resolve_single_space_arg(s, a, space_ref, fuel);
         if (!target) {
             outcome_set_add(os, (*call), empty);
             return METTA_DISPATCH_HANDLED;

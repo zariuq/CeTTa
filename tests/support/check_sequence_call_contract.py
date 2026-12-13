@@ -105,6 +105,28 @@ def cases(petta, modern):
     return entries
 
 
+def space_operand_cases(profile):
+    """Count producer effects independently of the consumer's result shape."""
+    if profile not in ('petta', 'petta-extended', 'prime', 'he-extended'):
+        return
+    petta = profile.startswith('petta')
+    prefix = 'true\n' if petta else '[()]\n[()]\n'
+    for op, args in [('add-atom', ' bar'), ('remove-atom', ' foo'),
+                     ('get-atoms', ''), ('match', ' foo ok'),
+                     ('space-len', ''), ('count-atoms', ''), ('size', ''), ('step!', '')]:
+        # Stable PeTTa leaves these extension calls as data.
+        extension = op in ('space-len', 'count-atoms', 'size', 'step!')
+        effect = '()' if profile == 'petta' and extension else '(hit)'
+        source = f"""!(bind! &s (new-space))
+!(add-atom &s foo)
+(= (src) (let $_ (add-atom &self ran) &s))
+!(let $_ (collapse ({op} (src){args})) done)
+!(collapse (match &self ran hit))
+"""
+        output = 'done\n' + effect + '\n' if petta else f'[done]\n[{effect}]\n'
+        yield 'computed-' + op, source, (0, prefix + output, '')
+
+
 def projected_data_cases(profile):
     # A sequence operation can return an expression which would compute
     # if read again. Consumers must observe the returned data.
@@ -115,6 +137,10 @@ def projected_data_cases(profile):
 """, (0, '[3]\n[()]\n[2]\n', '')
     if profile != 'prime':
         return
+    yield 'size-does-not-run-projected-code', """(= (boom) (let $_ (add-atom &self fired) (1 2 3 4)))
+!(size (cdr-atom (x boom)))
+!(collapse (match &self fired hit))
+""", (0, '[1]\n[()]\n', '')
     yield 'projected-size', """(= (boom) (1 2 3 4))
 !(size (cdr-atom (x + 1 2)))
 !(size (cdr-atom (x empty)))
@@ -154,6 +180,7 @@ def main():
     for profile, options, petta, modern in profiles:
         entries = [] if profile == 'prime' else cases(petta, modern)
         entries.extend(projected_data_cases(profile))
+        entries.extend(space_operand_cases(profile))
         for name, source, expected in entries:
             path = args.out / (profile + '-' + name + '.metta')
             path.write_text(source)
