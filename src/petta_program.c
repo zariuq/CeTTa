@@ -296,6 +296,7 @@ typedef struct {
     uint64_t other_prefix_sum;
     uint64_t predeclared_gen;
     uint64_t modules;
+    CettaPettaPlanAuthority authority;
     bool valid;
 } PettaProgramHeadPlanStamp;
 
@@ -3640,6 +3641,24 @@ static uint64_t petta_program_session_modules(void) {
     return eval_current_module_mask ? eval_current_module_mask() : 0u;
 }
 
+static CettaPettaPlanAuthority petta_program_plan_authority(void) {
+    CettaPettaPlanAuthority authority = {0};
+    if (eval_current_petta_plan_authority)
+        eval_current_petta_plan_authority(&authority);
+    return authority;
+}
+
+static bool petta_program_plan_authority_eq(
+        const CettaPettaPlanAuthority *left,
+        const CettaPettaPlanAuthority *right) {
+    return left->host_identity == right->host_identity &&
+        left->foreign_instance == right->foreign_instance &&
+        left->foreign_capability_revision == right->foreign_capability_revision &&
+        left->admission_revision == right->admission_revision &&
+        left->symbol_table_instance == right->symbol_table_instance &&
+        left->profile_identity == right->profile_identity;
+}
+
 /* The spaces read, their equation tokens, the predeclared generation and
    the session's modules still describe the cached domain. */
 static bool petta_program_callability_cache_current(
@@ -5820,6 +5839,7 @@ static bool petta_program_revalidate_plans(PettaProgram *program,
      * wildcard equations exist and no other space in the program changed:
      * avoids callability rebuild and AST walks on unrelated head edits. */
     uint64_t other_eq = 0u, other_alias = 0u, other_prefix = 0u;
+    CettaPettaPlanAuthority plan_authority = petta_program_plan_authority();
     PettaProgramHeadPlanStamp *ps = head_bucket ? head_bucket->plan_stamp : NULL;
     if (ps && ps->valid && !wildcard_bucket && head_bucket->len > 0u &&
         entry->space && !entry->space->overlay_base &&
@@ -5828,6 +5848,7 @@ static bool petta_program_revalidate_plans(PettaProgram *program,
         ps->space_membership_gen == program->space_membership_generation &&
         ps->predeclared_gen == program->predeclared_generation &&
         ps->modules == petta_program_session_modules() &&
+        petta_program_plan_authority_eq(&ps->authority, &plan_authority) &&
         petta_program_other_spaces_digest(
             program, entry, &other_eq, &other_alias, &other_prefix) &&
         ps->other_eq_sum == other_eq &&
@@ -5961,6 +5982,7 @@ static bool petta_program_revalidate_plans(PettaProgram *program,
                             dst->other_prefix_sum = other_prefix;
                             dst->predeclared_gen = program->predeclared_generation;
                             dst->modules = petta_program_session_modules();
+                            dst->authority = petta_program_plan_authority();
                             dst->valid = true;
                             if (unique)
                                 heads = NULL;
@@ -7852,11 +7874,12 @@ static PettaRelationSafety petta_table_safety_scan_relation(
     }
     free(candidates);
 
-    if (safe)
+    if (safe) {
         safe = petta_table_safety_scan_nodes(
             &nodes, &node_len, &node_cap, relation, native_observers,
-            program_only, relations, relation_len, relation_cap,
-            &guarded_dynamic, transient_out, trace);
+            program_only, relations, relation_len,
+            relation_cap, &guarded_dynamic, transient_out, trace);
+    }
     free(nodes);
     if (trace && !saw_matching_equation) {
         fprintf(
@@ -8086,12 +8109,13 @@ bool petta_program_occurrence_may_change_program(
         free(nodes);
         return false;
     }
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
     uint64_t native_observers = eval_current_native_observer_mask
         ? eval_current_native_observer_mask() : 0u;
     bool safe = petta_table_safety_scan_nodes(
             &nodes, &node_len, &node_cap, (PettaTableSafetyRelation){0},
-            native_observers, true, &relations, &relation_len, &relation_cap,
-            &guarded_dynamic, NULL, false) &&
+            native_observers, true, &relations,
+            &relation_len, &relation_cap, &guarded_dynamic, NULL, false) &&
         !guarded_dynamic;
     for (size_t index = 0u; safe && index < relation_len; index++)
         safe = petta_program_relation_safety_for(program, space,

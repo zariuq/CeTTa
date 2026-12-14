@@ -831,6 +831,13 @@ void cetta_open_equation_cursor_suspend(CettaOpenEquationCursor *cursor);
 
 void cetta_open_equation_cursor_close(CettaOpenEquationCursor *cursor);
 
+/* Per-thread bounded pool of reset open-equation cursors.
+ * Retention is active only inside an evaluation scope and is drained
+ * completely at outermost scope leave and on thread exit. */
+void cetta_open_equation_cursor_pool_enter(void);
+void cetta_open_equation_cursor_pool_leave(void);
+void cetta_open_equation_cursor_pool_drain(void);
+
 /* Counters for gates and measurements. */
 typedef struct {
     uint64_t activations;

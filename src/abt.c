@@ -1150,10 +1150,9 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
             continue;
         }
         if (current->kind != ATOM_EXPR) {
+            /* Unchanged leaves are their own shared result. Only a
+             * selected name above needs a depth-indexed replacement. */
             *task.destination = current;
-            if (!abt_transform_memo_store(
-                    &memo, current, task.depth, current))
-                goto fail;
             continue;
         }
         if (!abt_active_enter(&active, current) ||

@@ -8,6 +8,7 @@
 #include "binding/frame_identity.h"
 #include "grounded.h"
 #include "match.h"
+#include "native_memory.h"
 #include "native_query.h"
 #include "petta_contract_core.h"
 #include "petta_program.h"
@@ -20,7 +21,9 @@
 #include "symbol.h"
 #include "var_index.h"
 
+#include <pthread.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8673,6 +8676,58 @@ static void oem_owned_version_release(OemOwnedVersion *version) {
 }
 
 struct CettaOpenEquationCursor {
+    /* Persistent pooled prefix: kept intact across pool park/reuse so
+     * resetting every transient field from `program` onward is one memset
+     * without disturbing arena provenance registrations or bounded buffers. */
+    struct CettaOpenEquationCursor *pool_next;
+    Arena region;
+    /* The variable naming cell i is the same immutable atom every time the
+     * cell index is reused, so it lives for the cursor, outside the region
+     * that backtracking resets; so does `admitted`. */
+    Arena names;
+    /* Bounded retained dynamic buffers (logical lengths sit after `program`
+     * and are zeroed on every park; zero-initialized index tables are also
+     * explicitly cleared on park). */
+    OemFrame *frames;
+    uint32_t frame_cap;
+    Atom **cells;
+    uint32_t cell_cap;
+    Atom **cell_names;
+    uint32_t cell_name_cap;
+    Atom **query_cells;
+    uint32_t query_cells_cap;
+    Atom **query_values;
+    uint32_t query_values_cap;
+    uint32_t *trail;
+    uint32_t trail_cap;
+    OemStore *stores;
+    uint32_t store_cap;
+    Atom **regs;
+    uint32_t reg_cap;
+    Atom **probe;
+    uint32_t probe_cap;
+    OemPair *pairs;
+    uint32_t pair_cap;
+    Atom **walk;
+    uint32_t walk_cap;
+    uint32_t *cell_seen;
+    uint32_t cell_seen_cap;
+    Atom **answer_fresh;
+    uint32_t answer_fresh_cap;
+    uint32_t *fresh_touched;
+    uint32_t fresh_touched_cap;
+    OemResolveItem *resolve_stack;
+    uint32_t resolve_cap;
+    Atom **resolve_results;
+    uint32_t resolve_result_cap;
+    OemFreshVar *fresh_vars;
+    uint32_t fresh_var_cap;
+    OemExported *exported;
+    uint32_t exported_cap;
+    uint32_t *exported_slot;
+    uint32_t exported_slot_cap;
+    Atom **host_vars;
+    uint32_t host_var_cap;
     /* The entry version; the versions a call entered after a change stay
      * callers may still run their code. */
     CettaOpenEquationProgram *program;
@@ -8694,7 +8749,6 @@ struct CettaOpenEquationCursor {
     /* The version count at which the loop next releases the versions no
      * live frame or continuation runs (oem_sweep_versions). */
     uint32_t version_sweep_at;
-    Arena region;
     /* The old generation: what collections promoted from the region, the
      * young generation, which minor collections leave in place.  Cells
      * below `old_cells` may be named by old atoms, so they keep their
@@ -8742,12 +8796,7 @@ struct CettaOpenEquationCursor {
      * initialized on first use. */
     Arena scratch;
     bool scratch_ready;
-    /* The variable naming cell i is the same immutable atom every time the
-     * cell index is reused, so it lives for the cursor, outside the region
-     * that backtracking resets; so does `admitted`. */
-    Arena names;
-    Atom **cell_names;
-    uint32_t cell_name_len, cell_name_cap;
+    uint32_t cell_name_len;
     /* Collections' answers, outside the region that backtracking resets;
      * a collection's completion returns it to the collection's mark.
      * Initialized on first use. */
@@ -8764,24 +8813,14 @@ struct CettaOpenEquationCursor {
     /* Atoms detaching collections have copied in, in all. */
     uint64_t detach_copied;
     CettaFrameIdentity epoch;
-    Atom **cells;
-    uint32_t cell_len, cell_cap;
-    uint32_t *trail;
-    uint32_t trail_len, trail_cap;
-    OemStore *stores;
-    uint32_t store_len, store_cap;
-    OemFrame *frames;
-    uint32_t frame_len, frame_cap;
+    uint32_t cell_len;
+    uint32_t trail_len;
+    uint32_t store_len;
+    uint32_t frame_len;
     /* Frames holding external cursors, released when their choices retire. */
     uint32_t external_frames;
-    OemPair *pairs;
-    uint32_t pair_cap;
-    Atom **walk;
-    uint32_t walk_cap;
     /* Per cell, the stamp of the last collection of unbound cells that met
      * it (oem_unbound_cells): membership in one collection without a scan. */
-    uint32_t *cell_seen;
-    uint32_t cell_seen_cap;
     uint32_t cell_seen_stamp;
     OemOccursSet occurs_seen;
     OemOccursClose *occurs_close;
@@ -8790,31 +8829,15 @@ struct CettaOpenEquationCursor {
     uint32_t ground_fact_cap;
     uint64_t ground_fact_epoch;
     bool ground_facts_live;
-    /* An activation's registers, which head matching alone reads: one
-     * vector for the cursor, outside the region. */
-    Atom **regs;
-    uint32_t reg_cap;
-    /* Registers of the head test that selects an equation. */
-    Atom **probe;
-    uint32_t probe_cap;
     uint32_t query_var_count;
     /* The caller's variables, borrowed for the duration of one call. */
     Atom *const *query_vars;
-    Atom **query_cells;
-    Atom **query_values;
     /* The call's destination: the consumer's expected value, over the
      * query cells. */
     Atom *destination;
     /* One fresh answer variable per unbound cell, for the answer being
      * published; `fresh_touched` lists the entries to clear after it. */
-    Atom **answer_fresh;
-    uint32_t answer_fresh_cap;
-    uint32_t *fresh_touched;
-    uint32_t fresh_touched_len, fresh_touched_cap;
-    OemResolveItem *resolve_stack;
-    uint32_t resolve_cap;
-    Atom **resolve_results;
-    uint32_t resolve_result_cap;
+    uint32_t fresh_touched_len;
     CettaOpenEquationRuntime runtime;
     OemPureCallable *pure_callables;
     uint32_t pure_callable_len, pure_callable_cap;
@@ -8857,14 +8880,7 @@ struct CettaOpenEquationCursor {
     uint32_t state_var_len;
     uint32_t state_var_cap;
     /* The cells host goals took as arguments, oldest first (OemExported). */
-    OemExported *exported;
     uint32_t exported_len;
-    uint32_t exported_cap;
-    /* For each cell, its export's entry + 1, or 0 (oem_exported_of_cell).
-     * A slot counts only while its entry stands and names the cell, so an
-     * entry let go of with a frame needs no slot cleared. */
-    uint32_t *exported_slot;
-    uint32_t exported_slot_cap;
     /* The last activation's head took the call's arguments: its parameter
      * operations all succeeded, whatever the destination then did. HE's
      * value of an unmatched call reads it (`unmatched_call_is_value`). */
@@ -8893,8 +8909,7 @@ struct CettaOpenEquationCursor {
     /* The variables of the atom being copied for a match, or of a host's
      * answer or a collected answer being imported, with their positions by
      * identifier past a short scan (oem_fresh_var). */
-    OemFreshVar *fresh_vars;
-    uint32_t fresh_var_len, fresh_var_cap;
+    uint32_t fresh_var_len;
     CettaVarIndex fresh_index;
     /* The call's variables' positions by identifier, past a short scan. */
     CettaVarIndex query_index;
@@ -8912,8 +8927,7 @@ struct CettaOpenEquationCursor {
      * answer arena; valid until the next step. */
     Atom *host_goal;
     Atom *host_destination;
-    Atom **host_vars;
-    uint32_t host_var_count, host_var_cap;
+    uint32_t host_var_count;
     const PettaPlanNode *host_plan;
     CettaOpenEquationHostMode host_mode;
     /* Whose demand the newest host goal's answer meets (oem_host_demand). */
@@ -21207,6 +21221,217 @@ static __attribute__((noinline)) bool oem_stored_reference(void) {
     return enabled != 0;
 }
 
+#if defined(__SANITIZE_ADDRESS__)
+#define OEM_CURSOR_POOL_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define OEM_CURSOR_POOL_ASAN 1
+#endif
+#endif
+#ifdef OEM_CURSOR_POOL_ASAN
+#include <sanitizer/asan_interface.h>
+#define OEM_CURSOR_POOL_POISON(ptr, bytes) ASAN_POISON_MEMORY_REGION((ptr), (bytes))
+#define OEM_CURSOR_POOL_UNPOISON(ptr, bytes) ASAN_UNPOISON_MEMORY_REGION((ptr), (bytes))
+#else
+#define OEM_CURSOR_POOL_POISON(ptr, bytes) ((void)(ptr), (void)(bytes))
+#define OEM_CURSOR_POOL_UNPOISON(ptr, bytes) ((void)(ptr), (void)(bytes))
+#endif
+
+enum {
+    OEM_CURSOR_POOL_MAX = 32u,
+    OEM_POOLED_REGION_SPARE_CAP = 32u * 1024u,
+    OEM_POOLED_NAMES_SPARE_CAP = 4u * 1024u,
+    OEM_POOLED_SMALL_ARRAY_CAP = 64u,
+    OEM_POOLED_MEDIUM_ARRAY_CAP = 256u,
+};
+
+typedef struct {
+    CettaOpenEquationCursor *head;
+    uint32_t len;
+    uint32_t scope_depth;
+    bool key_registered;
+} OemCursorPool;
+
+static _Thread_local OemCursorPool g_oem_cursor_pool;
+static pthread_key_t g_oem_cursor_pool_key;
+static pthread_once_t g_oem_cursor_pool_once = PTHREAD_ONCE_INIT;
+
+static inline void oem_cursor_trim_array(void **ptr, uint32_t *cap,
+                                         uint32_t max_cap) {
+    if (*ptr && *cap > max_cap) {
+        free(*ptr);
+        *ptr = NULL;
+        *cap = 0u;
+    }
+}
+
+static inline void oem_cursor_poison_array(void *ptr, uint32_t cap,
+                                           size_t elem_size, bool poison) {
+    if (!ptr || cap == 0u)
+        return;
+    if (poison)
+        OEM_CURSOR_POOL_POISON(ptr, (size_t)cap * elem_size);
+    else
+        OEM_CURSOR_POOL_UNPOISON(ptr, (size_t)cap * elem_size);
+}
+
+static void oem_cursor_poison_retained_arrays(CettaOpenEquationCursor *cursor,
+                                              bool poison) {
+    oem_cursor_poison_array(cursor->frames, cursor->frame_cap, sizeof(*cursor->frames), poison);
+    oem_cursor_poison_array(cursor->cells, cursor->cell_cap, sizeof(*cursor->cells), poison);
+    oem_cursor_poison_array(cursor->cell_names, cursor->cell_name_cap, sizeof(*cursor->cell_names), poison);
+    oem_cursor_poison_array(cursor->query_cells, cursor->query_cells_cap, sizeof(*cursor->query_cells), poison);
+    oem_cursor_poison_array(cursor->query_values, cursor->query_values_cap, sizeof(*cursor->query_values), poison);
+    oem_cursor_poison_array(cursor->trail, cursor->trail_cap, sizeof(*cursor->trail), poison);
+    oem_cursor_poison_array(cursor->stores, cursor->store_cap, sizeof(*cursor->stores), poison);
+    oem_cursor_poison_array(cursor->regs, cursor->reg_cap, sizeof(*cursor->regs), poison);
+    oem_cursor_poison_array(cursor->probe, cursor->probe_cap, sizeof(*cursor->probe), poison);
+    oem_cursor_poison_array(cursor->pairs, cursor->pair_cap, sizeof(*cursor->pairs), poison);
+    oem_cursor_poison_array(cursor->walk, cursor->walk_cap, sizeof(*cursor->walk), poison);
+    oem_cursor_poison_array(cursor->cell_seen, cursor->cell_seen_cap, sizeof(*cursor->cell_seen), poison);
+    oem_cursor_poison_array(cursor->answer_fresh, cursor->answer_fresh_cap, sizeof(*cursor->answer_fresh), poison);
+    oem_cursor_poison_array(cursor->fresh_touched, cursor->fresh_touched_cap, sizeof(*cursor->fresh_touched), poison);
+    oem_cursor_poison_array(cursor->resolve_stack, cursor->resolve_cap, sizeof(*cursor->resolve_stack), poison);
+    oem_cursor_poison_array(cursor->resolve_results, cursor->resolve_result_cap, sizeof(*cursor->resolve_results), poison);
+    oem_cursor_poison_array(cursor->fresh_vars, cursor->fresh_var_cap, sizeof(*cursor->fresh_vars), poison);
+    oem_cursor_poison_array(cursor->exported, cursor->exported_cap, sizeof(*cursor->exported), poison);
+    oem_cursor_poison_array(cursor->exported_slot, cursor->exported_slot_cap, sizeof(*cursor->exported_slot), poison);
+    oem_cursor_poison_array(cursor->host_vars, cursor->host_var_cap, sizeof(*cursor->host_vars), poison);
+}
+
+static void oem_cursor_free_retained_arrays(CettaOpenEquationCursor *cursor) {
+    free(cursor->frames);          cursor->frames = NULL;          cursor->frame_cap = 0u;
+    free(cursor->cells);           cursor->cells = NULL;           cursor->cell_cap = 0u;
+    free(cursor->cell_names);      cursor->cell_names = NULL;      cursor->cell_name_cap = 0u;
+    free(cursor->query_cells);     cursor->query_cells = NULL;     cursor->query_cells_cap = 0u;
+    free(cursor->query_values);    cursor->query_values = NULL;    cursor->query_values_cap = 0u;
+    free(cursor->trail);           cursor->trail = NULL;           cursor->trail_cap = 0u;
+    free(cursor->stores);          cursor->stores = NULL;          cursor->store_cap = 0u;
+    free(cursor->regs);            cursor->regs = NULL;            cursor->reg_cap = 0u;
+    free(cursor->probe);           cursor->probe = NULL;           cursor->probe_cap = 0u;
+    free(cursor->pairs);           cursor->pairs = NULL;           cursor->pair_cap = 0u;
+    free(cursor->walk);            cursor->walk = NULL;            cursor->walk_cap = 0u;
+    free(cursor->cell_seen);       cursor->cell_seen = NULL;       cursor->cell_seen_cap = 0u;
+    free(cursor->answer_fresh);    cursor->answer_fresh = NULL;    cursor->answer_fresh_cap = 0u;
+    free(cursor->fresh_touched);   cursor->fresh_touched = NULL;   cursor->fresh_touched_cap = 0u;
+    free(cursor->resolve_stack);   cursor->resolve_stack = NULL;   cursor->resolve_cap = 0u;
+    free(cursor->resolve_results); cursor->resolve_results = NULL; cursor->resolve_result_cap = 0u;
+    free(cursor->fresh_vars);      cursor->fresh_vars = NULL;      cursor->fresh_var_cap = 0u;
+    free(cursor->exported);        cursor->exported = NULL;        cursor->exported_cap = 0u;
+    free(cursor->exported_slot);   cursor->exported_slot = NULL;   cursor->exported_slot_cap = 0u;
+    free(cursor->host_vars);       cursor->host_vars = NULL;       cursor->host_var_cap = 0u;
+}
+
+static void oem_cursor_trim_and_reset_retained_arrays(
+        CettaOpenEquationCursor *cursor) {
+    oem_cursor_trim_array((void **)&cursor->frames, &cursor->frame_cap, OEM_POOLED_SMALL_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->cells, &cursor->cell_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->cell_names, &cursor->cell_name_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->query_cells, &cursor->query_cells_cap, OEM_POOLED_SMALL_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->query_values, &cursor->query_values_cap, OEM_POOLED_SMALL_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->trail, &cursor->trail_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->stores, &cursor->store_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->regs, &cursor->reg_cap, OEM_POOLED_SMALL_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->probe, &cursor->probe_cap, OEM_POOLED_SMALL_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->pairs, &cursor->pair_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->walk, &cursor->walk_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->cell_seen, &cursor->cell_seen_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->answer_fresh, &cursor->answer_fresh_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->fresh_touched, &cursor->fresh_touched_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->resolve_stack, &cursor->resolve_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->resolve_results, &cursor->resolve_result_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->fresh_vars, &cursor->fresh_var_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->exported, &cursor->exported_cap, OEM_POOLED_SMALL_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->exported_slot, &cursor->exported_slot_cap, OEM_POOLED_MEDIUM_ARRAY_CAP);
+    oem_cursor_trim_array((void **)&cursor->host_vars, &cursor->host_var_cap, OEM_POOLED_SMALL_ARRAY_CAP);
+    /* Clear every zero-initialized index table so no stamp or stale entry
+     * survives into a later firing. */
+    if (cursor->cell_seen)
+        memset(cursor->cell_seen, 0,
+               (size_t)cursor->cell_seen_cap * sizeof(*cursor->cell_seen));
+    if (cursor->answer_fresh)
+        memset(cursor->answer_fresh, 0,
+               (size_t)cursor->answer_fresh_cap * sizeof(*cursor->answer_fresh));
+    if (cursor->exported_slot)
+        memset(cursor->exported_slot, 0,
+               (size_t)cursor->exported_slot_cap * sizeof(*cursor->exported_slot));
+}
+
+static void oem_cursor_destroy_parked(CettaOpenEquationCursor *cursor) {
+    size_t tail_off = offsetof(CettaOpenEquationCursor, program);
+    OEM_CURSOR_POOL_UNPOISON((char *)cursor + tail_off,
+                             sizeof(*cursor) - tail_off);
+    oem_cursor_poison_retained_arrays(cursor, false);
+    arena_unpoison_spare_blocks(&cursor->region);
+    arena_unpoison_spare_blocks(&cursor->names);
+    oem_cursor_free_retained_arrays(cursor);
+    arena_free(&cursor->region);
+    arena_free(&cursor->names);
+    free(cursor);
+}
+
+void cetta_open_equation_cursor_pool_drain(void) {
+    OemCursorPool *pool = &g_oem_cursor_pool;
+    CettaOpenEquationCursor *cursor = pool->head;
+    pool->head = NULL;
+    pool->len = 0u;
+    while (cursor) {
+        CettaOpenEquationCursor *next = cursor->pool_next;
+        cursor->pool_next = NULL;
+        oem_cursor_destroy_parked(cursor);
+        cursor = next;
+    }
+}
+
+static void oem_cursor_pool_thread_exit(void *unused) {
+    (void)unused;
+    cetta_open_equation_cursor_pool_drain();
+    g_oem_cursor_pool.scope_depth = 0u;
+    g_oem_cursor_pool.key_registered = false;
+}
+
+static void oem_cursor_pool_key_init(void) {
+    (void)pthread_key_create(&g_oem_cursor_pool_key,
+                             oem_cursor_pool_thread_exit);
+}
+
+void cetta_open_equation_cursor_pool_enter(void) {
+    OemCursorPool *pool = &g_oem_cursor_pool;
+    if (!pool->key_registered) {
+        (void)pthread_once(&g_oem_cursor_pool_once, oem_cursor_pool_key_init);
+        (void)pthread_setspecific(g_oem_cursor_pool_key, (void *)1);
+        pool->key_registered = true;
+    }
+    if (pool->scope_depth < UINT32_MAX)
+        pool->scope_depth++;
+}
+
+void cetta_open_equation_cursor_pool_leave(void) {
+    OemCursorPool *pool = &g_oem_cursor_pool;
+    if (pool->scope_depth == 0u)
+        return;
+    pool->scope_depth--;
+    if (pool->scope_depth == 0u)
+        cetta_open_equation_cursor_pool_drain();
+}
+
+static CettaOpenEquationCursor *oem_cursor_pool_take(void) {
+    OemCursorPool *pool = &g_oem_cursor_pool;
+    CettaOpenEquationCursor *cursor = pool->head;
+    if (!cursor)
+        return NULL;
+    pool->head = cursor->pool_next;
+    pool->len--;
+    cursor->pool_next = NULL;
+    size_t tail_off = offsetof(CettaOpenEquationCursor, program);
+    OEM_CURSOR_POOL_UNPOISON((char *)cursor + tail_off,
+                             sizeof(*cursor) - tail_off);
+    oem_cursor_poison_retained_arrays(cursor, false);
+    arena_unpoison_spare_blocks(&cursor->region);
+    arena_unpoison_spare_blocks(&cursor->names);
+    return cursor;
+}
+
 CettaOpenEquationCursor *cetta_open_equation_cursor_open(
     CettaOpenEquationProgram *program, Arena *answer_arena,
     Atom *const *args, uint32_t arity, Atom *expected,
@@ -21217,9 +21442,13 @@ CettaOpenEquationCursor *cetta_open_equation_cursor_open(
         program->relation_len == 0u || program->relations[0].arity != arity ||
         (runtime && runtime->depth_bound && !program->depth_pruning_safe))
         return NULL;
-    CettaOpenEquationCursor *cursor = calloc(1u, sizeof(*cursor));
-    if (!cursor)
-        return NULL;
+    CettaOpenEquationCursor *cursor = oem_cursor_pool_take();
+    bool reused = cursor != NULL;
+    if (!cursor) {
+        cursor = calloc(1u, sizeof(*cursor));
+        if (!cursor)
+            return NULL;
+    }
     cursor->decode_holder =
         (TermUniverseDecodeHolder)TERM_UNIVERSE_DECODE_HOLDER_INIT;
     cursor->ledger_counted = cetta_runtime_stats_is_enabled();
@@ -21239,17 +21468,19 @@ CettaOpenEquationCursor *cetta_open_equation_cursor_open(
     cursor->major_resource_after = oem_collect_sizes()->steady;
     if (runtime)
         cursor->runtime = *runtime;
-    arena_init(&cursor->region);
-    arena_set_runtime_kind(&cursor->region, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
-    arena_set_ledger_tag(&cursor->region, CETTA_ARENA_LEDGER_CURSOR);
-    arena_set_block_growth(&cursor->region, OEM_FIRST_BLOCK_BYTES);
-    arena_set_hashcons(&cursor->region, NULL);
+    if (!reused) {
+        arena_init(&cursor->region);
+        arena_set_runtime_kind(&cursor->region, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
+        arena_set_ledger_tag(&cursor->region, CETTA_ARENA_LEDGER_CURSOR);
+        arena_set_block_growth(&cursor->region, OEM_FIRST_BLOCK_BYTES);
+        arena_set_hashcons(&cursor->region, NULL);
+        arena_init(&cursor->names);
+        arena_set_runtime_kind(&cursor->names, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
+        arena_set_ledger_tag(&cursor->names, CETTA_ARENA_LEDGER_CURSOR);
+        arena_set_block_growth(&cursor->names, OEM_FIRST_BLOCK_BYTES);
+        arena_set_hashcons(&cursor->names, NULL);
+    }
     oem_link_generations(cursor);
-    arena_init(&cursor->names);
-    arena_set_runtime_kind(&cursor->names, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
-    arena_set_ledger_tag(&cursor->names, CETTA_ARENA_LEDGER_CURSOR);
-    arena_set_block_growth(&cursor->names, OEM_FIRST_BLOCK_BYTES);
-    arena_set_hashcons(&cursor->names, NULL);
     /* A cursor that cannot open is not opened, and its caller evaluates
      * the call the reference way: the refusal loses nothing. */
     if (!cetta_frame_identity_acquire_quiet(&cursor->epoch)) {
@@ -21265,15 +21496,28 @@ CettaOpenEquationCursor *cetta_open_equation_cursor_open(
         return NULL;
     }
     /* Most searches stay a few frames deep; a deeper one doubles from here. */
-    cursor->frames = malloc(OEM_FIRST_FRAMES * sizeof(*cursor->frames));
-    cursor->frame_cap = cursor->frames ? OEM_FIRST_FRAMES : 0u;
-    cursor->query_cells = calloc(query_var_count ? query_var_count : 1u,
-                                 sizeof(*cursor->query_cells));
-    cursor->query_values = calloc(query_var_count ? query_var_count : 1u,
-                                  sizeof(*cursor->query_values));
-    Atom **imported = arena_alloc(&cursor->region,
-                                  sizeof(*imported) * (arity ? arity : 1u));
-    bool ok = cursor->query_cells && cursor->query_values && imported;
+    if (cursor->frame_cap < OEM_FIRST_FRAMES) {
+        free(cursor->frames);
+        cursor->frames = malloc(OEM_FIRST_FRAMES * sizeof(*cursor->frames));
+        cursor->frame_cap = cursor->frames ? OEM_FIRST_FRAMES : 0u;
+    }
+    uint32_t query_need = query_var_count ? query_var_count : 1u;
+    bool ok = oem_reserve((void **)&cursor->query_cells,
+                          &cursor->query_cells_cap, query_need,
+                          sizeof(*cursor->query_cells)) &&
+              oem_reserve((void **)&cursor->query_values,
+                          &cursor->query_values_cap, query_need,
+                          sizeof(*cursor->query_values));
+    if (ok) {
+        memset(cursor->query_cells, 0,
+               (size_t)query_need * sizeof(*cursor->query_cells));
+        memset(cursor->query_values, 0,
+               (size_t)query_need * sizeof(*cursor->query_values));
+    }
+    Atom **imported = ok
+        ? arena_alloc(&cursor->region, sizeof(*imported) * (arity ? arity : 1u))
+        : NULL;
+    ok = ok && imported != NULL;
     for (uint32_t index = 0u; ok && index < query_var_count; index++) {
         cursor->query_cells[index] = oem_new_cell(cursor);
         ok = cursor->query_cells[index] != NULL;
@@ -22994,51 +23238,28 @@ void cetta_open_equation_cursor_close(CettaOpenEquationCursor *cursor) {
             space_lifetime_unpin(cursor->callables[index].lifetime_hold);
     }
     free(cursor->callables);
-    arena_free(&cursor->region);
     if (cursor->old_ready)
         arena_free(&cursor->old);
-    arena_free(&cursor->names);
     if (cursor->collected_ready)
         arena_free(&cursor->collected);
     if (cursor->scratch_ready)
         arena_free(&cursor->scratch);
-    free(cursor->cell_names);
     petta_contract_memo_free(cursor->contract_memo);
-    if (!cetta_frame_identity_is_none(cursor->epoch))
-        cetta_frame_identity_release(cursor->epoch);
-    free(cursor->cells);
-    free(cursor->trail);
-    free(cursor->stores);
+    CettaFrameIdentity epoch = cursor->epoch;
     free(cursor->remembered_cells);
     free(cursor->remembered_slots);
-    free(cursor->frames);
     while (cursor->state_var_len)
         oem_state_var_pop(cursor);
     free(cursor->state_vars);
-    free(cursor->exported);
-    free(cursor->exported_slot);
-    free(cursor->fresh_vars);
     cetta_var_index_free(&cursor->fresh_index);
     cetta_var_index_free(&cursor->query_index);
     free(cursor->space_atoms);
     free(cursor->space_atom_keys);
     free(cursor->space_atom_parts);
-    free(cursor->host_vars);
-    free(cursor->pairs);
-    free(cursor->walk);
-    free(cursor->cell_seen);
     free(cursor->occurs_seen.buckets);
     free(cursor->occurs_seen.dense);
     free(cursor->ground_facts);
     free(cursor->occurs_close);
-    free(cursor->regs);
-    free(cursor->probe);
-    free(cursor->query_cells);
-    free(cursor->query_values);
-    free(cursor->answer_fresh);
-    free(cursor->fresh_touched);
-    free(cursor->resolve_stack);
-    free(cursor->resolve_results);
     free(cursor->absent);
     cetta_open_equation_program_release(cursor->program);
     if (space_lifetime_unpin)
@@ -23046,6 +23267,40 @@ void cetta_open_equation_cursor_close(CettaOpenEquationCursor *cursor) {
     for (uint32_t index = 0u; index < cursor->version_len; index++)
         oem_owned_version_release(&cursor->versions[index]);
     free(cursor->versions);
+    OemCursorPool *pool = &g_oem_cursor_pool;
+    bool can_park =
+        pool->scope_depth > 0u &&
+        pool->len < OEM_CURSOR_POOL_MAX &&
+        cursor->region.identity != 0u &&
+        cursor->region.identity != UINT32_MAX &&
+        cursor->names.identity != 0u &&
+        cursor->names.identity != UINT32_MAX &&
+        !(cetta_native_memory_limited && cetta_native_memory_limited());
+    if (can_park) {
+        arena_reset_for_reuse(&cursor->region, OEM_POOLED_REGION_SPARE_CAP,
+                              true);
+        arena_reset_for_reuse(&cursor->names, OEM_POOLED_NAMES_SPARE_CAP,
+                              true);
+        if (!cetta_frame_identity_is_none(epoch))
+            cetta_frame_identity_release(epoch);
+        oem_cursor_trim_and_reset_retained_arrays(cursor);
+        size_t tail_off = offsetof(CettaOpenEquationCursor, program);
+        memset((char *)cursor + tail_off, 0, sizeof(*cursor) - tail_off);
+        oem_cursor_poison_retained_arrays(cursor, true);
+        arena_poison_spare_blocks(&cursor->region);
+        arena_poison_spare_blocks(&cursor->names);
+        OEM_CURSOR_POOL_POISON((char *)cursor + tail_off,
+                               sizeof(*cursor) - tail_off);
+        cursor->pool_next = pool->head;
+        pool->head = cursor;
+        pool->len++;
+        return;
+    }
+    oem_cursor_free_retained_arrays(cursor);
+    arena_free(&cursor->region);
+    arena_free(&cursor->names);
+    if (!cetta_frame_identity_is_none(epoch))
+        cetta_frame_identity_release(epoch);
     free(cursor);
 }
 

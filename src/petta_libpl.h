@@ -12,12 +12,34 @@ PeTTaNamedArity petta_libpl_named_arity(
     CettaExprLen supplied);
 
 /*
- * Monotone identity for the currently published foreign-call capability
- * syntax.  Consumers may cache classifications only while this value is
- * unchanged; reading it does not initialize an SWI engine.
+ * Monotone identity for the CeTTa-side foreign import and capability
+ * namespace (import_prolog_function, consult/loaders, mutations of imported
+ * or bridge predicates, bridge overrides, and imported arity-set changes).
+ * Reading it does not initialize an SWI engine.
  */
 uint64_t petta_libpl_capability_revision(
     const CettaLibPrologRuntime *runtime);
+CettaLibPrologReadToken petta_libpl_capability_token(
+    const CettaLibPrologRuntime *runtime);
+
+/*
+ * Monotone identity for the embedded Prolog engine's live predicate table.
+ * Advances conservatively on Prolog calls and database mutations that may
+ * change predicates in SWI without touching CeTTa's import namespace.
+ * Caches that consult SWI's live table (probes including misses, live arity
+ * reads, predicate_defined, standard_function_current) key on this revision.
+ */
+uint64_t petta_libpl_live_table_revision(
+    const CettaLibPrologRuntime *runtime);
+
+/*
+ * Thread-local counter incremented whenever this thread reads SWI's live
+ * predicate table (or reuses an intermediate cached verdict derived from it).
+ * Comparing counts around compilation or admission decides whether the
+ * produced cache entry depends on petta_libpl_live_table_revision.
+ */
+uint64_t petta_libpl_live_table_read_count(void);
+void petta_libpl_record_live_table_read(void);
 
 /* PeTTa's function table, fun/1, which the runtime keeps in its engine as
  * the reference's prelude does: every name CeTTa treats as a function is in

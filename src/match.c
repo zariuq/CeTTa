@@ -5695,14 +5695,27 @@ static inline Atom *bindings_apply_fold_impl(BindingsApplyFold *fold, Atom *atom
                 CETTA_RUNTIME_COUNTER_BINDINGS_APPLY_REWRITE_NODE_VISIT);
         }
         /* Unbound materialized support is unchanged at every subtree, not
-         * only at the outer entry. Hooks and lexical renaming still walk. */
-        if (!result && frames.len > 0u && !epoch_fold && !fold->rewrite_var &&
-            atom->kind == ATOM_EXPR && scope.kind == BINDING_VALUE_MATERIALIZED) {
-            VarId support = atom_single_variable_id(atom);
-            if (!var_id_is_none(support) &&
-                !bindings_lookup_context_id(fold->b, binding_value_from_atom(atom),
-                                            support).skeleton)
-                result = atom;
+         * only at the outer entry. Hooks and lexical renaming still walk.
+         * In epoch folds, a stored outer materialized subtree (original_side
+         * false, resolve_outer true, no exclusive frame) reads the same full
+         * substitution and is likewise unchanged when its single variable is
+         * unbound. */
+        if (!result && frames.len > 0u && !fold->rewrite_var &&
+            atom->kind == ATOM_EXPR) {
+            if (!epoch_fold && scope.kind == BINDING_VALUE_MATERIALIZED) {
+                VarId support = atom_single_variable_id(atom);
+                if (!var_id_is_none(support) &&
+                    !bindings_lookup_context_id(fold->b, binding_value_from_atom(atom),
+                                                support).skeleton)
+                    result = atom;
+            } else if (epoch_fold && !scope.original_side &&
+                       scope.resolve_outer &&
+                       (!scope.fast || !scope.fast->exclusive)) {
+                VarId support = atom_single_variable_id(atom);
+                if (!var_id_is_none(support) &&
+                    !bindings_lookup_value_id(fold->b, support).skeleton)
+                    result = atom;
+            }
         }
         if (graph && !result && atom->kind == ATOM_EXPR) {
             bool created = false;

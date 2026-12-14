@@ -1033,6 +1033,13 @@ bool bindings_frame_ref_test_resolves(
     CettaFrameIdentity *epoch_out);
 #endif
 
+/* Per-thread bounded slab pool for contextual frame slot storage.
+ * Retention is active only inside an evaluation scope and is drained
+ * completely at outermost scope leave and on thread exit. */
+void cetta_bindings_frame_storage_pool_enter(void);
+void cetta_bindings_frame_storage_pool_leave(void);
+void cetta_bindings_frame_storage_pool_drain(void);
+
 /* Rename all variables in atom: $name → $name#suffix.
    Returns new arena-allocated atom. Non-variable atoms returned as-is. */
 Atom *rename_vars(Arena *a, Atom *atom, CettaFrameIdentity suffix);

@@ -127,7 +127,9 @@ PettaMachineTable *petta_machine_table_new(void);
  * machine it runs decides a planned data occurrence again once the program
  * differs from the one the directive began under. */
 void petta_machine_live_begin(void);
+void petta_machine_live_begin_epoch(uint64_t confirmed_epoch);
 void petta_machine_live_end(void);
+uint64_t petta_machine_live_confirmed_epoch(void);
 PettaMachineTable *petta_machine_table_new_with_mutation_policy(PettaTableMutationPolicy);
 void petta_machine_table_free(PettaMachineTable *table);
 
@@ -790,12 +792,6 @@ typedef struct {
      * activation and outer-environment substitution before recording the
      * occurrence IDs; the callback must then ignore the result payload. */
     bool (*equation_result_payload_observed)(void *context);
-    /* A delayed equation-body view may outlive the immediate match step.
-     * The host must therefore prove the defining relation effect-free at
-     * the pinned Space revision; absence or refusal selects materialization. */
-    bool (*equation_activation_relation_admissible)(
-        void *context, Space *space,
-        SymbolId head, CettaExprLen arity);
     bool (*translator_rule_contains)(
         void *context, SymbolId head);
     bool (*tabled_relation_contains)(

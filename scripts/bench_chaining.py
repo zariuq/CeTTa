@@ -196,7 +196,6 @@ MECHANISM_RUNTIME_COUNTERS = (
     "petta-equation-activation-plan-declined-translator",
     "petta-equation-activation-plan-declined-depth",
     "petta-equation-activation-plan-declined-active-data",
-    "petta-equation-activation-plan-declined-relation-effect",
 )
 
 

@@ -482,6 +482,9 @@ static void he_canonical_frontier_publish(HeCanonicalFrame *frame, OutcomeSet *s
     assert(frontier && frontier->seen <= source->len);
     assert(source != frame->target);
     if (frontier->finished) return;
+    if (invocation && frame->answers_as_expression && source == &frame->paths &&
+        frontier->seen < source->len)
+        he_require_expression_answers(frame->space, frame->arena, source, frontier->seen);
     for (CettaCount i = frontier->seen; i < source->len; ++i) {
         bool empty = normalize && outcome_atom_is_empty_result(frame->arena, &source->items[i]);
         bool error = normalize && outcome_atom_is_error(frame->arena, &source->items[i]);
@@ -543,9 +546,9 @@ static bool he_relay_may_redirect(const HeCanonicalFrame *frame) {
     case HE_CANONICAL_MATCH:
         return true;
     case HE_CANONICAL_DISPATCH:
-        /* With the call and its type ground, the invocation publishes a plain
-         * answer as (answer, caller environment). */
-        return he_frame_call_closed(frame);
+        /* A closed call can still owe a result check. Direct delivery to a
+         * let would expose a provisional answer before that check runs. */
+        return !frame->answers_as_expression && he_frame_call_closed(frame);
     default:
         return false;
     }
@@ -1023,9 +1026,14 @@ static void he_canonical_result_push(HeCanonicalFrame *parent,
     HeCanonicalFrame *frame = he_canonical_push(HE_CANONICAL_RESULT,
         parent->space, parent->arena, parent->atom, type, parent->fuel,
         NULL, parent->preserve_bindings, target);
-    if (frame)
+    if (frame) {
+        frame->answers_as_expression = parent->answers_as_expression;
         outcome_set_add_existing(&frame->work, seed);
+    }
 }
+
+static void he_canonical_tail_push(HeCanonicalFrame *frame,
+    Atom *invocation, Atom *body, Atom *type, const Bindings *env, OutcomeSet *target);
 
 static void he_canonical_resume_result(HeCanonicalFrame *frame) {
     Arena *a = frame->arena;
@@ -1078,6 +1086,13 @@ static void he_canonical_resume_result(HeCanonicalFrame *frame) {
         }
     }
     frame->phase = 1u;
+    if (frame->answers_as_expression) {
+        /* Preserve the same alternatives as a single-equation return.
+         * Selection belongs to the invocation after the pending cast. */
+        he_canonical_tail_push(frame, frame->atom, candidate, frame->type,
+                               &seed->env, &frame->child);
+        return;
+    }
     he_canonical_push(HE_CANONICAL_CALLER, frame->space, a,
         outcome_atom_materialize_variant_only(a, seed), frame->type,
         frame->fuel, &seed->env, frame->preserve_bindings,
@@ -2062,6 +2077,7 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
         frame->space, a, source, return_type, frame->fuel, NULL,
         frame->preserve_bindings, sink);
     if (result) {
+        result->answers_as_expression = frame->answers_as_expression;
         for (CettaCount i = 0u; i < pending.len; i++)
             if (!he_not_reducible(outcome_preview_atom(&pending.items[i])))
                 outcome_set_add_existing_move(&result->work, &pending.items[i]);
@@ -2303,7 +2319,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
         return;
     }
     if (frame->phase == 7u) {
-        if (frame->answers_as_expression)
+        if (frame->answers_as_expression && !he_retained_execution_active())
             he_require_expression_answers(frame->space, a, &frame->paths, 0u);
         he_relay_finish(frame, &frame->paths, true, false);
         he_canonical_pop();
@@ -3062,7 +3078,10 @@ static void he_canonical_resume_provider(HeCanonicalFrame *frame) {
         he_canonical_pop();
 }
 
-static void he_canonical_resume(HeCanonicalFrame *frame) {
+/* The frame switch and the following last-call test both run on each
+ * ordinary step. Keep their single call sites in the driver. */
+static inline __attribute__((always_inline)) void he_canonical_resume(
+    HeCanonicalFrame *frame) {
     switch (frame->kind) {
     case HE_CANONICAL_BIND: he_canonical_resume_bind(frame); break;
     case HE_CANONICAL_EVALUATE: he_canonical_resume_evaluate(frame); break;
@@ -3348,7 +3367,7 @@ static void he_last_call_splice(HeCanonicalDriver *driver,
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HE_CANONICAL_LAST_CALL);
 }
 
-static void he_last_call(HeCanonicalDriver *driver) {
+static inline __attribute__((always_inline)) void he_last_call(HeCanonicalDriver *driver) {
     if (driver->retained || !he_last_call_enabled())
         return;
     HeCanonicalFrame *x = (HeCanonicalFrame *)driver->stack.top;

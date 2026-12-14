@@ -207,6 +207,15 @@ def main() -> None:
         )
 
     if arguments.without_cpython:
+        # The optional loader can decline an existing source. An absent
+        # source must still follow PeTTa's missing-import exception path.
+        missing = subprocess.run(
+            [binary, "--lang", "petta", "-e", '!(import! &self "absent_foreign_source.py")'],
+            cwd=root, text=True, capture_output=True, timeout=30,
+        )
+        if (missing.returncode != 2 or missing.stdout or
+                'existence_error source_sink "absent_foreign_source.py"' not in missing.stderr):
+            fail(f"missing foreign source was misclassified: {missing}")
         print(
             "PASS: 13 PeTTa capability clusters have positive contracts; "
             "foreign syntax is inert without an adapter; all 14 have "

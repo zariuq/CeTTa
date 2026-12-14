@@ -1,8 +1,222 @@
 #include "slot_store_internal.h"
+#include "../native_memory.h"
 
 #include <assert.h>
+#include <pthread.h>
+#include <stdalign.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__SANITIZE_ADDRESS__)
+#define SLOT_STORE_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SLOT_STORE_ASAN 1
+#endif
+#endif
+#ifdef SLOT_STORE_ASAN
+#include <sanitizer/asan_interface.h>
+#define SLOT_STORE_POISON(ptr, bytes) ASAN_POISON_MEMORY_REGION((ptr), (bytes))
+#define SLOT_STORE_UNPOISON(ptr, bytes) ASAN_UNPOISON_MEMORY_REGION((ptr), (bytes))
+#else
+#define SLOT_STORE_POISON(ptr, bytes) ((void)(ptr), (void)(bytes))
+#define SLOT_STORE_UNPOISON(ptr, bytes) ((void)(ptr), (void)(bytes))
+#endif
+
+/* Single-allocation backing slab for one contextual frame's slot storage.
+ * `references` sits at offset 0 so `entry->storage_references` continues to
+ * identify the slab uniquely (including in relocation tables while retained). */
+typedef struct BindingsFrameStorage {
+    _Atomic uint32_t references;
+    uint32_t cap;
+    struct BindingsFrameStorage *next_free;
+} BindingsFrameStorage;
+
+_Static_assert(offsetof(BindingsFrameStorage, references) == 0u,
+               "BindingsFrameStorage.references must sit at offset 0");
+
+enum {
+    BINDINGS_FRAME_STORAGE_ALIGN =
+        alignof(BindingValue) > alignof(uint64_t)
+            ? alignof(BindingValue) : alignof(uint64_t),
+    BINDINGS_FRAME_STORAGE_HEADER =
+        (sizeof(BindingsFrameStorage) + BINDINGS_FRAME_STORAGE_ALIGN - 1u) &
+        ~(BINDINGS_FRAME_STORAGE_ALIGN - 1u),
+    BINDINGS_FRAME_STORAGE_CLASSES = 5u,
+};
+
+static const uint32_t k_bindings_frame_storage_class_caps[
+    BINDINGS_FRAME_STORAGE_CLASSES] = {4u, 8u, 16u, 32u, 64u};
+
+/* Bounded per-thread retention: worst-case ~460 KiB across all five classes. */
+static const uint32_t k_bindings_frame_storage_class_limits[
+    BINDINGS_FRAME_STORAGE_CLASSES] = {1024u, 512u, 256u, 64u, 32u};
+
+typedef struct {
+    BindingsFrameStorage *head[BINDINGS_FRAME_STORAGE_CLASSES];
+    uint32_t len[BINDINGS_FRAME_STORAGE_CLASSES];
+    uint32_t scope_depth;
+    bool key_registered;
+} BindingsFrameStoragePool;
+
+static _Thread_local BindingsFrameStoragePool g_frame_storage_pool;
+static pthread_key_t g_frame_storage_pool_key;
+static pthread_once_t g_frame_storage_pool_once = PTHREAD_ONCE_INIT;
+
+static inline BindingsFrameStorage *bindings_frame_storage_from_ref(
+        _Atomic uint32_t *references) {
+    return (BindingsFrameStorage *)(void *)references;
+}
+
+static inline size_t bindings_frame_storage_payload_bytes(uint32_t cap) {
+    return (size_t)cap * (sizeof(BindingValue) + sizeof(uint64_t));
+}
+
+static inline BindingValue *bindings_frame_storage_values(
+        BindingsFrameStorage *slab) {
+    return slab && slab->cap
+        ? (BindingValue *)(void *)((char *)slab + BINDINGS_FRAME_STORAGE_HEADER)
+        : NULL;
+}
+
+static inline uint64_t *bindings_frame_storage_versions(
+        BindingsFrameStorage *slab) {
+    return slab && slab->cap
+        ? (uint64_t *)(void *)(bindings_frame_storage_values(slab) + slab->cap)
+        : NULL;
+}
+
+static inline uint32_t bindings_frame_storage_class_for_cap(
+        uint32_t needed, uint32_t *rounded_cap_out) {
+    if (needed == 0u) {
+        *rounded_cap_out = 0u;
+        return BINDINGS_FRAME_STORAGE_CLASSES;
+    }
+    if (needed <= 4u)  { *rounded_cap_out = 4u;  return 0u; }
+    if (needed <= 8u)  { *rounded_cap_out = 8u;  return 1u; }
+    if (needed <= 16u) { *rounded_cap_out = 16u; return 2u; }
+    if (needed <= 32u) { *rounded_cap_out = 32u; return 3u; }
+    if (needed <= 64u) { *rounded_cap_out = 64u; return 4u; }
+    *rounded_cap_out = needed;
+    return BINDINGS_FRAME_STORAGE_CLASSES;
+}
+
+static inline uint32_t bindings_frame_storage_exact_class(uint32_t cap) {
+    switch (cap) {
+    case 4u:  return 0u;
+    case 8u:  return 1u;
+    case 16u: return 2u;
+    case 32u: return 3u;
+    case 64u: return 4u;
+    default:  return BINDINGS_FRAME_STORAGE_CLASSES;
+    }
+}
+
+void cetta_bindings_frame_storage_pool_drain(void) {
+    BindingsFrameStoragePool *pool = &g_frame_storage_pool;
+    for (uint32_t cls = 0u; cls < BINDINGS_FRAME_STORAGE_CLASSES; cls++) {
+        BindingsFrameStorage *slab = pool->head[cls];
+        pool->head[cls] = NULL;
+        pool->len[cls] = 0u;
+        while (slab) {
+            BindingsFrameStorage *next = slab->next_free;
+            if (slab->cap) {
+                SLOT_STORE_UNPOISON((char *)slab + BINDINGS_FRAME_STORAGE_HEADER,
+                                    bindings_frame_storage_payload_bytes(slab->cap));
+            }
+            free(slab);
+            slab = next;
+        }
+    }
+}
+
+static void bindings_frame_storage_pool_thread_exit(void *unused) {
+    (void)unused;
+    cetta_bindings_frame_storage_pool_drain();
+    g_frame_storage_pool.scope_depth = 0u;
+    g_frame_storage_pool.key_registered = false;
+}
+
+static void bindings_frame_storage_pool_key_init(void) {
+    (void)pthread_key_create(&g_frame_storage_pool_key,
+                             bindings_frame_storage_pool_thread_exit);
+}
+
+void cetta_bindings_frame_storage_pool_enter(void) {
+    BindingsFrameStoragePool *pool = &g_frame_storage_pool;
+    if (!pool->key_registered) {
+        (void)pthread_once(&g_frame_storage_pool_once,
+                           bindings_frame_storage_pool_key_init);
+        (void)pthread_setspecific(g_frame_storage_pool_key, (void *)1);
+        pool->key_registered = true;
+    }
+    if (pool->scope_depth < UINT32_MAX)
+        pool->scope_depth++;
+}
+
+void cetta_bindings_frame_storage_pool_leave(void) {
+    BindingsFrameStoragePool *pool = &g_frame_storage_pool;
+    if (pool->scope_depth == 0u)
+        return;
+    pool->scope_depth--;
+    if (pool->scope_depth == 0u)
+        cetta_bindings_frame_storage_pool_drain();
+}
+
+static BindingsFrameStorage *bindings_frame_storage_alloc(
+        uint32_t needed, bool *reused_out) {
+    if (reused_out)
+        *reused_out = false;
+    uint32_t cap = 0u;
+    uint32_t cls = bindings_frame_storage_class_for_cap(needed, &cap);
+    if (cls < BINDINGS_FRAME_STORAGE_CLASSES) {
+        BindingsFrameStoragePool *pool = &g_frame_storage_pool;
+        BindingsFrameStorage *slab = pool->head[cls];
+        if (slab) {
+            pool->head[cls] = slab->next_free;
+            pool->len[cls]--;
+            slab->next_free = NULL;
+            SLOT_STORE_UNPOISON((char *)slab + BINDINGS_FRAME_STORAGE_HEADER,
+                                bindings_frame_storage_payload_bytes(slab->cap));
+            atomic_init(&slab->references, 1u);
+            if (reused_out)
+                *reused_out = true;
+            return slab;
+        }
+    }
+    const size_t stride = sizeof(BindingValue) + sizeof(uint64_t);
+    if ((size_t)cap > (SIZE_MAX - BINDINGS_FRAME_STORAGE_HEADER) / stride)
+        return NULL;
+    size_t total = BINDINGS_FRAME_STORAGE_HEADER + (size_t)cap * stride;
+    BindingsFrameStorage *slab = cetta_malloc(total);
+    if (!slab)
+        return NULL;
+    atomic_init(&slab->references, 1u);
+    slab->cap = cap;
+    slab->next_free = NULL;
+    return slab;
+}
+
+static void bindings_frame_storage_release(BindingsFrameStorage *slab) {
+    if (!slab)
+        return;
+    BindingsFrameStoragePool *pool = &g_frame_storage_pool;
+    uint32_t cls = bindings_frame_storage_exact_class(slab->cap);
+    if (pool->scope_depth > 0u &&
+        cls < BINDINGS_FRAME_STORAGE_CLASSES &&
+        pool->len[cls] < k_bindings_frame_storage_class_limits[cls] &&
+        !(cetta_native_memory_limited && cetta_native_memory_limited())) {
+        assert(slab->cap == k_bindings_frame_storage_class_caps[cls]);
+        SLOT_STORE_POISON((char *)slab + BINDINGS_FRAME_STORAGE_HEADER,
+                          bindings_frame_storage_payload_bytes(slab->cap));
+        slab->next_free = pool->head[cls];
+        pool->head[cls] = slab;
+        pool->len[cls]++;
+        return;
+    }
+    free(slab);
+}
 
 static void bindings_frame_index_entry_free(
         BindingsFrameIndexEntry *entry);
@@ -75,17 +289,19 @@ static void bindings_frame_index_entry_free(
         return;
     if (entry->owns_identity)
         cetta_frame_identity_release(entry->epoch);
-    bindings_frame_schema_release(entry->schema);
+    if (entry->schema)
+        bindings_frame_schema_release(entry->schema);
     if (entry->storage_references) {
         uint32_t previous = atomic_fetch_sub_explicit(
             entry->storage_references, 1u, memory_order_acq_rel);
         assert(previous > 0u);
         if (previous == 1u) {
+            BindingsFrameStorage *slab =
+                bindings_frame_storage_from_ref(entry->storage_references);
+            assert(slab->cap == entry->cap);
             bindings_frame_storage_account(
                 0u, bindings_frame_storage_bytes(entry->cap));
-            free(entry->values);
-            free(entry->write_version);
-            free(entry->storage_references);
+            bindings_frame_storage_release(slab);
         }
     }
     memset(entry, 0, sizeof(*entry));
@@ -139,17 +355,12 @@ bool bindings_frame_index_entry_detach(
         entry->storage_references, memory_order_acquire);
     if (references == 1u)
         return true;
-    _Atomic uint32_t *storage_references =
-        cetta_malloc(sizeof(*storage_references));
-    BindingValue *values = entry->cap > 0u
-        ? cetta_malloc((size_t)entry->cap * sizeof(*values))
-        : NULL;
-    uint64_t *write_version = entry->cap > 0u
-        ? cetta_malloc((size_t)entry->cap * sizeof(*write_version))
-        : NULL;
-    if (!storage_references || (entry->cap && (!values || !write_version))) {
-        free(storage_references); free(values); free(write_version); return false;
-    }
+    BindingsFrameStorage *slab =
+        bindings_frame_storage_alloc(entry->cap, NULL);
+    if (!slab)
+        return false;
+    BindingValue *values = bindings_frame_storage_values(slab);
+    uint64_t *write_version = bindings_frame_storage_versions(slab);
     uint32_t copied = entry->slot_len < entry->cap ? entry->slot_len : entry->cap;
     if (copied > 0u) {
         memcpy(values, entry->values,
@@ -157,14 +368,27 @@ bool bindings_frame_index_entry_detach(
         memcpy(write_version, entry->write_version,
                (size_t)copied * sizeof(*write_version));
     }
-    atomic_init(storage_references, 1u);
-    bindings_frame_storage_account(bindings_frame_storage_bytes(entry->cap), 0u);
+    if (slab->cap > copied) {
+        memset(values + copied, 0,
+               (size_t)(slab->cap - copied) * sizeof(*values));
+        memset(write_version + copied, 0,
+               (size_t)(slab->cap - copied) * sizeof(*write_version));
+    }
+    bindings_frame_storage_account(bindings_frame_storage_bytes(slab->cap), 0u);
     uint32_t previous = atomic_fetch_sub_explicit(
         entry->storage_references, 1u, memory_order_acq_rel);
-    assert(previous > 1u);
-    entry->storage_references = storage_references;
+    assert(previous > 0u);
+    if (previous == 1u) {
+        BindingsFrameStorage *old_slab =
+            bindings_frame_storage_from_ref(entry->storage_references);
+        bindings_frame_storage_account(
+            0u, bindings_frame_storage_bytes(old_slab->cap));
+        bindings_frame_storage_release(old_slab);
+    }
+    entry->storage_references = &slab->references;
     entry->values = values;
     entry->write_version = write_version;
+    entry->cap = slab->cap;
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_STORAGE_DETACH);
     cetta_runtime_stats_add(
@@ -179,6 +403,8 @@ static bool bindings_frame_reserve_value_prefix(
         return true;
     if (!bindings_frame_index_entry_detach(frame))
         return false;
+    if (needed <= frame->cap)
+        return true;
     uint32_t cap = frame->cap ? frame->cap : 8u;
     while (cap < needed) {
         if (cap > UINT32_MAX / 2u) {
@@ -187,23 +413,30 @@ static bool bindings_frame_reserve_value_prefix(
         }
         cap *= 2u;
     }
-    if ((size_t)cap > SIZE_MAX / sizeof(*frame->values) ||
-        (size_t)cap > SIZE_MAX / sizeof(*frame->write_version))
+    BindingsFrameStorage *new_slab = bindings_frame_storage_alloc(cap, NULL);
+    if (!new_slab)
         return false;
-    BindingValue *values = cetta_malloc((size_t)cap * sizeof(*values));
-    uint64_t *versions = cetta_malloc((size_t)cap * sizeof(*versions));
-    if (!values || !versions) { free(values); free(versions); return false; }
+    BindingValue *values = bindings_frame_storage_values(new_slab);
+    uint64_t *versions = bindings_frame_storage_versions(new_slab);
     if (frame->cap) {
         memcpy(values, frame->values, (size_t)frame->cap * sizeof(*values));
         memcpy(versions, frame->write_version, (size_t)frame->cap * sizeof(*versions));
     }
-    memset(values + frame->cap, 0, (size_t)(cap - frame->cap) * sizeof(*values));
-    memset(versions + frame->cap, 0, (size_t)(cap - frame->cap) * sizeof(*versions));
-    free(frame->values); free(frame->write_version);
-    frame->values = values; frame->write_version = versions;
-    bindings_frame_storage_account(bindings_frame_storage_bytes(cap),
+    memset(values + frame->cap, 0,
+           (size_t)(new_slab->cap - frame->cap) * sizeof(*values));
+    memset(versions + frame->cap, 0,
+           (size_t)(new_slab->cap - frame->cap) * sizeof(*versions));
+    BindingsFrameStorage *old_slab =
+        bindings_frame_storage_from_ref(frame->storage_references);
+    assert(atomic_load_explicit(&old_slab->references, memory_order_acquire) == 1u);
+    bindings_frame_storage_account(bindings_frame_storage_bytes(new_slab->cap),
                                     bindings_frame_storage_bytes(frame->cap));
-    frame->cap = cap;
+    atomic_store_explicit(&old_slab->references, 0u, memory_order_relaxed);
+    bindings_frame_storage_release(old_slab);
+    frame->storage_references = &new_slab->references;
+    frame->values = values;
+    frame->write_version = versions;
+    frame->cap = new_slab->cap;
     return true;
 }
 
@@ -338,7 +571,15 @@ static bool bindings_frame_index_recycle_entry(
     entry->private_value_count = 0u;
     uint32_t references = atomic_load_explicit(
         entry->storage_references, memory_order_acquire);
-    if (references != 1u || !bindings_frame_index_spare_reserve(
+    /* Keep up to 16 uniquely owned spares directly on the index so tight
+     * push/pop loops (including prepared-schema frames) avoid atomic
+     * refcount churn; overflow slabs and released indices return to the
+     * O(1) size-classed thread pool. */
+    bool keep_in_index_spares =
+        references == 1u &&
+        (g_frame_storage_pool.scope_depth == 0u ||
+         index->spare_len < 16u);
+    if (!keep_in_index_spares || !bindings_frame_index_spare_reserve(
             index, index->spare_len + 1u)) {
         bindings_frame_index_entry_free(entry);
         return true;
@@ -382,28 +623,27 @@ static bool bindings_frame_index_initialize_entry(
         break;
     }
     if (!storage.storage_references) {
-        storage.storage_references =
-            cetta_malloc(sizeof(*storage.storage_references));
-        if (!storage.storage_references) return false;
-        atomic_init(storage.storage_references, 1u);
-        storage.values = cetta_malloc(
-            (size_t)initial * sizeof(*storage.values));
-        storage.write_version = cetta_malloc(
-            (size_t)initial * sizeof(*storage.write_version));
-        if (!storage.values || !storage.write_version) {
-            free(storage.values); free(storage.write_version); free(storage.storage_references);
-            return false;
-        }
-        storage.cap = initial;
+        bool reused_from_pool = false;
+        BindingsFrameStorage *slab =
+            bindings_frame_storage_alloc(initial, &reused_from_pool);
+        if (!slab) return false;
+        storage.storage_references = &slab->references;
+        storage.values = bindings_frame_storage_values(slab);
+        storage.write_version = bindings_frame_storage_versions(slab);
+        storage.cap = slab->cap;
         bindings_frame_storage_account(
-            bindings_frame_storage_bytes(initial), 0u);
-        cetta_runtime_stats_inc(
-            CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_STORAGE_ALLOC);
+            bindings_frame_storage_bytes(slab->cap), 0u);
+        cetta_runtime_stats_inc(reused_from_pool
+            ? CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_STORAGE_REUSE
+            : CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_STORAGE_ALLOC);
     }
     if (prepared_schema) {
-        bindings_frame_schema_retain(prepared_schema);
-        bindings_frame_schema_release(storage.schema);
-        storage.schema = prepared_schema;
+        if (storage.schema != prepared_schema) {
+            bindings_frame_schema_retain(prepared_schema);
+            if (storage.schema)
+                bindings_frame_schema_release(storage.schema);
+            storage.schema = prepared_schema;
+        }
     } else {
         if (!storage.schema || storage.schema->cap < source_len ||
             atomic_load_explicit(&storage.schema->references, memory_order_acquire) != 1u) {
@@ -423,11 +663,12 @@ static bool bindings_frame_index_initialize_entry(
     storage.activation_write_boundary = 0u;
     storage.has_activation_write_boundary = false;
     storage.schema_complete = false;
-    uint32_t initialized = source_len < storage.cap ? source_len : storage.cap;
-    memset(storage.values, 0,
-           (size_t)initialized * sizeof(*storage.values));
-    memset(storage.write_version, 0,
-           (size_t)initialized * sizeof(*storage.write_version));
+    if (storage.cap > 0u) {
+        memset(storage.values, 0,
+               (size_t)storage.cap * sizeof(*storage.values));
+        memset(storage.write_version, 0,
+               (size_t)storage.cap * sizeof(*storage.write_version));
+    }
     *entry = storage;
     return true;
 }
@@ -900,11 +1141,20 @@ bool bindings_frame_index_register_kind(
             return false;
 
         BindingsFrameSchema *merged_schema = bindings_frame_schema_alloc(merged_len);
+        BindingsFrameStorage *merged_slab = merged_schema
+            ? bindings_frame_storage_alloc(merged_len, NULL) : NULL;
+        if (!merged_schema || !merged_slab) {
+            bindings_frame_schema_release(merged_schema);
+            if (merged_slab) {
+                atomic_store_explicit(&merged_slab->references, 0u,
+                                      memory_order_relaxed);
+                bindings_frame_storage_release(merged_slab);
+            }
+            return false;
+        }
         VarId *merged_ids = merged_schema->source_ids;
-        BindingValue *merged_values = cetta_malloc(
-            (size_t)merged_len * sizeof(*merged_values));
-        uint64_t *merged_versions = cetta_malloc(
-            (size_t)merged_len * sizeof(*merged_versions));
+        BindingValue *merged_values = bindings_frame_storage_values(merged_slab);
+        uint64_t *merged_versions = bindings_frame_storage_versions(merged_slab);
         old_slot = 0u;
         new_slot = 0u;
         uint32_t merged_slot = 0u;
@@ -926,9 +1176,9 @@ bool bindings_frame_index_register_kind(
         assert(merged_slot == merged_len);
         bindings_frame_schema_publish(merged_schema, merged_len);
         memset(merged_values, 0,
-               (size_t)merged_len * sizeof(*merged_values));
+               (size_t)merged_slab->cap * sizeof(*merged_values));
         memset(merged_versions, 0,
-               (size_t)merged_len * sizeof(*merged_versions));
+               (size_t)merged_slab->cap * sizeof(*merged_versions));
         for (uint32_t slot = 0u; slot < existing->schema->len; slot++) {
             uint32_t low = 0u;
             uint32_t high = merged_len;
@@ -969,14 +1219,18 @@ bool bindings_frame_index_register_kind(
             }
         }
         bindings_frame_schema_release(existing->schema);
-        bindings_frame_storage_account(bindings_frame_storage_bytes(merged_len),
+        BindingsFrameStorage *old_slab =
+            bindings_frame_storage_from_ref(existing->storage_references);
+        assert(atomic_load_explicit(&old_slab->references, memory_order_acquire) == 1u);
+        bindings_frame_storage_account(bindings_frame_storage_bytes(merged_slab->cap),
                                        bindings_frame_storage_bytes(existing->cap));
-        free(existing->values);
-        free(existing->write_version);
+        atomic_store_explicit(&old_slab->references, 0u, memory_order_relaxed);
+        bindings_frame_storage_release(old_slab);
         existing->schema = merged_schema;
+        existing->storage_references = &merged_slab->references;
         existing->values = merged_values;
         existing->write_version = merged_versions;
-        existing->cap = merged_len;
+        existing->cap = merged_slab->cap;
         existing->slot_len = merged_len;
         existing->schema_complete = schema_complete;
         if (index->max_schema_len < merged_len)

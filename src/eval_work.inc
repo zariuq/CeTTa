@@ -83,8 +83,10 @@ typedef struct {
     CettaLibraryResourceContext *resource_context;
     Space *space;
     /* The space's revision when the work was made: the read view its
-     * footprint names. */
+     * footprint names, and the global program epoch under which its plans
+     * were constructed (for L-revision live reading across resumptions). */
     uint64_t space_revision;
+    uint64_t program_epoch;
     int fuel;
     /* The work's own atoms: its source, and a completed route's answers. */
     Arena storage;
@@ -94,6 +96,7 @@ typedef struct {
     Atom *source;
     const PettaPlanNode *source_plan;
     Atom *export_variables;
+    Atom *caller_variables;
     PettaEvalMachineContext *context;
     PettaMachineHost host;
     /* The language's portable relational contract (HE). */
@@ -350,6 +353,7 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
         .library_context = g_library_context,
         .program_projection = g_petta_program_revision_projection,
         .prepared_pure_cache = {.root_space = space},
+        .active_prepared_cache = eval_session_prepared_cache(space),
     };
     bool portable = cetta_language_portable_relational_contract(
         work->language) ==
@@ -442,7 +446,10 @@ static void eval_work_complete_now(EvalWork *work, Space *space, Arena *a) {
     work->route = EVAL_WORK_ROUTE_COMPLETED;
 }
 
-/* Copy an answer of the general machine out to the taker's arena. */
+/* Copy an answer of the general machine out to the taker's arena.
+ * Each delivered answer is an independent copy for internal (non-caller)
+ * variables; variables free in the work's source (caller variables) keep
+ * their shared identity across takes. */
 static bool eval_work_deliver(EvalWork *work, Arena *a, Atom *answer,
                               Bindings *environment, Atom ***out,
                               size_t *out_len, size_t *out_cap) {
@@ -455,6 +462,8 @@ static bool eval_work_deliver(EvalWork *work, Arena *a, Atom *answer,
         answer = petta_flatten_closed_open_cons(&work->answers, answer);
     Atom *value = environment->len
         ? bindings_apply(environment, a, answer) : answer;
+    if (value && !work->deliver_packet && atom_has_vars(value))
+        value = rename_vars_except(a, value, work->caller_variables);
     value = value ? atom_deep_copy(a, value) : NULL;
     if (work->language == CETTA_LANGUAGE_HE &&
         (work->he_plan.result_provenance & HE_RETURN_COLLECTED))
@@ -747,10 +756,12 @@ static EvalWorkScope eval_work_enter(EvalWork *work) {
     }
     g_active_petta_search_machine = true;
     g_petta_machine_run_raised = false;
+    petta_machine_live_begin_epoch(work->program_epoch);
     return saved;
 }
 
 static void eval_work_leave(const EvalWorkScope *saved) {
+    petta_machine_live_end();
     g_he_shared_execution = saved->shared;
     g_he_shared_execution_native_resource_operations = saved->resources;
     g_he_shared_execution_effect_free = saved->effect_free;
@@ -861,8 +872,17 @@ static void eval_work_advance(Space *space, Arena *a, EvalWork *work,
                     *cap = *cap ? *cap * 2u : 8u;
                     *values = cetta_realloc(*values, *cap * sizeof(**values));
                 }
-                (*values)[(*len)++] = atom_deep_copy(
-                    a, work->completed[work->completed_next++]);
+                Atom *delivered = work->completed[work->completed_next++];
+                if (delivered && atom_has_vars(delivered))
+                    delivered = rename_vars_except(a, delivered,
+                                                   work->caller_variables);
+                delivered = delivered ? atom_deep_copy(a, delivered) : NULL;
+                if (!delivered) {
+                    work->state = EVAL_WORK_FAILED;
+                    work->failure = atom_symbol(&work->storage, "WorkCapacity");
+                    return;
+                }
+                (*values)[(*len)++] = delivered;
             }
         }
         if (work->completed_next == work->completed_len) {
@@ -1153,6 +1173,65 @@ static Atom *eval_work_record(Arena *a, const EvalWork *work) {
     return atom_expr(a, fields, 13u);
 }
 
+typedef struct {
+    Arena *arena;
+    Atom **items;
+    size_t len, cap;
+    bool ok;
+} EvalWorkCallerVarCollector;
+
+static bool eval_work_collect_caller_var(
+        void *context, VarId var_id, SymbolId spelling, Atom *name_key) {
+    EvalWorkCallerVarCollector *collector = context;
+    if (!collector || !collector->ok || var_id_is_none(var_id))
+        return false;
+    for (size_t i = 0u; i < collector->len; i++) {
+        if (var_id_eq(collector->items[i]->var_id, var_id))
+            return true;
+    }
+    if (collector->len == collector->cap) {
+        size_t next = collector->cap ? collector->cap * 2u : 8u;
+        Atom **grown = realloc(collector->items, next * sizeof(*grown));
+        if (!grown) {
+            collector->ok = false;
+            return false;
+        }
+        collector->items = grown;
+        collector->cap = next;
+    }
+    Atom *var = atom_var_with_presentation(
+        collector->arena, spelling, name_key, var_id);
+    if (!var) {
+        collector->ok = false;
+        return false;
+    }
+    collector->items[collector->len++] = var;
+    return true;
+}
+
+static Atom *eval_work_caller_variables(Arena *storage, Atom *source,
+                                        Atom *exports) {
+    EvalWorkCallerVarCollector collector = {.arena = storage, .ok = true};
+    bool ok = eval_visit_lexical_free_variables(
+        source, eval_work_collect_caller_var, &collector);
+    for (CettaExprIndex i = 0u;
+         ok && exports && exports->kind == ATOM_EXPR && i < exports->expr.len;
+         i++) {
+        Atom *var = exports->expr.elems[i];
+        if (var && var->kind == ATOM_VAR)
+            ok = eval_work_collect_caller_var(
+                &collector, var->var_id, var->sym_id, var->name_key);
+    }
+    Atom *result = NULL;
+    if (ok && collector.ok) {
+        result = collector.len
+            ? atom_expr(storage, collector.items, (CettaExprLen)collector.len)
+            : atom_unit(storage);
+    }
+    free(collector.items);
+    return result;
+}
+
 /* (work-new results): a handle on the computation, routed now. */
 static Atom *eval_work_new_with_plan(Space *space, Arena *a, Atom *source, int fuel,
                                      const PettaPlanNode *plan, Atom *exports) {
@@ -1170,11 +1249,15 @@ static Atom *eval_work_new_with_plan(Space *space, Arena *a, Atom *source, int f
     work->language = eval_current_language_id();
     work->space = space;
     work->space_revision = space_revision(space);
+    work->program_epoch = petta_machine_live_confirmed_epoch();
     work->fuel = fuel;
     work->source_plan = plan;
     work->export_variables = exports;
     work->source = atom_deep_copy(&work->storage, source);
-    if (!work->source ||
+    work->caller_variables = work->source
+        ? eval_work_caller_variables(&work->storage, work->source, exports)
+        : NULL;
+    if (!work->source || !work->caller_variables ||
         !cetta_native_handle_alloc(g_library_context, eval_work_kind, work,
                                    eval_work_free, &work->id)) {
         eval_work_free(work);

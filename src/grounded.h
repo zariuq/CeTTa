@@ -71,6 +71,10 @@ bool grounded_call_with_operand_types(Arena *a, Atom *head, Atom **args,
 uint64_t grounded_petta_clause_enter(SymbolId head, uint32_t nargs);
 void grounded_petta_clause_leave(uint64_t previous);
 
+/* Decide PeTTa == on already delivered roots only where substitutions
+ * below them cannot affect the result. False requests ordinary evaluation. */
+bool grounded_try_root_equality(Atom *left, Atom *right, bool *truth);
+
 /* Evaluate the allocation-free scalar subset of truth-valued grounded
  * operations.  True means `truth_out` is the exact result; false means the
  * caller must use grounded_dispatch, which remains authoritative for every

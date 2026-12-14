@@ -25715,21 +25715,47 @@ static void he_solve_group(const HeEqualities *eq, const HePending *group,
                            const Bindings *bindings, uint32_t rounds,
                            HeWays *out) {
     Arena *a = eq->arena;
-    HeLater others = {.parts = group->next != NULL};
-    for (const HePending *p = group; p; p = p->next) {
-        HeWays ways = {0};
-        he_match_with_pending(eq, p, bindings, NULL, &others, &ways);
-        const HePending *left = ways.len == 1u ? ways.pending[0] : NULL;
-        if (left && !left->next && left->formal == p->formal &&
-            left->actual == p->actual) {
+    /* A unique discharge strictly shortens the list. Keep the remaining
+     * suffix and move its substitution into this frame. Only alternative
+     * searches or a new residual problem require a recursive decision. */
+    Bindings settled;
+    bindings_init(&settled);
+    while (group) {
+        HeLater others = {.parts = group->next != NULL};
+        const HePending *p = group;
+        for (; p; p = p->next) {
+            HeWays ways = {0};
+            he_match_with_pending(eq, p, bindings, NULL, &others, &ways);
+            const HePending *left = ways.len == 1u ? ways.pending[0] : NULL;
+            if (left && !left->next && left->formal == p->formal &&
+                left->actual == p->actual) {
+                he_ways_free(&ways);
+                continue;
+            }
+            if (ways.len == 1u && !left) {
+                bindings_replace(&settled, &ways.bindings[0]);
+                bindings = &settled;
+                he_ways_free(&ways);
+                group = p == group ? p->next : he_pending_join(a, group, p, NULL);
+                if (group && !type_inference_step(eq->budget, 1)) {
+                    bindings_free(&settled);
+                    return;
+                }
+                break;
+            }
+            if (!ways.len) he_ways_push(out, bindings, p);
+            for (uint32_t w = 0u; w < ways.len; w++)
+                he_solve_pending(eq, he_pending_join(a, group, p, ways.pending[w]),
+                                 &ways.bindings[w], rounds + 1u, out);
             he_ways_free(&ways);
-            continue;
+            bindings_free(&settled);
+            return;
         }
-        if (ways.len == 0u) he_ways_push(out, bindings, p);
-        for (uint32_t w = 0u; w < ways.len; w++)
-            he_solve_pending(eq, he_pending_join(a, group, p, ways.pending[w]),
-                             &ways.bindings[w], rounds + 1u, out);
-        he_ways_free(&ways);
+        if (!p) break;
+    }
+    if (!group) {
+        he_ways_push(out, bindings, NULL);
+        bindings_free(&settled);
         return;
     }
     uint32_t before = out->len;
@@ -25754,6 +25780,7 @@ static void he_solve_group(const HeEqualities *eq, const HePending *group,
     if (out->len == before && !out->round_limit &&
         (!eq->budget || eq->budget->complete))
         he_ways_push(out, bindings, group);
+    bindings_free(&settled);
 }
 
 /* Solves the equalities left once every argument is matched, onto `out`.

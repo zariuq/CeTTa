@@ -3429,7 +3429,7 @@ static unsigned source_admission_refusal_controls(void) {
     prepared_pure_program_cache_clear_entries(&cache);
     assert(prepared_pure_program_cache_insert_decline(&cache, &space, call,
         NULL, CETTA_LANGUAGE_PETTA, CETTA_GSLT_PURE_CALL_EAGER, false, true,
-        active_composition_uses_total_structural_eq()));
+        active_composition_uses_total_structural_eq(), false, 0u));
     assert(!source_refusal_hit(&cache, &space, refusal_effect_head,
         PREPARED_PURE_ADMISSION_INQUIRY));
     assert(source_refusal_hit(&cache, &space, refusal_effect_head,
@@ -3852,7 +3852,8 @@ static unsigned shared_compilation_refusals(void) {
             petta_libpl_capability_revision(library->lib_prolog)));
         uint64_t generation = cache.entry_generation;
         prepared_pure_program_cache_publish_report(&cache, &space, call, NULL,
-            CETTA_LANGUAGE_PETTA, CETTA_GSLT_PURE_CALL_EAGER, true, true, &report, generation);
+            CETTA_LANGUAGE_PETTA, CETTA_GSLT_PURE_CALL_EAGER, true, true, &report, generation,
+            false, 0u);
         SymbolId head = call->expr.elems[0]->sym_id;
         assert(!prepared_pure_program_cache_has_decline_head(&cache, &space, head, 1u,
             NULL, CETTA_LANGUAGE_PETTA, CETTA_GSLT_PURE_CALL_EAGER, false, true, true,
@@ -3868,7 +3869,8 @@ static unsigned shared_compilation_refusals(void) {
         uint64_t mask = library->active_mask;
         library->active_mask ^= 1u;
         prepared_pure_program_cache_publish_report(&cache, &space, call, NULL,
-            CETTA_LANGUAGE_PETTA, CETTA_GSLT_PURE_CALL_EAGER, true, true, &report, generation);
+            CETTA_LANGUAGE_PETTA, CETTA_GSLT_PURE_CALL_EAGER, true, true, &report, generation,
+            false, 0u);
         assert(!cache.entries);
         library->active_mask = mask;
         prepared_pure_program_cache_free(&cache);
@@ -11328,20 +11330,11 @@ static unsigned retry_demand_controls(void) {
 typedef struct {
     PettaEvalMachineContext eval;
     GenericProbe budget;
-    unsigned inquiries;
 } SourceActivationProbe;
 
 static bool source_activation_permit(void *opaque, const CettaSourceStep *step) {
     SourceActivationProbe *probe = opaque;
     return generic_permit(&probe->budget, step);
-}
-
-static bool source_activation_admit(void *opaque, Space *space,
-        SymbolId head, CettaExprLen arity) {
-    SourceActivationProbe *probe = opaque;
-    probe->inquiries++;
-    return petta_eval_machine_equation_activation_relation_admissible(
-        &probe->eval, space, head, arity);
 }
 
 static bool source_activation_observe(void *opaque, Arena *owner, uint64_t occurrence,
@@ -11380,12 +11373,6 @@ static unsigned metered_activation_controls(void) {
         "(source-budget-ctor $outside)", "(source-budget-leaf $outside)",
         "(source-budget-branch $outside)", "(source-budget-branch-pattern $outside)"};
     const unsigned quantums[] = {0u, 1u, 2u, 128u};
-    const char *activation = getenv("CETTA_PETTA_EQUATION_BODY_ACTIVATION");
-    const char *reference = getenv("CETTA_PETTA_EQUATION_BODY_ACTIVATION_REFERENCE");
-    bool activation_enabled = (!activation || (activation[0] &&
-        strcmp(activation, "0") && strcmp(activation, "false") && strcmp(activation, "off"))) &&
-        (!reference || !reference[0] || !strcmp(reference, "0") ||
-         !strcmp(reference, "false") || !strcmp(reference, "off"));
     unsigned checks = 0u;
     source_activation_fixture = true;
     for (unsigned family = 0u; family < 5u; family++)
@@ -11402,7 +11389,6 @@ static unsigned metered_activation_controls(void) {
                 false, false, true, (CettaMatchDecisionSemanticIdentity){0});
             host.permit_transition = source_activation_permit;
             host.unlimited_transition_budget = false;
-            host.equation_activation_relation_admissible = source_activation_admit;
             host.execute_prepared_pure_call = NULL;
             host.open_relation_cursor = NULL;
             host.execute_prepared_pure_region = NULL;
@@ -11445,10 +11431,6 @@ static unsigned metered_activation_controls(void) {
             }
             assert(!source_activation_effects || (family == 0u || family == 4u));
             assert(source_activation_effects <= 1u);
-            if (!observed && family < 2u)
-                assert(!probe.inquiries);
-            if (!observed && family >= 2u && credit >= 16u)
-                assert(!!probe.inquiries == activation_enabled);
             if (!observed) {
                 reference_answers = answers;
                 reference_effects = source_activation_effects;
@@ -11472,7 +11454,6 @@ static unsigned metered_activation_controls(void) {
             false, false, true, (CettaMatchDecisionSemanticIdentity){0});
         host.permit_transition = callback ? source_activation_permit : NULL;
         host.unlimited_transition_budget = callback != 0u;
-        host.equation_activation_relation_admissible = source_activation_admit;
         host.execute_prepared_pure_call = NULL;
         host.open_relation_cursor = NULL;
         host.execute_prepared_pure_region = NULL;
@@ -11485,7 +11466,7 @@ static unsigned metered_activation_controls(void) {
         Atom *answer = NULL;
         Bindings environment;
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_ANSWER);
-        assert(answer && !!probe.inquiries == activation_enabled &&
+        assert(answer &&
             source_activation_effects == ((family == 0u || family == 4u)));
         bindings_free(&environment);
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_EXHAUSTED);
@@ -12026,6 +12007,476 @@ static unsigned terminal_native_disposition_controls(void) {
     return checks;
 }
 
+static CettaPreparedPureProgram *session_cache_find_entry(
+        const PreparedPureProgramCache *cache, SymbolId head, CettaExprLen arity,
+        CettaLanguageId language_id, const CettaProfile *profile) {
+    if (!cache)
+        return NULL;
+    for (const PreparedPureCacheEntry *entry = cache->entries;
+         entry; entry = entry->next) {
+        if (entry->program && entry->head == head && entry->arity == arity &&
+            entry->language_id == language_id && entry->profile == profile)
+            return entry->program;
+    }
+    return NULL;
+}
+
+static void session_cache_eval_directive(
+        CettaLibraryContext *library, Space *space, Arena *persistent,
+        Registry *registry, CettaLanguageId language_id,
+        const CettaProfile *profile, const char *call_text,
+        EvalOutcome *outcome_out) {
+    library->session.language_id = language_id;
+    library->session.profile = profile;
+    eval_set_library_context(library);
+    Arena eval_arena;
+    arena_init(&eval_arena);
+    Atom *call = fixture_atom(&eval_arena, call_text);
+    assert(call);
+    eval_outcome_init(outcome_out);
+    if (language_id == CETTA_LANGUAGE_PETTA) {
+        assert(library->petta_program);
+        const PettaPlanNode *plan = petta_program_plan_current(
+            library->petta_program, call);
+        assert(plan);
+        eval_top_with_registry_petta_plan_outcome(
+            space, &eval_arena, persistent, registry, call, plan, outcome_out);
+    } else {
+        eval_top_with_registry_outcome(
+            space, &eval_arena, persistent, registry, call, outcome_out,
+            NULL, NULL);
+    }
+    /* Copy result atoms into persistent storage before releasing eval_arena. */
+    for (CettaCount i = 0u; i < outcome_out->results.len; i++)
+        outcome_out->results.items[i] =
+            atom_deep_copy(persistent, outcome_out->results.items[i]);
+    arena_free(&eval_arena);
+}
+
+static unsigned session_prepared_pure_cache_controls(void) {
+    unsigned checks = 0u;
+    CettaLibraryContext *prior = g_library_context;
+
+    /* 1. 12 identical top-level requests compile once and reuse across directives
+     *    in both PeTTa and HE. */
+    for (unsigned lang_index = 0u; lang_index < 2u; lang_index++) {
+        CettaLanguageId lang = lang_index == 0u
+            ? CETTA_LANGUAGE_PETTA : CETTA_LANGUAGE_HE;
+        const CettaProfile *profile = lang_index == 0u
+            ? cetta_profile_petta_extended() : cetta_profile_he_extended();
+        CettaLibraryContext *library = calloc(1u, sizeof(*library));
+        assert(library);
+        cetta_library_context_init_for_language_profile(library, lang, profile);
+        eval_set_library_context(library);
+        Arena persistent;
+        arena_init(&persistent);
+        Space space;
+        space_init(&space);
+        Registry registry;
+        registry_init(&registry);
+        Atom *eq = fixture_atom(&persistent,
+            "(= (sess-swap $n $a $b) "
+            "(if (== $n 0) $a (sess-swap (- $n 1) $b (+ $a 1))))");
+        assert(eq);
+        space_add(&space, eq);
+        if (lang == CETTA_LANGUAGE_PETTA) {
+            assert(library->petta_program);
+            assert(petta_program_synchronize_space(library->petta_program, &space));
+        }
+        SymbolId swap_head = symbol_intern_cstr(g_symbols, "sess-swap");
+        CettaPreparedPureProgram *first_program = NULL;
+        uint64_t first_generation = 0u;
+        for (unsigned i = 0u; i < 12u; i++) {
+            EvalOutcome outcome;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                lang, profile, "(sess-swap 2000 100 0)", &outcome);
+            assert(outcome.results.len == 1u);
+            assert(atom_eq(outcome.results.items[0], atom_int(&persistent, 1100)));
+            eval_outcome_free(&outcome);
+            PreparedPureProgramCache *cache =
+                (PreparedPureProgramCache *)library->prepared_pure_programs;
+            assert(cache && cache->session_persistent);
+            assert(cache->program_entry_count == 1u);
+            CettaPreparedPureProgram *current =
+                session_cache_find_entry(cache, swap_head, 3u, lang, profile);
+            assert(current != NULL);
+            if (i == 0u) {
+                first_program = current;
+                first_generation = cache->entry_generation;
+            } else {
+                assert(current == first_program);
+                assert(cache->entry_generation == first_generation);
+            }
+        }
+        checks++;
+
+        /* 2. Adding an equation between two top-level requests invalidates the
+         *    cached entry and answers by the live space reading. */
+        Atom *live_eq = fixture_atom(&persistent,
+            "(= (sess-live $n) (if (== $n 0) 10 (sess-live (- $n 1))))");
+        assert(live_eq);
+        space_add(&space, live_eq);
+        if (lang == CETTA_LANGUAGE_PETTA)
+            assert(petta_program_synchronize_space(library->petta_program, &space));
+        SymbolId live_head = symbol_intern_cstr(g_symbols, "sess-live");
+        EvalOutcome before1, before2, after;
+        session_cache_eval_directive(library, &space, &persistent, &registry,
+            lang, profile, "(sess-live 50)", &before1);
+        assert(before1.results.len == 1u &&
+               atom_eq(before1.results.items[0], atom_int(&persistent, 10)));
+        eval_outcome_free(&before1);
+        PreparedPureProgramCache *cache =
+            (PreparedPureProgramCache *)library->prepared_pure_programs;
+        CettaPreparedPureProgram *live_p1 =
+            session_cache_find_entry(cache, live_head, 1u, lang, profile);
+        uint64_t live_gen = cache->entry_generation;
+        assert(live_p1 != NULL);
+        session_cache_eval_directive(library, &space, &persistent, &registry,
+            lang, profile, "(sess-live 50)", &before2);
+        assert(before2.results.len == 1u &&
+               atom_eq(before2.results.items[0], atom_int(&persistent, 10)));
+        eval_outcome_free(&before2);
+        assert(session_cache_find_entry(cache, live_head, 1u, lang, profile) == live_p1);
+        assert(cache->entry_generation == live_gen);
+
+        Atom *extra_eq = fixture_atom(&persistent, "(= (sess-live 0) 99)");
+        assert(extra_eq);
+        space_add(&space, extra_eq);
+        if (lang == CETTA_LANGUAGE_PETTA)
+            assert(petta_program_synchronize_space(library->petta_program, &space));
+        session_cache_eval_directive(library, &space, &persistent, &registry,
+            lang, profile, "(sess-live 50)", &after);
+        assert(after.results.len == 2u);
+        bool saw_10 = false, saw_99 = false;
+        for (CettaCount i = 0u; i < after.results.len; i++) {
+            if (atom_eq(after.results.items[i], atom_int(&persistent, 10)))
+                saw_10 = true;
+            if (atom_eq(after.results.items[i], atom_int(&persistent, 99)))
+                saw_99 = true;
+        }
+        assert(saw_10 && saw_99);
+        eval_outcome_free(&after);
+        assert(cache->entry_generation != live_gen);
+        checks++;
+
+        registry_free(&registry);
+        space_free(&space);
+        arena_free(&persistent);
+        eval_set_library_context(prior);
+        cetta_library_context_free(library);
+        free(library);
+    }
+
+    /* 3. Different --lang and --profile on the same session/space keep
+     *    separate cache entries without wiping or aliasing one another. */
+    {
+        CettaLibraryContext *library = calloc(1u, sizeof(*library));
+        assert(library);
+        cetta_library_context_init_for_language_profile(
+            library, CETTA_LANGUAGE_PETTA, cetta_profile_petta_extended());
+        eval_set_library_context(library);
+        Arena persistent;
+        arena_init(&persistent);
+        Space space;
+        space_init(&space);
+        Registry registry;
+        registry_init(&registry);
+        Atom *eq = fixture_atom(&persistent, "(= (sess-dial $x) (+ $x 1))");
+        assert(eq);
+        space_add(&space, eq);
+        assert(library->petta_program);
+        assert(petta_program_synchronize_space(library->petta_program, &space));
+        SymbolId dial_head = symbol_intern_cstr(g_symbols, "sess-dial");
+        const struct {
+            CettaLanguageId lang;
+            const CettaProfile *profile;
+        } modes[4] = {
+            {CETTA_LANGUAGE_PETTA, cetta_profile_petta_extended()},
+            {CETTA_LANGUAGE_HE, cetta_profile_he_formal()},
+            {CETTA_LANGUAGE_HE, cetta_profile_he_compat()},
+            {CETTA_LANGUAGE_HE, cetta_profile_he_extended()},
+        };
+        CettaPreparedPureProgram *programs[4] = {0};
+        for (unsigned m = 0u; m < 4u; m++) {
+            EvalOutcome outcome;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                modes[m].lang, modes[m].profile, "(sess-dial 41)", &outcome);
+            assert(outcome.results.len == 1u &&
+                   atom_eq(outcome.results.items[0], atom_int(&persistent, 42)));
+            eval_outcome_free(&outcome);
+            PreparedPureProgramCache *cache =
+                (PreparedPureProgramCache *)library->prepared_pure_programs;
+            assert(cache);
+            programs[m] = session_cache_find_entry(
+                cache, dial_head, 1u, modes[m].lang, modes[m].profile);
+            assert(programs[m] != NULL);
+            assert(cache->program_entry_count == (size_t)(m + 1u));
+        }
+        PreparedPureProgramCache *cache =
+            (PreparedPureProgramCache *)library->prepared_pure_programs;
+        assert(cache->program_entry_count == 4u);
+        for (unsigned i = 0u; i < 4u; i++) {
+            for (unsigned j = i + 1u; j < 4u; j++)
+                assert(programs[i] != programs[j]);
+        }
+        for (unsigned m = 0u; m < 4u; m++) {
+            EvalOutcome outcome;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                modes[m].lang, modes[m].profile, "(sess-dial 41)", &outcome);
+            assert(outcome.results.len == 1u &&
+                   atom_eq(outcome.results.items[0], atom_int(&persistent, 42)));
+            eval_outcome_free(&outcome);
+            assert(session_cache_find_entry(
+                       cache, dial_head, 1u, modes[m].lang, modes[m].profile) ==
+                   programs[m]);
+        }
+        checks++;
+
+        registry_free(&registry);
+        space_free(&space);
+        arena_free(&persistent);
+        eval_set_library_context(prior);
+        cetta_library_context_free(library);
+        free(library);
+    }
+
+    /* 4. Entry cap evicts least-recently-used compiled programs while keeping
+     *    recently-used entries hot and bounding total resident entries. */
+    {
+        CettaLibraryContext *library = calloc(1u, sizeof(*library));
+        assert(library);
+        const CettaProfile *profile = cetta_profile_petta_extended();
+        cetta_library_context_init_for_language_profile(
+            library, CETTA_LANGUAGE_PETTA, profile);
+        eval_set_library_context(library);
+        Arena persistent;
+        arena_init(&persistent);
+        Space space;
+        space_init(&space);
+        Registry registry;
+        registry_init(&registry);
+        enum { TOTAL_FNS = PREPARED_PURE_CACHE_PROGRAM_CAP + 8u };
+        SymbolId heads[TOTAL_FNS];
+        char buf[128];
+        for (unsigned i = 0u; i < TOTAL_FNS; i++) {
+            snprintf(buf, sizeof(buf), "(= (sess-lru-%u $x) (+ $x %u))", i, i);
+            Atom *eq = fixture_atom(&persistent, buf);
+            assert(eq);
+            space_add(&space, eq);
+            snprintf(buf, sizeof(buf), "sess-lru-%u", i);
+            heads[i] = symbol_intern_cstr(g_symbols, buf);
+        }
+        assert(library->petta_program);
+        assert(petta_program_synchronize_space(library->petta_program, &space));
+
+        for (unsigned i = 0u; i < PREPARED_PURE_CACHE_PROGRAM_CAP; i++) {
+            snprintf(buf, sizeof(buf), "(sess-lru-%u 100)", i);
+            EvalOutcome outcome;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                CETTA_LANGUAGE_PETTA, profile, buf, &outcome);
+            assert(outcome.results.len == 1u &&
+                   atom_eq(outcome.results.items[0],
+                           atom_int(&persistent, (int64_t)(100u + i))));
+            eval_outcome_free(&outcome);
+        }
+        PreparedPureProgramCache *cache =
+            (PreparedPureProgramCache *)library->prepared_pure_programs;
+        assert(cache && cache->program_entry_count == PREPARED_PURE_CACHE_PROGRAM_CAP);
+        CettaPreparedPureProgram *p0 = session_cache_find_entry(
+            cache, heads[0], 1u, CETTA_LANGUAGE_PETTA, profile);
+        CettaPreparedPureProgram *p1 = session_cache_find_entry(
+            cache, heads[1], 1u, CETTA_LANGUAGE_PETTA, profile);
+        assert(p0 != NULL && p1 != NULL);
+
+        /* Promote sess-lru-0 to MRU so sess-lru-1 becomes the LRU victim. */
+        {
+            EvalOutcome outcome;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                CETTA_LANGUAGE_PETTA, profile, "(sess-lru-0 100)", &outcome);
+            assert(outcome.results.len == 1u &&
+                   atom_eq(outcome.results.items[0], atom_int(&persistent, 100)));
+            eval_outcome_free(&outcome);
+        }
+        assert(session_cache_find_entry(
+                   cache, heads[0], 1u, CETTA_LANGUAGE_PETTA, profile) == p0);
+
+        for (unsigned i = PREPARED_PURE_CACHE_PROGRAM_CAP; i < TOTAL_FNS; i++) {
+            snprintf(buf, sizeof(buf), "(sess-lru-%u 100)", i);
+            EvalOutcome outcome;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                CETTA_LANGUAGE_PETTA, profile, buf, &outcome);
+            assert(outcome.results.len == 1u &&
+                   atom_eq(outcome.results.items[0],
+                           atom_int(&persistent, (int64_t)(100u + i))));
+            eval_outcome_free(&outcome);
+            assert(cache->program_entry_count == PREPARED_PURE_CACHE_PROGRAM_CAP);
+        }
+        /* sess-lru-0 survived because it was promoted; sess-lru-1 was evicted. */
+        assert(session_cache_find_entry(
+                   cache, heads[0], 1u, CETTA_LANGUAGE_PETTA, profile) == p0);
+        assert(session_cache_find_entry(
+                   cache, heads[1], 1u, CETTA_LANGUAGE_PETTA, profile) == NULL);
+
+        /* Re-calling evicted sess-lru-1 recompiles cleanly and preserves cap. */
+        {
+            EvalOutcome outcome;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                CETTA_LANGUAGE_PETTA, profile, "(sess-lru-1 100)", &outcome);
+            assert(outcome.results.len == 1u &&
+                   atom_eq(outcome.results.items[0], atom_int(&persistent, 101)));
+            eval_outcome_free(&outcome);
+        }
+        assert(cache->program_entry_count == PREPARED_PURE_CACHE_PROGRAM_CAP);
+        assert(session_cache_find_entry(
+                   cache, heads[1], 1u, CETTA_LANGUAGE_PETTA, profile) != NULL);
+        checks++;
+
+        registry_free(&registry);
+        space_free(&space);
+        arena_free(&persistent);
+        eval_set_library_context(prior);
+        cetta_library_context_free(library);
+        free(library);
+    }
+
+    /* 5. Same head and arity called from two different call sites (top level
+     *    and inside let* with a different second argument) share one entry and
+     *    give both correct answers; non-ordinary plans (control forms or
+     *    non-value arguments) are not persisted across directives and still
+     *    answer correctly. */
+    {
+        CettaLibraryContext *library = calloc(1u, sizeof(*library));
+        assert(library);
+        const CettaProfile *profile = cetta_profile_petta_extended();
+        cetta_library_context_init_for_language_profile(
+            library, CETTA_LANGUAGE_PETTA, profile);
+        eval_set_library_context(library);
+        Arena persistent;
+        arena_init(&persistent);
+        Space space;
+        space_init(&space);
+        Registry registry;
+        registry_init(&registry);
+        Atom *eq = fixture_atom(&persistent,
+            "(= (sess-pair $x $y) (+ (* $x 10) $y))");
+        assert(eq);
+        space_add(&space, eq);
+        assert(library->petta_program);
+        assert(petta_program_synchronize_space(library->petta_program, &space));
+        SymbolId pair_head = symbol_intern_cstr(g_symbols, "sess-pair");
+        SymbolId if_head = symbol_intern_cstr(g_symbols, "if");
+
+        /* Call site 1: top-level call. */
+        {
+            EvalOutcome out1;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                CETTA_LANGUAGE_PETTA, profile, "(sess-pair 3 4)", &out1);
+            assert(out1.results.len == 1u &&
+                   atom_eq(out1.results.items[0], atom_int(&persistent, 34)));
+            eval_outcome_free(&out1);
+        }
+        PreparedPureProgramCache *cache =
+            (PreparedPureProgramCache *)library->prepared_pure_programs;
+        assert(cache && cache->session_persistent);
+        CettaPreparedPureProgram *shared = session_cache_find_entry(
+            cache, pair_head, 2u, CETTA_LANGUAGE_PETTA, profile);
+        uint64_t shared_gen = cache->entry_generation;
+        assert(shared != NULL);
+        assert(cache->program_entry_count == 1u);
+
+        /* Call site 2: inside let* with a different second argument. */
+        {
+            EvalOutcome out2;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                CETTA_LANGUAGE_PETTA, profile,
+                "(let* (($a 7) ($b (+ 2 3))) (sess-pair $a $b))", &out2);
+            assert(out2.results.len == 1u &&
+                   atom_eq(out2.results.items[0], atom_int(&persistent, 75)));
+            eval_outcome_free(&out2);
+        }
+        assert(session_cache_find_entry(
+                   cache, pair_head, 2u, CETTA_LANGUAGE_PETTA, profile) == shared);
+        assert(cache->entry_generation == shared_gen);
+        assert(cache->program_entry_count == 1u);
+
+        /* Call site 3: another top-level call with different arguments still
+         * reuses the same entry. */
+        {
+            EvalOutcome out3;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                CETTA_LANGUAGE_PETTA, profile, "(sess-pair 9 1)", &out3);
+            assert(out3.results.len == 1u &&
+                   atom_eq(out3.results.items[0], atom_int(&persistent, 91)));
+            eval_outcome_free(&out3);
+        }
+        assert(session_cache_find_entry(
+                   cache, pair_head, 2u, CETTA_LANGUAGE_PETTA, profile) == shared);
+        assert(cache->entry_generation == shared_gen);
+        checks++;
+
+        /* Non-ordinary plans (control forms and non-value arguments) are not
+         * persisted by transient plan pointer across directives. */
+        PettaPlanNode dummy_plan = {
+            .role = PETTA_PLAN_STATIC_CALL,
+            .execution = PETTA_PLAN_EXEC_RELATION_SLOTS,
+            .computation.control.operation = CETTA_CONTROL_INVOKE,
+        };
+        CettaPreparedPureSourceView dummy_view = {.root = &dummy_plan};
+        const void *key_out = (const void *)1;
+        /* Non-value arguments on a session-persistent cache must not persist. */
+        assert(!prepared_pure_cache_source_key(
+            cache, CETTA_LANGUAGE_PETTA, &dummy_view, pair_head, 2u,
+            false, &key_out));
+        assert(key_out == NULL);
+        /* Control-form head (if) must not normalize or persist. */
+        assert(!prepared_pure_cache_source_key(
+            cache, CETTA_LANGUAGE_PETTA, &dummy_view, if_head, 3u,
+            true, &key_out));
+        assert(key_out == NULL);
+        /* Ordinary static relation call with ready values normalizes to NULL. */
+        assert(prepared_pure_cache_source_key(
+            cache, CETTA_LANGUAGE_PETTA, &dummy_view, pair_head, 2u,
+            true, &key_out));
+        assert(key_out == NULL);
+
+        /* End-to-end directives with control forms and non-value arguments still
+         * answer correctly and leave no transient source_identity or control-form
+         * entry persisted in the session cache. */
+        {
+            EvalOutcome out_ctrl, out_nonval;
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                CETTA_LANGUAGE_PETTA, profile,
+                "(if (== (sess-pair 2 5) 25) (let $z 10 (+ $z 5)) 0)", &out_ctrl);
+            assert(out_ctrl.results.len == 1u &&
+                   atom_eq(out_ctrl.results.items[0], atom_int(&persistent, 15)));
+            eval_outcome_free(&out_ctrl);
+
+            session_cache_eval_directive(library, &space, &persistent, &registry,
+                CETTA_LANGUAGE_PETTA, profile,
+                "(sess-pair (+ 1 2) (+ 3 4))", &out_nonval);
+            assert(out_nonval.results.len == 1u &&
+                   atom_eq(out_nonval.results.items[0], atom_int(&persistent, 37)));
+            eval_outcome_free(&out_nonval);
+        }
+        for (PreparedPureCacheEntry *e = cache->entries; e; e = e->next) {
+            assert(e->source_identity == NULL);
+            assert(e->head != if_head);
+        }
+        assert(session_cache_find_entry(
+                   cache, pair_head, 2u, CETTA_LANGUAGE_PETTA, profile) == shared);
+        checks++;
+
+        registry_free(&registry);
+        space_free(&space);
+        arena_free(&persistent);
+        eval_set_library_context(prior);
+        cetta_library_context_free(library);
+        free(library);
+    }
+
+    return checks;
+}
+
 int main(int argc, char **argv) {
     SymbolTable symbols;
     VarInternTable variables;
@@ -12071,7 +12522,8 @@ int main(int argc, char **argv) {
     bool ledger_only = argc == 2 && strcmp(argv[1], "--semantic-ledger") == 0;
     bool ordered_only = argc == 2 && strcmp(argv[1], "--ordered-pattern-plans") == 0;
     bool metered_invocation_only = argc == 2 && strcmp(argv[1], "--metered-invocation") == 0;
-    assert(argc == 1 || native_episode_only || residual_completion_only || native_alias_only || callback_source_only || metered_invocation_only || ordered_only || ledger_only || caller_only || he_prepared_only || authority_only || source_role_only || lexical_source_only || compiler_refusal_only || refusal_only || availability_only || episode_only || prime_data_only || fold_only || callee_only || lexical_only || body_only || dispatch_raise_only || collection_failure_only || bound_completion_only || resumption_only || conditional_only || stale_tail_only || caller_dag_only || he_completion_only);
+    bool session_cache_only = argc == 2 && strcmp(argv[1], "--session-prepared-cache") == 0;
+    assert(argc == 1 || session_cache_only || native_episode_only || residual_completion_only || native_alias_only || callback_source_only || metered_invocation_only || ordered_only || ledger_only || caller_only || he_prepared_only || authority_only || source_role_only || lexical_source_only || compiler_refusal_only || refusal_only || availability_only || episode_only || prime_data_only || fold_only || callee_only || lexical_only || body_only || dispatch_raise_only || collection_failure_only || bound_completion_only || resumption_only || conditional_only || stale_tail_only || caller_dag_only || he_completion_only);
     unsigned checks = prepared_worker_availability();
     if (conditional_only || caller_dag_only || ledger_only || argc == 1) {
         unsigned graph_checks = caller_graph_entry_controls();
@@ -12103,7 +12555,13 @@ int main(int argc, char **argv) {
         checks += execution_semantic_ledger_controls();
     if (ledger_only)
         checks += source_computation_plans() + source_invocation_plans() + generic_budget_checks() + source_first_success_plans() + retry_demand_controls() + callable_signature_reuse_controls() + callable_preparation_retry_controls();
-    if (callback_source_only || native_alias_only || residual_completion_only || native_episode_only) { }
+    if (session_cache_only || argc == 1) {
+        unsigned session_checks = session_prepared_pure_cache_controls();
+        printf("PASS: %u session prepared-pure cache controls (reuse, live mutation, lang/profile isolation, LRU cap)\n",
+               session_checks);
+        checks += session_checks;
+    }
+    if (session_cache_only || callback_source_only || native_alias_only || residual_completion_only || native_episode_only) { }
     else if (caller_only)
         checks += caller_result_controls() + caller_real_collection_controls();
     else if (he_prepared_only)

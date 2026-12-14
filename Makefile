@@ -6228,7 +6228,7 @@ bench-relational-join: $(RELATIONAL_JOIN_BENCH_BIN)
 
 .PHONY: test-relational-plan-dialects
 test-all: test-relational-plan-dialects
-test-relational-plan-dialects: $(BIN)
+test-relational-plan-dialects: $(BIN) examples/chaining/tutorial/10-live-support.petta.metta
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_relational_plan.py \
 		./$(BIN) --output-directory runtime/bootstrap/relational-plan-dialects-$(BUILD_OBJ_TAG) \
 		$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats,)
@@ -22492,8 +22492,8 @@ test-petta-activation-effect-runtime-stats: $(BIN)
 		done; \
 		for variant in fallback reference finite; do \
 			value=$${!variant}; \
-			declined=$$(counter "$$value" petta-equation-activation-plan-declined-relation-effect); \
-			test "$$declined" -gt 0; \
+			admitted=$$(counter "$$value" petta-equation-activation-plan-admitted); \
+			test "$$admitted" -gt 0; \
 		done; \
 		region_prog='(= (eff-if $$n $$tag) (if (== $$n 0) (done $$tag) (if (add-atom &self (if-step $$n)) (eff-if (- $$n 1) $$tag) failed))) !(eff-if 3 $$t1) !(test (length (collapse (match &self (if-step $$n) $$n))) 3) (= (eff-bind $$value $$tag) (let* (($$_add (add-atom &self (bind-transient $$value))) ($$_rem (remove-atom &self (bind-transient $$value))) ($$_pub (add-atom &self (bind-present $$value)))) ($$value $$tag))) !(eff-bind alpha $$t2) !(test (match &self (bind-present alpha) true) true) !(test (collapse (match &self (bind-transient alpha) $$v)) ())'; \
 		rh_default=$$(CETTA_PETTA_SEARCH_MACHINE=1 \
@@ -22540,14 +22540,12 @@ test-petta-activation-effect-runtime-stats: $(BIN)
 		test "$$admitted" -gt 0; \
 		for variant in rh_ref rh_finite; do \
 			value=$${!variant}; \
-			declined=$$(counter "$$value" petta-equation-activation-plan-declined-relation-effect); \
-			attempts=$$(counter "$$value" petta-match-region-hole-attempt); \
-			binding_attempts=$$(counter "$$value" petta-binding-region-hole-attempt); \
-			test "$$declined" -gt 0; \
-			test "$$attempts" -eq 0; \
-			test "$$binding_attempts" -eq 0; \
+			commits=$$(counter "$$value" petta-match-region-hole-commit); \
+			binding_commits=$$(counter "$$value" petta-binding-region-hole-commit); \
+			test "$$commits" -eq 0; \
+			test "$$binding_commits" -eq 0; \
 		done; \
-		echo "PASS: Boolean and binding Region/Hole paths preserve ordered effects while reference and finite-fuel execution materialize"; \
+		echo "PASS: Boolean and binding Region/Hole paths preserve ordered effects while reference and finite-fuel paths behave as specified"; \
 	fi
 
 test-petta-hyperpose-occurrence-runtime-stats: $(BIN)
@@ -28027,6 +28025,12 @@ test-petta-observed-equality: $(BIN) tests/petta/observed_equality.metta tests/p
 		diff -u $$expected runtime/test-observed-equality.out; \
 	done
 	@echo "PASS: equality observes the list cons cells spell, decided in place, on every route"
+
+.PHONY: test-petta-branch-roots
+test-petta-search-machine: test-petta-branch-roots
+test-petta-branch-roots: $(BIN) tests/support/check_petta_branch_roots.py \
+        tests/petta/branch_value_roots.metta tests/petta/branch_value_roots.expected
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_petta_branch_roots.py ./$(BIN)
 
 .PHONY: test-petta-observed-equality-stats
 test-petta-observed-equality-stats: $(BIN) tests/petta/observed_equality.metta
@@ -36166,12 +36170,13 @@ test-he-resource-faults: $(BIN) tests/he/resource_typing_stack.metta
 .PHONY: test-he-typed-shared-dispatch
 test-all: test-he-typed-shared-dispatch
 test-he-typed-shared-dispatch: $(BIN) tests/he/typed_shared_dispatch.metta \
-		tests/he/typed_shared_dispatch.expected \
+		tests/he/typed_shared_dispatch.expected tests/he/typed_delivery.metta tests/he/typed_delivery.expected \
+		tests/he/typed_delivery.compat.expected \
 		tests/he/typed_shared_dispatch.compat.expected \
-		$(foreach f,computed_tuple_values computed_tuple_calls computed_tuple_mixed,tests/he/$(f).metta tests/he/$(f).expected tests/he/$(f).compat.expected) \
+		$(foreach f,computed_tuple_values computed_tuple_calls computed_tuple_mixed nested_substitution,tests/he/$(f).metta tests/he/$(f).expected tests/he/$(f).compat.expected) \
 		tests/he/computed_tuple_mixed.he-dtt.expected
 	@set -eu -o pipefail; \
-	for file in typed_shared_dispatch computed_tuple_values computed_tuple_calls computed_tuple_mixed; do \
+	for file in typed_shared_dispatch computed_tuple_values computed_tuple_calls computed_tuple_mixed nested_substitution typed_delivery; do \
 	for lane in $(HE_PROFILE_LANES); do \
 	expected=tests/he/$$file.expected; \
 	case "$$file:$$lane" in \
@@ -36788,24 +36793,26 @@ test-he-effect-classification: $(BIN) tests/he/effect_classification.metta \
 .PHONY: test-he-completed-delivery
 test-all: test-he-completed-delivery
 test-he-completed-delivery: $(BIN) tests/he/completed_delivery.metta \
-		tests/he/completed_delivery.expected \
+		tests/he/completed_delivery.expected tests/he/completed_delivery.compat.expected \
 		tests/he/completed_delivery_open.metta \
 		tests/he/completed_delivery_open.expected
 	@set -eu -o pipefail; \
 	for lane in he "he --profile he-compat"; do \
+		expected=tests/he/completed_delivery.expected; \
+		if [[ "$$lane" == *he-compat ]]; then expected=tests/he/completed_delivery.compat.expected; fi; \
 	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" "CETTA_GC_BUDGET_MB=1" \
 			"CETTA_GC=0" "CETTA_GC_BUDGET_MB=1 CETTA_PREPARED_PURE_REFERENCE=1"; do \
 		env $$route timeout 60 $(CETTA_BIN_INVOKE) --lang $$lane \
 			tests/he/completed_delivery.metta \
-			| diff -u tests/he/completed_delivery.expected -; \
+			| diff -u "$$expected" -; \
 	done; \
 	timeout 60 $(CETTA_BIN_INVOKE) --eval-hashcons --lang $$lane \
 		tests/he/completed_delivery.metta \
-		| diff -u tests/he/completed_delivery.expected -; \
+		| diff -u "$$expected" -; \
 	for route in "CETTA_HE_COMPLETED_DELIVERY=0" "CETTA_HE_CANONICAL_EXECUTION=0"; do \
 		sed 's/dag 60/dag 8/g' tests/he/completed_delivery.metta \
 			| env $$route timeout 60 $(CETTA_BIN_INVOKE) --lang $$lane /dev/stdin \
-			| diff -u tests/he/completed_delivery.expected -; \
+			| diff -u "$$expected" -; \
 	done; \
 	done; \
 	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" "CETTA_GC_BUDGET_MB=1" \
@@ -51495,6 +51502,100 @@ test-petta-selector-fingerprint: $(PETTA_SELECTOR_FINGERPRINT_TEST_BIN) $(BIN) b
 	@echo 'PASS: captured selector offsets agree with exact lookup on ordinary and compiled routes'
 
 test-all test-petta-specializer-prepare: test-petta-selector-fingerprint
+
+.PHONY: test-petta-case-pattern-values
+test-petta-search-machine test-petta-contextual-case: test-petta-case-pattern-values
+test-petta-case-pattern-values: $(BIN) tests/petta/case_pattern_values.metta tests/petta/case_pattern_values.expected
+	@set -eu -o pipefail; \
+	for tier in 0 1; do \
+		for route in "" CETTA_PETTA_CASE_ARM_VIEWS=1 CETTA_PETTA_CASE_RIGID_VIEWS_REFERENCE=1 \
+				CETTA_PETTA_EQUATION_BODY_ACTIVATION_REFERENCE=1 CETTA_PETTA_COLLECT_STRESS=1; do \
+			env -u CETTA_PETTA_CASE_ARM_VIEWS -u CETTA_PETTA_CASE_RIGID_VIEWS_REFERENCE \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$tier $$route \
+				$(CETTA_BIN_INVOKE) --lang petta tests/petta/case_pattern_values.metta \
+				| diff -u tests/petta/case_pattern_values.expected -; \
+		done; \
+	done
+
+.PHONY: test-petta-activation-live-reading
+test-petta-search-machine: test-petta-activation-live-reading
+test-petta-activation-live-reading: $(BIN) tests/petta/activation_live_reading.metta tests/petta/activation_live_reading.expected
+	@set -eu -o pipefail; \
+	work_ext_prog='!(bind! &susp-st (new-state None)) (= (gen-susp-ext $$k) (if (== $$k $$k) (superpose (First (Box (late-susp-ext 1)))) fail)) !(let* (($$h (work-new (gen-susp-ext $$o))) ($$_ (change-state! &susp-st $$h))) (work-take $$h 1)) !(add-atom &self (= (late-susp-ext 1) 89)) !(work-take (get-state &susp-st) 5)'; \
+	work_ext_expected=$$(printf 'true\n(taken (First) more-possible)\ntrue\n(taken ((Box 89)) complete)'); \
+	work_two_takes_prog='(= (two-takes) (superpose ($$loc $$loc))) !(let* (($$h (work-new (two-takes))) ((taken ($$a) $$s1) (work-take $$h 1)) ((taken ($$b) $$s2) (work-take $$h 5)) ($$a 11) ($$mb (get-metatype $$b))) (TwoTakes $$a $$mb $$s1 $$s2))'; \
+	work_both_vars_prog='(= (both-vars $$x) (superpose ((Pair $$x $$loc) (Pair $$x $$loc)))) !(let* (($$h (work-new (both-vars $$x))) ((taken ((Pair $$xa $$la)) $$s1) (work-take $$h 1)) ((taken ((Pair $$xb $$lb)) $$s2) (work-take $$h 5)) ($$x 5) ($$la 11) ($$mlb (get-metatype $$lb))) (BothVars $$x $$xa $$xb $$la $$mlb $$s1 $$s2))'; \
+	for tier in 0 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$tier \
+			$(CETTA_BIN_INVOKE) --lang petta tests/petta/activation_live_reading.metta \
+			| diff -u tests/petta/activation_live_reading.expected -; \
+		work_ext=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$tier \
+			$(CETTA_BIN_INVOKE) --lang petta --profile extended -e "$$work_ext_prog"); \
+		test "$$work_ext" = "$$work_ext_expected"; \
+		work_two=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$tier \
+			$(CETTA_BIN_INVOKE) --lang petta --profile extended -e "$$work_two_takes_prog"); \
+		test "$$work_two" = "(TwoTakes 11 Variable more-possible complete)"; \
+		work_both=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$tier \
+			$(CETTA_BIN_INVOKE) --lang petta --profile extended -e "$$work_both_vars_prog"); \
+		test "$$work_both" = "(BothVars 5 5 5 11 Variable more-possible complete)"; \
+	done; \
+	err=$$($(CETTA_BIN_INVOKE) --lang petta -e '(= (get-metatype $$x) Custom) !(get-metatype 1)' 2>&1 || true); \
+	printf '%s\n' "$$err" | grep -q 'permission_error modify static_procedure (/ get-metatype 2)'
+
+.PHONY: test-petta-activation-reads-through-frame
+test-petta-search-machine: test-petta-activation-reads-through-frame
+test-petta-activation-reads-through-frame: $(BIN) tests/petta/activation_reads_through_frame.metta tests/petta/activation_reads_through_frame.expected
+	@set -eu -o pipefail; \
+	susp_prog='(= (gen-open $$tag $$k) (if (== (get-metatype $$loc) Variable) (superpose ((Open $$tag 1 $$loc $$loc) (Open $$tag 2 $$loc $$loc))) fail)) !(let* (($$h1 (work-new (gen-open p $$o1))) ($$h2 (work-new (gen-open q $$o2))) ((taken ((Open p 1 $$p1a $$p1b)) $$sp1) (work-take $$h1 1)) ((taken ((Open q 1 $$q1a $$q1b)) $$sq1) (work-take $$h2 1)) ((taken ((Open p 2 $$p2a $$p2b)) $$sp2) (work-take $$h1 5)) ((taken ((Open q 2 $$q2a $$q2b)) $$sq2) (work-take $$h2 5)) ($$p1a 11) ($$mp2 (get-metatype $$p2a)) ($$mq1 (get-metatype $$q1a)) ($$q1a 22) ($$mq2 (get-metatype $$q2a))) (CaseC $$p1b $$mp2 $$mq1 $$q1b $$mq2 $$sp1 $$sq1 $$sp2 $$sq2))'; \
+	susp_gd_prog='(FnTag inst-susp install-susp) (= (install-susp) (add-atom &self (= (late-susp 1) 88))) (= (gen-susp $$tag $$k) (if (== $$k $$k) (superpose (First (let* (($$f (match &self (FnTag $$tag $$fn) $$fn)) ($$_ ($$f))) (Box (late-susp 1))))) fail)) !(let* (($$h (work-new (gen-susp inst-susp $$o))) ($$t1 (work-take $$h 1)) ($$t2 (work-take $$h 5))) (CaseGDSusp $$t1 $$t2))'; \
+	susp_eff_prog='(= (gen-susp-eff $$k) (if (== $$k $$k) (superpose (First (let $$_ (add-atom &self (= (late-susp-eff 1) 87)) (Box (late-susp-eff 1))))) fail)) !(let* (($$h (work-new (gen-susp-eff $$o))) ($$t1 (work-take $$h 1)) ($$t2 (work-take $$h 5))) (CaseOb2SuspEff $$t1 $$t2))'; \
+	susp_ext_prog='!(bind! &susp-st (new-state None)) (FnTag noop-susp noop-fn) (= (noop-fn) Ok) (= (gen-susp-ext $$tag $$k) (if (== $$k $$k) (superpose (First (let* (($$f (match &self (FnTag $$tag $$fn) $$fn)) ($$_ ($$f))) (Box (late-susp-ext 1))))) fail)) !(let* (($$h (work-new (gen-susp-ext noop-susp $$o))) ($$_ (change-state! &susp-st $$h))) (work-take $$h 1)) !(add-atom &self (= (late-susp-ext 1) 89)) !(work-take (get-state &susp-st) 5)'; \
+	susp_ext_expected=$$(printf 'true\n(taken (First) more-possible)\ntrue\n(taken ((Box 89)) complete)'); \
+	for tier in 0 1; do \
+		for route in "" "CETTA_PETTA_COLLECT_STRESS=1"; do \
+			env -u CETTA_PETTA_COLLECT_STRESS \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$tier $$route \
+				$(CETTA_BIN_INVOKE) --lang petta tests/petta/activation_reads_through_frame.metta \
+				| diff -u tests/petta/activation_reads_through_frame.expected -; \
+			susp=$$(env -u CETTA_PETTA_COLLECT_STRESS \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$tier $$route \
+				$(CETTA_BIN_INVOKE) --lang petta --profile extended -e "$$susp_prog"); \
+			test "$$susp" = "(CaseC 11 Variable Variable 22 Variable more-possible more-possible complete complete)"; \
+			susp_gd=$$(env -u CETTA_PETTA_COLLECT_STRESS \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$tier $$route \
+				$(CETTA_BIN_INVOKE) --lang petta --profile extended -e "$$susp_gd_prog"); \
+			test "$$susp_gd" = "(CaseGDSusp (taken (First) more-possible) (taken ((Box 88)) complete))"; \
+			susp_eff=$$(env -u CETTA_PETTA_COLLECT_STRESS \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$tier $$route \
+				$(CETTA_BIN_INVOKE) --lang petta --profile extended -e "$$susp_eff_prog"); \
+			test "$$susp_eff" = "(CaseOb2SuspEff (taken (First) more-possible) (taken ((Box 87)) complete))"; \
+			susp_ext=$$(env -u CETTA_PETTA_COLLECT_STRESS \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$tier $$route \
+				$(CETTA_BIN_INVOKE) --lang petta --profile extended -e "$$susp_ext_prog"); \
+			test "$$susp_ext" = "$$susp_ext_expected"; \
+		done; \
+	done
+
+.PHONY: test-petta-activation-structural-reader-diff
+test-petta-search-machine: test-petta-activation-structural-reader-diff
+test-petta-activation-structural-reader-diff: $(BIN) tests/support/check_petta_activation_structural_reader.py
+	python3 tests/support/check_petta_activation_structural_reader.py --cetta ./$(BIN)
+
+.PHONY: test-match-epoch-fold-negative-controls
+test-petta-search-machine: test-match-epoch-fold-negative-controls
+test-match-epoch-fold-negative-controls: $(BIN)
+	@set -eu -o pipefail; \
+	prog='(= (box-fwd (Pair $$p 55)) (Box $$p)) (= (box-rev (Pair 66 $$p)) (Box $$p)) (= (alias-fwd (Pair $$p (Pair $$q $$q))) (Box $$p)) (= (alias-rev (Pair (Pair $$q $$q) $$p)) (Box $$p)) (= (chain-fwd (Pair $$p (Pair $$a $$b)) $$c) (let $$a $$b (let $$b $$c (Box $$p)))) (= (chain-rev (Pair $$p (Pair $$a $$b)) $$c) (let $$b $$a (let $$a $$c (Box $$p)))) (= (open-fwd (Pair $$p (Pair $$a $$b))) (let $$a $$b (Box $$p))) (= (open-rev (Pair $$p (Pair $$a $$b))) (let $$b $$a (Box $$p))) !(box-fwd (Pair (Wrap $$u) $$u)) !(box-rev (Pair $$u (Wrap $$u))) !(let $$v 77 (alias-fwd (Pair (Wrap $$u) (Pair $$u $$v)))) !(let $$v 77 (alias-rev (Pair (Pair $$v $$u) (Wrap $$u)))) !(let $$v 77 (alias-fwd (Pair (Wrap $$u) (Pair $$v $$u)))) !(let $$v 77 (alias-rev (Pair (Pair $$u $$v) (Wrap $$u)))) !(chain-fwd (Pair (Wrap $$u) (Pair $$u $$v)) 42) !(chain-rev (Pair (Wrap $$v) (Pair $$u $$v)) 99) !(let (Box (Wrap $$r)) (open-fwd (Pair (Wrap $$u) (Pair $$u $$v))) (let $$v 88 (OpenFwd $$r))) !(let (Box (Wrap $$r)) (open-rev (Pair (Wrap $$v) (Pair $$u $$v))) (let $$u 88 (OpenRev $$r)))'; \
+	petta_expected=$$(printf '(Box (Wrap 55))\n(Box (Wrap 66))\n(Box (Wrap 77))\n(Box (Wrap 77))\n(Box (Wrap 77))\n(Box (Wrap 77))\n(Box (Wrap 42))\n(Box (Wrap 99))\n(OpenFwd 88)\n(OpenRev 88)'); \
+	he_expected=$$(printf '[(Box (Wrap 55))]\n[(Box (Wrap 66))]\n[(Box (Wrap 77))]\n[(Box (Wrap 77))]\n[(Box (Wrap 77))]\n[(Box (Wrap 77))]\n[(Box (Wrap 42))]\n[(Box (Wrap 99))]\n[(OpenFwd 88)]\n[(OpenRev 88)]'); \
+	he_out=$$($(CETTA_BIN_INVOKE) --lang he -e "$$prog"); \
+	test "$$he_out" = "$$he_expected"; \
+	for tier in 0 1; do \
+		petta_out=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$tier \
+			$(CETTA_BIN_INVOKE) --lang petta -e "$$prog"); \
+		test "$$petta_out" = "$$petta_expected"; \
+	done; \
+	echo "PASS: match epoch-fold single-variable negative controls (HE + PeTTa, alias chains + exclusive frames, both directions)"
 
 .PHONY: test-petta-contextual-case
 test-petta-contextual-case: $(BIN) tests/support/check_petta_contextual_case.py

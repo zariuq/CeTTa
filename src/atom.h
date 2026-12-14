@@ -1139,6 +1139,16 @@ bool atom_native_handle_identifier_matches(const Atom *atom, const void *owner,
 Atom *atom_int_copy(Arena *a, const Atom *source);
 ArenaMark arena_mark(const Arena *a);
 void  arena_reset(Arena *a, ArenaMark mark);
+/* Reset `a` to empty for reuse in a pooled owner: advances `reset_epoch`,
+ * releases all frame-identity holds, finalizers, symbol cache, and
+ * older-generation link, caps spare blocks to `keep_spare_bytes`, and
+ * optionally keeps a bounded empty frame-identity index. */
+void  arena_reset_for_reuse(Arena *a, size_t keep_spare_bytes,
+                            bool keep_frame_identities);
+/* Under AddressSanitizer, poison/unpoison spare blocks while an arena sits
+ * parked in a pool so any use-after-reset traps immediately. */
+void  arena_poison_spare_blocks(Arena *a);
+void  arena_unpoison_spare_blocks(Arena *a);
 /* Free the arena's unused blocks beyond the first `keep_bytes` of spare
  * capacity; the blocks in use are untouched. */
 void  arena_release_spare(Arena *a, size_t keep_bytes);

@@ -244,6 +244,13 @@ static const TcIsaStmt *length(Builder *b, uint8_t dst, uint8_t region) {
                                  .disp32 = (int32_t)(16u * region + 8u)});
 }
 
+static const TcIsaStmt *fuel_used(Builder *b, uint8_t dst) {
+    return instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
+                                 .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
+                                 .dst = dst, .src1 = TISA_V0,
+                                 .disp32 = (int32_t)offsetof(TcIsaRuntimeFrame, fuel_used)});
+}
+
 static const TcIsaStmt *addr(Builder *b, uint8_t region, uint8_t dst,
                              uint8_t base_reg, uint8_t index, int32_t disp) {
     return instr(b, (TcIsaInstr){.op = TISA_OP_ADDR, .ty = TISA_TYPE_PTR,
@@ -576,6 +583,7 @@ typedef struct {
     uint32_t body;        /* the body being lowered */
     uint32_t width;       /* registers per frame */
     bool owes;            /* some typed head owes a class at return */
+    bool in_self_tail;    /* lowering inside an admitted self-tail loop */
 } Gen;
 
 static int32_t reg_disp(uint32_t reg) {
@@ -583,7 +591,22 @@ static int32_t reg_disp(uint32_t reg) {
 }
 
 static const TcIsaStmt *frame_pointer(Gen *g) {
-    return addr(g->b, PPN_REGION_FRAMES, R4, R_FRAMES, R_FRAME, 0);
+    /* Every live frame offset satisfies R_FRAME + frame_bytes <= s0_len:
+     * ppn_run sizes frames >= max(64*frame_bytes, root_bytes) for frame 0,
+     * PPN_CALL checks top + frame_bytes <= s0_len before advancing R_FRAME,
+     * PPN_TAIL_CALL reuses R_FRAME, and answer() pops to a live caller frame.
+     * Forming R4 at +S then stepping back -S establishes F_ROOM = S in tisa_x86. */
+    Builder *b = g->b;
+    int32_t s = (int32_t)g->frame_bytes;
+    if (g->in_self_tail) {
+        /* Inside an admitted self-tail loop R_FRAME holds the loop index;
+         * the active frame offset is saved in PPN_STATE_FRAME. */
+        return seq(b, load(b, PPN_REGION_STATE, R_PC, R_STATE, PPN_STATE_FRAME),
+               seq(b, addr(b, PPN_REGION_FRAMES, R4, R_FRAMES, R_PC, s),
+                   addr(b, PPN_REGION_FRAMES, R4, R4, 0xFFu, -s)));
+    }
+    return seq(b, addr(b, PPN_REGION_FRAMES, R4, R_FRAMES, R_FRAME, s),
+               addr(b, PPN_REGION_FRAMES, R4, R4, 0xFFu, -s));
 }
 
 static const TcIsaStmt *decline(Gen *g) {
@@ -881,8 +904,24 @@ static PpnType body_result_type(const Gen *g) {
 }
 
 /* Answer R1, a value of type `have`: to the host at the root, else into the
- * caller's register (in the caller's type for it), popping the frame. */
-static const TcIsaStmt *answer(Gen *g, PpnType have) {
+ * caller's register (in the caller's type for it), popping the frame.  Inside
+ * an admitted self-tail loop, a callee instead stores R1 in PPN_STATE_VALUE
+ * and clears R_GO so the pop runs after the inner loop exits (keeping R4 and
+ * R_FRAME invariant inside the loop). */
+/* Pop the active frame (R4 = &frames[R_FRAME], R2 = return PC, R1 = value)
+ * and write the result into the caller's target register. */
+static const TcIsaStmt *pop_frame(Builder *b) {
+    return seq(b, load(b, PPN_REGION_FRAMES, R3, R4, 8),
+           seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_TOP, R_FRAME),
+           seq(b, load(b, PPN_REGION_FRAMES, R_FRAME, R4, 16),
+           seq(b, shl(b, R3, R3, 3u),
+           seq(b, bin(b, TISA_BIN_ADD, TISA_TYPE_U64, R3, R3, R_FRAME),
+           seq(b, addr(b, PPN_REGION_FRAMES, R4, R_FRAMES, R3, reg_disp(0)),
+           seq(b, store(b, PPN_REGION_FRAMES, R4, 0, R1),
+               mov(b, R_PC, R2))))))));
+}
+
+static const TcIsaStmt *answer_mode(Gen *g, PpnType have, bool in_self_tail) {
     Builder *b = g->b;
     /* The class the activation owes, if any, which the answer must have:
      * R2 the class, R1 the answer in its own type. */
@@ -901,23 +940,24 @@ static const TcIsaStmt *answer(Gen *g, PpnType have) {
     }
     const TcIsaStmt *to_result = seq(b, owed,
         convert(g, R1, have, body_result_type(g), R_PC));
+    const TcIsaStmt *check_root =
+        seq(b, load(b, PPN_REGION_FRAMES, R2, R4, 0),
+            cmp_imm(b, TISA_CMP_EQ, R3, R2, PPN_ROOT_RETURN));
+    if (in_self_tail) {
+        return seq(b, to_result,
+               seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_VALUE, R1),
+               seq(b, check_root,
+                   when(b, R3, leave(b, PPN_CODE_ANSWER), imm_bool(b, R_GO, false)))));
+    }
     const TcIsaStmt *root = seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_VALUE, R1),
                                 leave(b, PPN_CODE_ANSWER));
     /* The caller converts on its own side: a value goes back in the
      * callee's result type, which every caller register taking it joins. */
-    const TcIsaStmt *pop =
-        seq(b, load(b, PPN_REGION_FRAMES, R3, R4, 8),
-        seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_TOP, R_FRAME),
-        seq(b, load(b, PPN_REGION_FRAMES, R_FRAME, R4, 16),
-        seq(b, shl(b, R3, R3, 3u),
-        seq(b, bin(b, TISA_BIN_ADD, TISA_TYPE_U64, R3, R3, R_FRAME),
-        seq(b, addr(b, PPN_REGION_FRAMES, R4, R_FRAMES, R3, reg_disp(0)),
-        seq(b, store(b, PPN_REGION_FRAMES, R4, 0, R1),
-            mov(b, R_PC, R2))))))));
-    return seq(b, to_result,
-           seq(b, seq(b, load(b, PPN_REGION_FRAMES, R2, R4, 0),
-                         cmp_imm(b, TISA_CMP_EQ, R3, R2, PPN_ROOT_RETURN)),
-               when(b, R3, root, pop)));
+    return seq(b, to_result, seq(b, check_root, when(b, R3, root, pop_frame(b))));
+}
+
+static const TcIsaStmt *answer(Gen *g, PpnType have) {
+    return answer_mode(g, have, false);
 }
 
 /* The callee's arguments, each in its parameter's type, into the state's
@@ -1157,7 +1197,8 @@ static const TcIsaStmt *block(Gen *g, uint32_t c) {
                 seq(b, length(b, R3, PPN_REGION_FRAMES),
                     cmp(b, TISA_CMP_ULT, R3, R3, R2)))));
             const TcIsaStmt *push =
-                seq(b, addr(b, PPN_REGION_FRAMES, R4, R_FRAMES, R1, 0),
+                seq(b, addr(b, PPN_REGION_FRAMES, R4, R_FRAMES, R1, (int32_t)g->frame_bytes),
+                seq(b, addr(b, PPN_REGION_FRAMES, R4, R4, 0xFFu, -(int32_t)g->frame_bytes),
                 seq(b, imm(b, R3, c + 1u),
                 seq(b, store(b, PPN_REGION_FRAMES, R4, 0, R3),
                 seq(b, imm(b, R3, code->dst),
@@ -1167,7 +1208,7 @@ static const TcIsaStmt *block(Gen *g, uint32_t c) {
                 seq(b, store(b, PPN_REGION_FRAMES, R4, PPN_FRAME_OWED, R3),
                 seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_TOP, R2),
                 seq(b, mov(b, R_FRAME, R1),
-                    set_pc(g, entry_id(g, code->callee))))))))))));
+                    set_pc(g, entry_id(g, code->callee)))))))))))));
             /* stage reads the caller's registers: before the push moves R4 */
             return seq(b, s, seq(b, room, when(b, R3, resume_at(g, c, PPN_CODE_ROOM),
                                                seq(b, stage(g, code), push))));
@@ -1410,14 +1451,385 @@ static const TcIsaStmt *dispatch_tree(Gen *g, const uint64_t *ids,
                     dispatch_tree(g, ids + mid, arms + mid, n - mid)));
 }
 
+/* ---- self-tail back edge ------------------------------------------------- */
+
+enum {
+    PPN_SELF_TAIL_MAX_REGS = 256u,
+    PPN_SELF_TAIL_MAX_STEPS = 128u,
+};
+
+typedef struct {
+    bool admitted;
+    bool clobbers_r4;
+    uint32_t head;
+    uint32_t bind_count;
+    uint32_t bind_source[PPN_MAX_ARITY];
+    uint32_t bind_local[PPN_MAX_ARITY];
+} SelfTailInfo;
+
+static bool self_tail_class_static(PpnType have, uint8_t cls) {
+    if (cls == PPN_CLASS_ANY)
+        return true;
+    if (have == PPN_TYPE_INT)
+        return cls == PPN_CLASS_NUMBER || cls == PPN_CLASS_KNOWN;
+    if (have == PPN_TYPE_BOOL)
+        return cls == PPN_CLASS_BOOL || cls == PPN_CLASS_KNOWN;
+    return false;
+}
+
+static bool self_tail_operand_defined(const bool *defined, uint32_t reg_limit,
+                                      PpnOperand o) {
+    return o.literal || (o.reg < reg_limit && defined[o.reg]);
+}
+
+/* Walks every path from code c in equation e, checking the scalar self-tail
+ * subset, forward acyclicity, bounded tree expansion, and deadness of all
+ * non-parameter locals at entry (no read before write). */
+static bool self_tail_walk(const PpnView *v, const Types *t, uint32_t e,
+                           uint32_t h, uint32_t c, bool *defined,
+                           uint32_t reg_limit, uint32_t *steps,
+                           bool *has_self_tail, bool *clobbers_r4) {
+    const PpnEquation *eq = &v->equations[e];
+    const PpnHead *head = &v->heads[h];
+    for (;; c++) {
+        if (c < eq->first_code || c >= eq->end_code || t->body_of[c] != e)
+            return false;
+        if (++(*steps) > PPN_SELF_TAIL_MAX_STEPS)
+            return false;
+        const PpnCode *code = &v->code[c];
+        switch (code->kind) {
+        case PPN_MOVE:
+            if (!self_tail_operand_defined(defined, reg_limit, code->a))
+                return false;
+            if (code->returns)
+                return true;
+            if (code->dst >= reg_limit)
+                return false;
+            defined[code->dst] = true;
+            break;
+        case PPN_BINARY:
+            if (!self_tail_operand_defined(defined, reg_limit, code->a) ||
+                !self_tail_operand_defined(defined, reg_limit, code->b))
+                return false;
+            if (code->op == PPN_REM || code->op == PPN_FMOD) {
+                if (!code->b.literal || code->b.literal_type != PPN_TYPE_INT)
+                    return false;
+                if (code->b.value != 0)
+                    *clobbers_r4 = true;
+            }
+            if (code->returns)
+                return true;
+            if (code->dst >= reg_limit)
+                return false;
+            defined[code->dst] = true;
+            break;
+        case PPN_MATCH: {
+            if (!self_tail_operand_defined(defined, reg_limit, code->a))
+                return false;
+            bool after[PPN_SELF_TAIL_MAX_REGS];
+            memcpy(after, defined, reg_limit * sizeof(bool));
+            const PpnMatchOp *ops = &v->match_ops[code->first_op];
+            for (uint32_t k = 0u; k < code->op_count; k++) {
+                if (ops[k].kind == PPN_MATCH_EXPR)
+                    return false;
+                if (ops[k].kind == PPN_MATCH_SAME) {
+                    if (ops[k].operand >= reg_limit || !after[ops[k].operand])
+                        return false;
+                } else if (ops[k].kind == PPN_MATCH_BIND) {
+                    if (ops[k].operand >= reg_limit)
+                        return false;
+                    after[ops[k].operand] = true;
+                }
+            }
+            if (code->target != PPN_NO_TARGET) {
+                if (code->target <= c || code->target >= eq->end_code)
+                    return false;
+                bool miss[PPN_SELF_TAIL_MAX_REGS];
+                memcpy(miss, defined, reg_limit * sizeof(bool));
+                if (!self_tail_walk(v, t, e, h, code->target, miss, reg_limit,
+                                    steps, has_self_tail, clobbers_r4))
+                    return false;
+                return self_tail_walk(v, t, e, h, c + 1u, after, reg_limit,
+                                      steps, has_self_tail, clobbers_r4);
+            }
+            memcpy(defined, after, reg_limit * sizeof(bool));
+            break;
+        }
+        case PPN_BRANCH:
+        case PPN_BRANCH_BINARY: {
+            if (!self_tail_operand_defined(defined, reg_limit, code->a))
+                return false;
+            if (code->kind == PPN_BRANCH_BINARY &&
+                !self_tail_operand_defined(defined, reg_limit, code->b))
+                return false;
+            if (code->target <= c || code->target >= eq->end_code)
+                return false;
+            bool alt[PPN_SELF_TAIL_MAX_REGS];
+            memcpy(alt, defined, reg_limit * sizeof(bool));
+            if (!self_tail_walk(v, t, e, h, c + 1u, defined, reg_limit,
+                                steps, has_self_tail, clobbers_r4))
+                return false;
+            return self_tail_walk(v, t, e, h, code->target, alt, reg_limit,
+                                  steps, has_self_tail, clobbers_r4);
+        }
+        case PPN_JUMP:
+            if (code->target <= c || code->target >= eq->end_code)
+                return false;
+            c = code->target - 1u;
+            break;
+        case PPN_TAIL_CALL:
+            if (code->callee != h || code->argc != head->arity)
+                return false;
+            for (uint32_t i = 0u; i < code->argc; i++)
+                if (!self_tail_operand_defined(defined, reg_limit,
+                                               v->args[code->first_arg + i]))
+                    return false;
+            *has_self_tail = true;
+            return true;
+        case PPN_RETURN:
+            return self_tail_operand_defined(defined, reg_limit, code->a);
+        case PPN_FAIL:
+        case PPN_DECLINE:
+            return true;
+        case PPN_BUILD:
+        case PPN_CALL:
+        default:
+            return false;
+        }
+    }
+}
+
+/* Admits a single-equation, unguarded self-tail head for direct back-edge
+ * lowering when all pattern ops are BIND to distinct locals, typed head checks
+ * hold statically, and every body path stays in the scalar self-tail subset. */
+static bool self_tail_admit(const PpnView *v, const Types *t, uint32_t e,
+                            SelfTailInfo *info) {
+    memset(info, 0, sizeof *info);
+    uint32_t h = head_of_equation(v, e);
+    if (h == UINT32_MAX)
+        return false;
+    const PpnHead *head = &v->heads[h];
+    const PpnEquation *eq = &v->equations[e];
+    if (head->equation_count != 1u || head->first_equation != e || eq->guarded)
+        return false;
+    if (eq->arity != head->arity || head->arity > PPN_MAX_ARITY ||
+        eq->op_count > PPN_MAX_ARITY || eq->registers > PPN_SELF_TAIL_MAX_REGS ||
+        eq->registers > t->width)
+        return false;
+    const PpnType *params = &t->params[(size_t)h * PPN_MAX_ARITY];
+    for (uint32_t i = 0u; i < head->arity; i++)
+        if (!self_tail_class_static(params[i], head->classes[i]))
+            return false;
+    if (head->range_from_parameter) {
+        if (head->range_parameter >= head->arity ||
+            (params[head->range_parameter] != PPN_TYPE_INT &&
+             params[head->range_parameter] != PPN_TYPE_BOOL))
+            return false;
+    }
+    bool defined[PPN_SELF_TAIL_MAX_REGS] = {0};
+    const PpnMatchOp *ops = &v->match_ops[eq->first_op];
+    for (uint32_t k = 0u; k < eq->op_count; k++) {
+        if (ops[k].kind != PPN_MATCH_BIND || ops[k].source >= head->arity ||
+            ops[k].operand >= eq->registers || defined[ops[k].operand])
+            return false;
+        defined[ops[k].operand] = true;
+        info->bind_source[k] = ops[k].source;
+        info->bind_local[k] = ops[k].operand;
+    }
+    info->head = h;
+    info->bind_count = eq->op_count;
+    uint32_t steps = 0u;
+    bool has_self_tail = false;
+    bool clobbers_r4 = false;
+    if (!self_tail_walk(v, t, e, h, eq->first_code, defined, eq->registers,
+                        &steps, &has_self_tail, &clobbers_r4) || !has_self_tail)
+        return false;
+    info->admitted = true;
+    info->clobbers_r4 = clobbers_r4;
+    return true;
+}
+
+/* Parallel move of the self-tail call's arguments into the equation's bound
+ * parameter slots: every source is read into a disjoint temporary (R1..R3 when
+ * bind_count <= 3, else PPN_STATE_ARGS) before any parameter slot is written. */
+static const TcIsaStmt *self_tail_back_edge(Gen *g, const SelfTailInfo *info,
+                                            const PpnCode *code) {
+    Builder *b = g->b;
+    const PpnType *params = &g->t->params[(size_t)info->head * PPN_MAX_ARITY];
+    const TcIsaStmt *s = NULL;
+    /* Preserve conversion declines for any argument not bound by a pattern. */
+    bool bound_arg[PPN_MAX_ARITY] = {0};
+    for (uint32_t k = 0u; k < info->bind_count; k++)
+        bound_arg[info->bind_source[k]] = true;
+    for (uint32_t i = 0u; i < code->argc; i++) {
+        if (bound_arg[i])
+            continue;
+        PpnOperand arg = g->v->args[code->first_arg + i];
+        if (operand_type(g->t, g->body, arg) != params[i])
+            s = seq(b, s, value(g, R3, arg, params[i], R_PC));
+    }
+    if (info->bind_count <= 3u) {
+        static const uint8_t tmps[3] = {R1, R2, R3};
+        bool copy[3] = {0};
+        for (uint32_t k = 0u; k < info->bind_count; k++) {
+            uint32_t src_i = info->bind_source[k];
+            uint32_t dst_l = info->bind_local[k];
+            PpnOperand arg = g->v->args[code->first_arg + src_i];
+            PpnType have = operand_type(g->t, g->body, arg);
+            PpnType pty = params[src_i];
+            PpnType want = operand_type(g->t, g->body, (PpnOperand){.reg = dst_l});
+            if (!arg.literal && arg.reg == dst_l && have == pty && pty == want)
+                continue;
+            copy[k] = true;
+            s = seq(b, s, seq(b, value(g, tmps[k], arg, pty, R_PC),
+                              convert(g, tmps[k], pty, want, R_PC)));
+        }
+        for (uint32_t k = 0u; k < info->bind_count; k++)
+            if (copy[k])
+                s = seq(b, s, store(b, PPN_REGION_FRAMES, R4,
+                                    reg_disp(info->bind_local[k]), tmps[k]));
+        return s;
+    }
+    for (uint32_t k = 0u; k < info->bind_count; k++) {
+        uint32_t src_i = info->bind_source[k];
+        uint32_t dst_l = info->bind_local[k];
+        PpnOperand arg = g->v->args[code->first_arg + src_i];
+        PpnType pty = params[src_i];
+        PpnType want = operand_type(g->t, g->body, (PpnOperand){.reg = dst_l});
+        s = seq(b, s, seq(b, value(g, R3, arg, pty, R_PC),
+                      seq(b, convert(g, R3, pty, want, R_PC),
+                          store(b, PPN_REGION_STATE, R_STATE,
+                                (int32_t)(PPN_STATE_ARGS + 8u * k), R3))));
+    }
+    for (uint32_t k = 0u; k < info->bind_count; k++)
+        s = seq(b, s, seq(b, load(b, PPN_REGION_STATE, R3, R_STATE,
+                                  (int32_t)(PPN_STATE_ARGS + 8u * k)),
+                          store(b, PPN_REGION_FRAMES, R4,
+                                reg_disp(info->bind_local[k]), R3)));
+    return s;
+}
+
+static const TcIsaStmt *self_tail_lower(Gen *g, const SelfTailInfo *info,
+                                        uint32_t c) {
+    Builder *b = g->b;
+    const PpnView *v = g->v;
+    const TcIsaStmt *s = NULL;
+    for (;; c++) {
+        const PpnCode *code = &v->code[c];
+        switch (code->kind) {
+        case PPN_MOVE:
+        case PPN_BINARY: {
+            const TcIsaStmt *computed = code->kind == PPN_MOVE
+                ? operand(g, R3, code->a)
+                : binary(g, code->op, code->a, code->b, false);
+            s = seq(b, s, computed);
+            if (code->returns)
+                return seq(b, s, seq(b, mov(b, R1, R3),
+                                     answer_mode(g, code_value_type(g, code), true)));
+            s = seq(b, s, set_register(g, code->dst, R3, code_value_type(g, code), R_PC));
+            break;
+        }
+        case PPN_MATCH: {
+            PpnType matched_type = operand_type(g->t, g->body, code->a);
+            s = seq(b, s, seq(b, operand(g, R1, code->a),
+                              store(b, PPN_REGION_STATE, R_STATE, match_disp(0), R1)));
+            if (code->target != PPN_NO_TARGET) {
+                const TcIsaStmt *yes = self_tail_lower(g, info, c + 1u);
+                const TcIsaStmt *no = self_tail_lower(g, info, code->target);
+                return seq(b, s, match_program(g, &v->match_ops[code->first_op],
+                                               code->op_count, &matched_type, 1u,
+                                               yes, no));
+            }
+            s = seq(b, s, match_program(g, &v->match_ops[code->first_op],
+                                        code->op_count, &matched_type, 1u,
+                                        NULL, leave(b, PPN_CODE_EMPTY)));
+            break;
+        }
+        case PPN_BRANCH: {
+            const TcIsaStmt *cond = seq(b, value(g, R1, code->a, PPN_TYPE_BOOL, R_PC),
+                                        cmp_imm(b, TISA_CMP_NE, R2, R1, 0u));
+            return seq(b, s, seq(b, cond, when(b, R2, self_tail_lower(g, info, c + 1u),
+                                               self_tail_lower(g, info, code->target))));
+        }
+        case PPN_BRANCH_BINARY:
+            return seq(b, s, seq(b, binary(g, code->op, code->a, code->b, true),
+                                 when(b, R3, self_tail_lower(g, info, c + 1u),
+                                      self_tail_lower(g, info, code->target))));
+        case PPN_JUMP:
+            c = code->target - 1u;
+            break;
+        case PPN_TAIL_CALL:
+            return seq(b, s, self_tail_back_edge(g, info, code));
+        case PPN_RETURN:
+            return seq(b, s, seq(b, operand(g, R1, code->a),
+                                 answer_mode(g, operand_type(g->t, g->body, code->a), true)));
+        case PPN_FAIL:
+            return seq(b, s, leave(b, PPN_CODE_EMPTY));
+        case PPN_DECLINE:
+            return seq(b, s, decline(g));
+        default:
+            b->failed = true;
+            return NULL;
+        }
+    }
+}
+
+static const TcIsaStmt *self_tail_arm(Gen *g, uint32_t e,
+                                      const SelfTailInfo *info) {
+    Builder *b = g->b;
+    const PpnEquation *eq = &g->v->equations[e];
+    g->body = e;
+    g->in_self_tail = true;
+    const TcIsaStmt *body = self_tail_lower(g, info, eq->first_code);
+    if (info->clobbers_r4)
+        body = seq(b, frame_pointer(g), body);
+    g->in_self_tail = false;
+    TcIsaStmt *fund = node(b);
+    TcIsaStmt *inner = node(b);
+    if (fund && inner) {
+        fund->kind = TISA_CTRL_FUND;
+        fund->u.fund.units = 1u;
+        inner->kind = TISA_CTRL_EARLY_EXIT_LOOP;
+        inner->u.early_exit_loop.idx_reg = R_FRAME;
+        inner->u.early_exit_loop.bound_reg = R_N;
+        inner->u.early_exit_loop.cont_reg = R_GO;
+        inner->u.early_exit_loop.max_iters = PPN_SLICE;
+        inner->u.early_exit_loop.body = seq(b, fund, body);
+    }
+    const TcIsaStmt *pop =
+        seq(b, info->clobbers_r4 ? frame_pointer(g) : NULL,
+        seq(b, load(b, PPN_REGION_STATE, R1, R_STATE, PPN_STATE_VALUE),
+        seq(b, load(b, PPN_REGION_FRAMES, R2, R4, 0),
+            pop_frame(b))));
+    const TcIsaStmt *after =
+        seq(b, load(b, PPN_REGION_STATE, R_FRAME, R_STATE, PPN_STATE_FRAME),
+            when(b, R_GO, resume_at(g, eq->first_code, PPN_CODE_YIELD), pop));
+    return seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_FRAME, R_FRAME),
+           seq(b, imm_bool(b, R_GO, true),
+           seq(b, inner, after)));
+}
+
+static const TcIsaStmt *yield_at_pc(Builder *b) {
+    return seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_PC, R_PC),
+           seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_FRAME, R_FRAME),
+               leave(b, PPN_CODE_YIELD)));
+}
+
 static bool generate(PpnImage *im, const PpnView *v, const Types *t,
                      uint32_t width, char *why, size_t why_size) {
     Builder b = {.image = im};
     bool *leader = calloc(v->code_len + 1u, sizeof(*leader));
-    if (!leader) {
+    SelfTailInfo *self_tail = calloc(v->equation_len + 1u, sizeof(*self_tail));
+    if (!leader || !self_tail) {
+        free(leader);
+        free(self_tail);
         snprintf(why, why_size, "out of memory");
         return false;
     }
+    bool any_self_tail = false;
+    for (size_t e = 0u; e < v->equation_len; e++)
+        if (self_tail_admit(v, t, (uint32_t)e, &self_tail[e]))
+            any_self_tail = true;
     leader[v->root_code] = true;
     for (size_t e = 0u; e < v->equation_len; e++)
         leader[v->equations[e].first_code] = true;
@@ -1454,8 +1866,16 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
     if (!ids || !arms)
         b.failed = true;
     for (size_t c = 0u; !b.failed && c < v->code_len; c++) {
-        if (!leader[c] || t->body_of[c] == UINT32_MAX)
+        uint32_t body = t->body_of[c];
+        if (!leader[c] || body == UINT32_MAX)
             continue;
+        if (body < v->equation_len && self_tail[body].admitted) {
+            if (c != v->equations[body].first_code)
+                continue;
+            ids[arm_len] = c;
+            arms[arm_len++] = self_tail_arm(&g, body, &self_tail[body]);
+            continue;
+        }
         ids[arm_len] = c;
         arms[arm_len++] = block(&g, (uint32_t)c);
     }
@@ -1466,17 +1886,35 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
     const TcIsaStmt *dispatch = b.failed ? NULL : dispatch_tree(&g, ids, arms, arm_len);
     free(ids);
     free(arms);
+    free(self_tail);
     TcIsaStmt *fund = node(&b);
     TcIsaStmt *loop = node(&b);
     if (fund && loop) {
         fund->kind = TISA_CTRL_FUND;
         fund->u.fund.units = 1u;
-        loop->kind = TISA_CTRL_EARLY_EXIT_LOOP;
-        loop->u.early_exit_loop.idx_reg = R_I;
-        loop->u.early_exit_loop.bound_reg = R_N;
-        loop->u.early_exit_loop.cont_reg = R_GO;
-        loop->u.early_exit_loop.max_iters = PPN_SLICE;
-        loop->u.early_exit_loop.body = seq(&b, fund, seq(&b, frame_pointer(&g), dispatch));
+        const TcIsaStmt *turn = seq(&b, fund, seq(&b, frame_pointer(&g), dispatch));
+        if (any_self_tail) {
+            /* Share the poll allowance across outer turns and early-exiting
+             * inner loops via t-ISA's fuel_used (FUND(1) per outer turn and
+             * inner iteration): yielding once fuel_used reaches PPN_SLICE
+             * bounds total steps between two polls to <= 2 * PPN_SLICE. */
+            const TcIsaStmt *slice_check =
+                seq(&b, fuel_used(&b, R1),
+                seq(&b, cmp_imm(&b, TISA_CMP_ULT, R3, R1, PPN_SLICE),
+                    when(&b, R3, NULL, yield_at_pc(&b))));
+            loop->kind = TISA_CTRL_COUNT_LOOP;
+            loop->u.count_loop.idx_reg = R_I;
+            loop->u.count_loop.bound_reg = R_N;
+            loop->u.count_loop.max_iters = PPN_SLICE;
+            loop->u.count_loop.body = seq(&b, slice_check, turn);
+        } else {
+            loop->kind = TISA_CTRL_EARLY_EXIT_LOOP;
+            loop->u.early_exit_loop.idx_reg = R_I;
+            loop->u.early_exit_loop.bound_reg = R_N;
+            loop->u.early_exit_loop.cont_reg = R_GO;
+            loop->u.early_exit_loop.max_iters = PPN_SLICE;
+            loop->u.early_exit_loop.body = turn;
+        }
     }
     const TcIsaStmt *root =
         seq(&b, base(&b, R_FRAMES, PPN_REGION_FRAMES),
@@ -1484,11 +1922,8 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
         seq(&b, load(&b, PPN_REGION_STATE, R_PC, R_STATE, PPN_STATE_PC),
         seq(&b, load(&b, PPN_REGION_STATE, R_FRAME, R_STATE, PPN_STATE_FRAME),
         seq(&b, imm(&b, R_N, PPN_SLICE),
-        seq(&b, imm_bool(&b, R_GO, true),
-        seq(&b, loop,
-        seq(&b, store(&b, PPN_REGION_STATE, R_STATE, PPN_STATE_PC, R_PC),
-        seq(&b, store(&b, PPN_REGION_STATE, R_STATE, PPN_STATE_FRAME, R_FRAME),
-            leave(&b, PPN_CODE_YIELD))))))))));
+        seq(&b, any_self_tail ? NULL : imm_bool(&b, R_GO, true),
+        seq(&b, loop, yield_at_pc(&b))))))));
     free(leader);
     if (b.failed || !root) {
         snprintf(why, why_size, "the program could not be lowered");
@@ -1581,6 +2016,10 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
             snprintf(why, why_size, "a head of more than %u arguments", PPN_MAX_ARITY);
             return NULL;
         }
+    if (width > (uint32_t)(INT32_MAX / 8) - PPN_FRAME_HEADER) {
+        snprintf(why, why_size, "frame size exceeds t-ISA displacement");
+        return NULL;
+    }
     if (width == 0u)
         width = 1u;
     size_t bodies = v->equation_len + 1u;

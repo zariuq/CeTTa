@@ -308,6 +308,8 @@ static void eval_term_universe_scope_enter(
 }
 typedef struct PreparedPureProgramCache PreparedPureProgramCache;
 static void prepared_pure_program_cache_destroy(PreparedPureProgramCache *cache);
+static void prepared_pure_program_cache_end_invocation(
+    PreparedPureProgramCache *cache);
 
 /* Mutable query storage belongs to one invocation, independently of the
  * library's semantic authority. Nested entry suspends this owner instead of
@@ -320,12 +322,14 @@ typedef struct {
     VariantBank variants;
     Arena survivor;
     PreparedPureProgramCache *prepared;
+    PreparedPureProgramCache *session_prepared;
     Space *root_space;
     bool table_ready;
     bool answers_ready;
     bool variants_ready;
     bool survivor_ready;
     bool scoped;
+    bool answer_collection_budget_declined;
 } EvalExecutionContext;
 
 typedef struct {
@@ -351,6 +355,8 @@ static void eval_execution_scope_enter(EvalExecutionScope *scope, Space *root) {
     *scope->owner = (EvalExecutionContext){.root_space = root, .scoped = true};
     scope->root_hold = space_lifetime_pin(root);
     g_eval_execution = scope->owner;
+    cetta_bindings_frame_storage_pool_enter();
+    cetta_open_equation_cursor_pool_enter();
 }
 
 static void eval_execution_scope_leave(EvalExecutionScope *scope);
@@ -3470,10 +3476,18 @@ static void eval_execution_scope_leave(EvalExecutionScope *scope) {
     if (!scope || !scope->owner)
         return;
     assert(g_eval_execution == scope->owner);
+    bool outermost = scope->previous == NULL;
     eval_execution_clear_current();
     g_eval_execution = scope->previous;
     free(scope->owner);
     scope->owner = NULL;
+    cetta_bindings_frame_storage_pool_leave();
+    cetta_open_equation_cursor_pool_leave();
+    if (outermost && g_library_context &&
+        g_library_context->prepared_pure_programs) {
+        prepared_pure_program_cache_end_invocation(
+            (PreparedPureProgramCache *)g_library_context->prepared_pure_programs);
+    }
     space_lifetime_unpin(scope->root_hold);
     scope->root_hold = NULL;
 }
@@ -6682,9 +6696,9 @@ static void outcome_set_add_prefixed_outcome(Arena *a, OutcomeSet *os,
         bindings_free(&merged);
 }
 
-static void outcome_set_filter_empty_if_nonempty(Arena *a, OutcomeSet *os) {
+static void outcome_set_filter_empty_if_nonempty(Arena *a, OutcomeSet *os, CettaCount first) {
     bool has_non_empty = false;
-    for (CettaCount i = 0; i < os->len; i++) {
+    for (CettaCount i = first; i < os->len; i++) {
         if (!outcome_atom_is_empty_result(a, &os->items[i])) {
             has_non_empty = true;
             break;
@@ -6692,8 +6706,8 @@ static void outcome_set_filter_empty_if_nonempty(Arena *a, OutcomeSet *os) {
     }
     if (!has_non_empty) return;
 
-    CettaCount out = 0;
-    for (CettaCount i = 0; i < os->len; i++) {
+    CettaCount out = first;
+    for (CettaCount i = first; i < os->len; i++) {
         if (outcome_atom_is_empty_result(a, &os->items[i]))
             continue;
         if (out != i) {
@@ -6708,9 +6722,9 @@ static void outcome_set_filter_empty_if_nonempty(Arena *a, OutcomeSet *os) {
     os->len = out;
 }
 
-static void outcome_set_filter_errors_if_success(Arena *a, OutcomeSet *os) {
+static void outcome_set_filter_errors_if_success(Arena *a, OutcomeSet *os, CettaCount first) {
     bool has_success = false;
-    for (CettaCount i = 0; i < os->len; i++) {
+    for (CettaCount i = first; i < os->len; i++) {
         if (!outcome_atom_is_empty_result(a, &os->items[i]) &&
             !outcome_atom_is_error(a, &os->items[i])) {
             has_success = true;
@@ -6719,8 +6733,8 @@ static void outcome_set_filter_errors_if_success(Arena *a, OutcomeSet *os) {
     }
     if (!has_success) return;
 
-    CettaCount out = 0;
-    for (CettaCount i = 0; i < os->len; i++) {
+    CettaCount out = first;
+    for (CettaCount i = first; i < os->len; i++) {
         if (outcome_atom_is_error(a, &os->items[i]))
             continue;
         if (out != i) {
@@ -6742,11 +6756,11 @@ static void outcome_set_normalize_visible_frontier(Arena *a, OutcomeSet *os) {
     if (eval_current_language_id() == CETTA_LANGUAGE_PRIME) {
         return;
     }
-    outcome_set_filter_empty_if_nonempty(a, os);
+    outcome_set_filter_empty_if_nonempty(a, os, 0u);
     /* PeTTa keeps an Error value as data, as SWI-PeTTa does; a raised error
      * has already ended its directive. */
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA)
-        outcome_set_filter_errors_if_success(a, os);
+        outcome_set_filter_errors_if_success(a, os, 0u);
 }
 
 static void outcome_set_clear(OutcomeSet *os) {
@@ -8057,6 +8071,25 @@ bool eval_current_builtin_symbol_allowed(SymbolId head) {
 
 uint64_t eval_current_module_mask(void) {
     return g_library_context ? g_library_context->active_mask : 0u;
+}
+
+void eval_current_petta_plan_authority(CettaPettaPlanAuthority *out) {
+    if (!out)
+        return;
+    CettaLibraryContext *library = g_library_context;
+    CettaLibPrologReadToken foreign = library && library->lib_prolog
+        ? petta_libpl_capability_token(library->lib_prolog)
+        : (CettaLibPrologReadToken){0};
+    const CettaProfile *profile = active_profile();
+    *out = (CettaPettaPlanAuthority){
+        .host_identity = (uint64_t)(uintptr_t)library,
+        .foreign_instance = foreign.instance_id,
+        .foreign_capability_revision = foreign.revision,
+        .admission_revision = library
+            ? cetta_library_petta_admission_revision(library) : 0u,
+        .symbol_table_instance = symbol_table_instance_id(g_symbols),
+        .profile_identity = profile ? (uint64_t)profile->id + 1u : 0u,
+    };
 }
 
 /* Native additions fill undefined PeTTa names.  An exact authored or
@@ -10933,7 +10966,8 @@ typedef struct {
 
 static Atom *bindings_apply_projected_body_in(const Bindings *visible,
                                               Arena *a, Atom *body,
-                                              ProjectedBodySubstitution *run) {
+                                              ProjectedBodySubstitution *run,
+                                              bool nested) {
     if (!body || !atom_has_vars(body))
         return body;
     if (body->kind == ATOM_VAR) {
@@ -10953,7 +10987,7 @@ static Atom *bindings_apply_projected_body_in(const Bindings *visible,
     for (CettaExprIndex i = 0; i < body->expr.len; i++) {
         Atom *child = body->expr.elems[i];
         Atom *next = atom_has_vars(child)
-            ? bindings_apply_projected_body_in(visible, a, child, run)
+            ? bindings_apply_projected_body_in(visible, a, child, run, true)
             : child;
         if (!next)
             return NULL;
@@ -10965,7 +10999,17 @@ static Atom *bindings_apply_projected_body_in(const Bindings *visible,
         if (new_elems)
             new_elems[i] = next;
     }
-    Atom *result = new_elems ? atom_expr(a, new_elems, body->expr.len) : body;
+    /* Release HE clears the evaluated mark only at the substituted root.
+     * Repaired HE reopens each changed subexpression. */
+    Atom *result = body;
+    if (new_elems) {
+        bool preserve = nested && atom_is_he_evaluated(body) &&
+            eval_current_language_id() == CETTA_LANGUAGE_HE &&
+            active_eval_session()->profile == cetta_profile_he_compat();
+        result = atom_expr(a, new_elems, body->expr.len);
+        if (result && preserve)
+            result = atom_he_evaluated_copy(a, result);
+    }
     if (kept && result)
         eval_node_memo_store(&run->images, body, 0u, (uintptr_t)result);
     return result;
@@ -10976,7 +11020,7 @@ static Atom *bindings_apply_projected_body_visible(const Bindings *visible,
     if (!bindings_has_bound_values(visible) || !body || !atom_has_vars(body))
         return body;
     ProjectedBodySubstitution run = {0};
-    Atom *result = bindings_apply_projected_body_in(visible, a, body, &run);
+    Atom *result = bindings_apply_projected_body_in(visible, a, body, &run, false);
     eval_node_memo_free(&run.images);
     return result;
 }
@@ -12420,6 +12464,7 @@ typedef struct {
      * whose body is NotReducible answers. */
     Atom *he_call;
     bool tuple_branch;
+    bool answers_as_expression;
 } QueryEvalVisitorCtx;
 
 static Atom *prime_need_reify_suspended(
@@ -12795,10 +12840,14 @@ static void he_publish_tuple(Space *space, Arena *arena, Atom *source,
         outcome_set_add_existing_move(target, answer);
 }
 
+static void he_eval_unselected_body(Space *s, Arena *a, Atom *type, Atom *body,
+                                    int fuel, const Bindings *env, bool preserve_bindings,
+                                    OutcomeSet *outcomes);
+
 static void eval_delayed_outcome_for_caller(Space *s, Arena *a, Atom *invocation,
                                             Atom *declared_type,
                                             Outcome *seed, int fuel,
-                                            bool preserve_bindings,
+                                            bool preserve_bindings, bool defer_selection,
                                             OutcomeSet *outcomes) {
     __attribute__((cleanup(prime_need_active_leave)))
     PrimeNeedActiveGuard need_guard = prime_need_active_enter(
@@ -12862,6 +12911,11 @@ static void eval_delayed_outcome_for_caller(Space *s, Arena *a, Atom *invocation
     Atom *variant_applied = outcome_atom_materialize_variant_only(a, seed);
     if (!variant_applied)
         return;
+    if (defer_selection) {
+        he_eval_unselected_body(s, a, declared_type, variant_applied, fuel,
+                                &seed->env, preserve_bindings, outcomes);
+        return;
+    }
     eval_for_caller(s, a, declared_type, variant_applied, fuel,
                     &seed->env, preserve_bindings, outcomes);
 }
@@ -12933,7 +12987,7 @@ static bool query_visit_eval_for_caller_common(Atom *result,
                 result_eval_type_hint(query_eval->declared_type, result),
                 &delayed,
                 query_eval->fuel,
-                query_eval->preserve_bindings,
+                query_eval->preserve_bindings, query_eval->answers_as_expression,
                 &generated);
             outcome_set_append_promoted(query_eval->arena,
                                         query_eval->outcomes,
@@ -12955,7 +13009,7 @@ static bool query_visit_eval_for_caller_common(Atom *result,
                 result_eval_type_hint(query_eval->declared_type, result),
                 &delayed,
                 query_eval->fuel,
-                query_eval->preserve_bindings,
+                query_eval->preserve_bindings, query_eval->answers_as_expression,
                 query_eval->outcomes);
             outcome_set_free(&generated);
         }
@@ -12966,7 +13020,7 @@ static bool query_visit_eval_for_caller_common(Atom *result,
             result_eval_type_hint(query_eval->declared_type, result),
             &delayed,
             query_eval->fuel,
-            query_eval->preserve_bindings,
+            query_eval->preserve_bindings, query_eval->answers_as_expression,
             query_eval->outcomes);
     }
     outcome_free_fields(&delayed);
@@ -13017,7 +13071,7 @@ static bool query_visit_eval_for_caller_answer_ref_common(
                 query_eval->declared_type,
                 &delayed,
                 query_eval->fuel,
-                query_eval->preserve_bindings,
+                query_eval->preserve_bindings, query_eval->answers_as_expression,
                 &generated);
             outcome_set_append_promoted(query_eval->arena,
                                         query_eval->outcomes,
@@ -13039,7 +13093,7 @@ static bool query_visit_eval_for_caller_answer_ref_common(
                 query_eval->declared_type,
                 &delayed,
                 query_eval->fuel,
-                query_eval->preserve_bindings,
+                query_eval->preserve_bindings, query_eval->answers_as_expression,
                 query_eval->outcomes);
             outcome_set_free(&generated);
         }
@@ -13050,7 +13104,7 @@ static bool query_visit_eval_for_caller_answer_ref_common(
             query_eval->declared_type,
             &delayed,
             query_eval->fuel,
-            query_eval->preserve_bindings,
+            query_eval->preserve_bindings, query_eval->answers_as_expression,
             query_eval->outcomes);
     }
     outcome_free_fields(&delayed);
@@ -13916,7 +13970,7 @@ static bool query_visit_shadowable_add_atoms_result(Atom *result,
                                             shadow->declared_type, result),
                                         &delayed,
                                         shadow->fuel,
-                                        shadow->preserve_bindings,
+                                        shadow->preserve_bindings, false,
                                         shadow->outcomes);
     }
     outcome_free_fields(&delayed);
@@ -22676,10 +22730,16 @@ void eval_release_temporary_spaces(void) {
     if (g_eval_execution && g_eval_execution->scoped)
         return;
     eval_execution_clear_current();
+    if (g_library_context && g_library_context->prepared_pure_programs) {
+        prepared_pure_program_cache_end_invocation(
+            (PreparedPureProgramCache *)g_library_context->prepared_pure_programs);
+    }
     if (g_eval_execution && !g_eval_execution->scoped) {
         free(g_eval_execution);
         g_eval_execution = NULL;
     }
+    cetta_bindings_frame_storage_pool_drain();
+    cetta_open_equation_cursor_pool_drain();
     /* Closing an overlay can release its base. Complete the local cascade
      * at request completion; foreign-owner queues alone cannot keep this
      * loop running. */
@@ -26296,6 +26356,9 @@ typedef struct {
     Atom *type;
     /* he-dtt: the errors that left the last inferred enumeration unfinished. */
     bool dtt;
+    /* A retry of the whole call can itself be incomplete. This is separate
+     * from the enumeration of any one argument. */
+    Atom *call_limit;
     Atom **unfinished;
     uint32_t unfinished_count;
     /* he-dtt: the unknowns made since this count are the call's own: an
@@ -26335,9 +26398,15 @@ static Atom *he_type_eval_receive(void *context, Arena *arena, Atom *argument,
 static uint32_t he_type_eval_call_types(void *context, Arena *arena, Atom *call,
                                         Atom *signature, Atom ***types) {
     HeTypeEvalApplication *application = context;
-    return application->dtt
-        ? space_he_dtt_call_types(application->space, arena, call, signature, types)
-        : space_he_call_types(application->space, arena, call, signature, types);
+    if (!application->dtt)
+        return space_he_call_types(application->space, arena, call, signature, types);
+    space_he_dtt_unfinished_reset();
+    uint32_t found = space_he_dtt_call_types(application->space, arena, call,
+                                              signature, types);
+    Atom **unfinished = NULL;
+    if (!found && space_he_dtt_unfinished(arena, &unfinished))
+        application->call_limit = unfinished[0];
+    return found;
 }
 
 /* Within a written argument's own typing (he_application_typings):
@@ -26926,10 +26995,19 @@ static bool check_function_applicable(
         uint32_t bound = bound_set ? bound_set : HE_DTT_SEARCH_DEEPENING;
         for (;;) {
             uint32_t depth = space_he_dtt_set_type_depth(bound);
+            application.call_limit = NULL;
             result = he_type_call_applicable(
                 a, expr, funcType, expectedType, dependent,
                 &services, errors, applicable_returns);
             space_he_dtt_set_type_depth(depth);
+            if (result == HE_TYPE_INAPPLICABLE && application.call_limit) {
+                /* The first fold failed before the deciding index was known.
+                 * The retry stopped. Neither licenses the provisional error. */
+                errors->len = errors_before;
+                if (!he_type_errors_push(errors, application.call_limit))
+                    result = HE_TYPE_APPLICATION_INCOMPLETE;
+                break;
+            }
             if (bound_set || !unfinished_first ||
                 result == HE_TYPE_APPLICATION_INCOMPLETE)
                 break;
@@ -27082,38 +27160,56 @@ typedef enum {
 typedef struct PreparedPureCacheEntry {
     struct PreparedPureCacheEntry *next;
     Space *space;
-    SymbolId head;
+    const CettaProfile *profile;
+    const void *source_identity;
+    uint64_t prefix_epoch;
+    uint64_t base_dependency_epoch;
+    uint64_t prolog_live_table_revision;
+    CettaPreparedPureProgram *program;
     CettaExprLen arity;
+    SymbolId head;
     CettaLanguageId language_id;
     CettaGsltPureCallMode call_mode;
     bool answer_producer;
-    const void *source_identity;
     bool entry_arguments_are_values;
     bool total_structural_equality;
     bool admission_refused;
     bool monotonic_effect_refusal;
-    uint64_t prefix_epoch;
-    uint64_t base_dependency_epoch;
-    CettaPreparedPureProgram *program;
+    bool reads_prolog_live_table;
+    bool in_use;
+    bool detached;
 } PreparedPureCacheEntry;
 
 /* A remembered answer of the decline lookup for one head-keyed question.
  * `stamp` is the entry generation it was read under, plus one, so a zeroed
  * slot never answers. */
+static inline uint8_t prepared_pure_profile_key(const CettaProfile *profile) {
+    return profile ? (uint8_t)((unsigned)profile->id + 1u) : 0u;
+}
+
 typedef struct {
     uint64_t stamp;
-    SymbolId head;
     CettaExprLen arity;
-    CettaLanguageId language_id;
-    CettaGsltPureCallMode call_mode;
+    SymbolId head;
+    uint16_t language_id;
+    uint8_t profile_key;
+    uint8_t call_mode;
+    uint8_t inquiry;
     bool answer_producer;
     bool entry_arguments_are_values;
     bool total_structural_equality;
     bool declined;
-    PreparedPureRefusalInquiry inquiry;
 } PreparedPureDeclineSlot;
+_Static_assert(sizeof(PreparedPureDeclineSlot) == 32u,
+               "PreparedPureDeclineSlot must remain 32 bytes");
 
-enum { PREPARED_PURE_DECLINE_SLOTS = 1024u };
+enum {
+    PREPARED_PURE_DECLINE_SLOTS = 1024u,
+    PREPARED_PURE_CACHE_PROGRAM_CAP = 64u,
+    PREPARED_PURE_CACHE_DECLINE_CAP = 256u,
+    PREPARED_PURE_BACKOFF_MAX_SLOTS = 1024u,
+    PREPARED_PURE_CACHE_SCRATCH_RETAIN_BYTES = 256u * 1024u,
+};
 
 /* A pause after uncertified compile refusals of one key: the calls still to
  * skip, and the refusals so far.  The r-th refusal skips the next
@@ -27132,6 +27228,7 @@ typedef struct {
     const void *source_identity;
     bool entry_arguments_are_values;
     bool total_structural_equality;
+    uint8_t profile_key;
     uint8_t refusals;
     uint32_t skip;
 } PreparedPureBackoffSlot;
@@ -27154,12 +27251,29 @@ typedef struct {
     uint64_t epoch;
 } PreparedPureBackoffTable;
 
-/* Compiled entry programs are invocation-local executable metadata.  The
- * owning evaluator guarantees root_space remains live until this cache is
- * destroyed; restricting reuse to that root avoids retaining temporary
- * transaction/with-space objects without a lifetime lease. */
+typedef struct {
+    struct {
+        Atom *body;
+        CettaLanguageId language;
+        const CettaProfile *profile;
+        uint64_t library_mask;
+        bool safe;
+    } entries[64];
+    size_t len;
+    Arena storage;
+    bool storage_ready;
+} PreparedPureReplayCache;
+
+/* Compiled entry programs are bounded, revision-guarded executable metadata.
+ * A session-owned cache persists across top-level directives on a serial
+ * session lease; parallel workers, transactions and overlay spaces use
+ * private caches.  Each entry is keyed by its language and profile as well
+ * as its head, arity and mode, so distinct dialects coexist in one cache. */
 struct PreparedPureProgramCache {
     PreparedPureCacheEntry *entries;
+    size_t program_entry_count;
+    size_t decline_entry_count;
+    size_t active_checkouts;
     /* Advanced by every change to `entries`; decline answers remembered
      * under an older generation are not read. */
     uint64_t entry_generation;
@@ -27169,39 +27283,46 @@ struct PreparedPureProgramCache {
     PreparedPureBackoffTable backoff;
     uint64_t backoff_epoch;
     Space *root_space;
-    /* What compiled entries read besides the program: the libraries the
-     * session imported (a pattern module makes its operations callable),
-     * the language and its profile.  A program that would read the
-     * registry's bindings is declined, so the registry is no key. */
+    uint64_t root_space_instance_id;
+    /* What compiled entries read besides the space: the libraries the
+     * session imported, Prolog capabilities and relation-dispatch tables.
+     * Language and profile belong to each entry's key.  A program that would
+     * read the registry's bindings is declined, so the registry is no key. */
     SpaceTheoryClockGuard theory_guard;
     uint64_t capability_revision;
+    uint64_t admission_revision;
     uint64_t library_mask;
-    const CettaProfile *profile;
-    CettaLanguageId language;
     Arena execution_scratch;
     bool execution_scratch_ready;
     bool answer_collection_budget_declined;
+    bool session_persistent;
     /* Only construction decisions are retained, never effectful answers.
-     * Bodies are closed over the actual environment and owned here. */
-    struct {
-        Atom *body;
-        CettaLanguageId language;
-        const CettaProfile *profile;
-        uint64_t library_mask;
-        bool safe;
-    } replay[64];
-    size_t replay_len;
-    Arena replay_storage;
-    bool replay_storage_ready;
+     * Bodies are closed over the actual environment and owned here while one
+     * top-level request runs; allocated only when replay safety is queried. */
+    PreparedPureReplayCache *replay;
 };
+
+static inline uint64_t prepared_pure_cache_capability_revision(void) {
+    return g_library_context && g_library_context->lib_prolog
+        ? petta_libpl_capability_revision(g_library_context->lib_prolog)
+        : 0u;
+}
+
+static inline uint64_t prepared_pure_cache_live_table_revision(void) {
+    return g_library_context && g_library_context->lib_prolog
+        ? petta_libpl_live_table_revision(g_library_context->lib_prolog)
+        : 0u;
+}
 
 static uint64_t prepared_pure_backoff_hash(
     SymbolId head, CettaExprLen arity, CettaLanguageId language_id,
-    CettaGsltPureCallMode call_mode, bool answer_producer,
-    const void *source_identity, bool entry_values, bool equality) {
+    uint8_t profile_key, CettaGsltPureCallMode call_mode,
+    bool answer_producer, const void *source_identity, bool entry_values,
+    bool equality) {
     uint64_t h = (uint64_t)head * UINT64_C(0x9e3779b97f4a7c15) ^
                  (uint64_t)(uintptr_t)source_identity ^
-                 ((uint64_t)arity << 40) ^ ((uint64_t)language_id << 52) ^
+                 ((uint64_t)arity << 32) ^ ((uint64_t)profile_key << 44) ^
+                 ((uint64_t)language_id << 52) ^
                  ((uint64_t)call_mode << 56) ^
                  ((uint64_t)entry_values << 60) ^ ((uint64_t)equality << 61) ^
                  ((uint64_t)answer_producer << 62);
@@ -27234,8 +27355,8 @@ static bool prepared_pure_backoff_reserve(PreparedPureBackoffTable *table,
     for (uint32_t n = 0u; n < table->len; n++) {
         const PreparedPureBackoffSlot *slot = prepared_pure_backoff_at(table, n);
         uint32_t i = (uint32_t)prepared_pure_backoff_hash(
-            slot->head, slot->arity, slot->language_id, slot->call_mode,
-            slot->answer_producer, slot->source_identity,
+            slot->head, slot->arity, slot->language_id, slot->profile_key,
+            slot->call_mode, slot->answer_producer, slot->source_identity,
             slot->entry_arguments_are_values,
             slot->total_structural_equality) & (size - 1u);
         while (index[i] != 0u)
@@ -27257,6 +27378,8 @@ static PreparedPureBackoffSlot *prepared_pure_backoff_slot(
     bool create) {
     if (!cache)
         return NULL;
+    uint8_t profile_key = prepared_pure_profile_key(
+        g_library_context ? g_library_context->session.profile : NULL);
     PreparedPureBackoffTable *table = &cache->backoff;
     uint64_t now = cache->backoff_epoch + 1u;
     if (table->epoch != now) {
@@ -27269,7 +27392,7 @@ static PreparedPureBackoffSlot *prepared_pure_backoff_slot(
     }
     if (table->len == 0u && !create)
         return NULL;
-    uint64_t h = prepared_pure_backoff_hash(head, arity, language_id,
+    uint64_t h = prepared_pure_backoff_hash(head, arity, language_id, profile_key,
         call_mode, answer_producer, source_identity, entry_values, equality);
     for (uint32_t i = table->index ? (uint32_t)h & table->index_mask : 0u;
          table->index && table->index[i] != 0u;
@@ -27277,7 +27400,8 @@ static PreparedPureBackoffSlot *prepared_pure_backoff_slot(
         PreparedPureBackoffSlot *slot =
             prepared_pure_backoff_at(table, table->index[i] - 1u);
         if (slot->head != head || slot->arity != arity ||
-            slot->language_id != language_id || slot->call_mode != call_mode ||
+            slot->language_id != language_id || slot->profile_key != profile_key ||
+            slot->call_mode != call_mode ||
             slot->answer_producer != answer_producer ||
             slot->source_identity != source_identity ||
             slot->entry_arguments_are_values != entry_values ||
@@ -27292,7 +27416,18 @@ static PreparedPureBackoffSlot *prepared_pure_backoff_slot(
         slot->skip = 0u;
         return slot;
     }
-    if (!create || table->len >= UINT32_MAX - 1u ||
+    if (!create)
+        return NULL;
+    if (table->len >= PREPARED_PURE_BACKOFF_MAX_SLOTS) {
+        cache->backoff_epoch++;
+        now = cache->backoff_epoch + 1u;
+        if (table->index)
+            memset(table->index, 0,
+                   (size_t)(table->index_mask + 1u) * sizeof(*table->index));
+        table->len = 0u;
+        table->epoch = now;
+    }
+    if (table->len >= UINT32_MAX - 1u ||
         !prepared_pure_backoff_reserve(table, table->len + 1u))
         return NULL;
     uint32_t chunk = table->len / PREPARED_PURE_BACKOFF_CHUNK;
@@ -27314,7 +27449,8 @@ static PreparedPureBackoffSlot *prepared_pure_backoff_slot(
     PreparedPureBackoffSlot *slot = prepared_pure_backoff_at(table, n);
     *slot = (PreparedPureBackoffSlot){
         .epoch = now, .head = head, .arity = arity,
-        .language_id = language_id, .call_mode = call_mode,
+        .language_id = language_id, .profile_key = profile_key,
+        .call_mode = call_mode,
         .answer_producer = answer_producer, .source_identity = source_identity,
         .entry_arguments_are_values = entry_values,
         .total_structural_equality = equality};
@@ -27332,6 +27468,60 @@ static void prepared_pure_backoff_refused(PreparedPureBackoffSlot *slot) {
     slot->skip = (UINT32_C(1) << (slot->refusals - 1u)) - 1u;
 }
 
+static void prepared_pure_program_cache_unlink_entry(
+    PreparedPureProgramCache *cache, PreparedPureCacheEntry **link) {
+    PreparedPureCacheEntry *entry = *link;
+    *link = entry->next;
+    entry->next = NULL;
+    if (entry->program) {
+        if (cache->program_entry_count > 0u)
+            cache->program_entry_count--;
+    } else {
+        if (cache->decline_entry_count > 0u)
+            cache->decline_entry_count--;
+    }
+    if (entry->in_use) {
+        entry->detached = true;
+    } else {
+        cetta_prepared_pure_program_free(entry->program);
+        free(entry);
+    }
+}
+
+static bool prepared_pure_program_cache_evict_lru(
+    PreparedPureProgramCache *cache, bool want_program) {
+    if (!cache)
+        return false;
+    PreparedPureCacheEntry **victim = NULL;
+    for (PreparedPureCacheEntry **link = &cache->entries;
+         *link; link = &(*link)->next) {
+        PreparedPureCacheEntry *entry = *link;
+        if (want_program) {
+            if (entry->program && !entry->in_use)
+                victim = link;
+        } else {
+            if (!entry->program)
+                victim = link;
+        }
+    }
+    if (!victim)
+        return false;
+    prepared_pure_program_cache_unlink_entry(cache, victim);
+    cache->entry_generation++;
+    return true;
+}
+
+static void prepared_pure_program_cache_clear_replay(
+    PreparedPureProgramCache *cache) {
+    if (!cache || !cache->replay)
+        return;
+    if (cache->replay->storage_ready) {
+        arena_free(&cache->replay->storage);
+        cache->replay->storage_ready = false;
+    }
+    free(cache->replay);
+    cache->replay = NULL;
+}
 
 static __attribute__((cold, noinline)) void prepared_pure_program_cache_clear_declines(
     PreparedPureProgramCache *cache, const Space *space) {
@@ -27346,40 +27536,29 @@ static __attribute__((cold, noinline)) void prepared_pure_program_cache_clear_de
               entry->space == space &&
               entry->prefix_epoch == live_read.prefix_epoch &&
               entry->base_dependency_epoch == live_read.base_dependency_epoch)) {
-            *link = entry->next;
-            free(entry);
+            prepared_pure_program_cache_unlink_entry(cache, link);
         } else {
             link = &entry->next;
         }
     }
     cache->entry_generation++;
     cache->backoff_epoch++;
-    cache->replay_len = 0u;
-    if (cache->replay_storage_ready) {
-        arena_free(&cache->replay_storage);
-        cache->replay_storage_ready = false;
-    }
+    prepared_pure_program_cache_clear_replay(cache);
 }
 
 static void prepared_pure_program_cache_clear_entries(
     PreparedPureProgramCache *cache) {
     if (!cache)
         return;
-    PreparedPureCacheEntry *entry = cache->entries;
-    while (entry) {
-        PreparedPureCacheEntry *next = entry->next;
-        cetta_prepared_pure_program_free(entry->program);
-        free(entry);
-        entry = next;
-    }
+    PreparedPureCacheEntry **link = &cache->entries;
+    while (*link)
+        prepared_pure_program_cache_unlink_entry(cache, link);
     cache->entries = NULL;
+    cache->program_entry_count = 0u;
+    cache->decline_entry_count = 0u;
     cache->entry_generation++;
     cache->backoff_epoch++;
-    cache->replay_len = 0u;
-    if (cache->replay_storage_ready) {
-        arena_free(&cache->replay_storage);
-        cache->replay_storage_ready = false;
-    }
+    prepared_pure_program_cache_clear_replay(cache);
 }
 
 static void prepared_pure_program_cache_free(
@@ -27397,10 +27576,23 @@ static void prepared_pure_program_cache_free(
         cache->execution_scratch_ready = false;
     }
     cache->root_space = NULL;
+    cache->root_space_instance_id = 0u;
     memset(&cache->theory_guard, 0, sizeof(cache->theory_guard));
     cache->capability_revision = 0u;
+    cache->admission_revision = 0u;
     cache->library_mask = 0u;
-    cache->profile = NULL;
+    cache->answer_collection_budget_declined = false;
+    cache->session_persistent = false;
+}
+
+static void prepared_pure_program_cache_end_invocation(
+    PreparedPureProgramCache *cache) {
+    if (!cache || cache->active_checkouts > 0u)
+        return;
+    /* Temporary retry-skip countdowns and invocation-local replay keys belong
+     * to one top-level request; compiled programs and permanent declines stay. */
+    cache->backoff_epoch++;
+    prepared_pure_program_cache_clear_replay(cache);
 }
 
 static void prepared_pure_program_cache_destroy(PreparedPureProgramCache *cache) {
@@ -27408,10 +27600,57 @@ static void prepared_pure_program_cache_destroy(PreparedPureProgramCache *cache)
     free(cache);
 }
 
+static void prepared_pure_program_cache_destroy_opaque(void *cache) {
+    prepared_pure_program_cache_destroy((PreparedPureProgramCache *)cache);
+}
+
+static PreparedPureProgramCache *eval_session_prepared_cache(Space *space) {
+    if (!g_library_context || !space || space->overlay_base ||
+        cetta_parallel_worker_active())
+        return NULL;
+    uint64_t instance_id = space_instance_id(space);
+    if (instance_id == 0u)
+        return NULL;
+    PreparedPureProgramCache *cache =
+        (PreparedPureProgramCache *)g_library_context->prepared_pure_programs;
+    if (!cache) {
+        cache = calloc(1u, sizeof(*cache));
+        if (!cache)
+            return NULL;
+        cache->root_space = space;
+        cache->root_space_instance_id = instance_id;
+        cache->session_persistent = true;
+        g_library_context->prepared_pure_programs = cache;
+        g_library_context->prepared_pure_programs_free =
+            prepared_pure_program_cache_destroy_opaque;
+        return cache;
+    }
+    if (cache->root_space != space ||
+        cache->root_space_instance_id != instance_id) {
+        if (cache->active_checkouts > 0u)
+            return NULL;
+        prepared_pure_program_cache_clear_entries(cache);
+        memset(&cache->theory_guard, 0, sizeof(cache->theory_guard));
+        cache->root_space = space;
+        cache->root_space_instance_id = instance_id;
+    }
+    return cache;
+}
+
 static PreparedPureProgramCache *eval_execution_prepared_cache(void) {
     EvalExecutionContext *context = g_eval_execution;
     if (!context || !context->scoped)
         return NULL;
+    if (context->session_prepared && g_library_context &&
+        g_library_context->prepared_pure_programs == context->session_prepared &&
+        context->session_prepared->root_space == context->root_space)
+        return context->session_prepared;
+    PreparedPureProgramCache *session =
+        eval_session_prepared_cache(context->root_space);
+    if (session) {
+        context->session_prepared = session;
+        return session;
+    }
     if (!context->prepared) {
         context->prepared = cetta_malloc(sizeof(*context->prepared));
         if (!context->prepared) return NULL;
@@ -27441,20 +27680,22 @@ static Arena *prepared_pure_program_cache_execution_scratch(
 }
 
 /* The check below when nothing moved: the clock stands where the program
- * was last found current, and the libraries, profile, language and
- * capability are those it was found current under.  Inline at the callers,
- * so a consult of a paused relation pays a few loads. */
+ * was last found current, and the libraries, relation-dispatch tables and
+ * capabilities are those it was found current under.  Language and profile
+ * belong to each entry's key so distinct dialects coexist in one cache. */
 static inline bool prepared_pure_program_cache_still_current(
     const PreparedPureProgramCache *cache, const Space *space,
     uint64_t capability_revision) {
     return cache && space && cache->root_space == space &&
+        cache->root_space_instance_id != 0u &&
+        cache->root_space_instance_id == space_instance_id(space) &&
         cache->theory_guard.clock_known &&
         cache->theory_guard.program_clock == space_global_program_epoch() &&
         cache->capability_revision == capability_revision &&
+        cache->admission_revision ==
+            (g_library_context ? g_library_context->petta_admission_revision : 0u) &&
         cache->library_mask ==
-            (g_library_context ? g_library_context->active_mask : 0u) &&
-        cache->profile == active_profile() &&
-        cache->language == active_language_id();
+            (g_library_context ? g_library_context->active_mask : 0u);
 }
 
 /* Out of line, so the callers' inline common case keeps no frame. */
@@ -27468,21 +27709,25 @@ prepared_pure_program_cache_check_revision(
      * guard; read them in one section. */
     CETTA_SCOPED_SPACE_OBSERVE(cache_authority, space);
     uint64_t library_mask = g_library_context ? g_library_context->active_mask : 0u;
-    const CettaProfile *profile = active_profile();
-    CettaLanguageId language = eval_current_language_id();
+    uint64_t admission_revision =
+        cetta_library_petta_admission_revision(g_library_context);
+    uint64_t space_id = space_instance_id(space);
+    if (space_id == 0u)
+        return false;
     /* Read before the token: a change after this read moves the clock past
      * the stamp, and the next check reads the token again. */
     uint64_t clock = space_global_program_epoch();
-    if (cache->capability_revision == capability_revision &&
-        cache->library_mask == library_mask && cache->profile == profile &&
-        cache->language == language) {
+    if (cache->root_space_instance_id == space_id &&
+        cache->capability_revision == capability_revision &&
+        cache->admission_revision == admission_revision &&
+        cache->library_mask == library_mask) {
         if (space_theory_clock_guard_fast_current(
                 &cache->theory_guard, space, clock) ||
             space_theory_clock_guard_rearm(&cache->theory_guard, space, clock))
             return true;
         if (cache->theory_guard.token.space == space &&
             cache->theory_guard.token.instance_id != 0u &&
-            cache->theory_guard.token.instance_id == space_instance_id(space)) {
+            cache->theory_guard.token.instance_id == space_id) {
             prepared_pure_program_cache_clear_declines(cache, space);
             space_theory_clock_guard_capture(&cache->theory_guard, space);
             return cache->theory_guard.token.instance_id != 0u;
@@ -27490,10 +27735,10 @@ prepared_pure_program_cache_check_revision(
     }
     prepared_pure_program_cache_clear_entries(cache);
     space_theory_clock_guard_capture(&cache->theory_guard, space);
+    cache->root_space_instance_id = cache->theory_guard.token.instance_id;
     cache->capability_revision = capability_revision;
+    cache->admission_revision = admission_revision;
     cache->library_mask = library_mask;
-    cache->profile = profile;
-    cache->language = language;
     return cache->theory_guard.token.instance_id != 0u;
 }
 
@@ -27511,8 +27756,8 @@ static inline bool prepared_pure_program_cache_prepare_revision(
 static bool prepared_pure_program_cache_refusal_current(
         PreparedPureProgramCache *cache, Space *space, CettaLanguageId language,
         uint64_t generation) {
-    uint64_t capability = language == CETTA_LANGUAGE_PETTA && g_library_context
-        ? petta_libpl_capability_revision(g_library_context->lib_prolog) : 0u;
+    (void)language;
+    uint64_t capability = prepared_pure_cache_capability_revision();
     return prepared_pure_program_cache_prepare_revision(cache, space, capability) &&
         cache->entry_generation == generation;
 }
@@ -27559,22 +27804,21 @@ static bool prepared_collection_cached_replay_safe(
     const CettaProfile *profile = active_profile();
     uint64_t library_mask = g_library_context ? g_library_context->active_mask : 0u;
     PreparedPureProgramCache *cache = eval_execution_prepared_cache();
-    uint64_t capabilities = language == CETTA_LANGUAGE_PETTA && g_library_context
-        ? petta_libpl_capability_revision(g_library_context->lib_prolog) : 0u;
+    uint64_t capabilities = prepared_pure_cache_capability_revision();
     if (!prepared_pure_program_cache_prepare_revision(cache, space, capabilities))
         cache = NULL;
     if (cache && !prepared_collection_small_replay_key(body)) cache = NULL;
-    if (cache) {
-        for (size_t i = 0; i < cache->replay_len; i++)
-            if (cache->replay[i].language == language &&
-                cache->replay[i].profile == profile &&
-                cache->replay[i].library_mask == library_mask &&
+    if (cache && cache->replay) {
+        for (size_t i = 0; i < cache->replay->len; i++)
+            if (cache->replay->entries[i].language == language &&
+                cache->replay->entries[i].profile == profile &&
+                cache->replay->entries[i].library_mask == library_mask &&
                 /* Replay safety observes variable roles, not fresh names;
                  * alpha-equivalence does not license answer memoization. */
-                atom_alpha_eq(cache->replay[i].body, body)) {
+                atom_alpha_eq(cache->replay->entries[i].body, body)) {
                 prepared_unary_collection_count(
                     kind, PREPARED_UNARY_SAFETY_REUSE);
-                return cache->replay[i].safe;
+                return cache->replay->entries[i].safe;
             }
     }
     PreparedFoldSafety safety = {.space = space, .read = space_read_token(space)};
@@ -27583,26 +27827,30 @@ static bool prepared_collection_cached_replay_safe(
     bool current = space_read_token_is_current(safety.read);
     free(safety.heads);
     if (cache && current) {
-        /* A bounded invocation-local cache. Reset all owned keys rather
-         * than leave evicted bodies retaining handles until teardown. */
-        if (cache->replay_len == 64u) {
-            arena_free(&cache->replay_storage);
-            cache->replay_storage_ready = false;
-            cache->replay_len = 0u;
-        }
-        if (!cache->replay_storage_ready) {
-            arena_init(&cache->replay_storage);
-            arena_set_hashcons(&cache->replay_storage, NULL);
-            cache->replay_storage_ready = true;
-        }
-        Atom *key = atom_deep_copy(&cache->replay_storage, body);
-        if (key) {
-            size_t index = cache->replay_len++;
-            cache->replay[index].body = key;
-            cache->replay[index].language = language;
-            cache->replay[index].profile = profile;
-            cache->replay[index].library_mask = library_mask;
-            cache->replay[index].safe = safe;
+        if (!cache->replay)
+            cache->replay = calloc(1u, sizeof(*cache->replay));
+        if (cache->replay) {
+            /* A bounded invocation-local cache. Reset all owned keys rather
+             * than leave evicted bodies retaining handles until teardown. */
+            if (cache->replay->len == 64u) {
+                arena_free(&cache->replay->storage);
+                cache->replay->storage_ready = false;
+                cache->replay->len = 0u;
+            }
+            if (!cache->replay->storage_ready) {
+                arena_init(&cache->replay->storage);
+                arena_set_hashcons(&cache->replay->storage, NULL);
+                cache->replay->storage_ready = true;
+            }
+            Atom *key = atom_deep_copy(&cache->replay->storage, body);
+            if (key) {
+                size_t index = cache->replay->len++;
+                cache->replay->entries[index].body = key;
+                cache->replay->entries[index].language = language;
+                cache->replay->entries[index].profile = profile;
+                cache->replay->entries[index].library_mask = library_mask;
+                cache->replay->entries[index].safe = safe;
+            }
         }
     }
     return safe && current;
@@ -33633,10 +33881,10 @@ static void metta_eval_bind(Space *s, Arena *a, Atom *atom, int fuel, OutcomeSet
         he_mark_answers_of(a, atom, os, he_answers_start);
 }
 
-static void metta_eval_bind_typed_in_env(
+static void metta_eval_bind_typed_body(
     Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
-    const Bindings *initial_env, OutcomeSet *os) {
-    if (he_canonical_bind_try(s, a, type, atom, fuel, initial_env, true, os))
+    const Bindings *initial_env, bool defer_selection, OutcomeSet *os) {
+    if (!defer_selection && he_canonical_bind_try(s, a, type, atom, fuel, initial_env, true, os))
         return;
     __attribute__((cleanup(eval_c_stack_guard_leave)))
     EvalCStackGuard stack_guard = {0};
@@ -33664,7 +33912,7 @@ static void metta_eval_bind_typed_in_env(
             type = bindings_apply_if_vars(env, a, type);
     }
 
-    if (!type && bindings_logically_empty(env)) {
+    if (!defer_selection && !type && bindings_logically_empty(env)) {
         metta_eval_bind(s, a, atom, fuel, os);
         return;
     }
@@ -33757,9 +34005,23 @@ static void metta_eval_bind_typed_in_env(
         continuation_before)
         return;
 #endif
-    outcome_set_normalize_visible_frontier(a, os);
-    if (he_language)
+    if (he_language) {
+        /* Normalize only the alternatives appended by this producer. A
+         * later answer can still fail the caller's pending return check. */
+        if (!defer_selection) {
+            outcome_set_filter_empty_if_nonempty(a, os, he_answers_start);
+            outcome_set_filter_errors_if_success(a, os, he_answers_start);
+        }
         he_mark_answers_of(a, atom, os, he_answers_start);
+    } else {
+        outcome_set_normalize_visible_frontier(a, os);
+    }
+}
+
+static void metta_eval_bind_typed_in_env(
+    Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
+    const Bindings *initial_env, OutcomeSet *os) {
+    metta_eval_bind_typed_body(s, a, type, atom, fuel, initial_env, false, os);
 }
 
 static void metta_eval_bind_typed(
@@ -34354,6 +34616,23 @@ static bool eval_native_for_caller(
     if (produced.kind == CETTA_CALL_SUSPENDED)
         outcome_set_delay_last(outcomes, produced.delayed);
     return true;
+}
+
+/* An apparent success can still fail its inferred Expression demand.
+ * Keep the body's errors alongside it until the call checks every result.
+ * Nested calls select their own alternatives as usual. */
+static void he_eval_unselected_body(Space *s, Arena *a, Atom *type, Atom *body,
+                                    int fuel, const Bindings *env, bool preserve_bindings,
+                                    OutcomeSet *outcomes) {
+    if (preserve_bindings) {
+        metta_eval_bind_typed_body(s, a, type, body, fuel, env, true, outcomes);
+        return;
+    }
+    OutcomeSet inner;
+    outcome_set_init(&inner);
+    metta_eval_bind_typed_body(s, a, type, body, fuel, env, true, &inner);
+    outcome_set_append_prefixed_move(a, outcomes, &inner, NULL, false);
+    outcome_set_free(&inner);
 }
 
 /* An atom-only consumer discards bindings at publication, not invocation.
@@ -41189,7 +41468,7 @@ static void prime_need_eval_delayed_against_contracts(
     OutcomeSet evaluated;
     outcome_set_init(&evaluated);
     eval_delayed_outcome_for_caller(
-        s, a, NULL, NULL, seed, fuel, preserve_bindings, &evaluated);
+        s, a, NULL, NULL, seed, fuel, preserve_bindings, false, &evaluated);
 
     for (CettaCount i = 0u; i < evaluated.len; i++) {
         Outcome *candidate = &evaluated.items[i];
@@ -41247,7 +41526,7 @@ static void prime_need_eval_equation_seed(
         ? single_result_contract : declared_type;
     eval_delayed_outcome_for_caller(
         s, a, NULL, result_eval_type_hint(contract, seed->atom),
-        seed, fuel, preserve_bindings, outcomes);
+        seed, fuel, preserve_bindings, false, outcomes);
 }
 
 /* A prepared equation may move an already-shared Need reference or an
@@ -42473,11 +42752,16 @@ static Atom *he_call_result_demand(Arena *a, Atom *codomain, Atom *expected) {
 static Atom *he_result_observation(Arena *a, Atom *signature, Atom *codomain,
                                    Atom *expected, bool *check_expression) {
     Atom *declared = get_function_ret_type(signature);
-    bool inferred = declared && declared->kind == ATOM_VAR &&
-        he_type_variable_evaluates_metatype_arguments();
-    *check_expression = inferred && atom_is_symbol_id(codomain, g_builtin_syms.expression);
-    if (*check_expression || (inferred && atom_is_symbol_id(codomain, g_builtin_syms.atom)))
+    bool inferred = declared && declared->kind == ATOM_VAR;
+    bool expression = inferred && atom_is_symbol_id(codomain, g_builtin_syms.expression);
+    bool eager = inferred && he_type_variable_evaluates_metatype_arguments();
+    *check_expression = eager && expression;
+    if (eager && (expression || atom_is_symbol_id(codomain, g_builtin_syms.atom)))
         return atom_undefined_type(a);
+    /* Release HE uses the instantiated demand immediately. A literal
+     * Expression result holds syntax only when written in the signature. */
+    if (expression)
+        return codomain;
     return he_call_result_demand(a, codomain, expected);
 }
 
@@ -43075,8 +43359,9 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
                                     .context = &qr_context,
                                 .outcomes = &func_results,
                                 .episode = &query_episode,
-                .he_call = eval_current_language_id() == CETTA_LANGUAGE_HE
-                    ? call_atom : NULL,
+                                .he_call = eval_current_language_id() == CETTA_LANGUAGE_HE
+                                    ? call_atom : NULL,
+                                .answers_as_expression = require_expression,
                             };
                             if (!single_contract) {
                                 CettaCount table_visited = 0u;
@@ -47592,6 +47877,7 @@ typedef struct {
     SpaceTheoryToken token;
     CettaOpenEquationRead reads;
     uint64_t admission_revision;
+    uint64_t capability_revision;
     CettaLibPrologReadToken foreign;
     uint64_t active_mask;
     /* What else the compilation read: the symbol table, the language and
@@ -47602,6 +47888,7 @@ typedef struct {
     const CettaProfile *profile;
     SymbolId reify_head;
     bool count_fusion;
+    bool reads_prolog_live_table;
     CettaOpenEquationEntryKind entry_kind;
     SymbolId head;
     uint32_t arity;
@@ -47640,6 +47927,7 @@ typedef struct {
     CettaLibraryContext *library_context;
     const PettaProgramRevisionProjection *program_projection;
     PreparedPureProgramCache prepared_pure_cache;
+    PreparedPureProgramCache *active_prepared_cache;
     PettaBuiltinAdmissionCacheEntry
         builtin_admission_cache[PETTA_BUILTIN_ADMISSION_CACHE_SLOTS];
     uint64_t builtin_admission_imports;
@@ -49686,14 +49974,12 @@ static bool petta_eval_machine_guard_resolved_call(
     return admitted;
 }
 
-static bool petta_eval_machine_equation_activation_relation_admissible(
+static bool petta_eval_machine_tabled_relation_round_reusable(
     void *context, Space *space,
     SymbolId head, CettaExprLen arity) {
     PettaEvalMachineContext *eval_context = context;
-    /* Persistent table answers and delayed equation bodies have different
-     * effect laws.  Base PeTTa admits impure tabled relations, as SWI does,
-     * but equation activation may bypass the ordinary materialization boundary
-     * and therefore remains restricted to relations proved effect-safe. */
+    /* Producer-round table reuse replays or skips answers across rounds and
+     * therefore stays restricted to statically effect-free relations. */
     return eval_context && !eval_context->transaction &&
            eval_context->library_context &&
            eval_context->library_context->petta_program &&
@@ -51172,7 +51458,7 @@ static const PettaPlanNode *petta_eval_translation_plan_current(
         return NULL;
     }
     CettaLibPrologReadToken foreign =
-        cetta_lib_prolog_read_token(library_context->lib_prolog);
+        petta_libpl_capability_token(library_context->lib_prolog);
     PettaTranslationEnvironment environment = {
         .source_arenas = source_arenas,
         .source_arena_count = source_arena_count,
@@ -51238,28 +51524,30 @@ static bool prepared_pure_program_cache_has_decline_head(
 
 static _Thread_local bool g_he_shared_execution;
 
-static PreparedPureProgramCache *petta_eval_machine_prepared_pure_cache(
+static inline PreparedPureProgramCache *petta_eval_machine_prepared_pure_cache(
     PettaEvalMachineContext *eval_context) {
+    if (!eval_context || eval_context->transaction)
+        return NULL;
+    if (eval_context->active_prepared_cache)
+        return eval_context->active_prepared_cache;
     PreparedPureProgramCache *program_cache = NULL;
-    if (eval_context && !eval_context->transaction) {
-        /* An HE call on the shared machine belongs to the invocation that
-         * started it: the invocation's cache already holds its programs and
-         * delimits its fallback, so a resource decline is not retried. */
-        if (eval_current_language_id() == CETTA_LANGUAGE_PRIME ||
-            (eval_current_language_id() == CETTA_LANGUAGE_HE &&
-             g_he_shared_execution))
-            program_cache = eval_execution_prepared_cache();
+    /* An HE call on the shared machine belongs to the invocation that
+     * started it: the invocation's cache already holds its programs and
+     * delimits its fallback, so a resource decline is not retried. */
+    if (eval_current_language_id() == CETTA_LANGUAGE_PRIME ||
+        (eval_current_language_id() == CETTA_LANGUAGE_HE &&
+         g_he_shared_execution))
+        program_cache = eval_execution_prepared_cache();
 #if CETTA_PRIME_EVAL_STACK
-        if (!program_cache &&
-            eval_current_language_id() == CETTA_LANGUAGE_PRIME &&
-            g_prime_eval_stack_driver) {
-            program_cache =
-                &g_prime_eval_stack_driver->prepared_pure_cache;
-        }
-#endif
-        if (!program_cache)
-            program_cache = &eval_context->prepared_pure_cache;
+    if (!program_cache &&
+        eval_current_language_id() == CETTA_LANGUAGE_PRIME &&
+        g_prime_eval_stack_driver) {
+        program_cache =
+            &g_prime_eval_stack_driver->prepared_pure_cache;
     }
+#endif
+    if (!program_cache)
+        program_cache = &eval_context->prepared_pure_cache;
     return program_cache;
 }
 
@@ -52194,7 +52482,7 @@ petta_eval_relation_admission_entry(
     CettaLibraryContext *library = eval_context->library_context;
     uint64_t clock = space_global_program_epoch();
     CettaLibPrologReadToken foreign = library->lib_prolog
-        ? cetta_lib_prolog_read_token(library->lib_prolog)
+        ? petta_libpl_capability_token(library->lib_prolog)
         : (CettaLibPrologReadToken){0};
     uint64_t library_revision = cetta_library_petta_admission_revision(library);
     uint64_t symbols = symbol_table_instance_id(g_symbols);
@@ -52216,6 +52504,18 @@ petta_eval_relation_admission_entry(
     }
     SpaceTheoryClockGuard theory_guard = {0};
     space_theory_clock_guard_capture(&theory_guard, space);
+    uint64_t live_reads_before = petta_libpl_live_table_read_count();
+    PettaMachineSpaceQueryAdmission admission =
+        petta_eval_machine_space_query_admission_policy_uncached(
+            space, library, head, arity, false);
+    PettaMachineSpaceQueryAdmission open_admission =
+        petta_eval_machine_space_query_admission_policy_uncached(
+            space, library, head, arity, true);
+    /* Entries that read SWI's live table (explicit/auto Prolog imports) are
+     * returned for this call without caching so they always re-observe SWI
+     * and propagate live-table reads to outer compilers. */
+    bool reads_live_table =
+        petta_libpl_live_table_read_count() != live_reads_before;
     *entry = (PettaRelationAdmissionCacheEntry){
         .theory_guard = theory_guard,
         .library_revision = library_revision,
@@ -52225,13 +52525,9 @@ petta_eval_relation_admission_entry(
         .active_mask = library->active_mask,
         .head = head,
         .arity = arity,
-        .valid = true,
-        .admission =
-            petta_eval_machine_space_query_admission_policy_uncached(
-                space, library, head, arity, false),
-        .open_admission =
-            petta_eval_machine_space_query_admission_policy_uncached(
-                space, library, head, arity, true),
+        .valid = !reads_live_table,
+        .admission = admission,
+        .open_admission = open_admission,
     };
     return entry;
 }
@@ -59939,8 +60235,6 @@ static PettaMachineHost petta_eval_machine_host(
             eval_current_language_id() == CETTA_LANGUAGE_PRIME
                 ? petta_eval_machine_prime_equation_result_payload_observed
                 : NULL,
-        .equation_activation_relation_admissible =
-            petta_eval_machine_equation_activation_relation_admissible,
         .translator_rule_contains =
             petta_eval_machine_translator_rule_contains,
         .tabled_relation_contains =
@@ -59957,7 +60251,7 @@ static PettaMachineHost petta_eval_machine_host(
                 ? petta_eval_machine_guard_resolved_call : NULL,
         .tabled_relation_round_reusable =
             eval_current_language_id() == CETTA_LANGUAGE_PETTA
-                ? petta_eval_machine_equation_activation_relation_admissible
+                ? petta_eval_machine_tabled_relation_round_reusable
                 : NULL,
         /* The session lease is serial. Workers use a private root table;
          * synchronous child machines still share that root's table. */
@@ -60044,6 +60338,7 @@ static PreparedNativeContinuation *prepared_native_continuation_new(
         .library_context = g_library_context,
         .program_projection = g_petta_program_revision_projection,
         .prepared_pure_cache = {.root_space = space},
+        .active_prepared_cache = eval_session_prepared_cache(space),
         .observation_contract = {
             .demand = {.completion = CETTA_OBSERVATION_ORDERED_STREAM},
             .algebra = CETTA_OBSERVATION_ALGEBRA_EXACT_OCCURRENCES},
@@ -60593,6 +60888,7 @@ static __attribute__((noinline)) bool petta_eval_machine_run(
         .prepared_pure_cache = {
             .root_space = space,
         },
+        .active_prepared_cache = eval_session_prepared_cache(space),
     };
     CettaMatchDecisionSemanticIdentity match_decision_semantics =
         petta_eval_machine_match_semantics(
@@ -61907,6 +62203,7 @@ static bool prepared_pure_program_cache_entry_matches(
         Space *space, SymbolId head, CettaExprLen arity,
         const void *source_identity,
         CettaLanguageId language_id,
+        const CettaProfile *profile,
         CettaGsltPureCallMode call_mode,
         bool answer_producer,
         bool entry_arguments_are_values,
@@ -61915,6 +62212,7 @@ static bool prepared_pure_program_cache_entry_matches(
         entry->head == head && entry->arity == arity &&
         entry->source_identity == source_identity &&
         entry->language_id == language_id &&
+        entry->profile == profile &&
         entry->call_mode == call_mode &&
         entry->answer_producer == answer_producer &&
         entry->entry_arguments_are_values ==
@@ -61925,13 +62223,15 @@ static bool prepared_pure_program_cache_entry_matches(
 
 static PreparedPureDeclineSlot *prepared_pure_decline_slot_for(
     PreparedPureProgramCache *cache, SymbolId head, CettaExprLen arity,
-    CettaLanguageId language_id, CettaGsltPureCallMode call_mode,
+    CettaLanguageId language_id, uint8_t profile_key,
+    CettaGsltPureCallMode call_mode,
     bool answer_producer, bool entry_arguments_are_values,
     bool total_structural_equality, PreparedPureRefusalInquiry inquiry) {
     uint64_t key_hash =
         (uint64_t)head * UINT64_C(0x9e3779b97f4a7c15) ^
         ((uint64_t)arity * UINT64_C(0xbf58476d1ce4e5b9)) ^
-        (((uint64_t)language_id << 8u) |
+        (((uint64_t)profile_key << 16u) |
+         ((uint64_t)language_id << 8u) |
          ((uint64_t)call_mode << 5u) |
          ((uint64_t)inquiry << 3u) |
          (answer_producer ? 4u : 0u) |
@@ -61944,17 +62244,31 @@ static PreparedPureDeclineSlot *prepared_pure_decline_slot_for(
 static bool prepared_pure_decline_slot_matches(
     const PreparedPureDeclineSlot *slot, uint64_t expected_stamp,
     SymbolId head, CettaExprLen arity,
-    CettaLanguageId language_id, CettaGsltPureCallMode call_mode,
+    CettaLanguageId language_id, uint8_t profile_key,
+    CettaGsltPureCallMode call_mode,
     bool answer_producer, bool entry_arguments_are_values,
     bool total_structural_equality, PreparedPureRefusalInquiry inquiry) {
     return slot->stamp == expected_stamp &&
         slot->head == head && slot->arity == arity &&
-        slot->language_id == language_id &&
-        slot->call_mode == call_mode &&
+        slot->language_id == (uint16_t)language_id &&
+        slot->profile_key == profile_key &&
+        slot->call_mode == (uint8_t)call_mode &&
         slot->answer_producer == answer_producer &&
         slot->entry_arguments_are_values == entry_arguments_are_values &&
         slot->total_structural_equality == total_structural_equality &&
-        slot->inquiry == inquiry;
+        slot->inquiry == (uint8_t)inquiry;
+}
+
+static __attribute__((noinline, cold)) bool
+prepared_pure_program_cache_unlink_if_live_stale(
+    PreparedPureProgramCache *cache, PreparedPureCacheEntry **link) {
+    PreparedPureCacheEntry *entry = *link;
+    if (entry->prolog_live_table_revision ==
+        prepared_pure_cache_live_table_revision())
+        return false;
+    prepared_pure_program_cache_unlink_entry(cache, link);
+    cache->entry_generation++;
+    return true;
 }
 
 static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
@@ -61969,11 +62283,10 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
     bool *program_declined) {
     if (program_declined)
         *program_declined = false;
-    uint64_t capability_revision =
-        language_id == CETTA_LANGUAGE_PETTA && g_library_context
-            ? petta_libpl_capability_revision(
-                  g_library_context->lib_prolog)
-            : 0u;
+    uint64_t capability_revision = prepared_pure_cache_capability_revision();
+    const CettaProfile *profile =
+        g_library_context ? g_library_context->session.profile : NULL;
+    uint8_t profile_key = prepared_pure_profile_key(profile);
     if (!prepared_pure_program_cache_prepare_revision(
             cache, space, capability_revision) ||
         head == SYMBOL_ID_NONE)
@@ -61981,12 +62294,12 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
     PreparedPureDeclineSlot *slot = NULL;
     if (!source_identity) {
         slot = prepared_pure_decline_slot_for(
-            cache, head, arity, language_id, call_mode, answer_producer,
-            entry_arguments_are_values, total_structural_equality,
-            PREPARED_PURE_ENTRY_INQUIRY);
+            cache, head, arity, language_id, profile_key, call_mode,
+            answer_producer, entry_arguments_are_values,
+            total_structural_equality, PREPARED_PURE_ENTRY_INQUIRY);
         if (prepared_pure_decline_slot_matches(
                 slot, cache->entry_generation + 1u, head, arity, language_id,
-                call_mode, answer_producer, entry_arguments_are_values,
+                profile_key, call_mode, answer_producer, entry_arguments_are_values,
                 total_structural_equality, PREPARED_PURE_ENTRY_INQUIRY) &&
             slot->declined) {
             if (program_declined)
@@ -62001,25 +62314,29 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
         PreparedPureCacheEntry *entry = *link;
         if (!prepared_pure_program_cache_entry_matches(
                 entry, space, head, arity, source_identity,
-                language_id, call_mode, answer_producer,
+                language_id, profile, call_mode, answer_producer,
                 entry_arguments_are_values,
                 total_structural_equality)) {
             link = &entry->next;
             continue;
         }
+        if (__builtin_expect(entry->reads_prolog_live_table, 0) &&
+            prepared_pure_program_cache_unlink_if_live_stale(cache, link))
+            continue;
         if (!entry->program) {
-            if (slot) {
+            if (slot && !entry->reads_prolog_live_table) {
                 *slot = (PreparedPureDeclineSlot){
                     .stamp = cache->entry_generation + 1u,
                     .head = head,
                     .arity = arity,
-                    .language_id = language_id,
-                    .call_mode = call_mode,
+                    .language_id = (uint16_t)language_id,
+                    .profile_key = profile_key,
+                    .call_mode = (uint8_t)call_mode,
                     .answer_producer = answer_producer,
                     .entry_arguments_are_values = entry_arguments_are_values,
                     .total_structural_equality = total_structural_equality,
                     .declined = true,
-                    .inquiry = PREPARED_PURE_ENTRY_INQUIRY,
+                    .inquiry = (uint8_t)PREPARED_PURE_ENTRY_INQUIRY,
                 };
             }
             if (program_declined)
@@ -62027,6 +62344,10 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
             cetta_runtime_stats_inc(
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_NEGATIVE_CACHE_HIT);
             return NULL;
+        }
+        if (entry->in_use) {
+            link = &entry->next;
+            continue;
         }
         if (cetta_prepared_pure_program_is_current(entry->program) ||
             cetta_prepared_pure_program_refresh(entry->program, space)) {
@@ -62037,9 +62358,7 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
             }
             return entry->program;
         }
-        *link = entry->next;
-        cetta_prepared_pure_program_free(entry->program);
-        free(entry);
+        prepared_pure_program_cache_unlink_entry(cache, link);
         cache->entry_generation++;
     }
     return NULL;
@@ -62060,11 +62379,9 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_lookup(
     /* A cached program is reused only after its authority is read from the
      * shared space in one observation. */
     CETTA_SCOPED_SPACE_OBSERVE(cache_lookup, space);
-    uint64_t capability_revision =
-        language_id == CETTA_LANGUAGE_PETTA && g_library_context
-            ? petta_libpl_capability_revision(
-                  g_library_context->lib_prolog)
-            : 0u;
+    uint64_t capability_revision = prepared_pure_cache_capability_revision();
+    const CettaProfile *profile =
+        g_library_context ? g_library_context->session.profile : NULL;
     CettaExprLen arity = 0u;
     if (!prepared_pure_program_cache_prepare_revision(cache, space, capability_revision) ||
         !cetta_invocation_arity(invocation, &arity) ||
@@ -62077,12 +62394,15 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_lookup(
         PreparedPureCacheEntry *entry = *link;
         if (!prepared_pure_program_cache_entry_matches(
                 entry, space, head, arity, source_identity,
-                language_id, call_mode, answer_producer,
+                language_id, profile, call_mode, answer_producer,
                 entry_arguments_are_values,
                 total_structural_equality)) {
             link = &entry->next;
             continue;
         }
+        if (__builtin_expect(entry->reads_prolog_live_table, 0) &&
+            prepared_pure_program_cache_unlink_if_live_stale(cache, link))
+            continue;
         if (!entry->program) {
             if (program_declined)
                 *program_declined = true;
@@ -62090,17 +62410,24 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_lookup(
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_NEGATIVE_CACHE_HIT);
             return NULL;
         }
+        if (entry->in_use) {
+            link = &entry->next;
+            continue;
+        }
         if ((cetta_prepared_pure_program_is_current(entry->program) ||
              cetta_prepared_pure_program_refresh(entry->program, space)) &&
             cetta_prepared_pure_program_rebind_closed_invocation(
                 entry->program, invocation)) {
+            if (entry != cache->entries) {
+                *link = entry->next;
+                entry->next = cache->entries;
+                cache->entries = entry;
+            }
             cetta_runtime_stats_inc(
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_PROGRAM_CACHE_HIT);
             return entry->program;
         }
-        *link = entry->next;
-        cetta_prepared_pure_program_free(entry->program);
-        free(entry);
+        prepared_pure_program_cache_unlink_entry(cache, link);
         cache->entry_generation++;
     }
     return NULL;
@@ -62119,11 +62446,10 @@ static bool prepared_pure_program_cache_has_decline_head(
         bool answer_producer,
         bool entry_arguments_are_values,
         bool total_structural_equality, PreparedPureRefusalInquiry inquiry) {
-    uint64_t capability_revision =
-        language_id == CETTA_LANGUAGE_PETTA && g_library_context
-            ? petta_libpl_capability_revision(
-                  g_library_context->lib_prolog)
-            : 0u;
+    uint64_t capability_revision = prepared_pure_cache_capability_revision();
+    const CettaProfile *profile =
+        g_library_context ? g_library_context->session.profile : NULL;
+    uint8_t profile_key = prepared_pure_profile_key(profile);
     if (!prepared_pure_program_cache_prepare_revision(
             cache, space, capability_revision) ||
         head == SYMBOL_ID_NONE) {
@@ -62134,11 +62460,12 @@ static bool prepared_pure_program_cache_has_decline_head(
     PreparedPureDeclineSlot *slot = NULL;
     if (!source_identity) {
         slot = prepared_pure_decline_slot_for(
-            cache, head, arity, language_id, call_mode, answer_producer,
-            entry_arguments_are_values, total_structural_equality, inquiry);
+            cache, head, arity, language_id, profile_key, call_mode,
+            answer_producer, entry_arguments_are_values,
+            total_structural_equality, inquiry);
         if (prepared_pure_decline_slot_matches(
                 slot, cache->entry_generation + 1u, head, arity, language_id,
-                call_mode, answer_producer, entry_arguments_are_values,
+                profile_key, call_mode, answer_producer, entry_arguments_are_values,
                 total_structural_equality, inquiry)) {
             if (slot->declined)
                 cetta_runtime_stats_inc(
@@ -62147,33 +62474,41 @@ static bool prepared_pure_program_cache_has_decline_head(
         }
     }
     bool declined = false;
-    for (PreparedPureCacheEntry *entry = cache->entries;
-         entry; entry = entry->next) {
+    bool declined_reads_live_table = false;
+    PreparedPureCacheEntry **link = &cache->entries;
+    while (*link) {
+        PreparedPureCacheEntry *entry = *link;
         if (!entry->program &&
             (inquiry == PREPARED_PURE_ENTRY_INQUIRY ||
              entry->admission_refused == (inquiry == PREPARED_PURE_ADMISSION_INQUIRY)) &&
             prepared_pure_program_cache_entry_matches(
                 entry, space, head, arity, source_identity,
-                language_id, call_mode, answer_producer,
+                language_id, profile, call_mode, answer_producer,
                 entry_arguments_are_values,
                 total_structural_equality)) {
+            if (__builtin_expect(entry->reads_prolog_live_table, 0) &&
+                prepared_pure_program_cache_unlink_if_live_stale(cache, link))
+                continue;
             cetta_runtime_stats_inc(
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_NEGATIVE_CACHE_HIT);
             declined = true;
+            declined_reads_live_table = entry->reads_prolog_live_table;
             break;
         }
+        link = &entry->next;
     }
-    if (slot) {
+    if (slot && !declined_reads_live_table) {
         *slot = (PreparedPureDeclineSlot){
             .stamp = cache->entry_generation + 1u,
             .head = head,
             .arity = arity,
-            .language_id = language_id,
-            .call_mode = call_mode,
+            .language_id = (uint16_t)language_id,
+            .profile_key = profile_key,
+            .call_mode = (uint8_t)call_mode,
             .answer_producer = answer_producer,
             .entry_arguments_are_values = entry_arguments_are_values,
             .total_structural_equality = total_structural_equality,
-            .declined = declined, .inquiry = inquiry,
+            .declined = declined, .inquiry = (uint8_t)inquiry,
         };
     }
     return declined;
@@ -62188,7 +62523,39 @@ static bool prepared_pure_program_cache_store_entry(
     CettaGsltPureCallMode call_mode, bool answer_producer,
     bool entry_arguments_are_values, bool total_structural_equality,
     CettaPreparedPureProgram *program, bool admission_refused,
-    bool monotonic_effect_refusal) {
+    bool monotonic_effect_refusal,
+    bool reads_prolog_live_table, uint64_t prolog_live_table_revision) {
+    if (reads_prolog_live_table &&
+        prolog_live_table_revision != prepared_pure_cache_live_table_revision())
+        return false;
+    const CettaProfile *profile = active_profile();
+    PreparedPureCacheEntry **existing = &cache->entries;
+    while (*existing) {
+        PreparedPureCacheEntry *entry = *existing;
+        if (!entry->in_use &&
+            ((entry->program != NULL) == (program != NULL)) &&
+            prepared_pure_program_cache_entry_matches(
+                entry, space, head, arity, source_identity,
+                language_id, profile, call_mode, answer_producer,
+                entry_arguments_are_values,
+                total_structural_equality)) {
+            prepared_pure_program_cache_unlink_entry(cache, existing);
+            cache->entry_generation++;
+            continue;
+        }
+        existing = &entry->next;
+    }
+    if (program) {
+        while (cache->program_entry_count >= PREPARED_PURE_CACHE_PROGRAM_CAP) {
+            if (!prepared_pure_program_cache_evict_lru(cache, true))
+                return false;
+        }
+    } else {
+        while (cache->decline_entry_count >= PREPARED_PURE_CACHE_DECLINE_CAP) {
+            if (!prepared_pure_program_cache_evict_lru(cache, false))
+                return false;
+        }
+    }
     PreparedPureCacheEntry *entry = malloc(sizeof(*entry));
     if (!entry)
         return false;
@@ -62197,6 +62564,7 @@ static bool prepared_pure_program_cache_store_entry(
     *entry = (PreparedPureCacheEntry){
         .next = cache->entries, .space = space, .head = head, .arity = arity,
         .source_identity = source_identity, .language_id = language_id,
+        .profile = profile,
         .call_mode = call_mode, .answer_producer = answer_producer,
         .entry_arguments_are_values = entry_arguments_are_values,
         .total_structural_equality = total_structural_equality,
@@ -62204,9 +62572,15 @@ static bool prepared_pure_program_cache_store_entry(
         .monotonic_effect_refusal = monotonic_effect_refusal,
         .prefix_epoch = read.prefix_epoch,
         .base_dependency_epoch = read.base_dependency_epoch,
+        .reads_prolog_live_table = reads_prolog_live_table,
+        .prolog_live_table_revision = prolog_live_table_revision,
         .program = program,
     };
     cache->entries = entry;
+    if (program)
+        cache->program_entry_count++;
+    else
+        cache->decline_entry_count++;
     cache->entry_generation++;
     cetta_runtime_stats_inc(program
         ? CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_PROGRAM_CACHE_STORE
@@ -62223,13 +62597,12 @@ static bool prepared_pure_program_cache_insert(
     bool answer_producer,
     bool entry_arguments_are_values,
     bool total_structural_equality,
-    CettaPreparedPureProgram *program) {
+    CettaPreparedPureProgram *program,
+    bool reads_prolog_live_table, uint64_t prolog_live_table_revision) {
     /* Handing a program back to the cache re-enters the space's
      * observation boundary: its authority is read as published now. */
     CETTA_SCOPED_SPACE_OBSERVE(cache_insertion, space);
-    uint64_t capability_revision =
-        language_id == CETTA_LANGUAGE_PETTA && g_library_context
-            ? petta_libpl_capability_revision(g_library_context->lib_prolog) : 0u;
+    uint64_t capability_revision = prepared_pure_cache_capability_revision();
     if (!prepared_pure_program_cache_prepare_revision(cache, space, capability_revision) ||
         !call || !program || call->kind != ATOM_EXPR || !call->expr.len ||
         !call->expr.elems[0] || call->expr.elems[0]->kind != ATOM_SYMBOL ||
@@ -62240,7 +62613,8 @@ static bool prepared_pure_program_cache_insert(
     return prepared_pure_program_cache_store_entry(cache, space,
         call->expr.elems[0]->sym_id, call->expr.len - 1u, source_identity,
         language_id, call_mode, answer_producer, entry_arguments_are_values,
-        total_structural_equality, program, false, false);
+        total_structural_equality, program, false, false,
+        reads_prolog_live_table, prolog_live_table_revision);
 }
 
 /* A source-qualified refusal has no operand payload to retain. */
@@ -62249,29 +62623,31 @@ static bool prepared_pure_program_cache_insert_decline_head(
     const void *source_identity, CettaLanguageId language_id,
     CettaGsltPureCallMode call_mode, bool answer_producer,
     bool entry_arguments_are_values, bool total_structural_equality,
-    bool admission_refused, bool monotonic_effect_refusal) {
-    uint64_t capability_revision =
-        language_id == CETTA_LANGUAGE_PETTA && g_library_context
-            ? petta_libpl_capability_revision(g_library_context->lib_prolog) : 0u;
+    bool admission_refused, bool monotonic_effect_refusal,
+    bool reads_prolog_live_table, uint64_t prolog_live_table_revision) {
+    uint64_t capability_revision = prepared_pure_cache_capability_revision();
     return head != SYMBOL_ID_NONE &&
         prepared_pure_program_cache_prepare_revision(cache, space, capability_revision) &&
         prepared_pure_program_cache_store_entry(cache, space, head, arity,
             source_identity, language_id, call_mode, answer_producer,
             entry_arguments_are_values, total_structural_equality, NULL,
-            admission_refused, monotonic_effect_refusal);
+            admission_refused, monotonic_effect_refusal,
+            reads_prolog_live_table, prolog_live_table_revision);
 }
 
 static bool prepared_pure_program_cache_insert_decline(
     PreparedPureProgramCache *cache, Space *space, Atom *call,
     const void *source_identity, CettaLanguageId language_id,
     CettaGsltPureCallMode call_mode, bool answer_producer,
-    bool entry_arguments_are_values, bool total_structural_equality) {
+    bool entry_arguments_are_values, bool total_structural_equality,
+    bool reads_prolog_live_table, uint64_t prolog_live_table_revision) {
     return call && call->kind == ATOM_EXPR && call->expr.len &&
         call->expr.elems[0] && call->expr.elems[0]->kind == ATOM_SYMBOL &&
         prepared_pure_program_cache_insert_decline_head(cache, space,
             call->expr.elems[0]->sym_id, call->expr.len - 1u, source_identity,
             language_id, call_mode, answer_producer, entry_arguments_are_values,
-            total_structural_equality, false, false);
+            total_structural_equality, false, false,
+            reads_prolog_live_table, prolog_live_table_revision);
 }
 
 /* Publish only the demands the compiler actually certified. A failed
@@ -62280,7 +62656,8 @@ static void prepared_pure_program_cache_publish_report(
         PreparedPureProgramCache *cache, Space *space, Atom *call,
         const void *source_identity, CettaLanguageId language,
         CettaGsltPureCallMode mode, bool entry_values, bool equality,
-        const CettaPreparedPureCompileReport *report, uint64_t generation) {
+        const CettaPreparedPureCompileReport *report, uint64_t generation,
+        bool reads_prolog_live_table, uint64_t prolog_live_table_revision) {
     CETTA_SCOPED_SPACE_OBSERVE(report_publication, space);
     if (!report || !report->refusals ||
         !prepared_pure_program_cache_refusal_current(cache, space, language, generation))
@@ -62288,7 +62665,8 @@ static void prepared_pure_program_cache_publish_report(
     for (unsigned demand = 0u; demand < 2u; demand++) {
         if (cetta_prepared_pure_compile_refused(report, space, demand != 0u))
             (void)prepared_pure_program_cache_insert_decline(cache, space, call,
-                source_identity, language, mode, demand != 0u, entry_values, equality);
+                source_identity, language, mode, demand != 0u, entry_values, equality,
+                reads_prolog_live_table, prolog_live_table_revision);
     }
 }
 
@@ -62304,11 +62682,109 @@ static void prepared_pure_program_cache_remove(
             link = &entry->next;
             continue;
         }
-        *link = entry->next;
-        cetta_prepared_pure_program_free(entry->program);
-        free(entry);
+        prepared_pure_program_cache_unlink_entry(cache, link);
         cache->entry_generation++;
         return;
+    }
+}
+
+typedef struct {
+    PreparedPureProgramCache *cache;
+    PreparedPureCacheEntry *entry;
+} PreparedPureCacheLease;
+
+static bool prepared_pure_cache_lease_acquire(
+    PreparedPureCacheLease *lease,
+    PreparedPureProgramCache *cache,
+    CettaPreparedPureProgram *program) {
+    *lease = (PreparedPureCacheLease){0};
+    if (!cache || !program)
+        return false;
+    for (PreparedPureCacheEntry *entry = cache->entries;
+         entry; entry = entry->next) {
+        if (entry->program == program) {
+            if (entry->in_use)
+                return false;
+            entry->in_use = true;
+            cache->active_checkouts++;
+            lease->cache = cache;
+            lease->entry = entry;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void prepared_pure_cache_lease_release(PreparedPureCacheLease *lease) {
+    if (!lease || !lease->entry)
+        return;
+    PreparedPureProgramCache *cache = lease->cache;
+    PreparedPureCacheEntry *entry = lease->entry;
+    lease->cache = NULL;
+    lease->entry = NULL;
+    entry->in_use = false;
+    if (cache && cache->active_checkouts > 0u)
+        cache->active_checkouts--;
+    if (entry->detached) {
+        cetta_prepared_pure_program_free(entry->program);
+        free(entry);
+    }
+}
+
+/* Normalize a source-occurrence plan to a session-safe cache key.  An
+ * ordinary ready-value PeTTa static relation call compiles identically to
+ * `root == NULL`, so consecutive top-level directives share one entry.
+ * Non-ordinary per-directive plans are never keyed by transient pointers in
+ * a session-persistent cache. */
+static bool prepared_pure_cache_source_key(
+    const PreparedPureProgramCache *cache,
+    CettaLanguageId language_id,
+    const CettaPreparedPureSourceView *source_view,
+    SymbolId head, CettaExprLen arity,
+    bool entry_arguments_are_values,
+    const void **source_identity_out) {
+    if (!source_view || !source_view->root) {
+        *source_identity_out = NULL;
+        return true;
+    }
+    if (language_id == CETTA_LANGUAGE_PETTA && entry_arguments_are_values) {
+        const PettaPlanNode *plan = (const PettaPlanNode *)source_view->root;
+        if (plan->role == PETTA_PLAN_STATIC_CALL &&
+            plan->execution == PETTA_PLAN_EXEC_RELATION_SLOTS &&
+            plan->computation.control.operation == CETTA_CONTROL_INVOKE &&
+            petta_semantics_form(head) == PETTA_FORM_NONE) {
+            CettaControlOperationPlan elaborated =
+                petta_semantics_elaborate_control(head, PETTA_FORM_NONE, arity);
+            CettaControlOperationPlan decoded = {0};
+            cetta_control_operation_decode(head, arity, &decoded, &g_builtin_syms);
+            if (!cetta_control_operation_is_control_form(elaborated) &&
+                !cetta_control_operation_is_control_form(decoded)) {
+                *source_identity_out = NULL;
+                return true;
+            }
+        }
+    }
+    if (cache && cache->session_persistent) {
+        *source_identity_out = NULL;
+        return false;
+    }
+    *source_identity_out = source_view->root;
+    return true;
+}
+
+static bool eval_answer_collection_budget_declined(
+    const PreparedPureProgramCache *program_cache) {
+    if (g_eval_execution)
+        return g_eval_execution->answer_collection_budget_declined;
+    return program_cache && program_cache->answer_collection_budget_declined;
+}
+
+static void eval_mark_answer_collection_budget_declined(
+    PreparedPureProgramCache *program_cache) {
+    if (g_eval_execution) {
+        g_eval_execution->answer_collection_budget_declined = true;
+    } else if (program_cache && !program_cache->session_persistent) {
+        program_cache->answer_collection_budget_declined = true;
     }
 }
 
@@ -62828,6 +63304,12 @@ static bool prepared_pure_closed_invocation_plan_checked(
         bool defined = false;
         bool dynamic = false;
         SpaceTheoryToken effect_source = space_theory_token(space);
+        bool track_live_table =
+            eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+        uint64_t effect_live_reads =
+            track_live_table ? petta_libpl_live_table_read_count() : 0u;
+        uint64_t effect_live_rev =
+            track_live_table ? prepared_pure_cache_live_table_revision() : 0u;
         /* A call whose head a variable supplies is admitted when it runs, by the
          * head it then has (prepared_pure_head_index), so it leaves the
          * definition pure here. */
@@ -62835,6 +63317,8 @@ static bool prepared_pure_closed_invocation_plan_checked(
             space, head->sym_id, eval_admitted_rule_forms(), &defined, &dynamic);
         bool inspect_source = effect == CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY &&
             eval_prepared_pure_source_call_owned(space, head->sym_id, arity);
+        bool effect_reads_live = track_live_table &&
+            petta_libpl_live_table_read_count() != effect_live_reads;
         if ((effect != CETTA_GSLT_QUERY_EFFECT_PURE && !inspect_source) || !defined) {
             /* A completed source classification refuses this strategy for every
              * operand. An incomplete analysis leaves defined false and stays
@@ -62856,7 +63340,8 @@ static bool prepared_pure_closed_invocation_plan_checked(
                     language == CETTA_LANGUAGE_PRIME ? CETTA_GSLT_PURE_CALL_CALL_BY_NEED
                         : CETTA_GSLT_PURE_CALL_EAGER,
                     false, true, active_composition_uses_total_structural_eq(),
-                    true, monotonic_effect);
+                    true, monotonic_effect,
+                    effect_reads_live, effect_live_rev);
             }
             char reason[96] = "effect";
             if (prepared_pure_precheck_debug_enabled())
@@ -63177,9 +63662,11 @@ typedef struct {
     uint64_t library_mask;
     const CettaProfile *profile;
     uint64_t capability_revision;
+    uint64_t prolog_live_table_revision;
     CettaPreparedPureProgram *program;
     ModulePureImporterStamp importers[MODULE_PURE_IMPORTER_SLOTS];
     uint8_t next_importer_slot;
+    bool reads_prolog_live_table;
     bool in_use;
 } ModulePureProgramEntry;
 
@@ -63279,6 +63766,10 @@ static __attribute__((cold, noinline)) CettaPreparedPureProgram *module_pure_pro
         plan->language_id == CETTA_LANGUAGE_PETTA
             ? petta_libpl_capability_revision(ctx->lib_prolog)
             : 0u;
+    uint64_t live_table_revision =
+        plan->language_id == CETTA_LANGUAGE_PETTA
+            ? petta_libpl_live_table_revision(ctx->lib_prolog)
+            : 0u;
 
     ModulePureProgramCache *cache = ctx->module_pure_programs;
     if (cache) {
@@ -63297,7 +63788,9 @@ static __attribute__((cold, noinline)) CettaPreparedPureProgram *module_pure_pro
                 continue;
             if (entry->in_use)
                 return NULL;
-            if (!cetta_prepared_pure_program_refresh(entry->program, module) ||
+            if ((entry->reads_prolog_live_table &&
+                 entry->prolog_live_table_revision != live_table_revision) ||
+                !cetta_prepared_pure_program_refresh(entry->program, module) ||
                 !cetta_prepared_pure_program_module_shareable(entry->program)) {
                 cetta_prepared_pure_program_free(entry->program);
                 cache->entries[i] = cache->entries[--cache->len];
@@ -63331,6 +63824,7 @@ static __attribute__((cold, noinline)) CettaPreparedPureProgram *module_pure_pro
         return NULL;
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_COMPILE_ATTEMPT);
+    uint64_t mod_live_reads_before = petta_libpl_live_table_read_count();
     CettaPreparedPureProgram *compiled =
         cetta_prepared_pure_program_compile_closed(
             module, call, plan->call_mode, plan->boolean_value,
@@ -63339,12 +63833,18 @@ static __attribute__((cold, noinline)) CettaPreparedPureProgram *module_pure_pro
             plan->expression_view, plan->pattern_view,
             &plan->source_view, true, plan->total_structural_equality,
             prepared_pure_match_decision_semantics(plan->call_mode), NULL);
+    bool mod_reads_live_table =
+        petta_libpl_live_table_read_count() != mod_live_reads_before;
     if (!compiled)
         return NULL;
     uint32_t read_head_len = 0u;
     const SymbolId *read_heads =
         cetta_prepared_pure_program_read_heads(compiled, &read_head_len);
-    if (!cetta_prepared_pure_program_module_shareable(compiled) ||
+    if ((mod_reads_live_table &&
+         plan->language_id == CETTA_LANGUAGE_PETTA &&
+         petta_libpl_live_table_revision(ctx->lib_prolog) !=
+             live_table_revision) ||
+        !cetta_prepared_pure_program_module_shareable(compiled) ||
         !read_heads || read_head_len == 0u ||
         !space_theory_import_protects_head_set(
             importer, module, read_heads, read_head_len, roles)) {
@@ -63396,6 +63896,8 @@ static __attribute__((cold, noinline)) CettaPreparedPureProgram *module_pure_pro
         .library_mask = library_mask,
         .profile = profile,
         .capability_revision = capability_revision,
+        .prolog_live_table_revision = live_table_revision,
+        .reads_prolog_live_table = mod_reads_live_table,
         .program = compiled,
         .in_use = true,
     };
@@ -63422,6 +63924,8 @@ static bool prepared_pure_closed_invocation_try(
         invocation->head.skeleton->kind != ATOM_SYMBOL)
         return false;
     CETTA_SCOPED_SPACE_OBSERVE(prepared_pure_observation, space);
+    PreparedPureCacheLease cache_lease
+        __attribute__((cleanup(prepared_pure_cache_lease_release))) = {0};
     CettaPreparedPureProgram *early_program = NULL;
     if (program_cache && (program_cache->entries ||
             (entry_arguments_are_values && program_cache->backoff.len))) {
@@ -63434,6 +63938,11 @@ static bool prepared_pure_closed_invocation_try(
         CettaPreparedPureSourceView early_source_view =
             prepared_pure_source_view_for_language(
                 early_language_id, call);
+        const void *early_source_identity = NULL;
+        bool early_source_cacheable = prepared_pure_cache_source_key(
+            program_cache, early_language_id, &early_source_view,
+            invocation->head.skeleton->sym_id, arity,
+            entry_arguments_are_values, &early_source_identity);
         bool early_total_structural_equality =
             active_composition_uses_total_structural_eq();
         if (program_cache->entries && !prepared_pure_reference_enabled() &&
@@ -63444,27 +63953,33 @@ static bool prepared_pure_closed_invocation_try(
                 early_total_structural_equality, PREPARED_PURE_ADMISSION_INQUIRY)) {
             return false;
         }
-        if (entry_arguments_are_values && program_cache->entries) {
+        if (early_source_cacheable && entry_arguments_are_values &&
+            program_cache->entries) {
             bool early_declined = false;
             early_program = prepared_pure_program_cache_peek_current(
                 program_cache, space, invocation->head.skeleton->sym_id, arity,
-                early_source_view.root, early_language_id, early_call_mode,
+                early_source_identity, early_language_id, early_call_mode,
                 false, true, early_total_structural_equality, &early_declined);
             if (early_declined) {
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
                 return false;
             }
-        } else if (program_cache->entries && (prepared_pure_program_cache_has_decline_head(
-                program_cache, space, invocation->head.skeleton->sym_id, arity, early_source_view.root,
-                early_language_id, early_call_mode, false,
+            if (early_program &&
+                !prepared_pure_cache_lease_acquire(
+                    &cache_lease, program_cache, early_program))
+                early_program = NULL;
+        } else if (early_source_cacheable && program_cache->entries &&
+            (prepared_pure_program_cache_has_decline_head(
+                program_cache, space, invocation->head.skeleton->sym_id, arity,
+                early_source_identity, early_language_id, early_call_mode, false,
                 entry_arguments_are_values,
                 early_total_structural_equality, PREPARED_PURE_ENTRY_INQUIRY) ||
             (!entry_arguments_are_values &&
              prepared_pure_program_cache_has_decline_head(
-                 program_cache, space, invocation->head.skeleton->sym_id, arity, early_source_view.root,
-                 early_language_id, early_call_mode, false, true,
-                 early_total_structural_equality, PREPARED_PURE_ENTRY_INQUIRY)))) {
+                 program_cache, space, invocation->head.skeleton->sym_id, arity,
+                 early_source_identity, early_language_id, early_call_mode, false,
+                 true, early_total_structural_equality, PREPARED_PURE_ENTRY_INQUIRY)))) {
             cetta_runtime_stats_inc(
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
             return false;
@@ -63474,11 +63989,11 @@ static bool prepared_pure_closed_invocation_try(
          * fix this inquiry's interpretation; syntax inquiries retain the
          * post-preparation lookup below because preparation may make them
          * ready. Successful compilation clears the same key's pause. */
-        if (entry_arguments_are_values && !early_program &&
-            program_cache->backoff.len) {
+        if (early_source_cacheable && entry_arguments_are_values &&
+            !early_program && program_cache->backoff.len) {
             PreparedPureBackoffSlot *early_pause = prepared_pure_backoff_slot(
                 program_cache, invocation->head.skeleton->sym_id, arity,
-                early_language_id, early_call_mode, false, early_source_view.root,
+                early_language_id, early_call_mode, false, early_source_identity,
                 true, early_total_structural_equality, false);
             if (prepared_pure_backoff_take_pause(program_cache, space,
                     early_language_id, early_pause)) {
@@ -63512,6 +64027,13 @@ static bool prepared_pure_closed_invocation_try(
     bool total_structural_equality =
         plan.total_structural_equality;
     bool cacheable_program = plan.cacheable_program;
+    const void *cache_source_identity = NULL;
+    bool source_cacheable = prepared_pure_cache_source_key(
+        program_cache, language_id, &source_view,
+        invocation->head.skeleton->sym_id, arity,
+        cache_entry_arguments_are_values, &cache_source_identity);
+    PreparedPureProgramCache *entry_cache =
+        source_cacheable ? program_cache : NULL;
     bool program_is_cached = false;
     bool program_declined = false;
     CettaPreparedPureProgram *program = NULL;
@@ -63523,15 +64045,20 @@ static bool prepared_pure_closed_invocation_try(
             program = early_program;
         } else {
             prepared_pure_program_cache_remove(program_cache, early_program);
+            prepared_pure_cache_lease_release(&cache_lease);
         }
     }
-    if (!program) {
+    if (!program && entry_cache) {
         program = prepared_pure_program_cache_lookup(
-            program_cache, space, &plan.invocation, source_view.root,
+            entry_cache, space, &plan.invocation, cache_source_identity,
             language_id, call_mode,
             false,
             cache_entry_arguments_are_values,
             total_structural_equality, &program_declined);
+        if (program &&
+            !prepared_pure_cache_lease_acquire(
+                &cache_lease, entry_cache, program))
+            program = NULL;
     }
     if (program_declined) {
         cetta_runtime_stats_inc(
@@ -63543,11 +64070,11 @@ static bool prepared_pure_closed_invocation_try(
      * compilation takes, without compiling. */
     SymbolId pause_head = invocation->head.skeleton->sym_id;
     PreparedPureBackoffSlot *pause = program ? NULL :
-        prepared_pure_backoff_slot(program_cache, pause_head, arity,
-            language_id, call_mode, false, source_view.root,
+        prepared_pure_backoff_slot(entry_cache, pause_head, arity,
+            language_id, call_mode, false, cache_source_identity,
             cache_entry_arguments_are_values, total_structural_equality, false);
     if (!entry_arguments_are_values &&
-        prepared_pure_backoff_take_pause(program_cache, space, language_id, pause)) {
+        prepared_pure_backoff_take_pause(entry_cache, space, language_id, pause)) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
         return false;
@@ -63584,7 +64111,9 @@ static bool prepared_pure_closed_invocation_try(
             program_is_cached = true;
     }
     CettaPreparedPureCompileReport compilation = {0};
-    uint64_t generation = program_cache ? program_cache->entry_generation : 0u;
+    uint64_t generation = entry_cache ? entry_cache->entry_generation : 0u;
+    bool compiled_reads_live_table = false;
+    uint64_t compiled_live_table_rev = 0u;
     if (!program) {
         if (__builtin_expect(
                 fuel < 0 &&
@@ -63603,6 +64132,8 @@ static bool prepared_pure_closed_invocation_try(
         }
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_COMPILE_ATTEMPT);
+        uint64_t live_reads_before = petta_libpl_live_table_read_count();
+        compiled_live_table_rev = prepared_pure_cache_live_table_revision();
         program = cetta_prepared_pure_program_compile_closed(
             space, call, call_mode, boolean_value, construct_value,
             constructs_expression, opaque_value, register_view,
@@ -63611,6 +64142,8 @@ static bool prepared_pure_closed_invocation_try(
             cache_entry_arguments_are_values,
             total_structural_equality,
             prepared_pure_match_decision_semantics(call_mode), &compilation);
+        compiled_reads_live_table =
+            petta_libpl_live_table_read_count() != live_reads_before;
         if (program &&
             __builtin_expect(
                 fuel < 0 &&
@@ -63631,17 +64164,20 @@ static bool prepared_pure_closed_invocation_try(
     if (!program) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_COMPILE_DECLINE);
-        if (cacheable_program)
-            prepared_pure_program_cache_publish_report(program_cache, space, call,
-                source_view.root, language_id, call_mode, cache_entry_arguments_are_values,
-                total_structural_equality, &compilation, generation);
-        if (compilation.status == CETTA_PREPARED_PURE_COMPILE_UNCERTIFIED &&
+        if (cacheable_program && entry_cache)
+            prepared_pure_program_cache_publish_report(entry_cache, space, call,
+                cache_source_identity, language_id, call_mode,
+                cache_entry_arguments_are_values, total_structural_equality,
+                &compilation, generation,
+                compiled_reads_live_table, compiled_live_table_rev);
+        if (entry_cache && !compiled_reads_live_table &&
+            compilation.status == CETTA_PREPARED_PURE_COMPILE_UNCERTIFIED &&
             space_theory_token_matches_live_space(compilation.source, space) &&
-            prepared_pure_program_cache_refusal_current(program_cache, space,
+            prepared_pure_program_cache_refusal_current(entry_cache, space,
                 language_id, generation))
             prepared_pure_backoff_refused(prepared_pure_backoff_slot(
-                program_cache, pause_head, arity, language_id, call_mode, false,
-                source_view.root, cache_entry_arguments_are_values,
+                entry_cache, pause_head, arity, language_id, call_mode, false,
+                cache_source_identity, cache_entry_arguments_are_values,
                 total_structural_equality, true));
         prepared_pure_precheck_debug("program compilation failed", call);
         cetta_runtime_stats_inc(
@@ -63651,26 +64187,29 @@ static bool prepared_pure_closed_invocation_try(
     if (cetta_prepared_pure_program_has_native_calls(program)) {
         /* This consumer has no entered-return continuation. Cache its
          * worker refusal before execution, separately from answer demand. */
-        bool publish = cacheable_program && call_mode == CETTA_GSLT_PURE_CALL_EAGER &&
+        bool publish = cacheable_program && entry_cache &&
+            call_mode == CETTA_GSLT_PURE_CALL_EAGER &&
             cetta_prepared_pure_program_is_current(program) &&
             prepared_pure_program_cache_refusal_current(
-                program_cache, space, language_id, generation);
+                entry_cache, space, language_id, generation);
         cetta_prepared_pure_program_clear_closed_entry_call(program);
         if (module_shared_entry)
             module_shared_entry->in_use = false;
-        else if (program_is_cached)
+        else if (program_is_cached) {
             prepared_pure_program_cache_remove(program_cache, program);
-        else
+            prepared_pure_cache_lease_release(&cache_lease);
+        } else
             cetta_prepared_pure_program_free(program);
         if (publish)
             (void)prepared_pure_program_cache_insert_decline(
-                program_cache, space, call, source_view.root,
+                entry_cache, space, call, cache_source_identity,
                 language_id, call_mode, false,
-                cache_entry_arguments_are_values, total_structural_equality);
-        else if (!program_is_cached)
+                cache_entry_arguments_are_values, total_structural_equality,
+                compiled_reads_live_table, compiled_live_table_rev);
+        else if (!program_is_cached && entry_cache && !compiled_reads_live_table)
             prepared_pure_backoff_refused(prepared_pure_backoff_slot(
-                program_cache, pause_head, arity, language_id, call_mode, false,
-                source_view.root, cache_entry_arguments_are_values,
+                entry_cache, pause_head, arity, language_id, call_mode, false,
+                cache_source_identity, cache_entry_arguments_are_values,
                 total_structural_equality, true));
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
         return false;
@@ -63757,21 +64296,35 @@ static bool prepared_pure_closed_invocation_try(
     cetta_prepared_pure_program_clear_closed_entry_call(program);
     if (module_shared_entry)
         module_shared_entry->in_use = false;
+    prepared_pure_cache_lease_release(&cache_lease);
     if (machine_arena_is_local)
         arena_free(machine_arena);
-    else
+    else {
         arena_reset(machine_arena, machine_arena_mark);
+        if (program_cache && program_cache->session_persistent &&
+            program_cache->active_checkouts == 0u &&
+            machine_arena_mark.live_bytes == 0u &&
+            program_cache->execution_scratch.spare_bytes >
+                PREPARED_PURE_CACHE_SCRATCH_RETAIN_BYTES) {
+            arena_free(&program_cache->execution_scratch);
+            program_cache->execution_scratch_ready = false;
+        }
+    }
     /* Reuse the immutable compiled program after an argument-dependent
      * refusal as well as after a completed value or logical failure. The
      * execution state and borrowed entry operands have already been reset;
      * lookup separately revalidates the program's dependencies. */
-    if (!program_is_cached && !interrupted && program_cache && cacheable_program) {
+    if (!program_is_cached && !interrupted && entry_cache && cacheable_program) {
         CettaPreparedPureProgram *cache_candidate = program;
+        bool candidate_reads_live_table = compiled_reads_live_table;
+        uint64_t candidate_live_table_rev = compiled_live_table_rev;
         if (call_mode == CETTA_GSLT_PURE_CALL_EAGER &&
             !cache_entry_arguments_are_values) {
             CETTA_SCOPED_SPACE_OBSERVE(prepared_pure_cache_recompile, space);
             cetta_runtime_stats_inc(
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_COMPILE_ATTEMPT);
+            uint64_t recompile_reads_before = petta_libpl_live_table_read_count();
+            candidate_live_table_rev = prepared_pure_cache_live_table_revision();
             cache_candidate = cetta_prepared_pure_program_compile_closed(
                 space, call, call_mode, boolean_value, construct_value,
                 constructs_expression, opaque_value, register_view,
@@ -63779,17 +64332,20 @@ static bool prepared_pure_closed_invocation_try(
                 &source_view,
                 true, total_structural_equality,
                 prepared_pure_match_decision_semantics(call_mode), NULL);
+            candidate_reads_live_table =
+                petta_libpl_live_table_read_count() != recompile_reads_before;
             if (!cache_candidate) {
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_COMPILE_DECLINE);
             }
         }
         if (cache_candidate && prepared_pure_program_cache_insert(
-                program_cache, space, call, source_view.root,
+                entry_cache, space, call, cache_source_identity,
                 language_id, call_mode,
                 false,
                 cache_entry_arguments_are_values,
-                total_structural_equality, cache_candidate)) {
+                total_structural_equality, cache_candidate,
+                candidate_reads_live_table, candidate_live_table_rev)) {
             if (cache_candidate != program) {
                 cetta_prepared_pure_program_free(program);
                 program = cache_candidate;
@@ -64079,7 +64635,7 @@ prepared_pure_closed_answers_execute(
         g_active_search_controller_requested ||
         g_active_search_controller_auto ||
         petta_eval_machine_diagnostic_transition_limit() != 0u ||
-        (program_cache && program_cache->answer_collection_budget_declined))
+        eval_answer_collection_budget_declined(program_cache))
         return CETTA_PREPARED_PURE_ANSWERS_DECLINED;
     CETTA_SCOPED_SPACE_OBSERVE(prepared_pure_answers_observation, space);
     PreparedPureClosedCallPlan plan;
@@ -64138,15 +64694,29 @@ prepared_pure_closed_answers_execute(
         !plan.cacheable_program)
         return CETTA_PREPARED_PURE_ANSWERS_DECLINED;
 
+    const void *cache_source_identity = NULL;
+    bool source_cacheable = prepared_pure_cache_source_key(
+        program_cache, plan.language_id, &plan.source_view,
+        call->expr.elems[0]->sym_id, call->expr.len - 1u,
+        plan.cache_entry_arguments_are_values, &cache_source_identity);
+    PreparedPureProgramCache *entry_cache =
+        source_cacheable ? program_cache : NULL;
+    PreparedPureCacheLease cache_lease
+        __attribute__((cleanup(prepared_pure_cache_lease_release))) = {0};
     bool program_declined = false;
     bool program_is_cached = false;
-    CettaPreparedPureProgram *program =
-        prepared_pure_program_cache_lookup(
-            program_cache, space, &plan.invocation, plan.source_view.root,
-            plan.language_id, plan.call_mode, true,
-            plan.cache_entry_arguments_are_values,
-            plan.total_structural_equality,
-            &program_declined);
+    CettaPreparedPureProgram *program = entry_cache
+        ? prepared_pure_program_cache_lookup(
+              entry_cache, space, &plan.invocation, cache_source_identity,
+              plan.language_id, plan.call_mode, true,
+              plan.cache_entry_arguments_are_values,
+              plan.total_structural_equality,
+              &program_declined)
+        : NULL;
+    if (program &&
+        !prepared_pure_cache_lease_acquire(
+            &cache_lease, entry_cache, program))
+        program = NULL;
     if (program_declined) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PREPARED_PURE_ANSWER_PRODUCER_DECLINE);
@@ -64154,16 +64724,20 @@ prepared_pure_closed_answers_execute(
     }
     program_is_cached = program != NULL;
     PreparedPureBackoffSlot *pause = program ? NULL : prepared_pure_backoff_slot(
-        program_cache, call->expr.elems[0]->sym_id, call->expr.len - 1u,
-        plan.language_id, plan.call_mode, true, plan.source_view.root,
+        entry_cache, call->expr.elems[0]->sym_id, call->expr.len - 1u,
+        plan.language_id, plan.call_mode, true, cache_source_identity,
         plan.cache_entry_arguments_are_values, plan.total_structural_equality, false);
-    if (prepared_pure_backoff_take_pause(program_cache, space, plan.language_id, pause)) {
+    if (prepared_pure_backoff_take_pause(entry_cache, space, plan.language_id, pause)) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PREPARED_PURE_ANSWER_PRODUCER_DECLINE);
         return CETTA_PREPARED_PURE_ANSWERS_DECLINED;
     }
     CettaPreparedPureCompileReport compilation = {0};
-    uint64_t generation = program_cache ? program_cache->entry_generation : 0u;
+    uint64_t generation = entry_cache ? entry_cache->entry_generation : 0u;
+    bool compiled_reads_live_table = false;
+    uint64_t compiled_live_table_rev = 0u;
     if (!program) {
+        uint64_t live_reads_before = petta_libpl_live_table_read_count();
+        compiled_live_table_rev = prepared_pure_cache_live_table_revision();
         program = cetta_prepared_pure_program_compile_closed_answers(
             space, call, plan.call_mode,
             plan.boolean_value, plan.construct_value,
@@ -64173,19 +64747,24 @@ prepared_pure_closed_answers_execute(
             &plan.source_view,
             true, plan.total_structural_equality,
             prepared_pure_match_decision_semantics(plan.call_mode), &compilation);
+        compiled_reads_live_table =
+            petta_libpl_live_table_read_count() != live_reads_before;
     }
     if (!program) {
-        prepared_pure_program_cache_publish_report(program_cache, space, call,
-            plan.source_view.root, plan.language_id, plan.call_mode,
-            plan.cache_entry_arguments_are_values, plan.total_structural_equality,
-            &compilation, generation);
-        if (compilation.status == CETTA_PREPARED_PURE_COMPILE_UNCERTIFIED &&
+        if (entry_cache)
+            prepared_pure_program_cache_publish_report(entry_cache, space, call,
+                cache_source_identity, plan.language_id, plan.call_mode,
+                plan.cache_entry_arguments_are_values, plan.total_structural_equality,
+                &compilation, generation,
+                compiled_reads_live_table, compiled_live_table_rev);
+        if (entry_cache && !compiled_reads_live_table &&
+            compilation.status == CETTA_PREPARED_PURE_COMPILE_UNCERTIFIED &&
             space_theory_token_matches_live_space(compilation.source, space) &&
-            prepared_pure_program_cache_refusal_current(program_cache, space,
+            prepared_pure_program_cache_refusal_current(entry_cache, space,
                 plan.language_id, generation))
-            prepared_pure_backoff_refused(prepared_pure_backoff_slot(program_cache,
+            prepared_pure_backoff_refused(prepared_pure_backoff_slot(entry_cache,
                 call->expr.elems[0]->sym_id, call->expr.len - 1u, plan.language_id,
-                plan.call_mode, true, plan.source_view.root,
+                plan.call_mode, true, cache_source_identity,
                 plan.cache_entry_arguments_are_values, plan.total_structural_equality, true));
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PREPARED_PURE_ANSWER_PRODUCER_DECLINE);
@@ -64209,17 +64788,19 @@ prepared_pure_closed_answers_execute(
         cetta_prepared_pure_program_has_branches(program)) {
         /* HE's held-operand/type completion owns an invalid condition's
          * authored error observation. Keep that obligation before entry. */
-        bool publish = cetta_prepared_pure_program_is_current(program) &&
+        bool publish = entry_cache &&
+            cetta_prepared_pure_program_is_current(program) &&
             prepared_pure_program_cache_refusal_current(
-                program_cache, space, plan.language_id, generation);
+                entry_cache, space, plan.language_id, generation);
         if (!program_is_cached)
             cetta_prepared_pure_program_free(program);
         if (publish)
             (void)prepared_pure_program_cache_insert_decline(
-                program_cache, space, call, plan.source_view.root,
+                entry_cache, space, call, cache_source_identity,
                 plan.language_id, plan.call_mode, true,
                 plan.cache_entry_arguments_are_values,
-                plan.total_structural_equality);
+                plan.total_structural_equality,
+                compiled_reads_live_table, compiled_live_table_rev);
         return CETTA_PREPARED_PURE_ANSWERS_DECLINED;
     }
     cetta_runtime_stats_inc(
@@ -64339,11 +64920,10 @@ prepared_pure_closed_answers_execute(
     }
 
     if (result == CETTA_PREPARED_PURE_ANSWERS_LIMIT) {
-        /* The invocation-local cache also delimits the fallback episode.
-         * Do not repeatedly speculate on its recursive suffixes after the
-         * first exhausted attempt; later top-level evaluations start fresh. */
-        if (program_cache)
-            program_cache->answer_collection_budget_declined = true;
+        /* The invocation scope delimits the fallback episode. Do not
+         * repeatedly speculate on its recursive suffixes after the first
+         * exhausted attempt; later top-level evaluations start fresh. */
+        eval_mark_answer_collection_budget_declined(program_cache);
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PREPARED_PURE_ANSWER_PRODUCER_RESOURCE_DECLINE);
         result = CETTA_PREPARED_PURE_ANSWERS_DECLINED;
@@ -64374,19 +64954,23 @@ prepared_pure_closed_answers_execute(
 
     if (!program_is_cached &&
         result == CETTA_PREPARED_PURE_ANSWERS_COMPLETE &&
-        program_cache &&
+        entry_cache &&
         prepared_pure_program_cache_insert(
-            program_cache, space, call, plan.source_view.root,
+            entry_cache, space, call, cache_source_identity,
             plan.language_id, plan.call_mode, true,
             plan.cache_entry_arguments_are_values,
-            plan.total_structural_equality, program)) {
+            plan.total_structural_equality, program,
+            compiled_reads_live_table, compiled_live_table_rev)) {
         program_is_cached = true;
     }
     if (program_is_cached &&
         result == CETTA_PREPARED_PURE_ANSWERS_DECLINED) {
-        prepared_pure_program_cache_remove(program_cache, program);
+        prepared_pure_program_cache_remove(entry_cache, program);
+        prepared_pure_cache_lease_release(&cache_lease);
         program = NULL;
         program_is_cached = false;
+    } else {
+        prepared_pure_cache_lease_release(&cache_lease);
     }
     if (program && !program_is_cached)
         cetta_prepared_pure_program_free(program);
@@ -64534,7 +65118,7 @@ static bool petta_eval_machine_collect_closed_answers(
     SymbolId head = call->expr.elems[0]->sym_id;
     bool total_structural_equality =
         active_composition_uses_total_structural_eq();
-    if (!program_cache || program_cache->answer_collection_budget_declined ||
+    if (!program_cache || eval_answer_collection_budget_declined(program_cache) ||
         (program_cache->entries &&
          prepared_pure_program_cache_has_decline_head(
              program_cache, space, head, call->expr.len - 1u, NULL,
@@ -64964,9 +65548,13 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
     uint64_t revision = cetta_library_petta_admission_revision(
         eval_context->library_context);
     CettaLibraryContext *library = eval_context->library_context;
-    CettaLibPrologReadToken foreign = library->lib_prolog
-        ? cetta_lib_prolog_read_token(library->lib_prolog)
+    CettaLibPrologReadToken cap_token = library->lib_prolog
+        ? petta_libpl_capability_token(library->lib_prolog)
         : (CettaLibPrologReadToken){0};
+    uint64_t capability_revision = cap_token.revision;
+    uint64_t foreign_instance = cap_token.instance_id;
+    bool foreign_loaded = false;
+    CettaLibPrologReadToken foreign = { .instance_id = foreign_instance };
     uint64_t symbols = symbol_table_instance_id(g_symbols);
     CettaLanguageId language = eval_current_language_id();
     const CettaProfile *profile = active_profile();
@@ -64981,31 +65569,48 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
         if (entry->token.space == space &&
             entry->token.instance_id == token.instance_id &&
             entry->admission_revision == revision &&
-            entry->foreign.instance_id == foreign.instance_id &&
+            entry->capability_revision == capability_revision &&
+            entry->foreign.instance_id == foreign_instance &&
             entry->active_mask == library->active_mask &&
             entry->symbol_table_instance == symbols &&
             entry->language == language && entry->profile == profile &&
             entry->reify_head == reify_head &&
             entry->count_fusion == count_fusion) {
             bool program_same = space_theory_token_eq(entry->token, token);
-            bool foreign_same = entry->foreign.revision == foreign.revision;
+            bool foreign_same = true;
+            if (entry->reads_prolog_live_table) {
+                if (!foreign_loaded) {
+                    foreign = library->lib_prolog
+                        ? cetta_lib_prolog_read_token(library->lib_prolog)
+                        : (CettaLibPrologReadToken){0};
+                    foreign_loaded = true;
+                }
+                foreign_same = entry->foreign.revision == foreign.revision;
+            }
             /* Exact read stamps need no callbacks or certificate refresh.
              * Revalidation below may query the host; it checks the final
              * stamp again before publishing its updated read bookmark. */
-            if (program_same && foreign_same)
+            if (program_same && foreign_same) {
+                if (entry->reads_prolog_live_table)
+                    petta_libpl_record_live_table_read();
                 return entry;
+            }
             if ((program_same ||
                  (entry->program && cetta_open_equation_program_refresh(
                      entry->program, space, &entry->reads))) &&
-                petta_eval_open_foreign_reads_current(entry, library, foreign,
-                    eval_context, space, entry_kind == CETTA_OPEN_ENTRY_BODY_DATA) &&
+                (foreign_same ||
+                 petta_eval_open_foreign_reads_current(entry, library, foreign,
+                     eval_context, space, entry_kind == CETTA_OPEN_ENTRY_BODY_DATA)) &&
                 space_theory_token_matches_live_space(token, space)) {
                 if (!program_same)
                     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_SPACE_REUSE);
                 if (!foreign_same)
                     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_HOST_REUSE);
                 entry->token = token;
-                entry->foreign = foreign;
+                if (entry->reads_prolog_live_table) {
+                    entry->foreign = foreign;
+                    petta_libpl_record_live_table_read();
+                }
                 return entry;
             }
         }
@@ -65014,6 +65619,12 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
     }
     if (!create)
         return NULL;
+    if (!foreign_loaded) {
+        foreign = library->lib_prolog
+            ? cetta_lib_prolog_read_token(library->lib_prolog)
+            : (CettaLibPrologReadToken){0};
+        foreign_loaded = true;
+    }
     bool capture_reads = reusable != NULL;
     if (reusable) {
         cetta_open_equation_program_release(reusable->program);
@@ -65046,26 +65657,38 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
     host.capture_reads = capture_reads;
     host.entry_ready_call = entry_kind == CETTA_OPEN_ENTRY_READY_CALL;
     const char *reason = NULL;
+    uint64_t live_reads_before = petta_libpl_live_table_read_count();
+    CettaOpenEquationProgram *compiled = capture_reads
+        ? cetta_open_equation_program_compile_certificate(
+              eval_context->library_context->petta_program, space, head,
+              arity, &host, &reason)
+        : cetta_open_equation_program_compile(
+              eval_context->library_context->petta_program, space, head,
+              arity, &host, &reason);
+    bool reads_live_table =
+        petta_libpl_live_table_read_count() != live_reads_before;
+    CettaLibPrologReadToken stamped_foreign = foreign;
+    if (reads_live_table && library->lib_prolog &&
+        cetta_lib_prolog_read_token(library->lib_prolog).revision !=
+            foreign.revision) {
+        stamped_foreign.revision = 0u;
+    }
     *reusable = (PettaOpenProgramCacheEntry){
         .token = token,
         .admission_revision = revision,
-        .foreign = foreign,
+        .capability_revision = capability_revision,
+        .foreign = stamped_foreign,
         .active_mask = library->active_mask,
         .symbol_table_instance = symbols,
         .language = language,
         .profile = profile,
         .reify_head = reify_head,
         .count_fusion = count_fusion,
+        .reads_prolog_live_table = reads_live_table,
         .head = head,
         .arity = arity,
         .entry_kind = entry_kind,
-        .program = capture_reads
-            ? cetta_open_equation_program_compile_certificate(
-                  eval_context->library_context->petta_program, space, head,
-                  arity, &host, &reason)
-            : cetta_open_equation_program_compile(
-                  eval_context->library_context->petta_program, space, head,
-                  arity, &host, &reason),
+        .program = compiled,
     };
     reusable->reads = cetta_open_equation_program_read(reusable->program);
     /* CETTA_OPEN_EQUATIONS_DEBUG names each relation the open tier
@@ -67044,6 +67667,10 @@ tail_call: ;
         (language_id == CETTA_LANGUAGE_HE || language_id == CETTA_LANGUAGE_PRIME ||
          language_id == CETTA_LANGUAGE_PETTA)
             ? eval_execution_prepared_cache() : NULL;
+    if (!program_cache &&
+        (language_id == CETTA_LANGUAGE_HE || language_id == CETTA_LANGUAGE_PRIME ||
+         language_id == CETTA_LANGUAGE_PETTA))
+        program_cache = eval_session_prepared_cache(s);
 #if CETTA_PRIME_EVAL_STACK
     if (!program_cache && language_id == CETTA_LANGUAGE_PRIME &&
         g_prime_eval_stack_driver) {

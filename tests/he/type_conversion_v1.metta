@@ -130,3 +130,11 @@
 (: a-last (-> (Tag $b) (-> $b Symbol) Symbol))
 !(get-type (a-first nat tagF))
 !(get-type (a-last tagF nat))
+
+; A PeTTa operator name can be a pure user equation in HE.
+(: min (-> Number Number Number))
+(= (min $x $y) (if (< $x $y) $x $y))
+(: Score (-> Number Type))
+(: half (Score 0.5))
+(: limited (Score (min 0.5 1)))
+!(collapse (get-type (= half limited)))

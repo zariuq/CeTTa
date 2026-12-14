@@ -176,6 +176,135 @@ EXPECTED["if-recursive"] = {
     "he": "[((Result $V0 (Box $V0)) (Result $V0 (Box $V0)))]\n[()]\n[(ok ok)]\n",
 }
 
+# Compiled literal-arm laws: call-shaped data stays data across bare-variable,
+# call-argument, Empty, and dynamic-arm bodies; key and arm effects run once;
+# rejected arms (including (Other $u) with a live side-effecting body) do not run.
+CASES["rigid-call-data-and-effects"] = """(= (boom 1) (progn (println! boom) 99))
+(= (wrap $z) (Box $z))
+(= (dispatch $k $v)
+   (case (progn (println! key) (if (== $k none) (empty) $k))
+     ((a (progn (println! arm-a) (wrap $v)))
+      ((Other $u) (boom 1))
+      ((Tag $x) (progn (println! arm-tag) (Pair (wrap $x) (wrap $v))))
+      (bare $v)
+      (Empty (progn (println! arm-empty) (Default $v))))))
+!(dispatch (Tag (quote (boom 1))) (quote (boom 1)))
+!(dispatch a (quote (boom 1)))
+!(dispatch bare (quote (boom 1)))
+!(dispatch none (quote (boom 1)))
+(= (via-arm-data $k $arm) (case $k ($arm ($other fallback))))
+!(via-arm-data (quote (boom 1)) (quote ($x (wrap $x))))
+"""
+EXPECTED["rigid-call-data-and-effects"] = {
+    "petta": (
+        "key\narm-tag\nkey\narm-a\nkey\nkey\narm-empty\n"
+        "(Pair (Box (boom 1)) (Box (boom 1)))\n"
+        "(Box (boom 1))\n"
+        "(boom 1)\n"
+        "(Default (boom 1))\n"
+        "(wrap (boom 1))\n"
+    ),
+}
+
+# Aliasing across caller/pre-match/pattern/body, rollback of a failed non-rigid
+# arm after rigid skips without leaking partial bindings, superpose rollback,
+# and key-bound locals surviving rigid skips.
+CASES["rigid-aliasing-and-rollback"] = """(= (alias-step $x $y $k)
+   (case (progn (println! step) $k)
+     ((nope (RigidSym $x $y))
+      ((Other $u) (RigidCtor $x $y $u))
+      ((Pair $x $x) (Same $x $y))
+      ((Pair $x $z) (Diff $x $y $z))
+      (Empty (Def $x $y)))))
+(= (rollback-arm $x $y $k)
+   (case $k
+     ((nope (RigidSym $x $y))
+      ((Other $u) (RigidCtor $x $y $u))
+      ((Pair $x $x) (Same $x $y))
+      ((Pair 1 $z) (FirstOne $x $y $z))
+      ((Pair $w $z) (Diff $x $y $w $z)))))
+!(collapse (alias-step $a $a (Pair 1 1)))
+!(collapse (let $r (alias-step $a $a (Pair 1 2)) (Pair $a $r)))
+!(collapse (let $r (rollback-arm $a $a (Pair 1 2)) (Pair $a $r)))
+!(collapse (alias-step $a $a (superpose ((Pair 1 2) (Pair 3 3)))))
+(= (key-local $k)
+   (case (let $y 7 (progn (println! kl) $k))
+     ((skip (Bad $y))
+      ((Box $y) (Hit $y))
+      ($other (Miss $other $y)))))
+!(key-local (Box 7))
+!(key-local (Box 8))
+"""
+EXPECTED["rigid-aliasing-and-rollback"] = {
+    "petta": (
+        "step\nstep\nstep\nstep\nkl\nkl\n"
+        "((Same 1 1))\n"
+        "((Pair 1 (Diff 1 1 2)))\n"
+        "((Pair $V0 (FirstOne $V0 $V0 2)))\n"
+        "((Diff 1 1 2) (Same 3 3))\n"
+        "(Hit 7)\n"
+        "(Miss (Box 8) 7)\n"
+    ),
+}
+
+# Refusal boundaries where rigid skipping must decline: open and partially open
+# keys, nested cons constraints, depth>=2 mismatches, truth/scalar/float/nil
+# forms, and bound vs unbound pattern variables.
+CASES["rigid-refusal-boundaries"] = """(= (open-and-cons $k $v)
+   (case $k
+     ((sym (HitSym $v))
+      ((Box a (cons $h $t)) (BoxA $h $t $v))
+      ((Box b (cons $h $t)) (BoxB $h $t $v))
+      ((Pair $x $x) (Same $x $v))
+      ((Wrap (Inner (Leaf a))) (DeepA $v))
+      ((Wrap (Inner (Leaf b))) (DeepB $v))
+      ($other (Fallback $other $v)))))
+!(collapse (let $r (open-and-cons $open ok) (Pair $open $r)))
+!(collapse (let $r (open-and-cons (Pair $u $v) ok) (Triple $u $v $r)))
+!(collapse (open-and-cons (Box b (quote (1 2))) ok))
+!(collapse (open-and-cons (Wrap (Inner (Leaf b))) ok))
+(= (scalar-case $k $v)
+   (case $k
+     ((True (T $v))
+      (False (F $v))
+      (1 (One $v))
+      (1.0 (FloatOne $v))
+      ("yes" (StrYes $v))
+      (() (NilExpr $v))
+      ($other (Other $other $v)))))
+!(scalar-case true ok)
+!(scalar-case false ok)
+!(scalar-case 1 ok)
+!(scalar-case 1.0 ok)
+!(scalar-case "yes" ok)
+!(scalar-case () ok)
+(= (bound-pat $p $k $v)
+   (case $k
+     (($p (BoundHit $p $v))
+      (alt (Alt $p $v))
+      ($other (BoundMiss $other $p $v)))))
+!(bound-pat a alt ok)
+!(bound-pat a a ok)
+!(collapse (let $r (bound-pat $open alt ok) (Pair $open $r)))
+"""
+EXPECTED["rigid-refusal-boundaries"] = {
+    "petta": (
+        "((Pair sym (HitSym ok)))\n"
+        "((Triple $V0 $V0 (Same $V0 ok)))\n"
+        "((BoxB 1 (2) ok))\n"
+        "((DeepB ok))\n"
+        "(T ok)\n"
+        "(F ok)\n"
+        "(One ok)\n"
+        "(FloatOne ok)\n"
+        "(StrYes ok)\n"
+        "(NilExpr ok)\n"
+        "(Alt a ok)\n"
+        "(BoundHit a ok)\n"
+        "((Pair alt (BoundHit alt ok)))\n"
+    ),
+}
+
 
 def normalized(text):
     lines = []
@@ -193,30 +322,41 @@ def main():
     parser.add_argument("--cetta", required=True, type=Path)
     args = parser.parse_args()
     binary = args.cetta.resolve()
+    base_env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("CETTA_PETTA_CASE_ARM_VIEWS",
+                       "CETTA_PETTA_CASE_RIGID_VIEWS_REFERENCE")
+    }
+    petta_arm_modes = (
+        ("default", {}),
+        ("rigid-ref", {"CETTA_PETTA_CASE_RIGID_VIEWS_REFERENCE": "1"}),
+        ("arm-views", {"CETTA_PETTA_CASE_ARM_VIEWS": "1"}),
+    )
     count = 0
     with tempfile.TemporaryDirectory(prefix="cetta-contextual-case-") as directory:
         for name, source in CASES.items():
             path = Path(directory) / (name + ".metta")
             path.write_text(source)
             for lang in EXPECTED[name]:
-                arm_modes = (False, True) if lang == "petta" else (False,)
+                arm_modes = petta_arm_modes if lang == "petta" else (("default", {}),)
                 for ordinary in (False, True):
-                    for arms, (reference, stress) in product(
+                    for (arm_mode, arm_env), (reference, stress) in product(
                         arm_modes, ((False, False), (True, False), (False, True))
                     ):
-                        env = dict(os.environ,
+                        env = dict(base_env,
                                    CETTA_OPEN_EQUATIONS_REFERENCE=str(int(ordinary)),
                                    CETTA_PREPARED_PURE_REFERENCE=str(int(ordinary)),
                                    CETTA_PETTA_EQUATION_BODY_ACTIVATION_REFERENCE=str(int(reference)),
                                    CETTA_PETTA_COLLECT_STRESS=str(int(stress)),
-                                   CETTA_PETTA_CASE_ARM_VIEWS=str(int(arms)))
+                                   **arm_env)
                         result = subprocess.run([str(binary), "--lang", lang, str(path)],
                                                 env=env, text=True, capture_output=True,
                                                 timeout=30)
                         assert result.returncode == 0 and not result.stderr, (
-                            name, lang, ordinary, reference, stress, arms, result)
+                            name, lang, ordinary, reference, stress, arm_mode, result)
                         assert normalized(result.stdout) == EXPECTED[name][lang], (
-                            name, lang, ordinary, reference, stress, arms,
+                            name, lang, ordinary, reference, stress, arm_mode,
                             result.stdout, EXPECTED[name][lang])
                         count += 1
         # Representation changes preserve the finite-fuel observation too.
@@ -226,7 +366,7 @@ def main():
         for ordinary in (False, True):
             for reference in (False, True):
                 for fuel in (21, 144):
-                    env = dict(os.environ,
+                    env = dict(base_env,
                                CETTA_OPEN_EQUATIONS_REFERENCE=str(int(ordinary)),
                                CETTA_PREPARED_PURE_REFERENCE=str(int(ordinary)),
                                CETTA_PETTA_EQUATION_BODY_ACTIVATION_REFERENCE=str(int(reference)))
@@ -239,6 +379,31 @@ def main():
                     else:
                         assert result.returncode == 0 and not result.stderr
                         assert normalized(result.stdout) == EXPECTED["if-sharing"]["petta"]
+                    count += 1
+        # Rigid-mismatch case selection preserves the exact finite-fuel cutoff
+        # between default, rigid-ref, and arm-views.
+        path = Path(directory) / "case-rigid-fuel.metta"
+        path.write_text(CASES["rigid-call-data-and-effects"])
+        for ordinary in (False, True):
+            for arm_mode, arm_env in petta_arm_modes:
+                for fuel in (33, 34):
+                    env = dict(base_env,
+                               CETTA_OPEN_EQUATIONS_REFERENCE=str(int(ordinary)),
+                               CETTA_PREPARED_PURE_REFERENCE=str(int(ordinary)),
+                               **arm_env)
+                    result = subprocess.run(
+                        [str(binary), "--lang", "petta", "--fuel", str(fuel), str(path)],
+                        env=env, text=True, capture_output=True, timeout=30)
+                    if fuel == 33:
+                        assert result.returncode == 1 and result.stdout == "key\narm-tag\n", (
+                            ordinary, arm_mode, fuel, result)
+                        assert result.stderr == "error: observation incomplete: fuel-exhausted\n", (
+                            ordinary, arm_mode, fuel, result)
+                    else:
+                        assert result.returncode == 0 and not result.stderr, (
+                            ordinary, arm_mode, fuel, result)
+                        assert normalized(result.stdout) == EXPECTED["rigid-call-data-and-effects"]["petta"], (
+                            ordinary, arm_mode, fuel, result)
                     count += 1
         # Pause after the first recursive branch entered, then take both
         # copies of the shared-variable answer across forced collection.
@@ -257,12 +422,41 @@ def main():
                   "(taken ((Result $V0 (Box $V0))) more-possible)\n"
                   "(taken ((Result $V0 (Box $V0))) more-possible)\n(taken () complete)\n")
         for views, stress in product((False, True), repeat=2):
-            env = dict(os.environ, CETTA_PETTA_READY_ARGUMENT_VIEWS=str(int(views)),
+            env = dict(base_env, CETTA_PETTA_READY_ARGUMENT_VIEWS=str(int(views)),
                        CETTA_PETTA_COLLECT_STRESS=str(int(stress)))
             result = subprocess.run([str(binary), "--lang", "petta", "--profile", "extended", str(path)],
                                     env=env, text=True, capture_output=True, timeout=30)
             assert (result.returncode, normalized(result.stdout), result.stderr) == (0, paused, ""), (
                 views, stress, result)
+            count += 1
+        # Pause mid-recursion across compiled literal-arm case frames and resume
+        # with shared local variables under forced collection.
+        path = Path(directory) / "case-rigid-suspended.metta"
+        path.write_text("""(= (walk $n $x)
+   (if (== $n 0)
+       (case (progn (println! leaf) $x)
+         ((z (SkipZ $x))
+          ((Other $u) (SkipOther $u $x))
+          ((Tag $v) (Done $v $loc $loc))
+          (Empty (Done none $loc $loc))))
+       (case (progn (println! step) $n)
+         ((0 unreachable)
+          ($k (walk (- $k 1) $x))))))
+!(let $h (work-new (walk 3 (Tag a)))
+      (add-atom &self (held $h)))
+!(match &self (held $h) (let $_ (work-budget $h 20) (work-take $h 1)))
+!(println! paused)
+!(match &self (held $h) (let $_ (work-budget $h 100000) (work-take $h 1)))
+!(match &self (held $h) (work-take $h 1))
+""")
+        case_paused = ("step\npaused\nstep\nstep\nleaf\ntrue\n(taken () paused)\ntrue\n"
+                       "(taken ((Done a $V0 $V0)) more-possible)\n(taken () complete)\n")
+        for (arm_mode, arm_env), stress in product(petta_arm_modes, (False, True)):
+            env = dict(base_env, CETTA_PETTA_COLLECT_STRESS=str(int(stress)), **arm_env)
+            result = subprocess.run([str(binary), "--lang", "petta", "--profile", "extended", str(path)],
+                                    env=env, text=True, capture_output=True, timeout=30)
+            assert (result.returncode, normalized(result.stdout), result.stderr) == (0, case_paused, ""), (
+                arm_mode, stress, result)
             count += 1
     # One argument is opaque, but a different argument still selects a head.
     with tempfile.TemporaryDirectory(prefix="cetta-partial-selector-") as directory:

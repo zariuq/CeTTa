@@ -44,6 +44,25 @@ uint64_t petta_libpl_capability_revision(
     return 0u;
 }
 
+CettaLibPrologReadToken petta_libpl_capability_token(
+    const CettaLibPrologRuntime *runtime) {
+    (void)runtime;
+    return (CettaLibPrologReadToken){0};
+}
+
+uint64_t petta_libpl_live_table_revision(
+    const CettaLibPrologRuntime *runtime) {
+    (void)runtime;
+    return 0u;
+}
+
+uint64_t petta_libpl_live_table_read_count(void) {
+    return 0u;
+}
+
+void petta_libpl_record_live_table_read(void) {
+}
+
 PeTTaFunctionTable *petta_libpl_function_table(
     CettaLibPrologRuntime *runtime) {
     (void)runtime;

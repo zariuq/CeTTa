@@ -1551,6 +1551,12 @@ static void arena_release_retained_owner_set(Arena *a) {
  * allocator, which keeps per-cell atomics; those atomics make the borrow
  * correct across threads.  No GIL is read or held by the set.
  */
+enum {
+    ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY = 8u,
+    ARENA_FRAME_IDENTITY_SET_INLINE_SLOTS = 16u,
+    ARENA_FRAME_IDENTITY_SET_MAX_CAPACITY = UINT32_C(0x80000000),
+};
+
 struct ArenaFrameIdentitySet {
     CettaFrameIdentity *identities;   /* acquisition order                */
     uint32_t *slots;                  /* index -> record position         */
@@ -1559,11 +1565,9 @@ struct ArenaFrameIdentitySet {
     uint32_t cap;                     /* capacity of `identities`         */
     uint32_t slot_cap;                /* power of two, or zero            */
     uint32_t slot_mask;
-};
-
-enum {
-    ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY = 8u,
-    ARENA_FRAME_IDENTITY_SET_MAX_CAPACITY = UINT32_C(0x80000000),
+    CettaFrameIdentity inline_identities[ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY];
+    uint32_t inline_index[ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY];
+    uint32_t inline_slots[ARENA_FRAME_IDENTITY_SET_INLINE_SLOTS];
 };
 
 static size_t arena_frame_identity_set_bytes(const ArenaFrameIdentitySet *set);
@@ -1571,7 +1575,14 @@ static size_t arena_frame_identity_set_bytes(const ArenaFrameIdentitySet *set);
 static ArenaFrameIdentitySet *arena_frame_identity_set_alloc(void) {
     ArenaFrameIdentitySet *set = cetta_malloc(sizeof(*set));
     if (!set) return NULL;
-    *set = (ArenaFrameIdentitySet){0};
+    set->identities = set->inline_identities;
+    set->slots = set->inline_slots;
+    set->index = set->inline_index;
+    set->len = 0u;
+    set->cap = ARENA_FRAME_IDENTITY_SET_MIN_CAPACITY;
+    set->slot_cap = ARENA_FRAME_IDENTITY_SET_INLINE_SLOTS;
+    set->slot_mask = ARENA_FRAME_IDENTITY_SET_INLINE_SLOTS - 1u;
+    memset(set->inline_slots, 0, sizeof(set->inline_slots));
     return set;
 }
 
@@ -1580,9 +1591,12 @@ static void arena_frame_identity_set_dispose(ArenaFrameIdentitySet *set) {
         return;
     for (uint32_t i = 0u; i < set->len; i++)
         cetta_frame_identity_release(set->identities[i]);
-    free(set->identities);
-    free(set->slots);
-    free(set->index);
+    if (set->identities != set->inline_identities)
+        free(set->identities);
+    if (set->slots != set->inline_slots)
+        free(set->slots);
+    if (set->index != set->inline_index)
+        free(set->index);
     free(set);
 }
 
@@ -1600,9 +1614,14 @@ static void arena_frame_identity_set_dispose(ArenaFrameIdentitySet *set) {
 static size_t arena_frame_identity_set_bytes(const ArenaFrameIdentitySet *set) {
     if (!set)
         return 0u;
-    return sizeof(*set) + (size_t)set->cap * sizeof(*set->identities) +
-           (size_t)set->cap * sizeof(*set->index) +
-           (size_t)set->slot_cap * sizeof(*set->slots);
+    size_t bytes = sizeof(*set);
+    if (set->identities != set->inline_identities)
+        bytes += (size_t)set->cap * sizeof(*set->identities);
+    if (set->index != set->inline_index)
+        bytes += (size_t)set->cap * sizeof(*set->index);
+    if (set->slots != set->inline_slots)
+        bytes += (size_t)set->slot_cap * sizeof(*set->slots);
+    return bytes;
 }
 
 /* Charge the arena for identity-set storage.  The arena already accounts for
@@ -1644,7 +1663,8 @@ static bool arena_frame_identity_set_index_reserve(ArenaFrameIdentitySet *set,
         return true;
     uint32_t *slots = cetta_malloc((size_t)wanted * sizeof(*slots));
     if (!slots) return false;
-    free(set->slots);
+    if (set->slots != set->inline_slots)
+        free(set->slots);
     set->slots = slots;
     memset(set->slots, 0, (size_t)wanted * sizeof(*set->slots));
     set->slot_cap = wanted;
@@ -1683,7 +1703,10 @@ static bool arena_frame_identity_set_records_reserve(ArenaFrameIdentitySet *set,
         memcpy(identities, set->identities, (size_t)set->len * sizeof(*identities));
         memcpy(index, set->index, (size_t)set->len * sizeof(*index));
     }
-    free(set->identities); free(set->index);
+    if (set->identities != set->inline_identities)
+        free(set->identities);
+    if (set->index != set->inline_index)
+        free(set->index);
     set->identities = identities;
     set->index = index;
     set->cap = capacity;
@@ -2095,6 +2118,59 @@ void arena_reset(Arena *a, ArenaMark mark) {
         : arena_mark_external_bytes(a, mark);
     a->retained_resource_bytes = mark.retained_resource_bytes;
     arena_runtime_note_usage(a);
+}
+
+void arena_reset_for_reuse(Arena *a, size_t keep_spare_bytes,
+                           bool keep_frame_identities) {
+    if (!a || a->identity == ARENA_ID_DEAD)
+        return;
+    arena_reset(a, (ArenaMark){0});
+    arena_symbol_cache_free(a);
+    if (a->older_identity != 0u)
+        arena_set_older_generation(a, NULL);
+    if (a->retained_owners && a->retained_owners->cap > 64u)
+        arena_release_retained_owner_set(a);
+    if (a->frame_identities &&
+        (!keep_frame_identities || a->frame_identities->cap > 64u))
+        arena_release_frame_identities(a);
+    /* Strictly cap total retained spare bytes so a single oversized block
+     * cannot remain pinned in a pooled arena across firings. */
+    size_t kept = 0u;
+    ArenaBlock **link = &a->spare;
+    while (*link) {
+        ArenaBlock *block = *link;
+        if (block->capacity <= keep_spare_bytes - kept) {
+            kept += block->capacity;
+            link = &block->next;
+            continue;
+        }
+        *link = block->next;
+        a->spare_bytes -= block->capacity;
+        a->spare_block_count--;
+        a->reserved_bytes -= block->capacity;
+        a->block_count--;
+        arena_ledger_charge((CettaArenaLedgerTag)a->ledger_tag, 0,
+                            -(int64_t)block->capacity);
+        arena_retire_block(block, a->recycle_blocks);
+    }
+    a->state_root_acquisition_generation = 0u;
+    a->resource_scope = NULL;
+    arena_runtime_note_usage(a);
+    arena_runtime_note_spare(a);
+}
+
+void arena_poison_spare_blocks(Arena *a) {
+    if (!a)
+        return;
+    for (ArenaBlock *block = a->spare; block; block = block->next)
+        ARENA_STOCK_POISON(block);
+}
+
+void arena_unpoison_spare_blocks(Arena *a) {
+    if (!a)
+        return;
+    for (ArenaBlock *block = a->spare; block; block = block->next)
+        ARENA_STOCK_UNPOISON(block);
 }
 
 /* ── Hash-Consing ──────────────────────────────────────────────────────── */

@@ -1,0 +1,20 @@
+5
+nil
+warm
+different
+same
+different
+different
+different
+same
+same
+different
+(warm other warm nil)
+(keep skip keep)
+taken
+()
+(red)
+true
+(other)
+(red)
+((kept ok) (kept ok))

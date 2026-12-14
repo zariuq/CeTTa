@@ -5192,18 +5192,6 @@ static void test_alpha_reconciled_slot_authority(
     space_free(&space);
 }
 
-static bool admit_test_equation_activation_relation(
-        void *context, Space *space,
-        SymbolId head, CettaExprLen arity) {
-    return context && space && head != SYMBOL_ID_NONE && arity <= 8u;
-}
-
-static bool reject_test_equation_activation_relation(
-        void *context, Space *space,
-        SymbolId head, CettaExprLen arity) {
-    return context && space && head != SYMBOL_ID_NONE && arity > 8u;
-}
-
 static void test_constructor_slot_frame_plans(
     TermUniverse *universe, Arena *persistent, Arena *answers) {
     PettaProgram *program = petta_program_new();
@@ -5648,8 +5636,6 @@ static void test_constructor_slot_frame_plans(
         .context = program,
         .candidate_snapshot_lease =
             test_program_equation_snapshot_lease,
-        .equation_activation_relation_admissible =
-            admit_test_equation_activation_relation,
         .measure_stats = true,
     };
     PettaMachine machine;
@@ -5859,31 +5845,6 @@ static void test_constructor_slot_frame_plans(
     assert(stats.activation_scalar_argument_segment_attempts == 0u);
     assert(stats.activation_scalar_argument_segment_commits == 0u);
     assert(stats.activation_scalar_argument_segment_declines == 0u);
-    petta_machine_destroy(&machine);
-
-    PettaMachineHost rejected_activation_host = activation_host;
-    rejected_activation_host.equation_activation_relation_admissible =
-        reject_test_equation_activation_relation;
-    assert(petta_machine_init_with_plan(
-        &machine, &execution_space, answers,
-        activation_relation_query,
-        activation_relation_query_plan, NULL,
-        &rejected_activation_host));
-    bindings_init(&environment);
-    assert(petta_machine_next(
-               &machine, &answer, &environment) ==
-           PETTA_MACHINE_STEP_ANSWER);
-    assert(atom_alpha_eq(answer, parse_one(answers, "3")));
-    bindings_free(&environment);
-    assert(petta_machine_stats(&machine, &stats));
-    assert(stats.relation_slot_frame_entries == 1u);
-    assert(stats.relation_slot_operands_reused == 1u);
-    assert(stats.pure_grounded_slot_frame_entries == 1u);
-    assert(stats.activation_materialization_calls == 0u);
-    assert(petta_machine_next(
-               &machine, &answer, &environment) ==
-           PETTA_MACHINE_STEP_EXHAUSTED);
-    bindings_free(&environment);
     petta_machine_destroy(&machine);
 
     assert(petta_machine_init_with_plan(
@@ -14377,16 +14338,6 @@ static void source_segment_same_receipts(const CettaSourceStep *first,
     }
 }
 
-static bool source_segment_activation_admitted(void *context, Space *space,
-        SymbolId head, CettaExprLen arity) {
-    (void)context;
-    bool defined = false, dynamic = false;
-    return space_query_static_effect_for_head(space, head,
-        CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_NAMED_HEAD, &defined, &dynamic) ==
-        CETTA_GSLT_QUERY_EFFECT_PURE && defined && !dynamic &&
-        cetta_call_untyped(space, CETTA_LANGUAGE_PETTA, head, arity);
-}
-
 static bool source_segment_bind_wake(void *context, Arena *arena,
         Atom *expression, Atom *expected, const Bindings *environment,
         OutcomeSet *outcomes, bool *recognized, CettaCallOutcome *end,
@@ -14471,7 +14422,6 @@ static void test_unmetered_delayed_segments(TermUniverse *universe,
             SourceAccountingProbe probe = {.program = program};
             PettaMachineHost host = {.context = &probe,
                 .candidate_snapshot_lease = source_accounting_catalog,
-                .equation_activation_relation_admissible = source_segment_activation_admitted,
                 .extension_call = source_segment_bind_wake,
                 .execute_prepared_pure_call = source_segment_true,
                 .retain_query_variable_identity = true,
@@ -14606,7 +14556,6 @@ static void test_metered_body_segments(TermUniverse *universe, Arena *persistent
                 .effect_head = g_builtin_syms.println_bang};
             PettaMachineHost host = {.context = &probe,
                 .candidate_snapshot_lease = source_accounting_catalog,
-                .equation_activation_relation_admissible = source_segment_activation_admitted,
                 .permit_transition = source_accounting_permit,
                 .classify = source_accounting_classify, .classify_may_override = true,
                 .evaluate = source_accounting_effect,

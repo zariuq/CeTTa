@@ -74,6 +74,7 @@ enum { F_NONE, F_BASE, F_ROOM };
 typedef struct {
     uint8_t  kind, region;
     int64_t  c;      /* F_BASE: the register is the region's base plus c */
+    uint64_t before; /* F_ROOM: the bytes [reg - before, reg) lie in the region */
     uint64_t room;   /* F_ROOM: the bytes [reg, reg + room) lie in the region */
 } Fact;
 typedef struct {
@@ -346,7 +347,10 @@ static void join(Env *a, const Env *b) {
     for (unsigned r = 0; r < TISA_NUM_VREGS; ++r) {
         Fact *x = &a->reg[r]; const Fact *y = &b->reg[r];
         if (x->kind != y->kind || x->region != y->region || (x->kind == F_BASE && x->c != y->c)) *x = (Fact){0};
-        else if (x->kind == F_ROOM && y->room < x->room) x->room = y->room;
+        else if (x->kind == F_ROOM) {
+            if (y->room < x->room) x->room = y->room;
+            if (y->before < x->before) x->before = y->before;
+        }
     }
     for (unsigned r = 0; r < TISA_NUM_VREGS; ++r) if (b->bits[r] > a->bits[r]) a->bits[r] = b->bits[r];
     for (unsigned q = 0; q < TISA_MAX_REGIONS; ++q) if (b->len[q] < a->len[q]) a->len[q] = b->len[q];
@@ -704,8 +708,12 @@ static const char *instruction(Asm *a, Env *e, const Items *it, size_t at) {
         uint8_t r = i->region_id;
         const Fact f = i->src1 < TISA_NUM_VREGS ? e->reg[i->src1] : (Fact){0};
         bool indexed = i->src2 != 0xFFu;
+        /* ADDR checks both e = base + (idx<<s) <= stop and e + disp >= base;
+         * when disp < 0, a successful ADDR proves [dst, dst + (-disp)) <= stop. */
+        uint64_t back = i->disp32 < 0 ? (uint64_t)(-(int64_t)i->disp32) : 0u;
         if (is_hoisted(a, i)) {                    /* decided at loop entry */
             lea(a, d, x, indexed ? (int)y : -1, indexed ? i->scale_lg2 : 0, i->disp32);
+            if (back > 0u) out = (Fact){.kind = F_ROOM, .region = r, .room = back};
             name = "ADDR-DIRECT"; break;
         }
         if (f.kind == F_BASE && f.region == r && r < TISA_MAX_REGIONS && !indexed && f.c + i->disp32 >= 0 &&
@@ -736,13 +744,24 @@ static const char *instruction(Asm *a, Env *e, const Items *it, size_t at) {
                 }
                 jcc(a, CC_A, L_INVALID);
                 lea(a, d, x, (int)y, i->scale_lg2, i->disp32);
-                out = (Fact){.kind = F_ROOM, .region = r, .room = ext};
+                out = (Fact){.kind = F_ROOM, .region = r,
+                             .before = (uint64_t)(f.c + i->disp32),
+                             .room = back > ext ? back : ext};
                 name = "ADDR-INDEX"; break;
             }
         }
         if (f.kind == F_ROOM && f.region == r && !indexed && i->disp32 >= 0 && (uint64_t)i->disp32 <= f.room) {
             lea(a, d, x, -1, 0, i->disp32);
-            out = (Fact){.kind = F_ROOM, .region = r, .room = f.room - (uint64_t)i->disp32};
+            out = (Fact){.kind = F_ROOM, .region = r,
+                         .before = f.before + (uint64_t)i->disp32,
+                         .room = f.room - (uint64_t)i->disp32};
+            name = "ADDR-DIRECT"; break;
+        }
+        if (f.kind == F_ROOM && f.region == r && !indexed && back > 0u && back <= f.before) {
+            lea(a, d, x, -1, 0, i->disp32);
+            out = (Fact){.kind = F_ROOM, .region = r,
+                         .before = f.before - back,
+                         .room = f.room + back};
             name = "ADDR-DIRECT"; break;
         }
         mov64(a, S0, x);                                   /* the full check */
@@ -762,6 +781,7 @@ static const char *instruction(Asm *a, Env *e, const Items *it, size_t at) {
         }
         op_rm(a, 0x03, S0, RDI, AT_BASE(r));
         mov64(a, d, S0);
+        if (back > 0u) out = (Fact){.kind = F_ROOM, .region = r, .room = back};
         name = "ADDR"; break;
     }
     case TISA_OP_LOAD: {

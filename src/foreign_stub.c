@@ -99,18 +99,21 @@ bool cetta_foreign_resolve_candidate(const char *candidate,
 
     (void)out;
     (void)out_sz;
-    (void)format_out;
     set_reason(reason, reason_sz, "");
-    if (!candidate)
+    if (!candidate || stat(candidate, &st) != 0)
         return false;
-    if (path_has_suffix(candidate, ".py")) {
+    bool file = S_ISREG(st.st_mode) && path_has_suffix(candidate, ".py") &&
+        access(candidate, R_OK) == 0;
+    bool package = S_ISDIR(st.st_mode) && directory_has_python_entry(candidate);
+    if (file || package) {
+        /* Recognized source without a provider. Preserve that distinction
+         * from an absent module through the ordinary resolver. */
+        if (format_out)
+            *format_out = (CettaModuleFormat){
+                .kind = CETTA_MODULE_FORMAT_FOREIGN,
+                .foreign_backend = CETTA_FOREIGN_BACKEND_NONE,
+            };
         set_reason(reason, reason_sz, CETTA_FOREIGN_DISABLED_MSG);
-        return false;
-    }
-    if (stat(candidate, &st) == 0 && S_ISDIR(st.st_mode) &&
-        directory_has_python_entry(candidate)) {
-        set_reason(reason, reason_sz, CETTA_FOREIGN_DISABLED_MSG);
-        return false;
     }
     return false;
 }

@@ -321,6 +321,11 @@ typedef struct CettaLibraryContext {
      * through `module_pure_programs_free`. */
     void *module_pure_programs;
     void (*module_pure_programs_free)(void *programs);
+    /* Session-owned prepared-pure closed-call program cache, serial per
+     * session lease.  Owned by the evaluator, freed through
+     * `prepared_pure_programs_free`. */
+    void *prepared_pure_programs;
+    void (*prepared_pure_programs_free)(void *cache);
     /* Space-compiled tcalc programs guarded by per-head version counters.
      * Owned by the tcalc module, freed through `tcalc_space_cache_free`. */
     void *tcalc_space_cache;

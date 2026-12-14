@@ -15,6 +15,78 @@ def count_expression(language, pattern, template="1"):
         else f"(size-atom {items})"
 
 
+def check_named_support(binary, out, stats):
+    # The first and last counts agree. Their witnesses differ.
+    example = (Path(__file__).resolve().parents[2] /
+               "examples/chaining/tutorial/10-live-support.petta.metta")
+    history = ["true"] * 6 + [
+        "(counts 6 2)",
+        "((checked alix ferry 70 on-time) (checked bo ferry 40 on-time))",
+        "true", "(counts 9 3)", "true", "(counts 6 2)",
+        "((checked alix ferry 70 on-time) (checked alix train 90 late))",
+    ]
+    # Multiplicity, aliasing in the caller, a leg supplied as data, and a
+    # stored variable that can meet either of the two round objects.
+    path = out / "named-petta.metta"
+    path.write_text("""!(bind! &s (new-space))
+!(add-atom &s (tag a red))
+!(add-atom &s (tag a red))
+!(add-atom &s (tag a round))
+!(add-atom &s (tag b round))
+!(add-atom &s (tag b heavy))
+!(size-atom (collapse (match &s (, (tag $x red) (tag $y round)) 1)))
+!(size-atom (collapse (match &s (, (tag $x red) (tag $x round)) 1)))
+!(let $x b (size-atom (collapse (match &s (, (tag $x red) (tag $y round)) 1))))
+!(let $x $y (size-atom (collapse (match &s (, (tag $x red) (tag $y round)) 1))))
+!(size-atom (collapse (match &s (, (tag $x red) (tag $y round) (tag $y heavy)) 1)))
+!(let $p (, (tag $a red) (tag $b round)) (size-atom (collapse (match &s (, $p (tag $j heavy)) 1))))
+!(once (match &s (, (tag $x red) (tag $y round)) (picked $x $y)))
+!(collapse (match &s (, (tag $x red) (tag $x round)) (evidence $x)))
+!(size-atom (collapse (match &s (, (tag $x red) (tag $x round)) (superpose (a b)))))
+!(size-atom (collapse (match &s (, (tag $x red) (tag $x round)) (add-atom &s (selected $x)))))
+!(collapse (match &s (selected $x) $x))
+!(add-atom &s (tag $z red))
+!(size-atom (collapse (match &s (, (tag $x red) (tag $y round)) 1)))
+!(size-atom (collapse (match &s (, (tag $x red) (tag $x round)) 1)))
+""")
+    expected = ["true"] * 5 + [
+        "4", "2", "0", "2", "2", "4", "(picked a a)", "((evidence a) (evidence a))",
+        "4", "2", "(a a)", "true", "6", "4",
+    ]
+    for program, lines in ((example, history), (path, expected)):
+        for reference in (False, True):
+            actual = run(binary, "petta", program, reference, stats)
+            assert actual.stdout.splitlines() == lines, (program, reference, actual.stdout)
+            if stats and not reference:
+                assert counters(actual).get("petta-conjunction-count-fold", 0) > 0, program
+    # A query supplied at entry (above) is distinct from a comma or
+    # a whole pattern captured from an earlier row. Only the latter
+    # can meet the stored datum, and only after its insertion.
+    late = out / "late-pattern.metta"
+    late.write_text("""!(bind! &s (new-space))
+!(add-atom &s (p a))
+!(add-atom &s (p b))
+!(add-atom &s (q b))
+!(add-atom &s (operator ,))
+!(add-atom &s (pattern (, (p z) (q z))))
+(= (probe)
+   (match &s (, (operator $op) ($op (p $i) (q $j))) (hit $i $j)))
+!(size-atom (collapse (match &s (, (operator $op) ($op (p $i) (q $j))) 1)))
+!(collapse (probe))
+!(size-atom (collapse (match &s (, (pattern $p) $p) 1)))
+!(add-atom &s (, (p z) (q z)))
+!(size-atom (collapse (match &s (, (operator $op) ($op (p $i) (q $j))) 1)))
+!(collapse (probe))
+!(size-atom (collapse (match &s (, (pattern $p) $p) 1)))
+""")
+    for reference in (False, True):
+        actual = run(binary, "petta", late, reference, stats)
+        assert actual.stdout.splitlines() == ["true"] * 5 + [
+            "0", "()", "0", "true", "1", "((hit z z))", "1",
+        ], (reference, actual.stdout)
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -56,8 +128,10 @@ def main():
                 "(, (r $k $a $ra) (r $k $b $rb) (r $k $c $rc))") + "\n", True, "128"),
             "independent-alias": ("!" + count_expression(language,
                 "(, (r $k $k $o) (s $a $b $p) (t $c $d $q))") + "\n", True, "256"),
+            # Four diagonal r occurrences times all eight s occurrences.
+            # PeTTa can count this pair in its terminal observer.
             "binary-alias": ("!" + count_expression(language,
-                "(, (r $k $k $o) (s $a $b $p))") + "\n", False, "32"),
+                "(, (r $k $k $o) (s $a $b $p))") + "\n", language == "petta", "32"),
             "covering-alias": ("!" + count_expression(language,
                 "(, (r $x $x $o) (s $x $z $p) (t $z $x $q))") + "\n", True, "32"),
         }
@@ -141,18 +215,22 @@ def main():
                     name, language)
             records.append({"case": name, "language": language,
                             "observed": observed, "stdout": actual.stdout})
-    purse_path = out / "field-petta.metta"
-    for options, settings in [(("--fuel", str(fuel)), None) for fuel in (16, 64, 512)] + [
-            ((), {"CETTA_PETTA_MACHINE_TRANSITION_LIMIT": str(limit)}) for limit in (16, 64)]:
-        actual = run(binary, "petta", purse_path, False, args.stats,
-                     options=options, settings=settings, allow_incomplete=True)
-        reference = run(binary, "petta", purse_path, True, False,
-                        options=options, settings=settings, allow_incomplete=True)
-        assert (actual.returncode, actual.stdout) == (reference.returncode, reference.stdout), (
-            options, settings, actual, reference)
-        if args.stats:
-            assert counters(actual).get("match-relational-count-admission", 0) == 0
-        records.append({"case": "finite-purse", "options": options, "settings": settings})
+    named = check_named_support(binary, out, args.stats)
+    records.extend({"case": case} for case in ("live-support", "named-multiplicity", "late-pattern"))
+    for purse_path in (out / "field-petta.metta", named):
+        for options, settings in [(("--fuel", str(fuel)), None) for fuel in (16, 64, 512)] + [
+                ((), {"CETTA_PETTA_MACHINE_TRANSITION_LIMIT": str(limit)}) for limit in (16, 64)]:
+            actual = run(binary, "petta", purse_path, False, args.stats,
+                         options=options, settings=settings, allow_incomplete=True)
+            reference = run(binary, "petta", purse_path, True, False,
+                            options=options, settings=settings, allow_incomplete=True)
+            assert (actual.returncode, actual.stdout) == (reference.returncode, reference.stdout), (
+                options, settings, actual, reference)
+            if args.stats:
+                assert counters(actual).get("match-relational-count-admission", 0) == 0
+                assert counters(actual).get("petta-conjunction-count-fold", 0) == 0
+            records.append({"case": "finite-purse", "file": purse_path.name,
+                            "options": options, "settings": settings})
     (out / "results.json").write_text(json.dumps(records, indent=2) + "\n")
     print(f"PASS: {len(records)} relational dialect, continuation and validity controls")
 

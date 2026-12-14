@@ -1,10 +1,10 @@
-# he-prime regrounded typer — dependent-inference edge map
+# combined HE regrounded typer — dependent-inference edge map
 
-*2026-07-15 — Oruži (Fable). The concrete spec for the #1 he-prime work item.*
+*2026-07-15 — Oruži (Fable). The concrete spec for the #1 combined HE work item.*
 
 ## Finding
 
-The regrounded `type-of` (WB `he_typing.c`, he-prime) does **simple arrow application**
+The regrounded `type-of` (WB `he_typing.c`, combined HE) does **simple arrow application**
 correctly but does **NOT perform dependent-codomain instantiation**. On any term whose
 type requires substituting argument bindings into a dependent codomain, it returns an
 unreduced STRUCTURAL PRODUCT where native HE `get-type` COMPUTES the instantiated type.
@@ -32,7 +32,7 @@ already implements it — `src/space.c` `get_atom_types` (3286-3345) unifies arg
 against domains via `match_types_builder` and propagates bindings; the codomain
 instantiation is the piece to port into `he_typing.c`'s `type_of_application`.
 
-## The #1 he-prime work item (spec)
+## The #1 combined HE work item (spec)
 
 Extend regrounded `type_of` so an application types by:
 1. inferring each argument's type,
@@ -45,7 +45,7 @@ Extend regrounded `type_of` so an application types by:
 Do this WITHOUT abandoning the census fixes: keep type-of total (structural product only
 when the head is genuinely not an applicable function), keep three-valued verdicts, keep
 `check-typing` as the reject gate. This closes the gap to "at least as good as native HE
-on dependent types" — the precondition for adopting the regrounded typer as he-prime's.
+on dependent types" — the precondition for adopting the regrounded typer as combined HE's.
 
 ## Still open beyond this (do NOT conflate)
 - C↔Lean correspondence theorem (owed).
@@ -56,4 +56,4 @@ on dependent types" — the precondition for adopting the regrounded typer as he
 ## Repro
 Build WB he_typing.c into a CeTTa scratch tree (BUILD=core); append paired
 `!(get-type T)` / `!(type-of &self (quote T))` to
-`tests/profile_he_prime_dtt_tutorial_ladder.metta`, run `--profile he-prime --lang he`.
+`tests/profile_he_dtt_tutorial_ladder.metta`, now run with `--profile he-dtt --lang he`.

@@ -718,6 +718,10 @@ void cetta_library_context_free(CettaLibraryContext *ctx) {
         ctx->module_pure_programs_free(ctx->module_pure_programs);
     ctx->module_pure_programs = NULL;
     ctx->module_pure_programs_free = NULL;
+    if (ctx->prepared_pure_programs_free)
+        ctx->prepared_pure_programs_free(ctx->prepared_pure_programs);
+    ctx->prepared_pure_programs = NULL;
+    ctx->prepared_pure_programs_free = NULL;
     if (ctx->tcalc_space_cache_free)
         ctx->tcalc_space_cache_free(ctx->tcalc_space_cache);
     ctx->tcalc_space_cache = NULL;
@@ -13328,8 +13332,15 @@ static bool library_import_module(CettaLibraryContext *ctx, const char *spec,
         if (!parse_module_spec(spec, &parsed_spec, eval_arena, error_out))
             return false;
         if (!resolve_import_plan(ctx, &parsed_spec, logical_space, space,
-                                 target_is_fresh, &plan, eval_arena, error_out))
+                                 target_is_fresh, &plan, eval_arena, error_out)) {
+            /* PeTTa gives an import with no interpreter no answers.
+             * A missing file still raises. Never link an empty module. */
+            if (ctx->session.language_id == CETTA_LANGUAGE_PETTA &&
+                plan.format.kind == CETTA_MODULE_FORMAT_FOREIGN &&
+                plan.format.foreign_backend == CETTA_FOREIGN_BACKEND_NONE)
+                *error_out = NULL;
             return false;
+        }
         if (!target_is_fresh) {
             int64_t document = imported_file_lookup(ctx, logical_space, plan.canonical_path);
             if (document_source_active(ctx, logical_space, plan.canonical_path) ||

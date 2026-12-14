@@ -283,6 +283,18 @@ bool eval_current_builtin_symbol_allowed(SymbolId head) __attribute__((weak));
  * session offers come from its profile, which does not change, and from
  * these modules, so they change only when this mask does. */
 uint64_t eval_current_module_mask(void) __attribute__((weak));
+/* Non-space authority inputs consulted by PeTTa source-plan revalidation
+ * (host context, imported foreign capabilities, native/memo admissions,
+ * active profile, and symbol table instance). */
+typedef struct {
+    uint64_t host_identity;
+    uint64_t foreign_instance;
+    uint64_t foreign_capability_revision;
+    uint64_t admission_revision;
+    uint64_t symbol_table_instance;
+    uint64_t profile_identity;
+} CettaPettaPlanAuthority;
+void eval_current_petta_plan_authority(CettaPettaPlanAuthority *out) __attribute__((weak));
 bool eval_current_pattern_module_enabled(void) __attribute__((weak));
 uint32_t eval_current_pattern_control_arity(SymbolId head) __attribute__((weak));
 uint32_t eval_current_pattern_operation_arity(SymbolId head) __attribute__((weak));

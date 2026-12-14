@@ -3628,6 +3628,7 @@ uint32_t space_he_dtt_call_types(Space *s, Arena *a, Atom *call, Atom *signature
         if (!*types) *types = cetta_malloc(sizeof(Atom *) * out.len);
         (*types)[found++] = out.items[i].type;
     }
+    dtt_record_unfinished(&out);
     dtt_typings_free(&out);
     dtt_typings_free(&funcs);
     for (CettaExprLen i = 0u; i < len; i++) dtt_typings_free(&parts[i]);

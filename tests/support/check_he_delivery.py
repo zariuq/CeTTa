@@ -180,7 +180,7 @@ CASES = {
 (= (g $x) (superpose ((+ 1 1) (foo 1))))
 !(collapse (g e))""",
         '[((Error 42 (BadType Expression Number)))]\n[((foo 1))]',
-        {'he-compat': '[(42)]\n[(2 (foo 1))]'},
+        {'he-compat': '[((chain (unify $y 42 ok no) $_ $y))]\n[((superpose ((+ 1 1) (foo 1))))]'},
     ),
     'pair': (
         """(: colour (-> Symbol))
@@ -309,12 +309,85 @@ ROUTES = (
 )
 
 
-def check(binary, directory):
+def inferred_results():
+    """Only accepted results can run the continuation, once per occurrence."""
+    prefix = "(: e Expression)\n(: f (-> $t $t))\n"
+    writes = """
+!(collapse (f e))
+!(collapse (let $r (f e) (add-atom &self (got $r))))
+!(collapse (match &self (got $v) $v))"""
+    bad = lambda n: f"(Error {n} (BadType Expression Number))"
+    one = "[((foo 1))]\n[(())]\n[((foo 1))]"
+    for name, body, result, release in [
+        ("literal", "42", f"[({bad(42)})]\n[({bad(42)})]\n[()]", None),
+        ("computed", "(+ 1 1)", f"[({bad(2)})]\n[({bad(2)})]\n[()]",
+         "[((+ 1 1))]\n[(())]\n[(2)]"),
+        ("expression", "(foo 1)", one, None),
+        ("mixed", "(superpose ((+ 1 1) (foo 1)))", one,
+         "[((superpose ((+ 1 1) (foo 1))))]\n[(())]\n[(2 (foo 1))]"),
+        ("duplicates", "(superpose (42 (foo 1) (foo 1)))",
+         "[((foo 1) (foo 1))]\n[(() ())]\n[((foo 1) (foo 1))]",
+         "[((superpose (42 (foo 1) (foo 1))))]\n[(())]\n[(42 (foo 1) (foo 1))]"),
+        ("rejected", "(superpose (42 43))",
+         f"[({bad(42)} {bad(43)})]\n[({bad(42)} {bad(43)})]\n[()]",
+         "[((superpose (42 43)))]\n[(())]\n[(42 43)]"),
+        ("empty", "(empty)", "[()]\n[()]\n[()]", "[((empty))]\n[(())]\n[()]"),
+    ]:
+        source = prefix + f"(= (f $x) {body})" + writes
+        yield "inferred-" + name, (source, result, {"he-compat": release} if release else {})
+    call = prefix + "(= (f $x) 42)\n"
+    for name, consumer in [
+        ("nested", "(let $u (f e) (let $r $u (add-atom &self (got $r))))"),
+        ("branch", "(let $r (f e) (if True (add-atom &self (got $r)) no))"),
+        ("wrapper", "(consume (f e))"),
+    ]:
+        source = call + "(= (consume $v) (add-atom &self (got $v)))\n"
+        source += f"!(collapse {consumer})\n!(collapse (match &self (got $v) $v))"
+        yield "inferred-" + name, (source, f"[({bad(42)})]\n[()]", {})
+    source = call + """!(bind! &cell (new-state 1))
+!(collapse (let $r (f e) (change-state! &cell $r)))
+!(get-state &cell)"""
+    yield "inferred-state", (source, f"[()]\n[({bad(42)})]\n[1]", {})
+
+
+def pending_calls():
+    """A later tag determines all domains. Width alone consumes no search depth."""
+    prefix = """(: Nat Type)
+(: z Nat)
+(: Tag (-> Bool Type))
+(: tagT (Tag True))
+(: tagF (Tag False))
+(: F (-> Bool Atom Type))
+(= (F True $t) Nat)
+(= (F False $t) Bool)
+"""
+    for width in (256, 257):
+        for position in (0, width):
+            domains = ["(F $b $k)"] * width
+            domains.insert(position, "(Tag $b)")
+            parameters = " ".join(f"$v{i}" for i in range(width + 1))
+            for tag in ("T", "F"):
+                args = ["z"] * width
+                args.insert(position, "tag" + tag)
+                call = "(ask " + " ".join(args) + ")"
+                source = prefix + f"""(: ask (-> {" ".join(domains)} Symbol))
+(= (ask {parameters}) (let $_ (add-atom &self ran) yes))
+!(collapse (get-type {call}))
+!(collapse {call})
+!(collapse (match &self ran hit))"""
+                expected = "[(Symbol)]\n[(yes)]\n[(hit)]"
+                if tag == "F":
+                    failure = "1 (F $b $k)" if position else "2 (F False $k)"
+                    expected = f"[()]\n[((Error {call} (BadArgType {failure} Nat)))]\n[()]"
+                yield f"width-{width}-{position}-{tag}", (source, expected, {})
+
+
+def check_cases(binary, directory, cases, profiles):
     observations = 0
-    for case, (source, expected, overrides) in CASES.items():
+    for case, (source, expected, overrides) in cases:
         program = directory / (case + ".metta")
         program.write_text(source + "\n")
-        for profile in (None, "he", "he-compat", "extended", "he-dtt"):
+        for profile in profiles:
             args = ["--lang", "he"]
             if profile:
                 args.extend(["--profile", profile])
@@ -325,6 +398,14 @@ def check(binary, directory):
                 if run.returncode or run.stderr or not same:
                     raise AssertionError((case, profile, route, run.returncode, run.stderr, difference))
                 observations += 1
+    return observations
+
+
+def check(binary, directory):
+    profiles = (None, "he", "he-compat", "extended", "he-dtt")
+    observations = check_cases(binary, directory, CASES.items(), profiles)
+    observations += check_cases(binary, directory, inferred_results(), profiles)
+    observations += check_cases(binary, directory, pending_calls(), ("he-dtt",))
     print(f"PASS: {observations} HE call, state and effect observations")
 
 

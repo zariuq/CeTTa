@@ -2240,6 +2240,27 @@ static bool grounded_plain_scalar_truth_common(
     return true;
 }
 
+/* Substitution inside a nonempty ordinary expression preserves its
+ * arity. Two symbols are already complete. In both cases the ordinary
+ * equality operation reads no child, so no lexical scope can escape. */
+bool grounded_try_root_equality(Atom *left, Atom *right, bool *truth) {
+    if (!left || !right || !truth || !grounded_current_language_is_petta() ||
+        grounded_spelling_has_guest_owner(g_builtin_syms.op_eq))
+        return false;
+    if (left->kind == ATOM_SYMBOL && right->kind == ATOM_SYMBOL) {
+        *truth = atom_value_eq(left, right);
+        return true;
+    }
+    if (left->kind != ATOM_EXPR || right->kind != ATOM_EXPR ||
+        (left->expr.len && right->expr.len) ||
+        atom_structural_may_have_list_carrier(left) ||
+        atom_structural_may_have_list_carrier(right) ||
+        atom_structural_has_rational(left) || atom_structural_has_rational(right))
+        return false;
+    *truth = left->expr.len == right->expr.len;
+    return true;
+}
+
 bool grounded_try_plain_scalar_truth(
         Atom *head, Atom **args, uint32_t nargs, bool *truth_out) {
     if (!head || head->kind != ATOM_SYMBOL || !truth_out)

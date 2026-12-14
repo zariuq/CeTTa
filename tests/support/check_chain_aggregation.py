@@ -82,7 +82,10 @@ def main():
                 name, language, expected, actual.stdout, reference.stdout)
             if args.stats and language == "petta":
                 observed = counters(actual)
-                assert observed.get("native-fold-run", 0) > 0, (name, observed)
+                # The constant projection counts paths. The selected
+                # column needs the sum of their values, even at zero rows.
+                assert observed.get("match-path-count-admission", 0) > 0, name
+                assert (observed.get("petta-conjunction-count-fold", 0) > 0) == bool(count), name
                 assert observed.get("native-fold-moments", 0) > 0, (name, observed)
             records.append({"case": name, "language": language,
                             "count": count, "sum": total})
@@ -112,7 +115,7 @@ def main():
         reference = run(binary, "petta", path, True, False)
         assert actual.stdout == reference.stdout, (name, actual.stdout, reference.stdout)
         if args.stats and declined:
-            assert "runtime-counter native-fold-declined " in actual.stderr, (name, actual.stderr)
+            assert counters(actual).get("native-fold-declined", 0) > 0, name
         if name == "caller-binding":
             assert actual.stdout == "0\n", actual.stdout
         if name == "template-effects":
@@ -132,8 +135,9 @@ def main():
             "!(count-key 0)\n!(count-key 1)\n", "(answer 16)\n(answer 0)\n", "path"),
         "count-bound-separator": (
             f"!(let $k1 0 (answer {count}))\n", "(answer 16)\n", "relational"),
+        # A closed list can rule out every row. No weight is then published.
         "count-bound-list": (
-            f"!(let $k0 (cons 0 ()) (answer {count}))\n", "(answer 0)\n", "ordinary"),
+            f"!(let $k0 (cons 0 ()) (answer {count}))\n", "(answer 0)\n", "empty-path"),
         "count-empty-template": (
             f"!(answer (size-atom (collapse (match &self {query} (empty)))))\n",
             "(answer 0)\n", "ordinary"),
@@ -156,8 +160,8 @@ def main():
         if args.stats:
             observed = counters(actual)
             expected_routes = {
-                "petta-conjunction-count-fold": route != "ordinary",
-                "match-path-count-admission": route == "path",
+                "petta-conjunction-count-fold": route in ("path", "relational"),
+                "match-path-count-admission": route in ("path", "empty-path"),
                 "match-relational-count-admission": route == "relational",
             }
             for counter, admitted in expected_routes.items():

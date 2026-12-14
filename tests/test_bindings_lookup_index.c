@@ -7,6 +7,7 @@
 #include "tests/test_runtime_stats_stubs.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -2716,6 +2717,397 @@ static void test_saved_binding_value_lifetime(void) {
     CHECK(binding_is_int(&recaptured_version, saved_id, 17),
           "recaptured image survives release of every ancestor and capsule arena");
     bindings_free(&recaptured_version);
+}
+
+static void test_epoch_fold_outer_single_var_negative_controls(Arena *arena) {
+    CETTA_FRAME_IDENTITY_SCOPE(identities);
+    Atom *box_sym = atom_symbol(arena, "Box");
+    Atom *wrap_sym = atom_symbol(arena, "Wrap");
+    Atom *pair_sym = atom_symbol(arena, "Pair");
+
+    /* 1. Alias chains in both directions: outer single-variable subtree
+     * (Wrap $u) or (Wrap $v) whose variable is bound only via an alias chain
+     * must still be substituted during epoch folds (both direct epoch_then_all
+     * and dense activation_view_then_all). */
+    {
+        CettaFrameIdentity epoch = cetta_frame_identity_scope_fresh(&identities);
+        Atom *u = atom_var_with_id(arena, "alias-u", fresh_var_id());
+        Atom *v = atom_var_with_id(arena, "alias-v", fresh_var_id());
+        Atom *p = atom_var_with_id(arena, "alias-p", var_id_from_base(UINT64_C(8101)));
+        VarId p_ids[1] = {p->var_id};
+        Atom *p_vars[1] = {p};
+        Atom *wrap_u = atom_expr2(arena, wrap_sym, u);
+        Atom *wrap_v = atom_expr2(arena, wrap_sym, v);
+        Atom *box_p = atom_expr2(arena, box_sym, p);
+        Atom *p_ep = atom_var_with_id(arena, "alias-p", var_epoch_id(p->var_id, epoch));
+        CHECK(var_id_eq(atom_single_variable_id(wrap_u), u->var_id) &&
+                  var_id_eq(atom_single_variable_id(wrap_v), v->var_id),
+              "alias negative controls construct single-variable outer subtrees");
+
+        /* Forward ground chain: u -> v -> 42. */
+        BindingsBuilder fwd;
+        BindingsActivationView fwd_view;
+        bindings_activation_view_init(&fwd_view);
+        CHECK(bindings_builder_init(&fwd, NULL) &&
+                  bindings_builder_add_var_fresh(&fwd, u, v) &&
+                  bindings_builder_add_var_fresh(&fwd, v, atom_int(arena, 42)),
+              "forward alias chain initializes");
+        uint32_t first_fwd = fwd.current.len;
+        CHECK(bindings_activation_view_prepare(&fwd_view, &fwd, p_ids, p_vars, 1u, epoch, first_fwd) &&
+                  bindings_builder_add_var_fresh(&fwd, p_ep, wrap_u),
+              "forward alias epoch slot binds outer subtree");
+        Atom *res_fwd = bindings_apply_epoch_then_all(
+            &fwd.current, arena, box_p, epoch, first_fwd);
+        Atom *res_fwd_view = bindings_apply_activation_view_then_all(
+            &fwd.current, arena, box_p, &fwd_view);
+        Atom *exp_fwd = atom_expr2(arena, box_sym, atom_expr2(arena, wrap_sym, atom_int(arena, 42)));
+        CHECK(res_fwd && atom_eq(res_fwd, exp_fwd) &&
+                  res_fwd_view && atom_eq(res_fwd_view, exp_fwd),
+              "epoch fold substitutes outer single-variable subtree through forward ground alias chain");
+        bindings_activation_view_free(&fwd_view);
+        bindings_builder_free(&fwd);
+
+        /* Reverse ground chain: v -> u -> 99. */
+        BindingsBuilder rev;
+        BindingsActivationView rev_view;
+        bindings_activation_view_init(&rev_view);
+        CHECK(bindings_builder_init(&rev, NULL) &&
+                  bindings_builder_add_var_fresh(&rev, v, u) &&
+                  bindings_builder_add_var_fresh(&rev, u, atom_int(arena, 99)),
+              "reverse alias chain initializes");
+        uint32_t first_rev = rev.current.len;
+        CHECK(bindings_activation_view_prepare(&rev_view, &rev, p_ids, p_vars, 1u, epoch, first_rev) &&
+                  bindings_builder_add_var_fresh(&rev, p_ep, wrap_v),
+              "reverse alias epoch slot binds outer subtree");
+        Atom *res_rev = bindings_apply_epoch_then_all(
+            &rev.current, arena, box_p, epoch, first_rev);
+        Atom *res_rev_view = bindings_apply_activation_view_then_all(
+            &rev.current, arena, box_p, &rev_view);
+        Atom *exp_rev = atom_expr2(arena, box_sym, atom_expr2(arena, wrap_sym, atom_int(arena, 99)));
+        CHECK(res_rev && atom_eq(res_rev, exp_rev) &&
+                  res_rev_view && atom_eq(res_rev_view, exp_rev),
+              "epoch fold substitutes outer single-variable subtree through reverse ground alias chain");
+        bindings_activation_view_free(&rev_view);
+        bindings_builder_free(&rev);
+
+        /* Unbound alias tails in both directions: u -> v (v unbound) and v -> u (u unbound). */
+        BindingsBuilder open_fwd;
+        BindingsActivationView open_fwd_view;
+        bindings_activation_view_init(&open_fwd_view);
+        CHECK(bindings_builder_init(&open_fwd, NULL) &&
+                  bindings_builder_add_var_fresh(&open_fwd, u, v),
+              "open forward alias chain initializes");
+        uint32_t first_open_fwd = open_fwd.current.len;
+        CHECK(bindings_activation_view_prepare(&open_fwd_view, &open_fwd, p_ids, p_vars, 1u, epoch, first_open_fwd) &&
+                  bindings_builder_add_var_fresh(&open_fwd, p_ep, wrap_u),
+              "open forward alias epoch slot binds outer subtree");
+        Atom *res_open_fwd = bindings_apply_epoch_then_all(
+            &open_fwd.current, arena, box_p, epoch, first_open_fwd);
+        Atom *res_open_fwd_view = bindings_apply_activation_view_then_all(
+            &open_fwd.current, arena, box_p, &open_fwd_view);
+        Atom *exp_open_fwd = atom_expr2(arena, box_sym, wrap_v);
+        CHECK(res_open_fwd && atom_eq(res_open_fwd, exp_open_fwd) &&
+                  res_open_fwd_view && atom_eq(res_open_fwd_view, exp_open_fwd),
+              "epoch fold substitutes outer single-variable subtree through forward unbound alias");
+        bindings_activation_view_free(&open_fwd_view);
+        bindings_builder_free(&open_fwd);
+
+        BindingsBuilder open_rev;
+        BindingsActivationView open_rev_view;
+        bindings_activation_view_init(&open_rev_view);
+        CHECK(bindings_builder_init(&open_rev, NULL) &&
+                  bindings_builder_add_var_fresh(&open_rev, v, u),
+              "open reverse alias chain initializes");
+        uint32_t first_open_rev = open_rev.current.len;
+        CHECK(bindings_activation_view_prepare(&open_rev_view, &open_rev, p_ids, p_vars, 1u, epoch, first_open_rev) &&
+                  bindings_builder_add_var_fresh(&open_rev, p_ep, wrap_v),
+              "open reverse alias epoch slot binds outer subtree");
+        Atom *res_open_rev = bindings_apply_epoch_then_all(
+            &open_rev.current, arena, box_p, epoch, first_open_rev);
+        Atom *res_open_rev_view = bindings_apply_activation_view_then_all(
+            &open_rev.current, arena, box_p, &open_rev_view);
+        Atom *exp_open_rev = atom_expr2(arena, box_sym, wrap_u);
+        CHECK(res_open_rev && atom_eq(res_open_rev, exp_open_rev) &&
+                  res_open_rev_view && atom_eq(res_open_rev_view, exp_open_rev),
+              "epoch fold substitutes outer single-variable subtree through reverse unbound alias");
+        bindings_activation_view_free(&open_rev_view);
+        bindings_builder_free(&open_rev);
+    }
+
+    /* 2. Exclusive frame external writes in both directions: outer single-variable
+     * subtree (Wrap $u) where $u is unbound in builder.current and bound ONLY
+     * inside an exclusive activation frame must still be substituted. */
+    {
+        CettaFrameIdentity epoch = cetta_frame_identity_scope_fresh(&identities);
+        Atom *p = atom_var_with_id(arena, "excl-p", var_id_from_base(UINT64_C(8201)));
+        Atom *q = atom_var_with_id(arena, "excl-q", var_id_from_base(UINT64_C(8202)));
+        VarId schema_ids[2] = {p->var_id, q->var_id};
+        Atom *schema_vars[2] = {p, q};
+        BindingsFrameSchema *schema = bindings_frame_schema_new_presented(
+            schema_ids, schema_vars, 2u);
+        BindingsExclusiveFrame *frame = bindings_exclusive_frame_new();
+        Atom *box_p = atom_expr2(arena, box_sym, p);
+        CHECK(schema && frame, "exclusive frame negative-control fixtures allocate");
+
+        /* Forward direction: query (Pair (Wrap $u) $u) vs pattern (Pair $p 55). */
+        if (schema && frame) {
+            Atom *u = atom_var_with_id(arena, "excl-u-fwd", fresh_var_id());
+            Atom *wrap_u = atom_expr2(arena, wrap_sym, u);
+            Atom *query = atom_expr3(arena, pair_sym, wrap_u, u);
+            Atom *pattern = atom_expr3(arena, pair_sym, p, atom_int(arena, 55));
+            BindingsBuilder bb;
+            bool ok = bindings_builder_init(&bb, NULL) &&
+                bindings_exclusive_frame_begin_fresh(frame, schema, epoch) &&
+                match_atoms_epoch_builder_rule_local_in_exclusive_frame(
+                    query, pattern, BINDING_VALUE_CONTEXTUAL_PERSISTENT,
+                    NULL, &bb, arena, epoch, frame, false);
+            CHECK(ok && !bindings_lookup_value_id(&bb.current, u->var_id).skeleton &&
+                      bindings_exclusive_frame_has_external_writes(frame),
+                  "forward exclusive match binds outer variable only inside exclusive frame");
+            Atom *res = ok ? bindings_apply_exclusive_frame_then_all(&bb, arena, box_p, frame) : NULL;
+            Atom *exp = atom_expr2(arena, box_sym, atom_expr2(arena, wrap_sym, atom_int(arena, 55)));
+            CHECK(res && atom_eq(res, exp),
+                  "exclusive-frame epoch fold substitutes forward outer single-variable subtree");
+            bindings_builder_free(&bb);
+        }
+
+        /* Reverse direction: query (Pair $u (Wrap $u)) vs pattern (Pair 66 $p). */
+        if (schema && frame) {
+            Atom *u = atom_var_with_id(arena, "excl-u-rev", fresh_var_id());
+            Atom *wrap_u = atom_expr2(arena, wrap_sym, u);
+            Atom *query = atom_expr3(arena, pair_sym, u, wrap_u);
+            Atom *pattern = atom_expr3(arena, pair_sym, atom_int(arena, 66), p);
+            BindingsBuilder bb;
+            bool ok = bindings_builder_init(&bb, NULL) &&
+                bindings_exclusive_frame_begin_fresh(frame, schema, epoch) &&
+                match_atoms_epoch_builder_rule_local_in_exclusive_frame(
+                    query, pattern, BINDING_VALUE_CONTEXTUAL_PERSISTENT,
+                    NULL, &bb, arena, epoch, frame, false);
+            CHECK(ok && !bindings_lookup_value_id(&bb.current, u->var_id).skeleton &&
+                      bindings_exclusive_frame_has_external_writes(frame),
+                  "reverse exclusive match binds outer variable only inside exclusive frame");
+            Atom *res = ok ? bindings_apply_exclusive_frame_then_all(&bb, arena, box_p, frame) : NULL;
+            Atom *exp = atom_expr2(arena, box_sym, atom_expr2(arena, wrap_sym, atom_int(arena, 66)));
+            CHECK(res && atom_eq(res, exp),
+                  "exclusive-frame epoch fold substitutes reverse outer single-variable subtree");
+            bindings_builder_free(&bb);
+        }
+
+        /* Exclusive frame aliasing outer $u to outer $v (where $v -> 77 in outer bindings), both directions. */
+        if (schema && frame) {
+            Atom *u = atom_var_with_id(arena, "excl-alias-u", fresh_var_id());
+            Atom *v = atom_var_with_id(arena, "excl-alias-v", fresh_var_id());
+            Atom *wrap_u = atom_expr2(arena, wrap_sym, u);
+            Atom *q_fwd = atom_expr3(arena, pair_sym, wrap_u, atom_expr3(arena, pair_sym, u, v));
+            Atom *pat_fwd = atom_expr3(arena, pair_sym, p, atom_expr3(arena, pair_sym, q, q));
+            BindingsBuilder bb1;
+            bool ok1 = bindings_builder_init(&bb1, NULL) &&
+                bindings_builder_add_var_fresh(&bb1, v, atom_int(arena, 77)) &&
+                bindings_exclusive_frame_begin_fresh(frame, schema, epoch) &&
+                match_atoms_epoch_builder_rule_local_in_exclusive_frame(
+                    q_fwd, pat_fwd, BINDING_VALUE_CONTEXTUAL_PERSISTENT,
+                    NULL, &bb1, arena, epoch, frame, false);
+            CHECK(ok1 && !bindings_lookup_value_id(&bb1.current, u->var_id).skeleton &&
+                      bindings_exclusive_frame_has_external_writes(frame),
+                  "forward exclusive-frame alias binds outer variable only inside exclusive frame");
+            Atom *res1 = ok1 ? bindings_apply_exclusive_frame_then_all(&bb1, arena, box_p, frame) : NULL;
+            Atom *exp77 = atom_expr2(arena, box_sym, atom_expr2(arena, wrap_sym, atom_int(arena, 77)));
+            CHECK(res1 && atom_eq(res1, exp77),
+                  "exclusive-frame epoch fold follows forward alias chain into outer bindings");
+            bindings_builder_free(&bb1);
+
+            Atom *q_rev = atom_expr3(arena, pair_sym, atom_expr3(arena, pair_sym, v, u), wrap_u);
+            Atom *pat_rev = atom_expr3(arena, pair_sym, atom_expr3(arena, pair_sym, q, q), p);
+            BindingsBuilder bb2;
+            bool ok2 = bindings_builder_init(&bb2, NULL) &&
+                bindings_builder_add_var_fresh(&bb2, v, atom_int(arena, 77)) &&
+                bindings_exclusive_frame_begin_fresh(frame, schema, epoch) &&
+                match_atoms_epoch_builder_rule_local_in_exclusive_frame(
+                    q_rev, pat_rev, BINDING_VALUE_CONTEXTUAL_PERSISTENT,
+                    NULL, &bb2, arena, epoch, frame, false);
+            CHECK(ok2 && !bindings_lookup_value_id(&bb2.current, u->var_id).skeleton &&
+                      bindings_exclusive_frame_has_external_writes(frame),
+                  "reverse exclusive-frame alias binds outer variable only inside exclusive frame");
+            Atom *res2 = ok2 ? bindings_apply_exclusive_frame_then_all(&bb2, arena, box_p, frame) : NULL;
+            CHECK(res2 && atom_eq(res2, exp77),
+                  "exclusive-frame epoch fold follows reverse alias chain into outer bindings");
+            bindings_builder_free(&bb2);
+        }
+
+        bindings_exclusive_frame_free(frame);
+        bindings_frame_schema_release(schema);
+    }
+}
+
+typedef struct {
+    unsigned worker_index;
+    bool ok;
+} FrameStoragePoolWorkerArg;
+
+static void *frame_storage_pool_worker_fn(void *raw) {
+    FrameStoragePoolWorkerArg *arg = (FrameStoragePoolWorkerArg *)raw;
+    Arena local;
+    arena_init_detached(&local);
+    bool ok = true;
+    VarId ids[10];
+    for (uint32_t i = 0u; i < 10u; i++)
+        ids[i] = var_id_from_base(UINT64_C(1000) + i);
+
+    cetta_bindings_frame_storage_pool_enter();
+    for (uint32_t round = 0u; round < 400u && ok; round++) {
+        CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
+        if (!cetta_frame_identity_acquire(&epoch)) {
+            ok = false;
+            break;
+        }
+        Bindings b;
+        bindings_init(&b);
+        uint32_t n = (round % 9u) + 1u;
+        ok = ok && bindings_register_contextual_frame(&b, ids, n, epoch);
+        /* Every slot in a freshly registered frame reusing a pooled slab must
+         * start unbound with no stale bindings from earlier occupants. */
+        for (uint32_t s = 0u; s < n && ok; s++) {
+            VarId vid = var_epoch_id(ids[s], epoch);
+            ok = ok && bindings_lookup_value_id(&b, vid).skeleton == NULL;
+        }
+        Atom *val = atom_int(&local, (int64_t)(arg->worker_index * 10000u + round));
+        for (uint32_t s = 1u; s < n && ok; s++) {
+            VarId vid = var_epoch_id(ids[s], epoch);
+            ok = ok && bindings_add_id(&b, vid, SYMBOL_ID_NONE, val);
+        }
+        /* Copy-on-write snapshot isolation while reusing pooled slabs:
+         * slot 0 is unbound in `snap` and bound only in `b` after clone. */
+        Bindings snap;
+        bindings_clone(&snap, &b);
+        Atom *val2 = atom_int(&local, (int64_t)(900000u + round));
+        VarId v0 = var_epoch_id(ids[0], epoch);
+        ok = ok && bindings_add_id(&b, v0, SYMBOL_ID_NONE, val2);
+        Atom *got_snap = bindings_lookup_value_id(&snap, v0).skeleton;
+        Atom *got_live = bindings_lookup_value_id(&b, v0).skeleton;
+        ok = ok && got_snap == NULL && got_live && atom_eq(got_live, val2);
+        if (n > 1u) {
+            VarId v1 = var_epoch_id(ids[1], epoch);
+            Atom *s1 = bindings_lookup_value_id(&snap, v1).skeleton;
+            ok = ok && s1 && atom_eq(s1, val);
+        }
+        bindings_free(&b);
+        /* After releasing `b` back to the pool, `snap` remains untouched. */
+        ok = ok && bindings_lookup_value_id(&snap, v0).skeleton == NULL;
+        if (n > 1u) {
+            VarId v1 = var_epoch_id(ids[1], epoch);
+            Atom *s1 = bindings_lookup_value_id(&snap, v1).skeleton;
+            ok = ok && s1 && atom_eq(s1, val);
+        }
+        bindings_free(&snap);
+        cetta_frame_identity_release(epoch);
+    }
+    cetta_bindings_frame_storage_pool_leave();
+    arena_free(&local);
+    bindings_thread_cache_free();
+    arg->ok = ok;
+    return NULL;
+}
+
+static void test_frame_storage_pool_scope_freshness_and_threads(Arena *arena) {
+    VarId small_ids[4] = {
+        var_id_from_base(1u), var_id_from_base(2u),
+        var_id_from_base(3u), var_id_from_base(4u),
+    };
+    VarId wide_ids[72];
+    for (uint32_t i = 0u; i < 72u; i++)
+        wide_ids[i] = var_id_from_base(UINT64_C(1) + i);
+
+    /* Outside an evaluation scope: immediate free, zero leak under ASan/LSan. */
+    CettaFrameIdentity outside_epoch = CETTA_FRAME_IDENTITY_NONE;
+    bool outside_ok = cetta_frame_identity_acquire(&outside_epoch);
+    if (outside_ok) {
+        Bindings b;
+        bindings_init(&b);
+        outside_ok = bindings_register_contextual_frame(&b, small_ids, 2u, outside_epoch) &&
+            bindings_add_id(&b, var_epoch_id(small_ids[0], outside_epoch),
+                            SYMBOL_ID_NONE, atom_int(arena, 42));
+        bindings_free(&b);
+        cetta_frame_identity_release(outside_epoch);
+    }
+    CHECK(outside_ok, "frame storage outside evaluation scope frees cleanly without pooling");
+
+    /* Nested evaluation scope: growth across every size class (4->8->16->32->64->72),
+     * schema merge, rollback, zero stale values on reuse, and bounded burst cap. */
+    cetta_bindings_frame_storage_pool_enter();
+    cetta_bindings_frame_storage_pool_enter();
+    bool reuse_clean = true;
+    for (uint32_t round = 0u; round < 64u && reuse_clean; round++) {
+        CettaFrameIdentity ep = CETTA_FRAME_IDENTITY_NONE;
+        if (!cetta_frame_identity_acquire(&ep)) {
+            reuse_clean = false;
+            break;
+        }
+        Bindings b;
+        bindings_init(&b);
+        /* Start with 1 slot (class 0 = 4), grow across all pooled classes and past cap 64. */
+        reuse_clean = reuse_clean &&
+            bindings_register_contextual_frame(&b, wide_ids, 1u, ep) &&
+            bindings_lookup_value_id(&b, var_epoch_id(wide_ids[0], ep)).skeleton == NULL &&
+            bindings_add_id(&b, var_epoch_id(wide_ids[0], ep), SYMBOL_ID_NONE, atom_int(arena, (int64_t)round)) &&
+            bindings_register_contextual_frame(&b, wide_ids, 6u, ep) &&
+            bindings_lookup_value_id(&b, var_epoch_id(wide_ids[5], ep)).skeleton == NULL &&
+            bindings_add_id(&b, var_epoch_id(wide_ids[5], ep), SYMBOL_ID_NONE, atom_int(arena, (int64_t)round + 100)) &&
+            bindings_register_contextual_frame(&b, wide_ids, 20u, ep) &&
+            bindings_lookup_value_id(&b, var_epoch_id(wide_ids[19], ep)).skeleton == NULL &&
+            bindings_add_id(&b, var_epoch_id(wide_ids[19], ep), SYMBOL_ID_NONE, atom_int(arena, (int64_t)round + 200)) &&
+            bindings_register_contextual_frame(&b, wide_ids, 72u, ep) &&
+            bindings_lookup_value_id(&b, var_epoch_id(wide_ids[71], ep)).skeleton == NULL &&
+            bindings_add_id(&b, var_epoch_id(wide_ids[71], ep), SYMBOL_ID_NONE, atom_int(arena, (int64_t)round + 300));
+        /* Verify earlier slots survived every prefix growth intact. */
+        Atom *a0 = bindings_lookup_value_id(&b, var_epoch_id(wide_ids[0], ep)).skeleton;
+        Atom *a19 = bindings_lookup_value_id(&b, var_epoch_id(wide_ids[19], ep)).skeleton;
+        Atom *a71 = bindings_lookup_value_id(&b, var_epoch_id(wide_ids[71], ep)).skeleton;
+        reuse_clean = reuse_clean && a0 && a19 && a71 &&
+            a0->ground.ival == (int64_t)round &&
+            a19->ground.ival == (int64_t)round + 200 &&
+            a71->ground.ival == (int64_t)round + 300;
+        bindings_free(&b);
+        cetta_frame_identity_release(ep);
+    }
+    CHECK(reuse_clean, "pooled frame slabs preserve values across size-class growth and clear on reuse");
+
+    /* Bounded retention burst: release > 1,500 small slabs simultaneously. */
+    enum { BURST = 1500 };
+    Bindings *burst = calloc(BURST, sizeof(*burst));
+    CettaFrameIdentity *burst_eps = calloc(BURST, sizeof(*burst_eps));
+    bool burst_ok = burst && burst_eps;
+    for (uint32_t i = 0u; i < BURST && burst_ok; i++) {
+        bindings_init(&burst[i]);
+        burst_ok = cetta_frame_identity_acquire(&burst_eps[i]) &&
+            bindings_register_contextual_frame(&burst[i], small_ids, 3u, burst_eps[i]) &&
+            bindings_add_id(&burst[i], var_epoch_id(small_ids[0], burst_eps[i]),
+                            SYMBOL_ID_NONE, atom_int(arena, (int64_t)i));
+    }
+    for (uint32_t i = 0u; i < BURST; i++) {
+        if (burst) bindings_free(&burst[i]);
+        if (burst_eps && !cetta_frame_identity_is_none(burst_eps[i]))
+            cetta_frame_identity_release(burst_eps[i]);
+    }
+    free(burst);
+    free(burst_eps);
+    cetta_bindings_frame_storage_pool_leave(); /* inner leave */
+    cetta_bindings_frame_storage_pool_leave(); /* outermost leave drains all */
+    CHECK(burst_ok, "bounded slab pool survives burst overflow and drains at outermost leave");
+
+    /* Multithreaded isolation: 4 workers concurrently using thread-local pools. */
+    pthread_t workers[4];
+    FrameStoragePoolWorkerArg args[4];
+    for (unsigned w = 0u; w < 4u; w++) {
+        args[w] = (FrameStoragePoolWorkerArg){.worker_index = w, .ok = false};
+        int rc = pthread_create(&workers[w], NULL, frame_storage_pool_worker_fn, &args[w]);
+        CHECK(rc == 0, "spawn frame-storage pool worker thread");
+    }
+    bool all_workers_ok = true;
+    for (unsigned w = 0u; w < 4u; w++) {
+        pthread_join(workers[w], NULL);
+        all_workers_ok = all_workers_ok && args[w].ok;
+    }
+    CHECK(all_workers_ok, "concurrent threads use independent frame-storage pools with zero stale reads");
 }
 
 int main(void) {
@@ -5467,6 +5859,9 @@ int main(void) {
           "fresh identity allocation reaches the boundary then fails closed");
     fresh_var_id_test_reset(1u);
 #endif
+
+    test_epoch_fold_outer_single_var_negative_controls(&arena);
+    test_frame_storage_pool_scope_freshness_and_threads(&arena);
 
     printf("(BindingsLookupIndexSummary %u %u %u)\n",
            passed + failed, passed, failed);
