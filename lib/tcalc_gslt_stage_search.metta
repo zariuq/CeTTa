@@ -118,29 +118,27 @@
 
 (= (gslt:probe-map $mode ($file $name) ($to-file $to-name) (extend $extension) $library $profile)
    (case (gslt:compile-transform-route $file $name $extension $library)
-     (((CompiledRoute (TheoryMap $syntax $judgments) $before $after)
-       (Ok $syntax $judgments $before $after))
+     (((CompiledRoute $map $before $after) (Ok $map $before $after))
       ($bad $bad))))
 
 (= (gslt:probe-map $mode $from $to (interpret $sorts $operators $judgments) $library $profile)
    (case (gslt:check-transform-map-in $mode $from $to $library (interpret $sorts $operators $judgments) $profile)
-     (((TheoryMapWitnesses (MapSource (Interpretation $types $ops $modes) $before $rules $boundary $images)
+     (((TheoryMapWitnesses (MapSource $map $before $rules $boundary $images)
           $after $observer $proofs)
-       (let $heads (gslt:render-operator-images $ops)
-         (case (gslt:bad-in $heads)
-           ((none (Ok (StageMap $types $heads LNil LNil LNil) (Rename $modes) $before $after))
-            ((some $bad) $bad)))))
+       (case (gslt:bad-in (gslt:interp-ops $map))
+         ((none (Ok $map $before $after))
+          ((some $bad) $bad))))
       ($bad $bad))))
 
-(= (gslt:probe-image $map $judgments (Object $sort) $term $program $profile)
+(= (gslt:probe-image $map (Object $sort) $term $program $profile)
    (gslt:carry-probe-point $map $sort $term $program $profile))
 
 ; A query transports one term. An invariant checks all constructors
 ; in its support. Both need the same map and provider evidence.
 (= (gslt:probe-arrow (StagePoint $program $kind $term) $dest $written $library $profile)
    (case (gslt:checked-arrow $program $dest $written $library $profile)
-     (((Ok $map $judgments $target)
-       (gslt:probe-image $map $judgments $kind $term $target $profile))
+     (((Ok $map $target)
+       (gslt:probe-image $map $kind $term $target $profile))
       ($bad $bad))))
 
 (= (gslt:checked-arrow (StageProgram $stage (Presented $source $lang $named) $program)
@@ -149,13 +147,13 @@
      (((Pair (Ok $file $from $relations) (Ok $target-file $to $target-relations))
        (case (gslt:probe-map (gslt:probe-strength (gslt:receipt-fields relations $relations))
                              ($file $from) ($target-file $to) $written $library $profile)
-         (((Ok $map $judgments $before $after)
+         (((Ok $map $before $after)
            (case (gslt:compile-probe-stage $dest $library)
              (((Ok (StageProgram $name (Presented $target $new-lang $new-named) $text))
                (if (and (== $source $before) (== $target $after))
                    (case (gslt:check-providers (gslt:provider-images $map (gslt:receipt-fields relations $relations))
                              (gslt:receipt-fields relations $target-relations) $profile)
-                     (((Ok) (Ok $map $judgments
+                     (((Ok) (Ok $map
                                (StageProgram $name (Presented $target $new-lang $new-named) $text)))
                       ($bad $bad)))
                    (gslt:refused "the compiled map has different stage presentations" ($stage $dest))))
@@ -175,7 +173,7 @@
    (if (== $env relations)
        (Ok (gslt:applied-stage $file $theory $extension relations) (extend $extension))
        (case (gslt:compile-transform-route $file $theory $extension $library)
-         (((CompiledRoute (TheoryMap $map $judgments) $source $target)
+         (((CompiledRoute $map $source $target)
            (let $images (gslt:provider-images $map (gslt:receipt-fields relations $env))
              (case (gslt:bad-in $images)
                ((none (Ok (gslt:applied-stage $file $theory $extension
@@ -581,22 +579,21 @@
           ($other (TransportPending judgment-formation $claim)))))
       (none (gslt:refused "the stage has no such judgment" (car-atom $claim))))))
 
-(= (gslt:claim-image-name (JudgmentMap $modes $families $rules) $index $head $named)
-   (let $target (gslt:stage-judgment-position $modes $index)
-     (case (gslt:bad-in $target)
-       ((none (gslt:get-or (gslt:nth (gslt:judgment-names (gslt:probe-declarations $named)) $target)
-                           (gslt:bad "no receiving judgment at this position" $target)))
-        ((some $bad) $bad)))))
-(= (gslt:claim-image-name (Rename $modes) $index $head $named)
-   (gslt:judgment-target (gslt:get-or (gslt:lookup-type $modes $head) $head)))
+(= (gslt:claim-image-target $judgments $index $head $named)
+   (case $judgments
+     (((Indexed $modes $_ $_)
+       (let $target (gslt:stage-judgment-position $modes $index)
+         (case (gslt:bad-in $target)
+           ((none (gslt:get-or (gslt:nth (gslt:judgment-names (gslt:probe-declarations $named)) $target)
+                               (gslt:bad "no receiving judgment at this position" $target)))
+            ((some $bad) $bad)))))
+      ($entries (gslt:get-or (gslt:lookup-type $entries $head) $head)))))
 
 ; A point and a generic judgment are transported by the same action.
 ; First map the terms and then instantiate the receiving argument list.
-(= (gslt:claim-image $map $judgments $index $head $args $named $ambient $profile)
-   (let* (($name (gslt:claim-image-name $judgments $index $head $named))
-          ($image (case $judgments
-                    (((Rename $entries) (gslt:get-or (gslt:lookup-type $entries $head) $head))
-                     ($ordinary $name))))
+(= (gslt:claim-image $map $index $head $args $named $ambient $profile)
+   (let* (($image (gslt:claim-image-target (gslt:interp-judgments $map) $index $head $named))
+          ($name (gslt:judgment-target $image))
           ($values (gslt:stage-term-arguments $map LNil $ambient $args))
           ($images (gslt:render-image-fields $image $values)))
      (case (gslt:bad-in ($name $images))
@@ -605,10 +602,10 @@
          (case (gslt:normalize-equation-term (cons-atom (parse $name) (gslt:list-to-tuple $images)) $ambient $profile)
            (((Ok $value) (Ok $name $value)) ($bad $bad))))))))
 
-(= (gslt:probe-image $map $judgments (Claim $index) $claim
+(= (gslt:probe-image $map (Claim $index) $claim
                     (StageProgram $stage (Presented $text $lang $named) $program) $profile)
    (let ($head $args) (decons-atom $claim)
-     (case (gslt:claim-image $map $judgments $index (repr $head) (gslt:tuple-list $args) $named 0 $profile)
+     (case (gslt:claim-image $map $index (repr $head) (gslt:tuple-list $args) $named 0 $profile)
        (((Ok $name $value) (gslt:form-judgment-point
            (StageProgram $stage (Presented $text $lang $named) $program) $value $profile))
         ($bad $bad)))))

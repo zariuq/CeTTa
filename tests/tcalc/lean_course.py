@@ -118,6 +118,7 @@ def prelude(stock, binary, program, directory):
     for line in outputs:
         if line.startswith("IMPORTED "):
             env.install(env.encode(json.loads(line[9:])))
+    env.check_quotient(host)
     return env
 
 
@@ -171,6 +172,111 @@ def local_declarations(items):
     return generated, owned | set(local)
 
 
+def constant_references(term):
+    """Names at actual kernel expression occurrences in an encoded call."""
+    pending = [term]
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, tuple) or not node:
+            continue
+        if node[0] in ("e.const", "e.proj"):
+            yield node[1]
+        pending.extend(reversed(node[1:]))
+
+
+def missing_references(env, query):
+    """Return only references to as yet unread declarations."""
+    return list(
+        dict.fromkeys(
+            env.names[n] for n in constant_references(query)
+            if n in env.names and n not in env.constants
+        )
+    )
+
+
+def fetch_imports(stock, env, local, names, tag):
+    """Read exact stock records of names already cited by the active host."""
+    permitted = set()
+    for entry in env.constants.values():
+        permitted.update(constant_references(entry[3]))
+        if entry[0] in ("ci.defnInfo", "ci.thmInfo"):
+            permitted.update(constant_references(entry[4]))
+    for name in names:
+        code = env.by_name.get(name)
+        if name in local or code in env.constants or code not in permitted:
+            raise ValueError(f"{name} is not an unread dependency of this host")
+    script = (HERE / "lean_terms.lean").read_text()
+    arguments = ", ".join(kernel.original_name(name) for name in names)
+    script += f"\nopen Lean in\n#eval TransformReadback.KernelSource.imported [{arguments}]\n"
+    results = stock(tag, script)
+    records = [json.loads(line[9:]) for line in results if line.startswith("IMPORTED ")]
+    if [name_of(entry) for entry in records] != names:
+        raise ValueError("the stock input names changed")
+    for entry in records:
+        if entry[0] in ("ci.recInfo", "ci.quotInfo"):
+            raise ComputationError("source", "pending", f"{name_of(entry)} needs its checked block")
+    for entry in records:
+        env.install(env.encode(entry))
+
+
+def with_imports(stock, env, local, tag, check, hints=()):
+    """Resume a sparse reading with the exact stock declarations it uses."""
+    calls = []
+
+    def extend(names):
+        fetch_imports(stock, env, local, names, f"{tag}-import-{len(calls)}")
+        calls.append(names)
+
+    # A proposal records only which names were needed. The records
+    # always come from stock, at their original structured names.
+    for batch in hints:
+        extend([tuple(name) for name in batch])
+    while True:
+        try:
+            return check(), calls
+        except ComputationError as reason:
+            names = missing_references(env, getattr(reason, "unanswered", ()))
+            if not names:
+                raise
+            # The next attempt constructs a fresh setting. A missing
+            # input never stands for an absent declaration.
+            extend(names)
+
+
+def verify_sparse_lookup(binary, program, base, stock, directory):
+    """Check a lookup used when reducing an imported cancellation proof."""
+    from lean_typed_derivation import EMPTY, TypedDerivation
+
+    script = (HERE / "lean_terms.lean").read_text()
+    script += "\n#eval TransformReadback.KernelSource.before []\n"
+    script += "#eval TransformReadback.KernelSource.imported [`Nat.add_right_cancel]\n"
+    rows = stock("sparse-source", script)
+    [host] = [json.loads(row[5:]) for row in rows if row.startswith("HOST ")]
+    [owner] = [json.loads(row[9:]) for row in rows if row.startswith("IMPORTED ")]
+    assert name_of(owner) == ("Nat", "add_right_cancel")
+    env = deepcopy(base)
+    env.check_quotient(host)
+    env.install(env.encode(owner))
+    name = "Nat", "add_left_cancel"
+    code = env.by_name[name]
+    env.constants = {c: record for c, record in env.constants.items() if c != code}
+    initial = dict(env.constants)
+    states = []
+    x = "e.const", code, ("lvs.nil",)
+
+    def check():
+        states.append(program + "\n" + env.tables(host))
+        run = TypedDerivation(binary, states[-1], kernel.HOST[2], kernel.count(0), 32, 500_000)
+        return run, run.synthesis(EMPTY, x, x)
+
+    (run, proof), calls = with_imports(stock, env, set(), "sparse", check)
+    assert calls == [[name]] and len(states) == 2
+    assert len(env.constants) == len(initial) + 1 and initial.items() <= env.constants.items()
+    assert proof.term[5] == env.constants[code][3]
+    run.graph.submit(binary, states[1], directory / "demand.receipt", proof, 500_000)
+    run.graph.submit(binary, states[0], directory / "demand.refused", proof, 500_000, change=proof.term)
+
+
 def certified_operations(stock, binary, program, env, directory, families):
     """Check all premises at the immutable prelude before checking a chapter."""
     from check_typed_calls import arithmetic
@@ -207,16 +313,7 @@ def certified_operations(stock, binary, program, env, directory, families):
         kernel.record_proof(
             binary, state, directory, label, "Bool", kernel.check_declaration(declaration), kernel.truth(True)
         )
-        kernel.record_proof(
-            binary,
-            state,
-            directory,
-            label + ".infos",
-            "ConstInfos",
-            ("decl.infos", declaration),
-            kernel.sequence("cis", [ci]),
-        )
-        env.install(ci)
+        kernel.publish(binary, state, env, directory, label, declaration, [ci])
         print(label, "admitted with arithmetic disabled", flush=True)
     source = directory / "prelude.tcalc"
     source.write_text(program + "\n" + env.tables(host))
@@ -250,7 +347,14 @@ def readback_times(lines, labels):
 def check_chapter(
     binary, program, base, stock, path, work, search_budget, fuel, operations, typed=False, proposals=None
 ):
-    """Each authored root includes its local helper obligations."""
+    """Each authored root includes its local helper obligations.
+
+    An optional proposal directory has one numbered subdirectory per
+    chapter. A name-codes.json there can permute the chapter's binary
+    name codes. A label's .typed.receipt or .typed.proposal supplies a
+    candidate for replay. Its .comparisons directory and .typed.calls
+    database can guide search when no whole proof is available.
+    """
     number = path.name[:2]
     directory = work / number
     directory.mkdir(exist_ok=True)
@@ -262,6 +366,25 @@ def check_chapter(
     generated, local = local_declarations(items)
     failed, active, replies = {}, set(), []
     routes = {}
+    hint = {}
+    alignment = None
+    if proposals:
+        # A proposed proof can use different binary indices. Only the
+        # indices move. Every declaration still comes from this chapter.
+        order = proposals / number / "name-codes.json"
+        if order.is_file():
+            index = json.loads(order.read_text())
+            env.relabel(index)
+            record = directory / "name-codes.json"
+            if order.resolve() != record.resolve():
+                record.write_text(json.dumps(index, indent=2) + "\n")
+            alignment = digest(record)
+        prior = proposals / number / "claims.json"
+        if prior.is_file():
+            for record in json.loads(prior.read_text()):
+                for key, route in record.get("derivations", {}).items():
+                    if route.get("checked") and route.get("imports"):
+                        hint[key] = route["sha256"], route["imports"]
 
     def algorithm(state, label, decl):
         call = kernel.check_declaration(decl, fuel, operations)
@@ -297,14 +420,17 @@ def check_chapter(
 
     def admission(state, label, decl):
         if proposals:
-            file = proposals / number / (label + ".typed.receipt")
+            target = directory / (label + ".typed.receipt")
+            file = proposals / number / target.name
+            if not file.is_file():
+                file = file.with_suffix(".proposal")
             if file.is_file():
                 from lean_typed_derivation import replay_typed
 
-                receipt = replay_typed(binary, state, decl, operations, file)
+                receipt = replay_typed(binary, state, decl, operations, file, directory=directory)
                 routes[label] = {"admission": "judge.safe", "supplied": True}
-                if file.resolve() != (directory / file.name).resolve():
-                    (directory / file.name).write_text(receipt)
+                if file.resolve() != target.resolve():
+                    target.write_text(receipt)
                 return receipt
         try:
             return algorithm(state, label, decl)
@@ -320,8 +446,18 @@ def check_chapter(
         from lean_typed_derivation import typed_receipt
 
         print(number, label, "trying a typed derivation", routes[label]["bounded"], flush=True)
+        comparisons = calls = None
+        if proposals:
+            calls = proposals / number / (label + ".typed.calls")
+            suggested = proposals / number / (label + ".comparisons")
+            if suggested.is_dir():
+                comparisons = suggested
+                routes[label]["comparisonProposals"] = {
+                    file.name: digest(file) for file in sorted(comparisons.glob("*.receipt"))
+                }
         receipt = typed_receipt(
-            binary, state, decl, operations, fuel, search_budget, directory / (label + ".typed.receipt")
+            binary, state, decl, operations, fuel, search_budget, directory / (label + ".typed.receipt"),
+            comparisons=comparisons, calls=calls,
         )
         routes[label]["admission"] = "judge.safe"
         return receipt
@@ -354,22 +490,28 @@ def check_chapter(
                         raise ComputationError("dependency", "pending", f"missing prior declaration {dep}")
                 ci = env.encode(item["record"])
                 decl = kernel.submitted(ci)
-                state = program + "\n" + env.tables(host, [ci[1]])
-                (directory / (label + ".environment.tcalc")).write_text(state)
-                receipt = admission(state, label, decl)
-                routes.setdefault(label, {"admission": "decl.check"})
-                kernel.record_proof(
-                    binary,
-                    state,
-                    directory,
-                    label + ".infos",
-                    "ConstInfos",
-                    ("decl.infos", decl),
-                    kernel.sequence("cis", [ci]),
-                    search_budget=search_budget,
+                def check():
+                    state = program + "\n" + env.tables(host, [ci[1]])
+                    (directory / (label + ".environment.tcalc")).write_text(state)
+                    return state, admission(state, label, decl)
+
+                imports = ()
+                if label in hint:
+                    target = proposals / number / (label + ".typed.receipt")
+                    if not target.is_file():
+                        target = target.with_suffix(".proposal")
+                    if target.is_file() and digest(target) == hint[label][0]:
+                        imports = hint[label][1]
+                (state, receipt), calls = with_imports(
+                    stock, env, local, f"{number}-{label}", check, imports
                 )
+                routes.setdefault(label, {"admission": "decl.check"})
+                if calls:
+                    routes[label]["imports"] = calls
                 returned = kernel.readback(env, item, receipt, timed=True)
-                env.install(ci)
+                kernel.publish(
+                    binary, state, env, directory, label, decl, [ci], search_budget=search_budget
+                )
             # Retain the checked declaration in Lean syntax. The full
             # receipt remains on disk and need not live for a chapter.
             route = routes[label]
@@ -451,6 +593,8 @@ def check_chapter(
         "chapter": number, "sourceSha256": digest(path), "sourceCheckNs": source_ns,
         "readbackProcessNs": stock_ns,
     }
+    if alignment is not None:
+        summary["nameCodesSha256"] = alignment
     (directory / "chapter.json").write_text(json.dumps(summary, indent=2) + "\n")
     for result in rows:
         for label, route in result["derivations"].items():
@@ -464,6 +608,16 @@ def check_chapter(
             result["stage"] = "readback"
     (directory / "claims.json").write_text(json.dumps(rows, indent=2) + "\n")
     return rows
+
+
+def chapter_files(course, chapters):
+    """Keep the caller's order when several chapters share the same prelude."""
+    paths = sorted(course.glob("[01][0-9]_*.lean"))
+    assert [p.name[:2] for p in paths] == [f"{i:02}" for i in range(1, 17)]
+    if not chapters:
+        return paths
+    by_number = {p.name[:2]: p for p in paths}
+    return [by_number[n] for n in dict.fromkeys(chapters)]
 
 
 def run(
@@ -501,11 +655,7 @@ def run(
         families = LiteralFamilies(module, requested)
         operations = certified_operations(stock, binary, program, base, certificates, families)
     ledger = []
-    paths = sorted(course.glob("[01][0-9]_*.lean"))
-    assert [p.name[:2] for p in paths] == [f"{i:02}" for i in range(1, 17)]
-    for chapter in paths:
-        if chapters and chapter.name[:2] not in chapters:
-            continue
+    for chapter in chapter_files(course, chapters):
         rows = check_chapter(
             binary, program, base, stock, chapter, work, search_budget, fuel, operations, typed, proposals
         )

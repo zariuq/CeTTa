@@ -198,13 +198,12 @@ static bool check_ready(const TcTerms *t, TcTerm term, const bool *bound, const 
 /* The relation a term is met in: its head symbol and length, or PLAN_OPEN
  * when no symbol is fixed at its head (a local, or an expression headed by
  * another term); a term with no items is of the relation (0, 0). */
-static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_t *length) {
+static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_t *length, bool binding_free) {
     TcNode n = term_node(t, term);
     *head = 0;
     *length = 0;
-    /* A beta redex can change the head and the width. The scoped solver
-     * decides the candidates unless an index has an appropriate licence. */
-    if (t->has_binding) { *head = PLAN_OPEN; return; }
+    /* A beta redex in the program can change the head and width. */
+    if (!binding_free) { *head = PLAN_OPEN; return; }
     if (n.kind == TC_LOCAL) { *head = PLAN_OPEN; return; }
     if (n.kind != TC_EXPRESSION || n.length == 0) return;
     if (term_node(t, term_item(t, n.start)).kind != TC_SYMBOL) { *head = PLAN_OPEN; return; }
@@ -344,11 +343,12 @@ static uint32_t planner_search(Planner *pl, uint32_t head, uint32_t length, cons
 
 /* A probe of `term` given the bound locals, among the plan's pending ones:
  * its position.  UINT32_MAX when memory ran out. */
-static uint32_t planner_probe(Planner *pl, const TcTerms *t, TcTerm term, const bool *bound, uint32_t locals) {
+static uint32_t planner_probe(Planner *pl, const TcTerms *t, TcTerm term, const bool *bound, uint32_t locals,
+                              bool binding_free) {
     uint32_t head = 0, length = 0, paths[PLAN_KEYS] = {0}, search = 0, constants = 0, split = 0;
     TcTerm split_key = 0;
     bool joined = false;
-    term_relation(t, term, &head, &length);
+    term_relation(t, term, &head, &length, binding_free);
     if (head != PLAN_OPEN) {
         uint32_t n = term_search(t, term, bound, locals, paths, &constants, &split, &split_key, &joined);
         search = planner_search(pl, head, length, paths, n, constants, split, split_key);
@@ -417,7 +417,7 @@ static uint64_t pattern_rank(const TcTerms *t, const ProgramView *v, const TcSto
     TcTerm pattern = pattern_at(v, r, k);
     uint32_t head = 0, length = 0, paths[PLAN_KEYS] = {0}, keys = 0, rank_class = 3, completes = 0;
     bool joined = false;
-    term_relation(t, pattern, &head, &length);
+    term_relation(t, pattern, &head, &length, v->binding_free);
     if (head == PLAN_OPEN) rank_class = 4;
     else {
         uint32_t constants = 0, split = 0;
@@ -469,7 +469,7 @@ static uint32_t planner_plan(Planner *pl, const TcTerms *t, const ProgramView *v
                 if (rank < best) { best = rank; k = j; }
             }
         }
-        uint32_t probe = planner_probe(pl, t, pattern_at(v, r, k), rp->bound, rp->locals);
+        uint32_t probe = planner_probe(pl, t, pattern_at(v, r, k), rp->bound, rp->locals, v->binding_free);
         if (probe == UINT32_MAX || !planner_op(pl, PLAN_PROBE, k, probe) || !planner_op(pl, PLAN_UNIFY, k, 0))
             return 0;
         rp->met[k] = true;
@@ -515,7 +515,7 @@ static uint32_t planner_rule(Planner *pl, const TcTerms *t, const ProgramView *v
         TcCheck c = check_at(v, r, i);
         if (check_binary(c.kind)) continue;
         pl->pendings = 0;
-        uint32_t p = planner_probe(pl, t, c.left, rp.bound_by, rp.locals);
+        uint32_t p = planner_probe(pl, t, c.left, rp.bound_by, rp.locals, v->binding_free);
         ok = p != UINT32_MAX && (probes[i] = planner_write_probe(pl, p)) != 0;
     }
     if (ok) {   /* the rule's record, its plan offsets filled in as they are written */
@@ -683,13 +683,13 @@ static bool planner_indexes(Planner *pl, const TcTerms *t) {
 
 /* Writes the plans of the program's rules into pl's pool: its header, each
  * rule's plans, the indexes.  False when memory ran out. */
-static bool planner_program(Planner *pl, const TcProgram *p) {
+static bool planner_program(Planner *pl, const TcProgram *p, bool binding_free) {
     /* the rules as the planner reads them: no plans yet */
     ProgramView v = {.rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
                      .check = p->check, .checks = p->checks_len, .name = p->name, .halt = p->halt, .halts = p->halts,
                      .port = p->port, .ports = p->ports, .collection = p->collection, .collections = p->collections,
                      .constructor = p->constructor, .constructors = p->constructors, .cancellation = p->cancellation,
-                     .contextual = p->contextual, .equations = p->equations};
+                     .contextual = p->contextual, .equations = p->equations, .binding_free = binding_free};
     bool ok = planner_word(pl, (uint32_t)p->rules) && planner_word(pl, 0);
     for (size_t r = 0; ok && r < p->rules; r++) ok = planner_word(pl, 0);
     for (uint32_t r = 0; ok && r < p->rules; r++) {
@@ -705,15 +705,17 @@ static bool planner_program(Planner *pl, const TcProgram *p) {
 /* The program's plans, chosen when it is first explored and again when rules
  * were added since.  False when memory ran out (the program then has none). */
 static bool plans_prepare(TcProgram *p) {
-    if (p->plan_len && p->plan && p->plan[0] == p->rules) return true;
+    bool binding_free = !tc_program_has_binding(p);
+    if (p->plan_len && p->plan && p->plan[0] == p->rules && binding_free == p->plan_binding_free) return true;
     Planner pl = {0};
-    if (!planner_program(&pl, p) || !pl.word) { planner_free(&pl); return false; }
+    if (!planner_program(&pl, p, binding_free) || !pl.word) { planner_free(&pl); return false; }
     uint32_t *plan = malloc(pl.words * sizeof *plan);
     if (!plan) { planner_free(&pl); return false; }
     memcpy(plan, pl.word, pl.words * sizeof *plan);
     free(p->plan);
     p->plan = plan;
     p->plan_len = p->plan_cap = pl.words;
+    p->plan_binding_free = binding_free;
     planner_free(&pl);
     return true;
 }

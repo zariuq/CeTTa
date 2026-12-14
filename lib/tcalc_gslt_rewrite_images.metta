@@ -35,8 +35,8 @@
    (let ($head $args) (decons-atom $term)
      (case (gslt:nth (gslt:tuple-list $args) $i)
        (((some $child)
-         (case (Pair $child $tail)
-           (((Pair (lam $body) (LCons 0 $rest))
+         (case (Pair (gslt:binder-form $child) $tail)
+           (((Pair (some (Binder $_ $_ $body)) (LCons 0 $rest))
              (and (gslt:context-body $frames $head $i)
                   (gslt:permitted-place $frames $body $rest)))
             ($term-field
@@ -67,34 +67,33 @@
    (case $term
      (((fvar $_) True)
       ((bvar $_) True)
-      ((apply "$eval" (LCons (fvar $_) $args)) (gslt:context-variables $args))
-      ((apply $f $args) (and (not (== $f "$eval")) (gslt:context-fields $args)))
+      ((apply invoke (LCons (fvar $_) $args)) (gslt:context-variables $args))
+      ((apply $f $args) (and (not (== $f invoke)) (gslt:context-fields $args)))
       ((lambda $_ $body) (gslt:context-field $body))
       ((mlambda $_ $_ $body) (gslt:context-field $body))
       ($active False))))
 
-(= (gslt:context-template $ops $head)
-   (case (gslt:notation-definition $ops $head)
+(= (gslt:context-template $map $head)
+   (case (gslt:lookup-type (gslt:interp-ops $map) $head)
      ((none True)
-      ((some ($names $body)) (gslt:context-field $body)))))
+      ((some (OpTemplate $_ $body $_)) (gslt:context-field $body))
+      ((some $_) True))))
 
 ; Mark the selected slot by a fresh index in its actual scope.
 ; The normal form of the template shows exactly which receiving
 ; positions carry it. A path may duplicate or discard the position.
-(= (gslt:context-image $direction (Interpretation $sorts $ops $judgments)
-     $frames (apply $head $args) $position $kind $profile)
+(= (gslt:context-image $direction $map $frames (apply $head $args) $position $kind $profile)
    (let* (($size (gslt:length $args))
           ($marker (- $size (+ $position 1)))
           ($variables (gslt:tuple-list (gslt:rigid-arguments $size)))
           ($fields (if (== $kind binder)
                      (gslt:replace-equation-port $position (lam (gslt:bound-index-atom (+ $marker 1))) $variables)
                      $variables))
-          ($source (cons-atom $head (gslt:list-to-tuple $fields)))
-          ($map (StageMap $sorts (gslt:render-operator-images $ops) LNil LNil LNil)))
+          ($source (cons-atom $head (gslt:list-to-tuple $fields))))
      (case (gslt:normalize-equation-term (gslt:stage-image $map $source LNil 0 False) $size $profile)
        (((Ok $value)
          (let $places (gslt:equation-hole-paths $value $marker LNil)
-           (and (gslt:context-template $ops $head)
+           (and (gslt:context-template $map $head)
                 (and (or (== $direction ~>*) (== (gslt:length $places) 1))
                      (gslt:permitted-places $frames $value $places)))))
         ($bad False)))))
@@ -211,11 +210,14 @@
    (case $path
      (((scope $sorts $body)
        (case (gslt:raw-step-reading $body) (((some $step) (some (scope $sorts $step))) (none none))))
-      ((lam $body)
-       (case (gslt:raw-step-reading $body) (((some $step) (some (lam $step))) (none none))))
       ((prove $sort $a ~>* $b (witness (prove $step-sort $a ~> $b (witness $edge))))
        (some (step $sort $a $b (witness $edge))))
-      ($other none))))
+      ($other
+       (case (gslt:binder-form $path)
+         (((some (Binder $head $label $body))
+           (case (gslt:raw-step-reading $body)
+             (((some $step) (some (cons-atom $head (cons-atom $step ())))) (none none))))
+          (none none)))))))
 
 (= (gslt:use-proof-image (RuleImagesWithCitations $rules $citations) $id $grade)
    (case (gslt:lookup-type $citations $id)
@@ -229,9 +231,6 @@
       ((scope $sorts $body)
        (case (gslt:map-guard-premise $map $laws $rules LNil $grade $body $profile)
          (((Ok $image) (Ok (scope (gslt:stage-sort $map $sorts) $image))) ($other $other))))
-      ((lam $body)
-       (case (gslt:map-guard-premise $map $laws $rules (LCons lam $binders) $grade $body $profile)
-         (((Ok $image) (Ok (lam $image))) ($other $other))))
       ((step $type $left $right $witness)
        (let $path (gslt:map-path-claim $map $laws $rules (gslt:length $binders)
                      (prove $type $left ~> $right $witness) $profile)
@@ -246,22 +245,27 @@
          (prove $type $left ~>* $right $witness) $profile))
       ((member-at $carrier $index) (gslt:map-guard-member $map (gslt:read-carrier $carrier) $index $profile))
       ($other
-       (let ($head $fields) (decons-atom $proof)
-         (case $head
-           ((each-at
-             (let* ((($carrier $uses) (decons-atom $fields))
-                    ((each $member-grade) $grade)
-                    ($members (gslt:tuple-list $uses)))
-               (case (gslt:map-guard-premises $map $laws $rules $binders
-                        (gslt:replicate (gslt:length $members) $member-grade LNil) $members $profile)
-                 (((Ok $images) (gslt:map-guard-each $map (gslt:read-carrier $carrier) $images $profile))
-                  ($bad $bad)))))
-            ($leaf
-             (let $image (gslt:stage-citation $map $proof $binders)
-               (case (gslt:bad-in $image) (((some $bad) $bad) (none (Ok $image)))))))))))))
+       (case (gslt:binder-form $proof)
+         (((some (Binder $head $label $body))
+           (case (gslt:map-guard-premise $map $laws $rules (LCons $head $binders) $grade $body $profile)
+             (((Ok $image) (Ok (cons-atom $head (cons-atom $image ())))) ($other $other))))
+          (none
+           (let ($head $fields) (decons-atom $proof)
+             (case $head
+               ((each-at
+                 (let* ((($carrier $uses) (decons-atom $fields))
+                        ((each $member-grade) $grade)
+                        ($members (gslt:tuple-list $uses)))
+                   (case (gslt:map-guard-premises $map $laws $rules $binders
+                            (gslt:replicate (gslt:length $members) $member-grade LNil) $members $profile)
+                     (((Ok $images) (gslt:map-guard-each $map (gslt:read-carrier $carrier) $images $profile))
+                      ($bad $bad)))))
+                ($leaf
+                 (let $image (gslt:stage-citation $map $proof $binders)
+                   (case (gslt:bad-in $image) (((some $bad) $bad) (none (Ok $image))))))))))))))))
 
 (= (gslt:fill-guarded-path $use $current $target $from $to $ambient $depth LNil)
-   (if (== $current $target) (Ok LNil) (TransportPending guarded-context ($current $target))))
+   (if (gslt:alpha-eq $current $target) (Ok LNil) (TransportPending guarded-context ($current $target))))
 (= (gslt:fill-guarded-path (GuardUse $rule $action $inverse $premises) $current $target $from $to $ambient
      $depth (LCons $place $rest))
    (case (Pair (gslt:equation-place $current $place $ambient LNil)
@@ -321,7 +325,7 @@
    (gslt:place-path-witness $law $frames $place $before $after $from $to $witness))
 
 (= (gslt:fill-rewrite-image $law $current $target $from $to $ambient LNil $profile)
-   (if (== $current $target) (Ok LNil) (TransportPending rewrite-context ($current $target))))
+   (if (gslt:alpha-eq $current $target) (Ok LNil) (TransportPending rewrite-context ($current $target))))
 (= (gslt:fill-rewrite-image $law $current $target $from $to $ambient (LCons $place $rest) $profile)
    (case (Pair (gslt:equation-place $current $place $ambient LNil) (gslt:equation-place $target $place $ambient LNil))
      (((Pair (EquationPlace $before $depth $frames) (EquationPlace $after $depth $unused))
@@ -438,7 +442,7 @@
       ($other
        (case (gslt:carry-equation-edge $map $laws $rules $source $before $after $from $ambient $edge $profile)
          (((Ok $edges)
-           (PathPart $from (if (== $before $after) LNil
+           (PathPart $from (if (gslt:alpha-eq $before $after) LNil
                (LCons (prove $from $before = $after (cons-atom witness (gslt:list-to-tuple $edges))) LNil))))
           ($other $other)))))))
 
@@ -469,22 +473,27 @@
          (gslt:carry-step-path $map $laws $rules $source $a $from $to $ambient
            (gslt:receipt-fields witness $witness) $profile))))
 
-(= (gslt:map-path-claim $map $laws $rules $ambient (scope $sorts $body) $profile)
-   (case (gslt:map-path-claim $map $laws $rules $ambient $body $profile)
-     (((Ok $image) (Ok (scope (gslt:stage-sort $map $sorts) $image))) ($other $other))))
-(= (gslt:map-path-claim $map $laws $rules $ambient (lam $body) $profile)
-   (case (gslt:map-path-claim $map $laws $rules (+ $ambient 1) $body $profile)
-     (((Ok $image) (Ok (lam $image))) ($other $other))))
-(= (gslt:map-path-claim $map $laws $rules $ambient (prove $sort $source $direction $target $witness) $profile)
-   (let* (($type (gslt:stage-sort $map $sort))
-          ($before (gslt:normalize-equation-term (gslt:stage-image $map $source LNil 0 False) $ambient $profile))
-          ($after (gslt:normalize-equation-term (gslt:stage-image $map $target LNil 0 False) $ambient $profile)))
-     (case (Pair $before $after)
-       (((Pair (Ok $a) (Ok $b))
-         (case (gslt:map-path-body $map $laws $rules $source $a $type $ambient $direction $witness $profile)
-           (((Ok $segments) (Ok (prove $type $a ~>* $b (cons-atom witness (gslt:list-to-tuple $segments)))))
-            ($other $other))))
-        ($other (TransportPending path-endpoints $other))))))
+(= (gslt:map-path-claim $map $laws $rules $ambient $claim $profile)
+   (case $claim
+     (((scope $sorts $body)
+       (case (gslt:map-path-claim $map $laws $rules $ambient $body $profile)
+         (((Ok $image) (Ok (scope (gslt:stage-sort $map $sorts) $image))) ($other $other))))
+      ((prove $sort $source $direction $target $witness)
+       (let* (($type (gslt:stage-sort $map $sort))
+              ($before (gslt:normalize-equation-term (gslt:stage-image $map $source LNil 0 False) $ambient $profile))
+              ($after (gslt:normalize-equation-term (gslt:stage-image $map $target LNil 0 False) $ambient $profile)))
+         (case (Pair $before $after)
+           (((Pair (Ok $a) (Ok $b))
+             (case (gslt:map-path-body $map $laws $rules $source $a $type $ambient $direction $witness $profile)
+               (((Ok $segments) (Ok (prove $type $a ~>* $b (cons-atom witness (gslt:list-to-tuple $segments)))))
+                ($other $other))))
+            ($other (TransportPending path-endpoints $other))))))
+      ($other
+       (case (gslt:binder-form $claim)
+         (((some (Binder $head $label $body))
+           (case (gslt:map-path-claim $map $laws $rules (+ $ambient 1) $body $profile)
+             (((Ok $image) (Ok (cons-atom $head (cons-atom $image ())))) ($other $other))))
+          (none (TransportPending path-claim $claim))))))))
 
 ; An exact premise accepts an image with one proper segment. Its equation
 ; segments become part of the one-step witness.
@@ -494,16 +503,21 @@
      (PathActions (+ $count (if (== $op ~>) 1 0))
        (gslt:append (gslt:receipt-fields witness $witness) $tail))))
 
-(= (gslt:one-step-image (scope $sorts $body))
-   (case (gslt:one-step-image $body)
-     (((Ok $image) (Ok (scope $sorts $image))) ($other $other))))
-(= (gslt:one-step-image (lam $body))
-   (case (gslt:one-step-image $body)
-     (((Ok $image) (Ok (lam $image))) ($other $other))))
-(= (gslt:one-step-image (prove $sort $a ~>* $b $witness))
-   (case (gslt:path-actions (gslt:receipt-fields witness $witness))
-     (((PathActions 1 $edges) (Ok (prove $sort $a ~> $b (cons-atom witness (gslt:list-to-tuple $edges)))))
-      ((PathActions $count $edges) (TransportPending proper-step-image ($a $b $count))))))
+(= (gslt:one-step-image $claim)
+   (case $claim
+     (((scope $sorts $body)
+       (case (gslt:one-step-image $body)
+         (((Ok $image) (Ok (scope $sorts $image))) ($other $other))))
+      ((prove $sort $a ~>* $b $witness)
+       (case (gslt:path-actions (gslt:receipt-fields witness $witness))
+         (((PathActions 1 $edges) (Ok (prove $sort $a ~> $b (cons-atom witness (gslt:list-to-tuple $edges)))))
+          ((PathActions $count $edges) (TransportPending proper-step-image ($a $b $count))))))
+      ($other
+       (case (gslt:binder-form $claim)
+         (((some (Binder $head $label $body))
+           (case (gslt:one-step-image $body)
+             (((Ok $image) (Ok (cons-atom $head (cons-atom $image ())))) ($other $other))))
+          (none (TransportPending proper-step-image $claim))))))))
 
 (= (gslt:with-relation-providers $program LNil) (Ok $program))
 (= (gslt:with-relation-providers $program (LCons $decl $rest))
@@ -533,15 +547,14 @@
      (gslt:transport-computation-in path $map $body $source-relations $target-relations $profile)))
 
 (= (gslt:transport-computation-in $kind
-     (TheoryMapWitnesses (MapSource (Interpretation $sorts $ops $judgments) $source $inferences $boundary
+     (TheoryMapWitnesses (MapSource $map $source $inferences $boundary
                          (ComputationImages $laws $renames $source-modes $target-modes (RewriteImages $mode $rules)))
                          $target $observer $proofs) $claim $source-relations $target-relations $profile)
    (let $premises (Pair (gslt:relation-environment $source $source-relations)
                          (gslt:relation-environment $target $target-relations))
      (case $premises
        (((Pair (Ok $before) (Ok $after))
-         (gslt:carry-computation-receipt $kind (StageMap $sorts (gslt:render-operator-images $ops) LNil LNil LNil)
-           $laws $rules $before $after $claim $profile))
+         (gslt:carry-computation-receipt $kind $map $laws $rules $before $after $claim $profile))
         ((Pair (gslt:bad $why $detail) $other) (gslt:refused $why $detail))
         ((Pair $first (gslt:bad $why $detail)) (gslt:refused $why $detail))))))
 

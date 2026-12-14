@@ -104,7 +104,7 @@ static TcStoreStatus offer_answer(TcTerms *terms, PartCursor *read, TcTerm goal,
         if (!*remaining) { status = TC_STORE_INTERRUPTED; break; }
         --*remaining;
         for (uint32_t i = 3; i < width; ++i) shown[i] = fields[i].values[fields[i].index];
-        TcPremiseAnswer result = {.statement = tc_expression(terms, shown, width)};
+        TcPremiseAnswer result = {.statement = tc_expression(terms, shown, width), .height = answer.height};
         if (store->witness) {
             result.proof = listed_citation(terms, store, answer.proof, fields + 3, width - 3);
             if (!result.proof) { status = TC_STORE_NO_MEMORY; break; }
@@ -151,7 +151,7 @@ static TcStoreStatus listed_steps(TcTerms *terms, PartCursor *read, TcTerm goal,
             if (!*remaining) { status = TC_STORE_INTERRUPTED; goto done; }
             --*remaining;
             TcPremiseAnswer raw = provided ? *provided :
-                tc_premise_answer(terms, store->table, request, j, scope.open);
+                tc_premise_answer(terms, store->table, request, j, scope.open, tc_spelling(terms, redex));
             if (!raw.statement) { status = TC_STORE_NO_MEMORY; goto done; }
             TcTerm from, to;
             if (!tc_decode_endpoint_sorts(terms, tc_item(terms, raw.statement, 1), &from, &to) || from != sort)
@@ -166,7 +166,7 @@ static TcStoreStatus listed_steps(TcTerms *terms, PartCursor *read, TcTerm goal,
                 --*remaining;
                 TcTerm parts[] = {tc_item(terms, goal, 0), tc_item(terms, raw.statement, 1), input,
                                   choices[1].values[choices[1].index]};
-                TcPremiseAnswer result = {.statement = tc_expression(terms, parts, 4)};
+                TcPremiseAnswer result = {.statement = tc_expression(terms, parts, 4), .height = raw.height};
                 if (store->witness) {
                     result.proof = listed_citation(terms, store, raw.proof, choices, 2);
                     if (!result.proof) { status = TC_STORE_NO_MEMORY; goto done; }

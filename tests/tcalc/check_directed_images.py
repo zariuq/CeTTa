@@ -71,6 +71,9 @@ def main():
 !(let (Transported $path) (mapped (parse {json.dumps(under)}))
    (gslt:transport-theory-path (mapping "Target" "Target" (operators)) $path "budget=6000"))
 !(let (Transported $path) (mapped (parse {json.dumps(under)}))
+   (let (Transported $again) (gslt:transport-theory-path (mapping "Target" "Target" (operators)) $path "budget=6000")
+     (alpha-equal (gslt:alpha-eq $path $again))))
+!(let (Transported $path) (mapped (parse {json.dumps(under)}))
    (gslt:transport-transform-proof
      (gslt:compile-transform-route {module_path} "Target" "ExtendTarget" LNil) $path "budget=6000"))
 !(mapping "Source" "First" (interpretation))
@@ -78,6 +81,8 @@ def main():
      (interpret (sorts) (operators) (judgments)) "budget=6000")
 ''')
     readings = run(binary, driver).splitlines()[1:]
+    assert len(readings) == 10 and readings[6] == "(alpha-equal true)", readings
+    readings = readings[:6] + readings[7:]
     assert len(readings) == 9 and all(line.startswith("(Transported ") for line in readings[:-2]), readings
     assert readings[-2:] == ['(gslt:refused "the target cannot derive a path for the rewrite" "Advance")',
                              '(gslt:refused "the target cannot derive one step for the rewrite" "Compute")'], readings[-2:]
@@ -87,11 +92,12 @@ def main():
     assert root_image == path_image, (root_image, path_image)
     assert root_image.count("(rewrite ") == 2 and '(forward "Unmark"' in root_image, root_image
     assert re.findall(r"\(at ([\d ]+)\)", scoped) == ["0 0 0", "0 0 0", "0 0 1", "0 0 1"], scoped
-    assert scoped == twice, (scoped, twice)
+    assert re.findall(r"\(at ([\d ]+)\)", twice) == ["0 0 0", "0 0 0", "0 0 1", "0 0 1"], twice
     assert later.count("(rewrite ") == 4 and '"FirstValue"' in later and '(prove "Value"' in later, later
     assert hidden == '(prove "Term" ("Seed") ~>* ("Seed") (witness))', hidden
     assert '(prove (sorts "Entry" "State")' in hetero and '(prove (sorts "State" "Answer")' in hetero, hetero
     for label, proof, program in (("root-image", root_image, target), ("scoped-image", scoped, target),
+                                  ("twice-image", twice, target),
                                   ("reflexive-image", hidden, target), ("typed-image", hetero, typed_target),
                                   ("extended-image", later, extended)):
         _, trace = query(binary, work, label, program, f"(read-proof {proof})")

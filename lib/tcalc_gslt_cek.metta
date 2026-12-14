@@ -518,10 +518,11 @@
    (if (and (== (get-metatype $decl) Expression) (not (== $decl ())))
        (let ($head $tail) (decons-atom $decl)
          (if (== $head evaluation)
-             (case $lang
-               (((language $name $types $grules $eqs $rules)
-                 (case (cek:check-declarations $lang $rules)
-                   (((Ok ok) (cek:evaluation $lang (gslt:tuple-list $tail) $authored)) ($bad $bad))))))
+             (let $unwrapped (gslt:unwrap-language $lang)
+               (case $unwrapped
+                 (((language $name $types $grules $eqs $rules)
+                   (case (cek:check-declarations $unwrapped $rules)
+                     (((Ok ok) (cek:evaluation $unwrapped (gslt:tuple-list $tail) $authored)) ($bad $bad)))))))
              (cek:refused "CEK lowering expects an (evaluation ...) declaration" $decl)))
        (cek:refused "CEK lowering expects an (evaluation ...) declaration" $decl)))
 
@@ -699,14 +700,15 @@
    (if (cek:member $v $excluded) (cek:except $rest $excluded) (LCons $v (cek:except $rest $excluded))))
 
 (= (cek:install-roots $lang $eval $heads)
-   (case $lang
-     (((language $n $sorts $gs $eqs $rs)
-       (case (cek:first-dup (cek:labels $gs) LNil)
-         (((some $h) (cek:refused "duplicate constructor in value-root grammar" $h))
-          (none (case (cek:first-dup (cek:rule-names $rs) LNil)
-            (((some $label) (cek:refused "duplicate source rule identity" $label))
-             (none (case (cek:root-preserving $rs $gs $heads (not (== (cek:premise-heads $rs $heads) LNil)))
-               (((Ok ok) (cek:install-checked-roots $lang $eval $heads)) ($bad $bad)))))))))))))
+   (let $unwrapped (gslt:unwrap-language $lang)
+     (case $unwrapped
+       (((language $n $sorts $gs $eqs $rs)
+         (case (cek:first-dup (cek:labels $gs) LNil)
+           (((some $h) (cek:refused "duplicate constructor in value-root grammar" $h))
+            (none (case (cek:first-dup (cek:rule-names $rs) LNil)
+              (((some $label) (cek:refused "duplicate source rule identity" $label))
+               (none (case (cek:root-preserving $rs $gs $heads (not (== (cek:premise-heads $rs $heads) LNil)))
+                 (((Ok ok) (cek:install-checked-roots $unwrapped $eval $heads)) ($bad $bad))))))))))))))
 
 (= (cek:install-checked-roots (language $name $sorts $gs $eqs $rs) $eval $heads)
    (if (not (gslt:equation-free (language $name $sorts $gs $eqs $rs)))
@@ -775,7 +777,7 @@
          (((Prepared $read $text) (Prepared $read (format-args "{}\n{}" ($text (gslt:rules-text $service)))))
           ($bad $bad))))
       ((control cek $stateSort $active (constructor-input $grammar $live))
-       (let $term (gslt:read-term (gslt:pattern-reader) $lang $start)
+       (let $term (gslt:read-unwrapped-term (gslt:pattern-reader) $lang $start)
          (if (== (cek:root-sorted $term $sort $grammar LNil) True)
              (cek:prepare-control $obs $lang (control cek $stateSort $active) $sort $start)
              (cek:refused "a value-root query requires a closed constructor input at the requested sort" ($sort $start)))))

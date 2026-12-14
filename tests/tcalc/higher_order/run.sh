@@ -4,9 +4,12 @@ test "$#" -eq 1 || test "$#" -eq 2
 cetta=$1
 fixtures=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 python3 -B "$fixtures/check_binder_labels.py" "$cetta"
+python3 -B "$fixtures/check_scoped_proofs.py" "$cetta"
+python3 -B "$fixtures/check_displayed_values.py" "$cetta"
+python3 -B "$fixtures/check_displayed_calls.py" "$cetta"
 for source in binders integers undecided; do
     case $source in
-        binders) outcome='(outcome (Answer (pair Right Left)) (Compare (lam ^0) (lam Constant)) (Copied (lam ^0)) Identical Normalized)' ;;
+        binders) outcome='(outcome (Answer (pair Right Left)) (Compare (x. x) (y. Constant)) (Copied (y. y)) Identical Normalized)' ;;
         integers) outcome='(outcome (Answer (Pair -9223372036854775809 99999999999999999999) 9223372036854775808))' ;;
         undecided) outcome='' ;;
     esac
@@ -46,13 +49,13 @@ expected='(queried apart answered)
 test "$(printf '%s\n' "$result" | sed -n '/^(queried /p')" = "$expected"
 printf '%s\n' "$result" | grep -q '(instance 1 ("v" B))'
 result=$("$cetta" --lang tcalc "$fixtures/premises.tcalc")
-printf '%s\n' "$result" | grep -Fxq '(answer reverse (arguments (lam (lam (Pair ^0 ^1)))) (evidence 2))'
+printf '%s\n' "$result" | grep -Fxq '(answer reverse (arguments (x. (y. (Pair y x)))) (evidence 2))'
 printf '%s\n' "$result" | grep -Fxq '(evidence 2 scoped (parents 1))'
 printf '%s\n' "$result" | grep -Fxq '(evidence 1 assumption (parents))'
 printf '%s\n' "$result" | grep -Fxq '(queried leak refused)'
 printf '%s\n' "$result" | grep -Fxq '(queried hidden refused)'
 printf '%s\n' "$result" | grep -Fxq '(answer opened (arguments (Pair Value Constant)) (evidence 1))'
-printf '%s\n' "$result" | grep -Fxq '(answer sibling (arguments (Pair (lam (Pair ^0 Left)) (lam (Pair ^0 Right)))) (evidence 3))'
+printf '%s\n' "$result" | grep -Fxq '(answer sibling (arguments (Pair (x. (Pair x Left)) (y. (Pair y Right)))) (evidence 3))'
 printf '%s\n' "$result" | grep -Fxq '(queried sibling-leak refused)'
 test "$(printf '%s\n' "$result" | grep -c '^(answer ')" -eq 4
 
@@ -63,7 +66,7 @@ expected='(fired submit refused)
 (queried visible answered)
 (fired submit refused)'
 test "$(printf '%s\n' "$result" | grep -E '^\((fired|queried) ')" = "$expected"
-test "$(printf '%s\n' "$result" | grep -c '^(published (Result Key (lam \^0)))$')" -eq 1
+test "$(printf '%s\n' "$result" | grep -Fxc '(published (Result Key (y. y)))')" -eq 1
 result=$("$cetta" --lang tcalc "$fixtures/absence.tcalc")
 expected='(queried finish answered)
 (queried finish refused)
@@ -75,7 +78,7 @@ expected='(queried finish answered)
 (queried excludes answered)
 (queried excludes refused)'
 test "$(printf '%s\n' "$result" | sed -n '/^(queried /p')" = "$expected"
-printf '%s\n' "$result" | grep -Fxq '(answer finish (arguments (lam ^0)) (evidence 1))'
+printf '%s\n' "$result" | grep -Fxq '(answer finish (arguments (a. a)) (evidence 1))'
 printf '%s\n' "$result" | grep -q '(absent 0 reduce (arguments @0) (context))'
 result=$("$cetta" --lang tcalc "$fixtures/returns.tcalc")
 expected='(queried compare answered)
@@ -83,7 +86,7 @@ expected='(queried compare answered)
 (queried compound answered)
 (queried compound refused)'
 test "$(printf '%s\n' "$result" | sed -n '/^(queried /p')" = "$expected"
-printf '%s\n' "$result" | grep -Fxq '(answer compound (arguments (lam (lam (Pair ^0 ^1)))) (evidence 2))'
+printf '%s\n' "$result" | grep -Fxq '(answer compound (arguments (x. (y. (Pair y x)))) (evidence 2))'
 result=$("$cetta" --lang tcalc "$fixtures/readiness.tcalc")
 expected='(queried redex-first answered)
 (queried result-first answered)
@@ -114,7 +117,8 @@ printf '%s\n' "$result" | grep -Eq '^\(evidence 3 each-set \(parents [12] [12]\)
 test "$(printf '%s\n' "$result" | grep -c '^(evidence [0-9][0-9]* select-repeated ')" -eq 4
 printf '%s\n' "$result" | grep -Fxq '(evidence 3 select-repeated (parents) (member-read 0 1 (Many A A) A) (member-read 1 0 (Many A A) A))'
 test "$(printf '%s\n' "$result" | grep -c '^(evidence [0-9][0-9]* select-class ')" -eq 2
-printf '%s\n' "$result" | grep -Fxq '(answer read-under (arguments (lam (Pair ^0 A))) (evidence 1))'
+printf '%s\n' "$result" | grep -Fxq '(answer read-under (arguments (z. (Pair z A))) (evidence 1))'
+printf '%s\n' "$result" | grep -Fxq '(answer read-class (arguments (x. x)) (evidence 1))'
 # An unresolved operand may have an instance. A derivation can offer one,
 # but a negative premise cannot publish on the strength of missing evidence.
 expected='(queried possible undecided)
@@ -153,8 +157,8 @@ test "$(printf '%s\n' "$result" | sed -n '/^(queried /p')" = "$expected"
 test "$(printf '%s\n' "$result" | grep -c '^(answer seeds ')" -eq 2
 test "$(printf '%s\n' "$result" | grep -c '^(evidence [0-9][0-9]* read-seed ')" -eq 3
 printf '%s\n' "$result" | grep -Fxq '(evidence 2 read-pool (parents) (member-read 1 1 (Many A A) A))'
-answers='(answer picked (arguments (lam (lam ^1))) (evidence 2))
-(answer picked (arguments (lam (lam ^0))) (evidence 2))'
+answers='(answer picked (arguments (x. (y. x))) (evidence 2))
+(answer picked (arguments (x. (y. y))) (evidence 2))'
 test "$(printf '%s\n' "$result" | sed -n '/^(answer picked /p')" = "$answers"
 if [ "$#" -eq 2 ]; then
     test "$result" = "$("$2" "$fixtures/borrowed_read.tcalc")"

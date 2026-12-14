@@ -170,8 +170,8 @@ static void check_judgment_slices(void) {
     FILE *out = open_memstream(&whole, &width);
     assert(out && tc_judgments_run_on(declarations.judgments, program, &how, &host, out, stderr) == 0);
     assert(fclose(out) == 0);
-    assert(strstr(whole, "(answer picked (arguments (lam (lam ^1)))") &&
-           strstr(whole, "(answer picked (arguments (lam (lam ^0)))"));
+    assert(strstr(whole, "(answer picked (arguments (x. (y. x)))") &&
+           strstr(whole, "(answer picked (arguments (x. (y. y)))"));
     size_t imports = source.imports;
     const size_t quanta[] = {1, 2, 7};
     size_t expected_work = 0;

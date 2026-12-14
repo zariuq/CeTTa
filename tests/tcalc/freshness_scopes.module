@@ -1,0 +1,103 @@
+Module FreshnessScopes {
+  Theory Base() {
+    Types { Name; Term; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      Var . n:Name |- "var" n : Term;
+      Free . n:Name, p:Term |- "free" n p : Term;
+      Triple . n:Name, p:Term, q:Term |- "triple" n p q : Term;
+      Pair . u:Term, v:Term |- "pair" u v : Term;
+      Lam . ^a.p:[Name -> Term] |- "lam" p : Term;
+      Guard . ^[A,B].p:[Term -> Term -> Term] |- "guard" p : Term;
+      Keep . ^A.p:[Term -> Term] |- "keep" p : Term;
+    }
+  }
+  Theory FreeParams() {
+    Base()
+    Rewrites {
+      DropFree . a:Name, p:Term | a # p |- "Free"(a,p) ~> "Lam"(^a.p);
+      Mixed . a:Name, p:Term, q:Term | a # p
+        |- "Triple"(a,p,"Lam"(^a.q)) ~> "Pair"(p,"Lam"(^a.q));
+    }
+  }
+  Theory Hidden(base:FreeParams) { base }
+  Theory Use() { Hidden(FreeParams()) }
+  Theory Lexical() {
+    Base()
+    Rewrites {
+      Shadow . p:Term | A # "Keep"(^A.p)
+        |- "Guard"(^[A,B]."Pair"(p,"Pair"(A,B))) ~> "Guard"(^[A,B].p);
+      Quoted . p:Term | A # "Pair"(p,"A"())
+        |- "Guard"(^[A,B]."Pair"(p,A)) ~> "Keep"(^B.p);
+      Partial . p:Term, q:Term | A # "Pair"(p,"Keep"(^A.q))
+        |- "Guard"(^[A,B]."Pair"("Pair"(p,q),B)) ~> "Guard"(^[A,B]."Pair"(q,p));
+    }
+  }
+  Theory LiteralBase() {
+    Base()
+    Types { Bag; }
+    Terms {
+      Ok . |- "ok" : Term;
+      Check . p:Term |- "check" p : Term;
+      Cases . p:Term, q:Term |- "cases" p q : Term;
+      Test . p:Term |- "test" p : Term;
+      Other . p:Term, q:Term |- "other" p q : Term;
+      Batch . p:Term, items:Bag |- "batch" p items : Term;
+      Many . items:HashBag(Term) |- "{" items sep(",") "}" : Bag;
+    }
+  }
+  Theory Literals() {
+    LiteralBase()
+    Rewrites {
+      Sibling . p:Term, q:Term | a # p |- "Pair"(p,"Lam"(^a.q)) ~> "Ok";
+      OutputOnly . p:Term | a # p |- "Check"(p) ~> "Lam"(^a.p);
+      InCall . p:Term | a # p, "Lam"(^a."Var"(a)) ~> "Lam"(^a."Var"(a)) |- "Test"(p) ~> "Ok";
+      All . p:Term, items:HashBag(Term) | a # p,
+        forAll(items, y, "Lam"(^a.y) ~> "Lam"(^a.y)) |- "Batch"(p,{...items}) ~> "Ok";
+      Return . body:Term |- "Lam"(^a.body) ~> "Lam"(^a.body);
+      Different . p:Term, q:Term | a # p
+        |- "Other"("Lam"(^b.p),"Lam"(^a.q)) ~> "Lam"(^b.p);
+      ShadowSplit . p:Term, q:Term | a # "Pair"("Lam"(^a.p),q)
+        |- "Cases"("Lam"(^a.p),q) ~> "Ok";
+      Split . p:Term, q:Term | a # "Pair"(p,q)
+        |- "Cases"("Lam"(^a.p),q) ~> "Pair"("Lam"(^a.p),q);
+      Parameter . a:Name, p:Term, q:Term | a # "Pair"(p,q)
+        |- "Triple"(a,"Lam"(^a.p),q) ~> "Pair"("Lam"(^a.p),q);
+    }
+  }
+  Theory Functions() {
+    LiteralBase()
+    Terms {
+      Choose . n:Name, m:Name, ^[a,b].body:[Name -> Name -> Term] |- "choose" n m body : Term;
+      TestBoth . n:Name, m:Name, ^[x,y].body:[Name -> Name -> Term] |- "testBoth" n m body : Term;
+    }
+    Rewrites {
+      Swapped . n:Name, m:Name, f:Name -> Name -> Term | a # ?f[n,m]
+        |- "Choose"(n,m,^[a,b].?f[b,a]) ~> "Ok";
+      Straight . n:Name, m:Name, f:Name -> Name -> Term | a # ?f[n,m]
+        |- "TestBoth"(n,m,^[x,y].?f[x,y]) ~> "Ok";
+    }
+  }
+  Theory Exchange() {
+    LiteralBase()
+    Equations {
+      Swap . p:Term, q:Term | a # p |- "Pair"(p,"Lam"(^a.q)) = "Pair"("Lam"(^a.q),p);
+    }
+  }
+  Theory Contradiction() {
+    Base()
+    Rewrites {
+      Contains . p:Term | A # "Pair"(p,A)
+        |- "Guard"(^[A,B]."Pair"(p,A)) ~> "Keep"(^B.p);
+    }
+  }
+  Theory LostName() {
+    Base()
+    Rewrites {
+      Renamed . p:Term | A # p
+        |- "Guard"(^[A,B]."Pair"(p,"Pair"(A,B))) ~> "Keep"(^C.p);
+    }
+  }
+  theory Use()
+}

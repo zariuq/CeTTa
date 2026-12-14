@@ -929,6 +929,7 @@ static bool store_atoms(const Trie *tr, const Places *p, const TcTerms *t, uint3
 
 struct TcProgram {
     TcTerms *terms;
+    TcSpelling spellings;
     TcStoredRule *rule; size_t rules, rule_cap;
     uint32_t *term;     size_t terms_len, term_cap;   /* every rule's terms            */
     uint64_t *check;    size_t checks_len, check_cap; /* 4 words a check: kind, left, right, count */
@@ -942,6 +943,7 @@ struct TcProgram {
     TcCancellation cancellation;
     bool contextual;
     bool equations;
+    bool plan_binding_free;
     FlatPlan *prepared; size_t prepared_count;      /* immutable rule-prefix plans  */
     uint32_t *plan;     size_t plan_len, plan_cap;    /* its rules' join plans (tcalc_plan.c),
                                                          made when first explored     */
@@ -968,6 +970,35 @@ static void program_release(TcProgram *p) {
 void tc_program_free(TcProgram *p) { if (p) program_release(p); }
 
 TcTerms *tc_program_terms(TcProgram *p) { return p->terms; }
+/* The term arena also holds the syntax of independent judgments.
+ * Their binders are not occurrences in a closed state or its rules. */
+static bool program_bindings(const TcProgram *p, const TcTerm *atoms, size_t count) {
+    if (!p->terms->has_binding) return false;
+    if (atoms) {
+        for (size_t i = 0; i < count; ++i)
+            if (tc_has_binding(p->terms, atoms[i])) return true;
+    }
+    for (size_t i = 0; i < p->terms_len; ++i)
+        if (tc_has_binding(p->terms, p->term[i])) return true;
+    for (size_t i = 0; i < p->checks_len; i += 4)
+        if (tc_has_binding(p->terms, (TcTerm)p->check[i+1]) ||
+            tc_has_binding(p->terms, (TcTerm)p->check[i+2])) return true;
+    for (size_t i = 0; i < p->halts; ++i)
+        if (tc_has_binding(p->terms, p->halt[i])) return true;
+    for (size_t i = 0; i < p->relations; ++i)
+        if (tc_has_binding(p->terms, p->relation[i])) return true;
+    for (size_t i = 0; i < p->constructors; ++i)
+        if (tc_has_binding(p->terms, p->constructor[i].type)) return true;
+    for (size_t i = 0; i < p->rules; ++i)
+        if (tc_has_binding(p->terms, p->rule[i].sort) ||
+            tc_has_binding(p->terms, p->rule[i].target_sort)) return true;
+    return false;
+}
+
+bool tc_program_has_binding(const TcProgram *p) {
+    return program_bindings(p, p->atom, p->atoms);
+}
+
 bool tc_program_has_contexts(const TcProgram *p) {
     return p->ports != 0 || p->contextual || p->collections != 0 || p->cancellation.outer != 0 || p->relations != 0;
 }
@@ -1310,6 +1341,12 @@ bool tc_program_add_rule(TcProgram *p, const TcRule *r) {
     return store_rule(p, r, true);
 }
 
+TcSpelling tc_program_spellings(const TcProgram *program) { return program->spellings; }
+
+void tc_rule_spellings(TcProgram *p, TcSpelling products) {
+    if (p->rules) p->rule[p->rules - 1].products = products;
+}
+
 bool tc_program_add_ordered_rule(TcProgram *p, const TcRule *r) {
     return store_rule(p, r, false);
 }
@@ -1328,6 +1365,13 @@ static bool state_term_ok(const TcTerms *t, TcTerm term) {
 bool tc_program_add_atom(TcProgram *p, TcTerm atom) {
     if (!state_term_ok(p->terms, atom)) return false;
     return tc_push_u32(realloc, &p->atom, &p->atoms, &p->atom_cap, atom);
+}
+
+bool tc_add_occurrence(TcProgram *p, TcTerm term, TcSpelling spelling) {
+    if (!tc_program_add_atom(p, term)) return false;
+    if (tc_has_binding(p->terms, term))
+        p->spellings = tc_spell_cons(p->terms, p->spellings, term, spelling);
+    return !p->terms->failed;
 }
 
 /* An atom whose presence ends a run: a state that holds it is an outcome. */
@@ -1440,6 +1484,7 @@ static void delta_free(DeltaStore *s) {
 /* ---- What an exploration leaves (section 7) ------------------------------- */
 
 struct TcOutcomes {
+    TcSpelling spellings;
     TcTerm *atom; size_t atoms, atom_cap;        /* the atoms of every listed state */
     uint32_t *start; size_t starts, start_cap;  /* outcome i: atoms start[i] .. */
     uint32_t *size;  size_t sizes, size_cap;
@@ -1541,6 +1586,11 @@ static void outcomes_release(TcOutcomes *o) {
 }
 
 void tc_outcomes_free(TcOutcomes *o) { if (o) outcomes_release(o); }
+
+TcSpelling tc_listed_spellings(const TcTerms *terms, const TcOutcomes *o, size_t i, bool ambiguous) {
+    uint32_t start = ambiguous ? o->amb_start[i] : o->start[i];
+    return tc_spell_get(terms, o->spellings, start, 0, 0);
+}
 
 size_t tc_outcomes_count(const TcOutcomes *o) { return o->outcomes; }
 /* (Atoms of states that are all empty are never stored: the list may be null,

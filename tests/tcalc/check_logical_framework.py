@@ -6,18 +6,33 @@ from pathlib import Path
 import subprocess
 
 from check_contextual_gslt import run
+from check_formation_profiles import check_profiles
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
-    parser.add_argument("lf", type=Path, help="declarations emitted from the standard LF profile")
-    parser.add_argument("coc", type=Path, help="declarations emitted from the CoC profile")
+    parser.add_argument("lf", nargs="?", type=Path, help="declarations emitted from the standard LF profile")
+    parser.add_argument("coc", nargs="?", type=Path, help="declarations emitted from the CoC profile")
     parser.add_argument("work", type=Path)
+    parser.add_argument("--lean-root", type=Path, help="read both profiles from the Mettapedia Lean project")
     args = parser.parse_args()
+    if bool(args.lf) != bool(args.coc) or bool(args.lf) == bool(args.lean_root):
+        parser.error("supply both profile files or use --lean-root")
     binary = args.cetta.resolve(strict=True)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    if args.lean_root:
+        emitter = Path(__file__).resolve().with_name("logical_framework_profiles.lean")
+        def declarations(profile):
+            target = work / f"{profile}-sorts.tcalc"
+            with target.open("w") as out:
+                subprocess.run(["lake", "env", "lean", "--run", emitter, profile],
+                               cwd=args.lean_root, stdout=out, check=True)
+            return target
+        args.lf, args.coc = declarations("lf"), declarations("coc")
+
+    check_profiles(binary, work / "profiles", (args.lf.read_text(), args.coc.read_text()))
     fixtures = Path(__file__).with_name("logical_framework")
     rules = (fixtures / "dependent.tcalc").read_text()
 

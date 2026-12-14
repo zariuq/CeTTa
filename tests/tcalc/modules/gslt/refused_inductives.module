@@ -1,5 +1,4 @@
--- An inductive declaration whose field is a function into its own family's parameter: an arrow has
--- no quotation as data, so the family's sorts cannot carry it.
+-- The second field reuses the function field's name in the same telescope.
 Module Indexed {
   Theory Data() {
     Inductives {
@@ -9,7 +8,7 @@ Module Indexed {
       }
       Vec parameters (A : Type) indices (length : Nat) : Type {
         Nil () : Vec A Zero;
-        Bad (f : Vec A Zero -> A) : Vec A Zero;
+        Bad (f : Vec A Zero -> A, f : A) : Vec A Zero;
       }
     }
   }

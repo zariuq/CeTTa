@@ -4,6 +4,7 @@
 #include "tcalc_cli.h"
 #include "tcalc_context.h"
 #include "tcalc_core.h"
+#include "tcalc_binder.h"
 #include "tcalc_notation.h"
 #include "tcalc_syntax.h"
 #include "tcalc_x86.h"
@@ -129,12 +130,13 @@ static bool resolve_region(const TcProgram *program, const Profile *p, uint32_t 
 }
 
 /* An atom as text, in the notation the program was written in. */
-static char *term_text(const TcTerms *terms, TcTerm term, TcNotation notation) {
+static char *term_text(const TcTerms *terms, TcTerm term, TcNotation notation, TcSpelling labels) {
     char *buf = NULL;
     size_t len = 0;
     FILE *f = open_memstream(&buf, &len);
     if (!f) return NULL;
-    tc_notation_print_atom(notation, terms, term, f);
+    if (notation == TC_NOTATION_TCALC) tc_print_spelling(terms, term, labels, f);
+    else tc_notation_print_atom(notation, terms, term, f);
     fclose(f);
     return buf;
 }
@@ -145,12 +147,16 @@ static int text_order(const void *a, const void *b) {
 
 /* A state's atoms as text, each after a space, in the order of their text: a
  * state is a bag, and this order is for reading only. */
-static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, TcNotation notation) {
+static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, TcNotation notation,
+                        TcSpelling labels) {
     char **atom = calloc(n ? n : 1, sizeof *atom);
     bool ok = atom != NULL;
     size_t length = 1;
+    uint32_t copy = 0;
     for (size_t i = 0; ok && i < n; i++) {
-        ok = (atom[i] = term_text(terms, atoms[i], notation)) != NULL;
+        copy = i && atoms[i] == atoms[i - 1] ? copy + 1 : 0;
+        TcSpelling spelling = tc_spell_get(terms, labels, atoms[i], copy, tc_spelling(terms, atoms[i]));
+        ok = (atom[i] = term_text(terms, atoms[i], notation, spelling)) != NULL;
         if (ok) length += strlen(atom[i]) + 1;
     }
     char *text = ok ? malloc(length) : NULL;
@@ -184,7 +190,7 @@ static void print_interpretation(TcProgram *program, const TcInterpretation *how
         fputc(')', out);
     }
     fprintf(out, " (matches %s) (solver %s) (observe %s)", tc_matches_name(how->matches),
-            tc_terms_have_binding(tc_program_terms(program)) ? "scoped-pattern" : "mgu-first-order",
+            (how->conditions || tc_program_has_binding(program)) ? "scoped-pattern" : "mgu-first-order",
             tc_observe_name(how->observe));
     if (how->observe == TC_OBSERVE_RUN) fprintf(out, " (schedule %s)", run_schedule_name(how->schedule));
     if (how->internal != TC_INTERNAL_PRESENTATION)
@@ -249,7 +255,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
     for (size_t i = 0; ok && i < n; i++) {
         size_t atoms;
         const TcTerm *atom = tc_outcome_atoms(o, i, &atoms);
-        ok = (text[i] = atoms_text(terms, atom, atoms, notation)) != NULL;
+        ok = (text[i] = atoms_text(terms, atom, atoms, notation, tc_listed_spellings(terms, o, i, false))) != NULL;
     }
     if (ok) {
         if (how->observe == TC_OBSERVE_RUN)   /* the run's states, in their order */
@@ -261,7 +267,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
         for (size_t i = 0; i < tc_outcomes_ambiguous(o); i++) {
             size_t atoms, matches;
             const TcTerm *atom = tc_ambiguous_atoms(o, i, &atoms, &matches);
-            char *t = atoms_text(terms, atom, atoms, notation);
+            char *t = atoms_text(terms, atom, atoms, notation, tc_listed_spellings(terms, o, i, true));
             if (!t) { ok = false; break; }
             fprintf(out, "(ambiguous (matches %zu)%s)\n", matches, t);
             free(t);
@@ -300,7 +306,8 @@ static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
     char **text = calloc(n ? n : 1, sizeof *text);
     bool ok = text != NULL;
     for (size_t i = 0; ok && i < n; i++)
-        ok = (text[i] = atoms_text(terms, r.outcome[i], r.atom_count[i], notation)) != NULL;
+        ok = (text[i] = atoms_text(terms, r.outcome[i], r.atom_count[i], notation,
+            tc_spell_get(terms, r.spellings, (uint32_t)i, 0, 0))) != NULL;
     if (ok) {
         qsort(text, n, sizeof *text, text_order);   /* an order of printing only */
         for (size_t i = 0; i < n; i++) fprintf(out, "(outcome%s)\n", text[i]);
@@ -357,6 +364,8 @@ typedef struct {
     TcDeclarations d;
     uint32_t *profile_region;
     TcInterpretation how;
+    TcConditions conditions;
+    bool commands;
     bool every_step;   /* no step named: every step, each in turn */
 } Run;
 
@@ -430,6 +439,11 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         .internal = profile.internal,
         .presentations = d->presentations,
     };
+    if (!status && d->judgments && !tc_state_conditions(&run->conditions, d->judgments, run->program,
+                                                        &run->how, &run->commands)) {
+        fputs("error: out of memory\n", err);
+        status = 1;
+    }
     shortcuts_chosen(&run->how);
     run->every_step = profile.all_steps || (!profile.has_step && !d->has_step);
     if (!status && tc_program_has_contexts(run->program)) {
@@ -488,6 +502,11 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
     ProgramView program = tc_program_view(run->program);
     program.proof_assumptions = run->d.proof_assumptions;
     if (!checking) program.proof_suggestions = run->d.proof_suggestions;
+    program.binding_free = !tc_program_has_binding(run->program) &&
+        !tc_has_binding(run->terms, goal.source) && !tc_has_binding(run->terms, goal.target) &&
+        !tc_has_binding(run->terms, goal.witness) && !tc_has_binding(run->terms, run->d.proof_claim) &&
+        !tc_has_binding(run->terms, program.proof_suggestions) &&
+        !tc_has_binding(run->terms, program.proof_assumptions);
     TcDecision status;
     if (run->d.proof_claim) {
         TcTerm reading;
@@ -510,13 +529,8 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
         fputs(status == TC_DECIDED_NO_MEMORY ? "error: out of memory\n" : "error: the proof search failed\n", err);
         return 1;
     }
-    const char *observation = program.proof_assumptions ? "conditional-proof" :
-                              goal.observation == TC_PROOF_DERIVATIONS ? "derivations" :
-                              goal.observation == TC_PROOF_OUTGOING ? "outgoing" :
-                              listing ? (goal.path ? "reachable" : "successors") : canonical ? "canonical" : "proof";
-    fprintf(out, "(%s%s %s (work %" PRIu64 "))\n",
-            goal.places == TC_COMPATIBLE_PLACES ? "compatible-" : "", observation,
-            answer, run->how.budget - remaining);
+    tc_print_goal_status(out, goal, program.proof_assumptions != 0, canonical,
+                         answer, run->how.budget - remaining);
     return ferror(out) ? 1 : 0;
 }
 
@@ -526,7 +540,7 @@ int tcalc_run_text(const char *text, size_t length, const char *syntax, const ch
     int status = run_open(&run, text, length, syntax, profile_text, version, err);
     if (status) return status;
     status = (run.d.goal.sort || run.d.proof_claim) ? prove_goal(&run, out, err) :
-             run.d.judgments ? tc_judgments_run(run.d.judgments, run.program, &run.how, out, err)
+             run.commands ? tc_judgments_run(run.d.judgments, run.program, &run.how, out, err)
                              : each_step(&run, outcomes_action, NULL, out);
     run_close(&run);
     return status;
@@ -546,7 +560,7 @@ static int tcalc_run_text_with(const char *text, size_t length, const char *synt
         run_close(&run);
         return status;
     }
-    if (run.d.judgments) {
+    if (run.commands) {
         status = explorer->judgments ? explorer->judgments(explorer->env, run.d.judgments, run.program,
                                                           &run.how, out, err)
                                      : tc_judgments_run(run.d.judgments, run.program, &run.how, out, err);
@@ -554,7 +568,7 @@ static int tcalc_run_text_with(const char *text, size_t length, const char *synt
         return status;
     }
     if (explorer->automatic &&
-        (!tc_terms_have_binding(run.terms) || run.every_step || !explorer->runs(explorer->env, run.program, &run.how))) {
+        (!tc_program_has_binding(run.program) || run.every_step || !explorer->runs(explorer->env, run.program, &run.how))) {
         status = each_step(&run, outcomes_action, NULL, out);
         run_close(&run);
         return status;
@@ -602,17 +616,15 @@ static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *er
 
 static bool step_action(Run *run, void *env, FILE *out) {
     const TcProgram *state = env;
-    size_t n;
-    const TcTerm *atoms = tc_program_atoms(state, &n);
     print_interpretation(run->program, &run->how, out);
-    TcOutcomes *o = tc_successors(run->program, &run->how, atoms, n);
+    TcOutcomes *o = tc_successors_of(run->program, &run->how, state);
     if (!o) return false;
     bool ok = true;
     size_t count = tc_outcomes_count(o);
     for (size_t i = 0; ok && i < count; i++) {
         size_t m;
         const TcTerm *next = tc_outcome_atoms(o, i, &m);
-        char *t = atoms_text(run->terms, next, m, run->notation);
+        char *t = atoms_text(run->terms, next, m, run->notation, tc_listed_spellings(run->terms, o, i, false));
         if (!(ok = t != NULL)) break;
         fprintf(out, "(successor%s)\n", t);
         free(t);
@@ -620,7 +632,7 @@ static bool step_action(Run *run, void *env, FILE *out) {
     for (size_t i = 0; ok && i < tc_outcomes_ambiguous(o); i++) {
         size_t m, matches;
         const TcTerm *at = tc_ambiguous_atoms(o, i, &m, &matches);
-        char *t = atoms_text(run->terms, at, m, run->notation);
+        char *t = atoms_text(run->terms, at, m, run->notation, tc_listed_spellings(run->terms, o, i, true));
         if (!(ok = t != NULL)) break;
         fprintf(out, "(ambiguous (matches %zu)%s)\n", matches, t);
         free(t);
@@ -639,7 +651,7 @@ int tcalc_step_text(const char *program, size_t length, const char *state, size_
     Run run;
     int status = run_open(&run, program, length, "tcalc", profile, NULL, err);
     if (status) return status;
-    if (run.d.judgments) {
+    if (run.commands) {
         fputs("error: a premised program uses query and fire commands\n", err);
         run_close(&run);
         return 2;
@@ -682,8 +694,8 @@ static bool query_action(Run *run, void *env, FILE *out) {
             if (s) shortcuts_counted(s);
             tc_outcomes_free(s);
         }
-        char *all = ok ? atoms_text(run->terms, atoms, m, run->notation) : NULL;
-        char *picked = all ? atoms_text(run->terms, chosen, k, run->notation) : NULL;
+        char *all = ok ? atoms_text(run->terms, atoms, m, run->notation, 0) : NULL;
+        char *picked = all ? atoms_text(run->terms, chosen, k, run->notation, 0) : NULL;
         if (picked) {
             size_t size = strlen(all) + strlen(picked) + 32;
             if ((line[i] = malloc(size)))
@@ -712,7 +724,7 @@ int tcalc_query_text(const char *program, size_t length, const char *pattern, si
     Run run;
     int status = run_open(&run, program, length, "tcalc", profile, NULL, err);
     if (status) return status;
-    if (run.d.judgments) {
+    if (run.commands) {
         fputs("error: query a premised judgment with (query J INPUT ...) in its program\n", err);
         run_close(&run);
         return 2;

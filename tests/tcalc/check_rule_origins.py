@@ -11,6 +11,26 @@ from check_contextual_gslt import run
 from check_declared_equations import write_goal
 
 
+def check_citations(binary, work, declarations, names, claims):
+    """Both origins are observable in proofs even when the source labels coincide."""
+    def execute(key, claim, witness=None):
+        path = write_goal(work, key, declarations, claim, witness)
+        return run(binary, "--lang", "tcalc", path).splitlines()
+
+    seen = set()
+    for target, claim in claims.items():
+        witness, result = execute(target, claim)
+        assert result.startswith("(proof proved "), result
+        [used] = [name for name in names if f'(rewrite "{name}" ' in witness]
+        seen.add(used)
+        [other] = set(names) - {used}
+        [checked] = execute(target + "-replay", claim, witness)
+        [refused] = execute(target + "-swapped", claim, witness.replace(used, other))
+        assert checked.startswith("(proof checked "), checked
+        assert refused.startswith("(proof invalid-witness "), refused
+    assert seen == set(names)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -34,28 +54,14 @@ def main():
     names = re.findall(r'^\(rewrite "(@@Pick@\d+:rewrite)"', declarations, re.M)
     assert len(set(names)) == len(names) == 2, declarations
 
-    def execute(key, claim, witness=None):
-        path = write_goal(work, key, declarations, claim, witness)
-        return run(binary, "--lang", "tcalc", path).splitlines()
-
-    *answers, status = execute("choices", '(successors "Term" ("A"))')
+    path = write_goal(work, "choices", declarations, '(successors "Term" ("A"))')
+    *answers, status = run(binary, "--lang", "tcalc", path).splitlines()
     assert status.startswith("(successors complete "), status
     assert len(answers) == 2, answers
     assert {answer.split()[1] for answer in answers} == {'("B")', '("C")'}, answers
 
-    seen = set()
-    for target in ("B", "C"):
-        claim = f'(prove "Term" ("A") ~> ("{target}"))'
-        witness, result = execute(target, claim)
-        assert result.startswith("(proof proved "), result
-        [used] = [name for name in names if f'(rewrite "{name}" ' in witness]
-        seen.add(used)
-        [other] = set(names) - {used}
-        [checked] = execute(target + "-replay", claim, witness)
-        [refused] = execute(target + "-swapped", claim, witness.replace(used, other))
-        assert checked.startswith("(proof checked "), checked
-        assert refused.startswith("(proof invalid-witness "), refused
-    assert seen == set(names)
+    claims = {target: f'(prove "Term" ("A") ~> ("{target}"))' for target in ("B", "C")}
+    check_citations(binary, work, declarations, names, claims)
     print("Both choices replay, a swapped citation fails, and shared declarations occur once.")
 
 

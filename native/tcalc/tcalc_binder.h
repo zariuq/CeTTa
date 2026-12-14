@@ -16,6 +16,47 @@ typedef enum {
     TC_BINDER_TEXT = -7
 } TcBinderTag;
 
+TcSpelling tc_spelling(const TcTerms *terms, TcTerm term);
+TcSpelling tc_spell_child(const TcTerms *terms, TcSpelling parent, uint32_t position);
+TcSpelling tc_spelling_parameters(TcTerms *terms, TcTerm source, TcSpelling names);
+TcSpelling tc_spelling_instance(TcTerms *terms, TcSpelling formal, TcSpelling actual, TcSpelling result);
+TcSpelling tc_spell(TcTerms *terms, TcTerm term, const char *label, size_t length,
+                    const TcSpelling *children, uint32_t count);
+void tc_remember_spelling(TcTerms *terms, TcTerm term, TcSpelling spelling);
+TcSpelling tc_spell_cons(TcTerms *terms, TcSpelling list, uint32_t key, TcSpelling value);
+TcSpelling tc_spell_get(const TcTerms *terms, TcSpelling list, uint32_t key, uint32_t copy,
+                        TcSpelling fallback);
+TcSpelling tc_spell_remove(TcTerms *terms, TcSpelling list, const uint64_t *gone, size_t count);
+TcSpelling tc_program_spellings(const TcProgram *program);
+void tc_rule_spellings(TcProgram *program, TcSpelling products);
+bool tc_add_occurrence(TcProgram *program, TcTerm term, TcSpelling spelling);
+TcSpelling tc_listed_spellings(const TcTerms *terms, const TcOutcomes *output, size_t i, bool ambiguous);
+TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uint64_t *selection,
+                               uint32_t count, uint32_t locals, TcSpelling state, TcTerm pattern,
+                               TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports);
+TcOutcomes *tc_successors_of(TcProgram *program, const TcInterpretation *how, const TcProgram *state);
+TcSpelling tc_spell_plug(TcTerms *terms, TcSpelling parent, uint32_t place, TcTerm result,
+                         TcSpelling child);
+TcSpelling tc_spell_like(TcTerms *terms, TcTerm target, TcSpelling spelling,
+                         const TcSpelling *children, uint32_t n);
+void tc_print_spelling(const TcTerms *terms, TcTerm term, TcSpelling spelling, FILE *out);
+
+/* Display information for one checked instance. Its inputs are
+ * occurrences. Neither matching nor conversion observes these labels. */
+typedef struct {
+    uint32_t size;
+    struct NameOrigin *entry;
+    uint32_t first_name, fresh;
+    bool abstract;
+} TcDisplayBindings;
+
+bool tc_display_bindings(TcDisplayBindings *bindings, uint32_t size, uint32_t first_name, uint32_t fresh);
+void tc_display_local(TcDisplayBindings *bindings, uint32_t slot, TcTerm value, TcSpelling spelling);
+void tc_display_bind(TcTerms *terms, TcDisplayBindings *bindings, TcTerm pattern, TcTerm actual,
+                     TcSpelling spelling);
+TcSpelling tc_display_instance(TcTerms *terms, const TcDisplayBindings *bindings, TcTerm pattern,
+                               TcSpelling names, TcTerm actual);
+
 typedef struct TcBinder TcBinder;
 
 TcBinder *tc_binder_new(TcTerms *terms);

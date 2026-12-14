@@ -10,8 +10,8 @@ typedef size_t (*TcSkipOccurrences)(void *cursor, const tr_state *world,
                                     tr_term pattern, size_t limit);
 void tc_query_use_index(tc_query_cursor *cursor, TcSkipOccurrences skip);
 
-/* A producer joins a class only after its sequent has been checked
- * in the caller's scope. tc_call_formation supplies that judgment. */
+/* Index only a rigid constructor whose identity is preserved by
+ * comparison in this world. Other heads take the ordinary read path. */
 uint32_t tc_rigid_stored_head(const tr_ctx *ctx, tr_term label);
 bool tc_rigid_read_head(const tr_state *world, tr_term pattern, uint32_t *head);
 

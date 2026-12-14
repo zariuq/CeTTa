@@ -13,7 +13,8 @@
 typedef struct {
     TcTerm part;
     TcTerm replacement;
-    TcEndpointSorts sorts;
+    TcFiringImage image;
+    const TcTerm *patterns;
     bool checking;
     bool witness;
     uint32_t reads;
@@ -29,7 +30,13 @@ typedef struct {
     size_t produced, capacity;
 } PartStore;
 
-enum { PRODUCT_TERM, PRODUCT_SOURCE_SORT, PRODUCT_TARGET_SORT, PRODUCT_PREMISES };
+enum { PRODUCT_TERM, PRODUCT_SOURCE_SORT, PRODUCT_HEIGHT, PRODUCT_TARGET_SORT, PRODUCT_NAMES, PRODUCT_PREMISES };
+
+/* The height of a family of premise proofs is its maximum. Traversal
+ * order, sharing and collection projections leave this number unchanged. */
+static uint32_t include_height(uint32_t height, TcPremiseAnswer answer) {
+    return answer.height > height ? answer.height : height;
+}
 
 typedef struct {
     PartStore *store;
@@ -41,6 +48,8 @@ typedef struct {
     TcTerm later;
     TcTerm positions; /* selected presentation indices during replay */
     TcTerm choices;   /* match of this caller's pattern against the answer */
+    TcSpelling names;  /* instantiated premise, including its inputs */
+    TcSpelling previous;
 } PartCursor;
 
 typedef struct {
@@ -50,6 +59,7 @@ typedef struct {
 
 typedef struct {
     TcTerm parent, dependent_sort;
+    TcSpelling spelling;
     size_t openings;
     uint32_t item;
     TcTerm variable;
@@ -66,7 +76,7 @@ static TcCommitStatus part_commit(void *data, const TcTerms *terms, const TcOccu
 static TcStoreStatus premise_answers(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm proof,
                                      TcOpenScope ambient, uint64_t *remaining);
 static TcStoreStatus premise_input(TcTerms *terms, PartStore *store, TcTerm *input, uint64_t *remaining);
-static TcStoreStatus guard_answer(PartCursor *read, TcTerm subject, TcTerm proof);
+static TcStoreStatus guard_answer(PartCursor *read, TcTerm subject, TcTerm proof, uint32_t height);
 
 static TcStoreStatus part_open(void *data, const TcTerms *terms, TcTerm pattern, void **cursor) {
     (void)terms;
@@ -124,7 +134,21 @@ static TcStoreStatus offer_concrete(TcTerms *terms, PartCursor *read, TcTerm goa
             proof = choice && proof ? tc_expression(terms, citation, 3) : 0;
             if (!proof) { status = TC_DECIDED_NO_MEMORY; break; }
         }
-        read->answers[read->count++] = (TcPremiseAnswer){.statement = statement, .proof = proof};
+        /* A returned tuple may be viewed differently by each caller.
+         * Closing local names adds precisely the scope and binder ports. */
+        TcSpelling labels = answer.spelling;
+        if (labels && view != answer.statement)
+            labels = tc_view_spelling(terms, store->program, answer.statement, labels, view);
+        if (labels && scope.local.count) {
+            for (size_t j = 0; j < scope.local.count; ++j) {
+                TcSpelling pair[] = {0,labels};
+                labels = tc_spell(terms, 0, NULL, 0, pair, 2);
+            }
+            labels = tc_spell_plug(terms, 0, 2, statement, labels);
+        }
+        read->answers[read->count++] = (TcPremiseAnswer){
+            .statement = statement, .proof = proof, .height = answer.height, .spelling = labels
+        };
     }
     tc_collection_search_free(&search);
     if (status == TC_DECIDED_DECLINED) return TC_STORE_READY;
@@ -159,7 +183,7 @@ typedef struct {
 /* The provider has already selected a tuple. Each of its fields can be
  * presented independently at the declared sort. The all-zero choice
  * is the original fact, which the caller offers directly. */
-static TcStoreStatus present_tuple(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm fact,
+static TcStoreStatus present_tuple(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm fact, TcTerm origin,
                                    PremiseScope scope, uint64_t *remaining) {
     PartStore *store = read->store;
     TcTerm sorts = tc_item(terms, fact, 2), original = tc_item(terms, fact, 3);
@@ -174,7 +198,7 @@ static TcStoreStatus present_tuple(TcTerms *terms, PartCursor *read, TcTerm goal
     values[0] = tc_item(terms, original, 0);
     if (proof) {
         proof[0] = tc_symbol(terms, "presented-fact", 14);
-        proof[1] = fact;
+        proof[1] = origin;
         if (!proof[0]) goto done;
     }
     bool ready = true;
@@ -190,12 +214,14 @@ static TcStoreStatus present_tuple(TcTerms *terms, PartCursor *read, TcTerm goal
         uint32_t at = width;
         while (--at && ++field[at].index == field[at].count) field[at].index = 0;
         if (!at) break;
+        uint32_t height = 0;
         for (uint32_t i = 1; i < width; ++i) {
             if (!*remaining) { status = TC_STORE_INTERRUPTED; goto done; }
             --*remaining;
             TcPremiseAnswer answer = tc_premise_answer(terms, store->table, field[i].request,
-                                                      field[i].index, scope.open);
+                                                      field[i].index, scope.open, tc_spell_child(terms, read->names, i));
             if (!answer.output || (proof && !answer.proof)) { status = TC_STORE_NO_MEMORY; goto done; }
+            height = include_height(height, answer);
             values[i] = answer.output;
             if (proof) proof[i + 1] = answer.proof;
         }
@@ -203,7 +229,7 @@ static TcStoreStatus present_tuple(TcTerms *terms, PartCursor *read, TcTerm goal
         TcTerm evidence = proof ? tc_expression(terms, proof, width + 1) : 0;
         if (!tuple || (proof && !evidence)) { status = TC_STORE_NO_MEMORY; goto done; }
         TcPremiseAnswer answer = {.statement = tc_relation_statement(terms, tc_item(terms, fact, 1), sorts, tuple),
-                                  .proof = evidence};
+                                  .proof = evidence, .height = height};
         status = offer_answer(terms, read, goal, answer, 0, scope, remaining);
         if (status != TC_STORE_READY) goto done;
     }
@@ -230,7 +256,7 @@ static TcStoreStatus relation_answers(TcTerms *terms, PartCursor *read, TcTerm g
         TcStoreStatus status = offer_answer(terms, read, goal, answer, 0, scope, remaining);
         if (status != TC_STORE_READY) return status;
         if (read->store->how->internal == TC_INTERNAL_EQUATIONAL && read->store->program->equations && read->store->table) {
-            status = present_tuple(terms, read, goal, answer.proof, scope, remaining);
+            status = present_tuple(terms, read, goal, answer.proof, answer.proof, scope, remaining);
             if (status != TC_STORE_READY) return status;
         }
     }
@@ -288,6 +314,8 @@ static TcStoreStatus offer_transition(TcTerms *terms, PartCursor *read, TcTerm g
     }
     /* The ordinary matcher still checks the entire statement. An open
      * request can acquire bindings from the child, in either endpoint. */
+    if (terms->spelling)
+        answer.spelling = tc_spell_plug(terms, read->names, 3, answer.statement, answer.spelling);
     return offer_answer(terms, read, goal, answer, supplied ? 3 : 0, scope, remaining);
 }
 
@@ -334,7 +362,141 @@ static TcStoreStatus offer_hypothesis(TcTerms *terms, PartCursor *read, TcTerm g
         }
         return offer_answer(terms, read, goal, answer, 0, scope, remaining);
     }
-    return statement == goal ? guard_answer(read, statement, proof) : TC_STORE_READY;
+    return statement == goal ? guard_answer(read, statement, proof, 0) : TC_STORE_READY;
+}
+
+/* Interpret the provider's tuple at the guard's current opening. The
+ * judgment has a single declared name, accepted both quoted and bare.
+ * Both the target and the caller check its actual column types. */
+static TcStoreStatus judgment_fact(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm issued,
+                                    PremiseScope scope, uint64_t *remaining, TcTerm *fact) {
+    *fact = 0;
+    if (!issued || !tc_form_head(terms, goal, "relation")) return TC_STORE_END;
+    TcTerm opened;
+    TcDecision status = tc_open_premise_proof(terms, issued, scope.open, &opened);
+    if (status != TC_DECIDED_ADMITTED)
+        return status == TC_DECIDED_DECLINED ? TC_STORE_END : TC_STORE_NO_MEMORY;
+    if (!tc_form_head(terms, opened, "fact") || tc_length(terms, opened) != 4) return TC_STORE_END;
+    TcTerm original = tc_item(terms, opened, 1), name = tc_item(terms, goal, 1);
+    if (original != name) {
+        if (tc_kind(terms, original) != TC_STRING || tc_kind(terms, name) != TC_SYMBOL) return TC_STORE_END;
+        size_t length, size;
+        const char *label = tc_bytes(terms, original, &length), *symbol = tc_bytes(terms, name, &size);
+        if (size != length || memcmp(label, symbol, size)) return TC_STORE_END;
+    }
+    TcTerm sorts = tc_item(terms, opened, 2), tuple = tc_item(terms, opened, 3);
+    if (sorts != tc_item(terms, goal, 2) ||
+        tc_length(terms, tuple) != tc_length(terms, sorts) ||
+        tc_length(terms, tuple) != tc_length(terms, goal) - 2) return TC_STORE_END;
+    for (uint32_t i = 1; i < tc_length(terms, tuple); ++i) {
+        status = tc_formed_in(terms, read->store->program, tc_item(terms, tuple, i),
+                              tc_item(terms, sorts, i), scope.open, remaining);
+        if (status == TC_DECIDED_DECLINED) return TC_STORE_END;
+        if (status != TC_DECIDED_ADMITTED)
+            return status == TC_DECIDED_INTERRUPTED ? TC_STORE_INTERRUPTED : TC_STORE_NO_MEMORY;
+    }
+    TcTerm parts[] = {tc_item(terms, opened, 0), name, sorts, tuple};
+    *fact = original == name ? opened : tc_expression(terms, parts, 4);
+    return *fact ? TC_STORE_READY : TC_STORE_NO_MEMORY;
+}
+
+static TcStoreStatus offer_judgment(TcTerms *terms, PartCursor *read, TcTerm goal,
+                                    TcTerm supplied, TcTerm proof, TcSpelling labels,
+                                    PremiseScope scope, uint64_t *remaining) {
+    TcTerm fact;
+    TcStoreStatus status = judgment_fact(terms, read, goal, supplied, scope, remaining, &fact);
+    if (status != TC_STORE_READY) return status;
+    TcTerm tuple = tc_item(terms, fact, 3);
+    TcTerm statement = tc_relation_statement(terms, tc_item(terms, fact, 1), tc_item(terms, fact, 2), tuple);
+    if (!statement) return TC_STORE_NO_MEMORY;
+    TcPremiseAnswer answer = {.statement = statement, .proof = proof, .spelling = labels};
+    status = offer_answer(terms, read, goal, answer, 0, scope, remaining);
+    if (status == TC_STORE_READY && read->store->table && read->store->program->equations &&
+        read->store->how->internal == TC_INTERNAL_EQUATIONAL)
+        status = present_tuple(terms, read, goal, fact, proof, scope, remaining);
+    return status;
+}
+
+static TcStoreStatus judgment_at(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm input,
+                                 PremiseScope scope, uint64_t *remaining) {
+    const TcJudgmentPremises *calls = read->store->program->judgments;
+    TcPremiseAnswer *items = NULL;
+    size_t count = 0;
+    TcDecision found = calls->ask(calls->state, input, scope.open, read->names, &items, &count, remaining);
+    if (found == TC_DECIDED_DECLINED) return TC_STORE_READY;
+    if (found != TC_DECIDED_ADMITTED) {
+        if (found == TC_DECIDED_NO_MEMORY) return TC_STORE_NO_MEMORY;
+        if (!*remaining) return TC_STORE_INTERRUPTED;
+        if (read->store->table) tc_premise_unresolved(read->store->table);
+        return TC_STORE_READY;
+    }
+    TcStoreStatus status = TC_STORE_READY;
+    for (size_t i = 0; i < count; ++i) {
+        if (!*remaining) { status = TC_STORE_INTERRUPTED; break; }
+        --*remaining;
+        status = offer_judgment(terms, read, goal, items[i].statement, items[i].proof,
+                                items[i].spelling, scope, remaining);
+        if (status == TC_STORE_END) status = TC_STORE_READY;
+        if (status != TC_STORE_READY) break;
+    }
+    free(items);
+    return status;
+}
+
+static TcStoreStatus step_at(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm input,
+                              TcPremiseRelation relation, const TcPremiseAnswer *provided,
+                              PremiseScope scope, uint64_t *remaining);
+
+static TcStoreStatus generated_inputs(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm input,
+                                      const TcPremiseRelation *relation, PremiseScope scope, uint64_t *remaining) {
+    PartStore *store = read->store;
+    const ProgramView *program = store->program;
+    if (!store->table) return TC_STORE_INTERRUPTED;
+    TcOpenScope caller = {scope.open.name, scope.open.count - scope.local.count};
+    TcTerm *values = NULL;
+    size_t count = 0;
+    TcStoreStatus status = tc_premise_values(terms, program, store->table, caller,
+                                             relation ? goal : 0, read->later,
+                                             &values, &count, remaining);
+    /* Abstracting an argument may remove the last occurrence of a
+     * private name. A proposed function can then leave the premise,
+     * even though its result, taken on its own, could not. */
+    for (size_t i = 0; i < count && status == TC_STORE_READY && scope.local.count; ++i) {
+        if (!values[i] || !tc_has_binding(terms, values[i])) continue;
+        for (size_t j = 0; j < scope.local.count; ++j) {
+            if (!*remaining) { status = TC_STORE_INTERRUPTED; break; }
+            --*remaining;
+            TcTerm bound = tc_binder_capture(terms, &scope.local.name[j].name, 1, values[i]);
+            if (!bound) { status = TC_STORE_NO_MEMORY; break; }
+            if (tc_item(terms, bound, 1) != values[i]) { values[i] = 0; break; }
+        }
+    }
+    for (size_t i = 0; i < count && status == TC_STORE_READY; ++i) {
+        TcTerm source;
+        TcDecision offer = tc_diagonal_input(terms, input, store->locals, values, i, &source, remaining);
+        if (offer == TC_DECIDED_DECLINED) continue;
+        if (offer == TC_DECIDED_NO_MEMORY) { status = TC_STORE_NO_MEMORY; break; }
+        if (offer != TC_DECIDED_ADMITTED) { status = TC_STORE_INTERRUPTED; break; }
+        status = relation ? step_at(terms, read, goal, source, *relation, NULL, scope, remaining) :
+                            judgment_at(terms, read, goal, source, scope, remaining);
+        if (status == TC_STORE_END) status = TC_STORE_READY;
+    }
+    free(values);
+    return status;
+}
+
+static TcStoreStatus judgment_answers(TcTerms *terms, PartCursor *read, TcTerm goal, PremiseScope scope,
+                                      bool *declared, uint64_t *remaining) {
+    const TcJudgmentPremises *calls = read->store->program->judgments;
+    if (!calls || !calls->request || !calls->ask) return TC_STORE_READY;
+    TcTerm input = 0;
+    TcDecision status = calls->request(calls->state, goal, &input);
+    if (status == TC_DECIDED_DECLINED) return TC_STORE_READY;
+    if (status != TC_DECIDED_ADMITTED)
+        return status == TC_DECIDED_NO_MEMORY ? TC_STORE_NO_MEMORY : TC_STORE_INTERRUPTED;
+    *declared = true;
+    if (tc_ground(terms, input)) return judgment_at(terms, read, goal, input, scope, remaining);
+    return generated_inputs(terms, read, goal, input, NULL, scope, remaining);
 }
 
 /* The proof traversal has checked the fact and each child equality.
@@ -346,6 +508,11 @@ static TcStoreStatus replay_tuple(TcTerms *terms, PartCursor *read, TcTerm goal,
     uint32_t count = tc_length(terms, proof);
     if (count < 3) return TC_STORE_END;
     TcTerm fact = tc_item(terms, proof, 1);
+    if (tc_form_head(terms, fact, "judgment")) {
+        TcTerm issued = tc_judgment_premise(terms, read->store->program, fact);
+        TcStoreStatus check = judgment_fact(terms, read, goal, issued, scope, remaining, &fact);
+        if (check != TC_STORE_READY) return check;
+    }
     if (!tc_form_head(terms, fact, "fact") || tc_length(terms, fact) != 4) return TC_STORE_END;
     TcTerm name = tc_item(terms, fact, 1), sorts = tc_item(terms, fact, 2), original = tc_item(terms, fact, 3);
     if (name != tc_item(terms, goal, 1) || sorts != tc_item(terms, goal, 2) ||
@@ -435,7 +602,7 @@ static TcStoreStatus premise_input(TcTerms *terms, PartStore *store, TcTerm *inp
 }
 
 static TcStoreStatus project_step_answer(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm *fields,
-                                          TcRelationEndpoint output, TcTerm result, TcTerm proof,
+                                          TcRelationEndpoint output, TcTerm result, TcTerm proof, uint32_t height,
                                           PremiseScope scope, uint64_t *remaining) {
     if (output.head && (tc_length(terms, result) != output.count + 1 ||
                         tc_item(terms, result, 0) != output.head)) return TC_STORE_READY;
@@ -447,8 +614,8 @@ static TcStoreStatus project_step_answer(TcTerms *terms, PartCursor *read, TcTer
     }
     TcTerm statement = tc_expression(terms, fields, length);
     uint32_t port = output.count == 1 ? 3 + tc_relation_position(terms, output, 0) : 0;
-    return offer_answer(terms, read, goal, (TcPremiseAnswer){.statement = statement, .proof = proof},
-                        port, scope, remaining);
+    TcPremiseAnswer projected = {.statement = statement, .proof = proof, .height = height};
+    return offer_answer(terms, read, goal, projected, port, scope, remaining);
 }
 
 /* A relation whose tuples are the projections of a declared typed step.
@@ -478,17 +645,18 @@ static TcStoreStatus step_relation_answers(TcTerms *terms, PartCursor *read, TcT
             status = TC_STORE_END;
             goto done;
         }
-        status = project_step_answer(terms, read, goal, fields, output, tc_item(terms, claim, 3), proof, scope, remaining);
+        status = project_step_answer(terms, read, goal, fields, output, tc_item(terms, claim, 3),
+                                     proof, 0, scope, remaining);
     } else if (store->table) {
         size_t asked, count;
         status = tc_premise_request(terms, store->table, input.sort, request, scope.open, TC_STEP_EDGE,
                                     store->how->internal, &asked, &count);
         for (size_t i = 0; status == TC_STORE_READY && i < count; ++i) {
-            TcPremiseAnswer answer = tc_premise_answer(terms, store->table, asked, i, scope.open);
+            TcPremiseAnswer answer = tc_premise_answer(terms, store->table, asked, i, scope.open, tc_spelling(terms, request));
             if (!answer.statement) { status = TC_STORE_NO_MEMORY; break; }
             if (answer.sort != output.sort) continue;
             status = project_step_answer(terms, read, goal, fields, output, tc_item(terms, answer.statement, 3),
-                                          answer.proof, scope, remaining);
+                                          answer.proof, answer.height, scope, remaining);
         }
     } else status = TC_STORE_INTERRUPTED;
 done:
@@ -554,7 +722,7 @@ static TcStoreStatus member_answers(TcTerms *terms, PartCursor *read, TcTerm goa
     return TC_STORE_READY;
 }
 
-static TcStoreStatus guard_answer(PartCursor *read, TcTerm subject, TcTerm proof) {
+static TcStoreStatus guard_answer(PartCursor *read, TcTerm subject, TcTerm proof, uint32_t height) {
     if (read->count == read->capacity) {
         if (read->capacity > SIZE_MAX / 2 / sizeof(*read->answers)) return TC_STORE_NO_MEMORY;
         size_t capacity = read->capacity ? 2 * read->capacity : 1;
@@ -563,7 +731,7 @@ static TcStoreStatus guard_answer(PartCursor *read, TcTerm subject, TcTerm proof
         read->answers = items;
         read->capacity = capacity;
     }
-    read->answers[read->count++] = (TcPremiseAnswer){.statement = subject, .proof = proof};
+    read->answers[read->count++] = (TcPremiseAnswer){.statement = subject, .proof = proof, .height = height};
     read->keeps_bindings = true;
     return TC_STORE_READY;
 }
@@ -588,7 +756,7 @@ static TcStoreStatus freshness_answer(TcTerms *terms, PartCursor *read, TcTerm g
         proof = tc_expression(terms, &marker, 1);
         if (!proof) return TC_STORE_NO_MEMORY;
     }
-    return guard_answer(read, subject, proof);
+    return guard_answer(read, subject, proof, 0);
 }
 
 /* Quantified bodies have private assignments. Check a proposed answer
@@ -620,6 +788,7 @@ static TcStoreStatus each_answers(TcTerms *terms, PartCursor *read, TcTerm goal,
         return TC_STORE_END;
     uint32_t extra = store->read != NULL;
     if (extra && fields == UINT32_MAX) return TC_STORE_NO_MEMORY;
+    uint32_t height = 0;
     bool all = store->program->proof_alternatives && store->witness && !proof;
     PartCursor *choices = all ? calloc(fields, sizeof(*choices)) : NULL;
     TcBinder *binder = tc_binder_new(terms);
@@ -656,6 +825,7 @@ static TcStoreStatus each_answers(TcTerms *terms, PartCursor *read, TcTerm goal,
                 break;
             }
             if (evidence) evidence[i + extra] = proposed.answers[j].proof;
+            if (!all) height = include_height(height, proposed.answers[j]);
             size_t k = 0;
             while (k < kept && proposed.answers[k].proof != proposed.answers[j].proof) ++k;
             if (k == kept) proposed.answers[kept++] = proposed.answers[j];
@@ -673,11 +843,15 @@ static TcStoreStatus each_answers(TcTerms *terms, PartCursor *read, TcTerm goal,
         if (choices) {
             if (!*remaining) { status = TC_STORE_INTERRUPTED; break; }
             --*remaining;
-            for (uint32_t j = 1; j < fields; ++j)
-                evidence[j + extra] = choices[j].answers[choices[j].next].proof;
+            height = 0;
+            for (uint32_t j = 1; j < fields; ++j) {
+                TcPremiseAnswer selected = choices[j].answers[choices[j].next];
+                evidence[j + extra] = selected.proof;
+                height = include_height(height, selected);
+            }
         }
         TcTerm receipt = evidence ? tc_expression(terms, evidence, fields + extra) : proof;
-        status = !evidence || receipt ? guard_answer(read, value, receipt) : TC_STORE_NO_MEMORY;
+        status = !evidence || receipt ? guard_answer(read, value, receipt, height) : TC_STORE_NO_MEMORY;
         if (!choices) break;
         uint32_t j = fields;
         while (--j && ++choices[j].next == choices[j].count) choices[j].next = 0;
@@ -733,8 +907,19 @@ static TcStoreStatus premise_answers_in(TcTerms *terms, PartCursor *read, TcTerm
         return freshness_answer(terms, read, goal, proof, scope, remaining);
     if (tc_form_head(terms, goal, "relation") && tc_length(terms, goal) >= 3) {
         TcTerm table = tc_relation_table(terms, store->program, tc_item(terms, goal, 1), tc_item(terms, goal, 2));
+        bool provided = false;
+        if (proof && tc_form_head(terms, proof, "judgment")) {
+            TcTerm issued = tc_judgment_premise(terms, store->program, proof);
+            return offer_judgment(terms, read, goal, issued, proof, 0, scope, remaining);
+        }
+        if (proof && tc_form_head(terms, proof, "presented-fact"))
+            return replay_tuple(terms, read, goal, proof, scope, remaining);
+        if (!proof) {
+            TcStoreStatus status = judgment_answers(terms, read, goal, scope, &provided, remaining);
+            if (status != TC_STORE_READY) return status;
+        }
         if (!table) {
-            if (!proof && store->table) tc_premise_unresolved(store->table);
+            if (!provided && !proof && store->table) tc_premise_unresolved(store->table);
             return read->count ? TC_STORE_READY : TC_STORE_END;
         }
         if (tc_form_head(terms, table, "collection-members"))
@@ -780,11 +965,12 @@ static TcStoreStatus step_at(TcTerms *terms, PartCursor *read, TcTerm goal, TcTe
     size_t request, count;
     if (relation == TC_STEP_EDGE && store->how->internal == TC_INTERNAL_EQUATIONAL && store->program->equations)
         relation = TC_MODULO_STEP;
-    status = tc_premise_request(terms, store->table, source_sort, input, scope.open, relation,
-                                store->how->internal, &request, &count);
+    TcSpelling names = tc_spell_child(terms, read->names, 2);
+    status = tc_request_at(terms, store->table, source_sort, input, scope.open, relation,
+                           store->how->internal, TC_DECLARED_PLACES, names, &request, &count);
     if (status != TC_STORE_READY) return status;
     for (size_t i = 0; i < count; ++i) {
-        TcPremiseAnswer answer = tc_premise_answer(terms, store->table, request, i, scope.open);
+        TcPremiseAnswer answer = tc_premise_answer(terms, store->table, request, i, scope.open, names);
         if (!answer.statement) return TC_STORE_NO_MEMORY;
         if (tc_ground(terms, target_sort) && !tc_has_binding(terms, target_sort) &&
             answer.sort != tc_sort_value(terms, target_sort)) continue;
@@ -1004,36 +1190,7 @@ static TcStoreStatus step_answers(TcTerms *terms, PartCursor *read, TcTerm goal,
         }
     }
     if (open && !provided && store->table) {
-        TcOpenScope caller = {scope.open.name, scope.open.count - scope.local.count};
-        TcTerm *values = NULL;
-        size_t count = 0;
-        TcStoreStatus status = tc_premise_values(terms, program, store->table, caller,
-                                                 goal, read->later,
-                                                 &values, &count, remaining);
-        /* Abstracting an argument may remove the last occurrence of a
-         * private name. A proposed function can then leave the premise,
-         * even though its result, taken on its own, could not. */
-        for (size_t i = 0; i < count && status == TC_STORE_READY && scope.local.count; ++i) {
-            if (!values[i] || !tc_has_binding(terms, values[i])) continue;
-            for (size_t j = 0; j < scope.local.count; ++j) {
-                if (!*remaining) { status = TC_STORE_INTERRUPTED; break; }
-                --*remaining;
-                TcTerm bound = tc_binder_capture(terms, &scope.local.name[j].name, 1, values[i]);
-                if (!bound) { status = TC_STORE_NO_MEMORY; break; }
-                if (tc_item(terms, bound, 1) != values[i]) { values[i] = 0; break; }
-            }
-        }
-        for (size_t i = 0; i < count && status == TC_STORE_READY; ++i) {
-            TcTerm source;
-            TcDecision offer = tc_diagonal_input(terms, input, store->locals, values, i, &source, remaining);
-            if (offer == TC_DECIDED_DECLINED) continue;
-            if (offer == TC_DECIDED_NO_MEMORY) { status = TC_STORE_NO_MEMORY; break; }
-            if (offer != TC_DECIDED_ADMITTED) { status = TC_STORE_INTERRUPTED; break; }
-            status = step_at(terms, read, goal, source, relation, NULL, scope, remaining);
-            if (status == TC_STORE_END) status = TC_STORE_READY;
-        }
-        free(values);
-        return status;
+        return generated_inputs(terms, read, goal, input, &relation, scope, remaining);
     }
     return TC_STORE_READY;
 }
@@ -1060,6 +1217,10 @@ static TcStoreStatus premise_answers(TcTerms *terms, PartCursor *read, TcTerm go
         .local = {opened + ambient.count, count},
     };
     TcTerm body;
+    if (read->names) {
+        read->names = tc_spell_child(terms, read->names, 2);
+        for (size_t i = 0; i < count; ++i) read->names = tc_spell_child(terms, read->names, 1);
+    }
     TcDecision opening = tc_open_premise_proof(terms, goal, scope.local, &body);
     TcStoreStatus status = opening == TC_DECIDED_ADMITTED ? premise_answers_in(terms, read, body, proof, scope, remaining) :
         opening == TC_DECIDED_DECLINED ? TC_STORE_END : TC_STORE_NO_MEMORY;
@@ -1072,6 +1233,20 @@ TcStoreStatus tc_open_firing_cursor(const TcStoreOps *ops, TcTerms *terms, TcTer
                                     bool *keeps_bindings, TcTerm later) {
     if (!premises) return ops->open(ops->store, terms, goal, cursor);
     PartCursor read = {.store = ops->store, .premise = index, .end = TC_STORE_END, .later = later};
+    PartStore *store = read.store;
+    read.previous = store->image.port_names;
+    if (read.previous && store->patterns && tc_has_binding(terms, goal)) {
+        uint64_t small[8];
+        uint64_t *prefix = index < 8 ? small : calloc((size_t)index + 1, sizeof *prefix);
+        if (!prefix) return TC_STORE_NO_MEMORY;
+        prefix[0] = store->part;
+        for (uint32_t j = 0; j < index; ++j) prefix[j+1] = store->selected[j].statement;
+        TcTerm pattern = store->patterns[index+1];
+        read.names = tc_product_spelling(terms, store->patterns, prefix, index + 1, store->locals, 0,
+                                         pattern, tc_spelling(terms, pattern), goal, goal, read.previous);
+        if (prefix != small) free(prefix);
+        if (terms->failed) return TC_STORE_NO_MEMORY;
+    }
     TcTerm proof = read.store->replay ? tc_item(terms, read.store->replay, index + 1) : 0;
     TcStoreStatus status = premise_answers(terms, &read, goal, proof, read.store->scope, remaining);
     if (!read.count || (status != TC_STORE_READY && status != TC_STORE_INTERRUPTED)) {
@@ -1093,6 +1268,7 @@ static TcStoreStatus part_next(void *data, TcOccurrence *occurrence) {
     if (cursor->premise == UINT32_MAX) *occurrence = 1;
     else {
         cursor->store->selected[cursor->premise] = cursor->answers[cursor->next];
+        cursor->store->image.port_names = cursor->previous;
         *occurrence = (uint64_t)cursor->premise + 2;
     }
     ++cursor->next;
@@ -1111,9 +1287,14 @@ static TcStoreStatus part_import(void *data, TcDecideScope *scope, TcTerms *term
     (void)terms;
     PartStore *store = data;
     if (occurrence == 1) *atom = store->part;
-    else if (occurrence >= 2 && occurrence - 2 < store->reads)
-        *atom = store->selected[occurrence - 2].statement;
-    else return TC_STORE_INVALIDATED;
+    else if (occurrence >= 2 && occurrence - 2 < store->reads) {
+        TcPremiseAnswer answer = store->selected[occurrence - 2];
+        *atom = answer.statement;
+        if (answer.spelling)
+            store->image.port_names = tc_spell_cons(terms, store->image.port_names,
+                                                     (uint32_t)(occurrence - 1), answer.spelling);
+        if (terms->failed) return TC_STORE_NO_MEMORY;
+    } else return TC_STORE_INVALIDATED;
     return TC_STORE_READY;
 }
 
@@ -1135,9 +1316,15 @@ static TcCommitStatus part_commit(void *data, const TcTerms *terms, const TcOccu
         }
         TcTerm *product = store->products + store->produced++ * stride;
         product[PRODUCT_TERM] = made[0];
-        product[PRODUCT_SOURCE_SORT] = store->sorts.source;
-        product[PRODUCT_TARGET_SORT] = store->sorts.target;
-        for (uint32_t i = 0; i < store->reads; ++i) product[PRODUCT_PREMISES + i] = store->selected[i].proof;
+        product[PRODUCT_SOURCE_SORT] = store->image.sorts.source;
+        product[PRODUCT_TARGET_SORT] = store->image.sorts.target;
+        product[PRODUCT_NAMES] = tc_spell_get(terms, store->image.output_names, 0, 0, 0);
+        uint32_t height = 0;
+        for (uint32_t i = 0; i < store->reads; ++i) {
+            height = include_height(height, store->selected[i]);
+            product[PRODUCT_PREMISES + i] = store->selected[i].proof;
+        }
+        product[PRODUCT_HEIGHT] = height;
     }
     return TC_COMMIT_DONE;
 }
@@ -1174,6 +1361,7 @@ typedef struct {
     const TcContextSelector *path;
     size_t depth;
     TcTerm sort, root_sort;
+    TcSpelling spelling;
     TcPremiseTable *table;
     TcTerm premises;
     const TcProofRead *read;
@@ -1195,14 +1383,18 @@ static TcDecision instance_source(TcTerms *terms, const ProgramView *program, co
 }
 
 static TcDecision lift(TcTerms *terms, const ProgramView *program, const Focus *focus,
-                       const TcCollectionCut *cut, TcTerm *value, uint64_t *remaining) {
+                       const TcCollectionCut *cut, TcTerm *value, TcSpelling *spelling, uint64_t *remaining) {
     if (cut) {
         const TcTerm parts[] = {cut->head, cut->before, *value, cut->after};
         *value = tc_expression(terms, parts, sizeof(parts) / sizeof(*parts));
+        TcSpelling labels[] = {0,cut->before_names,*spelling,cut->after_names};
+        if (*value) *spelling = tc_spell(terms, *value, NULL, 0, labels, 4);
     }
     for (size_t i = focus->depth; *value && i; --i) {
         const ContextFrame *frame = &focus->frames[i - 1];
         *value = fill(terms, frame, *value);
+        if (*value) *spelling = tc_spell_plug(terms, frame->spelling,
+            frame->keep ? tc_length(terms, frame->parent) : frame->item, *value, *spelling);
         if (*value && frame->dependent_sort) {
             /* A new field may change the type of the fields that follow it. */
             TcDecision formed = tc_formed_in(terms, program, *value, frame->dependent_sort,
@@ -1211,7 +1403,8 @@ static TcDecision lift(TcTerms *terms, const ProgramView *program, const Focus *
         }
     }
     if (!*value) return TC_DECIDED_NO_MEMORY;
-    return focus->depth || cut ? tc_normalize_value(terms, *value, false, program, value, remaining) : TC_DECIDED_ADMITTED;
+    if (!focus->depth && !cut) return TC_DECIDED_ADMITTED;
+    return tc_normalize_presented(terms, *value, false, program, value, spelling, remaining);
 }
 
 /* A witness supplies both endpoints. Matching their pair checks one
@@ -1240,7 +1433,7 @@ static TcDecision match_equation(TcTerms *terms, const ProgramView *program, uin
     proof.rules = 1;
     proof.term = &pattern;
     proof.terms = 1;
-    PartStore store = {.checking = true};
+    PartStore store = {.checking = true, .image.instantiate = scoped};
     TcStoreOps ops = {.store = &store, .open = part_open, .next = part_next, .close = part_close,
                       .import = part_import, .commit = part_commit};
     /* A place selects the redex. The witness may also determine a
@@ -1268,7 +1461,7 @@ static TcDecision match_equation(TcTerms *terms, const ProgramView *program, uin
         if (!store.part) { status = TC_DECIDED_NO_MEMORY; break; }
         uint64_t count;
         status = tc_find_firings_in_view(terms, &proof, 0, how, &ops, false, &count, remaining,
-                                          scoped ? &store.sorts : NULL);
+                                          scoped ? &store.image : NULL);
         if (status == TC_DECIDED_DECLINED) continue;
         if (status != TC_DECIDED_ADMITTED) break;
         if (source.needs_formation || target.needs_formation || (!scoped && equation.sort && !sort)) {
@@ -1276,16 +1469,17 @@ static TcDecision match_equation(TcTerms *terms, const ProgramView *program, uin
             continue;
         }
         if (scoped) {
-            status = instance_source(terms, program, focus, left, &store.sorts, true, remaining);
+            status = instance_source(terms, program, focus, left, &store.image.sorts, true, remaining);
             if (status == TC_DECIDED_ADMITTED)
-                status = tc_formed_in(terms, program, right, store.sorts.target, focus->scope, remaining);
+                status = tc_formed_in(terms, program, right, store.image.sorts.target, focus->scope, remaining);
             if (status == TC_DECIDED_DECLINED) continue;
             if (status != TC_DECIDED_ADMITTED) break;
         }
-        status = lift(terms, program, focus, NULL, &right, remaining);
+        TcSpelling spelling = tc_spelling(terms, right);
+        status = lift(terms, program, focus, NULL, &right, &spelling, remaining);
         if (status == TC_DECIDED_ADMITTED &&
             !tc_record_move(moves, (TcContextMove){.value = right, .rule = rule, .depth = focus->depth,
-                                                 .sort = focus->root_sort, .choices = source.selection}, focus->path))
+                                                 .sort = focus->root_sort, .choices = source.selection, .spelling = spelling}, focus->path))
             status = TC_DECIDED_NO_MEMORY;
         break;
     }
@@ -1314,7 +1508,7 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
     TcCollectionSearch search = {.selection = (*moves)->choices};
     PartStore store = {.reads = schema.reads, .program = program, .table = focus->table,
                        .scope = focus->scope, .replay = focus->premises, .how = how, .locals = schema.locals,
-                       .sorts = {schema.sort, schema.target_sort},
+                       .image = {.sorts = {schema.sort, schema.target_sort}, .instantiate = scoped},
                        .witness = (*moves)->witness, .read = focus->read};
     if (store.reads) {
         store.selected = calloc(store.reads, sizeof(*store.selected));
@@ -1332,8 +1526,14 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
            == TC_DECIDED_ADMITTED) {
         uint64_t count;
         store.produced = 0;
+        if (terms->spelling) {
+            store.patterns = program->term + schema.terms;
+            TcSpelling names = tc_view_spelling(terms, program, part,
+                cut ? cut->part_names : focus->spelling, store.part);
+            store.image.port_names = tc_spell_cons(terms, 0, 0, names);
+        }
         decision = tc_find_firings_in_view(terms, program, rule, how, &ops, store.reads != 0,
-                                            &count, remaining, scoped ? &store.sorts : NULL);
+                                            &count, remaining, scoped || terms->spelling ? &store.image : NULL);
         if (decision == TC_DECIDED_DECLINED || decision == TC_DECIDED_STORE_REFUSED) continue;
         if (decision != TC_DECIDED_ADMITTED && decision != TC_DECIDED_INTERRUPTED) break;
         if (decision == TC_DECIDED_INTERRUPTED) incomplete = true;
@@ -1360,14 +1560,15 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
                 continue;
             }
             TcEndpointSorts instance = product ?
-                (TcEndpointSorts){product[PRODUCT_SOURCE_SORT], product[PRODUCT_TARGET_SORT]} : store.sorts;
+                (TcEndpointSorts){product[PRODUCT_SOURCE_SORT], product[PRODUCT_TARGET_SORT]} : store.image.sorts;
+            TcSpelling spelling = product ? product[PRODUCT_NAMES] : tc_spell_get(terms, store.image.output_names, 0, 0, 0);
             if (scoped) {
                 decision = instance_source(terms, program, focus, part, &instance, nested, remaining);
                 if (decision == TC_DECIDED_DECLINED) continue;
                 if (decision != TC_DECIDED_ADMITTED) break;
             }
             TcTerm value;
-            decision = tc_normalize_value(terms, replacement, true, program, &value, remaining);
+            decision = tc_normalize_presented(terms, replacement, true, program, &value, &spelling, remaining);
             if (decision == TC_DECIDED_DECLINED) continue;
             if (decision != TC_DECIDED_ADMITTED) break;
             if (instance.target) {
@@ -1375,7 +1576,7 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
                 if (decision == TC_DECIDED_DECLINED) continue;
                 if (decision != TC_DECIDED_ADMITTED) break;
             }
-            decision = lift(terms, program, focus, cut, &value, remaining);
+            decision = lift(terms, program, focus, cut, &value, &spelling, remaining);
             if (decision == TC_DECIDED_DECLINED) continue;
             if (decision != TC_DECIDED_ADMITTED) break;
             TcTerm premises = 0;
@@ -1385,8 +1586,9 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
                 premises = tc_expression(terms, evidence, store.reads + 1);
                 if (!premises) { decision = TC_DECIDED_NO_MEMORY; break; }
             }
-            TcContextMove move = {.value = value, .instance = replacement,
+            TcContextMove move = {.value = value, .instance = replacement, .spelling = spelling,
                                   .rule = rule, .depth = focus->depth, .premises = premises,
+                                  .premise_height = product ? product[PRODUCT_HEIGHT] : 0,
                                   .cut = cut ? cut->selection : 0, .choices = choices,
                                   .sort = nested ? focus->root_sort : instance.target,
                                   .formed = !nested && instance.target};
@@ -1459,6 +1661,7 @@ static TcDecision contract_at(TcTerms *terms, const ProgramView *program, uint32
     if (openings) memcpy(opened, scope.name, openings * sizeof(*opened));
     TcBinder *binder = NULL;
     TcTerm part = subject;
+    TcSpelling spelling = subject == program->displayed ? program->spelling : tc_spelling(terms, subject);
     TcTerm root_sort = sort;
     TcDecision decision = TC_DECIDED_DECLINED;
     size_t before = (*moves)->count;
@@ -1472,7 +1675,8 @@ static TcDecision contract_at(TcTerms *terms, const ProgramView *program, uint32
         TcBinderTag kind = tc_binder_tag(terms, part);
         if (kind != TC_SYNTAX && kind != TC_BINDER_LAMBDA) goto done;
         if (kind == TC_BINDER_LAMBDA && count != 2) goto done;
-        frames[i] = (ContextFrame){.parent = part, .item = item, .keep = ports[i].keep};
+        frames[i] = (ContextFrame){.parent = part, .item = item, .keep = ports[i].keep, .spelling = spelling};
+        spelling = tc_spell_child(terms, spelling, item);
         TcTerm parent_head = tc_item(terms, part, 0);
         if (other) {
             if (tc_kind(terms, other) != TC_EXPRESSION || tc_length(terms, other) != count ||
@@ -1486,6 +1690,7 @@ static TcDecision contract_at(TcTerms *terms, const ProgramView *program, uint32
             frames[i].variable = variable;
             part = variable ? tc_binder_substitute(binder, part, variable) : 0;
             if (!part) { decision = TC_DECIDED_NO_MEMORY; goto done; }
+            tc_remember_spelling(terms, part, spelling);
             if (other) {
                 other = tc_binder_substitute(binder, other, variable);
                 if (!other) { decision = TC_DECIDED_NO_MEMORY; goto done; }
@@ -1527,12 +1732,13 @@ static TcDecision contract_at(TcTerms *terms, const ProgramView *program, uint32
         if (decision != TC_DECIDED_ADMITTED) goto done;
     }
     Focus focus = {.frames = frames, .scope = {opened, openings}, .path = ports, .depth = depth,
-                   .sort = sort, .root_sort = root_sort, .table = table, .premises = premises, .read = read};
+                   .sort = sort, .root_sort = root_sort, .table = table, .premises = premises, .read = read,
+                   .spelling = spelling};
     bool all_places = places == TC_COMPATIBLE_PLACES || program->rule[rule].direction != TC_REWRITE;
     const TcCollectionLaw *law = search_cuts || selection ? contextual_carrier(terms, program, part, all_places) : NULL;
     if (selection) {
         TcCollectionCut cut;
-        decision = law ? tc_collection_cut_at(terms, part, law, selection, &cut, remaining) : TC_DECIDED_DECLINED;
+        decision = law ? tc_collection_cut_at(terms, part, law, selection, spelling, &cut, remaining) : TC_DECIDED_DECLINED;
         if (decision == TC_DECIDED_ADMITTED && !cut_allowed(terms, program, law, &cut, all_places))
             decision = TC_DECIDED_DECLINED;
         if (decision == TC_DECIDED_ADMITTED && written_place)
@@ -1553,7 +1759,7 @@ static TcDecision contract_at(TcTerms *terms, const ProgramView *program, uint32
         TcCollectionSearch search = {0};
         TcCollectionCut cut;
         while ((decision = tc_collection_cut_next(terms, &search, part, law, (*moves)->witness,
-                                                   &cut, remaining)) == TC_DECIDED_ADMITTED) {
+                                                   spelling, &cut, remaining)) == TC_DECIDED_ADMITTED) {
             if (!cut_allowed(terms, program, law, &cut, all_places)) continue;
             decision = contract_part(terms, program, rule, how, cut.part, &cut, &focus, moves, remaining);
             if (decision != TC_DECIDED_ADMITTED && decision != TC_DECIDED_DECLINED) break;
@@ -1627,7 +1833,8 @@ typedef struct {
     bool opens_body;
 } PartVisit;
 
-bool tc_contextual_move(const TcContextMoves *moves, size_t index, TcTerm *value) {
+bool tc_contextual_move(const TcContextMoves *moves, size_t index, TcTerm *value, uint32_t *spelling) {
+    *spelling = index < moves->count ? moves->move[index].spelling : 0;
     *value = index < moves->count ? moves->move[index].value : 0;
     return *value != 0;
 }
@@ -1774,8 +1981,35 @@ TcDecision tc_replay_move(TcTerms *terms, const ProgramView *program, const TcIn
     return incomplete ? TC_DECIDED_INTERRUPTED : TC_DECIDED_DECLINED;
 }
 
-TcContextMoves *tc_contextual_moves(TcTerms *terms, const ProgramView *program,
-                                    const TcInterpretation *how, TcTerm subject, uint64_t *remaining) {
+/* A store may contain ground facts outside the object signature.
+ * Such a head has no typed contraction and no authorized subterm. A
+ * malformed application of a declared head still needs a verdict. */
+bool tc_passive_atom(const TcTerms *terms, const ProgramView *program, TcTerm term) {
+    if (!tc_ground(terms, term)) return false;
+    TcTerm head = tc_kind(terms, term) == TC_EXPRESSION && tc_length(terms, term) ?
+                  tc_item(terms, term, 0) : term;
+    TcKind kind = tc_kind(terms, head);
+    if ((kind != TC_SYMBOL && kind != TC_STRING && kind != TC_INTEGER) ||
+        tc_constructor(program, head) || tc_builtin_collection_kind(terms, head) ||
+        tc_collection_law(program->collection, program->collections, head)) return false;
+    for (size_t i = 0; i < program->ports; ++i)
+        if (program->port[i].head == head) return false;
+    for (size_t i = 0; i < program->rules; ++i)
+        if (program->rule[i].contextual && !program->rule[i].sort) return false;
+    return true;
+}
+
+TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
+                               const TcInterpretation *how, TcTerm subject, uint64_t *remaining,
+                               const TcTerm *atoms, size_t count) {
+    TcTerm declared = tc_formation_sort(terms, program, subject, NULL, 0);
+    if (!declared && tc_passive_atom(terms, program, subject)) {
+        TcContextMoves *moves = calloc(1, sizeof(*moves));
+        if (moves) moves->status = TC_DECIDED_DECLINED;
+        return moves;
+    }
+    if ((program->equations && !program->cancellation.outer) || (how->conditions && declared))
+        return tc_state_reductions(terms, program, how, subject, declared, atoms, count, remaining);
     /* A raw presentation can declare partial sorts for carrier selection.
      * The typed observer checks the whole subject in a sorted presentation. */
     bool typed = false;
@@ -1785,7 +2019,7 @@ TcContextMoves *tc_contextual_moves(TcTerms *terms, const ProgramView *program,
         if (!rule.sort) { typed = false; break; }
         typed = true;
     }
-    TcTerm sort = typed ? tc_formation_sort(terms, program, subject, NULL, 0) : 0;
+    TcTerm sort = typed ? declared : 0;
     if (sort) {
         TcDecision status = tc_formed_at(terms, program, subject, sort, remaining);
         if (status != TC_DECIDED_ADMITTED) {

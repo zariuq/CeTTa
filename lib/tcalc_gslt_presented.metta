@@ -35,7 +35,7 @@
                    (index:read-word $listing $start $second $library $profile))
          (((Pair (Ok $a $left) (Ok $b $right))
            (if (and (== $a $end) (== $b $end))
-               (if (== $left $right)
+               (if (gslt:alpha-eq $left $right)
                    (Ok (Parallel $start $end (gslt:receipt-fields word $first) (gslt:receipt-fields word $second)))
                    (gslt:refused "the actions disagree on a declared path equation" $law))
                (gslt:refused "both sides must reach the declared endpoint" $law)))

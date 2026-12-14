@@ -18,6 +18,11 @@
 
 typedef uint32_t TcTerm;
 
+/* Display names belong to occurrences. A spelling describes the labels
+ * on a particular use of an interned expression. Zero denotes a use
+ * without authored labels. The handles never enter the term key. */
+typedef uint32_t TcSpelling;
+
 typedef enum {
     TC_SYMBOL,     /* a name, alone or at the head of an expression          */
     TC_INTEGER,    /* a 64-bit integer                                        */
@@ -179,6 +184,7 @@ const char *tc_program_rule_name(const TcProgram *program, uint32_t rule);
 TcTerms *tc_program_terms(TcProgram *program);
 bool tc_program_set_cancellation(TcProgram *program, TcCancellation equation);
 bool tc_program_has_contexts(const TcProgram *program);
+bool tc_program_has_binding(const TcProgram *program);
 
 /* ---- Join plans ------------------------------------------------------------
  * How each rule is run, decided once for the program (tcalc_plan.c): for each
@@ -376,6 +382,7 @@ typedef struct {
                                maps                                           */
     TcInternalPolicy internal; /* conversions at recursive premise boundaries */
     TcTerm presentations; /* ordered choices in this interpretation's term arena */
+    const struct TcConditions *conditions; /* borrowed for this exploration */
 } TcInterpretation;
 
 /* ---- Outcomes ------------------------------------------------------------
@@ -593,6 +600,7 @@ typedef struct {
     TcTerm target_sort;   /* zero means the input sort */
     TcProofObservation observation;
     TcPlaces places;
+    TcSpelling source_names, target_names;
 } TcGoal;
 
 TcDecision tc_prove(TcProgram *program, const TcInterpretation *how, TcGoal goal,

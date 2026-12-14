@@ -37,6 +37,9 @@ struct TcTerms {
     uint32_t walk;
     TcTerm *decided;
     size_t decided_len, decided_cap;
+    /* Presentation trees are outside the interning and equality tables. */
+    uint32_t *spelling; size_t spelling_cap;
+    uint32_t *labels; size_t labels_len, labels_cap;
     bool failed;
     bool measure;
     bool has_binding;
@@ -76,6 +79,7 @@ typedef struct {
     bool contextual;
     TcDirection direction;
     TcTerm sort, target_sort;
+    uint32_t products;    /* display labels indexed by make position */
 } TcStoredRule;
 
 /* A borrowed view of the declarations, separate from the term table they
@@ -94,10 +98,14 @@ typedef struct {
     TcCancellation cancellation;
     bool contextual;
     bool equations;
+    bool binding_free;          /* closed under the initial terms and all rule products */
     const TcTerm *relation; size_t relations;
+    TcTerm displayed; uint32_t spelling;  /* presentation of the selected occurrence */
     TcTerm proof_assumptions;  /* local premises of the current open proof */
+    const struct TcJudgmentPremises *judgments; /* scoped calls, or the children selected for replay */
     TcTerm proof_suggestions;  /* closed candidates available only during search */
     bool proof_alternatives;   /* retain the distinct proofs of a returned statement */
+    size_t proof_rank;         /* zero leaves internal proof exploration unbounded */
     const struct TcFormationTable *formed; /* closed formation facts of one proof replay */
     const uint8_t *carrier_free; size_t carrier_free_count; /* closed syntax without a built-in collection */
 } ProgramView;
@@ -112,6 +120,7 @@ typedef struct {
     uint32_t atoms;       /* its atoms of fixed terms: a map (run, atom) -> copies  */
     uint32_t size;        /* its atoms, copies counted                              */
     uint32_t loose, looses;  /* its atoms with unknowns, canonical: in the loose pool */
+    uint32_t spellings;      /* presentation only, outside the state key */
     uint32_t unknowns;    /* the unknowns they mention: 0 .. unknowns-1             */
     uint32_t parent;      /* the state it was made from, UINT32_MAX none            */
     uint32_t diff, diffs; /* its atoms of fixed terms changed from the parent's: the

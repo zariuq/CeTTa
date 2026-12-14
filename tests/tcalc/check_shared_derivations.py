@@ -6,7 +6,9 @@ from pathlib import Path
 import re
 import subprocess
 
-from guest_derivations import computed, fold_table, forms, proof_statement, proposals, shared as write_table
+from guest_derivations import (
+    ComputationError, computed, fold_table, forms, proof_statement, proposals, shared as write_table,
+)
 
 
 PAIR = """(store set)
@@ -304,6 +306,16 @@ def main():
     alternatives = list(proposals(binary, choices, "T", '("A")', 500000))
     assert sorted(value for value, _ in alternatives) == ['("a")', '("a")', '("b")']
     assert len({proof for _, proof in alternatives}) == 3
+    # A functional consumer still accepts two proofs of the same value.
+    same = choices.split('(rewrite "Other"', 1)[0]
+    accepted, proof = computed(binary, same, "T", '("A")', 500000)
+    assert accepted == '("a")' and (accepted, proof) in alternatives
+    try:
+        computed(binary, choices, "T", '("A")', 500000)
+    except ComputationError as reason:
+        assert (reason.stage, reason.verdict) == ("proposal", "multiple")
+    else:
+        raise AssertionError("a functional use concealed a different answer")
     for i, (value, proof) in enumerate(alternatives):
         challenge = f'(prove "T" ("A") ~> {value} {proof})'
         assert "(proof checked " in run(f"alternative-{i}", choices + challenge)

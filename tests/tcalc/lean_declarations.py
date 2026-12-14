@@ -59,6 +59,46 @@ class Environment:
         self.constants = {}
         self.equations = defaultdict(list)
         self.recursors = {}
+        self.quotient = False
+        self.numbering = {}
+
+    def relabel(self, words):
+        """Apply one finite permutation to the current and future name codes.
+
+        This changes only the presentation. Lookups, equations and
+        recursor targets follow their original structured names.
+        """
+        def code(text):
+            if not isinstance(text, str) or set(text) - {"0", "1"}:
+                raise ValueError("name codes are bit strings")
+            value = ("nm.nil",)
+            for bit in reversed(text):
+                value = ("nm.o" if bit == "0" else "nm.i", value)
+            return value
+
+        if not isinstance(words, dict):
+            raise ValueError("the name table must be a permutation")
+        rename = {code(a): code(b) for a, b in words.items()}
+        if set(rename) != set(rename.values()) or words.get("", "") != "":
+            raise ValueError("name codes must permute and the anonymous name must remain fixed")
+
+        def move(node):
+            if isinstance(node, Free):
+                return node
+            if node[0] in ("nm.nil", "nm.o", "nm.i"):
+                return rename.get(node, node)
+            return (node[0], *map(move, node[1:]))
+
+        self.numbering = {
+            k: move(self.numbering.get(k, k)) for k in self.numbering.keys() | rename.keys()
+        }
+        self.by_name = {parts: move(k) for parts, k in self.by_name.items()}
+        self.names = {k: parts for parts, k in self.by_name.items()}
+        self.constants = {move(k): move(item) for k, item in self.constants.items()}
+        self.recursors = {move(k): move(rec) for k, rec in self.recursors.items()}
+        self.equations = defaultdict(
+            list, {move(k): list(map(move, eqs)) for k, eqs in self.equations.items()}
+        )
 
     def install(self, info):
         key = info[1]
@@ -72,7 +112,8 @@ class Environment:
             name = tuple(parts)
             if name not in self.by_name:
                 n = len(self.by_name) + 1
-                value = bits(n, "nm.o", "nm.i", ("nm.nil",))
+                raw = bits(n, "nm.o", "nm.i", ("nm.nil",))
+                value = self.numbering.get(raw, raw)
                 self.by_name[name] = value
                 self.names[value] = name
             return self.by_name[name]
@@ -90,7 +131,11 @@ class Environment:
             assert annotation[0] == ("let" if tag == "e.let" else "binder")
         return (tag, *map(self.encode, children))
 
-    def tables(self, host, absent=(), *, initializing_quotient=False):
+    def check_quotient(self, host):
+        if truth(self.quotient) != self.encode(host["quotient"]):
+            raise ValueError("the completed prelude disagrees with stock quotient initialization")
+
+    def tables(self, host, absent=()):
         result = []
 
         def table(name, sorts, tuples):
@@ -106,8 +151,7 @@ class Environment:
             lookups.append(("tuple", n, ("opt.none", ("ConstInfo",))))
         table("env-const", '"Name" ("Opt" ("ConstInfo"))', lookups)
         table("lean-name", '"LeanKey" ("Opt" ("Name"))', map(self.encode, host["keys"]))
-        initialized = truth(False) if initializing_quotient else self.encode(host["quotient"])
-        table("quot-init", '"Bool"', [("tuple", initialized)])
+        table("quot-init", '"Bool"', [("tuple", truth(self.quotient))])
         table(
             "eqns-for",
             '"Name" "Eqns"',
@@ -178,12 +222,45 @@ def record_proof(binary, program, directory, label, sort, expression, expected, 
     return request
 
 
+def publish(binary, program, env, work, label, decl, records, *, search_budget=None):
+    """Advance the local environment using the answers for this admitted declaration."""
+
+    def field(name, sort, request):
+        result, proof = computed(
+            binary, program, sort, render(request), 30000000, search_budget=search_budget
+        )
+        command = f"(prove {sort_text(sort)} {render(request)} ~> {result} {proof})"
+        (work / f"{label}.{name}.receipt").write_text(command + "\n")
+        return unquote(forms(result)[0])
+
+    checked = record_proof(
+        binary, program, work, label + ".infos", "ConstInfos", ("decl.infos", decl),
+        sequence("cis", records), search_budget=search_budget,
+    )
+    rules = list(elements("eqns", field("eqns", "Eqns", ("decl.eqns", decl))))
+    install = field("quotient", "Bool", ("decl.isQuot", decl))
+    if install not in (truth(True), truth(False)) or (install == truth(True) and env.quotient):
+        raise ValueError(f"{label} supplied an invalid quotient transition")
+    indexed = []
+    for i, rule in enumerate(rules):
+        opt = field(f"head{i}", ("Opt", ("Name",)), ("eqn.head", rule))
+        if opt[0] == "opt.some":
+            indexed.append((opt[2], rule))
+        else:
+            assert opt == ("opt.none", ("Name",))
+    for info in records:
+        env.install(info)
+    for name, rule in indexed:
+        env.equations[name].append(rule)
+    env.quotient = env.quotient or (install == truth(True))
+    return checked, len(rules)
+
+
 def block(binary, model, host, env, item, work):
     """Generate the records and equations of a non-nested block in Transform."""
     label = item["label"]
     decl = env.encode(item["declaration"])
     records = list(map(env.encode, item["records"]))
-    quotient = decl == ("d.quot",)
     for ci in records:
         if ci[0] == "ci.inductInfo":
             key = ci[1]
@@ -191,37 +268,14 @@ def block(binary, model, host, env, item, work):
             assert any(r[:2] == ("ci.recInfo", rec) for r in records)
             env.recursors[key] = rec
     names = [ci[1] for ci in records]
-    program = model + "\n" + env.tables(host, names, initializing_quotient=quotient)
+    program = model + "\n" + env.tables(host, names)
     (work / f"{label}.environment.tcalc").write_text(program)
     record_proof(binary, program, work, label, "Bool", check_declaration(decl), truth(True))
-    expected = sequence("cis", records)
-    checked = record_proof(
-        binary, program, work, label + ".infos", "ConstInfos", ("decl.infos", decl), expected
-    )
-    equations = ("decl.eqns", decl)
-    values, witness = computed(binary, program, "Eqns", render(equations), 30000000)
-    (work / f"{label}.eqns.receipt").write_text(f'(prove "Eqns" {render(equations)} ~> {values} {witness})\n')
-    [terms] = forms(values)
-    rules = list(elements("eqns", unquote(terms)))
-    for i, rule in enumerate(rules):
-        identify = ("eqn.head", rule)
-        sort = ("Opt", ("Name",))
-        result, proof = computed(binary, program, sort, render(identify), 30000000)
-        (work / f"{label}.head{i}.receipt").write_text(
-            f"(prove {sort_text(sort)} {render(identify)} ~> {result} {proof})\n"
-        )
-        [term] = forms(result)
-        opt = unquote(term)
-        if opt[0] == "opt.some":
-            env.equations[opt[2]].append(rule)
-        else:
-            assert opt == ("opt.none", ("Name",))
-    for info in records:
-        env.install(info)
+    checked, rule_count = publish(binary, program, env, work, label, decl, records)
     after = model + "\n" + env.tables(host)
     (work / f"{label}.after.tcalc").write_text(after)
     rejection(binary, after, work, label + ".duplicate", decl, "side")
-    print(label, len(records), "matched records,", len(rules), "derived equations", flush=True)
+    print(label, len(records), "matched records,", rule_count, "derived equations", flush=True)
     return checked
 
 
@@ -230,7 +284,21 @@ def check(binary, program, exports, work):
     first = indices.encode(["name", ["Nat"]])
     assert first != ("nm.nil",) and indices.encode(["name", []]) == ("nm.nil",)
     assert indices.names[first] == ("Nat",) and indices.names[("nm.nil",)] == ()
-    assert indices.encode(["name", ["N", "1"]]) != indices.encode(["name", ["N", 1]])
+    string = indices.encode(["name", ["N", "1"]])
+    assert string != indices.encode(["name", ["N", 1]])
+    ordering = {"0": "1", "1": "10", "10": "0"}
+    indices.relabel(ordering)
+    assert indices.names[string] == ("Nat",)
+    assert indices.encode(["name", ["N", 2]]) == first
+    indices.relabel({b: a for a, b in ordering.items()})
+    assert indices.names[first] == ("Nat",) and indices.names[string] == ("N", "1")
+    for bad in ({"0": "1"}, {"0": "", "": "0"}, {"u": "u"}):
+        try:
+            indices.relabel(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a malformed change of names was admitted")
     [host] = [json.loads(line[5:]) for line in exports if line.startswith("HOST ")]
     declarations = [json.loads(line[5:]) for line in exports if line.startswith("DECL ")]
     environment = Environment()
@@ -245,6 +313,7 @@ def check(binary, program, exports, work):
     for line in exports:
         if line.startswith("IMPORTED "):
             environment.install(environment.encode(json.loads(line[9:])))
+    environment.check_quotient(host)
     controls = [json.loads(line[9:]) for line in exports if line.startswith("REJECTED ")]
     assert len(controls) == 4
     for item in controls:
@@ -288,10 +357,7 @@ def check(binary, program, exports, work):
         print(label, "checked with the original universe parameters,", len(request), "bytes", flush=True)
         results.append((item, request))
         ci = environment.encode(item["record"])
-        record_proof(
-            binary, current, work, label + ".infos", "ConstInfos", ("decl.infos", decl), sequence("cis", [ci])
-        )
-        environment.install(ci)
+        publish(binary, current, environment, work, label, decl, [ci])
     return environment, results
 
 
@@ -376,15 +442,28 @@ def readback(env, item, request, *, timed=False):
     if timed:
         lines.append("  let began ← IO.monoNanosNow")
 
+    start = len(lines)
+    nodes, uses, roots = {}, [], set()
+
     def complete():
+        # Keep names for roots and shared subexpressions. Rendering every
+        # operation as another nested let exhausts Lean's elaborator stack
+        # even on short arithmetic proofs.
+        bindings, references = [], []
+        for i, operation in enumerate(nodes):
+            value = " ".join(references[p] if isinstance(p, int) else p for p in operation)
+            if i in roots or uses[i] > 1:
+                references.append(f"e{i}")
+                bindings.append(f"  let e{i} := {value}")
+            else:
+                references.append(f"({value})")
+        lines[start:start] = bindings
         if timed:
             prefix = json.dumps("READBACK_NS " + item["label"] + " ", ensure_ascii=False)
             lines.append(f'  IO.println ({prefix} ++ toString ((← IO.monoNanosNow) - began))')
         return "\n".join(lines) + "\n"
 
-    nodes = {}
-
-    def expression(term, spelling):
+    def node(term, spelling):
         tag, *args = term
         if tag == "e.bvar":
             op = f"mkBVar {index(args[0])}"
@@ -399,20 +478,20 @@ def readback(env, item, request, *, timed=False):
             assert levels == ("lvs.nil",)
             op = f"mkConst {original_name(env.names[symbol])} [{', '.join(us)}]"
         elif tag == "e.app":
-            op = f"mkApp {expression(args[0], spelling[1])} {expression(args[1], spelling[2])}"
+            op = "mkApp", node(args[0], spelling[1]), node(args[1], spelling[2])
         elif tag in {"e.lam", "e.pi", "e.let"}:
             _, (_, binder), modifier = spelling[-1]
-            terms = [expression(x, s) for x, s in zip(args, spelling[1:-1], strict=True)]
+            terms = [node(x, s) for x, s in zip(args, spelling[1:-1], strict=True)]
             bound = original_name(binder)
             if tag == "e.let":
-                op = f"Expr.letE {bound} {' '.join(terms)} {str(modifier).lower()}"
+                op = f"Expr.letE {bound}", *terms, str(modifier).lower()
             else:
                 make = "mkLambda" if tag == "e.lam" else "mkForall"
                 assert modifier in {"default", "implicit", "strictImplicit", "instImplicit"}
-                op = f"{make} {bound} .{modifier} {' '.join(terms)}"
+                op = f"{make} {bound} .{modifier}", *terms
         elif tag == "e.proj":
             n, i, data = args
-            op = f"Expr.proj {original_name(env.names[n])} {index(i)} {expression(data, spelling[3])}"
+            op = f"Expr.proj {original_name(env.names[n])} {index(i)}", node(data, spelling[3])
         elif tag == "e.nat":
             op = f"mkRawNatLit {numeral(args[0])}"
         elif tag == "e.str":
@@ -422,10 +501,20 @@ def readback(env, item, request, *, timed=False):
             raise ValueError(f"unhandled expression {tag}")
         # Every operand has its own canonical reference already. Include
         # binder annotations in the key so the returned text keeps them.
+        if isinstance(op, str):
+            op = (op,)
         if op not in nodes:
-            nodes[op] = f"e{len(nodes)}"
-            lines.append(f"  let {nodes[op]} := {op}")
+            nodes[op] = len(nodes)
+            uses.append(0)
+            for part in op:
+                if isinstance(part, int):
+                    uses[part] += 1
         return nodes[op]
+
+    def expression(term, spelling):
+        root = node(term, spelling)
+        roots.add(root)
+        return f"e{root}"
 
     if "records" in item:
         assert receipt[0:2] == ("prove", '"ConstInfos"') and receipt[3] == "~>"
@@ -512,6 +601,19 @@ def check_relations(binary, work):
             )
             [verdict] = execute(binary, missing, request, 30000000)
             assert verdict.startswith("(proof invalid-witness "), (label, relation, verdict)
+
+    # Replace just the earlier quotient fact by its value after admission.
+    def quotient_fact(stage):
+        text = (work / f"{stage}.tcalc").read_text()
+        [fact] = [line for line in text.splitlines() if line.startswith('(relation-table "quot-init"')]
+        return fact
+
+    before, after = quotient_fact("Quot.environment"), quotient_fact("Quot.after")
+    assert before == quotient_fact("Nat.environment") == quotient_fact("L07.Pair.after")
+    assert before != after
+    stale = (work / "Quot.environment.tcalc").read_text().replace(before, after)
+    [verdict] = execute(binary, stale, (work / "Quot.receipt").read_text(), 30000000)
+    assert verdict.startswith("(proof invalid-witness "), verdict
 
 
 def replay(binary, source, exports, stock, work, *, typed=False):

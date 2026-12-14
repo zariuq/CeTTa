@@ -15,6 +15,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "tcalc_notation.h"
+#include "tcalc_binder.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -1050,7 +1051,7 @@ void tc_notation_print_atom(TcNotation notation, const TcTerms *t, TcTerm atom, 
     } else if (notation == TC_NOTATION_CHR) {
         print_term(t, atom, out);
     } else {
-        tc_print(t, atom, out);
+        tc_print_spelling(t, atom, tc_spelling(t, atom), out);
     }
 }
 

@@ -199,6 +199,7 @@ def check_growing(cetta, work, here, lean_output=None):
 (= (dest) (m "Loops"))
 (= (into $operators) (to (dest) (on ("Start" "Begin") (interpret (sorts) $operators (judgments)))))
 (= (valid) (into (operators ("Start" "\"Begin\"(\"Box\"(^v.x))"))))
+(= (valid-alt) (into (operators ("Start" "\"Begin\"(\"Box\"(^w.x))"))))
 (= (breaks) (into (operators ("Begin" "\"Ready\"(x)"))))
 (= (exposes) (into (operators ("Start" "x"))))
 (= (root) (at (m "Growing") "Term" ("Start" ("Box" (lam ^0)))))
@@ -218,16 +219,20 @@ def check_growing(cetta, work, here, lean_output=None):
 !(compare-at "PayloadChanges" "Start" "Begin")
 !(trial (valid))
 !(image (valid))
+!(image (valid-alt))
+!(gslt:alpha-eq (image (valid)) (image (valid-alt)))
 !(image (breaks))
 !(image (exposes))
 !(let (Ok (StageProgram $stage $source $program)) (gslt:compile-probe-stage (m "Growing") LNil)
    (gslt:run-stage-goal $program (outgoing "Term" ("Start" ("Box" (lam ^0)))) "budget=200"))
 ''')
-    proof, miss, redundant, modulo, mapped, image, split, unknown, move = run(cetta, script).splitlines()[1:]
+    proof, miss, redundant, modulo, mapped, image, image_alt, image_alpha, split, unknown, move = run(cetta, script).splitlines()[1:]
     assert miss == "(not-yet 1)", miss
     for hit in [proof, redundant, modulo, mapped]:
         assert "(by-head " in hit and hit.count("(head ") == 3, hit
-    assert image == '(point "Term" ("Begin" ("Box" (lam ("Box" (lam ^0))))))', image
+    assert image == '(point "Term" ("Begin" ("Box" (v. ("Box" (lam ^0))))))', image
+    assert image_alt == '(point "Term" ("Begin" ("Box" (w. ("Box" (lam ^0))))))', image_alt
+    assert image_alpha == "true", image_alpha
     assert split.startswith('(gslt:refused "the map splits a behavior class"'), split
     assert unknown.startswith('(gslt:refused "the image head depends on the payload"'), unknown
     assert '~> ("Start" ("Box" (lam ("Box" (lam ^0)))))' in move and "(outgoing complete" in move, move

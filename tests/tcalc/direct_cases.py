@@ -13,6 +13,7 @@ class Case:
     citations: tuple[str, ...] = ()
     witness: str = ""
     premise: str = ""
+    extent: str = ""
 
 
 def composed_numeral():
@@ -213,12 +214,26 @@ CASES = {
         '(relation-table "demand" (sorts "Node") (tuple ("n:a")))'),
     "fixtures/judgment_apartness": Case("TwoNames", "(derive scoped)"),
     "fixtures/judgment_telescopes": Case("Scoped", "(derive scoped)"),
+    "fixtures/freshness_scopes": Case(
+        "DropFree", '(prove "Term" ("Free" ((Free "Name") "a") ("Var" ((Free "Name") "b"))) '
+        '~> ("Lam" (x. ("Var" ((Free "Name") "b")))))',
+        refused='(prove "Term" ("Free" ((Free "Name") "a") ("Var" ((Free "Name") "a"))) '
+        '~> ("Lam" (x. ("Var" ((Free "Name") "a")))))'),
+    "fixtures/application_roles": Case(
+        "Explicit", '(prove "Term" ("Body" ("Lam" (u. ("Var" u))) ("B")) ~> ("Var" ("B")))',
+        refused='(prove "Term" ("Body" ("Lam" (u. ("Var" u))) ("B")) ~> ("Var" ("A")))'),
+    "fixtures/conditional_conversion": Case(
+        "Finish", '(derive (prove "T" ("Cold") ~> ("Done")))'),
+    "fixtures/guarded_transport": Case("Nested", "(derive nested)"),
     "fixtures/judgment_search": Case("First", '(derive (path ("Start") ("Right")))'),
     "fixtures/judgment_collections": Case("Use", '(derive (ready) (suggest ("Members") ("Bag")))'),
     "fixtures/judgment_assumptions": Case("Together", '(derive (together) (suggest ("Left") ("Right")))'),
     "fixtures/theory_maps": Case("EvenTwice", '(derive even ("Twice" ("Zero")))'),
     "fixtures/hypothetical_conversion": Case(
         "Under", '(derive lifted ("Box" (x. ("Alias" x))) ("Box" (x. x)))'),
+    "fixtures/formation_profiles": Case(
+        "Product", '(derive (typing ("Pi" ("Sort" ("Type")) (a. ("Sort" ("Type")))) ("Sort" ("Kind"))) (shared))',
+        citations=("Universe", "ProductOverKinds")),
     "fixtures/logical_framework/dependent": Case(
         "Abstraction", '(derive typing ("Lam" ("Const" ("Nat")) (n. n)) '
         '(out ("Pi" ("Const" ("Nat")) (n. ("Const" ("Nat"))))))'),
@@ -254,6 +269,8 @@ CASES = {
         '("MapList" ((Free "Type") "B") ((Free "Type") "B") (z. z) ("lnil" ((Free "Type") "B"))) '
         '~> ("lnil" ((Free "Type") "B")))'),
     "module/LeanLogic": variable(),
+    "module/ProofReconstruction": Case(
+        "Finish", '(derive (accepts ("finished" ((Free "State") "s"))) (proofs 1) (shared))', extent="pending"),
     "module/OpenTheory": Case("Check", '(derive (check ("NoNames") ("Nothing") '
         '("Single" ("Proven" ("Add" ("Var" ((Free "Name") "p") ("Bool")) ("Nil")) '
         '("Var" ((Free "Name") "p") ("Bool"))))) (shared))', citations=("Variable","Assume")),
@@ -271,8 +288,13 @@ CASES["fixtures/indexed_folds"] = CASES["module/IndexedSearchTreeFold"]
 CASES["fixtures/indexed_append"] = CASES["module/IndexedNatVecAppend"]
 CASES["fixtures/modules/gslt/IndexedNatVecAppend"] = CASES["module/IndexedNatVecAppend"]
 
-for source in ("module/IndexedNatVec", "fixtures/modules/gslt/IndexedNatVec", "fixtures/modules/gslt/refused_inductives"):
+for source in ("module/IndexedNatVec", "fixtures/modules/gslt/IndexedNatVec"):
     CASES[source] = Case("Zero", '(canonical "Nat" ("Zero"))')
+
+
+CASES["fixtures/modules/gslt/IndexedArrow"] = Case(
+    "Inspect", '(canonical ("Vec" ("Nat") ("Zero")) ("Inspect" ("Nat") (x. ("Zero"))))',
+    refused='(canonical ("Vec" ("Nat") ("Zero")) ("Inspect" ("Nat") ("Zero")))')
 
 
 # Each negative names the failed judgment and the offending declaration.
@@ -293,6 +315,8 @@ REFUSALS = {
     "gslt/refused_exports": ("lowering", FORMATION, '"Open"'),
     "gslt/refused_ill_sorted": ("lowering", EQUATION, '"Swap"'),
     "gslt/refused_import": ("reader", "an import of a module file that is not available", '"Missing.module"'),
+    "gslt/refused_inductives": (
+        "reader", "the telescope repeats a name or shadows a family or constructor", '("Bad" "f")'),
     "gslt/refused_inductive_shadowing": (
         "reader", "the telescope repeats a name or shadows a family or constructor", '("Cons" "Zero")'),
     "gslt/refused_not_instance": ("reader", "an argument that is not an instance of its parameter's theory",

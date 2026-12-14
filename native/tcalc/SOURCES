@@ -25,6 +25,8 @@ The development snapshot of reference/tcalc_calls.c has its own pin in
 reference/development.sha256. It is absent from the production manifest
 and the build needs no copy of that C file. The call records in
 reference/tcalc_calls.h still connect the service to premise providers.
+The shared implementation of positive subqueries is
+reference/tcalc_subqueries.inc. Both manifests identify this file.
 Call records describe structural apartness, the parent of each
 lexical opening, the formation judgment and alternative derivations
 of the same sequent. Rebuild consumers after changing these records.
@@ -47,6 +49,9 @@ tcalc_syntax.c                      tcalc_inference.c owns the scoped
                                     absence probes and evidence history.
                                     tcalc_proofs.c selects finite proofs
                                     from the table of alternatives.
+                                    tcalc_relation_calls.inc connects a
+                                    rewrite or equation condition to the
+                                    same scoped table as an inference.
                                     tcalc_replay.inc checks citations.
                                     tcalc_admission.inc prepares a change
                                     and rechecks it before publication.

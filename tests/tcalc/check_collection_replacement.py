@@ -5,8 +5,205 @@ import argparse
 import json
 from pathlib import Path
 
+from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
 
+
+def arities(binary, work, lib):
+    """Check each occurrence before moving any operand by name."""
+    template = '''Module Arity {
+      Theory Raw() {
+        Types { Point; Flag; }
+        Terms {
+          A . |- "a" : Point;
+          Pair . l:Point, r:Point |- "pair" l r : Flag;
+        }
+        BLOCK
+      }
+      Theory Rename(b:Raw) {
+        b Replacements { Pair => Link . r:Point, l:Point |- "link" r l : Flag; }
+      }
+      Theory Main() { Rename(Raw()) }
+      theory Main()
+    }'''
+    blocks = {
+        "rewrite": 'Rewrites { Before . x:Point, r:Point |- "Pair"(ARGS) ~> "Pair"(x,r); }',
+        "equation": 'Equations { Before . x:Point, r:Point |- "Pair"(x,r) = "Pair"(ARGS); }',
+        "predicate": 'Judgments { Pair(Flag); } Inferences { Before . x:Point, r:Point |- Pair("Pair"(ARGS)); }',
+        "local": '''Judgments { Pair(Flag); check(Point); }
+            Inferences { Before . x:Point, r:Point |
+              with Pair("Pair"(ARGS)) in {Pair("Pair"(x,r))} |- check(x); }''',
+    }
+    script = work / "arities.metta"
+    commands = [f'!(import! &self {json.dumps(str(lib))})']
+    cases = []
+    for kind, body in blocks.items():
+        for variant, arguments in (("ordered", "x,r"), ("short", "x"), ("long", "x,r,x")):
+            source = work / f"{kind}-{variant}.module"
+            source.write_text(template.replace("BLOCK", body.replace("ARGS", arguments)))
+            result = source.with_suffix(".tcalc")
+            commands.append(compile_theory(source, "Main", result))
+            cases.append((variant == "ordered", result))
+    commands += [
+        '(= (check-image $op $xs) (gslt:stage-application '
+        '(gslt:interp-replace "X" "Y" $op) "X" (gslt:tuple-list $xs)))',
+        '!(check-image (byname (LCons "p" LNil) (LCons "p" LNil)) (a))',
+        '!(check-image (byname (LCons "p" LNil) (LCons "p" LNil)) (a b))',
+        '!(check-image (collect bare) (a b))',
+        '!(check-image (collect bare) (a))',
+        '!(check-image (members bare) (a b c))',
+        '!(check-image (members bare) ())',
+    ]
+    script.write_text("\n".join(commands) + "\n")
+    answers = run(binary, script).splitlines()
+    assert answers[0] == "true" and len(answers) == 1 + len(cases) + 6, answers
+    for (good, result), answer in zip(cases, answers[1:-6], strict=True):
+        if good:
+            assert answer.startswith("(compiled ") and '("Link" $r $x)' in result.read_text(), (result.name, answer)
+        else:
+            assert answer.startswith('(gslt:refused "a replaced constructor has the wrong number of operands"'), answer
+    ordered, extra, packed, missing, many, empty = answers[-6:]
+    assert (ordered, packed, many, empty) == ('("Y" a)', '("Y" a b)', '("Y" a b c)', '("Y")'), answers[-6:]
+    assert extra.startswith("(gslt:bad ") and missing.startswith("(gslt:bad "), answers[-6:]
+    print("Source arity verified for replacements in judgments, local assumptions, equations and rewrites.")
+
+
+def algebras(binary, work, lib):
+    """A named permutation preserves all carrier laws and follows unit renaming."""
+    source = work / "carrier-laws.module"
+    source.write_text('''Module CarrierLaws {
+      Theory Data() {
+        Types { Point; }
+        Terms {
+          Seed . |- "seed" : Point;
+          Empty . |- "empty" : Point;
+          Together . items:Vec(Point) |- "[" items sep(",") "]" : Point ![flatten, unit "Empty"];
+        }
+      }
+      Theory Plain() {
+        Types { Point; }
+        Terms {
+          Seed . |- "seed" : Point;
+          Together . items:Vec(Point) |- "[" items sep(",") "]" : Point;
+        }
+      }
+      Theory Change(base:Data) { base Replacements {
+        Together => Row . items:Vec(Point) |- "row" items : Point ![flatten, unit "Empty"];
+        Empty => Blank . |- "blank" : Point;
+        Blank => Zero . |- "z" : Point;
+        Row => Rows . items:Vec(Point) |- "rows" items : Point ![flatten, unit "Zero"];
+      } }
+      Theory Drop(base:Data) { base Replacements {
+        Together => Row . items:Vec(Point) |- "row" items : Point;
+      } }
+      Theory Added(base:Plain) { base Replacements {
+        Together => Row . items:Vec(Point) |- "row" items : Point ![flatten];
+      } }
+      Theory Partial(base:Data) { base Replacements {
+        Together => Row . items:Vec(Point) |- "row" items : Point ![unit "Empty"];
+      } }
+      Theory Substitute(base:Data) { base Replacements {
+        Together => Row . items:Vec(Point) |- "row" items : Point ![flatten, unit "Seed"];
+      } }
+      Theory Stale(base:Data) { base Replacements {
+        Empty => Blank . |- "blank" : Point;
+        Together => Row . items:Vec(Point) |- "row" items : Point ![flatten, unit "Empty"];
+      } }
+      Theory Good() { Change(Data()) }
+      Theory Missing() { Drop(Data()) }
+      Theory Extra() { Added(Plain()) }
+      Theory Unflat() { Partial(Data()) }
+      Theory Wrong() { Substitute(Data()) }
+      Theory Old() { Stale(Data()) }
+      theory Data()
+    }''')
+    commands = [f'!(import! &self {json.dumps(str(lib))})']
+    names = ("Good", "Missing", "Extra", "Unflat", "Wrong", "Old")
+    for name in names:
+        commands.append(compile_theory(source, name, work / f"carrier-{name}.tcalc"))
+    commands.append(f'''!(let* (((CompiledRoute $actual $begin $end)
+             (gslt:compile-transform-route {json.dumps(str(source))} "Data" "Change" LNil))
+          ($declared (gslt:interp-with-judgments
+             (gslt:interp-stage LNil
+               (LCons ("Together" (Ctor "Rows" (members bare)))
+               (LCons ("Empty" (Ctor "Zero" (byname LNil LNil))) LNil))
+               LNil LNil LNil)
+             (gslt:interp-judgments $actual)))
+          ($left ("Together" ("Empty") ("Seed")))
+          ($goal (prove "Point" $left = ("Seed") (witness (structural ("Seed"))))))
+      (carried (gslt:stage-term $actual $left) (gslt:stage-term $declared $left)
+        (gslt:transport-transform-proof (CompiledRoute $actual $begin $end) $goal "")
+        (gslt:transport-transform-proof (CompiledRoute $declared $begin $end) $goal "")))''')
+    script = work / "carrier-laws.metta"
+    script.write_text("\n".join(commands) + "\n")
+    loaded, good, *bad, carried = run(binary, script).splitlines()
+    assert loaded == "true" and good.startswith('(compiled "Good" '), (loaded, good, bad)
+    assert len(bad) == len(names) - 1 and all(
+        s.startswith('(gslt:refused "a replacement changes the declared collection algebra"') for s in bad
+    ), bad
+    expected_term = '("Rows" ("Zero") ("Seed"))'
+    assert carried.startswith(f"(carried {expected_term} {expected_term} "), carried
+    assert carried.count('(Transported (prove "Point" ') == 2, carried
+    program = (work / "carrier-Good.tcalc").read_text()
+    assert '(collection "Rows" ' in program and ' flatten (unit ("Zero"))' in program, program
+    for head, expected in (("Zero", "checked"), ("Seed", "invalid-witness")):
+        test = work / f"carrier-{head}.tcalc"
+        claim = f'(prove "Point" ("Rows" ("{head}") ("Seed")) = ("Seed") (witness (structural ("Seed"))))'
+        test.write_text(program + "\n" + claim + "\n")
+        result = run(binary, "--lang", "tcalc", test).splitlines()[-1]
+        assert result.startswith(f"(proof {expected} "), result
+    print("Carrier laws survive a named replacement and two later unit renamings.")
+
+
+def under_binders(binary, work, lib):
+    """Retain the applied operation and all visits of the repeated members."""
+    source = work / "applied-field.module"
+    source.write_text('''Module AppliedField {
+      Theory Calls() {
+        Types { T; }
+        Terms {
+          A . |- "letter" : T;
+          B . |- "letter" : T;
+          Same . x:T, y:T |- "same" x y : T;
+          Send . xs:HashBag(T), ^x.p:[T -> T -> T] |- "send" xs p : T;
+        }
+        Rewrites {
+          Agree . t:T |- (Same t t) ~> t;
+          Exchange . xs:HashBag(T), f:T -> T -> T |
+            forAll(xs,m,scopedStep([T,T],T,(Same ?f[#1,#0] #1),#1))
+            |- (Send {...xs} ^x.^y.?f[y,x]) ~> A;
+        }
+      }
+      Theory Changed(b:Calls) {
+        b Replacements {
+          Send => Offer . ^x.p:[T -> T -> T], xs:HashBag(T) |- "offer" p xs : T;
+        }
+      }
+      theory Calls()
+    }''')
+    bag = '((HashBag "T") ("A") ("A") ("B"))'
+    script = work / "applied-field.metta"
+    script.write_text(f'''!(import! &self {json.dumps(str(lib))})
+(= (carry (CompiledRoute $map $before $after))
+   (let* (($left ("Send" {bag} (lam (lam ^0))))
+          (($w (proof proved (work $_))) (gslt:run-stage-goal $before (prove "T" $left ~> ("A")) ""))
+          ($claim (prove "T" $left ~> ("A") $w))
+          ((Transported $goal) (gslt:transport-transform-proof (CompiledRoute $map $before $after) $claim ""))
+          (((proof-reading (prove $t $image ~> $to $expanded)) (proof checked (work $_)))
+           (gslt:run-stage-goal $after (read-proof $goal) "")))
+      (applied $w $image $expanded
+        (gslt:run-stage-goal $after (prove $t ("Offer" (lam (lam ^1)) {bag}) ~> $to $expanded) "")
+        (gslt:run-stage-goal $after (prove $t ("Offer" (lam (lam ^0)) ((HashBag "T") ("A") ("B")))
+                                      ~> $to $expanded) ""))))
+!(carry (gslt:compile-transform-route {json.dumps(str(source))} "" "Changed" LNil))
+''')
+    answers = run(binary, script).splitlines()
+    assert len(answers) == 2 and answers[1].startswith("(applied "), answers
+    evidence = answers[1]
+    assert '("Offer" (lam (lam ^0)) ' in evidence, evidence
+    assert evidence.count('(rewrite "Agree"') == 6, evidence
+    assert evidence.count("(proof invalid-witness ") == 2, evidence
+    print("A moved binding field retains both bound positions and all three bag visits.")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -19,6 +216,9 @@ def main():
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     lib = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transport.metta"
+    arities(binary, work, lib)
+    algebras(binary, work, lib)
+    under_binders(binary, work, lib)
     module = Path(__file__).with_name("collection_replacement.module")
     script = work / "replacement.metta"
     script.write_text(f'''!(import! &self {json.dumps(str(lib))})

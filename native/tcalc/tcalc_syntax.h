@@ -49,6 +49,10 @@
 
 typedef struct TcJudgments TcJudgments;
 
+/* Scope and the choice of allowed positions qualify every observation. */
+void tc_print_goal_status(FILE *out, TcGoal goal, bool conditional, bool canonical,
+                          const char *answer, uint64_t used);
+
 /* A host supplies one entry view and receives an admitted replacement.
  * `size` counts distinct occurrence handles, and `copies` gives their counts. */
 typedef struct {

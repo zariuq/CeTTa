@@ -107,16 +107,16 @@ def main():
                 '((HashBag "Proc") ("POutput" ("NQuote" ("PZero")) ("PZero")))')
     exchange = ('"PiNu"(^c."PiNu"(^d. {{"PiInp"(c, ^y."PiNu"(^d."PiOut"(y,c)))}, '
                 '"PiNil", {"PiOut"(c,d)}}))')
-    exchanged = {'("PiNu" (lam ("PiNu" (lam ("PiNu" (lam ("PiOut" ^1 ^2)))))))'}
+    exchanged = {'("PiNu" (c. ("PiNu" (d. ("PiNu" (d_. ("PiOut" d c)))))))'}
     select = '{"Ready", "Choice"({"Mark", "Quiet"}), "Ready", "Stop"}'
     record = {'("Record" ((HashBag "Proc") ("Ready")) ((HashBag "Guard") ("Quiet")))'}
     record_bag = ('"Proc"', '(HashBag "Proc")',
                   '((HashBag "Proc") ("Record" ((HashBag "Proc") ("Ready")) ((HashBag "Guard") ("Quiet"))))')
     cases = [
         Case(source, term_sort, identity, 1, 3, {'("Ok")'}),
-        Case(source, term_sort, '"Lam"(^y."App"("Lam"(^x.y), "Ok"))', 1, 3, {'("Lam" (lam ^0))'}),
+        Case(source, term_sort, '"Lam"(^y."App"("Lam"(^x.y), "Ok"))', 1, 3, {'("Lam" (y. y))'}),
         Case(source, term_sort, '"Lam"(^x."App"("Lam"(^y."Lam"(^z.y)), x))', 1, 3,
-             {'("Lam" (lam ("Lam" (lam ^1))))'}),
+             {'("Lam" (x. ("Lam" (z. x))))'}),
         Case(source, term_sort, f'"App"({self_application}, {self_application})', 1, 3, set(), cycle=True),
         Case(growth, term_sort, identity, 1, 3, {'("Ok")'}, theory="Initial"),
         Case(growth, term_sort, identity, 2, 3, {'("Ok")', '("Err")'}, theory="Extended"),
@@ -125,16 +125,16 @@ def main():
         Case(petri, marking_sort, '{"A", "A"}', 2, 0, {'("MarkingBag" ("A") ("A"))'}),
         Case(pi, proc_sort, exchange, 1, 3, exchanged),
         Case(pi, proc_sort, '"PiNu"(^c."PiNu"(^d. {{"PiOut"(d,c)}, "PiNil", {"PiInp"(c, ^y."PiNil")}}))',
-             1, 3, {'("PiNu" (lam ("PiNu" (lam ("PiPar" ("PiInp" ^1 (lam ("PiNil"))) ("PiOut" ^0 ^1))))))'}),
+             1, 3, {'("PiNu" (c. ("PiNu" (d. ("PiPar" ("PiInp" c (y. ("PiNil"))) ("PiOut" d c))))))'}),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"("PDrop"({channel})), {zero})}}',
              1, 2, send_result, directional=sent_bag),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({{}}), {zero})}}',
              1, 2, send_result, directional=sent_bag),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({send}), {zero})}}', 1, 2,
-             {'("PPar" ("PInput" ("NQuote" ("PZero")) (lam ("POutput" ^0 ("PZero")))) '
+             {'("PPar" ("PInput" ("NQuote" ("PZero")) (x. ("POutput" x ("PZero")))) '
               '("POutput" ("NQuote" ("POutput" ("NQuote" ("PZero")) ("PZero"))) ("PZero")))'}),
         Case(rho, name_sort, f'"NQuote"({{{receive}, {send}}})', 1, 2,
-             {'("NQuote" ("PPar" ("PInput" ("NQuote" ("PZero")) (lam ("POutput" ^0 ("PZero")))) '
+             {'("NQuote" ("PPar" ("PInput" ("NQuote" ("PZero")) (x. ("POutput" x ("PZero")))) '
               '("POutput" ("NQuote" ("PZero")) ("PZero"))))'}),
         Case(carriers, proc_sort, select, 1, 0, record, theory="Initial", directional=record_bag),
         Case(carriers, proc_sort, select, 1, 0, record, theory="Extended", directional=record_bag),

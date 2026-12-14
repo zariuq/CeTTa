@@ -28,11 +28,13 @@
 (= (gslt:operation-images $parser $source $target (LCons ($head $text) $rest) $images)
    (case (gslt:rule-of $head $source)
      (((some (grule $name $sort $params $algebra $repr))
-       (if (gslt:is-none (gslt:notation-definition $images $head))
+       (if (gslt:is-none (gslt:lookup-type $images $head))
            (let $names (gslt:param-names $params)
              (case (gslt:read-term-template $parser $target $names $text LNil $head)
-               (((Ok $body) (gslt:operation-images $parser $source $target $rest
-                              (LCons (definition $head $names (gslt:explicit-subst $body)) $images)))
+               (((Ok $body)
+                 (let $expanded (gslt:explicit-subst $body)
+                   (gslt:operation-images $parser $source $target $rest
+                     (LCons ($head (OpTemplate $names $expanded (gslt:render-template $names $expanded))) $images))))
                 ($bad $bad))))
            (gslt:bad "a declaration has two images" $head)))
       (none (gslt:bad "an image needs a source operation" $head)))))
@@ -429,13 +431,14 @@
       ((inference $claim $rule $fresh $parents $reads $members)
        (inference (gslt:declared-sequent $readings $claim) $rule $fresh $parents $reads $members))
       ((computed $claim $site $proof) (computed (gslt:declared-sequent $readings $claim) $site $proof))
+      ((computed $claim $site $proof $parents) (computed (gslt:declared-sequent $readings $claim) $site $proof $parents))
       ($other $other))))
 (= (gslt:declared-proof $readings $proof)
    (let ($tag $nodes) (decons-atom $proof)
      (cons-atom $tag (map-atom $nodes $node (gslt:declared-node $readings $node)))))
 
-(= (gslt:observer-search $language $target (Interpretation $sorts $ops $judgments) $readings $suffix)
-   (let $choices (gslt:dedup (gslt:port-projections $judgments))
+(= (gslt:observer-search $language $target $map $readings $suffix)
+   (let $choices (gslt:dedup (gslt:port-projections (gslt:interp-judgments $map)))
      (if (== $choices LNil) none
          (case (gslt:transform-theory-observing $language $target $choices)
            (((Compiled $_ $_ $text) (some $readings (str:concat $text $suffix)))
@@ -520,8 +523,7 @@
                      (((Ok $rewrites)
                        (case (gslt:replay-image-observers $program $fallback $plans (gslt:length $families) $profile)
                          (((Ok $proofs)
-                           (let* (((Interpretation $sorts $ops $judgments) $map)
-                                  ($computations (ComputationImages $laws $judgments
+                           (let* (($computations (ComputationImages $laws (gslt:interp-judgments $map)
                                       (gslt:computation-modes $source-readings 0 (gslt:length $source))
                                       (gslt:computation-modes $readings 0 $first) (RewriteImages $mode $rewrites)))
                                   ($contexts (ContextImages
@@ -586,7 +588,7 @@
                                   (gslt:tuple-list $judgment-pairs) LNil))
                         ($closed (langdef:close-authored-parser $parser)))
                    (case (Pair $result $ports)
-                     (((Pair (Ok $ops) (Ok $j)) (Ok (Interpretation $s $ops $j) $readings))
+                     (((Pair (Ok $ops) (Ok $j)) (Ok (gslt:interp-syntax $s $ops $j) $readings))
                       ((Pair (Ok $_) $bad) $bad)
                       ((Pair $bad $_) $bad)))))
                 ($bad $bad)))
@@ -623,22 +625,52 @@
        LNil))
 
 (= (gslt:abstract-proof $first $count $depth $term)
-   (case $term
-     (((lam $body) (lam (gslt:abstract-proof $first $count (+ $depth 1) $body)))
-      ($other (if (== (get-metatype $term) Expression)
-                  (map-atom $term $part (gslt:abstract-proof $first $count $depth $part))
-                  (gslt:get-or (gslt:lookup-type (gslt:proof-formals $first $count $depth) $term) $term))))))
+   (case (gslt:binder-form $term)
+     (((some (Binder $head $label $body))
+       (cons-atom $head (cons-atom (gslt:abstract-proof $first $count (+ $depth 1) $body) ())))
+      (none (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+                (map-atom $term $part (gslt:abstract-proof $first $count $depth $part))
+                (case (gslt:evidence-index $term)
+                  (((some $idx)
+                    (if (< $idx $depth) $term (gslt:bound-index-atom (+ $idx $count))))
+                   (none (gslt:get-or (gslt:lookup-type (gslt:proof-formals $first $count $depth) $term) $term)))))))))
 
 (= (gslt:proof-lambdas $body $count)
    (if (== $count 0) $body (gslt:proof-lambdas (lam $body) (- $count 1))))
 
+(= (gslt:max-nat $a $b) (if (> $a $b) $a $b))
+
+(= (gslt:free-index-depth-list LNil $depth) 0)
+(= (gslt:free-index-depth-list (LCons $item $rest) $depth)
+   (gslt:max-nat (gslt:free-index-depth $item $depth)
+     (gslt:free-index-depth-list $rest $depth)))
+
+(= (gslt:free-index-depth $term $depth)
+   (case (gslt:binder-form $term)
+     (((some (Binder $head $label $body)) (gslt:free-index-depth $body (+ $depth 1)))
+      (none
+       (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+           (gslt:free-index-depth-list (gslt:tuple-list $term) $depth)
+           (case (gslt:evidence-index $term)
+             (((some $idx) (if (< $idx $depth) 0 (+ (- $idx $depth) 1)))
+              (none 0))))))))
+
+(= (gslt:strip-proof-lambdas $term $count)
+   (if (== $count 0) (Ok $term)
+       (case $term
+         (((lam $inner) (gslt:strip-proof-lambdas $inner (- $count 1)))
+          ($other (gslt:bad "expected outer proof binder" ($count $term)))))))
+
 (= (gslt:evaluate-proof-application $body $function $args $profile)
    (let* (($apply (cons-atom @apply (cons-atom $function $args)))
+          ($outer (gslt:free-index-depth $apply 0))
+          ($closed (gslt:proof-lambdas $apply $outer))
           ($program (format-args "(native-binder lam)\n(mode instantiate (in) (out $proof))\n(infer Substitute --- (instantiate {}))\n"
-                      ((repr $apply))))
+                      ((repr $closed))))
           ($trace (gslt:run-stage-goal $program (query instantiate) $profile)))
      (case (gslt:tuple-list $trace)
-       (((LCons (answer instantiate (arguments $value) $evidence) $rest) (Ok $value))
+       (((LCons (answer instantiate (arguments $value) $evidence) $rest)
+         (gslt:strip-proof-lambdas $value $outer))
         ((LCons (queried instantiate incomplete) $rest) (TransportPending image-substitution $body))
         ($other (gslt:bad "the image arguments need a closed substitution" $trace))))))
 
@@ -652,6 +684,7 @@
 (= (gslt:proof-sequent (assumption $sequent $slot)) $sequent)
 (= (gslt:proof-sequent (inference $sequent $site $fresh $parents $reads $members)) $sequent)
 (= (gslt:proof-sequent (computed $sequent $site $claim)) $sequent)
+(= (gslt:proof-sequent (computed $sequent $site $claim $parents)) $sequent)
 (= (gslt:proof-context (sequent $mode $input $output $context)) $context)
 (= (gslt:proof-context (sequent $mode $arguments $context)) $context)
 (= (gslt:proof-without-assumptions (sequent $mode $input $output $context)) (sequent $mode $input $output (context)))
@@ -771,11 +804,6 @@
        ((none (DerivedTemplate $count (parse (gslt:transform-text $template))))
         ((some $bad) $bad)))))
 
-(= (gslt:render-operator-images LNil) LNil)
-(= (gslt:render-operator-images (LCons (definition $head $formals $body) $rest))
-   (let $image (gslt:render-template $formals $body)
-     (LCons ($head $image) (gslt:render-operator-images $rest))))
-
 (= (gslt:render-field-list $names $args LNil) LNil)
 (= (gslt:render-field-list $names $args (LCons $body $rest))
    (let $value (case (gslt:render-template $names $body)
@@ -846,17 +874,15 @@
                  (((some $name) (TransportPending scoped-proof-body $name))
                   (none (gslt:refused "the source derivation does not replay" $other))))))))
 
-(= (gslt:transport-theory-proof (TheoryMapWitnesses (MapSource (Interpretation $sorts $ops $judgments)
+(= (gslt:transport-theory-proof (TheoryMapWitnesses (MapSource $map
                                                    $source $rules $boundary $images)
                                                    $target $observer $proofs)
                                  $derivation $profile)
    (case (gslt:read-map-derivation $source $derivation $profile)
      (((ReadDerivation $reading)
-       (let* (($heads (gslt:render-operator-images $ops))
-              ($syntax (StageMap $sorts $heads LNil LNil LNil)))
-         (case (gslt:bad-in $heads)
-           ((none (gslt:check-image-root $target
-                    (gslt:compose-source-proof (ProofMap $syntax $rules $proofs $boundary $images)
-                      $reading $profile) $profile))
-            ((some (gslt:bad $why $detail)) (gslt:refused $why $detail))))))
+       (case (gslt:bad-in (gslt:interp-ops $map))
+         ((none (gslt:check-image-root $target
+                  (gslt:compose-source-proof (ProofMap $map $rules $proofs $boundary $images)
+                    $reading $profile) $profile))
+          ((some (gslt:bad $why $detail)) (gslt:refused $why $detail)))))
       ($other $other))))

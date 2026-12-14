@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from check_ind_maps import HERE, driver
+from check_signature_transfers import signature_transfers
 
 
 EXTRA = r'''
@@ -24,6 +25,22 @@ EXTRA = r'''
           (equations (parallel $src $dst (word 0) (word 1))))
        (cone $dst (proved (routes (word 0) (word))
          (proofs (edits) (edits (use 0 (word) (word)))))))))
+; The first presentation has no outgoing step. All later ones admit
+; Prepare. A finite piece sees the exact route to its current height.
+(= (growing:stage $i)
+   (stage-at $i (stage (growing:file) (if (== $i 0) "Before" "After"))))
+(= (growing:edge $i)
+   (some (arrow (growing:stage $i) (to (growing:stage (+ $i 1)) (ind-test:keep)))))
+(= (growing:route $j $i)
+   (if (== $i $j) LNil (LCons $j (growing:route (+ 1 $j) $i))))
+(= (growing:fragment $i)
+   (fragment (stages (growing:stage 0)) growing:edge (indices)
+     (cone (growing:stage $i)
+       (routes (cons-atom word (gslt:list-to-tuple (growing:route 0 $i)))))))
+(= (growing:offer $i) (some (growing:fragment $i)))
+(= (growing:first) (at (growing:stage 0) "Term" ("Start" ("Seed"))))
+(= (growing:last) (at (growing:stage 0) "Term" ("Ready" ("Seed"))))
+
 '''
 
 
@@ -135,22 +152,207 @@ def test_observations(evaluate):
     assert ok.startswith("(Ok (together "), ok
 
     # A noninjective family can identify distinct terms. Its source
-    # region is closed because Syntax has no transitions.
+    # region is closed because Syntax has no transitions. An open
+    # uncertified target listing cannot certify cover, whereas a
+    # certified finite-arrow target replays both observations.
     family = "(ind-test:chosen)"
+    certified = "(representatives (ind-test:source) ind-test:merge-at-once (fragment (stages) (arrows) (indices)))"
+    certified_without = "(representatives (ind-test:source) ind-test:skip (fragment (stages) (arrows) (indices)))"
     goals = '''(together (observe declared same (ind-test:local "Start") (ind-test:local "Ready"))
         (cover declared presentation (ind-test:r 1)
           (points (point "Term" ("Box" (lam ("Start" ^0))))
                   (point "Term" ("Box" (lam ("Ready" ^0)))))))'''
-    [moved] = evaluate("listed-coverage",
-        f"(gslt:search-transform-family {family} {goals} LNil (rounds 0 0 9000))")
+    open_result, moved = evaluate("listed-coverage",
+        f"(gslt:search-transform-family {family} {goals} LNil (rounds 0 0 9000))",
+        f"(gslt:search-transform-family {certified} {goals} LNil (rounds 0 0 9000))")
+    assert open_result == "(not-yet 1)", open_result
     assert moved.startswith("(found ") and moved.count("(at-image ") == 2, moved
     assert '(observed declared same "Term" ("Box" (lam ("Ready" ^0)))' in moved
-    checked, wrong = evaluate("listed-coverage-replay",
+    checked, uncertified, wrong = evaluate("listed-coverage-replay",
+        f"(gslt:check-transform-family {certified} {goals} {moved} LNil 11000)",
         f"(gslt:check-transform-family {family} {goals} {moved} LNil 11000)",
-        f"(gslt:check-transform-family (ind-test:without) {goals} {moved} LNil 11000)")
-    assert checked.startswith("(Ok (together ") and wrong.startswith("(gslt:refused "), (checked, wrong)
+        f"(gslt:check-transform-family {certified_without} {goals} {moved} LNil 11000)")
+    assert checked.startswith("(Ok (together ") and uncertified.startswith("(gslt:refused ") and wrong.startswith("(gslt:refused "), (checked, uncertified, wrong)
     print("A reindexed fork and independently offered representatives replay a joint family of observations.")
 
+
+def test_operations(binary, work):
+    """Compare the declaration and expression readings at a common target."""
+    module = work / "ArgumentOrder.module"
+    module.write_text('''Module ArgumentOrder {
+  Theory Source() {
+    Types { A; B; }
+    Terms {
+      A0 . |- "a" : A;
+      B0 . |- "b" : B;
+      K . x:A, y:B |- "k" x y : A;
+      Nest . ^body:[A -> A], tag:B |- "nest" body tag : A;
+    }
+    Rewrites { Project . x:A, y:B |- "K"(x,y) ~> x; }
+  }
+  Theory Reorder(base:Source) {
+    base
+    Replacements {
+      K => L . y:B, x:A |- "l" y x : A;
+      Nest => Under . tag:B, ^body:[A -> A] |- "under" tag body : A;
+    }
+  }
+  Theory Again(base:Reorder) {
+    base
+    Replacements {
+      L => Choose . x:A, y:B |- "choose" x y : A;
+      Under => Branch . ^body:[A -> A], tag:B |- "branch" body tag : A;
+    }
+  }
+  theory Reorder(Source())
+}''')
+    setup = f'(= (order:at $q) (stage {json.dumps(str(module))} $q))\n' + r'''
+(= (order:a) (order:at "Source"))
+(= (order:b) (order:at ("Reorder" "Source")))
+(= (order:c) (order:at ("Again" ("Reorder" "Source"))))
+(= (order:grow $from $to $name)
+   (along (ind-test:one $from) (legs (via (grow $name))) (ind-test:one $to)))
+(= (order:step) (order:grow (order:a) (order:b) "Reorder"))
+(= (order:second) (order:grow (order:b) (order:c) "Again"))
+(= (order:express $body)
+   (ind-test:mapped (order:a) (order:b)
+     (ind-test:rename (operators ("K" "\"L\"(y,x)") ("Nest" $body)))))
+(= (order:next) (order:express "\"Under\"(tag,^u.?body[u])"))
+(= (order:next-alt) (order:express "\"Under\"(tag,^w.?body[w])"))
+(= (order:lost) (order:express "\"Under\"(tag,^u.u)"))
+(= (order:both)
+   (ind-test:mapped (order:a) (order:c)
+     (ind-test:rename (operators ("K" "\"Choose\"(x,y)") ("Nest" "\"Branch\"(^v.?body[v],tag)")))))
+(= (order:compare $p $q) (gslt:compare-transform-maps $p $q LNil 10000))
+(= (order:claim)
+   (observe compatible step
+     (at (order:a) "A" ("Nest" (lam ("K" ^0 ("B0"))) ("B0")))
+     (at (order:a) "A" ("Nest" (lam ^0) ("B0")))))
+(= (order:try $p) (gslt:inspect-transform-image $p (order:claim) LNil 10000))
+'''
+    evaluate = driver(binary, work, setup)
+    same, same_alt, wrong, composed = evaluate("permutation",
+        "(order:compare (order:step) (order:next))",
+        "(order:compare (order:step) (order:next-alt))",
+        "(order:compare (order:step) (order:lost))",
+        "(order:compare (then-map (order:step) (order:second)) (order:both))")
+    assert same.startswith("(Ok (same-syntax-action "), same
+    assert same_alt.startswith("(Ok (same-syntax-action "), same_alt
+    assert composed.startswith("(Ok (same-syntax-action (composite "), composed
+    assert wrong.startswith('(gslt:refused "the maps have different actions'), wrong
+    left, right, right_alt = evaluate("under-parameter",
+        "(order:try (order:step))", "(order:try (order:next))", "(order:try (order:next-alt))")
+    for result, expected_term in (
+        (left, '("Under" ("B0") (lam ("L" ("B0") ^0)))'),
+        (right, '("Under" ("B0") (u. ("L" ("B0") u)))'),
+        (right_alt, '("Under" ("B0") (w. ("L" ("B0") w)))'),
+    ):
+        assert result.startswith("(found ") and '(rewrite "Project" (at 1 0) ' in result, result
+        assert expected_term in result, result
+
+    def observed_expr(result):
+        start = result.index("(observed ")
+        depth = 0
+        for i in range(start, len(result)):
+            if result[i] == "(":
+                depth += 1
+            elif result[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    return result[start:i + 1]
+        raise AssertionError(result)
+
+    obs_left, obs_right, obs_alt = observed_expr(left), observed_expr(right), observed_expr(right_alt)
+    changed = right.replace('(at 1 0)', '(at 0 0)')
+    verify = "(gslt:check-transform-family (fixed (order:next)) (order:claim)"
+    verify_alt = "(gslt:check-transform-family (fixed (order:next-alt)) (order:claim)"
+    eq_lr, eq_ra, checked, checked_alt, refused = evaluate("permutation-readback",
+        f"(gslt:alpha-eq {obs_left} {obs_right})",
+        f"(gslt:alpha-eq {obs_right} {obs_alt})",
+        f"{verify} {right} LNil 12000)",
+        f"{verify_alt} {right_alt} LNil 12000)",
+        f"{verify} {changed} LNil 12000)")
+    assert eq_lr == "true", (eq_lr, obs_left, obs_right)
+    assert eq_ra == "true", (eq_ra, obs_right, obs_alt)
+    assert checked.startswith("(Ok (observed compatible step "), checked
+    assert checked_alt.startswith("(Ok (observed compatible step "), checked_alt
+    assert refused.startswith("(gslt:refused "), refused
+    print("Two named permutations and one derived interpretation agree on the operation under its binder.")
+
+def test_members(evaluate):
+    module = json.dumps(str(HERE / "collection_replacement.module"))
+    base = f'(stage {module} "SingleCarrier")'
+    later = f'(stage {module} ("DistinguishCarriers" "SingleCarrier"))'
+    extension = '(grow "DistinguishCarriers")'
+    carried = f'(along (ind-test:one {base}) (legs (via {extension})) (ind-test:one {later}))'
+    cone, symbols = evaluate("member-interpretation", check(carried),
+        f'(let (Ok $_ $symbols) (ind:action {base} (via {extension}) LNil "") $symbols)')
+    assert cone.startswith("(Ok (syntax-action "), cone
+    assert '(packed (HashBag "Item") ("Group" ^0))' in symbols, symbols
+
+    def constructor(action):
+        return f'(gslt:interp-stage LNil (LCons ("Group" (Ctor "Group" {action})) LNil) LNil LNil LNil)'
+
+    wrapped = constructor('(members (wrapped (HashBag "Item")))')
+    packed = '(packed (HashBag "Item") ("Group" ^0))'
+
+    def action(mapping, operator='(variadic "Group" (HashBag "Item"))'):
+        return f'(ind:operator {mapping} {operator} "")'
+
+    def image(n):
+        terms = " ".join(f'("Tag{j}")' for j in range(n))
+        return f'(gslt:stage-term {wrapped} ("Group" {terms}))'
+
+    renamed = ('(gslt:interp-stage (LCons ("Item" "Value") LNil) '
+               '(LCons ("Group" (DerivedTemplate 1 (lam ("Box" (lam ("Out" ^1 ^0)))))) LNil) '
+               'LNil LNil LNil)')
+    wrong = renamed.replace("DerivedTemplate 1", "DerivedTemplate 2")
+    bare, whole, fixed, short, carried, long, bad, unary = evaluate(
+        "member-arity", action(constructor("(members bare)")), action(wrapped),
+        action(constructor("(collect bare)")), image(0), action(renamed, packed),
+        image(7), action(wrong, packed), action(renamed))
+    assert bare == '(Ok (variadic "Group" (HashBag "Item")))' and whole == f'(Ok {packed})', (bare, whole)
+    assert fixed == unary == '(TransportPending carrier-image "Group")', (fixed, unary)
+    assert short == '("Group" ((HashBag "Item")))', short
+    assert long == '("Group" ((HashBag "Item") ' + " ".join(f'("Tag{j}")' for j in range(7)) + '))', long
+    assert carried == '(Ok (packed (HashBag "Value") ("Box" (lam ("Out" ^1 ^0)))))', carried
+    assert "wrong number of operands" in bad, bad
+    change = wrapped.replace('gslt:interp-stage LNil', 'gslt:interp-stage (LCons ("Item" "Value") LNil)')
+    later, stale, kind, other, one = evaluate("member-sorts",
+        action(change.replace('(HashBag "Item")', '(HashBag "Value")')), action(change),
+        action(wrapped.replace("HashBag", "HashSet")),
+        action(wrapped, '(variadic "Group" (HashBag "Other"))'),
+        action(constructor('(byname (LCons "xs" LNil) (LCons "xs" LNil))')))
+    assert later == '(Ok (packed (HashBag "Value") ("Group" ^0)))', later
+    assert one == fixed, one
+    for rejected in (stale, kind, other):
+        assert "target collection differs from the mapped member sort" in rejected, rejected
+    print("A wrapped collection acts as a single parameter through a subsequent binder.")
+
+def test_growing(evaluate):
+    request = "(observe declared step (growing:first) (growing:last))"
+    region = ('(cover declared presentation (growing:stage 0) '
+              '(points (point "Term" ("Start" ("Seed")))))')
+
+    def at(height, question):
+        return f"(gslt:inspect-transform-image (growing:fragment {height}) {question} LNil 10000)"
+
+    def query(last):
+        return f"(gslt:search-transform-family growing:offer {request} LNil (rounds 0 {last} 10000))"
+
+    absent, closed, short, beyond, later = evaluate(
+        "growing", at(0, request), at(0, region), query(0), query(2), at(2, region))
+    assert absent.startswith("(absent-at "), absent
+    assert closed.startswith("(found ") and "(closed-region " in closed, closed
+    assert short == "(not-yet 1)", short
+    assert beyond.startswith("(found ") and '(rewrite "Prepare" ' in beyond, beyond
+    assert later.startswith('(gslt:refused "a target successor at this image has no source lift"'), later
+    good, stale = evaluate("growing-replay",
+        f"(gslt:check-transform-family growing:offer {request} {beyond} LNil 12000)",
+        f"(gslt:check-transform-family (fixed (growing:fragment 2)) {region} {closed} LNil 12000)")
+    assert good.startswith("(Ok (observed declared step "), good
+    assert stale.startswith("(gslt:refused "), stale
+    print("A missing step and closed region at height zero are local. Later growth supplies the step.")
 
 def test_open(evaluate):
     stage = '(ind-test:t "OpenRule")'
@@ -235,7 +437,7 @@ def test_telescope(evaluate):
     second = request(assignment, "@0 @1 @3")
     wrong = second.replace('("Cert" @2 ("OtherTag" @2))', '("Cert" @2 ("Tag" @2))')
     mapped, moved_proof = evaluate("telescope-growth",
-        f"""(let (CompiledRoute (TheoryMap $map $js) $a $b)
+        f"""(let (CompiledRoute $map $a $b)
               (gslt:compile-transform-route {path} "Data" "Relocate" LNil)
               (types (gslt:stage-sort $map ("TagValue" ("Zero")))
                      (gslt:stage-sort $map (Pi "Nat" (lam ("TagValue" ^0))))))""",
@@ -250,16 +452,42 @@ def test_telescope(evaluate):
     assert bad.startswith('(gslt:refused "the assignment does not preserve the sort"'), bad
     print("A dependent caller telescope moves through changing sorts, constructors and repeated uses.")
 
+def setup(binary, work):
+    work.mkdir(parents=True, exist_ok=True)
+    source = work / "Growth.module"
+    source.write_text('''Module Growth {
+  Theory Before() {
+    Types { Term; }
+    Terms {
+      Seed . |- "seed" : Term;
+      Start . x:Term |- "start" x : Term;
+      Ready . x:Term |- "ready" x : Term;
+    }
+  }
+  Theory After() {
+    Before()
+    Rewrites { Prepare . x:Term |- "Start"(x) ~> "Ready"(x); }
+  }
+  theory Before()
+}''')
+    return driver(binary, work, f'(= (growing:file) {json.dumps(str(source))})\n' + EXTRA)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
     parser.add_argument("work", type=Path)
     options = parser.parse_args()
-    evaluate = driver(options.cetta.resolve(strict=True), options.work.resolve(), EXTRA)
+    binary, work = options.cetta.resolve(strict=True), options.work.resolve()
+    evaluate = setup(binary, work)
     test_parallel(evaluate)
     test_listed(evaluate)
     test_identification(evaluate)
     test_observations(evaluate)
+    test_members(evaluate)
+    test_operations(binary, work)
+    signature_transfers(binary, work)
+    test_growing(evaluate)
     test_open(evaluate)
     test_assignment(evaluate)
     test_telescope(evaluate)

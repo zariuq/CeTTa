@@ -162,18 +162,21 @@
 ; freshens variables in data, so the native variable tokens carry spelling.
 (= (gslt:equation-pattern $bindings $ambient $depth $term)
    (case $term
-     (((lam $body)
-       (form (LCons (token "lam") (LCons (gslt:equation-pattern $bindings $ambient (+ $depth 1) $body) LNil))))
-      (((Free $type) $name)
+     ((((Free $type) $name)
        (case (gslt:lookup-type $bindings $name)
          (((some $value)
            (if (== $ambient 0) $value
                (form (LCons (token "@apply") (LCons $value
                  (gslt:equation-index-tokens (gslt:equation-indices $ambient $depth)))))))
           (none (token (repr $term))))))
-      ($other (if (== (get-metatype $term) Expression)
-                  (form (gslt:equation-pattern-list $bindings $ambient $depth (gslt:tuple-list $term)))
-                  (token (repr $term)))))))
+      ($other
+       (case (gslt:binder-form $term)
+         (((some (Binder $head $label $body))
+           (form (LCons (token (repr $head))
+             (LCons (gslt:equation-pattern $bindings $ambient (+ $depth 1) $body) LNil))))
+          (none (if (== (get-metatype $term) Expression)
+                    (form (gslt:equation-pattern-list $bindings $ambient $depth (gslt:tuple-list $term)))
+                    (token (repr $term))))))))))
 
 (= (gslt:equation-pattern-list $bindings $ambient $depth LNil) LNil)
 (= (gslt:equation-pattern-list $bindings $ambient $depth (LCons $term $rest))
@@ -189,18 +192,25 @@
 ; recover one joint instantiation, even inside a binder.
 (= (gslt:equation-substitution $bindings $ambient $depth $term)
    (case $term
-     (((lam $body) (lam (gslt:equation-substitution $bindings $ambient (+ $depth 1) $body)))
-      (((Free $type) $name)
+     ((((Free $type) $name)
        (case (gslt:lookup-type $bindings $name)
          (((some $value) (gslt:equation-apply $value $ambient $depth))
           (none ((Free $type) $name)))))
-      ($other (if (== (get-metatype $term) Expression)
-                  (map-atom $term $part (gslt:equation-substitution $bindings $ambient $depth $part)) $term)))))
+      ($other
+       (case (gslt:binder-form $term)
+         (((some (Binder $head $label $body))
+           (cons-atom $head (cons-atom (gslt:equation-substitution $bindings $ambient (+ $depth 1) $body) ())))
+          (none (if (== (get-metatype $term) Expression)
+                    (map-atom $term $part (gslt:equation-substitution $bindings $ambient $depth $part)) $term))))))))
 
 (= (gslt:strip-equation-lambdas $term $count)
-   (if (== $count 0) (Ok $term)
-       (case $term (((lam $body) (gslt:strip-equation-lambdas $body (- $count 1)))
-                    ($other (gslt:bad "the equation image lost a binder" $term))))))
+   (gslt:strip-equation-lambdas-in $term $count LNil))
+(= (gslt:strip-equation-lambdas-in $term $count $env)
+   (if (== $count 0) (Ok (gslt:close-walked-names $env 0 $term))
+       (case (gslt:binder-form $term)
+         (((some (Binder $head $label $body))
+           (gslt:strip-equation-lambdas-in $body (- $count 1) (LCons $label $env)))
+          (none (gslt:bad "the equation image lost a binder" $term))))))
 
 (= (gslt:normalize-equation-term $term $ambient $profile)
    (let $body (gslt:proof-lambdas $term $ambient)
@@ -209,7 +219,7 @@
 
 (= (gslt:instantiate-rule-image (RuleImage $label $formals (prove $sort $a $direction $b $witness))
      $actual-left $actual-right $ambient $profile)
-   (if (and (== $actual-left $actual-right) (== (gslt:receipt-fields witness $witness) LNil))
+   (if (and (gslt:alpha-eq $actual-left $actual-right) (== (gslt:receipt-fields witness $witness) LNil))
        (Ok (witness))
        (gslt:instantiate-rule-witness $label $formals $a $b $witness $actual-left $actual-right $ambient $profile)))
 
@@ -244,14 +254,20 @@
    (if (== $port 0) (LCons $value $rest)
        (LCons $first (gslt:replace-equation-port (- $port 1) $value $rest))))
 
-(= (gslt:equation-place $term LNil $depth $frames) (EquationPlace $term $depth $frames))
-(= (gslt:equation-place $term (LCons $port $rest) $depth $frames)
+(= (gslt:equation-place $term $path $depth $frames)
+   (gslt:equation-place-in $term $path $depth LNil $frames))
+(= (gslt:equation-place-in $term LNil $depth $env $frames)
+   (EquationPlace (gslt:close-walked-names $env 0 $term) $depth $frames))
+(= (gslt:equation-place-in $term (LCons $port $rest) $depth $env $frames)
    (if (and (== (get-metatype $term) Expression) (== (get-metatype $port) Grounded))
        (let* ((($head $children) (decons-atom $term))
               ($args (gslt:tuple-list $children))
-              ($scope (if (== $head lam) (+ $depth 1) $depth)))
+              ($binder (gslt:binder-form $term))
+              ($scope (case $binder (((some $_) (+ $depth 1)) (none $depth))))
+              ($next-env (case $binder (((some (Binder $_ $label $_)) (LCons $label $env)) (none $env)))))
          (case (gslt:nth $args $port)
-           (((some $child) (gslt:equation-place $child $rest $scope (LCons (EquationFrame $head $args $port) $frames)))
+           (((some $child)
+             (gslt:equation-place-in $child $rest $scope $next-env (LCons (EquationFrame $head $args $port) $frames)))
             (none (TransportPending equation-place ($term $port))))))
        (TransportPending equation-place ($term $port))))
 
@@ -266,7 +282,7 @@
        (LCons (gslt:reverse $path) LNil)
        (if (and (== (get-metatype $term) Expression) (not (== $term ())))
            (let* ((($head $children) (decons-atom $term))
-                  ($scope (if (== $head lam) (+ $depth 1) $depth)))
+                  ($scope (case (gslt:binder-form $term) (((some $_) (+ $depth 1)) (none $depth)))))
              (gslt:equation-hole-children (gslt:tuple-list $children) $scope $path 0))
            LNil)))
 
@@ -316,7 +332,7 @@
    (LCons (gslt:lift-equation-edge $frames $prefix $edge) (gslt:lift-equation-path $frames $prefix $rest)))
 
 (= (gslt:fill-equation-image $law $back $current $target $ambient LNil $profile)
-   (if (== $current $target) (Ok LNil) (TransportPending equation-context ($current $target))))
+   (if (gslt:alpha-eq $current $target) (Ok LNil) (TransportPending equation-context ($current $target))))
 (= (gslt:fill-equation-image $law $back $current $target $ambient (LCons $path $rest) $profile)
    (case (Pair (gslt:equation-place $current $path $ambient LNil) (gslt:equation-place $target $path $ambient LNil))
      (((Pair (EquationPlace $before $depth $frames) (EquationPlace $after $depth $unused))
@@ -333,7 +349,7 @@
       ($other (TransportPending equation-context $path)))))
 
 (= (gslt:equation-image-edge $map $law $back $source $before $after $ambient $path $profile)
-   (if (== $before $after)
+   (if (gslt:alpha-eq $before $after)
        (Ok LNil)
        (case (gslt:image-places $map $source $ambient $path $profile)
          (((Ok $places) (gslt:fill-equation-image $law $back $before $after $ambient $places $profile))
@@ -404,21 +420,26 @@
             ($other $other))))
         ($other $other)))))
 
-(= (gslt:map-equation-claim $map $laws $rules $ambient (scope $sorts $body) $profile)
-   (case (gslt:map-equation-claim $map $laws $rules $ambient $body $profile)
-     (((Ok $image) (Ok (scope (gslt:stage-sort $map $sorts) $image))) ($other $other))))
-(= (gslt:map-equation-claim $map $laws $rules $ambient (lam $body) $profile)
-   (case (gslt:map-equation-claim $map $laws $rules (+ $ambient 1) $body $profile)
-     (((Ok $image) (Ok (lam $image))) ($other $other))))
-(= (gslt:map-equation-claim $map $laws $rules $ambient (prove $sort $source = $target $witness) $profile)
-   (let* (($before (gslt:normalize-equation-term (gslt:stage-image $map $source LNil 0 False) $ambient $profile))
-          ($after (gslt:normalize-equation-term (gslt:stage-image $map $target LNil 0 False) $ambient $profile)))
-     (case (Pair $before $after)
-       (((Pair (Ok $a) (Ok $b))
-         (case (gslt:carry-equation-path $map $laws $rules $source $a $type $ambient (gslt:receipt-fields witness $witness) $profile)
-           (((Ok $steps) (Ok (prove (gslt:stage-sort $map $sort) $a = $b (cons-atom witness (gslt:list-to-tuple $steps)))))
-            ($other $other))))
-        ($other (TransportPending equation-endpoints $other))))))
+(= (gslt:map-equation-claim $map $laws $rules $ambient $claim $profile)
+   (case $claim
+     (((scope $sorts $body)
+       (case (gslt:map-equation-claim $map $laws $rules $ambient $body $profile)
+         (((Ok $image) (Ok (scope (gslt:stage-sort $map $sorts) $image))) ($other $other))))
+      ((prove $sort $source = $target $witness)
+       (let* (($before (gslt:normalize-equation-term (gslt:stage-image $map $source LNil 0 False) $ambient $profile))
+              ($after (gslt:normalize-equation-term (gslt:stage-image $map $target LNil 0 False) $ambient $profile)))
+         (case (Pair $before $after)
+           (((Pair (Ok $a) (Ok $b))
+             (case (gslt:carry-equation-path $map $laws $rules $source $a $type $ambient (gslt:receipt-fields witness $witness) $profile)
+               (((Ok $steps) (Ok (prove (gslt:stage-sort $map $sort) $a = $b (cons-atom witness (gslt:list-to-tuple $steps)))))
+                ($other $other))))
+            ($other (TransportPending equation-endpoints $other))))))
+      ($other
+       (case (gslt:binder-form $claim)
+         (((some (Binder $head $label $body))
+           (case (gslt:map-equation-claim $map $laws $rules (+ $ambient 1) $body $profile)
+             (((Ok $image) (Ok (cons-atom $head (cons-atom $image ())))) ($other $other))))
+          (none (TransportPending equation-claim $claim))))))))
 
 ; Read proof syntax as data. A reverse equation edge has the same
 ; spelling as a list operation in the host language.

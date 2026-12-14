@@ -15,7 +15,10 @@ typedef struct {
     bool needs_formation;
     TcTerm selection;  /* optional exact branch sequence for replay */
 } TcCollectionSearch;
-typedef struct { TcTerm head, part, before, after, selection; } TcCollectionCut;
+typedef struct {
+    TcTerm head, part, before, after, selection;
+    uint32_t part_names, before_names, after_names;
+} TcCollectionCut;
 
 /* Can a positional comparison account for the collection structure of
  * both patterns? A negative answer keeps the search for instances open. */
@@ -39,10 +42,10 @@ const TcCollectionLaw *tc_collection_law(const TcCollectionLaw *laws, size_t cou
 /* A flattening carrier's context may focus on a subcollection. The parts
  * already visible as ordinary ports and the root are visited separately. */
 TcDecision tc_collection_cut_next(TcTerms *terms, TcCollectionSearch *search, TcTerm subject,
-                                  const TcCollectionLaw *law, bool witness, TcCollectionCut *cut,
+                                  const TcCollectionLaw *law, bool witness, uint32_t spelling, TcCollectionCut *cut,
                                   uint64_t *remaining);
 TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollectionLaw *law,
-                                TcTerm selection, TcCollectionCut *cut,
+                                TcTerm selection, uint32_t spelling, TcCollectionCut *cut,
                                   uint64_t *remaining);
 
 /* A conservative structural fact over an immutable graph of proof operands.
@@ -52,6 +55,9 @@ uint8_t *tc_carrier_free_terms(const TcTerms *terms);
 /* Apply the presentation's value laws throughout a term. In a made term a
  * rest splices a value of the same carrier. Sort sets only after their
  * members have been instantiated. */
+uint32_t tc_view_spelling(TcTerms *terms, const ProgramView *program, TcTerm from, uint32_t spelling, TcTerm to);
+TcDecision tc_normalize_presented(TcTerms *terms, TcTerm input, bool splice,
+                                  const ProgramView *program, TcTerm *value, uint32_t *spelling, uint64_t *remaining);
 TcDecision tc_normalize_value(TcTerms *terms, TcTerm input, bool splice,
                               const ProgramView *program, TcTerm *value, uint64_t *remaining);
 

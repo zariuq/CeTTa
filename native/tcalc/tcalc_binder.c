@@ -330,7 +330,7 @@ static TcTerm capture(TcTerms *terms, const TcTerm *names, const uint32_t *spine
                 if (tagged && (tag == TC_SYNTAX || tag == TC_BINDER_BUILD_FRESH ||
                                tag == TC_BINDER_BUILD_APPLY || node.length < 2)) goto done;
                 result = term;
-                if (spine && (tag == TC_BINDER_APPLY || tag == TC_BINDER_TEXT || tag == TC_BINDER_NAME))
+                if (spine && !names && (tag == TC_BINDER_APPLY || tag == TC_BINDER_TEXT || tag == TC_BINDER_NAME))
                     goto done;
                 if (names && (node.kind == TC_SYMBOL || tag == TC_BINDER_NAME)) {
                     for (uint32_t i = 0; i < count; ++i) {
@@ -348,7 +348,7 @@ static TcTerm capture(TcTerms *terms, const TcTerm *names, const uint32_t *spine
                     if (index >= depth) {
                         if (!spine) goto done;
                         uint32_t i = 0;
-                        while (i < count && spine[i] != index - depth) ++i;
+                        while (i < count && ((names && names[i]) || spine[i] != index - depth)) ++i;
                         if (i == count) goto done;
                         result = index_term(terms, terms->item[node.start], (uint64_t)depth + count - 1 - i);
                         if (!result) goto done;
@@ -399,6 +399,8 @@ done:
     free(work.arguments);
     return answer;
 }
+
+#include "tcalc_spelling.inc"
 
 TcTerm tc_binder_capture(TcTerms *terms, const TcTerm *names, uint32_t count, TcTerm subject) {
     if (!terms || !subject || subject >= terms->nodes || (count && !names)) return 0;

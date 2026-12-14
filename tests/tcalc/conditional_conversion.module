@@ -1,0 +1,26 @@
+Module ConditionalConversion {
+  Theory Cycle() {
+    Types { T; }
+    Terms {
+      Cold . |- "cold" : T;
+      Ready . |- "ready" : T;
+      Done . |- "done" : T;
+    }
+    Judgments { permit(); }
+    Equations {
+      Activate . | permit() |- "Cold" = "Ready";
+    }
+    Rewrites {
+      Finish . |- "Ready" ~> "Done";
+    }
+    Inferences {
+      Again . | [T] "Cold" == "Ready" |- permit();
+    }
+  }
+  Theory Unlocked(base:Cycle) {
+    base
+    Inferences { Key . |- permit(); }
+  }
+  Theory Open() { Unlocked(Cycle()) }
+  theory Open()
+}

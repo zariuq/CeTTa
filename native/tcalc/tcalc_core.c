@@ -49,7 +49,7 @@
 #include "tcalc_core.h"
 #include "tcalc_binder.h"
 #include "tcalc_collection.h"
-#include "tcalc_context.h"
+#include "tcalc_derivation.h"
 #include "tcalc_records.h"
 #include "tcalc_scoped.h"
 #include "tcalc_lists.generated.h"
@@ -191,6 +191,7 @@ static TcTerm intern(TcTerms *t, TcNode probe, const uint32_t *items, const char
     } else if (!tc_push_node(realloc, &t->node, &t->nodes, &t->node_cap, probe)) {
         t->failed = true; return 0;
     }
+    if (id < t->spelling_cap) t->spelling[id] = 0;
     ++t->live;
     if (anchor && !parent) t->node[anchor].value = id;
     else {
@@ -218,7 +219,8 @@ TcTerms *tc_terms_new(void) {
 /* Releases the table and every pool it owns. */
 static void terms_release(TcTerms *t) {
     free(t->node); free(t->item); free(t->byte); free(t->slot);
-    free(t->seen); free(t->seen_value); free(t->decided); free(t);
+    free(t->seen); free(t->seen_value); free(t->decided);
+    free(t->spelling); free(t->labels); free(t);
 }
 
 void tc_terms_free(TcTerms *t) { if (t) terms_release(t); }
@@ -911,6 +913,7 @@ typedef struct {
     uint32_t *known; size_t known_cap, known_used;
     /* scratch: the atoms of a successor under construction */
     TcTerm *next; size_t next_len, next_cap;
+    TcSpelling next_labels;
     /* the selection being chosen: an occurrence for each pattern */
     Occurrence *pick; size_t pick_cap;
     /* the match being decided (the protocol tc_fire): its rule, as stored and
@@ -936,7 +939,7 @@ typedef struct {
     TcStoreOps store;
     bool has_store;
     const TcOccurrence *selected;
-    TcEndpointSorts *instance_sorts;
+    TcFiringImage *image;
     TcStoreStatus store_status;
     TcCommitStatus commit;
     /* scratch of a successor: its atoms with unknowns, their shapes, the
@@ -962,11 +965,23 @@ typedef struct {
     uint64_t met, decided, tried;
 } Explorer;
 
+/* External imports may introduce a binder at any time. A closed
+ * algebraic program has only substitutions of its actual inputs. */
+static bool scoped_explorer(const Explorer *x) {
+    return x->program.judgments || x->how.conditions ||
+           (!x->program.binding_free && x->terms->has_binding);
+}
+
 static bool unify(Explorer *x, TcTerm a, uint32_t abase, TcTerm b, uint32_t bbase) {
+    /* A returned premise or an imported occurrence can introduce
+     * the first abstraction in this match. */
+    if (x->program.binding_free && (tc_has_binding(x->terms, a) || tc_has_binding(x->terms, b)))
+        x->program.binding_free = false;
+    bool scoped = scoped_explorer(x);
     Solver *s = &x->solver;
     TcTerms *terms = x->terms;
     s->unifications++;
-    if (terms->has_binding) return !s->incomplete && unify_scoped(terms, s, &x->budget, a, abase, b, bbase);
+    if (scoped) return !s->incomplete && unify_scoped(terms, s, &x->budget, a, abase, b, bbase);
     if (cetta_kernel_requested() == CETTA_KERNEL_X86) return tc_kernel_unify(terms, s, a, abase, b, bbase);
     if (cetta_kernel_note_c) cetta_kernel_note_c();
     return unify_c(terms, s, a, abase, b, bbase);
@@ -1193,7 +1208,7 @@ static void cand_open(const Explorer *x, TcTerm term, uint32_t base, Occurrence 
     const TcTerms *t = x->terms;
     *c = (Candidates){.bound = bound};
     cand_bound_shape(x, c);
-    if (t->has_binding) {
+    if (scoped_explorer(x)) {
         c->every = true;
         c->hi[1] = (uint32_t)x->view.looses;
         return;
@@ -1337,7 +1352,7 @@ static bool guard_integer(const Explorer *x, TcTerm operand, uint32_t base, Guar
 
 static bool guard_holds(Explorer *x, TcCheck c, uint32_t base) {
     if (c.kind == TC_CHECK_DIFFERENT) {
-        if (x->terms->has_binding)
+        if (scoped_explorer(x))
             return scoped_check(x, TC_SCOPED_DIFFERENT, c.left, base, c.right, base);
         TcTerm left = walk(x->terms, &x->solver, c.left, base);
         TcTerm right = walk(x->terms, &x->solver, c.right, base);
@@ -1358,7 +1373,7 @@ static bool guard_holds(Explorer *x, TcCheck c, uint32_t base) {
  * when it only unifies with it, which some solution makes a match and
  * another not. */
 static bool check_atom(Explorer *x, TcCheck c, uint32_t base, TcTerm pattern, TcTerm at, uint64_t *equal) {
-    if (x->terms->has_binding) {
+    if (scoped_explorer(x)) {
         if (c.kind != TC_CHECK_ABSENT &&
             scoped_check(x, TC_SCOPED_EQUAL, c.left, base, at, 0)) {
             ++*equal;
@@ -1382,7 +1397,7 @@ static bool check_holds(Explorer *x, const TcStoredRule *r, uint32_t i, uint32_t
     TcCheck c = check_at(&x->program, r, i);
     if (check_guard(c.kind)) return guard_holds(x, c, base);
     if (c.kind == TC_CHECK_EQUAL) {
-        if (x->terms->has_binding)
+        if (scoped_explorer(x))
             return scoped_check(x, TC_SCOPED_EQUAL, c.left, base, c.right, base);
         TcTerm left=resolve(x->terms,&x->solver,c.left,base);
         if (!left || x->solver.failed || x->terms->failed) return false;
@@ -1442,7 +1457,7 @@ static TcTerm scoped_product(Explorer *x, TcTerm term) {
 /* A raw body may be used inside a binder. Dangling indices in a made atom
  * make a firing inadmissible before it can consume an occurrence. */
 static bool products_fit(Explorer *x, const TcStoredRule *r, uint32_t base) {
-    if (!x->terms->has_binding) return true;
+    if (!scoped_explorer(x)) return true;
     Mark start = mark(&x->solver);
     walk_begin(x->terms);
     bool ok = true;
@@ -1460,10 +1475,34 @@ static bool admitted(Explorer *x, const TcStoredRule *r, uint32_t base) {
     return holds && products_fit(x, r, base);
 }
 
+static TcSpelling view_spellings(const Explorer *x) {
+    if (x->image) return x->image->input_names;
+    return x->view.state < x->states.states ? state_at(&x->states, x->view.state).spellings : 0;
+}
+
+/* Substitution and normalization have already determined the result.
+ * Follow the same selected occurrences for display purposes only. */
+static bool append_product(Explorer *x, const TcStoredRule *r, const Occurrence *pick,
+                           uint32_t index, TcTerm closed) {
+    TcTerm made = scoped_product(x, closed);
+    if (!made) return false;
+    if (!x->next_len) x->next_labels = 0;
+    if (x->terms->spelling && tc_has_binding(x->terms, made)) {
+        TcTerm pattern = make_at(&x->program, r, index);
+        TcSpelling layout = tc_spell_get(x->terms, r->products, index, 0, tc_spelling(x->terms, pattern));
+        TcSpelling style = tc_product_spelling(x->terms, x->program.term + r->terms, pick,
+            pick ? r->takes + r->reads : 0, r->locals, view_spellings(x), pattern, layout, closed, made,
+            x->image ? x->image->port_names : 0);
+        x->next_labels = tc_spell_cons(x->terms, x->next_labels, (uint32_t)x->next_len, style);
+        if (x->terms->failed) return false;
+    }
+    return next_push(x, made);
+}
+
 /* Appends the made atoms of a match (at base) to x->next, closed. */
-static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base) {
+static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base, const Occurrence *pick) {
     CettaKernelMode mode=cetta_kernel_requested();
-    if (!x->terms->has_binding && mode==CETTA_KERNEL_X86) {
+    if (!scoped_explorer(x) && mode==CETTA_KERNEL_X86) {
         TcTerm *roots=calloc(r->makes ? r->makes : 1,sizeof *roots);
         TcTerm *made=calloc(r->makes ? r->makes : 1,sizeof *made);
         if (!roots || !made) { free(roots);free(made);x->solver.failed=true;return false; }
@@ -1477,9 +1516,8 @@ static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base) {
     if (cetta_kernel_note_c) cetta_kernel_note_c();
     walk_begin(x->terms);
     for (uint32_t i = 0; i < r->makes; i++) {
-        TcTerm made = close_from(x->terms, &x->solver, make_at(&x->program, r, i), base);
-        made = scoped_product(x, made);
-        if (!made || !next_push(x, made)) return false;
+        TcTerm closed = close_from(x->terms, &x->solver, make_at(&x->program, r, i), base);
+        if (!append_product(x, r, pick, i, closed)) return false;
     }
     return true;
 }
@@ -1601,8 +1639,8 @@ static uint32_t state_close(Explorer *x, TcState s, uint32_t parent) {
 
 /* The state of atoms in canonical form (canonical_form), made from no other.
  * UINT32_MAX when memory ran out. */
-static uint32_t state_of_atoms(Explorer *x, const TcTerm *atoms, uint32_t n) {
-    TcState s = {.parent = UINT32_MAX};
+static uint32_t state_of_atoms(Explorer *x, const TcTerm *atoms, uint32_t n, TcSpelling labels) {
+    TcState s = {.parent = UINT32_MAX, .spellings = labels};
     x->changes = 0;
     x->loose_nexts = 0;
     for (uint32_t i = 0; i < n; i++)
@@ -1612,7 +1650,7 @@ static uint32_t state_of_atoms(Explorer *x, const TcTerm *atoms, uint32_t n) {
 
 /* The state of `n` atoms in canonical form. UINT32_MAX leaves the solver's
  * incomplete bit set when the work allowance ended during normalization. */
-static uint32_t explorer_state(Explorer *x, const TcTerm *given, size_t n) {
+static uint32_t explorer_state(Explorer *x, const TcTerm *given, size_t n, TcSpelling labels) {
     TcTerm *atoms = malloc((n ? n : 1) * sizeof *atoms);
     uint32_t count = (uint32_t)n, q = UINT32_MAX;
     bool ground;
@@ -1625,10 +1663,20 @@ static uint32_t explorer_state(Explorer *x, const TcTerm *given, size_t n) {
         uint64_t before = x->budget.limit - x->budget.spent;
         uint64_t remaining = before;
         bool equational = x->program.equations && !x->program.cancellation.outer;
+        TcSpelling incoming = labels;
+        labels = 0;
         for (size_t i = 0; i < n; ++i) {
+            /* The input records were consed in source order. The most
+             * recent copy of a term is therefore occurrence zero. */
+            uint32_t copy = 0;
+            if (incoming && tc_has_binding(x->terms, atoms[i]))
+                for (size_t j = i + 1; j < n; ++j) copy += atoms[j] == atoms[i];
+            TcSpelling style = tc_spell_get(x->terms, incoming, atoms[i], copy, tc_spelling(x->terms, atoms[i]));
             TcDecision status = equational ?
-                tc_equiv_representative(x->terms, &x->program, &x->how, atoms[i], &atoms[i], &remaining) :
-                tc_normalize_value(x->terms, atoms[i], false, &x->program, &atoms[i], &remaining);
+                tc_equiv_representative(x->terms, &x->program, &x->how, atoms[i], &atoms[i], &style, &remaining) :
+                tc_normalize_presented(x->terms, atoms[i], false, &x->program, &atoms[i], &style, &remaining);
+            if (status == TC_DECIDED_ADMITTED && tc_has_binding(x->terms, atoms[i]))
+                labels = tc_spell_cons(x->terms, labels, atoms[i], style);
             if (status != TC_DECIDED_ADMITTED) {
                 x->budget.spent += before - remaining;
                 x->solver.incomplete = status == TC_DECIDED_INTERRUPTED || (equational && status == TC_DECIDED_DECLINED);
@@ -1639,7 +1687,7 @@ static uint32_t explorer_state(Explorer *x, const TcTerm *given, size_t n) {
         x->budget.spent += before - remaining;
     }
     if (canonical_form(x->terms, atoms, &count, x->how.store, &ground, NULL))
-        q = state_of_atoms(x, atoms, count);
+        q = state_of_atoms(x, atoms, count, labels);
     free(atoms);
     return q;
 }
@@ -1669,7 +1717,7 @@ static uint32_t full_successor(Explorer *x, const Occurrence *gone, size_t ngone
     if (x->solver.failed || x->terms->failed ||
         !canonical_form(x->terms, x->listed, &n, x->how.store, &ground, NULL))
         return UINT32_MAX;
-    return state_of_atoms(x, x->listed, n);
+    return state_of_atoms(x, x->listed, n, 0);
 }
 
 static uint32_t successor_state(Explorer *x, const Occurrence *gone, size_t ngone) {
@@ -1686,8 +1734,17 @@ static uint32_t successor_state(Explorer *x, const Occurrence *gone, size_t ngon
     for (uint32_t i = 0; ok && i < x->view.looses; i++)
         if (!occurrence_gone(gone, ngone, occurrence(loose_at(&x->view, i), loose_copy(&x->view, i))))
             ok = state_arrive(x, &s, resolve(x->terms, &x->solver, loose_at(&x->view, i), 0));
-    for (size_t i = 0; ok && i < x->next_len; i++)
-        ok = state_arrive(x, &s, resolve(x->terms, &x->solver, x->next[i], 0));
+    s.spellings = tc_spell_remove(x->terms, view_spellings(x), gone, ngone);
+    for (size_t i = 0; ok && i < x->next_len; i++) {
+        TcTerm atom = resolve(x->terms, &x->solver, x->next[i], 0);
+        uint32_t before = s.size;
+        ok = state_arrive(x, &s, atom);
+        if (ok && x->terms->spelling && tc_has_binding(x->terms, atom) &&
+            (s.size != before || !term_node(x->terms, atom).ground)) {
+            TcSpelling label = tc_spell_get(x->terms, x->next_labels, (uint32_t)i, 0, tc_spelling(x->terms, atom));
+            s.spellings = tc_spell_cons(x->terms, s.spellings, atom, label);
+        }
+    }
     if (!ok || x->solver.failed || x->terms->failed) { trie_release(&x->trie, s.atoms); return UINT32_MAX; }
     uint32_t parent = x->view.state < VIEW_ONE ? x->view.state : UINT32_MAX;
     uint32_t q = state_close(x, s, parent);
@@ -1806,7 +1863,7 @@ static bool loose_members(TcStep step) {
  * UINT32_MAX when memory ran out. */
 static uint32_t own_successor(Explorer *x, const TcStoredRule *r) {
     x->next_len = 0;
-    return append_made(x, r, 0) ? successor_state(x, x->pick, r->takes) : UINT32_MAX;
+    return append_made(x, r, 0, x->pick) ? successor_state(x, x->pick, r->takes) : UINT32_MAX;
 }
 
 /* ---- Independent firings explored once (step one) -------------------------
@@ -2049,10 +2106,12 @@ static bool store_admit_selected(Explorer *x, const TcStoredRule *r,
     if (x->solver.failed || x->terms->failed) return false;
     if (!x->store.commit) { x->store_status = TC_STORE_INVALIDATED; return false; }
     x->next_len = 0;
-    if (!append_made(x, r, 0) ||
+    if (!append_made(x, r, 0, x->pick) ||
         !reserve(&x->terms->decided, &x->terms->decided_cap, x->next_len ? x->next_len : 1))
         return false;
-    if (x->instance_sorts) {
+    if (x->image)
+        x->image->output_names = x->next_len ? x->next_labels : 0;
+    if (x->image && x->image->instantiate) {
         TcEndpointSorts sorts = {0};
         TcCommitStatus status = instantiate_sort(x, r->sort, &sorts.source);
         if (status == TC_COMMIT_DONE) {
@@ -2060,7 +2119,7 @@ static bool store_admit_selected(Explorer *x, const TcStoredRule *r,
             else status = instantiate_sort(x, r->target_sort, &sorts.target);
         }
         if (status != TC_COMMIT_DONE) { x->commit = status; return true; }
-        *x->instance_sorts = sorts;
+        x->image->sorts = sorts;
     }
     const TcStoreOps *ops = &x->store;
     TcOccurrence empty_taken = 0;
@@ -2106,7 +2165,7 @@ static bool own_successors_read(TcStep step) { return step == TC_STEP_ONE || ste
 static bool tc_fire_admit(Explorer *x) {
     TcStoredRule r = x->fire;
     if (x->has_store) return store_admit(x, &r);
-    if (x->delta) return append_made(x, &r, 0);   /* one store: its atoms made */
+    if (x->delta) return append_made(x, &r, 0, x->pick);   /* one store: its atoms made */
     uint32_t total = r.takes + r.reads;
     if (!own_successors_read(x->how.step)) {   /* no successor (0), as for a loose member */
         if (!record_member(x, x->fire_rule, total, true, 0, UINT32_MAX)) return false;
@@ -2524,8 +2583,9 @@ static bool members_taken(Explorer *x, const uint32_t *member, size_t n) {
 static uint32_t bag_result(Explorer *x, const Bag *b) {
     x->next_len = 0;
     for (size_t k = 0; k < b->len; k++) {
-        TcStoredRule r = rule_at(&x->program, member_at(x, bag_member(b, k)).rule);
-        if (!append_made(x, &r, bag_base(b, k))) return UINT32_MAX;
+        TcMember m = member_at(x, bag_member(b, k));
+        TcStoredRule r = rule_at(&x->program, m.rule);
+        if (!append_made(x, &r, bag_base(b, k), member_pick(x, &m))) return UINT32_MAX;
     }
     if (!members_taken(x, b->member, b->len)) return UINT32_MAX;
     return successor_state(x, x->gone, x->gones);
@@ -2624,9 +2684,8 @@ static uint32_t run_in_order(Explorer *x, const RunOrder *b, const uint32_t *ord
         for (uint32_t i = 0; i < rule.takes; i++)
             if (!tc_push_u64(realloc, &x->gone, &x->gones, &x->gone_cap, pick[i])) return UINT32_MAX;
         for (uint32_t i = 0; i < rule.makes; i++) {
-            TcTerm made = close_term(x->terms, &x->solver, make_at(&x->program, &rule, i), base);
-            made = scoped_product(x, made);
-            if (!made || !next_push(x, made)) return UINT32_MAX;
+            TcTerm closed = close_term(x->terms, &x->solver, make_at(&x->program, &rule, i), base);
+            if (!append_product(x, &rule, pick, i, closed)) return UINT32_MAX;
         }
     }
     return successor_state(x, x->gone, x->gones);
@@ -2944,7 +3003,7 @@ static bool rule_propagates(const Explorer *x, uint32_t rule) {
 static bool delta_admits(const Explorer *x, const TcTerm *initial, size_t initials) {
     if (x->program.ports || x->program.contextual || x->program.collections || x->program.cancellation.outer)
         return false;
-    if (x->terms->has_binding) return false;
+    if (scoped_explorer(x)) return false;
     if (x->how.step != TC_STEP_EVERY || x->how.store != TC_STORE_SET || x->how.backend != TC_BACKEND_C)
         return false;
     for (uint32_t rule = 0; rule < x->program.rules; rule++)
@@ -2958,13 +3017,21 @@ static bool delta_admits(const Explorer *x, const TcTerm *initial, size_t initia
 
 /* A contextual firing replaces one atom of the entry view. Its local
  * substitution has no authority over the other atoms. */
-static uint32_t context_successor_state(Explorer *x, TcTerm previous, TcTerm replacement) {
+static uint32_t context_successor_state(Explorer *x, TcTerm previous, uint32_t copy,
+                                        TcTerm replacement, TcSpelling spelling) {
     TcState state = {.atoms = x->view.atoms, .sum = x->view.sum,
                      .size = x->view.size - (uint32_t)x->view.looses};
     trie_retain(&x->trie, state.atoms);
     x->changes = 0;
     x->loose_nexts = 0;
     bool ok = state_change(x, &state, previous, UINT32_MAX) && state_arrive(x, &state, replacement);
+    if (ok && x->terms->spelling) {
+        Occurrence gone = occurrence(previous, copy);
+        state.spellings = tc_spell_remove(x->terms, view_spellings(x), &gone, 1);
+        if (tc_has_binding(x->terms, replacement))
+            state.spellings = tc_spell_cons(x->terms, state.spellings, replacement, spelling);
+        if (x->terms->failed) ok = false;
+    }
     for (size_t i = 0; ok && i < x->view.looses; ++i)
         ok = state_arrive(x, &state, x->view.loose[i]);
     if (!ok) { trie_release(&x->trie, state.atoms); return UINT32_MAX; }
@@ -2978,11 +3045,14 @@ static bool context_successors(Explorer *x, Successors *next) {
                           (uint32_t)x->view.looses, &x->listed, &x->listed_len, &x->listed_cap);
     uint64_t remaining = x->budget.limit - x->budget.spent;
     uint64_t before = remaining;
-    bool equational = x->program.equations && !x->program.cancellation.outer;
+    uint32_t copy = 0;
     for (size_t i = 0; ok && i < x->listed_len; ++i) {
         TcTerm previous = x->listed[i];
-        TcContextMoves *moves = equational ? tc_modulo_moves(x->terms, &x->program, &x->how, previous, &remaining) :
-            tc_contextual_moves(x->terms, &x->program, &x->how, previous, &remaining);
+        copy = i && x->listed[i - 1] == previous ? copy + 1 : 0;
+        x->program.displayed = previous;
+        x->program.spelling = tc_spell_get(x->terms, view_spellings(x), previous, copy, tc_spelling(x->terms, previous));
+        TcContextMoves *moves = tc_state_moves(x->terms, &x->program, &x->how, previous,
+                                               &remaining, x->listed, x->listed_len);
         if (!moves) { ok = false; break; }
         TcDecision status = tc_contextual_status(moves);
         if (status == TC_DECIDED_INTERRUPTED) {
@@ -2992,8 +3062,9 @@ static bool context_successors(Explorer *x, Successors *next) {
         }
         ok = status == TC_DECIDED_DECLINED || status == TC_DECIDED_ADMITTED;
         TcTerm replacement;
-        for (size_t j = 0; ok && tc_contextual_move(moves, j, &replacement); ++j) {
-            uint32_t result = context_successor_state(x, previous, replacement);
+        TcSpelling spelling;
+        for (size_t j = 0; ok && tc_contextual_move(moves, j, &replacement, &spelling); ++j) {
+            uint32_t result = context_successor_state(x, previous, copy, replacement, spelling);
             ok = result != UINT32_MAX && add_successor(next, result);
         }
         tc_contextual_free(moves);
@@ -3009,8 +3080,12 @@ static bool expand(Explorer *x, uint32_t q, Successors *next) {
 }
 
 /* Lists state q of the table (list_state). */
-static bool list_table_state(TcOutcomes *o, const Explorer *x, uint32_t q, bool ambiguous, uint64_t matches) {
+static bool list_table_state(TcOutcomes *o, Explorer *x, uint32_t q, bool ambiguous, uint64_t matches) {
     TcState s = state_at(&x->states, q);
+    if (s.spellings && s.size) {
+        o->spellings = tc_spell_cons(x->terms, o->spellings, (uint32_t)o->atoms, s.spellings);
+        if (!o->spellings) return false;
+    }
     return list_state(o, &x->trie, &x->places, x->terms, s.atoms, x->states.loose + s.loose,
                       x->states.shape + s.loose, s.looses, ambiguous, matches);
 }
@@ -3235,13 +3310,14 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
     if (!o) return NULL;
     *o = (TcOutcomes){0};
     o->memory_ok = true;
-    bool scoped = tc_terms_have_binding(program->terms);
+    bool scoped = tc_program_has_binding(program);
     bool contextual = tc_program_has_contexts(program);
     if (!scoped && !contextual && how->backend==TC_BACKEND_C &&
         how->step==TC_STEP_ONE && how->shortcuts!=TC_SHORTCUTS_NONE) resident_prepare(program);
     bool planned = plans_prepare(program);   /* the rules' plans, chosen once (tcalc_plan.c) */
     Explorer x = {.terms = program->terms, .program = program_view(program),
                   .how = *how, .budget = {.limit = how->budget}};
+    x.program.binding_free = !scoped && !how->conditions;
     bool ok = planned && explorer_start(&x), finished = false;
     if (ok && delta_admits(&x, program->atom, program->atoms)) {   /* one store, by delta */
         ok = delta_run(&x, program->atom, program->atoms, o, &finished);
@@ -3265,7 +3341,7 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
         o->memory_ok = memory_ok;
         return o;
     }
-    uint32_t initial = explorer_state(&x, program->atom, program->atoms);
+    uint32_t initial = explorer_state(&x, program->atom, program->atoms, program->spellings);
     if (initial == UINT32_MAX) {
         o->finished = false;
         o->decider_failed = x.flat_failed;
@@ -3320,8 +3396,8 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
     }
 }
 
-TcOutcomes *tc_successors(TcProgram *program, const TcInterpretation *how,
-                          const TcTerm *atoms, size_t n) {
+static TcOutcomes *successors_from(TcProgram *program, const TcInterpretation *how,
+                                   const TcTerm *atoms, size_t n, TcSpelling labels) {
     if (n) {
         if (!atoms || !state_term_ok(program->terms, atoms[0])) return NULL;
         for (size_t i = 1; i < n; i++)
@@ -3330,11 +3406,14 @@ TcOutcomes *tc_successors(TcProgram *program, const TcInterpretation *how,
     TcOutcomes *o = calloc(1, sizeof *o);
     if (!o) return NULL;
     *o = (TcOutcomes){0};
-    if (!program->terms->has_binding && !tc_program_has_contexts(program) &&
+    bool scoped = program_bindings(program, atoms, n);
+    bool contextual = tc_program_has_contexts(program);
+    if (!scoped && !contextual &&
         how->backend==TC_BACKEND_C && how->step==TC_STEP_ONE && how->shortcuts!=TC_SHORTCUTS_NONE) resident_prepare(program);
     bool planned = plans_prepare(program);
     Explorer x = {.terms = program->terms, .program = program_view(program),
                   .how = *how, .budget = {.limit = how->budget}};
+    x.program.binding_free = !scoped && !how->conditions;
     Successors next = {0};
     bool ok = planned && explorer_start(&x);
     bool expanded = false;
@@ -3352,7 +3431,7 @@ TcOutcomes *tc_successors(TcProgram *program, const TcInterpretation *how,
         return o; \
     }
     if (!ok) TC_SUCCESSORS_RETURN();
-    uint32_t q = explorer_state(&x, atoms, n);
+    uint32_t q = explorer_state(&x, atoms, n, labels);
     if (q == UINT32_MAX) { ok = x.solver.incomplete; TC_SUCCESSORS_RETURN(); }
     if (!spend(&x)) TC_SUCCESSORS_RETURN();   /* unfinished, not a failure */
     expanded = true;
@@ -3378,6 +3457,16 @@ TcOutcomes *tc_successors(TcProgram *program, const TcInterpretation *how,
             }
     TC_SUCCESSORS_RETURN();
 #undef TC_SUCCESSORS_RETURN
+}
+
+TcOutcomes *tc_successors(TcProgram *program, const TcInterpretation *how,
+                          const TcTerm *atoms, size_t n) {
+    return successors_from(program, how, atoms, n, atoms == program->atom ? program->spellings : 0);
+}
+
+TcOutcomes *tc_successors_of(TcProgram *program, const TcInterpretation *how, const TcProgram *state) {
+    if (program->terms != state->terms) return NULL;
+    return successors_from(program, how, state->atom, state->atoms, state->spellings);
 }
 
 int tc_quiescent(TcProgram *program, const TcInterpretation *how,
@@ -3717,6 +3806,7 @@ static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurr
         tried = atom;
         if (keeps_bindings || unify(x, pattern, 0, atom, 0)) {
             selected[leg] = at;
+            if (x->pick) pick_put(x, leg, occurrence(atom, (uint32_t)held));
             result = firings_selection(x, r, selected, leg + 1, premises, count);
         } else if (x->solver.incomplete) {
             result = TC_DECIDED_INTERRUPTED;
@@ -3828,13 +3918,15 @@ TcDecision tc_diagonal_input(TcTerms *terms, TcTerm input, uint32_t locals, cons
 static TcDecision firings_ready(Explorer *x, const TcStoredRule *r, TcOccurrence *selected,
                                 bool premises, uint64_t *count) {
     if (!frame(x, 0, r)) return TC_DECIDED_NO_MEMORY;
+    if (x->image && x->terms->spelling && !ensure_pick(x, (size_t)r->takes + r->reads + 1))
+        return TC_DECIDED_NO_MEMORY;
     return firings_selection(x, r, selected, 0, premises, count);
 }
 
 TcDecision tc_find_firings_in_view(TcTerms *terms, const ProgramView *program, uint32_t rule,
                                    const TcInterpretation *how, const TcStoreOps *ops,
                                    bool premises, uint64_t *count, uint64_t *remaining,
-                                   TcEndpointSorts *instance_sorts) {
+                                   TcFiringImage *image) {
     if (!count) return TC_DECIDED_DECLINED;
     *count = 0;
     if (!program || !how || !ops || rule >= program->rules ||
@@ -3845,7 +3937,7 @@ TcDecision tc_find_firings_in_view(TcTerms *terms, const ProgramView *program, u
     one.backend = TC_BACKEND_C;
     if (remaining && *remaining < one.budget) one.budget = *remaining;
     Explorer x = {.terms = terms, .program = *program, .how = one,
-                  .budget = {.limit = one.budget}, .has_store = true, .instance_sorts = instance_sorts,
+                  .budget = {.limit = one.budget}, .has_store = true, .image = image,
                   .store_status = TC_STORE_READY, .commit = TC_COMMIT_NO_MEMORY};
     x.store = *ops;
     TcStoredRule r = rule_at(&x.program, rule);

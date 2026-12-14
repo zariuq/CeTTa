@@ -159,7 +159,7 @@ def check_case(options, program, reading, declarations, index, selected):
             raise ValueError(f"{label} absent hypothesis {refused[:1]}")
         reading.result = "sequent"
         return
-    if selected.refused:
+    if selected.refused and not goal.startswith("(canonical "):
         rejected = run("negative", selected.refused)
         if not rejected or not rejected[-1].startswith(f"({prefix} refused "):
             raise ValueError(f"{label} negative {rejected[-1:]}")
@@ -184,7 +184,21 @@ def check_case(options, program, reading, declarations, index, selected):
             names = [sites[int(site[1] if isinstance(site, tuple) else site)] for site in used]
             if not names or names[-1] != label or not set(selected.citations).issubset(names):
                 raise ValueError(f"{label} missing a required inference in {names}")
-            [(_, claim, _)] = forms(goal)
+            [(_, claim, *observations)] = forms(goal)
+            if selected.extent:
+                [rank] = [option[1] for option in observations if option[0] == "proofs"]
+                if f"(proofs {claim[0]} {selected.extent} (rank {rank}) (count 1))" not in answer:
+                    raise ValueError(f"{label} expected {selected.extent} proof family {answer[-2:]}")
+            expected = f" (conclusion {display(claim)})"
+        elif goal.startswith("(derive (prove "):
+            from guest_derivations import forms, display
+            [(_, claim, *_)] = forms(goal)
+            [(_, *nodes)] = forms(proof)
+            root = nodes[-1]
+            if root[0] != "computed" or root[3][0] != "prove" or root[3][:-1] != claim:
+                raise ValueError(f"{label} missing exact computation")
+            if not any(edge[:2] == ("rewrite", json.dumps(label)) for edge in root[3][-1][1:]):
+                raise ValueError(f"{label} missing from the computed witness")
             expected = f" (conclusion {display(claim)})"
         elif not any(f" {label} (parents" in item for item in answer):
             raise ValueError(f"{label} missing from derivation")
@@ -210,7 +224,7 @@ def check_case(options, program, reading, declarations, index, selected):
     if goal.startswith("(canonical "):
         if not answer or not answer[-1].startswith("(canonical checked "):
             raise ValueError(f"{label} formation {answer[-1:]}")
-        wrong = re.sub(r'^\(canonical "(?:\\.|[^"\\])*"', '(canonical "UnusedSort!"', goal)
+        wrong = selected.refused or re.sub(r'^\(canonical "(?:\\.|[^"\\])*"', '(canonical "UnusedSort!"', goal)
         refused = run("wrong-sort", wrong)
         if not refused or not refused[-1].startswith("(canonical refused "):
             raise ValueError(f"{label} wrong sort {refused[-1:]}")
@@ -366,6 +380,7 @@ def authored_checks(options, oslf):
         "freshness_premises": [oslf], "local_premises": [oslf], "premise_contexts": [oslf],
         "premised_gslt": [oslf], "quantified_premises": [oslf], "relation_steps": [oslf],
         "indexed_folds": [source], "sort_parameters": [source], "imported_families": [source],
+        "judgment_notation": [source], "dependent_collections": [source / "examples/DependentCollections.module"],
         "collection_replacement": [modules / "CollectionIndependentMonoids.module"],
         "kernel_sources": [modules], "micromath_gslt": [modules / "MicromathKernel.module"],
         "dedukti_gslt": [modules / "DeduktiKernel.module"],
@@ -379,27 +394,39 @@ def authored_checks(options, oslf):
         "micromath_stock": [modules / "MicromathKernel.module"],
         "judgment_stages": [modules],
     }
-    for name in ("rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
+    for name in ("application_scopes", "indexed_alternatives", "rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
                  "authored_judgments", "computed_judgments", "judgment_instances",
                  "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
                  "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "growth_probes",
-                 "diagram_separation", "ind_maps", "presented_diagrams", "argument_maps",
-                 "shared_derivations", "apart_images"):
+                 "growth_behavior_boundary", "diagram_separation", "ind_maps", "presented_diagrams", "argument_maps",
+                 "shared_derivations", "apart_images", "theory_maps", "derivation_transport",
+                 "computed_transport", "proof_graph", "equation_images", "directed_images",
+                 "conditional_images", "guarded_images", "logical_framework"):
         scripts[name] = []
-    extras = {"indexed_formation": ["--gslt-source", source], "premised_gslt": ["--metta-core", modules / "MeTTaCore.module"]}
+    extras = {name: ["--gslt-source", source]
+              for name in ("indexed_formation", "judgment_computation", "freshness_premises")}
+    extras["logical_framework"] = ["--lean-root", oslf.parent.parent]
+    extras["premised_gslt"] = ["--metta-core", modules / "MeTTaCore.module"]
     if options.require_complete:
         extras["sort_parameters"] = ["--require-complete"]
         for name in ("dedukti_gslt", "hol_gslt", "opentheory_gslt", "opentheory_controls",
                      "megalodon_gslt", "mm0_gslt",
-                     "lean_gslt", "micromath_stock"):
+                     "lean_gslt", "micromath_stock", "judgment_stages"):
             extras[name] = ["--require-complete"]
     work = options.work / "authored"
     work.mkdir(exist_ok=True)
     failed = []
-    for name, args in scripts.items():
-        cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta, *args, work / name, *extras.get(name, [])]
-        with (work / f"{name}.log").open("w") as log:
-            if subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode:
+    with (work / "verdicts.tsv").open("w", newline="") as ledger:
+        record = csv.writer(ledger, delimiter="\t", lineterminator="\n")
+        record.writerow(("suite", "exit_code"))
+        for name, args in scripts.items():
+            cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta,
+                   *args, work / name, *extras.get(name, [])]
+            with (work / f"{name}.log").open("w") as log:
+                code = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
+            record.writerow((name, code))
+            ledger.flush()
+            if code:
                 failed.append(name)
     print(f"Authored suites {len(scripts) - len(failed)}/{len(scripts)}", *failed)
     return not failed

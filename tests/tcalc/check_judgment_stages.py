@@ -3,11 +3,13 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 
 from check_contextual_gslt import run
+from guest_derivations import forms
 
 
 HERE = Path(__file__).resolve().parent
@@ -19,20 +21,23 @@ CLAIM = f'(eq {ID} {ID} {TYPE})'
 
 
 def identity_tree(program, proof):
-    """Read the selected sites of this fixture's checked, closed derivation."""
+    """Expand ordered citations, including repeated uses of one node."""
     labels = re.findall(r"^\(infer (\S+)", program, re.MULTILINE)
+    [tree] = forms(proof)
+    assert tree[0] == "derivation" and len(tree) > 1, tree
     nodes = []
-    for kind, body in re.findall(r"\((inference|assumption) (.*?)(?= \((?:inference|assumption) |$)", proof):
-        if kind == "assumption":
-            slot = re.search(r" (\d+)\)+$", body)
-            assert slot, body
-            nodes.append(f"(assumption {slot[1]})")
+    for node in tree[1:]:
+        if node[0] == "assumption":
+            nodes.append(f"(assumption {int(node[-1])})")
             continue
-        site = re.search(r"\) (\d+) \(fresh \d+ \d+\) \(parents([ 0-9]*)\)", body)
-        assert site, body
-        rule = int(site[1])
-        parents = [int(x) for x in site[2].split()]
-        assert all(1 <= i <= len(nodes) for i in parents), parents
+        assert node[0] == "inference" and node[4][0] == "parents", node
+        site = node[2]
+        if isinstance(site, tuple):
+            assert site[0] == "instance", node
+            site = site[1]
+        rule = int(site)
+        parents = [int(x) for x in node[4][1:]]
+        assert 0 <= rule < len(labels) and all(1 <= i <= len(nodes) for i in parents), node
         children = "".join(" " + nodes[i - 1] for i in parents)
         nodes.append(f"({rule} {labels[rule]}{children})")
     return nodes[-1]
@@ -44,6 +49,7 @@ def main():
     parser.add_argument("modules", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("--lean-output", type=Path, help="output of scripts/CheckJudgmentExecution.lean")
+    parser.add_argument("--require-complete", action="store_true", help="compare with Lean's checked assignment search")
     args = parser.parse_args()
     binary, modules, work = args.cetta.resolve(strict=True), args.modules.resolve(strict=True), args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -100,30 +106,71 @@ def main():
     assert low.startswith("(TransportPending "), low
 
     programs = [p.read_text() for p in target]
-    proofs = []
+    # Each projection exposes a different finite assignment supply. The
+    # proof tree records the source rule and its ordered children only.
     expected = "(5 Lam (3 SortEq (11 LevelZero)) (0 Var (assumption 1)))"
-    if args.lean_output:
-        [reference] = [line.removeprefix("identity ") for line in args.lean_output.read_text().splitlines()
-                       if line.startswith("identity ")]
-        assert reference == expected, reference
+    reference = {}
+    report = args.lean_output
+    if report is None and args.require_complete:
+        root = HERE.parents[1]
+        stock = root / "cetta"
+        same_binary = stock.samefile(binary) or (
+            stock.stat().st_size == binary.stat().st_size and stock.read_bytes() == binary.read_bytes()
+        )
+        if not same_binary:
+            raise ValueError("the Lean grammar reader and the stage runner need the same CeTTa executable")
+        project = modules.parents[2] / "lean/mettapedia"
+        source = subprocess.run(["lake", "env", "lean", "scripts/CheckJudgmentExecution.lean"],
+                                cwd=project, env=dict(os.environ, CETTA_ROOT=str(root)),
+                                capture_output=True, text=True)
+        if source.returncode:
+            raise RuntimeError((source.stdout + source.stderr)[-1800:])
+        report = work / "identity.lean.log"
+        report.write_text(source.stdout)
+    if report is not None:
+        for line in report.read_text().splitlines():
+            label, _, term = line.partition(" ")
+            if label in ("identity", "identity4", "identity4_union"):
+                reference.setdefault(label, []).append(term)
+        assert reference["identity"] == [expected]
     named = CLAIM.replace("(lam ^0)", "(a. a)", 1).replace("(lam ^0)", "(b. b)")
+    symmetric = f"(1 Symm {expected})"
+    transitive = f"(2 Trans {expected} {expected})"
+    expanded = []
     for i, program in enumerate(programs):
-        trace = native(f"proof-{i}", program + f"\n(derive {named})")
-        assert trace[-1] == "(queried eq answered)", trace
-        [proof] = [line for line in trace if line.startswith("(derivation ")]
-        assert all(f" {rule} (parents" in "\n".join(trace) for rule in ("LevelZero", "SortEq", "Var", "Lam"))
-        tree = identity_tree(program, proof)
-        assert tree == expected, tree
-        if args.lean_output:
-            assert tree == reference
-        proofs.append(proof)
-    for i, proof in enumerate(proofs):
-        for j, program in enumerate(programs):
-            trace = native(f"replay-{i}-{j}", program + f"\n(read-judgment {proof} (conclusion {CLAIM}))")
-            assert trace[0].startswith("(judgment-proof checked (eq "), trace
-        other = f"(eq {ID} {ID} {SORT})"
-        trace = native(f"wrong-{i}", programs[i] + f"\n(read-judgment {proof} (conclusion {other}))")
-        assert trace == ["(judgment-proof invalid)"], trace
+        def observe(tag, options, count, rank=None):
+            trace = native(f"proof-{i}-{tag}", program + f"\n(derive {named}{options})")
+            assert trace[-1] == "(queried eq answered)", trace
+            if rank is not None:
+                assert f"(proofs eq pending (rank {rank}) (count {count}))" in trace, trace
+            replies = [line for line in trace if line.startswith("(derivation ")]
+            trees = {identity_tree(program, proof) for proof in replies}
+            assert len(trees) == len(replies) == count, (tag, trees)
+            for k, proof in enumerate(replies):
+                for j, destination in enumerate(programs):
+                    replay = f"(read-judgment {proof} (conclusion {CLAIM}))"
+                    result = native(f"replay-{i}-{tag}-{k}-{j}", destination + "\n" + replay)
+                    assert result[0].startswith("(judgment-proof checked (eq "), result
+                wrong = f"(read-judgment {proof} (conclusion (eq {ID} {ID} {SORT})))"
+                result = native(f"wrong-{i}-{tag}-{k}", program + "\n" + wrong)
+                assert result == ["(judgment-proof invalid)"], result
+            return trees
+
+        roots = observe("roots", "", 2)
+        assert roots == {expected, transitive if i == 1 else symmetric}, roots
+        assert observe("three", " (proofs 3)", 1, 3) == {expected}
+        default = observe("four", " (proofs 4)", 7, 4)
+        suggested = observe("offered", f" (suggest {SORT}) (proofs 4)", 13, 4)
+        assert roots <= default < suggested
+        expanded.append(suggested)
+    assert expanded[0] == expanded[2]
+    assert expanded[0] - expanded[1] == {symmetric}
+    assert expanded[1] - expanded[0] == {transitive}
+    if reference:
+        assert sorted(expanded[0]) == sorted(reference["identity4"])
+        assert sorted(set.union(*expanded)) == sorted(reference["identity4_union"])
+    print("Identity trees at depth 3 and 4 agree across all readbacks. "
+          "Each depth-4 prefix has 7 trees, 13 with Sort 0, and 14 across the three projections.")
     bad_order = programs[2].replace("mode eq (in 1 0)", "mode eq (in 0 0)")
     assert bad_order != programs[2] and "zero-based port" in native("repeated-port", bad_order, True)
     assert "closed arguments" in native("open", programs[0] + f"\n(derive (eq $e {ID} {TYPE}))", True)
