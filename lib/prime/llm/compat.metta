@@ -63,6 +63,22 @@
                      ($remaining (llm:v1:append $items $tail)))
                (llm:v1:compat-fold $remaining $text $calls $reasoning $refusals)){$children $items $remaining})
            ($other (llm:v1:failure unsupported-legacy-item)))){$other}){$head $tail $kind}))
+; The phase the provider gave the reply's last message (Responses models:
+; commentary or final_answer), JsonNull when it gave none. A replay sends it
+; back: without it the model cannot tell an update from the end of its turn.
+(: llm:v1:compat-phase (-> Atom Atom %Undefined%))
+(= (llm:v1:compat-phase $items $found)
+   (if (== $items ()) $found
+     (let* (($head (car-atom $items)) ($tail (cdr-atom $items))
+            ($kind (llm:v1:get $head "kind"))
+            ($native (if (== $kind (JsonString "message")) (llm:v1:get $head "native") JsonNull))
+            ($phase (if (== $native JsonNull) JsonNull (llm:v1:get $native "phase")))
+            ($next (case $phase (((JsonString $text) $phase) ($other $found)))))
+       (llm:v1:compat-phase $tail $next))))
+(: llm:v1:compat-phased (-> Atom Atom %Undefined%))
+(= (llm:v1:compat-phased $message $phase)
+   (if (== $phase JsonNull) $message
+     (case $message (((JsonObject $pairs) (llm:v1:with $message "phase" $phase)) ($other $message)))))
 (: llm:v1:compat-message (-> Atom %Undefined%))
 (= (llm:v1:compat-message $projection)
    (case
@@ -121,7 +137,7 @@
                  (let* (($items-json (llm:v1:required $result "items"))
                          ($items (llm:v1:array $items-json))
                          ($projection (llm:v1:compat-fold $items "" () () ()))
-                         ($message-5 (llm:v1:compat-message $projection))
+                         ($message-5 (llm:v1:compat-message $projection)) ($phase-5 (llm:v1:compat-phase $items JsonNull)) ($phased-5 (llm:v1:compat-phased $message-5 $phase-5))
                          ($termination (llm:v1:required $result "termination"))
                          ($normalized (llm:v1:get $termination "normalized"))
                          ($stop-json-6 (llm:v1:get $termination "raw"))
@@ -153,7 +169,7 @@
                                    $stop-json-6))))))
                    (let* (($ready (if (== $finish (JsonString "length")) True
                                     (llm:v1:compat-ready $items)))
-                          ($output (llm:v1:compat-result $message-5 $finish $raw $usage $id)))
+                          ($output (llm:v1:compat-result $phased-5 $finish $raw $usage $id)))
                      (llm:v1:validated ($ready) $output)){$ready $output}){$items-json $items $projection $message-5 $termination $normalized $stop-json-6 $details $reason $raw $refusal $calls $finish}))))
      (llm:v1:validated ($valid $version) $value)))
 (: llm:v1:project-chat (-> %Undefined% Number %Undefined%))

@@ -129,6 +129,45 @@ class CodecFixtures(unittest.TestCase):
         result = self.each_dialect([self.decode("responses", responses)])[0]
         self.assertEqual(result["usage"]["reasoning"], 7)
 
+    def project_each(self, decoded):
+        expression = f'(llm:v1:project-chat {quoted(json.dumps(decoded))} 0)'
+        outputs = [self.run_forms(lang, [expression],
+                                  ROOT / "lib" / (lang if lang in ("petta", "prime") else "") / "llm/compat.metta")[0]
+                   for lang in ("he", "petta", "prime")]
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(outputs[0], outputs[2])
+        return outputs[0]
+
+    def test_phase_travels_with_a_replayed_assistant_message(self):
+        # Newer Responses models mark an assistant message as commentary (an
+        # update while working) or final_answer (the end of the turn). The
+        # chat projection keeps the phase of the reply's last message, the
+        # Responses encoder sends it back, and protocols without phases never
+        # see it.
+        def reply(phase):
+            message = {"type": "message", "role": "assistant", "status": "completed",
+                       "content": [{"type": "output_text", "text": "Checking."}]}
+            if phase is not None:
+                message["phase"] = phase
+            return {"id": "r", "status": "completed", "output": [message,
+                    {"type": "function_call", "id": "f", "call_id": "c1", "name": "nop",
+                     "arguments": "{}", "status": "completed"}]}
+        for phase in ("commentary", "final_answer", None):
+            decoded = self.each_dialect([self.decode("responses", reply(phase))])[0]
+            message = self.project_each(decoded)["choices"][0]["message"]
+            self.assertEqual(message.get("phase"), phase)
+        assistant = {"role": "assistant", "content": "Checking.", "phase": "commentary",
+                     "tool_calls": [{"id": "c1", "type": "function",
+                                     "function": {"name": "nop", "arguments": "{}"}}]}
+        request = {**self.request(), "messages": self.request()["messages"] + [
+            assistant, {"role": "tool", "tool_call_id": "c1", "content": "done"}]}
+        responses, chat, anthropic = self.each_dialect(
+            [self.encode(protocol, request) for protocol in ("responses", "chat-completions", "anthropic")])
+        sent = [item for item in responses["input"] if item.get("role") == "assistant"]
+        self.assertEqual([item.get("phase") for item in sent], ["commentary"])
+        self.assertNotIn('"phase"', json.dumps(chat))
+        self.assertNotIn('"phase"', json.dumps(anthropic))
+
     def test_roles_are_preserved_and_losses_require_policy(self):
         request = self.request()
         mapped = {**request, "role_policy": "merge-system-developer"}

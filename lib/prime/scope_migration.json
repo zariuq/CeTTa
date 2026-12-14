@@ -378,8 +378,8 @@
     {
       "source": "llm/compat.metta",
       "output": "llm/compat.metta",
-      "source_sha256": "625c62eec728754a15be2410bccb8d190482a371c79101d5b1f074650fa17a12",
-      "output_sha256": "8c9784b67bd421c914fc535366e92af24bb37fe77f9aa7d53f884f690762b8b9",
+      "source_sha256": "b6e1a58b8ee299e0de0b70fd775fd9af2103c82294dad101d23aa200234c0997",
+      "output_sha256": "b1e7c4738013e2bfeeb8aeee6a96d5979fe52a6b5edef31fef40922064f9333b",
       "authored": true
     },
     {
@@ -392,8 +392,8 @@
     {
       "source": "llm.metta",
       "output": "llm.metta",
-      "source_sha256": "d41a380229ce2a991618276428e910bb2e15c03a4255c082e5e48f3677c13c5e",
-      "output_sha256": "1c7cc48867e4bfca10cdcd3a5c17d435fc1fba51161c9233955418fbda04634b",
+      "source_sha256": "780a866ed8dc78743f8a08a195b05b79eac10f930bfdc93bde9406b74e489b9d",
+      "output_sha256": "0a616fab634e4020146265baaa6d8d9980e2d1ea8f79f6ad5f475ab7072b954a",
       "authored": true
     },
     {
