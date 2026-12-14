@@ -24,7 +24,7 @@ class CodecFixtures(unittest.TestCase):
     def run_forms(self, lang, expressions, library=None):
         with tempfile.TemporaryDirectory(prefix="cetta-llm-v1-") as directory:
             path = Path(directory) / "fixture.metta"
-            library = library or ROOT / "lib" / ("petta" if lang == "petta" else "") / "llm.metta"
+            library = library or ROOT / "lib" / (lang if lang in ("petta", "prime") else "") / "llm.metta"
             source = f'!(import! &self {quoted(str(library))})\n'
             # Convert only successful values for the fixture reader. Failure
             # codes are public symbols, never provider bodies or diagnostics.
@@ -67,7 +67,9 @@ class CodecFixtures(unittest.TestCase):
     def each_dialect(self, expressions):
         he = self.run_forms("he", expressions)
         petta = self.run_forms("petta", expressions)
+        prime = self.run_forms("prime", expressions)
         self.assertEqual(he, petta)
+        self.assertEqual(he, prime)
         return he
 
     def request(self):
@@ -110,6 +112,22 @@ class CodecFixtures(unittest.TestCase):
             "cache_write": None, "reasoning": None, "native": wire["usage"]})
         self.assertEqual(result["native"], wire)
         self.assertEqual(result["termination"]["raw"], "tool_use")
+
+    def test_thinking_tokens_are_reasoning_in_each_protocol_spelling(self):
+        # Anthropic reports thinking as output_tokens_details.thinking_tokens;
+        # Responses as output_tokens_details.reasoning_tokens. Each is the
+        # normalized reasoning count.
+        anthropic = {**self.anthropic(), "usage": {"input_tokens": 9, "output_tokens": 30,
+            "output_tokens_details": {"thinking_tokens": 12}}}
+        result = self.each_dialect([self.decode("anthropic", anthropic)])[0]
+        self.assertEqual(result["usage"]["reasoning"], 12)
+        self.assertEqual(result["usage"]["native"], anthropic["usage"])
+        responses = {"id": "response-b", "status": "completed", "output": [
+            {"type": "message", "role": "assistant", "status": "completed",
+             "content": [{"type": "output_text", "text": "done"}]}],
+            "usage": {"input_tokens": 9, "output_tokens": 30, "output_tokens_details": {"reasoning_tokens": 7}}}
+        result = self.each_dialect([self.decode("responses", responses)])[0]
+        self.assertEqual(result["usage"]["reasoning"], 7)
 
     def test_roles_are_preserved_and_losses_require_policy(self):
         request = self.request()

@@ -173,7 +173,10 @@
                     (llm:v1:counter $input-details "cached_tokens")))
           ($write (if (== $protocol "anthropic")
                     (llm:v1:counter $raw "cache_creation_input_tokens") JsonNull))
-          ($reasoning (llm:v1:counter $output-details "reasoning_tokens")))
+          ; Anthropic counts its output's thinking as thinking_tokens; the
+          ; Responses and Chat Completions APIs as reasoning_tokens.
+          ($reasoning-key (if (== $protocol "anthropic") "thinking_tokens" "reasoning_tokens"))
+          ($reasoning (llm:v1:counter $output-details $reasoning-key)))
      (let* (($raw-ok (llm:v1:optional-object $raw))
             ($input-ok (llm:v1:optional-object $input-details))
             ($output-ok (llm:v1:optional-object $output-details))
