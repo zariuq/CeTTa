@@ -123,7 +123,7 @@ static TcJudgmentStore host_for(ScopedSources *registry) {
                              .size = extent, .revision = revision};
 }
 
-static const char expected[] = "(answer handoff (arguments (lam (Box ^0)) 11 19) (evidence 5))\n";
+static const char expected[] = "(answer handoff (arguments (a. (Box a)) 11 19) (evidence 5))\n";
 
 static char *run_batch(TcDeclarations declarations, TcProgram *program, TcInterpretation how,
                        ScopedSources *registry) {
@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
     free(partial);
     char *whole = run_batch(declarations, program, how, &base);
     assert(strncmp(whole, expected, strlen(expected)) == 0);
-    assert(strstr(whole, "(published (published 1 (Result (lam (Box ^0)) 11 19)))\n"));
+    assert(strstr(whole, "(published (published 1 (Result (a. (Box a)) 11 19)))\n"));
     assert(base.writes == 1 && base.published);
     char *end = strstr(whole, "(queried handoff answered)\n");
     assert(end);

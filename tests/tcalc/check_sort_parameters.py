@@ -306,6 +306,37 @@ def premise_arguments(binary, compiler, work):
     return len(cases)
 
 
+def implicit_renaming(binary, compiler, work):
+    """Reuse the two binder slots or transport the complete named permutation."""
+    fixture = Path(__file__).parent / "modules/gslt/refused_rewrite_binder_scope.module"
+    template = fixture.read_text()
+    partial = '"Nu"(^y."Nu"(^z.p))'
+    assert template.count(partial) == 1
+    total = 0
+    for outer, inner, swapped in [("a", "b", False), ("x", "z", False), ("y", "x", True)]:
+        source = work / f"Rename-{outer}-{inner}.module"
+        source.write_text(template.replace(partial, f'"Nu"(^{outer}."Nu"(^{inner}.p))'))
+        cases = []
+        for args in ("s t", "t s"):
+            query = f'(prove "(Start (Nu ^a.(Nu ^b.(Out a b))))" "~>" "(Result (Nu ^s.(Nu ^t.(Out {args}))))")'
+            cases.append((query, "Exchange" if (args == "t s") == swapped else "refused"))
+        total += check_examples(binary, compiler, source, "Scope", 1, source.with_suffix(".tcalc"), cases)
+
+    # A premise must obey the same condition as the two sides. Once a
+    # dependency has moved we cannot guess the rest from its sort.
+    guards = (Path(__file__).parent / "scoped_guards.module").read_text()
+    operand = 'mirror(s, (Nu ^x.(Nu ^y.q)), (Nu ^y.(Nu ^x.q)))'
+    assert guards.count(operand) == 1
+    source = work / "PartialPremise.module"
+    source.write_text(guards.replace(operand, operand.replace("^x.q", "^z.q")))
+    driver = source.with_suffix(".metta")
+    driver.write_text(f'!(import! &self {json.dumps(str(compiler))})\n'
+                      + compile_theory(source, "Tests", source.with_suffix(".tcalc")) + "\n")
+    ok, refusal = run(binary, driver).splitlines()
+    assert ok == "true" and "a premise needs a formed binding occurrence" in refusal, refusal
+    return total + 1
+
+
 def application_arguments(binary, compiler, examples, work):
     """Check the very declarations read by the Lean textual replay test."""
     source = examples / "ContextualArguments.module"
@@ -621,7 +652,9 @@ def scoped_guards(binary, compiler, work):
         ('(prove "(Mix ^x.^y.(Pair x y))" "~>" "(Send ^a.^b.(Pair b a))")', "Mixed"),
         ('(prove "(Mix ^x.^y.(Pair x A))" "~>" "(Send ^a.^b.(Pair b a))")', "refused"),
         ('(prove "(Close n ^x.A)" "~>" "Yes")', "Closed"),
-        ('(prove "(Close n ^x.x)" "~>" "Yes")', "refused"),
+        # A local variable is fresh for the external parameter n.
+        ('(prove "(Close n ^x.x)" "~>" "Yes")', "Closed"),
+        ('(prove "(Close n ^x.n)" "~>" "Yes")', "refused"),
         ('(prove "(Avoid n m ^x.^y.x)" "~>" "Yes")', "Applied"),
         ('(prove "(Avoid n m ^x.^y.y)" "~>" "Yes")', "refused"),
         ('(prove "(Every ^x.(Bag {A}))" "~>" "Yes")', "Local"),
@@ -735,6 +768,7 @@ def main():
     spines = premise_arguments(binary, compiler, work)
     spines += scoped_guards(binary, compiler, work)
     spines += repeated_equations(binary, compiler, work)
+    spines += implicit_renaming(binary, compiler, work)
     spines += application_arguments(binary, compiler, examples, work)
     spines += repeated_captures(binary, compiler, examples, work)
     spines += returning_arguments(binary, compiler, examples, work)

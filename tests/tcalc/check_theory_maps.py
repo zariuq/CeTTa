@@ -23,8 +23,9 @@ def main():
     library = fixtures.parents[1] / "lib/tcalc_gslt_theory_maps.metta"
     source_path = json.dumps(str(source))
     open_module = f'!(import! &self {json.dumps(str(library))})'
-    # The images of Left and Right coincide. Importing the source's
-    # apartness as an equation proof would justify a false premise.
+    # Even on fresh formal arguments the OneName inference needs x /= x.
+    # The map must reject it before any concrete instance is transported.
+    # check_apart_images exercises distinct inputs with a common image.
     points = json.dumps(str(fixtures / "judgment_apartness.module"))
     identifies = work / "identify-points.metta"
     identifies.write_text(open_module + rf'''
@@ -34,7 +35,7 @@ def main():
     (judgments ("separate" "separate") ("scoped" "scoped") ("same" "same"))) "")
 ''')
     verdict = run(binary, identifies).splitlines()[-1]
-    assert verdict.startswith('(gslt:refused "an image of apartness requires a separating map" '), verdict
+    assert verdict == '(gslt:refused "an image identifies terms required to be apart" "OneName")', verdict
 
     doubling = '''(interpret (sorts ("Even" "Nat"))
        (operators ("Zero" "\\"Nil\\"()") ("Twice" "\\"Step\\"(\\"Step\\"(x))"))

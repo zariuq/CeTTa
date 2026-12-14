@@ -417,12 +417,23 @@ def proposals(binary, program, sort, expression, budget, *, strict=False, add=No
             yield display(value), citation
 
 
+def functional_result(expression, replies):
+    """Choose one witness for a functional result, retaining alternatives in proposals."""
+    chosen = None
+    for value, witness in replies:
+        if chosen is None:
+            chosen = value, witness
+        elif value != chosen[0]:
+            raise ComputationError("proposal", "multiple", f"{expression[:64]} produced different values")
+    if chosen is None:
+        raise ComputationError("proposal", "missing", f"{expression[:64]} produced no value")
+    return chosen
+
+
 def computed(binary, program, sort, expression, budget, *, search_budget=None):
     """Read one proposed functional result only after checking its full witness."""
-    replies = list(proposals(binary, program, sort, expression, search_budget or budget, strict=True))
-    if len(replies) != 1:
-        raise ComputationError("proposal", "multiple", f"{expression[:64]} has {len(replies)} results")
-    result, witness = replies[0]
+    replies = proposals(binary, program, sort, expression, search_budget or budget, strict=True)
+    result, witness = functional_result(expression, replies)
     request = f"(prove {sort_text(sort)} {expression} ~> {result} {witness})"
     [verdict] = execute(binary, program, request, budget)
     if not verdict.startswith("(proof checked "):

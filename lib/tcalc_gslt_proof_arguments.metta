@@ -12,9 +12,9 @@
 ; A proof argument can be moved outside the claim when its object binders
 ; already close it. Guard evidence with an ambient index stays at its use.
 (= (gslt:closed-evidence $term $depth)
-   (case $term
-     (((lam $body) (gslt:closed-evidence $body (+ $depth 1)))
-      ($other
+   (case (gslt:binder-form $term)
+     (((some (Binder $head $label $body)) (gslt:closed-evidence $body (+ $depth 1)))
+      (none
        (if (== (get-metatype $term) Expression)
            (gslt:closed-evidence-items (gslt:tuple-list $term) $depth)
            (case (gslt:evidence-index $term)
@@ -27,34 +27,94 @@
 (= (gslt:proof-argument $proof)
    (if (gslt:closed-evidence $proof 0) (ProofArgument $proof) $proof))
 
-(= (gslt:map-proof-ports $visit $claim)
-   (case $claim
-     (((scope $sorts $body) (scope $sorts (gslt:map-proof-ports $visit $body)))
-      ((lam $body) (lam (gslt:map-proof-ports $visit $body)))
-      ((prove $sort $a $op $b $witness) (prove $sort $a $op $b (gslt:map-witness-ports $visit $op $witness)))
-      ((step $sort $a $b $witness) (step $sort $a $b (gslt:map-witness-ports $visit ~> $witness)))
+; Only the premise ports of a proof contain citations. A language term in
+; the same proof can itself have a constructor called judgment or proof-ref.
+; Visiting the ports in replay order also works after a change of signature
+; has permuted the members of a carrier.
+(= (gslt:walk-fields $part $state LNil) (Pair LNil $state))
+(= (gslt:walk-fields $part $state (LCons $a $rest))
+   (let* (((Pair $first $next) ($part $state $a))
+          ((Pair $tail $after) (gslt:walk-fields $part $next $rest)))
+     (Pair (LCons $first $tail) $after)))
+
+(= (gslt:walk-tuple $part $state $tuple)
+   (let* ((($head $args) (decons-atom $tuple))
+          ((Pair $items $after) (gslt:walk-fields $part $state (gslt:tuple-list $args))))
+     (Pair (cons-atom $head (gslt:list-to-tuple $items)) $after)))
+
+(= (gslt:walk-claim $state $proof)
+   (case $proof
+     (((scope $sorts $body)
+       (let (Pair $new $after) (gslt:walk-claim $state $body) (Pair (scope $sorts $new) $after)))
+      ((prove $sort $a $op $b $witness)
+       (let (Pair $new $after) (gslt:walk-witness $state $op $witness)
+         (Pair (prove $sort $a $op $b $new) $after)))
+      ((step $sort $a $b $witness)
+       (let (Pair $new $after) (gslt:walk-witness $state ~> $witness)
+         (Pair (step $sort $a $b $new) $after)))
+      ((matched $choice $use)
+       (let (Pair $new $after) (gslt:walk-claim $state $use) (Pair (matched $choice $new) $after)))
       ($leaf
-       (if (== (car-atom $claim) each-proof)
-           (cons-atom each-proof (gslt:map-premise-ports $visit (cdr-atom $claim))) $claim)))))
+       (case (gslt:binder-form $proof)
+         (((some (Binder $head $label $body))
+           (let (Pair $new $after) (gslt:walk-claim $state $body)
+             (Pair (cons-atom $head (cons-atom $new ())) $after)))
+          (none (if (and (== (get-metatype $proof) Expression) (not (== $proof ())))
+                    (if (== (car-atom $proof) each-proof)
+                        (gslt:walk-tuple gslt:walk-port $state $proof) (Pair $proof $state))
+                    (Pair $proof $state)))))))))
 
-(= (gslt:map-premise-ports $visit $tuple)
-   (map-atom $tuple $use ($visit (gslt:map-proof-ports $visit $use))))
+(= (gslt:walk-witness $state $op $witness)
+   (gslt:walk-tuple (if (== $op ~>*) gslt:walk-claim gslt:walk-edge) $state $witness))
 
-(= (gslt:map-edge-ports $visit $edge)
+(= (gslt:walk-edge $state $edge)
    (case $edge
-     (((symmetry $value $body) (symmetry $value (gslt:map-edge-ports $visit $body)))
+     (((symmetry $value $body)
+       (let (Pair $new $after) (gslt:walk-edge $state $body) (Pair (symmetry $value $new) $after)))
       (($action $label $address $value $premises)
        (if (== (car-atom $premises) premises)
-           (let $args (gslt:map-premise-ports $visit (cdr-atom $premises))
-             (cons-atom $action ($label $address $value (cons-atom premises $args))))
-           $edge))
-      ($other $other))))
+           (let (Pair $new $after) (gslt:walk-tuple gslt:walk-port $state $premises)
+             (Pair (cons-atom $action ($label $address $value $new)) $after))
+           (Pair $edge $state)))
+      ($other (Pair $other $state)))))
 
+(= (gslt:walk-port $state $use)
+   (let (Pair $proof $next) (gslt:walk-claim $state $use)
+     (gslt:visit-port $next $proof)))
+
+(= (gslt:visit-port (MapPorts $f) $proof) (Pair ($f $proof) (MapPorts $f)))
+(= (gslt:map-proof-ports $visit $claim)
+   (let (Pair $proof $after) (gslt:walk-claim (MapPorts $visit) $claim) $proof))
 (= (gslt:map-witness-ports $visit $op $witness)
-   (let $steps (cdr-atom $witness)
-     (cons-atom witness (if (== $op ~>*)
-                          (map-atom $steps $segment (gslt:map-proof-ports $visit $segment))
-                          (map-atom $steps $edge (gslt:map-edge-ports $visit $edge))))))
+   (let (Pair $proof $after) (gslt:walk-witness (MapPorts $visit) $op $witness) $proof))
+
+; A local port is an occurrence, even if another port cites the same child.
+; A shared definition is checked once at its first use.
+(= (gslt:definition-at LNil $port) none)
+(= (gslt:definition-at (LCons (ProofDefinition $id $proof) $rest) $port)
+   (if (== $id $port) (some $proof) (gslt:definition-at $rest $port)))
+
+(= (gslt:visit-port (LinkPorts $parents $definitions $seen $next $rev) $use)
+   (let $state (LinkPorts $parents $definitions $seen $next $rev)
+     (case $use
+       (((judgment $old)
+         (let (some $parent) (gslt:nth $parents (- $old 1))
+           (Pair (judgment $next)
+                 (LinkPorts $parents $definitions $seen (+ $next 1) (LCons $parent $rev)))))
+        ((proof-ref $id)
+         (case (gslt:definition-at $seen $id)
+           (((some $body) (Pair $use $state))
+            (none
+             (let* (((some $body) (gslt:definition-at $definitions $id))
+                    ((Pair $new (LinkPorts $ps $defs $visited $i $rs)) (gslt:walk-claim $state $body)))
+               (Pair $use (LinkPorts $ps $defs (LCons (ProofDefinition $id $new) $visited) $i $rs)))))))
+        ($other (Pair $other $state))))))
+
+(= (gslt:link-reading $reading LNil) (Pair $reading LNil))
+(= (gslt:link-reading (ComputationReading $defs $claim) (LCons $first $rest))
+   (let* (($state (LinkPorts (LCons $first $rest) $defs LNil 1 LNil))
+          ((Pair $image (LinkPorts $parents $ignored $used $next $rev)) (gslt:walk-claim $state $claim)))
+     (Pair (ComputationReading (gslt:reverse $used) $image) (gslt:reverse $rev))))
 
 ; Count uses and discover dependencies once. Later arguments can cite
 ; earlier ones.
@@ -93,12 +153,16 @@
    (case $term
      (((ProofArgument $proof)
        (if (== $argument $proof) (gslt:bound-index-atom $depth) (ProofArgument $proof)))
-      ((lam $body) (lam (gslt:abstract-proof-argument $argument (+ $depth 1) $body)))
-      ($other (if (== (get-metatype $term) Expression)
-                  (map-atom $term $part (gslt:abstract-proof-argument $argument $depth $part))
-                  (case (gslt:evidence-index $term)
-                    (((some $i) (if (< $i $depth) $term (gslt:bound-index-atom (+ $i 1))))
-                     (none $term))))))))
+      ($other
+       (case (gslt:binder-form $term)
+         (((some (Binder $head $label $body))
+           (cons-atom $head (cons-atom (gslt:abstract-proof-argument $argument (+ $depth 1) $body) ())))
+          (none
+           (if (== (get-metatype $term) Expression)
+               (map-atom $term $part (gslt:abstract-proof-argument $argument $depth $part))
+               (case (gslt:evidence-index $term)
+                 (((some $i) (if (< $i $depth) $term (gslt:bound-index-atom (+ $i 1))))
+                  (none $term)))))))))))
 
 (= (gslt:bind-proof-arguments $shared LNil $claim) $claim)
 (= (gslt:bind-proof-arguments $shared (LCons $proof $rest) $claim)
@@ -112,10 +176,14 @@
           ($shared (gslt:repeated-proof-arguments (gslt:count-proof-arguments $marked LNil))))
      (gslt:bind-proof-arguments $shared $shared (gslt:inline-proof-arguments $shared $marked))))
 
-(= (gslt:share-computation (scope $sorts $body)) (scope $sorts (gslt:share-computation $body)))
-(= (gslt:share-computation (lam $body)) (lam (gslt:share-computation $body)))
-(= (gslt:share-computation (prove $sort $a $op $b $witness))
-   (prove $sort $a $op $b (gslt:share-witness $op $witness)))
+(= (gslt:share-computation $claim)
+   (case $claim
+     (((scope $sorts $body) (scope $sorts (gslt:share-computation $body)))
+      ((prove $sort $a $op $b $witness) (prove $sort $a $op $b (gslt:share-witness $op $witness)))
+      ($other
+       (case (gslt:binder-form $claim)
+         (((some (Binder $head $label $body)) (cons-atom $head (cons-atom (gslt:share-computation $body) ())))
+          (none $claim)))))))
 
 ; A checked reading numbers definitions in dependency order. Lower its
 ; references to the same lexical witness applications as shared arguments.
@@ -148,15 +216,19 @@
                (gslt:insert-proof-argument $key $input $witness)
                (cons-atom @apply ((lam (gslt:abstract-proof-argument $key 0 $witness)) $input)))))))
 
-(= (gslt:bind-proof-reading $definitions (scope $sorts $body))
-   (scope $sorts (gslt:bind-proof-reading $definitions $body)))
-(= (gslt:bind-proof-reading $definitions (lam $body))
-   (lam (gslt:bind-proof-reading $definitions $body)))
-(= (gslt:bind-proof-reading $definitions (prove $sort $a $op $b $witness))
-   (let* (($marked (gslt:map-witness-ports gslt:reading-argument $op $witness))
-          ($inputs (gslt:mark-proof-definitions $definitions))
-          ($uses (gslt:count-proof-arguments $marked LNil)))
-     (prove $sort $a $op $b (gslt:bind-proof-definitions (gslt:reverse $inputs) $uses $marked))))
+(= (gslt:bind-proof-reading $definitions $claim)
+   (case $claim
+     (((scope $sorts $body) (scope $sorts (gslt:bind-proof-reading $definitions $body)))
+      ((prove $sort $a $op $b $witness)
+       (let* (($marked (gslt:map-witness-ports gslt:reading-argument $op $witness))
+              ($inputs (gslt:mark-proof-definitions $definitions))
+              ($uses (gslt:count-proof-arguments $marked LNil)))
+         (prove $sort $a $op $b (gslt:bind-proof-definitions (gslt:reverse $inputs) $uses $marked))))
+      ($other
+       (case (gslt:binder-form $claim)
+         (((some (Binder $head $label $body))
+           (cons-atom $head (cons-atom (gslt:bind-proof-reading $definitions $body) ())))
+          (none $claim)))))))
 
 (= (gslt:reading-claim (ComputationReading $definitions $root))
    (gslt:bind-proof-reading $definitions $root))

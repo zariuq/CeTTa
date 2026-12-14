@@ -38,6 +38,9 @@ uint32_t tc_scoped_project(TcTerms *terms, struct tr_ctx *context, TcTerm term,
                            TcScopedProjection *projection);
 uint32_t tc_scoped_template(TcTerms *terms, struct tr_ctx *context, TcTerm term);
 TcTerm tc_scoped_value(TcTerms *terms, struct tr_ctx *context, uint32_t term);
+/* Read syntax including local parameters in one context. The caller
+ * supplies a zeroed cache, indexed by term number, for this traversal. */
+TcTerm tc_scoped_syntax(TcTerms *terms, struct tr_ctx *context, uint32_t term, TcTerm *cache, size_t count);
 
 /* Read a closed term from a fresh context containing only its subterms,
  * entered in child-before-parent order. No stack space depends on depth. */

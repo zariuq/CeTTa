@@ -70,13 +70,15 @@ def main():
     next_pump = f'("Pump" ("Tick" {zero}))'
     step = f'(query stepOf {choice})'
     under = f'(query underAnswer ("Lam" {nat} (x. ("Choice" x))))'
-    direct, opened, shared, heterogeneous, eq, recursive, cycle, stops = observe(
-        binary, work, "results", program, step, under, f'(query twoAnswers {choice})',
+    under_alpha = f'(query underAnswer ("Lam" {nat} (z. ("Choice" z))))'
+    direct, opened, opened_alpha, shared, heterogeneous, eq, recursive, cycle, stops = observe(
+        binary, work, "results", program, step, under, under_alpha, f'(query twoAnswers {choice})',
         f'(query payloadStep ("Payload" {zero}))', f'(query equationClass ("AliasFamily" {zero}))',
         f'(query reachesOne {choice})', f'(query reachesOne ("Tick" {zero}))',
         f'(query stepOf {choice} (out {nat}))')
     assert answers(direct, "stepOf") == {f'(arguments {v})' for v in (zero, one)}, direct
-    assert answers(opened, "underAnswer") == {f'(arguments ("Lam" {nat} (lam {v})))' for v in ('^0', one)}, opened
+    assert answers(opened, "underAnswer") == {f'(arguments ("Lam" {nat} (x. {v})))' for v in ('x', one)}, opened
+    assert answers(opened_alpha, "underAnswer") == answers(opened, "underAnswer"), opened_alpha
     assert len(claims(opened, "stepOf")) == 2, opened
     assert len(claims(shared, "stepOf")) == 2, shared
     assert answers(shared, "twoAnswers") == {f'(arguments {x} {y})' for x in (zero, one) for y in (zero, one)}, shared

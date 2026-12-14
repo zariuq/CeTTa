@@ -322,7 +322,8 @@ def main():
     assert [json.loads(s[5:])["label"] for s in exports if s.startswith("DECL ")] == KERNEL
     assert [json.loads(s[6:])["label"] for s in exports if s.startswith("BLOCK ")] == [*BLOCKS, "Quot"]
     returned = RETURN
-    for i, (name, a, b, T) in enumerate(claims):
+    count = 0
+    for name, a, b, T in claims:
         if name == "L07.myId":
             assert "(α." in a and "(α." in T
         claim = f"(eq {a} {b} {T})"
@@ -334,24 +335,35 @@ def main():
         (work / f"{name}.tcalc").write_text(program + "\n" + query + "\n")
         result = execute(binary, program, query, 300000)
         assert result[-1] == "(queried eq answered)", (name, result[-1])
-        [proof] = [s for s in result if s.startswith("(derivation ")]
-        [tree] = forms(proof)
+        proofs = [line for line in result if line.startswith("(derivation ")]
+        assert proofs and len(proofs) == len(set(proofs)), (name, result[-1])
         labels = re.findall(r"^\(infer (\S+)", program, re.MULTILINE)
-        sites = [t[2] for t in tree[2:] if t[0] == "inference"]
-        used = {labels[int(s if isinstance(s, str) else s[1])] for s in sites}
-        assert THEOREMS[name] in used, (name, used)
         wrong = f'(eq {a} {b} ("lean:sort" ("lean:zero")))'
-        replay = f"(read-judgment {proof} (conclusion {claim}))"
-        (work / f"{name}-replay.tcalc").write_text(program + "\n" + replay + "\n")
-        [checked] = execute(binary, program, replay, 300000)
-        [changed] = execute(binary, program, f"(read-judgment {proof} (conclusion {wrong}))", 300000)
-        assert changed == "(judgment-proof invalid)", (name, changed)
-        returned += readback(checked, i)
-        print(name, len(tree) - 2, "nodes", "with level suggestions" if hints else "ordinary search")
+        sizes = []
+        used = set()
+        for ordinal, proof in enumerate(proofs):
+            [tree] = forms(proof)
+            sizes.append(len(tree) - 2)
+            for node in tree[2:]:
+                if node[0] == "inference":
+                    site = node[2]
+                    if isinstance(site, tuple):
+                        assert site[0] == "instance", node
+                        site = site[1]
+                    used.add(labels[int(site)])
+            replay = f"(read-judgment {proof} (conclusion {claim}))"
+            (work / f"{name}-replay-{ordinal}.tcalc").write_text(program + "\n" + replay + "\n")
+            [checked] = execute(binary, program, replay, 300000)
+            [changed] = execute(binary, program, f"(read-judgment {proof} (conclusion {wrong}))", 300000)
+            assert changed == "(judgment-proof invalid)", (name, ordinal, changed)
+            returned += readback(checked, count)
+            count += 1
+        assert THEOREMS[name] in used, (name, used)
+        print(name, sizes, "nodes per proof", "with level suggestions" if hints else "ordinary search")
     verdict = stock("returned", returned)
-    for i in range(len(claims)):
+    for i in range(count):
         assert f"'returned{i}' does not depend on any axioms" in verdict, verdict
-    print("Stock Lean checked all returned terms and refused every changed type.")
+    print(f"Stock Lean checked {count} returned terms for {len(claims)} claims and refused every changed type.")
     lean_declarations.replay(
         binary,
         module.with_name("LeanKernel.module"),

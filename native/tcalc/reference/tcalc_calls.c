@@ -6,6 +6,7 @@
 
 typedef struct {
   size_t request, rule, next;
+  struct producer_source *subscriber;
   tr_state *world;
   tr_term *locals;
   tc_call_binding *bindings;
@@ -26,7 +27,7 @@ typedef struct {
   size_t nabsences, absence_cap;
   /* At an EACH goal: the members (a tuple), the member asked next, and the member local's own
    * variable, put back when the goal ends. */
-  tr_term each_list;
+  tr_term each_list, each_collection;
   uint32_t each_at;
   tr_term each_saved;
 } frame;
@@ -46,13 +47,20 @@ typedef struct {
   size_t nanswers, answer_cap;
   frame *waiters;
   size_t nwaiters, waiter_cap;
+  size_t depth;
 } request;
+
+typedef struct {
+  size_t height;
+  bool held;
+} answer_level;
 
 typedef enum { ENTER_RULE, CONTINUE_RULE, RECEIVE_ANSWER, ADVANCE_PRODUCER, TRY_VALUE, TRY_PARAMETER } work_kind;
 
 typedef struct {
   work_kind kind;
   frame caller;
+  size_t start;
   size_t answer;
   tr_term variable;
   bool apply_to_context;
@@ -84,6 +92,10 @@ typedef struct run {
   void *candidate_data;
   tr_term target;
   bool undecided, cut;
+  size_t limit;
+  bool boundary;
+  answer_level *levels;
+  struct producer_source *sources;
   request *requests;
   size_t nrequests, request_cap;
   size_t *request_index;
@@ -278,7 +290,11 @@ static frame frame_copy(const run *r, const frame *waiting) {
   return f;
 }
 
+static void wake_producer(run *r, const frame *waiting, size_t answer);
+
 static void enqueue(run *r, const frame *waiting, size_t evidence) {
+  if (r->limit && r->levels[evidence - 1].held) { r->boundary = true; return; }
+  if (waiting->subscriber) { wake_producer(r, waiting, evidence); return; }
   work_item next = {.kind = RECEIVE_ANSWER, .caller = frame_copy(r, waiting), .answer = evidence};
   PUSH(r->pending, r->npending, r->pending_cap, next);
 }
@@ -440,6 +456,15 @@ static bool assume_matches(run *r, const tr_state *state, tr_state **comparison,
   return verdict == TR_ADMITTED;
 }
 
+static size_t proof_height(const run *r, const tc_call_evidence *proof) {
+  size_t height = 0;
+  for (size_t i = 0; i < proof->nparents; ++i) {
+    size_t h = r->levels[proof->parents[i] - 1].height;
+    if (height < h) height = h;
+  }
+  return height + 1;
+}
+
 /* Ownership of the proof arrays passes to the report on success. */
 static bool record_answer(run *r, request *q, tc_call_evidence proof) {
   size_t capacity = r->evidence_cap;
@@ -447,6 +472,12 @@ static bool record_answer(run *r, request *q, tc_call_evidence proof) {
   size_t answer = r->result.nevidence;
   if (r->candidates.derivations && r->evidence_cap != capacity)
     r->result.representative = resize(r->result.representative, r->evidence_cap, sizeof(size_t));
+  if (r->limit) {
+    if (r->evidence_cap != capacity)
+      r->levels = resize(r->levels, r->evidence_cap, sizeof *r->levels);
+    size_t height = proof_height(r, &proof);
+    r->levels[answer - 1] = (answer_level){height, height >= r->limit};
+  }
   uint32_t key = 0;
   bool contextual = r->candidates.formation.requirements && (q->nvisible || proof.nfresh);
   if (contextual || r->candidates.formation.formed) {
@@ -491,12 +522,41 @@ static bool record_answer(run *r, request *q, tc_call_evidence proof) {
   return true;
 }
 
+/* Open a question once. A boundary question already has its callers
+ * when a shallower route brings it within the observed height. */
+static void open_request(run *r, size_t id, const tr_state *state) {
+  request *at = &r->requests[id];
+  const tc_assumption *own = at->ctx;
+  size_t nctx = at->nctx;
+  uint32_t judgment = at->judgment;
+  tr_term input = at->input;
+  tr_state *comparison = NULL;
+  for (size_t i = 0; i < nctx && !r->cut; ++i) {
+    if (own[i].judgment != judgment || !assume_matches(r, state, &comparison, own[i].input, input)) continue;
+    bool seen = false;
+    for (size_t k = 0; k < at->nanswers && !seen; ++k)
+      seen = r->result.evidence[at->answers[k] - 1].output == own[i].output;
+    if (seen && !r->candidates.derivations) continue;
+    tc_call_evidence proof = {.rule = TC_CALL_ASSUMED, .input = input, .output = own[i].output,
+      .assumed = true, .context = own, .ncontext = nctx, .judgment = judgment, .family = own[i].family,
+      .assumption = i + 1};
+    record_answer(r, at, proof);
+  }
+  tr_state_free(comparison);
+  for (size_t i = 0; i < r->nrules; ++i) {
+    const tc_call_rule *rule = &r->rules[i];
+    if (rule->judgment != judgment) continue;
+    work_item entry = {.kind = ENTER_RULE, .caller = {.request = id, .rule = i}};
+    PUSH(r->pending, r->npending, r->pending_cap, entry);
+  }
+}
+
 /* A call is its judgment, its input and the assumptions in scope: an answer
  * found under one context is not one under another (Contexts.lean,
- * ScopedControls.unkeyed_memo_unsound). An assumption in scope of the call's
- * judgment and input answers it at once. */
+ * ScopedControls.unkeyed_memo_unsound). Depth determines when a
+ * question opens. It is never part of the key. */
 static size_t request_at(run *r, const tr_state *state, uint32_t judgment, tr_term input, uint32_t names,
-                         const tc_assumption *ctx, size_t nctx) {
+                         const tc_assumption *ctx, size_t nctx, size_t depth) {
   uint64_t hash = 0;
   size_t slot = 0;
   if (r->request_index_cap) {
@@ -520,7 +580,7 @@ static size_t request_at(run *r, const tr_state *state, uint32_t judgment, tr_te
     PUSH(r->result.contexts, r->result.ncontexts, r->context_cap, own);
   }
   size_t id = r->nrequests;
-  request q = {.judgment = judgment, .input = input, .hash = hash, .names = names, .ctx = own, .nctx = nctx};
+  request q = {.judgment = judgment, .input = input, .hash = hash, .names = names, .ctx = own, .nctx = nctx, .depth = depth};
   record_visible(r, &q);
   PUSH(r->requests, r->nrequests, r->request_cap, q);
   if (r->request_index_cap && r->nrequests <= r->request_index_cap / 2) {
@@ -528,27 +588,59 @@ static size_t request_at(run *r, const tr_state *state, uint32_t judgment, tr_te
   } else if (r->nrequests > REQUEST_LINEAR_LIMIT) {
     grow_request_index(r);
   }
-  tr_state *comparison = NULL;
-  for (size_t i = 0; i < nctx && !r->cut; ++i) {
-    if (own[i].judgment != judgment || !assume_matches(r, state, &comparison, own[i].input, input)) continue;
-    request *at = &r->requests[id];
-    bool seen = false;
-    for (size_t k = 0; k < at->nanswers && !seen; ++k)
-      seen = r->result.evidence[at->answers[k] - 1].output == own[i].output;
-    if (seen && !r->candidates.derivations) continue;
-    tc_call_evidence proof = {.rule = TC_CALL_ASSUMED, .input = input, .output = own[i].output,
-      .assumed = true, .context = own, .ncontext = nctx, .judgment = judgment, .family = own[i].family,
-      .assumption = i + 1};
-    record_answer(r, at, proof);
-  }
-  tr_state_free(comparison);
-  for (size_t i = 0; i < r->nrules; ++i) {
-    const tc_call_rule *rule = &r->rules[i];
-    if (rule->judgment != judgment) continue;
-    work_item entry = {.kind = ENTER_RULE, .caller = {.request = id, .rule = i}};
-    PUSH(r->pending, r->npending, r->pending_cap, entry);
-  }
+  if (r->limit && depth >= r->limit) r->boundary = true;
+  else open_request(r, id, state);
   return id;
+}
+
+/* A proof of height h has children of height < h. Bound both directions:
+ * expanding an unseen question consumes an edge from the root, and
+ * sending a new answer to a parent adds an edge above its proof.
+ *
+ * A shared question can later be reached by a shorter route. A shared
+ * answer can later have a shorter proof. At a quiet frontier relax these
+ * two bounds on the existing edges. Only crossing the boundary starts
+ * work, once per question or answer. All alternative proofs are retained
+ * for the independent choice at each citation. */
+static bool refine_frontier(run *r) {
+  bool changed = false;
+  r->boundary = false;
+  for (size_t i = 0; i < r->result.nevidence; ++i) {
+    if (!pay(r)) return false;
+    size_t height = proof_height(r, &r->result.evidence[i]);
+    answer_level *best = &r->levels[r->result.representative[i] - 1];
+    if (height < best->height) {
+      best->height = height;
+      changed = true;
+    }
+  }
+  for (size_t i = 0; i < r->nrequests; ++i) {
+    request *q = &r->requests[i];
+    if (!q->nwaiters) continue;
+    size_t before = q->depth;
+    for (size_t j = 0; j < q->nwaiters; ++j) {
+      if (!pay(r)) return false;
+      size_t depth = 1 + r->requests[q->waiters[j].request].depth;
+      if (depth < q->depth) q->depth = depth;
+    }
+    if (q->depth >= r->limit) r->boundary = true;
+    if (q->depth < before) {
+      changed = true;
+      if (before >= r->limit) open_request(r, i, q->waiters[0].world);
+    }
+    for (size_t j = 0; j < q->nanswers; ++j) {
+      if (!pay(r)) return false;
+      size_t id = q->answers[j];
+      answer_level *level = &r->levels[id - 1];
+      if (!level->held) continue;
+      if (level->height >= r->limit) { r->boundary = true; continue; }
+      level->held = false;
+      for (size_t n = 0; n < q->nwaiters; ++n) enqueue(r, &q->waiters[n], id);
+      changed = true;
+    }
+  }
+  if (!changed && r->boundary) r->undecided = true;
+  return changed;
 }
 
 static tr_verdict resolved_local(const run *r, const frame *f, uint32_t i, tr_term *out) {
@@ -615,52 +707,12 @@ static void close_producer(const tc_call_producer *producer, void *cursor) {
 
 static bool producer_rule(const tc_call_rule *rule) {
   return rule->producer && rule->producer->next && rule->producer->close &&
+         (!rule->producer->ncalls || rule->producer->calls) &&
          !rule->locals && !rule->parameters && !rule->check_parameters && !rule->fresh && !rule->input && !rule->output &&
          !rule->ngoals && !rule->admission && !rule->ntakes && !rule->nmap_makes;
 }
 
-static void advance_producer(run *r, work_item item) {
-  const tc_call_rule *rule = &r->rules[item.caller.rule];
-  const tc_call_producer *producer = rule->producer;
-  request *asked = &r->requests[item.caller.request];
-  if (!producer_rule(rule)) {
-    r->undecided = true;
-    close_producer(producer, item.cursor);
-    return;
-  }
-  tc_producer_request input = {r->snapshot, asked->input, asked->ctx, asked->nctx, r->authority,
-                               r->candidates.derivations};
-  size_t remaining = r->work;
-  tc_producer_answer answer = producer->next(&input, &item.cursor, &remaining, producer->data);
-  if (remaining > r->work) answer.status = TC_PRODUCER_UNDECIDED;
-  else r->work = remaining;
-  if (answer.status == TC_PRODUCER_ANSWER) {
-    tr_ctx *ctx = tr_state_ctx(r->snapshot);
-    name_scope visible = {.request = asked};
-    uint32_t base = tr_names(r->snapshot), names;
-    if (!tr_term_closed_scope(ctx, answer.output, &names) || names > asked->names ||
-        !tr_term_visit_names(ctx, answer.output, base, name_visible, &visible) ||
-        !tr_term_closed_scope(ctx, answer.witness, &names) || names > asked->names ||
-        !tr_term_visit_names(ctx, answer.witness, base, name_visible, &visible))
-      answer.status = TC_PRODUCER_UNDECIDED;
-    else {
-      tc_call_evidence proof = {.rule = item.caller.rule, .input = asked->input, .output = answer.output,
-        .context = asked->ctx, .ncontext = asked->nctx, .judgment = asked->judgment, .produced = answer.witness};
-      record_answer(r, asked, proof);
-    }
-  }
-  switch (answer.status) {
-  case TC_PRODUCER_ANSWER:
-  case TC_PRODUCER_PENDING:
-    item.kind = ADVANCE_PRODUCER;
-    PUSH(r->pending, r->npending, r->pending_cap, item);
-    return;
-  case TC_PRODUCER_COMPLETE: break;
-  case TC_PRODUCER_EXHAUSTED: r->cut = true; break;
-  default: r->undecided = true; break;
-  }
-  close_producer(producer, item.cursor);
-}
+#include "tcalc_subqueries.inc"
 
 /* Run the provider of the operation `name` on the input: its value, with the computation's witness
  * recorded in the frame. False when it gives none. */
@@ -776,7 +828,17 @@ static bool descends(run *r, uint32_t from, uint32_t to) {
     if (at == from || !pay(r)) { acyclic = false; break; }
     for (size_t i = 0; i < r->nrules; ++i) {
       const tc_call_rule *rule = &r->rules[i];
-      if (rule->judgment != at || !rule->goals) continue;
+      if (rule->judgment != at) continue;
+      if (rule->producer) {
+        const tc_call_producer *p = rule->producer;
+        if (p->ncalls && !p->calls) { acyclic = false; break; }
+        for (size_t k = 0; k < p->ncalls; ++k) {
+          size_t known = 0;
+          while (known < count && seen[known] != p->calls[k]) ++known;
+          if (known == count) PUSH(seen, count, cap, p->calls[k]);
+        }
+      }
+      if (!rule->goals) continue;
       for (size_t k = 0; k < rule->ngoals; ++k) {
         const tc_call_goal *g = &rule->goals[k];
         uint32_t next;
@@ -1007,6 +1069,7 @@ static void try_value(run *r, work_item item) {
     const request *q = &r->requests[r->root];
     for (size_t j = 0; j < q->nanswers; ++j)
       if (r->result.evidence[q->answers[j] - 1].output == r->target) {
+        free(item.tried);
         frame_free(&item.caller);
         return;
       }
@@ -1034,7 +1097,7 @@ static void try_value(run *r, work_item item) {
   /* Different grammar spellings and applications of abstractions
    * can propose the same operand. One choice per value in this
    * stream retains distinct inference and premise occurrences. */
-  if (value && r->candidates.rank) {
+  if (value && r->candidates.derivations) {
     for (size_t j = 0; j < item.ntried; ++j) {
       if (!pay(r) || item.tried[j] == value) { value = TR_NONE; break; }
     }
@@ -1141,15 +1204,16 @@ static bool ask(run *r, frame *f, uint32_t judgment, tr_term input_template, con
       .rules = r->rules, .nrules = r->nrules, .providers = r->providers, .nproviders = r->nproviders,
       .work = r->work, .root_level = r->root_level, .next_name = r->next_name, .waiting = *f,
       .candidates.formation = r->candidates.formation};
-    probe->root = request_at(probe, f->world, judgment, child.input, child.names, child.ctx, child.nctx);
+    probe->root = request_at(probe, f->world, judgment, child.input, child.names, child.ctx, child.nctx, 0);
     free((void *)child.ctx);
     r->probe = probe;
     return true;
   }
-  size_t child_id = request_at(r, f->world, judgment, child.input, child.names, child.ctx, child.nctx);
+  size_t depth = r->limit ? r->requests[f->request].depth + 1 : 0;
+  size_t child_id = request_at(r, f->world, judgment, child.input, child.names, child.ctx, child.nctx, depth);
   free((void *)child.ctx);
   if (declared) PUSH(r->result.contexts, r->result.ncontexts, r->context_cap, declared);
-  f->waiting_scope = (tc_call_scope_use){f->nparents, declared, ndecls};
+  f->waiting_scope = (tc_call_scope_use){.parent = f->nparents, .declarations = declared, .ndecls = ndecls};
   request *q = &r->requests[child_id];
   for (size_t i = 0; i < q->nanswers; ++i) enqueue(r, f, q->answers[i]);
   PUSH(q->waiters, q->nwaiters, q->waiter_cap, *f);
@@ -1179,6 +1243,7 @@ static bool forward(run *r, frame *f) {
         if (!term_visible(r, f, coll, true)) { r->undecided = true; return false; }
         tr_term list = carrier_members(r, f, &g->as.each.carrier, coll);
         if (list == TR_NONE) return false;
+        f->each_collection = coll;
         f->each_list = list;
         f->each_at = 0;
         f->each_saved = f->locals[m];
@@ -1272,8 +1337,8 @@ static bool forward(run *r, frame *f) {
   tr_term output = open_term(r, f, rule->output);
   uint32_t names;
   if (!resolve_value(r, f->world, &output, &names))
-    return r->candidate_at && !r->cut && supply_operand(r, f, output);
-  if (r->candidate_at && rule->check_parameters) {
+    return !r->cut && supply_operand(r, f, output);
+  if ((r->candidate_at || r->candidates.values) && rule->check_parameters) {
     for (uint32_t i = 0; i < rule->parameters; ++i) {
       tr_term value = f->locals[i];
       if (!resolve_value(r, f->world, &value, &names))
@@ -1434,13 +1499,12 @@ static void enter(run *r, frame *f) {
   }
   r->next_name += rule->fresh;
   if (open_rule_frame(r, f, first, top)) {
-    if (r->candidates.values && !r->candidate_at) offer_instances(r, f);
     bool earlier = r->undecided;
     r->undecided = false;
     bool matched = match_conclusion(r, f);
     bool pending = !matched && r->undecided && !r->cut;
     r->undecided |= earlier;
-    if (pending && r->candidate_at) offer_instances(r, f);
+    if (pending && (r->candidate_at || r->candidates.values)) offer_instances(r, f);
     if (matched && forward(r, f)) return;
   }
   frame_free(f);
@@ -1452,7 +1516,10 @@ static void receive(run *r, frame *f, size_t answer) {
   bool each = goal->kind == TC_CALL_EACH;
   if (equalize(r, f, open_term(r, f, each ? goal->as.each.output : goal->as.call.output), returned)) {
     PUSH(f->parents, f->nparents, f->parent_cap, answer);
-    if (f->waiting_scope.ndecls)
+    if (each)
+      f->waiting_scope.iteration = (tc_call_member_read){f->next, f->each_collection,
+        f->locals[goal->as.each.member], f->each_at};
+    if (each || f->waiting_scope.ndecls)
       PUSH(f->scope_uses, f->nscope_uses, f->scope_use_cap, f->waiting_scope);
     if (each) ++f->each_at;
     else ++f->next;
@@ -1713,8 +1780,9 @@ tr_verdict tc_replay_derivation_under(const tr_state *snapshot, const tc_call_ru
         const tc_call_rule *rule = &rules[node->rule];
         if (rule->judgment == node->judgment && !rule->admission && rule->fresh == node->nfresh) {
           if (rule->producer) {
-            if (producer_rule(rule) && node->produced && !node->nparents && !node->nreads &&
-                !node->nmember_reads && !node->nfresh)
+            if (producer_rule(rule) && node->produced && !node->nreads && !node->nmember_reads &&
+                !node->nfresh && !node->ncomputations && !node->nabsences &&
+                producer_parents(&r, &goal, rule->producer, nodes, at))
                 verdict = computed ? computed(node, &r.work, data) : TR_NO_VERDICT;
           } else if (!node->produced && (!rule->ngoals || rule->goals)) {
             uint32_t first = rule->fresh ? node->first_name : goal.names;
@@ -1790,8 +1858,10 @@ static tc_call_report finish_run(run *r) {
     frame_free(&r->proposals[i].caller);
   }
   free(r->proposals);
+  free_sources(r->sources);
   free(r->requests);
   free(r->request_index);
+  free(r->levels);
   free(r->pending);
   return r->result;
 }
@@ -1878,6 +1948,7 @@ static bool drive_calls_from(run **position, bool test_absence, size_t *turns) {
       }
       if (current->probe) current = current->probe;
     } else {
+      if (!found && !current->cut && current->boundary && refine_frontier(current)) continue;
       if (!current->parent) {
         *position = NULL;
         return found;
@@ -1906,7 +1977,7 @@ static bool replay_absence(run *r, frame *f, const tc_call_goal *g) {
     .nrules = r->nrules, .providers = r->providers, .nproviders = r->nproviders, .work = r->work,
     .root_level = r->root_level, .next_name = tr_names(f->world), .waiting = *f,
     .candidates.formation = r->candidates.formation};
-  probe.root = request_at(&probe, f->world, child.judgment, child.input, child.names, child.ctx, child.nctx);
+  probe.root = request_at(&probe, f->world, child.judgment, child.input, child.names, child.ctx, child.nctx, 0);
   free((void *)child.ctx);
   bool found = drive_calls(&probe, true);
   r->work = probe.work;
@@ -1963,7 +2034,8 @@ static bool start_run(run *r, const tr_state *entry, uint32_t judgment, tr_term 
     PUSH(r->result.contexts, r->result.ncontexts, r->context_cap, lexical);
   }
   size_t nroot = canon_context(root_ctx, ncontext);
-  r->root = request_at(r, entry, judgment, input, names, root_ctx, nroot);
+  r->limit = r->candidates.derivations ? r->candidates.rank : 0;
+  r->root = request_at(r, entry, judgment, input, names, root_ctx, nroot, 0);
   free(root_ctx);
   return true;
 }

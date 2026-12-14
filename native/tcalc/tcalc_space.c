@@ -33,6 +33,7 @@
 #include "tcalc_binder.h"
 #include "tcalc_cli.h"
 #include "tcalc_core.h"
+#include "tcalc_context.h"
 #include "tcalc_syntax.h"
 #include "../../src/runner.h"
 #include "../../src/space.h"
@@ -61,6 +62,7 @@ typedef struct {
 typedef struct {
     uint64_t hash;
     size_t form, len;
+    TcSpelling spellings;
 } SpState;
 
 /* An atom a read offered: the atom of the state's canonical form it is (its
@@ -101,6 +103,7 @@ struct SpRun {
     uint64_t hash;
     /* the state expanded and the states its firings reach */
     uint32_t at;
+    TcFiringImage image;
     uint32_t *next; size_t nexts, next_cap;
     SpChange *change; size_t changes, change_cap;
     SpAtomCopies *built; size_t built_len, built_cap;
@@ -108,6 +111,7 @@ struct SpRun {
     RunBudget budget;
     uint32_t *outcome; size_t outcomes, outcome_cap;
     bool declined;   /* a firing made an atom with unknowns: tcalc's own store runs it */
+    bool binding_free;
     /* the reads of the state expanded: each pattern read once, its atoms a
      * run of `read`, found again by the pattern (a term of tcalc's table,
      * equal patterns one term) */
@@ -552,7 +556,7 @@ static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void
         return TC_STORE_READY;
     }
     c->first = r->reads;
-    if (tc_terms_have_binding(r->terms)) {
+    if (!r->binding_free) {
         /* A shaped match cannot discard a term that reduces to the requested
          * shape. Each offered handle still denotes a present Space occurrence. */
         if (r->held_len > SIZE_MAX - r->reads ||
@@ -698,8 +702,29 @@ static TcCommitStatus sp_commit(void *store, const TcTerms *t, const TcOccurrenc
         if (id == CETTA_ATOM_ID_NONE) return TC_COMMIT_NO_MEMORY;
         r->change[r->changes++] = (SpChange){id, 1};
     }
+    size_t before = r->states;
     uint32_t q = sp_successor(r);
     if (q == UINT32_MAX) return TC_COMMIT_NO_MEMORY;
+    if (q == before && t->spelling) {
+        /* Space represents equal atoms by a multiplicity. Give each
+         * selection its own copy index, as in the direct explorer. */
+        uint64_t *gone = ntaken ? calloc(ntaken, sizeof *gone) : NULL;
+        if (ntaken && !gone) return TC_COMMIT_NO_MEMORY;
+        for (size_t i = 0; i < ntaken; ++i) {
+            uint32_t copy = 0;
+            for (size_t j = 0; j < i; ++j) if (taken[j] == taken[i]) ++copy;
+            gone[i] = (uint64_t)copy << 32 | sp_term(r, r->held[taken[i]].id);
+        }
+        TcSpelling labels = tc_spell_remove(r->terms, r->image.input_names, gone, ntaken);
+        free(gone);
+        for (size_t i = 0; i < nmade; ++i) {
+            if (!tc_has_binding(t, made[i])) continue;
+            TcSpelling shown = tc_spell_get(t, r->image.output_names, (uint32_t)i, 0, tc_spelling(t, made[i]));
+            labels = tc_spell_cons(r->terms, labels, made[i], shown);
+        }
+        if (t->failed) return TC_COMMIT_NO_MEMORY;
+        r->state[q].spellings = labels;
+    }
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TCALC_SPACE_FIRING);
     for (size_t i = 0; i < r->nexts; i++)
         if (r->next[i] == q) return TC_COMMIT_DONE;   /* each successor once */
@@ -744,10 +769,14 @@ static RunExpansion sp_expand(void *lane, uint32_t q, RunGraph *g) {
     r->nexts = 0;
     TcStoreOps ops = {.store = r, .open = sp_open, .next = sp_next, .close = sp_close,
                       .import = sp_import, .commit = sp_commit, .copies = sp_copies};
+    ProgramView program = tc_program_view(r->program);
+    program.binding_free = r->binding_free;
+    r->image.input_names = r->state[q].spellings;
     for (uint32_t rule = 0; rule < tc_program_rules(r->program); rule++) {
         uint64_t count = 0;
         uint64_t before = r->budget.limit - r->budget.spent, remaining = before;
-        TcDecision d = tc_find_firings_budgeted(r->program, rule, &r->how, &ops, &count, &remaining);
+        TcDecision d = tc_find_firings_in_view(r->terms, &program, rule, &r->how, &ops, false, &count,
+                                               &remaining, r->terms->spelling ? &r->image : NULL);
         r->budget.spent += before - remaining;
         if (d == TC_DECIDED_INTERRUPTED) return RUN_STOP;
         if (d != TC_DECIDED_ADMITTED && d != TC_DECIDED_DECLINED) return RUN_FAILED;
@@ -789,7 +818,9 @@ static uint32_t sp_initial(SpRun *r) {
         else r->built[len++] = (SpAtomCopies){ids[i], 1};
     }
     free(ids);
-    return sp_intern(r, hash, r->built, len);
+    uint32_t q = sp_intern(r, hash, r->built, len);
+    if (q != UINT32_MAX) r->state[q].spellings = tc_program_spellings(r->program);
+    return q;
 }
 
 /* ---- The explorer tcalc_cli.c runs ---------------------------------------------- */
@@ -797,6 +828,14 @@ static uint32_t sp_initial(SpRun *r) {
 typedef struct {
     SpaceEngine engine;
 } SpEnv;
+
+static bool sp_closed_input(TcProgram *program) {
+    size_t n = 0;
+    const TcTerm *initial = tc_program_atoms(program, &n);
+    for (size_t i = 0; i < n; i++)
+        if (!tc_ground(tc_program_terms(program), initial[i])) return false;
+    return true;
+}
 
 /* Whether the space holds this interpretation's run: step one over a
  * multiset store, its outcomes observed, on the C backend, from ground atoms.
@@ -807,11 +846,7 @@ static bool sp_runs(void *env, TcProgram *program, const TcInterpretation *how) 
     if (how->step != TC_STEP_ONE || how->store != TC_STORE_MULTISET ||
         how->observe != TC_OBSERVE_OUTCOMES || how->backend != TC_BACKEND_C)
         return false;
-    size_t n = 0;
-    const TcTerm *initial = tc_program_atoms(program, &n);
-    for (size_t i = 0; i < n; i++)
-        if (!tc_ground(tc_program_terms(program), initial[i])) return false;
-    return true;
+    return sp_closed_input(program);
 }
 
 static void sp_report_free(void *env, TcalcReport *report) {
@@ -855,6 +890,7 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     *report = (TcalcReport){0};
     SpRun *r = sp_run_open(env, program, how);
     if (!r) return false;
+    r->binding_free = !tc_program_has_binding(program) && !tc_program_has_contexts(program);
     bool ok = true;
     size_t halts = 0;
     const TcTerm *halt = tc_program_halts(program, &halts);
@@ -885,6 +921,10 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     bool listed = terms_of && counts;
     for (size_t i = 0; listed && i < r->outcomes; i++) {
         const SpState s = r->state[r->outcome[i]];
+        if (s.spellings) {
+            report->spellings = tc_spell_cons(r->terms, report->spellings, (uint32_t)i, s.spellings);
+            if (!report->spellings) { listed = false; break; }
+        }
         uint64_t n = 0;
         for (size_t k = 0; k < s.len; k++) n += r->pool[s.form + k].copies;
         listed = (terms_of[i] = malloc((n ? n : 1) * sizeof **terms_of)) != NULL;
@@ -993,6 +1033,7 @@ static TcCommitStatus sp_judgment_commit(void *store, const TcTerms *terms, cons
 
 static int sp_judgments(void *env, TcJudgments *program, TcProgram *atoms,
                        const TcInterpretation *how, FILE *out, FILE *err) {
+    if (!sp_closed_input(atoms)) return tc_judgments_run(program, atoms, how, out, err);
     SpRun *r = sp_run_open(env, atoms, how);
     if (!r) return 1;
     uint32_t first = sp_initial(r);

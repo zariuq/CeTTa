@@ -28,6 +28,7 @@ struct TcTermSupply {
     Operation *operation;
     size_t operations, slots, next;
     TcTerm block;
+    bool projected;
 };
 
 void tc_term_supply_free(TcTermSupply *bank) {
@@ -90,8 +91,14 @@ static TcDecision signature(TcTerms *terms, const ProgramView *program, TcTermSu
         }
         if (arity || variadic) {
             if (!operation(bank, c.head, arity, variadic)) return TC_DECIDED_NO_MEMORY;
-        } else if (!append(bank, tc_expression(terms, &c.head, 1)) || !append(bank, c.head))
-            return TC_DECIDED_NO_MEMORY;
+        } else {
+            /* The query projection sends a symbol and the application
+             * of that symbol to zero arguments to the same constant.
+             * The native term algebra can still distinguish the two. */
+            if (!append(bank, tc_expression(terms, &c.head, 1))) return TC_DECIDED_NO_MEMORY;
+            if ((!bank->projected || tc_kind(terms, c.head) != TC_SYMBOL) && !append(bank, c.head))
+                return TC_DECIDED_NO_MEMORY;
+        }
     }
     for (size_t i = 0; i < program->collections; ++i) {
         TcCollectionLaw law = program->collection[i];
@@ -218,10 +225,12 @@ static TcDecision local_terms(TcTerms *terms, const ProgramView *program, TcTerm
 }
 
 static TcDecision supply_through(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
-                                 size_t rank, uint64_t *remaining) {
+                                 size_t rank, bool projected, uint64_t *remaining) {
+    if (*supply && (*supply)->projected != projected) return TC_DECIDED_HOST_ERROR;
     if (!*supply) {
         TcTermSupply *created = calloc(1, sizeof(*created));
         if (!created) return TC_DECIDED_NO_MEMORY;
+        created->projected = projected;
         TcDecision status = signature(terms, program, created, remaining);
         if (status != TC_DECIDED_ADMITTED) { tc_term_supply_free(created); return status; }
         *supply = created;
@@ -241,7 +250,7 @@ static TcDecision supply_through(TcTerms *terms, const ProgramView *program, TcT
 TcDecision tc_term_at(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
                        size_t rank, TcTerm *value, uint64_t *remaining) {
     *value = 0;
-    TcDecision status = supply_through(terms, program, supply, rank, remaining);
+    TcDecision status = supply_through(terms, program, supply, rank, true, remaining);
     if (status != TC_DECIDED_ADMITTED) return status;
     TcTerm x = (*supply)->term[rank];
     if (!tc_has_binding(terms, x)) { *value = x; return TC_DECIDED_ADMITTED; }
@@ -257,7 +266,7 @@ TcDecision tc_term_prefix(TcTerms *terms, const ProgramView *program, TcTermSupp
                           size_t count, TcTerm **values, uint64_t *remaining) {
     *values = NULL;
     if (!count) return TC_DECIDED_ADMITTED;
-    TcDecision filled = supply_through(terms, program, supply, count - 1, remaining);
+    TcDecision filled = supply_through(terms, program, supply, count - 1, false, remaining);
     if (filled != TC_DECIDED_ADMITTED) return filled;
     TcTermSupply *bank = *supply;
     if (scope.count > UINT32_MAX || scope.count > SIZE_MAX / sizeof(TcBinderImage) ||

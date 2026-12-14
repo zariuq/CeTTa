@@ -14,7 +14,23 @@ typedef struct {
     TcTerm proof;
     TcTerm output;
     TcTerm sort;
+    uint32_t height; /* maximum nesting of step and equation instances */
+    uint32_t spelling;
 } TcPremiseAnswer;
+
+/* A relation guard can read a declared judgment at its actual scope.
+ * Search borrows a finite set of replies. Replay sees only the ordered
+ * children of this particular proof. */
+typedef struct TcJudgmentPremises {
+    void *state;
+    TcDecision (*request)(void *state, TcTerm goal, TcTerm *input);
+    TcDecision (*ask)(void *state, TcTerm input, TcOpenScope scope, uint32_t names,
+                      TcPremiseAnswer **items, size_t *count, uint64_t *remaining);
+    TcTerm *children;
+    size_t count;
+} TcJudgmentPremises;
+
+TcTerm tc_judgment_premise(const TcTerms *terms, const ProgramView *program, TcTerm citation);
 
 typedef struct {
     TcTerm form, sort, head;
@@ -76,22 +92,22 @@ TcPremiseRound tc_premise_round(TcTerms *terms, const ProgramView *program, cons
                                  TcPremiseTable *table, bool witness, TcContextMoves **first, uint64_t *remaining);
 TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
                             TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
-                            TcPlaces places, size_t *request, size_t *answers);
+                            TcPlaces places, uint32_t spelling, size_t *request, size_t *answers);
 TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
                                    TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
                                    size_t *request, size_t *answers);
 size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request);
 TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
-                                  TcOpenScope scope);
+                                  TcOpenScope scope, uint32_t spelling);
 void tc_premise_unresolved(TcPremiseTable *table);
 
 /* A frontier over the table's certified step and equation answers. */
 typedef struct TcReachability TcReachability;
-TcReachability *tc_reachability_new(TcTerm sort, TcTerm value, TcPremiseRelation relation);
+TcReachability *tc_reachability_new(TcTerm sort, TcTerm value, TcPremiseRelation relation, uint32_t spelling);
 void tc_reachability_free(TcReachability *reach);
 TcDecision tc_reachability_advance(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
                                     TcReachability *reach, TcOpenScope scope, TcInternalPolicy internal, bool witness,
-                                    bool *advanced, uint64_t *remaining);
+                                    bool *advanced, bool *pending, uint64_t *remaining);
 size_t tc_reachability_count(const TcReachability *reach);
 TcPremiseAnswer tc_reachability_answer(TcTerms *terms, const TcReachability *reach, size_t index, TcOpenScope scope);
 

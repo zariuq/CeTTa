@@ -1,0 +1,11 @@
+import "logical_framework/dependent.module" as Dependent
+
+Module FormationProfiles {
+  Theory LF() { Dependent.Standard() }
+  Theory Polymorphic() { Dependent.Constructions() }
+  Theory CoC() {
+    Polymorphic()
+    Inferences { ProductOverKinds . |- productSort("Kind","Kind","Kind"); }
+  }
+  theory CoC()
+}

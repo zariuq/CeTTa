@@ -1,0 +1,65 @@
+Module GuardedTransport {
+  Theory Source() {
+    Types { Term; Members; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      Done . |- "done" : Term;
+      Items . items:HashSet(Term) |- "#{" items sep(",") "}" : Members;
+      Check . v:Members |- "check" v : Term;
+      Twice . c:Term |- "twice" c : Term;
+    }
+    Judgments {
+      ok(Term);
+      checked();
+      nested();
+    }
+    Rewrites {
+      Each . items:HashSet(Term) | forAll(items, x, ok(x)) |- "Check"(#{...items}) ~> "Done";
+      Again . c:Term | c ~> "Done", c ~> "Done" |- "Twice"(c) ~> "Done";
+    }
+    Inferences {
+      First . |- ok("A");
+      Second . |- ok("B");
+      Both . | [Term] "Check"(#{"A", "B"}) ~> "Done" |- checked();
+      Nested . | [Term] "Twice"("Check"(#{"A", "B"})) ~> "Done" |- nested();
+    }
+  }
+  Theory Exchange(base:Source) {
+    base
+    Replacements { A => Z . |- "z" : Term; }
+  }
+  Theory Target() { Exchange(Source()) }
+  Theory Local() {
+    Types { Term; }
+    Terms {
+      A . |- "a" : Term;
+      Request . x:Term |- "request" x : Term;
+      Done . |- "done" : Term;
+    }
+    Judgments {
+      allow(Term);
+      marked(Term);
+      scoped();
+    }
+    Rewrites {
+      Return . x:Term | marked(x) |- "Request"(x) ~> "Done";
+    }
+    Inferences {
+      Mark . x:Term | allow(x) |- marked(x);
+      Open . | fresh x:Term in {with allow(x) in {
+        [Term] "Request"(x) ~> "Done"
+      }} |- scoped();
+    }
+  }
+  Theory Share() {
+    Local()
+    Judgments { shared(); }
+    Inferences {
+      TwiceOpen . | fresh y:Term in {with allow(y) in {
+        [Term] "Request"(y) ~> "Done", [Term] "Request"(y) ~> "Done"
+      }} |- shared();
+    }
+  }
+  theory Source()
+}

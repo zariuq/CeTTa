@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the three shared ModuleV1 sources used by Lean FamilyExamples."""
+"""Replay shared families, including imported sort parameters and scoped observations."""
 
 import argparse
 import json
@@ -8,6 +8,25 @@ import re
 
 from check_authored_judgments import compile_theory, query
 from check_contextual_gslt import run
+from check_rule_origins import check_citations
+
+
+def joined_sorts(binary, source, compiler, work):
+    """Both imports rename one sort. Their two projections retain distinct origins."""
+    program = work / "joined.tcalc"
+    driver = work / "joined.metta"
+    driver.write_text(f'!(import! &self {json.dumps(str(compiler))})\n' +
+                      compile_theory(source / "examples/JoinedSortParameters.module", "Both", program) + "\n")
+    assert run(binary, driver).splitlines() == ["true", '(compiled "Both" 7 0)']
+    text = program.read_text()
+    names = re.findall(r'^\(rewrite "(@Extract@\d+:rewrite)"', text, re.M)
+    assert len(set(names)) == len(names) == 2, names
+    pair = '("pr.mk" ("Value") ("Exprs") ("Atom") ("Nil"))'
+    check_citations(binary, work, text, names, {
+        "take-left": f'(prove "Value" ("TakeL" {pair}) ~> ("Atom"))',
+        "take-right": f'(prove "Exprs" ("TakeR" {pair}) ~> ("Nil"))',
+    })
+    print("Two projections of the same renamed family replay only at their own declaration.")
 
 
 def scoped_observation(binary, source, compiler, work):
@@ -91,6 +110,7 @@ def main():
         assert trace[0].startswith(f"(judgment-proof {expected}"), trace
     print("Shared imports and five declaration sites replayed. Changed sorts, scopes, order and collisions refused.")
     scoped_observation(binary, root, compiler, work)
+    joined_sorts(binary, root, compiler, work)
 
 
 if __name__ == "__main__":

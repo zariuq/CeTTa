@@ -284,18 +284,20 @@
 ; a search by representatives is refused where the orientation is partial, a critical pair is not
 ; joined or an overlap is not covered (gslt:representatives-refusal)
 (= (gslt:compile-language $policies $lang $supply)
-   (case (gslt:representatives-refusal (gslt:policy search $policies) $policies $lang)
-     (((some $refusal) $refusal)
-      (none (gslt:compile-unchecked $policies $lang $supply)))))
+   (let $unwrapped (gslt:unwrap-language $lang)
+     (case (gslt:representatives-refusal (gslt:policy search $policies) $policies $unwrapped)
+       (((some $refusal) $refusal)
+        (none (gslt:compile-unchecked $policies $unwrapped $supply))))))
 (= (gslt:compile-unchecked $policies $lang $supply)
-   (case (gslt:clauses-of $policies (gslt:erase-language (gslt:with-declarations $lang)) $supply)
-     (((Ok $clauses) (Ok (gslt:append $clauses (gslt:append (gslt:search-clauses $policies $lang) (gslt:allocation-clauses $policies $lang)))))
-      ($refused $refused))))
+   (let $unwrapped (gslt:unwrap-language $lang)
+     (case (gslt:clauses-of $policies (gslt:erase-language (gslt:with-declarations $unwrapped)) $supply)
+       (((Ok $clauses) (Ok (gslt:append $clauses (gslt:append (gslt:search-clauses $policies $unwrapped) (gslt:allocation-clauses $policies $unwrapped)))))
+        ($refused $refused)))))
 
 ; A dead root still has to be a legal source rule. Check its original binding
 ; declaration and clause before a strategy erases the rule or guards it.
 (= (gslt:check-unused-rule $lang $rule)
-   (case $rule
+   (case (gslt:unwrap-decl (gslt:language-terms $lang) $rule)
      (((rewrite $name $ctx $ps $l $r unreadBinding) (gslt:refusal declaredBinding $name))
       ($source
        (case (gslt:rule-clause (gslt:erase-rule (gslt:declare-rewrite $lang $source)))
@@ -410,19 +412,20 @@
      (((gslt:language $lang) (gslt:checks-of $lang))
       ((gslt:refused $why2 $what) (tcalc:gslt-refused $why2 $what)))))
 (= (gslt:checks-of $lang)
-   (case (gslt:first-unoriented (gslt:oriented-system $lang))
-     (((some $why) (checks (unoriented $why)))
-      (none
-        (case (gslt:run-checks (gslt:resolve-policies (LCons (search canonical) LNil) $lang) $lang)
-          (((Checks $cp $vp (check-failed $w) $u) (checks (check-failed $w)))
-           ((Checks $cp2 $vp2 $unj $unc)
-            (checks
-              (pairs (gslt:length $cp2)
-                (case $unj ((LNil joined) ((LCons (unjoined $k $y $a $b) $m) (unjoined (gslt:peak-names $cp2 $k)))))
-                (schemas (gslt:length (gslt:critical-peaks (gslt:language-terms $lang) (gslt:oriented-system $lang)))))
-              (overlaps (gslt:length $vp2)
-                (case $unc ((LNil covered) ((LCons (stepClass $k2 $c2 $y2) $m2) (uncovered (gslt:uncovered-detail $vp2 $k2 $y2)))))
-                (schemas (gslt:checks-cover-count $lang)))))))))))
+   (let $unwrapped (gslt:unwrap-language $lang)
+     (case (gslt:first-unoriented (gslt:oriented-system $unwrapped))
+       (((some $why) (checks (unoriented $why)))
+        (none
+          (case (gslt:run-checks (gslt:resolve-policies (LCons (search canonical) LNil) $unwrapped) $unwrapped)
+            (((Checks $cp $vp (check-failed $w) $u) (checks (check-failed $w)))
+             ((Checks $cp2 $vp2 $unj $unc)
+              (checks
+                (pairs (gslt:length $cp2)
+                  (case $unj ((LNil joined) ((LCons (unjoined $k $y $a $b) $m) (unjoined (gslt:peak-names $cp2 $k)))))
+                  (schemas (gslt:length (gslt:critical-peaks (gslt:language-terms $unwrapped) (gslt:oriented-system $unwrapped)))))
+                (overlaps (gslt:length $vp2)
+                  (case $unc ((LNil covered) ((LCons (stepClass $k2 $c2 $y2) $m2) (uncovered (gslt:uncovered-detail $vp2 $k2 $y2)))))
+                  (schemas (gslt:checks-cover-count $unwrapped))))))))))))
 (= (gslt:checks-cover-count (language $ln $lt $lterms $leqs $lrws))
    (gslt:length (gslt:cover-peaks $lterms (gslt:least-terms LNil $lterms) (gslt:oriented-system (language $ln $lt $lterms $leqs $lrws)) $lrws)))
 
@@ -673,7 +676,7 @@
 ; the facts of relations: (NAME (TERM ...)) as (relation NAME ARGUMENTS), the terms in module notation
 (= (gslt:read-terms $reader $lang LNil) nil)
 (= (gslt:read-terms $reader $lang (LCons $t $ts))
-   (cell (gslt:encode (gslt:read-term $reader $lang $t)) (gslt:read-terms $reader $lang $ts)))
+   (cell (gslt:encode (gslt:read-unwrapped-term $reader $lang $t)) (gslt:read-terms $reader $lang $ts)))
 ; an entry (allocate NAME) declares the relation NAME allocated (lib/tcalc_gslt_clauses.metta) and
 ; has no facts
 (= (gslt:relation-facts $reader $lang LNil) LNil)
@@ -690,7 +693,7 @@
 ; within the moves counted
 (= (gslt:target-places $reader $lang $sort LNil) LNil)
 (= (gslt:target-places $reader $lang $sort (LCons $t $ts))
-   (LCons (gslt:place-term LNil (tbase $sort) (gslt:read-term $reader $lang $t)) (gslt:target-places $reader $lang $sort $ts)))
+   (LCons (gslt:place-term LNil (tbase $sort) (gslt:read-unwrapped-term $reader $lang $t)) (gslt:target-places $reader $lang $sort $ts)))
 (= (gslt:target-rules $search $i LNil) LNil)
 (= (gslt:target-rules $search $i (LCons $place $rest))
    (LCons (gslt:rule-text (tcrule (str:string->symbol (format-args "target.{}" ($i)))
@@ -754,7 +757,7 @@
                (((tcalc:gslt-refused $why $what) $program)
                 ($text
                   (let* (($reader (gslt:pattern-reader))
-                         ($place (gslt:place-term LNil (tbase $sort) (gslt:read-term $reader $lang $start)))
+                         ($place (gslt:place-term LNil (tbase $sort) (gslt:read-unwrapped-term $reader $lang $start)))
                          ($search (gslt:policy search $resolved))
                          ($places (gslt:target-places $reader $lang $sort $targets))
                          ($markers (gslt:target-rules $search 1 $places))
@@ -784,7 +787,7 @@
                (((tcalc:gslt-refused $why $what) $program)
                 ($text
                   (let* (($reader (gslt:pattern-reader))
-                         ($place (gslt:place-term LNil (tbase $sort) (gslt:read-term $reader $lang $start)))
+                         ($place (gslt:place-term LNil (tbase $sort) (gslt:read-unwrapped-term $reader $lang $start)))
                          ($facts (gslt:relation-facts $reader $lang $relations))
                          ($w (fs:write $out (str:concat $text (gslt:lines-text (gslt:append (gslt:repr-lines $facts) (LCons (repr (current $place)) LNil)))))))
                     (tcalc:gslt-written $out)))))))
@@ -798,14 +801,14 @@
 (= (tcalc:gslt-type-write-with $policies $path $theory $context $term $sort $out)
    (case (gslt:read-module-theory $path $theory)
      (((gslt:language $lang)
-       (tcalc:gslt-type-write-language-with $policies $lang $context (gslt:read-term (gslt:pattern-reader) $lang $term) $sort $out))
+       (tcalc:gslt-type-write-language-with $policies $lang $context (gslt:read-unwrapped-term (gslt:pattern-reader) $lang $term) $sort $out))
       ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
 ; the same for a language given as a value and a term as a pattern
 (= (tcalc:gslt-type-write-language-with $given $lang $context $pattern $sort $out)
    (let $policies (gslt:resolve-policies $given $lang)
        (case (gslt:demand-rules 0 (gslt:typing-program-clauses (gslt:policy typing $policies) $lang) LNil)
          (((Rules $rules)
-           (let* (($question (, (gslt:context-of-sorts $context) (gslt:encode $pattern) (tc $sort)))
+           (let* (($question (, (gslt:context-of-sorts $context) (gslt:encode (gslt:unwrap (gslt:language-terms $lang) $pattern)) (tc $sort)))
                   ($lines (gslt:rules-text-onto (gslt:reverse $rules) LNil))
                   ($text (format-args "{}(store set)\n(step every)\n{}\n" ((gslt:policies-line $policies) (gslt:join-lines (gslt:reverse $lines)))))
                   ($tail (gslt:lines-text
@@ -817,7 +820,7 @@
 ; The place of a term of SORT, in module notation, at the empty binder context, as tcalc writes it.
 (= (tcalc:gslt-place-text $path $theory $sort $term)
    (case (gslt:read-module-theory $path $theory)
-     (((gslt:language $lang) (repr (gslt:place-term LNil (tbase $sort) (gslt:read-term (gslt:pattern-reader) $lang $term))))
+     (((gslt:language $lang) (repr (gslt:place-term LNil (tbase $sort) (gslt:read-unwrapped-term (gslt:pattern-reader) $lang $term))))
       ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
 
 ; ---- a smoke program: each rule's left side with its variables filled by closed terms ----

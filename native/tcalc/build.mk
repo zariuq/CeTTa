@@ -65,7 +65,7 @@ TCALC_REF_CLIENTS := $(addprefix native/tcalc/,tcalc_scoped tcalc_syntax tcalc_p
 $(foreach tag,.o .stage0.o .runtime-stats.o,$(addsuffix .$(BUILD_OBJ_TAG)$(tag),$(TCALC_REF_CLIENTS))): $(TCALC_VENDOR_LOCK)
 native/tcalc/tcalc_scoped.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o native/tcalc/tcalc_proofs.%.o: CFLAGS += -I$(TCALC_REF_DIR)
-native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc native/tcalc/tcalc_frontier.h
+native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc native/tcalc/tcalc_judgment_names.inc native/tcalc/tcalc_frontier.h
 native/tcalc/tcalc_syntax.%.o: $(TCALC_REF_DIR)/tcalc_binder_name.h
 $(TCALC_REF_BUILD_DIR)/tcalc_engine.o: $(TCALC_REF_DIR)/tcalc_binder_name.h
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
@@ -79,7 +79,7 @@ SRC += native/json_direct_v1.c
 endif
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
-	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_binder.h tcalc_term_memo.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_frontier.h tcalc_judgments.inc tcalc_presentations.inc tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
+	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_frontier.h tcalc_judgments.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
@@ -343,7 +343,7 @@ test-tcalc-vericore: tcalc-x86-check $(TCALC_STRICT_TEST) tools/check_tcalc_imag
 	@set -eu; output=$$(TCALC_REF_BACKEND=vericore "$(abspath $(BIN))" --lang tcalc --space-engine native tests/tcalc/higher_order/admission.tcalc); \
 	results=$$(printf '%s\n' "$$output" | grep -E '^\((fired|queried|published) '); \
 	expected=$$(printf '%s\n' '(fired submit refused)' '(queried visible refused)' \
-		'(published (Result Key (lam ^0)))' '(fired submit published)' \
+		'(published (Result Key (y. y)))' '(fired submit published)' \
 		'(queried visible answered)' '(fired submit refused)'); \
 	if [ "$$results" != "$$expected" ]; then echo "$$output" >&2; exit 1; fi; \
 	echo 'PASS: scoped admission rejects capture, accepts renaming and consumes the source once'

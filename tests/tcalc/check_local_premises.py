@@ -106,10 +106,10 @@ def main():
     assert output[-3] == '(compiled "ScopedCongruence" 3 0)', output
     theory = scoped.read_text()
     y = '((Free "T") "y")'
-    for name, body, expected, citation in (
-        ("drop", '("F" x)', '(lam ^0)', "Drop"),
-        ("different", f'("G" x {y})', None, None),
-        ("same", f'("G" {y} {y})', '(lam ("C"))', "Pair"),
+    for name, body, expected, renamed, citation in (
+        ("drop", '("F" x)', '(x. x)', '(z. z)', "Drop"),
+        ("different", f'("G" x {y})', None, None, None),
+        ("same", f'("G" {y} {y})', '(x. ("C"))', '(z. ("C"))', "Pair"),
     ):
         source = f'("Lam" (x. {body}))'
         successors = observe(write_goal(work, name, theory, f'(successors "T" {source})')).splitlines()
@@ -125,6 +125,9 @@ def main():
         claim = f'(prove "T" {source} ~> {target})'
         replay = write_goal(work, name + "-successor", theory, claim, witness)
         assert observe(replay).startswith("(proof checked "), answer
+        alpha_claim = f'(prove "T" {source} ~> ("Lam" {renamed}))'
+        alpha_replay = write_goal(work, name + "-alpha-successor", theory, alpha_claim, witness)
+        assert observe(alpha_replay).startswith("(proof checked "), answer
 
     print("Authored local binders open, return and replay at their declared sorts.")
 

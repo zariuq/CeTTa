@@ -15,33 +15,6 @@
 
 !(import! &self "tcalc_gslt_core.metta")
 
-; ---- the sites of metavariables, with the binder names around them, innermost first ----
-(= (gslt:sites $side $names $path $p)
-   (case $p
-     (((fvar $n) (if (gslt:member (some $n) $names) LNil (LCons (site $n $side $path $names) LNil)))
-      ((apply $l $args) (gslt:site-list $side $names $path 0 $args))
-      ((lambda $o $b) (gslt:sites $side (LCons $o $names) (gslt:append $path (LCons 0 LNil)) $b))
-      ((mlambda $k $ns $b)
-       (let $inner (if (== (gslt:length $ns) $k) (gslt:reverse (gslt:somes $ns)) (gslt:replicate $k none LNil))
-         (gslt:sites $side (gslt:append $inner $names) (gslt:append $path (LCons 0 LNil)) $b)))
-      ((subst $b $v) (gslt:append (gslt:sites $side (LCons none $names) (gslt:append $path (LCons 0 LNil)) $b)
-                                  (gslt:sites $side $names (gslt:append $path (LCons 1 LNil)) $v)))
-      ((coll $k $elems $rest)
-       (gslt:append (gslt:site-list $side $names $path 0 $elems)
-         (case $rest (((some $r) (LCons (site $r $side (gslt:append $path (LCons (gslt:length $elems) LNil)) $names) LNil)) (none LNil)))))
-      ($other LNil))))
-(= (gslt:site-list $side $names $path $i LNil) LNil)
-(= (gslt:site-list $side $names $path $i (LCons $p $ps))
-   (gslt:append (gslt:sites $side $names (gslt:append $path (LCons $i LNil)) $p) (gslt:site-list $side $names $path (+ $i 1) $ps)))
-(= (gslt:somes LNil) LNil)
-(= (gslt:somes (LCons $n $ns)) (LCons (some $n) (gslt:somes $ns)))
-(= (gslt:site-name (site $n $side $path $names)) $n)
-(= (gslt:first-site $name LNil) none)
-(= (gslt:first-site $name (LCons (site $n $side $path $names) $rest))
-   (if (== $n $name) (some (site $n $side $path $names)) (gslt:first-site $name $rest)))
-(= (gslt:site-names LNil) LNil)
-(= (gslt:site-names (LCons $s $ss)) (LCons (gslt:site-name $s) (gslt:site-names $ss)))
-
 ; the occurrence at an address, read by the descent of the occurrences (EquationSortInference.occurrenceAt?)
 (= (gslt:occurrence-at $terms $bound $expected $p $path)
    (case (Pt $p $path)
@@ -114,17 +87,25 @@
      (((some $name) (or (gslt:member $label $rest) (gslt:shadowed-label $rest)))
       ($other (gslt:shadowed-label $rest)))))
 
-; An implicit occurrence may reuse a whole telescope under other
-; display names. A shared, unambiguous naming can express a permutation
-; (restriction exchange). Otherwise bind by position from the outside.
+; A complete naming determines the arguments, including permutations.
+; Otherwise the outer telescope may be renamed positionally only if
+; every shared label stays at its own position. Indices run inside out.
+(= (gslt:keeps-shared-labels LNil $names $i) True)
+(= (gslt:keeps-shared-labels (LCons $d $ds) $names $i)
+   (let $same (case $d
+                (((some $name) (== (gslt:get-or (gslt:find-index $d $names 0) $i) $i))
+                 ($other True)))
+     (and $same (gslt:keeps-shared-labels $ds $names (+ $i 1)))))
 (= (gslt:implicit-arguments $deps $names)
-   (let* (($size (gslt:length $deps))
-          ($depth (gslt:length $names))
-          ($positions (if (<= $size $depth) (some (gslt:capture-spine $size $depth)) none)))
-     (if (or (gslt:shadowed-label $deps) (gslt:shadowed-label $names))
-         $positions
-         (case (gslt:arguments-from $deps 0 $names)
-           (((some $args) (some $args)) (none $positions))))))
+   (case (gslt:arguments-from $deps 0 $names)
+     (((some $args) (some $args))
+      (none
+       (let* (($size (gslt:length $deps)) ($depth (gslt:length $names)))
+         (if (and (<= $size $depth)
+                  (and (not (or (gslt:shadowed-label $deps) (gslt:shadowed-label $names)))
+                       (gslt:keeps-shared-labels $deps $names (- $depth $size))))
+             (some (gslt:capture-spine $size $depth))
+             none))))))
 (= (gslt:find-binding $name LNil) none)
 (= (gslt:find-binding $name (LCons (binding $n $ns $sorts $r) $rest)) (if (== $n $name) (some (binding $n $ns $sorts $r)) (gslt:find-binding $name $rest)))
 (= (gslt:left-bindings $terms $context $left $leftSites LNil) (some LNil))
@@ -240,7 +221,7 @@
      (((fvar $name) (LCons (spine $name $side $path $depth) LNil))
       ; At an explicit application ?f[x], the argument list already
       ; accounts for scope. Only implicit arguments are inferred here.
-      ((apply "$eval" (LCons (fvar $name) $rest))
+      ((apply invoke (LCons (fvar $name) $rest))
        (LCons (spine $name $side (gslt:append $path (LCons 0 LNil)) (if (== $side implicit) 0 $depth))
               (gslt:spine-list $side $path $depth 1 $rest)))
       ((apply $l $args) (gslt:spine-list $side $path $depth 0 $args))
@@ -384,9 +365,11 @@
 (= (gslt:declare-rewrites $lang LNil) LNil)
 (= (gslt:declare-rewrites $lang (LCons $r $rs))
    (LCons (gslt:declare-rewrite $lang $r) (gslt:declare-rewrites $lang $rs)))
-(= (gslt:with-declarations (language $n $types $terms $eqs $rws))
-   (let $grammar (language $n $types $terms LNil LNil)
-     (language $n $types $terms (gslt:declare-equations $terms $eqs) (gslt:declare-rewrites $grammar $rws))))
+(= (gslt:with-declarations $lang)
+   (case (gslt:unwrap-language $lang)
+     (((language $n $types $terms $eqs $rws)
+       (let $grammar (language $n $types $terms LNil LNil)
+         (language $n $types $terms (gslt:declare-equations $terms $eqs) (gslt:declare-rewrites $grammar $rws)))))))
 (= (gslt:uses-declared-rewrite LNil) False)
 (= (gslt:uses-declared-rewrite (LCons (rewrite $n $c $ps $l $r $spec) $rs))
    (if (== $spec none) (gslt:uses-declared-rewrite $rs) True))

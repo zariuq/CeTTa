@@ -342,12 +342,100 @@ typedef struct {
     TcCollectionKind kind;
 } CollectionFrame;
 
+/* Follow one particular occurrence through assembly. The semantic walk
+ * already found the normal form of each child. Reuse those results so
+ * display names can neither change the match nor spend proof work. */
+typedef struct {
+    const ProgramView *program;
+    const TcTermMemo *forms;
+} Assembly;
+
+static TcTerm image_of(Assembly a, TcTerm term) {
+    TcTerm found = a.forms ? tc_memo_get(a.forms, term) : 0;
+    return found ? found : term;
+}
+
+static TcSpelling assembly_names(TcTerms *, Assembly, TcTerm, TcSpelling, TcTerm);
+
+/* Select the i-th surviving copy. Flattening and splicing both preserve
+ * the order of equal occurrences. A set keeps the first such copy. */
+static bool member_names(TcTerms *terms, Assembly a, TcTerm source, TcSpelling style, TcTerm head,
+                         bool flatten, TcTerm member, uint32_t *copy, TcSpelling *out) {
+    for (uint32_t i = 1; i < width(terms, source); ++i) {
+        TcTerm raw = tc_item(terms, source, i);
+        TcSpelling child = tc_spell_child(terms, style, i);
+        bool rest = rest_term(terms, raw);
+        if (rest) {
+            raw = tc_item(terms, raw, 1);
+            child = tc_spell_child(terms, child, 1);
+        }
+        TcTerm item = image_of(a, raw);
+        if (item == member) {
+            if (!*copy) {
+                *out = assembly_names(terms, a, raw, child, item);
+                return true;
+            }
+            --*copy;
+        } else if (rest || (flatten && carrier_width(terms, item, head))) {
+            TcSpelling part = assembly_names(terms, a, raw, child, item);
+            if (member_names(terms, a, item, part, head, flatten, member, copy, out)) return true;
+        }
+    }
+    return false;
+}
+
+static TcSpelling assembly_names(TcTerms *terms, Assembly a, TcTerm from, TcSpelling style, TcTerm to) {
+    if (!style || !tc_has_binding(terms, to)) return 0;
+    if (from == to) return style;
+    uint32_t m = width(terms, from), n = width(terms, to);
+    if (!m || !n) return 0;
+    TcTerm head = tc_item(terms, from, 0);
+    const ProgramView *p = a.program;
+    const TcCollectionLaw *law = tc_collection_law(p->collection, p->collections, head);
+    bool collection = law || tc_builtin_collection_kind(terms, head) != TC_NOT_COLLECTION;
+    bool flatten = law && law->flatten;
+    if (head != tc_item(terms, to, 0)) {
+        uint32_t copy = 0;
+        TcSpelling member;
+        if (collection && member_names(terms, a, from, style, head, flatten, to, &copy, &member)) return member;
+        if (m == 2 && head == p->cancellation.outer) {
+            TcTerm child = tc_item(terms, from, 1);
+            TcSpelling inside = assembly_names(terms, a, child, tc_spell_child(terms, style, 1), image_of(a, child));
+            return tc_spell_child(terms, inside, 1);
+        }
+        return 0;
+    }
+    TcSpelling *children = calloc(n, sizeof *children);
+    if (!children) { terms->failed = true; return 0; }
+    for (uint32_t i = 1; i < n; ++i) {
+        TcTerm value = tc_item(terms, to, i);
+        if (!tc_has_binding(terms, value)) continue;
+        if (collection) {
+            uint32_t copy = 0;
+            for (uint32_t k = 1; k < i; ++k)
+                if (tc_item(terms, to, k) == value) ++copy;
+            if (member_names(terms, a, from, style, head, flatten, value, &copy, &children[i])) continue;
+        }
+        if (i < m)
+            children[i] = assembly_names(terms, a, tc_item(terms, from, i), tc_spell_child(terms, style, i), value);
+    }
+    TcSpelling answer = tc_spell_like(terms, to, style, children, n);
+    free(children);
+    return answer;
+}
+
+TcSpelling tc_view_spelling(TcTerms *terms, const ProgramView *program, TcTerm from, TcSpelling spelling, TcTerm to) {
+    return assembly_names(terms, (Assembly){program,NULL}, from, spelling, to);
+}
+
 /* Both views and values are built on the same term traversal. Matching
  * follows rigid fields of the pattern. Assembly rebuilds actual carrier
  * values after substitution and leaves all other term structure intact. */
 static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm pattern,
                        TcTerm subject, bool splice, const ProgramView *program,
-                       const TcSortEntry *opened, size_t openings, TcTerm *value, uint64_t *remaining) {
+                       const TcSortEntry *opened, size_t openings, TcTerm *value,
+                       TcSpelling *spelling, uint64_t *remaining) {
+    TcTerm original = subject;
     if (!subject) return TC_DECIDED_DECLINED;
     if (search) search->needs_formation = false;
     CollectionFrame *stack = NULL;
@@ -452,6 +540,8 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
     if (search && search->selection && status == TC_DECIDED_ADMITTED &&
         (!choices || choices + 1 != width(terms, search->selection)))
         status = TC_DECIDED_DECLINED;
+    if (status == TC_DECIDED_ADMITTED && spelling && *spelling)
+        *spelling = assembly_names(terms, (Assembly){program,&assembled}, original, *spelling, *value);
     free(assembled.slots);
     free(stack);
     free(items);
@@ -462,7 +552,7 @@ TcDecision tc_collection_next(TcTerms *terms, TcCollectionSearch *search, TcTerm
                               TcTerm subject, const ProgramView *program, const TcSortEntry *opened, size_t openings,
                               TcTerm *view, uint64_t *remaining) {
     while (!search->advance || advance(search)) {
-        TcDecision status = walk(terms, search, pattern, subject, false, program, opened, openings, view, remaining);
+        TcDecision status = walk(terms, search, pattern, subject, false, program, opened, openings, view, NULL, remaining);
         search->advance = status != TC_DECIDED_INTERRUPTED;
         if (status != TC_DECIDED_DECLINED) return status;
     }
@@ -475,12 +565,13 @@ void tc_collection_search_free(TcCollectionSearch *search) { free(search->choice
  * of 0 (stay), 1 (consume), or 2 (select and retain). */
 static TcDecision split_cut(TcTerms *terms, TcTerm subject, const TcCollectionLaw *law, uint32_t arity,
                              uint32_t start, uint32_t length, const uint8_t *actions,
-                             TcCollectionCut *cut, uint64_t *remaining) {
+                             uint32_t spelling, TcCollectionCut *cut, uint64_t *remaining) {
     if (arity - 1 > *remaining) return TC_DECIDED_INTERRUPTED;
     TcTerm *members = calloc(arity, sizeof(*members));
     TcTerm *selected = calloc(arity, sizeof(*selected));
+    TcSpelling *labels = spelling ? calloc(arity, 2 * sizeof(*labels)) : NULL;
     TcDecision status = TC_DECIDED_NO_MEMORY;
-    if (!members || !selected) goto done;
+    if (!members || !selected || (spelling && !labels)) goto done;
     members[0] = selected[0] = law->head;
     uint32_t kept = 1, size = 1;
     for (uint32_t j = 0; j < arity - 1; ++j) {
@@ -488,6 +579,11 @@ static TcDecision split_cut(TcTerms *terms, TcTerm subject, const TcCollectionLa
         --*remaining;
         unsigned action = actions ? actions[j] : (j >= start && j - start < length);
         TcTerm member = tc_item(terms, subject, j + 1);
+        if (labels) {
+            TcSpelling child = tc_spell_child(terms, spelling, j + 1);
+            if (action) labels[(size_t)arity + size] = child;
+            if (action != 1) labels[kept] = child;
+        }
         if (action) selected[size++] = member;
         if (action != 1) members[kept++] = member;
     }
@@ -498,9 +594,17 @@ static TcDecision split_cut(TcTerms *terms, TcTerm subject, const TcCollectionLa
     TcTerm after = tc_expression(terms, members + start, kept - start);
     if (part && before && after) {
         *cut = (TcCollectionCut){.head = law->head, .part = part, .before = before, .after = after};
-        status = TC_DECIDED_ADMITTED;
+        if (labels) {
+            cut->part_names = law->flatten && size == 2 ? labels[(size_t)arity + 1] :
+                              tc_spell(terms, part, NULL, 0, labels + arity, size);
+            cut->before_names = tc_spell(terms, before, NULL, 0, labels, start + 1);
+            labels[start] = 0;
+            cut->after_names = tc_spell(terms, after, NULL, 0, labels + start, kept - start);
+        }
+        status = terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_ADMITTED;
     }
 done:
+    free(labels);
     free(selected);
     free(members);
     return status;
@@ -531,7 +635,7 @@ static TcTerm cut_selection(TcTerms *terms, uint32_t members, uint32_t start, ui
 }
 
 TcDecision tc_collection_cut_next(TcTerms *terms, TcCollectionSearch *search, TcTerm subject,
-                                  const TcCollectionLaw *law, bool witness, TcCollectionCut *cut,
+                                  const TcCollectionLaw *law, bool witness, uint32_t spelling, TcCollectionCut *cut,
                                   uint64_t *remaining) {
     uint32_t arity = carrier_width(terms, subject, law->head);
     if (arity <= 1) return TC_DECIDED_DECLINED;
@@ -558,7 +662,7 @@ TcDecision tc_collection_cut_next(TcTerms *terms, TcCollectionSearch *search, Tc
             }
         }
         if (choices < search->length) search->length = choices;
-        status = split_cut(terms, subject, law, arity, (uint32_t)start, (uint32_t)length, actions, cut, remaining);
+        status = split_cut(terms, subject, law, arity, (uint32_t)start, (uint32_t)length, actions, spelling, cut, remaining);
         search->advance = status != TC_DECIDED_INTERRUPTED;
         if (status == TC_DECIDED_DECLINED) continue;
         if (status == TC_DECIDED_ADMITTED && witness) {
@@ -580,7 +684,7 @@ static bool cut_position(const TcTerms *terms, TcTerm term, uint32_t limit, uint
 }
 
 TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollectionLaw *law,
-                                TcTerm selection, TcCollectionCut *cut, uint64_t *remaining) {
+                                TcTerm selection, uint32_t spelling, TcCollectionCut *cut, uint64_t *remaining) {
     uint32_t arity = carrier_width(terms, subject, law->head), fields = width(terms, selection);
     if (arity <= 1 || !fields) return TC_DECIDED_DECLINED;
     uint32_t members = arity - 1, start = 0, length = 0;
@@ -608,7 +712,7 @@ TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollecti
             next = index + 1;
         }
     }
-    TcDecision status = split_cut(terms, subject, law, arity, start, length, actions, cut, remaining);
+    TcDecision status = split_cut(terms, subject, law, arity, start, length, actions, spelling, cut, remaining);
     free(actions);
     if (status == TC_DECIDED_ADMITTED) cut->selection = selection;
     return status;
@@ -640,5 +744,10 @@ uint8_t *tc_carrier_free_terms(const TcTerms *terms) {
 
 TcDecision tc_normalize_value(TcTerms *terms, TcTerm input, bool splice,
                               const ProgramView *program, TcTerm *value, uint64_t *remaining) {
-    return walk(terms, NULL, 0, input, splice, program, NULL, 0, value, remaining);
+    return tc_normalize_presented(terms, input, splice, program, value, NULL, remaining);
+}
+
+TcDecision tc_normalize_presented(TcTerms *terms, TcTerm input, bool splice,
+                                  const ProgramView *program, TcTerm *value, TcSpelling *spelling, uint64_t *remaining) {
+    return walk(terms, NULL, 0, input, splice, program, NULL, 0, value, spelling, remaining);
 }

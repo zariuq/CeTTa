@@ -2,183 +2,18 @@
 """Replay typed comparison certificates over the original LeanKernel calls."""
 
 import argparse
-from dataclasses import dataclass
 import json
 from pathlib import Path
-import sys
-from tempfile import NamedTemporaryFile
 
 from guest_derivations import (
-    ComputationError,
-    Free,
-    compile_source,
-    computed,
-    execute,
-    fold_table,
-    forms,
-    invoke,
-    proof_statement,
-    render,
-    sort_text,
-    write_shared,
+    ComputationError, SharedTerms, compile_source, computed, execute, forms, proof_statement,
+    render, sort_text,
 )
 from lean_declarations import HOST, MODE, PASSED, RES, count, number, sequence, truth, unquote
-
-
-EXPR = ("Expr",)
-RESULT = "Res", EXPR
-REDUCTION = "Res", ("Pair", EXPR, EXPR)
-YES = ("yes",)
-
-
-@dataclass(frozen=True)
-class Claim:
-    sort: object
-    term: tuple
-    value: tuple
-    witness: int
-
-
-class Evidence:
-    """Combine candidate fragments by their full structural keys."""
-
-    def __init__(self):
-        self.terms = []
-        self.slots = {}
-
-    def add(self, node):
-        if isinstance(node, tuple) and node[0] == "app":
-            node = "app", sys.intern(node[1]), *node[2:]
-        if node not in self.slots:
-            self.terms.append(node)
-            self.slots[node] = len(self.terms)
-        return self.slots[node]
-
-    def app(self, head, *args):
-        return self.add(("app", json.dumps(head), *args))
-
-    def obj(self, item):
-        # A diagonal cites the same proof twice. Visit each object
-        # once while its owning term is alive, then discard the map.
-        seen = {}
-
-        def visit(value):
-            key = id(value)
-            if key not in seen:
-                if isinstance(value, Free):
-                    name = self.app("Free", self.add(json.dumps(value.sort)))
-                    slot = self.app(",", name, self.add(json.dumps(value.label)))
-                else:
-                    op, *args = value
-                    slot = self.app(",", self.add(json.dumps(op)), *map(visit, args))
-                seen[key] = slot
-            return seen[key]
-
-        return visit(item)
-
-    def type(self, sort):
-        return self.obj(sort) if isinstance(sort, tuple) else self.add(json.dumps(sort))
-
-    def import_witness(self, payload):
-        """One pass over an untrusted topological table, without expansion."""
-        kind, (table, *nodes), root = payload
-        assert (kind, table) == ("shared", "terms")
-        return fold_table(nodes, root, self.add)
-
-    def imported(self, text):
-        [(head, sort, term, arrow, result, witness)] = forms(text)
-        assert (head, arrow) == ("prove", "~>")
-        ty = unquote(sort) if isinstance(sort, tuple) else json.loads(sort)
-        return Claim(ty, unquote(term), unquote(result), self.import_witness(witness))
-
-    def premise(self, claim):
-        return self.app(
-            "step", self.type(claim.sort), self.obj(claim.term), self.obj(claim.value), claim.witness
-        )
-
-    def conclusion(self, rule, sort, value, term, *premises):
-        here = self.app(",", self.app("at"))
-        children = self.app("premises", *map(self.premise, premises))
-        edge = self.app("rewrite", self.add(json.dumps(rule)), here, self.obj(value), children)
-        return Claim(sort, term, value, self.app("witness", edge))
-
-    def leaf(self, call):
-        head, k, f, gamma, *fields = call.term
-        if head == "chk.stepJ":
-            d, n, x = fields
-            result, ty, pair = call.value
-            assert call.sort == REDUCTION and result == "res.ok" and ty == REDUCTION[1]
-            assert pair[:3] == ("pr.mk", EXPR, EXPR)
-            y, t = pair[3:]
-            tag, p = "CheckedStep", ("ev.step", f, d, n)
-        else:
-            assert head == "chk.checkRes" and call.sort == RES and call.value == PASSED
-            x, y, t = fields
-            tag, p = "CheckedType", ("ev.check", f)
-        return self.conclusion(tag, "Yes", YES, ("compare", k, gamma, x, y, t, p), call)
-
-    def reverse(self, claim):
-        _, k, gamma, x, y, t, p = claim.term
-        return self.conclusion("Symmetry", "Yes", YES, ("compare", k, gamma, y, x, t, ("ev.symm", p)), claim)
-
-    def join(self, left, right):
-        _, k, gamma, x, mid, t, p = left.term
-        _, k2, gamma2, other, y, u, q = right.term
-        if (k, gamma, mid, t) != (k2, gamma2, other, u):
-            raise ValueError("the typed cut does not match")
-        return self.conclusion(
-            "Transitivity", "Yes", YES, ("compare", k, gamma, x, y, t, ("ev.trans", mid, p, q)), left, right
-        )
-
-    def chain(self, claims):
-        if not claims:
-            raise ValueError("a typed comparison needs evidence")
-        if len(claims) == 1:
-            return claims[0]
-        half = len(claims) // 2
-        return self.join(self.chain(claims[:half]), self.chain(claims[half:]))
-
-    def submit(self, binary, program, path, claim, budget, *, change=None, release=False, shared_goal=False):
-        target = claim.term if change is None else change
-        if shared_goal:
-            # Evidence may itself be an operand. Keep repeated citations
-            # shared in the claim as well as in its proof.
-            goal = self.app(
-                "prove", self.type(claim.sort), self.obj(target), self.app("~>"),
-                self.obj(claim.value), claim.witness,
-            )
-        # At a declaration boundary no later proof can cite this table.
-        # Free the construction index before writing the final receipt.
-        if release:
-            self.slots.clear()
-        # Stream the graph to the interpreter. Read back the exact
-        # submitted command only after the checker has released its copy.
-        with NamedTemporaryFile(mode="w+", encoding="utf-8", dir=path.parent, suffix=".tcalc") as source:
-            source.write(program + "\n")
-            start = source.tell()
-            if shared_goal:
-                source.write("(check-proof ")
-                write_shared(source, self.terms, goal)
-            else:
-                source.write(f"(prove {sort_text(claim.sort)} {render(target)} ~> {render(claim.value)} ")
-                write_shared(source, self.terms, claim.witness)
-            source.write(")\n")
-            if release:
-                self.terms.clear()
-            source.seek(0)
-            [reply] = invoke(binary, budget, path.name, stdin=source)
-            source.seek(start)
-            receipt = source.read()
-        expected = "checked" if change is None else "invalid-witness"
-        if not reply.startswith(f"(proof {expected} "):
-            path.with_suffix(".unverified").write_text(receipt)
-            observed = forms(reply)[0]
-            raise ComputationError(
-                "replay", observed[1], f"{path.name}: expected {expected}, received {reply}", receipt
-            )
-        path.write_text(receipt)
-        print(path.name, path.stat().st_size, "bytes", reply, flush=True)
-        return receipt
+from lean_typed_derivation import (
+    Claim, Evidence, EXPR, REDUCTION, RESULT, YES, TypedDerivation, assemble_typed, exploratory,
+    operation, same_proposition,
+)
 
 
 def call(binary, program, graph, sort, term, budget):
@@ -257,6 +92,193 @@ def controls(binary, program, work, budget):
 
     domain = checked(gamma, t, sort)
     body = checked(local, b, t)
+    # The nearest declaration is kept exactly, even for an open term.
+    outer = "lds.cons", ("ld.c", t), ("lds.cons", ("ld.c", a), gamma)
+    extended = graph.under(outer, body)
+    graph.submit(binary, program, work / "OuterContext.receipt", extended, budget)
+    changed = "lds.cons", ("ld.c", a), local
+    wrong = (*extended.term[:2], changed, *extended.term[3:])
+    graph.submit(binary, program, work / "OuterContext.refused", extended, budget, change=wrong)
+    closed = graph.under(local, domain)
+    graph.submit(binary, program, work / "OuterClosed.receipt", closed, budget)
+
+    # A conversion may have a universe only after reducing its own type.
+    # Check both beta steps and reject bypassing the second conversion.
+    types = TypedDerivation(binary, program, HOST[2], count(0), 16, budget)
+    # The same variable and type can expose different local values.
+    first, second = [sequence("lds", [("ld.l", t, v)]) for v in (a, redex)]
+    left, right = (types.step(g, b, False) for g in (first, second))
+    assert left.term[4] == a and right.term[4] == redex
+    assert types.step(first, b, False) == left
+    deeper = sequence("lds", [("ld.l", t, a), ("ld.c", t)])
+    transported = types.step(deeper, b, False)
+    assert transported.term[-1] == ("ev.outer", first, left.term[-1])
+    types.graph.submit(binary, program, work / "LocalExtended.receipt", transported, budget)
+    nearer = sequence("lds", [("ld.c", t), ("ld.l", t, a)])
+    types.graph.submit(
+        binary, program, work / "LocalExtended.refused", transported, budget,
+        change=(*transported.term[:2], nearer, *transported.term[3:]),
+    )
+    types.graph.submit(binary, program, work / "LocalValue.receipt", left, budget)
+    types.graph.submit(binary, program, work / "LocalRedex.receipt", right, budget)
+    changed = (*left.term[:2], second, *left.term[3:])
+    types.graph.submit(
+        binary, program, work / "LocalValue.refused", left, budget, change=changed
+    )
+
+    # The local value is the domain of an identity. Its substitution
+    # changes both the body and the dependent type of that body.
+    identity = "e.lam", b, b
+    immediate = "e.let", t, a, identity
+    indirect = "e.let", t, redex, identity
+    bindings = types.equal(gamma, immediate, indirect)
+    contracted = types.step(gamma, immediate, False)
+    assert bindings.term[6][0] == "ev.let" and contracted.term[6][0] == "ev.zeta"
+    assert bindings.term[5] == contracted.term[5] == ("e.pi", a, a)
+    assert contracted.term[4] == ("e.lam", a, b)
+    for label, proof in (("Let", bindings), ("Zeta", contracted)):
+        types.graph.submit(binary, program, work / f"{label}.receipt", proof, budget)
+        other = (*proof.term[:3], indirect, *proof.term[4:])
+        types.graph.submit(binary, program, work / f"{label}.refused", proof, budget, change=other)
+        disabled = ("kx", truth(False), *types.k[2:])
+        request = ("compare", disabled, *proof.term[2:])
+        types.graph.submit(
+            binary, program, work / f"{label}-disabled.refused", proof, budget, change=request
+        )
+    raw = (*contracted.term[:5], contracted.term[6][1], contracted.term[6])
+    types.graph.submit(
+        binary, program, work / "Zeta-open-type.refused", contracted, budget, change=raw
+    )
+
+    # When the head is a variable, head reduction cannot decide the
+    # comparison. Both changed inputs must still admit congruence.
+    scope = "lds.cons", ("ld.c", ("e.pi", t, ("e.pi", t, t))), gamma
+    lhs = "e.app", ("e.app", b, redex), a
+    rhs = "e.app", ("e.app", b, a), redex
+    agreement = types.equal(scope, lhs, rhs)
+    assert agreement.term[3:6] == (lhs, rhs, t)
+    types.graph.submit(binary, program, work / "OpenApplication.receipt", agreement, budget)
+    types.graph.submit(
+        binary, program, work / "OpenApplication.refused", agreement, budget,
+        change=(*agreement.term[:2], gamma, *agreement.term[3:]),
+    )
+
+    # Identity and the constant Prop agree at Prop. Asking first for
+    # their equality at an arbitrary type would create a false subgoal.
+    apply_at_prop = "e.lam", ("e.pi", t, t), ("e.app", b, a)
+    left = "e.app", apply_at_prop, ("e.lam", t, b)
+    right = "e.app", apply_at_prop, ("e.lam", t, a)
+    at_input = types.equal(gamma, left, right)
+    universal = "task.synth", local, b, a
+    assert all(term[-1] != universal for _, term in types.leaves)
+    types.graph.submit(binary, program, work / "ArgumentScope.receipt", at_input, budget)
+    wrong = (*at_input.term[:3], left[2], right[2], ("e.pi", t, t), at_input.term[6])
+    types.graph.submit(
+        binary, program, work / "ArgumentScope.refused", at_input, budget, change=wrong
+    )
+
+    # The body type mentions its parameter. Changing the argument
+    # requires transport back to the type instantiated on the left.
+    moved = types.specialize(gamma, identity, types.beta(gamma, redex))
+    assert moved.term[3:6] == (("e.lam", redex, b), ("e.lam", a, b), ("e.pi", redex, redex))
+    types.graph.submit(binary, program, work / "DependentArgument.receipt", moved, budget)
+    wrong = (*moved.term[:5], ("e.pi", a, a), moved.term[6])
+    types.graph.submit(
+        binary, program, work / "DependentArgument.refused", moved, budget, change=wrong
+    )
+
+    # An outer search currently occupies a domain needed by a nested
+    # product. Repeating the same attempt stays pending. Releasing that
+    # domain must wake the enclosing comparison through its inner product.
+    waiting = TypedDerivation(binary, program, HOST[2], count(0), 1, budget)
+    obstacle = gamma, a, a
+    nested = "e.pi", ("e.pi", a, a), t
+    goal = gamma, nested, nested
+    waiting.active.add(obstacle)
+    for _ in range(3):
+        try:
+            waiting.equal(*goal)
+        except ComputationError as reason:
+            assert (reason.stage, reason.verdict) == ("typed-proposal", "pending")
+        else:
+            raise AssertionError("an occupied nested domain supplied its own proof")
+    assert obstacle in waiting.suspended["active", goal][0]["active"]
+    waiting.active.remove(obstacle)
+    ready = waiting.equal(*goal)
+    waiting.graph.submit(binary, program, work / "Resumed.receipt", ready, budget)
+    waiting.graph.submit(
+        binary, program, work / "Resumed.refused", ready, budget,
+        change=(*ready.term[:5], a, ready.term[6]),
+    )
+
+    # A head comparison can depend on that same unavailable subproof.
+    # Its reduction must wake too, including when a repeated child was
+    # already suspended rather than queried again.
+    heads = TypedDerivation(binary, program, HOST[2], count(0), 1, budget)
+    kind = "e.sort", ("lv.imax", ("lv.imax", t[1], t[1]), u)
+    call_site = gamma, ("e.app", ("e.lam", kind, b), nested), False
+    heads.active.add(obstacle)
+    for _ in range(3):
+        try:
+            heads.step(*call_site)
+        except ComputationError as reason:
+            assert (reason.stage, reason.verdict) == ("typed-proposal", "pending")
+        else:
+            raise AssertionError("a redex consumed an unavailable proof")
+    assert obstacle in heads.suspended["stepping", call_site][0]["active"]
+    heads.active.remove(obstacle)
+    ready = heads.step(*call_site)
+    assert ready.term[4] == nested
+    heads.graph.submit(binary, program, work / "ResumedHead.receipt", ready, budget)
+    heads.graph.submit(
+        binary, program, work / "ResumedHead.refused", ready, budget,
+        change=(*ready.term[:4], a, *ready.term[5:]),
+    )
+
+    beta_type = types.beta(gamma, ("e.app", ("e.lam", t, t), a))
+    beta_sort = types.beta(gamma, ("e.app", ("e.lam", t, sort), a))
+    aliased = types.convert(types.graph.reverse(beta_type), types.graph.reverse(beta_sort))
+    original = types.equal(gamma, a, a)
+    nested = types.convert(original, aliased)
+    types.graph.submit(binary, program, work / "Universe.receipt", nested, budget)
+    shortcut = types.compare(
+        "Conversion", gamma, a, a, beta_type.term[3],
+        ("ev.cast", t, u, aliased.term[6], original.term[6]), aliased, original,
+    )
+    types.graph.submit(
+        binary, program, work / "Universe.refused", shortcut, budget, change=shortcut.term
+    )
+    # Only the right side exposes a binder after reduction. Literal
+    # comparison of the exposed domains would miss both equalities.
+    for label, left, hidden in (
+        ("Product", ("e.pi", a, a), ("e.pi", b, ("e.bvar", count(1)))),
+        ("Lambda", ("e.lam", a, b), ("e.lam", b, b)),
+    ):
+        right = "e.app", ("e.lam", t, hidden), redex
+        alias = types.common_reduct(gamma, left, right)
+        types.graph.submit(binary, program, work / f"{label}AfterBeta.receipt", alias, budget)
+        other = (*alias.term[:4], b, *alias.term[5:])
+        types.graph.submit(
+            binary, program, work / f"{label}AfterBeta.refused", alias, budget, change=other
+        )
+
+    # Standalone type inference compares argument domains syntactically.
+    # An application whose argument needs beta conversion still checks.
+    ident = "e.lam", a, b
+    arrow = "e.pi", a, a
+    ctx = "lds.cons", ("ld.c", redex), gamma
+    subject = "e.app", ident, b
+    for label, operation_name, category, context, expression, expected in (
+        ("Inferred", "chk.infer", ("Opt", EXPR), gamma, ident, ("opt.some", EXPR, arrow)),
+        ("UniverseOf", "chk.inferSort", ("Res", ("Level",)), gamma, a, ("res.ok", ("Level",), t[1])),
+        ("NeedsConversion", "chk.infer", ("Opt", EXPR), ctx, subject, ("opt.none", EXPR)),
+    ):
+        answer = types.ask(category, operation_name, types.k, g, context, expression)
+        assert answer.value == expected
+        types.graph.submit(binary, program, work / f"{label}.receipt", answer, budget)
+    converted = types.cast(types.equal(ctx, subject, subject), a)
+    types.graph.submit(binary, program, work / "AfterConversion.receipt", converted, budget)
+
     pi = "e.pi", t, t
     lam = redex[1]
 
@@ -289,14 +311,15 @@ def controls(binary, program, work, budget):
     )
     reflexive("Conversion", redex, t, ("ev.cast", t, u, domain.term[6], app.term[6]), domain, app)
 
-    # Sharing the entire claim also shares the evidence in its type
-    # comparison. Expanding it as a tree would make 2^80 copies.
+    # Each cut cites its predecessor twice. Retain the same terms even
+    # when the chain exceeds the host language's usual recursion depth.
+    depth = 1280
     repeated = app
-    for _ in range(80):
+    for _ in range(depth):
         repeated = graph.join(repeated, repeated)
     packed = graph.submit(binary, program, work / "Shared.receipt", repeated, budget, shared_goal=True)
     evidence = proof_statement(packed)[2][-1]
-    for _ in range(80):
+    for _ in range(depth):
         assert evidence[0] == '"ev.trans"' and evidence[2] is evidence[3]
         evidence = evidence[2]
     assert evidence[0] == '"ev.app"'
@@ -304,6 +327,131 @@ def controls(binary, program, work, budget):
         binary, program, work / "Shared.refused", repeated, budget,
         change=(*repeated.term[:5], a, repeated.term[6]), shared_goal=True,
     )
+
+    # Reuse a proof from a different table, twice. The surrounding
+    # inference rechecks the nested derivation, even at this depth.
+    host_app = types.application(gamma, redex, redex)
+    for _ in range(depth):
+        host_app = types.graph.join(host_app, host_app)
+    host_app = types.graph.join(host_app, types.beta(gamma, redex))
+    proposal = types.graph.submit(
+        binary, program, work / "HostShared.receipt", host_app, budget, shared_goal=True
+    )
+    reuse = TypedDerivation(binary, program, HOST[2], count(0), 16, budget)
+    cut = reuse.cite(program, proposal)
+    assert reuse.equal(gamma, redex, a) is cut
+    reverse = reuse.equal(gamma, a, redex)
+    assert reverse.term[6] == ("ev.symm", cut.term[6])
+    assert reuse.step(gamma, redex, False) is cut
+    raised = reuse.step(local, redex, False)
+    assert raised.term[6] == ("ev.outer", gamma, cut.term[6])
+    via = reuse.graph.join(cut, reverse)
+    replayed = reuse.graph.submit(
+        binary, program, work / "Cited.receipt", via, budget
+    )
+    assert len(SharedTerms(replayed)) - len(SharedTerms(proposal)) < 20
+    later = program + '\n(relation-table "quot-init" (sorts "Bool") (tuple ("bool.t")))\n'
+    for action in (
+        lambda: reuse.cite(later, proposal),
+        lambda: graph.obj(cut.term[-1]),
+        lambda: reuse.cite(program, packed),
+    ):
+        try:
+            action()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a comparison crossed its theory, table or setting")
+    broken = proposal.replace('"Application"', '"Conversion"', 1)
+    assert broken != proposal
+    invalid = TypedDerivation(binary, program, HOST[2], count(0), 16, budget)
+    cited = invalid.cite(program, broken)
+    forged = invalid.graph.join(cited, invalid.equal(gamma, a, redex))
+    invalid.graph.submit(
+        binary, program, work / "Cited.refused", forged, budget, change=forged.term
+    )
+
+    # A previous proposal never supplies an answer on its own. The
+    # receiving checker replays it, and searches again on a miss.
+    from tempfile import TemporaryDirectory
+    import zlib
+
+    with TemporaryDirectory(dir=work) as temp:
+        path = Path(temp)
+        saved = path / "first.calls"
+        query = "num.le", f, g
+        initial = TypedDerivation(binary, program, HOST[2], count(0), 16, budget)
+        with initial.saved_calls(saved, saved):
+            assert initial.ask("Bool", *query).value == truth(True)
+        resumed = TypedDerivation(binary, program, HOST[2], count(0), 16, budget)
+        with resumed.saved_calls(path / "second.calls", saved):
+            assert resumed.ask("Bool", *query).value == truth(True)
+            assert resumed.ask("Bool", "num.le", g, f).value == truth(False)
+            assert resumed.resumed == 1
+        changed = TypedDerivation(binary, program, HOST[2], count(0), 16, budget)
+        with changed.saved_calls(saved, saved):
+            db = changed.calls[0]
+            [raw] = db.execute("SELECT proposal FROM calls").fetchone()
+            text = zlib.decompress(raw)
+            wrong = text.replace(b'"bool.t"', b'"bool.f"', 1)
+            assert text != wrong
+            db.execute("UPDATE calls SET proposal = ?", (zlib.compress(wrong),))
+            assert changed.ask("Bool", *query).value == truth(True)
+            assert changed.resumed == 0
+        fresh = TypedDerivation(binary, later, HOST[2], count(0), 16, budget)
+        with fresh.saved_calls(path / "third.calls", saved):
+            assert fresh.ask("Bool", *query).value == truth(True)
+            assert fresh.resumed == 0
+
+        # Drafts retain references until the complete proof is ready.
+        # Discarded branches need no proof bytes. A selected call must
+        # keep its exact fragment, and replay checks the fragment itself.
+        draft = TypedDerivation(binary, program, HOST[2], count(0), 16, budget)
+        journal = path / "draft.calls"
+        with draft.saved_calls(journal, saved, draft=True):
+            claim = draft.ask("Bool", *query)
+            assert draft.resumed == 1
+            db = draft.calls[0]
+            witness = draft.graph.assemble(claim.witness, db)
+            proposed = Claim(claim.sort, claim.term, claim.value, witness)
+            draft.graph.submit(binary, program, work / "Assembled.receipt", proposed, budget)
+            db.execute("UPDATE calls SET proposal = ?", (zlib.compress(wrong),))
+            try:
+                draft.graph.assemble(claim.witness, db)
+            except ValueError as error:
+                assert "changed during assembly" in str(error)
+            else:
+                raise AssertionError("an earlier reference silently changed its proof")
+
+            # The edited request is not used by this proof. Both
+            # occurrences of the comparison have to be restored.
+            cited = draft.cite(program, proposal)
+            joined = draft.graph.join(cited, draft.graph.reverse(cited))
+            draft.graph.store_draft(joined, db, program)
+
+        resumed_file = path / "draft.proposal"
+        try:
+            assemble_typed(resumed_file, later)
+        except ValueError as error:
+            assert "no complete draft" in str(error)
+        else:
+            raise AssertionError("a draft was restored under a different theory")
+        assemble_typed(resumed_file, program)
+        restored = resumed_file.read_text()
+        assert same_proposition(restored, replayed)
+        [reply] = execute(binary, program, restored, budget)
+        assert reply.startswith("(proof checked "), reply
+        (work / "Restored.receipt").write_text(restored)
+
+        edited = TypedDerivation(binary, program, HOST[2], count(0), 16, budget)
+        with edited.saved_calls(path / "other.calls", journal, draft=True):
+            claim = edited.ask("Bool", *query)
+            assert edited.resumed == 1 and claim.value == truth(False)
+            witness = edited.graph.assemble(claim.witness, edited.calls[0])
+            invalid = Claim(claim.sort, claim.term, claim.value, witness)
+            edited.graph.submit(
+                binary, program, work / "Assembled.refused", invalid, budget, change=claim.term
+            )
 
     # Two distinct variables are equal at a proposition. Changing the
     # type to a universe invalidates that same proof of irrelevance.
@@ -339,6 +487,73 @@ def controls(binary, program, work, budget):
     ):
         graph.submit(binary, state, work / f"{name}.refused", citation, budget, change=request)
 
+    # The same identity can unfold at its constant or use an equation at
+    # its whole application. The argument here is bound at the call site.
+    from lean_declarations import Environment
+
+    signature, identity = ("e.pi", t, t), ("e.lam", t, b)
+    constant = "e.const", c, ("lvs.nil",)
+    use = "e.app", constant, b
+    law = "eqn.mk", count(0), ("e.lam", t, use), identity, signature, truth(False)
+    env = Environment()
+    env.install(("ci.defnInfo", c, count(0), signature, identity, ("safety.safe",)))
+    unsafe = (*law[:-1], truth(True))
+    for label, equations in (("Unfold", []), ("Equation", [unsafe, law])):
+        env.equations[c] = equations
+        theory = program + "\n" + env.tables({"keys": []})
+        run = TypedDerivation(binary, theory, HOST[2], count(0), 16, budget)
+        path = run.spine_step(local, use)
+        expected = "compare", run.k, local, use, ("e.app", identity, b), t
+        assert path and path.term[:6] == expected
+        direct = run.graph.leaf(
+            run.ask(REDUCTION, "chk.stepJ", run.k, number(16), local, truth(True), truth(False), use)
+        )
+        assert direct.term[:6] == expected
+        run.graph.submit(binary, theory, work / f"{label}.receipt", path, budget)
+        run.graph.submit(binary, theory, work / f"{label}Direct.receipt", direct, budget)
+        shifted = (*path.term[:4], ("e.app", identity, a), *path.term[5:])
+        run.graph.submit(binary, theory, work / f"{label}.refused", path, budget, change=shifted)
+
+    # Two distinct proofs with the same endpoints. The direct step unfolds
+    # the function. Reducing the argument first enables the stated equation.
+    at_prop = "e.app", constant, a
+    subject = "e.app", constant, redex
+    case = "eqn.mk", count(0), at_prop, a, t, truth(False)
+    env.equations[c] = [case]
+    theory = program + "\n" + env.tables({"keys": []})
+    run = TypedDerivation(binary, theory, HOST[2], count(0), 16, budget)
+    direct = run.graph.leaf(
+        run.ask(REDUCTION, "chk.stepJ", run.k, number(16), local, truth(True), truth(False), subject)
+    )
+    major = run.spine_step(local, subject)
+    assert direct.term[4] == ("e.app", identity, redex) and major.term[4] == at_prop
+    left = run.graph.chain([direct, run.beta(local, direct.term[4]), run.beta(local, redex)])
+    right = run.graph.join(major, run.spine_step(local, at_prop))
+    assert left.term[:6] == right.term[:6] == ("compare", run.k, local, subject, a, t)
+    assert left.term[6] != right.term[6]
+    for label, proof in (("FunctionFirst", left), ("ArgumentFirst", right)):
+        run.graph.submit(binary, theory, work / f"{label}.receipt", proof, budget)
+    changed = (*right.term[:4], t, *right.term[5:])
+    run.graph.submit(binary, theory, work / "ArgumentFirst.refused", right, budget, change=changed)
+
+
+def check_equal_sums(run, add, nat, work, budget):
+    """The two sums agree even though neither pair of arguments does."""
+    ctx = ("lds.nil",)
+    zero, one, two = (("e.nat", number(i)) for i in range(3))
+    left = "e.app", ("e.app", add, one), one
+    right = "e.app", ("e.app", add, two), zero
+    proof = run.equal(ctx, left, right)
+    assert proof.term[3:6] == (left, right, nat)
+    unequal = "task.synth", ctx, one, two
+    assert all(term[-1] != unequal for _, term in run.leaves)
+    run.graph.submit(run.binary, run.program, work / "same-sum.receipt", proof, budget)
+    changed = "e.app", ("e.app", add, two), one
+    run.graph.submit(
+        run.binary, run.program, work / "same-sum.refused", proof, budget,
+        change=(*proof.term[:4], changed, *proof.term[5:]),
+    )
+
 
 def replay_comparison(binary, program, path, expected, budget):
     """A stored certificate has to prove this comparison in the current theory."""
@@ -357,8 +572,6 @@ def replay_comparison(binary, program, path, expected, budget):
 def arithmetic(binary, program, environment, candidates, work, budget, families, names=None):
     """Check all the requested operations in one immutable, arithmetic-free prelude."""
     from lean_literal_claims import decode
-    from lean_typed_derivation import TypedDerivation, exploratory, operation
-
     families.report(work)
     source = environment.read_text()
     base = [line for line in source.splitlines() if not line.startswith("(relation-table")]
@@ -406,6 +619,12 @@ def arithmetic(binary, program, environment, candidates, work, budget, families,
             replay_comparison(binary, program, path, expected, budget)
             continue
 
+        # A step can synthesize a convertible type, particularly after a
+        # dependent beta reduction. Keep its explicit conversion in this graph.
+        run = TypedDerivation(binary, program, HOST[2], count(0), 32, 2400000)
+        assert k == run.k
+        run.graph = graph
+
         def segment(start, stop, side):
             part = []
             seen = set()
@@ -416,9 +635,6 @@ def arithmetic(binary, program, environment, candidates, work, budget, families,
                 # Compare the arguments as soon as the same operation has
                 # appeared at both heads. Fully unfolding it can hide the join.
                 if operation(start) and operation(start) == operation(stop):
-                    run = TypedDerivation(binary, program, HOST[2], count(0), 32, 2400000)
-                    assert k == run.k
-                    run.graph = graph
                     try:
                         connection = run.cast(run.application(context, start, stop), ty)
                     except ComputationError as reason:
@@ -448,8 +664,7 @@ def arithmetic(binary, program, environment, candidates, work, budget, families,
                     text = f"(prove {sort_text(REDUCTION)} {render(task)} ~> {value} {proof})"
                     file.write_text(text + "\n")
                     result = graph.imported(text)
-                edge = graph.leaf(result)
-                assert edge.term[5] == ty
+                edge = run.cast(graph.leaf(result), ty)
                 part.append(edge)
                 start = edge.term[4]
                 print(label, side, len(part), len(graph.terms), "shared operands and citations", flush=True)
@@ -466,12 +681,29 @@ def arithmetic(binary, program, environment, candidates, work, budget, families,
     # The operation list changes only after every premise has checked.
     actions = [("op." + op["constant"][1],) for op in families.operations]
     active = (*k[:5], sequence("ops", actions), *k[6:])
+    typed = TypedDerivation(binary, program, active[5], count(0), 16, 500_000)
+    assert typed.k == active
+    two = "e.nat", number(2)
+    hidden = "e.app", ("e.lam", nat, ("e.bvar", count(0))), two
     for op in families.operations:
         symbol = op["constant"][1]
         operator = expression(["const", op["constant"]])
         ty = expression(["const", op["result"]])
+        # The operation acts only after the argument has become a literal.
+        application = "e.app", ("e.app", operator, hidden), two
+        exposed = typed.step(("lds.nil",), application, False)
+        assert exposed.term[4] == ("e.app", ("e.app", operator, two), two)
+        result = typed.step(("lds.nil",), exposed.term[4], False)
+        assert result.term[4:6] == (expression(op["sample"]), ty)
+        proof = typed.graph.join(exposed, result)
+        typed.graph.submit(binary, program, work / f"{symbol}-input.receipt", proof, budget)
+        typed.graph.submit(
+            binary, program, work / f"{symbol}-input.refused", proof, budget,
+            change=("compare", k, *proof.term[2:]),
+        )
         examples = [(2, 2, op["sample"])]
         if symbol == "add":
+            check_equal_sums(typed, operator, ty, work, budget)
             examples.append((21, 34, ["nat", 55]))
         if symbol == "mul":
             examples += [(2, 21, ["nat", 42]), (3, 4, ["nat", 12])]

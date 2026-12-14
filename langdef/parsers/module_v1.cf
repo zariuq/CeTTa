@@ -257,6 +257,15 @@ JTelescope . JudgmentRow ::= Ident "[" [OperationParam] "]" ";" ;
 JTelescopeOutputs . JudgmentRow ::= Ident "[" [OperationParam] "]" "->" "[" [OperationParam] "]" ";" ;
 terminator JudgmentRow "" ;
 
+-- Infix spellings are local to one Inferences block. They precede its rules.
+-- The two shapes are independent. Symbols carry no built-in proof rules.
+-- Example: eq ::= _ ≡ _ : _;  lookup ::= _ ∈ _;
+IBinary . InferenceRow ::= Ident "::=" "_" JudgmentSign "_" ";" ;
+IAscribed . InferenceRow ::= Ident "::=" "_" JudgmentSign "_" ":" "_" ";" ;
+JEquivalent . JudgmentSign ::= "≡" ;
+JApprox . JudgmentSign ::= "≈" ;
+JMember . JudgmentSign ::= "∈" ;
+JLiteral . JudgmentSign ::= String ;
 IConclusion . InferenceRow ::= Ident "." [Binding] "|-" JudgmentCall ";" ;
 IConclusionPoly . InferenceRow ::= Ident "[" [Ident] "]" "." [Binding] "|-" JudgmentCall ";" ;
 IConditional . InferenceRow ::= Ident "." [Binding] "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
@@ -265,8 +274,13 @@ ITelescopeConclusion . InferenceRow ::= Ident "[" [OperationParam] "]" "|-" Judg
 ITelescopeConditional . InferenceRow ::= Ident "[" [OperationParam] "]" "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
 terminator InferenceRow "" ;
 JApply . JudgmentCall ::= Ident "(" [CallArg] ")" ;
+JBinary . JudgmentCall ::= Pattern JudgmentSign Pattern ;
+JAscribed . JudgmentCall ::= Pattern JudgmentSign Pattern ":" Pattern ;
 JPCall . JudgmentPremise ::= JudgmentCall ;
 JPFresh . JudgmentPremise ::= Ident Ident ":" TypeExpr "in" "{" [JudgmentPremise] "}" ;
+-- Expand to JPFresh around JPWith before resolving names. The fresh
+-- variable scopes over both the assumed judgment and the body.
+JPFreshWith . JudgmentPremise ::= Ident Ident ":" TypeExpr Ident JudgmentCall "in" "{" [JudgmentPremise] "}" ;
 JPWith . JudgmentPremise ::= Ident JudgmentCall "in" "{" [JudgmentPremise] "}" ;
 JPEquation . JudgmentPremise ::= "[" TypeExpr "]" Pattern "==" Pattern ;
 JPApart . JudgmentPremise ::= "[" TypeExpr "]" Pattern "/=" Pattern ;

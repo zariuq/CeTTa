@@ -784,7 +784,31 @@ First twice, First and Second in either order, or Second twice. Equal
 choices in the same layer can share their proof node. An open sequent
 accepts the same option. Rank N bounds the height of the inference tree
 and the number of grammar positions offered per missing operand. A leaf
-has height one. Explicit suggestions are additional.
+has height one. Explicit suggestions are additional. In a computed premise
+the same rank bounds the number of proper steps, the length of each
+conversion between them, and the height of nested rule applications.
+A rule contributes one level above its deepest premise. For example, a
+leaf and a recursive rule with two uses of the same request give one,
+two and five proofs at heights one, two and three. The count is independent
+of when each request runs or pauses.
+Ordinary inline proof checks can stop after finding a witness. An explicit
+rank asks for all choices within those bounds, subject to the work available.
+
+The rank applies during search in both directions. Consider
+
+```
+(mode visit (in $x))
+(infer Next (visit (S $x)) --- (visit $x))
+(infer Done --- (visit (S Z)))
+(derive (visit Z) (proofs 2))
+```
+
+Even though the requests `Z`, `(S Z)`, `(S (S Z))` and so on continue
+forever, the second request already gives the child of a two-level proof.
+Conversely a rule can keep giving larger answers to one question. At height
+two only a leaf can serve as a child. If a shorter route to a shared question
+or a shorter proof of a shared answer appears later, the waiting parent
+can use it. A negative premise still needs an exhaustive check.
 
 The `proofs` summary distinguishes a saturated family (`complete`), a
 finite prefix with possible further proofs (`pending`) and a work cut
@@ -2501,9 +2525,10 @@ are read and carried by no clause, as `clausesOf` reads neither.
 **Indexed families.** An `Inductives` block declares families
 `F parameters (P : T, ...) indices (I : U, ...) : Type { C (field : V, ...) : R; ... }`, read as
 `InductiveSyntax` reads them, and a family's sorts carry their parameters and indices as data. A type
-in a telescope is quoted as a pattern (`AppendSource.quoteDeclaration`): a name of the telescope is a
-variable, any other name the nullary application of that name, an application appends its argument;
-an arrow has no quotation, and a declaration with one is refused. `F` is a constructor of the sort
+in a telescope is quoted as a pattern. A name of the telescope is a variable, any other name is a
+nullary application, and an application appends its argument. Arrows retain both endpoint sorts.
+A dependent product also binds its parameter in the result. Reading a constructor signature does
+not certify positivity or supply an induction principle. `F` is a constructor of the sort
 `Type` whose arguments are its parameters and indices, and each `C` a constructor of `F` whose
 arguments are `F`'s parameters, as a term writes them (`(Cons A n a xs)`), then its fields; each keeps
 its telescope, the type of every argument and the sort of its result over the names before it. A
@@ -2613,6 +2638,12 @@ as a triple asks them, at the names the left side binds (`exchange_beside_rest`,
 `exchange_with_premise`). Written with
 anonymous binders, the exchange is the capture convention and relates a process only to itself
 (`pi_capture_exchange`).
+
+When the names do not specify a complete map, a positional renaming is
+possible if each shared name keeps its slot and neither list repeats a
+name. Thus `x y` can become `a b` or `x z`. Using `y z` would move `y`
+and leave the other dependency unknown. The same check applies to
+premises. Anonymous slots introduced by eta expansion remain positional.
 
 A forward rewrite can also permute its binders. In `PermutingRule.module`,
 `Start(Nu(^x.Nu(^y.p))) ~> Result(Nu(^y.Nu(^x.p)))` sends the body
@@ -3008,8 +3039,8 @@ rule, such as a presentation, has no step program, and this is its translation
 ### Refused, with the reason
 
 What the reader refuses keeps its reason: a module that does not parse (the format's grammar does
-not have it); an inductive declaration with an arrow in a telescope, or a telescope that repeats a
-name or names a family or constructor of its block; what elaboration refuses (an unknown name or
+not have it); a telescope that repeats a name or shadows a family or constructor
+of its block; what elaboration refuses (an unknown name or
 theory, an argument that is no instance of its parameter's theory, declarations that collide, a
 replacement that cannot map the arguments, changes typing, or adds a law, an export renaming a sort
 the theory lacks, an import of a module file found nowhere, a library read with no theory named); and
@@ -3095,7 +3126,7 @@ The process calculi and lambda modules are MeTTapedia's (`Rho`, `CCS`, `Pi`, `Am
 | `rho_new_*` | ρ with `new` backed by allocation: the new name stays private until disclosed, then COMM fires on it |
 | `choice_from_instance`, `choice_from_supply`, `choice_instantiation` | choices a converse leaves open, from the instance and from the supply, and a let read backwards |
 | `unbound_name`, `relation_named_demand`, `relation_named_stage`, `reach_edges` | the modules of the reading by calls, read by steps: a name nothing binds, relations named like the reading's atoms, a relation with a cycle |
-| `refused_*` | each refusal: an import found nowhere, an export of a renamed sort used under its old name, two instances joined, an argument that lacks a declaration of its parameter's theory, an inductive declaration with an arrow, a shadowing telescope, a library read with no theory named, a variable at two sorts or at none, each class of the compiler |
+| `refused_*` | each refusal: an import found nowhere, an export of a renamed sort used under its old name, two instances joined, an argument that lacks a declaration of its parameter's theory, a repeated field name, a shadowing telescope, a library read with no theory named, a variable at two sorts or at none, each class of the compiler |
 
 `tests/tcalc/modules/gslt_census.sh CETTA WORK DIR...`, run by hand, compiles every `.module` under
 the directories and runs it once: per module the program compiled, with its count of rules, and a

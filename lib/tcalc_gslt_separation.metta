@@ -18,7 +18,7 @@
            (case (gslt:compile-probe-stage $stage $library)
              (((Ok $source)
                (case (gslt:checked-arrow $source $dest $written $library $profile)
-                 (((Ok $map $judgments $target)
+                 (((Ok $map $target)
                    (sep:compile $rest (sep:add $target (sep:add $source $stages))
                      (LCons (Bridge $stage $dest $map) $edges) $library $profile))
                   ($bad $bad))))

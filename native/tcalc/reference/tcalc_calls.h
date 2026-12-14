@@ -102,6 +102,27 @@ typedef enum {
   TC_PRODUCER_EXHAUSTED
 } tc_producer_status;
 
+typedef struct tc_producer_table tc_producer_table;
+
+/* The local names of a producer's question extend the caller's context
+ * by declarations only. No new judgment is assumed by opening a name. */
+#define TC_CALL_BINDING UINT32_MAX
+
+typedef struct {
+  tr_term output;
+  size_t citation;
+} tc_table_reply;
+
+/* A read obtains the current finite prefix and subscribes the producer
+ * to later replies. The prefix is borrowed for this turn. A new prefix
+ * starts a fresh traversal alongside the unfinished ones. */
+tr_term tc_producer_name(const tc_producer_table *table, uint32_t index);
+bool tc_producer_read(tc_producer_table *table, uint32_t judgment, tr_term input,
+                      const tr_term *sorts, uint32_t nsorts,
+                      const tc_table_reply **answers, size_t *count);
+/* Cite each use, including repeated uses, in premise order. */
+bool tc_producer_cite(tc_producer_table *table, size_t citation);
+
 typedef struct {
   const tr_state *snapshot;
   tr_term input;
@@ -109,6 +130,10 @@ typedef struct {
   size_t ncontext;
   const tr_firing_ext *authority;
   bool derivations;
+  /* Zero asks for an ordinary reply. A positive rank asks the
+   * producer to keep alternatives through that finite depth. */
+  size_t proof_rank;
+  tc_producer_table *table;  /* non-null for a producer with declared calls */
 } tc_producer_request;
 
 typedef struct {
@@ -124,6 +149,10 @@ typedef struct {
   tc_producer_answer (*next)(const tc_producer_request *, void **cursor, size_t *work, void *data);
   void (*close)(void *cursor);
   void *data;
+  /* The judgments this producer may ask. They participate in the
+   * same stratification test as premises written in an inference. */
+  const uint32_t *calls;
+  size_t ncalls;
 } tc_call_producer;
 
 typedef struct {
@@ -172,6 +201,14 @@ typedef struct {
  * TC_CALL_ASSUMED. Every answer records the context its call ran in. */
 #define TC_CALL_ASSUMED SIZE_MAX
 
+/* A persistent read from a collection value. The position is zero-based
+ * in the carrier's member order. Store occurrence IDs use `reads`. */
+typedef struct {
+  size_t goal;
+  tr_term collection, member;
+  uint32_t position;
+} tc_call_member_read;
+
 /* A premise use carries the declarations opened on the way to its parent
  * receipt. The parent slot is zero-based in the ordered `parents` array.
  * Declarations are outermost first. Matching resets leave this lexical
@@ -180,6 +217,9 @@ typedef struct {
   size_t parent;
   const tc_assumption *declarations;
   size_t ndecls;
+  /* An EACH premise also binds its member locally. The iteration is
+   * absent (member = TR_NONE) on an ordinary scoped premise. */
+  tc_call_member_read iteration;
 } tc_call_scope_use;
 
 /* A consumed provider return, paired with the witness at the same
@@ -196,14 +236,6 @@ typedef struct {
   const tc_assumption *context;
   size_t ncontext;
 } tc_call_absence;
-
-/* A persistent read from a collection value. The position is zero-based
- * in the carrier's member order. Store occurrence IDs use `reads`. */
-typedef struct {
-  size_t goal;
-  tr_term collection, member;
-  uint32_t position;
-} tc_call_member_read;
 
 /* A selected value of a formal, before opening the rule's local
  * binders. It is an operand to check, never a proof of a premise. */
@@ -244,6 +276,18 @@ typedef struct {
   tc_call_binding *bindings;
   size_t nbindings;
 } tc_call_evidence;
+
+/* A read-only view of one derivation, borrowing the current report.
+ * Each child is reached by its occurrence in the ordered premise list.
+ * A producer's view expires at the end of its turn. Inspecting a view
+ * never cites a premise or advances the request. */
+typedef struct {
+  const tc_call_evidence *node;
+  size_t position;
+} tc_proof_view;
+
+tc_proof_view tc_producer_proof(const tc_producer_table *table, size_t citation);
+tc_proof_view tc_proof_child(tc_proof_view proof, size_t port);
 
 /* Check a computed node against its actual declared relation and sequent. */
 typedef tr_verdict (*tc_check_computation)(const tc_call_evidence *, size_t *work, void *data);
@@ -400,8 +444,10 @@ typedef struct {
   /* Observe each root inference, while recursive callers still table
    * the resulting sequent and its requirements. */
   bool derivations;
-  /* With a positive rank, keep the first rank slots of each term
-   * stream even after finding an answer. Hints are additional. */
+  /* A positive rank keeps the first rank slots of each term stream.
+   * Hints are additional. For derivations it also bounds the depth of
+   * new questions and the height of answers supplied to their callers.
+   * A boundary that may hide further proofs leaves search pending. */
   size_t rank;
 } tc_query_candidates;
 

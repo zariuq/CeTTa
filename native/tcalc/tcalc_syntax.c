@@ -85,7 +85,7 @@ bool tc_internal_from_name(const char *name, size_t length, TcInternalPolicy *ou
  * The text is read once into a tree of forms; a form is a word (symbol,
  * integer, string, variable) or a list of forms. */
 
-typedef enum { F_SYMBOL, F_INTEGER, F_BIG_INTEGER, F_STRING, F_VARIABLE, F_LIST } FormKind;
+typedef enum { F_SYMBOL, F_INTEGER, F_BIG_INTEGER, F_STRING, F_VARIABLE, F_LIST, F_SHARED_TERM } FormKind;
 
 typedef struct {
     FormKind kind;
@@ -103,6 +103,7 @@ typedef struct {
     uint32_t *item; size_t items, item_cap;
     char *bytes; size_t bytes_len, bytes_cap;   /* unescaped string contents */
     TcSyntaxError *error;
+    TcTerms *terms;
     const Form *binder;
     bool compare_rules;
 } Reader;
@@ -140,8 +141,366 @@ static bool is_delimiter(int c) {
            c == ';' || c == '"';
 }
 
+static const Form *form_at(const Reader *r, uint32_t i);
+static const char *word_text(const Reader *r, const Form *f);
+static bool is_word(const Reader *r, const Form *f, const char *word);
+
+enum { SHARED_USED = 1u, SHARED_HAS_NAME = 2u, SHARED_HAS_TEXT = 4u };
+
+typedef struct {
+    TcTerm term;
+    uint16_t loose;
+    uint8_t flags;
+} SharedCell;
+
+static bool shared_word(Reader *r, const char **start, size_t *length) {
+    skip_space(r);
+    int c = peek(r);
+    if (is_delimiter(c)) return false;
+    size_t begin = r->at;
+    while (!is_delimiter(peek(r))) advance(r);
+    *start = r->text + begin;
+    *length = r->at - begin;
+    return true;
+}
+
+static bool shared_string(Reader *r, char **buf, size_t *cap, size_t *length) {
+    size_t line = r->line, column = r->column;
+    if (peek(r) != '"') return false;
+    advance(r);
+    size_t len = 0;
+    for (;;) {
+        int d = peek(r);
+        if (d == -1) return fail(r, line, column, "this string is never closed");
+        advance(r);
+        if (d == '"') break;
+        if (d == '\\') {
+            int e = peek(r);
+            if (e == -1) return fail(r, line, column, "this string is never closed");
+            advance(r);
+            d = e == 'n' ? '\n' : e == 't' ? '\t' : e;
+        }
+        if (!tc_push_char(realloc, buf, &len, cap, (char)d)) return no_memory(r);
+    }
+    *length = len;
+    return true;
+}
+
+static bool shared_skip_form(Reader *r) {
+    skip_space(r);
+    int c = peek(r);
+    if (c == -1 || c == ')') return false;
+    size_t depth = 0;
+    for (;;) {
+        skip_space(r);
+        c = peek(r);
+        if (c == -1) return false;
+        if (c == '"') {
+            size_t line = r->line, col = r->column;
+            advance(r);
+            for (;;) {
+                int d = peek(r);
+                if (d == -1) return fail(r, line, col, "this string is never closed");
+                advance(r);
+                if (d == '"') break;
+                if (d == '\\') {
+                    if (peek(r) == -1) return fail(r, line, col, "this string is never closed");
+                    advance(r);
+                }
+            }
+            if (!depth) return true;
+        } else if (c == '(') {
+            advance(r);
+            ++depth;
+        } else if (c == ')') {
+            if (!depth) return false;
+            advance(r);
+            if (--depth == 0) return true;
+        } else {
+            while (!is_delimiter(peek(r))) advance(r);
+            if (!depth) return true;
+        }
+    }
+}
+
+static bool peek_shared_terms(Reader *r, size_t *terms_line, size_t *terms_col) {
+    size_t saved_at = r->at, saved_line = r->line, saved_col = r->column;
+    const char *word = NULL;
+    size_t len = 0;
+    if (!shared_word(r, &word, &len) || !spelled("shared", word, len)) goto restore;
+    skip_space(r);
+    if (peek(r) != '(') goto restore;
+    *terms_line = r->line;
+    *terms_col = r->column;
+    advance(r);
+    if (!shared_word(r, &word, &len) || !spelled("terms", word, len)) goto restore;
+    return true;
+restore:
+    r->at = saved_at;
+    r->line = saved_line;
+    r->column = saved_col;
+    return false;
+}
+
+static bool shared_slot(Reader *r, size_t count, uint64_t *slot) {
+    const char *tok = NULL;
+    size_t len = 0;
+    int64_t val = 0;
+    if (!shared_word(r, &tok, &len)) return false;
+    if (tc_number_kind(tok, len, &val) != TC_INTEGER || val <= 0 || (uint64_t)val > count)
+        return false;
+    *slot = (uint64_t)val;
+    return true;
+}
+
+/* Stream (shared (terms ...) ROOT) directly into hash-consed TcTerms so memory
+ * scales with the compact slot table rather than a full Form AST of the file. */
+static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
+                                  size_t terms_line, size_t terms_col, TcTerm *out_claim) {
+    SharedCell *cells = NULL;
+    size_t count = 0, cap = 0;
+    char *sbuf = NULL;
+    size_t scap = 0;
+    TcTerm local_items[16];
+    TcTerm *dyn_items = NULL;
+    size_t dyn_cap = 0;
+    bool ok = false;
+
+    for (;;) {
+        skip_space(r);
+        int c = peek(r);
+        if (c == -1) { fail(r, terms_line, terms_col, "this list is never closed"); goto done; }
+        if (c == ')') { advance(r); break; }
+        size_t entry_line = r->line, entry_col = r->column;
+        TcTerm term = 0;
+        uint16_t loose = 0;
+        uint8_t flags = 0;
+
+        if (c == '"') {
+            size_t slen = 0;
+            if (!shared_string(r, &sbuf, &scap, &slen)) goto done;
+            term = tc_string(r->terms, sbuf ? sbuf : "", slen);
+            if (!term) { no_memory(r); goto done; }
+        } else if (c != '(') {
+            const char *tok = NULL;
+            size_t len = 0;
+            int64_t ival = 0;
+            if (!shared_word(r, &tok, &len)) {
+                fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                goto done;
+            }
+            TcKind kind = tc_number_kind(tok, len, &ival);
+            if (kind == TC_INTEGER) {
+                term = tc_integer(r->terms, ival);
+                if (!term) { no_memory(r); goto done; }
+            } else if (kind == TC_BIG_INTEGER) {
+                term = tc_number(r->terms, tok, len);
+                if (!term) { no_memory(r); goto done; }
+            } else {
+                fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                goto done;
+            }
+        } else {
+            advance(r);
+            const char *head = NULL;
+            size_t hlen = 0;
+            if (!shared_word(r, &head, &hlen)) {
+                if (peek(r) == -1) fail(r, entry_line, entry_col, "this list is never closed");
+                else fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                goto done;
+            }
+            if (spelled("name", head, hlen) || spelled("bound", head, hlen) || spelled("lam", head, hlen)) {
+                bool is_name = spelled("name", head, hlen);
+                bool is_bound = spelled("bound", head, hlen);
+                const char *arg = NULL;
+                size_t alen = 0;
+                int64_t ival = 0;
+                if (!shared_word(r, &arg, &alen) || tc_number_kind(arg, alen, &ival) != TC_INTEGER || ival < 0) {
+                    if (peek(r) == -1) fail(r, entry_line, entry_col, "this list is never closed");
+                    else fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                    goto done;
+                }
+                skip_space(r);
+                if (peek(r) != ')') {
+                    if (peek(r) == -1) fail(r, entry_line, entry_col, "this list is never closed");
+                    else fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                    goto done;
+                }
+                advance(r);
+                uint64_t idx = (uint64_t)ival;
+                if (is_name) {
+                    if (idx > UINT32_MAX - 1u) {
+                        fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                        goto done;
+                    }
+                    TcTerm num = tc_integer(r->terms, ival);
+                    term = num ? tc_binding_form(r->terms, TC_BINDER_NAME, &num, 1) : 0;
+                    if (!term) { no_memory(r); goto done; }
+                    flags = SHARED_HAS_NAME;
+                } else if (is_bound) {
+                    TcTerm num = tc_integer(r->terms, ival);
+                    term = num ? tc_binding_form(r->terms, TC_BINDER_INDEX, &num, 1) : 0;
+                    if (!term) { no_memory(r); goto done; }
+                    loose = idx >= 65534u ? 65535u : (uint16_t)(idx + 1u);
+                } else {
+                    if (idx == 0 || idx > count) {
+                        fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                        goto done;
+                    }
+                    SharedCell *body = &cells[idx - 1];
+                    body->flags |= SHARED_USED;
+                    term = tc_binding_form(r->terms, TC_BINDER_LAMBDA, &body->term, 1);
+                    if (!term) { no_memory(r); goto done; }
+                    loose = body->loose == 0 ? 0u : (body->loose == 65535u ? 65535u : (uint16_t)(body->loose - 1u));
+                    flags = body->flags & (SHARED_HAS_NAME | SHARED_HAS_TEXT);
+                }
+            } else if (spelled("app", head, hlen)) {
+                skip_space(r);
+                size_t slen = 0;
+                if (peek(r) != '"') {
+                    if (peek(r) == -1) fail(r, entry_line, entry_col, "this list is never closed");
+                    else fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                    goto done;
+                }
+                if (!shared_string(r, &sbuf, &scap, &slen)) goto done;
+                if (!slen || memchr(sbuf, 0, slen)) {
+                    fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                    goto done;
+                }
+                bool is_apply = slen == 6 && memcmp(sbuf, "@apply", 6) == 0;
+                bool is_comma = slen == 1 && sbuf[0] == ',';
+                bool is_text = slen == 5 && memcmp(sbuf, "@text", 5) == 0;
+                bool named = !is_apply && !is_comma;
+                size_t width = named ? 1 : 0;
+                TcTerm *items = local_items;
+                for (;;) {
+                    skip_space(r);
+                    int ac = peek(r);
+                    if (ac == -1) { fail(r, entry_line, entry_col, "this list is never closed"); goto done; }
+                    if (ac == ')') { advance(r); break; }
+                    uint64_t slot = 0;
+                    if (!shared_slot(r, count, &slot)) {
+                        fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                        goto done;
+                    }
+                    if (width == UINT32_MAX) { no_memory(r); goto done; }
+                    if (width >= 16) {
+                        if (items == local_items) {
+                            size_t need = 32;
+                            if (dyn_cap < need) {
+                                TcTerm *g = realloc(dyn_items, need * sizeof *g);
+                                if (!g) { no_memory(r); goto done; }
+                                dyn_items = g;
+                                dyn_cap = need;
+                            }
+                            memcpy(dyn_items, local_items, width * sizeof *dyn_items);
+                            items = dyn_items;
+                        } else if (width == dyn_cap) {
+                            size_t need = dyn_cap * 2;
+                            TcTerm *g = realloc(dyn_items, need * sizeof *g);
+                            if (!g) { no_memory(r); goto done; }
+                            dyn_items = g;
+                            dyn_cap = need;
+                            items = dyn_items;
+                        }
+                    }
+                    SharedCell *child = &cells[slot - 1];
+                    child->flags |= SHARED_USED;
+                    items[width++] = child->term;
+                    if (child->loose > loose) loose = child->loose;
+                    flags |= child->flags & (SHARED_HAS_NAME | SHARED_HAS_TEXT);
+                }
+                if (is_text) flags |= SHARED_HAS_TEXT;
+                if (named && width == 1) {
+                    term = tc_symbol(r->terms, sbuf, slen);
+                } else {
+                    if (named) {
+                        items[0] = tc_symbol(r->terms, sbuf, slen);
+                        if (!items[0]) { no_memory(r); goto done; }
+                    }
+                    term = is_apply ? tc_binding_form(r->terms, TC_BINDER_APPLY, items, (uint32_t)width)
+                                    : tc_expression(r->terms, items, (uint32_t)width);
+                }
+                if (!term) { no_memory(r); goto done; }
+            } else {
+                fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
+                goto done;
+            }
+        }
+
+        if (count == cap) {
+            size_t next = cap ? cap * 2 : 1024;
+            if (next < count || next > SIZE_MAX / sizeof *cells) { no_memory(r); goto done; }
+            SharedCell *grown = realloc(cells, next * sizeof *cells);
+            if (!grown) { no_memory(r); goto done; }
+            cells = grown;
+            cap = next;
+        }
+        cells[count++] = (SharedCell){.term = term, .loose = loose, .flags = flags};
+    }
+
+    skip_space(r);
+    if (peek(r) == -1) { fail(r, form_line, form_col, "this list is never closed"); goto done; }
+    if (peek(r) == ')') { fail(r, form_line, form_col, "expected (shared (terms ...) ROOT)"); goto done; }
+    uint64_t root_slot = 0;
+    bool root_ok = false;
+    if (peek(r) == '(' || peek(r) == '"') {
+        if (!shared_skip_form(r)) {
+            if (!r->error->message[0]) fail(r, form_line, form_col, "this list is never closed");
+            goto done;
+        }
+    } else {
+        const char *rtok = NULL;
+        size_t rlen = 0;
+        int64_t rval = 0;
+        if (shared_word(r, &rtok, &rlen) && tc_number_kind(rtok, rlen, &rval) == TC_INTEGER &&
+            rval > 0 && (uint64_t)rval <= count) {
+            root_slot = (uint64_t)rval;
+            root_ok = true;
+        }
+    }
+    skip_space(r);
+    if (peek(r) == -1) { fail(r, form_line, form_col, "this list is never closed"); goto done; }
+    if (peek(r) != ')') { fail(r, form_line, form_col, "expected (shared (terms ...) ROOT)"); goto done; }
+    advance(r);
+
+    if (!root_ok) {
+        fail(r, form_line, form_col, "a shared proof needs one closed root");
+        goto done;
+    }
+    SharedCell *root = &cells[root_slot - 1];
+    root->flags |= SHARED_USED;
+    if (root->loose != 0 || (root->flags & (SHARED_HAS_NAME | SHARED_HAS_TEXT))) {
+        fail(r, form_line, form_col, "a shared proof needs one closed root");
+        goto done;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!(cells[i].flags & SHARED_USED)) {
+            fail(r, terms_line, terms_col, "unused term in shared derivation");
+            goto done;
+        }
+    }
+    *out_claim = root->term;
+    ok = true;
+done:
+    free(dyn_items);
+    free(sbuf);
+    free(cells);
+    return ok;
+}
+
+static bool child_allows_shared(const Reader *r, uint32_t head_id, size_t child_index) {
+    const Form *head = form_at(r, head_id);
+    if (is_word(r, head, "check-proof")) return child_index == 1;
+    if (is_word(r, head, "read-proof")) return child_index == 1 || child_index == 5;
+    if (is_word(r, head, "prove")) return child_index == 5;
+    if (is_word(r, head, "compatible")) return child_index == 1;
+    if (is_word(r, head, "under")) return child_index == 2;
+    return false;
+}
+
 /* Reads one form at the current position; its index in *out. */
-static bool read_form(Reader *r, uint32_t *out) {
+static bool read_form(Reader *r, uint32_t *out, bool allow_shared) {
     skip_space(r);
     Form f = {.line = r->line, .column = r->column, .begin = r->at};
     int c = peek(r);
@@ -149,26 +508,36 @@ static bool read_form(Reader *r, uint32_t *out) {
     if (c == ')') return fail(r, f.line, f.column, "a closing parenthesis with nothing open");
     if (c == '(') {
         advance(r);
-        uint32_t *mine = NULL; size_t n = 0, cap = 0;
-        for (;;) {
-            skip_space(r);
-            if (peek(r) == -1) { free(mine); return fail(r, f.line, f.column, "this list is never closed"); }
-            if (peek(r) == ')') { advance(r); break; }
-            uint32_t child;
-            if (!read_form(r, &child) || !tc_push_u32(realloc, &mine, &n, &cap, child)) {
-                free(mine);
-                return no_memory(r);
+        size_t terms_line = 0, terms_col = 0;
+        if (allow_shared && r->terms && peek_shared_terms(r, &terms_line, &terms_col)) {
+            TcTerm claim = 0;
+            if (!read_shared_streaming(r, f.line, f.column, terms_line, terms_col, &claim))
+                return false;
+            f.kind = F_SHARED_TERM;
+            f.value = (int64_t)claim;
+        } else {
+            uint32_t *mine = NULL; size_t n = 0, cap = 0;
+            for (;;) {
+                skip_space(r);
+                if (peek(r) == -1) { free(mine); return fail(r, f.line, f.column, "this list is never closed"); }
+                if (peek(r) == ')') { advance(r); break; }
+                bool child_allow = allow_shared && n > 0 && child_allows_shared(r, mine[0], n);
+                uint32_t child;
+                if (!read_form(r, &child, child_allow) || !tc_push_u32(realloc, &mine, &n, &cap, child)) {
+                    free(mine);
+                    return no_memory(r);
+                }
             }
+            f.kind = F_LIST;
+            f.first = (uint32_t)r->items;
+            f.count = (uint32_t)n;
+            for (size_t i = 0; i < n; i++)
+                if (!tc_push_u32(realloc, &r->item, &r->items, &r->item_cap, mine[i])) {
+                    free(mine);
+                    return no_memory(r);
+                }
+            free(mine);
         }
-        f.kind = F_LIST;
-        f.first = (uint32_t)r->items;
-        f.count = (uint32_t)n;
-        for (size_t i = 0; i < n; i++)
-            if (!tc_push_u32(realloc, &r->item, &r->items, &r->item_cap, mine[i])) {
-                free(mine);
-                return no_memory(r);
-            }
-        free(mine);
     } else if (c == '"') {
         advance(r);
         size_t start = r->bytes_len;
@@ -245,6 +614,7 @@ typedef struct {
     bool judgment, receipt_names, receipt_binders, parameter_sort;
     bool witness;
     uint32_t scope_binders;
+    TcSpelling spelling;
 } Scope;
 
 /* A local shared across fresh scopes can mention only names visible
@@ -310,6 +680,7 @@ static TcTerm bound_term(TcTerms *terms, uint64_t index) {
  * name unknowns in the enclosing frame, even when used below that binder. */
 static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bool in_rule,
                           const BinderScope *binders) {
+    scope->spelling = 0;
     switch (f->kind) {
     case F_SYMBOL: {
         uint32_t index = 0;
@@ -360,6 +731,7 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
         if (i == UINT32_MAX) return 0;
         return in_rule ? tc_local(t, i) : tc_unknown(t, i);
     }
+    case F_SHARED_TERM: return 0;
     case F_LIST: {
         TcBinderTag operation = TC_SYNTAX;
         const Form *head = f->count ? item_of(r, f, 0) : NULL;
@@ -382,7 +754,10 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
             if (pending) --scope->scope_binders;
             TcTerm body = scoped_term(r, t, item_of(r, f, 1), scope, in_rule, &inner);
             scope->scope_binders = pending;
-            return body ? tc_binding_form(t, TC_BINDER_LAMBDA, &body, 1) : 0;
+            TcTerm abstraction = body ? tc_binding_form(t, TC_BINDER_LAMBDA, &body, 1) : 0;
+            TcSpelling pair[] = {0,scope->spelling};
+            scope->spelling = tc_spell(t, abstraction, head->text, head->length, pair, 2);
+            return t->failed ? 0 : abstraction;
         }
         bool implicit_application = head && scope->judgment && head->kind == F_VARIABLE;
         if (head && (implicit_application || is_word(r, head, "@apply"))) {
@@ -399,8 +774,10 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
             operation = TC_BINDER_TEXT;
         }
         uint32_t skip = operation != TC_SYNTAX && !implicit_application, count = f->count - skip;
-        TcTerm *items = malloc((count ? count : 1) * sizeof *items);
+        TcTerm *items = calloc(count ? count : 1, sizeof *items);
         if (!items) return 0;
+        TcSpelling *labels = NULL;
+        uint32_t offset = operation != TC_SYNTAX;
         for (uint32_t i = 0; i < count; i++) {
             uint32_t level = scope->level;
             if (i == 0 && operation == TC_BINDER_APPLY && scope->lexical) {
@@ -423,12 +800,19 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
             items[i] = scoped_term(r, t, item_of(r, f, i + skip), scope, in_rule, binders);
             scope->scope_binders = pending;
             scope->level = level;
-            if (!items[i]) { free(items); return 0; }
+            if (!items[i]) { free(labels); free(items); return 0; }
+            if (scope->spelling) {
+                if (!labels) labels = calloc((size_t)count + offset, sizeof *labels);
+                if (!labels) { free(items); return 0; }
+                labels[i + offset] = scope->spelling;
+            }
         }
         TcTerm out = operation != TC_SYNTAX ? tc_binding_form(t, operation, items, count)
                                             : tc_expression(t, items, count);
+        scope->spelling = labels ? tc_spell(t, out, NULL, 0, labels, count + offset) : 0;
+        free(labels);
         free(items);
-        return out;
+        return t->failed ? 0 : out;
     }
     }
     return 0;
@@ -511,6 +895,7 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f) {
     if (!new_rule_name(r, p, name)) return false;
     Scope scope = {0};
     RuleParts parts = {0};
+    TcSpelling products = 0;
     bool ok = true;
     for (uint32_t i = 2; ok && i < f->count; i++) {
         const Form *clause = item_of(r, f, i);
@@ -526,7 +911,9 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f) {
         if (list) {
             for (uint32_t k = 1; ok && k < clause->count; k++) {
                 TcTerm term = term_of(r, t, item_of(r, clause, k), &scope, true);
-                ok = term && tc_push_u32(realloc, list, len, cap, term);
+                if (term && list == &parts.make && tc_has_binding(t, term))
+                    products = tc_spell_cons(t, products, (uint32_t)*len, scope.spelling);
+                ok = term && !t->failed && tc_push_u32(realloc, list, len, cap, term);
                 if (!ok) no_memory(r);
             }
         } else if (is_word(r, head, "tell") || is_word(r, head, "check")) {
@@ -602,6 +989,7 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f) {
                 ok = no_memory(r);
             } else {
                 ok = tc_program_add_rule(p, &rule);
+                if (ok && products) tc_rule_spellings(p, products);
                 if (!ok) no_memory(r);
             }
             free(rule_name);
@@ -853,7 +1241,9 @@ static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, 
                                  const Form *when, bool equational, bool infer_cancellation) {
     Scope scope = {0};
     TcTerm left = term_of(r, terms, before, &scope, true);
+    TcSpelling left_names = scope.spelling;
     TcTerm right = equational ? term_of(r, terms, after, &scope, true) : 0;
+    TcSpelling right_names = scope.spelling;
     uint32_t count = when ? when->count - 1 : 0;
     TcTerm *premises = count ? calloc(count, sizeof(*premises)) : NULL;
     if (!left || (equational && !right) || (count && !premises)) {
@@ -870,7 +1260,10 @@ static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, 
         }
     }
     size_t captures = scope.count;
-    if (!equational) right = term_of(r, terms, after, &scope, true);
+    if (!equational) {
+        right = term_of(r, terms, after, &scope, true);
+        right_names = scope.spelling;
+    }
     TcTerm sort = 0, target_sort = 0;
     bool ok = false;
     if (!right) no_memory(r);
@@ -890,11 +1283,15 @@ static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, 
             bool (*add_rule)(TcProgram *, const TcRule *) = r->compare_rules ?
                 tc_program_add_rule : tc_program_add_ordered_rule;
             ok = add_rule(program, &rule);
+            if (ok && tc_has_binding(terms, right))
+                tc_rule_spellings(program, tc_spell_cons(terms, 0, 0, right_names));
             if (ok && equational) {
                 rule.take = &right;
                 rule.make = &left;
                 rule.direction = TC_REVERSE;
                 ok = add_rule(program, &rule);
+                if (ok && tc_has_binding(terms, left))
+                    tc_rule_spellings(program, tc_spell_cons(terms, 0, 0, left_names));
             }
             if (ok && infer_cancellation) {
                 TcCancellation law = cancellation(terms, left, right);
@@ -1044,6 +1441,16 @@ static bool read_context_port(Reader *r, TcTerms *terms, TcProgram *program, con
 
 static bool read_shared_claim(Reader *r, TcTerms *terms, const Form *form, TcTerm *claim);
 
+static bool listing_form(Reader *r, const Form *goal) {
+    return form_head(r, goal, "successors") || form_head(r, goal, "outgoing") ||
+           form_head(r, goal, "derivations") || form_head(r, goal, "reachable");
+}
+
+static bool proof_form(Reader *r, const Form *goal) {
+    return form_head(r, goal, "prove") || form_head(r, goal, "read-proof") ||
+           form_head(r, goal, "check-proof") || form_head(r, goal, "compatible") || listing_form(r, goal);
+}
+
 static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclarations *declarations) {
     TcGoal *goal = &declarations->goal;
     /* Compatible closure is an observation of this goal alone. Unwrap
@@ -1059,8 +1466,7 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
         form = item_of(r, form, 1);
         if (receipt ? !form_head(r, form, "prove") || form->count != 6 :
             !(form_head(r, form, "prove") || (form_head(r, form, "read-proof") && form->count == 6) ||
-              form_head(r, form, "successors") || form_head(r, form, "outgoing") ||
-              form_head(r, form, "derivations") || form_head(r, form, "reachable")))
+              listing_form(r, form)))
             return fail(r, form->line, form->column, "compatible expects a step or reachability observation");
     }
     bool derivations = form_head(r, form, "derivations");
@@ -1085,6 +1491,10 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
         const Form *claim = item_of(r, form, 1);
         declarations->check_proof = check;
         declarations->shared_proof_reading = shared;
+        if (claim->kind == F_SHARED_TERM) {
+            declarations->proof_claim = (TcTerm)claim->value;
+            return true;
+        }
         if (form_head(r, claim, "shared"))
             return read_shared_claim(r, terms, claim, &declarations->proof_claim);
         Scope scope = {.witness = true};
@@ -1114,12 +1524,16 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     if (!read_endpoint_sorts(r, terms, item_of(r, form, 1), step, &sort, &target_sort)) return false;
     Scope scope = {0};
     TcTerm source = term_of(r, terms, item_of(r, form, 2), &scope, false);
+    TcSpelling source_names = scope.spelling;
     TcTerm target = unary ? 0 : term_of(r, terms, item_of(r, form, 4), &scope, false);
+    TcSpelling target_names = unary ? 0 : scope.spelling;
     const Form *last = listed_inputs || form->count == 6 ? item_of(r, form, form->count - 1) : NULL;
     bool suggest = last && !receipt && !readback && form_head(r, last, "suggest");
     scope.witness = !suggest;
     TcTerm extra = 0;
-    if (last && !unary && form_head(r, last, "shared")) {
+    if (last && !unary && last->kind == F_SHARED_TERM) {
+        extra = (TcTerm)last->value;
+    } else if (last && !unary && form_head(r, last, "shared")) {
         if (!read_shared_claim(r, terms, last, &extra)) {
             scope_free(&scope);
             return false;
@@ -1133,6 +1547,7 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
         declarations->proof_suggestions = extra;
     }
     *goal = (TcGoal){.sort = sort, .source = source, .target = target, .step = step, .readback = readback,
+                     .source_names = source_names, .target_names = target_names,
                      .path = path, .witness = suggest ? 0 : extra, .target_sort = target_sort,
                      .places = compatible ? TC_COMPATIBLE_PLACES : TC_DECLARED_PLACES,
                      .observation = derivations ? TC_PROOF_DERIVATIONS :
@@ -1143,9 +1558,7 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
 static bool read_open_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclarations *declarations) {
     const Form *premises = form->count == 3 ? item_of(r, form, 1) : NULL;
     const Form *goal = premises ? item_of(r, form, 2) : NULL;
-    if (!goal || !form_head(r, premises, "premises") ||
-        (!form_head(r, goal, "prove") && !form_head(r, goal, "read-proof") && !form_head(r, goal, "check-proof") &&
-         !form_head(r, goal, "compatible")))
+    if (!goal || !form_head(r, premises, "premises") || !proof_form(r, goal))
         return fail(r, form->line, form->column, "an open proof is written (under (premises ...) GOAL)");
     if (!read_goal(r, terms, goal, declarations)) return false;
     TcTerm *fields = calloc(premises->count, sizeof(*fields));
@@ -1231,13 +1644,24 @@ static const Form *word_arg(Reader *r, const Form *f, const char *what, bool *ma
     return NULL;
 }
 
+void tc_print_goal_status(FILE *out, TcGoal goal, bool conditional, bool canonical,
+                          const char *answer, uint64_t used) {
+    const char *name = canonical ? "canonical" : !goal.step || goal.target ? "proof" :
+        goal.path ? "reachable" :
+        goal.observation == TC_PROOF_DERIVATIONS ? "derivations" :
+        goal.observation == TC_PROOF_OUTGOING ? "outgoing" : "successors";
+    fprintf(out, "(%s%s%s %s (work %" PRIu64 "))\n",
+            goal.places == TC_COMPATIBLE_PLACES ? "compatible-" : "",
+            conditional ? "conditional-" : "", name, answer, used);
+}
+
 #include "tcalc_judgments.inc"
 
 static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
                                TcDeclarations *d, TcSyntaxError *error, bool compare_rules) {
     memset(d, 0, sizeof *d);
     memset(error, 0, sizeof *error);
-    Reader r = {.text = text, .length = length, .line = 1, .column = 1, .error = error, .compare_rules = compare_rules};
+    Reader r = {.text = text, .length = length, .line = 1, .column = 1, .error = error, .terms = t, .compare_rules = compare_rules};
     TcProgram *p = tc_program_new(t);
     uint32_t *top = NULL; size_t tops = 0, top_cap = 0;
     bool ok = p != NULL;
@@ -1245,7 +1669,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         skip_space(&r);
         if (!ok || peek(&r) == -1) break;
         uint32_t f;
-        ok = read_form(&r, &f) && tc_push_u32(realloc, &top, &tops, &top_cap, f);
+        ok = read_form(&r, &f, true) && tc_push_u32(realloc, &top, &tops, &top_cap, f);
     }
     bool binder_declared = false;
     for (size_t k = 0; ok && k < tops; ++k) {
@@ -1254,7 +1678,11 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             r.binder = word_arg(&r, form, "native-binder", &binder_declared);
             ok = r.binder != NULL;
         }
-        if (!d->judgments && (form_head(&r, form, "mode") || form_head(&r, form, "infer") ||
+        bool proof_query = (form_head(&r, form, "derive") || form_head(&r, form, "query") ||
+                            form_head(&r, form, "form-judgment")) && form->count > 1 &&
+                           form_head(&r, item_of(&r, form, 1), "prove");
+        if (!d->judgments && (proof_query || form_head(&r, form, "read-judgment") ||
+                              form_head(&r, form, "mode") || form_head(&r, form, "infer") ||
                               form_head(&r, form, "admit") || form_head(&r, form, "read-sequent") ||
                               form_head(&r, form, "host-rel") || form_head(&r, form, "lemma") ||
                               form_head(&r, form, "parameter") || form_head(&r, form, "form-term"))) {
@@ -1283,6 +1711,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         if (form_head(&r, form_at(&r, top[k]), "equation")) ++equations;
     /* region names refer to rules, so they are resolved after the rules */
     const Form *region = NULL, *equation = NULL, *collection = NULL, *relation = NULL, *presentations = NULL;
+    const Form *goal_form = NULL;
     for (size_t k = 0; ok && k < tops; k++) {
         const Form *f = form_at(&r, top[k]);
         const Form *head = f->kind == F_LIST && f->count > 0 ? item_of(&r, f, 0) : NULL;
@@ -1294,11 +1723,14 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         }
         else if (head && is_word(&r, head, "context")) ok = read_context_port(&r, t, p, f, false);
         else if (head && is_word(&r, head, "congruence")) ok = read_context_port(&r, t, p, f, true);
-        else if (head && (is_word(&r, head, "prove") || is_word(&r, head, "read-proof") || is_word(&r, head, "check-proof") ||
-                          is_word(&r, head, "successors") || is_word(&r, head, "outgoing") || is_word(&r, head, "reachable") ||
-                          is_word(&r, head, "derivations") || is_word(&r, head, "canonical") || is_word(&r, head, "compatible")))
+        else if (head && (proof_form(&r, f) || is_word(&r, head, "canonical"))) {
+            goal_form = f;
             ok = read_goal(&r, t, f, d);
-        else if (head && is_word(&r, head, "under")) ok = read_open_goal(&r, t, f, d);
+        }
+        else if (head && is_word(&r, head, "under")) {
+            ok = read_open_goal(&r, t, f, d);
+            if (ok) goal_form = item_of(&r, f, 2);
+        }
         else if (head && is_word(&r, head, "presentations")) {
             presentations = f;
             ok = read_presentations(&r, t, f, d);
@@ -1387,12 +1819,12 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             ok = f->count == 2 || fail(&r, f->line, f->column, "an atom is put as (put T)");
             if (ok) {
                 TcTerm atom = term_of(&r, t, item_of(&r, f, 1), &atoms, false);
-                ok = atom && tc_program_add_atom(p, atom);
+                ok = atom && tc_add_occurrence(p, atom, atoms.spelling);
                 if (!ok) no_memory(&r);
             }
         } else {
             TcTerm atom = term_of(&r, t, f, &atoms, false);
-            ok = atom && tc_program_add_atom(p, atom);
+            ok = atom && tc_add_occurrence(p, atom, atoms.spelling);
             if (!ok) no_memory(&r);
         }
     }
@@ -1431,6 +1863,10 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
                      tc_program_rule_name(p, bad_rule));
             ok = fail(&r, 1, 1, message);
         }
+    }
+    if (ok && goal_form && d->judgments) {
+        ProgramView program = tc_program_view(p);
+        ok = judgment_question(&r, t, &program, d, goal_form);
     }
     if (ok && region && region->count < 2)
         ok = fail(&r, region->line, region->column, "a region is written (region NAME ...), naming a rule at least");

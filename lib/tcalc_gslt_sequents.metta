@@ -107,11 +107,11 @@
 (= (seq:carry $map (LCons (binding $name $sort) $tail))
    (LCons (binding $name (gslt:stage-sort $map $sort)) (seq:carry $map $tail)))
 
-(= (gslt:probe-image $map $judgments (ScopedClaim $scope $mode) $claim
+(= (gslt:probe-image $map (ScopedClaim $scope $mode) $claim
                     (StageProgram $stage (Presented $q $lang $named) $text) $profile)
    (let* ((($head $args) (decons-atom $claim))
           ($mapped (seq:carry $map (gslt:receipt-fields context $scope))))
-     (case (gslt:claim-image $map $judgments $mode (repr $head) (gslt:tuple-list $args) $named 0 $profile)
+     (case (gslt:claim-image $map $mode (repr $head) (gslt:tuple-list $args) $named 0 $profile)
        (((Ok $name $value) (seq:form (StageProgram $stage (Presented $q $lang $named) $text)
            (cons-atom context (gslt:list-to-tuple $mapped)) $value $profile))
         ($bad $bad)))))

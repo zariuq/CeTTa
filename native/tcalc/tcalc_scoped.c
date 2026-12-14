@@ -21,6 +21,7 @@ typedef struct {
     bool normalizing;
     bool has_text;
     bool authored;
+    bool pattern;
     bool no_memory;
 } TermView;
 
@@ -183,7 +184,17 @@ static TcTerm decode_term(TermView *view, tr_term term) {
     size_t length;
     const char *bytes;
     switch (tr_term_kind(context, term)) {
+    case TR_LOCAL:
+        if (view->pattern) answer = tc_local(terms, tr_term_index(context, term));
+        break;
+    case TR_FRESH:
+        if (view->pattern) {
+            TcTerm slot = tc_integer(terms, tr_term_index(context, term));
+            if (slot) answer = tc_binding_form(terms, TC_BINDER_BUILD_FRESH, &slot, 1);
+        }
+        break;
     case TR_VAR: {
+        if (!view->variables) break;
         uint32_t i = tr_term_index(context, term);
         if (!view->variables[i]) {
             if (view->next == UINT32_MAX) return 0;
@@ -247,6 +258,12 @@ static TcTerm decode_term(TermView *view, tr_term term) {
     }
     view->decoded[term] = answer;
     return answer;
+}
+
+TcTerm tc_scoped_syntax(TcTerms *terms, tr_ctx *context, tr_term term, TcTerm *cache, size_t count) {
+    if (!term || term >= count || term > tr_ctx_terms(context)) return 0;
+    TermView view = {.terms = terms, .context = context, .authored = true, .pattern = true, .decoded = cache};
+    return decode_term(&view, term);
 }
 
 TcTerm tc_scoped_value(TcTerms *terms, tr_ctx *context, tr_term term) {

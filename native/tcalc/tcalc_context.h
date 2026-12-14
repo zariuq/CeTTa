@@ -25,12 +25,19 @@ TcStoreStatus tc_open_firing_cursor(const TcStoreOps *ops, TcTerms *terms, TcTer
 
 typedef struct { TcTerm source, target; } TcEndpointSorts;
 
-/* A contextual reader can receive the sorts instantiated by the selected
- * substitution. They are available during its commit callback. */
+/* The same substitution supplies sorts and binder occurrences to the
+ * contextual reader. Only the sorts participate in formation. */
+typedef struct {
+    TcEndpointSorts sorts;
+    bool instantiate;
+    uint32_t input_names, output_names;
+    uint32_t port_names; /* ordered premise uses in this firing */
+} TcFiringImage;
+
 TcDecision tc_find_firings_in_view(TcTerms *terms, const ProgramView *program, uint32_t rule,
                                    const TcInterpretation *how, const TcStoreOps *ops,
                                    bool premises, uint64_t *count, uint64_t *remaining,
-                                   TcEndpointSorts *instance_sorts);
+                                   TcFiringImage *image);
 TcDecision tc_contract_at_in_view(TcTerms *terms, const ProgramView *program, uint32_t rule,
                                   const TcInterpretation *how, TcTerm subject, const uint32_t *ports,
                                   size_t depth, TcTerm *result, uint64_t *remaining);
@@ -73,9 +80,11 @@ typedef struct {
     uint32_t rule;
     size_t place, depth;
     TcTerm premises, cut, choices;
+    uint32_t premise_height;
     TcTerm sort;  /* result sort of the whole subject */
     bool formed;
     TcTerm instance;  /* contracted right side before collection normalization */
+    uint32_t spelling;
 } TcContextMove;
 
 /* A caller with ordered premise witnesses can select a root contraction.
@@ -93,6 +102,19 @@ typedef struct {
     TcDecision status;
     TcContextMove move[];
 } TcContextMoves;
+/* A judgment-dependent step reads the occurrences of its source state.
+ * A state-dependent equality may be used inside that step only. */
+typedef struct TcConditions {
+    struct TcJudgments *declarations;
+    TcProgram *program;
+    bool live;
+    TcContextMoves *(*answers)(const ProgramView *, const TcInterpretation *, TcGoal,
+                               const TcTerm *, size_t, uint64_t *);
+} TcConditions;
+
+bool tc_state_conditions(TcConditions *conditions, struct TcJudgments *declarations, TcProgram *program,
+                         TcInterpretation *how, bool *commands);
+
 const TcContextSelector *tc_move_place(const TcContextMoves *moves, TcContextMove move);
 bool tc_record_move(TcContextMoves **sequence, TcContextMove move, const TcContextSelector *place);
 typedef struct TcPremiseTable TcPremiseTable;
@@ -102,8 +124,10 @@ TcContextMoves *tc_labeled_moves_in(TcTerms *terms, const ProgramView *program,
                                     const TcInterpretation *how, TcTerm subject, TcTerm sort,
                                     bool equational, TcPlaces places, bool witness, TcPremiseTable *table,
                                     TcOpenScope scope, uint64_t *remaining);
-TcContextMoves *tc_contextual_moves(TcTerms *terms, const ProgramView *program,
-                                    const TcInterpretation *how, TcTerm subject, uint64_t *remaining);
+bool tc_passive_atom(const TcTerms *terms, const ProgramView *program, TcTerm term);
+TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
+                               const TcInterpretation *how, TcTerm subject, uint64_t *remaining,
+                               const TcTerm *atoms, size_t count);
 TcContextMoves *tc_labeled_moves(TcTerms *terms, const ProgramView *program,
                                  const TcInterpretation *how, TcTerm subject, TcTerm sort,
                                  bool equational, bool witness, uint64_t *remaining);
@@ -113,7 +137,8 @@ typedef struct TcProofCursor TcProofCursor;
 typedef struct {
     TcDecision status;
     bool more;
-    TcTerm value, claim;
+    TcTerm value, claim, sort;
+    uint32_t spelling;
 } TcProofAnswer;
 TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                 TcGoal goal, TcOpenScope caller, uint64_t *remaining, TcProofCursor **result);
@@ -125,9 +150,10 @@ TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *program, cons
                                 TcTerm claim, uint64_t *remaining, TcTerm *reading, bool shared);
 TcDecision tc_equiv_representative(TcTerms *terms, const ProgramView *program,
                                     const TcInterpretation *how, TcTerm source, TcTerm *value,
+                                    uint32_t *spelling, uint64_t *remaining);
+TcContextMoves *tc_state_reductions(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
+                                    TcTerm source, TcTerm sort, const TcTerm *atoms, size_t count,
                                     uint64_t *remaining);
-TcContextMoves *tc_modulo_moves(TcTerms *terms, const ProgramView *program,
-                                const TcInterpretation *how, TcTerm source, uint64_t *remaining);
 typedef struct {
     TcTerm *citation;
     size_t count;
@@ -139,7 +165,7 @@ TcDecision tc_replay_move(TcTerms *terms, const ProgramView *program, const TcIn
                           const TcContextSelector *path, size_t depth, TcTerm cut, TcTerm choices, TcTerm premises,
                           TcOpenScope scope, const TcProofRead *read, bool written_place, TcPlaces places,
                           TcTerm *edge, uint64_t *remaining);
-bool tc_contextual_move(const TcContextMoves *moves, size_t index, TcTerm *value);
+bool tc_contextual_move(const TcContextMoves *moves, size_t index, TcTerm *value, uint32_t *spelling);
 TcDecision tc_contextual_status(const TcContextMoves *moves);
 void tc_contextual_free(TcContextMoves *moves);
 

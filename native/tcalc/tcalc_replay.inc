@@ -251,8 +251,9 @@ tr_verdict tc_replay_derivation_under(const tr_state *snapshot, const tc_call_ru
         const tc_call_rule *rule = &rules[node->rule];
         if (rule->judgment == node->judgment && !rule->admission && rule->fresh == node->nfresh) {
           if (rule->producer) {
-            if (producer_rule(rule) && node->produced && !node->nparents && !node->nreads &&
-                !node->nmember_reads && !node->nfresh)
+            if (producer_rule(rule) && node->produced && !node->nreads && !node->nmember_reads &&
+                !node->nfresh && !node->ncomputations && !node->nabsences &&
+                producer_parents(&r, &goal, rule->producer, nodes, at))
                 verdict = computed ? computed(node, &r.work, data) : TR_NO_VERDICT;
           } else if (!node->produced && (!rule->ngoals || rule->goals)) {
             uint32_t first = rule->fresh ? node->first_name : goal.names;

@@ -20,22 +20,28 @@
 (= (gslt:scope-values LNil) LNil)
 (= (gslt:scope-values (LCons ($key $value) $rest)) (LCons $value (gslt:scope-values $rest)))
 
-(= (gslt:replace-scope-names $names $term)
-   (if (== (get-metatype $term) Expression)
-       (map-atom $term $part (gslt:replace-scope-names $names $part))
-       (gslt:get-or (gslt:lookup-type $names $term) $term)))
+; Abstract scope names while shifting any free bound indices (i >= depth)
+; above the newly introduced lambdas, and respecting local binder labels.
+(= (gslt:abstract-scope-in $names $count $shadowed $depth $term)
+   (case (gslt:binder-form $term)
+     (((some (Binder $head $label $body))
+       (let $next (case $label (((some $lbl) (LCons $lbl $shadowed)) (none $shadowed)))
+         (cons-atom $head (cons-atom (gslt:abstract-scope-in $names $count $next (+ $depth 1) $body) ()))))
+      (none
+       (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+           (map-atom $term $part (gslt:abstract-scope-in $names $count $shadowed $depth $part))
+           (case (gslt:evidence-index $term)
+             (((some $idx)
+               (if (< $idx $depth) $term (gslt:bound-index-atom (+ $idx $count))))
+              (none
+               (if (and (== (get-metatype $term) Symbol) (gslt:member (repr $term) $shadowed))
+                   $term
+                   (case (gslt:index-of $term $names 0)
+                     (((some $i) (gslt:bound-index-atom (+ $depth (- $count (+ $i 1)))))
+                      (none $term))))))))))))
 
-; The arguments are closed with respect to bound indices. The reference
-; interpreter evaluates applications formed after substituting them.
 (= (gslt:abstract-scope $names $depth $term)
-   (case $term
-     (((lam $body) (lam (gslt:abstract-scope $names (+ $depth 1) $body)))
-      ($other
-       (if (== (get-metatype $term) Expression)
-           (map-atom $term $part (gslt:abstract-scope $names $depth $part))
-           (case (gslt:index-of $term $names 0)
-             (((some $i) (parse (format-args "^{}" ((+ $depth (- (gslt:length $names) (+ $i 1)))))))
-              (none $term))))))))
+   (gslt:abstract-scope-in $names (gslt:length $names) LNil $depth $term))
 
 (= (gslt:instantiate-scope $bindings $term $profile)
    (if (== $bindings LNil) (Ok $term)
@@ -96,11 +102,19 @@
 (= (gslt:proof-at (ProofBoard $nodes $count $next $cache $bodies) $index)
    (gslt:nth $nodes (- $count $index)))
 
+(= (gslt:alpha-member $item LNil) False)
+(= (gslt:alpha-member $item (LCons $head $rest))
+   (if (gslt:alpha-eq $item $head) True (gslt:alpha-member $item $rest)))
+
+(= (gslt:all-alpha-member LNil $right) True)
+(= (gslt:all-alpha-member (LCons $item $rest) $right)
+   (if (gslt:alpha-member $item $right) (gslt:all-alpha-member $rest $right) False))
+
 (= (gslt:same-proof-sequent $a $b)
    (let* (($left (gslt:receipt-fields context (gslt:proof-context $a)))
           ($right (gslt:receipt-fields context (gslt:proof-context $b))))
-     (and (== (gslt:proof-without-assumptions $a) (gslt:proof-without-assumptions $b))
-          (and (gslt:all-member $left $right) (gslt:all-member $right $left)))))
+     (and (gslt:alpha-eq (gslt:proof-without-assumptions $a) (gslt:proof-without-assumptions $b))
+          (and (gslt:all-alpha-member $left $right) (gslt:all-alpha-member $right $left)))))
 
 (= (gslt:check-graft $claim $result)
    (case $result
@@ -150,14 +164,22 @@
             (none (gslt:compose-source-assumption $mapping $claim $fact $names $ambient $board $profile))))))
       ((some (computed (sequent $mode $in $out $context) $site $claim))
        (gslt:compose-source-computation $mapping $mode (gslt:checked-computation $computations $pos)
-         $names $ambient $board $profile))
+         $names $ambient LNil $board $profile))
+      ((some (computed (sequent $mode $in $out $context) $site $claim $parents))
+       (let $children (gslt:source-jobs (gslt:receipt-fields parents $parents) $names $given)
+         (case (gslt:compose-children $mapping $source $children $ambient $board $profile)
+           (((Ok $ready $positions)
+             (gslt:compose-source-computation $mapping $mode (gslt:checked-computation $computations $pos)
+               $names $ambient $positions $ready $profile))
+            ($bad $bad)))))
       ($other (TransportPending source-evidence $pos))))))
 
 (= (gslt:interpret-proof-sequent (ProofMap $syntax $rules $proofs
         (ScopeBoundary $family-limit $rule-limit (ContextImages $modes $families $prefix)) $calculus)
      $sequent $names $ambient $profile)
-   (let $image (gslt:stage-sequent $syntax (JudgmentMap $modes $families (Positions LNil LNil))
-                  (gslt:proof-without-assumptions $sequent))
+   (let $image (gslt:stage-sequent
+                 (gslt:interp-with-judgments $syntax (Indexed $modes $families (Positions LNil LNil)))
+                 (gslt:proof-without-assumptions $sequent))
      (case (gslt:instantiate-scope $names $image $profile)
        (((Ok $claim) (Ok (gslt:proof-with-context $claim (cons-atom context (gslt:list-to-tuple $ambient)))))
         ($bad $bad)))))
@@ -177,9 +199,19 @@
             (none (gslt:bad "the source hypothesis lacks a proof argument" $required)))))
         ($bad $bad)))))
 
+(= (gslt:emit-computation $mode $openings $bindings $reading $context $expected $children $board $profile)
+   (let (Pair $image $parents) (gslt:link-reading $reading $children)
+     (case (gslt:apply-computation $openings $bindings $image $profile)
+       (((Ok $instance)
+         (let $node (gslt:connect-computation (gslt:computed-instance $mode $instance $context) $parents)
+           (if (if (== $expected none) True (gslt:same-proof-sequent (gslt:proof-sequent $node) $expected))
+               (gslt:append-proof-node $board $node)
+               (gslt:bad "the computation has a different receiving sequent" $expected))))
+        ($bad $bad)))))
+
 (= (gslt:compose-source-computation (ProofMap $syntax $rules $proofs $boundary
                                      (ComputationImages $laws $renames $source $target $rewrites))
-     $mode (some ($openings $claim)) $names $ambient $board $profile)
+     $mode (some ($openings $claim)) $names $ambient $children $board $profile)
    (case (gslt:computation-mode $source $mode)
      (((some (ComputationMode $name $mode $site $kind))
        (let $label (gslt:get-or (gslt:lookup-type $renames $name) $name)
@@ -187,20 +219,22 @@
            (((some (ComputationMode $label $to $producer $kind))
              (case (gslt:map-computation-claim $syntax $laws $rewrites $claim $profile)
                (((Ok $image)
-                 (case (gslt:apply-computation $openings $names $image $profile)
-                   (((Ok $instance)
-                     (gslt:append-proof-node $board (gslt:computed-instance (ComputationMode $label $to $producer $kind)
-                       $instance (cons-atom context (gslt:list-to-tuple $ambient)))))
-                    ($bad $bad))))
+                 (gslt:emit-computation (ComputationMode $label $to $producer $kind) $openings $names $image
+                   (cons-atom context (gslt:list-to-tuple $ambient)) none $children $board $profile))
                 ($bad $bad))))
             ($other (TransportPending computation-declaration $label))))))
       ($other (TransportPending computation-declaration $mode)))))
-(= (gslt:compose-source-computation $mapping $mode none $names $ambient $board $profile)
+(= (gslt:compose-source-computation $mapping $mode none $names $ambient $children $board $profile)
    (TransportPending computation-reading $mode))
 
-(= (gslt:proof-relation (scope $sorts $claim)) (gslt:proof-relation $claim))
-(= (gslt:proof-relation (lam $body)) (gslt:proof-relation $body))
-(= (gslt:proof-relation (prove $sort $a $op $b $witness)) $op)
+(= (gslt:proof-relation $claim)
+   (case $claim
+     (((scope $sorts $body) (gslt:proof-relation $body))
+      ((prove $sort $a $op $b $witness) $op)
+      ($other
+       (case (gslt:binder-form $claim)
+         (((some (Binder $head $label $body)) (gslt:proof-relation $body))
+          (none $claim)))))))
 
 (= (gslt:map-computation-claim $syntax $laws (RewriteImages $mode $rewrites) (proof-graph $citations $root) $profile)
    (let* (($relation (gslt:proof-relation $root))
@@ -216,15 +250,16 @@
 (= (gslt:compose-source-rule (ProofMap $syntax $rules $proofs $boundary $calculus) $source
                              $pos $site $bindings $names $given $ambient $board $profile)
    (let* (((some (dinference $name $context $premises $conclusion)) (gslt:nth $rules $site))
-          ($arguments (gslt:map-instance-arguments $syntax (gslt:tuple-list $bindings) (gslt:inference-names $context))))
-     (case $arguments
-       (((Ok $operands)
-         (case (gslt:checked-image $proofs $name
-                 (gslt:list-to-tuple (gslt:replace-scope-names $names $operands)) $profile)
+          ($arguments (gslt:map-instance-arguments $syntax (gslt:tuple-list $bindings) (gslt:inference-names $context)))
+          ($instance (case $arguments
+                       (((Ok $operands) (gslt:instantiate-scope $names $operands $profile))
+                        ($bad $bad)))))
+     (case $instance
+       (((Ok $actual)
+         (case (gslt:checked-image $proofs $name (gslt:list-to-tuple $actual) $profile)
            (((some (ImageWitness $family $count $proof $observed))
              (let* (($reverse (gslt:reverse (gslt:receipt-fields derivation $proof)))
                     ((LCons (inference $probe $rule (fresh $first $width) (parents $root) (reads) (members)) $rest) $reverse)
-                    ($actual (gslt:replace-scope-names $names $operands))
                     ($formals (gslt:scope-name-list $first $width))
                     ($images (gslt:scope-zip $formals $actual))
                     ($env (ImageContext (gslt:reverse $rest) $family $count $pos $names $given $images $formals $observed)))
@@ -267,7 +302,14 @@
                      (gslt:compose-image-application $mapping $source $image $sequent $citations $context $board $profile))))
               ((computed (sequent $mode $in $out $old) $site $proof)
                (gslt:compose-target-computation $calculus (gslt:checked-computation $computations $pos)
-                 $images $sequent $board $profile))
+                 $images $sequent LNil $board $profile))
+              ((computed $raw $site $proof $parents)
+               (let $children (gslt:image-jobs $image (gslt:receipt-fields parents $parents))
+                 (case (gslt:compose-children $mapping $source $children $ambient $board $profile)
+                   (((Ok $ready $positions)
+                     (gslt:compose-target-computation $calculus (gslt:checked-computation $computations $pos)
+                       $images $sequent $positions $ready $profile))
+                    ($bad $bad)))))
               ($other (TransportPending target-evidence $pos)))))
           ($other $other))))))
 
@@ -288,20 +330,14 @@
       ($other (gslt:computation-mode $target $mode)))))
 
 (= (gslt:compose-target-computation (ComputationImages $laws $renames $source $target $rewrites)
-     (some ($openings $claim)) $bindings (sequent $mode $in $out $context) $board $profile)
+     (some ($openings $claim)) $bindings (sequent $mode $in $out $context) $children $board $profile)
    (case (gslt:observer-computation $target $mode $in)
      (((some (ComputationMode $name $receiving $site $kind))
-       (case (gslt:apply-computation $openings $bindings
-               (gslt:stage-proof-reading (StageMap LNil LNil LNil LNil LNil) $claim) $profile)
-         (((Ok $instance)
-           (let* (($node (gslt:computed-instance (ComputationMode $name $receiving $site $kind) $instance $context))
-                  ($expected (sequent $receiving $in $out $context)))
-             (if (gslt:same-proof-sequent (gslt:proof-sequent $node) $expected)
-                 (gslt:append-proof-node $board $node)
-                 (gslt:bad "the computation has a different receiving sequent" $expected))))
-          ($bad $bad))))
+       (gslt:emit-computation (ComputationMode $name $receiving $site $kind) $openings $bindings
+          (gslt:stage-proof-reading (gslt:interp-empty) $claim) $context
+          (sequent $receiving $in $out $context) $children $board $profile))
       (none (TransportPending computation-declaration $mode)))))
-(= (gslt:compose-target-computation $mapping none $bindings $sequent $board $profile)
+(= (gslt:compose-target-computation $mapping none $bindings $sequent $children $board $profile)
    (TransportPending computation-reading $sequent))
 
 (= (gslt:compose-hypothesis $claim $context $fact $images $board $profile)
@@ -359,17 +395,36 @@
           ($added (gslt:append $bodies (LCons ($key (Attached $index $names $definition)) LNil))))
      (PreparedBody $index $names (ProofBoard $board $size $next $cache $added))))
 
-; Specialize the syntax of an open premise once, retaining its object and
-; proof arguments in the receiving declaration.
-(= (gslt:prepare-proof-body (ProofMap $syntax $rules $proofs
-      (ScopeBoundary $family-limit $rule-limit (ContextImages $modes $families $prefix))
-      (ComputationImages $laws $renames $source $target $rewrites))
+; A supplied proof and a locally abstracted computation are both open
+; derivations. Transport each in its own telescope. Declaration identities
+; are shared, while the ordinal numbers of cited proofs are local.
+(= (gslt:abstract-proof (ProofMap $syntax $rules $images
+     (ScopeBoundary $family-limit $rule-limit (ContextImages $modes $families $prefix)) $calculus)
+     $key $context $source $child (ProofBoard $board $size $next $cache $bodies) $profile)
+   (let* (($mapping (ProofMap $syntax $rules $images
+                      (ScopeBoundary $family-limit $rule-limit (ContextImages $modes $families $prefix)) $calculus))
+          ($scope (gslt:stage-context $syntax $modes $families $context))
+          ($ambient (gslt:receipt-fields context $scope))
+          ($names (gslt:proof-bound-names $ambient))
+          ($fresh (gslt:fresh-above $names 0))
+          ($root (SourceAt $child (gslt:scope-zip $names $names) LNil)))
+     (case (gslt:bad-in $scope)
+       (((some $bad) $bad)
+        (none
+         (case (gslt:compose-proof $mapping $source $root $ambient (ProofBoard LNil 0 $fresh LNil $bodies) $profile)
+           (((Built (ProofBoard (LCons $last $rest) $count $allocated $local-cache $transported) $at)
+             (let $body (cons-atom derivation (gslt:list-to-tuple (gslt:reverse (LCons $last $rest))))
+               (gslt:attach-proof-body $prefix $key $scope (gslt:proof-sequent $last) $body
+                 (ProofBoard $board $size $next $cache $transported))))
+            ($bad $bad))))))))
+
+(= (gslt:prepare-proof-body $mapping
      (SourceDerivation $nodes $instances $edges $computations $definitions) $child $facts
      (ProofBoard $board $size $next $cache $bodies) $profile)
-   (let $key ($child $facts)
+   (let* (($key ($child $facts))
+          ($current (ProofBoard $board $size $next $cache $bodies)))
      (case (gslt:lookup-type $bodies $key)
-       (((some (Attached $index $names $declaration))
-         (PreparedBody $index $names (ProofBoard $board $size $next $cache $bodies)))
+       (((some (Attached $index $names $declaration)) (PreparedBody $index $names $current))
         (none
          (case (gslt:checked-computation $computations $child)
            (((some ($openings $proof))
@@ -377,49 +432,18 @@
                     ((some $node) (gslt:nth $nodes (- $child 1)))
                     ($context (gslt:receipt-fields context (gslt:proof-context (gslt:proof-sequent $node))))
                     ($declared (gslt:append (gslt:ordered-proof-bindings $context $names) $facts))
-                    ($received (gslt:stage-hypotheses $syntax $modes $families $declared))
-                    ($typed (cons-atom context (gslt:list-to-tuple $received))))
-               (case (gslt:bad-in $typed)
-                 (((some $bad) $bad)
-                  (none
-                   (case (gslt:map-computation-claim $syntax $laws $rewrites $proof $profile)
-                     (((Ok $image)
-                       (case (gslt:apply-computation $openings (gslt:scope-zip $names $names) $image $profile)
-                         (((Ok $instance)
-                           (let* (((some $mode) (gslt:computation-named $target BuiltinProof))
-                                  ((computed $sequent $producer $relative) (gslt:computed-instance $mode $instance $typed))
-                                  ($body (computed $sequent $producer (gslt:reading-claim $image))))
-                             (gslt:attach-proof-body $prefix $key $typed $sequent (derivation $body)
-                               (ProofBoard $board $size $next $cache $bodies))))
-                          ($bad $bad))))
-                      ($bad $bad))))))))
+                    ($source (SourceDerivation $nodes $instances $edges $computations $definitions)))
+               (gslt:abstract-proof $mapping $key (cons-atom context (gslt:list-to-tuple $declared))
+                 $source $child $current $profile)))
             (none (TransportPending scoped-proof-body $child)))))))))
 
-; Map a supplied body in its own telescope. Its checked reading is in the
-; source certificate's declaration table. The two boards share declarations,
-; while their proof positions are local to each derivation.
-(= (gslt:map-attached-body (ProofMap $syntax $rules $images
-        (ScopeBoundary $family-limit $rule-limit (ContextImages $modes $families $prefix)) $calculus)
-     (SourceProofs $definitions $readings) $origin $context $proof
-     (ProofBoard $board $size $next $cache $bodies) $profile)
-   (let* (($mapping (ProofMap $syntax $rules $images
-                      (ScopeBoundary $family-limit $rule-limit (ContextImages $modes $families $prefix)) $calculus))
-          ($scope (gslt:stage-context $syntax $modes $families $context))
-          ($ambient (gslt:receipt-fields context $scope))
-          ($names (gslt:proof-bound-names $ambient))
-          ($fresh (gslt:fresh-above $names 0)))
-     (case (gslt:definition-reading $readings $origin)
-       (((some ($steps $edges $computations))
-         (let* (($source (gslt:observed-derivation $proof $steps $edges $computations (SourceProofs $definitions $readings)))
-                ($size-source (gslt:length (gslt:receipt-fields derivation $proof))))
-           (case (gslt:compose-proof $mapping $source (SourceAt $size-source (gslt:scope-zip $names $names) LNil)
-                   $ambient (ProofBoard LNil 0 $fresh LNil $bodies) $profile)
-             (((Built (ProofBoard (LCons $last $rest) $count $allocated $local-cache $transported) $root)
-               (let $body (cons-atom derivation (gslt:list-to-tuple (gslt:reverse (LCons $last $rest))))
-                 (gslt:attach-proof-body $prefix (supplied-proof $origin) $scope (gslt:proof-sequent $last) $body
-                   (ProofBoard $board $size $next $cache $transported))))
-              ($bad $bad)))))
-        (none (TransportPending attached-proof $origin))))))
+(= (gslt:map-attached-body $mapping (SourceProofs $definitions $readings) $origin $context $proof $board $profile)
+   (case (gslt:definition-reading $readings $origin)
+     (((some ($steps $edges $computations))
+       (let* (($source (gslt:observed-derivation $proof $steps $edges $computations (SourceProofs $definitions $readings)))
+              ($child (gslt:length (gslt:receipt-fields derivation $proof))))
+         (gslt:abstract-proof $mapping (supplied-proof $origin) $context $source $child $board $profile)))
+      (none (TransportPending attached-proof $origin)))))
 
 (= (gslt:prepare-attached-body $mapping (SourceProofs $definitions $readings) $origin
      (ProofBoard $board $size $next $cache $bodies) $profile)
@@ -511,18 +535,42 @@
               (none (gslt:bad "the proof argument cites no source premise" $port))))))
         ($other (gslt:bad "a proof application needs its binding occurrence" $use))))))
 
+; A path or conditional equality can observe the representative or
+; depend on a hypothesis. Substitute the receiving arguments in its
+; derivation and let target replay check that particular use. Only
+; equations independent of premise choices are candidates for a
+; reusable abstract proof. The recipient checks their substitution law.
+(= (gslt:unconditional-edges LNil) True)
+(= (gslt:unconditional-edges (LCons $edge $rest))
+   (case $edge
+     (((symmetry $term $proof) (gslt:unconditional-edges (LCons $proof $rest)))
+      ((structural $term) (gslt:unconditional-edges $rest))
+      (($action $rule $address $term) (gslt:unconditional-edges $rest))
+      ($other False))))
+
+(= (gslt:reusable-equality $claim)
+   (case $claim
+     (((scope $sorts $body) (gslt:reusable-equality $body))
+      ((prove $sort $a = $b $proof) (gslt:unconditional-edges (gslt:receipt-fields witness $proof)))
+      ($other
+       (case (gslt:binder-form $claim)
+         (((some (Binder $head $label $body)) (gslt:reusable-equality $body))
+          (none False)))))))
+
 (= (gslt:compose-body-use (ProofMap $syntax $rules $proofs $boundary $calculus)
      (SourceDerivation $nodes $steps $edges $computations $definitions)
      $child $facts $names $hypotheses $sequent $ambient $board $profile)
    (let* (($mapping (ProofMap $syntax $rules $proofs $boundary $calculus))
           ($source (SourceDerivation $nodes $steps $edges $computations $definitions))
-          ($claim (gslt:receiving-proof-sequent $calculus $sequent)))
-     (case (gslt:checked-computation $computations $child)
-       ((none (gslt:check-graft $claim
-                (gslt:compose-proof $mapping $source (SourceAt $child $names (gslt:scope-zip $facts $hypotheses))
-                  $ambient $board $profile)))
-        ($computation (gslt:attach-computation-use $mapping $source $child $facts $names $hypotheses $claim
-                         $ambient $board $profile))))))
+          ($claim (gslt:receiving-proof-sequent $calculus $sequent))
+          ($general (case (gslt:checked-computation $computations $child)
+                      (((some ($openings (proof-graph $citations $root))) (gslt:reusable-equality $root))
+                       ($other False)))))
+     (if $general
+         (gslt:attach-computation-use $mapping $source $child $facts $names $hypotheses $claim $ambient $board $profile)
+         (gslt:check-graft $claim
+           (gslt:compose-proof $mapping $source (SourceAt $child $names (gslt:scope-zip $facts $hypotheses))
+             $ambient $board $profile)))))
 
 (= (gslt:attach-computation-use (ProofMap $syntax $rules $proofs $boundary $calculus)
      $source $child $facts $names $hypotheses $claim $ambient $board $profile)

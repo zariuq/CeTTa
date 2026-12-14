@@ -40,6 +40,7 @@ typedef struct {
     size_t outcomes;
     const TcTerm *const *outcome;
     const size_t *atom_count;
+    uint32_t spellings;
     uint64_t states, work;
     bool finished, cyclic, memory_ok;
 } TcalcReport;

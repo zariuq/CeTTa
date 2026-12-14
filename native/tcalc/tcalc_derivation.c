@@ -8,6 +8,7 @@
 
 typedef struct {
     TcTerm sort, source, closed_source, closed_sort, sorts;
+    uint32_t spelling; /* formal display names, independent of the closed call key */
     TcSortEntry *opened;
     size_t openings;
     TcPremiseAnswer *answer;
@@ -57,6 +58,16 @@ TcTerm tc_proof_assumption(const TcTerms *terms, const ProgramView *program, TcT
     int64_t at = tc_value(terms, index);
     return at > 0 && (uint64_t)at < tc_length(terms, program->proof_assumptions) ?
         tc_item(terms, program->proof_assumptions, (uint32_t)at) : 0;
+}
+
+TcTerm tc_judgment_premise(const TcTerms *terms, const ProgramView *program, TcTerm citation) {
+    const TcJudgmentPremises *calls = program->judgments;
+    if (!calls || !calls->children || !tc_form_head(terms, citation, "judgment") ||
+        tc_length(terms, citation) != 2) return 0;
+    TcTerm index = tc_item(terms, citation, 1);
+    if (tc_kind(terms, index) != TC_INTEGER) return 0;
+    int64_t at = tc_value(terms, index);
+    return at > 0 && (uint64_t)at <= calls->count ? calls->children[at - 1] : 0;
 }
 
 bool tc_transition_premise(const TcTerms *terms, TcTerm form, TcPremiseRelation *relation) {
@@ -409,12 +420,12 @@ TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm s
                                    TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
                                    size_t *request, size_t *answers) {
     return tc_request_at(terms, table, sort, source, scope, relation, internal, TC_DECLARED_PLACES,
-                         request, answers);
+                         tc_spelling(terms, source), request, answers);
 }
 
 TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
                             TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
-                            TcPlaces places, size_t *request, size_t *answers) {
+                            TcPlaces places, uint32_t spelling, size_t *request, size_t *answers) {
     /* A request only sees answers already proved. A cycle without a
      * first answer therefore contributes no evidence to the table. */
     internal = tc_premise_policy(internal, relation == TC_EQUATION_EDGE || relation == TC_EQUIVALENCE);
@@ -448,12 +459,13 @@ TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, 
     if (relation >= TC_EDGE_RELATIONS) table->has_paths = true;
     table->demand[*request] = (Demand){.sort = sort, .source = source, .closed_source = closed, .closed_sort = closed_sort,
                                      .sorts = sorts, .opened = opened, .openings = scope.count,
-                                     .relation = relation, .internal = internal, .places = places};
+                                     .relation = relation, .internal = internal, .places = places,
+                                     .spelling = tc_spelling_parameters(terms, source, spelling)};
     return TC_STORE_READY;
 }
 
 TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
-                                  TcOpenScope scope) {
+                                  TcOpenScope scope, uint32_t spelling) {
     const Demand *demand = &table->demand[request];
     TcPremiseAnswer answer = demand->reach ?
         tc_reachability_answer(terms, demand->reach, index, (TcOpenScope){demand->opened, demand->openings}) :
@@ -467,6 +479,7 @@ TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, s
     TcTerm source_sort;
     if (!tc_decode_endpoint_sorts(terms, tc_item(terms, answer.statement, 1), &source_sort, &answer.sort))
         return (TcPremiseAnswer){0};
+    answer.spelling = tc_spelling_instance(terms, demand->spelling, spelling, answer.spelling);
     return answer;
 }
 
@@ -526,7 +539,9 @@ static bool remember(TcTerms *terms, const ProgramView *program, Demand *demand,
     if (program->proof_alternatives && proof)
         for (size_t i = 0; i < demand->answers; ++i)
             if (demand->answer[i].proof == proof) return true;
-    demand->answer[demand->answers++] = (TcPremiseAnswer){statement, proof, move.value, move.sort};
+    if (move.premise_height == UINT32_MAX) return false;
+    demand->answer[demand->answers++] =
+        (TcPremiseAnswer){statement, proof, move.value, move.sort, move.premise_height + 1, move.spelling};
     return true;
 }
 
@@ -577,14 +592,15 @@ static TcDecision visit_reachability(TcTerms *terms, const ProgramView *program,
             return TC_DECIDED_ADMITTED;
         }
         if (status != TC_DECIDED_ADMITTED) return status;
-        request.reach = tc_reachability_new(request.sort, request.source, request.relation);
+        request.reach = tc_reachability_new(request.sort, request.source, request.relation, request.spelling);
         if (!request.reach) return TC_DECIDED_NO_MEMORY;
         table->demand[i].reach = request.reach;
     }
-    bool advanced = false;
+    bool advanced = false, pending = false;
     TcDecision status = tc_reachability_advance(terms, program, table, request.reach, scope, request.internal, witness,
-                                                &advanced, remaining);
+                                                &advanced, &pending, remaining);
     Demand *entry = &table->demand[i];
+    entry->pending |= pending;
     entry->answers = tc_reachability_count(request.reach);
     if (advanced || entry->answers != request.answers) {
         if (table->answer_revision == UINT64_MAX) return TC_DECIDED_NO_MEMORY;
@@ -618,7 +634,10 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
     if (status != TC_DECIDED_ADMITTED) return status;
     TcInterpretation local = *how;
     local.internal = request.internal;
-    TcContextMoves *moves = tc_labeled_moves_in(terms, program, &local, input, type, equation,
+    ProgramView selected = *program;
+    selected.displayed = input;
+    selected.spelling = request.spelling;
+    TcContextMoves *moves = tc_labeled_moves_in(terms, &selected, &local, input, type, equation,
                                                   request.places, witness, table, scope, remaining);
     if (!moves) return TC_DECIDED_NO_MEMORY;
     for (size_t j = 0; j < moves->count; ++j) {
@@ -633,6 +652,12 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
         if (target == TC_DECIDED_DECLINED) continue;
         if (target == TC_DECIDED_INTERRUPTED && *remaining) { table->unresolved = true; continue; }
         if (target != TC_DECIDED_ADMITTED) { status = target; break; }
+        /* A rule adds one level above its deepest premise. Other
+         * answers to this request can still fit, even on a later visit. */
+        if (program->proof_rank && move.premise_height >= program->proof_rank) {
+            table->unresolved = true;
+            continue;
+        }
         move.formed = true;
         size_t prior = entry->answers;
         if (!remember(terms, program, entry, move, place, witness)) { status = TC_DECIDED_NO_MEMORY; break; }
@@ -654,8 +679,9 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
         table->demand[i].visited = true;
         table->demand[i].settled = !table->with_premises[request.relation];
         table->demand[i].pending = table->unresolved;
-        table->demand[i].generating = table->generating;
-        if (table->generating) {
+        table->demand[i].generating = table->generating &&
+            (!program->proof_rank || request.input_prefix < program->proof_rank);
+        if (table->demand[i].generating) {
             if (request.input_prefix == SIZE_MAX) return TC_DECIDED_INTERRUPTED;
             table->demand[i].input_prefix = request.input_prefix + 1;
         }
@@ -703,8 +729,9 @@ TcContextMoves *tc_derive_moves(TcTerms *terms, const ProgramView *program,
     if (!sort) { result->status = TC_DECIDED_INTERRUPTED; return result; }
     TcPremiseTable *table = tc_premise_table_new(program);
     size_t root, count;
-    if (!table || tc_premise_request(terms, table, sort, source, (TcOpenScope){0}, relation,
-                                      how->internal, &root, &count) != TC_STORE_READY) {
+    uint32_t spelling = source == program->displayed ? program->spelling : tc_spelling(terms, source);
+    if (!table || tc_request_at(terms, table, sort, source, (TcOpenScope){0}, relation, how->internal,
+                                TC_DECLARED_PLACES, spelling, &root, &count) != TC_STORE_READY) {
         tc_premise_table_free(table);
         result->status = TC_DECIDED_NO_MEMORY;
         return result;
