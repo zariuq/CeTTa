@@ -39412,24 +39412,57 @@ static bool petta_machine_dispatch_solve(
      * linkage rule compilers thread through this form.
      */
     if (head_id == g_builtin_syms.sealed_text && nargs == 2u) {
-        Atom *vars_term = petta_machine_apply_bindings(
-            machine, environment, &machine->heap,
-            expression->expr.elems[1]);
-        Atom *goal_term = petta_machine_apply_bindings(
-            machine, environment, &machine->heap,
-            expression->expr.elems[2]);
-        Atom *copy = vars_term && goal_term
-            ? rename_vars_only(
-                  &machine->heap, goal_term, vars_term)
-            : NULL;
-        if (!copy) {
+        /* The copy is taken of the goal as written.  A variable that is not
+         * sealed keeps its identity and is read through the environment, so
+         * a value it holds stays a value (P-APP-6); pasting values into the
+         * copy would run them as code.  A sealed variable that already
+         * holds a value gives its fresh copy a copy of that value, as
+         * copy_term/4 copies a bound cell. */
+        Atom *listed = expression->expr.elems[1];
+        Atom *pair = atom_expr2(&machine->heap, listed,
+                                expression->expr.elems[2]);
+        Atom *renamed = pair
+            ? rename_vars_only(&machine->heap, pair, listed) : NULL;
+        if (!renamed || renamed->kind != ATOM_EXPR ||
+            renamed->expr.len != 2u) {
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
         }
-        return petta_push_solve_planned(
-            machine, copy, expected, goal->barrier,
-            machine->host.source_output_constraints
-                ? petta_plan_child(plan, 2u) : NULL);
+        if (!petta_push_solve_planned(
+                machine, renamed->expr.elems[1], expected, goal->barrier,
+                machine->host.source_output_constraints
+                    ? petta_plan_child(plan, 2u) : NULL)) {
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
+        Atom *fresh = renamed->expr.elems[0];
+        if (listed->kind != ATOM_EXPR || fresh->kind != ATOM_EXPR ||
+            fresh->expr.len != listed->expr.len)
+            return true;
+        /* Goals run LIFO: these unifications run before the copy. */
+        for (CettaExprIndex index = 0u; index < listed->expr.len; index++) {
+            Atom *variable = listed->expr.elems[index];
+            if (variable->kind != ATOM_VAR)
+                continue;
+            Atom *value = petta_machine_apply_bindings(
+                machine, environment, &machine->heap, variable);
+            if (!value) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
+            if (value->kind == ATOM_VAR && var_id_eq(value->var_id, variable->var_id))
+                continue;
+            Atom *none = atom_expr(&machine->heap, NULL, 0u);
+            Atom *copied = none && atom_has_vars(value)
+                ? rename_vars_except(&machine->heap, value, none) : value;
+            if (!copied ||
+                !petta_push_unify(machine, fresh->expr.elems[index], copied,
+                                  goal->barrier)) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
+        }
+        return true;
     }
 
     /*
