@@ -10529,10 +10529,22 @@ static bool petta_lambda_vars_add(PettaLambdaVars *vars, Atom *variable) {
 }
 
 /* The variables of `atom`, in the order of their first occurrence, other
- * than those in `bound` and the parameters of a lambda within their lambda. */
+ * than those in `bound` and the parameters of a lambda within their lambda.
+ * A lambda value already built is closed: its own private variables are
+ * sealed inside it.  Quotation is data, so lambda syntax there binds nothing. */
+static bool petta_lambda_free_vars_in(Atom *atom, PettaLambdaVars *bound,
+                                      PettaLambdaVars *free_vars, bool data,
+                                      uint32_t depth);
+
 static bool petta_lambda_free_vars(Atom *atom, PettaLambdaVars *bound,
                                    PettaLambdaVars *free_vars,
                                    uint32_t depth) {
+    return petta_lambda_free_vars_in(atom, bound, free_vars, false, depth);
+}
+
+static bool petta_lambda_free_vars_in(Atom *atom, PettaLambdaVars *bound,
+                                      PettaLambdaVars *free_vars, bool data,
+                                      uint32_t depth) {
     if (depth > PETTA_LAMBDA_SCOPE_MAX_DEPTH)
         return false;
     if (atom->kind == ATOM_VAR)
@@ -10540,8 +10552,16 @@ static bool petta_lambda_free_vars(Atom *atom, PettaLambdaVars *bound,
             petta_lambda_vars_add(free_vars, atom);
     if (atom->kind != ATOM_EXPR || !atom_has_vars(atom))
         return true;
+    if (petta_semantics_lambda_body(atom, NULL) ||
+        petta_semantics_nullary_lambda_body(atom, NULL))
+        return true;
     Atom *head = atom->expr.elems[0];
-    if (atom->expr.len == 3u && head->kind == ATOM_SYMBOL &&
+    if (!data && atom->expr.len == 2u &&
+        (atom_is_symbol_id(head, g_builtin_syms.quote) ||
+         atom_is_symbol_id(head, g_builtin_syms.eval)))
+        return petta_lambda_free_vars_in(atom->expr.elems[1], bound,
+                                         free_vars, true, depth + 1u);
+    if (!data && atom->expr.len == 3u && head->kind == ATOM_SYMBOL &&
         petta_semantics_form(atom_symbol_current_id(head)) == PETTA_FORM_LAMBDA &&
         atom->expr.elems[1]->kind == ATOM_EXPR) {
         size_t mark = bound->len;
@@ -10552,71 +10572,235 @@ static bool petta_lambda_free_vars(Atom *atom, PettaLambdaVars *bound,
         for (size_t index = 0u; ok && index < parameters.len; index++)
             ok = petta_lambda_vars_add(bound, parameters.items[index]);
         free(parameters.items);
-        ok = ok && petta_lambda_free_vars(atom->expr.elems[2], bound,
-                                          free_vars, depth + 1u);
+        ok = ok && petta_lambda_free_vars_in(atom->expr.elems[2], bound,
+                                             free_vars, false, depth + 1u);
         bound->len = mark;
         return ok;
     }
     for (CettaExprIndex index = 0u; index < atom->expr.len; index++) {
-        if (!petta_lambda_free_vars(atom->expr.elems[index], bound,
-                                    free_vars, depth + 1u))
+        if (!petta_lambda_free_vars_in(atom->expr.elems[index], bound,
+                                       free_vars, data, depth + 1u))
+            return false;
+    }
+    return true;
+}
+
+/* Uses of variables in one source unit, an equation or a query, or within
+ * one lambda of it.  A use inside a lambda whose parameters name the
+ * variable belongs to that parameter and is not counted.  Lambda syntax in a
+ * quotation, eval's operand, a stored atom or a match pattern is data and
+ * binds nothing. */
+typedef struct {
+    VarId *ids;
+    uint32_t *counts;
+    size_t cap;
+    size_t len;
+} PettaVarUses;
+
+/* The uses of the source unit whose lambdas are being prepared; NULL when a
+ * lambda is prepared without one, which then captures every free variable. */
+static _Thread_local const PettaVarUses *g_petta_unit_uses = NULL;
+
+static size_t petta_var_uses_slot(const PettaVarUses *uses, VarId id) {
+    uint64_t hash = id.base * UINT64_C(0x9E3779B97F4A7C15) ^
+        (id.epoch.word + UINT64_C(0x632BE59BD9B4E019));
+    hash ^= hash >> 31;
+    size_t mask = uses->cap - 1u;
+    size_t slot = (size_t)hash & mask;
+    while (uses->counts[slot] && !var_id_eq(uses->ids[slot], id))
+        slot = (slot + 1u) & mask;
+    return slot;
+}
+
+static bool petta_var_uses_grow(PettaVarUses *uses) {
+    size_t cap = uses->cap ? uses->cap * 2u : 64u;
+    if (cap > SIZE_MAX / sizeof(VarId))
+        return false;
+    PettaVarUses grown = {calloc(cap, sizeof(VarId)),
+                          calloc(cap, sizeof(uint32_t)), cap, 0u};
+    if (!grown.ids || !grown.counts) {
+        free(grown.ids);
+        free(grown.counts);
+        return false;
+    }
+    for (size_t index = 0u; index < uses->cap; index++) {
+        if (!uses->counts[index])
+            continue;
+        size_t slot = petta_var_uses_slot(&grown, uses->ids[index]);
+        grown.ids[slot] = uses->ids[index];
+        grown.counts[slot] = uses->counts[index];
+        grown.len++;
+    }
+    free(uses->ids);
+    free(uses->counts);
+    *uses = grown;
+    return true;
+}
+
+static bool petta_var_uses_add(PettaVarUses *uses, VarId id) {
+    if ((uses->len + 1u) * 2u > uses->cap && !petta_var_uses_grow(uses))
+        return false;
+    size_t slot = petta_var_uses_slot(uses, id);
+    if (!uses->counts[slot]) {
+        uses->ids[slot] = id;
+        uses->len++;
+    }
+    if (uses->counts[slot] < UINT32_MAX)
+        uses->counts[slot]++;
+    return true;
+}
+
+static uint32_t petta_var_uses_get(const PettaVarUses *uses, VarId id) {
+    return uses && uses->cap ? uses->counts[petta_var_uses_slot(uses, id)]
+                             : 0u;
+}
+
+static void petta_var_uses_free(PettaVarUses *uses) {
+    free(uses->ids);
+    free(uses->counts);
+    *uses = (PettaVarUses){0};
+}
+
+static bool petta_count_var_uses(Atom *atom, PettaLambdaVars *bound,
+                                 PettaVarUses *uses, bool data,
+                                 uint32_t depth) {
+    if (depth > PETTA_LAMBDA_SCOPE_MAX_DEPTH)
+        return false;
+    if (atom->kind == ATOM_VAR)
+        return petta_lambda_vars_has(bound, atom->var_id) ||
+            petta_var_uses_add(uses, atom->var_id);
+    if (atom->kind != ATOM_EXPR || atom->expr.len == 0u ||
+        !atom_has_vars(atom))
+        return true;
+    Atom *head = atom->expr.elems[0];
+    SymbolId symbol = !data && head->kind == ATOM_SYMBOL
+        ? atom_symbol_current_id(head) : SYMBOL_ID_NONE;
+    CettaExprLen nargs = atom->expr.len - 1u;
+    uint64_t held = 0u;
+    if ((symbol == g_builtin_syms.quote || symbol == g_builtin_syms.eval) &&
+        nargs == 1u)
+        held = UINT64_C(1) << 1;
+    else if (((symbol == g_builtin_syms.add_atom ||
+               symbol == g_builtin_syms.remove_atom) && nargs == 2u) ||
+             (symbol == g_builtin_syms.remove_atom && nargs == 3u) ||
+             (symbol == g_builtin_syms.match && nargs == 3u))
+        held = UINT64_C(1) << 2;
+    if (symbol != SYMBOL_ID_NONE && nargs == 2u &&
+        petta_semantics_form(symbol) == PETTA_FORM_LAMBDA &&
+        atom->expr.elems[1]->kind == ATOM_EXPR) {
+        size_t mark = bound->len;
+        PettaLambdaVars parameters = {0};
+        PettaLambdaVars none = {0};
+        bool ok = petta_lambda_free_vars(atom->expr.elems[1], &none,
+                                         &parameters, depth + 1u);
+        for (size_t index = 0u; ok && index < parameters.len; index++)
+            ok = petta_lambda_vars_add(bound, parameters.items[index]);
+        free(parameters.items);
+        free(none.items);
+        ok = ok && petta_count_var_uses(atom->expr.elems[2], bound, uses,
+                                        false, depth + 1u);
+        bound->len = mark;
+        return ok;
+    }
+    for (CettaExprIndex index = 0u; index < atom->expr.len; index++) {
+        bool child_data = data ||
+            (index < 64u && (held & (UINT64_C(1) << index)));
+        if (!petta_count_var_uses(atom->expr.elems[index], bound, uses,
+                                  child_data, depth + 1u))
             return false;
     }
     return true;
 }
 
 /* A lambda whose body names variables other than its parameters is a
- * closure over them.  The reference compiles it to a clause whose first
- * parameters are those variables, and the closure is that clause applied in
- * part to them, partial(lambda_N, FreeVars): each reaches the body as the
- * value it holds, never as code to run again.  Here the clause is the
- * canonical lambda of the free variables, renamed apart, and the
- * parameters; it names no variable of the enclosing form, so no binding
- * reaches its body, and the closure is its partial application to the free
- * variables.  NULL when the lambda names no other variable. */
+ * closure over the ones it shares with its source unit (P-APP-10).  The
+ * reference compiles it to a clause whose first parameters are those
+ * variables, and the closure is that clause applied in part to them,
+ * partial(lambda_N, Captured): each reaches the body as the value it holds,
+ * never as code to run again.  Here the clause is the canonical lambda of
+ * the captured variables, renamed apart, and the parameters.  A variable
+ * every use of which lies inside this lambda belongs to its invocation, as
+ * a clause variable does: it is renamed apart too and sealed, so each
+ * invocation has its own.  Without the counts of a source unit (`uses` NULL)
+ * every free variable is captured.  NULL when the lambda names no other
+ * variable. */
 static Atom *petta_lambda_closure(Arena *arena, Atom *head, Atom *parameters,
-                                  Atom *body, bool *failed) {
+                                  Atom *body, const PettaVarUses *uses,
+                                  bool *failed) {
     PettaLambdaVars bound = {0};
     PettaLambdaVars free_vars = {0};
     PettaLambdaVars none = {0};
+    PettaLambdaVars captured = {0};
+    PettaLambdaVars owned = {0};
     Atom *closure = NULL;
     bool ok = petta_lambda_free_vars(parameters, &none, &bound, 0u) &&
         petta_lambda_free_vars(body, &bound, &free_vars, 0u);
     free(none.items);
-    if (ok && free_vars.len > 0u &&
-        (uint64_t)free_vars.len + (uint64_t)parameters->expr.len <=
+    for (size_t index = 0u; ok && index < free_vars.len; index++) {
+        Atom *variable = free_vars.items[index];
+        uint32_t inside = uses ? petta_var_uses_get(uses, variable->var_id)
+                               : 0u;
+        bool private_use = inside > 0u && g_petta_unit_uses &&
+            inside == petta_var_uses_get(g_petta_unit_uses, variable->var_id);
+        ok = petta_lambda_vars_add(private_use ? &owned : &captured, variable);
+    }
+    size_t named = captured.len + owned.len;
+    if (ok && named > 0u &&
+        (uint64_t)named + (uint64_t)parameters->expr.len <=
             (uint64_t)(SIZE_MAX / sizeof(Atom *))) {
-        Atom *captured = atom_expr(arena, free_vars.items,
-                                   (CettaExprLen)free_vars.len);
-        Atom *pair = captured ? atom_expr2(arena, captured, body) : NULL;
-        Atom *renamed = pair ? rename_vars_only(arena, pair, captured) : NULL;
-        size_t total = free_vars.len + (size_t)parameters->expr.len;
+        Atom **names = arena_alloc(arena, sizeof(*names) * named);
+        if (names) {
+            if (captured.len)
+                memcpy(names, captured.items, sizeof(*names) * captured.len);
+            if (owned.len)
+                memcpy(names + captured.len, owned.items,
+                       sizeof(*names) * owned.len);
+        }
+        Atom *listed = names ? atom_expr(arena, names, (CettaExprLen)named)
+                             : NULL;
+        Atom *pair = listed ? atom_expr2(arena, listed, body) : NULL;
+        Atom *renamed = pair ? rename_vars_only(arena, pair, listed) : NULL;
+        size_t total = captured.len + (size_t)parameters->expr.len;
         Atom **places = renamed && renamed->kind == ATOM_EXPR &&
                 renamed->expr.len == 2u
-            ? arena_alloc(arena, sizeof(*places) * total) : NULL;
+            ? arena_alloc(arena, sizeof(*places) * (total ? total : 1u))
+            : NULL;
         if (places) {
-            memcpy(places, renamed->expr.elems[0]->expr.elems,
-                   sizeof(*places) * free_vars.len);
+            Atom **renamed_names = renamed->expr.elems[0]->expr.elems;
+            if (captured.len)
+                memcpy(places, renamed_names, sizeof(*places) * captured.len);
             if (parameters->expr.len > 0u)
-                memcpy(places + free_vars.len, parameters->expr.elems,
+                memcpy(places + captured.len, parameters->expr.elems,
                        sizeof(*places) * (size_t)parameters->expr.len);
-            Atom *lifted = atom_expr3(
-                arena, head, atom_expr(arena, places, (CettaExprLen)total),
-                renamed->expr.elems[1]);
+            Atom *code = renamed->expr.elems[1];
+            if (owned.len) {
+                Atom *sealed = atom_expr(arena, renamed_names + captured.len,
+                                         (CettaExprLen)owned.len);
+                code = sealed ? atom_expr3(arena, atom_symbol(arena, "sealed"),
+                                           sealed, code)
+                              : NULL;
+            }
+            Atom *lifted = code
+                ? atom_expr3(arena, head,
+                             atom_expr(arena, places, (CettaExprLen)total),
+                             code)
+                : NULL;
             const AbtSignature *signature = runtime_abt_signature(arena);
             Atom *canonical = lifted && signature
                 ? petta_elaborate_lambda_tree(signature, arena, lifted, 0u)
                 : NULL;
-            closure = canonical
+            closure = canonical && captured.len
                 ? petta_semantics_partial_value(
-                      arena, canonical, captured->expr.elems,
-                      captured->expr.len)
-                : NULL;
+                      arena, canonical, captured.items,
+                      (CettaExprLen)captured.len)
+                : canonical;
         }
         ok = closure != NULL;
     }
     free(bound.items);
     free(free_vars.items);
+    free(captured.items);
+    free(owned.items);
     *failed = !ok;
     return closure;
 }
@@ -10656,7 +10840,10 @@ static Atom *petta_scope_lambda_code(Arena *arena, Atom *atom, uint32_t depth) {
     Atom *head = atom->expr.elems[0];
     SymbolId symbol = head->kind == ATOM_SYMBOL ? atom_symbol_current_id(head) : SYMBOL_ID_NONE;
     CettaExprLen nargs = atom->expr.len - 1u;
-    if (symbol == g_builtin_syms.quote && nargs == 1u)
+    /* Quotation is data; eval's operand is data until eval translates it at
+     * run time, without a source unit, so its lambdas keep every cell. */
+    if ((symbol == g_builtin_syms.quote || symbol == g_builtin_syms.eval) &&
+        nargs == 1u)
         return atom;
     if (((symbol == g_builtin_syms.add_atom || symbol == g_builtin_syms.remove_atom) && nargs == 2u) ||
         (symbol == g_builtin_syms.remove_atom && nargs == 3u))
@@ -10708,21 +10895,34 @@ static Atom *petta_scope_lambda_code(Arena *arena, Atom *atom, uint32_t depth) {
         atom->expr.elems[1]->kind == ATOM_EXPR) {
         Atom *parameters = atom->expr.elems[1];
         Atom *body = atom->expr.elems[2];
+        PettaVarUses uses = {0};
+        bool counted = false;
+        if (g_petta_unit_uses) {
+            PettaLambdaVars none = {0};
+            counted = petta_count_var_uses(atom, &none, &uses, false, 0u);
+            free(none.items);
+        }
         if (atom_has_vars(parameters)) {
             Atom *pair = atom_expr2(arena, parameters, body);
             Atom *renamed = pair
                 ? rename_vars_only(arena, pair, parameters) : NULL;
-            if (!renamed)
+            if (!renamed) {
+                petta_var_uses_free(&uses);
                 return NULL;
+            }
             parameters = renamed->expr.elems[0];
             body = renamed->expr.elems[1];
         }
         Atom *scoped_body = petta_scope_lambda_code(arena, body, depth + 1u);
-        if (!scoped_body)
+        if (!scoped_body) {
+            petta_var_uses_free(&uses);
             return NULL;
+        }
         bool failed = false;
         Atom *closure = petta_lambda_closure(arena, head, parameters,
-                                             scoped_body, &failed);
+                                             scoped_body,
+                                             counted ? &uses : NULL, &failed);
+        petta_var_uses_free(&uses);
         if (failed)
             return NULL;
         if (closure)
@@ -10738,36 +10938,6 @@ static Atom *petta_scope_lambda_code(Arena *arena, Atom *atom, uint32_t depth) {
             : NULL;
     }
     return petta_scope_lambda_children(arena, atom, 0u, 0u, depth);
-}
-
-/* A function whose body gives a closure takes the closure's remaining
- * parameters as its own (SWI-PeTTa's translate_clause): when none remain, a
- * call of the function calls the closure.  The body of an equation whose
- * output is such a closure applies it to nothing. */
-static Atom *petta_call_output_closure(Arena *arena, Atom *body,
-                                       uint32_t depth) {
-    CettaExprLen remaining = 0u;
-    if (depth > PETTA_LAMBDA_SCOPE_MAX_DEPTH)
-        return body;
-    if (petta_semantics_closure_remaining(body, &remaining))
-        return remaining == 0u ? atom_expr(arena, &body, 1u) : body;
-    CettaExprIndex output = petta_semantics_output_child(body);
-    if (output == 0u)
-        return body;
-    Atom *inner = petta_call_output_closure(
-        arena, body->expr.elems[output], depth + 1u);
-    if (!inner)
-        return NULL;
-    if (inner == body->expr.elems[output])
-        return body;
-    Atom **elements = arena_alloc(
-        arena, sizeof(*elements) * (size_t)body->expr.len);
-    if (!elements)
-        return NULL;
-    memcpy(elements, body->expr.elems,
-           sizeof(*elements) * (size_t)body->expr.len);
-    elements[output] = inner;
-    return atom_expr(arena, elements, body->expr.len);
 }
 
 /* A document form as code: a query's payload whole, an equation its body. */
@@ -10786,17 +10956,18 @@ static AtomId petta_scope_lambda_form_id(
     Arena scratch;
     arena_init(&scratch);
     arena_set_hashcons(&scratch, NULL);
+    PettaVarUses unit_uses = {0};
+    PettaLambdaVars unit_bound = {0};
+    bool unit_counted = petta_count_var_uses(form, &unit_bound, &unit_uses,
+                                             false, 0u);
+    free(unit_bound.items);
+    const PettaVarUses *outer_unit = g_petta_unit_uses;
+    g_petta_unit_uses = unit_counted ? &unit_uses : NULL;
     Atom *scoped = query
         ? petta_scope_lambda_code(&scratch, form, 0u)
         : petta_scope_lambda_children(&scratch, form, 2u, 0u, 0u);
-    if (scoped && !query) {
-        Atom *body = petta_call_output_closure(
-            &scratch, scoped->expr.elems[2], 0u);
-        scoped = body && body != scoped->expr.elems[2]
-            ? atom_expr3(&scratch, scoped->expr.elems[0],
-                         scoped->expr.elems[1], body)
-            : body ? scoped : NULL;
-    }
+    g_petta_unit_uses = outer_unit;
+    petta_var_uses_free(&unit_uses);
     AtomId result = id;
     if (scoped && scoped != form) {
         AtomId stored = term_universe_store_atom_id(universe, &scratch, scoped);
@@ -10805,6 +10976,30 @@ static AtomId petta_scope_lambda_form_id(
     }
     arena_free(&scratch);
     return result;
+}
+
+typedef struct {
+    SymbolId head;
+    CettaExprLen arity;
+} PettaHeldHead;
+
+/* Whether `id` is an equation whose head and arity hold its body. */
+static bool petta_equation_body_held(TermUniverse *universe, AtomId id,
+                                     const PettaHeldHead *held, size_t len) {
+    if (tu_arity(universe, id) != 3u ||
+        tu_head_sym(universe, id) != g_builtin_syms.equals)
+        return false;
+    Atom *equation = term_universe_get_atom(universe, id);
+    Atom *lhs = equation && equation->kind == ATOM_EXPR &&
+            equation->expr.len == 3u ? equation->expr.elems[1] : NULL;
+    if (!lhs || lhs->kind != ATOM_EXPR || lhs->expr.len == 0u ||
+        lhs->expr.elems[0]->kind != ATOM_SYMBOL)
+        return false;
+    SymbolId head = atom_symbol_current_id(lhs->expr.elems[0]);
+    for (size_t index = 0u; index < len; index++)
+        if (held[index].head == head && held[index].arity == lhs->expr.len - 1u)
+            return true;
+    return false;
 }
 
 void cetta_petta_prepare_document_forms(
@@ -10820,8 +11015,44 @@ void cetta_petta_prepare_document_forms(
             : symbol_lookup_cstr(g_symbols, "the");
         policy.as_pattern = symbol_lookup_cstr(g_symbols, "@");
     }
+    /* An equation whose declared result at its arity is Atom holds its body
+     * as data (the reference's held body mode): a lambda there stays lambda
+     * syntax, never a prepared closure.  The document's own declarations
+     * decide it, in whichever order they are written. */
+    PettaHeldHead *held = NULL;
+    size_t held_len = 0u;
+    size_t held_cap = 0u;
+    for (int index = 0; index < atom_count; index++) {
+        if (tu_arity(universe, atom_ids[index]) != 3u ||
+            tu_head_sym(universe, atom_ids[index]) != g_builtin_syms.colon)
+            continue;
+        Atom *declaration = term_universe_get_atom(universe, atom_ids[index]);
+        if (!declaration || declaration->kind != ATOM_EXPR ||
+            declaration->expr.len != 3u ||
+            declaration->expr.elems[1]->kind != ATOM_SYMBOL)
+            continue;
+        Atom *type = declaration->expr.elems[2];
+        PettaTypeCall call;
+        if (type->kind != ATOM_EXPR || type->expr.len < 2u ||
+            !atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow) ||
+            !petta_type_call_plan(type, 0u, &call) || !call.hold_result)
+            continue;
+        if (held_len == held_cap) {
+            size_t grown = held_cap ? held_cap * 2u : 8u;
+            PettaHeldHead *items = realloc(held, sizeof(*held) * grown);
+            if (!items)
+                break;
+            held = items;
+            held_cap = grown;
+        }
+        held[held_len++] = (PettaHeldHead){
+            atom_symbol_current_id(declaration->expr.elems[1]),
+            type->expr.len - 2u};
+    }
     for (int index = 0; index < atom_count; index++) {
         AtomId id = atom_ids[index];
+        if (held_len && petta_equation_body_held(universe, id, held, held_len))
+            continue;
         PettaSourceSummary summary = {0};
         if (typecheck) {
             unsigned features = petta_source_features(universe, id, &policy,
@@ -10843,6 +11074,7 @@ void cetta_petta_prepare_document_forms(
         atom_ids[index] = petta_scope_lambda_form_id(
             universe, id, query, typecheck ? &summary : NULL);
     }
+    free(held);
 }
 
 static CettaLanguageId active_language_id(void) {
@@ -84732,6 +84964,23 @@ static void petta_eval_machine_deliver_native_return(
 }
 
 /* A value predicate observes a completed value without entering its contents. */
+/* A lambda value is a callable, as a registered name is (P-APP-8): ground
+ * whatever private variables its code seals.  A partial is ground when the
+ * arguments it holds are. */
+static bool petta_value_is_ground(const Atom *value, uint32_t depth) {
+    if (!atom_contains_vars(value))
+        return true;
+    if (value->kind != ATOM_EXPR || depth > PETTA_LAMBDA_SCOPE_MAX_DEPTH)
+        return false;
+    if (petta_semantics_lambda_body(value, NULL) ||
+        petta_semantics_nullary_lambda_body(value, NULL))
+        return true;
+    for (CettaExprIndex index = 0u; index < value->expr.len; index++)
+        if (!petta_value_is_ground(value->expr.elems[index], depth + 1u))
+            return false;
+    return true;
+}
+
 static bool petta_value_predicate_answer(
     PeTTaForm form, Atom *value, bool *answer) {
     if (!value || !answer)
@@ -84741,7 +84990,7 @@ static bool petta_value_predicate_answer(
         *answer = value->kind == ATOM_VAR;
         return true;
     case PETTA_FORM_IS_GROUND:
-        *answer = !atom_contains_vars(value);
+        *answer = petta_value_is_ground(value, 0u);
         return true;
     case PETTA_FORM_IS_EXPR:
         *answer = petta_semantics_is_closed_list(value);

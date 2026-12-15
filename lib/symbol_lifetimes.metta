@@ -64,6 +64,7 @@
   (holder src/eval.c MatchVisibleVarRef.spelling transient)
   (holder src/eval.c PettaBuiltinAdmissionCacheEntry.head compare-only-cache)
   (holder src/eval.c PettaDeclinedRegion.head compare-only-cache)
+  (holder src/eval.c PettaHeldHead.head transient)
   (holder src/eval.c PettaOpenProgramCacheEntry.head compare-only-cache)
   (holder src/eval.c PettaOpenProgramCacheEntry.reify_head compare-only-cache)
   (holder src/eval.c PettaRelationAdmissionCacheEntry.head compare-only-cache)

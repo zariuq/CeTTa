@@ -1,7 +1,8 @@
 ; A lambda that names variables of its enclosing form is a closure over
-; their values: applied anywhere, it reads each as the value it held, and a
-; function whose body gives a closure takes the closure's parameters as its
-; own.
+; their values: applied anywhere, it reads each as the value it held.  A
+; variable every use of which lies inside the lambda belongs to each
+; invocation.  A function whose body gives a closure returns it as its value:
+; applying that value is an application of its own.
 (= (keep $k $a $x) (got $k $a $x))
 (= (my-apply $f $a $x) ($f $a $x))
 (= (apply1 $f $x) ($f $x))
@@ -20,9 +21,15 @@
 !(let $f (|-> ($x) (+ $k $x)) (let $k 5 ($f 1)))
 !(let $k 2 (let $f (|-> ($x) (|-> ($y) (+ $k (* $x $y)))) (($f 3) 4)))
 !(let $f (|-> ((f $a) $c) (r $a $c)) ($f (quote (f (+ 1 2))) z))
-!(adder 5 1)
-!(adder2 1 2 3)
-!(adder2 1 2)
-!(twice-of 2 1)
-!(thunk 5)
-!((adder2 1 2) 3)
+!((adder 5) 1)
+!((adder2 1) 2 3)
+!(let $h ((adder2 1) 2) ($h 3))
+!((twice-of 2) 1)
+!((thunk 5))
+!(let $t (thunk 5) ($t))
+!(((adder2 1) 2) 3)
+!(repr (catch (adder 5 1)))
+; eval's operand is data until eval translates it, without a source unit:
+; its lambda keeps every cell it names, so the two calls share $t.
+!(collapse (let $f (eval (|-> ($x) (let $t $x $t))) (pair ($f 1) ($f 2))))
+!(let $f (eval (|-> ($x) (Pair $x $t))) (let $t 7 ($f 1)))

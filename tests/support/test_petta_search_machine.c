@@ -18000,10 +18000,19 @@ int main(int argc, char **argv) {
     add_equation(
         &space, &persistent,
         "(= (returns-add) (#+))");
-    const char *extended_callable[] = {"5"};
+    /* P-DEF-1: the head fixes the arity.  The callable the body returns is
+     * the call's value; applying it is an application of its own. */
+    const char *returned_callable_overapplied[] = {
+        "(Error (domain_error "
+        "(function_input_arities returns-add (0)) 2) none)",
+    };
     expect_answers(
         &space, &answers,
-        "(returns-add 2 3)", extended_callable, 1u);
+        "(returns-add 2 3)", returned_callable_overapplied, 1u);
+    const char *applied_returned_callable[] = {"5"};
+    expect_answers(
+        &space, &answers,
+        "((returns-add) 2 3)", applied_returned_callable, 1u);
     add_equation(
         &space, &persistent,
         "(= (returns-data) 1)");
@@ -18068,14 +18077,24 @@ int main(int argc, char **argv) {
     add_equation(
         &space, &persistent,
         "(= (select-callable special) (#+ 1))");
-    const char *selected_extension[] = {"3"};
+    /* The written arity decides first: a surplus argument is an
+     * over-application whichever equation would match. */
+    const char *selected_overapplied[] = {
+        "(Error (domain_error "
+        "(function_input_arities select-callable (1)) 2) none)",
+    };
     expect_answers(
         &space, &answers,
         "(select-callable special 2)",
-        selected_extension, 1u);
+        selected_overapplied, 1u);
+    const char *selected_applied[] = {"3"};
     expect_answers(
         &space, &answers,
-        "(select-callable other 2)", NULL, 0u);
+        "((select-callable special) 2)",
+        selected_applied, 1u);
+    expect_answers(
+        &space, &answers,
+        "((select-callable other) 2)", NULL, 0u);
     add_equation(
         &space, &persistent,
         "(: typed-map (-> Atom %Undefined%))");
