@@ -507,15 +507,39 @@
      (PathActions (+ $count (if (== $op ~>) 1 0))
        (gslt:append (gslt:receipt-fields witness $witness) $tail))))
 
+(= (gslt:replace-root (Enclosing $defs $previous $mode $site $uses) (prove $s $x $op $y $w))
+   (let* (($result (sequent $mode (arguments $s $x $op $y) arguments (context)))
+          ($node (cons-atom computed (cons-atom $result
+                   (cons-atom $site (cons-atom (prove $s $x $op $y $w) (gslt:list-to-tuple $uses))))))
+          ($nodes (gslt:reverse (LCons $node $previous))))
+     (gslt:receipt-with-bodies $defs (cons-atom derivation (gslt:list-to-tuple $nodes)))))
+
+(= (gslt:single-path $s $a $b $witness)
+   (if (== (car-atom $witness) witness)
+       (case (gslt:path-actions (gslt:receipt-fields witness $witness))
+         (((PathActions 1 $edges) (Ok (prove $s $a ~> $b (cons-atom witness (gslt:list-to-tuple $edges)))))
+          ((PathActions $count $_) (TransportPending proper-step-image ($a $b $count)))))
+       (TransportPending path-reading $witness)))
+
+(= (gslt:single-attached $s $x $y $receipt)
+   (case (gslt:computation-root $receipt)
+     (((Root $s $x ~>* $y $proof $context)
+       (let $path (case $proof (((prove $s $x ~>* $y $w) $w) ($relative $relative)))
+         (case (gslt:single-path $s $x $y $path)
+           (((Ok $edge) (Ok (prove $s $x ~> $y (gslt:replace-root $context $edge))))
+            ($bad $bad)))))
+      ($other (TransportPending path-reading $receipt)))))
+
 (= (gslt:one-step-image $claim)
    (case $claim
-     (((scope $sorts $body)
+     (((prove $_ $_ ~> $_ $_) (Ok $claim))
+      ((scope $sorts $body)
        (case (gslt:one-step-image $body)
          (((Ok $image) (Ok (scope $sorts $image))) ($other $other))))
       ((prove $sort $a ~>* $b $witness)
-       (case (gslt:path-actions (gslt:receipt-fields witness $witness))
-         (((PathActions 1 $edges) (Ok (prove $sort $a ~> $b (cons-atom witness (gslt:list-to-tuple $edges)))))
-          ((PathActions $count $edges) (TransportPending proper-step-image ($a $b $count))))))
+       (case (gslt:attached $claim)
+         (((some $receipt) (gslt:single-attached $sort $a $b $receipt))
+          (none (gslt:single-path $sort $a $b $witness)))))
       ($other
        (case (gslt:binder-form $claim)
          (((some (Binder $head $label $body))
@@ -558,7 +582,10 @@
                          (gslt:relation-environment $target $target-relations))
      (case $premises
        (((Pair (Ok $before) (Ok $after))
-         (gslt:carry-computation-receipt $kind $map $laws $rules $before $after $claim $profile))
+         (let $action (TheoryMapWitnesses (MapSource $map $before $inferences $boundary
+                         (ComputationImages $laws $renames $source-modes $target-modes (RewriteImages $mode $rules)))
+                         $after $observer $proofs)
+           (gslt:carry-computation-receipt $kind $map $laws $rules $before $after $action $claim $profile)))
         ((Pair (gslt:bad $why $detail) $other) (gslt:refused $why $detail))
         ((Pair $first (gslt:bad $why $detail)) (gslt:refused $why $detail))))))
 
@@ -601,9 +628,11 @@
            (((Ok $image) (Ok (ComputationReading $definitions $image))) ($bad $bad)))))
       ($bad $bad))))
 
-(= (gslt:carry-computation-receipt $kind $map $laws $rules $source $target $claim $profile)
+(= (gslt:carry-computation-receipt $kind $map $laws $rules $source $target $action $claim $profile)
    (case (gslt:read-movement $source $claim $profile "the source computation does not replay")
-     (((Ok $frames $graph)
+     (((Attached $receipt)
+       (gslt:attach-image $target (gslt:transport-theory-proof $action $receipt $profile) $profile))
+      ((Ok $frames $graph)
        (case (gslt:map-computation-graph $kind $map $laws $rules $graph $profile)
          (((Ok $reading)
            (gslt:receive-movement $target $frames $reading $profile

@@ -4529,6 +4529,57 @@ static bool petta_program_type_family_build(
     return ok;
 }
 
+/* An arrow can describe an application through a returned lambda.
+ * In that case the short call must retain the type evidence of its
+ * arguments. A declaration alone never supplies missing parameters.
+ * Every equation at this arity must actually return a lambda covered
+ * by an arrow, and a declaration of the written arity takes priority. */
+static bool petta_typed_lambda_prefix(Space *space,
+        const PettaProgramTypeFamily *family, CettaExprLen supplied) {
+    bool longer = false;
+    for (uint32_t i = 0u; i < family->count; i++) {
+        CettaExprLen arity = family->calls[i].arity;
+        if (arity == supplied)
+            return false;
+        longer = longer || arity > supplied;
+    }
+    SpaceEquationCursor cursor;
+    if (!longer || !space_equation_cursor_init(space, family->head, &cursor))
+        return false;
+    bool found = false;
+    for (;;) {
+        SpaceEquationOccurrenceId id;
+        SpaceEquationCursorStep step = space_equation_cursor_next(&cursor, &id);
+        if (step == SPACE_EQUATION_CURSOR_END)
+            return found;
+        SpaceEquationOccurrence occ;
+        if (step != SPACE_EQUATION_CURSOR_ITEM ||
+            !space_equation_occurrence_resolve(id, &occ))
+            return false;
+        Atom *lhs = NULL, *rhs = NULL;
+        SymbolId head = SYMBOL_ID_NONE;
+        if (!petta_equation_view(occ.equation, &lhs, &rhs, &head) ||
+            head != family->head || lhs->kind != ATOM_EXPR ||
+            lhs->expr.len != supplied + 1u)
+            continue;
+        CettaExprLen more = 0u;
+        if (!petta_semantics_closure_remaining(
+                petta_semantics_body_result(rhs), &more))
+            return false;
+        bool covered = false;
+        for (uint32_t i = 0u; i < family->count; i++) {
+            CettaExprLen arity = family->calls[i].arity;
+            if (arity > supplied && arity - supplied == more) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered)
+            return false;
+        found = true;
+    }
+}
+
 static bool petta_program_type_family_complete(
     PettaProgram *program, Space *space, PettaProgramTypeFamily *family,
     CettaExprLen supplied, bool retain, bool *complete) {
@@ -4556,6 +4607,8 @@ static bool petta_program_type_family_complete(
     bool source_callable = space_rule_head_arity_bounds(
         space, family->head, &minimum, &maximum, complete, supplied,
         petta_program_rule_forms(program));
+    if (*complete && petta_typed_lambda_prefix(space, family, supplied))
+        *complete = false;
     if (!source_callable) {
         CettaExprLen intrinsic = 0u;
         uint16_t registered = 0u;

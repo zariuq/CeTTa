@@ -34236,9 +34236,8 @@ test-all: test-prepared-pure-native
 # answers: every instruction kind, each way a call enters its equation, and
 # the calls that leave to the evaluator answer as SWI-PeTTa's, on register
 # code, on the node executor, and on register code collecting in a
-# one-megabyte nursery.  Eighteen queries contribute one lowering each;
-# distinct's choices are the machine's.  Failed let/case calls never reopen
-# entry.
+# one-megabyte nursery. Check the cold lowering of every query and
+# the reuse of the last one. Failed let/case calls never reopen entry.
 test-petta-prepared-code: $(BIN)
 	@set -eu; \
 	for run in code node collecting; do \
@@ -34254,17 +34253,9 @@ test-petta-prepared-code: $(BIN)
 				<(printf '%s\n' "$$actual") | head -20; \
 			exit 1; \
 		fi; \
-	done; \
-	trace=$$(CETTA_PREPARED_PURE_DEBUG=1 $(CETTA_BIN_INVOKE) \
-		--lang petta tests/petta/prepared_code.metta 2>&1 >/dev/null); \
-	lowered=$$(printf '%s\n' "$$trace" | \
-		grep -c 'prepared-pure code: bodies lowered to register code' || true); \
-	if [ "$$lowered" -ne 18 ] || \
-	   printf '%s\n' "$$trace" | grep -q 'left to the node executor'; then \
-		echo "FAIL: prepared register code: $$lowered of 18 programs lowered"; \
-		exit 1; \
-	fi; \
-	echo "PASS: closed pure calls answer as SWI-PeTTa on register code"
+	done
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_prepared_lowering.py ./$(BIN)
+	@echo "PASS: closed pure calls answer as SWI-PeTTa on register code"
 
 .PHONY: test-petta-transform
 test-petta-semantics: test-petta-transform
@@ -34744,7 +34735,7 @@ test-petta-closure-specialization: $(BIN)
 	@set -eu; \
 	for stem in closure_sightings let_destination_calls \
 		let_destination_admitted specializer_closure_beside_data \
-		closure_lifting; do \
+		closure_lifting closure_values; do \
 		for route in "" CETTA_PREPARED_PURE_REFERENCE=1 \
 			CETTA_OPEN_EQUATIONS_REFERENCE=1 \
 			"CETTA_OPEN_EQUATIONS_REFERENCE=1 CETTA_PREPARED_PURE_REFERENCE=1"; do \
@@ -34786,7 +34777,8 @@ test-petta-closure-specialization: $(BIN)
 		echo "FAIL: closures beside data: $$bounded scans cut short, $$rewritten of 3 calls specialized"; \
 		exit 1; \
 	fi; \
-	echo "PASS: closures and let destinations answer as SWI-PeTTa on four routes; lets their patterns meet stay prepared; closures beside data specialize at once; closures of one shape share a lifted relation"
+	echo "PASS: closures and let destinations agree on four routes; lets their patterns meet stay prepared; closures beside data specialize at once; closures of one shape share a lifted relation"
+	@python3 tests/support/check_returned_lambdas.py "$(BIN)"
 
 .PHONY: test-petta-tier-small-space-atoms
 # A match over a small space on the tier reads the space's atoms once per

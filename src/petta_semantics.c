@@ -5943,9 +5943,8 @@ bool petta_semantics_closure_remaining(const Atom *atom,
                                        CettaExprLen *remaining) {
     Atom *base = NULL;
     Atom *bound = NULL;
-    if (!petta_semantics_partial_view(atom, &base, &bound) ||
-        !petta_semantics_lambda_body(base, NULL))
-        return false;
+    if (!petta_semantics_partial_view(atom, &base, &bound))
+        return petta_semantics_lambda_arity(atom, remaining);
     CettaExprLen parameters = 0u;
     if (!petta_semantics_lambda_arity(base, &parameters))
         return false;
@@ -5973,6 +5972,16 @@ CettaExprIndex petta_semantics_output_child(const Atom *body) {
     if (form == PETTA_FORM_TRACE && len == 3u)
         return 2u;
     return 0u;
+}
+
+Atom *petta_semantics_body_result(Atom *body) {
+    for (uint32_t depth = 0u; depth < 4096u; depth++) {
+        CettaExprIndex output = petta_semantics_output_child(body);
+        if (!output)
+            break;
+        body = body->expr.elems[output];
+    }
+    return body;
 }
 
 CettaExprIndex petta_semantics_head_result_child(const Atom *head) {

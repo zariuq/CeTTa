@@ -45,15 +45,10 @@
 
 ; A path with zero or several proper actions cannot stand for a
 ; witness of a diamond, even if it reaches exactly the right endpoint.
-(= (modal:single $claim)
-   (case $claim
-     (((prove $s $x ~> $y $w) (Ok $claim))
-      ($path (gslt:one-step-image $path)))))
-
 (= (modal:step (Across $frames $moves $profile) $claim)
    (case (modal:claim $moves path (view:wrap $frames ~> $claim) $profile)
-     (((Ok (compatible $image)) (modal:single (view:segments read $image)))
-      ((Ok $image) (modal:single $image))
+     (((Ok (compatible $image)) (gslt:one-step-image (view:segments read $image)))
+      ((Ok $image) (gslt:one-step-image $image))
       ($bad $bad))))
 
 (= (modal:after (prove $types $_ ~> $y $_))

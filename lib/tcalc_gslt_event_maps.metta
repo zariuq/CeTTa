@@ -26,7 +26,18 @@
 
 ; Use the replayed graph for comparison. Its root keeps its scope,
 ; endpoint sorts, actual rule, place, premises and shared citations.
+; An attached judgment has its own citation table. Keep that table
+; with the checked root so two proofs of one endpoint remain distinct.
 (= (event:read $program $claim $profile)
+   (case (gslt:attached $claim)
+     (((some $receipt)
+       (if (event:step $claim)
+           (case (gslt:claim-check event $program $claim $profile "the event does not replay at its stage")
+             (((Ok) (Ok (proof-graph (citations) $claim))) ($bad $bad)))
+           (gslt:refused "a proof occurrence needs a single step" $claim)))
+      (none (event:read-plain $program $claim $profile)))))
+
+(= (event:read-plain $program $claim $profile)
    (case (gslt:run-stage-goal $program (read-proof $claim (citations)) $profile)
      ((((proof-reading (proof-graph $citations $root)) (proof checked (work $_)))
        (if (event:step $root) (Ok (proof-graph $citations $root))
@@ -73,7 +84,7 @@
       ($bad $bad))))
 
 (= (event:target $program $path $profile)
-   (case (if (event:step $path) (Ok $path) (gslt:one-step-image $path))
+   (case (gslt:one-step-image $path)
      (((Ok $image) (event:read $program $image $profile)) ($bad $bad))))
 
 (= (event:check $action LNil $program $target LNil $profile)

@@ -728,6 +728,51 @@
 (= (view:send declared $claim) $claim)
 (= (view:send compatible $claim) (compatible (view:segments write $claim)))
 
+; A rule may use judgments as premises. Such a proof carries its
+; derivation, including the computed root and the ordered parent slots.
+; Check the outer claim as well as the derivation's own conclusion.
+(= (gslt:attached $goal)
+   (case $goal
+     (((prove $_ $_ $_ $_ $proof)
+       (if (and (== (get-metatype $proof) Expression) (not (== $proof ())))
+           (if (or (== (car-atom $proof) derivation) (== (car-atom $proof) with-lemmas))
+               (some $proof) none)
+           none))
+      ($other none))))
+
+(= (gslt:claim-check $side $program $claim $profile $failure)
+   (case (gslt:run-stage-goal $program (check-proof $claim) $profile)
+     ((((proof checked (work $_))) (Ok))
+      (((proof unfinished (work $_))) (TransportPending $side $claim))
+      ($other (gslt:refused $failure $other)))))
+
+; Retain the derivation as a context around the final computation.
+; Replacing the root proof leaves all citations and definitions intact.
+(= (gslt:computation-root $receipt)
+   (let* (((ReceiptParts $defs $nodes) (gslt:receipt-parts $receipt))
+          ($back (gslt:reverse (gslt:receipt-fields derivation $nodes))))
+     (case $back
+       (((LCons $node $previous)
+         (if (== (car-atom $node) computed)
+             (case (gslt:receipt-fields computed $node)
+               (((LCons (sequent $mode (arguments $s $x $op $y) arguments (context))
+                        (LCons $site (LCons $evidence $uses)))
+                 (Root $s $x $op $y $evidence (Enclosing $defs $previous $mode $site $uses)))
+                ($other (TransportPending computed-conclusion $node))))
+             (TransportPending computed-conclusion $node)))
+        ($other (TransportPending computed-conclusion $nodes))))))
+
+(= (gslt:attach-image $target $result $profile)
+   (case $result
+     (((Transported $receipt)
+       (case (gslt:computation-root $receipt)
+         (((Root $s $x $op $y $_ $_)
+           (let $body (prove $s $x $op $y $receipt)
+             (case (gslt:claim-check target $target $body $profile "the result does not prove its mapped endpoints")
+               (((Ok) (Transported $body)) ($bad $bad)))))
+          ($bad $bad))))
+      ($bad $bad))))
+
 (= (gslt:read-movement $program $claim $profile $failure)
    (case $claim
      (((compatible (prove $type $_ $op $_ $_))
@@ -737,10 +782,15 @@
           (((compatible-proof unfinished (work $_))) (TransportPending source $claim))
           ($other (gslt:refused $failure $other)))))
       ($goal
-       (case (gslt:run-stage-goal $program (read-proof $goal (citations)) $profile)
-         ((((proof-reading $graph) (proof checked (work $_))) (Ok declared $graph))
-          (((proof unfinished (work $_))) (TransportPending source $goal))
-          ($other (gslt:refused $failure $other))))))))
+       (case (gslt:attached $goal)
+         (((some $receipt)
+           (case (gslt:claim-check source $program $goal $profile $failure)
+             (((Ok) (Attached $receipt)) ($bad $bad))))
+          (none
+           (case (gslt:run-stage-goal $program (read-proof $goal (citations)) $profile)
+             ((((proof-reading $graph) (proof checked (work $_))) (Ok declared $graph))
+              (((proof unfinished (work $_))) (TransportPending source $goal))
+              ($other (gslt:refused $failure $other)))))))))))
 
 (= (gslt:receive-movement $program $frames $reading $profile $failure)
    (let* (($claim (view:send $frames (gslt:reading-claim $reading)))
@@ -753,7 +803,9 @@
 ; A transported claim is returned after replay on both presentations.
 (= (gslt:transport-computation $map $source $target $goal $profile)
    (case (gslt:read-movement $source $goal $profile "the source proof does not replay")
-     (((Ok $frames $graph)
+     (((Attached $receipt)
+       (gslt:attach-image $target (gslt:transport-derivation $map $source $target $receipt $profile) $profile))
+      ((Ok $frames $graph)
        (let $reading (gslt:stage-proof-reading $map $graph)
          (case (gslt:bad-in $reading)
            ((none (gslt:receive-movement $target $frames $reading $profile

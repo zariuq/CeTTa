@@ -1683,6 +1683,47 @@ and checks that zero fuel has a distinct diagnosis.
 The ten negative source files must reach their expected Lean diagnostics.
 Four ill-typed declarations are also submitted directly to both kernels.
 
+For a higher-order program that produces evidence as it evaluates Lean
+terms, build `leanEvidence` in the MeTTapedia Lean package. From this
+checkout run
+
+```sh
+python3 tools/lean_gslt.py ./cetta "$METTAPEDIA" INPUT.ndjson --evaluate
+```
+
+`INPUT.ndjson` may be `-` for standard input. The producer
+`lib/lean_export.metta` reads shared term references. The evaluator
+`lib/lean_evidence.metta` opens two bodies on the same fresh variable,
+uses expected types under binders and unfolds a head only when needed.
+Each successful comparison supplies a reference to its justification.
+Only the reachable, ordered applications leave the producer.
+
+The reader checks each graph against the declaration, its local scope
+and previously admitted facts. Theorems require a proof of formation
+and a proof of typing. Let annotations have their own obligations.
+The admission check recomputes supported inductive blocks. With
+`--policy open` additional axioms are reported as assumptions.
+The default policy declines them. `CHECKED` describes a prefix.
+`VERIFIED` requires the entire export and the completion record.
+Exit 1 identifies an invalid input, 2 an unanswered question, and 3
+an execution error.
+
+Add `--mmb NEW_DIRECTORY` for optional MM0 output. With `mm0-rs`
+and `mm0-c` on PATH, this compiles the fixed library, appends each
+claim's proof and checks the finished binary against public statements
+derived from the input. The independent proof check relies on the
+world facts in those statements. Rechecking admission and the licenses
+still requires the export. The binary is finalized at end of input.
+
+Run `make test-lean-evidence` to test live input and altered evidence.
+For the Arena tutorials, build `arenaMM0` alongside `leanEvidence` and
+run the following with a tutorial archive and the Transform verifier.
+
+```sh
+python3 tests/lean/check_evidence.py ./cetta "$METTAPEDIA" \
+  --tutorials "$ARENA" --mmb-tcalc "$TCALC/mmb_tcalc"
+```
+
 Run `make test-lean-authored-nested` with the Lean toolchain selected
 by the adjoining MeTTapedia project. The test exports four families
 from Lean, including mutual recursion, a composition of four containers

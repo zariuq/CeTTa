@@ -1035,15 +1035,17 @@ bool petta_semantics_is_canonical_closure(const Atom *atom);
  * function `mm2-exec`, which is defined for that space alone. */
 bool petta_semantics_is_mm2_exec(SymbolId head);
 bool petta_semantics_is_mork_space_name(const Atom *atom);
-/* The parameters a compiled closure `(partial LAMBDA (captured ...))` still
- * takes: its lambda's parameters beyond the captured variables.  False for
- * anything else. */
+/* An unapplied lambda takes all its parameters. A partial lambda takes
+ * those beyond the captured prefix. Both present the same interface when
+ * a function returns them. Nullary thunks have their own calling convention. */
 bool petta_semantics_closure_remaining(const Atom *atom,
                                        CettaExprLen *remaining);
 /* The child of a function body that gives the body's value, as SWI-PeTTa
  * reads a body it compiles: the body of let, chain and let*, the last form
  * of progn, the first of prog1.  Zero for any other body. */
 CettaExprIndex petta_semantics_output_child(const Atom *body);
+/* Follow the output children to the expression supplying a result. */
+Atom *petta_semantics_body_result(Atom *body);
 /* The child whose value a form written as an application's head answers as
  * its own, so that a partial application there keeps the evidence of its
  * declarations for the application the head is written in (stable-fixed's

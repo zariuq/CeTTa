@@ -1132,7 +1132,7 @@
 (= (ind:observed-claim conversion $sort $a $b $p)
    (equation (prove $sort $a = $b $p)))
 (= (ind:observed-claim step $sort $a $b $p)
-   (path (prove $sort $a ~>* $b (witness (prove $sort $a ~> $b $p)))))
+   (path (prove $sort $a ~> $b $p)))
 (= (ind:observed-claim modulo $sort $a $b $p)
    (path (prove $sort $a ~>* $b $p)))
 (= (ind:observed-claim reach $sort $a $b reflexive)

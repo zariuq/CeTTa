@@ -1354,6 +1354,7 @@ typedef struct {
 typedef struct {
     const PettaPlanNode *result_plan;
     CettaExprLen length;
+    CettaExprLen owner_len;
     const PettaPlanNode *plan;
 } PettaRemainderPlanEntry;
 
@@ -18367,7 +18368,8 @@ static bool petta_machine_push_native_predicate(
 
 typedef enum {
     PETTA_RHS_EXTENDS_NO = 0,
-    PETTA_RHS_EXTENDS_EXACT,
+    PETTA_RHS_APPLY,
+    PETTA_RHS_LAMBDA,
     PETTA_RHS_EXTENDS_UNDER,
 } PettaRhsExtension;
 
@@ -18386,32 +18388,32 @@ typedef struct PettaArityVisit {
 
 static PettaExtensionState petta_machine_extension_state_seen(
     PettaMachineImpl *machine, Atom *query, CettaExprLen source_arity,
-    const PettaArityVisit *seen);
+    const PettaArityVisit *seen, CettaExprLen *owner_len);
 
 /*
  * The PeTTa source compiler extends a definition when the value its body
  * gives is visibly an under-applied callable: a named under-application or
  * a closure, the output of the body's let, let*, progn or prog1 included.
- * Re-derive that rule over source equations: `extra` arguments exactly the
- * callable's missing ones make a call of the extended definition, fewer an
- * under-application of it.  A data-valued body never passes this test.
+ * An application of a returned lambda first selects the equation and
+ * its result. If the lambda needs more arguments, the partial value must
+ * keep that selection across uses. A named alias follows its live arity.
+ * A data-valued body never passes this test.
  */
 static PettaRhsExtension petta_machine_rhs_extension(
     PettaMachineImpl *machine, Atom *rhs,
-    CettaExprLen extra, const PettaArityVisit *seen) {
+    CettaExprLen extra, bool typed_spine, const PettaArityVisit *seen) {
     if (!machine || !rhs || extra == 0u)
         return PETTA_RHS_EXTENDS_NO;
-    for (uint32_t depth = 0u; depth < 4096u; depth++) {
-        CettaExprIndex output = petta_semantics_output_child(rhs);
-        if (output == 0u)
-            break;
-        rhs = rhs->expr.elems[output];
-    }
+    rhs = petta_semantics_body_result(rhs);
     CettaExprLen remaining = 0u;
     if (petta_semantics_closure_remaining(rhs, &remaining)) {
-        return extra == remaining ? PETTA_RHS_EXTENDS_EXACT
-            : extra < remaining ? PETTA_RHS_EXTENDS_UNDER
-                                : PETTA_RHS_EXTENDS_NO;
+        if (extra > remaining)
+            return PETTA_RHS_EXTENDS_NO;
+        /* A declaration covering the extended call must continue to
+         * check its later arguments and its final result. */
+        if (typed_spine)
+            return extra < remaining ? PETTA_RHS_EXTENDS_UNDER : PETTA_RHS_APPLY;
+        return PETTA_RHS_LAMBDA;
     }
 
     Atom *base = NULL;
@@ -18451,9 +18453,9 @@ static PettaRhsExtension petta_machine_rhs_extension(
             parts[i] = atom_unit(&machine->heap);
         Atom *query = atom_expr(&machine->heap, parts, length);
         PettaExtensionState state = query
-            ? petta_machine_extension_state_seen(machine, query, bound_count, seen)
+            ? petta_machine_extension_state_seen(machine, query, bound_count, seen, NULL)
             : PETTA_EXTENSION_NONE;
-        return state == PETTA_EXTENSION_PRESENT ? PETTA_RHS_EXTENDS_EXACT
+        return state == PETTA_EXTENSION_PRESENT ? PETTA_RHS_APPLY
             : state == PETTA_EXTENSION_UNDER ? PETTA_RHS_EXTENDS_UNDER
                                             : PETTA_RHS_EXTENDS_NO;
     }
@@ -18461,7 +18463,7 @@ static PettaRhsExtension petta_machine_rhs_extension(
         return PETTA_RHS_EXTENDS_NO;
     PeTTaNamedArity after = petta_machine_named_arity(
         machine, base, bound_count + extra);
-    return after.exact ? PETTA_RHS_EXTENDS_EXACT
+    return after.exact ? PETTA_RHS_APPLY
         : after.larger ? PETTA_RHS_EXTENDS_UNDER
                        : PETTA_RHS_EXTENDS_NO;
 }
@@ -18490,7 +18492,7 @@ static PettaRhsExtension petta_machine_equation_extension_seen(
     /* An Atom codomain holds this body as data. Its apparent partial is
      * therefore no longer an executable extension of the owner's arity. */
     SymbolId head = query->expr.elems[0]->sym_id;
-    bool held = false;
+    bool held = false, typed_spine = false;
     {
         /* The head's declarations, read in one observation. */
         CETTA_SCOPED_SPACE_OBSERVE(declaration_read, machine->space);
@@ -18498,26 +18500,28 @@ static PettaRhsExtension petta_machine_equation_extension_seen(
             Atom **types = NULL;
             uint32_t count = space_declared_types(
                 machine->space, SPACE_TYPES_WRITTEN_DISTINCT, &machine->heap, query->expr.elems[0], &types);
-            held = petta_type_body_is_data(types, count,
-                                           lhs->expr.len - 1u);
+            held = petta_type_body_is_data(types, count, lhs->expr.len - 1u);
+            for (uint32_t i = 0u; i < count && !typed_spine; i++)
+                typed_spine = petta_type_call_plan(types[i], query->expr.len - 1u, NULL);
             free(types);
         }
     }
     if (held)
         return PETTA_RHS_EXTENDS_NO;
     return petta_machine_rhs_extension(
-        machine, rhs, query->expr.len - lhs->expr.len, seen);
+        machine, rhs, query->expr.len - lhs->expr.len, typed_spine, seen);
 }
 
 static bool petta_machine_equation_extends_query(
     PettaMachineImpl *machine, Atom *equation, Atom *query) {
-    return petta_machine_equation_extension_seen(machine, equation, query, UINT64_MAX, NULL) ==
-        PETTA_RHS_EXTENDS_EXACT;
+    PettaRhsExtension extension = petta_machine_equation_extension_seen(
+        machine, equation, query, UINT64_MAX, NULL);
+    return extension == PETTA_RHS_APPLY || extension == PETTA_RHS_LAMBDA;
 }
 
 static PettaExtensionState petta_machine_extension_state_seen(
     PettaMachineImpl *machine, Atom *query, CettaExprLen source_arity,
-    const PettaArityVisit *seen) {
+    const PettaArityVisit *seen, CettaExprLen *owner_len) {
     if (!machine || !query || query->kind != ATOM_EXPR ||
         query->expr.len == 0u ||
         query->expr.elems[0]->kind != ATOM_SYMBOL) {
@@ -18539,12 +18543,20 @@ static PettaExtensionState petta_machine_extension_state_seen(
         return PETTA_EXTENSION_NONE;
     }
     bool under = false;
+    bool uniform = owner_len != NULL;
+    CettaExprLen written = 0u;
     for (;;) {
         SpaceEquationOccurrenceId id;
         SpaceEquationCursorStep step =
             space_equation_cursor_next(&cursor, &id);
-        if (step == SPACE_EQUATION_CURSOR_END)
+        if (step == SPACE_EQUATION_CURSOR_END) {
+            if (written) {
+                if (uniform)
+                    *owner_len = written;
+                return PETTA_EXTENSION_PRESENT;
+            }
             return under ? PETTA_EXTENSION_UNDER : PETTA_EXTENSION_NONE;
+        }
         if (step == SPACE_EQUATION_CURSOR_INVALIDATED)
             return PETTA_EXTENSION_INVALIDATED;
         SpaceEquationOccurrence occurrence;
@@ -18552,9 +18564,19 @@ static PettaExtensionState petta_machine_extension_state_seen(
             return PETTA_EXTENSION_INVALIDATED;
         PettaRhsExtension extension = petta_machine_equation_extension_seen(
             machine, occurrence.equation, query, source_arity, &visit);
-        if (extension == PETTA_RHS_EXTENDS_EXACT)
+        if (extension == PETTA_RHS_APPLY)
             return PETTA_EXTENSION_PRESENT;
-        under = under || extension == PETTA_RHS_EXTENDS_UNDER;
+        if (extension == PETTA_RHS_LAMBDA) {
+            CettaExprLen length = occurrence.equation->expr.elems[1]->expr.len;
+            if (!uniform || (written && written != length))
+                return PETTA_EXTENSION_PRESENT;
+            written = length;
+        } else {
+            if (written)
+                return PETTA_EXTENSION_PRESENT;
+            uniform = false;
+            under = under || extension == PETTA_RHS_EXTENDS_UNDER;
+        }
     }
 }
 
@@ -18594,7 +18616,8 @@ static inline PeTTaNamedArity petta_machine_step_boundary(
 
 /* BOUNDARY is petta_machine_head_extension_arity's answer for EXPRESSION. */
 static PettaPartialDecision petta_machine_partial_decision_given(
-    PettaMachineImpl *machine, Atom *expression, PeTTaNamedArity boundary) {
+    PettaMachineImpl *machine, Atom *expression, PeTTaNamedArity boundary,
+    CettaExprLen *owner_len) {
     if (!machine || !expression ||
         expression->kind != ATOM_EXPR ||
         expression->expr.len == 0u ||
@@ -18617,7 +18640,7 @@ static PettaPartialDecision petta_machine_partial_decision_given(
         return PETTA_PARTIAL_YES;
 
     PettaExtensionState extension =
-        petta_machine_extension_state_seen(machine, expression, UINT64_MAX, NULL);
+        petta_machine_extension_state_seen(machine, expression, UINT64_MAX, NULL, owner_len);
     if (extension == PETTA_EXTENSION_INVALIDATED)
         return PETTA_PARTIAL_INVALIDATED;
     if (extension == PETTA_EXTENSION_PRESENT)
@@ -18632,7 +18655,7 @@ static PettaPartialDecision petta_machine_named_partial_decision(
     PettaMachineImpl *machine, Atom *expression) {
     return petta_machine_partial_decision_given(
         machine, expression,
-        petta_machine_head_extension_arity(machine, expression));
+        petta_machine_head_extension_arity(machine, expression), NULL);
 }
 
 /* Borrow a ready application's fields. A recognized private partial lends
@@ -18684,17 +18707,20 @@ static Atom *petta_machine_apply_equation_remainder(
     return atom_expr(&machine->heap, elements, length);
 }
 
-/*
- * Applying surplus call arguments to an equation result introduces a new
- * expression occurrence which did not exist in the source tree.  Its head
- * retains the authored RHS plan; the surplus arguments are values already
- * evaluated by CALL_READY.  Keeping this derived plan beside the synthesized
- * application is what distinguishes a returned callable from expression
- * data with the same parenthesized shape.
- */
+static uint64_t petta_remainder_plan_key(
+    const PettaPlanNode *plan, CettaExprLen length, CettaExprLen owner_len) {
+    uint64_t key = (uint64_t)(uintptr_t)plan * UINT64_C(0x9e3779b97f4a7c15) ^
+        (uint64_t)length ^ ((uint64_t)owner_len << 17);
+    return key ^ (key >> 31);
+}
+
+/* Before evaluation a nonzero owner_len splits the original call plan
+ * into the function call and the remaining argument occurrences. After
+ * CALL_READY the head is the equation's result and all surplus arguments
+ * are values. Reuse the derived plan across activations of either form. */
 static bool petta_machine_equation_remainder_plan(
     PettaMachineImpl *machine, Atom *application,
-    const PettaPlanNode *result_plan,
+    const PettaPlanNode *result_plan, CettaExprLen owner_len,
     const PettaPlanNode **application_plan) {
     if (application_plan)
         *application_plan = NULL;
@@ -18703,18 +18729,14 @@ static bool petta_machine_equation_remainder_plan(
         application->expr.len == 0u) {
         return false;
     }
-    if (!result_plan)
+    if (!result_plan || (owner_len &&
+            result_plan->child_count != owner_len + (application->expr.len - 1u)))
         return true;
     if (!cetta_expr_len_mul_fits_size(
             application->expr.len, sizeof(PettaPlanNode))) {
         return false;
     }
-    /* The plan depends only on the result's plan and the length, so each
-     * pair is made once per machine rather than once per application. */
-    uint64_t key = (uint64_t)(uintptr_t)result_plan *
-                       UINT64_C(0x9e3779b97f4a7c15) ^
-                   (uint64_t)application->expr.len;
-    key ^= key >> 31;
+    uint64_t key = petta_remainder_plan_key(result_plan, application->expr.len, owner_len);
     if (machine->remainder_plan_cap > 0u) {
         size_t mask = machine->remainder_plan_cap - 1u;
         for (size_t slot = (size_t)key & mask;
@@ -18723,7 +18745,7 @@ static bool petta_machine_equation_remainder_plan(
             const PettaRemainderPlanEntry *entry =
                 &machine->remainder_plans[slot];
             if (entry->result_plan == result_plan &&
-                entry->length == application->expr.len) {
+                entry->length == application->expr.len && entry->owner_len == owner_len) {
                 *application_plan = entry->plan;
                 return true;
             }
@@ -18738,19 +18760,27 @@ static bool petta_machine_equation_remainder_plan(
     if (!root || !children)
         return false;
 
-    memset(
-        children, 0,
-        sizeof(*children) * (size_t)application->expr.len);
-    children[0] = *result_plan;
-    for (CettaExprIndex index = 1u;
-         index < application->expr.len; index++) {
-        children[index].role = PETTA_PLAN_VALUE;
-        children[index].computation.control = CETTA_CONTROL_RETURN_VALUE_PLAN;
+    if (owner_len) {
+        children[0] = (PettaPlanNode){
+            .role = result_plan->role,
+            .computation.control = CETTA_CONTROL_INVOKE_PLAN,
+            .contains_call = true, .dispatch_handler = result_plan->dispatch_handler,
+            .relation_head_admitted = result_plan->relation_head_admitted,
+            .extension_offered = result_plan->extension_offered,
+            .child_count = owner_len, .children = result_plan->children,
+        };
+        memcpy(children + 1u, result_plan->children + owner_len,
+               sizeof(*children) * (size_t)(application->expr.len - 1u));
+    } else {
+        children[0] = *result_plan;
+        for (CettaExprIndex i = 1u; i < application->expr.len; i++)
+            children[i] = petta_machine_value_places[0];
     }
     *root = (PettaPlanNode){
         .role = PETTA_PLAN_DYNAMIC_CALL,
         .computation.control = CETTA_CONTROL_INVOKE_PLAN,
-        .dispatch_handler = true,
+        .contains_call = owner_len != 0u,
+        .dispatch_handler = !owner_len || result_plan->dispatch_handler,
         .child_count = application->expr.len,
         .children = children,
     };
@@ -18770,11 +18800,8 @@ static bool petta_machine_equation_remainder_plan(
                 machine->remainder_plans[index];
             if (!entry.plan)
                 continue;
-            uint64_t entry_key =
-                (uint64_t)(uintptr_t)entry.result_plan *
-                    UINT64_C(0x9e3779b97f4a7c15) ^
-                (uint64_t)entry.length;
-            entry_key ^= entry_key >> 31;
+            uint64_t entry_key = petta_remainder_plan_key(
+                entry.result_plan, entry.length, entry.owner_len);
             size_t slot = (size_t)entry_key & (capacity - 1u);
             while (table[slot].plan)
                 slot = (slot + 1u) & (capacity - 1u);
@@ -18790,11 +18817,30 @@ static bool petta_machine_equation_remainder_plan(
         slot = (slot + 1u) & mask;
     machine->remainder_plans[slot] = (PettaRemainderPlanEntry){
         .result_plan = result_plan,
-        .length = application->expr.len,
+        .length = application->expr.len, .owner_len = owner_len,
         .plan = root,
     };
     machine->remainder_plan_len++;
     return true;
+}
+
+/* Evaluate (f a... b...) as ((f a...) b...) when every equation
+ * returns a lambda at the same written arity. The first call observes
+ * its own type declarations and performs its effects before the next
+ * application. Keep the original plans of all argument occurrences. */
+static bool petta_machine_apply_returned_lambda(
+    PettaMachineImpl *machine, Atom *call, CettaExprLen owner_len,
+    Atom *expected, uint32_t barrier, const PettaPlanNode *plan) {
+    Atom *owner = atom_expr(&machine->heap, call->expr.elems, owner_len);
+    Atom *application = owner ? petta_machine_apply_equation_remainder(
+        machine, call, owner, owner) : NULL;
+    const PettaPlanNode *nested = NULL;
+    if (!petta_machine_equation_remainder_plan(
+            machine, application, plan, owner_len, &nested))
+        return false;
+    return petta_push_evaluated_expression_planned(
+        machine, application, expected, PETTA_GOAL_APPLY_READY, 0u,
+        barrier, nested);
 }
 
 static void petta_machine_stats_accumulate(
@@ -21412,7 +21458,7 @@ static bool petta_machine_advance_choice(
                         machine, query, lhs_shape, result);
                     if (!result ||
                         !petta_machine_equation_remainder_plan(
-                            machine, result, candidate.rhs_plan,
+                            machine, result, candidate.rhs_plan, 0u,
                             &result_plan)) {
                         *failure = PETTA_MACHINE_STEP_CAPACITY;
                         return false;
@@ -21611,7 +21657,7 @@ static bool petta_machine_advance_choice(
                     machine, query, lhs, rhs);
                 if (!result ||
                     !petta_machine_equation_remainder_plan(
-                        machine, result, candidate.rhs_plan,
+                        machine, result, candidate.rhs_plan, 0u,
                         &result_plan)) {
                     *failure = PETTA_MACHINE_STEP_CAPACITY;
                     return false;
@@ -26158,7 +26204,7 @@ static Atom *petta_machine_native_query_unfold(
          (machine->host.admitted_rule_forms &
           CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
          space_alias_head_affected_slow(machine->space, head)) ||
-        petta_machine_partial_decision_given(machine, call, extension) !=
+        petta_machine_partial_decision_given(machine, call, extension, NULL) !=
             PETTA_PARTIAL_NO)
         return NULL;
     SpaceEquationCursor cursor;
@@ -29515,7 +29561,7 @@ static bool petta_machine_dispatch_counted_collection(
             petta_machine_has_equations(machine, head);
         if (ordinary_equation_call) {
             partial = petta_machine_partial_decision_given(
-                machine, expression, extension);
+                machine, expression, extension, NULL);
             head_declared = space_head_declares_type(machine->space, head);
         }
         if (ordinary_equation_call && partial == PETTA_PARTIAL_NO) {
@@ -36989,9 +37035,17 @@ static bool petta_machine_call_equations(
             CETTA_RUNTIME_COUNTER_PETTA_DECLARED_TYPE_NEGATIVE_PREFILTER);
     }
     if (count) {
+        /* A complete written prefix with only longer declarations
+         * retains their evidence when its result supplies the remaining
+         * parameters (petta_typed_lambda_prefix). */
+        bool partial = calls[0].arity > nargs && petta_machine_joint_typed_calls(machine);
+        for (uint32_t i = 1u; partial && i < count; i++)
+            partial = calls[i].arity > nargs;
+        if (partial)
+            partial = petta_machine_source_named_arity(machine, head, nargs).exact;
         return petta_machine_start_typed_call_choice(
             machine, expression, expected, calls,
-            count, hold_body, goal->barrier, plan, false, failure);
+            count, hold_body, goal->barrier, plan, partial, failure);
     }
     free(calls);
     if (petta_machine_relation_slots_ready(
@@ -39121,7 +39175,7 @@ static bool petta_machine_dispatch_solve(
         if (petta_machine_declared_grounded(machine, head_id) &&
             !petta_machine_has_equations(machine, head_id)) {
             PettaPartialDecision partial = petta_machine_partial_decision_given(
-                machine, expression, extension);
+                machine, expression, extension, NULL);
             if (partial == PETTA_PARTIAL_OVERAPPLIED)
                 return petta_goal_push(machine, &(PettaGoal){
                     .kind = PETTA_GOAL_OVERAPPLICATION_READY, .barrier = goal->barrier,
@@ -41125,8 +41179,16 @@ static bool petta_machine_dispatch_solve(
         PeTTaNamedArity extension = petta_machine_step_boundary(
             machine, expression, &boundary_for, &boundary);
         CETTA_SCOPED_SPACE_OBSERVE(partial_dispatch_observation, machine->space);
-        PettaPartialDecision partial =
-            petta_machine_partial_decision_given(machine, expression, extension);
+        CettaExprLen owner_len = 0u;
+        PettaPartialDecision partial = petta_machine_partial_decision_given(
+            machine, expression, extension, &owner_len);
+        if (owner_len) {
+            if (petta_machine_apply_returned_lambda(
+                    machine, expression, owner_len, expected, goal->barrier, plan))
+                return true;
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
         if (partial == PETTA_PARTIAL_INVALIDATED) {
             *failure = PETTA_MACHINE_STEP_INVALIDATED;
             return false;

@@ -758,18 +758,23 @@ static TcTerm checked(Export *e, const World *world, TcTerm sort, TcTerm subject
  * Neither a matching shape nor a type inferred here can authorize a step. */
 static bool head(Export *e, TcTerm x, const char *name, uint32_t arity);
 
-static TcTerm answer_expr(Export *e, const World *world, TcTerm kx, TcTerm task) {
-    TcTerm res = checked(e,world,CON("Res",CON("Expr")),
-                         CON("chk.run",kx,binary(e,e->fuel,false),task));
+/* Only res.no leaves a caller free to choose an alternative or to
+ * report failure of a required premise. Preserve any earlier stop. */
+static TcTerm checked_result(Export *e, const World *world, TcTerm type, TcTerm request) {
+    TcTerm res = checked(e,world,CON("Res",type),request);
+    if (res && head(e,res,"res.ok",2)) return tc_item(e->terms,res,2);
+    if (res && head(e,res,"res.no",1)) return 0;
     if (res && head(e,res,"res.out",1)) decline(e,"kernel-fuel");
-    return res && head(e,res,"res.ok",2) ? tc_item(e->terms,res,2) : 0;
+    else stop(e,"fault","unexpected-answer");
+    return 0;
+}
+
+static TcTerm answer_expr(Export *e, const World *world, TcTerm kx, TcTerm task) {
+    return checked_result(e,world,CON("Expr"),CON("chk.run",kx,binary(e,e->fuel,false),task));
 }
 
 static TcTerm sort_at(Export *e, const World *world, TcTerm kx, TcTerm ctx, TcTerm type) {
-    TcTerm res = checked(e,world,CON("Res",CON("Level")),
-                         CON("chk.sortOf",kx,binary(e,e->fuel,false),ctx,type));
-    if (res && head(e,res,"res.out",1)) decline(e,"kernel-fuel");
-    return res && head(e,res,"res.ok",2) ? tc_item(e->terms,res,2) : 0;
+    return checked_result(e,world,CON("Level"),CON("chk.sortOf",kx,binary(e,e->fuel,false),ctx,type));
 }
 
 static TcTerm eta_middle(Export *e, const World *world, TcTerm kx, TcTerm ctx, TcTerm domain) {
@@ -1286,7 +1291,7 @@ static TcTerm family_level(Export *e, const World *world, TcTerm uvars,
         if (!head(e,type,"e.pi",2) && !head(e,type,"e.sort",1)) {
             TcTerm kx = context(e,CON("env.host"),uvars);
             type = answer_expr(e,world,kx,CON("task.whnfTy",ctx,type));
-            if (!type) { decline(e,"type-telescope"); return 0; }
+            if (!type) { stop(e,"refused","type-telescope"); return 0; }
         }
         if (head(e,type,"e.sort",1)) return tc_item(e->terms,type,1);
         if (!head(e,type,"e.pi",2)) { stop(e,"refused","type-telescope"); return 0; }
