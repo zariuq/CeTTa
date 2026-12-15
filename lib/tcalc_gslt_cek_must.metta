@@ -46,7 +46,7 @@
 (= (must:show (LCons $p $ps))
    (LCons (gslt:show (gslt:decode (gslt:obs-term $p))) (must:show $ps)))
 (= (must:failure $edges $start $end $reason)
-   (case (gslt:obs-path $edges $start $end)
+   (case (gslt:obs-path $edges (LCons $start LNil) $end)
      (((some $p)
        (let $path (gslt:list-to-tuple (must:show $p))
          (case $reason
@@ -55,7 +55,7 @@
       (none (tcalc:must-refused invalid-prefix $end)))))
 (= (must:return-path $pivot $edges LNil) none)
 (= (must:return-path $pivot $edges (LCons $next $rest))
-   (case (gslt:obs-path $edges $next $pivot)
+   (case (gslt:obs-path $edges (LCons $next LNil) $pivot)
      (((some $back) (some (gslt:list-to-tuple (must:show (LCons $pivot $back)))))
       (none (must:return-path $pivot $edges $rest)))))
 (= (must:closed $done $goal $atoms)
@@ -65,7 +65,7 @@
           ($edges (gslt:obs-edges (gslt:obs-atoms-of edge $atoms))))
      (case $origins
        (((LCons $start LNil)
-         (let* (($avoid (gslt:obs-avoiding $edges $start $goals =>*))
+         (let* (($avoid (gslt:obs-avoiding $edges (LCons $start LNil) $goals =>*))
                 ($before (must:inside-edges $edges $avoid))
                 ($dead (gslt:obs-first-in $avoid (gslt:obs-normal-forms raw $atoms))))
            (case $dead

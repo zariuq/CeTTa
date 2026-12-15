@@ -453,11 +453,16 @@
        (LCons (psimple (format-args "a{}" ($count)) (tbase $kind))
               (scheme:fields $kind (- $count 1)))
        (empty)))
-(= (scheme:kind-ops $kind LNil) LNil)
-(= (scheme:kind-ops $kind (LCons ($sort (Kind $name $arity)) $rest))
-   (LCons (item (origin (sorts $kind) term $name) (lbl term $name)
-                 (dterm (grule $name $kind (scheme:fields $kind $arity) none bare)))
-          (scheme:kind-ops $kind $rest)))
+; A sort code belongs to its source declaration. A later constructor
+; can take its display name without changing the address of that code.
+(= (scheme:kind-ops $kind LNil LNil) LNil)
+(= (scheme:kind-ops $kind (LCons ($sort (Kind $name $arity)) $rest) $source)
+   (let ($site $tail) (case $source
+          (((LCons (item $origin $label (dsort $sort $info)) $more) ($origin $more))
+           (LNil ((builtin $sort) LNil))))
+     (LCons (item (origin sorts term $site) (lbl term $name)
+                   (dterm (grule $name $kind (scheme:fields $kind $arity) none bare)))
+            (scheme:kind-ops $kind $rest $tail))))
 
 (= (scheme:elaborate (gvalue $items $exports $origins $collections $bare))
    (if (scheme:active $items)
@@ -471,8 +476,9 @@
                  (let* (($builtins (gslt:tuple-list
                            ((Arrow (Kind Arrow 2)) (Multi (Kind Multi 1))
                             (HashBag (Kind HashBag 1)) (HashSet (Kind HashSet 1)) (Vec (Kind Vec 1)))))
-                        ($codes (scheme:kind-ops $kind (gslt:append $kinds $builtins)))
-                        ($all (LCons (item (origin (sorts $kind) sort $kind) (lbl sort $kind) (dsort $kind none))
+                        ($codes (scheme:kind-ops $kind (gslt:append $kinds $builtins)
+                                 (gslt:declarations-of-kind sort $items)))
+                        ($all (LCons (item (origin sorts sort universe) (lbl sort $kind) (dsort $kind none))
                                      (gslt:append $codes $typed))))
                    (Ok (gvalue $all $exports $origins $collections $bare))))
                 ($bad $bad)))))))

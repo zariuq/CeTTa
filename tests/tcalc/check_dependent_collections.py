@@ -9,6 +9,39 @@ from check_authored_judgments import compile_theory, query
 from check_contextual_gslt import run
 
 
+def nested_steps(binary, source, library, work):
+    """The outside endpoints coincide. Only the demanded child changes."""
+    rule = '''ThroughBag : if "Check"("Nat"(), {"Zero"(), "One"()}) ~> "Check"("Nat"(), {"One"()})
+        then "Done"() ~> "Done"();'''
+    wrong = rule.replace("ThroughBag", "ThroughMixed").replace('"One"', '"Tt"')
+    header = "    Rewrites {"
+    original = source.read_text()
+    assert original.count(header) == 1
+    driver = [f'!(import! &self {json.dumps(str(library))})']
+    for label, rows in [("valid", rule), ("crossed", wrong), ("combined", rule + "\n" + wrong)]:
+        path = work / f"through-{label}.module"
+        path.write_text(original.replace(header, f"{header}\n      {rows}"))
+        driver.append(compile_theory(path, "Universe", work / f"through-{label}.tcalc"))
+    path = work / "through.metta"
+    path.write_text("\n".join(driver) + "\n")
+    read, accepted, crossed, combined = run(binary, path).splitlines()
+    assert (read, accepted) == ("true", '(compiled "Universe" 12 0)'), (read, accepted)
+    for result in (crossed, combined):
+        assert result.startswith("(gslt:refused ") and '"ThroughMixed"' in result, result
+    text = (work / "through-valid.tcalc").read_text()
+    goal = '(prove "Answer" ("Done") ~> ("Done"))'
+    _, (proof, verdict) = query(binary, work, "through", text, goal)
+    assert verdict.startswith("(proof proved "), verdict
+    assert '(rewrite "ThroughBag"' in proof and '(rewrite "PeelBag"' in proof, proof
+    for label, proposal, result in [
+        ("ok", proof, "checked"),
+        ("wrong-child", proof.replace('"PeelBag"', '"EachBag"'), "invalid-witness"),
+        ("wrong-fibre", proof.replace('"One"', '"Tt"'), "invalid-witness"),
+    ]:
+        _, verdicts = query(binary, work, f"through-{label}", text, f"{goal[:-1]} {proposal})")
+        assert len(verdicts) == 1 and verdicts[0].startswith(f"(proof {result} "), verdicts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -176,7 +209,9 @@ def main():
             checked = run(binary, "--lang", "tcalc", replay).splitlines()
             assert checked[0].startswith("(proof checked "), (label, checked)
 
-    print("Dependent collection module compiled, derived, replayed (including each, splice, assumption, conversion, HashSet ZeroEq order-invariance) and refused wrong fibers cleanly.")
+    nested_steps(binary, source, library, work)
+    print("Dependent collection steps, local assumptions and conversions replayed. "
+          "Wrong fibres and forged nested steps were refused.")
 
 
 if __name__ == "__main__":

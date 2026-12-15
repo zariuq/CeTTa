@@ -123,6 +123,20 @@ TcJudgmentRead *tc_judgment_read_open(TcJudgments *judgments, TcProgram *program
                                      const TcInterpretation *how, const TcJudgmentStore *host,
                                      size_t query);
 TcJudgmentReadStatus tc_judgment_read_advance(TcJudgmentRead *read, size_t turns, size_t *work_used);
+/* A closed derive request over an already parsed judgment. Terms belong
+ * to the program's arena. Spellings, when supplied, label the argument
+ * tuple in declaration order. The cursor has the same lifetime as above. */
+typedef struct {
+    const char *name;
+    const TcTerm *arguments, *suggested;
+    uint32_t count, suggestions;
+    TcSpelling spellings;
+    bool shared;
+} TcJudgmentGoal;
+
+TcJudgmentRead *tc_judgment_read_goal(TcJudgments *judgments, TcProgram *program,
+                                     const TcInterpretation *how, const TcJudgmentStore *host,
+                                     const TcJudgmentGoal *goal);
 /* A finished query may have proved answers and still be incomplete.
  * Indices in the answer vector are zero-based. Evidence ordinals are
  * one-based and retain the full proof history, including equal replies. */
@@ -158,6 +172,9 @@ bool tc_judgment_read_current(const TcJudgmentRead *read);
 bool tc_judgment_read_result(const TcJudgmentRead *read, TcJudgmentResult *result);
 bool tc_judgment_read_answer(const TcJudgmentRead *read, size_t index, TcJudgmentAnswer *answer);
 bool tc_judgment_read_evidence(const TcJudgmentRead *read, size_t ordinal, TcJudgmentEvidence *out);
+/* Serialize just one rooted DAG. Parent and read ordinals have the
+ * same meaning as in a parsed (derive ... (shared)) request. */
+bool tc_judgment_write_answer(const TcJudgmentRead *read, size_t index, FILE *out);
 bool tc_judgment_read_print(TcJudgmentRead *read, FILE *out);
 void tc_judgment_read_close(TcJudgmentRead *read);
 

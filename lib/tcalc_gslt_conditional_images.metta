@@ -29,11 +29,12 @@
 
 (= (gslt:guarded-open-rule (Instance $sort $from $to $goals $schema))
    (OpenRule $sort $from $to $goals $schema))
-(= (gslt:guarded-open-rule (EquationInstance $type $ctx $from $to $goals $schema))
+(= (gslt:guarded-open-rule (EquationInstance $type $views $from $to $goals $schema))
    (OpenRule (gslt:transform-type $type) $from $to $goals $schema))
 
 (= (gslt:conditional-formations $target (drewrite $rule))
-   (gslt:dedup (gslt:tuple-list (collapse (gslt:guarded-open-rule (gslt:rewrite-instance $target $rule))))))
+   (gslt:dedup (gslt:tuple-list (collapse
+     (gslt:guarded-open-rule (gslt:rewrite-reading obligation $target $rule))))))
 (= (gslt:conditional-formations $target (dequation (equation $label $types $premises $lhs $rhs $binding)))
    (gslt:dedup (gslt:tuple-list (collapse
      (gslt:guarded-open-rule (gslt:equation-instance $target $label $types $premises $lhs $rhs $binding))))))

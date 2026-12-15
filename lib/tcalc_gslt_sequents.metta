@@ -225,3 +225,135 @@
 (= (ind:replay (sequent-at $given $claim) $probe $proof $library $profile)
    (case (seq:at $given $claim $probe $library $profile)
      (((Ok $sequent) (seq:check $sequent $proof $profile)) ($bad $bad))))
+
+; Assumptions of a sequent add one family per occurrence after the
+; declared families. Both sides use the same positions, even if the
+; surrounding declarations have changed or two assumptions coincide.
+(= (seq:origins LNil $i) LNil)
+(= (seq:origins (LCons $point $rest) $i)
+   (LCons (assumed $i) (seq:origins $rest (+ $i 1))))
+
+(= (seq:read (Sequent $program $context $goal) $proof $profile)
+   (case (gslt:receipt-result (gslt:tuple-list
+           (gslt:run-stage-goal $program
+             (read-sequent $context $proof (instances scopes computations citations definitions)) $profile)))
+     ((((sequent-proof checked $root) $instances $frames $computations $readings)
+       (let (ReceiptParts $definitions $body) (gslt:receipt-parts $proof)
+         (Ok (gslt:receipt-fields context (gslt:proof-context $root))
+           (gslt:observed-derivation $body $instances $frames $computations
+             (SourceProofs $definitions (gslt:receipt-fields definitions $readings))))))
+      (((sequent-proof invalid)) (gslt:refused "the sequent does not replay" $goal))
+      ($other (TransportPending sequent-proof $goal)))))
+
+(= (seq:image (CompiledRoute $map $_ $_) $origins $ambient $proof
+     (SourceDerivation $_ $_ $_ $computations (SourceProofs $_ $readings)) $profile)
+   (let* (((Indexed $modes $families $rules) (gslt:interp-judgments $map))
+          ($extended (gslt:interp-with-judgments $map
+            (Indexed $modes (gslt:extend-proof-positions $families $origins) $rules)))
+          ($image (gslt:stage-receipt $extended $computations $readings $proof)))
+     (case (gslt:bad-in $image)
+       ((none (Ok $map $image)) ((some $bad) $bad)))))
+
+(= (seq:image (TheoryMapWitnesses
+        (MapSource $map $_ $rules (ScopeBoundary $family-limit $rule-limit
+          (ContextImages $modes $families $prefix)) $calculus) $_ $_ $proofs)
+     $origins $ambient $proof $source $profile)
+   (let* (($all (gslt:extend-proof-positions $families $origins))
+          ($boundary (ScopeBoundary $family-limit $rule-limit (ContextImages $modes $all $prefix)))
+          ($target (gslt:stage-hypotheses $map $modes $all $ambient)))
+     (case (gslt:bad-in $target)
+       ((none
+         (case (gslt:instantiate-scope LNil (cons-atom context (gslt:list-to-tuple $target)) $profile)
+           (((Ok $context)
+             (case (gslt:image-receipt (gslt:compose-in-context
+                      (ProofMap $map $rules $proofs $boundary $calculus)
+                      $source (gslt:receipt-fields context $context) $profile))
+               (((Ok $result) (Ok $map $result)) ($bad $bad))))
+            ($bad $bad))))
+        ((some $bad) $bad)))))
+
+; A caller assignment has two boundaries. Its domain names and sorts
+; belong to the origin and stay fixed. Its codomain telescope and the
+; assigned terms are in the language at the tip of the current route.
+(= (seq:push-values $map LNil $profile) (Ok LNil))
+(= (seq:push-values $map (LCons (assign $x $sort $term) $rest) $profile)
+   (let $image (gslt:stage-written-term $map $term)
+     (case (gslt:bad-in $image)
+       ((none
+         (case (gslt:normalize-equation-term $image 0 $profile)
+           (((Ok $value)
+             (case (seq:push-values $map $rest $profile)
+               (((Ok $tail) (Ok (LCons (assign $x $sort $value) $tail)))
+                ($bad $bad))))
+            ($bad $bad))))
+        ((some $bad) $bad)))))
+
+(= (seq:push-point $map $point $profile)
+   (case $point
+     (((at $origin $scope $claim)
+       (if (seq:telescope $scope) (Ok $point)
+           (let* (((LCons $target $assignments) (gslt:receipt-fields into $scope))
+                  ($bindings (seq:carry $map (gslt:receipt-fields context $target)))
+                  ($context (cons-atom context (gslt:list-to-tuple $bindings))))
+             (case (gslt:bad-in $bindings)
+               ((none
+                 (case (seq:push-values $map $assignments $profile)
+                   (((Ok $values)
+                     (let $to (cons-atom into (cons-atom $context (gslt:list-to-tuple $values)))
+                       (Ok (at $origin $to $claim))))
+                    ($bad $bad))))
+                ((some $bad) $bad))))))
+      ($closed (Ok $closed)))))
+
+(= (seq:push-points $map LNil $profile) (Ok LNil))
+(= (seq:push-points $map (LCons $p $ps) $profile)
+   (case (seq:push-point $map $p $profile)
+     (((Ok $q)
+       (case (seq:push-points $map $ps $profile)
+         (((Ok $qs) (Ok (LCons $q $qs))) ($bad $bad))))
+      ($bad $bad))))
+
+(= (seq:continue $end $hop (visit $tip $via))
+   (visit $end (cons-atom via (gslt:list-to-tuple
+     (gslt:append (gslt:receipt-fields via $via) (LCons $hop LNil))))))
+
+; The source receipt already proves the requested sequent. Read its
+; actual assignments, transform its proof, and check the new conclusion
+; using the images of the same caller and assumptions at each hop.
+(= (seq:carry-proof $question $here $probe LNil $proof $library $profile)
+   (ArrivedSequent $here $question $proof))
+(= (seq:carry-proof (sequent-at $given $claim) $here $probe (LCons $hop $tail) $proof $library $profile)
+   (case (seq:at $given $claim $probe $library $profile)
+     (((Ok $before)
+       (case (seq:read $before $proof $profile)
+         (((Ok $ambient $source)
+           (case (gslt:route-arrow $here $hop $library)
+             (((Ok $there $written)
+               (case (ind:hop-action $here $there $written $library $profile)
+                 (((Action $action $_ $_)
+                   (seq:advance $action $given $claim $probe $hop $tail $there
+                     $proof $ambient $source $library $profile))
+                  ($bad $bad))))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (seq:advance $action $given $claim $probe $hop $tail $there $proof $ambient $source $library $profile)
+   (let* (($points (gslt:receipt-fields assumptions $given))
+          ($origins (seq:origins $points 0))
+          (($tag $visits) (decons-atom $probe))
+          ($next (cons-atom visits (map-atom $visits $v (seq:continue $there $hop $v)))))
+     (case (seq:image $action $origins $ambient $proof $source $profile)
+       (((Ok $map $result)
+         (case (seq:push-points $map (LCons $claim $points) $profile)
+           (((Ok (LCons $goal $images))
+             (let $assumptions (cons-atom assumptions (gslt:list-to-tuple $images))
+               (case (seq:at $assumptions $goal $next $library $profile)
+                 (((Ok $after)
+                   (case (seq:check $after $result $profile)
+                     (((Ok $_) (seq:carry-proof (sequent-at $assumptions $goal)
+                                $there $next $tail $result $library $profile))
+                      ($bad $bad))))
+                  ($bad $bad)))))
+            ($bad $bad))))
+        ($bad $bad)))))

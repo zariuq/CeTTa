@@ -113,15 +113,11 @@ def main():
     report = args.lean_output
     if report is None and args.require_complete:
         root = HERE.parents[1]
-        stock = root / "cetta"
-        same_binary = stock.samefile(binary) or (
-            stock.stat().st_size == binary.stat().st_size and stock.read_bytes() == binary.read_bytes()
-        )
-        if not same_binary:
-            raise ValueError("the Lean grammar reader and the stage runner need the same CeTTa executable")
+        # Use the exact same executable for the external grammar reader
+        # and the stage runner, even during concurrent builds.
         project = modules.parents[2] / "lean/mettapedia"
         source = subprocess.run(["lake", "env", "lean", "scripts/CheckJudgmentExecution.lean"],
-                                cwd=project, env=dict(os.environ, CETTA_ROOT=str(root)),
+                                cwd=project, env=dict(os.environ, CETTA_ROOT=str(root), CETTA_BIN=str(binary)),
                                 capture_output=True, text=True)
         if source.returncode:
             raise RuntimeError((source.stdout + source.stderr)[-1800:])

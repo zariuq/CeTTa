@@ -733,6 +733,8 @@
 ; binary operation whose two operands become collection members.
 (= (gslt:fits-arguments (byname $before $after) $args) (== (gslt:length $args) (gslt:length $before)))
 (= (gslt:fits-arguments (collect $kind) $args) (== (gslt:length $args) 2))
+; At a declaration site the sequence of members is one collection field.
+(= (gslt:fits-arguments (members $shape) $args) (== (gslt:length $args) 1))
 (= (gslt:arguments-by-name $old $args LNil) LNil)
 (= (gslt:arguments-by-name $old $args (LCons $n $ns))
    (LCons (case (gslt:lookup-arg $n $old $args)
@@ -741,6 +743,7 @@
 (= (gslt:map-arguments $map $args)
    (case $map
      (((byname $old $new) (gslt:arguments-by-name $old $args $new))
+      ((members $shape) $args)
       ((collect $kind) (LCons (coll $kind $args none) LNil)))))
 (= (gslt:bare-params (grule $l $c $p $a bare)) $p)
 (= (gslt:bare-params (grule $l $c $p $a wrapped)) LNil)
@@ -1065,32 +1068,31 @@
    (case (gslt:generic-args $env $tparams $next)
      (((Args $vs $n2) (gslt:run-closure $env (gclosure $tc $tparams $tbody $tkey $tcount) $vs $n2))
       ($refused $refused))))
-; (Checked NEXT) or the refusal: built from T, or holding every declaration of T's generic instance,
-; T applied to the generic instances of its parameters' theories (an instance of ReaderInterface(s)
-; holds an instance of s's theory and what ReaderInterface adds to it)
-(= (gslt:instance-of $env $canonical $n $target (gclosure $tc $tparams $tbody $tkey $tcount) $v $next)
-   (if (gslt:member $target (gslt:value-instances $v))
-       (Checked $next)
-       (case (gslt:generic-value $env (gclosure $tc $tparams $tbody $tkey $tcount) $next)
-         (((Val (gvalue $ti $te $to $tb $td) $n2)
-           (case $v
-             (((gvalue $i $e $o $b $d)
-               (if (gslt:fits $ti $i) (Checked $n2)
-                   (gslt:bad "an argument that is not an instance of its parameter's theory" ($canonical $n $target)))))))
-          ($refused (gslt:bad "an argument that is not an instance of its parameter's theory" ($canonical $n $target)))))))
-(= (gslt:instances-ok $env $canonical LNil $args $next) (Checked $next))
-(= (gslt:instances-ok $env $canonical (LCons (pt $n $t $c) $ps) (LCons $v $vs) $next)
-   (case (gslt:instance-of $env $canonical $n $t $c $v $next)
-     (((Checked $n2) (gslt:instances-ok $env $canonical $ps $vs $n2))
+; Check a formal interface in its own generic instance. Its declarations
+; never enter the selected application and consume no occurrence numbers.
+(= (gslt:instance-of $env $canonical $n $target (gclosure $tc $tparams $tbody $tkey $tcount) $v)
+   (if (gslt:member $target (gslt:value-instances $v)) Checked
+       (let $refusal (gslt:bad "an argument that is not an instance of its parameter's theory" ($canonical $n $target))
+         (case (gslt:generic-value $env (gclosure $tc $tparams $tbody $tkey $tcount) 0)
+           (((Val (gvalue $ti $te $to $tb $td) $unused)
+             (let (gvalue $i $e $o $b $d) $v
+               (if (gslt:fits $ti $i) Checked $refusal)))
+            ($error $refusal))))))
+
+(= (gslt:instances-ok $env $canonical LNil LNil) Checked)
+(= (gslt:instances-ok $env $canonical (LCons (pt $n $t $c) $ps) (LCons $v $vs))
+   (case (gslt:instance-of $env $canonical $n $t $c $v)
+     ((Checked (gslt:instances-ok $env $canonical $ps $vs))
       ($bad $bad))))
+
 ; (Val VALUE NEXT) or the refusal
 (= (gslt:run-closure $env (gclosure $canonical $params $body $key $count) $args $next)
    (if (not (== (gslt:length $args) (gslt:length $params)))
        (gslt:bad "a theory applied to another number of arguments than it takes" ($canonical (gslt:length $params) (gslt:length $args)))
-       (case (gslt:instances-ok $env $canonical $params $args $next)
-         (((Checked $n1)
+       (case (gslt:instances-ok $env $canonical $params $args)
+         ((Checked
            (let $theories (gslt:take $count (gslt:get-or (gslt:env-lookup $env $key) LNil))
-             (case (gslt:eval $env (gscope $theories (gslt:closure-values $params $args)) $n1 $body (+ $n1 1))
+             (case (gslt:eval $env (gscope $theories (gslt:closure-values $params $args)) $next $body (+ $next 1))
                (((Val (gvalue $i $e $o $b $d) $n2) (Val (gvalue $i $e (gslt:dedup (LCons $canonical $o)) $b $d) $n2))
                 ($bad $bad)))))
           ($bad $bad)))))

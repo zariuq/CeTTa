@@ -338,6 +338,12 @@ check_diff binder_exchange_capture '(observed no)' "$exchange" "$value_nu" Proc 
 run_prog strict_heterogeneous_binder '(tcalc:cek-refused "a strict position holding a binder" (Pt "Nu" 0))' \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-observe (observe (target (value \"\\\"Result\\\"\"))) \"$exchange\" \"\" LNil (evaluation (values \"Result\") (strict \"Nu\" 0)) \"Proc\" $unswapped)"
+run_prog client_slot_names '(Pair (some (Arg (lambda none (fvar "e")) (tbase "T"))) (some (Arg (fvar "y") (tbase "T"))))' \
+"!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
+(= (body) Marker)
+(= (operand) Chosen)
+!(Pair (gslt:eval-argument (pabs none \"e\" (tbase \"T\")) \"e\")
+       (gslt:eval-argument (psimple \"y\" (tbase \"T\")) \"y\"))"
 run_prog curried_binder_slot 'none' \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(gslt:eval-slot (pabs none \"body\" (tarrow (tbase \"A\") (tarrow (tbase \"B\") (tbase \"C\")))))"
@@ -534,6 +540,10 @@ for reading in raw cek; do
       raw) refused='(tcalc:gslt-refused "a binding declaration the clauses do not read" (refusal declaredBinding "Use"))' ;;
       cek) refused='(tcalc:cek-refused "an invalid source binding declaration" "Use")' ;;
     esac
+    bad_vector=$(printf '%s' "$refused" | sed 's/"Use"/"Vector"/')
+    run_prog "restrictive_vec_wrong_address_${reading}" "$bad_vector" \
+"!(import! &self \"$cek/compound_uses.metta\")
+!(cu:ask $reading (cu:source-rule \"$cek/RestrictedVector.module\" \"Vector\" (cu:vector-at (cu:vector-field) $inside0 $inside1)) $vector0 $target)"
     run_use duplicate_capture "$reading" "$refused" '(cu:images (bvar 0) (bvar 0))' "$compound" "$original" "$identity"
     run_use outside_capture "$reading" "$refused" '(LCons (bvar 2) LNil)' "$inside1" "$original" "$identity"
 done

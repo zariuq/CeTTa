@@ -60,12 +60,14 @@
           ($other (corpus:constructor (gslt:reverse $terms)))))
        (corpus:probe-rules (language $name $sorts $terms $equations $rules) (gslt:reverse $rules))))
 
-; One context rule can describe several typed positions. Count the
-; declaration once and check how many positions were actually emitted.
-(= (corpus:frames $language LNil $rules $places) ($rules $places))
-(= (corpus:frames $language (LCons $head $tail) $rules $places)
-   (let $sites (gslt:frame-places $language $head)
-     (corpus:frames $language $tail (+ $rules (if (== $sites LNil) 0 1)) (+ $places (gslt:length $sites)))))
+; Count a declaration as a context schema only when all its readings
+; are frames. A mixed family contributes one contraction and its places.
+(= (corpus:frames $language LNil $pure $mixed $places) ($pure $mixed $places))
+(= (corpus:frames $language (LCons $head $tail) $pure $mixed $places)
+   (let (Readings $sites $cases) (gslt:context-readings $language $head)
+     (if (== $sites LNil) (corpus:frames $language $tail $pure $mixed $places)
+         (corpus:frames $language $tail (+ $pure (if (== $cases LNil) 1 0))
+           (+ $mixed (if (== $cases LNil) 0 1)) (+ $places (gslt:length $sites))))))
 
 (= (corpus:compile $source $selector $library $notation $destination)
    (case (gslt:read-theory-in $source $selector $library)
@@ -76,10 +78,10 @@
              (case (gslt:transform-theory $language $named)
                (((Compiled $rules $frames $text)
                  (let* (((language $n $sorts $terms $equations $schemas) $language)
-                        (($contexts $places) (corpus:frames $language $schemas 0 0))
+                        (($contexts $mixed $places) (corpus:frames $language $schemas 0 0 0))
                         ($saved (fs:write $destination $text)))
                    (compiled (gslt:length (gslt:declarations-of-kind rewrite $items))
-                             $rules $frames $contexts $places
+                             $rules $frames $contexts $mixed $places
                              (gslt:length (gslt:declarations-of-kind equation $items))
                              (gslt:length $equations)
                              (gslt:length (gslt:declarations-of-kind inference $items))

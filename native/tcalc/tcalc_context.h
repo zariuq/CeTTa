@@ -5,6 +5,16 @@
 #include "tcalc_formation.h"
 #include "tcalc_records.h"
 
+/* Replay follows a label to candidate instances in declaration order.
+ * Each entry holds an index plus one. Zero terminates a chain. The label
+ * bytes, direction and actual premise checks remain authoritative. */
+typedef struct TcReplayIndex {
+    uint32_t *head, *next;
+    size_t mask;
+} TcReplayIndex;
+
+size_t tc_replay_bucket(const char *text, size_t length, size_t mask);
+
 /* Apply one rule to the part of SUBJECT selected by PORTS. Ports name a
  * constructor's arguments, starting at zero. The only port of a native
  * abstraction opens its body. The empty path names the subject itself.

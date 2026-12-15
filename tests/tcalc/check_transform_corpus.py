@@ -30,6 +30,7 @@ class Reading:
     rules: int = 0
     frames: int = 0
     context_rules: int = 0
+    mixed_rules: int = 0
     positions: int = 0
     equations: int = 0
     explicit_equations: int = 0
@@ -96,15 +97,33 @@ def observe(options, program, reading, probe):
     reading.emitted_inferences = len(re.findall(r"^\(infer ", declarations, re.M))
     reading.emitted_equations = len(re.findall(r"^\(equation ", declarations, re.M))
     if reading.emitted_rewrites + reading.context_rules != reading.rewrites:
-        raise ValueError("a rewrite must give one rule or one context schema")
+        raise ValueError("each rewrite must give one contraction or only context positions")
+    if reading.mixed_rules > reading.emitted_rewrites or reading.context_rules + reading.mixed_rules > reading.frames:
+        raise ValueError("a declaration was counted without an associated contraction or context")
     if reading.frames != reading.positions:
         raise ValueError("a context schema lost or duplicated a typed position")
     # The source reader discharges structural equations through collection
     # algebras. A formation judgment can turn a remaining equation into an inference.
     if reading.explicit_equations > reading.equations:
         raise ValueError("the reader added an equation")
-    if reading.inferences + reading.explicit_equations != reading.emitted_inferences + reading.emitted_equations:
-        raise ValueError("inference and conversion declarations were lost or duplicated")
+    # Each source position has a qualified name. Its alternatives are
+    # adjacent. A marked equation shares its name with the structural
+    # reading of the same position, if one exists.
+    clauses = re.findall(r"^\(infer (\S+) .*$", declarations, re.M)
+    laws = re.findall(r"^\(equation (\S+) ", declarations, re.M)
+    ordinary = [name for name in clauses if not name.startswith('"')]
+    promoted = [name for name in clauses if name.startswith('"')]
+    if len(set(ordinary)) != reading.inferences or len(set(laws + promoted)) != reading.explicit_equations:
+        raise ValueError("an inference or equation has no corresponding source position")
+    if len(set(laws)) != len(laws) or len(clauses) != reading.emitted_inferences:
+        raise ValueError("malformed clause inventory")
+    for labels in (ordinary, promoted):
+        groups = [name for i, name in enumerate(labels) if not i or name != labels[i - 1]]
+        if len(set(groups)) != len(groups):
+            raise ValueError("split readings of an inference position")
+    statements = re.findall(r"^\(infer .*$", declarations, re.M)
+    if len(set(statements)) != len(statements):
+        raise ValueError("duplicate reading of the same inference position")
     if reading.emitted_rewrites + reading.emitted_inferences != reading.rules:
         raise ValueError("the number of printed rules disagrees with compilation")
     if len(re.findall(r"^\(context ", declarations, re.M)) != reading.frames:
@@ -348,17 +367,17 @@ def check_module(options, entry):
                 reading.detail = message[:480]
                 results.append(reading)
                 continue
-            counts = re.fullmatch(r"\(compiled (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (.+)\)", message)
+            counts = re.fullmatch(r"\(compiled " + r"(\d+) " * 9 + r"(.+)\)", message)
             if not counts:
                 raise ValueError("unexpected compilation result " + message[:360])
-            (reading.rewrites, reading.rules, reading.frames, reading.context_rules, reading.positions,
-             reading.equations, reading.explicit_equations, reading.inferences) = map(int, counts.groups()[:8])
+            (reading.rewrites, reading.rules, reading.frames, reading.context_rules, reading.mixed_rules,
+             reading.positions, reading.equations, reading.explicit_equations, reading.inferences) = map(int, counts.groups()[:-1])
             phase = "load"
             trace = execute(options.cetta, ["--lang", "tcalc", program], options.timeout)
             if trace and not any("(finished true)" in line for line in trace):
                 raise ValueError("unexpected load result " + repr(trace)[:360])
             phase = "probe"
-            observe(options, program, reading, counts[9])
+            observe(options, program, reading, counts[10])
             if name == "fixtures/modules/logic/RelationalLogic.module":
                 phase = "logic"
                 compare_logic(options, source, work, reading)
@@ -377,11 +396,14 @@ def authored_checks(options, oslf):
     modules = source / "module"
     scripts = {
         "contextual_gslt": [oslf], "declared_equations": [oslf], "endpoint_sorts": [oslf], "behavior": [oslf],
+        "modal": [oslf],
         "freshness_premises": [oslf], "local_premises": [oslf], "premise_contexts": [oslf],
         "premised_gslt": [oslf], "quantified_premises": [oslf], "relation_steps": [oslf],
         "indexed_folds": [source], "sort_parameters": [source], "imported_families": [source],
         "judgment_notation": [source], "dependent_collections": [source / "examples/DependentCollections.module"],
+        "s7_stage_transport": [source / "examples/DependentCollections.module"],
         "collection_replacement": [modules / "CollectionIndependentMonoids.module"],
+        "core_collections": [oslf],
         "kernel_sources": [modules], "micromath_gslt": [modules / "MicromathKernel.module"],
         "dedukti_gslt": [modules / "DeduktiKernel.module"],
         "hol_gslt": [modules / "HOLLightKernel.module"],
@@ -398,7 +420,8 @@ def authored_checks(options, oslf):
                  "authored_judgments", "computed_judgments", "judgment_instances",
                  "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
                  "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "growth_probes",
-                 "growth_behavior_boundary", "diagram_separation", "ind_maps", "presented_diagrams", "argument_maps",
+                 "growth_behavior_boundary", "diagram_separation", "ind_maps", "presented_diagrams",
+                 "event_maps", "modal_maps", "argument_maps",
                  "shared_derivations", "apart_images", "theory_maps", "derivation_transport",
                  "computed_transport", "proof_graph", "equation_images", "directed_images",
                  "conditional_images", "guarded_images", "logical_framework"):
@@ -409,6 +432,7 @@ def authored_checks(options, oslf):
     extras["premised_gslt"] = ["--metta-core", modules / "MeTTaCore.module"]
     if options.require_complete:
         extras["sort_parameters"] = ["--require-complete"]
+        extras["s7_stage_transport"] = ["--lean-root", oslf.parent.parent]
         for name in ("dedukti_gslt", "hol_gslt", "opentheory_gslt", "opentheory_controls",
                      "megalodon_gslt", "mm0_gslt",
                      "lean_gslt", "micromath_stock", "judgment_stages"):
@@ -486,8 +510,9 @@ def main():
                 report.writerow(asdict(reading))
             ledger.flush()
     print(len(files), "files", dict(counts))
-    print(totals["rewrites"], "source rewrites =", totals["emitted_rewrites"], "contractions +",
-          totals["context_rules"], "context schemas with", totals["positions"], "typed positions")
+    print(totals["rewrites"], "source rewrites =", totals["emitted_rewrites"] - totals["mixed_rules"],
+          "contraction only +", totals["mixed_rules"], "both +", totals["context_rules"],
+          "context only,", totals["positions"], "typed positions")
     if options.authored and not authored_checks(options, oslf):
         failed = True
     return int(failed)

@@ -366,7 +366,7 @@
 (= (gslt:declare-rewrites $lang (LCons $r $rs))
    (LCons (gslt:declare-rewrite $lang $r) (gslt:declare-rewrites $lang $rs)))
 (= (gslt:with-declarations $lang)
-   (case (gslt:unwrap-language $lang)
+   (case $lang
      (((language $n $types $terms $eqs $rws)
        (let $grammar (language $n $types $terms LNil LNil)
          (language $n $types $terms (gslt:declare-equations $terms $eqs) (gslt:declare-rewrites $grammar $rws)))))))
@@ -764,8 +764,8 @@
        True (gslt:declared-subst $lang $ss $rule $path $bound $body $arg $expected)))
 (= (gslt:check-declared-apply $lang LNil $rule $path $bound $label $args $expected) False)
 (= (gslt:check-declared-apply $lang (LCons (grule $l $c $params $a $r) $rs) $rule $path $bound $label $args $expected)
-   (if (and (== $l $label) (and (== $expected (tbase $c)) (and (not (gslt:uses-bare (grule $l $c $params $a $r)))
-                                                             (gslt:check-declared-arguments $lang $rule $path $bound 0 $args $params))))
+   (if (and (== $l $label) (and (== $expected (tbase $c))
+                                (gslt:check-declared-arguments $lang $rule $path $bound 0 $args $params)))
        True
        (gslt:check-declared-apply $lang $rs $rule $path $bound $label $args $expected)))
 (= (gslt:check-declared-arguments $lang $rule $path $bound $i LNil LNil) True)

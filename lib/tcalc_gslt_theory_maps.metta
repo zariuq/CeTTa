@@ -9,9 +9,8 @@
 (= (gslt:map-theory $path $name $library)
    (case (gslt:read-theory-in $path $name $library)
      (((gslt:theory-document $theory $value $blocks)
-       (let $named (gslt:qualify-rule-names $value)
-         (case (gslt:check-presentation by-sort (gslt:language-of by-sort $theory $named))
-           (((gslt:language $language) (MapTheory $language $named)) ($bad $bad)))))
+       (case (gslt:read-presentation $theory $value)
+         (((Presentation $language $named) (MapTheory $language $named)) ($bad $bad))))
       ($bad $bad))))
 
 (= (gslt:name-images $domain $codomain LNil) (Ok LNil))
@@ -261,7 +260,7 @@
    (format-args "(given {}) {}" ((gslt:transform-text $term) (gslt:parameter-hypotheses $rest))))
 
 (= (gslt:image-parameter $language $readings $context $scope $hypotheses $family $claim)
-   (let $conditions (gslt:write-judgment-premises $language $readings $context $scope (gslt:reverse $hypotheses))
+   (let $conditions (gslt:read-judgment-premises unique $language $readings $context $scope (gslt:reverse $hypotheses))
      (case (gslt:bad-in ($claim $conditions))
        ((none
          (let* (($fields (gslt:append $context (gslt:opening-declarations (gslt:reverse $scope))))
@@ -305,7 +304,7 @@
           ($domain (gslt:image-parameters (gslt:opening-names (gslt:reverse $scope))))
           ($need (if (== $scope LNil) "" (gslt:image-call $operands
                 (LCons (form (LCons (token "arguments") $domain)) LNil))))
-          ($requirements (gslt:write-judgment-premises $language $readings $context $scope (gslt:reverse $hypotheses))))
+          ($requirements (gslt:read-judgment-premises unique $language $readings $context $scope (gslt:reverse $hypotheses))))
      (case (gslt:bad-in ($claim $requirements))
        ((none
          (let* (((form (LCons $label $args)) $claim)
@@ -339,7 +338,7 @@
           ($label (format-args "{}{}" ($prefix $next)))
           ($operands (str:concat $prefix "Operands"))
           ($frames (gslt:premise-frames (gslt:inference-names $context) LNil LNil $premises))
-          ($checks (gslt:write-judgment-premises $language $readings $context LNil (gslt:image-apartness $premises)))
+          ($checks (gslt:read-judgment-premises unique $language $readings $context LNil (gslt:image-apartness $premises)))
           ($claim (gslt:write-judgment-call $language $readings $context LNil True $conclusion)))
      (case (gslt:bad-in ($claim $checks))
        ((none
@@ -497,10 +496,9 @@
           ((JudgmentPresentation $source-modes $source-rules $source-families) (gslt:judgment-presentation $before))
           ((JudgmentPresentation $modes $inferences $families) (gslt:judgment-presentation $items))
           ($source-readings (gslt:read-judgment-ports LNil (gslt:declaration-bodies $source-modes)))
-          ($source-formations (gslt:read-formations $source-readings
-                                (gslt:declaration-bodies (gslt:declarations-of-kind formation $before))))
-          ((ConversionLaws $structural $guarded) (gslt:read-formation-equations $source-language $source-formations))
-          ($source (gslt:append (gslt:declaration-bodies $source-rules) $guarded))
+          ((JudgmentClauses $structural $source-formations $ordinary $guarded)
+            (gslt:judgment-clauses $source-language $source-readings $before $source-rules))
+          ($source (gslt:declaration-bodies (gslt:append $ordinary $guarded)))
           ($used (gslt:append $families
                    (gslt:append (gslt:transform-rule-names $items) (gslt:judgment-names (gslt:declaration-bodies $modes)))))
           ($prefix (gslt:unused-rule-prefix "Image" $used))
@@ -509,7 +507,9 @@
        (((Ok $plans)
          (case (gslt:transform-theory $language $target)
            (((Compiled $rules $frames $text)
-             (let* (($first (gslt:length (gslt:ordinary-judgment-origins $language $items $readings $inferences)))
+             (let* (((JudgmentClauses $target-lang $target-forms $target-rules $target-laws)
+                      (gslt:judgment-clauses $language $readings $items $inferences))
+                    ($first (+ (gslt:length $target-rules) (gslt:length $target-laws)))
                     ($declarations (gslt:image-family-declarations (gslt:image-families $plans)))
                     ($operands (str:concat $prefix "Operands"))
                     ($suffix (format-args "(mode {} (in $values))\n(infer {} --- ({} $values))\n{}{}"
@@ -773,14 +773,19 @@
                  (((some $name) (TransportPending scoped-proof-body $name))
                   (none (gslt:refused "the target does not replay the image instance" $other))))))))
 
-(= (gslt:check-image-root $target $result $profile)
+(= (gslt:image-receipt $result)
    (case $result
      (((ProofAt $nodes $position)
-       (gslt:check-receiving-proof $target (cons-atom derivation (gslt:list-to-tuple (gslt:take $position $nodes))) $profile))
+       (Ok (cons-atom derivation (gslt:list-to-tuple (gslt:take $position $nodes)))))
       ((ProofWithBodies $definitions $nodes $position)
        (let $proof (cons-atom derivation (gslt:list-to-tuple (gslt:take $position $nodes)))
-         (gslt:check-receiving-proof $target (gslt:receipt-with-bodies $definitions $proof) $profile)))
+         (Ok (gslt:receipt-with-bodies $definitions $proof))))
       ((gslt:bad $why $detail) (gslt:refused $why $detail))
+      ($other $other))))
+
+(= (gslt:check-image-root $target $result $profile)
+   (case (gslt:image-receipt $result)
+     (((Ok $proof) (gslt:check-receiving-proof $target $proof $profile))
       ($other $other))))
 
 ; Append a witnessed rule instance to a derivation. A premise position may

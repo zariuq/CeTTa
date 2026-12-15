@@ -35,7 +35,7 @@
 ; The start object is checked in the source language with no free variables.
 ; Provider facts use the first-order check below.
 (= (occ:read-object $lang $text)
-   (gslt:erase (gslt:read-unwrapped-term (gslt:pattern-reader) $lang $text)))
+   (gslt:erase (gslt:read-term (gslt:pattern-reader) $lang $text)))
 (= (occ:object-at $lang $sort $p)
    (case $p
      (((apply $c $args) (gslt:check-type $lang (capture LNil LNil) LNil $p (tbase $sort)))
@@ -337,7 +337,7 @@
    (if (not (== (get-type $text) String)) (tcalc:occurrence-refused provider-spelling (at $rel $i $text))
      (case (gslt:known-sort $known $rel $arity $i)
      (((some (tbase $sort))
-       (let $v (gslt:read-unwrapped-term $reader $lang $text)
+       (let $v (gslt:read-value $reader $lang (tbase $sort) $text)
          (if (occ:closed-at $grammar $sort $v)
              (case (occ:tuple $reader $lang $grammar $known $rel $arity (+ $i 1) $rest)
                (((Ok $tail) (Ok (cell (gslt:encode $v) $tail))) ($bad $bad)))

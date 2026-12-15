@@ -1,0 +1,29 @@
+Module CollectionAlternatives {
+  Theory Choices() {
+    Types { Item; }
+    Terms {
+      Seed . |- "seed" : Item;
+      Chosen . |- "chosen" : Item;
+      Marked . |- "marked" : Item;
+      Both . |- "both" : Item;
+      Cross . |- "cross" : Item;
+      Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item ![bare];
+      More . xs:HashBag(Item) |- "{" xs sep(";") "}" : Item ![bare];
+      Box . ^v.p:[Item -> Item] |- "box" p : Item;
+      Wrap . ^v.p:[Item -> Item] |- "wrap" p : Item;
+      Keep . ^v.p:[Item -> Item] |- "keep" p : Item;
+      Pack . xs:HashBag(Item) |- "pack" xs : Item ![wrapped];
+    }
+    Rewrites {
+      Select . |- {"Seed"} ~> "Chosen";
+      Mark . |- "Group"({"Seed"}) ~> "Marked";
+      UseBoth . | "Group"({"Seed"}) ~> "Chosen", "More"({"Seed"}) ~> "Chosen"
+        |- "Both" ~> "Chosen";
+      WrongHead . | "More"({"Seed"}) ~> "Marked"
+        |- "Cross" ~> "Chosen";
+      Under . f:Item -> Item |- (Box ^x.{x, ?f[x]}) ~> (Keep ^x.?f[x]);
+      Remainder . xs:HashBag(Item) |- (Wrap ^x.{"Seed", ...xs}) ~> (Keep ^x.(Pack {...xs}));
+    }
+  }
+  theory Choices()
+}

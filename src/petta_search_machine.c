@@ -15141,56 +15141,71 @@ static bool petta_equation_pattern_may_match_now(
         lhs_structural_for_authority);
 }
 
-/* Shape prune on a goal skeleton plus the live environment, without
- * forcing a substituted instance.  Uncertain cases stay possible. */
-static bool petta_equation_pattern_may_match_source(
-    PettaMachineImpl *machine, Atom *pattern, Atom *source,
-    const PettaSpecializerPatternNode *pattern_role,
-    bool lhs_structural_for_authority) {
-    CettaGsltTermCursorV1 inline_arguments[8];
-    CettaGsltTermCursorV1 *arguments = inline_arguments;
-    size_t arity;
-    bool ok;
-    if (!source || source->kind != ATOM_EXPR)
+/* Selection and each later candidate check read the same call.  A
+ * template variable belongs to the activation that supplied its field.
+ * Its ordinal alone can also name an unrelated variable of the caller.
+ * The view borrows the bindings and the fields for one observation. */
+typedef struct {
+    CettaMatchDecisionQueryViewV1 view;
+    BindingsTermCursorContextV1 context;
+    CettaGsltTermCursorV1 *allocated;
+    CettaGsltTermCursorV1 local[8];
+} PettaQueryObservation;
+
+static bool petta_query_observe(
+        PettaMachineImpl *machine, const PettaSpaceQueryView *query,
+        PettaQueryObservation *observation) {
+    const Bindings *bindings = search_context_bindings(&machine->search);
+    CettaExprLen count = query->operands.count;
+    CettaGsltTermCursorV1 *fields = query->argument_views;
+    observation->allocated = NULL;
+    if (!fields) {
+        fields = observation->local;
+        if (count > sizeof(observation->local) / sizeof(*fields)) {
+            if (count > SIZE_MAX / sizeof(*fields))
+                return false;
+            fields = cetta_malloc(sizeof(*fields) * count);
+            if (!fields)
+                return false;
+            observation->allocated = fields;
+        }
+        for (CettaExprIndex i = 0u; i < count; i++) {
+            if (query->operands.values) {
+                if (bindings_value_term_cursor_v1(
+                        bindings, cetta_argument_span_value(&query->operands, i),
+                        &fields[i]) != CETTA_GSLT_TERM_VIEW_OK_V1) {
+                    free(observation->allocated);
+                    return false;
+                }
+            } else {
+                fields[i] = (CettaGsltTermCursorV1){.source = query->whole
+                    ? query->whole->expr.elems[i + 1u]
+                    : cetta_argument_span_value(&query->operands, i).skeleton};
+            }
+        }
+    }
+    observation->context = (BindingsTermCursorContextV1){
+        .bindings = bindings, .frame = query->argument_frame};
+    observation->view = (CettaMatchDecisionQueryViewV1){
+        .head = {.source = query->head},
+        .arguments = fields, .arity = count,
+        .observer = {bindings_resolve_scoped_term_cursor_v1, &observation->context},
+    };
+    return true;
+}
+
+static bool petta_equation_pattern_may_match_fields(
+        PettaMachineImpl *machine, Atom *pattern, const PettaSpaceQueryView *query,
+        const PettaSpecializerPatternNode *pattern_role,
+        bool lhs_structural_for_authority) {
+    PettaQueryObservation observation;
+    if (!query || !petta_query_observe(machine, query, &observation))
         return true;
-    /* A ground skeleton has no environment to consult (SubstitutionAlgebra
-     * identity).  The observer walk is reserved for open goals. */
-    if (!atom_has_vars(source))
-        return petta_equation_pattern_may_match_now(
-            machine, pattern, source, pattern_role,
-            lhs_structural_for_authority);
-    arity = source->expr.len > 0u ? source->expr.len - 1u : 0u;
-    if (arity > 8u) {
-        if (arity > SIZE_MAX / sizeof(*arguments))
-            return true;
-        arguments = cetta_malloc(sizeof(*arguments) * arity);
-        if (!arguments)
-            return true;
-    }
-    for (CettaExprIndex index = 0u; index < arity; index++) {
-        arguments[index] = (CettaGsltTermCursorV1){
-            .source = source->expr.elems[index + 1u],
-        };
-    }
-    BindingsTermCursorContextV1 bindings = {
-        .bindings = search_context_bindings(&machine->search),
-        .frame = NULL,
-    };
-    CettaMatchDecisionQueryViewV1 view = {
-        .head = {
-            .source = source->expr.len > 0u
-                ? source->expr.elems[0] : source,
-        },
-        .arguments = arguments,
-        .arity = arity,
-        .observer = {bindings_resolve_scoped_term_cursor_v1, &bindings},
-    };
-    ok = petta_equation_pattern_view_may_match_now(
-        machine, pattern, NULL, &view, pattern_role,
+    bool possible = petta_equation_pattern_view_may_match_now(
+        machine, pattern, NULL, &observation.view, pattern_role,
         lhs_structural_for_authority);
-    if (arguments != inline_arguments)
-        free(arguments);
-    return ok;
+    free(observation.allocated);
+    return possible;
 }
 
 typedef struct {
@@ -15842,51 +15857,17 @@ petta_match_decision_select_candidates(
      * A second selection over a materialized copy would repeat the same
      * observations. The optional isolated unifier still consumes a whole
      * term because it observes bindings as well as rigid structure. */
-    /* A shallow whole query still denotes a term under the live bindings.
-     * Use the same observer as split fields, without forcing a substitution. */
     bool bound_whole = query->whole && atom_has_vars(query->whole);
-    CettaGsltTermCursorV1 inline_arguments[8];
-    CettaGsltTermCursorV1 *arguments = inline_arguments;
-    if (query->operands.count > 8u) {
-        if (query->operands.count > SIZE_MAX / sizeof(*arguments))
-            return CETTA_MATCH_DECISION_SELECT_ERROR;
-        arguments = cetta_malloc(sizeof(*arguments) * query->operands.count);
-    }
-    for (CettaExprIndex index = 0u; index < query->operands.count; index++) {
-        if (query->argument_views) {
-            arguments[index] = query->argument_views[index];
-        } else if (query->operands.values) {
-            if (bindings_value_term_cursor_v1(
-                    search_context_bindings(&machine->search),
-                    cetta_argument_span_value(&query->operands, index),
-                    &arguments[index]) != CETTA_GSLT_TERM_VIEW_OK_V1) {
-                if (arguments != inline_arguments)
-                    free(arguments);
-                return petta_match_decision_source_order(
-                    machine, candidate_count, selected, selected_count);
-            }
-        } else {
-            arguments[index] = (CettaGsltTermCursorV1){.source = query->whole
-                ? query->whole->expr.elems[index + 1u]
-                : cetta_argument_span_value(&query->operands, index).skeleton};
-        }
-    }
-    BindingsTermCursorContextV1 bindings = {
-        .bindings = search_context_bindings(&machine->search),
-        .frame = query->argument_frame,
-    };
-    CettaMatchDecisionQueryViewV1 fields = {
-        .head = {.source = query->head},
-        .arguments = arguments, .arity = query->operands.count,
-        .observer = {bindings_resolve_scoped_term_cursor_v1, &bindings},
-    };
+    PettaQueryObservation observation;
+    if (!petta_query_observe(machine, query, &observation))
+        return petta_match_decision_source_order(
+            machine, candidate_count, selected, selected_count);
     /* Every query form, whole, split or contextual, reaches the same index
      * policy: a call open at every discriminator attempts its equations in
      * source order, and the LHS matcher decides. */
     if (!cetta_match_decision_discriminator_bound_view_v1(
-            decision, &fields, observable_arguments)) {
-        if (arguments != inline_arguments)
-            free(arguments);
+            decision, &observation.view, observable_arguments)) {
+        free(observation.allocated);
         machine->stats.match_decision_discriminator_unbound_skips++;
         return petta_match_decision_source_order(
             machine, candidate_count, selected, selected_count);
@@ -15895,7 +15876,7 @@ petta_match_decision_select_candidates(
         verifier == petta_match_decision_verify_shape_candidate) {
         state = cetta_match_decision_select_view_v1(
             decision, machine->space, machine->host.match_decision_semantics,
-            &fields, observable_arguments,
+            &observation.view, observable_arguments,
             petta_match_decision_verify_shape_view_candidate, &context,
             selected, selected_count);
         if (state == CETTA_MATCH_DECISION_SELECT_READY)
@@ -15948,8 +15929,7 @@ petta_match_decision_select_candidates(
             }
         }
     }
-    if (arguments != inline_arguments)
-        free(arguments);
+    free(observation.allocated);
     cetta_match_decision_stats(decision, &after);
     machine->stats.match_decision_runs += after.runs - before.runs;
     machine->stats.match_decision_equation_inputs +=
@@ -21111,9 +21091,8 @@ static bool petta_machine_advance_choice(
                       machine, lhs_shape, query, pattern_root,
                       !relational_head)) ||
                  (!query && source_query &&
-                  !petta_equation_pattern_may_match_source(
-                      machine, lhs_shape,
-                      choice->as.equation.query_source, pattern_root,
+                  !petta_equation_pattern_may_match_fields(
+                      machine, lhs_shape, choice_fields, pattern_root,
                       !relational_head)))) {
                 machine->stats.equation_candidates_shape_pruned++;
                 cetta_runtime_stats_inc(
@@ -21132,11 +21111,9 @@ static bool petta_machine_advance_choice(
             {
                 PettaSpaceQueryView whole_guard_query = {0};
                 const PettaSpaceQueryView *guard_query = choice_fields;
-                Atom *guard_whole = query
-                    ? query
-                    : (source_query
-                           ? choice->as.equation.query_source
-                           : NULL);
+                /* A suspended source without live fields supplies no
+                 * evidence for rejecting a guard in the caller's scope. */
+                Atom *guard_whole = query;
                 if (!guard_query && guard_whole &&
                     guard_whole->kind == ATOM_EXPR &&
                     guard_whole->expr.len > 0u) {

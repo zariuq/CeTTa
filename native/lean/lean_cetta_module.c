@@ -7,6 +7,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "lean_cetta_module.h"
+#if CETTA_BUILD_WITH_JSON_GSLT
+#include "lean_authored.h"
+#endif
 #include "lean_tcalc_session.h"
 #include "seal.h"
 #include "eval.h"
@@ -525,6 +528,21 @@ Atom *cetta_lean_dispatch(struct CettaLibraryContext *ctx, Space *space,
     if (strncmp(name, prefix, sizeof(prefix) - 1u) != 0) return NULL;
     const char *op = name + (sizeof(prefix) - 1u);
 
+#if CETTA_BUILD_WITH_JSON_GSLT
+    bool writing = !strcmp(op, "write-derivations") && nargs == 7;
+    if (writing || (!strcmp(op, "check-authored") && nargs == 6)) {
+        const char *path = text_arg(args[0]), *kernel = text_arg(args[1]);
+        const char *logic = text_arg(args[2]), *policy = text_arg(args[3]);
+        const char *output = writing ? text_arg(args[6]) : NULL;
+        uint64_t fuel, budget;
+        if (!path || !kernel || !logic || !policy || (writing && (!output || !*logic)) ||
+            (strcmp(policy,"sealed") && strcmp(policy,"open")) ||
+            !uint_arg(args[4],&fuel) || !uint_arg(args[5],&budget))
+            return mk_verdict_err(arena, LEAN_TCALC_FAULT, op,
+                                  "expected input, kernel, logic, policy, fuel, work and optional output");
+        return cetta_lean_authored(arena,path,kernel,logic,!strcmp(policy,"open"),fuel,budget,output);
+    }
+#endif
     if (strcmp(op, "theory") == 0)           return op_theory(arena, args, nargs);
     if (strcmp(op, "environment") == 0)      return op_environment(arena, args, nargs);
     if (strcmp(op, "check-file") == 0)       return op_check_file(arena, args, nargs);

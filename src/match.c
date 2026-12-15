@@ -9909,7 +9909,20 @@ static bool bindings_projection_register_live_frames(
             (frame->slot_len > frame->schema->len &&
              !bindings_frame_index_grow_slots(dst, frame->epoch, frame->slot_len)))
             return false;
+        /* A suspended arm may retain only unbound slots. Preserve the
+         * activation's start even then, so a later match is visible when
+         * the body first reads the projected frame. */
+        if (frame->has_activation_write_boundary) {
+            BindingsFrameIndexEntry *target =
+                bindings_frame_index_find_frame(dst->frame_index, frame->epoch);
+            if (!target)
+                return false;
+            target->activation_write_boundary = frame->activation_write_boundary;
+            target->has_activation_write_boundary = true;
+        }
     }
+    if (dst->frame_index && src->frame_index)
+        dst->frame_index->write_clock = src->frame_index->write_clock;
     return true;
 }
 
@@ -9962,15 +9975,6 @@ static bool bindings_projection_copy_live_frame_values(
         bindings_rhs_variable_bloom_add(dst, value);
         target->write_version[target_slot] =
             bindings_frame_slot_version(source, source_slot);
-        target->activation_write_boundary =
-            source->activation_write_boundary;
-        target->has_activation_write_boundary =
-            source->has_activation_write_boundary;
-        if (dst->frame_index->write_clock <
-                src->frame_index->write_clock) {
-            dst->frame_index->write_clock =
-                src->frame_index->write_clock;
-        }
     }
     return true;
 }

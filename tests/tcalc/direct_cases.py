@@ -231,6 +231,8 @@ CASES = {
     "fixtures/theory_maps": Case("EvenTwice", '(derive even ("Twice" ("Zero")))'),
     "fixtures/hypothetical_conversion": Case(
         "Under", '(derive lifted ("Box" (x. ("Alias" x))) ("Box" (x. x)))'),
+    "fixtures/indexed_carriers": Case(
+        "Combine", '(derive (both) (shared))', citations=("Give",)),
     "fixtures/formation_profiles": Case(
         "Product", '(derive (typing ("Pi" ("Sort" ("Type")) (a. ("Sort" ("Type")))) ("Sort" ("Kind"))) (shared))',
         citations=("Universe", "ProductOverKinds")),

@@ -73,5 +73,29 @@ Module JudgmentSearch {
       Use . f:Point -> Point | agrees(^x.?f[x], ^y.?f[y]), chosen(^z.?f[z]) |- ready();
     }
   }
+  Theory Triangle() {
+    Types { Node; }
+    Terms {
+      A . |- "a" : Node;
+      B . |- "b" : Node;
+      C . |- "c" : Node;
+    }
+    Judgments {
+      edge(Node, Node);
+      reach(Node, Node);
+      pick(Node);
+      late(Node);
+    }
+    Inferences {
+      E1 . |- edge("A", "B");
+      E2 . |- edge("B", "C");
+      E3 . |- edge("A", "C");
+      Edge . x:Node, y:Node | edge(x, y) |- reach(x, y);
+      Transitive . x:Node, y:Node, z:Node | reach(x, y), edge(y, z) |- reach(x, z);
+      Earlier . x:Node | late(x) |- pick(x);
+      Later . |- pick("B");
+      Helper . |- late("A");
+    }
+  }
   theory Links()
 }

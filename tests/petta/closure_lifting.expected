@@ -12,3 +12,9 @@
 (4)
 true
 ((4) (Extra 1))
+(both (tag 1 x) (tag 1 x))
+(both (tag 1 x) (tag 2 x))
+(both (tag 3 y) (tag 4 y))
+(both (tag 2 z) (tag 2 z))
+(triple (at p (tag 5 a)) (tag 7 a) (at p (tag 5 a)))
+(triple (at p (tag 6 b)) (tag 8 b) (at q (tag 5 b)))

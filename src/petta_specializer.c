@@ -154,8 +154,10 @@ typedef struct {
 typedef struct PettaSpecializerSemanticCache
     PettaSpecializerSemanticCache;
 
-/* A closure value and its shape (petta_selector_shape_of). */
+/* Hole identities belong to a formal argument position. Two positions
+ * may receive equal closures today and different captures tomorrow. */
 typedef struct {
+    CettaExprIndex position;
     Atom *value;
     Atom *shape;
 } PettaShapeMemo;
@@ -165,9 +167,7 @@ typedef struct {
     PettaProgram *program;
     Arena *persistent;
     Arena scratch;
-    /* Closure shapes, one per closure value, kept for the context's life:
-     * bindings and candidates hold them across the scratch arena's resets,
-     * and the same value always gives the same shape. */
+    /* Bindings and candidates retain the shapes across scratch resets. */
     Arena shapes;
     bool shapes_ready;
     PettaShapeMemo *shape_memo;
@@ -2034,16 +2034,20 @@ static Atom *petta_selector_shape(
         : NULL;
 }
 
-/* The shape of a selecting value, made once per value for the context: a
- * closure's (petta_selector_shape), anything else the value itself.  NULL
- * when out of memory. */
+/* Only direct positions can be lifted. A non-positional sighting
+ * needs the shape for its fingerprint but binds no holes in a head. */
 static Atom *petta_selector_shape_of(
-    PettaSpecializerContext *context, Atom *value) {
+    PettaSpecializerContext *context,
+    const PettaSpecializationBinding *selector) {
+    Atom *value = selector->value;
     if (!petta_semantics_partial_view(value, NULL, NULL))
         return value;
+    CettaExprIndex position = selector->positional && selector->path_len == 1u
+        ? selector->path[0] : 0u;
     for (size_t index = 0u; index < context->shape_memo_len; index++) {
-        if (atom_eq(context->shape_memo[index].value, value))
-            return context->shape_memo[index].shape;
+        const PettaShapeMemo *memo = &context->shape_memo[index];
+        if (memo->position == position && atom_eq(memo->value, value))
+            return memo->shape;
     }
     if (!context->shapes_ready) {
         arena_init(&context->shapes);
@@ -2063,7 +2067,7 @@ static Atom *petta_selector_shape_of(
                        sizeof(*context->shape_memo)))
         return NULL;
     context->shape_memo[context->shape_memo_len++] =
-        (PettaShapeMemo){.value = kept, .shape = shape};
+        (PettaShapeMemo){.position = position, .value = kept, .shape = shape};
     return shape;
 }
 
@@ -4084,7 +4088,7 @@ static bool petta_candidates_lift(
         if (candidate->path_len != 1u || !candidate->positional ||
             !petta_semantics_partial_view(candidate->value, NULL, NULL))
             return false;
-        Atom *shape = petta_selector_shape_of(context, candidate->value);
+        Atom *shape = petta_selector_shape_of(context, candidate);
         if (!shape) {
             context->capacity = true;
             return false;
@@ -4112,7 +4116,7 @@ static bool petta_candidates_lift(
         path[0] = candidate->path[0];
         if (!petta_binding_vector_push_unique(
                 shapes, candidate->variable,
-                petta_selector_shape_of(context, candidate->value), path, 1u,
+                petta_selector_shape_of(context, candidate), path, 1u,
                 true)) {
             context->capacity = true;
             return false;
@@ -4550,7 +4554,7 @@ static bool petta_specializer_first_sight(
     bool abstracted = false;
     for (size_t index = 0u; index < candidates->len; index++) {
         PettaSpecializationBinding shape = candidates->items[index];
-        shape.value = petta_selector_shape_of(context, shape.value);
+        shape.value = petta_selector_shape_of(context, &shape);
         if (!shape.value) {
             context->capacity = true;
             free(shapes.items);

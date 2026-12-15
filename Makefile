@@ -26732,7 +26732,8 @@ test-petta-match-decision-equality: $(BIN)
 # profiles under every setting of the decision, its answers compared as bags;
 # under verify the decision's rejections are checked by the matcher too.
 PETTA_CLAUSE_SELECTION_PROGRAMS = clause_selection_tail clause_selection_linear \
-	clause_selection_rival clause_selection_catalogue clause_selection_observers
+	clause_selection_rival clause_selection_catalogue clause_selection_observers \
+	clause_selection_frame
 .PHONY: test-petta-clause-selection
 test-petta-search-machine: test-petta-clause-selection
 test-petta-clause-selection: $(BIN) tests/support/compare_answers.py \

@@ -116,17 +116,19 @@
             ($bad $bad))))
         ((some $bad) $bad)))))
 
-(= (gslt:probe-map $mode ($file $name) ($to-file $to-name) (extend $extension) $library $profile)
-   (case (gslt:compile-transform-route $file $name $extension $library)
-     (((CompiledRoute $map $before $after) (Ok $map $before $after))
-      ($bad $bad))))
+; A route can act on a term, a proof or both. Retain the checked
+; interpretation with the signature map so both uses share one reading.
+(= (gslt:probe-action ($file $from) $to (extend $name) $library $profile $strength)
+   (gslt:compile-transform-route $file $from $name $library))
+(= (gslt:probe-action $from $to (interpret $s $o $j) $library $profile $strength)
+   (gslt:check-transform-map-in $strength $from $to $library (interpret $s $o $j) $profile))
 
-(= (gslt:probe-map $mode $from $to (interpret $sorts $operators $judgments) $library $profile)
-   (case (gslt:check-transform-map-in $mode $from $to $library (interpret $sorts $operators $judgments) $profile)
-     (((TheoryMapWitnesses (MapSource $map $before $rules $boundary $images)
-          $after $observer $proofs)
+(= (gslt:probe-map $action)
+   (case $action
+     (((CompiledRoute $map $before $after) (Ok $map $before $after $action))
+      ((TheoryMapWitnesses (MapSource $map $before $_ $_ $_) $after $_ $_)
        (case (gslt:bad-in (gslt:interp-ops $map))
-         ((none (Ok $map $before $after))
+         ((none (Ok $map $before $after $action))
           ((some $bad) $bad))))
       ($bad $bad))))
 
@@ -141,20 +143,26 @@
        (gslt:probe-image $map $kind $term $target $profile))
       ($bad $bad))))
 
-(= (gslt:checked-arrow (StageProgram $stage (Presented $source $lang $named) $program)
-                      $dest $written $library $profile)
+(= (gslt:checked-arrow $stage $dest $written $library $profile)
+   (case (gslt:checked-probe-action $stage $dest $written $library $profile)
+     (((Ok $map $target $_) (Ok $map $target)) ($bad $bad))))
+
+(= (gslt:checked-probe-action (StageProgram $stage (Presented $source $lang $named) $program)
+                             $dest $written $library $profile)
    (case (Pair (gslt:stage-specification $stage) (gslt:stage-specification $dest))
      (((Pair (Ok $file $from $relations) (Ok $target-file $to $target-relations))
-       (case (gslt:probe-map (gslt:probe-strength (gslt:receipt-fields relations $relations))
-                             ($file $from) ($target-file $to) $written $library $profile)
-         (((Ok $map $before $after)
+       (case (gslt:probe-map
+               (gslt:probe-action ($file $from) ($target-file $to) $written $library $profile
+                 (gslt:probe-strength (gslt:receipt-fields relations $relations))))
+         (((Ok $map $before $after $action)
            (case (gslt:compile-probe-stage $dest $library)
              (((Ok (StageProgram $name (Presented $target $new-lang $new-named) $text))
                (if (and (== $source $before) (== $target $after))
                    (case (gslt:check-providers (gslt:provider-images $map (gslt:receipt-fields relations $relations))
                              (gslt:receipt-fields relations $target-relations) $profile)
                      (((Ok) (Ok $map
-                               (StageProgram $name (Presented $target $new-lang $new-named) $text)))
+                               (StageProgram $name (Presented $target $new-lang $new-named) $text)
+                               (Action $action $relations $target-relations)))
                       ($bad $bad)))
                    (gslt:refused "the compiled map has different stage presentations" ($stage $dest))))
               ($bad $bad))))

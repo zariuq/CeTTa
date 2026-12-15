@@ -62,6 +62,18 @@ def main():
 
     claims = {target: f'(prove "Term" ("A") ~> ("{target}"))' for target in ("B", "C")}
     check_citations(binary, work, declarations, names, claims)
+
+    # Type-checking the parameter of Interface constructs two private
+    # instances. Only the applications in Together may assign origins.
+    text = source.read_text()
+    fields = text[text.index("  Theory Base()"):text.index("    Rewrites")]
+    interface = fields.replace("Theory Base", "Theory Shape") + "  }\n  Theory Interface(s:Shape) { s }\n"
+    through = work / "interface.module"
+    through.write_text(text.replace("  Theory Left(base:Base)", interface + "  Theory Left(base:Interface)"))
+    checked = work / "through-interface.tcalc"
+    driver.write_text(f'!(import! &self {json.dumps(str(compiler))})\n{compile_theory(through, "", checked)}\n')
+    assert run(binary, driver).splitlines() == ["true", compiled]
+    assert checked.read_text() == declarations
     print("Both choices replay, a swapped citation fails, and shared declarations occur once.")
 
 

@@ -8,61 +8,7 @@
 ; (ask RELATION INPUT OUTPUT), (rel NAME REQUEST ARGUMENTS) (a relation's fact), or (neq A B).  Clause
 ; terms are tcalc terms with unknowns (var X): X a name of the rule, a fresh name, or a number.
 
-!(import! &self "tcalc_gslt_read.metta")
-
-; ---- bare-collection unwrapping for the clause and CEK representation (CoreReduction.unwrapLanguage) ----
-; Module reading retains written bare collection carriers so the direct Transform compiler can
-; disambiguate carriers per occurrence; the clause and CEK stack operates on the unwrapped
-; representation where bare collection constructors have no apply node.
-(= (gslt:unwrap $terms $p)
-   (case $p
-     (((apply $label $args)
-       (let $inner (gslt:unwrap-list $terms $args)
-         (case (gslt:rule-of $label $terms)
-           (((some $rule)
-             (case (gslt:bare-carrier $rule)
-               (((some ($k $e))
-                 (case $inner (((LCons (coll $k2 $elems $rest) LNil) (coll $k $elems $rest)) ($o (apply $label $inner)))))
-                (none (apply $label $inner)))))
-            (none (apply $label $inner))))))
-      ((lambda $o $b) (lambda $o (gslt:unwrap $terms $b)))
-      ((mlambda $k $ns $b) (mlambda $k $ns (gslt:unwrap $terms $b)))
-      ((subst $b $v) (subst (gslt:unwrap $terms $b) (gslt:unwrap $terms $v)))
-      ((coll $k $elems $rest) (coll $k (gslt:unwrap-list $terms $elems) $rest))
-      ($other $other))))
-(= (gslt:unwrap-list $terms LNil) LNil)
-(= (gslt:unwrap-list $terms (LCons $p $ps)) (LCons (gslt:unwrap $terms $p) (gslt:unwrap-list $terms $ps)))
-(= (gslt:unwrap-premise $terms $pr)
-   (case $pr
-     (((fresh $x $t) (fresh $x (gslt:unwrap $terms $t)))
-      ((step $s $t) (step (gslt:unwrap $terms $s) (gslt:unwrap $terms $t)))
-      ((path $s $t) (path (gslt:unwrap $terms $s) (gslt:unwrap $terms $t)))
-      ((scoped $bs $ty $s $t) (scoped $bs $ty (gslt:unwrap $terms $s) (gslt:unwrap $terms $t)))
-      ((scoped-path $bs $from $to $s $t)
-       (scoped-path $bs $from $to (gslt:unwrap $terms $s) (gslt:unwrap $terms $t)))
-      ((query $r $args) (query $r (gslt:unwrap-list $terms $args)))
-      ((allof $c $x $body) (allof $c $x (gslt:unwrap-premise $terms $body)))
-      ($other $other))))
-(= (gslt:unwrap-premises $terms LNil) LNil)
-(= (gslt:unwrap-premises $terms (LCons $p $ps))
-   (LCons (gslt:unwrap-premise $terms $p) (gslt:unwrap-premises $terms $ps)))
-(= (gslt:unwrap-decl $terms $decl)
-   (case $decl
-     (((equation $n $c $ps $l $r $b)
-       (equation $n $c (gslt:unwrap-premises $terms $ps) (gslt:unwrap $terms $l) (gslt:unwrap $terms $r) $b))
-      ((rewrite $n $c $ps $l $r $b)
-       (rewrite $n $c (gslt:unwrap-premises $terms $ps) (gslt:unwrap $terms $l) (gslt:unwrap $terms $r) $b))
-      ($other $other))))
-(= (gslt:unwrap-decls $terms LNil) LNil)
-(= (gslt:unwrap-decls $terms (LCons $d $ds))
-   (LCons (gslt:unwrap-decl $terms $d) (gslt:unwrap-decls $terms $ds)))
-(= (gslt:unwrap-language $lang)
-   (case $lang
-     (((language $n $types $terms $eqs $rws)
-       (language $n $types $terms (gslt:unwrap-decls $terms $eqs) (gslt:unwrap-decls $terms $rws)))
-      ($other $other))))
-(= (gslt:read-unwrapped-term $reader $lang $text)
-   (gslt:unwrap (gslt:language-terms $lang) (gslt:read-term $reader $lang $text)))
+!(import! &self "tcalc_gslt_formation.metta")
 
 ; ---- lists ----
 (= (gslt:concat-map-names LNil) LNil)
@@ -276,18 +222,18 @@
 ; type. The original constructor and frame still declare the binder domain.
 (= (gslt:eval-slot $param)
    (case $param
-     (((psimple $n (tbase $s)) (operand (tbase $s)))
-      ((pabs $b $n $ty)
-       (if (== (gslt:slot-depth $param) 1)
-           (case (gslt:parameter-type $param)
-             (((some (tarrow $domain $codomain)) (body $codomain))
-              ($other none)))
-           none))
+     (((psimple $_ (tbase $s)) (some (tbase $s)))
+      ((pabs $_ $_ $_)
+       (case (gslt:parameter-type $param)
+         (((some (tarrow $d $c))
+           (if (== (gslt:slot-depth $param) 1) (some (tarrow $d $c)) none))
+          ($other none))))
       ($other none))))
+
 (= (gslt:eval-argument $param $x)
    (case (gslt:eval-slot $param)
-     (((operand $type) (some (Arg (fvar $x) $type)))
-      ((body $type) (some (Arg (lambda none (fvar $x)) $type)))
+     (((some (tbase $s)) (some (Arg (fvar $x) (tbase $s))))
+      ((some (tarrow $_ $type)) (some (Arg (lambda none (fvar $x)) $type)))
       (none none))))
 (= (gslt:eval-parameters LNil) True)
 (= (gslt:eval-parameters (LCons $p $ps))

@@ -16,6 +16,10 @@ const TcConstructor *tc_constructor(const ProgramView *program, TcTerm head);
 bool tc_telescope_field(const TcTerms *terms, TcTerm telescope, TcTerm *domain, TcTerm *abstraction);
 TcTerm tc_telescope_result(const TcTerms *terms, TcTerm telescope);
 TcTerm tc_sort_value(const TcTerms *terms, TcTerm value);
+/* The domain after an actual prefix, possibly still depending on an
+ * omitted value. No constructor application has to exist yet. */
+TcDecision tc_telescope_domain(TcTerms *terms, TcTerm type, const TcTerm *prefix,
+                               uint32_t count, TcTerm *sort, uint64_t *remaining);
 TcDecision tc_constructor_type_at(TcTerms *terms, const TcConstructor *constructor, TcTerm value,
                                  uint32_t port, TcTerm *sort);
 TcTerm tc_formation_sort(TcTerms *terms, const ProgramView *program, TcTerm value,

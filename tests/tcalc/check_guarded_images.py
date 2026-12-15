@@ -29,7 +29,7 @@ def main():
                                  compile_theory(module, "PathTarget", path_target),
                                  compile_theory(module, "TypedPaths", typed_paths), "")))
     compiled = run(binary, driver).splitlines()[1:]
-    assert compiled == ['(compiled "Source" 3 1)', '(compiled "Target" 3 1)', '(compiled "PathTarget" 4 1)',
+    assert compiled == ['(compiled "Source" 4 1)', '(compiled "Target" 4 1)', '(compiled "PathTarget" 5 1)',
                         '(compiled "TypedPaths" 5 0)'], compiled
     assert '(scope (sorts "Expr") (x0. (path ' in path_target.read_text()
 
@@ -53,6 +53,8 @@ def main():
 
     scoped = claim("scoped", '"Term" ("Box" (q. ("Gate" ("A")))) ~> ("Box" (q. ("Done" ("A"))))')
     picked = claim("picked", '"Term" ("Choose" ("Tray" ("A") ("B"))) ~> ("Done" ("B"))')
+    other = claim("picked-other", '"Term" ("Choose" ("Tray" ("A") ("B"))) ~> ("Done" ("A"))')
+    both = claim("both", '"Term" ("Audit" ("Tray" ("A") ("B"))) ~> ("Done" ("B"))')
     compound = claim("picked-compound", '"Term" ("Choose" ("Tray" ("Probe" ("A")) ("Done" ("B")))) ~> ("Done" ("Done" ("B")))')
     equation = claim("equation", '"Term" ("Done" ("A")) = ("Reveal" ("A"))')
     assert "(member-proof 1)" in picked, picked
@@ -91,6 +93,11 @@ def main():
 !(gslt:transport-theory-path-in (checked) {scoped} {relation_atom(supplied)} {relation_atom(missing)} "budget=6000")
 !(gslt:transport-theory-path-in (mapping {json.dumps(str(module))} "Target" (operators {collapsed}))
    {picked} {relation_atom(supplied)} {relation_atom(missing)} "budget=6000")
+!(gslt:transport-theory-path-in (mapping {json.dumps(str(module))} "Target" (operators {collapsed}))
+   {other} {relation_atom(supplied)} {relation_atom(missing)} "budget=6000")
+!(gslt:transport-theory-path-in (mapping {json.dumps(str(module))} "Target" (operators {collapsed}))
+   {both} {relation_atom(supplied)} {relation_atom(missing)} "budget=6000")
+!(gslt:transport-theory-path-in (checked) {both} {relation_atom(supplied)} {relation_atom(received)} "budget=6000")
 !(gslt:transport-theory-path-in (mapping {json.dumps(str(longer))} "Target" (operators {templates}))
    {scoped} {relation_atom(supplied)} {relation_atom(received)} "budget=6000")
 !(mapping {json.dumps(str(malformed))} "Target" (operators {templates}))
@@ -99,8 +106,9 @@ def main():
      {relation_atom(supplied)} {relation_atom(received)} "budget=6000")
 ''')
     readings = run(binary, driver).splitlines()[1:]
-    assert len(readings) == 10, [line[:180] for line in readings]
-    opened, member, compound_member, law, denied, quotient, path_needed, no_image, scoped_path, path_law = readings
+    assert len(readings) == 13, [line[:180] for line in readings]
+    (opened, member, compound_member, law, denied, quotient, same_member, merged,
+     separated, path_needed, no_image, scoped_path, path_law) = readings
     assert all(line.startswith("(Transported ") for line in (opened, member, compound_member, law)), (
         opened, member, compound_member, law)
     assert '"Release" (at 0 0)' in opened and '"Validate"' in opened and '(tuple ("Z"))' in opened, opened
@@ -109,7 +117,35 @@ def main():
     assert '"Select"' in compound_member and '(member-proof 1)' in compound_member, compound_member
     assert '"Expose"' in law and '(tuple ("Z"))' in law and '"Validate"' in law, law
     assert denied.startswith('(gslt:refused "the target does not replay the image of the computation"'), denied
-    assert quotient == '(TransportPending collection-quotient (HashSet "Term"))', quotient
+    # The two original ordinals select the same receiving set member.
+    assert "(member-proof 0)" in other and "(member-proof 1)" in picked
+    assert quotient == same_member and "(member-proof 0)" in quotient, (quotient, same_member)
+    for label, line, facts, count in (("collapsed", quotient, missing, 0),
+                                      ("merged", merged, missing, 1),
+                                      ("separated", separated, received, 2)):
+        assert line.startswith("(Transported "), line
+        proof = line.removeprefix("(Transported ")[:-1]
+        assert proof.count('"Validate"') == count, proof
+        trace = read(target, facts, label, f"(read-proof {proof})")
+        assert trace[-1].startswith("(proof checked "), trace
+        if label != "separated":
+            # The proof is at the one receiving class, independently of
+            # whether the source image was printed with both occurrences.
+            normal = proof.replace('("Tray" ("B") ("B"))', '("Tray" ("B"))')
+            trace = read(target, facts, f"{label}-one", f"(read-proof {normal})")
+            assert trace[-1].startswith("(proof checked "), trace
+        if label == "merged":
+            child = ('(step "Expr" ("Check" ("B")) ("Ready" ("B")) '
+                     '(witness (rewrite "Validate" (at) ("Ready" ("B")))))')
+            assert child in proof
+            for n, changed in enumerate(("", f"{child} {child}")):
+                wrong = proof.replace(child, changed)
+                trace = read(target, facts, f"wrong-count-{n}", f"(read-proof {wrong})")
+                assert trace[-1].startswith("(proof invalid-witness "), trace
+        if label == "collapsed":
+            wrong = proof.replace("(member-proof 0)", "(member-proof 1)")
+            trace = read(target, facts, "no-second-member", f"(read-proof {wrong})")
+            assert trace[-1].startswith("(proof invalid-witness "), trace
     assert path_needed.startswith('(TransportPending raw-premise-step '), path_needed
     assert '"Validate"' in path_needed and '"Confirm"' in path_needed, path_needed
     assert no_image == '(TransportPending rewrite-premises "Cross")', no_image

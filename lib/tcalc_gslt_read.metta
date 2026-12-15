@@ -554,6 +554,48 @@
 (= (gslt:bare-carrier (grule $l $c $p $a wrapped)) none)
 (= (gslt:bare-carrier (grule $l $c $p $a bare))
    (case $p (((LCons (psimple $n (tcoll $k $e)) LNil) (some ($k $e))) ($other none))))
+; A collection is either the structural value of its own sort or an
+; operation applied to that value. Keep the declaration until rendering.
+; A literal at a known result sort may have several such formations.
+(= (gslt:choose-formation LNil) (empty))
+(= (gslt:choose-formation (LCons $first $rest)) (superpose ($first (gslt:choose-formation $rest))))
+
+(= (gslt:collection-operations $kind $expected LNil) LNil)
+(= (gslt:collection-operations $kind $expected (LCons $rule $rules))
+   (let $tail (gslt:collection-operations $kind $expected $rules)
+     (case (gslt:bare-carrier $rule)
+       (((some ($kind $element))
+         (if (or (== $expected none) (== $expected (some (tbase (gslt:rule-category $rule)))))
+             (LCons (Operation (gslt:rule-label $rule) $element) $tail) $tail))
+        ($other $tail)))))
+
+(= (gslt:collection-roles $terms $kind $expected)
+   (case $expected
+     (((some (tcoll $kind $element)) (LCons (Structural $element) LNil))
+      ((some (tbase $category)) (gslt:collection-operations $kind $expected $terms))
+      (none (LCons Unsorted (gslt:collection-operations $kind none $terms)))
+      ($other LNil))))
+
+(= (gslt:role-element (Structural $element)) (some $element))
+(= (gslt:role-element (Operation $label $element)) (some $element))
+(= (gslt:role-element Unsorted) none)
+
+(= (gslt:at-role (Operation $label $element) $value) (apply $label (LCons $value LNil)))
+(= (gslt:at-role (Structural $element) $value) $value)
+(= (gslt:at-role Unsorted $value) $value)
+
+; Reading the surface never selects a declaration by order. Compiling a
+; use visits every available reading. An already named application has
+; a structural parameter, so it cannot acquire another operation there.
+(= (gslt:collection-role notation $terms $kind $expected)
+   (case $expected
+     (((some $type)
+       (case (gslt:collection-sort $terms $kind $type)
+         (((some ($actual $e)) (Structural $e)) (none Unsorted))))
+      (none Unsorted))))
+(= (gslt:collection-role select $terms $kind $expected)
+   (gslt:choose-formation (gslt:collection-roles $terms $kind $expected)))
+
 ; Scope changes use a single traversal. A product binds in its result,
 ; and an explicit substitution binds in its body.
 (= (gslt:edit-index $edit $depth $i)
@@ -736,33 +778,34 @@
 (= (gslt:explicit-subst-list (LCons $p $ps)) (LCons (gslt:explicit-subst $p) (gslt:explicit-subst-list $ps)))
 ; each collection literal at the kind of the position it fills, read top-down from the sort the
 ; position expects (CollectionLiteralKinds.rekind)
-(= (gslt:rekind $terms $expected $p)
+(= (gslt:rekind $mode $terms $expected $p)
    (case $p
-     (((apply $label $args) (apply $label (gslt:rekind-args $terms $args (gslt:params-of $label $terms))))
-      ((lambda $o $body) (lambda $o (gslt:rekind $terms (gslt:codomain $expected) $body)))
+     (((apply $label $args) (apply $label (gslt:rekind-args $mode $terms $args (gslt:params-of $label $terms))))
+      ((lambda $o $body) (lambda $o (gslt:rekind $mode $terms (gslt:codomain $expected) $body)))
       ((mlambda $k $ns $body)
        (let $depth (case $expected (((some $type) (gslt:telescope-depth $type)) (none 0)))
          (if (gslt:multi-opens $k $ns $depth)
-             (gslt:rekind $terms $expected (gslt:nest-binders $ns $body))
-             (mlambda $k $ns (gslt:rekind $terms (gslt:codomain $expected) $body)))))
-      ((subst $body $value) (subst (gslt:rekind $terms $expected $body) (gslt:rekind $terms none $value)))
+             (gslt:rekind $mode $terms $expected (gslt:nest-binders $ns $body))
+             (mlambda $k $ns (gslt:rekind $mode $terms (gslt:codomain $expected) $body)))))
+      ((subst $body $value) (subst (gslt:rekind $mode $terms $expected $body) (gslt:rekind $mode $terms none $value)))
       ((coll $k $elems $rest)
-       (case (case $expected (((some $t) (gslt:collection-sort $terms $k $t)) (none none)))
-         (((some ($k2 $e)) (coll $k2 (gslt:rekind-list $terms (some $e) $elems) $rest))
-          (none (coll $k (gslt:rekind-list $terms none $elems) $rest)))))
+       (let* (($kind (case $expected (((some (tcoll $actual $element)) $actual) ($else $k))))
+              ($role (gslt:collection-role $mode $terms $kind $expected))
+              ($items (gslt:rekind-list $mode $terms (gslt:role-element $role) $elems)))
+         (gslt:at-role $role (coll $kind $items $rest))))
       ($other $other))))
 (= (gslt:codomain $expected)
    (case $expected
      (((some (tarrow $d $c)) (some (gslt:lift-type 0 1 $c)))
       ((some (tpi $name $d $c)) (some $c))
       ($other none))))
-(= (gslt:rekind-list $terms $e LNil) LNil)
-(= (gslt:rekind-list $terms $e (LCons $p $ps)) (LCons (gslt:rekind $terms $e $p) (gslt:rekind-list $terms $e $ps)))
+(= (gslt:rekind-list $mode $terms $e LNil) LNil)
+(= (gslt:rekind-list $mode $terms $e (LCons $p $ps)) (LCons (gslt:rekind $mode $terms $e $p) (gslt:rekind-list $mode $terms $e $ps)))
 ; arguments at their parameters' sorts, those beyond the parameters at no sort
-(= (gslt:rekind-args $terms LNil $params) LNil)
-(= (gslt:rekind-args $terms (LCons $a $as) LNil) (LCons (gslt:rekind $terms none $a) (gslt:rekind-args $terms $as LNil)))
-(= (gslt:rekind-args $terms (LCons $a $as) (LCons $param $params))
-   (LCons (gslt:rekind $terms (gslt:parameter-type $param) $a) (gslt:rekind-args $terms $as $params)))
+(= (gslt:rekind-args $mode $terms LNil $params) LNil)
+(= (gslt:rekind-args $mode $terms (LCons $a $as) LNil) (LCons (gslt:rekind $mode $terms none $a) (gslt:rekind-args $mode $terms $as LNil)))
+(= (gslt:rekind-args $mode $terms (LCons $a $as) (LCons $param $params))
+   (LCons (gslt:rekind $mode $terms (gslt:parameter-type $param) $a) (gslt:rekind-args $mode $terms $as $params)))
 ; the sort an argument of a parameter has (WellSorted.parameterType?)
 (= (gslt:parameter-type $p)
    (case $p
@@ -776,7 +819,7 @@
       ($other none))))
 ; A written constructor fixes the carrier of its argument. Only the
 ; renderer spreads collection elements into the selected constructor.
-(= (gslt:represent-term $terms $p) (gslt:rekind $terms none (gslt:explicit-subst $p)))
+(= (gslt:represent-term $terms $p) (gslt:rekind notation $terms none (gslt:explicit-subst $p)))
 
 ; ---- eta-long abstraction slots (CoreReduction.etaLong): an argument at a parameter opens the
 ; parameter's telescope, a metavariable there under as many binders, and an application of a
@@ -792,6 +835,13 @@
      (((pabs $o $n (tbase $b)) 1)
       ((pabs $o $n $t) (gslt:telescope-depth $t))
       ($other 0))))
+; An implicit body of a dependent operation receives its binders from
+; the declared field. Keep the method as a whole function in the
+; enclosing rule so explicit calls can supply their own arguments.
+(= (gslt:field-depth $param $argument)
+   (case ($param $argument)
+     ((((pabs $o $n (tpi $label $domain $body)) (fvar $x)) 0)
+      ($other (gslt:slot-depth $param)))))
 (= (gslt:pred $n) (if (> $n 0) (- $n 1) 0))
 (= (gslt:wrap-binders $n $p) (if (> $n 0) (lambda none (gslt:wrap-binders (- $n 1) $p)) $p))
 (= (gslt:nest-binders LNil $body) $body)
@@ -818,7 +868,7 @@
 (= (gslt:slot-args $terms $here LNil (LCons $a $as))
    (gslt:append (gslt:slot-depths $terms $here 0 $a) (gslt:slot-args $terms $here LNil $as)))
 (= (gslt:slot-args $terms $here (LCons $p $ps) (LCons $a $as))
-   (gslt:append (gslt:slot-depths $terms $here (gslt:slot-depth $p) $a) (gslt:slot-args $terms $here $ps $as)))
+   (gslt:append (gslt:slot-depths $terms $here (gslt:field-depth $p $a) $a) (gslt:slot-args $terms $here $ps $as)))
 (= (gslt:under-slots (slots $sites $here $types) $n) (slots $sites (+ $here $n) $types))
 (= (gslt:eta $terms $x $depth $p)
    (case $p
@@ -841,7 +891,7 @@
             (((psimple $n (tcoll $kind $e))
               (case $a (((coll $k2 $elems $tail) (coll $kind (gslt:eta-list $terms $x $elems) $tail))
                         ($o (gslt:eta $terms $x 0 $a)))))
-             ($o (gslt:eta $terms $x (gslt:slot-depth $p) $a))))
+             ($o (gslt:eta $terms $x (gslt:field-depth $p $a) $a))))
      (gslt:eta-args $terms $x $ps $as)))
 ; An operation with an inferred function argument obtains that argument's
 ; telescope from its field. An explicitly declared formal has its own type.
@@ -889,7 +939,8 @@
 (= (gslt:apply-step $step $terms $p)
    (case $step
      ((substitutions (gslt:explicit-subst $p))
-      (rekind (gslt:rekind $terms none $p)))))
+      (rekind (gslt:rekind notation $terms none $p))
+      (select (gslt:rekind select $terms none $p)))))
 (= (gslt:step-list $step $terms LNil) LNil)
 (= (gslt:step-list $step $terms (LCons $p $ps)) (LCons (gslt:apply-step $step $terms $p) (gslt:step-list $step $terms $ps)))
 (= (gslt:step-premise $step $terms $pr)
@@ -920,6 +971,22 @@
    (LCons (gslt:step-decl rekind $terms (gslt:open-decl $terms $decl))
           (gslt:represent-decls $terms $rest)))
 
+; Each rule occurrence can have several readings. Choices are local to
+; the rule, including calls under binders. Never collapse across rows.
+(= (gslt:declaration-forms $terms LNil) LNil)
+(= (gslt:declaration-forms $terms (LCons $decl $more))
+   (let $cases (gslt:dedup (gslt:tuple-list (collapse (gslt:step-decl select $terms $decl))))
+     (case $cases
+       ((LNil (gslt:bad "no collection formation for the declaration" $decl))
+        ($forms (gslt:append $forms (gslt:declaration-forms $terms $more)))))))
+(= (gslt:has-collection-operation LNil) False)
+(= (gslt:has-collection-operation (LCons $rule $more))
+   (if (== (gslt:bare-carrier $rule) none) (gslt:has-collection-operation $more) True))
+(= (gslt:form-declarations (language $name $types $terms $laws $rules))
+   (if (gslt:has-collection-operation $terms)
+       (language $name $types $terms (gslt:declaration-forms $terms $laws) (gslt:declaration-forms $terms $rules))
+       (language $name $types $terms $laws $rules)))
+
 ; the kind and element sort a collection literal is read at, at an expected sort
 (= (gslt:bare-element-type (grule $l $c $p $a $r) $kind $expected)
    (case $expected
@@ -928,14 +995,15 @@
          (((some ($actual $element)) (if (and (== $c $category) (== $actual $kind)) (some $element) none))
           (none none))))
       ($other none))))
-(= (gslt:find-bare-element LNil $kind $expected) none)
-(= (gslt:find-bare-element (LCons $r $rs) $kind $expected)
-   (case (gslt:bare-element-type $r $kind $expected)
-     (((some $e) (some $e)) (none (gslt:find-bare-element $rs $kind $expected)))))
+(= (gslt:operation-elements LNil) LNil)
+(= (gslt:operation-elements (LCons (Operation $label $e) $rs))
+   (LCons $e (gslt:operation-elements $rs)))
 (= (gslt:collection-sort $terms $kind $expected)
    (case $expected
      (((tcoll $actual $element) (some ($actual $element)))
-      ((tbase $category) (case (gslt:find-bare-element $terms $kind $expected) (((some $e) (some ($kind $e))) (none none))))
+      ((tbase $category)
+       (case (gslt:dedup (gslt:operation-elements (gslt:collection-operations $kind (some $expected) $terms)))
+         (((LCons $element LNil) (some ($kind $element))) ($ambiguous none))))
       ($other none))))
 (= (gslt:replicate $n $x $tail) (if (== $n 0) $tail (LCons $x (gslt:replicate (- $n 1) $x $tail))))
 ; ---- sorts used and not declared ----
@@ -1473,9 +1541,11 @@
 (= (gslt:language-types (language $name $types $terms $equations $rules)) $types)
 (= (gslt:language-terms (language $name $types $terms $equations $rules)) $terms)
 
-; the language of a value: its declarations in order, as the core reads them
-(= (gslt:language-of $reading $name $value)
-   (case (gslt:flatten-value $reading $value)
+; The expected sort determines where the author can omit a head in
+; notation. The same declarations and operations feed both consumers.
+; A whole-language inference pass is optional and cannot change them.
+(= (gslt:language-of $name $value)
+   (case (gslt:flatten-value by-sort $value)
      (((Flat $types $terms $eqs $rws)
        (let* (($implicit (gslt:dedup (gslt:undeclared (gslt:used-sorts $terms) $types))))
          (language $name (gslt:append $types $implicit) $terms (gslt:represent-decls $terms $eqs) (gslt:represent-decls $terms $rws)))))))
@@ -1529,6 +1599,13 @@
              (gslt:represent-term $terms (gslt:resolve (gslt:nullaries $terms) LNil (gslt:pattern LNil $tree)))))
           ($rejected (gslt:refused "the term does not parse" $text)))))
       ($refused $refused))))
+
+(= (gslt:read-at $reader $lang $type $text)
+   (case (gslt:read-term $reader $lang $text)
+     (((gslt:refused $why $bad) (empty))
+      ($p (gslt:rekind select (gslt:language-terms $lang) (some $type) $p)))))
+(= (gslt:readings $reader $lang $type $text)
+   (gslt:dedup (gslt:tuple-list (collapse (gslt:read-at $reader $lang $type $text)))))
 
 ; a module file parsed and decoded: (gslt:parsed MODULE) or the refusal
 (= (gslt:parse-document-file $parser $path)
@@ -1588,13 +1665,24 @@
 ; The language of a .module file's selected theory. Imports are found beside
 ; the file or in the directories of LIBRARY.
 ; (gslt:language LANGUAGE) or (gslt:refused REASON DETAIL).
-(= (gslt:check-presentation by-kind $language) (gslt:check $language))
-; The sort-indexed reading checks each schema at the chosen formation.
-; Keep the authored context here for those instances to extend.
-(= (gslt:check-presentation by-sort $language)
-   (case (gslt:bad-in $language)
-     (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
-      (none (gslt:language $language)))))
+; Every consumer starts with the same application of the theory. Resolve
+; sort parameters before names, so inherited occurrences and their
+; typed declaration sites agree with a direct read of the source.
+(= (gslt:read-presentation $name $value)
+   (case (scheme:elaborate $value)
+     (((Ok $decls)
+       (let* (($named (gslt:qualify-rule-names $decls))
+              ($language (gslt:language-of $name $named)))
+         (case (gslt:bad-in $language)
+           ((none (Presentation $language $named))
+            ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))))))
+      ((gslt:bad $reason $detail) (gslt:refused $reason $detail))
+      ($bad $bad))))
+
+; A consumer of a single sort assignment needs the additional global
+; inference. The occurrence reader chooses at each use of a declaration.
+(= (gslt:document-language by-kind $language) (gslt:check $language))
+(= (gslt:document-language by-sort $language) (gslt:language $language))
 
 (= (gslt:read-theory-in $path $theory $library)
    (case (gslt:canonical-file $path)
@@ -1614,9 +1702,9 @@
 (= (gslt:read-document-in $reading $path $theory $library)
    (case (gslt:read-theory-in $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
-       (case (scheme:elaborate $value)
-         (((Ok $decls)
-           (case (gslt:check-presentation $reading (gslt:language-of $reading $name (gslt:qualify-rule-names $decls)))
+       (case (gslt:read-presentation $name $value)
+         (((Presentation $language $named)
+           (case (gslt:document-language $reading $language)
              (((gslt:language $lang) (gslt:document $lang $blocks)) ($bad $bad))))
           ($bad $bad))))
       ($bad $bad))))
