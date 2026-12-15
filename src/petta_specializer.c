@@ -2118,8 +2118,17 @@ static Atom *petta_selector_shape_of(
     if (!petta_semantics_partial_view(value, NULL, NULL))
         return value;
     for (size_t index = 0u; index < context->shape_memo_len; index++) {
-        if (atom_eq(context->shape_memo[index].value, value))
-            return context->shape_memo[index].shape;
+        if (!atom_eq(context->shape_memo[index].value, value))
+            continue;
+        /* Each use holds its own holes.  Two equal closures selected by one
+         * call still carry independent values: sharing a hole between their
+         * positions would make the lifted head demand equal values from
+         * every later call routed to it. */
+        Atom *shape = context->shape_memo[index].shape;
+        if (!atom_has_vars(shape))
+            return shape;
+        Atom *none = atom_expr(&context->shapes, NULL, 0u);
+        return none ? rename_vars_except(&context->shapes, shape, none) : NULL;
     }
     if (!context->shapes_ready) {
         arena_init(&context->shapes);
