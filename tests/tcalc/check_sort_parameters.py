@@ -12,6 +12,22 @@ from check_formation_alternatives import alternatives
 from guest_derivations import display, execute, forms
 
 
+def shift_claims():
+    """Exercise zero at 2^64 and the ordinary positive branch."""
+    zero = '"num.zero"()'
+    one = '"num.pos"("pos.one"())'
+    two = '"num.pos"("pos.bit0"("pos.one"()))'
+    huge = '"num.pos"(' + '"pos.bit0"(' * 64 + '"pos.one"()' + ')' * 65
+    for value, amount, result, verdict in [
+        (zero, huge, zero, "NUM-SHIFTLEFT-ZERO"),
+        (zero, huge, one, "refused"),
+        (one, one, two, "NUM-SHIFTLEFT-POS"),
+        (one, one, zero, "refused"),
+    ]:
+        term = f'"num.shiftLeft"({value}, {amount})'
+        yield f'(prove {json.dumps(term)} "~>" {json.dumps(result)})', verdict
+
+
 CASES = {
     "SortParameters": ("Families", 5, [
         ('(prove "(Fst \\"pr.mk\\"(Atom, Nil))" "~>" "Atom")', "First"),
@@ -29,7 +45,8 @@ CASES = {
         ('(derive "Copy" ("Atom" "Atom"))', "CopySeen"),
         ('(derive "Seen" ("Other"))', "refused"),
     ]),
-    "LeanKernel": ("Standalone", 1522, [
+    "LeanKernel": ("Standalone", 1535, [
+        *shift_claims(),
         ('(prove "\\"e.spine.k\\"(\\"bool.f\\"(), \\"e.sort\\"(\\"lv.zero\\"()), \\"es.nil\\"())" "~>" '
          '"\\"pr.mk\\"(\\"e.sort\\"(\\"lv.zero\\"()), \\"es.nil\\"())")', "E-SPINE-K-OTHER"),
         ('(prove "\\"res.map\\"(\\"res.ok\\"(\\"e.bvar\\"(\\"nat.z\\"())), \\"fn.unit\\"())" "~>" '
@@ -53,8 +70,8 @@ def compiler_call(source, theory, cases, destination):
        ($error $error)))'''
 
 
-def verify(binary, program, goal, label):
-    result = execute(binary, program, goal, 250000)
+def verify(binary, program, goal, label, work=250000):
+    result = execute(binary, program, goal, work)
     if label == "refused":
         assert result[-1].startswith(("(proof refused ", "(queried Seen refused)")), result
     elif label == "derivations":
@@ -65,19 +82,19 @@ def verify(binary, program, goal, label):
         assert any(f" {label} (parents" in item for item in result), result
         if label == "CopySeen":
             assert "(parents 1 1)" in derivation, result
-        check = execute(binary, program, f"(read-judgment {derivation})", 250000)
+        check = execute(binary, program, f"(read-judgment {derivation})", work)
         assert check[0].startswith("(judgment-proof checked "), check
     else:
         witness, verdict = result
         assert verdict.startswith("(proof proved ") and json.dumps(label) in witness, result
-        checked = execute(binary, program, goal[:-1] + " " + witness + ")", 250000)
+        checked = execute(binary, program, goal[:-1] + " " + witness + ")", work)
         assert checked[-1].startswith("(proof checked "), checked
         if label == "First":
             # Reverse only the instance in the pair. Keep the two object
             # arguments, their outer projection, and the witness fixed.
             changed = goal.replace('("pr.mk" ("Expr") ("Exprs")', '("pr.mk" ("Exprs") ("Expr")')
             if changed != goal:
-                bad = execute(binary, program, changed[:-1] + " " + witness + ")", 250000)
+                bad = execute(binary, program, changed[:-1] + " " + witness + ")", work)
                 assert bad[-1].startswith("(proof invalid-witness "), bad
 
 
@@ -216,6 +233,45 @@ def controls(binary, compiler, examples, work):
     [(_, _, _, (_, claim, _))] = forms(accepted)
     verify(binary, program.read_text(), json.loads(claim), "First")
     return len(reasons) + alternatives(binary, compiler, examples, work)
+
+
+def instantiation_under_extension(binary, compiler, work):
+    """The identities of an old sort and its code survive two new names."""
+    source = Path(__file__).with_name("sort_scope.module")
+    shifted = work / "SortExtension.module"
+    shifted.write_text(source.read_text().replace("  theory Scoped()", """  Theory Later(s:Scoped) {
+    s
+    Types { Sort; }
+    Terms { Item . |- "next" : Item; }
+  }
+  Theory Image() { Later(Scoped()) }
+  theory Scoped()"""))
+    script, program = work / "sort-extension.metta", work / "Image.tcalc"
+    script.write_text(f'''!(import! &self {json.dumps(str(compiler.with_name("tcalc_gslt_theory_maps.metta")))})
+(= (source) {json.dumps(str(shifted))})
+!(let* (((Compiled 5 0 $direct) (gslt:compile-transform (source) "" LNil))
+         ((MapTheory $lang $named) (gslt:map-theory (source) "" LNil))
+         ((Compiled 5 0 $applied) (gslt:transform-theory $lang $named))
+         ((gslt:language $entry) (gslt:read-module-in by-sort (source) "" LNil))
+         ((CompiledRoute $map $before $after) (gslt:compile-transform-route (source) "" "Later" LNil))
+         ((Compiled 5 0 $image) (gslt:compile-transform (source) "Image" LNil))
+         ($saved (fs:write {json.dumps(str(program))} $image))
+         ($left ("Map" ("Item") ("Red") (lam ("Id" ("Item") ^0))))
+         (($proof (proof proved (work $w))) (gslt:run-stage-goal $direct (prove "Item" $left ~> ("Red")) "")))
+   (agreement (== $lang $entry) (== $direct $applied) (== $direct $before) (== $image $after)
+     (gslt:transport-transform-proof (CompiledRoute $map $before $after)
+       (prove "Item" $left ~> ("Red") $proof) "")))
+''')
+    rows = forms(run(binary, script))
+    assert len(rows) == 2 and rows[0] == "true", rows
+    tag, *tests, result = rows[1]
+    assert tag == "agreement" and tests == ["true"] * 4 and result[0] == "Transported", rows
+    text, goal = program.read_text(), display(result[1])
+    assert '(result-sort "Item_" "Sort_")' in text and '(result-sort "Item" "Item_")' in text
+    assert goal.count('"Item_"') >= 5 and '(rewrite "Return"' in goal, goal
+    assert execute(binary, text, goal, 250000)[-1].startswith("(proof checked ")
+    captured = goal.replace('"Item_"', '"Item"')
+    assert execute(binary, text, captured, 250000)[-1].startswith("(proof invalid-witness ")
 
 
 def combined(binary, compiler, work):
@@ -723,6 +779,7 @@ def main():
     examples, work = source / "examples", args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     compiler = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transform.metta"
+    instantiation_under_extension(binary, compiler, work)
     driver = work / "claims.metta"
     driver.write_text("\n".join([
         f'!(import! &self {json.dumps(str(compiler))})',
@@ -741,7 +798,8 @@ def main():
         for _, label in cases:
             cons, claim, goals = goals
             assert cons == "LCons", goals
-            verify(binary, program, json.loads(claim), label)
+            verify(binary, program, json.loads(claim), label,
+                   work=1_000_000 if name == "LeanKernel" else 250000)
         assert goals == "LNil", goals
         for rule, groups in instances(program).items():
             all_groups[name, rule] = groups

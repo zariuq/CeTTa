@@ -467,9 +467,9 @@ TcDecision tc_formed_at(TcTerms *terms, const ProgramView *program, TcTerm value
     return tc_formed_in(terms, program, value, sort, (TcOpenScope){0}, remaining);
 }
 
-TcDecision tc_telescope_formed(TcTerms *terms, const ProgramView *program, TcTerm type,
-                              const TcTerm *arguments, uint32_t count, TcInferredScope *scope,
-                              uint64_t *remaining) {
+static TcDecision telescope_prefix(TcTerms *terms, const ProgramView *program, TcTerm type,
+                                     const TcTerm *arguments, uint32_t count, TcInferredScope *scope,
+                                     TcTerm *next, uint64_t *remaining) {
     TcBinder *binder = NULL;
     TcTerm omitted = 0;
     TcDecision status = TC_DECIDED_ADMITTED;
@@ -480,14 +480,27 @@ TcDecision tc_telescope_formed(TcTerms *terms, const ProgramView *program, TcTer
         if (!value && !omitted) omitted = tc_unknown(terms, 0);
         if (!value && !omitted) { status = TC_DECIDED_NO_MEMORY; break; }
         status = telescope_apply(terms, &binder, &type, value ? value : omitted, &domain);
-        if (status == TC_DECIDED_ADMITTED && value) {
-            if (tc_ground(terms, domain) || !omitted)
-                status = tc_infer_formation(terms, program, value, domain, scope, remaining);
-        }
+        if (status == TC_DECIDED_ADMITTED && program && value && (!omitted || tc_ground(terms, domain)))
+            status = tc_infer_formation(terms, program, value, domain, scope, remaining);
     }
-    if (status == TC_DECIDED_ADMITTED && !tc_telescope_result(terms, type)) status = TC_DECIDED_DECLINED;
     tc_binder_free(binder);
-    return status;
+    if (status != TC_DECIDED_ADMITTED) return status;
+    if (!next) return tc_telescope_result(terms, type) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+    TcTerm domain, abstraction;
+    if (!tc_telescope_field(terms, type, &domain, &abstraction)) return TC_DECIDED_DECLINED;
+    *next = omitted && !tc_ground(terms, domain) ? 0 : domain;
+    return TC_DECIDED_ADMITTED;
+}
+
+TcDecision tc_telescope_domain(TcTerms *terms, TcTerm type, const TcTerm *prefix,
+                               uint32_t count, TcTerm *sort, uint64_t *remaining) {
+    return telescope_prefix(terms, NULL, type, prefix, count, NULL, sort, remaining);
+}
+
+TcDecision tc_telescope_formed(TcTerms *terms, const ProgramView *program, TcTerm type,
+                              const TcTerm *arguments, uint32_t count, TcInferredScope *scope,
+                              uint64_t *remaining) {
+    return telescope_prefix(terms, program, type, arguments, count, scope, NULL, remaining);
 }
 
 typedef struct TemplateScope {

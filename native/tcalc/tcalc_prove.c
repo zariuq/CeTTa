@@ -1080,6 +1080,30 @@ static TcDecision open_proof_application(TcTerms *terms, TcTerm *witness, uint64
     return status;
 }
 
+/* Build once for this replay. A missing index costs a scan, so small
+ * presentations and allocation failure use the linear implementation. */
+static TcReplayIndex replay_index(const ProgramView *p) {
+    TcReplayIndex index = {0};
+    if (p->rules < 32 || p->rules >= UINT32_MAX || getenv("CETTA_TCALC_REPLAY_SCAN")) return index;
+    size_t buckets = 32;
+    while (buckets < p->rules) {
+        if (buckets > SIZE_MAX / 2) return index;
+        buckets *= 2;
+    }
+    if (buckets > SIZE_MAX / sizeof(uint32_t) || p->rules > SIZE_MAX / sizeof(uint32_t) - buckets) return index;
+    index.head = calloc(buckets + p->rules, sizeof(*index.head));
+    if (!index.head) return index;
+    index.next = index.head + buckets;
+    index.mask = buckets - 1;
+    for (size_t i = p->rules; i--;) {
+        const char *label = p->name + p->rule[i].name;
+        size_t slot = tc_replay_bucket(label, strlen(label), index.mask);
+        index.next[i] = index.head[slot];
+        index.head[slot] = (uint32_t)i + 1;
+    }
+    return index;
+}
+
 /* Check the root and every citation against one fixed presentation. Its
  * closed formation facts are local to this replay and this term arena.
  * Premise policy, hypotheses and witness choices still belong to each edge. */
@@ -1096,8 +1120,12 @@ static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, co
     program.carrier_free = plain;
     program.carrier_free_count = plain ? terms->nodes : 0;
     TcDecision status = form_goal(terms, &program, goal, scope, remaining);
-    if (status == TC_DECIDED_ADMITTED)
+    if (status == TC_DECIDED_ADMITTED) {
+        TcReplayIndex index = replay_index(&program);
+        program.replay_index = index.head ? &index : NULL;
         status = replay_goal(terms, &program, how, *goal, scope, remaining, reading, citations);
+        free(index.head);
+    }
     free(plain);
     free(facts.sort);
     return status;

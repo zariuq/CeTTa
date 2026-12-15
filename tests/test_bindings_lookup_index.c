@@ -489,6 +489,67 @@ static void test_late_write_after_activation_projection(Arena *arena) {
     bindings_builder_free(&builder);
 }
 
+/* A case can be suspended while its key runs. Only the branch's
+ * as-yet unbound variable remains live in the activation. A binding
+ * made by the subsequent match must be visible to the resumed body. */
+static void test_project_pending_activation(Arena *arena, uint32_t count) {
+    CETTA_FRAME_IDENTITY_SCOPE(identities);
+    CettaFrameIdentity epoch = cetta_frame_identity_scope_fresh(&identities);
+    VarId ids[] = {test_id(10001u), test_id(10002u)};
+    Atom *vars[] = {
+        atom_var_with_id(arena, "spent", ids[0]),
+        atom_var_with_id(arena, "pending", ids[1]),
+    };
+    Atom *outer = atom_var_with_id(arena, "outer", test_id(0u));
+    Bindings base;
+    if (!build_bindings(arena, count, &base)) {
+        CHECK(false, "pending activation base");
+        return;
+    }
+    BindingsBuilder builder;
+    bindings_builder_init_owned(&builder, &base);
+    BindingsActivationView frame;
+    bindings_activation_view_init(&frame);
+    bool ok = bindings_builder_register_contextual_frame(
+                  &builder, ids, 2u, epoch) &&
+              bindings_builder_add_id_fresh(&builder, var_epoch_id(ids[0], epoch),
+                  SYMBOL_ID_NONE, atom_int(arena, 10)) &&
+              bindings_activation_view_prepare(&frame, &builder, ids, vars, 2u,
+                  epoch, builder.current.len);
+    uint64_t opened = frame.first_write_version;
+    CHECK(ok && opened > 0u && dense_slot_is(&builder.current, &frame, 0u, NULL),
+          "writes before the activation are outside its scope");
+    bindings_activation_view_free(&frame);
+
+    Bindings projected;
+    BindingsEpochRoot pending = {.atom = vars[1], .epoch = epoch};
+    ok = ok && bindings_project_reachable_with_epoch_roots(
+        &builder.current, &outer, 1u, &pending, 1u, &projected);
+    bindings_builder_free(&builder);
+    if (!ok) {
+        CHECK(false, "project the suspended branch and one outer binding");
+        return;
+    }
+    bindings_builder_init_owned(&builder, &projected);
+    uint32_t first = builder.current.len;
+    uint32_t mark = bindings_builder_save(&builder);
+    Atom *chosen = atom_int(arena, 20);
+    CHECK(first == 1u && binding_is_int(&builder.current, test_id(0u), 0) &&
+              !bindings_lookup_value_id(&builder.current, var_epoch_id(ids[0], epoch)).skeleton,
+          "projection retains the outer binding and drops a dead value");
+    ok = bindings_builder_add_id_fresh(&builder, var_epoch_id(ids[1], epoch),
+             SYMBOL_ID_NONE, chosen) &&
+         bindings_activation_view_prepare(&frame, &builder, ids, vars, 2u, epoch, first);
+    CHECK(ok && frame.first_write_version == opened &&
+              dense_slot_is(&builder.current, &frame, 1u, chosen),
+          "an empty projected frame still sees the subsequent branch match");
+    bindings_builder_rollback(&builder, mark);
+    CHECK(ok && dense_slot_is(&builder.current, &frame, 1u, NULL),
+          "rolling back a branch removes its new binding");
+    bindings_activation_view_free(&frame);
+    bindings_builder_free(&builder);
+}
+
 static void test_dense_frame_indexed_suffix(Arena *arena) {
     VarId ids[] = {var_id_from_base(UINT64_C(80001)), var_id_from_base(UINT64_C(80003)), var_id_from_base(UINT64_C(80008))};
     Atom *variables[] = {
@@ -4562,6 +4623,8 @@ int main(void) {
     test_term_stability_summary(&arena);
     test_late_write_after_activation_projection(&arena);
     test_dense_frame_indexed_suffix(&arena);
+    test_project_pending_activation(&arena, 1u);
+    test_project_pending_activation(&arena, 256u);
     test_generation_checked_frame_handles(&arena);
     test_persistent_frame_index_partition(&arena);
     test_frame_slot_is_value_authority(&arena);

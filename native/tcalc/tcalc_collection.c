@@ -176,6 +176,7 @@ TcTerm tc_collection_choices(TcTerms *terms, const TcCollectionSearch *search) {
 static TcDecision group(TcTerms *terms, TcCollectionSearch *search, size_t *choices,
                         TcCollectionKind kind, const TcCollectionLaw *law, TcTerm *members, uint32_t actual,
                         uint32_t *left, TcTerm *selected, uint32_t *size, TcTerm *value,
+                        const TcSpelling *labels, TcSpelling *picked,
                         uint64_t *remaining) {
     uint32_t prefix = 0;
     if (kind == TC_VECTOR) {
@@ -198,6 +199,7 @@ static TcDecision group(TcTerms *terms, TcCollectionSearch *search, size_t *choi
             if (status != TC_DECIDED_ADMITTED) return status;
         }
         if (!action) continue;
+        if (labels) picked[n] = labels[j];
         selected[n++] = members[j];
         if (action == 1) { members[j] = 0; --*left; }
     }
@@ -211,7 +213,7 @@ static TcDecision group(TcTerms *terms, TcCollectionSearch *search, size_t *choi
 static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size_t *choices,
                                 TcTerm pattern, TcTerm subject, TcTerm head, TcCollectionKind kind,
                                 const TcCollectionLaw *law, TcTerm subject_sort,
-                                TcTerm *view, uint64_t *remaining) {
+                                TcTerm *view, TcSpelling *style, uint64_t *remaining) {
     uint32_t arity = tc_length(terms, pattern), packed = carrier_width(terms, subject, head);
     bool empty = law && subject == law->unit;
     if (!packed && !empty) {
@@ -227,10 +229,20 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
     bool flatten = law && law->flatten;
     TcTerm *selected_group = flatten ? calloc(actual, sizeof(*selected_group)) : NULL;
     TcDecision status = TC_DECIDED_NO_MEMORY;
-    if (!members || !aligned || (flatten && !selected_group)) goto done;
+    /* A matching view can insert a carrier around a singleton, split
+     * equal occurrences, or put selected fields inside a new remainder.
+     * Carry the labels at the choice itself. Equality of the resulting
+     * terms cannot recover which occurrences supplied those fields. */
+    TcSpelling *labels = *style ? calloc(actual, sizeof(*labels)) : NULL;
+    TcSpelling *names = *style ? calloc(arity, sizeof(*names)) : NULL;
+    TcSpelling *picked = *style && flatten ? calloc(actual, sizeof(*picked)) : NULL;
+    if (!members || !aligned || (flatten && !selected_group) ||
+        (*style && (!labels || !names || (flatten && !picked)))) goto done;
     if (selected_group) selected_group[0] = head;
-    if (packed) for (uint32_t i = 1; i < actual; ++i) members[i] = tc_item(terms, subject, i);
-    else if (actual == 2) members[1] = subject;
+    for (uint32_t i = 1; i < actual; ++i) {
+        members[i] = packed ? tc_item(terms, subject, i) : subject;
+        if (labels) labels[i] = packed ? tc_spell_child(terms, *style, i) : *style;
+    }
     aligned[0] = head;
     uint32_t left = actual - 1;
     for (uint32_t i = 1; i < end; ++i) {
@@ -239,8 +251,10 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
         if (flatten && !selects_one(terms, tc_item(terms, pattern, i), law)) {
             uint32_t size;
             status = group(terms, search, choices, kind, law, members, actual, &left,
-                           selected_group, &size, &aligned[i], remaining);
+                           selected_group, &size, &aligned[i], labels, picked, remaining);
             if (status != TC_DECIDED_ADMITTED) goto done;
+            if (names && size)
+                names[i] = size == 1 ? picked[1] : tc_spell(terms, 0, NULL, 0, picked, size + 1);
             continue;
         }
         if (!left) { status = TC_DECIDED_DECLINED; goto done; }
@@ -260,6 +274,7 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
             if (!members[j]) continue;
             if (selected) { --selected; continue; }
             aligned[i] = members[j];
+            if (names) names[i] = labels[j];
             if (!retain) { members[j] = 0; --left; }
             break;
         }
@@ -269,16 +284,27 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
     if (has_rest) {
         uint32_t n = 1;
         members[0] = law ? law->rest : head;
-        for (uint32_t i = 1; i < actual; ++i) if (members[i]) members[n++] = members[i];
+        for (uint32_t i = 1; i < actual; ++i) if (members[i]) {
+            if (labels) labels[n] = labels[i];
+            members[n++] = members[i];
+        }
         TcTerm residual = tc_expression(terms, members, n);
         TcTerm marker = tc_item(terms, tc_item(terms, pattern, end), 0);
         TcTerm args[2] = {marker, residual};
         aligned[end] = residual ? tc_expression(terms, args, 2) : 0;
         if (!aligned[end]) goto done;
+        if (names) {
+            TcSpelling rest[] = {0, tc_spell(terms, 0, NULL, 0, labels, n)};
+            names[end] = tc_spell(terms, 0, NULL, 0, rest, 2);
+        }
     }
     *view = tc_expression(terms, aligned, arity);
-    if (*view) status = TC_DECIDED_ADMITTED;
+    if (names) *style = tc_spell(terms, 0, NULL, 0, names, arity);
+    if (*view && !terms->failed) status = TC_DECIDED_ADMITTED;
 done:
+    free(labels);
+    free(names);
+    free(picked);
     free(selected_group);
     free(aligned);
     free(members);
@@ -340,6 +366,7 @@ typedef struct {
     uint32_t next, arity;
     const TcCollectionLaw *law;
     TcCollectionKind kind;
+    TcSpelling names;
 } CollectionFrame;
 
 /* Follow one particular occurrence through assembly. The semantic walk
@@ -351,7 +378,7 @@ typedef struct {
 } Assembly;
 
 static TcTerm image_of(Assembly a, TcTerm term) {
-    TcTerm found = a.forms ? tc_memo_get(a.forms, term) : 0;
+    TcTerm found = tc_memo_get(a.forms, term);
     return found ? found : term;
 }
 
@@ -424,10 +451,6 @@ static TcSpelling assembly_names(TcTerms *terms, Assembly a, TcTerm from, TcSpel
     return answer;
 }
 
-TcSpelling tc_view_spelling(TcTerms *terms, const ProgramView *program, TcTerm from, TcSpelling spelling, TcTerm to) {
-    return assembly_names(terms, (Assembly){program,NULL}, from, spelling, to);
-}
-
 /* Both views and values are built on the same term traversal. Matching
  * follows rigid fields of the pattern. Assembly rebuilds actual carrier
  * values after substitution and leaves all other term structure intact. */
@@ -436,6 +459,9 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                        const TcSortEntry *opened, size_t openings, TcTerm *value,
                        TcSpelling *spelling, uint64_t *remaining) {
     TcTerm original = subject;
+    TcSpelling style = search ? search->source_names : 0;
+    TcSpelling *labels = NULL;
+    size_t label_cap = 0;
     if (!subject) return TC_DECIDED_DECLINED;
     if (search) search->needs_formation = false;
     CollectionFrame *stack = NULL;
@@ -481,7 +507,7 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                     TcTerm sort = pattern_law && pattern_law->sort && head != written ?
                         tc_formation_sort(terms, program, subject, opened, openings) : 0;
                     status = align_carrier(terms, search, &choices, pattern, subject, carrier,
-                                           selected, pattern_law, sort, &subject, remaining);
+                                           selected, pattern_law, sort, &subject, &style, remaining);
                     if (status != TC_DECIDED_ADMITTED) break;
                     arity = tc_length(terms, subject);
                     head = carrier;
@@ -500,14 +526,20 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                 TcTerm *arguments = grow(items, &item_cap, children + arity, sizeof(*arguments));
                 if (!arguments) break;
                 items = arguments;
+                if (style) {
+                    TcSpelling *expanded = grow(labels, &label_cap, children + arity, sizeof(*labels));
+                    if (!expanded) break;
+                    labels = expanded;
+                }
                 uint32_t first = kind == TC_NOT_COLLECTION ? 0 : 1;
                 items[children] = head;
                 if (first == arity) {
                     result = pack(terms, items + children, arity, law);
                     if (!result) break;
                 } else {
-                    stack[depth++] = (CollectionFrame){pattern, subject, children, first, arity, law, kind};
+                    stack[depth++] = (CollectionFrame){pattern, subject, children, first, arity, law, kind, style};
                     children += arity;
+                    if (style) style = tc_spell_child(terms, style, first);
                     if (search) pattern = tc_item(terms, pattern, first);
                     subject = tc_item(terms, subject, first);
                     continue;
@@ -517,8 +549,10 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
         if (!depth) { *value = result; status = TC_DECIDED_ADMITTED; break; }
         CollectionFrame *frame = &stack[depth - 1];
         TcTerm *arguments = items + frame->offset;
+        if (frame->names) labels[frame->offset + frame->next] = style;
         arguments[frame->next++] = result;
         if (frame->next < frame->arity) {
+            if (frame->names) style = tc_spell_child(terms, frame->names, frame->next);
             subject = tc_item(terms, frame->subject, frame->next);
             if (search) pattern = tc_item(terms, frame->pattern, frame->next);
         } else {
@@ -530,6 +564,8 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                                   frame->law, &result, remaining);
                 if (status != TC_DECIDED_ADMITTED) break;
             }
+            if (frame->names)
+                style = tc_spell_like(terms, 0, frame->names, labels + frame->offset, frame->arity);
             if (!search && depth > 1) tc_memo_put(&assembled, frame->subject, result);
             children = frame->offset;
             --depth;
@@ -540,9 +576,12 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
     if (search && search->selection && status == TC_DECIDED_ADMITTED &&
         (!choices || choices + 1 != width(terms, search->selection)))
         status = TC_DECIDED_DECLINED;
+    if (search) search->view_names = style;
+    if (terms->failed) status = TC_DECIDED_NO_MEMORY;
     if (status == TC_DECIDED_ADMITTED && spelling && *spelling)
         *spelling = assembly_names(terms, (Assembly){program,&assembled}, original, *spelling, *value);
     free(assembled.slots);
+    free(labels);
     free(stack);
     free(items);
     return status;

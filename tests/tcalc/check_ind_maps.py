@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from check_contextual_gslt import run
+from check_family_observers import run as check_family_observers
 
 
 HERE = Path(__file__).resolve().parent
@@ -23,6 +24,8 @@ def main():
     test_transport(evaluate)
     test_composition(evaluate)
     test_representatives(evaluate)
+    test_family_transport(evaluate)
+    check_family_observers(evaluate)
     test_readings(evaluate)
     test_agreement(evaluate)
 
@@ -378,7 +381,84 @@ def test_transport(evaluate):
     )
     assert valid.startswith('(Ok (prove "Term"'), valid
     assert removed.startswith('(gslt:refused "the probe is absent'), removed
+    # Both maps offered at rank 1 are in the listing. Retain the one
+    # actually used, including the empty image of a proper source step.
+    identity = '(ind-test:one (ind-test:d "Right"))'
+    moved = transport_family(evaluate, "nonzero", "ind-test:pieces", between, later, identity)
+    assert "(probe-at 1 " in moved and "(instance 1 0 (then-map " in moved and "(witness)" in moved, moved
+    [absent] = evaluate("nonzero-unlisted",
+        f"(gslt:transport-transform-family ind-test:different {between} {later} {identity} LNil 15000)")
+    assert absent.startswith('(gslt:refused "the probe is absent'), absent
     print("Proof transport, branching diagrams, reindexing and search through effective presentations replayed.")
+
+def transport_family(evaluate, label, listing, question, receipt, after, *, receiving=None):
+    [image] = evaluate(f"{label}-push",
+        f"(gslt:transport-transform-family {listing} {question} {receipt} {after} LNil 22000)")
+    assert image.startswith("(found "), image
+    slot = re.compile(r"\(probe-at (\d+) .*?\(instance (\d+) (\d+) ")
+    assert slot.search(receipt).groups() == slot.search(image).groups(), (receipt, image)
+    [checked] = evaluate(f"{label}-check",
+        f"(gslt:check-transform-family (postcompose {listing} {after}) {receiving or question} {image} LNil 24000)")
+    assert checked.startswith("(Ok "), checked
+    return image
+
+
+def test_family_transport(evaluate):
+    # The body uses a hypothesis from the caller, including at a binder.
+    stage = '(ind-test:t "UnderBinder")'
+    source = f"(fixed (ind-test:one {stage}))"
+    scope = '(context (binding @0 "Even"))'
+    given = f'(assumptions (at {stage} {scope} (even @0)))'
+    goal = f'(at {stage} {scope} (copied ("Pack" (lam ("Twice" @0)))))'
+    question = f"(sequent-at {given} {goal})"
+    [proof] = evaluate("caller-source",
+        f"(gslt:search-transform-family {source} {question} LNil (rounds 0 0 16000))")
+    assert proof.startswith("(found ") and re.search(r"\(parents (\d+) \1\)", proof), proof
+    moved = transport_family(evaluate, "caller-image", source, question, proof, "(ind-test:typed)")
+    assert '(binding @0 "Nat")' in moved and '("Bind" (lam ("Step" ("Step" @0))))' in moved, moved
+    assert moved.count("(assumption ") == 1 and re.search(r"\(parents (\d+) \1\)", moved), moved
+    # Inventing a different proof of the same target cannot repair a
+    # missing or misplaced citation in the submitted receipt.
+    wrong = re.sub(r"\(parents (\d+) \1\)", r"(parents 1 \1)", proof, count=1)
+    assert proof != wrong
+    [bad] = evaluate("caller-incorrect",
+        f"(gslt:transport-transform-family {source} {question} {wrong} (ind-test:typed) LNil 22000)")
+    assert bad.startswith("(gslt:refused "), bad
+
+    # The source telescope remains Even. The receiving variable has
+    # another name and a derived operation occurs inside its assignment.
+    old = '(into (context (binding @4 "Even")) (assign @0 "Even" ("Twice" @4)))'
+    new = '(into (context (binding @4 "Nat")) (assign @0 "Even" ("Step" ("Step" @4))))'
+    asked, receiving = (question.replace(scope, entry) for entry in (old, new))
+    [bound] = evaluate("caller-assigned",
+        f"(gslt:search-transform-family {source} {asked} LNil (rounds 0 0 22000))")
+    assert bound.startswith("(found "), bound
+    sent = transport_family(evaluate, "caller-assigned", source, asked, bound,
+                            "(ind-test:typed)", receiving=receiving)
+    assert '("Bind" (lam ("Step" ("Step" ("Step" ("Step" @4))))))' in sent, sent
+    assert sent.count("(assumption ") == 1 and re.search(r"\(parents (\d+) \1\)", sent), sent
+    [stale] = evaluate("caller-stale",
+        f"(gslt:check-transform-family (postcompose {source} (ind-test:typed)) {asked} {sent} LNil 24000)")
+    assert stale.startswith('(gslt:refused "the family answer has a different question"'), stale
+
+    # A path interpretation sends one step to two steps. The question
+    # determines which of those observations the map must preserve.
+    source = '(fixed (ind-test:one (ind-test:d "Left")))'
+    pair = "(ind-test:begin) (ind-test:ready)"
+    query = (f"(together (observe declared reach {pair}) (observe declared modulo {pair}) "
+             "(observe declared same (ind-test:begin) (ind-test:begin)) "
+             "(observe declared conversion (ind-test:begin) (ind-test:begin)))")
+    step = f"(observe declared step {pair})"
+    full, edge = evaluate("views-source",
+        *(f"(gslt:search-transform-family {source} {q} LNil (rounds 0 0 16000))" for q in (query, step)))
+    image = transport_family(evaluate, "views-images", source, query, full, "(ind-test:paths)")
+    assert "(through-step " in image and image.count("(at-probe ") == 4, image
+    assert image.count('(rewrite "Open"') == image.count('(rewrite "Arrive"') == 2, image
+    [pending] = evaluate("views-wrong-shape",
+        f"(gslt:transport-transform-family {source} {step} {edge} (ind-test:paths) LNil 22000)")
+    assert pending.startswith("(TransportPending proper-step-image "), pending
+    print("Selected proofs, repeated parents and the distinction between steps and paths checked.")
+
 
 def test_representatives(evaluate):
     # The source support never supplies a cone. At independent ranks
@@ -428,6 +508,9 @@ def test_representatives(evaluate):
     # still has to mention the actual endpoints of the selected goal.
     assert reorder.startswith('(gslt:refused "the path has different endpoints'), reorder
     assert short.startswith('(gslt:refused "expected one proof per goal'), short
+    transferred = transport_family(evaluate, "joint-result", "(ind-test:chosen)",
+                                   "(ind-test:joint-goals)", joint, "(ind-test:post)")
+    assert transferred.count("(at-probe (probe (stage-at 12 ") == 2, transferred
 
     question = "(judgment-at (ind-test:question))"
     [typed] = evaluate("supported-judgment",

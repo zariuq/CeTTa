@@ -13,6 +13,7 @@ typedef struct {
     size_t length, capacity;
     bool advance;
     bool needs_formation;
+    uint32_t source_names, view_names; /* occurrence labels before and after the current choice */
     TcTerm selection;  /* optional exact branch sequence for replay */
 } TcCollectionSearch;
 typedef struct {
@@ -55,7 +56,6 @@ uint8_t *tc_carrier_free_terms(const TcTerms *terms);
 /* Apply the presentation's value laws throughout a term. In a made term a
  * rest splices a value of the same carrier. Sort sets only after their
  * members have been instantiated. */
-uint32_t tc_view_spelling(TcTerms *terms, const ProgramView *program, TcTerm from, uint32_t spelling, TcTerm to);
 TcDecision tc_normalize_presented(TcTerms *terms, TcTerm input, bool splice,
                                   const ProgramView *program, TcTerm *value, uint32_t *spelling, uint64_t *remaining);
 TcDecision tc_normalize_value(TcTerms *terms, TcTerm input, bool splice,

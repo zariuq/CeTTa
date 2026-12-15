@@ -1,0 +1,49 @@
+Module IndexedCarriers {
+  Theory Syntax() {
+    Types { A; Index; }
+    Terms {
+      First . |- "first" : A;
+      Red . items:Vec(A) |- "[" items sep(",") "]" : A ![bare];
+      Blue . items:Vec(A) |- "(" items sep(",") ")" : A ![bare];
+      Here . |- "here" : Index;
+      There . |- "there" : Index;
+    }
+    Judgments {
+      conv(A, A) -> (Index);
+      givenItem(A);
+      both();
+      underScope();
+    }
+    Formation { A : conv; }
+    Inferences {
+      BlueFirst . |- conv("Blue"(["First"]), "Blue"(["First"]), "Here");
+      RedTwo . |- conv("Red"(["First", "First"]), "Red"(["First", "First"]), "Here");
+      Give . |- givenItem(["First"]);
+      Combine . | givenItem("Red"(["First"])), givenItem("Blue"(["First"])) |- both();
+      Under . | fresh x:A in {with givenItem([x]) in {givenItem([x])}} |- underScope();
+    }
+    Equations {
+      Grow . |- ["First"] = ["First", "First"];
+      Trim . |- ["First", "First", "First"] = ["First"];
+    }
+  }
+  Theory Add(base:Syntax) {
+    base
+    Terms { Green . items:Vec(A) |- "green" items : A ![bare]; }
+    Inferences {
+      GreenTwo . |- conv("Green"(["First", "First"]), "Green"(["First", "First"]), "Here");
+    }
+  }
+  Theory Extended() { Add(Syntax()) }
+  Theory Reuse() {
+    Extended()
+    Judgments { mixed(); }
+    Inferences {
+      TwoColors . |
+        conv("Blue"(["First"]), "Red"(["First", "First"]), "Here"),
+        conv("Blue"(["First"]), "Green"(["First", "First"]), "Here")
+        |- mixed();
+    }
+  }
+  theory Syntax()
+}

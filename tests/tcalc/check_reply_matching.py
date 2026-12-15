@@ -52,7 +52,7 @@ def main():
         driver = work / f"{name}.metta"
         dest = work / f"{name}.tcalc"
         driver.write_text(f'!(import! &self {json.dumps(str(compiler))})\n{compile_theory(source, "", dest)}\n')
-        assert run(binary, driver).splitlines() == ["true", '(compiled "" 6 2)']
+        assert run(binary, driver).splitlines() == ["true", '(compiled "" 7 4)']
         return dest.read_text()
 
     def repeated(member):
@@ -108,6 +108,17 @@ def main():
     [checked] = ask("vector-replay", f'(prove "Sequence" {first} ~> {target})', proof)
     assert checked.startswith("(proof checked "), checked
     observed["vector-first"] = [reading("{Ok(); A()}", proof)]
+    # Only the constant-head reading is a frame. Changing the carrier
+    # requires the original First occurrence and its child proof.
+    for key, a, b, x, y in (
+            ("out", '"Sequence"', '(Vec "Term")', first, target.replace('"Tape"', '(Vec "Term")')),
+            ("in", '(Vec "Term")', '"Sequence"', first.replace('"Tape"', '(Vec "Term")'), target)):
+        claim = f'(prove (sorts {a} {b}) {x} ~> {y})'
+        witness, result = ask(f"vector-{key}", claim)
+        assert result.startswith("(proof proved ") and '(rewrite "First" (at)' in witness, (key, result)
+        [valid] = ask(f"vector-{key}-replay", claim, witness)
+        [invalid] = ask(f"vector-{key}-swapped", claim, proof)
+        assert valid.startswith("(proof checked ") and invalid.startswith("(proof invalid-witness ")
     [end] = ask("vector-later", f'(successors "Sequence" {later})')
     assert end.startswith("(successors complete "), end
     observed["vector-later"] = []

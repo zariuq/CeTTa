@@ -1,0 +1,5 @@
+true
+(result 17 (found a b "one"))
+(result 17 (found fresh b "two"))
+()
+(key-head label)

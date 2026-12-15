@@ -52,9 +52,16 @@ def check_endpoints(binary, declarations, case):
     outgoing = execute(binary, rules, f"(outgoing {source} {before})", 100000)
     assert successors[-1].startswith("(successors complete "), successors
     assert outgoing[-1].startswith("(outgoing complete "), outgoing
-    typed = {value for _, value, _ in forms("\n".join(successors[:-1]))}
+    def canonical(value, scope=()):
+        if isinstance(value, str):
+            return f"^{scope.index(value)}" if value in scope else value
+        if len(value) == 2 and isinstance(value[0], str) and value[0].endswith("."):
+            return "lam", canonical(value[1], (value[0][:-1], *scope))
+        return tuple(canonical(x, scope) for x in value)
+
+    typed = {canonical(value) for _, value, _ in forms("\n".join(successors[:-1]))}
     edges = [claim for _, claim in forms("\n".join(outgoing[:-1]))]
-    assert typed and typed == {claim[4] for claim in edges if display(claim[1]) == source}
+    assert typed and typed == {canonical(claim[4]) for claim in edges if display(claim[1]) == source}
     assert {display(claim[1]) for claim in edges} == {source, f"(sorts {source} {target})"}
     for claim in edges:
         [checked] = execute(binary, rules, display(claim), 100000)
@@ -108,6 +115,9 @@ def main():
     exchange = ('"PiNu"(^c."PiNu"(^d. {{"PiInp"(c, ^y."PiNu"(^d."PiOut"(y,c)))}, '
                 '"PiNil", {"PiOut"(c,d)}}))')
     exchanged = {'("PiNu" (c. ("PiNu" (d. ("PiNu" (d_. ("PiOut" d c)))))))'}
+    # A flattening operation can view the entire process as its sole
+    # member. Changing to the structural bag keeps the same binder labels.
+    raw_exchange = ('"Proc"', '(HashBag "Proc")', f'((HashBag "Proc") {next(iter(exchanged))})')
     select = '{"Ready", "Choice"({"Mark", "Quiet"}), "Ready", "Stop"}'
     record = {'("Record" ((HashBag "Proc") ("Ready")) ((HashBag "Guard") ("Quiet")))'}
     record_bag = ('"Proc"', '(HashBag "Proc")',
@@ -123,17 +133,17 @@ def main():
         Case(petri, marking_sort, '{"A", "B", "A"}', 2, 0, {'("MarkingBag" ("A") ("A") ("D"))'},
              directional=('"Marking"', '(HashBag "Place")', '((HashBag "Place") ("A") ("A") ("D"))')),
         Case(petri, marking_sort, '{"A", "A"}', 2, 0, {'("MarkingBag" ("A") ("A"))'}),
-        Case(pi, proc_sort, exchange, 1, 3, exchanged),
+        Case(pi, proc_sort, exchange, 2, 4, exchanged, directional=raw_exchange),
         Case(pi, proc_sort, '"PiNu"(^c."PiNu"(^d. {{"PiOut"(d,c)}, "PiNil", {"PiInp"(c, ^y."PiNil")}}))',
-             1, 3, {'("PiNu" (c. ("PiNu" (d. ("PiPar" ("PiInp" c (y. ("PiNil"))) ("PiOut" d c))))))'}),
+             2, 4, {'("PiNu" (c. ("PiNu" (d. ("PiPar" ("PiInp" c (y. ("PiNil"))) ("PiOut" d c))))))'}),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"("PDrop"({channel})), {zero})}}',
-             1, 2, send_result, directional=sent_bag),
+             2, 3, send_result, directional=sent_bag),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({{}}), {zero})}}',
-             1, 2, send_result, directional=sent_bag),
-        Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({send}), {zero})}}', 1, 2,
+             2, 3, send_result, directional=sent_bag),
+        Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({send}), {zero})}}', 2, 3,
              {'("PPar" ("PInput" ("NQuote" ("PZero")) (x. ("POutput" x ("PZero")))) '
               '("POutput" ("NQuote" ("POutput" ("NQuote" ("PZero")) ("PZero"))) ("PZero")))'}),
-        Case(rho, name_sort, f'"NQuote"({{{receive}, {send}}})', 1, 2,
+        Case(rho, name_sort, f'"NQuote"({{{receive}, {send}}})', 2, 3,
              {'("NQuote" ("PPar" ("PInput" ("NQuote" ("PZero")) (x. ("POutput" x ("PZero")))) '
               '("POutput" ("NQuote" ("PZero")) ("PZero"))))'}),
         Case(carriers, proc_sort, select, 1, 0, record, theory="Initial", directional=record_bag),
@@ -151,7 +161,7 @@ def main():
              theory="Extended", free='(LCons ("g" (tbase "Guard")) LNil)',
              directional=('"Proc"', '(HashBag "Proc")',
                           '((HashBag "Proc") ("Record" ((HashBag "Proc")) ((HashBag "Guard") ((Free "Guard") "g"))))')),
-        Case(carriers, proc_sort, exchange, 1, 5, exchanged, theory="PiExtended"),
+        Case(carriers, proc_sort, exchange, 2, 6, exchanged, theory="PiExtended", directional=raw_exchange),
     ]
     libraries = [root / "lib/tcalc_gslt.metta", root / "lib/tcalc_gslt_transform.metta"]
     script = [f'!(import! &self {json.dumps(str(library))})' for library in libraries]
@@ -212,7 +222,18 @@ def main():
     pi_base = (work / "case-8.tcalc").read_text().splitlines()
     pi_extended = (work / f"case-{len(cases) - 1}.tcalc").read_text().splitlines()
     assert pi_base[-1] == pi_extended[-1]
-    assert set(pi_base).issubset(pi_extended)
+    # A new collection sort adds readings at the same ParCong site.
+    from guest_derivations import forms
+
+    def parcong(lines):
+        [row] = [r for r in forms("\n".join(lines)) if r[:2] == ("rewrite", '"ParCong"')]
+        return set(row[2:])
+
+    added = parcong(pi_extended) - parcong(pi_base)
+    assert len(added) == 2 and parcong(pi_base) < parcong(pi_extended)
+    assert {(p[2][0], p[4][0]) for p in added} == {
+        ('"Join"', ('HashBag', '"Guard"')), (('HashBag', '"Guard"'), '"Join"')}
+    assert all(line in pi_extended for line in pi_base if not line.startswith('(rewrite "ParCong" '))
     print("Authored scoped rewrites, declared conversion and typed carrier extensions passed.")
 
 

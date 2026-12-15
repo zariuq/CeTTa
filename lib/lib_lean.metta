@@ -14,6 +14,19 @@
 ;   vericore-sealed           x86-64 decision objects (refuses all axioms)
 ;   checked / differential    compare C11 and x86-64 decisions
 
+; Relative to the supplied compiled GSLTs. This operation issues no sealed declarations.
+(: lean:check-authored (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom))
+(: __cetta_lib_lean_check-authored (-> Atom Atom Atom Atom Atom Atom Atom))
+(= (lean:check-authored $input $kernel $logic $policy $fuel $work)
+   (function (chain (eval (__cetta_lib_lean_check-authored $input $kernel $logic $policy $fuel $work))
+                    $answer (return $answer))))
+
+(: lean:write-derivations (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom))
+(: __cetta_lib_lean_write-derivations (-> Atom Atom Atom Atom Atom Atom Atom Atom))
+(= (lean:write-derivations $input $kernel $logic $policy $fuel $work $output)
+   (function (chain (eval (__cetta_lib_lean_write-derivations $input $kernel $logic $policy $fuel $work $output))
+                    $answer (return $answer))))
+
 (: lean:theory (-> Atom))
 (: __cetta_lib_lean_theory (-> Atom Atom))
 (= (lean:theory)

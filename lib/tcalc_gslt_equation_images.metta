@@ -30,7 +30,7 @@
    (case (gslt:compile-rewrite $target (rewrite $name $types $premises $lhs $rhs $binding))
      (((Rewrite $text) (Ok $text)) ($other $other))))
 (= (gslt:guarded-declaration-text $target $name (dequation (equation $label $types $premises $lhs $rhs $binding)))
-   (case (gslt:transform-equation-schemas $target (LCons (equation $name $types $premises $lhs $rhs $binding) LNil) "")
+   (case (gslt:transform-equation-schemas $target LNil (LCons (equation $name $types $premises $lhs $rhs $binding) LNil) "")
      (((Equations $text) (Ok $text)) ($other $other))))
 
 (= (gslt:premise-grade $premise)

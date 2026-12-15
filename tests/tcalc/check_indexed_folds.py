@@ -2,15 +2,61 @@
 """Compile the original indexed folds in their authored interpretation."""
 
 import argparse
+from itertools import permutations
 import json
 from pathlib import Path
 
 from check_contextual_gslt import run
 from check_declared_equations import write_goal
+from guest_derivations import forms
 
 
 def term(head, *fields):
     return "(" + " ".join((json.dumps(head), *fields)) + ")"
+
+
+def check_methods(binary, work, fixtures, opening, imports, notation, vector):
+    """The branch consumes length, children and results in that order."""
+    def method(t, head):
+        names = []
+        for _ in range(3):
+            binder, t = t
+            assert binder.endswith("."), binder
+            names.append(binder[:-1])
+        assert t == ("@apply", head, *names), (t, names)
+
+    def verify(text):
+        clauses = {r[1]: r[2] for r in forms(text) if r[0] in ("equation", "rewrite")}
+        _, _, left, _, right = clauses['"FoldBranch"']
+        assert left[2] == "$S" and right[:4] == ("@apply", "$B", "$arity", "$children"), (left, right)
+        method(left[3], "$B")
+        method(right[4][3], "$B")
+        _, _, before, _, after = clauses['"AllFoldBody"']
+        method(before[3], "$node")
+        child, fold = after[4]
+        assert fold[2] == "$leaf" and fold[4] + "." == child, after
+        method(fold[3], "$node")
+
+    verify(vector)
+    source = (fixtures / "indexed_folds.module").read_text()
+    program = work / "explicit-method.tcalc"
+    library = f'(LCons {json.dumps(str(fixtures))} {imports})'
+    code = [opening]
+    for i, args in enumerate(permutations(("n", "children", "results"))):
+        path = work / f"traversal-{i}.module"
+        branch = "^[n,children,results].?node[" + ",".join(args) + "]"
+        path.write_text(source.replace("(Fold P leaf node child)", f"(Fold P leaf {branch} child)"))
+        code.append(f'''!(case (gslt:compile-transform-using-notation {json.dumps(str(path))} "VectorTree" {library} {notation})
+   (((Compiled $rules $frames $text)
+     (let $saved (fs:write {json.dumps(str(program))} $text) (accepted {i})))
+    ($refusal $refusal)))''')
+    driver = work / "method-orders.metta"
+    driver.write_text("\n".join(code) + "\n")
+    _, accepted, *rejected = run(binary, driver).splitlines()
+    assert accepted == "(accepted 0)" and len(rejected) == 5, (accepted, rejected)
+    assert all(r == '(gslt:refused "an equation needs a scoped formation" "AllFoldBody")'
+               for r in rejected), rejected
+    verify(program.read_text())
 
 
 def main():
@@ -57,6 +103,7 @@ def main():
     assert observed[7].startswith('(gslt:refused "a join of declarations that collide"'), observed
 
     search, vector, syntax = (programs[name].read_text() for name in programs)
+    check_methods(binary, work, fixtures, code[0], imports, application, vector)
     for program in (search, vector):
         assert program.count('(rewrite "Fold') == 2, program
         assert '("Apply"' not in program and '("Apply3"' not in program, program
@@ -86,6 +133,12 @@ def main():
     step = prove("search-branch", search, '"Answer"', folded, "~>", f'(@apply {node} {mapped})',
                  '(rewrite "FoldBranch" (at)')
     assert step.count('(rewrite ') == 1, step
+    # A function value can be open. Demanding an abstraction here loses this step.
+    slot = '("Fold" $A $B $leaf $node ("branch"'
+    assert search.count(slot) == 1, search
+    expanded = search.replace(slot, '("Fold" $A $B $leaf (z. (@apply $node z)) ("branch"')
+    claim = f'(prove "Answer" {folded} ~> (@apply {node} {mapped}))'
+    assert observe("search-expanded-slot", expanded, claim)[-1].startswith('(proof refused ')
     constant_node = f'(xs. {no})'
     ignored = term("Fold", answer, answer, leaf, constant_node, term("branch", answer, children))
     prove("search-ignores-opaque-child", search, '"Answer"', ignored, "~>", no, '"FoldBranch"')

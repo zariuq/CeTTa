@@ -1828,18 +1828,23 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             if (!ok) no_memory(&r);
         }
     }
-    const Form *value_law = equation ? equation : collection;
     if (ok && (d->goal.sort || d->proof_claim) && d->judgments && (d->judgments->nqueries || d->judgments->nreceipt))
         ok = fail(&r, 1, 1, "a program observes a proof goal or judgment queries");
     if (ok && d->judgments && d->judgments->nqueries && d->judgments->nreceipt)
         ok = fail(&r, 1, 1, "a program observes judgment queries or replays a derivation");
-    if (ok && value_law) {
+    if (ok && (collection || equation)) {
         TcDecision status = tc_program_check_value_laws(p);
         if (status == TC_DECIDED_NO_MEMORY) ok = no_memory(&r);
-        else if (status != TC_DECIDED_ADMITTED)
-            ok = fail(&r, value_law->line, value_law->column,
-                      equation ? "an equation needs witnessed search when a rule or frame inspects its erased constructor" :
-                                 "collection laws need compatible result sorts, scoped rewrites and a plain remainder carrier of the same kind");
+        else if (status != TC_DECIDED_ADMITTED) {
+            /* Only cancellation erases an operator. An ordinary equation
+             * can coexist with a malformed collection declaration. */
+            if (collection && (!equation || !tc_program_view(p).cancellation.outer))
+                ok = fail(&r, collection->line, collection->column,
+                          "collection laws need compatible result sorts, scoped rewrites and a plain remainder carrier of the same kind");
+            else
+                ok = fail(&r, equation->line, equation->column,
+                          "an equation needs witnessed search when a rule or frame inspects its erased constructor");
+        }
     }
     if (ok && presentations) {
         ProgramView program = tc_program_view(p);

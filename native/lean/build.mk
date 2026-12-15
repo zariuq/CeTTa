@@ -14,6 +14,24 @@ LEAN_TCALC_INCLUDES := -I$(TCALC_REF_DIR) -I$(LEAN_RULES_SRC_DIR) \
 	-DCETTA_LEAN_RULES_REL_PATH=\"$(LEAN_RULES_SRC_DIR)/lean_kernel.tcalc\"
 
 SRC += native/lean/lean_cli.c native/lean/lean_cetta_module.c
+ifeq ($(ENABLE_JSON_GSLT),1)
+SRC += native/lean/lean_authored.c
+
+.PHONY: test-lean-authored test-lean-authored-nested test-lean-perf-ladder test-lean-evidence
+test-lean-evidence: $(BIN)
+	python3 tests/lean/check_evidence.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"
+
+test-lean-authored-nested: $(BIN)
+	python3 tests/lean/check_authored.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" --nested --telescopes
+
+test-lean-authored: $(BIN)
+	python3 tests/lean/check_authored.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" --quotients --literals \
+		$(if $(LEAN_ARENA_TUTORIALS),--tutorials "$(LEAN_ARENA_TUTORIALS)")
+
+test-lean-perf-ladder: $(BIN)
+	python3 tests/lean/perf_ladder.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" \
+		$(if $(LEAN_ARENA_ARCHIVE),--archive "$(LEAN_ARENA_ARCHIVE)",$(if $(LEAN_ARENA_TUTORIALS),--archive "$(LEAN_ARENA_TUTORIALS)"))
+endif
 LEAN_SHARED_ARCHIVE := $(LEAN_TCALC_OBJ_DIR)/liblean_tcalc.$(BUILD_OBJ_TAG)$(if $(filter 1,$(LEAN_COMPILED)),.compiled).a
 LDFLAGS += $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT)
 BRIDGE_DEPS += $(LEAN_SHARED_ARCHIVE)

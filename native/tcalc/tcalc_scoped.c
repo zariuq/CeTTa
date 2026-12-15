@@ -1,4 +1,5 @@
 #include "tcalc_scoped.h"
+#include "tcalc_term_memo.h"
 #include "tcalc_binder.h"
 #include "tcalc_records.h"
 #include "tcalc_ref.h"
@@ -14,7 +15,8 @@
 typedef struct {
     TcTerms *terms;
     tr_ctx *context;
-    tr_term *projected;
+    tr_term *projected; /* dense cache for projections shared across calls */
+    TcTermMemo reached; /* single request, keyed by node in this fixed context */
     TcTerm *decoded;
     uint32_t *variables;
     uint32_t next;
@@ -52,7 +54,8 @@ static tr_term project_application(TermView *view, TcTerm term, uint32_t skip, c
 }
 
 static tr_term project_term(TermView *view, TcTerm term) {
-    if (view->projected[term]) return view->projected[term];
+    tr_term saved = view->projected ? view->projected[term] : tc_memo_get(&view->reached, term);
+    if (saved) return saved;
     TcTerms *terms = view->terms;
     tr_ctx *context = view->context;
     tr_term answer = TR_NONE;
@@ -132,7 +135,15 @@ static tr_term project_term(TermView *view, TcTerm term) {
     case TC_BINDING:
         break;
     }
-    view->projected[term] = answer;
+    if (view->projected) view->projected[term] = answer;
+    else if (answer) {
+        size_t used = view->reached.used;
+        tc_memo_put(&view->reached, term, answer);
+        if (view->reached.used == used) {
+            view->no_memory = true;
+            return TR_NONE;
+        }
+    }
     return answer;
 }
 
@@ -295,18 +306,15 @@ TcTerm tc_scoped_table_value(TcTerms *terms, tr_ctx *context, tr_term root) {
 TcTerm tc_scoped_abstract(TcTerms *terms, TcTerm name, TcTerm body) {
     TermView view = {.terms = terms, .context = tr_ctx_new()};
     if (!view.context) return 0;
-    view.projected = calloc(terms->nodes, sizeof(*view.projected));
     TcTerm result = 0;
-    if (view.projected) {
-        tr_term variable = project_term(&view, name);
-        tr_term value = project_term(&view, body);
-        tr_term abstraction = variable && value ? tc_abstract_of(view.context, variable, value) : TR_NONE;
-        if (abstraction) {
-            view.decoded = calloc(tr_ctx_terms(view.context) + 1, sizeof(*view.decoded));
-            if (view.decoded) result = decode_term(&view, abstraction);
-        }
+    tr_term variable = project_term(&view, name);
+    tr_term value = project_term(&view, body);
+    tr_term abstraction = variable && value ? tc_abstract_of(view.context, variable, value) : TR_NONE;
+    if (abstraction) {
+        view.decoded = calloc(tr_ctx_terms(view.context) + 1, sizeof(*view.decoded));
+        if (view.decoded) result = decode_term(&view, abstraction);
     }
-    free(view.projected);
+    free(view.reached.slots);
     free(view.decoded);
     tr_ctx_free(view.context);
     return result;
@@ -387,10 +395,9 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
     size_t count = unknowns ? unknowns : 1;
     tr_term *instances = solve || normalize ? calloc(count, sizeof(*instances)) : NULL;
     TermView view = {.terms = terms, .context = tr_ctx_new(), .next = unknowns, .normalizing = normalize};
-    view.projected = calloc(terms->nodes, sizeof(*view.projected));
     TcScopedVerdict answer = TC_SCOPED_NO_MEMORY;
     tr_state *frame = NULL;
-    if (!view.projected || ((solve || normalize) && !instances)) goto done;
+    if (!view.context || ((solve || normalize) && !instances)) goto done;
     tr_term a = project_term(&view, left);
     bool raw_body = view.has_text;
     tr_term b = right ? project_term(&view, right) : TR_NONE;
@@ -460,7 +467,7 @@ done:
     tr_ctx_free(view.context);
     free(view.variables);
     free(view.decoded);
-    free(view.projected);
+    free(view.reached.slots);
     free(instances);
     return answer;
 }

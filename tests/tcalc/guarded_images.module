@@ -11,6 +11,7 @@ Module GuardedImages {
       Reveal . x:Term |- "reveal" x : Term;
       Tray . items:HashSet(Term) |- "tray" "{" items sep(",") "}" : Pool;
       Choose . items:Pool |- "choose" items : Term;
+      Audit . items:Pool |- "audit" items : Term;
       Box . ^v.f:[Term -> Term] |- "box" f : Term;
     }
     Equations {
@@ -23,6 +24,8 @@ Module GuardedImages {
         |- "Gate"(x) ~> "Done"(x);
       Pick . items:HashSet(Term), x:Term | "Member"(items,x)
         |- "Choose"(#{...items}) ~> "Done"(x);
+      AuditAll . items:HashSet(Term) | forAll(items, x, "Probe"(x) ~> "Ready"(x))
+        |- "Audit"(#{...items}) ~> "Done"("B");
       Beneath : if P ~> Q then "Box"(^.P) ~> "Box"(^.Q);
     }
   }
@@ -38,6 +41,7 @@ Module GuardedImages {
       Visible . value:Expr |- "visible" value : Expr;
       Tray . values:HashSet(Expr) |- "tray" "{" values sep(",") "}" : Pool;
       Take . values:Pool |- "take" values : Expr;
+      Audit . values:Pool |- "audit" values : Expr;
       Keep . ^y.body:[Expr -> Expr] |- "keep" body : Expr;
     }
   }
@@ -53,6 +57,8 @@ Module GuardedImages {
         |- "Start"(value) ~> "Done"(value);
       Select . values:HashSet(Expr), value:Expr | "Member"(values,value)
         |- "Take"(#{...values}) ~> "Done"(value);
+      AuditAll . values:HashSet(Expr) | forAll(values, x, "Check"(x) ~> "Ready"(x))
+        |- "Audit"(#{...values}) ~> "Done"("B");
       Within : if P ~> Q then "Keep"(^.P) ~> "Keep"(^.Q);
     }
   }
@@ -69,6 +75,8 @@ Module GuardedImages {
         |- "Start"(value) ~> "Done"(value);
       Select . values:HashSet(Expr), value:Expr | "Member"(values,value)
         |- "Take"(#{...values}) ~> "Done"(value);
+      AuditAll . values:HashSet(Expr) | forAll(values, x, "Check"(x) ~>* "Ready"(x))
+        |- "Audit"(#{...values}) ~> "Done"("B");
       Within : if P ~> Q then "Keep"(^.P) ~> "Keep"(^.Q);
     }
   }

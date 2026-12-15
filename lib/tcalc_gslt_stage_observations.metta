@@ -20,13 +20,6 @@
 (= (view:theory declared $program) $program)
 (= (view:theory compatible $program) (AllPlaces $program))
 
-; Equation checking uses the declared conversion in either observation.
-(= (view:wrap $frames $direction $body)
-   (if (and (== $frames compatible) (not (== $direction =))) (compatible $body) $body))
-
-(= (view:status $frames $direction)
-   (if (and (== $frames compatible) (not (== $direction =))) compatible-proof proof))
-
 (= (view:prove $frames $program $profile $direction $sort $a $b)
    (let* (($body (prove $sort $a $direction $b))
           ($goal (view:wrap $frames $direction $body))

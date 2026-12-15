@@ -66,6 +66,7 @@ typedef struct {
   size_t start;
   size_t answer;
   tr_term variable;
+  TcTerm domain;
   bool apply_to_context;
   tr_term *tried;
   size_t ntried, tried_cap;
@@ -93,6 +94,7 @@ typedef struct run {
   uint32_t root_level, next_name;
   tc_query_candidates candidates;
   tc_candidate_at candidate_at;
+  TcArgumentStream arguments;
   void *candidate_data;
   tr_term target;
   bool undecided, cut;
@@ -1064,16 +1066,34 @@ static tr_term apply_to_context(run *r, const frame *f, tr_term value) {
 
 /* A finite suggestion is visited before the grammar stream. A gap at
  * a single index consumes one turn, with later indices still pending. */
-static bool candidate(run *r, size_t index, size_t hints, tr_term *value) {
+static bool enumerating(const run *r) { return r->candidate_at || r->arguments.at; }
+
+static bool candidate(run *r, work_item *choice, size_t hints, tr_term *value) {
   tr_ctx *ctx = tr_state_ctx(r->snapshot);
+  size_t index = choice->answer;
   if (index < hints) {
     *value = tr_term_arg(ctx, r->candidates.values, (uint32_t)index);
     return true;
   }
-  if (!r->candidate_at || index == SIZE_MAX ||
+  if (!enumerating(r) || index == SIZE_MAX ||
       (r->candidates.rank && index - hints >= r->candidates.rank)) return false;
   size_t work = r->work;
-  tr_verdict supplied = r->candidate_at(index - hints, &work, value, r->candidate_data);
+  tr_verdict supplied;
+  if (r->arguments.at) {
+    const frame *caller = &choice->caller;
+    const tc_call_rule *rule = &r->rules[caller->rule];
+    uint32_t local = tr_term_index(ctx, choice->variable) - tr_vars(r->snapshot);
+    /* Both an unresolved premise and a non-pattern conclusion can
+     * request a field. Its prefix belongs to this suspended frame. */
+    supplied = TR_ADMITTED;
+    if (index == hints && !choice->apply_to_context && rule->check_parameters &&
+        local < rule->parameters && caller->locals[local] == choice->variable)
+      supplied = r->arguments.domain(r->candidate_data, caller->rule, caller->world,
+                                     caller->locals, local, &work, &choice->domain);
+    if (supplied == TR_ADMITTED)
+      supplied = r->arguments.at(r->candidate_data, index - hints, choice->domain,
+                                 r->requests[caller->request].nvisible != 0, &work, value);
+  } else supplied = r->candidate_at(index - hints, &work, value, r->candidate_data);
   if (work > r->work || supplied == TR_BUDGET_EXHAUSTED) {
     r->cut = true;
     r->work = 0;
@@ -1098,7 +1118,7 @@ static bool candidate(run *r, size_t index, size_t hints, tr_term *value) {
  * existing answers. After each finite wave of ordinary work, advance
  * one stream, then put its continuation behind the other streams. */
 static void propose_later(run *r, work_item choice) {
-  if (r->candidate_at) {
+  if (enumerating(r)) {
     if (r->next_proposal == r->nproposals) r->frontier = r->npending;
     PUSH(r->proposals, r->nproposals, r->proposal_cap, choice);
   } else PUSH(r->pending, r->npending, r->pending_cap, choice);
@@ -1119,7 +1139,7 @@ static void try_value(run *r, work_item item) {
       }
   }
   tr_term value = TR_NONE;
-  if (!candidate(r, item.answer, hints, &value)) {
+  if (!candidate(r, &item, hints, &value)) {
     free(item.tried);
     r->undecided = true;
     frame_free(&item.caller);
@@ -1148,7 +1168,7 @@ static void try_value(run *r, work_item item) {
     if (value) PUSH(item.tried, item.ntried, item.tried_cap, value);
   }
   frame branch;
-  if (item.answer < hints || r->candidate_at) {
+  if (item.answer < hints || enumerating(r)) {
     if (!value) { propose_later(r, item); return; }
     branch = frame_copy(r, &item.caller);
     propose_later(r, item);
@@ -1176,7 +1196,7 @@ static void try_value(run *r, work_item item) {
 
 /* A missing operand can resume this very goal from an offered value. */
 static bool supply_operand(run *r, frame *f, tr_term missing) {
-  if (!missing || r->cut || (!r->candidates.values && !r->candidate_at) || r->rules[f->rule].admission) return false;
+  if (!missing || r->cut || (!r->candidates.values && !enumerating(r)) || r->rules[f->rule].admission) return false;
   tr_term variable = missing_variable(r, f, missing);
   if (!variable) return false;
   r->undecided = true;
@@ -1388,7 +1408,7 @@ static bool forward(run *r, frame *f) {
   uint32_t names;
   if (!resolve_value(r, f->world, &output, &names))
     return !r->cut && supply_operand(r, f, output);
-  if ((r->candidate_at || r->candidates.values) && rule->check_parameters) {
+  if ((enumerating(r) || r->candidates.values) && rule->check_parameters) {
     for (uint32_t i = 0; i < rule->parameters; ++i) {
       tr_term value = f->locals[i];
       if (!resolve_value(r, f->world, &value, &names))
@@ -1565,7 +1585,7 @@ static void enter(run *r, frame *f) {
     bool matched = match_conclusion(r, f);
     bool pending = !matched && r->undecided && !r->cut;
     r->undecided |= earlier;
-    if (pending && (r->candidate_at || r->candidates.values)) offer_instances(r, f);
+    if (pending && (enumerating(r) || r->candidates.values)) offer_instances(r, f);
     if (matched && forward(r, f)) return;
   }
   frame_free(f);
@@ -1953,9 +1973,9 @@ tc_query_cursor *tc_query_open_under(const tr_state *frame, const tc_call_rule *
   return cursor;
 }
 
-bool tc_query_enumerate(tc_query_cursor *cursor, tr_term target, tc_candidate_at at, void *data) {
-  if (!cursor || !target || !at || cursor->status != TC_QUERY_PAUSED ||
-      cursor->root.now || cursor->root.candidate_at) return false;
+static bool attach_stream(tc_query_cursor *cursor, tr_term target, void *data) {
+  if (!cursor || !target || cursor->status != TC_QUERY_PAUSED ||
+      cursor->root.now || enumerating(&cursor->root)) return false;
   run *r = &cursor->root;
   uint32_t names;
   tr_ctx *ctx = tr_state_ctx(r->snapshot);
@@ -1964,8 +1984,20 @@ bool tc_query_enumerate(tc_query_cursor *cursor, tr_term target, tc_candidate_at
       names > scope.request->names ||
       !tr_term_visit_names(ctx, target, tr_names(r->snapshot), name_visible, &scope)) return false;
   r->target = target;
-  r->candidate_at = at;
   r->candidate_data = data;
+  return true;
+}
+
+bool tc_query_enumerate(tc_query_cursor *cursor, tr_term target, tc_candidate_at at, void *data) {
+  if (!at || !attach_stream(cursor, target, data)) return false;
+  cursor->root.candidate_at = at;
+  return true;
+}
+
+bool tc_query_enumerate_arguments(tc_query_cursor *cursor, tr_term target,
+                                  TcArgumentStream source, void *data) {
+  if (!source.domain || !source.at || !attach_stream(cursor, target, data)) return false;
+  cursor->root.arguments = source;
   return true;
 }
 

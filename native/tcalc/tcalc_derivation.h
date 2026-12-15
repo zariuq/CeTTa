@@ -73,13 +73,12 @@ typedef struct {
     bool ready, pending;
 } TcPremiseRound;
 
-/* A proof table owns one increasing stream of terms. Each suspension
- * sees its own prefix in its own scope. An empty choice means that
- * this index requires a binder unavailable at this site. */
+/* The ordinal of a term is independent of its use. A slot can be empty
+ * at one sort or scope and contribute to another, including as a child. */
 typedef struct TcTermSupply TcTermSupply;
 void tc_term_supply_free(TcTermSupply *supply);
 TcDecision tc_term_at(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
-                       size_t rank, TcTerm *value, uint64_t *remaining);
+                       size_t rank, TcTerm sort, bool contextual, TcTerm *value, uint64_t *remaining);
 TcDecision tc_term_prefix(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
                           TcOpenScope scope, TcTerm goal, TcTerm later,
                           size_t count, TcTerm **values, uint64_t *remaining);

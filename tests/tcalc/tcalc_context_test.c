@@ -1,4 +1,6 @@
 #include "tcalc_context.h"
+#include "tcalc_derivation.h"
+#include "tcalc_functional.h"
 #include "tcalc_collection.h"
 #include "tcalc_syntax.h"
 #include "tcalc_pool.h"
@@ -358,6 +360,96 @@ static void check_suggested_values(void) {
     tc_terms_free(terms);
 }
 
+/* A rank is an address. Asking for an incompatible sort must neither
+ * allocate that application nor remove its address from future uses. */
+static bool allocated(const TcTerms *terms, size_t start, TcTerm head, TcTerm first) {
+    for (size_t i = start; i < terms->nodes; ++i) {
+        TcTerm node = (TcTerm)i;
+        if (tc_kind(terms, node) == TC_EXPRESSION && tc_length(terms, node) >= 2 &&
+            tc_item(terms, node, 0) == head && tc_item(terms, node, 1) == first) return true;
+    }
+    return false;
+}
+
+static void check_dependent_generation(void) {
+    const char *text =
+        "(telescope A (result Point))\n"
+        "(telescope B (result Point))\n"
+        "(telescope Tag (Pi Point (x. (result (Tagged x)))))\n"
+        "(telescope Check (Pi Point (x. (Pi (Tagged x) (t. (result Fact))))))\n";
+    TcTerms *terms = tc_terms_new();
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &declarations, &error);
+    assert(program);
+    ProgramView view = tc_program_view(program);
+    TcTerm a = tc_symbol(terms, "A", 1), b = tc_symbol(terms, "B", 1);
+    TcTerm tag = tc_symbol(terms, "Tag", 3), check = tc_symbol(terms, "Check", 5);
+    TcTerm fact = tc_symbol(terms, "Fact", 4), point = tc_symbol(terms, "Point", 5);
+    const TcConstructor *op = tc_constructor(&view, check);
+    assert(op && op->dependent);
+    TcTerm first, after_a, after_b, unknown, missing = 0;
+    uint64_t work = 100000;
+    assert(tc_telescope_domain(terms, op->type, NULL, 0, &first, &work) == TC_DECIDED_ADMITTED);
+    assert(tc_telescope_domain(terms, op->type, &a, 1, &after_a, &work) == TC_DECIDED_ADMITTED);
+    assert(tc_telescope_domain(terms, op->type, &b, 1, &after_b, &work) == TC_DECIDED_ADMITTED);
+    assert(tc_telescope_domain(terms, op->type, &missing, 1, &unknown, &work) == TC_DECIDED_ADMITTED);
+    assert(first == point && after_a != after_b && !unknown);
+    TcTermSupply *bank = NULL;
+    TcTerm value;
+    size_t before = terms->nodes;
+    /* Ranks 0 and 1 are A and B. Rank 2 is a variable, rank 3 is Tag(A).
+     * Each round adds an index, Tag, Check, lambda and application. */
+    assert(tc_term_at(terms, &view, &bank, 3, after_b, false, &value, &work) == TC_DECIDED_DECLINED);
+    assert(!value && !allocated(terms, before, tag, a));
+    /* The tuple with ranks (1,3) has diagonal rank 11. Its second
+     * operand would need Tagged(B). The tuple at 10 has ranks (0,3). */
+    assert(tc_term_at(terms, &view, &bank, 4 + 5 * 11, fact, false, &value, &work) == TC_DECIDED_DECLINED);
+    assert(!value && !allocated(terms, before, tag, a) && !allocated(terms, before, check, b));
+    assert(tc_term_at(terms, &view, &bank, 4 + 5 * 10, fact, false, &value, &work) == TC_DECIDED_ADMITTED);
+    assert(allocated(terms, before, tag, a) && tc_item(terms, value, 0) == check);
+    assert(tc_formed_at(terms, &view, value, fact, &work) == TC_DECIDED_ADMITTED);
+    TcTerm child = tc_item(terms, value, 2);
+    assert(tc_term_at(terms, &view, &bank, 3, after_a, false, &value, &work) == TC_DECIDED_ADMITTED);
+    assert(value == child && tc_item(terms, child, 1) == a);
+    assert(tc_term_at(terms, &view, &bank, 3, after_b, false, &value, &work) == TC_DECIDED_DECLINED);
+    assert(!value);
+    /* A constant abstraction can produce a point when opened on a caller's name. */
+    assert(tc_term_at(terms, &view, &bank, 5, point, false, &value, &work) == TC_DECIDED_DECLINED);
+    assert(tc_term_at(terms, &view, &bank, 5, point, true, &value, &work) == TC_DECIDED_ADMITTED);
+    assert(tc_binder_tag(terms, value) == TC_BINDER_LAMBDA);
+
+    /* Forget the expected sort and independently check each closed
+     * expression. Every well-formed one must be at its original rank,
+     * regardless of the order in which the domains were requested. */
+    TcTermSupply *syntax = NULL;
+    TcTerm function = tc_expression(terms, (TcTerm[]){tc_symbol(terms, "Arrow", 5),point,point}, 3);
+    const TcTerm domains[] = {after_b, fact, point, after_a, function};
+    unsigned hits[5] = {0};
+    work = 1000000;
+    for (size_t rank = 0; rank < 128; ++rank) {
+        TcTerm raw;
+        TcDecision got = tc_term_at(terms, &view, &syntax, rank, 0, false, &raw, &work);
+        assert(got == TC_DECIDED_ADMITTED || got == TC_DECIDED_DECLINED);
+        for (size_t i = 0; i < sizeof(domains) / sizeof(*domains); ++i) {
+            TcDecision typed = tc_term_at(terms, &view, &bank, rank, domains[i], false, &value, &work);
+            assert(typed == TC_DECIDED_ADMITTED || typed == TC_DECIDED_DECLINED);
+            if (typed == TC_DECIDED_ADMITTED) assert(got == typed && value == raw);
+            if (got == TC_DECIDED_ADMITTED &&
+                tc_formed_at(terms, &view, raw, domains[i], &work) == TC_DECIDED_ADMITTED) {
+                ++hits[i];
+                assert(typed == TC_DECIDED_ADMITTED && value == raw);
+            }
+        }
+    }
+    for (size_t i = 0; i < sizeof(hits) / sizeof(*hits); ++i) assert(hits[i]);
+    tc_term_supply_free(syntax);
+    tc_term_supply_free(bank);
+    tc_judgments_free(declarations.judgments);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
 static void check_judgment_formation(void) {
     const char *text =
         "(telescope Zero (result Nat))\n"
@@ -581,7 +673,174 @@ static void check_residuals(void) {
     tr_ctx_free(ctx);
 }
 
+static TcTerm atom(TcTerms *terms, const char *name) {
+    return tc_symbol(terms, name, strlen(name));
+}
+
+/* One typed input has exactly the same observations through both front
+ * ends, including failure, work charged at each advance and evidence. */
+static void compare_readers(TcJudgments *declarations, TcProgram *program, TcJudgmentStore *host,
+                            size_t index, const TcJudgmentGoal *goal) {
+    const uint64_t limits[] = {1, 100000};
+    for (size_t i = 0; i < 2; i++) {
+        char *reports[2] = {NULL, NULL};
+        size_t used[2] = {0, 0}, turns[2] = {0, 0};
+        TcInterpretation how = {.budget = limits[i]};
+        for (size_t j = 0; j < 2; ++j) {
+            TcJudgmentRead *read = j ? tc_judgment_read_goal(declarations, program, &how, host, goal) :
+                                      tc_judgment_read_open(declarations, program, &how, host, index);
+            assert(read);
+            TcJudgmentReadStatus status;
+            do {
+                size_t work = 0;
+                status = tc_judgment_read_advance(read, 1, &work);
+                used[j] += work;
+                ++turns[j];
+            } while (status == TC_JUDGMENT_READ_PAUSED);
+            assert(status == TC_JUDGMENT_READ_FINISHED);
+            size_t width;
+            FILE *out = open_memstream(&reports[j], &width);
+            TcJudgmentResult result;
+            assert(out && tc_judgment_read_result(read, &result));
+            assert(!tc_judgment_write_answer(read, result.answers, out));
+            if (result.answers) assert(tc_judgment_write_answer(read, 0, out));
+            assert(tc_judgment_read_print(read, out) && fclose(out) == 0);
+            tc_judgment_read_close(read);
+        }
+        assert(used[0] == used[1] && turns[0] == turns[1] && !strcmp(reports[0], reports[1]));
+        free(reports[0]);
+        free(reports[1]);
+    }
+}
+
+static void check_goal_vectors(void) {
+    const char *text =
+        "(native-binder lam)\n"
+        "(telescope Zero (result Nat)) (telescope One (result Nat))\n"
+        "(telescope Tag (Pi Nat (n. (result (Tagged n)))))\n"
+        "(mode has (in 1) (out 0) (telescope (Pi Nat (n. (Pi (Tagged n) (x. (result Claim)))))))\n"
+        "(infer hit --- (has Zero (Tag Zero)))\n"
+        "(derive (has Zero (Tag Zero)) (shared))\n"
+        "(derive (has Zero (Tag One)) (shared))\n"
+        "(mode id (in $arg) (out $result)) (infer returns --- (id $x $x))\n"
+        "(derive (id (lam ^0) (lam ^0)) (shared))\n"
+        "(derive (id (lam (lam ^1)) (lam (lam ^0))) (shared))\n"
+        "(derive (id One One) (suggest One Zero))\n";
+    TcTerms *terms = tc_terms_new();
+    TcDeclarations d;
+    TcSyntaxError err = {0};
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &d, &err);
+    if (!program) fprintf(stderr, "%zu %s\n", err.line, err.message);
+    assert(program && d.judgments);
+    ReadSource source = {0};
+    TcJudgmentStore host = {
+        .ops = {.store = &source, .import = read_import}, .size = read_size, .revision = read_revision};
+    TcTerm zero = atom(terms, "Zero"), one = atom(terms, "One");
+    TcTerm tag[2] = {atom(terms, "Tag"), zero};
+    TcTerm args[2] = {zero, tc_expression(terms, tag, 2)};
+    TcJudgmentGoal goal = {.name = "has", .count = 2, .arguments = args, .shared = true};
+    compare_readers(d.judgments, program, &host, 0, &goal);
+    tag[1] = one;
+    args[1] = tc_expression(terms, tag, 2);
+    compare_readers(d.judgments, program, &host, 1, &goal);
+
+    TcTerm i = tc_integer(terms, 0), j = tc_integer(terms, 1);
+    TcTerm x = tc_binding_form(terms, TC_BINDER_INDEX, &i, 1);
+    TcTerm y = tc_binding_form(terms, TC_BINDER_INDEX, &j, 1);
+    TcTerm xx = tc_binding_form(terms, TC_BINDER_LAMBDA, &x, 1);
+    TcTerm xy = tc_binding_form(terms, TC_BINDER_LAMBDA, &y, 1);
+    goal.name = "id";
+    args[0] = args[1] = xx;
+    compare_readers(d.judgments, program, &host, 2, &goal);
+    args[0] = tc_binding_form(terms, TC_BINDER_LAMBDA, &xy, 1);
+    args[1] = tc_binding_form(terms, TC_BINDER_LAMBDA, &xx, 1);
+    compare_readers(d.judgments, program, &host, 3, &goal);
+    args[0] = args[1] = one;
+    goal.shared = false;
+    goal.suggested = (TcTerm[]){one,zero};
+    goal.suggestions = 2;
+    compare_readers(d.judgments, program, &host, 4, &goal);
+
+    TcInterpretation how = {.budget = 100000};
+    goal.suggested = &x;
+    goal.suggestions = 1;
+    assert(!tc_judgment_read_goal(d.judgments, program, &how, &host, &goal));
+    goal.suggestions = 0;
+    args[0] = x;
+    assert(!tc_judgment_read_goal(d.judgments, program, &how, &host, &goal));
+    args[0] = tc_local(terms, 0);
+    assert(!tc_judgment_read_goal(d.judgments, program, &how, &host, &goal));
+    args[0] = one;
+    goal.count = 1;
+    assert(!tc_judgment_read_goal(d.judgments, program, &how, &host, &goal));
+    goal.count = 2;
+    goal.name = "undeclared";
+    assert(!tc_judgment_read_goal(d.judgments, program, &how, &host, &goal));
+    tc_judgments_free(d.judgments);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
+static void check_functional_calls(void) {
+    const char *programs[] = {
+        "(result-sort root T) (result-sort choose T) (result-sort A T) (result-sort B T) (result-sort C T)\n"
+        "(rewrite base (at T (choose) ~> (A)))\n"
+        "(rewrite a (at T (root) ~> (B) (when (step T (choose) (A)) (step T (choose) (A)))))\n"
+        "(rewrite b (at T (root) ~> (C) (when (step T (choose) (B)))))\n"
+        "(successors T (root))",
+        "(result-sort root T) (result-sort A T) (result-sort B T)\n"
+        "(rewrite a (at T (root) ~> (A))) (rewrite b (at T (root) ~> (B))) (successors T (root))",
+        "(native-binder lam)\n"
+        "(telescope A (result T)) (telescope Open (Pi (Arrow T T) (f. (Pi T (x. (result T))))))\n"
+        "(rewrite Open (at T (Open (x. (@apply $f x)) $a) ~> (@apply $f $a)))\n"
+        "(successors T (Open (x. x) (A)))",
+        "(result-sort root T) (result-sort A T)\n"
+        "(rewrite loop (at T (root) ~> (A) (when (step T (root) (A)))))\n"
+        "(rewrite base (at T (root) ~> (A))) (successors T (root))"
+    };
+    for (size_t i = 0; i < sizeof(programs)/sizeof(*programs); ++i) {
+        TcTerms *t = tc_terms_new();
+        TcDeclarations d;
+        TcSyntaxError err = {0};
+        TcProgram *p = tc_read_program(t, programs[i], strlen(programs[i]), &d, &err);
+        assert(p);
+        ProgramView view = tc_program_view(p);
+        TcInterpretation how = {.budget = 100000};
+        uint64_t remaining = how.budget;
+        TcFunctional *plan = tc_functional_prepare(t, p);
+        assert(plan);
+        TcCheckedCall answer = tc_functional_call(plan, &how, NULL, 0, d.goal.sort, d.goal.source, &remaining);
+        if (i == 1) {
+            assert(answer.status == TC_CALL_AMBIGUOUS && !answer.value && !answer.claim);
+        } else {
+            assert(answer.status == TC_CALL_CHECKED && answer.searched == (i >= 2));
+            if (i == 0) assert(answer.hits == 2);
+            TcProofCursor *cursor = NULL;
+            remaining = how.budget;
+            assert(tc_proof_cursor_open(t, &view, &how, d.goal, (TcOpenScope){0}, &remaining,
+                                        &cursor) == TC_DECIDED_ADMITTED);
+            TcProofAnswer expected;
+            do { expected = tc_proof_cursor_next(cursor, &remaining); } while (!expected.value && expected.more);
+            assert(expected.value == answer.value && expected.claim == answer.claim);
+            tc_proof_cursor_free(cursor);
+            TcGoal changed = {0};
+            assert(tc_decode_proof_goal(t, answer.claim, &changed));
+            changed.target = d.goal.source;
+            TcTerm forged = tc_close_proof_claim(t, changed, (TcOpenScope){0}, changed.witness);
+            assert(tc_check_proof_claim(t, &view, &how, forged, &remaining, NULL, false) == TC_DECIDED_DECLINED);
+        }
+        remaining = 1;
+        answer = tc_functional_call(plan, &how, NULL, 0, d.goal.sort, d.goal.source, &remaining);
+        assert(answer.status == TC_CALL_UNFINISHED && !answer.claim && !answer.value);
+        tc_functional_free(plan);
+        tc_program_free(p);
+        tc_terms_free(t);
+    }
+}
+
 int main(void) {
+    check_goal_vectors();
+    check_functional_calls();
     check_projection_lifetime();
     check_scoped_verdicts();
     check_residuals();
@@ -590,6 +849,7 @@ int main(void) {
     check_suggested_values();
     check_judgment_slice_with_lemma();
     check_judgment_formation();
+    check_dependent_generation();
     check_judgment_slices();
     const char *source =
         "(native-binder lam)\n"
@@ -747,6 +1007,10 @@ int main(void) {
     check_refused(
         "(collection (HashSet Proc) set (sort (HashSet Proc)))\n"
         "(collection Par bag flatten (unit Zero) (rest (HashSet Proc)) (sort Proc))\n",
+        "a plain remainder carrier of the same kind");
+    check_refused(
+        "(collection Par bag (rest (HashSet Proc)) (sort Proc))\n"
+        "(equation Agree (at Proc (A) = (B)))\n",
         "a plain remainder carrier of the same kind");
     check_collection(
         "(result-sort GuardLeaf Guard)\n"

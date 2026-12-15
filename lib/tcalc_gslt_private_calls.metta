@@ -118,7 +118,7 @@
       (if (== $successors ()) (LCons $id $terminals) $terminals))))
 (= (word:must-verdict $origin $rows $dag $work)
    (let ($edges $goals $terminals) (word:must-inventory (gslt:tuple-list $rows))
-     (case (gslt:obs-must-groups-fail (LCons $goals LNil) $edges $origin =>* $terminals)
+     (case (gslt:obs-must-groups-fail (LCons $goals LNil) $edges (LCons $origin LNil) =>* $terminals)
        ((none (JsonArray ("yes" $work)))
         ((some $witness)
          (let $reason (if (gslt:member $witness $terminals) "terminal" "cycle")

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The ordinary syntax and the proof reader agree on lexical variable owners."""
 
+from itertools import permutations
 import subprocess
 import sys
 
@@ -77,6 +78,30 @@ def collections(binary):
     assert outcomes(binary, cut) == [
         '(outcome ("Abs" (z. z)) ("Par" ("Abs" (k. k)) ("Done" ("Abs" (q. q)) ("Abs" (w. w)))))'
     ]
+
+    # Equal occurrences retain their own binder names, including
+    # singleton views, selected subgroups and an explicit remainder.
+    parallel = base + """(result-sort "Zero" "T")
+(collection "Par" bag (rest (HashBag "T")) flatten (unit "Zero") (sort "T"))
+(result-sort "Out" "T")
+(congruence "Out" 0 "T")
+(result-sort "Keep" "T")
+(congruence "Keep" 0 "T")
+"""
+    split = parallel + """(congruence "Keep" 1 (HashBag "T"))
+(rewrite "Cut" (at "T" ("Par" ("Out" $v) (@rest $r)) ~> ("Keep" $v $r)))
+"""
+    group = parallel + """(congruence "Keep" 1 "T")
+(rewrite "Gather" (at "T" ("Par" $a ("Out" $b)) ~> ("Keep" $a $b)))
+"""
+    q, r, s = (f'("Abs" ({x}. {x}))' for x in "qrs")
+    send = f'("Out" {r})'
+    assert outcomes(binary, split + send) == [f'(outcome ("Keep" {r} ((HashBag "T"))))']
+    for parts in permutations((q, send, s)):
+        payload = '("Par" ' + " ".join(parts) + ')'
+        rest = " ".join(x for x in parts if x != send)
+        assert outcomes(binary, split + payload) == [f'(outcome ("Keep" {r} ((HashBag "T") {rest})))']
+        assert outcomes(binary, group + payload) == [f'(outcome ("Keep" ("Par" {rest}) {r}))']
 
     # Conversion must pass the selected occurrence through every hop.
     laws = base + """(result-sort "C" "T")

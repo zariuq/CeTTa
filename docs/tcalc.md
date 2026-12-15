@@ -420,9 +420,17 @@ coordinate for arity. Abstraction binds indices and the remaining
 indices refer to the caller's names. A name local to the premise is
 unavailable as a new argument of its caller.
 
-Every proposed instance must pass the ordinary formation and proof
-checks. A closed cycle with no possible starting rule cannot supply
-a finite proof. A miss at a finite prefix of an open family reports
+At a typed inference parameter the earlier arguments instantiate the
+next domain. For instance, after choosing `B` in the telescope
+`(x : Point) (t : Tagged x)`, the second argument has type `Tagged B`.
+The generator can skip `Tag(A)` before building it. The skipped rank
+keeps its address and can still supply an operand at another type.
+A function can abstract over incoming names. Its use in that scope
+remains available even when the expected result is a data value.
+
+The interpreter checks unresolved dependencies when their missing
+arguments become available. A closed cycle with no possible starting
+rule cannot supply a finite proof. A miss at a finite prefix of an open family reports
 `unfinished`. Replay checks the actual endpoints of the children
 without running the input search again.
 
@@ -1675,9 +1683,33 @@ and checks that zero fuel has a distinct diagnosis.
 The ten negative source files must reach their expected Lean diagnostics.
 Four ill-typed declarations are also submitted directly to both kernels.
 
+Run `make test-lean-authored-nested` with the Lean toolchain selected
+by the adjoining MeTTapedia project. The test exports four families
+from Lean, including mutual recursion, a composition of four containers
+and a shared parameter. It compares all 25 public records with the Lean
+specification and checks six theorems using the resulting recursors.
+With the new computation rules withheld, each theorem must fail.
+
+The reader obtains the temporary mutual declaration from the source
+telescopes and previously installed families. Each application of an
+earlier family to new types determines a specialization. The ordinary
+checker admits that mutual declaration before the reader restores the
+public names. During the check of the public types and both sides of
+each computation rule, conversion uses only earlier equations.
+
+The order of serialized records may vary. Each family's list of
+constructors fixes the order of its branches. An extra motive, a
+missing recursor or a changed computation rule fails the comparison.
+If only the derived index count, auxiliary count or recursion flags
+differ, the reader reports `accepted` with
+`recomputed-inductive-metadata`. Subsequent declarations see the
+computed values. In the Python driver, `records_match` distinguishes
+an exact match from a correction and is undefined for incomplete or
+refused inputs.
+
 The strict run takes a second route through the polymorphic identity
 and its theorem. `metta/gslt/examples/CheckedCalls.module` imports the
-1,522 kernel rewrites and adds 14 rules. These assemble typed judgments
+1,535 kernel rewrites and adds 25 rules. These assemble typed judgments
 from checked computations. A conversion names its source type, a cut
 names the intermediate expression, and an abstraction checks its body in
 the extended context. A beta proof instantiates both the body and its
@@ -1685,6 +1717,24 @@ type at the checked argument. The `judge.safe` rules check the declaration name,
 universe bounds, type and value before admitting a safe definition or a
 theorem. Both declarations return to stock Lean. Replaying a receipt
 after the name is already present fails.
+
+The streaming reader in `lib/lean_gslt.metta` uses that same presentation
+through `metta/gslt/examples/LeanLiteralClaims.module`. Its eight further
+rules are generated from Lean's `NatOp.claims`. The reader proposes a
+family when it sees a binary application such as `Nat.add` with a
+numeral in each operand. Either operand can wrap the numeral in a term.
+A separate zero elsewhere in the declaration incurs no such check.
+In the already admitted prefix both the type and the defining equations must
+check with arithmetic disabled. The resulting evidence licenses the
+operation on literals in later declarations. When the evidence is missing,
+ordinary conversion remains available within the remaining work allowance.
+
+For example, a definition `Nat.add x y := x` has the expected type but
+fails the successor equation. Its application to 1 and 1 still reduces
+to 1. Two literals compare by value. Comparison with a constructor can
+expand a literal. The reader imports natural numbers as binary terms and
+text as sequences of Unicode scalar values. Run `make test-lean-authored`
+to check these distinctions on a fresh declaration history.
 
 Use `--curriculum` for the separate inventory of 107 declarations across
 16 Lean chapters, or `--chapter 03` for one chapter. Anonymous examples
@@ -1765,12 +1815,19 @@ For the eight example documents, `--reader FILE` adds a comparison against
 `mg-sexprinfo`, including all emitted proof terms and dependency events.
 This comparison runs automatically when the local reader is built.
 
-The direct lowering uses the same sorted presentation as
-`(gslt:read-module-in by-sort PATH THEORY LIBRARY)`. This reading distinguishes
-collection carriers at their declared sorts. A rewrite's authored context is
-extended and checked at each candidate formation. To render a source object for the
-resulting program, use `(gslt:transform-object-at LANGUAGE TYPE FREE-TYPES PATTERN)` on the
-pattern read in that same language. An empty `FREE-TYPES` list is `LNil`.
+Direct compilation, theory maps and transitions between stages all use
+`gslt:read-presentation`. It reads the sort parameters of the selected
+theory, assigns distinct names to repeated rule labels and resolves
+binder occurrences. A written constructor fixes the collection operation
+even when another operation has the same result and element sorts.
+An unqualified literal retains its legal readings at each use.
+
+Use `(gslt:read-module-in by-sort PATH THEORY LIBRARY)` to inspect the
+presentation and `(gslt:transform-object-at LANGUAGE TYPE FREE-TYPES PATTERN)`
+to render an object at an expected type. An empty `FREE-TYPES` list is
+`LNil`. A parameter declared with a binding telescope opens its arguments
+in declaration order. A field of ordinary function type can receive
+a function value directly.
 
 A proof presentation can also declare `Judgments` and `Inferences`, as in
 `tests/tcalc/logical_framework/dependent.module`. The compiler emits one
@@ -1800,6 +1857,11 @@ their origins. The returned route contains both compiled presentations and
 the declared changes. Use `(gslt:transport-transform-proof ROUTE CLAIM PROFILE)`
 with a witnessed `prove` claim in the source theory. It replays the source
 claim, maps its sorts, terms and places, and replays the image in the target.
+
+A sort and a constructor can share a spelling. The code of the sort
+follows the original declaration through an extension, even if a new
+constructor takes its old display name. Proof transport follows that
+same change under binders and inside premises.
 
 Named constructor replacements may reorder ports. A bag or set can also
 change its canonical order after relabelling. The route carries selected
@@ -2069,9 +2131,92 @@ reconstructs the selected map, all routes and the receiving context.
 It replays the proof at the requested conclusion. A miss at finite
 work leaves the question open as `(not-yet NEXT)`.
 
+To carry a particular derivation through a further map, use
+
+```lisp
+(gslt:transport-transform-family LISTING QUESTION RECEIPT NEXT LIBRARY WORK)
+```
+
+Here `NEXT` is a map out of the receiving diagram. The caller supplies
+the original question and listing. The operation checks the old receipt
+against them and follows the leg at the stage that witnessed the proof.
+The original rank, representative choices and depth stay fixed. A
+successful result is a receipt for `(postcompose LISTING NEXT)` and
+the transported question. An explicit `into` assignment can change the
+question. Its source names, source sorts and claim stay at the original
+stage. Its receiving telescope and assigned terms follow the map. For
+example, `(assign @0 "Even" ("Twice" @4))` becomes
+`(assign @0 "Even" ("Step" ("Step" @4)))` when `@4` moves from
+`Even` to `Nat` and `Twice` is interpreted by two applications of
+`Step`. The receiving program checks the new assignment and proof.
+
+This works for paths, judgments and sequents, including repeated uses of
+a hypothesis under a binder. A `together` request carries the whole tuple
+along the same map. For `observe declared`, a step needs a single step as
+its image. A two-step path can answer a reachability question while
+leaving the step question at `(TransportPending proper-step-image ...)`.
+An ordinary map also leaves the transport of compatible positions,
+coverage or behavioral comparisons open when it lacks the corresponding
+evidence. The result says nothing about whether an independent search
+could find another proof.
+
+A member citation follows the mapped element to its receiving position.
+Mapping two elements to the same set member leaves one position and one
+citation for a premise quantified over the set. A bag retains both
+occurrences. A selected proof can depend on the order in which the source
+elements were presented. Only evidence invariant under this choice can
+be interpreted as a property of the set.
+
 See `tests/tcalc/check_presented_diagrams.py` for two independent
-origins, derived operations, repeated premises and changing indexed
-families.
+origins, derived operations and changing indexed families,
+`tests/tcalc/check_ind_maps.py` for the transport of proofs and
+`tests/tcalc/guarded_images.module` for collection citations.
+
+### Following occurrences of a proof
+
+Two steps can start and finish at the same points yet use different
+rules. Even two copies of the same proof can occupy different positions.
+Import `lib/tcalc_gslt_event_maps.metta` to follow those positions.
+
+```lisp
+(gslt:check-transform-event-cone DIAGRAM TABLES ACTIONS LIBRARY WORK)
+(gslt:check-transform-event-map MAP TABLES ACTIONS LEGS LIBRARY WORK)
+```
+
+In `(tables (at STAGE PROOF ...) ...)` each proof is a typed one-step
+receipt, possibly under `scope`. The table order numbers occurrences
+from zero. An entry `(at 0 1 1 0)` in `(actions ...)` says that generator
+zero sends the first two occurrences to slot one and the third to slot
+zero. Each image must replay as the proof at that slot. Parallel paths
+must agree on positions where a path equation is declared. They may
+disagree earlier and agree after a further arrow.
+
+For a map, supply the receiving table as well as the source tables.
+`(legs (at STAGE INDEX ...) ...)` gives the images at the common receiving
+stage in source vertex order. The action along a generator followed by
+its receiving leg must agree with the direct leg. This checks the
+chosen representative, including a composite of maps.
+
+To find a stage where several observations agree, let `LISTING` at a
+natural number return `none`, `(some (events DIAGRAM TABLES ACTIONS))`
+or `(some (events MAP TABLES ACTIONS LEGS))`. For example, these questions
+ask about different observations of the same pair of occurrences.
+
+```lisp
+(together (coincide (source A 0) (source A 1))
+          (coincide (target A 0) (target A 1)))
+(together (coincide (at A 0) (at A 1)))
+
+(gslt:search-transform-events LISTING QUESTIONS LIBRARY (rounds FIRST LAST UNIT))
+(gslt:check-transform-events LISTING QUESTIONS RECEIPT LIBRARY WORK)
+```
+
+The first question compares both typed endpoints up to binder names.
+The second requires a common slot. The receiver checks the listed
+presentation and recomputes the positions. A finite table accounts
+for its supplied occurrences. A `not-yet` reply leaves open what a later
+probe might witness. See `tests/tcalc/check_event_maps.py` for executable
+examples with binders, replacements and a change of index diagram.
 
 ### Proving absence at a stage
 
@@ -2159,6 +2304,85 @@ See `tests/tcalc/check_diagram_separation.py` for the cyclic and
 identifying maps. Mettapedia's `scripts/CheckDiagramSeparation.lean`
 reads the actual declaration tree and checks certificates in both
 directions with CeTTa.
+
+### Modal queries on a typed point
+
+Ask about the actual outgoing transitions of a module. This example
+uses the same rules for two questions. Run the expressions in CeTTa's
+PeTTa mode from the checkout.
+
+```lisp
+!(import! &self "lib/tcalc_gslt_modal.metta")
+(= (start) (at (stage "tests/tcalc/modules/must/Search.module" "Search") "Goal" ("Start")))
+!(gslt:observe-transform-modal declared (start) (dia (is (point "Goal" ("Answer")))) LNil 1000)
+!(gslt:observe-transform-modal declared (start) (box (is (point "Goal" ("Answer")))) LNil 1000)
+```
+
+The first answer is `yes`. Its witness takes `AnswerOnce` to `Answer`.
+The second answer is `no`. Its counterexample takes `Wait` to `Spin`.
+
+```text
+             AnswerOnce, AnswerAgain
+      Start -------------------------> Answer
+        |
+        | Wait
+        v
+       Spin
+```
+
+`(dia F)` asks whether some successor satisfies `F`. `(box F)` asks
+whether all successors do. The latter is true at a terminal point.
+It has the outgoing direction of `lts:box`. The right adjoint of the
+forward diamond quantifies over predecessors. Eventual success on all
+maximal runs is a separate question, illustrated by `tcalc:cek-must`
+in section 12.
+
+Combine formulas with `top`, `bot`, `(not F)`, `(and F G)` and
+`(or F G)`. The test `(is (point SORT TERM))` compares formed points of
+the same sort using conversion. A step can change the sort. Choose
+`declared` for the module's contexts or `compatible` for all compatible
+positions. The allowance applies to each native call.
+
+A decisive answer has the form `(modal yes QUESTION EVIDENCE)` or
+`(modal no QUESTION EVIDENCE)`. Supply the whole answer as `RECEIPT`
+to `(gslt:check-transform-modal FRAMES ENDPOINT FORMULA RECEIPT LIBRARY WORK)`.
+Replay checks the named transition or counterexample. A coverage claim
+requires a complete outgoing enumeration and evidence for each target.
+Different derivations can reach the same typed target. Use `derivations`
+to count proofs. A partial enumeration can already witness possibility
+or refute a universal. When the evidence does not settle the question
+the result is `(modal pending REASON DETAIL)`. Malformed inputs and
+invalid receipts return `gslt:refused`.
+
+### Moving a modal answer to another language
+
+Run `./cetta examples/tcalc_modal_growth.metta` to see what happens
+to the bud when spring adds a second rule. The original `Grow` witness
+still works. A proof that every successor is different from `Flower`
+misses the new `Bloom` branch. So does the old proof of `(box top)`.
+Checking the two questions again at the new stage gives `no` for the
+first and `yes` for the second.
+
+Import `lib/tcalc_gslt_modal_maps.metta` and supply the source query
+and its receipt together with a route such as `(via (grow "Spring"))`.
+
+```lisp
+(gslt:transport-transform-modal ROUTE FRAMES ENDPOINT FORMULA RECEIPT LIBRARY WORK)
+```
+
+The result is a modal answer for the mapped question. Replay it with
+`gslt:check-transform-modal` using the receiving endpoint and formula.
+The map acts on the entire question, including literals in unchosen
+branches. A diamond witness or box counterexample needs an image with
+exactly one proper step. Path images with zero or several steps leave
+that question open. A negative comparison is checked again because
+the map can identify the two points.
+
+Where the source relied on complete coverage, the receiver checks
+every outgoing target at the corresponding point. Images that coincide
+need only one row. An additional move elsewhere in the language
+does not invalidate the proof. A pending transfer leaves the receiving
+answer open. A changed source receipt is refused.
 
 ### Comparing behavior
 
@@ -2448,6 +2672,43 @@ decide an unknown, so a pattern that builds a name would unify with it. ρ with 
 `rho_new_undisclosed`): an observer listening on `@0` never receives what is sent on the new name,
 and does receive what is sent on `@0`; sent as `*n` on `@0`, the name reaches a receiver as `@(*n)`,
 which is `n` by `QuoteDrop`, and COMM fires on it; without that disclosure it does not.
+
+### Adding a language
+
+Start with two programs the language must distinguish. For instance,
+`tests/tcalc/collection_alternatives.module` gives `Group` and `More` the
+same argument sort and result sort. A rule for `Group` can mark its bag.
+The same bag under `More` cannot be marked. The unnamed rule `Select`
+admits both readings. `UseBoth` needs one of each in the same derivation.
+This tests that naming a constructor, omitting a name and choosing a
+different constructor at the next call have their intended meanings.
+
+Choose the declarations for each distinction the language makes. A
+single module can use several rows of this table.
+
+| What the author specifies | What the implementation must preserve | Example under `tests/tcalc/` |
+| --- | --- | --- |
+| Names, binding and notation | Renaming a bound variable keeps its references. A declared operator retains its identity. | `application_roles.module` |
+| Operations and reductions | Every legal contraction stays available in every declared context. Distinct derivations can have the same answer. | `collection_alternatives.module` |
+| Indexed arguments | Earlier arguments determine the types of later ones. An index used in two places gets one consistent reading. | `judgment_telescopes.module` |
+| Inference and local hypotheses | Shared unknowns agree across premises. A local assumption is available exactly in its scope. | `judgment_search.module` |
+| Extensions and interpretations | A transported proof follows the declared operations and rule occurrences. New rules can enable new answers. | `indexed_carriers.module` |
+
+For example, the judgment `view` asks for a value `v : TagValue n` and
+a certificate of `Certificate n v`. The interpreter can use `n` to
+choose candidates for `v`, then use both to choose the certificate.
+Certifying `Tag(n)` does not certify `OtherTag(n)`. When formation
+depends on a computation still to be performed, keep that obligation
+open. A bound on search says how far the interpreter looked.
+
+State the observation when adding control. A step filter selects legal
+steps. If it preserves normal forms, it always leaves some move at a
+reducible term. It can still keep just a loop and lose the exit.
+A controller can have its own states and ordering, as in section 12.
+Specify which answers it must find. A separately implemented proposal
+can be checked against the declared rules. Such a check gives soundness
+for that answer. Completeness and conclusions from absence each need
+their own justification.
 
 ### Reading a module
 

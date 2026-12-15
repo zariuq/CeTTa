@@ -43,8 +43,10 @@
 (= (gslt:abstract-scope $names $depth $term)
    (gslt:abstract-scope-in $names (gslt:length $names) LNil $depth $term))
 
+; A derived operator may have introduced a beta redex even with
+; no local names to replace. Instantiate it in the same binder engine.
 (= (gslt:instantiate-scope $bindings $term $profile)
-   (if (== $bindings LNil) (Ok $term)
+   (if (== $bindings LNil) (gslt:normalize-equation-term $term 0 $profile)
        (let* (($names (gslt:scope-keys $bindings))
               ($body (gslt:abstract-scope $names 0 $term))
               ($function (gslt:proof-lambdas $body (gslt:length $names))))
@@ -682,16 +684,24 @@
           ($base (+ (+ $site 1) (gslt:length $definitions))))
      (ProofWithBodies $definitions (gslt:resolve-application-sites $base $nodes) $root)))
 
+; Source and target share the outer telescope. Fresh names introduced by
+; an image start above every caller binding, including sparse indices.
+(= (gslt:compose-in-context (ProofMap $syntax $rules $proofs $boundary $calculus)
+     (SourceDerivation $nodes $steps $edges $computations $definitions) $ambient $profile)
+   (let $start (gslt:fresh-above (gslt:proof-bound-names $ambient) 0)
+     (case (gslt:compose-proof (ProofMap $syntax $rules $proofs $boundary $calculus)
+              (SourceDerivation $nodes $steps $edges $computations $definitions)
+              (SourceAt (gslt:length $nodes) LNil LNil) $ambient (ProofBoard LNil 0 $start LNil LNil) $profile)
+       (((Built (ProofBoard $board $count $next $cache $bodies) $root)
+         (gslt:close-proof-board $calculus $bodies (gslt:reverse $board) $root))
+        ($other $other)))))
+
 (= (gslt:compose-source-proof (ProofMap $syntax $rules $proofs $boundary $calculus)
      (SourceDerivation $nodes $steps $edges $computations $definitions) $profile)
    (case (gslt:map-source-inferences $syntax $rules $proofs $nodes $steps 1 LNil LNil 0 $profile)
      (((TransportPending $phase $node)
        (if (or (== $phase source-premise) (== $phase scoped-image))
-           (case (gslt:compose-proof (ProofMap $syntax $rules $proofs $boundary $calculus)
-                    (SourceDerivation $nodes $steps $edges $computations $definitions)
-                    (SourceAt (gslt:length $nodes) LNil LNil) LNil (ProofBoard LNil 0 0 LNil LNil) $profile)
-             (((Built (ProofBoard $board $count $next $cache $bodies) $root)
-               (gslt:close-proof-board $calculus $bodies (gslt:reverse $board) $root))
-              ($other $other)))
+           (gslt:compose-in-context (ProofMap $syntax $rules $proofs $boundary $calculus)
+             (SourceDerivation $nodes $steps $edges $computations $definitions) LNil $profile)
            (TransportPending $phase $node)))
       ($other $other))))

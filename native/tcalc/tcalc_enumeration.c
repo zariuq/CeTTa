@@ -22,8 +22,18 @@ typedef struct {
     bool variadic;
 } Operation;
 
+/* A rank names a constructor and earlier ranks. Keep the description
+ * even if its first use asks for a different sort. No object term is
+ * interned until a caller needs it. */
+typedef struct {
+    uint64_t tuple;
+    TcTerm head, value;
+    uint32_t arity;
+    enum { CONSTRUCT, INDEX, BLOCK } form;
+} Slot;
+
 struct TcTermSupply {
-    TcTerm *term;
+    Slot *slot;
     size_t count, capacity;
     Operation *operation;
     size_t operations, slots, next;
@@ -34,21 +44,20 @@ struct TcTermSupply {
 void tc_term_supply_free(TcTermSupply *bank) {
     if (!bank) return;
     free(bank->operation);
-    free(bank->term);
+    free(bank->slot);
     free(bank);
 }
 
-static bool append(TcTermSupply *bank, TcTerm term) {
-    if (!term) return false;
+static bool append(TcTermSupply *bank, Slot item) {
     if (bank->count == bank->capacity) {
-        if (bank->capacity > SIZE_MAX / 2 / sizeof(TcTerm)) return false;
+        if (bank->capacity > SIZE_MAX / 2 / sizeof(Slot)) return false;
         size_t size = bank->capacity ? 2 * bank->capacity : 16;
-        TcTerm *p = realloc(bank->term, size * sizeof(*p));
+        Slot *p = realloc(bank->slot, size * sizeof(*p));
         if (!p) return false;
-        bank->term = p;
+        bank->slot = p;
         bank->capacity = size;
     }
-    bank->term[bank->count++] = term;
+    bank->slot[bank->count++] = item;
     return true;
 }
 
@@ -95,8 +104,9 @@ static TcDecision signature(TcTerms *terms, const ProgramView *program, TcTermSu
             /* The query projection sends a symbol and the application
              * of that symbol to zero arguments to the same constant.
              * The native term algebra can still distinguish the two. */
-            if (!append(bank, tc_expression(terms, &c.head, 1))) return TC_DECIDED_NO_MEMORY;
-            if ((!bank->projected || tc_kind(terms, c.head) != TC_SYMBOL) && !append(bank, c.head))
+            if (!append(bank, (Slot){.head = c.head})) return TC_DECIDED_NO_MEMORY;
+            if ((!bank->projected || tc_kind(terms, c.head) != TC_SYMBOL) &&
+                !append(bank, (Slot){.head = c.head, .value = c.head}))
                 return TC_DECIDED_NO_MEMORY;
         }
     }
@@ -120,50 +130,191 @@ static TcDecision signature(TcTerms *terms, const ProgramView *program, TcTermSu
     return TC_DECIDED_ADMITTED;
 }
 
-static TcDecision extend(TcTerms *terms, TcTermSupply *bank, uint64_t *remaining) {
+static TcDecision extend(TcTermSupply *bank, uint64_t *remaining) {
     if (!*remaining || bank->next > UINT32_MAX) return TC_DECIDED_INTERRUPTED;
     --*remaining;
-    TcTerm index = tc_integer(terms, (int64_t)bank->next);
-    if (!index || !append(bank, tc_binding_form(terms, TC_BINDER_INDEX, &index, 1)))
-        return TC_DECIDED_NO_MEMORY;
+    if (!append(bank, (Slot){.form = INDEX, .tuple = bank->next})) return TC_DECIDED_NO_MEMORY;
     for (size_t i = 0; i < bank->operations; ++i) {
         Operation op = bank->operation[i];
-        uint64_t index_tuple = bank->next;
+        uint64_t tuple = bank->next;
         uint64_t arity = op.arity;
-        if (op.variadic) arity += tc_split_rank(&index_tuple);
-        if (!arity && index_tuple) continue;
+        if (op.variadic) arity += tc_split_rank(&tuple);
+        if (!arity && tuple) continue;
         if (arity >= UINT32_MAX || arity >= *remaining || arity >= SIZE_MAX / sizeof(TcTerm)) {
             *remaining = 0;
             return TC_DECIDED_INTERRUPTED;
         }
         *remaining -= arity + 1;
-        TcTerm local[8];
-        TcTerm *fields = arity < 8 ? local : malloc((arity + 1) * sizeof(*fields));
-        if (!fields) return TC_DECIDED_NO_MEMORY;
-        fields[0] = op.head;
-        for (uint32_t j = 1; j <= arity; ++j) {
-            uint64_t at = j == arity ? index_tuple : tc_split_rank(&index_tuple);
-            fields[j] = bank->term[at];
-        }
-        TcTerm result = tc_expression(terms, fields, (uint32_t)arity + 1);
-        if (fields != local) free(fields);
-        if (!append(bank, result)) return TC_DECIDED_NO_MEMORY;
+        if (!append(bank, (Slot){.tuple = tuple, .head = op.head, .arity = (uint32_t)arity}))
+            return TC_DECIDED_NO_MEMORY;
     }
     if (bank->block) {
         uint64_t at = bank->next;
         uint64_t n = tc_split_rank(&at);
         if (n >= *remaining) { *remaining = 0; return TC_DECIDED_INTERRUPTED; }
         *remaining -= n + 1;
-        TcTerm fields[] = {bank->block, tc_integer(terms, (int64_t)n), bank->term[at]};
-        if (!fields[1]) return TC_DECIDED_NO_MEMORY;
-        for (uint64_t j = 0; j < n; ++j) {
-            fields[2] = tc_binding_form(terms, TC_BINDER_LAMBDA, fields + 2, 1);
-            if (!fields[2]) return TC_DECIDED_NO_MEMORY;
-        }
-        if (!append(bank, tc_expression(terms, fields, 3))) return TC_DECIDED_NO_MEMORY;
+        if (!append(bank, (Slot){.form = BLOCK, .head = bank->block, .tuple = at, .arity = (uint32_t)n}))
+            return TC_DECIDED_NO_MEMORY;
     }
     ++bank->next;
     return TC_DECIDED_ADMITTED;
+}
+
+typedef struct {
+    Slot *slot;
+    uint64_t tuple;
+    TcTerm sort, element, telescope;
+    TcTerm *fields;
+    uint32_t next;
+} Demand;
+
+/* A rigid head of the result cannot change under telescope
+ * substitution. In particular Tagged(x) can never produce a Point. */
+static TcTerm result_head(const TcTerms *terms, TcTerm sort) {
+    if (!sort) return 0;
+    if (tc_kind(terms, sort) == TC_EXPRESSION) {
+        if (!tc_length(terms, sort)) return 0;
+        sort = tc_item(terms, sort, 0);
+    }
+    TcKind kind = tc_kind(terms, sort);
+    return kind == TC_STRING || kind == TC_SYMBOL ? sort : 0;
+}
+
+/* A rigid result can rule out the head before its children exist.
+ * A dependent result is read after its fields have instantiated it.
+ * A lambda can also abstract the incoming scope. In that case its
+ * application may have a different type from the lambda itself. */
+static TcDecision start(TcTerms *terms, const ProgramView *program, TcBinder **binder,
+                        Demand *d, bool contextual) {
+    const Slot *s = d->slot;
+    if (!d->sort || s->form == INDEX) return TC_DECIDED_ADMITTED;
+    if (s->form == BLOCK)
+        return tc_variadic_arrow(terms, d->sort) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+    if (tc_kind(terms, s->head) == TC_BINDING) {
+        if (tc_value(terms, s->head) != TC_BINDER_LAMBDA || contextual) return TC_DECIDED_ADMITTED;
+        TcTerm domain;
+        return tc_function_scope(terms, binder, d->sort, 0, &domain, &d->element);
+    }
+    const TcConstructor *op = tc_constructor(program, s->head);
+    if (op && op->dependent) {
+        if (s->arity != op->fields) return TC_DECIDED_DECLINED;
+        TcTerm codomain = op->type, domain, body;
+        while (tc_telescope_field(terms, codomain, &domain, &body))
+            codomain = tc_item(terms, body, 1);
+        TcTerm gives = result_head(terms, tc_telescope_result(terms, codomain));
+        TcTerm needs = result_head(terms, d->sort);
+        if (gives && needs && gives != needs) return TC_DECIDED_DECLINED;
+        d->telescope = op->type;
+        return TC_DECIDED_ADMITTED;
+    }
+    const TcCollectionLaw *law = tc_collection_law(program->collection, program->collections, s->head);
+    d->element = tc_element_sort(terms, program, s->head);
+    TcTerm result = law && law->sort ? law->sort : op ? op->type : 0;
+    if (tc_kind(terms, s->head) == TC_EXPRESSION && tc_builtin_collection_kind(terms, s->head))
+        result = s->head;
+    return result && tc_sort_value(terms, result) != tc_sort_value(terms, d->sort) ?
+        TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED;
+}
+
+static TcDecision finish(TcTerms *terms, const TcTermSupply *bank, Demand *d, TcTerm *out) {
+    Slot *s = d->slot;
+    if (d->telescope) {
+        TcTerm given = tc_telescope_result(terms, d->telescope);
+        if (!given || (tc_ground(terms, given) && given != tc_sort_value(terms, d->sort)))
+            return TC_DECIDED_DECLINED;
+    }
+    if (!s->value) {
+        if (s->form == INDEX) {
+            TcTerm i = tc_integer(terms, (int64_t)s->tuple);
+            if (i) s->value = tc_binding_form(terms, TC_BINDER_INDEX, &i, 1);
+        } else if (s->form == BLOCK) {
+            TcTerm fields[] = {s->head, tc_integer(terms, (int64_t)s->arity), d->fields[1]};
+            for (uint32_t i = 0; i < s->arity && fields[2]; ++i)
+                fields[2] = tc_binding_form(terms, TC_BINDER_LAMBDA, fields + 2, 1);
+            if (fields[1] && fields[2]) s->value = tc_expression(terms, fields, 3);
+        } else if (!s->arity && bank->projected && tc_kind(terms, s->head) == TC_SYMBOL) {
+            /* The query reader sees a nullary symbol application as
+             * the symbol itself, including inside dependent indices. */
+            s->value = s->head;
+        } else s->value = tc_expression(terms, d->fields, s->arity + 1);
+    }
+    *out = s->value;
+    return *out ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
+}
+
+/* Instantiate one diagonal tuple in telescope order. Only a completed
+ * syntax term is shared. A failed demand belongs to the current use. */
+static TcDecision generate(TcTerms *terms, const ProgramView *program, TcTermSupply *bank,
+                           size_t rank, TcTerm sort, bool contextual, TcTerm *out, uint64_t *remaining) {
+    Demand local[16], *stack = local;
+    size_t depth = 1, capacity = 16;
+    stack[0] = (Demand){.slot = &bank->slot[rank], .sort = sort};
+    TcDecision status = TC_DECIDED_ADMITTED;
+    TcBinder *binder = NULL;
+    TcTerm value = 0;
+    while (depth) {
+        Demand *d = &stack[depth - 1];
+        Slot *s = d->slot;
+        uint32_t n = s->form == BLOCK ? 1 : s->arity;
+        if (!d->fields) {
+            if (s->value && !d->sort) { value = s->value; --depth; continue; }
+            if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
+            --*remaining;
+            status = start(terms, program, &binder, d, depth == 1 && contextual);
+            if (status != TC_DECIDED_ADMITTED) break;
+            d->tuple = s->tuple;
+            d->fields = malloc(((size_t)n + 1) * sizeof(*d->fields));
+            if (!d->fields) { status = TC_DECIDED_NO_MEMORY; break; }
+            d->fields[0] = s->head;
+        } else {
+            d->fields[++d->next] = value;
+            if (d->telescope) {
+                TcTerm domain;
+                /* A higher-order operand may still reduce in the caller's
+                 * world. Only propagate indices whose value is fixed. */
+                TcTerm argument = tc_has_binding(terms, value) ? tc_unknown(terms, 0) : value;
+                if (!argument) { status = TC_DECIDED_NO_MEMORY; break; }
+                status = tc_function_scope(terms, &binder, d->telescope, argument, &domain, &d->telescope);
+                if (status != TC_DECIDED_ADMITTED) break;
+            }
+        }
+        if (d->next == n) {
+            status = finish(terms, bank, d, &value);
+            if (status != TC_DECIDED_ADMITTED) break;
+            free(d->fields);
+            --depth;
+            continue;
+        }
+        TcTerm expected = d->element;
+        if (d->telescope) {
+            TcTerm abstraction;
+            if (!tc_telescope_field(terms, d->telescope, &expected, &abstraction)) {
+                status = TC_DECIDED_DECLINED;
+                break;
+            }
+        } else if (d->sort && !expected && s->form == CONSTRUCT) {
+            const TcContextPort *port = tc_port(program, s->head, d->next, true);
+            if (port) expected = port->sort;
+        }
+        uint64_t index = d->next + 1 == n ? d->tuple : tc_split_rank(&d->tuple);
+        if (index >= bank->count || &bank->slot[index] >= s) { status = TC_DECIDED_HOST_ERROR; break; }
+        if (depth == capacity) {
+            if (capacity > SIZE_MAX / 2 / sizeof(*stack)) { status = TC_DECIDED_NO_MEMORY; break; }
+            capacity *= 2;
+            Demand *more = malloc(capacity * sizeof(*stack));
+            if (!more) { status = TC_DECIDED_NO_MEMORY; break; }
+            for (size_t i = 0; i < depth; ++i) more[i] = stack[i];
+            if (stack != local) free(stack);
+            stack = more;
+        }
+        if (expected && !tc_ground(terms, expected)) expected = 0;
+        stack[depth++] = (Demand){.slot = &bank->slot[index], .sort = expected};
+    }
+    while (depth) free(stack[--depth].fields);
+    if (stack != local) free(stack);
+    tc_binder_free(binder);
+    if (status == TC_DECIDED_ADMITTED) *out = value;
+    return status;
 }
 
 static void propose(TcTerm *values, size_t *used, size_t count, TcTerm candidate) {
@@ -238,7 +389,7 @@ static TcDecision supply_through(TcTerms *terms, const ProgramView *program, TcT
     TcTermSupply *bank = *supply;
     while (bank->count <= rank) {
         size_t start = bank->count;
-        TcDecision status = extend(terms, bank, remaining);
+        TcDecision status = extend(bank, remaining);
         if (status != TC_DECIDED_ADMITTED) { bank->count = start; return status; }
     }
 
@@ -248,11 +399,13 @@ static TcDecision supply_through(TcTerms *terms, const ProgramView *program, TcT
 /* Return a closed abstraction as written. A call may instantiate the
  * leading lambdas with exactly the names visible to its caller. */
 TcDecision tc_term_at(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
-                       size_t rank, TcTerm *value, uint64_t *remaining) {
+                       size_t rank, TcTerm sort, bool contextual, TcTerm *value, uint64_t *remaining) {
     *value = 0;
     TcDecision status = supply_through(terms, program, supply, rank, true, remaining);
     if (status != TC_DECIDED_ADMITTED) return status;
-    TcTerm x = (*supply)->term[rank];
+    TcTerm x;
+    status = generate(terms, program, *supply, rank, sort, contextual, &x, remaining);
+    if (status != TC_DECIDED_ADMITTED) return status;
     if (!tc_has_binding(terms, x)) { *value = x; return TC_DECIDED_ADMITTED; }
     TcBinder *binder = tc_binder_new(terms);
     if (!binder) return TC_DECIDED_NO_MEMORY;
@@ -285,7 +438,9 @@ TcDecision tc_term_prefix(TcTerms *terms, const ProgramView *program, TcTermSupp
         for (size_t i = 0; status == TC_DECIDED_ADMITTED && i < count - used; ++i) {
             if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
             --*remaining;
-            TcTerm term = bank->term[i];
+            TcTerm term;
+            status = generate(terms, program, bank, i, 0, false, &term, remaining);
+            if (status != TC_DECIDED_ADMITTED) break;
             if (!tc_has_binding(terms, term)) { opened[used+i] = term; continue; }
             TcDecision seen = tc_binder_substitute_scope(binder, term, image, (uint32_t)scope.count, &opened[used+i]);
             if (seen == TC_DECIDED_DECLINED) opened[used+i] = 0;

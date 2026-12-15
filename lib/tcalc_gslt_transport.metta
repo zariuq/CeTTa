@@ -86,35 +86,31 @@
    (let $tail (gslt:computed-origins $rest)
      (if (== $observation ordinary) $tail (LCons (computed $origin) $tail))))
 
-(= (gslt:formed-equation-origin $name LNil)
-   (gslt:bad "the formed equation has no originating declaration" $name))
-(= (gslt:formed-equation-origin $name (LCons (item $origin $site (dequation (equation $label $c $ps $l $r $b))) $rest))
-   (if (== $name $label) (formed $origin) (gslt:formed-equation-origin $name $rest)))
+; A declaration can have more than one typed reading. Locate the
+; transported occurrence by its entire image, including its indices
+; and ordered premises. Inserting a new alternative can change a slot.
+(= (gslt:inference-origin $map $origin $inference)
+   (let (dinference $name $context $premises $conclusion)
+        (if (== $map none) $inference (gslt:edit-declaration $map $inference))
+     (Reading $origin $context $premises $conclusion)))
 
-(= (gslt:formed-equation-origins $items LNil) LNil)
-(= (gslt:formed-equation-origins $items (LCons (dinference $name $context $premises $conclusion) $rest))
-   (LCons (gslt:formed-equation-origin $name $items)
-          (gslt:formed-equation-origins $items $rest)))
+(= (gslt:inference-origins $map LNil) LNil)
+(= (gslt:inference-origins $map (LCons (item $origin $label $inference) $rest))
+   (LCons (gslt:inference-origin $map $origin $inference) (gslt:inference-origins $map $rest)))
 
-(= (gslt:ordinary-judgment-origins $lang $items $readings $rules)
-   (let* (($formation (gslt:declaration-bodies (gslt:declarations-of-kind formation $items)))
-          ($instances (gslt:read-formations $readings $formation))
-          ((ConversionLaws $reading $equations) (gslt:read-formation-equations $lang $instances))
-          ($laws (gslt:formed-equation-origins (gslt:declarations-of-kind equation $items) $equations)))
-     (gslt:append (gslt:declaration-origins $rules) $laws)))
-
-(= (gslt:judgment-positions $lang $items (JudgmentPresentation $modes $rules $families))
+(= (gslt:judgment-positions $map $lang $items (JudgmentPresentation $modes $rules $families))
    (let* (($readings (gslt:read-judgment-ports LNil (gslt:declaration-bodies $modes)))
-          ($permanent (gslt:ordinary-judgment-origins $lang $items $readings $rules)))
+          ((JudgmentClauses $reading $formations $ordinary $laws) (gslt:judgment-clauses $lang $readings $items $rules))
+          ($permanent (gslt:inference-origins $map (gslt:append $ordinary $laws))))
    (JudgmentPositions (gslt:append (gslt:declaration-origins $modes) (LCons (builtin prove) LNil))
      (gslt:family-origins $modes $families)
      (gslt:append $permanent (gslt:computed-origins $modes)))))
 
-(= (gslt:stage-judgments $before $source $after $target)
+(= (gslt:stage-judgments $map $before $source $after $target)
    (let* (((JudgmentPositions $beforeModes $beforeFamilies $beforeRules)
-            (gslt:judgment-positions $before $source (gslt:judgment-presentation $source)))
+            (gslt:judgment-positions $map $before $source (gslt:judgment-presentation $source)))
           ((JudgmentPositions $afterModes $afterFamilies $afterRules)
-            (gslt:judgment-positions $after $target (gslt:judgment-presentation $target))))
+            (gslt:judgment-positions none $after $target (gslt:judgment-presentation $target))))
      (Indexed (Positions $beforeModes $afterModes) (Positions $beforeFamilies $afterFamilies)
        (Positions $beforeRules $afterRules))))
 
@@ -132,7 +128,7 @@
            (((Compiled $rules $frames $before)
              (case (gslt:transform-theory $target $targetValue)
                (((Compiled $rules2 $frames2 $after)
-                 (let $positions (gslt:stage-judgments $source $sourceItems $target $targetItems)
+                 (let $positions (gslt:stage-judgments $actions $source $sourceItems $target $targetItems)
                    (case (gslt:bad-in $positions)
                      ((none (CompiledRoute (gslt:interp-with-judgments $actions $positions) $before $after))
                       ((some (gslt:bad $reason $origin)) (gslt:refused $reason $origin))))))
@@ -140,14 +136,13 @@
             ($bad $bad))))))))
 
 (= (gslt:compile-route-values $sourceName $before $targetName $after)
-   (let* (($sourceValue (gslt:qualify-rule-names $before))
-          ($targetValue (gslt:qualify-rule-names $after)))
-     (case (gslt:check-presentation by-sort (gslt:language-of by-sort $sourceName $sourceValue))
-       (((gslt:language $source)
-         (case (gslt:check-presentation by-sort (gslt:language-of by-sort $targetName $targetValue))
-           (((gslt:language $target) (gslt:compile-route-languages $source $sourceValue $target $targetValue))
-            ($refused $refused))))
-        ($refused $refused)))))
+   (case (gslt:read-presentation $sourceName $before)
+     (((Presentation $source $sourceValue)
+       (case (gslt:read-presentation $targetName $after)
+         (((Presentation $target $targetValue)
+           (gslt:compile-route-languages $source $sourceValue $target $targetValue))
+          ($refused $refused))))
+      ($refused $refused))))
 
 (= (gslt:compile-route-module $parser $library $key $module $from $to)
    (case (gslt:theories-of $parser $library (genv LNil) $key $module 64)
@@ -561,9 +556,45 @@
        (let ($head $parts) (decons-atom $value)
          (Carrier $head (gslt:tuple-list $parts) $binders))))))
 
+; A bag has one key per source occurrence. A set has one per image
+; class. Keep all source keys for member selection, but visit each
+; target class just once. The receiver checks the resulting citations.
+(= (gslt:carrier-positions $head $args $images $binders $depth)
+   (let* (($old (gslt:stage-order $args $binders $depth))
+          ($new (gslt:stage-order $images $binders $depth))
+          ($orders (Positions $old $new)))
+     (case (gslt:bad-in $orders)
+       (((some $bad) $bad)
+        (none
+         (case $head
+           (((HashSet $type)
+             (let $keys (gslt:alpha-canon-list LNil (gslt:close-stage-members $binders $images))
+               (Positions (gslt:stage-arrange $keys $old)
+                          (gslt:dedup (gslt:stage-arrange $keys $new)))))
+            ($other $orders))))))))
+
+(= (gslt:citation-positions $map $head $args $binders)
+   (let $depth (gslt:length $binders)
+     (gslt:carrier-positions $head
+       (gslt:stage-term-arguments (gslt:interp-identity $map) $binders $depth $args)
+       (gslt:stage-term-arguments $map $binders $depth $args) $binders $depth)))
+
+; Read from the end to select the last representative of a merged class.
+(= (gslt:citations-in $keys $uses LNil) LNil)
+(= (gslt:citations-in $keys $uses (LCons $key $rest))
+   (let* (((some $index) (gslt:index-of $key $keys 0))
+          ((some $use) (gslt:nth $uses $index)))
+     (LCons $use (gslt:citations-in $keys $uses $rest))))
+
+(= (gslt:ordered-citations (Positions $old $new) $uses)
+   (if (== (gslt:length $old) (gslt:length $uses))
+       (cons-atom each-proof (gslt:list-to-tuple
+         (gslt:citations-in (gslt:reverse $old) (gslt:reverse $uses) $new)))
+       (gslt:bad "a collection premise needs evidence for every source member" $uses)))
+
 (= (gslt:stage-member-citation $map (Carrier $head $args $binders) $slot)
    (if (gslt:stage-unordered-head $map $head)
-       (case (gslt:stage-positions $map $args $binders (gslt:length $binders))
+       (case (gslt:citation-positions $map $head $args $binders)
          (((Positions $old $new)
            (case (gslt:stage-position (Positions $old $new) $slot)
              (((AtMember $original $image) (member-proof $image)) ($bad $bad))))
@@ -573,8 +604,8 @@
 (= (gslt:stage-each-citation $map (Carrier $head $args $binders) $uses)
    (let $images (gslt:stage-citations $map $uses)
      (if (gslt:stage-unordered-head $map $head)
-         (case (gslt:stage-positions $map $args $binders (gslt:length $binders))
-           (((Positions $old $new) (cons-atom each-proof (gslt:list-to-tuple (gslt:stage-arrange $images $new))))
+         (case (gslt:citation-positions $map $head $args $binders)
+           (((Positions $old $new) (gslt:ordered-citations (Positions $old $new) $images))
             ($bad $bad)))
          (cons-atom each-proof (gslt:list-to-tuple $images)))))
 
@@ -671,24 +702,64 @@
    (ComputationReading (gslt:proof-definitions 0 (gslt:stage-citations $map (gslt:receipt-fields citations $citations)))
      (gslt:stage-citation $map $goal LNil)))
 
-(= (gslt:checked-stage-image $map $target $graph $profile)
-   (let $reading (gslt:stage-proof-reading $map $graph)
-     (case (gslt:bad-in $reading)
-       (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
-        (none
-         (let $shared (gslt:reading-claim $reading)
-           (case (gslt:run-stage-goal $target (check-proof $shared) $profile)
-             ((((proof checked (work $w))) (Transported $shared))
-              (((proof unfinished (work $w))) (TransportPending target $shared))
-              ($other (gslt:refused "the target does not replay the transported proof" $other))))))))))
+; Compatible closure belongs to the outer observation. All proof
+; premises and equations keep the language's declared interpretation.
+(= (view:wrap $frames $direction $body)
+   (if (and (== $frames compatible) (not (== $direction =))) (compatible $body) $body))
+
+(= (view:status $frames $direction)
+   (if (and (== $frames compatible) (not (== $direction =))) compatible-proof proof))
+
+; Each reduction segment of a compatible path carries its own marker
+; on the wire. Equality segments and premises never acquire that marker.
+; Check the input before removing markers for the common path action.
+(= (view:segment $direction $edge)
+   (case (Pair $direction $edge)
+     (((Pair read (compatible $step)) $step)
+      ((Pair write (prove $_ $_ ~> $_ $_)) (compatible $edge))
+      ($other $edge))))
+
+(= (view:segments $direction $claim)
+   (case $claim
+     (((prove $s $x ~>* $y $w)
+       (prove $s $x ~>* $y (map-atom $w $item (view:segment $direction $item))))
+      ($step $step))))
+
+(= (view:send declared $claim) $claim)
+(= (view:send compatible $claim) (compatible (view:segments write $claim)))
+
+(= (gslt:read-movement $program $claim $profile $failure)
+   (case $claim
+     (((compatible (prove $type $_ $op $_ $_))
+       (case (gslt:run-stage-goal $program (read-proof $claim) $profile)
+         ((((compatible-reading $x $y $w) (compatible-proof checked (work $_)))
+           (Ok compatible (proof-graph (citations) (view:segments read (prove $type $x $op $y $w)))))
+          (((compatible-proof unfinished (work $_))) (TransportPending source $claim))
+          ($other (gslt:refused $failure $other)))))
+      ($goal
+       (case (gslt:run-stage-goal $program (read-proof $goal (citations)) $profile)
+         ((((proof-reading $graph) (proof checked (work $_))) (Ok declared $graph))
+          (((proof unfinished (work $_))) (TransportPending source $goal))
+          ($other (gslt:refused $failure $other))))))))
+
+(= (gslt:receive-movement $program $frames $reading $profile $failure)
+   (let* (($claim (view:send $frames (gslt:reading-claim $reading)))
+          ($done (view:status $frames ~>)))
+     (case (gslt:run-stage-goal $program (check-proof $claim) $profile)
+       (((($done checked (work $_))) (Transported $claim))
+        ((($done unfinished (work $_))) (TransportPending target $claim))
+        ($other (gslt:refused $failure ($claim $other)))))))
 
 ; A transported claim is returned after replay on both presentations.
 (= (gslt:transport-computation $map $source $target $goal $profile)
-   (case (gslt:run-stage-goal $source (read-proof $goal (citations)) $profile)
-     ((((proof-reading $graph) (proof checked (work $w)))
-       (gslt:checked-stage-image $map $target $graph $profile))
-      (((proof unfinished (work $w))) (TransportPending source $goal))
-      ($other (gslt:refused "the source proof does not replay" $other)))))
+   (case (gslt:read-movement $source $goal $profile "the source proof does not replay")
+     (((Ok $frames $graph)
+       (let $reading (gslt:stage-proof-reading $map $graph)
+         (case (gslt:bad-in $reading)
+           ((none (gslt:receive-movement $target $frames $reading $profile
+                    "the target does not replay the transported proof"))
+            ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))))))
+      ($bad $bad))))
 
 (= (gslt:stage-judgment-position (Positions $old $new) $slot)
    (case (gslt:nth $old $slot)

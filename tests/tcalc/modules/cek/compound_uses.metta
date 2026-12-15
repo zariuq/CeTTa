@@ -15,10 +15,14 @@
    (spec (LCons ("p" (cu:dependency-sorts $binding)) LNil)
      (LCons (occurrence "p" left $left $binding) (LCons (occurrence "p" right $right $images) LNil))))
 (= (cu:deeper-path) (gslt:append (cu:body-path) (LCons 0 (LCons 0 LNil))))
+; At the body, port zero of Packed holds the vector. The empty
+; prefix puts the remainder at port zero of that vector.
+(= (cu:vector-field) (gslt:append (cu:body-path) (LCons 0 LNil)))
 (= (cu:vector-spec $binding $images)
-   (let $path (LCons 0 (cu:body-path))
-     (spec (LCons ("rest" (cu:dependency-sorts $binding)) LNil)
-       (LCons (occurrence "rest" left $path $binding) (LCons (occurrence "rest" right $path $images) LNil)))))
+   (cu:vector-at (gslt:append (cu:vector-field) (LCons 0 LNil)) $binding $images))
+(= (cu:vector-at $path $binding $images)
+   (spec (LCons ("rest" (cu:dependency-sorts $binding)) LNil)
+     (LCons (occurrence "rest" left $path $binding) (LCons (occurrence "rest" right $path $images) LNil))))
 (= (cu:drop $binding)
    (spec (LCons ("p" (cu:dependency-sorts $binding)) LNil)
       (LCons (occurrence "p" left (cu:body-path) $binding) LNil)))

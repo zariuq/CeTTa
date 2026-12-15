@@ -11,6 +11,91 @@ from check_contextual_gslt import run
 from check_declared_equations import write_goal
 
 
+def check_indexed_carriers(binary, work, opening):
+    """One position admits several heads. Proofs select them independently."""
+    source = Path(__file__).with_name("indexed_carriers.module").resolve(strict=True)
+    base, extended = (work / f"carriers-{name}.tcalc" for name in ("Syntax", "Extended"))
+    reuse = work / "carriers-reuse.tcalc"
+    driver = work / "carriers.metta"
+    driver.write_text("\n".join([opening, compile_theory(source, "", base),
+                                 compile_theory(source, "Extended", extended),
+                                 compile_theory(source, "Reuse", reuse), ""]))
+    compiled = run(binary, driver).splitlines()
+    assert compiled[-3:] == ['(compiled "" 17 0)', '(compiled "Extended" 34 0)',
+                             '(compiled "Reuse" 35 0)'], compiled
+
+    def readings(file, colors):
+        program = file.read_text()
+        n = len(colors)
+        assert program.count('(infer "Grow"') == n * n and program.count('(equation "Grow"') == 1
+        assert program.count("(infer Under ") == n * n and program.count("(infer Give ") == n
+        result, trace = query(
+            binary, work, file.stem, program,
+            '(derive (both))', '(derive (underScope) (proofs 3))',
+            '(derive conv ("Blue" ("First")) ("Red" ("First") ("First")) (out ("Here")))',
+            '(query conv ("Blue" ("First")) ("Red" ("First") ("First")) (out ("There")))',
+            '(query conv ("Red" ("First")) ("Blue" ("First") ("First")) (out ("Here")))')
+        assert result == ['(queried both answered)', '(queried underScope answered)',
+                          '(queried conv answered)', '(queried conv refused)', '(queried conv refused)'], trace
+        assert f"(proofs underScope complete (rank 3) (count {n}))" in trace, trace
+        for status, goal in (
+            ("proved", '(prove (Vec "A") ((Vec "A") ("First")) = ((Vec "A") ("First") ("First")))'),
+            ("refused", '(prove "A" ("Blue" ("First")) = ("Red" ("First") ("First")))'),
+        ):
+            _, proof = query(binary, work, f"{file.stem}-{status}", program, goal)
+            assert proof[-1].startswith(f"(proof {status} "), proof
+        pair, *locals_, law = [x for x in trace if x.startswith("(derivation ")]
+        assert len(locals_) == n and "(parents 1 2)" in pair and "(parents 1 2)" in law, trace
+        selected = {}
+        for receipt in locals_:
+            [head] = [color for color in colors if f'("{color}" @' in receipt]
+            assert "(hypothesis " in receipt and head not in selected, receipt
+            selected[head] = receipt
+        return [pair, *(selected[c] for c in colors), law]
+
+    original = readings(base, ("Red", "Blue"))
+    target = readings(extended, ("Red", "Blue", "Green"))
+
+    def sites(proof):
+        return [int(i) for i in re.findall(r"\) (\d+) \(fresh ", proof)]
+
+    # A single proof uses two views of Grow, sharing its first diagonal.
+    program = reuse.read_text()
+    [answer], trace = query(binary, work, "carriers-mixed", program, "(derive (mixed))")
+    assert answer == "(queried mixed answered)", trace
+    [receipt] = [x for x in trace if x.startswith("(derivation ")]
+    names = re.findall(r"^\(infer (\S+)", program, re.M)
+    positions = [site for site in sites(receipt) if names[site] == '"Grow"']
+    assert len(set(positions)) == len(positions) == 2, receipt
+    assert "(parents 1 2)" in receipt and "(parents 1 4)" in receipt and "(parents 3 5)" in receipt
+    wrong = receipt.replace(f") {positions[1]} (fresh ", f") {positions[0]} (fresh ")
+    for i, proof in enumerate([receipt, wrong, receipt.replace("(parents 3 5)", "(parents 5 3)")]):
+        _, [result] = query(binary, work, f"carriers-mixed-{i}", program, f"(read-judgment {proof})")
+        expected = "invalid" if i else "checked "
+        assert result.startswith(f"(judgment-proof {expected}"), result
+
+    # Each incoming application retains the chosen clause. Adding a third
+    # head shifts the ordinal of every enclosing inference in this example.
+    expected = [*target[:3], target[-1]]
+    assert all(sites(x)[-1] != sites(y)[-1] for x, y in zip(original, expected, strict=True))
+    wrong = original[1].replace('("Red" @', '("Blue" @')
+    assert wrong != original[1]
+    driver.write_text("\n".join([
+        opening, f'(= (route) (gslt:compile-transform-route {json.dumps(str(source))} "Syntax" "Add" LNil))',
+        *(f'!(gslt:transport-transform-proof (route) {proof} "")' for proof in (*original, wrong)), ""]))
+    _, *images, rejected = run(binary, driver).splitlines()
+    assert rejected.startswith('(gslt:refused "the source derivation does not replay"'), rejected
+    for image, destination in zip(images, expected, strict=True):
+        assert image.startswith("(Transported (derivation "), image
+        assert sites(image) == sites(destination), (image, destination)
+    commands = [f"(read-judgment {image.removeprefix('(Transported ')[:-1]})" for image in images]
+    commands.append(f"(read-judgment {original[-1]})")
+    for i, command in enumerate(commands):
+        _, [result] = query(binary, work, f"carriers-replay-{i}", extended.read_text(), command)
+        expected = "invalid" if i == len(images) else "checked "
+        assert result.startswith(f"(judgment-proof {expected}"), result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -83,7 +168,8 @@ def main():
         work, "joined-replay", together, f'(read-judgment {original})')).strip().splitlines()
     assert rechecked.startswith("(judgment-proof checked "), rechecked
 
-    print("Formation guards reject cross-index equations and keep the typed context and rule origin.")
+    check_indexed_carriers(binary, work, opening)
+    print("Formation guards retain both indices, alternatives and local hypotheses through extension.")
 
 
 if __name__ == "__main__":

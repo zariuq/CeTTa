@@ -97,7 +97,8 @@ static TcStoreStatus offer_concrete(TcTerms *terms, PartCursor *read, TcTerm goa
     PartStore *store = read->store;
     if (store->read && answer.proof < store->read->count && store->read->citation[answer.proof])
         answer.proof = store->read->citation[answer.proof];
-    TcCollectionSearch search = {.selection = read->choices};
+    TcCollectionSearch search = {.selection = read->choices,
+        .source_names = output ? tc_spell_child(terms, answer.spelling, output) : answer.spelling};
     TcDecision status;
     ContextFrame place = {.parent = answer.statement, .item = output};
     TcTerm subject = output ? tc_item(terms, answer.statement, output) : answer.statement;
@@ -136,9 +137,9 @@ static TcStoreStatus offer_concrete(TcTerms *terms, PartCursor *read, TcTerm goa
         }
         /* A returned tuple may be viewed differently by each caller.
          * Closing local names adds precisely the scope and binder ports. */
-        TcSpelling labels = answer.spelling;
-        if (labels && view != answer.statement)
-            labels = tc_view_spelling(terms, store->program, answer.statement, labels, view);
+        TcSpelling labels = search.view_names;
+        if (output && answer.spelling)
+            labels = tc_spell_plug(terms, answer.spelling, output, view, labels);
         if (labels && scope.local.count) {
             for (size_t j = 0; j < scope.local.count; ++j) {
                 TcSpelling pair[] = {0,labels};
@@ -1505,7 +1506,8 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
         if (!sort) sort = tc_formation_sort(terms, program, part, focus->scope.name, focus->scope.count);
         if (sort && rule_sort != sort) return TC_DECIDED_DECLINED;
     }
-    TcCollectionSearch search = {.selection = (*moves)->choices};
+    TcCollectionSearch search = {.selection = (*moves)->choices,
+        .source_names = cut ? cut->part_names : focus->spelling};
     PartStore store = {.reads = schema.reads, .program = program, .table = focus->table,
                        .scope = focus->scope, .replay = focus->premises, .how = how, .locals = schema.locals,
                        .image = {.sorts = {schema.sort, schema.target_sort}, .instantiate = scoped},
@@ -1528,9 +1530,7 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
         store.produced = 0;
         if (terms->spelling) {
             store.patterns = program->term + schema.terms;
-            TcSpelling names = tc_view_spelling(terms, program, part,
-                cut ? cut->part_names : focus->spelling, store.part);
-            store.image.port_names = tc_spell_cons(terms, 0, 0, names);
+            store.image.port_names = tc_spell_cons(terms, 0, 0, search.view_names);
         }
         decision = tc_find_firings_in_view(terms, program, rule, how, &ops, store.reads != 0,
                                             &count, remaining, scoped || terms->spelling ? &store.image : NULL);
@@ -1926,6 +1926,12 @@ static bool can_keep(const TcTerms *terms, const ProgramView *program, TcTerm pa
     return (law ? law->kind : tc_builtin_collection_kind(terms, head)) == TC_SET;
 }
 
+size_t tc_replay_bucket(const char *text, size_t length, size_t mask) {
+    uint32_t hash = UINT32_C(2166136261);
+    for (size_t i = 0; i < length; ++i) hash = (hash ^ (uint8_t)text[i]) * UINT32_C(16777619);
+    return hash & mask;
+}
+
 TcDecision tc_replay_move(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                           TcTerm source, TcTerm sort, TcTerm written, TcTerm target, TcTerm target_sort,
                           TcDirection direction, TcTerm label,
@@ -1947,7 +1953,16 @@ TcDecision tc_replay_move(TcTerms *terms, const ProgramView *program, const TcIn
     TcKind label_kind = tc_kind(terms, label);
     if (label_kind != TC_SYMBOL && label_kind != TC_STRING) return TC_DECIDED_DECLINED;
     bool incomplete = false;
-    for (uint32_t i = 0; i < program->rules; ++i) {
+    const TcReplayIndex *index = program->replay_index;
+    uint32_t candidate = 0;
+    if (index) {
+        size_t n;
+        const char *bytes = tc_bytes(terms, label, &n);
+        candidate = index->head[tc_replay_bucket(bytes, n, index->mask)];
+    }
+    for (uint32_t scan = 0; index ? candidate != 0 : scan < program->rules;) {
+        uint32_t i = index ? candidate - 1 : scan++;
+        if (index) candidate = index->next[i];
         TcStoredRule rule = program->rule[i];
         const char *declared = program->name + rule.name;
         /* Matching an instance can extend the string arena. */

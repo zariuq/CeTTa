@@ -10,6 +10,53 @@ from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
 
 
+def relation_answers(binary, work, replay):
+    """The same authored rules have both set and proof observations."""
+    source = Path(__file__).with_name("judgment_search.module")
+    target = work / "triangle.tcalc"
+    compiler = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transform.metta"
+    driver = work / "triangle.metta"
+    driver.write_text(f'''!(import! &self {json.dumps(str(compiler))})
+!(case (gslt:compile-transform-observing {json.dumps(str(source))} "Triangle" LNil
+         (("edge" ()) ("reach" ()) ("pick" ()) ("late" ())))
+   (((Compiled $rules $frames $text)
+     (let $saved (fs:write {json.dumps(str(target))} $text) (compiled $rules $frames)))
+    ($bad $bad)))
+''')
+    assert run(binary, driver).splitlines()[-1] == "(compiled 8 0)"
+    program = target.read_text()
+
+    def ask(goal, *options):
+        request = work / "triangle-query.tcalc"
+        request.write_text(f"{program}\n({goal})\n")
+        return run(binary, "--lang", "tcalc", *options, request).splitlines()
+
+    def tuples(lines):
+        return sorted(re.findall(r'\(answer reach \(arguments \("([ABC])"\) \("([ABC])"\)\)', "\n".join(lines)))
+
+    plain = ask("query reach")
+    assert plain[-1] == "(queried reach answered)" and tuples(plain) == [
+        ("A", "B"), ("A", "C"), ("B", "C"),
+    ], plain
+    detailed = ask("derive reach")
+    assert tuples(detailed) == [("A", "B"), ("A", "C"), ("A", "C"), ("B", "C")], detailed
+    witnesses = [line for line in detailed if line.startswith("(derivation ")]
+    assert len(set(witnesses)) == len(witnesses) == 4, detailed
+    for i, proof in enumerate(witnesses):
+        replay(f"triangle-{i}", program, proof, "checked")
+    # Two distinct citations must still connect when the endpoints are equal.
+    transitive = next(p for p in witnesses if p.count("(inference ") == 4)
+    bad, n = re.subn(r"\(parents (\d+) (\d+)\)", r"(parents \2 \1)", transitive)
+    assert n == 1
+    replay("triangle-swapped", program, bad, "invalid")
+    assert ask("query reach", "--profile", "budget=2")[-1] == "(queried reach incomplete)"
+    # The premise-free answer may arrive before the first rule has its premise.
+    # This relation specifies no depth-first clause order.
+    pick = ask("query pick")
+    assert sorted(re.findall(r'\(answer pick \(arguments \("([AB])"\)\)', "\n".join(pick))) == ["A", "B"]
+    print("Three relation tuples, four replayed proofs and a refused citation exchange.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -51,6 +98,7 @@ def main():
         assert output.startswith(f"(judgment-proof {result}"), (name, output)
         return output
 
+    relation_answers(binary, work, replay)
     nat = '("Const" ("Nat"))'
     one = '("Const" ("One"))'
     lambda_ = f'("Lam" {nat} (x. x))'
