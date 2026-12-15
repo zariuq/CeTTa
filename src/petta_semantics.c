@@ -3359,6 +3359,20 @@ bool petta_semantics_match_cons_constraint(
         builder, true);
 }
 
+bool petta_semantics_match_cons_constraint_value(
+    Arena *arena, Atom *constraint, BindingValue value,
+    BindingsBuilder *builder) {
+    return petta_semantics_match_cons_constraint_mode(
+        arena, binding_value_from_atom(constraint), value, builder, true);
+}
+
+bool petta_semantics_match_cons_constraint_values(
+    Arena *arena, BindingValue constraint, BindingValue value,
+    BindingsBuilder *builder) {
+    return petta_semantics_match_cons_constraint_mode(
+        arena, constraint, value, builder, true);
+}
+
 bool petta_semantics_match_list_values(
     Arena *arena, BindingValue left, BindingValue right,
     BindingsBuilder *builder) {
@@ -5871,6 +5885,12 @@ Atom *petta_semantics_lambda_value(
         atom_expr2(arena, atom_internal_tag(arena, CETTA_INTERNAL_TAG_PETTA_CALLABLE_IDENTITY),
                    identity),
         canonical_body);
+}
+
+bool petta_semantics_is_canonical_lambda_head(const Atom *head) {
+    const PeTTaSymbolIds *ids = petta_symbol_ids();
+    return head && ids->table && head->kind == ATOM_SYMBOL &&
+           head->sym_id == ids->canonical_lam;
 }
 
 bool petta_semantics_lambda_body(

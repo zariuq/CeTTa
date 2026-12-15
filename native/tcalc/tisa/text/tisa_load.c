@@ -207,7 +207,8 @@ static bool integer(Parser *p, int32_t *v) {
 static bool reg(Parser *p, uint8_t *v) { return u8f(p, v, UINT8_MAX, "a register field"); }
 
 static bool instr(Parser *p, TcIsaInstr *i) {
-    static const char *const binops[] = {"BinAdd", "BinSub", "BinAnd", "BinOr", "BinXor", "BinMulLo"};
+    static const char *const binops[] = {"BinAdd", "BinSub", "BinAnd", "BinOr", "BinXor", "BinMulLo",
+                                         "BinSAddChk", "BinSSubChk"};
     static const char *const shifts[] = {"ShiftLeft", "ShiftRightU", "ShiftRightS"};
     static const char *const conds[] = {"CondEq", "CondNe", "CondUlt", "CondUle", "CondSlt", "CondSle"};
     memset(i, 0, sizeof *i);
@@ -225,9 +226,12 @@ static bool instr(Parser *p, TcIsaInstr *i) {
         ok = type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1);
     } else if (!strcmp(name, "TBin")) {
         i->op = TISA_OP_BIN;
-        ok = choice(p, binops, 6, &k, "a binary operation") && (i->subop = (uint8_t)k, lit(p, " ")) &&
+        ok = choice(p, binops, 8, &k, "a binary operation") && (i->subop = (uint8_t)k, lit(p, " ")) &&
              type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1) &&
              lit(p, " ") && reg(p, &i->src2);
+        if (ok && (i->subop == TISA_BIN_SADD_CHK || i->subop == TISA_BIN_SSUB_CHK) &&
+            i->ty != TISA_TYPE_U64)
+            return fail_at(p, at, "checked binary operations accept only TyU64");
     } else if (!strcmp(name, "TShift")) {
         i->op = TISA_OP_SHIFT;
         ok = choice(p, shifts, 3, &k, "a shift operation") && (i->subop = (uint8_t)k, lit(p, " ")) &&
@@ -324,7 +328,7 @@ static bool stmt(Parser *p, const TcIsaStmt **out, size_t depth) {
     } else if (!strcmp(name, "TReturn")) {
         uint8_t o = 0;
         if (!(s = new_stmt(p, TISA_CTRL_RETURN))) return false;
-        ok = u8f(p, &o, TISA_OUTCOME_EXHAUSTED, "an outcome code (0..4)") && lit(p, " ") &&
+        ok = u8f(p, &o, TISA_OUTCOME_OVERFLOW, "an outcome code (0..5)") && lit(p, " ") &&
              reg(p, &s->u.ret.ret_reg);
         s->u.ret.outcome = (TcIsaOutcome)o;
     } else if (!strcmp(name, "TFund")) {

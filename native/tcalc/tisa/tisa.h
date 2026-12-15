@@ -57,7 +57,8 @@ typedef enum {
     TISA_OUTCOME_FIRED         = 1, /* Rule / leaf succeeded (matches ORDINARY_FLAT_FIRED = 1) */
     TISA_OUTCOME_UNSUPPORTED   = 2, /* Declined compilation / out-of-profile capacity (matches ORDINARY_FLAT_UNSUPPORTED = 2) */
     TISA_OUTCOME_INVALID_INPUT = 3, /* Invalid machine input: null/overlapping RW capability, out-of-bounds, bad bool */
-    TISA_OUTCOME_EXHAUSTED     = 4  /* Exhausted fuel / loop allowance */
+    TISA_OUTCOME_EXHAUSTED     = 4, /* Exhausted fuel / loop allowance */
+    TISA_OUTCOME_OVERFLOW      = 5  /* Checked signed 64-bit arithmetic overflow */
 } TcIsaOutcome;
 
 /* =========================================================================
@@ -141,12 +142,14 @@ typedef uint64_t (*TcIsaNativeFn)(TcIsaRuntimeFrame *frame,
  * ========================================================================= */
 
 typedef enum {
-    TISA_BIN_ADD    = 0,
-    TISA_BIN_SUB    = 1,
-    TISA_BIN_AND    = 2,
-    TISA_BIN_OR     = 3,
-    TISA_BIN_XOR    = 4,
-    TISA_BIN_MULLO  = 5
+    TISA_BIN_ADD      = 0,
+    TISA_BIN_SUB      = 1,
+    TISA_BIN_AND      = 2,
+    TISA_BIN_OR       = 3,
+    TISA_BIN_XOR      = 4,
+    TISA_BIN_MULLO    = 5,
+    TISA_BIN_SADD_CHK = 6,
+    TISA_BIN_SSUB_CHK = 7
 } TcIsaBinOp;
 
 typedef enum {

@@ -32,3 +32,10 @@
 !(case (tcalc:load "tests/tcalc/refused_rho_new.rho") (((Error $s $m) (refused $m)) ($x $x)))
 !(case (tcalc:step ((rule a (take (t)) (make (u)))) "step=one" token) (((Error $s $m) (refused $m)) ($x $x)))
 !(case (tcalc:outcomes program "") (((Error $s $m) (refused $m)) ($x $x)))
+
+; A request beyond the work counter must fail, and the next request can
+; still use the largest representable allowance.
+!(case (tcalc:outcomes ((step one) (token 1)) "budget=18446744073709551616")
+    (((Error $s $m) refused) ($other $other)))
+!(case (tcalc:outcomes ((step one) (token 1)) "budget=18446744073709551615")
+    ((($interpretation (outcome (token $x)) $evidence) (accepted $x)) ($other $other)))

@@ -238,7 +238,8 @@ static bool bindings_frame_index_recycle_entry(
 static bool bindings_frame_index_initialize_entry(
         BindingsFrameIndex *index, BindingsFrameIndexEntry *entry,
         const VarId *source_ids, uint32_t source_len,
-        CettaFrameIdentity epoch, BindingsFrameSchema *prepared_schema);
+        CettaFrameIdentity epoch, BindingsFrameSchema *prepared_schema,
+        bool store_empty);
 
 static BindingsFrameIndex *bindings_frame_index_alloc(void);
 
@@ -567,6 +568,11 @@ static bool bindings_frame_index_recycle_entry(
     bindings_frame_table_remove(index, handle);
     index->bound_value_count -= entry->bound_value_count;
     index->private_value_count -= entry->private_value_count;
+    if (__builtin_expect(entry->list_carrier_value_count != 0u, 0)) {
+        assert(index->list_carrier_value_count >= entry->list_carrier_value_count);
+        index->list_carrier_value_count -= entry->list_carrier_value_count;
+        entry->list_carrier_value_count = 0u;
+    }
     entry->bound_value_count = 0u;
     entry->private_value_count = 0u;
     uint32_t references = atomic_load_explicit(
@@ -591,6 +597,7 @@ static bool bindings_frame_index_recycle_entry(
     entry->activation_write_boundary = 0u;
     entry->has_activation_write_boundary = false;
     entry->schema_complete = false;
+    entry->rhs_escaped = false;
     index->spares[index->spare_len++] = *entry;
     memset(entry, 0, sizeof(*entry));
     return true;
@@ -599,7 +606,8 @@ static bool bindings_frame_index_recycle_entry(
 static bool bindings_frame_index_initialize_entry(
         BindingsFrameIndex *index, BindingsFrameIndexEntry *entry,
         const VarId *source_ids, uint32_t source_len,
-        CettaFrameIdentity epoch, BindingsFrameSchema *prepared_schema) {
+        CettaFrameIdentity epoch, BindingsFrameSchema *prepared_schema,
+        bool store_empty) {
     if (!index || !entry || !source_ids || source_len == 0u || cetta_frame_identity_is_none(epoch))
         return false;
     BindingsFrameIndexEntry storage = {0};
@@ -659,10 +667,27 @@ static bool bindings_frame_index_initialize_entry(
     storage.owns_identity = cetta_frame_identity_retain(epoch);
     storage.bound_value_count = 0u;
     storage.private_value_count = 0u;
+    storage.list_carrier_value_count = 0u;
     storage.slot_len = source_len;
     storage.activation_write_boundary = 0u;
     storage.has_activation_write_boundary = false;
     storage.schema_complete = false;
+    /* FrameEscapeOccursCheck.openFrame (per-store EscapeClosed invariant):
+     * every stored RHS in `bindings` (flat entries and frame slots) registers
+     * all of its non-private framed epochs in `bindings->frame_index` via
+     * prepare_value_context and sets `rhs_escaped = true` on that store's
+     * entry.  On a new entry (`existing == NULL`, so `epoch` is absent from
+     * `bindings->frame_index`):
+     *   - if `store_empty`, zero bindings exist in this store;
+     *   - if `owns_identity`, `epoch` is a live facility-issued (handle, gen)
+     *     not present in `bindings->frame_index`, so by EscapeClosed no stored
+     *     RHS in this store mentions `epoch` (handle reuse strictly advances
+     *     `generation`, any stored mention retains its (handle, gen) in this
+     *     index blocking handle reuse, and same-handle collisions are rejected
+     *     at bindings_frame_table_lookup);
+     *   - otherwise (unowned, hand-crafted, or prematurely released epoch on a
+     *     non-empty store), start conservatively escaped (`true`). */
+    storage.rhs_escaped = !(store_empty || storage.owns_identity);
     if (storage.cap > 0u) {
         memset(storage.values, 0,
                (size_t)storage.cap * sizeof(*storage.values));
@@ -681,6 +706,7 @@ static BindingsFrameIndex *bindings_frame_index_alloc(void) {
     index->write_clock = 0u;
     index->bound_value_count = 0u;
     index->private_value_count = 0u;
+    index->list_carrier_value_count = 0u;
     index->max_schema_len = 0u;
     index->frames = NULL;
     index->len = 0u;
@@ -783,6 +809,7 @@ static BindingsFrameIndex *bindings_frame_index_clone(
     copy->write_clock = source->write_clock;
     copy->bound_value_count = source->bound_value_count;
     copy->private_value_count = source->private_value_count;
+    copy->list_carrier_value_count = source->list_carrier_value_count;
     copy->max_schema_len = source->max_schema_len;
     if (source->len > 0u) {
         copy->frames = cetta_malloc(
@@ -923,6 +950,21 @@ bool bindings_frame_index_replace_slot_value(
             assert(frame->private_value_count && index->private_value_count);
             frame->private_value_count--;
             index->private_value_count--;
+        }
+    }
+    if (__builtin_expect(atom_list_carrier_built(), 0)) {
+        bool was_carrier = frame->list_carrier_value_count != 0u &&
+            binding_value_may_have_list_carrier(frame->values[slot]);
+        bool is_carrier = binding_value_may_have_list_carrier(value);
+        if (__builtin_expect(was_carrier != is_carrier, 0)) {
+            if (is_carrier) {
+                frame->list_carrier_value_count++;
+                index->list_carrier_value_count++;
+            } else {
+                assert(frame->list_carrier_value_count && index->list_carrier_value_count);
+                frame->list_carrier_value_count--;
+                index->list_carrier_value_count--;
+            }
         }
     }
     frame->values[slot] = value;
@@ -1261,8 +1303,10 @@ bool bindings_frame_index_register_kind(
     }
     BindingsFrameIndexEntry *frame = &index->frames[index->len];
     memset(frame, 0, sizeof(*frame));
+    bool store_empty = bindings->len == 0u && index->bound_value_count == 0u;
     if (!bindings_frame_index_initialize_entry(
-            index, frame, source_ids, source_len, epoch, prepared_schema))
+            index, frame, source_ids, source_len, epoch, prepared_schema,
+            store_empty))
         return false;
     frame->schema_complete = schema_complete;
     if (index->max_schema_len < frame->schema->len)
@@ -1334,6 +1378,9 @@ bool bindings_frame_index_merge_schemas(
     for (uint32_t i = 0u; i < source->frame_index->len; i++) {
         const BindingsFrameIndexEntry *frame =
             &source->frame_index->frames[i];
+        bool existed = destination->frame_index &&
+            bindings_frame_index_find_frame_const(
+                destination->frame_index, frame->epoch) != NULL;
         if (!bindings_frame_index_register_kind(
                 destination, frame->schema->source_ids, frame->schema->len,
                 frame->epoch, frame->schema_complete, frame->schema, NULL,
@@ -1342,6 +1389,13 @@ bool bindings_frame_index_merge_schemas(
              !bindings_frame_index_grow_slots(destination, frame->epoch, frame->slot_len) &&
              !bindings_frame_index_register_positional_slots(destination, frame))) {
             return false;
+        }
+        if (!existed && frame->rhs_escaped) {
+            BindingsFrameIndexEntry *dst_frame =
+                bindings_frame_index_find_frame(
+                    destination->frame_index, frame->epoch);
+            if (dst_frame)
+                dst_frame->rhs_escaped = true;
         }
     }
     return true;
@@ -1577,16 +1631,17 @@ bool bindings_builder_merge_frame_schemas(
              index < source->frame_index->len; index++) {
             const BindingsFrameIndexEntry *frame =
                 &source->frame_index->frames[index];
+            const BindingsFrameIndexEntry *existing =
+                bindings_frame_index_find_frame_const(
+                    builder->current.frame_index, frame->epoch);
             uint32_t needed = 0u;
-            if (bindings_frame_merge_slot_extent(
-                    bindings_frame_index_find_frame_const(
-                        builder->current.frame_index, frame->epoch),
-                    frame, &needed)) {
+            if (bindings_frame_merge_slot_extent(existing, frame, &needed)) {
                 if (!bindings_frame_index_grow_slots(
                         &builder->current, frame->epoch, needed))
                     return false;
                 continue;
             }
+            bool frame_existed = existing != NULL;
             if (!bindings_builder_register_frame_kind(
                     builder, frame->schema->source_ids,
                     frame->schema->len, frame->epoch,
@@ -1606,6 +1661,17 @@ bool bindings_builder_merge_frame_schemas(
                     &builder->current, frame->epoch, frame->slot_len) &&
                 !bindings_builder_register_positional_slots(builder, frame)) {
                 return false;
+            }
+            /* A freshly merged frame absent from builder->current is recycled
+             * completely on rollback (frame_existed == false), so inheriting
+             * source's escaped state is sound and avoids re-logging every
+             * already-escaped epoch during merge replay. */
+            if (!frame_existed && frame->rhs_escaped) {
+                BindingsFrameIndexEntry *dst_frame =
+                    bindings_frame_index_find_frame(
+                        builder->current.frame_index, frame->epoch);
+                if (dst_frame)
+                    dst_frame->rhs_escaped = true;
             }
         }
     }
@@ -1810,6 +1876,7 @@ static bool bindings_builder_restore_frame_registration_count(
             BindingsFrameSchema *current_schema = frame->schema;
             uint32_t retained_bound_value_count = 0u;
             uint32_t retained_private_value_count = 0u;
+            uint32_t retained_list_carrier_value_count = 0u;
             for (uint32_t previous_slot = 0u;
                  previous_slot < undo->previous_slot_len;
                  previous_slot++) {
@@ -1834,6 +1901,9 @@ static bool bindings_builder_restore_frame_registration_count(
                     retained_bound_value_count++;
                 if (atom_has_private_variant_vars(value.skeleton))
                     retained_private_value_count++;
+                if (__builtin_expect(frame->list_carrier_value_count != 0u, 0) &&
+                    binding_value_may_have_list_carrier(value))
+                    retained_list_carrier_value_count++;
             }
             if (index->bound_value_count < frame->bound_value_count)
                 return false;
@@ -1843,6 +1913,12 @@ static bool bindings_builder_restore_frame_registration_count(
             index->private_value_count -= frame->private_value_count;
             index->private_value_count += retained_private_value_count;
             frame->private_value_count = retained_private_value_count;
+            if (__builtin_expect(frame->list_carrier_value_count != 0u, 0)) {
+                assert(index->list_carrier_value_count >= frame->list_carrier_value_count);
+                index->list_carrier_value_count -= frame->list_carrier_value_count;
+                index->list_carrier_value_count += retained_list_carrier_value_count;
+                frame->list_carrier_value_count = retained_list_carrier_value_count;
+            }
             frame->schema = undo->previous_schema;
             undo->previous_schema = NULL;
             frame->schema_complete = undo->previous_schema_complete;

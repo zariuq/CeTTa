@@ -360,6 +360,33 @@ def main():
                 print("--- register code\n%s--- native\n%s" % (reference[1], result.stdout))
                 print("\n".join(l for l in result.stderr.splitlines() if "native" in l))
                 return 1
+        # Checked signed arithmetic overflow is a per-call decline only: an
+        # overflowing call falls back to exact bigint arithmetic, and a
+        # subsequent in-range call on the same prepared function still runs
+        # natively without recompiling or declining.
+        overflow_path = os.path.join(work, "overflow_per_call.metta")
+        with open(overflow_path, "w") as handle:
+            handle.write(
+                "(= (add-pair $x $y) (+ $x $y))\n"
+                "!(add-pair 10 20)\n"
+                "!(add-pair 9223372036854775807 3)\n"
+                "!(add-pair 40 2)\n"
+            )
+        for lang, expected_out in (
+            ("petta", "30\n9223372036854775810\n42\n"),
+            ("he", "[30]\n[9223372036854775810]\n[42]\n"),
+        ):
+            env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1",
+                       CETTA_PREPARED_PURE_NATIVE="eager")
+            result = subprocess.run([args.cetta, "--lang", lang, overflow_path], env=env,
+                                    capture_output=True, text=True, timeout=60)
+            if (result.returncode != 0 or result.stdout != expected_out or
+                    result.stderr.count("register code lowered to native code") != 1 or
+                    result.stderr.count("run declined: signed arithmetic overflowed 64-bit word") != 1 or
+                    result.stderr.count("run declined") != 1):
+                print(f"FAIL: overflow per-call decline (--lang {lang})")
+                print(f"--- stdout\n{result.stdout}--- stderr\n{result.stderr}")
+                return 1
         for name, lang, source, expected in BORROWING:
             if not args.borrowed_entry:
                 expected = 0

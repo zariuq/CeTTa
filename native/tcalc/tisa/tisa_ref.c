@@ -161,8 +161,10 @@ static bool admit_instr(Admit *a, const TcIsaInstr *i, Typing *t, uint16_t locke
         break;
     case TISA_OP_BIN:
         NEED(typed(t, i->src1) && typed(t, i->src2), "BIN reads an untyped register");
-        NEED(i->subop <= TISA_BIN_MULLO, "BIN operation %u unknown", (unsigned)i->subop);
-        if (i->ty == TISA_TYPE_BOOL)
+        NEED(i->subop <= TISA_BIN_SSUB_CHK, "BIN operation %u unknown", (unsigned)i->subop);
+        if (i->subop == TISA_BIN_SADD_CHK || i->subop == TISA_BIN_SSUB_CHK)
+            NEED(i->ty == TISA_TYPE_U64, "checked BIN needs U64 type");
+        else if (i->ty == TISA_TYPE_BOOL)
             NEED((i->subop == TISA_BIN_AND || i->subop == TISA_BIN_OR || i->subop == TISA_BIN_XOR) &&
                  t->type[i->src1] == TISA_TYPE_BOOL && t->type[i->src2] == TISA_TYPE_BOOL,
                  "BIN BOOL needs AND, OR or XOR of two BOOL registers");
@@ -395,9 +397,10 @@ bool tisa_admit(const TcIsaProgram *prog, TcIsaAdmission *out, char *err, size_t
         entry.type[r] = ty;
         entry.region[r] = ty == TISA_TYPE_PTR ? prog->init_reg_region[r] : 0;
     }
-    /* v0 is the frame; it is read only by frame LOADs and never written. */
-    entry.type[TISA_V0] = TISA_TYPE_PTR;
-    entry.region[TISA_V0] = TISA_REGION_FRAME;
+    /* v0 is the frame; it has no value type, is never written, and is reached
+     * only by frame LOADs. */
+    entry.type[TISA_V0] = TISA_TYPE_UNINIT;
+    entry.region[TISA_V0] = 0;
     Flow f;
     if (!admit_stmt(a, prog->root, &entry, bit(TISA_V0), &f)) return false;
     NEED(f.returns, "a path ends without RETURN");
@@ -502,6 +505,20 @@ static bool instruction(Run *r, const TcIsaInstr *i) {
         case TISA_BIN_OR:    out = x | y; break;
         case TISA_BIN_XOR:   out = x ^ y; break;
         case TISA_BIN_MULLO: out = x * y; break;
+        case TISA_BIN_SADD_CHK: {
+            int64_t sum = 0;
+            if (__builtin_add_overflow((int64_t)x, (int64_t)y, &sum))
+                return fail(r, TISA_OUTCOME_OVERFLOW);
+            out = (uint64_t)sum;
+            break;
+        }
+        case TISA_BIN_SSUB_CHK: {
+            int64_t diff = 0;
+            if (__builtin_sub_overflow((int64_t)x, (int64_t)y, &diff))
+                return fail(r, TISA_OUTCOME_OVERFLOW);
+            out = (uint64_t)diff;
+            break;
+        }
         }
         out = norm(i->ty, out);
         break;

@@ -831,25 +831,15 @@ static const TcIsaStmt *binary(Gen *g, uint8_t op, PpnOperand a, PpnOperand b2,
         }
         return modulo(g, op, a, b2.value);
     }
+    if (op == PPN_ADD || op == PPN_SUB) {
+        const TcIsaStmt *s = seq(b, value(g, R3, a, PPN_TYPE_INT, R_PC),
+                                 value(g, R2, b2, PPN_TYPE_INT, R_PC));
+        return seq(b, s, bin(b, op == PPN_ADD ? TISA_BIN_SADD_CHK : TISA_BIN_SSUB_CHK,
+                             TISA_TYPE_U64, R3, R3, R2));
+    }
     const TcIsaStmt *s = seq(b, value(g, R1, a, PPN_TYPE_INT, R_PC),
                              value(g, R2, b2, PPN_TYPE_INT, R_PC));
     switch (op) {
-    case PPN_ADD:
-        /* overflow iff (a ^ r) & (b ^ r) is negative */
-        s = seq(b, s, bin(b, TISA_BIN_ADD, TISA_TYPE_U64, R3, R1, R2));
-        s = seq(b, s, bin(b, TISA_BIN_XOR, TISA_TYPE_U64, R_PC, R1, R3));
-        s = seq(b, s, bin(b, TISA_BIN_XOR, TISA_TYPE_U64, R2, R2, R3));
-        s = seq(b, s, bin(b, TISA_BIN_AND, TISA_TYPE_U64, R_PC, R_PC, R2));
-        s = seq(b, s, cmp_imm(b, TISA_CMP_SLT, R2, R_PC, 0u));
-        return seq(b, s, when(b, R2, decline(g), NULL));
-    case PPN_SUB:
-        /* overflow iff (a ^ b) & (a ^ r) is negative */
-        s = seq(b, s, bin(b, TISA_BIN_SUB, TISA_TYPE_U64, R3, R1, R2));
-        s = seq(b, s, bin(b, TISA_BIN_XOR, TISA_TYPE_U64, R_PC, R1, R2));
-        s = seq(b, s, bin(b, TISA_BIN_XOR, TISA_TYPE_U64, R2, R1, R3));
-        s = seq(b, s, bin(b, TISA_BIN_AND, TISA_TYPE_U64, R_PC, R_PC, R2));
-        s = seq(b, s, cmp_imm(b, TISA_CMP_SLT, R2, R_PC, 0u));
-        return seq(b, s, when(b, R2, decline(g), NULL));
     case PPN_MUL: {
         /* both factors in [-2^31, 2^31): the product is a word */
         const TcIsaStmt *range = seq(b, imm(b, R_PC, UINT64_C(1) << 31),
@@ -2360,6 +2350,10 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         regs[0] = (uint64_t)(uintptr_t)&f;
         TcIsaOutcome outcome = tisa_x86_run(&im->program, &im->code, &f, regs);
         im->heap.len = (size_t)(state[PPN_STATE_HEAP_TOP / 8u] / 8u);
+        if (outcome == TISA_OUTCOME_OVERFLOW) {
+            im->declined = "signed arithmetic overflowed 64-bit word";
+            return PPN_RUN_DECLINED;
+        }
         if (outcome != TISA_OUTCOME_FIRED) {
             im->declined = "the native code stopped short (a region bound or fuel)";
             return PPN_RUN_DECLINED;

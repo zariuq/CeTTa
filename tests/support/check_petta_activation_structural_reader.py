@@ -319,7 +319,8 @@ def run_cetta(
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def check_program(cetta: str, name: str, source: str, tiers: list[int]) -> int:
+def check_program(cetta: str, name: str, source: str, tiers: list[int],
+                  expected: list[str] | None = None) -> int:
     with tempfile.NamedTemporaryFile("w", suffix=".metta", delete=False) as tf:
         tf.write(source)
         path = tf.name
@@ -341,6 +342,10 @@ def check_program(cetta: str, name: str, source: str, tiers: list[int]) -> int:
                     )
                     raise SystemExit(1)
                 norm = alpha_normalize(out)
+                if expected is not None and norm != expected:
+                    raise SystemExit(
+                        f"FAIL [{name} tier={tier} {label}]: got {norm!r}, expected {expected!r}"
+                    )
                 if baseline_norm is None:
                     baseline_norm = norm
                     baseline_raw = out
@@ -378,6 +383,15 @@ def main() -> int:
     total_runs = 0
     total_cases = 0
 
+    # The imported equation forwards its module to a structured pattern.
+    # An unrelated caller binding must never decide whether that pattern fits.
+    total_runs += check_program(args.cetta, "scoped_shape", """
+!(import! &self (library tcalc_gslt_read))
+!(let $unused other (gslt:entry-of (gmodule LNil "ABC" LNil noentry) "Middle"))
+!(let $unused (gmodule p q r s) (gslt:entry-of (gmodule LNil "ABC" LNil noentry) "Middle"))
+""", [0, 1], ["true", '(gentry (LCons "Middle" LNil) LNil)', '(gentry (LCons "Middle" LNil) LNil)'])
+    total_cases += 2
+
     total_runs += check_program(
         args.cetta, "targeted_edges", build_targeted_edge_program(), [0, 1]
     )
@@ -393,7 +407,7 @@ def main() -> int:
 
     print(
         f"PASS: structural-reader randomized differential "
-        f"(seed={args.seed}, {total_cases} cases across {args.batches + 1} programs, "
+        f"(seed={args.seed}, {total_cases} cases across {args.batches + 2} programs, "
         f"{total_runs} route executions across reader-ref/default/default+stress, tier=0/1)"
     )
     return 0

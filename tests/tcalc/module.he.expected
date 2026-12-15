@@ -12,3 +12,5 @@
 [(refused "error: 3:5: expected '!' and the message of a send, found 'x'")]
 [(refused "tcalc:step takes a state, an expression of atoms")]
 [(refused "tcalc:outcomes takes a program as forms or text and a profile string")]
+[refused]
+[(accepted 1)]
