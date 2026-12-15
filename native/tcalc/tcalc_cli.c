@@ -12,6 +12,7 @@
 #include "../../src/checked.h"
 #include "../../src/runner.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,9 +73,11 @@ static bool parse_profile(const char *text, Profile *p, FILE *err) {
             } else if (klen == 6 && memcmp(at, "budget", 6) == 0) {
                 twice = p->has_budget;
                 char *stop;
-                unsigned long long n = strtoull(v, &stop, 10);
-                ok = stop == end && n > 0 && v[0] >= '0' && v[0] <= '9';
-                p->budget = n;
+                errno = 0;
+                uintmax_t n = strtoumax(v, &stop, 10);
+                ok = errno != ERANGE && stop == end && n > 0 && n <= UINT64_MAX &&
+                     v[0] >= '0' && v[0] <= '9';
+                if (ok) p->budget = (uint64_t)n;
                 p->has_budget = ok;
             } else if (klen == 6 && memcmp(at, "region", 6) == 0) {
                 twice = p->has_region;

@@ -14,20 +14,26 @@
 typedef struct BindingsFrameIndexEntry {
     CettaFrameIdentity epoch;
     bool owns_identity;
+    bool has_activation_write_boundary;
+    /* True only when the schema was admitted from the complete variable
+     * inventory of the activation that owns this epoch.  Subterm discovery
+     * may extend an incomplete schema, but a complete schema is closed. */
+    bool schema_complete;
+    /* FrameEscapeOccursCheck.EscapeSound: false promises that no bound value
+     * in this store mentions any variable of `epoch`.  Set on every RHS write
+     * that may mention `epoch` and cleared only by a logged rollback undo
+     * entry (or recomputed from scratch on a newly projected/rebuilt store). */
+    bool rhs_escaped;
     BindingsFrameSchema *schema;
     _Atomic uint32_t *storage_references;
     BindingValue *values;
     uint64_t *write_version;
     uint32_t bound_value_count;
     uint32_t private_value_count;
+    uint32_t list_carrier_value_count;
     uint32_t slot_len; /* logical coordinates, including runtime additions */
     uint32_t cap;      /* physical backing; it may cover only a prefix */
     uint64_t activation_write_boundary;
-    bool has_activation_write_boundary;
-    /* True only when the schema was admitted from the complete variable
-     * inventory of the activation that owns this epoch.  Subterm discovery
-     * may extend an incomplete schema, but a complete schema is closed. */
-    bool schema_complete;
 } BindingsFrameIndexEntry;
 
 /* The caller has admitted this coordinate through the logical schema. A
@@ -83,6 +89,12 @@ struct BindingsFrameRegistrationUndoEntry {
  */
 struct BindingsFrameIndex {
     _Atomic uint32_t references;
+    /* Conservative O(1) bound for variable-only dereference walks.  The
+     * product of this value and the live frame count bounds the number of
+     * frame slots without rescanning every authoritative frame at each
+     * matcher coordinate.  It may remain high after a large frame leaves,
+     * but it must never be lower than any live schema length. */
+    uint32_t max_schema_len;
     uint64_t schema_revision;
     /* Monotone logical time for authoritative slot writes.  Unlike entry
      * coordinates, this remains meaningful when a framed value has no
@@ -95,12 +107,7 @@ struct BindingsFrameIndex {
      * path never has to rediscover whether any frame contains a binding. */
     size_t bound_value_count;
     size_t private_value_count;
-    /* Conservative O(1) bound for variable-only dereference walks.  The
-     * product of this value and the live frame count bounds the number of
-     * frame slots without rescanning every authoritative frame at each
-     * matcher coordinate.  It may remain high after a large frame leaves,
-     * but it must never be lower than any live schema length. */
-    uint32_t max_schema_len;
+    size_t list_carrier_value_count;
     BindingsFrameIndexEntry *frames;
     uint32_t len;
     uint32_t cap;
@@ -118,6 +125,12 @@ struct BindingsFrameIndex {
     uint32_t spare_len;
     uint32_t spare_cap;
 };
+
+static inline bool bindings_frame_index_is_unique(
+        const BindingsFrameIndex *index) {
+    return index &&
+        atomic_load_explicit(&index->references, memory_order_acquire) == 1u;
+}
 
 
 bool bindings_frame_index_entry_detach(

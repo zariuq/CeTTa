@@ -58,7 +58,7 @@
 
 static const uint8_t HW[TISA_TOTAL_REGS] = {7, 6, 2, 1, 8, 9, 10, 11, 0, 3, 12, 13, 14, 15};
 enum { RAX = 0, RBX = 3, RBP = 5, RDI = 7, R12 = 12, R13 = 13, S0 = 14, S1 = 15 };
-enum { CC_B = 2, CC_AE = 3, CC_E = 4, CC_NE = 5, CC_BE = 6, CC_A = 7, CC_L = 12, CC_LE = 14 };
+enum { CC_O = 0, CC_B = 2, CC_AE = 3, CC_E = 4, CC_NE = 5, CC_BE = 6, CC_A = 7, CC_L = 12, CC_LE = 14 };
 
 /* Frame words (tisa.h). */
 #define AT_BASE(r)  ((int32_t)(16 * (r)))
@@ -92,7 +92,7 @@ typedef struct Hoist Hoist;
 
 /* ---- The assembler -------------------------------------------------------- */
 
-enum { L_INVALID, L_UNSUPPORTED, L_EXHAUSTED, L_FAIL, L_EPILOGUE, L_FIRST_FREE };
+enum { L_INVALID, L_UNSUPPORTED, L_EXHAUSTED, L_OVERFLOW, L_FAIL, L_EPILOGUE, L_FIRST_FREE };
 typedef struct { size_t at; size_t label; } Fix;
 typedef struct {
     uint8_t      *b;      size_t len, cap;
@@ -103,6 +103,7 @@ typedef struct {
     const TcIsaProgram *prog;
     LiveMap       live;
     const Hoist  *hoist;          /* the loop whose unchecked copy is being emitted, else NULL */
+    bool          has_overflow;   /* true if any checked arithmetic op jumps to L_OVERFLOW */
     bool          failed;
 } Asm;
 
@@ -333,7 +334,9 @@ static uint64_t window_extent(const Items *it, size_t i, uint8_t d, uint8_t r) {
             uint64_t need = (uint64_t)x->disp32 + x->subop;
             if (need > e) e = need;
         }
-        if (x->op == TISA_OP_STORE || x->dst == d) break;
+        bool checked_bin = x->op == TISA_OP_BIN &&
+            (x->subop == TISA_BIN_SADD_CHK || x->subop == TISA_BIN_SSUB_CHK);
+        if (x->op == TISA_OP_STORE || checked_bin || x->dst == d) break;
     }
     return e;
 }
@@ -664,8 +667,10 @@ static const char *instruction(Asm *a, Env *e, const Items *it, size_t at) {
         name = "MOV"; break;
     case TISA_OP_BIN: {
         static const uint8_t ops[] = {[TISA_BIN_ADD] = 0x01, [TISA_BIN_SUB] = 0x29, [TISA_BIN_AND] = 0x21,
-                                      [TISA_BIN_OR] = 0x09, [TISA_BIN_XOR] = 0x31};
-        bool commutes = i->subop != TISA_BIN_SUB;
+                                      [TISA_BIN_OR] = 0x09, [TISA_BIN_XOR] = 0x31,
+                                      [TISA_BIN_SADD_CHK] = 0x01, [TISA_BIN_SSUB_CHK] = 0x29};
+        bool checked = i->subop == TISA_BIN_SADD_CHK || i->subop == TISA_BIN_SSUB_CHK;
+        bool commutes = i->subop != TISA_BIN_SUB && i->subop != TISA_BIN_SSUB_CHK;
         uint8_t into = d, other = y;
         if (d == x) other = y;
         else if (d == y && commutes) other = x;
@@ -673,6 +678,7 @@ static const char *instruction(Asm *a, Env *e, const Items *it, size_t at) {
         else mov64(a, d, x);
         if (i->subop == TISA_BIN_MULLO) imul(a, into, other);
         else op_rr(a, ops[i->subop], true, into, other);
+        if (checked) { a->has_overflow = true; jcc(a, CC_O, L_OVERFLOW); }
         mov64(a, d, into);
         normalize(a, i->ty, d);
         name = "BIN"; break;
@@ -1027,12 +1033,14 @@ bool tisa_x86_emit(const TcIsaProgram *prog, TcIsaX86 *out, char *err, size_t ca
     block(&a, &e, prog->root);
     /* Failure handlers: the code in eax becomes status and ret_val. */
     static const struct { unsigned label; uint32_t code; } handlers[] = {
-        {L_UNSUPPORTED, TISA_OUTCOME_UNSUPPORTED}, {L_INVALID, TISA_OUTCOME_INVALID_INPUT}, {L_EXHAUSTED, TISA_OUTCOME_EXHAUSTED}};
+        {L_UNSUPPORTED, TISA_OUTCOME_UNSUPPORTED}, {L_INVALID, TISA_OUTCOME_INVALID_INPUT},
+        {L_EXHAUSTED, TISA_OUTCOME_EXHAUSTED}, {L_OVERFLOW, TISA_OUTCOME_OVERFLOW}};
+    unsigned nhandlers = a.has_overflow ? 4u : 3u;
     from = a.len;
-    for (unsigned h = 0; h < 3; ++h) {
+    for (unsigned h = 0; h < nhandlers; ++h) {
         place(&a, handlers[h].label);
         mov_imm(&a, RAX, handlers[h].code);
-        if (h < 2) jmp(&a, L_FAIL);
+        if (h + 1u < nhandlers) jmp(&a, L_FAIL);
     }
     place(&a, L_FAIL);
     store(&a, 8, RAX, RDI, AT_STATUS);

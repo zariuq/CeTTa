@@ -1638,6 +1638,22 @@ typedef struct {
 
 /* The atom of a graph node, the graph retained by `arena`. */
 Atom *atom_term_graph(Arena *arena, CettaTermGraph *graph, uint32_t node);
+extern _Atomic bool g_atom_term_graph_built;
+/* Monotonic process flag: true once any rational term graph node has been
+ * constructed. Allows acyclic readback observers to skip rational-opening
+ * checks in O(1) when no rational term exists in the process. */
+static inline bool atom_term_graph_built(void) {
+    return atomic_load_explicit(&g_atom_term_graph_built,
+                                memory_order_relaxed);
+}
+extern _Atomic bool g_atom_list_carrier_built;
+/* Monotonic process flag: true once any open-cons list-carrier internal tag
+ * has been constructed. Until then, no valid atom contains a list carrier, so
+ * binding stores need not maintain per-slot list-carrier summary counts. */
+static inline bool atom_list_carrier_built(void) {
+    return atomic_load_explicit(&g_atom_list_carrier_built,
+                                memory_order_acquire);
+}
 const CettaTermGraphRef *atom_term_graph_ref(const Atom *atom);
 /* A reader of term structure sees a rational term's node, or its carrier,
  * as its term one level open (term_graph_open_value); any other atom is
@@ -1664,6 +1680,7 @@ Atom *atom_petta_prolog_compound(Arena *a, Atom *body);
 /* PeTTa's no-result marker: an internal atom no program can write. */
 Atom *atom_petta_no_result(Arena *a);
 bool atom_petta_prolog_compound_body(Atom *atom, Atom **body);
+bool atom_is_prolog_compound_head(const Atom *head);
 bool atom_prolog_compound_body(Atom *atom, Atom **body);
 Atom *atom_counted_collection(Arena *a, int64_t count);
 /* True for grounded atoms whose value is their identity as a term: numbers,

@@ -4375,7 +4375,7 @@ test-delay-service: $(DELAY_SERVICE_TEST_BIN)
 
 $(BINDINGS_LOOKUP_INDEX_TEST_BIN): tests/test_bindings_lookup_index.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -o $@ tests/test_bindings_lookup_index.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -o $@ tests/test_bindings_lookup_index.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c $(LDFLAGS) -Wl,--wrap=malloc
 
 # The code tree is the match-decision filter compiled (Mettapedia
 # MatchDecisionContract.CodeTree).  It is qualified differentially against the
@@ -4745,7 +4745,7 @@ test-bindings-lookup-index-mutations: $(BINDINGS_LOOKUP_INDEX_TEST_BIN)
 			-o "$$binary" tests/test_bindings_lookup_index.c \
 			$(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) \
 			src/term_canon.c src/variant_shape.c src/variant_instance.c \
-			src/term_universe.c src/shared_transition.c $(LDFLAGS); \
+			src/term_universe.c src/shared_transition.c $(LDFLAGS) -Wl,--wrap=malloc; \
 		test -x "$$binary"; \
 		if "$$binary" >/dev/null 2>&1; then \
 			echo "FAIL: lazy-tail binding index $$mutation mutation survived"; \
@@ -4759,7 +4759,7 @@ test-bindings-lookup-index-mutations: $(BINDINGS_LOOKUP_INDEX_TEST_BIN)
 		-o "$$binary" tests/test_bindings_lookup_index.c \
 		$(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) \
 		src/term_canon.c src/variant_shape.c src/variant_instance.c \
-		src/term_universe.c src/shared_transition.c $(LDFLAGS); \
+		src/term_universe.c src/shared_transition.c $(LDFLAGS) -Wl,--wrap=malloc; \
 	test -x "$$binary"; \
 	if "$$binary" >/dev/null 2>&1; then \
 		echo "FAIL: stale single-reach rollback cache mutation survived"; \
@@ -34229,6 +34229,25 @@ test-prepared-pure-native: $(BIN)
 			$(if $(filter 1,$(ENABLE_PREPARED_SCALAR_SLOTS)),--scalar-slots) || exit 1; \
 	done
 test-all: test-prepared-pure-native
+
+.PHONY: test-tisa-checked-arith
+# Checked 64-bit signed add/sub (BinSAddChk/BinSSubChk) and symbolic v0
+# admission laws: reference vs x86 across boundaries and aliasing shapes,
+# input-state preservation on overflow, FUND receipt + exhaustion_wins,
+# v0/CHECKED admission controls, and HOL/S-expr print/load round-trips.
+runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG): tests/test_tisa_checked_arith.c \
+		native/tcalc/tisa/tisa.h native/tcalc/tisa/tisa_ref.h native/tcalc/tisa/tisa_ref.c \
+		native/tcalc/tisa/tisa_x86.h native/tcalc/tisa/tisa_x86.c \
+		native/tcalc/tisa/tisa_print.h native/tcalc/tisa/tisa_print.c \
+		native/tcalc/tisa/text/tisa_load.h native/tcalc/tisa/text/tisa_load.c | runtime
+	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) -UNDEBUG -DTISA_DEV_REFERENCE=1 -DTISA_REF_CHECK_TYPES=1 \
+		-Inative/tcalc/tisa -Inative/tcalc/tisa/text \
+		tests/test_tisa_checked_arith.c \
+		native/tcalc/tisa/tisa_ref.c native/tcalc/tisa/tisa_x86.c \
+		native/tcalc/tisa/tisa_print.c native/tcalc/tisa/text/tisa_load.c -o $@
+test-tisa-checked-arith: runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG)
+	@./$<
+test-all: test-tisa-checked-arith
 
 # A closed pure call runs as register code lowered from its equations, and
 # so does each call that cannot choose inside a search with several

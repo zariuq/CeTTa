@@ -47817,7 +47817,7 @@ typedef struct {
 /* How a builtin head takes equations (petta_eval_machine_builtin_equations),
  * valid for exactly the program, library, session, symbol table and `&self`
  * reading it was computed under. */
-#define PETTA_BUILTIN_EQUATIONS_CACHE_SLOTS 64u
+#define PETTA_BUILTIN_EQUATIONS_CACHE_SLOTS 256u
 
 _Static_assert(
     (PETTA_BUILTIN_EQUATIONS_CACHE_SLOTS &
@@ -47897,12 +47897,17 @@ typedef struct {
 } PettaOpenProgramCacheEntry;
 
 /* The session's compiled open-tier programs (CettaLibraryContext's
- * `petta_open_programs`), at most PETTA_OPEN_PROGRAM_CACHE_BOUND. */
+ * `petta_open_programs`), at most PETTA_OPEN_PROGRAM_CACHE_BOUND.
+ * `index_buckets` is an open-addressed hash table over `entries[0..len)`
+ * keyed by `(space, head, arity, entry_kind)`, storing `entry_index + 1`
+ * (0 = empty) while preserving exact entry order and eviction. */
 enum { PETTA_OPEN_PROGRAM_CACHE_BOUND = 4096u };
 typedef struct {
     PettaOpenProgramCacheEntry *entries;
     size_t len;
     size_t cap;
+    uint32_t *index_buckets;
+    size_t index_cap;
 } PettaOpenProgramCache;
 
 typedef struct {
@@ -51665,19 +51670,20 @@ static bool petta_eval_open_invoke_native(
 
 static CettaOpenEquationCursor *petta_eval_machine_open_relation_cursor(
     void *context, Space *space, Arena *answer_arena, Arena *stable_arena,
-    Atom *call, Atom *expected, Atom *const *query_vars,
-    uint32_t query_var_count, bool evaluate_result, bool source_output_constraints,
-    bool dispatch_recovers, bool count_only, uint64_t activation_budget,
-    uint32_t depth_bound);
+    CettaOpenEquationProgram *program, Atom *call, Atom *expected,
+    Atom *const *query_vars, uint32_t query_var_count, bool evaluate_result,
+    bool source_output_constraints, bool dispatch_recovers, bool count_only,
+    uint64_t activation_budget, uint32_t depth_bound);
 static CettaOpenEquationCursor *petta_eval_machine_open_body_cursor(
     void *context, Space *space, Arena *answer_arena, Arena *stable_arena,
     Atom *body, Atom *const *parameters, Atom *const *arguments,
     uint32_t arity, Atom *expected, Atom *const *query_vars,
     uint32_t query_var_count, bool source_output_constraints,
     bool dispatch_recovers, bool count_only);
-static bool petta_eval_machine_open_relation_declined(
+static PettaOpenRelationAcquireStatus petta_eval_machine_open_relation_acquire(
     void *context, Space *space, SymbolId head, CettaExprLen arity,
-    bool evaluate_result);
+    bool evaluate_result, bool create,
+    CettaOpenEquationProgram **program_out);
 
 /* The running HE shared execution has a typed call at the dispatch
  * boundary: its calls are not handed to a prepared realization. */
@@ -51880,6 +51886,12 @@ static bool petta_eval_may_change_program(void *context, Space *space,
  * transaction it is computed each time, as relation admission is. */
 static PettaMachineBuiltinEquations petta_eval_machine_builtin_equations(
     void *context, Space *space, SymbolId head, CettaExprLen arity) {
+    /* Non-intrinsic heads never have builtin equations (matching the first
+     * guard of petta_eval_machine_builtin_equations_uncached), so return
+     * NONE before entering a space observation or polluting the cache. */
+    if (!space || head == SYMBOL_ID_NONE ||
+        !petta_program_head_is_intrinsic(head))
+        return PETTA_MACHINE_BUILTIN_EQUATIONS_NONE;
     /* The remembered key's program token, the equations and declarations a
      * fresh decision reads, and the entry it leaves are one observation of
      * the shared space. */
@@ -51930,7 +51942,8 @@ static PettaMachineBuiltinEquations petta_eval_machine_builtin_equations(
     }
     PettaBuiltinEquationsCacheEntry *entry =
         &eval_context->builtin_equations_cache[
-            ((size_t)head * 31u + (size_t)arity) &
+            ((((uint32_t)head * UINT32_C(2654435761)) ^
+              ((uint32_t)arity * UINT32_C(40503))) >> 16u) &
             (PETTA_BUILTIN_EQUATIONS_CACHE_SLOTS - 1u)];
     if (entry->valid && entry->head == head && entry->arity == (uint32_t)arity) {
         if (memo == PETTA_DISPATCH_MEMO_CHECK) {
@@ -60207,7 +60220,7 @@ static PettaMachineHost petta_eval_machine_host(
         .answer_authority_token = petta_eval_machine_answer_authority_token,
         .open_relation_cursor = petta_eval_machine_open_relation_cursor,
         .open_body_cursor = petta_eval_machine_open_body_cursor,
-        .open_relation_declined = petta_eval_machine_open_relation_declined,
+        .open_relation_acquire = petta_eval_machine_open_relation_acquire,
         .native_named_arity =
             petta_eval_machine_native_named_arity,
         .foreign_named_arity =
@@ -65346,6 +65359,7 @@ static void petta_eval_open_program_cache_destroy(void *opaque) {
     for (size_t index = 0u; index < cache->len; index++)
         cetta_open_equation_program_release(cache->entries[index].program);
     free(cache->entries);
+    free(cache->index_buckets);
     free(cache);
 }
 
@@ -65538,6 +65552,61 @@ static bool petta_eval_open_foreign_reads_current(
     return after.instance_id == now.instance_id && after.revision == now.revision;
 }
 
+static inline uint64_t petta_eval_open_program_cache_hash(
+    const Space *space, SymbolId head, uint32_t arity,
+    CettaOpenEquationEntryKind entry_kind) {
+    uint64_t h = (uint64_t)(uintptr_t)space * UINT64_C(0x9e3779b97f4a7c15);
+    h ^= ((uint64_t)head << 32u) ^ ((uint64_t)arity << 4u) ^ (uint64_t)entry_kind;
+    h ^= h >> 30u;
+    h *= UINT64_C(0xbf58476d1ce4e5b9);
+    h ^= h >> 27u;
+    h *= UINT64_C(0x94d049bb133111eb);
+    return h ^ (h >> 31u);
+}
+
+static bool petta_eval_open_program_cache_rehash(
+    PettaOpenProgramCache *cache, size_t new_cap) {
+    uint32_t *buckets = calloc(new_cap, sizeof(*buckets));
+    if (!buckets)
+        return false;
+    size_t mask = new_cap - 1u;
+    for (size_t i = 0u; i < cache->len; i++) {
+        const PettaOpenProgramCacheEntry *e = &cache->entries[i];
+        size_t slot = (size_t)petta_eval_open_program_cache_hash(
+                          e->token.space, e->head, e->arity, e->entry_kind) & mask;
+        while (buckets[slot] != 0u)
+            slot = (slot + 1u) & mask;
+        buckets[slot] = (uint32_t)(i + 1u);
+    }
+    free(cache->index_buckets);
+    cache->index_buckets = buckets;
+    cache->index_cap = new_cap;
+    return true;
+}
+
+static void petta_eval_open_program_cache_index_insert(
+    PettaOpenProgramCache *cache, size_t entry_index) {
+    if (!cache->index_buckets || (cache->len * 2u) > cache->index_cap) {
+        size_t new_cap = cache->index_cap ? cache->index_cap * 2u : 64u;
+        while (new_cap < cache->len * 2u)
+            new_cap *= 2u;
+        if (petta_eval_open_program_cache_rehash(cache, new_cap))
+            return;
+        /* Allocation failed: drop index so lookup falls back to linear scan. */
+        free(cache->index_buckets);
+        cache->index_buckets = NULL;
+        cache->index_cap = 0u;
+        return;
+    }
+    const PettaOpenProgramCacheEntry *e = &cache->entries[entry_index];
+    size_t mask = cache->index_cap - 1u;
+    size_t slot = (size_t)petta_eval_open_program_cache_hash(
+                      e->token.space, e->head, e->arity, e->entry_kind) & mask;
+    while (cache->index_buckets[slot] != 0u)
+        slot = (slot + 1u) & mask;
+    cache->index_buckets[slot] = (uint32_t)(entry_index + 1u);
+}
+
 static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
     PettaEvalMachineContext *eval_context, Space *space, SymbolId head,
     uint32_t arity, CettaOpenEquationEntryKind entry_kind, bool create) {
@@ -65561,61 +65630,119 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
     SymbolId reify_head = eval_reify_head();
     bool count_fusion = petta_machine_let_count_fusion_enabled();
     PettaOpenProgramCacheEntry *reusable = NULL;
-    for (size_t index = 0u; index < cache->len; index++) {
-        PettaOpenProgramCacheEntry *entry = &cache->entries[index];
-        if (entry->head != head || entry->arity != arity ||
-            entry->entry_kind != entry_kind)
-            continue;
-        if (entry->token.space == space &&
-            entry->token.instance_id == token.instance_id &&
-            entry->admission_revision == revision &&
-            entry->capability_revision == capability_revision &&
-            entry->foreign.instance_id == foreign_instance &&
-            entry->active_mask == library->active_mask &&
-            entry->symbol_table_instance == symbols &&
-            entry->language == language && entry->profile == profile &&
-            entry->reify_head == reify_head &&
-            entry->count_fusion == count_fusion) {
-            bool program_same = space_theory_token_eq(entry->token, token);
-            bool foreign_same = true;
-            if (entry->reads_prolog_live_table) {
-                if (!foreign_loaded) {
-                    foreign = library->lib_prolog
-                        ? cetta_lib_prolog_read_token(library->lib_prolog)
-                        : (CettaLibPrologReadToken){0};
-                    foreign_loaded = true;
+    if (cache->index_buckets && cache->index_cap > 0u) {
+        size_t mask = cache->index_cap - 1u;
+        size_t slot = (size_t)petta_eval_open_program_cache_hash(
+                          space, head, arity, entry_kind) & mask;
+        for (;;) {
+            uint32_t encoded = cache->index_buckets[slot];
+            if (encoded == 0u)
+                break;
+            PettaOpenProgramCacheEntry *entry = &cache->entries[encoded - 1u];
+            if (entry->token.space == space && entry->head == head &&
+                entry->arity == arity && entry->entry_kind == entry_kind) {
+                if (entry->token.instance_id == token.instance_id &&
+                    entry->admission_revision == revision &&
+                    entry->capability_revision == capability_revision &&
+                    entry->foreign.instance_id == foreign_instance &&
+                    entry->active_mask == library->active_mask &&
+                    entry->symbol_table_instance == symbols &&
+                    entry->language == language && entry->profile == profile &&
+                    entry->reify_head == reify_head &&
+                    entry->count_fusion == count_fusion) {
+                    bool program_same = space_theory_token_eq(entry->token, token);
+                    bool foreign_same = true;
+                    if (entry->reads_prolog_live_table) {
+                        if (!foreign_loaded) {
+                            foreign = library->lib_prolog
+                                ? cetta_lib_prolog_read_token(library->lib_prolog)
+                                : (CettaLibPrologReadToken){0};
+                            foreign_loaded = true;
+                        }
+                        foreign_same = entry->foreign.revision == foreign.revision;
+                    }
+                    if (program_same && foreign_same) {
+                        if (entry->reads_prolog_live_table)
+                            petta_libpl_record_live_table_read();
+                        return entry;
+                    }
+                    if ((program_same ||
+                         (entry->program && cetta_open_equation_program_refresh(
+                             entry->program, space, &entry->reads))) &&
+                        (foreign_same ||
+                         petta_eval_open_foreign_reads_current(entry, library, foreign,
+                             eval_context, space, entry_kind == CETTA_OPEN_ENTRY_BODY_DATA)) &&
+                        space_theory_token_matches_live_space(token, space)) {
+                        if (!program_same)
+                            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_SPACE_REUSE);
+                        if (!foreign_same)
+                            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_HOST_REUSE);
+                        entry->token = token;
+                        if (entry->reads_prolog_live_table) {
+                            entry->foreign = foreign;
+                            petta_libpl_record_live_table_read();
+                        }
+                        return entry;
+                    }
                 }
-                foreign_same = entry->foreign.revision == foreign.revision;
+                reusable = entry;
             }
-            /* Exact read stamps need no callbacks or certificate refresh.
-             * Revalidation below may query the host; it checks the final
-             * stamp again before publishing its updated read bookmark. */
-            if (program_same && foreign_same) {
-                if (entry->reads_prolog_live_table)
-                    petta_libpl_record_live_table_read();
-                return entry;
-            }
-            if ((program_same ||
-                 (entry->program && cetta_open_equation_program_refresh(
-                     entry->program, space, &entry->reads))) &&
-                (foreign_same ||
-                 petta_eval_open_foreign_reads_current(entry, library, foreign,
-                     eval_context, space, entry_kind == CETTA_OPEN_ENTRY_BODY_DATA)) &&
-                space_theory_token_matches_live_space(token, space)) {
-                if (!program_same)
-                    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_SPACE_REUSE);
-                if (!foreign_same)
-                    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_HOST_REUSE);
-                entry->token = token;
-                if (entry->reads_prolog_live_table) {
-                    entry->foreign = foreign;
-                    petta_libpl_record_live_table_read();
-                }
-                return entry;
-            }
+            slot = (slot + 1u) & mask;
         }
-        if (entry->token.space == space)
-            reusable = entry;
+    } else {
+        for (size_t index = 0u; index < cache->len; index++) {
+            PettaOpenProgramCacheEntry *entry = &cache->entries[index];
+            if (entry->head != head || entry->arity != arity ||
+                entry->entry_kind != entry_kind)
+                continue;
+            if (entry->token.space == space &&
+                entry->token.instance_id == token.instance_id &&
+                entry->admission_revision == revision &&
+                entry->capability_revision == capability_revision &&
+                entry->foreign.instance_id == foreign_instance &&
+                entry->active_mask == library->active_mask &&
+                entry->symbol_table_instance == symbols &&
+                entry->language == language && entry->profile == profile &&
+                entry->reify_head == reify_head &&
+                entry->count_fusion == count_fusion) {
+                bool program_same = space_theory_token_eq(entry->token, token);
+                bool foreign_same = true;
+                if (entry->reads_prolog_live_table) {
+                    if (!foreign_loaded) {
+                        foreign = library->lib_prolog
+                            ? cetta_lib_prolog_read_token(library->lib_prolog)
+                            : (CettaLibPrologReadToken){0};
+                        foreign_loaded = true;
+                    }
+                    foreign_same = entry->foreign.revision == foreign.revision;
+                }
+                if (program_same && foreign_same) {
+                    if (entry->reads_prolog_live_table)
+                        petta_libpl_record_live_table_read();
+                    return entry;
+                }
+                if ((program_same ||
+                     (entry->program && cetta_open_equation_program_refresh(
+                         entry->program, space, &entry->reads))) &&
+                    (foreign_same ||
+                     petta_eval_open_foreign_reads_current(entry, library, foreign,
+                         eval_context, space, entry_kind == CETTA_OPEN_ENTRY_BODY_DATA)) &&
+                    space_theory_token_matches_live_space(token, space)) {
+                    if (!program_same)
+                        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_SPACE_REUSE);
+                    if (!foreign_same)
+                        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_HOST_REUSE);
+                    entry->token = token;
+                    if (entry->reads_prolog_live_table) {
+                        entry->foreign = foreign;
+                        petta_libpl_record_live_table_read();
+                    }
+                    return entry;
+                }
+            }
+            if (entry->token.space == space)
+                reusable = entry;
+        }
     }
     if (!create)
         return NULL;
@@ -65626,6 +65753,8 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
         foreign_loaded = true;
     }
     bool capture_reads = reusable != NULL;
+    bool inserted_new = false;
+    size_t inserted_index = 0u;
     if (reusable) {
         cetta_open_equation_program_release(reusable->program);
     } else {
@@ -65638,6 +65767,9 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
                 cetta_open_equation_program_release(
                     cache->entries[index].program);
             cache->len = 0u;
+            if (cache->index_buckets && cache->index_cap > 0u)
+                memset(cache->index_buckets, 0,
+                       cache->index_cap * sizeof(*cache->index_buckets));
         }
         if (cache->len == cache->cap) {
             size_t cap = cache->cap ? cache->cap * 2u : 8u;
@@ -65648,7 +65780,9 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
             cache->entries = grown;
             cache->cap = cap;
         }
-        reusable = &cache->entries[cache->len++];
+        inserted_index = cache->len++;
+        reusable = &cache->entries[inserted_index];
+        inserted_new = true;
     }
     /* Collect a certificate only after this relation has needed a rebuild.
      * Stable programs retain their original preparation path and cost. */
@@ -65691,6 +65825,8 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
         .program = compiled,
     };
     reusable->reads = cetta_open_equation_program_read(reusable->program);
+    if (inserted_new)
+        petta_eval_open_program_cache_index_insert(cache, inserted_index);
     /* CETTA_OPEN_EQUATIONS_DEBUG names each relation the open tier
      * declines to compile, with the first reason. */
     if ((!reusable->program ||
@@ -66081,47 +66217,47 @@ static CettaOpenEquationRuntime petta_eval_open_runtime(
 
 static CettaOpenEquationCursor *petta_eval_machine_open_relation_cursor(
     void *context, Space *space, Arena *answer_arena, Arena *stable_arena,
-    Atom *call, Atom *expected, Atom *const *query_vars,
-    uint32_t query_var_count, bool evaluate_result, bool source_output_constraints,
-    bool dispatch_recovers, bool count_only, uint64_t activation_budget,
-    uint32_t depth_bound) {
+    CettaOpenEquationProgram *program, Atom *call, Atom *expected,
+    Atom *const *query_vars, uint32_t query_var_count, bool evaluate_result,
+    bool source_output_constraints, bool dispatch_recovers, bool count_only,
+    uint64_t activation_budget, uint32_t depth_bound) {
     PettaEvalMachineContext *eval_context = context;
-    /* The open tier's typed guards are PeTTa's, whose failed checks answer
-     * nothing where HE answers an error: a call that can reach a typed call
-     * at HE's dispatch boundary stays on the machine. */
-    if (!petta_eval_open_relation_ready(eval_context) || !space || !call ||
-        call->kind != ATOM_EXPR || call->expr.len == 0u ||
-        call->expr.elems[0]->kind != ATOM_SYMBOL ||
-        he_dispatch_keeps_call(space, call->expr.elems[0]->sym_id,
-                               call->expr.len - 1u))
+    /* Warm calls pass an already-acquired, retained `program` from
+     * open_relation_acquire(create=false) and skip the cache lookup/lock.
+     * Cold first-time calls (UNCOMPILED) pass program == NULL so HE's
+     * per-call admission runs before compiling a new relation entry. */
+    if (!petta_eval_open_relation_ready(eval_context) || !space ||
+        !call || call->kind != ATOM_EXPR || call->expr.len == 0u ||
+        call->expr.elems[0]->kind != ATOM_SYMBOL)
         return NULL;
-    /* HE's relations run here under HE's rules (heads are patterns, and a
-     * call no head takes is its own value) where the shared machine's own
-     * admission takes their closure.  In a run without effects an error
-     * withdraws the cursor and the run is evaluated again; in a run with
-     * effects errors raise as HE's completion does, for closures of the
-     * shape that keeps HE's order (he_compiled_admitted). */
+    uint32_t arity = (uint32_t)(call->expr.len - 1u);
+    if (!program &&
+        he_dispatch_keeps_call(space, call->expr.elems[0]->sym_id, arity))
+        return NULL;
+    /* HE's per-call admission inspects the concrete call operands. */
     bool he = eval_current_language_id() == CETTA_LANGUAGE_HE;
     bool raises = he && !g_he_shared_execution_effect_free;
     if (he && !he_compiled_call_admitted(space, answer_arena, call, raises))
         return NULL;
-    uint32_t arity = (uint32_t)(call->expr.len - 1u);
-    CettaOpenEquationProgram *program = petta_eval_open_program_acquire(
-        eval_context, space, call->expr.elems[0]->sym_id, arity,
-        !evaluate_result, true, NULL);
-    if (!program || cetta_open_equation_program_entry_relays(program)) {
-        cetta_open_equation_program_release(program);
-        return NULL;
+    CettaOpenEquationProgram *owned = NULL;
+    if (!program) {
+        owned = petta_eval_open_program_acquire(
+            eval_context, space, call->expr.elems[0]->sym_id, arity,
+            !evaluate_result, true, NULL);
+        if (!owned || cetta_open_equation_program_entry_relays(owned)) {
+            cetta_open_equation_program_release(owned);
+            return NULL;
+        }
+        program = owned;
     }
     CettaOpenEquationRuntime runtime = petta_eval_open_runtime(
         eval_context, stable_arena, he, raises, source_output_constraints,
         dispatch_recovers, count_only, activation_budget, depth_bound);
-    /* The cursor retains the program it opens; the reference the cache gave
-     * goes back. */
+    /* The cursor retains its own reference to `program`. */
     CettaOpenEquationCursor *cursor = cetta_open_equation_cursor_open(
         program, answer_arena, call->expr.elems + 1, arity, expected,
         query_vars, query_var_count, &runtime);
-    cetta_open_equation_program_release(program);
+    cetta_open_equation_program_release(owned);
     return cursor;
 }
 
@@ -66189,21 +66325,31 @@ static CettaOpenEquationCursor *petta_eval_machine_open_body_cursor(
     return cursor;
 }
 
-static bool petta_eval_machine_open_relation_declined(
+static PettaOpenRelationAcquireStatus petta_eval_machine_open_relation_acquire(
     void *context, Space *space, SymbolId head, CettaExprLen arity,
-    bool evaluate_result) {
+    bool evaluate_result, bool create,
+    CettaOpenEquationProgram **program_out) {
+    if (program_out)
+        *program_out = NULL;
     PettaEvalMachineContext *eval_context = context;
-    if (!petta_eval_open_relation_ready(eval_context) ||
+    if (!petta_eval_open_relation_ready(eval_context) || !space ||
+        head == SYMBOL_ID_NONE || arity > UINT32_MAX ||
         he_dispatch_keeps_call(space, head, arity))
-        return true;
+        return PETTA_OPEN_RELATION_DECLINED;
     bool cached = false;
     CettaOpenEquationProgram *program = petta_eval_open_program_acquire(
         eval_context, space, head, (uint32_t)arity, !evaluate_result,
-        false, &cached);
-    bool declined = cached &&
-        (!program || cetta_open_equation_program_entry_relays(program));
+        create, &cached);
+    if (program && !cetta_open_equation_program_entry_relays(program)) {
+        if (program_out)
+            *program_out = program;
+        else
+            cetta_open_equation_program_release(program);
+        return PETTA_OPEN_RELATION_ADMITTED;
+    }
     cetta_open_equation_program_release(program);
-    return declined;
+    return cached ? PETTA_OPEN_RELATION_DECLINED
+                  : PETTA_OPEN_RELATION_UNCOMPILED;
 }
 
 /* State delivery is shared by the synchronous adapter and the owned driver.

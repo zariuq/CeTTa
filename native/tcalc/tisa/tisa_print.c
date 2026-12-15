@@ -19,8 +19,9 @@ static const char *type_name(TcIsaValType t) {
 }
 
 static const char *binop_name(uint8_t op) {
-    static const char *names[] = {"BinAdd", "BinSub", "BinAnd", "BinOr", "BinXor", "BinMulLo"};
-    return op < 6 ? names[op] : NULL;
+    static const char *names[] = {"BinAdd", "BinSub", "BinAnd", "BinOr", "BinXor", "BinMulLo",
+                                  "BinSAddChk", "BinSSubChk"};
+    return op < 8 ? names[op] : NULL;
 }
 
 static const char *shift_name(uint8_t op) {
@@ -58,6 +59,8 @@ static bool instr(FILE *f, TcIsaTextStyle style, const TcIsaInstr *i) {
         return true;
     case TISA_OP_BIN:
         if (!t || !binop_name(i->subop)) return false;
+        if ((i->subop == TISA_BIN_SADD_CHK || i->subop == TISA_BIN_SSUB_CHK) &&
+            i->ty != TISA_TYPE_U64) return false;
         fprintf(f, "(TBin %s %s %u %u %u)", binop_name(i->subop), t, i->dst, i->src1, i->src2);
         return true;
     case TISA_OP_SHIFT:

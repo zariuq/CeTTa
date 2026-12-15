@@ -63,6 +63,12 @@ typedef enum {
 } PettaMachineBuiltinEquations;
 
 typedef enum {
+    PETTA_OPEN_RELATION_UNCOMPILED = 0,
+    PETTA_OPEN_RELATION_DECLINED,
+    PETTA_OPEN_RELATION_ADMITTED,
+} PettaOpenRelationAcquireStatus;
+
+typedef enum {
     PETTA_MACHINE_FOLD_NOT_APPLICABLE = 0,
     PETTA_MACHINE_FOLD_VALUE,
     PETTA_MACHINE_FOLD_INTERRUPTED,
@@ -705,18 +711,19 @@ typedef struct {
     bool (*answer_authority_token)(
         void *context, PettaMachineAuthorityToken *token);
     /* Open a revision-pinned enumeration of a call whose arguments may hold
-     * unbound variables, over the compiled open equation tier, with the
-     * consumer's `expected` value as its destination.  Each answer reports
-     * the call's value and the values of `query_vars` (every variable of the
-     * call and of `expected`), built in `answer_arena`.  With
-     * `source_output_constraints` an equation's statically known output
-     * meets the destination before its effects, as in this machine.  NULL
-     * declines to canonical equation search. The call is already prepared:
-     * its argument demands and guards have run. With evaluate_result=false
-     * the equation RHS is returned as substituted data instead of evaluated. */
+     * unbound variables, over the compiled open equation tier using an
+     * already-acquired, retained `program`, with the consumer's `expected`
+     * value as its destination.  Each answer reports the call's value and
+     * the values of `query_vars` (every variable of the call and of
+     * `expected`), built in `answer_arena`.  With `source_output_constraints`
+     * an equation's statically known output meets the destination before its
+     * effects, as in this machine.  NULL declines to canonical equation
+     * search. The call is already prepared: its argument demands and guards
+     * have run. With evaluate_result=false the equation RHS is returned as
+     * substituted data instead of evaluated. */
     CettaOpenEquationCursor *(*open_relation_cursor)(
         void *context, Space *space, Arena *answer_arena,
-        Arena *stable_arena, Atom *call,
+        Arena *stable_arena, CettaOpenEquationProgram *program, Atom *call,
         Atom *expected, Atom *const *query_vars, uint32_t query_var_count,
         bool evaluate_result, bool source_output_constraints, bool dispatch_recovers,
         bool count_only, uint64_t activation_budget, uint32_t depth_bound);
@@ -731,11 +738,14 @@ typedef struct {
         Atom *expected, Atom *const *query_vars, uint32_t query_var_count,
         bool source_output_constraints, bool dispatch_recovers,
         bool count_only);
-    /* A revision-keyed program fact: the relation has declined open
-     * compilation.  False means only that no decline is known. */
-    bool (*open_relation_declined)(
+    /* Look up (and when `create` is true, compile) the open-tier program for
+     * (head, arity) in one cache probe.  On PETTA_OPEN_RELATION_ADMITTED,
+     * `*program_out` holds a retained, non-relaying program that the caller
+     * releases via cetta_open_equation_program_release. */
+    PettaOpenRelationAcquireStatus (*open_relation_acquire)(
         void *context, Space *space, SymbolId head, CettaExprLen arity,
-        bool evaluate_result);
+        bool evaluate_result, bool create,
+        CettaOpenEquationProgram **program_out);
     /* Native opt-in capabilities whose names are not part of the core
      * PeTTa presentation.  Returning known=false leaves the occurrence
      * available to ordinary equations, data, or an optional foreign

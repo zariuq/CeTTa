@@ -5368,6 +5368,9 @@ Atom *atom_bindings_value(Arena *arena, CettaBindingsValue *value) {
     return atom;
 }
 
+_Atomic bool g_atom_term_graph_built = false;
+_Atomic bool g_atom_list_carrier_built = false;
+
 Atom *atom_term_graph(Arena *arena, CettaTermGraph *graph, uint32_t node) {
     const CettaTermGraphRef *ref =
         graph && term_graph_ref ? term_graph_ref(graph, node) : NULL;
@@ -5377,6 +5380,8 @@ Atom *atom_term_graph(Arena *arena, CettaTermGraph *graph, uint32_t node) {
         return NULL;
     Atom *atom = arena_alloc(arena, sizeof(*atom));
     if (!atom) return NULL;
+    if (!atomic_load_explicit(&g_atom_term_graph_built, memory_order_relaxed))
+        atomic_store_explicit(&g_atom_term_graph_built, true, memory_order_relaxed);
     *atom = (Atom){
         .kind = ATOM_GROUNDED,
         .flags = atom_flags_for_grounded_kind(GV_TERM_GRAPH),
@@ -5470,6 +5475,11 @@ Atom *atom_internal_tag(Arena *a, CettaInternalTag tag) {
     at->arena_id = a->identity;
     at->name_key = NULL;
     at->hash_cache = 0u;
+    if (tag == CETTA_INTERNAL_TAG_PETTA_OPEN_CONS &&
+        !atomic_load_explicit(&g_atom_list_carrier_built, memory_order_relaxed)) {
+        atomic_store_explicit(&g_atom_list_carrier_built, true,
+                              memory_order_release);
+    }
     at->structural_facts = atom_structural_facts_for_internal_tag((int64_t)tag);
     at->ground.gkind = GV_INTERNAL_TAG;
     at->ground.ival = (int64_t)tag;
@@ -5565,6 +5575,12 @@ static SymbolId atom_prolog_compound_symbol(void) {
         symbol = symbol_intern_cstr(g_symbols, "prolog:compound");
     }
     return symbol;
+}
+
+bool atom_is_prolog_compound_head(const Atom *head) {
+    return head && head->kind == ATOM_SYMBOL &&
+           head->sym_id != SYMBOL_ID_NONE &&
+           head->sym_id == atom_prolog_compound_symbol();
 }
 
 bool atom_prolog_compound_body(Atom *atom, Atom **body) {

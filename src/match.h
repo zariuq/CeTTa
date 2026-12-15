@@ -172,6 +172,11 @@ static inline VarId binding_value_variable_id(BindingValue value) {
         : value.skeleton->var_id;
 }
 
+static inline bool binding_value_may_have_list_carrier(BindingValue value) {
+    return value.skeleton != NULL &&
+           atom_structural_may_have_list_carrier(value.skeleton);
+}
+
 typedef struct {
     VarId var_id;
     SymbolId spelling;
@@ -193,6 +198,12 @@ typedef struct BindingsFrameUndoEntry BindingsFrameUndoEntry;
 typedef struct BindingsFrameRegistrationUndoEntry
     BindingsFrameRegistrationUndoEntry;
 typedef struct BindingsExclusiveFrame BindingsExclusiveFrame;
+
+enum {
+    BINDINGS_CYCLE_UNKNOWN = 0u,
+    BINDINGS_CYCLE_ACYCLIC = 1u,
+    BINDINGS_CYCLE_PRESENT = 2u,
+};
 
 typedef struct {
     BindingsOwners *owners; /* Immutable syntax owners retained by this version. */
@@ -217,6 +228,7 @@ typedef struct {
     uint8_t rhs_variable_bloom[3];
     uint32_t private_entry_count;
     uint32_t private_constraint_count;
+    uint32_t list_carrier_entry_count;
     /*
      * VarId -> newest-entry index for unframed variables and chronological
      * history.  Contextual frame slots do not consult it for current values.
@@ -292,6 +304,40 @@ typedef struct {
     uint8_t prime_state_present;
 } BindingsBuilderTrailEntry;
 
+enum {
+    BINDINGS_RHS_BLOOM_UNDO_INLINE = 4u,
+    BINDINGS_RHS_BLOOM_UNDO_CAP = 24u,
+    BINDINGS_FRAME_ESCAPE_UNDO_INLINE = 4u,
+};
+
+typedef struct {
+    uint32_t previous_bloom;
+    uint32_t trail_mark;
+} BindingsRhsBloomUndoEntry;
+
+/* Logged false->true transition of `BindingsFrameIndexEntry.rhs_escaped`.
+ * Rolling back pops entries with `trail_mark >= mark`, restoring clear flags
+ * on sibling branches (FrameEscapeOccursCheck.Logged.rollback_restores). */
+typedef struct {
+    CettaFrameIdentity epoch;
+    uint32_t trail_mark;
+} BindingsFrameEscapeUndoEntry;
+
+/* Lazily allocated per-builder rollback record for derived metadata
+ * (`rhs_variable_bloom` and per-frame `rhs_escaped`).  Kept out of line so
+ * by-value embedders of `BindingsBuilder` stay compact (240 B) and pay zero
+ * allocation when neither log is written.  Never shared across builders. */
+typedef struct BindingsBuilderDerivedUndo {
+    BindingsRhsBloomUndoEntry *rhs_bloom_undo_overflow;
+    BindingsFrameEscapeUndoEntry *frame_escape_undo_overflow;
+    uint32_t frame_escape_undo_len;
+    uint32_t frame_escape_undo_cap;
+    uint8_t rhs_bloom_undo_len;
+    bool heap_owned;
+    BindingsRhsBloomUndoEntry rhs_bloom_undo_inline[BINDINGS_RHS_BLOOM_UNDO_INLINE];
+    BindingsFrameEscapeUndoEntry frame_escape_undo_inline[BINDINGS_FRAME_ESCAPE_UNDO_INLINE];
+} BindingsBuilderDerivedUndo;
+
 typedef struct {
     BindingsOwners *previous;
     uint32_t trail_mark;
@@ -358,13 +404,16 @@ typedef struct {
      */
     bool unobserved_write_region_active;
     bool unobserved_write_region_has_checkpoint;
-    uint32_t unobserved_write_region_entry_mark;
     /* A registration made at the current trail length must make a later
      * save distinguish the state before and after that registration. */
     bool frame_registration_save_barrier;
+    uint32_t unobserved_write_region_entry_mark;
     /* None until a structure beside the bindings keeps a history; a clone
      * starts without one. */
     BindingsBuilderHistory history;
+    /* Lazily allocated per-builder derived-metadata rollback logs (bloom and
+     * per-frame rhs_escaped).  NULL until first recorded transition. */
+    BindingsBuilderDerivedUndo *derived_undo;
 } BindingsBuilder;
 
 /*
@@ -769,6 +818,14 @@ bool      bindings_clone_merge(Bindings *dst, const Bindings *base,
                                const Bindings *extra);
 bool      bindings_contains_private_variant_slots(const Bindings *b);
 void      bindings_assert_no_private_variant_slots(const Bindings *b);
+/* O(1) exact summary of whether any flat entry or authoritative frame slot
+ * currently holds a value that may carry a PeTTa list cell
+ * (ListCarrierSummary.SummaryZero). */
+bool      bindings_may_contain_list_carrier(const Bindings *b);
+/* Full-scan audit of list-carrier counts, private-slot counts, and rhs variable
+ * bloom soundness. Returns true iff every derived invariant matches the
+ * authoritative bindings. */
+bool      bindings_audit_derived_counts(const Bindings *b);
 /* True when the substitution has at least one authoritative current value,
  * whether that value is represented by a chronological entry or only by its
  * owning frame slot. */
@@ -996,6 +1053,17 @@ bool simple_match_builder(Atom *pattern, Atom *target, BindingsBuilder *bb,
 /* ── Variable renaming (standardization apart, à la Vampire) ───────────── */
 
 #ifdef CETTA_TEST_HOOKS
+/* Observe the current 24-bit rhs variable bloom word. */
+uint32_t bindings_test_rhs_variable_bloom(const Bindings *bindings);
+/* Observe whether `epoch` is registered in `bindings` with `rhs_escaped`. */
+bool bindings_test_frame_rhs_escaped(const Bindings *bindings,
+                                     CettaFrameIdentity epoch,
+                                     bool *escaped_out);
+/* Observe the exact list-carrier summary counts across entries and frames. */
+uint32_t bindings_test_list_carrier_entry_count(const Bindings *bindings);
+size_t   bindings_test_list_carrier_frame_total(const Bindings *bindings);
+/* Deliberately write a frame slot around the counted path to test audit detection. */
+bool bindings_test_bypass_frame_slot_value(Bindings *bindings, VarId id, BindingValue value);
 /* Observe the ordered, distinct qualified coordinates of a value. Capacity
  * refusal reports the required count without publishing a partial list. */
 bool bindings_frame_support_test(BindingValue value, VarId *out, size_t capacity,

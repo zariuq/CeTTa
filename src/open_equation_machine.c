@@ -778,10 +778,31 @@ bool cetta_open_equation_program_is_current(
 
 CettaOpenEquationRead cetta_open_equation_program_read(
     const CettaOpenEquationProgram *program) {
-    return program ? (CettaOpenEquationRead){
-        .program = program, .program_token = program->token,
-        .atoms = program->source_atoms, .atom_count = program->source_atom_count,
-    } : (CettaOpenEquationRead){0};
+    if (!program)
+        return (CettaOpenEquationRead){0};
+    CettaOpenEquationRead read = {
+        .program = program,
+        .program_token = program->token,
+        .atoms = program->source_atoms,
+        .atom_count = program->source_atom_count,
+    };
+    /* Arm per-head version counters eagerly when this space already has
+     * head clocks active; 1-shot programs keep `head_clocks == NULL`. */
+    if (program->space && !program->space->overlay_base &&
+        program->space->head_clocks != NULL &&
+        program->read_heads_complete && program->read_head_len > 0u &&
+        program->read_heads != NULL &&
+        !program->assumes_unchanged_callees &&
+        !program->assumes_value_callees) {
+        (void)space_theory_head_set_clock_capture(
+            program->space, program->read_heads, program->read_head_len,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |
+                SPACE_THEORY_ROLE_ALIAS,
+            &read.head_stamp);
+        if (read.head_stamp.active)
+            read.disjoint_refreshes = 2u;
+    }
+    return read;
 }
 
 static int oem_read_head_compare(const void *left, const void *right) {

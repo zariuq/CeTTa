@@ -715,6 +715,12 @@ bool petta_semantics_cons_pattern_may_match(
 bool petta_semantics_match_cons_constraint(
     Arena *arena, Atom *constraint, Atom *value,
     BindingsBuilder *builder);
+bool petta_semantics_match_cons_constraint_value(
+    Arena *arena, Atom *constraint, BindingValue value,
+    BindingsBuilder *builder);
+bool petta_semantics_match_cons_constraint_values(
+    Arena *arena, BindingValue constraint, BindingValue value,
+    BindingsBuilder *builder);
 /* A lowered head has already classified authored constructors and replaced
  * logical cons patterns with private list carriers. Interpret only those
  * carriers here: retained `cons` syntax in quoted or structural data must
@@ -836,6 +842,7 @@ Atom *petta_semantics_callable_identity(
     Arena *arena, CettaGeneratedName name, bool *taken);
 Atom *petta_semantics_lambda_value(
     Arena *arena, Atom *identity, Atom *canonical_body);
+bool petta_semantics_is_canonical_lambda_head(const Atom *head);
 bool petta_semantics_lambda_body(const Atom *atom, Atom **canonical_body);
 /* The number of nested one-place lambdas belonging to the same nominal
  * source occurrence. False for every other value. */

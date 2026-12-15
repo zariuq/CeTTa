@@ -66,7 +66,8 @@
 (= (tisa:binop $o)
    (case $o
      ((BinAdd BinAdd) (BinSub BinSub) (BinAnd BinAnd) (BinOr BinOr) (BinXor BinXor)
-      (BinMulLo BinMulLo) ($o0 (tisa:reject (binary-operation $o0))))))
+      (BinMulLo BinMulLo) (BinSAddChk BinSAddChk) (BinSSubChk BinSSubChk)
+      ($o0 (tisa:reject (binary-operation $o0))))))
 
 (= (tisa:shiftop $o)
    (case $o
@@ -200,6 +201,8 @@
       ((Or $d8 $a8 $b8) (TBin BinOr TyU64 $d8 $a8 $b8))
       ((Xor $d9 $a9 $b9) (TBin BinXor TyU64 $d9 $a9 $b9))
       ((Mul $d10 $a10 $b10) (TBin BinMulLo TyU64 $d10 $a10 $b10))
+      ((SAddChk $d45 $a45 $b45) (TBin BinSAddChk TyU64 $d45 $a45 $b45))
+      ((SSubChk $d46 $a46 $b46) (TBin BinSSubChk TyU64 $d46 $a46 $b46))
       ((Bin $o11 $t11 $d11 $a11 $b11) (TBin $o11 $t11 $d11 $a11 $b11))
       ((Shl $d12 $a12 $s12) (TShift ShiftLeft TyU64 $d12 $a12 $s12))
       ((Shr $d13 $a13 $s13) (TShift ShiftRightU TyU64 $d13 $a13 $s13))
@@ -242,7 +245,12 @@
      (((TImm $t1 $d1 $k1) (TImm (tisa:ty $t1) (tisa:reg $d1 $env) (tisa:u64 $k1)))
       ((TMov $t2 $d2 $a2) (TMov (tisa:ty $t2) (tisa:reg $d2 $env) (tisa:reg $a2 $env)))
       ((TBin $o3 $t3 $d3 $a3 $b3)
-       (TBin (tisa:binop $o3) (tisa:ty $t3) (tisa:reg $d3 $env) (tisa:reg $a3 $env) (tisa:reg $b3 $env)))
+       (let* (($op (tisa:binop $o3))
+              ($ty (tisa:ty $t3))
+              ($_ (if (and (or (== $op BinSAddChk) (== $op BinSSubChk)) (not (== $ty TyU64)))
+                      (tisa:reject (checked-binary-type $op $ty))
+                      ok)))
+         (TBin $op $ty (tisa:reg $d3 $env) (tisa:reg $a3 $env) (tisa:reg $b3 $env))))
       ((TShift $o4 $t4 $d4 $a4 $s4)
        (TShift (tisa:shiftop $o4) (tisa:ty $t4) (tisa:reg $d4 $env) (tisa:reg $a4 $env) (tisa:u8 $s4 shift-amount)))
       ((TExtract $t5 $d5 $a5 $l5 $w5)

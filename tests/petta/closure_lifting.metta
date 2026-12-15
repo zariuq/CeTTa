@@ -38,3 +38,16 @@
 !(walk-on (tally temp 4) (cons 1 ()))
 !(add-atom &self (= (walk-on $f (cons $x $xs)) (Extra $x)))
 !(sort-atom (collapse (walk-on (tally temp 4) (cons 1 ()))))
+
+; A first call can supply equal closures to two distinct slots. Later
+; calls reuse the specialization with each capture chosen independently.
+(= (tagged $a $x) (tag $a $x))
+(= (apply-both $p $q $x) (both ($p $x) ($q $x)))
+!(apply-both (tagged 1) (tagged 1) x)
+!(apply-both (tagged 1) (tagged 2) x)
+!(apply-both (tagged 3) (tagged 4) y)
+!(apply-both (tagged 2) (tagged 2) z)
+(= (compose-tag $f $c $x) (at $c ($f $x)))
+(= (apply-three $l $m $r $x) (triple ($l $x) ($m $x) ($r $x)))
+!(apply-three (compose-tag (tagged 5) p) (tagged 7) (compose-tag (tagged 5) p) a)
+!(apply-three (compose-tag (tagged 6) p) (tagged 8) (compose-tag (tagged 5) q) b)
