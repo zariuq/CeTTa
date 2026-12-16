@@ -462,12 +462,17 @@ SymbolId symbol_intern_cstr(SymbolTable *st, const char *text) {
     return symbol_intern_bytes(st, (const uint8_t *)text, (uint32_t)strlen(text));
 }
 
-SymbolId symbol_try_intern_cstr(SymbolTable *st, const char *text) {
-    if (!st || !text || !*text) { errno = EINVAL; return SYMBOL_ID_NONE; }
-    size_t length = strlen(text);
+SymbolId symbol_try_intern_bytes(SymbolTable *st, const uint8_t *bytes, size_t length) {
+    if (!st || (!bytes && length)) { errno = EINVAL; return SYMBOL_ID_NONE; }
     if (length > UINT32_MAX) { errno = EOVERFLOW; return SYMBOL_ID_NONE; }
-    return symbol_try_intern_span_hashed(st, (const uint8_t *)text, (uint32_t)length,
-        symbol_hash_bytes((const uint8_t *)text, (uint32_t)length));
+    if (!bytes) bytes = symbol_empty_bytes;
+    return symbol_try_intern_span_hashed(st, bytes, (uint32_t)length,
+        symbol_hash_bytes(bytes, (uint32_t)length));
+}
+
+SymbolId symbol_try_intern_cstr(SymbolTable *st, const char *text) {
+    if (!text || !*text) { errno = EINVAL; return SYMBOL_ID_NONE; }
+    return symbol_try_intern_bytes(st, (const uint8_t *)text, strlen(text));
 }
 
 SymbolId symbol_lookup_cstr(SymbolTable *st, const char *text) {

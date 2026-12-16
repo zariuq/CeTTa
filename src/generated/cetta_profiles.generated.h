@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#if defined(CettaLanguageId) || defined(CettaSyntaxId) || defined(CettaProfileId) || defined(CettaLanguageVersionId) || defined(CETTA_SYNTAX_ROWS) || defined(CETTA_LANGUAGE_ROWS) || defined(CETTA_LANGUAGE_ALIAS_ROWS) || defined(CETTA_LANGUAGE_SYNTAX_ROWS) || defined(CETTA_PROFILE_BEFORE_ROWS) || defined(CETTA_PROFILE_AFTER_ROWS) || defined(CETTA_PROFILE_HOL_ROWS) || defined(CETTA_PROFILE_LEAN_ROWS)
+#if defined(CettaLanguageId) || defined(CettaSyntaxId) || defined(CettaProfileId) || defined(CettaLanguageVersionId) || defined(CETTA_SYNTAX_ROWS) || defined(CETTA_LANGUAGE_ROWS) || defined(CETTA_LANGUAGE_ALIAS_ROWS) || defined(CETTA_LANGUAGE_SYNTAX_ROWS) || defined(CETTA_PROFILE_BEFORE_ROWS) || defined(CETTA_PROFILE_AFTER_ROWS) || defined(CETTA_PROFILE_HOL_ROWS) || defined(CETTA_PROFILE_PROLOG_ROWS) || defined(CETTA_PROFILE_LEAN_ROWS)
 #error an exported name is defined as a preprocessor macro
 #endif
 typedef enum {
@@ -30,6 +30,7 @@ typedef enum {
     CETTA_LANGUAGE_TCALC = 19,
     CETTA_LANGUAGE_TMETTA = 20,
     CETTA_LANGUAGE_LEAN = 21,
+    CETTA_LANGUAGE_PROLOG = 22,
 } CettaLanguageId;
 
 typedef enum {
@@ -41,6 +42,7 @@ typedef enum {
     CETTA_SYNTAX_TCALC = 5,
     CETTA_SYNTAX_CHR = 6,
     CETTA_SYNTAX_NDJSON = 7,
+    CETTA_SYNTAX_PROLOG = 8,
 } CettaSyntaxId;
 
 typedef enum {
@@ -72,6 +74,8 @@ typedef enum {
     CETTA_PROFILE_LEAN_VERICORE_SEALED = 27,
     CETTA_PROFILE_LEAN_CHECKED = 28,
     CETTA_PROFILE_LEAN_C11 = 29,
+    CETTA_PROFILE_PROLOG_ISO = 30,
+    CETTA_PROFILE_PROLOG_ISO_STRICT = 31,
 } CettaProfileId;
 
 typedef enum {
@@ -92,7 +96,8 @@ typedef enum {
     cesta_table_apply_0(CETTA_SYNTAX_HOLR, "holr") \
     cesta_table_apply_0(CETTA_SYNTAX_TCALC, "tcalc") \
     cesta_table_apply_0(CETTA_SYNTAX_CHR, "chr") \
-    cesta_table_apply_0(CETTA_SYNTAX_NDJSON, "ndjson")
+    cesta_table_apply_0(CETTA_SYNTAX_NDJSON, "ndjson") \
+    cesta_table_apply_0(CETTA_SYNTAX_PROLOG, "prolog")
 
 #define CETTA_LANGUAGE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_LANGUAGE_HE, "he", 1, "Current direct MeTTa/HE evaluator", CETTA_SYNTAX_METTA, 1, 0, 0, 0) \
@@ -116,7 +121,8 @@ typedef enum {
     cesta_table_apply_0(CETTA_LANGUAGE_HOL_LIGHT, "hol-light", 1, "Native HOL Light kernel; checked HOLR proof streams", CETTA_SYNTAX_HOLR, 0, 0, 0, 0) \
     cesta_table_apply_0(CETTA_LANGUAGE_TCALC, "tcalc", 1, "The transform calculus, a moving target: a program's outcomes under each stated interpretation", CETTA_SYNTAX_TCALC, 0, 0, 0, 0) \
     cesta_table_apply_0(CETTA_LANGUAGE_TMETTA, "tmetta", 1, "Transform-native MeTTa with explicit activation and constrained answer bags", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
-    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, "lean", 1, "Check Lean 4 NDJSON proof streams with Transform rules.", CETTA_SYNTAX_NDJSON, 0, 0, 0, 0)
+    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, "lean", 1, "Check Lean 4 NDJSON proof streams with Transform rules.", CETTA_SYNTAX_NDJSON, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_PROLOG, "prolog", 1, "Native Prolog with ordered, resumable queries", CETTA_SYNTAX_PROLOG, 0, 0, 0, 0)
 
 #define CETTA_LANGUAGE_ALIAS_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0("hol", CETTA_LANGUAGE_HOL_LIGHT) \
@@ -132,7 +138,8 @@ typedef enum {
     cesta_table_apply_0(CETTA_LANGUAGE_RHOCALC, CETTA_SYNTAX_METTA, "") \
     cesta_table_apply_0(CETTA_LANGUAGE_TCALC, CETTA_SYNTAX_RHO, ".rho") \
     cesta_table_apply_0(CETTA_LANGUAGE_TCALC, CETTA_SYNTAX_CHR, ".chr") \
-    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, CETTA_SYNTAX_NDJSON, ".ndjson")
+    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, CETTA_SYNTAX_NDJSON, ".ndjson") \
+    cesta_table_apply_0(CETTA_LANGUAGE_PROLOG, CETTA_SYNTAX_PROLOG, ".pl")
 
 #define CETTA_PROFILE_BEFORE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_HE_FORMAL_VALUE, CETTA_PROFILE_HE_FORMAL, CETTA_LANGUAGE_HE, "he", "Hyperon Experimental 0.2.10 with CeTTa's deliberate differences; the default.", 1, 0, 0, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10) \
@@ -159,6 +166,10 @@ typedef enum {
     cesta_table_apply_0(CETTA_PROFILE_HOL_STANDARD_VALUE, CETTA_PROFILE_HOL_STANDARD, CETTA_LANGUAGE_HOL_LIGHT, "standard", "Default: permit only checked HOL Light standard axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
     cesta_table_apply_0(CETTA_PROFILE_HOL_OPEN_VALUE, CETTA_PROFILE_HOL_OPEN, CETTA_LANGUAGE_HOL_LIGHT, "open", "Permit explicit user axioms and retain their dependencies.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
     cesta_table_apply_0(CETTA_PROFILE_HOL_SEALED_VALUE, CETTA_PROFILE_HOL_SEALED, CETTA_LANGUAGE_HOL_LIGHT, "sealed", "Permit no new axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE)
+
+#define CETTA_PROFILE_PROLOG_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(CETTA_PROFILE_PROLOG_ISO_VALUE, CETTA_PROFILE_PROLOG_ISO, CETTA_LANGUAGE_PROLOG, "iso", "ISO core with common source conveniences (default)", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
+    cesta_table_apply_0(CETTA_PROFILE_PROLOG_ISO_STRICT_VALUE, CETTA_PROFILE_PROLOG_ISO_STRICT, CETTA_LANGUAGE_PROLOG, "iso-strict", "Restrict source syntax and directives to ISO Part 1", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE)
 
 #define CETTA_PROFILE_LEAN_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_LEAN_STANDARD_VALUE, CETTA_PROFILE_LEAN_STANDARD, CETTA_LANGUAGE_LEAN, "standard", "Permit standard Lean axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \

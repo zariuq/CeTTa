@@ -1,4 +1,4 @@
-#include "term_graph.h"
+#include "term_constructors.h"
 #include "stats.h"
 #include "tests/test_runtime_stats_stubs.h"
 
@@ -386,6 +386,44 @@ static void incremental_prefixes(Arena *arena) {
         CETTA_TERM_MATCH_REVERSE, leaf_eq, &extended) == CETTA_TERM_MATCH_INVALID);
 }
 
+static void constructors(Arena *a) {
+    Atom *x = atom_var_with_id(a, "X", fresh_var_id());
+    Atom *cycle = atom_symbol(a, "cycle");
+    Atom *nil = atom_symbol(a, "[]"), *cons = atom_symbol(a, ".");
+    CettaTermConstructors syntax = {nil->sym_id, cons->sym_id};
+    CettaTermGraph *graph = term_graph_new();
+    assert(graph);
+    uint32_t root = term_graph_add_compound(graph, cycle->sym_id, 2u);
+    uint32_t cell = term_graph_add_cell(graph);
+    uint32_t empty = term_graph_add_nil(graph);
+    uint32_t one = term_graph_add_leaf(graph, atom_int(a, 1));
+    assert(term_graph_set_child(graph, root, 0u, cell));
+    assert(term_graph_set_child(graph, root, 1u, root));
+    assert(term_graph_set_child(graph, cell, 0u, one));
+    assert(term_graph_set_child(graph, cell, 1u, empty));
+    assert(term_graph_seal(graph));
+    Atom *r = term_graph_node_value(a, graph, root, NULL);
+    term_graph_release(graph);
+    Atom *list = atom_expr3(a, cons, x, nil);
+    CettaTermMatchPair pair = {atom_expr3(a, cycle, list, r), r};
+    CettaTermMatch images = {0};
+    /* A sequence of three values cannot match this compound. */
+    run(a, &pair, 1u, CETTA_TERM_MATCH_FORWARD, false);
+    assert(term_graph_match_compounds(a, &pair, 1u, CETTA_TERM_MATCH_FORWARD,
+        syntax, leaf_eq, &images) == CETTA_TERM_MATCH_OK);
+    assert(images.count == 1u &&
+           leaf_eq(term_graph_open_value(a, binding(images, x->var_id)), atom_int(a, 1)));
+    assert(term_graph_match_compounds(a, &pair, 1u, CETTA_TERM_MATCH_FORWARD,
+        (CettaTermConstructors){0}, leaf_eq, &images) == CETTA_TERM_MATCH_MISMATCH);
+    assert(term_graph_match_compounds(a, &pair, 1u, CETTA_TERM_MATCH_REVERSE,
+        syntax, leaf_eq, &images) == CETTA_TERM_MATCH_MISMATCH);
+    pair.left = atom_expr2(a, x, list);
+    assert(term_graph_match_compounds(a, &pair, 1u, CETTA_TERM_MATCH_FORWARD,
+        syntax, leaf_eq, &images) == CETTA_TERM_MATCH_INVALID);
+    assert(images.count == 1u &&
+           leaf_eq(term_graph_open_value(a, binding(images, x->var_id)), atom_int(a, 1)));
+}
+
 int main(void) {
     SymbolTable symbols;
     Arena arena;
@@ -400,6 +438,7 @@ int main(void) {
     shared_depth(&arena, 100000u);
     cycles(&arena);
     carrier_environments(&arena);
+    constructors(&arena);
     failures(&arena);
     incremental_prefixes(&arena);
     arena_free(&arena);

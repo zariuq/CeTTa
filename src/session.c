@@ -22,6 +22,9 @@ CETTA_PROFILE_AFTER_ROWS(CETTA_DEFINE_PROFILE)
 static const CettaProfile CETTA_HOL_PROFILES[] = {
     CETTA_PROFILE_HOL_ROWS(CETTA_PROFILE_ENTRY)
 };
+static const CettaProfile CETTA_PROLOG_PROFILES[] = {
+    CETTA_PROFILE_PROLOG_ROWS(CETTA_PROFILE_ENTRY)
+};
 static const CettaProfile CETTA_LEAN_PROFILES[] = {
     CETTA_PROFILE_LEAN_ROWS(CETTA_PROFILE_ENTRY)
 };
@@ -180,6 +183,7 @@ static uint32_t cetta_language_base_builtin_mask(CettaLanguageId language_id) {
         return CETTA_PROFILE_MASK_PETTA_BASE;
     case CETTA_LANGUAGE_HOL_LIGHT:
     case CETTA_LANGUAGE_TCALC:
+    case CETTA_LANGUAGE_PROLOG:
     case CETTA_LANGUAGE_LEAN:
         return 0;
     case CETTA_LANGUAGE_MM2:
@@ -314,6 +318,7 @@ void cetta_language_print_versions(FILE *out, CettaLanguageId language_id) {
 
 bool cetta_language_has_named_profiles(CettaLanguageId language_id) {
     return language_id == CETTA_LANGUAGE_TMETTA || language_id == CETTA_LANGUAGE_HOL_LIGHT ||
+           language_id == CETTA_LANGUAGE_PROLOG ||
            language_id == CETTA_LANGUAGE_LEAN ||
            language_id == CETTA_LANGUAGE_HE ||
            language_id == CETTA_LANGUAGE_MM2 ||
@@ -330,6 +335,11 @@ bool cetta_profile_is_valid_for_language(CettaLanguageId language_id,
 const CettaProfile *cetta_profile_from_name_for_language(CettaLanguageId language_id,
                                                          const char *name) {
     if (!name) return NULL;
+    if (language_id == CETTA_LANGUAGE_PROLOG) {
+        for (size_t i = 0; i < sizeof CETTA_PROLOG_PROFILES / sizeof CETTA_PROLOG_PROFILES[0]; ++i)
+            if (!strcmp(name, CETTA_PROLOG_PROFILES[i].name)) return &CETTA_PROLOG_PROFILES[i];
+        return NULL;
+    }
     if (language_id == CETTA_LANGUAGE_TMETTA) {
         if (cetta_profile_name_matches(name, &CETTA_PROFILE_TMETTA_NATIVE_VALUE)) return &CETTA_PROFILE_TMETTA_NATIVE_VALUE;
         if (cetta_profile_name_matches(name, &CETTA_PROFILE_TMETTA_EAGER_VALUE)) return &CETTA_PROFILE_TMETTA_EAGER_VALUE;
@@ -433,6 +443,8 @@ uint32_t cetta_profile_mask(const CettaProfile *profile) {
     case CETTA_PROFILE_HOL_STANDARD:
     case CETTA_PROFILE_HOL_OPEN:
     case CETTA_PROFILE_HOL_SEALED:
+    case CETTA_PROFILE_PROLOG_ISO:
+    case CETTA_PROFILE_PROLOG_ISO_STRICT:
     case CETTA_PROFILE_LEAN_STANDARD:
     case CETTA_PROFILE_LEAN_OPEN:
     case CETTA_PROFILE_LEAN_SEALED:
@@ -468,6 +480,11 @@ bool cetta_language_visible_in(CettaLanguageId language_id,
 void cetta_profile_print_inventory_for_language(FILE *out,
                                                 CettaLanguageId language_id) {
     if (!out) return;
+    if (language_id == CETTA_LANGUAGE_PROLOG) {
+        for (size_t i = 0; i < sizeof CETTA_PROLOG_PROFILES / sizeof CETTA_PROLOG_PROFILES[0]; ++i)
+            fprintf(out, "%s\t%s\n", CETTA_PROLOG_PROFILES[i].name, CETTA_PROLOG_PROFILES[i].note);
+        return;
+    }
     if (language_id == CETTA_LANGUAGE_HOL_LIGHT) {
         for (size_t i = 0; i < sizeof CETTA_HOL_PROFILES / sizeof CETTA_HOL_PROFILES[0]; ++i)
             fprintf(out, "%s\t%s\n", CETTA_HOL_PROFILES[i].name, CETTA_HOL_PROFILES[i].note);

@@ -2,7 +2,7 @@
 #define CETTA_EXECUTION_CONTRACTS_GENERATED_H
 
 /* Generated from lib/gslt_execution_contracts.metta.
- * Source SHA-256: 175be5d2e486db55ea08f34dd121b1ed3f3305d5790e909e0e7b02a127de1aee
+ * Source SHA-256: 08a3cc57707fbe830d2163006c52e20680737b9fd10da3a239740ca5b1810c73
  */
 
 #include <stdbool.h>
@@ -121,6 +121,15 @@ typedef enum {
     X(lib_proc_await, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
     X(lib_proc_run, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
     X(lib_prolog_query, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_prolog_open, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_prolog_asserta, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_prolog_assertz, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_prolog_erase, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_prolog_clauses, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_prolog_begin, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_prolog_next, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_prolog_cancel, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
+    X(lib_prolog_close, CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE) \
     X(lib_fs_exists, CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY) \
     X(lib_fs_canonical_path, CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY) \
     X(lib_fs_try_canonical_path, CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY) \

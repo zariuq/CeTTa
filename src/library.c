@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "library.h"
 #include "term_domain.h"
+#include "native/prolog/library.h"
 
 #include "eval.h"
 #include "mm2_lower.h"
@@ -13800,8 +13801,12 @@ static Atom *cetta_library_dispatch_native_value(
         if (result) return result;
     }
     if (ctx->active_mask & CETTA_LIBRARY_LIB_PROLOG) {
-        Atom *result = cetta_library_dispatch_lib_prolog(
-            ctx, a, head, args, nargs);
+        Atom *result = cetta_prolog_library_call(ctx, a, head, args, nargs);
+        if (result) {
+            *result_form = CETTA_CALL_RESULT_COMPLETED_VALUE;
+            return result;
+        }
+        result = cetta_library_dispatch_lib_prolog(ctx, a, head, args, nargs);
         if (result) return result;
     }
     if (ctx->active_mask & CETTA_LIBRARY_LTS) {

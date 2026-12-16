@@ -4827,8 +4827,13 @@ static bool grounded_dispatch_accepts_data_arg(Atom *head, uint32_t arg_index) {
     if (head->sym_id == g_builtin_syms.minimal_space_contains_exact &&
         arg_index == 1)
         return true;
-    if (head->sym_id == g_builtin_syms.lib_prolog_query &&
-        arg_index < 2u)
+    /* These primitives consume syntax and an already produced database
+     * capability. A second evaluation would run code in a quoted goal or
+     * projection before Prolog sees it. The library checks ownership. */
+    if (head->sym_id == g_builtin_syms.lib_prolog_query ||
+        head->sym_id == g_builtin_syms.lib_prolog_begin ||
+        head->sym_id == g_builtin_syms.lib_prolog_asserta ||
+        head->sym_id == g_builtin_syms.lib_prolog_assertz)
         return true;
     if (head->sym_id == g_builtin_syms.compile_rule_package) {
         /* A rule package is data once its outer constructor is visible.

@@ -763,7 +763,16 @@ static inline SymbolSpelling symbol_spelling(
     X(eq_same, "eq:same") \
     X(eq_class, "eq:class") \
     X(eq_match, "eq:match") \
-    X(prime_structural_eq, "prime-structural-eq")
+    X(prime_structural_eq, "prime-structural-eq") \
+    X(lib_prolog_open, "__cetta_lib_prolog_open") \
+    X(lib_prolog_asserta, "__cetta_lib_prolog_asserta") \
+    X(lib_prolog_assertz, "__cetta_lib_prolog_assertz") \
+    X(lib_prolog_erase, "__cetta_lib_prolog_erase") \
+    X(lib_prolog_clauses, "__cetta_lib_prolog_clauses") \
+    X(lib_prolog_begin, "__cetta_lib_prolog_begin") \
+    X(lib_prolog_next, "__cetta_lib_prolog_next") \
+    X(lib_prolog_cancel, "__cetta_lib_prolog_cancel") \
+    X(lib_prolog_close, "__cetta_lib_prolog_close")
 
 /* Libraries may publish native primitives under their public names. The
  * shared registry supplies dispatch and operand-observation capability;
@@ -1042,6 +1051,7 @@ SymbolId symbol_intern_span_hashed(SymbolTable *st, const uint8_t *bytes,
                                    uint32_t len, uint64_t hash);
 /* Return NONE with errno describing allocation/identity refusal. */
 SymbolId symbol_try_intern_span_hashed(SymbolTable *st, const uint8_t *, uint32_t, uint64_t);
+SymbolId symbol_try_intern_bytes(SymbolTable *st, const uint8_t *bytes, size_t length);
 SymbolId symbol_try_intern_cstr(SymbolTable *st, const char *text);
 SymbolId symbol_intern_cstr(SymbolTable *st, const char *text);
 /* The symbol already interned for text, or SYMBOL_ID_NONE.  Never interns. */

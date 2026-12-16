@@ -1,6 +1,7 @@
 #include "petta_semantics.h"
 #include "fallible_alloc.h"
 #include "grounded.h"
+#include "numeric_bounds.h"
 
 #include "space.h"
 #include "stats.h"
@@ -5040,28 +5041,6 @@ static int petta_compare_float_values(double left, double right) {
     return 0;
 }
 
-/* A machine integer against a finite double, exactly: an integer of at most
- * 53 bits converts to a double without rounding; a larger one is compared
- * with the double's whole part, which is exact below 2^63, and then with its
- * fraction. */
-static int petta_compare_int_with_double(int64_t value, double floating) {
-    const int64_t exact_limit = INT64_C(1) << 53;
-    if (value >= -exact_limit && value <= exact_limit) {
-        double exact = (double)value;
-        return exact < floating ? -1 : exact > floating ? 1 : 0;
-    }
-    if (floating >= 9223372036854775808.0)
-        return -1;
-    if (floating < -9223372036854775808.0)
-        return 1;
-    double whole = trunc(floating);
-    int64_t whole_value = (int64_t)whole;
-    if (value != whole_value)
-        return value < whole_value ? -1 : 1;
-    double fraction = floating - whole;
-    return fraction > 0.0 ? -1 : fraction < 0.0 ? 1 : 0;
-}
-
 static bool petta_compare_numbers(
     const Atom *left, const Atom *right, int *ordering) {
     bool left_float = left->ground.gkind == GV_FLOAT;
@@ -5087,7 +5066,7 @@ static bool petta_compare_numbers(
             int64_t exact =
                 left_float ? right->ground.ival : left->ground.ival;
             int exact_against_float =
-                petta_compare_int_with_double(exact, floating);
+                cetta_numeric_compare_int_with_double(exact, floating);
             *ordering = exact_against_float == 0
                 ? (left_float ? -1 : 1)
                 : (left_float ? -exact_against_float

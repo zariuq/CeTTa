@@ -1,4 +1,4 @@
-#include "term_graph.h"
+#include "term_constructors.h"
 
 #include "petta_semantics.h"
 #include "stats.h"
@@ -1317,12 +1317,34 @@ typedef struct {
     bool rigid;
 } TermMatchTask;
 
+/* Structural interpretation is an input to matching. In the compound
+ * view the head names a constructor and cannot itself bind. Both views
+ * meet the same sealed nodes at the graph boundary. */
+static TermShape term_match_shape(TermView view, const CettaTermConstructors *symbols) {
+    if (!symbols || view.kind != VIEW_ATOM)
+        return term_view_shape(view);
+    Atom *atom = (Atom *)view.ptr;
+    if (atom->kind == ATOM_SYMBOL && symbols->nil && atom->sym_id == symbols->nil)
+        return (TermShape){.kind = SHAPE_NIL};
+    if (atom->kind != ATOM_EXPR)
+        return (TermShape){.kind = SHAPE_LEAF, .leaf = atom};
+    if (!atom->expr.len || atom->expr.len - 1u > UINT32_MAX ||
+        !atom->expr.elems[0] || atom->expr.elems[0]->kind != ATOM_SYMBOL)
+        return (TermShape){.kind = SHAPE_LEAF};
+    SymbolId name = atom->expr.elems[0]->sym_id;
+    bool cell = symbols->cell && name == symbols->cell && atom->expr.len == 3u;
+    return (TermShape){.kind = cell ? SHAPE_CELL : SHAPE_COMPOUND,
+                       .name = name, .arity = (uint32_t)(atom->expr.len - 1u),
+                       .base = (TermView){VIEW_ATOM, 1u, atom, NULL}};
+}
+
 /* Inventory actual subject variables, following carriers rather than their
  * internal encoding. A shared subject identity is rigid everywhere, even if
  * the pattern first encounters it at a different position. */
 static CettaTermMatchStatus term_match_subject_vars(
         const CettaTermMatchPair *pairs, size_t pair_count,
-        CettaTermMatchMode mode, CettaVarMap *variables) {
+        CettaTermMatchMode mode, const CettaTermConstructors *symbols,
+        CettaVarMap *variables) {
     TermPairSet seen = {0};
     TermView *work = NULL;
     size_t len = 0u, cap = 0u;
@@ -1341,7 +1363,7 @@ static CettaTermMatchStatus term_match_subject_vars(
             continue;
         }
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_MATCH_SUBJECT_VIEW);
-        TermShape shape = term_view_shape(view);
+        TermShape shape = term_match_shape(view, symbols);
         if (shape.kind == SHAPE_LEAF) {
             if (!shape.leaf || shape.leaf->kind == ATOM_EXPR) {
                 result = CETTA_TERM_MATCH_INVALID;
@@ -1367,8 +1389,9 @@ done:
     return result;
 }
 
-CettaTermMatchStatus term_graph_match_extend(
+static CettaTermMatchStatus term_match_extend(
         Arena *arena, const CettaTermMatchState *previous,
+        const CettaTermConstructors *symbols,
         const CettaTermMatchPair *pairs, size_t pair_count,
         CettaTermMatchMode mode, bool (*leaf_eq)(Atom *, Atom *),
         CettaTermMatchState *out) {
@@ -1408,7 +1431,7 @@ CettaTermMatchStatus term_graph_match_extend(
         }
     }
     if (mode != CETTA_TERM_MATCH_VARIANT) {
-        result = term_match_subject_vars(pairs, pair_count, mode, &subject_vars);
+        result = term_match_subject_vars(pairs, pair_count, mode, symbols, &subject_vars);
         if (result != CETTA_TERM_MATCH_OK) goto done;
         result = CETTA_TERM_MATCH_NO_MEMORY;
     }
@@ -1469,8 +1492,8 @@ CettaTermMatchStatus term_graph_match_extend(
             continue;
         }
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_MATCH_PAIR_VISIT);
-        TermShape a = term_view_shape(task.pair.left);
-        TermShape b = term_view_shape(task.pair.right);
+        TermShape a = term_match_shape(task.pair.left, symbols);
+        TermShape b = term_match_shape(task.pair.right, symbols);
         if ((a.kind == SHAPE_LEAF && (!a.leaf || a.leaf->kind == ATOM_EXPR)) ||
             (b.kind == SHAPE_LEAF && (!b.leaf || b.leaf->kind == ATOM_EXPR))) {
             result = CETTA_TERM_MATCH_INVALID;
@@ -1566,6 +1589,25 @@ done:
         free(seen[i].used);
     }
     return result;
+}
+
+CettaTermMatchStatus term_graph_match_extend(
+        Arena *arena, const CettaTermMatchState *previous,
+        const CettaTermMatchPair *pairs, size_t count, CettaTermMatchMode mode,
+        bool (*leaf_eq)(Atom *, Atom *), CettaTermMatchState *out) {
+    return term_match_extend(arena, previous, NULL, pairs, count, mode, leaf_eq, out);
+}
+
+CettaTermMatchStatus term_graph_match_compounds(
+        Arena *arena, const CettaTermMatchPair *pairs, size_t count,
+        CettaTermMatchMode mode, CettaTermConstructors constructors,
+        bool (*leaf_eq)(Atom *, Atom *), CettaTermMatch *out) {
+    if (!out) return CETTA_TERM_MATCH_INVALID;
+    CettaTermMatchState state;
+    CettaTermMatchStatus status = term_match_extend(arena, NULL, &constructors,
+        pairs, count, mode, leaf_eq, &state);
+    if (status == CETTA_TERM_MATCH_OK) *out = state.images;
+    return status;
 }
 
 CettaTermMatchStatus term_graph_match_many(

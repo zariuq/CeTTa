@@ -1181,6 +1181,7 @@ include native/holr_reader_module/build.mk
 include native/mmb_reader_module/build.mk
 include native/megalodon_module/build.mk
 include native/lean/build.mk
+include native/prolog/build.mk
 include native/python/build.mk
 # The build's compiled languages (native/compiled_languages.h, tools/compiled_languages.sh): the
 # languages a compiled pipeline runs and the stage modules their programs ask, one generic pipeline
@@ -4814,7 +4815,7 @@ test-term-order-graph: $(TERM_ORDER_GRAPH_TEST_BIN)
 
 .PHONY: test-term-order-predicates
 TERM_MATCH_GRAPH_TEST_BIN = runtime/test_term_match_graph-$(BUILD_OBJ_TAG)
-$(TERM_MATCH_GRAPH_TEST_BIN): tests/test_term_match_graph.c src/petta_semantics.c src/petta_semantics.h src/term_graph.c src/term_graph.h src/stats.h src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(BUILD_CONFIG_HEADER)
+$(TERM_MATCH_GRAPH_TEST_BIN): tests/test_term_match_graph.c src/petta_semantics.c src/petta_semantics.h src/term_graph.c src/term_constructors.h src/term_graph.h src/stats.h src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_term_match_graph.c src/petta_semantics.c src/term_graph.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(LDFLAGS)
 
@@ -4824,7 +4825,7 @@ test-term-match-graph: $(TERM_MATCH_GRAPH_TEST_BIN)
 	@$(call cetta_exec,./$(TERM_MATCH_GRAPH_TEST_BIN))
 
 TERM_MATCH_GRAPH_BENCH_BIN = runtime/bench_term_match_graph-$(BUILD_OBJ_TAG)
-$(TERM_MATCH_GRAPH_BENCH_BIN): tests/bench_term_match_graph.c tests/test_runtime_stats_stubs.h src/petta_semantics.c src/petta_semantics.h src/term_graph.c src/term_graph.h src/stats.h src/atom.c src/atom.h $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(BUILD_CONFIG_HEADER)
+$(TERM_MATCH_GRAPH_BENCH_BIN): tests/bench_term_match_graph.c tests/test_runtime_stats_stubs.h src/petta_semantics.c src/petta_semantics.h src/term_graph.c src/term_constructors.h src/term_graph.h src/stats.h src/atom.c src/atom.h $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/bench_term_match_graph.c src/petta_semantics.c src/term_graph.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(LDFLAGS)
 
@@ -4835,7 +4836,7 @@ bench-term-match-graph: $(TERM_MATCH_GRAPH_BENCH_BIN)
 	done; done
 
 TERM_MATCH_FAULTS_TEST_BIN = runtime/test_term_match_faults-$(BUILD_OBJ_TAG)
-$(TERM_MATCH_FAULTS_TEST_BIN): tests/test_term_match_faults.c src/petta_semantics.c src/term_graph.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(BUILD_CONFIG_HEADER)
+$(TERM_MATCH_FAULTS_TEST_BIN): tests/test_term_match_faults.c src/petta_semantics.c src/term_graph.c src/term_constructors.h src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=abort -o $@ tests/test_term_match_faults.c src/petta_semantics.c src/term_graph.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(LDFLAGS)
 
@@ -4852,7 +4853,7 @@ test-term-match-mutations: $(BUILD_CONFIG_HEADER)
 		--output 'runtime/term-match-mutations-$(BUILD_OBJ_TAG)'
 
 PATTERN_BINDINGS_TEST_BIN = runtime/test_pattern_bindings-$(BUILD_OBJ_TAG)
-$(PATTERN_BINDINGS_TEST_BIN): tests/test_pattern_bindings.c src/petta_semantics.c src/term_graph.c src/term_graph.h src/atom.c src/atom.h src/match.h $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c $(BUILD_CONFIG_HEADER)
+$(PATTERN_BINDINGS_TEST_BIN): tests/test_pattern_bindings.c src/petta_semantics.c src/term_graph.c src/term_constructors.h src/term_graph.h src/atom.c src/atom.h src/match.h $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_pattern_bindings.c src/petta_semantics.c src/term_graph.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c $(LDFLAGS)
 
@@ -51313,6 +51314,7 @@ test-petta-lambda-span-budget: $(PETTA_LAMBDA_SPAN_BUDGET_TEST_BIN)
 
 # Native Megalodon tests (native/megalodon/test.mk).
 include native/megalodon/test.mk
+include native/prolog/test.mk
 
 REGEX_TRIE_V1_TEST_BIN = runtime/test-regex-trie-v1-$(BUILD_OBJ_TAG)
 REGEX_TRIE_V1_TEST_SOURCES = tests/support/test_regex_trie_v1.c \
