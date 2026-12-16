@@ -20,11 +20,14 @@ def main():
     options = parser.parse_args()
     binary, work = options.cetta.resolve(strict=True), options.work.resolve()
     evaluate = driver(binary, work)
+    test_open_diagrams(evaluate)
     test_cones(evaluate)
+    test_collection_actions(evaluate)
     test_transport(evaluate)
     test_composition(evaluate)
     test_representatives(evaluate)
     test_family_transport(evaluate)
+    test_compatible_observation(evaluate)
     check_family_observers(evaluate)
     test_readings(evaluate)
     test_agreement(evaluate)
@@ -48,6 +51,18 @@ def driver(binary, work, extra=""):
     }
     Judgments { outer(Term); inner(Term); }
   }
+  Theory Carriers() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      U . x:T |- "u" x : T;
+      P . x:T, y:T |- "p" x y : T;
+      L . ^x.f:[T -> T] |- "l" f : T;
+      S . xs:HashSet(T) |- "#{" xs sep(",") "}" : T;
+      C . xs:HashBag(T) |- "{" xs sep(",") "}" : T;
+    }
+  }
   Theory Telescope() {
     Types { Term; }
     Terms {
@@ -60,6 +75,7 @@ def driver(binary, work, extra=""):
 
     prelude = f'''!(import! &self {json.dumps(str(HERE.parents[1] / "lib/tcalc_gslt_ind.metta"))})
 (= (ind-test:r $n) (stage-at $n (stage {json.dumps(str(signature))} "Syntax")))
+(= (ind-test:c $n) (stage-at $n (stage {json.dumps(str(signature))} "Carriers")))
 (= (ind-test:h $n) (stage-at $n (stage {json.dumps(str(signature))} "Telescope")))
 (= (ind-test:d $t) (stage {json.dumps(str(HERE / "stage_search.module"))} $t))
 (= (ind-test:t $t) (stage {json.dumps(str(HERE / "theory_maps.module"))} $t))
@@ -198,6 +214,61 @@ def driver(binary, work, extra=""):
         return lines[1:]
 
     return evaluate
+
+
+def test_collection_actions(evaluate):
+    """Substitution can change member order and make two members equal."""
+    earlier = '(@apply (lam ^0) ("A"))'
+    later = '("U" ("B"))'
+    terms = [f'(bag {later} {earlier})', f'(bag {earlier} {later})',
+             f'(bag ("A") {earlier})', f'(set ("A") {earlier})']
+    ordered, swapped, twice, once = evaluate(
+        "collection-images",
+        *(f'(gslt:normalize-equation-term {x} 0 "budget=60000")' for x in terms),
+    )
+    assert ordered == swapped == '(Ok (bag ("A") ("U" ("B"))))', (ordered, swapped)
+    assert twice == '(Ok (bag ("A") ("A")))' and once == '(Ok (set ("A")))', (twice, once)
+
+    def arrow(i, j, images):
+        fields = " ".join(f'("{key}" {json.dumps(value)})' for key, value in images.items())
+        return (f"(arrow (ind-test:c {i}) (to (ind-test:c {j}) "
+                f"(ind-test:rename (operators {fields}))))")
+
+    def triangle(first, second, direct):
+        return ("(gslt:check-transform-cone (diagram (stages (ind-test:c 0) (ind-test:c 1) (ind-test:c 2)) "
+                f"(arrows {arrow(0, 1, first)} {arrow(1, 2, second)} {arrow(0, 2, direct)}) "
+                "(cone (ind-test:c 2) (routes (word 2) (word 1) (word)))) LNil 60000)")
+
+    first = {"A": '"C"({"A"(), "L"(^z.z)})'}
+    second = {"A": '"U"("B"())', "L": '"L"(^w.?f[w])'}
+    direct = {"A": '"C"({"L"(^v.v), "U"("B"())})', "L": second["L"]}
+    extra = {**direct, "A": '"C"({"L"(^v.v), "U"("B"()), "U"("B"())})'}
+    literal = '"C"({"A"()})'
+    same, different, dropped = evaluate(
+        "collection-triangles",
+        triangle(first, second, direct),
+        triangle(first, second, extra),
+        triangle({"C": '"P"("C"(xs), "C"(xs))'}, {"P": literal}, {"C": literal, "P": literal}),
+    )
+    collapsed, counted, distinct = evaluate(
+        "collection-quotients",
+        triangle({"A": '"S"(#{"A"(), "B"()})'}, {"A": '"B"()'}, {"A": '"S"(#{"B"()})'}),
+        triangle({"A": '"C"({"A"(), "B"()})'}, {"A": '"B"()'}, {"A": '"C"({"B"(), "B"()})'}),
+        triangle({"A": '"C"({"A"(), "B"()})'}, {"A": '"B"()'}, {"A": '"C"({"B"()})'}),
+    )
+    assert distinct.startswith('(gslt:refused "the two routes give different syntax actions"'), distinct
+    for result in (same, dropped, counted, collapsed):
+        assert result.startswith("(Ok (syntax-action "), result
+    assert different.startswith('(gslt:refused "the two routes give different syntax actions"'), different
+    print("Substitution preserves bag multiplicity, set equality and collection actions along both routes.")
+
+
+def test_open_diagrams(evaluate):
+    # A missing diagram is an input error, even under a fixed listing.
+    results = evaluate("unbound-diagram",
+                       "(gslt:check-transform-cone $diagram LNil 1000)",
+                       "(gslt:inspect-transform-family (fixed $diagram) 0 LNil 1000)")
+    assert all(line.startswith("(gslt:refused ") for line in results), results
 
 
 def test_cones(evaluate):
@@ -458,6 +529,40 @@ def test_family_transport(evaluate):
         f"(gslt:transport-transform-family {source} {step} {edge} (ind-test:paths) LNil 22000)")
     assert pending.startswith("(TransportPending proper-step-image "), pending
     print("Selected proofs, repeated parents and the distinction between steps and paths checked.")
+
+
+def test_compatible_observation(evaluate):
+    """The outer context is visible only in the compatible reading."""
+    source = '(fixed (ind-test:one (ind-test:d "Left")))'
+
+    def point(head):
+        return f'(at (ind-test:d "Left") "Term" ("Next" ("Box" (lam ("{head}" ^0)))))'
+
+    left, right = point("Start"), point("Ready")
+    pair = f"{left} {right}"
+    query = (f"(together (observe compatible reach {pair}) (observe compatible modulo {pair}) "
+             f"(observe compatible same {left} {left}) (observe compatible conversion {right} {right}))")
+    step = f"(observe compatible step {pair})"
+    full, edge, declared = evaluate("compatible-views",
+        *(f"(gslt:search-transform-family {source} {q} LNil (rounds 0 0 16000))"
+          for q in (query, step, f"(observe declared step {pair})")))
+    assert full.startswith("(found ") and edge.startswith("(found "), (full, edge)
+    assert declared == "(not-yet 1)", declared
+
+    # The source rule now takes two moves, each at the same place below
+    # Next and the binder. This suffices for both path questions.
+    after = "(ind-test:paths)"
+    image = transport_family(evaluate, "compatible-paths", source, query, full, after)
+    assert image.count("(observed compatible ") == 4, image
+    assert image.count('(rewrite "Open" (at 0 0 0)') == image.count('(rewrite "Arrive" (at 0 0 0)') == 2, image
+    [pending] = evaluate("compatible-split",
+        f"(gslt:transport-transform-family {source} {step} {edge} {after} LNil 22000)")
+    assert pending.startswith("(TransportPending proper-step-image "), pending
+
+    # Under a change of stage number the selected single firing survives.
+    renamed = '(ind-test:mapped (ind-test:d "Left") (stage-at 5 (ind-test:d "Left")) (ind-test:keep))'
+    moved = transport_family(evaluate, "compatible-renumbered", source, step, edge, renamed)
+    assert "(observed compatible step " in moved and '(rewrite "Prepare" (at 0 0 0)' in moved, moved
 
 
 def test_representatives(evaluate):

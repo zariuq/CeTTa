@@ -99,8 +99,8 @@ def returned_document(checked, original):
 
 def write_module(document, name):
     def identifier(value):
-        assert value[0] == ("Free", '"Name"')
-        return json.loads(value[1])
+        assert isinstance(value, str) and value.startswith('"')
+        return json.loads(value)
 
     def qualified(key):
         _, module, local = key
@@ -180,7 +180,7 @@ def write_module(document, name):
 
 def direct_controls(binary, program):
     def name(x):
-        return f'((Free "Name") "{x}")'
+        return json.dumps(x)
 
     home = name("Main")
     ty = '("Srt" ("Type"))'

@@ -105,6 +105,9 @@ typedef struct {
     TcSyntaxError *error;
     TcTerms *terms;
     const Form *binder;
+    bool open_collections;
+    bool doubles;
+    ProgramView value_laws;
     bool compare_rules;
 } Reader;
 
@@ -251,6 +254,25 @@ static bool shared_slot(Reader *r, size_t count, uint64_t *slot) {
         return false;
     *slot = (uint64_t)val;
     return true;
+}
+
+/* In a language with a Double carrier, alternate decimal spellings
+ * denote the same finite value. Uninterpreted symbols in raw programs
+ * keep their spelling. A streaming receipt and a goal use this reader. */
+static TcTerm read_atom(Reader *r, const char *text, size_t length, size_t line, size_t column) {
+    if (!r->doubles || !tc_decimal_token(text, length)) return tc_symbol(r->terms, text, length);
+    char *copy = malloc(length + 1);
+    if (!copy) { no_memory(r); return 0; }
+    memcpy(copy, text, length);
+    copy[length] = 0;
+    double number;
+    bool valid = tc_parse_double(copy, length, &number);
+    free(copy);
+    if (!valid) {
+        fail(r, line, column, "expected a finite Double literal");
+        return 0;
+    }
+    return tc_double_literal(r->terms, number);
 }
 
 /* Stream (shared (terms ...) ROOT) directly into hash-consed TcTerms so memory
@@ -412,7 +434,7 @@ static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
                 }
                 if (is_text) flags |= SHARED_HAS_TEXT;
                 if (named && width == 1) {
-                    term = tc_symbol(r->terms, sbuf, slen);
+                    term = read_atom(r, sbuf, slen, entry_line, entry_col);
                 } else {
                     if (named) {
                         items[0] = tc_symbol(r->terms, sbuf, slen);
@@ -612,6 +634,7 @@ typedef struct {
     uint32_t *parents;
     size_t parent_capacity;
     bool judgment, receipt_names, receipt_binders, parameter_sort;
+    bool judgment_value;
     bool witness;
     uint32_t scope_binders;
     TcSpelling spelling;
@@ -708,7 +731,7 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
             }
             return bound_term(t, number);
         }
-        return tc_symbol(t, f->text, f->length);
+        return read_atom(r, f->text, f->length, f->line, f->column);
     }
     case F_INTEGER:  return tc_integer(t, f->value);
     case F_BIG_INTEGER: return tc_number(t, f->text, f->length);
@@ -810,6 +833,28 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
         TcTerm out = operation != TC_SYNTAX ? tc_binding_form(t, operation, items, count)
                                             : tc_expression(t, items, count);
         scope->spelling = labels ? tc_spell(t, out, NULL, 0, labels, count + offset) : 0;
+        /* A ground carrier can still contain a beta redex or a bound
+         * index. In that case the instantiated value also needs the
+         * collection laws, even in a rule with no logic variables. */
+        if (scope->judgment_value && operation == TC_SYNTAX && count) {
+            const TcCollectionLaw *law = tc_collection_law(r->value_laws.collection,
+                                                          r->value_laws.collections, items[0]);
+            TcCollectionKind kind = law ? law->kind : tc_builtin_collection_kind(t, items[0]);
+            bool changes = kind == TC_BAG || kind == TC_SET ||
+                           (kind == TC_VECTOR && ((law && (law->unit || law->flatten)) ||
+                            (count > 1 && tc_form_head(t, items[count - 1], "@rest"))));
+            if (changes && (!tc_ground(t, out) || tc_has_binding(t, out))) r->open_collections = true;
+            if (changes && tc_ground(t, out)) {
+                uint64_t remaining = UINT64_MAX;
+                TcDecision status = tc_normalize_presented(t, out, false, &r->value_laws,
+                                                            &out, &scope->spelling, &remaining);
+                if (status != TC_DECIDED_ADMITTED) {
+                    if (status == TC_DECIDED_NO_MEMORY) no_memory(r);
+                    else fail(r, f->line, f->column, "invalid collection value in judgment");
+                    out = 0;
+                }
+            }
+        }
         free(labels);
         free(items);
         return t->failed ? 0 : out;
@@ -1160,6 +1205,11 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         fail(r, form->line, form->column, "a relation premise needs a name and a declared sort for each argument");
         return 0;
     }
+    if (tc_form_head(terms, term, "inhabited") && length == 2) {
+        if (premise_term_in_scope(terms, annotation, depth, captures)) return term;
+        fail(r, form->line, form->column, "an inhabitant requires a sort in the current scope");
+        return 0;
+    }
     if (tc_form_head(terms, term, "fresh") && length == 4) {
         if (!premise_term_in_scope(terms, term, depth, captures)) {
             fail(r, form->line, form->column, "freshness reads an available name and subject at a declared sort");
@@ -1185,7 +1235,7 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
      * element sort of a collection and the domain of a scoped call.
      * The call's own private binders are introduced after this check. */
     if ((!each && !scope) || !premise_term_in_scope(terms, annotation, depth, captures)) {
-        fail(r, form->line, form->column, "expected a step, path, scope, each, freshness, or relation premise");
+        fail(r, form->line, form->column, "expected a step, path, scope, each, freshness, inhabitance, or relation premise");
         return 0;
     }
     TcTerm value = tc_item(terms, term, 2);
@@ -1483,9 +1533,11 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     bool shared = false;
     if (readback && form->count == 3) {
         const Form *option = item_of(r, form, 2);
-        shared = form_head(r, option, "citations") && option->count == 1;
+        declarations->proof_occurrences = option->count == 2 && form_head(r, option, "citations") &&
+                                          is_word(r, item_of(r, option, 1), "occurrences");
+        shared = declarations->proof_occurrences || (form_head(r, option, "citations") && option->count == 1);
         if (!shared)
-            return fail(r, option->line, option->column, "the shared proof reading is written (citations)");
+            return fail(r, option->line, option->column, "expected (citations) or (citations occurrences)");
     }
     if (((readback || check) && form->count == 2) || shared) {
         const Form *claim = item_of(r, form, 1);
@@ -1555,16 +1607,48 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     return true;
 }
 
+/* Read identifiers as data even when the object language has a binder
+ * with the same spelling as the profile head. */
+static TcTerm support_parameters(Reader *r, TcTerms *terms, const Form *form) {
+    TcTerm *names = calloc(form->count, sizeof(*names));
+    if (!names) { no_memory(r); return 0; }
+    names[0] = tc_symbol(terms, "parameters", 10);
+    for (uint32_t i = 1; i < form->count; ++i) {
+        const Form *name = item_of(r, form, i);
+        if (name->kind != F_STRING && name->kind != F_SYMBOL) {
+            fail(r, name->line, name->column, "a schematic parameter needs a name");
+            free(names);
+            return 0;
+        }
+        names[i] = name->kind == F_STRING ? tc_string(terms, word_text(r, name), name->length)
+                                          : tc_symbol(terms, name->text, name->length);
+    }
+    TcTerm profile = tc_expression(terms, names, form->count);
+    free(names);
+    if (!profile) no_memory(r);
+    return profile;
+}
+
 static bool read_open_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclarations *declarations) {
     const Form *premises = form->count == 3 ? item_of(r, form, 1) : NULL;
     const Form *goal = premises ? item_of(r, form, 2) : NULL;
+    const Form *parameters = NULL;
+    if (premises && form_head(r, premises, "schematic")) {
+        if (premises->count != 3 || !form_head(r, item_of(r, premises, 1), "parameters"))
+            return fail(r, premises->line, premises->column,
+                        "expected (schematic (parameters NAME ...) (premises ...))");
+        parameters = item_of(r, premises, 1);
+        premises = item_of(r, premises, 2);
+    }
     if (!goal || !form_head(r, premises, "premises") || !proof_form(r, goal))
         return fail(r, form->line, form->column, "an open proof is written (under (premises ...) GOAL)");
     if (!read_goal(r, terms, goal, declarations)) return false;
     TcTerm *fields = calloc(premises->count, sizeof(*fields));
     if (!fields) return no_memory(r);
-    fields[0] = tc_symbol(terms, "premises", 8);
     Scope scope = {0};
+    /* A support profile occupies the head, keeping hypothesis positions
+     * one-based and independent of the number of schematic parameters. */
+    fields[0] = parameters ? support_parameters(r, terms, parameters) : tc_symbol(terms, "premises", 8);
     bool ok = fields[0] != 0;
     for (uint32_t i = 1; ok && i < premises->count; ++i) {
         const Form *premise = item_of(r, premises, i);
@@ -1670,6 +1754,11 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         if (!ok || peek(&r) == -1) break;
         uint32_t f;
         ok = read_form(&r, &f, true) && tc_push_u32(realloc, &top, &tops, &top_cap, f);
+        if (ok && form_head(&r, form_at(&r, f), "object-signature")) {
+            const Form *signature = form_at(&r, f);
+            for (uint32_t j = 1; j < signature->count; ++j)
+                if (form_head(&r, item_of(&r, signature, j), "Double")) r.doubles = true;
+        }
     }
     bool binder_declared = false;
     for (size_t k = 0; ok && k < tops; ++k) {
@@ -1693,6 +1782,21 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         if (ok && form_head(&r, form, "mode")) ok = judgment_mode_decl(&r, t, d->judgments, form, false);
         if (ok && form_head(&r, form, "host-rel")) ok = judgment_mode_decl(&r, t, d->judgments, form, true);
     }
+    /* A judgment can precede its collection declaration. Its operands
+     * use the same carrier laws as a rewrite, independently of order. */
+    const Form *collection = NULL;
+    for (size_t k = 0; ok && k < tops; ++k) {
+        const Form *form = form_at(&r, top[k]);
+        if (form_head(&r, form, "collection")) {
+            ok = read_collection_law(&r, t, p, form);
+            collection = form;
+        }
+    }
+    if (ok) {
+        ProgramView signature = tc_program_view(p);
+        r.value_laws.collection = signature.collection;
+        r.value_laws.collections = signature.collections;
+    }
     for (size_t k = 0; ok && d->judgments && k < tops; ++k) {
         const Form *form = form_at(&r, top[k]);
         if (form_head(&r, form, "admit")) ok = judgment_admission_decl(&r, d->judgments, form);
@@ -1710,7 +1814,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
     for (size_t k = 0; ok && k < tops; ++k)
         if (form_head(&r, form_at(&r, top[k]), "equation")) ++equations;
     /* region names refer to rules, so they are resolved after the rules */
-    const Form *region = NULL, *equation = NULL, *collection = NULL, *relation = NULL, *presentations = NULL;
+    const Form *region = NULL, *equation = NULL, *relation = NULL, *presentations = NULL;
     const Form *goal_form = NULL;
     for (size_t k = 0; ok && k < tops; k++) {
         const Form *f = form_at(&r, top[k]);
@@ -1720,6 +1824,28 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         else if (head && is_word(&r, head, "equation")) {
             ok = read_contextual_rule(&r, t, p, f, true, equations == 1);
             equation = f;
+        }
+        else if (head && is_word(&r, head, "object-signature")) {
+            TcTerm signature = closed_term(&r, t, f, "the object signature must be closed");
+            ok = signature != 0;
+            for (uint32_t j = 1; ok && j < f->count; ++j) {
+                TcTerm row = tc_item(t, signature, j);
+                if (!tc_literal_kind(t, row) || tc_kind(t, tc_item(t, row, 1)) != TC_STRING) {
+                    ok = fail(&r, f->line, f->column, "expected a literal carrier and a quoted sort name");
+                    break;
+                }
+                if (tc_literal_kind(t, row) == TC_LITERAL_TOKEN && !tc_token_table(t, tc_item(t, row, 2))) {
+                    ok = fail(&r, f->line, f->column, "invalid token automaton");
+                    break;
+                }
+                for (uint32_t prior = 1; prior < j; ++prior)
+                    if (tc_item(t, tc_item(t, signature, prior), 1) == tc_item(t, row, 1)) {
+                        ok = fail(&r, f->line, f->column, "a sort declares a single literal carrier");
+                        break;
+                    }
+            }
+            if (ok && !tc_program_declare_objects(p, signature))
+                ok = fail(&r, f->line, f->column, "duplicate object signature");
         }
         else if (head && is_word(&r, head, "context")) ok = read_context_port(&r, t, p, f, false);
         else if (head && is_word(&r, head, "congruence")) ok = read_context_port(&r, t, p, f, true);
@@ -1742,11 +1868,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             ok = read_relation_definition(&r, t, p, f);
             relation = f;
         }
-        else if (head && is_word(&r, head, "collection")) {
-            ok = read_collection_law(&r, t, p, f);
-            collection = f;
-        }
-        else if (head && is_word(&r, head, "native-binder")) continue;
+        else if (head && (is_word(&r, head, "native-binder") || is_word(&r, head, "collection"))) continue;
         else if (d->judgments && head &&
                  (is_word(&r, head, "mode") || is_word(&r, head, "family") ||
                   is_word(&r, head, "host-rel") || is_word(&r, head, "signature") ||
@@ -1832,6 +1954,10 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         ok = fail(&r, 1, 1, "a program observes a proof goal or judgment queries");
     if (ok && d->judgments && d->judgments->nqueries && d->judgments->nreceipt)
         ok = fail(&r, 1, 1, "a program observes judgment queries or replays a derivation");
+    if (ok && d->judgments && r.open_collections) {
+        d->judgments->value_laws = r.value_laws;
+        d->judgments->value_terms = t;
+    }
     if (ok && (collection || equation)) {
         TcDecision status = tc_program_check_value_laws(p);
         if (status == TC_DECIDED_NO_MEMORY) ok = no_memory(&r);

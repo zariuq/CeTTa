@@ -22,7 +22,7 @@
 ; heads, and each constructor applied to a full list of rigid parameters.
 ; Equality here concerns the resulting syntax action. Distinct indices,
 ; proof histories and declaration origins may still have the same action.
-!(import! &self "tcalc_gslt_stage_observations.metta")
+!(import! &self "tcalc_gslt_modal_family.metta")
 !(import! &self "tcalc_gslt_presented.metta")
 !(import! &self "tcalc_gslt_sequents.metta")
 
@@ -89,6 +89,15 @@
            (((Ok $value) (Ok (template $arity $value))) ($bad $bad))))
         ((some $bad) $bad)))))
 
+; A splice over a single formal stands for the entire collection.
+; This compares the syntax actions uniformly at every cardinality.
+(= (ind:collection-body $sort $body)
+   (case $body
+     ((($name (@rest ^0))
+       (if (== (get-type $name) String) (Ok (variadic $name $sort))
+           (Ok (packed $sort $body))))
+      ($other (Ok (packed $sort $body))))))
+
 (= (ind:operator $map (variadic $f $type) $profile)
    (let $sort (gslt:stage-sort $map $type)
      (case (gslt:bad-in $sort)
@@ -99,6 +108,11 @@
             ((some (Ctor $g (members (wrapped $domain))))
              (if (== $sort $domain) (Ok (packed $sort ($g ^0)))
                  (gslt:bad "the target collection differs from the mapped member sort" ($f $sort $domain))))
+            ((some (MemberTemplate $kind $names $body $roles))
+             (let $form (gslt:member-application $f $kind $names $body $roles (LCons (@rest ^0) LNil))
+               (case (gslt:normalize-equation-term $form 1 $profile)
+                 (((Ok $value) (ind:collection-body $sort $value))
+                  ($bad $bad)))))
             ($other (TransportPending carrier-image $f)))))
         ((some $bad) $bad)))))
 
@@ -110,19 +124,36 @@
      (((Ok (template 1 $image))
        (let $sort (gslt:stage-sort $map $type)
          (case (gslt:bad-in $sort)
-           ((none (Ok (packed $sort $image)))
+           ((none (ind:collection-body $sort $image))
             ((some $bad) $bad)))))
       ($other $other))))
 
-(= (ind:operators $map LNil $profile) (Ok LNil))
-(= (ind:operators $map (LCons $op $ops) $profile)
+; Substitution into a derived operation can change the order and
+; equality of members. Canonicalize in the receiving signature, with
+; the same formal arguments open for the comparison at every stage.
+(= (ind:order-image $carriers $op)
+   (if (== $carriers LNil) $op
+       (let $order (gslt:interp-stage LNil LNil LNil LNil $carriers)
+         (case $op
+           (((template $n $body)
+             (template $n (gslt:stage-value $order $body (gslt:replicate $n lam LNil) $n)))
+            ((packed $type $body)
+             (packed $type (gslt:stage-value $order $body (LCons lam LNil) 1)))
+            ((variadic $head $type) $op))))))
+
+(= (ind:operators $carriers $map LNil $profile) (Ok LNil))
+(= (ind:operators $carriers $map (LCons $op $ops) $profile)
    (case (ind:operator $map $op $profile)
-     (((Ok $image) (case (ind:operators $map $ops $profile)
-                     (((Ok $tail) (Ok (LCons $image $tail))) ($bad $bad))))
+     (((Ok $image)
+       (let $value (ind:order-image $carriers $image)
+         (case (gslt:bad-in $value)
+           (((some $bad) $bad)
+            (none (case (ind:operators $carriers $map $ops $profile)
+                    (((Ok $tail) (Ok (LCons $value $tail))) ($bad $bad))))))))
       ($bad $bad))))
 
-(= (ind:apply (Action $map $before $named) (Symbols $sorts $ops $heads) $profile)
-   (case (ind:operators $map $ops $profile)
+(= (ind:apply (Action $map $before $named $carriers) (Symbols $sorts $ops $heads) $profile)
+   (case (ind:operators $carriers $map $ops $profile)
      (((Ok $images)
        (case (ind:move-judgments $map $before $named $heads $profile)
          (((Ok $names) (Ok (Symbols (gslt:stage-sorts $map $sorts) $images $names)))
@@ -136,7 +167,7 @@
        (let $start (StageProgram $at $source $program)
          (case (gslt:checked-arrow $start $dest $written $library $profile)
            (((Ok $map (StageProgram $end (Presented $q $lang $named) $pg))
-             (case (ind:apply (Action $map (ind:judgments $start) $named) $symbols $profile)
+             (case (ind:apply (Action $map (ind:judgments $start) $named (gslt:stage-unordered (gslt:language-terms $lang))) $symbols $profile)
                (((Ok $next)
                  (ind:route (StageProgram $end (Presented $q $lang $named) $pg)
                    $rest $next $library $profile))
@@ -452,6 +483,11 @@
 (= (gslt:probe-stage (cone $tip $routes)) (some $tip))
 
 (= (ind:prepare $input $library $work)
+   (if (is-ground (quote $input))
+       (ind:prepare-ground $input $library $work)
+       (gslt:refused "expected a ground diagram" $input)))
+
+(= (ind:prepare-ground $input $library $work)
    (case (gslt:at-probe (receiving $input) $work)
      (((Ok $n $reading)
        (ind:read $input $library (gslt:route-profile (gslt:stage-profile $n $reading))))
@@ -777,6 +813,11 @@
       ($absent none))))
 
 (= (ind:plan $listing $library)
+   (if (is-ground (quote $listing))
+       (ind:plan-ground $listing $library)
+       (gslt:refused "expected a ground listing of maps" $listing)))
+
+(= (ind:plan-ground $listing $library)
    (case $listing
      (((fixed $map) (Ok (with-argument ind:at-zero $map)))
       ((postcompose $prior $next)
@@ -832,7 +873,7 @@
 (= (ind:solve-one $question $depth $tip $legs $library $work)
    (case (ind:probe (ind:goal $question) $tip $legs)
      (((Ok $probe)
-       (case (gslt:try-probe (ind:ask $question $depth) $probe $library $work)
+       (case (family:solve $question $depth $probe $library $work)
          (((Hit $asked $proof) (Ok (at-probe $probe $proof)))
           ($bad $bad))))
       ($bad $bad))))
@@ -852,6 +893,8 @@
      (((between (at $a $s $x) (at $b $t $y)) True)
       ((judgment-at (at $a $j)) True)
       ((sequent-at $given $claim) (seq:question $given $claim))
+      ((modal-question $frames (at $_ $_ $_) $sign $formula)
+       (and (view:frames $frames) (and (or (== $sign yes) (== $sign no)) (is-ground (quote $formula)))))
       ((observe $frames $mode (at $a $t $x) (at $b $u $y)) (and (view:frames $frames) (view:mode $mode)))
       ((cover $frames $reading $stage $points) (and (view:frames $frames) (gslt:stage-reading $reading)))
       ($other False))))
@@ -864,15 +907,16 @@
        (case (ind:fields together $request)
          (((Ok (LCons $q $rest))
            (if (ind:valid-goals (LCons $q $rest)) (Ok (LCons $q $rest))
-               (gslt:refused "expected a path or judgment, sequent, observation or closed region at each position" $request)))
-          ($bad (gslt:refused "expected a path, judgment, sequent, observation, closed region or nonempty family of goals" $request))))))
+               (gslt:refused "expected a path or judgment, sequent, observation, modal question or closed region at each position" $request)))
+          ($bad (gslt:refused "expected a path, judgment, sequent, observation, modal question, closed region or nonempty family of goals" $request))))))
 
 (= (ind:is-fixed $listing)
    (case $listing (((fixed $_) True) ($_ False))))
 
 (= (ind:single-needs $request)
    (case $request
-     (((observe $_ step $_ $_) (Needs True False False))
+     (((modal-question $_ $_ $_ $_) (Needs True False False))
+      ((observe $_ step $_ $_) (Needs True False False))
       ((observe $_ behavior $_ $_) (Needs False True False))
       ((cover $_ $_ $_ $_) (Needs False False True))
       ($_ (Needs False False False)))))
@@ -893,10 +937,10 @@
 (= (ind:step-safe-hop $stage $hop $library $profile)
    (case (gslt:route-arrow $stage $hop $library)
      (((Ok $dest (extend $name)) (Ok $dest))
-      ((Ok $dest (interpret $s $o $j))
+      ((Ok $dest $written)
        (case (Pair (gslt:stage-specification $stage) (gslt:stage-specification $dest))
          (((Pair (Ok $a $from $_) (Ok $b $to $_))
-           (case (gslt:check-transform-map-in steps ($a $from) ($b $to) $library (interpret $s $o $j) $profile)
+           (case (gslt:check-transform-map-in steps ($a $from) ($b $to) $library $written $profile)
              (((TheoryMapWitnesses $_ $_ $_ $_) (Ok $dest))
               ($bad $bad))))
           ((Pair (Ok $_ $_ $_) $bad) $bad)
@@ -989,7 +1033,7 @@
               ($other (Uncertified "a non-monotone observation requires a fixed map or a certified preserving family")))))
           ($other (Uncertified "a non-monotone observation requires a fixed map or a certified preserving family"))))))
 
-(= (ind:run-through $question $check-steps (instance $i $depth $map) $library $work)
+(= (ind:run-through $question $check-steps $known (instance $i $depth $map) $library $work)
    (case (ind:prepare $map $library $work)
      (((Cocone $scope $tip $objects $edges $legs)
        (case (if $check-steps
@@ -1002,20 +1046,18 @@
          (((Ok)
            (case (ind:questions $question)
              (((Ok single)
-               (case (ind:solve-one $question $depth $tip $legs $library $work)
+               (case (ind:solve-one $question $depth $tip $legs $library (Attempt $known $map $work))
                  (((Ok $answer) (Hit $question $answer)) ($bad $bad))))
               ((Ok $questions)
-               (case (ind:solve-many $questions $depth $tip $legs $library $work)
+               (case (ind:solve-many $questions $depth $tip $legs $library (Attempt $known $map $work))
                  (((Ok $answers) (Hit $question (cons-atom together (gslt:list-to-tuple $answers))))
                   ($bad $bad))))
               ($bad $bad))))
           ($bad $bad))))
       ($bad $bad))))
 
-(= (gslt:try-probe (through $question) $probe $library $work)
-   (ind:run-through $question False $probe $library $work))
-(= (gslt:try-probe (through-step $question) $probe $library $work)
-   (ind:run-through $question True $probe $library $work))
+(= (gslt:try-probe (through $question $strict $known) $probe $library $work)
+   (ind:run-through $question $strict $known $probe $library $work))
 
 ; Inspect one selected map. The receiver can use
 ; (gslt:check-transform-family (fixed MAP) QUESTION RECEIPT LIBRARY WORK).
@@ -1024,8 +1066,68 @@
    (let $probe (instance 0 0 $map)
      (case (gslt:at-probe $probe $work)
        (((Ok $budget $reading)
-         (gslt:try-at-probe (through $question) $probe $library 0 (Ok $budget $reading)))
+         (gslt:try-at-probe (through $question False True) $probe $library 0 (Ok $budget $reading)))
         ($bad $bad)))))
+
+; A failed route, a missing proof and an exhausted allowance say
+; nothing about a later visit. Only a refusal at the question's own
+; stage is independent of the listing. Successful receipts have
+; already checked these points, including unused modal alternatives.
+(= (ind:origin $question $library $profile)
+   (case $question
+     (((modal-question $_ $point $_ $formula)
+       (case (gslt:probe-point $point $library $profile)
+         (((Ok (StagePoint $stage $_ $_)) (modal:formula $stage $profile $formula))
+          ($bad $bad))))
+      ((between $x $y) (ind:endpoints $x $y $library $profile))
+      ((observe $_ $_ $x $y) (ind:endpoints $x $y $library $profile))
+      ((judgment-at (at $stage $claim))
+       (case (gslt:compile-probe-stage $stage $library)
+         (((Ok $program)
+           (if (and (== (get-metatype $claim) Expression) (not (== $claim ())))
+               (gslt:form-judgment-point $program $claim $profile)
+               (gslt:refused "expected a judgment call" $claim)))
+          ($bad $bad))))
+      ((sequent-at $given $claim)
+       (let (Ok $points) (ind:fields assumptions $given)
+         (ind:origin-list caller (LCons $claim $points) $library $profile)))
+      ((cover $_ $reading $stage $points)
+       (case (ind:fields points $points)
+         (((Ok $values)
+           (case (gslt:compile-probe-stage $stage $library)
+             (((Ok $program)
+               (view:points $program (gslt:stage-profile (gslt:image-rank-limit $profile) $reading) $values LNil))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($other (let (Ok $items) (ind:fields together $other)
+                (ind:origin-list question $items $library $profile))))))
+
+(= (ind:endpoints $left $right $library $profile)
+   (case (gslt:probe-point $left $library $profile)
+     (((gslt:refused $why $where) (gslt:refused $why $where))
+      ($_ (gslt:probe-point $right $library $profile)))))
+
+(= (ind:caller-origin $point $library $profile)
+   (let (Ok $stage $scope $_ $claim) (seq:point $point)
+     (case (gslt:compile-probe-stage $stage $library)
+       (((Ok $program) (seq:form $program $scope $claim $profile))
+        ($bad $bad)))))
+
+(= (ind:origin-list $role LNil $library $profile) (Ok))
+(= (ind:origin-list $role (LCons $p $ps) $library $profile)
+   (case (if (== $role caller) (ind:caller-origin $p $library $profile)
+             (ind:origin $p $library $profile))
+     (((gslt:refused $why $where) (gslt:refused $why $where))
+      ($_ (ind:origin-list $role $ps $library $profile)))))
+
+(= (ind:answer $question $library $work $result)
+   (case $result
+     (((not-yet $next)
+       (let (Ok $n $_) (gslt:stage-plan $work)
+         (case (ind:origin $question $library (gslt:stage-profile $n presentation))
+           (((gslt:refused $why $where) (gslt:refused $why $where))
+            ($_ (not-yet $next))))))
+      ($_ $result))))
 
 (= (gslt:search-transform-family $listing $question $library (rounds $first $last $unit))
    (case (ind:question-needs $question)
@@ -1036,15 +1138,15 @@
                (case (gslt:stage-plan $unit)
                  (((Ok $n $reading)
                    (let $work (gslt:stage-allowance (* $n (+ 1 $last)) $reading)
-                     (case (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
+                     (ind:answer $question $library $work
+                      (case (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
                        (((Ok)
-                         (let $query (if (and $step (not (ind:is-fixed $listing)))
-                                         (through-step $question)
-                                         (through $question))
+                         (let $query (through $question (and $step (not (ind:is-fixed $listing)))
+                                                (family:specified $listing))
                            (gslt:stage-search (with-argument ind:sample $producer) $query $library (rounds $first $last $unit))))
                         ((Uncertified $_) (not-yet (+ $last 1)))
                         ((TransportPending $_ $_) (not-yet (+ $last 1)))
-                        ($bad $bad)))))
+                        ($bad $bad))))))
                   ($bad $bad)))
                (gslt:refused "stage search needs natural rounds and positive work" (rounds $first $last $unit))))
           ($bad $bad))))
@@ -1057,7 +1159,8 @@
        (case (ind:plan $listing $library)
          (((Ok $producer)
            (case (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
-             (((Ok) (ind:check-family $producer (and $step (not (ind:is-fixed $listing))) $question $receipt $library $work))
+             (((Ok) (ind:check-family $producer (FamilyChecks (and $step (not (ind:is-fixed $listing)))
+                      (family:specified $listing)) $question $receipt $library $work))
               ((Uncertified $why) (gslt:refused $why $question))
               ($bad $bad))))
           ($bad $bad))))
@@ -1070,7 +1173,7 @@
        (case (ind:probe (ind:goal $question) $tip $legs)
          (((Ok $expected)
            (if (== $probe $expected)
-               (view:replay $question $probe $proof $library $profile)
+               (family:replay $question $probe $proof $library $profile)
                (gslt:refused "the route is absent from the named diagram" $probe)))
           ($bad $bad))))
       ($bad (gslt:refused "expected a probe and its proof" $bad)))))
@@ -1102,7 +1205,7 @@
       ($bad $bad))))
 
 (: ind:check-family (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
-(= (ind:check-family $listing $check-steps $question $receipt $library $work)
+(= (ind:check-family $listing (FamilyChecks $check-steps $known) $question $receipt $library $work)
    (case $receipt
      (((found (probe-at $rank $used) $asked (instance $i $depth $map) $records)
        (if (gslt:alpha-eq $asked $question)
@@ -1116,7 +1219,8 @@
                                  (ind:step-safe-cocone (Cocone $scope $tip $objects $edges $legs)
                                    $library (gslt:route-profile $profile))
                                  (Ok))
-                         (((Ok) (ind:check-results $question $records $tip $legs $library (ReadingAt $budget $profile)))
+                         (((Ok) (ind:check-results $question $records $tip $legs $library
+                                  (Attempt $known $map (ReplayAt $used $budget $profile))))
                           ($bad $bad))))
                       ($bad $bad))))
                   ($bad $bad))))
@@ -1132,7 +1236,7 @@
 (= (ind:observed-claim conversion $sort $a $b $p)
    (equation (prove $sort $a = $b $p)))
 (= (ind:observed-claim step $sort $a $b $p)
-   (path (prove $sort $a ~>* $b (witness (prove $sort $a ~> $b $p)))))
+   (path (prove $sort $a ~> $b $p)))
 (= (ind:observed-claim modulo $sort $a $b $p)
    (path (prove $sort $a ~>* $b $p)))
 (= (ind:observed-claim reach $sort $a $b reflexive)
@@ -1143,30 +1247,36 @@
           ($steps (cons-atom $first (gslt:list-to-tuple (gslt:receipt-fields witness $ps)))))
      (path (prove $sort $a ~>* $b (cons-atom witness $steps)))))
 
-(= (ind:observation-at $mode $tip (prove $sort $a $op $b $p))
+(= (ind:observation-at $frames $mode $tip (prove $sort $a $op $b $p))
    (let $path (prove $sort $a $op $b $p)
      (case $mode
-       ((conversion (Arrived $tip (observed declared conversion $sort $a $b $p)))
-        (modulo (Arrived $tip (observed declared modulo $sort $a $b $p)))
+       ((conversion (Arrived $tip (observed $frames conversion $sort $a $b $p)))
+        (modulo (Arrived $tip (observed $frames modulo $sort $a $b $p)))
         (step
-         (case (gslt:one-step-image $path)
-           (((Ok (prove $s $x ~> $y $edge)) (Arrived $tip (observed declared step $s $x $y $edge)))
+         (case (gslt:one-step-image (view:segments read $path))
+           (((Ok (prove $s $x ~> $y $edge)) (Arrived $tip (observed $frames step $s $x $y $edge)))
             ($bad $bad))))
-        (same (Arrived $tip (observed declared same $sort $a $b reflexive)))
+        (same (Arrived $tip (observed $frames same $sort $a $b reflexive)))
         (reach
          (case (gslt:receipt-fields witness $p)
-           ((LNil (Arrived $tip (observed declared reach $sort $a $b reflexive)))
-            ((LCons (prove $s $x ~> $y $edge) $rest)
-             (let $tail (cons-atom witness (gslt:list-to-tuple $rest))
-               (Arrived $tip (observed declared reach $sort $a $b
-                 (through-step (gslt:reached-sort $s) $y $edge $tail)))))
+           ((LNil (Arrived $tip (observed $frames reach $sort $a $b reflexive)))
+            ((LCons $segment $rest)
+             (case (view:segment read $segment)
+               (((prove $s $x ~> $y $edge)
+                 (let $tail (cons-atom witness (gslt:list-to-tuple $rest))
+                   (Arrived $tip (observed $frames reach $sort $a $b
+                     (through-step (gslt:reached-sort $s) $y $edge $tail)))))
+                ($bad (TransportPending first-step $path)))))
             ($bad (TransportPending first-step $path)))))))))
 
-(= (ind:carry-observation $source $hops (observed declared $mode $sort $a $b $p) $library $profile)
+(= (ind:carry-observation $source $hops (observed $frames $mode $sort $a $b $p) $library $profile)
    (if (== $mode behavior) (TransportPending behavior-image $source)
-       (let ($kind $claim) (ind:observed-claim $mode $sort $a $b $p)
+       (let* ((($kind $body) (ind:observed-claim $mode $sort $a $b $p))
+              ($claim (if (== $kind equation) $body (view:send $frames $body))))
          (case (ind:carry $kind $source $hops $claim $library $profile)
-           (((Arrived $tip $image) (ind:observation-at $mode $tip $image))
+           (((Arrived $tip $image)
+             (let (Pair $_ $result) (view:unframe $image)
+               (ind:observation-at $frames $mode $tip $result)))
             ($bad $bad))))))
 
 ; A representative may send the original endpoints along shorter legs.
@@ -1182,7 +1292,7 @@
           ((judgment-at $point) (ind:carry claim $source $hops $proof $library $profile))
           ((sequent-at $given $claim)
            (seq:carry-proof $question $source $old $hops $proof $library $profile))
-          ((observe declared $mode $left $right)
+          ((observe $frames $mode $left $right)
            (ind:carry-observation $source $hops $proof $library $profile))
           ($other (TransportPending observation-image $question))))))
 
@@ -1192,9 +1302,11 @@
          (((Ok $probe) (Ok $question (at-probe $probe $proof))) ($bad $bad)))
        (gslt:refused "the proof missed the receiving stage" $at)))
 
-(= (ind:forward-one $question (at-probe $old $proof) (Transfer $source $hops $tip $legs)
+(= (ind:forward-one $question (at-probe $old $proof) (Transfer $source $hops $tip $legs $reading)
      $library $profile)
-   (case (ind:forward-proof $question $source $old $hops $proof $library $profile)
+   (case (case $question
+           (((modal-question $_ $_ $_ $_) (family:push $source $hops $proof $library $profile $reading))
+            ($other (ind:forward-proof $question $source $old $hops $proof $library $profile))))
      (((Arrived $at $result) (ind:forwarded $question $result $at $tip $legs))
       ((ArrivedSequent $at $image $result) (ind:forwarded $image $result $at $tip $legs))
       ($bad $bad))))
@@ -1218,12 +1330,12 @@
           ($bad $bad))))
       ($bad $bad))))
 
-(= (ind:transfer $first $second $question $records $library $profile)
+(= (ind:transfer $first $second $question $records $library $profile $reading)
    (case (ind:composition $first $second $library (gslt:route-profile $profile))
      (((Composition $source $receiving (Cocone $scope $tip $objects $edges $legs))
        (case (ind:proof-leg $receiving $source $library)
          (((Ok $start $hops)
-           (ind:forward $question $records (Transfer $start $hops $tip $legs) $library $profile))
+           (ind:forward $question $records (Transfer $start $hops $tip $legs $reading) $library $profile))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -1238,7 +1350,7 @@
               ($instance (instance $i $depth (then-map $first $next))))
          (case (gslt:at-probe $instance $work)
            (((Ok $n $mode)
-             (case (ind:transfer $first $next $question $records $library (gslt:stage-profile $n $mode))
+             (case (ind:transfer $first $next $question $records $library (gslt:stage-profile $n $mode) $mode)
                (((Ok $receiving $images)
                  (let $result (found (probe-at $rank (gslt:stage-allowance $n $mode)) $receiving $instance $images)
                    (case (gslt:check-transform-family (postcompose $listing $next) $receiving $result $library $work)

@@ -11,7 +11,7 @@ let quote s =
 
 let form tag fields = "(" ^ String.concat " " (quote tag :: fields) ^ ")"
 let unit tag = form tag []
-let name x = "((Free \"Name\") " ^ quote x ^ ")"
+let name = quote
 let id x = name (Basic.string_of_ident x)
 let md m = name (Basic.string_of_mident m)
 let key k = form "KeyOf" [md (Basic.md k); id (Basic.id k)]

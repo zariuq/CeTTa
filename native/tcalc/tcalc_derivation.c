@@ -2,12 +2,13 @@
 
 #include "tcalc_binder.h"
 #include "tcalc_collection.h"
+#include "tcalc_term_memo.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct {
-    TcTerm sort, source, closed_source, closed_sort, sorts;
+    TcTerm sort, source, closed_source, closed_sort, sorts, suggestion;
     uint32_t spelling; /* formal display names, independent of the closed call key */
     TcSortEntry *opened;
     size_t openings;
@@ -24,13 +25,15 @@ typedef struct {
 
 struct TcPremiseTable {
     Demand *demand;
-    size_t count, capacity, equation_next;
+    size_t count, capacity, next, boundary;
     uint64_t answer_revision;
     bool with_premises[TC_EDGE_RELATIONS];
     bool unresolved, has_paths;
     TcTermSupply *supply;
+    TcTerm suggestion;
     size_t input_prefix;
     bool generating;
+    TcTermMemo attempted; /* next inhabitant rank per closed telescope and domain */
 };
 
 static void *grow(void *items, size_t *capacity, size_t item_size) {
@@ -290,7 +293,10 @@ uint32_t tc_relation_position(const TcTerms *terms, TcRelationEndpoint endpoint,
 static bool endpoint_ports(TcTerms *terms, const ProgramView *program, TcTerm sorts,
                             TcRelationEndpoint endpoint, bool *seen) {
     if (endpoint.head) {
-        if (tc_formation_sort(terms, program, endpoint.head, NULL, 0) != endpoint.sort) return false;
+        /* The endpoint names an operation even when the same spelling
+         * also denotes a literal in the source language. */
+        TcTerm node = tc_expression(terms, &endpoint.head, 1);
+        if (!node || tc_formation_sort(terms, program, node, NULL, 0) != endpoint.sort) return false;
         for (size_t i = 0; i < program->ports; ++i) {
             TcContextPort port = program->port[i];
             if (port.equational && port.head == endpoint.head && port.port != UINT32_MAX && port.port >= endpoint.count)
@@ -388,22 +394,27 @@ TcDecision tc_check_relation_fact(const TcTerms *terms, const ProgramView *progr
 
 TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
                         TcContextMove move, const TcContextSelector *place) {
-    size_t tail = 1u + (move.cut != 0) + (move.choices != 0);
+    size_t tail = 1u + (move.representative != 0) + (move.cut != 0) + (move.choices != 0);
     if (move.depth > UINT32_MAX - tail || move.depth > SIZE_MAX / sizeof(TcTerm) - tail) return 0;
     size_t length = move.depth + tail;
     TcTerm small[8];
     TcTerm *ports = length <= 8 ? small : malloc(length * sizeof(*ports));
     if (!ports) return 0;
     ports[0] = symbol(terms, "at");
+    size_t next = 1;
+    if (move.representative) {
+        TcTerm source[] = {symbol(terms, "in"), move.representative};
+        ports[next++] = tc_expression(terms, source, 2);
+    }
     for (size_t i = 0; i < move.depth; ++i) {
         TcTerm port = tc_integer(terms, place[i].port);
         if (place[i].keep) {
             TcTerm selector[] = {symbol(terms, "keep"), port};
             port = tc_expression(terms, selector, 2);
         }
-        ports[i + 1] = port;
+        ports[next++] = port;
     }
-    if (move.cut) ports[move.depth + 1] = move.cut;
+    if (move.cut) ports[next++] = move.cut;
     if (move.choices) ports[length - 1] = move.choices;
     TcTerm address = tc_expression(terms, ports, (uint32_t)length);
     if (ports != small) free(ports);
@@ -412,7 +423,7 @@ TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
                             rule.direction == TC_REVERSE ? "reverse" : "rewrite";
     const char *label = program->name + rule.name;
     TcTerm fields[] = {symbol(terms, direction), tc_string(terms, label, strlen(label)),
-                       address, move.value, move.premises};
+                       address, move.written ? move.written : move.value, move.premises};
     return tc_expression(terms, fields, move.premises ? 5 : 4);
 }
 
@@ -481,6 +492,61 @@ TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, s
         return (TcPremiseAnswer){0};
     answer.spelling = tc_spelling_instance(terms, demand->spelling, spelling, answer.spelling);
     return answer;
+}
+
+/* The endpoint is a search suggestion. Reopen it in the demand's
+ * own scope when another caller already installed this question. */
+TcDecision tc_suggest_endpoint(TcTerms *terms, TcPremiseTable *table, size_t i,
+                              TcOpenScope scope, TcTerm value) {
+    Demand *demand = &table->demand[i];
+    if (demand->suggestion || !value) return TC_DECIDED_ADMITTED;
+    TcTerm closed = close_scope(terms, value, scope);
+    if (!closed) return TC_DECIDED_NO_MEMORY;
+    return open_scope(terms, closed, (TcOpenScope){demand->opened, demand->openings}, &demand->suggestion);
+}
+
+TcTerm tc_suggested_endpoint(const TcPremiseTable *table) { return table->suggestion; }
+
+/* Enumerate the domain in the caller's scope. A declared but unused
+ * parameter needs one witness. A missing witness in a finite prefix
+ * leaves the demand open, including at a sort with no nullary head. */
+TcDecision tc_inhabitant(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
+                         TcOpenScope scope, TcTerm sort, TcTerm *value, uint64_t *remaining) {
+    for (size_t i = 0; i < scope.count; ++i) {
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        --*remaining;
+        if (scope.name[i].sort == sort) {
+            *value = scope.name[i].name;
+            return TC_DECIDED_ADMITTED;
+        }
+    }
+    if (!table) return TC_DECIDED_INTERRUPTED;
+    /* A later round reopens fresh names. Remember the rank in the
+     * closed telescope, never the temporary names used to check it. */
+    TcTerm key = tc_close_premise_scope(terms, sort, scope);
+    if (!key) return TC_DECIDED_NO_MEMORY;
+    const size_t start = tc_memo_get(&table->attempted, key);
+    for (size_t i = start; i < table->input_prefix; ++i) {
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        --*remaining;
+        TcTerm candidate;
+        TcDecision status = tc_term_in_scope(terms, program, &table->supply, i, sort,
+                                              false, false, scope, &candidate, remaining);
+        if (status == TC_DECIDED_DECLINED) continue;
+        if (status != TC_DECIDED_ADMITTED) return status;
+        status = tc_inhabitant_formed(terms, program, candidate, sort, scope, remaining);
+        if (status == TC_DECIDED_ADMITTED) {
+            if (i <= UINT32_MAX) tc_memo_put(&table->attempted, key, (TcTerm)i);
+            *value = candidate;
+            return status;
+        }
+        if (status != TC_DECIDED_DECLINED &&
+            !(status == TC_DECIDED_INTERRUPTED && *remaining)) return status;
+    }
+    if (start < table->input_prefix && table->input_prefix <= UINT32_MAX)
+        tc_memo_put(&table->attempted, key, (TcTerm)table->input_prefix);
+    table->generating = table->unresolved = true;
+    return TC_DECIDED_DECLINED;
 }
 
 void tc_premise_unresolved(TcPremiseTable *table) {
@@ -563,6 +629,7 @@ void tc_premise_table_free(TcPremiseTable *table) {
         free(table->demand[i].answer);
         tc_reachability_free(table->demand[i].reach);
     }
+    free(table->attempted.slots);
     tc_term_supply_free(table->supply);
     free(table->demand);
     free(table);
@@ -623,6 +690,7 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
     table->unresolved = false;
     table->generating = false;
     table->input_prefix = request.input_prefix;
+    table->suggestion = request.input_prefix ? 0 : request.suggestion;
     TcTerm input = request.source, type = request.sort;
     TcOpenScope scope = {request.opened, request.openings};
     TcDecision status = tc_formed_in(terms, program, input, type, scope, remaining);
@@ -677,7 +745,7 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
     tc_contextual_free(moves);
     if (status == TC_DECIDED_ADMITTED) {
         table->demand[i].visited = true;
-        table->demand[i].settled = !table->with_premises[request.relation];
+        table->demand[i].settled = !table->generating && !table->with_premises[request.relation];
         table->demand[i].pending = table->unresolved;
         table->demand[i].generating = table->generating &&
             (!program->proof_rank || request.input_prefix < program->proof_rank);
@@ -690,26 +758,23 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
     return status;
 }
 
-/* Visit the ready step and path requests, then give one ready equation
- * request a turn. */
+/* Take one ready demand from a finite round. New calls join the next
+ * round, so growing a stream cannot move the end away from the reader.
+ * A local work cut retries the same demand with the larger allowance. */
 TcPremiseRound tc_premise_round(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                  TcPremiseTable *table, bool witness, TcContextMoves **first, uint64_t *remaining) {
     TcPremiseRound round = {.status = TC_DECIDED_ADMITTED};
-    size_t requests = table->count;
-    for (size_t i = 0; i < requests && round.status == TC_DECIDED_ADMITTED; ++i) {
-        if (!ready(table, i)) continue;
-        if (table->demand[i].relation == TC_STEP_EDGE)
-            round.status = visit(terms, program, how, table, i, witness, first, remaining);
-        else if (table->demand[i].relation >= TC_EDGE_RELATIONS)
-            round.status = visit_reachability(terms, program, table, i, witness, remaining);
+    if (table->next == table->boundary) {
+        table->next = 0;
+        table->boundary = table->count;
     }
-    size_t next = table->equation_next < requests ? table->equation_next : 0;
-    for (size_t seen = 0; seen < requests && round.status == TC_DECIDED_ADMITTED; ++seen) {
-        size_t i = next++;
-        if (next == requests) next = 0;
-        if (table->demand[i].relation != TC_EQUATION_EDGE || !ready(table, i)) continue;
-        table->equation_next = i + 1;
-        round.status = visit(terms, program, how, table, i, witness, first, remaining);
+    while (table->next < table->boundary) {
+        size_t i = table->next;
+        if (!ready(table, i)) { ++table->next; continue; }
+        round.status = table->demand[i].relation < TC_EDGE_RELATIONS
+            ? visit(terms, program, how, table, i, witness, first, remaining)
+            : visit_reachability(terms, program, table, i, witness, remaining);
+        if (round.status != TC_DECIDED_INTERRUPTED || *remaining) ++table->next;
         break;
     }
     for (size_t i = 0; i < table->count; ++i) {

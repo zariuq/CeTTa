@@ -1,0 +1,36 @@
+Module ReproPMultiAnon {
+  Theory Named() {
+    Types { Term; }
+    Terms {
+      BiLam . ^[x,y].body:[Term -> Term -> Term] |- "bilam" body : Term;
+      BiApp . f:Term, u:Term, v:Term |- "biapp" f u v : Term;
+    }
+    Rewrites {
+      BiBeta . f:Term -> Term -> Term, u:Term, v:Term
+        |- "BiApp"("BiLam"(^[x,y].?f[x,y]), u, v) ~> ?f[u,v];
+    }
+  }
+  Theory NamelessMulti() {
+    Types { Term; }
+    Terms {
+      BiLam . ^[x,y].body:[Term -> Term -> Term] |- "bilam" body : Term;
+      BiApp . f:Term, u:Term, v:Term |- "biapp" f u v : Term;
+    }
+    Rewrites {
+      BiBeta . f:Term -> Term -> Term, u:Term, v:Term
+        |- "BiApp"("BiLam"(^[2].?f[#1,#0]), u, v) ~> ?f[u,v];
+    }
+  }
+  Theory NamelessCurried() {
+    Types { Term; }
+    Terms {
+      BiLam . ^[x,y].body:[Term -> Term -> Term] |- "bilam" body : Term;
+      BiApp . f:Term, u:Term, v:Term |- "biapp" f u v : Term;
+    }
+    Rewrites {
+      BiBeta . f:Term -> Term -> Term, u:Term, v:Term
+        |- "BiApp"("BiLam"(^.^.?f[#1,#0]), u, v) ~> ?f[u,v];
+    }
+  }
+  theory Named()
+}

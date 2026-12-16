@@ -167,7 +167,7 @@ def alternatives(binary, compiler, examples, work):
         assert (wrapper, op) == ("compatible", "derivations")
         terms.add((sort, value))
         result = execute(binary, program, query, 250000)
-        assert result[-1].startswith("(compatible-derivations complete ") and len(result) == 4, result
+        assert result[-1].startswith("(compatible-derivations complete ") and len(result) == 2, result
         for line in result[:-1]:
             [(tag, witness)] = forms(line)
             assert tag == "edge", line
@@ -179,8 +179,9 @@ def alternatives(binary, compiler, examples, work):
         [(_, sorts, lhs, op, rhs)] = forms(goal)
         a, b = sorts[1:] if sorts[0] == "sorts" else (sorts, sorts)
         seen.add(((a, lhs), (b, rhs)))
-        # A directional rule can type two independent appearances differently.
-        proof(binary, program, goal, "Retain")
+        # A question may name any two endpoints. The update itself keeps
+        # the constructor chosen for its input, including a structural bag.
+        proof(binary, program, goal, "Retain" if (a, lhs) == (b, rhs) else None)
     assert seen == set(product(terms, repeat=2)), seen
 
     # A constructor written around a literal fixes that occurrence.

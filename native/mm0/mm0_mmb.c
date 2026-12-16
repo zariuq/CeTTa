@@ -22,6 +22,7 @@
  * Statement checking against the .mm0 file is mm0_spec.c, called at the
  * points where mm0-c calls parse_until. */
 #include "mm0_internal.h"
+#include "mm0_program.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,6 +82,7 @@ typedef struct {
     const uint8_t *stmt, *cmd;                 /* for error locations */
     Mm0Error *error;
     Mm0Steps *steps;
+    const CettaProofProgram *program;
     Mm0Theory *theory;                         /* NULL in check-only mode */
     Mm0Spec *spec;                             /* NULL without a specification */
     Mm0SpecNames names;
@@ -227,6 +229,8 @@ static bool load_args(Mmb *v, uint32_t p_args, size_t n) {
 
 /* ---- unification (mmb.md "Unification") -------------------------------- */
 
+static bool interpret_unification(Mmb *, UnifyMode, MmbCmd);
+
 static bool run_unify(Mmb *v, UnifyMode mode, const uint8_t *cmd, MbExpr *target) {
     v->usp = 0;
     CHECK(push_ustack(v, target));
@@ -235,6 +239,11 @@ static bool run_unify(Mmb *v, UnifyMode mode, const uint8_t *cmd, MbExpr *target
         v->cmd = cmd;
         MmbCmd c = {0};
         CHECK(cmd_at(v, cmd, &c));
+        if (v->program && c.op != MMB_CMD_END) {
+            CHECK(interpret_unification(v, mode, c));
+            cmd += c.size;
+            continue;
+        }
         switch (c.op) {
         case MMB_CMD_END:
             if (mode == U_THM_END) ENSURE(v->hsp == 0, "unfinished hypothesis stack");
@@ -313,7 +322,7 @@ static bool run_unify(Mmb *v, UnifyMode mode, const uint8_t *cmd, MbExpr *target
  * TermSave t = Term t, Save.
  * The new node's variable set is FV in definitions (mmb.md "FV") and the
  * union of all arguments' V in theorems (mmb.md "V"; see the file comment). */
-static bool proof_term(Mmb *v, ProofMode mode, uint32_t t, bool save) {
+static bool proof_term(Mmb *v, ProofMode mode, uint32_t t, MbExpr **out) {
     ENSURE(t < v->nterms, "term out of range");
     TermEntry te = term_entry(v, t);
     size_t n = te.nargs;
@@ -358,8 +367,7 @@ static bool proof_term(Mmb *v, ProofMode mode, uint32_t t, bool save) {
     e->id = t;
     e->nargs = te.nargs;
     e->app = 1;
-    CHECK(push(v, slot(e, SLOT_EXPR)));
-    if (save) CHECK(push_heap(v, slot(e, SLOT_EXPR)));
+    *out = e;
     return true;
 }
 
@@ -367,7 +375,7 @@ static bool proof_term(Mmb *v, ProofMode mode, uint32_t t, bool save) {
  *   where Unify(T): S; e1, ..., en; e --> S'; H'; .
  * mm0.md "Verification": bound arguments receive bound variables, and if vi
  * is bound and vj does not depend on vi then ei is not in Vars(ej). */
-static bool proof_thm(Mmb *v, ProofMode mode, uint32_t t, bool save) {
+static bool proof_thm(Mmb *v, ProofMode mode, uint32_t t, MbExpr **out) {
     ENSURE(mode != MODE_DEF, "invalid opcode in def");
     ENSURE(t < v->nthms, "theorem out of range");
     ThmEntry th = thm_entry(v, t);
@@ -401,8 +409,7 @@ static bool proof_thm(Mmb *v, ProofMode mode, uint32_t t, bool save) {
     }
     v->uhp = n;
     CHECK(run_unify(v, U_THM, v->file + th.p_args + 8 * n, e));
-    CHECK(push(v, slot(e, SLOT_PROOF)));
-    if (save) CHECK(push_heap(v, slot(e, SLOT_PROOF)));
+    *out = e;
     return true;
 }
 
@@ -414,12 +421,79 @@ static MbConv *alloc_conv(Mmb *v, MbExpr *e1, MbExpr *e2) {
 }
 
 /* Returns the position just after the stream's END, or NULL. */
+static bool fresh_binder(Mmb *v, uint32_t sort, MbExpr **out) {
+    ENSURE(sort < v->nsorts, "bad dummy sort");
+    ENSURE(!(v->sorts[sort] & (MM0_SORT_STRICT | MM0_SORT_FREE)),
+           "dummy variable in strict or free sort");
+    ENSURE(v->next_bv < MMB_MAX_BOUND, "too many bound variables (MMB limit 55)");
+    MbExpr *x = alloc_expr(v, 0);
+    CHECK(x);
+    *x = (MbExpr){.type = MMB_TYPE_BOUND_BIT | (uint64_t)sort << 56 | UINT64_C(1) << v->next_bv,
+                  .id = (uint32_t)v->hp};
+    ++v->next_bv;
+    *out = x;
+    return true;
+}
+
+static bool push_hypothesis(Mmb *v, MbExpr *e) {
+    if (v->hsp == v->hyps_cap)
+        GROW(v->hyps, v->hyps_cap, v->hsp + 1, "hypothesis stack allocation");
+    v->hyps[v->hsp++] = e;
+    return true;
+}
+
+static bool compare_fields(Mmb *v, MbExpr *a, MbExpr *b) {
+    ENSURE(a->nargs == b->nargs, "Cong unify error");
+    if (v->sp + 2 * (size_t)a->nargs > v->stack_cap)
+        GROW(v->stack, v->stack_cap, v->sp + 2 * (size_t)a->nargs, "stack allocation");
+    for (size_t i = a->nargs; i-- > 0;) {
+        v->stack[v->sp++] = slot(b->args[i], SLOT_EXPR);
+        v->stack[v->sp++] = slot(a->args[i], SLOT_CO_CONV);
+    }
+    return true;
+}
+
+static bool match_body(Mmb *v, MbExpr *definition, MbExpr *body) {
+    ENSURE(definition->app, "Unfold: not a definition");
+    TermEntry te = term_entry(v, definition->id);
+    ENSURE(te.sort & 0x80, "Unfold: not a definition");
+    v->uhp = 0;
+    GROW(v->uheap, v->uheap_cap, definition->nargs, "unify heap allocation");
+    for (size_t i = 0; i < definition->nargs; ++i) v->uheap[i] = (uintptr_t)definition->args[i];
+    v->uhp = definition->nargs;
+    const uint8_t *saved = v->cmd;
+    bool ok = run_unify(v, U_DEF, v->file + te.p_args + 8 * ((size_t)te.nargs + 1), body);
+    v->cmd = saved;
+    return ok;
+}
+
+static bool save_equality(Mmb *v, MbExpr *a, MbExpr *b) {
+    MbConv *cell = alloc_conv(v, a, b);
+    return cell && push_heap(v, (MbSlot)cell | SLOT_CONV);
+}
+
+static bool remember(Mmb *v) {
+    ENSURE(v->sp, "stack underflow");
+    MbSlot s = v->stack[v->sp - 1];
+    ENSURE(SLOT_TAG(s) != SLOT_CO_CONV, "Can't save proof obligation");
+    if (SLOT_TAG(s) != SLOT_CONV) return push_heap(v, s);
+    ENSURE(v->sp >= 2 && SLOT_TAG(v->stack[v->sp - 2]) == SLOT_EXPR, "bad stack slot");
+    return save_equality(v, SLOT_PTR(s), SLOT_PTR(v->stack[v->sp - 2]));
+}
+
+static bool interpret_proof(Mmb *, ProofMode, MmbCmd);
+
 static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
     for (;;) {
         if (!step(v)) return NULL;
         v->cmd = cmd;
         MmbCmd c = {0};
         if (!cmd_at(v, cmd, &c)) return NULL;
+        if (v->program && c.op != MMB_CMD_END) {
+            if (!interpret_proof(v, mode, c)) return NULL;
+            cmd += c.size;
+            continue;
+        }
         MbExpr *e = NULL, *e1 = NULL, *e2 = NULL;
         bool ok = true;
         switch (c.op) {
@@ -443,35 +517,21 @@ static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
         }
 
         /* Dummy s: H; S --> H, x; S, x   alloc(x: s), a new bound variable */
-        case MMB_PROOF_DUMMY: {
-            if (c.data >= v->nsorts) { fail(v, MM0_REFUSED, "bad dummy sort"); return NULL; }
-            if (v->sorts[c.data] & (MM0_SORT_STRICT | MM0_SORT_FREE)) {
-                fail(v, MM0_REFUSED, "dummy variable in strict or free sort");
-                return NULL;
-            }
-            /* mmb.md: next_bv may never exceed 55 (bit 55 is reserved). */
-            if (v->next_bv >= MMB_MAX_BOUND) {
-                fail(v, MM0_REFUSED, "too many bound variables (MMB limit 55)");
-                return NULL;
-            }
-            MbExpr *x = alloc_expr(v, 0);
-            if (!x) return NULL;
-            *x = (MbExpr){.type = MMB_TYPE_BOUND_BIT | (uint64_t)c.data << 56 |
-                                  UINT64_C(1) << v->next_bv,
-                          .id = (uint32_t)v->hp, .nargs = 0, .app = 0};
-            ++v->next_bv;
-            ok = push(v, slot(x, SLOT_EXPR)) && push_heap(v, slot(x, SLOT_EXPR));
+        case MMB_PROOF_DUMMY:
+            ok = fresh_binder(v, c.data, &e) && push(v, slot(e, SLOT_EXPR)) &&
+                 push_heap(v, slot(e, SLOT_EXPR));
             break;
-        }
 
         case MMB_PROOF_TERM:
         case MMB_PROOF_TERM_SAVE:
-            ok = proof_term(v, mode, c.data, c.op == MMB_PROOF_TERM_SAVE);
+            ok = proof_term(v, mode, c.data, &e) && push(v, slot(e, SLOT_EXPR));
+            if (ok && c.op == MMB_PROOF_TERM_SAVE) ok = push_heap(v, slot(e, SLOT_EXPR));
             break;
 
         case MMB_PROOF_THM:
         case MMB_PROOF_THM_SAVE:
-            ok = proof_thm(v, mode, c.data, c.op == MMB_PROOF_THM_SAVE);
+            ok = proof_thm(v, mode, c.data, &e) && push(v, slot(e, SLOT_PROOF));
+            if (ok && c.op == MMB_PROOF_THM_SAVE) ok = push_heap(v, slot(e, SLOT_PROOF));
             break;
 
         /* Hyp: HS; H; S, e --> HS, e; H, |- e; S   (e of provable sort) */
@@ -480,13 +540,7 @@ static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
             ok = pop_as(v, SLOT_EXPR, &e);
             if (ok && !(v->sorts[MMB_TYPE_SORT(e->type)] & MM0_SORT_PROVABLE))
                 ok = fail(v, MM0_REFUSED, "hypothesis should have provable sort");
-            if (ok && v->hsp == v->hyps_cap &&
-                !MM0_RESERVE(v->hyps, v->hyps_cap, v->hsp + 1))
-                ok = fail(v, MM0_NOMEM, "hypothesis stack allocation");
-            if (ok) {
-                v->hyps[v->hsp++] = e;
-                ok = push_heap(v, slot(e, SLOT_PROOF));
-            }
+            if (ok) ok = push_hypothesis(v, e) && push_heap(v, slot(e, SLOT_PROOF));
             break;
 
         /* Conv: S, e1, |- e2 --> S, |- e1, e1 =?= e2 */
@@ -513,38 +567,15 @@ static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
             ok = pop_as(v, SLOT_CO_CONV, &e1) && pop_as(v, SLOT_EXPR, &e2);
             if (ok && !(e1->app && e2->app && e1->id == e2->id))
                 ok = fail(v, MM0_REFUSED, "Cong unify error");
-            if (ok) {
-                if (v->sp + 2 * (size_t)e1->nargs > v->stack_cap &&
-                    !MM0_RESERVE(v->stack, v->stack_cap, v->sp + 2 * (size_t)e1->nargs))
-                    ok = fail(v, MM0_NOMEM, "stack allocation");
-                for (size_t i = e1->nargs; ok && i-- > 0;) {
-                    v->stack[v->sp++] = slot(e2->args[i], SLOT_EXPR);
-                    v->stack[v->sp++] = slot(e1->args[i], SLOT_CO_CONV);
-                }
-            }
+            if (ok) ok = compare_fields(v, e1, e2);
             break;
 
         /* Unfold: S, (t e1 ... en) =?= e', e --> S, e =?= e'
          *   where Unify(t): e1, ..., en; e --> H'; . */
-        case MMB_PROOF_UNFOLD: {
-            ok = pop_as(v, SLOT_EXPR, &e) && pop_as(v, SLOT_CO_CONV, &e1);
-            if (!ok) break;
-            if (!e1->app) { ok = fail(v, MM0_REFUSED, "Unfold: not a definition"); break; }
-            TermEntry te = term_entry(v, e1->id);
-            if (!(te.sort & 0x80)) { ok = fail(v, MM0_REFUSED, "Unfold: not a definition"); break; }
-            v->uhp = 0;
-            if (!MM0_RESERVE(v->uheap, v->uheap_cap, e1->nargs)) {
-                ok = fail(v, MM0_NOMEM, "unify heap allocation");
-                break;
-            }
-            for (size_t i = 0; i < e1->nargs; ++i) v->uheap[i] = (uintptr_t)e1->args[i];
-            v->uhp = e1->nargs;
-            const uint8_t *cmd_saved = cmd;
-            ok = run_unify(v, U_DEF, v->file + te.p_args + 8 * ((size_t)te.nargs + 1), e);
-            v->cmd = cmd_saved;
-            ok = ok && push(v, slot(e, SLOT_CO_CONV));
+        case MMB_PROOF_UNFOLD:
+            ok = pop_as(v, SLOT_EXPR, &e) && pop_as(v, SLOT_CO_CONV, &e1) &&
+                 match_body(v, e1, e) && push(v, slot(e, SLOT_CO_CONV));
             break;
-        }
 
         /* ConvCut: S, e1 =?= e2 --> S, e1 = e2, e1 =?= e2 */
         case MMB_PROOF_CONV_CUT:
@@ -554,31 +585,14 @@ static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
             break;
 
         /* ConvSave: H; S, e1 = e2 --> H, e1 = e2; S */
-        case MMB_PROOF_CONV_SAVE: {
-            ok = pop_as(v, SLOT_CONV, &e1) && pop_as(v, SLOT_EXPR, &e2);
-            MbConv *cell = ok ? alloc_conv(v, e1, e2) : NULL;
-            ok = cell && push_heap(v, (MbSlot)cell | SLOT_CONV);
+        case MMB_PROOF_CONV_SAVE:
+            ok = pop_as(v, SLOT_CONV, &e1) && pop_as(v, SLOT_EXPR, &e2) && save_equality(v, e1, e2);
             break;
-        }
 
         /* Save: H; S, s --> H, s; S, s   (s not an obligation) */
-        case MMB_PROOF_SAVE: {
-            if (!v->sp) { fail(v, MM0_REFUSED, "stack underflow"); return NULL; }
-            MbSlot s = v->stack[v->sp - 1];
-            if (SLOT_TAG(s) == SLOT_CO_CONV) {
-                ok = fail(v, MM0_REFUSED, "Can't save proof obligation");
-            } else if (SLOT_TAG(s) == SLOT_CONV) {
-                if (v->sp < 2 || SLOT_TAG(v->stack[v->sp - 2]) != SLOT_EXPR) {
-                    ok = fail(v, MM0_REFUSED, "bad stack slot");
-                } else {
-                    MbConv *cell = alloc_conv(v, SLOT_PTR(s), SLOT_PTR(v->stack[v->sp - 2]));
-                    ok = cell && push_heap(v, (MbSlot)cell | SLOT_CONV);
-                }
-            } else {
-                ok = push_heap(v, s);
-            }
+        case MMB_PROOF_SAVE:
+            ok = remember(v);
             break;
-        }
 
         /* mmb.md: "Verifiers that signal successful verification using exit
          * codes are required to report failure for proofs using Sorry". */
@@ -595,6 +609,8 @@ static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
         cmd += c.size;
     }
 }
+
+#include "mm0_program.inc"
 
 /* ---- retaining checked declarations ------------------------------------ */
 
@@ -970,6 +986,12 @@ static bool check_file(Mmb *v) {
 Mm0Status mm0_load_mmb_native_oracle(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
                                      const char *spec, size_t spec_len,
                                      const Mm0Options *options, Mm0Error *error) {
+    return mm0_load_mmb_with(NULL, theory, mmb, mmb_len, spec, spec_len, options, error);
+}
+
+Mm0Status mm0_load_mmb_with(const CettaProofProgram *program, Mm0Theory *theory,
+                             const uint8_t *mmb, size_t mmb_len, const char *spec, size_t spec_len,
+                             const Mm0Options *options, Mm0Error *error) {
     Mm0Options defaults;
     if (!options) { mm0_options_init(&defaults); options = &defaults; }
     Mm0Error local_error;
@@ -990,7 +1012,7 @@ Mm0Status mm0_load_mmb_native_oracle(Mm0Theory *theory, const uint8_t *mmb, size
     Mm0Steps steps;
     mm0_steps_init(&steps, options);
     Mmb v = {.file = mmb, .end = mmb + mmb_len, .len = mmb_len, .error = error,
-             .steps = &steps, .theory = options->check_only ? NULL : theory};
+             .steps = &steps, .theory = options->check_only ? NULL : theory, .program = program};
     mm0_arena_init(&v.store);
     Mm0ArenaMark start = mm0_arena_mark(&theory->arena);
     if (!options->without_spec) {

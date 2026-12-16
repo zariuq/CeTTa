@@ -150,6 +150,14 @@ CASE_CAPABILITY_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "test_datetime.metta": ("lib-prolog",),
 }
 
+# SWI-PeTTa forwards Git's progress on the local import fixture.
+# Only this transcript is expected when Git reports the ignored depth.
+LOCAL_CLONE_PROGRESS = (
+    "Cloning into './repos/faiss_ffi'...\n"
+    "warning: --depth is ignored in local clones; use file:// instead.\n"
+    "done.\n"
+)
+
 # Environment fixtures: what an example needs around it (input, a stand-in
 # Python module, a local package, a local repository), never a change to the
 # example or the library it uses.  Changes to base files are overlays.

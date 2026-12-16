@@ -1,0 +1,380 @@
+/* Observations of an admitted history. The 64-bit hashes preserve
+ * the established Lean export format. They are display values only.
+ * Proof checking and comparison use exact terms and declaration data. */
+#define _POSIX_C_SOURCE 200809L
+#include "lean_history.h"
+#include "string_ops.h"
+
+#include <inttypes.h>
+#include <string.h>
+
+const char *lean_decl_kind(LeanDeclKind kind) {
+    static const char *const names[] = {"def","thm","opaque","axiom","inductive","ctor","rec","quot"};
+    return (unsigned)kind < sizeof(names)/sizeof(*names) ? names[kind] : "const";
+}
+
+/* Preserve the distinction between string and numeric components, and
+ * between a dotted name and a single component containing a dot. */
+static bool component(const LeanKernel *k, LeanTerm x, CettaByteBuffer *out) {
+    LeanTerm value = second(k, x);
+    if (tag(k, x) == L_NUMBER) {
+        char digits[24];
+        int n = snprintf(digits, sizeof digits, "%" PRIu64, (uint64_t)tc_value(k->terms, value));
+        return cetta_byte_buffer_append(out, digits, (size_t)n);
+    }
+    size_t n;
+    const char *s = tc_bytes(k->terms, value, &n);
+    bool numeric = true, quote = !n;
+    for (size_t i = 0; i < n; ++i) {
+        numeric &= s[i] >= '0' && s[i] <= '9';
+        if (s[i] == '.' || (i+1 < n && (!memcmp(s+i, "«", 2) || !memcmp(s+i, "»", 2)))) quote = true;
+    }
+    if (!quote && !numeric) return cetta_byte_buffer_append(out, s, n);
+    if (!cetta_byte_buffer_append(out, "«", 2)) return false;
+    for (size_t i = 0; i < n; ++i) {
+        if (i+1 < n && !memcmp(s+i, "»", 2) && !cetta_byte_buffer_append(out, "»", 2)) return false;
+        if (!cetta_byte_buffer_append_byte(out, (uint8_t)s[i])) return false;
+    }
+    return cetta_byte_buffer_append(out, "»", 2);
+}
+
+char *lean_display_name(const LeanKernel *k, LeanTerm x) {
+    if (!x || x == k->anonymous) return NULL;
+    size_t n = 0;
+    for (LeanTerm it = x; it != k->anonymous; it = first(k, it)) {
+        if (tag(k, it) != L_NUMBER && tag(k, it) != L_NAME) return NULL;
+        ++n;
+    }
+    LeanTerm *components = malloc(n*sizeof(LeanTerm));
+    if (!components) return NULL;
+    for (size_t i = n; i; --i) { components[i-1] = x; x = first(k, x); }
+    CettaByteBuffer result = {0};
+    for (size_t i = 0; i < n; ++i) {
+        if ((i && !cetta_byte_buffer_append_byte(&result, '.')) || !component(k, components[i], &result)) {
+            cetta_byte_buffer_free(&result);
+            break;
+        }
+    }
+    free(components);
+    return result.bytes;
+}
+
+static LeanTerm dotted(LeanKernel *k, const char *s) {
+    LeanTerm name = k->anonymous;
+    while (*s) {
+        const char *begin = s;
+        bool quote = !strncmp(s, "«", 2);
+        if (quote) {
+            CettaByteBuffer part = {0};
+            bool closed = false;
+            s += 2;
+            while (*s) {
+                if (!strncmp(s, "»", 2)) {
+                    s += 2;
+                    if (strncmp(s, "»", 2)) { closed = true; break; }
+                }
+                if (!cetta_byte_buffer_append_byte(&part, (uint8_t)*s++)) {
+                    cetta_byte_buffer_free(&part);
+                    return 0;
+                }
+            }
+            if (!closed) { cetta_byte_buffer_free(&part); return 0; }
+            name = LEAN_NODE(k, L_NAME, name, tc_string(k->terms, part.bytes ? part.bytes : "", part.len));
+            cetta_byte_buffer_free(&part);
+        } else {
+            s += strcspn(s, ".");
+            if (begin == s) return 0;
+            size_t n = (size_t)(s-begin);
+            if (strspn(begin, "0123456789") == n) {
+                uint64_t x = 0;
+                if (n > 1 && *begin == '0') return 0;
+                for (const char *p = begin; p < s; ++p) {
+                    unsigned j = (unsigned)(*p-'0');
+                    if (x > ((uint64_t)INT64_MAX-j)/10u) return 0;
+                    x = 10*x+j;
+                }
+                name = LEAN_NODE(k, L_NUMBER, name, tc_integer(k->terms, (int64_t)x));
+            } else name = LEAN_NODE(k, L_NAME, name, tc_string(k->terms, begin, n));
+        }
+        if (*s && (*s++ != '.' || !*s)) return 0;
+    }
+    return name;
+}
+
+const LeanDecl *lean_history_root(LeanHistory *h, const char *name) {
+    LeanKernel *k = h->kernels;
+    LeanTerm x = name && *name ? dotted(k, name) : h->size ? h->roots[h->size-1] : 0;
+    return x ? lean_find(k, x) : NULL;
+}
+
+typedef struct {
+    TcTermMemo done;
+    uint64_t *values;
+    size_t size, capacity;
+} Hashes;
+
+static uint64_t mix(uint64_t a, uint64_t b) {
+    return (a ^ b) * UINT64_C(1099511628211);
+}
+
+static uint64_t bytes_hash(const LeanKernel *k, uint64_t start, LeanTerm item) {
+    size_t n;
+    const uint8_t *s = (const uint8_t *)tc_bytes(k->terms, item, &n);
+    for (size_t i = 0; i < n; ++i) start = mix(start, s[i]);
+    return start;
+}
+
+static uint64_t low_word(const LeanKernel *k, LeanTerm literal) {
+    if (tc_kind(k->terms, literal) == TC_INTEGER) return (uint64_t)tc_value(k->terms, literal);
+    size_t n;
+    const char *s = tc_bytes(k->terms, literal, &n);
+    uint64_t v = 0;
+    for (size_t i = 0; i < n; ++i) v = 10*v+(unsigned)(s[i]-'0');
+    return v;
+}
+
+static uint64_t known(const Hashes *h, LeanTerm term) {
+    return h->values[tc_memo_get(&h->done, term)-1];
+}
+
+static bool remember(Hashes *h, LeanTerm term, uint64_t value) {
+    if (h->size >= UINT32_MAX) return false;
+    if (h->size == h->capacity) {
+        size_t n = h->size ? h->size * 2 : 64;
+        if (n > SIZE_MAX / sizeof(*h->values)) return false;
+        uint64_t *p = realloc(h->values, n * sizeof(*p));
+        if (!p) return false;
+        h->values = p;
+        h->capacity = n;
+    }
+    h->values[h->size++] = value;
+    tc_memo_put(&h->done, term, (uint32_t)h->size);
+    return tc_memo_get(&h->done, term) == h->size;
+}
+
+/* Traverse the scoped DAG in postorder. The explicit work list is also
+ * used by dependency queries on deeply shared terms. */
+static bool push(LeanReferences *r, LeanTerm term) {
+    if (!term) return true;
+    if (r->size == r->capacity) {
+        size_t cap = r->capacity ? 2*r->capacity : 64;
+        if (cap > SIZE_MAX / sizeof(*r->todo)) return false;
+        LeanTerm *p = realloc(r->todo, cap*sizeof(*p));
+        if (!p) return false;
+        r->todo = p;
+        r->capacity = cap;
+    }
+    r->todo[r->size++] = term;
+    return true;
+}
+
+static bool hash_expr(const LeanKernel *k, Hashes *h, LeanTerm term) {
+    LeanReferences stack = {0};
+    bool ok = push(&stack, term);
+    while (ok && stack.size) {
+        LeanTerm e = stack.todo[stack.size-1];
+        if (tc_memo_get(&h->done, e)) { --stack.size; continue; }
+        if (e == k->anonymous) {
+            ok = remember(h, e, UINT64_C(14695981039346656037));
+            continue;
+        }
+        LeanTerm x = first(k, e), y = second(k, e);
+        LeanTag kind = tag(k, e);
+        size_t before = stack.size;
+#define REQUIRE(t) do { LeanTerm item = (t); if (item && !tc_memo_get(&h->done, item)) ok &= push(&stack, item); } while (0)
+        switch (kind) {
+        case L_VAR: case L_ZERO: case L_STRING: case L_NAT: break;
+        case L_PARAM: case L_SUCC: case L_NUMBER: case L_NAME: case L_SORT: REQUIRE(x); break;
+        case L_CONST:
+            REQUIRE(x);
+            for (uint32_t j = 0; j < width(k, y); ++j) REQUIRE(part(k,y,j));
+            break;
+        case L_LET: REQUIRE(y); /* fall through */
+        case L_LAM: case L_PI: REQUIRE(x); REQUIRE(body_of(k,e)); break;
+        case L_PROJ: REQUIRE(x); REQUIRE(third(k,e)); break;
+        case L_IMAX: case L_MAX: case L_APP: REQUIRE(x); REQUIRE(y); break;
+        default: ok = false; break;
+        }
+#undef REQUIRE
+        if (!ok || before != stack.size) continue;
+        uint64_t v;
+        switch (kind) {
+        case L_NAME: v = bytes_hash(k, mix(known(h,x), 1), y); break;
+        case L_NUMBER: v = mix(mix(known(h,x), 2), low_word(k,y)); break;
+        case L_ZERO: v = 0x11; break;
+        case L_SUCC: v = mix(0x22, known(h,x)); break;
+        case L_MAX: case L_IMAX: v = mix(mix(kind == L_MAX ? 0x33 : 0x44, known(h,x)), known(h,y)); break;
+        case L_PARAM: v = mix(0x55, known(h,x)); break;
+        case L_VAR: v = mix(1, index_of(k,x)); break;
+        case L_SORT: v = mix(3, known(h,x)); break;
+        case L_CONST:
+            v = mix(4, known(h,x));
+            for (uint32_t j = 0; j < width(k, y); ++j) v = mix(v, known(h, part(k,y,j)));
+            break;
+        case L_APP: v = mix(mix(5, known(h,x)), known(h,y)); break;
+        case L_LAM: case L_PI: v = mix(mix(kind == L_LAM ? 6 : 7, known(h,x)), known(h,body_of(k,e))); break;
+        case L_LET: v = mix(mix(mix(8, known(h,x)), known(h,y)), known(h,body_of(k,e))); break;
+        case L_NAT: v = mix(9, low_word(k,x)); break;
+        case L_STRING: v = bytes_hash(k, 10, x); break;
+        case L_PROJ: v = mix(mix(mix(11, known(h,x)), index_of(k,y)), known(h,third(k,e))); break;
+        default: ok = false; continue;
+        }
+        ok = remember(h, e, v);
+        --stack.size;
+    }
+    free(stack.todo);
+    return ok;
+}
+
+bool lean_decl_hashes(const LeanKernel *k, const LeanDecl *d, uint64_t *type, uint64_t *value) {
+    Hashes h = {0};
+    bool ok = d && d->type && hash_expr(k, &h, d->type) && (!d->value || hash_expr(k, &h, d->value));
+    if (ok) {
+        *type = known(&h, d->type);
+        *value = d->value ? known(&h, d->value) : 0;
+    }
+    free(h.done.slots);
+    free(h.values);
+    return ok;
+}
+
+void lean_references_free(LeanReferences *r) {
+    free(r->seen.slots);
+    free(r->todo);
+    *r = (LeanReferences){0};
+}
+
+static bool dependencies(const LeanKernel *k, LeanReferences *r, const LeanDecl *d) {
+    if (!d || !push(r, d->type) || !push(r, d->value)) return false;
+    for (uint32_t j = 0; j < width(k, d->ctors); ++j)
+        if (!push(r, part(k, d->ctors, j))) return false;
+    for (uint32_t j = 0; j < d->rule_count; ++j)
+        if (!push(r, d->rules[j].constructor) || !push(r, d->rules[j].value)) return false;
+    return true;
+}
+
+/* Source-level dependency reports include the values of theorems and
+ * opaque definitions. MM0 instead visits individual expression roots
+ * and chooses the preceding world facts by declaration block. */
+bool lean_collect(const LeanKernel *k, LeanReferences *r, LeanTerm x, bool transitive) {
+    bool ok = push(r, x);
+    while (ok && r->size) {
+        LeanTerm e = r->todo[--r->size];
+        if (tc_memo_get(&r->seen, e)) continue;
+        tc_memo_put(&r->seen, e, 1);
+        if (!tc_memo_get(&r->seen, e)) return false;
+        switch (tag(k, e)) {
+        case L_NAME: case L_NUMBER:
+            if (transitive) ok = dependencies(k, r, lean_find(k, e));
+            break;
+        case L_STRING:
+            ok = push(r, k->string) && push(r, k->string_of_list) && push(r, k->character) &&
+                 push(r, k->char_of_nat) && push(r, k->list) && push(r, k->cons) && push(r, k->nil_ctor);
+            /* fall through */
+        case L_NAT: ok = ok && push(r, k->nat) && push(r, k->nat_zero) && push(r, k->nat_succ); break;
+        case L_CONST: ok = push(r, first(k,e)); break;
+        case L_APP: ok = push(r, first(k,e)) && push(r, second(k,e)); break;
+        case L_LET: ok = push(r, second(k,e)); /* fall through */
+        case L_PI: case L_LAM: ok = ok && push(r, domain(k,e)) && push(r, body_of(k,e)); break;
+        case L_PROJ: ok = push(r, first(k,e)) && push(r, third(k,e)); break;
+        default: break;
+        }
+    }
+    return ok;
+}
+
+void lean_names_free(char **items, size_t count) {
+    for (size_t i = 0; i < count; ++i) free(items[i]);
+    free(items);
+}
+
+bool lean_axioms(const LeanKernel *k, const LeanDecl *root, char ***names, size_t *count) {
+    LeanReferences r = {0};
+    *names = NULL;
+    *count = 0;
+    bool ok = !root || lean_collect(k, &r, root->name, true);
+    for (size_t i = 0; ok && i < k->count; ++i)
+        if (k->decls[i].kind == LD_AXIOM && (!root || tc_memo_get(&r.seen, k->decls[i].name))) ++*count;
+    char **items = *count ? calloc(*count, sizeof(*items)) : NULL;
+    if (*count && !items) ok = false;
+    size_t written = 0;
+    for (size_t i = 0; ok && i < k->count && written < *count; ++i) {
+        const LeanDecl *d = k->decls + i;
+        if (d->kind == LD_AXIOM && (!root || tc_memo_get(&r.seen, d->name))) {
+            items[written] = lean_display_name(k, d->name);
+            ok = items[written++] != NULL;
+        }
+    }
+    lean_references_free(&r);
+    if (!ok) { lean_names_free(items, written); *count = 0; return false; }
+    *names = items;
+    return true;
+}
+
+static void json_text(FILE *f, const char *s) {
+    if (!s) { fputs("null", f); return; }
+    fputc('"', f);
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        if (*p < 32) fprintf(f, "\\u%04x", (unsigned)*p);
+        else {
+            if (*p == '"' || *p == '\\') fputc('\\', f);
+            fputc(*p, f);
+        }
+    }
+    fputc('"', f);
+}
+
+char *lean_history_explain(LeanHistory *h, const char *root, LeanVerdict *status) {
+    const char *const names[] = {"accepted", "rejected", "declined", "fault", "resource"};
+    LeanKernel *k = h->kernels;
+    LeanVerdict verdict = k->status;
+    const char *reason = k->reason;
+    uint64_t type = 0, proof = 0;
+    size_t n = 0;
+    char **axioms = NULL, *label = NULL;
+    const LeanDecl *d = NULL;
+    if (verdict == LEAN_ACCEPT) {
+        d = lean_history_root(h, root);
+        if (!d && root && *root) {
+            verdict = LEAN_FAULT;
+            reason = "requested root absent";
+        } else if (d && (!(label = lean_display_name(k, d->name)) || !lean_decl_hashes(k, d, &type, &proof) ||
+                         !lean_axioms(k, d, &axioms, &n))) {
+            verdict = LEAN_RESOURCE;
+            reason = "declaration observations";
+        }
+    }
+    char *text = NULL;
+    size_t length = 0;
+    FILE *f = open_memstream(&text, &length);
+    if (f) {
+        fprintf(f, "{\"verdict\":\"%s\",\"line\":%zu,\"checked\":%zu,\"proofs\":%" PRIu64
+                ",\"checker_backend\":\"%s\",\"reason\":",
+                names[verdict], k->line, k->checked, k->proofs, cetta_proof_engine_name(k->engine));
+        json_text(f, reason ? reason : "checked");
+        if (*h->digest) fprintf(f, ",\"input_sha256\":\"%s\"", h->digest);
+        fputs(",\"root\":", f);
+        json_text(f, label);
+        fputs(",\"root_type_hash\":", f);
+        if (d && !verdict) fprintf(f, "\"%016" PRIx64 "\"", type); else fputs("null", f);
+        fputs(",\"root_proof_hash\":", f);
+        if (d && d->value && !verdict) fprintf(f, "\"%016" PRIx64 "\"", proof); else fputs("null", f);
+        fprintf(f, ",\"decl_count\":%zu,\"work\":%" PRIu64 ",\"elapsed_ms\":%.3f,\"axioms\":[",
+                h->size-h->start, k->work, h->elapsed_ms);
+        bool has_sorry = false, has_trust = false;
+        for (size_t i = 0; i < n; ++i) {
+            has_sorry |= !strcmp(axioms[i], "sorryAx");
+            has_trust |= !strcmp(axioms[i], "Lean.trustCompiler");
+            if (i) fputc(',', f);
+            json_text(f, axioms[i]);
+        }
+        fprintf(f, "],\"has_sorryAx\":%s,\"has_trustCompiler\":%s}",
+                has_sorry ? "true" : "false", has_trust ? "true" : "false");
+        bool error = ferror(f);
+        if (fclose(f) || error) { free(text); text = NULL; }
+    }
+    free(label);
+    lean_names_free(axioms, n);
+    *status = text ? verdict : LEAN_RESOURCE;
+    return text;
+}

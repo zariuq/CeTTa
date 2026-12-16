@@ -43,6 +43,9 @@ typedef struct {
  * checked by test-checked-registry). */
 static inline RcKernelMode rc_kernel_mode_of(CettaCheckRoute entry) {
     if (!CETTA_CHECK_ACTIVE(entry)) return RC_KERNEL_COMPILED;
+    /* A named comparison is owned by the document driver. Use only
+     * the primitive operations here, without starting a second pair. */
+    if (cetta_check_engines(entry).compare) return RC_KERNEL_NATIVE_ORACLE;
     switch (cetta_check_mode(entry)) {
     case CETTA_CHECK_MODE_FAST: return RC_KERNEL_NATIVE_ORACLE;
     case CETTA_CHECK_MODE_CHECKED: return RC_KERNEL_DIFF;

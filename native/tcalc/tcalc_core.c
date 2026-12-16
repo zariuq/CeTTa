@@ -1672,14 +1672,16 @@ static uint32_t explorer_state(Explorer *x, const TcTerm *given, size_t n, TcSpe
             if (incoming && tc_has_binding(x->terms, atoms[i]))
                 for (size_t j = i + 1; j < n; ++j) copy += atoms[j] == atoms[i];
             TcSpelling style = tc_spell_get(x->terms, incoming, atoms[i], copy, tc_spelling(x->terms, atoms[i]));
-            TcDecision status = equational ?
+            bool typed = x->program.contextual && x->program.constructors &&
+                tc_ground(x->terms, atoms[i]) && tc_has_binding(x->terms, atoms[i]);
+            TcDecision status = equational || typed ?
                 tc_equiv_representative(x->terms, &x->program, &x->how, atoms[i], &atoms[i], &style, &remaining) :
                 tc_normalize_presented(x->terms, atoms[i], false, &x->program, &atoms[i], &style, &remaining);
             if (status == TC_DECIDED_ADMITTED && tc_has_binding(x->terms, atoms[i]))
                 labels = tc_spell_cons(x->terms, labels, atoms[i], style);
             if (status != TC_DECIDED_ADMITTED) {
                 x->budget.spent += before - remaining;
-                x->solver.incomplete = status == TC_DECIDED_INTERRUPTED || (equational && status == TC_DECIDED_DECLINED);
+                x->solver.incomplete = status == TC_DECIDED_INTERRUPTED || ((equational || typed) && status == TC_DECIDED_DECLINED);
                 free(atoms);
                 return UINT32_MAX;
             }
@@ -3853,19 +3855,20 @@ TcDecision tc_common_input(TcTerms *terms, TcTerm input, uint32_t caller_locals,
     return status;
 }
 
-static TcDecision suggested_in(Explorer *x, TcTerm input, uint32_t locals,
+static TcDecision suggested_in(Explorer *x, TcTerm input, TcKind kind, uint32_t locals,
                                TcTerm values, uint32_t width, const TcTerm *stream, uint64_t index,
                                TcTerm *result) {
     bool *used = calloc(locals ? locals : 1, sizeof(*used));
     if (!used) return TC_DECIDED_NO_MEMORY;
     TcStoredRule request = {.locals = locals};
     TcDecision status = TC_DECIDED_NO_MEMORY;
-    if (!locals_in(x->terms, input, used, locals, true)) status = TC_DECIDED_INTERRUPTED;
-    else if (frame(x, 0, &request)) {
+    if (!slots_in(x->terms, input, kind, used, locals, true)) status = TC_DECIDED_INTERRUPTED;
+    else if (kind == TC_LOCAL ? frame(x, 0, &request) : reserve_unknowns(&x->solver, locals)) {
+        if (kind == TC_UNKNOWN) memset(x->solver.unknown, 0, locals * sizeof(*x->solver.unknown));
         uint32_t left = 0;
         for (uint32_t slot = 0; slot < locals; ++slot) left += used[slot];
         /* Enumerate a finite author's list by mixed radix and an open
-         * stream by diagonals. Both supply each used local exactly once. */
+         * stream by diagonals. Both supply each used slot exactly once. */
         for (uint32_t slot = 0; slot < locals; ++slot) {
             if (!used[slot]) continue;
             --left;
@@ -3878,7 +3881,7 @@ static TcDecision suggested_in(Explorer *x, TcTerm input, uint32_t locals,
                 choice = tc_item(x->terms, values, 1 + (uint32_t)(index % (width - 1)));
                 index /= width - 1;
             }
-            if (!assign(&x->solver, true, slot, choice)) break;
+            if (!assign(&x->solver, kind == TC_LOCAL, slot, choice)) break;
         }
         if (x->solver.failed) status = TC_DECIDED_NO_MEMORY;
         else if (index || status == TC_DECIDED_DECLINED) status = TC_DECIDED_DECLINED;
@@ -3899,18 +3902,20 @@ TcDecision tc_suggested_input(TcTerms *terms, TcTerm input, uint32_t locals,
     if (!*remaining) return TC_DECIDED_INTERRUPTED;
     --*remaining;
     Explorer x = {.terms = terms};
-    TcDecision status = suggested_in(&x, input, locals, values, width, NULL, index, result);
+    TcDecision status = suggested_in(&x, input, TC_LOCAL, locals, values, width, NULL, index, result);
     explorer_free(&x);
     return status;
 }
 
-TcDecision tc_diagonal_input(TcTerms *terms, TcTerm input, uint32_t locals, const TcTerm *values,
+TcDecision tc_diagonal_input(TcTerms *terms, TcTerm input, TcKind kind, uint32_t locals,
+                             const TcTerm *values,
                              uint64_t rank, TcTerm *result, uint64_t *remaining) {
     *result = 0;
     if (!*remaining) return TC_DECIDED_INTERRUPTED;
     --*remaining;
+    if (kind == TC_UNKNOWN) locals = max_unknown(terms, input);
     Explorer x = {.terms = terms};
-    TcDecision status = suggested_in(&x, input, locals, 0, 0, values, rank, result);
+    TcDecision status = suggested_in(&x, input, kind, locals, 0, 0, values, rank, result);
     explorer_free(&x);
     return status;
 }

@@ -62,9 +62,7 @@ def wrong_sort_proof(work):
     return path
 
 
-def main():
-    checker = str(Path(sys.argv[1]).resolve())
-    work = Path(tempfile.mkdtemp(prefix="mm0-dummy-"))
+def examples(work):
     proofs = {name: CASES_DIR / (name + ".mmb")
               for name in ("proof", "proof2", "multiple-sorts", "saved-terms", "formal-argument")}
     proofs["wrong-sort"] = wrong_sort_proof(work)
@@ -95,9 +93,17 @@ def main():
         ("reject-collapse-after-saved-term", "saved-terms", saved.replace("A. y y = y", "A. x x = x"),
          "dummy matched more than once"),
     ]
-    failed = 0
     for name, proof, spec, diagnostic in cases:
-        result = subprocess.run([checker, str(proofs[proof])], input=spec, text=True,
+        yield name, proofs[proof], spec, diagnostic
+
+
+def main():
+    checker = str(Path(sys.argv[1]).resolve())
+    work = Path(tempfile.mkdtemp(prefix="mm0-dummy-"))
+    failed = 0
+    cases = list(examples(work))
+    for name, proof, spec, diagnostic in cases:
+        result = subprocess.run([checker, str(proof)], input=spec, text=True,
                                 capture_output=True, timeout=60)
         output = result.stdout + result.stderr
         if diagnostic is None:

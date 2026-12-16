@@ -24,6 +24,7 @@
 
 #include "hol_kernel.h"
 #include "../rule_module/rc_kernel_mode.h"
+#include "../../src/proof_program.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -224,6 +225,8 @@ typedef struct {
     uint32_t gen;
 } HolMemo;
 
+extern const CettaProofLanguage hol_inferences;
+
 struct HolKernel {
     uint16_t tag;
     HolStatus status;
@@ -289,6 +292,8 @@ struct HolKernel {
 
     /* compiled HOLLightKernel.module backend (default) and test-only oracle mode */
     RcKernelMode kernel_mode;
+    const CettaProofProgram *procedure, *peer;
+    bool compare_proofs, disagreement;
     HolCkState *ck;
 
     /* proof journal (optional; hol_journal_enable) */

@@ -23,6 +23,7 @@ typedef struct {
  * children of this particular proof. */
 typedef struct TcJudgmentPremises {
     void *state;
+    struct tr_ctx *context; /* declaration's ordinary argument representation */
     TcDecision (*request)(void *state, TcTerm goal, TcTerm *input);
     TcDecision (*ask)(void *state, TcTerm input, TcOpenScope scope, uint32_t names,
                       TcPremiseAnswer **items, size_t *count, uint64_t *remaining);
@@ -76,6 +77,17 @@ typedef struct {
 /* The ordinal of a term is independent of its use. A slot can be empty
  * at one sort or scope and contribute to another, including as a child. */
 typedef struct TcTermSupply TcTermSupply;
+TcDecision tc_term_in_scope(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
+                            size_t rank, TcTerm sort, bool contextual, bool projected, TcOpenScope scope,
+                            TcTerm *value, uint64_t *remaining);
+TcDecision tc_endpoint_formation(TcTerms *terms, const ProgramView *program, TcTerm value,
+                                  TcTerm sort, TcOpenScope scope, bool *reduces, uint64_t *remaining);
+TcDecision tc_question_atoms(TcTerms *terms, const ProgramView *program, unsigned literals,
+                             TcTerm *values, uint64_t *remaining);
+TcDecision tc_inhabitant(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
+                         TcOpenScope scope, TcTerm sort, TcTerm *value, uint64_t *remaining);
+TcDecision tc_inhabitant_formed(TcTerms *terms, const ProgramView *program, TcTerm value,
+                                TcTerm sort, TcOpenScope scope, uint64_t *remaining);
 void tc_term_supply_free(TcTermSupply *supply);
 TcDecision tc_term_at(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
                        size_t rank, TcTerm sort, bool contextual, TcTerm *value, uint64_t *remaining);
@@ -99,6 +111,9 @@ size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request);
 TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
                                   TcOpenScope scope, uint32_t spelling);
 void tc_premise_unresolved(TcPremiseTable *table);
+TcDecision tc_suggest_endpoint(TcTerms *terms, TcPremiseTable *table, size_t request,
+                              TcOpenScope scope, TcTerm value);
+TcTerm tc_suggested_endpoint(const TcPremiseTable *table);
 
 /* A frontier over the table's certified step and equation answers. */
 typedef struct TcReachability TcReachability;

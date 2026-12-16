@@ -1,36 +1,11 @@
 #!/usr/bin/env python3
-"""S7(ii) and S7(iii) CeTTa replay verification for dependent collection stage transport.
+"""Exercise typed proof transport across dependent collection modules.
 
-Checks:
-1. S7(ii) equational stage transport (Stage 1 without ZeroEq -> Stage 2 with ZeroEq):
-   - Stage-1 certificates for CheckSet(Nat, #{Zero}) ~> Done and CheckSet(Nat, #{Zero, One}) ~> Done
-     replay BIT-FOR-BIT UNCHANGED against BOTH Stage 1 and Stage 2 compiled programs.
-   - Stage 1 refuses CheckSet(Nat, #{Zero, ZeroAlias}) and CheckSet(Nat, #{ZeroAlias, Zero});
-     Stage 2 proves and replays both with identical single-citation HashSet proofs, and refuses
-     tampered 2-citation replays.
-2. S7(iii) growth beyond equations:
-   - Stage 3a (constructor + host rewrite growth: adds Two : El Nat, same-kind/same-result
-     AltSet (a : U, xs : HashSet (El a)) : Answer, and rewrite EachAltSet):
-     Stage-1's EXACT UNCHANGED `(prove ...)` certificates for CheckSet(Nat, #{Zero}) ~> Done and
-     CheckSet(Nat, #{Zero, One}) ~> Done replay BIT-FOR-BIT UNCHANGED against Stage 3a, verifying
-     empirically that adding AltSet with identical collection kind and result sort does not alter
-     Stage-1 occurrences; Stage 3a also proves AltSet(Nat, #{Zero}) ~> Done (refused in Stage 1).
-   - Stage 3b (Stage 3a + appended dependent inference ClosedTwo at the end of Inferences):
-     Stage-1's EXACT UNCHANGED `(derive allClosedSet ...)` receipt replays BIT-FOR-BIT UNCHANGED
-     via `(read-judgment ...)` against Stage 3b; Stage-1's `(prove ...)` certificate replays with
-     the exact same inner `(witness (rewrite "EachSet" ...))` and `(inference ... 0 ...)` once the
-     trailing synthetic `computed` slot shifts from 8 to 9 (matching the 1 appended `infer` rule);
-     Stage 3b proves and replays the genuinely new AltSet(Nat, #{Two}) ~> Done (refused in Stage 1).
-3. S7(iii) joined-import shifted-ordinal 3-stage transport matching Lean's `S7ThreeStage`:
-   - Stage 0: `Universe` without `ZeroEq` (`EachBag`=0, `PeelBag`=1, `EachSet`=2).
-   - Stage 1: `Extended() { (Extra() \\/ Universe()) }` prepending `Mark`/`Flag`/`Fresh`/`Pin`/
-     `Cleared`, `markReady`, `MarkFresh`, `StampMark` (shifting imported `Universe` rules by +1).
-   - Stage 2: `Extended()` with `ZeroEq` collapsing `ZeroAlias = Zero`.
-   - Raw unshifted Stage-0 certificate is refused against Stage 1; mapped certificate (shifting
-     sequent/infer/step/computed slots by +1) replays checked against BOTH Stage 1 and Stage 2;
-     tampered `"EachSet" -> "PeelBag"` is refused; Stage 1 proves `Pin(Fresh) ~> Cleared` and
-     still refuses both orders of `CheckSet(Nat, #{Zero, ZeroAlias})`; Stage 2 proves and replays
-     both orders with a single `ClosedZero` citation.
+The grammar can gain a new operation before gaining a rule for it.
+An additional inference can move the synthetic computation position.
+Joining an earlier theory can move both judgment and rule positions.
+The mapping and modal APIs transport the supplied derivations and the
+receiver replays them. A later equation identifies two set members.
 """
 
 import argparse
@@ -41,6 +16,7 @@ import subprocess
 
 from check_authored_judgments import compile_theory, query
 from check_contextual_gslt import run
+from guest_derivations import display, execute, forms
 
 
 def replay_cert(binary: Path, work: Path, label: str, program: str, goal: str, cert: str) -> str:
@@ -51,12 +27,179 @@ def replay_cert(binary: Path, work: Path, label: str, program: str, goal: str, c
     return out[0]
 
 
+def mapped_step(binary, work, name, source, target, theory, goal, certificate):
+    """Move a typed receipt through the declaration map, retaining its original parents."""
+    driver = work / f"{name}-map.metta"
+    library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_ind.metta"
+    left = f"({json.dumps(str(source))} {json.dumps(theory)})"
+    right = f"({json.dumps(str(target))} {json.dumps(theory)})"
+    claim = goal[:-1] + " " + certificate + ")"
+    driver.write_text(f'''!(import! &self {json.dumps(str(library))})
+!(let $map (gslt:check-transform-map-in paths {left} {right} LNil
+             (interpret (sorts) (operators) (judgments)) "budget=24000")
+   (case (gslt:transport-theory-path $map {claim} "budget=24000")
+     (((Transported $path) (gslt:one-step-image $path))
+      ($bad $bad))))
+''')
+    [loaded, reply] = run(binary, driver).splitlines()
+    [(status, step)] = forms(reply)
+    assert loaded == "true" and status == "Ok", reply
+    assert step[0] == "prove" and step[3] == "~>" and step[5][0] == "derivation", step
+    return step
+
+
+def replay_outcomes(binary, work, stages, goal, certificate):
+    """Distinguish an undeclared constructor, an invalid witness and a work limit."""
+    library = Path(__file__).resolve().parents[2] / "lib"
+    claim = goal[:-1] + " " + certificate + ")"
+    target = json.dumps(str(stages[-1]))
+    script = work / "receipt-outcomes.metta"
+    queries = [f'!(trial:replay {json.dumps(str(stage))} "budget=24000")' for stage in stages]
+    queries.append(f'!(trial:replay {target} "budget=1")')
+    script.write_text(f'''!(import! &self {json.dumps(str(library / "tcalc_gslt_event_maps.metta"))})
+!(import! &self {json.dumps(str(library / "tcalc_gslt_modal.metta"))})
+(= (trial:replay $file $profile)
+   (let* (($claim {claim})
+          ((prove $s $x $op $y $w) $claim)
+          ((Ok (StageProgram $_ $_ $program))
+           (gslt:compile-probe-stage (stage $file "Universe") LNil))
+          ($map (gslt:check-transform-map-in paths ($file "Universe") ({target} "Universe")
+                  LNil (interpret (sorts) (operators) (judgments)) "budget=24000")))
+     (results (gslt:transport-theory-path $map $claim $profile)
+              (event:read $program $claim $profile)
+              (view:read declared $program $profile $op $s $x $y $w)
+              (view:prove declared $program $profile $op $s $x $y)
+              (bs:moves $program $profile (point $s $x))
+              (modal:decide (Access declared $program $profile) (point $s $x) (MDia MTop))
+              (modal:verify (Access declared $program $profile) (point $s $x)
+                            (MDia MTop) no (coverage LNil)))))
+''' + "\n".join(queries) + "\n")
+    loaded, modal, *answers = run(binary, script).splitlines()
+    assert loaded == modal == "true" and len(answers) == 4, answers
+    pending = ("TransportPending",) * 4 + ("pending", "TransportPending", "TransportPending")
+    for answer, expected in zip(answers, [
+        pending,
+        ("gslt:refused",) * 3 + ("absent", "Ok", "Decision", "Ok"),
+        ("Transported", "Ok", "Ok", "Ok", "Ok", "Decision", "gslt:refused"),
+        pending,
+    ], strict=True):
+        [(tag, *results)] = forms(answer)
+        assert tag == "results", answer
+        heads = tuple(item if isinstance(item, str) else item[0] for item in results)
+        assert heads == expected, answer
+    assert all(item[2][0] == "undecided" for item in forms(answers[0])[0][1:5]), answers[0]
+    assert "(undecided " not in answers[3], answers[3]
+    assert forms(answers[1])[0][6][1] == "no" and forms(answers[2])[0][6][1] == "yes"
+
+
+def canonical_point(binary, program, sort, value):
+    command = display(("canonical", sort, value))
+    term, status = execute(binary, program, command, 24000)
+    assert status.startswith("(canonical checked "), (command, status)
+    [(tag, answer)] = forms(term)
+    assert tag == "canonical-value", term
+    return answer
+
+
+def compatible_receipt(binary, work, source, join, growth):
+    """Move a step below a constructor without changing the observation at its root."""
+    library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_modal_maps.metta"
+    paths = []
+    for path in (source, join, growth):
+        text = path.read_text()
+        declaration = "Done () : Answer;"
+        assert text.count(declaration) == 1
+        wrapped = work / ("Wrapped" + path.name)
+        wrapped.write_text(text.replace(declaration, declaration + "\n        Wrap (a : Answer) : Answer;"))
+        paths.append(json.dumps(str(wrapped)))
+    before, joined, after = paths
+    term = '("Wrap" ("CheckSet" ("Nat") ((HashSet ("El" ("Nat"))) ("Zero"))))'
+    point = f'(at (stage {before} "Universe") "Answer" {term})'
+    target = f'(at (stage {joined} "Extended") "Answer" {term})'
+    identity = "(interpret (sorts) (operators) (judgments))"
+    driver = work / "compatible-receipts.metta"
+    driver.write_text(f'''!(import! &self {json.dumps(str(library))})
+!(gslt:observe-transform-modal declared {point} (dia top) LNil 15000)
+!(let $answer (gslt:observe-transform-modal compatible {point} (dia top) LNil 15000)
+   (let* (((modal yes $_ (witness $edge top)) $answer)
+          ($moved (gslt:transport-transform-modal (via (to (stage {joined} "Extended") {identity}))
+                    compatible {point} (dia top) $answer LNil 24000))
+          ($map (gslt:check-transform-map-in paths ({before} "Universe") ({after} "Universe")
+                  LNil {identity} "budget=24000"))
+          ((Transported (compatible $path))
+           (gslt:transport-theory-path $map (compatible $edge) "budget=24000"))
+          ((Ok $step) (gslt:one-step-image (view:segments read $path)))
+          ((Ok (StageProgram $_ $_ $program))
+           (gslt:compile-probe-stage (stage {after} "Universe") LNil)))
+     (results $moved (gslt:check-transform-modal compatible {target} (dia top) $moved LNil 24000)
+              (gslt:run-stage-goal $program (check-proof (compatible $step)) "budget=24000")
+              (gslt:run-stage-goal $program (check-proof $step) "budget=24000"))))
+''')
+    loaded, plain, answers = run(binary, driver).splitlines()
+    assert loaded == "true" and forms(plain)[0][:2] == ("modal", "no"), plain
+    [(_, moved, checked, [valid], [wrong])] = forms(answers)
+    assert moved[:2] == ("modal", "yes") and checked == ("modal-checked", "yes"), answers
+    assert valid[:2] == ("compatible-proof", "checked") and wrong[:2] == ("proof", "invalid-witness"), answers
+    _, parent, node = moved[3][1][-1]
+    assert parent[1][1] == "1" and node[1][1] == "5" and node[-1] == ("parents", "1"), node
+    assert node[1][2][3] == ("compatible", "~>") and '(rewrite "EachSet" (at 0)' in display(node), node
+
+
+def joined_steps(binary, work, stages, goal, certificate):
+    """Transport a modal proof through both inclusions and compare the indexed occurrences."""
+    library = Path(__file__).resolve().parents[2] / "lib"
+    names = [f'(stage {json.dumps(str(path))} "{theory}")'
+             for path, theory in zip(stages, ("Universe", "Extended", "Extended"))]
+    [(op, sort, term, direction, result)] = forms(goal)
+    assert op == "prove" and direction == "~>"
+    points = [f"(at {stage} {sort} {display(term)})" for stage in names]
+    original = goal[:-1] + " " + certificate + ")"
+
+    def question(point):
+        return f"(question declared {point} presentation (MDia MTop))"
+
+    proof = f"(modal yes {question(points[0])} (witness {original} top))"
+    rows = [original]
+    images = []
+    for k in (1, 2):
+        script = work / f"joined-modal-{k}.metta"
+        script.write_text(f'''!(import! &self {json.dumps(str(library / "tcalc_gslt_modal_maps.metta"))})
+!(gslt:transport-transform-modal
+  (via (to {names[k]} (interpret (sorts) (operators) (judgments))))
+  declared {points[k-1]} (dia top) {proof} LNil 24000)
+''')
+        [loaded, proof] = run(binary, script).splitlines()
+        [(tag, sign, header, evidence)] = forms(proof)
+        assert (loaded, tag, sign, display(header)) == ("true", "modal", "yes", question(points[k])), proof
+        witness, step, child = evidence
+        assert (witness, child, step[:-1]) == ("witness", "top", forms(goal)[0]), proof
+        rows.append(display(step))
+        images.append(display(step[-1]))
+
+    # Compare independently transported edges along the direct and composite legs.
+    diagram = work / "joined-events.metta"
+    tables = " ".join(f"(at {stage} {row})" for stage, row in zip(names, rows))
+    diagram.write_text(f'''!(import! &self {json.dumps(str(library / "tcalc_gslt_event_maps.metta"))})
+(= (join:identity) (interpret (sorts) (operators) (judgments)))
+!(gslt:check-transform-event-cone
+  (diagram (stages {" ".join(names)})
+    (arrows (arrow {names[0]} (to {names[1]} (join:identity)))
+            (arrow {names[1]} (to {names[2]} (join:identity))))
+    (cone {names[2]} (routes (word 0 1) (word 1) (word))))
+  (tables {tables}) (actions (at 0 0) (at 1 0)) LNil 24000)
+''')
+    [loaded, event] = run(binary, diagram).splitlines()
+    legs = " ".join(f"(at {stage} 0)" for stage in names)
+    assert loaded == "true" and event == f"(Ok (event-cone finite {names[-1]} (legs {legs})))", event
+    return images
+
+
 def confirm_stages(project, binary, work):
     """Check the three trees and transfer modal evidence to a fresh reader."""
     env = dict(os.environ, CETTA_ROOT=str(Path(__file__).resolve().parents[2]),
                CETTA_BIN=str(binary), STAGE_INPUT=str(work))
     dependencies = [
-        "Mettapedia.GSLT.Compilation.Correctness.DependentGuardStageTransport",
+        "Mettapedia.Validation.GSLT.DependentCollectionStages",
         "Mettapedia.GSLT.Compilation.Correctness.FieldRefutation",
         "Mettapedia.Validation.GSLT.ModuleTree",
         "Mettapedia.Validation.GSLT.ModalDifferentialStages",
@@ -127,6 +270,11 @@ def main():
     assert "Two () : El Nat;" in stage3a_text
     assert "AltSet (a : U, xs : HashSet (El a)) : Answer;" in stage3a_text
     assert "EachAltSet :" in stage3a_text
+    signature_src = work / "Stage3Signature.module"
+    without_rule = "".join(line for line in stage3a_text.splitlines(keepends=True)
+                           if not line.strip().startswith("EachAltSet :"))
+    assert "AltSet (" in without_rule and "EachAltSet :" not in without_rule
+    signature_src.write_text(without_rule)
     stage3a_src = work / "Stage3aCtorRewrite.module"
     stage3a_src.write_text(stage3a_text)
 
@@ -152,6 +300,7 @@ def main():
         compile_theory(stage2_src, "Universe", stage2_tcalc),
         compile_theory(stage3a_src, "Universe", stage3a_tcalc),
         compile_theory(stage3b_src, "Universe", stage3b_tcalc),
+        compile_theory(signature_src, "Universe", work / "signature.tcalc"),
         "",
     ]))
     lines = run(binary, driver).splitlines()
@@ -161,6 +310,8 @@ def main():
     assert lines[3] == '(compiled "Universe" 12 0)', lines
     assert lines[4] == '(compiled "Universe" 13 0)', lines
 
+    assert lines[5] == '(compiled "Universe" 11 0)', lines
+    signature = (work / "signature.tcalc").read_text()
     prog1 = stage1_tcalc.read_text()
     prog2 = stage2_tcalc.read_text()
     prog3a = stage3a_tcalc.read_text()
@@ -190,8 +341,20 @@ def main():
         # `computed` slot, so shifting only that trailing slot (8 -> 9) preserves the exact
         # inner rewrite witness and all judgment derivation nodes.
         assert "(context)) 8 (prove " in cert, (label, cert)
-        cert_3b = cert.replace("(context)) 8 (prove ", "(context)) 9 (prove ", 1)
-        v3b = replay_cert(binary, work, f"{label}-replay-stage3b", prog3b, goal, cert_3b)
+        image = mapped_step(binary, work, label, stage1_src, stage3b_src, "Universe", goal, cert)
+        [requested] = forms(goal)
+        assert image[:2] == requested[:2] and image[3:5] == requested[3:], image
+        assert canonical_point(binary, prog3b, image[1], image[2]) == canonical_point(
+            binary, prog3b, requested[1], requested[2])
+        [prior] = forms(cert)
+        mapped = image[-1]
+        assert mapped[:-1] == prior[:-1], (label, mapped)
+        # The reader orders a set canonically. The parent citations,
+        # rewrite witness and each member's proof stay in the same order.
+        assert mapped[-1][2] == "9" and mapped[-1][1][1] == prior[-1][1][1], mapped
+        assert mapped[-1][3][-1] == prior[-1][3][-1] and mapped[-1][4:] == prior[-1][4:], mapped
+        v3b = replay_cert(binary, work, f"{label}-replay-stage3b", prog3b,
+                          display(image[:-1]), display(mapped))
         assert v3b.startswith("(proof checked "), (label, "stage3b", v3b)
 
         # Negative control: tampered fiber refused across all stages
@@ -199,20 +362,36 @@ def main():
         assert tampered != cert, (label, cert)
         for stage_tag, prog in [("stage1", prog1), ("stage2", prog2), ("stage3a", prog3a)]:
             verdict = replay_cert(binary, work, f"{label}-tampered-{stage_tag}", prog, goal, tampered)
-            assert not verdict.startswith("(proof checked "), (label, stage_tag, verdict)
+            assert verdict.startswith("(proof invalid-witness "), (label, stage_tag, verdict)
 
-    # Pure dependent judgment derivation receipt from Stage 1 replays BIT-FOR-BIT UNCHANGED
-    # across Stage 1, Stage 2, Stage 3a, AND Stage 3b (because ClosedTwo is appended after
-    # the existing 0..7 inference indices).
+    # A singleton set also has a PairSet proof with x = y. The two
+    # premises cite the same child. ClosedTwo is appended after both
+    # source declarations so both original receipts must replay unchanged.
     statuses, trace = query(
         binary, work, "s1-allclosedset-zero", prog1,
         '(derive allClosedSet ("Nat") ((HashSet ("El" ("Nat"))) ("Zero")))',
     )
     assert len(statuses) == 1 and statuses[0].endswith(" answered)"), (statuses, trace)
-    [jd_receipt] = [line for line in trace if line.startswith("(derivation ")]
-    for stage_tag, prog in [("stage1", prog1), ("stage2", prog2), ("stage3a", prog3a), ("stage3b", prog3b)]:
-        _, replayed = query(binary, work, f"s1-jd-replay-{stage_tag}", prog, f"(read-judgment {jd_receipt})")
-        assert replayed[-1].startswith("(judgment-proof checked "), (stage_tag, replayed)
+    receipts = [line for line in trace if line.startswith("(derivation ")]
+    assert len(receipts) == 2, trace
+    roots = set()
+    for receipt in receipts:
+        [(_, child, root)] = forms(receipt)
+        assert child[2] == "0", child
+        index = root[2][1]
+        assert index in ("5", "6") and index not in roots, root
+        roots.add(index)
+        fields = ("x",) if index == "5" else ("x", "y")
+        assert root[2][2:] == (('"a"', ('"Nat"',)), *((f'"{x}"', ('"Zero"',)) for x in fields)), root
+        assert root[4] == ("parents", *("1" for _ in fields)), root
+        altered = receipt.replace(display(root[4]), "(parents 1)" if index == "6" else "(parents)")
+        assert altered != receipt
+        for stage, prog in [("stage1", prog1), ("stage2", prog2), ("stage3a", prog3a), ("stage3b", prog3b)]:
+            label = f"s1-jd-{index}-{stage}"
+            _, [checked] = query(binary, work, label, prog, f"(read-judgment {receipt})")
+            _, [invalid] = query(binary, work, label + "-short", prog, f"(read-judgment {altered})")
+            assert checked.startswith("(judgment-proof checked "), (stage, checked)
+            assert invalid == "(judgment-proof invalid)", (stage, invalid)
 
     # S7 equational contrast: Stage 1 refuses both orders of #{Zero, ZeroAlias};
     # Stage 2 proves and replays both with 1 citation and refuses 2-citation tampering.
@@ -236,11 +415,11 @@ def main():
         bad_cert = out2[0].replace("(each-proof (judgment 1))", "(each-proof (judgment 1) (judgment 1))", 1)
         assert bad_cert != out2[0]
         v_bad = replay_cert(binary, work, f"s2-{label}-tampered", prog2, goal, bad_cert)
-        assert not v_bad.startswith("(proof checked "), (label, v_bad)
+        assert v_bad.startswith("(proof invalid-witness "), (label, v_bad)
 
     # S7(iii) genuine growth beyond equations:
-    # - Stage 3a proves AltSet(Nat, #{Zero}) ~> Done (refused in Stage 1)
-    # - Stage 3b proves AltSet(Nat, #{Two}) ~> Done (refused in both Stage 1 and Stage 3a)
+    # - Stage 3a proves AltSet(Nat, #{Zero}) ~> Done (unresolved before declaration, refused before the rule)
+    # - Stage 3b proves AltSet(Nat, #{Two}) ~> Done (absent before declaration, rejected before the inference)
     alt_zero_goal = '(prove "Answer" ("AltSet" ("Nat") ((HashSet ("El" ("Nat"))) ("Zero"))) ~> ("Done"))'
     t3a_alt = work / "s3a-altset-zero.tcalc"
     t3a_alt.write_text(f"{prog3a}\n{alt_zero_goal}\n")
@@ -249,8 +428,17 @@ def main():
     assert '"EachAltSet"' in out3a[0] and '(each-proof (judgment 1))' in out3a[0], out3a[0]
     v3a = replay_cert(binary, work, "s3a-altset-zero-replay", prog3a, alt_zero_goal, out3a[0])
     assert v3a.startswith("(proof checked "), v3a
-    v1_refuse_zero = replay_cert(binary, work, "s1-altset-zero-refuse", prog1, alt_zero_goal, out3a[0])
-    assert not v1_refuse_zero.startswith("(proof checked "), v1_refuse_zero
+    # A missing operation leaves the original program unable to interpret the goal.
+    # With the operation declared and just the rule missing, the search is decisive.
+    unknown = replay_cert(binary, work, "s1-altset-zero-unknown", prog1, alt_zero_goal, out3a[0])
+    assert unknown.startswith("(proof undecided "), unknown
+    trial = work / "declared-altset-zero.tcalc"
+    trial.write_text(f"{signature}\n{alt_zero_goal}\n")
+    [absent] = run(binary, "--lang", "tcalc", trial).splitlines()
+    assert absent.startswith("(proof refused "), absent
+    bad = replay_cert(binary, work, "declared-altset-invalid", signature, alt_zero_goal, out3a[0])
+    assert bad.startswith("(proof invalid-witness "), bad
+    replay_outcomes(binary, work, [stage1_src, signature_src, stage3a_src], alt_zero_goal, out3a[0])
 
     alt_two_goal = '(prove "Answer" ("AltSet" ("Nat") ((HashSet ("El" ("Nat"))) ("Two"))) ~> ("Done"))'
     t3b_alt = work / "s3b-altset-two.tcalc"
@@ -261,7 +449,7 @@ def main():
     v3b_alt = replay_cert(binary, work, "s3b-altset-two-replay", prog3b, alt_two_goal, out3b[0])
     assert v3b_alt.startswith("(proof checked "), v3b_alt
     v3a_refuse_two = replay_cert(binary, work, "s3a-altset-two-refuse", prog3a, alt_two_goal, out3b[0])
-    assert not v3a_refuse_two.startswith("(proof checked "), v3a_refuse_two
+    assert v3a_refuse_two.startswith("(proof invalid-witness "), v3a_refuse_two
 
     # 3. Joined-import shifted-ordinal 3-stage transport (matching Lean S7ThreeStage):
     # Stage 0: Universe without ZeroEq; Stage 1: Extra \/ Universe; Stage 2: Extra \/ Universe + ZeroEq.
@@ -321,35 +509,29 @@ def main():
     # Raw unshifted Stage-0 certificate must be refused against shifted Stage 1
     bad_raw = work / "join-s0-raw-on-s1.tcalc"
     bad_raw.write_text(f"{prog_j1}\n{j0_goal[:-1]} {cert0})\n")
-    import subprocess
     raw_proc = subprocess.run([str(binary), "--lang", "tcalc", str(bad_raw)],
                               capture_output=True, text=True)
-    assert raw_proc.returncode != 0 or not raw_proc.stdout.startswith("(proof checked "), (
+    assert raw_proc.returncode == 2 and "invalid derivation node" in raw_proc.stderr, (
         raw_proc.returncode, raw_proc.stdout, raw_proc.stderr
     )
 
-    # Shift Stage-0 indices (+1 past Extra's markReady / MarkFresh / StampMark):
-    # - judgment `closed` sequent: 0 -> 1
-    # - inference `ClosedZero`: 0 -> 1
-    # - synthetic `step` sequent: 4 -> 5
-    # - synthetic `computed` slot: 8 -> 9
-    cert0_shifted = (
-        cert0
-        .replace("(sequent 0 ", "(sequent 1 ")
-        .replace("(context)) 0 (fresh ", "(context)) 1 (fresh ")
-        .replace("(sequent 4 ", "(sequent 5 ")
-        .replace("(context)) 8 (prove ", "(context)) 9 (prove ")
-    )
-    assert cert0_shifted != cert0
-    for tag, prog in [("join-stage1", prog_j1), ("join-stage2", prog_j2)]:
-        verdict = replay_cert(binary, work, f"join-s0-mapped-on-{tag}", prog, j0_goal, cert0_shifted)
+    # The earlier proof retains its citations while both its inference and
+    # its computed step move by one declaration at the joined stage.
+    compatible_receipt(binary, work, stage1_src, join1_src, stage3b_src)
+    cert0_shifted, final_cert = joined_steps(
+        binary, work, (stage1_src, join1_src, join2_src), j0_goal, cert0)
+    assert final_cert == cert0_shifted != cert0
+    [(_, first, last)] = forms(cert0_shifted)
+    assert (first[1][1], first[2], last[1][1], last[2]) == ("1", "1", "5", "9")
+    for tag, prog, image in [("join-stage1", prog_j1, cert0_shifted), ("join-stage2", prog_j2, final_cert)]:
+        verdict = replay_cert(binary, work, f"join-s0-mapped-on-{tag}", prog, j0_goal, image)
         assert verdict.startswith("(proof checked "), (tag, verdict)
 
     # Misnamed rewrite tampering ("EachSet" -> "PeelBag") must be refused
     tampered_rw = cert0_shifted.replace('"EachSet"', '"PeelBag"', 1)
     assert tampered_rw != cert0_shifted
     v_bad_rw = replay_cert(binary, work, "join-s0-tampered-rw", prog_j1, j0_goal, tampered_rw)
-    assert not v_bad_rw.startswith("(proof checked "), v_bad_rw
+    assert v_bad_rw.startswith("(proof invalid-witness "), v_bad_rw
 
     # Stage 1 proves genuinely new StampMark: Pin(Fresh) ~> Cleared
     stamp_goal = '(prove "Flag" ("Pin" ("Fresh")) ~> ("Cleared"))'

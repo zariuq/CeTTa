@@ -1,0 +1,64 @@
+(step one)
+(native-binder lam)
+
+; One transition consumes one Tick. With no Tick the entire state,
+; including the untried suffix, remains a resumption. A clause takes
+; its argument and its return continuation. Both are native binders.
+; State fields are goal, retry stack, cut delimiter, handlers, answers.
+(rule enter
+  (take (Tick) (Run (Call (a. (k. (@apply $body a k))) $arg $rest) $s $d $h $o))
+  (make (Run (@apply $body $arg (x. (Return x $rest $d))) $s $s $h $o)))
+(rule return
+  (take (Tick) (Run (Return $v (x. (@apply $k x)) $old) $s $d $h $o))
+  (make (Run (@apply $k $v) $s $old $h $o)))
+
+; Binding a fresh lexical variable is substitution in the success
+; continuation. The alternative retains the previous environment.
+(rule bind
+  (take (Tick) (Run (Bind $v (x. (@apply $k x))) $s $d $h $o))
+  (make (Run (@apply $k $v) $s $d $h $o)))
+(rule equal
+  (take (Tick) (Run (Unify $x $x $next) $s $d $h $o))
+  (make (Run $next $s $d $h $o)))
+(rule different
+  (take (Tick) (Run (Unify $x $y $next) $s $d $h $o))
+  (check (/= $x $y))
+  (make (Run Fail $s $d $h $o)))
+
+; The strategy takes the first branch and stores the second explicitly.
+; Cut replaces the retry stack with the suffix saved at call entry.
+(rule alternative
+  (take (Tick) (Run (Or $left $right) $s $d $h $o))
+  (make (Run $left (Retry $right $s $d $h) $d $h $o)))
+(rule retry
+  (take (Tick) (Run Fail (Retry $right $s $d $h) $current $handlers $o))
+  (make (Run $right $s $d $h $o)))
+(rule exhausted
+  (take (Tick) (Run Fail End $d $h $o))
+  (make (Done $o)))
+(rule commit
+  (take (Tick) (Run (Cut $next) $s $d $h $o))
+  (make (Run $next $d $d $h $o)))
+(rule publish
+  (take (Tick) (Run (Yield $v) $s $d $h $o))
+  (make (Run Fail $s $d $h (Answer $v $o))))
+
+; A protected computation has an opaque cut boundary. Return removes
+; the handler only on the success path. Retry restores it.
+(rule protect
+  (take (Tick) (Run (Catch (k. (@apply $body k)) $tag $handler $rest) $s $d $h $o))
+  (make (Run (@apply $body (x. (Leave x $rest $d $h)))
+             $s $s (Trap $tag $handler $rest $s $d $h) $o)))
+(rule leave
+  (take (Tick) (Run (Leave $v (x. (@apply $k x)) $old $outer) $s $d $h $o))
+  (make (Run (@apply $k $v) $s $old $outer $o)))
+(rule recover
+  (take (Tick) (Run (Throw $x) $s $d (Trap $x $handler $rest $saved $old $outer) $o))
+  (make (Run (Call $handler $x $rest) $saved $old $outer $o)))
+(rule propagate
+  (take (Tick) (Run (Throw $x) $s $d (Trap $test $handler $rest $saved $old $outer) $o))
+  (check (/= $x $test))
+  (make (Run (Throw $x) $saved $old $outer $o)))
+(rule uncaught
+  (take (Tick) (Run (Throw $x) $s $d Top $o))
+  (make (Uncaught $x $o)))

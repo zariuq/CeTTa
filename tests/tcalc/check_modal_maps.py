@@ -11,6 +11,231 @@ from check_signature_transfers import _SOURCE, _TARGET
 from guest_derivations import display, forms
 
 
+def check_judgment_images(module, batch):
+    # The judgment read is also a native operation in premise position.
+    # An observer must call the declaration, including under alpha-renaming.
+    base = '''  Theory Initial() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      Scope . ^x.body:[T -> T] |- "scope" body : T;
+      Run . x:T |- "run" x : T;
+      Done . |- "done" : T;
+      Test . x:T |- "test" x : T;
+      Mark . x:T |- "mark" x : T;
+    }
+    Judgments { read(T); ok[x:T]; }
+    Inferences {
+      Go . |- read("Scope"(^A.A));
+      Here . |- ok("A"());
+    }
+    Equations {
+      Same . |- "A"() = "B"();
+      Permitted . x:T | ok(x) |- "Test"(x) = "Mark"(x);
+    }
+    Rewrites {
+      Finish . |- "A"() ~> "C"();
+      RunIt . x:T | ok(x) |- "Run"(x) ~> "Done"();
+      Marked . x:T |- "Mark"(x) ~> "C"();
+    }
+  }
+'''
+    rename = base.replace("Initial", "Next").replace("ok(", "good(").replace("ok[", "good[")
+    rename = rename.replace("^A.A", "^z.z").replace("RunIt", "Execute")
+    erased = base.replace("Initial", "Quiet").replace('Done . |- "done"', 'Seed . |- "seed"')
+    erased = "".join(line for line in erased.splitlines(keepends=True)
+                     if "RunIt ." not in line and "Run ." not in line)
+    bad = rename.replace("Next", "Other").replace('^z.z', '^z."A"()')
+    file = module("Calls", "Module Calls {\n" + base + rename + erased + bad + '''
+  Theory Larger() { Initial() Terms { Extra . |- "extra" : T; } }
+  theory Initial()
+}''')
+    ident = "(interpret (sorts) (operators) (judgments))"
+    names = '(interpret (sorts) (operators) (judgments ("ok" "good")))'
+    erase = r'(interpret (sorts) (operators ("Run" "\"Seed\"()") ("Done" "\"Seed\"()")) (judgments))'
+
+    def point(theory, term):
+        return f'(at (stage {file} "{theory}") "T" {term})'
+
+    def transport(dest, edit, q, proof):
+        route = f'(via (to (stage {file} "{dest}") {edit}))'
+        return (f"!(gslt:transport-transform-modal {route} {q.frames} {q.point} {q.formula} "
+                f"{display(proof)} LNil 28000)")
+
+    runner = '("Run" ("A"))'
+    cases = [('("B")', 'Larger', ident), ('("Test" ("A"))', 'Next', names), (runner, 'Next', names)]
+    questions = [Query(point("Initial", t), "(dia top)", work=28000) for t, _, _ in cases]
+    questions.append(Query(point("Initial", runner), "(box top)", work=28000))
+    source = batch("initial_calls", [q.ask() for q in questions])
+    assert all(p[:2] == ("modal", "yes") for p in source), source
+    commands = [transport(dest, edit, q, p)
+                for (_, dest, edit), q, p in zip(cases, questions[:-1], source[:-1], strict=True)]
+    commands += [transport("Quiet", erase, q, p)
+                 for q, p in zip(questions[-2:], source[-2:], strict=True)]
+    commands.append(transport("Other", names, questions[0], source[0]))
+    plain, equation, guarded, step, box, wrong = batch("move_calls", commands)
+    assert '"Same"' in display(plain) and '"Finish"' in display(plain), plain
+    assert '"Permitted"' in display(equation) and '(parents 1)' in display(equation), equation
+    assert '"Execute"' in display(guarded) and '(parents 1)' in display(guarded), guarded
+    assert step[:3] == ("modal", "pending", "proper-step-image") and step[-1][-1] == "0", step
+    assert box[:2] == ("modal", "yes") and box[-1] == ("coverage", "LNil"), box
+    assert wrong[0] == "gslt:refused" and wrong[-1] == '"Go"', wrong
+    receivers = [Query(point(dest, term), "(dia top)") for term, dest, _ in cases]
+    receivers.append(Query(point("Quiet", '("Seed")'), "(box top)"))
+    replay = [q.replay(p, 28000) for q, p in zip(receivers, (plain, equation, guarded, box), strict=True)]
+    assert batch("replay_calls", replay) == [("modal-checked", "yes")] * len(replay)
+    print("Replayed inclusion, renamed premises and vacuous coverage. A lost edge stayed pending.")
+
+    # Both an unused binding and an actual reference must survive the move.
+    def scoped(name, sort, judgment):
+        return f'''  Theory {name}() {{
+    Types {{ {sort}; }}
+    Terms {{
+      A . |- "a" : {sort};
+      Scope . ^x.body:[{sort} -> {sort}] |- "scope" body : {sort};
+      Run . x:{sort} |- "run" x : {sort};
+      Done . |- "done" : {sort};
+    }}
+    Judgments {{ {judgment}[x:{sort}]; }}
+    Inferences {{ Accept . x:{sort} |- {judgment}(x); }}
+    Rewrites {{
+      Under : if P ~> Q then "Scope"(^.P) ~> "Scope"(^.Q);
+      RunIt . x:{sort} | {judgment}(x) |- "Run"(x) ~> "Done"();
+    }}
+  }}
+'''
+
+    file = module("UnderCalls", "Module UnderCalls {\n" + scoped("From", "T", "ok") +
+                  scoped("To", "V", "good") + "  theory From()\n}\n")
+    action = '(interpret (sorts ("T" "V")) (operators) (judgments ("ok" "good")))'
+    terms = ['("Scope" (lam ("Run" ("A"))))',
+             '("Scope" (lam ("Scope" (lam ("Run" ^1)))))',
+             '("Scope" (lam ("Scope" (lam ("Run" ^0)))))']
+    asks = [Query(point("From", t), "(dia top)", work=28000) for t in terms]
+    claims = batch("under-ask", [q.ask() for q in asks])
+    assert all(p[:2] == ("modal", "yes") for p in claims), claims
+    images = batch("under-move", [transport("To", action, q, p)
+                                   for q, p in zip(asks, claims, strict=True)])
+    checks = []
+    for t, p in zip(terms, images, strict=True):
+        assert p[:2] == ("modal", "yes"), p
+        assert display(p).count('(binding @') == t.count('"Scope"'), p
+        target = Query(f'(at (stage {file} "To") "V" {t})', "(dia top)")
+        good = target.replay(p, 28000)
+        wrong = good.replace('(binding @0 "V")', '(binding @0 "T")', 1)
+        assert wrong != good, good
+        checks.extend([good, wrong])
+    results = batch("under-replay", checks)
+    assert results[::2] == [("modal-checked", "yes")] * len(images), results
+    assert all(bad[0] == "gslt:refused" for bad in results[1::2]), results
+    print("Premise scopes, renamed sorts and both binder positions replayed under the mapped step.")
+
+
+
+def check_presentation_maps(module, batch):
+    """The same method and carrier keep their meaning as their notation changes."""
+    language = '''Module Presentations {
+  Theory TermsAndBinders() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      BiLam . ^[x,y].body:[T -> T -> T] |- "bilam" body : T;
+      BiApp . f:T, u:T, v:T |- "biapp" f u v : T;
+    }
+  }
+'''
+    for name, body in (("Named", "^[x,y].?f[x,y]"), ("Curried", "^.^.?f[#1,#0]"),
+                       ("Anonymous", "^[2].?f[#1,#0]")):
+        language += f'''  Theory {name}() {{
+    TermsAndBinders()
+    Rewrites {{
+      Beta . f:T -> T -> T, u:T, v:T |- "BiApp"("BiLam"({body}),u,v) ~> ?f[u,v];
+    }}
+  }}
+'''
+    file = module("Presentations", language + '  theory Anonymous()\n}\n')
+    commands = []
+    for name in ("Named", "Curried", "Anonymous"):
+        for index in ("^0", "^1"):
+            for answer in ("A", "B"):
+                atom = f'("BiApp" ("BiLam" (lam (lam {index}))) ("A") ("B"))'
+                commands.append(f'!(let (Compiled 1 0 $program) (gslt:compile-transform {file} "{name}" LNil) '
+                                f'(gslt:run-stage-goal $program (prove "T" {atom} ~> ("{answer}")) "budget=18000"))')
+    rows = batch("multi-spellings", commands)
+    assert [r[-1][1] for r in rows] == ["refused", "proved", "proved", "refused"] * 3, rows
+
+    file = module("CarrierMap", '''Module CarrierMap {
+  Theory Letters() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+    }
+  }
+  Theory Single() {
+    Letters()
+    Terms { Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item; }
+    Rewrites { Flip . |- "Group"({"A"()}) ~> "B"(); }
+  }
+  Theory Several() {
+    Single()
+    Terms { More . xs:HashBag(Item) |- "[" xs sep(",") "]" : Item; }
+  }
+  Theory Together() {
+    Letters()
+    Terms {
+      Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item;
+      More . xs:HashBag(Item) |- "[" xs sep(",") "]" : Item;
+    }
+    Rewrites { Flip . |- "Group"({"A"()}) ~> "B"(); }
+  }
+  theory Single()
+}
+''')
+    old, later, new = (f'(stage {file} "{name}")' for name in ("Single", "Several", "Together"))
+    identity = '(interpret (sorts) (operators) (judgments))'
+    explicit = r'(interpret (sorts) (operators ("Group" "\"Group\"(xs)")) (judgments))'
+    collapse = r'(interpret (sorts) (operators ("More" "\"Group\"(xs)")) (judgments))'
+    bare = Query(f'(at {old} "Item" ("Group" ("A")))', "(dia top)", work=24000)
+    wrapped = Query(f'(at {new} "Item" ("Group" ((HashBag "Item") ("A"))))', "(dia top)", work=24000)
+    other = Query(f'(at {new} "Item" ("More" ((HashBag "Item") ("A"))))', "(dia top)", work=24000)
+    # The extension preserves the old carrier. Declaring both heads before
+    # Flip instead requires a wrapped argument and a change of presentation.
+    kept = Query(f'(at {later} "Item" ("Group" ("A")))', "(dia top)", work=24000)
+    [source, direct, untouched, retained] = batch("carrier-map-source",
+        [bare.ask(), wrapped.ask(), other.ask(), kept.ask()])
+    assert source[1] == direct[1] == retained[1] == "yes" and untouched[1] == "no", (
+        source, direct, retained, untouched)
+
+    def move(to, action, q, p):
+        return (f'!(gslt:transport-transform-modal (via (to {to} {action})) declared '
+                f'{q.point} {q.formula} {display(p)} LNil 24000)')
+
+    moved, written, back, extended = batch("carrier-map-move", [move(new, identity, bare, source),
+        move(new, explicit, bare, source), move(old, collapse, wrapped, direct), move(later, identity, bare, source)])
+    assert extended == retained, (extended, retained)
+    assert moved == written == direct and back == source, (moved, written, direct, back)
+    ok, wrong = batch("carrier-map-replay", [wrapped.replay(moved, 24000), other.replay(moved, 24000)])
+    assert ok == ("modal-checked", "yes") and wrong[0] == "gslt:refused", (ok, wrong)
+
+    def one(a):
+        return f'(diagram (stages {a}) (arrows) (cone {a} (routes (word))))'
+
+    def along(a, b, action):
+        return f'(along {one(a)} (legs (via (to {b} {action}))) {one(b)})'
+
+    append = along(old, new, identity)
+    reverse = along(new, old, collapse)
+    comparisons = batch("carrier-map-terms", [
+        f'!(gslt:compare-transform-maps (then-map {append} {reverse}) {one(old)} LNil 24000)',
+        f'!(gslt:compare-transform-maps {append} {along(old, new, explicit)} LNil 24000)'])
+    assert all(c[0] == "Ok" and c[1][0] == "same-syntax-action" for c in comparisons), comparisons
+    print("Both projections and carrier actions agree under explicit and inferred syntax.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -31,12 +256,30 @@ def main():
 
     split = _TARGET.replace('Again . u:T, v:T |- "Keep"(u,v) ~> v;',
                             'Again . u:T, v:T |- "Keep"(u,v) ~> u;')
+    # The target can erase a step and introduce a different one. In
+    # Twin, the second spelling of B must inherit the move back to A.
+    base = (here / "argument_maps.module").read_text()
+    anchor = "  Theory Source() {"
+    assert base.count(anchor) == 1
+    extended = module("Coverage", base.replace(anchor, '''  Theory NewExit() {
+    Alias()
+    Rewrites { Leave . |- (A) ~> (C); }
+  }
+  Theory Cycle() {
+    StepOnly()
+    Rewrites { Back . |- (B) ~> (A); }
+  }
+  Theory Twin() {
+    Cycle()
+    Equations { Same . |- (B) = (C); }
+  }
+''' + anchor))
     setup = f'''!(import! &self {json.dumps(str(root / "lib/tcalc_gslt_modal_maps.metta"))})
 (= (sm:words) (stage {module("Initial", _SOURCE)} "Initial"))
 (= (sm:wide) (stage {module("Wide", _TARGET)} "Result"))
 (= (sm:fork) (stage {module("Split", split)} "Result"))
 (= (sm:same) (stage {module("Joined", merge(split))} "Result"))
-(= (sm:ab $t) (stage {json.dumps(str(here / "argument_maps.module"))} $t))
+(= (sm:ab $t) (stage {extended} $t))
 ''' + r'''
 (= (sm:ident) (interpret (sorts) (operators) (judgments)))
 (= (sm:extend $t) (via (to (sm:ab $t) (sm:ident))))
@@ -66,6 +309,9 @@ def main():
             [result] = forms(line)
             results.append(result)
         return results
+
+    check_judgment_images(module, batch)
+    check_presentation_maps(module, batch)
 
     # 'body' is an ordinary client function. Internal representations
     # of a binder field must not call it with the field's type.
@@ -132,6 +378,62 @@ def main():
         Query('(sm:point "Branch")', "(box top)").ask(),
     ])
     assert [row[:2] for row in fresh] == [("modal", "no"), ("modal", "yes")], fresh
+
+    # Move one particular proof through a map that can erase a move,
+    # split it, or identify its endpoint by an equation.
+    c = '(dia (is (point "T" ("C"))))'
+    coverage = [
+        # Label, source, receiver, question, frames, source and receiving signs, retained rows.
+        ("empty", "StepOnly", "Alias", "(box top)", "declared", "yes", "yes", 0),
+        ("negative", "StepOnly", "Alias", "(dia bot)", "declared", "no", "no", 0),
+        ("new move", "StepOnly", "NewExit", "(box top)", "declared", "yes", "yes", None),
+        ("fork", "Branch", "Two", "(box top)", "declared", "yes", "yes", 1),
+        ("nested", "Cycle", "Twin", "(box (dia top))", "declared", "yes", "yes", 1),
+        ("nested compatible", "Cycle", "Twin", "(box (dia top))", "compatible", "yes", "yes", 1),
+        ("nested box", "Cycle", "Twin", "(box (dia (box top)))", "declared", "yes", "yes", 1),
+        ("equal targets", "Cycle", "Twin", "(dia bot)", "declared", "no", "no", 1),
+        ("new equation", "StepOnly", "Twin", c, "declared", "no", "yes", None),
+        ("new branch", "StepOnly", "Branch", c, "declared", "no", "yes", None),
+        ("long path", "Branch", "Two", f"(dia {literal})", "declared", "yes", "no", None),
+    ]
+
+    def row_count(receipt):
+        tag, items = receipt[3]
+        assert tag == "coverage", receipt
+        count = 0
+        while items != "LNil":
+            cons, edge, items = items
+            assert cons == "LCons" and edge[0] == "at-edge", edge
+            count += 1
+        return count
+    inputs, routes, outputs = [], [], []
+    for _, before, after, formula, frames, *_ in coverage:
+        inputs.append(Query(f'(sm:point "{before}")', formula, frames, 10000))
+        routes.append(f'(sm:extend "{after}")')
+        outputs.append(Query(f'(sm:point "{after}")', formula, frames, 10000))
+    original = batch("coverage_source", [q.ask() for q in inputs])
+    transported = batch("coverage_images", [
+        f"!(gslt:transport-transform-modal {route} {q.frames} {q.point} {q.formula} {display(proof)} LNil 22000)"
+        for q, route, proof in zip(inputs, routes, original, strict=True)])
+    direct = batch("coverage_target", [q.ask() for q in outputs])
+    checks = []
+    signs = []
+    for case, before, image, actual, receiver in zip(coverage, original, transported, direct, outputs, strict=True):
+        name, _, _, _, _, original_sign, sign, rows = case
+        assert before[:2] == ("modal", original_sign) and actual[:2] == ("modal", sign), (case, before, actual)
+        if rows is None:
+            assert image[:2] == ("modal", "pending"), (name, image)
+            continue
+        assert image[:3] == actual[:3], (name, image, actual)
+        assert row_count(image) == rows, (name, image)
+        if name == "fork":
+            assert row_count(before) == 2 and '"First"' in display(image), image
+        if name.startswith("nested"):
+            assert row_count(actual) == 2 and '"Back"' in display(image), actual
+        checks.append(receiver.replay(image, 15000))
+        signs.append(("modal-checked", sign))
+    assert batch("coverage_replay", checks) == signs
+    print(f"Checked {len(coverage)} coverage transfers against direct answers and replayed {len(checks)} images.")
 
     under = result["binder"]
     target = queries["binder"][2]

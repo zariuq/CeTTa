@@ -12,34 +12,75 @@
       ($other (gslt:refused "expected a stage with a file and theory" $other)))))
 
 (= (gslt:compile-probe-stage $stage $library)
+   (case (gslt:stage-reading $stage $library)
+     (((Ok $program $_) (Ok $program)) ($bad $bad))))
+
+(= (gslt:stage-reading $stage $library)
    (case (gslt:stage-specification $stage)
      (((Ok $file $name $relations)
-       (case (gslt:map-theory $file $name $library)
-         (((MapTheory $lang $named)
+       (case (gslt:map-reading $file $name $library)
+         (((MapReading (MapTheory $lang $named) $scope)
            (case (gslt:transform-theory $lang $named)
              (((Compiled $rules $frames $source)
                (case (gslt:relation-environment $source $relations)
-                 (((Ok $program) (Ok (StageProgram $stage (Presented $source $lang $named) $program)))
+                 (((Ok $program) (Ok (StageProgram $stage (Presented $source $lang $named) $program) $scope))
                   ($bad $bad))))
               ($bad $bad))))
           ($bad $bad))))
       ($bad $bad))))
 
 ; Form the point in its own stage and keep the representative used by native replay.
+; The native Transform reader permits unknown heads in an open
+; program. A point of a specified language has a fixed signature.
+; Only a missing declaration can turn unfinished formation into a
+; definite refusal. Bare names and free objects retain their scopes.
+(= (gslt:missing-head $terms $term)
+   (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+       (let ($head $args) (decons-atom $term)
+         (if (== (get-type $head) String)
+             (case (gslt:rule-of $head $terms)
+               ((none (some $head))
+                ((some $_) (gslt:missing-child $terms (gslt:tuple-list $args)))))
+             (case (gslt:binder-form $term)
+               (((some (Binder $_ $_ $body)) (gslt:missing-head $terms $body))
+                (none
+                 (case $head
+                   ((@apply (gslt:missing-child $terms (gslt:tuple-list $args)))
+                    ((HashBag $_) (gslt:missing-child $terms (gslt:tuple-list $args)))
+                    ((HashSet $_) (gslt:missing-child $terms (gslt:tuple-list $args)))
+                    ((Vec $_) (gslt:missing-child $terms (gslt:tuple-list $args)))
+                    ($_ none))))))))
+       none))
+(= (gslt:missing-child $terms LNil) none)
+(= (gslt:missing-child $terms (LCons $x $rest))
+   (case (gslt:missing-head $terms $x)
+     ((none (gslt:missing-child $terms $rest)) ($missing $missing))))
+
 (= (gslt:form-probe-point (StageProgram $stage $source $program) $sort $value $profile)
    (case (gslt:run-stage-goal $program (canonical $sort $value) $profile)
      ((((canonical-value $formed) (canonical checked (work $w)))
        (Ok (StagePoint (StageProgram $stage $source $program) (Object $sort) $formed)))
-      (((canonical unfinished (work $w))) (TransportPending stage-point ($stage $sort)))
+      (((canonical unfinished (work $w)))
+       (let (Presented $_ $lang $_) $source
+         (case (gslt:missing-head (gslt:language-terms $lang) $value)
+           (((some $head) (gslt:refused "the stage has no such constructor" ($stage $head)))
+            (none (TransportPending stage-point ($stage $sort)))))))
       (((canonical refused (work $w)))
        (gslt:refused "the endpoint is not formed at its stage" (at $stage $sort $value)))
       ($other $other))))
 
 (= (gslt:probe-point $endpoint $library $profile)
+   (case (gslt:point-reading $endpoint $library $profile)
+     (((Ok $point $_) (Ok $point)) ($bad $bad))))
+
+(= (gslt:point-reading $endpoint $library $profile)
    (case $endpoint
      (((at $stage $sort $term)
-       (case (gslt:compile-probe-stage $stage $library)
-         (((Ok $program) (gslt:form-probe-point $program $sort $term $profile)) ($bad $bad))))
+       (case (gslt:stage-reading $stage $library)
+         (((Ok $program $scope)
+           (case (gslt:form-probe-point $program $sort $term $profile)
+             (((Ok $point) (Ok $point $scope)) ($bad $bad))))
+          ($bad $bad))))
       ($other (gslt:refused "expected an endpoint at a named stage" $other)))))
 
 ; A path map must carry the relation sources of its calls. A step
@@ -122,6 +163,8 @@
    (gslt:compile-transform-route $file $from $name $library))
 (= (gslt:probe-action $from $to (interpret $s $o $j) $library $profile $strength)
    (gslt:check-transform-map-in $strength $from $to $library (interpret $s $o $j) $profile))
+(= (gslt:probe-action $from $to (interpret $s $o $j $r) $library $profile $strength)
+   (gslt:check-transform-map-in $strength $from $to $library (interpret $s $o $j $r) $profile))
 
 (= (gslt:probe-map $action)
    (case $action
@@ -171,7 +214,9 @@
       ((Pair $first $bad) $bad))))
 
 (= (gslt:applied-stage $file $theory $extension $relations)
-   (let $result (cons-atom $extension ($theory))
+   (let* (((Selected $entry $notation) (gslt:selection $theory))
+          ($value (cons-atom $extension ($entry)))
+          ($result (if (== $notation ()) $value (using $value $notation))))
      (if (== $relations relations) (stage $file $result)
          (stage $file $result $relations))))
 
@@ -200,6 +245,7 @@
    (case $hop
      (((to $dest (extend $extension)) (Ok $dest (extend $extension)))
       ((to $dest (interpret $s $ops $j)) (Ok $dest (interpret $s $ops $j)))
+      ((to $dest (interpret $s $ops $j $r)) (Ok $dest (interpret $s $ops $j $r)))
       ((grow $extension)
        (case (gslt:stage-specification $stage)
          (((Ok $file $theory $relations)
@@ -239,9 +285,6 @@
           ($bad $bad)))
        (gslt:refused "expected a route of stage maps" $route)))
 
-(= (gslt:probe-path-sort $left $right)
-   (if (== $left $right) $left (sorts $left $right)))
-
 (= (gslt:prepare-stage-probe $left $right $probe $library $profile)
    (case $probe
      (((probe $common $first $second)
@@ -262,10 +305,8 @@
        (if (== $goal (prove $sort $left ~>* $right))
            (case (gslt:run-stage-goal $program (check-proof $claim) $profile)
              ((((proof checked (work $w))) (Ok $claim))
-              (((proof unfinished (work $w))) (TransportPending stage-replay $goal))
-              (((proof invalid-witness (work $w)))
-               (gslt:refused "the path does not replay at the common stage" $claim))
-              ($other $other)))
+              ($other (gslt:replay-failure stage-replay $claim
+                         "the path does not replay at the common stage" $other))))
            (gslt:refused "the path has different endpoints from the probe" $claim)))
       ($bad (gslt:refused "expected a native path claim" $bad)))))
 
@@ -372,6 +413,7 @@
            (gslt:share-computation (prove $sort $left ~>* $right $witness)) $profile))
         (((proof refused (work $w))) (stage-path absent))
         (((proof unfinished (work $w))) (stage-path pending))
+        (((proof undecided (work $w))) (stage-path pending))
         (() (stage-path pending))
         ($other $other)))))
 

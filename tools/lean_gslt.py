@@ -4,7 +4,8 @@
 The default uses the authored GSLTs. With --evaluate the higher-order
 MeTTa program streams LeanLogic evidence to the Lean reader. Build
 leanEvidence in the Lean package for evaluation or --mmb. Only the
-evaluation path transfers proofs for mixed declaration kinds. For --mmb also supply
+evaluation path transfers proofs for mixed declaration kinds. Use --proj
+for projection syntax instead of let annotations. For --mmb also supply
 mm0-rs and mm0-c on PATH.
 """
 import argparse
@@ -209,24 +210,29 @@ def replay(reader, stream, destination):
     raise AssertionError("incomplete proof stream")
 
 
-def prepare_library(package, work):
+def prepare_library(package, work, *, projections=False):
     """Fix the library independently of the submitted proof."""
     theory = package.parents[1] / "metta/mm0/lean"
-    core = (theory / "core.mm0").read_text()
-    alpha = (theory / "alpha.mm0").read_text()
-    lib = alpha.replace('import "core.mm0";', core)
-    (work / "core.mm0").write_text(core)
-    (work / "base.mm1").write_text(alpha)
+    lib = (theory / "core.mm0").read_text()
+    parent = "core"
+    for name in (("alpha", "proj") if projections else ("alpha",)):
+        (work / f"{parent}.mm0").write_text(lib)
+        layer = (theory / f"{name}.mm0").read_text()
+        include = f'import "{parent}.mm0";'
+        require(layer.count(include) == 1, f"unexpected import in {name}.mm0")
+        lib = layer.replace(include, lib)
+        parent = name
+    (work / "base.mm1").write_text(layer)
     base = work / "base.mmb"
     subprocess.run(["mm0-rs", "compile", "-W", "base.mm1", base], cwd=work, check=True)
     subprocess.run(["mm0-c", base], input=lib, text=True, cwd=work, check=True)
     return base, lib
 
 
-def join_statements(work, lib):
+def join_statements(work, lib, *, projections=False):
     spec = work / "joined.mm0"
     text = (work / "statements.mm0").read_text()
-    include = 'import "alpha.mm0";'
+    include = 'import "proj.mm0";' if projections else 'import "alpha.mm0";'
     require(text.count(include) == 1, "unexpected statement format")
     spec.write_text(text.replace(include, lib))
     return spec
@@ -261,27 +267,40 @@ def certificate(reader, package, source, count):
     return binary, spec
 
 
-def evaluate(binary, package, source, budget, policy, directory, work):
+def claim_count(work):
+    """Count just the public declarations appended to the fixed MM0 library."""
+    with (work / "statements.mm0").open(encoding="utf-8") as statements:
+        return sum(line.startswith("theorem ") for line in statements)
+
+
+def evaluate(binary, package, source, budget, policy, directory, work, *, projections=False):
     """Check each evidence pair as CeTTa evaluates the declaration."""
     producer = package / ".lake/build/bin/leanEvidence"
     require(producer.is_file(), "build leanEvidence in the Lean package")
     path = "-" if source == "-" else Path(source).resolve(strict=True)
-    command = [producer, *(["--open"] if policy == "open" else []), "--live", binary, str(budget), path]
+    command = [producer, *(["--proj"] if projections else []),
+               *(["--open"] if policy == "open" else []), "--live", binary, str(budget), path]
     if directory:
-        base, library = prepare_library(package, work)
+        base, library = prepare_library(package, work, projections=projections)
         proof = work / "proof.mmb"
         steps = work / "applications.ndjson"
         command.extend((base, proof, work / "statements.mm0", steps))
     code = subprocess.run(command, cwd=ROOT).returncode
     if code or not directory:
         return code if code in (0, 1, 2) else 3
-    spec = join_statements(work, library)
+    spec = join_statements(work, library, projections=projections)
     with spec.open("rb") as reference:
         subprocess.run(["mm0-c", proof], stdin=reference, cwd=work, check=True)
     directory.mkdir()
     for item in (proof, spec, steps):
         shutil.copyfile(item, directory / item.name)
-    print("MM0 verified", proof.stat().st_size, "bytes", hashlib.sha256(proof.read_bytes()).hexdigest())
+    with proof.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    count = claim_count(work)
+    if count:
+        print("MM0 verified", count, "public claims,", proof.stat().st_size, "bytes", digest)
+    else:
+        print("MM0 library verified, 0 public claims. Admission checked separately.", digest)
     return 0
 
 
@@ -297,10 +316,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--evaluate", action="store_true",
                         help="stream checked proofs from the higher-order MeTTa evaluator")
+    parser.add_argument("--proj", action="store_true",
+                        help="use the structure projection theory with --evaluate (no let annotations)")
     mode.add_argument("--derive", action="store_true", help="also derive both judgments per theorem")
     mode.add_argument("--mmb", type=Path, help="new directory for checked MM0 output (theorems only without --evaluate)")
     args = parser.parse_args()
     repository = args.mettapedia.resolve(strict=True)
+    if args.proj and not args.evaluate:
+        parser.error("--proj requires --evaluate")
     if args.evaluate and args.derive:
         parser.error("--evaluate produces its own evidence")
     if args.evaluate and args.fuel is not None:
@@ -315,7 +338,7 @@ def main():
         work = Path(tmp)
         if args.evaluate:
             return evaluate(args.binary.resolve(strict=True), repository / "lean/mettapedia",
-                            args.source, args.work, args.policy, args.mmb, work)
+                            args.source, args.work, args.policy, args.mmb, work, projections=args.proj)
         reader = Reader(args.binary.resolve(strict=True), repository / "metta/gslt/module", work)
         logical = args.derive or args.mmb is not None
         cmd = reader.command("-" if args.mmb else args.source, fuel=args.fuel, work=args.work, policy=args.policy,
@@ -361,4 +384,8 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, AssertionError, RuntimeError, subprocess.CalledProcessError) as err:
+        print(f"execution failed: {err}", file=sys.stderr)
+        raise SystemExit(3)

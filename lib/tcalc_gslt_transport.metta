@@ -18,6 +18,14 @@
          (if (== $source members) (members $shape) (collect $shape))))
       ($other (gslt:bad "a collection image needs its elaborated carrier" $other)))))
 
+(= (gslt:carrier-change $source $target)
+   (if (gslt:uses-bare-collection $source)
+       (gslt:stage-packing members (some $target))
+       (case (gslt:bare-carrier $target)
+         (((some ($kind $element))
+           (members (splice (parse (gslt:transform-type (tcoll $kind $element))))))
+          (none (gslt:bad "an operator image needs its collection carrier" $target))))))
+
 (= (gslt:stage-arguments $old $new $source $target)
    (let* (($image (gslt:rule-of (gslt:rule-label $new) $target))
           ($original (gslt:get-or (gslt:rule-of (gslt:rule-label $old) $source) $old)))
@@ -25,7 +33,11 @@
          (gslt:stage-packing members $image)
          (case (gslt:argument-map $old $new)
            (((collect $kind) (gslt:stage-packing binary $image))
-            ($map $map))))))
+            ($map
+             (case (Pair $original $image)
+               (((Pair (grule $_ $_ (LCons (psimple $_ (tcoll $_ $_)) LNil) $_ wrapped) (some $dest))
+                 (if (gslt:uses-bare-collection $dest) (gslt:carrier-change $original $dest) $map))
+                ($_ $map)))))))))
 
 (= (gslt:stage-has-equation $label LNil) False)
 (= (gslt:stage-has-equation $label (LCons (equation $name $c $p $left $right $b) $rest))
@@ -63,8 +75,8 @@
 (= (gslt:stage-unordered (LCons $rule $rest))
    (let $tail (gslt:stage-unordered $rest)
      (case (gslt:bare-carrier $rule)
-       (((some (bag $element)) (LCons (gslt:rule-label $rule) $tail))
-        ((some (set $element)) (LCons (gslt:rule-label $rule) $tail))
+       (((some (bag $element)) (LCons ((gslt:rule-label $rule) bag) $tail))
+        ((some (set $element)) (LCons ((gslt:rule-label $rule) set) $tail))
         ($other $tail)))))
 
 ; Positions are the orders consumed by the ordinary judgment reader.
@@ -114,13 +126,47 @@
      (Indexed (Positions $beforeModes $afterModes) (Positions $beforeFamilies $afterFamilies)
        (Positions $beforeRules $afterRules))))
 
+; Atomic values map identically. Compare complete languages of words,
+; since equivalent token expressions need not have the same spelling.
+(= (gslt:literal-image $kind $target LNil) missing)
+(= (gslt:literal-image $kind $target (LCons ($other $name) $rest))
+   (if (== $target $name)
+       (if (== $kind $other) included
+           (case ($kind $other)
+             ((((Regular $_) String) included)
+              (((Regular $r) (Regular $s)) (tcalc:token-inclusion $r $s))
+              ($_ different))))
+       (gslt:literal-image $kind $target $rest)))
+
+(= (gslt:carry-literals $map LNil $available) $map)
+(= (gslt:carry-literals $map (LCons ($kind $sort) $rest) $available)
+   (let $target (gslt:stage-lookup (gslt:interp-sorts $map) $sort)
+     (case (gslt:literal-image $kind $target $available)
+       ((included (gslt:carry-literals $map $rest $available))
+        ($failure
+         (let $reason "the target sort does not carry the source values"
+           (case $kind
+             (((Regular $_) (gslt:bad $reason ($sort $failure $target)))
+              ($_ (gslt:bad $reason ($sort $kind $target)))))))))))
+
+(= (gslt:literal-images $map $before $after)
+   (case $map
+     (((gslt:bad $reason $detail) (gslt:bad $reason $detail))
+      ($valid
+       (let* (($source (gslt:literal-carriers $before))
+              ($target (gslt:literal-carriers $after)))
+         (case (gslt:bad-in ($source $target))
+           (((some $bad) $bad)
+            (none (gslt:carry-literals $valid $source $target)))))))))
+
 (= (gslt:compile-route-languages $source $sourceValue $target $targetValue)
    (let* (((language $targetName $types $terms $equations $targetRules) $target)
           ((gvalue $sourceItems $sx $so $sc $sb) $sourceValue)
           ((gvalue $targetItems $tx $to $tc $tb) $targetValue)
           ($sourceTerms (gslt:language-terms $source))
           ($empty (gslt:interp-stage LNil LNil LNil LNil (gslt:stage-unordered $sourceTerms)))
-          ($map (gslt:stage-declarations $sourceItems $targetItems $sourceTerms $terms $equations $empty)))
+          ($syntax (gslt:stage-declarations $sourceItems $targetItems $sourceTerms $terms $equations $empty))
+          ($map (gslt:literal-images $syntax $sourceItems $targetItems)))
      (case $map
        (((gslt:bad $reason $origin) (gslt:refused $reason $origin))
         ($actions
@@ -135,16 +181,16 @@
                 ($bad $bad))))
             ($bad $bad))))))))
 
-(= (gslt:compile-route-values $sourceName $before $targetName $after)
-   (case (gslt:read-presentation $sourceName $before)
+(= (gslt:compile-route-values $sourceName $before $targetName $after $notation)
+   (case (gslt:transform-presentation $sourceName $before $notation)
      (((Presentation $source $sourceValue)
-       (case (gslt:read-presentation $targetName $after)
+       (case (gslt:transform-presentation $targetName $after $notation)
          (((Presentation $target $targetValue)
            (gslt:compile-route-languages $source $sourceValue $target $targetValue))
           ($refused $refused))))
       ($refused $refused))))
 
-(= (gslt:compile-route-module $parser $library $key $module $from $to)
+(= (gslt:compile-route-module $parser $library $key $module $from $to $notation)
    (case (gslt:theories-of $parser $library (genv LNil) $key $module 64)
      (((Scoped $env $scope)
        (let $path (gslt:tuple-list (str:split "." $to))
@@ -155,7 +201,7 @@
                  (case (gslt:eval $env (gscope $scope LNil) 0 (eapply $entry $args) 0)
                    (((Val $before $next)
                      (case (gslt:run-closure $env $closure (LCons $before LNil) $next)
-                       (((Val $after $end) (gslt:compile-route-values (gslt:path-text $entry) $before $to $after))
+                       (((Val $after $end) (gslt:compile-route-values (gslt:path-text $entry) $before $to $after $notation))
                         ($bad $bad))))
                     ($bad $bad))))
                 ($bad $bad))))
@@ -170,7 +216,9 @@
        (case (gslt:module-parser)
          (((gslt:parser $parser)
            (let* (($result (case (gslt:parse-module-file $parser $key)
-                            (((gslt:parsed $module) (gslt:compile-route-module $parser $library $key $module $from $to))
+                            (((gslt:parsed $module)
+                              (let (Selected $theory $notation) (gslt:selection $from)
+                                (gslt:compile-route-module $parser $library $key $module $theory $to $notation)))
                              ($bad $bad))))
                   ($closed (langdef:close-authored-parser $parser)))
              (case $result
@@ -307,10 +355,24 @@
 (= (gslt:stage-arrange $args (gslt:bad $reason $detail))
    (LCons (gslt:bad $reason $detail) LNil))
 
+(= (gslt:stage-pack $head (splice $type) $args)
+   (case $args
+     (((LCons $field LNil)
+       (if (and (== (get-metatype $field) Expression) (not (== $field ())))
+           (if (== (car-atom $field) $type)
+               (cons-atom $head (cdr-atom $field))
+               (cons-atom $head (cons-atom (@rest $field) ())))
+           (cons-atom $head (cons-atom (@rest $field) ()))))
+      ($_ (gslt:bad "a collection wrapper needs one operand" $head)))))
 (= (gslt:stage-pack $head bare $args)
    (cons-atom $head (gslt:list-to-tuple $args)))
 (= (gslt:stage-pack $head (wrapped $type) $args)
    (cons-atom $head (cons-atom (cons-atom $type (gslt:list-to-tuple $args)) ())))
+
+(= (gslt:apply-template $head $arity $body $args)
+   (if (== (gslt:length $args) $arity)
+       (if (== $arity 0) $body (cons-atom @apply (cons-atom $body (gslt:list-to-tuple $args))))
+       (gslt:bad "a derived operation has the wrong number of operands" $head)))
 
 (= (gslt:stage-application $map $head $args)
    (case (gslt:stage-constructor $map $head)
@@ -325,10 +387,9 @@
            (gslt:bad "a transported binary constructor needs two operands" $head)))
       ((some (Ctor $new (members $shape))) (gslt:stage-pack $new $shape $args))
       ((some (Ctor $new $other)) (gslt:bad "this constructor replacement has no argument map" ($head $new)))
-      ((some (DerivedTemplate $arity $body))
-       (if (== (gslt:length $args) $arity)
-           (if (== $arity 0) $body (cons-atom @apply (cons-atom $body (gslt:list-to-tuple $args))))
-           (gslt:bad "a derived operation has the wrong number of operands" $head)))
+      ((some (DerivedTemplate $arity $body)) (gslt:apply-template $head $arity $body $args))
+      ((some (MemberTemplate $kind $names $body $roles))
+       (gslt:member-application $head $kind $names $body $roles $args))
       ((some (gslt:bad $why $detail)) (gslt:bad $why $detail))
       (none (cons-atom (if (== (get-metatype $head) Expression) (gslt:stage-sort $map $head) $head)
                        (gslt:list-to-tuple $args))))))
@@ -341,8 +402,8 @@
            (let* ((($head $args) (decons-atom $term))
                   ($under (if (gslt:stage-binder-head $head) (LCons $head $binders) $binders))
                   ($values (gslt:stage-arguments-image $map $under $opened $ordered (gslt:tuple-list $args)))
-                  ($arranged (if (and $ordered (gslt:stage-unordered-head $map $head))
-                                 (gslt:stage-arrange $values (gslt:stage-order $values $binders $opened))
+                  ($arranged (if $ordered
+                                 (gslt:stage-members (gslt:stage-kind $map $head) $values $binders $opened)
                                  $values)))
              (gslt:stage-application $map $head $arranged))
            $term)))))
@@ -356,11 +417,27 @@
 ; computation inside the judgment addresses the ordered collection.
 (= (gslt:stage-written-term $map $term) (gslt:stage-image $map $term LNil 0 False))
 
-(= (gslt:stage-unordered-head $map $head)
+(= (gslt:stage-kind $map $head)
    (case $head
-     (((HashBag $type) True)
-      ((HashSet $type) True)
-      ($other (gslt:member $head (gslt:interp-collections $map))))))
+     (((HashBag $type) (some bag))
+      ((HashSet $type) (some set))
+      ($other (gslt:lookup-type (gslt:interp-collections $map) $head)))))
+
+(= (gslt:stage-unordered-head $map $head) (not (== (gslt:stage-kind $map $head) none)))
+
+; The carrier order places alpha-equivalent members together.
+; Retain the first spelling in a set and every occurrence in a bag.
+(= (gslt:stage-distinct $previous LNil) LNil)
+(= (gslt:stage-distinct $previous (LCons $v $rest))
+   (let $tail (gslt:stage-distinct (some $v) $rest)
+     (case $previous
+       ((none (LCons $v $tail))
+        ((some $p) (if (gslt:alpha-eq $p $v) $tail (LCons $v $tail)))))))
+
+(= (gslt:stage-members none $values $binders $opened) $values)
+(= (gslt:stage-members (some $kind) $values $binders $opened)
+   (let $ordered (gslt:stage-arrange $values (gslt:stage-order $values $binders $opened))
+     (if (== $kind set) (gslt:stage-distinct none $ordered) $ordered)))
 
 (= (gslt:stage-port $map $head $port)
    (case (gslt:stage-constructor $map $head)
@@ -464,12 +541,15 @@
    (case $action
      (((Ctor $_ (collect $_)) True)
       ((Ctor $_ (members (wrapped $_))) True)
+      ((Ctor $_ (members (splice $_))) True)
+      ((OpTemplate $_ $_ (Ctor $_ (members $_))) True)
       ($_ (gslt:stage-packs $rest)))))
 
 (= (gslt:stage-inner-ports $map $head $ports)
    (case (gslt:stage-constructor $map $head)
      (((some (Ctor $new (collect (wrapped $type)))) (LCons 0 $ports))
       ((some (Ctor $new (members (wrapped $type)))) (LCons 0 $ports))
+      ((some (Ctor $new (members (splice $type)))) (case $ports (((LCons 0 $inside) $inside) ($_ $ports))))
       ($other $ports))))
 
 (= (gslt:stage-written-port $map $head $args $port $keeps $rest)
@@ -631,6 +711,10 @@
          (fact $name (gslt:stage-sort $map $sorts)
            (cons-atom tuple (gslt:list-to-tuple (gslt:stage-term-arguments $map LNil 0 (gslt:tuple-list $fields)))))))
       ((judgment $position) (judgment $position))
+      ((inhabitant (scope $sorts $value))
+       (inhabitant (scope (gslt:stage-sort $map $sorts) (gslt:stage-written-term $map $value))))
+      ((inhabitant $value)
+       (inhabitant (gslt:stage-image $map $value $binders (gslt:length $binders) False)))
       ((fresh-proof) (fresh-proof))
       ((proof-ref $id) (proof-ref $id))
       ((member-at $value $index) (gslt:stage-member-citation $map (gslt:read-carrier $value) $index))
@@ -719,41 +803,112 @@
       ((Pair write (prove $_ $_ ~> $_ $_)) (compatible $edge))
       ($other $edge))))
 
+(= (view:witness $direction $w)
+   (if (== (car-atom $w) witness)
+       (map-atom $w $item (view:segment $direction $item)) $w))
+
 (= (view:segments $direction $claim)
    (case $claim
      (((prove $s $x ~>* $y $w)
-       (prove $s $x ~>* $y (map-atom $w $item (view:segment $direction $item))))
+       (prove $s $x ~>* $y (view:witness $direction $w)))
       ($step $step))))
+
+; Split the frame policy from the root while mapping a computation.
+; Premises and shared citations have their own policies.
+(= (view:unframe $item)
+   (case $item (((compatible $body) (Pair compatible $body)) ($plain (Pair declared $plain)))))
+
+(= (view:graph (proof-graph $citations $root))
+   (let (Pair $frames $body) (view:unframe $root)
+     (Pair $frames (proof-graph $citations (view:segments read $body)))))
 
 (= (view:send declared $claim) $claim)
 (= (view:send compatible $claim) (compatible (view:segments write $claim)))
 
-(= (gslt:read-movement $program $claim $profile $failure)
-   (case $claim
-     (((compatible (prove $type $_ $op $_ $_))
-       (case (gslt:run-stage-goal $program (read-proof $claim) $profile)
-         ((((compatible-reading $x $y $w) (compatible-proof checked (work $_)))
-           (Ok compatible (proof-graph (citations) (view:segments read (prove $type $x $op $y $w)))))
-          (((compatible-proof unfinished (work $_))) (TransportPending source $claim))
-          ($other (gslt:refused $failure $other)))))
-      ($goal
-       (case (gslt:run-stage-goal $program (read-proof $goal (citations)) $profile)
-         ((((proof-reading $graph) (proof checked (work $_))) (Ok declared $graph))
-          (((proof unfinished (work $_))) (TransportPending source $goal))
-          ($other (gslt:refused $failure $other))))))))
+; A rule may use judgments as premises. Such a proof carries its
+; derivation, including the computed root and the ordered parent slots.
+; Check the outer claim as well as the derivation's own conclusion.
+(= (gslt:attached $goal)
+   (case $goal
+     (((prove $_ $_ $_ $_ $proof)
+       (if (and (== (get-metatype $proof) Expression) (not (== $proof ())))
+           (if (or (== (car-atom $proof) derivation) (== (car-atom $proof) with-lemmas))
+               (some $proof) none)
+           none))
+      ($other none))))
+
+; Only an invalid witness settles a replay negatively. Unknown inputs
+; and exhausted work both leave it open. Preserve other native outcomes.
+(= (gslt:replay-failure $side $claim $failure $result)
+   (case $result
+     (((($_ unfinished (work $_))) (TransportPending $side $claim))
+      ((($_ undecided (work $_))) (TransportPending $side (undecided $claim)))
+      ((($_ invalid-witness (work $_))) (gslt:refused $failure ($claim $result)))
+      ($other $other))))
+
+(= (gslt:claim-check $side $program $claim $profile $failure)
+   (let* (((Pair $frames $_) (view:unframe $claim))
+          ($done (view:status $frames ~>)))
+     (case (gslt:run-stage-goal $program (check-proof $claim) $profile)
+       (((($done checked (work $_))) (Ok))
+        ($other (gslt:replay-failure $side $claim $failure $other))))))
+
+; Retain the derivation as a context around the final computation.
+; Replacing the root proof leaves all citations and definitions intact.
+(= (gslt:computation-root $receipt)
+   (let* (((ReceiptParts $defs $nodes) (gslt:receipt-parts $receipt))
+          ($back (gslt:reverse (gslt:receipt-fields derivation $nodes))))
+     (case $back
+       (((LCons $node $previous)
+         (if (== (car-atom $node) computed)
+             (case (gslt:receipt-fields computed $node)
+               (((LCons (sequent $mode (arguments $s $x $op $y) arguments (context))
+                        (LCons $site (LCons $evidence $uses)))
+                 (Root $s $x $op $y $evidence (Enclosing $defs $previous $mode $site $uses)))
+                ($other (TransportPending computed-conclusion $node))))
+             (TransportPending computed-conclusion $node)))
+        ($other (TransportPending computed-conclusion $nodes))))))
+
+(= (gslt:attach-image $target $result $profile)
+   (case $result
+     (((Transported $receipt)
+       (case (gslt:computation-root $receipt)
+         (((Root $s $x $direction $y $_ $_)
+           (let* (((Pair $frames $op) (view:unframe $direction))
+                  ($body (view:wrap $frames $op (prove $s $x $op $y $receipt))))
+             (case (gslt:claim-check target $target $body $profile "the result does not prove its mapped endpoints")
+               (((Ok) (Transported $body)) ($bad $bad)))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (gslt:read-movement $mode $program $claim $profile $failure)
+   (let (Pair $_ $body) (view:unframe $claim)
+     (case (gslt:attached $body)
+       (((some $receipt)
+         (case (gslt:claim-check source $program $claim $profile $failure)
+           (((Ok) (Attached $receipt)) ($bad $bad))))
+        (none (gslt:read-plain-movement $mode $program $claim $profile $failure))))))
+
+(= (gslt:read-plain-movement $mode $program $claim $profile $failure)
+   (let $options (if (== $mode occurrences) (citations occurrences) (citations))
+     (case (gslt:run-stage-goal $program (read-proof $claim $options) $profile)
+       ((((proof-reading $graph) (proof checked (work $_)))
+         (let (Pair $frames $body) (view:graph $graph) (Ok $frames $body)))
+        ($other (gslt:replay-failure source $claim $failure $other))))))
 
 (= (gslt:receive-movement $program $frames $reading $profile $failure)
    (let* (($claim (view:send $frames (gslt:reading-claim $reading)))
           ($done (view:status $frames ~>)))
      (case (gslt:run-stage-goal $program (check-proof $claim) $profile)
        (((($done checked (work $_))) (Transported $claim))
-        ((($done unfinished (work $_))) (TransportPending target $claim))
-        ($other (gslt:refused $failure ($claim $other)))))))
+        ($other (gslt:replay-failure target $claim $failure $other))))))
 
 ; A transported claim is returned after replay on both presentations.
 (= (gslt:transport-computation $map $source $target $goal $profile)
-   (case (gslt:read-movement $source $goal $profile "the source proof does not replay")
-     (((Ok $frames $graph)
+   (case (gslt:read-movement labels $source $goal $profile "the source proof does not replay")
+     (((Attached $receipt)
+       (gslt:attach-image $target (gslt:transport-derivation $map $source $target $receipt $profile) $profile))
+      ((Ok $frames $graph)
        (let $reading (gslt:stage-proof-reading $map $graph)
          (case (gslt:bad-in $reading)
            ((none (gslt:receive-movement $target $frames $reading $profile
@@ -873,9 +1028,10 @@
    (case (gslt:checked-computation $computations $pos)
      (((some ($openings $reading))
        (let* (((Indexed $modes $families $rules) (gslt:interp-judgments $map))
-              ($translated (gslt:stage-proof-reading $map $reading))
+              ((Pair $frames $body) (view:graph $reading))
+              ($translated (gslt:stage-proof-reading $map $body))
               ((Pair $image $parents) (gslt:link-reading $translated $children))
-              ($claim (gslt:reading-claim $image)))
+              ($claim (view:send $frames (gslt:reading-claim $image))))
          (gslt:connect-computation
            (computed (gslt:stage-sequent $map $sequent) (gslt:stage-judgment-position $rules $site) $claim)
            $parents)))

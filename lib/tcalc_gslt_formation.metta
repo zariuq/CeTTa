@@ -7,6 +7,10 @@
    (let $tail (gslt:bare-parameter-sorts $kind $rules)
      (case (gslt:bare-carrier $rule)
        (((some ($kind $element)) (LCons (tcoll $kind $element) $tail)) ($other $tail)))))
+(= (gslt:bare-parameter-sorts $kind (TermIndex $map $has $bare $list))
+   (gslt:bare-parameter-sorts $kind $bare))
+(= (gslt:bare-parameter-sorts $kind (TermIndexRef $id $has $bare $nonstr $sigs))
+   (gslt:bare-parameter-sorts $kind $bare))
 
 ; A lambda does not carry its domain. Read it under each sort supplied
 ; by the signature, its local context and any explicit observation. A
@@ -27,9 +31,10 @@
        (((indexed $ns $ts $out) $tail)
         ($plain (gslt:append (gslt:argument-types $params) $tail))))))
 (= (gslt:domain-sorts (language $name $types $terms $laws $rules) $context $bound)
-   (let $local (gslt:append (scheme:values $context) $bound)
+   (let* (($local (gslt:append (scheme:values $context) $bound))
+          ($all-terms (gslt:language-terms (language $name $types $terms $laws $rules))))
      (gslt:dedup (gslt:append (gslt:base-types $types)
-          (gslt:sort-support (gslt:append $local (gslt:constructor-sorts $terms)))))))
+          (gslt:sort-support (gslt:append $local (gslt:constructor-sorts $all-terms)))))))
 (= (gslt:abstraction-sort $lang $context $bound $mode $arity $body)
    (let* (($domain (gslt:choose-formation (gslt:domain-sorts $lang $context $bound)))
           ($local (gslt:replicate $arity $domain $bound))
@@ -57,7 +62,7 @@
        (gslt:substitution-results $lang $context $bound $body $value
          (gslt:formation-candidates $lang $context $bound $value)))
       ((coll $kind $elements $rest)
-       (let* (($terms (gslt:language-terms $lang))
+       (let* (($terms (gslt:language-term-index $lang))
               ($known (gslt:get-or (gslt:root-sorts $terms $context $pattern) LNil))
               ($seen (case $elements
                   ((LNil LNil) ((LCons $head $tail) (gslt:formation-candidates $lang $context $bound $head)))))
@@ -67,7 +72,7 @@
                  $seen)))
          (gslt:dedup (gslt:append $known (gslt:append (gslt:bare-parameter-sorts $kind $terms)
                           (gslt:map-collection-type $kind $fields))))))
-      ($other (gslt:get-or (gslt:root-sorts (gslt:language-terms $lang) $context $pattern) LNil)))))
+      ($other (gslt:get-or (gslt:root-sorts (gslt:language-term-index $lang) $context $pattern) LNil)))))
 
 (= (gslt:open-types LNil $argument) LNil)
 (= (gslt:open-types (LCons $type $types) $argument)
@@ -108,17 +113,20 @@
              (empty))))
       (LNil (empty)))))
 
+(= (gslt:base-types (DeclaredTypes $names $_ $_)) (gslt:base-types $names))
 (= (gslt:base-types LNil) LNil)
 (= (gslt:base-types (LCons $name $rest)) (LCons (tbase $name) (gslt:base-types $rest)))
 (= (gslt:base-types (Supported $names $sorts $roots))
    (gslt:dedup (gslt:append (gslt:base-types $names) $sorts)))
+(= (gslt:base-types (PreparedTypes $raw $_)) (gslt:base-types $raw))
 
 ; A query can determine a compound root sort for an unannotated
 ; variable rule. It does not declare every binder in the language
 ; to range over the newly inferred type.
 (= (gslt:root-types $types)
    (case $types
-     (((Supported $names $sorts $roots) (gslt:append $roots (gslt:base-types $types)))
+     (((PreparedTypes $raw $_) (gslt:root-types $raw))
+      ((Supported $names $sorts $roots) (gslt:append $roots (gslt:base-types $types)))
       ($plain (gslt:base-types $plain)))))
 
 (= (gslt:formation-arguments $lang $context $bound $path $index LNil LNil) LNil)
@@ -143,13 +151,16 @@
      (((apply $label $args)
        (if (== $label invoke)
            (gslt:application-formation $lang $context $bound $path $type $args)
-           (let* (($terms (gslt:language-terms $lang))
-                  ((some $rule) (gslt:find-rule $label $terms)))
-             (if (gslt:member $type (gslt:categories-at $label $args $terms))
-                 (let $fields (gslt:formation-arguments $lang $context $bound $path 0 $args
-                                (gslt:argument-types (gslt:occurrence-params $rule $args)))
-                   (gslt:constructor-view $rule $path $fields))
-                 (empty)))))
+           (let* (($terms (gslt:language-term-index $lang))
+                  ($matches (gslt:rules-of-label $label $terms)))
+             (case $matches
+               (((LCons $rule $_)
+                 (if (gslt:member $type (gslt:categories-at $label $args $matches))
+                     (let $fields (gslt:formation-arguments $lang $context $bound $path 0 $args
+                                    (gslt:argument-types (gslt:occurrence-params $rule $args)))
+                       (gslt:constructor-view $rule $path $fields))
+                     (empty)))
+                (LNil (empty)))))))
       ((bvar $index) (let (some $actual) (gslt:bound-type $bound $index)
                         (if (gslt:same-type $actual $type) LNil (empty))))
       ((fvar $name) (let (some $actual) (gslt:lookup-type $context $name)
@@ -184,19 +195,20 @@
                             (gslt:append $path (LCons 0 LNil)) $body-type $body) $argument)
              (empty))))
       ((coll $kind $elements $rest)
-       (let* (($role (gslt:choose-formation
-                      (gslt:collection-roles (gslt:language-terms $lang) $kind (some $type))))
-              ((some $element) (gslt:role-element $role))
-              ($arity (gslt:length $elements))
-              ($children (gslt:formation-arguments $lang $context $bound $path 0 $elements
-                           (gslt:replicate $arity $element LNil)))
-              ($tail (case $rest
-                ((none LNil)
-                 ((some $name) (gslt:carrier-annotations $lang $context $bound
-                   (gslt:append $path (LCons $arity LNil)) (tcoll $kind $element) (fvar $name)))))))
-         (LCons ($path $role) (gslt:append $children $tail))))
+       (gslt:collection-annotations $lang $context $bound $path $kind $elements $rest
+         (gslt:choose-formation (gslt:collection-roles (gslt:language-term-index $lang) $kind (some $type)))))
       ($other (empty)))))
 
+(= (gslt:collection-annotations $lang $context $bound $path $kind $elements $rest $role)
+   (let* (((some $element) (gslt:role-element $role))
+          ($arity (gslt:length $elements))
+          ($children (gslt:formation-arguments $lang $context $bound $path 0 $elements
+                       (gslt:replicate $arity $element LNil)))
+          ($tail (case $rest
+            ((none LNil)
+             ((some $name) (gslt:carrier-annotations $lang $context $bound
+               (gslt:append $path (LCons $arity LNil)) (tcoll $kind $element) (fvar $name)))))))
+     (LCons ($path $role) (gslt:append $children $tail))))
 ; A supplied field names one value. A rule can choose again at its
 ; next use, while every read of the same field observes the same value.
 (= (gslt:unique-object $objects $type)

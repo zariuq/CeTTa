@@ -56,8 +56,13 @@ mutants['wrong-direction'] = prefix + direction
 mutants['inconsistent-hole'] = prefix + replace_once(kernel,
     'if (old != SIZE_MAX) {', 'if (old != SIZE_MAX) continue;\n            if (old != SIZE_MAX) {')
 mutants['lost-protection'] = prefix + replace_once(kernel,
-    'term_match_subject_vars(pairs, pair_count, mode, symbols, &subject_vars)',
-    'term_match_subject_vars(pairs, 0u, mode, symbols, &subject_vars)')
+    'term_walk_subjects(pairs, pair_count, mode, symbols, &subject_vars',
+    'term_walk_subjects(pairs, 0u, mode, symbols, &subject_vars')
+mutants['parameter-storage-order'] = replace_once(prefix,
+    'left_to_right ? shape.arity - 1u - i : i', 'i') + kernel
+mutants['accept-cyclic-list'] = replace_once(prefix,
+    'if (term_view_same(tail, slow))\n            return CETTA_TERM_MATCH_MISMATCH;',
+    'if (term_view_same(tail, slow))\n            return CETTA_TERM_MATCH_OK;') + kernel
 mutants['noninjective-renaming'] = prefix + replace_once(kernel,
     'if (previous && !var_id_eq(previous->var_id, a.leaf->var_id))',
     'if (false && previous && !var_id_eq(previous->var_id, a.leaf->var_id))')

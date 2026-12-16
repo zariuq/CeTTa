@@ -2218,6 +2218,26 @@ petta_plan_compile_scalar_region(
     return result;
 }
 
+static PettaBranchRead petta_branch_read_operand(
+        Atom *source, const PettaPlanNode *plan) {
+    if (!source || !plan)
+        return PETTA_BRANCH_UNSUPPORTED;
+    if (plan->role == PETTA_PLAN_VALUE ||
+        (source->kind == ATOM_EXPR && !source->expr.len)) {
+        return PETTA_BRANCH_VALUE;
+    }
+    if (plan->role != PETTA_PLAN_STATIC_CALL || plan->child_count != 2u ||
+        source->kind != ATOM_EXPR || source->expr.len != 2u ||
+        plan->children[1].role != PETTA_PLAN_VALUE)
+        return PETTA_BRANCH_UNSUPPORTED;
+    Atom *head = source->expr.elems[0];
+    if (atom_is_symbol_id(head, g_builtin_syms.get_metatype))
+        return PETTA_BRANCH_METATYPE;
+    if (atom_is_symbol_id(head, g_builtin_syms.size_atom))
+        return PETTA_BRANCH_SIZE;
+    return PETTA_BRANCH_UNSUPPORTED;
+}
+
 /* Attach one compact program to every maximal admitted scalar region.  This
  * pass never recognizes relation names or result values.  Failure leaves a
  * NULL program and therefore the complete generic evaluator. */
@@ -2243,6 +2263,18 @@ static void petta_plan_compile_deterministic_regions(
         PettaPlanNode *plan = item.plan;
         if (!source || !plan)
             continue;
+        if (plan->role == PETTA_PLAN_STATIC_CALL && plan->child_count == 3u &&
+            source->kind == ATOM_EXPR && source->expr.len == 3u &&
+            atom_is_symbol_id(source->expr.elems[0], g_builtin_syms.op_eq)) {
+            PettaBranchRead left = petta_branch_read_operand(
+                source->expr.elems[1], &plan->children[1]);
+            PettaBranchRead right = petta_branch_read_operand(
+                source->expr.elems[2], &plan->children[2]);
+            if (left && right) {
+                plan->comparison[0] = (uint8_t)left;
+                plan->comparison[1] = (uint8_t)right;
+            }
+        }
         bool is_scalar_region = plan->plain_scalar_tree &&
             plan->plain_scalar_tree_operations > 0u;
         if (is_scalar_region && !item.parent_is_scalar_region) {
@@ -3239,6 +3271,8 @@ static inline __attribute__((always_inline)) void petta_plan_node_key(
              (uint64_t)node->dispatch_handler << 7 |
              (uint64_t)node->literal_case_default << 8 |
              (uint64_t)node->binding_local << 9 |
+             (uint64_t)node->comparison[0] << 10u |
+             (uint64_t)node->comparison[1] << 12u |
              (uint64_t)node->value_variables << 16u |
              (uint64_t)node->equation_variable_slot << 32u;
     key[3] = (uint64_t)node->output_child;
@@ -3599,6 +3633,7 @@ static const PettaPlanNode *petta_plan_rebind_frame_syntax(
         PettaPlanNode *node = item.plan;
         node->deterministic_region = NULL;
         node->region_hole_program = NULL;
+        node->comparison[0] = node->comparison[1] = 0u;
         node->has_equation_variable_slot = false;
         if (item.atom->kind != ATOM_EXPR) {
             ok = node->child_count == 0u;

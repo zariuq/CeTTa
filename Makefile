@@ -535,7 +535,7 @@ LIB_PROLOG_LIBDIR :=
 LIB_PROLOG_VERSION :=
 LIB_PROLOG_CONFIG_ID := disabled
 LIB_PROLOG_RPATH :=
-LIB_PROLOG_SRC := src/petta_libpl_stub.c
+LIB_PROLOG_SRC := src/petta_libpl_stub.c native/prolog/provider.c native/prolog/host.c
 endif
 HTTP_ENABLED := 0
 HTTP_PROVIDER_CURL := 0
@@ -878,7 +878,7 @@ JSON_GSLT_RUNTIME_SRC = \
 	native/json_value_v1.c \
 	native/json_cst_value_v1.c
 endif
-SRC = src/symbol.c src/scalar_trie.c src/atom.c src/state_cell.c src/term_graph.c src/delay_service.c src/string_ops.c src/str_natives.c src/float_natives.c src/integer_natives.c src/decimal_integer.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/abt.c src/parser.c src/raw_source_region.c $(COMPILED_READER_RUNTIME_SRC) src/mm2_lower.c src/subst_tree.c src/space.c src/space_map.c src/registry_resolver.c src/space_match_backend.c src/match.c src/binding/rule.c src/binding/closure.c src/binding/frame_schema.c src/binding/slot_store.c src/binding/activation_view.c src/match_decision.c src/select/code_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/answer_bank.c src/table_store.c src/search_machine.c src/search_control_advice.c src/petta_program.c src/petta_builtin_registry.c src/petta_search_machine.c src/petta_specializer.c src/fixpoint.c src/rule_machine.c $(LIB_PROLOG_SRC) src/term_universe.c src/term_domain.c src/stats.c src/parallel_executor.c src/prime_need.c src/petta_semantics.c src/petta_numeric.c src/petta_arithmetic.c src/petta_clpfd.c src/petta_prelude.c src/petta_runtime.c src/prepared_pure_machine.c src/owned_execution.c src/answer_storage.c src/fold_algebra.c src/native_fold.c src/exec_saturation.c src/transform_core.c src/library_presentation.c src/support_view.c src/open_equation_machine.c src/eval.c src/grounded.c src/he_macro_expansion.c src/he_typing.c src/he_typing_authority.c src/generated/he_typing_consistency_core_source_binding_v1.generated.c src/generated/he_profiled_type_inference_core_source_binding_v1.generated.c src/inference_checker.c src/nik_direct_authority.c src/nik_hosted_calculus.c src/nik_licensed_implementation_selection.c src/nik_runtime.c src/prime_semantics.c src/generated/prime_typing_closed_formation_source_binding_v1.generated.c src/text_source.c src/native_handle.c src/native_sha256.c src/mork_space_bridge_runtime.c src/library.c src/library_pattern.c src/langdef_pack.c src/gslt_provider_runtime.c src/gslt_space_fact_provider_v1.c src/gslt_finite_fact_provider_v1.c src/gslt_revisioned_space_provider_v1.c src/gslt_abt_provider_v1.c src/gslt_horn_runtime.c src/gslt_dense_bitset_v1.c src/gslt_compiled_runtime.c src/gslt_indexed_instruction_decoder_v1.c src/gslt_indexed_value_table_v1.c src/gslt_split_indexed_table_v1.c src/gslt_literal_hole_program_v1.c src/gslt_u32_index_v1.c src/gslt_u32_slice_arena_v1.c src/gslt_epoch_slots_v1.c src/gslt_ground_dense_term_v1.c src/gslt_language_runtime.c src/gslt_pure_provider_v1.c src/gslt_support_transform_runtime.c src/generated/prime_nik_authorities_v1.generated.c src/generated/gslt_il_language_v1.generated.c src/generated/metta_interact_language_v1.generated.c src/generated/mm2_gslt_profile_v1.generated.c src/generated/subzero_language_v1.generated.c src/generated/zero_language_v1.generated.c src/generated/zero_exp_language_v1.generated.c src/generated/zero_emit_language_v1.generated.c src/generated/zero_interact_language_v1.generated.c src/generated/zero_interact_provider_catalog_v1.generated.c src/generated/zerouv_language_v1.generated.c src/he_small_step_pack.c src/lib_parse_native_grammar.c src/lib_parse_inference_native.c experiments/gslt2parse_foundation/native/finite_horn_gslt_v1.c experiments/gslt2parse_foundation/native/finite_horn_ground_term_v1.c experiments/gslt2parse_foundation/native/parser_term_projection_v1.c experiments/gslt2parse_foundation/native/parser_pack_abi_v1.c experiments/gslt2parse_foundation/native/parser_action_bytecode_v1.c experiments/gslt2parse_foundation/native/parser_pack_native_v1.c experiments/gslt2parse_foundation/native/parser_pack_lexical_v1.c experiments/gslt2parse_foundation/native/parser_pack_gll_v1.c experiments/gslt2parse_foundation/native/regular_span_dfa_v1.c experiments/gslt2parse_foundation/native/regular_span_nfa_v1.c $(PYTHON_SRC) src/session.c src/lang.c src/rhocalc_core.c src/rhocalc_syntax.c src/compile.c src/runtime.c src/cetta_stdlib.c native/native_modules.c src/main.c src/foreign_provider.c src/runtime_prelude.c src/runtime_session.c
+SRC = src/symbol.c src/scalar_trie.c src/atom.c src/state_cell.c src/term_graph.c src/term_unify.c src/delay_service.c src/string_ops.c src/str_natives.c src/float_natives.c src/integer_natives.c src/decimal_integer.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/abt.c src/parser.c src/raw_source_region.c $(COMPILED_READER_RUNTIME_SRC) src/mm2_lower.c src/subst_tree.c src/space.c src/space_map.c src/registry_resolver.c src/space_match_backend.c src/match.c src/binding/rule.c src/binding/closure.c src/binding/frame_schema.c src/binding/slot_store.c src/binding/activation_view.c src/match_decision.c src/select/code_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/answer_bank.c src/table_store.c src/search_machine.c src/search_control_advice.c src/petta_program.c src/petta_builtin_registry.c src/petta_search_machine.c src/petta_specializer.c src/fixpoint.c src/rule_machine.c $(LIB_PROLOG_SRC) src/term_universe.c src/term_domain.c src/stats.c src/parallel_executor.c src/prime_need.c src/petta_semantics.c src/petta_numeric.c src/petta_arithmetic.c src/petta_clpfd.c src/petta_prelude.c src/petta_runtime.c src/prepared_pure_machine.c src/owned_execution.c src/answer_storage.c src/fold_algebra.c src/native_fold.c src/exec_saturation.c src/transform_core.c src/library_presentation.c src/support_view.c src/open_equation_machine.c src/eval.c src/grounded.c src/he_macro_expansion.c src/he_typing.c src/he_typing_authority.c src/generated/he_typing_consistency_core_source_binding_v1.generated.c src/generated/he_profiled_type_inference_core_source_binding_v1.generated.c src/inference_checker.c src/nik_direct_authority.c src/nik_hosted_calculus.c src/nik_licensed_implementation_selection.c src/nik_runtime.c src/prime_semantics.c src/generated/prime_typing_closed_formation_source_binding_v1.generated.c src/text_source.c src/native_handle.c src/native_sha256.c src/mork_space_bridge_runtime.c src/library.c src/library_pattern.c src/langdef_pack.c src/gslt_provider_runtime.c src/gslt_space_fact_provider_v1.c src/gslt_finite_fact_provider_v1.c src/gslt_revisioned_space_provider_v1.c src/gslt_abt_provider_v1.c src/gslt_horn_runtime.c src/gslt_dense_bitset_v1.c src/gslt_compiled_runtime.c src/gslt_indexed_instruction_decoder_v1.c src/gslt_indexed_value_table_v1.c src/gslt_split_indexed_table_v1.c src/gslt_literal_hole_program_v1.c src/gslt_u32_index_v1.c src/gslt_u32_slice_arena_v1.c src/gslt_epoch_slots_v1.c src/gslt_ground_dense_term_v1.c src/gslt_language_runtime.c src/gslt_pure_provider_v1.c src/gslt_support_transform_runtime.c src/generated/prime_nik_authorities_v1.generated.c src/generated/gslt_il_language_v1.generated.c src/generated/metta_interact_language_v1.generated.c src/generated/mm2_gslt_profile_v1.generated.c src/generated/subzero_language_v1.generated.c src/generated/zero_language_v1.generated.c src/generated/zero_exp_language_v1.generated.c src/generated/zero_emit_language_v1.generated.c src/generated/zero_interact_language_v1.generated.c src/generated/zero_interact_provider_catalog_v1.generated.c src/generated/zerouv_language_v1.generated.c src/he_small_step_pack.c src/lib_parse_native_grammar.c src/lib_parse_inference_native.c experiments/gslt2parse_foundation/native/finite_horn_gslt_v1.c experiments/gslt2parse_foundation/native/finite_horn_ground_term_v1.c experiments/gslt2parse_foundation/native/parser_term_projection_v1.c experiments/gslt2parse_foundation/native/parser_pack_abi_v1.c experiments/gslt2parse_foundation/native/parser_action_bytecode_v1.c experiments/gslt2parse_foundation/native/parser_pack_native_v1.c experiments/gslt2parse_foundation/native/parser_pack_lexical_v1.c experiments/gslt2parse_foundation/native/parser_pack_gll_v1.c experiments/gslt2parse_foundation/native/regular_span_dfa_v1.c experiments/gslt2parse_foundation/native/regular_span_nfa_v1.c $(PYTHON_SRC) src/session.c src/lang.c src/rhocalc_core.c src/rhocalc_syntax.c src/compile.c src/runtime.c src/cetta_stdlib.c native/native_modules.c src/main.c src/foreign_provider.c src/runtime_prelude.c src/runtime_session.c
 SRC += src/shared_transition.c src/run_report.c src/run_cli.c src/run_observation.c src/error_presentation.c src/run_guard.c
 SRC += src/library_proc.c
 SRC += src/library_fs.c
@@ -891,6 +891,23 @@ SRC += src/transform_options.c
 CHECKED_SRC = src/checked.c
 CHECKED_DEPS = $(CHECKED_SRC) src/checked.h src/generated/checked_routes.generated.h
 SRC += $(CHECKED_SRC)
+SRC += src/proof_program.c
+PROOF_SOURCES := lib/proof/Lean.metta lib/proof/Lean.tcalc \
+                 lib/proof/MM0.metta lib/proof/MM0.tcalc \
+                 lib/proof/HOL.metta lib/proof/HOL.tcalc \
+                 lib/proof/Megalodon.metta lib/proof/Megalodon.tcalc
+PROOF_INCLUDE := runtime/generated/proof_programs.inc
+$(PROOF_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) $(PROOF_SOURCES)
+	@mkdir -p $(@D)
+	@set -eu; tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	$(JSON_SOURCE_EMBED_TOOL_V1) "$$tmp" \
+		lean_metta lib/proof/Lean.metta lean_transform lib/proof/Lean.tcalc \
+		mm0_metta lib/proof/MM0.metta mm0_transform lib/proof/MM0.tcalc \
+		hol_metta lib/proof/HOL.metta hol_transform lib/proof/HOL.tcalc \
+		mg_metta lib/proof/Megalodon.metta mg_transform lib/proof/Megalodon.tcalc; \
+	mv "$$tmp" "$@"
+src/proof_program.$(BUILD_OBJ_TAG).o src/proof_program.$(BUILD_OBJ_TAG).stage0.o \
+src/proof_program.$(BUILD_OBJ_TAG).runtime-stats.o: $(PROOF_INCLUDE)
 SRC += src/tmetta_compile.c src/tmetta_vm.c src/tmetta_answers.c
 SRC += src/petta_priority_heap.c
 SRC += src/prepared_pure_native.c
@@ -924,7 +941,7 @@ SRC += src/library_supervise.c $(DURABLE_SRC)
 # Shared opaque authority (lib_seal): runtime objects and the seal library.
 SRC += src/seal.c native/seal_module.c
 # Native Megalodon kernel and its CeTTa library (lib/megalodon.metta).
-MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c \
+MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c native/megalodon/mg_program.c \
 	native/megalodon/mg_rules.c native/megalodon/mg_conv.c \
 	native/megalodon/mg_theory.c native/megalodon/mg_session.c \
 	native/megalodon/mg_sexpr.c native/megalodon/mg_profiles.c \
@@ -938,7 +955,7 @@ MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c \
 	native/megalodon/mg_paper_kernel.c \
 	native/rule_module/rc_hole_ledger.c \
 	native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c
-SRC += $(MEGALODON_SRC)
+SRC += $(MEGALODON_SRC) native/megalodon/mg_cli.c
 # Megalodon's syntax presentations (langdef/megalodon/) compiled to C at
 # build time through rulec (native/megalodon/test.mk generates the module and
 # its instance's names) and the reader around them, one instance of the rule
@@ -1154,23 +1171,27 @@ define rulec_tracked_module
 	@set -eu; g=$(1); \
 	if sh tools/generated_artifact.sh current $$g/rulec.identity \
 		$(addprefix $(1)/,$(3) $(4) $(2).dag census.txt) -- $(sort $^); then exit 0; fi; \
-	s=$$g/.regen; mkdir -p $$s; \
+	s=$$(mktemp -d "$$g/.regen.XXXXXX"); trap 'rm -rf "$$s"' EXIT; \
 	digest=$$(sed -n '1s/^; source-digest //p' $$g/$(2).wire); test -n "$$digest"; \
 	if ! $(RULEC_BIN) $$g/$(2).wire $(5) --census $$s/census.txt --dag $$s/$(2).dag \
 		--include-rt ../../rule_runtime/rc_rt.h --component-prefix ../../rule_components/ \
 		--source-digest "$$digest" --emit $$s/$(3) --emit-h $$s/$(4) 2> $$s/rulec.err; then cat $$s/rulec.err; exit 1; fi; \
 	$(RULEC_VALIDATE_BIN) $$g/$(2).wire $$s/$(2).dag $$s/$(3) > /dev/null; \
-	for f in $(3) $(4) $(2).dag census.txt; do mv -f $$s/$$f $$g/$$f; done; \
-	rm -f $$s/rulec.err; rmdir $$s; \
+	for f in $(3) $(4) $(2).dag census.txt; do sh tools/generated_artifact.sh publish "$$s/$$f" "$$g/$$f"; done; \
 	sh tools/generated_artifact.sh record $$g/rulec.identity -- $(sort $^)
 endef
 # The instance's names (tools/rulec/instance_names.sh) of such a module, from its generated C: every
-# global name of the instance $(1) but $(3) gets the prefix $(2).  Rules of every build too.
+# global name of the instance $(1) but $(3) gets the prefix $(2). Probe
+# against a private empty header so concurrent builds see only complete names.
 RULEC_INSTANCE_DEPS = tools/rulec/instance_names.sh $(wildcard native/rule_runtime/*.[ch] native/rule_components/*.[ch] native/rule_module/*.[ch])
 define rulec_instance_names
 	@set -eu; \
 	if sh tools/generated_artifact.sh current $@.identity $@ -- $(sort $^); then exit 0; fi; \
-	LC_ALL=C sh tools/rulec/instance_names.sh $(1) $@ $(2) "$(3)" -std=c11 -pthread -Isrc -I. > /dev/null; \
+	work=$$(mktemp -d "$(@D)/.names.XXXXXX"); trap 'rm -rf "$$work"' EXIT; \
+	mkdir -p "$$work/$(dir $(1))" "$$work/$(@D)"; cp "$(1)" "$$work/$(1)"; \
+	LC_ALL=C sh tools/rulec/instance_names.sh "$$work/$(1)" "$$work/$@" $(2) "$(3)" \
+		-std=c11 -pthread -I"$$work" -I"$(dir $(1))" -Isrc -I. > /dev/null; \
+	sh tools/generated_artifact.sh publish "$$work/$@" "$@"; \
 	sh tools/generated_artifact.sh record $@.identity -- $(sort $^)
 endef
 include native/tcalc/build.mk
@@ -4838,7 +4859,7 @@ bench-term-match-graph: $(TERM_MATCH_GRAPH_BENCH_BIN)
 TERM_MATCH_FAULTS_TEST_BIN = runtime/test_term_match_faults-$(BUILD_OBJ_TAG)
 $(TERM_MATCH_FAULTS_TEST_BIN): tests/test_term_match_faults.c src/petta_semantics.c src/term_graph.c src/term_constructors.h src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=abort -o $@ tests/test_term_match_faults.c src/petta_semantics.c src/term_graph.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=abort,--wrap=arena_alloc -o $@ tests/test_term_match_faults.c src/petta_semantics.c src/term_graph.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(LDFLAGS)
 
 .PHONY: test-term-match-faults
 test-all: test-term-match-faults
@@ -34256,9 +34277,8 @@ test-all: test-tisa-checked-arith
 # answers: every instruction kind, each way a call enters its equation, and
 # the calls that leave to the evaluator answer as SWI-PeTTa's, on register
 # code, on the node executor, and on register code collecting in a
-# one-megabyte nursery.  Eighteen queries contribute one lowering each;
-# distinct's choices are the machine's.  Failed let/case calls never reopen
-# entry.
+# one-megabyte nursery. Check the cold lowering of every query and
+# the reuse of the last one. Failed let/case calls never reopen entry.
 test-petta-prepared-code: $(BIN)
 	@set -eu; \
 	for run in code node collecting; do \
@@ -34274,17 +34294,9 @@ test-petta-prepared-code: $(BIN)
 				<(printf '%s\n' "$$actual") | head -20; \
 			exit 1; \
 		fi; \
-	done; \
-	trace=$$(CETTA_PREPARED_PURE_DEBUG=1 $(CETTA_BIN_INVOKE) \
-		--lang petta tests/petta/prepared_code.metta 2>&1 >/dev/null); \
-	lowered=$$(printf '%s\n' "$$trace" | \
-		grep -c 'prepared-pure code: bodies lowered to register code' || true); \
-	if [ "$$lowered" -ne 18 ] || \
-	   printf '%s\n' "$$trace" | grep -q 'left to the node executor'; then \
-		echo "FAIL: prepared register code: $$lowered of 18 programs lowered"; \
-		exit 1; \
-	fi; \
-	echo "PASS: closed pure calls answer as SWI-PeTTa on register code"
+	done
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_prepared_lowering.py ./$(BIN)
+	@echo "PASS: closed pure calls answer as SWI-PeTTa on register code"
 
 .PHONY: test-petta-transform
 test-petta-semantics: test-petta-transform
@@ -34764,7 +34776,7 @@ test-petta-closure-specialization: $(BIN)
 	@set -eu; \
 	for stem in closure_sightings let_destination_calls \
 		let_destination_admitted specializer_closure_beside_data \
-		closure_lifting; do \
+		closure_lifting closure_values returned_arrows; do \
 		for route in "" CETTA_PREPARED_PURE_REFERENCE=1 \
 			CETTA_OPEN_EQUATIONS_REFERENCE=1 \
 			"CETTA_OPEN_EQUATIONS_REFERENCE=1 CETTA_PREPARED_PURE_REFERENCE=1"; do \
@@ -34806,7 +34818,8 @@ test-petta-closure-specialization: $(BIN)
 		echo "FAIL: closures beside data: $$bounded scans cut short, $$rewritten of 3 calls specialized"; \
 		exit 1; \
 	fi; \
-	echo "PASS: closures and let destinations answer as SWI-PeTTa on four routes; lets their patterns meet stay prepared; closures beside data specialize at once; closures of one shape share a lifted relation"
+	echo "PASS: closures and let destinations agree on four routes; lets their patterns meet stay prepared; closures beside data specialize at once; closures of one shape share a lifted relation"
+	@python3 tests/support/check_returned_lambdas.py "$(BIN)"
 
 .PHONY: test-petta-tier-small-space-atoms
 # A match over a small space on the tier reads the space's atoms once per
@@ -35295,7 +35308,7 @@ test-petta-hyperpose-named-state: $(BIN)
 				diff -u tests/petta/hyperpose_named_state.expected <(printf '%s\n' "$$actual"); exit 1; \
 			fi; \
 		done; \
-		if [ "$(ENABLE_LIB_PROLOG)" != "1" ]; then \
+		if [ "$(LIB_PROLOG_ENABLED)" != "1" ]; then \
 			echo "SKIP: hyperpose worker reuse ($$route) sets a flag through the optional Prolog library"; \
 			continue; \
 		fi; \
@@ -35307,7 +35320,7 @@ test-petta-hyperpose-named-state: $(BIN)
 		fi; \
 	done; \
 	echo "PASS: hyperpose worker state is private, nested, and discarded at join"; \
-	if [ "$(ENABLE_LIB_PROLOG)" = "1" ]; then echo "PASS: one worker reuses private state across jobs"; fi
+	if [ "$(LIB_PROLOG_ENABLED)" = "1" ]; then echo "PASS: one worker reuses private state across jobs"; fi
 # An answer of a hyperpose branch binds the caller's variables the branch
 # binds, on one thread and on several (SWI-PeTTa's concurrent_and).
 test-petta-hyperpose-answers: $(BIN)
@@ -52052,16 +52065,20 @@ EMBED_TEST = runtime/test_embedding-$(EMBED_TAG)
 $(EMBED_OBJ): src/embedding.c include/cetta_embed.h src/runtime_names.h $(BUILD_CONFIG_HEADER)
 	$(call compile_c_object,$(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -Iinclude)
 
+# Resolve the native language modules against the core before the
+# embedding archive makes all non-ABI symbols local.
+EMBED_PRIVATE_LINK = $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT)
+
 $(EMBED_LIB): $(EMBED_STATIC_LIB) $(BRIDGE_DEPS) include/cetta_embed.map
 	@set -eu; \
 	tmp_out=$$(mktemp "runtime/.cetta-library.XXXXXX"); \
 	trap 'rm -f "$$tmp_out"' EXIT INT TERM; \
-	$(CC) -shared -Wl,-soname,libcetta.so.1 -Wl,--version-script=include/cetta_embed.map -o "$$tmp_out" -Wl,--whole-archive $(EMBED_STATIC_LIB) -Wl,--no-whole-archive $(BRIDGE_DEPS) $(LDFLAGS); \
+	$(CC) -shared -Wl,-soname,libcetta.so.1 -Wl,--version-script=include/cetta_embed.map -o "$$tmp_out" -Wl,--whole-archive $(EMBED_STATIC_LIB) -Wl,--no-whole-archive $(filter-out $(EMBED_PRIVATE_LINK),$(BRIDGE_DEPS) $(LDFLAGS)); \
 	mv "$$tmp_out" "$@"
 
-$(EMBED_STATIC_LIB): $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) tools/build_embedding_static.py include/cetta_embed.h
+$(EMBED_STATIC_LIB): $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(EMBED_PRIVATE_LINK) tools/build_embedding_static.py include/cetta_embed.h Makefile
 	python3 tools/build_embedding_static.py --cc '$(CC)' --ar '$(AR)' --nm '$(NM)' --objcopy '$(OBJCOPY)' \
-		--header include/cetta_embed.h --output '$@' --allocator '$(EMBED_ALLOCATOR_OBJ)' $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ)
+		--header include/cetta_embed.h --output '$@' --allocator '$(EMBED_ALLOCATOR_OBJ)' $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(EMBED_PRIVATE_LINK)
 
 .PHONY: install-cabi
 install-cabi: embedding-native
@@ -53322,3 +53339,4 @@ include mk/external.mk
 include mk/lean_alignment.mk
 include mk/transform_axes.mk
 include mk/checked_routes.mk
+include mk/proof_programs.mk

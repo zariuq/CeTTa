@@ -109,6 +109,7 @@
        (if (== $wait clear)
            (Decision (modal:flip $stop) (coverage (gslt:reverse $seen))) $wait))
       ((LCons (outgoing unfinished (work $n)) LNil) (TransportPending outgoing (work $n)))
+      ((LCons (outgoing undecided (work $n)) LNil) (TransportPending outgoing (undecided (work $n))))
       ($bad (gslt:refused "invalid outgoing frontier" $bad)))))
 
 ; Replay the supplied branch. No successful edge or counterexample needs
@@ -126,20 +127,38 @@
              (modal:invalid))))
       ($bad (modal:invalid)))))
 
-; A complete frontier has one row per (sort, value). Remove exactly
-; the target discharged by each checked claim. Neither an omission nor
-; a repeated claim certifies a different target.
-(: modal:cover (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom %Undefined%))
-(= (modal:cover $ctx $point $sub $sign $targets $rows)
+; A modal continuation is invariant under the stage equations. A
+; different spelling can use a checked row only through typed conversion.
+; One undecided comparison need not hide a later successful conversion.
+(= (modal:representative $ctx $target LNil $miss) $miss)
+(= (modal:representative $ctx $target (LCons $point $rest) $miss)
+   (case (modal:equal $ctx $target $point)
+     (((Decision yes $_) (Ok))
+      ((Decision no $_) (modal:representative $ctx $target $rest $miss))
+      ((TransportPending $why $where)
+       (modal:representative $ctx $target $rest (TransportPending $why $where)))
+      ($bad $bad))))
+
+(= (modal:remaining $ctx LNil $checked) (Ok))
+(= (modal:remaining $ctx (LCons $target $tail) $checked)
+   (case (modal:representative $ctx $target $checked (modal:invalid))
+     (((Ok) (modal:remaining $ctx $tail $checked))
+      ($bad $bad))))
+
+; Consume each named target once. Only after every submitted edge
+; and child has replayed may the other targets use those representatives.
+(: modal:cover (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined%))
+(= (modal:cover $ctx $point $sub $sign $targets $rows $checked)
    (case (quote $rows)
-     ((LNil (if (== $targets LNil) (Ok) (modal:invalid)))
+     ((LNil (modal:remaining $ctx $targets $checked))
       ((LCons (at-edge $claim $proof) $rest)
        (case (modal:edge $ctx $point $claim)
          (((Ok $next)
            (let $key (gslt:alpha-canon LNil $next)
              (if (gslt:member $key $targets)
                  (case (modal:verify $ctx $next $sub $sign $proof)
-                   (((Ok) (modal:cover $ctx $point $sub $sign (gslt:remove-name $key $targets) $rest))
+                   (((Ok) (modal:cover $ctx $point $sub $sign (gslt:remove-name $key $targets) $rest
+                                       (LCons $next $checked)))
                     ($bad $bad)))
                  (modal:invalid))))
           ($bad $bad))))
@@ -160,7 +179,7 @@
            (((coverage $rows)
              (case (bs:moves (view:theory $frames $program) $profile $point)
                (((Ok $targets) (modal:cover $ctx $point $sub $sign
-                                 (gslt:alpha-canon-list LNil $targets) $rows))
+                                 (gslt:alpha-canon-list LNil $targets) $rows LNil))
                 (pending (TransportPending coverage $point))
                 ($bad (modal:invalid)))))
             ($bad (modal:invalid)))))))
@@ -257,10 +276,19 @@
       ((gslt:refused $why $where) (gslt:refused $why $where))
       ($bad (gslt:refused "unexpected modal outcome" (repr $bad))))))
 
+; Both deciding and replaying a closed query must give an outcome.
+; A missing case in the service cannot certify a negative observation.
+(= (modal:outcomes $operation $answers)
+   (case $answers
+     ((() (modal pending internal-gap $operation))
+      (($one) $one)
+      ($many (superpose $many)))))
+
 (: gslt:observe-transform-modal (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:observe-transform-modal $frames $endpoint $formula $library $work)
-   (modal:result (modal:start $frames $endpoint $formula $library $work ask)))
+   (modal:outcomes observe (collapse (modal:result (modal:start $frames $endpoint $formula $library $work ask)))))
 
 (: gslt:check-transform-modal (-> %Undefined% %Undefined% Atom Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-modal $frames $endpoint $formula $certificate $library $work)
-   (modal:result (modal:start $frames $endpoint $formula $library $work (replay $certificate))))
+   (modal:outcomes replay (collapse
+     (modal:result (modal:start $frames $endpoint $formula $library $work (replay $certificate))))))

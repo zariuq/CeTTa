@@ -28,6 +28,7 @@
        ((($witness ($done proved (work $_))) (Ok $witness))
         ((($done refused (work $_))) absent)
         ((($done unfinished (work $_))) (TransportPending observation $goal))
+        ((($done undecided (work $_))) (TransportPending observation (undecided $goal)))
         ($other (TransportPending outcome $other))))))
 
 (: view:read (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom %Undefined%))
@@ -37,8 +38,7 @@
           ($done (view:status $frames $direction)))
      (case (gslt:run-stage-goal $program (check-proof $goal) $profile)
        (((($done checked (work $_))) (Ok))
-        ((($done unfinished (work $_))) (TransportPending observation $goal))
-        ($other (gslt:refused "the evidence does not establish this observation" $goal))))))
+        ($other (gslt:replay-failure observation $goal "the evidence does not establish this observation" $other))))))
 
 ; A nonempty run is one proper step followed by a path modulo equations.
 ; The last conversion is absorbed by the last proper step.

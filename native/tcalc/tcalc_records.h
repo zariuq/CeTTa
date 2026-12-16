@@ -96,6 +96,7 @@ typedef struct {
     const TcCollectionLaw *collection; size_t collections;
     const TcConstructor *constructor; size_t constructors;
     TcCancellation cancellation;
+    TcTerm object_signature; /* zero for a partial signature */
     bool contextual;
     bool equations;
     bool binding_free;          /* closed under the initial terms and all rule products */
@@ -103,8 +104,11 @@ typedef struct {
     TcTerm displayed; uint32_t spelling;  /* presentation of the selected occurrence */
     TcTerm proof_assumptions;  /* local premises of the current open proof */
     const struct TcJudgmentPremises *judgments; /* scoped calls, or the children selected for replay */
+    bool reading_witness; /* an intermediate term cannot extend the caller's free context */
+    TcTerm question_input, question_output; /* free atoms available in this question */
     TcTerm proof_suggestions;  /* closed candidates available only during search */
     bool proof_alternatives;   /* retain the distinct proofs of a returned statement */
+    bool proof_occurrences;    /* label each replayed edge with its typed instance */
     size_t proof_rank;         /* zero leaves internal proof exploration unbounded */
     const struct TcReplayIndex *replay_index;
     const struct TcFormationTable *formed; /* closed formation facts of one proof replay */
@@ -112,6 +116,7 @@ typedef struct {
 } ProgramView;
 
 ProgramView tc_program_view(const TcProgram *program);
+bool tc_program_declare_objects(TcProgram *program, TcTerm signature);
 
 /* A state: a bag of atoms (tcalc_store.c, the table of states). */
 typedef struct {

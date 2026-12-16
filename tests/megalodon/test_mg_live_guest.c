@@ -34,16 +34,17 @@ static TcGuestValue inspect(void *s,TcGuestOpcode op,TcGuestValue arg) {
     return one(s,TCG_INSPECT,op,&arg,1);
 }
 
-/* Reissue the exact operands with the independent native-oracle backend.
-   The original occurrence and its entire parent chain stay in the same store. */
+/* Reissue the exact operands with the other kernel. The original
+   occurrence and its entire parent chain stay in the same store. */
 static void native_agrees(MgTheory *theory,void *s,TcGuestValue addr,MgRule rule) {
     MgThm *compiled=NULL,*oracle=NULL;
     assert(mg_live_guest_export(s,(uint32_t)addr.value,&compiled)==TCG_OK);
     assert(compiled->witness.rule==rule && compiled->origin==MG_THM_STEP);
     pthread_mutex_lock(&theory->lock);
     MgKernelMode previous=theory->kernel_mode;
-    assert(previous==MG_KERNEL_COMPILED);
-    theory->kernel_mode=MG_KERNEL_NATIVE_ORACLE;
+    assert(previous==MG_KERNEL_COMPILED || previous==MG_KERNEL_DIFF ||
+           previous==MG_KERNEL_NATIVE_ORACLE);
+    theory->kernel_mode=previous==MG_KERNEL_COMPILED ? MG_KERNEL_NATIVE_ORACLE : MG_KERNEL_COMPILED;
     assert(mg_thm_step(theory,&compiled->witness,compiled->judgment.ctx,
                        compiled->premises,compiled->premise_count,NULL,NULL,&oracle)==MG_OK);
     theory->kernel_mode=previous;
@@ -118,7 +119,12 @@ int main(void) {
     MgCkState *ck=mg_ck_for_theory(theory);
     uint64_t before_calls=mg_ck_stats(ck).calls;
     TcGuestValue poly=ISSUE(s,TCG_TPLAM,g,all);
-    assert(mg_ck_stats(ck).calls>before_calls);
+    /* This primitive dispatches through the compiled module only in
+     * compiled mode. Its judgment is compared below in every mode. */
+    if (theory->kernel_mode == MG_KERNEL_COMPILED)
+        assert(mg_ck_stats(ck).calls > before_calls);
+    else
+        assert(mg_ck_stats(ck).calls == before_calls);
     TcGuestValue specialized=ISSUE(s,TCG_PTPAP,g,poly,prop);
     TcGuestValue set_term=BUILD(s,TCG_PRIM,N(2)), free_type=BUILD(s,TCG_TVAR,N(0));
     deny(s,TCG_INFER,TCG_PTMAP,ARGS(g,known,set_term));

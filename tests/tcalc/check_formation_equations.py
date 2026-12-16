@@ -21,13 +21,21 @@ def check_indexed_carriers(binary, work, opening):
                                  compile_theory(source, "Extended", extended),
                                  compile_theory(source, "Reuse", reuse), ""]))
     compiled = run(binary, driver).splitlines()
-    assert compiled[-3:] == ['(compiled "" 17 0)', '(compiled "Extended" 34 0)',
-                             '(compiled "Reuse" 35 0)'], compiled
+    assert compiled[-3:] == ['(compiled "" 15 0)', '(compiled "Extended" 17 0)',
+                             '(compiled "Reuse" 18 0)'], compiled
 
     def readings(file, colors):
         program = file.read_text()
         n = len(colors)
-        assert program.count('(infer "Grow"') == n * n and program.count('(equation "Grow"') == 1
+        # Give and Under see two constructors. Grow and Trim also see Green.
+        # Only Grow names its left endpoint, so it may cross constructors.
+        assert program.count('(infer "Grow"') == 3 and '(equation "Grow"' not in program
+        assert program.count('(infer "Trim"') == 3 and program.count('(equation "Trim"') == 1
+        for line in program.splitlines():
+            if line.startswith('(infer "Trim"'):
+                assert sum(f'("{c}"' in line for c in (*colors, "Green")) == 1, line
+            if line.startswith("(infer "):
+                assert '"Gold"' not in line, line
         assert program.count("(infer Under ") == n * n and program.count("(infer Give ") == n
         result, trace = query(
             binary, work, file.stem, program,
@@ -39,7 +47,7 @@ def check_indexed_carriers(binary, work, opening):
                           '(queried conv answered)', '(queried conv refused)', '(queried conv refused)'], trace
         assert f"(proofs underScope complete (rank 3) (count {n}))" in trace, trace
         for status, goal in (
-            ("proved", '(prove (Vec "A") ((Vec "A") ("First")) = ((Vec "A") ("First") ("First")))'),
+            ("proved", '(prove (Vec "A") ((Vec "A") ("First") ("First") ("First")) = ((Vec "A") ("First")))'),
             ("refused", '(prove "A" ("Blue" ("First")) = ("Red" ("First") ("First")))'),
         ):
             _, proof = query(binary, work, f"{file.stem}-{status}", program, goal)
@@ -54,7 +62,7 @@ def check_indexed_carriers(binary, work, opening):
         return [pair, *(selected[c] for c in colors), law]
 
     original = readings(base, ("Red", "Blue"))
-    target = readings(extended, ("Red", "Blue", "Green"))
+    target = readings(extended, ("Red", "Blue"))
 
     def sites(proof):
         return [int(i) for i in re.findall(r"\) (\d+) \(fresh ", proof)]
@@ -74,9 +82,8 @@ def check_indexed_carriers(binary, work, opening):
         expected = "invalid" if i else "checked "
         assert result.startswith(f"(judgment-proof {expected}"), result
 
-    # Each incoming application retains the chosen clause. Adding a third
-    # head shifts the ordinal of every enclosing inference in this example.
-    expected = [*target[:3], target[-1]]
+    # A new clause at the front moves every incoming proof to another ordinal.
+    expected = target
     assert all(sites(x)[-1] != sites(y)[-1] for x, y in zip(original, expected, strict=True))
     wrong = original[1].replace('("Red" @', '("Blue" @')
     assert wrong != original[1]

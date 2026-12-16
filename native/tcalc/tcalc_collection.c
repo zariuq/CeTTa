@@ -60,16 +60,35 @@ static bool rest_term(const TcTerms *terms, TcTerm term) {
 }
 
 /* In a normalized carrier, an empty selection makes the unit and a plural
- * selection keeps the carrier's head. A different rigid constructor can
- * therefore select exactly one member. */
-static bool selects_one(const TcTerms *terms, TcTerm pattern, const TcCollectionLaw *law) {
-    if (pattern == law->unit) return false;
-    TcKind kind = tc_kind(terms, pattern);
-    if (kind == TC_SYMBOL || kind == TC_STRING || kind == TC_INTEGER || kind == TC_BIG_INTEGER) return true;
-    if (kind != TC_EXPRESSION || !tc_length(terms, pattern)) return false;
-    TcTerm head = tc_item(terms, pattern, 0);
-    TcKind head_kind = tc_kind(terms, head);
-    return head != law->head && (head_kind == TC_SYMBOL || head_kind == TC_STRING);
+ * selection keeps the carrier's head. A nested carrier may itself
+ * erase a singleton or share this unit, so its written head need
+ * not survive the match. */
+static bool selects_one(const TcTerms *terms, const ProgramView *program,
+                        TcTerm pattern, const TcCollectionLaw *law) {
+    for (;;) {
+        if (pattern == law->unit) return false;
+        TcKind kind = tc_kind(terms, pattern);
+        if (kind == TC_SYMBOL || kind == TC_STRING || kind == TC_INTEGER || kind == TC_BIG_INTEGER)
+            return true;
+        if (!width(terms, pattern)) return false;
+        TcTerm head = tc_item(terms, pattern, 0);
+        TcKind head_kind = tc_kind(terms, head);
+        if (head == law->head || (head_kind != TC_SYMBOL && head_kind != TC_STRING)) return false;
+        if (!program || head == program->cancellation.outer) return false;
+        const TcCollectionLaw *inner = tc_collection_law(program->collection, program->collections, head);
+        if (!inner || (!inner->flatten && !inner->unit)) return true;
+        /* A group of the outer carrier is a singleton at a different
+         * flattening head. A fixed first field must match that whole
+         * group or disappear at the inner unit. */
+        if (tc_length(terms, pattern) == 1) return false;
+        pattern = tc_item(terms, pattern, 1);
+        if (pattern == inner->unit || rest_term(terms, pattern)) return false;
+        /* Beyond a distinct unit another carrier could erase to that
+         * unit. Keep that reading available. */
+        if (inner->unit && inner->unit != law->unit && width(terms, pattern) &&
+            tc_collection_law(program->collection, program->collections, tc_item(terms, pattern, 0)))
+            return false;
+    }
 }
 
 static void *grow(void *items, size_t *capacity, size_t count, size_t unit) {
@@ -211,7 +230,8 @@ static TcDecision group(TcTerms *terms, TcCollectionSearch *search, size_t *choi
 /* Arrange the selected terms beside the wrapped residual. This is a
  * transient matching value. It is never put into the surrounding store. */
 static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size_t *choices,
-                                TcTerm pattern, TcTerm subject, TcTerm head, TcCollectionKind kind,
+                                const ProgramView *program, TcTerm pattern, TcTerm subject, TcTerm head,
+                                TcCollectionKind kind,
                                 const TcCollectionLaw *law, TcTerm subject_sort,
                                 TcTerm *view, TcSpelling *style, uint64_t *remaining) {
     uint32_t arity = tc_length(terms, pattern), packed = carrier_width(terms, subject, head);
@@ -248,26 +268,44 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
     for (uint32_t i = 1; i < end; ++i) {
         if (!*remaining) { status = TC_DECIDED_INTERRUPTED; goto done; }
         --*remaining;
-        if (flatten && !selects_one(terms, tc_item(terms, pattern, i), law)) {
-            uint32_t size;
-            status = group(terms, search, choices, kind, law, members, actual, &left,
-                           selected_group, &size, &aligned[i], labels, picked, remaining);
-            if (status != TC_DECIDED_ADMITTED) goto done;
-            if (names && size)
-                names[i] = size == 1 ? picked[1] : tc_spell(terms, 0, NULL, 0, picked, size + 1);
-            continue;
+        TcTerm field = tc_item(terms, pattern, i);
+        bool flexible = flatten && !selects_one(terms, program, field, law);
+        bool nested = flexible && width(terms, field) && tc_item(terms, field, 0) != head &&
+            tc_collection_law(program->collection, program->collections, tc_item(terms, field, 0));
+        /* If all remaining fields must consume a member each, their
+         * width determines this field's share in a vector or bag. */
+        if (nested && !has_rest && left == end - i && kind != TC_SET) {
+            uint32_t j = i + 1;
+            while (j < end && selects_one(terms, program, tc_item(terms, pattern, j), law)) ++j;
+            if (j == end) flexible = false;
         }
-        if (!left) { status = TC_DECIDED_DECLINED; goto done; }
         size_t selected = 0;
-        if (kind != TC_VECTOR) {
+        bool split = false;
+        if ((!flexible || nested) && kind != TC_VECTOR && left) {
             size_t alternatives = left;
             if (kind == TC_SET) {
                 if (alternatives > SIZE_MAX / 2) goto done;
                 alternatives *= 2;
             }
-            status = member_choice(terms, search, choices, alternatives, &selected);
+            /* Retain each single-member address. The extra branch
+             * selects an empty or plural group, never another copy
+             * of a single-member proof. */
+            split = flexible && alternatives > 1;
+            status = member_choice(terms, search, choices, alternatives + split, &selected);
             if (status != TC_DECIDED_ADMITTED) goto done;
+            if (split && selected != alternatives) flexible = false;
         }
+        if (flexible) {
+            uint32_t size;
+            status = group(terms, search, choices, kind, law, members, actual, &left,
+                           selected_group, &size, &aligned[i], labels, picked, remaining);
+            if (status != TC_DECIDED_ADMITTED) goto done;
+            if (split && size == 1) { status = TC_DECIDED_DECLINED; goto done; }
+            if (names && size)
+                names[i] = size == 1 ? picked[1] : tc_spell(terms, 0, NULL, 0, picked, size + 1);
+            continue;
+        }
+        if (!left) { status = TC_DECIDED_DECLINED; goto done; }
         bool retain = kind == TC_SET && selected % 2 != 0;
         if (kind == TC_SET) selected /= 2;
         for (uint32_t j = 1; j < actual; ++j) {
@@ -337,7 +375,7 @@ static TcDecision assemble(TcTerms *terms, const TcTerm *children, uint32_t arit
         if (law && child == law->unit) continue;
         uint32_t added = arity_to_splice ? arity_to_splice - 1 : 1;
         if (added > UINT32_MAX - n) goto done;
-        if (added > *remaining) { status = TC_DECIDED_INTERRUPTED; goto done; }
+        if (added > *remaining) { *remaining = 0; status = TC_DECIDED_INTERRUPTED; goto done; }
         *remaining -= added;
         TcTerm *grown = grow(items, &capacity, (size_t)n + added, sizeof(*grown));
         if (!grown) goto done;
@@ -506,7 +544,7 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                         carrier = head;
                     TcTerm sort = pattern_law && pattern_law->sort && head != written ?
                         tc_formation_sort(terms, program, subject, opened, openings) : 0;
-                    status = align_carrier(terms, search, &choices, pattern, subject, carrier,
+                    status = align_carrier(terms, search, &choices, program, pattern, subject, carrier,
                                            selected, pattern_law, sort, &subject, &style, remaining);
                     if (status != TC_DECIDED_ADMITTED) break;
                     arity = tc_length(terms, subject);
@@ -605,43 +643,50 @@ void tc_collection_search_free(TcCollectionSearch *search) { free(search->choice
 static TcDecision split_cut(TcTerms *terms, TcTerm subject, const TcCollectionLaw *law, uint32_t arity,
                              uint32_t start, uint32_t length, const uint8_t *actions,
                              uint32_t spelling, TcCollectionCut *cut, uint64_t *remaining) {
-    if (arity - 1 > *remaining) return TC_DECIDED_INTERRUPTED;
-    TcTerm *members = calloc(arity, sizeof(*members));
+    if (arity - 1 > *remaining) { *remaining = 0; return TC_DECIDED_INTERRUPTED; }
+    *remaining -= arity - 1;
+    if (arity == UINT32_MAX) return TC_DECIDED_NO_MEMORY;
+    TcTerm *members = calloc(arity + 1, sizeof(*members));
     TcTerm *selected = calloc(arity, sizeof(*selected));
-    TcSpelling *labels = spelling ? calloc(arity, 2 * sizeof(*labels)) : NULL;
+    TcSpelling *labels = spelling ? calloc(arity + 1, 2 * sizeof(*labels)) : NULL;
     TcDecision status = TC_DECIDED_NO_MEMORY;
     if (!members || !selected || (spelling && !labels)) goto done;
     members[0] = selected[0] = law->head;
     uint32_t kept = 1, size = 1;
     for (uint32_t j = 0; j < arity - 1; ++j) {
-        if (!*remaining) { status = TC_DECIDED_INTERRUPTED; goto done; }
-        --*remaining;
         unsigned action = actions ? actions[j] : (j >= start && j - start < length);
         TcTerm member = tc_item(terms, subject, j + 1);
         if (labels) {
             TcSpelling child = tc_spell_child(terms, spelling, j + 1);
-            if (action) labels[(size_t)arity + size] = child;
+            if (action) labels[(size_t)arity + 1 + size] = child;
             if (action != 1) labels[kept] = child;
         }
         if (action) selected[size++] = member;
         if (action != 1) members[kept++] = member;
     }
-    if (kept == 1 || (size == 2 && kept == arity - 1)) { status = TC_DECIDED_DECLINED; goto done; }
+    /* Both counts include the head. An empty frame is the root.
+     * A singleton part of a flattened carrier is the member itself,
+     * addressed by its port whether consumed or retained. */
+    if (kept == 1 || size == 2) { status = TC_DECIDED_DECLINED; goto done; }
     TcTerm part = pack(terms, selected, size, law);
-    TcTerm before = tc_expression(terms, members, start + 1);
-    members[start] = law->head;
-    TcTerm after = tc_expression(terms, members + start, kept - start);
-    if (part && before && after) {
-        *cut = (TcCollectionCut){.head = law->head, .part = part, .before = before, .after = after};
-        if (labels) {
-            cut->part_names = law->flatten && size == 2 ? labels[(size_t)arity + 1] :
-                              tc_spell(terms, part, NULL, 0, labels + arity, size);
-            cut->before_names = tc_spell(terms, before, NULL, 0, labels, start + 1);
-            labels[start] = 0;
-            cut->after_names = tc_spell(terms, after, NULL, 0, labels + start, kept - start);
-        }
-        status = terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_ADMITTED;
+    if (!part || start >= kept) goto done;
+    /* A cut is one ordinary hole. Group the selected occurrences at
+     * that position, retaining every untouched occurrence in order. */
+    uint32_t item = start + 1;
+    memmove(members + item + 1, members + item, (kept - item) * sizeof(*members));
+    members[item] = part;
+    TcTerm frame = tc_expression(terms, members, kept + 1);
+    if (!frame) goto done;
+    *cut = (TcCollectionCut){.part = part, .frame = frame, .item = item};
+    if (labels) {
+        TcSpelling *picked = labels + arity + 1;
+        cut->part_names = law->flatten && size == 2 ? picked[1] :
+                          tc_spell(terms, part, NULL, 0, picked, size);
+        memmove(labels + item + 1, labels + item, (kept - item) * sizeof(*labels));
+        labels[item] = cut->part_names;
+        cut->frame_names = tc_spell(terms, frame, NULL, 0, labels, kept + 1);
     }
+    status = terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_ADMITTED;
 done:
     free(labels);
     free(selected);

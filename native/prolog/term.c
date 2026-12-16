@@ -1,0 +1,772 @@
+#include "internal.h"
+
+/* A cursor can be entered from a source initializer. A guard owns only
+ * transient C buffers acquired inside it. Session vectors (choices and
+ * trail) remain usable for undo. Each thread has its own guard stack. */
+typedef struct PlBuffer {
+    struct PlBuffer **prev, *next;
+} Buffer;
+static _Thread_local PlGuard *active;
+static _Thread_local Buffer *buffers;
+
+/* An embedding engine owns its allocator and limit. Standalone
+ * sessions select their own recoverable allocator at the outer boundary. */
+bool pl_select_memory(Pl *p, CettaNativeMemoryScope *scope) {
+    if (cetta_native_memory_current())
+        return false;
+    cetta_native_memory_clear_failure(p->recovery);
+    cetta_native_memory_enter(scope, p->recovery);
+    return true;
+}
+void pl_enter(Pl *p, PlGuard *g) {
+    g->selected = pl_select_memory(p, &g->memory);
+    g->outer = active;
+    g->base = buffers;
+    active = g;
+}
+void pl_keep(void *ptr) {
+    if (!ptr)
+        return;
+    Buffer *b = (Buffer *)ptr - 1;
+    if (b->prev) {
+        *b->prev = b->next;
+        if (b->next)
+            b->next->prev = b->prev;
+        b->prev = NULL;
+    }
+}
+void pl_drop(void *ptr) {
+    if (ptr) {
+        pl_keep(ptr);
+        free((Buffer *)ptr - 1);
+    }
+}
+static void unwind(PlGuard *g) {
+    while (buffers != g->base)
+        pl_drop(buffers + 1);
+}
+void pl_memory_fault(Pl *p, PlGuard *g) {
+    unwind(g);
+    if (p->opening) {
+        fclose(p->opening);
+        p->opening = NULL;
+    }
+    pl_discard_build(p);
+    cetta_u64_index_free(&p->reader_names);
+    arena_reset_for_reuse(&p->scratch, 0, false);
+    arena_release_spare(p->saved, 0);
+    p->error = p->memory_error;
+}
+void pl_leave(PlGuard *g) {
+    unwind(g);
+    active = g->outer;
+    if (g->selected)
+        cetta_native_memory_leave(&g->memory);
+}
+_Noreturn void pl_exhausted(void) {
+    if (active)
+        longjmp(active->jump, 1);
+    cetta_oom(0);
+}
+void *pl_grow(void *old, size_t *capacity, size_t size, bool transient) {
+    size_t next = *capacity ? *capacity * 2 : 16;
+    size_t header = transient ? sizeof(Buffer) : 0;
+    if (next < *capacity || next > (SIZE_MAX - header) / size)
+        pl_exhausted();
+    bool first = old == NULL;
+    void *ptr = realloc(old ? (char *)old - header : NULL, header + next * size);
+    if (!ptr)
+        pl_exhausted();
+    *capacity = next;
+    if (!transient)
+        return ptr;
+    Buffer *b = ptr;
+    if (first)
+        *b = active ? (Buffer){&buffers, buffers} : (Buffer){0};
+    if (b->prev) {
+        *b->prev = b;
+        if (b->next)
+            b->next->prev = &b->next;
+    }
+    return b + 1;
+}
+
+static void undo(Pl *p, size_t n) {
+    while (p->run.trailed > n)
+        p->run.trail[--p->run.trailed]->ref = NULL;
+}
+void pl_reset(Pl *p, Mark m) {
+    undo(p, m.trail);
+    /* This heap holds only plain cells. A ground fact can add bindings
+     * to the trail without consuming any heap space. */
+    if (p->heap->live_bytes != m.heap.live_bytes || p->heap->head != m.heap.head)
+        arena_reset(p->heap, m.heap);
+    p->borrowed_epoch = m.epoch;
+    if (p->clauses->older)
+        pl_release_older(p, m.epoch);
+}
+
+typedef struct PlEntry {
+    const void *a, *b;
+    void *value;
+} Entry;
+static Entry *slot(PlMap *m, const void *x, const void *y) {
+    uint64_t key = ((uintptr_t)x >> 3) ^ ((uintptr_t)y * UINT64_C(0x9e3779b97f4a7c15));
+    key = (key ^ (key >> 27)) * UINT64_C(0x94d049bb133111eb);
+    size_t i = (key ^ (key >> 31)) & (m->cap - 1);
+    while (m->slots[i].a && (m->slots[i].a != x || m->slots[i].b != y))
+        i = (i + 1) & (m->cap - 1);
+    return &m->slots[i];
+}
+static Entry *entry(Pl *p, PlMap *m, const void *x, const void *y) {
+    if (m->len * 2 >= m->cap) {
+        PlMap old = *m;
+        m->cap = old.cap ? old.cap * 2 : 16;
+        m->slots = pl_alloc(&p->scratch, m->cap * sizeof(Entry));
+        for (size_t i = 0; i < old.cap; i++) {
+            Entry item = old.slots[i];
+            if (item.a)
+                *slot(m, item.a, item.b) = item;
+        }
+    }
+    Entry *e = slot(m, x, y);
+    if (!e->a) {
+        m->len++;
+        e->a = x;
+        e->b = y;
+    }
+    return e;
+}
+
+void *pl_lookup(PlMap *m, const void *key) {
+    return m->cap ? slot(m, key, NULL)->value : NULL;
+}
+void pl_remember(Pl *p, PlMap *m, const void *key, void *value) {
+    entry(p, m, key, NULL)->value = value;
+}
+
+/* Visits are paired by physical node identity. A shared subtree does not
+ * constitute a cycle, only a back edge to the current path does. */
+typedef struct {
+    Term *t;
+    unsigned pos;
+} Walk;
+static bool walk(Pl *p, Term *t, Term *needle) {
+    ArenaMark saved = arena_mark(&p->scratch);
+    PlMap seen = {0};
+    Term finished = {0};
+    Walk *stack = NULL;
+    size_t n = 0, cap = 0;
+    bool found = false;
+    for (;;) {
+        t = deref(t);
+        if (t == needle) {
+            found = true;
+            break;
+        }
+        if (t->arity) {
+            Entry *e = entry(p, &seen, t, NULL);
+            if (!needle && e->value == t) {
+                found = true;
+                break;
+            }
+            if (!e->value) {
+                e->value = t;
+                PUSH_TEMP(stack, n, cap, ((Walk){t, 0}));
+            }
+        }
+        while (n && stack[n - 1].pos == stack[n - 1].t->arity) {
+            Term *last = stack[--n].t;
+            slot(&seen, last, NULL)->value = &finished;
+        }
+        if (!n)
+            break;
+        Walk *frame = &stack[n - 1];
+        t = frame->t->args[frame->pos++];
+    }
+    pl_drop(stack);
+    arena_reset(&p->scratch, saved);
+    return found;
+}
+/* A left-to-right graph walk serves term_variables, ground, subsumption
+ * and the free variables of a collection. Visiting the excluded roots first
+ * removes their variables even when the arguments share whole subgraphs. */
+Term **pl_vars(Pl *p, Term *root, Term *exclude, size_t *len) {
+    ArenaMark m = arena_mark(&p->scratch);
+    PlMap seen = {0};
+    Term **vars = NULL, **todo = NULL;
+    size_t n = 0, cap = 0, used = 0, room = 0;
+    for (int pass = exclude ? 0 : 1; pass < 2; pass++) {
+        PUSH_TEMP(todo, n, cap, pass ? root : exclude);
+        while (n) {
+            Term *x = deref(todo[--n]);
+            if (x->tag != VARIABLE && !x->arity)
+                continue;
+            Entry *e = entry(p, &seen, x, NULL);
+            if (e->value)
+                continue;
+            e->value = x;
+            if (pass && x->tag == VARIABLE)
+                PUSH_TEMP(vars, used, room, x);
+            for (unsigned i = x->arity; i; i--)
+                PUSH_TEMP(todo, n, cap, x->args[i - 1]);
+        }
+    }
+    pl_drop(todo);
+    arena_reset(&p->scratch, m);
+    *len = used;
+    return vars;
+}
+bool pl_subsumes(Pl *p, Term *general, Term *specific) {
+    size_t n;
+    Term **vars = pl_vars(p, specific, NULL, &n);
+    size_t trail = p->run.trailed;
+    ArenaMark saved = arena_mark(&p->scratch);
+    bool ok = pl_unify(p, general, specific, true);
+    PlMap distinct = {0};
+    for (size_t i = 0; ok && i < n; i++) {
+        Term *v = deref(vars[i]);
+        Entry *e = entry(p, &distinct, v, NULL);
+        ok = v->tag == VARIABLE && !e->value;
+        e->value = v;
+    }
+    pl_drop(vars);
+    undo(p, trail);
+    arena_reset(&p->scratch, saved);
+    return ok;
+}
+bool pl_contains(Pl *p, Term *t, Term *var) {
+    return walk(p, t, var);
+}
+bool pl_acyclic(Pl *p, Term *t) {
+    return !walk(p, t, NULL);
+}
+
+typedef struct {
+    Term *a, *b;
+    unsigned pos;
+} Pair;
+static int rank_term(Term *x) {
+    if (x->tag == VARIABLE)
+        return 0;
+    if (x->tag == REAL)
+        return 1;
+    if (x->tag == INTEGER)
+        return 2;
+    if (x->tag == PL_TEXT_STRING)
+        return 3;
+    return x->arity ? 5 : 4;
+}
+/* UTF-8 byte order agrees with character codes except for the private
+ * spelling of U+0000. An exhausted name precedes every continuation. */
+static int compare_name(Name left, Name right) {
+    if (left == right)
+        return 0;
+    const unsigned char *a = (const unsigned char *)left;
+    const unsigned char *b = (const unsigned char *)right;
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    if (*a && *b) {
+        if (*a == 0xc0)
+            return -1;
+        if (*b == 0xc0)
+            return 1;
+    }
+    return (int)*a - (int)*b;
+}
+static int compare_cell(Term *a, Term *b) {
+    if (a->tag != b->tag)
+        return rank_term(a) - rank_term(b);
+    switch (a->tag) {
+    case VARIABLE: return (a->id > b->id) - (a->id < b->id);
+    case INTEGER: return (a->i > b->i) - (a->i < b->i);
+    case REAL: return (a->f > b->f) - (a->f < b->f);
+    case PL_TEXT_STRING: return atom_string_compare(a->text, b->text);
+    case FORWARDED: abort();
+    case FUNCTOR:
+        if (a->arity != b->arity)
+            return a->arity > b->arity ? 1 : -1;
+        return compare_name(a->name, b->name);
+    }
+    abort();
+}
+
+/* All functor names belong to one symbol domain, including the escaped
+ * spelling of U+0000. Unification needs identity, while standard term
+ * order needs lexical comparison. Variables are handled by the caller. */
+static inline bool same_constructor(Term *a, Term *b) {
+    if (a->tag != b->tag)
+        return false;
+    switch (a->tag) {
+    case FUNCTOR: return a->name == b->name && a->arity == b->arity;
+    case INTEGER: return a->i == b->i;
+    case REAL: return a->f == b->f;
+    case PL_TEXT_STRING: return atom_string_equal(a->text, b->text);
+    default: abort();
+    }
+}
+
+/* Slots belong to one candidate. A first head occurrence can borrow
+ * the caller's cell. Fill all remaining slots in template order before
+ * exposing a constructed subterm or saving a body choice point. */
+typedef struct {
+    Term **slots;
+    unsigned remaining;
+} Activation;
+static void complete(Pl *p, Activation *frame) {
+    for (unsigned i = 0; i < frame->remaining; i++)
+        if (!frame->slots[i])
+            frame->slots[i] = variable(p);
+    frame->remaining = 0;
+}
+
+static inline bool bind_variable(Pl *p, Term *a, Term *b, bool occurs) {
+    if (a->tag != VARIABLE || (b->tag == VARIABLE && a->id < b->id)) {
+        Term *tmp = a;
+        a = b;
+        b = tmp;
+    }
+    if (occurs && b->arity && pl_contains(p, b, a))
+        return false;
+    PUSH(p->run.trail, p->run.trailed, p->run.trail_cap, a);
+    a->ref = b;
+    return true;
+}
+
+/* Both unification and standard order visit arguments left to right.
+ * Memoize after a few node visits so that even shallow shared subtrees
+ * cannot make a comparison expand exponentially. */
+static int traverse(Pl *p, Term *a, Term *b, bool bind, bool occurs, Activation *frame) {
+    Pair local[24], *stack = local;
+    size_t n = 0, cap = 24;
+    PlMap seen = {0};
+    ArenaMark saved;
+    int result = 0;
+    unsigned visits = 0;
+    for (;;) {
+        a = deref(a);
+        if (!frame)
+            b = deref(b);
+        else if (b->tag == VARIABLE) {
+            Term **location = &frame->slots[b->id];
+            if (!*location)
+                *location = a;
+            else if (*location != a && !unify(p, a, *location)) {
+                result = 1;
+                break;
+            }
+            goto advance;
+        } else if (a->tag == VARIABLE && b->arity && b->id != PL_TEMPLATE_GROUND) {
+            complete(p, frame);
+            b = pl_instance(p, b, frame->slots);
+        }
+        if (a != b) {
+            if (bind && (a->tag == VARIABLE || b->tag == VARIABLE)) {
+                if (!bind_variable(p, a, b, occurs)) {
+                    result = 1;
+                    break;
+                }
+            } else {
+                result = bind ? !same_constructor(a, b) : compare_cell(a, b);
+                if (result)
+                    break;
+                if (a->arity) {
+                    if (visits >= 16) {
+                        if (!seen.cap)
+                            saved = arena_mark(&p->scratch);
+                        Entry *e = entry(p, &seen, a, b);
+                        if (e->value)
+                            goto advance;
+                        e->value = a;
+                    } else
+                        visits++;
+                    if (n == cap) {
+                        cap *= 2;
+                        Pair *next = pl_raw(&p->scratch, cap * sizeof(Pair));
+                        memcpy(next, stack, n * sizeof(Pair));
+                        stack = next;
+                    }
+                    stack[n++] = (Pair){a, b, 0};
+                }
+            }
+        }
+    advance:
+        while (n && stack[n - 1].pos == stack[n - 1].a->arity)
+            n--;
+        if (!n)
+            break;
+        Pair *pair = &stack[n - 1];
+        a = pair->a->args[pair->pos];
+        b = pair->b->args[pair->pos++];
+    }
+    if (seen.cap)
+        arena_reset(&p->scratch, saved);
+    return result;
+}
+bool pl_unify(Pl *p, Term *x, Term *y, bool occurs) {
+    x = deref(x);
+    y = deref(y);
+    if (x == y)
+        return true;
+    if (x->tag == VARIABLE || y->tag == VARIABLE)
+        return bind_variable(p, x, y, occurs);
+    if (!x->arity || !y->arity)
+        return same_constructor(x, y);
+    size_t before = p->run.trailed;
+    if (!traverse(p, x, y, true, occurs, NULL))
+        return true;
+    undo(p, before);
+    return false;
+}
+int pl_compare(Pl *p, Term *x, Term *y) {
+    return traverse(p, x, y, false, false, NULL);
+}
+
+/* Copy graphs across lifetimes, preserving sharing and rational cycles.
+ * A clause template numbers unbound cells by first occurrence. */
+typedef struct {
+    Term *from;
+    Term **to;
+} Copy;
+typedef enum { FRESH, TEMPLATE, COMPACT, EVACUATE } CopyMode;
+
+static Term *copy_cell(Arena *pool, Term *t, CopyMode mode) {
+    Term *out = pl_raw(pool, sizeof(*out) + t->arity * sizeof(Term *));
+    *out = *t;
+    if (t->tag == PL_TEXT_STRING) {
+        out->text = atom_deep_copy(pool, t->text);
+        if (!out->text)
+            pl_exhausted();
+    }
+    if (t->tag != VARIABLE)
+        out->id = mode == TEMPLATE && !t->arity ? PL_TEMPLATE_GROUND : PL_TEMPLATE_NEW;
+    return out;
+}
+
+static Term *copy_graph(Pl *p, Arena *pool, Term *root, CopyMode mode, uint64_t pinned) {
+    bool keep_order = mode == COMPACT || mode == EVACUATE;
+    PlMap seen = {0};
+    Term *result = NULL;
+    ArenaMark saved = arena_mark(&p->scratch);
+    Copy local[8], *todo = local;
+    size_t n = 1, cap = sizeof(local) / sizeof(*local);
+    uint64_t slots = 0;
+    local[0] = (Copy){root, &result};
+    while (n) {
+        Copy work = todo[--n];
+        Term *t = keep_order ? work.from : deref(work.from);
+        Entry *e = NULL;
+        if (mode == EVACUATE) {
+            /* The whole old heap is about to be reset. A forwarding
+             * pointer in a discarded cell preserves aliases and cycles
+             * without a second, graph-sized table. Borrowed constants
+             * stay in the clause arena, which is stable on this path. */
+            if (t->tag == FORWARDED) {
+                *work.to = t->ref;
+                continue;
+            }
+            if (t->tag != VARIABLE && t->id == PL_TEMPLATE_GROUND) {
+                *work.to = t;
+                continue;
+            }
+        } else {
+            if (keep_order && t->tag == VARIABLE && t->id <= pinned) {
+                *work.to = t;
+                continue;
+            }
+            e = entry(p, &seen, t, NULL);
+            if (e->value) {
+                *work.to = e->value;
+                continue;
+            }
+        }
+        Term *out = copy_cell(pool, t, mode);
+        *work.to = out;
+        /* A bound variable replaces the popped item with its one edge. */
+        if (keep_order && t->tag == VARIABLE && t->ref)
+            todo[n++] = (Copy){deref(t), &out->ref};
+        if (!keep_order && t->tag == VARIABLE)
+            out->id = mode == TEMPLATE ? slots++ : ++p->serial;
+        if (e)
+            e->value = out;
+        else {
+            t->tag = FORWARDED;
+            t->ref = out;
+        }
+        for (unsigned i = t->arity; i > 0; i--) {
+            if (n == cap)
+                todo = pl_spill(todo, local, &cap, sizeof(*todo));
+            todo[n++] = (Copy){t->args[i - 1], &out->args[i - 1]};
+        }
+    }
+    if (todo != local)
+        pl_drop(todo);
+    arena_reset(&p->scratch, saved);
+    return result;
+}
+
+Term *pl_copy(Pl *p, Arena *pool, Term *root, bool templ) {
+    root = deref(root);
+    CopyMode mode = templ ? TEMPLATE : FRESH;
+    if (!root->arity) {
+        Term *leaf = copy_cell(pool, root, mode);
+        if (root->tag == VARIABLE)
+            leaf->id = templ ? 0 : ++p->serial;
+        return leaf;
+    }
+    return copy_graph(p, pool, root, mode, 0);
+}
+
+/* A choice or handler owns everything below its rollback mark. The
+ * only edges from those older terms into the current branch are bindings
+ * of older variables. Their trail entries give us exactly those roots.
+ * Never move an older variable, as a retry can still refer to its address. */
+Goal *pl_compact_tail(Pl *p, Goal *current) {
+    typedef struct {
+        Op op;
+        size_t cut;
+        Handler *handler;
+        Collector *collector;
+    } SavedGoal;
+    Mark base = p->run.depth ? p->run.choices[p->run.depth - 1].mark : p->load_mark;
+    size_t count = 0;
+    bool rebuild = pl_reclaim_due(p);
+    /* A short-lived choice can coincide with every threshold crossing.
+     * Retry at the next call after that choice disappears. */
+    if (!rebuild && p->heap->live_bytes - base.heap.live_bytes < (1u << 19))
+        return current;
+    for (Goal *g = current; g; g = g->next) {
+        if (g->op == TRY_CLAUSE || g->op == RETRY_BUILTIN || g->op == NEXT_ROW ||
+            g->op == FINISH_BAG || g->op == TRY_BAG)
+            return current;
+        if (g->handler && g->handler->mark.heap.live_bytes > base.heap.live_bytes) {
+            base = g->handler->mark;
+            if (!rebuild && p->heap->live_bytes - base.heap.live_bytes < (1u << 19))
+                return current;
+        }
+        if (g->op == SAVE_SOLUTION) {
+            /* The collector is allocated before its FINISH_BAG choice. */
+            if (!g->cut || g->cut > p->run.depth)
+                return current;
+            Goal *finish = p->run.choices[g->cut - 1].resume;
+            if (!finish || finish->op != FINISH_BAG || finish->collector != g->collector)
+                return current;
+        }
+        count++;
+    }
+    bool protected = base.heap.live_bytes != 0;
+    size_t external = protected ? p->run.trailed - base.trail : p->run.vars.len + 1;
+    if (count + external > UINT32_MAX)
+        return current;
+    if (!protected)
+        arena_reset(p->saved, (ArenaMark){0});
+    ArenaMark saved = arena_mark(p->saved);
+    SavedGoal *goals = pl_raw(p->saved, count * sizeof(*goals));
+    size_t kept = base.trail;
+    if (protected) {
+        for (size_t i = base.trail; i < p->run.trailed; i++)
+            if (p->run.trail[i]->id <= base.serial)
+                p->run.trail[kept++] = p->run.trail[i];
+        external = kept - base.trail;
+    }
+    Term *roots = functor(p, "$roots", external + count);
+    if (protected) {
+        for (size_t i = 0; i < external; i++)
+            roots->args[i] = p->run.trail[base.trail + i]->ref;
+    } else {
+        roots->args[0] = p->run.projection ? p->run.projection : nil(p);
+        for (size_t i = 0; i < p->run.vars.len; i++)
+            roots->args[i + 1] = p->run.vars.items[i].var;
+    }
+    size_t pos = 0;
+    for (Goal *g = current; g; g = g->next) {
+        Term *t = g->term;
+        if (!t && (g->op == BOTH || g->op == IF || g->op == EITHER || g->op == ARITHMETIC ||
+                   pl_binary_term_op(g->op)))
+            t = pl_instance(p, g->compiled.code->term, g->compiled.slots);
+        roots->args[external + pos] = t ? t : nil(p);
+        goals[pos++] =
+            (SavedGoal){g->op, g->cut, g->handler, g->op == SAVE_SOLUTION ? g->collector : NULL};
+    }
+    CopyMode mode = protected || rebuild || p->clauses->older ? COMPACT : EVACUATE;
+    uint64_t borrowed = p->borrowed_epoch;
+    Term *copy = copy_graph(p, p->saved, roots, mode, base.serial);
+    p->run.trailed = kept;
+    pl_reset(p, base);
+    if (protected) {
+        roots = copy_graph(p, p->heap, copy, COMPACT, base.serial);
+        for (size_t i = 0; i < external; i++)
+            p->run.trail[base.trail + i]->ref = roots->args[i];
+        p->run.trailed = kept;
+    } else {
+        /* No choice, handler or collection points into either space.
+         * Continue in the destination and save future packets in the
+         * emptied source. The arenas themselves retain their identities. */
+        Arena *old = p->heap;
+        p->heap = p->saved;
+        p->saved = old;
+        roots = copy;
+        if (mode == EVACUATE)
+            p->borrowed_epoch = borrowed;
+        if (p->run.projection)
+            p->run.projection = roots->args[0];
+        for (size_t i = 0; i < p->run.vars.len; i++)
+            p->run.vars.items[i].var = roots->args[i + 1];
+    }
+    Goal *rest = NULL;
+    while (count) {
+        SavedGoal old = goals[--count];
+        rest = pl_goal(p, old.op, roots->args[external + count], rest, old.handler, old.cut);
+        if (old.collector)
+            rest->collector = old.collector;
+    }
+    if (protected)
+        arena_reset(p->saved, saved);
+    /* A rebuild under a short-lived choice may have reclaimed almost
+     * no heap. Leave the normal trigger armed for the next tail call. */
+    if (!rebuild || !protected)
+        p->collect_after = p->heap->live_bytes * 2 + (1u << 20);
+    if (rebuild)
+        pl_collect_clauses(p, base.epoch);
+    return rest;
+}
+
+bool pl_match_head(Pl *p, Clause *c, Term *call, Term ***slots) {
+    if (c->distinct_variables) {
+        if (!slots)
+            return true;
+        /* The caller owns the argument vector throughout the invocation.
+         * With no body-only variables it already is the whole frame. */
+        call = deref(call);
+        if (c->slots == call->arity)
+            *slots = call->args;
+        else {
+            *slots = pl_raw(p->heap, c->slots * sizeof(Term *));
+            memcpy(*slots, call->args, call->arity * sizeof(Term *));
+            for (unsigned i = call->arity; i < c->slots; i++)
+                (*slots)[i] = variable(p);
+        }
+        return true;
+    }
+    if (!c->slots) {
+        if (slots)
+            *slots = NULL;
+        /* The cursor already chose this predicate. Its constant head
+         * needs neither a frame nor a traversal of the common root. */
+        call = deref(call);
+        size_t before = p->run.trailed;
+        for (unsigned i = 0; i < call->arity; i++) {
+            if (!unify(p, call->args[i], c->head->args[i])) {
+                undo(p, before);
+                return false;
+            }
+        }
+        return true;
+    }
+    Activation frame = {pl_alloc(p->heap, c->slots * sizeof(Term *)), c->slots};
+    size_t before = p->run.trailed;
+    if (traverse(p, call, c->head, true, false, &frame)) {
+        undo(p, before);
+        return false;
+    }
+    if (slots) {
+        complete(p, &frame);
+        *slots = frame.slots;
+    }
+    return true;
+}
+
+/* Each activation has a fresh vector of variable cells. Constant subtrees
+ * live with the clause and are safe to share across every activation. */
+Term *pl_instance(Pl *p, Term *t, Term **slots) {
+    if (t->tag == VARIABLE) {
+        return slots[t->id];
+    }
+    if (!t->arity || t->id == PL_TEMPLATE_GROUND)
+        return t;
+    PlMap shared = {0};
+    Copy local[16], *todo = local;
+    size_t n = 1, cap = 16;
+    Term *result = NULL;
+    ArenaMark scratch;
+    todo[0] = (Copy){t, &result};
+    while (n) {
+        Copy work = todo[--n];
+        Term *node = work.from;
+        if (todo == local && !shared.cap &&
+            (node->id == PL_TEMPLATE_SHARED || n + node->arity > cap))
+            scratch = arena_mark(&p->scratch);
+        Entry *reuse = node->id == PL_TEMPLATE_SHARED ? entry(p, &shared, node, NULL) : NULL;
+        if (reuse && reuse->value) {
+            *work.to = reuse->value;
+            continue;
+        }
+        Term *out = cell(p->heap, FUNCTOR, node->arity);
+        if (reuse)
+            reuse->value = out;
+        out->name = node->name;
+        *work.to = out;
+        if (n + node->arity > cap) {
+            do {
+                cap *= 2;
+            } while (n + node->arity > cap);
+            Copy *more = pl_raw(&p->scratch, sizeof(Copy) * cap);
+            memcpy(more, todo, n * sizeof(*todo));
+            todo = more;
+        }
+        for (unsigned i = node->arity; i; i--) {
+            Term *child = node->args[i - 1];
+            if (child->tag == VARIABLE)
+                out->args[i - 1] = slots[child->id];
+            else if (!child->arity || child->id == PL_TEMPLATE_GROUND)
+                out->args[i - 1] = child;
+            else
+                todo[n++] = (Copy){child, &out->args[i - 1]};
+        }
+    }
+    if (todo != local || shared.len)
+        arena_reset(&p->scratch, scratch);
+    return result;
+}
+Term *pl_list(Pl *p, Term *const *items, size_t n) {
+    Term *list = nil(p);
+    while (n)
+        list = cons(p, items[--n], list);
+    return list;
+}
+Term *pl_indicator(Pl *p, Name name, unsigned n) {
+    return binary(p, "/", atom(p, name), integer(p, n));
+}
+static bool fault(Pl *p, Term *formal) {
+    if (!p->error)
+        p->error = binary(p, "error", formal,
+                          pl_indicator(p, p->context ? p->context : "$query", p->context_arity));
+    return false;
+}
+bool pl_error(Pl *p, Name what, Name reason, Term *item) {
+    Term *formal = item     ? binary(p, what, atom(p, reason), item)
+                   : reason ? unary(p, what, atom(p, reason))
+                            : atom(p, what);
+    return fault(p, formal);
+}
+bool pl_permission(Pl *p, Name operation, Name type, Term *t) {
+    Term *e = functor(p, "permission_error", 3);
+    e->args[0] = atom(p, operation);
+    e->args[1] = atom(p, type);
+    e->args[2] = t;
+    return fault(p, e);
+}
+bool pl_uninstantiation(Pl *p, Term *x) {
+    return fault(p, unary(p, "uninstantiation_error", x));
+}
+bool pl_instantiation(Pl *p) {
+    return pl_error(p, "instantiation_error", NULL, NULL);
+}
+bool pl_type(Pl *p, Name expected, Term *x) {
+    return x->tag == VARIABLE ? pl_instantiation(p) : pl_error(p, "type_error", expected, x);
+}
+bool pl_domain(Pl *p, Name expected, Term *x) {
+    return pl_error(p, "domain_error", expected, x);
+}

@@ -1620,6 +1620,8 @@ static bool bindings_value_collect_frame_ids(
                 if (next <= id_cap || next > SIZE_MAX / sizeof(*ids))
                     goto fail;
                 VarId *grown = cetta_malloc(next * sizeof(*grown));
+                if (!grown)
+                    goto fail;
                 memcpy(grown, ids, id_len * sizeof(*grown));
                 if (ids != inline_ids)
                     free(ids);
@@ -1637,6 +1639,8 @@ static bool bindings_value_collect_frame_ids(
                 if (capacity > SIZE_MAX / sizeof(*known_set))
                     goto fail;
                 VarId *grown = cetta_malloc(capacity * sizeof(*grown));
+                if (!grown)
+                    goto fail;
                 for (size_t slot = 0u; slot < capacity; slot++)
                     grown[slot] = VAR_ID_NONE;
                 size_t mask = capacity - 1u;
@@ -1672,6 +1676,8 @@ static bool bindings_value_collect_frame_ids(
             if (next > SIZE_MAX / sizeof(*items))
                 goto fail;
             Atom **grown = cetta_malloc(next * sizeof(*grown));
+            if (!grown)
+                goto fail;
             memcpy(grown, items, item_len * sizeof(*grown));
             if (items != inline_items)
                 free(items);
@@ -6361,12 +6367,18 @@ typedef struct BindingsEpochAccelerator {
  * under `id` in `memo` once its bound value's image is found. */
 typedef struct {
     Atom *atom;
-    Atom *draft;
-    BindingApplyMemo *memo;
-    VarId id;
-    BindingsApplyScope scope;
-    CettaExprIndex next;
-    uint32_t seen_len;
+    union {
+        struct {
+            Atom *draft;
+            BindingsApplyScope scope;
+            CettaExprIndex next;
+            uint32_t seen_len;
+        };
+        struct {
+            BindingApplyMemo *memo;
+            VarId id;
+        };
+    };
 } BindingsApplyFrame;
 
 enum { BINDINGS_APPLY_INLINE_FRAMES = 32u };
@@ -6378,11 +6390,11 @@ typedef struct {
     bool heap;
 } BindingsApplyFrames;
 
-static bool bindings_apply_frames_push(BindingsApplyFrames *frames,
-                                       BindingsApplyFrame frame) {
+static inline BindingsApplyFrame *bindings_apply_frames_push(
+        BindingsApplyFrames *frames) {
     if (frames->len == frames->cap) {
         if (frames->cap > UINT32_MAX / 2u)
-            return false;
+            return NULL;
         uint32_t cap = frames->cap * 2u;
         BindingsApplyFrame *grown =
             cetta_malloc(sizeof(*grown) * (size_t)cap);
@@ -6393,8 +6405,7 @@ static bool bindings_apply_frames_push(BindingsApplyFrames *frames,
         frames->cap = cap;
         frames->heap = true;
     }
-    frames->items[frames->len++] = frame;
-    return true;
+    return &frames->items[frames->len++];
 }
 
 typedef enum {
@@ -6568,6 +6579,11 @@ static inline Atom *bindings_apply_fold_impl(BindingsApplyFold *fold, Atom *atom
     BindingApplyGraph observed = {0};
     bool may_observe = !graph && !fold->rewrite_var && !fold->track_cycles;
     uint32_t expressions = 0u;
+    /* A materialized subterm with singleton support asks whether the
+     * same variable is bound at every enclosing constructor. The store
+     * is fixed for this hook-free walk. Reuse that positive fact only,
+     * never the image of a variable in a different lexical environment. */
+    VarId known_bound = VAR_ID_NONE;
     Atom *result;
     CettaKernelObserveScope *native=NULL;
     CettaKernelMode mode=match_kernel_requested();
@@ -6599,10 +6615,12 @@ static inline Atom *bindings_apply_fold_impl(BindingsApplyFold *fold, Atom *atom
             atom->kind == ATOM_EXPR) {
             if (!epoch_fold && scope.kind == BINDING_VALUE_MATERIALIZED) {
                 VarId support = atom_single_variable_id(atom);
-                if (!var_id_is_none(support) &&
-                    !bindings_lookup_context_id(fold->b, binding_value_from_atom(atom),
-                                                support).skeleton)
-                    result = atom;
+                if (!var_id_is_none(support) && !var_id_eq(support, known_bound)) {
+                    if (bindings_lookup_value_id(fold->b, support).skeleton)
+                        known_bound = support;
+                    else
+                        result = atom;
+                }
             } else if (epoch_fold && !scope.original_side &&
                        scope.resolve_outer &&
                        (!scope.fast || !scope.fast->exclusive)) {
@@ -6660,20 +6678,25 @@ static inline Atom *bindings_apply_fold_impl(BindingsApplyFold *fold, Atom *atom
                         goto failed;
                     fold->seen->ids[seen_len++] = id;
                 }
-                if (!bindings_apply_frames_push(
-                        &frames,
-                        (BindingsApplyFrame){.memo = memo, .id = id}))
+                BindingsApplyFrame *pending = bindings_apply_frames_push(&frames);
+                if (!pending)
                     goto failed;
+                pending->atom = NULL;
+                pending->memo = memo;
+                pending->id = id;
                 scope = bindings_apply_bound_scope(epoch_fold, &scope, bound);
                 atom = bound.skeleton;
                 continue;
             }
         } else if (native ? native_action==NO_A_EXPRESSION : !result && atom->kind==ATOM_EXPR) {
-            if (!bindings_apply_frames_push(
-                    &frames,
-                    (BindingsApplyFrame){
-                        .atom = atom, .scope = scope, .seen_len = seen_len}))
+            BindingsApplyFrame *pending = bindings_apply_frames_push(&frames);
+            if (!pending)
                 goto failed;
+            pending->atom = atom;
+            pending->draft = NULL;
+            pending->scope = scope;
+            pending->next = 0u;
+            pending->seen_len = seen_len;
             if (may_observe && ++expressions == BINDINGS_APPLY_GRAPH_AFTER)
                 graph = &observed;
         } else if (!result) {
@@ -9092,6 +9115,8 @@ static bool var_id_set_rehash(
     if (slot_cap > SIZE_MAX / sizeof(*set->slots))
         return false;
     VarId *slots = cetta_malloc(slot_cap * sizeof(*slots));
+    if (!slots)
+        return false;
     memset(slots, 0, slot_cap * sizeof(*slots));
     for (uint32_t index = 0u; index < set->len; index++) {
         if (!var_id_set_hash_insert(
@@ -9147,16 +9172,14 @@ static bool var_id_set_add(VarIdSet *set, VarId id) {
         if (next_cap < set->cap ||
             (size_t)next_cap > SIZE_MAX / sizeof(*set->items))
             return false;
-        if (set->items == set->inline_items) {
-            VarId *items = cetta_malloc(
-                sizeof(*items) * (size_t)next_cap);
-            memcpy(items, set->inline_items,
-                   sizeof(*items) * (size_t)set->len);
-            set->items = items;
-        } else {
-            set->items = cetta_realloc(
-                set->items, sizeof(*set->items) * (size_t)next_cap);
-        }
+        size_t bytes = sizeof(*set->items) * (size_t)next_cap;
+        bool local = set->items == set->inline_items;
+        VarId *items = local ? cetta_malloc(bytes) : cetta_realloc(set->items, bytes);
+        if (!items)
+            return false;
+        if (local)
+            memcpy(items, set->inline_items, sizeof(*items) * (size_t)set->len);
+        set->items = items;
         set->cap = next_cap;
     }
     set->items[set->len++] = id;
@@ -9203,16 +9226,14 @@ static bool rename_walk_stack_push(RenameWalkStack *stack,
             stack->cap * 2u > SIZE_MAX / sizeof(*stack->tasks))
             return false;
         size_t next_cap = stack->cap * 2u;
-        if (stack->tasks == stack->inline_tasks) {
-            RenameWalkTask *next = cetta_malloc(
-                sizeof(*next) * next_cap);
-            memcpy(next, stack->inline_tasks,
-                   sizeof(*next) * stack->len);
-            stack->tasks = next;
-        } else {
-            stack->tasks = cetta_realloc(
-                stack->tasks, sizeof(*stack->tasks) * next_cap);
-        }
+        size_t bytes = sizeof(*stack->tasks) * next_cap;
+        bool local = stack->tasks == stack->inline_tasks;
+        RenameWalkTask *next = local ? cetta_malloc(bytes) : cetta_realloc(stack->tasks, bytes);
+        if (!next)
+            return false;
+        if (local)
+            memcpy(next, stack->inline_tasks, sizeof(*next) * stack->len);
+        stack->tasks = next;
         stack->cap = next_cap;
     }
     stack->tasks[stack->len++] = task;
@@ -12609,6 +12630,8 @@ static bool bindings_loop_push(BindingsLoopStack *stack,
             return false;
         BindingsLoopFrame *next = cetta_malloc(
             sizeof(*stack->items) * next_cap);
+        if (!next)
+            return false;
         memcpy(next, stack->items, sizeof(*stack->items) * stack->len);
         if (stack->items != stack->inline_items) free(stack->items);
         stack->items = next;
@@ -12672,6 +12695,8 @@ bool bindings_has_loop(const Bindings *b) {
     Binding *logical = logical_count <= BINDINGS_TEMP_STACK_CAP
         ? logical_stack
         : cetta_malloc(logical_count * sizeof(*logical));
+    if (!logical)
+        return true;
     BindingsLogicalArray logical_array = {
         .items = logical,
         .len = 0u,
@@ -12688,6 +12713,11 @@ bool bindings_has_loop(const Bindings *b) {
     uint8_t *state = logical_count <= BINDINGS_SEEN_STACK_CAP
         ? state_stack
         : cetta_malloc(sizeof(uint8_t) * logical_count);
+    if (!state) {
+        if (logical != logical_stack)
+            free(logical);
+        return true;
+    }
     memset(state, 0, sizeof(uint8_t) * logical_count);
     BindingsLoopStack stack;
     stack.items = stack.inline_items;

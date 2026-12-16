@@ -1,0 +1,6 @@
+SRC += native/prolog/session.c native/prolog/reader.c native/prolog/term.c \
+       native/prolog/database.c native/prolog/clause_space.c native/prolog/selection.c \
+       native/prolog/machine.c native/prolog/continuation.c native/prolog/write.c \
+       native/prolog/builtins.c native/prolog/collection.c native/prolog/arithmetic.c \
+       native/prolog/structural.c native/prolog/term_ops.c native/prolog/text.c native/prolog/environment.c \
+       native/prolog/streams.c native/prolog/atoms.c native/prolog/library.c

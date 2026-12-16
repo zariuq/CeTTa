@@ -1,0 +1,384 @@
+/* Interpret a search for a proof of equality. A search can return a
+ * witness, request a step at either endpoint, or leave the question
+ * open. The order and composition of the trials are source terms. */
+#include "lean_operations.h"
+
+typedef struct {
+    LeanKernel *k;
+    LeanTerm context, a, b;
+    const LeanDecl *f, *h;
+    LeanProof left, right;
+    bool initial, similar;
+} Comparison;
+
+static LeanProof extend_path(LeanKernel *k, LeanProof path, LeanProof step) {
+    return path ? lean_trans(k, path, step) : step;
+}
+
+static LeanProof meet(LeanKernel *k, LeanProof l, LeanProof eq, LeanProof r) {
+    if (!eq) return 0;
+    eq = extend_path(k, l, eq);
+    return r ? lean_trans(k, eq, lean_symm(k, r)) : eq;
+}
+
+#define PROVE(why,g,a,b,...) lean_issue(k,(LeanStep){why,0,g,a,b,{__VA_ARGS__}})
+
+/* A repeated neutral application can be much deeper than the source.
+ * Peel the common function in a loop and record its argument conversions
+ * inside out. This also handles terms exposed one beta step at a time. */
+static LeanProof neutral_chain(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    typedef struct { LeanTerm a, b; LeanProof l, r; } Frame;
+    Frame *frames = NULL;
+    size_t size = 0, capacity = 0;
+    LeanTerm fn = first(k, a);
+    LeanProof common = lean_refl(k, g, fn);
+    while (common && a != b && tag(k, a) == L_APP && tag(k, b) == L_APP &&
+           first(k, a) == fn && first(k, b) == fn) {
+        LeanTerm x = second(k, a), y = second(k, b);
+        LeanProof l = lean_whnf(k, g, x), r = lean_whnf(k, g, y);
+        if (!l || !r || !lean_reserve(k, (void **)&frames, &capacity, size+1, sizeof(Frame))) {
+            free(frames);
+            return 0;
+        }
+        frames[size++] = (Frame){a, b, l, r};
+        a = result(k, l);
+        b = result(k, r);
+    }
+    LeanProof p = size ? lean_compare(k, g, a, b) : 0;
+    while (p && size) {
+        Frame frame = frames[--size];
+        p = lean_trans(k, frame.l, lean_trans(k, p, lean_symm(k, frame.r)));
+        if (p) p = PROVE(LE_APP, g, frame.a, frame.b, common, p);
+    }
+    free(frames);
+    return p;
+}
+
+static LeanProof structural(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    if (a == b) return lean_refl(k, g, a);
+    LeanTag op = tag(k, a);
+    if (op != tag(k, b)) return 0;
+    LeanTerm x = first(k, a), y = first(k, b);
+    switch (op) {
+    case L_CONST:
+        if (k->program.terms) return lean_derive(k, LP_CONST_EQ, g, a, b);
+        return x == y && lean_levels_eq(k, second(k, a), second(k, b))
+            ? PROVE(LE_CONST, g, a, b, 0) : 0;
+    case L_SORT:
+        if (k->program.terms) return lean_derive(k, LP_SORT_EQ, g, a, b);
+        return lean_level_eq(k, x, y) ? PROVE(LE_SORT, g, a, b, 0) : 0;
+    case L_APP: {
+        /* When two eliminators are stuck, compare the scrutinees
+         * before searching for equalities between their branches. */
+        uint32_t m, n;
+        LeanTerm ha = lean_spine(k, a, &m), hb = lean_spine(k, b, &n);
+        if (x == y && tag(k, ha) == L_VAR && !lean_lookup(k, g, index_of(k, first(k, ha)), true))
+            return neutral_chain(k, g, a, b);
+        if (m == n && ha == hb && tag(k, ha) == L_CONST) {
+            const LeanDecl *d = lean_find(k, first(k, ha));
+            if (d && d->kind == LD_REC && n == d->num_params+d->motives+d->minors+d->indices+1 &&
+                second(k, a) != second(k, b) && !lean_compare(k, g, second(k, a), second(k, b)))
+                return 0;
+        }
+        if (k->program.terms) return lean_derive(k, LP_APP_EQ, g, a, b);
+        LeanProof f = lean_compare(k, g, x, y);
+        if (!f) return 0;
+        LeanProof arg = lean_compare(k, g, second(k, a), second(k, b));
+        return arg ? PROVE(LE_APP, g, a, b, f, arg) : 0;
+    }
+    case L_PI: case L_LAM: {
+        if (k->program.terms) return lean_derive(k, op == L_PI ? LP_PI_EQ : LP_LAM_EQ, g, a, b);
+        LeanProof d = lean_compare(k, g, x, y);
+        if (!d) return 0;
+        LeanProof body = lean_compare(k, extend(k, g, x), body_of(k, a), body_of(k, b));
+        if (!body) return 0;
+        return PROVE(op == L_LAM ? LE_LAM : LE_PI, g, a, b, d, body);
+    }
+    case L_PROJ: {
+        if (k->program.terms) return lean_derive(k, LP_FIELD_EQ, g, a, b);
+        if (x != y || second(k, a) != second(k, b)) return 0;
+        LeanProof obj = lean_compare(k, g, third(k, a), third(k, b));
+        return obj ? PROVE(LE_PROJ, g, a, b, obj) : 0;
+    }
+    default: return 0;
+    }
+}
+
+LeanProof lean_proof_equality(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    if (k->program.terms) return lean_derive(k, LP_IRREL, g, a, b);
+    LeanProof p = lean_infer(k, g, a);
+    if (!p || tag(k, result(k, p)) == L_SORT) return 0;
+    LeanTerm type = result(k, p);
+    LeanProof prop = lean_expose(k, lean_infer(k, g, type), L_SORT);
+    if (!prop || !lean_level_eq(k, first(k, result(k, prop)), k->zero)) return 0;
+    if (result(k, prop) != k->prop)
+        prop = lean_cast(k, prop, lean_compare(k, g, result(k, prop), k->prop));
+    LeanProof q = lean_infer(k, g, b);
+    if (!q || !prop) return 0;
+    LeanProof eq = lean_compare(k, g, type, result(k, q));
+    return eq ? PROVE(LE_IRREL, g, a, b, p, q, eq, prop) : 0;
+}
+
+static LeanProof unfold(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (k->program.terms) return lean_derive(k, LP_DELTA, g, a, 0);
+    LeanTerm b = lean_unfold(k, a);
+    return b && b != a ? PROVE(LE_DELTA, g, a, b, 0) : 0;
+}
+
+static LeanProof expansion(LeanKernel *k, LeanTerm g, LeanTerm a, LeanQuestion q) {
+    if (k->program.terms) return lean_derive(k, q, g, a, 0);
+    if (q == LP_UNPACK) return lean_computation(k, LE_LITERAL, g, a, 0, 0);
+    LeanProof p = lean_expose(k, lean_infer(k, g, a), q == LP_ETA ? L_PI : L_NONE);
+    if (!p) return 0;
+    if (q == LP_STRUCT) return lean_computation(k, LE_STRUCT, g, a, p, 0);
+    LeanTerm body = app(k, lift(k, a, 1), var(k, 0));
+    return PROVE(LE_ETA, g, a, lam(k, domain(k, result(k, p)), body), p);
+}
+
+static bool definition(const LeanDecl *d) { return d && d->kind == LD_DEF; }
+static bool constructor(const LeanDecl *d) { return d && d->kind == LD_CTOR; }
+
+static LeanProof common(Comparison *s) {
+    LeanKernel *k = s->k;
+    if (!definition(s->f) || !definition(s->h)) return 0;
+    LeanProof l = unfold(k, s->context, s->a);
+    if (l && result(k, l) == s->b) return l;
+    LeanProof r = unfold(k, s->context, s->b);
+    if (r && result(k, r) == s->a) return lean_symm(k, r);
+    if (l && r && result(k, l) == result(k, r)) return lean_trans(k, l, lean_symm(k, r));
+    if (l && s->similar && s->f == s->h) {
+        const LeanDecl *d = lean_root_decl(k, result(k, l));
+        if (tag(k, result(k, l)) == L_PROJ || tag(k, result(k, r)) == L_PROJ ||
+            (d && d->kind == LD_REC)) s->similar = false;
+    }
+    return 0;
+}
+
+/* A projection need only compute its selected field. Stop this
+ * inexpensive receiver comparison before traversing constructor data. */
+static LeanProof same_receiver(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    if (tag(k, a) != L_PROJ || tag(k, b) != L_PROJ || first(k, a) != first(k, b) ||
+        second(k, a) != second(k, b)) return 0;
+    LeanTerm x = third(k, a), y = third(k, b);
+    LeanProof l = 0, r = 0;
+    while (lean_tick(k)) {
+        const LeanDecl *f = lean_root_decl(k, x), *h = lean_root_decl(k, y);
+        if (x == y || (f == h && definition(f) && tag(k, x) == L_APP)) {
+            LeanProof p = structural(k, g, x, y);
+            if (p) {
+                LeanProof obj = meet(k, l, p, r);
+                if (!obj) return 0;
+                return k->program.terms ? lean_procedure(k, LP_REBUILD, g, a, 0, obj, 0)
+                                        : PROVE(LE_PROJ, g, a, b, obj);
+            }
+        }
+        if (!definition(f) && !definition(h)) return 0;
+        if (definition(f) && (!definition(h) || f->height >= h->height)) {
+            l = extend_path(k, l, unfold(k, g, x));
+            if (!l) return 0;
+            x = result(k, l);
+        }
+        if (definition(h) && (!definition(f) || h->height >= f->height)) {
+            r = extend_path(k, r, unfold(k, g, y));
+            if (!r) return 0;
+            y = result(k, r);
+        }
+    }
+    return 0;
+}
+
+static LeanProof offset(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    if (!lean_is_addition(k, a)) return 0;
+    if (lean_arg(k, a, 1) != b && !(lean_is_addition(k, b) && first(k, a) != first(k, b))) {
+        const LeanDecl *h = lean_root_decl(k, b);
+        if (!h || h->name != k->nat_succ) return 0;
+    }
+    LeanProof p = lean_whnf(k, g, second(k, a));
+    if (!p) return 0;
+    return k->program.terms ? lean_procedure(k, LP_OFFSET, g, a, 0, p, 0)
+                            : lean_computation(k, LE_OFFSET, g, a, p, 0);
+}
+
+static bool ordinary(const LeanKernel *k, LeanTerm x) {
+    return tag(k, x) != L_PI && tag(k, x) != L_SORT;
+}
+
+static LeanProof expand(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b,
+                        unsigned method, const LeanDecl *h) {
+    LeanQuestion question;
+    switch (method) {
+    case EXPAND_STRING:
+        if (tag(k, a) != L_STRING || tag(k, b) == L_STRING) return 0;
+        question = LP_UNPACK;
+        break;
+    case EXPAND_NUMBER:
+        if (tag(k, a) != L_NAT || !constructor(h) || h->family != k->nat) return 0;
+        question = LP_UNPACK;
+        break;
+    default:
+        if (tag(k, a) == L_LAM || (tag(k, b) != L_LAM && !constructor(h))) return 0;
+        question = tag(k, b) == L_LAM ? LP_ETA : LP_STRUCT;
+        break;
+    }
+    LeanProof p = expansion(k, g, a, question);
+    if (!p) return 0;
+    LeanTerm v = result(k, p);
+    LeanProof q = method == EXPAND_STRING && first(k, v) != first(k, b)
+                ? lean_compare(k, g, v, b) : structural(k, g, v, b);
+    return lean_trans(k, p, q);
+}
+
+static LeanProof units(Comparison *s) {
+    LeanKernel *k = s->k;
+    LeanTerm g = s->context;
+    if (constructor(s->f) || constructor(s->h) ||
+        !ordinary(k, s->a) || !ordinary(k, s->b)) return 0;
+    LeanProof l = expansion(k, g, s->a, LP_STRUCT);
+    if (!l) return 0;
+    const LeanDecl *ctor = lean_root_decl(k, result(k, l));
+    if (!ctor || ctor->fields) return 0;
+    LeanProof r = expansion(k, g, s->b, LP_STRUCT);
+    if (!r || lean_root_decl(k, result(k, r)) != ctor) return 0;
+    return meet(k, l, lean_compare(k, g, result(k, l), result(k, r)), r);
+}
+
+static bool stuck(Comparison *s) {
+    LeanKernel *k = s->k;
+    LeanTerm g = s->context, x = s->a, y = s->b;
+    if (lean_clash(k, x, y)) return true;
+    if (lean_is_addition(k, x) && first(k, x) == first(k, y)) {
+        LeanTerm a = result(k, lean_whnf(k, g, second(k, x)));
+        LeanTerm b = result(k, lean_whnf(k, g, second(k, y)));
+        if (tag(k, a) == L_NAT && tag(k, b) == L_NAT && a != b) return true;
+    }
+    return lean_blocked_case(k, g, s->f, x, s->h, y) || lean_blocked_case(k, g, s->h, y, s->f, x);
+}
+
+static uint32_t operation(Comparison *s, unsigned op, LeanTerm u, LeanTerm v) {
+    LeanKernel *k = s->k;
+    LeanTerm g = s->context;
+    if (k->status) return 0;
+    const LeanDecl *f = s->a == u ? s->f : s->h, *h = s->b == v ? s->h : s->f;
+    switch (op) {
+    case IDENTICAL: return u == v ? lean_refl(k, g, u) : 0;
+    case COMMON_DEF: return common(s);
+    case OBSERVE:
+        if (s->initial && tag(k, u) == L_APP &&
+            (tag(k, v) == L_NAT || (tag(k, v) == L_CONST && h && h->family == k->boolean)))
+            return lean_observation(k, g, u, v);
+        return 0;
+    case REDUCE_OFFSET: return offset(k, g, u, v);
+    case SAME_RECEIVER: return same_receiver(k, g, u, v);
+    case SIMILAR: return s->similar;
+    case DISSIMILAR: return !s->similar;
+    case CONGRUENT: return lean_clash(k, u, v) ? 0 : structural(k, g, u, v);
+    case PROOF_CANDIDATE: return s->initial && ordinary(k, u) && ordinary(k, v);
+    case PROOF_EQUALITY: return lean_proof_equality(k, g, u, v);
+    case INCOMPATIBLE: return stuck(s);
+    case PREFERRED: return lean_preferred(k, f, u, h, v) ? lean_head_step(k, g, u, true, NULL) : 0;
+    case EXPAND_STRING: case EXPAND_NUMBER: case EXPAND_ETA: return expand(k, g, u, v, op, h);
+    case UNIT_EQUALITY: return units(s);
+    default: return lean_fail(k, LEAN_FAULT, "conversion trial");
+    }
+}
+
+static uint32_t trial(Comparison *s, TcTerm term) {
+    LeanKernel *k = s->k;
+    const CettaProofProgram *p = &k->program;
+    if (k->status) return 0;
+    unsigned op = proof_op(p, term);
+    if (op == X) return s->a;
+    if (op == Y) return s->b;
+    uint32_t u = trial(s, proof_arg(p, term, 0));
+    if (op == FIRST) return u ? u : trial(s, proof_arg(p, term, 1));
+    if (!u) return 0;
+    if (op == GIVEN) return trial(s, proof_arg(p, term, 1));
+    if (op == REVERSE) return lean_symm(k, u);
+    if (op == PRINCIPAL) return lean_head_step(k, s->context, u, false, NULL);
+    uint32_t v = trial(s, proof_arg(p, term, 1));
+    if (!v) return 0;
+    return operation(s, op, u, v);
+}
+
+typedef enum { OPEN, PROVED, MOVE, STOP } Answer;
+
+static Answer ask(Comparison *s, TcTerm term) {
+    const CettaProofProgram *p = &s->k->program;
+    TcTerm first = proof_arg(p, term, 0);
+    switch (proof_op(p, term)) {
+    case EARLIER: {
+        Answer a = ask(s, first);
+        return a == OPEN ? ask(s, proof_arg(p, term, 1)) : a;
+    }
+    case SOLVE:
+        s->left = trial(s, first);
+        return s->left ? PROVED : OPEN;
+    case ADVANCE:
+        s->left = trial(s, first);
+        s->right = trial(s, proof_arg(p, term, 1));
+        return s->left || s->right ? MOVE : OPEN;
+    case STUCK: return trial(s, first) ? STOP : OPEN;
+    default: lean_fail(s->k, LEAN_FAULT, "conversion search"); return STOP;
+    }
+}
+
+/* The native strategy calls the same operations directly. The
+ * authored strategies can choose a different order with Earlier. */
+static Answer direct(Comparison *s) {
+    LeanKernel *k = s->k;
+    LeanTerm g = s->context, a = s->a, b = s->b;
+    LeanProof p = a == b ? lean_refl(k, g, a) : common(s);
+    if (!p && s->initial) p = operation(s, OBSERVE, a, b);
+    if (!p && s->initial) p = lean_symm(k, operation(s, OBSERVE, b, a));
+    if (!p) {
+        s->left = offset(k, g, a, b);
+        s->right = offset(k, g, b, a);
+        if (s->left || s->right) return MOVE;
+        p = same_receiver(k, g, a, b);
+    }
+    if (!p && s->similar) p = operation(s, CONGRUENT, a, b);
+    if (!p && operation(s, PROOF_CANDIDATE, a, b)) p = lean_proof_equality(k, g, a, b);
+    if (!p && stuck(s)) return STOP;
+    if (!p) p = expand(k, g, a, b, EXPAND_STRING, s->h);
+    if (!p) p = lean_symm(k, expand(k, g, b, a, EXPAND_STRING, s->f));
+    if (!p) {
+        s->left = lean_head_step(k, g, a, false, NULL);
+        s->right = lean_head_step(k, g, b, false, NULL);
+        if (s->left || s->right) return MOVE;
+        s->left = operation(s, PREFERRED, a, b);
+        s->right = operation(s, PREFERRED, b, a);
+        if (s->left || s->right) return MOVE;
+        if (!s->similar) p = operation(s, CONGRUENT, a, b);
+    }
+    if (!p) p = expand(k, g, a, b, EXPAND_ETA, s->h);
+    if (!p) p = lean_symm(k, expand(k, g, b, a, EXPAND_ETA, s->f));
+    if (!p) p = units(s);
+    if (!p) p = expand(k, g, a, b, EXPAND_NUMBER, s->h);
+    if (!p) p = lean_symm(k, expand(k, g, b, a, EXPAND_NUMBER, s->f));
+    s->left = p;
+    return p ? PROVED : OPEN;
+}
+
+LeanProof lean_conversion(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    LeanProof l = 0, r = 0;
+    while (lean_tick(k)) {
+        const LeanDecl *f = lean_root_decl(k, a), *h = lean_root_decl(k, b);
+        bool alike = tag(k, a) == tag(k, b) && tag(k, a) != L_PROJ && (tag(k, a) != L_APP ||
+                     (f && f == h && f->kind != LD_REC) || first(k, a) == first(k, b));
+        Comparison s = {k, g, a, b, f, h, 0, 0, !l && !r, alike};
+        Answer answer = k->program.terms ? ask(&s, k->program.answers[LP_DEF_EQ]) : direct(&s);
+        if (answer == PROVED) return meet(k, l, s.left, r);
+        if (answer != MOVE || k->status) break;
+        if (s.left) {
+            l = extend_path(k, l, s.left);
+            if (!l) break;
+            a = result(k, l);
+        }
+        if (s.right) {
+            r = extend_path(k, r, s.right);
+            if (!r) break;
+            b = result(k, r);
+        }
+    }
+    return 0;
+}

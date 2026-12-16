@@ -2050,6 +2050,14 @@ fail:
 /* The ten primitive rules                                                   */
 /* ------------------------------------------------------------------------ */
 
+typedef enum {
+    HR_REFL, HR_TRANS, HR_MK_COMB, HR_ABS, HR_BETA, HR_ASSUME, HR_EQ_MP,
+    HR_DEDUCT_ANTISYM_RULE, HR_INST, HR_INST_TYPE, HR_COUNT
+} HolInference;
+
+static HolThm *hol_derive(HolKernel *, HolInference, HolTerm *, HolThm *, HolThm *,
+                          const void *, size_t);
+
 #define HOL_DISPATCH_THM(opname, ck_call, nat_call)                                    \
     do {                                                                               \
         if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE) return nat_call;                \
@@ -2086,6 +2094,8 @@ static HolThm *hk_REFL_native(HolKernel *k, HolTerm *tm) {
 }
 
 HolThm *hk_REFL(HolKernel *k, HolTerm *tm) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_REFL, tm, NULL, NULL, NULL, 0);
     HOL_DISPATCH_THM("REFL", hol_ck_REFL(ck, k, tm), hk_REFL_native(k, tm));
 }
 
@@ -2135,6 +2145,8 @@ static HolThm *hk_TRANS_native(HolKernel *k, HolThm *a, HolThm *b) {
 }
 
 HolThm *hk_TRANS(HolKernel *k, HolThm *a, HolThm *b) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_TRANS, NULL, a, b, NULL, 0);
     HOL_DISPATCH_THM("TRANS", hol_ck_TRANS(ck, k, a, b), hk_TRANS_native(k, a, b));
 }
 
@@ -2166,6 +2178,8 @@ static HolThm *hk_MK_COMB_native(HolKernel *k, HolThm *a, HolThm *b) {
 }
 
 HolThm *hk_MK_COMB(HolKernel *k, HolThm *a, HolThm *b) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_MK_COMB, NULL, a, b, NULL, 0);
     HOL_DISPATCH_THM("MK_COMB", hol_ck_MK_COMB(ck, k, a, b), hk_MK_COMB_native(k, a, b));
 }
 
@@ -2194,6 +2208,8 @@ static HolThm *hk_ABS_native(HolKernel *k, HolTerm *v, HolThm *th) {
 }
 
 HolThm *hk_ABS(HolKernel *k, HolTerm *v, HolThm *th) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_ABS, v, th, NULL, NULL, 0);
     HOL_DISPATCH_THM("ABS", hol_ck_ABS(ck, k, v, th), hk_ABS_native(k, v, th));
 }
 
@@ -2212,6 +2228,8 @@ static HolThm *hk_BETA_native(HolKernel *k, HolTerm *tm) {
 }
 
 HolThm *hk_BETA(HolKernel *k, HolTerm *tm) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_BETA, tm, NULL, NULL, NULL, 0);
     HOL_DISPATCH_THM("BETA", hol_ck_BETA(ck, k, tm), hk_BETA_native(k, tm));
 }
 
@@ -2224,6 +2242,8 @@ static HolThm *hk_ASSUME_native(HolKernel *k, HolTerm *tm) {
 }
 
 HolThm *hk_ASSUME(HolKernel *k, HolTerm *tm) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_ASSUME, tm, NULL, NULL, NULL, 0);
     HOL_DISPATCH_THM("ASSUME", hol_ck_ASSUME(ck, k, tm), hk_ASSUME_native(k, tm));
 }
 
@@ -2243,6 +2263,8 @@ static HolThm *hk_EQ_MP_native(HolKernel *k, HolThm *a, HolThm *b) {
 }
 
 HolThm *hk_EQ_MP(HolKernel *k, HolThm *a, HolThm *b) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_EQ_MP, NULL, a, b, NULL, 0);
     HOL_DISPATCH_THM("EQ_MP", hol_ck_EQ_MP(ck, k, a, b), hk_EQ_MP_native(k, a, b));
 }
 
@@ -2277,6 +2299,8 @@ out:
 }
 
 HolThm *hk_DEDUCT_ANTISYM_RULE(HolKernel *k, HolThm *a, HolThm *b) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_DEDUCT_ANTISYM_RULE, NULL, a, b, NULL, 0);
     HOL_DISPATCH_THM("DEDUCT_ANTISYM_RULE",
                      hol_ck_DEDUCT_ANTISYM_RULE(ck, k, a, b),
                      hk_DEDUCT_ANTISYM_RULE_native(k, a, b));
@@ -2310,6 +2334,8 @@ static HolThm *hk_INST_TYPE_native(HolKernel *k, const HolTyPair *p, size_t n, H
 }
 
 HolThm *hk_INST_TYPE(HolKernel *k, const HolTyPair *p, size_t n, HolThm *th) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_INST_TYPE, NULL, th, NULL, p, n);
     HOL_DISPATCH_THM("INST_TYPE",
                      hol_ck_INST_TYPE(ck, k, p, n, th),
                      hk_INST_TYPE_native(k, p, n, th));
@@ -2346,8 +2372,12 @@ static HolThm *hk_INST_native(HolKernel *k, const HolTmPair *p, size_t n, HolThm
 }
 
 HolThm *hk_INST(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th) {
+    if (k->procedure || k->compare_proofs)
+        return hol_derive(k, HR_INST, NULL, th, NULL, p, n);
     HOL_DISPATCH_THM("INST",
                      hol_ck_INST(ck, k, p, n, th),
                      hk_INST_native(k, p, n, th));
 }
 #undef HOL_DISPATCH_THM
+
+#include "hol_program.inc"

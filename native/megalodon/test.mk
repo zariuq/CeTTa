@@ -57,6 +57,7 @@ MEGALODON_ABY_DEPS = $(MEGALODON_ABY_NAMES) \
 	native/rule_module/rc_kernel_instance.inc \
 	$(wildcard native/rule_components/*.h)
 MEGALODON_HEADERS = $(wildcard native/megalodon/*.h) native/rule_module/rc_hole_ledger.h \
+	native/megalodon/mg_infer.inc native/megalodon/mg_prove.inc src/proof_program.h \
 	native/rule_components/rc_tcalc_binder.h native/rule_components/rc_tcalc_strategy.h \
 	native/rule_components/rc_tcalc_strategy_projection.h native/ranked_comparison_provider_v1.h
 MEGALODON_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread
@@ -173,9 +174,9 @@ $(MG_SEXPRINFO): tests/megalodon/mg_sexprinfo.c $(MEGALODON_KERNEL_SRC) $(MEGALO
 
 # mg-check: the verdict of the native kernel on a document (what is verified,
 # under which of the document's axioms).
-$(MG_CHECK): tests/megalodon/mg_check.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) \
+$(MG_CHECK): tests/megalodon/mg_check.c native/megalodon/mg_cli.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) \
 		$(MEGALODON_COMPILED_KERNEL_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
-	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
+	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -I. -Inative/megalodon $< native/megalodon/mg_cli.c $(MEGALODON_KERNEL_SRC) -o $@
 
 # Compare the native ABY operations with their authored rules on both verdict
 # fixtures. The instrumentation belongs to the ABY instance in this executable.
@@ -184,9 +185,9 @@ MG_ABY_CHECKED = $(MEGALODON_TEST_DIR)/mg-check-aby-native
 $(MG_ABY_CHECKED_OBJ): $(MEGALODON_ABY_SRC) $(MEGALODON_ABY_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -DRC_CHECK_NATIVE -I. -Inative/megalodon -c $< -o $@
 
-$(MG_ABY_CHECKED): tests/megalodon/mg_check.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) \
+$(MG_ABY_CHECKED): tests/megalodon/mg_check.c native/megalodon/mg_cli.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) \
 		$(MEGALODON_COMPILED_KERNEL_DEPS) $(MG_ABY_CHECKED_OBJ) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
-	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -I. -Inative/megalodon $< \
+	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -I. -Inative/megalodon $< native/megalodon/mg_cli.c \
 		$(filter-out $(MEGALODON_ABY_SRC),$(MEGALODON_KERNEL_SRC)) $(MG_ABY_CHECKED_OBJ) -o $@
 
 .PHONY: test-megalodon-aby-native

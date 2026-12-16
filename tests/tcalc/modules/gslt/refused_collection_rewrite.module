@@ -1,0 +1,13 @@
+Module Ambiguous {
+  Theory Choice() {
+    Types { P; D; }
+    Terms {
+      A . |- "a" : P;
+      B . |- "b" : P;
+      Par . xs:HashBag(P) |- "{" xs sep("|") "}" : P;
+      Store . xs:HashBag(P) |- "store" xs : D;
+    }
+    Rewrites { Move . |- {"A"()} ~> {"B"()}; }
+  }
+  theory Choice()
+}

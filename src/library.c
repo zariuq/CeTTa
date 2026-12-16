@@ -666,8 +666,13 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
             : NULL;
     if (language_id == CETTA_LANGUAGE_PETTA && !ctx->petta_token_space_clause_registry)
         return false;
-    ctx->lib_prolog = cetta_lib_prolog_runtime_new();
-    if (!ctx->lib_prolog) return false;
+    /* Without a foreign interface this capability belongs only to PeTTa
+     * predicate imports. Explicit native databases have their own owners. */
+    ctx->lib_prolog = NULL;
+    if (language_id == CETTA_LANGUAGE_PETTA || CETTA_BUILD_WITH_LIB_PROLOG) {
+        ctx->lib_prolog = cetta_lib_prolog_runtime_new();
+        if (!ctx->lib_prolog) return false;
+    }
     if (ctx->lib_prolog && ctx->working_dir[0] != '\0') {
         if (!cetta_lib_prolog_runtime_set_working_dir(ctx->lib_prolog, ctx->working_dir))
             return false;
@@ -8871,7 +8876,7 @@ static bool cetta_library_petta_execute_listed_document_ids(
                 ctx, work_space, eval_arena, persistent_arena, registry,
                 atom_ids[index + 1]);
             cetta_petta_prepare_document_forms(
-                work_space->native.universe, atom_ids + index, 2);
+                work_space, work_space->native.universe, atom_ids + index, 2);
             /* A directive's answer list claims there are no further
              * answers, so it is observed with a completion tracker.  An
              * incomplete observation is a failure of the document, never a
@@ -9036,7 +9041,7 @@ static bool cetta_library_petta_execute_listed_document_ids(
                 atom_ids[block_index]);
         }
         cetta_petta_prepare_document_forms(
-            work_space->native.universe, atom_ids + index,
+            work_space, work_space->native.universe, atom_ids + index,
             block_end - index);
         PettaDeclarationBlock *block = NULL;
         if (ctx->petta_program) {
@@ -12292,8 +12297,6 @@ bool cetta_library_petta_git_import(CettaLibraryContext *ctx,
                 eval_arena, "git-import! base path unavailable");
             return false;
         }
-        printf("What %s\n", base_directory);
-        fflush(stdout);
         if (!ensure_directory_path(base_candidate)) {
             *error_out = atom_symbol(
                 eval_arena, "git-import! cannot create base directory");

@@ -1,0 +1,977 @@
+Native Prolog
+=============
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 cetta
+    ./cetta --lang prolog --profile iso tests/prolog/ancestor.pl
+    ./cetta --lang prolog --query 'ancestor(alice,X).' tests/prolog/ancestor.pl
+    ./cetta --lang prolog --repl tests/prolog/ancestor.pl
+    ./cetta --lang prolog --profile iso-strict --query 'ancestor(alice,X).' tests/prolog/ancestor.pl
+
+The profile is iso by default. Omit --lang and CeTTa retains its existing
+PeTTa default. ENABLE_LIB_PROLOG controls the optional SWI interface used by
+the MeTTa libraries. Both builds execute Prolog source in CeTTa itself.
+
+Both profiles use the same search machine. Use --profile iso-strict to
+check a portable source file. The default accepts common conveniences.
+
+    input                                 iso        iso-strict
+    :- dynamic([p/1,q/1]).                yes        yes
+    :- op(300,fx,[foo,bar]).              yes        yes
+    :- dynamic p/1.                       yes        no
+    :- assertz(p(a)).                     yes        no
+    :- initialization(assertz(p(a))).     yes        yes
+    p(1). q. p(2).                        yes        no
+    :- discontiguous(p/1). p(1). q. p(2). yes        yes
+    char_code('\x3bb\',955).              yes        yes
+    char_code('\u03bb',955).              yes        no
+
+The default profile also accepts prefix declarations for multifile,
+discontiguous and initialization, exponents without a decimal point
+(as in 1e2), operator atoms as direct operands, and the escapes \U, \s,
+\d and \e. The strict profile checks operator operands and limits source
+directives to the nine listed below. Parentheses make an operator atom
+usable as an operand in either mode, as in X = (+).
+
+In an iso file, ?- Goal. executes a query and end_of_file. stops loading.
+In an iso-strict file these are ordinary clauses for ('?-')/1 and
+end_of_file/0. At the interactive prompt both profiles accept ?- Goal.
+and exit on end_of_file.
+
+In current_op/3, iso-strict checks the operator priority and specifier
+domains directly (8.14.4.3). The priority range is 1 through 1200. In
+iso, the value zero finds no current operator, and a noninteger priority
+or nonatom specifier produces a type error. Both profiles accept priority
+zero in op/3 to remove an operator.
+
+For at_end_of_stream/1 on an output stream, iso reports an input
+permission error. The strict profile tests the end_of_stream property,
+which has the value 'not' for an output stream, so the goal fails. For a closed
+stream handle, stream_property/2 raises an existence error in iso.
+In iso-strict the handle has no current property and the goal fails.
+An attempt to read that handle raises an existence error in both.
+
+When a permission error identifies a target stream, an explicit handle
+or alias appears as supplied. For operations without a stream argument,
+iso reports the current handle. The strict profile uses the atoms
+current_input_stream and current_output_stream (7.10.2.5).
+
+The file is a sequence of period-terminated sentences. A file alone loads
+the clauses and runs its directives. Use -e for inline source. Place options
+before a filename. A query is one terminated goal. In the example above,
+answers for X are bob, david, carol in that order. Batch output shows each
+answer followed by a semicolon, then false. on exhaustion. An interactive
+terminal accepts a semicolon for another answer or a return to leave that
+query. A piped REPL enumerates answers. halt. and end_of_file. exit.
+
+Status 0 indicates successful loading or at least one answer, 1 indicates
+a failed query, 2 reports a load error or uncaught exception, and 3 reports
+pending work under --fuel. halt/1 supplies its own status. A finite budget
+counts dispatch transitions. A single built-in may do substantial work.
+The process releases its session on exit. Use the cursor API to resume.
+
+For structured calls, make bench-prolog-atoms compares a common term
+domain with separate domains. It times loading, first lookup including
+index preparation, varying nested keys and enumeration of all answers.
+Each run checks the result order and the sum of the retrieved keys.
+
+Native Prolog from MeTTa
+------------------------
+
+Import lib_prolog to create a database in the current CeTTa term domain.
+The following example works with HE and PeTTa, including builds with
+ENABLE_LIB_PROLOG=0.
+
+    !(import! &self lib_prolog)
+    !(let* (($db (prolog:open))
+            ($a (prolog:assertz $db (quote (parent alice bob))))
+            ($b (prolog:assertz $db (quote (parent alice david))))
+            ($r (prolog:assertz $db (quote (:- (child $y) (parent alice $y))))))
+       (prolog:query $db (quote (child $x)) (quote $x)))
+
+The ordered result is (bob david). A query with no answers returns ().
+A compound such as (pair $x $x) keeps both occurrences of the same
+variable. Goal and projection are data. For example, unifying X with
+(+ 1 2) gives the compound, while using is/2 gives the number 3.
+
+    (prolog:open)                  New native database
+    (prolog:asserta DB CLAUSE)     Prepend a fact or rule and return a reference
+    (prolog:assertz DB CLAUSE)     Append a fact or rule and return a reference
+    (prolog:erase DB REF)          Erase that occurrence if still present
+    (prolog:clauses DB)            Ordered Space snapshot of public clauses
+    (prolog:query DB GOAL VALUE)   Collect every projection
+    (prolog:begin DB GOAL VALUE)   Open one cursor
+    (prolog:next DB FUEL)          Advance the cursor
+    (prolog:cancel DB)             Discard the cursor and keep the database
+    (prolog:close DB)              Close the database and invalidate its aliases
+
+A begin while a cursor is active reports (prolog:error busy). Use
+nonnegative integer fuel. Zero leaves an open cursor pending. Replies
+are prolog:pending, (prolog:answer VALUE), prolog:done,
+(prolog:raised EXCEPTION) or (prolog:halt STATUS). Advance a cursor only
+from its owning session, serializing calls and edits. Effects already
+performed survive cancellation. Use begin and next for unbounded searches.
+
+A snapshot contains one (:- HEAD BODY) per occurrence. Facts have body
+true. For example, (match $snapshot (:- (parent alice $x) true) $x)
+reads each matching child. Edits to this independent Space do not
+write through to the database. A database handle grants query and
+mutation rights. A snapshot grants only the data it captures. Printed
+and reconstructed handles have no authority. See tests/prolog/shared_space.metta.
+
+The two-argument (prolog:query GOAL VALUE) and (prolog:available?)
+still refer to the optional foreign interface. A native database never
+selects that interface, including after an unknown call or exception.
+
+PeTTa predicate imports
+-----------------------
+
+With ENABLE_LIB_PROLOG=0 the extended PeTTa profile or an explicit
+import of lib_import enables a native predicate session. Without either
+opt-in, unrecognized foreign forms keep their ordinary data behavior.
+A build with ENABLE_LIB_PROLOG=1 retains the existing SWI adapter for
+these PeTTa predicates. Databases created by prolog:open are native
+in either build and are independent of this implicit PeTTa session.
+
+    !(import! &self (library lib_import))
+    !(import_prolog_functions_from_file "tests/petta/libpl_call_plan_fixture.pl"
+                                        (libpl_opaque_head))
+    !(libpl_opaque_head (a b))
+
+The last expression returns a. Predicate values represent compounds.
+Ordinary PeTTa sequences represent lists. An imported function supplies
+the last argument of its predicate as the result. Variables shared
+across the call keep their identity. Use callPredicate for a goal with
+explicit argument positions.
+
+The native provider handles source files in the native reader's syntax,
+assertions, retraction, references, cycle tests, basic file and list
+operations and a subset of library(heaps). The provider uses CeTTa's
+term graph matcher for =@=/2 and \=@=/2. One variable renaming must
+work across the entire pair of terms, including any cycles. For example,
+k(A,B) =@= k(B,A) succeeds and k(A,A) =@= k(B,C) fails with fresh A, B
+and C. Neither test binds its arguments.
+
+Imported source uses CeTTa
+string values for double quotes by default. Strings remain distinct
+from atoms through unification, copying, database storage and exception
+handling. ISO profiles retain their double_quotes settings. The provider
+supports atom_to_term/3, string_length/2, sub_string/5, split_string/4
+and the joining mode of atomic_list_concat/3 on finite text. An imported
+clause reference has the shape (PettaClauseRef Runtime Slot Generation).
+Its original slot carries ownership, so constructing the numbers alone
+does not authorize erasure. The heap operations share
+CeTTa's persistent priority queue. Named CeTTa spaces already handled
+by the evaluator keep their own authority. This provider does not load
+QLF files, implement a general SWI module system or provide the full
+SWI standard library. The probe prolog:available? still describes
+foreign SWI availability.
+
+The provider can resolve both evaluated paths and quoted library
+descriptors through CeTTa's library roots. A quoted consult of
+(library lib_datetime.pl) runs the Prolog definitions in that file.
+The following operations support those definitions and other imports.
+
+* get_time/1 and stamp_date_time/3 use the host clock and civil calendar.
+  format_time/3 formats into atom/1 or string/1 with the native formatter.
+  The UTC offset in a date/9 is in seconds west of Greenwich.
+* read_file_to_string/3 reads UTF-8 with an empty options list. On Linux,
+  building with the PCRE2 header enables on-demand loading of the 8-bit
+  PCRE2 library for re_replace/4. The implemented options are g, i, m, s
+  and x. A missing library leaves the import unresolved.
+* The heaps library uses the same pairing heap for insertions, removal
+  and min_of_heap/3. Inspecting the minimum leaves all entries in place.
+* Native imports from filesex, random and process provide
+  make_directory_path/1, random_between/3 and process_id/1 respectively.
+  Loading process does not provide process_create/3. Other operations
+  include append/3, memberchk/2, intersection/3 and forall/2.
+
+These are selected modes of the SWI interfaces. The ISO interpreter
+does not install these library predicates.
+
+Execution and embedding
+-----------------------
+
+native/prolog/prolog.h exposes an opaque session. Pass the three host
+streams and CETTA_PROFILE_PROLOG_ISO or CETTA_PROFILE_PROLOG_ISO_STRICT
+to cetta_prolog_new. The profile belongs to that session, including calls
+to read_term and subsequent file loads. Load a file with
+cetta_prolog_load(session, path, NULL), or supply source bytes as the third
+argument. The optional path supplies an origin for inline source. Start
+a query using cetta_prolog_query and advance it with cetta_prolog_next.
+A budget of zero makes no progress, a negative budget runs without a limit.
+PL_PENDING retains work, PL_ANSWER retains the solution until the next
+advance, PL_DONE signals exhaustion, PL_EXCEPTION and PL_HALT are distinct
+terminal results. Close the cursor before replacing it. Close discards
+choices and temporary bindings. Flags, operators, streams and database
+updates belong to the session. Free the session when finished.
+
+native/prolog/continuation.h exposes cetta_prolog_machine. A scheduler
+can move the query into a CettaOwnedContinuation, queue it, then restore
+it once in the originating session. Capture keeps the query arenas and
+generations reserved. While suspended, next reports PL_PENDING and
+another query cannot start. A different session cannot consume the
+continuation. Dropping it cancels the cursor. Closing a cursor or freeing
+a session invalidates outstanding handles. Effects already performed
+remain in force. The MeTTa begin/next interface uses this protocol.
+
+cetta_prolog_new_in_domain retains an existing CettaTermDomain.
+cetta_prolog_term_domain lends the session's domain. Database and flag
+state are separate even between sessions sharing a domain. A standalone
+session owns a domain created with CeTTa's default collection policy.
+
+cetta_prolog_clauses returns an owned snapshot. PL_PUBLIC_CLAUSES selects
+the dynamic predicates. PL_PROGRAM_CLAUSES is for a host inspecting
+the whole program. cetta_prolog_clause_space lends its ordered Space.
+cetta_prolog_clause_ref identifies a specific occurrence. Call
+cetta_prolog_clause_instance for an independently scoped instance of a
+template in the active domain. Release with cetta_prolog_clauses_free.
+Snapshots retain their domain and may outlive the session. Between
+cursor advances, cetta_prolog_assert_atom and cetta_prolog_erase edit the
+live database without replacing the open query.
+
+For a structured call in the same term domain, the query and answer
+template enter one activation. Source and structured calls probe the
+same ordered lists of candidate occurrences. A ground key can select
+an entire nested argument. The cursor merges the narrowest list with its
+wildcards. No other predicate needs to be materialized. An open fact
+pattern with no selective key can use a compiled decision over its
+predicate's Space. A call such as pair(X,X) still has to verify that both
+positions agree. Repeated answers use the same search checkpoint.
+The Prolog comparison distinguishes 1 from 1.0 and equates the two
+signs of floating zero, even when the caller uses another equality.
+The first positive-fuel advance fixes the revision. Each open fact
+uses a fresh activation. When a closed fact answers a query with one
+variable as its projection, the matcher can return the image directly.
+A retry drops the preceding image. In row(X,X,k) the second occurrence
+must agree with the first, even if a posting selected the row.
+Structured =/2 and unify_with_occurs_check/2
+use the same symmetric unifier. A cycle created by =/2 is closed into
+a sealed graph whose remaining variables are parameters. The bindings
+themselves stay acyclic. The checked operation refuses a new cycle.
+For a rule with a distinct variable in each position, the compiled body
+takes its arguments directly from the caller. Any additional variables
+are fresh. A structural head reads the caller's constructors and fills
+its slots at the first occurrence of each variable. In p(f(X),X), matching
+p(f(a),a) supplies X from the first argument and verifies the second.
+Matching p(f(a),b) fails. A missing subtree is constructed from the same
+slots. Repeated variables and cyclic arguments use the shared unifier.
+A straight-line sequence of activations draws distinct slots from one
+CeTTa frame identity. Retry closes that allocation sequence. Surviving
+terms retain their own references to the identity.
+Nested calls in these rules share the same search context. Each new call
+opens its own cursor on entry. Backtracking restores bindings and the
+activation frame together. For example, in
+two(A,X) :- edge(A,B), edge(B,X). each matching closed fact can supply
+the local B directly. A retry replaces B after undoing the previous
+branch. If the cursor reaches an open fact or a rule, the machine
+gives B a fresh identity before trying that clause. Repeated outputs
+such as edge(B,B) need the unifier from the start.
+
+The reader's variable inventory supplies the answer slots in lexical
+order. Queries with the same number of variables can reuse an immutable
+slot inventory. Each query has a fresh frame and its own variable names.
+An indexed predicate can use the argument vector directly. A structural
+selector that needs the full goal builds it before saving the cursor.
+Direct text queries and structured calls use the same search context
+for predicate calls, equations, structural operations and
+ordinary compound control. A query can combine conjunction, disjunction,
+conditionals, negation, cut and call/1 through call/8. A meta-call fixes
+its control structure on entry and delimits its own cut. For example,
+after selecting an answer from pick(X), a direct cut commits to that
+answer. Executing call(!) leaves the remaining answers available.
+
+The shared operations include identity, type tests, copy_term/2,
+ground/1, acyclic_term/1, term_variables/2, subsumes_term/2, arg/3,
+functor/3 and =../2. The graph walk observes the first occurrence of
+each variable from left to right, even when a sealed node holds its
+parameters in another order. Subsumption protects every variable in its
+second argument, including a variable shared with the first. A list can
+have an infinite element and a finite spine. An infinite spine itself
+is a list error for =../2.
+
+The same evaluator implements is/2 and the six arithmetic comparisons
+for a query, a compiled rule and a constructed goal. It reads shared
+atoms and frame slots directly and keeps intermediate values in the
+kernel's integer and floating-point registers. In
+double(I,X) :- A is I+I, X is A. the first assignment supplies a fresh
+local. A second assignment to A must unify with that value. An earlier
+read of A raises an instantiation error. For example, 1 =:= 1.0 succeeds
+and 1 is 1.0 fails. A shared expression is evaluated once per operation
+and parameter assignment when the depth requires a memo table.
+
+Consecutive arithmetic goals can run from the clause code without
+allocating an intermediate goal for each conjunction. Each conjunction
+and each arithmetic operation still consumes its own transition. A
+pause between them retains the remaining work.
+
+When a binding closes a cycle, its original equation remains available
+until rollback. This preserves the first repeated constructor in printed
+terms and copies. For example, A=f(B),B=g(A,U) prints A = f(g(...,U))
+and B = g(f(...),U). A failed trial publishes no equations. A graph
+returned by one query can be used as an argument in another query in
+the same term domain.
+
+At a deterministic tail call, collection moves the next goal and the
+projection together, retaining the relative age of live variables. If
+an equation closed a cycle, both roots enter one graph. The importer
+visits its reachable nodes iteratively. Two references to the same node
+share a value only under the same parameter assignment.
+The reader still builds cells for syntax. Separate domains use term
+transport. I/O, general exception handling and solution collection
+still use cells. On entering one of those operations the
+machine transfers the substitution and remaining instructions once.
+An earlier alternative can restore the shared frame. The same transfer
+handles memory pressure with pending alternatives or a return
+continuation. No executed effect is repeated by the transfer.
+
+For example, pair(X,X) matches pair(Y,box(Y)) with a cyclic binding
+for Y. A projection of the constant ok succeeds. The explicit checked
+unification of Y and box(Y) fails.
+
+The insertion log maps live birth generations to positions using
+CeTTa's order index. A read materializes its pending suffix in the term
+universe and pins the visible occurrences. The clause-space projection
+reverses front insertions and preserves order for the remaining rows.
+Identical syntax can share an AtomId. A reference also includes the
+identity of the space and the birth generation. Reusing an index slot
+does not revive an erased reference.
+
+Mettapedia.Logic.LP.ClauseSpace relates this order to the logical update
+view of RuntimeDatabase over an engine satisfying the log laws. The
+correspondence assumes unique occurrence references. Under those
+hypotheses a sequence of live edits preserves earlier call observations.
+
+native/prolog/atoms.h provides a structural interface in an active CeTTa
+symbol session. A symbol denotes a Prolog atom. Integers and finite floats
+keep their type. A symbol-headed expression with at least one argument
+denotes a compound. Lists use the symbol [] and the binary functor '.'.
+A variable's full CeTTa identity connects a goal to its projection. For
+example the goal (parent alice $x) and projection (pair $x $x) give
+(pair bob bob) followed by (pair david david). The input may be released
+after opening. Each answer belongs to the caller's arena. Both directions
+preserve shared expression nodes. The bridge follows expression edges
+iteratively. Rational answers use CeTTa term graphs. For a text query,
+cetta_prolog_answer_atom returns a list of Name=Value pairs in source
+order. Shared variables stay shared. cetta_prolog_exception_atom exports
+the current exception into the caller's arena before cursor closure.
+Symbols carry UTF-8 bytes with an explicit length. An embedded zero
+survives a round trip. Ill-formed sequences and unsupported carriers
+such as executable capabilities are rejected at this interface.
+
+The compiler keeps clauses in source order. It splits conjunctions,
+alternatives and conditionals into control instructions. Clause constants
+are shared. Each fact keeps its own position and lifetime. All facts
+share one true/0 body and its instruction. A first occurrence of a
+variable in a head can refer directly to the caller's term. Repeated
+occurrences unify against it. When a head consists entirely of distinct
+variables, the arguments supply its initial slots in order.
+Unbound local variables are fresh for each invocation. Arithmetic,
+unification, identity and copying read their compiled operands from
+the slots directly. A shared goal can point to the same instruction
+twice. Each edge still executes separately. Candidate postings cover
+each argument, with a second key for ground compound shapes.
+The smallest applicable posting is merged with wildcard clauses in order.
+Unification checks every candidate. A failed trial restores its trail.
+An entered predicate sees the generation at call entry on every retry.
+A new call sees subsequent updates. It skips any retired prefix of
+the index while an older cursor keeps its place in the chain.
+
+Static clauses live with the session. Rebuilding the dynamic index
+preserves the birth generation of each occurrence. A checkpoint records
+the latest storage epoch its branch has read. Older searches keep the
+chains they need, while later replacements can be reclaimed. A retry of
+retract/1 matches in its original view and uses the occurrence's birth
+generation to remove it from the current view if it still exists.
+Asserting an identical clause creates a separate occurrence.
+
+The newest live choice, exception handler or source loader checkpoint
+protects earlier terms during tail recursion. The trail records which
+old variables now refer to newer terms. The collector copies those
+bindings together with the live goals, preserving sharing and rational
+cycles. A retry still restores the original bindings. Without a checkpoint,
+execution continues in the destination arena. Forwarding pointers in
+discarded cells record where each shared node moved. When the clause
+database needs rebuilding, a full copy first preserves any constants
+the running query still borrows from old clauses.
+
+Each open findall, bagof or setof has a separate arena for saved answers.
+This lets an outer findall save one group while bagof has more to offer.
+The arena becomes reusable on the last group, a cut, an escaping exception
+or cursor closure. Results still reachable by the caller stay live.
+
+cetta_prolog_datalog_fragment checks a predicate and its reachable clauses
+in the current database for the positive function-free, range-restricted
+fragment. For example, path(X,Y) :- edge(X,Y). qualifies when edge/2 is a
+relation of ground facts. path(X,Z) :- edge(X,Y). has an unsafe head.
+A cut in a different arity of edge does not affect path/2. A cut in any
+edge/2 clause disqualifies path/2. This also applies through recursive
+cycles. A declared empty relation is admissible. A missing definition
+blocks admission. Recheck after a database change. The inspection sees
+the live database even when a pending call is using an older generation.
+Prolog preserves duplicates, order and the possibility that a recursive
+branch never produces an answer. Membership leaves that search unchanged.
+
+In MeTTapedia, Mettapedia.Logic.Prolog.PositiveFragment proves recovery
+of the ordered embedding and finite saturation from finite input.
+Mettapedia.Logic.Prolog.PositiveComponent computes a least dependency
+closure for a function-free signature. It proves that admission is
+equivalent to a closed set of defined, safe predicates and that inserting
+unrelated clauses preserves the selected rule sequence.
+Mettapedia.GSLT.LanguageDef.ModuleFormat.PrologDatalogSemantics
+connects reader admission to those results. At this boundary comparisons
+are relations. The results describe the typed semantics. They supply
+neither a C refinement proof nor an optimized relational evaluator.
+
+ISO/IEC 13211-1 profile inventory
+--------------------------------
+
+The target is the 1995 general core with corrigenda 1, 2 and 3. This
+inventory maps the general core to the native implementation. The tests
+below exercise the implementation, including its choices where the
+standard allows alternatives. They do not constitute certification.
+
+5           Use iso-strict for the core syntax and directive checks.
+            The profile table above lists the extensions in iso. The
+            profiles share a single database format and execution model.
+            Each new session starts with an empty user database, the
+            core operator table, including unary plus and div, and an
+            empty character conversion table. Conversion is enabled.
+            There are no additional reserved atoms, term types, evaluable
+            functors or built-in predicates in the strict profile.
+
+6 and 7.4   Stateful term reading, canonical and operator syntax, comments,
+            quoted tokens, lists, braces, fresh anonymous variables, integer
+            bases and character constants. The nine directives are dynamic,
+            multifile, discontiguous, op, char_conversion, initialization,
+            include, ensure_loaded and set_prolog_flag. Use the functional
+            directive spelling, for example :- dynamic(edge/2).
+            A predicate indicator, sequence or list can appear in a
+            declaration. Includes resolve relative to the including
+            source. An extensionless name first selects the literal file
+            and then a file with .pl appended. ensure_loaded recognizes
+            file identity. File names are UTF-8 atoms without U+0000.
+            Declarations share a session database. No clause is moved
+            past another clause of the same predicate. Source goals
+            that change the database take effect in execution order.
+            An include continues the surrounding sequence of clauses.
+            ensure_loaded prepares a separate text at that point. Operators,
+            character conversions and flags persist through later reads.
+            Initializers run in source order after the text and all its
+            included clauses, taking the first answer from each goal.
+
+            In iso-strict the first declaration of each property precedes
+            the predicate's clauses. Clauses separated by other sentences
+            need discontiguous in that text. Clauses in distinct texts
+            need multifile in each contributing text, and a dynamic
+            predicate needs dynamic in each. Declarations without clauses
+            establish empty predicates. The default profile accepts
+            interleaved clauses and combines texts in loading order.
+
+6.4–6.6     Characters are Unicode scalar values, ordered and numbered by
+            code point. The external encoding is UTF-8. Non-ASCII
+            characters are extended small letters, so λ_9 is an atom
+            and Xλ a variable. ASCII capital letters and underscore
+            begin variables. Layout includes space and codes 9 through
+            13. Line feed (10) ends a line. Other ASCII controls and DEL
+            need escapes inside a token. The control escapes \a, \b, \t,
+            \n, \v, \f and \r denote codes 7 through 13 respectively.
+            A back quote has no separate string syntax. Quoted tokens
+            can contain an escaped back quote. At the end of input a
+            final period can end a sentence without a line feed.
+            A period before a block comment needs separating layout.
+            Reading a term applies active conversions to unquoted input.
+            For example, with the mapping b to a, b reads as a and 'b'
+            reads as b. The character in 0'b is also quoted and still
+            has code 98. get_char/1 returns the original character.
+            A quote introduced by conversion delimits converted text.
+
+7.1–7.3     Term identity distinguishes integers and floats. Naming
+            variables independently creates fresh identities. A copy
+            preserves aliasing within the copy. A unification that would
+            bind a free variable to a term containing it builds a rational
+            tree with =/2 and fails with unify_with_occurs_check/2.
+            The latter prevents new cycles. Existing cycles can be shared.
+
+7.5–7.7     Source predicates default to static and private. Dynamic
+            procedures are public, including ones created by assertion.
+            The database uses the logical update view. In goal positions
+            of a clause body an unbound variable becomes call/1. This
+            conversion descends through conjunctions, disjunctions and
+            conditionals. It preserves arguments of ordinary predicates.
+            Calls try clauses in order with fresh variables. Execution
+            selects the leftmost goal and revisits the newest surviving
+            choice first.
+
+7.8         true, fail, cut, call, conjunction, disjunction, if-then,
+            if-then-else, catch and throw. Conditions and meta-calls have
+            local cut boundaries. A cut keeps existing bindings and permits
+            choices to its right. Failure, exception and suspension differ.
+            Both profiles unwind to each catch before testing its
+            catcher. With catch((X=body,throw(ball)),X,true), the binding
+            X=body is removed and X unifies with ball. SWI tests the
+            catcher while the binding is still visible.
+            A variable bound to a cut before meta-call entry is a cut in
+            that call. A variable bound later denotes a separate call/1.
+            An explicit throw escaping all handlers reports
+            error(system_error,uncaught(Ball)).
+
+7.9         Arithmetic evaluates arguments from left to right. Free
+            variables trigger instantiation_error. Unknown evaluable
+            functors report type_error(evaluable,Name/Arity). The result
+            of is/2 unifies with the left argument. The six arithmetic
+            comparisons use numeric values. The finite integer-to-float
+            comparison in src/numeric_bounds.h is shared with PeTTa.
+            For example, 9007199254740993 > 9007199254740992.0 succeeds
+            even though converting the integer to double first would lose
+            the low bit. Each language supplies its own equality rules.
+
+7.10–7.12   Text and binary streams are non-record-based. Text streams
+            use UTF-8, including for control characters. Binary streams
+            use octets with no added padding. File names are the atoms
+            supplied to open. No special file suffix is assumed. Initial
+            aliases are user_input, user_output and user_error. Standard
+            streams use eof_action(reset) and reposition(false). Their
+            modes are read, append and append respectively. A new file
+            defaults to text, repositioning when seekable, eof_action(error).
+            U+0000 is a valid text character. A closed handle can still
+            be compared with the current stream. Standard streams remain
+            owned by the host. Closing standard output flushes pending
+            bytes and leaves it available for later writes. Closing a
+            current file selects the corresponding standard stream.
+            A handle is '$stream'(Id) with a fresh positive integer Id.
+            Positions are '$position'(Id,Offset) with a byte offset.
+            The past-end position wraps that offset in '$past'/1.
+            reposition(false) disables seeking. Non-seekable streams
+            count bytes consumed or written by Prolog. Peeking preserves
+            that position. Repositioning a pipe raises a permission error.
+            Built-in errors use error/2 with a predicate indicator as
+            context. Outside a goal the context defaults to '$query'/0.
+            A file or command-line syntax diagnostic locates the start
+            of the offending token, counting lines and byte columns
+            from one.
+            Only a complete end token finishes recovery after a malformed
+            sentence. Quotes and comments can contain periods. A malformed
+            UTF-8 character read consumes its invalid prefix. A peek leaves
+            the prefix in place. The next valid character is preserved.
+            Integers outside the literal range give representation errors
+            min_integer or max_integer according to sign. Overflow or
+            complete underflow in a floating literal gives syntax_error(float).
+            The reader, goal converter and arithmetic evaluator report
+            resource_error at their nesting limits (1024 levels), with
+            reasons term_depth, goal_depth and evaluation_depth. Inclusion
+            of more than 128 nested sources gives include_depth. Exhausted
+            file descriptors give open_streams. The atom bridge limits
+            graph carrier nesting to 1024.
+
+            When Prolog cannot grow a term arena, vector or symbol
+            table, it raises error(resource_error(memory),'$query'/0).
+            It keeps this error ready in the session. A matching catch
+            first releases the failed branch, including abandoned
+            collections, then receives its own copy. A failed database
+            rebuild leaves the previous indexes in use. Memory failure
+            during loading is reported as a load error. As with other
+            exceptions, earlier successful updates remain visible.
+            Process termination by the host cannot be caught in Prolog.
+
+8.1         Input and output modes are checked inside the predicates.
+            A failed unification is ordinary failure. The first detected
+            exception is delivered to the nearest matching catcher. When
+            multiple errors apply, the order depends on the predicate.
+            Option lists must be complete, with valid options. A later
+            write setting takes precedence over an earlier one. Read
+            options unify with their results in list order.
+
+8.2–8.5     Unification, explicit occurs check, non-unifiability, subsumption,
+            type tests, acyclicity, groundness, term order, compare, sort,
+            keysort, functor, arg, univ, copy_term and term_variables.
+            Ordinary unification supports rational trees. Cyclic clause
+            assertions are rejected. Cyclic printing marks a back edge
+            with three dots. Variables precede floats, integers, atoms
+            and compounds in that order. Variables follow allocation
+            order. Atom and functor names compare lexicographically
+            by Unicode scalar value, as returned by char_code/2. For
+            example, the empty atom precedes U+0000, which precedes a.
+            keysort checks the list prefixes of both arguments for pairs.
+            The output can have unbound elements and an open tail.
+
+8.6–8.10    is and arithmetic comparisons, clause and current_predicate,
+            asserta, assertz, retract, retractall and abolish, findall,
+            bagof and setof. Declare mutable source predicates dynamic.
+            Empty findall yields [], whereas empty bagof and setof fail.
+            Grouping uses only leading existential quantifiers. Inside a
+            disjunction ^/2 denotes a normal call. Groups are returned
+            in standard term order of their free-variable keys.
+
+8.11–8.14   Current, set, open, close, flush, stream properties, end and
+            positioning. Get, peek and put characters, codes and bytes,
+            newline, read, read_term, write, writeq, write_canonical,
+            write_term, op, current_op and character conversion. Read options
+            include variables, variable_names and singletons. Write options
+            include quoted, ignore_ops, numbervars and variable_names.
+            Append starts at the end of the file. On a seekable output
+            stream a later set_stream_position/2 selects the next byte
+            to overwrite. Text is preserved without padding or an added
+            final newline. The position after reading EOF is distinct
+            from the position just before reading it.
+
+8.8.2,      Each current_predicate, stream_property, current_op,
+8.11.8,     current_char_conversion and current_prolog_flag call takes
+8.14.4,     its answers at entry. A change during enumeration becomes
+8.14.6,     visible on the next call. Saved stream terms remain unique
+8.17.2      across close and reopen, even with the same alias.
+
+8.15–8.17   Negation, once, repeat, call through arity eight and false.
+            Atom length, concatenation and substring relations, atom and
+            number character/code conversions, char_code, flags and halt.
+            Defaults are bounded(true), integer_rounding_function(toward_zero),
+            max_arity(65535), unknown(error), char_conversion(on),
+            debug(off) and double_quotes(codes). Debug is a flag only.
+            With unknown(warning) a missing procedure writes a diagnostic
+            and fails. With unknown(fail) it fails silently. halt stops
+            the session and returns status zero. halt/1 uses its integer as
+            the host C exit status. The maximum integer is
+            9223372036854775807 and the minimum is -9223372036854775808.
+            For number_chars and number_codes, a complete sequence is
+            parsed even when the number is bound.
+            A variable element or tail selects canonical output.
+
+9           Exact small-integer arithmetic reports overflow at the signed
+            64-bit bounds. // and rem truncate toward zero. div and mod
+            use floor. Mixed min and max return an original argument,
+            choosing the first on a tie. Floating values use finite
+            binary64 (radix 2, precision 53, emin -1021, emax 1024,
+            denorm true in 7.1.3). The host uses round-to-nearest,
+            ties-to-even. Integer operands in mixed arithmetic convert
+            to double before the operation. Addition rounds the sum
+            of the converted operands. Basic operations round into the
+            subnormal range and can round to zero. Overflow to infinity
+            reports float_overflow. A libm range error rounding to zero
+            reports underflow. Halfway cases in round go to the greater
+            integer, so round(-3.5) gives -3.
+            Negative shift counts reverse direction. Bitwise operations
+            use signed two's complement with arithmetic right shift.
+            Shifting left beyond the integer range reports int_overflow.
+            Floating output uses the first precision from 1 to 17
+            significant digits that reproduces the same host double.
+            Unary signs, abs, sign, float, integer and fractional parts,
+            floor, ceiling, round, truncate, **, ^, min, max, sin, cos,
+            tan, asin, acos, atan, atan2, exp, log, sqrt, pi, shifts, bitwise
+            complement, conjunction, disjunction and xor are provided.
+
+Corrigenda
+----------
+
+The following is a guide to the affected parts of native/prolog.
+The public working texts provide clause numbers and examples.
+
+    https://www.complang.tuwien.ac.at/ulrich/iso-prolog/dtc1
+    https://www.complang.tuwien.ac.at/ulrich/iso-prolog/dtc2
+    https://www.complang.tuwien.ac.at/ulrich/iso-prolog/WDCor3
+
+Cor.1   reader.c handles double-quoted operators and functors when
+        double_quotes is atom. For example, "f"(a "+" b) then denotes
+        f(a+b). In codes and chars modes a double-quoted token denotes
+        a list and cannot be used as an operator.
+        machine.c and database.c implement the cut and call examples.
+        builtins.c and environment.c unify the results of clause
+        inspection and operator enumeration. text.c handles open list
+        tails in atom conversions. arithmetic.c checks evaluated argument
+        types, integer bounds and square roots, including zero.
+
+Cor.2   streams.c checks open/4's output argument. reader.c and builtins.c
+        implement the bar operator restrictions. term.c and structural.c
+        implement subsumption, order, term operations and extended calls.
+        collection.c supplies stable sorting. builtins.c implements the
+        additional tests, corrected permissions and retractall. text.c
+        checks characters and codes in list prefixes. machine.c handles
+        exceptions during meta-calls. arithmetic.c implements the expanded
+        arithmetic inventory, including div, integer powers, pi and xor.
+
+Cor.3   reader.c accepts trailing layout. collection.c recognizes leading
+        existential quantifiers. streams.c and write.c handle option
+        validation, ordered variable names, numbered variables, lists,
+        braces and operator parentheses. database.c converts asserted
+        bodies before installation. environment.c reports invalid flags.
+        arithmetic.c checks the values of both operands of powers.
+
+Interpreting conformance results
+--------------------------------
+
+The target includes the corrigenda. A test from a particular system can
+depend on its extensions or an implementation-defined choice.
+
+* Only a leading chain of ^/2 supplies existential variables (7.1.1.3,
+  7.1.6.3, 8.10). With unknown(fail) and no definition of ^/2,
+  bagof(X,(Y^(X=1;Y=2);X=3),L) yields L = [3]. With unknown(error)
+  the same nested call raises a missing-procedure error.
+* An exception that escapes every handler is a system error (7.8.10).
+  Wrapping the query in an extra catch changes the set of handlers.
+* Character zero is valid in the chosen character set. Quoted term
+  output uses \x0\. Character I/O uses one zero byte. Conversion of
+  delimiters does not supply a missing full stop.
+* A previously issued handle is still a stream term after close.
+  Comparing it with the current stream fails. Attempting to read it
+  reports an existence error (7.10.2.1, 8.11.1, 8.11.2, 8.12).
+* Use max_arity to obtain the arity bound (7.11, 8.9). CeTTa uses that
+  bound for both terms and predicates. There is no separate flag for a
+  procedure limit.
+* The alternative spelling in number_chars(3.3,['3','.','3','E',+,'0'])
+  parses to the same double as 3.3 and succeeds (8.16.7.4). A spelling
+  such as ['4','2','.','0'] fails against integer 42. A complete list
+  with no number, such as [], raises a syntax error.
+* Integer 0^(-1) raises evaluation_error(undefined) (9.3.10).
+  A power outside the bounded integer range raises int_overflow.
+  A floating base with a large integer exponent keeps its exact parity.
+  For example (-1.0)^9007199254740993 evaluates to -1.0.
+* A clause/2 body is a pattern. A compound such as (a,3) can be used
+  in this position, even though assertion must reject it as an executable
+  body (3.24, 8.8.1.3, 8.9.1.3, 8.9.2.3).
+
+Qualification
+-------------
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-prolog
+    make BUILD=core ENABLE_LIB_PROLOG=0 test-prolog-reference
+    make BUILD=core ENABLE_LIB_PROLOG=0 bench-prolog-atoms
+    make test-prolog-petta-examples PETTA_CORPUS_ROOT="$PETTA"
+    make bench-prolog-petta PETTA_CORPUS_ROOT="$PETTA"
+    make probe-prolog-petta-coverage PETTA_CORPUS_ROOT="$PETTA"
+    make test-prolog-petta-conformance PETTA_CORPUS_ROOT="$PETTA"
+    python3 benchmarks/prolog/compare.py ./cetta
+    python3 benchmarks/prolog/compare.py ./cetta --prepare --size 10000
+    python3 benchmarks/prolog/compare.py ./cetta --resident --size 10000
+    python3 benchmarks/prolog/compare.py ./cetta --resident-cpu --case nrev
+    python3 benchmarks/prolog/compare.py ./cetta --instructions --runs 5
+    python3 benchmarks/prolog/compare.py ./cetta --direct --instructions --case direct_walk
+    python3 tests/prolog/term_queries.py ./cetta --reference "$EARLIER_CETTA"
+    python3 tests/prolog/lexical.py ./cetta "$CIAO_ISO_TESTS"
+    python3 tests/prolog/ciao.py ./cetta "$CIAO_ISO_TESTS"
+    python3 tests/prolog/ciao.py ./cetta "$CIAO_ISO_TESTS" --profile iso-strict
+    python3 tests/prolog/applications.py ./cetta "$PROLOG_BENCH"
+
+The first target uses only CeTTa. Its C session test injects failures
+in arena and vector growth, then checks suspension, exception handling
+and session reuse. The fault tests include query entry, shared binding
+growth, cyclic copying and answer publication. The session inherits an
+embedding engine's allocation policy. A standalone session provides its
+own recovery scope for shared allocations. The test compares 20,000
+equations, 4,096 structural calls and 4,000 calls over mixed facts and
+rules in a shared domain and across independent domains.
+Each comparison checks success or failure and the joint variable images
+up to renaming. Other tests pause a query before and after the first
+lookup of a join, change its postings and check the remaining answers.
+The provider test runs PeTTa imports and a heap operation on both PeTTa
+execution settings. translation_keys.py checks 400 pairs of argument
+keys and 26 predicate controls. test-prolog-reference also runs the
+same cases directly in SWI. The independent list in
+tests/prolog/inventory.py exercises dispatch and protection of each of
+the 128 predicate and control indicators. It checks all nine flag
+defaults, values and result types for the 40 arithmetic functions,
+and errors across explicit, aliased and implicit inputs and outputs.
+For individual exception conditions the test requires the specified
+catcher to run. The ordinary success and failure paths cannot satisfy it.
+
+tests/prolog/operators.py enumerates every short string over four
+operator tables. It constructs every possible tree from the grammar
+in 6.3.4, checking both grouping and rejection against the strict reader.
+Three tables use all seven specifiers with strings up to five tokens.
+One uses overloaded names with strings up to six tokens.
+
+The scoped rules in tests/prolog/control.tcalc specify a finite control
+fragment using native binders for activation, fresh substitution and
+return. The retry stack belongs to the goal. The saved cut delimiter is
+its caller's stack. A stopped state retains that delimiter and its handler.
+tests/prolog/control.py checks both native profiles and each pause and
+resumption. The fragment exercises fresh binding, structural equality and
+ground catchers. Full graph unification and non-ground exception matching
+remain separate native operations.
+
+The second target needs the MeTTapedia checkout and a separate swipl
+executable. It checks the reference fixtures and an
+ISO selection of the shared control traces.
+
+bench-prolog-atoms checks every projected integer from structured
+lookups on varying keys, full enumeration, a forwarding rule and a
+two-predicate join. The transfer run uses a separate domain. The
+shared run uses the caller's term domain. The first lookup and the subsequent probes are timed
+separately. Enumeration includes the first touch of all other rows.
+
+test-prolog-petta-examples builds two CPython-capable configurations.
+The native one has ENABLE_LIB_PROLOG=0. The comparison binary links
+SWI with test-only observers of PL_open_query, PL_call_predicate and
+PL_call. The comparison first verifies the providers' availability
+answers and exercises PCRE2 replacement, capture and non-matching cases.
+Both run every example in the pinned manifest using extended
+PeTTa, the existing fixtures and the five test overlays. Each live clock
+reading must fall within the run's time interval. The test compares
+answers, effects on stdout, diagnostics and exit status, and writes
+the indicators crossing the SWI boundary in calls.json. It counts
+registered differences and the three explicit surplus-argument errors
+separately from passing examples. A change to either provider's behavior
+can fail the comparison even if both executions exit successfully.
+This tests the providers under CeTTa's PeTTa evaluator. The independent
+SWI-PeTTa comparison is petta-corpus-swi-report.
+
+bench-prolog-petta runs the provider comparison, then selects every
+example that called SWI. It times the two uninstrumented CeTTa builds
+and the original translator running on SWI. All three execute each
+client once to warm up, then in all six orders. The reported medians
+include process startup and exclude fixture preparation. Each run must
+succeed and agree on the program output. Local repository and embedding
+fixtures exercise the import path with deterministic inputs.
+
+probe-prolog-petta-coverage runs the manifest on SWI-PeTTa itself.
+It uses the original launcher and a test-only coverage observer for
+the patched SWI 10.1.21 virtual machine. The REPL receives a halt
+request after its scripted expression so the observer can finish.
+The reference directory contains observed.tsv and the captured output
+for each example. A site row records a named call instruction that ran.
+A clause row records entry into a source clause. Each count is a count
+of distinct examples. Inlined operations and indirect foreign calls can
+lack both kinds of evidence. A missing row cannot prove that a predicate
+is unused. The probe reports the reference exits separately from
+coverage failures.
+
+test-prolog-petta-lifetimes checks the patched SWI reference on the
+operations used by the loader, translator and spaces. It observes
+cleanup across retries, failure, cut and exceptions, linked mutable
+terms, erasure of individual occurrences and snapshot expiry. For
+example, after replacing b with c in a predicate with facts a and b,
+a snapshot call still reads a and b. An ordinary call made from the
+body of a selected rule reads a and c.
+
+test-prolog-petta-conformance also compares the original spaces.pl on
+SWI with equivalent clauses in each native Prolog profile. A repeated
+variable can require an internal cycle. A constant projection keeps
+that proof. Projecting the cycle loses it. The tests check duplicate
+proofs and conjunctions without intervening updates.
+
+The same target compares each manifest entry with the SWI-free build of
+CeTTa's extended PeTTa profile. The comparison checks the exit
+status, output contract and diagnostics against the original
+translator running on SWI. comparison.json distinguishes
+matches, the supervised REPL prefix, known differences and reference
+failures. An unexpected difference fails the test. The original
+translator still runs outside CeTTa.
+
+The command-line benchmark checks each answer and alternates cold runs
+of CeTTa and SWI. GNU time measures whole-process latency including file
+loading, and peak resident memory.
+For --prepare, both engines open a named pipe in an initial include.
+Closing its writer releases the engine to read and compile a regular
+source file. Timing ends when the engine reports readiness, before
+the verification query. This includes file access, preparation and
+the readiness message. The two inputs are the ancestor example and a
+database with three facts per size unit plus the panel's rules.
+Peak memory includes the whole process, including the verification.
+The resident run loads each program once, discards a warm-up, then
+alternates engine order each round. The default resident clock
+measures each request through the answer on a pipe. These timings include
+a round trip and printing the answer. The memory column is the process
+peak for the full resident run and the median of process peaks for cold runs.
+On Linux, --resident-cpu reads the main thread's scheduled time from
+procfs. Use --case to repeat a particular workload. The modes report
+wall and CPU time separately. --instructions uses perf to count retired
+user instructions.
+It subtracts a process with a single request from a process that also
+executes the requested number of extra queries. It repeats in reverse
+order and reports the median net instructions per extra query. Small
+differences can be dominated by process startup and address placement.
+
+The usual resident run measures a compiled goal inside a service loop.
+Add --direct to measure new text queries against the loaded program.
+CeTTa uses its piped REPL and SWI runs a read_term loop that prints the
+same answers. The test checks the entire ordered transcript, including
+the final false. The direct cases include failed search, repeated
+variables, a two-edge join and a recursive walk over a chain. Compare
+direct_nrev_one with direct_nrev to distinguish the first reversal
+from sustained work after a possible transfer under memory pressure.
+
+Add --reference with the path to an earlier CeTTa executable to include
+it in each comparison. The reverse inputs vary per iteration and the
+checksum includes the head of every reversed list. The two difference
+list modes vary the length of the right-hand open list and use either
+ordinary or occurs-check unification. The cuts, unwind and cycles cases
+check answer multiplicity, restored variables and graph copying.
+Compare tail with protected to see the same sum evaluated directly and
+inside both a collection and an exception handler. The update case
+inserts and removes a different fact on each iteration. The replace
+case repeatedly reads and replaces one current value, checking the
+final integer after the last removal. The pinned case repeats this
+operation inside an older query over the same predicate. It checks both
+the old answers, including a retracted one, and the final live value.
+
+term_queries.py compares both Prolog profiles with an earlier native
+executable. Each batch exercises the reader and the top level, including
+the order of duplicate answers, diagnostics, variable names and the first
+repeated constructor of a cycle. Arithmetic cases exercise expressions
+in a direct query, in a clause slot, in a meta-call and against an
+already bound target. Three batches of clauses combine nested and
+repeated head variables, cycles, comparisons, control and retry.
+The collection and exception cases put a handler inside a generator
+or around the entire collection, with pending choices in the caller.
+Only fresh printed variable identifiers are renamed. A syntax error in
+a generated query fails the comparison even when both executables
+rejected it.
+
+The two Ciao runners use a trusted checkout of ciao-lang/iso_tests at
+8d9fa7a0d5c69f817bc7ffab1de68e3effa7aee1. lexical.py runs the parsing
+and lexing inputs through the strict REPL. Tests of variable names check
+aliasing, independent of the generated names. Equivalent numeric and
+escaped spellings are reported separately.
+
+ciao.py runs a differential check. CeTTa reads the assertions and writes
+the clauses and goals in canonical syntax. Each case then runs in a fresh
+CeTTa process with the selected profile. The adapter supplies the Ciao
+library helpers used by these tests, adjusts quoting and test paths,
+uses a pseudo-terminal and pipes, and checks specified output bytes.
+It compares the first outcome and the postcondition. It omits two
+Ciao-specific counterparts and 17 tests for unbounded integers.
+
+This command prints every difference and exits nonzero if any occur.
+Of the 1,074 adapted assertions, the following differ in both profiles.
+See the choices above for their interpretation.
+
+    catch_test4                      outer test handler catches the ball
+    abolish_test12                   nonstandard max_procedure_arity flag
+    bagof_test9, setof_test11        nested ^/2
+    getchar_test22, getcode_test33   zero character on input
+    peekchar_test22, peekcode_test33 zero character on lookahead
+    char_conversion_test2            unterminated input
+    numberchars_test5                equivalent floating representation
+    eval_test69i, eval_test69l        undefined power and bounded overflow
+
+Two further cases differ in iso-strict. current_op_test4 reports a
+domain error for specifier 0. In putbyte_test9 the culprit of the
+permission error on implicit text output is current_output_stream
+(7.10.2.5). Ciao checks for the handle returned by current_output/1.
+No result is changed to match an expected difference.
+
+Separate spot checks use the Prolog tests from
+https://github.com/LogtalkDotOrg/logtalk3/tree/master/tests/prolog.
+The selections overlap and do not give a single suite score.
+
+* The six log/2 cases in the larger arithmetic and predicate selection
+  expect an extension. The ISO arithmetic function is log/1. Calling
+  log/2 in an expression raises a type error for an unknown evaluable.
+* sics_current_input_1_04 and sics_current_output_1_04 expect a domain
+  error when comparing a closed handle with the current stream. The
+  previously issued handle is a stream term here, so the comparison fails.
+* lgt_number_26 through lgt_number_28 use the character constant escapes
+  \e, \d and \s. The default profile recognizes them. The strict profile
+  reports a syntax error.
+
+applications.py runs the upstream verify/0 goals for 27 programs from
+SWI-Prolog/bench at c5bc06bbb3957808a6aa7881e4324128af7616e2. Set
+PROLOG_BENCH to a trusted checkout of that repository. Both profiles
+load the original files. The selection includes a parser, a prover,
+symbolic algebra, rule saturation and a dynamic sieve. Only the code
+reached by the verification goals is exercised. In particular, reducer
+has unused grammar rules. The flatten and simple_analyzer programs do
+require grammar expansion to run their verification goals.
+
+Run the broader MeTTa regression suite with the optional interop library
+enabled for clients that explicitly import SWI predicates.
+
+ISO modules, DCGs, SWI libraries and optimized Datalog evaluation are
+separate extensions.

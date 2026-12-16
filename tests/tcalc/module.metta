@@ -39,3 +39,10 @@
     (((Error $s $m) refused) ($other $other)))
 !(case (tcalc:outcomes ((step one) (token 1)) "budget=18446744073709551615")
     ((($interpretation (outcome (token $x)) $evidence) (accepted $x)) ($other $other)))
+
+; The profile query uses the same parser and work counter.
+!(tcalc:profile-budget "")
+!(tcalc:profile-budget "budget=731;internal=presentation")
+!(case (tcalc:profile-budget "budget=731,budget=2")
+    (((Error $s $m) refused) ($other $other)))
+!(tcalc:profile-budget "budget=18446744073709551615")

@@ -167,6 +167,13 @@ member can then be a sub-bag. With `(context bag each)` these sub-bags are
 also places for rewriting. The same declarations on `vec` keep the order of
 its members and use contiguous sub-vectors as places.
 
+Two flattening operations can share a sort. If `D` erases its singleton
+wrapper, `D(C(A,B))` can match the part `C(A,B)` of `C(A,B,K)`.
+The same pattern can fill one field of a larger pattern. A written head
+therefore need not select a single member. A shared unit can also let a
+field select no members. Each reduction uses the laws declared for the
+operation that owns the wrapper.
+
 On a vector a numbered context counts the fields before the hole.
 `(context Tape 0)` can change only the first member, or a segment
 starting at zero when `Tape` flattens. For port 1 the preceding field
@@ -187,6 +194,37 @@ remainder. For example,
 The structural heads `(HashBag T)`, `(HashSet T)` and `(Vec T)` keep their
 element types and have the ordinary laws of their collection kind. The
 free name `((Free T) NAME)` carries its declared sort.
+
+A compiled module declares its complete object signature after resolving
+imports, parameters and joins. A raw program can omit this declaration
+when its signature is partial. An unknown constructor then leaves its
+formation undecided. In a closed signature an undeclared constructor
+cannot form an object. Running out of search work still leaves a question
+open in either case.
+
+```lisp
+(object-signature (String "Text") (Integer "Count")
+                  (Token "Digit" (dfa 0 (0 (48 57 1)) (1))))
+(result-sort "Tag" "Text")
+(prove "Text" "Tag" = ("Tag"))
+```
+
+Here the text `"Tag"` and the nullary constructor `("Tag")` are distinct
+objects of the same sort, so the equality is refused. A free name such
+as `((Free "Text") "Tag")` is a third object. The atomic carriers are
+`String`, `Integer`, `Double`, `Bool` and `Token`. Integers have arbitrary
+precision. Doubles are finite binary64 values and retain the sign of
+zero. A token contains a complete word. The table gives the initial
+state and one row per state, numbered from zero. Each row begins with
+its acceptance bit and lists disjoint intervals `(LOW HIGH TARGET)` in
+increasing order. Both ends are inclusive. This example admits precisely
+one ASCII digit.
+
+The source reader compiles a token's lexical expression with the regular
+token compiler. Search offers literals from the question and declarations,
+then generates accepted words by length. A theory map that leaves the
+words unchanged must carry the whole source language into the target.
+A failed inclusion can report a distinguishing word as Unicode code points.
 
 An `(equation NAME (at SORT LEFT = RIGHT) ...)` declares typed equality.
 `(congruence HEAD PORT SORT)` gives the sort at a place for conversion.
@@ -210,6 +248,17 @@ relative to the supplied typed premises. The premises use the same forms
 as guards on rewrites and equations, including scoped premises. A witness
 cites the premise in its one-based order with `(hypothesis INDEX)`.
 Check such a witness with `(under (premises PREMISE ...) (read-proof CLAIM))`.
+
+For a proof that will be instantiated later, use
+`(under (schematic (parameters NAME ...) (premises PREMISE ...)) GOAL)`.
+The listed identifiers select the `Free` objects whose instances can
+contain other names. For example, the spelling of `p` gives no evidence
+that a future value of `p` excludes `a`. A premise that `a` is fresh
+for `p` supplies this evidence. It also establishes that `a` denotes a
+name. The same premise suffices under an ordinary constructor such as
+`Wrap(p)`. Additional fields each need their own justification.
+Parameters leave the one-based numbering of premises unchanged. Supply
+the same parameter list and premises when replaying the proof.
 The result is a `conditional-proof-reading` at that premise context.
 
 `(check-proof CLAIM)` returns the replay verdict. The witness of a claim
@@ -224,6 +273,13 @@ The reading keeps each collection carrier and occurrence at its use.
 Transport maps the cited proofs and binds the images into the ordinary
 native witness before replay.
 
+Use `(read-proof CLAIM (citations occurrences))` to see which typed
+instance fired. The rule name on each edge becomes `(occurrence I NAME)`.
+`I` counts from zero within that declaration in written order. The two
+directions of an equation share the same ordinal. A witness can use
+this selector in place of its rule name to require that particular
+instance. Replay still checks the endpoints, place and all premises.
+
 A step can have different endpoint sorts. Write `(sorts INPUT OUTPUT)`
 in the sort position of a rewrite instance, step premise, or proof goal.
 For example, `(at (sorts Coin Side) (Toss) ~> (Heads))` forms the input at
@@ -232,10 +288,16 @@ the rewrite takes place at Coin and conversion after it takes place at
 Side. A typed frame requires a replacement in the same sort as its hole.
 
 In an authored rule, each use of a formal shares its sort. Thus `x ~> x`
-has one reading per sort. The two literals in `{Seed} ~> {Seed}` may each
-have three carriers, giving nine directional readings. Writing
-`(Left {Seed})` fixes that occurrence to the constructor `Left`.
-Equations and explicitly homogeneous premises require a common sort.
+has one reading per sort. A collection literal at either endpoint
+takes the sort of the other endpoint when that sort admits the notation.
+If both endpoints are literals of the
+same kind, the result also keeps the chosen constructor. For example,
+given two marked constructors `Group` and `More` and the structural bag,
+`{Seed} ~> {Chosen}` has
+three readings. To change the constructor, write it explicitly, as in
+`"Group"({"Seed"}) ~> "More"({"Chosen"})`. Separate visits to the rule
+can still choose different carriers. Equations and explicitly homogeneous
+premises require a common sort.
 
 The MeTTa call `(gslt:compile-claims FILE THEORY LIBRARY (CLAIM ...))`
 returns one group per question in source order. A unique closed reading
@@ -263,8 +325,22 @@ rest of the path steps inside it. The set then contains the original
 member alongside its replacement. An integer at the same port replaces
 the member. A cut ends an address with `(cut INDEX ...)` for a bag or set,
 or `(segment START LENGTH)` for a vector. Unlisted members stay in place.
-Within a set cut, `(keep INDEX)` selects and retains the member. Replay
-uses the recorded cut to obtain the part and its remainder.
+A single selected member has its own port. Use `(at 0)` to consume it
+or `(at (keep 0))` to retain it in a set. A singleton cut or segment is
+invalid. A cut can select multiple members and retain some of them.
+For example, `(at (cut (keep 0) 1))` selects two set members and leaves
+the first in the remainder. An empty cut can select the declared unit.
+
+An equation can leave a parameter to be chosen on the result side.
+Its witness records the filling before the surrounding collections
+are normalized. In a set, replacing `U` by `K` in `{K,U}` can give a
+written endpoint `{K,K}` and the answer `{K}`. Replay can also read a
+normalized endpoint by matching the context with all its untouched
+members. The cut or segment specifies the hole in that context. If a
+member contains an abstraction, replay selects the member before opening
+its binder. A replacement inside the body can use the bound variable.
+An explicit filling takes precedence over other fillings with the same
+normalized result.
 
 `(at (in TERM) PORT ...)` names the place in a written representative.
 Replay checks that `TERM` has the current sort and carrier normal form,
@@ -273,16 +349,40 @@ lets a witness retain grouping across an associative collection law.
 `(structural TERM)` records equality of formed carrier normal forms and
 leaves the number of proper steps unchanged.
 
-An unconditional equation can use its supplied endpoint to determine a
-parameter that search could leave open. With a specified target, search
-also follows equation instances from that target. A witness records an
+A flattened set can hide the position of a member. For instance, let
+`C` flatten singleton sets and let `A = B` be a declared equation.
+The value `A` also represents `C{A}`. Applying the equation to one
+copy of the member while keeping the other yields `C{A,B}`. A proof
+records the singleton with `in` and the retained member with `keep`.
+Search can therefore use a rewrite on `C{A,B}` even when the query
+supplies only the initial `A` and the final result.
+
+An equation can use its other endpoint to determine a parameter.
+The redex and the premises fix their shared values first. Search fills
+only the remaining slots. When a premise succeeds late, search revisits
+earlier choices for those slots. With a specified target, search also
+follows equation instances from that target. A witness records an
 instance used backwards as `(symmetry TERM EDGE)`. `EDGE` takes `TERM`
 to the current term and its address belongs to `TERM`.
 
-Each search round visits ready step requests and gives one ready equation
-request a turn. A new step answer can make a guarded request ready again.
+Each round fixes the finite list of requests already waiting. Steps,
+equations and paths take turns in that list. A newly opened question
+joins the next round. A new answer can make an earlier request ready again.
+For paths with a specified destination, the search also follows equations
+from the destination. If the two searches meet at the same typed term,
+the proof uses those equations backwards. Each rewrite stays directed.
 A finite witness can return while other requests keep growing. An
 unfinished search reports `(proof unfinished ...)`.
+
+For example, in `tests/tcalc/collection_conditions.module`, a fact
+about the bag `{A,B}` proves the condition on `Flip(A)`, which asks
+about `{B,A}`. The same call in an equation or an inference uses the
+same assembled bag. Reversing a vector changes the input. Reading
+`Alias(x) = Done` backwards can generate infinitely many candidates
+for `x`. A fixed proof question can return as soon as its witness
+checks. A listing shares work between finding and replaying witnesses
+and can return checked edges with an unfinished status.
+
 `(successors SORT SUBJECT)` reports each witnessed successor reached by
 that search. Each `(successor VALUE (witness ...))` can be replayed as a
 proof of the step from `SUBJECT` to `VALUE`. The final status is
@@ -297,6 +397,10 @@ directly to `check-proof`. For example, a coin toss can return either
 side. A request restricted to successors of sort `Coin` sees neither
 move, while `(outgoing "Coin" ("Toss"))` sees both moves to `Side`.
 Only `(outgoing complete ...)` establishes that the list is exhaustive.
+An ill-formed subject yields `refused`, including when the supplied
+index differs from the constructor's result index. This differs from
+a complete empty list on a well-formed subject with no outgoing step.
+An interrupted formation check yields `unfinished`.
 
 To ask what could reduce at any typed position, wrap a reduction
 observation in `compatible`. For example, suppose a language describes
@@ -371,7 +475,39 @@ optional `(scope (sorts SORT ...) (lam ...))` enclosing the claim. It returns
 `(proof-reading CLAIM)` with its checked premise readings.
 
 A typed rewrite or equation can require ordered premises before it produces
-its result.
+its result. Even an unused parameter needs a value. When a capture or
+a declared constant supplies one, the compiler can discharge that
+obligation directly. Otherwise it emits `(inhabited SORT)`. The proof
+records `(inhabitant TERM)` in the same scope as the premise. A binder
+can supply a value under its body. A proof cannot declare a new free
+name by mentioning it in an intermediate term.
+
+A theory map carries each remaining obligation with its sort. For example,
+if a rewrite requires values of `V` and `H`, a later declaration of a
+constant of sort `V` leaves only the proof for `H`. Its citation still
+refers to the second premise of the source. A source proof cannot use a
+constant introduced in the receiving language.
+
+To produce alternatives for a result variable, bind it in a premise.
+For example, the following declarations allow both `A` and `B` as results
+of `Next(x)`.
+
+```text
+Judgments { value() -> (T); }
+Inferences { First . |- value("A"()); Second . |- value("B"()); }
+Rewrites { Choose . x:T, w:T | value(w) |- (Next x) ~> w; }
+```
+
+All occurrences of `w` in one result share that answer. Returning
+`Both(w,w)` produces the two equal pairs. Under a binder, the supplied
+value keeps its original scope. Writing just `w:T` in the rule context
+does not request the enumeration of `T`.
+
+A quoted constructor label such as `"Ready"` names an operation. Its
+nullary term is `("Ready")`. Search enumerates that application once.
+In a sort scheme, a nullary sort code can also appear by name as
+a sort argument. The declaration of `Arrow` identifies the universe
+of these codes even when the language calls it something else.
 
 ```lisp
 (rewrite Union
@@ -674,12 +810,20 @@ given a declared equality `eq(left, right, type)`, the same
 `(derive (eq E F A))` works with inputs `(0 1)` or `(1 0)` and output
 `(2)`. A mode can still leave an internal premise unresolved.
 
-For a complete typed question, `(derive (J ARG ...))` can also find a
-missing argument. For example, the intermediate vertex of a path is
+For a complete typed question, `(query (J ARG ...))` and
+`(derive (J ARG ...))` can also find a missing argument inside a rule. For example, the intermediate vertex of a path is
 needed at two premises and is absent from the conclusion. The ordinary
 call queue can suspend that rule and try terms from the signature.
 The two premises share one choice of vertex. The rule must prove both
 premises, and the witness records the choice for replay.
+
+In an inference head or a premise reply, a collection pattern offers
+the same member choices as a rewrite. A bag consumes occurrences, a
+set can retain a selected member in the remainder, and a vector uses
+the written order. For example, matching two variables against a bag
+containing `A` and `B` offers both assignments. Each branch records
+its bindings. Replay checks them against the original call. A computed
+proof keeps the written representative used by its occurrence addresses.
 
 `(derive (J ARG ...) (suggest TERM ...))` tries the given closed terms
 first. A typed question can continue beyond the hints. A declared
@@ -737,6 +881,11 @@ the tuple, including its head. For example, `(app "at")` is the symbol
 `at` and a singleton tuple containing that symbol gives the path `(at)`.
 The closed root must use every entry. Bound indices are checked at their
 uses and the checker preserves repeated premise positions.
+
+An ordinary judgment can accept `A` and `(A)` as spellings of the same
+constant. A proof of a specific rewrite records the exact operands,
+including singleton applications. Two rewrite requests can therefore
+use the same judgment while requiring different proof endpoints.
 
 It can also recover a local assumption from a unique fact of its family.
 When the choice matters, the inference site can carry a substitution,
@@ -857,6 +1006,8 @@ lexical names in binder order. The `changes` field gives the instantiated
 With `(instances scopes computations)`, replay also returns each checked
 computation's closed proof and the names it abstracts, in binder order.
 Add `citations` after `computations` for shared computation readings.
+Add `occurrences` after `citations` to include the typed instance of
+each rewrite or equation in those readings.
 With `(instances scopes computations definitions)`, replay includes a
 `(definitions (definition INDEX INSTANCES PREMISES COMPUTATIONS) ...)`
 observation. `INDEX` is the body's zero-based declaration position. The
@@ -928,9 +1079,10 @@ still requires the ordinary publication checks.
 
 A guard with an unresolved operand can still have a witness. Suggestions
 may establish a positive derivation. Exhausting them cannot establish
-absence or authorize a write. In particular `(check (= $x A))` on an
-unassigned local yields an undecided query, while `(check (= A B))` on
-distinct free constants fails. A false closed test may justify absence.
+absence or authorize a write. For example, `(check (= $x A))` can
+succeed once search supplies `A` for the local variable. A closed
+test such as `(check (= A B))` on distinct free constants fails.
+A false closed test may justify absence.
 
 In authored judgments, `[A] x /= y` tests structural apartness at sort
 `A`. Distinct constructors can pass this test even when the theory has
@@ -1547,6 +1699,7 @@ receipts separated by `;` nest, as in f1r3lang.
 | operation | answer |
 |---|---|
 | `(tcalc:load PATH)` | the program of a file, in any of the three notations (by suffix), as an expression of its forms in tcalc's own notation |
+| `(tcalc:profile-budget PROFILE)` | the work allowance of the profile, using the runner default when the profile omits a budget |
 | `(tcalc:outcomes PROGRAM PROFILE)` | a run, as `cetta --lang tcalc` prints it: per interpretation its line, then `(outcome ATOM ...)`, `(ambiguous ...)` and `(explored ...)` |
 | `(tcalc:step PROGRAM PROFILE STATE)` | one step from a state: per interpretation its line, then `(successor ATOM ...)` per state reached and `(stepped ...)` |
 | `(tcalc:query PROGRAM PROFILE PATTERN)` | in each outcome, the atoms a read of the pattern can select: `(answers (outcome ATOM ...) ATOM ...)` |
@@ -1682,6 +1835,112 @@ repeats a block, removes each of the seven kinds of host facts in turn
 and checks that zero fuel has a distinct diagnosis.
 The ten negative source files must reach their expected Lean diagnostics.
 Four ill-typed declarations are also submitted directly to both kernels.
+
+For a higher-order program that produces evidence as it evaluates Lean
+terms, build `leanEvidence` in the MeTTapedia Lean package. From this
+checkout run
+
+```sh
+python3 tools/lean_gslt.py ./cetta "$METTAPEDIA" INPUT.ndjson --evaluate
+```
+
+`INPUT.ndjson` may be `-` for standard input. The producer
+`lib/lean_export.metta` reads shared term references. The evaluator
+`lib/lean_evidence.metta` opens two bodies on the same fresh variable,
+uses expected types under binders and unfolds a head only when needed.
+Each successful comparison supplies a reference to its justification.
+At the end of one judgment the producer indexes the candidate graph
+by numeric address. It visits the reachable nodes in premise order and
+publishes each once, with its premises at earlier addresses. Unused
+alternatives stay out of the evidence. The graph for a single judgment
+can still be large.
+
+The level judgment compares universe values at all assignments. This
+can differ from the conversion procedure in a particular Lean release.
+For `A : Type` and `B : Sort u`, the product `A → B` lives in `Sort u`
+since `imax 1 u = u`. The producer emits the original levels in the
+proof. For `A : Sort (max 1 u)`, the analogous identity still holds
+pointwise. Lean 4.36 rejects the application to a predicate on `Sort u`
+in the universe test, while the authored checker and the independent
+MM0 translation accept it. The higher-order evaluator can decline a
+conversion even when replay of a supplied proof succeeds.
+
+The reader checks each graph against the declaration, its local scope
+and previously admitted facts. Theorems require a proof of formation
+and a proof of typing. In the default theory, let annotations have
+their own typing obligations. With `--evaluate --proj`, a field
+projection supplies its receiver and the constructor telescope through
+that field. The reader checks the dependencies, substitution of earlier
+fields and restrictions on projections from propositions. This theory
+also supports projection reduction and structure eta. It declines
+`letE`. Choose the theory before supplying the first record.
+
+The admission check recomputes supported inductive blocks. It retains
+each constructor's declared domain, including optional defaults. The
+local variables in the recursor use the types with binder annotations
+removed. The exported recursor and its equations must match exactly.
+
+Both readers use the constructors of an admitted `Nat` block for small
+natural literals. The producer exposes one successor at a time. The
+reader limits unary expansion and declines larger values. Unused term
+indices may contain syntax outside the chosen theory. A declaration
+that depends on such an index must still pass the reader.
+
+With `--policy open` additional axioms are reported as assumptions.
+The default policy declines them. `CHECKED` describes a prefix.
+`VERIFIED` requires the entire export and the completion record.
+Exit 1 identifies an invalid input, 2 an unanswered question, and 3
+an execution error.
+
+Add `--mmb NEW_DIRECTORY` for optional MM0 output. With `mm0-rs`
+and `mm0-c` on PATH, this compiles the fixed library, appends each
+claim's proof and checks the finished binary against public statements
+derived from the input. The independent proof check relies on the
+world facts in those statements. Rechecking admission and the licenses
+still requires the export. The binary is finalized at end of input.
+Keep the public specification and the application graph with it. An
+MMB digest identifies the proof bytes. Renaming an uncited theorem
+can change the specification's label and leave those bytes identical.
+Graph replay compares the declaration name with the source.
+The command reports the number of new public claims. An export that
+only declares an inductive type can pass admission with zero such claims.
+In that case stock MM0 checks just the library.
+
+The reader forms each public statement before requesting its proof.
+If that statement already needs more than 55 bound variables, binary
+export declines at once. Graph replay without `--mmb` can still proceed.
+A proof may need additional temporary variables.
+
+For example, to replay a stream checked with `--proj`, run
+`arenaMM0 --proj --replay-claims NEW_DIRECTORY/proof.mmb INPUT.ndjson`.
+Use the same leading `--proj` on `--check-license` and on the independent
+statement generator. A prefix can already use the public structure facts
+before the first field access. Omitting the option lets those readers
+select the smaller theory for a prefix without projections.
+
+Run `make test-lean-evidence` to test live input and altered evidence.
+For the Arena tutorials, build `arenaMM0` alongside `leanEvidence` and
+run the following with a tutorial archive and the Transform verifier.
+
+```sh
+python3 tests/lean/check_evidence.py ./cetta "$METTAPEDIA" \
+  --tutorials "$ARENA" --mmb-tcalc "$TCALC/mmb_tcalc"
+```
+
+With the full small archive, replace `--tutorials` by `--beyond-tutorials`
+to measure its other 97 histories. An optional `--timeout SECONDS` sets
+the time per live run including proof emission. The report counts
+timeouts separately. Checking a completed proof with independent
+implementations is outside this timing.
+
+Add `--bench 11` to time tutorial 013 on the same input with the
+toolchain's `leanchecker` and the live evaluator. With `--mmb` or
+`--mmb-tcalc`, the test also times writing an MMB against a precompiled
+library and checking the resulting proof separately with `mm0-c`. Each
+measurement includes process launch. Wall time includes waiting for the
+machine. The separate CPU median counts user and system time in the
+child processes. Every measured graph and proof must match the
+independently checked run.
 
 Run `make test-lean-authored-nested` with the Lean toolchain selected
 by the adjoining MeTTapedia project. The test exports four families
@@ -1820,7 +2079,13 @@ Direct compilation, theory maps and transitions between stages all use
 theory, assigns distinct names to repeated rule labels and resolves
 binder occurrences. A written constructor fixes the collection operation
 even when another operation has the same result and element sorts.
-An unqualified literal retains its legal readings at each use.
+An unqualified literal uses the constructors visible when its rule was
+declared. Applying or joining theories preserves those choices by origin.
+For a given collection kind and element type, `![bare]` gives priority
+to the marked constructors. If several unmarked constructors still fit
+an unqualified endpoint, name the intended constructor. A structural
+field such as the argument of `Store : HashBag(P) → Data` still takes
+an ordinary bag, even when several constructors accept bags of `P`.
 
 Use `(gslt:read-module-in by-sort PATH THEORY LIBRARY)` to inspect the
 presentation and `(gslt:transform-object-at LANGUAGE TYPE FREE-TYPES PATTERN)`
@@ -1875,6 +2140,37 @@ the carrier require a separate simulation of the source step.
 another theory through well-typed term templates. Each template uses the
 formal names of its source operation.
 
+When two declarations implement the same step, a map can specify
+which proof to carry. For example, the following map sends every
+use of `Choose` to an application of `Again`.
+
+```lisp
+(interpret (sorts)
+  (operators ("Pair" "\"Keep\"(\"Wrap\"(second),first)"))
+  (judgments)
+  (rewrites ("Choose" "Again")))
+```
+
+Each optional pair names a source contraction and a receiving
+contraction. The reader checks the named action on every typed reading
+of the source declaration. For contextual templates it can replay the
+named step on rigid open arguments with the original premises as
+hypotheses. A successful instance at one closed input is insufficient.
+Omitted images still use the ordinary search for a suitable rule or
+derivation. Maps with identical actions on terms can differ on proofs.
+
+The sort map induces the action on sort constructors and preserves their
+arities and argument order. For example, when `Pair(A,B)` maps to
+`Couple(X,Y)`, the optional operator template is `"Couple"(A,B)`. Its
+variables come from the source declaration. Reordering or duplicating the
+arguments disagrees with the sort map.
+
+An operator template can supply sort arguments explicitly, as in
+`"Build"[X,Y](X,y)`. The first `X` names a sort parameter and the second
+names a term. The source declaration resolves both names before the
+compiler chooses internal names. Omitting the brackets asks the same
+elaborator to infer the arguments.
+
 ```lisp
 (gslt:check-transform-map ("arithmetic.module" "Doubling")
     ("arithmetic.module" "Steps") LNil
@@ -1884,9 +2180,20 @@ formal names of its source operation.
     "")
 ```
 
-For every source inference the observer opens its mapped formals and
-tries to derive the mapped conclusion from the mapped premises. The map
-returns the replayed derivations as `TheoryMapWitnesses`.
+When the receiving theory retains a mapped inference, the map records
+the receiving occurrence. Formal parameters correspond by position in
+the declaration. A change of names must respect every use in the
+premises and conclusion. A partial substitution carries just the
+supplied entries under the receiving names. At each use the map carries the original assignment
+and the cited premises into their receiving scopes. This includes
+variables that occur only in premises, such as the middle point of a
+transitive path. Retaining a rule with an impossible premise is valid.
+Applying it still requires evidence for that premise.
+
+For a changed inference the observer opens its mapped formals and tries
+to derive the mapped conclusion from the mapped premises. The resulting
+`TheoryMapWitnesses` records both retained occurrences and derived proofs.
+The target replays the transported derivation in either case.
 Formation-indexed equations enter this procedure as guarded inferences.
 Their ordered premises include the formation of both operands at the
 same indices. Implicit dependencies of equation parameters become
@@ -1907,6 +2214,21 @@ For example, when a map sends `A` and `C` to `P` and sends `B` to `Q`,
 it transports the distinction between `A` and `B` and refuses the
 distinction between `A` and `C`. The check consumes no citation.
 
+The target inference also needs a justification for any inequality it
+uses. Two rule parameters can have equal instances. The map checker
+examines the actual target rule occurrences and their assignments.
+For ordinary constructors it tries to unify the sides of each required
+inequality. Equality is impossible if unification fails or would violate
+a supplied inequality. Unresolved subterms are allowed to coincide.
+If the first proof needs an unsupported distinction, another proof of
+the same answer may work. The observer asks for successively larger
+proof families while the previous family remains open. Its first rank
+is the size of the unsupported proof. Later ranks double up to the
+work allowance for a query. Two ranks with equal proof counts can
+still miss a taller proof. Exhausting the allowance leaves the image
+pending. A remaining unproved inequality gives
+`(TransportPending apartness-image RULE)`.
+
 `(gslt:instantiate-transform-image MAP RULE ARGS DERIVATION PARENTS PROFILE)`
 applies one ordinary witness using an explicit instance. `ARGS` lists the actual
 target terms in formal order. `PARENTS` lists the one-based proof positions
@@ -1918,10 +2240,18 @@ The temporary observer checks an application by supplying the binder
 arguments and citing a proof of every local hypothesis. Whole-proof
 transport applies the mapped child proof to those arguments and
 hypothesis proofs. It reopens the child's binders in the receiving
-context and keeps the selected primitive inferences. A receiving
-argument can be a term or an in-scope name. For a named equality
-observation, transport carries its checked computation into the
-receiving sequent. One computation can still serve repeated citations.
+context and keeps the selected primitive inferences.
+
+The formals of a rule range over terms. Each `fresh` opening of one
+premise requires a distinct local name, separate from the formals.
+For example, a premise about a fresh name can use its distinction
+from the constant `A`. Reusing that premise at `A` would lose the
+distinction. A receiver can supply an independent proof at `A` if
+one exists. A proposed proof application that identifies two openings
+can leave `(TransportPending fresh-image RULE)` while a suitable proof
+is still missing. A named equality observation carries its checked
+computation into the receiving sequent. One computation can still
+serve repeated citations.
 
 An unconditional declared equation can have a checked chain of target
 equations as its image. `(gslt:transport-theory-computation MAP CLAIM PROFILE)`
@@ -1946,17 +2276,88 @@ path, including every intermediate sort and every contextual step.
 An origin-preserving theory route can then transport that same path
 through a later extension or renaming.
 
-A guarded equation or rewrite can map directly to a receiving declaration
+An equation or rewrite can map directly to a receiving declaration
 with the same typed schema and ordered premises after interpretation.
 `(tcalc:rule-classes PROGRAM)` reads the classes of declarations up to
-renaming of their local variables. Each occurrence keeps its written
-rule label in the proof. A guarded image carries the checked witness of
-each source premise to the corresponding receiving port. A raw step
-premise requires one receiving firing. A path interpretation can carry
-that premise to a receiving path premise if its declared scope and
-endpoints match. The exact ordered premise declarations determine which
-ports take each form. A collection occurrence is placed in the order of
-its mapped carrier after term substitution.
+renaming of their local variables. The map compares the declarations in
+one program, keeping temporary comparison names separate from receiving
+labels. Every typed reading of the source needs an image. The original
+label has priority when it covers all readings. Otherwise a single
+receiving label can cover them all, or different labels can implement
+different readings. For example, a rule on a bag literal can have one
+image for the structural bag and another for a named collection.
+Transport uses the instance selected by source replay. The endpoints
+alone can coincide even when the premise uses a different collection.
+
+For each reading, a map can also select the witnesses for its final
+`inhabited` premises. The map keeps the authored calls in their original
+order. It compares the resulting declaration with the receiver, including
+the sort at each position. For instance, source domains `V, V, H` with
+values `a, b, c` supply `a, c, b, a` for `V, H, V, V`. The two available
+values of `V` are used in order before the first is reused. A demand for
+a different domain needs its own justification.
+
+Each premise carries its checked witness to the corresponding receiving
+port. Suppose a map sends `A → B` to `A → Mid → B`. A rule with the
+premise `x ~> B` in the receiver cannot use this path as a single step.
+The premise `x ~>* B` can use it. This distinction also applies under
+binders, in equations and for every member of a collection. A member's
+position follows the order of the mapped carrier after substitution.
+
+Use `(gslt:rewrite-grades MAP)` on a checked map to see its guarantee.
+`steps` supplies single reductions throughout. `paths` allows a finite
+computation for each reduction. A step map also witnesses a path map.
+For example, copying a bag can give
+`(graded (steps "Item") (paths "Answer"))`. A move of the bag takes
+two moves in the pair of copies. Every rule producing an item move
+still supplies one step, so an item premise may consume it directly.
+
+The mixed case groups instances of the same sort family. It requires
+consistent readings for each declaration and a distinction between
+a frame and a contraction. The checker starts with single steps. Whenever a
+sort needs paths, it checks the rules again with every step premise
+at that sort widened to a path. A frame passes this requirement from
+the argument sort to the result sort. Each sort can change once.
+
+A rule producing a step at a variable sort must work uniformly in
+one step if any of its instances can supply a strict premise. A rule
+consuming a step at a variable sort must accept paths as soon as any
+possible instance needs paths. For example, adding a polymorphic
+identity reduction can leave the other grades intact, while splitting
+that reduction into two can affect every sort.
+
+The distinction has to survive language growth. Two constructors of
+the same sort may appear unrelated until an equation identifies them.
+They share one guarantee. A single step can always serve a path
+premise. A failed search can leave the map pending.
+
+A rule of the form `x ~> y |- C[x] ~> C[y]` can lift a path through
+the same context. The checker looks for the actual single-step rule
+in the receiver and checks that the two sides differ only at the holes.
+The native matcher recovers a function from both endpoints. For a bag
+it binds the same remainder on both sides. For `Fork(x,x)` it recovers
+two occurrences of one argument. Both uses of the argument move at
+once on a proper rewrite. An equation moves by congruence at the two
+positions in turn. The receiver replays the resulting proof.
+
+The current construction requires a single reading at named sorts
+and homogeneous receiving rewrites. A path through another sort may
+leave the context undefined. A side condition on `x` may cease to hold
+at the next argument. A premise with a fixed destination may be
+unavailable until the last move. Such cases require separate evidence.
+
+The comparison includes the arguments of contextual variables. For
+example, a body `p` in `Many(^[u,v].p)` can depend on both names. A
+rule that returns `Block(^[v,u].p)` swaps their positions. The body
+`Pair(u,v)` distinguishes that rule from one which keeps the order.
+The same dependencies are explicit in a derived proof of the rule.
+
+A variadic field supplies one collection argument to an operation
+template. Copying that field copies the entire collection, including
+any repeated bag members. A rule with premises may occur at several
+fixed positions under an enclosing operation. A path can perform the
+rule once at each permitted position, carrying the premises to each
+use. A one-step interpretation still requires a single firing.
 
 Use `(gslt:transport-theory-path-in MAP CLAIM SOURCE-RELATIONS TARGET-RELATIONS PROFILE)`
 or `(gslt:transport-theory-computation-in MAP CLAIM SOURCE-RELATIONS TARGET-RELATIONS PROFILE)`
@@ -1977,6 +2378,20 @@ Each use of a premise keeps its position, including repeated uses.
 Repeated closed premise proofs can appear once as a native proof argument.
 This applies to both theory interpretations and origin-preserving stage
 transport.
+
+For an entry that uses term notation, select `(using THEORY DEFINITIONS)`
+in place of `THEORY` in a stage or on either side of an interpretation.
+For example, the selector for the search-tree application in
+`tests/tcalc/indexed_folds.module` is
+
+```lisp
+(using "Search" ((definition "Apply" ("f" "x") "?f[x]")
+                 (definition "Apply3" ("f" "x" "y" "z") "?f[x,y,z]")))
+```
+
+The definitions are the same ones accepted by
+`gslt:compile-transform-using-notation`. They apply to the selected
+theory after module application. A growth hop retains that notation.
 
 `lib/tcalc_gslt_stage_search.metta` searches a supplied diagram for a path
 between endpoints `(at STAGE SORT TERM)`. A stage is
@@ -2129,7 +2544,47 @@ on earlier fields. Hypotheses keep their list positions.
 `(gslt:check-transform-family LISTING QUESTION RECEIPT LIBRARY WORK)`
 reconstructs the selected map, all routes and the receiving context.
 It replays the proof at the requested conclusion. A miss at finite
-work leaves the question open as `(not-yet NEXT)`.
+work leaves the question open as `(not-yet NEXT)`. The service can
+still report an error fixed by the question's own declarations.
+For example, a comparison with an undeclared constructor names that
+constructor and its stage, even if a later stage adds it.
+
+### Modal questions at a common stage
+
+Use `(modal-at FRAMES ENDPOINT SIGN FORMULA)` in a family search,
+either alone or with other goals in `together`. The sign is `yes` or
+`no`. For example, the following query asks for a move to a particular
+point in a theory with the rule `Start(x) → Ready(x)`.
+
+```lisp
+!(import! &self "lib/tcalc_gslt_ind.metta")
+(= (demo:left) (stage "tests/tcalc/stage_search.module" "Left"))
+(= (demo:fixed)
+   (fixed (diagram (stages (demo:left)) (arrows) (cone (demo:left) (routes (word))))))
+(= (demo:next)
+   (modal-at declared (at (demo:left) "Term" ("Start" ("Seed"))) yes
+     (dia (is (point "Term" ("Ready" ("Seed")))))))
+!(gslt:search-transform-family (demo:fixed) (demo:next) LNil (rounds 0 0 18000))
+```
+
+The receiving leg moves the subject and every literal in the formula
+together. The receipt includes the selected map, route, reading, sign
+and proof. Give the same listing and question to
+`gslt:check-transform-family` to replay it. Postcomposition moves the
+original proof and checks it again at the receiver.
+
+An open enumeration can supply a diamond witness or a box counterexample.
+For a box proof or the denial of a diamond, a local list of successors
+needs a reason to cover later stages as well. A specified receiving
+diagram with a complete finite generator list can certify that no arrow
+leaves the tip, or that each generator lifts successors. Successor
+coverage alone still allows two points to merge. A claim of inequality
+therefore needs the former certificate. The check follows the branches
+used by the proof. A disjunction can still succeed through its other
+branch. On an open enumeration, a finite witness gives a statement
+about the limit when the later arrows preserve the steps it uses.
+
+### Transporting a family receipt
 
 To carry a particular derivation through a further map, use
 
@@ -2152,13 +2607,13 @@ example, `(assign @0 "Even" ("Twice" @4))` becomes
 
 This works for paths, judgments and sequents, including repeated uses of
 a hypothesis under a binder. A `together` request carries the whole tuple
-along the same map. For `observe declared`, a step needs a single step as
-its image. A two-step path can answer a reachability question while
+along the same map. For both `observe declared` and `observe compatible`,
+a step needs a single step as its image under the chosen frame policy.
+The receiving program replays the position of each action. A two-step
+path can answer a reachability question while
 leaving the step question at `(TransportPending proper-step-image ...)`.
-An ordinary map also leaves the transport of compatible positions,
-coverage or behavioral comparisons open when it lacks the corresponding
-evidence. The result says nothing about whether an independent search
-could find another proof.
+Coverage and behavioral comparison require their own evidence. An
+open result leaves room for an independent search to find another proof.
 
 A member citation follows the mapped element to its receiving position.
 Mapping two elements to the same set member leaves one position and one
@@ -2191,11 +2646,55 @@ zero. Each image must replay as the proof at that slot. Parallel paths
 must agree on positions where a path equation is declared. They may
 disagree earlier and agree after a further arrow.
 
+For example, consider two proof paths with identical terms. A direct
+map keeps witnesses `a, b` of sort `V`. A path through a declaration
+with just one such slot keeps `a`, then uses it twice. The resulting
+proofs differ at the second slot. An arrow that forgets that slot
+equalizes them. Composing proof actions therefore follows the
+specified intermediate positions.
+
 For a map, supply the receiving table as well as the source tables.
-`(legs (at STAGE INDEX ...) ...)` gives the images at the common receiving
-stage in source vertex order. The action along a generator followed by
-its receiving leg must agree with the direct leg. This checks the
-chosen representative, including a composite of maps.
+`(legs (at STAGE INDEX ...) ...)` gives a proposed action at the common
+receiving stage in source vertex order. The action along a generator
+followed by its receiving leg must agree with the direct leg. A diagram
+used as its own map has the action of its cone. An empty route keeps
+each slot, including equal copies of a proof.
+
+To follow particular choices through a composition, use the following
+forms in place of the final `legs`.
+
+* `identity` uses the given diagram and its generator actions.
+* `(through LEGS RECEIVING-ACTIONS)` gives one vector per source stage
+  for an `along` or `supported` map. Its indices refer to the table at
+  the destination of that representative, before the receiving cone.
+  Supply the generator actions of the receiver, including any arrows
+  used in the cone.
+* `(then-legs FIRST SECOND)` follows the two factors of `(then-map F G)`.
+  Each factor is checked on its own. The intermediate table and its
+  generator actions are shared. The second map acts at the destination
+  selected by the first, which can differ from the tip of its cone.
+
+For example, if the first map sends slot zero to slot one and the
+second maps slots zero and one to two and zero, the composite sends
+zero to zero. Supplying only the final `legs` checks a proposed action
+over the composite syntax. It cannot certify which intermediate slot
+was used.
+
+To compare two actions, supply one of the three forms above for each.
+The source presentation, tables, receiving diagram and receiving
+generator actions must agree.
+
+```lisp
+(gslt:compare-transform-event-maps F G TABLES ACTIONS FIRST SECOND LIBRARY WORK)
+```
+
+The checker compares all source positions at the shared receiving
+stage. To look for a later agreement, use a listing that offers
+`(some (compare-events F G TABLES ACTIONS FIRST SECOND))` or `none`.
+Pass `same-positions` as the question to the search and replay
+operations below. A successful receipt covers the listed support.
+Equality of maps on an infinite diagram requires eventual agreement
+on every source table.
 
 To find a stage where several observations agree, let `LISTING` at a
 natural number return `none`, `(some (events DIAGRAM TABLES ACTIONS))`
@@ -2217,6 +2716,14 @@ presentation and recomputes the positions. A finite table accounts
 for its supplied occurrences. A `not-yet` reply leaves open what a later
 probe might witness. See `tests/tcalc/check_event_maps.py` for executable
 examples with binders, replacements and a change of index diagram.
+
+The strict authored suite runs `tests/tcalc/check_event_maps.py` with
+`--lean-root PROJECT` to compare against Lean. The test reads the same
+four source texts and checks seven position vectors. The two routes
+disagree on the selected rules before the last map and agree afterwards.
+For a separate run, set `PROOF_DIAGRAM_OUTPUT` to a fresh JSON file
+when running `lake env lean scripts/CheckTypedProofDiagram.lean` in the
+Lean package and pass that file to the test with `--lean-output FILE`.
 
 ### Proving absence at a stage
 
@@ -2378,11 +2885,28 @@ exactly one proper step. Path images with zero or several steps leave
 that question open. A negative comparison is checked again because
 the map can identify the two points.
 
-Where the source relied on complete coverage, the receiver checks
-every outgoing target at the corresponding point. Images that coincide
-need only one row. An additional move elsewhere in the language
-does not invalidate the proof. A pending transfer leaves the receiving
-answer open. A changed source receipt is refused.
+Where the source relied on complete coverage, the receiver checks its
+entire outgoing frontier. A row whose image takes zero or several steps
+can drop out if the remaining rows cover every receiving target. Two
+targets of the same sort can share a checked continuation when a
+conversion proves them equal. Enumeration keeps both representatives.
+
+An interpretation can also merge two names that a premise required
+to be distinct. The corresponding inference instance is then invalid.
+For a diamond witness that relied on this instance, transfer returns
+`(modal pending collapsed-apartness RULE)`. A coverage proof can omit
+the lost edge only if the receiver still verifies complete coverage.
+
+For example, suppose `A` can step to either `B` or `C`. In a second
+language the only route to `B` is `A → C → B`. The row for `C` still
+covers all immediate successors of `A`, so a proof of `(box top)` can
+travel. A witness for reaching `B` in one step cannot. The transfer
+leaves that question pending. A fresh query can establish its new
+answer. A changed source receipt must pass the original replay first.
+
+If observation, replay or transport produces no service result,
+`(modal pending internal-gap OPERATION)` identifies the missing outcome.
+This diagnostic supplies no evidence about the formula.
 
 ### Comparing behavior
 

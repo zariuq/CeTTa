@@ -22,3 +22,16 @@
 !(let $x (car-atom $unbound) (== $x (car-atom $unbound)))
 !(once (length $unbound-length))
 !(scope-second (scope-roundtrip 2048 (scope-pack 29)))
+
+; Storing a cons head resolves its captured fields without evaluating the
+; data they denote. A free field can still be bound through either view.
+(= (scope-prepend $x $y $tail)
+   (cons-atom (Cell $x $y $y) $tail))
+!(scope-prepend (quote (scope-effect)) 5 (end))
+!(let $row (scope-prepend 3 $shared ((Ref $shared)))
+   (let ((Cell 3 A A) (Ref A)) $row $shared))
+!(collapse (let $row (scope-prepend 3 $shared ((Ref $shared)))
+             (let ((Cell 3 A B) (Ref A)) $row wrong)))
+!(collapse (let $row (scope-prepend 3 $shared ((Ref $shared)))
+             (let ((Cell 3 A A) (Ref B)) $row wrong)))
+!(collapse (scope-prepend (superpose (8 9 8)) 6 ()))

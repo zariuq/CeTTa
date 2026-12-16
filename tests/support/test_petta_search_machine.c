@@ -2200,7 +2200,7 @@ static void test_deep_source_rewrites(
     AtomId document[1] = {deep_marker};
     /* Extended reads `brand` as data: even a deep marker stays as written. */
     cetta_petta_prepare_document_forms(
-        universe, document, 1);
+        NULL, universe, document, 1);
     assert(document[0] == deep_marker);
 
     AtomId target_elems[2] = {box, leaf};
@@ -2217,7 +2217,7 @@ static void test_deep_source_rewrites(
     AtomId marked_match_elems[4] = {match, space, marked_as, body};
     AtomId marked_match = tu_expr_from_ids(universe, marked_match_elems, 4u);
     document[0] = marked_match;
-    cetta_petta_prepare_document_forms(universe, document, 1);
+    cetta_petta_prepare_document_forms(NULL, universe, document, 1);
     assert(document[0] == marked_match);
 
     /* Quoted code stays literal, but a match pattern headed by quote
@@ -2229,13 +2229,13 @@ static void test_deep_source_rewrites(
     AtomId quote_code_elems[2] = {quote, quoted_match};
     AtomId quote_code = tu_expr_from_ids(universe, quote_code_elems, 2u);
     document[0] = quote_code;
-    cetta_petta_prepare_document_forms(universe, document, 1);
+    cetta_petta_prepare_document_forms(NULL, universe, document, 1);
     assert(document[0] == quote_code);
 
     AtomId quote_target_elems[2] = {quote, target};
     AtomId quote_target = tu_expr_from_ids(universe, quote_target_elems, 2u);
     document[0] = quoted_match;
-    cetta_petta_prepare_document_forms(universe, document, 1);
+    cetta_petta_prepare_document_forms(NULL, universe, document, 1);
     assert(tu_child(universe, document[0], 2u) == quote_target);
     assert(tu_head_sym(universe, tu_child(universe, document[0], 3u)) ==
            g_builtin_syms.let);
@@ -2249,7 +2249,7 @@ static void test_deep_source_rewrites(
         universe, match_elems, 4u);
     document[0] = match_form;
     cetta_petta_prepare_document_forms(
-        universe, document, 1);
+        NULL, universe, document, 1);
     AtomId normalized_match = document[0];
     assert(tu_kind(universe, normalized_match) == ATOM_EXPR);
     assert(tu_arity(universe, normalized_match) == 4u);
@@ -2286,7 +2286,7 @@ static void test_deep_source_rewrites(
     AtomId query_document[2] = {
         bang, tu_expr_from_ids(universe, quote_case_elems, 3u),
     };
-    cetta_petta_prepare_document_forms(universe, query_document, 2);
+    cetta_petta_prepare_document_forms(NULL, universe, query_document, 2);
     AtomId prepared_branches = tu_child(universe, query_document[1], 2u);
     AtomId prepared_lambda = tu_child(
         universe, tu_child(universe, prepared_branches, 1u), 1u);
@@ -2294,7 +2294,7 @@ static void test_deep_source_rewrites(
     AtomId quote_lambda_elems[2] = {quote, lambda_form};
     AtomId quote_lambda = tu_expr_from_ids(universe, quote_lambda_elems, 2u);
     query_document[1] = quote_lambda;
-    cetta_petta_prepare_document_forms(universe, query_document, 2);
+    cetta_petta_prepare_document_forms(NULL, universe, query_document, 2);
     assert(query_document[1] == quote_lambda);
 
     /* The case branch grammar is a distinct traversal mode.  Exercise the
@@ -2314,7 +2314,7 @@ static void test_deep_source_rewrites(
         universe, case_elems, 3u);
     document[0] = case_form;
     cetta_petta_prepare_document_forms(
-        universe, document, 1);
+        NULL, universe, document, 1);
     AtomId normalized_branches = tu_child(
         universe, document[0], 2u);
     AtomId normalized_branch = tu_child(
@@ -5400,6 +5400,22 @@ static void test_constructor_slot_frame_plans(
             boolean_branch->branches[1u].plan ==
             &region_hole_plan->children[2u]);
     }
+
+    /* A structural predicate leaves both continuations in source order.
+     * The selected side depends on this firing's operands. */
+    const PettaPlanNode *observed = petta_program_plan_current(program,
+        parse_one(persistent, "(if (== (get-metatype $x) Expression) yes no)"));
+    assert(observed && !observed->region_hole_program);
+    const PettaPlanNode *test = petta_plan_child(observed, 1u);
+    assert(test && test->comparison[0] == PETTA_BRANCH_METATYPE);
+    assert(test->comparison[1] == PETTA_BRANCH_VALUE);
+    const PettaPlanNode *sizes = petta_program_plan_current(program,
+        parse_one(persistent, "(== (size-atom $xs) (size-atom $ys))"));
+    assert(sizes && sizes->comparison[0] == PETTA_BRANCH_SIZE &&
+           sizes->comparison[1] == PETTA_BRANCH_SIZE);
+    const PettaPlanNode *dynamic_size = petta_program_plan_current(program,
+        parse_one(persistent, "(if (== (size-atom ($f $x)) 2) yes no)"));
+    assert(dynamic_size && !petta_plan_child(dynamic_size, 1u)->comparison[0]);
 
     Atom *open_region_hole = parse_one(
         persistent, "(if (open-scalar $left) yes no)");
@@ -9822,11 +9838,34 @@ static void test_ground_boolean_choice_elision(
 
     PettaMachineStats stats;
     assert(petta_machine_stats(&machine, &stats));
-    assert(stats.maximum_choice_depth == 1u);
+    /* Each truth table has one determined row. No alternative is saved. */
+    assert(stats.maximum_choice_depth == 0u);
     assert(petta_machine_next(
                &machine, &answer, &environment) ==
            PETTA_MACHINE_STEP_EXHAUSTED);
     bindings_free(&environment);
+    petta_machine_destroy(&machine);
+
+    /* A free input still needs both rows. Each result must expose the
+     * corresponding input binding, in the relation's enumeration order. */
+    Atom *open = parse_one(answers, "(or false $x)");
+    assert(open && open->expr.elems[2]->kind == ATOM_VAR);
+    assert(petta_machine_init(&machine, space, answers, open, NULL, NULL));
+    const char *values[] = {"true", "false"};
+    for (size_t i = 0u; i < 2u; ++i) {
+        assert(petta_machine_next(&machine, &answer, &environment) ==
+               PETTA_MACHINE_STEP_ANSWER);
+        Atom *input = bindings_lookup_value_id(
+            &environment, open->expr.elems[2]->var_id).skeleton;
+        assert(atom_alpha_eq(answer, parse_one(answers, values[i])));
+        assert(input && atom_alpha_eq(input, answer));
+        bindings_free(&environment);
+    }
+    assert(petta_machine_next(&machine, &answer, &environment) ==
+           PETTA_MACHINE_STEP_EXHAUSTED);
+    bindings_free(&environment);
+    assert(petta_machine_stats(&machine, &stats));
+    assert(stats.maximum_choice_depth == 1u);
     petta_machine_destroy(&machine);
 }
 
@@ -15170,10 +15209,19 @@ int main(int argc, char **argv) {
     add_equation(
         &space, &persistent,
         "(= (returns-add) (#+))");
-    const char *extended_callable[] = {"5"};
+    /* P-DEF-1: the head fixes the arity.  The callable the body returns is
+     * the call's value; applying it is an application of its own. */
+    const char *returned_callable_overapplied[] = {
+        "(Error (domain_error "
+        "(function_input_arities returns-add (0)) 2) none)",
+    };
     expect_answers(
         &space, &answers,
-        "(returns-add 2 3)", extended_callable, 1u);
+        "(returns-add 2 3)", returned_callable_overapplied, 1u);
+    const char *applied_returned_callable[] = {"5"};
+    expect_answers(
+        &space, &answers,
+        "((returns-add) 2 3)", applied_returned_callable, 1u);
     add_equation(
         &space, &persistent,
         "(= (returns-data) 1)");
@@ -15238,14 +15286,24 @@ int main(int argc, char **argv) {
     add_equation(
         &space, &persistent,
         "(= (select-callable special) (#+ 1))");
-    const char *selected_extension[] = {"3"};
+    /* The written arity decides first: a surplus argument is an
+     * over-application whichever equation would match. */
+    const char *selected_overapplied[] = {
+        "(Error (domain_error "
+        "(function_input_arities select-callable (1)) 2) none)",
+    };
     expect_answers(
         &space, &answers,
         "(select-callable special 2)",
-        selected_extension, 1u);
+        selected_overapplied, 1u);
+    const char *selected_applied[] = {"3"};
     expect_answers(
         &space, &answers,
-        "(select-callable other 2)", NULL, 0u);
+        "((select-callable special) 2)",
+        selected_applied, 1u);
+    expect_answers(
+        &space, &answers,
+        "((select-callable other) 2)", NULL, 0u);
     add_equation(
         &space, &persistent,
         "(: typed-map (-> Atom %Undefined%))");

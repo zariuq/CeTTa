@@ -571,6 +571,27 @@ static void check_projection_lifetime(void) {
     tc_terms_free(terms);
 }
 
+/* Bound indices in a closed domain are independent of the caller.
+ * A loose index or a private opening cannot become a root parameter. */
+static void check_local_closure(void) {
+    TcTerms *terms = tc_terms_new();
+    TcTerm zero = tc_integer(terms, 0), one = tc_integer(terms, 1);
+    TcTerm inner = tc_binding_form(terms, TC_BINDER_INDEX, &zero, 1);
+    TcTerm outer = tc_binding_form(terms, TC_BINDER_INDEX, &one, 1);
+    TcTerm own = tc_binding_form(terms, TC_BINDER_LAMBDA, &inner, 1);
+    TcTerm loose = tc_binding_form(terms, TC_BINDER_LAMBDA, &outer, 1);
+    TcTerm closed = tc_binding_form(terms, TC_BINDER_LAMBDA, &loose, 1);
+    TcTerm name = tc_binding_form(terms, TC_BINDER_NAME, &one, 1);
+    TcTerm escaped = tc_binding_form(terms, TC_BINDER_LAMBDA, &name, 1);
+    assert(tc_locally_closed(terms, own) == TC_DECIDED_ADMITTED);
+    assert(tc_locally_closed(terms, loose) == TC_DECIDED_DECLINED);
+    assert(tc_locally_closed(terms, closed) == TC_DECIDED_ADMITTED);
+    assert(tc_locally_closed(terms, name) == TC_DECIDED_DECLINED);
+    assert(tc_locally_closed(terms, escaped) == TC_DECIDED_DECLINED);
+    assert(tc_locally_closed(terms, tc_unknown(terms, 0)) == TC_DECIDED_DECLINED);
+    tc_terms_free(terms);
+}
+
 /* Four semantic results. In particular a cut and an unsupported
  * intersection are neither negative answers nor evidence of absence. */
 static void check_scoped_verdicts(void) {
@@ -842,6 +863,7 @@ int main(void) {
     check_goal_vectors();
     check_functional_calls();
     check_projection_lifetime();
+    check_local_closure();
     check_scoped_verdicts();
     check_residuals();
     check_name_levels();

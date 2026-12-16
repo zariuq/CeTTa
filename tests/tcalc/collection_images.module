@@ -1,0 +1,34 @@
+Module CollectionImages {
+  Theory Source() {
+    Types { Item; Answer; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+      C . |- "c" : Item;
+      Done . |- "done" : Answer;
+      Bag . xs:HashBag(Item) |- "{" xs sep(",") "}" : Answer;
+      Check . xs:HashSet(Item) |- "check" "#{" xs sep(",") "}" : Answer;
+    }
+    Rewrites {
+      Step . |- "A"() ~> "B"();
+      BagCong : if P ~> Q then "Bag"({P, ...rest}) ~> "Bag"({Q, ...rest});
+      CheckAll . xs:HashSet(Item) | forAll(xs, x, x ~> "B"()) |- "Check"(#{...xs}) ~> "Done"();
+    }
+  }
+  Theory SyntaxOnly() {
+    Source()
+    Terms {
+      Both . x:Answer, y:Answer |- "both" x y : Answer;
+      Box . x:Answer |- "box" x : Answer;
+    }
+  }
+  Theory Target() {
+    SyntaxOnly()
+    Rewrites {
+      Under . x:Answer, y:Answer | x ~> y |- "Box"(x) ~> "Box"(y);
+      First . x:Answer, y:Answer, z:Answer | x ~> y |- "Both"(x,z) ~> "Both"(y,z);
+      Second . x:Answer, y:Answer, z:Answer | x ~> y |- "Both"(z,x) ~> "Both"(z,y);
+    }
+  }
+  theory Source()
+}

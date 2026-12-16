@@ -109,10 +109,11 @@ def compare_fault(expected, actual, example):
 def controlled_import(root, petta, binary, artifacts, timeout):
     """Exercise the existing deterministic import/build fixture, not real FAISS."""
     sys.path.insert(0, str(root / "scripts"))
-    from petta_corpus_manifest import CONTROLLED_CASES, local_git_fixture_workspace
+    from petta_corpus_manifest import (CONTROLLED_CASES, LOCAL_CLONE_PROGRESS,
+                                       local_git_fixture_workspace)
     fixture = CONTROLLED_CASES["git_import2.metta"]
     expected = {"exit": 0, "stdout":
-        "What ./repos\nCloning ./faiss_ffi into ./repos/faiss_ffi\n"
+        "Cloning ./faiss_ffi into ./repos/faiss_ffi\n"
         "Running build: ../../fixture/build.sh in ./repos/faiss_ffi\n"
         "is a, should a. ✅ \n"
         "is ((red apple) strudel), should ((red apple) strudel). ✅ \n" + "true\n" * 13}
@@ -130,8 +131,10 @@ def controlled_import(root, petta, binary, artifacts, timeout):
             record["program_sha256"] = sha(source)
             result = run(command, cwd, artifacts / f"controlled-import-{mode}", timeout)
             record["runs"][mode] = result
-    record["passed"] = all(compare(expected, r, "git_import2.metta") and not r["stderr"]
-                           for r in record["runs"].values())
+    record["passed"] = all(
+        compare(expected, r, "git_import2.metta") and
+        (not r["stderr"] or (mode == "swi" and r["stderr"] == LOCAL_CLONE_PROGRESS))
+        for mode, r in record["runs"].items())
     return record
 
 

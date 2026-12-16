@@ -285,3 +285,51 @@
         ($p12 2012)
         ($mp1-after12 (get-metatype $p1)))
    (CaseOb3Ans (get-state &ans-cnt) $mp24 $mp12 $mp1 $q24 $mp12-after24 $mp1-after24 $q12 $mp1-after12))
+
+; Reading under an activation must use this call's own values. Both
+; alternatives of a selected open call run with the captured arguments.
+(= (observed $v $tag)
+   (if (== (get-metatype $v) Expression)
+       (if (== (size-atom $v) 2)
+           (superpose ((Hit $tag (car-atom $v)) (Hit $tag (car-atom $v))))
+           (Wide $tag))
+       (Leaf $tag (== (get-metatype $v) Variable))))
+!(collapse (observed (Pair $open) token))
+!(observed (Pair a b) token)
+!(observed $free open)
+!(observed a closed)
+(= (read-twice $a $b) (== (size-atom $a) (size-atom $b)))
+!(read-twice (A $u) (B $v))
+!(read-twice (A $u) (B $v 0))
+
+; A producer can fail, retry or write. Reusing the destination of a let
+; must leave no alias from a failed sibling or extra call to the producer.
+!(bind! &read-hits (new-state 0))
+(= (read-choice $n)
+   (let $_ (change-state! &read-hits (+ 1 (get-state &read-hits)))
+      (superpose ((Pair $n 0) (Pair $n 1)))))
+(= (read-bind $n)
+   (let $item (read-choice $n)
+     (let (Pair $n 1) $item (accepted $n))))
+!(collapse (read-bind sample))
+!(get-state &read-hits)
+(= (read-alias $x $y) (let $x $y (let $y 4 (joined $x $y))))
+!(read-alias $open-a $open-b)
+!(collapse (read-alias 3 $open))
+(= (read-computed $k) (if (== (size-atom (read-choice $k)) 3) ok bad))
+!(collapse (read-computed 1))
+!(get-state &read-hits)
+
+; A specialized call can pass a still-bound list variable to a cons
+; pattern. The head sees the list, including its open elements.
+(= (frame-row) (box $v $v))
+(= (frame-tag $x) (tagged $x))
+(= (frame-head $f (cons $x $xs)) ($f $x))
+(= (frame-through-cons)
+   (let $rows (collapse (frame-row))
+      (frame-head frame-tag $rows)))
+!(collapse (let (tagged (box $u $v)) (frame-through-cons)
+   (let $u left (Pair $u $v))))
+!(collapse (let $rows (collapse (empty)) (frame-head frame-tag $rows)))
+!(collapse (let $rows (collapse (frame-row))
+   (let (tagged (box a b)) (frame-head frame-tag $rows) impossible)))

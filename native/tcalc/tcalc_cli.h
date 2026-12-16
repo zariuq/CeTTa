@@ -28,6 +28,10 @@
  * 1 memory ran out.  `syntax` is "tcalc", "rho" or "chr"; NULL is "tcalc". */
 int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile,
                    const char *version, FILE *out, FILE *err);
+/* Work available to a caller supplying a profile and no program override.
+ * Invalid settings report the same diagnostic as the runner. */
+bool tcalc_profile_budget(const char *profile, uint64_t *budget, FILE *err);
+
 /* As tcalc_run_text on a file; a NULL syntax is the one the suffix names. */
 int cetta_tcalc_run_file(const char *path, const char *profile, const char *version,
                          const char *syntax);

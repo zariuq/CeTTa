@@ -1,7 +1,5 @@
-; A lambda that names variables of its enclosing form is a closure over
-; their values: applied anywhere, it reads each as the value it held, and a
-; function whose body gives a closure takes the closure's parameters as its
-; own.
+; Captures are shared cells. Locals are fresh for each call. A maker and
+; the function it returns each have their own argument list.
 (= (keep $k $a $x) (got $k $a $x))
 (= (my-apply $f $a $x) ($f $a $x))
 (= (apply1 $f $x) ($f $x))
@@ -20,9 +18,65 @@
 !(let $f (|-> ($x) (+ $k $x)) (let $k 5 ($f 1)))
 !(let $k 2 (let $f (|-> ($x) (|-> ($y) (+ $k (* $x $y)))) (($f 3) 4)))
 !(let $f (|-> ((f $a) $c) (r $a $c)) ($f (quote (f (+ 1 2))) z))
-!(adder 5 1)
-!(adder2 1 2 3)
-!(adder2 1 2)
-!(twice-of 2 1)
-!(thunk 5)
-!((adder2 1 2) 3)
+!((adder 5) 1)
+!((adder2 1) 2 3)
+!((adder2 1) 2)
+!(== ((adder2 1) 2) (let $p (adder2 1) ($p 2)))
+!((twice-of 2) 1)
+!((thunk 5))
+!(((adder2 1) 2) 3)
+
+; A call selects a closure once, including its environment.
+(= (selector $k) (|-> ($x $y) (+ $k (* $x $y))))
+(= (selector $k) (|-> ($x $y) (+ 100 (* $x $y))))
+!(let (Error $reason $where) (catch (selector 1 2 3)) extra)
+!(collapse ((selector 1) 2 3))
+!(collapse (((selector 1) 2) 3))
+!(collapse (let $q (selector 1) (let $p ($q 2) (Both ($p 3) ($p 4)))))
+!(collapse (let $p ((selector 1) 2) (Both ($p 3) ($p 4))))
+; A choice made in the body is repeated on each invocation.
+!(collapse (let $p (|-> ($x) (superpose ((L $x) (R $x)))) (Both ($p 1) ($p 2))))
+; Result selection may itself have multiple answers and effects.
+(= (colors $seed)
+   (let $color (superpose (red blue)) (|-> ($x $y) (Cell $color $x $y))))
+!(collapse (let $p ((colors u) 2) (Both ($p 3) ($p 4))))
+(= (select-with-effect $s)
+   (let $_ (add-atom $s selected) (|-> ($x $y) (Pair $x $y))))
+!(let $s (new-space)
+   (let $p ((select-with-effect $s) a)
+     (Both ($p b) ($p c) (collapse (get-atoms $s)))))
+; Neither argument is a new piece of code.
+!(let $s (new-space)
+   ((select-with-effect $s) (quote (+ 1 2)) (quote (+ 3 4))))
+; Explicit local variables are fresh per invocation. An enclosing
+; variable used in a pattern still participates in unification.
+(= (local-plus $k) (|-> ($x) (sealed ($y) (let $y (+ $k $x) $y))))
+!(let $f (local-plus 7) (Both ($f 1) ($f 2)))
+!(collapse (let $f (|-> ($x) (let $y $x $y))
+   (let $y 1 (Both ($f 1) ($f 2)))))
+; The declared range follows the function through partial application.
+(: typed-maker (-> Number %Undefined%))
+(= (typed-maker $k) (|-> ($x) (K $k $x)))
+!(collapse ((typed-maker 5) 6))
+!(let (Error $reason $where) (catch (typed-maker 5 6)) extra)
+!(collapse ((typed-maker bad) 6))
+(: syntax-maker (-> Atom %Undefined%))
+(= (syntax-maker $a) (|-> ($b) (Pair $a $b)))
+!((syntax-maker (+ 1 2)) (+ 3 4))
+(: typed-three (-> Number (-> Number Number %Undefined%)))
+(= (typed-three $k) (|-> ($x $y) (Triple $k $x $y)))
+!(collapse ((typed-three 1) 2 3))
+!(let (Error $reason $where) (catch (typed-three 1 2 bad)) extra)
+!(collapse ((typed-three 1) 2 bad))
+!(collapse (((typed-three 1) 2) bad))
+!(collapse (let $p ((typed-three 1) 2) ($p bad)))
+!(collapse (let $p ((typed-three 1) 2) ($p 3)))
+(: wrong-result (-> Number (-> Number Number Number)))
+(= (wrong-result $k) (|-> ($x $y) NotANumber))
+!(collapse (let $p ((wrong-result 1) 2) ($p 3)))
+; A held result and quoted syntax cannot supply more arguments.
+(: held-maker (-> Number Atom))
+(= (held-maker $k) (|-> ($x) (Found $x)))
+!(let (Error $reason $where) (catch (held-maker 1 2)) held)
+(= (data-maker $k) (quote (Q $k)))
+!(let (Error $reason $where) (catch (data-maker 1 2)) data)

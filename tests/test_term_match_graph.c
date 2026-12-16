@@ -1,4 +1,5 @@
 #include "term_constructors.h"
+#include "term_canon.h"
 #include "stats.h"
 #include "tests/test_runtime_stats_stubs.h"
 
@@ -401,12 +402,64 @@ static void constructors(Arena *a) {
     assert(term_graph_set_child(graph, root, 1u, root));
     assert(term_graph_set_child(graph, cell, 0u, one));
     assert(term_graph_set_child(graph, cell, 1u, empty));
+    /* The first components close before any parameter ids exist. A
+     * later parent reaches both this closed cycle and a free parameter. */
+    uint32_t parent = term_graph_add_compound(graph, cycle->sym_id, 2u);
+    uint32_t parameter = term_graph_add_param(graph, 0u);
+    assert(term_graph_set_child(graph, parent, 0u, root));
+    assert(term_graph_set_child(graph, parent, 1u, parameter));
     assert(term_graph_seal(graph));
+    uint32_t count;
+    assert(!term_graph_node_params(graph, root, &count) && count == 0u);
+    const uint32_t *ids = term_graph_node_params(graph, parent, &count);
+    assert(ids && count == 1u && ids[0] == 0u);
     Atom *r = term_graph_node_value(a, graph, root, NULL);
     term_graph_release(graph);
     Atom *list = atom_expr3(a, cons, x, nil);
+    size_t length = 99u;
+    bool partial = true;
+    Atom *open = atom_expr3(a, cons, r, x);
+    assert(term_graph_compound_list(open, syntax, &length, &partial)
+           == CETTA_TERM_MATCH_OK && length == 1u && partial);
+    assert(term_graph_compound_list(atom_expr3(a, cons, r, nil), syntax, &length, &partial)
+           == CETTA_TERM_MATCH_OK && length == 1u && !partial);
+    assert(term_graph_compound_list(atom_expr3(a, cons, x, cycle), syntax, &length, &partial)
+           == CETTA_TERM_MATCH_MISMATCH && length == 1u && !partial);
+    /* The carrier stores the parameters in ascending index order.
+     * The observable argument order is reversed and repeats X. */
+    Atom *y = atom_var_with_id(a, "Y", fresh_var_id());
+    CettaTermGraph *loop = term_graph_new();
+    assert(loop);
+    uint32_t first = term_graph_add_cell(loop);
+    uint32_t second = term_graph_add_cell(loop);
+    uint32_t u = term_graph_add_param(loop, 0u);
+    uint32_t v = term_graph_add_param(loop, 1u);
+    assert(term_graph_set_child(loop, first, 0u, v));
+    assert(term_graph_set_child(loop, first, 1u, second));
+    assert(term_graph_set_child(loop, second, 0u, u));
+    assert(term_graph_set_child(loop, second, 1u, first));
+    assert(term_graph_seal(loop));
+    Atom *ring = term_graph_node_value(a, loop, first, (Atom *[]){x, y});
+    term_graph_release(loop);
+    assert(term_graph_compound_list(ring, syntax, &length, &partial)
+           == CETTA_TERM_MATCH_MISMATCH && length == 1u && !partial);
+    CettaVarMap vars = {0};
+    assert(term_graph_compound_variables(atom_expr3(a, cycle, ring, x), syntax, &vars)
+           == CETTA_TERM_MATCH_OK);
+    assert(vars.len == 2u && vars.items[0].mapped_var == y && vars.items[1].mapped_var == x);
+    cetta_var_map_free(&vars);
     CettaTermMatchPair pair = {atom_expr3(a, cycle, list, r), r};
     CettaTermMatch images = {0};
+    /* Rigid equality uses the constructor view too. The graph's first
+     * argument is the singleton list [1], so an open list still differs. */
+    Atom *closed = atom_expr3(a, cons, atom_int(a, 1), nil);
+    Atom *unfolded = atom_expr3(a, cycle, closed, r);
+    assert(term_graph_equal_compounds(unfolded, r, syntax, leaf_eq) == CETTA_TERM_MATCH_OK);
+    assert(term_graph_equal_compounds(pair.left, r, syntax, leaf_eq) == CETTA_TERM_MATCH_MISMATCH);
+    assert(term_graph_equal_compounds(unfolded, r, (CettaTermConstructors){0}, leaf_eq)
+           == CETTA_TERM_MATCH_MISMATCH);
+    assert(term_graph_equal_compounds(atom_expr2(a, x, list), r, syntax, leaf_eq)
+           == CETTA_TERM_MATCH_INVALID);
     /* A sequence of three values cannot match this compound. */
     run(a, &pair, 1u, CETTA_TERM_MATCH_FORWARD, false);
     assert(term_graph_match_compounds(a, &pair, 1u, CETTA_TERM_MATCH_FORWARD,

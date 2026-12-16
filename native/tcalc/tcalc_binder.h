@@ -73,6 +73,8 @@ TcTerm tc_binder_capture(TcTerms *terms, const TcTerm *names, uint32_t count, Tc
  * source allowance intact and asks the caller for general unification. */
 bool tc_binder_solve_pattern(TcTerms *terms, TcTerm pattern, TcTerm subject,
                              uint32_t unknowns, TcTerm *values, uint64_t *fuel);
+/* A ground term independent of surrounding indices and private openings. */
+TcDecision tc_locally_closed(TcTerms *terms, TcTerm term);
 TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */
@@ -87,6 +89,7 @@ typedef struct {
  * image makes the substitution undefined. Images are in the target scope. */
 TcDecision tc_binder_substitute_scope(TcBinder *binder, TcTerm body, const TcBinderImage *image,
                                       uint32_t count, TcTerm *result);
+TcTerm tc_binder_append(TcBinder *binder, TcTerm function, TcTerm spine, uint32_t first);
 TcTerm tc_binder_apply(TcBinder *binder, TcTerm function, const TcTerm *args, uint32_t count);
 TcTerm tc_binder_make(TcBinder *binder, TcTerm closed_template, uint64_t first_fresh, uint32_t fresh);
 

@@ -1,0 +1,280 @@
+{
+  "sealed": {
+    "source": [
+      "!(let $k (quote (+ 1 2)) (sealed ($z) (let $z a (Got $k $z))))",
+      "!(collapse (let $z 7 (sealed ($z) (let $z 2 wrong))))",
+      "!(let $k (quote (+ 1 2)) (let $f (|-> ($x) (sealed ($z) (let $z a (Got $k $z)))) ($f 3)))"
+    ],
+    "answers": ["(Got (+ 1 2) a)", "()", "(Got (+ 1 2) a)"]
+  },
+  "slots": {
+    "source": [
+      "(= (mk-eval $k) (|-> ($x) (Got $k $x)))",
+      "(= (pair-eval $f $g $x) (Both ($f $x) ($g $x)))",
+      "!(pair-eval (mk-eval 1) (mk-eval 1) x)",
+      "!(pair-eval (mk-eval 1) (mk-eval 2) x)"
+    ],
+    "answers": ["(Both (Got 1 x) (Got 1 x))", "(Both (Got 1 x) (Got 2 x))"]
+  },
+  "fresh": {
+    "source": [
+      "!(collapse (let $k 7 (let $f (|-> ($x) (let $y (+ $k $x) $y)) (Both ($f 1) ($f 2)))))"
+    ],
+    "answers": ["((Both 8 9))"]
+  },
+  "explicit": {
+    "source": [
+      "(= (cap $k) (|-> ($x) (let $y (+ $k $x) $y)))",
+      "!(collapse (let $f (cap 7) (Both ($f 1) ($f 2))))",
+      "!(collapse ((cap 7) 2))"
+    ],
+    "answers": ["((Both 8 9))", "(9)"]
+  },
+  "share": {
+    "source": [
+      "!(collapse (let $f (|-> ($x) (let $y $x $y)) (Both ($f 1) ($f 2) $y)))"
+    ],
+    "answers": ["()"]
+  },
+  "siblings": {
+    "source": [
+      "!(let $f (|-> ($x) (let $t $x $t)) (let $g (|-> ($y) (P $t $y)) (Both ($f 1) ($g 2))))"
+    ],
+    "answers": ["(Both 1 (P 1 2))"]
+  },
+  "late-capture": {
+    "source": [
+      "!(let $f (|-> ($x) (P $k $x)) (let $k 7 (Both ($f 1) ($f 2))))"
+    ],
+    "answers": ["(Both (P 7 1) (P 7 2))"]
+  },
+  "escaping": {
+    "source": [
+      "!(let $f (|-> ($x) (let $t $x (box (|-> ($y) (p $t $y)))))",
+      "    (let (box $g) ($f 1) (let (box $h) ($f 2) (pair ($g a) ($h b)))))"
+    ],
+    "answers": ["(pair (p 1 a) (p 2 b))"]
+  },
+  "eval": {
+    "source": [
+      "!(collapse (let $f (eval (|-> ($x) (let $t $x $t))) (Both ($f 1) ($f 2))))",
+      "!(let $f (eval (|-> ($x) (Pair $x $t))) (let $t 7 ($f 1)))"
+    ],
+    "answers": ["()", "(Pair 1 7)"]
+  },
+  "once": {
+    "source": [
+      "(= (make $k) (let $u (add-atom &self (made $k)) (|-> ($x) (+ $k $x))))",
+      "!(let $f (make 7) (Both ($f 1) ($f 2)))",
+      "!(let $g (make 8) unused)",
+      "!(collapse (match &self (made 7) seven))",
+      "!(collapse (match &self (made 8) eight))"
+    ],
+    "answers": ["(Both 8 9)", "unused", "(seven)", "(eight)"]
+  },
+  "choice": {
+    "source": [
+      "(= (pick) (|-> ($x) (let $y $x (L $y))))",
+      "(= (pick) (|-> ($x) (let $y $x (R $y))))",
+      "!(let $f (pick) (Both ($f 1) ($f 2)))"
+    ],
+    "answers": ["(Both (L 1) (L 2))", "(Both (R 1) (R 2))"]
+  },
+  "duplicate-maker": {
+    "source": [
+      "(= (offset $k) (|-> ($x) (+ $k $x)))",
+      "(= (offset $k) (|-> ($x) (+ $k $x)))",
+      "!(collapse (let $f (offset 7) ($f 2)))"
+    ],
+    "answers": ["(9 9)"]
+  },
+  "flat": {
+    "source": [
+      "(= (make $k) (let $u (add-atom &self ran) (|-> ($x) (+ $k $x))))",
+      "!(repr (catch (make 7 2)))",
+      "!(collapse (match &self ran ran))",
+      "!((make 7) 2)",
+      "!(collapse (match &self ran ran))"
+    ],
+    "answers": ["\"(Error (domain_error (function_input_arities make (1)) 2) none)\"", "()", "9", "(ran)"]
+  },
+  "overload": {
+    "source": [
+      "(= (s $k) (|-> ($x) (+ $k $x)))",
+      "(= (s $k $x) direct)",
+      "!(s 7 9)",
+      "!((s 7) 9)"
+    ],
+    "answers": ["direct", "16"]
+  },
+  "partial": {
+    "source": [
+      "(= (plus $k $x) (+ $k $x))",
+      "!(let $f (plus 7) ($f 2))"
+    ],
+    "answers": ["9"]
+  },
+  "thunk": {
+    "source": [
+      "(= (thunk $k) (|-> () (let $u (add-atom &self ran) $k)))",
+      "!(let $f (thunk 7) unused)",
+      "!(collapse (match &self ran ran))",
+      "!((thunk 8))",
+      "!(collapse (match &self ran ran))"
+    ],
+    "answers": ["unused", "()", "8", "(ran)"]
+  },
+  "case-plain": {
+    "source": [
+      "!(case (quote (|-> (p) q)) (((|-> ($a) $b) (Got $a $b))))"
+    ],
+    "answers": ["(Got p q)"]
+  },
+  "case-capture": {
+    "source": [
+      "!(let $f (case (quote (|-> (p) q)) (((|-> ($a) $b) (|-> ($z) (Pair $a $z))))) ($f 1))"
+    ],
+    "answers": ["(Pair p 1)"]
+  },
+  "case-constraint": {
+    "source": [
+      "!(let $f (|-> ($x) (let $t $x $t)) (let $u ($f 1)",
+      "    (case (quote (|-> (2) 2)) (((|-> ($t) $t) yes) ($_ no)))))"
+    ],
+    "answers": ["no"]
+  },
+  "head-plain": {
+    "source": [
+      "(= (run2 $f) (Both ($f 1) ($f 2)))",
+      "(= (pat-fn (run2 (|-> ($x) $x))) ok)",
+      "!(pat-fn (Both 1 2))"
+    ],
+    "answers": ["ok"]
+  },
+  "head-call": {
+    "source": [
+      "(= (run2 $f) (Both ($f 1) ($f 2)))",
+      "(= (pat-fn (run2 (|-> ($x) (let $y (+ $x 1) $y)))) ok)",
+      "!(pat-fn (Both 2 3))"
+    ],
+    "answers": ["ok"]
+  },
+  "atom-input": {
+    "source": [
+      "(: view (-> Atom %Undefined%))",
+      "(= (view $x) $x)",
+      "!(let $f (|-> ($x) (let $t $x $t)) (let $u ($f 1) (view (|-> ($t) $t))))"
+    ],
+    "answers": ["(|-> (1) 1)"]
+  },
+  "typed-maker": {
+    "source": [
+      "(: make (-> Number (-> Number Number)))",
+      "(= (make $k) (|-> ($x) (+ $k $x)))",
+      "!(collapse ((make 7) 2))",
+      "!(collapse (let $f (make 7) ($f 2)))"
+    ],
+    "answers": ["(9)", "(9)"]
+  },
+  "typed-consumer": {
+    "source": [
+      "(: add-to (-> Number (-> Number Number)))",
+      "(= (add-to $k) (|-> ($x) (+ $k $x)))",
+      "(: use (-> (-> Number Number) Number))",
+      "(= (use $f) ($f 2))",
+      "!(let $f (add-to 7) (get-type $f))",
+      "!(collapse (let $f (add-to 7) (use $f)))",
+      "!(collapse (use (add-to 7)))"
+    ],
+    "answers": ["(-> Number Number)", "(9)", "(9)"]
+  },
+  "typed-valid": {
+    "source": [
+      "(: mk (-> Number (-> Number Number)))",
+      "(= (mk $k) (|-> ($x) (let $u (add-atom &self (hit $x)) $k)))",
+      "!(collapse (let $f (mk 7) ($f 2)))",
+      "!(collapse (let $f (reduce (mk 7)) ($f 2)))",
+      "!(collapse (let $m mk (let $f ($m 7) ($f 2))))",
+      "!(collapse (match &self (hit $v) $v))"
+    ],
+    "answers": ["(7)", "(7)", "(7)", "(2 2 2)"]
+  },
+  "typed-write": {
+    "source": [
+      "(: mk (-> Number (-> Number Number)))",
+      "(= (mk $k) (|-> ($x) (let $u (add-atom &self (hit $x)) $k)))",
+      "!(collapse (let $f (mk 7) ($f bad)))",
+      "!(collapse (let $f (reduce (mk 7)) ($f bad)))",
+      "!(collapse (let $m mk (let $f ($m 7) ($f bad))))",
+      "!(collapse (match &self (hit $v) $v))"
+    ],
+    "answers": ["()", "()", "()", "()"]
+  },
+  "typed-return": {
+    "source": [
+      "(: mk (-> Number (-> Number Number)))",
+      "(= (mk $k) (|-> ($x) bad))",
+      "!(collapse (let $f (mk 7) ready))",
+      "!(collapse (let $f (mk 7) ($f 2)))"
+    ],
+    "answers": ["(ready)", "()"]
+  },
+  "duplicate-type": {
+    "source": [
+      "(: n Number)",
+      "(: n Number)",
+      "(: mk (-> Number (-> Number Number)))",
+      "(= (mk $k) (|-> ($x) (let $u (add-atom &self seen) $k)))",
+      "!(collapse (let $f (mk 7) ($f n)))",
+      "!(collapse (match &self seen yes))"
+    ],
+    "answers": ["(7)", "(yes)"]
+  },
+  "good-prefix": {
+    "source": [
+      "(: mk (-> Number (-> Number Number Number)))",
+      "(= (mk $k) (|-> ($x $y) (+ $k (+ $x $y))))",
+      "(: forward (-> (-> Number Number)))",
+      "(= (forward) (let $f (mk 3) ($f 4)))",
+      "(: use (-> (-> Number Number) Number))",
+      "(= (use $g) (let $u (add-atom &self touched) 1))",
+      "!(collapse (let $f (mk 3) (use ($f 4))))",
+      "!(collapse (use (forward)))",
+      "!(collapse (match &self touched touched))"
+    ],
+    "answers": ["(1)", "(1)", "(touched touched)"]
+  },
+  "bad-prefix": {
+    "source": [
+      "(: mk (-> Number (-> Number Number Number)))",
+      "(= (mk $k) (|-> ($x $y) (+ $k (+ $x $y))))",
+      "(: forward (-> (-> Number Number)))",
+      "(= (forward) (let $f (mk 3) ($f \"bad\")))",
+      "(: use (-> (-> Number Number) Number))",
+      "(= (use $g) (let $u (add-atom &self touched) 1))",
+      "!(collapse (let $f (mk 3) (use ($f \"bad\"))))",
+      "!(collapse (use (forward)))",
+      "!(collapse (match &self touched touched))"
+    ],
+    "answers": ["()", "()", "()"]
+  },
+  "nested-arrow": {
+    "source": [
+      "(: make2 (-> Number (-> Number (-> Number Number))))",
+      "(= (make2 $a) (|-> ($b) (|-> ($c) (+ $a (+ $b $c)))))",
+      "!(((make2 1) 2) 3)",
+      "!(get-type ((make2 1) 2))"
+    ],
+    "answers": ["6", "(-> Number Number)"]
+  },
+  "nested-write": {
+    "source": [
+      "(: mk (-> Number (-> Number (-> Number Number))))",
+      "(= (mk $k) (|-> ($x) (|-> ($y) (let $u (add-atom &self (hit $y)) (+ $k (+ $x $y))))))",
+      "!(collapse (((mk 1) 2) bad))",
+      "!(collapse (((mk 1) 2) 3))",
+      "!(collapse (match &self (hit $z) $z))"
+    ],
+    "answers": ["()", "(6)", "(3)"]
+  }
+}

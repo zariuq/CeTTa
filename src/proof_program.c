@@ -1,0 +1,282 @@
+/* Specialize a higher-order proof procedure on symbolic operands. The
+ * PeTTa evaluator and the Transform interpreter run the two sources
+ * independently. Interpreting an answer at a concrete tuple of operands
+ * is the kernel's own operation on its own values. */
+#include "proof_program.h"
+#include "runtime_names.h"
+#include "runtime_session.h"
+#include "runtime_prelude.h"
+#include "parser.h"
+#include "native/tcalc/tcalc_binder.h"
+#include "native/tcalc/tcalc_derivation.h"
+#include "native/tcalc/tcalc_pool.h"
+#include "native/tcalc/tcalc_syntax.h"
+#include "runtime/generated/proof_programs.inc"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+static TcTerm text(TcTerms *t, const char *name) {
+    return tc_string(t, name, strlen(name));
+}
+
+static bool spells(const TcTerms *t, TcTerm term, const char *expected) {
+    if (tc_kind(t, term) != TC_STRING) return false;
+    size_t n;
+    const char *bytes = tc_bytes(t, term, &n);
+    return n == strlen(expected) && !memcmp(bytes, expected, n);
+}
+
+/* Check once, before an observation can select an operation or index a
+ * child. Scope and variable nodes stay in the native binder representation. */
+static bool inspect(CettaProofProgram *p, const CettaProofLanguage *language,
+                    TcTerm term, int sort, unsigned depth) {
+    TcTerms *t = p->terms;
+    if (!term || tc_kind(t, term) != TC_EXPRESSION || !tc_length(t, term)) return false;
+    TcTerm head = tc_item(t, term, 0);
+    if (tc_binder_tag(t, term) == TC_BINDER_LAMBDA) {
+        p->operators[term] = PROOF_SCOPE;
+        return islower(sort) && tc_length(t, term) == 2 &&
+               inspect(p, language, tc_item(t, term, 1), toupper(sort), depth+1);
+    }
+    if (tc_binder_tag(t, term) == TC_BINDER_INDEX) {
+        p->operators[term] = PROOF_VARIABLE;
+        return sort == language->variable && depth && tc_length(t, term) == 2 &&
+               tc_kind(t, tc_item(t, term, 1)) == TC_INTEGER &&
+               (uint64_t)tc_value(t, tc_item(t, term, 1)) < depth;
+    }
+    for (size_t i = PROOF_OPERATIONS; i < language->symbols; ++i) {
+        const CettaProofOperation *op = language->operations + i;
+        if (!op->name || !spells(t, head, op->name)) continue;
+        size_t arity = tc_length(t, term);
+        if (!op->signature || op->signature[0] != sort || strlen(op->signature) != arity)
+            return false;
+        p->operators[term] = (uint16_t)i;
+        for (size_t j = 1; j < arity; ++j)
+            if (!inspect(p, language, tc_item(t, term, j), op->signature[j], depth)) return false;
+        return true;
+    }
+    return false;
+}
+
+static TcTerm constructor(TcTerms *t, const char *name, const TcTerm *args, size_t count) {
+    TcTerm local[8], *items = count < 8 ? local : malloc((count+1)*sizeof(TcTerm));
+    if (!items) return 0;
+    items[0] = text(t, name);
+    if (count) memcpy(items+1, args, count*sizeof(*args));
+    TcTerm result = tc_expression(t, items, count+1);
+    if (items != local) free(items);
+    return result;
+}
+
+static TcTerm request(TcTerms *t, const CettaProofQuestion *q) {
+    TcTerm fields[6];
+    unsigned n = 0;
+    while (n < 6 && q->fields[n]) {
+        const char *field = q->fields[n];
+        if (*field == '^') {
+            TcTerm zero = tc_integer(t, 0);
+            TcTerm x = tc_binding_form(t, TC_BINDER_INDEX, &zero, 1);
+            TcTerm body = constructor(t, field+1, &x, 1);
+            fields[n] = tc_binding_form(t, TC_BINDER_LAMBDA, &body, 1);
+        } else fields[n] = constructor(t, field, NULL, 0);
+        if (!fields[n++]) return 0;
+    }
+    TcTerm input = constructor(t, q->constructor, fields, n);
+    return input ? constructor(t, q->function, &input, 1) : 0;
+}
+
+static bool transform(CettaProofProgram *p, const CettaProofLanguage *language,
+                      const uint8_t *source, size_t size) {
+    TcDeclarations d = {0};
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(p->terms, (const char *)source, size, &d, &error);
+    if (!program) return false;
+    TcInterpretation how = {.step=TC_STEP_ONE, .ask=TC_ASK_AFTER_TELLS,
+        .matches=TC_MATCHES_SYMMETRIC, .store=TC_STORE_MULTISET, .backend=TC_BACKEND_C,
+        .observe=TC_OBSERVE_OUTCOMES, .budget=UINT64_MAX};
+    bool ok = true;
+    for (size_t i = 0; ok && i < language->count; ++i) {
+        TcTerm input = request(p->terms, language->questions+i);
+        /* A procedure may specialize via a second question. Follow
+         * these calls up to the number of cases in this finite family.
+         * The residual result is checked against its declared sort. */
+        for (size_t left = language->count; ok && left; --left) {
+            TcOutcomes *next = input ? tc_successors(program, &how, &input, 1) : NULL;
+            size_t count = 0;
+            ok = next && tc_outcomes_finished(next) && tc_outcomes_count(next) == 1;
+            const TcTerm *answers = ok ? tc_outcome_atoms(next, 0, &count) : NULL;
+            ok = answers && count == 1 && answers[0];
+            if (ok) input = answers[0];
+            if (next) tc_outcomes_free(next);
+            if (!ok || !tc_length(p->terms, input)) break;
+            TcTerm head = tc_item(p->terms, input, 0);
+            size_t j = 0;
+            while (j < language->count && !spells(p->terms, head, language->questions[j].function)) ++j;
+            if (j == language->count) { p->answers[i] = input; break; }
+        }
+        ok = ok && p->answers[i];
+    }
+    tc_judgments_free(d.judgments);
+    free(d.region);
+    tc_program_free(program);
+    return ok;
+}
+
+/* A MeTTa function under a binder has been applied to a formal name.
+ * The private opening corresponding to it is local to this occurrence.
+ * The one-variable spelling uses Bound. */
+typedef struct Opening {
+    const char *name;
+    TcTerm variable;
+    const struct Opening *outer;
+} Opening;
+
+static TcTerm read_value(TcTerms *t, Atom *value, const Opening *scope) {
+    if (value->kind == ATOM_SYMBOL) {
+        const char *name = atom_name_cstr(value);
+        for (const Opening *o = scope; o; o = o->outer)
+            if (!strcmp(o->name, name)) return o->variable;
+        return constructor(t, name, NULL, 0);
+    }
+    if (value->kind != ATOM_EXPR || !value->expr.len || value->expr.elems[0]->kind != ATOM_SYMBOL)
+        return 0;
+    const char *name = atom_name_cstr(value->expr.elems[0]);
+    size_t n = value->expr.len - 1;
+    if (!strcmp(name, "Bind") && (n == 1 || n == 2)) {
+        if (n == 2 && value->expr.elems[1]->kind != ATOM_SYMBOL) return 0;
+        TcTerm x = tc_private_name(t);
+        Opening o = {n == 2 ? atom_name_cstr(value->expr.elems[1]) : "Bound", x, scope};
+        TcTerm body = x ? read_value(t, value->expr.elems[n], &o) : 0;
+        return body ? tc_binder_capture(t, &x, 1, body) : 0;
+    }
+    TcTerm local[8], *args = n <= 8 ? local : malloc(n*sizeof(*args));
+    if (!args) return 0;
+    size_t i = 0;
+    for (; i < n; ++i) {
+        args[i] = read_value(t, value->expr.elems[i+1], scope);
+        if (!args[i]) break;
+    }
+    TcTerm out = i == n ? constructor(t, name, args, n) : 0;
+    if (args != local) free(args);
+    return out;
+}
+
+static TcTerm evaluate(TcTerms *t, CettaRuntimeSession *s, Arena *a,
+                       const CettaProofQuestion *q) {
+    Atom *fields[7] = {atom_symbol(a, q->constructor)};
+    unsigned n = 0;
+    while (n < 6 && q->fields[n]) {
+        const char *field = q->fields[n];
+        fields[++n] = atom_symbol(a, *field == '^' ? field+1 : field);
+    }
+    Atom *parts[] = {atom_symbol(a, q->function), atom_expr(a, fields, n+1)};
+    Atom *call = atom_expr(a, parts, 2);
+    Arena receiver;
+    arena_init(&receiver);
+    EvalOutcome result;
+    eval_outcome_init(&result);
+    eval_top_with_registry_outcome(&s->space, &receiver, a, &s->registry, call, &result, NULL, NULL);
+    TcTerm answer = result.completion == CETTA_EVAL_COMPLETE && result.results.len == 1 ?
+        read_value(t, result.results.items[0], NULL) : 0;
+    eval_outcome_free(&result);
+    arena_free(&receiver);
+    return answer;
+}
+
+static bool metta(CettaProofProgram *p, const CettaProofLanguage *language,
+                  const uint8_t *source, size_t size) {
+    if (size == SIZE_MAX || memchr(source, 0, size)) return false;
+    char *program = malloc(size+1);
+    if (!program) return false;
+    memcpy(program, source, size);
+    program[size] = 0;
+    CettaNameDomain names;
+    if (!cetta_name_domain_try_init(&names)) { free(program); return false; }
+    CettaNameContext active = cetta_name_domain_context(&names), saved = cetta_name_context_current();
+    HashConsTable *hashcons = g_hashcons;
+    g_hashcons = NULL;
+    cetta_name_context_install(&active);
+    CettaRuntimeSession s = {0};
+    Arena a;
+    arena_init_detached(&a);
+    bool ok = cetta_runtime_session_init(&s, &a, CETTA_LANGUAGE_PETTA, NULL);
+    CettaEvalResources *rs = eval_resources_exchange(s.resources);
+    CettaEvalGc *gc = eval_collector_exchange(eval_resources_collector(s.resources));
+    CettaLibraryContext *lib = eval_exchange_library_context(&s.libraries);
+    ok = ok && cetta_runtime_session_open_root(&s, &a) &&
+         cetta_runtime_load_prelude(&s.space, &a, CETTA_LANGUAGE_PETTA, NULL);
+    AtomId *ids = NULL;
+    if (ok) {
+        TermUniverse *u = cetta_library_context_universe(&s.libraries);
+        int n = parse_metta_text_ids(program, u, &ids);
+        if (n > 0) cetta_petta_prepare_document_forms(&s.space, u, ids, n);
+        ok = n > 0 && space_add_atom_ids_batch(&s.space, ids, (CettaCount)n);
+    }
+    for (size_t i = 0; ok && i < language->count; ++i) {
+        p->answers[i] = evaluate(p->terms, &s, &a, language->questions+i);
+        ok = p->answers[i] != 0;
+    }
+    free(ids);
+    free(program);
+    cetta_runtime_session_dispose(&s);
+    eval_exchange_library_context(lib);
+    eval_resources_exchange(rs);
+    eval_collector_exchange(gc);
+    arena_free(&a);
+    cetta_name_context_install(&saved);
+    g_hashcons = hashcons;
+    cetta_name_domain_free(&names);
+    return ok;
+}
+
+void cetta_proof_program_close(CettaProofProgram *p) {
+    if (p->terms) tc_terms_free(p->terms);
+    free(p->answers);
+    free(p->operators);
+    *p = (CettaProofProgram){0};
+}
+
+bool cetta_proof_program_read(CettaProofProgram *p, CettaProofEngine engine,
+                              const CettaProofLanguage *language, const uint8_t *source, size_t size) {
+    if (!language || !source || !size || !language->count ||
+        language->symbols > UINT16_MAX || !language->questions || !language->operations) return false;
+    *p = (CettaProofProgram){.engine=engine, .item=tc_item, .integer=tc_value, .terms=tc_terms_new(),
+        .answers=calloc(language->count, sizeof(uint32_t))};
+    bool ok = p->terms && p->answers &&
+        (engine == CETTA_ENGINE_METTA ? metta(p, language, source, size) :
+         engine == CETTA_ENGINE_DERIVED && transform(p, language, source, size));
+    if (ok) {
+        p->operators = calloc(tc_terms_extent(p->terms), sizeof(uint16_t));
+        ok = p->operators != NULL;
+    }
+    for (size_t i = 0; ok && i < language->count; ++i)
+        ok = inspect(p, language, p->answers[i], language->questions[i].result, 0);
+    if (!ok) cetta_proof_program_close(p);
+    return ok;
+}
+
+bool cetta_proof_program_open(CettaProofProgram *p, CettaCheckRoute route,
+                              CettaProofEngine engine, const CettaProofLanguage *language) {
+    if (engine == CETTA_ENGINE_NATIVE) return true;
+    switch (route) {
+    case CETTA_CHECK_KERNEL_LEAN:
+        return engine == CETTA_ENGINE_METTA ?
+            cetta_proof_program_read(p, engine, language, lean_metta, lean_metta_len) :
+            cetta_proof_program_read(p, engine, language, lean_transform, lean_transform_len);
+    case CETTA_CHECK_KERNEL_MM0:
+        return engine == CETTA_ENGINE_METTA ?
+            cetta_proof_program_read(p, engine, language, mm0_metta, mm0_metta_len) :
+            cetta_proof_program_read(p, engine, language, mm0_transform, mm0_transform_len);
+    case CETTA_CHECK_KERNEL_HOL:
+        return engine == CETTA_ENGINE_METTA ?
+            cetta_proof_program_read(p, engine, language, hol_metta, hol_metta_len) :
+            cetta_proof_program_read(p, engine, language, hol_transform, hol_transform_len);
+    case CETTA_CHECK_KERNEL_MG:
+        return engine == CETTA_ENGINE_METTA ?
+            cetta_proof_program_read(p, engine, language, mg_metta, mg_metta_len) :
+            cetta_proof_program_read(p, engine, language, mg_transform, mg_transform_len);
+    default: return false;
+    }
+}

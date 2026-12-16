@@ -763,16 +763,7 @@ static inline SymbolSpelling symbol_spelling(
     X(eq_same, "eq:same") \
     X(eq_class, "eq:class") \
     X(eq_match, "eq:match") \
-    X(prime_structural_eq, "prime-structural-eq") \
-    X(lib_prolog_open, "__cetta_lib_prolog_open") \
-    X(lib_prolog_asserta, "__cetta_lib_prolog_asserta") \
-    X(lib_prolog_assertz, "__cetta_lib_prolog_assertz") \
-    X(lib_prolog_erase, "__cetta_lib_prolog_erase") \
-    X(lib_prolog_clauses, "__cetta_lib_prolog_clauses") \
-    X(lib_prolog_begin, "__cetta_lib_prolog_begin") \
-    X(lib_prolog_next, "__cetta_lib_prolog_next") \
-    X(lib_prolog_cancel, "__cetta_lib_prolog_cancel") \
-    X(lib_prolog_close, "__cetta_lib_prolog_close")
+    X(prime_structural_eq, "prime-structural-eq")
 
 /* Libraries may publish native primitives under their public names. The
  * shared registry supplies dispatch and operand-observation capability;

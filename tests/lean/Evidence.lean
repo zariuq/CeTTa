@@ -1,7 +1,7 @@
 module
 
 prelude
-public import Init.Prelude
+public import Init.Notation
 
 /-! Conversion under binders, repeated hypotheses and dependent types. -/
 
@@ -37,6 +37,11 @@ universe u
 
 theorem dependent {A : Sort u} (p : A → Prop) (x : A) (h : p x) : p x := h
 
+theorem imaxParam (A : Type) (B : Sort u) (P : Sort u → Prop) (h : P (A → B)) : P (A → B) := h
+
+theorem imaxPositive (A : Sort u) (P : Sort (max 1 u) → Prop)
+    (h : P (A → A → Prop)) : P (A → A → Prop) := h
+
 namespace Installed
 
 def pass (A : Sort u) (x : A) := x
@@ -62,6 +67,43 @@ inductive Sole (A : Sort u) where
 
 theorem unitEta (A : Sort u) (x y : Sole A) : Eq x y := Eq.refl x
 
+theorem numeral : Eq (nat_lit 3) (Nat.succ (Nat.succ (Nat.succ Nat.zero))) := Eq.refl _
+
 end Installed
+
+namespace Projected
+
+structure Pair (A : Type u) (B : A → Type u) where
+  left : A
+  right : B left
+
+theorem samePair {A : Type u} {B : A → Type u} (p : Pair A B) : Eq p p := Eq.refl p
+
+theorem dependentField {A : Type u} {B : A → Type u} (p : Pair A B) :
+    Eq (α := B p.left) p.right p.right := Eq.refl p.right
+
+theorem reduceField {A : Type u} {B : A → Type u} (x : A) (y : B x) :
+    Eq (Pair.right (Pair.mk x y : Pair A B)) y := Eq.refl y
+
+theorem applyField (A : Type u) (x : A) :
+    Eq ((Pair.left (Pair.mk (fun y : A => y) x : Pair (A → A) (fun _ => A))) x) x :=
+  Eq.refl x
+
+theorem expandPair {A : Type u} {B : A → Type u} (p : Pair A B) :
+    Eq p (Pair.mk p.left p.right) := Eq.refl p
+
+structure Witness (P : Prop) (Q : P → Prop) : Prop where
+  proof : P
+  dependent : Q proof
+
+theorem dependentProof {P : Prop} {Q : P → Prop} (x : Witness P Q) :
+    Q x.proof := x.dependent
+
+theorem numeralField (x : Nat) :
+    Eq (Pair.right (Pair.mk x (nat_lit 3) : Pair Nat (fun _ => Nat)))
+       (Nat.succ (Nat.succ (Nat.succ Nat.zero))) :=
+  Eq.refl _
+
+end Projected
 
 end Evidence

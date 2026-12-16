@@ -17,8 +17,9 @@ typedef struct {
     TcTerm selection;  /* optional exact branch sequence for replay */
 } TcCollectionSearch;
 typedef struct {
-    TcTerm head, part, before, after, selection;
-    uint32_t part_names, before_names, after_names;
+    TcTerm part, frame, selection;
+    uint32_t item; /* position of part among the untouched members of frame */
+    uint32_t part_names, frame_names;
 } TcCollectionCut;
 
 /* Can a positional comparison account for the collection structure of

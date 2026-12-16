@@ -540,8 +540,13 @@ def check_computed_calls(run, derive, proofs):
 (mode Go (in) (out) (sorts))
 (infer Go (prove "N" ("Z") ~> ("B")) --- (Go))
 """
+    # Each quoted nullary contributes its application exactly once.
+    # Adding two real alternatives moves B from third to fifth.
+    more = generated.replace('(result-sort "B" "N")',
+                             '(result-sort "C" "N")\n(result-sort "D" "N")\n(result-sort "B" "N")')
     for height in range(1, 7):
-        proofs(generated, "Go", height, int(height >= 5), "pending")
+        proofs(generated, "Go", height, int(height >= 3), "pending")
+        proofs(more, "Go", height, int(height >= 5), "pending")
     assert "(judgment 1)" in derive(generated, "Go")
     assert "(judgment 1)" in derive(generated.replace("(in $x)", "(in) (out $x)"), "Go")
 
