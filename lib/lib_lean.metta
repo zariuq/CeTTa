@@ -1,13 +1,14 @@
-; Lean 4 kernel as tcalc rules with no Lean runtime.
+; Lean 4 export checking with sealed declaration handles.
 ; Import with (import! &self lib_lean).
 ;
 ; Environments/theories and admitted declarations are opaque sealed handles:
 ; printed forms carry no authority and cannot reconstruct a theory or theorem.
 ;
 ; Profiles / Backends:
-;   standard / native / fast  default Transform engine, standard Lean axioms
-;   open                      default Transform engine, permits user axioms
-;   sealed                    default Transform engine, empty axiom list
+;   standard / open / sealed  default engine with standard, user or no axioms
+;   native / metta / derived  choose a procedure, optionally suffixed by
+;                             -open or -sealed. For example, metta-open.
+;   fast / fast-open          legacy Transform catalogue
 ;   c11 / c                   reference C11 tcalc engine (standard Lean axioms)
 ;   vericore                  x86-64 decision objects (standard axioms)
 ;   vericore-open             x86-64 decision objects (allows user axioms)

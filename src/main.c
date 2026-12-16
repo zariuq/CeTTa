@@ -3776,6 +3776,19 @@ static int cetta_main(int argc, char **argv) {
         free(inline_buf);
         return 2;
     }
+    const CettaLanguageSpec *lang = source_endpoint.lang;
+    CettaCheckRoute proof_route =
+        !lang ? CETTA_CHECK_ROUTE_COUNT :
+        lang->id == CETTA_LANGUAGE_LEAN ? CETTA_CHECK_KERNEL_LEAN :
+        lang->id == CETTA_LANGUAGE_HOL_LIGHT ? CETTA_CHECK_KERNEL_HOL :
+        lang->id == CETTA_LANGUAGE_MM0 ? CETTA_CHECK_KERNEL_MM0 :
+        lang->id == CETTA_LANGUAGE_MEGALODON ? CETTA_CHECK_KERNEL_MG : CETTA_CHECK_ROUTE_COUNT;
+    if (engine_selected && (proof_route == CETTA_CHECK_ROUTE_COUNT || translate_mode ||
+                            source_endpoint.langdef_manifest_path[0])) {
+        fputs("error: --engine requires lean, hol-light, mm0 or megalodon\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
     if (translate_mode &&
         !endpoint_resolve(&target_endpoint, "target", argv[0])) {
         free(inline_buf);
@@ -3863,7 +3876,6 @@ static int cetta_main(int argc, char **argv) {
         return 2;
     }
 
-    const CettaLanguageSpec *lang = source_endpoint.lang;
     if (hol_max_depth && (!lang || lang->id != CETTA_LANGUAGE_HOL_LIGHT)) {
         fputs("error: --hol-max-depth requires --lang hol-light\n", stderr);
         free(inline_buf);
@@ -3988,8 +4000,6 @@ static int cetta_main(int argc, char **argv) {
             return 2;
         }
         engine_selected = true;
-        if (!CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_MM0) &&
-            !cetta_check_configure("kernel.mm0=fast", "Lean receipt", stderr)) return 2;
     }
     if (lang->id == CETTA_LANGUAGE_TCALC) {
         if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
@@ -4030,37 +4040,14 @@ static int cetta_main(int argc, char **argv) {
         return tcalc_rc;
     }
 
-    CettaCheckRoute proof_route =
-        lang->id == CETTA_LANGUAGE_LEAN ? CETTA_CHECK_KERNEL_LEAN :
-        lang->id == CETTA_LANGUAGE_HOL_LIGHT ? CETTA_CHECK_KERNEL_HOL :
-        lang->id == CETTA_LANGUAGE_MM0 ? CETTA_CHECK_KERNEL_MM0 :
-        lang->id == CETTA_LANGUAGE_MEGALODON ? CETTA_CHECK_KERNEL_MG : CETTA_CHECK_ROUTE_COUNT;
     CettaProofEngines engines = {0};
-    if (engine_selected && proof_route == CETTA_CHECK_ROUTE_COUNT) {
-        fputs("error: --engine requires lean, hol-light, mm0 or megalodon\n", stderr);
-        free(inline_buf);
-        return 2;
-    }
     if (proof_route != CETTA_CHECK_ROUTE_COUNT) {
         if (!cetta_proof_select(proof_route, engine, &engines, stderr)) {
             free(inline_buf);
             return 2;
         }
-        if (proof_route == CETTA_CHECK_KERNEL_LEAN && (engines.compare ||
-            CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_LEAN))) {
-            engine_selected = true;
-            if (!engines.compare && cetta_check_mode(proof_route) == CETTA_CHECK_MODE_CHECKED)
-                engines.compare = engines.primary == CETTA_ENGINE_NATIVE ? CETTA_ENGINE_METTA : CETTA_ENGINE_NATIVE;
-            else if (!engines.compare && cetta_check_mode(proof_route) == CETTA_CHECK_MODE_REFERENCE)
-                engines.primary = CETTA_ENGINE_METTA;
-        }
-        if (proof_route != CETTA_CHECK_KERNEL_LEAN && !engine_selected && !engines.compare) {
-            if (CETTA_CHECK_ACTIVE(proof_route)) engines.primary = CETTA_ENGINE_AUTO;
-            else engine_selected = true;
-        }
-        if (engine_selected && !engines.compare && proof_route != CETTA_CHECK_KERNEL_LEAN &&
-            !cetta_check_configure(lang->id == CETTA_LANGUAGE_HOL_LIGHT ? "kernel.hol=fast" :
-                lang->id == CETTA_LANGUAGE_MM0 ? "kernel.mm0=fast" : "kernel.mg=fast", "--engine", stderr)) {
+        if (engine_selected && !engines.primary) {
+            fputs("error: --engine cannot select a legacy checker, use a named pair\n", stderr);
             free(inline_buf);
             return 2;
         }
@@ -4082,18 +4069,12 @@ static int cetta_main(int argc, char **argv) {
                 fputs("error: megalodon reports theorem status and takes --theorem-work for a budget\n", stderr);
                 return 2;
             }
-            CettaProofProgram first = {0}, second = {0};
+            CettaProofPrograms programs;
             int rc = 3;
-            if ((engines.primary && !cetta_proof_program_open(&first, proof_route, engines.primary,
-                                                               &mg_inference)) ||
-                (engines.compare && !cetta_proof_program_open(&second, proof_route, engines.compare,
-                                                               &mg_inference)))
+            if (!cetta_proof_programs_open(&programs, proof_route, engines, &mg_inference))
                 fputs("(mg:error \"proof procedure\")\n", stderr);
-            else rc = cetta_mg_run_files(argc - filename_arg_index, argv + filename_arg_index,
-                                         engines.primary ? &first : NULL,
-                                         engines.compare ? &second : NULL);
-            cetta_proof_program_close(&first);
-            cetta_proof_program_close(&second);
+            else rc = cetta_mg_run_files(argc - filename_arg_index, argv + filename_arg_index, &programs);
+            cetta_proof_programs_close(&programs);
             return rc;
         }
         if (argc != filename_arg_index + 2) {
@@ -4105,7 +4086,9 @@ static int cetta_main(int argc, char **argv) {
     }
 
     if (lang->id == CETTA_LANGUAGE_HOL_LIGHT) {
-        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+        if (filename_arg_index < 0 || argc != filename_arg_index + 1 ||
+            inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+            lean_root_name || lean_explain || lean_verified_tcalc || lean_allow_unsafe || lean_allow_partial ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
             gslt_realization_requested || langdef_proof_execution_requested ||
@@ -4164,17 +4147,25 @@ static int cetta_main(int argc, char **argv) {
             .statistics = emit_runtime_stats,
         };
         int lean_rc;
-        if (engine_selected) {
+        bool legacy = lprof > CETTA_LEAN_PROFILE_SEALED || lopts.verified_tcalc ||
+                      lopts.allow_unsafe || lopts.allow_partial;
+        bool selected = engine_selected || cetta_check_requested(proof_route);
+        if ((legacy && selected) || filename_arg_index < 0 || argc != filename_arg_index + 1) {
+            fputs("error: a named Lean engine checks one safe export under standard, open or sealed policy\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
 #if CETTA_BUILD_WITH_JSON_GSLT
-            if (lprof > CETTA_LEAN_PROFILE_SEALED || lopts.verified_tcalc || lopts.allow_unsafe ||
-                lopts.allow_partial || argc != filename_arg_index + 1) {
-                fputs("error: a named Lean engine checks one safe export under standard, open or sealed policy\n", stderr);
-                free(inline_buf);
-                return 2;
+        /* An explicit catalogue or matcher request selects that driver
+         * only when no engine was named. */
+        if (selected || (!legacy && !getenv("CETTA_LEAN_RULES") && !getenv("CETTA_TCALC_MATCHER"))) {
+            if (!mm2_steps_requested && !fuel_override_requested) {
+                lopts.max_steps = CETTA_LEAN_DECLARATION_WORK;
+                lopts.per_declaration = true;
             }
-            if (!mm2_steps_requested && !fuel_override_requested) lopts.max_steps = 50000000u;
             lean_rc = cetta_lean_check_export(filename, &lopts, engines);
 #else
+        if (selected) {
             fputs("(lean:declined \"NDJSON reader\")\n", stderr);
             lean_rc = 2;
 #endif

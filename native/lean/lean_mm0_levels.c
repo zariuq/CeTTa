@@ -87,6 +87,7 @@ static Proof le(LeanClaim *c, Form u, Form v) {
 
 static Proof split(LeanClaim *c, Form n, Form m, Form u, Form v) {
     if (!receipt_tick(c)) return 0;
+    if (!n) return outside(c, "MMB universe count");
     if (n != c->zero) {
         Form rest = operand(c, n, 0);
         Proof p = split(c, rest, FORM(c, "off", m), u, v);

@@ -49,6 +49,8 @@ typedef struct {
 const char *cetta_proof_engine_name(CettaProofEngine engine);
 bool cetta_proof_engine_parse(const char *text, CettaProofEngine *engine);
 CettaProofEngine cetta_proof_engine_default(CettaCheckRoute route);
+/* An explicit choice of the built-in mode is still a choice. */
+bool cetta_check_requested(CettaCheckRoute route);
 CettaProofEngines cetta_check_engines(CettaCheckRoute route);
 bool cetta_proof_select(CettaCheckRoute route, CettaProofEngine requested,
                         CettaProofEngines *selection, FILE *err);

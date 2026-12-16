@@ -5,7 +5,7 @@ import "LeanLogic.module" as logic
 Module LeanInference {
   Theory Inference() {
     logic.Extended()
-    Types { Evidence; Test; ArgumentsOf; Search; }
+    Types { Evidence; Test; ArgumentsOf; Search; Maximum; Summand; Variables; Amount; }
     Terms {
       F . |- "F" : Expr;
       G . |- "G" : Expr;
@@ -16,6 +16,31 @@ Module LeanInference {
       C . |- "C" : Expr;
       D . x:Expr |- "D" x : Expr;
       U . |- "U" : Level;
+      V . |- "V" : Level;
+      I . |- "I" : Index;
+
+      "level:form" . u:Level |- "level:form" u : Maximum;
+      Normal . u:Level |- "Normal" u : Maximum;
+      EmptyMax . |- "EmptyMax" : Maximum;
+      OneTerm . a:Summand |- "OneTerm" a : Maximum;
+      JoinMax . x:Maximum, y:Maximum |- "JoinMax" x y : Maximum;
+      Collect . m:Maximum, ^a.f:[Summand -> Maximum] |- "Collect" m f : Maximum;
+      Parameter . i:Index |- "Parameter" i : Summand;
+      ConstantOne . |- "ConstantOne" : Summand;
+      Raise . a:Summand |- "Raise" a : Summand;
+      Guard . a:Summand |- "Guard" a : Variables;
+      Restrict . a:Summand, s:Variables |- "Restrict" a s : Summand;
+      Below . u:Level, v:Level |- "Below" u v : Test;
+      "level:order" . h:Test |- "level:order" h : Test;
+      Every . m:Maximum, ^a.p:[Summand -> Test] |- "Every" m p : Test;
+      SomeOf . m:Maximum, ^a.p:[Summand -> Test] |- "SomeOf" m p : Test;
+      Both . p:Test, q:Test |- "Both" p q : Test;
+      Subset . g:Variables, h:Variables |- "Subset" g h : Test;
+      IfConstant . a:Summand, p:Test, q:Test |- "IfConstant" a p q : Test;
+      SameBase . a:Summand, b:Summand |- "SameBase" a b : Test;
+      AtMost . m:Amount, n:Amount |- "AtMost" m n : Test;
+      Offset . a:Summand |- "Offset" a : Amount;
+      Minimum . a:Summand |- "Minimum" a : Amount;
 
       Local . |- "Local" : Expr;
       Reference . |- "Reference" : Expr;
@@ -68,6 +93,7 @@ Module LeanInference {
 
       Given . h:Test, q:Evidence |- "Given" h q : Evidence;
       Whnf . t:Expr |- "Whnf" t : Evidence;
+      DataHead . t:Expr |- "DataHead" t : Evidence;
       SameName . x:Expr, y:Expr |- "SameName" x y : Test;
       EqualLevels . x:Expr, y:Expr |- "EqualLevels" x y : Test;
       SameProjection . x:Expr, y:Expr |- "SameProjection" x y : Test;
@@ -169,6 +195,9 @@ Module LeanInference {
       Observe . x:Expr, y:Expr |- "Observe" x y : Evidence;
       ReduceOffset . x:Expr, y:Expr |- "ReduceOffset" x y : Evidence;
       SameReceiver . x:Expr, y:Expr |- "SameReceiver" x y : Evidence;
+      VisibleField . x:Expr, y:Expr |- "VisibleField" x y : Evidence;
+      ClosedNumbers . x:Expr, y:Expr |- "ClosedNumbers" x y : Test;
+      MeetHeads . p:Evidence, q:Evidence |- "MeetHeads" p q : Evidence;
       Similar . x:Expr, y:Expr |- "Similar" x y : Test;
       Dissimilar . x:Expr, y:Expr |- "Dissimilar" x y : Test;
       Congruent . x:Expr, y:Expr |- "Congruent" x y : Evidence;
@@ -213,6 +242,23 @@ Module LeanInference {
           "PiEq"("Compare"(a,c), ^z."Compare"(?b[z],?d[z]));
       BetaReduction . b:Expr -> Expr, a:Expr |- "derive"("Beta"(^x.?b[x],a)) ~> "BetaStep"(?b[a]);
       ZetaReduction . b:Expr -> Expr, v:Expr |- "derive"("Zeta"(^x.?b[x],v)) ~> "ZetaStep"(?b[v]);
+
+      -- A finite maximum of guarded summands. In imax, activating a left
+      -- summand requires the guard of some right summand as well.
+      LevelZero . |- "level:form"("lean:zero") ~> "EmptyMax";
+      LevelParam . i:Index |- "level:form"("lean:param"(i)) ~> "OneTerm"("Parameter"(i));
+      LevelSucc . u:Level |- "level:form"("lean:succ"(u)) ~>
+        "JoinMax"("OneTerm"("ConstantOne"), "Collect"("Normal"(u), ^a."OneTerm"("Raise"(a))));
+      LevelMax . u:Level, v:Level |- "level:form"("lean:max"(u,v)) ~>
+        "JoinMax"("Normal"(u), "Normal"(v));
+      LevelIMax . u:Level, v:Level |- "level:form"("lean:imax"(u,v)) ~>
+        "JoinMax"("Normal"(v),
+          "Collect"("Normal"(v), ^b."Collect"("Normal"(u), ^a."OneTerm"("Restrict"(a,"Guard"(b))))));
+      LevelOrder . u:Level, v:Level |- "level:order"("Below"(u,v)) ~>
+        "Every"("Normal"(u), ^a."SomeOf"("Normal"(v), ^b.
+          "Both"("Subset"("Guard"(b),"Guard"(a)),
+            "IfConstant"(a, "AtMost"("Offset"(a),"Minimum"(b)),
+              "Both"("SameBase"(a,b),"AtMost"("Offset"(a),"Offset"(b)))))));
 
       TypeExposure . p:Evidence |-
         "derive"("ExposeType"(p)) ~> "Convert"(p, "Whnf"("TypeOf"(p)));
@@ -262,7 +308,7 @@ Module LeanInference {
         "ComputeOne"("Primitive"("Operator"(x), "One"("Right"(p))),p);
       BinaryCall . x:Expr, p:Evidence, q:Evidence |- "evaluateHead"("Binary"(x,p,q)) ~>
         "ComputeTwo"("Primitive"("Operator"(x), "Two"("Right"(p),"Right"(q))),p,q);
-      Offset . x:Expr, p:Evidence |-
+      AdditionOffset . x:Expr, p:Evidence |-
         "evaluateHead"("AddOffset"(x,p)) ~>
           "OffsetStep"("NatCase"("ConstructorForm"("Right"(p)), "Argument"("Function"(x)),
              ^n."lean:app"("NatSucc","lean:app"("Function"(x),n))),p);
@@ -271,11 +317,11 @@ Module LeanInference {
         "derive"("WeakHead"(x)) ~> "Iterate"(x, ^y."HeadStep"(y));
       DemandReceiver . x:Expr |-
         "evaluateHead"("ProjectionHead"(x)) ~>
-          "First"("Select"(x,"Whnf"("Receiver"(x))),
-                  "Given"("Changed"("Whnf"("Receiver"(x))),"Retarget"(x,"Whnf"("Receiver"(x)))));
+          "First"("Select"(x,"DataHead"("Receiver"(x))),
+                  "Given"("Changed"("DataHead"("Receiver"(x))),"Retarget"(x,"DataHead"("Receiver"(x)))));
       DemandMajor . x:Expr |-
         "evaluateHead"("RecursorHead"(x)) ~>
-          "First"("ByCase"(x, "First"("ConstructorWitness"("Argument"(x)), "Whnf"("Argument"(x)))),
+          "First"("ByCase"(x, "First"("ConstructorWitness"("Argument"(x)), "DataHead"("Argument"(x)))),
             "First"("Given"("HasK"(x), "ByCase"(x, "UniqueProof"(x))),
                     "Given"("RecordElim"(x), "ByCase"(x, "ExpandRecord"("Argument"(x))))));
       DemandFunction . x:Expr |-
@@ -292,8 +338,10 @@ Module LeanInference {
                        "First"("CommonDefinition"(x,y), "First"("Observe"(x,y), "Reverse"("Observe"(y,x)))))),
           "Earlier"("Advance"("ReduceOffset"(x,y), "ReduceOffset"(y,x)),
           "Earlier"("Solve"("First"("SameReceiver"(x,y),
-                       "First"("Given"("Similar"(x,y), "Congruent"(x,y)),
-                               "Given"("ProofCandidate"(x,y), "ProofEquality"(x,y))))),
+                       "First"("VisibleField"(x,y), "Reverse"("VisibleField"(y,x))))),
+          "Earlier"("Solve"("Given"("Similar"(x,y), "Congruent"(x,y))),
+          "Earlier"("Solve"("Given"("ClosedNumbers"(x,y), "MeetHeads"("Whnf"(x),"Whnf"(y)))),
+          "Earlier"("Solve"("Given"("ProofCandidate"(x,y), "ProofEquality"(x,y))),
           "Earlier"("Stuck"("Incompatible"(x,y)),
           "Earlier"("Solve"("First"("ExpandString"(x,y), "Reverse"("ExpandString"(y,x)))),
           "Earlier"("Advance"("Principal"(x), "Principal"(y)),
@@ -301,7 +349,7 @@ Module LeanInference {
                     "Solve"("First"("Given"("Dissimilar"(x,y), "Congruent"(x,y)),
                               "First"("First"("ExpandEta"(x,y), "Reverse"("ExpandEta"(y,x))),
                                 "First"("UnitEquality"(x,y),
-                                        "First"("ExpandNumber"(x,y), "Reverse"("ExpandNumber"(y,x))))))))))))));
+                                        "First"("ExpandNumber"(x,y), "Reverse"("ExpandNumber"(y,x)))))))))))))))));
     }
   }
   theory Inference()

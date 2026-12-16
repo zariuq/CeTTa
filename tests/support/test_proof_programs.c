@@ -46,24 +46,31 @@ static bool check(CettaCheckRoute k, const CettaProofLanguage *language) {
 static bool controls(void) {
     const CettaProofQuestion q[] = {{"infer","A",{NULL},'X'}};
     const CettaProofOperation ops[] = {
-        [PROOF_OPERATIONS]={"First","X"}, {"Second","X"}, {"Scope","Xx"}
+        [PROOF_OPERATIONS]={"First","X"}, {"Second","X"}, {"Scope","X(X->X)"},
+        {"Other","X(Y->X)"}, {"Lift","XY"}
     };
-    const CettaProofLanguage language = {q, 1, ops, 6, 'X'};
+    const CettaProofLanguage language = {q, 1, ops, sizeof ops / sizeof *ops};
     CettaProofProgram a = {0};
     const char *cases[] = {
         "(= (infer (A)) First)",
         "(= (infer (A)) Second)",
         "(= (infer (A)) (Scope (Bind Bound)))",
         "(= (infer (A)) (Scope (Bind Outer (Scope (Bind Inner Outer)))))",
+        "(= (infer (A)) (Other (Bind Y1 (Scope (Bind X1 (Lift Y1))))))",
+        "(= (infer (A)) (Scope (Bind X1 (Other (Bind Y1 X1)))))",
+        "(= (infer (A)) (Scope (Bind X1 (Other (Bind Y1 Y1)))))",
+        "(= (infer (A)) (Other (Bind Y1 (Scope (Bind X1 (Lift X1))))))",
         "(= (infer (A)) (First Second))",
         "(= (infer (A)) (Scope Bound))",
         "(= (infer (A)) (Scope (Bind Escapes)))",
         "(= (infer (A)) First) (= (infer (A)) Second)",
-        "(= (infer (B)) First)"
+        "(= (infer (B)) First)",
+        "(= (infer (A)) First) !(infer (A))",
+        "(= (infer (A)) First) (Unrelated Datum)"
     };
     for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
         CHECK(cetta_proof_program_read(&a, CETTA_ENGINE_METTA, &language,
-            (const uint8_t *)cases[j], strlen(cases[j])) == (j < 4));
+            (const uint8_t *)cases[j], strlen(cases[j])) == (j < 6));
         if (j < 2) CHECK(proof_op(&a, a.answers[0]) == PROOF_OPERATIONS+j);
         if (j == 3) {
             uint32_t var = a.answers[0];
@@ -72,6 +79,14 @@ static bool controls(void) {
         }
         cetta_proof_program_close(&a);
     }
+    const char *forward =
+        "(= (infer (A)) (Scope (wrap (|-> ($x) $x))))\n"
+        "(= (wrap $f) (proof:scope X $f))";
+    CHECK(cetta_proof_program_read(&a, CETTA_ENGINE_METTA, &language,
+                                    (const uint8_t *)forward, strlen(forward)));
+    uint32_t var = proof_arg(&a, proof_arg(&a, a.answers[0], 0), 0);
+    CHECK(proof_op(&a, var) == PROOF_VARIABLE && proof_index(&a, var) == 0);
+    cetta_proof_program_close(&a);
     const char *stuck = "(rewrite other (\"infer\" (\"B\")) ~> (\"First\"))";
     CHECK(!cetta_proof_program_read(&a, CETTA_ENGINE_DERIVED, &language,
                                     (const uint8_t *)stuck, strlen(stuck)));

@@ -1,6 +1,5 @@
 ; Simple types with prefix polymorphism. A term variable, a hypothesis
 ; and a type variable each extend a different part of the context.
-(= (under $f) (Bind ($f Bound)))
 (= (type-body $body) (under (|-> ($x) (TypeOf ($body $x)))))
 (= (proof-body $body) (under (|-> ($x) (Judgment ($body $x)))))
 

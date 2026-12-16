@@ -341,9 +341,15 @@ int main(int argc, char **argv) {
         CHECK(admitted && admitted->kind == ATOM_GROUNDED && admitted->ground.bval);
     }
 
-    SECTION("compiled HOLLightKernel.module is active by default");
-    if (cetta_check_mode(CETTA_CHECK_KERNEL_HOL) != CETTA_CHECK_MODE_FAST)
-        CHECK(cetta_hol_test_compiled_calls(k) > 0);
+    SECTION("retained sessions keep the selected backend");
+    CHECK(cetta_hol_test_compiled_calls(k) == 0);
+    CHECK(cetta_check_configure("kernel.hol=reference", "test", stderr));
+    Atom *reference = call("kernel", NULL, 0);
+    CHECK(handle(reference, "hol-kernel"));
+    CHECK(handle(call("refl", (Atom *[]){reference, x}, 2), "hol-thm"));
+    CHECK(cetta_hol_test_compiled_calls(reference) > 0);
+    CHECK(handle(call("refl", (Atom *[]){k, x}, 2), "hol-thm"));
+    CHECK(cetta_hol_test_compiled_calls(k) == 0);
 
     SECTION("kernel.hol=native is refused: the native kernel is no peer mode");
     {

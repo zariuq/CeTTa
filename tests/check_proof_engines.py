@@ -113,13 +113,14 @@ def classify(kernel, p):
     if p.returncode == 0:
         if kernel == 'hol':
             return 'accept' if p.stdout.strip().isdigit() else 'error'
-        return 'accept' if p.stdout.startswith(b'(mm0:verified ' if kernel == 'mm0' else b'(lean:accepted ') else 'error'
-    s = p.stderr + p.stdout
-    if b':declined ' in s or b':unsupported ' in s:
+        return 'accept' if re.fullmatch(rb'\(mm0:verified \d+ \d+ \d+\)\s*', p.stdout) else 'error'
+    if kernel == 'mm0' and p.returncode == 2 and p.stderr.startswith(b'(mm0:declined '):
         return 'decline'
-    if b':resource ' in s or (kernel == 'hol' and p.returncode == 3):
+    if p.stderr.startswith(f'({kernel}:resource '.encode()):
         return 'resource'
-    if b':refused ' in s or (kernel == 'hol' and p.returncode == 2 and b'(hol:error ' in s):
+    if p.returncode == 1 and p.stderr.startswith(f'({kernel}:refused '.encode()):
+        return 'refuse'
+    if kernel == 'hol' and p.returncode == 2 and p.stderr.startswith(b'(hol:error "MALFORMED" '):
         return 'refuse'
     return 'error'
 
@@ -191,57 +192,116 @@ def full_coverage(kernel, records, theorem_counts):
             and (kernel != 'mg' or theorem_counts['checked'] == theorem_counts['reference'] == MG_THEOREMS))
 
 
-def run(args, kernel, cases, env, reference, engine, peer):
-    cmd = [args.binary, '--lang', kernel, '--engine', engine]
-    if peer:
-        cmd.extend(['--check', f'kernel.{kernel}=checked:{engine}+{peer}'])
-    counts, records = Counter(), []
-    theorem_counts = Counter()
-    for name, tail, want, _ in cases:
-        if kernel == 'mg':
-            expected = reference[name]
+def lean_observation(p, engine, digest):
+    """Compare the public judgment, regardless of the path used to derive it."""
+    verdicts = ('accepted', 'rejected', 'declined', 'fault', 'resource')
+    if p.returncode not in range(len(verdicts)) or p.stderr:
+        return 'error', None
+    try:
+        row = json.loads(p.stdout)
+        backend = row['checker_backend']
+        if (row['verdict'] != verdicts[p.returncode] or backend not in ENGINES
+                or engine != 'auto' and backend != engine):
+            return 'mismatch', None
+        if not p.returncode and row['input_sha256'] != digest:
+            return 'mismatch', None
+        observed = [row[k] for k in ('line', 'checked', 'decl_count', 'root', 'root_type_hash',
+                                      'root_proof_hash', 'axioms', 'has_sorryAx', 'has_trustCompiler')]
+    except (ValueError, KeyError, TypeError):
+        return 'error', None
+    return ('accept', 'refuse', 'decline', 'error', 'resource')[p.returncode], sha(json.dumps(observed).encode())
+
+
+def outcome(args, kernel, engine, p, expected, digest):
+    if kernel == 'lean':
+        return lean_observation(p, engine, digest)
+    if kernel == 'mg':
+        observed = mg_observation(p, args.examples)
+        if observed == expected:
+            return ('accept', 'conditional', 'refuse')[observed[0]], observed[2]
+        if observed is None and b':declined ' in p.stderr:
+            return 'decline', None
+        return 'mismatch', None
+    verdict = classify(kernel, p)
+    return verdict, sha(p.stdout) if verdict == 'accept' else None
+
+
+def schedule(routes, case, repeats):
+    """Rotate who goes first, including across single-trial documents."""
+    for trial in range(repeats):
+        shift = (case + trial) % len(routes)
+        yield from routes[shift:] + routes[:shift]
+
+
+def run(args, kernel, cases, env, reference, routes):
+    commands = {}
+    records = {}
+    for engine, peer in routes:
+        cmd = [args.binary, '--lang', kernel, '--engine', engine]
+        if kernel == 'lean':
+            cmd.append('--explain')
+        if peer:
+            cmd.extend(['--check', f'kernel.{kernel}=checked:{engine}+{peer}'])
+        commands[engine, peer] = cmd
+        records[engine, peer] = []
+    for case, (name, tail, want, digest) in enumerate(cases):
+        expected = reference[name] if kernel == 'mg' else None
+        if expected is not None:
             want = expected[0] != 2
-            theorem_counts['reference'] += expected[1][1]
         allowed = expected_outcomes(kernel, name, want, reference)
-        times = []
-        previous = None
-        for _ in range(args.repeat):
+        times = {route: [] for route in routes}
+        answers = {}
+        for route in schedule(routes, case, args.repeat):
             start = time.monotonic_ns()
             try:
-                p = subprocess.run(cmd + tail, capture_output=True, env=env, timeout=args.timeout)
+                p = subprocess.run(commands[route] + tail, capture_output=True, env=env, timeout=args.timeout)
             except subprocess.TimeoutExpired:
-                verdict = 'timeout'
-                break
-            times.append(time.monotonic_ns() - start)
-            if kernel == 'mg':
-                observed = mg_observation(p, args.examples)
-                if observed == expected:
-                    verdict = ('accept', 'conditional', 'refuse')[observed[0]]
-                elif observed is None and b':declined ' in p.stderr:
-                    verdict = 'decline'
-                else:
-                    verdict = 'mismatch'
+                answer = ('timeout', None)
             else:
-                verdict = classify(kernel, p)
-            if previous is not None and previous != verdict:
-                verdict = 'mismatch'
-                break
-            previous = verdict
-        if kernel == 'mg' and verdict in allowed:
-            theorem_counts['checked'] += expected[1][1]
-        if verdict not in allowed:
-            detail = b'' if verdict == 'timeout' else p.stderr[:200]
-            print(kernel, name, verdict, 'expected', allowed, detail, file=sys.stderr)
-        counts['positive' if want else 'negative', verdict] += 1
-        records.append(dict(name=name, positive=want, verdict=verdict, expected=allowed,
-                            median_ns=statistics.median(times) if times else None))
+                times[route].append(time.monotonic_ns() - start)
+                answer = outcome(args, kernel, route[0], p, expected, digest)
+                if answer[0] not in allowed:
+                    print(kernel, route, name, answer[0], 'expected', allowed,
+                          (p.stderr or p.stdout)[:200], file=sys.stderr)
+            if route in answers and answers[route] != answer:
+                answer = ('mismatch', None)
+            answers[route] = answer
+        for route, (verdict, observation) in answers.items():
+            samples = times[route]
+            records[route].append(dict(name=name, positive=want, verdict=verdict, expected=allowed,
+                                       observation=observation, samples_ns=samples,
+                                       median_ns=statistics.median(samples) if samples else None))
+    return records
+
+
+def summarize(kernel, name, records, reference):
+    counts, theorems = Counter(), Counter()
+    for r in records:
+        counts['positive' if r['positive'] else 'negative', r['verdict']] += 1
+        if kernel == 'mg':
+            n = reference[r['name']][1][1]
+            theorems['reference'] += n
+            if r['verdict'] in r['expected']:
+                theorems['checked'] += n
     matched = counts['positive', 'accept'] + counts['positive', 'conditional']
-    positives = sum(1 for r in records if r['positive'])
-    ok = full_coverage(kernel, records, theorem_counts)
+    positives = sum(r['positive'] for r in records)
+    ok = full_coverage(kernel, records, theorems)
     seconds = sum(r['median_ns'] or 0 for r in records) / 1e9
-    print(kernel, engine if not peer else f'{engine}+{peer}', f'{matched}/{positives}',
-          sorted(counts.items()), dict(theorem_counts), f'{seconds:.3f}s', 'PASS' if ok else 'FAIL', flush=True)
-    return ok, records
+    print(kernel, name, f'{matched}/{positives}', sorted(counts.items()), dict(theorems),
+          f'{seconds:.3f}s', 'PASS' if ok else 'FAIL', flush=True)
+    return ok
+
+
+def same_judgments(left, right):
+    return len(left) == len(right) and all(
+        all(a[key] == b[key] for key in ('name', 'verdict', 'observation'))
+        for a, b in zip(left, right))
+
+
+def ranking(runs):
+    totals = {engine: sum(r['median_ns'] for r in runs[engine]) for engine in ENGINES}
+    eligible = [e for e in ENGINES if e != 'derived' or totals[e] <= 1.5 * totals['native']]
+    return min(eligible, key=totals.get), totals
 
 
 def main():
@@ -291,28 +351,27 @@ def main():
             if kernel == 'hol' and args.hol_probes:
                 results['hol_probes'] = hol_probes(args, work, env)
             if not args.matrix:
-                ok, results[kernel] = run(args, kernel, cases, env, reference, args.engine, args.compare)
-                success &= ok
+                route = args.engine, args.compare
+                records = run(args, kernel, cases, env, reference, [route])[route]
+                success &= summarize(kernel, '+'.join(filter(None, route)), records, reference)
+                results[kernel] = records
                 continue
             runs = results[kernel] = {}
-            qualified = {}
-            for engine, peer in [*((e, None) for e in ENGINES), *PAIRS]:
-                ok, records = run(args, kernel, cases, env, reference, engine, peer)
-                success &= ok
-                runs[engine if not peer else f'{engine}+{peer}'] = records
-                if not ok or peer:
-                    continue
-                total = sum(r['median_ns'] for r in records)
-                if engine != 'native' and any(a['verdict'] != b['verdict']
-                                              for a, b in zip(records, runs['native'], strict=True)):
-                    continue
-                if engine == 'derived' and ('native' not in qualified or total > 1.5 * qualified['native']):
-                    continue
-                qualified[engine] = total
+            qualified = True
+            for routes in ([(e, None) for e in ENGINES], PAIRS):
+                for (engine, peer), records in run(args, kernel, cases, env, reference, routes).items():
+                    name = f'{engine}+{peer}' if peer else engine
+                    runs[name] = records
+                    qualified &= summarize(kernel, name, records, reference)
+                    if not same_judgments(records, runs['native']):
+                        print(kernel, name, 'public judgment differs from native', file=sys.stderr)
+                        qualified = False
+            success &= qualified
             if qualified:
-                fastest = min(qualified, key=qualified.get)
+                fastest, totals = ranking(runs)
                 print(kernel, 'fastest qualified', fastest, flush=True)
                 results.setdefault('fastest', {})[kernel] = fastest
+                results.setdefault('total_ns', {})[kernel] = totals
     if sha(args.binary.read_bytes()) != results['binary']:
         raise RuntimeError('binary changed during qualification')
     if args.json:

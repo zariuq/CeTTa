@@ -54,6 +54,33 @@ static LeanProof neutral_chain(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b
     return p;
 }
 
+/* Try congruence along the common spine. If an argument fails, leave
+ * the original, saturated applications available for reduction. Unfolding
+ * a partial function first can force branches the full call discards. */
+static LeanProof same_definition(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, uint32_t n) {
+    typedef struct { LeanTerm left, right; } Pair;
+    Pair local[16], *spine = n <= 16 ? local : malloc(n * sizeof(*spine));
+    if (!spine) { lean_fail(k, LEAN_RESOURCE, "congruence spine"); return 0; }
+    uint32_t m = 0;
+    while (a != b && m < n) {
+        spine[m++] = (Pair){a, b};
+        a = first(k, a);
+        b = first(k, b);
+    }
+    LeanProof p = a == b ? lean_refl(k, g, a) : 0;
+    while (p && m) {
+        Pair t = spine[--m];
+        if (k->program.terms) {
+            p = lean_procedure(k, LP_APP_EQ, g, t.left, t.right, p, 0);
+        } else {
+            LeanProof q = lean_compare(k, g, second(k, t.left), second(k, t.right));
+            p = q ? PROVE(LE_APP, g, t.left, t.right, p, q) : 0;
+        }
+    }
+    if (spine != local) free(spine);
+    return p;
+}
+
 static LeanProof structural(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     if (a == b) return lean_refl(k, g, a);
     LeanTag op = tag(k, a);
@@ -79,6 +106,7 @@ static LeanProof structural(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
             if (d && d->kind == LD_REC && n == d->num_params+d->motives+d->minors+d->indices+1 &&
                 second(k, a) != second(k, b) && !lean_compare(k, g, second(k, a), second(k, b)))
                 return 0;
+            if (d && d->kind == LD_DEF && x != y) return same_definition(k, g, a, b, n);
         }
         if (k->program.terms) return lean_derive(k, LP_APP_EQ, g, a, b);
         LeanProof f = lean_compare(k, g, x, y);
@@ -138,6 +166,10 @@ static LeanProof expansion(LeanKernel *k, LeanTerm g, LeanTerm a, LeanQuestion q
 static bool definition(const LeanDecl *d) { return d && d->kind == LD_DEF; }
 static bool constructor(const LeanDecl *d) { return d && d->kind == LD_CTOR; }
 
+static LeanProof local_value(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    return tag(k, a) == L_VAR || tag(k, a) == L_LET ? lean_head_step(k, g, a, false, NULL) : 0;
+}
+
 static LeanProof common(Comparison *s) {
     LeanKernel *k = s->k;
     if (!definition(s->f) || !definition(s->h)) return 0;
@@ -146,11 +178,10 @@ static LeanProof common(Comparison *s) {
     LeanProof r = unfold(k, s->context, s->b);
     if (r && result(k, r) == s->a) return lean_symm(k, r);
     if (l && r && result(k, l) == result(k, r)) return lean_trans(k, l, lean_symm(k, r));
-    if (l && s->similar && s->f == s->h) {
-        const LeanDecl *d = lean_root_decl(k, result(k, l));
-        if (tag(k, result(k, l)) == L_PROJ || tag(k, result(k, r)) == L_PROJ ||
-            (d && d->kind == LD_REC)) s->similar = false;
-    }
+    /* A field projection can discard a large, unrelated field. */
+    if (s->similar && s->f == s->h &&
+        (tag(k, result(k, l)) == L_PROJ || tag(k, result(k, r)) == L_PROJ))
+        s->similar = false;
     return 0;
 }
 
@@ -172,14 +203,21 @@ static LeanProof same_receiver(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b
                                         : PROVE(LE_PROJ, g, a, b, obj);
             }
         }
-        if (!definition(f) && !definition(h)) return 0;
-        if (definition(f) && (!definition(h) || f->height >= h->height)) {
-            l = extend_path(k, l, unfold(k, g, x));
+        /* Look through local names before evaluating either record. In
+         * particular, a let alias can denote an entire recursive call. */
+        LeanProof a_step = local_value(k, g, x), b_step = local_value(k, g, y);
+        if (!a_step && !b_step) {
+            if (definition(f) && (!definition(h) || f->height >= h->height)) a_step = unfold(k, g, x);
+            if (definition(h) && (!definition(f) || h->height >= f->height)) b_step = unfold(k, g, y);
+        }
+        if (!a_step && !b_step) return 0;
+        if (a_step) {
+            l = extend_path(k, l, a_step);
             if (!l) return 0;
             x = result(k, l);
         }
-        if (definition(h) && (!definition(f) || h->height >= f->height)) {
-            r = extend_path(k, r, unfold(k, g, y));
+        if (b_step) {
+            r = extend_path(k, r, b_step);
             if (!r) return 0;
             y = result(k, r);
         }
@@ -187,8 +225,29 @@ static LeanProof same_receiver(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b
     return 0;
 }
 
+/* A nested projection of a constructor can be compared using its field.
+ * Establishing the type of the whole dependent tuple first may force
+ * all the sibling fields and their proofs. */
+static LeanProof visible_field(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    if (tag(k, a) != L_PROJ) return 0;
+    LeanTerm obj = third(k, a);
+    while (tag(k, obj) == L_PROJ) obj = third(k, obj);
+    if (!constructor(lean_root_decl(k, obj))) return 0;
+    LeanProof step = lean_head_step(k, g, a, false, NULL);
+    LeanTerm value = result(k, step);
+    if (!value || value == a) return 0;
+    return value == b ? step : lean_trans(k, step, lean_compare(k, g, value, b));
+}
+
+/* A common offset belongs to congruence. Unfolding it on both
+ * sides would duplicate a successor chain as long as the numeral. */
+static bool same_offset(const LeanKernel *k, LeanTerm a, LeanTerm b) {
+    return tag(k, b) == L_APP && second(k, a) == second(k, b) &&
+           first(k, first(k, a)) == first(k, first(k, b));
+}
+
 static LeanProof offset(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
-    if (!lean_is_addition(k, a)) return 0;
+    if (!lean_is_addition(k, a) || same_offset(k, a, b)) return 0;
     if (lean_arg(k, a, 1) != b && !(lean_is_addition(k, b) && first(k, a) != first(k, b))) {
         const LeanDecl *h = lean_root_decl(k, b);
         if (!h || h->name != k->nat_succ) return 0;
@@ -201,6 +260,17 @@ static LeanProof offset(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
 
 static bool ordinary(const LeanKernel *k, LeanTerm x) {
     return tag(k, x) != L_PI && tag(k, x) != L_SORT;
+}
+
+/* Looking for a proof-irrelevance witness requires inferring both
+ * endpoints. Skip this trial when the declared codomain already exposes
+ * a sort or a data family. A dependent result stays undecided. */
+static bool proof_candidate(LeanKernel *k, LeanTerm x, const LeanDecl *head) {
+    if (!ordinary(k, x) || tag(k, x) == L_NAT || tag(k, x) == L_STRING) return false;
+    if (!head) return true;
+    LeanTerm type = head->type;
+    while (tag(k, type) == L_PI) type = body_of(k, type);
+    return tag(k, type) != L_SORT && !lean_data_family(k, lean_root_decl(k, type));
 }
 
 static LeanProof expand(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b,
@@ -242,16 +312,49 @@ static LeanProof units(Comparison *s) {
     return meet(k, l, lean_compare(k, g, result(k, l), result(k, r)), r);
 }
 
+static bool closed_numbers(const Comparison *s);
+
 static bool stuck(Comparison *s) {
     LeanKernel *k = s->k;
     LeanTerm g = s->context, x = s->a, y = s->b;
     if (lean_clash(k, x, y)) return true;
+    if (tag(k, x) == L_CONST && tag(k, y) == L_CONST && lean_separate(k, s->f, s->h))
+        return true;
+    if (closed_numbers(s)) {
+        LeanTerm a = result(k, lean_whnf(k, g, x)), b = result(k, lean_whnf(k, g, y));
+        if (tag(k, a) == L_NAT && tag(k, b) == L_NAT && a != b) return true;
+    }
+    /* Once comparison of the bases has failed, peeling identical
+     * numerals can only repeat that comparison. Leave it undecided. */
+    if (s->similar && lean_is_addition(k, x) && same_offset(k, x, y) &&
+        tag(k, result(k, lean_whnf(k, g, second(k, x)))) == L_NAT) return true;
     if (lean_is_addition(k, x) && first(k, x) == first(k, y)) {
         LeanTerm a = result(k, lean_whnf(k, g, second(k, x)));
         LeanTerm b = result(k, lean_whnf(k, g, second(k, y)));
         if (tag(k, a) == L_NAT && tag(k, b) == L_NAT && a != b) return true;
     }
     return lean_blocked_case(k, g, s->f, x, s->h, y) || lean_blocked_case(k, g, s->h, y, s->f, x);
+}
+
+/* Different inputs to the same numerical operation can compute to
+ * the same value. Reducing both closed calls avoids comparing large
+ * recursive bodies after argument congruence has failed. */
+static bool closed_numbers(const Comparison *s) {
+    LeanKernel *k = s->k;
+    if (!s->initial || s->context != k->nil || s->f != s->h || !definition(s->f)) return false;
+    LeanTerm type = s->f->type, a = s->a, b = s->b, n = mono(k, k->nat);
+    if (tag(k, type) != L_PI) return false;
+    while (tag(k, type) == L_PI) {
+        if (domain(k, type) != n || tag(k, a) != L_APP || tag(k, b) != L_APP) return false;
+        type = body_of(k, type);
+        a = first(k, a);
+        b = first(k, b);
+    }
+    return type == n && a == b;
+}
+
+static LeanProof meet_heads(LeanKernel *k, LeanProof p, LeanProof q) {
+    return p && q && result(k, p) == result(k, q) ? lean_trans(k, p, lean_symm(k, q)) : 0;
 }
 
 static uint32_t operation(Comparison *s, unsigned op, LeanTerm u, LeanTerm v) {
@@ -269,10 +372,14 @@ static uint32_t operation(Comparison *s, unsigned op, LeanTerm u, LeanTerm v) {
         return 0;
     case REDUCE_OFFSET: return offset(k, g, u, v);
     case SAME_RECEIVER: return same_receiver(k, g, u, v);
+    case VISIBLE_FIELD: return visible_field(k, g, u, v);
     case SIMILAR: return s->similar;
     case DISSIMILAR: return !s->similar;
     case CONGRUENT: return lean_clash(k, u, v) ? 0 : structural(k, g, u, v);
-    case PROOF_CANDIDATE: return s->initial && ordinary(k, u) && ordinary(k, v);
+    case CLOSED_NUMBERS: return closed_numbers(s);
+    case MEET_HEADS: return meet_heads(k, u, v);
+    case PROOF_CANDIDATE:
+        return s->initial && proof_candidate(k, u, f) && proof_candidate(k, v, h);
     case PROOF_EQUALITY: return lean_proof_equality(k, g, u, v);
     case INCOMPATIBLE: return stuck(s);
     case PREFERRED: return lean_preferred(k, f, u, h, v) ? lean_head_step(k, g, u, true, NULL) : 0;
@@ -294,6 +401,7 @@ static uint32_t trial(Comparison *s, TcTerm term) {
     if (!u) return 0;
     if (op == GIVEN) return trial(s, proof_arg(p, term, 1));
     if (op == REVERSE) return lean_symm(k, u);
+    if (op == WHNF) return lean_whnf(k, s->context, u);
     if (op == PRINCIPAL) return lean_head_step(k, s->context, u, false, NULL);
     uint32_t v = trial(s, proof_arg(p, term, 1));
     if (!v) return 0;
@@ -336,7 +444,13 @@ static Answer direct(Comparison *s) {
         if (s->left || s->right) return MOVE;
         p = same_receiver(k, g, a, b);
     }
+    if (!p) p = visible_field(k, g, a, b);
+    if (!p) p = lean_symm(k, visible_field(k, g, b, a));
     if (!p && s->similar) p = operation(s, CONGRUENT, a, b);
+    if (!p && closed_numbers(s)) {
+        LeanProof x = lean_whnf(k, g, a);
+        if (x) p = meet_heads(k, x, lean_whnf(k, g, b));
+    }
     if (!p && operation(s, PROOF_CANDIDATE, a, b)) p = lean_proof_equality(k, g, a, b);
     if (!p && stuck(s)) return STOP;
     if (!p) p = expand(k, g, a, b, EXPAND_STRING, s->h);

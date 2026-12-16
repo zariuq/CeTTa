@@ -1,8 +1,7 @@
 Megalodon in CeTTa
 ==================
 
-CeTTa reads, evaluates and checks Megalodon documents natively, and checks
-every proof in the rulec-compiled MegalodonKernel.module kernel. The reading,
+CeTTa reads, evaluates and checks Megalodon documents. The reading,
 the evaluation (notations, sections, definitions, tactics, megaauto) and every
 identity are Megalodon's. On all 1,661 documents of Megalodon's example
 collections, the rows the native tools print are the rows `megalodon -sexprinfo`
@@ -199,10 +198,16 @@ back.
 Kernel
 ------
 
-Megalodon's kernel is `MegalodonKernel.module`, compiled to C by rulec
+CeTTa's default for document checking and MeTTa theories is native. The
+other document engines interpret the operations of `lib/proof/Megalodon.metta`
+or its counterpart in `lib/proof/Megalodon.module`. They share the term store,
+conversion primitives and theory ledger. A theory returned by a document
+keeps its procedures for subsequent checks. See `docs/proof_engines.txt`.
+
+The standalone reference is `MegalodonKernel.module`, compiled to C by rulec
 (`native/megalodon_module/` and `native/megalodon/mg_kernel_instance.c`) over
 interned sorts and unary immediates (`native/megalodon_module/mgk.bindings`).
-`mg-check`, `mg-sexprinfo -kernel` and the MeTTa `mg:` operations all check
+`mg-check` and `mg-sexprinfo -kernel` check
 declarations, conversions, proof terms and theorems through this compiled
 kernel by default.
 
@@ -230,15 +235,12 @@ The module carries both:
 Work budgets and cooperative interruption are enforced generically by the rule
 runtime (`native/rule_runtime/rc_rt.{h,c}`).
 
-The earlier hand-written C kernel (`mg_conv.c`, `mg_ops.c`, `mg_rules.c`,
-`mg_theory.c`) is retained only as a test-only differential oracle, selected
-through the entry kernel.mg of checked execution (`src/checked.h`), read when a
-theory is made: `kernel.mg=checked` runs both kernels on every theorem, item
-and known name and refuses on a disagreement, answering the hand-written
-kernel's verdict; `kernel.mg=fast` runs the hand-written kernel alone.  It is
-set by `CETTA_CHECK` or by `--check` (in `mg-check` and CeTTa alike).  An
-undecided outcome on either side (a budget, an interruption, memory, capacity)
-is counted as not covered, never as agreement.
+For comparison with the compiled reference, `kernel.mg=checked` runs the
+reference and the C kernel on each theorem, item and known name.
+`kernel.mg=fast` selects the C kernel alone. Both `mg-check` and CeTTa
+read these settings through `CETTA_CHECK` or `--check`. Each procedure
+has its own units of work. A comparison that reaches a resource limit
+is recorded as uncovered.
 
 Reading
 -------

@@ -2,13 +2,13 @@
  * the established Lean export format. They are display values only.
  * Proof checking and comparison use exact terms and declaration data. */
 #define _POSIX_C_SOURCE 200809L
-#include "lean_history.h"
+#include "lean_kernel.h"
 #include "string_ops.h"
 
 #include <inttypes.h>
 #include <string.h>
 
-const char *lean_decl_kind(LeanDeclKind kind) {
+static const char *lean_decl_kind(LeanDeclKind kind) {
     static const char *const names[] = {"def","thm","opaque","axiom","inductive","ctor","rec","quot"};
     return (unsigned)kind < sizeof(names)/sizeof(*names) ? names[kind] : "const";
 }
@@ -38,7 +38,7 @@ static bool component(const LeanKernel *k, LeanTerm x, CettaByteBuffer *out) {
     return cetta_byte_buffer_append(out, "»", 2);
 }
 
-char *lean_display_name(const LeanKernel *k, LeanTerm x) {
+static char *lean_display_name(const LeanKernel *k, LeanTerm x) {
     if (!x || x == k->anonymous) return NULL;
     size_t n = 0;
     for (LeanTerm it = x; it != k->anonymous; it = first(k, it)) {
@@ -226,7 +226,7 @@ static bool hash_expr(const LeanKernel *k, Hashes *h, LeanTerm term) {
     return ok;
 }
 
-bool lean_decl_hashes(const LeanKernel *k, const LeanDecl *d, uint64_t *type, uint64_t *value) {
+static bool lean_decl_hashes(const LeanKernel *k, const LeanDecl *d, uint64_t *type, uint64_t *value) {
     Hashes h = {0};
     bool ok = d && d->type && hash_expr(k, &h, d->type) && (!d->value || hash_expr(k, &h, d->value));
     if (ok) {
@@ -288,7 +288,7 @@ void lean_names_free(char **items, size_t count) {
     free(items);
 }
 
-bool lean_axioms(const LeanKernel *k, const LeanDecl *root, char ***names, size_t *count) {
+static bool lean_axioms(const LeanKernel *k, const LeanDecl *root, char ***names, size_t *count) {
     LeanReferences r = {0};
     *names = NULL;
     *count = 0;
@@ -311,6 +311,50 @@ bool lean_axioms(const LeanKernel *k, const LeanDecl *root, char ***names, size_
     return true;
 }
 
+LeanHistory *lean_history_new(const CettaLeanCliOpts *opts, CettaProofEngines engines, const char **error) {
+    LeanHistory *h = malloc(sizeof(*h));
+    if (h && lean_history_open(h, opts, engines)) return h;
+    *error = h ? h->kernels[0].reason : "history allocation";
+    lean_history_free(h);
+    return NULL;
+}
+
+void lean_history_free(LeanHistory *h) {
+    if (h) lean_history_close(h);
+    free(h);
+}
+
+void lean_history_budget(LeanHistory *h, uint64_t budget) {
+    h->budget = budget;
+    h->per_declaration = false;
+}
+
+LeanHistoryInfo lean_history_info(const LeanHistory *h) {
+    const LeanKernel *k = h->kernels;
+    return (LeanHistoryInfo){.size=h->size, .added=h->size-h->start, .work=h->total_work,
+        .procedures=k->program.terms ? lean_inference.count : 0, .reason=k->reason, .engine=k->engine};
+}
+
+char *lean_history_name(const LeanHistory *h, size_t index) {
+    LeanTerm x = index < h->size ? h->roots[index] : index == h->size ? h->attempted : 0;
+    return lean_display_name(h->kernels, x);
+}
+
+bool lean_history_lookup(LeanHistory *h, const char *root, LeanDeclaration *out) {
+    const LeanDecl *d = lean_history_root(h, root);
+    if (!d || !out) return d != NULL;
+    if (!lean_decl_hashes(h->kernels, d, &out->type, &out->proof)) return false;
+    out->has_proof = d->value != 0;
+    out->kind = lean_decl_kind(d->kind);
+    out->name = lean_display_name(h->kernels, d->name);
+    return out->name != NULL;
+}
+
+bool lean_history_axioms(LeanHistory *h, const char *root, char ***names, size_t *count) {
+    const LeanDecl *d = lean_history_root(h, root);
+    return d && lean_axioms(h->kernels, d, names, count);
+}
+
 static void json_text(FILE *f, const char *s) {
     if (!s) { fputs("null", f); return; }
     fputc('"', f);
@@ -324,11 +368,11 @@ static void json_text(FILE *f, const char *s) {
     fputc('"', f);
 }
 
-char *lean_history_explain(LeanHistory *h, const char *root, LeanVerdict *status) {
+char *lean_history_explain(LeanHistory *h, const char *root, bool last_input, LeanVerdict *status) {
     const char *const names[] = {"accepted", "rejected", "declined", "fault", "resource"};
     LeanKernel *k = h->kernels;
-    LeanVerdict verdict = k->status;
-    const char *reason = k->reason;
+    LeanVerdict verdict = last_input ? k->status : LEAN_ACCEPT;
+    const char *reason = last_input ? k->reason : NULL;
     uint64_t type = 0, proof = 0;
     size_t n = 0;
     char **axioms = NULL, *label = NULL;
@@ -352,7 +396,7 @@ char *lean_history_explain(LeanHistory *h, const char *root, LeanVerdict *status
                 ",\"checker_backend\":\"%s\",\"reason\":",
                 names[verdict], k->line, k->checked, k->proofs, cetta_proof_engine_name(k->engine));
         json_text(f, reason ? reason : "checked");
-        if (*h->digest) fprintf(f, ",\"input_sha256\":\"%s\"", h->digest);
+        if (last_input && *h->digest) fprintf(f, ",\"input_sha256\":\"%s\"", h->digest);
         fputs(",\"root\":", f);
         json_text(f, label);
         fputs(",\"root_type_hash\":", f);
@@ -360,7 +404,7 @@ char *lean_history_explain(LeanHistory *h, const char *root, LeanVerdict *status
         fputs(",\"root_proof_hash\":", f);
         if (d && d->value && !verdict) fprintf(f, "\"%016" PRIx64 "\"", proof); else fputs("null", f);
         fprintf(f, ",\"decl_count\":%zu,\"work\":%" PRIu64 ",\"elapsed_ms\":%.3f,\"axioms\":[",
-                h->size-h->start, k->work, h->elapsed_ms);
+                last_input ? h->size-h->start : h->size, last_input ? k->work : h->total_work, h->elapsed_ms);
         bool has_sorry = false, has_trust = false;
         for (size_t i = 0; i < n; ++i) {
             has_sorry |= !strcmp(axioms[i], "sorryAx");

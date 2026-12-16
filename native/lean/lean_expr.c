@@ -119,6 +119,13 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEng
 }
 
 static void clear(TcTermMemo *memo) {
+    /* A large proof can be followed by thousands of small declarations.
+     * Stop paying for the large table once use falls below its size. */
+    if (memo->capacity > 64 && memo->used < memo->capacity / 8) {
+        free(memo->slots);
+        *memo = (TcTermMemo){0};
+        return;
+    }
     if (memo->used) memset(memo->slots, 0, sizeof(*memo->slots) * memo->capacity);
     memo->used = 0;
 }
@@ -126,11 +133,34 @@ static void clear(TcTermMemo *memo) {
 void lean_begin(LeanKernel *k, LeanTerm parameters) {
     k->parameters = parameters;
     k->graph.size = 0;
+    k->graph.reads.count = 0;
     k->graph.formation = k->graph.witness = 0;
     clear(&k->graph.inferred);
     clear(&k->graph.compared);
     clear(&k->graph.weak);
     clear(&k->graph.head);
+    clear(&k->graph.reusable);
+}
+
+void lean_graph_free(LeanGraph *g) {
+    free(g->nodes);
+    free(g->inferred.slots);
+    free(g->compared.slots);
+    free(g->weak.slots);
+    free(g->head.slots);
+    free(g->reusable.slots);
+    free(g->reads.masks);
+    *g = (LeanGraph){0};
+}
+
+void lean_release_scratch(LeanKernel *k) {
+    TcTermMemo *tables[] = {&k->levels, &k->instances, &k->valid, &k->head_cache, &k->positions};
+    for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
+        free(tables[i]->slots);
+        *tables[i] = (TcTermMemo){0};
+    }
+    lean_graph_free(&k->graph);
+    k->parameters = k->nil;
 }
 
 void lean_destroy(LeanKernel *k) {
@@ -138,15 +168,7 @@ void lean_destroy(LeanKernel *k) {
     free(k->decls);
     free(k->kind);
     free(k->names.slots);
-    free(k->levels.slots);
-    free(k->instances.slots);
-    free(k->valid.slots);
-    free(k->head_cache.slots);
-    free(k->graph.nodes);
-    free(k->graph.inferred.slots);
-    free(k->graph.compared.slots);
-    free(k->graph.weak.slots);
-    free(k->graph.head.slots);
+    lean_release_scratch(k);
     cetta_proof_program_close(&k->program);
     tc_binder_free(k->binder);
     if (k->terms && !k->borrowed_terms) tc_terms_free(k->terms);

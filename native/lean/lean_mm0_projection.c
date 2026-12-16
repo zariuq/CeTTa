@@ -10,7 +10,10 @@ static Form field(LeanClaim *c, Proof p, uint32_t i) {
 static Proof spine(LeanClaim *c, Form t, uint32_t n) {
     if (!receipt_tick(c)) return 0;
     Proof p = AX(c, "appNil", FORM(c, "appList", c->zero, t, CONST(c, "enil"), t));
-    while (n-- && p) p = USE(c, "appCons", 0, p);
+    while (n-- && p) {
+        if (!named(c, field(c, p, 1), "app")) return outside(c, "MMB projection spine");
+        p = USE(c, "appCons", 0, p);
+    }
     return p;
 }
 

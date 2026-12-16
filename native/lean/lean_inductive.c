@@ -51,7 +51,8 @@ typedef struct {
 
 static void *allocate(Inductive *b, size_t count, size_t size) {
     if (!count) return NULL;
-    void *p = count <= SIZE_MAX / size ? arena_alloc(&b->storage, count*size) : NULL;
+    void *p = count <= SIZE_MAX / size && arena_try_reserve(&b->storage, count*size)
+        ? arena_alloc(&b->storage, count*size) : NULL;
     if (p) memset(p, 0, count*size);
     else lean_fail(b->k, LEAN_RESOURCE, "telescope");
     return p;
@@ -88,11 +89,13 @@ static LeanTerm levels(Inductive *b, LeanTerm params) {
     return lean_vector(k, ls, n);
 }
 
+enum { ABSENT = 1, PRESENT, UNIFORM };
+
 static bool occurs(Inductive *b, LeanTerm term) {
     LeanKernel *k = b->k;
     if (!width(k, term)) return false;
     LeanTerm cached = tc_memo_get(&b->occurs, term);
-    if (cached) return cached == 2;
+    if (cached) return cached != ABSENT;
     if (!lean_tick(k)) return true;
     bool found = false;
     if (tag(k, term) == L_CONST) {
@@ -103,8 +106,32 @@ static bool occurs(Inductive *b, LeanTerm term) {
     } else {
         for (uint32_t i = 1; !found && i < width(k, term); ++i) found = occurs(b, part(k, term, i));
     }
-    lean_put(k, &b->occurs, term, found ? 2 : 1);
+    lean_put(k, &b->occurs, term, found ? PRESENT : ABSENT);
     return found;
+}
+
+/* Inspect the original telescope before reduction can discard a field
+ * argument. After opening the parameters each family has a fixed prefix,
+ * unchanged beneath further binders. Stop at that whole prefix, leaving
+ * every index and every enclosing expression subject to the same test. */
+static bool uniform(Inductive *b, LeanTerm t) {
+    LeanKernel *k = b->k;
+    if (!occurs(b, t)) return !k->status;
+    if (tc_memo_get(&b->occurs, t) == UNIFORM) return true;
+    if (!lean_tick(k)) return false;
+    LeanTag op = tag(k, t);
+    if (op == L_APP || op == L_CONST) {
+        for (uint32_t i = 0; i < b->source->families; ++i)
+            if (t == b->families[i].prefix) return lean_put(k, &b->occurs, t, UNIFORM);
+        if (op == L_CONST) return false;
+    }
+    if (op == L_PROJ) {
+        if (!uniform(b, third(k, t))) return false;
+    } else {
+        for (uint32_t i = 1; i < width(k, t); ++i)
+            if (!uniform(b, part(k, t, i))) return false;
+    }
+    return lean_put(k, &b->occurs, t, UNIFORM);
 }
 
 static bool reserved(LeanKernel *k, LeanTerm name) {
@@ -281,7 +308,7 @@ static bool read_recursive(Inductive *b, LeanTerm type, Recursive *out) {
 static LeanTerm field_universe(LeanKernel *k, LeanProof p) {
     const LeanStep *ty = lean_step(k, p);
     if (!ty || !lean_tick(k)) return 0;
-    if (ty->why == LT_WEAKEN) return field_universe(k, ty->premise[0]);
+    if (ty->why == LT_WEAKEN || ty->why == LT_CONTEXT) return field_universe(k, ty->premise[0]);
     if (ty->why == LT_PI)
         return LEAN_NODE(k, L_IMAX, field_universe(k, ty->premise[0]), field_universe(k, ty->premise[1]));
     return first(k, ty->b);
@@ -300,10 +327,13 @@ static bool read_constructor(Inductive *b, uint32_t family, Constructor *c) {
             d->ordinal != (uint32_t)(c-f->ctors) || !lean_formation(k, type, NULL, NULL) ||
             !open_params(b, &type, false)) return lean_fail(k, LEAN_REFUSE, "constructor parameters");
         for (uint32_t i = 0; i < b->params.count; ++i) {
-            if (tag(k, raw) != L_PI) return false;
+            if (tag(k, raw) != L_PI || occurs(b, domain(k, raw)))
+                return lean_fail(k, LEAN_REFUSE, "constructor parameter domain");
             ctx = extend(k, ctx, domain(k, raw));
             raw = body_of(k, raw);
         }
+        if (!uniform(b, type))
+            return lean_fail(k, LEAN_REFUSE, "nonuniform inductive occurrence");
         c->prefix = apply(k, constant(k, d->name, b->levels), b->params);
     } else {
         uint32_t argc;
@@ -391,6 +421,14 @@ static LeanTerm minor_type(Inductive *b, Family *f, Constructor *c) {
     return abstract(k, L_PI, c->fields, type);
 }
 
+static LeanTerm close_equation(Inductive *b, Constructor *c, LeanTag op, LeanTerm body) {
+    LeanKernel *k = b->k;
+    body = abstract(k, op, c->fields, body);
+    body = abstract(k, op, b->minors, body);
+    body = abstract(k, op, b->motives, body);
+    return abstract(k, op, b->params, body);
+}
+
 static LeanTerm equation(Inductive *b, Constructor *c) {
     LeanKernel *k = b->k;
     LeanTerm body = apply(k, c->minor.var, c->fields);
@@ -398,10 +436,22 @@ static LeanTerm equation(Inductive *b, Constructor *c) {
         Recursive *r = c->recursive+i;
         if (r->family) body = app(k, body, hypothesis(b, L_LAM, r, c->fields.items[i].var));
     }
-    body = abstract(k, L_LAM, c->fields, body);
-    body = abstract(k, L_LAM, b->minors, body);
-    body = abstract(k, L_LAM, b->motives, body);
-    return abstract(k, L_LAM, b->params, body);
+    return close_equation(b, c, L_LAM, body);
+}
+
+/* Preserve the actual constructor instance. A nested recursor can
+ * range over List (Tree α), for example, while its sole parameter is α.
+ * The motive belongs to this family regardless of export order. */
+static bool record_equation(Inductive *b, Family *f, Constructor *c, LeanEquation *eq) {
+    LeanKernel *k = b->k;
+    LeanTerm rec = constant(k, f->rec_name, b->rec_levels);
+    rec = apply(k, apply(k, apply(k, rec, b->params), b->motives), b->minors);
+    LeanTerm obj = apply(k, c->prefix, c->fields);
+    LeanTerm lhs = app(k, indices(k, rec, c->result, f->indices.count), obj);
+    LeanTerm ty = app(k, indices(k, f->motive.var, c->result, f->indices.count), obj);
+    eq->lhs = close_equation(b, c, L_LAM, lhs);
+    eq->type = close_equation(b, c, L_PI, ty);
+    return eq->lhs && eq->type && !k->status;
 }
 
 static bool recursors(Inductive *b) {
@@ -464,6 +514,7 @@ static bool recursors(Inductive *b) {
             LeanEquation *eq = r->rules+j;
             if (eq->constructor != ctor->name || eq->fields != ctor->fields.count ||
                 eq->value != equation(b, ctor)) return lean_fail(k, LEAN_REFUSE, "recursor equation");
+            if (k->retain_equations && !record_equation(b, f, ctor, eq)) return false;
         }
         r->family = f->name;
     }

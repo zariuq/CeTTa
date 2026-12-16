@@ -115,7 +115,7 @@ Form receipt_levels(LeanClaim *c, LeanTerm ls, LeanTerm params) {
     return xs;
 }
 
-static Form binary(LeanClaim *c, uint64_t n) {
+Form receipt_binary(LeanClaim *c, uint64_t n) {
     if (!n) return CONST(c, "b0");
     Form x = CONST(c, "p1");
     for (int i = 62 - __builtin_clzll(n); i >= 0; --i)
@@ -126,7 +126,7 @@ static Form binary(LeanClaim *c, uint64_t n) {
 static Form natural(LeanClaim *c, LeanTerm x) {
     LeanKernel *k = c->k;
     LeanTerm digits = first(k, x);
-    if (tc_kind(k->terms, digits) == TC_INTEGER) return binary(c, (uint64_t)tc_value(k->terms, digits));
+    if (tc_kind(k->terms, digits) == TC_INTEGER) return receipt_binary(c, (uint64_t)tc_value(k->terms, digits));
     CettaBigInteger n;
     cetta_big_init(&n);
     CettaByteBuffer b = {0};
@@ -155,7 +155,7 @@ static Form string_chars(LeanClaim *c, LeanTerm value) {
         while (pos && ((unsigned char)s[pos] & 0xC0) == 0x80) --pos;
         if (!cetta_utf8_decode_one(s, n, pos, &scalar, &bytes) || bytes != n-pos)
             return outside(c, "MMB Unicode scalar");
-        list = FORM(c, "cpCons", binary(c, scalar), list);
+        list = FORM(c, "cpCons", receipt_binary(c, scalar), list);
         n = pos;
     }
     return list;
@@ -165,6 +165,7 @@ static Form string_chars(LeanClaim *c, LeanTerm value) {
  * binder. Reserve the high bit for the memo entry's presence. */
 uint64_t receipt_names(LeanClaim *c, Form x) {
     if (!x || !receipt_tick(c)) return 0;
+    if (x == c->ambient) return c->ambient_names;
     if (x < c->slots && c->occurs[x]) return c->occurs[x] & MMB_TYPE_DEPS_MASK;
     if (mmb_is_variable(&c->graph, x)) {
         int64_t i = tc_value(c->graph.terms, x);
@@ -187,6 +188,7 @@ uint64_t receipt_names(LeanClaim *c, Form x) {
 }
 
 Form receipt_fresh(LeanClaim *c, uint64_t used) {
+    used |= c->reserved;
     if ((used & MMB_TYPE_DEPS_MASK) == MMB_TYPE_DEPS_MASK) return resource(c, "MMB bound variables");
     return variable(c, (uint32_t)__builtin_ctzll(~used)+1);
 }
@@ -203,9 +205,9 @@ Form receipt_expr(LeanClaim *c, LeanTerm e, LeanTerm params, Form scope, uint64_
     LeanTerm a = first(k, e), b = second(k, e);
     switch (tag(k, e)) {
     case L_VAR: {
-        for (uint32_t i = index_of(k, a); scope != c->empty && i; --i)
+        for (uint32_t i = index_of(k, a); scope && scope != c->empty && scope != c->ambient && i; --i)
             scope = operand(c, scope, 0);
-        if (scope == c->empty) return outside(c, "MMB variable scope");
+        if (!scope || scope == c->empty || scope == c->ambient) return outside(c, "MMB variable scope");
         x = operand(c, scope, 1);
         break;
     }
@@ -300,7 +302,7 @@ LeanTerm receipt_read(LeanClaim *c, Form g, Form t) {
 }
 
 LeanTerm receipt_context(LeanClaim *c, Form g) {
-    if (g == c->empty) return c->k->nil;
+    if (g == c->empty || (g && g == c->ambient)) return c->k->nil;
     if (!g || !receipt_tick(c)) return 0;
     LeanTerm out = tc_memo_get(&c->original, g);
     if (out) return out;

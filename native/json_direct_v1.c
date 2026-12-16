@@ -1079,7 +1079,7 @@ bool cetta_json_direct_v1_scalar_array(const uint8_t *bytes,size_t len,Atom *pat
 }
 
 bool cetta_json_direct_v1_scan_lines(FILE *input, bool ordinary, bool petta,
-    uint32_t depth_limit, CettaJsonLineConsumerV1 consume, CettaJsonBytesConsumerV1 observe,
+    uint32_t depth_limit, bool skip_empty, CettaJsonLineConsumerV1 consume, CettaJsonBytesConsumerV1 observe,
     void *context, size_t *failed_line, CettaJsonRuntimeV1Status *status,
     char *error, size_t error_size) {
     if (status) *status = CETTA_JSON_RUNTIME_V1_BAD_ARGUMENT;
@@ -1095,7 +1095,7 @@ bool cetta_json_direct_v1_scan_lines(FILE *input, bool ordinary, bool petta,
         size_t size = (size_t)len;
         if (observe) observe(context, (const uint8_t *)line, size);
         while (size && (line[size-1] == '\n' || line[size-1] == '\r')) size--;
-        if (!size) continue;
+        if (!size && skip_empty) continue;
         Arena arena; arena_init(&arena);
         Atom *value = NULL;
         ok = cetta_json_direct_v1_parse(&arena, (uint8_t *)line, size, ordinary, petta,
@@ -1115,5 +1115,5 @@ bool cetta_json_direct_v1_lines(FILE *input, bool ordinary, bool petta,
     uint32_t depth_limit, CettaJsonLineConsumerV1 consume, void *context,
     size_t *failed_line, char *error, size_t error_size) {
     return cetta_json_direct_v1_scan_lines(input, ordinary, petta, depth_limit,
-                                           consume, NULL, context, failed_line, NULL, error, error_size);
+                                           true, consume, NULL, context, failed_line, NULL, error, error_size);
 }

@@ -9,6 +9,7 @@
 #include "lean_cetta_module.h"
 #if CETTA_BUILD_WITH_JSON_GSLT
 #include "lean_authored.h"
+#include "lean_history.h"
 #endif
 #include "lean_tcalc_session.h"
 #include "seal.h"
@@ -23,6 +24,10 @@
 
 typedef struct {
     lean_tcalc_session *session;
+#if CETTA_BUILD_WITH_JSON_GSLT
+    LeanHistory        *history;
+#endif
+    const char         *backend;
     atomic_size_t       refs;
     pthread_mutex_t     gate;
 } LeanTheory;
@@ -51,6 +56,9 @@ static void theory_ref(void *p) {
 
 static void theory_unref(LeanTheory *t) {
     if (!t || atomic_fetch_sub(&t->refs, 1u) != 1u) return;
+#if CETTA_BUILD_WITH_JSON_GSLT
+    lean_history_free(t->history);
+#endif
     lean_tcalc_session_free(t->session);
     pthread_mutex_destroy(&t->gate);
     free(t);
@@ -138,7 +146,7 @@ static Atom *mk_string_list(Arena *a, char *const *items, size_t n) {
 }
 
 static Atom *mk_checked_atom(Arena *a, const lean_tcalc_batch_result *res,
-                             lean_tcalc_backend backend) {
+                             const char *backend) {
     char h_stmt[32], h_pf[32];
     Atom *stmt_atom = atom_symbol(a, "None");
     Atom *pf_atom   = atom_symbol(a, "None");
@@ -157,29 +165,79 @@ static Atom *mk_checked_atom(Arena *a, const lean_tcalc_batch_result *res,
         mk_expr2(a, "Proof", pf_atom),
         mk_expr2(a, "Declarations", atom_int(a, (int64_t)res->decl_count)),
         mk_expr2(a, "Axioms", mk_string_list(a, res->axioms, res->naxioms)),
-        mk_expr2(a, "Backend", atom_string(a, lean_tcalc_backend_name(backend)))
+        mk_expr2(a, "Backend", atom_string(a, backend))
     };
     return atom_expr(a, items, 7);
 }
 
-static LeanTheory *make_theory_obj(const char *profile_spec, char *err_buf, size_t err_cap) {
+#if CETTA_BUILD_WITH_JSON_GSLT
+/* A proof engine and an axiom policy are separate choices. The policy
+ * is fixed for the lifetime of a handle. */
+static bool profile(const char *spec, CettaProofEngine *engine, CettaLeanProfile *policy) {
+    *engine = CETTA_ENGINE_AUTO;
+    *policy = CETTA_LEAN_PROFILE_STANDARD;
+    if (!strcmp(spec, "standard")) return true;
+    if (!strcmp(spec, "open")) { *policy = CETTA_LEAN_PROFILE_OPEN; return true; }
+    if (!strcmp(spec, "sealed")) { *policy = CETTA_LEAN_PROFILE_SEALED; return true; }
+    for (unsigned i = 0; i < CETTA_ENGINE_COUNT; ++i) {
+        const char *name = cetta_proof_engine_name(i);
+        size_t n = strlen(name);
+        if (strncmp(name, spec, n)) continue;
+        const char *suffix = spec + n;
+        if (!strcmp(suffix, "-open")) *policy = CETTA_LEAN_PROFILE_OPEN;
+        else if (!strcmp(suffix, "-sealed")) *policy = CETTA_LEAN_PROFILE_SEALED;
+        else if (*suffix && strcmp(suffix, "-standard")) return false;
+        *engine = i;
+        return true;
+    }
+    return false;
+}
+#endif
+
+static bool open_theory(LeanTheory *t, const char *spec, char *error, size_t cap) {
+#if CETTA_BUILD_WITH_JSON_GSLT
+    CettaProofEngine engine;
+    CettaLeanCliOpts opts = {.max_steps=CETTA_LEAN_DECLARATION_WORK, .per_declaration=true};
+    if (profile(spec, &engine, &opts.profile)) {
+        CettaProofEngines engines;
+        if (!cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, engine, &engines, NULL)) {
+            snprintf(error, cap, "engine conflicts with kernel.lean");
+            return false;
+        }
+        const char *reason;
+        t->history = lean_history_new(&opts, engines, &reason);
+        if (!t->history) {
+            snprintf(error, cap, "%s", reason);
+            return false;
+        }
+        t->backend = cetta_proof_engine_name(engines.primary);
+        return true;
+    }
+    if (cetta_check_requested(CETTA_CHECK_KERNEL_LEAN)) {
+        snprintf(error, cap, "legacy profile conflicts with kernel.lean");
+        return false;
+    }
+#endif
     lean_tcalc_backend b;
     lean_tcalc_profile p;
-    bool u = false, pa = false;
-    if (!lean_tcalc_parse_profile_spec(profile_spec, &b, &p, &u, &pa)) {
-        snprintf(err_buf, err_cap, "unknown Lean profile/backend '%s'", profile_spec ? profile_spec : "");
-        return NULL;
+    bool unsafe = false, partial = false;
+    if (!lean_tcalc_parse_profile_spec(spec, &b, &p, &unsafe, &partial)) {
+        snprintf(error, cap, "unknown Lean profile/backend '%s'", spec);
+        return false;
     }
-    lean_tcalc_session *s = lean_tcalc_session_new(
-        NULL, b, p, u, pa, 50000000u, err_buf, err_cap);
-    if (!s) return NULL;
-    LeanTheory *t = (LeanTheory *)calloc(1, sizeof *t);
+    t->session = lean_tcalc_session_new(NULL, b, p, unsafe, partial, 50000000u, error, cap);
+    if (!t->session) return false;
+    t->backend = lean_tcalc_backend_name(lean_tcalc_session_backend(t->session));
+    return true;
+}
+
+static LeanTheory *make_theory_obj(const char *profile_spec, char *err_buf, size_t err_cap) {
+    LeanTheory *t = calloc(1, sizeof *t);
     if (!t) {
-        lean_tcalc_session_free(s);
         snprintf(err_buf, err_cap, "out of memory allocating Lean theory");
         return NULL;
     }
-    t->session = s;
+    if (!open_theory(t, profile_spec, err_buf, err_cap)) { free(t); return NULL; }
     atomic_init(&t->refs, 1u);
     pthread_mutexattr_t attr;
     pthread_mutexattr_init(&attr);
@@ -188,6 +246,132 @@ static LeanTheory *make_theory_obj(const char *profile_spec, char *err_buf, size
     pthread_mutexattr_destroy(&attr);
     atomic_fetch_add(&g_live_theories, 1u);
     return t;
+}
+
+static bool same_backend(LeanTheory *t, const char *spec) {
+    if (!spec) return false;
+    if (!strcmp(spec, "inherit")) return true;
+#if CETTA_BUILD_WITH_JSON_GSLT
+    CettaProofEngine engine;
+    CettaLeanProfile policy;
+    if (profile(spec, &engine, &policy)) {
+        CettaProofEngines engines;
+        return !t->session && cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, engine, &engines, NULL) &&
+               lean_history_info(t->history).engine == engines.primary;
+    }
+#endif
+    lean_tcalc_backend b;
+    if (!t->session || !lean_tcalc_parse_profile_spec(spec, &b, NULL, NULL, NULL)) return false;
+    lean_tcalc_backend current = lean_tcalc_session_backend(t->session);
+    return b == current || (b == LEAN_TCALC_BACKEND_FAST && current == LEAN_TCALC_BACKEND_COMPILED);
+}
+
+static bool lookup(LeanTheory *t, const char *name, lean_tcalc_decl_rec *rec) {
+#if CETTA_BUILD_WITH_JSON_GSLT
+    if (!t->session) {
+        LeanDeclaration d;
+        if (!rec) return lean_history_lookup(t->history, name, NULL);
+        if (!lean_history_lookup(t->history, name, &d)) return false;
+        *rec = (lean_tcalc_decl_rec){.name=d.name, .type_hash=d.type, .val_hash=d.proof, .has_val=d.has_proof};
+        snprintf(rec->kind, sizeof rec->kind, "%s", d.kind);
+        return true;
+    }
+#endif
+    return lean_tcalc_session_lookup_decl(t->session, name, rec);
+}
+
+static bool dependencies(LeanTheory *t, const char *name, char ***out, size_t *n) {
+#if CETTA_BUILD_WITH_JSON_GSLT
+    if (!t->session) {
+        return lean_history_axioms(t->history, name, out, n);
+    }
+#endif
+    return lean_tcalc_session_axioms(t->session, name, out, n, NULL, NULL);
+}
+
+typedef enum { LOAD_ENV, LOAD_CHECK, LOAD_ADD } LoadMode;
+
+static Atom *added(Arena *a, const char *backend, size_t n, Atom **verdicts) {
+    Atom *items[] = {
+        atom_symbol(a, "Added"),
+        mk_expr2(a, "Declarations", atom_int(a, (int64_t)n)),
+        mk_expr2(a, "Backend", atom_string(a, backend)),
+        mk_expr2(a, "Verdicts", atom_expr(a, verdicts, (CettaExprLen)n))
+    };
+    return atom_expr(a, items, 4);
+}
+
+#if CETTA_BUILD_WITH_JSON_GSLT
+static Atom *history_load(Arena *a, LeanTheory *t, const char *path, const char *data,
+                          size_t len, LoadMode mode) {
+    LeanHistory *h = t->history;
+    FILE *f = data ? fmemopen((void *)data, len, "r") : fopen(path, "rb");
+    if (!f) return mk_verdict_err(a, LEAN_TCALC_FAULT, path, "cannot open export");
+    LeanVerdict status = lean_history_read(h, f, &(CettaLeanCliOpts){.explain=true});
+    fclose(f);
+    LeanHistoryInfo info = lean_history_info(h);
+    if (status != LEAN_ACCEPT) {
+        const char *tags[] = {"Checked", "Refused", "Declined", "Fault", "Resource"};
+        char *name = lean_history_name(h, info.size);
+        Atom *out = mk_expr3(a, tags[status], atom_string(a, name ? name : path), atom_string(a, info.reason));
+        free(name);
+        return out;
+    }
+    if (mode == LOAD_ENV) return NULL;
+    size_t n = info.added;
+    if (mode == LOAD_ADD) {
+        Atom **items = arena_alloc(a, n*sizeof(*items));
+        for (size_t j = 0; j < n; ++j) {
+            char *name = lean_history_name(h, info.size-n+j);
+            if (!name) return mk_verdict_err(a, LEAN_TCALC_FAULT, path, "reading declaration name");
+            items[j] = mk_expr2(a, "Accepted", atom_string(a, name));
+            free(name);
+        }
+        return added(a, t->backend, n, items);
+    }
+    LeanDeclaration root;
+    lean_tcalc_batch_result result = {.decl_count=n, .has_type_hash=true};
+    Atom *out;
+    if (lean_history_lookup(h, NULL, &root)) {
+        result.root_name = root.name;
+        result.has_proof_hash = root.has_proof;
+        result.type_hash = root.type;
+        result.proof_hash = root.proof;
+    }
+    if (result.root_name && lean_history_axioms(h, NULL, &result.axioms, &result.naxioms)) {
+        out = mk_checked_atom(a, &result, t->backend);
+    } else out = mk_verdict_err(a, LEAN_TCALC_FAULT, path, "reading declaration");
+    lean_tcalc_batch_result_free(&result);
+    return out;
+}
+#endif
+
+/* A sealed environment becomes observable only under its owner's lock. */
+static Atom *load(Arena *a, LeanTheory *t, const char *path, const char *data,
+                  size_t len, LoadMode mode) {
+#if CETTA_BUILD_WITH_JSON_GSLT
+    if (!t->session) return history_load(a, t, path, data, len, mode);
+#endif
+    lean_tcalc_batch_result res = {0};
+    lean_tcalc_verdict v = data ? lean_tcalc_session_load_buffer(t->session, data, len, &res) :
+                                 lean_tcalc_session_load_file(t->session, path, &res);
+    Atom *out = NULL;
+    if (v != LEAN_TCALC_ACCEPTED) {
+        const char *name = res.nper_decl ? res.per_decl[res.nper_decl-1].name : NULL;
+        out = mk_verdict_err(a, v, name ? name : path, res.reason);
+    } else if (mode == LOAD_CHECK) out = mk_checked_atom(a, &res, t->backend);
+    else if (mode == LOAD_ADD) {
+        Atom **items = arena_alloc(a, res.nper_decl*sizeof(*items));
+        for (size_t i = 0; i < res.nper_decl; ++i) {
+            const lean_tcalc_decl_verdict *dv = &res.per_decl[i];
+            items[i] = dv->verdict == LEAN_TCALC_ACCEPTED ?
+                mk_expr2(a, "Accepted", atom_string(a, dv->name)) :
+                mk_verdict_err(a, dv->verdict, dv->name, dv->reason);
+        }
+        out = added(a, t->backend, res.nper_decl, items);
+    }
+    lean_tcalc_batch_result_free(&res);
+    return out;
 }
 
 static Atom *op_theory(Arena *a, Atom **args, uint32_t nargs) {
@@ -203,140 +387,35 @@ static Atom *op_theory(Arena *a, Atom **args, uint32_t nargs) {
     return sealed;
 }
 
-static Atom *op_environment(Arena *a, Atom **args, uint32_t nargs) {
-    if (nargs != 2) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:environment", "expected path and backend");
-    const char *path = text_arg(args[0]);
-    const char *spec = text_arg(args[1]);
-    if (!path || !spec) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:environment", "arguments must be string or symbol");
+static Atom *open_file(Arena *a, Atom **args, uint32_t nargs, LoadMode mode) {
+    const char *op = mode == LOAD_ENV ? "lean:environment" : "lean:check-file";
+    const char *path = nargs == 2 ? text_arg(args[0]) : NULL;
+    const char *spec = nargs == 2 ? text_arg(args[1]) : NULL;
+    if (!path || !spec) return mk_verdict_err(a, LEAN_TCALC_FAULT, op, "expected path and backend");
     char err[512] = {0};
     LeanTheory *t = make_theory_obj(spec, err, sizeof err);
     if (!t) return mk_verdict_err(a, LEAN_TCALC_FAULT, path, err);
-    lean_tcalc_batch_result res = {0};
-    lean_tcalc_verdict v = lean_tcalc_session_load_file(t->session, path, &res);
-    if (v != LEAN_TCALC_ACCEPTED) {
-        Atom *out = mk_verdict_err(a, v, res.nper_decl ? res.per_decl[res.nper_decl - 1u].name : path, res.reason);
-        lean_tcalc_batch_result_free(&res);
-        theory_unref(t);
-        return out;
-    }
-    lean_tcalc_batch_result_free(&res);
-    Atom *sealed = seal_handle(a, &g_theory_kind, t, theory_ref, free_theory);
+    Atom *out = load(a, t, path, NULL, 0, mode);
+    if (!out && mode == LOAD_ENV) out = seal_handle(a, &g_theory_kind, t, theory_ref, free_theory);
     theory_unref(t);
-    if (!sealed) return mk_verdict_err(a, LEAN_TCALC_FAULT, path, "failed to seal Lean environment");
-    return sealed;
+    return out ? out : mk_verdict_err(a, LEAN_TCALC_FAULT, path, "failed to seal Lean environment");
 }
 
-static Atom *op_check_file(Arena *a, Atom **args, uint32_t nargs) {
-    if (nargs != 2) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:check-file", "expected path and backend");
-    const char *path = text_arg(args[0]);
-    const char *spec = text_arg(args[1]);
-    if (!path || !spec) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:check-file", "arguments must be string or symbol");
-    char err[512] = {0};
-    LeanTheory *t = make_theory_obj(spec, err, sizeof err);
-    if (!t) return mk_verdict_err(a, LEAN_TCALC_FAULT, path, err);
-    lean_tcalc_batch_result res = {0};
-    lean_tcalc_verdict v = lean_tcalc_session_load_file(t->session, path, &res);
-    Atom *out = NULL;
-    if (v == LEAN_TCALC_ACCEPTED) {
-        out = mk_checked_atom(a, &res, lean_tcalc_session_backend(t->session));
-    } else {
-        const char *subj = (res.nper_decl > 0 && res.per_decl[res.nper_decl - 1u].name)
-                         ? res.per_decl[res.nper_decl - 1u].name : path;
-        out = mk_verdict_err(a, v, subj, res.reason);
-    }
-    lean_tcalc_batch_result_free(&res);
-    theory_unref(t);
-    return out;
-}
-
-static Atom *op_load_file(Arena *a, Atom **args, uint32_t nargs) {
-    if (nargs != 2) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:load-file", "expected theory and path");
-    LeanTheory *t = (LeanTheory *)unseal_handle(args[0], &g_theory_kind);
-    const char *path = text_arg(args[1]);
-    if (!t) return mk_verdict_err(a, LEAN_TCALC_REJECTED, "lean:load-file", "expected a live sealed Lean theory handle");
-    if (!path) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:load-file", "path must be string");
+static Atom *extend_theory(Arena *a, Atom **args, uint32_t nargs, const char *op) {
+    bool add = !strcmp(op, "add"), memory = !strcmp(op, "check-ndjson");
+    if (nargs != (add ? 3u : 2u)) return mk_verdict_err(a, LEAN_TCALC_FAULT, op, "argument count");
+    LeanTheory *t = unseal_handle(args[0], &g_theory_kind);
+    if (!t) return mk_verdict_err(a, LEAN_TCALC_REJECTED, op, "expected a live sealed Lean theory handle");
+    const char *path = memory ? "<ndjson>" : text_arg(args[1]);
+    if (!path || (memory && (!args[1] || args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_STRING)))
+        return mk_verdict_err(a, LEAN_TCALC_FAULT, op, "expected a string");
+    if (add && !same_backend(t, text_arg(args[2])))
+        return mk_verdict_err(a, LEAN_TCALC_REJECTED, path,
+                              "requested backend differs from environment handle backend");
     pthread_mutex_lock(&t->gate);
-    lean_tcalc_batch_result res = {0};
-    lean_tcalc_verdict v = lean_tcalc_session_load_file(t->session, path, &res);
-    lean_tcalc_backend b = lean_tcalc_session_backend(t->session);
+    Atom *out = load(a, t, path, memory ? args[1]->ground.sval : NULL,
+                     memory ? atom_string_len(args[1]) : 0, add ? LOAD_ADD : LOAD_CHECK);
     pthread_mutex_unlock(&t->gate);
-    Atom *out = (v == LEAN_TCALC_ACCEPTED)
-              ? mk_checked_atom(a, &res, b)
-              : mk_verdict_err(a, v, (res.nper_decl > 0 ? res.per_decl[res.nper_decl - 1u].name : path), res.reason);
-    lean_tcalc_batch_result_free(&res);
-    return out;
-}
-
-static Atom *op_add(Arena *a, Atom **args, uint32_t nargs) {
-    if (nargs != 3) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:add", "expected handle, path, and backend");
-    LeanTheory *t = (LeanTheory *)unseal_handle(args[0], &g_theory_kind);
-    const char *path = text_arg(args[1]);
-    const char *spec = text_arg(args[2]);
-    if (!t) return mk_verdict_err(a, LEAN_TCALC_REJECTED, "lean:add", "expected a live sealed Lean theory handle");
-    if (!path) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:add", "path must be string");
-    pthread_mutex_lock(&t->gate);
-    lean_tcalc_backend cur_b = lean_tcalc_session_backend(t->session);
-    if (spec && *spec && strcmp(spec, "inherit") != 0) {
-        lean_tcalc_backend want_b;
-        if (!lean_tcalc_parse_profile_spec(spec, &want_b, NULL, NULL, NULL)) {
-            pthread_mutex_unlock(&t->gate);
-            return mk_verdict_err(a, LEAN_TCALC_FAULT, spec, "unknown Lean backend");
-        }
-        if (want_b != cur_b && !(want_b == LEAN_TCALC_BACKEND_FAST && cur_b == LEAN_TCALC_BACKEND_COMPILED)) {
-            pthread_mutex_unlock(&t->gate);
-            return mk_verdict_err(a, LEAN_TCALC_REJECTED, path,
-                                  "requested backend differs from environment handle backend");
-        }
-    }
-    lean_tcalc_batch_result res = {0};
-    lean_tcalc_verdict v = lean_tcalc_session_load_file(t->session, path, &res);
-    pthread_mutex_unlock(&t->gate);
-
-    Atom **vlist = res.nper_decl ? (Atom **)arena_alloc(a, sizeof(Atom *) * res.nper_decl) : NULL;
-    for (size_t i = 0; i < res.nper_decl; i++) {
-        const lean_tcalc_decl_verdict *dv = &res.per_decl[i];
-        if (dv->verdict == LEAN_TCALC_ACCEPTED)
-            vlist[i] = mk_expr2(a, "Accepted", atom_string(a, dv->name ? dv->name : ""));
-        else
-            vlist[i] = mk_verdict_err(a, dv->verdict, dv->name, dv->reason);
-    }
-    Atom *verdicts_expr = atom_expr(a, vlist, (CettaExprLen)res.nper_decl);
-
-    Atom *out = NULL;
-    if (v == LEAN_TCALC_ACCEPTED) {
-        Atom *items[4] = {
-            atom_symbol(a, "Added"),
-            mk_expr2(a, "Declarations", atom_int(a, (int64_t)res.decl_count)),
-            mk_expr2(a, "Backend", atom_string(a, lean_tcalc_backend_name(cur_b))),
-            mk_expr2(a, "Verdicts", verdicts_expr)
-        };
-        out = atom_expr(a, items, 4);
-    } else {
-        const char *subj = (res.nper_decl > 0 && res.per_decl[res.nper_decl - 1u].name)
-                         ? res.per_decl[res.nper_decl - 1u].name : path;
-        out = mk_verdict_err(a, v, subj, res.reason);
-    }
-    lean_tcalc_batch_result_free(&res);
-    return out;
-}
-
-static Atom *op_check_ndjson(Arena *a, Atom **args, uint32_t nargs) {
-    if (nargs != 2) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:check-ndjson", "expected theory and ndjson string");
-    LeanTheory *t = (LeanTheory *)unseal_handle(args[0], &g_theory_kind);
-    if (!t) return mk_verdict_err(a, LEAN_TCALC_REJECTED, "lean:check-ndjson", "expected a live sealed Lean theory handle");
-    if (!args[1] || args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_STRING)
-        return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:check-ndjson", "ndjson payload must be a string");
-    const char *data = args[1]->ground.sval;
-    size_t len = atom_string_len(args[1]);
-    pthread_mutex_lock(&t->gate);
-    lean_tcalc_batch_result res = {0};
-    lean_tcalc_verdict v = lean_tcalc_session_load_buffer(t->session, data, len, &res);
-    lean_tcalc_backend b = lean_tcalc_session_backend(t->session);
-    pthread_mutex_unlock(&t->gate);
-    Atom *out = (v == LEAN_TCALC_ACCEPTED)
-              ? mk_checked_atom(a, &res, b)
-              : mk_verdict_err(a, v, (res.nper_decl > 0 ? res.per_decl[res.nper_decl - 1u].name : "<ndjson>"), res.reason);
-    lean_tcalc_batch_result_free(&res);
     return out;
 }
 
@@ -348,7 +427,7 @@ static Atom *op_theorem(Arena *a, Atom **args, uint32_t nargs) {
     if (!name || !*name) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:theorem", "name must be non-empty string");
     lean_tcalc_decl_rec rec = {0};
     pthread_mutex_lock(&t->gate);
-    bool ok = lean_tcalc_session_lookup_decl(t->session, name, &rec);
+    bool ok = lookup(t, name, &rec);
     pthread_mutex_unlock(&t->gate);
     if (!ok) return mk_verdict_err(a, LEAN_TCALC_REJECTED, name, "declaration not found in theory");
     LeanTheorem *d = (LeanTheorem *)calloc(1, sizeof *d);
@@ -406,7 +485,7 @@ static Atom *op_axioms(Arena *a, Atom **args, uint32_t nargs) {
         LeanTheorem *d = (LeanTheorem *)unseal_handle(args[0], &g_theorem_kind);
         if (!d) return mk_verdict_err(a, LEAN_TCALC_REJECTED, "lean:axioms", "expected a live sealed Lean theorem handle");
         pthread_mutex_lock(&d->owner->gate);
-        bool ok = lean_tcalc_session_axioms(d->owner->session, d->name, &axs, &naxs, NULL, NULL);
+        bool ok = dependencies(d->owner, d->name, &axs, &naxs);
         pthread_mutex_unlock(&d->owner->gate);
         if (!ok) return mk_verdict_err(a, LEAN_TCALC_FAULT, d->name, "cannot read axioms from an unfinished theory");
     } else if (nargs == 2) {
@@ -415,13 +494,14 @@ static Atom *op_axioms(Arena *a, Atom **args, uint32_t nargs) {
         if (!t) return mk_verdict_err(a, LEAN_TCALC_REJECTED, "lean:axioms", "expected a live sealed Lean theory handle");
         if (!name || !*name) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:axioms", "declaration name must be non-empty");
         pthread_mutex_lock(&t->gate);
-        bool exists = lean_tcalc_session_lookup_decl(t->session, name, NULL);
+        bool exists = lookup(t, name, NULL);
         if (!exists) {
             pthread_mutex_unlock(&t->gate);
             return mk_verdict_err(a, LEAN_TCALC_REJECTED, name, "declaration not found in theory");
         }
-        lean_tcalc_session_axioms(t->session, name, &axs, &naxs, NULL, NULL);
+        bool ok = dependencies(t, name, &axs, &naxs);
         pthread_mutex_unlock(&t->gate);
+        if (!ok) return mk_verdict_err(a, LEAN_TCALC_FAULT, name, "cannot read axioms");
     } else {
         return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:axioms", "expected (thm) or (theory name)");
     }
@@ -448,8 +528,17 @@ static Atom *op_explain(Arena *a, Atom **args, uint32_t nargs) {
     const char *root = text_arg(args[1]);
     if (!t) return mk_verdict_err(a, LEAN_TCALC_REJECTED, "lean:explain", "expected a live sealed Lean theory handle");
     pthread_mutex_lock(&t->gate);
-    lean_tcalc_verdict ev = LEAN_TCALC_ACCEPTED;
-    char *json = lean_tcalc_session_explain_json(t->session, (root && *root) ? root : NULL, NULL, &ev);
+    char *json;
+#if CETTA_BUILD_WITH_JSON_GSLT
+    if (!t->session) {
+        LeanVerdict status = LEAN_ACCEPT;
+        json = lean_history_explain(t->history, root, false, &status);
+    } else
+#endif
+    {
+        lean_tcalc_verdict status = LEAN_TCALC_ACCEPTED;
+        json = lean_tcalc_session_explain_json(t->session, (root && *root) ? root : NULL, NULL, &status);
+    }
     pthread_mutex_unlock(&t->gate);
     Atom *out = atom_string(a, json ? json : "{}");
     free(json);
@@ -461,7 +550,7 @@ static Atom *op_backend(Arena *a, Atom **args, uint32_t nargs) {
     LeanTheory *t = (LeanTheory *)unseal_handle(args[0], &g_theory_kind);
     if (!t) return mk_verdict_err(a, LEAN_TCALC_REJECTED, "lean:backend", "expected a live sealed Lean theory handle");
     pthread_mutex_lock(&t->gate);
-    const char *bname = lean_tcalc_backend_name(lean_tcalc_session_backend(t->session));
+    const char *bname = t->backend;
     pthread_mutex_unlock(&t->gate);
     return atom_string(a, bname);
 }
@@ -474,7 +563,15 @@ static Atom *op_stats(Arena *a, Atom **args, uint32_t nargs) {
     size_t nd = lean_tcalc_session_decl_count(t->session);
     size_t nr = lean_tcalc_session_rule_count(t->session);
     uint64_t st = lean_tcalc_session_total_steps(t->session);
-    const char *bn = lean_tcalc_backend_name(lean_tcalc_session_backend(t->session));
+    const char *bn = t->backend;
+#if CETTA_BUILD_WITH_JSON_GSLT
+    if (!t->session) {
+        LeanHistoryInfo info = lean_history_info(t->history);
+        nd = info.size;
+        nr = info.procedures;
+        st = info.work;
+    }
+#endif
     pthread_mutex_unlock(&t->gate);
     Atom *items[5] = {
         atom_symbol(a, "LeanStats"),
@@ -494,14 +591,18 @@ static Atom *op_budget(Arena *a, Atom **args, uint32_t nargs) {
     if (!uint_arg(args[1], &steps) || steps == 0)
         return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:budget", "budget must be a positive integer");
     pthread_mutex_lock(&t->gate);
-    lean_tcalc_session_set_budget(t->session, (size_t)steps);
+#if CETTA_BUILD_WITH_JSON_GSLT
+    if (!t->session) lean_history_budget(t->history, steps);
+    else
+#endif
+        lean_tcalc_session_set_budget(t->session, (size_t)steps);
     pthread_mutex_unlock(&t->gate);
     return atom_bool(a, true);
 }
 
 static Atom *op_rules(Arena *a) {
     char err[256] = {0};
-    LeanTheory *theory = make_theory_obj("native", err, sizeof err);
+    LeanTheory *theory = make_theory_obj("fast", err, sizeof err);
     if (!theory) return mk_verdict_err(a, LEAN_TCALC_FAULT, "lean:rules", err);
     size_t nrules = lean_tcalc_session_rule_count(theory->session);
     theory_unref(theory);
@@ -544,11 +645,10 @@ Atom *cetta_lean_dispatch(struct CettaLibraryContext *ctx, Space *space,
     }
 #endif
     if (strcmp(op, "theory") == 0)           return op_theory(arena, args, nargs);
-    if (strcmp(op, "environment") == 0)      return op_environment(arena, args, nargs);
-    if (strcmp(op, "check-file") == 0)       return op_check_file(arena, args, nargs);
-    if (strcmp(op, "load-file") == 0)        return op_load_file(arena, args, nargs);
-    if (strcmp(op, "add") == 0)              return op_add(arena, args, nargs);
-    if (strcmp(op, "check-ndjson") == 0)     return op_check_ndjson(arena, args, nargs);
+    if (strcmp(op, "environment") == 0)      return open_file(arena, args, nargs, LOAD_ENV);
+    if (strcmp(op, "check-file") == 0)       return open_file(arena, args, nargs, LOAD_CHECK);
+    if (!strcmp(op, "load-file") || !strcmp(op, "add") || !strcmp(op, "check-ndjson"))
+        return extend_theory(arena, args, nargs, op);
     if (strcmp(op, "theorem") == 0)          return op_theorem(arena, args, nargs);
     if (strcmp(op, "name") == 0)             return op_name(arena, args, nargs);
     if (strcmp(op, "kind") == 0)             return op_kind(arena, args, nargs);

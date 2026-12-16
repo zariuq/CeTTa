@@ -19,6 +19,7 @@ const char *mm0_status_name(Mm0Status status) {
     case MM0_FOREIGN: return "FOREIGN";
     case MM0_CAPACITY: return "CAPACITY";
     case MM0_CLOSED: return "CLOSED";
+    case MM0_FAULT: return "FAULT";
     }
     return "UNKNOWN";
 }

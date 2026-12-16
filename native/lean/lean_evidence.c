@@ -16,6 +16,54 @@ static bool formation(const LeanKernel *k, const LeanStep *p, LeanTerm ctx, Lean
     return typing(p, ctx, x) && tag(k, p->b) == L_SORT;
 }
 
+/* Which context entries did checking this derivation read? All premises
+ * precede their use. Leaving a binder removes its entry and shifts the
+ * rest. The last bit covers every deeper index. The answers are
+ * derived from checked steps and never supplied by a proof producer. */
+static uint64_t leave_binder(uint64_t mask) {
+    return (mask >> 1) | (mask & (UINT64_C(1) << 63));
+}
+
+static uint64_t reads(LeanKernel *k, LeanProof proof) {
+    LeanReads *r = &k->graph.reads;
+    if (!proof || proof > k->graph.size ||
+        !lean_reserve(k, (void **)&r->masks, &r->capacity, proof, sizeof(*r->masks))) return UINT64_MAX;
+    while (r->count < proof) {
+        const LeanStep *s = lean_step(k, (LeanProof)r->count+1);
+        uint64_t mask = 0;
+        if (s->why == LT_VAR || s->why == LE_LOOKUP) {
+            uint32_t i = index_of(k, first(k, s->a));
+            mask = UINT64_C(1) << (i < 63 ? i : 63);
+        }
+        for (unsigned j = 0; j < 4 && s->premise[j]; ++j) {
+            uint64_t child = r->masks[s->premise[j]-1];
+            bool under = (j == 1 && (s->why == LT_PI || s->why == LT_LAM ||
+                                     s->why == LE_PI || s->why == LE_LAM)) ||
+                         (j == 2 && s->why == LT_LET);
+            mask |= under ? leave_binder(child) : child;
+        }
+        r->masks[r->count++] = mask;
+    }
+    return r->masks[proof-1];
+}
+
+/* A change to an unused assumption leaves every premise valid at the
+ * same de Bruijn indices. Keep all local definitions identical because
+ * an observation may force a delayed value anywhere in its environment. */
+static bool same_inputs(LeanKernel *k, LeanProof proof, LeanTerm a, LeanTerm b) {
+    uint64_t used = reads(k, proof);
+    if (used == UINT64_MAX) return false;
+    while (a != b) {
+        if (tag(k, a) != L_SCOPE || tag(k, b) != L_SCOPE || third(k, a) != third(k, b))
+            return false;
+        if ((used & 1) && second(k, a) != second(k, b)) return false;
+        used = leave_binder(used);
+        a = first(k, a);
+        b = first(k, b);
+    }
+    return true;
+}
+
 /* Beta contracts a typed redex. Going backwards could introduce an
  * ill-typed argument discarded by the body. A conversion that uses
  * such an expansion must therefore supply formation separately. */
@@ -94,6 +142,9 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
         return !q && g != k->nil && typing(p, k->nil, a) && p->b == b &&
             tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED &&
             tc_locally_closed(k->terms, b) == TC_DECIDED_ADMITTED;
+    case LT_CONTEXT:
+        return !q && p && p->why <= LT_LITERAL && p->a == a && p->b == b &&
+               same_inputs(k, s->premise[0], p->context, g);
     case LT_LITERAL:
         return !p && (op == L_NAT || op == L_STRING) && b == lean_literal_type(k, a);
     case LE_WEAKEN:
@@ -175,6 +226,21 @@ LeanProof lean_issue(LeanKernel *k, LeanStep step) {
     return record(k, step);
 }
 
+LeanProof lean_reuse_typing(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    LeanProof id = tc_memo_get(&k->graph.reusable, a);
+    const LeanStep *old = lean_step(k, id);
+    if (!old || old->context == g) return 0;
+    LeanStep step = {LT_CONTEXT,0,g,a,old->b,{id}};
+    return lean_tick(k) && lean_validate(k, &step) ? record(k, step) : 0;
+}
+
+bool lean_remember_typing(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof p) {
+    const LeanStep *step = lean_step(k, p);
+    if (!step || !lean_put(k, &k->graph.inferred, lean_key(g, a), p)) return false;
+    return g == k->nil || step->why == LT_WEAKEN || step->why == LT_CONTEXT ||
+           tag(k, a) == L_VAR || lean_put(k, &k->graph.reusable, a, p);
+}
+
 /* A requested observation has no supplied answer to trust. Only a
  * successful check can create a proof. A stuck demand leaves the
  * evaluator free to try a different conversion. */
@@ -195,6 +261,9 @@ bool lean_replay(LeanKernel *k, const LeanEvidence *e, LeanTerm ctx, LeanTerm so
         k->terms != e->terms || k->count != e->declarations || k->parameters != e->parameters ||
         k->graph.replay || k->status) return false;
     size_t saved = k->graph.size;
+    /* Support for this view must be recomputed, even when node numbers
+     * coincide with those of the live graph. */
+    k->graph.reads.count = 0;
     k->graph.replay = e->nodes;
     k->graph.size = 0;
     bool ok = true;
@@ -209,6 +278,7 @@ bool lean_replay(LeanKernel *k, const LeanEvidence *e, LeanTerm ctx, LeanTerm so
     ok = ok && lean_justify(k, e->root, ctx, source, type);
     k->graph.replay = NULL;
     k->graph.size = saved;
+    k->graph.reads.count = 0;
     return ok && !k->status;
 }
 

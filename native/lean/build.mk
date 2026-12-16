@@ -29,7 +29,7 @@ SRC += native/lean/lean_authored.c \
        native/lean/lean_observe.c native/lean/lean_program.c native/lean/lean_search.c
 SRC += native/lean/lean_receipt.c native/lean/lean_encoding.c native/lean/lean_mm0_world.c \
        native/lean/lean_mm0_proof.c native/lean/lean_mm0_binding.c native/lean/lean_mm0_levels.c \
-       native/lean/lean_mm0_projection.c
+       native/lean/lean_mm0_projection.c native/lean/lean_mm0_literal.c
 
 .PHONY: test-lean-authored test-lean-authored-nested test-lean-perf-ladder test-lean-evidence test-lean-kernel test-lean-receipts
 LEAN_EVIDENCE_CHECK = $(LEAN_TCALC_OBJ_DIR)/kernel-evidence.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,)
@@ -37,7 +37,8 @@ test-lean-kernel: $(BIN)
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/lean/test_kernel_evidence.c \
 		$(filter-out src/main.%,$(CONFIG_BIN_OBJ)) $(LDFLAGS) -o $(LEAN_EVIDENCE_CHECK)
 	$(LEAN_EVIDENCE_CHECK)
-	python3 tests/lean/check_kernel.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"
+	python3 tests/lean/check_kernel.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" \
+		$(if $(LEAN_ARENA_SUITE),--arena "$(LEAN_ARENA_SUITE)")
 
 test-lean-receipts: $(BIN)
 	python3 tests/lean/check_receipts.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" \
@@ -108,7 +109,8 @@ $(LEAN_NUMERAL_CONTROL): tests/lean/numeral_receipts.c $(LEAN_TCALC_OBJ_DIR)/lea
 
 test-native-lean-host: $(BIN) tests/lean/test_lean_host.py $(LEAN_NUMERAL_CONTROL)
 	$(LEAN_NUMERAL_CONTROL)
-	python3 tests/lean/test_lean_host.py $(abspath $(BIN)) $(if $(filter 1,$(LEAN_COMPILED)),--compiled)
+	python3 tests/lean/test_lean_host.py $(abspath $(BIN)) $(if $(filter 1,$(LEAN_COMPILED)),--compiled) \
+		$(if $(filter 1,$(ENABLE_JSON_GSLT)),,--legacy-only)
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/lean/test_modular_receipts.py
 
 ifeq ($(LEAN_COMPILED),1)

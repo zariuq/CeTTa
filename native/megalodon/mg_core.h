@@ -577,6 +577,7 @@ struct MgTheory {
      * Initialized when the theory is made from the entry kernel.mg of checked
      * execution (reference, fast, checked; src/checked.h). */
     MgKernelMode kernel_mode;
+    CettaProofPrograms programs;
     const CettaProofProgram *procedure, *peer;
     bool compare_proofs, disagreement;
     MgCkState *ck;
@@ -871,6 +872,7 @@ MgStatus mg_infer_proof_lazy_recorded(MgCheck *c, MgCtx *ctx, MgPf *proof,
 
 MgTheory *mg_theory_new(MgProfileTag profile, const char *revision_label,
                         MgStatus *status);
+void mg_theory_take_programs(MgTheory *, CettaProofPrograms *);
 void mg_theory_retain(MgTheory *t);
 void mg_theory_release(MgTheory *t);
 MgEnv mg_theory_snapshot(MgTheory *t);   /* caller holds t->lock */

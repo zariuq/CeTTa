@@ -27,10 +27,10 @@ static const CettaProofOperation hol_operations[] = {
     [HS_T]={"T","T"}, [HS_P]={"P","P"}, [HS_Q]={"Q","P"}, [HS_THETA]={"Theta","S"},
     [HS_REQUIRE]={"Require","RBR"}, [HS_SEQUENT]={"Sequent","RHT"}, [HS_HYPS]={"Hypotheses","HP"},
     [HS_EMPTY]={"NoHyps","H"}, [HS_SINGLETON]={"Singleton","HT"}, [HS_UNION]={"Union","HHH"},
-    [HS_REMOVE]={"Remove","HTH"}, [HS_IMAGE]={"Image","HHt"},
+    [HS_REMOVE]={"Remove","HTH"}, [HS_IMAGE]={"Image","HH(T->T)"},
     [HS_CONCLUSION]={"Conclusion","TP"}, [HS_LEFT]={"Left","TP"}, [HS_RIGHT]={"Right","TP"},
     [HS_EQUAL]={"Equal","TTT"}, [HS_APP]={"App","TTT"}, [HS_LAMBDA]={"Lambda","TTT"},
-    [HS_MAP]={"MapSides","TPt"}, [HS_FN]={"Function","TT"}, [HS_ARG]={"Argument","TT"},
+    [HS_MAP]={"MapSides","TP(T->T)"}, [HS_FN]={"Function","TT"}, [HS_ARG]={"Argument","TT"},
     [HS_BINDER]={"Binder","TT"}, [HS_BODY]={"Body","TT"},
     [HS_SUBST]={"Substitute","TST"}, [HS_INST]={"SubstituteType","TST"},
     [HS_BOOLEAN]={"Boolean","BT"}, [HS_VAR]={"Variable","BT"}, [HS_EQUATION]={"Equation","BP"},
@@ -39,7 +39,7 @@ static const CettaProofOperation hol_operations[] = {
 };
 
 const CettaProofLanguage hol_inferences = {
-    hol_questions, HR_COUNT, hol_operations, sizeof hol_operations / sizeof *hol_operations, 'T'
+    hol_questions, HR_COUNT, hol_operations, sizeof hol_operations / sizeof *hol_operations
 };
 
 typedef struct {

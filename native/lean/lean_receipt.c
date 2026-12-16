@@ -26,8 +26,10 @@ bool lean_receipts_open(LeanReceipts *r, LeanKernel *k, bool check) {
 }
 
 void lean_receipts_close(LeanReceipts *r) {
+    for (unsigned j = 0; j < NAT_OPS; ++j) lean_graph_free(&r->laws[j].graph);
     free(r->ends);
     free(r->expanded.slots);
+    free(r->inductive.slots);
     mmb_writer_close(&r->book);
 }
 
@@ -65,6 +67,9 @@ static void release(LeanClaim *c) {
     free(c->conversions.slots);
     free(c->typings.slots);
     free(c->witnesses.slots);
+    free(c->declarations.slots);
+    free(c->repeated.slots);
+    free(c->shared);
     mmb_graph_close(&c->graph);
 }
 
@@ -84,18 +89,108 @@ static unsigned highest(uint64_t bits) {
     return bits ? 64 - (unsigned)__builtin_clzll(bits) : 0;
 }
 
-static bool statement(LeanClaim *c, const char *label, LeanTerm ctx, LeanTerm value,
-                      LeanTerm type, LeanProof proof) {
-    LeanKernel *k = c->k;
+static void initialize(LeanClaim *c) {
     c->world = variable(c, 0);
     c->zero = CONST(c, "zero");
     c->base = CONST(c, "base");
     c->empty = CONST(c, "empty");
     c->nil = CONST(c, "nil");
-    c->n = receipt_num(c, width(k, k->parameters));
-    if (!receipt_dependencies(c, ctx, value, type)) return false;
+    c->n = receipt_num(c, width(c->k, c->k->parameters));
+}
+
+static uint64_t dependencies(LeanClaim *c) {
     uint64_t world_names = 0;
     for (size_t i = 0; i < c->nfacts; ++i) world_names |= receipt_names(c, c->facts[i]);
+    return world_names;
+}
+
+static bool arguments(LeanClaim *c, MmbArgument *vars, char names[][8], uint32_t bound) {
+    uint32_t world;
+    if (!mm0_names_get(&c->history->book.base->sort_names, "world", 5, &world))
+        return outside(c, "MMB world sort");
+    vars[0] = (MmbArgument){"E", (uint64_t)world << 56};
+    for (uint32_t j = 0; j < bound; ++j) {
+        snprintf(names[j], sizeof names[j], "x%u", j);
+        vars[j+1] = (MmbArgument){names[j], MMB_TYPE_BOUND_BIT | ((uint64_t)c->graph.dummy_sort << 56)
+                                                             | (UINT64_C(1) << j)};
+    }
+    return true;
+}
+
+/* Quantify a closed computation equation over its surrounding scope.
+ * The scope may mention the names used in the world, but the binders
+ * in the equation must be fresh for it. The universe count stays
+ * concrete because level comparison can split on its parameters. */
+static bool abstract_equation(LeanClaim *c, LeanLemma *out, LeanTerm lhs, LeanTerm rhs,
+                              LeanTerm type, LeanProof source) {
+    LeanKernel *k = c->k;
+    initialize(c);
+    if (!receipt_dependencies(c, k->nil, lhs, type, rhs)) return false;
+    uint32_t start = highest(dependencies(c));
+    c->ambient_names = (UINT64_C(1) << start) - 1;
+    Form a = receipt_expr(c, receipt_zeta(c, k->nil, lhs), k->parameters, c->empty, c->ambient_names);
+    Form b = receipt_expr(c, receipt_zeta(c, k->nil, rhs), k->parameters, c->empty, c->ambient_names);
+    Form t = receipt_expr(c, receipt_zeta(c, k->nil, type), k->parameters, c->empty, c->ambient_names);
+    uint32_t bound = highest(c->ambient_names | receipt_names(c, a) | receipt_names(c, b) |
+                             receipt_names(c, t));
+    MmbArgument vars[2 + MMB_MAX_BOUND];
+    char names[MMB_MAX_BOUND][8];
+    uint32_t scope_sort;
+    Mm0NameMap *sorts = &c->history->book.base->sort_names;
+    if (!mm0_names_get(sorts, "scope", 5, &scope_sort))
+        return outside(c, "MMB scope sort");
+    if (!arguments(c, vars, names, bound)) return false;
+    vars[bound+1] = (MmbArgument){"G", ((uint64_t)scope_sort << 56) | c->ambient_names};
+    c->n = receipt_num(c, out->levels);
+    c->ambient = variable(c, bound+1);
+    c->reserved = UINT64_C(1) << bound;
+    Form goal = equality(c, c->ambient, a, b, t);
+    Form required[256];
+    c->required = required;
+    MmbStatement stmt = {NULL, vars, bound+2, required, 0, goal};
+    if (!receipt_tick(c) || !mmb_statement(&c->graph, stmt)) return false;
+    Proof p = source ? receipt_fit(c, receipt_transport(c, c->ambient, source), goal)
+                     : receipt_judgment(c, goal);
+    const MmbLemma *lemma = p ? mmb_prove_local(&c->graph, p) : NULL;
+    if (!lemma) return false;
+    out->proof = lemma;
+    out->world_names = start;
+    out->bound = bound;
+    return true;
+}
+
+bool receipt_abstract(LeanClaim *caller, LeanLemma *out, LeanTerm lhs, LeanTerm rhs, LeanTerm type,
+                      LeanProof source) {
+    LeanClaim c = {.k=caller->k, .history=caller->history};
+    bool ok = mmb_graph_open(&c.graph, &c.history->book, "expr") &&
+              abstract_equation(&c, out, lhs, rhs, type, source);
+    release(&c);
+    return ok;
+}
+
+static Proof world_fact(void *data, Form fact) {
+    return receipt_world(data, fact);
+}
+
+Proof receipt_specialize(LeanClaim *c, Form g, const LeanLemma *lemma) {
+    Form args[2 + MMB_MAX_BOUND];
+    args[0] = c->world;
+    uint64_t used = receipt_names(c, g) | ((UINT64_C(1) << lemma->world_names) - 1);
+    for (uint32_t j = 1; j <= lemma->world_names; ++j) args[j] = variable(c, j);
+    for (uint32_t j = lemma->world_names+1; j <= lemma->bound; ++j) {
+        args[j] = receipt_fresh(c, used);
+        used |= receipt_names(c, args[j]);
+    }
+    args[lemma->bound+1] = g;
+    return mmb_invoke(&c->graph, lemma->proof, args, lemma->bound+2, world_fact, c);
+}
+
+static bool statement(LeanClaim *c, const char *label, LeanTerm ctx, LeanTerm value,
+                      LeanTerm type, LeanProof proof) {
+    LeanKernel *k = c->k;
+    initialize(c);
+    if (!receipt_dependencies(c, ctx, value, type, 0)) return false;
+    uint64_t world_names = dependencies(c);
     uint32_t start = highest(world_names), depth = 0;
     for (LeanTerm it = ctx; it != k->nil; it = first(k, it))
         if (!third(k, it)) ++depth;
@@ -108,15 +203,7 @@ static bool statement(LeanClaim *c, const char *label, LeanTerm ctx, LeanTerm va
     uint32_t bound = highest(world_names | receipt_names(c, conclusion));
     MmbArgument vars[1 + MMB_MAX_BOUND];
     char names[MMB_MAX_BOUND][8];
-    uint32_t world;
-    if (!mm0_names_get(&c->history->book.base->sort_names, "world", 5, &world))
-        return outside(c, "MMB world sort");
-    vars[0] = (MmbArgument){"E", (uint64_t)world << 56};
-    for (uint32_t j = 0; j < bound; ++j) {
-        snprintf(names[j], sizeof names[j], "x%u", j);
-        vars[j+1] = (MmbArgument){names[j], MMB_TYPE_BOUND_BIT | ((uint64_t)c->graph.dummy_sort << 56)
-                                                             | (UINT64_C(1) << j)};
-    }
+    if (!arguments(c, vars, names, bound)) return false;
     Form bundled = c->nfacts > 200 ? receipt_bundle(c, 0, c->nfacts) : 0;
     MmbStatement s = {label, vars, bound+1, bundled ? &bundled : c->facts,
                       bundled ? 1u : (uint32_t)c->nfacts, conclusion};
@@ -213,6 +300,13 @@ bool lean_receipts_block(LeanReceipts *r, LeanKernel *k, size_t start) {
         bool ok = declaration(r, k, d);
         k->count = end;
         if (!ok) return false;
+        if (d->arithmetic && !r->check) {
+            LeanLaw *law = &r->laws[d->arithmetic];
+            if (law->end) return lean_fail(k, LEAN_FAULT, "repeated arithmetic operation");
+            law->end = end;
+            law->graph = k->graph;
+            k->graph = (LeanGraph){0};
+        }
     }
     if (!lean_reserve(k, (void **)&r->ends, &r->capacity, r->blocks+1, sizeof(size_t))) return false;
     r->ends[r->blocks++] = end;

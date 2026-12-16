@@ -290,8 +290,9 @@ struct HolKernel {
     uint64_t gc_runs;
     uint64_t gc_epoch;
 
-    /* compiled HOLLightKernel.module backend (default) and test-only oracle mode */
+    /* A retained host session and a document use the same procedures. */
     RcKernelMode kernel_mode;
+    CettaProofPrograms programs;
     const CettaProofProgram *procedure, *peer;
     bool compare_proofs, disagreement;
     HolCkState *ck;

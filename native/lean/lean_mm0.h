@@ -1,16 +1,37 @@
 #ifndef CETTA_LEAN_MM0_H
 #define CETTA_LEAN_MM0_H
 
-#include "lean_kernel.h"
+#include "lean_arithmetic.h"
 #include "../mm0/mm0_writer.h"
 
 /* Only the declaration reader can extend the history. The proof producer
  * receives the hypotheses of one public statement, with no way to add to
  * them or to the base library. */
+/* Retain the graph that established each operation's open equations.
+ * The graph is local to the export and carries its prefix length. */
+typedef struct {
+    LeanGraph graph;
+    size_t end;
+    bool active;
+} LeanLaw;
+
+typedef struct LeanLemma {
+    const MmbLemma *proof;
+    uint32_t world_names, bound, levels;
+    struct LeanLemma *next;
+} LeanLemma;
+
+typedef struct {
+    MmbProof first;
+    LeanLemma lemma;
+} LeanShared;
+
 typedef struct {
     MmbWriter book;
     size_t *ends, blocks, capacity;
-    TcTermMemo expanded;
+    TcTermMemo expanded, inductive;
+    LeanLaw laws[NAT_OPS];
+    LeanLemma *add_zero, *add_succ;
     bool check;
 } LeanReceipts;
 
@@ -19,9 +40,18 @@ typedef struct {
     LeanReceipts *history;
     MmbGraph graph;
     MmbTerm world, n, empty, zero, base, nil;
+    MmbTerm ambient;
+    uint64_t ambient_names, reserved;
     MmbTerm *facts;
+    MmbTerm *required;
+    MmbProof laws[NAT_OPS];
     size_t nfacts, capacity;
     TcTermMemo encoding, original, names, levels, alpha, subst, instances, conversions, typings, witnesses;
+    TcTermMemo declarations;
+    TcTermMemo repeated;
+    LeanShared *shared;
+    size_t nshared, shared_capacity;
+    bool in_law;
     uint64_t *occurs;
     size_t slots;
 } LeanClaim;
@@ -79,6 +109,7 @@ void lean_receipts_close(LeanReceipts *);
 LeanTerm receipt_zeta(LeanClaim *, LeanTerm context, LeanTerm x);
 Form receipt_name(LeanClaim *, LeanTerm);
 Form receipt_num(LeanClaim *, uint32_t);
+Form receipt_binary(LeanClaim *, uint64_t);
 Form receipt_level(LeanClaim *, LeanTerm, LeanTerm params);
 Form receipt_levels(LeanClaim *, LeanTerm, LeanTerm params);
 Form receipt_expr(LeanClaim *, LeanTerm, LeanTerm params, Form scope, uint64_t avoid);
@@ -95,9 +126,18 @@ Proof receipt_subst(LeanClaim *, Form x, Form value, Form body);
 Form receipt_apart(LeanClaim *, Form x, uint64_t avoid);
 Form receipt_prepare(LeanClaim *, Form body, Form x, uint64_t avoid);
 Form receipt_family(LeanClaim *, Form type, Form g, Form lhs, Form rhs);
-bool receipt_dependencies(LeanClaim *, LeanTerm ctx, LeanTerm value, LeanTerm type);
+bool receipt_dependencies(LeanClaim *, LeanTerm ctx, LeanTerm value, LeanTerm type, LeanTerm rhs);
 Form receipt_bundle(LeanClaim *, size_t start, size_t count);
 Proof receipt_typing(LeanClaim *, Form g, LeanProof p);
+Proof receipt_judgment(LeanClaim *, Form goal);
+Proof receipt_transport(LeanClaim *, Form scope, LeanProof);
+bool receipt_abstract(LeanClaim *, LeanLemma *, LeanTerm lhs, LeanTerm rhs, LeanTerm type,
+                      LeanProof source);
+Proof receipt_specialize(LeanClaim *, Form scope, const LeanLemma *);
+Proof receipt_addition(LeanClaim *, Form scope, bool successor);
+Proof receipt_successor(LeanClaim *, Form x);
+Proof receipt_arithmetic(LeanClaim *, unsigned op, Form goal);
+Proof receipt_string(LeanClaim *, Form goal, bool expand);
 Proof receipt_fit(LeanClaim *, Proof p, Form target);
 Proof receipt_cast(LeanClaim *, Proof p, Form type);
 Proof receipt_projection(LeanClaim *, Form g, LeanTerm expr, Proof obj);

@@ -13,7 +13,6 @@
 #include "native/tcalc/tcalc_syntax.h"
 #include "runtime/generated/proof_programs.inc"
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,34 +27,44 @@ static bool spells(const TcTerms *t, TcTerm term, const char *expected) {
     return n == strlen(expected) && !memcmp(bytes, expected, n);
 }
 
+typedef struct Scope {
+    char sort;
+    const struct Scope *outer;
+} Scope;
+
 /* Check once, before an observation can select an operation or index a
- * child. Scope and variable nodes stay in the native binder representation. */
+ * child. The context records the sort at each de Bruijn index. */
 static bool inspect(CettaProofProgram *p, const CettaProofLanguage *language,
-                    TcTerm term, int sort, unsigned depth) {
+                    TcTerm term, char sort, const Scope *scope) {
     TcTerms *t = p->terms;
     if (!term || tc_kind(t, term) != TC_EXPRESSION || !tc_length(t, term)) return false;
     TcTerm head = tc_item(t, term, 0);
-    if (tc_binder_tag(t, term) == TC_BINDER_LAMBDA) {
-        p->operators[term] = PROOF_SCOPE;
-        return islower(sort) && tc_length(t, term) == 2 &&
-               inspect(p, language, tc_item(t, term, 1), toupper(sort), depth+1);
-    }
     if (tc_binder_tag(t, term) == TC_BINDER_INDEX) {
+        if (tc_length(t, term) != 2 || tc_kind(t, tc_item(t, term, 1)) != TC_INTEGER) return false;
+        uint64_t index = (uint64_t)tc_value(t, tc_item(t, term, 1));
+        while (scope && index) { scope = scope->outer; --index; }
         p->operators[term] = PROOF_VARIABLE;
-        return sort == language->variable && depth && tc_length(t, term) == 2 &&
-               tc_kind(t, tc_item(t, term, 1)) == TC_INTEGER &&
-               (uint64_t)tc_value(t, tc_item(t, term, 1)) < depth;
+        return scope && scope->sort == sort;
     }
     for (size_t i = PROOF_OPERATIONS; i < language->symbols; ++i) {
         const CettaProofOperation *op = language->operations + i;
         if (!op->name || !spells(t, head, op->name)) continue;
         size_t arity = tc_length(t, term);
-        if (!op->signature || op->signature[0] != sort || strlen(op->signature) != arity)
-            return false;
+        const char *sig = op->signature;
+        if (!sig || !*sig || *sig++ != sort) return false;
         p->operators[term] = (uint16_t)i;
-        for (size_t j = 1; j < arity; ++j)
-            if (!inspect(p, language, tc_item(t, term, j), op->signature[j], depth)) return false;
-        return true;
+        for (size_t j = 1; j < arity; ++j) {
+            TcTerm arg = tc_item(t, term, j);
+            if (*sig == '(') {
+                if (!sig[1] || strncmp(sig+2, "->", 2) || !sig[4] || sig[5] != ')' ||
+                    tc_binder_tag(t, arg) != TC_BINDER_LAMBDA || tc_length(t, arg) != 2) return false;
+                Scope inner = {sig[1], scope};
+                p->operators[arg] = PROOF_SCOPE;
+                if (!inspect(p, language, tc_item(t, arg, 1), sig[4], &inner)) return false;
+                sig += 6;
+            } else if (!*sig || !inspect(p, language, arg, *sig++, scope)) return false;
+        }
+        return !*sig;
     }
     return false;
 }
@@ -187,17 +196,27 @@ static TcTerm evaluate(TcTerms *t, CettaRuntimeSession *s, Arena *a,
 
 static bool metta(CettaProofProgram *p, const CettaProofLanguage *language,
                   const uint8_t *source, size_t size) {
-    if (size == SIZE_MAX || memchr(source, 0, size)) return false;
-    char *program = malloc(size+1);
+    /* A proof session consists of the ordinary scoped library followed
+     * by one language. Both are embedded for use without a filesystem. */
+    size_t prefix = proof_scoped_len;
+    if (size > SIZE_MAX - prefix - 2 || memchr(source, 0, size)) return false;
+    char *program = malloc(prefix + size + 2);
     if (!program) return false;
-    memcpy(program, source, size);
-    program[size] = 0;
+    memcpy(program, proof_scoped, prefix);
+    program[prefix] = '\n';
+    memcpy(program + prefix + 1, source, size);
+    program[prefix + size + 1] = 0;
     CettaNameDomain names;
     if (!cetta_name_domain_try_init(&names)) { free(program); return false; }
     CettaNameContext active = cetta_name_domain_context(&names), saved = cetta_name_context_current();
     HashConsTable *hashcons = g_hashcons;
     g_hashcons = NULL;
     cetta_name_context_install(&active);
+    /* A caller evaluating a document may have installed a reader bound
+     * to its own term universe. Compile the procedure in its own session,
+     * then resume reading the caller's document at the same position. */
+    ParserDocumentBackendScope reader;
+    parser_document_backend_enter(&reader, NULL);
     CettaRuntimeSession s = {0};
     Arena a;
     arena_init_detached(&a);
@@ -207,24 +226,22 @@ static bool metta(CettaProofProgram *p, const CettaProofLanguage *language,
     CettaLibraryContext *lib = eval_exchange_library_context(&s.libraries);
     ok = ok && cetta_runtime_session_open_root(&s, &a) &&
          cetta_runtime_load_prelude(&s.space, &a, CETTA_LANGUAGE_PETTA, NULL);
-    AtomId *ids = NULL;
-    if (ok) {
-        TermUniverse *u = cetta_library_context_universe(&s.libraries);
-        int n = parse_metta_text_ids(program, u, &ids);
-        if (n > 0) cetta_petta_prepare_document_forms(&s.space, u, ids, n);
-        ok = n > 0 && space_add_atom_ids_batch(&s.space, ids, (CettaCount)n);
-    }
+    /* Install the same declaration plans a source import uses. Storing
+     * atoms alone misses calls that pass a closure to another definition. */
+    Atom *error = NULL;
+    ok = ok && cetta_library_install_definitions(&s.libraries, &s.space,
+        program, prefix + size + 1, &a, &error);
     for (size_t i = 0; ok && i < language->count; ++i) {
         p->answers[i] = evaluate(p->terms, &s, &a, language->questions+i);
         ok = p->answers[i] != 0;
     }
-    free(ids);
     free(program);
     cetta_runtime_session_dispose(&s);
     eval_exchange_library_context(lib);
     eval_resources_exchange(rs);
     eval_collector_exchange(gc);
     arena_free(&a);
+    parser_document_backend_leave(&reader);
     cetta_name_context_install(&saved);
     g_hashcons = hashcons;
     cetta_name_domain_free(&names);
@@ -252,7 +269,7 @@ bool cetta_proof_program_read(CettaProofProgram *p, CettaProofEngine engine,
         ok = p->operators != NULL;
     }
     for (size_t i = 0; ok && i < language->count; ++i)
-        ok = inspect(p, language, p->answers[i], language->questions[i].result, 0);
+        ok = inspect(p, language, p->answers[i], language->questions[i].result, NULL);
     if (!ok) cetta_proof_program_close(p);
     return ok;
 }

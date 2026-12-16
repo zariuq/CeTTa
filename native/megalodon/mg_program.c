@@ -32,7 +32,7 @@ static const CettaProofOperation operations[] = {
     [MI_TYPE_OF]={"TypeOf","TE"}, [MI_ARROW_HEAD]={"AsArrow","TT"},
     [MI_DOMAIN]={"Domain","TT"}, [MI_RANGE]={"Range","TT"}, [MI_ALL_BODY]={"AllBody","TT"},
     [MI_PLAIN]={"Plain","TT"}, [MI_EXPECT]={"Expect","TTTT"}, [MI_ARROW]={"Arrow","TTT"},
-    [MI_UNDER_TERM]={"UnderTerm","TTt"}, [MI_UNDER_TYPE]={"UnderType","Tt"},
+    [MI_UNDER_TERM]={"UnderTerm","TT(V->T)"}, [MI_UNDER_TYPE]={"UnderType","T(V->T)"},
     [MI_POLYMORPHIC]={"Polymorphic","TT"}, [MI_SPECIALIZE]={"Specialize","TTT"},
     [MI_HYP]={"Assumption","E"}, [MI_CITE]={"Citation","E"}, [MI_MISSING]={"MissingProof","E"},
     [MI_JUDGMENT]={"Judgment","EP"}, [MI_HEAD]={"Head","EE"}, [MI_FORALL]={"AsForall","EE"},
@@ -41,10 +41,10 @@ static const CettaProofOperation operations[] = {
     [MI_ANTECEDENT]={"Antecedent","EE"}, [MI_CONSEQUENT]={"Consequent","EE"},
     [MI_OPEN_TERM]={"OpenTerm","EEE"}, [MI_OPEN_TYPE]={"OpenType","ETE"},
     [MI_CHECK_TYPE]={"CheckType","ETTE"}, [MI_CHECK_CONVERSION]={"CheckConversion","EEEE"},
-    [MI_DISCHARGE]={"Discharge","EEe"}, [MI_GENERALIZE]={"Generalize","ETe"},
-    [MI_GENERALIZE_TYPE]={"GeneralizeType","Ee"}, [MI_CLOSED]={"ClosedContext","EE"}
+    [MI_DISCHARGE]={"Discharge","EE(V->E)"}, [MI_GENERALIZE]={"Generalize","ET(V->E)"},
+    [MI_GENERALIZE_TYPE]={"GeneralizeType","E(V->E)"}, [MI_CLOSED]={"ClosedContext","EE"}
 };
 
 const CettaProofLanguage mg_inference = {
-    inputs, MI_COUNT, operations, sizeof operations / sizeof *operations, 'V'
+    inputs, MI_COUNT, operations, sizeof operations / sizeof *operations
 };

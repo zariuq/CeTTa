@@ -1,6 +1,5 @@
-; Confirm that the MeTTa interface (both mg:check-document and retained
-; sessions) runs the compiled MegalodonKernel.module kernel rather than the
-; test-only hand-written C oracle.
+; Exercise the explicit kernel.mg=reference selection in both
+; mg:check-document and retained sessions.
 ;
 ; 1. On tests/megalodon/verdict/budget.mg, theorem Large takes 23 compiled
 ;    rule-step work units (vs 21 in the hand-written oracle): budget 22 marks

@@ -8,6 +8,7 @@
 #include "mm0.h"
 #include "mm0_internal.h"
 #include "mm0_program.h"
+#include "record_index.h"
 #include "../tcalc/tcalc_term_memo.h"
 #include "mm0_semantic.h"
 #include "seal.h"
@@ -562,41 +563,6 @@ static bool read_witness(Reader *r, Atom *root, Mm0Conv *out) {
 
 /* ---- proof rows ---------------------------------------------------------- */
 
-typedef struct { uint64_t id; uint32_t row; uint8_t used; } IdSlot;
-typedef struct { IdSlot *slots; size_t cap, count; } IdMap;
-
-static IdSlot *id_slot(IdMap *m, uint64_t id) {
-    size_t i = (size_t)((id * UINT64_C(0x9e3779b97f4a7c15)) >> 7) & (m->cap - 1);
-    while (m->slots[i].used && m->slots[i].id != id) i = (i + 1) & (m->cap - 1);
-    return &m->slots[i];
-}
-
-static bool id_put(Call *c, IdMap *m, uint64_t id, uint32_t row) {
-    if ((m->count + 1) * 2 > m->cap) {
-        size_t cap = m->cap ? m->cap * 2 : 64;
-        IdSlot *old = m->slots;
-        size_t old_cap = m->cap;
-        m->slots = calloc(cap, sizeof *m->slots);
-        if (!m->slots) { m->slots = old; return fail(c, MM0_NOMEM, "row index allocation"); }
-        m->cap = cap;
-        for (size_t i = 0; i < old_cap; ++i) if (old[i].used) *id_slot(m, old[i].id) = old[i];
-        free(old);
-    }
-    IdSlot *s = id_slot(m, id);
-    if (s->used) return fail(c, MM0_REFUSED, "duplicate proof row ID");
-    *s = (IdSlot){id, row, 1};
-    ++m->count;
-    return true;
-}
-
-static bool id_get(IdMap *m, uint64_t id, uint32_t *row) {
-    if (!m->cap) return false;
-    IdSlot *s = id_slot(m, id);
-    if (!s->used) return false;
-    *row = s->row;
-    return true;
-}
-
 static bool cited_theorem(Reader *r, Atom *x, uint32_t *thm) {
     Call *c = r->c;
     Held *h = held_of(c->host, x);
@@ -613,7 +579,7 @@ static bool cited_theorem(Reader *r, Atom *x, uint32_t *thm) {
 
 /* (Mm0Row ID RULE (PARENT ...)) or with a claimed conclusion fifth:
  *   RULE = (hyp K) | (thm NAME-OR-HANDLE (ARG ...)) | (conv WITNESS) */
-static bool read_row(Reader *r, IdMap *ids, Atom *row) {
+static bool read_row(Reader *r, CettaRecordIndex *ids, Atom *row) {
     Call *c = r->c;
     uint64_t id;
     if (!is_list(row) || (row->expr.len != 4 && row->expr.len != 5) ||
@@ -628,7 +594,7 @@ static bool read_row(Reader *r, IdMap *ids, Atom *row) {
     for (uint32_t i = 0; ok && i < np; ++i) {
         uint64_t pid;
         if (!uint_arg(parents->expr.elems[i], &pid)) ok = fail(c, MM0_MALFORMED, "proof row parent ID");
-        else if (!id_get(ids, pid, &prow[i])) ok = fail(c, MM0_REFUSED, "proof parent not checked earlier");
+        else if (!cetta_record_find(ids, pid, &prow[i])) ok = fail(c, MM0_REFUSED, "proof parent not checked earlier");
     }
     Mm0Node *claim = NULL;
     if (ok && row->expr.len == 5) ok = read_expr(r, row->expr.elems[4], &claim);
@@ -659,7 +625,11 @@ static bool read_row(Reader *r, IdMap *ids, Atom *row) {
         }
     }
     free(prow);
-    return ok && id_put(c, ids, id, index);
+    if (!ok) return false;
+    if (index != ids->count) return fail(c, MM0_MALFORMED, "proof row order");
+    CettaGsltU32IndexInsertResultV1 status = cetta_record_append(ids, id);
+    if (status == CETTA_GSLT_U32_INDEX_DUPLICATE_V1) return fail(c, MM0_REFUSED, "duplicate proof row ID");
+    return status == CETTA_GSLT_U32_INDEX_INSERTED_V1 || fail(c, MM0_NOMEM, "row index allocation");
 }
 
 /* ---- writing statements -------------------------------------------------- */
@@ -905,45 +875,43 @@ static bool resource_status(Mm0Status status) {
            status == MM0_INTERRUPTED || status == MM0_CAPACITY;
 }
 
-static bool verify(CettaProofEngine engine, Mm0Theory *theory,
+static void verify(const CettaProofProgram *program, Mm0Theory *theory,
                    const uint8_t *proof, size_t n, const char *spec, size_t m,
                    const Mm0Options *options, Mm0Error *error) {
-    if (engine == CETTA_ENGINE_AUTO) {
+    if (program->engine == CETTA_ENGINE_AUTO)
         mm0_load_mmb(theory, proof, n, spec, m, options, error);
-        return true;
-    }
-    CettaProofProgram program = {0};
-    if (!cetta_proof_program_open(&program, CETTA_CHECK_KERNEL_MM0, engine, &mm0_instructions))
-        return false;
-    mm0_load_mmb_with(program.terms ? &program : NULL, theory, proof, n, spec, m, options, error);
-    cetta_proof_program_close(&program);
-    return true;
+    else mm0_load_mmb_with(program->terms ? program : NULL, theory, proof, n, spec, m, options, error);
 }
 
 static bool check_documents(CettaProofEngines engines, Mm0Theory *theory,
                             const uint8_t *proof, size_t n, const char *spec, size_t m,
                             const Mm0Options *options, Mm0Error *error) {
-    if (!verify(engines.primary, theory, proof, n, spec, m, options, error)) return false;
-    if (!engines.compare) return true;
+    CettaProofPrograms programs;
+    if (!cetta_proof_programs_open(&programs, CETTA_CHECK_KERNEL_MM0, engines, &mm0_instructions))
+        return false;
+    verify(&programs.primary, theory, proof, n, spec, m, options, error);
+    if (!engines.compare) {
+        cetta_proof_programs_close(&programs);
+        return true;
+    }
     Mm0Theory *peer = mm0_theory_new();
     Mm0Error other = {0};
     bool ok = true;
     Comparison comparison = {0};
     if (!peer) mm0_error_set(&other, MM0_NOMEM, "comparison");
-    else if (!verify(engines.compare, peer, proof, n, spec, m, options, &other)) ok = false;
-    if (ok) {
-        bool agree = error->status == other.status &&
-            (error->status != MM0_OK || same_history(&comparison, theory, peer));
-        if (comparison.exhausted || resource_status(error->status) || resource_status(other.status)) {
-            cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD,
-                                  CETTA_CHECK_CAUSE_RESOURCE);
-            if (comparison.exhausted) mm0_error_set(error, MM0_NOMEM, "theory comparison");
-            else if (resource_status(other.status)) *error = other;
-        } else if (agree) cetta_check_agree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
-        else {
-            cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
-            ok = false;
-        }
+    else verify(&programs.peer, peer, proof, n, spec, m, options, &other);
+    cetta_proof_programs_close(&programs);
+    bool agree = error->status == other.status &&
+        (error->status != MM0_OK || same_history(&comparison, theory, peer));
+    if (comparison.exhausted || resource_status(error->status) || resource_status(other.status)) {
+        cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD,
+                              CETTA_CHECK_CAUSE_RESOURCE);
+        if (comparison.exhausted) mm0_error_set(error, MM0_NOMEM, "theory comparison");
+        else if (resource_status(other.status)) *error = other;
+    } else if (agree) cetta_check_agree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
+    else {
+        cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
+        ok = false;
     }
     free(comparison.pairs);
     free(comparison.paired.slots);
@@ -1006,12 +974,19 @@ static Atom *load_mmb(Call *c, Atom *mmb_path, Atom *spec_path, bool check_only)
     Atom *result = NULL;
     if (spec) {
         Mm0Options o = options_of(c);
-        o.check_only = check_only;
-        Mm0Theory *target = check_only ? mm0_theory_new() : c->theory->theory;
-        Mm0Error e;
-        if (!target) fail(c, MM0_NOMEM, "theory allocation");
-        else if (mm0_load_mmb(target, mmb, mlen, (const char *)spec, slen, &o, &e) != MM0_OK) fail_error(c, &e);
-        else {
+        CettaProofEngines engines = {0};
+        Mm0Theory *target = NULL;
+        Mm0Error e = {0};
+        if (!cetta_proof_select(CETTA_CHECK_KERNEL_MM0, CETTA_ENGINE_AUTO, &engines, NULL))
+            fail(c, MM0_FAULT, "engine selection");
+        else if (!check_only && c->theory->theory->norder)
+            fail(c, MM0_REFUSED, "an MMB file loads into an empty theory");
+        else if (!(target = mm0_theory_new())) fail(c, MM0_NOMEM, "theory allocation");
+        o.check_only = check_only && !engines.compare;
+        if (target && !check_documents(engines, target, mmb, mlen, (const char *)spec, slen, &o, &e))
+            fail(c, MM0_FAULT, "proof procedure or comparison failed");
+        if (e.status != MM0_OK) fail_error(c, &e);
+        if (target && c->status == MM0_OK) {
             Mm0TheoryStats s = mm0_theory_stats(target);
             Atom *items[4] = {atom_symbol(c->arena, check_only ? "mm0:verified" : "mm0:loaded"),
                               atom_int(c->arena, (int64_t)s.sorts), atom_int(c->arena, (int64_t)s.terms),
@@ -1023,8 +998,15 @@ static Atom *load_mmb(Call *c, Atom *mmb_path, Atom *spec_path, bool check_only)
                 items[3] = atom_int(c->arena, (int64_t)mm0_le32(mmb + 12));
             }
             result = atom_expr(c->arena, items, 4);
+            if (!result) fail(c, MM0_NOMEM, "theory result");
+            else if (!check_only) {
+                /* Publish only after every requested procedure has agreed. */
+                mm0_theory_free(c->theory->theory);
+                c->theory->theory = target;
+                target = NULL;
+            }
         }
-        if (check_only) mm0_theory_free(target);
+        mm0_theory_free(target);
     }
     free(mmb);
     free(spec);
@@ -1043,7 +1025,7 @@ static Atom *prove(Call *c, Atom *stmt, Atom *dummies, Atom *rows, Atom *root_ar
     if (!name) { fail(c, MM0_MALFORMED, "theorem name"); return NULL; }
     Mm0Options o = options_of(c);
     Reader r = {.c = c, .d = mm0_decl_new(c->theory->theory, &o)};
-    IdMap ids = {0};
+    CettaRecordIndex ids = {0};
     Atom *result = NULL;
     if (!r.d) { fail(c, MM0_NOMEM, "declaration allocation"); return NULL; }
     bool ok = read_binders(&r, stmt->expr.elems[2]) && read_dummies(&r, dummies) &&
@@ -1053,7 +1035,7 @@ static Atom *prove(Call *c, Atom *stmt, Atom *dummies, Atom *rows, Atom *root_ar
         else ok = read_row(&r, &ids, rows->expr.elems[i]);
     }
     uint32_t root = 0, index;
-    if (ok && !id_get(&ids, root_id, &root)) ok = fail(c, MM0_REFUSED, "proof root not checked");
+    if (ok && !cetta_record_find(&ids, root_id, &root)) ok = fail(c, MM0_REFUSED, "proof root not checked");
     /* one transaction: the handle exists before the theorem is admitted */
     Reservation res = {0};
     if (ok) ok = reserve(c, &res);
@@ -1063,7 +1045,7 @@ static Atom *prove(Call *c, Atom *stmt, Atom *dummies, Atom *rows, Atom *root_ar
     }
     if (ok) result = commit(&res, index);
     else cancel(c, &res);
-    free(ids.slots);
+    cetta_record_index_free(&ids);
     reader_free(&r);
     mm0_decl_free(r.d);
     return result;

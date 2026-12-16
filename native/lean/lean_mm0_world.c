@@ -10,13 +10,45 @@ static void need(LeanClaim *c, LeanReferences *refs, LeanTerm x) {
         resource(c, "MMB dependency graph");
 }
 
-static Form closed(LeanClaim *c, LeanTerm params, LeanTerm x) {
-    return receipt_expr(c, receipt_zeta(c, c->k->nil, x), params, c->empty, 0);
+/* The independent admission reader expands literals in inductive
+ * telescopes and recursor equations, even with compact literals enabled
+ * in ordinary definitions. Match its natLitUnaryBound here. */
+static LeanTerm inductive_expr(LeanClaim *c, LeanTerm x) {
+    LeanKernel *k = c->k;
+    TcTermMemo *map = &c->history->inductive;
+    LeanTerm old = tc_memo_get(map, x);
+    if (old) return old;
+    if (!receipt_tick(c)) return 0;
+    LeanTerm a = first(k, x), b = second(k, x), t = x;
+    switch (tag(k, x)) {
+    case L_NAT: {
+        if (tc_kind(k->terms, a) != TC_INTEGER || (uint64_t)tc_value(k->terms, a) > 64)
+            return outside(c, "MMB inductive literal exceeds the admission bound");
+        t = mono(k, k->nat_zero);
+        LeanTerm s = mono(k, k->nat_succ);
+        for (uint32_t n = index_of(k, a); n; --n) t = app(k, s, t);
+        break;
+    }
+    case L_APP: t = app(k, inductive_expr(c, a), inductive_expr(c, b)); break;
+    case L_LAM: case L_PI:
+        t = LEAN_NODE(k, tag(k, x), inductive_expr(c, a), bind_term(k, inductive_expr(c, body_of(k, x))));
+        break;
+    case L_PROJ: t = projection(k, a, index_of(k, b), inductive_expr(c, third(k, x))); break;
+    case L_STRING: return outside(c, "MMB inductive string");
+    default: break;
+    }
+    return c->graph.writer->error.status ? 0 : cached(c, map, x, t);
+}
+
+static Form closed(LeanClaim *c, LeanTerm params, LeanTerm x, bool in_block) {
+    LeanTerm t = receipt_zeta(c, c->k->nil, x);
+    return receipt_expr(c, in_block ? inductive_expr(c, t) : t, params, c->empty, 0);
 }
 
 static bool fact(LeanClaim *c, Form f) {
     if (!f || !lean_reserve(c->k, (void **)&c->facts, &c->capacity, c->nfacts+1, sizeof(f))) return false;
     c->facts[c->nfacts++] = f;
+    if (named(c, f, "has")) return lean_put(c->k, &c->declarations, operand(c, f, 1), f);
     return true;
 }
 
@@ -30,10 +62,11 @@ static LeanTerm parameters(LeanKernel *k, LeanTerm xs) {
     return out;
 }
 
-static bool equation(LeanClaim *c, LeanTerm params, LeanTerm lhs, LeanTerm rhs, LeanTerm type) {
+static bool equation(LeanClaim *c, LeanTerm params, LeanTerm lhs, LeanTerm rhs, LeanTerm type,
+                     bool in_block) {
     Form u = receipt_num(c, width(c->k, params));
-    return fact(c, FORM(c, "equation", c->world, u, closed(c, params, lhs),
-                        closed(c, params, rhs), closed(c, params, type)));
+    return fact(c, FORM(c, "equation", c->world, u, closed(c, params, lhs, in_block),
+                        closed(c, params, rhs, in_block), closed(c, params, type, in_block)));
 }
 
 /* The right side has already been checked against the constructor and
@@ -47,33 +80,9 @@ static LeanTerm telescope(LeanClaim *c, LeanTerm rhs, uint32_t n, LeanTerm term,
     return product ? pi(k, domain(k, rhs), b) : lam(k, domain(k, rhs), b);
 }
 
-static bool computation(LeanClaim *c, const LeanDecl *rec, const LeanEquation *eq, uint32_t family) {
-    LeanKernel *k = c->k;
-    const LeanDecl *ctor = lean_find(k, eq->constructor);
-    if (!ctor || ctor->kind != LD_CTOR) return outside(c, "MMB nested recursor");
-    uint32_t p = rec->num_params, nf = eq->fields;
-    uint32_t prefix = p + rec->motives + rec->minors, n = prefix + nf;
-    LeanTerm lhs = constant(k, rec->name, parameters(k, rec->params));
-    LeanTerm obj = constant(k, ctor->name, parameters(k, ctor->params));
-    LeanTerm ty = ctor->type;
-    for (uint32_t j = 0; j < n; ++j) {
-        LeanTerm x = var(k, n-j-1);
-        if (j < prefix) lhs = app(k, lhs, x);
-        if (j < p || j >= prefix) {
-            if (tag(k, ty) != L_PI) return outside(c, "MMB constructor telescope");
-            obj = app(k, obj, x);
-            ty = lean_open(k, ty, x);
-        }
-    }
-    LeanTerm motive = var(k, n - p - family - 1);
-    for (uint32_t i = rec->indices; i; --i) {
-        LeanTerm idx = lean_arg(k, ty, i-1);
-        if (!idx) return outside(c, "MMB recursor index");
-        lhs = app(k, lhs, idx);
-        motive = app(k, motive, idx);
-    }
-    return equation(c, rec->params, telescope(c, eq->value, n, app(k, lhs, obj), false), eq->value,
-                    telescope(c, eq->value, n, app(k, motive, obj), true));
+static bool computation(LeanClaim *c, const LeanDecl *rec, const LeanEquation *eq) {
+    if (!eq->lhs || !eq->type) return outside(c, "MMB computation equation");
+    return equation(c, rec->params, eq->lhs, eq->value, eq->type, true);
 }
 
 static bool quotient(LeanClaim *c) {
@@ -89,7 +98,7 @@ static bool quotient(LeanClaim *c) {
     lhs = telescope(c, d->type, 5, lam(k, arg, app(k, lhs, obj)), false);
     LeanTerm rhs = telescope(c, d->type, 5, lam(k, arg, app(k, var(k, 2), var(k, 0))), false);
     LeanTerm ty = telescope(c, d->type, 5, pi(k, arg, var(k, 3)), true);
-    return equation(c, d->params, lhs, rhs, ty);
+    return equation(c, d->params, lhs, rhs, ty, false);
 }
 
 /* eta is expressed using the recursor in the library. Each projection
@@ -140,7 +149,7 @@ static bool structure_equation(LeanClaim *c, const LeanDecl *d, const LeanDecl *
      * example outParam). They are the recursor's checked prefix. */
     return equation(c, d->params, telescope(c, rec->type, n, lam(k, st, self), false),
                     telescope(c, rec->type, n, lam(k, st, mk), false),
-                    telescope(c, rec->type, n, pi(k, st, arg_type), true));
+                    telescope(c, rec->type, n, pi(k, st, arg_type), true), true);
 }
 
 static bool structures(LeanClaim *c, const LeanDecl *family) {
@@ -151,7 +160,7 @@ static bool structures(LeanClaim *c, const LeanDecl *family) {
     Form tn = receipt_name(c, family->name), cn = receipt_name(c, ctor->name);
     Form u = receipt_num(c, width(k, ctor->params)), p = receipt_num(c, ctor->num_params);
     Form i = receipt_num(c, family->indices), n = receipt_num(c, ctor->fields);
-    Form ty = closed(c, ctor->params, ctor->type);
+    Form ty = closed(c, ctor->params, ctor->type, true);
     if (!fact(c, FORM(c, "structInfo", c->world, tn, cn, u, p, i, n, ty))) return false;
     return family->recursive || family->indices ||
            fact(c, FORM(c, "structEtaInfo", c->world, tn, cn, u, p, n));
@@ -162,27 +171,29 @@ static bool block(LeanClaim *c, size_t start, size_t end) {
     const LeanDecl *first = k->decls + start;
     for (size_t j = start; j < end; ++j) {
         const LeanDecl *d = k->decls+j;
-        Form ty = closed(c, d->params, d->type), name = receipt_name(c, d->name);
+        Form ty = closed(c, d->params, d->type, first->kind == LD_FAMILY), name = receipt_name(c, d->name);
         Form u = receipt_num(c, width(k, d->params));
         if (!fact(c, FORM(c, "has", c->world, name, u, ty))) return false;
     }
     if (first->kind == LD_DEF) {
         LeanTerm lhs = constant(k, first->name, parameters(k, first->params));
-        return equation(c, first->params, lhs, first->value, first->type);
+        return equation(c, first->params, lhs, first->value, first->type, false);
     }
     if (first->kind == LD_QUOT) return quotient(c);
     if (first->kind != LD_FAMILY) return true;
-    uint32_t family = 0;
     for (size_t j = start; j < end; ++j) {
         const LeanDecl *rec = k->decls+j;
         if (rec->kind != LD_REC) continue;
         for (uint32_t i = 0; i < rec->rule_count; ++i)
-            if (!computation(c, rec, rec->rules+i, family)) return false;
-        ++family;
+            if (!computation(c, rec, rec->rules+i)) return false;
     }
-    if (family > end - start) return outside(c, "MMB family count");
-    for (size_t j = start; j < end && k->decls[j].kind == LD_FAMILY; ++j)
-        if (!structure_equation(c, k->decls+j, k->decls+end-family+(j-start))) return false;
+    for (size_t j = start; j < end && k->decls[j].kind == LD_FAMILY; ++j) {
+        const LeanDecl *d = k->decls+j;
+        const LeanDecl *rec = lean_find(k, lean_suffix(k, d->name, "rec"));
+        if (!rec || rec->kind != LD_REC || rec->family != d->name)
+            return outside(c, "MMB family recursor");
+        if (!structure_equation(c, d, rec)) return false;
+    }
     for (size_t j = start; j < end && k->decls[j].kind == LD_FAMILY; ++j)
         if (!structures(c, k->decls+j)) return false;
     if (first->name == k->nat && lean_literal_type(k, LEAN_NODE(k, L_NAT, small(k, 0))))
@@ -191,12 +202,13 @@ static bool block(LeanClaim *c, size_t start, size_t end) {
     return true;
 }
 
-bool receipt_dependencies(LeanClaim *c, LeanTerm ctx, LeanTerm value, LeanTerm type) {
+bool receipt_dependencies(LeanClaim *c, LeanTerm ctx, LeanTerm value, LeanTerm type, LeanTerm rhs) {
     LeanKernel *k = c->k;
     LeanReceipts *r = c->history;
     LeanReferences refs = {0};
     need(c, &refs, receipt_zeta(c, ctx, value));
     need(c, &refs, receipt_zeta(c, ctx, type));
+    if (rhs && rhs != value) need(c, &refs, receipt_zeta(c, ctx, rhs));
     for (LeanTerm it = ctx; it != k->nil; it = first(k, it))
         if (!third(k, it)) need(c, &refs, receipt_zeta(c, first(k, it), second(k, it)));
     size_t *used = r->blocks ? malloc(r->blocks * sizeof(*used)) : NULL;
@@ -241,7 +253,15 @@ Proof receipt_world(LeanClaim *c, Form fact) {
     size_t i = 0;
     while (i < c->nfacts && c->facts[i] != fact) ++i;
     if (i == c->nfacts) return outside(c, "MMB unlicensed world fact");
-    if (c->nfacts <= 200) p = mmb_hypothesis(&c->graph, (uint32_t)i);
+    if (c->required) {
+        /* Local lemmas quantify over exactly the facts they cite. A
+         * caller is free to project those facts from its own bundle. */
+        uint32_t n = c->graph.statement.nhyps;
+        if (n >= 256) return resource(c, "MMB local hypothesis stack");
+        c->required[n] = fact;
+        c->graph.statement.nhyps = n+1;
+        p = mmb_hypothesis(&c->graph, n);
+    } else if (c->nfacts <= 200) p = mmb_hypothesis(&c->graph, (uint32_t)i);
     else {
         p = mmb_hypothesis(&c->graph, 0);
         for (size_t n = c->nfacts; n > 1;) {

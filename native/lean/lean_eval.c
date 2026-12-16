@@ -87,7 +87,11 @@ LeanProof lean_leaf(LeanKernel *k, LeanTerm g, LeanTerm a, LeanJustification why
         return PROVE(LT_SORT, g, a, sort(k, succ(k, x)), 0);
     case LT_CONST: {
         const LeanDecl *d = lean_find(k, x);
-        if (!d) return 0;
+        if (!d) {
+            for (unsigned i = 0; i < 4; ++i)
+                if (x == k->quot[i]) lean_fail(k, LEAN_REFUSE, "missing Quot declaration");
+            return 0;
+        }
         LeanTerm type = lean_instantiate(k, d->type, d->params, y);
         return type ? PROVE(LT_CONST, g, a, type, 0) : 0;
     }
@@ -147,8 +151,11 @@ LeanProof lean_infer(LeanKernel *k, LeanTerm g, LeanTerm a) {
     if (g != k->nil && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED) {
         LeanProof root = lean_infer(k, k->nil, a);
         p = root ? PROVE(LT_WEAKEN, g, a, result(k, root), root) : 0;
-    } else p = synthesize(k, g, a);
-    if (p) lean_put(k, &k->graph.inferred, key, p);
+    } else {
+        if (g != k->nil) p = lean_reuse_typing(k, g, a);
+        if (!p) p = synthesize(k, g, a);
+    }
+    if (p) lean_remember_typing(k, g, a, p);
     return p;
 }
 
@@ -230,11 +237,29 @@ LeanProof lean_head_closure(LeanKernel *k, LeanTerm g, LeanTerm x, TcTerm fn) {
     return result_id;
 }
 
+static uint32_t eliminator_arity(const LeanDecl *d) {
+    if (!d) return 0;
+    if (d->kind == LD_REC) return d->num_params + d->motives + d->minors + d->indices + 1;
+    if (d->kind == LD_QUOT && d->ordinal == 2) return 6;
+    if (d->kind == LD_QUOT && d->ordinal == 3) return 5;
+    return 0;
+}
+
 bool lean_saturated(const LeanDecl *d, uint32_t n) {
-    if (!d) return false;
-    if (d->kind == LD_REC) return n == d->num_params + d->motives + d->minors + d->indices + 1;
-    if (d->kind == LD_QUOT) return (d->ordinal == 2 && n == 6) || (d->ordinal == 3 && n == 5);
-    return false;
+    return n && n == eliminator_arity(d);
+}
+
+/* Numeric constructors are immediate. A string expands to an application
+ * of ofList, which must itself be evaluated to expose the data fields. */
+LeanProof lean_data_head(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTerm *force) {
+    LeanProof p = lean_demand_head(k, g, term, force);
+    LeanTerm literal = result(k, p);
+    if (!p || tag(k, literal) != L_STRING) return p;
+    LeanProof q = k->program.terms ? lean_derive(k, LP_UNPACK, g, literal, 0) :
+                                    lean_computation(k, LE_LITERAL, g, literal, 0, 0);
+    if (!q) return 0;
+    LeanProof head = lean_demand_head(k, g, result(k, q), force);
+    return head ? lean_trans(k, p, lean_trans(k, q, head)) : 0;
 }
 
 LeanProof lean_numeric_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm *force) {
@@ -251,22 +276,34 @@ LeanProof lean_numeric_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm *for
                             : lean_computation(k, LE_COMPUTE, g, a, x, y);
 }
 
+/* Reduce one redex on the spine and put back every pending argument.
+ * Normalizing a partially applied field first would unfold the operation
+ * before its actual arguments become visible, for example HPow.hPow. */
 LeanProof lean_under_application(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold, LeanTerm *force) {
     uint32_t n;
     LeanTerm h = lean_spine(k, a, &n);
+    uint32_t arity = tag(k, h) == L_LAM ? 1 : 0;
     if (tag(k, h) == L_CONST) {
-        const LeanDecl *d = lean_find(k, first(k, h));
-        if (!d || (d->kind != LD_REC && d->kind != LD_QUOT)) return 0;
-        if (d->kind == LD_REC && n <= d->num_params + d->motives + d->minors + d->indices + 1)
-            return 0;
-        if (d->kind == LD_QUOT && !((d->ordinal == 2 && n > 6) || (d->ordinal == 3 && n > 5)))
-            return 0;
+        arity = eliminator_arity(lean_find(k, first(k, h)));
+        if (!arity) return 0;
     }
-    LeanTerm f = first(k, a), x = second(k, a);
-    LeanProof p = unfold ? lean_demand_head(k, g, f, force) : lean_head_step(k, g, f, false, force);
-    if (!p || result(k, p) == f) return 0;
-    LeanProof q = lean_refl(k, g, x);
-    return q ? lean_issue(k, (LeanStep){LE_APP,0,g,a,app(k,result(k,p),x),{p,q}}) : 0;
+    if (n <= arity) return 0;
+    uint32_t pending = n - arity;
+    LeanTerm local[16], *spine = pending <= 16 ? local : malloc(pending * sizeof(*spine));
+    if (!spine) { lean_fail(k, LEAN_RESOURCE, "application spine"); return 0; }
+    for (uint32_t j = pending; j; --j) {
+        spine[j-1] = a;
+        a = first(k, a);
+    }
+    LeanProof p = lean_head_step(k, g, a, unfold, force);
+    if (result(k, p) == a) p = 0;
+    for (uint32_t j = 0; p && j < pending; ++j) {
+        LeanTerm x = second(k, spine[j]);
+        LeanProof q = lean_refl(k, g, x);
+        p = q ? lean_issue(k, (LeanStep){LE_APP,0,g,spine[j],app(k,result(k,p),x),{p,q}}) : 0;
+    }
+    if (spine != local) free(spine);
+    return p;
 }
 
 bool lean_can_unfold(LeanKernel *k, LeanTerm g, LeanTerm term, bool unfold, LeanTerm *force) {
@@ -290,7 +327,7 @@ static LeanProof recursor(LeanKernel *k, LeanTerm g, LeanTerm a,
     uint32_t count;
     LeanTerm head = lean_spine(k, major, &count);
     const LeanDecl *decl = tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL;
-    LeanProof p = decl && decl->kind == LD_CTOR ? lean_refl(k, g, major) : lean_demand_head(k, g, major, force);
+    LeanProof p = decl && decl->kind == LD_CTOR ? lean_refl(k, g, major) : lean_data_head(k, g, major, force);
     if (!p) return 0;
     LeanProof q = lean_computation(k, quot ? LE_QUOT : LE_IOTA, g, a, p, 0);
     if (q || quot) return q;
@@ -332,7 +369,7 @@ LeanProof lean_head_step(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold, Lea
     }
     case L_PROJ: {
         LeanTerm obj = third(k, a);
-        LeanProof p = lean_demand_head(k, g, obj, force);
+        LeanProof p = lean_data_head(k, g, obj, force);
         if (!p) return 0;
         LeanProof step = lean_computation(k, LE_FIELD, g, a, p, 0);
         if (step || result(k, p) == obj) return step;
@@ -383,6 +420,13 @@ const LeanDecl *lean_root_decl(LeanKernel *k, LeanTerm a) {
     return tag(k, h) == L_CONST ? lean_find(k, first(k, h)) : NULL;
 }
 
+bool lean_data_family(LeanKernel *k, const LeanDecl *family) {
+    if (!family || family->kind != LD_FAMILY) return false;
+    LeanTerm type = family->type;
+    while (tag(k, type) == L_PI) type = body_of(k, type);
+    return tag(k, type) == L_SORT && lean_level_positive(k, first(k, type));
+}
+
 /* Stop comparing a constructor spine as soon as two rigid fields
  * visibly disagree. In a proof-valued family distinct constructors need
  * not be distinct proofs. */
@@ -391,11 +435,7 @@ static bool distinct_data(LeanKernel *k, LeanTerm a, LeanTerm b) {
     const LeanDecl *x = lean_root_decl(k, a), *y = lean_root_decl(k, b);
     if (!x || !y || x->kind != LD_CTOR || y->kind != LD_CTOR ||
         x->family != y->family || x->name == y->name) return false;
-    const LeanDecl *family = lean_find(k, x->family);
-    if (!family) return false;
-    LeanTerm type = family->type;
-    while (tag(k, type) == L_PI) type = body_of(k, type);
-    return tag(k, type) == L_SORT && lean_level_positive(k, first(k, type));
+    return lean_data_family(k, lean_find(k, x->family));
 }
 
 bool lean_clash(LeanKernel *k, LeanTerm a, LeanTerm b) {
@@ -437,21 +477,21 @@ bool lean_blocked_case(LeanKernel *k, LeanTerm g, const LeanDecl *f, LeanTerm a,
         lean_lookup(k, g, index_of(k, first(k, second(k, a))), true)) return false;
     uint32_t n;
     lean_spine(k, b, &n);
-    if (n != h->num_params + h->motives + h->minors + h->indices + 1) return false;
+    if (!lean_saturated(h, n)) return false;
     LeanTerm test = second(k, b);
     return !lean_observe(k, g, test, mono(k, k->yes)) && !lean_observe(k, g, test, mono(k, k->no));
 }
 
 LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     if (!a || !b || !lean_tick(k)) return 0;
+    if (a == b) return lean_refl(k, g, a);
     LeanTerm pair = LEAN_TUPLE(k, a, b);
     uint64_t key = lean_key(g, pair);
     LeanProof found = tc_memo_get(&k->graph.compared, key);
     if (found) return found == UINT32_MAX ? 0 : found;
     LeanProof eq;
-    if (a == b) eq = lean_refl(k, g, a);
-    else if (g != k->nil && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED &&
-             tc_locally_closed(k->terms, b) == TC_DECIDED_ADMITTED) {
+    if (g != k->nil && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED &&
+        tc_locally_closed(k->terms, b) == TC_DECIDED_ADMITTED) {
         LeanProof root = lean_compare(k, k->nil, a, b);
         eq = root ? PROVE(LE_WEAKEN, g, a, b, root) : 0;
     } else eq = lean_conversion(k, g, a, b);

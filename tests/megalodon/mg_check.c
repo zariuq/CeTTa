@@ -2,5 +2,5 @@
 #include "mg_cli.h"
 
 int main(int argc, char **argv) {
-    return cetta_mg_run_files(argc - 1, argv + 1, NULL, NULL);
+    return cetta_mg_run_files(argc - 1, argv + 1, NULL);
 }

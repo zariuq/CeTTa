@@ -889,22 +889,27 @@ SRC += src/transform_options.c
 # Checked execution (src/checked.h); programs linked without SRC that hold one of its
 # entries' routes link CHECKED_SRC themselves, and depend on CHECKED_DEPS.
 CHECKED_SRC = src/checked.c
-CHECKED_DEPS = $(CHECKED_SRC) src/checked.h src/generated/checked_routes.generated.h
+CHECKED_DEPS = $(CHECKED_SRC) src/checked.h src/proof_program.h src/generated/checked_routes.generated.h
 SRC += $(CHECKED_SRC)
 SRC += src/proof_program.c
-PROOF_SOURCES := lib/proof/Lean.metta lib/proof/Lean.tcalc \
+PROOF_SOURCES := lib/proof/Scoped.metta lib/proof/Lean.metta lib/proof/Lean.tcalc \
                  lib/proof/MM0.metta lib/proof/MM0.tcalc \
                  lib/proof/HOL.metta lib/proof/HOL.tcalc \
                  lib/proof/Megalodon.metta lib/proof/Megalodon.tcalc
 PROOF_INCLUDE := runtime/generated/proof_programs.inc
+define embed_proof_programs
+$(JSON_SOURCE_EMBED_TOOL_V1) $(1) \
+	proof_scoped lib/proof/Scoped.metta \
+	lean_metta $(2)/Lean.metta lean_transform $(2)/Lean.tcalc \
+	mm0_metta $(2)/MM0.metta mm0_transform $(2)/MM0.tcalc \
+	hol_metta $(2)/HOL.metta hol_transform $(2)/HOL.tcalc \
+	mg_metta $(2)/Megalodon.metta mg_transform $(2)/Megalodon.tcalc
+endef
+
 $(PROOF_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) $(PROOF_SOURCES)
 	@mkdir -p $(@D)
 	@set -eu; tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
-	$(JSON_SOURCE_EMBED_TOOL_V1) "$$tmp" \
-		lean_metta lib/proof/Lean.metta lean_transform lib/proof/Lean.tcalc \
-		mm0_metta lib/proof/MM0.metta mm0_transform lib/proof/MM0.tcalc \
-		hol_metta lib/proof/HOL.metta hol_transform lib/proof/HOL.tcalc \
-		mg_metta lib/proof/Megalodon.metta mg_transform lib/proof/Megalodon.tcalc; \
+	$(call embed_proof_programs,"$$tmp",lib/proof); \
 	mv "$$tmp" "$@"
 src/proof_program.$(BUILD_OBJ_TAG).o src/proof_program.$(BUILD_OBJ_TAG).stage0.o \
 src/proof_program.$(BUILD_OBJ_TAG).runtime-stats.o: $(PROOF_INCLUDE)
@@ -51698,7 +51703,7 @@ test-ic-search: $(BIN)
 	python3 tools/library_spelling.py lib/work.metta lib/prime/work.metta --dialect=prime --check
 
 U64_INDEX_TEST_BIN = runtime/test_u64_index-$(BUILD_OBJ_TAG)
-$(U64_INDEX_TEST_BIN): tests/support/test_u64_index.c src/u64_index.c src/u64_index.h src/gslt_u32_index_v1.c src/gslt_u32_index_v1.h
+$(U64_INDEX_TEST_BIN): tests/support/test_u64_index.c src/u64_index.c src/u64_index.h src/record_index.h src/gslt_u32_index_v1.c src/gslt_u32_index_v1.h
 	@mkdir -p runtime
 	$(CC) $(CFLAGS) -Isrc tests/support/test_u64_index.c src/u64_index.c src/gslt_u32_index_v1.c -o $@
 

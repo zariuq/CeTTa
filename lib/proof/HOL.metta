@@ -14,7 +14,7 @@
      (Sequent (contexts $f $x)
        (Equal (App (Left $f) (Left $x)) (App (Right $f) (Right $x))))))
 
-(= (both-sides $p $f) (MapSides $p (Bind Side ($f Side))))
+(= (both-sides $p $f) (MapSides $p (proof:scope Side $f)))
 (= (derive (Abs $v $p))
    (Require (Variable $v)
      (Require (Equation $p)
@@ -38,7 +38,7 @@
 
 ; Each substitution acts on the entire sequent.
 (= (on-sequent $p $f)
-   (Sequent (Image (Hypotheses $p) (Bind Tm ($f Tm))) ($f (Conclusion $p))))
+   (Sequent (Image (Hypotheses $p) (proof:scope Tm $f)) ($f (Conclusion $p))))
 (= (derive (Inst $theta $p))
    (Require (Typed $theta) (on-sequent $p (|-> ($t) (Substitute $theta $t)))))
 (= (derive (InstType $theta $p))
