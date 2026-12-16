@@ -1,0 +1,19 @@
+Module ReproIndSortParams {
+  Theory Combined() {
+    Types { BoxP(X); }
+    Inductives {
+      Nat parameters () indices () : Type { Zero () : Nat; Succ (n : Nat) : Nat; }
+      TagV parameters () indices (n : Nat) : Type { MkT (n : Nat) : TagV n; }
+    }
+    Terms {
+      Pred . n:Nat |- "pred" n : Nat;
+      MkP[X] . x:X |- "mkp" x : BoxP(X);
+      UnP[X] . b:BoxP(X) |- "unp" b : X;
+    }
+    Rewrites {
+      StepP . n:Nat |- "Pred"("Succ"(n)) ~> n;
+      BetaP[X] . x:X |- "UnP"("MkP"(x)) ~> x;
+    }
+  }
+  theory Combined()
+}

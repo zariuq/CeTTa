@@ -56,6 +56,13 @@ def cases(root, rows):
         (definition,) = (r["def"] for r in rows if "def" in r)
         require(head(expr[target["type"]]["forallE"]["body"]) == "result", target)
         yield sample("computed sort")
+        # A family of types still needs its argument. Its unapplied head
+        # computes to a lambda, which is not the final sort of a telescope.
+        original = target["type"]
+        application = expr[original]["forallE"]["body"]
+        target["type"] = expr[application]["app"]["fn"]
+        yield sample("unapplied family", "type-telescope")
+        target["type"] = original
         # Replace fun _ : Bool => Type with fun _ : Bool => Bool. The definition
         # is still well typed. Its application can no longer end a telescope.
         signature = expr[definition["type"]]["forallE"]

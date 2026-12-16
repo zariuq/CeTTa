@@ -1,0 +1,84 @@
+#ifndef CETTA_MM0_WRITER_H
+#define CETTA_MM0_WRITER_H
+
+/* Direct MMB output over a checked base library. A statement is supplied
+ * independently of its proof. The only proof constructors are a reference
+ * to a statement hypothesis and application of a library theorem. */
+#include "mm0_internal.h"
+#include "../tcalc/tcalc_pool.h"
+#include "../../src/string_ops.h"
+
+typedef TcTerm MmbTerm;
+typedef TcTerm MmbProof;
+typedef struct {
+    const char *name;
+    uint64_t type; /* mmb.md argument descriptor */
+} MmbArgument;
+
+typedef struct {
+    const char *name;
+    const MmbArgument *vars;
+    uint32_t nargs;
+    const MmbTerm *hyps;
+    uint32_t nhyps;
+    MmbTerm conclusion;
+} MmbStatement;
+
+typedef struct {
+    Mm0Theory *base;
+    const uint8_t *binary;
+    size_t binary_size;
+    CettaByteBuffer spec, table, descriptors, proofs, output;
+    Mm0NameMap labels;
+    Mm0Arena names;
+    uint64_t applications, references;
+    uint32_t peak_heap, locals;
+    Mm0Error error;
+} MmbWriter;
+
+typedef struct {
+    MmbWriter *writer;
+    TcTerms *terms;
+    MmbStatement statement;
+    uint32_t dummy_sort;
+    uintptr_t anchor;
+    size_t stack;
+} MmbGraph;
+
+bool mmb_writer_open(MmbWriter *, const uint8_t *binary, size_t binary_size,
+                     const uint8_t *spec, size_t spec_size, const char *preface);
+void mmb_writer_close(MmbWriter *);
+bool mmb_graph_open(MmbGraph *, MmbWriter *, const char *dummy_sort);
+void mmb_graph_close(MmbGraph *);
+bool mmb_statement(MmbGraph *, MmbStatement);
+bool mmb_prove(MmbGraph *, MmbProof);
+bool mmb_finish(MmbWriter *);
+bool mmb_verify(MmbWriter *, const uint8_t *, size_t);
+bool mmb_reserved(const MmbWriter *, const char *name);
+bool mmb_error(MmbWriter *, Mm0Status, const char *reason);
+
+MmbTerm mmb_variable(MmbGraph *, uint32_t);
+MmbTerm mmb_operator(MmbGraph *, const char *name, const MmbTerm *, uint32_t);
+MmbProof mmb_hypothesis(MmbGraph *, uint32_t);
+/* With goal zero, infer the conclusion from the premises. */
+MmbProof mmb_apply(MmbGraph *, const char *name, MmbTerm goal, const MmbProof *, uint32_t);
+
+static inline MmbTerm mmb_arg(const MmbGraph *g, MmbTerm expr, uint32_t i) {
+    return expr && i + 1 < tc_length(g->terms, expr) ? tc_item(g->terms, expr, i + 1) : 0;
+}
+static inline MmbTerm mmb_claim(const MmbGraph *g, MmbProof proof) {
+    return mmb_arg(g, proof, 0);
+}
+static inline bool mmb_is_variable(const MmbGraph *g, MmbTerm e) {
+    return e && tc_kind(g->terms, e) == TC_INTEGER;
+}
+static inline uint32_t mmb_head(const MmbGraph *g, MmbTerm e) {
+    return e && tc_length(g->terms, e) ? (uint32_t)tc_value(g->terms, tc_item(g->terms, e, 0))
+                                        : UINT32_MAX;
+}
+static inline const char *mmb_symbol(const MmbGraph *g, MmbTerm e) {
+    uint32_t i = mmb_head(g, e);
+    return i < g->writer->base->nterms ? g->writer->base->terms[i].name : "";
+}
+
+#endif

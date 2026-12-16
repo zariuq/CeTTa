@@ -305,6 +305,112 @@ def check_dependencies(binary, work, library, example):
             prove(program, s, "=", t, succeeds=body != "B")
 
 
+def check_schematic_freshness(binary, work, lib):
+    from guest_derivations import execute
+
+    program = '''(step one)
+(native-binder lam)
+(result-sort "Zero" "Name")
+(result-sort "Var" "Term")
+(congruence "Var" 0 "Name")
+(result-sort "Pair" "Term")
+(congruence "Pair" 0 "Name")
+(congruence "Pair" 1 "Term")
+(result-sort "Wrap" "Term")
+(congruence "Wrap" 0 "Term")
+(result-sort "Ok" "Term")
+(rewrite "Apart" (at "Term" ("Pair" $a $p) ~> ("Ok") (when (fresh "Term" $a $p))))
+'''
+    a, b, p = '((Free "Name") "a")', '((Free "Name") "b")', '((Free "Term") "p")'
+    claim = f'(prove "Term" ("Pair" {a} {p}) ~> ("Ok"))'
+    needed = f'(fresh "Term" {a} {p})'
+    other = f'(fresh "Term" {b} {p})'
+
+    def ask(goal, facts="", *, source=program):
+        request = f'(under (schematic (parameters "a" "p") (premises {facts})) {goal})'
+        return execute(binary, source, request, 16000)
+
+    raw, result = execute(binary, program, claim, 16000)
+    assert result.startswith("(proof proved ") and "(fresh-proof)" in raw, (raw, result)
+    assert execute(binary, program, claim.replace(p, f'("Var" {a})'), 16000)[-1].startswith("(proof refused ")
+    replay = f'(read-proof {claim[:-1]} {raw}))'
+    assert ask(replay)[-1].startswith("(conditional-proof invalid-witness ")
+    assert ask(replay, needed)[-1].startswith("(conditional-proof checked ")
+    for premise in ("", other, f'(fresh "Term" {a} ("Ok"))'):
+        assert ask(claim, premise)[-1].startswith("(conditional-proof refused "), premise
+    assert "(hypothesis 2)" in ask(claim, other + " " + needed)[0]
+    lifted = program.replace(' $a $p))))', ' $a ("Wrap" $p)))))')
+    assert lifted != program
+    assert ask(claim, needed, source=lifted)[-1].startswith("(conditional-proof proved ")
+    assert ask(claim, other, source=lifted)[-1].startswith("(conditional-proof refused ")
+    # A constructor of sort Name need not be a name. The parameter must
+    # occur as the name in a premise before even a closed subject suffices.
+    anchored = program.replace(' $a $p))))', ' $a ("Ok")))))')
+    assert ask(claim, source=anchored)[-1].startswith("(conditional-proof refused ")
+    assert ask(claim, needed, source=anchored)[-1].startswith("(conditional-proof proved ")
+
+    module = work / "Support.module"
+    module.write_text('''Module Support {
+  Theory Base() {
+    Types { Name; Term; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      Var . n:Name |- "var" n : Term;
+      Wrap . p:Term |- "wrap" p : Term;
+      Tag . a:Name, p:Term |- "tag" a p : Term;
+      Mark . a:Name, p:Term |- "mark" a p : Term;
+      Pair . a:Name, b:Name, p:Term |- "pair" a b p : Term;
+    }
+  }
+  Theory All() { Base() Rewrites {
+    Run . a:Name, b:Name, p:Term |- "Pair"(a,b,p) ~> "A"();
+  } }
+  Theory Left() { Base() Rewrites {
+    Run . a:Name, b:Name, p:Term | a # p |- "Pair"(a,b,p) ~> "A"();
+  } }
+  Theory Right() { Base() Rewrites {
+    Run . a:Name, b:Name, p:Term | b # p |- "Pair"(a,b,p) ~> "A"();
+  } }
+  Theory Lift() { Base() Rewrites {
+    Run . a:Name, b:Name, p:Term | a # "Wrap"(p) |- "Pair"(a,b,p) ~> "A"();
+  } }
+  Theory Eq() { Base() Equations {
+    Law . a:Name, p:Term |- "Tag"(a,p) = "Mark"(a,p);
+  } }
+  Theory GuardedEq() { Base() Equations {
+    Law . a:Name, p:Term | a # p |- "Tag"(a,p) = "Mark"(a,p);
+  } }
+  Theory Cong() { Base() Rewrites {
+    Place . a:Name, x:Term, y:Term | x ~> y |- "Tag"(a,x) ~> "Tag"(a,y);
+  } }
+  Theory GuardedCong() { Base() Rewrites {
+    Place . a:Name, x:Term, y:Term | a # x, x ~> y |- "Tag"(a,x) ~> "Tag"(a,y);
+  } }
+  theory Base()
+}''')
+    cases = [("All", "Left", False), ("Left", "Right", False), ("Left", "Lift", True),
+             ("Eq", "GuardedEq", False), ("Cong", "GuardedCong", False), ("Cong", "Cong", True)]
+    driver = work / "support.metta"
+    driver.write_text(f'''!(import! &self {json.dumps(str(lib / "tcalc_gslt_theory_maps.metta"))})
+(= (support:map $mode $source $target)
+  (let $path {json.dumps(str(module))}
+    (case (gslt:check-transform-map-in $mode ($path $source) ($path $target) LNil
+            (interpret (sorts) (operators) (judgments)) "budget=16000")
+      (((TheoryMapWitnesses $_ $_ $_ $_) (map-ok)) ($err $err)))))
+''' + "".join(f'!(support:map {mode} "{src}" "{dst}")\n'
+             for mode in ("steps", "paths") for src, dst, _ in cases))
+    loaded, *answers = run(binary, driver).splitlines()
+    assert loaded == "true"
+    for case, answer in zip(cases * 2, answers, strict=True):
+        if case[2]:
+            assert answer == "(map-ok)", (case, answer)
+        else:
+            assert answer.startswith(("(gslt:refused \"the target cannot derive ", "(TransportPending rewrite-premises ",
+                                      "(TransportPending context-image ")), (case, answer)
+    print("Schematic freshness checked on concrete proofs, equations, rewrites and one-hole contexts.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -317,6 +423,7 @@ def main():
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     lib = Path(__file__).resolve().parents[2] / "lib"
+    check_schematic_freshness(binary, work, lib)
     check_scope_rules(binary, work, lib / "tcalc_gslt_transform.metta")
     check_application_roles(binary, work, lib / "tcalc_gslt_transform.metta")
     if options.gslt_source:

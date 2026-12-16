@@ -540,7 +540,7 @@ static inline void rb_set_free(ResultBindSet *rbs) { outcome_set_free(rbs); }
 bool cetta_petta_profile_admits_data_and_as_patterns(void);
 bool cetta_petta_data_op_applies(SymbolId head);
 void cetta_petta_prepare_document_forms(
-    TermUniverse *universe, AtomId *atom_ids, int atom_count);
+    Space *space, TermUniverse *universe, AtomId *atom_ids, int atom_count);
 bool cetta_petta_source_head_resolves_in_engine(SymbolId head, CettaExprLen nargs);
 bool cetta_petta_head_names_extension(SymbolId head);
 bool cetta_petta_source_head_has_runtime_meaning(

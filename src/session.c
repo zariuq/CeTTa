@@ -179,6 +179,8 @@ static uint32_t cetta_language_base_builtin_mask(CettaLanguageId language_id) {
     case CETTA_LANGUAGE_PETTA:
         return CETTA_PROFILE_MASK_PETTA_BASE;
     case CETTA_LANGUAGE_HOL_LIGHT:
+    case CETTA_LANGUAGE_MM0:
+    case CETTA_LANGUAGE_MEGALODON:
     case CETTA_LANGUAGE_TCALC:
     case CETTA_LANGUAGE_LEAN:
         return 0;

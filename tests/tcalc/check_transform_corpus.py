@@ -417,22 +417,29 @@ def authored_checks(options, oslf):
         "judgment_stages": [modules],
     }
     for name in ("application_scopes", "indexed_alternatives", "rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
-                 "authored_judgments", "computed_judgments", "judgment_instances",
+                 "authored_judgments", "computed_judgments", "judgment_instances", "literal_carriers",
                  "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
                  "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "growth_probes",
                  "growth_behavior_boundary", "diagram_separation", "ind_maps", "presented_diagrams",
-                 "event_maps", "modal_maps", "argument_maps",
+                 "parameter_transport",
+                 "event_maps", "modal_maps", "modal_transport_differential", "argument_maps",
                  "shared_derivations", "apart_images", "theory_maps", "derivation_transport",
                  "computed_transport", "proof_graph", "equation_images", "directed_images",
                  "conditional_images", "guarded_images", "logical_framework"):
         scripts[name] = []
     extras = {name: ["--gslt-source", source]
-              for name in ("indexed_formation", "judgment_computation", "freshness_premises")}
+              for name in ("indexed_formation", "judgment_computation", "freshness_premises", "theory_maps")}
+    extras["modal_transport_differential"] = ["--gslt-source", source, "--jobs", str(options.jobs)]
     extras["logical_framework"] = ["--lean-root", oslf.parent.parent]
     extras["premised_gslt"] = ["--metta-core", modules / "MeTTaCore.module"]
     if options.require_complete:
+        scripts["calculator"] = []
+        extras["calculator"] = ["--jobs", str(options.jobs)]
+        extras["modal_transport_differential"].append("--full")
         extras["sort_parameters"] = ["--require-complete"]
         extras["s7_stage_transport"] = ["--lean-root", oslf.parent.parent]
+        extras["judgment_instances"] = ["--lean-root", oslf.parent.parent]
+        extras["event_maps"] = ["--lean-root", oslf.parent.parent]
         for name in ("dedukti_gslt", "hol_gslt", "opentheory_gslt", "opentheory_controls",
                      "megalodon_gslt", "mm0_gslt",
                      "lean_gslt", "micromath_stock", "judgment_stages"):

@@ -19,6 +19,7 @@ $(foreach variant,o stage0.o runtime-stats.o,native/mm0/mm0_spec_instance.$(BUIL
 NATIVE_MM0_CORE_SRC = $(addprefix native/mm0/,mm0_base.c mm0_mmb.c mm0_spec.c mm0_semantic.c)
 NATIVE_MM0_COMPILED_SRC = native/mm0/mm0_kernel_instance.c native/mm0/mm0_spec_instance.c native/mmb_reader_module/mrm_instance.c native/rule_module/rc_hole_ledger.c
 SRC += $(NATIVE_MM0_CORE_SRC) native/mm0/mm0_kernel_instance.c native/mm0/mm0_spec_instance.c native/mm0/mm0_cetta_module.c
+SRC += native/mm0/mm0_writer.c
 
 NATIVE_MM0_TEST_DIR ?= runtime/native-mm0
 NATIVE_MM0_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror
@@ -28,7 +29,7 @@ NATIVE_MM0_SANITIZE_CFLAGS ?= -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror \
 	-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 NATIVE_MM0_INST_SANITIZE_CFLAGS ?= -O1 -g -std=c11 -pthread -Wall -Wextra -Werror -I. -Inative/mm0 \
 	-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-NATIVE_MM0_HEADERS = $(wildcard native/mm0/*.h) native/mm0/mm0_host_views.inc native/mm0/mm0_compiled_kernel.c \
+NATIVE_MM0_HEADERS = $(wildcard native/mm0/*.h) native/mm0/mm0_program.inc native/mm0/mm0_host_views.inc native/mm0/mm0_compiled_kernel.c \
 	native/mm0/mm0_spec_compiled.c \
 	native/mm0_module/generated/mm0k_module.c native/mm0_module/generated/mm0k_module_ids.h \
 	native/mm0_module/generated/mm0k_instance_names.h \

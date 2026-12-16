@@ -1,0 +1,47 @@
+#ifndef CETTA_LEAN_OPERATIONS_H
+#define CETTA_LEAN_OPERATIONS_H
+
+#include "lean_arithmetic.h"
+
+enum {
+    F = PROOF_OPERATIONS, G, X, Y, A, B, C, D,
+    INFER, CHECK, COMPARE, TYPE_OF, DOMAIN, INSTANTIATE, AS_PI, AS_SORT, EXPOSE,
+    VARIABLE, UNIVERSE, CONSTANT, LITERAL_TYPE, APPLY, ABSTRACT, PRODUCT,
+    DEFINE, PROJECT, CONVERT, APP_EQ, LAM_EQ, PI_EQ, BETA_STEP, ZETA_STEP,
+    H, P, Q, GIVEN, WHNF, SAME_NAME, EQUAL_LEVELS, SAME_PROJECTION, SORT_EQ, CONST_EQ, RECEIVER,
+    FIELD_EQ, AS_PROP, IRREL, ETA_STEP, MAKE_LAM, MAKE_APP, CONSTRUCTOR, PARAMETERS, PROJECTIONS,
+    RECORD_ETA, RIGHT, OPERATOR, FUNCTION, ARGUMENT, FOURTH, ARGUMENTS, FIELDS, PREFIX, APPEND,
+    ONE, TWO, APPLY_ALL, OPEN_ALL, LOCAL_VALUE, LOCAL_STEP, DEFINITION_AT, DELTA_STEP, AS_CTOR,
+    METHOD_AT, IOTA_STEP, ONLY_CASE, AS_QUOT_MK, QUOT_STEP, FIELD_AT, FIELD_STEP, NEW_RECEIVER,
+    EXPAND_LITERAL, LITERAL_STEP, PRIMITIVE, COMPUTE_ONE, COMPUTE_TWO, NAT_CASE, NAT_SUCC, OFFSET_STEP,
+    ITERATE, FIRST, HEAD_STEP, SELECT, RETARGET, CHANGED, BY_CASE, HAS_K, UNIQUE_PROOF,
+    RECORD_ELIM, EXPAND_RECORD, AT_BETA, AT_REC, AT_QUOT, USE_REC, USE_QUOT,
+    MAY_UNFOLD, ARITHMETIC, UNFOLD, UNDER_APP, CONSTRUCTOR_WITNESS,
+    EARLIER, SOLVE, STUCK, ADVANCE, REVERSE, IDENTICAL, COMMON_DEF, OBSERVE, REDUCE_OFFSET,
+    SAME_RECEIVER, SIMILAR, DISSIMILAR, CONGRUENT, PROOF_CANDIDATE, PROOF_EQUALITY,
+    INCOMPATIBLE, EXPAND_STRING, PRINCIPAL, PREFERRED, EXPAND_ETA, UNIT_EQUALITY, EXPAND_NUMBER
+};
+
+LeanProof lean_program_head(LeanKernel *, LeanTerm, LeanTerm, bool, LeanTerm *);
+LeanProof lean_head_step(LeanKernel *, LeanTerm, LeanTerm, bool, LeanTerm *);
+LeanProof lean_conversion(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
+LeanProof lean_proof_equality(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
+LeanProof lean_computation(LeanKernel *, LeanJustification, LeanTerm, LeanTerm, LeanProof, LeanProof);
+
+LeanTerm lean_constructor(LeanKernel *, LeanTerm, bool);
+LeanProof lean_demand_head(LeanKernel *, LeanTerm, LeanTerm, LeanTerm *);
+LeanProof lean_head_closure(LeanKernel *, LeanTerm, LeanTerm, TcTerm);
+LeanProof lean_program_apply(LeanKernel *, LeanTerm, LeanTerm, LeanTerm, TcTerm, LeanTerm *);
+bool lean_saturated(const LeanDecl *, uint32_t);
+bool lean_can_unfold(LeanKernel *, LeanTerm, LeanTerm, bool, LeanTerm *);
+LeanProof lean_under_application(LeanKernel *, LeanTerm, LeanTerm, bool, LeanTerm *);
+LeanProof lean_numeric_call(LeanKernel *, LeanTerm, LeanTerm, LeanTerm *);
+
+/* Scheduling hints inspect syntax. They cannot establish a judgment. */
+const LeanDecl *lean_root_decl(LeanKernel *, LeanTerm);
+bool lean_clash(LeanKernel *, LeanTerm, LeanTerm);
+bool lean_blocked_case(LeanKernel *, LeanTerm, const LeanDecl *, LeanTerm,
+                       const LeanDecl *, LeanTerm);
+bool lean_preferred(LeanKernel *, const LeanDecl *, LeanTerm, const LeanDecl *, LeanTerm);
+
+#endif

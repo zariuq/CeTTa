@@ -5,6 +5,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "lean_authored.h"
+#include "lean_json.h"
 #include "decimal_integer.h"
 #include "utf8.h"
 #include "native/json_direct_v1.h"
@@ -146,11 +147,6 @@ static TcTerm binary(Export *e, uint64_t n, bool name) {
     return name ? x : CON("num.pos", x);
 }
 
-static const char *string(const Atom *a) {
-    return a && a->kind == ATOM_GROUNDED && a->ground.gkind == GV_STRING &&
-        !memchr(a->ground.sval, 0, atom_string_len(a)) ? a->ground.sval : NULL;
-}
-
 /* The guest uses binary numerals of arbitrary length. Read decimal
  * digits once, while their JSON storage is still available. */
 static TcTerm numeral(Export *e, const Atom *input) {
@@ -204,60 +200,11 @@ static TcTerm literal_text(Export *e, const Atom *input) {
     return value;
 }
 
-static bool is(const Atom *a, const char *s) {
-    const char *v = string(a);
-    return v && !strcmp(v, s);
-}
-
-static bool natural(const Atom *a, uint64_t *v) {
-    if (!a || a->kind != ATOM_GROUNDED || a->ground.gkind != GV_INT || a->ground.ival < 0)
-        return false;
-    *v = (uint64_t)a->ground.ival;
-    return true;
-}
-
-static bool boolean(const Atom *a, bool *v) {
-    if (!a || a->kind != ATOM_GROUNDED || a->ground.gkind != GV_BOOL) return false;
-    *v = a->ground.bval;
-    return true;
-}
-
-static Atom *body(Atom *a, const char *tag) {
-    return a && a->kind == ATOM_EXPR && a->expr.len == 2 &&
-        a->expr.elems[0]->kind == ATOM_SYMBOL && !strcmp(atom_name_cstr(a->expr.elems[0]), tag) &&
-        a->expr.elems[1]->kind == ATOM_EXPR ? a->expr.elems[1] : NULL;
-}
-static Atom *array(Atom *a) { return body(a, "JsonArray"); }
-
-static Atom *field(Atom *a, const char *key) {
-    Atom *fields = body(a, "JsonObject");
-    if (fields) for (size_t i = 0; i < fields->expr.len; ++i) {
-        Atom **kv = fields->expr.elems[i]->expr.elems;
-        if (is(kv[1], key)) return kv[2];
-    }
-    return NULL;
-}
-
 /* Validate all keys, including duplicates. A new exporter can add
  * semantic fields, so an unfamiliar record cannot be treated as an old one. */
 static bool fields(Export *e, Atom *a, const char *names) {
-    Atom *obj = body(a, "JsonObject");
-    if (!obj) return malformed(e);
-    for (size_t i = 0; i < obj->expr.len; ++i) {
-        Atom *key = obj->expr.elems[i]->expr.elems[1];
-        const char *s = string(key);
-        if (!s || !*s || strchr(s, ' ')) return malformed(e);
-        size_t len = strlen(s);
-        const char *at = names;
-        while (*at && (strncmp(at, s, len) || (at[len] && at[len] != ' '))) {
-            at = strchr(at, ' ');
-            if (!at) return decline(e, "unknown-field");
-            ++at;
-        }
-        for (size_t j = 0; j < i; ++j)
-            if (is(obj->expr.elems[j]->expr.elems[1], s)) return malformed(e);
-    }
-    return true;
+    int valid = lean_json_fields(a, names);
+    return valid > 0 || (valid < 0 ? malformed(e) : decline(e, "unknown-field"));
 }
 
 /* Exports usually number every object consecutively. A sparse key can
@@ -758,18 +705,23 @@ static TcTerm checked(Export *e, const World *world, TcTerm sort, TcTerm subject
  * Neither a matching shape nor a type inferred here can authorize a step. */
 static bool head(Export *e, TcTerm x, const char *name, uint32_t arity);
 
-static TcTerm answer_expr(Export *e, const World *world, TcTerm kx, TcTerm task) {
-    TcTerm res = checked(e,world,CON("Res",CON("Expr")),
-                         CON("chk.run",kx,binary(e,e->fuel,false),task));
+/* Only res.no leaves a caller free to choose an alternative or to
+ * report failure of a required premise. Preserve any earlier stop. */
+static TcTerm checked_result(Export *e, const World *world, TcTerm type, TcTerm request) {
+    TcTerm res = checked(e,world,CON("Res",type),request);
+    if (res && head(e,res,"res.ok",2)) return tc_item(e->terms,res,2);
+    if (res && head(e,res,"res.no",1)) return 0;
     if (res && head(e,res,"res.out",1)) decline(e,"kernel-fuel");
-    return res && head(e,res,"res.ok",2) ? tc_item(e->terms,res,2) : 0;
+    else stop(e,"fault","unexpected-answer");
+    return 0;
+}
+
+static TcTerm answer_expr(Export *e, const World *world, TcTerm kx, TcTerm task) {
+    return checked_result(e,world,CON("Expr"),CON("chk.run",kx,binary(e,e->fuel,false),task));
 }
 
 static TcTerm sort_at(Export *e, const World *world, TcTerm kx, TcTerm ctx, TcTerm type) {
-    TcTerm res = checked(e,world,CON("Res",CON("Level")),
-                         CON("chk.sortOf",kx,binary(e,e->fuel,false),ctx,type));
-    if (res && head(e,res,"res.out",1)) decline(e,"kernel-fuel");
-    return res && head(e,res,"res.ok",2) ? tc_item(e->terms,res,2) : 0;
+    return checked_result(e,world,CON("Level"),CON("chk.sortOf",kx,binary(e,e->fuel,false),ctx,type));
 }
 
 static TcTerm eta_middle(Export *e, const World *world, TcTerm kx, TcTerm ctx, TcTerm domain) {
@@ -1286,7 +1238,7 @@ static TcTerm family_level(Export *e, const World *world, TcTerm uvars,
         if (!head(e,type,"e.pi",2) && !head(e,type,"e.sort",1)) {
             TcTerm kx = context(e,CON("env.host"),uvars);
             type = answer_expr(e,world,kx,CON("task.whnfTy",ctx,type));
-            if (!type) { decline(e,"type-telescope"); return 0; }
+            if (!type) { stop(e,"refused","type-telescope"); return 0; }
         }
         if (head(e,type,"e.sort",1)) return tc_item(e->terms,type,1);
         if (!head(e,type,"e.pi",2)) { stop(e,"refused","type-telescope"); return 0; }

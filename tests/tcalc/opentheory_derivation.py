@@ -29,8 +29,9 @@ class Terms:
         if tag in ("bound", "name"):
             index = self.add(f"{tag} {args[0]}")
         elif tag == "free":
-            name = self.add(json.dumps(args[0], ensure_ascii=False))
-            index = self.app(",", self.app("Free", self.add('"Name"')), name)
+            # The article's identifiers inhabit the declared String
+            # carrier. They are data even if the root omits the name.
+            index = self.add(json.dumps(args[0], ensure_ascii=False))
         else:
             head = self.add(json.dumps(tag))
             fields = list(map(self.operand, args))

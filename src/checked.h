@@ -9,6 +9,8 @@
  *   SPEC    = SETTING{,SETTING}      read left to right, a later setting overriding an earlier one
  *   SETTING = MODE | ENTRY=MODE      a bare MODE sets every entry that admits it
  *   MODE    = fast | reference | checked | sampled:N
+ *   A named kernel also admits checked:ENGINE+ENGINE. Each side
+ *   consumes the same document. Only validated observations count.
  *
  * fast and reference run one route alone; checked runs both at every observation point and
  * compares them under the entry's schema; sampled:N does so at one point in N (the first, then
@@ -36,6 +38,20 @@ typedef enum {
     CETTA_CHECK_VERDICT_DISAGREE,
     CETTA_CHECK_VERDICT_UNCOVERED,
 } CettaCheckVerdict;
+
+/* An explicit pair answers through its first engine. AUTO in the
+ * comparison field means the caller selected a single engine. */
+typedef struct {
+    CettaProofEngine primary;
+    CettaProofEngine compare;
+} CettaProofEngines;
+
+const char *cetta_proof_engine_name(CettaProofEngine engine);
+bool cetta_proof_engine_parse(const char *text, CettaProofEngine *engine);
+CettaProofEngine cetta_proof_engine_default(CettaCheckRoute route);
+CettaProofEngines cetta_check_engines(CettaCheckRoute route);
+bool cetta_proof_select(CettaCheckRoute route, CettaProofEngine requested,
+                        CettaProofEngines *selection, FILE *err);
 
 /* Each entry's state: 0 while it runs as built, else 1 + the mode it runs in.  Set at start-up
  * and only read afterwards. */

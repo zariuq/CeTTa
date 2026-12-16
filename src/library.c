@@ -8870,7 +8870,7 @@ static bool cetta_library_petta_execute_listed_document_ids(
                 ctx, work_space, eval_arena, persistent_arena, registry,
                 atom_ids[index + 1]);
             cetta_petta_prepare_document_forms(
-                work_space->native.universe, atom_ids + index, 2);
+                work_space, work_space->native.universe, atom_ids + index, 2);
             /* A directive's answer list claims there are no further
              * answers, so it is observed with a completion tracker.  An
              * incomplete observation is a failure of the document, never a
@@ -9035,7 +9035,7 @@ static bool cetta_library_petta_execute_listed_document_ids(
                 atom_ids[block_index]);
         }
         cetta_petta_prepare_document_forms(
-            work_space->native.universe, atom_ids + index,
+            work_space, work_space->native.universe, atom_ids + index,
             block_end - index);
         PettaDeclarationBlock *block = NULL;
         if (ctx->petta_program) {

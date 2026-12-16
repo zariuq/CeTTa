@@ -23,20 +23,19 @@ class Case:
     theory: str = ""
     cycle: bool = False
     free: str = "LNil"
-    # Input sort, second result sort, and its normal form.
-    directional: tuple[str, str, str] | None = None
+    # A forbidden change of sort and its would-be normal form.
+    excluded: tuple[str, str, str] | None = None
 
 
 def check_endpoints(binary, declarations, case):
-    """Check both observations, including rejection at the wrong result sort."""
+    """Replay the legal paths and rule out the crossed endpoint."""
     from guest_derivations import display, execute, forms
 
-    source, target, additional = case.directional
+    source, target, additional = case.excluded
     before = declarations[-1]
     rules = "\n".join(declarations[:-1])
-    for sort, value in [(source, x) for x in case.outcomes] + [(target, additional)]:
-        endpoints = source if sort == source else f"(sorts {source} {sort})"
-        goal = f"(prove {endpoints} {before} ~>* {value})"
+    for value in case.outcomes:
+        goal = f"(prove {source} {before} ~>* {value})"
         witness, verdict = execute(binary, rules, goal, 100000)
         assert verdict.startswith("(proof proved "), (goal, verdict)
         [verified] = execute(binary, rules, goal[:-1] + " " + witness + ")", 100000)
@@ -48,6 +47,8 @@ def check_endpoints(binary, declarations, case):
     # finite paths above are independent of exhaustion of the edge set.
     if any(line.startswith("(equation ") for line in declarations):
         return
+    [crossed] = execute(binary, rules, f"(prove (sorts {source} {target}) {before} ~>* {additional})", 100000)
+    assert crossed.startswith("(proof refused "), crossed
     successors = execute(binary, rules, f"(successors {source} {before})", 100000)
     outgoing = execute(binary, rules, f"(outgoing {source} {before})", 100000)
     assert successors[-1].startswith("(successors complete "), successors
@@ -62,7 +63,7 @@ def check_endpoints(binary, declarations, case):
     typed = {canonical(value) for _, value, _ in forms("\n".join(successors[:-1]))}
     edges = [claim for _, claim in forms("\n".join(outgoing[:-1]))]
     assert typed and typed == {canonical(claim[4]) for claim in edges if display(claim[1]) == source}
-    assert {display(claim[1]) for claim in edges} == {source, f"(sorts {source} {target})"}
+    assert {display(claim[1]) for claim in edges} == {source}
     for claim in edges:
         [checked] = execute(binary, rules, display(claim), 100000)
         assert checked.startswith("(proof checked "), checked
@@ -79,6 +80,32 @@ def compile_case(case, library, destination):
     (compiled $rules $frames))'''
 
 
+def literal_results(binary, modules, work, root):
+    """Check the result sort even when no literal appears on the left."""
+    from check_authored_judgments import compile_theory
+    from guest_derivations import forms
+
+    petri = json.dumps(str(modules / "Petri.module"))
+    ambient = work / "ambient.tcalc"
+    library = json.dumps(str(root / "lib/tcalc_gslt_modal_maps.metta"))
+    script = work / "literal-results.metta"
+    script.write_text(f'''!(import! &self {library})
+(= (after-ab $value)
+   (gslt:observe-transform-modal declared
+     (at (stage {petri} "Petri") "Marking" ("MarkingBag" ("A") ("B")))
+     (box (is (point "Marking" $value))) LNil 15000))
+!(after-ab ("MarkingBag" ("C") ("D")))
+!(after-ab ("MarkingBag" ("A") ("D")))
+{compile_theory(modules / "AmbientComm.module", "", ambient)}
+''')
+    _, yes, no, compiled = forms(run(binary, script))
+    assert yes[:2] == ("modal", "yes") and no[:2] == ("modal", "no"), (yes, no)
+    assert compiled[0] == "compiled", compiled
+    [out] = [row for row in forms(ambient.read_text()) if row[:2] == ("rewrite", '"Out"')]
+    [reading] = out[2:]
+    assert reading[1] == '"Proc"' and reading[4][0] == '"APar"', reading
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -90,6 +117,7 @@ def main():
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     root = Path(__file__).resolve().parents[2]
+    literal_results(binary, modules, work, root)
     source = str(modules / "FullLambda.module")
     growth = str(root / "tests/tcalc/context_growth.module")
     petri = str(modules / "Petri.module")
@@ -116,7 +144,7 @@ def main():
                 '"PiNil", {"PiOut"(c,d)}}))')
     exchanged = {'("PiNu" (c. ("PiNu" (d. ("PiNu" (d_. ("PiOut" d c)))))))'}
     # A flattening operation can view the entire process as its sole
-    # member. Changing to the structural bag keeps the same binder labels.
+    # member. It must still return a process after communication.
     raw_exchange = ('"Proc"', '(HashBag "Proc")', f'((HashBag "Proc") {next(iter(exchanged))})')
     select = '{"Ready", "Choice"({"Mark", "Quiet"}), "Ready", "Stop"}'
     record = {'("Record" ((HashBag "Proc") ("Ready")) ((HashBag "Guard") ("Quiet")))'}
@@ -131,27 +159,27 @@ def main():
         Case(growth, term_sort, identity, 1, 3, {'("Ok")'}, theory="Initial"),
         Case(growth, term_sort, identity, 2, 3, {'("Ok")', '("Err")'}, theory="Extended"),
         Case(petri, marking_sort, '{"A", "B", "A"}', 2, 0, {'("MarkingBag" ("A") ("A") ("D"))'},
-             directional=('"Marking"', '(HashBag "Place")', '((HashBag "Place") ("A") ("A") ("D"))')),
+             excluded=('"Marking"', '(HashBag "Place")', '((HashBag "Place") ("A") ("A") ("D"))')),
         Case(petri, marking_sort, '{"A", "A"}', 2, 0, {'("MarkingBag" ("A") ("A"))'}),
-        Case(pi, proc_sort, exchange, 2, 4, exchanged, directional=raw_exchange),
+        Case(pi, proc_sort, exchange, 1, 4, exchanged, excluded=raw_exchange),
         Case(pi, proc_sort, '"PiNu"(^c."PiNu"(^d. {{"PiOut"(d,c)}, "PiNil", {"PiInp"(c, ^y."PiNil")}}))',
-             2, 4, {'("PiNu" (c. ("PiNu" (d. ("PiPar" ("PiInp" c (y. ("PiNil"))) ("PiOut" d c))))))'}),
+             1, 4, {'("PiNu" (c. ("PiNu" (d. ("PiPar" ("PiInp" c (y. ("PiNil"))) ("PiOut" d c))))))'}),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"("PDrop"({channel})), {zero})}}',
-             2, 3, send_result, directional=sent_bag),
+             1, 3, send_result, excluded=sent_bag),
         Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({{}}), {zero})}}',
-             2, 3, send_result, directional=sent_bag),
-        Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({send}), {zero})}}', 2, 3,
+             1, 3, send_result, excluded=sent_bag),
+        Case(rho, proc_sort, f'{{{receive}, "POutput"("NQuote"({send}), {zero})}}', 1, 3,
              {'("PPar" ("PInput" ("NQuote" ("PZero")) (x. ("POutput" x ("PZero")))) '
               '("POutput" ("NQuote" ("POutput" ("NQuote" ("PZero")) ("PZero"))) ("PZero")))'}),
-        Case(rho, name_sort, f'"NQuote"({{{receive}, {send}}})', 2, 3,
+        Case(rho, name_sort, f'"NQuote"({{{receive}, {send}}})', 1, 3,
              {'("NQuote" ("PPar" ("PInput" ("NQuote" ("PZero")) (x. ("POutput" x ("PZero")))) '
               '("POutput" ("NQuote" ("PZero")) ("PZero"))))'}),
-        Case(carriers, proc_sort, select, 1, 0, record, theory="Initial", directional=record_bag),
-        Case(carriers, proc_sort, select, 1, 0, record, theory="Extended", directional=record_bag),
+        Case(carriers, proc_sort, select, 1, 0, record, theory="Initial", excluded=record_bag),
+        Case(carriers, proc_sort, select, 1, 0, record, theory="Extended", excluded=record_bag),
         Case(carriers, proc_bag, select, 1, 0,
              {'((HashBag "Proc") ("Record" ((HashBag "Proc") ("Ready") ("Stop")) '
               '((HashBag "Guard") ("Quiet"))))'}, theory="Extended",
-             directional=('(HashBag "Proc")', '"Proc"',
+             excluded=('(HashBag "Proc")', '"Proc"',
                           '("Record" ((HashBag "Proc") ("Ready") ("Stop")) ((HashBag "Guard") ("Quiet")))')),
         Case(carriers, guard_sort, '{"Mark", "Quiet"}', 1, 0, {'("Mark")'}, theory="Extended"),
         Case(carriers, guard_bag, '{"Mark", "Quiet"}', 1, 0,
@@ -159,9 +187,9 @@ def main():
         Case(carriers, proc_sort, '{"Ready", "Choice"({"Mark", g})}', 1, 0,
              {'("Record" ((HashBag "Proc")) ((HashBag "Guard") ((Free "Guard") "g")))'},
              theory="Extended", free='(LCons ("g" (tbase "Guard")) LNil)',
-             directional=('"Proc"', '(HashBag "Proc")',
+             excluded=('"Proc"', '(HashBag "Proc")',
                           '((HashBag "Proc") ("Record" ((HashBag "Proc")) ((HashBag "Guard") ((Free "Guard") "g"))))')),
-        Case(carriers, proc_sort, exchange, 2, 6, exchanged, theory="PiExtended", directional=raw_exchange),
+        Case(carriers, proc_sort, exchange, 1, 5, exchanged, theory="PiExtended", excluded=raw_exchange),
     ]
     libraries = [root / "lib/tcalc_gslt.metta", root / "lib/tcalc_gslt_transform.metta"]
     script = [f'!(import! &self {json.dumps(str(library))})' for library in libraries]
@@ -186,9 +214,8 @@ def main():
         result = run(binary, "--lang", "tcalc", program).splitlines()
         outcomes = {line[len("(outcome "):-1] for line in result if line.startswith("(outcome ")}
         expected = case.outcomes
-        if case.directional:
+        if case.excluded:
             check_endpoints(binary, declarations, case)
-            expected = expected | {case.directional[2]}
         assert outcomes == expected, (i, result)
         assert "(finished true)" in result[-1] and f"(cycle {str(case.cycle).lower()})" in result[-1], (i, result)
     initial = (work / "case-4.tcalc").read_text().splitlines()
@@ -222,18 +249,16 @@ def main():
     pi_base = (work / "case-8.tcalc").read_text().splitlines()
     pi_extended = (work / f"case-{len(cases) - 1}.tcalc").read_text().splitlines()
     assert pi_base[-1] == pi_extended[-1]
-    # A new collection sort adds readings at the same ParCong site.
-    from guest_derivations import forms
+    # ParCong applies to raw bags at the new sort. The unrelated Join
+    # constructor was outside its lexical scope and stays inert.
+    def frames(lines):
+        assert not any(line.startswith('(rewrite "ParCong" ') for line in lines)
+        return {line for line in lines if line.startswith("(context ")}
 
-    def parcong(lines):
-        [row] = [r for r in forms("\n".join(lines)) if r[:2] == ("rewrite", '"ParCong"')]
-        return set(row[2:])
-
-    added = parcong(pi_extended) - parcong(pi_base)
-    assert len(added) == 2 and parcong(pi_base) < parcong(pi_extended)
-    assert {(p[2][0], p[4][0]) for p in added} == {
-        ('"Join"', ('HashBag', '"Guard"')), (('HashBag', '"Guard"'), '"Join"')}
-    assert all(line in pi_extended for line in pi_base if not line.startswith('(rewrite "ParCong" '))
+    assert frames(pi_base) < frames(pi_extended)
+    assert frames(pi_extended) - frames(pi_base) == {'(context (HashBag "Guard") each)'}
+    assert '(context "Join" each)' not in frames(pi_extended)
+    assert all(line in pi_extended for line in pi_base)
     print("Authored scoped rewrites, declared conversion and typed carrier extensions passed.")
 
 

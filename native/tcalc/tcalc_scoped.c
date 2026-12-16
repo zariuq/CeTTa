@@ -1,4 +1,5 @@
 #include "tcalc_scoped.h"
+#include "tcalc_formation.h"
 #include "tcalc_term_memo.h"
 #include "tcalc_binder.h"
 #include "tcalc_records.h"
@@ -23,6 +24,7 @@ typedef struct {
     bool normalizing;
     bool has_text;
     bool authored;
+    bool proof_operand;
     bool pattern;
     bool no_memory;
 } TermView;
@@ -93,7 +95,11 @@ static tr_term project_term(TermView *view, TcTerm term) {
         unsigned count = tc_length(terms, term);
         TcTerm head = count ? tc_item(terms, term, 0) : 0;
         if (!head || tc_kind(terms, head) != TC_BINDING) {
-            if (view->authored && head && tc_kind(terms, head) == TC_SYMBOL) {
+            /* A zero-argument solver symbol denotes an atom. Preserve
+             * the tuple for proof operands and scalar literals. Otherwise
+             * (1.5) would acquire the value 1.5 before formation. */
+            if (view->authored && head && tc_kind(terms, head) == TC_SYMBOL &&
+                (count > 1 || (!view->proof_operand && !tc_literal_class(terms, head)))) {
                 char *name = project_name(terms, head);
                 if (name) { answer = project_application(view, term, 1, name); free(name); }
             } else {
@@ -177,6 +183,15 @@ tr_term tc_scoped_project(TcTerms *terms, tr_ctx *context, TcTerm term,
     }
     TermView view = {.terms = terms, .context = context, .authored = true, .projected = projection->items};
     return project_term(&view, term);
+}
+
+tr_term tc_scoped_operand(TcTerms *terms, tr_ctx *context, TcTerm term) {
+    if (!terms || !context || !term || term >= terms->nodes ||
+        terms->node[term].kind == TC_RECYCLED_NODE) return TR_NONE;
+    TermView view = {.terms = terms, .context = context, .authored = true, .proof_operand = true};
+    tr_term result = project_term(&view, term);
+    free(view.reached.slots);
+    return result;
 }
 
 tr_term tc_scoped_template(TcTerms *terms, tr_ctx *context, TcTerm term) {

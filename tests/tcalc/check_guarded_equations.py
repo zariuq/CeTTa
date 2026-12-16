@@ -88,7 +88,11 @@ def main():
     assert any(f'Twice (parents {number} {number})' in line for line in trace), trace
     assert '(reverse "Disclose"' in claim and '"InspectA"' in claim, claim
     [(_, claim)], _ = checked_query("transition", '("Yield")', '("Hidden" ("A"))')
-    assert '(rewrite "Emit"' in claim and '(reverse "Disclose"' in claim and '"InspectA"' in claim, claim
+    # The step can end by reversing the equation directly or by
+    # symmetry of the forward derivation. Both cite the same inspection.
+    inverse = ('(reverse "Disclose"' in claim or
+               '(symmetry ("Hidden" ("A")) (forward "Disclose"' in claim)
+    assert '(rewrite "Emit"' in claim and inverse and '"InspectA"' in claim, claim
     [(first, source_claim), (second, target_claim)], trace = checked_query("scopedProof", '("Open")', '("Hidden" ("A"))')
     assert first != second and source_claim == target_claim, trace
     assert any(f'AcrossContexts (parents {first} {second})' in line for line in trace), trace

@@ -5,7 +5,7 @@
 (effect-result written)
 (rollback ())
 (store (real))
-(over-applied (got (+ 1 2)))
+(returned (got (+ 1 2)))
 (cells (pair 1 2))
 (bound-output done)
 (same-positive (box z))

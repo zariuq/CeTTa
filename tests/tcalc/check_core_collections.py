@@ -148,13 +148,13 @@ def roles(binary, work, kind):
     applied = (work / f"{kind}-by-sort.tcalc").read_text()
     structural_goal = f'((Hash{kind} "Item") ("Seed"))'
     endpoints = f'(sorts (Hash{kind} "Item") "Item")'
-    edge(binary, literal, structural_goal, True, endpoints)
+    edge(binary, literal, structural_goal, False, endpoints)
     edge(binary, applied, structural_goal, False, endpoints)
     edge(binary, literal, '("Group" ("Seed"))', True)
-    # The unqualified literal has the structural reading and both operations.
+    # Chosen supplies the expected result sort. Both marked operations fit.
     anonymous = outputs["open"].read_text()
     assert anonymous.count('(rewrite "Select"') == 1, anonymous
-    edge(binary, anonymous, structural_goal, True, endpoints)
+    edge(binary, anonymous, structural_goal, False, endpoints)
     for result in ("Group", "More"):
         edge(binary, anonymous, f'("{result}" ("Seed"))', True)
         program = outputs[result].read_text()
@@ -409,11 +409,12 @@ def repeated_visits(binary, work):
 
 
 def frame_choices(binary, work):
-    """The three heads give three frames and six changes of head."""
+    """Each literal update gives a frame for each head. Only a named rule can switch heads."""
     source = work / "mixed-collection.module"
     declarations, _ = (HERE / "collection_alternatives.module").read_text().split("      Select .", 1)
     source.write_text(declarations + '''      Leaf . |- Seed ~> Chosen;
       Context : if p ~> u then {p,...rest} ~> {u,...rest};
+      Change . |- "Group"({"Seed"}) ~> "More"({"Chosen"});
     }
   }
   theory Choices()
@@ -422,7 +423,12 @@ def frame_choices(binary, work):
     output = work / "mixed-collection.tcalc"
     assert driver(binary, work, "mixed", [compile_theory(source, "", output)]) == ['(compiled "" 2 3)']
     program = output.read_text()
-    assert program.count('(rewrite "Context"') == 1
+    assert '(rewrite "Context"' not in program
+    explicit = '(prove "Item" ("Group" ("Seed")) ~> ("More" ("Chosen"))'
+    proof, verdict = execute(binary, program, explicit + ")", 30000)
+    assert verdict.startswith("(proof proved ") and '(rewrite "Change"' in proof, proof
+    checked, = execute(binary, program, f"{explicit} {proof})", 30000)
+    assert checked.startswith("(proof checked "), checked
     heads = {'"Group"': '"Item"', '"More"': '"Item"', '(HashBag "Item")': '(HashBag "Item")'}
     for first, a in heads.items():
         for last, b in heads.items():
@@ -430,15 +436,161 @@ def frame_choices(binary, work):
             subject = f'({first} ("Cross") ("Seed") ("Seed"))'
             target = f'({last} ("Chosen") ("Cross") ("Seed"))'
             statement = f'(prove {sort} {subject} ~> {target}'
-            proof, verdict = execute(binary, program, statement + ")", 30000)
+            answer = execute(binary, program, statement + ")", 30000)
+            if first != last:
+                assert len(answer) == 1 and answer[0].startswith("(proof refused "), (statement, answer)
+                continue
+            proof, verdict = answer
             assert verdict.startswith("(proof proved "), (statement, verdict)
             assert '(rewrite "Leaf"' in proof, proof
-            assert ('(rewrite "Context"' in proof) == (first != last), proof
+            assert '(rewrite "Context"' not in proof, proof
             checked, = execute(binary, program, f"{statement} {proof})", 30000)
             assert checked.startswith("(proof checked "), checked
             altered = statement.replace(target, f'({last} ("Chosen") ("Cross"))')
             wrong, = execute(binary, program, f"{altered} {proof})", 30000)
             assert wrong.startswith("(proof invalid-witness "), wrong
+
+
+def declaration_scope(binary, work):
+    """Later constructors cannot take over an earlier literal."""
+    # The second branch also introduces a rule. Each arm keeps its own
+    # notation even when a join places its other arm first.
+    text = '''Module Scoped {
+ Theory Base() {
+   Types { P; D; }
+   Terms {
+     A . |- "a" : P;
+     B . |- "b" : P;
+     C . |- "c" : P;
+   }
+ }
+ Theory Left(b:Base) {
+   b
+   Terms { Par . xs:HashBag(P) |- "{" xs sep("|") "}" : P ![bare]; }
+   Rewrites { Comm . r:HashBag(P) |- {"A"(), "B"(), ...r} ~> {"C"(), ...r}; }
+ }
+ Theory Right(b:Base) {
+   b
+   Terms { Store . xs:HashBag(P) |- "store" xs : D ![bare]; }
+   Rewrites { Read . r:HashBag(P) |- {"A"(), "B"(), ...r} ~> {"A"(), ...r}; }
+ }
+ Theory LR() { let b = Base() in (Left(b) \\/ Right(b)) }
+ Theory RL() { let b = Base() in (Right(b) \\/ Left(b)) }
+ Theory Added() { Left(Base()) Terms { Store . xs:HashBag(P) |- "store" xs : D ![bare]; } }
+ Theory Local() {
+   Base()
+   Terms {
+     Par . xs:HashBag(P) |- "{" xs sep("|") "}" : P ![bare];
+     Store . xs:HashBag(P) |- "store" xs : D;
+   }
+   Rewrites { Comm . r:HashBag(P) |- {"A"(), "B"(), ...r} ~> {"C"(), ...r}; }
+ }
+ theory LR()
+}'''
+    queries = []
+    outputs = {}
+    for mode in ("marked", "implicit"):
+        program = text if mode == "marked" else text.replace(" ![bare]", "").replace(" : D;", " : P;")
+        source = work / f"Scope-{mode}.module"
+        source.write_text(program)
+        for theory in ("LR", "RL", "Added"):
+            out = work / f"Scope-{mode}-{theory}.tcalc"
+            outputs[mode, theory] = out
+            queries.append(compile_theory(source, theory, out))
+    results = driver(binary, work, "scope-join", queries)
+    assert len(results) == len(queries) and all(r.startswith("(compiled ") for r in results), results
+    local = work / "Scope-Local.tcalc"
+    outputs["marked", "Local"] = local
+    collisions = work / "Scope-conflict.module"
+    collisions.write_text(text.replace(" ![bare]", ""))
+    ambiguous = work / "Scope-ambiguous.tcalc"
+    success, conflict = driver(binary, work, "scope-local", [
+        compile_theory(work / "Scope-marked.module", "Local", local),
+        compile_theory(collisions, "Local", ambiguous),
+    ])
+    assert success.startswith("(compiled "), success
+    assert "ambiguous collection literal" in conflict and all(f'"{name}"' in conflict for name in
+                                                              ("Comm", "Store", "Par")), conflict
+    for (mode, theory), out in outputs.items():
+        pg = out.read_text()
+        for head, sort in (("Par", "P"), ("Store", "P" if mode == "implicit" else "D")):
+            def operand(members):
+                if f'(congruence "{head}" 0 (HashBag "P"))' in pg:
+                    members = f'((HashBag "P") {members})'
+                return f'("{head}" {members})'
+
+            original = operand('("A") ("B")')
+            for dest in ("C", "A"):
+                target = operand(f'("{dest}")')
+                for term in (original, target):
+                    value, _ = execute(binary, pg, f'(canonical "{sort}" {term})', 30000)
+                    assert value.startswith("(canonical-value "), (term, value)
+                question = f'(prove "{sort}" {original} ~> {target})'
+                rows = execute(binary, pg, question, 30000)
+                if (head == "Par" and dest == "C") or (head == "Store" and theory in ("LR", "RL") and dest == "A"):
+                    proof, result = rows
+                    assert result.startswith("(proof proved "), rows
+                    [checked] = execute(binary, pg, question[:-1] + " " + proof + ")", 30000)
+                    assert checked.startswith("(proof checked "), checked
+                else:
+                    assert len(rows) == 1 and rows[-1].startswith("(proof refused "), (mode, theory, question, rows)
+
+
+def typed_arguments(binary, work):
+    """Sort-directed reading at a field, under a binder and in a judgment."""
+    fixtures = HERE / "modules/gslt"
+    positions = fixtures / "TypedCollectionArguments.module"
+    declarations = positions.read_text()
+    store = '      Store . xs:HashBag(P) |- "store" xs : D;'
+    assert declarations.count(store) == 1
+    other = store.replace("Store", "Other")
+    with_choice = work / "ExtraStore.module"
+    with_choice.write_text(declarations.replace(store, store + "\n" + other))
+    with_mark = work / "MarkedStore.module"
+    with_mark.write_text(declarations.replace(store, store + "\n" + other.replace("D;", "D ![bare];")))
+    calls = [(src, work / (src.stem + ".tcalc")) for src in (
+        positions, with_choice, with_mark, fixtures / "ScopedCollectionJudgments.module")]
+    results = driver(binary, work, "typed-positions",
+                     [compile_theory(src, "", path) for src, path in calls])
+    assert len(results) == 4, results
+    assert results[1] == '(gslt:refused "ambiguous collection literal" ("D" (LCons "Store" (LCons "Other" LNil))))', results
+    for index, owner in ((0, "Store"), (2, "Other")):
+        assert results[index].startswith('(compiled "" 8 0)'), results
+        program = calls[index][1].read_text()
+        # A step condition has exactly the same signature as the corresponding inference.
+        arg = f'("{owner}" ("B") ("A"))'
+        [ask] = [row for row in program.splitlines() if row.startswith('(rewrite "Ask" ')]
+        assert ask.count('(at ') == 1 and f'(relation "stored" (sorts "D") {arg})' in ask, ask
+        for sort, left, right in (
+            ('"D"', arg, '("DoneD")'),
+            ('"P"', '("Par" ("A") ("B"))', '("DoneP")'),
+            ('"P"', f'("Check" {arg})', '("DoneP")'),
+            ('"P"', f'("Under" (x. ("{owner}" ("A") x)))', '("DoneP")'),
+            ('"P"', '("Raw" ((HashBag "P") ("A") ("B")))', '("DoneP")'),
+            ('"P"', f'("Par" ("A") ("Check" ("{owner}" ("B"))))', '("Par" ("B"))'),
+            ('(sorts "D" "P")', '("DoneD")', '("DoneP")'),
+        ):
+            goal = f"(prove {sort} {left} ~> {right}"
+            proof, verdict = execute(binary, program, goal + ")", 30000)
+            assert verdict.startswith("(proof proved "), (goal, verdict)
+            [checked] = execute(binary, program, f"(check-proof {goal} {proof}))", 30000)
+            assert checked.startswith("(proof checked "), (goal, checked)
+        [denied] = execute(binary, program, '(prove "D" ("Store" ("A")) ~> ("DoneD"))', 30000)
+        assert denied.startswith("(proof refused "), denied
+
+    assert results[3].startswith('(compiled "" 3 0)'), results
+    clauses = calls[3][1].read_text()
+    for name in ("early", "later"):
+        for head in ("Par", "Save"):
+            query = f'(derive {name} ("{head}" ("A")))'
+            trace = execute(binary, clauses, query, 30000)
+            if name == "early" and head == "Save":
+                assert trace == ["(queried early refused)"], trace
+                continue
+            assert trace[-1] == f"(queried {name} answered)", trace
+            [proof] = [line for line in trace if line.startswith("(derivation ")]
+            [checked] = execute(binary, clauses, f"(read-judgment {proof})", 30000)
+            assert checked.startswith("(judgment-proof checked "), (query, checked)
 
 
 def main():
@@ -453,6 +605,8 @@ def main():
         single(binary, work, kind)
         roles(binary, work, kind)
         laws(binary, work, kind)
+    declaration_scope(binary, work)
+    typed_arguments(binary, work)
     relation_fields(binary, work)
     repeated_visits(binary, work)
     frame_choices(binary, work)

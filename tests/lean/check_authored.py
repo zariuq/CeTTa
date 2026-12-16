@@ -313,7 +313,7 @@ def check_corpus(reader, archive, args):
     if times:
         print("Finished wall seconds per process, median", statistics.median(times), "max", max(times))
     if args.tutorials:
-        require(len(seen) == 141 and outcomes["good", "accepted"] == 94, outcomes)
+        require(outcomes.total() == 141 and outcomes["good", "accepted"] == 94, outcomes)
     require(not failed, failed)
 
 

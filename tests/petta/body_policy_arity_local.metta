@@ -32,15 +32,14 @@
 (= (both $n) (+ $n 1))
 !(same-arity-held (collapse (both 1)))
 
-; An equation of fewer arguments than the call, whose body applies a function
-; to fewer arguments than it takes, is that function over the rest.  A
-; nullary Atom declaration does not hold the unary body, so it still is.
+; A nullary Atom declaration does not hold a unary body. Each unary
+; equation returns a partial that can be applied to the second argument.
 (= (add2 $x $y) (+ $x $y))
 (= (plain-pick $k) (add2 $k))
-!(extension-plain (collapse (plain-pick 1 5)))
+!(extension-plain (collapse ((plain-pick 1) 5)))
 (: pick (-> Atom))
 (= (pick $k) (add2 $k))
-!(extension-runs (collapse (pick 1 5)))
+!(extension-runs (collapse ((pick 1) 5)))
 
 ; A schematic subject remains an atom that match can see. It cannot supply
 ; an Atom demand or produce an extra branch for a different named function.

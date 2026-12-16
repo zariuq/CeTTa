@@ -1,5 +1,8 @@
 (cesta-export/1 (header CETTA_CHECKED_ROUTES_GENERATED_H) (profile c11)
  (table-enum "../lib/checked_routes.data" Routes (enum CettaCheckRoute) (prefix CETTA_CHECK_) (id id) (name code) (count CETTA_CHECK_ROUTE_COUNT))
+ (table-enum "../lib/checked_routes.data" Engines (enum CettaProofEngine) (prefix CETTA_ENGINE_) (id id) (name code) (count CETTA_ENGINE_COUNT))
+ (table-rows "../lib/checked_routes.data" Engines (macro CETTA_PROOF_ENGINE_ROWS) (columns code spelling))
+ (table-rows "../lib/checked_routes.data" Kernels (macro CETTA_PROOF_KERNEL_ROWS) (columns route preferred))
  (table-enum "../lib/checked_routes.data" Modes (enum CettaCheckMode) (prefix CETTA_CHECK_MODE_) (id id) (name code) (count CETTA_CHECK_MODE_COUNT))
  (table-enum "../lib/checked_routes.data" Points (enum CettaCheckPoint) (prefix CETTA_CHECK_POINT_) (id id) (name code) (count CETTA_CHECK_POINT_COUNT))
  (table-enum "../lib/checked_routes.data" Causes (enum CettaCheckCause) (prefix CETTA_CHECK_CAUSE_) (id id) (name code) (count CETTA_CHECK_CAUSE_COUNT))

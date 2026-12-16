@@ -1,0 +1,41 @@
+Module CollectionConditions {
+  Theory Rules() {
+    Types { T; G; H; V; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Start . |- "start" : T;
+      Done . |- "done" : T;
+      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : G;
+      Set . xs:HashSet(T) |- "#{" xs sep(",") "}" : H;
+      Seq . xs:Vec(T) |- "[" xs sep(",") "]" : V;
+      Take . x:T |- "take" x : T;
+      Flip . x:T |- "flip" x : T;
+      Insert . x:T |- "insert" x : T;
+      Cons . x:T |- "cons" x : T;
+      Snoc . x:T |- "snoc" x : T;
+      Alias . x:T |- "alias" x : T;
+    }
+    Judgments { good(G); fine(H); ordered(V); via(T); existsGood(); }
+    Inferences {
+      AB . |- good("Bag"({"A"(), "B"()}));
+      Single . |- fine("Set"(#{"A"()}));
+      Row . |- ordered("Seq"(["A"(), "B"()]));
+      Via . x:T | good("Bag"({"B"(), x})) |- via(x);
+      Exists . x:T | via(x) |- existsGood();
+    }
+    Rewrites {
+      StartRule . | existsGood() |- "Start"() ~> "Done"();
+      Forward . x:T | good("Bag"({x, "B"()})) |- "Take"(x) ~> "Done"();
+      Reversed . x:T | good("Bag"({"B"(), x})) |- "Flip"(x) ~> "Done"();
+      Repeat . x:T | fine("Set"(#{x, "A"()})) |- "Insert"(x) ~> "Done"();
+      RowOK . x:T | ordered("Seq"([x, "B"()])) |- "Cons"(x) ~> "Done"();
+      RowRev . x:T | ordered("Seq"(["B"(), x])) |- "Snoc"(x) ~> "Done"();
+    }
+  }
+  Theory Open() {
+    Rules()
+    Equations { E1 . x:T | good("Bag"({"B"(), x})) |- "Alias"(x) = "Done"(); }
+  }
+  theory Open()
+}

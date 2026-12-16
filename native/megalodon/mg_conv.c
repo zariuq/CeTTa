@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_core.h"
+#include "mg_program.h"
 #include "mg_comparison_view_v1.h"
 #include "mg_compiled_kernel.h"
 #include "mg_binder_kernel.h"
@@ -1307,6 +1308,8 @@ static MgTm *tmlist_nth(MgTmList *l, uint32_t i) {
     return l ? l->head : NULL;
 }
 
+#include "mg_prove.inc"
+
 static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
     MgCheck *c = run->c;
     const LazySlot *hit = lazy_get(&run->memo, pf, ctx);
@@ -1328,7 +1331,10 @@ static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
     memset(&w, 0, sizeof(w));
     uint64_t parents[2] = {0, 0};
     uint32_t nparents = 0;
-    switch (pf->tag) {
+    if (c->procedure && !run->recorder && pf->tag && pf->tag <= MG_PF_TPLAM) {
+        ProofQuestion goal = {run, pf, 0, NULL};
+        r = proof_answer(&goal, ctx, c->procedure->answers[MI_PF+pf->tag-1]);
+    } else switch (pf->tag) {
     case MG_PF_GPA:
         lazy_refuse(c, "automation placeholder is not a proof");
         break;

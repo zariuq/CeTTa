@@ -5963,9 +5963,8 @@ bool petta_semantics_closure_remaining(const Atom *atom,
                                        CettaExprLen *remaining) {
     Atom *base = NULL;
     Atom *bound = NULL;
-    if (!petta_semantics_partial_view(atom, &base, &bound) ||
-        !petta_semantics_lambda_body(base, NULL))
-        return false;
+    if (!petta_semantics_partial_view(atom, &base, &bound))
+        return petta_semantics_lambda_arity(atom, remaining);
     CettaExprLen parameters = 0u;
     if (!petta_semantics_lambda_arity(base, &parameters))
         return false;
@@ -6088,6 +6087,13 @@ Atom *petta_semantics_partial_value_with_evidence(
 
 Atom *petta_semantics_partial_evidence(const Atom *partial) {
     return atom_petta_partial_evidence(partial);
+}
+
+Atom *petta_semantics_result_arrow(const Atom *value) {
+    Atom *evidence = atom_petta_partial_evidence(value);
+    return evidence && evidence->kind == ATOM_EXPR && evidence->expr.len >= 2u &&
+           atom_is_symbol_id(evidence->expr.elems[0], g_builtin_syms.arrow)
+        ? evidence : NULL;
 }
 
 static bool petta_semantics_carries_partial_evidence_at(

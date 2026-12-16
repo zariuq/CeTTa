@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#if defined(CettaCheckRoute) || defined(CettaCheckMode) || defined(CettaCheckPoint) || defined(CettaCheckCause) || defined(CettaCheckSchema) || defined(CETTA_CHECK_MODE_ROWS) || defined(CETTA_CHECK_CAUSE_ROWS) || defined(CETTA_CHECK_SCHEMA_ROWS) || defined(CETTA_CHECK_SCHEMA_CAUSE_ROWS) || defined(CETTA_CHECK_ROUTE_ROWS) || defined(CETTA_CHECK_POINT_ROWS)
+#if defined(CettaCheckRoute) || defined(CettaProofEngine) || defined(CETTA_PROOF_ENGINE_ROWS) || defined(CETTA_PROOF_KERNEL_ROWS) || defined(CettaCheckMode) || defined(CettaCheckPoint) || defined(CettaCheckCause) || defined(CettaCheckSchema) || defined(CETTA_CHECK_MODE_ROWS) || defined(CETTA_CHECK_CAUSE_ROWS) || defined(CETTA_CHECK_SCHEMA_ROWS) || defined(CETTA_CHECK_SCHEMA_CAUSE_ROWS) || defined(CETTA_CHECK_ROUTE_ROWS) || defined(CETTA_CHECK_POINT_ROWS)
 #error an exported name is defined as a preprocessor macro
 #endif
 typedef enum {
@@ -13,8 +13,29 @@ typedef enum {
     CETTA_CHECK_KERNEL_MM0 = 2,
     CETTA_CHECK_KERNEL_HOL = 3,
     CETTA_CHECK_KERNEL_MG = 4,
-    CETTA_CHECK_ROUTE_COUNT = 5
+    CETTA_CHECK_KERNEL_LEAN = 5,
+    CETTA_CHECK_ROUTE_COUNT = 6
 } CettaCheckRoute;
+
+typedef enum {
+    CETTA_ENGINE_AUTO = 0,
+    CETTA_ENGINE_NATIVE = 1,
+    CETTA_ENGINE_METTA = 2,
+    CETTA_ENGINE_DERIVED = 3,
+    CETTA_ENGINE_COUNT = 4
+} CettaProofEngine;
+
+#define CETTA_PROOF_ENGINE_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(AUTO, "auto") \
+    cesta_table_apply_0(NATIVE, "native") \
+    cesta_table_apply_0(METTA, "metta") \
+    cesta_table_apply_0(DERIVED, "derived")
+
+#define CETTA_PROOF_KERNEL_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(KERNEL_MM0, NATIVE) \
+    cesta_table_apply_0(KERNEL_HOL, NATIVE) \
+    cesta_table_apply_0(KERNEL_MG, NATIVE) \
+    cesta_table_apply_0(KERNEL_LEAN, NATIVE)
 
 typedef enum {
     CETTA_CHECK_MODE_FAST = 0,
@@ -41,7 +62,8 @@ typedef enum {
     CETTA_CHECK_POINT_KERNEL_MG_THEOREM = 13,
     CETTA_CHECK_POINT_KERNEL_MG_ITEM = 14,
     CETTA_CHECK_POINT_KERNEL_MG_KNOWN = 15,
-    CETTA_CHECK_POINT_COUNT = 16
+    CETTA_CHECK_POINT_KERNEL_LEAN_DECL = 16,
+    CETTA_CHECK_POINT_COUNT = 17
 } CettaCheckPoint;
 
 typedef enum {
@@ -57,7 +79,8 @@ typedef enum {
     CETTA_CHECK_SCHEMA_MM0_THEORY = 2,
     CETTA_CHECK_SCHEMA_HOL_RESULT = 3,
     CETTA_CHECK_SCHEMA_MG_ACCEPTANCE = 4,
-    CETTA_CHECK_SCHEMA_COUNT = 5
+    CETTA_CHECK_SCHEMA_LEAN_HISTORY = 5,
+    CETTA_CHECK_SCHEMA_COUNT = 6
 } CettaCheckSchema;
 
 #define CETTA_CHECK_MODE_ROWS(cesta_table_apply_0) \
@@ -76,7 +99,8 @@ typedef enum {
     cesta_table_apply_0(SUCCESSOR_STATE, "successor-state") \
     cesta_table_apply_0(MM0_THEORY, "mm0-theory") \
     cesta_table_apply_0(HOL_RESULT, "hol-result") \
-    cesta_table_apply_0(MG_ACCEPTANCE, "mg-acceptance")
+    cesta_table_apply_0(MG_ACCEPTANCE, "mg-acceptance") \
+    cesta_table_apply_0(LEAN_HISTORY, "lean-history")
 
 #define CETTA_CHECK_SCHEMA_CAUSE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(TRANSFORM_DECISION, RESOURCE) \
@@ -85,14 +109,16 @@ typedef enum {
     cesta_table_apply_0(MM0_THEORY, HOLES) \
     cesta_table_apply_0(HOL_RESULT, RESOURCE) \
     cesta_table_apply_0(HOL_RESULT, FAULT_INJECTION) \
-    cesta_table_apply_0(MG_ACCEPTANCE, RESOURCE)
+    cesta_table_apply_0(MG_ACCEPTANCE, RESOURCE) \
+    cesta_table_apply_0(LEAN_HISTORY, RESOURCE)
 
 #define CETTA_CHECK_ROUTE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(TRANSFORM_TCALC, "transform.tcalc", TRANSFORM_DECISION, fast, 1, 0, 1, 0, error) \
     cesta_table_apply_0(TCALC_SHORTCUTS, "tcalc.shortcuts", SUCCESSOR_STATE, fast, 1, 1, 1, 1, flag) \
     cesta_table_apply_0(KERNEL_MM0, "kernel.mm0", MM0_THEORY, reference, 1, 1, 1, 0, abort) \
     cesta_table_apply_0(KERNEL_HOL, "kernel.hol", HOL_RESULT, reference, 1, 1, 1, 0, abort) \
-    cesta_table_apply_0(KERNEL_MG, "kernel.mg", MG_ACCEPTANCE, reference, 1, 1, 1, 0, error)
+    cesta_table_apply_0(KERNEL_MG, "kernel.mg", MG_ACCEPTANCE, reference, 1, 1, 1, 0, error) \
+    cesta_table_apply_0(KERNEL_LEAN, "kernel.lean", LEAN_HISTORY, fast, 1, 1, 1, 0, error)
 
 #define CETTA_CHECK_POINT_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(TRANSFORM_TCALC_ADMISSION, TRANSFORM_TCALC, "admission") \
@@ -110,7 +136,8 @@ typedef enum {
     cesta_table_apply_0(KERNEL_HOL_ENVIRONMENT, KERNEL_HOL, "environment") \
     cesta_table_apply_0(KERNEL_MG_THEOREM, KERNEL_MG, "theorem") \
     cesta_table_apply_0(KERNEL_MG_ITEM, KERNEL_MG, "item") \
-    cesta_table_apply_0(KERNEL_MG_KNOWN, KERNEL_MG, "known")
+    cesta_table_apply_0(KERNEL_MG_KNOWN, KERNEL_MG, "known") \
+    cesta_table_apply_0(KERNEL_LEAN_DECL, KERNEL_LEAN, "declaration")
 
 
 #endif

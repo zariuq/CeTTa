@@ -11,6 +11,100 @@ from check_contextual_gslt import run
 from check_declared_equations import write_goal
 
 
+def check_listing_formation(binary):
+    """Only a formed state can have a complete empty set of successors."""
+    from guest_derivations import execute
+    plain = '''(step one)
+(native-binder lam)
+(result-sort "Zero" "Nat")
+(result-sort "One" "Nat")
+(telescope "Mk" (Pi "Nat" (n. (result ("Tag" n)))))
+'''
+    conditional = '''(mode ok (in $n) (sorts "Nat"))
+(infer ZeroOnly --- (ok ("Zero")))
+(rewrite Next (at "Nat" ("Zero") ~> ("One") (when (relation "ok" (sorts "Nat") ("Zero")))))
+'''
+    for program in (plain, plain + conditional):
+        for op in ("successors", "outgoing", "derivations", "reachable"):
+            def listing(index, work):
+                query = f'({op} ("Tag" ("Zero")) ("Mk" ("{index}")))'
+                return execute(binary, program, query, work)
+
+            [wrong] = listing("One", 15000)
+            assert wrong.startswith(f"({op} refused "), (op, wrong)
+            [limited] = listing("Zero", 1)
+            assert limited.startswith(f"({op} unfinished "), (op, limited)
+            *rows, status = listing("Zero", 15000)
+            assert status.startswith(f"({op} complete "), (op, status)
+            assert len(rows) == int(op == "reachable"), (op, rows)
+
+
+def check_receipt_arity(binary):
+    """A received proof must use the input and output counts of its judgment."""
+    from guest_derivations import execute
+    program = '''(step one)
+(native-binder lam)
+(result-sort "Zero" "Nat")
+(mode mark (in $n) (out $v) (sorts "Nat" "Nat"))
+(infer Mark --- (mark ("Zero") ("Zero")))
+'''
+    answers = execute(binary, program, '(derive mark ("Zero"))', 10000)
+    [receipt] = [row for row in answers if row.startswith("(derivation ")]
+
+    def replay(proof):
+        return execute(binary, program, f"(read-judgment {proof})", 10000)
+
+    [accepted] = replay(receipt)
+    assert accepted.startswith("(judgment-proof checked "), accepted
+    port = '(arguments ("Zero"))'
+    prefix, middle, suffix = receipt.split(port)
+    extra = '(arguments ("Zero") ("Zero"))'
+    for given, returned in ((port, extra), (extra, port)):
+        assert replay(prefix + given + middle + returned + suffix) == ["(judgment-proof invalid)"]
+
+
+def check_declaration_domains(binary, work, library):
+    """Check all declared indices even in the absence of an application."""
+    base = Path(__file__).with_name("calculator") / "fixtures" / "inductives_with_sort_params.module"
+    original = base.read_text()
+    variants = [
+        ("ordered", "MkT (n : Nat) : TagV n", "MkT (n : Nat, t : TagV n) : TagV (Succ n)", None),
+        ("field", "MkT (n : Nat)", "MkT (n : Nat, t : TagV (Succ n))", None),
+        ("shadow", "MkP[X] . x:X |- \"mkp\" x", "MkP[X] . X:X |- \"mkp\" X", None),
+        ("different", "MkT (n : Nat) : TagV n", "MkT (n : Nat) : Nat", '("MkT" "TagV"'),
+        ("omitted", " : TagV n;", " : TagV;", '("MkT" "TagV"'),
+        ("extra", " : TagV n;", " : TagV n n;", '("MkT" "TagV"'),
+        ("wrong-sort", " : TagV n;", " : TagV Nat;", '(lbl term "MkT")'),
+        ("unknown", " : TagV n;", " : TagV (Unknown n);", '(lbl term "MkT")'),
+        ("field-order", "MkT (n : Nat)", "MkT (t : TagV n, n : Nat)", '(lbl term "MkT")'),
+        ("bad-field", "MkT (n : Nat)", "MkT (n : Nat, t : TagV Nat)", '(lbl term "MkT")'),
+        ("bad-domain", "MkT (n : Nat)", "MkT (n : Nat, t : BoxP Zero)", '(lbl term "MkT")'),
+        ("repeated", "Zero () : Nat;", "Zero () : Nat; Zero () : Nat;", '"Zero"'),
+        ("unused", "    Rewrites {", "    Judgments { missing[n : Nat, t : TagV]; }\n    Rewrites {",
+         '(lbl judgment "missing")'),
+    ]
+    driver = work / "declaration-domains.metta"
+    lines = [f'!(import! &self {json.dumps(str(library))})']
+    for name, old, new, _ in variants:
+        assert original.count(old) == 1, (name, old)
+        path = work / f"declaration-{name}.module"
+        path.write_text(original.replace(old, new))
+        lines.append(compile_theory(path, "", path.with_suffix(".tcalc")))
+    driver.write_text("\n".join(lines) + "\n")
+    output = run(binary, driver).splitlines()
+    assert output[0] == "true", output
+    for (name, _, _, fault), line in zip(variants, output[1:], strict=True):
+        if fault is None:
+            assert line == '(compiled "" 2 0)', (name, line)
+            text = (work / f"declaration-{name}.tcalc").read_text()
+            if name == "ordered":
+                assert '(result ("TagV_" ("Succ" n)))' in text
+            if name == "shadow":
+                assert '(X_. (Pi X_ (X. (result ("BoxP" X_))))' in text
+        else:
+            assert line.startswith("(gslt:refused ") and fault in line, (name, line)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -18,9 +112,12 @@ def main():
     parser.add_argument("--gslt-source", type=Path, help="directory containing the GSLT module and examples libraries")
     options = parser.parse_args()
     binary = options.cetta.resolve(strict=True)
+    check_listing_formation(binary)
+    check_receipt_arity(binary)
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transform.metta"
+    check_declaration_domains(binary, work, library)
     module = Path(__file__).with_name("indexed_formation.module").resolve(strict=True)
     compiler = work / "compile-indexed.metta"
     theories = {name: work / f"{name}.tcalc"

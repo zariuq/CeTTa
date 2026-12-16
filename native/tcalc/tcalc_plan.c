@@ -163,20 +163,23 @@ static inline TcTerm probe_key(const ProgramView *v, uint32_t probe, uint32_t l)
 
 /* ---- Locals -------------------------------------------------------------------- */
 
-/* Whether every local of `term` is marked in `read` (or, with `mark`, marks
- * them); false for a local beyond the rule's. */
-static bool locals_in(const TcTerms *t, TcTerm term, bool *read, uint32_t locals, bool mark) {
+/* Check or mark all rule locals, or the unknowns that remain after a match. */
+static bool slots_in(const TcTerms *t, TcTerm term, TcKind kind, bool *read, uint32_t locals, bool mark) {
     TcNode n = term_node(t, term);
     if (n.ground) return true;
-    if (n.kind == TC_LOCAL) {
+    if (n.kind == kind) {
         if ((uint64_t)n.value >= locals) return false;
         if (mark) read[n.value] = true;
         return read[n.value];
     }
     if (n.kind != TC_EXPRESSION) return false;
     for (uint32_t i = 0; i < n.length; i++)
-        if (!locals_in(t, term_item(t, n.start + i), read, locals, mark)) return false;
+        if (!slots_in(t, term_item(t, n.start + i), kind, read, locals, mark)) return false;
     return true;
+}
+
+static bool locals_in(const TcTerms *t, TcTerm term, bool *read, uint32_t locals, bool mark) {
+    return slots_in(t, term, TC_LOCAL, read, locals, mark);
 }
 
 /* Whether every local of `term` that some pattern binds (`bound_by`) is

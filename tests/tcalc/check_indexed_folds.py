@@ -59,6 +59,34 @@ def check_methods(binary, work, fixtures, opening, imports, notation, vector):
     verify(program.read_text())
 
 
+def check_map_notation(binary, work, library, fixture, imports, application, delay, programs):
+    # The stage, the two sides of the interpretation, and the standalone
+    # compiler must use exactly the same declared notation.
+    driver = work / "maps-with-notation.metta"
+    module = json.dumps(str(library.with_name("tcalc_gslt_stage_search.metta")))
+    commands = [f'!(import! &self {module})']
+    for name in programs:
+        notation = delay if name == "Notation" else application
+        entry = f'(using "{name}" {notation})'
+        commands.append(f'''!(let* (($entry {entry})
+                 ((Ok (StageProgram $_ $_ $p)) (gslt:compile-probe-stage (stage {fixture} $entry) {imports}))
+                 ((TheoryMapWitnesses (MapSource $_ $first $_ $_ $_) $last $_ $_)
+                  (gslt:check-transform-map ({fixture} $entry) ({fixture} $entry) {imports}
+                     (interpret (sorts) (operators) (judgments)) "budget=26000")))
+            (same "{name}" (== $p $first) (== $first $last)
+              (fs:write {json.dumps(str(work / (name + "-stage.tcalc")))} $p)))''')
+    commands.append(f'''!(gslt:compile-probe-stage
+       (stage {fixture} (using "Notation" ((definition "Delay" ("t") "^x.missing")))) {imports})''')
+    driver.write_text("\n".join(commands) + "\n")
+    loaded, *matches, changed = run(binary, driver).splitlines()
+    assert loaded == "true" and len(matches) == len(programs)
+    for (name, original), answer in zip(programs.items(), matches, strict=True):
+        assert answer.startswith(f'(same "{name}" true true '), answer
+        assert original.read_bytes() == (work / (name + "-stage.tcalc")).read_bytes(), name
+    assert changed.startswith('(gslt:refused "a notation name needs a formal"'), changed
+    print("Three indexed stages and both sides of their maps match standalone compilation.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -102,6 +130,7 @@ def main():
     assert observed[6].startswith('(gslt:refused ') and '"WrongAllFoldBody"' in observed[6], observed
     assert observed[7].startswith('(gslt:refused "a join of declarations that collide"'), observed
 
+    check_map_notation(binary, work, library, fixture, imports, application, delay, programs)
     search, vector, syntax = (programs[name].read_text() for name in programs)
     check_methods(binary, work, fixtures, code[0], imports, application, vector)
     for program in (search, vector):

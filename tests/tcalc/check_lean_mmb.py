@@ -103,7 +103,8 @@ def change_last_rule(data):
     return bytes(altered), last[0] + 1
 
 
-def check_cetta(binary, mode, proof, spec, work, expected, declarations=2, *, claims=None):
+def check_cetta(binary, mode, proof, spec, work, expected, declarations=2, *, claims=None,
+                inventory=(10, 45, 82)):
     quote = lambda p: json.dumps(str(p), ensure_ascii=False)
     program = ('!(import! &self mm0kernel)\n'
                f'!(mm0:check-mmb {quote(proof)} {quote(spec)})')
@@ -115,7 +116,8 @@ def check_cetta(binary, mode, proof, spec, work, expected, declarations=2, *, cl
     if expected:
         if claims is None:
             claims = 2 * declarations
-        if lines[1] != f"(mm0:verified 10 45 {82 + claims})":
+        sorts, terms, axioms = inventory
+        if lines[1] != f"(mm0:verified {sorts} {terms} {axioms + claims})":
             raise RuntimeError(f"CeTTa {mode}: {lines[1]}")
     elif not lines[1].startswith('(mm0:refused "REFUSED"'):
         raise RuntimeError(f"CeTTa {mode} did not reject the changed proof: {lines[1]}")
@@ -178,15 +180,29 @@ theorem sortAsTheorem (E: world):
     run([stock, proof], work, fixed.read_text(), expect=255)
     for mode in ("reference", "fast", "checked"):
         check_cetta(binary, mode, proof, fixed, binary.parent, False)
-    run([*producer, "--replay-claims", proof, export], package, expect=1,
-        contains="failed fixed-library MMB replay")
-    run([*producer, "--check-license", proof, export], package, expect=1, contains="REJECT:")
+    # Omission and substitution are different errors. Also submit the
+    # right number of valid proofs with the wrong first proposition.
+    wrong = work / "wrong-formation.mmb"
+    body = (work / "sort.mm1").read_text().split("\n", 1)[1]
+    (work / "wrong-formation.mm1").write_text(
+        'import "alpha.mm0";\n' + body.replace("sortAsTheorem ", "sortAsTheorem__prop ") + body)
+    run([rs, "compile", "-W", "wrong-formation.mm1", wrong], work)
+    value = value_only.removeprefix(library)
+    run([stock, wrong], work, library + value.replace("sortAsTheorem ", "sortAsTheorem__prop ") + value)
+    run([stock, wrong], work, fixed.read_text(), expect=255)
+    for mode in ("reference", "fast", "checked"):
+        check_cetta(binary, mode, wrong, fixed, binary.parent, False)
+    for option in ("--replay-claims", "--check-license"):
+        run([*producer, option, proof, export], package, expect=1,
+            contains="theorem count mismatch (binary=1, expected=2")
+        run([*producer, option, wrong, export], package, expect=1,
+            contains="disagrees with exported Prop-formation statement")
     run([*producer, "--verify-mmb", base, export, work / "non-theorem"], package,
         expect=2, contains="formation not established")
     toolchain = Path(run(["lean", "--print-prefix"], package).strip())
     run([toolchain / "bin/leanchecker", "--from-export", export], package,
         expect=1, contains="is not a proposition")
-    print("Value-only evidence verified in isolation and refused against the formation and value claims.")
+    print("Missing and substituted formation proofs both refused against the source.")
 
 
 def check_prior_citation(controls, producer, package, base, source, work, stock, rs):
@@ -252,7 +268,7 @@ def check_variations(controls, producer, package, base, source, work, binary, st
         (2, "DECLINE:", base, "neg_4b_dropped_pImpliesP.ndjson"),
         (3, "PRODUCER-ERROR:", controls / "bad_base.mmb", None),
         *((2, "DECLINE:", base, f"decline_unsupported_{tag}.ndjson")
-          for tag in ("def_decl", "letE", "natVal", "version")),
+          for tag in ("proj", "opaque_decl", "unsafe_def", "natVal", "version")),
     ]
     for i, (code, outcome, library, filename) in enumerate(failures):
         target = work / f"failure-{i}"

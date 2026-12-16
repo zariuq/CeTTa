@@ -24,6 +24,7 @@
 #define _POSIX_C_SOURCE 200809L   /* open_memstream */
 
 #include "tcalc_cetta_module.h"
+#include "native/regular_token_compiler_v1.h"
 #include "tcalc_binder.h"
 #include "tcalc_cli.h"
 #include "tcalc_derivation.h"
@@ -4558,10 +4559,74 @@ typedef enum {
     OP_QUERY,
     OP_COLLECTION_ORDER,
     OP_RULE_CLASSES,
+    OP_PROFILE_BUDGET,
+    OP_TOKEN_AUTOMATON,
+    OP_TOKEN_INCLUSION,
     OP_SPACE_EVAL,
     OP_SPACE_PROGRAM,
     OP_SPACE_CACHE_STATS
 } Operation;
+
+/* The language reader has lowered the token expression. Export the
+ * regular token compiler's interval transitions as ordinary immutable
+ * terms so a saved Transform program can run on its own. */
+static Atom *token_automaton(Arena *arena, const RSDFAV1Program *dfa) {
+    Atom **states = arena_alloc(arena, (dfa->state_len + 2ull) * sizeof(*states));
+    states[0] = atom_symbol(arena, "dfa");
+    states[1] = atom_int(arena, dfa->start_state);
+    for (uint32_t i = 0; i < dfa->state_len; ++i) {
+        RSDFAV1ProgramState s = dfa->states[i];
+        Atom **fields = arena_alloc(arena, (s.transition_len + 1ull) * sizeof(*fields));
+        fields[0] = atom_int(arena, s.accept_len || s.eof_accept_len);
+        for (uint32_t j = 0; j < s.transition_len; ++j) {
+            RSDFAV1ProgramTransition e = dfa->transitions[s.transition_begin + j];
+            fields[j + 1] = atom_expr3(arena, atom_int(arena, e.low), atom_int(arena, e.high),
+                                        atom_int(arena, e.target));
+        }
+        states[i + 2] = atom_expr(arena, fields, s.transition_len + 1ull);
+    }
+    return atom_expr(arena, states, dfa->state_len + 2ull);
+}
+
+/* Inclusion compares the languages of complete words. A failed
+ * compilation or an incomplete traversal cannot establish inclusion. */
+static Atom *token_language(Arena *arena, Atom *left, Atom *right, char *error, size_t size) {
+    PPABIV1Pack classes;
+    ppabi_v1_pack_init(&classes);
+    CettaRegularTokenCompilerV1 *compiler = NULL;
+    RSDFAV1Program first, second;
+    rsdfa_v1_program_init(&first);
+    rsdfa_v1_program_init(&second);
+    RSDFAV1InclusionResult result;
+    rsdfa_v1_inclusion_result_init(&result);
+    Atom *answer = NULL;
+    Atom *tag = atom_symbol(arena, "token");
+    if (!cetta_regular_token_compiler_v1_load(&classes, UINT32_MAX, &compiler, error, size) ||
+        !cetta_regular_token_compiler_v1_program(compiler, arena, tag, left, &first, error, size)) goto done;
+    if (!right) {
+        answer = token_automaton(arena, &first);
+    } else if (cetta_regular_token_compiler_v1_program(compiler, arena, tag, right, &second, error, size) &&
+               rsdfa_v1_program_tag_inclusion(&first, 0, &second, 0, UINT32_MAX, &result, error, size)) {
+        if (result.outcome != RSDFA_V1_INCLUSION_COMPLETED) {
+            snprintf(error, size, "regular language inclusion incomplete");
+        } else if (result.included) {
+            answer = atom_symbol(arena, "included");
+        } else {
+            Atom **word = arena_alloc(arena, (result.counterexample_len + 1ull) * sizeof(*word));
+            word[0] = atom_symbol(arena, "counterexample");
+            for (uint32_t i = 0; i < result.counterexample_len; ++i)
+                word[i + 1] = atom_int(arena, result.counterexample[i]);
+            answer = atom_expr(arena, word, result.counterexample_len + 1ull);
+        }
+    }
+done:
+    rsdfa_v1_inclusion_result_free(&result);
+    rsdfa_v1_program_free(&second);
+    rsdfa_v1_program_free(&first);
+    cetta_regular_token_compiler_v1_free(compiler);
+    ppabi_v1_pack_free(&classes);
+    return answer;
+}
 
 bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Arena *a,
                              Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out) {
@@ -4581,6 +4646,9 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     else if (strcmp(name, "query") == 0) op = OP_QUERY, arity = 3;
     else if (strcmp(name, "collection_order") == 0) op = OP_COLLECTION_ORDER, arity = 2;
     else if (strcmp(name, "rule_classes") == 0) op = OP_RULE_CLASSES, arity = 1;
+    else if (strcmp(name, "token_automaton") == 0) op = OP_TOKEN_AUTOMATON, arity = 1;
+    else if (strcmp(name, "token_inclusion") == 0) op = OP_TOKEN_INCLUSION, arity = 2;
+    else if (strcmp(name, "profile_budget") == 0) op = OP_PROFILE_BUDGET, arity = 1;
     else if (strcmp(name, "space_eval") == 0) op = OP_SPACE_EVAL, arity = 2;
     else if (strcmp(name, "space_program") == 0) op = OP_SPACE_PROGRAM, arity = 2;
     else if (strcmp(name, "space_cache_stats") == 0) op = OP_SPACE_CACHE_STATS, arity = 2;
@@ -4592,9 +4660,35 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
         return true;
     }
+    if (op == OP_TOKEN_AUTOMATON || op == OP_TOKEN_INCLUSION) {
+        Atom *answer = token_language(a, args[0], nargs == 2 ? args[1] : NULL, message, sizeof message);
+        *out = cetta_call_completed_value(answer ? answer : refusal(a, head, args, nargs, message));
+        return true;
+    }
     if (op == OP_COLLECTION_ORDER) {
         Atom *order = collection_order(a, args[0], args[1], message, sizeof message);
         *out = cetta_call_completed_value(order ? order : refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (op == OP_PROFILE_BUDGET) {
+        uint64_t budget = 0;
+        if (!is_string(args[0])) {
+            *out = cetta_call_completed_value(refusal(a, head, args, nargs, "expected a profile string"));
+            return true;
+        }
+        FILE *err = fmemopen(message, sizeof message, "w");
+        bool ok = err && tcalc_profile_budget(args[0]->ground.sval, &budget, err);
+        if (err) fclose(err);
+        Atom *value;
+        if (!ok) {
+            value = refusal(a, head, args, nargs, message[0] ? message : "out of memory");
+        } else if (budget <= INT64_MAX) {
+            value = atom_int(a, (int64_t)budget);
+        } else {
+            snprintf(message, sizeof message, "%" PRIu64, budget);
+            value = atom_bigint(a, message);
+        }
+        *out = cetta_call_completed_value(value);
         return true;
     }
     if (op == OP_RULE_CLASSES) {

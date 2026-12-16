@@ -891,6 +891,23 @@ SRC += src/transform_options.c
 CHECKED_SRC = src/checked.c
 CHECKED_DEPS = $(CHECKED_SRC) src/checked.h src/generated/checked_routes.generated.h
 SRC += $(CHECKED_SRC)
+SRC += src/proof_program.c
+PROOF_SOURCES := lib/proof/Lean.metta lib/proof/Lean.tcalc \
+                 lib/proof/MM0.metta lib/proof/MM0.tcalc \
+                 lib/proof/HOL.metta lib/proof/HOL.tcalc \
+                 lib/proof/Megalodon.metta lib/proof/Megalodon.tcalc
+PROOF_INCLUDE := runtime/generated/proof_programs.inc
+$(PROOF_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) $(PROOF_SOURCES)
+	@mkdir -p $(@D)
+	@set -eu; tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	$(JSON_SOURCE_EMBED_TOOL_V1) "$$tmp" \
+		lean_metta lib/proof/Lean.metta lean_transform lib/proof/Lean.tcalc \
+		mm0_metta lib/proof/MM0.metta mm0_transform lib/proof/MM0.tcalc \
+		hol_metta lib/proof/HOL.metta hol_transform lib/proof/HOL.tcalc \
+		mg_metta lib/proof/Megalodon.metta mg_transform lib/proof/Megalodon.tcalc; \
+	mv "$$tmp" "$@"
+src/proof_program.$(BUILD_OBJ_TAG).o src/proof_program.$(BUILD_OBJ_TAG).stage0.o \
+src/proof_program.$(BUILD_OBJ_TAG).runtime-stats.o: $(PROOF_INCLUDE)
 SRC += src/tmetta_compile.c src/tmetta_vm.c src/tmetta_answers.c
 SRC += src/petta_priority_heap.c
 SRC += src/prepared_pure_native.c
@@ -924,7 +941,7 @@ SRC += src/library_supervise.c $(DURABLE_SRC)
 # Shared opaque authority (lib_seal): runtime objects and the seal library.
 SRC += src/seal.c native/seal_module.c
 # Native Megalodon kernel and its CeTTa library (lib/megalodon.metta).
-MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c \
+MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c native/megalodon/mg_program.c \
 	native/megalodon/mg_rules.c native/megalodon/mg_conv.c \
 	native/megalodon/mg_theory.c native/megalodon/mg_session.c \
 	native/megalodon/mg_sexpr.c native/megalodon/mg_profiles.c \
@@ -938,7 +955,7 @@ MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c \
 	native/megalodon/mg_paper_kernel.c \
 	native/rule_module/rc_hole_ledger.c \
 	native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c
-SRC += $(MEGALODON_SRC)
+SRC += $(MEGALODON_SRC) native/megalodon/mg_cli.c
 # Megalodon's syntax presentations (langdef/megalodon/) compiled to C at
 # build time through rulec (native/megalodon/test.mk generates the module and
 # its instance's names) and the reader around them, one instance of the rule
@@ -1154,23 +1171,27 @@ define rulec_tracked_module
 	@set -eu; g=$(1); \
 	if sh tools/generated_artifact.sh current $$g/rulec.identity \
 		$(addprefix $(1)/,$(3) $(4) $(2).dag census.txt) -- $(sort $^); then exit 0; fi; \
-	s=$$g/.regen; mkdir -p $$s; \
+	s=$$(mktemp -d "$$g/.regen.XXXXXX"); trap 'rm -rf "$$s"' EXIT; \
 	digest=$$(sed -n '1s/^; source-digest //p' $$g/$(2).wire); test -n "$$digest"; \
 	if ! $(RULEC_BIN) $$g/$(2).wire $(5) --census $$s/census.txt --dag $$s/$(2).dag \
 		--include-rt ../../rule_runtime/rc_rt.h --component-prefix ../../rule_components/ \
 		--source-digest "$$digest" --emit $$s/$(3) --emit-h $$s/$(4) 2> $$s/rulec.err; then cat $$s/rulec.err; exit 1; fi; \
 	$(RULEC_VALIDATE_BIN) $$g/$(2).wire $$s/$(2).dag $$s/$(3) > /dev/null; \
-	for f in $(3) $(4) $(2).dag census.txt; do mv -f $$s/$$f $$g/$$f; done; \
-	rm -f $$s/rulec.err; rmdir $$s; \
+	for f in $(3) $(4) $(2).dag census.txt; do sh tools/generated_artifact.sh publish "$$s/$$f" "$$g/$$f"; done; \
 	sh tools/generated_artifact.sh record $$g/rulec.identity -- $(sort $^)
 endef
 # The instance's names (tools/rulec/instance_names.sh) of such a module, from its generated C: every
-# global name of the instance $(1) but $(3) gets the prefix $(2).  Rules of every build too.
+# global name of the instance $(1) but $(3) gets the prefix $(2). Probe
+# against a private empty header so concurrent builds see only complete names.
 RULEC_INSTANCE_DEPS = tools/rulec/instance_names.sh $(wildcard native/rule_runtime/*.[ch] native/rule_components/*.[ch] native/rule_module/*.[ch])
 define rulec_instance_names
 	@set -eu; \
 	if sh tools/generated_artifact.sh current $@.identity $@ -- $(sort $^); then exit 0; fi; \
-	LC_ALL=C sh tools/rulec/instance_names.sh $(1) $@ $(2) "$(3)" -std=c11 -pthread -Isrc -I. > /dev/null; \
+	work=$$(mktemp -d "$(@D)/.names.XXXXXX"); trap 'rm -rf "$$work"' EXIT; \
+	mkdir -p "$$work/$(dir $(1))" "$$work/$(@D)"; cp "$(1)" "$$work/$(1)"; \
+	LC_ALL=C sh tools/rulec/instance_names.sh "$$work/$(1)" "$$work/$@" $(2) "$(3)" \
+		-std=c11 -pthread -I"$$work" -I"$(dir $(1))" -Isrc -I. > /dev/null; \
+	sh tools/generated_artifact.sh publish "$$work/$@" "$@"; \
 	sh tools/generated_artifact.sh record $@.identity -- $(sort $^)
 endef
 include native/tcalc/build.mk
@@ -34255,9 +34276,8 @@ test-all: test-tisa-checked-arith
 # answers: every instruction kind, each way a call enters its equation, and
 # the calls that leave to the evaluator answer as SWI-PeTTa's, on register
 # code, on the node executor, and on register code collecting in a
-# one-megabyte nursery.  Eighteen queries contribute one lowering each;
-# distinct's choices are the machine's.  Failed let/case calls never reopen
-# entry.
+# one-megabyte nursery. Check the cold lowering of every query and
+# the reuse of the last one. Failed let/case calls never reopen entry.
 test-petta-prepared-code: $(BIN)
 	@set -eu; \
 	for run in code node collecting; do \
@@ -34273,17 +34293,9 @@ test-petta-prepared-code: $(BIN)
 				<(printf '%s\n' "$$actual") | head -20; \
 			exit 1; \
 		fi; \
-	done; \
-	trace=$$(CETTA_PREPARED_PURE_DEBUG=1 $(CETTA_BIN_INVOKE) \
-		--lang petta tests/petta/prepared_code.metta 2>&1 >/dev/null); \
-	lowered=$$(printf '%s\n' "$$trace" | \
-		grep -c 'prepared-pure code: bodies lowered to register code' || true); \
-	if [ "$$lowered" -ne 18 ] || \
-	   printf '%s\n' "$$trace" | grep -q 'left to the node executor'; then \
-		echo "FAIL: prepared register code: $$lowered of 18 programs lowered"; \
-		exit 1; \
-	fi; \
-	echo "PASS: closed pure calls answer as SWI-PeTTa on register code"
+	done
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_prepared_lowering.py ./$(BIN)
+	@echo "PASS: closed pure calls answer as SWI-PeTTa on register code"
 
 .PHONY: test-petta-transform
 test-petta-semantics: test-petta-transform
@@ -34763,7 +34775,7 @@ test-petta-closure-specialization: $(BIN)
 	@set -eu; \
 	for stem in closure_sightings let_destination_calls \
 		let_destination_admitted specializer_closure_beside_data \
-		closure_lifting; do \
+		closure_lifting closure_values returned_arrows; do \
 		for route in "" CETTA_PREPARED_PURE_REFERENCE=1 \
 			CETTA_OPEN_EQUATIONS_REFERENCE=1 \
 			"CETTA_OPEN_EQUATIONS_REFERENCE=1 CETTA_PREPARED_PURE_REFERENCE=1"; do \
@@ -34805,7 +34817,8 @@ test-petta-closure-specialization: $(BIN)
 		echo "FAIL: closures beside data: $$bounded scans cut short, $$rewritten of 3 calls specialized"; \
 		exit 1; \
 	fi; \
-	echo "PASS: closures and let destinations answer as SWI-PeTTa on four routes; lets their patterns meet stay prepared; closures beside data specialize at once; closures of one shape share a lifted relation"
+	echo "PASS: closures and let destinations agree on four routes; lets their patterns meet stay prepared; closures beside data specialize at once; closures of one shape share a lifted relation"
+	@python3 tests/support/check_returned_lambdas.py "$(BIN)"
 
 .PHONY: test-petta-tier-small-space-atoms
 # A match over a small space on the tier reads the space's atoms once per
@@ -35294,7 +35307,7 @@ test-petta-hyperpose-named-state: $(BIN)
 				diff -u tests/petta/hyperpose_named_state.expected <(printf '%s\n' "$$actual"); exit 1; \
 			fi; \
 		done; \
-		if [ "$(ENABLE_LIB_PROLOG)" != "1" ]; then \
+		if [ "$(LIB_PROLOG_ENABLED)" != "1" ]; then \
 			echo "SKIP: hyperpose worker reuse ($$route) sets a flag through the optional Prolog library"; \
 			continue; \
 		fi; \
@@ -35306,7 +35319,7 @@ test-petta-hyperpose-named-state: $(BIN)
 		fi; \
 	done; \
 	echo "PASS: hyperpose worker state is private, nested, and discarded at join"; \
-	if [ "$(ENABLE_LIB_PROLOG)" = "1" ]; then echo "PASS: one worker reuses private state across jobs"; fi
+	if [ "$(LIB_PROLOG_ENABLED)" = "1" ]; then echo "PASS: one worker reuses private state across jobs"; fi
 # An answer of a hyperpose branch binds the caller's variables the branch
 # binds, on one thread and on several (SWI-PeTTa's concurrent_and).
 test-petta-hyperpose-answers: $(BIN)
@@ -53324,3 +53337,4 @@ include mk/external.mk
 include mk/lean_alignment.mk
 include mk/transform_axes.mk
 include mk/checked_routes.mk
+include mk/proof_programs.mk

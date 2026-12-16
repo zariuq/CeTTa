@@ -7,6 +7,29 @@ from pathlib import Path
 
 from check_authored_judgments import compile_theory, query
 from check_contextual_gslt import run
+from guest_derivations import forms
+
+
+def check_choices(label, receipts):
+    """Check assignments and the parent of each field in source order."""
+    if label not in ("pair-bag", "permuted-bag", "permuted-set", "dedup-set"):
+        assert len(receipts) == 1, (label, receipts)
+        return
+    expected = {("5", ("Zero",)), ("6", ("Zero", "Zero"))}
+    if label != "dedup-set":
+        rule = "6" if label == "permuted-set" else "4"
+        expected = {(rule, ("Zero", "One")), (rule, ("One", "Zero"))}
+    seen = []
+    for receipt in receipts:
+        [(_, *children, root)] = forms(receipt)
+        tag, rule, *bindings = root[2]
+        assert tag == "instance", root
+        fields = tuple(json.loads(term[0]) for name, term in bindings if name in ('"x"', '"y"'))
+        parents = tuple(int(i) for i in root[4][1:])
+        assert set(parents) == set(range(1, len(children) + 1)), root
+        assert fields == tuple(json.loads(children[i-1][1][2][-1][0]) for i in parents), receipt
+        seen.append((rule, fields))
+    assert len(seen) == len(expected) and set(seen) == expected, (label, seen)
 
 
 def nested_steps(binary, source, library, work):
@@ -96,12 +119,16 @@ def main():
     for label, prog, goal, expected in cases:
         statuses, trace = query(binary, work, label, prog, goal)
         assert len(statuses) == 1 and statuses[0].endswith(f" {expected})"), (label, statuses, trace)
-        if expected == "answered":
-            [receipt] = [line for line in trace if line.startswith("(derivation ")]
-            _, replayed = query(binary, work, f"{label}-replay", prog, f"(read-judgment {receipt})")
+        receipts = [line for line in trace if line.startswith("(derivation ")]
+        if expected != "answered":
+            assert not receipts, (label, receipts)
+            continue
+        check_choices(label, receipts)
+        for i, receipt in enumerate(receipts):
+            _, replayed = query(binary, work, f"{label}-{i}-replay", prog, f"(read-judgment {receipt})")
             assert replayed[-1].startswith("(judgment-proof checked "), (label, replayed)
             tampered = receipt.replace('"Nat"', '"Bool"', 1) if '"Nat"' in receipt else receipt.replace('"Bool"', '"Nat"', 1)
-            _, bad = query(binary, work, f"{label}-tampered", prog, f"(read-judgment {tampered})")
+            _, bad = query(binary, work, f"{label}-{i}-tampered", prog, f"(read-judgment {tampered})")
             assert bad[-1] == "(judgment-proof invalid)", (label, bad)
 
     proof_cases = [

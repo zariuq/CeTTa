@@ -42,6 +42,161 @@ SOURCE = """Module ApartImages {
 """
 
 
+SCHEMATIC = '''Module SchemaApart {
+  Theory Base() {
+    Types { P; }
+    Terms {
+      A . |- "a" : P; B . |- "b" : P;
+      Box . x:P |- "wrap" x : P;
+      Other . x:P |- "other" x : P;
+      Pair . x:P, y:P |- "pair" x y : P;
+      Fun . ^z.f:[P -> P] |- "fun" f : P;
+    }
+    Judgments { rel(P,P); sub(P,P); }
+  }
+  Theory Always() {
+    Base()
+    Inferences { Always . x:P, y:P |- rel(x,y); }
+  }
+  Theory Distinct() {
+    Base()
+    Inferences { OnlyDiff . x:P, y:P | [P] x /= y |- rel(x,y); }
+  }
+  Theory Consequence() {
+    Base()
+    Inferences { Lift . x:P, y:P | [P] "Box"(y) /= "Box"(x) |- rel(x,y); }
+  }
+  Theory Indirect() {
+    Base()
+    Inferences {
+      Inner . x:P, y:P | [P] x /= y |- sub(x,y);
+      Wrapper . x:P, y:P | sub(x,y) |- rel(x,y);
+    }
+  }
+  Theory DifferentPair() {
+    Base()
+    Inferences { FailsAtA . x:P, y:P | [P] x /= "A"() |- rel(x,y); }
+  }
+  Theory Alternate() {
+    Base()
+    Inferences {
+      OnlyDiff . x:P, y:P | [P] x /= y |- rel(x,y);
+      Sufficient . x:P, y:P |- rel(x,y);
+    }
+  }
+  Theory Deeper() {
+    Base()
+    Judgments { halfway(P,P); }
+    Inferences {
+      OnlyDiff . x:P, y:P | [P] x /= y |- rel(x,y);
+      Last . x:P, y:P | sub(x,y) |- rel(x,y);
+      Middle . x:P, y:P | halfway(x,y) |- sub(x,y);
+      First . x:P, y:P |- halfway(x,y);
+    }
+  }
+  Theory Hard() {
+    Base()
+    Inferences {
+      Any . x:P, y:P |
+        [P] "Box"(x) /= "Other"(y),
+        [P] "Pair"(x,x) /= "Pair"("A"(),"B"()),
+        [P] x /= "Box"(x),
+        fresh z:P in { [P] z /= "Pair"(x,y) }
+        |- rel(x,y);
+    }
+  }
+  Theory Parent() {
+    Base()
+    Inferences {
+      Witness . x:P, z:P | [P] x /= z |- sub(x,z);
+      Under . x:P, y:P | fresh z:P in { sub(x,z) } |- rel(x,y);
+    }
+  }
+  Theory Functional() {
+    Base()
+    Inferences {
+      Unconditional . f:P -> P |- rel("Fun"(^i.?f[i]),"A"());
+    }
+  }
+  Theory Applied() {
+    Base()
+    Inferences {
+      Depends . f:P -> P | [P] ?f["A"()] /= ?f["B"()] |- rel("Fun"(^i.?f[i]),"A"());
+    }
+  }
+  theory Always()
+}
+'''
+
+
+def check_apart_obligations(binary, service, work):
+    work.mkdir(parents=True, exist_ok=True)
+    file = work / "SchemaApart.module"
+    file.write_text(SCHEMATIC)
+    driver = work / "schema-apart.metta"
+    cases = [
+        ("Always", "Distinct", "Always"),
+        ("Always", "Indirect", "Always"),
+        ("Distinct", "DifferentPair", "OnlyDiff"),
+        ("Functional", "Applied", "Unconditional"),
+        ("Distinct", "Consequence", None),
+        ("Consequence", "Distinct", None),
+        ("Always", "Hard", None),
+        ("Always", "Parent", None),
+        ("Applied", "Applied", None),
+    ]
+    text = f'''!(import! &self {json.dumps(str(service))})
+(= (guard:file) {json.dumps(str(file))})
+(= (guard:map $from $to)
+   (gslt:check-transform-map ((guard:file) $from) ((guard:file) $to) LNil
+      (interpret (sorts) (operators) (judgments)) "budget=32000"))
+(= (guard:status $from $to)
+    (case (guard:map $from $to)
+       (((TheoryMapWitnesses $_ $_ $_ $_) (map-ok)) ($err $err))))
+'''
+    text += "".join(f'!(guard:status "{a}" "{b}")\n' for a, b, _ in cases)
+    # The source diagonal is a real derivation. The first target has
+    # no such proof. A second target has a different, stable rule.
+    # Deeper adds a proof only at rank four. Ranks two and three
+    # both return just the unusable proof by inequality.
+    text += '''(= (guard:diagonal $name)
+            (let* (((TheoryMapWitnesses (MapSource $syntax $source $rules $boundary $images) $second $obs $proofs)
+                      (guard:map "Always" $name))
+                    ((Compiled $_ $_ $first) (gslt:compile-transform (guard:file) "Distinct" LNil))
+                    ($ask (derive rel ("A") ("A")))
+                    ((some $original) (gslt:image-proof-reading
+                      (gslt:tuple-list (gslt:run-stage-goal $source $ask "budget=32000"))))
+                    ((some $direct) (gslt:image-proof-reading
+                      (gslt:tuple-list (gslt:run-stage-goal $second $ask "budget=32000"))))
+                    ($denied (gslt:image-proof-reading (gslt:tuple-list
+                      (gslt:run-stage-goal $first $ask "budget=32000"))))
+                    ($map (TheoryMapWitnesses (MapSource $syntax $source $rules $boundary $images)
+                                               $second $obs $proofs))
+                    ($moved (gslt:transport-theory-proof $map $original "budget=32000")))
+              (diagonal $denied (== $moved (Transported $direct)))))
+!(guard:diagonal "Alternate")
+!(guard:diagonal "Deeper")
+!(let (TheoryMapWitnesses $_ $_ $observer $_) (guard:map "Always" "Deeper")
+   (map-atom (2 3 4) $height
+     (gslt:run-stage-goal $observer (derive (Image0) (proofs $height)) "budget=32000")))
+!(gslt:check-transform-map ((guard:file) "Always") ((guard:file) "Deeper") LNil
+   (interpret (sorts) (operators) (judgments)) "budget=1")
+'''
+    driver.write_text(text)
+    loaded, *answers, diagonal, deeper, ranks, short = run(binary, driver).splitlines()
+    assert loaded == "true", loaded
+    for (a, b, pending), observed in zip(cases, answers, strict=True):
+        expected = f'(TransportPending apartness-image "{pending}")' if pending else "(map-ok)"
+        assert observed == expected, (a, b, observed)
+    assert diagonal == "(diagonal (status refused) true)", diagonal
+    assert deeper == diagonal, deeper
+    for height in (2, 3):
+        assert f"(proofs Image0 pending (rank {height}) (count 1))" in ranks, ranks
+    assert "(proofs Image0 complete (rank 4) (count 2))" in ranks, ranks
+    assert short.startswith("(TransportPending "), short
+    print("Both diagonal proofs matched direct execution, including the taller alternative. A short run stayed pending.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -115,6 +270,7 @@ def main():
     assert line.count("(Transported ") == 3, line
     assert line.count('(gslt:refused "an image identifies terms required to be apart"') == 2, line
     print("A non-injective map transports the retained pair and declines only the identified pair.")
+    check_apart_obligations(binary, library, work)
 
 
 if __name__ == "__main__":

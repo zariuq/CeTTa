@@ -33,7 +33,7 @@ static bool replay_premise(run *r, frame *f, const tc_call_evidence *nodes, size
                     observing ? &withs : NULL, &nwiths)) return false;
   bool matches = child->input == expected.input &&
                  same_assumptions(&expected, child) &&
-                 equalize(r, f, open_term(r, f, output), child->output);
+                 match_value(r, f, judgment, output, child->output);
   if (matches && observing) {
     tc_premise_instance_view view = {.node = at, .port = port, .cited = cited,
       .first_fresh = f->first_name, .openings = goal->openings, .nopenings = goal->nopenings,
@@ -149,7 +149,8 @@ static bool replay_rule(run *r, frame *f, const tc_call_evidence *nodes, size_t 
   tr_term output = open_term(r, f, rule->output);
   uint32_t names;
   return parent == node->nparents && read_at == node->nreads && member_at == node->nmember_reads &&
-         resolve_value(r, f->world, &output, &names) && output == node->output && parameters_formed(r, f);
+         resolve_value(r, f->world, &output, &names) && canonical_value(r, rule->judgment, &output) &&
+         output == node->output && parameters_formed(r, f);
 }
 
 static bool observe_instance(const run *r, const frame *f, size_t node, const tc_replay_observer *observer) {
@@ -189,18 +190,18 @@ static bool replay_root_scope(const run *r, const tc_call_evidence *root,
   return valid;
 }
 
-tr_verdict tc_replay_derivation_under(const tr_state *snapshot, const tc_call_rule *rules, size_t nrules,
+tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *rules, size_t nrules,
                                      const tc_call_evidence *nodes, size_t count,
                                      const tc_assumption *context, size_t ncontext,
                                      const tc_call_provider *providers, size_t nproviders,
                                      tc_check_computation computed, void *data, size_t *work,
-                                     const tc_replay_observer *observer) {
+                                     const tc_replay_observer *observer, TcInputViews views) {
   if (!snapshot || !work || !count || !nodes || (nrules && !rules) || (nproviders && !providers))
     return TR_REFUSED;
   tr_ctx *ctx = tr_state_ctx(snapshot);
   uint32_t base = tr_names(snapshot), names;
   request goal;
-  run r = {.snapshot = snapshot, .rules = rules, .nrules = nrules, .providers = providers,
+  run r = {.views = views, .snapshot = snapshot, .rules = rules, .nrules = nrules, .providers = providers,
            .nproviders = nproviders, .work = *work, .requests = &goal};
   if (observer) r.candidates.formation = observer->formation;
   if (!replay_root_scope(&r, &nodes[count - 1], context, ncontext)) return TR_REFUSED;
@@ -279,4 +280,14 @@ tr_verdict tc_replay_derivation_under(const tr_state *snapshot, const tc_call_ru
   }
   *work = r.work;
   return verdict;
+}
+
+tr_verdict tc_replay_derivation_under(const tr_state *snapshot, const tc_call_rule *rules, size_t nrules,
+                                     const tc_call_evidence *nodes, size_t count,
+                                     const tc_assumption *context, size_t ncontext,
+                                     const tc_call_provider *providers, size_t nproviders,
+                                     tc_check_computation computed, void *data, size_t *work,
+                                     const tc_replay_observer *observer) {
+  return tc_replay_with_views(snapshot, rules, nrules, nodes, count, context, ncontext, providers, nproviders,
+                              computed, data, work, observer, (TcInputViews){0});
 }

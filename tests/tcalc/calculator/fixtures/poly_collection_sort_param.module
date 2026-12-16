@@ -1,0 +1,14 @@
+Module S6Bug6PolyCollectionSort {
+  Theory PolyBag() {
+    Types { T; Ans; }
+    Terms {
+      A . |- "a" : T;
+      Done . |- "d" : Ans;
+      ChkB[X] . xs:HashBag(X) |- "chkb" "{" xs sep(",") "}" : Ans;
+    }
+    Rewrites {
+      RunT . xs:HashBag(T) |- "ChkB"({"A"(), ...xs}) ~> "Done"();
+    }
+  }
+  theory PolyBag()
+}

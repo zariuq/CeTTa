@@ -22,6 +22,8 @@
           ((Pair (Sort $i) (Sort $j)) (== $i $j))
           ((Pair (Global $c $i $ls $v $a0) (Global $d $j $ms $w $b0))
            (and (== $c $d) (== $ls $ms)))
+          ((Pair (Proj $r $i $p) (Proj $s $j $q))
+           (and (and (== $r $s) (== $i $j)) (lean:same $job $n $p $q)))
           ((Pair (App $f $x) (App $g $y))
            (and (lean:same $job $n $f $g) (lean:same $job $n $x $y)))
           ((Pair (Lam $l $a0 $u) (Lam $r $b0 $v))
@@ -44,6 +46,7 @@
    (case $e
      (((Delayed $k) (Delayed (|-> ($db) (lean:rebase $next $env ($k $db)))))
       ((Local $i) ($env $i))
+      ((Proj $r $i $s) (Proj $r $i (lean:rebase $next $env $s)))
       ((App $f $x) (App (lean:rebase $next $env $f) (lean:rebase $next $env $x)))
       ((Lam $l $a $b)
        (Lam $l (lean:rebase $next $env $a) (lean:under $next $env $b)))
@@ -89,23 +92,27 @@
             $id)))))
 
 ; Keep exactly the successful slice. Visit children in premise order.
-(= (lean:visit $g $id)
+(= (lean:visit $g $nodes $id)
    (case (collapse (match $g (visit $id $i $record) $i))
      ((($seen) $seen)
-      (() (let* ((($args $refs) (match $g (node $scope $a $r $id) ($a $r)))
-                 ($parents (map-atom $refs $ref (lean:visit $g $ref)))
+      (() (let* ((($args $refs) (index-atom $nodes $id))
+                 ($parents (map-atom $refs $ref (lean:visit $g $nodes $ref)))
                  ($step (JsonArray (append $args $parents)))
                  ($address (lean:fresh $g output))
                  ($_ (add-atom $g (visit $id $address $step))))
             $address)))))
 
-(= (lean:records $g $i $rest)
-   (let* (($item (match $g (visit $old $i $step) $step))
-          ($tail (cons-atom $item $rest)))
-     (if (== $i 0) (JsonArray $tail) (lean:records $g (- $i 1) $tail))))
+; Both counters assign consecutive natural numbers. Order by those
+; numbers once per question, independently of space enumeration order.
+; Only the reachable nodes get an address in the output.
+(= (lean:by-address $entries) (unkey-atom (msort $entries)))
 
 (= (lean:publish $g $root)
-   (lean:records $g (lean:visit $g $root) ()))
+   (let* (($nodes (lean:by-address
+                    (collapse (match $g (node $_scope $args $refs $i) ($i ($args $refs))))))
+          ($_root (lean:visit $g $nodes $root))
+          ($steps (collapse (match $g (visit $_node $address $step) ($address $step)))))
+     (JsonArray (lean:by-address $steps))))
 
 ; Level values are kept intact in evidence. Simplification guides the
 ; evaluator. Replay independently validates equivalence and scope.
@@ -125,17 +132,29 @@
           ((Pair (US $u) (US $v)) (US (lean:join $u $v)))
           ($_ (UMax $a $b))))))
 
+; A successor anywhere in a maximum makes it positive. In an imax,
+; only the right operand can guarantee this.
+(= (lean:positive $u)
+   (case $u
+     (((US $_) true)
+      ((UMax $l $r) (or (lean:positive $l) (lean:positive $r)))
+      ((UIMax $_l $r) (lean:positive $r))
+      ($_ false))))
+
+; At a positive codomain, imax is max. Even if w may vanish,
+; imax 1 w = w. Keep the original levels in the evidence.
+(= (lean:product-level $u $w)
+   (if (or (== $u $w) (or (== $u U0) (== $u (US U0))))
+       $w
+       (if (lean:positive $w) (lean:join $u $w) (UIMax $u $w))))
+
 (= (lean:level-normal $l)
    (case $l
      (((US $u) (US (lean:level-normal $u)))
       ((UMax $u $v) (lean:join (lean:level-normal $u) (lean:level-normal $v)))
       ((UIMax $u $v)
        (let $w (lean:level-normal $v)
-         (case $w
-           ((U0 U0)
-            ((US $_) (lean:join (lean:level-normal $u) $w))
-            ($_ (let $a (lean:level-normal $u)
-                  (if (or (== $a U0) (== $a $w)) $w (UIMax $a $w))))))))
+         (if (== $w U0) U0 (lean:product-level (lean:level-normal $u) $w))))
       ($_ $l))))
 
 ; A maximum is below another maximum when every summand is
@@ -217,6 +236,7 @@
      (case $e
        (((Global $c $slot $ls $t (Definition $i $v))
          (Reduced $v $t (lean:save $g $ctx ("DefEq" $i 0 (lean:levels-code $ls)) ())))
+        ((Proj $tn $i $s) (lean:project-step $g $ctx $tn $i $s))
         ((App $fn $x) (lean:contract-app $g $ctx $fn $x))
         ($_ (empty))))))
 
@@ -399,6 +419,106 @@
              (lean:reduce-app $g $ctx (lean:resume $db $f) $x)))
         ($_ (lean:reduce-app $g $ctx (lean:resume $db $f) $x))))))
 
+; Keep the equality that exposes a product. In particular a declaration
+; with a reducible field type still needs its own typing evidence.
+(= (lean:product $g $ctx $term)
+   (let $t (lean:force $g $term)
+     (case $t
+       (((Pi $_label $a $b)
+         (let (Typed (Sort $u) $p) (lean:head $g $ctx (lean:infer $g $ctx $term))
+           (Product $a $b $u $p)))
+        ($_ (let* (((Reduced $w $type $p) (lean:reduce $g $ctx $t))
+                   ((Typed (Sort $u) $i) (lean:head $g $ctx (Typed $type $p)))
+                   ((Product $a $b $v $j) (lean:product $g $ctx $w))
+                   ((Typed $_t $k) (lean:fit $g $ctx (Typed (Sort $v) $j) (Sort $u))))
+              (Product $a $b $u (lean:save $g $ctx ("Trans") ($i $k)))))))))
+
+; Compare two fresh openings. Agreement means the telescope does not
+; depend on this field. The reader checks the actual occurrence condition.
+(= (lean:field-guard $g $ctx $guard $a $b)
+   (if $guard
+       (let $n (size-atom $ctx)
+         (if (lean:same $g (+ $n 2) ($b (Local $n)) ($b (Local (+ $n 1))))
+             ()
+             (let (Typed $_t $p) (lean:check $g $ctx $a (Sort U0)) ($p))))
+       ()))
+
+(= (lean:walk-fields $g $ctx $guard $t $args)
+   (if (== $args ()) (Walk $t ())
+       (let* (((Product $a $b $_u $p) (lean:product $g $ctx $t))
+              (($x $xs) (decons-atom $args))
+              ($more (lean:field-guard $g $ctx $guard $a $b))
+              ((Walk $stop $steps) (lean:walk-fields $g $ctx $guard ($b $x) $xs)))
+         (Walk $stop (cons-atom $p (append $more $steps))))))
+
+(= (lean:projections $tn $s $n $rest)
+   (if (== $n 0) $rest
+       (let $k (- $n 1)
+         (lean:projections $tn $s $k (cons-atom (Proj $tn $k $s) $rest)))))
+
+; For a structure that might live in Prop, the field and all earlier
+; fields used by the remaining type must be propositions.
+(= (lean:field-eq $g $ctx $tn $i $s $comparison)
+   (let* (((Job $db $_cache) $g)
+          ((Structure $name $np $ni $nf $_eta) (lean:get $db Fields $tn))
+          (true (< $i $nf))
+          ((Typed $st $r) (lean:head $g $ctx $comparison))
+          ((Spine (Global $tn $_slot $ls $_t $_op) $args) (lean:spine $db $st ()))
+          (true (== (size-atom $args) (+ $np $ni)))
+          ((Typed (Sort $sl) $p) (lean:head $g $ctx (lean:infer $g $ctx $st)))
+          ((Split $params $_inds) (lean:split $np $args))
+          ((Global $_c $_m $_us $ty $_body) (lean:instance $db $name $ls))
+          ($guard (not (lean:positive $sl)))
+          ((Walk $f $ps) (lean:walk-fields $g $ctx false $ty $params))
+          ((Walk $final $fs) (lean:walk-fields $g $ctx $guard $f (lean:projections $tn $s $i ())))
+          ((Product $a $_b $_u $last) (lean:product $g $ctx $final))
+          ((Typed (Sort $fl) $q) (lean:head $g $ctx (lean:infer $g $ctx $a)))
+          (true (or (not $guard) (lean:level-eq $fl U0)))
+          ($refs (append ($p $r) (append $ps (append $fs ($last $q))))))
+     (Typed $a (lean:save $g $ctx ("ProjEq" $i) $refs))))
+
+(= (lean:project-step $g $ctx $tn $i $s)
+   (let* (((Job $db $_cache) $g)
+          ((Structure $ctor $np $_ni $nf $_eta) (lean:get $db Fields $tn))
+          ((Spine $head $args) (lean:spine $db $s ())))
+     (case $head
+       (((Global $ctor $_slot $_us $_t $_op)
+         (let* ((true (== (size-atom $args) (+ $np $nf)))
+                ((Typed $t $p) (lean:infer $g $ctx (Proj $tn $i $s)))
+                ($v (index-atom $args (+ $np $i)))
+                ((Typed $_v $d) (lean:check $g $ctx $v $t)))
+           (Reduced $v $t (lean:save $g $ctx ("ProjBeta") ($p $d)))))
+        ($_ (let* (((Reduced $w $t $p) (lean:reduce $g $ctx (lean:force $g $s)))
+                   ((Typed $type $id) (lean:field-eq $g $ctx $tn $i $s (Typed $t $p))))
+              (Reduced (Proj $tn $i $w) $type $id)))))))
+
+; Compare a structure with its reconstruction only when the other
+; head is the structure's constructor. Its fields may still need
+; conversion, for example when they are named projection functions.
+(= (lean:struct-side $g $ctx $x $y)
+   (let* (((Job $db $_cache) $g)
+          ((Spine $ctor $args) (lean:spine $db $y ()))
+          ((Global $name $_i $ls $_ct $_o) $ctor)
+          ($tn (lean:get $db ConstructorOf $name))
+          ((Structure $name $np 0 $nf true) (lean:get $db Fields $tn))
+          (true (> $nf 0))
+          (true (== (size-atom $args) (+ $np $nf)))
+          ((Spine $lhs $_xs) (lean:spine $db $x ()))
+          (false (== $ctor $lhs))
+          ((Typed $t $i) (lean:head $g $ctx (lean:infer $g $ctx $x)))
+          ((Spine (Global $tn $_s $ls $_ft $_kind) $params) (lean:spine $db $t ()))
+          (true (== (size-atom $params) $np))
+          ($rebuilt (lean:apps $ctor (append $params (lean:projections $tn $x $nf ()))))
+          ((Typed $_ty $j) (lean:check $g $ctx $rebuilt $t))
+          ($eta (lean:save $g $ctx ("StructEta") ($i $j)))
+          ((Typed $_a $rest) (lean:fit $g $ctx (lean:compare $g $ctx $rebuilt $y) $t)))
+     (Typed $t (lean:save $g $ctx ("Trans") ($eta $rest)))))
+
+(= (lean:struct-eq $g $ctx $x $y)
+   (lean:otherwise (|-> () (lean:struct-side $g $ctx $x $y))
+     (|-> () (let (Typed $t $i) (lean:struct-side $g $ctx $y $x)
+               (Typed $t (lean:save $g $ctx ("Symm") ($i)))))))
+
 ; An application only checks the argument against the domain when it
 ; has exposed the operator's type. The codomain is a native function.
 (= (lean:app-eq $g $ctx $f $h $x $y)
@@ -436,6 +556,8 @@
       ((Pair (Global $c $i $ls $t $left) (Global $d $j $ms $s $right))
        (let true (== $c $d)
          (lean:global-eq $g $ctx $c $i $ls $ms $t)))
+      ((Pair (Proj $tn $i $x) (Proj $tn $i $y))
+       (lean:field-eq $g $ctx $tn $i $x (lean:compare $g $ctx $x $y)))
       ((Pair (App $f $x) (App $h $y))
        (lean:app-eq $g $ctx $f $h $x $y))
       ((Pair (Lam $l $A $p) (Lam $_r $C $q))
@@ -494,19 +616,29 @@
                   (Typed $type (lean:save $g $ctx ("Symm") ($p)))))
                ($_ (empty)))))
             (|-> () (lean:otherwise (|-> () (lean:irrelevant $g $ctx $a $b))
-                                    (|-> () (lean:unit-eq $g $ctx $a $b)))))))))
+                                    (|-> () (lean:otherwise (|-> () (lean:unit-eq $g $ctx $a $b))
+                                                            (|-> () (lean:struct-eq $g $ctx $a $b)))))))))))
 
 ; Once a redex has to be exposed, choose a side deterministically.
 ; Trying every interleaving of reductions repeats the same comparisons.
+; An application can saturate a recursor or supply an argument to a
+; lambda. Otherwise it can step exactly when its head can, including a
+; projection that returns a function.
 (= (lean:redex $g $e)
    (case $e
      (((Global $_c $_slot $_us $_t (Definition $_i $_v)) true)
+      ((Proj $tn $_i $s)
+       (let* (((Job $db $_cache) $g)
+              ((Structure $name $_np $_ni $_nf $_eta) (lean:get $db Fields $tn))
+              ((Spine $head $_args) (lean:spine $db $s ())))
+         (case $head
+           (((Global $name $_slot $_us $_t $_kind) true)
+            ($_ (lean:redex $g (lean:resume $db $s)))))))
       ((App $f $x)
        (let* (((Job $db $_cache) $g)
               ((Spine $head $args) (lean:spine $db $f ($x))))
          (case $head
            (((Lam $_l $_d $_b) true)
-            ((Global $_c $_s $_us $_t (Definition $_i $_v)) true)
             ((Global $r $_s $_ls $_type (Recursor $_z $_p $n $i $choice))
              (if (> (size-atom $args) (+ $n $i))
                  (let* (($major (index-atom $args (+ $n $i)))
@@ -516,7 +648,7 @@
                      ((() (or (not (== $choice None)) (lean:redex $g (lean:resume $db $major))))
                       ($_ true))))
                  false))
-            ($_ false)))))
+            ($_ (lean:redex $g $head))))))
       ($_ false))))
 
 ; A delayed application can denote the same term with a different
@@ -540,13 +672,20 @@
            (lean:otherwise (|-> () (lean:congruent $g $ctx $a $b))
                            (|-> () (lean:extensional $g $ctx $a $b))))))
 
-; A successful lookup needs the same environment and both expressions.
+; Inference compares a term with itself. Force it once and use a single
+; copy as the cache key. Other comparisons keep both endpoints. The
+; telescope belongs to the key in either case.
 ; Failed searches leave no entry, including failures at the work limit.
 (= (lean:compare $g $ctx $a $b)
-   (let (Job $_db $cache) $g
-     (case (collapse (match $cache (answer $ctx $a $b $result) $result))
+   (let* (((Job $_db $cache) $g)
+          ($same (== $a $b))
+          ($key (if $same (TypeOf $a) (Compare $a $b))))
+     (case (collapse (match $cache (answer $ctx $key $result) $result))
        ((($cached) $cached)
         (() (let* (($_work (lean:spend $g))
-                   ((Typed $t $i) (lean:convert $g $ctx (lean:force $g $a) (lean:force $g $b)))
-                   ($_keep (add-atom $cache (answer $ctx $a $b (Typed $t $i)))))
+                   ((Typed $t $i)
+                    (if $same
+                        (let $form (lean:force $g $a) (lean:congruent $g $ctx $form $form))
+                        (lean:convert $g $ctx (lean:force $g $a) (lean:force $g $b))))
+                   ($_keep (add-atom $cache (answer $ctx $key (Typed $t $i)))))
               (Typed $t $i)))))))

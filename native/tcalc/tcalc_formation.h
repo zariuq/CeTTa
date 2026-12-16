@@ -11,10 +11,24 @@ typedef struct { TcSortEntry *entry; size_t count, capacity; } TcInferredScope;
 /* A value has a checked sort only after every field checked in this replay. */
 typedef struct TcFormationTable { TcTerm *sort; size_t count; } TcFormationTable;
 
+bool tc_unavailable_point(const TcTerms *terms, const ProgramView *program, TcTerm value);
 const TcContextPort *tc_port(const ProgramView *program, TcTerm head, uint32_t port, bool equational);
 const TcConstructor *tc_constructor(const ProgramView *program, TcTerm head);
 bool tc_telescope_field(const TcTerms *terms, TcTerm telescope, TcTerm *domain, TcTerm *abstraction);
 TcTerm tc_telescope_result(const TcTerms *terms, TcTerm telescope);
+typedef enum {
+    TC_LITERAL_NONE, TC_LITERAL_STRING, TC_LITERAL_INTEGER, TC_LITERAL_DOUBLE, TC_LITERAL_BOOL, TC_LITERAL_TOKEN
+} TcLiteralKind;
+
+bool tc_decimal_token(const char *text, size_t length);
+/* The decimal token is NUL-terminated at length. */
+bool tc_parse_double(const char *text, size_t length, double *result);
+TcTerm tc_double_literal(TcTerms *terms, double value);
+bool tc_token_table(const TcTerms *terms, TcTerm dfa);
+TcLiteralKind tc_literal_class(const TcTerms *terms, TcTerm value);
+TcLiteralKind tc_literal_kind(const TcTerms *terms, TcTerm row);
+TcTerm tc_literal_sort(const TcTerms *terms, const ProgramView *program, TcTerm value, TcTerm expected);
+TcTerm tc_sort_universe(TcTerms *terms, const ProgramView *program);
 TcTerm tc_sort_value(const TcTerms *terms, TcTerm value);
 /* The domain after an actual prefix, possibly still depending on an
  * omitted value. No constructor application has to exist yet. */

@@ -874,6 +874,9 @@ Atom *petta_semantics_partial_value_with_evidence(
     Atom *evidence);
 /* The type evidence a partial value carries, or NULL. */
 Atom *petta_semantics_partial_evidence(const Atom *partial);
+/* A returned function carries its remaining ground arrow in the same
+ * private evidence slot as a named partial's declaration instances. */
+Atom *petta_semantics_result_arrow(const Atom *value);
 /* Whether VALUE is a partial value carrying type evidence, or holds one
  * among the arguments of the partial values it is made of. */
 bool petta_semantics_value_carries_partial_evidence(const Atom *value);
@@ -1042,9 +1045,9 @@ bool petta_semantics_is_canonical_closure(const Atom *atom);
  * function `mm2-exec`, which is defined for that space alone. */
 bool petta_semantics_is_mm2_exec(SymbolId head);
 bool petta_semantics_is_mork_space_name(const Atom *atom);
-/* The parameters a compiled closure `(partial LAMBDA (captured ...))` still
- * takes: its lambda's parameters beyond the captured variables.  False for
- * anything else. */
+/* An unapplied lambda takes all its parameters. A partial lambda takes
+ * those beyond the captured prefix. Both present the same interface when
+ * a function returns them. Nullary thunks have their own calling convention. */
 bool petta_semantics_closure_remaining(const Atom *atom,
                                        CettaExprLen *remaining);
 /* The child of a function body that gives the body's value, as SWI-PeTTa

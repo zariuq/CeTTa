@@ -941,6 +941,7 @@ struct TcProgram {
     TcConstructor *constructor; size_t constructors;
     TcTerm *relation; size_t relations, relation_cap;
     TcCancellation cancellation;
+    TcTerm object_signature;
     bool contextual;
     bool equations;
     bool plan_binding_free;
@@ -1384,7 +1385,8 @@ bool tc_program_add_halt(TcProgram *p, TcTerm atom) {
  * are consecutive: its take patterns, its read patterns, its tells (two terms
  * an equation), its made atoms. */
 static ProgramView program_view(const TcProgram *p) {
-    return (ProgramView){.rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
+    return (ProgramView){.object_signature = p->object_signature,
+                         .rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
                          .check = p->check, .checks = p->checks_len, .name = p->name,
                          .prepared = p->prepared, .prepared_count = p->prepared_count,
                          .plan = p->plan, .plan_len = p->plan_len, .halt = p->halt, .halts = p->halts,
@@ -1395,6 +1397,12 @@ static ProgramView program_view(const TcProgram *p) {
 }
 
 ProgramView tc_program_view(const TcProgram *p) { return program_view(p); }
+
+bool tc_program_declare_objects(TcProgram *p, TcTerm signature) {
+    if (p->object_signature || !signature) return false;
+    p->object_signature = signature;
+    return true;
+}
 
 TcDecision tc_program_add_relation_table(TcProgram *p, TcTerm table) {
     const TcTerms *terms = p->terms;

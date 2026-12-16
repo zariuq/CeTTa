@@ -1,0 +1,434 @@
+/* A consumer of the same typing and conversion graph for every engine.
+ * The diagonal of typed equality is typing. Each recursive result states
+ * a complete judgment in the caller's named scope. */
+#include "lean_mm0.h"
+
+static Proof conversion(LeanClaim *, Form, LeanProof);
+
+static Form read_in(LeanClaim *c, LeanTerm ctx, Form g, LeanTerm e) {
+    /* A type annotation in a surrounding scope can contain unrelated
+     * binders. Only the variables in scope need a slot in this term. */
+    uint64_t vars = 0;
+    for (Form it = g; it && it != c->empty; it = operand(c, it, 0))
+        vars |= receipt_names(c, operand(c, it, 1));
+    return receipt_expr(c, receipt_zeta(c, ctx, e), c->k->parameters, g, vars);
+}
+
+static Form field(LeanClaim *c, Proof p, uint32_t i) {
+    return operand(c, claim_of(c, p), i);
+}
+
+static Proof at_type(LeanClaim *c, Proof p, Form type) {
+    if (!p || !type) return 0;
+    if (field(c, p, 5) == type) return p;
+    return receipt_fit(c, p, equality(c, field(c, p, 2), field(c, p, 3), field(c, p, 4), type));
+}
+
+static Proof expose(LeanClaim *c, Proof p, const char *want) {
+    if (!p) return 0;
+    Form type = field(c, p, 5);
+    if (named(c, type, want)) return p;
+    Form g = field(c, p, 2);
+    LeanKernel *k = c->k;
+    LeanTerm ctx = receipt_context(c, g), t = receipt_read(c, g, type);
+    LeanProof h = lean_whnf(k, ctx, t);
+    if (!h || t == result(k, h)) return outside(c, "MMB type exposure");
+    Form target = read_in(c, ctx, g, result(k, h));
+    if (!named(c, target, want)) return outside(c, "MMB type exposure");
+    return at_type(c, p, target);
+}
+
+/* Transitivity and beta demand the same type on both sides. A difference
+ * in spelling alone needs only eqAlpha. A real conversion is a new edge
+ * of the current declaration's graph, checked by the usual consumer. */
+Proof receipt_cast(LeanClaim *c, Proof p, Form target) {
+    Form g = field(c, p, 2), type = field(c, p, 5);
+    LeanTerm a = receipt_read(c, g, type), b = receipt_read(c, g, target);
+    if (!a || !b) return 0;
+    if (a == b) return p;
+    LeanTerm ctx = receipt_context(c, g);
+    LeanProof h = lean_compare(c->k, ctx, a, b);
+    if (!h) return outside(c, "MMB type conversion");
+    Proof eq = expose(c, conversion(c, g, h), "univ");
+    if (!eq) return 0;
+    eq = receipt_fit(c, eq, equality(c, g, type, target, field(c, eq, 5)));
+    return USE(c, "conv", 0, eq, p);
+}
+
+static Proof compose(LeanClaim *c, Proof p, Proof q) {
+    if (!p || !q) return 0;
+    q = receipt_fit(c, q, equality(c, field(c, p, 2), field(c, p, 4), field(c, q, 4), field(c, p, 5)));
+    return USE(c, "trans", 0, p, q);
+}
+
+static Proof by_sort(LeanClaim *c, Form g, Form lhs, Form rhs) {
+    Form u = operand(c, lhs, 0), v = operand(c, rhs, 0);
+    Form type = FORM(c, "univ", FORM(c, "succ", u));
+    return USE(c, "sortEq", equality(c, g, lhs, rhs, type), receipt_universes(c, u, v));
+}
+
+/* A variable is licensed only at its binder, with exactly that domain.
+ * Definitions in the local context have already been substituted. */
+static Proof by_lookup(LeanClaim *c, Form g, Form x) {
+    if (!receipt_tick(c)) return 0;
+    if (!g || g == c->empty) return outside(c, "MMB local hypothesis");
+    if (operand(c, g, 1) == x)
+        return AX(c, "here", FORM(c, "lookup", g, x, operand(c, g, 2)));
+    Proof p = by_lookup(c, operand(c, g, 0), x);
+    Form a = operand(c, claim_of(c, p), 2);
+    return USE(c, "there", FORM(c, "lookup", g, x, a), p);
+}
+
+static Proof by_var(LeanClaim *c, Form g, const LeanStep *s) {
+    LeanKernel *k = c->k;
+    uint32_t i = index_of(k, first(k, s->a));
+    LeanTerm it = s->context;
+    for (uint32_t j = 0; j < i; ++j) it = first(k, it);
+    if (third(k, it)) {
+        LeanTerm val = lean_lookup(k, s->context, i, true);
+        return receipt_typing(c, g, lean_check(k, s->context, val, s->b));
+    }
+    Form x = read_in(c, s->context, g, s->a);
+    Proof p = by_lookup(c, g, x);
+    return USE(c, "var", equality(c, g, x, x, operand(c, claim_of(c, p), 2)), p);
+}
+
+static Proof by_const(LeanClaim *c, Form g, LeanTerm a, LeanTerm b) {
+    LeanKernel *k = c->k;
+    const LeanDecl *d = lean_find(k, first(k, a));
+    if (!d) return outside(c, "MMB undeclared constant");
+    Form lhs = read_in(c, k->nil, g, a), rhs = read_in(c, k->nil, g, b);
+    Form name = operand(c, lhs, 0), ls = operand(c, lhs, 1), ms = operand(c, rhs, 1);
+    Form type = receipt_expr(c, receipt_zeta(c, k->nil, d->type), d->params, c->empty, 0);
+    Form fact = FORM(c, "has", c->world, name, receipt_num(c, width(k, d->params)), type);
+    Proof inst = receipt_instance(c, ls, type);
+    Form goal = equality(c, g, lhs, rhs, operand(c, claim_of(c, inst), 2));
+    return USE(c, "constEq", goal, receipt_world(c, fact), receipt_levels_eq(c, ls, ms), inst);
+}
+
+static Proof application(LeanClaim *c, Proof f, Proof arg) {
+    if (!f || !arg || !receipt_tick(c)) return 0;
+    f = expose(c, f, "pi");
+    Form g = field(c, f, 2), a = field(c, arg, 3), b = field(c, arg, 4);
+    Form type = field(c, f, 5);
+    if (!named(c, type, "pi")) return outside(c, "MMB function exposure");
+    Form fn = receipt_family(c, type, g, a, b);
+    Form x = operand(c, fn, 0), domain = operand(c, fn, 1), body = operand(c, fn, 2);
+    Proof sub = receipt_subst(c, x, a, body);
+    return USE(c, "appEq", 0, at_type(c, f, fn), at_type(c, arg, domain), sub);
+}
+
+static Proof abstraction(LeanClaim *c, Form g, const LeanStep *s, bool equality_step) {
+    Proof dom = equality_step ? conversion(c, g, s->premise[0]) : receipt_typing(c, g, s->premise[0]);
+    dom = expose(c, dom, "univ");
+    if (!dom) return 0;
+    Form a = field(c, dom, 3), b = field(c, dom, 4);
+    Form x = receipt_fresh(c, receipt_names(c, g) | receipt_names(c, a) | receipt_names(c, b));
+    Form next = FORM(c, "push", g, x, a);
+    Proof body = equality_step ? conversion(c, next, s->premise[1]) : receipt_typing(c, next, s->premise[1]);
+    if (tag(c->k, s->a) == L_PI) return USE(c, "piEq", 0, dom, expose(c, body, "univ"));
+    return USE(c, "lamEq", 0, dom, body);
+}
+
+static Proof beta(LeanClaim *c, LeanTerm ctx, Form g, LeanTerm f, LeanTerm arg) {
+    LeanKernel *k = c->k;
+    LeanProof p = lean_check(k, ctx, arg, domain(k, f));
+    Proof value = receipt_typing(c, g, p);
+    if (!value) return 0;
+    Form a = field(c, value, 3), dom = field(c, value, 5);
+    uint64_t avoid = receipt_names(c, a);
+    Form x = receipt_fresh(c, receipt_names(c, g) | receipt_names(c, dom) | avoid);
+    Form next = FORM(c, "push", g, x, dom);
+    LeanTerm ext = extend(k, ctx, domain(k, f));
+    Proof body = receipt_typing(c, next, lean_infer(k, ext, body_of(k, f)));
+    if (!body) return 0;
+    Form b = receipt_prepare(c, field(c, body, 3), x, avoid);
+    Form t = receipt_prepare(c, field(c, body, 5), x, avoid);
+    body = receipt_fit(c, body, equality(c, next, b, b, t));
+    return USE(c, "beta", 0, body, value, receipt_subst(c, x, a, b), receipt_subst(c, x, a, t));
+}
+
+static Proof equation(LeanClaim *c, Form g, Form fact, Form ls) {
+    Proof p = receipt_instance(c, ls, operand(c, fact, 2));
+    Proof q = receipt_instance(c, ls, operand(c, fact, 3));
+    Proof r = receipt_instance(c, ls, operand(c, fact, 4));
+    Form goal = equality(c, g, field(c, p, 2), field(c, q, 2), field(c, r, 2));
+    return USE(c, "extra", goal, receipt_world(c, fact), receipt_levels_eq(c, ls, ls), p, q, r);
+}
+
+static Proof nat_history(LeanClaim *c) {
+    LeanKernel *k = c->k;
+    return receipt_world(c, FORM(c, "natInduct", c->world, receipt_name(c, k->nat),
+                                 receipt_name(c, k->nat_zero), receipt_name(c, k->nat_succ)));
+}
+
+static Proof nat_typing(LeanClaim *c, Form g, Form term) {
+    LeanKernel *k = c->k;
+    LeanTerm z = mono(k, k->nat_zero), f = mono(k, k->nat_succ);
+    Proof zero = by_const(c, g, z, z), step = by_const(c, g, f, f);
+    Form nat = field(c, zero, 5);
+    step = at_type(c, step, FORM(c, "pi", receipt_fresh(c, receipt_names(c, g)), nat, nat));
+    return USE(c, "natLitRefl", equality(c, g, term, term, nat), nat_history(c), zero, step);
+}
+
+static Proof positive_successor(LeanClaim *c, Form a, Form b) {
+    if (!a || !b || !receipt_tick(c)) return 0;
+    Form goal = FORM(c, "pSucc", a, b);
+    if (named(c, a, "p1")) return AX(c, "pSucc1", goal);
+    if (named(c, a, "pO")) return AX(c, "pSuccO", goal);
+    return USE(c, "pSuccI", goal, positive_successor(c, operand(c, a, 0), operand(c, b, 0)));
+}
+
+static Proof nat_expansion(LeanClaim *c, Form g, LeanTerm x, LeanTerm y) {
+    LeanKernel *k = c->k;
+    Proof p = receipt_typing(c, g, lean_infer(k, k->nil, y));
+    if (!p) return 0;
+    if (y == mono(k, k->nat_zero)) return USE(c, "natLitZero", 0, nat_history(c), p);
+    Form a = operand(c, operand(c, field(c, p, 3), 1), 0);
+    Form b = operand(c, read_in(c, k->nil, g, x), 0);
+    Form goal = FORM(c, "bSucc", a, b);
+    Proof step = named(c, a, "b0") ? AX(c, "bSucc0", goal) :
+        USE(c, "bSuccPos", goal, positive_successor(c, operand(c, a, 0), operand(c, b, 0)));
+    return USE(c, "natLitSucc", 0, nat_history(c), step, p);
+}
+
+static Proof unfold(LeanClaim *c, Form g, const LeanStep *s) {
+    LeanKernel *k = c->k;
+    uint32_t n;
+    LeanTerm ctx = s->context, fn = lean_spine(k, s->a, &n);
+    const LeanDecl *d = lean_find(k, first(k, fn));
+    if (!d || d->kind != LD_DEF) return outside(c, "MMB definition");
+    Form ls = receipt_levels(c, second(k, fn), k->parameters);
+    Form fact = 0, name = receipt_name(c, d->name);
+    for (size_t i = 0; i < c->nfacts; ++i) {
+        Form f = c->facts[i], a = operand(c, f, 2);
+        if (named(c, f, "equation") && named(c, a, "constant") && operand(c, a, 0) == name) {
+            fact = f;
+            break;
+        }
+    }
+    if (!fact) return outside(c, "MMB definition equation");
+    Proof result = equation(c, g, fact, ls);
+    LeanTerm rhs = lean_instantiate(k, d->value, d->params, second(k, fn));
+    for (uint32_t i = n; result && i; --i) {
+        LeanTerm x = lean_arg(k, s->a, i-1);
+        LeanProof p = lean_expose(k, lean_infer(k, ctx, fn), L_PI);
+        if (!p) return outside(c, "MMB definition function");
+        LeanTerm type = lean_step(k, p)->b;
+        Proof arg = receipt_typing(c, g, lean_check(k, ctx, x, domain(k, type)));
+        result = application(c, result, arg);
+        if (tag(k, rhs) == L_LAM) {
+            result = compose(c, result, beta(c, ctx, g, rhs, x));
+            rhs = lean_open(k, rhs, x);
+        } else rhs = app(k, rhs, x);
+        fn = app(k, fn, x);
+    }
+    return result;
+}
+
+static Form head_of(LeanClaim *c, Form x) {
+    while (named(c, x, "app")) x = operand(c, x, 0);
+    return named(c, x, "constant") ? operand(c, x, 0) : 0;
+}
+
+static Form computation_fact(LeanClaim *c, LeanTerm fn, LeanTerm ctor) {
+    Form name = receipt_name(c, fn), constructor = receipt_name(c, ctor);
+    for (size_t i = 0; i < c->nfacts; ++i) {
+        Form f = c->facts[i];
+        if (!named(c, f, "equation")) continue;
+        Form lhs = operand(c, f, 2);
+        while (named(c, lhs, "lam")) lhs = operand(c, lhs, 2);
+        if (head_of(c, lhs) == name && head_of(c, operand(c, lhs, 1)) == constructor) return f;
+    }
+    return outside(c, "MMB recursor equation");
+}
+
+/* Apply a closed computation equation at the actual parameters. Both
+ * endpoints are functions, so the two beta steps have opposite roles. */
+static Proof specialize(LeanClaim *c, Form g, LeanTerm ctx, Proof p, LeanTerm arg) {
+    if (!p || !receipt_tick(c)) return 0;
+    LeanKernel *k = c->k;
+    LeanTerm left = receipt_read(c, g, field(c, p, 3));
+    LeanTerm right = receipt_read(c, g, field(c, p, 4));
+    if (tag(k, left) != L_LAM || tag(k, right) != L_LAM)
+        return outside(c, "MMB computation telescope");
+    Proof x = receipt_typing(c, g, lean_check(k, ctx, arg, domain(k, left)));
+    Proof step = application(c, p, x);
+    if (!step) return 0;
+    Proof l = beta(c, ctx, g, left, arg), r = beta(c, ctx, g, right, arg);
+    return compose(c, USE(c, "symm", 0, l), compose(c, step, r));
+}
+
+/* Match an elimination's actual indices to the indices computed from
+ * its constructor. Keep the proof of its major premise, including K. */
+static Proof operands(LeanClaim *c, Form g, LeanTerm ctx, LeanTerm a, LeanTerm b, Proof last) {
+    if (!a || !b || !receipt_tick(c)) return 0;
+    LeanKernel *k = c->k;
+    if (a == b) return receipt_typing(c, g, lean_infer(k, ctx, a));
+    if (tag(k, a) != L_APP || tag(k, b) != L_APP)
+        return conversion(c, g, lean_compare(k, ctx, a, b));
+    Proof p = operands(c, g, ctx, first(k, a), first(k, b), 0);
+    LeanTerm x = second(k, a), y = second(k, b);
+    if (!last || receipt_read(c, g, field(c, last, 4)) != y)
+        last = conversion(c, g, lean_compare(k, ctx, x, y));
+    return application(c, p, last);
+}
+
+static Proof eliminate(LeanClaim *c, Form g, const LeanStep *s) {
+    LeanKernel *k = c->k;
+    LeanTerm ctx = receipt_context(c, g);
+    LeanTerm src = receipt_zeta(c, s->context, s->a);
+    uint32_t n, argc;
+    LeanTerm h = lean_spine(k, src, &n);
+    const LeanDecl *rec = lean_find(k, first(k, h));
+    if (!rec) return outside(c, "MMB recursor");
+    LeanTerm arg = receipt_zeta(c, s->context, result(k, s->premise[0]));
+    Proof major = conversion(c, g, s->premise[0]);
+    if (!major) return 0;
+    if (tag(k, arg) == L_NAT) {
+        LeanTerm constructor = lean_natural_reduce(k, arg, true);
+        major = compose(c, major, nat_expansion(c, g, arg, constructor));
+        if (!major) return 0;
+        arg = constructor;
+    }
+    LeanTerm ctor = lean_spine(k, arg, &argc);
+    if (tag(k, ctor) != L_CONST) return outside(c, "MMB constructor form");
+    if (s->why == LE_QUOT && rec->ordinal == 3) {
+        /* Quot.ind returns a proof. Its result agrees by irrelevance. */
+        LeanTerm rhs = receipt_zeta(c, s->context, s->b);
+        LeanProof l = lean_infer(k, ctx, src);
+        LeanTerm ty = result(k, l);
+        Proof prop = receipt_typing(c, g, lean_check(k, ctx, ty, k->prop));
+        return USE(c, "proofIrrel", 0, prop, receipt_typing(c, g, l),
+                   receipt_typing(c, g, lean_check(k, ctx, rhs, ty)));
+    }
+    Form fact = computation_fact(c, rec->name, first(k, ctor));
+    Proof p = equation(c, g, fact, receipt_levels(c, second(k, h), k->parameters));
+    uint32_t fixed = s->why == LE_QUOT ? 5 : rec->num_params + rec->motives + rec->minors;
+    uint32_t fields = s->why == LE_QUOT ? 1 : argc - rec->num_params;
+    for (uint32_t i = 0; p && i < fixed; ++i) p = specialize(c, g, ctx, p, lean_arg(k, src, n-1-i));
+    for (uint32_t i = fields; p && i; --i) p = specialize(c, g, ctx, p, lean_arg(k, arg, i-1));
+    if (!p) return 0;
+    LeanTerm lhs = receipt_read(c, g, field(c, p, 3));
+    if (lhs != src) p = compose(c, operands(c, g, ctx, src, lhs, major), p);
+    return p;
+}
+
+static Proof compare(LeanClaim *c, Form g, const LeanStep *s) {
+    LeanKernel *k = c->k;
+    LeanTerm ctx = s->context, a = s->a, b = s->b;
+    LeanProof x = s->premise[0], y = s->premise[1];
+    switch (s->why) {
+    case LE_REFL: return receipt_typing(c, g, lean_infer(k, ctx, a));
+    case LE_LOOKUP: case LE_ZETA: return receipt_typing(c, g, lean_infer(k, ctx, b));
+    case LE_WEAKEN: return conversion(c, g, x);
+    case LE_SYMM: return USE(c, "symm", 0, conversion(c, g, x));
+    case LE_TRANS: return compose(c, conversion(c, g, x), conversion(c, g, y));
+    case LE_CONST: return by_const(c, g, a, b);
+    case LE_SORT: return by_sort(c, g, read_in(c, ctx, g, a), read_in(c, ctx, g, b));
+    case LE_APP: return application(c, conversion(c, g, x), conversion(c, g, y));
+    case LE_PI: case LE_LAM: return abstraction(c, g, s, true);
+    case LE_BETA: return beta(c, ctx, g, first(k, a), second(k, a));
+    case LE_DELTA: return unfold(c, g, s);
+    case LE_IOTA: case LE_QUOT: return eliminate(c, g, s);
+    case LE_LITERAL:
+        if (tag(k, a) == L_NAT) return nat_expansion(c, g, a, b);
+        return outside(c, "MMB string conversion");
+    case LE_COMPUTE: {
+        LeanTerm succ_fn = mono(k, k->nat_succ);
+        if (first(k, a) != succ_fn) return outside(c, "MMB arithmetic");
+        LeanTerm ctor = lean_natural_reduce(k, b, true);
+        Proof arg = conversion(c, g, x);
+        if (result(k, x) == mono(k, k->nat_zero)) {
+            Proof zero = nat_expansion(c, g, second(k, ctor), result(k, x));
+            arg = compose(c, arg, USE(c, "symm", 0, zero));
+        }
+        Proof step = application(c, by_const(c, g, succ_fn, succ_fn), arg);
+        return compose(c, step, USE(c, "symm", 0, nat_expansion(c, g, b, ctor)));
+    }
+    case LE_OBSERVE: {
+        /* A demanded constructor is observable to the evaluator.
+         * The certificate must account for every reduction to it. */
+        LeanProof head = lean_whnf(k, ctx, a);
+        LeanTerm v = result(k, head);
+        Proof h = conversion(c, g, head);
+        if (v == b || !h) return h;
+        if (tag(k, b) == L_NAT) {
+            LeanTerm ctor = lean_natural_reduce(k, b, true);
+            if (v != ctor) h = compose(c, h, conversion(c, g, lean_compare(k, ctx, v, ctor)));
+            return compose(c, h, USE(c, "symm", 0, nat_expansion(c, g, b, ctor)));
+        }
+        return outside(c, "MMB constructor observation");
+    }
+    case LE_STRUCT: return receipt_struct_eta(c, g, s);
+    case LE_PROJ: case LE_FIELD: {
+        Proof obj = conversion(c, g, x);
+        Proof proj = receipt_projection(c, g, a, obj);
+        if (s->why == LE_PROJ || !proj) return proj;
+        Proof step = receipt_field(c, g, a, obj);
+        return field(c, proj, 3) == field(c, proj, 4) ? step : compose(c, proj, step);
+    }
+    case LE_ETA: {
+        Proof f = receipt_typing(c, g, x);
+        Form ty = receipt_apart(c, field(c, f, 5), receipt_names(c, field(c, f, 3)));
+        Proof eta = USE(c, "eta", 0, at_type(c, f, ty));
+        return USE(c, "symm", 0, eta);
+    }
+    case LE_IRREL: {
+        Proof lhs = receipt_typing(c, g, x), rhs = receipt_typing(c, g, y);
+        Proof prop = receipt_typing(c, g, s->premise[3]);
+        if (field(c, lhs, 5) != field(c, rhs, 5)) {
+            Proof ty = expose(c, conversion(c, g, s->premise[2]), "univ");
+            rhs = USE(c, "conv", 0, USE(c, "symm", 0, ty), rhs);
+        }
+        return USE(c, "proofIrrel", 0, prop, lhs, rhs);
+    }
+    default: return outside(c, "MMB computation");
+    }
+}
+
+static Proof conversion(LeanClaim *c, Form g, LeanProof id) {
+    if (!id || !g || !receipt_tick(c)) return 0;
+    uint64_t key = lean_key(g, id);
+    Proof p = tc_memo_get(&c->conversions, key);
+    if (p) return p;
+    LeanStep s = *lean_step(c->k, id);
+    p = compare(c, g, &s);
+    if (!p) return 0;
+    Form goal = equality(c, g, read_in(c, s.context, g, s.a),
+                          read_in(c, s.context, g, s.b), field(c, p, 5));
+    return cached(c, &c->conversions, key, receipt_fit(c, p, goal));
+}
+
+static Proof typing(LeanClaim *c, Form g, const LeanStep *s, Form term) {
+    LeanProof x = s->premise[0], y = s->premise[1];
+    switch (s->why) {
+    case LT_VAR: return by_var(c, g, s);
+    case LT_SORT: return by_sort(c, g, term, term);
+    case LT_CONST: return by_const(c, g, s->a, s->a);
+    case LT_PI: case LT_LAM: return abstraction(c, g, s, false);
+    case LT_APP: return application(c, receipt_typing(c, g, x), receipt_typing(c, g, y));
+    case LT_CONV: return USE(c, "conv", 0, expose(c, conversion(c, g, y), "univ"),
+                             receipt_typing(c, g, x));
+    case LT_WEAKEN: return receipt_typing(c, g, x);
+    case LT_LET: return receipt_typing(c, g, s->premise[2]);
+    case LT_PROJ: return receipt_projection(c, g, s->a, receipt_typing(c, g, x));
+    case LT_LITERAL:
+        if (tag(c->k, s->a) == L_NAT) return nat_typing(c, g, term);
+        return outside(c, "MMB string typing");
+    default: return outside(c, "MMB typing");
+    }
+}
+
+Proof receipt_typing(LeanClaim *c, Form g, LeanProof id) {
+    if (!id || !g || !receipt_tick(c)) return 0;
+    uint64_t key = lean_key(g, id);
+    Proof p = tc_memo_get(&c->typings, key);
+    if (p) return p;
+    /* A conversion may request formation of an intermediate endpoint.
+     * Copy the step before the shared evidence vector can grow. */
+    LeanStep s = *lean_step(c->k, id);
+    Form x = read_in(c, s.context, g, s.a), type = read_in(c, s.context, g, s.b);
+    p = typing(c, g, &s, x);
+    return cached(c, &c->typings, key, receipt_fit(c, p, equality(c, g, x, x, type)));
+}

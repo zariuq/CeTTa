@@ -42,7 +42,8 @@ $(foreach variant,o stage0.o runtime-stats.o,native/hol_light/hol_kernel_instanc
 
 HOL_LIGHT_TEST_DIR ?= runtime/hol-light
 HOL_LIGHT_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror
-HOL_LIGHT_HEADERS = $(wildcard native/hol_light/*.h) native/hol_light/hol_std_data.inc $(HOL_COMPILED_KERNEL_DEPS)
+HOL_LIGHT_HEADERS = $(wildcard native/hol_light/*.h) native/hol_light/hol_std_data.inc \
+                    native/hol_light/hol_program.inc src/proof_program.h $(HOL_COMPILED_KERNEL_DEPS)
 HOL_LIGHT_TEST_BINS = $(addprefix $(HOL_LIGHT_TEST_DIR)/,test_kernel test_stream test_boundaries)
 
 $(HOL_LIGHT_TEST_DIR):

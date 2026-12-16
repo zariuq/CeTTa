@@ -1,0 +1,28 @@
+Module TypedCollectionArguments {
+  Theory Typed() {
+    Types { P; D; }
+    Terms {
+      A . |- "a" : P;
+      B . |- "b" : P;
+      DoneP . |- "p" : P;
+      DoneD . |- "d" : D;
+      Check . arg:D |- "check" arg : P;
+      Under . ^x.body:[P -> D] |- "under" body : P;
+      Raw . arg:HashBag(P) |- "raw" arg : P;
+      Par . xs:HashBag(P) |- "{" xs sep("|") "}" : P ![bare];
+      Store . xs:HashBag(P) |- "store" xs : D;
+    }
+    Judgments { stored(D); }
+    Inferences { Stored . |- stored({"A"(), "B"()}); }
+    Rewrites {
+      Ask . | stored({"B"(), "A"()}) |- "DoneD"() ~> "DoneP"();
+      CheckStore . |- "Check"({"A"(), "B"()}) ~> "DoneP"();
+      UnderStore . |- "Under"(^x.{"A"(), x}) ~> "DoneP"();
+      UseRaw . |- "Raw"({"A"(), "B"()}) ~> "DoneP"();
+      ToData . |- {"A"(), "B"()} ~> "DoneD"();
+      ToProc . |- {"A"(), "B"()} ~> "DoneP"();
+      Both . |- {"A"(), "Check"({"B"()})} ~> {"B"()};
+    }
+  }
+  theory Typed()
+}

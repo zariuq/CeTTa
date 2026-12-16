@@ -5,13 +5,38 @@
 no
 yes
 (6 7)
-()
+((1 2))
 6
 14
 (r (+ 1 2) z)
 6
 7
-(partial adder2 (1 2))
+(partial lambda_2 (1 2))
+true
 5
 (w 5)
 7
+extra
+(7 106)
+(7 106)
+((Both 7 9) (Both 106 108))
+((Both 7 9) (Both 106 108))
+((Both (L 1) (L 2)) (Both (L 1) (R 2)) (Both (R 1) (L 2)) (Both (R 1) (R 2)))
+((Both (Cell red 2 3) (Cell red 2 4)) (Both (Cell blue 2 3) (Cell blue 2 4)))
+(Both (Pair a b) (Pair a c) (selected))
+(Pair (+ 1 2) (+ 3 4))
+(Both 8 9)
+()
+((K 5 6))
+extra
+()
+(Pair (+ 1 2) 7)
+((Triple 1 2 3))
+extra
+()
+()
+()
+((Triple 1 2 3))
+()
+held
+data
