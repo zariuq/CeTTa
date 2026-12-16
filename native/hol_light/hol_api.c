@@ -125,6 +125,7 @@ static void free_table(HolKernel *k, HolTable *t, int kind) {
 
 void hol_kernel_free(HolKernel *k) {
     if (!k) return;
+    cetta_proof_programs_close(&k->programs);
     hol_ck_free(k->ck);
     k->ck = NULL;
     free_table(k, &k->thms, 2);

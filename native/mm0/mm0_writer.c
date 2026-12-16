@@ -154,18 +154,21 @@ static bool match(MmbGraph *g, const Mm0Expr *pattern, MmbTerm expr, MmbTerm *ar
     return true;
 }
 
-static MmbTerm fill(MmbGraph *g, const Mm0Expr *pattern, const MmbTerm *args) {
+static MmbTerm fill(MmbGraph *g, const Mm0Expr *pattern, const MmbTerm *args, TcTermMemo *memo) {
     if (!check_depth(g)) return 0;
     if (pattern->var) return args[pattern->head];
     uint32_t n = pattern->nargs;
     if (!n) return form(g, pattern->head, NULL, 0);
+    MmbTerm found = memo ? tc_memo_get(memo, (uintptr_t)pattern) : 0;
+    if (found) return found;
     MmbTerm local[16];
     MmbTerm *xs = n <= 16 ? local : malloc(n * sizeof(*xs));
     if (!xs) { space(g->writer); return 0; }
     for (uint32_t i = 0; i < n; ++i)
-        xs[i] = fill(g, pattern->args[i], args);
+        xs[i] = fill(g, pattern->args[i], args, memo);
     MmbTerm out = form(g, pattern->head, xs, n);
     if (xs != local) free(xs);
+    if (memo) tc_memo_put(memo, (uintptr_t)pattern, out);
     return out;
 }
 
@@ -187,7 +190,7 @@ MmbProof mmb_apply(MmbGraph *g, const char *name, MmbTerm goal, const MmbProof *
     for (uint32_t j = 0; ok && j < d->nargs; ++j) ok = args[j] != 0;
     MmbProof p = 0;
     if (ok) {
-        if (!goal) goal = fill(g, d->concl, args);
+        if (!goal) goal = fill(g, d->concl, args, NULL);
         TcTerm a = list(g, args, d->nargs), b = list(g, ps, n);
         p = list(g, (TcTerm[]){tc_local(g->terms, i), goal, a, b}, 4);
     } else if (!w->error.status) {
@@ -196,6 +199,75 @@ MmbProof mmb_apply(MmbGraph *g, const char *name, MmbTerm goal, const MmbProof *
     }
     if (args != local) free(args);
     return p;
+}
+
+/* A local theorem belongs to exactly one document. Retain the interface
+ * in the same representation as a library theorem. The proof and all its
+ * intermediate expressions can be released with the originating graph. */
+struct MmbLemma {
+    MmbWriter *owner;
+    uint32_t id;
+    Mm0ThmDecl statement;
+};
+
+static MmbProof instantiate(MmbGraph *g, uint32_t id, const Mm0ThmDecl *d,
+                            const MmbTerm *values, uint32_t count,
+                            MmbDischarge discharge, void *context) {
+    MmbWriter *w = g->writer;
+    if (!check_depth(g)) return 0;
+    if (d->nargs != count || (!values && count) || (!discharge && d->nhyps)) {
+        mmb_error(w, MM0_MALFORMED, "MMB theorem arguments");
+        return 0;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!values[i]) {
+            mmb_error(w, MM0_MALFORMED, "missing proof operand");
+            return 0;
+        }
+    }
+    TcTermMemo memo = {0};
+    MmbProof local[16], *ps = d->nhyps <= 16 ? local : malloc(d->nhyps * sizeof(*ps));
+    if (!ps) { space(w); return 0; }
+    uint32_t j = 0;
+    while (j < d->nhyps) {
+        MmbTerm h = fill(g, d->hyps[j], values, &memo);
+        if (!h || !(ps[j] = discharge(context, h))) break;
+        if (mmb_claim(g, ps[j]) != h) {
+            mmb_error(w, MM0_REFUSED, "MMB hypothesis mismatch");
+            break;
+        }
+        ++j;
+    }
+    MmbProof p = 0;
+    if (j == d->nhyps) {
+        MmbTerm goal = fill(g, d->concl, values, &memo);
+        TcTerm a = list(g, values, count), b = list(g, ps, j);
+        p = list(g, (TcTerm[]){tc_local(g->terms, id), goal, a, b}, 4);
+    }
+    free(memo.slots);
+    if (ps != local) free(ps);
+    return p;
+}
+
+MmbProof mmb_derive(MmbGraph *g, const char *name, const MmbTerm *values, uint32_t count,
+                    MmbDischarge discharge, void *context) {
+    MmbWriter *w = g->writer;
+    uint32_t i;
+    if (!lookup(&w->base->thm_names, name, &i)) {
+        mmb_error(w, MM0_MALFORMED, "MMB theorem name");
+        return 0;
+    }
+    return instantiate(g, i, &w->base->thms[i], values, count, discharge, context);
+}
+
+MmbProof mmb_invoke(MmbGraph *g, const MmbLemma *lemma, const MmbTerm *values, uint32_t count,
+                    MmbDischarge discharge, void *context) {
+    MmbWriter *w = g->writer;
+    if (!lemma || lemma->owner != w || lemma->id >= w->base->nthms + w->table.len / 8) {
+        mmb_error(w, MM0_REFUSED, "MMB local theorem out of scope");
+        return 0;
+    }
+    return instantiate(g, lemma->id, &lemma->statement, values, count, discharge, context);
 }
 
 /* The public text is produced before looking at a proof. Dependencies are
@@ -257,9 +329,14 @@ bool mmb_statement(MmbGraph *g, MmbStatement s) {
     MmbWriter *w = g->writer;
     uint32_t id;
     if (w->error.status) return false;
-    if (g->statement.name || !s.name || !*s.name || !s.conclusion || s.nargs > UINT16_MAX)
+    if (g->statement.conclusion || (s.name && !*s.name) || !s.conclusion || s.nargs > UINT16_MAX ||
+        (s.nargs && !s.vars) || (s.nhyps && !s.hyps))
         return mmb_error(w, MM0_MALFORMED, "invalid MMB statement");
     if (s.nhyps > 256u) return limit(w, "MMB hypothesis stack");
+    if (!s.name) {
+        g->statement = s;
+        return true;
+    }
     if (mmb_reserved(w, s.name) || lookup(&w->labels, s.name, &id))
         return mmb_error(w, MM0_UNSUPPORTED, "MMB label collision");
     s.name = mm0_arena_strndup(&w->names, s.name, strlen(s.name));
@@ -527,19 +604,70 @@ static bool packet(MmbGraph *g, MmbProof root, const MmbProof *hyps, TcTermMemo 
     return false;
 }
 
-bool mmb_prove(MmbGraph *g, MmbProof root) {
+static bool prove(MmbGraph *g, MmbProof root, bool local) {
     MmbWriter *w = g->writer;
     if (w->error.status) return false;
-    if (!root || !g->statement.name || mmb_claim(g, root) != g->statement.conclusion ||
-        w->table.len / 8 + 1 != w->labels.count + w->locals)
+    if (!root || !g->statement.conclusion || (g->statement.name == NULL) != local ||
+        mmb_claim(g, root) != g->statement.conclusion ||
+        (!local && w->table.len / 8 + 1 != w->labels.count + w->locals))
         return mmb_error(w, MM0_REFUSED, "MMB proof of different statement");
     MmbProof hyps[256];
     for (uint32_t i = 0; i < g->statement.nhyps; ++i)
         if (!(hyps[i] = mmb_hypothesis(g, i))) return false;
     TcTermMemo cuts = {0};
-    bool ok = packet(g, root, hyps, &cuts, false);
+    bool ok = packet(g, root, hyps, &cuts, local);
     free(cuts.slots);
     return ok;
+}
+
+bool mmb_prove(MmbGraph *g, MmbProof root) {
+    return prove(g, root, false);
+}
+
+static Mm0Expr *pattern(MmbGraph *g, MmbTerm x, Mm0Expr **seen) {
+    if (!x || !check_depth(g)) return NULL;
+    if (seen[x]) return seen[x];
+    MmbWriter *w = g->writer;
+    Mm0Expr *p;
+    if (mmb_is_variable(g, x)) {
+        uint32_t i = (uint32_t)tc_value(g->terms, x);
+        if (i >= g->statement.nargs) {
+            mmb_error(w, MM0_REFUSED, "MMB local statement mentions a dummy");
+            return NULL;
+        }
+        p = mm0_expr_var(&w->names, i);
+    } else {
+        uint32_t op = mmb_head(g, x);
+        if (op >= w->base->nterms || tc_length(g->terms, x) != 1u+w->base->terms[op].nargs) {
+            mmb_error(w, MM0_MALFORMED, "MMB local statement expression");
+            return NULL;
+        }
+        p = mm0_expr_app(&w->names, op, w->base->terms[op].nargs);
+        for (uint32_t j = 0; p && j < p->nargs; ++j)
+            if (!(p->args[j] = pattern(g, mmb_arg(g, x, j), seen))) return NULL;
+    }
+    if (!p) space(w);
+    return seen[x] = p;
+}
+
+const MmbLemma *mmb_prove_local(MmbGraph *g, MmbProof root) {
+    MmbWriter *w = g->writer;
+    const MmbStatement *s = &g->statement;
+    if (!s->conclusion || w->error.status) return NULL;
+    MmbLemma *lemma = mm0_arena_alloc(&w->names, sizeof(*lemma));
+    Mm0Expr **hyps = mm0_arena_alloc(&w->names, (s->nhyps + 1u)*sizeof(*hyps));
+    Mm0Expr **seen = calloc(tc_terms_extent(g->terms), sizeof(*seen));
+    if (!lemma || !hyps || !seen) { free(seen); space(w); return NULL; }
+    Mm0Expr *concl = pattern(g, s->conclusion, seen);
+    bool ok = concl != NULL;
+    for (uint32_t i = 0; ok && i < s->nhyps; ++i)
+        ok = (hyps[i] = pattern(g, s->hyps[i], seen)) != NULL;
+    free(seen);
+    if (!ok || !prove(g, root, true)) return NULL;
+    /* Packet splitting may have emitted earlier lemmas of its own. */
+    *lemma = (MmbLemma){.owner=w, .id=(uint32_t)(w->base->nthms + w->table.len / 8 - 1),
+        .statement={.nargs=s->nargs, .nhyps=s->nhyps, .hyps=hyps, .concl=concl}};
+    return lemma;
 }
 
 /* The base defines all primitives. Subsequent lemmas may be shared, but

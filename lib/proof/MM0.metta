@@ -1,8 +1,8 @@
 ; The heap stores occurrences. Sharing an expression keeps its address.
 ; Two freshly built copies of the same expression cannot close Refl.
-(= (one $source $f) ($source (Bind X ($f X))))
+(= (one $source $f) ($source (proof:scope X $f)))
 (= (two $source $f)
-   (one $source (|-> ($x) (ReadExpr (Bind Y ($f $x Y))))))
+   (one $source (|-> ($x) (ReadExpr (proof:scope Y (|-> ($y) ($f $x $y)))))))
 (= (obligation $f) (two ReadGoal $f))
 (= (retain $x) (Then (PushExpr $x) (KeepExpr $x)))
 (= (demand $x $y) (Then (PushExpr $y) (PushGoal $x)))

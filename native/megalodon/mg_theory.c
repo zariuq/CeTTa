@@ -93,6 +93,7 @@ bool mg_decl_also_named(const MgDecl *d, const char *source_name) {
 }
 
 static void theory_free(MgTheory *t) {
+    cetta_proof_programs_close(&t->programs);
     mg_ck_free(t->ck);
     t->ck = NULL;
     mg_bk_free(t->bk);
@@ -111,6 +112,18 @@ static void theory_free(MgTheory *t) {
     mg_store_free(&t->store);
     pthread_mutex_destroy(&t->lock);
     mg_sys_free(t);
+}
+
+/* A document can return a live theory. Move the procedures with it so
+ * subsequent theorem operations observe the same choice of engines. */
+void mg_theory_take_programs(MgTheory *t, CettaProofPrograms *programs) {
+    if (!programs || !programs->primary.engine) return;
+    t->programs = *programs;
+    *programs = (CettaProofPrograms){0};
+    t->kernel_mode = MG_KERNEL_NATIVE_ORACLE;
+    t->procedure = t->programs.primary.terms ? &t->programs.primary : NULL;
+    t->peer = t->programs.peer.terms ? &t->programs.peer : NULL;
+    t->compare_proofs = t->programs.peer.engine != CETTA_ENGINE_AUTO;
 }
 
 MgTheory *mg_theory_new(MgProfileTag profile, const char *revision_label,

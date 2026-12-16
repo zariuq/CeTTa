@@ -44,10 +44,11 @@ bool cetta_json_direct_v1_scalar_array(const uint8_t *bytes, size_t len,
  * later parse failure. Empty lines are ignored. No whole-file allocation. */
 typedef bool (*CettaJsonLineConsumerV1)(void *context, Atom *value, size_t line);
 /* An optional observer receives the original bytes, including delimiters
- * and empty records. It can compute a digest on a non-seekable stream. */
+ * and empty records. It can compute a digest on a non-seekable stream.
+ * A strict record format can require a JSON value on every line. */
 typedef void (*CettaJsonBytesConsumerV1)(void *context, const uint8_t *, size_t);
 bool cetta_json_direct_v1_scan_lines(FILE *input, bool ordinary, bool petta_booleans,
-    uint32_t depth_limit, CettaJsonLineConsumerV1 consume, CettaJsonBytesConsumerV1 observe,
+    uint32_t depth_limit, bool skip_empty, CettaJsonLineConsumerV1 consume, CettaJsonBytesConsumerV1 observe,
     void *context, size_t *failed_line, CettaJsonRuntimeV1Status *status,
     char *error, size_t error_size);
 bool cetta_json_direct_v1_lines(FILE *input, bool ordinary, bool petta_booleans,

@@ -326,8 +326,7 @@ static bool apply_fill_spec(MgTheory *theory, MgLedger *ledger, const FillSpec *
     return true;
 }
 
-int cetta_mg_run_files(int argc, char **argv, const CettaProofProgram *first,
-                       const CettaProofProgram *second) {
+int cetta_mg_run_files(int argc, char **argv, CettaProofPrograms *programs) {
     MgElabOptions options = {.theory = MG_PROFILE_EGAL, .kernel = true};
     MgRunFile files[256];
     int nfiles = 0, nsig = 0;
@@ -421,7 +420,8 @@ int cetta_mg_run_files(int argc, char **argv, const CettaProofProgram *first,
             return 64;
         }
     }
-    if (first && (options.reference_conversion || options.kernel_mode == MG_KERNEL_TCALC_BINDER ||
+    if (programs && programs->primary.engine &&
+        (options.reference_conversion || options.kernel_mode == MG_KERNEL_TCALC_BINDER ||
                   options.kernel_mode == MG_KERNEL_PAPER)) {
         fputs("mg-check: a named engine uses lazy conversion and its own proof procedure\n", stderr);
         return 64;
@@ -443,13 +443,7 @@ int cetta_mg_run_files(int argc, char **argv, const CettaProofProgram *first,
         mg_ledger_free(ledger);
         return 2;
     }
-    if (first) {
-        MgTheory *theory = mg_elab_theory(e);
-        theory->kernel_mode = MG_KERNEL_NATIVE_ORACLE;
-        theory->procedure = first->terms ? first : NULL;
-        theory->peer = second && second->terms ? second : NULL;
-        theory->compare_proofs = second != NULL;
-    }
+    mg_theory_take_programs(mg_elab_theory(e), programs);
     char message[4096];
     MgRunStatus run = mg_run_files(e, files, nfiles, message, sizeof message);
     char summary[512];

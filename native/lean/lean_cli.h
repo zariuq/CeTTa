@@ -30,7 +30,12 @@ typedef struct {
     bool             count_only;
     bool             no_results;
     bool             statistics;
+    bool             per_declaration;
 } CettaLeanCliOpts;
+
+/* Bound uninterrupted work between successful declaration checks.
+ * A caller-specified budget instead bounds the whole input stream. */
+#define CETTA_LEAN_DECLARATION_WORK UINT64_C(50000000)
 
 int cetta_lean_run_file(const char *path, const CettaLeanCliOpts *opts);
 

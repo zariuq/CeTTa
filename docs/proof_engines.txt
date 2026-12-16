@@ -1,0 +1,123 @@
+Proof engines in CeTTa
+======================
+
+Select an implementation with --engine native, --engine metta,
+--engine derived or --engine auto. The current default is native in
+each of the four document readers. Auto selects the entry in
+lib/checked_routes.data. The selected engine stays fixed throughout a
+document. A failed operation does not trigger a retry on another engine.
+
+Examples from the checkout
+--------------------------
+
+  ./cetta --lang lean --profile open --engine native --explain proof.ndjson
+  ./cetta --lang mm0 --engine derived tests/mm0/fixtures/hol.mmb tests/mm0/fixtures/hol.mm0
+  ./cetta --lang hol --profile open --engine metta tests/hol_light/fixtures/d1-minimal.hrs
+  ./cetta --lang mg --engine native tests/megalodon/verdict/checked-identity.mg
+
+The comparison form names the engine providing the answer first. The
+second engine checks the same input. A conflict with an explicit
+--engine choice is an error. For example, the following selects metta
+and checks its conclusions with native.
+
+  ./cetta --lang lean --check kernel.lean=checked:metta+native proof.ndjson
+
+Use kernel.mm0, kernel.hol or kernel.mg for the other readers. The same
+--check settings work for the corresponding operations in HE and PeTTa.
+Set CETTA_CHECK_REPORT to a filename to record comparisons. A comparison
+that runs out of resources provides no evidence of agreement.
+
+What the engines execute
+------------------------
+
+In lib/proof, each .metta file is a program over the operations of its
+logic. Its .module counterpart uses the higher-order GSLT compiler to
+produce the shipped .tcalc file. Both programs run on symbolic operands
+once per session. A result such as a function taking a proof under a
+binder remains a scoped value. The reader checks the sort of each
+occurrence, including the variables of nested functions. The engine
+then applies these compositions to the actual operands during checking.
+
+The C runtime provides storage, resource accounting, shared evaluation
+primitives and the operations below. The native engine can specialize
+the entire computation. The other engines share some of the same code,
+so agreement cannot establish correctness of those shared parts.
+
+  Lean        Type synthesis, head evaluation, conversion choices and
+              universe comparison build checked evidence. Declaration
+              admission, inductive validation, arithmetic, observation
+              of ground computations and the evidence consumer use C.
+              --root selects the declaration for --explain. Dependencies
+              describe that declaration. The input digest covers the
+              complete accepted export. A - input reads standard input.
+              The default work allowance renews at each admission.
+              An explicit --steps allowance covers the entire input.
+
+  MM0         The proof and unification procedures operate on the MMB
+              occurrences read from the file. The binary and specification
+              readers and the primitives for term and theorem application
+              are shared. A load needs the corresponding .mm0 file.
+
+  HOL Light   The procedures construct sequents, including the hypotheses
+              and the conditions on primitive inference. The term store,
+              capture-avoiding substitution and environment operations are
+              shared. A comparison checks dependencies as well as sequents.
+
+  Megalodon   The procedures infer the types of terms and the conclusions
+              of proofs. The reader, elaborator, lazy conversion and ledger
+              are shared. A checked proof may still depend on assumptions
+              or unfinished declarations. Inspect the document verdict.
+
+The standalone tools retain their own compiled reference backends.
+The older explicit reference and checked modes of the MM0, HOL Light
+and Megalodon registries select those comparisons. Named comparisons
+use the procedures above.
+
+Running the mathematics directly
+---------------------------------
+
+For example, the level order accepts a maximum when every active
+summand has a dominating witness. Run the following in PeTTa with the
+three files imported from lib/proof.
+
+  !(import! &self "Scoped.metta")
+  !(import! &self "Lean.metta")
+  !(import! &self "Maxima.metta")
+  !(level:order (Below (lean:imax (lean:succ (lean:zero)) (lean:param U)) (lean:param U)))
+  !(level:order (Below (lean:imax (lean:succ (lean:succ (lean:zero))) (lean:param U)) (lean:param U)))
+
+The first query returns true. The second returns false since U can be
+one. Maxima.metta supplies concrete finite sets for this interpretation.
+The document engines use shared, interned representations of the sets.
+
+Lean receipts
+-------------
+
+  ./cetta --lang lean --emit-mmb declaration.mmb proof.ndjson
+  ./cetta --lang lean --check-mmb declaration.mmb proof.ndjson
+  ./cetta --lang mm0 declaration.mmb declaration.mm0
+
+Use the same axiom policy for emission and replay. Open permits additional
+declarations as assumptions. Standard admits the checked standard axioms.
+Sealed disallows axioms. The export can be checked even when an optional
+receipt exceeds the supported theory or the format limits.
+
+The MMB writer consumes the evidence from the check. It writes the binary
+and a companion specification. The Lean receipt reader reconstructs the
+public obligations from the export. Verifying a binary against an arbitrary
+supplied specification alone cannot establish that correspondence.
+
+Qualification
+-------------
+
+  make test-proof-programs test-proof-mutations test-proof-hosts
+  make test-proof-engines LEAN_ARENA_SUITE=path/to/extracted/suite
+
+These are development checks. They use the source checkout, Python and
+the corpus tools. The installed engines need no Python or Lean process.
+The full comparison checks input fingerprints, all supported positives,
+the negative controls and all three pairs. A decline leaves an input
+undecided. A timeout, implementation failure, or missing positive fails
+qualification. tests/check_proof_engines.py --matrix --repeat 3 rotates
+the order per input and records process times including evidence checks.
+Optional certificate production is measured separately.

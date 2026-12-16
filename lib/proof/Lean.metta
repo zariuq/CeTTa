@@ -1,6 +1,5 @@
 ; Type synthesis and checking. Calling a body on a fresh variable keeps
 ; its scope in the proof. Calling it on a value computes a substitution.
-(= (under $body) (Bind ($body Bound)))
 (= (sort-of $a) (AsSort (Infer $a)))
 
 (= (derive (Local)) Variable)
@@ -48,6 +47,32 @@
 
 (= (derive (Beta $body $a)) (BetaStep ($body $a)))
 (= (derive (Zeta $body $v)) (ZetaStep ($body $v)))
+
+; Each summand is active when every parameter in its guard is positive.
+; The empty maximum denotes zero. In imax, a left summand needs a
+; witness that at least one right summand is active.
+(= (level:form (lean:zero)) (EmptyMax))
+(= (level:form (lean:param $i)) (OneTerm (Parameter $i)))
+(= (level:form (lean:succ $u))
+   (JoinMax (OneTerm (ConstantOne))
+     (proof:collect (Normal $u) Lower (|-> ($a) (OneTerm (Raise $a))))))
+(= (level:form (lean:max $u $v)) (JoinMax (Normal $u) (Normal $v)))
+(= (level:form (lean:imax $u $v))
+   (let $right (Normal $v)
+     (JoinMax $right
+       (proof:collect $right Upper (|-> ($b)
+         (proof:collect (Normal $u) Lower (|-> ($a)
+           (OneTerm (Restrict $a (Guard $b))))))))))
+
+; A constant needs only a lower bound. A parameter can grow without
+; bound, so its witness must grow with the very same parameter.
+(= (level:covered $a $b)
+   (Both (Subset (Guard $b) (Guard $a))
+     (IfConstant $a (AtMost (Offset $a) (Minimum $b))
+       (Both (SameBase $a $b) (AtMost (Offset $a) (Offset $b))))))
+(= (level:order (Below $u $v))
+   (proof:every (Normal $u) Lower (|-> ($a)
+     (proof:some (Normal $v) Upper (|-> ($b) (level:covered $a $b))))))
 
 ; Conversion. A proof carries its two endpoints. Exposing a type changes
 ; only the type of the original judgment and keeps its formation proof.
@@ -115,12 +140,12 @@
    (Iterate $x (under (|-> ($t) (HeadStep $t)))))
 
 (= (evaluateHead (ProjectionHead $x))
-   (let $p (Whnf (Receiver $x))
+   (let $p (DataHead (Receiver $x))
      (First (Select $x $p) (Given (Changed $p) (Retarget $x $p)))))
 
 (= (evaluateHead (RecursorHead $x))
    (let $s (Argument $x)
-     (First (ByCase $x (First (ConstructorWitness $s) (Whnf $s)))
+     (First (ByCase $x (First (ConstructorWitness $s) (DataHead $s)))
        (First (Given (HasK $x) (ByCase $x (UniqueProof $x)))
               (Given (RecordElim $x) (ByCase $x (ExpandRecord $s)))))))
 
@@ -136,19 +161,15 @@
 ; composes the witnesses. Failure to find a witness proves no negation.
 (= (either-way $f $x $y)
    (First ($f $x $y) (Reverse ($f $y $x))))
-(= (in-order $l)
-   (let $next (cdr-atom $l)
-     (if (== $next ()) (car-atom $l)
-         (Earlier (car-atom $l) (in-order $next)))))
-
 (= (conversion (Equality $x $y))
-   (in-order
+   (proof:foldr1 Earlier
      ((Solve (First (Identical $x $y)
                (First (CommonDefinition $x $y) (either-way Observe $x $y))))
       (Advance (ReduceOffset $x $y) (ReduceOffset $y $x))
-      (Solve (First (SameReceiver $x $y)
-               (First (Given (Similar $x $y) (Congruent $x $y))
-                      (Given (ProofCandidate $x $y) (ProofEquality $x $y)))))
+      (Solve (First (SameReceiver $x $y) (either-way VisibleField $x $y)))
+      (Solve (Given (Similar $x $y) (Congruent $x $y)))
+      (Solve (Given (ClosedNumbers $x $y) (MeetHeads (Whnf $x) (Whnf $y))))
+      (Solve (Given (ProofCandidate $x $y) (ProofEquality $x $y)))
       (Stuck (Incompatible $x $y))
       (Solve (either-way ExpandString $x $y))
       (Advance (Principal $x) (Principal $y))

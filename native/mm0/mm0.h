@@ -33,7 +33,8 @@ typedef enum {
     MM0_INTERRUPTED, /* the caller's poll function asked to stop */
     MM0_FOREIGN,     /* a value that belongs to another theory or builder */
     MM0_CAPACITY,    /* a fixed table or identifier space of the host is full */
-    MM0_CLOSED       /* the host's registry no longer accepts objects */
+    MM0_CLOSED,      /* the host's registry no longer accepts objects */
+    MM0_FAULT        /* a requested procedure failed or returned a different theory */
 } Mm0Status;
 
 const char *mm0_status_name(Mm0Status status);

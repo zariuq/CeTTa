@@ -11,6 +11,7 @@
 #include "mg_atom.h"
 #include "mg_comparison_view_v1.h"
 #include "mg_core.h"
+#include "mg_cli.h"
 #include "mg_library.h"
 #include "mg_profiles.h"
 #include "mg_session.h"
@@ -414,6 +415,14 @@ static bool op_new_theory(const Call *c) {
     MgTheory *t = mg_theory_new(tag, revision, &st);
     if (!t)
         return outcome(c, st, "theory creation");
+    CettaProofEngines engines;
+    CettaProofPrograms programs;
+    if (!cetta_proof_select(CETTA_CHECK_KERNEL_MG, CETTA_ENGINE_AUTO, &engines, NULL) ||
+        !cetta_proof_programs_open(&programs, CETTA_CHECK_KERNEL_MG, engines, &mg_inference)) {
+        mg_theory_release(t);
+        return raise_kind(c, "MegalodonError", "proof procedure");
+    }
+    mg_theory_take_programs(t, &programs);
     Atom *use = capsule(c->a, theory_brand(), &g_kind_theory, t, theory_retain_cb,
                         theory_release_cb);
     Atom *admin = capsule(c->a, admin_brand(), &g_kind_admin, t, theory_retain_cb,
@@ -2633,6 +2642,7 @@ typedef struct {
     MgDeepCall call;          /* first: the worker hands back this */
     MgElabOptions options;
     MgAuthoredComparison audit;
+    CettaProofPrograms programs;
     MgRunFile *files;
     int nfiles;
     MgElab *e;
@@ -2647,6 +2657,7 @@ static void doc_run(MgDeepCall *call) {
     if (!j->e)
         return;
     MgTheory *theory = mg_elab_theory(j->e);
+    mg_theory_take_programs(theory, &j->programs);
     MgKernelMode previous = theory->kernel_mode;
     if (j->audit.named || j->audit.provider) {
         theory->authored = &j->audit;
@@ -2728,7 +2739,7 @@ static bool op_check_document(const Call *c) {
         return invalid(c, usage);
     Atom *sigs = c->args[0], *opts = c->args[2];
     DocJob j = {.options = {.theory = MG_PROFILE_EGAL, .kernel = true, .theorem_work = 1000000000u}};
-    bool allow_axioms = false;
+    bool allow_axioms = false, explicit_kernel = false;
     for (uint32_t i = 0; i < opts->expr.len; ++i) {
         Atom *o = opts->expr.elems[i];
         char name[64];
@@ -2764,6 +2775,7 @@ static bool op_check_document(const Call *c) {
             if (!mg_aby_mode_parse_value(val, &j.options.aby_mode))
                 return raise_kind(c, "MegalodonMalformed", "unknown aby-mode (gslt, diff, native-oracle)");
         } else if (strcmp(name, "kernel-mode") == 0 && text_arg(o->expr.elems[1], val, sizeof val)) {
+            explicit_kernel = true;
             if (!mg_kernel_mode_parse_value(val, &j.options.kernel_mode))
                 return raise_kind(c, "MegalodonMalformed", "unknown kernel-mode (compiled, tcalc-binder, paper)");
             if (mg_kernel_mode_conflicts_checked(j.options.kernel_mode))
@@ -2784,6 +2796,13 @@ static bool op_check_document(const Call *c) {
             return invalid(c, usage);
         }
     }
+    CettaProofEngines engines = {0};
+    if (explicit_kernel || j.audit.named || j.audit.provider) {
+        if (cetta_check_engines(CETTA_CHECK_KERNEL_MG).compare)
+            return invalid(c, "named engine pair conflicts with kernel-mode or comparison-audit");
+    } else if (!cetta_proof_select(CETTA_CHECK_KERNEL_MG, CETTA_ENGINE_AUTO, &engines, NULL)) {
+        return invalid(c, "proof engine selection");
+    }
     size_t nf = 1u + sigs->expr.len;
     j.files = calloc(nf, sizeof *j.files);
     char (*paths)[4096] = calloc(nf, sizeof *paths);
@@ -2803,13 +2822,20 @@ static bool op_check_document(const Call *c) {
     MgLedger *ledger = ok ? mg_ledger_new() : NULL;
     j.options.ledger = ledger;
     bool ran = false;
-    if (ledger) {
+    /* Load authored code on the owning CeTTa thread. The worker receives
+     * only the immutable, scoped results of specialization. */
+    bool prepared = ledger && cetta_proof_programs_open(&j.programs, CETTA_CHECK_KERNEL_MG,
+                                                        engines, &mg_inference);
+    if (prepared) {
         j.call.run = doc_run;
         ran = mg_deep_call(&j.call, NULL, NULL);
     }
+    cetta_proof_programs_close(&j.programs);
     bool result;
     if (!ok) {
         result = invalid(c, usage);
+    } else if (ledger && !prepared) {
+        result = raise_kind(c, "MegalodonError", "proof procedure");
     } else if (!ledger || !ran || !j.e) {
         result = raise_kind(c, "MegalodonResource", "no-memory");
     } else {

@@ -164,7 +164,8 @@ test-native-mm0-host: $(BIN) tests/mm0/test_host.py
 NATIVE_MM0_FAULT_BIN ?= runtime/cetta-mm0-faults-$(BUILD_OBJ_TAG)
 NATIVE_MM0_ADAPTER_OBJ = native/mm0/mm0_cetta_module.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 NATIVE_MM0_FAULT_OBJ = runtime/bootstrap/mm0_module_fault.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
-$(NATIVE_MM0_FAULT_OBJ): native/mm0/mm0_cetta_module.c $(NATIVE_MM0_HEADERS) src/seal.h $(BUILD_CONFIG_HEADER)
+MM0_HOST_HEADERS = src/record_index.h src/u64_index.h src/gslt_u32_index_v1.h src/seal.h
+$(NATIVE_MM0_FAULT_OBJ): native/mm0/mm0_cetta_module.c $(NATIVE_MM0_HEADERS) $(MM0_HOST_HEADERS) $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DMM0_ADAPTER_FAULTS -c $< -o $@
 
@@ -184,8 +185,10 @@ test-native-mm0-mutation:
 test-all: test-native-mm0-core test-native-mm0-host
 
 NATIVE_MM0_BRIDGE_SRC = $(NATIVE_MM0_CORE_SRC) native/mm0/mm0_cetta_module.c \
-	src/seal.c src/native_handle.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c $(CHECKED_SRC)
+	src/seal.c src/native_handle.c src/u64_index.c src/gslt_u32_index_v1.c \
+	src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c $(CHECKED_SRC)
 NATIVE_MM0_BRIDGE_BIN = runtime/test_mm0_bridge-$(BUILD_OBJ_TAG)
+$(NATIVE_MM0_BRIDGE_BIN) $(NATIVE_MM0_BRIDGE_BIN)-sanitized: $(MM0_HOST_HEADERS)
 $(NATIVE_MM0_BRIDGE_BIN): tests/mm0/test_bridge.c $(NATIVE_MM0_BRIDGE_SRC) $(NATIVE_MM0_INST_OBJS) $(NATIVE_MM0_HEADERS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DMM0_ADAPTER_FAULTS -DCETTA_TEST_HOOKS -Inative/mm0 \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections \

@@ -110,22 +110,19 @@ static LeanTerm iota(LeanKernel *k, const LeanDecl *rec, LeanTerm levels,
     uint32_t n;
     LeanTerm v = constructor_form(k, value), h = lean_spine(k, v, &n);
     if (tag(k, h) != L_CONST) return 0;
-    for (uint32_t i = 0; i < rec->rule_count; ++i) {
-        const LeanEquation *eq = &rec->rules[i];
-        if (eq->constructor != first(k, h) || n < eq->fields) continue;
-        LeanTerm rhs = lean_instantiate(k, eq->value, rec->params, levels);
-        if (!rhs) return 0;
-        for (uint32_t j = 0; j < fixed; ++j) {
-            LeanTerm arg = lean_arg(k, a, arity-j-1);
-            rhs = tag(k, rhs) == L_LAM ? lean_open(k, rhs, arg) : app(k, rhs, arg);
-        }
-        for (uint32_t j = eq->fields; j; --j) {
-            LeanTerm arg = lean_arg(k, v, j-1);
-            rhs = tag(k, rhs) == L_LAM ? lean_open(k, rhs, arg) : app(k, rhs, arg);
-        }
-        return rhs;
+    const LeanEquation *eq = lean_method(rec, first(k, h));
+    if (!eq || n < eq->fields) return 0;
+    LeanTerm rhs = lean_instantiate(k, eq->value, rec->params, levels);
+    if (!rhs) return 0;
+    for (uint32_t j = 0; j < fixed; ++j) {
+        LeanTerm arg = lean_arg(k, a, arity-j-1);
+        rhs = tag(k, rhs) == L_LAM ? lean_open(k, rhs, arg) : app(k, rhs, arg);
     }
-    return 0;
+    for (uint32_t j = eq->fields; j; --j) {
+        LeanTerm arg = lean_arg(k, v, j-1);
+        rhs = tag(k, rhs) == L_LAM ? lean_open(k, rhs, arg) : app(k, rhs, arg);
+    }
+    return rhs;
 }
 
 static LeanTerm converted(const LeanKernel *k, LeanProof proof, LeanTerm ctx, LeanTerm a) {

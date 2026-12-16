@@ -1,8 +1,38 @@
 #include "u64_index.h"
+#include "record_index.h"
 #include <assert.h>
 #include <stdio.h>
 
+static void check_record_index(void) {
+    CettaRecordIndex ids = {0};
+    uint32_t pos;
+    assert(!cetta_record_find(&ids, 0, &pos));
+    for (uint32_t i = 0; i < 8192; ++i) {
+        assert(!cetta_record_find(&ids, 1u+i, &pos));
+        assert(cetta_record_append(&ids, 1u+i) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
+        assert(cetta_record_find(&ids, 1u+i, &pos) && pos == i);
+    }
+    assert(ids.count == ids.consecutive && ids.extra.length == 0);
+    uint64_t tail[] = {UINT64_MAX, 0, UINT64_C(0x100000001), 8194, 8193, 8195};
+    for (uint32_t i = 0; i < sizeof tail / sizeof *tail; ++i) {
+        assert(!cetta_record_find(&ids, tail[i], &pos));
+        assert(cetta_record_append(&ids, tail[i]) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
+        assert(cetta_record_append(&ids, tail[i]) == CETTA_GSLT_U32_INDEX_DUPLICATE_V1);
+        assert(cetta_record_append(&ids, 1) == CETTA_GSLT_U32_INDEX_DUPLICATE_V1);
+        assert(cetta_record_find(&ids, tail[i], &pos) && pos == 8192+i);
+    }
+    assert(cetta_record_find(&ids, 1, &pos) && pos == 0);
+    assert(cetta_record_find(&ids, 8192, &pos) && pos == 8191);
+    cetta_record_index_free(&ids);
+    assert(cetta_record_append(&ids, UINT64_MAX) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
+    assert(!cetta_record_find(&ids, 0, &pos));
+    assert(cetta_record_append(&ids, 0) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
+    assert(ids.consecutive == 1 && cetta_record_find(&ids, 0, &pos) && pos == 1);
+    cetta_record_index_free(&ids);
+}
+
 int main(void) {
+    check_record_index();
     CettaU64Index index;
     cetta_u64_index_init(&index);
     uint64_t keys[] = {0, UINT64_MAX, UINT64_C(0x100000001), UINT64_C(0x200000001),

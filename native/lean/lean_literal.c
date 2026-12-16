@@ -116,6 +116,56 @@ static bool equation(LeanKernel *k, LeanTerm ctx, LeanTerm lhs, LeanTerm rhs, Le
            lean_compare(k, ctx, lhs, rhs);
 }
 
+/* Find a lookup on a family F A, with any preceding parameters.
+ *
+ *   get (cons x xs) zero     = x
+ *   get (cons x xs) (succ i) = get xs i
+ *
+ * Check both equations on variables, at the declaration's own universe
+ * parameter. No equation about empty input is required. Neither the name
+ * of the family nor that of the operation participates in the test. */
+void lean_recognize_lookup(LeanKernel *k, LeanDecl *d) {
+    if (width(k, d->params) > 1 || tag(k, d->type) != L_PI) return;
+    LeanTerm t = d->type;
+    uint32_t arity = 0;
+    while (tag(k, t) == L_PI) { t = body_of(k, t); ++arity; }
+    if (arity < 3 || tag(k, t) != L_VAR) return;
+    LeanTerm ctx = k->nil;
+    t = d->type;
+    for (uint32_t j = 0; j < arity-2; ++j) {
+        ctx = extend(k, ctx, domain(k, t));
+        t = body_of(k, t);
+    }
+    LeanTerm seq = domain(k, t), rest = body_of(k, t);
+    if (tag(k, seq) != L_APP || tag(k, first(k, seq)) != L_CONST ||
+        tag(k, second(k, seq)) != L_VAR || domain(k, rest) != mono(k, k->nat)) return;
+    LeanTerm a = second(k, seq);
+    const LeanDecl *family = lean_find(k, first(k, first(k, seq)));
+    if (!family || family->kind != LD_FAMILY || family->num_params != 1 || family->indices ||
+        body_of(k, rest) != lift(k, a, 2) || !naturals(k)) return;
+    LeanTerm levels = d->params == k->nil ? k->nil :
+        LEAN_TUPLE(k, LEAN_NODE(k, L_PARAM, part(k, d->params, 0)));
+    LeanTerm get = constant(k, d->name, levels);
+    for (uint32_t j = arity; j > 2; --j) get = app(k, get, var(k, j));
+    LeanTerm nat = mono(k, k->nat);
+    ctx = extend(k, extend(k, extend(k, ctx, a), lift(k, seq, 1)), nat);
+    LeanTerm result_type = lift(k, a, 3);
+    LeanTerm x = var(k, 2), xs = var(k, 1), i = var(k, 0);
+    LeanTerm zero = mono(k, k->nat_zero), next = app(k, mono(k, k->nat_succ), i);
+    for (uint32_t j = 0; j < width(k, family->ctors); ++j) {
+        const LeanDecl *c = lean_find(k, part(k, family->ctors, j));
+        if (!c || c->fields != 2 || c->num_params != 1) continue;
+        LeanTerm cons = constant(k, c->name, second(k, first(k, seq)));
+        LeanTerm node = app3(k, cons, result_type, x, xs);
+        if (equation(k, ctx, app2(k, get, node, zero), x, result_type) &&
+            equation(k, ctx, app2(k, get, node, next), app2(k, get, xs, i), result_type)) {
+            d->lookup.constructor = c->name;
+            d->lookup.arity = arity;
+            return;
+        }
+    }
+}
+
 static LeanTerm conditional(LeanKernel *k, bool dependent, LeanTerm prop, LeanTerm decision,
                             LeanTerm yes, LeanTerm no) {
     LeanTerm u = LEAN_TUPLE(k, succ(k, k->zero));
@@ -330,7 +380,39 @@ static bool bitwise(LeanKernel *k, const LeanDecl *d, unsigned op) {
     return equation(k, g, lhs, rhs, n);
 }
 
-static bool equations(LeanKernel *k, const LeanDecl *d, unsigned op) {
+/* A repeated scaling need not use base two. A single observation
+ * suggests a factor for multiplication. For division, inspect closed
+ * arguments during head reduction, before overloaded division unfolds.
+ * Only the two open equations authorize the optimization. */
+static bool scaling(LeanKernel *k, LeanDecl *d, unsigned op, LeanTerm g, LeanTerm f,
+                    LeanTerm x, LeanTerm y, LeanTerm input) {
+    LeanTerm scale = operation(k, op == SHL ? MUL : DIV);
+    if (!scale) return false;
+    LeanTerm factor = 0;
+    if (op == SHL) {
+        LeanTerm unit = numeral(k, 1);
+        factor = result(k, lean_whnf(k, k->nil, app2(k, f, unit, unit)));
+    } else {
+        LeanTerm t = input;
+        while (t && lean_tick(k)) {
+            if (tag(k, t) == L_APP && tag(k, first(k, t)) == L_APP &&
+                tc_locally_closed(k->terms, second(k,t)) == TC_DECIDED_ADMITTED) {
+                factor = result(k, lean_whnf(k, k->nil, second(k,t)));
+                if (tag(k, factor) == L_NAT || factor == mono(k, k->nat_zero)) break;
+            }
+            t = result(k, lean_head_step(k, g, t, true, NULL));
+        }
+    }
+    if (factor == mono(k, k->nat_zero)) factor = numeral(k, 0);
+    if (tag(k, factor) != L_NAT) return false;
+    LeanTerm rhs = op == SHL ? app2(k, f, app2(k, scale, factor, x), y)
+                             : app2(k, scale, app2(k, f, x, y), factor);
+    if (!equation(k, g, input, rhs, mono(k, k->nat))) return false;
+    if (factor != numeral(k, 2)) d->radix = factor;
+    return true;
+}
+
+static bool equations(LeanKernel *k, LeanDecl *d, unsigned op) {
     LeanTerm n = mono(k, k->nat), zero = mono(k, k->nat_zero), s = mono(k, k->nat_succ);
     LeanTerm one = extend(k, k->nil, n), two = extend(k, one, n);
     LeanTerm x = var(k, 1), y = var(k, 0), sx = app(k, s, x), sy = app(k, s, y);
@@ -368,16 +450,11 @@ static bool equations(LeanKernel *k, const LeanDecl *d, unsigned op) {
         base = numeral(k, 1);
         next = app2(k, operation(k, MUL), rec, x);
         break;
-    case SHL:
-        if (!operation(k, MUL)) return false;
-        next = app2(k, f, app2(k, operation(k, MUL), numeral(k, 2), x), y);
-        break;
+    case SHL: case SHR:
+        return equation(k, one, app2(k, f, y, zero), y, n) &&
+               scaling(k, d, op, two, f, x, y, app2(k, f, x, sy));
     case DIV: case MOD: return division(k, f, op == MOD);
     case LAND: case LOR: case XOR: return bitwise(k, d, op);
-    case SHR:
-        if (!operation(k, DIV)) return false;
-        next = app2(k, operation(k, DIV), rec, numeral(k, 2));
-        break;
     default: return false;
     }
     return lean_compare(k, one, app2(k, f, y, zero), base) &&
@@ -438,7 +515,7 @@ LeanTerm lean_natural_reduce(LeanKernel *k, LeanTerm source, bool expand) {
     if (!d || !lean_natural_operation(k, d, n) || !lean_decode_nat(k, lean_arg(k, source, n-1), &x) ||
         (n == 2 && !lean_decode_nat(k, second(k, source), &y))) goto done;
     LeanTerm boolean = 0;
-    if (lean_compute_nat(k, d->arithmetic, &x, &y, &z, &boolean))
+    if (lean_compute_nat(k, d->arithmetic, d->radix, &x, &y, &z, &boolean))
         out = boolean ? mono(k, boolean) : encode(k, &z);
 done:
     cetta_big_free(&x);
@@ -448,7 +525,36 @@ done:
     return out;
 }
 
-bool lean_compute_nat(LeanKernel *k, unsigned op,
+/* Repeating multiplication or Euclidean division by a constant is
+ * multiplication or division by its power. A right shift to zero
+ * needs no large intermediate power, including in the decimal backend. */
+static bool scale_nat(LeanKernel *k, bool left, LeanTerm radix,
+                      const CettaBigInteger *x, const CettaBigInteger *y, CettaBigInteger *out) {
+    if (!cetta_big_sign(y)) return cetta_big_abs(out, x);
+    if (!cetta_big_sign(x)) return cetta_big_set_i64(out, 0);
+    CettaBigInteger base, factor;
+    cetta_big_init(&base);
+    cetta_big_init(&factor);
+    bool ok = lean_decode_nat(k, radix, &base);
+    if (ok) {
+        uint64_t bits = cetta_big_bit_length(&base), size = cetta_big_bit_length(x);
+        int64_t n;
+        if (!bits) ok = cetta_big_set_i64(out, 0);
+        else if (bits == 1) ok = cetta_big_abs(out, x);
+        else if (!cetta_big_fits_i64(y, &n))
+            ok = left ? lean_fail(k, LEAN_RESOURCE, "literal exponent") : cetta_big_set_i64(out, 0);
+        else if (!left && (uint64_t)n > (size-1)/(bits-1)) ok = cetta_big_set_i64(out, 0);
+        else ok = output_fits(k, bits, (uint64_t)n, size) &&
+                  cetta_big_pow(&factor, &base, (uint64_t)n) &&
+                  cetta_big_operation(left ? CETTA_EXACT_INTEGER_V1_MUL : CETTA_EXACT_INTEGER_V1_FQUOT,
+                                      out, x, &factor);
+    }
+    cetta_big_free(&base);
+    cetta_big_free(&factor);
+    return ok;
+}
+
+bool lean_compute_nat(LeanKernel *k, unsigned op, LeanTerm radix,
                       const CettaBigInteger *x, const CettaBigInteger *y,
                       CettaBigInteger *z, LeanTerm *boolean) {
     CettaBigInteger one;
@@ -466,6 +572,7 @@ bool lean_compute_nat(LeanKernel *k, unsigned op,
     case MOD: ok = cetta_big_sign(y) ? cetta_big_operation(CETTA_EXACT_INTEGER_V1_FREM, z, x, y)
                                      : cetta_big_abs(z, x); break;
     case SHR:
+        if (radix) { ok = scale_nat(k, false, radix, x, y, z); break; }
         ok = !cetta_big_fits_i64(y, &exponent) ||
              (uint64_t)exponent >= cetta_big_bit_length(x) ||
              cetta_big_fdiv_2exp(z, x, (uint64_t)exponent);
@@ -475,6 +582,7 @@ bool lean_compute_nat(LeanKernel *k, unsigned op,
                                op == LOR ? CETTA_DECINT_OR : CETTA_DECINT_XOR, x, y);
         break;
     case POW: case SHL:
+        if (radix) { ok = scale_nat(k, true, radix, x, y, z); break; }
         if (!cetta_big_sign(x)) ok = cetta_big_set_i64(z, op == POW && !cetta_big_sign(y));
         else if (op == POW && cetta_big_bit_length(x) == 1) ok = cetta_big_set_i64(z, 1);
         else if (!cetta_big_fits_i64(y, &exponent)) lean_fail(k, LEAN_RESOURCE, "literal exponent");

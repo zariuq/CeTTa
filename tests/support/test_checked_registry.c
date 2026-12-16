@@ -81,9 +81,23 @@ static void test_settings(void) {
         CHECK(cetta_proof_engine_parse(cetta_proof_engine_name((CettaProofEngine)i), &engine) &&
               (unsigned)engine == i, "each engine has one name");
     CHECK(!cetta_proof_engine_parse("rulec", &engine), "only registered engines");
+    CettaProofEngines pair;
+    CHECK(!cetta_check_requested(CETTA_CHECK_KERNEL_LEAN), "no initial selection");
+    CHECK(!apply("kernel.lean=fast,nosuch=checked", why, sizeof why)
+          && !cetta_check_requested(CETTA_CHECK_KERNEL_LEAN), "a failed edit leaves no selection");
+    CHECK(apply("kernel.lean=fast,kernel.hol=reference", why, sizeof why)
+          && cetta_check_requested(CETTA_CHECK_KERNEL_LEAN) && cetta_check_requested(CETTA_CHECK_KERNEL_HOL)
+          && !CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_LEAN) && !CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_HOL),
+          "explicit defaults remain observable without charging for checks");
+    CHECK(!cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_METTA, &pair, NULL) &&
+          !cetta_proof_select(CETTA_CHECK_KERNEL_HOL, CETTA_ENGINE_DERIVED, &pair, NULL),
+          "an explicit mode cannot override a named engine");
+    CHECK(apply("kernel.lean=reference", why, sizeof why) &&
+          !cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_NATIVE, &pair, NULL) &&
+          cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_AUTO, &pair, NULL) &&
+          pair.primary == CETTA_ENGINE_METTA && !pair.compare, "Lean's reference is authored in MeTTa");
     CHECK(apply("kernel.lean=checked:metta+native,kernel.hol=checked:native+derived", why, sizeof why),
           "two independent comparisons");
-    CettaProofEngines pair;
     CHECK(cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_AUTO, &pair, NULL) &&
           pair.primary == CETTA_ENGINE_METTA && pair.compare == CETTA_ENGINE_NATIVE, "answer order");
     CHECK(!cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_NATIVE, &pair, NULL),

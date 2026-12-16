@@ -1,0 +1,21 @@
+; Finite interpretation of guarded maxima. Import this file alongside
+; Scoped.metta and Lean.metta to run level:order on concrete levels.
+; A parameter in an active summand has minimum value one.
+(= (EmptyMax) (Finite ()))
+(= (OneTerm $x) (Finite ($x)))
+(= (JoinMax (Finite $xs) (Finite $ys)) (Finite (append $xs $ys)))
+(= (ConstantOne) (Summand () Fixed 1))
+(= (Parameter $p) (Summand ($p) (From $p) 0))
+(= (Raise (Summand $g $x $n)) (Summand $g $x (+ $n 1)))
+(= (Guard (Summand $g $_ $_)) $g)
+(= (Restrict (Summand $g $x $n) $h) (Summand (append $g $h) $x $n))
+(= (Offset (Summand $_ $_ $n)) $n)
+(= (Minimum (Summand $_ $x $n)) (if (== $x Fixed) $n (+ $n 1)))
+(= (IfConstant (Summand $_ $x $_) $yes $no) (if (== $x Fixed) $yes $no))
+(= (SameBase (Summand $_ $x $_) (Summand $_ $y $_)) (== $x $y))
+(= (AtMost $m $n) (<= $m $n))
+(= (Both $a $b) (and $a $b))
+(= (Subset $xs $ys)
+   (proof:all-of $xs (|-> ($x)
+     (proof:any-of $ys (|-> ($y) (== $x $y))))))
+(= (Normal $l) (level:form $l))

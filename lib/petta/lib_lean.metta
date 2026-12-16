@@ -1,5 +1,8 @@
-; Lean 4 kernel as pure tcalc rules (PeTTa dialect binding for `lib_lean`).
+; Lean 4 export checking with sealed declaration handles.
 ; Import with (import! &self lib_lean).
+; Profiles standard, open and sealed use the default engine. An explicit
+; native, metta or derived selection can take -open or -sealed as a suffix.
+; To use the legacy Transform catalogue, select fast or fast-open.
 
 ; Relative to the supplied compiled GSLTs. This operation issues no sealed declarations.
 (= (lean:check-authored $input $kernel $logic $policy $fuel $work)

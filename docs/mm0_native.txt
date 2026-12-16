@@ -99,12 +99,19 @@ The adapter reserves the result capsule before admitting a theorem or axiom.
 On failure the reservation is inert, its owner reference is released, and no
 declaration is published. Commit has no remaining allocation step.
 
-Compiled GSLT kernel and hole-aware sessions
---------------------------------------------
+MMB engines and the compiled reference
+--------------------------------------
 
-The default MM0 verifier is the rulec-compiled MM0Kernel.module paired with
+CeTTa's MMB frontend, mm0:load-mmb and mm0:check-mmb select the native
+verifier by default. The MeTTa and derived engines run the proof and
+unification actions in lib/proof/MM0.metta and lib/proof/MM0.module.
+They share the readers and the occurrence-preserving stack and heap.
+A paired load compares the declarations before publishing a theory.
+See docs/proof_engines.txt.
+
+The standalone reference is the rulec-compiled MM0Kernel.module paired with
 MMBStream.module (binary MMB reader) and MM0Spec.module (.mm0 specification
-reader) on the shared RcKernelHost and RcHoleLedger runtime. Both the MMB
+reader) on the shared RcKernelHost and RcHoleLedger runtime. In this mode the MMB
 verification lane (mm0_load_mmb, including .mm0 specification parsing,
 notation/coercion elaboration, and lockstep unify-stream matching) and the
 semantic admission and proof-DAG route behind mm0:declare and mm0:prove
@@ -114,7 +121,7 @@ strictly distinct from allocation-sensitive MbExpr. The verifier is the entry
 kernel.mm0 of checked execution (src/checked.h), set by CETTA_CHECK or
 --check (CeTTa and mm0_check alike):
 
-  kernel.mm0=reference  the default, the rulec-compiled GSLT verifier
+  kernel.mm0=reference  the compiled reference verifier
                         (MM0Kernel.module + MMBStream.module + MM0Spec.module)
   kernel.mm0=checked    run the compiled and the hand-written verifiers side
                         by side, each load, sort, semantic step, finished

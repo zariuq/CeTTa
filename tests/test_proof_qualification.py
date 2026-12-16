@@ -1,8 +1,11 @@
 """Controls for the all-engines qualification gate."""
 from collections import Counter
+import json
+from subprocess import CompletedProcess
 import unittest
 
-from check_proof_engines import MG_THEOREMS, SIZES, expected_outcomes, full_coverage
+from check_proof_engines import (ENGINES, MG_THEOREMS, SIZES, expected_outcomes, full_coverage,
+                                 classify, lean_observation, ranking, same_judgments, schedule)
 
 
 class Coverage(unittest.TestCase):
@@ -34,6 +37,34 @@ class Coverage(unittest.TestCase):
         self.assertEqual(expected_outcomes('hol', 'truncated', False, {}), ('refuse',))
         self.assertEqual(expected_outcomes('mg', 'm', False, {'m': (2,)}), ('refuse',))
         self.assertEqual(expected_outcomes('lean', 'invalid', False, {}), ('refuse', 'decline'))
+        self.assertEqual(classify('hol', CompletedProcess([], 2, b'', b'(hol:error "MALFORMED" "x" 1)')), 'refuse')
+        self.assertEqual(classify('hol', CompletedProcess([], 2, b'', b'(hol:error "INTERNAL" "x" 1)')), 'error')
+        self.assertEqual(classify('mm0', CompletedProcess([], 3, b'', b'(mm0:refused x)')), 'error')
+
+    def test_interleaving_and_promotion(self):
+        rotations = list(schedule(ENGINES, 0, 3))
+        for i in range(3):
+            self.assertCountEqual(rotations[i::3], ENGINES)
+            self.assertEqual(rotations[3*i:3*i+3], list(schedule(ENGINES, i, 1)))
+        for costs, best in [((12, 10, 11), 'metta'), ((12, 10, 9), 'derived'), ((9, 10, 16), 'native')]:
+            runs = {e: [dict(median_ns=n)] for e, n in zip(ENGINES, costs)}
+            self.assertEqual(ranking(runs)[0], best)
+
+    def test_lean_judgment_includes_dependencies(self):
+        row = dict(verdict='accepted', line=11, checked=1, decl_count=1, root='id', input_sha256='a',
+                   root_type_hash='t', root_proof_hash='p', axioms=[], checker_backend='native',
+                   has_sorryAx=False, has_trustCompiler=False)
+
+        def result(**fields):
+            out = json.dumps(row | fields).encode()
+            status, obs = lean_observation(CompletedProcess([], 0, out, b''), 'native', 'a')
+            return dict(name='example', verdict=status, observation=obs)
+
+        self.assertEqual(result()['verdict'], 'accept')
+        self.assertTrue(same_judgments([result()], [result(work=30, proofs=12)]))
+        for change in (dict(axioms=['h']), dict(root='x'), dict(root_type_hash='s'), dict(input_sha256='b'),
+                       dict(checker_backend='derived'), dict(line=10)):
+            self.assertFalse(same_judgments([result()], [result(**change)]))
 
 
 if __name__ == '__main__':

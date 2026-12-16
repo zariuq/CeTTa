@@ -16,20 +16,26 @@ enum {
     EXPAND_LITERAL, LITERAL_STEP, PRIMITIVE, COMPUTE_ONE, COMPUTE_TWO, NAT_CASE, NAT_SUCC, OFFSET_STEP,
     ITERATE, FIRST, HEAD_STEP, SELECT, RETARGET, CHANGED, BY_CASE, HAS_K, UNIQUE_PROOF,
     RECORD_ELIM, EXPAND_RECORD, AT_BETA, AT_REC, AT_QUOT, USE_REC, USE_QUOT,
-    MAY_UNFOLD, ARITHMETIC, UNFOLD, UNDER_APP, CONSTRUCTOR_WITNESS,
+    MAY_UNFOLD, ARITHMETIC, UNFOLD, UNDER_APP, CONSTRUCTOR_WITNESS, DATA_HEAD,
     EARLIER, SOLVE, STUCK, ADVANCE, REVERSE, IDENTICAL, COMMON_DEF, OBSERVE, REDUCE_OFFSET,
-    SAME_RECEIVER, SIMILAR, DISSIMILAR, CONGRUENT, PROOF_CANDIDATE, PROOF_EQUALITY,
-    INCOMPATIBLE, EXPAND_STRING, PRINCIPAL, PREFERRED, EXPAND_ETA, UNIT_EQUALITY, EXPAND_NUMBER
+    SAME_RECEIVER, VISIBLE_FIELD, SIMILAR, DISSIMILAR, CONGRUENT, CLOSED_NUMBERS, MEET_HEADS,
+    PROOF_CANDIDATE, PROOF_EQUALITY,
+    INCOMPATIBLE, EXPAND_STRING, PRINCIPAL, PREFERRED, EXPAND_ETA, UNIT_EQUALITY, EXPAND_NUMBER,
+    LEVEL_U, LEVEL_V, LEVEL_INDEX, NORMAL, EMPTY_MAX, ONE_TERM, JOIN_MAX, COLLECT,
+    PARAMETER, CONSTANT_ONE, RAISE, GUARD, RESTRICT, EVERY, SOME_OF, BOTH, SUBSET,
+    IF_CONSTANT, SAME_BASE, AT_MOST, OFFSET_OF, MINIMUM
 };
 
+bool lean_propose_level_eq(LeanKernel *, LeanTerm, LeanTerm);
+LeanTerm lean_propose_product(LeanKernel *, LeanTerm, LeanTerm);
 LeanProof lean_program_head(LeanKernel *, LeanTerm, LeanTerm, bool, LeanTerm *);
-LeanProof lean_head_step(LeanKernel *, LeanTerm, LeanTerm, bool, LeanTerm *);
 LeanProof lean_conversion(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
 LeanProof lean_proof_equality(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
 LeanProof lean_computation(LeanKernel *, LeanJustification, LeanTerm, LeanTerm, LeanProof, LeanProof);
 
 LeanTerm lean_constructor(LeanKernel *, LeanTerm, bool);
 LeanProof lean_demand_head(LeanKernel *, LeanTerm, LeanTerm, LeanTerm *);
+LeanProof lean_data_head(LeanKernel *, LeanTerm, LeanTerm, LeanTerm *);
 LeanProof lean_head_closure(LeanKernel *, LeanTerm, LeanTerm, TcTerm);
 LeanProof lean_program_apply(LeanKernel *, LeanTerm, LeanTerm, LeanTerm, TcTerm, LeanTerm *);
 bool lean_saturated(const LeanDecl *, uint32_t);
@@ -38,7 +44,6 @@ LeanProof lean_under_application(LeanKernel *, LeanTerm, LeanTerm, bool, LeanTer
 LeanProof lean_numeric_call(LeanKernel *, LeanTerm, LeanTerm, LeanTerm *);
 
 /* Scheduling hints inspect syntax. They cannot establish a judgment. */
-const LeanDecl *lean_root_decl(LeanKernel *, LeanTerm);
 bool lean_clash(LeanKernel *, LeanTerm, LeanTerm);
 bool lean_blocked_case(LeanKernel *, LeanTerm, const LeanDecl *, LeanTerm,
                        const LeanDecl *, LeanTerm);

@@ -3,7 +3,7 @@
  * parameters in S are positive, and zero otherwise. For a variable x,
  * S includes x. An anonymous x denotes the constant n. This handles imax
  * without enumerating assignments to all universe variables. */
-#include "lean_kernel.h"
+#include "lean_operations.h"
 #include <string.h>
 
 static LeanTerm join_guards(LeanKernel *k, LeanTerm x, LeanTerm y) {
@@ -24,7 +24,7 @@ static LeanTerm join_guards(LeanKernel *k, LeanTerm x, LeanTerm y) {
             if (l == r) ++i;
         }
     }
-    LeanTerm res = lean_vector(k, a, num);
+    LeanTerm res = num ? lean_vector(k, a, num) : k->nil;
     if (a != local) free(a);
     return res;
 }
@@ -158,11 +158,138 @@ bool lean_level_positive(LeanKernel *k, LeanTerm u) {
     return false;
 }
 
-LeanTerm lean_product_level(LeanKernel *k, LeanTerm a, LeanTerm b) {
+/* The two authored procedures compute with finite maxima. Values under
+ * Every, SomeOf and Collect are the actual summands of the outer maximum.
+ * The operations on the guard sets and the antichain representation are
+ * shared with the native evaluator. Its evidence checks have their own
+ * cache keys, so a proposed normal form never validates itself. */
+typedef struct {
+    LeanKernel *k;
+    LeanTerm u, v;
+} LevelInput;
+
+static LeanTerm proposed_normal(LeanKernel *, LeanTerm);
+
+static bool include_max(LeanKernel *k, LevelMax *sum, LeanTerm xs) {
+    if (!xs) return false;
+    for (uint32_t j = 0; j < width(k, xs); ++j)
+        if (!include(k, sum, part(k, xs, j))) return false;
+    return true;
+}
+
+static LeanTerm level_operation(const LevelInput *in, TcTerm term, const CettaProofBinding *env) {
+    LeanKernel *k = in->k;
+    const CettaProofProgram *p = &k->program;
+    unsigned op = proof_op(p, term);
+    if (k->status) return 0;
+    switch (op) {
+    case LEVEL_U: case LEVEL_INDEX: return in->u;
+    case LEVEL_V: return in->v;
+    case EMPTY_MAX: return k->nil;
+    case CONSTANT_ONE: return LEAN_TUPLE(k, k->nil, k->anonymous, small(k, 1));
+    case PROOF_VARIABLE: {
+        const LeanTerm *value = proof_bound(p, env, term);
+        if (!value) return lean_fail(k, LEAN_FAULT, "unbound summand");
+        return *value;
+    }
+    }
+    LeanTerm a = level_operation(in, proof_arg(p, term, 0), env);
+    if (!a || k->status) return 0;
+    switch (op) {
+    case NORMAL: return proposed_normal(k, a);
+    case ONE_TERM: return LEAN_TUPLE(k, a);
+    case PARAMETER: return LEAN_TUPLE(k, LEAN_TUPLE(k, a), a, small(k, 0));
+    case GUARD: return part(k, a, 0);
+    case OFFSET_OF: return second(k, a);
+    case MINIMUM: return first(k, a) == k->anonymous ? second(k, a) :
+        lean_term(k, tc_integer(k->terms, tc_value(k->terms, second(k, a)) + 1));
+    case RAISE: return LEAN_TUPLE(k, part(k, a, 0), first(k, a),
+        lean_term(k, tc_integer(k->terms, tc_value(k->terms, second(k, a)) + 1)));
+    case IF_CONSTANT:
+        return level_operation(in, proof_arg(p, term, first(k, a) == k->anonymous ? 1 : 2), env);
+    case BOTH: return level_operation(in, proof_arg(p, term, 1), env);
+    case EVERY: case SOME_OF: case COLLECT: {
+        TcTerm body = proof_arg(p, proof_arg(p, term, 1), 0);
+        LevelMax sum = {0};
+        for (uint32_t j = 0; j < width(k, a); ++j) {
+            if (!lean_tick(k)) { free(sum.summands); return 0; }
+            LeanTerm item = part(k, a, j);
+            CettaProofBinding local = {&item, env};
+            LeanTerm value = level_operation(in, body, &local);
+            if (op == EVERY && !value) return false;
+            if (op == SOME_OF && value) return true;
+            if (op == COLLECT && !include_max(k, &sum, value)) { free(sum.summands); return 0; }
+        }
+        if (op != COLLECT) return op == EVERY;
+        LeanTerm result = lean_vector(k, sum.summands, (uint32_t)sum.size);
+        free(sum.summands);
+        return result;
+    }
+    }
+    LeanTerm b = level_operation(in, proof_arg(p, term, 1), env);
+    if (!b || k->status) return 0;
+    switch (op) {
+    case JOIN_MAX: {
+        LevelMax sum = {0};
+        LeanTerm result = include_max(k, &sum, a) && include_max(k, &sum, b)
+            ? lean_vector(k, sum.summands, (uint32_t)sum.size) : 0;
+        free(sum.summands);
+        return result;
+    }
+    case RESTRICT: return LEAN_TUPLE(k, join_guards(k, part(k, a, 0), b), first(k, a), second(k, a));
+    case SUBSET: return subset(k, a, b);
+    case AT_MOST: return tc_value(k->terms, a) <= tc_value(k->terms, b);
+    case SAME_BASE: return first(k, a) == first(k, b);
+    default: return lean_fail(k, LEAN_FAULT, "universe operation");
+    }
+}
+
+static LeanTerm proposed_normal(LeanKernel *k, LeanTerm u) {
+    if (!u || k->status) return 0;
+    uint64_t key = lean_key(1, u);
+    LeanTerm old = tc_memo_get(&k->levels, key);
+    if (old) return old;
+    if (!lean_tick(k)) return 0;
+    LeanQuestion question;
+    switch (tag(k, u)) {
+    case L_ZERO: question = LP_ZERO; break;
+    case L_PARAM: question = LP_PARAM; break;
+    case L_SUCC: question = LP_SUCC; break;
+    case L_MAX: question = LP_MAX; break;
+    case L_IMAX: question = LP_IMAX; break;
+    default: return lean_fail(k, LEAN_FAULT, "expected universe");
+    }
+    LevelInput inputs = {k, first(k, u), second(k, u)};
+    LeanTerm v = level_operation(&inputs, k->program.answers[question], NULL);
+    return v && !k->status && lean_put(k, &k->levels, key, v) ? v : 0;
+}
+
+bool lean_propose_le(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    if (!k->program.terms) return lean_level_le(k, a, b);
+    if (!a || !b || k->status) return false;
+    if (a == b) return true;
+    LevelInput inputs = {k, a, b};
+    return level_operation(&inputs, k->program.answers[LP_BELOW], NULL) && !k->status;
+}
+
+bool lean_propose_level_eq(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    return lean_propose_le(k, a, b) && lean_propose_le(k, b, a);
+}
+
+static LeanTerm product(LeanKernel *k, LeanTerm a, LeanTerm b,
+                        bool (*le)(LeanKernel *, LeanTerm, LeanTerm)) {
     if (a == b || b == k->zero || a == k->zero) return b;
     if (tag(k, a) == L_SUCC && first(k, a) == k->zero) return b;
-    if (lean_level_le(k, a, b)) return b;
+    if (le(k, a, b)) return b;
     if (!lean_level_positive(k, b)) return LEAN_NODE(k, L_IMAX, a, b);
-    if (lean_level_le(k, b, a)) return a;
+    if (le(k, b, a)) return a;
     return LEAN_NODE(k, L_MAX, a, b);
+}
+
+LeanTerm lean_product_level(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    return product(k, a, b, lean_level_le);
+}
+
+LeanTerm lean_propose_product(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    return product(k, a, b, lean_propose_le);
 }

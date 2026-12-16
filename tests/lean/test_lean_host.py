@@ -2,9 +2,9 @@
 """Host conformance tests for CeTTa `--lang lean` and `lib_lean`.
 
 Verifies:
-  - Fast or compiled `--lang lean` (and alias `lean4`), checked mode, and
+  - Named engines and compiled `--lang lean` (and alias `lean4`), checked mode, and
     the explicit x86-64 comparison profile `vericore`
-  - Distinct `checker_backend` reporting and exact parity across all 4 routes
+  - Distinct `checker_backend` reporting and identity of observations across the new and legacy routes
   - `--explain`, `--root`, missing `--root` fault (exit 3), corrupted-proof twin
     refusal (exit 1), axiom policy profiles (`standard`, `open`, `sealed`)
   - `lib_lean` sealed opaque handle discipline (`lean:check-file`,
@@ -13,6 +13,7 @@ Verifies:
     backend-mismatch refusal, and GC/reclamation via `lean:live`)
   - Zero Lean runtime dependencies (`ldd` clean).
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -22,7 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else (ROOT / "cetta")
-COMPILED = len(sys.argv) > 2 and sys.argv[2] == "--compiled"
+COMPILED = "--compiled" in sys.argv[2:]
+ENGINES = "--legacy-only" not in sys.argv[2:]
 FAST_BACKEND = "tcalc-rules-compiled-c11" if COMPILED else "tcalc-rules-fast-c11"
 
 META_LINE = '{"meta":{"format":{"version":"3.1.0"},"exporter":{"name":"lean4export","version":"3.1.0"}}}'
@@ -38,7 +40,7 @@ GOOD_PROP_NDJSON = "\n".join([
     '{"ie":2,"const":{"name":2,"us":[]}}',
     '{"axiom":{"name":1,"levelParams":[],"type":0,"isUnsafe":false}}',
     '{"axiom":{"name":2,"levelParams":[],"type":1,"isUnsafe":false}}',
-    '{"thm":{"name":3,"levelParams":[],"type":1,"value":2}}',
+    '{"thm":{"name":3,"all":[3],"levelParams":[],"type":1,"value":2}}',
 ]) + "\n"
 
 GOOD_CLOSED_NDJSON = "\n".join([
@@ -53,7 +55,7 @@ GOOD_CLOSED_NDJSON = "\n".join([
     '{"ie":4,"forallE":{"name":1,"type":0,"body":3,"binderInfo":"default"}}',
     '{"ie":5,"lam":{"name":3,"type":1,"body":1,"binderInfo":"default"}}',
     '{"ie":6,"lam":{"name":1,"type":0,"body":5,"binderInfo":"default"}}',
-    '{"thm":{"name":2,"levelParams":[],"type":4,"value":6}}',
+    '{"thm":{"name":2,"all":[2],"levelParams":[],"type":4,"value":6}}',
 ]) + "\n"
 
 BAD_PROOF_NDJSON = "\n".join([
@@ -69,7 +71,7 @@ BAD_PROOF_NDJSON = "\n".join([
     '{"axiom":{"name":1,"levelParams":[],"type":0,"isUnsafe":false}}',
     '{"axiom":{"name":2,"levelParams":[],"type":0,"isUnsafe":false}}',
     '{"axiom":{"name":3,"levelParams":[],"type":2,"isUnsafe":false}}',
-    '{"thm":{"name":4,"levelParams":[],"type":1,"value":3}}',
+    '{"thm":{"name":4,"all":[4],"levelParams":[],"type":1,"value":3}}',
 ]) + "\n"
 
 ADD_FRAG_NDJSON = "\n".join([
@@ -84,7 +86,7 @@ ADD_FRAG_NDJSON = "\n".join([
     '{"ie":3,"forallE":{"name":4,"type":1,"body":2,"binderInfo":"default"}}',
     '{"ie":4,"forallE":{"name":1,"type":0,"body":3,"binderInfo":"default"}}',
     '{"ie":5,"const":{"name":2,"us":[]}}',
-    '{"thm":{"name":3,"levelParams":[],"type":4,"value":5}}',
+    '{"thm":{"name":3,"all":[3],"levelParams":[],"type":4,"value":5}}',
 ]) + "\n"
 
 
@@ -102,12 +104,14 @@ def nested_identity(result):
         kind = "forallE" if i < 7 else "lam"
         exprs.append({"ie": i, kind: {"name": name, "type": domain, "body": body,
                                        "binderInfo": "default"}})
-    thm = {"thm": {"name": 4, "levelParams": [], "type": 6, "value": 9}}
+    thm = {"thm": {"name": 4, "all": [4], "levelParams": [], "type": 6, "value": 9}}
     return META_LINE + "\n" + "".join(json.dumps(item) + "\n" for item in [*names, *exprs, thm])
 
 
 def run_cetta(args, env=None):
     e = os.environ.copy()
+    for name in ("CETTA_CHECK", "CETTA_CHECK_REPORT", "CETTA_LEAN_RULES", "CETTA_TCALC_MATCHER"):
+        e.pop(name, None)
     if env:
         e.update(env)
     return subprocess.run([str(BIN), *args], cwd=str(ROOT), env=e,
@@ -118,6 +122,93 @@ def check_ldd():
     p = subprocess.run(["ldd", str(BIN)], capture_output=True, text=True, check=True)
     for forbidden in ("libleanshared", "libtcalc_lean_provider", "libInit"):
         assert forbidden not in p.stdout, f"forbidden Lean library linked into cetta: {forbidden}"
+
+
+def check_sessions(td, closed, axioms, bad, fragment, invalid, reference):
+    """The CLI and both language hosts must observe the same admitted prefix."""
+    report = td / "observations"
+    queries = td / "handles.metta"
+    args = ["--lang", "lean", "--explain"]
+    default = run_cetta([*args, str(closed)])
+    assert default.returncode == 0 and json.loads(default.stdout)["checker_backend"] == "native"
+    for extra in (["--engine", "native", "--check", "kernel.lean=reference"],
+                  ["--engine", "derived", "--profile", "c11"],
+                  ["--engine", "metta", "--check", "kernel.lean=checked:native+metta"],
+                  ["--engine", "metta", "--check", "kernel.lean=fast"]):
+        refused = run_cetta([*args, *extra, str(closed)])
+        assert refused.returncode == 2 and not refused.stdout, (extra, refused)
+    partial = GOOD_CLOSED_NDJSON + '{"ie":'
+    corrupt = td / "truncated.ndjson"
+    corrupt.write_text(partial)
+    for engine, other in [("native", "derived"), ("metta", "native"), ("derived", "metta")]:
+        result = run_cetta([*args, "--engine", engine, str(closed)])
+        assert not result.returncode, result
+        observed = json.loads(result.stdout)
+        for key in ("root", "root_type_hash", "root_proof_hash", "axioms", "decl_count"):
+            assert reference[key] == observed[key], (engine, key, reference, observed)
+        assert observed["input_sha256"] == hashlib.sha256(closed.read_bytes()).hexdigest()
+        assert observed["checker_backend"] == engine
+        for path, policy in [(td / "return-Q.ndjson", "standard"), (bad, "open")]:
+            result = run_cetta([*args, "--engine", engine, "--profile", policy, str(path)])
+            assert result.returncode == 1 and json.loads(result.stdout)["verdict"] == "rejected", result
+        # Spending one unit per input record reaches the declaration
+        # with no work left for its proof, even with a warm type cache.
+        budget = len(GOOD_CLOSED_NDJSON.splitlines())
+        assert observed["work"] > budget
+        # The input indices in the second document collide with the first
+        # document on purpose. The checked names survive the new numbering.
+        inputs = json.dumps(ADD_FRAG_NDJSON)
+        queries.write_text(f"""
+!(import! &self lib_lean)
+!(let $env (lean:environment "{axioms}" {engine}-open)
+   (let $limited (lean:budget $env {budget})
+     (let $attempt (lean:load-file $env "{closed}")
+       (let $reset (lean:budget $env 1000000)
+         (let $bad (lean:load-file $env "{invalid}")
+           (let $missing (lean:theorem $env "idProp")
+             (let $next (lean:add $env "{closed}" {engine})
+               (let $then (lean:check-ndjson $env {inputs})
+                 (let $saved (lean:theorem $env "th")
+                   (Prefix $attempt $bad $missing $next $then (lean:backend $env)
+                           (lean:name $saved) (lean:axioms $saved) (lean:axioms $env "th")
+                           (lean:axioms $env "idProp2") (lean:stats $env)))))))))))
+!(let $env (lean:theory {engine}-sealed)
+   (let $first (lean:load-file $env "{corrupt}")
+     (let $wrong (lean:add $env "{fragment}" {other})
+       (let $added (lean:add $env "{fragment}")
+         (let $d (lean:theorem $env "idProp2")
+           (Interrupted $first $wrong $added (lean:name $d)
+                        (lean:same-declaration $d (lean:theorem $env "idProp2"))
+                        (lean:name (lean:theorem $env "idProp"))))))))
+!(lean:check-file "{axioms}" {engine}-sealed)
+!(lean:check-file "{closed}" {engine})
+""")
+        for dialect in ("petta", "he"):
+            result = run_cetta(["--lang", dialect, str(queries)])
+            out = result.stdout
+            assert not result.returncode and not result.stderr, result
+            for text in ('(Prefix (Resource "idProp" "work") (Refused "Bad"',
+                         '(Refused "idProp" "declaration not found in theory")',
+                         f'(Added (Declarations 1) (Backend "{engine}") (Verdicts ((Accepted "idProp"))))',
+                         '(Checked (Root "idProp2")', f'"{engine}" "th" ("P" "hP") ("P" "hP") ()',
+                         '(LeanStats (Declarations 5)', '(Interrupted (Refused ',
+                         'requested backend differs from environment handle backend',
+                         '(Verdicts ((Accepted "idProp2")))', '(Refused "P" "axiom policy or statement")',
+                         f'(Checked (Root "idProp") (Statement "{reference["root_type_hash"]}")'):
+                assert text in out, (dialect, engine, text, out)
+        # No process-wide configured pair may change a requested
+        # nonmatching engine or give a forged handle any authority.
+        pair = f"kernel.lean=checked:{engine}+{other}"
+        program = f"""!(import! &self lib_lean)
+!(lean:check-file "{closed}" {other})
+!(lean:check-file "{closed}" standard)
+!(lean:name (Theorem idProp))
+"""
+        r = run_cetta(["--lang", "petta", "--check", pair, "-e", program],
+                      {"CETTA_CHECK_REPORT": str(report)})
+        assert r.returncode == 0 and "engine conflicts" in r.stdout and f'(Backend "{engine}")' in r.stdout, r
+        assert "expected a live sealed Lean theorem handle" in r.stdout and "kernel.lean" in report.read_text()
+    print("PASS named Lean engines, paired observations and incremental sealed histories")
 
 
 def main():
@@ -134,7 +225,7 @@ def main():
         f_frag.write_text(ADD_FRAG_NDJSON)
 
         # 1. --lang lean and alias --lang lean4, including checked mode.
-        r_fast = run_cetta(["--lang", "lean", "--explain", str(f_closed)])
+        r_fast = run_cetta(["--lang", "lean", "--explain", str(f_closed)], {"CETTA_LEAN_RULES": ""})
         assert r_fast.returncode == 0, f"fast failed: {r_fast.stdout} {r_fast.stderr}"
         j_fast = json.loads(r_fast.stdout.strip().splitlines()[0])
         assert j_fast["verdict"] == "accepted"
@@ -194,12 +285,12 @@ def main():
         # 6. lib_lean MeTTa module (both fast/native and vericore, sealed handles, incremental add, refusals)
         metta_src = f"""
 !(import! &self lib_lean)
-!(lean:check-file "{f_closed}" native)
+!(lean:check-file "{f_closed}" fast)
 !(lean:check-file "{f_closed}" vericore)
 !(lean:check-file "{f_bad}" open)
 !(lean:check-file "{f_bad}" vericore-open)
-!(let $env (lean:environment "{f_closed}" native)
-   (lean:add $env "{f_frag}" native))
+!(let $env (lean:environment "{f_closed}" fast)
+   (lean:add $env "{f_frag}" fast))
 !(let $env (lean:environment "{f_closed}" vericore)
    (let $add (lean:add $env "{f_frag}" vericore)
      (let $bad_backend (lean:add $env "{f_frag}" native)
@@ -241,19 +332,19 @@ def main():
             META_LINE,
             '{"in":1,"str":{"pre":0,"str":"Bad"}}',
             '{"ie":0,"sort":0}',
-            '{"thm":{"name":1,"levelParams":[],"type":0,"value":0}}',
+            '{"thm":{"name":1,"all":[1],"levelParams":[],"type":0,"value":0}}',
         ]) + "\n")
         interrupted = j_fast["tcalc_steps"] - 1
         assert interrupted > 0
         f_metta.write_text(f"""
 !(import! &self lib_lean)
-!(let $env (lean:theory)
+!(let $env (lean:theory fast)
    (let $b1 (lean:budget $env {interrupted})
      (let $first (lean:load-file $env "{f_closed}")
        (let $b2 (lean:budget $env 100000)
          (let $second (lean:load-file $env "{f_invalid}")
            (Aborted $first $second (lean:theorem $env "idProp")))))))
-!(let $env (lean:theory)
+!(let $env (lean:theory fast)
    (let $first (lean:load-file $env "{f_invalid}")
      (Retried $first (lean:load-file $env "{f_closed}"))))
 """)
@@ -272,7 +363,7 @@ def main():
         if COMPILED:
             f_metta.write_text(f"""
 !(import! &self lib_lean)
-!(let $env (lean:environment "{f_ax}" open)
+!(let $env (lean:environment "{f_ax}" fast-open)
    (let $limit (lean:budget $env {interrupted})
      (let $attempt (lean:load-file $env "{f_closed}")
        (let $reset (lean:budget $env 100000)
@@ -295,6 +386,9 @@ def main():
                           f'!(import! &self lib_lean) !(lean:check-file "{f_closed}" vericore)'])
         assert r_he.returncode == 0, f"lib_lean he failed: {r_he.stdout}\n{r_he.stderr}"
         assert '(Checked (Root "idProp")' in r_he.stdout and '"tcalc-rules-vericore-x86"' in r_he.stdout, r_he.stdout
+
+        if ENGINES:
+            check_sessions(td, f_closed, f_ax, f_bad, f_frag, f_invalid, j_fast)
 
     print(f"PASS: CeTTa --lang lean ({FAST_BACKEND}, checked, policies, twins) and lib_lean sealed handles")
 

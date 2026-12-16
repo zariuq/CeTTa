@@ -38,10 +38,10 @@ enum {
 
 static const CettaProofOperation actions[] = {
     [SEQUENCE]={"Then","AAA"}, [IN_THM]={"InTheorem","AA"}, [IN_DEF]={"InDefinition","AA"},
-    [READ_EXPR]={"ReadExpr","Aa"}, [READ_GOAL]={"ReadGoal","Aa"},
-    [READ_PROOF]={"ReadProof","Aa"}, [READ_EQUALITY]={"ReadEquality","Aa"},
-    [READ_TARGET]={"ReadTarget","Aa"}, [READ_HYP]={"ReadHyp","Aa"},
-    [INSTANTIATE]={"Instantiate","Aa"}, [MAKE_TERM]={"MakeTerm","Aa"}, [FRESH]={"Fresh","Aa"},
+    [READ_EXPR]={"ReadExpr","A(E->A)"}, [READ_GOAL]={"ReadGoal","A(E->A)"},
+    [READ_PROOF]={"ReadProof","A(E->A)"}, [READ_EQUALITY]={"ReadEquality","A(E->A)"},
+    [READ_TARGET]={"ReadTarget","A(E->A)"}, [READ_HYP]={"ReadHyp","A(E->A)"},
+    [INSTANTIATE]={"Instantiate","A(E->A)"}, [MAKE_TERM]={"MakeTerm","A(E->A)"}, [FRESH]={"Fresh","A(E->A)"},
     [RECALL]={"Recall","A"}, [REMEMBER]={"Remember","A"},
     [REFUSE]={"Refuse","A"}, [EXHAUSTED]={"Exhausted","A"},
     [PUSH_EXPR]={"PushExpr","AE"}, [PUSH_GOAL]={"PushGoal","AE"},
@@ -57,22 +57,11 @@ static const CettaProofOperation actions[] = {
 };
 
 const CettaProofLanguage mm0_instructions = {
-    commands, Q_COUNT, actions, sizeof actions / sizeof *actions, 'E'
+    commands, Q_COUNT, actions, sizeof actions / sizeof *actions
 };
 
-typedef struct BoundExpr {
-    MbExpr *value;
-    const struct BoundExpr *previous;
-} BoundExpr;
-
-static MbExpr *resolve(const CettaProofProgram *p, const BoundExpr *env, uint32_t variable) {
-    if (proof_op(p, variable) != PROOF_VARIABLE) return NULL;
-    uint32_t i = proof_index(p, variable);
-    while (env && i--) env = env->previous;
-    return env ? env->value : NULL;
-}
-
-static bool perform(Mmb *v, ProofMode mode, uint32_t index, uint32_t action, const BoundExpr *env) {
+static bool perform(Mmb *v, ProofMode mode, uint32_t index, uint32_t action,
+                    const CettaProofBinding *env) {
     const CettaProofProgram *p = v->program;
     unsigned op = proof_op(p, action);
     if (op == SEQUENCE)
@@ -103,7 +92,7 @@ static bool perform(Mmb *v, ProofMode mode, uint32_t index, uint32_t action, con
         case FRESH: CHECK(fresh_binder(v, index, &x)); break;
         default: return fail(v, MM0_UNSUPPORTED, "unknown read");
         }
-        BoundExpr local = {x, env};
+        CettaProofBinding local = {x, env};
         uint32_t scope = proof_arg(p, action, 0);
         return perform(v, mode, index, proof_arg(p, scope, 0), &local);
     }
@@ -117,7 +106,7 @@ static bool perform(Mmb *v, ProofMode mode, uint32_t index, uint32_t action, con
         ENSURE(!v->usp, "unfinished unify stack");
         return true;
     }
-    x = resolve(p, env, proof_arg(p, action, 0));
+    x = proof_bound(p, env, proof_arg(p, action, 0));
     if (!x) return fail(v, MM0_UNSUPPORTED, "unbound operand");
     switch (op) {
     case PUSH_EXPR: return push(v, slot(x, SLOT_EXPR));
@@ -154,7 +143,7 @@ static bool perform(Mmb *v, ProofMode mode, uint32_t index, uint32_t action, con
     case BIND_DUMMY: return push_uheap(v, (uintptr_t)x);
     case TARGET: return push_ustack(v, x);
     }
-    MbExpr *y = resolve(p, env, proof_arg(p, action, 1));
+    MbExpr *y = proof_bound(p, env, proof_arg(p, action, 1));
     if (!y) return fail(v, MM0_UNSUPPORTED, "unbound operand");
     switch (op) {
     case KEEP_EQUALITY: return save_equality(v, x, y);
