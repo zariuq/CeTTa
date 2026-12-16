@@ -1,0 +1,51 @@
+Module ParameterMaps {
+  Theory Products() {
+    Types { Expr; Exprs; Pair(A,B); }
+    Terms {
+      Atom . |- "atom" : Expr;
+      Nil . |- "nil" : Exprs;
+      Mk[A,B] . a:A, b:B |- "mk" a b : Pair(A,B);
+      Fst[A,B] . p:Pair(A,B) |- "fst" p : A;
+    }
+  }
+  Theory General() {
+    Products()
+    Rewrites { First[A,B] . x:A, y:B |- "Fst"("Mk"(x,y)) ~> x; }
+  }
+  Theory WithAlias() {
+    General()
+    Terms { Alias . |- "alias" : Expr; }
+    Equations { Same . |- "Alias"() = "Atom"(); }
+  }
+  Theory OneType() {
+    Products()
+    Rewrites { First . x:Expr, y:Expr |- "Fst"("Mk"(x,y)) ~> x; }
+  }
+  Theory HalfOpen() {
+    Products()
+    Rewrites { First[A] . x:A, y:Expr |- "Fst"("Mk"(x,y)) ~> x; }
+  }
+  Theory Wrong() {
+    Products()
+    Rewrites { First[A] . x:A, y:A |- "Fst"("Mk"(x,y)) ~> y; }
+  }
+  Theory TwoStep() {
+    Products()
+    Terms { Mid[A] . x:A |- "mid" x : A; }
+    Rewrites {
+      Start[A,B] . x:A, y:B |- "Fst"("Mk"(x,y)) ~> "Mid"(x);
+      Finish[A] . x:A |- "Mid"(x) ~> x;
+    }
+  }
+  Theory Renamed() {
+    Types { Val; Vals; Couple(X,Y); }
+    Terms {
+      Atom . |- "atom" : Val;
+      Nil . |- "nil" : Vals;
+      Build[X,Y] . a:X, b:Y |- "build" a b : Couple(X,Y);
+      Left[X,Y] . p:Couple(X,Y) |- "left" p : X;
+    }
+    Rewrites { Select[X,Y] . x:X, y:Y |- "Left"("Build"(x,y)) ~> x; }
+  }
+  theory General()
+}

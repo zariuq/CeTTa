@@ -1,0 +1,28 @@
+Module ReproBug3CondBuilt {
+  Theory T() {
+    Types { T; G; H; Ans; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Done . |- "d" : Ans;
+      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : G;
+      Set . xs:HashSet(T) |- "#{" xs sep(",") "}" : H;
+      ChkBagRev . x:T |- "cbr" x : Ans;
+      ChkBagOrd . x:T |- "cbo" x : Ans;
+      ChkSetDup . x:T |- "csd" x : Ans;
+      ChkSetOne . x:T |- "cso" x : Ans;
+    }
+    Judgments { goodBag(G); goodSet(H); }
+    Inferences {
+      GB . |- goodBag("Bag"({"A"(), "B"()}));
+      GS . |- goodSet("Set"(#{"A"()}));
+    }
+    Rewrites {
+      RBagRev . x:T | goodBag("Bag"({"B"(), x})) |- "ChkBagRev"(x) ~> "Done"();
+      RBagOrd . x:T | goodBag("Bag"({x, "B"()})) |- "ChkBagOrd"(x) ~> "Done"();
+      RSetDup . x:T | goodSet("Set"(#{x, "A"()})) |- "ChkSetDup"(x) ~> "Done"();
+      RSetOne . x:T | goodSet("Set"(#{x})) |- "ChkSetOne"(x) ~> "Done"();
+    }
+  }
+  theory T()
+}

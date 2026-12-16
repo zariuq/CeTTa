@@ -9,6 +9,70 @@ from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
 
 
+def selected_rewrite(binary, work):
+    """The chosen contraction has to work with arbitrary premise witnesses."""
+    from check_argument_maps import driver
+
+    source = work / "Selections.module"
+    source.write_text("""Module Selections {
+  Theory Base() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+    }
+    Rewrites {
+      Tick . |- "A"() ~> "B"();
+      Tock . |- "B"() ~> "C"();
+    }
+  }
+  Theory Source() {
+    Base()
+    Terms { Pair . first:T, second:T |- "pair" first second : T; }
+    Rewrites {
+      Pick . x:T, y:T | x ~> y, "B"() ~> "C"() |- "Pair"(x,y) ~> x;
+    }
+  }
+  Theory Target() {
+    Base()
+    Terms {
+      Keep . a:T, b:T |- "k" a b : T;
+      Wrap . a:T |- "wrap" a : T;
+    }
+    Rewrites {
+      Here . x:T, y:T | x ~> y, "B"() ~> "C"() |- "Keep"("Wrap"(y),x) ~> x;
+      Again . x:T, y:T | x ~> y, "B"() ~> "C"() |- "Keep"("Wrap"(y),x) ~> x;
+      Reversed . x:T, y:T | y ~> x, "B"() ~> "C"() |- "Keep"("Wrap"(y),x) ~> x;
+    }
+  }
+  theory Source()
+}""")
+    evaluate = driver(binary, work, source)
+
+    def action(name):
+        return (r'(interpret (sorts) (operators ("Pair" "\"Keep\"(\"Wrap\"(second),first)")) '
+                f'(judgments) (rewrites ("Pick" "{name}")))')
+
+    def transfer(name):
+        return f'''(let $map (am:map steps "Source" "Target" {action(name)})
+          (case $map
+            (((TheoryMapWitnesses (MapSource $_ $source $_ $_ $_) $target $_ $_)
+              (let* ((($proof $_) (gslt:run-stage-goal $source
+                        (prove "T" ("Pair" ("A") ("B")) ~> ("A")) "budget=32000"))
+                     ((Transported $path) (gslt:transport-theory-path $map
+                        (prove "T" ("Pair" ("A") ("B")) ~> ("A") $proof) "budget=32000")))
+                (image $path (gslt:run-stage-goal $target $path "budget=32000"))))
+             ($bad $bad))))'''
+
+    here, again, reversed_premise = evaluate("selected", *(transfer(n) for n in ("Here", "Again", "Reversed")))
+    assert here.replace('"Here"', '"Again"') == again and here != again, (here, again)
+    for result in (here, again):
+        assert result.index('(rewrite "Tick"') < result.index('(rewrite "Tock"'), result
+        assert "(proof checked " in result and "(hypothesis " not in result, result
+    assert reversed_premise.startswith('(gslt:refused "the selected rewrite does not cover'), reversed_premise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -17,6 +81,7 @@ def main():
     binary = options.cetta.resolve(strict=True)
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    selected_rewrite(binary, work)
     here = Path(__file__).resolve().parent
     module = here / "conditional_images.module"
     library = here.parents[1] / "lib/tcalc_gslt_theory_maps.metta"

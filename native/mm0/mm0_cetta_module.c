@@ -7,6 +7,8 @@
 #include "mm0_cetta_module.h"
 #include "mm0.h"
 #include "mm0_internal.h"
+#include "mm0_program.h"
+#include "../tcalc/tcalc_term_memo.h"
 #include "mm0_semantic.h"
 #include "seal.h"
 #include <pthread.h>
@@ -797,7 +799,7 @@ static Atom *statement(Call *c, uint32_t index) {
 /* ---- operations ---------------------------------------------------------- */
 
 static unsigned char *read_file(Call *c, const char *path, size_t *len) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = !strcmp(path, "-") ? stdin : fopen(path, "rb");
     if (!f) { fail(c, MM0_MALFORMED, "cannot open file"); return NULL; }
     size_t cap = 1 << 16, n = 0;
     unsigned char *buf = malloc(cap);
@@ -813,10 +815,186 @@ static unsigned char *read_file(Call *c, const char *path, size_t *len) {
         if (!got) break;
     }
     bool bad = !buf || ferror(f);
-    fclose(f);
+    if (f != stdin) fclose(f);
     if (bad) { free(buf); fail(c, buf ? MM0_MALFORMED : MM0_NOMEM, "cannot read file"); return NULL; }
     *len = n;
     return buf;
+}
+
+static bool same_name(const char *x, const char *y) {
+    return x == y || (x && y && !strcmp(x, y));
+}
+
+static bool same_binders(uint32_t n, const Mm0Binder *x, const Mm0Binder *y,
+                         uint32_t words, const char **left, const char **right) {
+    for (uint32_t j = 0; j < n; ++j) {
+        if (x[j].sort != y[j].sort || x[j].bound != y[j].bound || x[j].ordinal != y[j].ordinal ||
+            memcmp(x[j].deps, y[j].deps, words * sizeof(uint64_t)) ||
+            !same_name(left ? left[j] : NULL, right ? right[j] : NULL)) return false;
+    }
+    return true;
+}
+
+/* Pair the two retained expression graphs. Identity tests inside a proof
+ * are local to its own arena. Across arenas compare the statement heads,
+ * operands, and the sharing of a repeated left-hand occurrence. */
+typedef struct { const Mm0Expr *left, *right; } ExprPair;
+typedef struct {
+    TcTermMemo paired;
+    ExprPair *pairs;
+    size_t count, capacity;
+    bool exhausted;
+} Comparison;
+
+static bool pair_expr(Comparison *m, const Mm0Expr *a, const Mm0Expr *b) {
+    if (!a || !b) return a == b;
+    uint32_t id = tc_memo_get(&m->paired, (uintptr_t)a);
+    if (id) return m->pairs[id-1].right == b;
+    if (m->count >= UINT32_MAX || !MM0_RESERVE(m->pairs, m->capacity, m->count+1)) {
+        m->exhausted = true;
+        return false;
+    }
+    m->pairs[m->count++] = (ExprPair){a,b};
+    tc_memo_put(&m->paired, (uintptr_t)a, (uint32_t)m->count);
+    if (tc_memo_get(&m->paired, (uintptr_t)a) != m->count) m->exhausted = true;
+    return !m->exhausted;
+}
+
+static bool same_history(Comparison *m, const Mm0Theory *a, const Mm0Theory *b) {
+    if (a->nsorts != b->nsorts || a->nterms != b->nterms || a->nthms != b->nthms ||
+        a->norder != b->norder) return false;
+    for (size_t i = 0; i < a->norder; ++i)
+        if (a->order[i].kind != b->order[i].kind || a->order[i].index != b->order[i].index) return false;
+    for (size_t i = 0; i < a->nsorts; ++i)
+        if (a->sorts[i].mods != b->sorts[i].mods || !same_name(a->sorts[i].name, b->sorts[i].name))
+            return false;
+    for (size_t i = 0; i < a->nterms; ++i) {
+        const Mm0TermDecl *x = a->terms+i, *y = b->terms+i;
+        if (!same_name(x->name, y->name) || x->order != y->order || x->flags != y->flags ||
+            x->nargs != y->nargs || x->nbound != y->nbound || x->depw != y->depw ||
+            x->ret_sort != y->ret_sort || x->ndummies != y->ndummies ||
+            memcmp(x->ret_deps,y->ret_deps,x->depw * sizeof(uint64_t)) ||
+            !same_binders(x->nargs,x->args,y->args,x->depw,x->var_names,y->var_names) ||
+            !pair_expr(m, x->body, y->body)) return false;
+        for (size_t j = 0; j < x->ndummies; ++j)
+            if (x->dummy_sorts[j] != y->dummy_sorts[j] ||
+                !same_name(x->var_names ? x->var_names[x->nargs+j] : NULL,
+                           y->var_names ? y->var_names[y->nargs+j] : NULL)) return false;
+    }
+    for (size_t i = 0; i < a->nthms; ++i) {
+        const Mm0ThmDecl *x = a->thms+i, *y = b->thms+i;
+        if (!same_name(x->name, y->name) || x->order != y->order || x->flags != y->flags ||
+            x->nargs != y->nargs || x->nbound != y->nbound || x->depw != y->depw ||
+            x->nhyps != y->nhyps ||
+            !same_binders(x->nargs,x->args,y->args,x->depw,x->var_names,y->var_names) ||
+            !pair_expr(m,x->concl,y->concl)) return false;
+        for (uint32_t j = 0; j < x->nhyps; ++j)
+            if (!pair_expr(m, x->hyps[j], y->hyps[j])) return false;
+    }
+    for (size_t i = 0; i < m->count; ++i) {
+        const Mm0Expr *x = m->pairs[i].left, *y = m->pairs[i].right;
+        if (x->var != y->var || x->head != y->head || x->nargs != y->nargs) return false;
+        for (uint32_t j = 0; j < x->nargs; ++j)
+            if (!pair_expr(m, x->args[j], y->args[j])) return false;
+    }
+    return true;
+}
+
+static bool resource_status(Mm0Status status) {
+    return status == MM0_LIMIT || status == MM0_NOMEM ||
+           status == MM0_INTERRUPTED || status == MM0_CAPACITY;
+}
+
+static bool verify(CettaProofEngine engine, Mm0Theory *theory,
+                   const uint8_t *proof, size_t n, const char *spec, size_t m,
+                   const Mm0Options *options, Mm0Error *error) {
+    if (engine == CETTA_ENGINE_AUTO) {
+        mm0_load_mmb(theory, proof, n, spec, m, options, error);
+        return true;
+    }
+    CettaProofProgram program = {0};
+    if (!cetta_proof_program_open(&program, CETTA_CHECK_KERNEL_MM0, engine, &mm0_instructions))
+        return false;
+    mm0_load_mmb_with(program.terms ? &program : NULL, theory, proof, n, spec, m, options, error);
+    cetta_proof_program_close(&program);
+    return true;
+}
+
+static bool check_documents(CettaProofEngines engines, Mm0Theory *theory,
+                            const uint8_t *proof, size_t n, const char *spec, size_t m,
+                            const Mm0Options *options, Mm0Error *error) {
+    if (!verify(engines.primary, theory, proof, n, spec, m, options, error)) return false;
+    if (!engines.compare) return true;
+    Mm0Theory *peer = mm0_theory_new();
+    Mm0Error other = {0};
+    bool ok = true;
+    Comparison comparison = {0};
+    if (!peer) mm0_error_set(&other, MM0_NOMEM, "comparison");
+    else if (!verify(engines.compare, peer, proof, n, spec, m, options, &other)) ok = false;
+    if (ok) {
+        bool agree = error->status == other.status &&
+            (error->status != MM0_OK || same_history(&comparison, theory, peer));
+        if (comparison.exhausted || resource_status(error->status) || resource_status(other.status)) {
+            cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD,
+                                  CETTA_CHECK_CAUSE_RESOURCE);
+            if (comparison.exhausted) mm0_error_set(error, MM0_NOMEM, "theory comparison");
+            else if (resource_status(other.status)) *error = other;
+        } else if (agree) cetta_check_agree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
+        else {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
+            ok = false;
+        }
+    }
+    free(comparison.pairs);
+    free(comparison.paired.slots);
+    mm0_theory_free(peer);
+    return ok;
+}
+
+/* The executable always takes the independently supplied specification.
+ * The check-only path validates the same file without keeping its theory. */
+int cetta_mm0_run_files(const char *proof_path, const char *spec_path,
+                        uint64_t budget, bool count_only, bool silent, CettaProofEngines engines) {
+    if (!strcmp(proof_path, "-") && !strcmp(spec_path, "-")) {
+        fputs("(mm0:error \"specification and proof require separate inputs\")\n", stderr);
+        return 3;
+    }
+    Call call = {0};
+    Mm0Options options = options_of(&call);
+    options.budget = budget;
+    options.check_only = !engines.compare;
+    size_t n = 0u, m = 0u;
+    unsigned char *proof = read_file(&call, proof_path, &n);
+    unsigned char *spec = proof ? read_file(&call, spec_path, &m) : NULL;
+    Mm0Theory *theory = spec ? mm0_theory_new() : NULL;
+    int result = 0;
+    if (!theory) {
+        fprintf(stderr, "(mm0:error \"%s\")\n", call.reason ? call.reason : "theory allocation");
+        result = 3;
+    } else {
+        Mm0Error error = {0};
+        if (!check_documents(engines, theory, proof, n, (const char *)spec, m, &options, &error)) {
+            fputs("(mm0:error \"proof procedure or comparison failed\")\n", stderr);
+            result = 3;
+        } else if (error.status != MM0_OK) {
+            Mm0Status status = error.status;
+            fail_error(&call, &error);
+            result = resource_status(status) ? 4 : status == MM0_UNSUPPORTED ? 2 :
+                     status == MM0_REFUSED || status == MM0_MALFORMED ? 1 : 3;
+            fprintf(stderr, "(mm0:%s %s \"%s\" \"%s\")\n",
+                    result == 1 ? "refused" : result == 2 ? "declined" :
+                    result == 4 ? "resource" : "error",
+                    mm0_status_name(status), call.reason ? call.reason : "failed", call.detail);
+        } else if (!silent) {
+            if (count_only) printf("%u\n", mm0_le32(proof + 12));
+            else printf("(mm0:verified %u %u %u)\n", proof[5], mm0_le32(proof + 8),
+                        mm0_le32(proof + 12));
+        }
+    }
+    mm0_theory_free(theory);
+    free(proof);
+    free(spec);
+    return fflush(stdout) || ferror(stdout) ? 3 : result;
 }
 
 static Atom *load_mmb(Call *c, Atom *mmb_path, Atom *spec_path, bool check_only) {

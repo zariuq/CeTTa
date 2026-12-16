@@ -10,6 +10,166 @@ from check_authored_judgments import compile_theory, query
 from check_contextual_gslt import run
 
 
+def check_conversion_frontiers(binary):
+    """Equality can collapse a set. A path can cite the same edge backwards."""
+    from guest_derivations import execute
+
+    base = '''(step one)
+(native-binder lam)
+(result-sort "A" "T")
+(result-sort "B" "T")
+(result-sort "U" "T")
+(congruence "U" 0 "T")
+(result-sort "C" "T")
+(collection "C" set (rest (HashSet "T")) (sort "T"))
+(equation Identify (at "T" ("A") = ("B")))
+'''
+    flat = base.replace('(sort "T"))', '(sort "T") flatten)')
+    growing = '(equation Expand (at "T" ("U" $x) = ("A") (when (step "T" $x ("A")))))\n'
+    typed = '''(mode ok (in $v) (sorts "T"))
+(rewrite Conditional (at "T" ("U" $x) ~> ("A") (when (relation "ok" (sorts "T") $x))))
+'''
+    step = base + growing + '''(mode ok (in $v) (sorts "T"))
+(infer Known --- (ok ("A")))
+(rewrite All (at "T" ("U" ("C" (@rest $xs))) ~> ("A") (when (each (HashSet "T") $xs (x. (relation "ok" (sorts "T") x))))))
+(rewrite Change (at "T" ("B") ~> ("A")))
+(rewrite Replace (at "T" ("C" ("B") (@rest $r)) ~> ("C" ("A") (@rest $r))))
+'''
+
+    def check(program, question):
+        for limit in (15000, 60000):
+            proof, verdict = execute(binary, program, question, limit)
+            assert verdict.startswith("(proof proved "), (question, verdict)
+            claim = question[:-1] + " " + proof + ")"
+            [checked] = execute(binary, program, f"(check-proof {claim})", limit)
+            assert checked.startswith("(proof checked "), claim
+
+    for program in (flat, flat + growing, flat + growing + typed):
+        for op in ("=", "~>*"):
+            check(program, f'(prove "T" ("A") {op} ("C" ("A") ("B")))')
+            check(program, f'(prove "T" ("C" ("A") ("B")) {op} ("A"))')
+    # Bare symbols in singleton applications must survive the judgment
+    # table and the separate replay of a computed proof.
+    symbols = (flat + growing + typed).replace('"A"', 'A').replace('"B"', 'B')
+    check(symbols, '(prove "T" (A) ~>* ("C" (A) (B)))')
+    # A conversion which forgets its argument cannot reconstruct it
+    # by matching. The destination itself supplies that argument.
+    erasing = base + '''(result-sort "D" "T")
+(equation Forget (at "T" ("U" $x) = ("D")))
+(rewrite Reduce (at "T" ("B") ~> ("D")))
+'''
+    for op in ("=", "~>*"):
+        check(erasing, f'(prove "T" ("D") {op} ("U" ("A")))')
+    for op in ("~>", "~>*"):
+        check(erasing, f'(prove "T" ("A") {op} ("U" ("B")))')
+    # The premise reads constants by judgment syntax, while the
+    # enclosing step retains the argument shape of the rewrite.
+    by_symbol = step.replace('"A"', 'A').replace('"B"', 'B')
+    check(by_symbol, '(prove "T" ("U" ("C" (A) (B))) ~> (A))')
+    # Pure conversions use zero rewrites. A directed step cannot be reversed.
+    for program, query in ((flat, '(prove "T" ("A") ~> ("C" ("A") ("B")))'),
+                           (flat + '(rewrite Direct (at "T" ("U" ("A")) ~> ("A")))', '(prove "T" ("A") ~>* ("U" ("A")))')):
+        [refused] = execute(binary, program, query, 15000)
+        assert refused.startswith("(proof refused "), refused
+    for op in ("~>", "~>*"):
+        check(step, f'(prove "T" ("U" ("C" ("A") ("B"))) {op} ("A"))')
+    *answers, status = execute(binary, step, '(successors "T" ("U" ("C" ("A") ("B"))))', 60000)
+    assert status.startswith("(successors unfinished "), status
+    assert any(line.startswith('(successor ("A") ') for line in answers), answers
+
+    # A collapsing equation can hide an intermediate set. The caller
+    # supplies neither the set nor its position in these four queries.
+    intermediate = flat + '''(result-sort "Start" "T")
+(result-sort "End" "T")
+(rewrite Begin (at "T" ("Start") ~> ("A")))
+(rewrite Finish (at "T" ("C" ("A") ("B")) ~> ("End")))
+(result-sort "Q" "Box")
+(congruence "Q" 0 "T")
+(result-sort "Out" "Box")
+(rewrite Exit (at "Box" ("Q" ("C" ("A") ("B"))) ~> ("Out")))
+(result-sort "L" "Box")
+(congruence "L" 0 (Arrow "T" "T") (body "T"))
+(rewrite Under (at "Box" ("L" (x. ("C" ("A") ("B")))) ~> ("Out")))
+'''
+    for goal in ('(prove "T" ("A") ~> ("End"))', '(prove "T" ("Start") ~>* ("End"))',
+                 '(prove "Box" ("Q" ("A")) ~> ("Out"))', '(prove "Box" ("L" (y. ("A"))) ~> ("Out"))'):
+        proof, verdict = execute(binary, intermediate, goal, 30000)
+        assert verdict.startswith("(proof proved ") and '(keep 0)' in proof, (goal, proof, verdict)
+        claim = f"{goal[:-1]} {proof})"
+        [checked] = execute(binary, intermediate, f"(check-proof {claim})", 30000)
+        assert checked.startswith("(proof checked "), claim
+        changed = claim.replace("(keep 0)", "0")
+        [invalid] = execute(binary, intermediate, f"(check-proof {changed})", 30000)
+        assert invalid.startswith("(proof invalid-witness "), changed
+    for op, source, expected in (("reachable", "Start", '"End"'), ("outgoing", "A", '"End"'),
+                                 ("outgoing", "Start", '"C" ("A") ("B")')):
+        *claims, status = execute(binary, intermediate, f'({op} "T" ("{source}"))', 30000)
+        assert status.startswith(f"({op} complete "), status
+        assert any(f' ({expected}) (witness ' in claim for claim in claims), claims
+        for line in claims:
+            proof = line.split(" ", 1)[1][:-1]
+            [checked] = execute(binary, intermediate, f"(check-proof {proof})", 30000)
+            assert checked.startswith("(proof checked "), proof
+
+
+def check_collection_conditions(binary, work, library):
+    """The same closed premise is usable in a judgment, step or conversion."""
+    from guest_derivations import execute
+
+    source = Path(__file__).with_name("collection_conditions.module").resolve()
+    driver = work / "collection-conditions.metta"
+    base, extended = (work / f"Collection{entry}.tcalc" for entry in ("Rules", "Open"))
+    driver.write_text("\n".join([f'!(import! &self {json.dumps(str(library))})',
+                                 compile_theory(source, "Rules", base),
+                                 compile_theory(source, "Open", extended), ""]))
+    trace = run(binary, driver)
+    assert trace.count("(compiled ") == 2, trace
+    rules, opened = base.read_text(), extended.read_text()
+    budget = 30000
+
+    def witness(program, question):
+        [short] = execute(binary, program, question, 2)
+        assert short.startswith("(proof unfinished "), short
+        for limit in (5000, budget):
+            proof, verdict = execute(binary, program, question, limit)
+            assert verdict.startswith("(proof proved ") and '(judgment 1)' in proof, (question, proof, verdict)
+            claim = f"{question[:-1]} {proof})"
+            [checked] = execute(binary, program, f"(check-proof {claim})", budget)
+            assert checked.startswith("(proof checked "), claim
+
+    for program in (rules, opened):
+        for op in ("Take", "Flip", "Insert", "Cons"):
+            witness(program, f'(prove "T" ("{op}" ("A")) ~> ("Done"))')
+        witness(program, '(prove "T" ("Start") ~> ("Done"))')
+    for op, arg in (("Take", "B"), ("Flip", "B"), ("Insert", "B"), ("Snoc", "A")):
+        [denied] = execute(binary, rules, f'(prove "T" ("{op}" ("{arg}")) ~> ("Done"))', budget)
+        assert denied.startswith("(proof refused "), (op, denied)
+
+    # Reading Alias(x) = Done backwards leaves x open. Its unbounded
+    # search must yield to any ready witness, in either direction.
+    witness(opened, '(prove "T" ("Alias" ("A")) = ("Done"))')
+    witness(opened, '(prove "T" ("Done") = ("Alias" ("A")))')
+    witness(opened, '(prove "T" ("Flip" ("A")) ~>* ("Done"))')
+
+    # Start has an existential input inside the cited judgment. Listing
+    # its successors has to discover the very same call as a fixed goal.
+    for request in ("outgoing", "derivations"):
+        for program, targets in ((rules, {'("Done")'}), (opened, {'("Done")', '("Alias" ("A"))'})):
+            previous = set()
+            for limit in (18000, budget):
+                *edges, end = execute(binary, program, f'({request} "T" ("Start"))', limit)
+                assert end.startswith(f"({request} unfinished "), end
+                assert previous <= set(edges) and len(edges) == len(set(edges)), edges
+                previous = set(edges)
+                for edge in edges:
+                    claim = edge.removeprefix("(edge ")[:-1]
+                    [checked] = execute(binary, program, f"(check-proof {claim})", budget)
+                    assert checked.startswith("(proof checked "), claim
+            assert len(previous) == len(targets), previous
+            for target in targets:
+                assert any(f' ~> {target} (derivation ' in edge for edge in previous), (target, previous)
+
+
 def check_conditional_closure(binary, work, library):
     """The equation cannot supply the permit needed for its own proof."""
     from guest_derivations import execute
@@ -168,6 +328,15 @@ def check_reordered_calls(binary, work, library):
 
         tree = derive(before)
         independent = derive(after)
+        # An unrelated inference on open sets must not move the positions
+        # cited by a computation in its written representative.
+        extended = after + '''
+(mode inspect (in $v))
+(infer Inspect --- (inspect ("Items" $x $y)))
+'''
+        also = derive(extended)
+        assert '("Items" ("Z") ("B"))' in also, also
+        assert execute(binary, extended, f"(read-judgment {also})", budget)[0].startswith("(judgment-proof checked ")
         original = "(parents" + " 1 2" * uses + ")"
         moved = "(parents" + " 2 1" * uses + ")"
         assert original in tree and original in independent, (tree, independent)
@@ -326,6 +495,8 @@ def main():
     source = root / "tests/tcalc/logical_framework/dependent.module"
     library = root / "lib/tcalc_gslt_transform.metta"
     check_conditional_closure(binary, work, library)
+    check_collection_conditions(binary, work, library)
+    check_conversion_frontiers(binary)
     check_reordered_calls(binary, work, library)
     check_mapped_calls(binary, work, library)
     if options.gslt_source:

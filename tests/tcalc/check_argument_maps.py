@@ -7,13 +7,14 @@ from pathlib import Path
 import re
 
 from check_contextual_gslt import run
+from check_sort_formers import check_formers
 
 HERE = Path(__file__).resolve().parent
 
 
-def driver(binary, work):
+def driver(binary, work, source=HERE / "argument_maps.module"):
     work.mkdir(parents=True, exist_ok=True)
-    file = json.dumps(str(HERE / "argument_maps.module"))
+    file = json.dumps(str(source))
     prelude = f'''!(import! &self {json.dumps(str(HERE.parents[1] / "lib/tcalc_gslt_ind.metta"))})
 (= (am:theory $name) ({file} $name))
 (= (am:stage $name) (stage {file} $name))
@@ -85,6 +86,31 @@ def classes(binary, work, evaluate):
     [read] = evaluate("rule-classes", f'(tcalc:rule-classes {json.dumps(rules)})')
     assert read == '(RuleClasses (("Left" 0) ("Right" 0) ("Twice" 2) ("Forward" 3) ("Backward" 4)))', read
 
+    # Only actual receiver labels can be chosen. Two distinct labels
+    # covering different readings cannot stand in for one declaration.
+    candidates = """(rewrite ImageL (at T (F $z) ~> (B)))
+(rewrite ImageBoth (at T (F $z) ~> (B))
+  (at T (A) ~> (B) (when (step T (F (A)) (B)) (step T (F (B)) (B)))))
+(rewrite ImageOnly (at T (B) ~> (A)))
+"""
+    receiver = """(rewrite Whole (at T (F $z) ~> (B))
+  (at T (A) ~> (B) (when (step T (F (A)) (B)) (step T (F (B)) (B)))))
+"""
+    def select(text, name, key):
+        return f'(classes:select (classes:index "Image" {json.dumps(text)}) "{name}" "{key}")'
+
+    table = rules + candidates
+    selected = evaluate(
+        "select-rule-class",
+        select(table, "Right", "ImageL"),
+        select(table, "Missing", "ImageL"),
+        select(table, "ImageOnly", "ImageOnly"),
+        select(table, "Right", "Absent"),
+        select(table, "Left", "ImageBoth"),
+        select(rules + receiver + candidates, "Left", "ImageBoth"),
+    )
+    assert selected == ['(some "Right")', '(some "Left")', 'none', 'none', 'none', '(some "Whole")'], selected
+
     def answers(tag, start):
         program = work / f"{tag}.tcalc"
         program.write_text(rules + f"(derivations T {start})\n")
@@ -102,6 +128,71 @@ def classes(binary, work, evaluate):
         for left in labels for right in labels
     }, repeated
     print("Alpha-equivalent declarations retain both origins and all ordered proof choices.")
+
+
+def application_images(binary, work):
+    """Expanding an identity cannot alter a frame or a computed root."""
+    source = work / "IdentityImages.module"
+    source.write_text("""Module IdentityImages {
+  Theory Base() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      U . x:T |- "u" x : T;
+      P . x:T, y:T |- "p" x y : T;
+    }
+  }
+  Theory Below() {
+    Base()
+    Rewrites { Lower : if p ~> q then "U"(p) ~> "U"(q); }
+  }
+  Theory Left() {
+    Base()
+    Rewrites { Left : if p ~> q then "P"(p,z) ~> "P"(q,z); }
+  }
+  Theory Calls() {
+    Base()
+    Judgments { ok(T); }
+    Inferences { Yes . |- ok((A)); }
+    Equations { Swap . x:T, y:T |- (P x y) = (P y x); }
+    Rewrites { Use . x:T | ok(x) |- (U x) ~> (A); }
+  }
+  Theory Rows() {
+    Base()
+    Terms { Row . xs:Vec(T) |- "[" xs sep(",") "]" : T ![bare]; }
+    Rewrites { Change . r:Vec(T) |- ["A"(), ...r] ~> ["B"(), ...r]; }
+  }
+  theory Calls()
+}
+""")
+    evaluate = driver(binary, work, source)
+
+    def send(src, dst, head, template):
+        image = f'(interpret (sorts) (operators ("{head}" {json.dumps(template)})) (judgments))'
+        return f'(am:status steps "{src}" "{dst}" {image})'
+
+    simple, wrapped, misplaced, ordinary, applied = evaluate(
+        "applications",
+        send("Below", "Left", "U", '"P"(x, "B"())'),
+        send("Below", "Left", "U", '["P"(x, "B"())/#0]#0'),
+        send("Below", "Left", "U", '["P"("B"(), x)/#0]#0'),
+        send("Calls", "Calls", "P", '"P"(x, y)'),
+        send("Calls", "Calls", "P", '(subst ^z.z "P"(x, y))'),
+    )
+    assert simple == wrapped == ordinary == applied == "(checked steps)", (simple, wrapped, ordinary, applied)
+    assert misplaced == '(TransportPending context-image "Lower")', misplaced
+
+    # A variable-length remainder stays in the pattern while a
+    # substitution computes the head or a specific member.
+    member, carrier, changed = evaluate(
+        "remainder",
+        send("Rows", "Rows", "A", '(subst ^z.z "A"())'),
+        send("Rows", "Rows", "Row", '(subst ^z.z "Row"(xs))'),
+        send("Rows", "Rows", "A", '(subst ^z.z "B"())'),
+    )
+    assert member == carrier == "(checked steps)", (member, carrier)
+    assert changed.startswith("(TransportPending ") or changed.startswith("(gslt:refused "), changed
 
 
 def declarations(evaluate):
@@ -311,12 +402,16 @@ def aliases(evaluate):
     assert same.startswith("(absent-at ") and reachable.startswith("(absent-at "), (same, reachable)
     assert '(forward "Equal"' in converted and '(forward "Equal"' in final, (converted, final)
     assert re.findall(r'\(rewrite "([^"]+)"', cycle) == ["Leave", "ComeBack"], cycle
-    assert '(forward "Equal"' in cycle
+    # Searching from the target can supply the same conversion by symmetry.
+    assert ('(prove "T" ("A") = ("B")' in cycle and
+            ('(forward "Equal"' in cycle or '(symmetry ("B") (reverse "Equal"' in cycle)), cycle
     replies = evaluate("conversion-read",
         check(fixed(name), observe(name, "conversion"), converted),
         check(fixed(name), observe(name, "modulo"), final),
-        check(fixed("Returning"), ask, cycle))
-    assert all(r.startswith("(Ok (observed ") for r in replies), replies
+        check(fixed("Returning"), ask, cycle),
+        check(fixed("Returning"), ask, cycle.replace('"Equal"', '"Missing"')))
+    assert all(r.startswith("(Ok (observed ") for r in replies[:3]), replies
+    assert replies[3].startswith("(gslt:refused "), replies[3]
     print("Conversion alone suffices modulo equations. A proper cycle allows the last step to change representative.")
 
 
@@ -367,6 +462,59 @@ def contexts(evaluate):
     print("The same two binder bodies are distinguishable only in the compatible observation.")
 
 
+def named_parameters(binary, work):
+    """Adding a polymorphic operation preserves existing named telescopes."""
+    source = work / "NamedParameters.module"
+    declarations = r'''  Theory Basic() {
+    Types { Term; }
+    Terms { A . |- "a" : Term; }
+    Judgments { ok[x : Term]; }
+    Inferences { OkA . |- ok("A"()); }
+  }
+  Theory Boxes() {
+    Types { BoxP(X); }
+    Terms { MkP[X] . x:X |- "mkp" x : BoxP(X); }
+  }
+  Theory Added() { Basic() \/ Boxes() }
+  Theory Wrapped() {
+    Added()
+    Judgments { boxed[x : Term] -> [y : BoxP Term]; }
+    Inferences { Lift . x:Term | ok(x) |- boxed(x, "MkP"(x)); }
+  }
+  Theory Tagged() { Mark() \/ Boxes() }
+  Theory Crossed() {
+    Tagged()
+    Inferences { Cross[n : Nat] |- mark(n, "Tag"("Succ"(n))); }
+  }
+  Theory Unknown() {
+    Added()
+    Inferences { Bad . x:Term | missing(x) |- ok(x); }
+  }
+'''
+    original = (HERE / "argument_maps.module").read_text()
+    source.write_text(original.replace("  theory Source()", declarations + "  theory Source()"))
+    evaluate = driver(binary, work, source)
+    name = json.dumps(str(source))
+    compiled, crossed, unknown = evaluate("named-compile",
+        f'(case (gslt:compile-transform {name} "Added" LNil) '
+        '(((Compiled $n $m $_) (counts $n $m)) ($bad $bad)))',
+        f'(gslt:compile-transform {name} "Crossed" LNil)',
+        f'(gslt:compile-transform {name} "Unknown" LNil)')
+    assert compiled == "(counts 1 0)", compiled
+    assert crossed.startswith('(gslt:refused "incompatible sorts"') and '"Cross"' in crossed, crossed
+    assert unknown.startswith('(gslt:refused "unavailable judgment signature"'), unknown
+
+    replay(evaluate, "named-growth", "Basic", "Added", "(am:identity)", '(ok ("A"))')
+    claim = '(boxed ("A") ("MkP" ("Term") ("A")))'
+    _, evidence = replay(evaluate, "named-use", "Wrapped", "Wrapped", "(am:identity)", claim)
+    assert "(parents 1)" in evidence, evidence
+    tag = '("Tag" ("Succ" ("Zero")))'
+    checked, _ = replay(evaluate, "named-index", "Mark", "Tagged", "(am:identity)",
+                        f'(mark ("Succ" ("Zero")) {tag})', (tag, '("Tag" ("Zero"))'))
+    assert checked == f'(Ok (mark (arguments ("Succ" ("Zero"))) (arguments {tag})))', checked
+    print("Named premises and dependent results survive the addition of a sort constructor.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -376,6 +524,9 @@ def main():
     evaluate = driver(binary, work)
     classes(binary, work, evaluate)
     declarations(evaluate)
+    application_images(binary, work)
+    named_parameters(binary, work)
+    check_formers(binary, work, driver, replay)
     arguments(evaluate)
     witnesses(evaluate)
     paths(evaluate)

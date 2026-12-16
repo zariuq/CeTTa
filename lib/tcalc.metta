@@ -22,6 +22,24 @@
 (= (tcalc:outcomes $program $profile)
    (function (chain (eval (__cetta_lib_tcalc_outcomes $program $profile)) $result (return $result))))
 
+; Compile a regular token expression read by the language-definition
+; library, or compare the complete words of two such expressions.
+(: tcalc:token-automaton (-> Atom Atom))
+(: __cetta_lib_tcalc_token_automaton (-> Atom Atom))
+(= (tcalc:token-automaton $pattern)
+   (function (chain (eval (__cetta_lib_tcalc_token_automaton $pattern)) $result (return $result))))
+
+(: tcalc:token-inclusion (-> Atom Atom Atom))
+(: __cetta_lib_tcalc_token_inclusion (-> Atom Atom Atom))
+(= (tcalc:token-inclusion $left $right)
+   (function (chain (eval (__cetta_lib_tcalc_token_inclusion $left $right)) $result (return $result))))
+
+; Work available with this profile and no program override.
+(: tcalc:profile-budget (-> %Undefined% Number))
+(: __cetta_lib_tcalc_profile_budget (-> Atom Atom))
+(= (tcalc:profile-budget $profile)
+   (function (chain (eval (__cetta_lib_tcalc_profile_budget $profile)) $limit (return $limit))))
+
 ; One step from a state, an expression of atoms: per interpretation its line,
 ; then (successor ATOM ...) per state reached and (stepped ...).
 (: tcalc:step (-> Atom %Undefined% Atom Atom))

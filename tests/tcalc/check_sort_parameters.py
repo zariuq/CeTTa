@@ -9,6 +9,7 @@ import subprocess
 from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
 from check_formation_alternatives import alternatives
+from check_schema_transport import check_schemas
 from guest_derivations import display, execute, forms
 
 
@@ -29,7 +30,7 @@ def shift_claims():
 
 
 CASES = {
-    "SortParameters": ("Families", 5, [
+    "SortParameters": ("Families", [
         ('(prove "(Fst \\"pr.mk\\"(Atom, Nil))" "~>" "Atom")', "First"),
         ('(prove "(Fst \\"pr.mk\\"(Atom, Nil))" "~>" "Nil")', "refused"),
         ('(prove "(Bind Atom ^x.x)" "~>" "Atom")', "Open"),
@@ -37,7 +38,7 @@ CASES = {
         ('(prove "(Both Atom Nil)" "~>" "\\"pr.mk\\"(\\"pr.mk\\"(Atom, Nil), \\"pr.mk\\"(Nil, Atom))")', "Mirror"),
         ('(derivations "(Both Atom Nil)")', "derivations"),
     ]),
-    "SortParameterContexts": ("Operations", 7, [
+    "SortParameterContexts": ("Operations", [
         ('(prove "\\"fn.ap\\"(\\"fn.lam\\"(^x.x), Atom)" "~>" "Atom")', "Apply"),
         ('(prove "\\"entries\\"()" "~>" "[\\"pr.mk\\"(Atom, Nil)]")', "Entries"),
         ('(prove "\\"force\\"(\\"delay\\"(Atom))" "=" "Atom")', "Force"),
@@ -45,7 +46,7 @@ CASES = {
         ('(derive "Copy" ("Atom" "Atom"))', "CopySeen"),
         ('(derive "Seen" ("Other"))', "refused"),
     ]),
-    "LeanKernel": ("Standalone", 1535, [
+    "LeanKernel": ("Standalone", [
         *shift_claims(),
         ('(prove "\\"e.spine.k\\"(\\"bool.f\\"(), \\"e.sort\\"(\\"lv.zero\\"()), \\"es.nil\\"())" "~>" '
          '"\\"pr.mk\\"(\\"e.sort\\"(\\"lv.zero\\"()), \\"es.nil\\"())")', "E-SPINE-K-OTHER"),
@@ -54,7 +55,7 @@ CASES = {
         ('(prove "\\"res.isOk\\"[Expr](\\"res.no\\"())" "~>" "\\"bool.f\\"()")', "RES-ISOK-NO"),
         ('(prove "\\"res.isOk\\"[Exprs](\\"res.no\\"())" "~>" "\\"bool.t\\"()")', "refused"),
     ]),
-    "ImportedSortParameters": ("Client", 36, [
+    "ImportedSortParameters": ("Client", [
         ('(prove "Initial" "~>" "(Pack \\"pr.mk\\"(\\"nat.z\\"(), Atom))")', "Start"),
         ('(prove "(Unpack (Pack Atom))" "~>" "Atom")', "Unbox"),
         ('(prove "(Read \\"pr.mk\\"(\\"nat.z\\"(), Atom))" "~>*" "\\"nat.z\\"()")', "ReadFirst"),
@@ -63,10 +64,24 @@ CASES = {
 
 
 def compiler_call(source, theory, cases, destination):
+    """Count the linked declarations before compiling the same theory with its claims.
+
+    Each contraction or inference consumes one declaration. Every other
+    rewrite must supply at least one context position. The corpus test
+    additionally checks the individual context schemas and mixed cases.
+    """
     claims = " ".join(query for query, _ in cases)
-    return f'''!(case (gslt:compile-claims {json.dumps(str(source))} "{theory}" LNil ({claims}))
-      (((Claims (Compiled $rules $frames $text) $goals)
-        (let $written (fs:write {json.dumps(str(destination))} $text) (compiled $rules $frames $goals)))
+    return f'''!(case (gslt:read-theory-in {json.dumps(str(source))} "{theory}" LNil)
+      (((gslt:theory-document $name $value $_)
+        (let* (((gvalue $items $_ $_ $_ $_) $value)
+               ($expected (+ (gslt:length (gslt:declarations-of-kind rewrite $items))
+                             (gslt:length (gslt:declarations-of-kind inference $items)))))
+          (case (gslt:compile-theory-claims $name $value ({claims}))
+            (((Claims (Compiled $rules $frames $text) $goals)
+              (if (and (<= $rules $expected) (<= $expected (+ $rules $frames)))
+                  (let $written (fs:write {json.dumps(str(destination))} $text) (compiled $rules $frames $goals))
+                  (inventory-mismatch $expected $rules $frames)))
+             ($error $error)))))
        ($error $error)))'''
 
 
@@ -222,7 +237,7 @@ def controls(binary, compiler, examples, work):
     collision = work / "SeparateNamespaces.module"
     collision.write_text(text.replace("Atom.", "Expr.", 1))
     program = work / "SeparateNamespaces.tcalc"
-    goal = CASES["SortParameters"][2][0][0].replace("Atom", "Expr")
+    goal = CASES["SortParameters"][1][0][0].replace("Atom", "Expr")
     calls.append(compiler_call(collision, theory, [(goal, "First")], program))
     driver = work / "controls.metta"
     driver.write_text("\n".join(calls) + "\n")
@@ -751,6 +766,27 @@ def scoped_guards(binary, compiler, work):
     return len(cases)
 
 
+def sort_arguments(binary):
+    # Sort schemes can choose a fresh universe name. A quoted label at
+    # an object sort is still distinct from a nullary application.
+    for declaration in ('(result-sort "N" "Level")', '(telescope "N" (result "Level"))'):
+        signature = f"""(step one)
+(native-binder lam)
+(result-sort Arrow "Level")
+(congruence Arrow 0 "Level")
+(congruence Arrow 1 "Level")
+{declaration}
+(telescope "Zero" (result "N"))
+(telescope "Take" (Pi "Level" (X. (Pi X (x. (result X))))))
+(rewrite "Drop" (at $X ("Take" $X $x) ~> $x))
+(result-sort "a" "Sort")
+"""
+        steps = execute(binary, signature, '(successors "N" ("Take" "N" ("Zero")))', 3000)
+        assert steps[0].startswith('(successor ("Zero") ') and steps[-1].startswith("(successors complete "), steps
+        wrong = execute(binary, signature, '(successors "Sort" "a")', 3000)
+        assert wrong[-1].startswith("(successors refused "), wrong
+
+
 def formation_order(binary):
     base = '(step one)\n(native-binder lam)\n(result-sort "a" "T")\n(result-sort "Box" "T")\n'
     goal = '(canonical "T" ("Box" ("a")))'
@@ -785,16 +821,18 @@ def main():
         f'!(import! &self {json.dumps(str(compiler))})',
         *(compiler_call((source / "module" if name == "LeanKernel" else examples) / f"{name}.module",
                         theory, cases, work / f"{name}.tcalc")
-          for name, (theory, _, cases) in CASES.items()),
+          for name, (theory, cases) in CASES.items()),
         "",
     ]))
     ok, *replies = run(binary, driver).splitlines()
     assert ok == "true" and len(replies) == len(CASES), replies
     all_groups = {}
-    for reply, (name, (_, count, cases)) in zip(replies, CASES.items()):
+    for reply, (name, (_, cases)) in zip(replies, CASES.items()):
         [(tag, rules, frames, goals)] = forms(reply)
-        assert (tag, rules, frames) == ("compiled", str(count), "0"), reply[:300]
+        assert (tag, frames) == ("compiled", "0"), reply[:300]
         program = (work / f"{name}.tcalc").read_text()
+        emitted = sum(line.startswith(("(rewrite ", "(infer ")) for line in program.splitlines())
+        assert emitted == int(rules), (name, emitted, rules)
         for _, label in cases:
             cons, claim, goals = goals
             assert cons == "LCons", goals
@@ -822,6 +860,7 @@ def main():
             pass
         else:
             raise AssertionError("a lost nested occurrence was accepted")
+    check_schemas(binary, source, work)
     combined(binary, compiler, work)
     spines = premise_arguments(binary, compiler, work)
     spines += scoped_guards(binary, compiler, work)
@@ -833,9 +872,10 @@ def main():
     spines += contextual_laws(binary, compiler, examples, work)
     spines += bilateral_laws(binary, compiler, examples, work)
     binder_blocks(binary, compiler, examples, work)
+    sort_arguments(binary)
     formation_order(binary)
     n = controls(binary, compiler, examples, work)
-    print(f"Checked {sum(len(entry[2]) for entry in CASES.values())} source claims, six combined cases, "
+    print(f"Checked {sum(len(cases) for _, cases in CASES.values())} source claims, six combined cases, "
           f"{spines} contextual calls, {n} formation refusals, variable telescopes, name separation and port order")
 
 

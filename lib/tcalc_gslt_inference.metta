@@ -1,6 +1,8 @@
 ; Interpret the proof calculus of a theory. Judgment ports use the same
 ; object formation and binders as the rest of the language.
 
+!(import! &self tcalc)
+
 (= (gslt:judgment-ports $head LNil) none)
 (= (gslt:judgment-ports $head (LCons (JudgmentPorts $name $types $inputs $outputs $observation) $rest))
    (if (== $head $name) (some (JudgmentPorts $name $types $inputs $outputs $observation)) (gslt:judgment-ports $head $rest)))
@@ -95,7 +97,7 @@
    (let $checked (gslt:dedup (gslt:tuple-list (collapse
             (gslt:carrier-annotations $language $context (gslt:opening-sorts $scope) LNil $type $resolved))))
      (case $checked
-       ((LNil (gslt:bad "a judgment argument has the wrong sort" ($resolved $type)))
+       ((LNil (literal:argument-error $language $type $resolved))
         ((LCons $first $rest)
          (if (and (== $mode unique) (not (== $rest LNil)))
              (gslt:bad "a judgment argument has multiple formations" ($resolved $type))
@@ -228,6 +230,12 @@
                 (or (== $op "~>") (== $inputs $outputs)))
            (LCons (form (LCons (token "observe") (LCons (token $op) LNil))) LNil)
            (LCons (gslt:bad "a computed judgment needs one input and output at the observation's sorts" $name) LNil))))
+; The mode and each instance of a judgment use the same domain types.
+; Resolve its earlier fields before rendering nested Pi and Arrow domains.
+(= (gslt:judgment-domain $domain $written $scope)
+   (let $body (gslt:instantiate-data $written (gslt:sort-indices $written 0) $domain)
+     (gslt:transform-type-in $scope (gslt:indexed-type $body))))
+
 (= (gslt:judgment-mode $name (PortTelescope LNil $types) $inputs $outputs $observation $projected)
        (let* (($ports (if $projected gslt:mode-positions gslt:mode-ports))
               ($in (form (LCons (token "in") ($ports $inputs))))
@@ -240,7 +248,7 @@
 (= (gslt:judgment-mode $name (PortTelescope (LCons $field $fields) $types) $inputs $outputs ordinary $projected)
    (let* (($in (form (LCons (token "in") (gslt:mode-positions $inputs))))
           ($out (form (LCons (token "out") (gslt:mode-positions $outputs))))
-          ($type (gslt:transform-constructor-telescope (LCons $field $fields) $types $name LNil LNil)))
+          ($type (gslt:declaration-telescope gslt:judgment-domain (LCons $field $fields) $types $name LNil LNil)))
      (form (LCons (token "mode") (LCons (token $name) (LCons $in (LCons $out
        (LCons (form (LCons (token "telescope") (LCons (token $type) LNil))) LNil))))))))
 (= (gslt:write-judgment-modes $lang $projected LNil) LNil)
@@ -278,6 +286,8 @@
 ; Retain the originating declaration for every reading. Two different
 ; declarations with the same conclusion are two distinct proofs.
 (= (gslt:inference-reading $lang $ports (item $origin $label (dinference $name $context $premises $goal)))
+   (gslt:inference-in (literal:at $lang (inference $name)) $ports $origin $label $name $context $premises $goal))
+(= (gslt:inference-in $lang $ports $origin $label $name $context $premises $goal)
    (item $origin $label
      (dinference $name $context
        (gslt:read-judgment-premises source $lang $ports $context LNil $premises)
@@ -319,6 +329,87 @@
                  ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))))))
            ($refused $refused))))))))
 
+; A lexical declaration denotes whole words. Use the same LBNF grammar
+; and token compiler as the source reader, including language subtraction.
+(= (gslt:regex-text LNil) "")
+(= (gslt:regex-text (LCons $piece $rest))
+   (format-args "{} {}" ($piece (gslt:regex-text $rest))))
+
+(= (gslt:token-rule $name LNil) none)
+(= (gslt:token-rule $name (LCons $row $rest))
+   (let $tail (gslt:token-rule $name $rest)
+     (case $row
+       (((lexToken $name $pattern)
+          (if (or (== $tail none) (== $tail (some $pattern))) (some $pattern)
+              (gslt:bad "conflicting token declarations" $name)))
+        ($_ $tail)))))
+
+(= (gslt:read-token $sort $pattern)
+   (let $text (if (== $pattern builtin) "Read . Word ::= Ident ;"
+                    (format-args "token Lexeme {} ; Read . Word ::= Lexeme ;" ((gslt:regex-text $pattern))))
+     (case (lbnf:read-text $text)
+       (((LbnfReadValueV1 $_ $_ $document)
+         (case (lbnf:lower-document $document "Token" "Word" (SyntaxLexicalPolicyV1 bnfc-documented))
+           (((SyntaxGSLTAdmittedV1 $entry)
+             (case (langdef:inspect-syntax-gslt (SyntaxGSLTAdmittedV1 $entry))
+               (((SyntaxGSLTInspectionV1 $_
+                   (GSLTParserProfileLayerV2 $_ $_ $_ $_
+                     (ParserTokenLayerV1 $_ (LCons (RegularTokenDeclV1 "Lexeme" $_ $rx TokenTextV1 $_) $_)
+                         $_ $_ $_)) $_ $_)
+                  (Regular $rx))
+                ((SyntaxGSLTInspectionV1 $_
+                   (GSLTParserProfileLayerV2 $_ $_ $_ $_
+                     (ParserTokenLayerV1 $_ (LCons (RegularTokenDeclV1 "Ident" $_ $rx TokenIdentV1 $_) $_)
+                         $_ $_ $_)) $_ $_)
+                  (if (== $pattern builtin) (Regular $rx) (gslt:bad "missing token language" $sort)))
+                ($_ (gslt:bad "missing token language" $sort)))))
+            ($bad (gslt:bad "inadmissible token language" ($sort $bad))))))
+        ($bad (gslt:bad "ill-formed token language" ($sort $bad)))))))
+
+(= (gslt:literal-kind $grammar $origin $label $info)
+   (case (gslt:token-rule $label $grammar)
+     (((some $pattern)
+       (if (== $info (some "raw"))
+           (gslt:read-token $label $pattern)
+           (gslt:bad "conflicting literal carriers" $label)))
+      (none
+       (case $info
+         (((some "String") String)
+          ((some "Int") Integer)
+          ((some "Bool") Bool)
+          ((some "raw")
+           (case $origin
+             (((origin implicit sort $_)
+               (case $label (("String" String) ("Integer" Integer) ("Double" Double)
+                             ("Char" (Regular rx-any)) ("Ident" (gslt:read-token $label builtin))
+                             ($_ none))))
+              ($_ none))))
+          ($_ none))))
+      ($bad $bad))))
+
+(= (gslt:carrier-rows $grammar LNil) LNil)
+(= (gslt:carrier-rows $grammar (LCons (item $origin (lbl sort $label) (dsort $name $info)) $rest))
+   (let $tail (gslt:carrier-rows $grammar $rest)
+     (case (gslt:literal-kind $grammar $origin $label $info)
+       ((none $tail) ($kind (LCons ($kind $name) $tail))))))
+
+(= (gslt:literal-carriers $items)
+   (gslt:carrier-rows (gslt:lexical-rules (gslt:items-of-kind grammar $items))
+                      (gslt:declarations-of-kind sort $items)))
+
+(= (gslt:write-carriers LNil) ())
+(= (gslt:write-carriers (LCons ($kind $sort) $rest))
+   (let $row (case $kind
+              (((Regular $rx)
+                (let $table (tcalc:token-automaton $rx)
+                  (if (== (car-atom $table) dfa) (Token $sort $table)
+                      (gslt:bad "token automaton unavailable" ($sort $table)))))
+               ($_ ($kind $sort))))
+     (cons-atom $row (gslt:write-carriers $rest))))
+
+(= (gslt:object-signature $items)
+   (cons-atom object-signature (gslt:write-carriers (gslt:literal-carriers $items))))
+
 (= (gslt:transform-calculus $lang $ports $items $rules $family-names $projected $support)
    (case (gslt:judgment-clauses $lang $ports $items $rules)
      (((JudgmentClauses $reading $formations $ordinary $marked)
@@ -326,13 +417,14 @@
               ($families (gslt:write-judgment-families $family-names))
               ($rules2 (gslt:write-inferences $reading $ports (gslt:declaration-bodies $ordinary)))
               ($laws (gslt:quote-inference-names (gslt:write-inferences $reading $ports (gslt:declaration-bodies $marked))))
+              ($signature (gslt:object-signature $items))
               ($program (gslt:append $modes (gslt:append $families (gslt:append $rules2 $laws)))))
-         (case (gslt:bad-in $program)
+         (case (gslt:bad-in ($signature $program))
            (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
             (none (case (gslt:transform-language-at $reading $formations $support)
               (((Compiled $rewrites $frames $text)
                 (Compiled (+ $rewrites (+ (gslt:length $ordinary) (gslt:length $marked)))
-                  $frames (str:concat $text (gslt:inference-text $program))))
+                  $frames (format-args "{}{}\n{}" ($text (repr $signature) (gslt:inference-text $program)))))
                ($refused $refused))))))))
       ($refused $refused))))
 

@@ -84,7 +84,7 @@ typedef struct {
     TcTerm proof_assumptions;
     TcTerm proof_suggestions;
     TcTerm presentations;
-    bool check_proof, shared_proof_reading;
+    bool check_proof, shared_proof_reading, proof_occurrences;
 } TcDeclarations;
 
 typedef struct {

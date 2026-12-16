@@ -9,3 +9,8 @@ Data
 true
 0
 29
+((Cell (scope-effect) 5 5) end)
+A
+()
+()
+(((Cell 8 6 6)) ((Cell 9 6 6)) ((Cell 8 6 6)))

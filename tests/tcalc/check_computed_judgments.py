@@ -8,6 +8,7 @@ import re
 
 from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
+from check_judgment_collections import check_judgment_collections
 
 
 def observe(binary, work, name, program, *queries, budget=6000):
@@ -142,6 +143,7 @@ def main():
 ''')
     assert f"(Transported {witnesses[0]})" in run(binary, transport).splitlines()
     print("Computed judgments share ordered replies, yield fairly, replay under binders, and survive theory extension.")
+    check_judgment_collections(binary)
 
 
 if __name__ == "__main__":

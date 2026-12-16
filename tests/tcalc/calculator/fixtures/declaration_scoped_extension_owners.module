@@ -1,0 +1,30 @@
+Module RandP2_276 {
+  Theory Base() {
+    Types {
+      S0;
+      S1;
+      BoxP(X);
+    }
+    Terms {
+      "K0_0" .  |- "k_k0_0" : S0;
+      "K0_1" .  |- "k_k0_1" : S0;
+      "K1_0" .  |- "k_k1_0" : S1;
+      "K1_1" .  |- "k_k1_1" : S1;
+      "U0" . x:S0 |- "k_u0" x : S0;
+      "P0" . x:S0, y:S1 |- "k_p0" x y : S0;
+      "MkP"[X] . x:X |- "k_mkp" x : BoxP(X);
+      "UnP"[X] . b:BoxP(X) |- "k_unp" b : X;
+      "C0" . xs:HashBag(S0) |- "{" xs sep(",") "}" : S0;
+    }
+    Rewrites {
+      "RwBareColl" . r:HashBag(S0) |- {"K0_1"(), ...r} ~> {"K0_0"(), ...r};
+    }
+  }
+  Theory Ext() {
+    Base()
+    Terms {
+      "C1" . xs:HashBag(S0) |- "{" xs sep(",") "}" : S0 ![bare];
+    }
+  }
+  theory Ext()
+}

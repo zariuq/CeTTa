@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { HAS_APPLICATION = 1, HAS_BUILDER = 2, RANGE_HIGH = 4, INFO_KNOWN = 8 };
+enum { HAS_APPLICATION = 1, HAS_BUILDER = 2, RANGE_HIGH = 4, INFO_KNOWN = 8, HAS_LOCAL_NAME = 16 };
 enum { SUBSTITUTION_CACHE_SIZE = 4096 };
 
 typedef struct {
@@ -128,7 +128,7 @@ static void *grow_work(void *old, size_t *capacity, size_t need, size_t width) {
 
 static TermInfo saved_info(const TcNode *node) {
     uint64_t upper = node->binder_flags & RANGE_HIGH ? UINT64_C(1) << 32 : 0;
-    return (TermInfo){upper | node->loose, node->binder_flags & (HAS_APPLICATION | HAS_BUILDER)};
+    return (TermInfo){upper | node->loose, node->binder_flags & (HAS_APPLICATION | HAS_BUILDER | HAS_LOCAL_NAME)};
 }
 
 static void save_info(TcNode *node, TermInfo info) {
@@ -156,6 +156,7 @@ static bool compute_info(TcBinder *binder, TcTerm term, TermInfo *out) {
                     answer.loose = (uint64_t)t->node[t->item[node->start + 1]].value + 1;
                 } else if (node->kind == TC_EXPRESSION) {
                     if (tag == TC_BINDER_APPLY) answer.flags = HAS_APPLICATION;
+                    if (tag == TC_BINDER_NAME || tag == TC_BINDER_TEXT) answer.flags = HAS_LOCAL_NAME;
                     if (tag == TC_BINDER_BUILD_APPLY || tag == TC_BINDER_BUILD_FRESH)
                         answer.flags = HAS_BUILDER;
                     uint32_t first = tag != TC_SYNTAX || node->head ? 1u : 0u;
@@ -194,6 +195,20 @@ static inline bool information(TcBinder *binder, TcTerm term, TermInfo *out) {
     if (!(node->binder_flags & INFO_KNOWN)) return compute_info(binder, term, out);
     *out = saved_info(node);
     return true;
+}
+
+/* A dependent sort may bind indices of its own. Only loose indices
+ * and references to a private opening prevent its use at the root. */
+TcDecision tc_locally_closed(TcTerms *terms, TcTerm term) {
+    if (!tc_ground(terms, term)) return TC_DECIDED_DECLINED;
+    if (!tc_has_binding(terms, term)) return TC_DECIDED_ADMITTED;
+    TcBinder binder = {.terms = terms};
+    TermInfo info;
+    bool ok = information(&binder, term, &info);
+    release_work(&binder);
+    if (!ok) return TC_DECIDED_NO_MEMORY;
+    if (info.loose || (info.flags & (HAS_LOCAL_NAME | HAS_BUILDER))) return TC_DECIDED_DECLINED;
+    return TC_DECIDED_ADMITTED;
 }
 
 typedef struct {
@@ -639,6 +654,14 @@ static TcTerm pending_application(TcBinder *binder, TcTerm function, const TcTer
     TcTerm result = tc_binder_term(terms, TC_BINDER_APPLY, pending, total);
     if (pending != small) free(pending);
     return result;
+}
+
+/* Retain the remaining spine without evaluating its operands. */
+TcTerm tc_binder_append(TcBinder *binder, TcTerm function, TcTerm spine, uint32_t first) {
+    TcTerms *terms = binder->terms;
+    TcNode node = terms->node[spine];
+    if (node.length <= first) return function;
+    return pending_application(binder, function, terms->item + node.start + first, node.length - first);
 }
 
 static TcTerm build(TcBinder *binder, TcTerm term, uint64_t first_fresh, uint32_t fresh, unsigned wanted) {

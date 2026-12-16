@@ -59,6 +59,70 @@ static const CheckSchemaCause check_schema_causes[] = {CETTA_CHECK_SCHEMA_CAUSE_
 static const CettaCheckSchema check_entry_schemas[CETTA_CHECK_ROUTE_COUNT] = {CETTA_CHECK_ROUTE_ROWS(CHECK_SCHEMA)};
 #undef CHECK_SCHEMA
 
+#define ENGINE_NAME(code, spelling) [CETTA_ENGINE_##code] = spelling,
+static const char *const engine_names[CETTA_ENGINE_COUNT] = {CETTA_PROOF_ENGINE_ROWS(ENGINE_NAME)};
+#undef ENGINE_NAME
+#define ENGINE_DEFAULT(code, engine) [CETTA_CHECK_##code] = CETTA_ENGINE_##engine,
+static const CettaProofEngine engine_defaults[CETTA_CHECK_ROUTE_COUNT] = {
+    CETTA_PROOF_KERNEL_ROWS(ENGINE_DEFAULT)
+};
+#undef ENGINE_DEFAULT
+static CettaProofEngines engine_pairs[CETTA_CHECK_ROUTE_COUNT];
+
+const char *cetta_proof_engine_name(CettaProofEngine engine) {
+    return (unsigned)engine < CETTA_ENGINE_COUNT ? engine_names[engine] : NULL;
+}
+
+static bool engine_parse(const char *text, size_t len, CettaProofEngine *engine) {
+    for (unsigned i = 0u; i < CETTA_ENGINE_COUNT; ++i)
+        if (strlen(engine_names[i]) == len && !memcmp(text, engine_names[i], len)) {
+            *engine = (CettaProofEngine)i;
+            return true;
+        }
+    return false;
+}
+
+bool cetta_proof_engine_parse(const char *text, CettaProofEngine *engine) {
+    return text && engine && engine_parse(text, strlen(text), engine);
+}
+
+CettaProofEngine cetta_proof_engine_default(CettaCheckRoute route) {
+    return (unsigned)route < CETTA_CHECK_ROUTE_COUNT ? engine_defaults[route] : CETTA_ENGINE_AUTO;
+}
+
+CettaProofEngines cetta_check_engines(CettaCheckRoute route) {
+    return (unsigned)route < CETTA_CHECK_ROUTE_COUNT ? engine_pairs[route] : (CettaProofEngines){0};
+}
+
+bool cetta_proof_select(CettaCheckRoute route, CettaProofEngine requested,
+                        CettaProofEngines *selection, FILE *err) {
+    if (!selection || cetta_proof_engine_default(route) == CETTA_ENGINE_AUTO ||
+        !cetta_proof_engine_name(requested))
+        return false;
+    CettaProofEngines pair = engine_pairs[route];
+    if (pair.compare != CETTA_ENGINE_AUTO) {
+        if (requested != CETTA_ENGINE_AUTO && requested != pair.primary) {
+            if (err) fprintf(err, "--engine %s conflicts with %s answering through %s\n",
+                             engine_names[requested], check_entries[route].spelling, engine_names[pair.primary]);
+            return false;
+        }
+    } else {
+        pair.primary = requested == CETTA_ENGINE_AUTO ? engine_defaults[route] : requested;
+    }
+    *selection = pair;
+    return true;
+}
+
+static bool check_parse_pair(const char *text, size_t len, CettaProofEngines *pair) {
+    const char *plus = memchr(text, '+', len);
+    if (!plus) return false;
+    size_t n = (size_t)(plus - text);
+    return engine_parse(text, n, &pair->primary) &&
+           engine_parse(plus + 1, len - n - 1u, &pair->compare) &&
+           pair->primary != CETTA_ENGINE_AUTO && pair->compare != CETTA_ENGINE_AUTO &&
+           pair->primary != pair->compare;
+}
+
 /* Counts of an active entry, per observation point: agree, disagree, and not covered by cause. */
 #define CHECK_SLOTS (2u + (unsigned)CETTA_CHECK_CAUSE_COUNT)
 static uint32_t check_periods[CETTA_CHECK_ROUTE_COUNT];
@@ -116,6 +180,9 @@ void cetta_check_count(CettaCheckRoute route, CettaCheckPoint point, CettaCheckV
 static void check_print_mode(FILE *out, CettaCheckRoute route) {
     CettaCheckMode mode = cetta_check_mode(route);
     fputs(check_mode_spellings[mode], out);
+    if (engine_pairs[route].compare)
+        fprintf(out, ":%s+%s", engine_names[engine_pairs[route].primary],
+                engine_names[engine_pairs[route].compare]);
     if (mode == CETTA_CHECK_MODE_SAMPLED) fprintf(out, ":%u", (unsigned)check_periods[route]);
 }
 
@@ -229,6 +296,8 @@ static void check_set(uint8_t *state, uint32_t *periods, unsigned route, CettaCh
 bool cetta_check_configure(const char *spec, const char *source, FILE *err) {
     uint8_t state[CETTA_CHECK_ROUTE_COUNT];
     uint32_t periods[CETTA_CHECK_ROUTE_COUNT];
+    CettaProofEngines pairs[CETTA_CHECK_ROUTE_COUNT];
+    memcpy(pairs, engine_pairs, sizeof pairs);
     memcpy(state, cetta_check_state, sizeof state);
     memcpy(periods, check_periods, sizeof periods);
     for (const char *at = spec; *spec;) {
@@ -246,6 +315,7 @@ bool cetta_check_configure(const char *spec, const char *source, FILE *err) {
             bool any = false;
             for (unsigned r = 0u; r < CETTA_CHECK_ROUTE_COUNT; r++)
                 if (check_entries[r].admits >> mode & 1u) {
+                    pairs[r] = (CettaProofEngines){0};
                     check_set(state, periods, r, mode, period);
                     any = true;
                 }
@@ -266,7 +336,18 @@ bool cetta_check_configure(const char *spec, const char *source, FILE *err) {
                 fputs(")\n", err);
                 return false;
             }
-            if (!check_parse_mode(equals + 1, len - name_len - 1u, source, err, &mode, &period)) return false;
+            const char *value = equals + 1;
+            size_t value_len = len - name_len - 1u;
+            pairs[route] = (CettaProofEngines){0};
+            if (value_len >= 8u && !memcmp(value, "checked:", 8u) && engine_defaults[route]) {
+                if (!check_parse_pair(value + 8u, value_len - 8u, &pairs[route])) {
+                    fprintf(err, "%s: %s needs two distinct engines in checked:A+B (native, metta, derived)\n",
+                            source, check_entries[route].spelling);
+                    return false;
+                }
+                mode = CETTA_CHECK_MODE_CHECKED;
+                period = 0u;
+            } else if (!check_parse_mode(value, value_len, source, err, &mode, &period)) return false;
             if (!(check_entries[route].admits >> mode & 1u)) {
                 fprintf(err, "%s: entry %s does not admit mode %s (it admits ", source,
                         check_entries[route].spelling, check_mode_spellings[mode]);
@@ -306,6 +387,7 @@ bool cetta_check_configure(const char *spec, const char *source, FILE *err) {
         fprintf(err, "%s: out of memory\n", source);
         return false;
     }
+    memcpy(engine_pairs, pairs, sizeof pairs);
     memcpy(cetta_check_state, state, sizeof state);
     memcpy(check_periods, periods, sizeof periods);
     bool active = false;

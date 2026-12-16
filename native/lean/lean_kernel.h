@@ -1,0 +1,301 @@
+#ifndef CETTA_LEAN_KERNEL_H
+#define CETTA_LEAN_KERNEL_H
+
+/* Lean expressions live in the host's immutable term store. A product,
+ * lambda or let contains an actual scoped body. Universe parameters are
+ * names, distinct from the ordinary variables bound in expressions. */
+#include "lean_cli.h"
+#include "checked.h"
+#include "proof_program.h"
+#include "native/tcalc/tcalc_binder.h"
+#include "native/tcalc/tcalc_pool.h"
+#include "native/tcalc/tcalc_term_memo.h"
+
+typedef TcTerm LeanTerm;
+typedef uint32_t LeanProof;
+
+typedef enum {
+    L_NONE, L_VAR, L_SORT, L_CONST, L_APP, L_LAM, L_PI, L_LET, L_PROJ,
+    L_NAT, L_STRING, L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM, L_NAME,
+    L_NUMBER, L_SCOPE, L_TAGS
+} LeanTag;
+
+typedef enum {
+    LD_DEF, LD_THM, LD_OPAQUE, LD_AXIOM, LD_FAMILY, LD_CTOR, LD_REC, LD_QUOT
+} LeanDeclKind;
+
+typedef struct {
+    LeanTerm constructor, value;
+    uint32_t fields;
+} LeanEquation;
+
+typedef struct {
+    LeanDeclKind kind;
+    LeanTerm name, params, type, value;
+    LeanTerm family, members, ctors, field_levels;
+    uint32_t num_params, indices, fields, ordinal, nested, motives, minors, height;
+    bool recursive, reflexive, singleton;
+    unsigned arithmetic;
+    LeanEquation *rules;
+    uint32_t rule_count;
+} LeanDecl;
+
+typedef struct {
+    LeanDecl *decls;
+    uint32_t families, constructors, recursors, size;
+} LeanBlock;
+
+/* Typing has target type B. Conversion relates A and B at well-formed
+ * occurrences. An application of conversion to a typing always carries
+ * the typing proof as well. Premises refer only to earlier nodes. */
+typedef enum {
+    LT_VAR, LT_SORT, LT_CONST, LT_PI, LT_LAM, LT_APP, LT_CONV, LT_LET,
+    LT_PROJ, LT_WEAKEN, LT_LITERAL, LE_REFL, LE_WEAKEN, LE_SYMM, LE_TRANS, LE_SORT, LE_CONST,
+    LE_APP, LE_PI, LE_LAM, LE_PROJ, LE_BETA, LE_ZETA, LE_LOOKUP,
+    LE_DELTA, LE_IRREL, LE_ETA, LE_FIELD, LE_IOTA, LE_QUOT,
+    LE_STRUCT, LE_LITERAL, LE_COMPUTE, LE_OFFSET, LE_OBSERVE, LE_COUNT
+} LeanJustification;
+
+enum { LE_FORWARD = 1, LE_BACKWARD = 2 };
+
+typedef struct {
+    /* A direction records which endpoint's formation suffices to
+     * establish the other. It is determined by the checker. */
+    uint8_t why, directions;
+    LeanTerm context, a, b;
+    LeanProof premise[4];
+} LeanStep;
+
+typedef struct {
+    const TcTerms *terms;
+    size_t declarations;
+    LeanTerm parameters;
+    const LeanStep *nodes;
+    size_t count;
+    LeanProof root;
+} LeanEvidence;
+
+typedef struct {
+    LeanStep *nodes;
+    const LeanStep *replay;
+    size_t size, capacity;
+    LeanProof formation, witness;
+    TcTermMemo inferred, compared, weak, head;
+} LeanGraph;
+
+typedef enum {
+    LEAN_ACCEPT, LEAN_REFUSE, LEAN_DECLINE, LEAN_FAULT, LEAN_RESOURCE
+} LeanVerdict;
+
+typedef struct {
+    TcTerms *terms;
+    TcBinder *binder;
+    LeanTerm tags[L_TAGS], nil, zero, prop, anonymous;
+    LeanTag *kind;
+    size_t kinds;
+    LeanTerm nat, nat_zero, nat_succ, boolean, yes, no;
+    LeanTerm string, string_of_list, list, cons, nil_ctor, character, char_of_nat;
+    LeanTerm eq, quot[4];
+    uint8_t quot_seen;
+    LeanTerm parameters;
+    LeanDecl *decls;
+    size_t count, capacity;
+    TcTermMemo names, levels, instances, valid, head_cache;
+    LeanGraph graph;
+    CettaProofProgram program;
+    bool borrowed_terms;
+    CettaProofEngine engine;
+    CettaLeanProfile policy;
+    LeanVerdict status;
+    const char *reason;
+    uint64_t remaining, work, proofs;
+    size_t line, checked;
+    uintptr_t stack_anchor;
+    size_t stack_budget;
+    FILE *trace;
+} LeanKernel;
+
+bool lean_fail(LeanKernel *, LeanVerdict, const char *);
+bool lean_tick(LeanKernel *);
+bool lean_reserve(LeanKernel *, void **, size_t *capacity, size_t need, size_t width);
+bool lean_init(LeanKernel *, const CettaLeanCliOpts *, CettaProofEngine);
+bool lean_init_shared(LeanKernel *, const CettaLeanCliOpts *, CettaProofEngine, TcTerms *);
+void lean_destroy(LeanKernel *);
+bool lean_put(LeanKernel *, TcTermMemo *, uint64_t key, uint32_t value);
+static inline uint64_t lean_key(uint32_t a, uint32_t b) {
+    return ((uint64_t)a << 32) | b;
+}
+static inline LeanTerm part(const LeanKernel *k, LeanTerm x, uint32_t i) {
+    return x && i < tc_length(k->terms, x) ? tc_item(k->terms, x, i) : 0;
+}
+static inline uint32_t width(const LeanKernel *k, LeanTerm x) {
+    return x ? tc_length(k->terms, x) : 0;
+}
+static inline LeanTag tag(const LeanKernel *k, LeanTerm x) {
+    LeanTerm head = part(k, x, 0);
+    return head < k->kinds ? k->kind[head] : L_NONE;
+}
+static inline uint32_t index_of(const LeanKernel *k, LeanTerm x) {
+    return (uint32_t)tc_value(k->terms, x);
+}
+static inline LeanTerm first(const LeanKernel *k, LeanTerm x) { return part(k, x, 1); }
+static inline LeanTerm second(const LeanKernel *k, LeanTerm x) { return part(k, x, 2); }
+static inline LeanTerm third(const LeanKernel *k, LeanTerm x) { return part(k, x, 3); }
+static inline LeanTerm domain(const LeanKernel *k, LeanTerm x) { return first(k, x); }
+static inline LeanTerm body_of(const LeanKernel *k, LeanTerm x) {
+    return first(k, part(k, x, tag(k, x) == L_LET ? 3 : 2));
+}
+static inline LeanTerm lean_term(LeanKernel *k, LeanTerm t) {
+    if (!t) lean_fail(k, LEAN_RESOURCE, "term allocation");
+    return t;
+}
+static inline LeanTerm lean_vector(LeanKernel *k, const LeanTerm *items, uint32_t n) {
+    return lean_term(k, tc_expression(k->terms, items, n));
+}
+#define LEAN_TUPLE(k, ...) lean_vector(k, (const LeanTerm[]){__VA_ARGS__}, \
+    (uint32_t)(sizeof((const LeanTerm[]){__VA_ARGS__}) / sizeof(LeanTerm)))
+#define LEAN_NODE(k, op, ...) LEAN_TUPLE(k, (k)->tags[op], __VA_ARGS__)
+static inline LeanTerm small(LeanKernel *k, uint32_t n) {
+    return lean_term(k, tc_integer(k->terms, n));
+}
+static inline LeanTerm var(LeanKernel *k, uint32_t i) {
+    return LEAN_NODE(k, L_VAR, small(k, i));
+}
+static inline LeanTerm sort(LeanKernel *k, LeanTerm u) { return LEAN_NODE(k, L_SORT, u); }
+static inline LeanTerm succ(LeanKernel *k, LeanTerm u) { return LEAN_NODE(k, L_SUCC, u); }
+static inline LeanTerm constant(LeanKernel *k, LeanTerm name, LeanTerm levels) {
+    return LEAN_NODE(k, L_CONST, name, levels);
+}
+static inline LeanTerm app(LeanKernel *k, LeanTerm f, LeanTerm x) {
+    return LEAN_NODE(k, L_APP, f, x);
+}
+static inline LeanTerm bind_term(LeanKernel *k, LeanTerm body) {
+    return lean_term(k, tc_binding_form(k->terms, TC_BINDER_LAMBDA, &body, 1));
+}
+static inline LeanTerm pi(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    return LEAN_NODE(k, L_PI, a, bind_term(k, b));
+}
+static inline LeanTerm lam(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    return LEAN_NODE(k, L_LAM, a, bind_term(k, b));
+}
+static inline LeanTerm lean_open(LeanKernel *k, LeanTerm f, LeanTerm x) {
+    return lean_term(k, tc_binder_substitute(k->binder, body_of(k, f), x));
+}
+static inline LeanTerm lift(LeanKernel *k, LeanTerm x, uint32_t n) {
+    return lean_term(k, tc_binder_shift(k->binder, x, n));
+}
+static inline LeanTerm extend(LeanKernel *k, LeanTerm ctx, LeanTerm type) {
+    return LEAN_NODE(k, L_SCOPE, ctx, type);
+}
+static inline LeanTerm define_local(LeanKernel *k, LeanTerm ctx, LeanTerm type, LeanTerm value) {
+    return LEAN_NODE(k, L_SCOPE, ctx, type, value);
+}
+static inline LeanTerm projection(LeanKernel *k, LeanTerm name, uint32_t i, LeanTerm object) {
+    return LEAN_NODE(k, L_PROJ, name, small(k, i), object);
+}
+static inline const LeanDecl *lean_find(const LeanKernel *k, LeanTerm name) {
+    uint32_t i = tc_memo_get(&k->names, name);
+    return i && i <= k->count && k->decls[i-1].name == name ? &k->decls[i-1] : NULL;
+}
+static inline const LeanStep *lean_step(const LeanKernel *k, LeanProof id) {
+    const LeanStep *nodes = k->graph.replay ? k->graph.replay : k->graph.nodes;
+    return id && id <= k->graph.size ? &nodes[id-1] : NULL;
+}
+static inline LeanTerm result(const LeanKernel *k, LeanProof id) {
+    const LeanStep *step = lean_step(k, id);
+    return step ? step->b : 0;
+}
+
+/* A private opening used while constructing a telescope. It can only be
+ * installed after every such occurrence has been abstracted. */
+static inline LeanTerm local_name(LeanKernel *k, uint32_t i) {
+    LeanTerm id = small(k, i);
+    return lean_term(k, tc_binding_form(k->terms, TC_BINDER_NAME, &id, 1));
+}
+static inline LeanTerm abstract_as(LeanKernel *k, LeanTag op, LeanTerm x,
+                                   LeanTerm a, LeanTerm b) {
+    LeanTerm fn = tc_binder_capture(k->terms, &x, 1, b);
+    return fn ? LEAN_NODE(k, op, a, fn) : 0;
+}
+static inline LeanTerm forall(LeanKernel *k, LeanTerm x, LeanTerm a, LeanTerm b) {
+    return abstract_as(k, L_PI, x, a, b);
+}
+static inline LeanTerm arrow(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    return pi(k, a, lift(k, b, 1));
+}
+static inline LeanTerm mono(LeanKernel *k, LeanTerm name) {
+    return constant(k, name, k->nil);
+}
+static inline LeanTerm app2(LeanKernel *k, LeanTerm f, LeanTerm a, LeanTerm b) {
+    return app(k, app(k, f, a), b);
+}
+static inline LeanTerm app3(LeanKernel *k, LeanTerm f, LeanTerm a, LeanTerm b, LeanTerm c) {
+    return app(k, app2(k, f, a, b), c);
+}
+
+LeanTerm lean_name(LeanKernel *, const char *);
+LeanTerm lean_suffix(LeanKernel *, LeanTerm, const char *);
+LeanTerm lean_lookup(LeanKernel *, LeanTerm context, uint32_t index, bool value);
+LeanTerm lean_apply(LeanKernel *, LeanTerm function, const LeanTerm *xs, uint32_t n);
+LeanTerm lean_spine(LeanKernel *, LeanTerm application, uint32_t *argc);
+LeanTerm lean_arg(const LeanKernel *, LeanTerm application, uint32_t from_right);
+LeanTerm lean_instantiate(LeanKernel *, LeanTerm expr, LeanTerm params, LeanTerm levels);
+bool lean_well_scoped(LeanKernel *, LeanTerm);
+bool lean_level_le(LeanKernel *, LeanTerm, LeanTerm);
+bool lean_level_eq(LeanKernel *, LeanTerm, LeanTerm);
+bool lean_levels_eq(LeanKernel *, LeanTerm, LeanTerm);
+bool lean_level_positive(LeanKernel *, LeanTerm);
+LeanTerm lean_product_level(LeanKernel *, LeanTerm, LeanTerm);
+bool lean_install(LeanKernel *, const LeanDecl *);
+void lean_restore(LeanKernel *, size_t count, uint8_t quot_seen);
+void lean_begin(LeanKernel *, LeanTerm parameters);
+bool lean_admit(LeanKernel *, LeanBlock *);
+bool lean_inductive(LeanKernel *, LeanBlock *);
+bool lean_quotient(LeanKernel *, const LeanDecl *);
+
+LeanProof lean_infer(LeanKernel *, LeanTerm ctx, LeanTerm term);
+LeanProof lean_check(LeanKernel *, LeanTerm ctx, LeanTerm term, LeanTerm type);
+LeanProof lean_expose(LeanKernel *, LeanProof typing, LeanTag);
+LeanProof lean_compare(LeanKernel *, LeanTerm ctx, LeanTerm a, LeanTerm b);
+LeanProof lean_whnf(LeanKernel *, LeanTerm ctx, LeanTerm term);
+LeanProof lean_project(LeanKernel *, LeanTerm ctx, LeanTerm, LeanProof object, LeanProof formation);
+LeanProof lean_cast(LeanKernel *, LeanProof typing, LeanProof comparison);
+LeanProof lean_leaf(LeanKernel *, LeanTerm ctx, LeanTerm, LeanJustification);
+typedef enum {
+    LP_VAR, LP_SORT, LP_CONST, LP_LITERAL, LP_APP, LP_LAM, LP_PI, LP_LET, LP_PROJ,
+    LP_CHECK, LP_APP_EQ, LP_LAM_EQ, LP_PI_EQ, LP_BETA, LP_ZETA, LP_EXPOSE,
+    LP_SORT_EQ, LP_CONST_EQ, LP_FIELD_EQ, LP_IRREL, LP_ETA, LP_STRUCT,
+    LP_LOOKUP, LP_DELTA, LP_IOTA, LP_SINGLETON, LP_QUOT, LP_FIELD, LP_REBUILD,
+    LP_UNPACK, LP_UNARY, LP_BINARY, LP_OFFSET,
+    LP_WHNF, LP_FIELD_HEAD, LP_REC_HEAD, LP_APP_HEAD, LP_DEF_EQ, LP_COUNT
+} LeanQuestion;
+extern const CettaProofLanguage lean_inference;
+LeanProof lean_synthesize(LeanKernel *, LeanTerm ctx, LeanTerm);
+LeanProof lean_derive(LeanKernel *, LeanQuestion, LeanTerm ctx, LeanTerm, LeanTerm);
+LeanProof lean_procedure(LeanKernel *, LeanQuestion, LeanTerm ctx, LeanTerm, LeanTerm,
+                         LeanProof, LeanProof);
+LeanProof lean_issue(LeanKernel *, LeanStep);
+LeanProof lean_refl(LeanKernel *, LeanTerm, LeanTerm);
+LeanProof lean_symm(LeanKernel *, LeanProof);
+LeanProof lean_trans(LeanKernel *, LeanProof, LeanProof);
+LeanProof lean_observation(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
+bool lean_observe(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
+bool lean_validate(LeanKernel *, const LeanStep *);
+bool lean_justify(LeanKernel *, LeanProof, LeanTerm ctx, LeanTerm source, LeanTerm type);
+LeanEvidence lean_evidence(const LeanKernel *, LeanProof);
+bool lean_replay(LeanKernel *, const LeanEvidence *, LeanTerm ctx, LeanTerm source, LeanTerm type);
+
+LeanTerm lean_field_type(LeanKernel *, LeanTerm object, LeanTerm type, LeanTerm name, uint32_t index,
+                         uint32_t *dependency);
+LeanTerm lean_unfold(LeanKernel *, LeanTerm);
+LeanTerm lean_reduct(LeanKernel *, LeanJustification, LeanTerm context, LeanTerm source,
+                      LeanProof premise, LeanProof equality);
+LeanTerm lean_literal_type(LeanKernel *, LeanTerm source);
+bool lean_natural_operation(LeanKernel *, const LeanDecl *, uint32_t);
+bool lean_is_addition(LeanKernel *, LeanTerm);
+LeanTerm lean_natural_reduce(LeanKernel *, LeanTerm source, bool expand);
+bool lean_closed(LeanKernel *, LeanTerm);
+bool lean_formation(LeanKernel *, LeanTerm, LeanTerm *, LeanProof *);
+void lean_recognize_arithmetic(LeanKernel *, LeanDecl *);
+int cetta_lean_check_export(const char *, const CettaLeanCliOpts *, CettaProofEngines);
+#endif

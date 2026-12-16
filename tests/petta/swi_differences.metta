@@ -438,24 +438,3 @@
 (= (diff29-h $x) 7)
 !(add-atom &diff29-more (= (diff29-h $x) 8))
 !(sort-atom (collapse (diff29-h 1)))
-
-; 30. A function returning a lambda chooses one result per successful
-;     equation. Supplying the next arguments in the same expression must
-;     preserve those choices, independent of which lambdas capture values.
-;     Saving a partially applied result saves that choice. Effects of the
-;     producer occur even when the returned value goes unused.
-;     Application and occurrence laws, 2026-12-15. SWI-PeTTa stable-fixed
-;     e4e345f extends only a capturing lambda's definition. The mixed pair
-;     below gives (7), (106), ((Both 7 9)) on its three applications.
-;     With two captures the fork gives all four pairs, and the unused
-;     function records no effect. See closure_values.metta for controls.
-(= (diff30-add $k) (|-> ($x $y) (+ $k (* $x $y))))
-(= (diff30-add $k) (|-> ($x $y) (+ 100 (* $x $y))))
-!(collapse (diff30-add 1 2 3))
-!(collapse ((diff30-add 1) 2 3))
-!(collapse (let $p (diff30-add 1 2) (Both ($p 3) ($p 4))))
-(= (diff30-select $k) (|-> ($n) (L $k $n)))
-(= (diff30-select $k) (|-> ($n) (R $k $n)))
-!(collapse (let $p (diff30-select 7) (Both ($p 1) ($p 2))))
-(= (diff30-once $s) (let $_ (add-atom $s chosen) (|-> ($x) (K $s $x))))
-!(let $s (new-space) (let $p (diff30-once $s) (collapse (get-atoms $s))))

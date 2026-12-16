@@ -43,6 +43,32 @@ def partial_frontier(binary, search, work):
     raise AssertionError("no one-edge prefix of the two-target frontier")
 
 
+def stuck_states(work, batch):
+    """Only formed states can establish the absence of a successor."""
+    for conditional in (False, True):
+        extra = 'Check . n:Nat | ok(n) |- "Succ"("Succ"(n)) ~> "Zero"();' if conditional else ""
+        module = work / f"Stuck{int(conditional)}.module"
+        module.write_text('''Module Stuck {
+  Theory Test() {
+    Inductives {
+      Nat parameters () indices () : Type { Zero () : Nat; Succ (n : Nat) : Nat; }
+      Vect parameters () indices (n : Nat) : Type { Nil () : Vect Zero; }
+    }
+    Judgments { ok(Nat); }
+    Inferences { Fact . |- ok("Zero"()); }
+    Rewrites { Down . n:Nat |- "Succ"(n) ~> n; ''' + extra + ''' }
+  }
+  theory Test()
+}
+''')
+        stage = f'(stage {json.dumps(str(module))} "Test")'
+        points = ('("Zero")', '("Succ" ("Zero"))', '("Succ" ("Nil"))', '("Succ")', '("Unknown")')
+        qs = [Query(f'(at {stage} "Nat" {term})', '(box bot)', work=15000) for term in points]
+        rows = batch(module.stem, [q.ask() for q in qs])
+        assert [row[:2] for row in rows[:2]] == [("modal", "yes"), ("modal", "no")], rows
+        assert all(r[0] == "gslt:refused" for r in rows[2:]), rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -84,6 +110,7 @@ def main():
             answers.append(answer)
         return answers
 
+    stuck_states(work, batch)
     tail = '(dia (is (point "Side" ("T"))))'
     only_heads = '(box (is (point "Side" ("H"))))'
     continuing = '(box (or (is (point "Goal" ("Answer"))) (dia (is (point "Goal" ("Spin"))))))'
@@ -112,6 +139,8 @@ def main():
         "unknown": (Query("(start)", "(before top)"), "refused"),
         "open": (Query("(start)", "(not $x)"), "refused"),
         "bad-atom": (Query("(toss)", '(or top (is (point "Side" ("Toss"))))'), "refused"),
+        "identity": (Query('(at (coins) "Coin" (@apply (x. x) ("Toss")))', tail), "yes"),
+        "discarded": (Query('(at (coins) "Coin" (@apply (x. ("Toss")) ("Missing")))', "top"), "refused"),
         "bad-root": (Query('(at (coins) "Side" ("Toss"))', "top"), "refused"),
         "frames": (Query("(start)", "top", "unrestricted"), "refused"),
         "bad-work": (Query("(start)", "top", work=-1), "refused"),

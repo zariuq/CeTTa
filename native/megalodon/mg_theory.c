@@ -609,11 +609,39 @@ static MgStatus check_theorem_proof_native(MgCheck *c, MgTm *claim, MgPf *proof)
     return MG_OK;
 }
 
+/* A proof procedure records its actual uses of known propositions. The
+ * native traversal supplies an independent comparison by visiting the
+ * proof graph. Both resolve authority at the same theory revision. */
+static MgStatus prove_with_support(MgCheck *c, MgTm *claim, MgPf *proof, MgKnownDeps *out) {
+    if (!out || !c->procedure) {
+        MgStatus st = check_theorem_proof_native(c, claim, proof);
+        return st == MG_OK && out ? compute_proof_deps_native(c->env, proof, out) : st;
+    }
+    MgFootprint reads;
+    mg_footprint_init(&reads);
+    MgFootprint *saved = c->citations;
+    c->citations = &reads;
+    MgStatus st = check_theorem_proof_native(c, claim, proof);
+    c->citations = saved;
+    if (st == MG_OK) {
+        U32Buf names = {0};
+        for (uint32_t j = 0; j < reads.len; ++j)
+            if (!u32buf_push(&names, (uint32_t)(reads.items[j] >> 1))) { st = MG_NOMEM; break; }
+        if (st == MG_OK) st = resolve_known_support(c->env, names.v, names.len, out);
+        mg_sys_free(names.v);
+    }
+    mg_footprint_free(&reads);
+    return st;
+}
+
+static MgStatus paired_judgment(MgCheck *, const MgItem *, MgTm *, MgPf *, MgKnownDeps *);
+
 MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
                                      MgKnownDeps *out_deps) {
     if (out_deps)
         memset(out_deps, 0, sizeof(*out_deps));
     MgTheory *t = c->env.theory;
+    if (t->compare_proofs) return paired_judgment(c, NULL, claim, proof, out_deps);
     if (t->kernel_mode == MG_KERNEL_COMPILED) {
         MgCkState *ck = theory_ck(t);
         if (!ck)
@@ -678,10 +706,7 @@ MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
             mg_known_deps_free(&deps_nat);
         return st_nat;
     }
-    MgStatus st = check_theorem_proof_native(c, claim, proof);
-    if (st == MG_OK && out_deps)
-        st = compute_proof_deps_native(c->env, proof, out_deps);
-    return st;
+    return prove_with_support(c, claim, proof, out_deps);
 }
 
 MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
@@ -875,13 +900,10 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
             return mg_fail(c, MG_REFUSED, "target is not an open hole"), MG_REFUSED;
         if (!item->proof->payload_protected)
             return mg_fail(c, MG_MALFORMED, "proof outside the protected fragment"), MG_MALFORMED;
-        MgStatus st = check_theorem_proof_native(c, hd->prop, item->proof);
+        MgKnownDeps deps = {0};
+        MgStatus st = prove_with_support(c, hd->prop, item->proof, &deps);
         if (st != MG_OK)
             return st;
-        MgKnownDeps deps = {0};
-        st = compute_proof_deps_native(c->env, item->proof, &deps);
-        if (st != MG_OK)
-            return mg_fail(c, st, "allocation"), st;
         if (u32_sorted_has(deps.holes, deps.hole_count, item->name)) {
             mg_known_deps_free(&deps);
             return mg_fail(c, MG_REFUSED, "cyclic hole fill"), MG_REFUSED;
@@ -902,13 +924,7 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
                    MG_MALFORMED;
         if (!mg_check_proposition(c, 0, NULL, item->prop))
             return c->status;
-        MgStatus st = check_theorem_proof_native(c, item->prop, item->proof);
-        if (st == MG_OK && out_deps) {
-            st = compute_proof_deps_native(c->env, item->proof, out_deps);
-            if (st != MG_OK)
-                mg_fail(c, st, "allocation");
-        }
-        return st;
+        return prove_with_support(c, item->prop, item->proof, out_deps);
     }
     case MG_ITEM_CONJECTURE:
         if (!item->prop)
@@ -924,10 +940,46 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
     return MG_MALFORMED;
 }
 
+static MgStatus paired_judgment(MgCheck *c, const MgItem *item, MgTm *claim, MgPf *proof,
+                                MgKnownDeps *out) {
+    MgTheory *t = c->env.theory;
+    MgCheck second = *c;
+    MgBudget budget;
+    if (c->budget) {
+        budget = *c->budget;
+        second.budget = &budget;
+    }
+    second.procedure = t->peer;
+    second.footprint = NULL;
+    second.citations = NULL;
+    MgKnownDeps first_deps = {0}, second_deps = {0};
+    MgStatus a = item ? item_check_native_deps(c, item, &first_deps)
+                      : prove_with_support(c, claim, proof, &first_deps);
+    MgStatus b = item ? item_check_native_deps(&second, item, &second_deps)
+                      : prove_with_support(&second, claim, proof, &second_deps);
+    CettaCheckPoint point = item ? CETTA_CHECK_POINT_KERNEL_MG_ITEM : CETTA_CHECK_POINT_KERNEL_MG_THEOREM;
+    if (!mg_diff_covered(point, a, b)) {
+        if (!mg_status_undecided(a)) {
+            a = b;
+            mg_fail(c, b, second.reason ? second.reason : "comparison stopped");
+        }
+    } else if (a != b || (a == MG_OK && !deps_equal(&first_deps, &second_deps))) {
+        cetta_check_disagree(CETTA_CHECK_KERNEL_MG, point);
+        t->disagreement = true;
+        mg_fail(c, MG_CONFLICT, "judgment or dependencies differ");
+        a = MG_CONFLICT;
+    } else cetta_check_agree(CETTA_CHECK_KERNEL_MG, point);
+    mg_known_deps_free(&second_deps);
+    if (out && a == MG_OK) *out = first_deps;
+    else mg_known_deps_free(&first_deps);
+    return a;
+}
+
 MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_deps) {
     if (out_deps)
         memset(out_deps, 0, sizeof(*out_deps));
     MgTheory *t = c->env.theory;
+    if (t->compare_proofs && item) return paired_judgment(c, item, NULL, NULL, out_deps);
     if (t->kernel_mode == MG_KERNEL_COMPILED) {
         MgCkState *ck = theory_ck(t);
         if (!ck)

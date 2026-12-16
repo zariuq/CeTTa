@@ -874,6 +874,9 @@ Atom *petta_semantics_partial_value_with_evidence(
     Atom *evidence);
 /* The type evidence a partial value carries, or NULL. */
 Atom *petta_semantics_partial_evidence(const Atom *partial);
+/* A returned function carries its remaining ground arrow in the same
+ * private evidence slot as a named partial's declaration instances. */
+Atom *petta_semantics_result_arrow(const Atom *value);
 /* Whether VALUE is a partial value carrying type evidence, or holds one
  * among the arguments of the partial values it is made of. */
 bool petta_semantics_value_carries_partial_evidence(const Atom *value);
@@ -1051,8 +1054,6 @@ bool petta_semantics_closure_remaining(const Atom *atom,
  * reads a body it compiles: the body of let, chain and let*, the last form
  * of progn, the first of prog1.  Zero for any other body. */
 CettaExprIndex petta_semantics_output_child(const Atom *body);
-/* Follow the output children to the expression supplying a result. */
-Atom *petta_semantics_body_result(Atom *body);
 /* The child whose value a form written as an application's head answers as
  * its own, so that a partial application there keeps the evidence of its
  * declarations for the application the head is written in (stable-fixed's

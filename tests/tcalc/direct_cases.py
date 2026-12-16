@@ -222,6 +222,18 @@ CASES = {
     "fixtures/application_roles": Case(
         "Explicit", '(prove "Term" ("Body" ("Lam" (u. ("Var" u))) ("B")) ~> ("Var" ("B")))',
         refused='(prove "Term" ("Body" ("Lam" (u. ("Var" u))) ("B")) ~> ("Var" ("A")))'),
+    "fixtures/modules/gslt/ScopedCollectionJudgments": Case(
+        "First", '(derive (early ("Par" ("A"))))'),
+    "fixtures/modules/gslt/TypedCollectionArguments": Case(
+        "Ask", '(derive (prove (sorts "D" "P") ("DoneD") ~> ("DoneP")))'),
+    "fixtures/modules/gslt/ScopedCollections": Case(
+        "Comm", '(prove "P" ("Par" ("A") ("B")) ~> ("Par" ("C")))',
+        refused='(prove "P" ("Save" ("A") ("B")) ~> ("Save" ("C")))'),
+    "fixtures/calculator/fixtures/cond_built_bag_judgment": Case(
+        "RBagRev", '(derive (prove "Ans" ("ChkBagRev" ("A")) ~> ("Done")))',
+        refused='(prove "Ans" ("ChkBagRev" ("B")) ~> ("Done"))'),
+    "fixtures/collection_conditions": Case(
+        "Reversed", '(derive (prove "T" ("Flip" ("A")) ~> ("Done")))'),
     "fixtures/conditional_conversion": Case(
         "Finish", '(derive (prove "T" ("Cold") ~> ("Done")))'),
     "fixtures/guarded_transport": Case("Nested", "(derive nested)"),
@@ -309,12 +321,16 @@ REFUSALS = {
     "control/refused_sort_mismatch": ("lowering", FORMATION, '"Bad"'),
     "gslt/AllOk": ("lowering", "a rule index is outside its binder", '("BoundOk" (0 0))'),
     "gslt/Chains": ("lowering", "application needs a function type", '("Opaque" ("g" "Term"))'),
+    "gslt/refused_collection_equation": (
+        "lowering", "ambiguous collection literal", '("Move" (left (LCons "Par" (LCons "Store" LNil))))'),
+    "gslt/refused_collection_rewrite": (
+        "lowering", "ambiguous collection literal", '("Move" (left (LCons "Par" (LCons "Store" LNil))))'),
     "gslt/refused_declared_binding": (
         "lowering", "both equation patterns repeat binder arguments",
         '("Shadowed" (("P" left (LCons 0 (LCons 0 (LCons 0 (LCons 0 LNil))))) '
         '("P" right (LCons 0 (LCons 0 (LCons 0 (LCons 0 LNil)))))))'),
     "gslt/refused_equation_untyped": ("lowering", EQUATION, '"Loose"'),
-    "gslt/refused_exports": ("lowering", FORMATION, '"Open"'),
+    "gslt/refused_exports": ("presentation", "undeclared context sort", '("Open" "x" "Elem")'),
     "gslt/refused_ill_sorted": ("lowering", EQUATION, '"Swap"'),
     "gslt/refused_import": ("reader", "an import of a module file that is not available", '"Missing.module"'),
     "gslt/refused_inductives": (

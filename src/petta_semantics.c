@@ -5994,16 +5994,6 @@ CettaExprIndex petta_semantics_output_child(const Atom *body) {
     return 0u;
 }
 
-Atom *petta_semantics_body_result(Atom *body) {
-    for (uint32_t depth = 0u; depth < 4096u; depth++) {
-        CettaExprIndex output = petta_semantics_output_child(body);
-        if (!output)
-            break;
-        body = body->expr.elems[output];
-    }
-    return body;
-}
-
 CettaExprIndex petta_semantics_head_result_child(const Atom *head) {
     CettaExprIndex output = petta_semantics_output_child(head);
     if (output != 0u)
@@ -6097,6 +6087,13 @@ Atom *petta_semantics_partial_value_with_evidence(
 
 Atom *petta_semantics_partial_evidence(const Atom *partial) {
     return atom_petta_partial_evidence(partial);
+}
+
+Atom *petta_semantics_result_arrow(const Atom *value) {
+    Atom *evidence = atom_petta_partial_evidence(value);
+    return evidence && evidence->kind == ATOM_EXPR && evidence->expr.len >= 2u &&
+           atom_is_symbol_id(evidence->expr.elems[0], g_builtin_syms.arrow)
+        ? evidence : NULL;
 }
 
 static bool petta_semantics_carries_partial_evidence_at(

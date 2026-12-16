@@ -5,6 +5,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "lean_authored.h"
+#include "lean_json.h"
 #include "decimal_integer.h"
 #include "utf8.h"
 #include "native/json_direct_v1.h"
@@ -146,11 +147,6 @@ static TcTerm binary(Export *e, uint64_t n, bool name) {
     return name ? x : CON("num.pos", x);
 }
 
-static const char *string(const Atom *a) {
-    return a && a->kind == ATOM_GROUNDED && a->ground.gkind == GV_STRING &&
-        !memchr(a->ground.sval, 0, atom_string_len(a)) ? a->ground.sval : NULL;
-}
-
 /* The guest uses binary numerals of arbitrary length. Read decimal
  * digits once, while their JSON storage is still available. */
 static TcTerm numeral(Export *e, const Atom *input) {
@@ -204,60 +200,11 @@ static TcTerm literal_text(Export *e, const Atom *input) {
     return value;
 }
 
-static bool is(const Atom *a, const char *s) {
-    const char *v = string(a);
-    return v && !strcmp(v, s);
-}
-
-static bool natural(const Atom *a, uint64_t *v) {
-    if (!a || a->kind != ATOM_GROUNDED || a->ground.gkind != GV_INT || a->ground.ival < 0)
-        return false;
-    *v = (uint64_t)a->ground.ival;
-    return true;
-}
-
-static bool boolean(const Atom *a, bool *v) {
-    if (!a || a->kind != ATOM_GROUNDED || a->ground.gkind != GV_BOOL) return false;
-    *v = a->ground.bval;
-    return true;
-}
-
-static Atom *body(Atom *a, const char *tag) {
-    return a && a->kind == ATOM_EXPR && a->expr.len == 2 &&
-        a->expr.elems[0]->kind == ATOM_SYMBOL && !strcmp(atom_name_cstr(a->expr.elems[0]), tag) &&
-        a->expr.elems[1]->kind == ATOM_EXPR ? a->expr.elems[1] : NULL;
-}
-static Atom *array(Atom *a) { return body(a, "JsonArray"); }
-
-static Atom *field(Atom *a, const char *key) {
-    Atom *fields = body(a, "JsonObject");
-    if (fields) for (size_t i = 0; i < fields->expr.len; ++i) {
-        Atom **kv = fields->expr.elems[i]->expr.elems;
-        if (is(kv[1], key)) return kv[2];
-    }
-    return NULL;
-}
-
 /* Validate all keys, including duplicates. A new exporter can add
  * semantic fields, so an unfamiliar record cannot be treated as an old one. */
 static bool fields(Export *e, Atom *a, const char *names) {
-    Atom *obj = body(a, "JsonObject");
-    if (!obj) return malformed(e);
-    for (size_t i = 0; i < obj->expr.len; ++i) {
-        Atom *key = obj->expr.elems[i]->expr.elems[1];
-        const char *s = string(key);
-        if (!s || !*s || strchr(s, ' ')) return malformed(e);
-        size_t len = strlen(s);
-        const char *at = names;
-        while (*at && (strncmp(at, s, len) || (at[len] && at[len] != ' '))) {
-            at = strchr(at, ' ');
-            if (!at) return decline(e, "unknown-field");
-            ++at;
-        }
-        for (size_t j = 0; j < i; ++j)
-            if (is(obj->expr.elems[j]->expr.elems[1], s)) return malformed(e);
-    }
-    return true;
+    int valid = lean_json_fields(a, names);
+    return valid > 0 || (valid < 0 ? malformed(e) : decline(e, "unknown-field"));
 }
 
 /* Exports usually number every object consecutively. A sparse key can

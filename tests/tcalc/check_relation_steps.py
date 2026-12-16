@@ -85,7 +85,13 @@ def main():
     ], output
 
     def observe(path):
-        return run(binary, "--lang", "tcalc", path)
+        # The inverse QuoteDrop equation also opens alternatives inside
+        # every stored name. Retry only a fully spent search allowance.
+        for budget in (100000, 1000000):
+            trace = run(binary, "--lang", "tcalc", "--profile", f"budget={budget}", path)
+            if trace.strip() != f"(proof unfinished (work {budget}))":
+                return trace
+        return trace
 
     witnesses = {}
     for goal in GOALS:

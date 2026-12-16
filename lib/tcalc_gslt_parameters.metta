@@ -65,9 +65,22 @@
 (= (scheme:carrier set) HashSet)
 (= (scheme:carrier vec) Vec)
 
+; A scoped annotation can contain an already quoted index. Its
+; object arguments must retain their binding sites. The
+; arguments of a sort constructor are themselves sort expressions.
 (= (scheme:code $kinds $args (tbase $name))
-   (case (gslt:lookup-type $args $name)
-     (((some $param) $param) (none (scheme:family $kinds $name LNil)))))
+   (case $name
+     (((apply $head $fields)
+       (case (gslt:lookup-type $kinds $head)
+         (((some (Kind $h 0)) (apply $h $fields))
+          ($other (scheme:family $kinds $head (scheme:codes $kinds $args (gslt:indexed-types $fields)))))))
+      ((fvar $x) $name)
+      ((bvar $i) $name)
+      ($plain
+       (case (gslt:lookup-type $args $name)
+         (((some $param) $param) (none (scheme:family $kinds $name LNil))))))))
+(= (scheme:code $kinds $args (tpi $name $a $b))
+   (sort-pi $name (scheme:code $kinds $args $a) (scheme:code $kinds $args $b)))
 (= (scheme:code $kinds $args (tfamily $name $fields))
    (scheme:family $kinds $name (scheme:codes $kinds $args $fields)))
 (= (scheme:code $kinds $args (tmulti $elem))
@@ -131,11 +144,31 @@
        (scheme:zip (scheme:codes $ks $caller $sorts) (scheme:values $instance))
        (LCons (gslt:bad "wrong number of explicit sort arguments" $sorts) LNil)))
 
+; Both indexed constructors and named judgments use the telescope
+; elaborated by the source reader. Instantiate the quoted types with
+; the elaborated arguments, including any inferred sort fields.
+(= (scheme:stored-domains LNil) LNil)
+(= (scheme:stored-domains (LCons $t $more))
+   (LCons (gslt:pattern-sort $t) (scheme:stored-domains $more)))
+(= (scheme:port-codes $ks $types)
+   (scheme:codes $ks LNil (gslt:indexed-types $types)))
+(= (scheme:instances $names $values LNil) LNil)
+(= (scheme:instances $names $values (LCons $type $more))
+   (LCons (gslt:instantiate-data $names $values $type)
+          (scheme:instances $names $values $more)))
+
 (= (scheme:operator (Signature $kind $ks $ops $js $caller) $site $label (Fields $fields $values $checks))
    (let (Operator $head $annotation)
         (case $label (((instantiated $name $sorts) (Operator $name (some $sorts))) ($name (Operator $name none))))
      (case (gslt:rule-of $head $ops)
-       (((some (grule $name $result $params $tag $mode))
+       (((some (grule $name $result $params (indexed $names $types $out) $mode))
+         (let* (($expected (scheme:instances $names $values (scheme:port-codes $ks $types)))
+                ($type (gslt:instantiate-data $names $values (scheme:code $ks LNil (gslt:indexed-type $out)))))
+           (Typed $type (apply $name $values)
+             (gslt:append (scheme:annotation $ks $caller $annotation LNil)
+               (gslt:append (scheme:binder-checks $params $values)
+                 (gslt:append (scheme:zip $expected $fields) $checks))))))
+        ((some (grule $name $result $params $tag $mode))
          (let* (((Scheme $vars $type) (case $tag (((scheme $ns $t) (Scheme $ns $t))
                                                  ($other (Scheme LNil (tbase $result))))))
                 ($inst (scheme:instance $vars $site))
@@ -252,14 +285,16 @@
 (= (scheme:judgment $name (LCons (djudgment $j $ts $ins $obs) $rest))
    (if (== $name $j) (some $ts) (scheme:judgment $name $rest)))
 (= (scheme:infer-call (Signature $kind $ks $ops $js $outer) $site $j (Fields $fields $values $checks))
-   (let* (((Scheme $vars $ts)
-           (case (scheme:judgment $j $js)
-             (((some (scheme $ns $sorts)) (Scheme $ns $sorts))
-              ((some (PortTelescope LNil $sorts)) (Scheme LNil $sorts))
-              ($other (Scheme LNil (LCons (gslt:bad "unavailable judgment signature" $j) LNil))))))
-          ($inst (scheme:instance $vars $site))
-          ($expected (scheme:codes $ks $inst $ts)))
-     (Conditions (judgment $j (gslt:append (scheme:values $inst) $values))
+   (let (Ports $prefix $expected)
+        (case (scheme:judgment $j $js)
+          (((some (scheme $ns $sorts))
+            (let $inst (scheme:instance $ns $site)
+              (Ports (scheme:values $inst) (scheme:codes $ks $inst $sorts))))
+           ((some (PortTelescope LNil $sorts)) (Ports LNil (scheme:codes $ks LNil $sorts)))
+           ((some (PortTelescope $names $sorts))
+            (Ports LNil (scheme:instances $names $values (scheme:port-codes $ks $sorts))))
+           ($other (Ports LNil (LCons (gslt:bad "unavailable judgment signature" $j) LNil)))))
+     (Conditions (judgment $j (gslt:append $prefix $values))
                  (gslt:append (scheme:zip $expected $fields) $checks))))
 
 (= (scheme:conditions $sig $parameters $free $bound $site $i LNil) (Conditions LNil LNil))
@@ -374,7 +409,14 @@
    (let* (($sig (Signature $kind $ks $ops $js $outer))
           (($tag $id $context $ps $src $dst $spec)
            (gslt:open-decl $ops ($mode $label $types $conditions $left $right none)))
-          ((Env $args $free $ctx) (scheme:rule-env $sig $vars $types))
+          ((Env $args $declared $ctx) (scheme:rule-env $sig $vars $types))
+          ; Unannotated rule variables share their sort across all
+          ; occurrences. A visible nullary is still a constructor.
+          ($open (gslt:filter-out (gslt:schema-variables (schema $context $ps $src $dst))
+                                 (gslt:context-names $context)))
+          ($free (if (== $open LNil) $declared
+                    (gslt:append $declared
+                      (scheme:instance (gslt:filter-out $open (gslt:nullaries $ops)) implicit-rule))))
           ($within (scheme:under $sig $args))
           ((Ends $a $b $s $t $checks) (scheme:endpoints $within $free LNil body $src $dst))
           ((Conditions $goals $more) (scheme:conditions $within $args $free LNil calls 0 $ps))
@@ -406,9 +448,15 @@
 (= (scheme:declare (Signature $kind $ks $ops $js $outer) $decl)
    (let $sig (Signature $kind $ks $ops $js $outer)
      (case $decl
-       (((dsort $name $info) (dsort (scheme:sort-name $ks $name) none))
+       (((dsort $name $info) (dsort (scheme:sort-name $ks $name)
+         (case $info (((some $carrier) (some $carrier)) (inductive inductive) ($_ none)))))
         ((dterm (grule $name $category $params (scheme $vars $result) $mode))
          (scheme:constructor $sig $name $category $params $vars $result $mode))
+        ((dterm (grule $name $category $params (indexed $names $types $result) $mode))
+         (let* (($fields (scheme:stored-domains (scheme:port-codes $ks $types)))
+                ($out (gslt:pattern-sort (scheme:code $ks LNil (gslt:indexed-type $result)))))
+           (dterm (grule $name (scheme:sort-name $ks $category) (gslt:indexed-params $names $fields)
+                    (indexed $names $fields $out) $mode))))
         ((dterm (grule $name $category $params none $mode))
          (let $types (scheme:codes $ks LNil (gslt:argument-types $params))
            (case (gslt:bad-in ($types (scheme:family $ks $category LNil)))
@@ -419,6 +467,8 @@
          (scheme:ports $kind $ks $j $vars $ts $inputs $obs))
         ((djudgment $j (PortTelescope LNil $ts) $inputs $obs)
          (djudgment $j (PortTelescope LNil (gslt:indexed-types (scheme:codes $ks LNil $ts))) $inputs $obs))
+        ((djudgment $j (PortTelescope $names $ts) $inputs $obs)
+         (djudgment $j (PortTelescope $names (scheme:port-codes $ks $ts)) $inputs $obs))
         ((dinference $name (scheme $vars $ts) $ps $goal) (scheme:inference $sig $name $vars $ts $ps $goal))
         ((dinference $name $ts $ps $goal) (scheme:inference $sig $name LNil $ts $ps $goal))
         ((drewrite (rewrite $label $types $ps $src $dst (parameters $vars)))
@@ -455,16 +505,219 @@
        (empty)))
 ; A sort code belongs to its source declaration. A later constructor
 ; can take its display name without changing the address of that code.
-(= (scheme:kind-ops $kind LNil LNil) LNil)
-(= (scheme:kind-ops $kind (LCons ($sort (Kind $name $arity)) $rest) $source)
-   (let ($site $tail) (case $source
-          (((LCons (item $origin $label (dsort $sort $info)) $more) ($origin $more))
-           (LNil ((builtin $sort) LNil))))
-     (LCons (item (origin sorts term $site) (lbl term $name)
-                   (dterm (grule $name $kind (scheme:fields $kind $arity) none bare)))
-            (scheme:kind-ops $kind $rest $tail))))
+(= (scheme:kind-ops $kind LNil LNil $items) LNil)
+(= (scheme:kind-ops $kind (LCons ($sort (Kind $name $arity)) $rest) $source $items)
+   (let ($site $role $tail) (case $source
+          (((LCons (item $origin $label (dsort $sort $info)) $more) ($origin $info $more))
+           (LNil ((builtin $sort) none LNil))))
+     ; A family with object indices keeps its actual telescope.
+     ; Keep authored parameters for interpretation templates. Only built-in
+     ; forms need generated names for their positional arguments.
+     (let $rule (case (if (== $role inductive) (gslt:declared-family $sort $site $items) none)
+                  (((some $_ $params $ns $ts)
+                    (grule $name $kind $params (indexed $ns $ts $kind) bare))
+                   (none
+                     (let $params (case $role
+                            (((parameters $names) (gslt:indexed-params $names (gslt:replicate $arity $kind LNil)))
+                             ($_ (scheme:fields $kind $arity))))
+                       (grule $name $kind $params none bare)))))
+       (LCons (item (origin sorts term $site) (lbl term $name) (dterm $rule))
+              (scheme:kind-ops $kind $rest $tail $items)))))
 
+; A family application in a type position is an application of the
+; original declaration. Use the same argument constraints as at a term
+; occurrence. The next field can use exactly the preceding binders.
+(= (scheme:family-heads LNil) LNil)
+(= (scheme:family-heads (LCons (dsort $name $info) $rest))
+   (let $tail (scheme:family-heads $rest)
+     (if (== $info inductive) (LCons $name $tail) $tail)))
+
+(= (scheme:universes $ks $ops LNil) (LCons (scheme:family $ks "Type" LNil) LNil))
+(= (scheme:universes $ks $ops (LCons $head $rest))
+   (case (gslt:rule-of $head $ops)
+     (((some (grule $_ $_ $_ (indexed $_ $_ $out) $_))
+       (LCons (scheme:code $ks LNil (gslt:indexed-type $out)) (scheme:universes $ks $ops $rest)))
+      ($_ (gslt:bad "an inductive family needs its own head" $head)))))
+
+(= (scheme:sort-application $sig $levels $free $bound $sort)
+   (let (Typed $type $term $checks) (scheme:term $sig $free $bound root $sort)
+     (case (scheme:checked ($type $term) $checks)
+       (((Ok ($result $_))
+         (if (gslt:member $result $levels) ok (gslt:bad "expected a type" ($sort $result))))
+        ($bad $bad)))))
+
+(= (scheme:sort-domains $env $free $bound LNil) ok)
+(= (scheme:sort-domains $env $free $bound (LCons $a $more))
+   (case (scheme:domain $env $free $bound $a)
+     ((ok (scheme:sort-domains $env $free $bound $more)) ($bad $bad))))
+
+; A parameter of a sort constructor stands for a sort. An index of
+; a dependent family stands for a term of its instantiated domain.
+(= (scheme:applied-domain (Domains $sig $ks $heads $levels) $free $bound $f $args)
+   (let* (($env (Domains $sig $ks $heads $levels))
+          ($head (case $f
+                   ((HashBag (some (Kind $f 1))) (HashSet (some (Kind $f 1)))
+                    (Vec (some (Kind $f 1))) (Multi (some (Kind $f 1)))
+                    (Arrow (some (Kind $f 2)))
+                    ($_ (if (gslt:member $f $heads) none (gslt:lookup-type $ks $f)))))))
+     (case $head
+       (((some (Kind $_ $arity))
+         (if (== (gslt:length $args) $arity) (scheme:sort-domains $env $free $bound $args)
+             (gslt:bad "wrong number of sort arguments" $f)))
+        (none (scheme:sort-application $sig $levels $free $bound (apply $f $args)))))))
+
+(= (scheme:domain (Domains $sig $ks $heads $levels) $free $bound $sort)
+   (let $env (Domains $sig $ks $heads $levels)
+     (case $sort
+       (((sort-arrow $a $b) (scheme:product $env $free $bound $a $b False))
+        ((sort-pi $_ $a $b) (scheme:product $env $free $bound $a $b True))
+        ((apply $f $args) (scheme:applied-domain $env $free $bound $f $args))
+        ((fvar $_) (scheme:sort-application $sig $levels $free $bound $sort))
+        ((bvar $_) (scheme:sort-application $sig $levels $free $bound $sort))
+        ($name
+         (if (gslt:member $name $heads)
+             (scheme:sort-application $sig $levels $free $bound (apply $name LNil))
+             (case (scheme:family $ks $name LNil)
+               (((apply $_ $_) ok) ($bad $bad)))))))))
+
+(= (scheme:product (Domains $sig $ks $heads $levels) $free $bound $a $b $dependent)
+   (let $env (Domains $sig $ks $heads $levels)
+     (case (scheme:domain $env $free $bound $a)
+       ((ok (scheme:domain $env $free
+              (if $dependent (LCons (scheme:code $ks LNil (gslt:indexed-type $a)) $bound) $bound) $b))
+        ($bad $bad)))))
+
+(= (scheme:profile $env $free LNil LNil $result)
+   (scheme:domain $env $free LNil $result))
+(= (scheme:profile (Domains $sig $ks $heads $levels) $free (LCons $x $xs) (LCons $t $ts) $result)
+   (let $env (Domains $sig $ks $heads $levels)
+     (case (scheme:domain $env $free LNil $t)
+       ((ok (scheme:profile $env (LCons ($x (scheme:code $ks LNil (gslt:indexed-type $t))) $free)
+                $xs $ts $result))
+        ($bad $bad)))))
+
+; Check every binder at its declaration. In particular an unused
+; judgment still has a telescope, and only earlier indices are in scope.
+(= (scheme:field $env $vars $free $bound $t)
+   (case $t
+     (((tbase $x) (if (gslt:member $x $vars) ok (scheme:domain $env $free $bound $x)))
+      ((tarrow $a $b) (scheme:fields-ok $env $vars $free $bound (LCons $a (LCons $b LNil))))
+      ((tcoll $_ $a) (scheme:field $env $vars $free $bound $a))
+      ((tmulti $a) (scheme:field $env $vars $free $bound $a))
+      ((tpi $_ $a $b)
+       (let (Domains $_ $ks $_ $_) $env
+         (case (scheme:field $env $vars $free $bound $a)
+           ((ok (scheme:field $env $vars $free (LCons (scheme:code $ks LNil $a) $bound) $b))
+            ($bad $bad)))))
+      ((tfamily $f $args)
+       (let (Domains $_ $_ $heads $_) $env
+         (if (gslt:member $f $heads) (gslt:bad "an indexed family needs term arguments" $f)
+             (scheme:fields-ok $env $vars $free $bound $args)))))))
+(= (scheme:fields-ok $env $vars $free $bound LNil) ok)
+(= (scheme:fields-ok $env $vars $free $bound (LCons $t $more))
+   (case (scheme:field $env $vars $free $bound $t)
+     ((ok (scheme:fields-ok $env $vars $free $bound $more)) ($bad $bad))))
+
+(= (scheme:context-ok $env $vars $free LNil) ok)
+(= (scheme:context-ok (Domains $sig $ks $heads $levels) $vars $free (LCons ($x $t) $rest))
+   (let $env (Domains $sig $ks $heads $levels)
+     (case (scheme:field $env $vars $free LNil $t)
+       ((ok (scheme:context-ok $env $vars (LCons ($x (scheme:code $ks LNil $t)) $free) $rest))
+        ($bad $bad)))))
+
+(= (scheme:declaration-domains $env $d)
+   (let $vars (scheme:binders $d)
+     (case $d
+       (((dterm (grule $_ $_ $_ (indexed $xs $ts $out) $_))
+         (scheme:profile $env LNil $xs $ts $out))
+        ((dterm (grule $_ $result $ps $info $_))
+         (let $out (case $info (((scheme $_ $t) $t) ($_ (tbase $result))))
+           (scheme:fields-ok $env $vars LNil LNil (LCons $out (gslt:argument-types $ps)))))
+        ((djudgment $_ (PortTelescope LNil $ts) $_ $_) (scheme:fields-ok $env LNil LNil LNil $ts))
+        ((djudgment $_ (PortTelescope $xs $ts) $_ $_)
+         (scheme:context-ok $env LNil LNil (gslt:telescope-context $xs $ts)))
+        ((djudgment $_ (scheme $_ $ts) $_ $_) (scheme:fields-ok $env $vars LNil LNil $ts))
+        ((dinference $_ (scheme $_ $ctx) $_ $_) (scheme:context-ok $env $vars LNil $ctx))
+        ((dinference $_ $ctx $_ $_) (scheme:context-ok $env LNil LNil $ctx))
+        ((dequation (equation $_ $ctx $_ $_ $_ $_)) (scheme:context-ok $env $vars LNil $ctx))
+        ((drewrite (rewrite $_ $ctx $_ $_ $_ $_)) (scheme:context-ok $env $vars LNil $ctx))
+        ($_ ok)))))
+
+(= (scheme:profiles $env LNil) ok)
+(= (scheme:profiles $env (LCons (item $_ $label $d) $rest))
+   (case (scheme:declaration-domains $env $d)
+     ((ok (scheme:profiles $env $rest))
+      ((gslt:bad $reason $detail) (gslt:bad $reason ($label $detail))))))
+
+(= (scheme:admit-indexed (Signature $kind $ks $ops $js $caller) $heads $items)
+   (let $levels (scheme:universes $ks $ops $heads)
+     (case (gslt:bad-in $levels)
+       ((none (scheme:profiles (Domains (Signature $kind $ks $ops $js $caller) $ks $heads $levels) $items))
+        ((some $bad) $bad)))))
+
+; A constructor introduces its result category. References in the
+; fields can come before that constructor. Language parameters are
+; local to their declaration and never introduce global categories.
+(= (scheme:result-categories LNil) LNil)
+(= (scheme:result-categories (LCons (grule $_ $category $_ $tag $_) $rest))
+   (let $tail (scheme:result-categories $rest)
+     (case $tag
+       ((none (LCons $category $tail))
+        ((scheme $vars (tbase $name))
+         (if (gslt:member $name $vars) $tail (LCons $name $tail)))
+        ($_ $tail)))))
+(= (scheme:tokens LNil) LNil)
+(= (scheme:tokens (LCons $item $rest))
+   (let $tail (scheme:tokens $rest)
+     (case $item (((lexToken $name $_) (LCons $name $tail)) ($_ $tail)))))
+(= (scheme:builtins)
+   (gslt:tuple-list ("Ident" "Integer" "Double" "String" "Char")))
+(= (scheme:referenced-sorts LNil) LNil)
+(= (scheme:referenced-sorts (LCons (grule $_ $_ $params $tag $_) $rest))
+   (let $tail (scheme:referenced-sorts $rest)
+     (case $tag
+       ((none (gslt:append (gslt:params-sorts $params) $tail))
+        ((scheme $vars $result)
+           (let $used (gslt:append (gslt:params-sorts $params) (gslt:base-sorts $result))
+             (gslt:append (gslt:undeclared $used $vars) $tail)))
+        ($_ $tail)))))
+(= (scheme:implicit-sorts $tokens LNil) LNil)
+(= (scheme:implicit-sorts $tokens (LCons $name $rest))
+   (LCons (gslt:new-item implicit sort $name (dsort $name (if (gslt:member $name $tokens) (some "raw") none)))
+          (scheme:implicit-sorts $tokens $rest)))
+(= (scheme:complete-vocabulary $items)
+   (let* (($known (gslt:sort-names (gslt:items-of-kind sort $items)))
+          ($grammar (gslt:lexical-rules (gslt:items-of-kind grammar $items)))
+          ($tokens (scheme:tokens $grammar))
+          ($raw (gslt:term-rules (gslt:items-of-kind term $items)))
+          ($terms (if (== $grammar LNil) $raw (gslt:coerce-rules $grammar $raw)))
+          ($results (gslt:dedup (gslt:undeclared (scheme:result-categories $terms) $known)))
+          ($builtins (gslt:append $tokens (scheme:builtins)))
+          ($added (gslt:dedup-append $results (gslt:undeclared $tokens $known)))
+          ($missing (gslt:dedup (gslt:undeclared (scheme:referenced-sorts $terms) (gslt:append $known $added)))))
+     (case (gslt:undeclared $missing $builtins)
+       ((LNil (Ok (gslt:append $items (scheme:implicit-sorts $builtins (gslt:append $added $missing)))))
+        ; A parameter can bind a name only in its own declaration.
+        ; Add just the implicit tokens here. The scheme reader checks
+        ; the binders before resolving the remaining names at their uses.
+        ((LCons $sort $rest)
+         (if (scheme:active $items)
+             (let $tokens-only (gslt:undeclared $missing (LCons $sort $rest))
+               (Ok (gslt:append $items (scheme:implicit-sorts $builtins (gslt:append $added $tokens-only)))))
+             (gslt:bad "undeclared constructor argument sort" $sort)))))))
 (= (scheme:elaborate (gvalue $items $exports $origins $collections $bare))
+   (case (scheme:complete-vocabulary $items)
+     (((Ok $all) (scheme:elaborate-families (gvalue $all $exports $origins $collections $bare)))
+      ($bad $bad))))
+
+(= (scheme:elaborate-families (gvalue $items $exports $origins $collections $bare))
+   (let* (($value (gvalue $items $exports $origins $collections $bare))
+          ($heads (scheme:family-heads (gslt:declaration-bodies (gslt:declarations-of-kind sort $items)))))
+     (if (== $heads LNil) (scheme:elaborate-sorts $value)
+         (case (scheme:admit-indexed (scheme:signature $items) $heads $items)
+           ((ok (scheme:elaborate-sorts $value)) ($bad $bad))))))
+
+(= (scheme:elaborate-sorts (gvalue $items $exports $origins $collections $bare))
    (if (scheme:active $items)
        (let* (($signature (scheme:signature $items))
               ((Signature $kind $kinds $ops $js $outer) $signature))
@@ -477,9 +730,9 @@
                            ((Arrow (Kind Arrow 2)) (Multi (Kind Multi 1))
                             (HashBag (Kind HashBag 1)) (HashSet (Kind HashSet 1)) (Vec (Kind Vec 1)))))
                         ($codes (scheme:kind-ops $kind (gslt:append $kinds $builtins)
-                                 (gslt:declarations-of-kind sort $items)))
+                                 (gslt:declarations-of-kind sort $items) $typed))
                         ($all (LCons (item (origin sorts sort universe) (lbl sort $kind) (dsort $kind none))
                                      (gslt:append $codes $typed))))
-                   (Ok (gvalue $all $exports $origins $collections $bare))))
+                   (Ok (gvalue $all $exports $origins $collections $bare) (some $signature))))
                 ($bad $bad)))))))
-       (Ok (gvalue $items $exports $origins $collections $bare))))
+       (Ok (gvalue $items $exports $origins $collections $bare) none)))

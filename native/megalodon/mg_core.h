@@ -457,6 +457,7 @@ typedef struct {
 } MgAssociation;
 
 #include "../rule_module/rc_kernel_mode.h"
+#include "../../src/proof_program.h"
 
 typedef enum {
     MG_KERNEL_COMPILED = RC_KERNEL_COMPILED,
@@ -576,6 +577,8 @@ struct MgTheory {
      * Initialized when the theory is made from the entry kernel.mg of checked
      * execution (reference, fast, checked; src/checked.h). */
     MgKernelMode kernel_mode;
+    const CettaProofProgram *procedure, *peer;
+    bool compare_proofs, disagreement;
     MgCkState *ck;
     MgBkState *bk;
     MgPkState *pk;
@@ -597,6 +600,8 @@ typedef struct {
     MgEnv env;
     MgBudget *budget;
     MgFootprint *footprint;   /* optional */
+    const CettaProofProgram *procedure;
+    MgFootprint *citations;
     uint32_t depth;           /* recursion guard */
     uint32_t depth_limit;
     MgStatus status;          /* first non-OK outcome */

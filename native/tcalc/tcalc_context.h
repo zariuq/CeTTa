@@ -74,7 +74,8 @@ static inline uint64_t tc_split_rank(uint64_t *rank) {
     return first;
 }
 
-TcDecision tc_diagonal_input(TcTerms *terms, TcTerm input, uint32_t locals, const TcTerm *values,
+TcDecision tc_diagonal_input(TcTerms *terms, TcTerm input, TcKind kind, uint32_t locals,
+                             const TcTerm *values,
                              uint64_t rank, TcTerm *result, uint64_t *remaining);
 
 /* Search the root and parts licensed by the program's structural permissions.
@@ -95,6 +96,8 @@ typedef struct {
     bool formed;
     TcTerm instance;  /* contracted right side before collection normalization */
     uint32_t spelling;
+    TcTerm written; /* target before enclosing collections are normalized */
+    TcTerm representative; /* source spelling for a hidden collection frame */
 } TcContextMove;
 
 /* A caller with ordered premise witnesses can select a root contraction.
@@ -108,7 +111,6 @@ typedef struct {
     size_t places_count, places_capacity;
     bool witness;
     TcTerm choices;  /* optional address inside the matched collection */
-    bool compared;   /* both endpoints of this equation were checked */
     TcDecision status;
     TcContextMove move[];
 } TcContextMoves;
@@ -134,6 +136,7 @@ TcContextMoves *tc_labeled_moves_in(TcTerms *terms, const ProgramView *program,
                                     const TcInterpretation *how, TcTerm subject, TcTerm sort,
                                     bool equational, TcPlaces places, bool witness, TcPremiseTable *table,
                                     TcOpenScope scope, uint64_t *remaining);
+bool tc_typed_rewrites(const ProgramView *program);
 bool tc_passive_atom(const TcTerms *terms, const ProgramView *program, TcTerm term);
 TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
                                const TcInterpretation *how, TcTerm subject, uint64_t *remaining,
@@ -155,6 +158,8 @@ TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, cons
 TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, uint64_t *remaining);
 void tc_proof_cursor_free(TcProofCursor *cursor);
 TcTerm tc_close_proof_claim(TcTerms *terms, TcGoal goal, TcOpenScope scope, TcTerm witness);
+TcDecision tc_form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal,
+                         TcOpenScope scope, uint64_t *remaining);
 bool tc_decode_proof_goal(const TcTerms *terms, TcTerm proof, TcGoal *goal);
 TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                 TcTerm claim, uint64_t *remaining, TcTerm *reading, bool shared);

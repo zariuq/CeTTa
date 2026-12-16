@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_core.h"
+#include "mg_program.h"
 #include "mg_compiled_kernel.h"
 #include "mg_binder_kernel.h"
 #include "mg_paper_kernel.h"
@@ -113,6 +114,7 @@ void mg_check_init(MgCheck *c, MgEnv env, MgBudget *budget,
                    MgFootprint *footprint) {
     memset(c, 0, sizeof(*c));
     c->env = env;
+    c->procedure = env.theory ? env.theory->procedure : NULL;
     c->budget = budget;
     c->footprint = footprint;
     c->depth_limit = mg_thread_depth_limit();
@@ -927,6 +929,8 @@ const MgDecl *mg_env_lookup_quiet(MgEnv env, uint32_t name, MgNamespace ns) {
 }
 
 const MgDecl *mg_env_lookup(MgCheck *c, uint32_t name, MgNamespace ns) {
+    if (ns == MG_NS_KNOWN && c->citations && !mg_footprint_add(c->citations, name, ns))
+        mg_fail(c, MG_NOMEM, "theorem citations");
     if (c->footprint && !mg_footprint_add(c->footprint, name, ns))
         mg_fail(c, MG_NOMEM, "footprint");
     return mg_env_lookup_quiet(c->env, name, ns);
@@ -1040,6 +1044,8 @@ typedef struct {
     OpMemo memo;
 } InferRun;
 
+#include "mg_infer.inc"
+
 static MgTp *infer_rec(InferRun *run, uint32_t depth, MgTpList *terms, MgTm *m) {
     MgCheck *c = run->c;
     if (!m)
@@ -1052,14 +1058,19 @@ static MgTp *infer_rec(InferRun *run, uint32_t depth, MgTpList *terms, MgTm *m) 
         if (hit)
             return hit;
     }
-    MgTp *hit = cache_get(c, OP_INFER, m, key_terms, depth, 0, true);
+    int32_t engine = c->procedure ? (int32_t)c->procedure->engine : 0;
+    MgTp *hit = cache_get(c, OP_INFER, m, key_terms, depth, engine, true);
     if (hit)
         return hit;
     if (!mg_enter(c))
         return NULL;
     MgStore *s = ST(c);
     MgTp *r = NULL;
-    switch (m->tag) {
+    if (c->procedure && m->tag && m->tag <= MG_TM_TALL) {
+        TypeQuestion goal = {run, m, NULL};
+        r = type_answer(&goal, depth, terms, c->procedure->answers[MI_TM+m->tag-1]);
+        if (!r && c->status == MG_OK) mg_oom(c);
+    } else switch (m->tag) {
     case MG_TM_DB:
         r = tplist_nth(terms, m->n);
         if (!r)
@@ -1178,7 +1189,7 @@ static MgTp *infer_rec(InferRun *run, uint32_t depth, MgTpList *terms, MgTm *m) 
     }
     mg_leave(c);
     if (r) {
-        cache_put(c, OP_INFER, m, key_terms, depth, 0, r);
+        cache_put(c, OP_INFER, m, key_terms, depth, engine, r);
         if (memo)
             opmemo_put(&run->memo, m, depth, key_terms, r);
     }

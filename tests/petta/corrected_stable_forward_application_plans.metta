@@ -1,7 +1,8 @@
 ; Settled application/revision probe derived from corrected stable forward_application_plans.
-; Installed bodies, rather than provisional source signatures, decide arity.
+; An equation's head fixes its arity: a partial its body returns is the call's
+; value, and applying it is an application of its own.
 (= (fap-pair $x $y) (pair $x $y))
-(= (fap-full) (fap-forward 1 2))
+(= (fap-full) ((fap-forward 1) 2))
 (= (fap-forward $x) (fap-pair $x))
 !(test (fap-full) (pair 1 2))
 
@@ -18,8 +19,8 @@
 (= (fap-not-yet $x) (fap-add $x))
 !(test ((fap-pending 40) 2) 42)
 
-; Expansion propagates through more than one forward alias.
-(= (fap-chain-user) (fap-first 40 2))
+; A returned partial flows through more than one forward alias.
+(= (fap-chain-user) ((fap-first 40) 2))
 (= (fap-first $x) (fap-second $x))
 (= (fap-second $x) (fap-base $x))
 (= (fap-base $x $y) (+ $x $y))
@@ -47,7 +48,7 @@
 (= (fap-inflight-target $x) (fap-add $x))
 
 ; Saturated delegation follows only the called source arity, not a shorter
-; overload of the same name. This also terminates cyclic arity inquiries.
+; overload of the same name; surplus arguments are an over-application.
 (= (fap-delegate $x $options) done)
 (= (fap-delegate $x) (fap-delegate $x ()))
 !(test (fap-delegate 1) done)

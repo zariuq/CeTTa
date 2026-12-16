@@ -1,9 +1,17 @@
+#define _POSIX_C_SOURCE 200809L
 #include "tcalc_formation.h"
+#include "../../src/utf8.h"
 
 #include "tcalc_binder.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
+#include "tcalc_lists.generated.h"
+#include "tcalc_term_memo.h"
 
+#include <locale.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -41,10 +49,82 @@ TcTerm tc_free_name(const TcTerms *terms, TcTerm value) {
     return free_sort(terms, value, head) ? tc_item(terms, value, 1) : 0;
 }
 
+/* A question's free atoms are typed constants of its local signature.
+ * The proof and search suggestions are never a source of constants.
+ * Visit shared subterms once and keep each sort with its name. Only
+ * enumeration requests literal hints. A hint never extends a scope. */
+TcDecision tc_question_atoms(TcTerms *terms, const ProgramView *program, unsigned literals,
+                             TcTerm *values, uint64_t *remaining) {
+    TcTerm *stack = NULL, *items = NULL;
+    size_t size = 0, cap = 0, count = 0, available = 0;
+    TcTermMemo seen = {0};
+    TcDecision status = TC_DECIDED_NO_MEMORY;
+    const TcTerm roots[] = {program->proof_assumptions, program->question_output, program->question_input};
+    *values = 0;
+    /* A declaration may itself mention a literal name. Keep the
+     * declaration's sort with it, just as for a name in the question. */
+    for (size_t i = 0; i < program->terms; ++i) {
+        if (!*remaining) { status = TC_DECIDED_INTERRUPTED; goto done; }
+        --*remaining;
+        TcTerm p = program->term[i];
+        if (p && (literals || tc_kind(terms, p) == TC_EXPRESSION) &&
+            !tc_push_u32(realloc, &stack, &size, &cap, p)) goto done;
+    }
+    for (size_t i = 0; i < program->relations; ++i)
+        if (!tc_push_u32(realloc, &stack, &size, &cap, program->relation[i])) goto done;
+    for (size_t i = 0; i < sizeof roots / sizeof *roots; ++i)
+        if (roots[i] && !tc_push_u32(realloc, &stack, &size, &cap, roots[i])) goto done;
+    while (size) {
+        if (!*remaining) { status = TC_DECIDED_INTERRUPTED; goto done; }
+        --*remaining;
+        TcTerm term = stack[--size];
+        if (tc_memo_get(&seen, term)) continue;
+        tc_memo_put(&seen, term, term);
+        if (!tc_memo_get(&seen, term)) goto done;
+        if (tc_kind(terms, term) != TC_EXPRESSION) {
+            if ((literals & (1u << tc_literal_class(terms, term))) &&
+                !tc_push_u32(realloc, &items, &count, &available, term)) goto done;
+            continue;
+        }
+        /* A sort annotation is not a literal suggestion. */
+        if (literals && tc_form_head(terms, term, "inhabited") && tc_length(terms, term) == 2) continue;
+        if (tc_free_name(terms, term)) {
+            TcDecision closed = tc_locally_closed(terms, term);
+            if (closed == TC_DECIDED_NO_MEMORY) goto done;
+            if (closed == TC_DECIDED_ADMITTED &&
+                !tc_push_u32(realloc, &items, &count, &available, term)) goto done;
+            continue;
+        }
+        for (uint32_t j = tc_length(terms, term); j; --j) {
+            TcTerm child = tc_item(terms, term, j - 1);
+            if (((literals && j > 1) || tc_kind(terms, child) == TC_EXPRESSION) &&
+                !tc_push_u32(realloc, &stack, &size, &cap, child)) goto done;
+        }
+    }
+    if (count && (count > UINT32_MAX || !(*values = tc_expression(terms, items, (uint32_t)count)))) goto done;
+    status = TC_DECIDED_ADMITTED;
+done:
+    free(stack);
+    free(items);
+    free(seen.slots);
+    return status;
+}
+
 const TcConstructor *tc_constructor(const ProgramView *program, TcTerm head) {
     for (size_t i = 0; i < program->constructors; ++i)
         if (program->constructor[i].head == head) return &program->constructor[i];
     return NULL;
+}
+
+/* Sort schemes declare the native Arrow constructor at their own
+ * universe. Use its declaration, since the universe name can be fresh. */
+TcTerm tc_sort_universe(TcTerms *terms, const ProgramView *program) {
+    TcTerm arrow = tc_symbol(terms, "Arrow", 5);
+    const TcConstructor *op = arrow ? tc_constructor(program, arrow) : NULL;
+    if (!op || op->dependent) return 0;
+    const TcContextPort *a = tc_port(program, arrow, 0, true);
+    const TcContextPort *b = tc_port(program, arrow, 1, true);
+    return a && b && a->sort == op->type && b->sort == op->type ? op->type : 0;
 }
 
 /* A nullary type constructor has the same spelling as a sort name. */
@@ -55,6 +135,23 @@ TcTerm tc_sort_value(const TcTerms *terms, TcTerm value) {
         if (kind == TC_SYMBOL || kind == TC_STRING) return head;
     }
     return value;
+}
+
+/* Instantiating a collection domain with a nullary sort constructor
+ * can leave its term spelling inside the domain. Only the element
+ * position is another sort. Indices of user families remain terms. */
+static bool same_sort(const TcTerms *terms, TcTerm left, TcTerm right) {
+    while (left != right) {
+        left = tc_sort_value(terms, left);
+        right = tc_sort_value(terms, right);
+        if (left == right) return true;
+        if (arity(terms, left) != 2 || arity(terms, right) != 2 ||
+            tc_item(terms, left, 0) != tc_item(terms, right, 0) ||
+            !tc_builtin_collection_kind(terms, left)) return false;
+        left = tc_item(terms, left, 1);
+        right = tc_item(terms, right, 1);
+    }
+    return true;
 }
 
 bool tc_telescope_field(const TcTerms *terms, TcTerm telescope, TcTerm *domain, TcTerm *abstraction) {
@@ -113,6 +210,191 @@ static TcTerm opened_sort(const TcSortEntry *opened, size_t count, TcTerm value)
     return 0;
 }
 
+/* (dfa START (ACCEPT (LOW HIGH TARGET) ...) ...) uses zero-based
+ * states and disjoint closed intervals of Unicode scalar codes. Check
+ * the complete table before any query can borrow it. */
+static bool natural_below(const TcTerms *terms, TcTerm value, uint32_t limit) {
+    return tc_kind(terms, value) == TC_INTEGER && (uint64_t)tc_value(terms, value) < limit;
+}
+
+bool tc_token_table(const TcTerms *terms, TcTerm dfa) {
+    uint32_t length = arity(terms, dfa);
+    if (length < 3 || !head_is(terms, dfa, "dfa") ||
+        !natural_below(terms, tc_item(terms, dfa, 1), length - 2)) return false;
+    for (uint32_t i = 2; i < length; ++i) {
+        TcTerm row = tc_item(terms, dfa, i);
+        if (!arity(terms, row) || !natural_below(terms, tc_item(terms, row, 0), 2)) return false;
+        uint32_t next = 0;
+        for (uint32_t j = 1; j < arity(terms, row); ++j) {
+            TcTerm e = tc_item(terms, row, j);
+            if (arity(terms, e) != 3 ||
+                !natural_below(terms, tc_item(terms, e, 0), 0x110000u) ||
+                !natural_below(terms, tc_item(terms, e, 1), 0x110000u) ||
+                !natural_below(terms, tc_item(terms, e, 2), length - 2)) return false;
+            uint32_t lo = (uint32_t)tc_value(terms, tc_item(terms, e, 0));
+            uint32_t hi = (uint32_t)tc_value(terms, tc_item(terms, e, 1));
+            if (lo < next || lo > hi) return false;
+            next = hi + 1;
+        }
+    }
+    return true;
+}
+
+static bool accepts_token(const TcTerms *terms, TcTerm dfa, TcTerm value) {
+    uint32_t state = (uint32_t)tc_value(terms, tc_item(terms, dfa, 1));
+    size_t length;
+    const uint8_t *bytes = (const uint8_t *)tc_bytes(terms, value, &length);
+    for (size_t pos = 0; pos < length;) {
+        uint32_t scalar, width;
+        if (!cetta_utf8_decode_one(bytes, length, pos, &scalar, &width)) return false;
+        pos += width;
+        TcTerm row = tc_item(terms, dfa, 2 + state);
+        uint32_t lo = 1, hi = tc_length(terms, row);
+        while (lo < hi) {
+            uint32_t j = lo + (hi - lo) / 2;
+            TcTerm edge = tc_item(terms, row, j);
+            if (tc_value(terms, tc_item(terms, edge, 1)) < scalar) lo = j + 1;
+            else hi = j;
+        }
+        if (lo == tc_length(terms, row)) return false;
+        TcTerm edge = tc_item(terms, row, lo);
+        if (scalar < tc_value(terms, tc_item(terms, edge, 0))) return false;
+        state = (uint32_t)tc_value(terms, tc_item(terms, edge, 2));
+    }
+    return tc_value(terms, tc_item(terms, tc_item(terms, dfa, state + 2), 0)) != 0;
+}
+
+/* Each carrier is a family of nullary values. The object sort, like
+ * the arity of an operation, comes from the declaration in this stage. */
+TcLiteralKind tc_literal_kind(const TcTerms *terms, TcTerm row) {
+    if (arity(terms, row) == 3 && head_is(terms, row, "Token")) return TC_LITERAL_TOKEN;
+    if (arity(terms, row) != 2) return TC_LITERAL_NONE;
+    if (head_is(terms, row, "String")) return TC_LITERAL_STRING;
+    if (head_is(terms, row, "Integer")) return TC_LITERAL_INTEGER;
+    if (head_is(terms, row, "Double")) return TC_LITERAL_DOUBLE;
+    if (head_is(terms, row, "Bool")) return TC_LITERAL_BOOL;
+    return TC_LITERAL_NONE;
+}
+
+/* Transform decimal tokens have a dot regardless of the host's numeric
+ * locale. Use the same thread-local convention when reading and when
+ * printing generated values. Leave the caller's locale untouched. */
+static pthread_once_t decimal_once = PTHREAD_ONCE_INIT;
+static locale_t decimal_locale;
+
+static void init_decimal_locale(void) {
+    decimal_locale = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+}
+
+static locale_t enter_decimal_locale(void) {
+    pthread_once(&decimal_once, init_decimal_locale);
+    return decimal_locale ? uselocale(decimal_locale) : (locale_t)0;
+}
+
+bool tc_parse_double(const char *text, size_t length, double *result) {
+    locale_t previous = enter_decimal_locale();
+    if (!previous) return false;
+    char *end;
+    *result = strtod(text, &end);
+    uselocale(previous);
+    return end == text + length && isfinite(*result);
+}
+
+/* Use one round-trippable spelling for a finite binary64 value. Keep
+ * the sign of zero and the distinction from a whole-number token. */
+TcTerm tc_double_literal(TcTerms *terms, double value) {
+    char text[48];
+    locale_t previous = enter_decimal_locale();
+    if (!previous) return 0;
+    int written = snprintf(text, sizeof text, "%.17g", value);
+    uselocale(previous);
+    if (written <= 0 || (size_t)written > sizeof text - 3) return 0;
+    if (!strchr(text, '.')) {
+        char *exponent = strchr(text, 'e');
+        size_t point = exponent ? (size_t)(exponent - text) : (size_t)written;
+        memmove(text + point + 2, text + point, (size_t)written - point);
+        text[point] = '.';
+        text[point + 1] = '0';
+        written += 2;
+    }
+    return tc_symbol(terms, text, (size_t)written);
+}
+
+/* Signed decimal tokens with a decimal point or exponent. Integers
+ * already have separate arbitrary-precision representations. */
+bool tc_decimal_token(const char *s, size_t length) {
+    size_t i = length && s[0] == '-';
+    size_t start = i;
+    while (i < length && s[i] >= '0' && s[i] <= '9') ++i;
+    if (start == i || i == length) return false;
+    if (s[i] == '.') {
+        start = ++i;
+        while (i < length && s[i] >= '0' && s[i] <= '9') ++i;
+        if (i == start) return false;
+    }
+    if (i < length && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < length && (s[i] == '-' || s[i] == '+')) ++i;
+        start = i;
+        while (i < length && s[i] >= '0' && s[i] <= '9') ++i;
+        if (i == start) return false;
+    }
+    return i == length;
+}
+
+TcLiteralKind tc_literal_class(const TcTerms *terms, TcTerm value) {
+    switch (tc_kind(terms, value)) {
+    case TC_STRING: return TC_LITERAL_STRING;
+    case TC_INTEGER:
+    case TC_BIG_INTEGER: return TC_LITERAL_INTEGER;
+    case TC_SYMBOL: {
+        size_t length;
+        const char *s = tc_bytes(terms, value, &length);
+        if ((length == 4 && !memcmp(s, "true", 4)) ||
+            (length == 5 && !memcmp(s, "false", 5))) return TC_LITERAL_BOOL;
+        if (tc_decimal_token(s, length)) return TC_LITERAL_DOUBLE;
+        return TC_LITERAL_NONE;
+    }
+    default: return TC_LITERAL_NONE;
+    }
+}
+
+/* Several sorts can carry the same literals. Checking uses the expected
+ * sort. Synthesis requires a unique answer. */
+static TcTerm literal_at_sort(const TcTerms *terms, const ProgramView *program, TcTerm value, TcTerm expected,
+                              bool unique) {
+    TcTerm signature = program->object_signature, found = 0;
+    if (!signature || tc_length(terms, signature) == 1) return 0;
+    TcLiteralKind kind = tc_literal_class(terms, value);
+    if (!kind) return 0;
+    for (uint32_t i = 1; i < tc_length(terms, signature); ++i) {
+        TcTerm row = tc_item(terms, signature, i);
+        TcTerm sort = tc_item(terms, row, 1);
+        if (expected && expected != sort) continue;
+        TcLiteralKind wanted = tc_literal_kind(terms, row);
+        if (wanted == TC_LITERAL_TOKEN) {
+            if (kind != TC_LITERAL_STRING || !accepts_token(terms, tc_item(terms, row, 2), value)) continue;
+        } else if (wanted != kind) continue;
+        if (!unique) return sort;
+        if (found && found != sort) return 0;
+        found = sort;
+    }
+    return found;
+}
+
+TcTerm tc_literal_sort(const TcTerms *terms, const ProgramView *program, TcTerm value, TcTerm expected) {
+    return literal_at_sort(terms, program, value, expected, true);
+}
+
+/* An external point belonging to a later signature has no frontier
+ * here. In particular there is no coverage proof from an empty list. */
+bool tc_unavailable_point(const TcTerms *terms, const ProgramView *program, TcTerm value) {
+    if (!program->object_signature || !arity(terms, value)) return false;
+    TcTerm head = tc_item(terms, value, 0);
+    return tc_kind(terms, head) == TC_STRING && !tc_constructor(program, head) &&
+        !tc_collection_law(program->collection, program->collections, head);
+}
+
 TcTerm tc_formation_sort(TcTerms *terms, const ProgramView *program, TcTerm value,
                          const TcSortEntry *opened, size_t openings) {
     TcTerm head = arity(terms, value) ? tc_item(terms, value, 0) : 0;
@@ -121,6 +403,10 @@ TcTerm tc_formation_sort(TcTerms *terms, const ProgramView *program, TcTerm valu
     if (arity(terms, head) && tc_builtin_collection_kind(terms, head)) return head;
     TcTerm free = free_sort(terms, value, head);
     if (free) return free;
+    if (!head && program->object_signature && tc_literal_class(terms, value)) {
+        TcTerm literal = tc_literal_sort(terms, program, value, 0);
+        if (literal) return literal;
+    }
     TcTerm opened_type = opened_sort(opened, openings, value);
     if (opened_type) return opened_type;
     const TcConstructor *constructor = tc_constructor(program, head ? head : value);
@@ -206,7 +492,7 @@ TcDecision tc_function_scope(TcTerms *terms, TcBinder **binder, TcTerm type, TcT
 typedef struct {
     TcTerm value, sort, element, binder, head, telescope;
     uint32_t next, length;
-    bool application, reusable;
+    bool application, redex, reusable, covered;
 } Formation;
 
 /* A closed subtree is independent of its position in a proof. Propagate
@@ -249,20 +535,62 @@ static TcDecision record_open_name(const TcTerms *terms, TcInferredScope *scope,
 static bool formed_sort(const TcTerms *terms, Formation *frame, TcTerm found) {
     if (!found) return false;
     if (!frame->sort) frame->sort = found;
-    return tc_sort_value(terms, frame->sort) == tc_sort_value(terms, found);
+    return same_sort(terms, frame->sort, found);
 }
 
 /* A local name denotes its particular opening. A free name denotes an
  * object-language atom, compared by its spelling across symbol kinds. */
-typedef struct { TcTerm local, atom; } Absent;
+typedef struct {
+    TcTerm local, atom;
+    TcTerm parameters, name;
+    bool literal, schematic_name, closed;
+    bool *reduces;
+} Absent;
+
+/* The surrounding proof specifies which Free objects stand for arbitrary
+ * terms. For all other Free objects the ordinary spelling test applies. */
+static TcDecision support_parameter(const TcTerms *terms, TcTerm parameters, TcTerm name,
+                                    uint64_t *remaining) {
+    uint32_t count = tc_length(terms, parameters);
+    for (uint32_t i = 1; i < count; ++i) {
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        --*remaining;
+        if (tc_item(terms, parameters, i) == name) return TC_DECIDED_ADMITTED;
+    }
+    return TC_DECIDED_DECLINED;
+}
+
+/* A premise establishes both that its left operand denotes a name and
+ * that this name is absent from the whole subject. A zero subject asks
+ * only for the first fact. Keep literal and parameter occurrences apart. */
+static TcDecision assumed_fresh(const TcTerms *terms, TcTerm premises, Absent absent, TcTerm subject,
+                                uint64_t *remaining) {
+    uint32_t count = tc_length(terms, premises);
+    for (uint32_t i = 1; i < count; ++i) {
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        --*remaining;
+        TcTerm premise = tc_item(terms, premises, i);
+        if (tc_form_head(terms, premise, absent.literal ? "fresh-literal" : "fresh") &&
+            tc_length(terms, premise) == 4 && tc_item(terms, premise, 2) == absent.name &&
+            (!subject || tc_item(terms, premise, 3) == subject)) return TC_DECIDED_ADMITTED;
+    }
+    return TC_DECIDED_DECLINED;
+}
 
 /* Check the fields as well as the result sort. A binder retains its domain
  * until its body has been checked. An application learns the function's
  * type first, then instantiates its codomain at each checked argument. */
+static TcDecision operand_domain(TcTerms *terms, const ProgramView *program, TcBinder *binder,
+                                 TcTerm spine, TcTerm target, TcTerm *domain);
+
 static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, TcTerm value,
                                     TcTerm sort, TcOpenScope scope, TcInferredScope *infer,
                                     Absent absent, uint64_t *remaining) {
-    if (!sort || !value || !tc_ground(terms, value)) return TC_DECIDED_INTERRUPTED;
+    /* At an applied lambda the state has no declared result head yet.
+     * Its body synthesizes the sort after checking the first argument. */
+    if (!value || !tc_ground(terms, value)) return TC_DECIDED_INTERRUPTED;
+    if (!sort && !(absent.reduces && tc_binder_tag(terms, value) == TC_BINDER_APPLY))
+        return TC_DECIDED_INTERRUPTED;
     size_t capacity = 16, depth = 1;
     Formation *stack = malloc(capacity * sizeof(*stack));
     if (!stack) return TC_DECIDED_NO_MEMORY;
@@ -270,6 +598,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
     TcDecision status = TC_DECIDED_ADMITTED;
     TcBinder *substitute = NULL;
     TcTerm result = 0;
+    TcTerm constants = 0;
     TcTerm *formed = !scope.count && !infer && !absent.local && !absent.atom && program->formed ?
         program->formed->sort : NULL;
     while (depth) {
@@ -290,6 +619,13 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
             frame->length = arity(terms, frame->value);
             frame->head = frame->length ? tc_item(terms, frame->value, 0) : frame->value;
             frame->next = 1;
+            /* A covered subtree still owes formation. Outside such a
+             * subtree every field must independently satisfy freshness. */
+            if (absent.parameters && !frame->covered) {
+                TcDecision known = assumed_fresh(terms, program->proof_assumptions, absent, frame->value, remaining);
+                if (known == TC_DECIDED_INTERRUPTED) { status = known; break; }
+                frame->covered = known == TC_DECIDED_ADMITTED;
+            }
             if (absent.local && absent.local == frame->value) {
                 status = TC_DECIDED_DECLINED;
                 break;
@@ -343,9 +679,47 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                 if (status != TC_DECIDED_ADMITTED) break;
             } else if (binding == TC_BINDER_APPLY) {
                 if (frame->length < 2) { status = TC_DECIDED_DECLINED; break; }
-                frame->application = true;
+                /* A lambda in operator position checks against an arrow.
+                 * Infer its input from the operand in the ambient scope.
+                 * A discarded operand must also have a formation. */
+                TcTerm function = tc_item(terms, frame->value, 1);
+                if (tc_binder_tag(terms, function) == TC_BINDER_APPLY) {
+                    if (!substitute) substitute = tc_binder_new(terms);
+                    TcTerm flat = substitute ? tc_binder_append(substitute, function, frame->value, 2) : 0;
+                    if (!flat) { status = TC_DECIDED_NO_MEMORY; break; }
+                    *frame = (Formation){.value = flat, .sort = frame->sort, .covered = frame->covered};
+                    continue;
+                }
+                if (frame->length > 2 && tc_binder_tag(terms, function) == TC_BINDER_LAMBDA) {
+                    if (tc_length(terms, function) != 2) { status = TC_DECIDED_DECLINED; break; }
+                    frame->redex = true;
+                    frame->next = 2;
+                    if (absent.reduces) *absent.reduces = true;
+                } else frame->application = true;
             } else {
+                if (!frame->length && program->object_signature) {
+                    TcTerm given = frame->sort ? tc_sort_value(terms, frame->sort) : 0;
+                    TcTerm literal = tc_literal_sort(terms, program, frame->value, given);
+                    if (!literal && !given && tc_literal_class(terms, frame->value)) {
+                        status = TC_DECIDED_INTERRUPTED;
+                        break;
+                    }
+                    if (literal) {
+                        frame->sort = literal;
+                        result = finish_field(stack, &depth, formed);
+                        continue;
+                    }
+                }
                 const TcConstructor *constructor = tc_constructor(program, frame->head);
+                if (constructor && !frame->length && tc_kind(terms, frame->head) == TC_STRING) {
+                    TcTerm universe = tc_sort_universe(terms, program);
+                    TcTerm result_sort = constructor->dependent ?
+                        tc_telescope_result(terms, constructor->type) : constructor->type;
+                    if (!universe || result_sort != universe) {
+                        status = TC_DECIDED_DECLINED;
+                        break;
+                    }
+                }
                 if (constructor && constructor->dependent) {
                     if (constructor_fields(terms, frame->value) != constructor->fields) {
                         status = TC_DECIDED_DECLINED;
@@ -354,11 +728,37 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                     frame->telescope = constructor->type;
                 } else {
                     TcTerm known = tc_formation_sort(terms, program, frame->value, scope.name, scope.count);
-                    if (!known) { status = TC_DECIDED_INTERRUPTED; break; }
+                    if (!known) {
+                        /* A closed signature settles undeclared rigid heads.
+                         * An unknown or an ambiguous literal still needs context. */
+                        TcKind k = tc_kind(terms, frame->head);
+                        bool rigid = k == TC_STRING || k == TC_SYMBOL || k == TC_INTEGER || k == TC_BIG_INTEGER;
+                        status = program->object_signature && !constructor && rigid &&
+                            (frame->length || frame->sort) ? TC_DECIDED_DECLINED : TC_DECIDED_INTERRUPTED;
+                        break;
+                    }
                     if (!formed_sort(terms, frame, known)) { status = TC_DECIDED_DECLINED; break; }
                     if (free_sort(terms, frame->value, frame->head)) {
+                        if (absent.closed) {
+                            if (!constants) {
+                                status = tc_question_atoms(terms, program, 0, &constants, remaining);
+                                if (status != TC_DECIDED_ADMITTED) break;
+                            }
+                            uint32_t n = constants ? tc_length(terms, constants) : 0;
+                            while (n && tc_item(terms, constants, n - 1) != frame->value) --n;
+                            if (!n) { status = TC_DECIDED_DECLINED; break; }
+                        }
                         frame->reusable = false;
-                        if (absent.atom) {
+                        if (absent.atom && !frame->covered) {
+                            /* A parameter can acquire the tested atom, and
+                             * a parameter name can acquire this free atom. */
+                            if (absent.schematic_name) { status = TC_DECIDED_DECLINED; break; }
+                            if (absent.parameters) {
+                                TcDecision parameter = support_parameter(terms, absent.parameters,
+                                    tc_item(terms, frame->value, 1), remaining);
+                                if (parameter == TC_DECIDED_INTERRUPTED) { status = parameter; break; }
+                                if (parameter == TC_DECIDED_ADMITTED) { status = TC_DECIDED_DECLINED; break; }
+                            }
                             size_t length, expected;
                             const char *name = tc_bytes(terms, tc_item(terms, frame->value, 1), &length);
                             const char *forbidden = tc_bytes(terms, absent.atom, &expected);
@@ -383,6 +783,17 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                 }
             }
         }
+        if (frame->redex && frame->next == 3) {
+            TcTerm function = tc_item(terms, frame->value, 1);
+            TcTerm operand = tc_item(terms, frame->value, 2);
+            if (!substitute) substitute = tc_binder_new(terms);
+            TcTerm body = substitute ?
+                tc_binder_substitute(substitute, tc_item(terms, function, 1), operand) : 0;
+            if (body) body = tc_binder_append(substitute, body, frame->value, 3);
+            if (!body) { status = TC_DECIDED_NO_MEMORY; break; }
+            *frame = (Formation){.value = body, .sort = frame->sort, .covered = frame->covered};
+            continue;
+        }
         if (frame->application && frame->next == 2) frame->element = result;
         if (frame->next >= frame->length) {
             if ((frame->telescope && !formed_sort(terms, frame, tc_telescope_result(terms, frame->telescope))) ||
@@ -395,17 +806,34 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
         }
         uint32_t item = frame->next++;
         TcTerm child = tc_item(terms, frame->value, item), child_sort = frame->element;
-        if (frame->application) {
+        bool scalar = frame->redex && program->object_signature && tc_literal_class(terms, child);
+        if (frame->redex && (scalar || tc_binder_tag(terms, child) == TC_BINDER_LAMBDA)) {
+            /* An abstraction or overloaded literal can check against
+             * a domain determined by its uses in the function body. */
+            if (!substitute) substitute = tc_binder_new(terms);
+            if (!substitute) { status = TC_DECIDED_NO_MEMORY; break; }
+            status = operand_domain(terms, program, substitute, frame->value, frame->sort, &child_sort);
+            if (status != TC_DECIDED_ADMITTED) break;
+            /* A discarded argument still requires a formation. No
+             * particular typing of the unused value is observable. */
+            if (scalar && !child_sort)
+                child_sort = literal_at_sort(terms, program, child, 0, false);
+        } else if (frame->application) {
             if (item == 1) child_sort = 0;
             else status = tc_function_scope(terms, &substitute, frame->element, child, &child_sort, &frame->element);
             if (status != TC_DECIDED_ADMITTED) break;
         } else if (frame->telescope) {
             status = telescope_apply(terms, &substitute, &frame->telescope, child, &child_sort);
             if (status != TC_DECIDED_ADMITTED) break;
-        } else if (!child_sort) {
+        } else if (!frame->redex && !child_sort) {
             const TcContextPort *field = tc_port(program, frame->head, item - 1, true);
-            if (!field || !field->sort) { status = TC_DECIDED_INTERRUPTED; break; }
-            if (field->body && (tc_variadic_arrow(terms, field->sort)
+            if (!field || !field->sort) {
+                status = !field && program->object_signature && tc_kind(terms, frame->head) == TC_STRING ?
+                    TC_DECIDED_DECLINED : TC_DECIDED_INTERRUPTED;
+                break;
+            }
+            if (field->body && tc_binder_tag(terms, child) != TC_BINDER_APPLY &&
+                (tc_variadic_arrow(terms, field->sort)
                                 ? !tc_form_head(terms, child, "@bind")
                                 : tc_binder_tag(terms, child) != TC_BINDER_LAMBDA)) {
                 status = TC_DECIDED_DECLINED;
@@ -413,6 +841,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
             }
             child_sort = field->sort;
         }
+        bool covered = frame->covered;
         if (depth == capacity) {
             if (capacity > SIZE_MAX / 2 / sizeof(*stack)) { status = TC_DECIDED_NO_MEMORY; break; }
             capacity *= 2;
@@ -420,11 +849,17 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
             if (!grown) { status = TC_DECIDED_NO_MEMORY; break; }
             stack = grown;
         }
-        stack[depth++] = (Formation){.value = child, .sort = child_sort};
+        stack[depth++] = (Formation){.value = child, .sort = child_sort, .covered = covered};
     }
     tc_binder_free(substitute);
     free(stack);
     return status;
+}
+
+TcDecision tc_endpoint_formation(TcTerms *terms, const ProgramView *program, TcTerm value,
+                                  TcTerm sort, TcOpenScope scope, bool *reduces, uint64_t *remaining) {
+    *reduces = false;
+    return inspect_formation(terms, program, value, sort, scope, NULL, (Absent){.reduces = reduces, .closed = program->reading_witness}, remaining);
 }
 
 TcDecision tc_formed_in(TcTerms *terms, const ProgramView *program, TcTerm value,
@@ -432,9 +867,17 @@ TcDecision tc_formed_in(TcTerms *terms, const ProgramView *program, TcTerm value
     return inspect_formation(terms, program, value, sort, scope, NULL, (Absent){0}, remaining);
 }
 
+/* Synthesizing a local parameter cannot introduce a fresh free
+ * constant. Opened binders remain available at their declared sorts. */
+TcDecision tc_inhabitant_formed(TcTerms *terms, const ProgramView *program, TcTerm value,
+                                TcTerm sort, TcOpenScope scope, uint64_t *remaining) {
+    return inspect_formation(terms, program, value, sort, scope, NULL, (Absent){.closed = true}, remaining);
+}
+
 TcDecision tc_infer_formation(TcTerms *terms, const ProgramView *program, TcTerm value,
                               TcTerm sort, TcInferredScope *scope, uint64_t *remaining) {
-    return inspect_formation(terms, program, value, sort, (TcOpenScope){0}, scope, (Absent){0}, remaining);
+    return inspect_formation(terms, program, value, sort, (TcOpenScope){0}, scope,
+                             (Absent){.closed = program->reading_witness}, remaining);
 }
 
 /* A requested proof uses the support of both endpoints. Names supplied by
@@ -458,6 +901,24 @@ TcDecision tc_fresh_in(TcTerms *terms, const ProgramView *program, TcTerm name, 
         if (!absent.atom) return TC_DECIDED_DECLINED;
         TcKind kind = tc_kind(terms, absent.atom);
         if (kind != TC_SYMBOL && kind != TC_STRING) return TC_DECIDED_DECLINED;
+        TcTerm premises = program->proof_assumptions;
+        if (premises && tc_length(terms, premises)) {
+            TcTerm head = tc_item(terms, premises, 0);
+            if (tc_form_head(terms, head, "parameters") && tc_length(terms, head) > 1) {
+                absent.parameters = head;
+                absent.name = name;
+                absent.literal = literal;
+                if (!literal) {
+                    TcDecision parameter = support_parameter(terms, head, absent.atom, remaining);
+                    if (parameter == TC_DECIDED_INTERRUPTED) return parameter;
+                    absent.schematic_name = parameter == TC_DECIDED_ADMITTED;
+                    if (absent.schematic_name) {
+                        TcDecision valid = assumed_fresh(terms, premises, absent, 0, remaining);
+                        if (valid != TC_DECIDED_ADMITTED) return valid;
+                    }
+                }
+            }
+        }
     }
     return inspect_formation(terms, program, value, sort, scope, NULL, absent, remaining);
 }
@@ -518,6 +979,7 @@ typedef struct {
     TcTerms *terms;
     const ProgramView *program;
     TcBinder *binder;
+    TcTerm operand;
     TemplateSort *sort;
     size_t count, capacity;
     TcDecision status;
@@ -534,7 +996,7 @@ static void constrain_sort(TemplateCheck *check, TcTerm variable, uint32_t argum
     if (!sort || check->status != TC_DECIDED_ADMITTED) return;
     TcTerm known = variable_sort(check, variable, arguments, port);
     if (known) {
-        if (tc_sort_value(check->terms, known) != tc_sort_value(check->terms, sort))
+        if (!same_sort(check->terms, known, sort))
             check->status = TC_DECIDED_DECLINED;
         return;
     }
@@ -585,7 +1047,7 @@ static void compare_sorts(TemplateCheck *check, TcTerm left, TcTerm right, const
     if (!left || !right || left == right || check->status != TC_DECIDED_ADMITTED) return;
     left = scope_instance(check, left, scope);
     right = scope_instance(check, right, scope);
-    if (check->status == TC_DECIDED_ADMITTED && tc_sort_value(check->terms, left) != tc_sort_value(check->terms, right))
+    if (check->status == TC_DECIDED_ADMITTED && !same_sort(check->terms, left, right))
         check->status = TC_DECIDED_DECLINED;
 }
 
@@ -654,6 +1116,21 @@ static void check_contextual_application(TemplateCheck *check, TcTerm term, TcTe
     TcTerm variable = tc_item(terms, term, 1);
     uint32_t count = arity(terms, term) - 2;
     if (!count) { check_template(check, variable, sort, scope); return; }
+    /* At a use of the hole in an applied lambda, argument types
+     * constrain the arrow just as the result constrains its range.
+     * Use only sorts independent of any additional local binders. */
+    if (variable == check->operand && sort) {
+        TcTerm type = substitute_scope(check, sort, NULL, 0);
+        for (uint32_t i = count; type && i; --i) {
+            TcTerm input = template_sort(check, tc_item(terms, term, i + 1), scope);
+            input = substitute_scope(check, input, NULL, 0);
+            if (!input) { type = 0; break; }
+            TcTerm parts[] = {tc_symbol(terms, "Arrow", 5), input, type};
+            type = parts[0] ? tc_expression(terms, parts, 3) : 0;
+            if (!type) { check->status = TC_DECIDED_NO_MEMORY; return; }
+        }
+        if (type) constrain_sort(check, variable, 0, 0, type);
+    }
     TcBinderImage small[16];
     TcBinderImage *image = count <= 8 ? small : calloc(count, 2 * sizeof(*image));
     if (!image) { check->status = TC_DECIDED_NO_MEMORY; return; }
@@ -765,6 +1242,21 @@ static void check_template(TemplateCheck *check, TcTerm term, TcTerm sort, const
             check_template(check, child, port ? port->sort : element, scope);
         }
     }
+}
+
+static TcDecision operand_domain(TcTerms *terms, const ProgramView *program, TcBinder *binder,
+                                 TcTerm spine, TcTerm target, TcTerm *domain) {
+    TcTerm variable = tc_local(terms, 0);
+    TcTerm fn = tc_item(terms, spine, 1);
+    TcTerm body = variable ? tc_binder_substitute(binder, tc_item(terms, fn, 1), variable) : 0;
+    body = body ? tc_binder_append(binder, body, spine, 3) : 0;
+    if (!body) return TC_DECIDED_NO_MEMORY;
+    TemplateCheck check = {.terms = terms, .program = program, .operand = variable, .status = TC_DECIDED_ADMITTED};
+    check_template(&check, body, target, NULL);
+    *domain = variable_sort(&check, variable, 0, 0);
+    tc_binder_free(check.binder);
+    free(check.sort);
+    return check.status;
 }
 
 static void check_premise_template(TemplateCheck *check, TcTerm goal, const TemplateScope *scope);

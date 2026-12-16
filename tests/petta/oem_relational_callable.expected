@@ -18,7 +18,7 @@ true
 (Pair "cetta" "cetta!")
 (Pair (JsonBox (JsonNumberV1 "7") (JsonNumberV1 "7")) (JsonBox (JsonNumberV1 "8") (JsonNumberV1 "8")))
 (Pair (Record "cetta" left right "cetta") (Record "MeTTa" right left "MeTTa"))
-()
+((Pair (JsonBox (JsonNumberV1 "7") (JsonNumberV1 "7")) (JsonBox (JsonNumberV1 "8") (JsonNumberV1 "8"))))
 ((JsonBox (JsonNumberV1 "7") (JsonNumberV1 "7")))
 ((Result 9))
 (Accepted Accepted)

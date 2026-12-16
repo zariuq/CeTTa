@@ -196,8 +196,31 @@ static void petta_routes(const char *profile, bool foreign) {
         moves(engine, "foreign predicates consulted",
               "!(callPredicate (Predicate (consult "
               "\"tests/petta/fixtures/late_foreign_continuation.pl\")))");
-        moves(engine, "a foreign predicate asserted",
-              "!(assertzPredicate (Predicate (lc_fact 1)))");
+        /* A fresh Prolog fact changes the live predicate table. Only
+         * after import can changing it affect a planned CeTTa call. */
+        const CettaLibPrologRuntime *pl = engine->session.libraries.lib_prolog;
+        assert(pl);
+        uint64_t before = space_global_program_epoch();
+        uint64_t capability = petta_libpl_capability_revision(pl);
+        uint64_t live = petta_libpl_live_table_revision(pl);
+        setup(engine, "!(assertzPredicate (Predicate (lc_fact 1)))");
+        assert(petta_libpl_live_table_revision(pl) != live);
+        assert(petta_libpl_capability_revision(pl) == capability);
+        assert(space_global_program_epoch() == before);
+        g_stays++;
+
+        moves(engine, "a live predicate imported",
+              "!(import_prolog_function lc_fact)");
+        capability = petta_libpl_capability_revision(pl);
+        live = petta_libpl_live_table_revision(pl);
+        moves(engine, "an imported predicate extended",
+              "!(assertzPredicate (quote (Predicate (lc_fact 2))))");
+        assert(petta_libpl_live_table_revision(pl) != live);
+        assert(petta_libpl_capability_revision(pl) != capability);
+        bool errored;
+        char *answers = run_text(engine, "!(lc_fact)", &errored);
+        assert(!errored && strcmp(answers, "1 2 ") == 0);
+        free(answers);
     }
 
     /* Data only: the clock stays. */

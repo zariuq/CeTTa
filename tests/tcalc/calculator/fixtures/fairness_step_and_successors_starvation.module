@@ -1,0 +1,23 @@
+Module ReproMissedStep {
+  Theory T() {
+    Types { S0; }
+    Terms {
+      "K0_0" . |- "k0" : S0;
+      "K0_1" . |- "k1" : S0;
+      "U0" . x:S0 |- "u0" x : S0;
+      "C0" . xs:HashSet(S0) |- "#{" xs sep(",") "}" : S0;
+    }
+    Judgments { ok(S0); }
+    Inferences { OkBase . |- ok("K0_0"()); }
+    Equations {
+      "EqConst" . |- "K0_0"() = "K0_1"();
+      "EqCondStep" . x:S0 | x ~> "K0_0"() |- "U0"(x) = "K0_0"();
+    }
+    Rewrites {
+      "RwForAll" . xs:HashSet(S0) | forAll(xs, x, ok(x)) |- "U0"("C0"(#{...xs})) ~> "K0_0"();
+      "RwConst" . |- "K0_1"() ~> "K0_0"();
+      "RwBareColl" . r:HashSet(S0) |- #{"K0_1"(), ...r} ~> #{"K0_0"(), ...r};
+    }
+  }
+  theory T()
+}

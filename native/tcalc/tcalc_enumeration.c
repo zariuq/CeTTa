@@ -13,8 +13,12 @@
 #include "tcalc_derivation.h"
 #include "tcalc_collection.h"
 #include "tcalc_scoped.h"
+#include "tcalc_term_memo.h"
 
+#include <float.h>
 #include <stdlib.h>
+#include <string.h>
+#include "../../src/utf8.h"
 
 typedef struct {
     TcTerm head;
@@ -29,15 +33,26 @@ typedef struct {
     uint64_t tuple;
     TcTerm head, value;
     uint32_t arity;
-    enum { CONSTRUCT, INDEX, BLOCK } form;
+    enum { CONSTRUCT, INDEX, BLOCK, LITERAL } form;
 } Slot;
 
+typedef struct {
+    TcTerm dfa, word;
+    uint64_t *ways, before, through;
+    size_t levels, capacity;
+    uint32_t missing;
+} TokenSupply;
+
 struct TcTermSupply {
+    TokenSupply *token;
+    size_t token_count;
     Slot *slot;
     size_t count, capacity;
     Operation *operation;
     size_t operations, slots, next;
     TcTerm block;
+    unsigned literals;
+    TcTermMemo offered;
     bool projected;
 };
 
@@ -45,6 +60,9 @@ void tc_term_supply_free(TcTermSupply *bank) {
     if (!bank) return;
     free(bank->operation);
     free(bank->slot);
+    for (size_t i = 0; i < bank->token_count; ++i) free(bank->token[i].ways);
+    free(bank->token);
+    free(bank->offered.slots);
     free(bank);
 }
 
@@ -79,11 +97,193 @@ static bool operation(TcTermSupply *bank, TcTerm head, uint32_t arity, bool vari
     return true;
 }
 
+/* Enumerate signed integers around zero. Enumerate strings by scalar
+ * count, then lexicographically among strings of the same length.
+ * The external text format represents the nonzero Unicode scalars. */
+static TcTerm text_at(TcTerms *terms, uint64_t rank) {
+    const uint32_t alphabet = 0x110000u - 0x800u - 1u;
+    uint32_t digits[4];
+    size_t count = 0;
+    while (rank) {
+        uint32_t scalar = 1u + (uint32_t)(--rank % alphabet);
+        digits[count++] = scalar >= 0xd800u ? scalar + 0x800u : scalar;
+        rank /= alphabet;
+    }
+    uint8_t bytes[sizeof digits];
+    size_t length = 0;
+    while (count) length += cetta_utf8_encode(digits[--count], bytes + length);
+    return tc_string(terms, (const char *)bytes, length);
+}
+
+static TcTerm literal_at(TcTerms *terms, TcLiteralKind kind, uint64_t rank) {
+    if (kind == TC_LITERAL_STRING) return text_at(terms, rank);
+    if (kind == TC_LITERAL_BOOL) return rank ? tc_symbol(terms, "true", 4) : tc_symbol(terms, "false", 5);
+    int64_t number = (int64_t)(rank / 2);
+    if (rank % 2) number = -1 - number;
+    if (kind == TC_LITERAL_INTEGER) return tc_integer(terms, number);
+    if (kind != TC_LITERAL_DOUBLE) return 0;
+    /* Interleave signs. Start with zero, then visit the exponents
+     * outward from one. Reverse the fraction bits to try halves before
+     * finer subdivisions. Each finite binary64 pattern has one rank. */
+    _Static_assert(sizeof(double) == sizeof(uint64_t) && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
+                   "the Double carrier uses binary64");
+    uint64_t ordinal = rank >> 1;
+    uint64_t fraction = ordinal / 2047, position = ordinal % 2047;
+    uint64_t exponent = !position ? 0 : (position & 1) ? 1023 - position / 2 : 1023 + position / 2;
+    uint64_t bits = ((rank & 1) << 63) | (exponent << 52);
+    for (unsigned i = 52; fraction; fraction >>= 1)
+        bits |= (fraction & 1) << --i;
+    double x;
+    memcpy(&x, &bits, sizeof x);
+    return tc_double_literal(terms, x);
+}
+
+static bool offer(TcTermSupply *bank, TcTerm value) {
+    if (tc_memo_get(&bank->offered, value)) return true;
+    if (!append(bank, (Slot){.form = LITERAL, .value = value})) return false;
+    tc_memo_put(&bank->offered, value, value);
+    return tc_memo_get(&bank->offered, value) != 0;
+}
+
+/* Count words of each exact length by their first transition. This
+ * visits the language in length order, without testing all shorter
+ * strings of the ambient alphabet. The table saturates just above
+ * the largest rank used by extend. */
+static uint32_t scalar_count(uint32_t end) {
+    uint32_t skipped = end < 0xd800u ? 0u : end >= 0xe000u ? 0x800u : end - 0xd800u;
+    return end - skipped - (end != 0);
+}
+
+static uint32_t edge_size(const TcTerms *terms, TcTerm edge) {
+    uint32_t lo = (uint32_t)tc_value(terms, tc_item(terms, edge, 0));
+    uint32_t hi = (uint32_t)tc_value(terms, tc_item(terms, edge, 1));
+    return scalar_count(hi + 1) - scalar_count(lo);
+}
+
+static TcDecision token_word(TcTerms *terms, TokenSupply *s, uint64_t rank, uint64_t *remaining) {
+    TcTerm dfa = s->dfa;
+    uint32_t n = tc_length(terms, dfa) - 2;
+    uint32_t state = (uint32_t)tc_value(terms, tc_item(terms, dfa, 1));
+    const uint64_t limit = (uint64_t)UINT32_MAX + 2;
+    s->word = 0;
+    while (rank >= s->through) {
+        /* After n missing lengths there is no later word. Any longer
+         * accepting path could lose a cycle of length at most n. */
+        if (s->missing >= n) return TC_DECIDED_ADMITTED;
+        if (n > *remaining) { *remaining = 0; return TC_DECIDED_INTERRUPTED; }
+        *remaining -= n;
+        if (s->levels == s->capacity) {
+            if (s->capacity > SIZE_MAX / 2) return TC_DECIDED_NO_MEMORY;
+            size_t cap = s->capacity ? 2 * s->capacity : 2;
+            if (cap > SIZE_MAX / sizeof(*s->ways) / n) return TC_DECIDED_NO_MEMORY;
+            uint64_t *p = realloc(s->ways, cap * n * sizeof(*p));
+            if (!p) return TC_DECIDED_NO_MEMORY;
+            s->ways = p;
+            s->capacity = cap;
+        }
+        uint64_t *counts = s->ways + s->levels * n;
+        for (uint32_t i = 0; i < n; ++i) {
+            TcTerm row = tc_item(terms, dfa, i + 2);
+            if (!s->levels) {
+                counts[i] = (uint64_t)tc_value(terms, tc_item(terms, row, 0));
+                continue;
+            }
+            counts[i] = 0;
+            for (uint32_t j = 1; j < tc_length(terms, row); ++j) {
+                TcTerm edge = tc_item(terms, row, j);
+                uint32_t to = (uint32_t)tc_value(terms, tc_item(terms, edge, 2));
+                counts[i] += edge_size(terms, edge) * (counts - n)[to];
+                if (counts[i] >= limit) { counts[i] = limit; break; }
+            }
+        }
+        ++s->levels;
+        s->missing = counts[state] ? 0 : s->missing + 1;
+        s->before = s->through;
+        s->through += counts[state];
+    }
+    rank -= s->before;
+    size_t length = s->levels - 1;
+    if (length > *remaining) { *remaining = 0; return TC_DECIDED_INTERRUPTED; }
+    *remaining -= length;
+    if (length > UINT32_MAX / 4) return TC_DECIDED_INTERRUPTED;
+    uint8_t *bytes = malloc(4 * length + 1);
+    if (!bytes) return TC_DECIDED_NO_MEMORY;
+    size_t used = 0;
+    while (length) {
+        const uint64_t *suffix = s->ways + --length * n;
+        TcTerm row = tc_item(terms, dfa, state + 2);
+        for (uint32_t j = 1; j < tc_length(terms, row); ++j) {
+            TcTerm edge = tc_item(terms, row, j);
+            uint32_t to = (uint32_t)tc_value(terms, tc_item(terms, edge, 2));
+            uint64_t count = edge_size(terms, edge) * suffix[to];
+            if (rank >= count) { rank -= count; continue; }
+            uint32_t lo = (uint32_t)tc_value(terms, tc_item(terms, edge, 0));
+            uint32_t cp = 1 + scalar_count(lo) + (uint32_t)(rank / suffix[to]);
+            used += cetta_utf8_encode(cp >= 0xd800u ? cp + 0x800u : cp, bytes + used);
+            rank %= suffix[to];
+            state = to;
+            break;
+        }
+    }
+    s->word = tc_string(terms, (const char *)bytes, used);
+    free(bytes);
+    return s->word ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
+}
+
+static TcDecision words(TcTerms *terms, TcTermSupply *bank, uint64_t rank, uint64_t *remaining) {
+    /* An interrupted extension may resume at this rank. Publish only
+     * after all token languages have contributed their candidate. */
+    for (size_t i = 0; i < bank->token_count; ++i) {
+        TcDecision status = token_word(terms, &bank->token[i], rank, remaining);
+        if (status != TC_DECIDED_ADMITTED) return status;
+    }
+    for (size_t i = 0; i < bank->token_count; ++i)
+        if (bank->token[i].word && !offer(bank, bank->token[i].word)) return TC_DECIDED_NO_MEMORY;
+    return TC_DECIDED_ADMITTED;
+}
+
+static bool literals(TcTerms *terms, TcTermSupply *bank, uint64_t rank) {
+    for (TcLiteralKind k = TC_LITERAL_STRING; k <= TC_LITERAL_BOOL; ++k) {
+        if (!(bank->literals & (1u << k)) || (k == TC_LITERAL_BOOL && rank > 1)) continue;
+        if (k == TC_LITERAL_DOUBLE && rank >= (UINT64_C(2047) << 53)) continue;
+        TcTerm value = literal_at(terms, k, rank);
+        if (!value || !offer(bank, value)) return false;
+    }
+    return true;
+}
+
 /* A dependent constructor carries its own telescope. Other constructors
  * have one formation port per field. A rewrite context alone does not
  * add a field to the signature. */
 static TcDecision signature(TcTerms *terms, const ProgramView *program, TcTermSupply *bank,
                              uint64_t *remaining) {
+    TcTerm objects = program->object_signature;
+    for (uint32_t i = 1; objects && i < tc_length(terms, objects); ++i) {
+        TcTerm row = tc_item(terms, objects, i);
+        TcLiteralKind kind = tc_literal_kind(terms, row);
+        if (kind == TC_LITERAL_TOKEN) {
+            if (!bank->token) {
+                bank->token = calloc(tc_length(terms, objects) - 1, sizeof(*bank->token));
+                if (!bank->token) return TC_DECIDED_NO_MEMORY;
+            }
+            bank->token[bank->token_count++].dfa = tc_item(terms, row, 2);
+        } else bank->literals |= 1u << kind;
+    }
+    TcTerm constants;
+    unsigned hints = bank->literals | (bank->token_count ? 1u << TC_LITERAL_STRING : 0u);
+    TcDecision status = tc_question_atoms(terms, program, hints, &constants, remaining);
+    if (status != TC_DECIDED_ADMITTED) return status;
+    for (uint32_t i = 0; constants && i < tc_length(terms, constants); ++i) {
+        TcTerm value = tc_item(terms, constants, i);
+        if (tc_kind(terms, value) != TC_EXPRESSION) {
+            if (!offer(bank, value)) return TC_DECIDED_NO_MEMORY;
+        } else if (!append(bank, (Slot){.value = value, .head = value})) return TC_DECIDED_NO_MEMORY;
+    }
+    status = words(terms, bank, 0, remaining);
+    if (status != TC_DECIDED_ADMITTED) return status;
+    if (bank->literals && !literals(terms, bank, 0)) return TC_DECIDED_NO_MEMORY;
+    size_t frontier = bank->count;
+    TcTerm universe = tc_sort_universe(terms, program);
     for (size_t i = 0; i < program->constructors; ++i) {
         if (!*remaining) return TC_DECIDED_INTERRUPTED;
         --*remaining;
@@ -101,15 +301,33 @@ static TcDecision signature(TcTerms *terms, const ProgramView *program, TcTermSu
         if (arity || variadic) {
             if (!operation(bank, c.head, arity, variadic)) return TC_DECIDED_NO_MEMORY;
         } else {
-            /* The query projection sends a symbol and the application
-             * of that symbol to zero arguments to the same constant.
-             * The native term algebra can still distinguish the two. */
-            if (!append(bank, (Slot){.head = c.head})) return TC_DECIDED_NO_MEMORY;
-            if ((!bank->projected || tc_kind(terms, c.head) != TC_SYMBOL) &&
+            /* A quoted head is a label. Its nullary operation is the
+             * singleton application. A symbol can also be a bare
+             * constant where the term algebra distinguishes the two. */
+            TcTerm codomain = c.dependent ? tc_telescope_result(terms, c.type) : c.type;
+            bool code = universe && universe == codomain;
+            if (!append(bank, (Slot){.head = c.head, .value = code ? c.head : 0}))
+                return TC_DECIDED_NO_MEMORY;
+            if (!code && tc_kind(terms, c.head) != TC_STRING &&
+                (!bank->projected || tc_kind(terms, c.head) != TC_SYMBOL) &&
                 !append(bank, (Slot){.head = c.head, .value = c.head}))
                 return TC_DECIDED_NO_MEMORY;
         }
     }
+    /* Give each inhabited base sort a first candidate before a
+     * second spelling or constructor of an already represented sort.
+     * Each slot still occurs once, before products draw from it. */
+    TcTermMemo seeded = {0};
+    for (size_t i = frontier; i < bank->count; ++i) {
+        const TcConstructor *op = tc_constructor(program, bank->slot[i].head);
+        TcTerm sort = op ? (op->dependent ? tc_telescope_result(terms, op->type) : op->type) : 0;
+        if (!sort || tc_memo_get(&seeded, sort)) continue;
+        tc_memo_put(&seeded, sort, 1);
+        Slot first = bank->slot[i];
+        bank->slot[i] = bank->slot[frontier];
+        bank->slot[frontier++] = first;
+    }
+    free(seeded.slots);
     for (size_t i = 0; i < program->collections; ++i) {
         TcCollectionLaw law = program->collection[i];
         if (!operation(bank, law.head, 0, true) ||
@@ -130,7 +348,7 @@ static TcDecision signature(TcTerms *terms, const ProgramView *program, TcTermSu
     return TC_DECIDED_ADMITTED;
 }
 
-static TcDecision extend(TcTermSupply *bank, uint64_t *remaining) {
+static TcDecision extend(TcTerms *terms, TcTermSupply *bank, uint64_t *remaining) {
     if (!*remaining || bank->next > UINT32_MAX) return TC_DECIDED_INTERRUPTED;
     --*remaining;
     if (!append(bank, (Slot){.form = INDEX, .tuple = bank->next})) return TC_DECIDED_NO_MEMORY;
@@ -156,6 +374,9 @@ static TcDecision extend(TcTermSupply *bank, uint64_t *remaining) {
         if (!append(bank, (Slot){.form = BLOCK, .head = bank->block, .tuple = at, .arity = (uint32_t)n}))
             return TC_DECIDED_NO_MEMORY;
     }
+    TcDecision status = words(terms, bank, bank->next + 1, remaining);
+    if (status != TC_DECIDED_ADMITTED) return status;
+    if (bank->literals && !literals(terms, bank, bank->next + 1)) return TC_DECIDED_NO_MEMORY;
     ++bank->next;
     return TC_DECIDED_ADMITTED;
 }
@@ -188,6 +409,12 @@ static TcDecision start(TcTerms *terms, const ProgramView *program, TcBinder **b
                         Demand *d, bool contextual) {
     const Slot *s = d->slot;
     if (!d->sort || s->form == INDEX) return TC_DECIDED_ADMITTED;
+    if (s->form == LITERAL)
+        return tc_literal_sort(terms, program, s->value, tc_sort_value(terms, d->sort)) ?
+            TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+    if (s->value && s->head == s->value && tc_free_name(terms, s->value))
+        return tc_formation_sort(terms, program, s->value, NULL, 0) == tc_sort_value(terms, d->sort) ?
+            TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     if (s->form == BLOCK)
         return tc_variadic_arrow(terms, d->sort) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     if (tc_kind(terms, s->head) == TC_BINDING) {
@@ -353,7 +580,20 @@ static TcDecision local_terms(TcTerms *terms, const ProgramView *program, TcTerm
             if (tc_ground(terms, value)) propose(values, used, count, value);
         }
     }
-    if (!goal || *used == count) return TC_DECIDED_ADMITTED;
+    /* A conversion may be looking for a redex. Try the language's
+     * closed redexes first. These are suggestions for a missing operand,
+     * subject to the same formation and matching as the infinite tail. */
+    if (!goal) {
+        for (size_t j = 0; j < program->rules && *used < count; ++j) {
+            if (!*remaining) return TC_DECIDED_INTERRUPTED;
+            --*remaining;
+            TcStoredRule rule = program->rule[j];
+            if (!rule.contextual || rule.direction != TC_REWRITE || rule.takes != 1) continue;
+            TcTerm head = program->term[rule.terms];
+            if (tc_ground(terms, head)) propose(values, used, count, head);
+        }
+    }
+    if (!goal || *used == count || !tc_transition_premise(terms, goal, NULL)) return TC_DECIDED_ADMITTED;
     TcTerm in = tc_item(terms, goal, 2), out = tc_item(terms, goal, 3);
     if (tc_ground(terms, out)) propose(values, used, count, out);
     if (tc_kind(terms, in) != TC_EXPRESSION) return TC_DECIDED_ADMITTED;
@@ -389,7 +629,7 @@ static TcDecision supply_through(TcTerms *terms, const ProgramView *program, TcT
     TcTermSupply *bank = *supply;
     while (bank->count <= rank) {
         size_t start = bank->count;
-        TcDecision status = extend(bank, remaining);
+        TcDecision status = extend(terms, bank, remaining);
         if (status != TC_DECIDED_ADMITTED) { bank->count = start; return status; }
     }
 
@@ -398,20 +638,33 @@ static TcDecision supply_through(TcTerms *terms, const ProgramView *program, TcT
 
 /* Return a closed abstraction as written. A call may instantiate the
  * leading lambdas with exactly the names visible to its caller. */
-TcDecision tc_term_at(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
-                       size_t rank, TcTerm sort, bool contextual, TcTerm *value, uint64_t *remaining) {
+TcDecision tc_term_in_scope(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
+                            size_t rank, TcTerm sort, bool contextual, bool projected, TcOpenScope scope,
+                            TcTerm *value, uint64_t *remaining) {
     *value = 0;
-    TcDecision status = supply_through(terms, program, supply, rank, true, remaining);
+    TcDecision status = supply_through(terms, program, supply, rank, projected, remaining);
     if (status != TC_DECIDED_ADMITTED) return status;
     TcTerm x;
     status = generate(terms, program, *supply, rank, sort, contextual, &x, remaining);
     if (status != TC_DECIDED_ADMITTED) return status;
     if (!tc_has_binding(terms, x)) { *value = x; return TC_DECIDED_ADMITTED; }
+    if (scope.count > UINT32_MAX || scope.count > SIZE_MAX / sizeof(TcBinderImage))
+        return TC_DECIDED_NO_MEMORY;
+    TcBinderImage *image = scope.count ? malloc(scope.count * sizeof(*image)) : NULL;
+    if (scope.count && !image) return TC_DECIDED_NO_MEMORY;
+    for (uint32_t j = 0; j < scope.count; ++j)
+        image[j] = (TcBinderImage){j, scope.name[scope.count - j - 1].name};
     TcBinder *binder = tc_binder_new(terms);
-    if (!binder) return TC_DECIDED_NO_MEMORY;
-    status = tc_binder_substitute_scope(binder, x, NULL, 0, value);
+    status = binder ? tc_binder_substitute_scope(binder, x, image, (uint32_t)scope.count, value) :
+                      TC_DECIDED_NO_MEMORY;
     tc_binder_free(binder);
+    free(image);
     return status;
+}
+
+TcDecision tc_term_at(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
+                       size_t rank, TcTerm sort, bool contextual, TcTerm *value, uint64_t *remaining) {
+    return tc_term_in_scope(terms, program, supply, rank, sort, contextual, true, (TcOpenScope){0}, value, remaining);
 }
 
 TcDecision tc_term_prefix(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,

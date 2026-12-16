@@ -4,6 +4,7 @@
 
 #include <inttypes.h>
 #include <stdlib.h>
+#include <string.h>
 
 static bool interrupted(void *unused) {
     (void)unused;
@@ -31,28 +32,48 @@ HolReplay *cetta_hol_read_stream(HolKernel *kernel, FILE *file,
 }
 
 int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel, uint32_t max_depth,
-                       bool count_only, bool no_results, bool statistics) {
-    FILE *file = fopen(path, "rb");
+                       bool count_only, bool no_results, bool statistics, CettaProofEngines engines) {
+    FILE *file = !strcmp(path, "-") ? stdin : fopen(path, "rb");
     if (!file) { perror(path); return 4; }
     HolConfig config = {.max_depth = max_depth};
-    HolKernel *kernel = hol_kernel_new(&config);
+    HolKernel *kernel = engines.primary == CETTA_ENGINE_AUTO ? hol_kernel_new(&config) :
+        hk_kernel_new_mode(&config, RC_KERNEL_NATIVE_ORACLE);
     if (!kernel) {
-        fclose(file);
+        if (file != stdin) fclose(file);
         fputs("hol:error kernel initialization failed\n", stderr);
         return 3;
     }
+    CettaProofProgram first = {0}, second = {0};
+    if ((engines.primary && !cetta_proof_program_open(&first, CETTA_CHECK_KERNEL_HOL,
+                                                       engines.primary, &hol_inferences)) ||
+        (engines.compare && !cetta_proof_program_open(&second, CETTA_CHECK_KERNEL_HOL,
+                                                       engines.compare, &hol_inferences))) {
+        fputs("(hol:error \"proof procedure\")\n", stderr);
+        if (file != stdin) fclose(file);
+        hol_kernel_free(kernel);
+        cetta_proof_program_close(&first);
+        cetta_proof_program_close(&second);
+        return 4;
+    }
+    kernel->procedure = first.terms ? &first : NULL;
+    kernel->peer = second.terms ? &second : NULL;
+    kernel->compare_proofs = engines.compare != CETTA_ENGINE_AUTO;
     hol_set_fuel(kernel, fuel);
     hol_set_interrupt_poll(kernel, interrupted, NULL);
     HolStatus status;
     HolReplay *replay = cetta_hol_read_stream(kernel, file, policy, &status);
-    fclose(file);
+    if (file != stdin) fclose(file);
     int result = 0;
     HolReplayInfo info = {0};
     if (replay) hol_replay_info(replay, &info);
-    if (status != HOL_OK || !replay || hol_replay_state(replay) != HOL_REPLAY_ACCEPTED) {
+    if (kernel->disagreement) {
+        fputs("(hol:error \"theorem disagreement\")\n", stderr);
+        result = 4;
+    } else if (status != HOL_OK || !replay || hol_replay_state(replay) != HOL_REPLAY_ACCEPTED) {
         if (status == HOL_OK) status = hol_replay_status(replay);
         fprintf(stderr, "(hol:%s \"%s\" \"%s\" %" PRIu64 ")\n",
-                status == HOL_REFUSED || status == HOL_POLICY ? "refused" : "error",
+                status == HOL_REFUSED || status == HOL_POLICY ? "refused" :
+                status == HOL_NOMEM || status == HOL_LIMIT || status == HOL_INTERRUPTED ? "resource" : "error",
                 hol_status_name(status), replay ? hol_reason_name(hol_replay_reason(replay)) : "allocation",
                 info.records);
         result = status == HOL_REFUSED || status == HOL_POLICY ? 1 :
@@ -102,5 +123,7 @@ int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel, u
     if (fflush(stdout) || ferror(stdout)) result = 4;
     hol_replay_free(replay);
     hol_kernel_free(kernel);
+    cetta_proof_program_close(&first);
+    cetta_proof_program_close(&second);
     return result;
 }

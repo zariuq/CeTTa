@@ -3233,7 +3233,9 @@ static bool oem_typed_call_per_declaration(const OemCompile *compile,
     if (count != 1u || !oem_literal_types_intrinsic(compile))
         return false;
     const PettaTypeCall *call = &calls[0];
-    if (call->guard_result && atom_has_vars(call->result_type))
+    /* A returned function needs the host's delayed input and result checks. */
+    if (call->guard_result && (atom_has_vars(call->result_type) ||
+            petta_type_call_plan(call->result_type, 0u, NULL)))
         return false;
     for (CettaExprIndex index = 0u; index < call->arity; index++) {
         PettaTypeArgument requirement =

@@ -89,7 +89,12 @@
           ($unknown none)))
        none))
 
-(= (heads:project $lang $keys) (heads:analyze exact $lang $keys))
+; Without rewrites or equations every formed point has the same empty
+; set of successors, whatever the dependencies between its fields.
+(= (heads:project $lang $keys)
+   (case $lang
+     (((language $_ $_ $_ LNil LNil) (heads:closure exact LNil LNil $keys LNil LNil))
+      ($other (heads:analyze exact $lang $keys)))))
 
 ; A local invariant excludes a path even if some of the premises of
 ; the possible moves are undecided. The check never adds a move.

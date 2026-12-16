@@ -14,7 +14,7 @@
 ;   block     (btypes SORTS) (bterms RULES BARE GRAMMAR) (bequations EQUATIONS) (brewrites REWRITES)
 ;             (bexports EXPORTS) (breplacements REPLACEMENTS) (binductives FAMILIES); sort declaration
 ;             (sortdecl NAME CARRIER), export (export SORT TARGET), replacement (replacement OLD RULE)
-;   value     (gvalue ITEMS EXPORTS INSTANCES BINARY BARE), item (item ORIGIN LABEL BODY),
+;   value     (gvalue ITEMS EXPORTS INSTANCES BINARY NOTATION), item (item ORIGIN LABEL BODY),
 ;             ORIGIN (origin INST KIND NAME), LABEL (lbl KIND NAME), KIND sort | term | equation |
 ;             rewrite | grammar, BODY (dsort NAME CARRIER) (dterm RULE) (dequation EQUATION)
 ;             (drewrite REWRITE) (dgrammar LEXICAL), a lexical rule of labelled BNF
@@ -404,7 +404,7 @@
        (((Ok $bs) (gslt:parsed-document (gslt:decode-module $tree) $bs)) ($bad $bad)))))
 
 ; ---- values ----
-(= (gslt:empty-value) (gvalue LNil LNil LNil LNil LNil))
+(= (gslt:empty-value) (gvalue LNil LNil LNil LNil (Notation LNil LNil)))
 (= (gslt:new-item $inst $kind $name $body) (item (origin $inst $kind $name) (lbl $kind $name) $body))
 
 (= (gslt:item-origin (item $o $l $b)) $o)
@@ -440,10 +440,25 @@
 (= (gslt:join-values (gvalue $i1 $e1 $o1 $b1 $d1) (gvalue $i2 $e2 $o2 $b2 $d2))
    (case (gslt:join-items $i1 $i2)
      (((Ok $items) (Ok (gvalue $items (gslt:dedup-append $e1 $e2) (gslt:dedup-append $o1 $o2) (gslt:dedup-append $b1 $b2)
-                         (gslt:dedup-append $d1 $d2))))
+                         (literal:join $d1 $d2))))
       ($bad $bad))))
+; A repeated occurrence in a join has one origin. A new sort,
+; operation or judgment in a declaration block must be fresh.
+(= (gslt:repeated-introduction $seen LNil) none)
+(= (gslt:repeated-introduction $seen (LCons (item $o (lbl $k $name) $d) $rest))
+   (if (and (or (== $k term) (or (== $k sort) (== $k judgment)))
+            (gslt:has-label $seen (lbl $k $name)))
+       (some (lbl $k $name))
+       (gslt:repeated-introduction (LCons (item $o (lbl $k $name) $d) $seen) $rest)))
+
 (= (gslt:add-items (gvalue $i $e $o $b $d) $fresh)
-   (case (gslt:join-items $i $fresh) (((Ok $items) (Ok (gvalue $items $e $o $b $d))) ($bad $bad))))
+   (case (gslt:join-items $i $fresh)
+     (((Ok $items)
+       (let $lost (not (== (gslt:length $items) (+ (gslt:length $i) (gslt:length $fresh))))
+         (case (if $lost (gslt:repeated-introduction $i $fresh) none)
+           (((some $label) (gslt:bad "repeated declaration" $label))
+            (none (Ok (gvalue $items $e $o $b $d)))))))
+      ($bad $bad))))
 (= (gslt:has-label LNil $label) False)
 (= (gslt:has-label (LCons (item $o $l $b) $rest) $label) (if (== $l $label) True (gslt:has-label $rest $label)))
 
@@ -486,6 +501,107 @@
 (= (gslt:formation-items $inst (LCons (dformation $sort $judgment) $rest))
    (LCons (gslt:new-item $inst formation $sort (dformation $sort $judgment))
           (gslt:formation-items $inst $rest)))
+; Indexed notation uses juxtaposition for both declared families
+; and built-in collection sorts. Resolve the head once, in the block
+; that introduces the telescope. Later extensions keep this choice.
+(= (gslt:scope-types-in $edit LNil) LNil)
+(= (gslt:scope-types-in $edit (LCons (item $o $k $decl) $rest))
+   (let $body (case $decl
+          (((dterm $rule)
+            ; A field in an indexed telescope is one argument even
+            ; when its domain is a collection of arbitrary width.
+            (let (grule $label $sort $params $type $repr) (gslt:edit-operator $edit $rule)
+              (let $form (case $params
+                   (((LCons (psimple $_ (tcoll $_ $_)) LNil) wrapped)
+                    ($_ $repr)))
+                (dterm (grule $label $sort $params $type $form)))))
+           ((djudgment $j (PortTelescope (LCons $x $xs) $ts) $inputs $obs)
+            (djudgment $j (PortTelescope (LCons $x $xs) (gslt:edit-patterns $edit 0 $ts)) $inputs $obs))
+           ((dinference $name $context $ps $goal)
+            (dinference $name (gslt:edit-context $edit $context) $ps $goal))
+           ($other $other)))
+     (LCons (item $o $k $body) (gslt:scope-types-in $edit $rest))))
+
+(= (gslt:add-indexed (gvalue $i $e $o $b $d) $incoming)
+   (let $declared (gslt:sort-names (gslt:append (gslt:items-of-kind sort $i)
+                                              (gslt:items-of-kind sort $incoming)))
+     (literal:declare (gvalue $i $e $o $b $d)
+       (gslt:scope-types-in (SortScope $declared) $incoming))))
+
+; Declarations see the collection notation available at their own site.
+; Keys are introduction origins. Labels can change under a replacement.
+(= (literal:extend (Notation $explicit $sites) $bare)
+   (Notation (gslt:append $explicit $bare) $sites))
+(= (literal:join (Notation $a $left) (Notation $b $right))
+   (Notation (gslt:dedup-append $a $b) (gslt:dedup-append $left $right)))
+
+(= (literal:carriers $marked LNil) LNil)
+(= (literal:carriers $marked (LCons (item $origin $_ $body) $items))
+   (let $tail (literal:carriers $marked $items)
+     (case $body
+       (((dterm (grule $label $result (LCons (psimple $_ (tcoll $k $e)) LNil) $_ bare))
+         (LCons (CarrierDecl $origin $label $result $k $e (gslt:member $label $marked)) $tail))
+        ($_ $tail)))))
+
+(= (literal:priority $kind $at LNil) False)
+(= (literal:priority $kind $at (LCons $decl $more))
+   (case $decl
+     (((CarrierDecl $_ $_ $result $kind $element True)
+       (if (or (== $at (result $result)) (== $at (element $element))) True
+           (literal:priority $kind $at $more)))
+      ($_ (literal:priority $kind $at $more)))))
+
+; A pair of implicit constructors at the same result sort is normally
+; represented by named applications. An actual literal at an endpoint
+; asks us to resolve the alternatives before accepting the declaration.
+(= (literal:root $kind $row)
+   (case $row
+     (((drewrite (rewrite $_ $_ $_ $left $right $_)) (literal:either $kind $left $right))
+      ((dequation (equation $_ $_ $_ $left $right $_)) (literal:either $kind $left $right))
+      ($_ False))))
+(= (literal:either $kind $left $right)
+   (case ($left $right)
+     ((((coll $kind $_ $_) $_) True)
+      (($_ (coll $kind $_ $_)) True)
+      ($_ False))))
+(= (literal:competition $id $sort $k LNil) False)
+(= (literal:competition $id $sort $k (LCons (CarrierDecl $other $_ $target $kind $_ $_) $rest))
+   (if (and (not (== $id $other)) (and (== $sort $target) (== $k $kind))) True
+       (literal:competition $id $sort $k $rest)))
+; A type supplied by a field, a binder or a named endpoint determines
+; the category first. A mark at a different category has priority only
+; for two literal endpoints without a supplied type.
+(= (literal:owners $row $all LNil) LNil)
+(= (literal:owners $row $all (LCons (CarrierDecl $id $name $sort $k $e $marked) $rest))
+   (let $tail (literal:owners $row $all $rest)
+     (if $marked (LCons ($id marked) $tail)
+         (if (literal:priority $k (result $sort) $all) $tail
+             (let $mode (if (and (literal:competition $id $sort $k $all) (not (literal:root $k $row)))
+                            named
+                            (if (literal:priority $k (element $e) $all) by-sort implicit))
+               (LCons ($id $mode) $tail))))))
+
+(= (literal:contains $x)
+   (if (== (get-metatype $x) Expression)
+       (case $x
+         (((coll $_ $_ $_) True)
+          ($_ (literal:contains-any $x))))
+       False))
+(= (literal:contains-any $xs)
+   (if (== $xs ()) False
+       (let ($x $tail) (decons-atom $xs)
+         (if (literal:contains $x) True (literal:contains-any $tail)))))
+
+(= (literal:remember $owners LNil $sites) $sites)
+(= (literal:remember $owners (LCons (item $key $_ $body) $rest) $sites)
+   (let $tail (literal:remember $owners $rest $sites)
+     (if (literal:contains $body) (LCons ($key (literal:owners $body $owners $owners)) $tail) $tail)))
+
+(= (literal:declare (gvalue $items $exports $inst $binary (Notation $marked $sites)) $rows)
+   (let* (($owners (literal:carriers $marked $items))
+          ($next (literal:remember $owners $rows $sites)))
+     (gslt:add-items (gvalue $items $exports $inst $binary (Notation $marked $next)) $rows)))
+
 (= (gslt:apply-block $inst (gvalue $i $e $o $b $d) $block)
    (case (gslt:bad-in $block)
      (((some $bad) $bad)
@@ -494,22 +610,22 @@
           (((btypes $sorts) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:sort-items $inst $sorts)))
            ((bterms $rules $bare $grammar)
             (case (gslt:add-items (gvalue $i $e $o $b $d) (gslt:append (gslt:term-items $inst $rules) (gslt:grammar-items $inst 0 $grammar)))
-              (((Ok (gvalue $i2 $e2 $o2 $b2 $d2)) (Ok (gvalue $i2 $e2 $o2 $b2 (gslt:append $d2 $bare))))
+              (((Ok (gvalue $i2 $e2 $o2 $b2 $d2)) (Ok (gvalue $i2 $e2 $o2 $b2 (literal:extend $d2 $bare))))
                ($bad $bad))))
-           ((bequations $equations) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:equation-items $inst (gslt:value-nullaries $i) $equations)))
-           ((brewrites $rewrites) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:rewrite-items $inst (gslt:value-nullaries $i) $rewrites)))
-           ((bjudgments $judgments) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:judgment-items $inst $judgments)))
-           ((binferences $inferences) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:inference-items $inst $inferences)))
+           ((bequations $equations) (literal:declare (gvalue $i $e $o $b $d) (gslt:equation-items $inst (gslt:value-nullaries $i) $equations)))
+           ((brewrites $rewrites) (literal:declare (gvalue $i $e $o $b $d) (gslt:rewrite-items $inst (gslt:value-nullaries $i) $rewrites)))
+           ((bjudgments $judgments) (gslt:add-indexed (gvalue $i $e $o $b $d) (gslt:judgment-items $inst $judgments)))
+           ((binferences $inferences) (gslt:add-indexed (gvalue $i $e $o $b $d) (gslt:inference-items $inst $inferences)))
            ((bformation $formation) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:formation-items $inst $formation)))
            ((bexports $exports) (gslt:apply-exports $inst (gvalue $i $e $o $b $d) $exports))
            ((breplacements $replacements) (gslt:apply-replacements (gvalue $i $e $o $b $d) $replacements))
            ((boperations $operations)
             (case (gslt:operation-rules $operations)
-              (((Ok $rules) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:term-items $inst $rules)))
+              (((Ok $rules) (gslt:add-indexed (gvalue $i $e $o $b $d) (gslt:term-items $inst $rules)))
                ($bad $bad))))
            ((binductives $families)
             (case (gslt:family-items $inst $families $i)
-              (((Ok $items) (gslt:add-items (gvalue $i $e $o $b $d) $items))
+              (((Ok $items) (gslt:add-indexed (gvalue $i $e $o $b $d) $items))
                ($bad $bad))))))))))
 ; Indexed families and operations keep their signatures as telescopes. The
 ; domain of each argument and the result are read in their own lexical scopes.
@@ -605,9 +721,6 @@
       ((apply HashBag (LCons $t LNil)) (tcoll bag (gslt:indexed-type $t)))
       ((apply HashSet (LCons $t LNil)) (tcoll set (gslt:indexed-type $t)))
       ((apply Vec (LCons $t LNil)) (tcoll vec (gslt:indexed-type $t)))
-      ((apply "HashBag" (LCons $t LNil)) (tcoll bag (gslt:indexed-type $t)))
-      ((apply "HashSet" (LCons $t LNil)) (tcoll set (gslt:indexed-type $t)))
-      ((apply "Vec" (LCons $t LNil)) (tcoll vec (gslt:indexed-type $t)))
       ((sort-arrow $domain $result) (tarrow (gslt:indexed-type $domain) (gslt:indexed-type $result)))
       ((sort-pi $name $domain $result) (tpi $name (gslt:indexed-type $domain) (gslt:indexed-type $result)))
       ($other (tbase (gslt:pattern-sort $sort))))))
@@ -636,11 +749,26 @@
       ($bad $bad))))
 (= (gslt:family-head $globals $name $params $indices $sort)
    (gslt:indexed-rule $globals $name (gslt:result-family $sort) (gslt:append $params $indices) $sort))
-(= (gslt:family-rules $globals $params LNil) (Ok LNil))
-(= (gslt:family-rules $globals $params (LCons (iconstructor $c $fields $result) $rest))
-   (case (gslt:indexed-rule $globals $c (gslt:result-family $result) (gslt:append $params $fields) $result)
-     (((Ok $rule) (case (gslt:family-rules $globals $params $rest) (((Ok $rules) (Ok (LCons $rule $rules))) ($bad $bad))))
-      ($bad $bad))))
+; Parameters are fixed at their declaration positions. Only the indices
+; can vary in a constructor's result. Check this before registering it.
+(= (gslt:family-base $head LNil) $head)
+(= (gslt:family-base $head (LCons ($name $_) $rest))
+   (gslt:family-base (iapp $head (iname $name)) $rest))
+(= (gslt:family-target $base LNil $result) (== $base $result))
+(= (gslt:family-target $base (LCons $_ $indices) $result)
+   (case $result
+     (((iapp $f $_) (gslt:family-target $base $indices $f))
+      ($_ False))))
+
+(= (gslt:family-rules $globals $name $params $indices LNil) (Ok LNil))
+(= (gslt:family-rules $globals $name $params $indices (LCons (iconstructor $c $fields $result) $rest))
+   (if (gslt:family-target (gslt:family-base (iname $name) $params) $indices $result)
+       (case (gslt:indexed-rule $globals $c $name (gslt:append $params $fields) $result)
+         (((Ok $rule)
+           (case (gslt:family-rules $globals $name $params $indices $rest)
+             (((Ok $rules) (Ok (LCons $rule $rules))) ($bad $bad))))
+          ($bad $bad)))
+       (gslt:bad "a constructor must return its family with the declared parameters and indices" ($c $name $result))))
 (= (gslt:constructor-names LNil) LNil)
 (= (gslt:constructor-names (LCons (iconstructor $c $fields $result) $rest)) (LCons $c (gslt:constructor-names $rest)))
 (= (gslt:block-names LNil) LNil)
@@ -651,16 +779,19 @@
 (= (gslt:family-items $inst $families $base)
    (let $universe (if (gslt:has-label $base (lbl sort "Type")) LNil
                     (LCons (gslt:new-item $inst sort "Type" (dsort "Type" none)) LNil))
-     (gslt:families-items $inst (gslt:block-names $families) $families $universe)))
+     (let $globals (gslt:block-names $families)
+       (if (== (gslt:dedup $globals) $globals)
+           (gslt:families-items $inst $globals $families $universe)
+           (gslt:bad "a family or constructor name is repeated in the inductive block" $globals)))))
 (= (gslt:families-items $inst $globals LNil $universe) (Ok $universe))
 (= (gslt:families-items $inst $globals (LCons (ifamily $name $params $indices $sort $constructors) $rest) $universe)
    (case (gslt:family-head $globals $name $params $indices $sort)
      (((Ok $head)
-       (case (gslt:family-rules $globals $params $constructors)
+       (case (gslt:family-rules $globals $name $params $indices $constructors)
          (((Ok $rules)
            (case (gslt:families-items $inst $globals $rest $universe)
              (((Ok $more)
-               (Ok (gslt:append (LCons (gslt:new-item $inst sort $name (dsort $name none)) (gslt:term-items $inst (LCons $head $rules)))
+               (Ok (gslt:append (LCons (gslt:new-item $inst sort $name (dsort $name inductive)) (gslt:term-items $inst (LCons $head $rules)))
                      $more)))
               ($bad $bad))))
           ($bad $bad))))
@@ -678,11 +809,26 @@
 (= (gslt:sort-origin $sort LNil) none)
 (= (gslt:sort-origin $sort (LCons (item $origin $label $body) $rest))
    (if (== $label (lbl sort $sort)) (some $origin) (gslt:sort-origin $sort $rest)))
-(= (gslt:family-origin $sort (origin $inst sort $name) $items)
-   (case (gslt:find-term-item $sort $items)
-     (((some (item (origin $site term $head) $label (dterm (grule $l $c $p (indexed $ns $ts $t) $r))))
-       (if (and (== $site $inst) (== $head $name)) (some (origin $site term $head)) none))
-      ($other none))))
+(= (gslt:family-site $name LNil) none)
+(= (gslt:family-site $name (LCons (item $site $label $decl) $rest))
+   (case (Pair $label $decl)
+     (((Pair (lbl sort $name) (dsort $_ inductive)) (some $site))
+      ($_ (gslt:family-site $name $rest)))))
+
+(= (gslt:declared-family $sort $site $items)
+   (case $site
+     (((origin $inst sort $name)
+       (case (gslt:find-term-item $sort $items)
+         (((some (item (origin $inst term $name) $_ (dterm (grule $sort $_ $p (indexed $ns $ts $_) $_))))
+           (some (origin $inst term $name) $p $ns $ts))
+          ($_ none))))
+      ($_ none))))
+(= (gslt:family-origin $sort $site $items)
+   (if (== (gslt:family-site $sort $items) (some $site))
+       (case (gslt:declared-family $sort $site $items)
+         (((some $origin $_ $_ $_) (some $origin))
+          (none none)))
+       none))
 (= (gslt:rename-items $edit LNil) LNil)
 (= (gslt:rename-items (RenameSort $old $new $family) (LCons (item $o $l $body) $rest))
    (let* (($edit (RenameSort $old $new $family (scheme:binders $body))) ($image (gslt:edit-declaration $edit $body))
@@ -715,9 +861,11 @@
 (= (gslt:param-name $p) (case $p (((psimple $n $t) $n) ((pabs $o $n $t) $n) ((pmulti $ns $n $t) $n))))
 (= (gslt:param-names LNil) LNil)
 (= (gslt:param-names (LCons $p $ps)) (LCons (gslt:param-name $p) (gslt:param-names $ps)))
+(= (gslt:permutation $old $new)
+   (and (== (gslt:length $new) (gslt:length $old))
+        (and (gslt:all-member $new $old) (== (gslt:dedup $new) $new))))
 (= (gslt:named-arguments (grule $l1 $c1 $p1 $a1 $r1) (grule $l2 $c2 $p2 $a2 $r2))
-   (let* (($old (gslt:param-names $p1)) ($new (gslt:param-names $p2)))
-     (and (== (gslt:length $new) (gslt:length $old)) (and (gslt:all-member $new $old) (== (gslt:dedup $new) $new)))))
+   (gslt:permutation (gslt:param-names $p1) (gslt:param-names $p2)))
 (= (gslt:base-params-of $element LNil) True)
 (= (gslt:base-params-of $element (LCons $p $ps))
    (case $p (((psimple $n (tbase $s)) (if (== $s $element) (gslt:base-params-of $element $ps) False)) ($o False))))
@@ -871,7 +1019,8 @@
         ($_ $rule)))))
 (= (gslt:edit-annotation $edit $type)
    (case $edit
-     (((ReadNotation $definitions) (gslt:edit-type $edit 0 $type))
+     (((SortScope $_) (gslt:edit-type $edit 0 $type))
+      ((ReadNotation $definitions) (gslt:edit-type $edit 0 $type))
       ((RenameSort $old $new $family $bound) (gslt:edit-type $edit 0 $type))
       ((Interpretation $_ $_ $_ $_ $_ $_) (gslt:edit-type $edit 0 $type))
       ($other $type))))
@@ -929,7 +1078,10 @@
       ((scoped-path $binders $from $to $s $t)
        (scoped-path (gslt:edit-annotations $edit $binders) (gslt:edit-annotation $edit $from)
                     (gslt:edit-annotation $edit $to) (gslt:edit-pattern $edit 0 $s) (gslt:edit-pattern $edit 0 $t)))
-      ((query $r $args) (query $r (gslt:edit-patterns $edit 0 $args)))
+      ((query $r $args)
+       (case (gslt:edit-call $edit $r $args)
+         (((judgment $target $ports) (query $target $ports))
+          ($bad $bad))))
       ((allof $c $x $body) (allof $c $x (gslt:edit-premise $edit $body))))))
 (= (gslt:edit-premises $edit LNil) LNil)
 (= (gslt:edit-premises $edit (LCons $p $ps))
@@ -1383,9 +1535,13 @@
 (= (gslt:level-within $digits $levels)
    (if (== $digits "") False
        (let $n (parse $digits) (if (== (get-metatype $n) Grounded) (and (>= $n 1) (<= $n $levels)) False))))
+(= (gslt:coerce-arguments $grammar LNil) LNil)
+(= (gslt:coerce-arguments $grammar (LCons $t $more))
+   (LCons (gslt:coerce-type $grammar $t) (gslt:coerce-arguments $grammar $more)))
 (= (gslt:coerce-type $grammar $t)
    (case $t
      (((tbase $n) (tbase (gslt:coercion-base $grammar $n)))
+      ((tfamily $name $args) (tfamily $name (gslt:coerce-arguments $grammar $args)))
       ((tarrow $d $c) (tarrow (gslt:coerce-type $grammar $d) (gslt:coerce-type $grammar $c)))
       ((tpi $name $d $c) (tpi $name (gslt:coerce-type $grammar $d) (gslt:coerce-type $grammar $c)))
       ((tmulti $b) (tmulti (gslt:coerce-type $grammar $b)))
@@ -1400,11 +1556,23 @@
 (= (gslt:coerce-rules $grammar LNil) LNil)
 (= (gslt:coerce-rules $grammar (LCons (grule $l $c $p $a $r) $rs))
    (LCons (grule $l (gslt:coercion-base $grammar $c) (gslt:coerce-params $grammar $p) $a $r) (gslt:coerce-rules $grammar $rs)))
-(= (gslt:flatten-value $reading (gvalue $items $exports $instances $binary $bare))
+(= (literal:owns $origin LNil) False)
+(= (literal:owns $origin (LCons ($_ $owners) $sites))
+   (case (gslt:lookup-type $owners $origin)
+     ((none (literal:owns $origin $sites))
+      ((some named) (literal:owns $origin $sites))
+      ((some $_) True))))
+(= (literal:retained $sites LNil) LNil)
+(= (literal:retained $sites (LCons (CarrierDecl $origin $name $_ $_ $_ $_) $rest))
+   (let $tail (literal:retained $sites $rest)
+     (if (literal:owns $origin $sites) (LCons $name $tail) $tail)))
+
+(= (gslt:flatten-value $reading (gvalue $items $exports $instances $binary (Notation $bare $sites)))
    (let* (($terms (gslt:coerce-rules (gslt:lexical-rules (gslt:items-of-kind grammar $items))
                     (gslt:term-rules (gslt:items-of-kind term $items))))
           ($labels (gslt:binary-labels $items $binary))
-          ($kept (gslt:keep-bare $bare (gslt:retain-rules $reading $terms $labels $terms))))
+          ($pinned (if (== $sites LNil) $bare (gslt:append $bare (literal:retained $sites (literal:carriers $bare $items)))))
+          ($kept (gslt:keep-bare $pinned (gslt:retain-rules $reading $terms $labels $terms))))
      (case (gslt:declare-algebras $reading $kept $labels (Alg $kept (gslt:equation-bodies (gslt:items-of-kind equation $items))) $kept)
        (((Alg $ts $es)
          (Flat (gslt:sort-names (gslt:items-of-kind sort $items)) $ts $es (gslt:rewrite-bodies (gslt:items-of-kind rewrite $items))))))))

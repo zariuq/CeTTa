@@ -37,6 +37,8 @@ typedef struct {
 uint32_t tc_scoped_project(TcTerms *terms, struct tr_ctx *context, TcTerm term,
                            TcScopedProjection *projection);
 uint32_t tc_scoped_template(TcTerms *terms, struct tr_ctx *context, TcTerm term);
+/* An exact proof endpoint retains the shape addressed by its witness. */
+uint32_t tc_scoped_operand(TcTerms *terms, struct tr_ctx *context, TcTerm term);
 TcTerm tc_scoped_value(TcTerms *terms, struct tr_ctx *context, uint32_t term);
 /* Read syntax including local parameters in one context. The caller
  * supplies a zeroed cache, indexed by term number, for this traversal. */

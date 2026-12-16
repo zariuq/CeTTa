@@ -4,6 +4,7 @@
 ; against the original export. No parser result confers authority.
 !(import! &self "lean_evidence.metta")
 !(import! &self system)
+!(import! &self str)
 
 (= (lean:field $r $key)
    (let (JsonMatchesV1 ($x)) (json:get-all $r $key) $x))
@@ -15,10 +16,11 @@
 (= (lean:get $db $table $key)
    (match $db ($table $key $data) $data))
 
-(= (lean:source)
+(= (lean:source $projections)
    (let* (($db (new-space))
           ($scratch (new-space))
           ($_start (add-atom $db (ProofSpace $scratch)))
+          ($_mode (lean:put $db Options Projections $projections))
           ($_a (lean:put $db Name 0 ()))
           ($_b (lean:put $db Level 0 U0)))
      $db))
@@ -82,7 +84,8 @@
 
 (= (lean:width-of $node)
    (case $node
-     (((Apply $f $x) (max (lean:width $f) (lean:width $x)))
+     (((Projection $_name $_i $s) (lean:width $s))
+      ((Apply $f $x) (max (lean:width $f) (lean:width $x)))
       ((Binder $_op $_l $a $b) (max (lean:width $a) (- (lean:width $b) 1)))
       ((Binding $_l $t $v $b)
        (max (max (lean:width $t) (lean:width $v)) (- (lean:width $b) 1)))
@@ -104,6 +107,14 @@
    (case $tag
      (("sort" (LevelRef (lean:get $db Level $x)))
       ("bvar" (Index $x))
+      ("natVal" (Numeral $x))
+      ; Index unsupported leaves too. A later reference to one declines
+      ; at its declaration. Unused source nodes need no proof.
+      ("strVal" (Unsupported $tag))
+      ("proj" (if (lean:get $db Options Projections)
+                  (Projection (lean:get $db Name (lean:field $x "typeName"))
+                              (lean:field $x "idx") (lean:child $db $x "struct"))
+                  (Unsupported $tag)))
       ("app" (Apply (lean:child $db $x "fn") (lean:child $db $x "arg")))
       ("lam" (lean:scope $db Lam $x))
       ("forallE" (lean:scope $db Pi $x))
@@ -124,6 +135,7 @@
    (case $expr
      (((Binding $_n $_t $_v $_b) true)
       ((Binder $_op $_l $a $b) (or (lean:annotated $db $a) (lean:annotated $db $b)))
+      ((Projection $_name $_i $s) (lean:annotated $db $s))
       ((Apply $f $x) (or (lean:annotated $db $f) (lean:annotated $db $x)))
       ($_ false))))
 
@@ -161,11 +173,26 @@
                           (let (Split $xs $_) (lean:split $n $env) $xs)))
          (Delayed (|-> ($db) (lean:open-term $db $us $kept $i))))))))
 
+; A numeral exposes one constructor at a time. Both names must
+; resolve in the earlier environment. The independent reader checks
+; admission of the Nat block and its own unary expansion bound.
+(= (lean:numeral $db $n)
+   (if (== $n 0)
+       (lean:instance $db ("Nat" "zero") ())
+       (let $k (- $n 1)
+         (App (lean:instance $db ("Nat" "succ") ())
+              (Delayed (|-> ($later) (lean:numeral $later $k)))))))
+
 (= (lean:open-term $db $us $env $i)
    (case (lean:get $db Expr $i)
      (((Apply $f $x) (App (lean:pending $us $env $f)
                            (lean:pending $us $env $x)))
+      ((Projection $name $j $s) (Proj $name $j (lean:pending $us $env $s)))
       ((Citation $name $ids) (lean:constant $db $us $name $ids))
+      ((Numeral $text)
+       (let* ((false (== $text "")) (true (str:is-all-in digit $text)))
+         (lean:numeral $db (str:string->number $text))))
+      ((Unsupported $_tag) (empty))
       ((Binding $_n $_type $value $body)
        (lean:pending $us (cons-atom (lean:pending $us $env $value) $env) $body))
       ((Binder $op $name $a $b)
@@ -182,7 +209,8 @@
 (= (lean:annotations $db $budget $us $env $ctx $id)
    (if (lean:annotated $db $id)
        (case (lean:deref $db $id)
-         (((Apply $f $x)
+         (((Projection $_name $_i $s) (lean:annotations $db $budget $us $env $ctx $s))
+          ((Apply $f $x)
            (append (lean:annotations $db $budget $us $env $ctx $f)
                    (lean:annotations $db $budget $us $env $ctx $x)))
           ((Binder $op $name $dom $body)
@@ -297,6 +325,20 @@
           ($info (Recursor $block $p (+ $p $m) $i $k)))
      (lean:put $db Earlier $name (Declared 0 $keys $type $info))))
 
+(= (lean:remember-structure $db $t $ctors)
+   (case (lean:field $t "ctors")
+     (((JsonArray ($id))
+       (let* ((($ctor) (filter-atom $ctors $c (== (lean:field $c "name") $id)))
+              ($type (lean:get $db Name (lean:field $t "name")))
+              ($name (lean:get $db Name $id))
+              ($p (lean:field $t "numParams"))
+              ($i (lean:field $t "numIndices"))
+              ($n (lean:field $ctor "numFields"))
+              ($eta (and (== $i 0) (== (lean:field $t "isRec") false)))
+              (true (lean:put $db Fields $type (Structure $name $p $i $n $eta))))
+         (lean:put $db ConstructorOf $name $type)))
+      ($_ true))))
+
 (= (lean:block $db $r (History $mono $index))
    (let* (((JsonArray $types) (lean:field $r "types"))
           ((JsonArray $ctors) (lean:field $r "ctors"))
@@ -306,6 +348,10 @@
           ($names (map-atom $ctors $c (lean:field $c "name")))
           ($installs (map-atom $records $c (lean:install $db $c)))
           (true (== (size-atom $records) (size-atom $installs)))
+          (true (if (lean:get $db Options Projections)
+                    (let $info (map-atom $types $t (lean:remember-structure $db $t $ctors))
+                      (== (size-atom $types) (size-atom $info)))
+                    true))
           ($installed (map-atom $recs $rec (lean:recursor $db $index $types $names $rec)))
           (true (== (size-atom $recs) (size-atom $installed))))
      (lean:packet (History $mono (+ $index 1)) $name (size-atom $params)
@@ -349,4 +395,7 @@
               ($_ (lean:stop $db $count $next))))))))
 
 (= (lean:propose $budget)
-   (lean:read (lean:source) 0 0 (History 0 0) $budget))
+   (lean:read (lean:source false) 0 0 (History 0 0) $budget))
+
+(= (lean:propose-projections $budget)
+   (lean:read (lean:source true) 0 0 (History 0 0) $budget))

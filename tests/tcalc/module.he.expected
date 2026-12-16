@@ -14,3 +14,7 @@
 [(refused "tcalc:outcomes takes a program as forms or text and a profile string")]
 [refused]
 [(accepted 1)]
+[100000]
+[731]
+[refused]
+[18446744073709551615]

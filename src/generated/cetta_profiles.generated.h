@@ -30,6 +30,8 @@ typedef enum {
     CETTA_LANGUAGE_TCALC = 19,
     CETTA_LANGUAGE_TMETTA = 20,
     CETTA_LANGUAGE_LEAN = 21,
+    CETTA_LANGUAGE_MM0 = 22,
+    CETTA_LANGUAGE_MEGALODON = 23,
 } CettaLanguageId;
 
 typedef enum {
@@ -41,6 +43,8 @@ typedef enum {
     CETTA_SYNTAX_TCALC = 5,
     CETTA_SYNTAX_CHR = 6,
     CETTA_SYNTAX_NDJSON = 7,
+    CETTA_SYNTAX_MMB = 8,
+    CETTA_SYNTAX_MEGALODON = 9,
 } CettaSyntaxId;
 
 typedef enum {
@@ -92,7 +96,9 @@ typedef enum {
     cesta_table_apply_0(CETTA_SYNTAX_HOLR, "holr") \
     cesta_table_apply_0(CETTA_SYNTAX_TCALC, "tcalc") \
     cesta_table_apply_0(CETTA_SYNTAX_CHR, "chr") \
-    cesta_table_apply_0(CETTA_SYNTAX_NDJSON, "ndjson")
+    cesta_table_apply_0(CETTA_SYNTAX_NDJSON, "ndjson") \
+    cesta_table_apply_0(CETTA_SYNTAX_MMB, "mmb") \
+    cesta_table_apply_0(CETTA_SYNTAX_MEGALODON, "mg")
 
 #define CETTA_LANGUAGE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_LANGUAGE_HE, "he", 1, "Current direct MeTTa/HE evaluator", CETTA_SYNTAX_METTA, 1, 0, 0, 0) \
@@ -116,11 +122,14 @@ typedef enum {
     cesta_table_apply_0(CETTA_LANGUAGE_HOL_LIGHT, "hol-light", 1, "Native HOL Light kernel; checked HOLR proof streams", CETTA_SYNTAX_HOLR, 0, 0, 0, 0) \
     cesta_table_apply_0(CETTA_LANGUAGE_TCALC, "tcalc", 1, "The transform calculus, a moving target: a program's outcomes under each stated interpretation", CETTA_SYNTAX_TCALC, 0, 0, 0, 0) \
     cesta_table_apply_0(CETTA_LANGUAGE_TMETTA, "tmetta", 1, "Transform-native MeTTa with explicit activation and constrained answer bags", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
-    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, "lean", 1, "Check Lean 4 NDJSON proof streams with Transform rules.", CETTA_SYNTAX_NDJSON, 0, 0, 0, 0)
+    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, "lean", 1, "Check Lean 4 declaration histories", CETTA_SYNTAX_NDJSON, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_MM0, "mm0", 1, "MM0 proof streams checked against a specification", CETTA_SYNTAX_MMB, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_MEGALODON, "megalodon", 1, "Megalodon documents with theorem dependencies", CETTA_SYNTAX_MEGALODON, 0, 0, 0, 0)
 
 #define CETTA_LANGUAGE_ALIAS_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0("hol", CETTA_LANGUAGE_HOL_LIGHT) \
     cesta_table_apply_0("lean4", CETTA_LANGUAGE_LEAN) \
+    cesta_table_apply_0("mg", CETTA_LANGUAGE_MEGALODON) \
     cesta_table_apply_0("mettahe", CETTA_LANGUAGE_HE) \
     cesta_table_apply_0("metta-prime", CETTA_LANGUAGE_PRIME) \
     cesta_table_apply_0("metta-subzero", CETTA_LANGUAGE_SUBZERO) \
@@ -132,7 +141,9 @@ typedef enum {
     cesta_table_apply_0(CETTA_LANGUAGE_RHOCALC, CETTA_SYNTAX_METTA, "") \
     cesta_table_apply_0(CETTA_LANGUAGE_TCALC, CETTA_SYNTAX_RHO, ".rho") \
     cesta_table_apply_0(CETTA_LANGUAGE_TCALC, CETTA_SYNTAX_CHR, ".chr") \
-    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, CETTA_SYNTAX_NDJSON, ".ndjson")
+    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, CETTA_SYNTAX_NDJSON, ".ndjson") \
+    cesta_table_apply_0(CETTA_LANGUAGE_MM0, CETTA_SYNTAX_MMB, ".mmb") \
+    cesta_table_apply_0(CETTA_LANGUAGE_MEGALODON, CETTA_SYNTAX_MEGALODON, ".mg")
 
 #define CETTA_PROFILE_BEFORE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_HE_FORMAL_VALUE, CETTA_PROFILE_HE_FORMAL, CETTA_LANGUAGE_HE, "he", "Hyperon Experimental 0.2.10 with CeTTa's deliberate differences; the default.", 1, 0, 0, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10) \

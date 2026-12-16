@@ -12,64 +12,205 @@
 (= (gslt:as-path-premises (LCons $premise $rest))
    (LCons (gslt:as-path-premise $premise) (gslt:as-path-premises $rest)))
 
-(= (gslt:rigid-formals $rule LNil) LNil)
-(= (gslt:rigid-formals $rule (LCons ($name $type) $rest))
-   (let* (($scope (gslt:get-or (gslt:premise-dependencies $rule $name) LNil))
-          ($sort (gslt:transform-type (gslt:spine-type $scope $type)))
-          ($variable (gslt:transform-metavariable $name $rule))
-          ($value (form (LCons (token (format-args "(Free {})" ($sort))) (LCons (token (repr $name)) LNil)))))
-     (LCons ($variable $value) (gslt:rigid-formals $rule $rest))))
-
-(= (gslt:rigid-form $bindings (token $text))
-   (gslt:get-or (gslt:lookup-type $bindings $text) (token $text)))
-(= (gslt:rigid-form $bindings (form $children)) (form (gslt:rigid-forms $bindings $children)))
-(= (gslt:rigid-forms $bindings LNil) LNil)
-(= (gslt:rigid-forms $bindings (LCons $term $rest))
-   (LCons (gslt:rigid-form $bindings $term) (gslt:rigid-forms $bindings $rest)))
+; Close the entire obligation in one substitution. Parameter names can
+; occur in later domains and inside compound sorts as well as in terms.
+(= (gslt:rigid-formals $rule $env LNil) (Pair LNil LNil))
+(= (gslt:rigid-formals $rule $env (LCons ($name $type) $rest))
+   (let* (((Pair $args $values) (gslt:rigid-formals $rule $env $rest))
+          ($scope (gslt:get-or (gslt:premise-dependencies $rule $name) LNil))
+          ($domain (gslt:edit-type $env 0 (gslt:spine-type $scope $type))))
+     (Pair (LCons (token (gslt:transform-metavariable $name $rule)) $args)
+           (LCons (gslt:free-object $domain $name) $values))))
 
 (= (gslt:guarded-open-rule (Instance $sort $from $to $goals $schema))
    (OpenRule $sort $from $to $goals $schema))
 (= (gslt:guarded-open-rule (EquationInstance $type $views $from $to $goals $schema))
    (OpenRule (gslt:transform-type $type) $from $to $goals $schema))
 
-(= (gslt:conditional-formations $target (drewrite $rule))
-   (gslt:dedup (gslt:tuple-list (collapse
-     (gslt:guarded-open-rule (gslt:rewrite-reading obligation $target $rule))))))
-(= (gslt:conditional-formations $target (dequation (equation $label $types $premises $lhs $rhs $binding)))
-   (gslt:dedup (gslt:tuple-list (collapse
-     (gslt:guarded-open-rule (gslt:equation-instance $target $label $types $premises $lhs $rhs $binding))))))
+; Instantiate the source formals rigidly before mapping them. All the
+; operands of a condition share the instance chosen at this source site.
+(= (classes:assumptions $map LNil) LNil)
+(= (classes:assumptions $map (LCons $goal $rest))
+   (LCons (classes:condition $map $goal) (classes:assumptions $map $rest)))
 
-(= (gslt:check-open-rule $program $direction (OpenRule $sort $lhs $rhs $goals
-      (rewrite $label $context $premises $raw-left $raw-right $binding)) $profile)
-   (let* (($schema (rewrite $label $context $premises $raw-left $raw-right $binding))
-          ($rigid (gslt:rigid-formals $schema $context))
-          ($assumptions (parse (gslt:transform-text (form (LCons (token "premises") (gslt:rigid-forms $rigid $goals))))))
-          ($left (parse (gslt:transform-text (gslt:rigid-form $rigid $lhs))))
-          ($right (parse (gslt:transform-text (gslt:rigid-form $rigid $rhs))))
-          ($type (parse $sort))
-          ($first (under $assumptions (prove $type $left $direction $right))))
-     (case (gslt:run-stage-goal $program $first $profile)
-       ((($witness (conditional-proof proved (work $w)))
-         (let $claim (prove $type $left $direction $right $witness)
-           (case (gslt:run-stage-goal $program (under $assumptions (read-proof $claim)) $profile)
-             ((((conditional-proof-reading $checked) (conditional-proof checked (work $work)))
-               (some (ConditionalImage $label (gslt:inference-names $context) (gslt:grades $premises) $checked)))
-              ($other none)))))
-        ($other none)))))
+(= (classes:boundary $map $rule $direction $profile)
+   (let* (((Operands $assumptions $type $left $right) (classes:operands rigid $rule))
+          ($given (classes:assumptions $map (gslt:receipt-fields premises $assumptions)))
+          ($before (gslt:stage-written-term $map $left))
+          ($after (gslt:stage-written-term $map $right))
+          ($judgment (prove (gslt:stage-sort $map $type) $before $direction $after)))
+     (case (gslt:bad-in ($given $judgment))
+       ((none (gslt:normalize-equation-term
+                (obligation (cons-atom premises (gslt:list-to-tuple $given)) $judgment) 0 $profile))
+        ((some $bad) $bad)))))
 
-(= (gslt:check-open-rules $program $direction LNil $profile) (some LNil))
-(= (gslt:check-open-rules $program $direction (LCons $rule $rest) $profile)
-   (case (gslt:check-open-rule $program $direction $rule $profile)
+(= (gslt:check-open-rule $map $program $direction $rule $profile)
+   (let (OpenRule $_ $_ $_ $_ (rewrite $label $context $premises $_ $_ $_)) $rule
+     (case (classes:boundary $map $rule $direction $profile)
+       (((Ok (obligation $given $claim))
+         (let $names (gslt:inference-names $context)
+           (case (gslt:derive-rule-image $program $label $names $given $claim $profile)
+             (((Ok $proof) (some (ConditionalImage $label $names (gslt:grades $premises) $proof)))
+              ($_ none)))))
+        ($_ none)))))
+
+(= (gslt:check-open-rules $map $program $direction LNil $profile) (some LNil))
+(= (gslt:check-open-rules $map $program $direction (LCons $rule $rest) $profile)
+   (case (gslt:check-open-rule $map $program $direction (gslt:guarded-open-rule $rule) $profile)
      (((some $image)
-       (case (gslt:check-open-rules $program $direction $rest $profile)
+       (case (gslt:check-open-rules $map $program $direction $rest $profile)
          (((some $more) (some (LCons $image $more))) (none none))))
       (none none))))
 
-(= (gslt:derive-conditional-image $mode $target $program ($tag ($kind $label $types $premises $lhs $rhs $binding)) $profile)
+(= (gslt:derive-conditional-image $mode $map $source $program ($tag ($kind $label $types $premises $lhs $rhs $binding)) $profile)
    (let* (($conditions (if (== $mode paths) (gslt:as-path-premises $premises) $premises))
-          ($direction (if (== $kind equation) = (if (== $mode paths) ~>* ~>)))
-          ($forms (gslt:conditional-formations $target ($tag ($kind $label $types $conditions $lhs $rhs $binding)))))
-     (if (== $forms LNil) none (gslt:check-open-rules $program $direction $forms $profile))))
+          ($direction (if (== $kind equation) = (if (== $mode steps) ~> ~>*)))
+          ($rule ($kind $label $types $conditions $lhs $rhs $binding))
+          ($forms (case $source
+            (((FrameSource $target) (gslt:tuple-list (collapse (gslt:rewrite-reading obligation $target $rule))))
+             ($_ (classes:source-rows $source ($tag $rule)))))))
+     (if (== $forms LNil) none (gslt:check-open-rules $map $program $direction $forms $profile))))
+
+; A conditional rule can occur inside an operation context. Keep the
+; open collection and its guards together for the declaration-class test.
+; Only the resulting relative addresses are used at a concrete firing.
+
+(= (gslt:first-changed-field (LCons $x $xs) (LCons $y $ys))
+   (if (== $x $y) (gslt:first-changed-field $xs $ys) (some (Pair $x $y))))
+(= (gslt:first-changed-field LNil $ys) none)
+(= (gslt:first-changed-field (LCons $x $xs) LNil) none)
+
+; Check the actual emitted port. Formation can suppress a raw permission.
+(= (gslt:guard-port-emitted $program $line)
+   (> (str:find-index (str:concat "\n" $line) $program) -1))
+
+(= (gslt:guard-emitted-frames $program LNil) LNil)
+(= (gslt:guard-emitted-frames $program (LCons $frame $rest))
+   (let $tail (gslt:guard-emitted-frames $program $rest)
+     (if (gslt:guard-port-emitted $program $frame) (LCons $frame $tail) $tail)))
+
+; Fixed ordinary fields retain their addresses. A binder body needs a
+; scope action, and a collection member needs a concrete occurrence.
+(= (gslt:guard-permitted (GuardPorts $kind $terms $frames $program) $head $i $field)
+   (case $field
+     (((psimple $name $type)
+       (if (== $kind rewrite)
+           (gslt:context-port $frames $head $i)
+           (gslt:guard-port-emitted $program
+             (gslt:transform-congruence-ports LNil $head $i (LCons $field LNil) ""))))
+      ($other False))))
+
+; All differences must be occurrences of the very same inner pair.
+; Test a whole occurrence before descending so the paths are disjoint.
+(= (gslt:guard-cover (GuardPorts $kind $terms $frames $program) $pair $x $y $path)
+   (if (== $pair (Pair $x $y))
+       (some (LCons (gslt:reverse $path) LNil))
+       (case (Pair $x $y)
+         (((Pair (apply $head $xs) (apply $head $ys))
+           (case (gslt:find-rule $head $terms)
+             (((some (grule $head $sort $params $algebra $representation))
+               (if (== (gslt:bare-carrier (grule $head $sort $params $algebra $representation)) none)
+                   (gslt:guard-fields (GuardPorts $kind $terms $frames $program) $pair
+                     $head 0 $params $xs $ys $path)
+                   none))
+              ($other none))))
+          ($other none)))))
+
+(= (gslt:guard-fields $ports $pair $head $i $params $xs $ys $path)
+   (case (Fields $params $xs $ys)
+     (((Fields LNil LNil LNil) (some LNil))
+      ((Fields (LCons $p $ps) (LCons $x $as) (LCons $y $bs))
+       (let $here (if (== $x $y) (some LNil)
+                      (if (gslt:guard-permitted $ports $head $i $p)
+                          (gslt:guard-cover $ports $pair $x $y (LCons $i $path))
+                          none))
+         (case $here
+           (((some $front)
+             (case (gslt:guard-fields $ports $pair $head (+ $i 1) $ps $as $bs $path)
+               (((some $back) (some (gslt:append $front $back))) (none none))))
+            (none none)))))
+      ($other none))))
+
+; A candidate for the inner rule is a proposal. At each source reading
+; the same hypotheses must justify every selected place, and filling
+; precisely those places must give the whole mapped result.
+(= (classes:inside $given $a $b LNil) False)
+(= (classes:inside $given $a $b (LCons (obligation $ps (prove $_ $x $_ $y)) $rest))
+   (if (gslt:alpha-eq (boundary $given $a $b) (boundary $ps $x $y)) True
+       (classes:inside $given $a $b $rest)))
+
+(= (classes:covered $inner $given $lhs $rhs LNil) (gslt:alpha-eq $lhs $rhs))
+(= (classes:covered $inner $given $lhs $rhs (LCons $path $rest))
+   (case (Pair (gslt:equation-place $lhs $path 0 LNil) (gslt:equation-place $rhs $path 0 LNil))
+     (((Pair (EquationPlace $x 0 $frames) (EquationPlace $y 0 $_))
+       (and (classes:inside $given $x $y $inner)
+            (classes:covered $inner $given (gslt:fill-equation-place $frames $y) $rhs $rest)))
+      ($_ False))))
+
+(= (classes:every $inner $places LNil) True)
+(= (classes:every $inner $places (LCons (obligation $ps (prove $_ $lhs $_ $rhs)) $rows))
+   (and (classes:covered $inner $ps $lhs $rhs $places) (classes:every $inner $places $rows)))
+
+(= (classes:boundaries $map $profile LNil) (some LNil))
+(= (classes:boundaries $map $profile (LCons $row $rows))
+   (case (classes:boundary $map (gslt:guarded-open-rule $row) ~> $profile)
+     (((Ok $claim)
+       (case (classes:boundaries $map $profile $rows)
+         (((some $more) (some (LCons $claim $more))) (none none))))
+      ($_ none))))
+
+(= (classes:uses $mode $map $source $profile ($tag ($kind $label $types $ps $lhs $rhs $scope)))
+   (let* (($guards (if (== $mode paths) (gslt:as-path-premises $ps) $ps))
+          ($rule ($kind $label $types $guards $lhs $rhs $scope)))
+     (classes:boundaries $map $profile (classes:source-rows $source ($tag $rule)))))
+
+(= (classes:through (Through $map $source $decl $profile) $mode $target $projected $places)
+   (case (classes:uses $mode $map $source $profile $decl)
+     (((some (LCons $row $rest))
+       (case (classes:uses $mode (gslt:interp-empty) (SourceReading $target LNil) $profile $projected)
+         (((some $inner) (classes:every $inner $places (LCons $row $rest)))
+          (none False))))
+      ($_ False))))
+
+; Any nonempty cover must cover the first difference. Try its possible
+; roots from the outside in, checking each against both whole patterns.
+(= (gslt:guard-inside (GuardSearch $through $mode $target $program $candidate $mapped $ports) $x $y)
+   (case (Pair $x $y)
+     (((Pair (apply $head $xs) (apply $head $ys))
+       (case (gslt:first-changed-field $xs $ys)
+         (((some (Pair $a $b))
+           (let* ((($tag ($kind $label $types $premises $lhs $rhs $scope)) $mapped)
+                  ($places (gslt:guard-cover $ports (Pair $a $b) $lhs $rhs LNil))
+                  ($image (case $places
+                    (((some (LCons $first $rest))
+                      (if (or (== $kind equation) (or (not (== $mode steps)) (== $rest LNil)))
+                          (case (gslt:guarded-target $mode $target $program $candidate
+                                  ($tag ($kind $label $types $premises $a $b $scope)))
+                            (((some (GuardedImage $label $name $grades (LCons LNil LNil)))
+                              (if (classes:through $through $mode $target
+                                    ($tag ($kind $label $types $premises $a $b $scope)) (LCons $first $rest))
+                                  (some (GuardedImage $label $name $grades (LCons $first $rest))) none))
+                             ($other none)))
+                          none))
+                     ($other none)))))
+             (case $image
+               ((none (gslt:guard-inside (GuardSearch $through $mode $target $program $candidate
+                                           $mapped $ports) $a $b))
+                ($found $found)))))
+          (none none))))
+      ($other none))))
+
+(= (gslt:contextual-image $through $mode $target $program $candidate $mapped)
+   (let* ((($tag ($kind $label $types $premises $lhs $rhs $scope)) $mapped)
+          ((language $name $sorts $terms $laws $rules) $target))
+     (case (gslt:guarded-declaration-text $target $candidate $mapped)
+       (((Ok $text)
+         (let* (($frames (if (== $kind rewrite)
+                             (gslt:guard-emitted-frames $program (gslt:declared-frames $target $rules))
+                             LNil))
+                ($ports (GuardPorts $kind $terms $frames $program)))
+           (gslt:guard-inside (GuardSearch $through $mode $target $program $candidate $mapped $ports) $lhs $rhs)))
+        ($other none)))))
 
 ; Substitute proof arguments at their ordered citations.
 (= (gslt:discharge-premise $given $claim)

@@ -140,15 +140,27 @@ Module TheoryMaps {
       local(Mark); inside(Mark, Mark, Mark, Mark);
     }
   }
-  Theory ScopedProofSource() {
+  Theory BodyRules() {
     ProofSignature()
     Inferences {
-      FinishAt . k:Mark | fresh x:Mark in {with outer(x) in {fresh y:Mark in {
-        with inner(y) in {fresh z:Mark in {with seeded(z) in {bodyAt(k,x,y,z)}}}}}} |- proved(k);
       MakeBody . x:Mark, y:Mark, z:Mark | fresh w:Mark in {
         with local(w) in {inside(x,y,z,w)}} |- bodyAt("Seed"(),x,y,z);
       MakeInside . x:Mark, y:Mark, z:Mark, w:Mark |
         outer(x), inner(y), seeded(z), local(w) |- inside(x,y,z,w);
+    }
+  }
+  Theory ScopedProofSource() {
+    BodyRules()
+    Inferences {
+      FinishAt . k:Mark | fresh x:Mark in {with outer(x) in {fresh y:Mark in {
+        with inner(y) in {fresh z:Mark in {with seeded(z) in {bodyAt(k,x,y,z)}}}}}} |- proved(k);
+    }
+  }
+  Theory ScopedProofAtSeed() {
+    BodyRules()
+    Inferences {
+      AtSeed . k:Mark | fresh x:Mark in {with outer(x) in {fresh y:Mark in {
+        with inner(y) in {with seeded("Seed"()) in {bodyAt(k,x,y,"Seed"())}}}}} |- proved(k);
     }
   }
   Theory ScopedProofTarget() {
@@ -163,6 +175,101 @@ Module TheoryMaps {
         local(c), inner(y), seeded(z), outer(x) |- inside(x,y,z,c);
       Seeded . |- seeded("Seed"());
     }
+  }
+  Theory Points() {
+    Types { Point; }
+    Terms { A . |- "a" : Point; B . |- "b" : Point; }
+    Judgments {
+      marked(Point); kept(Point); both(Point,Point);
+      witness(Point); every();
+    }
+  }
+  Theory Open() {
+    Points()
+    Inferences { Open . | fresh n:Point in {marked(n)} |- every(); }
+  }
+  Theory Closed() {
+    Points()
+    Inferences { UseA . | marked("A"()) |- every(); }
+  }
+  Theory More() {
+    Points()
+    Inferences { Other . x:Point | [Point] x /= "A"() |- marked(x); }
+  }
+  Theory OpenMore() {
+    More()
+    Inferences { Open . | fresh n:Point in {marked(n)} |- every(); }
+  }
+  Theory ClosedMore() {
+    More()
+    Inferences { UseA . | marked("A"()) |- every(); }
+  }
+  Theory Reopened() {
+    More()
+    Inferences {
+      Wrap . x:Point | marked(x) |- kept(x);
+      UseFresh . | fresh m:Point in {kept(m)} |- every();
+    }
+  }
+  Theory Independent() {
+    More()
+    Inferences { UseB . | marked("B"()) |- every(); }
+  }
+  Theory Bound() {
+    Points()
+    Inferences { Need . x:Point | fresh z:Point in {marked(z)} |- witness(x); }
+  }
+  Theory Formal() {
+    Points()
+    Inferences { Use . x:Point | marked(x) |- witness(x); }
+  }
+  Theory Two() {
+    Points()
+    Inferences { Two . | fresh x:Point in {fresh y:Point in {both(x,y)}} |- every(); }
+  }
+  Theory Coincident() {
+    Points()
+    Inferences { One . | fresh x:Point in {both(x,x)} |- every(); }
+  }
+  Theory Swap() {
+    Points()
+    Inferences { Swap . | fresh x:Point in {fresh y:Point in {both(y,x)}} |- every(); }
+  }
+  Theory EqOpen() {
+    Points()
+    Inferences { Law . | fresh n:Point in {[Point] n == "A"()} |- every(); }
+  }
+  Theory EqClosed() {
+    Points()
+    Inferences { At . | [Point] "B"() == "A"() |- every(); }
+  }
+  Theory EqWrap() {
+    Points()
+    Inferences { At . | fresh x:Point in {[Point] x == "A"()} |- every(); }
+  }
+  Theory EqTwo() {
+    Points()
+    Inferences { Eq . | fresh n:Point in {fresh m:Point in {[Point] n == m}} |- every(); }
+  }
+  Theory EqOne() {
+    Points()
+    Inferences { Eq . | fresh q:Point in {[Point] q == q} |- every(); }
+  }
+  Theory EqFormal() {
+    Points()
+    Inferences { E . x:Point | fresh z:Point in {[Point] z == "A"()} |- witness(x); }
+  }
+  Theory EqUnbound() {
+    Points()
+    Inferences { E . x:Point | [Point] x == "A"() |- witness(x); }
+  }
+  Theory EqDropped() {
+    Points()
+    Inferences { E . | fresh z:Point in {[Point] z == "A"()} |- every(); }
+  }
+  Theory EqDuplicated() {
+    Points()
+    Inferences { Eq . | fresh n:Point in {fresh m:Point in {[Point] n == "A"()}} |- every(); }
   }
   theory Doubling()
 }

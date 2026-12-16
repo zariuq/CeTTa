@@ -15,9 +15,35 @@ LEAN_TCALC_INCLUDES := -I$(TCALC_REF_DIR) -I$(LEAN_RULES_SRC_DIR) \
 
 SRC += native/lean/lean_cli.c native/lean/lean_cetta_module.c
 ifeq ($(ENABLE_JSON_GSLT),1)
-SRC += native/lean/lean_authored.c
+LEAN_MM0_INCLUDE := runtime/generated/lean_mm0.inc
+$(LEAN_MM0_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) lib/proof/Lean.mm0 lib/proof/Lean.mmb
+	@mkdir -p $(@D)
+	@set -eu; tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	$(JSON_SOURCE_EMBED_TOOL_V1) "$$tmp" lean_mm0 lib/proof/Lean.mm0 lean_mmb lib/proof/Lean.mmb; \
+	mv "$$tmp" "$@"
+$(foreach variant,o stage0.o runtime-stats.o,native/lean/lean_receipt.$(BUILD_OBJ_TAG).$(variant)): $(LEAN_MM0_INCLUDE)
+SRC += native/lean/lean_authored.c \
+       native/lean/lean_expr.c native/lean/lean_level.c native/lean/lean_input.c native/lean/lean_history.c \
+       native/lean/lean_admit.c native/lean/lean_inductive.c native/lean/lean_literal.c \
+       native/lean/lean_eval.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
+       native/lean/lean_observe.c native/lean/lean_program.c native/lean/lean_search.c
+SRC += native/lean/lean_receipt.c native/lean/lean_encoding.c native/lean/lean_mm0_world.c \
+       native/lean/lean_mm0_proof.c native/lean/lean_mm0_binding.c native/lean/lean_mm0_levels.c \
+       native/lean/lean_mm0_projection.c
 
-.PHONY: test-lean-authored test-lean-authored-nested test-lean-perf-ladder test-lean-evidence
+.PHONY: test-lean-authored test-lean-authored-nested test-lean-perf-ladder test-lean-evidence test-lean-kernel test-lean-receipts
+LEAN_EVIDENCE_CHECK = $(LEAN_TCALC_OBJ_DIR)/kernel-evidence.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,)
+test-lean-kernel: $(BIN)
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/lean/test_kernel_evidence.c \
+		$(filter-out src/main.%,$(CONFIG_BIN_OBJ)) $(LDFLAGS) -o $(LEAN_EVIDENCE_CHECK)
+	$(LEAN_EVIDENCE_CHECK)
+	python3 tests/lean/check_kernel.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"
+
+test-lean-receipts: $(BIN)
+	python3 tests/lean/check_receipts.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" \
+		$(if $(LEAN_ARENA_SUITE),--arena "$(LEAN_ARENA_SUITE)") \
+		$(if $(MM0_CHECKER),--stock "$(MM0_CHECKER)") $(if $(LEAN_CLAIMS),--claims "$(LEAN_CLAIMS)")
+
 test-lean-evidence: $(BIN)
 	python3 tests/lean/check_evidence.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"
 

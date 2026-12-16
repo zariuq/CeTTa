@@ -25,7 +25,7 @@ static int failures;
     } while (0)
 
 static const char *const as_built =
-    "transform.tcalc=fast,tcalc.shortcuts=fast,kernel.mm0=reference,kernel.hol=reference,kernel.mg=reference";
+    "transform.tcalc=fast,tcalc.shortcuts=fast,kernel.mm0=reference,kernel.hol=reference,kernel.mg=reference,kernel.lean=fast";
 
 /* Applies SPEC with its refusal captured; the refusal text is returned in `why`. */
 static bool apply(const char *spec, char *why, size_t why_size) {
@@ -56,7 +56,7 @@ static void test_rows(void) {
     static const char *const spellings[CETTA_CHECK_ROUTE_COUNT] = {
         [CETTA_CHECK_TRANSFORM_TCALC] = "transform.tcalc", [CETTA_CHECK_TCALC_SHORTCUTS] = "tcalc.shortcuts",
         [CETTA_CHECK_KERNEL_MM0] = "kernel.mm0", [CETTA_CHECK_KERNEL_HOL] = "kernel.hol",
-        [CETTA_CHECK_KERNEL_MG] = "kernel.mg"};
+        [CETTA_CHECK_KERNEL_MG] = "kernel.mg", [CETTA_CHECK_KERNEL_LEAN] = "kernel.lean"};
     for (unsigned r = 0u; r < CETTA_CHECK_ROUTE_COUNT; r++) {
         const char *s = cetta_check_route_spelling((CettaCheckRoute)r);
         CHECK(s && strcmp(s, spellings[r]) == 0, "each entry has its spelling at its id");
@@ -76,6 +76,23 @@ static void test_rows(void) {
 #ifndef CETTA_CHECKED_EXECUTION_OFF
 static void test_settings(void) {
     char why[512];
+    CettaProofEngine engine;
+    for (unsigned i = 0; i < CETTA_ENGINE_COUNT; ++i)
+        CHECK(cetta_proof_engine_parse(cetta_proof_engine_name((CettaProofEngine)i), &engine) &&
+              (unsigned)engine == i, "each engine has one name");
+    CHECK(!cetta_proof_engine_parse("rulec", &engine), "only registered engines");
+    CHECK(apply("kernel.lean=checked:metta+native,kernel.hol=checked:native+derived", why, sizeof why),
+          "two independent comparisons");
+    CettaProofEngines pair;
+    CHECK(cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_AUTO, &pair, NULL) &&
+          pair.primary == CETTA_ENGINE_METTA && pair.compare == CETTA_ENGINE_NATIVE, "answer order");
+    CHECK(!cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_NATIVE, &pair, NULL),
+          "explicit engine cannot contradict the pair");
+    CHECK(!apply("kernel.hol=reference,kernel.lean=checked:metta+", why, sizeof why) &&
+          cetta_check_engines(CETTA_CHECK_KERNEL_HOL).compare == CETTA_ENGINE_DERIVED, "atomic comparison edits");
+    CHECK(apply("checked", why, sizeof why) && !cetta_check_engines(CETTA_CHECK_KERNEL_HOL).compare,
+          "later settings also override named comparisons");
+    reset();
     /* A bare mode sets every entry that admits it. */
     CHECK(apply("checked", why, sizeof why), "checked is accepted");
     for (unsigned r = 0u; r < CETTA_CHECK_ROUTE_COUNT; r++) {
@@ -160,9 +177,9 @@ static void refused(const char *spec, const char *reason, const char *what) {
 }
 
 static void test_refusals(void) {
-    refused("kernel.lean=checked",
-            "--check: unknown entry 'kernel.lean' (entries: transform.tcalc, tcalc.shortcuts, kernel.mm0, "
-            "kernel.hol, kernel.mg)",
+    refused("kernel.unknown=checked",
+            "--check: unknown entry 'kernel.unknown' (entries: transform.tcalc, tcalc.shortcuts, kernel.mm0, "
+            "kernel.hol, kernel.mg, kernel.lean)",
             "an unknown entry is refused with the entries there are");
     refused("diff", "--check: unknown mode 'diff' (modes: fast, reference, checked, sampled:N)",
             "an unknown mode is refused with the modes there are");
@@ -176,6 +193,11 @@ static void test_refusals(void) {
     refused("tcalc.shortcuts=sampled:x1", "sampled takes a count", "a count that is not a number is refused");
     refused("tcalc.shortcuts=sampled:4294967296", "sampled takes a count", "a count past 32 bits is refused");
     refused("checked:2", "mode checked takes no count", "a count after another mode is refused");
+    refused("kernel.lean=checked:native+native", "distinct engines", "a route cannot check itself");
+    refused("kernel.mg=checked:auto+metta", "distinct engines", "auto cannot witness a comparison");
+    refused("kernel.mm0=checked:metta+derived+", "distinct engines", "exactly two engines");
+    refused("kernel.hol=checked:native+missing", "distinct engines", "unknown engine");
+    refused("transform.tcalc=checked:metta+native", "takes no count", "only proof kernels have engines");
     refused("checked,,fast", "empty setting", "an empty setting is refused");
     refused("checked,", "empty setting", "a trailing comma is refused");
     refused("checked,kernel.mm0=nonsense", "unknown mode 'nonsense'", "a refused setting refuses the whole");

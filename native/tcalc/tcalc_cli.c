@@ -105,6 +105,13 @@ static bool parse_profile(const char *text, Profile *p, FILE *err) {
     return true;
 }
 
+bool tcalc_profile_budget(const char *profile, uint64_t *budget, FILE *err) {
+    Profile settings;
+    if (!parse_profile(profile, &settings, err)) return false;
+    *budget = settings.has_budget ? settings.budget : TCALC_DEFAULT_BUDGET;
+    return true;
+}
+
 /* The rule indices a region of the profile names. */
 static bool resolve_region(const TcProgram *program, const Profile *p, uint32_t **out,
                            uint32_t *count, FILE *err) {
@@ -504,6 +511,7 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
     bool checking = goal.witness || run->d.proof_claim;
     ProgramView program = tc_program_view(run->program);
     program.proof_assumptions = run->d.proof_assumptions;
+    program.proof_occurrences = run->d.proof_occurrences;
     if (!checking) program.proof_suggestions = run->d.proof_suggestions;
     program.binding_free = !tc_program_has_binding(run->program) &&
         !tc_has_binding(run->terms, goal.source) && !tc_has_binding(run->terms, goal.target) &&

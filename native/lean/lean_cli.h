@@ -19,6 +19,8 @@ typedef enum {
 typedef struct {
     CettaLeanProfile profile;
     const char      *root_name;
+    const char      *emit_mmb;
+    const char      *check_mmb;
     const char      *argv0;
     uint64_t         max_steps;
     bool             verified_tcalc;

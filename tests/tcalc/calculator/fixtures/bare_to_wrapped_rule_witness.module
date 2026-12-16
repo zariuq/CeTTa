@@ -1,0 +1,44 @@
+Module S6Bug5BareToWrappedWitness {
+  Theory Bare() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item; B . |- "b" : Item; C . |- "c" : Item;
+      Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item ![bare];
+    }
+    Rewrites {
+      Flip . r:HashBag(Item) |- {"A"(), ...r} ~> {"B"(), ...r};
+    }
+  }
+  Theory HandTwo_Wrap() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item; B . |- "b" : Item; C . |- "c" : Item;
+      Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item ![wrapped];
+    }
+    Rewrites {
+      FlipGroup . r:HashBag(Item) |- "Group"({"A"(), ...r}) ~> "Group"({"B"(), ...r});
+      FlipRaw . r:HashBag(Item) |- {"A"(), ...r} ~> {"B"(), ...r};
+    }
+  }
+  Theory HandOnlyRaw() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item; B . |- "b" : Item; C . |- "c" : Item;
+      Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item ![wrapped];
+    }
+    Rewrites {
+      FlipRaw . r:HashBag(Item) |- {"A"(), ...r} ~> {"B"(), ...r};
+    }
+  }
+  Theory HandOnlyGroup() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item; B . |- "b" : Item; C . |- "c" : Item;
+      Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item ![wrapped];
+    }
+    Rewrites {
+      FlipGroup . r:HashBag(Item) |- "Group"({"A"(), ...r}) ~> "Group"({"B"(), ...r});
+    }
+  }
+  theory Bare()
+}

@@ -14,7 +14,7 @@
      (let $_written (add-atom &value-log rolled-back) (empty))))))
 !(store (collapse (get-atoms &value-log)))
 (= (return-lambda $held) (|-> ($unused) (receive-held $held)))
-!(over-applied (transaction (return-lambda (quote (+ 1 2)) 0)))
+!(returned (transaction ((return-lambda (quote (+ 1 2))) 0)))
 (= (read-pair ($a $b)) (pair $a $b))
 (= (forward-pair $p) (read-pair $p))
 !(cells (let $cell (cons-atom 1 $tail)

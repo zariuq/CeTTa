@@ -58,6 +58,7 @@
 !(import! &self fs)
 !(import! &self "tcalc_gslt_module.metta")
 !(import! &self "tcalc_gslt_parameters.metta")
+!(import! &self "tcalc_gslt_str_map.metta")
 
 (= (gslt:unused-binder-name $name $scope)
    (if (gslt:member $name $scope)
@@ -546,10 +547,109 @@
 (= (gslt:resolve-decls $ls (LCons $r $rs)) (LCons (gslt:resolve-decl $ls $r) (gslt:resolve-decls $ls $rs)))
 
 ; ---- declarations in the representation of the terms ----
+; Indexed view of constructor declarations: either a pure immutable
+; TermIndex (StrMap + cached flags) or a bracketed space-backed TermIndexRef
+; (5-atom handle avoiding query-episode deep-copy of large constructor tables).
+!(bind! &gslt-term-index-store (new-space))
+!(add-atom &gslt-term-index-store (ref-next 1))
+
+(= (gslt:ref-alloc-id)
+   (let* (($found (collapse (match &gslt-term-index-store (ref-next $n) $n)))
+          ($cur (if (== $found ()) 1 (car-atom $found)))
+          ($next (+ $cur 1))
+          ($_r (if (== $found ()) ok (remove-atom &gslt-term-index-store (ref-next $cur))))
+          ($_a (add-atom &gslt-term-index-store (ref-next $next))))
+     $cur))
+(= (gslt:ref-remove-all $items)
+   (if (== $items ())
+       ok
+       (let ($h $t) (decons-atom $items)
+         (let $_ (remove-atom &gslt-term-index-store $h)
+           (gslt:ref-remove-all $t)))))
+(= (gslt:ref-rules-of $id $label)
+   (let $res (collapse (match &gslt-term-index-store (ref-entry $id $label $vs) $vs))
+     (if (== $res ()) LNil (car-atom $res))))
+(= (gslt:ref-all-terms $id)
+   (let $res (collapse (match &gslt-term-index-store (ref-terms $id $ts) $ts))
+     (if (== $res ()) LNil (car-atom $res))))
+(= (gslt:ref-store-bucket $id LNil) ok)
+(= (gslt:ref-store-bucket $id (LCons ($k $vs) $rest))
+   (let $_ (add-atom &gslt-term-index-store (ref-entry $id $k $vs))
+     (gslt:ref-store-bucket $id $rest)))
+(= (gslt:ref-store-buckets $id $buckets $i $len)
+   (if (>= $i $len) ok
+       (let $_ (gslt:ref-store-bucket $id (index-atom $buckets $i))
+         (gslt:ref-store-buckets $id $buckets (+ $i 1) $len))))
+(= (gslt:non-string-rules LNil) LNil)
+(= (gslt:non-string-rules (LCons (grule $l $c $p $a $r) $rs))
+   (if (== (get-type $l) String)
+       (gslt:non-string-rules $rs)
+       (LCons (grule $l $c $p $a $r) (gslt:non-string-rules $rs))))
+
+(= (gslt:term-pairs LNil) LNil)
+(= (gslt:term-pairs (LCons (grule $l $c $p $a $r) $rs))
+   (LCons ($l (grule $l $c $p $a $r)) (gslt:term-pairs $rs)))
+(= (gslt:bare-rules LNil) LNil)
+(= (gslt:bare-rules (LCons $rule $rules))
+   (if (== (gslt:bare-carrier $rule) none)
+       (gslt:bare-rules $rules)
+       (LCons $rule (gslt:bare-rules $rules))))
+(= (gslt:index-terms $terms)
+   (case $terms
+     (((TermIndex $map $has $bare $list) (TermIndex $map $has $bare $list))
+      ((TermIndexRef $id $has $bare $nonstr $sigs) (TermIndexRef $id $has $bare $nonstr $sigs))
+      ($list (TermIndex (gslt:str-map-build (gslt:term-pairs $list))
+                        (gslt:has-indexed $list)
+                        (gslt:bare-rules $list)
+                        $list)))))
+(= (gslt:open-term-index-with $terms $sigs)
+   (let* (($list (case $terms
+                   (((TermIndex $_ $_ $_ $raw) $raw)
+                    ((TermIndexRef $old $_ $_ $_ $_) (gslt:ref-all-terms $old))
+                    ($raw $raw))))
+          ($id (gslt:ref-alloc-id))
+          ((StrMap $cap $buckets) (gslt:str-map-build (gslt:term-pairs $list)))
+          ($_s (gslt:ref-store-buckets $id $buckets 0 (size-atom $buckets)))
+          ($_t (add-atom &gslt-term-index-store (ref-terms $id $list))))
+     (TermIndexRef $id (gslt:has-indexed $list) (gslt:bare-rules $list) (gslt:non-string-rules $list) $sigs)))
+(= (gslt:open-term-index $terms) (gslt:open-term-index-with $terms none))
+(= (gslt:close-term-index $idx)
+   (case $idx
+     (((TermIndexRef $id $_ $_ $_ $_)
+       (let* (($entries (collapse (match &gslt-term-index-store (ref-entry $id $k $vs) (ref-entry $id $k $vs))))
+              ($terms (collapse (match &gslt-term-index-store (ref-terms $id $ts) (ref-terms $id $ts))))
+              ($_1 (gslt:ref-remove-all $entries))
+              ($_2 (gslt:ref-remove-all $terms)))
+         ok))
+      ($_ ok))))
+(= (gslt:finish-term-index $idx $results)
+   (let $_ (gslt:close-term-index $idx)
+     (if (== $results ()) (empty) (superpose $results))))
+
+(= (gslt:rules-of-label $label LNil) LNil)
+(= (gslt:rules-of-label $label (LCons (grule $l $c $p $a $r) $rs))
+   (if (== $l $label) (LCons (grule $l $c $p $a $r) (gslt:rules-of-label $label $rs)) (gslt:rules-of-label $label $rs)))
+(= (gslt:rules-of-label $label (TermIndex $map $has $bare $list))
+   (if (== (get-type $label) String)
+       (gslt:str-map-get $map $label)
+       (gslt:rules-of-label $label $list)))
+(= (gslt:rules-of-label $label (TermIndexRef $id $has $bare $nonstr $sigs))
+   (if (== (get-type $label) String)
+       (gslt:ref-rules-of $id $label)
+       (gslt:rules-of-label $label $nonstr)))
+
 ; the rule of a label
 (= (gslt:rule-of $label LNil) none)
 (= (gslt:rule-of $label (LCons (grule $l $c $p $a $r) $rs))
    (if (== $l $label) (some (grule $l $c $p $a $r)) (gslt:rule-of $label $rs)))
+(= (gslt:rule-of $label (TermIndex $map $has $bare $list))
+   (case (gslt:rules-of-label $label (TermIndex $map $has $bare $list))
+     (((LCons $rule $_) (some $rule))
+      (LNil none))))
+(= (gslt:rule-of $label (TermIndexRef $id $has $bare $nonstr $sigs))
+   (case (gslt:rules-of-label $label (TermIndexRef $id $has $bare $nonstr $sigs))
+     (((LCons $rule $_) (some $rule))
+      (LNil none))))
 ; the parameters of a bare collection rule: [simple _ (collection kind element)]
 (= (gslt:bare-carrier (grule $l $c $p $a wrapped)) none)
 (= (gslt:bare-carrier (grule $l $c $p $a bare))
@@ -568,6 +668,10 @@
          (if (or (== $expected none) (== $expected (some (tbase (gslt:rule-category $rule)))))
              (LCons (Operation (gslt:rule-label $rule) $element) $tail) $tail))
         ($other $tail)))))
+(= (gslt:collection-operations $kind $expected (TermIndex $map $has $bare $list))
+   (gslt:collection-operations $kind $expected $bare))
+(= (gslt:collection-operations $kind $expected (TermIndexRef $id $has $bare $nonstr $sigs))
+   (gslt:collection-operations $kind $expected $bare))
 
 (= (gslt:collection-roles $terms $kind $expected)
    (case $expected
@@ -578,10 +682,13 @@
 
 (= (gslt:role-element (Structural $element)) (some $element))
 (= (gslt:role-element (Operation $label $element)) (some $element))
+(= (gslt:role-element (Competing $type $names)) none)
 (= (gslt:role-element Unsorted) none)
 
 (= (gslt:at-role (Operation $label $element) $value) (apply $label (LCons $value LNil)))
 (= (gslt:at-role (Structural $element) $value) $value)
+(= (gslt:at-role (Competing (some (tbase $category)) $names) $_)
+   (gslt:bad "ambiguous collection literal" ($category $names)))
 (= (gslt:at-role Unsorted $value) $value)
 
 ; Reading the surface never selects a declaration by order. Compiling a
@@ -595,6 +702,18 @@
       (none Unsorted))))
 (= (gslt:collection-role select $terms $kind $expected)
    (gslt:choose-formation (gslt:collection-roles $terms $kind $expected)))
+
+; Explain a missing implicit operation using the expected type of the
+; actual field. A raw collection field never needs an operation.
+(= (literal:competing $sort $kind LNil) LNil)
+(= (literal:competing $sort $kind (LCons ($name $mode) $more))
+   (let $rest (literal:competing $sort $kind $more)
+     (if (== $mode (named $sort $kind)) (LCons $name $rest) $rest)))
+(= (gslt:collection-role (diagnose $owners) $terms $kind $expected)
+   (let $names (literal:competing $expected $kind $owners)
+     (case $names
+       (((LCons $_ (LCons $_ $_)) (Competing $expected $names))
+        ($_ (gslt:collection-role notation $terms $kind $expected))))))
 
 ; Scope changes use a single traversal. A product binds in its result,
 ; and an explicit substitution binds in its body.
@@ -660,7 +779,14 @@
       ($other $sort))))
 (= (gslt:edit-application $edit $label $arguments)
    (case $edit
-     (((RenameSort $old $new $family $bound)
+     (((SortScope $declared)
+       (let $head (case $arguments
+                   (((LCons $_ LNil)
+                     (if (gslt:member $label $declared) $label
+                         (case $label (("Vec" Vec) ("HashBag" HashBag) ("HashSet" HashSet) ($_ $label)))))
+                    ($_ $label)))
+         (apply $head $arguments)))
+      ((RenameSort $old $new $family $bound)
        (apply (if (== $family none) $label (gslt:rename-name $old $new $label)) $arguments))
       ((Interpretation $_ $ops $_ $_ $_ $_) (gslt:edit-interpretation-op $ops $label $arguments))
       ((ReadNotation $definitions) (gslt:expand-notation $definitions $label $arguments))
@@ -704,8 +830,18 @@
    (LCons (gslt:edit-pattern $edit $depth $p) (gslt:edit-patterns $edit $depth $ps)))
 (= (gslt:lift-pattern $cut $k $p)
    (if (== $k 0) $p (gslt:edit-pattern (ShiftIndices $k) $cut $p)))
+; A dependent family head is in sort position. A bare sort
+; renaming acts there too, leaving indices in term position.
+(= (gslt:edit-family $edit $depth $sort)
+   (case (Pair $edit $sort)
+     (((Pair (Interpretation $sorts $ops $_ $_ $_ $_) (apply $head $indices))
+       (case (gslt:lookup-type $ops $head)
+         ((none (apply (gslt:edit-sort-name $edit $head) (gslt:edit-patterns $edit $depth $indices)))
+          ($some (gslt:edit-pattern $edit $depth $sort)))))
+      ($other (gslt:edit-pattern $edit $depth $sort)))))
+
 (= (gslt:edit-type $edit $depth (tbase $sort))
-   (let $ordinary (gslt:indexed-type (gslt:pattern-sort (gslt:edit-pattern $edit $depth $sort)))
+   (let $ordinary (gslt:indexed-type (gslt:pattern-sort (gslt:edit-family $edit $depth $sort)))
      (case $edit
        (((RenameSort $old $new $family $bound)
          ; Within a scheme, a bare name refers to the nearest parameter.
@@ -849,7 +985,8 @@
 (= (gslt:params-of $label $terms)
    (let $head (case $label (((instantiated $name $sorts) $name) ($other $label)))
      (case (gslt:rule-of $head $terms) (((some (grule $l $c $p $a $r)) $p) (none LNil)))))
-(= (gslt:multi-opens $k $ns $depth) (and (== (gslt:length $ns) $k) (and (> $k 0) (<= $k $depth))))
+(= (gslt:multi-opens $k $ns $depth)
+   (and (and (> $k 0) (<= $k $depth)) (or (== $ns LNil) (== (gslt:length $ns) $k))))
 ; A formal may be captured at several sites. The binders available
 ; everywhere are determined by the shallowest of those sites.
 (= (gslt:slot-depths $terms $here $field $p)
@@ -879,7 +1016,8 @@
       ((lambda $o $b) (lambda $o (gslt:eta $terms (gslt:under-slots $x 1) (gslt:pred $depth) $b)))
       ((mlambda $k $ns $b)
        (if (gslt:multi-opens $k $ns $depth)
-           (gslt:nest-binders $ns (gslt:eta $terms (gslt:under-slots $x $k) (- $depth $k) $b))
+           (let $body (gslt:eta $terms (gslt:under-slots $x $k) (- $depth $k) $b)
+             (if (== $ns LNil) (gslt:wrap-binders $k $body) (gslt:nest-binders $ns $body)))
            (mlambda $k $ns (gslt:eta $terms (gslt:under-slots $x $k) 0 $b))))
       ((subst $b $v) (subst (gslt:eta $terms (gslt:under-slots $x 1) 0 $b) (gslt:eta $terms $x 0 $v)))
       ((coll $k $elems $rest) (coll $k (gslt:eta-list $terms $x $elems) $rest))
@@ -966,10 +1104,19 @@
 ; Retain named collection carriers while elaborating binders and substitutions.
 (= (gslt:open-decl $terms $decl)
    (gslt:step-decl substitutions $terms (gslt:eta-decl $terms $decl)))
-(= (gslt:represent-decls $terms LNil) LNil)
-(= (gslt:represent-decls $terms (LCons $decl $rest))
-   (LCons (gslt:step-decl rekind $terms (gslt:open-decl $terms $decl))
-          (gslt:represent-decls $terms $rest)))
+; Only constructor signatures introduce implicit sorts. A context
+; ranges over that vocabulary, including sorts supplied by other arms.
+(= (gslt:context-sorts $types LNil) ok)
+(= (gslt:context-sorts $types (LCons ($x $t) $rest))
+   (case (gslt:undeclared (gslt:base-sorts $t) $types)
+     ((LNil (gslt:context-sorts $types $rest))
+      ((LCons $s $_) (unknown $x $s)))))
+(= (gslt:represent-decls $types $terms LNil) LNil)
+(= (gslt:represent-decls $types $terms (LCons ($kind $name $ctx $ps $l $r $b) $rest))
+   (case (gslt:context-sorts $types $ctx)
+     ((ok (LCons (gslt:step-decl rekind $terms (gslt:open-decl $terms ($kind $name $ctx $ps $l $r $b)))
+            (gslt:represent-decls $types $terms $rest)))
+      ((unknown $x $s) (gslt:bad "undeclared context sort" ($name $x $s))))))
 
 ; Each rule occurrence can have several readings. Choices are local to
 ; the rule, including calls under binders. Never collapse across rows.
@@ -982,9 +1129,15 @@
 (= (gslt:has-collection-operation LNil) False)
 (= (gslt:has-collection-operation (LCons $rule $more))
    (if (== (gslt:bare-carrier $rule) none) (gslt:has-collection-operation $more) True))
+(= (gslt:has-collection-operation (TermIndex $map $has $bare $list))
+   (not (== $bare LNil)))
+(= (gslt:has-collection-operation (TermIndexRef $id $has $bare $nonstr $sigs))
+   (not (== $bare LNil)))
 (= (gslt:form-declarations (language $name $types $terms $laws $rules))
    (if (gslt:has-collection-operation $terms)
-       (language $name $types $terms (gslt:declaration-forms $terms $laws) (gslt:declaration-forms $terms $rules))
+       (let $idx (gslt:open-term-index $terms)
+         (gslt:finish-term-index $idx
+           (collapse (language $name $types $terms (gslt:declaration-forms $idx $laws) (gslt:declaration-forms $idx $rules)))))
        (language $name $types $terms $laws $rules)))
 
 ; the kind and element sort a collection literal is read at, at an expected sort
@@ -1011,11 +1164,14 @@
    (case $t
      (((tbase $n) (case $n (((apply $f $args) (LCons $f LNil)) ((fvar $x) LNil) ((bvar $j) LNil)
                              ($name (LCons $n LNil)))))
+      ((tfamily $f $args) (LCons $f (gslt:family-sorts $args)))
       ((tarrow $d $c) (gslt:append (gslt:base-sorts $d) (gslt:base-sorts $c)))
       ((tpi $name $d $c) (gslt:append (gslt:base-sorts $d) (gslt:base-sorts $c)))
       ((tmulti $b) (gslt:base-sorts $b))
       ((tcoll $k $e) (gslt:base-sorts $e)))))
 (= (gslt:param-type $p) (case $p (((psimple $n $t) $t) ((pabs $o $n $t) $t) ((pmulti $o $n $t) $t))))
+(= (gslt:family-sorts LNil) LNil)
+(= (gslt:family-sorts (LCons $t $ts)) (gslt:append (gslt:base-sorts $t) (gslt:family-sorts $ts)))
 (= (gslt:params-sorts LNil) LNil)
 (= (gslt:params-sorts (LCons $p $ps)) (gslt:append (gslt:base-sorts (gslt:param-type $p)) (gslt:params-sorts $ps)))
 (= (gslt:used-sorts LNil) LNil)
@@ -1055,14 +1211,24 @@
    (case (gslt:bare-carrier $r)
      (((some ($k $e)) (if (== $k $kind) (LCons (tbase (gslt:rule-category $r)) (gslt:bare-categories $rs $kind)) (gslt:bare-categories $rs $kind)))
       (none (gslt:bare-categories $rs $kind)))))
+(= (gslt:bare-categories (TermIndex $map $has $bare $list) $kind)
+   (gslt:bare-categories $bare $kind))
+(= (gslt:bare-categories (TermIndexRef $id $has $bare $nonstr $sigs) $kind)
+   (gslt:bare-categories $bare $kind))
 (= (gslt:rule-category (grule $l $c $p $a $r)) $c)
 (= (gslt:rule-params (grule $l $c $p $a $r)) $p)
 (= (gslt:categories-of $label LNil) LNil)
 (= (gslt:categories-of $label (LCons (grule $l $c $p $a $r) $rs))
    (if (== $l $label) (LCons (tbase $c) (gslt:categories-of $label $rs)) (gslt:categories-of $label $rs)))
+(= (gslt:categories-of $label (TermIndex $map $has $bare $list))
+   (gslt:categories-of $label (gslt:rules-of-label $label (TermIndex $map $has $bare $list))))
+(= (gslt:categories-of $label (TermIndexRef $id $has $bare $nonstr $sigs))
+   (gslt:categories-of $label (gslt:rules-of-label $label (TermIndexRef $id $has $bare $nonstr $sigs))))
 ; ---- indexed families: a constructor's telescope at its arguments ----
 (= (gslt:has-indexed LNil) False)
 (= (gslt:has-indexed (LCons (grule $l $c $p $a $r) $rs)) (case $a (((indexed $ns $ts $res) True) ($plain (gslt:has-indexed $rs)))))
+(= (gslt:has-indexed (TermIndex $map $has $bare $list)) $has)
+(= (gslt:has-indexed (TermIndexRef $id $has $bare $nonstr $sigs)) $has)
 (= (gslt:lookup-arg $x LNil $args) none)
 (= (gslt:lookup-arg $x (LCons $n $ns) LNil) none)
 (= (gslt:lookup-arg $x (LCons $n $ns) (LCons $a $as)) (if (== $x $n) (some $a) (gslt:lookup-arg $x $ns $as)))
@@ -1083,6 +1249,10 @@
                         ($plain (tbase $c))))
          (gslt:categories-at $label $args $rs))
        (gslt:categories-at $label $args $rs)))
+(= (gslt:categories-at $label $args (TermIndex $map $has $bare $list))
+   (gslt:categories-at $label $args (gslt:rules-of-label $label (TermIndex $map $has $bare $list))))
+(= (gslt:categories-at $label $args (TermIndexRef $id $has $bare $nonstr $sigs))
+   (gslt:categories-at $label $args (gslt:rules-of-label $label (TermIndexRef $id $has $bare $nonstr $sigs))))
 ; an operation's arguments, in a language of indexed families: a label no constructor declares has
 ; no signature in the module (its dependent type is the query's), so its arguments determine no sort,
 ; and the constructors under them determine their own
@@ -1110,6 +1280,14 @@
    (gslt:dedup (gslt:append (gslt:get-or (gslt:root-sorts $terms $c $l) LNil) (gslt:get-or (gslt:root-sorts $terms $c $r) LNil))))
 (= (gslt:find-rule $label LNil) none)
 (= (gslt:find-rule $label (LCons (grule $l $c $p $a $r) $rs)) (if (== $l $label) (some (grule $l $c $p $a $r)) (gslt:find-rule $label $rs)))
+(= (gslt:find-rule $label (TermIndex $map $has $bare $list))
+   (case (gslt:rules-of-label $label (TermIndex $map $has $bare $list))
+     (((LCons $rule $_) (some $rule))
+      (LNil none))))
+(= (gslt:find-rule $label (TermIndexRef $id $has $bare $nonstr $sigs))
+   (case (gslt:rules-of-label $label (TermIndexRef $id $has $bare $nonstr $sigs))
+     (((LCons $rule $_) (some $rule))
+      (LNil none))))
 ; the occurrences of a schema's variables read top-down at an expected sort: (occ NAME BINDERS SORT)
 (= (gslt:occurrences $terms $bound $expected $p)
    (case $p
@@ -1247,6 +1425,15 @@
 (= (gslt:close-readings $x $element LNil) LNil)
 (= (gslt:close-readings $x $element (LCons (Ok $found) $rest)) (LCons (gslt:close-parameter $x $element $found) (gslt:close-readings $x $element $rest)))
 (= (gslt:close-readings $x $element (LCons (Err $e) $rest)) (LCons (Err $e) (gslt:close-readings $x $element $rest)))
+; Declared fields constrain the shared assignment before solving for
+; the remaining variables. Other calls may use inferred signatures.
+(= (gslt:premise-signature $rs $name $args)
+   (case $rs
+     (((CallContext $declarations $inferred)
+       (case (gslt:lookup-type $declarations $name)
+         (((some $tel) (gslt:signature-known $name (gslt:length $args) 0 (gslt:port-instance $tel $args)))
+          (none $inferred))))
+      ($_ $rs))))
 (= (gslt:premise-readings $mode $terms $rs $ctx $pr)
    (case $pr
      (((fresh $x $t) (gslt:known-endpoint-readings $terms $ctx $t))
@@ -1256,7 +1443,8 @@
        (LCons (Ok (gslt:append (gslt:occurrences $terms $bs $ty $s) (gslt:occurrences $terms $bs $ty $t))) LNil))
       ((scoped-path $bs $from $to $s $t)
        (LCons (Ok (gslt:append (gslt:occurrences $terms $bs $from $s) (gslt:occurrences $terms $bs $to $t))) LNil))
-      ((query $r $args) (gslt:argument-readings $terms $rs $ctx $r (gslt:length $args) 0 $args))
+      ((query $r $args) (gslt:argument-readings $terms (gslt:premise-signature $rs $r $args)
+                                                $ctx $r (gslt:length $args) 0 $args))
       ((allof $c $x $body)
        (case (gslt:lookup-type $ctx $c)
          (((some (tcoll $k $element)) (gslt:close-readings $x $element (gslt:premise-readings $mode $terms $rs (LCons ($x $element) $ctx) $body)))
@@ -1538,8 +1726,133 @@
                    $exports $origins $collections $bare)))))
 
 ; ---- the module ----
-(= (gslt:language-types (language $name $types $terms $equations $rules)) $types)
-(= (gslt:language-terms (language $name $types $terms $equations $rules)) $terms)
+; Resolve declaration origins after module application and qualification.
+(= (literal:label (drewrite (rewrite $name $_ $_ $_ $_ $_))) (rewrite $name))
+(= (literal:label (dequation (equation $name $_ $_ $_ $_ $_))) (equation $name))
+(= (literal:label (dinference $name $_ $_ $_)) (inference $name))
+
+(= (literal:labels LNil $owners) LNil)
+(= (literal:labels (LCons (CarrierDecl $origin $name $result $kind $_ $_) $rest) $owners)
+   (let $tail (literal:labels $rest $owners)
+     (case (gslt:lookup-type $owners $origin)
+       ((none $tail)
+        ((some named) (LCons ($name (named (some (tbase $result)) $kind)) $tail))
+        ((some $mode) (LCons ($name $mode) $tail))))))
+
+(= (literal:resolve $carriers $sites LNil) LNil)
+(= (literal:resolve $carriers $sites (LCons (item $key $_ $body) $items))
+   (let $tail (literal:resolve $carriers $sites $items)
+     (case (gslt:lookup-type $sites $key)
+       ((none $tail)
+        ((some $owners)
+         (LCons ((literal:label $body) (literal:labels $carriers $owners)) $tail))))))
+
+(= (gslt:call-telescopes LNil) LNil)
+(= (gslt:call-telescopes (LCons (djudgment $name $fields $_ $_) $rest))
+   (LCons ($name $fields) (gslt:call-telescopes $rest)))
+
+(= (gslt:declared-types $types (gvalue $items $_ $_ $_ (Notation $marked $sites)) $eqs $rules)
+   (let $calls (if (or (gslt:any-decl-calls $eqs) (gslt:any-decl-calls $rules))
+                   (gslt:call-telescopes (gslt:items-of-kind judgment $items)) LNil)
+     (if (and (== $sites LNil) (== $calls LNil)) $types
+         (DeclaredTypes $types
+           (if (== $sites LNil) LNil (literal:resolve (literal:carriers $marked $items) $sites $items))
+           $calls))))
+
+(= (literal:scopes $types)
+   (case $types
+     (((PreparedTypes $raw $_) (literal:scopes $raw))
+      ((Supported $raw $_ $_) (literal:scopes $raw))
+      ((DeclaredTypes $_ $sites $_) $sites)
+      ($_ LNil))))
+
+(= (gslt:declared-calls $types)
+   (case $types
+     (((PreparedTypes $raw $_) (gslt:declared-calls $raw))
+      ((Supported $raw $_ $_) (gslt:declared-calls $raw))
+      ((DeclaredTypes $_ $_ $calls) $calls)
+      ($_ LNil))))
+
+; Change only the menu for an omitted constructor. All named constructors
+; remain in the index, including those with structural collection arguments.
+(= (literal:select $owners LNil) LNil)
+(= (literal:select $owners (LCons $rule $rules))
+   (let $tail (literal:select $owners $rules)
+     (case (gslt:lookup-type $owners (gslt:rule-label $rule))
+       ((none $tail)
+        ((some (named $_ $_)) $tail)
+        ((some $_) (LCons $rule $tail))))))
+(= (literal:index $owners (TermIndex $map $has $bare $list))
+   (TermIndex $map $has (literal:select $owners $bare) $list))
+(= (literal:index $owners (TermIndexRef $id $has $bare $nonstr $sigs))
+   (TermIndexRef $id $has (literal:select $owners $bare) $nonstr $sigs))
+(= (literal:raw $types)
+   (case $types (((PreparedTypes $raw $_) $raw) ($_ $types))))
+(= (literal:local $types $key $owners)
+   (case $types
+     (((Supported $raw $extra $roots) (Supported (literal:local $raw $key $owners) $extra $roots))
+      ((DeclaredTypes $raw $_ $calls) (DeclaredTypes $raw (LCons ($key $owners) LNil) $calls))
+      ($_ $types))))
+(= (literal:at (language $name $types $terms $eqs $rules) $key)
+   (let $lang (language $name $types $terms $eqs $rules)
+     (case (gslt:lookup-type (literal:scopes $types) $key)
+       ((none $lang)
+        ((some $owners)
+         (let $idx (gslt:language-term-index (gslt:prepare-language $lang))
+           (language $name (PreparedTypes (literal:local (literal:raw $types) $key $owners)
+                                          (literal:index $owners $idx))
+             $terms $eqs $rules)))))))
+
+(= (literal:argument-error (language $name $types $terms $eqs $rules) $type $term)
+   (let* (($lang (language $name $types $terms $eqs $rules))
+          ($owners (case (literal:scopes $types)
+                     (((LCons ((inference $_) $xs) LNil) $xs) ($_ LNil))))
+          ($reading (gslt:rekind (diagnose $owners) (gslt:language-term-index $lang) (some $type) $term)))
+     (case (gslt:bad-in $reading)
+       (((some $bad) $bad)
+        (none (gslt:bad "a judgment argument has the wrong sort" ($term $type)))))))
+
+(= (gslt:unwrap-types $types)
+   (case $types
+     (((PreparedTypes $raw $_) (gslt:unwrap-types $raw))
+      ((DeclaredTypes $raw $_ $_) $raw)
+      ($plain $plain))))
+(= (gslt:language-types (language $name $types $terms $equations $rules)) (gslt:unwrap-types $types))
+(= (gslt:language-terms (language $name $types $terms $equations $rules))
+   (case $types
+     (((PreparedTypes $_ (TermIndexRef $id $_ $_ $_ $_)) (gslt:ref-all-terms $id))
+      ($_ $terms))))
+(= (gslt:language-term-index (language $name $types $terms $equations $rules))
+   (case $types
+     (((PreparedTypes $_ $idx) $idx)
+      ($plain $terms))))
+(= (gslt:prepare-language (language $name $types $terms $equations $rules))
+   (case $types
+     (((PreparedTypes $_ $_) (language $name $types $terms $equations $rules))
+      ($plain (language $name (PreparedTypes $plain (gslt:index-terms $terms)) $terms $equations $rules)))))
+(= (gslt:decl-has-calls $decl)
+   (not (== (gslt:schema-calls (gslt:decl-schema $decl)) LNil)))
+(= (gslt:any-decl-calls LNil) False)
+(= (gslt:any-decl-calls (LCons $d $ds))
+   (if (gslt:decl-has-calls $d) True (gslt:any-decl-calls $ds)))
+(= (gslt:open-prepared-language (language $name $types $terms $equations $rules))
+   (let* (($raw (literal:raw $types))
+          ($all-terms (gslt:language-terms (language $name $types $terms $equations $rules)))
+          ($base (gslt:open-term-index-with $all-terms none))
+          ((TermIndexRef $id $has $bare $nonstr $_) $base)
+          ($sigs (if (or (gslt:any-decl-calls $equations) (gslt:any-decl-calls $rules))
+                     (some (gslt:infer-signatures $base (gslt:append $equations $rules)))
+                     (case $types
+                       (((PreparedTypes $_ (TermIndexRef $_ $_ $_ $_ $prev)) $prev)
+                        ($_ none))))))
+     (language $name (PreparedTypes $raw (TermIndexRef $id $has $bare $nonstr $sigs)) LNil LNil LNil)))
+(= (gslt:close-prepared-language $lang)
+   (case $lang
+     (((language $_ (PreparedTypes $_ $idx) $_ $_ $_) (gslt:close-term-index $idx))
+      ($_ ok))))
+(= (gslt:finish-prepared-language $lang $results)
+   (let $_ (gslt:close-prepared-language $lang)
+     (if (== $results ()) (empty) (superpose $results))))
 
 ; The expected sort determines where the author can omit a head in
 ; notation. The same declarations and operations feed both consumers.
@@ -1547,8 +1860,11 @@
 (= (gslt:language-of $name $value)
    (case (gslt:flatten-value by-sort $value)
      (((Flat $types $terms $eqs $rws)
-       (let* (($implicit (gslt:dedup (gslt:undeclared (gslt:used-sorts $terms) $types))))
-         (language $name (gslt:append $types $implicit) $terms (gslt:represent-decls $terms $eqs) (gslt:represent-decls $terms $rws)))))))
+       (let* (($implicit (gslt:dedup (gslt:undeclared (gslt:used-sorts $terms) $types)))
+              ($known (gslt:append $types $implicit))
+              ($idx (gslt:index-terms $terms)))
+         (language $name (gslt:declared-types $known $value $eqs $rws)
+           $terms (gslt:represent-decls $known $idx $eqs) (gslt:represent-decls $known $idx $rws)))))))
 ; the sorts of a language: its relations' signatures, then its equations' and rules' variables read with them
 (= (gslt:check $lang)
    (case (gslt:bad-in $lang)
@@ -1556,54 +1872,96 @@
       (none
         (case $lang
           (((language $n $types $terms $eqs $rws)
-            (case (gslt:infer-signatures $terms (gslt:append $eqs $rws))
-              (((Ok $rs)
-                (case (gslt:infer-decls $terms $rs $eqs)
-                  (((Ok $eqs2)
-                    (case (gslt:infer-decls $terms $rs $rws)
-                      (((Ok $rws2) (gslt:language (language $n $types $terms $eqs2 $rws2)))
-                       ((Err $why) (gslt:refused "the variables of a rule have no unique sort" $why)))))
-                   ((Err $why) (gslt:refused "the variables of an equation have no unique sort" $why)))))
-               ((Err $why) (gslt:refused "the arguments of a relation have no unique sort" $why)))))))))))
+            (let $idx (gslt:language-term-index (gslt:prepare-language (language $n $types $terms $eqs $rws)))
+              (case (gslt:infer-signatures $idx (gslt:append $eqs $rws))
+                (((Ok $rs)
+                  (case (gslt:infer-decls $idx $rs $eqs)
+                    (((Ok $eqs2)
+                      (case (gslt:infer-decls $idx $rs $rws)
+                        (((Ok $rws2) (gslt:language (language $n $types $terms $eqs2 $rws2)))
+                         ((Err $why) (gslt:refused "the variables of a rule have no unique sort" $why)))))
+                     ((Err $why) (gslt:refused "the variables of an equation have no unique sort" $why)))))
+                 ((Err $why) (gslt:refused "the arguments of a relation have no unique sort" $why))))))))))))
 
 (= (gslt:grammar-path) (str:concat (system:runtime-root) "/langdef/parsers/module_v1.cf"))
-; the parser of the module format: (gslt:parser PARSER) or the refusal
-(= (gslt:module-parser)
-   (let $read (lbnf:read-file (gslt:grammar-path))
+
+; Process-local cache for the fixed module grammar, keyed by category, path,
+; and exact file text. Any change to the grammar file invalidates the entry and
+; closes the previously pinned parser handle; refusals are never cached.
+!(bind! &gslt-grammar-cache (new-space))
+
+(= (gslt:grammar-load-fresh $path $category $tag $reason)
+   (let $read (lbnf:read-file $path)
      (case (lbnf:finish-read $read)
        (((LbnfReadValueV1 $binding $origin $document)
-         (let $syntax (gslt:module-syntax $document "ModuleFile")
+         (let $syntax (gslt:module-syntax $document $category)
            (case $syntax
-             (((SyntaxGSLTAdmittedV1 $entry) (gslt:parser (langdef:load-syntax-gslt-parser $syntax)))
-              ($refused (gslt:refused "the module grammar is refused" $refused))))))
+             (((SyntaxGSLTAdmittedV1 $entry) (Ok $syntax (langdef:load-syntax-gslt-parser $syntax)))
+              ($refused (gslt:refused $reason (if (== $tag parser) $refused ($category $refused))))))))
         ($failed (gslt:refused "the module grammar does not read" $failed))))))
+
+(= (gslt:grammar-evict $category)
+   (let $_ (collapse
+             (match &gslt-grammar-cache (grammar $category $p $t $s $pinned)
+               (let* (($_c (langdef:close-authored-parser $pinned))
+                      ($_r (remove-atom &gslt-grammar-cache (grammar $category $p $t $s $pinned))))
+                 done)))
+     done))
+
+(= (gslt:grammar-reload $path $text $category $tag $reason)
+   (let $_ (gslt:grammar-evict $category)
+     (case (gslt:grammar-load-fresh $path $category $tag $reason)
+       (((Ok $syn $handle)
+         (let $_ (add-atom &gslt-grammar-cache (grammar $category $path $text $syn $handle))
+           (Cached $syn $handle)))
+        ($refused $refused)))))
+
+(= (gslt:grammar-cached-at $path $category $tag $reason)
+   (let $text (fs:read-text $path)
+     (if (== (get-type $text) String)
+         (case (collapse (match &gslt-grammar-cache (grammar $category $p $t $s $pinned) ($p $t $s $pinned)))
+           (((($p $t $s $pinned))
+             (if (and (== $p $path) (== $t $text))
+                 (Cached $s $pinned)
+                 (gslt:grammar-reload $path $text $category $tag $reason)))
+            ($miss (gslt:grammar-reload $path $text $category $tag $reason))))
+         (let $_ (gslt:grammar-evict $category)
+           (case (gslt:grammar-load-fresh $path $category $tag $reason)
+             (((Ok $syn $handle) (Uncached $handle))
+              ($refused $refused)))))))
+
+(= (gslt:grammar-cached $category $tag $reason)
+   (gslt:grammar-cached-at (gslt:grammar-path) $category $tag $reason))
+
+; the parser of the module format: (gslt:parser PARSER) or the refusal
+(= (gslt:module-parser)
+   (case (gslt:grammar-cached "ModuleFile" parser "the module grammar is refused")
+     (((Cached $syntax $_) (gslt:parser (langdef:load-syntax-gslt-parser $syntax)))
+      ((Uncached $parser) (gslt:parser $parser))
+      ($refused $refused))))
 
 ; Claim terms and sort ascriptions use the corresponding entry of the
 ; module grammar, including its identifier alphabet.
 (= (gslt:pattern-reader) (gslt:category-reader "Pattern"))
 (= (gslt:category-reader $category)
-   (let $read (lbnf:read-file (gslt:grammar-path))
-     (case (lbnf:finish-read $read)
-       (((LbnfReadValueV1 $binding $origin $document)
-         (let $syntax (gslt:module-syntax $document $category)
-           (case $syntax
-             (((SyntaxGSLTAdmittedV1 $entry) (gslt:reader (langdef:load-syntax-gslt-parser $syntax)))
-              ($refused (gslt:refused "the module grammar entry is refused" ($category $refused)))))))
-        ($failed (gslt:refused "the module grammar does not read" $failed))))))
+   (case (gslt:grammar-cached $category reader "the module grammar entry is refused")
+     (((Cached $syntax $_) (gslt:reader (langdef:load-syntax-gslt-parser $syntax)))
+      ((Uncached $parser) (gslt:reader $parser))
+      ($refused $refused))))
 (= (gslt:read-term $reader $lang $text)
    (case $reader
      (((gslt:reader $parser)
        (case (langdef:parse-authored-text $parser $text)
          (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree))
            (let $terms (gslt:language-terms $lang)
-             (gslt:represent-term $terms (gslt:resolve (gslt:nullaries $terms) LNil (gslt:pattern LNil $tree)))))
+             (gslt:represent-term (gslt:language-term-index $lang) (gslt:resolve (gslt:nullaries $terms) LNil (gslt:pattern LNil $tree)))))
           ($rejected (gslt:refused "the term does not parse" $text)))))
       ($refused $refused))))
 
 (= (gslt:read-at $reader $lang $type $text)
    (case (gslt:read-term $reader $lang $text)
      (((gslt:refused $why $bad) (empty))
-      ($p (gslt:rekind select (gslt:language-terms $lang) (some $type) $p)))))
+      ($p (gslt:rekind select (gslt:language-term-index $lang) (some $type) $p)))))
 (= (gslt:readings $reader $lang $type $text)
    (gslt:dedup (gslt:tuple-list (collapse (gslt:read-at $reader $lang $type $text)))))
 
@@ -1669,12 +2027,18 @@
 ; sort parameters before names, so inherited occurrences and their
 ; typed declaration sites agree with a direct read of the source.
 (= (gslt:read-presentation $name $value)
+   (case (gslt:presentation-reading $name $value)
+     (((Ok $presentation $_) $presentation) ($bad $bad))))
+
+; Operator templates use the lexical sort names of their source.
+; Forward the signature made by the elaborator for that purpose.
+(= (gslt:presentation-reading $name $value)
    (case (scheme:elaborate $value)
-     (((Ok $decls)
+     (((Ok $decls $scope)
        (let* (($named (gslt:qualify-rule-names $decls))
               ($language (gslt:language-of $name $named)))
          (case (gslt:bad-in $language)
-           ((none (Presentation $language $named))
+           ((none (Ok (Presentation $language $named) $scope))
             ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))))))
       ((gslt:bad $reason $detail) (gslt:refused $reason $detail))
       ($bad $bad))))
@@ -1684,20 +2048,24 @@
 (= (gslt:document-language by-kind $language) (gslt:check $language))
 (= (gslt:document-language by-sort $language) (gslt:language $language))
 
+(= (gslt:read-theory-with $parser $close $key $theory $library)
+   (let* (($result (case (gslt:parse-document-file $parser $key)
+            (((gslt:parsed-document $module $blocks)
+              (case (gslt:elaborate-entry $parser $library $key $module $theory)
+                (((gslt:theory-value $name $value) (gslt:theory-document $name $value $blocks)) ($bad $bad))))
+             ((gslt:bad "a module that does not parse" ($p $rejected)) (gslt:refused "the module does not parse" $rejected))
+             ($bad $bad))))
+          ($closed (if $close (langdef:close-authored-parser $parser) done)))
+     (case $result (((gslt:bad $reason $detail) (gslt:refused $reason $detail)) ($answer $answer)))))
+
 (= (gslt:read-theory-in $path $theory $library)
    (case (gslt:canonical-file $path)
      ((none (gslt:refused "no module file" $path))
-      ((some $key) (case (gslt:module-parser)
-        (((gslt:parser $parser)
-          (let* (($result (case (gslt:parse-document-file $parser $key)
-                   (((gslt:parsed-document $module $blocks)
-                     (case (gslt:elaborate-entry $parser $library $key $module $theory)
-                       (((gslt:theory-value $name $value) (gslt:theory-document $name $value $blocks)) ($bad $bad))))
-                    ((gslt:bad "a module that does not parse" ($p $rejected)) (gslt:refused "the module does not parse" $rejected))
-                    ($bad $bad))))
-                 ($closed (langdef:close-authored-parser $parser)))
-            (case $result (((gslt:bad $reason $detail) (gslt:refused $reason $detail)) ($answer $answer)))))
-         ($refused $refused)))))))
+      ((some $key)
+       (case (gslt:grammar-cached "ModuleFile" parser "the module grammar is refused")
+         (((Cached $_ $pinned) (gslt:read-theory-with $pinned False $key $theory $library))
+          ((Uncached $parser) (gslt:read-theory-with $parser True $key $theory $library))
+          ($refused $refused)))))))
 (= (gslt:read-document-in $path $theory $library) (gslt:read-document-in by-kind $path $theory $library))
 (= (gslt:read-document-in $reading $path $theory $library)
    (case (gslt:read-theory-in $path $theory $library)
