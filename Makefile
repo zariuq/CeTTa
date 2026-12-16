@@ -52050,16 +52050,20 @@ EMBED_TEST = runtime/test_embedding-$(EMBED_TAG)
 $(EMBED_OBJ): src/embedding.c include/cetta_embed.h src/runtime_names.h $(BUILD_CONFIG_HEADER)
 	$(call compile_c_object,$(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -Iinclude)
 
+# Resolve the native language modules against the core before the
+# embedding archive makes all non-ABI symbols local.
+EMBED_PRIVATE_LINK = $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT)
+
 $(EMBED_LIB): $(EMBED_STATIC_LIB) $(BRIDGE_DEPS) include/cetta_embed.map
 	@set -eu; \
 	tmp_out=$$(mktemp "runtime/.cetta-library.XXXXXX"); \
 	trap 'rm -f "$$tmp_out"' EXIT INT TERM; \
-	$(CC) -shared -Wl,-soname,libcetta.so.1 -Wl,--version-script=include/cetta_embed.map -o "$$tmp_out" -Wl,--whole-archive $(EMBED_STATIC_LIB) -Wl,--no-whole-archive $(BRIDGE_DEPS) $(LDFLAGS); \
+	$(CC) -shared -Wl,-soname,libcetta.so.1 -Wl,--version-script=include/cetta_embed.map -o "$$tmp_out" -Wl,--whole-archive $(EMBED_STATIC_LIB) -Wl,--no-whole-archive $(filter-out $(EMBED_PRIVATE_LINK),$(BRIDGE_DEPS) $(LDFLAGS)); \
 	mv "$$tmp_out" "$@"
 
-$(EMBED_STATIC_LIB): $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) tools/build_embedding_static.py include/cetta_embed.h
+$(EMBED_STATIC_LIB): $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(EMBED_PRIVATE_LINK) tools/build_embedding_static.py include/cetta_embed.h Makefile
 	python3 tools/build_embedding_static.py --cc '$(CC)' --ar '$(AR)' --nm '$(NM)' --objcopy '$(OBJCOPY)' \
-		--header include/cetta_embed.h --output '$@' --allocator '$(EMBED_ALLOCATOR_OBJ)' $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ)
+		--header include/cetta_embed.h --output '$@' --allocator '$(EMBED_ALLOCATOR_OBJ)' $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(EMBED_PRIVATE_LINK)
 
 .PHONY: install-cabi
 install-cabi: embedding-native

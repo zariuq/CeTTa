@@ -5401,6 +5401,22 @@ static void test_constructor_slot_frame_plans(
             &region_hole_plan->children[2u]);
     }
 
+    /* A structural predicate leaves both continuations in source order.
+     * The selected side depends on this firing's operands. */
+    const PettaPlanNode *observed = petta_program_plan_current(program,
+        parse_one(persistent, "(if (== (get-metatype $x) Expression) yes no)"));
+    assert(observed && !observed->region_hole_program);
+    const PettaPlanNode *test = petta_plan_child(observed, 1u);
+    assert(test && test->comparison[0] == PETTA_BRANCH_METATYPE);
+    assert(test->comparison[1] == PETTA_BRANCH_VALUE);
+    const PettaPlanNode *sizes = petta_program_plan_current(program,
+        parse_one(persistent, "(== (size-atom $xs) (size-atom $ys))"));
+    assert(sizes && sizes->comparison[0] == PETTA_BRANCH_SIZE &&
+           sizes->comparison[1] == PETTA_BRANCH_SIZE);
+    const PettaPlanNode *dynamic_size = petta_program_plan_current(program,
+        parse_one(persistent, "(if (== (size-atom ($f $x)) 2) yes no)"));
+    assert(dynamic_size && !petta_plan_child(dynamic_size, 1u)->comparison[0]);
+
     Atom *open_region_hole = parse_one(
         persistent, "(if (open-scalar $left) yes no)");
     const PettaPlanNode *open_region_hole_plan =
@@ -9822,7 +9838,8 @@ static void test_ground_boolean_choice_elision(
 
     PettaMachineStats stats;
     assert(petta_machine_stats(&machine, &stats));
-    assert(stats.maximum_choice_depth == 1u);
+    /* Each truth table has one determined row. No alternative is saved. */
+    assert(stats.maximum_choice_depth == 0u);
     assert(petta_machine_next(
                &machine, &answer, &environment) ==
            PETTA_MACHINE_STEP_EXHAUSTED);

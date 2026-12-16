@@ -55,9 +55,35 @@ def run(binary, path, route, expected):
     return counters
 
 
+def check_completion_retry(binary, directory):
+    # A worker may compile while its result marks are undecided. Its
+    # speculative attempts must thin out without losing any occurrences.
+    # Replacing the equation immediately restores eligibility.
+    path = os.path.join(directory, "completion-retry.metta")
+    equation = """(= (scan $x $xs)
+        (if (== $xs ()) True
+          (let ($a $rest) (decons-atom $xs)
+            (if (== $x $a) False (scan $x $rest)))))"""
+    count = 32
+    choices = " ".join(map(str, range(count)))
+    with open(path, "w") as out:
+        print(equation, file=out)
+        print(f"!(let $x (superpose ({choices})) (scan $x (a b c d)))", file=out)
+        print(f"!(remove-atom &self {equation})", file=out)
+        print("(= (scan $x $xs) (+ $x 2))\n!(scan 8 ())", file=out)
+    expected = "[" + ", ".join(["True"] * count) + "]\n[()]\n[10]\n"
+    counters = run(binary, path, {}, expected)
+    run(binary, path, {"CETTA_PREPARED_PURE_REFERENCE": "1"}, expected)
+    if counters["prepared-pure-call-compile-attempt"] >= count:
+        sys.exit("FAIL: repeated undecided HE completion recompiled on every input")
+    if not counters["prepared-pure-call-commit"]:
+        sys.exit("FAIL: the replacement equation was never admitted")
+
+
 def main():
     binary = sys.argv[1]
     with tempfile.TemporaryDirectory() as scratch:
+        check_completion_retry(binary, scratch)
         for name, template, expected, work in PROGRAMS:
             for route_name, route in ROUTES:
                 runs = []

@@ -8,6 +8,7 @@
  *
  * usage: test_program_clock_law [--lib-prolog 0|1] */
 #include "../../src/embedding.c"
+#include "petta_libpl.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -196,8 +197,17 @@ static void petta_routes(const char *profile, bool foreign) {
         moves(engine, "foreign predicates consulted",
               "!(callPredicate (Predicate (consult "
               "\"tests/petta/fixtures/late_foreign_continuation.pl\")))");
-        moves(engine, "a foreign predicate asserted",
-              "!(assertzPredicate (Predicate (lc_fact 1)))");
+        /* Defining an unimported predicate changes only the live table.
+         * A plan that consulted it must revalidate even on a prior miss. */
+        CettaLibPrologRuntime *runtime = engine->session.libraries.lib_prolog;
+        assert(runtime);
+        uint64_t program = space_global_program_epoch();
+        uint64_t capabilities = petta_libpl_capability_revision(runtime);
+        uint64_t table = petta_libpl_live_table_revision(runtime);
+        setup(engine, "!(assertzPredicate (Predicate (lc_fact 1)))");
+        assert(petta_libpl_live_table_revision(runtime) != table);
+        assert(petta_libpl_capability_revision(runtime) == capabilities);
+        assert(space_global_program_epoch() == program);
     }
 
     /* Data only: the clock stays. */

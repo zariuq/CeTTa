@@ -258,6 +258,8 @@ typedef struct {
     uint8_t fresh_pattern;
     /* A native step (OEM_HOST_NATIVE) as compiled: OEM_NATIVE_* bits. */
     uint8_t native_site;
+    /* A constructed expression meeting an existing activation slot. */
+    bool meet_children;
     union {
         SymbolId op;
         /* A control the region runs (OEM_HOST_COLLECT,
@@ -5864,6 +5866,10 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
             oem_template_reads(program, step->pattern, flow, celled);
         }
         uint8_t result_flow = result != UINT32_MAX ? flow[result] : 0u;
+        if (step->kind == OEM_S_BIND && result != UINT32_MAX &&
+            (result_flow & OEM_SLOT_MUST_SEEN) &&
+            program->templates[step->value].kind == OEM_T_BUILD)
+            program->steps[pc].meet_children = true;
         if (result != UINT32_MAX) {
             if (!(flow[result] & OEM_SLOT_MUST_SEEN))
                 stored[result] = 1u;
@@ -9743,14 +9749,14 @@ next_pair:
 static Atom *oem_instantiate_in(CettaOpenEquationCursor *cursor,
                                 Arena *arena,
                                 const CettaOpenEquationProgram *program,
-                                Atom **locals, uint32_t template_index) {
-    const OemTemplate *item = &program->templates[template_index];
-    if (item->kind == OEM_T_LITERAL)
-        return item->literal;
-    if (item->kind == OEM_T_SLOT)
-        return locals[item->slot];
-    enum { OEM_INLINE_CHILDREN = 16u };
-    Atom *inline_children[OEM_INLINE_CHILDREN];
+                                Atom **locals, uint32_t template_index);
+
+enum { OEM_INLINE_CHILDREN = 16u };
+
+static inline __attribute__((always_inline)) Atom **oem_instantiate_children(
+    CettaOpenEquationCursor *cursor, Arena *arena,
+    const CettaOpenEquationProgram *program, Atom **locals,
+    const OemTemplate *item, Atom **inline_children) {
     Atom **children = item->count <= OEM_INLINE_CHILDREN
         ? inline_children
         : arena_alloc(arena, sizeof(*children) * item->count);
@@ -9774,6 +9780,23 @@ static Atom *oem_instantiate_in(CettaOpenEquationCursor *cursor,
          * the activation's existing rollback/region lifetime. */
         children[index] = oem_deref(cursor, children[index]);
     }
+    return children;
+}
+
+static Atom *oem_instantiate_in(CettaOpenEquationCursor *cursor,
+                                Arena *arena,
+                                const CettaOpenEquationProgram *program,
+                                Atom **locals, uint32_t template_index) {
+    const OemTemplate *item = &program->templates[template_index];
+    if (item->kind == OEM_T_LITERAL)
+        return item->literal;
+    if (item->kind == OEM_T_SLOT)
+        return locals[item->slot];
+    Atom *inline_children[OEM_INLINE_CHILDREN];
+    Atom **children = oem_instantiate_children(
+        cursor, arena, program, locals, item, inline_children);
+    if (!children)
+        return NULL;
     /* A list onto a complete flat list is flat; a pattern keeps its cell. */
     return item->kind == OEM_T_BUILD
         ? atom_expr(arena, children, item->count)
@@ -13383,6 +13406,46 @@ static OemUnify oem_meet(CettaOpenEquationCursor *cursor,
                                    value, 0u)
         : oem_unify_template(cursor, program, locals, step->pattern, value,
                              0u);
+}
+
+/* Meet open expression spines before building a disposable root
+ * (ActivationMeet.meet_exact). Snapshot all children before the first
+ * write. A root that could escape into a cell, or change representation
+ * through a list or callable tag, still needs ordinary construction. */
+static OemUnify oem_meet_children(
+        CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
+        Atom **locals, const OemStep *step) {
+    Atom *target = locals[program->templates[step->pattern].slot];
+    const OemTemplate *value = &program->templates[step->value];
+    Atom *local[OEM_INLINE_CHILDREN];
+    Atom **parts = oem_instantiate_children(
+        cursor, &cursor->region, program, locals, value, local);
+    if (!parts)
+        return OEM_UNIFY_ERROR;
+    if (!target) {
+        Atom *source = atom_expr(&cursor->region, parts, value->count);
+        return source ? oem_meet(cursor, program, locals, step, source)
+                      : OEM_UNIFY_ERROR;
+    }
+    target = oem_deref(cursor, target);
+    if (target->kind == ATOM_EXPR && atom_has_vars(target) &&
+        value->count && target->expr.len == value->count &&
+        !atom_structural_may_have_internal_tag(target) &&
+        !atom_structural_may_have_internal_tag(parts[0]) &&
+        (value->count != 3u ||
+         !atom_structural_may_have_internal_tag(parts[1]))) {
+        for (uint32_t i = 0u; i < value->count; i++) {
+            Atom *left = target->expr.elems[i];
+            if (left == parts[i])
+                continue;
+            OemUnify result = oem_unify(cursor, left, parts[i]);
+            if (result != OEM_UNIFY_OK)
+                return result;
+        }
+        return OEM_UNIFY_OK;
+    }
+    Atom *source = atom_expr(&cursor->region, parts, value->count);
+    return source ? oem_unify(cursor, target, source) : OEM_UNIFY_ERROR;
 }
 
 /* A value that no call can have as its head: a number or a string. */
@@ -17103,10 +17166,15 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
         }
         case OEM_S_BIND:
         bind_step: {
-            Atom *value = oem_instantiate(cursor, program, locals, step->value);
-            if (!value)
-                return OEM_RUN_HANDOFF;
-            OemUnify unified = oem_meet(cursor, program, locals, step, value);
+            OemUnify unified;
+            if (step->meet_children) {
+                unified = oem_meet_children(cursor, program, locals, step);
+            } else {
+                Atom *value = oem_instantiate(cursor, program, locals, step->value);
+                if (!value)
+                    return OEM_RUN_HANDOFF;
+                unified = oem_meet(cursor, program, locals, step, value);
+            }
             if (unified != OEM_UNIFY_OK)
                 return unified == OEM_UNIFY_FAIL ? OEM_RUN_FAILED
                                                  : OEM_RUN_HANDOFF;

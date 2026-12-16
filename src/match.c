@@ -6361,12 +6361,18 @@ typedef struct BindingsEpochAccelerator {
  * under `id` in `memo` once its bound value's image is found. */
 typedef struct {
     Atom *atom;
-    Atom *draft;
-    BindingApplyMemo *memo;
-    VarId id;
-    BindingsApplyScope scope;
-    CettaExprIndex next;
-    uint32_t seen_len;
+    union {
+        struct {
+            Atom *draft;
+            BindingsApplyScope scope;
+            CettaExprIndex next;
+            uint32_t seen_len;
+        };
+        struct {
+            BindingApplyMemo *memo;
+            VarId id;
+        };
+    };
 } BindingsApplyFrame;
 
 enum { BINDINGS_APPLY_INLINE_FRAMES = 32u };
@@ -6378,11 +6384,11 @@ typedef struct {
     bool heap;
 } BindingsApplyFrames;
 
-static bool bindings_apply_frames_push(BindingsApplyFrames *frames,
-                                       BindingsApplyFrame frame) {
+static inline BindingsApplyFrame *bindings_apply_frames_push(
+        BindingsApplyFrames *frames) {
     if (frames->len == frames->cap) {
         if (frames->cap > UINT32_MAX / 2u)
-            return false;
+            return NULL;
         uint32_t cap = frames->cap * 2u;
         BindingsApplyFrame *grown =
             cetta_malloc(sizeof(*grown) * (size_t)cap);
@@ -6393,8 +6399,7 @@ static bool bindings_apply_frames_push(BindingsApplyFrames *frames,
         frames->cap = cap;
         frames->heap = true;
     }
-    frames->items[frames->len++] = frame;
-    return true;
+    return &frames->items[frames->len++];
 }
 
 typedef enum {
@@ -6568,6 +6573,11 @@ static inline Atom *bindings_apply_fold_impl(BindingsApplyFold *fold, Atom *atom
     BindingApplyGraph observed = {0};
     bool may_observe = !graph && !fold->rewrite_var && !fold->track_cycles;
     uint32_t expressions = 0u;
+    /* A materialized subterm with singleton support asks whether the
+     * same variable is bound at every enclosing constructor. The store
+     * is fixed for this hook-free walk. Reuse that positive fact only,
+     * never the image of a variable in a different lexical environment. */
+    VarId known_bound = VAR_ID_NONE;
     Atom *result;
     CettaKernelObserveScope *native=NULL;
     CettaKernelMode mode=match_kernel_requested();
@@ -6599,10 +6609,12 @@ static inline Atom *bindings_apply_fold_impl(BindingsApplyFold *fold, Atom *atom
             atom->kind == ATOM_EXPR) {
             if (!epoch_fold && scope.kind == BINDING_VALUE_MATERIALIZED) {
                 VarId support = atom_single_variable_id(atom);
-                if (!var_id_is_none(support) &&
-                    !bindings_lookup_context_id(fold->b, binding_value_from_atom(atom),
-                                                support).skeleton)
-                    result = atom;
+                if (!var_id_is_none(support) && !var_id_eq(support, known_bound)) {
+                    if (bindings_lookup_value_id(fold->b, support).skeleton)
+                        known_bound = support;
+                    else
+                        result = atom;
+                }
             } else if (epoch_fold && !scope.original_side &&
                        scope.resolve_outer &&
                        (!scope.fast || !scope.fast->exclusive)) {
@@ -6660,20 +6672,25 @@ static inline Atom *bindings_apply_fold_impl(BindingsApplyFold *fold, Atom *atom
                         goto failed;
                     fold->seen->ids[seen_len++] = id;
                 }
-                if (!bindings_apply_frames_push(
-                        &frames,
-                        (BindingsApplyFrame){.memo = memo, .id = id}))
+                BindingsApplyFrame *pending = bindings_apply_frames_push(&frames);
+                if (!pending)
                     goto failed;
+                pending->atom = NULL;
+                pending->memo = memo;
+                pending->id = id;
                 scope = bindings_apply_bound_scope(epoch_fold, &scope, bound);
                 atom = bound.skeleton;
                 continue;
             }
         } else if (native ? native_action==NO_A_EXPRESSION : !result && atom->kind==ATOM_EXPR) {
-            if (!bindings_apply_frames_push(
-                    &frames,
-                    (BindingsApplyFrame){
-                        .atom = atom, .scope = scope, .seen_len = seen_len}))
+            BindingsApplyFrame *pending = bindings_apply_frames_push(&frames);
+            if (!pending)
                 goto failed;
+            pending->atom = atom;
+            pending->draft = NULL;
+            pending->scope = scope;
+            pending->next = 0u;
+            pending->seen_len = seen_len;
             if (may_observe && ++expressions == BINDINGS_APPLY_GRAPH_AFTER)
                 graph = &observed;
         } else if (!result) {

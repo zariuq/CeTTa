@@ -64240,8 +64240,19 @@ static bool prepared_pure_closed_invocation_try(
         cetta_prepared_pure_program_clear_closed_entry_call(program);
         if (module_shared_entry)
             module_shared_entry->in_use = false;
-        else if (!program_is_cached)
+        else if (!program_is_cached) {
             cetta_prepared_pure_program_free(program);
+            /* The worker compiled but lacks a completion rule for this
+             * invocation. As for an uncertified compilation refusal,
+             * pause speculative work, never cache a semantic rejection. */
+            if (entry_cache && !compiled_reads_live_table &&
+                prepared_pure_program_cache_refusal_current(
+                    entry_cache, space, language_id, generation))
+                prepared_pure_backoff_refused(prepared_pure_backoff_slot(
+                    entry_cache, pause_head, arity, language_id, call_mode,
+                    false, cache_source_identity, cache_entry_arguments_are_values,
+                    total_structural_equality, true));
+        }
         return false;
     }
     /* A program that compiles ends its key's pause. */

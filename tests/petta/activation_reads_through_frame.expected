@@ -25,3 +25,16 @@ true
 (CaseOb3Space 24 Variable Variable Variable 1001 Variable Variable 1012 Variable)
 true
 (CaseOb3Ans 25 Variable Variable Variable 2024 Variable Variable 2012 Variable)
+((Hit token Pair) (Hit token Pair))
+(Wide token)
+(Leaf open true)
+(Leaf closed false)
+true
+false
+true
+((accepted sample))
+1
+(joined 4 4)
+()
+(ok ok)
+2

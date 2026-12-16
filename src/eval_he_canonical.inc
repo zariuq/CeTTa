@@ -238,11 +238,14 @@ static HeCanonicalFrame *he_canonical_push(HeCanonicalKind kind,
         g_metta_eval_depth++;
     }
     frame->query_closed = eval_gc_enabled() && atom && !atom_contains_vars(atom);
-    bindings_init(&frame->env);
     outcome_set_init(&frame->child);
     outcome_set_init(&frame->work);
     outcome_set_init(&frame->paths);
-    if (env && !bindings_copy(&frame->env, env)) {
+    /* A newly acquired frame has no old environment to replace. Fork
+     * directly into its final owner, retaining branch-local writes. */
+    if (!env) {
+        bindings_init(&frame->env);
+    } else if (!bindings_clone(&frame->env, env)) {
         metta_eval_depth_guard_leave(&frame->evaluation_depth);
         *(void **)frame = g_he_canonical_driver->free_frames;
         g_he_canonical_driver->free_frames = frame;

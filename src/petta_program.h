@@ -126,6 +126,15 @@ typedef struct {
     const PettaPlanNode *producer_plan;
 } PettaRegionHoleBinding;
 
+/* Operands of a structural equality can be observed through their
+ * activation. No winning branch or activation identity is cached. */
+typedef enum {
+    PETTA_BRANCH_UNSUPPORTED,
+    PETTA_BRANCH_VALUE,
+    PETTA_BRANCH_METATYPE,
+    PETTA_BRANCH_SIZE,
+} PettaBranchRead;
+
 typedef struct {
     const PettaDeterministicRegionProgram *entry_region;
     CettaExprIndex entry_source_child;
@@ -216,6 +225,8 @@ struct PettaPlanNode {
      * activation-frame slot.  This is derived program data: source variables
      * and the exact matcher remain semantic authority. */
     bool has_equation_variable_slot;
+    /* Paired reads for == in either result or control position. */
+    uint8_t comparison[2];
     uint32_t equation_variable_slot;
     /* Separate immutable residual program compiled from this exact source
      * structure.  NULL means that this backend realization declined. */

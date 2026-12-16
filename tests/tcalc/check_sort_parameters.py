@@ -45,7 +45,7 @@ CASES = {
         ('(derive "Copy" ("Atom" "Atom"))', "CopySeen"),
         ('(derive "Seen" ("Other"))', "refused"),
     ]),
-    "LeanKernel": ("Standalone", 1535, [
+    "LeanKernel": ("Standalone", 1558, [
         *shift_claims(),
         ('(prove "\\"e.spine.k\\"(\\"bool.f\\"(), \\"e.sort\\"(\\"lv.zero\\"()), \\"es.nil\\"())" "~>" '
          '"\\"pr.mk\\"(\\"e.sort\\"(\\"lv.zero\\"()), \\"es.nil\\"())")', "E-SPINE-K-OTHER"),
