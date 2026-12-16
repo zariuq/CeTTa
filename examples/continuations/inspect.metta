@@ -1,0 +1,23 @@
+; The same answer occurs twice. Keep the first continuation, change
+; the second, and leave the third on its original path.
+!(import! &self work)
+(= (lookup k) (Pair A B))
+(= (lookup k) (Pair A B))
+(= (lookup k) leaf)
+(= (width $v) (if (== (get-metatype $v) Expression) (size-atom $v) 0))
+(= (special-width $v) 99)
+(= (inspect $key) (let $v (lookup $key) (width $v)))
+!(inspect k)
+
+!(let* (($h (work:then (lookup k) width))
+        ((taken () paused) (work-take $h 1))
+        ((taken ($a) $s1) (work-take $h 1))
+        ((taken () paused) (work-take $h 1))
+        ($view (work:view $h)))
+   (match $view (Work:Pending $ticket $id $parent Work:Replace)
+     (let* ((() (work:replace $h $ticket special-width))
+            ((taken ($b) $s2) (work-take $h 1))
+            ((taken () paused) (work-take $h 1))
+            ((taken ($c) $s3) (work-take $h 1))
+            ((taken () complete) (work-take $h 1)))
+       (Results $a $b $c))))

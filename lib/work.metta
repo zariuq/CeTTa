@@ -16,3 +16,9 @@
 ; (Work:Require epoch) validates the enclosing transaction's captured source
 ; and requires that source to stay current through atomic publication.
 (: work:source-status (-> %Undefined% %Undefined% %Undefined%))
+; Experimental continuation controls. A then-work pauses at each value,
+; before its unary consumer. A replacement applies to that occurrence only.
+(: work:then (-> Atom Atom Expression))
+(: work:view (-> %Undefined% %Undefined%))
+(: work:select (-> %Undefined% %Undefined% Expression))
+(: work:replace (-> %Undefined% %Undefined% Atom Expression))

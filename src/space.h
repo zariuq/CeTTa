@@ -631,6 +631,8 @@ static inline void space_guard_section_open_observe(CettaGuardSection *section,
     space_guard_section_open2(&(name), (first), (first_mode), (second),  \
                               (second_mode))
 
+/* A new native bag initialized from ordered, ground data. */
+Space *space_new_data_view(TermUniverse *universe, Atom **rows, CettaCount count);
 void space_init_with_universe(Space *s, TermUniverse *universe);
 /* Failure leaves no registered observer/root or owned payload. */
 bool space_try_init_with_universe(Space *s, TermUniverse *universe);

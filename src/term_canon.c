@@ -93,14 +93,23 @@ bool cetta_instantiate_frame_terms_within(Arena *dst, Atom **terms,
     cetta_var_map_init(&inventory);
     FrameSyntaxImport instance = {&inventory, identity};
     RewriteMap map = {frame_instantiate_variable, &instance, true};
-    AtomDeepCopySession *session =
-        atom_deep_copy_session_new_mapped(dst, rewrite_map_leaf, &map);
-    bool ok = session != NULL && staged != NULL;
-    for (size_t i = 0u; ok && i < count; i++) {
-        staged[i] = atom_deep_copy_session_copy(session, terms[i]);
-        ok = staged[i] != NULL;
+    /* A single root needs the ordinary graph memo, without a separate
+     * session for forwarding between roots. Both paths use the same
+     * frame inventory and the same all-or-nothing publication. */
+    bool ok;
+    if (count == 1u) {
+        staged[0] = atom_deep_copy_mapped(dst, terms[0], rewrite_map_leaf, &map);
+        ok = staged[0] != NULL;
+    } else {
+        AtomDeepCopySession *session =
+            atom_deep_copy_session_new_mapped(dst, rewrite_map_leaf, &map);
+        ok = session && staged;
+        for (size_t i = 0u; ok && i < count; i++) {
+            staged[i] = atom_deep_copy_session_copy(session, terms[i]);
+            ok = staged[i] != NULL;
+        }
+        atom_deep_copy_session_free(session);
     }
-    atom_deep_copy_session_free(session);
     cetta_var_map_free(&inventory);
     if (ok) {
         memcpy(terms, staged, count * sizeof(*terms));

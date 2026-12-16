@@ -412,10 +412,9 @@ typedef struct {
     bool (*grounded_call)(void *context, Space *space, Arena *arena,
         Atom *head, Atom **arguments, uint32_t argument_count,
         CettaCallOutcome *outcome);
-    /* Optional language-owned atoms of a match over the machine's space. A
-     * language that matches by its own rules (numeric coherence, completed
-     * snapshots) supplies every atom before any template runs; each template
-     * is then instantiated by its atom and evaluated as source. */
+    /* The resolved receiver supplies rows. The machine's program evaluates
+     * each instance. A language with its own match rules (numeric coherence,
+     * completed snapshots) supplies every row before any template runs. */
     bool (*match_atoms)(void *context, Space *space, Arena *arena,
         Atom *pattern, BindingSet *atoms);
     /* Optional: the same atoms given directly as instances of the template, in

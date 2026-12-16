@@ -1415,6 +1415,19 @@ static BindingValue bindings_exclusive_frame_lookup(
         : binding_value_from_atom(NULL);
 }
 
+/* A private coordinate can be read against the outer environment only
+ * while no slot refers back into this unpublished frame. */
+bool bindings_exclusive_frame_read(const BindingsExclusiveFrame *frame,
+        VarId source, uint32_t slot, BindingValue *out) {
+    if (!frame || !frame->active || !frame->fresh || frame->frame_mentioned ||
+        !out || slot >= frame->schema->len ||
+        !var_id_eq(frame->schema->source_ids[slot], source) ||
+        !frame->values[slot].skeleton)
+        return false;
+    *out = frame->values[slot];
+    return true;
+}
+
 bool bindings_exclusive_frame_has_external_writes(
         const BindingsExclusiveFrame *frame) {
     if (!frame || !frame->active)
@@ -14360,6 +14373,31 @@ bool match_binding_values_builder(BindingValue left, BindingValue right,
                                   BindingsBuilder *bb, Arena *a) {
     return left.skeleton && right.skeleton && bb &&
         match_decoded_atoms_worklist(left, right, NULL, bb, a, false);
+}
+
+/* Consume the observation that the outer variables are unbound.
+ * There is only one possible write and no sibling pair to schedule.
+ * The builder still checks reachability, constraints and rollback. */
+bool match_resolved_binding_values_builder(BindingValue left, BindingValue right,
+                                            BindingsBuilder *builder, Arena *arena) {
+    if (!builder || !left.skeleton || !right.skeleton)
+        return false;
+    bool a = left.skeleton->kind == ATOM_VAR;
+    bool b = right.skeleton->kind == ATOM_VAR;
+    if ((!a && !b) || builder->current.cycle_state != BINDINGS_CYCLE_ACYCLIC ||
+        g_match_spaces_custom || match_kernel_requested() == CETTA_KERNEL_X86 ||
+        cetta_kernel_stats_active())
+        return match_binding_values_builder(left, right, builder, arena);
+    BindingValue slot = a ? left : right;
+    BindingValue value = a ? right : left;
+    MatchWriteStamp start = match_write_stamp(&builder->current, 0u);
+    bool same = b && a && var_id_eq(binding_value_variable_id(left),
+                                      binding_value_variable_id(right));
+    bool ok = same || bindings_builder_add_id_internal(builder,
+        binding_value_variable_id(slot), slot.skeleton->sym_id, slot.skeleton->name_key, value);
+    match_note_unification_attempt(ok, match_write_stamp_changed(
+        start, match_write_stamp(&builder->current, 0u)), false);
+    return ok;
 }
 
 bool match_atoms_builder(Atom *left, Atom *right, BindingsBuilder *bb,

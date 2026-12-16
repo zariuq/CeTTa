@@ -2275,6 +2275,20 @@ static void petta_plan_compile_deterministic_regions(
                 plan->comparison[1] = (uint8_t)right;
             }
         }
+        if (plan->computation.control.operation == CETTA_CONTROL_SEQUENCE &&
+            plan->child_count == 4u && source->kind == ATOM_EXPR &&
+            source->expr.len == 4u && source->expr.elems[1]->kind == ATOM_VAR) {
+            const PettaPlanNode *producer = &plan->children[2];
+            Atom *call = source->expr.elems[2];
+            if (producer->role == PETTA_PLAN_STATIC_CALL &&
+                producer->child_count == 2u && call->kind == ATOM_EXPR &&
+                call->expr.len == 2u && producer->children[1].role == PETTA_PLAN_VALUE) {
+                SymbolId head = atom_head_symbol_id(call);
+                plan->structural_binding = head == g_builtin_syms.car_atom ||
+                    head == g_builtin_syms.cdr_atom || head == g_builtin_syms.get_metatype ||
+                    head == g_builtin_syms.size_atom;
+            }
+        }
         bool is_scalar_region = plan->plain_scalar_tree &&
             plan->plain_scalar_tree_operations > 0u;
         if (is_scalar_region && !item.parent_is_scalar_region) {
@@ -3273,6 +3287,7 @@ static inline __attribute__((always_inline)) void petta_plan_node_key(
              (uint64_t)node->binding_local << 9 |
              (uint64_t)node->comparison[0] << 10u |
              (uint64_t)node->comparison[1] << 12u |
+             (uint64_t)node->structural_binding << 14u |
              (uint64_t)node->value_variables << 16u |
              (uint64_t)node->equation_variable_slot << 32u;
     key[3] = (uint64_t)node->output_child;
@@ -3634,6 +3649,7 @@ static const PettaPlanNode *petta_plan_rebind_frame_syntax(
         node->deterministic_region = NULL;
         node->region_hole_program = NULL;
         node->comparison[0] = node->comparison[1] = 0u;
+        node->structural_binding = false;
         node->has_equation_variable_slot = false;
         if (item.atom->kind != ATOM_EXPR) {
             ok = node->child_count == 0u;

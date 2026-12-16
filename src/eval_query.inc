@@ -16,6 +16,24 @@ struct CettaEvalQuery {
     bool raised;
 };
 
+/* A bind owns a single source-fuel account. Switching from an answer
+ * to its continuation never grants a second starting allowance. */
+static CettaEvalQueryStep work_query_step(WorkQuery *q, EvalOutcome *outcome,
+                                          CettaEvalQueryAnswer *packet, uint64_t *used) {
+    q->query->episode = q->flow->episode;
+    CettaEvalQueryStep step = eval_query_step(q->query, &q->arena,
+        q->flow->remaining, outcome, packet, used);
+    q->flow->episode = q->query->episode;
+    return step;
+}
+
+static size_t work_query_bytes(const CettaEvalQuery *query) {
+    if (!query) return 0u;
+    EvalWork *owner = query->handle ? eval_work_lookup(query->handle) : NULL;
+    return sizeof(*query) + arena_accounted_live_bytes(&query->storage) +
+           (owner ? eval_work_retained_bytes(owner) : 0u);
+}
+
 typedef struct {
     Registry *registry;
     Space *root;
@@ -96,7 +114,7 @@ static CettaEvalQuery *eval_query_open_internal(Space *space, Arena *persistent,
         eval_query_close(query);
         return NULL;
     }
-    const PettaPlanNode *plan = captured_plan ? captured_plan : owned && query->library->petta_program &&
+    const PettaPlanNode *plan = captured_plan ? captured_plan : !values && owned && query->library->petta_program &&
         eval_current_language_id() == CETTA_LANGUAGE_PETTA
         ? petta_program_plan_current_in(query->library->petta_program,
               &query->storage, owned) : NULL;

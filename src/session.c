@@ -109,6 +109,11 @@ static const CettaBuiltinPolicy CETTA_BUILTIN_POLICIES[] = {
     {"work-record", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"work-route", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
     {"work-take", CETTA_PROFILE_MASK_HE_EXTENDED_PLUS | CETTA_PROFILE_MASK_PETTA_EXTENDED, "clean_primary_extension"},
+    /* Only the imported work library grants these operations. */
+    {"work:replace", 0u, "library"},
+    {"work:select", 0u, "library"},
+    {"work:then", 0u, "library"},
+    {"work:view", 0u, "library"},
 };
 
 static const CettaModuleProviderDescriptor CETTA_MODULE_PROVIDER_DESCRIPTORS[] = {

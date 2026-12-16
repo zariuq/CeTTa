@@ -78,9 +78,6 @@ typedef struct HeCanonicalFrame {
     uint64_t dtt_since;
     Bindings env;
     OutcomeSet *target;
-    OutcomeSet child;
-    OutcomeSet work;
-    OutcomeSet paths;
     int fuel;
     bool preserve_bindings;
     bool tuple_branch;
@@ -151,6 +148,11 @@ typedef struct HeCanonicalFrame {
     struct HeCanonicalFrame *delivery_owner;
     HeCanonicalDynamic *saved_context;
     CettaOwnedExecution *provider;
+    /* These buffers keep their empty, inline representation between
+     * activations. Only the header above needs resetting on reuse. */
+    OutcomeSet child;
+    OutcomeSet work;
+    OutcomeSet paths;
 } HeCanonicalFrame;
 
 typedef struct {
@@ -200,21 +202,32 @@ static bool he_canonical_enabled(void) {
         eval_current_language_id() == CETTA_LANGUAGE_HE;
 }
 
+/* Even an all-unbound frame carries a lexical identity. Only an
+ * environment without any such obligations can be omitted. */
+static inline bool he_environment_vacant(const Bindings *b) {
+    return !b || (!b->len && !b->eq_len && !b->frame_index && !b->owners &&
+                  !b->prime_ext && !b->lookup_index);
+}
+
 static HeCanonicalFrame *he_canonical_push(HeCanonicalKind kind,
     Space *s, Arena *a, Atom *atom, Atom *type, int fuel,
     const Bindings *env, bool preserve, OutcomeSet *target) {
     HeCanonicalFrame *pusher =
         (HeCanonicalFrame *)g_he_canonical_driver->stack.top;
     HeCanonicalFrame *frame = g_he_canonical_driver->free_frames;
-    if (frame)
+    if (frame) {
         g_he_canonical_driver->free_frames = *(void **)frame;
-    else
+    } else {
         frame = malloc(sizeof(*frame));
-    if (!frame) {
-        eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
-        return NULL;
+        if (!frame) {
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+            return NULL;
+        }
+        outcome_set_init(&frame->child);
+        outcome_set_init(&frame->work);
+        outcome_set_init(&frame->paths);
     }
-    memset(frame, 0, sizeof(*frame));
+    memset(frame, 0, offsetof(HeCanonicalFrame, child));
     /* A frame joins its pusher's run when it delivers into that run's
      * buffer. Any other relay opens its own run, possibly on the same
      * buffer: an enclosing run classifies nothing while it is open. */
@@ -238,13 +251,10 @@ static HeCanonicalFrame *he_canonical_push(HeCanonicalKind kind,
         g_metta_eval_depth++;
     }
     frame->query_closed = eval_gc_enabled() && atom && !atom_contains_vars(atom);
-    outcome_set_init(&frame->child);
-    outcome_set_init(&frame->work);
-    outcome_set_init(&frame->paths);
     /* A newly acquired frame has no old environment to replace. Fork
      * directly into its final owner, retaining branch-local writes. */
-    if (!env) {
-        bindings_init(&frame->env);
+    if (he_environment_vacant(env)) {
+        frame->env.cycle_state = BINDINGS_CYCLE_ACYCLIC;
     } else if (!bindings_clone(&frame->env, env)) {
         metta_eval_depth_guard_leave(&frame->evaluation_depth);
         *(void **)frame = g_he_canonical_driver->free_frames;
@@ -293,6 +303,15 @@ static void he_canonical_match_scan_close(HeCanonicalFrame *frame) {
 
 /* Release a frame that has left the stack: restore what it saved, drop a
  * relay's unpublished range, and return its memory to the driver. */
+static inline void he_release_frontier(OutcomeSet *set) {
+    if (set->items == set->inline_items) {
+        outcome_set_clear(set);
+        set->payload_owner = NULL;
+    } else {
+        outcome_set_free(set);
+    }
+}
+
 static void he_canonical_release(HeCanonicalFrame *frame) {
     frame->active = false;
     he_canonical_match_scan_close(frame);
@@ -347,9 +366,9 @@ static void he_canonical_release(HeCanonicalFrame *frame) {
     eval_gc_root_frame_leave(&frame->work_root);
     eval_gc_root_frame_leave(&frame->child_root);
     eval_gc_root_frame_leave(&frame->lexical_root);
-    outcome_set_free(&frame->paths);
-    outcome_set_free(&frame->work);
-    outcome_set_free(&frame->child);
+    he_release_frontier(&frame->paths);
+    he_release_frontier(&frame->work);
+    he_release_frontier(&frame->child);
     bindings_free(&frame->env);
     free(frame->match_spaces);
     deferred_space_set_free(&frame->deferred_spaces);
@@ -1136,7 +1155,7 @@ static inline __attribute__((always_inline)) void he_canonical_resume_bind(
         eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_FUEL);
     Atom *registered = registry_lookup_atom(frame->atom);
     if (registered) {
-        outcome_set_add(frame->target, registered, &frame->env);
+        outcome_set_add_move(frame->target, registered, &frame->env);
         he_canonical_pop();
         return;
     }
@@ -1160,7 +1179,7 @@ static inline __attribute__((always_inline)) void he_canonical_resume_bind(
         (demand == HE_TYPE_INTERPRET &&
          he_value_certified(frame->space, frame->fuel, frame->atom,
              frame->typed ? type : NULL))) {
-        outcome_set_add(frame->target,
+        outcome_set_add_move(frame->target,
             kept ? frame->atom : normal ? he_normal_value(a, frame->atom)
                 : he_answer_as_value(a, frame->atom),
             &frame->env);
@@ -1445,22 +1464,29 @@ static void he_canonical_control_body(HeCanonicalFrame *frame,
             return;
         }
     }
+    const Bindings *source = &frame->env;
     Bindings merged;
-    bindings_init(&merged);
-    if (bindings_try_merge_live(&merged, &frame->env) &&
-        bindings_try_merge_live(&merged, env)) {
-        HeCanonicalFrame *body_frame = he_canonical_push(tail ? HE_CANONICAL_CALL : HE_CANONICAL_CALLER,
-            frame->space, frame->arena, body, type,
-            tail && frame->fuel > 0 ? frame->fuel - 1 : frame->fuel,
-            &merged, frame->preserve_bindings, &frame->paths);
-        if (body_frame && tail) {
-            body_frame->query_closed = frame->query_closed;
-            /* The only source value's body: what remains is to publish it. */
-            frame->tail_waiting = frame->index >= frame->child.len &&
-                !frame->head_index;
+    if (he_environment_vacant(source)) {
+        source = env;
+    } else if (!he_environment_vacant(env)) {
+        bindings_init(&merged);
+        if (!bindings_try_merge_live(&merged, source) ||
+            !bindings_try_merge_live(&merged, env)) {
+            bindings_free(&merged);
+            return;
         }
+        source = &merged;
     }
-    bindings_free(&merged);
+    HeCanonicalFrame *body_frame = he_canonical_push(
+        tail ? HE_CANONICAL_CALL : HE_CANONICAL_CALLER,
+        frame->space, frame->arena, body, type,
+        tail && frame->fuel > 0 ? frame->fuel - 1 : frame->fuel,
+        source, frame->preserve_bindings, &frame->paths);
+    if (source == &merged) bindings_free(&merged);
+    if (body_frame && tail) {
+        body_frame->query_closed = frame->query_closed;
+        frame->tail_waiting = frame->index >= frame->child.len && !frame->head_index;
+    }
 }
 
 typedef struct {

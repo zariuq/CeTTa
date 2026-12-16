@@ -731,6 +731,10 @@ uint64_t bindings_builder_frame_write_boundary(
 bool bindings_builder_open_activation_frame(
     BindingsBuilder *builder, BindingsFrameSchema *schema,
     CettaFrameIdentity epoch, uint64_t boundary, BindingsFrameRef *ref_out);
+/* A private coordinate can be read against the outer environment only
+ * while no slot refers back into this unpublished frame. */
+bool bindings_exclusive_frame_read(const BindingsExclusiveFrame *frame,
+        VarId source, uint32_t slot, BindingValue *out);
 bool bindings_exclusive_frame_has_external_writes(
     const BindingsExclusiveFrame *frame);
 bool bindings_exclusive_frame_aliases_normalized(
@@ -1136,6 +1140,10 @@ Atom *rename_vars_only(Arena *a, Atom *atom, Atom *listed_spec);
  * there. */
 bool match_binding_values(BindingValue left, BindingValue right, Bindings *b,
                           Arena *a);
+/* Both roots have just been resolved under this builder. There must
+ * be no intervening write or change of branch. */
+bool match_resolved_binding_values_builder(BindingValue left, BindingValue right,
+                                            BindingsBuilder *builder, Arena *arena);
 bool match_binding_values_builder(BindingValue left, BindingValue right,
                                   BindingsBuilder *bb, Arena *a);
 /* Match one already-owned query closure against a freshly standardized rule

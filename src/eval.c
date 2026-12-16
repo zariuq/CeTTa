@@ -5134,10 +5134,16 @@ static EvalConstructorHead atom_constructor_head_kind(Space *s, Arena *a,
     Atom *head = atom->expr.elems[0];
     if (!head || registry_lookup_atom(head))
         return EVAL_HEAD_NOT_CONSTRUCTOR;
-    if (head->kind == ATOM_GROUNDED)
-        return head->ground.gkind != GV_CAPTURE &&
-               head->ground.gkind != GV_FOREIGN
-            ? EVAL_HEAD_CONSTRUCTOR : EVAL_HEAD_NOT_CONSTRUCTOR;
+    if (head->kind == ATOM_GROUNDED) {
+        /* An HE equation may match a tuple such as (1 2). Before
+         * certifying it as data, require the same absence evidence as
+         * the compiler uses when an unmarked tail becomes an argument. */
+        if (head->ground.gkind == GV_CAPTURE || head->ground.gkind == GV_FOREIGN ||
+            (eval_current_language_id() == CETTA_LANGUAGE_HE &&
+             space_equations_may_match_unnamed_head(s)))
+            return EVAL_HEAD_NOT_CONSTRUCTOR;
+        return EVAL_HEAD_CONSTRUCTOR;
+    }
     /* LCons is interned for the native list consumers, not an evaluator
      * operation. Let it pass the same equation, callable and type checks as
      * any other constructor. Its fields must still pass the normal-form
@@ -8197,6 +8203,8 @@ static bool petta_native_fallback_owned(
 }
 
 static const char *whole_call_extension_builtin_name(SymbolId head_id) {
+    if (symbol_library_form(head_id))
+        return symbol_bytes(g_symbols, head_id);
     if (head_id < g_builtin_syms.search_policy ||
         head_id > g_builtin_syms.eq_match)
         return NULL;
@@ -24877,8 +24885,10 @@ static bool profiled_type_cache_copy_types_from_entry(Arena *a,
     Atom **types = cetta_malloc(sizeof(Atom *) * entry->count);
     if (!types) return false;
     for (uint32_t i = 0; i < entry->count; i++) {
-        Atom *fresh = cetta_instantiate_frame_syntax(a, entry->types[i]);
-        types[i] = atom_deep_copy(a, fresh);
+        /* Instantiation already gives the caller its own graph. Keep
+         * the fresh frame event even for a closed type, since later
+         * visible variable spellings can depend on that identity. */
+        types[i] = cetta_instantiate_frame_syntax(a, entry->types[i]);
         if (!types[i]) { free(types); return false; }
     }
     *out_types = types;
@@ -48001,6 +48011,7 @@ typedef struct {
     bool diagnostic_transition_exhausted;
     CettaSearchControllerPolicy controller_policy;
     bool controller_admitted;
+    bool controller_space_local;
     bool controller_measure_representation;
     bool controller_quantum_active;
     bool controller_quantum_expired;
@@ -49133,7 +49144,10 @@ static CettaBranchAdmission petta_eval_machine_admit_branch_capture(
                 context->semantic_authority_epoch,
                 foreign.instance_id,
                 foreign.revision,
-                space_global_mutation_epoch(),
+                /* Structural equations can only inspect the source Space,
+                 * whose own read token is checked on every restore. */
+                context->controller_space_local ? space_global_program_epoch()
+                                                : space_global_mutation_epoch(),
                 translator_revision,
             },
             .length = 8u,
@@ -52382,10 +52396,14 @@ static PettaMachineHostMode petta_eval_machine_classify_host(
          head->sym_id == g_builtin_syms.include)) {
         return PETTA_MACHINE_HOST_READY_APPLICATION;
     }
-    /* work-new retains its argument's computation unevaluated; the other
-     * work forms read values. */
+    CettaLibraryForm library_form = head->kind == ATOM_SYMBOL
+        ? symbol_library_form(head->sym_id) : CETTA_LIBRARY_FORM_NONE;
+    /* A producer and the name of a future consumer are held until
+     * their own entry. Replacement evaluates only the owner and ticket. */
     if (head->kind == ATOM_SYMBOL &&
-        head->sym_id == g_builtin_syms.work_new)
+        (head->sym_id == g_builtin_syms.work_new ||
+         library_form == CETTA_WORK_THEN ||
+         library_form == CETTA_WORK_REPLACE))
         return PETTA_MACHINE_HOST_READY_APPLICATION;
     if (head->kind == ATOM_SYMBOL &&
         (head->sym_id == g_builtin_syms.work_take ||
@@ -52394,6 +52412,8 @@ static PettaMachineHostMode petta_eval_machine_classify_host(
          head->sym_id == g_builtin_syms.work_record ||
          head->sym_id == g_builtin_syms.work_route ||
          head->sym_id == g_builtin_syms.work_count ||
+         library_form == CETTA_WORK_VIEW ||
+         library_form == CETTA_WORK_SELECT ||
          head->sym_id == g_builtin_syms.work_exists))
         return PETTA_MACHINE_HOST_STRICT_APPLICATION;
     /*
@@ -54969,14 +54989,22 @@ static bool petta_native_query_effect_checked(void *context, Space *root,
     return true;
 }
 
-/* Whether an exact probe decides the guard: no atom of the space holding a
- * variable sits under the pattern's head, which the space's exact index
- * certifies, as it does for removals.  Such an atom meets a probe by
- * unification, which no lookup by id sees. */
-static bool petta_native_query_guard_certified(Space *space, Atom *pattern) {
+/* A fixed relation head rules out fresh row bindings only when the
+ * index also excludes unheaded wildcards. This says nothing about the
+ * dialect's equality, join order or interpretation of the resulting terms. */
+static bool match_leg_has_ground_rows(Space *space, const Atom *pattern) {
     return pattern->kind == ATOM_EXPR && pattern->expr.len > 0u &&
         pattern->expr.elems[0]->kind == ATOM_SYMBOL &&
         space_exact_head_certified(space, pattern->expr.elems[0]->sym_id);
+}
+
+static bool match_pattern_has_ground_rows(Space *space, const Atom *pattern) {
+    if (atom_head_symbol_id(pattern) != g_builtin_syms.comma)
+        return match_leg_has_ground_rows(space, pattern);
+    for (CettaExprIndex i = 1u; i < pattern->expr.len; ++i)
+        if (!match_leg_has_ground_rows(space, pattern->expr.elems[i]))
+            return false;
+    return pattern->expr.len > 1u;
 }
 
 /* `(case (match S P D) ((Empty THEN) ($v ELSE)))`, the clauses in either
@@ -57317,8 +57345,7 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
                                       &else_atom, &else_empty) &&
             (!guard_space ||
              (guard_space->native.universe == source->native.universe &&
-              petta_native_query_guard_certified(guard_space,
-                                                 guard_pattern))) &&
+              match_leg_has_ground_rows(guard_space, guard_pattern))) &&
             petta_native_query_effects(context, root, arena, then_call, NULL,
                                        effects, &effect_count, &answer,
                                        count_only && !distinct_key);

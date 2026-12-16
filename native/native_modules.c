@@ -1317,7 +1317,7 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
     {"dag", CETTA_NATIVE_IMPORT_DAG, NULL, "dag:", cetta_dag_module_call, NULL},
     {"syntax", CETTA_NATIVE_IMPORT_SYNTAX, NULL, "syntax:", cetta_syntax_module_call, NULL},
     {"work", CETTA_NATIVE_IMPORT_WORK, NULL, "work:", cetta_work_module_call,
-     "work-new work-take work-budget work-cancel work-record work-route work-count work-exists"},
+     "work-new work-take work-budget work-cancel work-record work-route work-count work-exists work:then work:view work:select work:replace"},
     {"gparse", CETTA_NATIVE_IMPORT_GPARSE, gparse_dispatch, NULL, NULL, NULL},
     /* Language definitions and parser trees retain their authored
      * constructors; its text operations answer PeTTa sequences. */

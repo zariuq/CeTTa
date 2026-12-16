@@ -29656,6 +29656,11 @@ test-petta-prepared-filter-region: $(BIN) tests/petta/search_machine_filter_atom
 		fi;,) \
 	echo "PASS: pure filters use one prepared region while nondeterministic and effectful predicates stay relational"
 
+.PHONY: test-work-continuations
+test-petta-search-machine: test-work-continuations
+test-work-continuations: $(BIN)
+	@python3 tests/support/check_work_continuations.py ./$(BIN)
+
 .PHONY: test-work-routes
 test-petta-search-machine: test-work-routes
 test-work-routes: $(BIN)
@@ -36760,6 +36765,11 @@ test-he-syntax-returns-prepared: $(BIN) tests/he/syntax_returns_prepared.metta \
 # function's body (HE answers NoReturn), an Empty field or step, the tail
 # decons-atom answers (HE evaluates it), and eval's one step.  Turning the
 # machine off changes no answer.
+.PHONY: test-he-tuple-projection
+test-he-contract-suite: test-he-tuple-projection
+test-he-tuple-projection: $(BIN)
+	@python3 tests/support/check_he_tuple_projection.py ./$(BIN)
+
 .PHONY: test-he-answer-marks-prepared
 test-all: test-he-answer-marks-prepared
 test-he-answer-marks-prepared: $(BIN) tests/he/answer_marks_prepared.metta \
@@ -37773,6 +37783,11 @@ test-prepared-pure-answer-producer: $(PREPARED_PURE_ANSWER_TEST_BIN)
 	@$(call cetta_exec,./$(PREPARED_PURE_ANSWER_TEST_BIN))
 
 .PHONY: test-owned-resumable-consumers
+.PHONY: test-shared-contextual-queries
+test-he-shared-execution test-petta-search-machine: test-shared-contextual-queries
+test-shared-contextual-queries: $(BIN) tests/support/check_shared_contextual_queries.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_shared_contextual_queries.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
 .PHONY: test-he-shared-execution
 test-he-shared-execution: $(BIN)
 	@python3 tests/support/test_he_shared_execution.py $(BIN)

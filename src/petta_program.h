@@ -187,6 +187,9 @@ struct PettaPlanNode {
      * took one from a call's argument. */
     bool binding_local;
     uint8_t value_variables;
+    /* A unary structural producer whose input is a value. Its destination
+     * and the current operation still have to be admitted at entry. */
+    bool structural_binding;
     CettaExprIndex output_child;
     bool contains_cardinality_call;
     bool contains_call;

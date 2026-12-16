@@ -79,6 +79,19 @@ def check_completion_retry(binary, directory):
     if not counters["prepared-pure-call-commit"]:
         sys.exit("FAIL: the replacement equation was never admitted")
 
+    # The same equation on literal tuples has a uniform completion rule.
+    # Require execution and reuse, since generating then declining register
+    # code would leave correct answers while losing the improvement.
+    path = os.path.join(directory, "completion-literal-tuples.metta")
+    with open(path, "w") as out:
+        print(equation, file=out)
+        print("!(scan 9 (0 1 2))\n!(scan 2 (0 1 2))\n!(scan 5 (0 1 2))", file=out)
+    counters = run(binary, path, {}, "[True]\n[False]\n[True]\n")
+    if (counters["prepared-pure-call-commit"] != 3 or
+            counters["prepared-pure-call-compile-attempt"] != 1 or
+            counters["prepared-pure-call-program-cache-hit"] != 2):
+        sys.exit("FAIL: HE did not reuse one prepared scan for three literal tuples")
+
 
 def main():
     binary = sys.argv[1]

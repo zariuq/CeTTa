@@ -11041,7 +11041,11 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
     }
     CettaCallOutcome outcome;
     if (!grounded_call(&cursor->region, head, args, 2u, &outcome)) {
-        cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_UNSUPPORTED;
+        /* A nonnumeric operand can leave HE's call unreduced. Only the
+         * effect-free, unpublished run can withdraw to its host here. */
+        cursor->handoff = he && cursor->runtime.withdraws_on_error
+            ? CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN
+            : CETTA_OPEN_EQUATION_HANDOFF_UNSUPPORTED;
         return OEM_RUN_HANDOFF;
     }
     if (outcome.kind == CETTA_CALL_RAISED)
@@ -11718,6 +11722,43 @@ static OemRun oem_joint_leg(OemJointSolutions *join, uint32_t leg,
     return result;
 }
 
+/* A single match and each leg of a conjunction have the same test.
+ * Only the variables' projected fields may enter the continuation.
+ * Their meaning comes from the program, regardless of which Space
+ * supplied the rows. A host without this obligation uses the rows directly. */
+static bool oem_match_needs_instances(CettaOpenEquationCursor *cursor,
+        const CettaOpenEquationProgram *program, const OemStep *step,
+        Atom **locals, Atom *pattern, bool pattern_borrowed,
+        Atom *const *atoms, uint32_t len) {
+    if (!step->relation || !cursor->runtime.value_reducible)
+        return false;
+    uint32_t positions[OEM_FLAT_PATTERN_VARIABLES];
+    uint32_t position_count = 0u;
+    CettaExprLen flat_len = 0u;
+    bool flat = pattern
+        ? oem_flat_pattern_variables(cursor, pattern, positions,
+                                     &position_count, &flat_len)
+        : pattern_borrowed && oem_template_flat_variables(
+              cursor, program, locals, step->pattern, positions,
+              &position_count, &flat_len);
+    for (uint32_t index = 0u; index < len; index++) {
+        Atom *atom = atoms[index];
+        if (flat && atom->kind == ATOM_EXPR && atom->expr.len == flat_len
+                ? oem_atom_positions_reducible(cursor, program->space, atom,
+                                              positions, position_count)
+                : pattern
+                ? oem_atom_bound_part_reducible(cursor, program->space, pattern,
+                                               atom, 0u)
+                : pattern_borrowed
+                ? oem_template_bound_part_reducible(cursor, program, locals,
+                                                   step->pattern, program->space, atom, 0u)
+                : cursor->runtime.value_reducible(
+                      cursor->runtime.context, program->space, atom))
+            return true;
+    }
+    return false;
+}
+
 /* A later leg's atoms under the bindings the earlier legs made: its pattern
  * as built now, and the atoms the space's index offers for it, judged as
  * the match step judges its own (an atom the language would evaluate further
@@ -11758,22 +11799,9 @@ static OemRun oem_joint_next_leg(OemJointSolutions *join, uint32_t leg) {
         return OEM_RUN_HANDOFF;
     if (len == 0u)
         return OEM_RUN_FAILED;
-    if (step->relation && cursor->runtime.value_reducible) {
-        uint32_t positions[OEM_FLAT_PATTERN_VARIABLES];
-        uint32_t position_count = 0u;
-        CettaExprLen flat_len = 0u;
-        bool flat = oem_flat_pattern_variables(cursor, pattern, positions,
-                                               &position_count, &flat_len);
-        for (uint32_t index = 0u; index < len; index++) {
-            Atom *atom = atoms[index];
-            if (flat && atom->kind == ATOM_EXPR && atom->expr.len == flat_len
-                    ? oem_atom_positions_reducible(cursor, join->space, atom,
-                                                  positions, position_count)
-                    : oem_atom_bound_part_reducible(cursor, join->space,
-                                                   pattern, atom, 0u))
-                return OEM_RUN_DECLINED;
-        }
-    }
+    if (oem_match_needs_instances(cursor, join->program, step, join->locals,
+                                  pattern, false, atoms, len))
+        return OEM_RUN_DECLINED;
     return oem_joint_leg(join, leg, pattern, atoms, len);
 }
 
@@ -12399,36 +12427,10 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
     /* An atom the language would evaluate further where a template instance
      * holds part of it sends the leg's own source to the host, before any
      * template runs. */
-    if (step->relation && (he && cursor->runtime.value_reducible)) {
-        /* A flat pattern's variables are read at their positions; a pattern
-         * read in place (a small space) judges each atom whole. */
-        uint32_t positions[OEM_FLAT_PATTERN_VARIABLES];
-        uint32_t position_count = 0u;
-        CettaExprLen flat_len = 0u;
-        bool flat = pattern
-            ? oem_flat_pattern_variables(cursor, pattern, positions,
-                                         &position_count, &flat_len)
-            : pattern_borrowed && oem_template_flat_variables(
-                  cursor, program, locals, step->pattern, positions,
-                  &position_count, &flat_len);
-        for (uint32_t index = 0u; index < len; index++) {
-            Atom *atom = atoms->atoms[index];
-            if (flat && atom->kind == ATOM_EXPR && atom->expr.len == flat_len
-                    ? oem_atom_positions_reducible(cursor, space, atom,
-                                                  positions, position_count)
-                    : pattern
-                    ? oem_atom_bound_part_reducible(cursor, space, pattern,
-                                                   atom, 0u)
-                    : pattern_borrowed
-                    ? oem_template_bound_part_reducible(cursor, program, locals,
-                                                       step->pattern, space, atom, 0u)
-                    : cursor->runtime.value_reducible(
-                          cursor->runtime.context, space, atom))
-                return oem_match_fallback_host(cursor, program, locals,
-                                               local_count, cont, depth,
-                                               step);
-        }
-    }
+    if (he && oem_match_needs_instances(cursor, program, step, locals,
+            pattern, pattern_borrowed, atoms->atoms, len))
+        return oem_match_fallback_host(cursor, program, locals,
+                                       local_count, cont, depth, step);
     /* A conjunction's atoms complete before any template runs.  Its legs run
      * in turn, so a later leg would read atoms that the templates of this
      * leg's earlier atoms changed; the legs from this one on are read whole
@@ -17117,11 +17119,21 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
              * goes on to the next arm with nothing bound, as a failed
              * attempt would. */
             Atom *view = oem_deref(cursor, key);
-            if ((step->arm & OEM_ARM_TESTS) &&
-                oem_arm_refutes(program, step->pattern, view) &&
-                oem_closed_root(view)) {
-                pc = step->target;
-                continue;
+            if ((step->arm & OEM_ARM_TESTS) && oem_closed_root(view)) {
+                if (oem_arm_refutes(program, step->pattern, view)) {
+                    pc = step->target;
+                    continue;
+                }
+                /* A literal already passed the entire equality test. A
+                 * closed scalar has no children, slots or list views to
+                 * unify, so no trial or second comparison is needed. */
+                if (view->kind != ATOM_EXPR &&
+                    program->templates[step->pattern].kind == OEM_T_LITERAL) {
+                    cetta_runtime_stats_inc(
+                        CETTA_RUNTIME_COUNTER_OPEN_EQUATION_GROUND_CASE_MATCH);
+                    pc++;
+                    continue;
+                }
             }
             if (!atom_has_vars(view)) {
                 OemTrial ground_trial;

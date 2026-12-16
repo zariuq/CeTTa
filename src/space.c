@@ -17819,7 +17819,7 @@ bool space_add_alpha_keys_batch(Space *s, const AtomId *keys,
 }
 
 static bool space_add_atom_ids_batch_occurrences(Space *s, const AtomId *atom_ids,
-                                          CettaCount atom_count);
+                                          CettaCount atom_count, bool initializing);
 
 bool space_publish_fresh_data(Space *s, const AtomId *keys, CettaCount count) {
     if (!s || !space_plan_plain_bag(s) || s->native.start || s->overlay_base ||
@@ -17831,7 +17831,7 @@ bool space_publish_fresh_data(Space *s, const AtomId *keys, CettaCount count) {
             return false;
     /* The native occurrence append reserves the complete suffix before exposing its
      * length. Do not scatter part of an atomic batch into dense relations. */
-    return space_add_atom_ids_batch_occurrences(s, keys, count);
+    return space_add_atom_ids_batch_occurrences(s, keys, count, false);
 }
 
 /* The facts of a batch the relations take leave it; the rest are occurrences.
@@ -17850,7 +17850,7 @@ static bool space_add_atom_ids_batch_bag(Space *s, const AtomId *atom_ids,
     }
     if (!target || atom_count == 0u || !atom_ids ||
         !space_dense_admits(target))
-        return space_add_atom_ids_batch_occurrences(s, atom_ids, atom_count);
+        return space_add_atom_ids_batch_occurrences(s, atom_ids, atom_count, false);
     space_dense_prepare_adds(target, atom_ids, atom_count);
     AtomId *occurrence_ids = cetta_malloc((size_t)atom_count * sizeof(*occurrence_ids));
     CettaCount occurrence_count = 0u;
@@ -17859,13 +17859,13 @@ static bool space_add_atom_ids_batch_bag(Space *s, const AtomId *atom_ids,
             occurrence_ids[occurrence_count++] = atom_ids[i];
     }
     bool added = occurrence_count == 0u ||
-        space_add_atom_ids_batch_occurrences(s, occurrence_ids, occurrence_count);
+        space_add_atom_ids_batch_occurrences(s, occurrence_ids, occurrence_count, false);
     free(occurrence_ids);
     return added;
 }
 
 static bool space_add_atom_ids_batch_occurrences(Space *s, const AtomId *atom_ids,
-                                          CettaCount atom_count) {
+                                          CettaCount atom_count, bool initializing) {
     Space *origin = s;
     uint64_t added = 0;
     bool keep_pathmap_exact_metadata;
@@ -17898,6 +17898,8 @@ static bool space_add_atom_ids_batch_occurrences(Space *s, const AtomId *atom_id
         s->match_backend.kind == SPACE_ENGINE_NATIVE &&
         equation_projection == SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY &&
         space_tracks_atom_ids(s);
+    if (!appends && initializing)
+        return false;
     if (!appends)
         space_prepare_prefix_rewrite(origin);
     if (appends) {
@@ -17939,6 +17941,8 @@ static bool space_add_atom_ids_batch_occurrences(Space *s, const AtomId *atom_id
                 space_match_backend_note_add(s, atom_ids[i], NULL, start + i);
         }
         space_note_atom_id_storage_peak(s);
+        if (initializing)
+            return true;
     if (space_theory_any_head_clocks_active()) {
         for (CettaCount i = 0u; i < atom_count; i++)
             space_head_clocks_note_atom_and_importers_slow(
@@ -18021,6 +18025,31 @@ static bool space_add_atom_ids_batch_occurrences(Space *s, const AtomId *atom_id
     for (CettaCount i = 0; i < atom_count; i++)
         if (!space_add_atom_id_accept(s, atom_ids[i])) return false;
     return space_term_universe_last_error_code(s) == TERM_UNIVERSE_ERROR_NONE;
+}
+
+/* Construction of a previously unreachable Space has no observers.
+ * Its initial revision covers the entire image. Subsequent edits use
+ * ordinary publication, including all clock and importer notifications. */
+Space *space_new_data_view(TermUniverse *universe, Atom **rows, CettaCount count) {
+    if (!universe || (count && !rows) || count > SIZE_MAX / sizeof(AtomId))
+        return NULL;
+    Space *view = cetta_malloc(sizeof(*view));
+    space_init_with_universe(view, universe);
+    AtomId *ids = count ? cetta_malloc(sizeof(*ids) * count) : NULL;
+    bool ok = true;
+    for (CettaCount i = 0u; i < count; ++i) {
+        if (!rows[i] || atom_has_vars(rows[i]) ||
+            (ids[i] = term_universe_store_atom_id(universe, NULL, rows[i])) == CETTA_ATOM_ID_NONE) {
+            ok = false;
+            break;
+        }
+    }
+    ok = ok && space_add_atom_ids_batch_occurrences(view, ids, count, true);
+    free(ids);
+    if (ok) return view;
+    space_free(view);
+    free(view);
+    return NULL;
 }
 
 static void space_add_impl(Space *s, Atom *atom);
@@ -22725,13 +22754,32 @@ bool space_type_annotations_functional(Space *s) {
     const SpaceHeadChains *chains = &s->native.ty_idx.chains;
     if (chains->headless.count != 0u)
         return false;
-    for (uint32_t slot = 0u; slot < chains->chain_cap; slot++) {
-        const SpaceHeadChain *chain = &chains->chains[slot];
-        if (chain->head != SYMBOL_ID_NONE && chain->count > 1u &&
-            space_type_chain_distinct_declarations(s, chains, chain) > 1u)
-            return false;
+    /* The compiler asks this for many calls in one theory. Remember
+     * only the declaration judgment. An authored get-type equation is
+     * independent and must still be checked at each entry. */
+    static _Thread_local SpaceTheoryToken declarations;
+    static _Thread_local bool unique;
+    bool stable = !s->native.ty_idx.has_identity_occurrences;
+    bool functional;
+    if (stable && space_theory_token_declarations_current(declarations, s)) {
+        functional = unique;
+    } else {
+        SpaceTheoryToken reading = space_theory_token(s);
+        functional = true;
+        for (uint32_t slot = 0u; slot < chains->chain_cap; slot++) {
+            const SpaceHeadChain *chain = &chains->chains[slot];
+            if (chain->head != SYMBOL_ID_NONE && chain->count > 1u &&
+                space_type_chain_distinct_declarations(s, chains, chain) > 1u) {
+                functional = false;
+                break;
+            }
+        }
+        if (stable && space_theory_token_cacheable(reading)) {
+            declarations = reading;
+            unique = functional;
+        }
     }
-    return !space_equations_may_match_known_head(s, g_builtin_syms.get_type);
+    return functional && !space_equations_may_match_known_head(s, g_builtin_syms.get_type);
 }
 
 /* The type atom `i` of `chain` declares for the chain's symbol, or NULL when
@@ -28627,13 +28675,30 @@ bool space_dependencies_may_match_known_head(const Space *s,
 /* Whether an equation whose left side has no head symbol (a variable, an
  * expression or a grounded value in head position) may be visible. */
 bool space_equations_may_match_unnamed_head(Space *s) {
-    if (!s || space_has_overlay_base(s))
+    if (!s)
         return true;
-    ensure_eq_index(s);
-    const SpaceHeadChains *directional = s->native.eq_idx.directional;
-    if (s->native.eq_idx_dirty || s->native.eq_idx.wildcard.len ||
-        (directional && directional->headless.count))
-        return true;
+    if (space_has_overlay_base(s)) {
+        /* Inspect only the local additions. The base index includes
+         * removed rows, so a hidden match may conservatively keep the
+         * general evaluator, but no visible match is lost. */
+        if (space_equations_may_match_unnamed_head((Space *)s->overlay_base))
+            return true;
+        CettaCount end = space_length64(s);
+        for (CettaIndex i = space_overlay_visible_base_count(s); i < end; ++i) {
+            Atom *atom = space_get_at64(s, i);
+            CettaRuleDescriptor rule;
+            if (!atom ||
+                (cetta_rule_view(atom, CETTA_RULE_SYNTAX_FORMS, &rule) &&
+                 eq_head_symbol(rule.head) == SYMBOL_ID_NONE))
+                return true;
+        }
+    } else {
+        ensure_eq_index(s);
+        const SpaceHeadChains *directional = s->native.eq_idx.directional;
+        if (s->native.eq_idx_dirty || s->native.eq_idx.wildcard.len ||
+            (directional && directional->headless.count))
+            return true;
+    }
     for (uint32_t d = 0u; d < space_dependency_count(s); d++)
         if (space_equations_may_match_unnamed_head(space_dependency_at(s, d)))
             return true;

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include "space_type_evidence.h"
 #include "open_equation_machine.h"
 #include "eval.h"
 #include "grounded.h"
@@ -1219,7 +1220,14 @@ static void test_type_call_arity(Arena *arena) {
     Atom *binary = parse_one(arena, "(: arity-facts (-> Number Number Number))");
     Atom *equation = parse_one(arena, "(= (arity-facts $x) $x)");
     space_add(&space, unary);
+    assert(space_type_annotations_functional(&space));
+    Atom *override = parse_one(arena, "(= (get-type $x) Number)");
+    space_add(&space, override);
+    assert(!space_type_annotations_functional(&space));
+    assert(space_remove(&space, override));
+    assert(space_type_annotations_functional(&space));
     space_add(&space, binary);
+    assert(!space_type_annotations_functional(&space));
     space_add(&space, equation);
     for (unsigned cache = 0u; cache < 2u; cache++) {
         PettaTypeCall *calls = NULL;
@@ -1249,6 +1257,7 @@ static void test_type_call_arity(Arena *arena) {
         }
     }
     assert(space_remove(&space, unary));
+    assert(space_type_annotations_functional(&space));
     PettaTypeCall *calls = NULL;
     uint32_t count = 0u;
     bool held = false;
@@ -1492,6 +1501,33 @@ static bool collect_flat_fold_int(int64_t value, void *context) {
     int64_t *sum = context;
     *sum += value;
     return true;
+}
+
+/* A projected tuple with a grounded head can be certified inert only
+ * after checking both layers, including a directional rule in the tail. */
+static void test_overlay_unnamed_equations(Arena *arena) {
+    Space base, overlay;
+    space_init(&base);
+    space_add(&base, parse_one(arena, "(= (named $x) $x)"));
+    space_init_overlay(&overlay, &base);
+    space_add(&overlay, parse_one(arena, "(record (1 2))"));
+    space_add(&overlay, parse_one(arena, "(= (another $x) 3)"));
+    assert(!space_equations_may_match_unnamed_head(&overlay));
+    Atom *tuple = parse_one(arena, "(= (1 2) (9))");
+    space_add(&overlay, tuple);
+    assert(space_equations_may_match_unnamed_head(&overlay));
+    assert(!space_equations_may_match_unnamed_head(&base));
+    assert(space_remove(&overlay, tuple));
+    assert(!space_equations_may_match_unnamed_head(&overlay));
+    space_add(&overlay, parse_one(arena, "(=% ($f 2) found)"));
+    assert(space_equations_may_match_unnamed_head(&overlay));
+    space_free(&overlay);
+
+    space_add(&base, tuple);
+    space_init_overlay(&overlay, &base);
+    assert(space_equations_may_match_unnamed_head(&overlay));
+    space_free(&overlay);
+    space_free(&base);
 }
 
 static void test_flat_fold_overlay_admission(Arena *arena) {
@@ -5416,6 +5452,13 @@ static void test_constructor_slot_frame_plans(
     const PettaPlanNode *dynamic_size = petta_program_plan_current(program,
         parse_one(persistent, "(if (== (size-atom ($f $x)) 2) yes no)"));
     assert(dynamic_size && !petta_plan_child(dynamic_size, 1u)->comparison[0]);
+
+    const PettaPlanNode *project = petta_program_plan_current(program,
+        parse_one(persistent, "(let $n (size-atom $xs) (consume $n))"));
+    assert(project && project->structural_binding);
+    const PettaPlanNode *dynamic_project = petta_program_plan_current(program,
+        parse_one(persistent, "(let $n (size-atom (produce $xs)) (consume $n))"));
+    assert(dynamic_project && !dynamic_project->structural_binding);
 
     Atom *open_region_hole = parse_one(
         persistent, "(if (open-scalar $left) yes no)");
@@ -14911,6 +14954,7 @@ int main(int argc, char **argv) {
     puts("PASS: type-pure grounded symbol facts");
     test_search_context_checkpoint_capabilities();
     test_choice_collection_retry_threshold();
+    test_overlay_unnamed_equations(&answers);
     test_flat_fold_overlay_admission(&answers);
     test_native_runtime_named_arity();
     test_semantic_form_facts();

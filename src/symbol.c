@@ -217,6 +217,7 @@ bool symbol_table_try_init(SymbolTable *st) {
     if (!st) { errno = EINVAL; return false; }
     memset(st, 0, sizeof(*st));
     atomic_init(&st->entry_len, 0);
+    atomic_init(&st->first_library_form, UINT32_MAX);
     int error = pthread_mutex_init(&st->write_mutex, NULL);
     if (error) { errno = error; return false; }
     st->instance_id = symbol_table_instance_new();
@@ -335,6 +336,16 @@ static SymbolId symbol_intern_span_hashed_unlocked(SymbolTable *st,
             sym->bytes = copy;
             sym->len = len;
             sym->hash = hash;
+            sym->form = CETTA_LIBRARY_FORM_NONE;
+            if (len >= 9u && len <= 12u && !memcmp(copy, "work:", 5u)) {
+                if (len == 9u && !memcmp(copy + 5, "then", 4)) sym->form = CETTA_WORK_THEN;
+                if (len == 9u && !memcmp(copy + 5, "view", 4)) sym->form = CETTA_WORK_VIEW;
+                if (len == 11u && !memcmp(copy + 5, "select", 6)) sym->form = CETTA_WORK_SELECT;
+                if (len == 12u && !memcmp(copy + 5, "replace", 7)) sym->form = CETTA_WORK_REPLACE;
+                if (sym->form && atomic_load_explicit(&st->first_library_form,
+                                                      memory_order_relaxed) == UINT32_MAX)
+                    atomic_store_explicit(&st->first_library_form, id, memory_order_relaxed);
+            }
             sym->flags = 0;
             sym->builtin_policy = 0;
 

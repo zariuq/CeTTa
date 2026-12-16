@@ -21,9 +21,20 @@ enum {
     CETTA_SYMBOL_FLAG_NOT_TRANSFORM_NAME = 1u << 4,
 };
 
+/* Imported evaluation forms only acquire a coordinate when their
+ * spelling is interned. An unused library must not renumber user terms. */
+typedef enum {
+    CETTA_LIBRARY_FORM_NONE,
+    CETTA_WORK_THEN,
+    CETTA_WORK_VIEW,
+    CETTA_WORK_SELECT,
+    CETTA_WORK_REPLACE,
+} CettaLibraryForm;
+
 typedef struct {
     const char *bytes;
     uint32_t len;
+    CettaLibraryForm form;
     uint64_t hash;
     uint32_t flags;
     /* The builtin policy of the name, resolved on first use: zero until
@@ -58,6 +69,7 @@ typedef struct {
 
     SymbolEntry **entry_chunks;
     _Atomic uint32_t entry_len;
+    _Atomic uint32_t first_library_form;
     pthread_mutex_t write_mutex;
     /* Lazily populated spelling index, protected by write_mutex. Entries are
      * immutable scalar sequences; opaque non-UTF-8 spellings are counted. */
@@ -1004,12 +1016,20 @@ typedef struct {
 extern _Thread_local SymbolTable *g_symbols;
 extern _Thread_local BuiltinSyms g_builtin_syms;
 
-/* Builtin syntax symbols occupy the table's initial contiguous interval.
- * This distinguishes evaluator syntax from later interned constructor/data
- * heads without spelling the builtin set again in each consumer. */
+static inline CettaLibraryForm symbol_library_form(SymbolId id) {
+    const SymbolTable *st = g_symbols;
+    if (!st || id < atomic_load_explicit(&st->first_library_form, memory_order_relaxed) ||
+        id >= atomic_load_explicit(&st->entry_len, memory_order_acquire))
+        return CETTA_LIBRARY_FORM_NONE;
+    return st->entry_chunks[id >> SYMBOL_ENTRY_CHUNK_BITS][id & SYMBOL_ENTRY_CHUNK_MASK].form;
+}
+
+/* Core syntax occupies the initial interval. Imported forms use the
+ * symbol's own immutable classification and the session's import policy. */
 static inline bool symbol_id_is_builtin(SymbolId id) {
-    if (id == SYMBOL_ID_NONE || id > g_builtin_syms.eq_match)
-        return false;
+    if (id == SYMBOL_ID_NONE) return false;
+    if (id > g_builtin_syms.eq_match)
+        return symbol_library_form(id) != CETTA_LIBRARY_FORM_NONE;
     return id <= g_builtin_syms.native_handle ||
            id == g_builtin_syms.empty_form ||
            (id >= g_builtin_syms.work_new &&
