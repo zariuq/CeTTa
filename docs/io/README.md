@@ -72,7 +72,11 @@ reading, a cost unchanged by load or clock frequency, or gives
 `system:notify text` sends one datagram to `$NOTIFY_SOCKET` (systemd's notify
 protocol, for example `READY=1` or `WATCHDOG=1`): `True` when sent, `False`
 when the variable is unset or empty, or `(system:os-error errno message)`. It
-never waits for the service manager.
+never waits for the service manager. The engine reads the variable once at
+startup and removes it from its environment: no program the engine starts
+inherits it, so none can speak for the service (with `NotifyAccess=all`, a
+child such as podman would otherwise name its own process as the service's
+main process).
 
 With `ENABLE_HTTP=1`, native requests run on one curl owner thread per I/O
 runtime. The evaluator can sleep or compute without polling to drive transfers.

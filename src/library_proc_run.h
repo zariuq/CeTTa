@@ -39,7 +39,11 @@ Atom *cetta_proc_env_overrides(Atom *env);
  * or a name given twice. Free the vector with cetta_proc_env_free. */
 char **cetta_proc_env_inherit(Atom *overrides, const char **reason);
 void cetta_proc_env_free(char **env);
-/* One datagram to $NOTIFY_SOCKET: 1 sent, 0 unset or empty, -1 and errno. */
+/* The service manager's socket, taken from $NOTIFY_SOCKET before main runs
+ * and removed from the environment, so children never inherit it. True when
+ * the process was given one. */
+bool cetta_service_notify_open(void);
+/* One datagram to that socket: 1 sent, 0 none given, -1 and errno. */
 int cetta_service_notify(const char *message, size_t length);
 
 #endif

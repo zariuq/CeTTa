@@ -5604,9 +5604,10 @@ static Atom *cetta_library_dispatch_system(CettaLibraryContext *ctx,
             return atom_float(a, ns % 1000000000 == 0 ? (double)(ns / 1000000000)
                                                       : (double)ns / 1e9);
         }
-        /* sd_notify: the text as one datagram to $NOTIFY_SOCKET. True when
-         * sent, False when the variable is unset or empty, or the errno and
-         * message of the refusal. */
+        /* sd_notify: the text as one datagram to the socket the process was
+         * given in $NOTIFY_SOCKET (taken at startup, see library_proc_run.c).
+         * True when sent, False when none was given, or the errno and message
+         * of the refusal. */
         if (!strcmp(operation, "notify") && nargs == 2) {
             const char *message = library_text_arg(args[1]);
             if (!message || !message[0])

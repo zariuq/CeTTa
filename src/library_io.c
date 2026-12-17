@@ -4604,7 +4604,7 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
 #ifndef __EMSCRIPTEN__
     if (!runtime) return io_error(arena, head, args, nargs, "I/O runtime is unavailable");
     uint64_t deadline = io_now_ms() + (uint64_t)timeout, observation = 0;
-    bool observed = progress[0] || getenv("NOTIFY_SOCKET");
+    bool observed = progress[0] || cetta_service_notify_open();
     for (;;) {
         char wake[256];
         while (read(runtime->wakeup[0], wake, sizeof(wake)) > 0) {}

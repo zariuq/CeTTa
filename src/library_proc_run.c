@@ -227,14 +227,33 @@ static Atom *stream_text(Arena *arena, const Stream *s) {
     return value;
 }
 
-/* One datagram to the service manager's $NOTIFY_SOCKET, the systemd notify
- * protocol: a socket path, or @ and an abstract name. 1 when sent, 0 when the
- * variable is unset or empty (no manager listens), -1 with errno otherwise.
- * The socket never blocks: a manager that does not read is EAGAIN, not a
- * stalled caller. */
-int cetta_service_notify(const char *message, size_t length) {
+/* The service manager's notification socket belongs to this process. It is
+ * read once, before main runs, and removed from the environment, so no
+ * program this process starts inherits it, whatever the path that starts it.
+ * A child that speaks the protocol would otherwise speak for the service:
+ * under NotifyAccess=all, podman names its container monitor as the main
+ * process, and the manager stops the service when that monitor exits. */
+static char *service_socket;
+
+__attribute__((constructor))
+static void service_socket_take(void) {
     const char *address = getenv("NOTIFY_SOCKET");
-    if (!address || !address[0]) return 0;
+    if (address && address[0]) service_socket = strdup(address);
+    unsetenv("NOTIFY_SOCKET");
+}
+
+bool cetta_service_notify_open(void) {
+    return service_socket != NULL;
+}
+
+/* One datagram to the service manager's socket, the systemd notify protocol:
+ * a socket path, or @ and an abstract name. 1 when sent, 0 when the process
+ * was given none ($NOTIFY_SOCKET unset or empty at startup: no manager
+ * listens), -1 with errno otherwise. The socket never blocks: a manager that
+ * does not read is EAGAIN, not a stalled caller. */
+int cetta_service_notify(const char *message, size_t length) {
+    const char *address = service_socket;
+    if (!address) return 0;
     struct sockaddr_un peer = {.sun_family = AF_UNIX};
     size_t size = strlen(address);
     if (size >= sizeof(peer.sun_path)) { errno = ENAMETOOLONG; return -1; }
@@ -688,7 +707,7 @@ static Atom *proc_run(Arena *arena, Atom **args, uint32_t nargs) {
     close(report[1]); report[1] = -1;
     uint64_t deadline = timeout ? now_ms() + (uint64_t)timeout : UINT64_MAX;
     uint64_t observation = 0, sequence = 0;
-    bool observed = progress[0] || getenv("NOTIFY_SOCKET");
+    bool observed = progress[0] || cetta_service_notify_open();
 
     /* The report pipe closes at exec; a report instead says where the child
      * stopped. */

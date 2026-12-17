@@ -35,7 +35,9 @@
 ; $NOTIFY_SOCKET (a socket path, or @ and an abstract name). True when sent;
 ; False when the variable is unset or empty, where no manager listens; or
 ; (system:os-error errno message) when the send is refused. It never waits
-; for the manager.
+; for the manager. The engine reads the variable once at startup and removes
+; it from its environment, so no program it starts inherits it, and reading
+; it with system:getenv-or-default gives the default.
 (= (system:notify $text)
    (function (chain (eval (__cetta_lib_system_host notify $text)) $result
      (return $result)){$result}))

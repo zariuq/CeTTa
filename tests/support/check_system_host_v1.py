@@ -16,7 +16,10 @@ is sent. A missing socket, a path that is not a socket and an address too
 long for a socket give (system:os-error errno message) with Python's errno
 and strerror. A manager that never reads must not stall the caller: sending
 past its queue gives EAGAIN, promptly. A text that is empty or not text is
-refused as an argument error."""
+refused as an argument error. The socket is the engine's own: a program it
+starts does not inherit $NOTIFY_SOCKET, the program's environment no longer
+has it, and the engine still notifies through it, also renewing the watchdog
+while it waits for a child or for I/O."""
 import errno
 import os
 import socket
@@ -124,6 +127,53 @@ def check(binary, lane, work, failures):
         if data != b"WATCHDOG=1":
             failures.append((label, "abstract datagram", data, b"WATCHDOG=1"))
 
+    path = os.path.join(work, f"{label}-private.sock")
+    seen = os.path.join(work, f"{label}-child.txt")
+    probe = os.path.join(work, "probe.sh")
+    with open(probe, "w", encoding="utf-8") as file:
+        file.write('printf %s "${NOTIFY_SOCKET-unset}" > "$1"\n')
+    proc = "(library proc)" if dialect == "petta" else "proc"
+    with receiver(path) as sock:
+        got, _ = answers(binary, lane, [f"(import! &self {proc})",
+                                        f'(proc:run ("sh" "{probe}" "{seen}") "." inherit 10000 0)',
+                                        '(system:getenv-or-default "NOTIFY_SOCKET" "unset")',
+                                        '(system:notify "READY=1")'], {"NOTIFY_SOCKET": path})
+        datagrams = []
+        sock.settimeout(1)
+        try:
+            while True:
+                datagrams.append(sock.recv(4096))
+        except socket.timeout:
+            pass
+    os.unlink(path)
+    child = open(seen, encoding="utf-8").read() if os.path.exists(seen) else None
+    if child != "unset":
+        failures.append((label, "a child inherits the socket", child, "unset"))
+    if got[-2:-1] not in (['"unset"'], ["unset"]):
+        failures.append((label, "the program's environment keeps the socket", got[-2:-1], '"unset"'))
+    if got[-1:] != ["true"] or datagrams[-1:] != [b"READY=1"] or b"WATCHDOG=1" not in datagrams[:-1]:
+        failures.append((label, "the engine notifies and renews while it waits",
+                         (got[-1:], datagrams), (["true"], "WATCHDOG=1 during the wait, then READY=1")))
+
+    if dialect == "petta":
+        path = os.path.join(work, "petta-io.sock")
+        log = os.path.join(work, "petta-io.log")
+        wait = ('(case (io:submit (proc:request ("sleep" "0.2") "." inherit 5000 "' + log + '" "' + log + '")) '
+                '(((io:pending $id) (io:wait $id 5000)) ($other $other)))')
+        with receiver(path) as sock:
+            got, _ = answers(binary, lane, ["(import! &self (library io))", "(import! &self (library proc))", wait],
+                             {"NOTIFY_SOCKET": path})
+            datagrams = []
+            sock.settimeout(1)
+            try:
+                while True:
+                    datagrams.append(sock.recv(4096))
+            except socket.timeout:
+                pass
+        os.unlink(path)
+        if b"WATCHDOG=1" not in datagrams:
+            failures.append((label, "the engine renews while it waits for I/O", (got[-1:], datagrams), "WATCHDOG=1"))
+
     missing = os.path.join(work, "missing", "notify.sock")
     expect("missing socket", ['(system:notify "READY=1")'], {"NOTIFY_SOCKET": missing},
            [os_error(errno.ENOENT)])
@@ -153,7 +203,7 @@ def check(binary, lane, work, failures):
         got, _ = answers(binary, lane, [f"(system:notify {argument})"], {})
         if len(got) != 1 or "expected a nonempty notification text" not in got[0]:
             failures.append((label, what, got, "an argument error"))
-    return 14
+    return 18 if dialect == "petta" else 17
 
 
 def check_he_arguments(binary, work, failures):
