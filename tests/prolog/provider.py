@@ -1,0 +1,134 @@
+"""Check PeTTa's predicate boundary against the existing ordered answers."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+BIN = Path(sys.argv[1]).resolve()
+
+
+def check(source, expected, machine, heap, quiet=False):
+    env = dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine,
+               CETTA_PETTA_NATIVE_PRIORITY_HEAP=heap)
+    flags = ["--no-results"] if quiet else []
+    run = subprocess.run([BIN, "--lang", "petta", "--profile", "extended", *flags, source],
+                         cwd=ROOT, env=env, text=True, capture_output=True, timeout=30)
+    assert (run.returncode, run.stdout, run.stderr) == (0, expected, ""), (
+        source, machine, heap, run.returncode, run.stdout, run.stderr, expected)
+
+
+for setting in "01":
+    check(ROOT / "tests/petta/working_dir_source.metta",
+          "true\n" + str(ROOT / "tests/petta") + "\n", setting, "1")
+    for name in ("foreign_predicate_bridge", "libpl_boundary_substitution", "libpl_call_plan",
+                 "priority_heap_native", "priority_heap_payload", "libpl_clause_ref_lifetime",
+                 "libpl_partial_list_round_trip", "libpl_unicode", "libpl_nested_string_replace"):
+        path = ROOT / "tests" / "petta" / name
+        is_heap = name.startswith("priority_heap")
+        for heap in "01" if is_heap else "1":
+            check(path.with_suffix(".metta"), path.with_suffix(".expected").read_text(),
+                  setting, heap, is_heap)
+
+# No consult or import has initialized a predicate database on this path.
+with tempfile.TemporaryDirectory() as work:
+    source = Path(work) / "first.metta"
+    source.write_text("""!(println! (collapse (progn (callPredicate (Predicate (quote (between 1 3 $x)))) $x)))
+!(println! (collapse (progn (callPredicate (Predicate (quote (member $x (a b b))))) $x)))
+!(println! (collapse (progn (callPredicate (Predicate (quote (member a ())))) ok)))
+""")
+    for setting in "01":
+        check(source, "(1 2 3)\n(a b b)\n()\n", setting, "1", True)
+
+# The input variable remains shared with a field returned through a call
+# to a user-defined rule. Changing the order of its outputs is observable.
+with tempfile.TemporaryDirectory() as work:
+    rule = Path(work) / "agenda.pl"
+    rule.write_text(":- use_module(library(heaps)).\n"
+                    "peek_entry(H,[V,K]) :- min_of_heap(H,K,V).\n"
+                    "take_entry(H,[V,K]) :- get_from_heap(H,K,V,_).\n"
+                    "route(a,b). route(a,b). route(a,c).\n"
+                    'stored("hé🙂"). stored(\'hé🙂\').\n'
+                    "via_db(X,O) :- assertz(db_text(X)),retract(db_text(O)).\n"
+                    "via_cycle(X,O) :- A=loop(X,A),copy_term(A,B), B=loop(O,B).\n"
+                    "via_exception(X,O) :- catch(throw(key(X)),key(O),true).\n")
+    source = Path(work) / "agenda.metta"
+    source.write_text(f"""!(import! &self (library lib_import))
+!(import_prolog_functions_from_file "{rule.as_posix()}" (peek_entry take_entry route stored via_db via_cycle via_exception))
+!(import_prolog_function (superpose (empty_heap add_to_heap)))
+!(println! (collapse (peek_entry (empty_heap))))
+!(println! (let $h (add_to_heap (add_to_heap (empty_heap) 2 a) 1 b)
+                ((peek_entry $h) (take_entry $h) (peek_entry $h))))
+!(println! (collapse (route a)))
+!(println! (collapse (route z)))
+!(println! (collapse (stored)))
+!(println! (via_db "hé🙂"))
+!(println! (via_exception "hé🙂"))
+!(println! (via_cycle "hé🙂"))
+!(println! (let* (($h (add_to_heap (empty_heap) 7 (item $x)))
+                  ($out (take_entry $h)) ($x bound)) $out))
+""")
+    for setting in "01":
+        check(source, '()\n((b 1) (b 1) (b 1))\n(b b c)\n()\n("hé🙂" hé🙂)\n' + '"hé🙂"\n' * 3 +
+              '((item bound) 7)\n', setting, "1", True)
+
+# Consult a library descriptor through a quoted predicate. It has not
+# passed through ordinary argument evaluation at the call site.
+with tempfile.TemporaryDirectory() as work:
+    source = Path(work) / "descriptor.metta"
+    source.write_text("""!(import! &self (library lib_zar))
+!(println! (consult_file (library lib_datetime.pl)))
+!(import_prolog_function day_of_week)
+!(println! (day_of_week 1766188800))
+""")
+    for setting in "01":
+        check(source, "true\nSaturday\n", setting, "1", True)
+
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    rule = root / "host.pl"
+    rule.write_text(r"""
+:- use_module(library(filesex)).
+:- use_module(library(process)).
+:- use_module(library(random)).
+time_parts(Stamp,[Y,M,D,H,I,S,Z,T,F]) :-
+    stamp_date_time(Stamp,date(Y,M,D,H,I,S,Z,T,F),'UTC').
+render(Stamp,Time) :-
+    stamp_date_time(Stamp,Date,'UTC'),
+    format_time(atom(Time),'%F %T.%3f %z %Z',Date).
+time_ok(ok) :- get_time(T),float(T),T>0.
+make_dirs(Dir,ok) :- make_directory_path(Dir),make_directory_path(Dir).
+host_ok(X) :- process_id(P), P>0, random_between(7,7,X).
+read_utf8(File,Text) :- read_file_to_string(File,Text,[]).
+file_error(File,missing) :-
+    catch((read_file_to_string(File,_,[]), fail),error(existence_error(source_sink,_),_),true).
+join_lists(A,B,R) :- append(A,B,L),intersection(L,B,R).
+check_all(L,yes) :- forall(member(X,L),number(X)).
+""".lstrip())
+    data = root / "data.txt"
+    data.write_bytes("é🙂\n終".encode())
+    target = root / "new" / "directory"
+    source = root / "host.metta"
+    source.write_text(f"""!(import! &self (library lib_import))
+!(import_prolog_functions_from_file "{rule.as_posix()}"
+    (time_parts render time_ok make_dirs host_ok read_utf8 file_error join_lists check_all))
+!(println! (time_parts -0.25))
+!(println! (render 1735689600.125))
+!(println! (time_ok))
+!(println! (make_dirs "{target.as_posix()}"))
+!(println! (host_ok))
+!(println! (read_utf8 "{data.as_posix()}"))
+!(println! (file_error "{data.as_posix()}.missing"))
+!(println! (join_lists (a a b) (b a)))
+!(println! (collapse (check_all (1 2 3))))
+!(println! (collapse (check_all (1 nope 3))))
+""")
+    for setting in "01":
+        check(source, "(1969 12 31 23 59 59.75 0 UTC -)\n"
+              "2025-01-01 00:00:00.125 +0000 UTC\nok\nok\n7\n\"é🙂\n終\"\n"
+              "missing\n(a a b b a)\n(yes)\n()\n", setting, "1", True)
+        assert target.is_dir()
+
+print("PASS: PeTTa imports, aliases, strings, clause references, priority queues and host operations")

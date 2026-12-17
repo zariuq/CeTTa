@@ -265,6 +265,43 @@ static void test_arena_retained_owners(void) {
           "arena teardown releases every remaining syntax owner exactly once");
 }
 
+/* Make both the traversal stack and the set of visited variables
+ * outgrow their inline arrays. A declined growth cannot admit a cycle
+ * or leave a tentative write in the builder. */
+static void test_wide_occurs_refusals(Arena *arena) {
+    Atom *items[160];
+    for (unsigned i = 0u; i < 160u; ++i)
+        items[i] = atom_var_with_id(arena, "slot", fresh_var_id());
+    Atom *term = atom_expr(arena, items, 160u);
+    BindingsBuilder builder;
+    if (!bindings_builder_init(&builder, NULL)) {
+        CHECK(false, "wide occurs fixture initializes");
+        return;
+    }
+    uint32_t mark = bindings_builder_save(&builder);
+    unsigned refusals = 0u;
+    bool clean = true;
+    for (size_t budget = 0u; budget < 64u; ++budget) {
+        g_test_recover_calls = 0u;
+        g_test_malloc_budget = budget;
+        g_test_recover_enabled = true;
+        bool accepted = bindings_builder_add_var_fresh(&builder, items[159], term);
+        g_test_malloc_budget = SIZE_MAX;
+        g_test_recover_enabled = false;
+        if (accepted || bindings_builder_save(&builder) != mark ||
+            bindings_lookup_value_id(&builder.current, items[159]->var_id).skeleton) {
+            clean = false;
+            break;
+        }
+        if (!g_test_recover_calls) break;
+        ++refusals;
+    }
+    CHECK(clean && refusals >= 2u, "wide occurs checks survive storage refusal");
+    CHECK(bindings_builder_add_var_fresh(&builder, items[159], atom_int(arena, 7)),
+          "builder accepts an acyclic write after refused growth");
+    bindings_builder_free(&builder);
+}
+
 static void test_sparse_frame_write_context_growth(Arena *arena) {
     CETTA_FRAME_IDENTITY_SCOPE(identities);
     CettaFrameIdentity epoch = cetta_frame_identity_scope_fresh(&identities);
@@ -4616,6 +4653,7 @@ int main(void) {
     test_dense_term_instantiation(&arena);
     test_arena_retained_owners();
     test_saved_binding_value_lifetime();
+    test_wide_occurs_refusals(&arena);
     test_sparse_frame_write_context_growth(&arena);
     test_resolved_frame_write_boundaries(&arena);
 

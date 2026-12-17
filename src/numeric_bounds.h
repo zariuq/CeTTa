@@ -36,6 +36,27 @@ static inline bool cetta_numeric_current_rounding_admitted(bool narrow) {
     return fesetenv(&saved) == 0 && admitted;
 }
 
+/* Compare a machine integer with a finite double. Up to 2^53 the
+ * integer converts exactly. For larger magnitudes compare against
+ * the whole and fractional parts separately, after checking range. */
+static inline int cetta_numeric_compare_int_with_double(int64_t value, double floating) {
+    const int64_t exact_limit = INT64_C(1) << 53;
+    if (value >= -exact_limit && value <= exact_limit) {
+        double exact = (double)value;
+        return exact < floating ? -1 : exact > floating ? 1 : 0;
+    }
+    if (floating >= 9223372036854775808.0)
+        return -1;
+    if (floating < -9223372036854775808.0)
+        return 1;
+    double whole = trunc(floating);
+    int64_t whole_value = (int64_t)whole;
+    if (value != whole_value)
+        return value < whole_value ? -1 : 1;
+    double fraction = floating - whole;
+    return fraction > 0.0 ? -1 : fraction < 0.0 ? 1 : 0;
+}
+
 /* Adjacent outward steps of finite computed results. Nonfinite values pass
  * through for the caller's range refusal. This is not a public nextafter API. */
 static inline double cetta_numeric_up(double value) {

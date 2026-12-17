@@ -1062,6 +1062,7 @@ SymbolId symbol_intern_span_hashed(SymbolTable *st, const uint8_t *bytes,
                                    uint32_t len, uint64_t hash);
 /* Return NONE with errno describing allocation/identity refusal. */
 SymbolId symbol_try_intern_span_hashed(SymbolTable *st, const uint8_t *, uint32_t, uint64_t);
+SymbolId symbol_try_intern_bytes(SymbolTable *st, const uint8_t *bytes, size_t length);
 SymbolId symbol_try_intern_cstr(SymbolTable *st, const char *text);
 SymbolId symbol_intern_cstr(SymbolTable *st, const char *text);
 /* The symbol already interned for text, or SYMBOL_ID_NONE.  Never interns. */

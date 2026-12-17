@@ -23,6 +23,10 @@ typedef struct {
  * outside that fragment declines to the imported predicate. */
 PettaPriorityHeapStatus petta_priority_heap_call(
     Arena *arena, Atom *resolved_call, PettaPriorityHeapAnswer *answer);
+/* The predicate interface orders finite Prolog keys, including free
+ * variables. MeTTa heap operations retain the ground-key restriction. */
+PettaPriorityHeapStatus petta_priority_heap_relation(
+    Arena *arena, Atom *resolved_call, PettaPriorityHeapAnswer *answer);
 /* Validate untrusted finite data at an import/resumption boundary. Normal
  * operations preserve the invariant of a heap returned by this library. */
 PettaPriorityHeapStatus petta_priority_heap_validate(Atom *heap,

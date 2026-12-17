@@ -2611,13 +2611,17 @@ bool eval_current_profile_enables_dependent_telescope(void) {
     return g_active_dependent_telescope;
 }
 
+static bool imported_builtin_allowed(const char *name) {
+    return g_library_context && cetta_native_module_builtin_enabled &&
+           cetta_native_module_builtin_enabled(g_library_context,
+               g_library_context->active_mask, name);
+}
+
 bool eval_current_builtin_allowed(const char *name) {
     const CettaEvalSession *session = active_eval_session();
     return cetta_language_allows_builtin(session->language_id,
                                          session->profile, name) ||
-        (g_library_context && cetta_native_module_builtin_enabled &&
-         cetta_native_module_builtin_enabled(g_library_context,
-             g_library_context->active_mask, name));
+           imported_builtin_allowed(name);
 }
 
 bool eval_current_python_object_head(SymbolId head) {
@@ -8152,9 +8156,7 @@ bool eval_current_builtin_symbol_allowed(SymbolId head) {
     if (session->language_id != CETTA_LANGUAGE_PETTA ||
         active_builtin_symbol_allowed(head))
         return true;
-    return g_library_context && cetta_native_module_builtin_enabled &&
-        cetta_native_module_builtin_enabled(g_library_context,
-            g_library_context->active_mask, symbol_bytes(g_symbols, head));
+    return imported_builtin_allowed(symbol_bytes(g_symbols, head));
 }
 
 uint64_t eval_current_module_mask(void) {
@@ -49045,9 +49047,10 @@ static bool petta_eval_machine_builtin_allowed(
         if (entry->valid && entry->head == head)
             return entry->allowed;
     }
-    const char *name = head == SYMBOL_ID_NONE
-        ? NULL : symbol_bytes(g_symbols, head);
-    bool allowed = (!name || active_builtin_allowed(name)) ||
+    /* The symbol records its immutable policy position. Admission still
+     * reads this session's profile and the current set of module grants. */
+    bool allowed = active_builtin_symbol_allowed(head) ||
+        imported_builtin_allowed(symbol_bytes(g_symbols, head)) ||
         eval_transform_symbol(head);
     if (entry) {
         *entry = (PettaBuiltinAdmissionCacheEntry){

@@ -1633,6 +1633,8 @@ static bool bindings_value_collect_frame_ids(
                 if (next <= id_cap || next > SIZE_MAX / sizeof(*ids))
                     goto fail;
                 VarId *grown = cetta_malloc(next * sizeof(*grown));
+                if (!grown)
+                    goto fail;
                 memcpy(grown, ids, id_len * sizeof(*grown));
                 if (ids != inline_ids)
                     free(ids);
@@ -1650,6 +1652,8 @@ static bool bindings_value_collect_frame_ids(
                 if (capacity > SIZE_MAX / sizeof(*known_set))
                     goto fail;
                 VarId *grown = cetta_malloc(capacity * sizeof(*grown));
+                if (!grown)
+                    goto fail;
                 for (size_t slot = 0u; slot < capacity; slot++)
                     grown[slot] = VAR_ID_NONE;
                 size_t mask = capacity - 1u;
@@ -1685,6 +1689,8 @@ static bool bindings_value_collect_frame_ids(
             if (next > SIZE_MAX / sizeof(*items))
                 goto fail;
             Atom **grown = cetta_malloc(next * sizeof(*grown));
+            if (!grown)
+                goto fail;
             memcpy(grown, items, item_len * sizeof(*grown));
             if (items != inline_items)
                 free(items);
@@ -9122,6 +9128,8 @@ static bool var_id_set_rehash(
     if (slot_cap > SIZE_MAX / sizeof(*set->slots))
         return false;
     VarId *slots = cetta_malloc(slot_cap * sizeof(*slots));
+    if (!slots)
+        return false;
     memset(slots, 0, slot_cap * sizeof(*slots));
     for (uint32_t index = 0u; index < set->len; index++) {
         if (!var_id_set_hash_insert(
@@ -9177,16 +9185,14 @@ static bool var_id_set_add(VarIdSet *set, VarId id) {
         if (next_cap < set->cap ||
             (size_t)next_cap > SIZE_MAX / sizeof(*set->items))
             return false;
-        if (set->items == set->inline_items) {
-            VarId *items = cetta_malloc(
-                sizeof(*items) * (size_t)next_cap);
-            memcpy(items, set->inline_items,
-                   sizeof(*items) * (size_t)set->len);
-            set->items = items;
-        } else {
-            set->items = cetta_realloc(
-                set->items, sizeof(*set->items) * (size_t)next_cap);
-        }
+        size_t bytes = sizeof(*set->items) * (size_t)next_cap;
+        bool local = set->items == set->inline_items;
+        VarId *items = local ? cetta_malloc(bytes) : cetta_realloc(set->items, bytes);
+        if (!items)
+            return false;
+        if (local)
+            memcpy(items, set->inline_items, sizeof(*items) * (size_t)set->len);
+        set->items = items;
         set->cap = next_cap;
     }
     set->items[set->len++] = id;
@@ -9233,16 +9239,14 @@ static bool rename_walk_stack_push(RenameWalkStack *stack,
             stack->cap * 2u > SIZE_MAX / sizeof(*stack->tasks))
             return false;
         size_t next_cap = stack->cap * 2u;
-        if (stack->tasks == stack->inline_tasks) {
-            RenameWalkTask *next = cetta_malloc(
-                sizeof(*next) * next_cap);
-            memcpy(next, stack->inline_tasks,
-                   sizeof(*next) * stack->len);
-            stack->tasks = next;
-        } else {
-            stack->tasks = cetta_realloc(
-                stack->tasks, sizeof(*stack->tasks) * next_cap);
-        }
+        size_t bytes = sizeof(*stack->tasks) * next_cap;
+        bool local = stack->tasks == stack->inline_tasks;
+        RenameWalkTask *next = local ? cetta_malloc(bytes) : cetta_realloc(stack->tasks, bytes);
+        if (!next)
+            return false;
+        if (local)
+            memcpy(next, stack->inline_tasks, sizeof(*next) * stack->len);
+        stack->tasks = next;
         stack->cap = next_cap;
     }
     stack->tasks[stack->len++] = task;
@@ -12639,6 +12643,8 @@ static bool bindings_loop_push(BindingsLoopStack *stack,
             return false;
         BindingsLoopFrame *next = cetta_malloc(
             sizeof(*stack->items) * next_cap);
+        if (!next)
+            return false;
         memcpy(next, stack->items, sizeof(*stack->items) * stack->len);
         if (stack->items != stack->inline_items) free(stack->items);
         stack->items = next;
@@ -12702,6 +12708,8 @@ bool bindings_has_loop(const Bindings *b) {
     Binding *logical = logical_count <= BINDINGS_TEMP_STACK_CAP
         ? logical_stack
         : cetta_malloc(logical_count * sizeof(*logical));
+    if (!logical)
+        return true;
     BindingsLogicalArray logical_array = {
         .items = logical,
         .len = 0u,
@@ -12718,6 +12726,11 @@ bool bindings_has_loop(const Bindings *b) {
     uint8_t *state = logical_count <= BINDINGS_SEEN_STACK_CAP
         ? state_stack
         : cetta_malloc(sizeof(uint8_t) * logical_count);
+    if (!state) {
+        if (logical != logical_stack)
+            free(logical);
+        return true;
+    }
     memset(state, 0, sizeof(uint8_t) * logical_count);
     BindingsLoopStack stack;
     stack.items = stack.inline_items;

@@ -302,6 +302,87 @@ static void test_structural_variable_name_store_contract(void) {
     arena_free(&persistent);
 }
 
+/* Grow the decoded pointer index across several load thresholds.
+ * Each published pointer must still name its original id after a
+ * resize and after either change of storage width. */
+/* More independent owners than bits in the arena summary. Equal
+ * syntax in scratch acquires no stored identity through a collision. */
+static void test_fallback_pointer_identity(void) {
+    enum { COUNT = 80 };
+    Arena persistent, scratch;
+    TermUniverse universe;
+    arena_init(&persistent);
+    arena_init(&scratch);
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &persistent);
+    Atom *box = atom_expr2(&scratch, atom_symbol(&scratch, "box"),
+                           atom_space(&scratch, &universe));
+    AtomId ids[COUNT];
+    Atom *roots[COUNT];
+    for (unsigned i = 0u; i < COUNT; i++) {
+        ids[i] = term_universe_store_atom_id(&universe, NULL, box);
+        assert(ids[i] != CETTA_ATOM_ID_NONE);
+        roots[i] = term_universe_decoded_atom_at(&universe, ids[i]);
+        assert(roots[i] && roots[i] != box);
+        assert(i == 0u || ids[i] != ids[i - 1u]);
+    }
+    for (unsigned pass = 0u; pass < 2u; pass++) {
+        if (pass)
+            assert(term_universe_migrate_store_format(
+                &universe, TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1));
+        assert(term_universe_lookup_atom_id(&universe, box) == CETTA_ATOM_ID_NONE);
+        for (unsigned i = 0u; i < COUNT; i++) {
+            assert(term_universe_lookup_atom_id(&universe, roots[i]) == ids[i]);
+            assert(term_universe_store_atom_id(&universe, NULL, roots[i]) == ids[i]);
+        }
+    }
+    term_universe_free(&universe);
+    arena_free(&scratch);
+    arena_free(&persistent);
+}
+
+static void test_decoded_pointer_growth(void) {
+    enum { COUNT = 3072 };
+    Arena arena;
+    TermUniverse universe;
+    arena_init(&arena);
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &arena);
+    AtomId ids[COUNT];
+    Atom *decoded[COUNT];
+    size_t mask = 0u;
+    unsigned grows = 0u;
+    for (unsigned i = 0u; i < COUNT; i++) {
+        ids[i] = tu_intern_int(&universe, 1000000 + (int64_t)i);
+        assert(ids[i] != CETTA_ATOM_ID_NONE);
+        decoded[i] = term_universe_get_atom(&universe, ids[i]);
+        assert(decoded[i] && universe.ptr_used == i + 1u);
+        if (universe.ptr_mask != mask) {
+            assert(universe.ptr_mask > mask);
+            mask = universe.ptr_mask;
+            grows++;
+            for (unsigned j = 0u; j <= i; j++)
+                assert(term_universe_lookup_atom_id(&universe, decoded[j]) == ids[j]);
+        }
+    }
+    assert(grows > 1u);
+    for (unsigned pass = 0u; pass < 3u; pass++) {
+        if (pass)
+            assert(term_universe_migrate_store_format(&universe, pass == 1u
+                ? TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1 : TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1));
+        for (unsigned i = COUNT; i > 0u; i--) {
+            unsigned j = i - 1u;
+            assert(term_universe_get_atom(&universe, ids[j]) == decoded[j]);
+            assert(term_universe_lookup_atom_id(&universe, decoded[j]) == ids[j]);
+        }
+        Atom *missing = atom_int(&arena, -1000000);
+        assert(term_universe_lookup_atom_id(&universe, missing) == CETTA_ATOM_ID_NONE);
+        assert(universe.ptr_used == COUNT);
+    }
+    term_universe_free(&universe);
+    arena_free(&arena);
+}
+
 static void test_store_format_migration_contract(void) {
     Arena persistent;
     Arena scratch;
@@ -2008,6 +2089,63 @@ static void test_batched_expression_identity(void) {
     }
 }
 
+/* A reader may publish a new record before deciding to keep a symbol.
+ * The copy must observe later children and the original symbol even if
+ * the complete record pool has moved. */
+typedef struct {
+    TermUniverse *universe;
+    SymbolId name;
+    unsigned reads;
+} GrowingReader;
+
+static Atom *grow_during_symbol_read(void *context, SymbolId id) {
+    GrowingReader *reader = context;
+    assert(id == reader->name);
+    reader->reads++;
+    TermUniverse *u = reader->universe;
+    size_t before = u->blob_cap;
+    char *bytes = malloc(before);
+    assert(before && bytes);
+    memset(bytes, 'w', before);
+    AtomId published = tu_intern_string_n(u, bytes, before);
+    free(bytes);
+    assert(published != CETTA_ATOM_ID_NONE && u->blob_cap > before);
+    return NULL;
+}
+
+static void test_copy_across_record_growth(void) {
+    for (unsigned wide = 0u; wide < 2u; ++wide) {
+        Arena output, persistent;
+        TermUniverse u;
+        arena_init_detached(&output);
+        arena_init_detached(&persistent);
+        term_universe_init(&u);
+        term_universe_set_persistent_arena(&u, &persistent);
+        if (wide)
+            assert(term_universe_migrate_store_format(
+                &u, TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1));
+        GrowingReader reader = {&u, symbol_intern_cstr(g_symbols, "grow-on-read"), 0u};
+        AtomId word = tu_intern_symbol(&u, reader.name);
+        AtomId children[] = {word, tu_intern_int(&u, INT64_MIN), tu_intern_float(&u, -0.5),
+                             tu_intern_bool(&u, true), tu_intern_bool(&u, false), word};
+        AtomId id = tu_expr_from_ids(&u, children, 6u);
+        assert(id != CETTA_ATOM_ID_NONE);
+        Atom *copy = term_universe_copy_atom_read_symbols(
+            &u, &output, id, grow_during_symbol_read, &reader);
+        assert(reader.reads == 1u && copy && copy->kind == ATOM_EXPR &&
+               copy->expr.len == 6u);
+        Atom **items = copy->expr.elems;
+        assert(items[0] == items[5] && atom_is_symbol_id(items[0], reader.name));
+        assert(atom_eq(items[1], atom_int(&output, INT64_MIN)));
+        assert(atom_eq(items[2], atom_float(&output, -0.5)));
+        assert(atom_eq(items[3], atom_bool(&output, true)));
+        assert(atom_eq(items[4], atom_bool(&output, false)));
+        term_universe_free(&u);
+        arena_free(&output);
+        arena_free(&persistent);
+    }
+}
+
 static Atom *read_test_symbol(void *context, SymbolId symbol) {
     return registry_lookup_id(context, symbol);
 }
@@ -2516,6 +2654,8 @@ int main(void) {
     test_readonly_lookup_coordinates();
     test_root_token_generation_contract();
     test_structural_variable_name_store_contract();
+    test_decoded_pointer_growth();
+    test_fallback_pointer_identity();
     test_store_format_migration_contract();
     test_compact_ceiling_migrate_then_continue_witness();
     test_compact_ceiling_migrate_on_expr_insert_witness();
@@ -2533,6 +2673,7 @@ int main(void) {
     test_shallow_ground_admit_shares_structure_keeps_occurrences();
     test_intrinsic_variable_support_contract();
     test_copy_reads_symbols_once_with_owned_values();
+    test_copy_across_record_growth();
     test_alpha_key_id_law();
     test_view_origin_law();
     arena_init(&persistent);

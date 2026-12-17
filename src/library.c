@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "library.h"
 #include "term_domain.h"
+#include "native/prolog/library.h"
 
 #include "eval.h"
 #include "mm2_lower.h"
@@ -665,8 +666,13 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
             : NULL;
     if (language_id == CETTA_LANGUAGE_PETTA && !ctx->petta_token_space_clause_registry)
         return false;
-    ctx->lib_prolog = cetta_lib_prolog_runtime_new();
-    if (!ctx->lib_prolog) return false;
+    /* Without a foreign interface this capability belongs only to PeTTa
+     * predicate imports. Explicit native databases have their own owners. */
+    ctx->lib_prolog = NULL;
+    if (language_id == CETTA_LANGUAGE_PETTA || CETTA_BUILD_WITH_LIB_PROLOG) {
+        ctx->lib_prolog = cetta_lib_prolog_runtime_new();
+        if (!ctx->lib_prolog) return false;
+    }
     if (ctx->lib_prolog && ctx->working_dir[0] != '\0') {
         if (!cetta_lib_prolog_runtime_set_working_dir(ctx->lib_prolog, ctx->working_dir))
             return false;
@@ -12291,8 +12297,6 @@ bool cetta_library_petta_git_import(CettaLibraryContext *ctx,
                 eval_arena, "git-import! base path unavailable");
             return false;
         }
-        printf("What %s\n", base_directory);
-        fflush(stdout);
         if (!ensure_directory_path(base_candidate)) {
             *error_out = atom_symbol(
                 eval_arena, "git-import! cannot create base directory");
@@ -13800,8 +13804,12 @@ static Atom *cetta_library_dispatch_native_value(
         if (result) return result;
     }
     if (ctx->active_mask & CETTA_LIBRARY_LIB_PROLOG) {
-        Atom *result = cetta_library_dispatch_lib_prolog(
-            ctx, a, head, args, nargs);
+        Atom *result = cetta_prolog_library_call(ctx, a, head, args, nargs);
+        if (result) {
+            *result_form = CETTA_CALL_RESULT_COMPLETED_VALUE;
+            return result;
+        }
+        result = cetta_library_dispatch_lib_prolog(ctx, a, head, args, nargs);
         if (result) return result;
     }
     if (ctx->active_mask & CETTA_LIBRARY_LTS) {
