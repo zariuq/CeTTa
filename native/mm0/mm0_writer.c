@@ -35,15 +35,34 @@ static bool append(MmbWriter *w, CettaByteBuffer *b, const void *data, size_t si
     return !size || cetta_byte_buffer_append(b, data, size) || space(w);
 }
 
+static bool write_bytes(MmbWriter *w, FILE *out, const void *data, size_t n) {
+    return !n || fwrite(data, 1, n, out) == n || mmb_error(w, MM0_FAULT, "cannot write proof document");
+}
+
+static bool copy_packets(MmbWriter *w, FILE *in, FILE *out) {
+    if (fseek(in, 0, SEEK_SET)) return mmb_error(w, MM0_FAULT, "cannot rewind proof packets");
+    uint8_t buf[BUFSIZ];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, in)))
+        if (!write_bytes(w, out, buf, n)) return false;
+    return !ferror(in) || mmb_error(w, MM0_FAULT, "cannot read proof packets");
+}
+
+static bool flush_text(MmbWriter *w) {
+    if (!write_bytes(w, w->statements, w->text.bytes, w->text.len)) return false;
+    w->text.len = 0;
+    return true;
+}
+
 static bool text(MmbWriter *w, const char *s) {
-    return append(w, &w->spec, s, strlen(s));
+    return append(w, &w->text, s, strlen(s)) && (w->text.len < BUFSIZ || flush_text(w));
 }
 
 static bool lookup(const Mm0NameMap *map, const char *name, uint32_t *id) {
     return mm0_names_get(map, name, strlen(name), id);
 }
 
-bool mmb_reserved(const MmbWriter *w, const char *name) {
+static bool mmb_reserved(const MmbWriter *w, const char *name) {
     uint32_t id;
     return lookup(&w->base->term_names, name, &id) || lookup(&w->base->thm_names, name, &id) ||
            lookup(&w->base->sort_names, name, &id);
@@ -54,23 +73,27 @@ bool mmb_writer_open(MmbWriter *w, const uint8_t *binary, size_t size,
     *w = (MmbWriter){.binary = binary, .binary_size = size, .base = mm0_theory_new()};
     mm0_arena_init(&w->names);
     if (!w->base) return space(w);
-    if (mm0_load_mmb_with(NULL, w->base, binary, size, (const char *)spec, spec_size,
-                          NULL, &w->error) != MM0_OK) return false;
+    Mm0Source input = {.bytes=binary, .size=size}, source = {.bytes=spec, .size=spec_size};
+    if (mm0_load_mmb_with((Mm0Verification){0}, w->base, input, source, NULL, &w->error) != MM0_OK)
+        return false;
     /* The library has no index or padding after the five-byte terminator. */
     if (size < 45 || mm0_le64(binary + 32) || memcmp(binary + size - 5, "\0\0\0\0", 5))
         return mmb_error(w, MM0_MALFORMED, "indexed base library");
-    return text(w, preface) && append(w, &w->spec, spec, spec_size) && text(w, "\n");
+    if (!(w->statements = tmpfile()))
+        return mmb_error(w, MM0_FAULT, "cannot open specification stream");
+    return write_bytes(w, w->statements, preface, strlen(preface)) &&
+           write_bytes(w, w->statements, spec, spec_size) && text(w, "\n") && flush_text(w);
 }
 
 void mmb_writer_close(MmbWriter *w) {
     mm0_theory_free(w->base);
     mm0_arena_free(&w->names);
     mm0_names_free(&w->labels);
-    cetta_byte_buffer_free(&w->spec);
+    cetta_byte_buffer_free(&w->text);
+    if (w->statements) fclose(w->statements);
     cetta_byte_buffer_free(&w->table);
     cetta_byte_buffer_free(&w->descriptors);
-    cetta_byte_buffer_free(&w->proofs);
-    cetta_byte_buffer_free(&w->output);
+    if (w->proofs) fclose(w->proofs);
     *w = (MmbWriter){0};
 }
 
@@ -332,7 +355,7 @@ bool mmb_statement(MmbGraph *g, MmbStatement s) {
     if (g->statement.conclusion || (s.name && !*s.name) || !s.conclusion || s.nargs > UINT16_MAX ||
         (s.nargs && !s.vars) || (s.nhyps && !s.hyps))
         return mmb_error(w, MM0_MALFORMED, "invalid MMB statement");
-    if (s.nhyps > 256u) return limit(w, "MMB hypothesis stack");
+    if (s.nhyps > MMB_MAX_HYPOTHESES) return limit(w, "MMB hypothesis stack");
     if (!s.name) {
         g->statement = s;
         return true;
@@ -346,18 +369,23 @@ bool mmb_statement(MmbGraph *g, MmbStatement s) {
     if (!text(w, "\ntheorem ") || !text(w, s.name) || !binders(g) || !text(w, ":\n")) return false;
     for (uint32_t i = 0; i < s.nhyps; ++i)
         if (!text(w, "  $ ") || !render(g, s.hyps[i]) || !text(w, " $ >\n")) return false;
-    return text(w, "  $ ") && render(g, s.conclusion) && text(w, " $;\n");
+    return text(w, "  $ ") && render(g, s.conclusion) && text(w, " $;\n") && flush_text(w);
 }
 
 static void set32(uint8_t *p, uint32_t x) {
     for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(x >> (8*i));
 }
 
-static bool command(MmbWriter *w, CettaByteBuffer *out, uint8_t op, uint32_t x) {
+static size_t encode_command(uint8_t buf[5], uint8_t op, uint32_t x) {
     unsigned code = x == 0 ? 0 : x <= UINT8_MAX ? 1 : x <= UINT16_MAX ? 2 : 3;
-    uint8_t buf[5] = {(uint8_t)(op | (code << 6))};
+    buf[0] = (uint8_t)(op | (code << 6));
     set32(buf + 1, x);
-    return append(w, out, buf, code == 3 ? 5 : 1 + code);
+    return code == 3 ? 5 : 1 + code;
+}
+
+static bool command(MmbWriter *w, CettaByteBuffer *out, uint8_t op, uint32_t x) {
+    uint8_t buf[5];
+    return append(w, out, buf, encode_command(buf, op, x));
 }
 
 typedef struct {
@@ -544,7 +572,13 @@ static bool encode(Encoder *e, const MmbProof *hyps, bool local) {
     uint32_t n = (uint32_t)e->body.len;
     n += n <= UINT8_MAX-2 ? 2 : n <= UINT16_MAX-3 ? 3 : 5;
     uint8_t op = local ? MMB_STMT_LOCAL_THM : MMB_STMT_THM;
-    return command(w, &w->proofs, op, n) && append(w, &w->proofs, e->body.bytes, e->body.len);
+    /* A proof packet is position independent. Its table entry will
+     * receive an absolute offset when the table size is known. */
+    if (!w->proofs && !(w->proofs = tmpfile()))
+        return mmb_error(w, MM0_FAULT, "cannot open MMB packet stream");
+    uint8_t buf[5];
+    return write_bytes(w, w->proofs, buf, encode_command(buf, op, n)) &&
+           write_bytes(w, w->proofs, e->body.bytes, e->body.len);
 }
 
 /* A cut abstracts precisely the original hypotheses and the variables
@@ -611,7 +645,7 @@ static bool prove(MmbGraph *g, MmbProof root, bool local) {
         mmb_claim(g, root) != g->statement.conclusion ||
         (!local && w->table.len / 8 + 1 != w->labels.count + w->locals))
         return mmb_error(w, MM0_REFUSED, "MMB proof of different statement");
-    MmbProof hyps[256];
+    MmbProof hyps[MMB_MAX_HYPOTHESES];
     for (uint32_t i = 0; i < g->statement.nhyps; ++i)
         if (!(hyps[i] = mmb_hypothesis(g, i))) return false;
     TcTermMemo cuts = {0};
@@ -670,94 +704,72 @@ const MmbLemma *mmb_prove_local(MmbGraph *g, MmbProof root) {
     return lemma;
 }
 
-/* The base defines all primitives. Subsequent lemmas may be shared, but
- * public obligations must be independent of other public conclusions. */
-static bool licensed(MmbWriter *w, const uint8_t *data) {
-    const uint8_t *stmt = data + mm0_le32(data + 24);
-    size_t i = 0, publics = 0;
-    uint32_t nthms = mm0_le32(data + 12), thm = 0;
-    bool *local = calloc(nthms ? nthms : 1, sizeof(*local));
-    if (!local) return space(w);
-    bool ok = true;
-    /* mm0_load_mmb_with has already validated all command boundaries. */
-    while (ok && *stmt) {
-        MmbCmd c = mmb_cmd(stmt);
-        const uint8_t *end = stmt + c.data;
-        if (i < w->base->norder) {
-            Mm0DeclRef d = w->base->order[i];
-            uint8_t kind = d.kind == MM0_KIND_SORT ? MMB_STMT_SORT :
-                d.kind == MM0_KIND_TERM ? MMB_STMT_DEF :
-                w->base->thms[d.index].flags & MM0_DECL_AXIOM ? MMB_STMT_AXIOM : MMB_STMT_THM;
-            ok = kind == c.op;
-            if (d.kind == MM0_KIND_THM) ++thm;
-        } else {
-            ok = (c.op == MMB_STMT_THM || c.op == MMB_STMT_LOCAL_THM) && thm < nthms;
-            for (const uint8_t *p = stmt + c.size; ok && p < end;) {
-                MmbCmd a = mmb_cmd(p);
-                if (a.op == MMB_PROOF_THM || a.op == MMB_PROOF_THM_SAVE)
-                    ok = a.data < thm && (a.data < w->base->nthms || local[a.data]);
-                p += a.size;
-            }
-            if (ok) {
-                if (c.op == MMB_STMT_THM) ++publics;
-                local[thm++] = c.op == MMB_STMT_LOCAL_THM;
-            }
-        }
-        ++i;
-        stmt = end;
-    }
-    free(local);
-    return (ok && i >= w->base->norder && thm == nthms && publics == w->labels.count) ||
-        mmb_error(w, MM0_REFUSED, "MMB public dependency");
-}
-
-bool mmb_verify(MmbWriter *w, const uint8_t *bytes, size_t size) {
+/* Check the supplied statements and each citation during the same
+ * traversal. A later public proof cannot use another public result. */
+bool mmb_verify(MmbWriter *w, FILE *file) {
     if (w->error.status) return false;
+    if (fseek(w->statements, 0, SEEK_SET))
+        return mmb_error(w, MM0_FAULT, "cannot rewind specification");
     Mm0Theory *check = mm0_theory_new();
     if (!check) return space(w);
     Mm0Options options;
     mm0_options_init(&options);
     options.check_only = true;
-    Mm0Status status = mm0_load_mmb_with(NULL, check, bytes, size, w->spec.bytes, w->spec.len,
-                                         &options, &w->error);
+    Mm0Verification plan = {.library=w->base, .claims=w->labels.count,
+                            .bytes_read=&w->verified_bytes};
+    Mm0Status status = mm0_load_mmb_with(plan, check, (Mm0Source){.stream=file},
+                                         (Mm0Source){.stream=w->statements}, &options, &w->error);
     mm0_theory_free(check);
-    return status == MM0_OK && licensed(w, bytes);
+    return status == MM0_OK;
+}
+
+bool mmb_write_spec(MmbWriter *w, FILE *out) {
+    return !w->error.status && w->finished && copy_packets(w, w->statements, out);
 }
 
 /* The theorem count becomes known only at EOF. Insert the table entries
  * between the old theorem table and its data, relocating offsets exactly
  * once. The proof section itself is position independent. */
-bool mmb_finish(MmbWriter *w) {
+bool mmb_finish(MmbWriter *w, FILE *out) {
     if (w->error.status) return false;
-    if (w->labels.count + w->locals != w->table.len / 8 || w->output.len)
+    if (w->labels.count + w->locals != w->table.len / 8 || w->finished)
         return mmb_error(w, MM0_MALFORMED, "incomplete MMB document");
+    w->finished = true;
     const uint8_t *b = w->binary;
     size_t nt = w->base->nterms, nh = w->base->nthms;
     size_t terms = mm0_le32(b+16), thms = mm0_le32(b+20), proof = mm0_le32(b+24);
     size_t insert = thms + 8*nh, extra = w->table.len;
     if (terms + 8*nt > thms || insert > proof || proof > w->binary_size - 5)
         return mmb_error(w, MM0_MALFORMED, "unsupported base table layout");
-    size_t desc = (proof + extra + 7) & ~(size_t)7;
-    size_t start = desc + w->descriptors.len;
+    uint64_t desc = ((uint64_t)proof + extra + 7) & ~UINT64_C(7);
+    uint64_t start = desc + w->descriptors.len;
     if (start > UINT32_MAX) return limit(w, "MMB descriptors");
-    CettaByteBuffer *out = &w->output;
-    if (!append(w, out, b, insert) || !append(w, out, w->table.bytes, extra) ||
-        !append(w, out, b + insert, proof - insert) ||
-        !append(w, out, (uint8_t[8]){0}, desc - proof - extra) ||
-        !append(w, out, w->descriptors.bytes, w->descriptors.len) ||
-        !append(w, out, b + proof, w->binary_size - 5 - proof) ||
-        !append(w, out, w->proofs.bytes, w->proofs.len) ||
-        !append(w, out, (uint8_t[5]){0}, 5)) return false;
-    uint8_t *p = (uint8_t *)out->bytes;
+    uint8_t *p = malloc(insert);
+    if (!p) return space(w);
+    memcpy(p, b, insert);
     set32(p+12, (uint32_t)(nh + extra / 8));
     set32(p+24, (uint32_t)start);
     for (size_t i = 0; i < nt + nh; ++i) {
         size_t at = i < nt ? terms + 8*i : thms + 8*(i-nt);
         uint32_t x = mm0_le32(b + at + 4);
-        if (x >= proof) return mmb_error(w, MM0_MALFORMED, "base table offset");
+        if (x >= proof) {
+            free(p);
+            return mmb_error(w, MM0_MALFORMED, "base table offset");
+        }
         if (x >= insert) set32(p + at + 4, x + (uint32_t)extra);
     }
-    for (size_t i = insert; i < insert + extra; i += 8)
-        set32(p + i + 4, (uint32_t)desc + mm0_le32(p + i + 4));
-    return mmb_verify(w, p, out->len);
+    bool ok = write_bytes(w, out, p, insert);
+    free(p);
+    uint8_t *table = (uint8_t *)w->table.bytes;
+    for (size_t i = 0; i < extra; i += 8)
+        set32(table + i + 4, (uint32_t)desc + mm0_le32(table + i + 4));
+    if (!ok || !write_bytes(w, out, table, extra) ||
+        !write_bytes(w, out, b + insert, proof - insert) ||
+        !write_bytes(w, out, (uint8_t[8]){0}, (size_t)desc - proof - extra) ||
+        !write_bytes(w, out, w->descriptors.bytes, w->descriptors.len) ||
+        !write_bytes(w, out, b + proof, w->binary_size - 5 - proof)) return false;
+    if (w->proofs && !copy_packets(w, w->proofs, out)) return false;
+    if (!write_bytes(w, out, (uint8_t[5]){0}, 5)) return false;
+    if (fseek(out, 0, SEEK_SET)) return mmb_error(w, MM0_FAULT, "cannot rewind MMB");
+    return mmb_verify(w, out);
 }

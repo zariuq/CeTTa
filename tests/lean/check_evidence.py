@@ -49,6 +49,7 @@ def export(package, folder):
     basic, _, extended = (src / "Evidence.lean").read_text().partition("namespace Installed")
 
     extended, _, projections = extended.partition("namespace Projected")
+    projections, _, numerals = projections.partition("namespace Numerals")
 
     def selected(file, names):
         data = run([tools / "leanexport", "Evidence", "--", *names],
@@ -66,12 +67,20 @@ def export(package, folder):
     mixed, _ = library("installed.ndjson", "Evidence.Installed.", extended)
     projected, _ = library("projected.ndjson", "Evidence.Projected.", projections)
     levels = selected("imax.ndjson", ["Evidence.imaxParam"])
-    return library_path, names, mixed, projected, levels
+    compact, _ = library("numerals.ndjson", "Evidence.Numerals.", numerals)
+    return library_path, names, mixed, projected, levels, compact
+
+
+def declarations(lines):
+    """A quotient yields one evidence packet on completion of its four records."""
+    for i, row in enumerate(map(json.loads, lines), 1):
+        if ({"thm", "def", "opaque", "inductive", "axiom"}.intersection(row)
+                or row.get("quot", {}).get("kind") == "ind"):
+            yield i, row
 
 
 def declaration_ends(lines):
-    return [i for i, line in enumerate(lines, 1)
-            if {"thm", "def", "inductive", "axiom"}.intersection(json.loads(line))]
+    return [i for i, _ in declarations(lines)]
 
 
 def before_eof(cmd, lines, ends, *, graphs=None):
@@ -128,15 +137,127 @@ def publication_order(binary):
         require(json.loads(actual) == expected, "proof publication changed reachability or order")
 
 
-def proposed(binary, source, *, projections=False):
-    program = "lean:propose-projections" if projections else "lean:propose"
+def proposals(binary, data, program):
     out = run([binary, "--lang", "petta", "--no-results", "-e",
                f'!(import! &self "lib/lean_export.metta") !({program} 9000)'],
-              stdin=source.read_bytes())
-    lines = out.splitlines()
-    require(json.loads(lines[-1]) == ["end", len(lines) - 1, len(source.read_bytes().splitlines())],
-            lines[-1])
-    return [json.loads(line) for line in lines[:-1]]
+              stdin=data)
+    lines = list(map(json.loads, out.splitlines()))
+    require(lines, "no evidence or trailer")
+    return lines[:-1], lines[-1]
+
+
+def proposed(binary, source, *, projections=False):
+    program = "lean:propose-projections" if projections else "lean:propose"
+    data = source.read_bytes()
+    graphs, end = proposals(binary, data, program)
+    require(end == ["end", len(graphs), len(data.splitlines())], end)
+    return graphs
+
+
+def compact_controls(binary, source, reader, repo):
+    """Inspect producer choices. Only replay can establish an acceptance."""
+    import literal_operations as literals
+
+    def propose(data, *, complete=True):
+        graphs, end = proposals(binary, data, "lean:propose-compact")
+        n = len(data.splitlines())
+        if complete:
+            require(end == ["end", len(graphs), n]
+                    and len(graphs) == len(declaration_ends(data.splitlines())), end)
+            if reader:
+                cmd = [reader, "--compact", "--open", "--live", binary, "9000", "-"]
+                run(cmd, stdin=data, contains=f"VERIFIED {len(graphs)} declarations".encode())
+        else:
+            require(end == ["decline", len(graphs), n, "value"], end)
+        return graphs
+
+    data = source.read_bytes()
+    graphs = propose(data)
+    arithmetic = {"sum": ["add", "123456789", "987654321"],
+                  "truncated": ["sub", "1000000", "1000001"],
+                  "ordered": ["ble", "1000000", "1000001"],
+                  "equal": ["beq", "123456789", "123456789"],
+                  "product": ["mul", "654321", "1000"], "power": ["pow", "2", "80"]}
+    actual = {name[-1]: [step[1:] for step in value if step[0] == "NatOp"]
+              for name, _, _, value, *_ in graphs if name[:2] == ["Evidence", "Numerals"]}
+    require(actual == {name: [step] for name, step in arithmetic.items()}, actual)
+    if reader:
+        driver = [sys.executable, ROOT / "tools/lean_gslt.py", binary, repo,
+                  "-", "--evaluate", "--compact", "--work", "9000"]
+        run(driver, stdin=data, contains=f"VERIFIED {len(graphs)} declarations".encode())
+        run([*driver, "--proj"], stdin=data, expect=2, contains=b"not allowed")
+        for tag in ("NatOp", "NatLit"):
+            altered = deepcopy(graphs)
+            step = next(s for _, _, _, value, *_ in altered for s in value if s[0] == tag)
+            step[-1] = str(int(step[-1]) + 1)
+            run([reader, "--compact", "--open", "--check", source], stdin=pack(altered),
+                expect=2, contains=b"DECLINE")
+
+    # The spelling and function type are right, but this operation
+    # returns its first argument. Only the defining equation applies.
+    for data in (literals.first_projection(1), literals.unrelated_literal()):
+        evidence = propose(data)
+        require(b'"NatOp"' not in pack(evidence), "arithmetic licensed by name")
+    propose(literals.first_projection(2), complete=False)
+    for text in ("", "é€😀"):
+        evidence = propose(literals.string_case(text, list(map(ord, text))))
+        steps = evidence[-1][3]
+        require(["StrExpand", text] in steps, ("missing expansion", text))
+        require(["StrLit", text] in steps, ("missing literal", text))
+    propose(literals.string_case("é€😀", [233, 8364, 128511]), complete=False)
+    # Charge before materialising a huge power. The two constant cases
+    # still compute when a call may allocate no digits.
+    prog = '''!(import! &self "lib/proof/Naturals.metta")
+!(let $charge (|-> ($n) (<= $n 128))
+    (Answers (proof:power 0 0 $charge) (proof:power 1 1099511627776 $charge)
+             (proof:power 3 12 $charge)
+             (collapse (proof:power 2 1099511627776 $charge))))'''
+    run([binary, "--lang", "petta", "-e", prog], contains=b"(Answers 1 1 531441 ())")
+    print("Compact literal and operation proposals checked" +
+          (" with independent replay." if reader else " for shape and controls."))
+
+
+def quotient_prefix(binary, source):
+    from check_kernel import equality_cases
+
+    # These inputs end immediately after the type record. Only a
+    # genuine reflexivity family can reach the pending package.
+    for kind, prefix, whole, ready in equality_cases():
+        prior, end = proposals(binary, prefix, "lean:propose")
+        require(end == ["end", len(prior), len(prefix.splitlines())], (kind, end))
+        after, stop = proposals(binary, whole, "lean:propose")
+        why = "incomplete-quotient" if ready else "quotient-requires-equality"
+        require(after == prior and stop == ["decline", len(prior), len(whole.splitlines()), why],
+                (kind, stop))
+
+    lines = source.read_bytes().splitlines(keepends=True)
+    places = [i for i, line in enumerate(lines) if "quot" in json.loads(line)]
+    require(len(places) == 4, places)
+    packets = []
+    for i in places:
+        packets, end = proposals(binary, b"".join(lines[:i+1]), "lean:propose")
+        if i != places[-1]:
+            require(end == ["decline", len(packets), i+1, "incomplete-quotient"], end)
+            require(all(p[0] != ["Quot"] for p in packets), "partial quotient installed")
+        else:
+            require(end == ["end", len(packets), i+1], end)
+            require(packets[-1] == [["Quot"], 1, [], []], "wrong quotient packet")
+    i = places[0]
+    duplicate = b"".join(lines[:i+1] + lines[i:i+1])
+    prior, end = proposals(binary, duplicate, "lean:propose")
+    require(prior == packets[:-1] and end == ["decline", len(prior), i+2, "quotient-record"], end)
+    for i in places:
+        rows = list(map(json.loads, lines[:places[-1]+1]))
+        # Pick an earlier, well-scoped type. A forward reference
+        # would fail in the parser before reaching the signature test.
+        original = rows[i]["quot"]["type"]
+        family = rows[places[0]]["quot"]["type"]
+        domain = next(r["forallE"]["type"] for r in rows if r.get("ie") == family)
+        rows[i]["quot"]["type"] = domain if i == places[0] else family
+        require(original != rows[i]["quot"]["type"], "quotient example lacks distinct types")
+        prior, end = proposals(binary, pack(rows), "lean:propose")
+        require(prior == packets[:-1] and end == ["decline", len(prior), len(rows), "quotient-signature"],
+                ("quotient signature", i, end))
 
 
 def check_stream(replay, binary, source, app, *, projections=False):
@@ -336,6 +457,7 @@ def universe_controls(binary, package, source, folder, export_mmb, transform):
             or (stock.returncode == 1 and b"application type mismatch" in reply
                 and b"imax" in reply), reply[-600:])
     print("imax (max 1 u) u = u, leanchecker", "accepted" if not stock.returncode else "refused")
+    run([replay, "--live", binary, "9000", join], contains=b"VERIFIED")
 
     if export_mmb:
         target = folder / "universe"
@@ -371,6 +493,13 @@ def installed_controls(replay, source, app, folder):
     alter("iota", lambda r: step(r, "ConstEq").__setitem__(3, [["zero"]]))
     alter("k", lambda r: step(r, "ProofIrrel").__setitem__(slice(None), ["Var", 0]))
     alter("Bit", lambda r: r[3].append(["Var", 0]))
+    alter("Quot", lambda r: r[3].append(["Var", 0]))
+    alter("liftAt", lambda r: step(r, "DefEq").__setitem__(2, 1))
+    alter("liftAt", lambda r: step(r, "DefEq").__setitem__(3, []))
+    alter("indAt", lambda r: step(r, "ProofIrrel").__setitem__(slice(None), ["Var", 0]))
+    require(not app[rows["choice"]][2] and app[rows["choice"]][3],
+            "an opaque value still needs a typing derivation")
+    alter("choice", lambda r: r[3].clear())
     require(len(app[rows["annotated"]][4]) == 2, "lost a let annotation")
     alter("annotated", lambda r: r[4].pop())
     alter("annotated", lambda r: r[4][0].__setitem__(0, ["Var", 1]))
@@ -423,6 +552,48 @@ def telescope_controls(binary, repo, package, replay, folder, emit, transform):
     require({"readSelected", "readLabel", "readBranch", "readFamily"} <= checked, checked)
 
 
+def let_controls(binary, replay, folder, compact):
+    """Erasing an unused let preserves the body even if the binding is ill-typed."""
+    from perf_ladder import NDJSONBuilder
+
+    def example(under_binder, valid):
+        b = NDJSONBuilder()
+        u = b.sort(b.lsucc(0))
+        if under_binder:
+            a = b.bvar(0)
+            body = b.let_e("x", u if valid else a, a, b.bvar(1))
+            b.add_def("letUnder", b.pi("A", u, u), b.lam("A", u, body))
+        else:
+            p = b.sort(0)
+            b.add_def("unused", u, b.let_e("x", u, p if valid else u, p))
+        return b.encode()
+
+    modes = [("--proj", "lean:propose-projections")]
+    if compact:
+        modes.append(("--compact", "lean:propose-compact"))
+    for under_binder in (False, True):
+        good, bad = (example(under_binder, valid) for valid in (True, False))
+        source = folder / "unused-let.ndjson"
+        for flag, program in modes:
+            cmd = [replay, flag, "--check", source]
+            source.write_bytes(good)
+            graphs, end = proposals(binary, good, program)
+            require(end == ["end", 1, len(good.splitlines())] and len(graphs) == 1
+                    and len(graphs[0]) == 5 and len(graphs[0][4]) == 1, (graphs, end))
+            run(cmd, stdin=pack(graphs), contains=b"VERIFIED 1 declarations")
+            missing = pack([graphs[0][:4]])
+            run(cmd, stdin=missing, expect=2, contains=b"let annotations")
+
+            # An omitted proof and the proof for the unmodified export
+            # must both fail, even though the reduced terms still agree.
+            source.write_bytes(bad)
+            packets, end = proposals(binary, bad, program)
+            require(not packets and end == ["decline", 0, len(bad.splitlines()), "annotation"],
+                    (packets, end))
+            run(cmd, stdin=missing, expect=2, contains=b"let annotations")
+            run(cmd, stdin=pack(graphs), expect=2, contains=b"let annotation's proof")
+
+
 def projection_controls(replay, source, app):
     """The receiver and prior fields fix both the result and its dependencies."""
     command = [replay, "--proj", "--check", source]
@@ -442,10 +613,16 @@ def projection_controls(replay, source, app):
     change("ProjEq", lambda s: s.__setitem__(1, 2))  # past the last field
     change("ProjEq", lambda s: s.__setitem__(1, 0), index=1)
     change("ProjEq", lambda s: s.__setitem__(3, 10**6))  # forward receiver
-    change("ProjEq", lambda s: s.__setitem__(slice(4, 6), [s[5], s[4]]))
+    change("ProjEq", lambda s: s.__setitem__(slice(2, 4), [s[3], s[2]]))
     change("ProjEq", lambda s: s.append(s[-1]))
-    change("ProjEq", lambda s: s.pop(-3), name="dependent", index=1)  # missing Prop guard
+    change("ProjEq", lambda s: s.pop(-2), name="dependent", index=1)  # missing Prop guard
     change("ProjBeta", exchange)
+    # Pair.mk has two parameters followed by two actual fields. Each
+    # needs a typing at the domain instantiated by the previous values.
+    change("ProjBeta", lambda s: s.pop(), name="reduceField")
+    change("ProjBeta", lambda s: s.append(s[-1]), name="reduceField")
+    change("ProjBeta", lambda s: s.__setitem__(slice(3, 5), [s[4], s[3]]), name="reduceField")
+    change("ProjBeta", lambda s: s.__setitem__(-1, s[-2]), name="reduceField")
     applied = next(proof for name, _, _, proof in app if name[-1] == "applyField")
     require({"App", "ProjBeta", "Beta"} <= {step[0] for step in applied},
             "expected application of a projected function")
@@ -455,18 +632,16 @@ def projection_controls(replay, source, app):
     run([replay, "--check", source], stdin=pack(app), expect=2, contains=b"proj")
     bad = deepcopy(app)
     bad[-1].append([[["Var", 0]]])
-    run(command, stdin=pack(bad), expect=2, contains=b"unexpected let evidence")
+    run(command, stdin=pack(bad), expect=2, contains=b"let annotations")
 
 
 def check_claims(data, graphs, count):
     """Count obligations from source declaration kinds and annotation proofs."""
     expected = nodes = 0
-    for row, graph in zip((r for r in map(json.loads, data.splitlines())
-                           if {"thm", "def", "axiom", "inductive"}.intersection(r)),
-                          graphs, strict=True):
+    for (_, row), graph in zip(declarations(data.splitlines()), graphs, strict=True):
         _, _, form, value, *rest = graph
-        if "inductive" in row:
-            require(not (form or value or rest), "proof attached to inductive admission")
+        if "inductive" in row or "quot" in row:
+            require(not (form or value or rest), "proof attached to block admission")
             continue
         require(bool(value), "no proof of the main claim")
         if "thm" in row:
@@ -497,7 +672,7 @@ def verify_receipt(binary, package, source, proof, spec, claims, transform, *, p
         run([transform, proof, spec], contains=b"ok")
     for mode in ("reference", "fast", "checked"):
         check_cetta(binary, mode, proof, spec, ROOT, True, claims=claims,
-                    inventory=(11, 58, 107) if projections else (10, 45, 82))
+                    inventory=(11, 59, 109) if projections else (10, 45, 82))
 
 
 def check_export(cmd, timeout):
@@ -539,6 +714,16 @@ def check_corpus(args, binary, package, example, folder, transform):
         if not tutorials and path.parts[1] == "tutorial":
             continue
         tag = path.parts[0]
+        if path.name == "130_quotLiftReduction.ndjson":
+            from quotient_controls import renamed_lifts
+            reference, end = proposals(binary, data, "lean:propose")
+            for name, renamed in renamed_lifts(data):
+                graphs, stop = proposals(binary, renamed, "lean:propose")
+                require(reference and graphs and graphs[-1][0] == [name] and end == stop and
+                        graphs[:-1] == reference[:-1] and graphs[-1][1:] == reference[-1][1:],
+                        "quotient computation depends on the theorem name")
+                run([package_bin / "leanEvidence", "--live", binary, "9000", "-"],
+                    stdin=renamed, contains=b"VERIFIED 3 declarations")
         # The suite already holds the full export. Fix the vocabulary from
         # its syntax, independently of the expected outcome or any proof.
         projections = any("proj" in json.loads(line) for line in data.splitlines())
@@ -588,9 +773,7 @@ def check_corpus(args, binary, package, example, folder, transform):
             else:
                 require(not proof.exists(), (path, "proof emitted without a verdict"))
                 # Newly supported cases must never conceal a regression elsewhere.
-                if (tutorials and tag == "good" and status == "declined" and
-                        not ("unsupported declaration kind 'quot'" in reason
-                             and any("quot" in json.loads(line) for line in data.splitlines()))):
+                if tutorials and tag == "good" and status == "declined":
                     failures.append((path, status, reason))
             print(path, status, f"{elapsed:.6f}", size, nodes, reason, sep="\t", flush=True)
     print(totals, flush=True)
@@ -602,6 +785,7 @@ def check_corpus(args, binary, package, example, folder, transform):
     if with_proof:
         print("MM0 statements", dict(published))
     if tutorials:
+        require(totals["good", "verified"] == expected["good"], totals)
         require(certified["alpha"] >= 80 and certified["proj"] >= 8, certified)
         require(not any(totals[tag, "timeout"] for tag in expected), totals)
     else:
@@ -731,6 +915,8 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("mettapedia", type=Path)
     parser.add_argument("--mmb", action="store_true")
+    parser.add_argument("--compact-replay", action="store_true",
+                        help="also check compact packets with a leanEvidence supporting --compact")
     parser.add_argument("--mmb-tcalc", type=Path)
     parser.add_argument("--bench", type=int, default=0,
                         help="additional fresh-process timings on the pinned tutorial 013")
@@ -758,7 +944,10 @@ def main():
     publication_order(binary)
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
-        library, names, mixed, projected, levels = export(package, folder)
+        library, names, mixed, projected, levels, compact = export(package, folder)
+        let_controls(binary, replay, folder, args.compact_replay)
+        quotient_prefix(binary, mixed)
+        compact_controls(binary, compact, replay if args.compact_replay else None, repo)
         universe_controls(binary, package, levels, folder, args.mmb or transform, transform)
         for source in (example, library, mixed, projected):
             projections = source == projected

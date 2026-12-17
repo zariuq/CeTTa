@@ -32,9 +32,12 @@ def claim(values):
     return '("EQ" ' + ' '.join(map(symbol, values)) + ')'
 
 
-def snapshot(data):
-    if data[:8] != b"MLMETA\0\4" or len(data) < 56:
-        raise ValueError("expected a v4 challenge")
+def snapshot(data, proof_header):
+    # The format rename changed both eight-byte markers together.
+    # Keep the header of the input proof on the return trip.
+    if len(data) < 56 or (data[:8], proof_header) not in (
+            (b"MiMATH\0\4", b"MiPROOF\1"), (b"MLMETA\0\4", b"MLPROOF\1")):
+        raise ValueError("expected matching v4 challenge and v1 proof headers")
     frontier, size = struct.unpack_from("<QQ", data, 8)
     end = 24 + 32 * size
     if end + 32 > len(data):
@@ -127,6 +130,17 @@ def check(binary, theory, frontier, grants, steps, target, prefix):
 
 
 def controls(binary, theory):
+    payload = struct.pack("<10Q", 4, 1, 4, 1, 0, 1, 2, 3, 4, 0)
+    for magic, header in ((b"MLMETA\0\4", b"MLPROOF\1"), (b"MiMATH\0\4", b"MiPROOF\1")):
+        if snapshot(magic + payload, header) != (4, [(4, 1, 0, 1)], (2, 4, 0, 1)):
+            raise ValueError("snapshot roles changed")
+    for magic, header in ((b"MiMATH\0\4", b"MLPROOF\1"), (b"MLMETA\0\4", b"MiPROOF\1"),
+                          (b"MiMATH\0\3", b"MiPROOF\1"), (b"MiMATH\0\4", b"MiPROOF\2")):
+        try:
+            snapshot(magic + payload, header)
+        except ValueError:
+            continue
+        raise ValueError("bad header pair accepted")
     grants = [(0, 0, 0, 1), (0, 1, 0, 1)]
     empty = (0, 0, 0, 0)
     unwritten = [(6, (5, 6, 5, 6, 5)), (7, (5, 6, 5, 6, 6))]
@@ -171,10 +185,8 @@ def main():
             parser.error("provide both files and a positive prefix")
         sys.path.insert(0, str(args.reader or source.parents[3] / "MettaKernel/Curriculum/Micromath"))
         from repack_micromath import read_proof
-        frontier, grants, goal = snapshot(args.snapshot.read_bytes())
         header, steps = read_proof(args.proof.read_bytes())
-        if header != b"MLPROOF\1":
-            raise ValueError("expected stock proof stream")
+        frontier, grants, goal = snapshot(args.snapshot.read_bytes(), header)
         check(args.client, theory, frontier, grants, steps, goal, args.prefix)
 
 

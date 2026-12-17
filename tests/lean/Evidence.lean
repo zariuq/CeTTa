@@ -33,7 +33,7 @@ theorem etaRight (P : Prop) (F : (P → P) → Prop) (f : P → P)
 
 theorem irrelevant (P : Prop) (F : P → Prop) (p q : P) (h : F p) : F q := h
 
-universe u
+universe u v
 
 theorem dependent {A : Sort u} (p : A → Prop) (x : A) (h : p x) : p x := h
 
@@ -68,6 +68,18 @@ inductive Sole (A : Sort u) where
 theorem unitEta (A : Sort u) (x y : Sole A) : Eq x y := Eq.refl x
 
 theorem numeral : Eq (nat_lit 3) (Nat.succ (Nat.succ (Nat.succ Nat.zero))) := Eq.refl _
+
+opaque choice : Bit := Bit.low
+
+theorem choiceType : Eq choice choice := Eq.refl choice
+
+theorem liftAt {A : Sort u} {r : A → A → Prop} {B : Sort v}
+    (f : A → B) (h : ∀ a b, r a b → Eq (f a) (f b)) (a : A) :
+    Eq ((fun q : Quot r => Quot.lift f h q) (Quot.mk r a)) (f a) := Eq.refl _
+
+theorem indAt {A : Sort u} (r : A → A → Prop) {p : Quot r → Prop}
+    (h : ∀ a, p (Quot.mk r a)) (a : A) :
+    Eq (Quot.ind h (Quot.mk r a)) (h a) := Eq.refl _
 
 end Installed
 
@@ -105,5 +117,27 @@ theorem numeralField (x : Nat) :
   Eq.refl _
 
 end Projected
+
+namespace Numerals
+
+theorem sum : Eq (Nat.add (nat_lit 123456789) (nat_lit 987654321)) (nat_lit 1111111110) :=
+  Eq.refl _
+
+theorem truncated : Eq (Nat.sub (nat_lit 1000000) (nat_lit 1000001)) (nat_lit 0) :=
+  Eq.refl _
+
+theorem ordered : Eq (Nat.ble (nat_lit 1000000) (nat_lit 1000001)) true :=
+  Eq.refl _
+
+theorem equal : Eq (Nat.beq (nat_lit 123456789) (nat_lit 123456789)) true :=
+  Eq.refl _
+
+theorem product : Eq (Nat.mul (nat_lit 654321) (nat_lit 1000)) (nat_lit 654321000) :=
+  Eq.refl _
+
+theorem power : Eq (Nat.pow (nat_lit 2) (nat_lit 80)) (nat_lit 1208925819614629174706176) :=
+  Eq.refl _
+
+end Numerals
 
 end Evidence

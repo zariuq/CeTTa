@@ -1,7 +1,7 @@
 /* mm0_spec_compiled.c - thin host adapter driving rulec-compiled MM0Spec.module
  * for .mm0 specification reading, dispatching on the entry kernel.mm0 of checked
- * execution (reference: compiled, the default; checked; fast) against mm0_spec.c
- * (*_native_oracle).
+ * execution (reference, checked or fast) against the native reader in
+ * mm0_spec.c. Named proof procedures use the native reader directly.
  *
  * Included at the end of native/mm0/mm0_spec_instance.c.
  */
@@ -55,7 +55,7 @@ static _Noreturn void mms_on_fail(const char *what) {
 
 struct Mm0Spec {
     RcKernelMode mode;
-    Mm0Spec *oracle;        /* non-NULL in native-oracle and diff modes */
+    Mm0NativeSpec *oracle;        /* non-NULL in native-oracle and diff modes */
     Mm0Steps oracle_steps;  /* independent unlimited steps for diff oracle */
     bool lock_held;
     const char *text;
@@ -427,7 +427,7 @@ Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
 
     if (mode == RC_KERNEL_NATIVE_ORACLE || mode == RC_KERNEL_DIFF) {
         mm0_steps_init(&s->oracle_steps, NULL);
-        s->oracle = mm0_spec_new_native_oracle(text, len,
+        s->oracle = mm0_native_spec_new(text, len,
                                                mode == RC_KERNEL_NATIVE_ORACLE ? steps : &s->oracle_steps);
         if (!s->oracle) {
             free(s);
@@ -450,7 +450,7 @@ Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
         rc_runtime_reset();
         rc_runtime_retain(0);
         rc_intern_free();
-        if (s->oracle) mm0_spec_free_native_oracle(s->oracle);
+        if (s->oracle) mm0_native_spec_free(s->oracle);
         free(s->name_buf);
         free(s->var_buf);
         pthread_mutex_unlock(&g_mms_lock);
@@ -481,7 +481,7 @@ Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
 
 void mm0_spec_release(Mm0Spec *s) {
     if (!s) return;
-    if (s->oracle) mm0_spec_release_native_oracle(s->oracle);
+    if (s->oracle) mm0_native_spec_release(s->oracle);
     if (s->mode == RC_KERNEL_NATIVE_ORACLE) return;
     if (s->state && !s->oom) {
         g_mms_jmp_active = true;
@@ -506,7 +506,7 @@ void mm0_spec_release(Mm0Spec *s) {
 
 void mm0_spec_free(Mm0Spec *s) {
     if (!s) return;
-    if (s->oracle) mm0_spec_free_native_oracle(s->oracle);
+    if (s->oracle) mm0_native_spec_free(s->oracle);
     free(s->name_buf);
     free(s->var_buf);
     if (s->lock_held) {
@@ -558,7 +558,7 @@ static Mm0Status mms_handle_decl_res(Mm0Spec *s, T *res, Mm0SpecNames *names, Mm
 Mm0Status mm0_spec_sort(Mm0Spec *s, const MmbTables *tables, uint32_t index,
                         Mm0SpecNames *names, Mm0Error *error) {
     if (s->mode == RC_KERNEL_NATIVE_ORACLE)
-        return mm0_spec_sort_native_oracle(s->oracle, tables, index, names, error);
+        return mm0_native_spec_sort(s->oracle, tables, index, names, error);
 
     Mm0Status step_st = mms_check_step(s, error);
     if (step_st != MM0_OK) {
@@ -586,7 +586,7 @@ Mm0Status mm0_spec_sort(Mm0Spec *s, const MmbTables *tables, uint32_t index,
     if (s->mode == RC_KERNEL_DIFF && s->oracle) {
         Mm0SpecNames onames = {0};
         Mm0Error oerr = {.status = MM0_OK, .offset = -1};
-        Mm0Status ost = mm0_spec_sort_native_oracle(s->oracle, tables, index, &onames, &oerr);
+        Mm0Status ost = mm0_native_spec_sort(s->oracle, tables, index, &onames, &oerr);
         mms_diff_check_names(s, "sort", cst, names, ost, &onames, error, &oerr);
     }
     return cst;
@@ -595,7 +595,7 @@ Mm0Status mm0_spec_sort(Mm0Spec *s, const MmbTables *tables, uint32_t index,
 Mm0Status mm0_spec_term(Mm0Spec *s, const MmbTables *tables, uint32_t index,
                         Mm0SpecNames *names, Mm0Error *error) {
     if (s->mode == RC_KERNEL_NATIVE_ORACLE)
-        return mm0_spec_term_native_oracle(s->oracle, tables, index, names, error);
+        return mm0_native_spec_term(s->oracle, tables, index, names, error);
 
     Mm0Status step_st = mms_check_step(s, error);
     if (step_st != MM0_OK) {
@@ -644,7 +644,7 @@ Mm0Status mm0_spec_term(Mm0Spec *s, const MmbTables *tables, uint32_t index,
     if (s->mode == RC_KERNEL_DIFF && s->oracle) {
         Mm0SpecNames onames = {0};
         Mm0Error oerr = {.status = MM0_OK, .offset = -1};
-        Mm0Status ost = mm0_spec_term_native_oracle(s->oracle, tables, index, &onames, &oerr);
+        Mm0Status ost = mm0_native_spec_term(s->oracle, tables, index, &onames, &oerr);
         mms_diff_check_names(s, "term", cst, names, ost, &onames, error, &oerr);
     }
     return cst;
@@ -653,7 +653,7 @@ Mm0Status mm0_spec_term(Mm0Spec *s, const MmbTables *tables, uint32_t index,
 Mm0Status mm0_spec_thm(Mm0Spec *s, const MmbTables *tables, uint32_t index, bool axiom,
                        Mm0SpecNames *names, Mm0Error *error) {
     if (s->mode == RC_KERNEL_NATIVE_ORACLE)
-        return mm0_spec_thm_native_oracle(s->oracle, tables, index, axiom, names, error);
+        return mm0_native_spec_thm(s->oracle, tables, index, axiom, names, error);
 
     Mm0Status step_st = mms_check_step(s, error);
     if (step_st != MM0_OK) {
@@ -695,7 +695,7 @@ Mm0Status mm0_spec_thm(Mm0Spec *s, const MmbTables *tables, uint32_t index, bool
     if (s->mode == RC_KERNEL_DIFF && s->oracle) {
         Mm0SpecNames onames = {0};
         Mm0Error oerr = {.status = MM0_OK, .offset = -1};
-        Mm0Status ost = mm0_spec_thm_native_oracle(s->oracle, tables, index, axiom, &onames, &oerr);
+        Mm0Status ost = mm0_native_spec_thm(s->oracle, tables, index, axiom, &onames, &oerr);
         mms_diff_check_names(s, "thm", cst, names, ost, &onames, error, &oerr);
     }
     return cst;
@@ -703,7 +703,7 @@ Mm0Status mm0_spec_thm(Mm0Spec *s, const MmbTables *tables, uint32_t index, bool
 
 Mm0Status mm0_spec_finish(Mm0Spec *s, const MmbTables *tables, Mm0Error *error) {
     if (s->mode == RC_KERNEL_NATIVE_ORACLE)
-        return mm0_spec_finish_native_oracle(s->oracle, tables, error);
+        return mm0_native_spec_finish(s->oracle, tables, error);
 
     Mm0Status step_st = mms_check_step(s, error);
     if (step_st != MM0_OK) {
@@ -747,7 +747,7 @@ Mm0Status mm0_spec_finish(Mm0Spec *s, const MmbTables *tables, Mm0Error *error) 
 
     if (s->mode == RC_KERNEL_DIFF && s->oracle) {
         Mm0Error oerr = {.status = MM0_OK, .offset = -1};
-        Mm0Status ost = mm0_spec_finish_native_oracle(s->oracle, tables, &oerr);
+        Mm0Status ost = mm0_native_spec_finish(s->oracle, tables, &oerr);
         mms_diff_check_names(s, "finish", cst, NULL, ost, NULL, error, &oerr);
     }
     return cst;

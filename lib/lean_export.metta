@@ -3,6 +3,7 @@
 ; in its actual environment. A proposed proof is checked separately
 ; against the original export. No parser result confers authority.
 !(import! &self "lean_evidence.metta")
+!(import! &self "lean_prelude.metta")
 !(import! &self system)
 !(import! &self str)
 
@@ -16,13 +17,14 @@
 (= (lean:get $db $table $key)
    (match $db ($table $key $data) $data))
 
-(= (lean:source $projections)
+(= (lean:source $projections $compact)
    (let* (($db (new-space))
           ($scratch (new-space))
           ($_start (add-atom $db (ProofSpace $scratch)))
           ($_mode (lean:put $db Options Projections $projections))
+          ($_literal (lean:put $db Options Compact $compact))
           ($_a (lean:put $db Name 0 ()))
-          ($_b (lean:put $db Level 0 U0)))
+          ($_b (lean:put $db Level 0 (lean:zero))))
      $db))
 
 (= (lean:component $db $kind $r)
@@ -36,21 +38,17 @@
 (= (lean:level-entry $db $key $x)
    (case $key
      (("param" (UName (lean:get $db Name $x)))
-      ("succ" (US (lean:get $db Level $x)))
+      ("succ" (lean:succ (lean:get $db Level $x)))
       ("max" (let (JsonArray ($a $b)) $x
-               (UMax (lean:get $db Level $a) (lean:get $db Level $b))))
+               (lean:max (lean:get $db Level $a) (lean:get $db Level $b))))
       ("imax" (let (JsonArray ($a $b)) $x
-                (UIMax (lean:get $db Level $a) (lean:get $db Level $b))))
+                (lean:imax (lean:get $db Level $a) (lean:get $db Level $b))))
       ($_ (empty)))))
-
-(= (lean:index $keys $v)
-   (let ($x $xs) (decons-atom $keys)
-     (if (== $x $v) 0 (+ 1 (lean:index $xs $v)))))
 
 (= (lean:parameter $vars $name)
    (case $vars
-     (((Parameters $keys) (UVar (lean:index $keys $name)))
-      ((Instance $keys $ls) (index-atom $ls (lean:index $keys $name))))))
+     (((Parameters $keys) (lean:param (proof:index $keys $name)))
+      ($_ (proof:lookup $vars $name)))))
 
 (= (lean:constant $db $us $name $indices)
    (lean:instance $db $name
@@ -58,8 +56,7 @@
 
 (= (lean:instance $db $name $ls)
    (let* (((Declared $ordinal $keys $t $body) (lean:get $db Earlier $name))
-          (true (== (size-atom $ls) (size-atom $keys)))
-          ($sub (Instance $keys $ls))
+          ($sub (proof:environment $keys $ls))
           ($reading (case $body
              (((Equation $k $v) (Definition $k (lean:pending $sub () $v)))
               ($_ $body)))))
@@ -67,11 +64,11 @@
 
 (= (lean:resolve-level $params $l)
    (case $l
-     ((U0 U0)
+     (((lean:zero) (lean:zero))
       ((UName $name) (lean:parameter $params $name))
-      ((US $u) (US (lean:resolve-level $params $u)))
-      ((UMax $a $b) (UMax (lean:resolve-level $params $a) (lean:resolve-level $params $b)))
-      ((UIMax $a $b) (UIMax (lean:resolve-level $params $a) (lean:resolve-level $params $b))))))
+      ((lean:succ $u) (lean:succ (lean:resolve-level $params $u)))
+      ((lean:max $a $b) (lean:max (lean:resolve-level $params $a) (lean:resolve-level $params $b)))
+      ((lean:imax $a $b) (lean:imax (lean:resolve-level $params $a) (lean:resolve-level $params $b))))))
 
 ; An address tells how many entries of the enclosing telescope the
 ; referenced term can use. Leaves are already small enough to pass
@@ -108,9 +105,9 @@
      (("sort" (LevelRef (lean:get $db Level $x)))
       ("bvar" (Index $x))
       ("natVal" (Numeral $x))
-      ; Index unsupported leaves too. A later reference to one declines
-      ; at its declaration. Unused source nodes need no proof.
-      ("strVal" (Unsupported $tag))
+      ; Index literal leaves without forcing them. Unused source nodes
+      ; need no proof, even when the target vocabulary lacks strings.
+      ("strVal" (StringRef $x))
       ("proj" (if (lean:get $db Options Projections)
                   (Projection (lean:get $db Name (lean:field $x "typeName"))
                               (lean:field $x "idx") (lean:child $db $x "struct"))
@@ -190,9 +187,14 @@
       ((Projection $name $j $s) (Proj $name $j (lean:pending $us $env $s)))
       ((Citation $name $ids) (lean:constant $db $us $name $ids))
       ((Numeral $text)
-       (let* ((false (== $text "")) (true (str:is-all-in digit $text)))
-         (lean:numeral $db (str:string->number $text))))
-      ((Unsupported $_tag) (empty))
+       (let* ((false (== $text "")) (true (str:is-all-in digit $text))
+              (true (lean:naturals $db))
+              ($n (str:string->number $text)))
+         (if (lean:get $db Options Compact)
+             (NatValue $n)
+             (lean:numeral $db $n))))
+      ((StringRef $text)
+       (let true (lean:get $db Options Compact) (StrValue $text)))
       ((Binding $_n $_type $value $body)
        (lean:pending $us (cons-atom (lean:pending $us $env $value) $env) $body))
       ((Binder $op $name $a $b)
@@ -203,8 +205,10 @@
    (let* (($g (match $db (ProofSpace $s) $s))
           ($_ (lean:work $g $budget))
           ($_phase (add-atom $g (checking $phase)))
-          ((Typed $_t $root) (lean:check (Job $db $g) $ctx $v $t)))
-     (lean:publish $g $root)))
+          ((Typed $_t $root) (lean:check (Job $db $g) $ctx $v $t))
+          ($proof (lean:publish $g $root))
+          ($_end (remove-atom $g (checking $phase))))
+     $proof))
 
 (= (lean:annotations $db $budget $us $env $ctx $id)
    (if (lean:annotated $db $id)
@@ -241,8 +245,8 @@
      (Proposed $next (JsonArray (if (== $lets ()) $fields
                                      (append $fields ((JsonArray $lets))))))))
 
-; A definition supplies one equation. Theorem values stay opaque. No part
-; of a non-recursive declaration is visible to itself.
+; Prove every value before installing its name. Only a transparent
+; definition publishes an equation. Only a theorem must inhabit Prop.
 (= (lean:declaration $db $kind $record (History $mono $index) $budget)
    (let* (((Signature $name $keys $ti) (lean:signature $db $record))
           ($arity (size-atom $keys))
@@ -252,12 +256,12 @@
           ($v (lean:pending $us () $vi))
           ($lets (append (lean:annotations $db $budget $us () () $ti)
                          (lean:annotations $db $budget $us () () $vi)))
-          ($opaque (== $kind "thm"))
-          ($formation (if $opaque (lean:prove $db $budget "formation" () $t (Sort U0))
-                                   (JsonArray ())))
+          ($formation (if (== $kind "thm")
+                          (lean:prove $db $budget "formation" () $t (Sort (lean:zero)))
+                          (JsonArray ())))
           ($value (lean:prove $db $budget "value" () $v $t))
           ($slot (if (== $arity 0) (+ $mono 1) $mono))
-          ($body (if $opaque Opaque (Equation $index $vi)))
+          ($body (if (== $kind "def") (Equation $index $vi) Opaque))
           ($_save (lean:put $db Earlier $name (Declared $slot $keys $ti $body))))
      (lean:packet (History $slot (+ $index 1)) $name $arity $formation $value $lets)))
 
@@ -281,14 +285,50 @@
 ; Keep direct references to the exported types and the right side of
 ; each computation. The verifier regenerates the whole block before
 ; consuming any use of its declarations or equations.
-(= (lean:install $db $record)
+(= (lean:install $db $record $role)
    (let (Signature $name $params $type) (lean:signature $db $record)
-     (lean:put $db Earlier $name (Declared 0 $params $type Opaque))))
+     (lean:put $db Earlier $name (Declared 0 $params $type $role))))
+
+(= (lean:install-family $db $record)
+   (let* (((JsonArray $ids) (lean:field $record "ctors"))
+          ($ctors (map-atom $ids $i (lean:get $db Name $i)))
+          (true (== (size-atom $ids) (size-atom $ctors))))
+     (lean:install $db $record (FamilyOf $ctors))))
+
+; Four records make one admission. Keep the signatures private until
+; the last record. Replay checks the canonical types and the Eq block.
+; Quot.lift has five fixed arguments and one field of Quot.mk.
+(= (lean:quotient $db $r $prior)
+   (let* (($kind (lean:field $r "kind"))
+          ((Signature $name $params $t) (lean:signature $db $r))
+          ($entry ($kind $name (size-atom $params))))
+     (case (Pair $prior $entry)
+       (((Pair (History $mono $index) ("type" ("Quot") 1))
+         (case (collapse (lean:eq-family $db))
+           (((true) (Pending (QuotType $prior $r)))
+            ($_ (Stopped "quotient-requires-equality")))))
+        ((Pair (QuotType $history $q) ("ctor" ("Quot" "mk") 1))
+         (Pending (QuotCtor $history $q $r)))
+        ((Pair (QuotCtor $history $q $mk) ("lift" ("Quot" "lift") 2))
+         (Pending (QuotLift $history $q $mk $params $t)))
+        ((Pair (QuotLift (History $mono $index) $q $mk $keys $type) ("ind" ("Quot" "ind") 1))
+         (let* ((true (lean:install $db $q Opaque))
+                (true (lean:install $db $mk Opaque))
+                (true (lean:put $db Earlier ("Quot" "lift")
+                         (Declared 0 $keys $type (Recursor $index 2 5 0 None))))
+                (true (lean:put $db Arm (At ("Quot" "lift") ("Quot" "mk"))
+                         (Clause 0 1 QuotLift)))
+                (true (lean:install $db $r Opaque)))
+           (case (collapse (lean:quot-signatures $db))
+             (((true) (lean:packet (History $mono (+ $index 1)) ("Quot") 1
+                                   (JsonArray ()) (JsonArray ()) ()))
+              ($_ (Stopped "quotient-signature"))))))
+        ($_ (Stopped "quotient-record"))))))
 
 (= (lean:arm $db $names $rec $rule)
    (let* (($id (lean:field $rule "ctor"))
           ($c (lean:get $db Name $id))
-          ($number (lean:index $names $id))
+          ($number (proof:index $names $id))
           ($n (lean:field $rule "nfields"))
           ($rhs (lean:child $db $rule "rhs")))
      (lean:put $db Arm (At $rec $c) (Clause $number $n $rhs))))
@@ -344,10 +384,12 @@
           ((JsonArray $ctors) (lean:field $r "ctors"))
           ((JsonArray $recs) (lean:field $r "recs"))
           ((Signature $name $params $_) (lean:signature $db (car-atom $types)))
-          ($records (append $types $ctors))
           ($names (map-atom $ctors $c (lean:field $c "name")))
-          ($installs (map-atom $records $c (lean:install $db $c)))
-          (true (== (size-atom $records) (size-atom $installs)))
+          ($families (map-atom $types $t (lean:install-family $db $t)))
+          (true (== (size-atom $types) (size-atom $families)))
+          ($installs (map-atom $ctors $c
+                       (lean:install $db $c (ConstructorOf (lean:get $db Name (lean:field $c "induct"))))))
+          (true (== (size-atom $ctors) (size-atom $installs)))
           (true (if (lean:get $db Options Projections)
                     (let $info (map-atom $types $t (lean:remember-structure $db $t $ctors))
                       (== (size-atom $types) (size-atom $info)))
@@ -365,8 +407,10 @@
        (case $r
          (((JsonObject ((JsonPair "thm" $info))) (lean:declaration $db "thm" $info $prior $budget))
           ((JsonObject ((JsonPair "def" $info))) (lean:declaration $db "def" $info $prior $budget))
+          ((JsonObject ((JsonPair "opaque" $info))) (lean:declaration $db "opaque" $info $prior $budget))
           ((JsonObject ((JsonPair "axiom" $info))) (lean:assumption $db $info $prior $budget))
           ((JsonObject ((JsonPair "inductive" $info))) (lean:block $db $info $prior))
+          ((JsonObject ((JsonPair "quot" $info))) (lean:quotient $db $info $prior))
           ((JsonObject ($a $b)) (let true (lean:node $db $a $b) Stored))
           ($_ (empty))))))
 
@@ -385,17 +429,24 @@
 (= (lean:read $db $count $line $prior $budget)
    (let $text (system:read-line)
      (if (== $text "")
-         (lean:send (JsonArray ("end" $count $line)))
+         (case $prior
+           (((History $_m $_i) (lean:send (JsonArray ("end" $count $line))))
+            ($_ (lean:send (JsonArray ("decline" $count $line "incomplete-quotient"))))))
          (let $next (+ $line 1)
            (case (collapse (lean:record $db $next $prior $budget (json:parse $text)))
              (((Stored) (lean:read $db $count $next $prior $budget))
+              (((Pending $k)) (lean:read $db $count $next $k $budget))
+              (((Stopped $reason)) (lean:send (JsonArray ("decline" $count $next $reason))))
               (((Proposed $k $record))
                (let $_ (lean:send $record)
                  (lean:read $db (+ $count 1) $next $k $budget)))
               ($_ (lean:stop $db $count $next))))))))
 
 (= (lean:propose $budget)
-   (lean:read (lean:source false) 0 0 (History 0 0) $budget))
+   (lean:read (lean:source false false) 0 0 (History 0 0) $budget))
 
 (= (lean:propose-projections $budget)
-   (lean:read (lean:source true) 0 0 (History 0 0) $budget))
+   (lean:read (lean:source true false) 0 0 (History 0 0) $budget))
+
+(= (lean:propose-compact $budget)
+   (lean:read (lean:source true true) 0 0 (History 0 0) $budget))

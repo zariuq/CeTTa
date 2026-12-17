@@ -2,6 +2,7 @@
  * declaration admission.  Usage: test_mm0 HOL.MMB HOL.MM0 */
 #include "mm0.h"
 #include "mm0_internal.h"
+#include "mm0_program.h"
 #include "mm0_semantic.h"
 
 #include <stdio.h>
@@ -90,11 +91,57 @@ static uint32_t thm_of(Mm0Theory *th, const char *name) {
 
 /* ---- MMB loading --------------------------------------------------------- */
 
+/* Neither interruption nor an incomplete specification can publish a
+ * partial theory, even after a prefix was retained by the caller. */
+static void stream_hol(const char *binary, const char *source, size_t bytes) {
+    FILE *p = fopen(binary, "rb"), *s = fopen(source, "rb");
+    Mm0Theory *th = mm0_theory_new();
+    if (!th || !p || !s) abort();
+    Mm0TheoryStats counts = {0};
+    uint64_t read = 0;
+    Mm0Verification check = {.counts=&counts, .bytes_read=&read};
+    Mm0Source proof = {.stream=p}, spec = {.stream=s};
+    Mm0Options opt;
+    mm0_options_init(&opt);
+    long polls = 0;
+    opt.poll = stop_after_three;
+    opt.poll_context = &polls;
+    Mm0Error err;
+    CHECK(mm0_load_mmb_with(check, th, proof, spec, &opt, &err) == MM0_INTERRUPTED && polls == 3,
+          "interrupted proof and specification");
+    CHECK(!th->norder && !counts.sorts && !read, "interrupted streams publish no counts or theory");
+    rewind(p);
+    FILE *short_spec = tmpfile();
+    if (!short_spec || ftell(s) <= 0) abort();
+    rewind(s);
+    int byte;
+    do {
+        byte = fgetc(s);
+        if (byte == EOF || fputc(byte, short_spec) == EOF) abort();
+    } while (byte != ';');
+    rewind(short_spec);
+    CHECK(mm0_load_mmb_with(check, th, proof, (Mm0Source){.stream=short_spec}, NULL, &err)
+          == MM0_REFUSED && err.line, "short specification on a stream");
+    fclose(short_spec);
+    CHECK(!th->norder && !counts.sorts && !read, "short input publishes no counts or theory");
+    rewind(p);
+    rewind(s);
+    CHECK(mm0_load_mmb_with(check, th, proof, spec, NULL, &err) == MM0_OK, "reload after interruption");
+    fclose(p);
+    fclose(s);
+    CHECK(read == bytes && counts.sorts == 3 && counts.terms == 34 && counts.theorems == 127,
+          "exact counts including optional index");
+    CHECK(thm_of(th, "syl") != UINT32_MAX && thm_of(th, "TRUTH") != UINT32_MAX,
+          "admitted statement names survive both streams");
+    mm0_theory_free(th);
+}
+
 static Mm0Theory *load_hol(const char *mmb_path, const char *spec_path) {
     size_t mlen, slen;
     unsigned char *mmb = slurp(mmb_path, &mlen), *spec = slurp(spec_path, &slen);
     CHECK(mmb && spec, "read hol files");
     if (!mmb || !spec) exit(2);
+    stream_hol(mmb_path, spec_path, mlen);
     Mm0Theory *th = mm0_theory_new();
     Mm0Error err;
     Mm0Status st = mm0_load_mmb(th, mmb, mlen, (const char *)spec, slen, NULL, &err);

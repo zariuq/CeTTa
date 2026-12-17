@@ -8,15 +8,16 @@
 
 static const char *const operations[] = {
     NULL, "pred", "add", "sub", "mul", "pow", "shiftLeft", "beq", "ble",
-    "div", "mod", "shiftRight", "land", "lor", "xor"
+    "div", "mod", "shiftRight", "land", "lor", "xor", "log2", "gcd", "modCore"
 };
+_Static_assert(sizeof operations / sizeof *operations == NAT_OPS, "natural operation names");
 
 static bool declared(LeanKernel *k, LeanTerm name, LeanTerm type) {
     const LeanDecl *d = lean_find(k, name);
     return d && d->params == k->nil && d->type == type;
 }
 
-static bool naturals(LeanKernel *k) {
+bool lean_naturals_installed(LeanKernel *k) {
     const LeanDecl *d = lean_find(k, k->nat);
     if (!d || d->kind != LD_FAMILY || d->params != k->nil ||
         d->type != sort(k, succ(k, k->zero)) || width(k, d->ctors) != 2 ||
@@ -25,7 +26,7 @@ static bool naturals(LeanKernel *k) {
     return declared(k, k->nat_zero, n) && declared(k, k->nat_succ, arrow(k, n, n));
 }
 
-static bool strings(LeanKernel *k) {
+bool lean_strings_installed(LeanKernel *k) {
     LeanTerm type = sort(k, succ(k, k->zero)), c = mono(k, k->character);
     if (!declared(k, k->character, type) ||
         !declared(k, k->char_of_nat, arrow(k, mono(k, k->nat), c)) ||
@@ -46,9 +47,9 @@ static bool strings(LeanKernel *k) {
 }
 
 LeanTerm lean_literal_type(LeanKernel *k, LeanTerm source) {
-    if (!naturals(k)) return 0;
+    if (!lean_naturals_installed(k)) return 0;
     if (tag(k, source) == L_NAT) return mono(k, k->nat);
-    return tag(k, source) == L_STRING && strings(k) ? mono(k, k->string) : 0;
+    return tag(k, source) == L_STRING && lean_strings_installed(k) ? mono(k, k->string) : 0;
 }
 
 static LeanTerm numeral(LeanKernel *k, uint32_t i) {
@@ -91,7 +92,7 @@ bool lean_decode_nat(LeanKernel *k, LeanTerm x, CettaBigInteger *out) {
     return ok;
 }
 
-static LeanTerm encode(LeanKernel *k, const CettaBigInteger *n) {
+LeanTerm lean_encode_nat(LeanKernel *k, const CettaBigInteger *n) {
     int64_t i;
     if (cetta_big_fits_i64(n, &i)) return LEAN_NODE(k, L_NAT, tc_integer(k->terms, i));
     char *digits = cetta_big_text(n);
@@ -142,7 +143,7 @@ void lean_recognize_lookup(LeanKernel *k, LeanDecl *d) {
     LeanTerm a = second(k, seq);
     const LeanDecl *family = lean_find(k, first(k, first(k, seq)));
     if (!family || family->kind != LD_FAMILY || family->num_params != 1 || family->indices ||
-        body_of(k, rest) != lift(k, a, 2) || !naturals(k)) return;
+        body_of(k, rest) != lift(k, a, 2) || !lean_naturals_installed(k)) return;
     LeanTerm levels = d->params == k->nil ? k->nil :
         LEAN_TUPLE(k, LEAN_NODE(k, L_PARAM, part(k, d->params, 0)));
     LeanTerm get = constant(k, d->name, levels);
@@ -166,29 +167,53 @@ void lean_recognize_lookup(LeanKernel *k, LeanDecl *d) {
     }
 }
 
-static LeanTerm conditional(LeanKernel *k, bool dependent, LeanTerm prop, LeanTerm decision,
-                            LeanTerm yes, LeanTerm no) {
+static LeanTerm branches(LeanKernel *k, bool dependent, LeanTerm type, LeanTerm prop,
+                         LeanTerm decision, LeanTerm yes, LeanTerm no) {
     LeanTerm u = LEAN_TUPLE(k, succ(k, k->zero));
     LeanTerm c = constant(k, lean_name(k, dependent ? "dite" : "ite"), u);
-    return app2(k, app3(k, c, mono(k, k->nat), prop, decision), yes, no);
+    return app2(k, app3(k, c, type, prop, decision), yes, no);
 }
 
-/* Check both branches on variables. In the dependent case the witness
- * given to the selected branch is the one carried by the decision. */
+static LeanTerm conditional(LeanKernel *k, bool dependent, LeanTerm prop, LeanTerm decision,
+                            LeanTerm yes, LeanTerm no) {
+    return branches(k, dependent, mono(k, k->nat), prop, decision, yes, no);
+}
+
+static LeanTerm verdict(LeanKernel *k, bool yes) {
+    return named(k, yes ? "Decidable.isTrue" : "Decidable.isFalse");
+}
+
+static bool two_verdicts(LeanKernel *k) {
+    const LeanDecl *d = lean_find(k, lean_name(k, "Decidable"));
+    if (!d || d->kind != LD_FAMILY || width(k, d->ctors) != 2 || d->num_params != 1 ||
+        d->indices || d->type != arrow(k, k->prop, sort(k, succ(k, k->zero)))) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+        const LeanDecl *c = lean_find(k, first(k, verdict(k, i)));
+        if (!c || c->kind != LD_CTOR || c->family != d->name || c->fields != 1) return false;
+    }
+    return true;
+}
+
+/* Check both branches at a variable result type. A decision can carry
+ * its branch in a Boolean field or in the constructor itself. In both
+ * representations a dependent branch receives the actual witness. */
 static bool conditionals(LeanKernel *k, bool dependent) {
-    LeanTerm n = mono(k, k->nat), reflects = named(k, "Bool.Reflects");
+    bool separate = two_verdicts(k);
+    LeanTerm reflects = named(k, "Bool.Reflects");
     LeanTerm neg = named(k, "Not"), intro = named(k, "Decidable.intro");
-    LeanTerm g = extend(k, k->nil, k->prop);
-    g = extend(k, g, dependent ? arrow(k, var(k, 0), n) : n);
-    g = extend(k, g, dependent ? arrow(k, app(k, neg, var(k, 1)), n) : n);
+    LeanTerm g = extend(k, extend(k, k->nil, sort(k, succ(k, k->zero))), k->prop);
+    g = extend(k, g, dependent ? arrow(k, var(k, 0), var(k, 1)) : var(k, 1));
+    g = extend(k, g, dependent ? arrow(k, app(k, neg, var(k, 1)), var(k, 2)) : var(k, 2));
     for (unsigned choice = 0; choice < 2; ++choice) {
         LeanTerm b = mono(k, choice ? k->yes : k->no);
-        LeanTerm p = var(k, 2), htype = app2(k, reflects, b, p);
-        if (!equation(k, g, htype, choice ? p : app(k, neg, p), k->prop)) return false;
-        LeanTerm h = var(k, 0), dec = app3(k, intro, var(k, 3), b, h);
+        LeanTerm p = var(k, 2), htype = choice ? p : app(k, neg, p);
+        if (!separate && !equation(k, g, app2(k, reflects, b, p), htype, k->prop)) return false;
+        LeanTerm h = var(k, 0), a = var(k, 4);
+        LeanTerm dec = separate ? app2(k, verdict(k, choice), var(k, 3), h)
+                                : app3(k, intro, var(k, 3), b, h);
         LeanTerm t = var(k, 2), e = var(k, 1), taken = choice ? t : e;
-        LeanTerm test = conditional(k, dependent, var(k, 3), dec, t, e);
-        if (!equation(k, extend(k, g, htype), test, dependent ? app(k, taken, h) : taken, n))
+        LeanTerm test = branches(k, dependent, a, var(k, 3), dec, t, e);
+        if (!equation(k, extend(k, g, htype), test, dependent ? app(k, taken, h) : taken, a))
             return false;
     }
     return true;
@@ -210,12 +235,43 @@ static LeanTerm equality(LeanKernel *k, LeanTerm type, LeanTerm x, LeanTerm y) {
     return app3(k, eq, type, x, y);
 }
 
+/* Some decision procedures test b = true and then construct one of
+ * two verdicts. Check the open equation, both possible tests and both
+ * branches. The proofs inside the constructors may depend on the test. */
+static bool by_boolean_test(LeanKernel *k, LeanTerm ctx, LeanTerm decision, LeanTerm p, LeanTerm b) {
+    LeanTerm u = lean_unfold(k, decision);
+    uint32_t argc;
+    if (!u || lean_spine(k, u, &argc) != constant(k, lean_name(k, "dite"),
+            LEAN_TUPLE(k, succ(k, k->zero))) || argc != 5) return false;
+    LeanTerm bool_ty = mono(k, k->boolean), truth = mono(k, k->yes);
+    LeanTerm test = equality(k, bool_ty, b, truth);
+    LeanTerm instance = named(k, "instDecidableEqBool"), dec = named(k, "Decidable");
+    LeanTerm type = app(k, dec, p);
+    LeanTerm rhs = branches(k, true, type, test, app2(k, instance, b, truth),
+                            lean_arg(k, u, 1), lean_arg(k, u, 0));
+    if (u != rhs || !equation(k, ctx, decision, rhs, type)) return false;
+    for (unsigned choice = 0; choice < 2; ++choice) {
+        LeanTerm ctor = verdict(k, choice), branch = lean_arg(k, u, choice);
+        if (tag(k, branch) != L_LAM) return false;
+        LeanTerm body = body_of(k, branch);
+        if (tag(k, body) != L_APP || first(k, body) != app(k, ctor, lift(k, p, 1))) return false;
+        LeanTerm value = choice ? truth : mono(k, k->no);
+        LeanTerm query = app2(k, instance, value, truth);
+        LeanTerm equal = equality(k, bool_ty, value, truth);
+        LeanTerm result_term = result(k, lean_whnf(k, k->nil, query));
+        if (tag(k, result_term) != L_APP || first(k, result_term) != app(k, ctor, equal) ||
+            !equation(k, k->nil, query, result_term, app(k, dec, equal))) return false;
+    }
+    return true;
+}
+
 static bool decision_nat(LeanKernel *k, LeanTerm ctx, LeanTerm x, LeanTerm y, unsigned op) {
     LeanTerm test = operation(k, op);
     if (!test) return false;
     LeanTerm p = op == BLE ? le(k, x, y) : equality(k, mono(k, k->nat), x, y);
     LeanTerm b = app2(k, test, x, y);
     LeanTerm decision = app2(k, named(k, op == BLE ? "Nat.decLe" : "Nat.decEq"), x, y);
+    if (two_verdicts(k)) return by_boolean_test(k, ctx, decision, p, b);
     LeanTerm d = result(k, lean_whnf(k, ctx, decision));
     uint32_t argc;
     if (!d || lean_spine(k, d, &argc) != named(k, "Decidable.intro") || argc != 3) return false;
@@ -227,9 +283,10 @@ static bool decision_nat(LeanKernel *k, LeanTerm ctx, LeanTerm x, LeanTerm y, un
 /* Both operations recurse on a strictly positive budget. The input first
  * supplies succ x units. Each recursive call subtracts y >= 1 from x,
  * consuming one unit, so the zero-budget branch is unreachable. */
-static bool division(LeanKernel *k, LeanTerm f, bool mod) {
+static bool division(LeanKernel *k, LeanTerm f, unsigned op) {
+    bool mod = op != DIV, wrap = op == MOD;
     LeanTerm sub = operation(k, SUB);
-    if (!sub || !conditionals(k, true) || (mod && !conditionals(k, false))) return false;
+    if (!sub || !conditionals(k, true) || (wrap && !conditionals(k, false))) return false;
     LeanTerm n = mono(k, k->nat), z = mono(k, k->nat_zero), s = mono(k, k->nat_succ);
     LeanTerm one = app(k, s, z);
     LeanTerm go = named(k, mod ? "Nat.modCore.go" : "Nat.div.go");
@@ -237,17 +294,27 @@ static bool division(LeanKernel *k, LeanTerm f, bool mod) {
         pi(k, n, pi(k, n, arrow(k, le(k, app(k, s, var(k, 0)), var(k, 1)), n)))));
     if (!lean_check(k, k->nil, go, gt)) return false;
     LeanTerm g = extend(k, k->nil, n);
-    if (mod && !equation(k, g, app2(k, f, z, var(k, 0)), z, n)) return false;
+    if (!mod && !equation(k, g, app2(k, f, var(k, 0), z), z, n)) return false;
+    if (wrap && !equation(k, g, app2(k, f, z, var(k, 0)), z, n)) return false;
     g = extend(k, g, n);
     LeanTerm x = var(k, 1), y = var(k, 0);
     if (!decision_nat(k, g, x, y, BLE)) return false;
-    LeanTerm top = mod ? app(k, s, x) : x;
+    LeanTerm top = wrap ? app(k, s, x) : x;
+    /* A previously admitted remainder loop already carries the open
+     * recursion equations. Only the two wrapper cases remain. */
+    LeanTerm core = wrap ? operation(k, MOD_CORE) : 0;
+    if (core) {
+        LeanTerm rhs = conditional(k, false, le(k, y, top),
+                                   app2(k, named(k, "Nat.decLe"), y, top),
+                                   app2(k, core, top, y), top);
+        return equation(k, g, app2(k, f, top, y), rhs, n);
+    }
     LeanTerm a = lift(k, top, 1);
     LeanTerm start = app3(k, go, var(k, 1), var(k, 0), app(k, s, a));
     start = app2(k, start, a, app(k, named(k, "Nat.lt_succ_self"), a));
     LeanTerm rhs = if_le(k, one, y, start, mod ? top : z);
-    if (mod) rhs = conditional(k, false, le(k, y, top),
-                               app2(k, named(k, "Nat.decLe"), y, top), rhs, top);
+    if (wrap) rhs = conditional(k, false, le(k, y, top),
+                                app2(k, named(k, "Nat.decLe"), y, top), rhs, top);
     if (!equation(k, g, app2(k, f, top, y), rhs, n)) return false;
 
     /* x, y, hy : 1 <= y, fuel, h : succ x <= succ fuel */
@@ -276,7 +343,7 @@ static LeanTerm if_bool(LeanKernel *k, LeanTerm b, LeanTerm yes, LeanTerm no) {
  * successor fuel. The step must be F a (fun y _ => go fuel y _). This
  * leaves F to be checked with an arbitrary induction hypothesis, without
  * assuming that a recursive call computes like the outer fixpoint. */
-static bool fuel_recursion(LeanKernel *k, LeanTerm fixed) {
+static bool fuel_recursion(LeanKernel *k, LeanTerm fixed, LeanTerm *decrease) {
     if (tc_locally_closed(k->terms, fixed) != TC_DECIDED_ADMITTED) return false;
     LeanTerm a = var(k, 0), n = mono(k, k->nat), s = mono(k, k->nat_succ);
     LeanTerm type = lean_arg(k, fixed, 3), measure = lean_arg(k, fixed, 1);
@@ -310,13 +377,15 @@ static bool fuel_recursion(LeanKernel *k, LeanTerm fixed) {
     LeanTerm ih = second(k, rhs);
     if (tag(k, ih) != L_LAM || tag(k, body_of(k, ih)) != L_LAM) return false;
     LeanTerm next = body_of(k, body_of(k, ih));
-    return tag(k, next) == L_APP && first(k, next) == app(k, lift(k, rec, 4), var(k, 1));
+    if (tag(k, next) != L_APP || first(k, next) != app(k, lift(k, rec, 4), var(k, 1))) return false;
+    if (decrease) *decrease = second(k, next);
+    return true;
 }
 
-static LeanTerm decreasing(LeanKernel *k) {
+static LeanTerm decreasing(LeanKernel *k, const char *function) {
     /* A private theorem can be qualified by its module. Its type is
      * checked at the application, like any other proof argument. */
-    const char *names[] = {"_proof_1", "_unary", "bitwise", "Nat"};
+    const char *names[] = {"_proof_1", "_unary", function, "Nat"};
     LeanTerm parts[4];
     for (unsigned i = 0; i < 4; ++i) parts[i] = tc_string(k->terms, names[i], strlen(names[i]));
     for (size_t i = k->count; i; --i) {
@@ -332,7 +401,7 @@ static LeanTerm decreasing(LeanKernel *k) {
 
 static bool bitwise(LeanKernel *k, const LeanDecl *d, unsigned op) {
     LeanTerm div = operation(k, DIV), mod = operation(k, MOD), add = operation(k, ADD);
-    LeanTerm beq = operation(k, BEQ), decrease = decreasing(k);
+    LeanTerm beq = operation(k, BEQ), decrease = decreasing(k, "bitwise");
     if (!div || !mod || !add || !beq || !decrease || tag(k, d->value) != L_APP ||
         first(k, d->value) != named(k, "Nat.bitwise")) return false;
     LeanTerm n = mono(k, k->nat), b = mono(k, k->boolean), combine = second(k, d->value);
@@ -351,7 +420,7 @@ static bool bitwise(LeanKernel *k, const LeanDecl *d, unsigned op) {
     uint32_t argc;
     LeanTerm head = lean_spine(k, fixed, &argc);
     if (argc != 5 || tag(k, head) != L_CONST || first(k, head) != lean_name(k, "WellFounded.Nat.fix") ||
-        !fuel_recursion(k, first(k, fixed))) return false;
+        !fuel_recursion(k, first(k, fixed), NULL)) return false;
     LeanTerm pair = second(k, fixed), pack = lam(k, n, lam(k, n, pair));
     if (!equation(k, g, app(k, lean_arg(k, fixed, 2), pair), x, n)) return false;
     LeanTerm f = lean_arg(k, fixed, 1), body = app(k, f, pair);
@@ -377,6 +446,115 @@ static bool bitwise(LeanKernel *k, const LeanDecl *d, unsigned op) {
     LeanTerm rest = conditional(k, false, py, dy, if_bool(k, app2(k, combine, yes, no), x, zero), step);
     LeanTerm rhs = conditional(k, true, px, dx, lam(k, px, lift(k, base, 1)),
                                lam(k, app(k, named(k, "Not"), px), rest));
+    return equation(k, g, lhs, rhs, n);
+}
+
+/* The loop accepts a packaged pair and a proof that its first component
+ * is below the available fuel. Open the pair at the actual recursive
+ * arguments. For a bitwise operation the truth table stays abstract. */
+static bool pair_loop(LeanKernel *k, LeanTerm fixed, LeanTerm step, bool euclidean, LeanNatLoop *w) {
+    LeanTerm n = mono(k, k->nat), b = mono(k, k->boolean), z = mono(k, k->nat_zero);
+    LeanTerm x = var(k, 1), y = var(k, 0), s = mono(k, k->nat_succ);
+    LeanTerm start = lean_unfold(k, fixed);
+    uint32_t argc;
+    if (!start || !lean_spine(k, start, &argc) || argc != 7) return false;
+    LeanTerm pair = second(k, fixed), go = first(k, first(k, first(k, start)));
+    w->initial = lam(k, n, lam(k, n, second(k, start)));
+    w->eager = first(k, lean_arg(k, start, 2));
+    w->cond = lam(k, b, lam(k, n, lam(k, n, if_bool(k, var(k, 2), x, y))));
+    w->lt = app2(k, constant(k, lean_name(k, "LT.lt"), LEAN_TUPLE(k, k->zero)),
+                 n, named(k, "instLTNat"));
+    w->eq = app(k, constant(k, k->eq, LEAN_TUPLE(k, succ(k, k->zero))), n);
+    LeanTerm decision = result(k, lean_whnf(k, extend(k, k->nil, n),
+                                app2(k, named(k, "Nat.decEq"), y, z)));
+    if (!decision || lean_spine(k, decision, &argc) != named(k, "Decidable.intro") || argc != 3)
+        return false;
+    w->decision = lam(k, n, second(k, decision));
+
+    /* f, x, y, hf. A Boolean parameter, if present, is at index four. */
+    LeanTerm loop;
+    TcBinderImage function = {2, var(k, 4)};
+    if (tc_binder_substitute_scope(k->binder, go, &function, euclidean ? 0 : 1, &loop) != TC_DECIDED_ADMITTED)
+        return false;
+    LeanTerm hf = app2(k, w->lt, x, var(k, 2));
+    LeanTerm call = app3(k, loop, var(k, 3), lift(k, pair, 1), y);
+    w->loop = lam(k, n, lam(k, n, lam(k, n, lam(k, hf, call))));
+    if (!euclidean) w->loop = lam(k, arrow(k, b, arrow(k, b, b)), w->loop);
+
+    /* f, x, y, hf, h. The recursive pair is (y % x, x) for Euclid
+     * and (x / 2, y / 2) for the bitwise traversal. */
+    LeanTerm reduce = operation(k, euclidean ? MOD : DIV), two = app(k, s, app(k, s, z));
+    LeanTerm decrease = decreasing(k, euclidean ? "gcd" : "bitwise"), lowered;
+    if (!reduce || !decrease) return false;
+    x = var(k, 3);
+    y = var(k, 2);
+    TcBinderImage next[] = {
+        {1, euclidean ? app2(k, reduce, y, x) : app2(k, reduce, x, two)},
+        {0, euclidean ? x : app2(k, reduce, y, two)}
+    };
+    if (tc_binder_substitute_scope(k->binder, pair, next, 2, &lowered) != TC_DECIDED_ADMITTED)
+        return false;
+    TcBinderImage premises[] = {{4, var(k, 4)}, {3, lift(k, pair, 2)}, {2, var(k, 1)},
+                                {1, lowered}, {0, app3(k, decrease, x, y, var(k, 0))}};
+    LeanTerm proof;
+    if (tc_binder_substitute_scope(k->binder, step, premises, 5, &proof) != TC_DECIDED_ADMITTED)
+        return false;
+    hf = app2(k, w->lt, var(k, 1), app(k, s, var(k, 2)));
+    LeanTerm h = app2(k, named(k, "Bool.Reflects"), mono(k, k->no), app2(k, w->eq, y, z));
+    w->decrease = lam(k, n, lam(k, n, lam(k, n, lam(k, hf, lam(k, h, proof)))));
+    return !k->status;
+}
+
+bool lean_bitwise_witness(LeanKernel *k, const LeanDecl *op, LeanNatLoop *w) {
+    LeanTerm x = var(k, 1), y = var(k, 0);
+    LeanTerm applied = app2(k, op->value, x, y);
+    LeanTerm actual = lean_unfold(k, lean_unfold(k, applied)), step;
+    if (!actual || !fuel_recursion(k, first(k, actual), &step)) return false;
+    LeanTerm bw = first(k, op->value);
+    LeanTerm top = lean_unfold(k, app3(k, bw, var(k, 2), x, y));
+    return pair_loop(k, lean_unfold(k, top), step, false, w);
+}
+
+bool lean_gcd_witness(LeanKernel *k, const LeanDecl *op, LeanNatLoop *w) {
+    LeanTerm x = var(k, 1), y = var(k, 0), step;
+    LeanTerm top = lean_unfold(k, app2(k, mono(k, op->name), x, y));
+    LeanTerm fixed = lean_unfold(k, top);
+    uint32_t argc;
+    LeanTerm head = lean_spine(k, fixed, &argc);
+    if (argc != 5 || tag(k, head) != L_CONST || first(k, head) != lean_name(k, "WellFounded.Nat.fix") ||
+        !fuel_recursion(k, first(k, fixed), &step)) return false;
+    return pair_loop(k, fixed, step, true, w);
+}
+
+/* The first argument is the measure. A nonzero m gives n % m < m.
+ * The initial call therefore needs only m + 1 units of fuel. */
+static bool euclid(LeanKernel *k, const LeanDecl *d) {
+    LeanTerm add = operation(k, ADD), mod = operation(k, MOD), beq = operation(k, BEQ);
+    LeanNatLoop w;
+    if (!add || !mod || !beq || !lean_gcd_witness(k, d, &w) ||
+        !conditionals(k, false) || !conditionals(k, true)) return false;
+    LeanTerm n = mono(k, k->nat), z = mono(k, k->nat_zero), s = mono(k, k->nat_succ);
+    LeanTerm x = var(k, 1), y = var(k, 0), g = extend(k, extend(k, k->nil, n), n);
+    LeanTerm fuel = app(k, w.eager, app2(k, add, x, app(k, s, z)));
+    LeanTerm initial = app(k, app3(k, w.loop, fuel, x, y), app2(k, w.initial, x, y));
+    if (!decision_nat(k, g, x, z, BEQ) ||
+        !equation(k, g, if_bool(k, mono(k, k->yes), x, y), x, n) ||
+        !equation(k, g, if_bool(k, mono(k, k->no), x, y), y, n) ||
+        !equation(k, g, app2(k, mono(k, d->name), x, y), initial, n)) return false;
+
+    /* f, m, n, hf : m < f + 1. The equality branch returns n, the
+     * other one invokes the same loop with one less unit of fuel. */
+    g = extend(k, extend(k, g, n), app2(k, w.lt, x, app(k, s, var(k, 2))));
+    LeanTerm m = var(k, 2), prop = app2(k, w.eq, m, z);
+    LeanTerm test = app2(k, named(k, "Nat.decEq"), m, z);
+    LeanTerm lhs = app(k, app3(k, w.loop, app(k, s, var(k, 3)), m, var(k, 1)), var(k, 0));
+    LeanTerm f = var(k, 4);
+    x = var(k, 3);
+    y = var(k, 2);
+    LeanTerm dec = app2(k, app3(k, w.decrease, f, x, y), var(k, 1), var(k, 0));
+    LeanTerm call = app(k, app3(k, w.loop, f, app2(k, mod, y, x), x), dec);
+    LeanTerm rhs = conditional(k, true, prop, test, lam(k, prop, y),
+                               lam(k, app(k, named(k, "Not"), prop), call));
     return equation(k, g, lhs, rhs, n);
 }
 
@@ -412,11 +590,49 @@ static bool scaling(LeanKernel *k, LeanDecl *d, unsigned op, LeanTerm g, LeanTer
     return true;
 }
 
+/* The source calls a fuelled loop at go x x. Its Boolean eliminator
+ * selects the recursive call only at x >= 2. Keep the two functions
+ * themselves so a certificate can ask for precisely the same laws. */
+bool lean_logarithm_witness(LeanKernel *k, const LeanDecl *d, LeanTerm *choice, LeanTerm *loop) {
+    LeanTerm n = mono(k, k->nat), b = mono(k, k->boolean), x = var(k, 0);
+    if (d->type != arrow(k, n, n)) return false;
+    LeanTerm top = lean_unfold(k, app(k, mono(k, d->name), x));
+    if (tag(k, top) != L_APP || tag(k, first(k, top)) != L_APP ||
+        second(k, top) != x || second(k, first(k, top)) != x) return false;
+    *loop = first(k, first(k, top));
+    if (tc_locally_closed(k->terms, *loop) != TC_DECIDED_ADMITTED) return false;
+    const LeanDecl *family = lean_find(k, k->boolean);
+    if (!family || family->kind != LD_FAMILY || width(k, family->ctors) != 2) return false;
+    bool first_false = part(k, family->ctors, 0) == k->no;
+    LeanTerm rec = constant(k, lean_suffix(k, k->boolean, "rec"), LEAN_TUPLE(k, succ(k, k->zero)));
+    LeanTerm cases = app3(k, rec, lam(k, b, n), var(k, first_false ? 0 : 1), var(k, first_false ? 1 : 0));
+    *choice = lam(k, b, lam(k, n, lam(k, n, app(k, cases, var(k, 2)))));
+    return !k->status;
+}
+
+static bool logarithm(LeanKernel *k, const LeanDecl *d) {
+    LeanTerm div = operation(k, DIV), ble = operation(k, BLE), cond, go;
+    if (!div || !ble || !lean_logarithm_witness(k, d, &cond, &go)) return false;
+    LeanTerm n = mono(k, k->nat), z = mono(k, k->nat_zero), s = mono(k, k->nat_succ);
+    LeanTerm f = var(k, 1), x = var(k, 0), two = app(k, s, app(k, s, z));
+    LeanTerm one = extend(k, k->nil, n), pair = extend(k, one, n);
+    LeanTerm test = app2(k, ble, two, x);
+    LeanTerm half = app2(k, div, x, two);
+    LeanTerm next = app(k, s, app2(k, go, f, half));
+    return lean_check(k, k->nil, go, arrow(k, n, arrow(k, n, n))) &&
+           equation(k, pair, app3(k, cond, mono(k, k->yes), f, x), f, n) &&
+           equation(k, pair, app3(k, cond, mono(k, k->no), f, x), x, n) &&
+           equation(k, one, app(k, mono(k, d->name), x), app2(k, go, x, x), n) &&
+           equation(k, one, app2(k, go, z, x), z, n) &&
+           equation(k, pair, app2(k, go, app(k, s, f), x), app3(k, cond, test, next, z), n);
+}
+
 static bool equations(LeanKernel *k, LeanDecl *d, unsigned op) {
     LeanTerm n = mono(k, k->nat), zero = mono(k, k->nat_zero), s = mono(k, k->nat_succ);
     LeanTerm one = extend(k, k->nil, n), two = extend(k, one, n);
     LeanTerm x = var(k, 1), y = var(k, 0), sx = app(k, s, x), sy = app(k, s, y);
     LeanTerm f = mono(k, d->name);
+    if (op == LOG2) return logarithm(k, d);
     if (op == PRED)
         return d->type == arrow(k, n, n) &&
             lean_compare(k, k->nil, app(k, f, zero), numeral(k, 0)) &&
@@ -453,7 +669,8 @@ static bool equations(LeanKernel *k, LeanDecl *d, unsigned op) {
     case SHL: case SHR:
         return equation(k, one, app2(k, f, y, zero), y, n) &&
                scaling(k, d, op, two, f, x, y, app2(k, f, x, sy));
-    case DIV: case MOD: return division(k, f, op == MOD);
+    case DIV: case MOD: case MOD_CORE: return division(k, f, op);
+    case GCD: return euclid(k, d);
     case LAND: case LOR: case XOR: return bitwise(k, d, op);
     default: return false;
     }
@@ -464,13 +681,13 @@ static bool equations(LeanKernel *k, LeanDecl *d, unsigned op) {
 void lean_recognize_arithmetic(LeanKernel *k, LeanDecl *d) {
     if (d->params != k->nil || first(k, d->name) != k->nat) return;
     for (unsigned i = PRED; i < sizeof operations / sizeof *operations; ++i)
-        if (d->name == lean_suffix(k, k->nat, operations[i]) && naturals(k) &&
+        if (d->name == lean_suffix(k, k->nat, operations[i]) && lean_naturals_installed(k) &&
             equations(k, d, i)) d->arithmetic = i;
 }
 
 bool lean_natural_operation(LeanKernel *k, const LeanDecl *d, uint32_t n) {
-    if (d->name == k->nat_succ && d->kind == LD_CTOR) return n == 1 && naturals(k);
-    return d->arithmetic && n == (d->arithmetic == PRED ? 1u : 2u);
+    if (d->name == k->nat_succ && d->kind == LD_CTOR) return n == 1 && lean_naturals_installed(k);
+    return d->arithmetic && n == lean_arithmetic_arity(d->arithmetic);
 }
 
 bool lean_is_addition(LeanKernel *k, LeanTerm term) {
@@ -502,10 +719,10 @@ LeanTerm lean_natural_reduce(LeanKernel *k, LeanTerm source, bool expand) {
     cetta_big_init(&one);
     LeanTerm out = 0;
     if (expand) {
-        if (tag(k, source) != L_NAT || !naturals(k) || !lean_decode_nat(k, source, &x)) goto done;
+        if (tag(k, source) != L_NAT || !lean_naturals_installed(k) || !lean_decode_nat(k, source, &x)) goto done;
         if (!cetta_big_sign(&x)) out = mono(k, k->nat_zero);
         else if (cetta_big_set_i64(&one, 1) && cetta_big_operation(CETTA_EXACT_INTEGER_V1_SUB, &z, &x, &one))
-            out = app(k, mono(k, k->nat_succ), encode(k, &z));
+            out = app(k, mono(k, k->nat_succ), lean_encode_nat(k, &z));
         goto done;
     }
     uint32_t n;
@@ -516,7 +733,7 @@ LeanTerm lean_natural_reduce(LeanKernel *k, LeanTerm source, bool expand) {
         (n == 2 && !lean_decode_nat(k, second(k, source), &y))) goto done;
     LeanTerm boolean = 0;
     if (lean_compute_nat(k, d->arithmetic, d->radix, &x, &y, &z, &boolean))
-        out = boolean ? mono(k, boolean) : encode(k, &z);
+        out = boolean ? mono(k, boolean) : lean_encode_nat(k, &z);
 done:
     cetta_big_free(&x);
     cetta_big_free(&y);
@@ -565,12 +782,20 @@ bool lean_compute_nat(LeanKernel *k, unsigned op, LeanTerm radix,
     switch (op) {
     case NONE: ok = cetta_big_set_i64(&one, 1) && cetta_big_operation(CETTA_EXACT_INTEGER_V1_ADD, z, x, &one); break;
     case PRED: ok = !cetta_big_sign(x) || (cetta_big_set_i64(&one, 1) && cetta_big_operation(CETTA_EXACT_INTEGER_V1_SUB, z, x, &one)); break;
+    case LOG2: {
+        uint64_t bits = cetta_big_bit_length(x);
+        ok = bits <= INT64_MAX && cetta_big_set_i64(z, bits ? (int64_t)bits-1 : 0);
+        break;
+    }
     case ADD: ok = cetta_big_operation(CETTA_EXACT_INTEGER_V1_ADD, z, x, y); break;
     case SUB: ok = cetta_big_cmp(x, y) < 0 || cetta_big_operation(CETTA_EXACT_INTEGER_V1_SUB, z, x, y); break;
     case MUL: ok = cetta_big_operation(CETTA_EXACT_INTEGER_V1_MUL, z, x, y); break;
     case DIV: ok = !cetta_big_sign(y) || cetta_big_operation(CETTA_EXACT_INTEGER_V1_FQUOT, z, x, y); break;
-    case MOD: ok = cetta_big_sign(y) ? cetta_big_operation(CETTA_EXACT_INTEGER_V1_FREM, z, x, y)
-                                     : cetta_big_abs(z, x); break;
+    case GCD: ok = cetta_big_gcd(z, x, y); break;
+    case MOD: case MOD_CORE:
+        ok = cetta_big_sign(y) ? cetta_big_operation(CETTA_EXACT_INTEGER_V1_FREM, z, x, y)
+                               : cetta_big_abs(z, x);
+        break;
     case SHR:
         if (radix) { ok = scale_nat(k, false, radix, x, y, z); break; }
         ok = !cetta_big_fits_i64(y, &exponent) ||

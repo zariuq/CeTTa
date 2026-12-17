@@ -176,6 +176,18 @@ static uint64_t petta_runtime_random_bounded(
     }
 }
 
+bool cetta_random_between(struct CettaPettaRuntimeState *state,
+    int64_t minimum, int64_t maximum, int64_t *value) {
+    if (!state || !state->random_mutex_ready || !value || minimum > maximum)
+        return false;
+    pthread_mutex_lock(&state->random_mutex);
+    uint64_t bound = (uint64_t)maximum - (uint64_t)minimum + 1u;
+    uint64_t offset = petta_runtime_random_bounded(state, bound);
+    pthread_mutex_unlock(&state->random_mutex);
+    *value = (int64_t)((uint64_t)minimum + offset);
+    return true;
+}
+
 static bool petta_runtime_is_rng_marker(
     const CettaLibraryContext *context, const Atom *atom) {
     if (!atom || atom->kind != ATOM_SYMBOL)
@@ -257,8 +269,12 @@ static const char *petta_runtime_text(Atom *atom) {
     return NULL;
 }
 
-static bool petta_runtime_wall_clock(struct timespec *now) {
-    return now && clock_gettime(CLOCK_REALTIME, now) == 0;
+bool cetta_wall_time(double *instant) {
+    struct timespec now;
+    if (!instant || clock_gettime(CLOCK_REALTIME, &now))
+        return false;
+    *instant = (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0;
+    return true;
 }
 
 static bool petta_format_time_directive(char directive) {
@@ -279,15 +295,13 @@ static bool petta_format_append(
     return true;
 }
 
-static bool petta_format_time_at(
-    const char *format, double instant,
+bool cetta_format_civil_time(
+    const char *format, double instant, const struct tm *civil,
     char *output, size_t capacity) {
-    if (!format || !isfinite(instant) || !output || capacity == 0u)
+    if (!format || !isfinite(instant) || !civil || !output || capacity == 0u ||
+        instant < -0x1p63 || instant >= 0x1p63)
         return false;
-    time_t seconds = (time_t)instant;
-    struct tm local;
-    if (!localtime_r(&seconds, &local))
-        return false;
+    int64_t seconds = (int64_t)instant;
     size_t length = 0u;
     output[0] = '\0';
     for (size_t index = 0u; format[index] != '\0'; index++) {
@@ -345,7 +359,7 @@ static bool petta_format_time_at(
         }
         if (format[index] == ':' && format[index + 1u] == 'z') {
             char offset[16];
-            size_t written = strftime(offset, sizeof(offset), "%z", &local);
+            size_t written = strftime(offset, sizeof(offset), "%z", civil);
             if (written != 5u ||
                 !petta_format_append(output, capacity, &length, offset, 3u) ||
                 !petta_format_append(
@@ -362,7 +376,7 @@ static bool petta_format_time_at(
             return false;
         directive[1] = format[index] == '+' ? 'c' : format[index];
         char piece[256];
-        size_t written = strftime(piece, sizeof(piece), directive, &local);
+        size_t written = strftime(piece, sizeof(piece), directive, civil);
         if (written == 0u ||
             !petta_format_append(
                 output, capacity, &length, piece, written)) {
@@ -480,11 +494,10 @@ static bool petta_runtime_argv(
 }
 
 static bool petta_runtime_current_time(Arena *arena, Atom **result) {
-    struct timespec now;
-    if (!petta_runtime_wall_clock(&now))
+    double instant;
+    if (!cetta_wall_time(&instant))
         return false;
-    *result = atom_float(
-        arena, (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0);
+    *result = atom_float(arena, instant);
     return *result != NULL;
 }
 
@@ -496,14 +509,15 @@ static bool petta_runtime_format_time(
     const char *format = petta_runtime_text(expression->expr.elems[1]);
     if (!format)
         return true;
-    struct timespec now;
+    double instant;
     char formatted[4096];
-    if (!petta_runtime_wall_clock(&now))
+    if (!cetta_wall_time(&instant))
         return false;
-    double instant =
-        (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0;
-    if (!petta_format_time_at(
-            format, instant, formatted, sizeof(formatted))) {
+    time_t seconds = (time_t)instant;
+    struct tm local;
+    if (!localtime_r(&seconds, &local) ||
+        !cetta_format_civil_time(
+            format, instant, &local, formatted, sizeof(formatted))) {
         *recognized = false;
         return false;
     }
@@ -593,11 +607,10 @@ static bool petta_runtime_random_int(
         petta_runtime_int64(expression->expr.elems[start + 1u], &maximum)) {
         if (minimum > maximum)
             return true;
-        pthread_mutex_lock(&state->random_mutex);
-        uint64_t bound = (uint64_t)maximum - (uint64_t)minimum + 1u;
-        uint64_t offset = petta_runtime_random_bounded(state, bound);
-        pthread_mutex_unlock(&state->random_mutex);
-        *result = atom_int(arena, (int64_t)((uint64_t)minimum + offset));
+        int64_t value;
+        if (!cetta_random_between(state, minimum, maximum, &value))
+            return false;
+        *result = atom_int(arena, value);
         return *result != NULL;
     }
 #if CETTA_BUILD_WITH_GMP

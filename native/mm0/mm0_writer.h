@@ -9,10 +9,12 @@
 #include "../tcalc/tcalc_cursor.h"
 #include "../tcalc/tcalc_pool.h"
 #include "../../src/string_ops.h"
+#include <stdio.h>
 
 typedef TcTerm MmbTerm;
 typedef TcTerm MmbProof;
 typedef struct MmbLemma MmbLemma;
+enum { MMB_MAX_HYPOTHESES = 256 };
 typedef struct {
     const char *name;
     uint64_t type; /* mmb.md argument descriptor */
@@ -31,7 +33,10 @@ typedef struct {
     Mm0Theory *base;
     const uint8_t *binary;
     size_t binary_size;
-    CettaByteBuffer spec, table, descriptors, proofs, output;
+    CettaByteBuffer text, table, descriptors;
+    FILE *statements, *proofs;
+    uint64_t verified_bytes;
+    bool finished;
     Mm0NameMap labels;
     Mm0Arena names;
     uint64_t applications, references;
@@ -57,9 +62,11 @@ void mmb_graph_close(MmbGraph *);
 bool mmb_statement(MmbGraph *, MmbStatement);
 bool mmb_prove(MmbGraph *, MmbProof);
 const MmbLemma *mmb_prove_local(MmbGraph *, MmbProof);
-bool mmb_finish(MmbWriter *);
-bool mmb_verify(MmbWriter *, const uint8_t *, size_t);
-bool mmb_reserved(const MmbWriter *, const char *name);
+/* Finish into a new seekable update stream. The assembled document
+ * is checked before the caller can publish it. Replay accepts a pipe. */
+bool mmb_finish(MmbWriter *, FILE *);
+bool mmb_verify(MmbWriter *, FILE *);
+bool mmb_write_spec(MmbWriter *, FILE *);
 bool mmb_error(MmbWriter *, Mm0Status, const char *reason);
 
 MmbTerm mmb_variable(MmbGraph *, uint32_t);

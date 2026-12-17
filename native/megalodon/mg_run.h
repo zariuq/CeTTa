@@ -14,7 +14,7 @@
 #include "mg_elab.h"
 
 typedef struct {
-    const char *path;
+    const char *path; /* NULL for the command line's standard input */
     bool signature;
 } MgRunFile;
 
@@ -24,6 +24,7 @@ typedef enum {
     MG_RUN_EXCEPTION = 2,   /* where Megalodon stops with an uncaught exception */
     MG_RUN_REFUSED = 3,     /* the kernel refused what Megalodon accepts */
     MG_RUN_UNREADABLE = 4,  /* a file could not be read */
+    MG_RUN_RESOURCE = 5,    /* the reader exhausted its resources */
 } MgRunStatus;
 
 /* Evaluate the files in order, stopping at the first that does not go

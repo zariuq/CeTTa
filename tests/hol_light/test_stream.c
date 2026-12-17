@@ -722,6 +722,11 @@ static void test_end_and_header(void) {
     /* bytes after END in a later feed */
     Run u;
     run_open(&u, NULL, HOL_AXIOMS_OPEN, NULL);
+    hol_replay_feed(u.r, m, SAMPLE_LEN + 1, false);
+    CHECK(hol_replay_resume(u.r, 0) == HOL_REPLAY_MALFORMED &&
+          hol_replay_reason(u.r) == HOL_R_STREAM_TRAILING);
+    run_close(&u);
+    run_open(&u, NULL, HOL_AXIOMS_OPEN, NULL);
     hol_replay_feed(u.r, SAMPLE, SAMPLE_LEN, false);
     CHECK(hol_replay_resume(u.r, 0) == HOL_REPLAY_ACCEPTED);
     CHECK(hol_replay_feed(u.r, m, 1, true) == HOL_REPLAY_MALFORMED &&

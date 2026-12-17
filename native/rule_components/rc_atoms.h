@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "src/utf8.h"
+#include "src/byte_source.h"
 
 #define RC_FLAG_FLOAT 4u
 #define RC_FLAG_BIGINT 8u
@@ -186,11 +187,13 @@ bool rc_atoms_equal(const T *a, const T *b);
 bool rc_atoms_head_apart(const T *a, const T *b, const char *names, const uint32_t *ctor_name_off, uint16_t symc, uint16_t exprc);
 
 /* ---- the run's source ---- */
-typedef struct { const uint8_t *bytes; size_t len; } RcAtomsSource;
+typedef CettaByteSource RcAtomsSource;
 extern RC_HEAP_LOCAL RcAtomsSource rc_atoms_source;
 /* the module's CONS, CP and NIL (set by its rc_components_init) */
 void rc_atoms_source_ctors(uint16_t cons, uint16_t cp, uint16_t nil);
-static inline void rc_atoms_set_source(const uint8_t *bytes, size_t len) { rc_atoms_source = (RcAtomsSource){bytes, len}; }
+static inline void rc_atoms_set_source(const uint8_t *bytes, size_t len) {
+    rc_atoms_source = (RcAtomsSource){.bytes=bytes, .len=len};
+}
 static inline bool rc_atoms_is_cursor(const T *x) { return ((uintptr_t)x & 7u) == 2u; }
 static inline size_t rc_atoms_cursor_pos(const T *x) { return (size_t)((uintptr_t)x >> 3); }
 /* the suffix of the source from byte POS (a scalar's start): a cursor, or NIL at the end */

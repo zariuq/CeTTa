@@ -8,7 +8,8 @@ typedef struct {
     LeanTerm context, a, b;
     const LeanDecl *f, *h;
     LeanProof left, right;
-    bool initial, similar;
+    bool initial, similar, head_first;
+    LeanTerm conflict;
 } Comparison;
 
 static LeanProof extend_path(LeanKernel *k, LeanProof path, LeanProof step) {
@@ -170,6 +171,23 @@ static LeanProof local_value(LeanKernel *k, LeanTerm g, LeanTerm a) {
     return tag(k, a) == L_VAR || tag(k, a) == L_LET ? lean_head_step(k, g, a, false, NULL) : 0;
 }
 
+/* A visible case split can discard arguments. Select its result before
+ * comparing the branches. For a computed selector try congruence first:
+ * the inputs can agree without evaluating the test on either side. */
+static bool selects(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    if (tag(k, a) == L_PROJ || tag(k, b) == L_PROJ) return true;
+    if (tag(k, a) != L_APP || tag(k, b) != L_APP) return false;
+    uint32_t m, n;
+    LeanTerm head = lean_spine(k, a, &m);
+    if (tag(k, head) != L_CONST || lean_spine(k, b, &n) != head || m != n) return false;
+    const LeanDecl *rec = lean_find(k, first(k, head));
+    if (!rec || rec->kind != LD_REC || !lean_saturated(rec, m)) return false;
+    const LeanDecl *family = lean_find(k, rec->family);
+    return family && !family->recursive &&
+           constructor(lean_root_decl(k, second(k, a))) &&
+           constructor(lean_root_decl(k, second(k, b)));
+}
+
 static LeanProof common(Comparison *s) {
     LeanKernel *k = s->k;
     if (!definition(s->f) || !definition(s->h)) return 0;
@@ -178,10 +196,15 @@ static LeanProof common(Comparison *s) {
     LeanProof r = unfold(k, s->context, s->b);
     if (r && result(k, r) == s->a) return lean_symm(k, r);
     if (l && r && result(k, l) == result(k, r)) return lean_trans(k, l, lean_symm(k, r));
-    /* A field projection can discard a large, unrelated field. */
-    if (s->similar && s->f == s->h &&
-        (tag(k, result(k, l)) == L_PROJ || tag(k, result(k, r)) == L_PROJ))
-        s->similar = false;
+    if (s->similar && s->f == s->h) {
+        /* A higher-order definition may discard its last function.
+         * Comparing two different bodies here can unfold a recursive
+         * call under every binder. Let the caller reduce first. A stuck
+         * call still has the later congruence trial. */
+        s->head_first = tag(k, s->a) == L_APP && second(k, s->a) != second(k, s->b) &&
+            tag(k, second(k, s->a)) == L_LAM && tag(k, second(k, s->b)) == L_LAM;
+        if (s->head_first || selects(k, result(k, l), result(k, r))) s->similar = false;
+    }
     return 0;
 }
 
@@ -317,12 +340,17 @@ static bool closed_numbers(const Comparison *s);
 static bool stuck(Comparison *s) {
     LeanKernel *k = s->k;
     LeanTerm g = s->context, x = s->a, y = s->b;
-    if (lean_clash(k, x, y)) return true;
-    if (tag(k, x) == L_CONST && tag(k, y) == L_CONST && lean_separate(k, s->f, s->h))
-        return true;
+    if (lean_clash(k, x, y, &s->conflict)) return true;
+    if (tag(k, x) == L_CONST && tag(k, y) == L_CONST) {
+        s->conflict = lean_separate(k, s->f, s->h);
+        if (s->conflict) return true;
+    }
     if (closed_numbers(s)) {
         LeanTerm a = result(k, lean_whnf(k, g, x)), b = result(k, lean_whnf(k, g, y));
-        if (tag(k, a) == L_NAT && tag(k, b) == L_NAT && a != b) return true;
+        if (tag(k, a) == L_NAT && tag(k, b) == L_NAT && a != b) {
+            s->conflict = LEAN_TUPLE(k, a, b);
+            return true;
+        }
     }
     /* Once comparison of the bases has failed, peeling identical
      * numerals can only repeat that comparison. Leave it undecided. */
@@ -331,7 +359,10 @@ static bool stuck(Comparison *s) {
     if (lean_is_addition(k, x) && first(k, x) == first(k, y)) {
         LeanTerm a = result(k, lean_whnf(k, g, second(k, x)));
         LeanTerm b = result(k, lean_whnf(k, g, second(k, y)));
-        if (tag(k, a) == L_NAT && tag(k, b) == L_NAT && a != b) return true;
+        if (tag(k, a) == L_NAT && tag(k, b) == L_NAT && a != b) {
+            s->conflict = LEAN_TUPLE(k, a, b);
+            return true;
+        }
     }
     return lean_blocked_case(k, g, s->f, x, s->h, y) || lean_blocked_case(k, g, s->h, y, s->f, x);
 }
@@ -375,7 +406,7 @@ static uint32_t operation(Comparison *s, unsigned op, LeanTerm u, LeanTerm v) {
     case VISIBLE_FIELD: return visible_field(k, g, u, v);
     case SIMILAR: return s->similar;
     case DISSIMILAR: return !s->similar;
-    case CONGRUENT: return lean_clash(k, u, v) ? 0 : structural(k, g, u, v);
+    case CONGRUENT: return lean_clash(k, u, v, NULL) ? 0 : structural(k, g, u, v);
     case CLOSED_NUMBERS: return closed_numbers(s);
     case MEET_HEADS: return meet_heads(k, u, v);
     case PROOF_CANDIDATE:
@@ -473,16 +504,25 @@ static Answer direct(Comparison *s) {
     return p ? PROVED : OPEN;
 }
 
-LeanProof lean_conversion(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+LeanProof lean_conversion(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, LeanTerm *residual) {
     LeanProof l = 0, r = 0;
+    bool head_first = false;
     while (lean_tick(k)) {
         const LeanDecl *f = lean_root_decl(k, a), *h = lean_root_decl(k, b);
         bool alike = tag(k, a) == tag(k, b) && tag(k, a) != L_PROJ && (tag(k, a) != L_APP ||
                      (f && f == h && f->kind != LD_REC) || first(k, a) == first(k, b));
-        Comparison s = {k, g, a, b, f, h, 0, 0, !l && !r, alike};
+        /* Retain the demand through intervening definitions such as
+         * conditionals. A recursive comparison starts its own demand. */
+        Comparison s = {.k=k, .context=g, .a=a, .b=b, .f=f, .h=h, .initial=!l && !r,
+                        .similar=alike && !head_first, .head_first=head_first};
         Answer answer = k->program.terms ? ask(&s, k->program.answers[LP_DEF_EQ]) : direct(&s);
+        head_first = s.head_first;
         if (answer == PROVED) return meet(k, l, s.left, r);
-        if (answer != MOVE || k->status) break;
+        if (answer != MOVE || k->status) {
+            if (answer == STOP && s.conflict) *residual = s.conflict;
+            else if (!k->status && (l || r)) *residual = LEAN_TUPLE(k, a, b);
+            break;
+        }
         if (s.left) {
             l = extend_path(k, l, s.left);
             if (!l) break;

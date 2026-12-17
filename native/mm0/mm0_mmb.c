@@ -64,8 +64,17 @@ typedef struct {
 } Decoder;
 
 typedef struct {
+    uint8_t *bytes;
+    size_t len, cap;
+} MmbWindow;
+
+typedef struct {
     const uint8_t *file, *end;
     size_t len;
+    FILE *stream;
+    uint64_t bytes_read;
+    MmbWindow prefix, packet;
+    const uint8_t *proof_end;
     uint32_t num_sorts, num_terms, num_thms;
     const uint8_t *sorts, *term_table, *thm_table;
     uint32_t nsorts, nterms, nthms;           /* checked so far */
@@ -79,12 +88,16 @@ typedef struct {
     uint64_t *bound_deps; size_t bound_deps_cap;
     uint32_t next_bv;                          /* bound variables in use */
 
-    const uint8_t *stmt, *cmd;                 /* for error locations */
+    const uint8_t *stmt;
+    int64_t position, command;                 /* absolute byte offsets */
     Mm0Error *error;
     Mm0Steps *steps;
     const CettaProofProgram *program;
     Mm0Theory *theory;                         /* NULL in check-only mode */
-    Mm0Spec *spec;                             /* NULL without a specification */
+    Mm0NativeSpec *spec;                      /* NULL without a specification */
+    const Mm0Theory *library;
+    bool *local;
+    size_t statements, claims;
     Mm0SpecNames names;
     Decoder dec;                               /* reused by each retained statement */
     Mm0Expr **rhyps; size_t rhyps_cap;         /* a retained theorem's hypotheses */
@@ -95,8 +108,7 @@ static bool fail(Mmb *v, Mm0Status status, const char *reason) {
     if (e && e->status == MM0_OK) {
         e->status = status;
         e->reason = reason;
-        const uint8_t *at = v->cmd ? v->cmd : v->stmt;
-        e->offset = at ? (int64_t)(at - v->file) : -1;
+        e->offset = v->command >= 0 ? v->command : v->position;
     }
     return false;
 }
@@ -127,8 +139,8 @@ HOT bool step(Mmb *v) {
 /* Every command is read with five bytes available (mmb.md "To permit
  * read-ahead"); `cmd_at` checks that before decoding.  Positions only ever
  * advance from inside the file. */
-HOT bool cmd_at(Mmb *v, const uint8_t *p, MmbCmd *out) {
-    ENSURE_FORMAT((size_t)(v->end - p) >= 5, "command out of range");
+HOT bool cmd_at(Mmb *v, const uint8_t *p, const uint8_t *end, MmbCmd *out) {
+    ENSURE_FORMAT(end - p >= 5, "command out of range");
     *out = mmb_cmd(p);
     return true;
 }
@@ -236,9 +248,9 @@ static bool run_unify(Mmb *v, UnifyMode mode, const uint8_t *cmd, MbExpr *target
     CHECK(push_ustack(v, target));
     for (;;) {
         CHECK(step(v));
-        v->cmd = cmd;
+        v->command = cmd - v->file;
         MmbCmd c = {0};
-        CHECK(cmd_at(v, cmd, &c));
+        CHECK(cmd_at(v, cmd, v->end, &c));
         if (v->program && c.op != MMB_CMD_END) {
             CHECK(interpret_unification(v, mode, c));
             cmd += c.size;
@@ -378,6 +390,7 @@ static bool proof_term(Mmb *v, ProofMode mode, uint32_t t, MbExpr **out) {
 static bool proof_thm(Mmb *v, ProofMode mode, uint32_t t, MbExpr **out) {
     ENSURE(mode != MODE_DEF, "invalid opcode in def");
     ENSURE(t < v->nthms, "theorem out of range");
+    ENSURE(!v->library || t < v->library->nthms || v->local[t], "MMB public dependency");
     ThmEntry th = thm_entry(v, t);
     MbExpr *e = NULL;
     CHECK(pop_as(v, SLOT_EXPR, &e));
@@ -461,9 +474,9 @@ static bool match_body(Mmb *v, MbExpr *definition, MbExpr *body) {
     GROW(v->uheap, v->uheap_cap, definition->nargs, "unify heap allocation");
     for (size_t i = 0; i < definition->nargs; ++i) v->uheap[i] = (uintptr_t)definition->args[i];
     v->uhp = definition->nargs;
-    const uint8_t *saved = v->cmd;
+    int64_t saved = v->command;
     bool ok = run_unify(v, U_DEF, v->file + te.p_args + 8 * ((size_t)te.nargs + 1), body);
-    v->cmd = saved;
+    v->command = saved;
     return ok;
 }
 
@@ -486,9 +499,9 @@ static bool interpret_proof(Mmb *, ProofMode, MmbCmd);
 static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
     for (;;) {
         if (!step(v)) return NULL;
-        v->cmd = cmd;
+        v->command = v->position + (cmd - v->stmt);
         MmbCmd c = {0};
-        if (!cmd_at(v, cmd, &c)) return NULL;
+        if (!cmd_at(v, cmd, v->proof_end, &c)) return NULL;
         if (v->program && c.op != MMB_CMD_END) {
             if (!interpret_proof(v, mode, c)) return NULL;
             cmd += c.size;
@@ -639,7 +652,7 @@ static bool decode_expr(Mmb *v, Decoder *d, uint32_t nargs, const uint8_t **pcmd
     d->nf = 0;
     for (;;) {
         MmbCmd c = {0};
-        CHECK(cmd_at(v, cmd, &c));
+        CHECK(cmd_at(v, cmd, v->end, &c));
         cmd += c.size;
         Mm0Expr *e = NULL;
         bool opened = false;
@@ -790,7 +803,7 @@ static bool retain_thm(Mmb *v, uint32_t t, bool axiom, bool local) {
     size_t nhyps = 0;
     for (;;) {
         MmbCmd c = {0};
-        CHECK(cmd_at(v, cmd, &c));
+        CHECK(cmd_at(v, cmd, v->end, &c));
         if (c.op == MMB_CMD_END) break;
         ENSURE_FORMAT(c.op == MMB_UNIFY_HYP, "statement decoding");
         cmd += c.size;
@@ -815,10 +828,13 @@ static bool retain_thm(Mmb *v, uint32_t t, bool axiom, bool local) {
 /* ---- statements (mm0-c verify) ----------------------------------------- */
 
 static bool spec_status(Mmb *v, Mm0Status status) {
-    v->cmd = NULL;
+    v->command = -1;
     if (status == MM0_OK) return true;
     if (v->error && v->error->status == MM0_OK) mm0_error_set(v->error, status, "specification");
-    if (v->error && v->error->offset < 0) v->error->offset = v->stmt - v->file;
+    /* A bad character has a source position of its own. The current
+     * binary offset depends on how much text was available to read. */
+    if (status == MM0_MALFORMED && v->error && v->error->line) v->position = -1;
+    if (v->error && v->error->offset < 0) v->error->offset = v->position;
     return false;
 }
 
@@ -829,15 +845,15 @@ static bool check_sort(Mmb *v, size_t size, uint32_t data) {
     if (v->spec) {
         MmbTables tables = {v->file, v->end, v->num_sorts, v->sorts, v->nterms,
                             v->term_table, v->nthms, v->thm_table};
-        CHECK(spec_status(v, mm0_spec_sort(v->spec, &tables, v->nsorts, &v->names, v->error)));
+        CHECK(spec_status(v, mm0_native_spec_sort(v->spec, &tables, v->nsorts, &v->names, v->error)));
     }
     if (v->theory) CHECK(retain_sort(v, v->nsorts));
-    if (v->spec) mm0_spec_release(v->spec);
+    if (v->spec) mm0_native_spec_release(v->spec);
     ++v->nsorts;
     return true;
 }
 
-static bool check_term(Mmb *v, uint8_t op, const uint8_t *body, size_t next_offset) {
+static bool check_term(Mmb *v, uint8_t op, const uint8_t *body, const uint8_t *next) {
     ENSURE_FORMAT(v->nterms < v->num_terms, "Step term overflow");
     TermEntry te = term_entry(v, v->nterms);
     uint32_t sort = te.sort & 0x7F;
@@ -852,8 +868,8 @@ static bool check_term(Mmb *v, uint8_t op, const uint8_t *body, size_t next_offs
     if (te.sort & 0x80) {
         const uint8_t *end = run_proof(v, MODE_DEF, body);
         CHECK(end);
-        v->cmd = NULL;
-        ENSURE_FORMAT((size_t)(end - v->file) == next_offset, "Next statement incorrect");
+        v->command = -1;
+        ENSURE_FORMAT(end == next, "Next statement incorrect");
         ENSURE(v->sp == 1, "stack has != one element");
         ENSURE(SLOT_TAG(v->stack[0]) == SLOT_EXPR, "bad stack slot");
         MbExpr *val = SLOT_PTR(v->stack[0]);
@@ -863,24 +879,24 @@ static bool check_term(Mmb *v, uint8_t op, const uint8_t *body, size_t next_offs
         GROW(v->uheap, v->uheap_cap, te.nargs, "unify heap allocation");
         for (size_t i = 0; i < te.nargs; ++i) v->uheap[v->uhp++] = (uintptr_t)SLOT_PTR(v->heap[i]);
         CHECK(run_unify(v, U_DEF, v->file + te.p_args + 8 * ((size_t)te.nargs + 1), val));
-        v->cmd = NULL;
+        v->command = -1;
     } else {
-        ENSURE_FORMAT(body == v->file + next_offset, "Next statement incorrect");
+        ENSURE_FORMAT(body == next, "Next statement incorrect");
         ENSURE_FORMAT(!local, "local term");
     }
     v->names = (Mm0SpecNames){0};
     if (v->spec && !local) {
         MmbTables tables = {v->file, v->end, v->num_sorts, v->sorts, v->nterms,
                             v->term_table, v->nthms, v->thm_table};
-        CHECK(spec_status(v, mm0_spec_term(v->spec, &tables, v->nterms, &v->names, v->error)));
+        CHECK(spec_status(v, mm0_native_spec_term(v->spec, &tables, v->nterms, &v->names, v->error)));
     }
     if (v->theory) CHECK(retain_term(v, v->nterms, local));
-    if (v->spec) mm0_spec_release(v->spec);
+    if (v->spec) mm0_native_spec_release(v->spec);
     ++v->nterms;
     return true;
 }
 
-static bool check_thm(Mmb *v, uint8_t op, const uint8_t *body, size_t next_offset) {
+static bool check_thm(Mmb *v, uint8_t op, const uint8_t *body, const uint8_t *next) {
     ENSURE_FORMAT(v->nthms < v->num_thms, "Step theorem overflow");
     ThmEntry th = thm_entry(v, v->nthms);
     v->sp = 0;
@@ -888,8 +904,8 @@ static bool check_thm(Mmb *v, uint8_t op, const uint8_t *body, size_t next_offse
     CHECK(load_args(v, th.p_args, th.nargs));
     const uint8_t *end = run_proof(v, MODE_THM, body);
     CHECK(end);
-    v->cmd = NULL;
-    ENSURE_FORMAT((size_t)(end - v->file) == next_offset, "Next statement incorrect");
+    v->command = -1;
+    ENSURE_FORMAT(end == next, "Next statement incorrect");
     ENSURE(v->sp == 1, "stack has != one element");
     bool is_thm = (op & 0x37) == MMB_STMT_THM;
     ENSURE(SLOT_TAG(v->stack[0]) == (is_thm ? SLOT_PROOF : SLOT_EXPR), "bad stack slot");
@@ -900,18 +916,94 @@ static bool check_thm(Mmb *v, uint8_t op, const uint8_t *body, size_t next_offse
     GROW(v->uheap, v->uheap_cap, th.nargs, "unify heap allocation");
     for (size_t i = 0; i < th.nargs; ++i) v->uheap[v->uhp++] = (uintptr_t)SLOT_PTR(v->heap[i]);
     CHECK(run_unify(v, U_THM_END, v->file + th.p_args + 8 * (size_t)th.nargs, val));
-    v->cmd = NULL;
+    v->command = -1;
     bool local = (op & 0x08) != 0;
     bool axiom = (op & 0x3F) == MMB_STMT_AXIOM;
     v->names = (Mm0SpecNames){0};
     if (v->spec && !local) {
         MmbTables tables = {v->file, v->end, v->num_sorts, v->sorts, v->nterms,
                             v->term_table, v->nthms, v->thm_table};
-        CHECK(spec_status(v, mm0_spec_thm(v->spec, &tables, v->nthms, axiom, &v->names, v->error)));
+        CHECK(spec_status(v, mm0_native_spec_thm(v->spec, &tables, v->nthms, axiom, &v->names, v->error)));
     }
     if (v->theory) CHECK(retain_thm(v, v->nthms, axiom, local));
-    if (v->spec) mm0_spec_release(v->spec);
+    if (v->spec) mm0_native_spec_release(v->spec);
     ++v->nthms;
+    return true;
+}
+
+/* Grow only as input arrives. A declared packet length is not an
+ * allocation request. A short read leaves the ordinary range checks
+ * responsible for reporting which part of the proof was incomplete. */
+static bool read_to(Mmb *v, MmbWindow *w, size_t target) {
+    while (w->len < target) {
+        size_t count = target - w->len;
+        if (count > BUFSIZ) count = BUFSIZ;
+        if (!MM0_RESERVE(w->bytes, w->cap, w->len + count))
+            return fail(v, MM0_NOMEM, "MMB input window");
+        size_t got = fread(w->bytes + w->len, 1, count, v->stream);
+        w->len += got;
+        v->bytes_read += got;
+        if (got < count) {
+            if (ferror(v->stream)) return fail(v, MM0_FAULT, "cannot read MMB");
+            break;
+        }
+    }
+    return true;
+}
+
+/* Tables contain absolute offsets. Before releasing any proof bytes,
+ * establish that every argument array and unification program lies
+ * entirely in the prefix. Overlapping templates need only a bounded
+ * scan here. An unusual layout keeps the original random-access view.
+ * The verifier still checks every command when it uses the template. */
+static bool tables_in_prefix(const uint8_t *b, uint32_t proof) {
+    if (proof < 40u + b[5]) return false;
+    size_t remaining = proof;
+    for (unsigned kind = 0; kind < 2; ++kind) {
+        uint32_t n = mm0_le32(b + 8 + 4*kind), start = mm0_le32(b + 16 + 4*kind);
+        if (start > proof || n > (proof-start)/8) return false;
+        for (uint32_t j = 0; j < n; ++j) {
+            const uint8_t *entry = b + start + 8*j;
+            uint32_t at = mm0_le32(entry + 4);
+            uint32_t words = mm0_le16(entry) + (kind == 0);
+            if (at > proof || words > (proof-at)/8) return false;
+            if (!kind && !(entry[2] & 0x80)) continue;
+            at += 8*words;
+            for (;;) {
+                if (at >= proof || !remaining) return false;
+                --remaining;
+                MmbCmd cmd = mmb_cmd(b + at);
+                if (cmd.size > proof-at) return false;
+                if (cmd.op == MMB_CMD_END) break;
+                at += cmd.size;
+            }
+        }
+    }
+    return true;
+}
+
+/* Keep the first five proof bytes as the lookahead of the last table
+ * command and as the start of the first statement. No seek is needed. */
+static bool open_input(Mmb *v, Mm0Source input) {
+    v->stream = input.stream;
+    if (v->stream) {
+        MmbWindow *p = &v->prefix;
+        CHECK(read_to(v, p, 40));
+        if (p->len == 40 && mm0_le32(p->bytes) == UINT32_C(0x42304D4D) && p->bytes[4] == 1) {
+            uint32_t proof = mm0_le32(p->bytes + 24);
+            uint64_t need = (uint64_t)proof + 5;
+            if (need <= SIZE_MAX) CHECK(read_to(v, p, (size_t)need));
+            if (p->len != need || !tables_in_prefix(p->bytes, proof)) {
+                CHECK(read_to(v, p, SIZE_MAX));
+                v->stream = NULL;
+            }
+        } else v->stream = NULL;
+        input.bytes = p->bytes;
+        input.size = p->len;
+    } else v->bytes_read = input.size;
+    v->file = input.bytes;
+    v->len = input.size;
+    v->end = v->file + v->len;
     return true;
 }
 
@@ -932,23 +1024,61 @@ static bool check_header(Mmb *v) {
     v->sorts = h + 40;
     v->term_table = v->file + p_terms;
     v->thm_table = v->file + p_thms;
+    v->position = (int64_t)p_proof;
     v->stmt = v->file + p_proof;
+    v->proof_end = v->end;
+    if (v->library) {
+        v->local = calloc(v->num_thms ? v->num_thms : 1, sizeof(*v->local));
+        if (!v->local) return fail(v, MM0_NOMEM, "MMB theorem visibility");
+    }
+    return true;
+}
+
+/* A receipt has a fixed library, followed only by proofs of public
+ * obligations and by local lemmas. Record visibility as statements
+ * arrive. proof_thm checks citations against this same prefix. */
+static bool claim_kind(Mmb *v, uint8_t op) {
+    const Mm0Theory *base = v->library;
+    if (v->statements < base->norder) {
+        Mm0DeclRef d = base->order[v->statements];
+        uint8_t expected = d.kind == MM0_KIND_SORT ? MMB_STMT_SORT :
+            d.kind == MM0_KIND_TERM ? MMB_STMT_DEF :
+            base->thms[d.index].flags & MM0_DECL_AXIOM ? MMB_STMT_AXIOM : MMB_STMT_THM;
+        ENSURE(op == expected, "MMB library declaration");
+    } else {
+        ENSURE(op == MMB_STMT_THM || op == MMB_STMT_LOCAL_THM, "MMB public dependency");
+        ENSURE_FORMAT(v->nthms < v->num_thms, "Step theorem overflow");
+        if (op == MMB_STMT_LOCAL_THM) v->local[v->nthms] = true;
+        else ++v->claims;
+    }
+    ++v->statements;
     return true;
 }
 
 static bool check_file(Mmb *v) {
     CHECK(check_header(v));
-    const uint8_t *stmt = v->stmt;
-    for (;;) {
-        v->stmt = stmt;
-        v->cmd = NULL;
-        if (*stmt == MMB_CMD_END) break;
+    while (*v->stmt != MMB_CMD_END) {
         MmbCmd c = {0};
-        CHECK(cmd_at(v, stmt, &c));
-        size_t offset = (size_t)(stmt - v->file);
-        ENSURE_FORMAT(c.data <= v->len - offset && v->len - offset - c.data >= 5,
+        CHECK(cmd_at(v, v->stmt, v->proof_end, &c));
+        ENSURE_FORMAT(c.data >= c.size, "Next statement incorrect");
+        ENSURE_FORMAT(v->position <= INT64_MAX - c.data - 5, "proof position out of range");
+        if (v->stream) {
+            MmbWindow *p = &v->packet;
+            if (!MM0_RESERVE(p->bytes, p->cap, 5))
+                return fail(v, MM0_NOMEM, "MMB input window");
+            memmove(p->bytes, v->stmt, 5);
+            p->len = 5;
+            uint64_t need = (uint64_t)c.data + 5;
+            ENSURE_FORMAT(need <= SIZE_MAX, "proof command out of range");
+            CHECK(read_to(v, p, (size_t)need));
+            v->stmt = p->bytes;
+            v->proof_end = p->bytes + p->len;
+        }
+        const uint8_t *stmt = v->stmt;
+        ENSURE_FORMAT((uint64_t)(v->proof_end - stmt) >= (uint64_t)c.data + 5,
                       "proof command out of range");
-        size_t next = offset + c.data;
+        const uint8_t *next = stmt + c.data;
+        if (v->library) CHECK(claim_kind(v, c.op));
         Mm0ArenaMark mark = mm0_arena_mark(&v->store);
         bool ok;
         switch (c.op) {
@@ -969,7 +1099,9 @@ static bool check_file(Mmb *v) {
         }
         mm0_arena_reset(&v->store, mark);
         CHECK(ok);
-        stmt = v->file + next;
+        v->stmt = next;
+        v->position += c.data;
+        v->command = -1;
     }
     ENSURE_FORMAT(v->nsorts == v->num_sorts, "not all sorts proved");
     ENSURE_FORMAT(v->nterms == v->num_terms, "not all terms proved");
@@ -977,8 +1109,16 @@ static bool check_file(Mmb *v) {
     if (v->spec) {
         MmbTables tables = {v->file, v->end, v->num_sorts, v->sorts, v->nterms,
                             v->term_table, v->nthms, v->thm_table};
-        v->stmt = NULL;
-        CHECK(spec_status(v, mm0_spec_finish(v->spec, &tables, v->error)));
+        v->position = -1;
+        CHECK(spec_status(v, mm0_native_spec_finish(v->spec, &tables, v->error)));
+    }
+    if (v->stream) {
+        /* An optional source index follows the proof terminator. It
+         * has no mathematical content but a read error still matters. */
+        uint8_t tail[BUFSIZ];
+        size_t got;
+        while ((got = fread(tail, 1, sizeof tail, v->stream))) v->bytes_read += got;
+        if (ferror(v->stream)) return fail(v, MM0_FAULT, "cannot read MMB");
     }
     return true;
 }
@@ -986,18 +1126,20 @@ static bool check_file(Mmb *v) {
 Mm0Status mm0_load_mmb_native_oracle(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
                                      const char *spec, size_t spec_len,
                                      const Mm0Options *options, Mm0Error *error) {
-    return mm0_load_mmb_with(NULL, theory, mmb, mmb_len, spec, spec_len, options, error);
+    return mm0_load_mmb_with((Mm0Verification){0}, theory,
+                             (Mm0Source){.bytes=mmb, .size=mmb_len},
+                             (Mm0Source){.bytes=(const uint8_t *)spec, .size=spec_len}, options, error);
 }
 
-Mm0Status mm0_load_mmb_with(const CettaProofProgram *program, Mm0Theory *theory,
-                             const uint8_t *mmb, size_t mmb_len, const char *spec, size_t spec_len,
+Mm0Status mm0_load_mmb_with(Mm0Verification plan, Mm0Theory *theory,
+                             Mm0Source input, Mm0Source spec,
                              const Mm0Options *options, Mm0Error *error) {
     Mm0Options defaults;
     if (!options) { mm0_options_init(&defaults); options = &defaults; }
     Mm0Error local_error;
     if (!error) error = &local_error;
     *error = (Mm0Error){.status = MM0_OK, .offset = -1};
-    if (!theory || !mmb) {
+    if (!theory || (!input.stream && !input.bytes)) {
         mm0_error_set(error, MM0_MALFORMED, "missing theory or file");
         return error->status;
     }
@@ -1005,31 +1147,38 @@ Mm0Status mm0_load_mmb_with(const CettaProofProgram *program, Mm0Theory *theory,
         mm0_error_set(error, MM0_REFUSED, "an MMB file loads into an empty theory");
         return error->status;
     }
-    if (!spec && !options->without_spec) {
+    if (!spec.bytes && !spec.stream && !options->without_spec) {
         mm0_error_set(error, MM0_MALFORMED, "missing specification");
         return error->status;
     }
     Mm0Steps steps;
     mm0_steps_init(&steps, options);
-    Mmb v = {.file = mmb, .end = mmb + mmb_len, .len = mmb_len, .error = error,
-             .steps = &steps, .theory = options->check_only ? NULL : theory, .program = program};
+    Mmb v = {.error = error, .position = -1, .command = -1,
+             .steps = &steps, .theory = options->check_only ? NULL : theory,
+             .program = plan.program, .library = plan.library};
     mm0_arena_init(&v.store);
     Mm0ArenaMark start = mm0_arena_mark(&theory->arena);
     if (!options->without_spec) {
-        v.spec = mm0_spec_new(spec, spec_len, &steps);
+        v.spec = spec.stream ? mm0_native_spec_open(spec.stream, &steps) :
+                 mm0_native_spec_new((const char *)spec.bytes, spec.size, &steps);
         if (!v.spec) mm0_error_set(error, MM0_NOMEM, "specification allocation");
     }
-    bool ok = error->status == MM0_OK && check_file(&v);
+    bool ok = error->status == MM0_OK && open_input(&v, input) && check_file(&v);
+    if (ok && plan.library && (v.statements < plan.library->norder || v.claims != plan.claims))
+        ok = fail(&v, MM0_REFUSED, "MMB public claim count");
+    if (ok && plan.counts)
+        *plan.counts = (Mm0TheoryStats){.sorts=v.nsorts, .terms=v.nterms, .theorems=v.nthms};
+    if (ok && plan.bytes_read) *plan.bytes_read = v.bytes_read;
     if (!ok && error->status == MM0_OK) mm0_error_set(error, MM0_REFUSED, "verification failed");
     if (!ok) {
         mm0_theory_rollback(theory, 0, start);
-        if (error->decl[0] == 0 && v.stmt) {
+        if (error->decl[0] == 0 && v.position >= 0) {
             const char *kind = v.nthms || v.nterms || v.nsorts ? "statement" : "header";
             snprintf(error->decl, sizeof error->decl, "%s at %lld (sorts %u, terms %u, theorems %u)",
-                     kind, (long long)(v.stmt - v.file), v.nsorts, v.nterms, v.nthms);
+                     kind, (long long)v.position, v.nsorts, v.nterms, v.nthms);
         }
     }
-    mm0_spec_free(v.spec);
+    mm0_native_spec_free(v.spec);
     mm0_arena_free(&v.store);
     free(v.stack);
     free(v.heap);
@@ -1037,6 +1186,9 @@ Mm0Status mm0_load_mmb_with(const CettaProofProgram *program, Mm0Theory *theory,
     free(v.ustack);
     free(v.uheap);
     free(v.bound_deps);
+    free(v.local);
+    free(v.prefix.bytes);
+    free(v.packet.bytes);
     decoder_free(&v.dec);
     free(v.rhyps);
     return error->status;
@@ -1049,6 +1201,7 @@ struct Mm0MmbRetainer {
 Mm0MmbRetainer *mm0_mmb_retainer_new(Mm0Theory *theory, const MmbTables *tables, Mm0Error *error) {
     Mm0MmbRetainer *r = calloc(1, sizeof *r);
     if (!r) return NULL;
+    r->v.position = r->v.command = -1;
     r->v.file = tables->file;
     r->v.end = tables->end;
     r->v.len = (size_t)(tables->end - tables->file);
@@ -1077,7 +1230,7 @@ bool mm0_mmb_retainer_sort(Mm0MmbRetainer *r, uint32_t index, const Mm0SpecNames
 
 bool mm0_mmb_retainer_term(Mm0MmbRetainer *r, uint32_t index, bool local, const Mm0SpecNames *names) {
     r->v.names = names ? *names : (Mm0SpecNames){0};
-    r->v.spec = (names && names->var_names) ? (Mm0Spec *)(uintptr_t)1 : NULL;
+    r->v.spec = (names && names->var_names) ? (Mm0NativeSpec *)(uintptr_t)1 : NULL;
     bool ok = retain_term(&r->v, index, local);
     r->v.spec = NULL;
     if (ok) ++r->v.nterms;
@@ -1087,7 +1240,7 @@ bool mm0_mmb_retainer_term(Mm0MmbRetainer *r, uint32_t index, bool local, const 
 bool mm0_mmb_retainer_thm(Mm0MmbRetainer *r, uint32_t index, bool axiom, bool local,
                           const Mm0SpecNames *names) {
     r->v.names = names ? *names : (Mm0SpecNames){0};
-    r->v.spec = (names && names->var_names) ? (Mm0Spec *)(uintptr_t)1 : NULL;
+    r->v.spec = (names && names->var_names) ? (Mm0NativeSpec *)(uintptr_t)1 : NULL;
     bool ok = retain_thm(&r->v, index, axiom, local);
     r->v.spec = NULL;
     if (ok) ++r->v.nthms;

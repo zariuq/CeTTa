@@ -13,6 +13,7 @@
  *   test_alloc_failure HOL.MMB HOL.MM0 [PEANO.MMB PEANO.MM0 STRIDE] */
 #include "mm0.h"
 #include "mm0_internal.h"
+#include "mm0_program.h"
 #include "mm0_semantic.h"
 
 #include <stdio.h>
@@ -57,12 +58,22 @@ static unsigned char *slurp(const char *path, size_t *len) {
     return buf;
 }
 
-typedef struct { unsigned char *mmb, *spec; size_t mmb_len, spec_len; } Files;
+typedef struct {
+    unsigned char *mmb, *spec;
+    size_t mmb_len, spec_len;
+    FILE *binary, *source;
+} Files;
 
 static Mm0Status load(const Files *f, Mm0Theory *th) {
     Mm0Options options;
     mm0_options_init(&options);
     Mm0Error error;
+    if (f->binary) {
+        rewind(f->binary);
+        rewind(f->source);
+        return mm0_load_mmb_with((Mm0Verification){0}, th, (Mm0Source){.stream=f->binary},
+                                 (Mm0Source){.stream=f->source}, &options, &error);
+    }
     return mm0_load_mmb(th, f->mmb, f->mmb_len, (const char *)f->spec, f->spec_len, &options, &error);
 }
 
@@ -233,6 +244,11 @@ int main(int argc, char **argv) {
     hol.spec = slurp(argv[2], &hol.spec_len);
     if (!hol.mmb || !hol.spec) { fprintf(stderr, "cannot read the hol files\n"); return 2; }
     load_failures("hol load", &hol, 1);
+    Files streams = {.binary=fopen(argv[1], "rb"), .source=fopen(argv[2], "rb")};
+    if (!streams.binary || !streams.source) return 2;
+    load_failures("hol stream", &streams, 1);
+    fclose(streams.binary);
+    fclose(streams.source);
     semantic_failures("semantic swap", &hol, prove_swap);
     semantic_failures("semantic bi_eq", &hol, prove_bi_eq);
     if (argc == 6) {

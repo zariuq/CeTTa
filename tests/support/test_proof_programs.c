@@ -47,7 +47,7 @@ static bool controls(void) {
     const CettaProofQuestion q[] = {{"infer","A",{NULL},'X'}};
     const CettaProofOperation ops[] = {
         [PROOF_OPERATIONS]={"First","X"}, {"Second","X"}, {"Scope","X(X->X)"},
-        {"Other","X(Y->X)"}, {"Lift","XY"}
+        {"Other","X(Y->X)"}, {"Lift","XY"}, {"Pair","XXX"}, {"Fold","X(X->Y->X)"}
     };
     const CettaProofLanguage language = {q, 1, ops, sizeof ops / sizeof *ops};
     CettaProofProgram a = {0};
@@ -87,9 +87,52 @@ static bool controls(void) {
     uint32_t var = proof_arg(&a, proof_arg(&a, a.answers[0], 0), 0);
     CHECK(proof_op(&a, var) == PROOF_VARIABLE && proof_index(&a, var) == 0);
     cetta_proof_program_close(&a);
+    const char *binary = "(= (infer (A)) (Fold (proof:binary (|-> ($s $x) (Pair $s (Lift $x))))))";
+    CHECK(cetta_proof_program_read(&a, CETTA_ENGINE_METTA, &language,
+                                    (const uint8_t *)binary, strlen(binary)));
+    var = a.answers[0];
+    for (unsigned i = 0; i < 3; ++i) var = proof_arg(&a, var, 0);
+    CHECK(proof_index(&a, proof_arg(&a, var, 0)) == 1);
+    CHECK(proof_index(&a, proof_arg(&a, proof_arg(&a, var, 1), 0)) == 0);
+    cetta_proof_program_close(&a);
+    const char *invalid[] = {
+        "(= (infer (A)) (Fold (Bind X1 First)))",
+        "(= (infer (A)) (Fold (Bind X1 (Bind Y1 Y1))))",
+        "(= (infer (A)) (Fold (Bind X1 (Bind Y1 (Lift X1)))))",
+        "(= (infer (A)) (Fold (Bind X1 (Bind Y1 (Bind Z1 X1)))))"
+    };
+    for (unsigned j = 0; j < sizeof invalid / sizeof *invalid; ++j)
+        CHECK(!cetta_proof_program_read(&a, CETTA_ENGINE_METTA, &language,
+                                         (const uint8_t *)invalid[j], strlen(invalid[j])));
     const char *stuck = "(rewrite other (\"infer\" (\"B\")) ~> (\"First\"))";
     CHECK(!cetta_proof_program_read(&a, CETTA_ENGINE_DERIVED, &language,
                                     (const uint8_t *)stuck, strlen(stuck)));
+    /* A local function uses its argument under two further binders.
+     * The actual value and the outer variable must stay distinct. */
+    const char *scoped =
+        "(native-binder lam)\n"
+        "(rewrite start (\"infer\" (\"A\")) ~> (\"with\" (\"First\") "
+        " (v. (\"Scope\" (x. (\"Scope\" (y. (\"Pair\" v x))))))))\n"
+        "(rewrite open (\"with\" $a (z. (@apply $f z))) ~> (@apply $f $a))";
+    CHECK(cetta_proof_program_read(&a, CETTA_ENGINE_DERIVED, &language,
+                                   (const uint8_t *)scoped, strlen(scoped)));
+    var = a.answers[0];
+    for (unsigned i = 0; i < 4; ++i) var = proof_arg(&a, var, 0);
+    CHECK(proof_op(&a, proof_arg(&a, var, 0)) == PROOF_OPERATIONS);
+    var = proof_arg(&a, var, 1);
+    CHECK(proof_op(&a, var) == PROOF_VARIABLE && proof_index(&a, var) == 1);
+    cetta_proof_program_close(&a);
+    const char *cycle =
+        "(rewrite one (\"infer\" (\"A\")) ~> (\"waiting\"))\n"
+        "(rewrite two (\"waiting\") ~> (\"infer\" (\"A\")))";
+    CHECK(!cetta_proof_program_read(&a, CETTA_ENGINE_DERIVED, &language,
+                                    (const uint8_t *)cycle, strlen(cycle)));
+    const CettaProofOperation duplicate[] = {
+        [PROOF_OPERATIONS]={"First","X"}, {"First","Y"}
+    };
+    const CettaProofLanguage ambiguous = {q, 1, duplicate, sizeof duplicate / sizeof *duplicate};
+    CHECK(!cetta_proof_program_read(&a, CETTA_ENGINE_METTA, &ambiguous,
+                                    (const uint8_t *)cases[0], strlen(cases[0])));
     return true;
 }
 

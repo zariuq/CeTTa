@@ -20815,13 +20815,6 @@ static bool petta_machine_advance_choice(
                     space_alias_head_affected_slow(machine->space,
                                                    eq_choice_head);
             }
-            /* An equation whose body binds variables of its own, with no
-             * closed template, keeps them in its activation's slot frame
-             * rather than in an environment merged at the boundary. */
-            const bool candidate_slot_match = !directional && !alias_match &&
-                (slot_match ||
-                 (slot_frames && !candidate.equation_template_c0 &&
-                  candidate.rhs_binds_variables));
             Atom *equation = candidate.equation;
             Atom *execution_equation = candidate.equation_template
                 ? petta_equation_template_syntax(candidate.equation_template) : equation;
@@ -20849,6 +20842,14 @@ static bool petta_machine_advance_choice(
                             lhs_contains_cons_constraint
                       : petta_semantics_contains_cons_constraint(
                             lhs_shape)));
+            /* A cons constraint uses the list matcher, which reads an
+             * instantiated query. Only a slot matcher can read the
+             * caller's skeleton directly through its frame. */
+            const bool candidate_slot_match =
+                !directional && !alias_match && !lhs_contains_cons_constraint &&
+                (slot_match ||
+                 (slot_frames && !candidate.equation_template_c0 &&
+                  candidate.rhs_binds_variables));
             const PettaSpecializerPatternNode *pattern_root =
                 petta_specializer_pattern_root(
                     machine->space, equation);
@@ -20864,7 +20865,7 @@ static bool petta_machine_advance_choice(
                 !cetta_frame_identity_is_none(choice->as.equation.query_epoch);
             Atom *query = choice->as.equation.query;
             bool direct_field_match = !query && choice_fields && candidate_slot_match &&
-                !relational_head && !lhs_contains_cons_constraint &&
+                !relational_head &&
                 lhs_shape && lhs_shape->kind == ATOM_EXPR &&
                 lhs_shape->expr.len == choice_fields->operands.count + 1u &&
                 atom_eq(lhs_shape->expr.elems[0], choice_fields->head);
@@ -20885,8 +20886,7 @@ static bool petta_machine_advance_choice(
                 lhs_shape->expr.len > 0u &&
                 atom_eq(
                     lhs_shape->expr.elems[0],
-                    choice->as.equation.query_source->expr.elems[0]) &&
-                !lhs_contains_cons_constraint;
+                    choice->as.equation.query_source->expr.elems[0]);
             if (!query && !direct_frame_match && !direct_field_match && source_query) {
                 /* Slot matching reads a skeleton in its own frame. */
                 if (!candidate_slot_match) {
@@ -21055,10 +21055,7 @@ static bool petta_machine_advance_choice(
                 }
             }
             const PettaPlanNode *residual_plan = candidate.rhs_plan;
-            if (candidate_slot_match &&
-                !slot_matched &&
-                !relational_head &&
-                !lhs_contains_cons_constraint) {
+            if (candidate_slot_match && !slot_matched && !relational_head) {
                 slot_attempted = true;
                 Atom *slot_result = NULL;
                 bool slot_result_fully_resolved = false;

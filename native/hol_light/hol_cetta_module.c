@@ -16,10 +16,12 @@
 #include <stdatomic.h>
 #include "eval.h"
 
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define KIND_SESSION "hol-kernel"
 #define KIND_THM "hol-thm"
@@ -525,11 +527,11 @@ static Atom *new_session(struct CettaLibraryContext *host, Arena *arena,
 static Atom *replay_file(Call *c, const char *path, HolAxiomPolicy policy) {
     Session *s = c->session;
     if (policy < s->policy) { fail(c, HOL_POLICY, "session policy cannot loosen"); return NULL; }
-    FILE *file = fopen(path, "rb");
-    if (!file) { fail(c, HOL_MALFORMED, "cannot open HOL replay"); return NULL; }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { fail(c, HOL_IO, "cannot open HOL replay"); return NULL; }
     HolStatus read_status;
-    HolReplay *replay = cetta_hol_read_stream(s->kernel, file, policy, &read_status);
-    fclose(file);
+    HolReplay *replay = cetta_hol_read_stream(s->kernel, fd, policy, &read_status);
+    close(fd);
     if (read_status != HOL_OK) fail(c, read_status, "replay input or interruption");
     if (!replay) return NULL;
     HolReplayState state = hol_replay_state(replay);

@@ -5,8 +5,9 @@ import "LeanLogic.module" as logic
 Module LeanInference {
   Theory Inference() {
     logic.Extended()
-    Types { Evidence; Test; ArgumentsOf; Search; Maximum; Summand; Variables; Amount; }
+    Types { Evidence; Test; ArgumentsOf; Search; Maximum; Summand; Variables; Amount; Scheme; }
     Terms {
+      Bind[A,B] . a:A, ^x.body:[A -> B] |- "bind" a body : B;
       F . |- "F" : Expr;
       G . |- "G" : Expr;
       X . |- "X" : Expr;
@@ -18,6 +19,8 @@ Module LeanInference {
       U . |- "U" : Level;
       V . |- "V" : Level;
       I . |- "I" : Index;
+      Label . |- "Label" : Name;
+      Levels . |- "Levels" : Vec(Level);
 
       "level:form" . u:Level |- "level:form" u : Maximum;
       Normal . u:Level |- "Normal" u : Maximum;
@@ -32,9 +35,15 @@ Module LeanInference {
       Restrict . a:Summand, s:Variables |- "Restrict" a s : Summand;
       Below . u:Level, v:Level |- "Below" u v : Test;
       "level:order" . h:Test |- "level:order" h : Test;
+      Family . u:Level, v:Level |- "Family" u v : Level;
+      "level:product" . f:Level |- "level:product" f : Level;
+      SameLevel . u:Level, v:Level |- "SameLevel" u v : Test;
+      NoHigher . u:Level, v:Level |- "NoHigher" u v : Test;
+      ChooseLevel . c:Test, u:Level, v:Level |- "ChooseLevel" c u v : Level;
       Every . m:Maximum, ^a.p:[Summand -> Test] |- "Every" m p : Test;
       SomeOf . m:Maximum, ^a.p:[Summand -> Test] |- "SomeOf" m p : Test;
       Both . p:Test, q:Test |- "Both" p q : Test;
+      Either . p:Test, q:Test |- "Either" p q : Test;
       Subset . g:Variables, h:Variables |- "Subset" g h : Test;
       IfConstant . a:Summand, p:Test, q:Test |- "IfConstant" a p q : Test;
       SameBase . a:Summand, b:Summand |- "SameBase" a b : Test;
@@ -42,9 +51,9 @@ Module LeanInference {
       Offset . a:Summand |- "Offset" a : Amount;
       Minimum . a:Summand |- "Minimum" a : Amount;
 
-      Local . |- "Local" : Expr;
-      Reference . |- "Reference" : Expr;
-      Literal . |- "Literal" : Expr;
+      Local . i:Index |- "Local" i : Expr;
+      Natural . |- "Natural" : Expr;
+      TextValue . |- "TextValue" : Expr;
       Field . x:Expr |- "Field" x : Expr;
       HasType . x:Expr, a:Expr |- "HasType" x a : Expr;
       Applications . f:Expr, x:Expr, g:Expr, y:Expr |- "Applications" f x g y : Expr;
@@ -64,15 +73,36 @@ Module LeanInference {
       AsSort . p:Evidence |- "AsSort" p : Evidence;
       Expose . p:Evidence |- "Expose" p : Evidence;
 
-      Variable . |- "Variable" : Evidence;
-      Universe . |- "Universe" : Evidence;
-      Constant . |- "Constant" : Evidence;
-      LiteralType . |- "LiteralType" : Evidence;
+      LocalType . i:Index |- "LocalType" i : Expr;
+      NameOf . f:Expr |- "NameOf" f : Name;
+      LevelsOf . f:Expr |- "LevelsOf" f : Vec(Level);
+      TypeScheme . c:Name |- "TypeScheme" c : Scheme;
+      BodyScheme . c:Name |- "BodyScheme" c : Scheme;
+      MethodScheme . r:Name, c:Name |- "MethodScheme" r c : Scheme;
+      AtLevels . s:Scheme, ls:Vec(Level) |- "AtLevels" s ls : Expr;
+      HasNaturals . |- "HasNaturals" : Test;
+      HasStrings . |- "HasStrings" : Test;
+      NatType . |- "NatType" : Expr;
+      StringType . |- "StringType" : Expr;
+      Variable . t:Expr |- "Variable" t : Evidence;
+      Universe . t:Expr |- "Universe" t : Evidence;
+      Constant . t:Expr |- "Constant" t : Evidence;
+      LiteralType . t:Expr |- "LiteralType" t : Evidence;
       Apply . t:Expr, f:Evidence, x:Evidence |- "Apply" t f x : Evidence;
       Abstract . a:Evidence, ^x.b:[Expr -> Evidence] |- "Abstract" a b : Evidence;
       Product . a:Evidence, ^x.b:[Expr -> Evidence] |- "Product" a b : Evidence;
       Define . a:Evidence, v:Evidence, ^x.b:[Expr -> Evidence] |- "Define" a v b : Evidence;
-      Project . p:Evidence, a:Evidence |- "Project" p a : Evidence;
+      ConstructorType . path:Expr, t:Expr |- "ConstructorType" path t : Expr;
+      EarlierFields . path:Expr |- "EarlierFields" path : ArgumentsOf;
+      Fold . t:Expr, xs:ArgumentsOf, ^s.f:[Expr -> Expr -> Expr] |- "Fold" t xs f : Expr;
+      SelectLast . t:Expr, xs:ArgumentsOf, ^s.f:[Expr -> Expr -> Expr], ^u.p:[Expr -> Expr -> Test]
+        |- "SelectLast" t xs f p : ArgumentsOf;
+      FreshInput . |- "FreshInput" : Expr;
+      Different . u:Expr, v:Expr |- "Different" u v : Test;
+      IfData . s:Evidence, p:Evidence, q:Evidence |- "IfData" s p q : Evidence;
+      Project . p:Evidence, s:Evidence, a:Expr |- "Project" p s a : Evidence;
+      ProjectProof . p:Evidence, s:Evidence, d:Evidence, xs:ArgumentsOf, ^x.f:[Expr -> Evidence]
+        |- "ProjectProof" p s d xs f : Evidence;
       Convert . p:Evidence, q:Evidence |- "Convert" p q : Evidence;
       AppEq . f:Evidence, x:Evidence |- "AppEq" f x : Evidence;
       LamEq . a:Evidence, ^x.b:[Expr -> Evidence] |- "LamEq" a b : Evidence;
@@ -84,6 +114,19 @@ Module LeanInference {
       P . |- "P" : Evidence;
       Q . |- "Q" : Evidence;
       ExposeType . p:Evidence |- "ExposeType" p : Expr;
+      FunctionType . p:Evidence |- "FunctionType" p : Expr;
+      SortType . p:Evidence |- "SortType" p : Expr;
+      Proposition . p:Evidence |- "Proposition" p : Expr;
+      Transport . p:Evidence, q:Evidence |- "Transport" p q : Expr;
+      PropType . |- "PropType" : Expr;
+      IsPi . a:Expr |- "IsPi" a : Test;
+      IsSort . a:Expr |- "IsSort" a : Test;
+      SameExpr . a:Expr, b:Expr |- "SameExpr" a b : Test;
+      PreservesFormation . q:Evidence |- "PreservesFormation" q : Test;
+      ChooseType . t:Test, p:Evidence, q:Evidence |- "ChooseType" t p q : Evidence;
+      Require . t:Test, p:Evidence |- "Require" t p : Evidence;
+      Coerce . p:Evidence, q:Evidence |- "Coerce" p q : Evidence;
+      CoerceAt . p:Evidence, q:Evidence, r:Evidence |- "CoerceAt" p q r : Evidence;
       SameSort . x:Expr, y:Expr |- "SameSort" x y : Expr;
       SameConstant . x:Expr, y:Expr |- "SameConstant" x y : Expr;
       SameField . x:Expr, y:Expr |- "SameField" x y : Expr;
@@ -93,6 +136,7 @@ Module LeanInference {
 
       Given . h:Test, q:Evidence |- "Given" h q : Evidence;
       Whnf . t:Expr |- "Whnf" t : Evidence;
+      Operand . t:Expr |- "Operand" t : Evidence;
       DataHead . t:Expr |- "DataHead" t : Evidence;
       SameName . x:Expr, y:Expr |- "SameName" x y : Test;
       EqualLevels . x:Expr, y:Expr |- "EqualLevels" x y : Test;
@@ -111,6 +155,7 @@ Module LeanInference {
 
       evaluateHead . t:Expr |- "evaluateHead" t : Evidence;
       DefinedLocal . x:Expr |- "DefinedLocal" x : Expr;
+      AppliedLambda . x:Expr |- "AppliedLambda" x : Expr;
       Definition . x:Expr |- "Definition" x : Expr;
       Eliminate . x:Expr, p:Evidence |- "Eliminate" x p : Expr;
       Singleton . x:Expr |- "Singleton" x : Expr;
@@ -118,8 +163,8 @@ Module LeanInference {
       Selection . x:Expr, p:Evidence |- "Selection" x p : Expr;
       UnderProjection . x:Expr, p:Evidence |- "UnderProjection" x p : Expr;
       Unpack . x:Expr |- "Unpack" x : Expr;
-      Unary . x:Expr, p:Evidence |- "Unary" x p : Expr;
-      Binary . x:Expr, p:Evidence, q:Evidence |- "Binary" x p q : Expr;
+      Unary . x:Expr |- "Unary" x : Expr;
+      Binary . x:Expr |- "Binary" x : Expr;
       AddOffset . x:Expr, p:Evidence |- "AddOffset" x p : Expr;
 
       Right . p:Evidence |- "Right" p : Expr;
@@ -133,14 +178,11 @@ Module LeanInference {
       Append . xs:ArgumentsOf, ys:ArgumentsOf |- "Append" xs ys : ArgumentsOf;
       One . x:Expr |- "One" x : ArgumentsOf;
       Two . x:Expr, y:Expr |- "Two" x y : ArgumentsOf;
-      ApplyAll . f:Expr, xs:ArgumentsOf |- "ApplyAll" f xs : Expr;
       OpenAll . f:Expr, xs:ArgumentsOf |- "OpenAll" f xs : Expr;
       LocalValue . x:Expr |- "LocalValue" x : Expr;
       LocalStep . t:Expr |- "LocalStep" t : Evidence;
-      DefinitionAt . f:Expr |- "DefinitionAt" f : Expr;
       DeltaStep . t:Expr |- "DeltaStep" t : Evidence;
       ConstructorForm . x:Expr |- "ConstructorForm" x : Expr;
-      MethodAt . f:Expr, x:Expr |- "MethodAt" f x : Expr;
       IotaStep . t:Expr, p:Evidence |- "IotaStep" t p : Evidence;
       OnlyCase . f:Expr |- "OnlyCase" f : Expr;
       AsQuotMk . x:Expr |- "AsQuotMk" x : Expr;
@@ -180,6 +222,11 @@ Module LeanInference {
       UseQuotient . x:Expr, q:Evidence |- "UseQuotient" x q : Evidence;
       MayUnfold . x:Expr |- "MayUnfold" x : Test;
       Arithmetic . x:Expr |- "Arithmetic" x : Evidence;
+      PositiveNumeral . x:Expr |- "PositiveNumeral" x : Test;
+      ZeroNumeral . x:Expr |- "ZeroNumeral" x : Test;
+      RightUnitZero . x:Expr |- "RightUnitZero" x : Test;
+      Addition . x:Expr |- "Addition" x : Test;
+      ByOffset . x:Expr, q:Evidence |- "ByOffset" x q : Evidence;
       Unfold . x:Expr |- "Unfold" x : Evidence;
       UnderApplication . x:Expr |- "UnderApplication" x : Evidence;
 
@@ -212,14 +259,22 @@ Module LeanInference {
       ExpandNumber . x:Expr, y:Expr |- "ExpandNumber" x y : Evidence;
     }
     Rewrites {
-      Lookup . |- "derive"("Local") ~> "Variable";
-      Sort . u:Level |- "derive"("lean:sort"(u)) ~> "Universe";
-      Citation . |- "derive"("Reference") ~> "Constant";
-      LiteralFormation . |- "derive"("Literal") ~> "LiteralType";
+      -- A local definition is substitution at any pair of sorts.
+      Open[A,B] . a:A, f:A -> B |- "Bind"(a,^x.?f[x]) ~> ?f[a];
+
+      Lookup . i:Index |- "derive"("Local"(i)) ~> "Variable"("LocalType"(i));
+      Sort . u:Level |- "derive"("lean:sort"(u)) ~> "Universe"("lean:sort"("lean:succ"(u)));
+      Citation . c:Name, ls:Vec(Level) |-
+        "derive"("lean:const"(c,ls)) ~> "Constant"("AtLevels"("TypeScheme"(c),ls));
+      NumeralFormation . |- "derive"("Natural") ~> "Require"("HasNaturals","LiteralType"("NatType"));
+      StringFormation . |- "derive"("TextValue") ~>
+        "Require"("HasNaturals","Require"("HasStrings","LiteralType"("StringType")));
       Application . f:Expr, x:Expr |-
         "derive"("lean:app"(f, x)) ~>
-          "Apply"("Instantiate"("TypeOf"("AsPi"("Infer"(f))), x),
-                  "AsPi"("Infer"(f)), "Check"(x, "Domain"("TypeOf"("AsPi"("Infer"(f))))));
+          "Bind"("AsPi"("Infer"(f)), ^fn.
+          "Bind"("TypeOf"(fn), ^family.
+          "Bind"("Check"(x, "Domain"(family)), ^arg.
+            "Apply"("Instantiate"(family, x), fn, arg))));
       Abstraction . a:Expr, b:Expr -> Expr |-
         "derive"("lean:lam"(a, ^x.?b[x])) ~> "Abstract"("AsSort"("Infer"(a)), ^x."Infer"(?b[x]));
       DependentProduct . a:Expr, b:Expr -> Expr |-
@@ -229,9 +284,38 @@ Module LeanInference {
           "Define"("AsSort"("Infer"(a)), "Check"(v, a), ^x."Infer"(?b[x]));
       Projection . x:Expr |-
         "derive"("Field"(x)) ~>
-          "Project"("Expose"("Infer"(x)), "AsSort"("Infer"("TypeOf"("Expose"("Infer"(x))))));
+          "Bind"("Expose"("Infer"("Receiver"(x))), ^p.
+          "Bind"("TypeOf"(p), ^t.
+          "Bind"("AsSort"("Infer"(t)), ^s.
+          "Bind"("Fold"("ConstructorType"(x,t), "Parameters"(t), ^a.^v."Instantiate"(a,v)), ^fields.
+          "Bind"("EarlierFields"(x), ^prior.
+          "Bind"("Domain"("Fold"(fields,prior,^f.^v."Instantiate"(f,v))), ^a.
+            "IfData"(s, "Project"(p,s,a),
+              "ProjectProof"(p,s,"AsProp"("AsSort"("Infer"(a))),
+                "SelectLast"(fields, prior, ^f.^v."Instantiate"(f,v),
+                  ^f.^v."Different"("Instantiate"(f,v),"Instantiate"(f,"FreshInput"))),
+                ^v."Infer"(v)))))))));
       Checking . x:Expr, a:Expr |-
-        "derive"("HasType"(x,a)) ~> "Convert"("Infer"(x), "Compare"("TypeOf"("Infer"(x)), a));
+        "derive"("HasType"(x,a)) ~> "Bind"("Infer"(x), ^actual.
+          "ChooseType"("SameExpr"("TypeOf"(actual),a), actual,
+            "Convert"(actual, "Compare"("TypeOf"(actual), a))));
+      ExposePi . p:Evidence |-
+        "derive"("FunctionType"(p)) ~>
+          "ChooseType"("IsPi"("TypeOf"(p)), p,
+            "Require"("IsPi"("TypeOf"("Expose"(p))), "Expose"(p)));
+      ExposeSort . p:Evidence |-
+        "derive"("SortType"(p)) ~>
+          "ChooseType"("IsSort"("TypeOf"(p)), p,
+            "Require"("IsSort"("TypeOf"("Expose"(p))), "Expose"(p)));
+      InProp . p:Evidence |-
+        "derive"("Proposition"(p)) ~> "Bind"("TypeOf"(p), ^u.
+          "Require"("EqualLevels"(u,"PropType"),
+            "ChooseType"("SameExpr"(u,"PropType"), p, "Convert"(p,"Compare"(u,"PropType")))));
+      TypeChange . p:Evidence, q:Evidence |-
+        "derive"("Transport"(p,q)) ~> "Bind"("Right"(q), ^target.
+          "ChooseType"("SameExpr"("TypeOf"(p),target), p,
+            "ChooseType"("PreservesFormation"(q), "Coerce"(p,q),
+              "CoerceAt"(p,q,"AsSort"("Infer"(target))))));
       ApplicationEquality . f:Expr, x:Expr, g:Expr, y:Expr |-
         "derive"("Applications"(f,x,g,y)) ~> "AppEq"("Compare"(f,g), "Compare"(x,y));
       FunctionEquality . a:Expr, b:Expr -> Expr, c:Expr, d:Expr -> Expr |-
@@ -260,6 +344,15 @@ Module LeanInference {
             "IfConstant"(a, "AtMost"("Offset"(a),"Minimum"(b)),
               "Both"("SameBase"(a,b),"AtMost"("Offset"(a),"Offset"(b)))))));
 
+      ProductLevel . u:Level, v:Level |-
+        "level:product"("Family"(u,v)) ~> "Bind"("lean:succ"("lean:zero"), ^one.
+          "ChooseLevel"("SameLevel"(v,"lean:zero"), v,
+            "ChooseLevel"("SameLevel"(u,one), v,
+              "ChooseLevel"("NoHigher"(u,v), v,
+                "ChooseLevel"("NoHigher"(one,v),
+                  "ChooseLevel"("NoHigher"(v,u), u, "lean:max"(u,v)),
+                  "lean:imax"(u,v))))));
+
       TypeExposure . p:Evidence |-
         "derive"("ExposeType"(p)) ~> "Convert"(p, "Whnf"("TypeOf"(p)));
       SortEquality . x:Expr, y:Expr |-
@@ -272,29 +365,38 @@ Module LeanInference {
           "Given"("SameProjection"(x,y), "FieldEq"(x,y,"Compare"("Receiver"(x),"Receiver"(y))));
       ProofEquality . x:Expr, y:Expr |-
         "derive"("Proofs"(x,y)) ~>
-          "ProofIrrel"("AsProp"("AsSort"("Infer"("TypeOf"("Infer"(x))))), "Infer"(x), "Infer"(y),
-                       "Compare"("TypeOf"("Infer"(x)), "TypeOf"("Infer"(y))));
+          "Bind"("Infer"(x), ^p.
+          "Bind"("Infer"(y), ^q.
+          "Bind"("TypeOf"(p), ^a.
+          "Bind"("TypeOf"(q), ^b.
+            "ProofIrrel"("AsProp"("AsSort"("Infer"(a))), p, q, "Compare"(a,b))))));
       FunctionEta . f:Expr |-
         "derive"("Extensional"(f)) ~>
-          "EtaStep"("AsPi"("Infer"(f)),
-             "lean:lam"("Domain"("TypeOf"("AsPi"("Infer"(f)))), ^x."lean:app"(f,x)));
+          "Bind"("AsPi"("Infer"(f)), ^p.
+            "EtaStep"(p, "lean:lam"("Domain"("TypeOf"(p)), ^x."lean:app"(f,x))));
       StructureEta . x:Expr |-
         "derive"("Structure"(x)) ~>
-          "RecordEta"("Expose"("Infer"(x)),
-             "ApplyAll"("ApplyAll"("Constructor"("TypeOf"("Expose"("Infer"(x)))),
-                                   "Parameters"("TypeOf"("Expose"("Infer"(x))))),
-                        "Projections"("TypeOf"("Expose"("Infer"(x))),x)));
+          "Bind"("Expose"("Infer"(x)), ^p.
+          "Bind"("TypeOf"(p), ^t.
+          "Bind"("Fold"("Constructor"(t), "Parameters"(t), ^f.^a."lean:app"(f,a)), ^ctor.
+            "RecordEta"(p, "Fold"(ctor, "Projections"(t,x), ^f.^a."lean:app"(f,a))))));
 
       LocalReduction . x:Expr |- "evaluateHead"("DefinedLocal"(x)) ~> "LocalStep"("LocalValue"(x));
+      ApplyLambdas . x:Expr |- "evaluateHead"("AppliedLambda"(x)) ~>
+        "BetaStep"("OpenAll"("Operator"(x),"Arguments"(x)));
       Unfold . x:Expr |- "evaluateHead"("Definition"(x)) ~>
-        "DeltaStep"("OpenAll"("DefinitionAt"("Operator"(x)), "Arguments"(x)));
+        "Bind"("Operator"(x), ^f.
+          "DeltaStep"("OpenAll"("AtLevels"("BodyScheme"("NameOf"(f)),"LevelsOf"(f)), "Arguments"(x))));
       ConstructorCase . x:Expr, p:Evidence |-
         "evaluateHead"("Eliminate"(x,p)) ~>
-          "IotaStep"("OpenAll"("MethodAt"("Operator"(x), "Operator"("ConstructorForm"("Right"(p)))),
-                               "Append"("BeforeIndices"(x), "Fields"("ConstructorForm"("Right"(p))))),p);
+          "Bind"("ConstructorForm"("Right"(p)), ^v.
+          "Bind"("Operator"(x), ^r.
+          "Bind"("MethodScheme"("NameOf"(r),"NameOf"("Operator"(v))), ^method.
+            "IotaStep"("OpenAll"("AtLevels"(method,"LevelsOf"(r)),
+                                 "Append"("BeforeIndices"(x),"Fields"(v))),p))));
       Subsingleton . x:Expr |-
         "evaluateHead"("Singleton"(x)) ~>
-          "derive"("Proofs"("Argument"(x), "ApplyAll"("OnlyCase"(x), "Parameters"(x))));
+          "derive"("Proofs"("Argument"(x), "Fold"("OnlyCase"(x), "Parameters"(x), ^f.^a."lean:app"(f,a))));
       QuotientCase . x:Expr, p:Evidence |-
         "evaluateHead"("Quotient"(x,p)) ~>
           "QuotStep"("lean:app"("FourthArgument"(x), "Argument"("AsQuotMk"("Right"(p)))),p);
@@ -304,10 +406,16 @@ Module LeanInference {
       FieldComputation . x:Expr, p:Evidence |-
         "evaluateHead"("UnderProjection"(x,p)) ~> "FieldEq"(x, "ReplaceReceiver"(x,"Right"(p)),p);
       Expand . x:Expr |- "evaluateHead"("Unpack"(x)) ~> "LiteralStep"("ExpandLiteral"(x));
-      UnaryCall . x:Expr, p:Evidence |- "evaluateHead"("Unary"(x,p)) ~>
-        "ComputeOne"("Primitive"("Operator"(x), "One"("Right"(p))),p);
-      BinaryCall . x:Expr, p:Evidence, q:Evidence |- "evaluateHead"("Binary"(x,p,q)) ~>
-        "ComputeTwo"("Primitive"("Operator"(x), "Two"("Right"(p),"Right"(q))),p,q);
+      UnaryCall . x:Expr |- "evaluateHead"("Unary"(x)) ~>
+        "Bind"("Operand"("Argument"(x)), ^p.
+          "ComputeOne"("Primitive"("Operator"(x), "One"("Right"(p))),p));
+      BinaryCall . x:Expr |- "evaluateHead"("Binary"(x)) ~>
+        "Bind"("Operand"("Argument"(x)), ^q.
+        "Bind"("Operand"("Argument"("Function"(x))), ^p.
+          "First"("Given"("Either"("PositiveNumeral"("Right"(q)),
+                          "Both"("ZeroNumeral"("Right"(q)), "RightUnitZero"("Operator"(x)))),
+                   "ComputeTwo"("Primitive"("Operator"(x), "Two"("Right"(p),"Right"(q))),p,q)),
+                  "Given"("Addition"(x),"ByOffset"(x,q)))));
       AdditionOffset . x:Expr, p:Evidence |-
         "evaluateHead"("AddOffset"(x,p)) ~>
           "OffsetStep"("NatCase"("ConstructorForm"("Right"(p)), "Argument"("Function"(x)),

@@ -131,12 +131,14 @@ static void clear(TcTermMemo *memo) {
 }
 
 void lean_begin(LeanKernel *k, LeanTerm parameters) {
+    lean_end_evaluation(k);
     k->parameters = parameters;
     k->graph.size = 0;
-    k->graph.reads.count = 0;
+    k->graph.reads.count = k->graph.reads.used = 0;
     k->graph.formation = k->graph.witness = 0;
     clear(&k->graph.inferred);
     clear(&k->graph.compared);
+    clear(&k->graph.blocked);
     clear(&k->graph.weak);
     clear(&k->graph.head);
     clear(&k->graph.reusable);
@@ -146,14 +148,17 @@ void lean_graph_free(LeanGraph *g) {
     free(g->nodes);
     free(g->inferred.slots);
     free(g->compared.slots);
+    free(g->blocked.slots);
     free(g->weak.slots);
     free(g->head.slots);
     free(g->reusable.slots);
     free(g->reads.masks);
+    free(g->reads.indices);
     *g = (LeanGraph){0};
 }
 
 void lean_release_scratch(LeanKernel *k) {
+    lean_end_evaluation(k);
     TcTermMemo *tables[] = {&k->levels, &k->instances, &k->valid, &k->head_cache, &k->positions};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         free(tables[i]->slots);
@@ -177,6 +182,7 @@ void lean_destroy(LeanKernel *k) {
 bool lean_install(LeanKernel *k, const LeanDecl *decl) {
     if (!decl->name || decl->name == k->anonymous || lean_find(k, decl->name))
         return lean_fail(k, LEAN_REFUSE, "duplicate or anonymous declaration");
+    lean_end_evaluation(k);
     if (!lean_reserve(k, (void **)&k->decls, &k->capacity, k->count + 1, sizeof(*decl)))
         return false;
     LeanDecl copy = *decl;
@@ -223,21 +229,27 @@ LeanTerm lean_arg(const LeanKernel *k, LeanTerm a, uint32_t n) {
     return tag(k, a) == L_APP ? second(k, a) : 0;
 }
 
-/* Level substitution is a homomorphism on the syntax DAG. The immutable
- * substitution vector is part of every cache key. */
-static LeanTerm instantiate(LeanKernel *k, LeanTerm t, LeanTerm map) {
+/* Ordinary level substitution preserves syntax. When the kernel builds
+ * a nested declaration it also simplifies changed maxima. Distinguish
+ * these operations in the key even at identical parameter vectors. */
+typedef struct {
+    LeanTerm params, levels, key;
+    bool rebuild;
+} LevelSubstitution;
+
+static LeanTerm instantiate(LeanKernel *k, LeanTerm t, const LevelSubstitution *map) {
     if (!width(k, t)) return t;
-    uint64_t key = lean_key(map, t);
+    uint64_t key = lean_key(map->key, t);
     LeanTerm old = tc_memo_get(&k->instances, key);
     if (old) return old;
     if (!lean_tick(k)) return 0;
     LeanTerm out = t;
     LeanTag op = tag(k, t);
     if (op == L_PARAM) {
-        LeanTerm params = part(k, map, 0);
+        LeanTerm params = map->params;
         uint32_t i = 0;
         while (i < width(k, params) && part(k, params, i) != first(k, t)) ++i;
-        out = part(k, first(k, map), i);
+        out = part(k, map->levels, i);
         if (!out) return 0;
     } else if (op != L_VAR && op != L_NAME && op != L_NUMBER && op != L_ZERO &&
                op != L_NAT && op != L_STRING) {
@@ -252,7 +264,11 @@ static LeanTerm instantiate(LeanKernel *k, LeanTerm t, LeanTerm map) {
             if (!args[i]) { out = 0; break; }
             changed |= args[i] != arg;
         }
-        if (out && changed) out = lean_vector(k, args, n);
+        if (out && changed) {
+            if (map->rebuild && (op == L_MAX || op == L_IMAX))
+                out = lean_rebuild_max(k, op, args[1], args[2]);
+            else out = lean_vector(k, args, n);
+        }
         if (args != local) free(args);
     }
     if (out) lean_put(k, &k->instances, key, out);
@@ -261,7 +277,16 @@ static LeanTerm instantiate(LeanKernel *k, LeanTerm t, LeanTerm map) {
 
 LeanTerm lean_instantiate(LeanKernel *k, LeanTerm t, LeanTerm params, LeanTerm levels) {
     if (width(k, params) != width(k, levels)) return 0;
-    return params == k->nil ? t : instantiate(k, t, LEAN_TUPLE(k, params, levels));
+    if (params == k->nil) return t;
+    LevelSubstitution map = {params, levels, LEAN_TUPLE(k, params, levels), false};
+    return map.key ? instantiate(k, t, &map) : 0;
+}
+
+LeanTerm lean_container_type(LeanKernel *k, const LeanDecl *decl, LeanTerm levels) {
+    if (width(k, decl->params) != width(k, levels)) return 0;
+    if (decl->params == k->nil) return decl->type;
+    LevelSubstitution map = {decl->params, levels, LEAN_TUPLE(k, decl->params, levels, k->tags[L_MAX]), true};
+    return map.key ? instantiate(k, decl->type, &map) : 0;
 }
 
 bool lean_well_scoped(LeanKernel *k, LeanTerm t) {

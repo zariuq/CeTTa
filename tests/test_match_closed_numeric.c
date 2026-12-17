@@ -10,9 +10,11 @@
 
 static CettaLanguageId language = CETTA_LANGUAGE_HE;
 static bool compatibility;
+static bool dtt;
 
 CettaLanguageId eval_current_language_id(void) { return language; }
 bool eval_current_uses_rust_he_compat_semantics(void) { return compatibility; }
+bool space_session_he_dtt(void) { return dtt; }
 
 static Atom *box(Arena *arena, HashConsTable *intern, Atom *value) {
     Atom *out = atom_expr2(arena, atom_symbol(arena, "numeric-box"),
@@ -57,11 +59,17 @@ int main(void) {
     Atom *large = box(&arena, &intern, atom_int(&arena, INT64_C(9007199254740993)));
     Atom *rounded = box(&arena, &intern, atom_float(&arena, 9007199254740992.0));
     compare(&arena, large, rounded, false);
-    /* he-compat keeps the integer exact too, as the fixed Hyperon it
-     * follows does (0.2.10 compared the integer rounded to a float). */
+    /* Hyperon 0.2.10 promotes both operands to double. The corrected
+     * HE dialects retain the integer's low bit. */
     compatibility = true;
-    compare(&arena, large, rounded, false);
+    compare(&arena, large, rounded, true);
+    compare(&arena, rounded, large, true);
     compare(&arena, one, floating, true);
+    dtt = true;
+    compare(&arena, large, rounded, false);
+    compare(&arena, rounded, large, false);
+    compare(&arena, one, floating, true);
+    dtt = false;
     compatibility = false;
     Atom *nan = box(&arena, &intern, atom_float(&arena, NAN));
     compare(&arena, nan, nan, false);

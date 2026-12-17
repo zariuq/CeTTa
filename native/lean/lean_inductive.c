@@ -23,6 +23,7 @@ typedef struct {
 
 typedef struct {
     LeanTerm name, prefix, result;
+    const LeanDecl *decl;
     Telescope fields;
     Recursive *recursive;
     Binding minor;
@@ -30,6 +31,7 @@ typedef struct {
 
 typedef struct {
     LeanTerm name, prefix, rec_name;
+    const LeanDecl *decl;
     Telescope indices;
     Binding motive, major;
     Constructor *ctors;
@@ -219,7 +221,7 @@ static bool read_family(Inductive *b, Family *f, LeanTerm type, uint32_t claimed
 static LeanTerm specialize(LeanKernel *k, const LeanDecl *declaration, LeanTerm prefix) {
     uint32_t count;
     LeanTerm h = lean_spine(k, prefix, &count);
-    LeanTerm t = lean_instantiate(k, declaration->type, declaration->params, second(k, h));
+    LeanTerm t = lean_container_type(k, declaration, second(k, h));
     for (uint32_t i = count; i; --i) {
         if (tag(k, t) != L_PI) return 0;
         t = lean_open(k, t, lean_arg(k, prefix, i-1));
@@ -234,17 +236,23 @@ static bool add_nested(Inductive *b, const LeanDecl *d, LeanTerm prefix) {
     LeanKernel *k = b->k;
     if (b->size == b->source->recursors || d->kind != LD_FAMILY || width(k, d->members) != 1)
         return false;
-    LeanTerm closed = abstract(k, L_PI, b->params, prefix);
+    /* With indices still to come the prefix denotes a family, e.g.
+     * Forall₂ (R a) : List A → List B → Prop. Abstract only the block
+     * parameters, then check against the container's remaining telescope.
+     * A captured constructor field must still fail the closure test. */
+    LeanTerm closed = abstract(k, L_LAM, b->params, prefix);
     if (!closed || tc_locally_closed(k->terms, closed) != TC_DECIDED_ADMITTED) return false;
-    LeanTerm level;
-    if (!lean_formation(k, closed, &level, NULL)) return false;
+    LeanTerm family = specialize(k, d, prefix);
+    LeanTerm type = abstract(k, L_PI, b->params, family);
+    if (!family || !lean_formation(k, type, NULL, NULL) ||
+        !lean_check(k, k->nil, closed, type)) return false;
     Family *f = &b->families[b->size++];
     f->name = d->name;
     f->prefix = prefix;
     char suffix[32];
     snprintf(suffix, sizeof suffix, "rec_%u", b->size - b->source->families);
     f->rec_name = lean_suffix(k, b->families[0].name, suffix);
-    if (!read_family(b, f, specialize(k, d, prefix), d->indices)) return false;
+    if (!read_family(b, f, family, d->indices)) return false;
     f->count = width(k, d->ctors);
     f->ctors = allocate(b, f->count, sizeof(Constructor));
     if (f->count && !f->ctors) return false;
@@ -319,6 +327,7 @@ static bool read_constructor(Inductive *b, uint32_t family, Constructor *c) {
     Family *f = &b->families[family];
     bool generated = family >= b->source->families;
     LeanDecl *source = generated ? NULL : find_input(b, LD_CTOR, c->name);
+    c->decl = source;
     const LeanDecl *d = generated ? lean_find(k, c->name) : source;
     if (!d || d->kind != LD_CTOR || d->family != f->name) return false;
     LeanTerm raw = d->type, type = raw, ctx = k->nil;
@@ -552,6 +561,7 @@ static bool construct(Inductive *b) {
         LeanTerm type = decl->type;
         if (!open_params(b, &type, i == 0)) return lean_fail(k, LEAN_REFUSE, "inductive parameters");
         Family *f = &b->families[i];
+        f->decl = decl;
         f->name = name;
         f->prefix = apply(k, constant(k, name, b->levels), b->params);
         f->rec_name = lean_suffix(k, name, "rec");
@@ -566,23 +576,30 @@ static bool construct(Inductive *b) {
     if (total != source->constructors) return lean_fail(k, LEAN_REFUSE, "constructor count");
     b->size = source->families;
     b->large = lean_level_positive(k, b->result_level) || (b->size == 1 && total <= 1);
+    /* A block is simultaneous. Use its declared family order, followed
+     * by each family's constructors and finally the full recursor list.
+     * The export can permute all three arrays independently. */
     for (uint32_t i = 0; i < source->families; ++i)
-        if (!lean_install(k, &source->decls[i])) return false;
+        if (!lean_install(k, b->families[i].decl)) return false;
     /* The worklist grows when a field specializes an installed container. */
     for (uint32_t i = 0; i < b->size; ++i)
         for (uint32_t j = 0; j < b->families[i].count; ++j)
             if (!read_constructor(b, i, &b->families[i].ctors[j])) return false;
-    return recursors(b);
+    if (!recursors(b)) return false;
+    for (uint32_t i = 0; i < source->families; ++i) {
+        Family *f = b->families+i;
+        for (uint32_t j = 0; j < f->count; ++j)
+            if (!lean_install(k, f->ctors[j].decl)) return false;
+    }
+    for (uint32_t i = 0; i < b->size; ++i)
+        if (!lean_install(k, b->families[i].claim)) return false;
+    return true;
 }
 
 bool lean_inductive(LeanKernel *k, LeanBlock *block) {
     Inductive b = {.k=k, .source=block};
     arena_init(&b.storage);
     bool ok = construct(&b);
-    if (ok) {
-        for (uint32_t i = block->families; ok && i < block->size; ++i)
-            ok = lean_install(k, block->decls+i);
-    }
     free(b.occurs.slots);
     arena_free(&b.storage);
     return ok || lean_fail(k, LEAN_REFUSE, "inductive declaration");

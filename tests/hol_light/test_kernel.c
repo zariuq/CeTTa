@@ -254,6 +254,65 @@ static void test_inst_exact(void) {
     CHECK(same(r, lam(xA, xB)));
 }
 
+static void test_substitution_contexts(void) {
+    SECTION("substitution-contexts");
+    HolRef x = var("cx", A), y = var("cy", A), z = var("cz", A), yp = var("cy'", A);
+    HolRef f = var("cf", fn(A, fn(A, A)));
+    HolRef body = comb2(f, x, z), term = lam(y, body), th, out;
+    MUST(hol_REFL(K, term, &th), "shared body");
+    /* A replacement can capture a binder. Changing a later pair while
+     * retaining the prefix still changes both copies in the sequent. */
+    HolRef pairs[] = {y, x, x, z};
+    HolRef first = lam(yp, comb2(f, y, x)), second = lam(yp, comb2(f, y, y));
+    for (unsigned j = 0; j < 5; ++j) {
+        pairs[2] = j == 2 ? y : x;
+        HolRef expect = j == 2 ? second : first;
+        MUST(hol_INST(K, pairs, 2, th, &out), "ordered substitution");
+        CHECK(same(concl(out), eqt(expect, expect)));
+        if (j == 3) hol_gc(K);
+    }
+    /* Equal domains, a different order and a shadowed substitution. */
+    HolRef repeat[] = {z, x, y, x}, reversed[] = {y, x, z, x};
+    MUST(hol_INST(K, repeat, 2, th, &out), "first key");
+    /* variant checks the substituted body f z z. It contains no y. */
+    HolRef shadow = lam(y, comb2(f, z, z));
+    CHECK(same(concl(out), eqt(shadow, shadow)));
+    MUST(hol_INST(K, reversed, 2, th, &out), "reversed key");
+    HolRef other = lam(yp, comb2(f, y, z));
+    CHECK(same(concl(out), eqt(other, other)));
+    /* The same open body in the shadowing context must not reuse
+     * its result in the empty context. */
+    HolRef inner = lam(x, body);
+    MUST(hol_vsubst(K, pairs, 1, body, &out), "free occurrence");
+    CHECK(same(out, comb2(f, y, z)));
+    MUST(hol_vsubst(K, pairs, 1, inner, &out), "bound occurrence");
+    CHECK(same(out, inner));
+    HolRef xB = var("cx", B), xC = var("cx", C), xpB = var("cx'", B);
+    HolRef clash = lam(x, xB);
+    MUST(hol_REFL(K, clash, &th), "term with type clash");
+    HolRef theta[] = {B, A};
+    for (unsigned j = 0; j < 4; ++j) {
+        theta[0] = j == 2 ? C : B;
+        MUST(hol_INST_TYPE(K, theta, 1, th, &out), "type substitution");
+        HolRef expect = lam(j == 2 ? xC : xpB, xB);
+        CHECK(same(concl(out), eqt(expect, expect)));
+    }
+    if (K->kernel_mode == RC_KERNEL_NATIVE_ORACLE) {
+        /* Warm entries never suppress a requested interruption. */
+        MUST(hol_INST_TYPE(K, theta, 1, th, &out), "warm type substitution");
+        volatile int interrupt = 1;
+        hol_set_interrupt(K, &interrupt);
+        CHECK(hol_INST_TYPE(K, theta, 1, th, &out) == HOL_INTERRUPTED);
+        hol_set_interrupt(K, NULL);
+        K->memo_ctx = UINT32_MAX-1;
+        HolRef cycle[] = {x, y, z, x};
+        MUST(hol_vsubst(K, cycle, 2, body, &out), "context rollover");
+        CHECK(same(out, comb2(f, z, z)));
+        MUST(hol_vsubst(K, pairs, 2, body, &out), "fresh generation");
+        CHECK(same(out, comb2(f, y, x)));
+    }
+}
+
 static void test_rules(void) {
     SECTION("rules");
     HolRef x = var("x", A), y = var("y", A), p = var("p", BOOL), q = var("q", BOOL), th, th2, r;
@@ -1391,6 +1450,7 @@ int main(void) {
     test_compare_order();
     test_vsubst_exact();
     test_inst_exact();
+    test_substitution_contexts();
     test_rules();
     test_definitions();
     test_type_definitions();

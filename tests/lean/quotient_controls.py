@@ -12,6 +12,14 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from lean_gslt import Reader, require
 
+
+def renamed_lifts(data):
+    """Keep the quotient package, use sites and proof of tutorial 130 fixed."""
+    old = b'"quotLiftReduction"'
+    require(data.count(old) == 1, "expected one theorem name in the lift example")
+    for name in ("A", "B"):
+        yield name, data.replace(old, json.dumps(name).encode())
+
 META = '{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9","version":"4.36.0"}}}'
 
 # Minimal Eq inductive (matching lean4export 3.1.0), leaving names 0..14, levels 0..2, exprs 0..41.

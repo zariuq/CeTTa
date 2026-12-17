@@ -14,7 +14,8 @@
       (Row CETTA_SYNTAX_CHR 6 "chr")
       (Row CETTA_SYNTAX_NDJSON 7 "ndjson")
       (Row CETTA_SYNTAX_MMB 8 "mmb")
-      (Row CETTA_SYNTAX_MEGALODON 9 "mg")))
+      (Row CETTA_SYNTAX_MEGALODON 9 "mg")
+      (Row CETTA_SYNTAX_PROLOG 10 "prolog")))
   (Table Languages
     (Columns (Column code Identifier) (Column id Nat) (Column name Text) (Column implemented Bool)
              (Column note Text) (Column syntax (Ref Syntaxes code)) (Column relational Bool)
@@ -47,7 +48,8 @@
       (Row CETTA_LANGUAGE_RELAY 25 "relay" true "MeTTa Relay: scoped higher-order computation and reflective control" CETTA_SYNTAX_METTA false false false false)
       (Row CETTA_LANGUAGE_LEAN 21 "lean" true "Check Lean 4 declaration histories" CETTA_SYNTAX_NDJSON false false false false)
       (Row CETTA_LANGUAGE_MM0 22 "mm0" true "MM0 proof streams checked against a specification" CETTA_SYNTAX_MMB false false false false)
-      (Row CETTA_LANGUAGE_MEGALODON 23 "megalodon" true "Megalodon documents with theorem dependencies" CETTA_SYNTAX_MEGALODON false false false false)))
+      (Row CETTA_LANGUAGE_MEGALODON 23 "megalodon" true "Megalodon documents with theorem dependencies" CETTA_SYNTAX_MEGALODON false false false false)
+      (Row CETTA_LANGUAGE_PROLOG 24 "prolog" true "Native Prolog with ordered, resumable queries" CETTA_SYNTAX_PROLOG false false false false)))
   (Table LanguageAliases
     (Columns (Column name Text) (Column language (Ref Languages code)))
     (Key name)
@@ -70,7 +72,8 @@
       (Row CETTA_LANGUAGE_TCALC CETTA_SYNTAX_CHR ".chr")
       (Row CETTA_LANGUAGE_LEAN CETTA_SYNTAX_NDJSON ".ndjson")
       (Row CETTA_LANGUAGE_MM0 CETTA_SYNTAX_MMB ".mmb")
-      (Row CETTA_LANGUAGE_MEGALODON CETTA_SYNTAX_MEGALODON ".mg")))
+      (Row CETTA_LANGUAGE_MEGALODON CETTA_SYNTAX_MEGALODON ".mg")
+      (Row CETTA_LANGUAGE_PROLOG CETTA_SYNTAX_PROLOG ".pl")))
   (Table Versions
     (Columns (Column code Identifier) (Column id Nat))
     (Key code)
@@ -86,7 +89,7 @@
       (Row CETTA_LANGUAGE_VERSION_RELAY_0_1 9)
     ))
   (Table Profiles
-    (Columns (Column id Nat) (Column code Identifier) (Column object Identifier) (Column language (Ref Languages code)) (Column name Text) (Column note Text) (Column he Bool) (Column extensions Bool) (Column dependent Bool) (Column rust Bool) (Column version (Ref Versions code)) (Column group (Enum before typing after hol lean)))
+    (Columns (Column id Nat) (Column code Identifier) (Column object Identifier) (Column language (Ref Languages code)) (Column name Text) (Column note Text) (Column he Bool) (Column extensions Bool) (Column dependent Bool) (Column rust Bool) (Column version (Ref Versions code)) (Column group (Enum before typing after hol lean prolog)))
     (Key id)
     (Unique code)
     (Unique object)
@@ -120,4 +123,6 @@
       (Row 27 CETTA_PROFILE_LEAN_VERICORE_SEALED CETTA_PROFILE_LEAN_VERICORE_SEALED_VALUE CETTA_LANGUAGE_LEAN "vericore-sealed" "Use x86 firing decisions and require axiom-free declarations." false false false false CETTA_LANGUAGE_VERSION_NONE lean)
       (Row 28 CETTA_PROFILE_LEAN_CHECKED CETTA_PROFILE_LEAN_CHECKED_VALUE CETTA_LANGUAGE_LEAN "checked" "Compare C11 and available x86 firing decisions with the standard axiom policy." false false false false CETTA_LANGUAGE_VERSION_NONE lean)
       (Row 29 CETTA_PROFILE_LEAN_C11 CETTA_PROFILE_LEAN_C11_VALUE CETTA_LANGUAGE_LEAN "c11" "Use the C11 Transform engine with the standard axiom policy." false false false false CETTA_LANGUAGE_VERSION_NONE lean)
+      (Row 30 CETTA_PROFILE_PROLOG_ISO CETTA_PROFILE_PROLOG_ISO_VALUE CETTA_LANGUAGE_PROLOG "iso" "ISO core with common source conveniences (default)" false true false false CETTA_LANGUAGE_VERSION_NONE prolog)
+      (Row 31 CETTA_PROFILE_PROLOG_ISO_STRICT CETTA_PROFILE_PROLOG_ISO_STRICT_VALUE CETTA_LANGUAGE_PROLOG "iso-strict" "Restrict source syntax and directives to ISO Part 1" false false false false CETTA_LANGUAGE_VERSION_NONE prolog)
     )))

@@ -22,16 +22,19 @@ regenerate-proof-programs: $(BIN)
 .PHONY: test-proof-mutations
 test-proof-mutations: $(BIN) $(CONFIG_BIN_OBJ) $(BRIDGE_DEPS) $(JSON_SOURCE_EMBED_TOOL_V1)
 	@set -eu; d=$$(mktemp -d runtime/proof-changes.XXXXXX); trap 'rm -rf "$$d"' EXIT; \
-	mkdir -p "$$d/runtime/generated"; \
 	mp="$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"; \
 	python3 tests/check_proof_mutations.py build "$(abspath $(BIN))" "$$mp" "$$d"; \
-	$(call embed_proof_programs,"$$d/$(PROOF_INCLUDE)","$$d"); \
-	$(CC) -I"$$d" $(CPPFLAGS) $(CFLAGS) src/proof_program.c \
-		$(filter-out src/proof_program.%,$(CONFIG_BIN_OBJ)) $(LDFLAGS) -o "$$d/checker"; \
+	for engine in metta derived; do \
+		path="$$d/$$engine"; \
+		$(call embed_proof_programs,"$$path/$(PROOF_INCLUDE)","$$path"); \
+		$(CC) -I"$$path" $(CPPFLAGS) $(CFLAGS) src/proof_program.c \
+			$(filter-out src/proof_program.%,$(CONFIG_BIN_OBJ)) $(LDFLAGS) -o "$$path/checker"; \
+	done; \
 	python3 tests/check_proof_mutations.py check "$(abspath $(BIN))" "$$mp" "$$d"
 
 test-proof-hosts: $(BIN)
 	python3 tests/check_proof_hosts.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"
+	python3 tests/mm0/test_stream.py "$(abspath $(BIN))"
 
 test-proof-engines: test-proof-programs test-proof-mutations test-proof-hosts $(PROOF_MG_CHECK) $(PROOF_HOL_GENERATOR) $(PROOF_HOL_PROBES)
 	@test -n "$(LEAN_ARENA_SUITE)" || { echo "Set LEAN_ARENA_SUITE to the extracted Arena corpus" >&2; exit 2; }

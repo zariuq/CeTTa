@@ -1,0 +1,87 @@
+PROLOG_SESSION_TEST := runtime/test_prolog_session-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+.PHONY: test-prolog
+test-prolog: $(BIN) $(PROLOG_SESSION_TEST)
+	@$(call cetta_exec,./$(PROLOG_SESSION_TEST))
+	@python3 tests/prolog/check.py ./$(BIN)
+	@python3 tests/prolog/control.py ./$(BIN)
+	@python3 tests/prolog/operators.py ./$(BIN)
+	@python3 tests/prolog/inventory.py ./$(BIN)
+
+$(PROLOG_SESSION_TEST): tests/prolog/session.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) \
+		$(LDFLAGS) -Wl,--wrap=arena_try_reserve,--wrap=realloc \
+		-Wl,--wrap=cetta_match_decision_select,--wrap=term_graph_match_compounds,--wrap=cetta_unify_compounds,--wrap=pl_import_frames
+
+test-all: test-prolog
+
+.PHONY: test-prolog-reference
+test-prolog-reference: $(BIN)
+	@python3 tests/prolog/reference.py ./$(BIN) "$(METTAPEDIA_LEAN_CHECKOUT)"
+	@python3 tests/prolog/translation_keys.py --swipl
+
+PROLOG_ATOMS_BENCH := runtime/bench_prolog_atoms-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+.PHONY: bench-prolog-atoms
+bench-prolog-atoms: $(PROLOG_ATOMS_BENCH)
+	@$(call cetta_exec,./$(PROLOG_ATOMS_BENCH))
+
+$(PROLOG_ATOMS_BENCH): benchmarks/prolog/embedding.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)
+
+.PHONY: test-prolog-provider
+test-prolog: test-prolog-provider
+test-prolog-provider: $(BIN)
+	@python3 tests/prolog/provider.py ./$(BIN)
+	@python3 tests/prolog/translation_keys.py ./$(BIN)
+
+# Observe C calls across the foreign boundary in the reference binary only.
+# Keep the two links in separate configurations and the public binary intact.
+PROLOG_PETTA_RESULTS ?= runtime/prolog-petta-examples
+PROLOG_PETTA_TRACE := runtime/prolog-petta-trace-$(BUILD_OBJ_TAG)
+
+.PHONY: test-prolog-petta-examples test-prolog-petta-native bench-prolog-petta
+test-prolog-petta-examples bench-prolog-petta:
+	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=0 \
+		PROLOG_PETTA_TIMING=$(if $(filter bench-prolog-petta,$@),1,0) test-prolog-petta-native
+
+ifeq ($(LIB_PROLOG_ENABLED),0)
+test-prolog-petta-native: $(CONFIG_BIN) petta-corpus-root
+	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=1 \
+		PROLOG_PETTA_CANDIDATE="$(CONFIG_BIN)" test-prolog-petta-compare
+else
+$(PROLOG_PETTA_TRACE): tests/prolog/trace_swi.c $(CONFIG_BIN_OBJ) $(BRIDGE_DEPS) $(CETTA_DYNAMIC_EXPORTS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CETTA_EXPORT_LDFLAGS) -o $@ $< $(CONFIG_BIN_OBJ) \
+		$(BRIDGE_DEPS) $(LDFLAGS) -Wl,--wrap=PL_open_query,--wrap=PL_call_predicate,--wrap=PL_call
+
+.PHONY: test-prolog-petta-compare
+test-prolog-petta-compare: $(PROLOG_PETTA_TRACE)
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_examples.py \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --native "$(PROLOG_PETTA_CANDIDATE)" \
+		--foreign "$<" --out "$(PROLOG_PETTA_RESULTS)"
+ifeq ($(PROLOG_PETTA_TIMING),1)
+	@PYTHONDONTWRITEBYTECODE=1 python3 benchmarks/prolog/petta.py \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --native "$(PROLOG_PETTA_CANDIDATE)" \
+		--foreign "$(CONFIG_BIN)" --calls "$(PROLOG_PETTA_RESULTS)/calls.json"
+test-prolog-petta-compare: $(CONFIG_BIN)
+endif
+endif
+
+.PHONY: probe-prolog-petta-coverage
+probe-prolog-petta-coverage: petta-corpus-root
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/reference"
+
+.PHONY: test-prolog-petta-lifetimes
+test-prolog-petta-lifetimes:
+	@swipl -q -f none -s tests/prolog/petta_lifetimes.pl -g petta_lifetimes -t halt
+	@echo "PASS: SWI-PeTTa reference cleanup, mutable boxes, clause references and scoped snapshots"
+
+.PHONY: test-prolog-petta-conformance test-prolog-petta-reference
+test-prolog-petta-conformance: test-prolog-petta-lifetimes
+	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=0 test-prolog-petta-reference
+
+ifeq ($(LIB_PROLOG_ENABLED),0)
+test-prolog-petta-reference: $(CONFIG_BIN) petta-corpus-root
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/reference" \
+		--native "$(CONFIG_BIN)"
+endif

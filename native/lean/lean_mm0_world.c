@@ -10,39 +10,10 @@ static void need(LeanClaim *c, LeanReferences *refs, LeanTerm x) {
         resource(c, "MMB dependency graph");
 }
 
-/* The independent admission reader expands literals in inductive
- * telescopes and recursor equations, even with compact literals enabled
- * in ordinary definitions. Match its natLitUnaryBound here. */
-static LeanTerm inductive_expr(LeanClaim *c, LeanTerm x) {
-    LeanKernel *k = c->k;
-    TcTermMemo *map = &c->history->inductive;
-    LeanTerm old = tc_memo_get(map, x);
-    if (old) return old;
-    if (!receipt_tick(c)) return 0;
-    LeanTerm a = first(k, x), b = second(k, x), t = x;
-    switch (tag(k, x)) {
-    case L_NAT: {
-        if (tc_kind(k->terms, a) != TC_INTEGER || (uint64_t)tc_value(k->terms, a) > 64)
-            return outside(c, "MMB inductive literal exceeds the admission bound");
-        t = mono(k, k->nat_zero);
-        LeanTerm s = mono(k, k->nat_succ);
-        for (uint32_t n = index_of(k, a); n; --n) t = app(k, s, t);
-        break;
-    }
-    case L_APP: t = app(k, inductive_expr(c, a), inductive_expr(c, b)); break;
-    case L_LAM: case L_PI:
-        t = LEAN_NODE(k, tag(k, x), inductive_expr(c, a), bind_term(k, inductive_expr(c, body_of(k, x))));
-        break;
-    case L_PROJ: t = projection(k, a, index_of(k, b), inductive_expr(c, third(k, x))); break;
-    case L_STRING: return outside(c, "MMB inductive string");
-    default: break;
-    }
-    return c->graph.writer->error.status ? 0 : cached(c, map, x, t);
-}
-
-static Form closed(LeanClaim *c, LeanTerm params, LeanTerm x, bool in_block) {
-    LeanTerm t = receipt_zeta(c, c->k->nil, x);
-    return receipt_expr(c, in_block ? inductive_expr(c, t) : t, params, c->empty, 0);
+/* The public statement retains compact literals everywhere, including
+ * constructor telescopes and recursor equations. */
+static Form closed(LeanClaim *c, LeanTerm params, LeanTerm x) {
+    return receipt_expr(c, receipt_zeta(c, c->k->nil, x), params, c->empty, 0);
 }
 
 static bool fact(LeanClaim *c, Form f) {
@@ -62,11 +33,10 @@ static LeanTerm parameters(LeanKernel *k, LeanTerm xs) {
     return out;
 }
 
-static bool equation(LeanClaim *c, LeanTerm params, LeanTerm lhs, LeanTerm rhs, LeanTerm type,
-                     bool in_block) {
+static bool equation(LeanClaim *c, LeanTerm params, LeanTerm lhs, LeanTerm rhs, LeanTerm type) {
     Form u = receipt_num(c, width(c->k, params));
-    return fact(c, FORM(c, "equation", c->world, u, closed(c, params, lhs, in_block),
-                        closed(c, params, rhs, in_block), closed(c, params, type, in_block)));
+    return fact(c, FORM(c, "equation", c->world, u, closed(c, params, lhs),
+                        closed(c, params, rhs), closed(c, params, type)));
 }
 
 /* The right side has already been checked against the constructor and
@@ -82,7 +52,7 @@ static LeanTerm telescope(LeanClaim *c, LeanTerm rhs, uint32_t n, LeanTerm term,
 
 static bool computation(LeanClaim *c, const LeanDecl *rec, const LeanEquation *eq) {
     if (!eq->lhs || !eq->type) return outside(c, "MMB computation equation");
-    return equation(c, rec->params, eq->lhs, eq->value, eq->type, true);
+    return equation(c, rec->params, eq->lhs, eq->value, eq->type);
 }
 
 static bool quotient(LeanClaim *c) {
@@ -98,7 +68,7 @@ static bool quotient(LeanClaim *c) {
     lhs = telescope(c, d->type, 5, lam(k, arg, app(k, lhs, obj)), false);
     LeanTerm rhs = telescope(c, d->type, 5, lam(k, arg, app(k, var(k, 2), var(k, 0))), false);
     LeanTerm ty = telescope(c, d->type, 5, pi(k, arg, var(k, 3)), true);
-    return equation(c, d->params, lhs, rhs, ty, false);
+    return equation(c, d->params, lhs, rhs, ty);
 }
 
 /* eta is expressed using the recursor in the library. Each projection
@@ -149,7 +119,17 @@ static bool structure_equation(LeanClaim *c, const LeanDecl *d, const LeanDecl *
      * example outParam). They are the recursor's checked prefix. */
     return equation(c, d->params, telescope(c, rec->type, n, lam(k, st, self), false),
                     telescope(c, rec->type, n, lam(k, st, mk), false),
-                    telescope(c, rec->type, n, pi(k, st, arg_type), true), true);
+                    telescope(c, rec->type, n, pi(k, st, arg_type), true));
+}
+
+/* Only a literal telescope licenses a structure fact. Keep the sort
+ * before instantiation so each use must supply its own level list. */
+static LeanTerm residual(const LeanKernel *k, LeanTerm t, uint32_t n) {
+    for (; n; --n) {
+        if (tag(k, t) != L_PI) return 0;
+        t = body_of(k, t);
+    }
+    return t;
 }
 
 static bool structures(LeanClaim *c, const LeanDecl *family) {
@@ -157,11 +137,15 @@ static bool structures(LeanClaim *c, const LeanDecl *family) {
     if (width(k, family->ctors) != 1) return true;
     const LeanDecl *ctor = lean_find(k, part(k, family->ctors, 0));
     if (!ctor) return outside(c, "MMB structure");
+    LeanTerm sort = residual(k, family->type, family->num_params + family->indices);
+    if (tag(k, sort) != L_SORT || width(k, family->params) != width(k, ctor->params) ||
+        !residual(k, ctor->type, ctor->num_params + ctor->fields)) return true;
+    Form level = receipt_level(c, first(k, sort), family->params);
     Form tn = receipt_name(c, family->name), cn = receipt_name(c, ctor->name);
     Form u = receipt_num(c, width(k, ctor->params)), p = receipt_num(c, ctor->num_params);
     Form i = receipt_num(c, family->indices), n = receipt_num(c, ctor->fields);
-    Form ty = closed(c, ctor->params, ctor->type, true);
-    if (!fact(c, FORM(c, "structInfo", c->world, tn, cn, u, p, i, n, ty))) return false;
+    Form ty = closed(c, ctor->params, ctor->type);
+    if (!fact(c, FORM(c, "structInfo", c->world, tn, cn, u, p, i, n, ty, level))) return false;
     return family->recursive || family->indices ||
            fact(c, FORM(c, "structEtaInfo", c->world, tn, cn, u, p, n));
 }
@@ -171,13 +155,13 @@ static bool block(LeanClaim *c, size_t start, size_t end) {
     const LeanDecl *first = k->decls + start;
     for (size_t j = start; j < end; ++j) {
         const LeanDecl *d = k->decls+j;
-        Form ty = closed(c, d->params, d->type, first->kind == LD_FAMILY), name = receipt_name(c, d->name);
+        Form ty = closed(c, d->params, d->type), name = receipt_name(c, d->name);
         Form u = receipt_num(c, width(k, d->params));
         if (!fact(c, FORM(c, "has", c->world, name, u, ty))) return false;
     }
     if (first->kind == LD_DEF) {
         LeanTerm lhs = constant(k, first->name, parameters(k, first->params));
-        return equation(c, first->params, lhs, first->value, first->type, false);
+        return equation(c, first->params, lhs, first->value, first->type);
     }
     if (first->kind == LD_QUOT) return quotient(c);
     if (first->kind != LD_FAMILY) return true;
@@ -219,6 +203,7 @@ bool receipt_dependencies(LeanClaim *c, LeanTerm ctx, LeanTerm value, LeanTerm t
     size_t count = 0;
     for (size_t i = r->blocks; i; --i) {
         size_t start = i > 1 ? r->ends[i-2] : 0, end = r->ends[i-1];
+        if (end > k->count) continue;
         bool hit = false;
         for (size_t j = start; j < end && !hit; ++j) hit = tc_memo_get(&refs.seen, k->decls[j].name) != 0;
         if (!hit) continue;
@@ -257,7 +242,7 @@ Proof receipt_world(LeanClaim *c, Form fact) {
         /* Local lemmas quantify over exactly the facts they cite. A
          * caller is free to project those facts from its own bundle. */
         uint32_t n = c->graph.statement.nhyps;
-        if (n >= 256) return resource(c, "MMB local hypothesis stack");
+        if (n >= MMB_MAX_HYPOTHESES) return resource(c, "MMB local hypothesis stack");
         c->required[n] = fact;
         c->graph.statement.nhyps = n+1;
         p = mmb_hypothesis(&c->graph, n);

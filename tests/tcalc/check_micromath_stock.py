@@ -82,7 +82,8 @@ def check_case(upstream, client, theory, observer, case, expected, work):
     generate(upstream, directory, case, dump, proof)
     pinned = tuple(stock_readout(upstream, observer, dump, proof, expected))
     data = dump.read_bytes()
-    frontier, grants, positive = snapshot(data)
+    header, steps = read_proof(proof.read_bytes())
+    frontier, grants, positive = snapshot(data, header)
     if expected == "challenge disproven":
         (falsehood,) = struct.unpack_from("<Q", data, 32 + 32 * len(grants))
         # A disproof supplies the two arguments exhibiting the counterexample.
@@ -90,9 +91,6 @@ def check_case(upstream, client, theory, observer, case, expected, work):
             raise ValueError("wrong challenge or countermodel role")
     elif pinned != positive:
         raise ValueError("the final stock assertion does not match the challenge")
-    header, steps = read_proof(proof.read_bytes())
-    if header != b"MLPROOF\1":
-        raise ValueError("unexpected proof version")
     initial, *commands = instructions(frontier, grants, steps)
     request = (theory + "\n".join([initial, *commands, claim(pinned)]) + "\n").encode()
     full = measure(client, "full", request, min(32, len(commands)))

@@ -45,6 +45,7 @@
 #include "native/mm0/mm0_cetta_module.h"
 #include "native/megalodon/mg_cli.h"
 #include "native/tcalc/tcalc_cli.h"
+#include "native/prolog/prolog.h"
 #include "native/tcalc/tcalc_space.h"
 #include "native/kernel/kernel.h"
 #include "lang.h"
@@ -1563,6 +1564,8 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
         endpoint->profile = cetta_profile_prime_default();
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_HOL_LIGHT)
         endpoint->profile = cetta_profile_from_name_for_language(CETTA_LANGUAGE_HOL_LIGHT, "standard");
+    if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_PROLOG)
+        endpoint->profile = cetta_profile_from_name_for_language(CETTA_LANGUAGE_PROLOG, "iso");
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_LEAN)
         endpoint->profile = cetta_profile_from_name_for_language(CETTA_LANGUAGE_LEAN, "standard");
     return true;
@@ -1898,7 +1901,7 @@ done:
 }
 
 static void print_usage(FILE *out) {
-    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr|tcalc|chr|ndjson|mmb|mg>] <file>\n", out);
+    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr|tcalc|chr|ndjson|mmb|mg|prolog>] <file>\n", out);
     fputs("       note: without --lang, cetta runs corrected stable petta\n", out);
     fputs("       cetta [options] -- <file>           # filenames beginning with a dash\n", out);
     fputs("       cetta -e|--expr '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
@@ -1927,6 +1930,8 @@ static void print_usage(FILE *out) {
     fputs("       --check kernel.lean=checked:metta+native compares a pair in order (also kernel.mm0, kernel.hol, kernel.mg)\n", out);
     fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] [--hol-max-depth N] <proof.holr>\n", out);
     fputs("       note: hol aliases hol-light; HOLR is a checked proof stream, not OCaml source\n", out);
+    fputs("       cetta --lang prolog [--profile <iso|iso-strict>] [--query 'goal.'] [program.pl]\n", out);
+    fputs("       cetta --lang prolog --repl [program.pl]\n", out);
     fputs("       cetta --lang lean [--profile <standard|open|sealed|vericore|vericore-open|vericore-sealed|checked|c11>] [--verified-tcalc] [--explain] [--root <name>] [--steps N] [--allow-unsafe] [--allow-partial] <export.ndjson>\n", out);
     fputs("       note: lean4 aliases lean and reads lean4export NDJSON v3.1.0\n", out);
     fputs("       --verified-tcalc selects checked mode with C11 and x86 comparisons\n", out);
@@ -3109,6 +3114,7 @@ static int cetta_main(int argc, char **argv) {
     int petta_file_arg_end = -1;
     bool compile_mode = false;
     bool repl_mode = false;
+    const char *prolog_query = NULL;
     bool compile_stdlib_mode = false;
     const char *relay_vault_path = NULL;
     __attribute__((cleanup(relay_free_inputs))) RelayInput *relay_inputs = NULL;
@@ -3285,6 +3291,15 @@ static int cetta_main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--list-profiles") == 0) {
             list_profiles = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--query") == 0) {
+            if (++i >= argc || prolog_query) {
+                fputs("error: --query takes a single Prolog goal\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            prolog_query = argv[i];
             continue;
         }
         if (strcmp(argv[i], "--repl") == 0) {
@@ -3586,7 +3601,7 @@ static int cetta_main(int argc, char **argv) {
             mm2_steps_requested = true;
             continue;
         }
-        if (!strcmp(argv[i], "--emit-mmb") || !strcmp(argv[i], "--check-mmb")) {
+        if (strcmp(argv[i], "--emit-mmb") == 0 || strcmp(argv[i], "--check-mmb") == 0) {
             if (i + 1 == argc || lean_emit_mmb || lean_check_mmb) {
                 fputs("error: select --emit-mmb FILE.mmb or --check-mmb FILE.mmb once\n", stderr);
                 return 2;
@@ -3811,7 +3826,14 @@ static int cetta_main(int argc, char **argv) {
         }
     }
 
-    if (repl_mode) {
+    const CettaLanguageSpec *requested_language = cetta_language_lookup(source_endpoint.lang_name);
+    bool prolog_mode = requested_language && requested_language->id == CETTA_LANGUAGE_PROLOG;
+    if (prolog_query && !prolog_mode) {
+        fputs("error: --query requires --lang prolog\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
+    if (repl_mode && !prolog_mode) {
         if (filename || inline_text || translate_mode || compile_mode || compile_stdlib_mode) {
             fputs("error: --repl requires an interactive document session without another source\n",stderr);
             free(inline_buf);return 2;
@@ -4010,7 +4032,7 @@ static int cetta_main(int argc, char **argv) {
         return 0;
     }
 
-    if (!filename && !inline_text) {
+    if (!filename && !inline_text && !(prolog_mode && (prolog_query || repl_mode))) {
         print_usage(stderr);
         free(inline_buf);
         return 1;
@@ -4068,6 +4090,7 @@ static int cetta_main(int argc, char **argv) {
     if (lean_emit_mmb || lean_check_mmb) {
         if (lang->id != CETTA_LANGUAGE_LEAN) {
             fputs("error: Lean receipts require --lang lean\n", stderr);
+            free(inline_buf);
             return 2;
         }
         engine_selected = true;
@@ -4249,6 +4272,22 @@ static int cetta_main(int argc, char **argv) {
         fputs("error: --explain, --verified-tcalc, --root, --allow-unsafe, and --allow-partial require --lang lean\n", stderr);
         free(inline_buf);
         return 2;
+    }
+
+    if (lang->id == CETTA_LANGUAGE_PROLOG) {
+        if (compile_mode || compile_stdlib_mode || num_threads_requested ||
+            rho_reduction_limit_requested || rho_scheduler_requested ||
+            import_mode_overridden || eval_hashcons || prefer_rationals_cli ||
+            space_engine_requested || mm2_steps_requested || gslt_realization_requested ||
+            langdef_proof_execution_requested || (repl_mode && prolog_query)) {
+            fputs("error: incompatible Prolog execution options\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
+        int rc = cetta_prolog_cli(filename, inline_text, prolog_query, repl_mode, fuel_override,
+                                  profile->id);
+        free(inline_buf);
+        return rc;
     }
 
     if (lang->id == CETTA_LANGUAGE_RHOCALC) {

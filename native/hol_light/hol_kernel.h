@@ -64,7 +64,8 @@ typedef enum {
     HOL_LIMIT,       /* configured depth/size limit exceeded; nothing published */
     HOL_INTERRUPTED, /* interrupt flag or fuel exhausted; nothing published  */
     HOL_POLICY,      /* the environment's axiom policy refuses the request   */
-    HOL_DISAGREEMENT /* independent kernel operations disagree on a result  */
+    HOL_DISAGREEMENT,/* independent kernel operations disagree on a result  */
+    HOL_IO           /* a document could not be opened or read              */
 } HolStatus;
 
 typedef enum {

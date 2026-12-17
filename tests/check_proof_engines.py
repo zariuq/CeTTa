@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import statistics
 import subprocess
 import sys
@@ -179,9 +180,9 @@ def expected_outcomes(kernel, name, positive, reference):
         return ('accept',)
     if kernel == 'mm0' and name in MM0_UNSUPPORTED:
         return ('decline',)
-    # A failed search in Lean may leave an invalid input undecided.
-    # Keep these cases separate in the report, including every pairing.
-    return ('refuse', 'decline') if kernel == 'lean' else ('refuse',)
+    # Each pinned negative has a concrete refusal in the supported fragment.
+    # Unsupported syntax and incomplete search have separate controls.
+    return ('refuse',)
 
 
 def full_coverage(kernel, records, theorem_counts):
@@ -207,6 +208,11 @@ def lean_observation(p, engine, digest):
             return 'mismatch', None
         observed = [row[k] for k in ('line', 'checked', 'decl_count', 'root', 'root_type_hash',
                                       'root_proof_hash', 'axioms', 'has_sorryAx', 'has_trustCompiler')]
+        if p.returncode == 1:
+            if not row['reason'] or row['reason'] in ('checked', 'value typing', 'type formation'):
+                return 'mismatch', None
+            observed.append(row['reason'])
+            observed.extend([row.get('attempted'), row.get('comparison_heads')])
     except (ValueError, KeyError, TypeError):
         return 'error', None
     return ('accept', 'refuse', 'decline', 'error', 'resource')[p.returncode], sha(json.dumps(observed).encode())
@@ -233,6 +239,12 @@ def schedule(routes, case, repeats):
         yield from routes[shift:] + routes[:shift]
 
 
+def child_cpu_ns():
+    """Only one child runs at a time. Include both user and system work."""
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return round((usage.ru_utime + usage.ru_stime) * 1_000_000_000)
+
+
 def run(args, kernel, cases, env, reference, routes):
     commands = {}
     records = {}
@@ -250,8 +262,10 @@ def run(args, kernel, cases, env, reference, routes):
             want = expected[0] != 2
         allowed = expected_outcomes(kernel, name, want, reference)
         times = {route: [] for route in routes}
+        cpu = {route: [] for route in routes}
         answers = {}
         for route in schedule(routes, case, args.repeat):
+            before = child_cpu_ns()
             start = time.monotonic_ns()
             try:
                 p = subprocess.run(commands[route] + tail, capture_output=True, env=env, timeout=args.timeout)
@@ -259,6 +273,7 @@ def run(args, kernel, cases, env, reference, routes):
                 answer = ('timeout', None)
             else:
                 times[route].append(time.monotonic_ns() - start)
+                cpu[route].append(child_cpu_ns() - before)
                 answer = outcome(args, kernel, route[0], p, expected, digest)
                 if answer[0] not in allowed:
                     print(kernel, route, name, answer[0], 'expected', allowed,
@@ -270,6 +285,8 @@ def run(args, kernel, cases, env, reference, routes):
             samples = times[route]
             records[route].append(dict(name=name, positive=want, verdict=verdict, expected=allowed,
                                        observation=observation, samples_ns=samples,
+                                       cpu_samples_ns=cpu[route],
+                                       median_cpu_ns=statistics.median(cpu[route]) if samples else None,
                                        median_ns=statistics.median(samples) if samples else None))
     return records
 
@@ -287,8 +304,9 @@ def summarize(kernel, name, records, reference):
     positives = sum(r['positive'] for r in records)
     ok = full_coverage(kernel, records, theorems)
     seconds = sum(r['median_ns'] or 0 for r in records) / 1e9
+    cpu = sum(r['median_cpu_ns'] or 0 for r in records) / 1e9
     print(kernel, name, f'{matched}/{positives}', sorted(counts.items()), dict(theorems),
-          f'{seconds:.3f}s', 'PASS' if ok else 'FAIL', flush=True)
+          f'{seconds:.3f}s wall {cpu:.3f}s CPU', 'PASS' if ok else 'FAIL', flush=True)
     return ok
 
 
@@ -298,8 +316,8 @@ def same_judgments(left, right):
         for a, b in zip(left, right))
 
 
-def ranking(runs):
-    totals = {engine: sum(r['median_ns'] for r in runs[engine]) for engine in ENGINES}
+def ranking(runs, measure='median_ns'):
+    totals = {engine: sum(r[measure] for r in runs[engine]) for engine in ENGINES}
     eligible = [e for e in ENGINES if e != 'derived' or totals[e] <= 1.5 * totals['native']]
     return min(eligible, key=totals.get), totals
 
@@ -369,9 +387,12 @@ def main():
             success &= qualified
             if qualified:
                 fastest, totals = ranking(runs)
-                print(kernel, 'fastest qualified', fastest, flush=True)
+                cpu, costs = ranking(runs, 'median_cpu_ns')
+                print(kernel, 'fastest qualified', fastest, 'by wall time,', cpu, 'by CPU', flush=True)
                 results.setdefault('fastest', {})[kernel] = fastest
                 results.setdefault('total_ns', {})[kernel] = totals
+                results.setdefault('fastest_cpu', {})[kernel] = cpu
+                results.setdefault('total_cpu_ns', {})[kernel] = costs
     if sha(args.binary.read_bytes()) != results['binary']:
         raise RuntimeError('binary changed during qualification')
     if args.json:

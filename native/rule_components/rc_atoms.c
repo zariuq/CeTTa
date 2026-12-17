@@ -59,27 +59,12 @@ void rc_atoms_source_ctors(uint16_t cons, uint16_t cp, uint16_t nil) {
 }
 
 size_t rc_atoms_scalar_at(size_t pos, uint32_t *scalar) {
-    const uint8_t *b = rc_atoms_source.bytes + pos;
-    size_t n = rc_atoms_source.len - pos;
-    uint8_t c = b[0];
-    if (c < 0x80u) { *scalar = c; return 1u; }
-    size_t w = (c >> 5) == 6u ? 2u : (c >> 4) == 14u ? 3u : (c >> 3) == 30u ? 4u : 0u;
-    uint32_t v = w ? c & (0x3Fu >> (w - 1u)) : c;
-    bool ok = w > 1u && w <= n;
-    for (size_t j = 1; ok && j < w; j++) {
-        ok = (b[j] & 0xC0u) == 0x80u;
-        v = (v << 6) | (b[j] & 0x3Fu);
-    }
-    if (ok && ((w == 2u && v < 0x80u) || (w == 3u && v < 0x800u) || (w == 4u && v < 0x10000u) || v > 0x10FFFFu ||
-               (v >= 0xD800u && v <= 0xDFFFu)))
-        ok = false;
-    if (!ok) { *scalar = 0xDC00u + c; return 1u; }
-    *scalar = v;
-    return w;
+    *scalar = 0;
+    return cetta_byte_scalar(rc_atoms_source, pos, scalar);
 }
 
 T *rc_atoms_cursor(size_t pos) {
-    if (pos >= rc_atoms_source.len) return RC_NUL_symbolic(src_nil);
+    if (!cetta_byte_available(rc_atoms_source, pos)) return RC_NUL_symbolic(src_nil);
     return (T *)(uintptr_t)(((uint64_t)pos << 3) | 2u);
 }
 
@@ -101,11 +86,9 @@ static bool cursor_equal(const T *cur, const T *b) {
         if (cur == b) return true;
         if (!rc_atoms_is_cursor(cur)) return rc_atoms_equal(cur, b);
         size_t pos = rc_atoms_cursor_pos(cur);
-        if (rc_atoms_is_cursor(b)) {   /* two suffixes: equal lists exactly when equal bytes */
-            size_t q = rc_atoms_cursor_pos(b);
-            size_t m = rc_atoms_source.len - pos;
-            return rc_atoms_source.len - q == m && memcmp(rc_atoms_source.bytes + pos, rc_atoms_source.bytes + q, m) == 0;
-        }
+        /* Two different offsets in the same finite source have
+         * different suffix lengths. The equal-offset case is above. */
+        if (rc_atoms_is_cursor(b)) return false;
         if (!RC_IS_HEAP(b) || b->tag != src_cons || b->n != 2 || (b->flags & RC_FLAG_BYTES)) return false;
         const T *h = b->k[0];
         if (!RC_IS_HEAP(h) || h->tag != src_cp || h->n != 1 || (h->flags & RC_FLAG_BYTES) || !RC_IS_IMM(h->k[0])) return false;

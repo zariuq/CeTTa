@@ -4,10 +4,11 @@
 #include "lean_operations.h"
 
 static const CettaProofQuestion questions[LP_COUNT] = {
-    [LP_VAR] = {"derive", "Local", {NULL}, 'P'},
+    [LP_VAR] = {"derive", "Local", {"I"}, 'P'},
     [LP_SORT] = {"derive", "lean:sort", {"U"}, 'P'},
-    [LP_CONST] = {"derive", "Reference", {NULL}, 'P'},
-    [LP_LITERAL] = {"derive", "Literal", {NULL}, 'P'},
+    [LP_CONST] = {"derive", "lean:const", {"Label","Levels"}, 'P'},
+    [LP_NAT] = {"derive", "Natural", {NULL}, 'P'},
+    [LP_STRING] = {"derive", "TextValue", {NULL}, 'P'},
     [LP_APP] = {"derive", "lean:app", {"F","X"}, 'P'},
     [LP_LAM] = {"derive", "lean:lam", {"A","^B"}, 'P'},
     [LP_PI] = {"derive", "lean:pi", {"A","^B"}, 'P'},
@@ -27,6 +28,7 @@ static const CettaProofQuestion questions[LP_COUNT] = {
     [LP_ETA] = {"derive", "Extensional", {"X"}, 'Q'},
     [LP_STRUCT] = {"derive", "Structure", {"X"}, 'Q'},
     [LP_LOOKUP] = {"evaluateHead", "DefinedLocal", {"X"}, 'Q'},
+    [LP_APPLIED_LAMBDA] = {"evaluateHead", "AppliedLambda", {"X"}, 'Q'},
     [LP_DELTA] = {"evaluateHead", "Definition", {"X"}, 'Q'},
     [LP_IOTA] = {"evaluateHead", "Eliminate", {"X","P"}, 'Q'},
     [LP_SINGLETON] = {"evaluateHead", "Singleton", {"X"}, 'Q'},
@@ -34,8 +36,8 @@ static const CettaProofQuestion questions[LP_COUNT] = {
     [LP_FIELD] = {"evaluateHead", "Selection", {"X","P"}, 'Q'},
     [LP_REBUILD] = {"evaluateHead", "UnderProjection", {"X","P"}, 'Q'},
     [LP_UNPACK] = {"evaluateHead", "Unpack", {"X"}, 'Q'},
-    [LP_UNARY] = {"evaluateHead", "Unary", {"X","P"}, 'Q'},
-    [LP_BINARY] = {"evaluateHead", "Binary", {"X","P","Q"}, 'Q'},
+    [LP_UNARY] = {"evaluateHead", "Unary", {"X"}, 'Q'},
+    [LP_BINARY] = {"evaluateHead", "Binary", {"X"}, 'Q'},
     [LP_OFFSET] = {"evaluateHead", "AddOffset", {"X","P"}, 'Q'},
     [LP_WHNF] = {"derive", "WeakHead", {"X"}, 'Q'},
     [LP_FIELD_HEAD] = {"evaluateHead", "ProjectionHead", {"X"}, 'Q'},
@@ -47,7 +49,12 @@ static const CettaProofQuestion questions[LP_COUNT] = {
     [LP_SUCC] = {"level:form", "lean:succ", {"U"}, 'M'},
     [LP_MAX] = {"level:form", "lean:max", {"U","V"}, 'M'},
     [LP_IMAX] = {"level:form", "lean:imax", {"U","V"}, 'M'},
-    [LP_BELOW] = {"level:order", "Below", {"U","V"}, 'T'}
+    [LP_BELOW] = {"level:order", "Below", {"U","V"}, 'T'},
+    [LP_PRODUCT_LEVEL] = {"level:product", "Family", {"U","V"}, 'U'},
+    [LP_AS_PI] = {"derive", "FunctionType", {"H"}, 'P'},
+    [LP_AS_SORT] = {"derive", "SortType", {"H"}, 'P'},
+    [LP_AS_PROP] = {"derive", "Proposition", {"H"}, 'P'},
+    [LP_TRANSPORT] = {"derive", "Transport", {"H","Q"}, 'P'}
 };
 
 static const CettaProofOperation operations[] = {
@@ -56,14 +63,20 @@ static const CettaProofOperation operations[] = {
     [INFER]={"Infer","PE"}, [CHECK]={"Check","PEE"}, [COMPARE]={"Compare","QEE"},
     [TYPE_OF]={"TypeOf","EP"}, [DOMAIN]={"Domain","EE"}, [INSTANTIATE]={"Instantiate","EEE"},
     [AS_PI]={"AsPi","PP"}, [AS_SORT]={"AsSort","PP"}, [EXPOSE]={"Expose","PP"},
-    [VARIABLE]={"Variable","P"}, [UNIVERSE]={"Universe","P"},
-    [CONSTANT]={"Constant","P"}, [LITERAL_TYPE]={"LiteralType","P"},
+    [VARIABLE]={"Variable","PE"}, [UNIVERSE]={"Universe","PE"},
+    [CONSTANT]={"Constant","PE"}, [LITERAL_TYPE]={"LiteralType","PE"},
+    [LOCAL_TYPE]={"LocalType","EI"}, [MAKE_SORT]={"lean:sort","EU"},
+    [LABEL]={"Label","J"}, [LEVELS]={"Levels","V"},
+    [NAME_OF]={"NameOf","JE"}, [LEVELS_OF]={"LevelsOf","VE"},
+    [TYPE_SCHEME]={"TypeScheme","KJ"}, [AT_LEVELS]={"AtLevels","EKV"},
+    [HAS_NATURALS]={"HasNaturals","T"}, [HAS_STRINGS]={"HasStrings","T"},
+    [NAT_TYPE]={"NatType","E"}, [STRING_TYPE]={"StringType","E"},
     [APPLY]={"Apply","PEPP"}, [ABSTRACT]={"Abstract","PP(E->P)"}, [PRODUCT]={"Product","PP(E->P)"},
-    [DEFINE]={"Define","PPP(E->P)"}, [PROJECT]={"Project","PPP"}, [CONVERT]={"Convert","PPQ"},
+    [DEFINE]={"Define","PPP(E->P)"}, [PROJECT]={"Project","PPPE"}, [CONVERT]={"Convert","PPQ"},
     [APP_EQ]={"AppEq","QQQ"}, [LAM_EQ]={"LamEq","QQ(E->Q)"}, [PI_EQ]={"PiEq","QQ(E->Q)"},
     [BETA_STEP]={"BetaStep","QE"}, [ZETA_STEP]={"ZetaStep","QE"},
     [H]={"H","P"}, [P]={"P","Q"}, [Q]={"Q","Q"}, [GIVEN]={"Given","QTQ"}, [WHNF]={"Whnf","QE"},
-    [DATA_HEAD]={"DataHead","QE"},
+    [DATA_HEAD]={"DataHead","QE"}, [OPERAND]={"Operand","QE"},
     [SAME_NAME]={"SameName","TEE"}, [EQUAL_LEVELS]={"EqualLevels","TEE"},
     [SAME_PROJECTION]={"SameProjection","TEE"}, [SORT_EQ]={"SortEq","QEE"},
     [CONST_EQ]={"ConstEq","QEE"}, [RECEIVER]={"Receiver","EE"}, [FIELD_EQ]={"FieldEq","QEEQ"},
@@ -75,10 +88,10 @@ static const CettaProofOperation operations[] = {
     [ARGUMENT]={"Argument","EE"}, [FOURTH]={"FourthArgument","EE"},
     [ARGUMENTS]={"Arguments","LE"}, [FIELDS]={"Fields","LE"}, [PREFIX]={"BeforeIndices","LE"},
     [APPEND]={"Append","LLL"}, [ONE]={"One","LE"}, [TWO]={"Two","LEE"},
-    [APPLY_ALL]={"ApplyAll","EEL"}, [OPEN_ALL]={"OpenAll","EEL"},
+    [FOLD]={"Fold","EEL(E->E->E)"}, [OPEN_ALL]={"OpenAll","EEL"},
     [LOCAL_VALUE]={"LocalValue","EE"}, [LOCAL_STEP]={"LocalStep","QE"},
-    [DEFINITION_AT]={"DefinitionAt","EE"}, [DELTA_STEP]={"DeltaStep","QE"},
-    [AS_CTOR]={"ConstructorForm","EE"}, [METHOD_AT]={"MethodAt","EEE"},
+    [BODY_SCHEME]={"BodyScheme","KJ"}, [DELTA_STEP]={"DeltaStep","QE"},
+    [AS_CTOR]={"ConstructorForm","EE"}, [METHOD_SCHEME]={"MethodScheme","KJJ"},
     [IOTA_STEP]={"IotaStep","QEQ"}, [ONLY_CASE]={"OnlyCase","EE"}, [AS_QUOT_MK]={"AsQuotMk","EE"},
     [QUOT_STEP]={"QuotStep","QEQ"}, [FIELD_AT]={"FieldAt","EEL"}, [FIELD_STEP]={"FieldStep","QEQ"},
     [NEW_RECEIVER]={"ReplaceReceiver","EEE"}, [EXPAND_LITERAL]={"ExpandLiteral","EE"},
@@ -92,6 +105,9 @@ static const CettaProofOperation operations[] = {
     [AT_BETA]={"AtBeta","QE"}, [AT_REC]={"AtRecursor","TE"}, [AT_QUOT]={"AtQuotient","TE"},
     [USE_REC]={"UseRecursor","QE"}, [USE_QUOT]={"UseQuotient","QEQ"},
     [MAY_UNFOLD]={"MayUnfold","TE"}, [ARITHMETIC]={"Arithmetic","QE"}, [UNFOLD]={"Unfold","QE"},
+    [POSITIVE_NUMERAL]={"PositiveNumeral","TE"}, [ZERO_NUMERAL]={"ZeroNumeral","TE"},
+    [ZERO_UNIT]={"RightUnitZero","TE"}, [EITHER]={"Either","TTT"}, [ADDITION]={"Addition","TE"},
+    [BY_OFFSET]={"ByOffset","QEQ"},
     [UNDER_APP]={"UnderApplication","QE"}, [CONSTRUCTOR_WITNESS]={"ConstructorWitness","QE"},
     [EARLIER]={"Earlier","SSS"}, [SOLVE]={"Solve","SQ"}, [STUCK]={"Stuck","ST"},
     [ADVANCE]={"Advance","SQQ"}, [REVERSE]={"Reverse","QQ"}, [IDENTICAL]={"Identical","QEE"},
@@ -112,7 +128,19 @@ static const CettaProofOperation operations[] = {
     [RESTRICT]={"Restrict","RRG"}, [EVERY]={"Every","TM(R->T)"}, [SOME_OF]={"SomeOf","TM(R->T)"},
     [BOTH]={"Both","TTT"}, [SUBSET]={"Subset","TGG"}, [IF_CONSTANT]={"IfConstant","TRTT"},
     [SAME_BASE]={"SameBase","TRR"}, [AT_MOST]={"AtMost","TNN"},
-    [OFFSET_OF]={"Offset","NR"}, [MINIMUM]={"Minimum","NR"}
+    [OFFSET_OF]={"Offset","NR"}, [MINIMUM]={"Minimum","NR"},
+    [CTOR_TYPE]={"ConstructorType","EEE"}, [EARLIER_FIELDS]={"EarlierFields","LE"},
+    [SELECT_LAST]={"SelectLast","LEL(E->E->E)(E->E->T)"},
+    [FRESH_INPUT]={"FreshInput","E"}, [DIFFERENT]={"Different","TEE"},
+    [IF_DATA]={"IfData","PPPP"}, [PROJECT_PROOF]={"ProjectProof","PPPPL(E->P)"},
+    [CHOOSE_TYPE]={"ChooseType","PTPP"}, [REQUIRE_TYPE]={"Require","PTP"},
+    [IS_PI]={"IsPi","TE"}, [IS_SORT]={"IsSort","TE"}, [PROP_TYPE]={"PropType","E"},
+    [SAME_EXPR]={"SameExpr","TEE"}, [PRESERVES]={"PreservesFormation","TQ"},
+    [COERCE]={"Coerce","PPQ"}, [COERCE_AT]={"CoerceAt","PPQP"},
+    [CHOOSE_LEVEL]={"ChooseLevel","UTUU"}, [SAME_LEVEL]={"SameLevel","TUU"},
+    [NO_HIGHER]={"NoHigher","TUU"}, [LEVEL_ZERO]={"lean:zero","U"},
+    [LEVEL_SUCC]={"lean:succ","UU"}, [LEVEL_MAX]={"lean:max","UUU"},
+    [LEVEL_IMAX]={"lean:imax","UUU"}
 };
 
 const CettaProofLanguage lean_inference = {
@@ -120,13 +148,15 @@ const CettaProofLanguage lean_inference = {
 };
 
 typedef struct { LeanTerm context, term; } Demand;
+typedef struct { LeanTerm term; uint32_t depth; } BoundTerm;
 
 typedef struct {
     LeanKernel *k;
     LeanQuestion question;
     LeanTerm a, b;
     LeanProof left, right;
-    LeanTerm parameter;
+    const CettaProofBinding *bindings;
+    uint32_t depth;
     bool unfold;
     TcTerm exposed;
     LeanProof proof;
@@ -183,38 +213,20 @@ static LeanTerm concatenate(LeanKernel *k, LeanTerm a, LeanTerm b) {
     return out;
 }
 
-static LeanTerm apply_arguments(LeanKernel *k, LeanTerm f, LeanTerm xs, bool open) {
-    /* Open only the binders present in the original telescope. If the
-     * result of a substitution is a function supplied by the caller,
-     * applying that function requires its own beta step. */
-    LeanTerm prefix = open ? f : 0;
-    for (uint32_t j = 0; j < width(k, xs); ++j) {
-        LeanTerm x = part(k, xs, j);
-        if (tag(k, prefix) == L_LAM) {
-            prefix = body_of(k, prefix);
-            f = lean_open(k, f, x);
-        } else f = app(k, f, x);
-        if (!f) return 0;
-    }
+static LeanTerm apply_arguments(LeanKernel *k, LeanTerm f, LeanTerm xs) {
+    for (uint32_t j = 0; f && j < width(k, xs); ++j) f = app(k, f, part(k, xs, j));
     return f;
 }
 
-static LeanTerm method(LeanKernel *k, LeanTerm elim, LeanTerm ctor) {
-    const LeanDecl *d = declaration(k, elim);
-    if (!d || d->kind != LD_REC || tag(k, ctor) != L_CONST) return 0;
-    const LeanEquation *eq = lean_method(d, first(k, ctor));
-    return eq ? lean_instantiate(k, eq->value, d->params, second(k, elim)) : 0;
-}
-
-static LeanTerm projections(LeanKernel *k, LeanTerm ty, LeanTerm obj) {
-    LeanTerm mk = lean_constructor(k, ty, false);
-    const LeanDecl *d = declaration(k, mk);
-    if (!d) return 0;
-    uint32_t n = d->fields;
+static LeanTerm projections(LeanKernel *k, LeanTerm family, LeanTerm obj, uint32_t n) {
+    const LeanDecl *d = lean_find(k, family);
+    if (!d || d->kind != LD_FAMILY || width(k, d->ctors) != 1) return 0;
+    const LeanDecl *ctor = lean_find(k, part(k, d->ctors, 0));
+    if (!ctor || ctor->kind != LD_CTOR || n > ctor->fields) return 0;
     if (!n) return k->nil;
     LeanTerm *xs = malloc(n*sizeof(*xs));
     if (!xs) { lean_fail(k, LEAN_RESOURCE, "field vector"); return 0; }
-    for (uint32_t j = 0; j < n; ++j) xs[j] = projection(k, d->family, j, obj);
+    for (uint32_t j = 0; j < n; ++j) xs[j] = projection(k, family, j, obj);
     LeanTerm out = lean_vector(k, xs, n);
     free(xs);
     return out;
@@ -222,10 +234,39 @@ static LeanTerm projections(LeanKernel *k, LeanTerm ty, LeanTerm obj) {
 
 static uint32_t interpret(Instance *, LeanTerm, TcTerm);
 
+/* Calling a function binds parameters in the current lexical scope.
+ * Descending into a Lean abstraction additionally extends the object
+ * context. Only that second operation shifts captured terms. */
+static uint32_t call(Instance *i, LeanTerm g, TcTerm fn, LeanTerm x, LeanTerm y) {
+    BoundTerm a = {x, i->depth}, b = {y, i->depth};
+    CettaProofBinding outer = {&a, i->bindings}, inner = {&b, &outer};
+    Instance body = *i;
+    body.bindings = y ? &inner : &outer;
+    body.exposed = 0;
+    TcTerm expr = proof_arg(&i->k->program, fn, 0);
+    if (y) expr = proof_arg(&i->k->program, expr, 0);
+    return interpret(&body, g, expr);
+}
+
+static LeanTerm fold(Instance *i, LeanTerm g, LeanTerm state, LeanTerm xs, TcTerm step,
+                     TcTerm select) {
+    LeanKernel *k = i->k;
+    LeanTerm last = 0;
+    for (uint32_t j = 0; j < width(k, xs); ++j) {
+        LeanTerm x = part(k, xs, j);
+        if (select && call(i, g, select, state, x)) last = x;
+        if (k->status) return 0;
+        state = call(i, g, step, state, x);
+        if (!state) return 0;
+    }
+    if (!select) return state;
+    return last ? LEAN_TUPLE(k, last) : k->nil;
+}
+
 LeanProof lean_program_apply(LeanKernel *k, LeanTerm ctx, LeanTerm x, LeanTerm parameter,
                              TcTerm fn, LeanTerm *force) {
-    Instance call = {.k=k, .question=LP_WHNF, .a=x, .parameter=parameter, .force=force};
-    return interpret(&call, ctx, proof_arg(&k->program, fn, 0));
+    Instance i = {.k=k, .question=LP_WHNF, .a=x, .force=force};
+    return call(&i, ctx, fn, parameter, 0);
 }
 
 static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
@@ -237,35 +278,59 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     switch (op) {
     case F: return first(k, a);
     case G: return first(k, b);
-    case X: return i->question == LP_CHECK || i->question >= LP_EXPOSE ? a :
-                   i->question == LP_PROJ ? third(k, a) : second(k, a);
+    case X: return i->question == LP_PROJ || i->question == LP_CHECK || i->question >= LP_EXPOSE
+                   ? a : second(k, a);
     case Y: return i->question >= LP_EXPOSE ? b : second(k, b);
     case P: case H: return i->left;
     case Q: return i->right;
     case NAT_SUCC: return mono(k, k->nat_succ);
+    case PROP_TYPE: return k->prop;
     case A: return i->question == LP_CHECK ? b : domain(k, a);
     case C: return domain(k, b);
-    case PROOF_VARIABLE: return i->parameter ? i->parameter : var(k, 0);
+    case FRESH_INPUT: return local_name(k, 0);
+    case PROOF_VARIABLE: {
+        const BoundTerm *x = proof_bound(p, i->bindings, term);
+        if (!x || x->depth > i->depth) return lean_fail(k, LEAN_FAULT, "unbound operand");
+        return x->depth == i->depth ? x->term : lift(k, x->term, i->depth - x->depth);
+    }
     case PROOF_SCOPE: {
+        Instance body = *i;
+        ++body.depth;
         if (i->question == LP_ETA || i->question == LP_OFFSET) {
-            Instance body = {.k=k, .question=i->question, .a=lift(k, a, 1)};
-            return interpret(&body, g, proof_arg(p, term, 0));
+            body.a = lift(k, a, 1);
+            return call(&body, g, term, var(k, 0), 0);
         }
         LeanTerm context = i->question == LP_LET ?
             define_local(k, g, domain(k, a), second(k, a)) : extend(k, g, domain(k, a));
-        return interpret(i, context, proof_arg(p, term, 0));
+        return call(&body, context, term, var(k, 0), 0);
     }
-    case VARIABLE: return lean_leaf(k, g, a, LT_VAR);
-    case UNIVERSE: return lean_leaf(k, g, a, LT_SORT);
-    case CONSTANT: return lean_leaf(k, g, a, LT_CONST);
-    case LITERAL_TYPE: return lean_leaf(k, g, a, LT_LITERAL);
+    case LEVEL_INDEX: case LEVEL_U: case LABEL: return first(k, a);
+    case LEVELS: return second(k, a);
+    case HAS_NATURALS: return lean_naturals_installed(k);
+    case HAS_STRINGS: return lean_strings_installed(k);
+    case NAT_TYPE: return mono(k, k->nat);
+    case STRING_TYPE: return mono(k, k->string);
     }
 
     uint32_t u = interpret(i, g, proof_arg(p, term, 0));
-    if (op == FIRST) return u || k->status || (i->force && *i->force) ? u :
-                            interpret(i, g, proof_arg(p, term, 1));
+    if (op == CHOOSE_TYPE) {
+        if (k->status || (i->need && i->need->term) || (i->force && *i->force)) return 0;
+        return interpret(i, g, proof_arg(p, term, u ? 1 : 2));
+    }
+    if (op == FIRST || op == EITHER)
+        return u || k->status || (i->force && *i->force) ? u : interpret(i, g, proof_arg(p, term, 1));
     if (!u) return 0;
     switch (op) {
+    case VARIABLE: case UNIVERSE: case CONSTANT: case LITERAL_TYPE: {
+        LeanJustification why = op == VARIABLE ? LT_VAR : op == UNIVERSE ? LT_SORT :
+                                op == CONSTANT ? LT_CONST : LT_LITERAL;
+        return lean_issue(k, (LeanStep){why,0,g,a,u,{0}});
+    }
+    case LOCAL_TYPE: return lean_lookup(k, g, index_of(k, u), false);
+    case MAKE_SORT: return sort(k, u);
+    case LEVEL_SUCC: return succ(k, u);
+    case NAME_OF: return tag(k, u) == L_CONST ? first(k, u) : 0;
+    case LEVELS_OF: return tag(k, u) == L_CONST ? second(k, u) : 0;
     case ITERATE: return lean_head_closure(k, g, u, proof_arg(p, term, 1));
     case HEAD_STEP: return lean_program_head(k, g, u, true, i->force);
     case CONSTRUCTOR_WITNESS: {
@@ -294,7 +359,20 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     }
     case UNIQUE_PROOF: return lean_derive(k, LP_SINGLETON, g, u, 0);
     case EXPAND_RECORD: return lean_derive(k, LP_STRUCT, g, u, 0);
-    case ARITHMETIC: return lean_numeric_call(k, g, u, i->force);
+    case POSITIVE_NUMERAL: return tag(k, u) == L_NAT && first(k, u) != small(k, 0);
+    case ZERO_NUMERAL: return lean_zero_numeral(k, u);
+    case ZERO_UNIT: {
+        const LeanDecl *d = declaration(k, u);
+        return d && lean_right_unit_zero(d->arithmetic);
+    }
+    case ADDITION: return lean_is_addition(k, u);
+    case ARITHMETIC: {
+        uint32_t n;
+        const LeanDecl *op = declaration(k, lean_spine(k, u, &n));
+        if (!op || !lean_natural_operation(k, op, n)) return 0;
+        Instance calc = {.k=k, .question=n == 1 ? LP_UNARY : LP_BINARY, .a=u, .force=i->force};
+        return interpret(&calc, g, p->answers[calc.question]);
+    }
     case UNFOLD: return lean_derive(k, LP_DELTA, g, u, 0);
     case UNDER_APP: return lean_under_application(k, g, u, i->unfold, i->force);
     case B: case D: {
@@ -310,16 +388,23 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
         }
         return lean_infer(k, g, u);
     case TYPE_OF: case RIGHT: return result(k, u);
-    case GIVEN: return interpret(i, g, proof_arg(p, term, 1));
+    case GIVEN: case REQUIRE_TYPE: case BOTH: return interpret(i, g, proof_arg(p, term, 1));
     case WHNF: return lean_demand_head(k, g, u, i->force);
+    case OPERAND: return lean_operand(k, g, u, i->force);
     case DATA_HEAD: return lean_data_head(k, g, u, i->force);
     case DOMAIN: return tag(k, u) == L_PI ? domain(k, u) : 0;
-    case AS_PROP: {
-        LeanTerm type = result(k, u);
-        if (tag(k, type) != L_SORT || !lean_propose_level_eq(k, first(k, type), k->zero)) return 0;
-        return type == k->prop ? u : lean_cast(k, u, lean_compare(k, g, type, k->prop));
-    }
+    case IS_SORT: return tag(k, u) == L_SORT;
+    case IS_PI: return tag(k, u) == L_PI;
+    case PRESERVES: return lean_step(k, u)->directions & LE_FORWARD;
     case RECEIVER: return tag(k, u) == L_PROJ ? third(k, u) : 0;
+    case EARLIER_FIELDS:
+        return tag(k, u) == L_PROJ
+            ? projections(k, first(k, u), third(k, u), index_of(k, second(k, u))) : 0;
+    case IF_DATA: {
+        LeanTerm sort = result(k, u);
+        if (tag(k, sort) != L_SORT) return 0;
+        return interpret(i, g, proof_arg(p, term, lean_level_positive(k, first(k, sort)) ? 1 : 2));
+    }
     case CONSTRUCTOR: case ONLY_CASE: return lean_constructor(k, u, op == ONLY_CASE);
     case OPERATOR: {
         uint32_t n;
@@ -336,9 +421,10 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     case ONE: return LEAN_TUPLE(k, u);
     case LOCAL_VALUE:
         return tag(k, u) == L_VAR ? lean_lookup(k, g, index_of(k, first(k, u)), true) : 0;
-    case DEFINITION_AT: {
-        const LeanDecl *d = declaration(k, u);
-        return d && d->kind == LD_DEF ? lean_instantiate(k, d->value, d->params, second(k, u)) : 0;
+    case TYPE_SCHEME: case BODY_SCHEME: {
+        const LeanDecl *d = lean_reference(k, u);
+        if (!d || (op == BODY_SCHEME && d->kind != LD_DEF)) return 0;
+        return LEAN_TUPLE(k, d->params, op == TYPE_SCHEME ? d->type : d->value);
     }
     case AS_CTOR:
         if (tag(k, u) != L_NAT && tag(k, u) != L_STRING) return u;
@@ -356,11 +442,14 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
             return body ? lean_term(k, tc_binder_substitute(k->binder, body, second(k, u))) : 0;
         }
         return 0;
-    case AS_SORT: return lean_expose(k, u, L_SORT);
-    case AS_PI: case EXPOSE:
+    case AS_PROP: case AS_SORT: case AS_PI: case EXPOSE: {
+        LeanQuestion q = op == AS_PROP ? LP_AS_PROP : op == AS_SORT ? LP_AS_SORT :
+                         op == AS_PI ? LP_AS_PI : LP_EXPOSE;
+        LeanProof out = lean_procedure(k, q, g, lean_step(k, u)->a, 0, u, 0);
         i->exposed = term;
-        i->proof = lean_expose(k, u, op == AS_PI ? L_PI : L_NONE);
+        i->proof = out;
         return i->proof;
+    }
     case BETA_STEP: case ZETA_STEP:
         return lean_issue(k, (LeanStep){op == BETA_STEP ? LE_BETA : LE_ZETA, 0, g, a, u, {0}});
     case LOCAL_STEP: case DELTA_STEP: case LITERAL_STEP: {
@@ -372,6 +461,7 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     uint32_t v = interpret(i, g, proof_arg(p, term, 1));
     if (!v) return 0;
     switch (op) {
+    case BY_OFFSET: return lean_procedure(k, LP_OFFSET, g, u, 0, v, 0);
     case SELECT: case RETARGET: case BY_CASE: case USE_QUOT: {
         LeanQuestion q = op == SELECT ? LP_FIELD : op == RETARGET ? LP_REBUILD :
                          op == BY_CASE ? LP_IOTA : LP_QUOT;
@@ -407,16 +497,30 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
         if (!common) return 0;
         return lean_issue(k, (LeanStep){LE_IRREL,0,g,lean_step(k,v)->a,lean_step(k,rhs)->a,{v,rhs,common,u}});
     }
-    case PROJECTIONS: return projections(k, u, v);
+    case PROJECTIONS: {
+        const LeanDecl *ctor = declaration(k, lean_constructor(k, u, false));
+        return ctor ? projections(k, ctor->family, v, ctor->fields) : 0;
+    }
+    case CTOR_TYPE:
+        return tag(k, u) == L_PROJ
+            ? lean_constructor_type(k, v, first(k, u), index_of(k, second(k, u))) : 0;
+    case DIFFERENT: return u != v;
+    case FOLD: case SELECT_LAST:
+        return fold(i, g, u, v, proof_arg(p, term, 2), proof_arg(p, term, 3));
     case APPEND: return concatenate(k, u, v);
     case TWO: return LEAN_TUPLE(k, u, v);
-    case APPLY_ALL: case OPEN_ALL: return apply_arguments(k, u, v, op == OPEN_ALL);
-    case METHOD_AT: return method(k, u, v);
+    case OPEN_ALL: return lean_open_arguments(k, u, v);
+    case METHOD_SCHEME: {
+        const LeanDecl *d = lean_find(k, u);
+        const LeanEquation *eq = d && d->kind == LD_REC ? lean_method(d, v) : NULL;
+        return eq ? LEAN_TUPLE(k, d->params, eq->value) : 0;
+    }
+    case AT_LEVELS: return lean_instantiate(k, first(k, u), part(k, u, 0), v);
     case NEW_RECEIVER:
         return tag(k, u) == L_PROJ ? projection(k, first(k, u), index_of(k, second(k, u)), v) : 0;
     case FIELD_AT:
         return tag(k, u) == L_PROJ ? part(k, v, index_of(k, second(k, u))) : 0;
-    case PRIMITIVE: return lean_natural_reduce(k, apply_arguments(k, u, v, false), false);
+    case PRIMITIVE: return lean_natural_reduce(k, apply_arguments(k, u, v), false);
     case IOTA_STEP: case QUOT_STEP: case FIELD_STEP: case COMPUTE_ONE: case COMPUTE_TWO: case OFFSET_STEP: {
         LeanJustification why = op == IOTA_STEP ? LE_IOTA : op == QUOT_STEP ? LE_QUOT :
             op == FIELD_STEP ? LE_FIELD : op == OFFSET_STEP ? LE_OFFSET : LE_COMPUTE;
@@ -436,8 +540,30 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
         }
         return lean_compare(k, g, u, v);
     case INSTANTIATE: return tag(k, u) == L_PI ? lean_open(k, u, v) : 0;
-    case CONVERT: return lean_cast(k, u, v);
-    case PROJECT: return lean_project(k, g, a, u, v);
+    case SAME_EXPR: return u == v;
+    case CONVERT: return lean_procedure(k, LP_TRANSPORT, g, lean_step(k, u)->a, 0, u, v);
+    case COERCE: case COERCE_AT: {
+        LeanProof formation = op == COERCE_AT ? interpret(i, g, proof_arg(p, term, 2)) : 0;
+        if (op == COERCE_AT && !formation) return 0;
+        return lean_issue(k, (LeanStep){LT_CONV,0,g,lean_step(k,u)->a,result(k,v),{u,v,formation}});
+    }
+    case PROJECT: {
+        LeanTerm type = interpret(i, g, proof_arg(p, term, 2));
+        return type ? lean_issue(k, (LeanStep){LT_PROJ,0,g,a,type,{u,v}}) : 0;
+    }
+    case PROJECT_PROOF: {
+        LeanProof field = interpret(i, g, proof_arg(p, term, 2));
+        if (!field) return 0;
+        LeanTerm xs = interpret(i, g, proof_arg(p, term, 3));
+        if (!xs || width(k, xs) > 1) return 0;
+        LeanProof prior = 0;
+        if (width(k, xs)) {
+            prior = call(i, g, proof_arg(p, term, 4), part(k, xs, 0), 0);
+            if (!prior) return 0;
+        }
+        LeanTerm type = lean_step(k, field)->a;
+        return lean_issue(k, (LeanStep){LT_PROJ,0,g,a,type,{u,v,field,prior}});
+    }
     case APPLY: {
         LeanProof arg = interpret(i, g, proof_arg(p, term, 2));
         return arg ? lean_issue(k, (LeanStep){LT_APP,0,g,a,u,{v,arg}}) : 0;
@@ -496,7 +622,7 @@ LeanProof lean_synthesize(LeanKernel *k, LeanTerm ctx, LeanTerm term) {
     static const LeanQuestion method[] = {
         [L_VAR]=LP_VAR, [L_SORT]=LP_SORT, [L_CONST]=LP_CONST, [L_APP]=LP_APP,
         [L_PI]=LP_PI, [L_LAM]=LP_LAM, [L_LET]=LP_LET, [L_PROJ]=LP_PROJ,
-        [L_NAT]=LP_LITERAL, [L_STRING]=LP_LITERAL
+        [L_NAT]=LP_NAT, [L_STRING]=LP_STRING
     };
     Demand *stack = NULL;
     size_t size = 0, capacity = 0;

@@ -17,7 +17,7 @@ MEGALODON_TEST_DIR ?= runtime/megalodon
 MEGALODON_GSLT_READER_DEPS = $(MEGALODON_GSLT_NATIVE_C) $(MEGALODON_GSLT_READER_NAMES) \
 	native/megalodon/mg_gslt_reader.c native/megalodon/mg_gslt_reader.h \
 	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
-	native/rule_components/rc_atoms.c native/rule_components/rc_atoms.h
+	native/rule_components/rc_atoms.c native/rule_components/rc_atoms.h src/byte_source.h src/byte_file.h src/utf8.h
 MEGALODON_KERNEL_SRC = $(filter-out native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c,$(MEGALODON_SRC)) \
 	$(MEGALODON_GSLT_READER_SRC) $(MEGALODON_COMPILED_KERNEL_SRC) $(MEGALODON_ABY_SRC) $(CHECKED_SRC)
 MEGALODON_COMPILED_KERNEL_API = mg_ck_new mg_ck_free mg_ck_for_theory mg_ck_item_check \
@@ -66,6 +66,7 @@ MEGALODON_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU
 MEGALODON_SANITIZE_CFLAGS ?= -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread \
 	-DMG_TEST_HOOKS -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 MEGALODON_UNITS = test_mg_core test_mg_session test_mg_conv test_mg_lazy test_mg_threads
+MG_STREAM_TEST = $(MEGALODON_TEST_DIR)/test_mg_stream
 MEGALODON_TOOLS = mg_replay mg_diff
 MEGALODON_METTA_TESTS = $(sort $(basename $(notdir $(wildcard tests/megalodon/metta/*.metta))))
 # Files the MeTTa examples write (mg_library saves a library here).
@@ -111,7 +112,8 @@ megalodon-tools: $(addprefix $(MEGALODON_TEST_DIR)/,$(MEGALODON_TOOLS))
 test-megalodon-core: $(addprefix $(MEGALODON_TEST_DIR)/,$(MEGALODON_UNITS))
 	@set -e; for t in $(MEGALODON_UNITS); do ./$(MEGALODON_TEST_DIR)/$$t; done
 
-test-megalodon-sanitized: $(addprefix $(MEGALODON_TEST_DIR)/,$(addsuffix _sanitized,$(MEGALODON_UNITS)))
+test-megalodon-sanitized: $(MG_STREAM_TEST)_sanitized $(addprefix $(MEGALODON_TEST_DIR)/,$(addsuffix _sanitized,$(MEGALODON_UNITS)))
+	$(MG_STREAM_TEST)_sanitized
 	@set -e; for t in $(MEGALODON_UNITS); do ./$(MEGALODON_TEST_DIR)/$${t}_sanitized; done
 
 # The concurrency contract under ThreadSanitizer (needs a compiler with a
@@ -155,9 +157,15 @@ $(MG_SOURCE_DUMP): tests/megalodon/mg_source_dump.c $(MEGALODON_GSLT_READER_SRC)
 		native/megalodon/mg_source.h | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_GSLT_READER_SRC) -o $@
 
+$(MG_STREAM_TEST)_sanitized: private MEGALODON_TEST_CFLAGS = $(MEGALODON_SANITIZE_CFLAGS)
+$(MG_STREAM_TEST) $(MG_STREAM_TEST)_sanitized: tests/megalodon/test_mg_stream.c $(MEGALODON_GSLT_READER_SRC) $(MEGALODON_GSLT_READER_DEPS) \
+		native/megalodon/mg_source.h | $(MEGALODON_TEST_DIR)
+	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_GSLT_READER_SRC) -o $@
+
 .PHONY: test-megalodon-source test-megalodon-gslt
-test-megalodon-source: $(MG_SOURCE_DUMP)
+test-megalodon-source: $(MG_SOURCE_DUMP) $(MG_STREAM_TEST)
 	@bash tests/megalodon/run_source_reader_fixtures.sh $(MG_SOURCE_DUMP)
+	$(MG_STREAM_TEST)
 
 # Document evaluation (native/megalodon/mg_elab.c, mg_proof.c): megalodon.ml's
 # items over interpret.ml's elaboration, with Megalodon's identities and
@@ -241,7 +249,8 @@ MEGALODON_GSLT_ENTRY_MODES = --closed-entry-mode MgNextTokenV1:10 \
 MG_GSLT_NATIVE = $(MEGALODON_TEST_DIR)/mg-gslt-native
 MEGALODON_GSLT_READER_API = mg_gslt_file_bytes mg_gslt_node mg_gslt_child mg_gslt_read_tokens \
 	mg_source_read_items mg_gslt_reader_work mg_gslt_reader_trace mg_source_new mg_source_free \
-	mg_source_set_input mg_source_position mg_source_error mg_source_next
+	mg_source_set_input mg_source_set_document mg_source_position mg_source_error mg_source_next mg_source_complete \
+	mg_gslt_source_tokens mg_source_result
 
 
 # The ordinary, stats and sanitizer builds can all need these files. Build

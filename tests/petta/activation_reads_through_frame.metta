@@ -319,3 +319,17 @@
 (= (read-computed $k) (if (== (size-atom (read-choice $k)) 3) ok bad))
 !(collapse (read-computed 1))
 !(get-state &read-hits)
+
+; A specialized call can pass a still-bound list variable to a cons
+; pattern. The head sees the list, including its open elements.
+(= (frame-row) (box $v $v))
+(= (frame-tag $x) (tagged $x))
+(= (frame-head $f (cons $x $xs)) ($f $x))
+(= (frame-through-cons)
+   (let $rows (collapse (frame-row))
+      (frame-head frame-tag $rows)))
+!(collapse (let (tagged (box $u $v)) (frame-through-cons)
+   (let $u left (Pair $u $v))))
+!(collapse (let $rows (collapse (empty)) (frame-head frame-tag $rows)))
+!(collapse (let $rows (collapse (frame-row))
+   (let (tagged (box a b)) (frame-head frame-tag $rows) impossible)))

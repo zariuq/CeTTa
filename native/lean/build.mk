@@ -24,7 +24,7 @@ $(LEAN_MM0_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) lib/proof/Lean.mm0 lib/proof/L
 $(foreach variant,o stage0.o runtime-stats.o,native/lean/lean_receipt.$(BUILD_OBJ_TAG).$(variant)): $(LEAN_MM0_INCLUDE)
 SRC += native/lean/lean_authored.c \
        native/lean/lean_expr.c native/lean/lean_level.c native/lean/lean_input.c native/lean/lean_history.c \
-       native/lean/lean_admit.c native/lean/lean_inductive.c native/lean/lean_literal.c \
+       native/lean/lean_admit.c native/lean/lean_diagnose.c native/lean/lean_inductive.c native/lean/lean_literal.c \
        native/lean/lean_eval.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
        native/lean/lean_observe.c native/lean/lean_program.c native/lean/lean_search.c
 SRC += native/lean/lean_receipt.c native/lean/lean_encoding.c native/lean/lean_mm0_world.c \
