@@ -123,4 +123,5 @@
       (Row 29 CETTA_PROFILE_LEAN_C11 CETTA_PROFILE_LEAN_C11_VALUE CETTA_LANGUAGE_LEAN "c11" "Use the C11 Transform engine with the standard axiom policy." false false false false CETTA_LANGUAGE_VERSION_NONE lean)
       (Row 30 CETTA_PROFILE_PROLOG_ISO CETTA_PROFILE_PROLOG_ISO_VALUE CETTA_LANGUAGE_PROLOG "iso" "ISO core with common source conveniences (default)" false true false false CETTA_LANGUAGE_VERSION_NONE prolog)
       (Row 31 CETTA_PROFILE_PROLOG_ISO_STRICT CETTA_PROFILE_PROLOG_ISO_STRICT_VALUE CETTA_LANGUAGE_PROLOG "iso-strict" "Restrict source syntax and directives to ISO Part 1" false false false false CETTA_LANGUAGE_VERSION_NONE prolog)
+      (Row 32 CETTA_PROFILE_PROLOG_SWI CETTA_PROFILE_PROLOG_SWI_VALUE CETTA_LANGUAGE_PROLOG "swi" "Native SWI compatibility subset (experimental)" false true false false CETTA_LANGUAGE_VERSION_NONE prolog)
     )))

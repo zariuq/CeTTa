@@ -1,10 +1,10 @@
 #include "internal.h"
 
 /* Detect a cycle of list tails without imposing acyclicity on the elements. */
-Term *pl_list_tail(Term *x, size_t *count) {
+Term *pl_list_tail(Term *x, size_t *count, bool swi) {
     Term *slow = x;
     size_t n = 0;
-    while (has(x, ".", 2)) {
+    while (has(x, swi ? "[|]" : ".", 2)) {
         x = arg(x, 1);
         if (++n % 2 == 0)
             slow = arg(slow, 1);
@@ -13,11 +13,11 @@ Term *pl_list_tail(Term *x, size_t *count) {
     }
     if (count)
         *count = n;
-    return pl_tag(x) == VARIABLE || has(x, "[]", 0) ? x : NULL;
+    return pl_tag(x) == VARIABLE || (swi ? pl_tag(x) == PL_NIL : has(x, "[]", 0)) ? x : NULL;
 }
 bool pl_items(Pl *p, Term *x, bool open, Term ***items, size_t *count) {
     size_t n;
-    Term *start = x, *tail = pl_list_tail(x, &n);
+    Term *start = x, *tail = pl_list_tail(x, &n, pl_swi(p));
     if (!tail)
         return pl_type(p, "list", x);
     if (!open && pl_tag(tail) == VARIABLE)
@@ -93,7 +93,7 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
     if (has(t, "=..", 2)) {
         if (pl_tag(x) != VARIABLE) {
             size_t len;
-            Term *tail = pl_list_tail(y, &len);
+            Term *tail = pl_list_tail(y, &len, pl_swi(p));
             if (!tail)
                 return pl_type(p, "list", y);
             if (len && pl_tag(tail) != VARIABLE) {
@@ -115,7 +115,7 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
             return pl_domain(p, "non_empty_list", y);
         return construct(p, x, args[0], n - 1, args + 1);
     }
-    if (has(t, "sort", 2) || has(t, "keysort", 2)) {
+    if (has(t, "sort", 2) || has(t, "keysort", 2) || (pl_swi(p) && has(t, "msort", 2))) {
         Term **items;
         size_t n;
         bool keys = has(t, "keysort", 2);
@@ -125,13 +125,13 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
             for (size_t i = 0; i < n; i++)
                 if (!has(items[i], "-", 2))
                     return pl_type(p, "pair", items[i]);
-            for (Term *ys = y; has(ys, ".", 2); ys = arg(ys, 1)) {
+            for (Term *ys = y; pl_is_cell(p, ys); ys = arg(ys, 1)) {
                 Term *item = arg(ys, 0);
                 if (pl_tag(item) != VARIABLE && !has(item, "-", 2))
                     return pl_type(p, "pair", item);
             }
         }
-        n = pl_sort(p, items, n, keys, !keys);
+        n = pl_sort(p, items, n, keys, has(t, "sort", 2));
         return unify(p, y, pl_list(p, items, n));
     }
     if (has(t, "compare", 3)) {
@@ -147,6 +147,9 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
     if (has(t, "false", 0))
         return false;
     if (!strcmp(pl_name(t), "call") && pl_arity(t) >= 2 && pl_arity(t) <= 8) {
+        Name module = NULL;
+        if (pl_swi(p) && !(x = pl_strip_module(p, x, &module)))
+            return false;
         if (pl_tag(x) != FUNCTOR)
             return pl_type(p, "callable", x);
         unsigned arity = pl_arity(x) + pl_arity(t) - 1;
@@ -156,9 +159,11 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
         pl_fill(target, 0, pl_children(x), pl_arity(x));
         pl_fill(target, pl_arity(x), pl_children(t) + 1, pl_arity(t) - 1);
         target = pl_goal_term(p, target);
+        if (module && target)
+            target = pl_module_body(p, module, target);
         if (!target)
             return false;
-        p->run.todo = pl_goal(p, pl_opcode(target), target, g->next, g->handler, p->run.depth);
+        p->run.todo = pl_goal(p, pl_opcode(p, target), target, g->next, g->handler, p->run.depth);
         return true;
     }
     *found = false;

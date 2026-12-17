@@ -1925,7 +1925,7 @@ static void print_usage(FILE *out) {
     fputs("       --check kernel.lean=checked:metta+native compares a pair in order (also kernel.mm0, kernel.hol, kernel.mg)\n", out);
     fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] [--hol-max-depth N] <proof.holr>\n", out);
     fputs("       note: hol aliases hol-light; HOLR is a checked proof stream, not OCaml source\n", out);
-    fputs("       cetta --lang prolog [--profile <iso|iso-strict>] [--query 'goal.'] [program.pl]\n", out);
+    fputs("       cetta --lang prolog [--profile <iso|iso-strict|swi>] [--query 'goal.'] [program.pl [--] args...]\n", out);
     fputs("       cetta --lang prolog --repl [program.pl]\n", out);
     fputs("       cetta --lang lean [--profile <standard|open|sealed|vericore|vericore-open|vericore-sealed|checked|c11>] [--verified-tcalc] [--explain] [--root <name>] [--steps N] [--allow-unsafe] [--allow-partial] <export.ndjson>\n", out);
     fputs("       note: lean4 aliases lean and reads lean4export NDJSON v3.1.0\n", out);
@@ -3099,6 +3099,7 @@ static int cetta_main(int argc, char **argv) {
     size_t inline_cap = 0;
     const char *script_path = NULL;
     int script_arg_start = -1;
+    int prolog_arg_start = argc;
     int filename_arg_index = -1;
     int petta_file_arg_cursor = -1;
     int petta_file_arg_end = -1;
@@ -3720,6 +3721,7 @@ static int cetta_main(int argc, char **argv) {
         if (strcmp(argv[i], "--") == 0) {
             if (inline_buf) {
                 script_arg_start = i + 1;
+                prolog_arg_start = i + 1;
                 break;
             }
             if (i + 1 >= argc) {
@@ -4213,8 +4215,14 @@ static int cetta_main(int argc, char **argv) {
             free(inline_buf);
             return 2;
         }
-        int rc = cetta_prolog_cli(filename, inline_text, prolog_query, repl_mode, fuel_override,
-                                  profile->id);
+        if (filename && script_arg_start >= 0) {
+            prolog_arg_start = script_arg_start;
+            if (prolog_arg_start < argc && !strcmp(argv[prolog_arg_start], "--"))
+                ++prolog_arg_start;
+        }
+        int rc = cetta_prolog_cli(argv[0], filename, inline_text, prolog_query, repl_mode,
+                                  fuel_override, profile->id, argc - prolog_arg_start,
+                                  argv + prolog_arg_start);
         free(inline_buf);
         return rc;
     }

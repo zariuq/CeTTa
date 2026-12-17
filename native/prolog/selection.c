@@ -4,6 +4,7 @@
 #include "activation.h"
 #include "scalar_trie.h"
 #include "eval.h"
+#include <assert.h>
 
 /* A compiled observation of one predicate. Each source reference is a
  * position in this immutable revision, including duplicate occurrences.
@@ -29,23 +30,32 @@ typedef struct {
     ChoicePoint point;
     PlFrame *frames;
     CettaCycleEquation *equations;
+    size_t retained;
+    uint64_t issued;
 } Saved;
 
 /* Values outside ordinary constructor syntax require the general graph
  * importer. Neither a partial admission nor a probe executes any goal. */
 static bool indirect(const Atom *a, void *ctx) {
-    (void)ctx;
     switch (a->kind) {
     case ATOM_SYMBOL:
         return !cetta_scalar_trie_valid_utf8((const uint8_t *)symbol_bytes(g_symbols, a->sym_id),
                                              symbol_len(g_symbols, a->sym_id));
     case ATOM_VAR: return false;
     case ATOM_EXPR:
+        if (ctx && pl_swi(ctx) && cetta_term_is_nil(a, ((Pl *)ctx)->lists))
+            return false;
         return a->expr.len < 2 || a->expr.len > PL_MAX_ARITY + 1 || !a->expr.elems[0] ||
                a->expr.elems[0]->kind != ATOM_SYMBOL;
     case ATOM_GROUNDED:
-        return a->ground.gkind != GV_INT &&
-               (a->ground.gkind != GV_FLOAT || !isfinite(a->ground.fval));
+        if (ctx && pl_swi(ctx) &&
+            (a->ground.gkind == GV_BIGINT || a->ground.gkind == GV_FOREIGN || pl_is_reference(a)))
+            return false;
+        if (a->ground.gkind == GV_STRING && ctx && pl_swi(ctx))
+            return !cetta_scalar_trie_valid_utf8((const uint8_t *)a->ground.sval,
+                                                 atom_string_len(a));
+        return a->ground.gkind != GV_INT && (a->ground.gkind != GV_FLOAT ||
+                                             ((!ctx || !pl_swi(ctx)) && !isfinite(a->ground.fval)));
     }
     return true;
 }
@@ -69,20 +79,24 @@ static bool ordinary(Pl *p, const Atom *root) {
     bool complete = false;
     if (!root)
         return false;
-    bool outside = atom_graph_any_checked(root, indirect, NULL, NULL, SIZE_MAX, &complete);
+    bool outside = atom_graph_any_checked(root, indirect, NULL, p, SIZE_MAX, &complete);
     if (!complete)
         pl_exhausted();
     return !outside;
 }
 
 size_t pl_scan_bytes(const struct PlScan *s) {
-    return s ? sizeof(*s) + arena_accounted_live_bytes(&s->terms) +
-                   bindings_builder_owned_vector_bytes(&s->search.bindings)
-             : 0;
+    if (!s)
+        return 0;
+    CettaAnswerStorageUsage answers;
+    if (!cetta_answer_storage_account_usage(s->answers, &answers))
+        return SIZE_MAX;
+    return sizeof(*s) + arena_accounted_live_bytes(&s->terms) +
+           bindings_builder_owned_vector_bytes(&s->search.bindings) + answers.control_bytes +
+           answers.arena_live_bytes;
 }
-/* Callers keep each published slot alive in the arena. Consecutive
- * clause entries can issue new coordinates in one namespace. Close
- * it on retry, so siblings do not grow a discarded slot vector. */
+/* The arena retains published identities. A discarded slot closes
+ * its allocation sequence before another branch can create a sibling. */
 static void close_locals(Scan *s) {
     if (!cetta_frame_identity_is_none(s->locals)) {
         cetta_frame_identity_release(s->locals);
@@ -96,6 +110,7 @@ static void free_scan(Scan *s) {
     close_locals(s);
     search_context_free(&s->search);
     arena_free(&s->terms);
+    cetta_answer_storage_account_release(s->answers);
     free(s);
 }
 void pl_close_scan(Pl *p) {
@@ -116,15 +131,29 @@ static Scan *new_scan(void) {
     }
     return s;
 }
+/* Output has stream effects but never returns bindings. The writer
+ * may inspect the argument graph without taking over its continuation. */
+static bool output_operation(Name name, unsigned arity) {
+    if (*name != 'w' && *name != 'p' && *name != 'n' && *name != 'f')
+        return false;
+    if (arity <= 1 && (!strcmp(name, "nl") || !strcmp(name, "flush_output")))
+        return true;
+    if ((arity == 2 || arity == 3) && !strcmp(name, "write_term"))
+        return true;
+    return (arity == 1 || arity == 2) &&
+           (!strcmp(name, "write") || !strcmp(name, "writeq") || !strcmp(name, "write_canonical") ||
+            !strcmp(name, "put_char") || !strcmp(name, "put_code") || !strcmp(name, "put_byte"));
+}
 /* The input to a meta-call can contain already bound variables.
  * A variable still open at entry remains an implicit call/1 with
  * its own delimiter, even if an earlier conjunct later binds it. */
-static bool open_control(Name name, unsigned arity) {
-    Op op = pl_control_opcode(name, arity);
-    return pl_branch(op) || op == META || op == NEGATE ||
-           (arity >= 2 && arity <= 8 && !strcmp(name, "call"));
+static bool open_control(Pl *p, Name name, unsigned arity) {
+    Op op = pl_control_opcode(p, name, arity);
+    return pl_branch(op) || op == META || op == NEGATE || pl_collects(name, arity) ||
+           pl_exception_op(name, arity) != CALL || pl_concatenates(name, arity) ||
+           output_operation(name, arity) || (arity >= 2 && arity <= 8 && !strcmp(name, "call"));
 }
-static Op syntax_opcode(const Atom *a) {
+static Op syntax_opcode(Pl *p, const Atom *a) {
     if (a->kind == ATOM_VAR)
         return META;
     bool symbol = a->kind == ATOM_SYMBOL;
@@ -132,31 +161,44 @@ static Op syntax_opcode(const Atom *a) {
     Name name = symbol_bytes(g_symbols, id);
     if (strlen(name) != symbol_len(g_symbols, id))
         return CALL;
-    return pl_control_opcode(name, symbol ? 0 : a->expr.len - 1);
+    return pl_control_opcode(p, name, symbol ? 0 : a->expr.len - 1);
 }
 /* A large shared spine or an invalid goal goes to the existing
  * validating normalizer before any branch can consume an effect. */
-static bool valid_spine(const Atom *a, unsigned *remaining) {
+static Atom *control_spine(Pl *p, Atom *a, unsigned *remaining, bool resolve) {
     if (!*remaining)
-        return false;
+        return NULL;
     --*remaining;
+    if (resolve && a->kind == ATOM_VAR)
+        a = (Atom *)pl_scan_resolve(p, a);
     if (a->kind == ATOM_VAR || a->kind == ATOM_SYMBOL)
-        return true;
+        return a;
     if (a->kind != ATOM_EXPR || indirect(a, NULL))
-        return false;
-    if (!pl_branch(syntax_opcode(a)))
-        return true;
-    return valid_spine(a->expr.elems[1], remaining) && valid_spine(a->expr.elems[2], remaining);
+        return NULL;
+    if (!pl_branch(syntax_opcode(p, a)))
+        return a;
+    /* Freeze only goal positions at entry. Substituting inside a
+     * template would introduce a new prefix before a back edge. */
+    Atom *left = control_spine(p, a->expr.elems[1], remaining, resolve);
+    Atom *right = left ? control_spine(p, a->expr.elems[2], remaining, resolve) : NULL;
+    if (!right)
+        return NULL;
+    if (left == a->expr.elems[1] && right == a->expr.elems[2])
+        return a;
+    Atom *pair = atom_expr3(&p->run.scan->terms, a->expr.elems[0], left, right);
+    if (!pair)
+        pl_exhausted();
+    return pair;
 }
-static bool syntax_ready(const Atom *a) {
+static Atom *control_tree(Pl *p, Atom *a, bool resolve) {
     unsigned remaining = 1024;
-    return valid_spine(a, &remaining);
+    return control_spine(p, a, &remaining, resolve);
 }
 Goal *pl_syntax_goal(Pl *p, Atom *value, Goal *rest, size_t cut) {
-    Op op = syntax_opcode(value);
+    Op op = syntax_opcode(p, value);
     if (op == CALL || op == META || op == NEGATE)
         op = ENTER_ATOMS;
-    Goal *g = pl_goal(p, op, NULL, rest, NULL, cut);
+    Goal *g = pl_goal(p, op, NULL, rest, p->run.step_handler, cut);
     g->compiled.code = NULL;
     g->compiled.syntax = value;
     g->compiled.imported = NULL;
@@ -164,6 +206,16 @@ Goal *pl_syntax_goal(Pl *p, Atom *value, Goal *rest, size_t cut) {
 }
 /* Both readers choose a predicate, a structural primitive or an
  * open control spine before any execution or change of authority. */
+static bool direct_term(Pl *p, Name name, unsigned arity, Op op) {
+    if (pl_swi(p)) {
+        if (arity == 1 && (!strcmp(name, "cyclic_term") || !strcmp(name, "string")))
+            return true;
+        if (arity == 2 &&
+            (!strcmp(name, "=@=") || !strcmp(name, "\\=@=") || !strcmp(name, "variant_hash")))
+            return true;
+    }
+    return pl_term_operation(name, arity, op);
+}
 static bool admit(Pl *p, Name name, unsigned arity, Pred **pred, Op *op) {
     *pred = pl_pred(p, name, arity, false);
     if (*pred && (*pred)->defined) {
@@ -171,12 +223,12 @@ static bool admit(Pl *p, Name name, unsigned arity, Pred **pred, Op *op) {
         return true;
     }
     *pred = NULL;
-    if (open_control(name, arity)) {
+    if (open_control(p, name, arity)) {
         *op = ENTER_ATOMS;
         return true;
     }
     *op = arity == 2 ? pl_binary_opcode(name) : CALL;
-    return pl_term_operation(name, arity, *op);
+    return direct_term(p, name, arity, *op);
 }
 static Scan *begin_activation(Pl *p, Pred *pred, Op op) {
     Scan *s = new_scan();
@@ -184,6 +236,7 @@ static Scan *begin_activation(Pl *p, Pred *pred, Op op) {
         pl_exhausted();
     p->run.scan = s;
     s->constructors = p->lists;
+    s->equal = pl_swi(p) ? exact_leaf : same_leaf;
     s->pred = pred;
     s->primitive = op;
     return s;
@@ -199,9 +252,16 @@ bool pl_open_scan(Pl *p, const Atom *goal, const Atom *projection) {
     Pred *pred;
     Op op;
     if (strlen(name) != symbol_len(p->symbols, id) || !admit(p, name, arity, &pred, &op) ||
-        (op == ENTER_ATOMS && !syntax_ready(goal)) || !ordinary(p, goal) ||
+        (op == ENTER_ATOMS && !control_tree(p, (Atom *)goal, false)) || !ordinary(p, goal) ||
         !ordinary(p, projection))
         return false;
+    if (pl_swi(p)) {
+        bool complete = false;
+        if (atom_graph_any_checked(goal, pl_mutable_atom, NULL, p, SIZE_MAX, &complete))
+            return false;
+        if (!complete)
+            pl_exhausted();
+    }
     Scan *s = begin_activation(p, pred, op);
     Atom *roots[] = {(Atom *)goal, (Atom *)projection};
     if (!cetta_instantiate_frame_terms(&s->terms, roots, 2))
@@ -275,7 +335,7 @@ static HeadIndex *compile(Pl *p, Pred *pred) {
         return index;
     index->meaning = (CettaMatchDecisionSemanticIdentity){
         .language_id = CETTA_LANGUAGE_PROLOG,
-        .profile_id = p->strict ? CETTA_PROFILE_PROLOG_ISO_STRICT : CETTA_PROFILE_PROLOG_ISO,
+        .profile_id = p->profile,
         .presentation_identity = presentation(),
         .compiler_identity = cetta_match_decision_compiler_identity(),
     };
@@ -305,29 +365,28 @@ fail:
 /* The index selects the narrowest posting. Check other rigid arguments
  * before scheduling a retry. The budget limits work on a shared DAG.
  * Unseen coordinates and repeated variables go to the matcher. */
-static bool compatible(Atom *stored, Atom *query, unsigned *remaining) {
+static bool compatible(Scan *scan, Atom *stored, Atom *query, unsigned *remaining) {
     if (stored->kind == ATOM_VAR || query->kind == ATOM_VAR || stored == query)
         return true;
     if (query->kind != ATOM_EXPR)
-        return same_leaf(stored, query);
+        return scan->equal(stored, query);
     if (stored->kind != ATOM_EXPR || stored->expr.len != query->expr.len)
         return false;
     for (CettaExprIndex i = 0; i < query->expr.len && *remaining; i++) {
         --*remaining;
-        if (!compatible(stored->expr.elems[i], query->expr.elems[i], remaining))
+        if (!compatible(scan, stored->expr.elems[i], query->expr.elems[i], remaining))
             return false;
     }
     return true;
 }
 static bool possible(void *ctx, uint32_t ref, Atom *head, Atom *query) {
-    (void)ctx;
     (void)ref;
     unsigned remaining = 32;
-    return compatible(head, query, &remaining);
+    return compatible(ctx, head, query, &remaining);
 }
 
 static Goal *call_goal(Pl *p, Invocation *call, Goal *rest, size_t cut) {
-    Goal *g = pl_goal(p, MATCH_ATOMS, NULL, rest, NULL, cut);
+    Goal *g = pl_goal(p, MATCH_ATOMS, NULL, rest, p->run.step_handler, cut);
     g->invocation = call;
     return g;
 }
@@ -424,7 +483,7 @@ bool pl_scan_enter(Pl *p) {
     }
     if (index->decision &&
         cetta_match_decision_select(index->decision, &index->rows, index->meaning, s->goal,
-                                    UINT64_MAX, possible, NULL, &s->positions,
+                                    UINT64_MAX, possible, s, &s->positions,
                                     &s->count) != CETTA_MATCH_DECISION_SELECT_READY)
         return false;
     p->run.todo = call_goal(p, NULL, NULL, 0);
@@ -436,8 +495,16 @@ bool pl_scan_enter(Pl *p) {
 const Atom *pl_scan_resolve(Pl *p, const Atom *term) {
     BindingValue image;
     Bindings *b = &p->run.scan->search.bindings.current;
-    if (bindings_logically_empty(b))
+    if (term->kind != ATOM_VAR || bindings_logically_empty(b))
         return term;
+    image = bindings_lookup_value_id(b, term->var_id);
+    if (!image.skeleton)
+        return term;
+    if (binding_value_is_contextual(image))
+        pl_exhausted();
+    if (image.skeleton->kind != ATOM_VAR)
+        return image.skeleton;
+    term = image.skeleton;
     if (!bindings_resolve_value_preview(b, binding_value_from_atom((Atom *)term), &image) ||
         binding_value_is_contextual(image) || !image.skeleton)
         pl_exhausted();
@@ -463,6 +530,8 @@ Goal *pl_scan_save(Pl *p, Goal *resume) {
     a->point = saved;
     a->frames = s->frames;
     a->equations = s->equations;
+    a->retained = s->retained;
+    a->issued = s->issued;
     return &a->restore;
 }
 Goal *pl_scan_restore(Pl *p, Goal *resume) {
@@ -471,7 +540,11 @@ Goal *pl_scan_restore(Pl *p, Goal *resume) {
     Goal *next = resume->next;
     s->frames = a->frames;
     s->equations = a->equations;
-    close_locals(s);
+    s->retained = a->retained;
+    /* A failed guard that issued no new slots leaves the active
+     * namespace intact. A discarded slot must never be reused. */
+    if (s->issued != a->issued)
+        close_locals(s);
     search_context_rollback(&s->search, a->point);
     return next;
 }
@@ -479,9 +552,9 @@ Goal *pl_shared_code(Pl *p, Code *code, PlFrame *frame, Goal *rest, size_t cut) 
     Op op = code->op;
     if (op == SUCCEED)
         return rest;
-    if (op != BOTH && op != EITHER && op != IF && op != CUT && op != FAIL && op != ARITHMETIC)
+    if (!pl_branch(op) && op != CUT && op != FAIL && op != ARITHMETIC)
         op = ENTER_ATOMS;
-    Goal *g = pl_goal(p, op, NULL, rest, NULL, cut);
+    Goal *g = pl_goal(p, op, NULL, rest, p->run.step_handler, cut);
     g->compiled.code = code;
     g->compiled.frame = frame;
     return g;
@@ -493,6 +566,7 @@ Goal *pl_shared_code(Pl *p, Code *code, PlFrame *frame, Goal *rest, size_t cut) 
 typedef struct {
     Bindings *bindings;
     CettaVarMap live, ordered;
+    uint64_t *labels, label;
 } Survivors;
 static bool note_live(const Atom *a, void *ctx) {
     Survivors *vars = ctx;
@@ -512,7 +586,20 @@ static bool remember_age(const Atom *a, void *ctx) {
         return false;
     VarId id = value.skeleton->var_id;
     Atom *live = cetta_var_map_lookup(&vars->live, id);
-    return live && !cetta_var_map_add(&vars->ordered, id, live);
+    if (!live)
+        return false;
+    if (!cetta_var_map_add(&vars->ordered, id, live))
+        return true;
+    if (vars->labels && vars->label) {
+        CettaVarMap *v = &vars->ordered;
+        size_t pos =
+            cetta_var_index_find_records(&v->index, v->items, sizeof(*v->items), v->len, id);
+        if (pos == SIZE_MAX)
+            return true;
+        if (!vars->labels[pos])
+            vars->labels[pos] = vars->label;
+    }
+    return false;
 }
 static bool visit_variables(Atom *a, AtomTreePredicate visit, Survivors *vars) {
     bool complete = false;
@@ -525,13 +612,30 @@ static bool keep_ages(Scan *old, Scan *fresh, Atom *call, PlFrame **frames, size
               visit_variables(fresh->projection, note_live, &vars);
     if (!ok || !vars.live.len)
         goto done;
+    if (old->crossed) {
+        size_t bytes = (size_t)vars.live.len * sizeof(uint64_t);
+        if (!arena_try_reserve(&fresh->terms, bytes)) {
+            ok = false;
+            goto done;
+        }
+        fresh->root_labels = vars.labels = memset(arena_alloc(&fresh->terms, bytes), 0, bytes);
+    }
     if (old->goal)
         ok = visit_variables(old->goal, remember_age, &vars) &&
              visit_variables(old->projection, remember_age, &vars);
-    for (size_t i = 0; ok && i < depth && vars.ordered.len < vars.live.len; i++) {
+    for (size_t i = 0; ok && i < depth; i++) {
         PlFrame *f = frames[i];
-        for (uint32_t j = 0; j < f->count && ok; j++)
+        if (vars.ordered.len == vars.live.len) {
+            if (!vars.labels)
+                break;
+            if (!f->label_base && f != old->roots)
+                continue;
+        }
+        for (uint32_t j = 0; j < f->count && ok; j++) {
+            if (vars.labels)
+                vars.label = pl_slot_label(old, f, j);
             ok = !remember_age(f->slots[j], &vars);
+        }
     }
     size_t bytes = sizeof(PlFrame) + (size_t)vars.ordered.len * sizeof(Atom *);
     ok = ok && vars.live.len == vars.ordered.len && arena_try_reserve(&fresh->terms, bytes);
@@ -548,10 +652,9 @@ done:
     return ok;
 }
 
-/* At a deterministic tail call there is neither a pending choice nor
- * a caller continuation. Copy the next goal and the answer template in
- * one relocation session before releasing either of their old owners. */
-static Atom *evacuate(Pl *p, Atom *call) {
+/* Copy the call and its answer template in one relocation session.
+ * A pending compiled instruction can still borrow its clause code. */
+static Atom *evacuate(Pl *p, Atom *call, uint64_t epoch) {
     Scan *old = p->run.scan;
     Bindings *b = &old->search.bindings.current;
     Atom *goal, *answer;
@@ -588,24 +691,140 @@ static Atom *evacuate(Pl *p, Atom *call) {
         pl_exhausted();
     }
     arena_reset(&p->scratch, mark);
+    fresh->roots = fresh->frames;
+    fresh->crossed = old->crossed;
+    fresh->printed = old->printed;
     fresh->constructors = old->constructors;
+    fresh->equal = old->equal;
     fresh->primitive = old->primitive;
     p->run.scan = fresh;
     free_scan(old);
     p->run.todo = NULL;
-    pl_reset(p, p->load_mark);
+    Mark base = p->load_mark;
+    base.epoch = epoch;
+    pl_reset(p, base);
     p->run.projection = variable(p);
     for (size_t i = 0; i < p->run.vars.len; i++)
         p->run.vars.items[i].var = variable(p);
     if (pl_reclaim_due(p))
-        pl_collect_clauses(p, 0);
+        pl_collect_clauses(p, epoch);
     p->collect_after = fresh->terms.live_bytes * 2 + (1u << 20);
     return next;
 }
 
+/* The shared search has no outstanding choice. Collect each waiting
+ * activation once, including slots shared by several instructions. A
+ * closed syntax goal can move as a root. Substitution in an open
+ * control spine could turn an implicit call into a transparent cut. */
+typedef struct WaitingFrame {
+    struct WaitingFrame *next;
+    PlFrame *source, *moved;
+    size_t index;
+    uint32_t count;
+} WaitingFrame;
+typedef struct WaitingGoal {
+    struct WaitingGoal *previous;
+    WaitingFrame *frame;
+    Op op;
+    bool conditional;
+    Code *code;
+    size_t cut;
+    Atom *syntax;
+    size_t index;
+} WaitingGoal;
+
+static Goal *reclaim_call(Pl *p, Pred *pred, Atom *call, Goal *rest) {
+    if (!rest)
+        return invocation(p, pred, evacuate(p, call, 0), NULL);
+    Scan *s = p->run.scan;
+    if (s->equations)
+        return NULL;
+    ArenaMark mark = arena_mark(&p->scratch);
+    PlMap table = {0};
+    WaitingFrame *frames = NULL;
+    WaitingGoal *goals = NULL;
+    size_t n = 2;
+    for (Goal *g = rest; g; g = g->next) {
+        if (g->handler || g->term)
+            goto defer;
+        WaitingFrame *f = NULL;
+        Code *code = NULL;
+        Atom *syntax = NULL;
+        if (g->op == ENTER_ATOMS || g->op == ARITHMETIC || pl_branch(g->op)) {
+            code = g->compiled.code;
+            if (!code) {
+                syntax = g->compiled.syntax;
+                if (!syntax || atom_has_vars(syntax) || n == UINT32_MAX)
+                    goto defer;
+            } else {
+                PlFrame *source = g->compiled.frame;
+                f = pl_lookup(&table, source);
+                if (!f) {
+                    if (source->pending || source->count > UINT32_MAX - n)
+                        goto defer;
+                    for (uint32_t i = 0; i < source->count; i++)
+                        if (!source->slots[i])
+                            goto defer;
+                    f = pl_raw(&p->scratch, sizeof(*f));
+                    *f = (WaitingFrame){frames, source, NULL, n, source->count};
+                    pl_remember(p, &table, source, f);
+                    frames = f;
+                    n += source->count;
+                }
+            }
+        } else if (g->op != CUT && g->op != FAIL && g->op != SUCCEED && g->op != COMMIT &&
+                   g->op != PRUNE_ELSE)
+            goto defer;
+        WaitingGoal *entry = pl_raw(&p->scratch, sizeof(*entry));
+        *entry =
+            (WaitingGoal){goals, f, g->op, g->conditional, code, g->cut, syntax, syntax ? n++ : 0};
+        goals = entry;
+    }
+    Atom *roots = atom_expr_builder_begin(&s->terms, n);
+    if (!roots)
+        pl_exhausted();
+    roots->expr.elems[0] = atom_symbol_id(&s->terms, s->constructors.cell);
+    roots->expr.elems[1] = call;
+    for (WaitingGoal *g = goals; g; g = g->previous)
+        if (g->syntax)
+            roots->expr.elems[g->index] = g->syntax;
+    for (WaitingFrame *f = frames; f; f = f->next)
+        memcpy(roots->expr.elems + f->index, f->source->slots, f->count * sizeof(Atom *));
+    if (!roots->expr.elems[0] || !(roots = atom_expr_builder_finish(&s->terms, roots)))
+        pl_exhausted();
+    roots = evacuate(p, roots, p->borrowed_epoch);
+    s = p->run.scan;
+    for (WaitingFrame *f = frames; f; f = f->next) {
+        size_t bytes = f->count * sizeof(Atom *);
+        f->moved = pl_raw(&s->terms, sizeof(PlFrame) + bytes);
+        *f->moved = (PlFrame){.parent = s->frames, .count = f->count};
+        memcpy(f->moved->slots, roots->expr.elems + f->index, bytes);
+        s->frames = f->moved;
+    }
+    rest = NULL;
+    for (WaitingGoal *g = goals; g; g = g->previous) {
+        rest = pl_goal(p, g->op, NULL, rest, NULL, g->cut);
+        rest->conditional = g->conditional;
+        if (g->frame) {
+            rest->compiled.code = g->code;
+            rest->compiled.frame = g->frame->moved;
+        } else if (g->index) {
+            rest->compiled.code = NULL;
+            rest->compiled.syntax = roots->expr.elems[g->index];
+            rest->compiled.imported = NULL;
+        }
+    }
+    arena_reset(&p->scratch, mark);
+    p->collect_after += p->heap->live_bytes + s->terms.live_bytes;
+    return invocation(p, pred, roots->expr.elems[1], rest);
+defer:
+    arena_reset(&p->scratch, mark);
+    return NULL;
+}
+
 /* Prepare the target once, in the binding state at call entry.
  * Its predicate cursor opens on the following transition. */
-static Goal *meta_target(Pl *p, Goal *g, Op op, Atom *value, Atom *const *extra, unsigned n) {
+static Atom *callable(Pl *p, Atom *value, Atom *const *extra, unsigned n) {
     Scan *s = p->run.scan;
     if (value->kind == ATOM_VAR)
         value = (Atom *)pl_scan_resolve(p, value);
@@ -628,14 +847,13 @@ static Goal *meta_target(Pl *p, Goal *g, Op op, Atom *value, Atom *const *extra,
         if (!value)
             pl_exhausted();
     }
-    if (pl_branch(syntax_opcode(value))) {
-        value = bindings_apply_graph(&s->search.bindings.current, &s->terms, value);
-        if (!value)
-            pl_exhausted();
-        if (!syntax_ready(value))
-            return NULL;
-    }
-    Goal *ready = pl_goal(p, op, NULL, g->next, NULL, g->cut);
+    return pl_branch(syntax_opcode(p, value)) ? control_tree(p, value, true) : value;
+}
+static Goal *meta_target(Pl *p, Goal *g, Op op, Atom *value, Atom *const *extra, unsigned n) {
+    value = callable(p, value, extra, n);
+    if (!value)
+        return NULL;
+    Goal *ready = pl_goal(p, op, NULL, g->next, p->run.step_handler, g->cut);
     ready->target = pl_syntax_goal(p, value, NULL, 0);
     return ready;
 }
@@ -664,6 +882,7 @@ static bool starts_locals(Code *code, uint32_t given, uint32_t count) {
 void pl_fresh_slots(Scan *s, PlFrame *f, uint32_t start) {
     if (start >= f->count)
         return;
+    s->issued += f->count - start;
     if (cetta_frame_identity_is_none(s->locals) && !cetta_frame_identity_acquire(&s->locals))
         pl_exhausted();
     for (uint32_t i = start; i < f->count; ++i) {
@@ -707,7 +926,7 @@ bool pl_open_parsed(Pl *p, Term *query) {
     Op op;
     if (!admit(p, pl_name(query), pl_arity(query), &pred, &op))
         return false;
-    if (op == ENTER_ATOMS && pl_branch(pl_control_opcode(pl_name(query), pl_arity(query)))) {
+    if (op == ENTER_ATOMS && pl_branch(pl_control_opcode(p, pl_name(query), pl_arity(query)))) {
         /* Validate the unchosen arms too. Keep exceptions pending for
          * next() on the same boundary as any other query. */
         query = pl_goal_term(p, query);
@@ -718,21 +937,21 @@ bool pl_open_parsed(Pl *p, Term *query) {
             return true;
         }
     }
+    if (pl_swi(p) && pl_mutable_query(p, query))
+        return false;
     Scan *s = begin_activation(p, pred, op);
     size_t n = p->run.vars.len;
     if (n > UINT32_MAX || n > (SIZE_MAX - sizeof(PlFrame)) / sizeof(Atom *))
         pl_exhausted();
     PlFrame *frame = pl_raw(&s->terms, sizeof(*frame) + n * sizeof(Atom *));
-    frame->count = n;
+    *frame = (PlFrame){.count = n};
     if (n) {
         pl_fresh_slots(s, frame, 0);
         close_locals(s);
     }
     bool direct = n == 1 && pred && !pred->rules;
     if (pred && pred->arity) {
-        frame->parent = NULL;
-        frame->pending = 0;
-        s->frames = frame;
+        s->roots = s->frames = frame;
         s->inputs = pl_raw(&s->terms, (size_t)pred->arity * sizeof(*s->inputs));
         for (unsigned i = 0; i < pred->arity; i++) {
             s->inputs[i] = pl_reader_atom(p, &s->terms, raw_arg(query, i), frame);
@@ -749,7 +968,7 @@ bool pl_open_parsed(Pl *p, Term *query) {
     if (n == 1)
         s->projection = frame->slots[0];
     else {
-        s->projection = atom_symbol_id(&s->terms, s->constructors.nil);
+        s->projection = cetta_term_nil(&s->terms, s->constructors);
         Atom *dot = n ? atom_symbol_id(&s->terms, s->constructors.cell) : NULL;
         while (n)
             s->projection = atom_expr3(&s->terms, dot, frame->slots[--n], s->projection);
@@ -781,7 +1000,7 @@ static bool supply_locals(Pl *p, Clause *c, Term *call, PlFrame *f, Atom *const 
         Atom *image = head->expr.elems[i + 1];
         if (!args[i])
             f->slots[pl_variable_id(raw_arg(call, i))] = image;
-        else if (!same_leaf(args[i], image))
+        else if (!p->run.scan->equal(args[i], image))
             return false;
     }
     return true;
@@ -825,9 +1044,13 @@ static void body_slots(Scan *s, Clause *c, PlFrame *frame) {
     frame->count = c->slots;
     size_t given = c->head_slots, n = c->slots;
     if (n > given) {
-        if (c->computed_locals)
-            memset(frame->slots + given, 0, (n - given) * sizeof(*frame->slots));
-        else if (starts_locals(c->code, given, n))
+        if (c->computed_from < n) {
+            frame->count = c->computed_from;
+            pl_fresh_slots(s, frame, given);
+            frame->count = n;
+            memset(frame->slots + c->computed_from, 0,
+                   (n - c->computed_from) * sizeof(*frame->slots));
+        } else if (starts_locals(c->code, given, n))
             frame->pending = n - given;
         else
             pl_fresh_slots(s, frame, given);
@@ -838,17 +1061,39 @@ static Goal *open_body(Pl *p, Scan *s, Clause *c, Atom *const *inputs, Goal *res
         return rest;
     size_t n = c->slots;
     PlFrame *frame = pl_raw(&s->terms, sizeof(*frame) + n * sizeof(Atom *));
-    frame->pending = 0;
-    frame->parent = s->frames;
+    *frame = (PlFrame){.parent = s->frames};
     s->frames = frame;
     if (c->head_slots)
         memcpy(frame->slots, inputs, c->head_slots * sizeof(Atom *));
     body_slots(s, c, frame);
     return pl_shared_code(p, c->code, frame, rest, cut);
 }
-/* Select once on entry. A deterministic positional tail call
- * consumes its operands immediately. A retry or a non-positional
- * head retains the argument vector under the cursor's checkpoint. */
+static bool enter_rule(Pl *, Scan *, Goal *, Clause *, Atom *const *);
+/* Crossing into a cell primitive after every return must not copy
+ * the entire history of a loop. A tail call with closed inputs and
+ * only the unbound projection in common has no other live variables.
+ * Older choices keep their own chains and restore them on retry. */
+static void trim_history(Pl *p, Scan *s, Atom **args, unsigned count) {
+    Atom *out = s->projection;
+    if (s->equations ||
+        (atom_has_vars(out) && (out->kind != ATOM_VAR || pl_scan_resolve(p, out) != out)))
+        return;
+    for (unsigned i = 0; i < count; i++) {
+        Atom *a = args[i];
+        if (a == out || !atom_has_vars(a))
+            continue;
+        if (a->kind != ATOM_VAR)
+            return;
+        Atom *v = (Atom *)pl_scan_resolve(p, a);
+        if (atom_has_vars(v))
+            return;
+        args[i] = v;
+    }
+    s->frames = s->roots;
+}
+
+/* A deterministic tail call consumes its operands immediately.
+ * A retry retains the argument vector under the cursor's checkpoint. */
 static Goal *frame_call(Pl *p, Pred *pred, Goal *g, Term *term) {
     Scan *s = p->run.scan;
     uint32_t n = pred->arity;
@@ -859,6 +1104,8 @@ static Goal *frame_call(Pl *p, Pred *pred, Goal *g, Term *term) {
         args[i] = pl_tag(a) == VARIABLE ? g->compiled.frame->slots[pl_variable_id(a)]
                                         : pl_frame_atom(p, &s->terms, a, g->compiled.frame);
     }
+    if (s->crossed && !g->next && !g->handler)
+        trim_history(p, s, args, n);
     Cursor cur;
     pl_atom_inputs(p, pred, args, &cur);
     if (!p->run.depth && !g->next) {
@@ -868,9 +1115,13 @@ static Goal *frame_call(Pl *p, Pred *pred, Goal *g, Term *term) {
             g->op = FAIL;
             return g;
         }
-        if (c->distinct_variables && !probe.exact && !probe.wild) {
-            g->op = SUCCEED;
-            g->next = open_body(p, s, c, args, NULL, 0);
+        if (!c->child && !probe.exact && !probe.wild) {
+            g->cut = 0;
+            /* The last caller owns this instruction. Save its result as
+             * the continuation of the current, already charged step. */
+            p->run.todo = NULL;
+            g->op = enter_rule(p, s, g, c, args) ? SUCCEED : FAIL;
+            g->next = p->run.todo;
             return g;
         }
     }
@@ -884,17 +1135,104 @@ static Goal *frame_call(Pl *p, Pred *pred, Goal *g, Term *term) {
 
 static Goal *materialize_goals(Pl *p, Goal *g) {
     Scan *s = p->run.scan;
+    s->crossed = true;
     pl_import_frames(p, s->goal, s->projection, s->frames);
     Goal *next = pl_cell_goals(p, g);
-    /* No instruction can retry inside the shared prefix once its last
-     * choice is gone. The cell continuation then owns every live value. */
-    if (!p->run.depth) {
+    /* Both an older alternative and an active handler can return
+     * to the shared frame. Keep the scan until both are out of scope. */
+    if (!p->run.depth && !g->handler) {
         p->run.projection = p->run.vars.len ? NULL : arg(deref(p->run.projection), 0);
         pl_close_scan(p);
     }
     return next;
 }
 
+/* Only leading existential qualifiers belong to the collector.
+ * Resolve the control spine at entry, leaving data in its original
+ * frame. An invalid goal still goes through the normal error path. */
+static Goal *collection_goal(Pl *p, Goal *g, Name name, Atom *const *args) {
+    Atom *hidden = NULL, *value = args[1];
+    if (strcmp(name, "findall")) {
+        hidden = args[0];
+        Atom *dot = NULL;
+        for (;;) {
+            if (value->kind == ATOM_VAR)
+                value = (Atom *)pl_scan_resolve(p, value);
+            if (value->kind != ATOM_EXPR || value->expr.len != 3 ||
+                !atom_is_symbol(value->expr.elems[0], "^"))
+                break;
+            if (!dot)
+                dot = atom_symbol_id(&p->run.scan->terms, p->lists.cell);
+            if (!dot ||
+                !(hidden = atom_expr3(&p->run.scan->terms, dot, value->expr.elems[1], hidden)))
+                pl_exhausted();
+            value = value->expr.elems[2];
+        }
+    }
+    Atom *generator = callable(p, value, NULL, 0);
+    if (!generator)
+        return NULL;
+    return pl_collect_shared(p, g, name, args[0], generator, args[2], hidden);
+}
+
+/* For a conjunction with a known cell primitive, transfer its producer
+ * and suffix together before opening the producer. This preserves the
+ * collection checkpoint and avoids importing a frame for every proof. */
+static bool cell_suffix(Pl *p, Goal *next) {
+    if (!next || next->op != ENTER_ATOMS || next->compiled.code)
+        return false;
+    Atom *goal = next->compiled.syntax;
+    if (goal->kind != ATOM_EXPR)
+        return false;
+    SymbolId id = goal->expr.elems[0]->sym_id;
+    Name name = symbol_bytes(p->symbols, id);
+    if (strlen(name) != symbol_len(p->symbols, id))
+        return false;
+    unsigned arity = goal->expr.len - 1;
+    Pred *pred;
+    Op op;
+    return !admit(p, name, arity, &pred, &op) && pl_known(name, arity);
+}
+
+static Goal *exception_goal(Pl *p, Goal *g, Op op) {
+    Goal *ready = pl_goal(p, op, NULL, g->next, g->handler, g->cut);
+    ready->compiled = g->compiled;
+    return ready;
+}
+/* The writer consumes a temporary observation, never the live cells
+ * of its caller. Roll back only that observation. The stream retains
+ * exactly the bytes already written. Errors keep their culprit alive. */
+static Goal *output_goal(Pl *p, Goal *g, Name name, unsigned arity) {
+    Scan *s = p->run.scan;
+    Code *code = g->compiled.code;
+    Goal *ready = pl_goal(p, FAIL, NULL, g->next, g->handler, g->cut);
+    Mark before = mark(p);
+    ArenaMark saved = arena_mark(&s->terms);
+    Term *t;
+    if (code && pl_template_use(code->term) == PL_TEMPLATE_GROUND)
+        t = code->term;
+    else {
+        Atom *call =
+            code ? pl_frame_atom(p, &s->terms, code->term, g->compiled.frame) : g->compiled.syntax;
+        if (atom_has_vars(call)) {
+            s->crossed = s->printed = true;
+            t = pl_output_term(p, s->projection, call, s->frames);
+        } else
+            t = pl_observe_term(p, NULL, call);
+    }
+    p->context = name;
+    p->context_arity = arity;
+    Goal temporary = {.op = CALL, .term = t};
+    bool found = false;
+    bool ok = pl_io(p, &temporary, &found);
+    assert(found || p->error);
+    arena_reset(&s->terms, saved);
+    if (!p->error)
+        pl_reset(p, before);
+    if (ok)
+        ready->op = SUCCEED;
+    return ready;
+}
 static Goal *enter_syntax(Pl *p, Goal *g, bool pressure) {
     Atom *goal = g->compiled.syntax;
     if (goal->kind == ATOM_VAR) {
@@ -910,25 +1248,75 @@ static Goal *enter_syntax(Pl *p, Goal *g, bool pressure) {
         return materialize_goals(p, g);
     Pred *pred = pl_pred(p, name, arity, false);
     if (pred && pred->defined) {
+        if (p->run.collecting && cell_suffix(p, g->next))
+            return materialize_goals(p, g);
         if (!pressure)
             return invocation(p, pred, goal, g->next);
-        if (!p->run.depth && !g->next)
-            return invocation(p, pred, evacuate(p, goal), NULL);
+        if (!p->run.depth && !g->handler) {
+            Goal *next = reclaim_call(p, pred, goal, g->next);
+            if (next)
+                return next;
+        }
     } else {
         Op op = arity == 2 ? pl_binary_opcode(name) : CALL;
-        if (pl_term_operation(name, arity, op)) {
+        if (pl_concatenates(name, arity))
+            return pl_concat_goal(p, g, args);
+        if (direct_term(p, name, arity, op)) {
             bool ok = pl_apply_term(p, name, arity, op, args);
-            return pl_goal(p, ok ? SUCCEED : FAIL, NULL, g->next, NULL, g->cut);
+            /* A closed, pure test immediately before capture is the same
+             * on every retry of the producer. Remember success only after
+             * running it. The instruction still costs its own step. */
+            if (ok && g->next && g->next->op == SAVE_SOLUTION && !atom_has_vars(goal) &&
+                pl_known(name, arity)) {
+                g->op = SUCCEED;
+                return g;
+            }
+            return pl_goal(p, ok ? SUCCEED : FAIL, NULL, g->next, p->run.step_handler, g->cut);
         }
-        if (!pressure && open_control(name, arity)) {
+        if (output_operation(name, arity))
+            return output_goal(p, g, name, arity);
+        Op exception = pl_exception_op(name, arity);
+        if (exception != CALL)
+            return exception_goal(p, g, exception);
+        if (pl_collects(name, arity)) {
+            Goal *start = collection_goal(p, g, name, args);
+            if (start)
+                return start;
+        } else if (!pressure && open_control(p, name, arity)) {
             Goal *target =
-                meta_target(p, g, pl_control_opcode(name, arity) == NEGATE ? NEGATE : META, args[0],
-                            args + 1, arity - 1);
+                meta_target(p, g, pl_control_opcode(p, name, arity) == NEGATE ? NEGATE : META,
+                            args[0], args + 1, arity - 1);
             if (target)
                 return target;
         }
     }
     return materialize_goals(p, g);
+}
+
+/* A generator can release only storage younger than its choice.
+ * Count retained answer arenas, but do not transfer a fresh generator
+ * just because its caller is close to a tail collection. */
+static inline bool scan_pressure(Pl *p, Scan *s, Goal *rest) {
+    if (pl_reclaim_due(p))
+        return true;
+    size_t live = p->heap->live_bytes + s->terms.live_bytes + s->retained;
+    if (live <= p->collect_after)
+        return false;
+    /* Prefer a tail boundary. A short wait can eliminate all caller
+     * roots. A long-lived continuation cannot defer collection forever. */
+    if (rest && !p->run.depth && live - p->collect_after < (1u << 18))
+        return false;
+    if (p->run.collecting && p->run.depth) {
+        Choice *c = &p->run.choices[p->run.depth - 1];
+        if (c->resume && c->resume->op == RESTORE_ATOMS) {
+            Saved *saved = (Saved *)c->resume;
+            size_t base =
+                c->mark.heap.live_bytes + saved->point.scratch_mark.live_bytes + saved->retained;
+            if (live >= base && live - base < (1u << 19))
+                return false;
+        }
+    }
+    return true;
 }
 
 /* Resolve a call on entry, never when preparing its left neighbour.
@@ -938,9 +1326,7 @@ Goal *pl_scan_prepare(Pl *p, Goal *g) {
     Scan *s = p->run.scan;
     Code *code = g->compiled.code;
     if (!code)
-        return enter_syntax(p, g,
-                            p->heap->live_bytes + s->terms.live_bytes > p->collect_after ||
-                                pl_reclaim_due(p));
+        return enter_syntax(p, g, scan_pressure(p, s, g->next));
     Term *t = code->term;
     Pred *pred = code->op == CALL ? pl_pred(p, pl_name(t), pl_arity(t), false) : NULL;
     PlFrame *f = g->compiled.frame;
@@ -956,24 +1342,41 @@ Goal *pl_scan_prepare(Pl *p, Goal *g) {
         }
         pl_fresh_slots(s, f, given);
     }
-    bool pressure =
-        p->heap->live_bytes + s->terms.live_bytes > p->collect_after || pl_reclaim_due(p);
+    bool pressure = scan_pressure(p, s, g->next);
     Goal *rest = g->next;
     if (pred && pred->defined) {
         if (!pressure)
             return frame_call(p, pred, g, t);
-        if (!p->run.depth && !rest) {
+        if (!p->run.depth && !g->handler) {
             Atom *goal = pl_frame_atom(p, &s->terms, t, f);
-            return invocation(p, pred, evacuate(p, goal), NULL);
+            Goal *next = reclaim_call(p, pred, goal, rest);
+            if (next)
+                return next;
         }
     } else if (code->op == CALL || pl_binary_term_op(code->op)) {
-        if (pl_term_operation(pl_name(t), pl_arity(t), code->op)) {
+        bool concat = pl_concatenates(pl_name(t), pl_arity(t));
+        if (concat || direct_term(p, pl_name(t), pl_arity(t), code->op)) {
             Atom *args[3];
             for (unsigned i = 0; i < pl_arity(t); i++)
-                args[i] = pl_frame_atom(p, &s->terms, raw_arg(t, i), g->compiled.frame);
+                args[i] = i < 2 && code->literal[i] ? code->literal[i]
+                                                    : pl_frame_atom(p, &s->terms, raw_arg(t, i), f);
+            if (concat)
+                return pl_concat_goal(p, g, args);
             bool ok = pl_apply_term(p, pl_name(t), pl_arity(t), code->op, args);
-            return pl_goal(p, ok ? SUCCEED : FAIL, NULL, rest, NULL, g->cut);
+            return pl_goal(p, ok ? SUCCEED : FAIL, NULL, rest, p->run.step_handler, g->cut);
         }
+        if (code->op == CALL && output_operation(pl_name(t), pl_arity(t)))
+            return output_goal(p, g, pl_name(t), pl_arity(t));
+    }
+    if (code->op == CATCH_GOAL || code->op == THROW_GOAL)
+        return exception_goal(p, g, code->op);
+    if (code->op == COLLECT) {
+        Atom *args[3];
+        for (unsigned i = 0; i < 3; i++)
+            args[i] = pl_frame_atom(p, &s->terms, raw_arg(t, i), f);
+        Goal *start = collection_goal(p, g, pl_name(t), args);
+        if (start)
+            return start;
     }
     if (!pressure && (code->op == META || code->op == NEGATE ||
                       (code->op == CALL && pl_arity(t) >= 2 && pl_arity(t) <= 8 &&
@@ -1065,6 +1468,27 @@ static bool head_argument(HeadMatch *m, Term *pattern, Atom *arg) {
     return meet(m->scan, arg, term, CETTA_CYCLE_CLOSE);
 }
 
+/* As at a clause head, only the first occurrence of a new variable
+ * receives the caller's value. A non-ground or deep ball can require
+ * building a missing pattern with its existing variable identities. */
+bool pl_match_catcher(Pl *p, Goal *scope, Atom *ball) {
+    Scan *s = p->run.scan;
+    Code *code = scope->compiled.code;
+    if (!code)
+        return meet(s, scope->compiled.syntax->expr.elems[2], ball, CETTA_CYCLE_CLOSE);
+    Term *pattern = raw_arg(code->term, 1);
+    PlFrame *f = scope->compiled.frame;
+    if (code->pattern && !atom_has_vars(ball) && !atom_structural_has_rational(ball)) {
+        HeadMatch m = {p, s, f, code->pattern - 1, 32};
+        for (unsigned i = 0; i < pl_arity(pattern); ++i)
+            if (pl_arity(raw_arg(pattern, i)))
+                goto full;
+        return head_argument(&m, pattern, ball);
+    }
+full:
+    return meet(s, pl_frame_atom(p, &s->terms, pattern, f), ball, CETTA_CYCLE_CLOSE);
+}
+
 /* One caller slot per distinct variable needs no equality test.
  * Only the additional body variables then require a fresh frame.
  * Other heads supply the body slots as the matcher visits each input. */
@@ -1094,6 +1518,141 @@ static bool enter_rule(Pl *p, Scan *s, Goal *g, Clause *c, Atom *const *args) {
     return true;
 }
 
+/* An unobserved, unbound output below a linear constructor needs no
+ * intermediate binding. Keep the matched operands until the recursive
+ * value is available, then build ordinary CeTTa terms inside out.
+ * Each recursive call still consumes one transition. A unique static
+ * posting proves that equal constructors select the same clause. */
+typedef struct Output {
+    struct Output *parent;
+    Atom *source;
+} Output;
+typedef struct PlBuild {
+    Clause *rule;
+    Output *pending;
+    Atom *destination;
+    Atom *args[];
+} Build;
+
+static Atom *fill_output(Pl *p, Build *b, Atom *tail) {
+    Arena *pool = &p->run.scan->terms;
+    Atom *node = b->pending->source;
+    unsigned field = b->rule->child;
+    Atom *head = node->expr.elems[0];
+    AtomExprHead layout;
+    atom_expr_head_init(&layout, head);
+    for (Output *out = b->pending; out; out = out->parent) {
+        Atom *src = out->source;
+        if (src->expr.len == 3) {
+            Atom **v = src->expr.elems;
+            tail = atom_expr_headed3(pool, &layout, head, field == 1 ? tail : v[1],
+                                     field == 2 ? tail : v[2]);
+        } else {
+            Atom *result = atom_expr_builder_begin(pool, src->expr.len);
+            if (!result)
+                pl_exhausted();
+            memcpy(result->expr.elems, src->expr.elems, src->expr.len * sizeof(Atom *));
+            result->expr.elems[field] = tail;
+            tail = atom_expr_builder_finish(pool, result);
+        }
+        if (!tail)
+            pl_exhausted();
+    }
+    return tail;
+}
+
+static void descend(Pl *p, Goal *g, Build *b, Atom *source) {
+    Output *out = pl_raw(&p->run.scan->terms, sizeof(*out));
+    *out = (Output){b->pending, source};
+    b->pending = out;
+    b->args[b->rule->input] = source->expr.elems[b->rule->child];
+    p->run.todo = g;
+}
+
+static bool known_output(Clause *c, unsigned last) {
+    if (!c->slots)
+        return true;
+    Term *result = raw_arg(c->head, last);
+    if (pl_tag(result) == VARIABLE)
+        for (unsigned i = 0; i < last; ++i)
+            if (raw_arg(c->head, i) == result)
+                return true;
+    return false;
+}
+
+bool pl_build_step(Pl *p, Goal *g) {
+    Scan *s = p->run.scan;
+    Build *b = g->build;
+    Atom *source = b->args[b->rule->input];
+    Atom *parent = b->pending->source;
+    if (source->kind == ATOM_EXPR && source->expr.len == parent->expr.len &&
+        source->expr.elems[0]->sym_id == parent->expr.elems[0]->sym_id) {
+        descend(p, g, b, source);
+        return true;
+    }
+    Pred *pred = b->rule->owner;
+    unsigned last = pred->arity - 1;
+    Cursor cursor;
+    pl_atom_inputs(p, pred, b->args, &cursor);
+    Cursor probe = cursor;
+    Clause *c = pl_take(&probe);
+    if (!c)
+        return false;
+    /* A sole fact supplying a known input closes the output directly.
+     * General clauses get a fresh variable at the remaining hole. */
+    if (!probe.exact && !probe.wild && c->code == &p->fact && known_output(c, last)) {
+        PlFrame *f = pl_raw(&s->terms, sizeof(*f) + (size_t)c->slots * sizeof(Atom *));
+        *f = (PlFrame){.count = c->slots};
+        HeadMatch m = {p, s, f, 0, 32};
+        for (unsigned i = 0; i < last; ++i)
+            if (!head_argument(&m, raw_arg(c->head, i), b->args[i]))
+                return false;
+        Atom *tail = pl_frame_atom(p, &s->terms, raw_arg(c->head, last), f);
+        return meet(s, b->destination, fill_output(p, b, tail), CETTA_CYCLE_CLOSE);
+    }
+    PlFrame *f = pl_raw(&s->terms, sizeof(*f) + sizeof(Atom *));
+    *f = (PlFrame){.parent = s->frames, .count = 1};
+    pl_fresh_slots(s, f, 0);
+    s->frames = f;
+    b->args[last] = f->slots[0];
+    if (!meet(s, b->destination, fill_output(p, b, f->slots[0]), CETTA_CYCLE_CLOSE))
+        return false;
+    return pl_scan_step(p, selected_inputs(p, b->args, cursor, g->next));
+}
+
+static bool start_output(Pl *p, Goal *g, Clause *c, Atom *const *args) {
+    unsigned n = c->owner->arity;
+    Atom *inputs[INPUT_LIMIT];
+    if (n > INPUT_LIMIT || !pl_unique_constructor(c))
+        return false;
+    Atom *output = args[n - 1];
+    if (output->kind != ATOM_VAR || pl_scan_resolve(p, output)->kind != ATOM_VAR)
+        return false;
+    for (unsigned i = 0; i + 1 < n; i++) {
+        Atom *a = args[i];
+        if (a->kind == ATOM_VAR)
+            a = (Atom *)pl_scan_resolve(p, a);
+        if (atom_has_vars(a) || atom_structural_has_rational(a))
+            return false;
+        inputs[i] = a;
+    }
+    Atom *source = inputs[c->input];
+    Term *pattern = raw_arg(c->head, c->input);
+    if (source->kind != ATOM_EXPR || source->expr.len != pl_arity(pattern) + 1 ||
+        pl_symbol_spelling(p, source->expr.elems[0]->sym_id) != pl_name(pattern))
+        return false;
+    Build *b = pl_raw(&p->run.scan->terms, sizeof(*b) + n * sizeof(Atom *));
+    b->rule = c;
+    b->pending = NULL;
+    b->destination = output;
+    memcpy(b->args, inputs, (n - 1) * sizeof(Atom *));
+    b->args[n - 1] = NULL;
+    Goal *next = pl_goal(p, BUILD_OUTPUT, NULL, g->next, p->run.step_handler, g->cut);
+    next->build = b;
+    descend(p, next, b, source);
+    return true;
+}
+
 bool pl_scan_step(Pl *p, Goal *g) {
     Scan *s = p->run.scan;
     Invocation *call = g->invocation;
@@ -1117,8 +1676,13 @@ bool pl_scan_step(Pl *p, Goal *g) {
                     r->args[i] = r->frame->slots[pl_variable_id(raw_arg(g->term, i))];
             g->term = NULL;
         }
+        if (g->next && !c->slots && c->code == &p->fact &&
+            pl_project_fact(p, g, call->inputs, c, more))
+            return true;
         if (more)
             pl_choice(p, g);
+        else if (c->child && start_output(p, g, c, call->inputs))
+            return true;
         return enter_rule(p, s, g, c, call->inputs);
     }
     if (!s->pred) {
@@ -1185,7 +1749,7 @@ bool pl_scan_step(Pl *p, Goal *g) {
     CettaTermMatch images;
     CettaTermMatchPair pair = {s->goal, head};
     CettaTermMatchStatus status = term_graph_match_compounds(
-        &s->terms, &pair, 1, CETTA_TERM_MATCH_FORWARD, s->constructors, same_leaf, &images);
+        &s->terms, &pair, 1, CETTA_TERM_MATCH_FORWARD, s->constructors, s->equal, &images);
     if (status == CETTA_TERM_MATCH_MISMATCH)
         return false;
     if (status != CETTA_TERM_MATCH_OK)
@@ -1233,6 +1797,12 @@ void pl_scan_readout(Pl *p) {
     if (p->run.projection && pl_tag(deref(p->run.projection)) != VARIABLE)
         return;
     Scan *s = p->run.scan;
+    if (s->printed) {
+        /* The final answer shares its variable names with earlier
+         * writes of this proof, even after moving a live activation. */
+        pl_output_term(p, s->projection, s->projection, s->frames);
+        return;
+    }
     if (s->equations) {
         pl_observe_term(p, s->projection, s->projection);
         return;

@@ -123,6 +123,27 @@ def scope_queries():
         queries.append(f"{before},catch({group},E,R=error(E)),{end}")
         queries.append(f"{before},{collect}(X,catch(({gen}),tag(Y,K),X=Y),R),{end}")
     yield "collection scopes", queries
+    # Exercise the same keys without an enclosing handler, including
+    # variables shared with the template.
+    patterns = ("X", "K-X", "t(A,B,X,X,U)", "[K,A|X]")
+    generators = (
+        "pair(K,X)", "pick(X),K=g(X,A)", "pick(X),K=g(T,T)", "K^pair(K,X)",
+        "K=f(X),X=g(K,U)", "X=K;X=A;X=B", "X=A,K=B;X=B,K=A",
+        "X=f(X,b);X=f(X,a);X=f(X,b)", "X=f(X,a),K=X;X=f(X,b),K=X",
+        "pick(X),atom_length(X,K)", "pick(X),!", "pick(X),call(!)",
+        "K=a,X=A;K=b,X=B;K=a,X=A", "K^bagof(A,pair(K,A),X)",
+    )
+    yield "direct collections", [
+        f"{env},{collect}({pattern},({gen}),R),term_variables(R,V)"
+        for env, collect, pattern, gen in product(ENV, collectors, patterns, generators)
+    ]
+    # When a pair of cycles repeats before its second fields differ,
+    # ordering and subsequent unification must follow the same back edge.
+    yield "cyclic group observations", [
+        "A=f(f(A,1),0),B=f(B,0),setof(V,(V=A;V=B;V=f(A,2)),L)",
+        "A=f(f(A,1),0),B=f(f(B,0),1),bagof(V,((Y=z,K=A,V=0);(Y=z,K=B,V=1)),L)",
+        "X=f(Y,U),Y=f(X,Y),bagof(A,(K=f(A,B),X=K),[X|R]),K=X",
+    ]
     catchers = ("E", "tag(Y,K)", "tag(Y,Y)", "error(_,_)")
     recovery = ("fail", "!", "pick(R)", "R=seen(X,Y,K)", "throw(second)")
     yield "handler scopes", [
@@ -161,6 +182,66 @@ def arithmetic_queries():
     calls = ("Y is X+A", "Y is B+X", "eval_two(B,X,Y)", "A<X", "B=:=X")
     yield "arithmetic retries", [f"{env},(X=1;X=2),({goal};Y=ok)"
                                  for env, goal in product(environments, calls)]
+
+
+def handler_queries():
+    source = PROGRAM + """
+expose(A,B,R) :- catch((X=A,throw(tag(A,B))),tag(K,L),var(X)),R=out(K,L).
+alias(A,B,R) :- catch((X=V,X=A),_,fail),R=out(X,V,B).
+rethrow(A,B,R) :- catch(catch(throw(tag(A,B)),other,fail),tag(K,L),R=out(K,L)).
+equal(A,B,R) :- catch(throw(tag(A,B)),tag(K,K),R=out(K)).
+recovered(A,B,R) :- catch((X=broken,throw(tag(A,U,U))),tag(K,L,M),
+                           (var(X),L==M,L\\==U)),R=out(K,L,M,B).
+after(A,B,R) :- catch((X is A+1,throw(tag(X))),tag(K),var(X)), T is K+1, R=out(B,T).
+choose(A,B,R) :- catch((pick(X), (X==b->throw(tag(A));true)),tag(K),var(X)),
+                 R=out(A,B,K,X).
+names(A,B,R) :- (catch((pick(Y),throw(tag(B,V))),tag(_,_),T=U);U=extra),
+                write(Y),R=out(A,B,Y,T,U).
+error_item(A,B,R) :- catch(catch(throw(tag(X,A)),tag(X,Y),true),outer(U,V),true),
+                     atom_length(Y,2),R=out(A,B,U,V).
+"""
+    inputs = ("a", "1", "3.5", "A", "B", "X", "f(X,Y)", "[A|B]")
+    suffixes = ("true", "write(R)", "term_variables(R,V)", "copy_term(R,C)")
+    queries = []
+    for env, name, a in product(ENV, ("expose", "alias", "rethrow", "equal", "recovered",
+                                     "after", "choose", "names", "error_item"), inputs):
+        call = f"{name}({a},A,R)"
+        queries.append(f"{env},findall(R,{call},List)")
+        for tail in suffixes:
+            queries.append(f"{env},catch(({call},{tail}),E,Seen=E)")
+    yield "compiled handlers", queries, source
+    chars = ("a", "'λ'", "'😀'", "''", r"'a\x0\b'", "0", "A", "X", "f(A)", "[]")
+    lists = ("A", "X", "Y", "[]", "0", "1", "97", "-1", "55296", "1114112", "[a|A]",
+             "[X|X]", "[Y,Y]", "[97,0,98]", "[A]", "[0|T]", "[aa,A]", "[0|x]")
+    yield "character operations", [
+        f"{env},catch({op}({a},{b}),E,Seen=E)"
+        for env, op, a, b in product(("true", "A=[A]", "A=[Y|A],Y=X", "X=97"),
+                                      ("atom_length", "atom_codes", "atom_chars", "char_code"),
+                                      chars, lists)
+    ], PROGRAM
+
+    atoms = ("''", "a", "'aλ'", r"'a\x0\b'", "'😀'", "A", "B", "X", "Y", "1", "f(X)")
+    yield "atomic splits", [
+        f"{env},findall(X-Y,atom_concat({a},{b},{c}),List)"
+        for env, a, b, c in product(("true", "X=Y", "A=X,B=Y"), atoms, atoms, atoms)
+    ], PROGRAM
+    source = PROGRAM + """
+show(X,Y):- (Z=W;true),write(Z-W),X=Z,Y=W.
+shared(R):-catch(throw(tag(A,A)),tag(X,Y),true),write(Y),R=out(X,Y).
+age(R):-catch(throw(tag(U)),tag(A),write(K)),U=K,R=out(A,K,U).
+quoted(R):-catch((Z=broken,write(Z),throw(done)),done,(var(Z),write(kept))),R=Z.
+names(R):- (catch((pick(Y),throw(tag(Y,V))),tag(_,_),T=U);U=extra),
+           write(Y),R=out(Y,T,U).
+"""
+    yield "names across observations", [
+        f"{env},({call}),({tail})"
+        for env, call, tail in product(
+            ("true", "X=Y", "A=f(B),B=g(A,U)", "X=Y,Y=T"),
+            ("show(A,B)", "shared(X)", "age(X)", "quoted(X)", "findall(R,names(R),X)",
+             "writeq(f(A,X,Y))", "write_term(A-Y,[variable_names(['AA'=A])])"),
+            ("true", "write(A-X-Y)", "copy_term(A-X-Y,R)", "term_variables(X-Y,T)"))
+    ], source
+
 
 
 def clause_queries():
@@ -235,7 +316,7 @@ def main():
         parser.error("the reference must be an independent build")
     for profile in ("iso", "iso-strict"):
         common = ((name, queries, PROGRAM) for name, queries in batches())
-        for name, queries, source in chain(common, clause_queries()):
+        for name, queries, source in chain(common, handler_queries(), clause_queries()):
             old = observations(args.reference.resolve(), profile, queries, source)
             new = observations(args.cetta.resolve(), profile, queries, source)
             for query, left, right in zip(queries, old, new, strict=True):

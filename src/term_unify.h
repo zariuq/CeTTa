@@ -29,6 +29,9 @@ typedef struct {
     /* The head is published only on success. The caller saves and
      * restores it alongside the search checkpoint that owns its arena. */
     CettaCycleEquation **equations;
+    /* Number of constructor visits before recording repeated pairs.
+     * On a cycle it can select which back edge supplies a binding. */
+    uint8_t prefix;
 } CettaUnifyPolicy;
 
 /* The original edge of a visible substitution. An unbound slot

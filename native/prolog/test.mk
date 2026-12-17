@@ -3,6 +3,7 @@ PROLOG_SESSION_TEST := runtime/test_prolog_session-$(BUILD_OBJ_TAG)$(if $(filter
 test-prolog: $(BIN) $(PROLOG_SESSION_TEST)
 	@$(call cetta_exec,./$(PROLOG_SESSION_TEST))
 	@python3 tests/prolog/check.py ./$(BIN)
+	@python3 tests/prolog/swi.py ./$(BIN)
 	@python3 tests/prolog/control.py ./$(BIN)
 	@python3 tests/prolog/operators.py ./$(BIN)
 	@python3 tests/prolog/inventory.py ./$(BIN)
@@ -18,6 +19,7 @@ test-all: test-prolog
 test-prolog-reference: $(BIN)
 	@python3 tests/prolog/reference.py ./$(BIN) "$(METTAPEDIA_LEAN_CHECKOUT)"
 	@python3 tests/prolog/translation_keys.py --swipl
+	@python3 tests/prolog/cleanup.py ./$(BIN)
 
 PROLOG_ATOMS_BENCH := runtime/bench_prolog_atoms-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 .PHONY: bench-prolog-atoms
@@ -65,6 +67,11 @@ test-prolog-petta-compare: $(CONFIG_BIN)
 endif
 endif
 
+.PHONY: bench-prolog-petta-reader
+bench-prolog-petta-reader: $(CONFIG_BIN) petta-corpus-root
+	@PYTHONDONTWRITEBYTECODE=1 python3 benchmarks/prolog/reader.py \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --native "$(CONFIG_BIN)"
+
 .PHONY: probe-prolog-petta-coverage
 probe-prolog-petta-coverage: petta-corpus-root
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py \
@@ -83,5 +90,18 @@ ifeq ($(LIB_PROLOG_ENABLED),0)
 test-prolog-petta-reference: $(CONFIG_BIN) petta-corpus-root
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/reference" \
+		--native "$(CONFIG_BIN)"
+endif
+
+# Exercise the original application through its Prolog entry point.
+# This comparison is independent of the two --lang petta providers.
+.PHONY: test-prolog-petta-programs prolog-petta-programs
+test-prolog-petta-programs:
+	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=0 prolog-petta-programs
+
+ifeq ($(LIB_PROLOG_ENABLED),0)
+prolog-petta-programs: $(CONFIG_BIN) petta-corpus-root
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/programs" \
 		--native "$(CONFIG_BIN)"
 endif

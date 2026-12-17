@@ -1,12 +1,13 @@
 #include "internal.h"
 
 static const Name flags[] = {
-    "bounded",      "max_integer",     "min_integer", "integer_rounding_function",
-    "max_arity",    "char_conversion", "debug",       "unknown",
-    "double_quotes"};
+    "bounded",       "max_integer",     "min_integer", "integer_rounding_function",
+    "max_arity",     "char_conversion", "debug",       "unknown",
+    "double_quotes", "encoding",        "dialect",     "argv",
+    "optimise",      "autoload"};
 static Term *flag_value(Pl *p, unsigned k) {
     switch (k) {
-    case 0: return atom(p, "true");
+    case 0: return atom(p, pl_swi(p) ? "false" : "true");
     case 1: return integer(p, INT64_MAX);
     case 2: return integer(p, INT64_MIN);
     case 3: return atom(p, "toward_zero");
@@ -14,6 +15,16 @@ static Term *flag_value(Pl *p, unsigned k) {
     case 5: return atom(p, p->conversion ? "on" : "off");
     case 6: return atom(p, p->debug);
     case 7: return atom(p, p->unknown);
+    case 9: return atom(p, "utf8");
+    case 10: return atom(p, "swi");
+    case 11: {
+        Term *args = nil(p);
+        for (int i = p->argc; i; --i)
+            args = cons(p, atom(p, p->argv[i - 1]), args);
+        return args;
+    }
+    case 12: return atom(p, p->optimise ? "true" : "false");
+    case 13: return atom(p, p->autoload_enabled ? "true" : "false");
     default: return atom(p, p->double_quotes);
     }
 }
@@ -22,19 +33,31 @@ static bool flag(Pl *p, Goal *g, Term *x, Term *v, bool set) {
         return pl_type(p, "atom", x);
     if (set && (pl_tag(x) == VARIABLE || pl_tag(v) == VARIABLE))
         return pl_instantiation(p);
-    size_t n = sizeof(flags) / sizeof(*flags);
+    size_t n = pl_swi(p) ? sizeof(flags) / sizeof(*flags) : 9;
     if (pl_tag(x) == VARIABLE) {
         Rows rows = {0};
         for (size_t i = 0; i < n; i++)
-            pl_add_row(p, &rows, atom(p, flags[i]), flag_value(p, i), NULL);
+            if (!pl_swi(p) || (i != 1 && i != 2))
+                pl_add_row(p, &rows, atom(p, flags[i]), flag_value(p, i), NULL);
         return pl_rows(p, g, rows);
     }
     for (size_t i = 0; i < n; i++) {
         if (strcmp(pl_name(x), flags[i]))
             continue;
         if (!set)
-            return unify(p, v, flag_value(p, i));
-        if (i < 5)
+            return !(pl_swi(p) && (i == 1 || i == 2)) && unify(p, v, flag_value(p, i));
+        if (i == 12 || i == 13) {
+            if (!has(v, "true", 0) && !has(v, "false", 0))
+                return pl_domain(p, "flag_value", binary(p, "+", x, v));
+            if (i == 12)
+                p->optimise = has(v, "true", 0);
+            else
+                p->autoload_enabled = has(v, "true", 0);
+            return true;
+        }
+        if (i == 9)
+            return has(v, "utf8", 0) || pl_domain(p, "flag_value", binary(p, "+", x, v));
+        if (i < 5 || i >= 10)
             return pl_permission(p, "modify", "flag", x);
         if (i == 5 || i == 6) {
             if (has(v, "on", 0) || has(v, "off", 0)) {
@@ -56,7 +79,7 @@ static bool flag(Pl *p, Goal *g, Term *x, Term *v, bool set) {
         }
         return pl_domain(p, "flag_value", binary(p, "+", x, v));
     }
-    return pl_domain(p, "prolog_flag", x);
+    return (set || !pl_swi(p)) && pl_domain(p, "prolog_flag", x);
 }
 static bool current_predicate(Pl *p, Goal *g, Term *indicator) {
     if (pl_tag(indicator) != VARIABLE) {
@@ -70,13 +93,16 @@ static bool current_predicate(Pl *p, Goal *g, Term *indicator) {
             if (pl_i64(arity) > PL_MAX_ARITY)
                 return false;
             Pred *pred = pl_pred(p, pl_name(name), pl_i64(arity), false);
-            return pred && pred->defined;
+            return (pred && pred->defined) ||
+                   (pl_swi(p) && pl_reserved(p, pl_name(name), pl_i64(arity))) ||
+                   (p->autoload &&
+                    pl_auto_declared(p, NULL, pl_name(name), (unsigned)pl_i64(arity)));
         }
     }
     Rows rows = {0};
     for (size_t i = 0; i < PL_PRED_BUCKETS; i++)
         for (Pred *pred = p->preds[i]; pred; pred = pred->next) {
-            if (!pred->defined)
+            if (!pred->defined || pred->module)
                 continue;
             if (pl_tag(indicator) != VARIABLE) {
                 Term *name = arg(indicator, 0), *arity = arg(indicator, 1);
@@ -86,6 +112,8 @@ static bool current_predicate(Pl *p, Goal *g, Term *indicator) {
             }
             pl_add_row(p, &rows, pl_indicator(p, pred->name, pred->arity), NULL, NULL);
         }
+    if (pl_swi(p))
+        pl_builtin_rows(p, &rows, indicator);
     return pl_rows(p, g, rows);
 }
 static bool current_op(Pl *p, Goal *g, Term *priority, Term *spec, Term *name) {

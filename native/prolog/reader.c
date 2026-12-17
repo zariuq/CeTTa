@@ -142,6 +142,15 @@ void pl_operators(Pl *p) {
                 {200, "xfx", "**"},
                 {200, "xfy", "^"},
                 {200, "fy", "+ - \\"}};
+    if (p->profile == CETTA_PROFILE_PROLOG_SWI) {
+        pl_op(p, 1050, "xfy", "*->");
+        pl_op(p, 1150, "fx", "meta_predicate");
+        pl_op(p, 1150, "fx", "thread_local");
+        pl_op(p, 600, "xfy", ":");
+        pl_op(p, 400, "yfx", "xor");
+        pl_op(p, 700, "xfx", "=@=");
+        pl_op(p, 700, "xfx", "\\=@=");
+    }
     if (!p->strict) {
         pl_op(p, 1150, "fx", "dynamic");
         pl_op(p, 1150, "fx", "discontiguous");
@@ -174,7 +183,7 @@ typedef struct {
     Name text;
     Term *number;
     bool gap, quoted, stopped, recovering;
-    unsigned pending;
+    unsigned pending, base;
     unsigned char bytes[4];
     char *buf;
     char word[32];
@@ -436,11 +445,27 @@ static void number(Reader *r) {
     errno = 0;
     if (fp) {
         double f = strtod(r->buf, NULL);
+        if (pl_swi(r->p) && peek(r, 0) == 'I' && peek(r, 1) == 'n' && peek(r, 2) == 'f') {
+            take(r);
+            take(r);
+            take(r);
+            r->number = real(r->p, INFINITY);
+            return;
+        }
+        if (pl_swi(r->p) && f > 1 && f < 2 && peek(r, 0) == 'N' && peek(r, 1) == 'a' &&
+            peek(r, 2) == 'N') {
+            take(r);
+            take(r);
+            take(r);
+            r->number = real(r->p, NAN);
+            return;
+        }
         if (!isfinite(f) || (errno == ERANGE && f == 0))
             syntax(r, "float");
         else
             r->number = real(r->p, f);
     } else {
+        r->base = base;
         uint64_t n = strtoull(r->buf, NULL, base);
         /* Only the parser knows whether the preceding minus denotes
          * a negative literal or an infix operator. */
@@ -674,6 +699,16 @@ static Term *read_numeric(Reader *r, bool negative) {
     }
     if (r->kind == MIN_MAG && negative)
         return integer(r->p, INT64_MIN);
+    if (pl_swi(r->p) && r->base == 10) {
+        Name digits = r->buf;
+        if (negative) {
+            char *text = pl_raw(r->p->heap, r->len + 1);
+            text[0] = '-';
+            memcpy(text + 1, digits, r->len);
+            digits = text;
+        }
+        return pl_owned_leaf(r->p, atom_bigint(r->p->heap, digits));
+    }
     pl_error(r->p, "representation_error", negative ? "min_integer" : "max_integer", NULL);
     return NULL;
 }

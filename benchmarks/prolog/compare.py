@@ -64,6 +64,7 @@ count([],A,A).
 count([_|L],A,N) :- B is A+1, count(L,B,N).
 """
 controls = """\
+:- dynamic(held/1).
 append_tail([],Xs,Xs).
 append_tail([X|Xs],Ys,[X|Zs]) :- append_tail(Xs,Ys,Zs).
 reverse_slow([],[]).
@@ -88,6 +89,27 @@ cuts(N,A,X) :- findall(B,first(B),[a]), findall(B,(pick(B),call(!)),[a,b,b]),
 unwind(0,A,A) :- !.
 unwind(N,A,X) :- catch((Y=changed,throw(ball(N))),ball(K),var(Y)),
     M is N-1, B is A+K, unwind(M,B,X).
+protected_sum(N,X) :- findall(V,catch((sum(N,0,A),throw(total(A))),total(V),true),[X]).
+guarded(0,A,A) :- !.
+guarded(N,A,X) :- catch(B is A+N,_,fail), M is N-1, guarded(M,B,X).
+rethrow(0,A,A) :- !.
+rethrow(N,A,X) :- catch(catch(throw(ball(N)),other,fail),ball(K),true),
+    M is N-1, B is A+K, rethrow(M,B,X).
+fresh_ball(0,A,A) :- !.
+fresh_ball(N,A,X) :- catch(throw(pair(N,U,U)),pair(K,L,R),(L==R,var(L),L\\==U)),
+    M is N-1, B is A+K, fresh_ball(M,B,X).
+char_list(0,A,A) :- !.
+char_list(N,A,X) :- catch((atom_chars(tag,[t,a,g]),throw(ball(N))),ball(K),true),
+    M is N-1, B is A+K, char_list(M,B,X).
+text_ball(0,A,A) :- !.
+text_ball(N,A,X) :- catch((atom_length(tag,L),throw(ball(N,L))),ball(K,3),var(L)),
+    M is N-1, B is A+K, text_ball(M,B,X).
+concat_ball(0,A,A) :- !.
+concat_ball(N,A,X) :- catch((atom_concat(t,ag,tag),throw(ball(N))),ball(K),true),
+    M is N-1, B is A+K, concat_ball(M,B,X).
+effect_ball(0,A,A) :- !.
+effect_ball(N,A,X) :- catch((assertz(held(N)),throw(done(N))),done(K),retract(held(K))),
+    M is N-1, B is A+K, effect_ball(M,B,X).
 cycles(0,A,A) :- !.
 cycles(N,A,X) :- T=loop(T,N),copy_term(T,R),R==T,R=loop(R,K),
     B is A+K, M is N-1, cycles(M,B,X).
@@ -143,6 +165,14 @@ walk({n},end).
 walk(A,X) :- edge(A,B), walk(B,X).
 two(I,X) :- edge(I,J), edge(J,X).
 """
+    collections = graph + count + """
+gather(X) :- findall(B,edge(_,B),L), count(L,0,X).
+trees(X) :- findall(t(A,B,A),edge(A,B),L), count(L,0,X).
+opens(X) :- findall(t(A,U,U),edge(A,_),L), count(L,0,X).
+mixed(X) :- findall(B,(edge(_,B),atom_length(ab,2)),L), count(L,0,X).
+grouped(X) :- bagof(B,A^edge(A,B),L), count(L,0,X).
+distinct(X) :- setof(B,A^(edge(A,B);edge(A,B)),L), count(L,0,X).
+"""
     family = ancestor + "\nfirst(X) :- ancestor(alice,X), !.\n"
     cases = [
         ("direct_first", family, "first(X)", ["bob"]),
@@ -151,8 +181,14 @@ two(I,X) :- edge(I,J), edge(J,X).
         ("direct_index", graph, f"edge({n-1},X)", [str(n)]),
         ("direct_join", graph, "two(0,X)", ["2"] if n > 1 else []),
         ("direct_walk", graph, "walk(0,X)", ["end"]),
+        *((f"direct_{name}", collections, f"{name}(X)", [str(n)])
+          for name in ("gather", "trees", "opens", "mixed", "grouped", "distinct")),
         ("direct_alias", "same(A,A,ok).\n", "same(f(X),f(a),ok)", ["a"]),
         ("direct_tail", program, f"sum({steps},0,X)", [expected_sum]),
+        *((f"direct_{name}", controls, f"{name}({n},0,X)", [str(n*(n+1)//2)])
+          for name in ("unwind", "guarded", "rethrow", "fresh_ball", "text_ball", "char_list",
+                       "concat_ball", "effect_ball")),
+        ("direct_protected", program + controls, f"protected_sum({steps},X)", [expected_sum]),
         # One reversal exposes the cost before any pressure-induced
         # change of representation in the running query.
         ("direct_nrev_one", controls, "reverse_test(1,0,X)", ["30"]),

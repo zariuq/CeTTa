@@ -4,6 +4,7 @@
 #include "internal.h"
 #include "term_constructors.h"
 #include "term_unify.h"
+#include "answer_storage.h"
 
 typedef struct PlScan {
     Pred *pred;
@@ -13,17 +14,30 @@ typedef struct PlScan {
     SearchContext search;
     ChoicePoint base;
     CettaTermConstructors constructors;
+    bool (*equal)(Atom *, Atom *);
     const uint32_t *positions;
     size_t index, count;
     Cursor cursor;
-    PlFrame *frames;
+    PlFrame *frames, *roots;
+    bool crossed, printed;
+    uint64_t *root_labels;
     CettaFrameIdentity locals;
+    CettaAnswerStorageAccount *answers;
+    size_t retained;
+    uint64_t issued;
     CettaCycleEquation *equations;
     CettaTermGraphAssumptions numbers;
     bool positional, indexed;
     Op primitive;
 } Scan;
 
+/* The compacted root packs survivors of distinct activations, whose
+ * original visible names need no longer form one consecutive range. */
+static inline uint64_t pl_slot_label(Scan *s, PlFrame *f, uint32_t i) {
+    if (f == s->roots && s->root_labels && s->root_labels[i])
+        return s->root_labels[i];
+    return f->label_base ? f->label_base + i : 0;
+}
 static inline bool same_leaf(Atom *a, Atom *b) {
     if (a->kind != b->kind)
         return false;
@@ -35,12 +49,26 @@ static inline bool same_leaf(Atom *a, Atom *b) {
             return false;
         if (a->ground.gkind == GV_INT)
             return a->ground.ival == b->ground.ival;
+        if (a->ground.gkind == GV_BIGINT)
+            return atom_eq(a, b);
+        if (a->ground.gkind == GV_FOREIGN)
+            return a->ground.ptr == b->ground.ptr;
+        if (a->ground.gkind == GV_STRUCTURAL)
+            return atom_structural_equal(a, b);
+        if (a->ground.gkind == GV_STRING)
+            return atom_string_equal(a, b);
         return a->ground.gkind == GV_FLOAT && a->ground.fval == b->ground.fval;
     default: return false;
     }
 }
+static inline bool exact_leaf(Atom *a, Atom *b) {
+    if (a->kind == ATOM_GROUNDED && a->ground.gkind == GV_FLOAT)
+        return b->kind == ATOM_GROUNDED && b->ground.gkind == GV_FLOAT &&
+               !memcmp(&a->ground.fval, &b->ground.fval, sizeof(double));
+    return same_leaf(a, b);
+}
 static inline bool meet(Scan *s, Atom *left, Atom *right, CettaCyclePolicy cycles) {
-    CettaUnifyPolicy policy = {s->constructors, cycles, same_leaf, &s->equations};
+    CettaUnifyPolicy policy = {s->constructors, cycles, s->equal, &s->equations, PL_ORDER_PREFIX};
     CettaUnifyStatus status = cetta_unify_compounds(&s->search, left, right, &policy);
     if (status == CETTA_UNIFY_OK)
         return true;
@@ -48,11 +76,39 @@ static inline bool meet(Scan *s, Atom *left, Atom *right, CettaCyclePolicy cycle
         return false;
     pl_exhausted();
 }
+/* The first protected operation can supply a ground result directly.
+ * A throw restores the original variable before matching the catcher. */
+static inline bool supply(Pl *p, Atom *dest, Atom *value, CettaCyclePolicy cycles) {
+    Handler *h = p->run.step_handler;
+    if (h && h->checkpoint && dest && h->original == dest) {
+        Goal *scope = h->scope;
+        Atom **slot = &scope->compiled.frame->slots[scope->compiled.code->output - 1];
+        if (*slot == dest) {
+            if (!atom_has_vars(value)) {
+                *slot = value;
+                return true;
+            }
+            /* Even an apparent no-op may expose the variable to a
+             * later alias. Only the first assignment has this right. */
+            h->original = NULL;
+        }
+    }
+    return meet(p->run.scan, dest, value, cycles);
+}
+bool pl_match_catcher(Pl *, Goal *, Atom *);
 bool pl_atom_arithmetic(Pl *, Name, Atom *const *);
 Name pl_symbol_spelling(Pl *, SymbolId);
+Atom *pl_ordered_image(Pl *, Atom *);
+Atom *pl_fresh_image(Scan *, Atom *);
+bool pl_list_output(Pl *, Atom *);
+PlFrame *pl_variable_frame(Scan *, Atom *);
+bool pl_project_fact(Pl *, Goal *, Atom *const *, Clause *, bool);
+Goal *pl_collect_shared(Pl *, Goal *, Name, Atom *, Atom *, Atom *, Atom *);
 void pl_fresh_slots(Scan *, PlFrame *, uint32_t);
-bool pl_term_operation(Name, unsigned, Op);
+Goal *pl_concat_goal(Pl *, Goal *, Atom *const *);
+bool pl_next_split(Pl *, Goal *);
 bool pl_apply_term(Pl *, Name, unsigned, Op, Atom *const *);
 Term *pl_observe_term(Pl *, Atom *, Atom *);
+Term *pl_output_term(Pl *, Atom *, Atom *, PlFrame *);
 
 #endif

@@ -1,4 +1,4 @@
-/* Native host operations for Prolog source imported by PeTTa. */
+/* Native host operations shared by Prolog source and the PeTTa provider. */
 #define _GNU_SOURCE
 #include "internal.h"
 #include "petta_runtime.h"
@@ -147,14 +147,14 @@ static bool bind_bytes(Pl *p, Term *out, uint8_t *bytes, size_t n) {
     free(bytes);
     if (!value)
         pl_exhausted();
-    return unify(p, out, pl_string_leaf(p, value));
+    return unify(p, out, pl_owned_leaf(p, value));
 }
 static bool read_file(Pl *p, Term *call) {
     Term *file = arg(call, 0), *options = arg(call, 2);
     Name name = pl_as_text(p, file);
     if (!name)
         return false;
-    if (!has(options, "[]", 0))
+    if (!pl_is_nil(p, options))
         return pl_tag(options) == VARIABLE ? pl_instantiation(p)
                                            : pl_domain(p, "read_option", options);
     if (strstr(name, "\xc0\x80"))
@@ -223,7 +223,7 @@ static bool replace(Pl *p, Term *t) {
         if (!s)
             return false;
         if (strchr(s, 0xc0)) {
-            Atom *string = pl_string_value(pl_string_text(p, s));
+            Atom *string = pl_leaf_atom(pl_string_text(p, s));
             values[i] = string->ground.sval;
             lengths[i] = atom_string_len(string);
         } else {
@@ -307,13 +307,22 @@ bool pl_host_builtin(Pl *p, Term *call, unsigned libraries, bool *found) {
         return (cetta_fs_make_directories(name, 0777) && !stat(name, &st) && S_ISDIR(st.st_mode)) ||
                pl_permission(p, "create", "directory", file);
     }
-    if ((libraries & PL_RANDOM) && has(call, "random_between", 3)) {
+    if ((libraries & PL_RANDOM) && (has(call, "random_between", 3) || has(call, "random", 1))) {
+        CettaLibraryContext *ctx = eval_current_library_context();
+        struct CettaPettaRuntimeState *state = ctx ? ctx->petta_runtime : NULL;
+        if (!state) {
+            if (!p->random_state && !(p->random_state = cetta_petta_runtime_state_new()))
+                pl_exhausted();
+            state = p->random_state;
+        }
+        int64_t result;
+        if (pl_arity(call) == 1)
+            return cetta_random_between(state, 1, INT64_C(9007199254740991), &result) &&
+                   unify(p, arg(call, 0), real(p, (double)result * 0x1p-53));
         Term *lo = arg(call, 0), *hi = arg(call, 1);
         if (pl_tag(lo) != INTEGER || pl_tag(hi) != INTEGER)
             return pl_type(p, "integer", pl_tag(lo) != INTEGER ? lo : hi);
-        CettaLibraryContext *ctx = eval_current_library_context();
-        int64_t result;
-        return ctx && cetta_random_between(ctx->petta_runtime, pl_i64(lo), pl_i64(hi), &result) &&
+        return cetta_random_between(state, pl_i64(lo), pl_i64(hi), &result) &&
                unify(p, arg(call, 2), integer(p, result));
     }
     if (has(call, "read_file_to_string", 3))

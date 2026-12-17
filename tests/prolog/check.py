@@ -93,6 +93,26 @@ def control():
     succeeds("findall(Y,key(k(f(X)),Y),[one,other,two,three]).",
              "key(k(f(a)),one). key(k(f(b)),other). key(k(f(_)),two). key(_,three).")
     succeeds("findall(X,r(X),[a,b]).", "r(X) :- (X=a;X=b), Y=f(X), Y=f(X).")
+    handlers = ("alias(X,Y):-catch((Z=W,Z=a),_,fail),X=Z,Y=W. "
+                "cycles(X):-catch((A=f(A),A=z),_,fail),X=A. "
+                "go(X,Y):-catch((K=old,throw(pair(X,A,A))),pair(B,U,V),"
+                "(var(K),U==V,U\\==A)),Y=B. "
+                "keep(X):-catch((Y=lost,throw(note(Y))),note(X),var(Y)). ")
+    succeeds("alias(X,Y),X==a,Y==a.", handlers)
+    fails("cycles(_).", handlers)
+    succeeds("go(f(X),f(Y)),var(X),var(Y),X\\==Y,keep(lost).", handlers)
+    succeeds("catch((catch(throw(a),a,throw(b)),fail),b,true).")
+    succeeds("catch(findall(V,(p(V),assertz(seen(V)),"
+             "(V==b->throw(stop(V));true)),List),stop(At),(var(List),var(V),At==b)),"
+             "findall(S,seen(S),[a,b]).",":- dynamic(seen/1). p(a). p(b). p(c).")
+    succeeds("B=[Y|B],catch(atom_length(B,2),error(type_error(atom,C),_),"
+             "(C=[U|C],U\\==Y,cyclic_term_check(C))).",
+             "cyclic_term_check(X):- \\+ acyclic_term(X).")
+    succeeds("atom_codes(A,[97,0,955,128512]),atom_chars(A,[a,N,'λ','😀']),"
+             "char_code(N,0),atom_length(A,4),atom_codes(A,[97|T]),T==[0,955,128512].")
+    fails("atom_chars(ab,[X,X]).")
+    succeeds("findall(X,(p(X),atom_length(tag,3)),[a,b,b]),"
+             "findall(X,(p(X),atom_length(tag,4)),[]).","p(a). p(b). p(b).")
     succeeds("catch((X=bad,throw(ball(X))),ball(Y),(var(X),Y=bad)).")
     succeeds("catch(catch(throw(ball(4)),other,fail),ball(N),N=4).")
     error("call((fail,3))", "type_error(callable,(fail,3))")
@@ -127,6 +147,19 @@ def long_branches():
     succeeds("assertz(active(a)),assertz(active(b)),findall(X,(active(X),"
              "retractall(active(_)),walk(16000,0,16000)),[a,b]).",walk)
     succeeds("catch((walk(16000,0,N),(N=16000->true;fail)),_,fail),N=16000.",walk)
+
+    # Multiple groups, a repeated witness, and an effect before capture.
+    groups = ("row(b,2). row(a,3). row(a,1). row(a,3). "
+              "shared(g(X),pair(X,X,V)). shared(g(Y),pair(Y,Y,W)). ")
+    succeeds("findall(K-L,bagof(X,row(K,X),L),[a-[3,1,3],b-[2]]).", groups)
+    succeeds("findall(K-L,setof(X,row(K,X),L),[a-[1,3],b-[2]]).", groups)
+    succeeds("bagof(X,shared(K,X),[pair(A,A,U),pair(A,A,V)]),K==g(A),U\\==V.", groups)
+    succeeds("findall(X,(row(_,X),assertz(seen(X))),[2,3,1,3]),"
+             "findall(V,seen(V),[2,3,1,3]).", ":- dynamic(seen/1). " + groups)
+    succeeds("findall(L,(bagof(X,row(_,X),L),!),[[3,1,3]]).", groups)
+    succeeds("setof(T,(T=f(T);T=f(T);T=a),[a,C]),C==f(C).")
+    succeeds("A=f(B),B=g(A,U),findall(A,true,[T]),T=f(g(T,V)),U\\==V.")
+    fails("bagof(X,(row(_,X),fail),[]).", groups)
 
     # The binary operations after the recursive call must still see
     # their original arguments when the collector moves the continuation.
@@ -402,6 +435,12 @@ def source_and_updates():
     run("--query", "char_conversion('A',a),char_conversion('&',','),char_conversion('^',''''),"
         "set_prolog_flag(char_conversion,on),read('A&A'),read('a,a'),get_char(' '),get_char('^').",
         stdin="'A&A'. ^A&A^. ^")
+    succeeds("findall(A-B,atom_concat(A,B,'aλ'),[''-'aλ',a-'λ','aλ'-'']).")
+    succeeds("findall(X,atom_concat(X,X,'λλ'),['λ']).")
+    succeeds(r"atom_concat('a\x0\',B,'a\x0\b'),B==b.")
+    succeeds("findall(A, (atom_concat(A,_,'😀b'),!), ['']).")
+    fails("atom_concat(X,X,'ab').")
+    goal("catch((write(begin),throw(done)),done,write(end)),nl,halt.", output="beginend\n")
     succeeds("atom_length('λβ',2),atom_chars('λβ',['λ','β']),char_code('λ',955).")
     for profile in ["iso", "iso-strict"]:
         term = r"f(λβ,λ_9,λ(α),名前,'λ x','λ+','λ\x0\')"

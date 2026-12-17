@@ -387,11 +387,26 @@ static void incremental_prefixes(Arena *arena) {
         CETTA_TERM_MATCH_REVERSE, leaf_eq, &extended) == CETTA_TERM_MATCH_INVALID);
 }
 
+/* The caller supplies the order on labels. These examples compare
+ * integer leaves and constructors of the same name. */
+static int compare_numbers(CettaTermLabel a, CettaTermLabel b, void *ctx) {
+    ++*(unsigned *)ctx;
+    assert(a.arity == b.arity);
+    if (!a.leaf && !b.leaf) {
+        assert(a.name == b.name);
+        return 0;
+    }
+    assert(a.leaf && b.leaf && a.leaf->kind == ATOM_GROUNDED &&
+           b.leaf->kind == ATOM_GROUNDED);
+    int64_t x = a.leaf->ground.ival, y = b.leaf->ground.ival;
+    return (x > y) - (x < y);
+}
+
 static void constructors(Arena *a) {
     Atom *x = atom_var_with_id(a, "X", fresh_var_id());
     Atom *cycle = atom_symbol(a, "cycle");
     Atom *nil = atom_symbol(a, "[]"), *cons = atom_symbol(a, ".");
-    CettaTermConstructors syntax = {nil->sym_id, cons->sym_id};
+    CettaTermConstructors syntax = {nil->sym_id, cons->sym_id, false};
     CettaTermGraph *graph = term_graph_new();
     assert(graph);
     uint32_t root = term_graph_add_compound(graph, cycle->sym_id, 2u);
@@ -416,8 +431,25 @@ static void constructors(Arena *a) {
     Atom *r = term_graph_node_value(a, graph, root, NULL);
     term_graph_release(graph);
     Atom *list = atom_expr3(a, cons, x, nil);
+    CettaTermConstructors distinct = {nil->sym_id, cons->sym_id, true};
+    Atom *terminator = cetta_term_nil(a, distinct);
+    assert(terminator && cetta_term_is_nil(terminator, distinct));
+    assert(!cetta_term_is_nil(nil, distinct) && !cetta_term_is_nil(terminator, syntax));
+    assert(term_graph_equal_compounds(nil, terminator, distinct, leaf_eq)
+           == CETTA_TERM_MATCH_MISMATCH);
+    Atom *opened = term_graph_open_compound(a, r, distinct);
+    Atom *first_cell = term_graph_open_compound(a, opened->expr.elems[1], distinct);
+    assert(first_cell && cetta_term_is_nil(first_cell->expr.elems[2], distinct));
+    assert(term_graph_equal_compounds(first_cell,
+                                      atom_expr3(a, cons, atom_int(a, 1), terminator),
+                                      distinct, leaf_eq) == CETTA_TERM_MATCH_OK);
     size_t length = 99u;
     bool partial = true;
+    assert(term_graph_compound_list(list, distinct, &length, &partial)
+           == CETTA_TERM_MATCH_MISMATCH);
+    assert(term_graph_compound_list(atom_expr3(a, cons, x, terminator), distinct,
+                                    &length, &partial) == CETTA_TERM_MATCH_OK &&
+           length == 1u && !partial);
     Atom *open = atom_expr3(a, cons, r, x);
     assert(term_graph_compound_list(open, syntax, &length, &partial)
            == CETTA_TERM_MATCH_OK && length == 1u && partial);
@@ -454,6 +486,41 @@ static void constructors(Arena *a) {
      * argument is the singleton list [1], so an open list still differs. */
     Atom *closed = atom_expr3(a, cons, atom_int(a, 1), nil);
     Atom *unfolded = atom_expr3(a, cycle, closed, r);
+    /* The same rational value can have a longer explicit prefix.
+     * Renaming leaves must preserve their equality pattern. */
+    assert(term_graph_variant_hash(unfolded, syntax, atom_hash)
+           == term_graph_variant_hash(r, syntax, atom_hash));
+    Atom *xx = atom_expr3(a, cycle, x, x);
+    Atom *yy = atom_expr3(a, cycle, y, y);
+    Atom *xy = atom_expr3(a, cycle, x, y);
+    assert(term_graph_variant_hash(xx, syntax, atom_hash)
+           == term_graph_variant_hash(yy, syntax, atom_hash));
+    assert(term_graph_variant_hash(xx, syntax, atom_hash)
+           != term_graph_variant_hash(xy, syntax, atom_hash));
+    unsigned visited = 0u;
+    assert(term_graph_compare_compounds(unfolded, r, syntax, 0u, compare_numbers, &visited)
+           == CETTA_TERM_ORDER_EQUAL);
+    assert(visited > 0u);
+    Atom *one_value = atom_int(a, 1), *two_value = atom_int(a, 2);
+    Atom *lo = atom_expr3(a, cycle, one_value, two_value);
+    Atom *hi = atom_expr3(a, cycle, two_value, one_value);
+    assert(term_graph_compare_compounds(lo, hi, syntax, 16u, compare_numbers, &visited)
+           == CETTA_TERM_ORDER_LESS);
+    assert(term_graph_compare_compounds(hi, lo, syntax, 0u, compare_numbers, &visited)
+           == CETTA_TERM_ORDER_GREATER);
+    assert(term_graph_compare_compounds(NULL, lo, syntax, 0u, compare_numbers, &visited)
+           == CETTA_TERM_ORDER_INVALID);
+    assert(term_graph_compare_compounds(lo, hi, syntax, 0u, NULL, NULL)
+           == CETTA_TERM_ORDER_INVALID);
+    lo = atom_expr3(a, cycle, r, lo);
+    hi = atom_expr3(a, cycle, unfolded, hi);
+    /* A deep stack and an equal cyclic prefix precede the difference. */
+    for (unsigned i = 0; i < 128u; i++) {
+        lo = atom_expr3(a, cycle, lo, r);
+        hi = atom_expr3(a, cycle, hi, unfolded);
+    }
+    assert(term_graph_compare_compounds(lo, hi, syntax, 16u, compare_numbers, &visited)
+           == CETTA_TERM_ORDER_LESS);
     assert(term_graph_equal_compounds(unfolded, r, syntax, leaf_eq) == CETTA_TERM_MATCH_OK);
     assert(term_graph_equal_compounds(pair.left, r, syntax, leaf_eq) == CETTA_TERM_MATCH_MISMATCH);
     assert(term_graph_equal_compounds(unfolded, r, (CettaTermConstructors){0}, leaf_eq)

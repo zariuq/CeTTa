@@ -103,7 +103,7 @@ static Atom *seal_graph(Arena *arena, Atom *value, VarId binder, CettaTermConstr
                             goto done;
                     }
                 }
-            } else if (a->kind == ATOM_SYMBOL && a->sym_id == names.nil) {
+            } else if (cetta_term_is_nil(a, names)) {
                 node = term_graph_add_nil(graph);
             } else if (a->kind == ATOM_EXPR) {
                 if (!a->expr.len || a->expr.len - 1 > UINT32_MAX ||
@@ -238,7 +238,7 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
     CettaTermGraphAssumptions visited = {0};
     CettaTermMatchPair small[16], *work = small;
     size_t count = 0, cap = sizeof(small) / sizeof(*small);
-    unsigned budget = 32;
+    unsigned budget = policy->prefix;
     CettaUnifyStatus result = CETTA_UNIFY_OK;
     for (;;) {
         Atom *original_left = left, *original_right = right;
@@ -263,11 +263,10 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
                     if (left == right)
                         goto next;
                 }
-                /* A short finite constructor spine needs no pair table.
-                 * Sealed graphs use it immediately. Bound revisits of a
-                 * shared finite subtree before switching to memoization. */
-                if (atom_is_rational_value(left) || atom_is_rational_value(right) ||
-                    (left->kind == ATOM_EXPR && right->kind == ATOM_EXPR && !budget)) {
+                /* Both sealed and ordinary constructors count towards
+                 * the same prefix. A shared subtree can span both. */
+                if (!budget && (left->kind == ATOM_EXPR || atom_is_rational_value(left)) &&
+                    (right->kind == ATOM_EXPR || atom_is_rational_value(right))) {
                     const void *x = identity(&visited, left);
                     const void *y = identity(&visited, right);
                     bool fresh;
@@ -277,6 +276,8 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
                     }
                     if (!fresh)
                         goto next;
+                }
+                if (atom_is_rational_value(left) || atom_is_rational_value(right)) {
                     left = term_graph_open_compound(a, left, policy->constructors);
                     right = term_graph_open_compound(a, right, policy->constructors);
                     if (!left || !right) {

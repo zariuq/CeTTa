@@ -1,6 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "internal.h"
+#include "petta_runtime.h"
+#include "foreign.h"
 #include "binding/frame_schema.h"
+#include "src/library.h"
 #include "u64_index.h"
 #include <unistd.h>
 #include <sys/stat.h>
@@ -37,7 +40,8 @@ Pl *cetta_prolog_new(FILE *in, FILE *out, FILE *err, CettaProfileId profile) {
 
 Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FILE *err,
                                CettaProfileId profile) {
-    if (profile != CETTA_PROFILE_PROLOG_ISO && profile != CETTA_PROFILE_PROLOG_ISO_STRICT)
+    if (profile != CETTA_PROFILE_PROLOG_ISO && profile != CETTA_PROFILE_PROLOG_ISO_STRICT &&
+        profile != CETTA_PROFILE_PROLOG_SWI)
         return NULL;
     Pl *p = calloc(1, sizeof(*p));
     if (!p)
@@ -81,15 +85,20 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
         cetta_prolog_free(p);
         return NULL;
     }
+    p->profile = profile;
+    if (pl_swi(p))
+        p->extension = pl_swi_builtin;
     p->strict = profile == CETTA_PROFILE_PROLOG_ISO_STRICT;
-    p->lists.cell = symbol_try_intern_cstr(p->symbols, ".");
+    p->lists.nil_is_term = pl_swi(p);
+    p->lists.cell = symbol_try_intern_cstr(p->symbols, pl_swi(p) ? "[|]" : ".");
     p->lists.nil = symbol_try_intern_cstr(p->symbols, "[]");
     if (!p->lists.cell || !p->lists.nil)
         pl_exhausted();
     p->list_cons = symbol_bytes(p->symbols, p->lists.cell);
+    p->list_nil = symbol_bytes(p->symbols, p->lists.nil);
     p->fact = (Code){.op = SUCCEED, .term = pl_constant(p, "true")};
     p->conversion = true;
-    p->double_quotes = intern(p, "codes");
+    p->double_quotes = intern(p, profile == CETTA_PROFILE_PROLOG_SWI ? "string" : "codes");
     /* Construct this once, before a query can exhaust its workspace. */
     pl_error(p, "resource_error", "memory", NULL);
     p->memory_error = pl_copy(p, &p->db, p->error, false);
@@ -98,6 +107,7 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->unknown = intern(p, "error");
     p->debug = intern(p, "off");
     p->budget = -1;
+    p->autoload_enabled = true;
     p->err = err;
     p->in = p->user_in = standard(p, in, "user_input", "read");
     p->out = p->user_out = standard(p, out, "user_output", "append");
@@ -112,10 +122,21 @@ void cetta_prolog_free(Pl *p) {
     if (!p)
         return;
     pl_recall(p);
+    pl_finish_query(p);
+    pl_free_delays(p);
     for (Stream *s = p->streams; s; s = s->next)
         if (s->file && !s->standard)
             fclose(s->file);
     pl_drop(p->run.vars.items);
+    free(p->labels.items);
+    free(p->journal.items);
+    if (p->random_state)
+        cetta_petta_runtime_state_free(p->random_state);
+    if (p->globals) {
+        pl_forget_updates(p->globals);
+        if (p->globals->transfer)
+            arena_free(p->globals->transfer);
+    }
     free(p->run.choices);
     free(p->run.trail);
     pl_free_collections(p);
@@ -130,40 +151,54 @@ void cetta_prolog_free(Pl *p) {
     arena_free(p->heap);
     arena_free(&p->scratch);
     bindings_frame_schema_release(p->reader_schema);
+    if (p->python)
+        cetta_foreign_runtime_free(p->python);
     cetta_native_memory_release(p->recovery);
     cetta_term_domain_release(p->domain);
     free(p);
 }
 void cetta_prolog_close(Pl *p) {
     pl_recall(p);
+    pl_finish_query(p);
+    pl_free_delays(p);
     pl_close_scan(p);
     pl_prune(p, 0);
+    p->labels.count = 0;
+    /* A failed query has no root alternative to undo its last
+     * variable bindings. Preserve only non-backtrackable writes. */
+    if (p->globals && p->run.finished && (p->run.failed || p->error)) {
+        Mark released = mark(p);
+        released.trail = 0;
+        pl_reset(p, released);
+    }
     p->run.trailed = p->run.vars.len = 0;
     p->context = NULL;
     p->context_arity = 0;
     p->run.todo = NULL;
+    p->run.snapshot = NULL;
     p->active = false;
     p->error = NULL;
     p->run.projection = NULL;
-    arena_reset(p->heap, (ArenaMark){0});
     arena_reset(p->saved, (ArenaMark){0});
+    pl_save_globals(p);
     arena_reset(&p->scratch, (ArenaMark){0});
-    p->borrowed_epoch = 0;
-    pl_release_older(p, 0);
+    pl_release_older(p, p->borrowed_epoch);
     if (pl_reclaim_due(p)) {
         PlGuard guard;
         pl_enter(p, &guard);
         if (!setjmp(guard.jump))
-            pl_collect_clauses(p, 0);
+            pl_collect_clauses(p, p->borrowed_epoch);
         else {
             pl_discard_build(p);
-            arena_reset(p->heap, (ArenaMark){0});
+            arena_reset(p->heap, p->globals ? p->globals->frozen.heap : (ArenaMark){0});
             arena_reset(&p->scratch, (ArenaMark){0});
         }
         pl_leave(&guard);
     }
 }
 static void diagnostic(Pl *p, Input *in) {
+    if (p->deferring)
+        return;
     if (in && in->origin)
         fprintf(p->err, "%s:%u:%u: ", in->origin, in->error_line ? in->error_line : in->line,
                 in->error_line ? in->error_column : in->column);
@@ -249,6 +284,7 @@ enum { DYNAMIC = 1, MULTIFILE = 2, DISCONTIGUOUS = 4, HAS_CLAUSES = 8 };
 typedef struct {
     struct Init *first, *last;
     Pred *previous;
+    Name module;
     CettaU64Index index;
     uint8_t *flags;
     size_t count, capacity;
@@ -268,13 +304,13 @@ static uint8_t *local_flags(Pl *p, Unit *u, Pred *pred) {
 }
 
 static bool declaration(Pl *p, Unit *u, Term *x, unsigned kind) {
-    if (has(x, ".", 2) || has(x, "[]", 0)) {
+    if (pl_is_cell(p, x) || pl_is_nil(p, x)) {
         Term **indicators;
         size_t count;
         if (!pl_items(p, x, false, &indicators, &count))
             return false;
         for (size_t i = 0; i < count; i++) {
-            if (!has(indicators[i], "/", 2))
+            if (!pl_swi(p) && !has(indicators[i], "/", 2))
                 return pl_type(p, "predicate_indicator", indicators[i]);
             if (!declaration(p, u, indicators[i], kind))
                 return false;
@@ -283,6 +319,8 @@ static bool declaration(Pl *p, Unit *u, Term *x, unsigned kind) {
     }
     if (has(x, ",", 2))
         return declaration(p, u, arg(x, 0), kind) && declaration(p, u, arg(x, 1), kind);
+    if (u->module && !has(x, ":", 2))
+        x = binary(p, ":", atom(p, u->module), x);
     Pred *pred = pl_by_indicator(p, x, true);
     if (!pred)
         return false;
@@ -299,16 +337,27 @@ static bool declaration(Pl *p, Unit *u, Term *x, unsigned kind) {
     pred->defined = true;
     if (kind == DYNAMIC)
         pl_dynamic(p, pred);
+    if (pl_swi(p) && kind == MULTIFILE)
+        pred->multifile = true;
     return true;
 }
 
 static bool source_clause(Pl *p, Unit *u, Term *term) {
+    if (pl_swi(p) && has(term, "-->", 2)) {
+        term = pl_expand_dcg(p, term);
+        if (!term)
+            return false;
+    }
     Term *head = has(term, ":-", 2) ? arg(term, 0) : term;
+    if (u->module && !has(head, ":", 2)) {
+        Term *qualified = binary(p, ":", atom(p, u->module), head);
+        term = head == term ? qualified : binary(p, ":-", qualified, arg(term, 1));
+    }
     if (!p->strict || pl_tag(head) != FUNCTOR)
-        return pl_add(p, term, false, false);
+        return pl_add(p, term, false, PL_SOURCE);
     Pred *pred = pl_pred(p, pl_name(head), pl_arity(head), true);
     if (pred == u->previous)
-        return pl_add(p, term, false, false);
+        return pl_add(p, term, false, PL_SOURCE);
     uint8_t *flags = local_flags(p, u, pred);
     if (!flags)
         return false;
@@ -322,7 +371,7 @@ static bool source_clause(Pl *p, Unit *u, Term *term) {
         missing = "dynamic";
     if (missing)
         return pl_permission(p, "define", missing, pl_indicator(p, pred->name, pred->arity));
-    if (!pl_add(p, term, false, false))
+    if (!pl_add(p, term, false, PL_SOURCE))
         return false;
     *flags |= HAS_CLAUSES;
     pred->sourced = true;
@@ -338,29 +387,47 @@ typedef struct Init {
 typedef struct PlSource {
     dev_t device;
     ino_t inode;
+    Name module;
     struct PlSource *next;
 } Source;
 
 /* File identity is independent of spelling. Record it before entering the
  * source so a recursive ensure_loaded sees the active load. */
-static bool seen_source(Pl *p, FILE *file) {
+static Source *find_source(Pl *p, FILE *file, bool record) {
     struct stat s;
     if (fstat(fileno(file), &s))
-        return false;
+        return NULL;
     for (Source *f = p->files; f; f = f->next)
         if (f->device == s.st_dev && f->inode == s.st_ino)
-            return true;
+            return f;
+    if (!record)
+        return NULL;
     Source *f = pl_raw(&p->db, sizeof(*f));
-    *f = (Source){s.st_dev, s.st_ino, p->files};
+    *f = (Source){s.st_dev, s.st_ino, NULL, p->files};
     p->files = f;
-    return false;
+    return f;
 }
 /* A source goal can run arbitrarily long. Preserve the reader's term,
  * its query variables and the pending initializers across collection. */
 static int source_goal(Pl *p, Term *goal, bool print) {
+    if (p->deferring) {
+        /* Reader settings affect the very next sentence. User code goes
+         * on the caller's continuation and spends its ordinary budget. */
+        if (has(goal, "op", 3) || has(goal, "set_prolog_flag", 2) ||
+            has(goal, "char_conversion", 2)) {
+            Goal action = {.op = CALL, .term = goal};
+            bool found = false;
+            return pl_builtin(p, &action, &found) && found ? 0 : 2;
+        }
+        Init *i = pl_alloc(p->saved, sizeof(*i));
+        i->term = pl_copy(p, p->saved, goal, false);
+        i->next = p->pending_init;
+        p->pending_init = i;
+        return 0;
+    }
     ArenaMark saved = arena_mark(p->saved);
     if (!print || !pl_open_parsed(p, goal))
-        pl_begin(p, goal);
+        pl_begin(p, !print && pl_swi(p) ? unary(p, "once", goal) : goal);
     p->load_mark = mark(p);
     int rc = run(p, print, false);
     if (rc != 3) {
@@ -373,15 +440,422 @@ static int source_goal(Pl *p, Term *goal, bool print) {
 }
 static int load_unit(Pl *p, Input *in, unsigned level);
 static int load(Pl *p, Input *in, unsigned level, Unit *unit, bool initialize);
+static bool meta_declaration(Pl *p, Unit *u, Term *d) {
+    if (has(d, ",", 2))
+        return meta_declaration(p, u, arg(d, 0)) && meta_declaration(p, u, arg(d, 1));
+    if (pl_tag(d) != FUNCTOR)
+        return pl_type(p, "callable", d);
+    uint64_t mask = 0;
+    for (unsigned i = 0; i < pl_arity(d); i++) {
+        Term *a = arg(d, i);
+        if (has(a, "?", 0) || has(a, "+", 0) || has(a, "-", 0) || has(a, "@", 0))
+            continue;
+        if (!(has(a, ":", 0) || has(a, "//", 0) || (pl_tag(a) == INTEGER && pl_i64(a) >= 0)))
+            return pl_domain(p, "meta_argument_specifier", a);
+        if (i >= 64)
+            return pl_error(p, "representation_error", "max_arity", NULL);
+        mask |= UINT64_C(1) << i;
+    }
+    Pred *pred = pl_pred_in(p, u->module, pl_name(d), pl_arity(d), true);
+    pred->meta_arguments = mask;
+    return true;
+}
+static bool module_header(Pl *p, Unit *unit, Source *source, Term *d) {
+    Term *name = arg(d, 0), **exports;
+    size_t n;
+    if (!is_atom(name))
+        return pl_type(p, "atom", name);
+    if (unit->module || has(name, "user", 0))
+        return pl_permission(p, "redefine", "module", name);
+    if (!pl_items(p, arg(d, 1), false, &exports, &n))
+        return false;
+    unit->module = pl_name(name);
+    if (source)
+        source->module = unit->module;
+    for (size_t i = 0; i < n; ++i) {
+        Pred *pred = pl_by_indicator(p, binary(p, ":", name, exports[i]), true);
+        if (!pred)
+            return false;
+        pred->exported = true;
+    }
+    return true;
+}
+
+static bool import_module(Pl *p, Unit *unit, Name module, Term *spec, Term *selection) {
+    if (!module)
+        return pl_domain(p, "module_file", spec);
+    if (module == unit->module)
+        return true;
+    bool except = selection && has(selection, "except", 1);
+    Term **items;
+    size_t count = 0;
+    if (selection && !pl_items(p, except ? arg(selection, 0) : selection, false, &items, &count))
+        return false;
+    Pred **selected = pl_raw(p->heap, (count + 1) * sizeof(*selected));
+    for (size_t i = 0; i < count; ++i) {
+        Term *key = binary(p, ":", atom(p, module), items[i]);
+        Pred *pred = pl_by_indicator(p, key, false);
+        if (!pred || !pred->exported)
+            return p->error ? false : pl_error(p, "existence_error", "exported_procedure", key);
+        selected[i] = pred;
+    }
+    /* Resolve one predicate identity in both modules. In particular
+     * importing a dynamic relation does not copy its occurrences. */
+    for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
+        for (Pred *pred = p->preds[i]; pred; pred = pred->next) {
+            if (pred->module != module || !pred->exported)
+                continue;
+            bool listed = false;
+            for (size_t k = 0; k < count; ++k)
+                listed |= selected[k] == pred;
+            if (selection && listed == except)
+                continue;
+            Pred *alias = pl_pred_in(p, unit->module, pred->name, pred->arity, true);
+            if (alias->defined && alias->imported != pred)
+                return pl_permission(p, "import", "procedure",
+                                     pl_indicator(p, pred->name, pred->arity));
+            alias->imported = pred;
+            alias->defined = alias->reserved = true;
+        }
+    return true;
+}
+
+/* Library specifications resolve within CeTTa's library directory.
+ * Ordinary relative sources resolve beside the file that requested them. */
+Name pl_library_name(Pl *p, Term *spec, unsigned depth) {
+    if (depth > 64)
+        return NULL;
+    if (has(spec, "/", 2)) {
+        Name left = pl_library_name(p, arg(spec, 0), depth + 1);
+        Name right = pl_library_name(p, arg(spec, 1), depth + 1);
+        if (!left || !right)
+            return NULL;
+        size_t n = strlen(left) + strlen(right) + 2;
+        char *joined = pl_raw(p->heap, n);
+        snprintf(joined, n, "%s/%s", left, right);
+        return joined;
+    }
+    if (!file_name(spec) || !*pl_name(spec) || strchr(pl_name(spec), '/') || has(spec, ".", 0) ||
+        has(spec, "..", 0))
+        return NULL;
+    return pl_name(spec);
+}
+static FILE *open_source(Pl *p, Name origin, Name name, bool lib, Input *nested) {
+    Name slash = strrchr(origin, '/');
+    size_t length = lib                       ? strlen(p->library_root)
+                    : slash && name[0] != '/' ? (size_t)(slash - origin + 1)
+                                              : 0;
+    char *path = pl_raw(p->heap, length + strlen(name) + sizeof(".pl"));
+    memcpy(path, lib ? p->library_root : origin, length);
+    strcpy(path + length, name);
+    FILE *file = fopen(path, "r");
+    if (!file && errno == ENOENT) {
+        const char *separator = strrchr(path, '/');
+        if (!strchr(separator ? separator + 1 : path, '.')) {
+            strcat(path, ".pl");
+            file = fopen(path, "r");
+        }
+    }
+
+    nested->origin = path;
+    if (file) {
+        p->opening = file;
+        *nested = (Input){.file = file, .origin = intern(p, path), .line = 1};
+    }
+    return file;
+}
+
+static int load_request(Pl *p, Input *in, unsigned level, Unit *unit, Term *d, Term *spec) {
+    bool include = has(d, "include", 1);
+    bool use = has(d, "use_module", 1) || has(d, "use_module", 2);
+    if (pl_swi(p) && !include && (pl_is_cell(p, spec) || pl_is_nil(p, spec))) {
+        size_t n;
+        Term **items;
+        if (!pl_items(p, spec, false, &items, &n))
+            return 2;
+        for (size_t i = 0; i < n; ++i) {
+            if (pl_is_cell(p, items[i])) {
+                pl_type(p, "source_sink", items[i]);
+                return 2;
+            }
+            int rc = load_request(p, in, level, unit, d, items[i]);
+            if (rc)
+                return rc;
+        }
+        return 0;
+    }
+    bool lib = pl_swi(p) && has(spec, "library", 1);
+    Name name = lib                                           ? pl_library_name(p, arg(spec, 0), 0)
+                : file_name(spec)                             ? pl_name(spec)
+                : pl_swi(p) && pl_tag(spec) == PL_TEXT_STRING ? pl_as_text(p, spec)
+                                                              : NULL;
+    if (name && strstr(name, "\xc0\x80"))
+        name = NULL;
+    if (!name || level >= 128 || (lib && !p->library_root)) {
+        if (level >= 128)
+            pl_error(p, "resource_error", "include_depth", NULL);
+        else if (lib)
+            pl_error(p, "existence_error", "source_sink", spec);
+        else if (!is_atom(spec))
+            pl_type(p, "atom", spec);
+        else
+            pl_domain(p, "source_sink", spec);
+        return 2;
+    }
+    if (use && lib && pl_arity(d) == 1 && !unit->module) {
+        if (!strcmp(name, "readutil")) {
+            p->libraries |= PL_READUTIL;
+            return 0;
+        }
+        if (!strcmp(name, "pcre") && pl_host_arity("re_replace", 0) == 4) {
+            p->libraries |= PL_PCRE;
+            return 0;
+        }
+    }
+    Input nested = {0};
+    FILE *file = open_source(p, in->origin, name, lib, &nested);
+    if (!file) {
+        if (pl_swi(p))
+            pl_error(p, "existence_error", "source_sink", spec);
+        else
+            fprintf(p->err, "cannot open %s: %s\n", nested.origin, strerror(errno));
+        return 2;
+    }
+    Source *source = find_source(p, file, false);
+    p->opening = NULL;
+    int rc = 0;
+    if (include)
+        rc = load(p, &nested, level + 1, unit, false);
+    else if (!source)
+        rc = load_unit(p, &nested, level + 1);
+    if (!source && !rc)
+        source = find_source(p, file, false);
+    fclose(file);
+    if (!rc && use &&
+        !import_module(p, unit, source ? source->module : NULL, spec,
+                       pl_arity(d) == 2 ? arg(d, 1) : NULL))
+        return 2;
+    return rc;
+}
+/* Autoload declarations remember their lexical origin. A declaration
+ * without a selection consults the module header only when a missing
+ * predicate actually needs resolution. */
+typedef struct PlAutoload {
+    struct PlAutoload *next;
+    Name module, origin;
+    Term *spec, *exports;
+    bool explicit;
+} Autoload;
+
+static bool declares(Pl *p, Term *exports, Name name, unsigned arity) {
+    for (Term *l = exports; l && pl_is_cell(p, l); l = arg(l, 1)) {
+        Term *pi = arg(l, 0);
+        if (!has(pi, "/", 2) && !has(pi, "//", 2))
+            continue;
+        Term *n = arg(pi, 0), *a = arg(pi, 1);
+        if (is_atom(n) && pl_name(n) == name && pl_tag(a) == INTEGER &&
+            pl_i64(a) == (int64_t)arity - (has(pi, "//", 2) ? 2 : 0))
+            return true;
+    }
+    return false;
+}
+
+bool pl_auto_declared(Pl *p, Name module, Name name, unsigned arity) {
+    for (Autoload *a = p->autoload; a; a = a->next)
+        if (a->module == module && a->explicit && declares(p, a->exports, name, arity))
+            return true;
+    return false;
+}
+
+static bool autoload_declaration(Pl *p, Input *in, unsigned level, Unit *u, Term *d) {
+    Term *spec = arg(d, 0), *selection = pl_arity(d) == 2 ? arg(d, 1) : NULL;
+    if (!p->autoload_enabled) {
+        Term *use =
+            selection ? binary(p, "use_module", spec, selection) : unary(p, "use_module", spec);
+        return load_request(p, in, level, u, use, spec) == 0;
+    }
+    if (selection) {
+        Term **items;
+        size_t n;
+        if (!pl_items(p, selection, false, &items, &n))
+            return false;
+        for (size_t i = 0; i < n; ++i) {
+            Term *pi = items[i];
+            if (!(has(pi, "/", 2) || has(pi, "//", 2)) || !is_atom(arg(pi, 0)) ||
+                pl_tag(arg(pi, 1)) != INTEGER || pl_i64(arg(pi, 1)) < 0 ||
+                pl_i64(arg(pi, 1)) > PL_MAX_ARITY)
+                return pl_type(p, "predicate_indicator", pi);
+            unsigned k = (unsigned)pl_i64(arg(pi, 1)) + (has(pi, "//", 2) ? 2 : 0);
+            if (pl_auto_declared(p, u->module, pl_name(arg(pi, 0)), k))
+                return pl_permission(p, "redefine", "autoload", pi);
+        }
+    }
+    Autoload *a = pl_alloc(&p->db, sizeof(*a));
+    a->origin = intern(p, in->origin);
+    a->module = u->module;
+    a->spec = pl_copy(p, &p->db, spec, false);
+    a->explicit = selection != NULL;
+    if (selection)
+        a->exports = pl_copy(p, &p->db, selection, false);
+    Autoload **end = &p->autoload;
+    while (*end)
+        end = &(*end)->next;
+    *end = a;
+    return true;
+}
+
+static bool discover(Pl *p, Autoload *a) {
+    bool lib = has(a->spec, "library", 1);
+    Name name = lib                  ? pl_library_name(p, arg(a->spec, 0), 0)
+                : file_name(a->spec) ? pl_name(a->spec)
+                                     : NULL;
+    Input in = {0};
+    FILE *file =
+        name && (!lib || p->library_root) ? open_source(p, a->origin, name, lib, &in) : NULL;
+    if (!file)
+        return false;
+    Vars vars = {0};
+    Term *header = pl_read(p, &in, &vars);
+    pl_drop(vars.items);
+    fclose(file);
+    p->opening = NULL;
+    if (!header || !has(header, ":-", 1) || !has(arg(header, 0), "module", 2))
+        return false;
+    Term *exports = arg(arg(header, 0), 1);
+    if (!pl_items(p, exports, false, NULL, NULL))
+        return false;
+    a->exports = pl_copy(p, &p->db, exports, false);
+    return true;
+}
+
+/* Source elaboration shares the session's database and operator state.
+ * Stack the initializers ahead of the interrupted call without recursively
+ * starting a new cursor, resetting the caller's choices or losing its cut. */
+static bool load_into_query(Pl *p, Goal *g, Name module, Name origin, Term *d, bool retry) {
+    ArenaMark saved = arena_mark(p->saved);
+    Unit u = {.module = module};
+    Input in = {.origin = origin};
+    PlGuard guard;
+    pl_enter(p, &guard);
+    p->deferring = true;
+    p->pending_init = NULL;
+    int rc;
+    if (setjmp(guard.jump)) {
+        pl_memory_fault(p, &guard);
+        rc = 2;
+    } else
+        rc = load_request(p, &in, 0, &u, d, arg(d, 0));
+    p->deferring = false;
+    Init *pending = p->pending_init;
+    p->pending_init = NULL;
+    pl_leave(&guard);
+    if (rc || p->error)
+        return false;
+    Goal *next = retry ? g : g->next;
+    for (Init *i = pending; i; i = i->next)
+        next = pl_goal(p, CALL, unary(p, "once", pl_copy(p, p->heap, i->term, false)), next,
+                       g->handler, g->cut);
+    arena_reset(p->saved, saved);
+    p->run.todo = next;
+    return true;
+}
+
+bool pl_load_goal(Pl *p, Goal *g, Term *d) {
+    return load_into_query(p, g, NULL, p->source_origin ? p->source_origin : "<query>", d, false);
+}
+
+bool pl_auto_call(Pl *p, Goal *g, Name module, Name name, unsigned arity) {
+    for (int pass = 1; pass >= 0; --pass) {
+        for (Autoload *a = p->autoload; a; a = a->next) {
+            if (a->module != module || a->explicit != pass)
+                continue;
+            if (!a->exports && !discover(p, a)) {
+                if (p->error)
+                    return false;
+                continue;
+            }
+            if (!declares(p, a->exports, name, arity))
+                continue;
+            Term *pi = pl_indicator(p, name, arity);
+            Term *use = binary(p, "use_module", a->spec, cons(p, pi, nil(p)));
+            if (!load_into_query(p, g, module, a->origin, use, true))
+                return false;
+            Pred *pred = pl_pred_in(p, module, name, arity, false);
+            if (!pred || !pred->defined)
+                return pl_error(p, "existence_error", "procedure", pi);
+            return true;
+        }
+    }
+    return false;
+}
+bool pl_auto_reflection(Pl *p, Goal *g, Term *t) {
+    Term *head = arg(t, 0);
+    Name module = NULL;
+    head = pl_strip_module(p, head, &module);
+    if (!head || pl_tag(head) != FUNCTOR)
+        return false;
+    if (pl_reserved(p, pl_name(head), pl_arity(head)))
+        return false;
+    Pred *pred = pl_pred_in(p, module, pl_name(head), pl_arity(head), false);
+    return (!pred || !pred->defined) && pl_auto_call(p, g, module, pl_name(head), pl_arity(head));
+}
+
+/* Program hooks survive the load arena. The CLI runs them after
+ * command-line goals, then invokes only the last main declaration. */
+static bool schedule_init(Pl *p, Unit *unit, Term *d) {
+    Term *when = pl_arity(d) == 2 ? arg(d, 1) : NULL;
+    if (when && !is_atom(when))
+        return pl_type(p, "atom", when);
+    Term *goal = pl_module_body(p, unit->module, arg(d, 0));
+    if (!goal)
+        return false;
+    if (when && has(when, "main", 0)) {
+        p->main_goal = pl_copy(p, &p->db, goal, false);
+        return true;
+    }
+    bool program = when && has(when, "program", 0);
+    if (when && !program && !has(when, "after_load", 0))
+        return pl_domain(p, "initialization_type", when);
+    Arena *pool = program ? &p->db : p->saved;
+    Init *item = pl_alloc(pool, sizeof(*item));
+    item->term = pl_copy(p, pool, goal, false);
+    Init **first = program ? &p->startup : &unit->first;
+    Init **last = program ? &p->last_startup : &unit->last;
+    if (*last)
+        (*last)->next = item;
+    else
+        *first = item;
+    *last = item;
+    return true;
+}
+
 static int sentences(Pl *p, Input *in, unsigned level, Unit *unit) {
-    if (!level && in->file)
-        seen_source(p, in->file);
+    Source *source = in->file ? find_source(p, in->file, true) : NULL;
+    if (pl_swi(p)) {
+        if (in->file) {
+            Name path = pl_absolute_path(p, NULL, in->origin);
+            if (!path)
+                return 2;
+            in->origin = intern(p, path);
+        }
+        p->source_origin = intern(p, in->origin);
+        Name sep = strrchr(in->origin, '/');
+        if (!sep)
+            p->source_directory = intern(p, ".");
+        else {
+            size_t length = sep == in->origin ? 1 : (size_t)(sep - in->origin);
+            char *dir = pl_raw(p->heap, length + 1);
+            memcpy(dir, in->origin, length);
+            dir[length] = 0;
+            p->source_directory = intern(p, dir);
+        }
+    }
     while (!p->halt) {
         Mark m = mark(p);
         Vars vars = {0};
         Term *t = pl_read(p, in, &vars);
         bool query = t && !p->strict && has(t, "?-", 1);
-        if (query) {
+        if (query && !p->deferring) {
             pl_drop(p->run.vars.items);
             pl_keep(vars.items);
             p->run.vars = vars;
@@ -400,70 +874,61 @@ static int sentences(Pl *p, Input *in, unsigned level, Unit *unit) {
             Term *d = arg(t, 0);
             if (!has(d, "include", 1))
                 unit->previous = NULL;
-            unsigned kind = has(d, "dynamic", 1)         ? DYNAMIC
+            unsigned kind = (has(d, "dynamic", 1) || (pl_swi(p) && has(d, "thread_local", 1)))
+                                ? DYNAMIC
                             : has(d, "multifile", 1)     ? MULTIFILE
                             : has(d, "discontiguous", 1) ? DISCONTIGUOUS
                                                          : 0;
-            if (kind) {
+            if (pl_swi(p) && has(d, "module", 2)) {
+                if (!module_header(p, unit, source, d)) {
+                    diagnostic(p, in);
+                    return 2;
+                }
+            } else if (pl_swi(p) && has(d, "meta_predicate", 1)) {
+                if (!meta_declaration(p, unit, arg(d, 0))) {
+                    diagnostic(p, in);
+                    return 2;
+                }
+            } else if (kind) {
                 if (!declaration(p, unit, arg(d, 0), kind)) {
                     diagnostic(p, in);
                     return 2;
                 }
-            } else if (has(d, "initialization", 1)) {
-                Init *item = pl_alloc(p->saved, sizeof(*item));
-                item->term = pl_copy(p, p->saved, arg(d, 0), false);
-                if (unit->last)
-                    unit->last->next = item;
-                else
-                    unit->first = item;
-                unit->last = item;
-            } else if (has(d, "include", 1) || has(d, "ensure_loaded", 1)) {
-                Term *name = arg(d, 0);
-                if (!file_name(name) || level >= 128) {
-                    if (!is_atom(name))
-                        pl_type(p, "atom", name);
-                    else if (!file_name(name))
-                        pl_domain(p, "source_sink", name);
-                    else
-                        pl_error(p, "resource_error", "include_depth", NULL);
+            } else if (has(d, "initialization", 1) || (pl_swi(p) && has(d, "initialization", 2))) {
+                if (pl_arity(d) == 2 && has(arg(d, 1), "now", 0)) {
+                    Term *goal = pl_module_body(p, unit->module, arg(d, 0));
+                    if (!goal) {
+                        diagnostic(p, in);
+                        return 2;
+                    }
+                    int rc = source_goal(p, goal, false);
+                    if (rc || p->halt)
+                        return rc;
+                } else if (!schedule_init(p, unit, d)) {
                     diagnostic(p, in);
                     return 2;
                 }
-                Name slash = strrchr(in->origin, '/');
-                size_t len =
-                    slash && pl_name(name)[0] != '/' ? (size_t)(slash - in->origin + 1) : 0;
-                char *path = pl_raw(p->heap, len + strlen(pl_name(name)) + sizeof(".pl"));
-                memcpy(path, in->origin, len);
-                strcpy(path + len, pl_name(name));
-                FILE *file = fopen(path, "r");
-                if (!file && errno == ENOENT) {
-                    const char *separator = strrchr(path, '/');
-                    if (!strchr(separator ? separator + 1 : path, '.')) {
-                        strcat(path, ".pl");
-                        file = fopen(path, "r");
-                    }
-                }
-                if (!file) {
-                    fprintf(p->err, "cannot open %s: %s\n", path, strerror(errno));
+            } else if (pl_swi(p) && (has(d, "autoload", 1) || has(d, "autoload", 2))) {
+                if (!autoload_declaration(p, in, level, unit, d)) {
+                    diagnostic(p, in);
                     return 2;
                 }
-                p->opening = file;
-                Input nested = {.file = file, .origin = intern(p, path), .line = 1};
-                bool include = has(d, "include", 1);
-                bool seen = seen_source(p, file);
-                p->opening = NULL;
-                int rc = 0;
-                if (include)
-                    rc = load(p, &nested, level + 1, unit, false);
-                else if (!seen)
-                    rc = load_unit(p, &nested, level + 1);
-                fclose(file);
-                if (rc)
+            } else if (has(d, "include", 1) || has(d, "ensure_loaded", 1) ||
+                       (pl_swi(p) && (has(d, "use_module", 1) || has(d, "use_module", 2)))) {
+                int rc = load_request(p, in, level, unit, d, arg(d, 0));
+                if (rc) {
+                    if (p->error)
+                        diagnostic(p, in);
                     return rc;
+                }
             } else {
                 if (p->strict && !has(d, "op", 3) && !has(d, "char_conversion", 2) &&
                     !has(d, "set_prolog_flag", 2)) {
                     pl_error(p, "syntax_error", "directive", NULL);
+                    diagnostic(p, in);
+                    return 2;
+                }
+                if (unit->module && !(d = pl_module_body(p, unit->module, d))) {
                     diagnostic(p, in);
                     return 2;
                 }
@@ -477,9 +942,11 @@ static int sentences(Pl *p, Input *in, unsigned level, Unit *unit) {
             diagnostic(p, in);
             return 2;
         }
-        pl_prune(p, 0);
-        p->active = false;
-        p->run.vars.len = 0;
+        if (!p->deferring) {
+            pl_prune(p, 0);
+            p->active = false;
+            p->run.vars.len = 0;
+        }
         pl_reset(p, m);
     }
     return p->exit_code;
@@ -491,8 +958,10 @@ static int initializers(Pl *p, Unit *unit) {
         int rc = source_goal(p, pl_copy(p, p->heap, i->term, false), false);
         if (rc)
             return rc;
-        p->active = false;
-        pl_prune(p, 0);
+        if (!p->deferring) {
+            p->active = false;
+            pl_prune(p, 0);
+        }
         pl_reset(p, saved);
     }
     return p->exit_code;
@@ -501,6 +970,7 @@ static int initializers(Pl *p, Unit *unit) {
  * that owns its stream, including when a nested reader runs out of space. */
 static int load(Pl *p, Input *in, unsigned level, Unit *unit, bool initialize) {
     PlGuard guard;
+    Name directory = p->source_directory, origin = p->source_origin;
     pl_enter(p, &guard);
     int result;
     if (setjmp(guard.jump)) {
@@ -512,6 +982,8 @@ static int load(Pl *p, Input *in, unsigned level, Unit *unit, bool initialize) {
         if (!result && initialize)
             result = initializers(p, unit);
     }
+    p->source_directory = directory;
+    p->source_origin = origin;
     pl_leave(&guard);
     return result;
 }
@@ -607,8 +1079,24 @@ static int repl(Pl *p) {
     }
     return p->exit_code;
 }
-int cetta_prolog_cli(const char *file, const char *source, const char *query, int interactive,
-                     int64_t budget, CettaProfileId profile) {
+static int startup_goal(Pl *p, Term *goal) {
+    cetta_prolog_close(p);
+    PlGuard guard;
+    pl_enter(p, &guard);
+    int rc;
+    if (setjmp(guard.jump)) {
+        pl_memory_fault(p, &guard);
+        rc = 2;
+    } else {
+        rc = source_goal(p, pl_copy(p, p->heap, goal, false), false);
+    }
+    pl_leave(&guard);
+    return rc;
+}
+
+int cetta_prolog_cli(const char *executable, const char *file, const char *source,
+                     const char *query, int interactive, int64_t budget, CettaProfileId profile,
+                     int argc, char *const *argv) {
     Pl *p = cetta_prolog_new(stdin, stdout, stderr, profile);
     if (!p)
         return 2;
@@ -618,7 +1106,26 @@ int cetta_prolog_cli(const char *file, const char *source, const char *query, in
         return 2;
     }
     p->budget = budget;
-    int rc = file || source ? cetta_prolog_load(p, file, source) : 0;
+    p->argc = argc;
+    p->argv = argv;
+    int rc = 0;
+    char root[PATH_MAX];
+    char path[PATH_MAX + sizeof("/lib/prolog/lists.pl")];
+    if (pl_swi(p) && cetta_library_root_for_exec_path(executable, root, sizeof root)) {
+        snprintf(path, sizeof path, "%s/lib/prolog/", root);
+        p->library_root = path;
+        char lists[sizeof path];
+        snprintf(lists, sizeof lists, "%s/lib/prolog/lists.pl", root);
+        if (access(lists, R_OK) == 0)
+            rc = cetta_prolog_load(p, NULL,
+                                   ":- use_module(library(lists)). :- autoload(library(occurs)). "
+                                   ":- autoload(library(terms)). :- autoload(library(apply)). :- "
+                                   "autoload(library(pairs)). :- autoload(library(assoc)). :- "
+                                   "autoload(library(solution_sequences)).");
+        if (!rc && (file || source))
+            rc = cetta_prolog_load(p, file, source);
+    } else if (file || source)
+        rc = cetta_prolog_load(p, file, source);
     if (!rc && !p->halt && query) {
         Input in = {.text = query, .line = 1, .origin = "<query>"};
         rc = read_query(p, &in, true);
@@ -627,6 +1134,10 @@ int cetta_prolog_cli(const char *file, const char *source, const char *query, in
         else
             rc = run(p, true, false);
     }
+    for (Init *i = p->startup; !rc && !p->halt && i; i = i->next)
+        rc = startup_goal(p, i->term);
+    if (!rc && !p->halt && p->main_goal)
+        rc = startup_goal(p, p->main_goal);
     if (!rc && !p->halt && interactive)
         rc = repl(p);
     cetta_term_domain_leave(&scope);

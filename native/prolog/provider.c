@@ -231,21 +231,8 @@ static bool extension(Pl *p, Goal *g, bool *found) {
     bool host = pl_host_builtin(p, call, r->libraries, found);
     if (*found)
         return host;
-    if (has(call, "=@=", 2) || has(call, "\\=@=", 2)) {
-        *found = true;
-        return pl_host_variant(p, arg(call, 0), arg(call, 1)) == has(call, "=@=", 2);
-    }
-    if (has(call, "is_list", 1)) {
-        *found = true;
-        Term *tail = pl_list_tail(arg(call, 0), NULL);
-        return tail && has(tail, "[]", 0);
-    }
-    if (has(call, "cyclic_term", 1)) {
-        *found = true;
-        return !pl_acyclic(p, arg(call, 0));
-    }
     bool handled = false;
-    bool ok = pl_host_text(p, g, &handled);
+    bool ok = pl_swi_terms(p, g, &handled);
     if (handled || p->error) {
         *found = true;
         return ok;

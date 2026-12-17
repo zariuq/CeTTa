@@ -1,0 +1,99 @@
+"""Differential checks for the SWI cleanup predicates and update lifetimes."""
+
+import itertools
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+PRELUDE = r"""
+:- dynamic event/1.
+record(X) :- assertz(event(X)).
+value(X,V) :- (var(X) -> V=free ; V=X).
+observe(Tag,X,Y) :- value(X,V), value(Y,W), record(at(Tag,V,W)).
+inspect(B) :- arg(1,B,X), nb_current(box,box(Y)), record(boxes(X,Y)).
+run :-
+    example(I), retractall(event(_)), nb_delete(box),
+    catch((experiment(I), record(answer), fail ; true), E, record(caught(E))),
+    findall(X,event(X),Trace), writeq(Trace), nl, fail.
+run.
+"""
+
+
+def histories():
+    bodies = ["X=a", "fail", "throw(body)", "(X=a;X=b)", "(X=a;fail)",
+              "(X=a;throw(retry))", "(X=a,!,fail)", "(X=a,throw(body))"]
+    cleanups = ["true", "fail", "throw(closed)", "(Y=x;Y=y)",
+                "(record(action),!,fail)", "throw(error(bad,ctx))"]
+    contexts = ["{}", "once({})", "({} -> record(then) ; record(else))", r"\+ ({})",
+                "({},!)", "({},throw(out))", "({},fail)", "catch({},body,record(recovery))"]
+    # Each action is observed in the caller's context. A final list
+    # of solutions alone cannot tell when a cleanup ran.
+    for body, first, second, context in itertools.product(bodies, cleanups, cleanups, contexts):
+        inner = (f"setup_call_catcher_cleanup((A=one;A=two), ({body}), I,"
+                 f" (observe(inner(I),X,A),({first})))")
+        outer = (f"setup_call_catcher_cleanup(true,({inner},observe(answer,X,I),observe(link,A,Y)),O,"
+                 f" (observe(outer(O),X,Y),({second})))")
+        yield context.format(f"({outer},observe(return,X,O))")
+
+    # A successful condition cancels the fallback even when every
+    # action fails. If the condition has alternatives, keep their effects.
+    arms = ["true", "fail", "!", "throw(arm)", "(X=a;X=b)"]
+    for body, arm, context in itertools.product(bodies, arms, contexts):
+        soft = f"(({body}) *-> (record(hit),{arm}) ; record(miss))"
+        yield context.format(f"setup_call_catcher_cleanup(true,{soft},K,observe(K,X,X))")
+
+    # Clause edits roll back as a group. Changes to globals do not.
+    for scope, body, cleanup, context in itertools.product(
+            ["transaction({})", "snapshot({})", "with_mutex(file,{})",
+             "transaction(with_mutex(file,{}))", "snapshot(transaction({}))"],
+            bodies, cleanups, contexts):
+        action = (f"setup_call_cleanup(record(open),"
+                  f"(nb_linkval(box,box(saved)),({body}),observe(proof,X,Y)),"
+                  f"(observe(close,X,Y),({cleanup})))")
+        query = context.format(scope.format(action))
+        yield (f"catch((({query})->record(yes);record(no)),E,record(caught(E))),"
+               f"(nb_current(box,B)->record(B);record(absent))")
+
+    for store, get, update, context in itertools.product(
+            ["nb_linkval", "nb_setval"], ["nb_current", "nb_getval"],
+            ["a", "t(b)", "[item(1)]"], contexts):
+        action = f"(nb_setarg(1,X,{update}),inspect(B),(true;fail))"
+        yield (f"B=box(old),{store}(box,B),{get}(box,X),inspect(B),"
+               f"({context.format(action)},inspect(B);inspect(B),fail)")
+
+
+def main():
+    swipl = shutil.which("swipl")
+    if not swipl:
+        raise SystemExit("swipl is required for the reference run")
+    native = Path(sys.argv[1]).resolve()
+    cases = list(histories())
+    with tempfile.TemporaryDirectory() as directory:
+        probe = Path(directory) / "cleanup.pl"
+        for offset in range(0, len(cases), 256):
+            batch = cases[offset:offset + 256]
+            indexes = "".join(f"example({i}).\n" for i in range(len(batch)))
+            clauses = "".join(f"experiment({i}) :- {q}.\n" for i, q in enumerate(batch))
+            probe.write_text(PRELUDE + indexes + clauses, encoding="utf-8")
+            streams = []
+            for command in ([swipl, "-q", "-f", "none", "-s", probe, "-g", "run,halt"],
+                            [native, "--lang", "prolog", "--profile", "swi",
+                             "--query", "run,halt.", probe]):
+                result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+                rows = result.stdout.splitlines()
+                if result.returncode or result.stderr or len(rows) != len(batch):
+                    raise SystemExit(f"{command[0]} returned {result.returncode} and {len(rows)} "
+                                     f"traces in batch {offset}, {result.stderr[:300]}")
+                streams.append(rows)
+            for i, (reference, observed) in enumerate(zip(*streams)):
+                if reference != observed:
+                    raise SystemExit(f"cleanup {offset+i} {batch[i]}\n"
+                                     f"SWI {reference}\nCeTTa {observed}")
+    print(f"PASS: {len(cases)} ordered SWI cleanup, transaction, soft cut and mutation histories")
+
+
+if __name__ == "__main__":
+    main()

@@ -535,7 +535,7 @@ LIB_PROLOG_LIBDIR :=
 LIB_PROLOG_VERSION :=
 LIB_PROLOG_CONFIG_ID := disabled
 LIB_PROLOG_RPATH :=
-LIB_PROLOG_SRC := src/petta_libpl_stub.c native/prolog/provider.c native/prolog/host.c
+LIB_PROLOG_SRC := src/petta_libpl_stub.c native/prolog/provider.c
 endif
 HTTP_ENABLED := 0
 HTTP_PROVIDER_CURL := 0
