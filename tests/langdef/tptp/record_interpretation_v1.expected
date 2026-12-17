@@ -1,0 +1,1 @@
+(RecordInterpretationV1 [(fof a axiom (p q)) (fof a axiom (p q))] [] [(fof a axiom (p q)) (fof a axiom (p q))] [(fof a axiom (p q)) (fof a axiom (p q))] (TPTP:RecordStatistics 2 2 0 0 0 0 0 0) [(host) (host)] [(target) (target)])

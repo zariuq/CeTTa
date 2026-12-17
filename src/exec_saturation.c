@@ -3,6 +3,7 @@
 #include "equation_presentation.h"
 #include "eval.h"
 #include "shared_transition.h"
+#include "space_match_scan.h"
 #include "match.h"
 #include "stats.h"
 #include "symbol.h"
@@ -407,16 +408,107 @@ static bool exec_saturation_propose(void *context,
     return true;
 }
 
+/* A positive closure observes only new ground conclusions. The snapshot
+ * cursor can therefore own each new witness at its last new premise
+ * (Specialization.DeltaProjection), even when several premises changed.
+ * The ordered exec visitor retains its own multiplicity contract. */
+typedef struct {
+    VarId *columns;
+    size_t width;
+} ClosureProjection;
+
+static ClosureProjection closure_projection(Arena *owner,
+                                              const CettaExecDirective *rule) {
+    size_t width = 0u;
+    if (rule->npatterns < 2u)
+        return (ClosureProjection){0};
+    for (CettaExprIndex i = 0u; i < rule->ntemplates; ++i) {
+        Atom *t = rule->templates[i];
+        if (t->kind != ATOM_EXPR || !t->expr.len) return (ClosureProjection){0};
+        for (CettaExprIndex j = 1u; j < t->expr.len; ++j) {
+            Atom *field = t->expr.elems[j];
+            if (field->kind == ATOM_VAR) ++width;
+            else if (atom_has_vars(field)) return (ClosureProjection){0};
+        }
+    }
+    if (!width || width > SIZE_MAX / sizeof(VarId)) return (ClosureProjection){0};
+    VarId *columns = arena_alloc(owner, width * sizeof(*columns));
+    if (!columns) return (ClosureProjection){0};
+    size_t at = 0u;
+    for (CettaExprIndex i = 0u; i < rule->ntemplates; ++i) {
+        Atom *t = rule->templates[i];
+        for (CettaExprIndex j = 1u; j < t->expr.len; ++j) {
+            Atom *field = t->expr.elems[j];
+            if (field->kind == ATOM_VAR) columns[at++] = field->var_id;
+        }
+    }
+    return (ClosureProjection){columns, width};
+}
+
+typedef struct {
+    const CettaExecDirective *rule;
+    ExecSaturationProposer *out;
+} ProjectedConclusion;
+
+static bool closure_emit(Atom *const *values, size_t count, void *ctx) {
+    ProjectedConclusion *emit = ctx;
+    size_t at = 0u;
+    for (CettaExprIndex i = 0u; i < emit->rule->ntemplates; ++i) {
+        Atom *t = emit->rule->templates[i];
+        Atom *instance = atom_expr_builder_begin(emit->out->arena, t->expr.len);
+        if (!instance) return false;
+        for (CettaExprIndex j = 0u; j < t->expr.len; ++j) {
+            Atom *field = t->expr.elems[j];
+            if (field->kind == ATOM_VAR) {
+                if (at == count) return false;
+                field = values[at++];
+            }
+            instance->expr.elems[j] = field;
+        }
+        Atom *answer = atom_expr_builder_finish(emit->out->arena, instance);
+        if (!answer || !exec_saturation_push(emit->out->proposals, answer)) return false;
+    }
+    return at == count;
+}
+
+static bool closure_project(const SpaceHeadSnapshot *snapshot,
+        const SpaceMatchProjectionPrefix *before, const ClosureProjection *plan,
+        const CettaExecDirective *rule, ExecSaturationProposer *out) {
+    if (!snapshot || !plan->width) return false;
+    for (CettaExprIndex i = 0; i < rule->npatterns; ++i)
+        if (space_dense_may_meet(snapshot->cursor.space, rule->patterns[i]))
+            return false;
+    SpaceMatchProjectionCursor *cursor = before
+        ? space_match_projection_open_delta(snapshot, *before, rule->patterns,
+              rule->npatterns, plan->columns, plan->width)
+        : space_match_projection_open(snapshot, rule->patterns, rule->npatterns,
+              plan->columns, plan->width);
+    if (!cursor) return false;
+    size_t mark = out->proposals->len;
+    ProjectedConclusion emit = {rule, out};
+    SpaceMatchProjectionStatus status = space_match_projection_advance(
+        cursor, UINT64_MAX, closure_emit, &emit, NULL);
+    space_match_projection_free(cursor);
+    if (status == SPACE_MATCH_PROJECTION_DONE) return true;
+    /* All rows are provisional until completion. */
+    out->proposals->len = mark;
+    return false;
+}
+
 /* Both the MM2 adapter and positive Transform closure evaluate exactly this
  * round. What differs is their publication contract, not their join engine. */
 static bool positive_round(Space *facts, Space *delta, Arena *a,
         const CettaExecDirective *rules, CettaExprLen count,
-        const CettaU64Index *delta_heads, ExecSaturationAtoms *proposals, uint64_t *cold) {
+        const CettaU64Index *delta_heads, ExecSaturationAtoms *proposals, uint64_t *cold,
+        const ClosureProjection *plans, const SpaceHeadSnapshot *snapshot,
+        const SpaceMatchProjectionPrefix *before) {
     ExecSaturationProposer proposer = {a, proposals};
     for (CettaExprIndex i = 0; i < count; ++i) {
         if (delta_heads && !exec_saturation_hot_rule(&rules[i], delta_heads)) {
             ++*cold; continue;
         }
+        if (snapshot && closure_project(snapshot, before, &plans[i], &rules[i], &proposer))
+            continue;
         if (!cetta_exec_directive_solutions(facts, delta, a, &rules[i],
                                        exec_saturation_propose, &proposer)) return false;
     }
@@ -554,6 +646,8 @@ Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
         if (!positive_rule(answers, sources->expr.elems[i], &rules[i]))
             return atom_error(answers, sources->expr.elems[i], atom_symbol(answers, "NotPositiveRule"));
     if (!fuel) return atom_symbol(answers, "fuel-exhausted");
+    ClosureProjection *plans = NULL;
+    SpaceMatchProjectionPrefix before = {0};
     SpaceReadToken version = space_read_token(facts);
     Space delta;
     bool has_delta = false;
@@ -566,10 +660,30 @@ Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
         if (!round && (!space_publish_fresh_data(facts, NULL, 0) || !closure_seed_admitted(facts, rules, n))) {
             answer = atom_error(answers, call, atom_symbol(answers, "NotPositiveFactSpace")); break;
         }
+        if (!round && !exec_saturation_reference() && n && space_is_set(facts) &&
+            space_plan_plain_bag(facts) && space_match_scan_reads_as_engine(facts) &&
+            !space_has_marks(facts) && !space_reads_type_evidence(facts) &&
+            cetta_expr_len_mul_fits_size(n, sizeof(*plans))) {
+            plans = arena_alloc(answers, n * sizeof(*plans));
+            bool any = false;
+            for (CettaExprIndex i = 0; plans && i < n; ++i) {
+                plans[i] = closure_projection(answers, &rules[i]);
+                any |= plans[i].width != 0u;
+            }
+            if (!any) plans = NULL;
+        }
         Arena a; arena_init(&a);
         ExecSaturationAtoms proposals = {0};
+        SpaceHeadSnapshot snapshot;
+        SpaceMatchProjectionPrefix current;
+        bool pinned = plans && space_head_snapshot_init(facts, &snapshot);
+        bool project = pinned && space_match_projection_prefix(&snapshot, &current);
         bool ok = positive_round(facts, has_delta ? &delta : NULL, &a,
-                                 rules, n, NULL, &proposals, NULL);
+                                 rules, n, NULL, &proposals, NULL, plans,
+                                 project ? &snapshot : NULL, has_delta ? &before : NULL);
+        if (pinned) space_head_snapshot_release(&snapshot);
+        if (project) before = current;
+        else plans = NULL;
         AtomId *ids = proposals.len ? calloc(proposals.len, sizeof(*ids)) : NULL;
         size_t fresh = 0;
         CettaU64Index seen = {0};
@@ -658,7 +772,7 @@ CettaExecSaturationOutcome cetta_exec_saturate(
         }
         uint64_t cold = 0u;
         bool ok = positive_round(facts, first ? NULL : &delta, a, rules, nrules,
-                                 indexed ? &heads : NULL, &proposals, &cold);
+                                 indexed ? &heads : NULL, &proposals, &cold, NULL, NULL, NULL);
         cetta_u64_index_free(&heads);
         if (licensed && getenv("CETTA_TRANSFORM_TRACE"))
             fprintf(stderr, "[transform] saturation round (cold-rules %llu)\n", (unsigned long long)cold);

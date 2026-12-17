@@ -1438,80 +1438,75 @@ static bool pa_round(PaEval *ev, PaRounding kind, PaNumber *a, PaNumber *r) {
     }
 }
 
-/* The function `name` applied to the evaluated operands. */
-static bool pa_apply(PaEval *ev, const char *name, PaNumber *args,
-                     uint32_t nargs, PaNumber *r) {
+/* Resolve the function before reading any operand. The same decision
+ * selects the implementation after is/2 has evaluated its arguments.
+ * The clause still owns all raised terms and the current arithmetic flags. */
+typedef enum {
+    PA_FN_UNKNOWN, PA_FN_ADD, PA_FN_SUB, PA_FN_MUL, PA_FN_DIVIDE,
+    PA_FN_MOD, PA_FN_TDIV, PA_FN_FDIV, PA_FN_POWER, PA_FN_MIN, PA_FN_MAX,
+    PA_FN_ABS, PA_FN_TRUNCATE, PA_FN_CEIL, PA_FN_FLOOR, PA_FN_ROUND, PA_FN_FLOAT,
+} PaFunction;
+
+static PaFunction pa_function(const char *name, uint32_t nargs,
+                              PaFloatFunction *floating) {
     if (nargs == 2u) {
-        if (strcmp(name, "+") == 0)
-            return pa_ring(ev, PA_ADD, &args[0], &args[1], r);
-        if (strcmp(name, "-") == 0)
-            return pa_ring(ev, PA_SUB, &args[0], &args[1], r);
-        if (strcmp(name, "*") == 0)
-            return pa_ring(ev, PA_MUL, &args[0], &args[1], r);
-        if (strcmp(name, "/") == 0)
-            return pa_divide(ev, &args[0], &args[1], r);
-        if (strcmp(name, "mod") == 0)
-            return pa_integer_division(ev, PA_MOD, &args[0], &args[1], r,
-                                       "mod");
-        if (strcmp(name, "//") == 0)
-            return pa_integer_division(ev, PA_TDIV, &args[0], &args[1], r,
-                                       "//");
-        if (strcmp(name, "div") == 0)
-            return pa_integer_division(ev, PA_FDIV, &args[0], &args[1], r,
-                                       "div");
-        if (strcmp(name, "**") == 0)
-            return pa_power(ev, &args[0], &args[1], r);
-        if (strcmp(name, "min") == 0)
-            return pa_min_max(ev, true, &args[0], &args[1], r);
-        if (strcmp(name, "max") == 0)
-            return pa_min_max(ev, false, &args[0], &args[1], r);
-        return false;
+        if (strcmp(name, "+") == 0) return PA_FN_ADD;
+        if (strcmp(name, "-") == 0) return PA_FN_SUB;
+        if (strcmp(name, "*") == 0) return PA_FN_MUL;
+        if (strcmp(name, "/") == 0) return PA_FN_DIVIDE;
+        if (strcmp(name, "mod") == 0) return PA_FN_MOD;
+        if (strcmp(name, "//") == 0) return PA_FN_TDIV;
+        if (strcmp(name, "div") == 0) return PA_FN_FDIV;
+        if (strcmp(name, "**") == 0) return PA_FN_POWER;
+        if (strcmp(name, "min") == 0) return PA_FN_MIN;
+        if (strcmp(name, "max") == 0) return PA_FN_MAX;
+        return PA_FN_UNKNOWN;
     }
-    if (nargs != 1u)
-        return false;
+    if (nargs != 1u) return PA_FN_UNKNOWN;
+    if (strcmp(name, "abs") == 0) return PA_FN_ABS;
+    if (strcmp(name, "truncate") == 0) return PA_FN_TRUNCATE;
+    if (strcmp(name, "ceil") == 0 || strcmp(name, "ceiling") == 0) return PA_FN_CEIL;
+    if (strcmp(name, "floor") == 0) return PA_FN_FLOOR;
+    if (strcmp(name, "round") == 0 || strcmp(name, "integer") == 0) return PA_FN_ROUND;
     static const struct {
         const char *name;
         PaFloatFunction function;
-    } float_functions[] = {
+    } functions[] = {
         {"sqrt", sqrt}, {"exp", exp}, {"log", log},
         {"sin", sin}, {"cos", cos}, {"tan", tan},
         {"asin", asin}, {"acos", acos}, {"atan", atan},
     };
-    for (size_t k = 0; k < sizeof(float_functions) / sizeof(float_functions[0]);
-         k++) {
-        if (strcmp(name, float_functions[k].name) == 0)
-            return pa_float_function(ev, float_functions[k].function,
-                                     &args[0], r);
+    for (size_t i = 0u; i < sizeof(functions) / sizeof(*functions); i++) {
+        if (strcmp(name, functions[i].name) == 0) {
+            *floating = functions[i].function;
+            return PA_FN_FLOAT;
+        }
     }
-    if (strcmp(name, "abs") == 0)
-        return pa_abs(ev, &args[0], r);
-    if (strcmp(name, "truncate") == 0)
-        return pa_round(ev, PA_TRUNCATE, &args[0], r);
-    if (strcmp(name, "ceil") == 0 || strcmp(name, "ceiling") == 0)
-        return pa_round(ev, PA_CEIL, &args[0], r);
-    if (strcmp(name, "floor") == 0)
-        return pa_round(ev, PA_FLOOR, &args[0], r);
-    if (strcmp(name, "round") == 0 || strcmp(name, "integer") == 0)
-        return pa_round(ev, PA_ROUND, &args[0], r);
-    return false;
+    return PA_FN_UNKNOWN;
 }
 
-static bool pa_known_function(const char *name, uint32_t nargs) {
-    static const char *const binary[] = {
-        "+", "-", "*", "/", "mod", "//", "div", "**", "min", "max",
-    };
-    static const char *const unary[] = {
-        "sqrt", "exp", "log", "sin", "cos", "tan", "asin", "acos", "atan",
-        "abs", "truncate", "ceil", "ceiling", "floor", "round", "integer",
-    };
-    const char *const *names = nargs == 2u ? binary : unary;
-    size_t count = nargs == 2u ? sizeof(binary) / sizeof(binary[0])
-                               : sizeof(unary) / sizeof(unary[0]);
-    if (nargs != 1u && nargs != 2u)
-        return false;
-    for (size_t k = 0; k < count; k++)
-        if (strcmp(name, names[k]) == 0)
-            return true;
+static bool pa_apply(PaEval *ev, PaFunction op, PaFloatFunction floating,
+                     PaNumber *args, PaNumber *r) {
+    PaNumber *a = &args[0], *b = &args[1];
+    switch (op) {
+    case PA_FN_ADD: return pa_ring(ev, PA_ADD, a, b, r);
+    case PA_FN_SUB: return pa_ring(ev, PA_SUB, a, b, r);
+    case PA_FN_MUL: return pa_ring(ev, PA_MUL, a, b, r);
+    case PA_FN_DIVIDE: return pa_divide(ev, a, b, r);
+    case PA_FN_MOD: return pa_integer_division(ev, PA_MOD, a, b, r, "mod");
+    case PA_FN_TDIV: return pa_integer_division(ev, PA_TDIV, a, b, r, "//");
+    case PA_FN_FDIV: return pa_integer_division(ev, PA_FDIV, a, b, r, "div");
+    case PA_FN_POWER: return pa_power(ev, a, b, r);
+    case PA_FN_MIN: return pa_min_max(ev, true, a, b, r);
+    case PA_FN_MAX: return pa_min_max(ev, false, a, b, r);
+    case PA_FN_ABS: return pa_abs(ev, a, r);
+    case PA_FN_TRUNCATE: return pa_round(ev, PA_TRUNCATE, a, r);
+    case PA_FN_CEIL: return pa_round(ev, PA_CEIL, a, r);
+    case PA_FN_FLOOR: return pa_round(ev, PA_FLOOR, a, r);
+    case PA_FN_ROUND: return pa_round(ev, PA_ROUND, a, r);
+    case PA_FN_FLOAT: return pa_float_function(ev, floating, a, r);
+    case PA_FN_UNKNOWN: return false;
+    }
     return false;
 }
 
@@ -1521,8 +1516,11 @@ bool petta_arithmetic_evaluate(Arena *arena,
                                Atom **args, uint32_t nargs,
                                CettaCallOutcome *out) {
     if (!arena || !out || !args || nargs == 0u || nargs > 2u ||
-        (!function && nargs != 1u) ||
-        (function && !pa_known_function(function, nargs)))
+        (!function && nargs != 1u))
+        return false;
+    PaFloatFunction floating = NULL;
+    PaFunction op = function ? pa_function(function, nargs, &floating) : PA_FN_UNKNOWN;
+    if (function && op == PA_FN_UNKNOWN)
         return false;
     for (uint32_t k = 0u; k < nargs; k++)
         if (!args[k])
@@ -1544,7 +1542,7 @@ bool petta_arithmetic_evaluate(Arena *arena,
         ok = pa_operand(&ev, args[k - 1u], &operands[k - 1u]);
     if (ok) {
         if (function) {
-            ok = pa_apply(&ev, function, operands, nargs, &result);
+            ok = pa_apply(&ev, op, floating, operands, &result);
         } else {
             pa_move(&result, &operands[0]);
         }

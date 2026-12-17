@@ -26,15 +26,14 @@
 ;    of the second, whose mixed spelling is (let X p q).
 (= (boundary:inspect $reader $policy)
    (let $records (tptp:read-text $reader $policy (boundary:text))
-     (let $first (car-atom $records)
-       (let $rest (cdr-atom $records)
-         (let $second (car-atom $rest)
+     (let ($first $rest) (decons-atom $records)
+       (let ($second $unused) (decons-atom $rest)
          (DataBoundaryV1 inspect
            (tptp:record-family $first)
            (tptp:record-name $first)
            (tptp:record-role $first)
            (tptp:record-formula $first)
-           (tptp:record-formula $second)))))))
+           (tptp:record-formula $second))))))
 
 ; 3. Print: the text of the records, and that it reads back to the same records.
 (= (boundary:print $reader $policy)
@@ -64,16 +63,15 @@
 (: boundary:binding (-> Atom Atom Atom %Undefined%))
 (= (boundary:binding $reader $policy $bindings)
    (let $records (tptp:read-text $reader $policy "fof(l,axiom,![X]: (p(X) & and(X,Y))).fof(r,axiom,![Z]: (p(Z) & and(Z,Y))).")
-     (let $first (car-atom $records)
-       (let $rest (cdr-atom $records)
-         (let $second (car-atom $rest)
-           (let (TPTP:RecordFormula $left) (tptp:record-formula $first)
-             (let (TPTP:RecordFormula $right) (tptp:record-formula $second)
-               (DataBoundaryV1 binding
-                 (tptp:free-variables $policy $left)
-                 (tptp:substitute $policy $bindings $left)
-                 (tptp:rename-apart $policy () $left)
-                 (if (tptp:alpha-equal $policy $left $right) alpha-equal alpha-different)))))))))
+     (let ($first $rest) (decons-atom $records)
+       (let ($second $unused) (decons-atom $rest)
+         (let (TPTP:RecordFormula $left) (tptp:record-formula $first)
+           (let (TPTP:RecordFormula $right) (tptp:record-formula $second)
+             (DataBoundaryV1 binding
+               (tptp:free-variables $policy $left)
+               (tptp:substitute $policy $bindings $left)
+               (tptp:rename-apart $policy () $left)
+               (if (tptp:alpha-equal $policy $left $right) alpha-equal alpha-different))))))))
 
 ; 7. JSON: a parsed value is data, and stringifies; each value is handed
 ;    out inside a constructor whose field is data, and the operations

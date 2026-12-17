@@ -397,6 +397,63 @@ def main() -> int:
     )
     total_cases += 22
 
+    # Projecting a sequence can deliver a callable, a repeated coordinate
+    # or a held value. The last event comes from the bound binder head,
+    # whose call must survive even when its pattern eventually fails.
+    total_runs += check_program(args.cetta, "projection_spine", """
+!(bind! &events (new-space))
+(= (emit $x) (let $_ (add-atom &events (event $x)) (sent $x)))
+(= (twice $x) (gave-left $x))
+(= (twice $x) (gave-right $x))
+(= (split $s) (if (== $s ()) skip
+   (let (($a $b) $tail) ((car-atom $s) (cdr-atom $s))
+      (result $a $b $tail))))
+(= (share $s) (if (== $s ()) skip
+   (let (($a $a) $tail) ((car-atom $s) (cdr-atom $s))
+      (result $a $tail))))
+(= (apply-split $s) (if (== $s ()) skip ((car-atom $s) (cdr-atom $s))))
+(= (reverse-split $s) (if (== $s ()) skip ((cdr-atom $s) (car-atom $s) (cdr-atom $s))))
+(= (mixed $s $t) (if (== $s ()) skip ((car-atom $s) (cdr-atom $t))))
+(= (bound $h $s) (if (== $s ()) skip
+   (let ($h $x) ((car-atom $s) (cdr-atom $s)) $x)))
+!(split ((a b) c d))
+!(split ((a $v) $v d))
+!(share ((a b) c))
+!(share ((a a) c))
+!(share ((a $z) $z))
+!(split (superpose (((a b) c) ((a b) c) ((e f) g))))
+!(apply-split (quote (twice a b)))
+!(apply-split (quote (emit k)))
+!(reverse-split ((a $k) $k b))
+!(mixed ((a b) c) (other d e))
+!(bound emit ((a b) c d))
+!(collapse (match &events (event $w) $w))
+""", [0, 1], [
+        "(result a b (c d))", "(result a $A0 ($A0 d))", "(result a (c))",
+        "(result a (a))", "(result a b (c))", "(result a b (c))", "(result e f (g))",
+        "(gave-left (a b))", "(gave-right (a b))", "(sent (k))",
+        "(($A0 b) (a $A0) ($A0 b))", "((a b) (d e))", "((k) $A0)",
+    ])
+    total_cases += 13
+
+    # Open values keep the activation reader in play. The two projections
+    # read different variables. In the last call the earlier let has put a
+    # function in the binder's head position, so the failing match must
+    # still execute that function once.
+    total_runs += check_program(args.cetta, "projection_refusals", """
+!(bind! &events (new-space))
+(= (emit $x) (let $_ (add-atom &events (event $x)) (sent $x)))
+(= (mixed $s $t) (if (== $s ()) skip ((car-atom $s) (cdr-atom $t))))
+(= (bind-head $s $f) (if (== $s ()) skip
+   (let $h (car-atom $f)
+     (let (($h $x) $q) ((car-atom $s) (cdr-atom $s)) $x))))
+!(mixed ((a b) $u c) (other $u e))
+!(mixed ((a $u) b c) (other d e))
+!(bind-head ((a $u) c d) (quote (emit)))
+!(collapse (match &events (event $w) $w))
+""", [0, 1], ["((a b) ($A0 e))", "((a $A0) (d e))", "($A0)"])
+    total_cases += 3
+
     for b in range(args.batches):
         with_effects = (b % 2 == 1)
         src = build_batch_program(rng, b, args.cases_per_batch, with_effects)
@@ -407,7 +464,7 @@ def main() -> int:
 
     print(
         f"PASS: structural-reader randomized differential "
-        f"(seed={args.seed}, {total_cases} cases across {args.batches + 2} programs, "
+        f"(seed={args.seed}, {total_cases} cases across {args.batches + 4} programs, "
         f"{total_runs} route executions across reader-ref/default/default+stress, tier=0/1)"
     )
     return 0

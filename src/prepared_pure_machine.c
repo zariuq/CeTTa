@@ -54,6 +54,8 @@ typedef enum {
 #define PREPARED_PURE_OBSERVE_PATTERN_TEST UINT32_C(0x80000000)
 #define PREPARED_PURE_OBSERVE_INERT_VALUE UINT32_C(0x20000000)
 #define PREPARED_PURE_OBSERVE_NOT_SPACE UINT32_C(0x10000000)
+/* HE observes the held operand's kind, including its List distinction. */
+#define PREPARED_PURE_OBSERVE_HE_METATYPE UINT32_C(0x08000000)
 /* An observation of whether a value is an expression atom, HE's
  * Expression meta-type. */
 #define PREPARED_PURE_OBSERVE_ATOM_EXPRESSION UINT32_C(0x40000000)
@@ -986,6 +988,8 @@ struct CettaPreparedPureProgram {
     /* HE: the program applies a typed operation (prepared_pure_add_node),
      * whose operands' declared types its runs check. */
     bool he_typed_operations;
+    /* Demand for projection evidence on closed HE arguments. */
+    bool projects_inputs;
 
     Arena gc_survivor;
     bool gc_survivor_ready;
@@ -2611,6 +2615,15 @@ static bool prepared_pure_integer_head(
         kind == CETTA_GSLT_REGISTER_RESULT_EXACT_INTEGER;
 }
 
+bool cetta_prepared_pure_he_structural_enabled(void) {
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *ref = getenv("CETTA_HE_STRUCTURAL_REFERENCE");
+        enabled = !ref || !*ref || strcmp(ref, "0") == 0;
+    }
+    return enabled;
+}
+
 bool cetta_prepared_pure_intrinsic_scope_supported(SymbolId head, CettaExprLen arity) {
     uint32_t dialect = 0u;
     if (eval_current_language_id) {
@@ -3049,6 +3062,9 @@ static bool prepared_pure_add_node(
     if (program->node_sources)
         program->node_sources[program->node_len] = program->compiling_source;
     program->nodes[program->node_len++] = node;
+    program->projects_inputs |= node.kind == PREPARED_PURE_INTRINSIC &&
+        node.intrinsic_instruction ==
+            CETTA_GSLT_PREPARED_PURE_INTRINSIC_DECONSTRUCT_NONEMPTY_EXPRESSION;
     program->has_native_calls |= node.kind == PREPARED_PURE_INTRINSIC &&
         node.intrinsic_instruction ==
             CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH;
@@ -3303,6 +3319,36 @@ static bool prepared_pure_type_mentions_undefined(const Atom *type,
     return false;
 }
 
+/* Read the arrow as syntax. Asking for an instance just to reject an
+ * open formal would already consume fresh variable identities. No result
+ * of this check, including a failed lookup, is a computed answer. */
+static bool prepared_pure_he_scalar_signature(
+    Space *space, SymbolId head, CettaExprLen arity, uint8_t *classes) {
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *ref = getenv("CETTA_HE_SCALAR_REFERENCE");
+        enabled = !ref || !*ref || strcmp(ref, "0") == 0;
+    }
+    if (!enabled || arity > 64u || space_declares_subtypes(space) ||
+        symbol_id_is_builtin(head) || is_grounded_op(head))
+        return false;
+    const Atom *type = space_single_symbol_declaration(space, head);
+    if (!type || type->kind != ATOM_EXPR || type->expr.len != arity + 2u ||
+        !atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow))
+        return false;
+    for (CettaExprLen i = 0u; i <= arity; i++)
+        if (!prepared_pure_type_value_class(type->expr.elems[i + 1u], &classes[i]) ||
+            classes[i] == PREPARED_PURE_VALUE_UNDEFINED)
+            return false;
+    return true;
+}
+
+bool cetta_prepared_pure_he_predicate(Space *space, SymbolId head, CettaExprLen arity) {
+    uint8_t classes[66];
+    return prepared_pure_he_scalar_signature(space, head, arity, classes) &&
+        classes[arity] == PREPARED_PURE_VALUE_BOOL;
+}
+
 static bool prepared_pure_value_signature_formals(
     Space *space, SymbolId head, CettaExprLen arity, uint8_t *classes,
     Atom **formals, Arena *keep) {
@@ -3315,10 +3361,16 @@ static bool prepared_pure_value_signature_formals(
          !eval_current_petta_typed_line || eval_current_petta_typed_line() ||
          !prepared_pure_petta_intrinsic_type_guard(space)))
         return false;
-    /* he-dtt checks a typed call before its arguments run, by types which
-     * convert and depend on values: such a head is HE's to call. */
-    if (language == CETTA_LANGUAGE_HE && space_he_dtt_active())
-        return false;
+    /* The only DTT signature admitted here has no dependent positions
+     * and no type variables. Its argument policy also requires ready
+     * operands at every call site, before any argument can run. */
+    if (language == CETTA_LANGUAGE_HE && space_he_dtt_active()) {
+        if (!prepared_pure_he_scalar_signature(space, head, arity, classes))
+            return false;
+        if (formals)
+            memset(formals, 0, (arity + 1u) * sizeof(*formals));
+        return true;
+    }
     Atom *head_atom = atom_symbol_canonical(head);
     if (!head_atom)
         return false;
@@ -3480,13 +3532,21 @@ static bool prepared_pure_value_signature(
                                                  NULL, NULL);
 }
 
-bool cetta_prepared_pure_call_policy_supported(
-    Space *space, SymbolId head, CettaExprLen arity) {
+static bool prepared_pure_call_policy(
+    Space *space, SymbolId head, CettaExprLen arity, bool checks_operands) {
     uint8_t classes[66];
     CettaLanguageId language = eval_current_language_id
         ? eval_current_language_id() : CETTA_LANGUAGE_PETTA;
-    return cetta_call_untyped(space, language, head, arity) ||
-        prepared_pure_value_signature(space, head, arity, classes);
+    if (cetta_call_untyped(space, language, head, arity))
+        return true;
+    if (!checks_operands && language == CETTA_LANGUAGE_HE && space_he_dtt_active())
+        return false;
+    return prepared_pure_value_signature(space, head, arity, classes);
+}
+
+bool cetta_prepared_pure_call_policy_supported(
+    Space *space, SymbolId head, CettaExprLen arity) {
+    return prepared_pure_call_policy(space, head, arity, false);
 }
 
 bool cetta_prepared_pure_parameter_range(Space *space, SymbolId head,
@@ -3538,6 +3598,9 @@ static bool prepared_pure_head_call_policy(
         ? eval_current_language_id() : CETTA_LANGUAGE_PETTA;
     if (cetta_call_untyped(program->space, language, head->head, arity))
         return true;
+    bool scoped = language == CETTA_LANGUAGE_HE && space_he_dtt_active();
+    if (scoped && !program->closed_program)
+        return false;
     uint8_t classes[66];
     Atom *formals[66];
     Arena *keep = prepared_pure_syntax_arena(program);
@@ -3555,6 +3618,8 @@ static bool prepared_pure_head_call_policy(
             program->value_class_len + arity))
         return false;
     head = &program->heads[head_index];
+    if (scoped)
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HE_DTT_SCALAR_HEAD);
     head->typed = true;
     head->typed_arity = arity;
     head->first_value_class = (uint32_t)program->value_class_len;
@@ -4624,12 +4689,18 @@ static uint8_t prepared_pure_undefined_type_operands(
     uint8_t operands = 0u;
     for (uint32_t i = 0u; i < arity; i++) {
         const PreparedPureNode *child = &program->nodes[children[i]];
-        /* In HE the empty list is always %Undefined%. Its peer can
-         * neither make the equality fail nor require type inference. */
-        if (child->kind == PREPARED_PURE_LITERAL &&
-            (eval_symbol_type_undefined(program->space, child->atom) ||
-             (child->atom && child->atom->kind == ATOM_EXPR && !child->atom->expr.len &&
-              eval_current_language_id && eval_current_language_id() == CETTA_LANGUAGE_HE)))
+        /* StructuralRead.unit_peer. A zero-field construction with the
+         * ordinary expression constructor produces HE's unit, just as a
+         * literal does. Its shared formal leaves the peer unconstrained. */
+        bool unit = (child->kind == PREPARED_PURE_LITERAL && child->atom &&
+                     child->atom->kind == ATOM_EXPR && !child->atom->expr.len) ||
+                    (child->kind == PREPARED_PURE_BUILD && !child->child_count &&
+                     !child->auxiliary && program->construct_value == atom_expr &&
+                     cetta_prepared_pure_he_structural_enabled());
+        if ((unit && eval_current_language_id &&
+             eval_current_language_id() == CETTA_LANGUAGE_HE) ||
+            (child->kind == PREPARED_PURE_LITERAL &&
+             eval_symbol_type_undefined(program->space, child->atom)))
             operands |= (uint8_t)(1u << i);
     }
     return operands;
@@ -7114,6 +7185,40 @@ static bool prepared_pure_compile_eval_with_role_in_source(
     bool he_instructions = program->call_mode == CETTA_GSLT_PURE_CALL_EAGER &&
         eval_current_language_id &&
         eval_current_language_id() == CETTA_LANGUAGE_HE;
+    /* StructuralRead.observe_subst. A fixed outer constructor survives
+     * substitution. In particular its children must never run here.
+     * A variable instead observes its current activation slot. */
+    if (he_instructions && head == g_builtin_syms.get_metatype && arity == 1u &&
+        cetta_prepared_pure_he_structural_enabled()) {
+        HeMacroArgument modes[HE_MACRO_MAX_ARITY];
+        bool raw = false;
+        prepared_pure_note_read_head(program, head);
+        if (!he_macro_signature(program->space, source, modes, &raw) ||
+            modes[0] != HE_MACRO_ARGUMENT_WRITTEN || !raw ||
+            space_equations_may_match_known_head(program->space, head))
+            return prepared_pure_reject(program, "metatype is not a held observation", source);
+        Atom *operand = source->expr.elems[1];
+        if (operand->kind != ATOM_VAR) {
+            if (atom_has_registry_refs(operand))
+                return false;
+            Arena *syntax = prepared_pure_syntax_arena(program);
+            Atom *value = syntax ? get_meta_type(syntax, operand) : NULL;
+            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HE_METATYPE_CONSTANT);
+            return value && prepared_pure_add_node(program,
+                (PreparedPureNode){.kind = PREPARED_PURE_LITERAL, .atom = value},
+                NULL, 0u, node_out);
+        }
+        uint32_t child = 0u;
+        if (!prepared_pure_compile_template(program, context, operand,
+                prepared_pure_source_child(program, source_view, 1u),
+                depth + 1u, false, &child))
+            return false;
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HE_METATYPE_SLOT);
+        return prepared_pure_add_node(program,
+            (PreparedPureNode){.kind = PREPARED_PURE_OBSERVE,
+                .auxiliary = PREPARED_PURE_OBSERVE_HE_METATYPE},
+            &child, 1u, node_out);
+    }
     /* An HE function evaluated runs its body, and what it returns is
      * evaluated. */
     if (he_instructions && !prepared_pure_wants_answers(program) &&
@@ -7570,7 +7675,25 @@ static bool prepared_pure_compile_eval_with_role_in_source(
         if (program->heads[head_index].typed) {
             const uint8_t *classes = &program->value_classes[
                 program->heads[head_index].first_value_class];
+            bool scoped = language == CETTA_LANGUAGE_HE && space_he_dtt_active();
             for (CettaExprLen i = 0u; i < arity; i++) {
+                /* ScalarCallAdmission.ready. Reading a field already in a
+                 * slot or a literal cannot run an earlier operand ahead of
+                 * a later type failure. The call checks slot values at
+                 * entry. A computed child needs the original selection. */
+                if (scoped) {
+                    const PreparedPureNode *arg = &program->nodes[children[i]];
+                    const Atom *written = source->expr.elems[i + 1u];
+                    bool ready = (arg->kind == PREPARED_PURE_SLOT && written->kind == ATOM_VAR) ||
+                        (arg->kind == PREPARED_PURE_LITERAL &&
+                         prepared_pure_value_class(written) == classes[i]);
+                    if (!ready) {
+                        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HE_DTT_SCALAR_OPERAND_REFUSED);
+                        free(children);
+                        return prepared_pure_reject(program,
+                            "typed call needs its written argument", source);
+                    }
+                }
                 uint8_t known = prepared_pure_node_value_class(
                     program, children[i], NULL, 0u, 0u);
                 if (classes[i] != PREPARED_PURE_VALUE_UNDEFINED &&
@@ -10645,6 +10768,11 @@ static bool prepared_pure_operands_share_type(
     return compatible;
 }
 
+/* Registry tokens require the evaluator's current interpretation. */
+static Atom *prepared_pure_he_metatype(Arena *arena, Atom *operand) {
+    return operand && !atom_has_registry_refs(operand) ? get_meta_type(arena, operand) : NULL;
+}
+
 /* Equality observes the list value a private carrier spells, including cells
  * nested in a record. Quotes and closures keep their existing opaque policy.
  * Scalar realizations leave these operands to the boxed observation below. */
@@ -12223,6 +12351,7 @@ static bool prepared_pure_open_value_program(
                  (!node->atom || atom_has_vars(node->atom))) ||
                 (node->auxiliary != CETTA_PREPARED_PURE_OBSERVE_IS_VARIABLE &&
                  node->auxiliary != CETTA_PREPARED_PURE_OBSERVE_IS_EXPRESSION &&
+                 node->auxiliary != PREPARED_PURE_OBSERVE_HE_METATYPE &&
                  node->auxiliary != PREPARED_PURE_OBSERVE_ATOM_EXPRESSION))
                 return false;
             break;
@@ -12564,8 +12693,7 @@ static bool prepared_pure_compile_closed_entry_call(
            prepared_pure_owned_source(program, head, arity))) || !defined)
         return true;
 
-    if (!cetta_prepared_pure_call_policy_supported(
-            program->space, head, arity))
+    if (!prepared_pure_call_policy(program->space, head, arity, true))
         return true;
     *admitted = true;
     uint32_t head_index = 0u;
@@ -16430,19 +16558,27 @@ static void prepared_pure_compile_failure_report(
         report->status = CETTA_PREPARED_PURE_COMPILE_RESOURCE_REFUSED;
         return;
     }
+    uint8_t current = answers ? CETTA_PREPARED_PURE_REFUSE_ANSWERS
+                              : CETTA_PREPARED_PURE_REFUSE_SCALAR;
     if (program && generic_entry && entry_values && mode == CETTA_GSLT_PURE_CALL_EAGER) {
         if (program->compile_shared_view_refused) {
-            report->refusals = answers ? CETTA_PREPARED_PURE_REFUSE_ANSWERS
-                                      : CETTA_PREPARED_PURE_REFUSE_SCALAR;
+            report->refusals = current;
             if (!program->compile_result_demand_observed)
                 report->refusals |= CETTA_PREPARED_PURE_REFUSE_SCALAR |
                                     CETTA_PREPARED_PURE_REFUSE_ANSWERS;
         }
+        /* The two operations were found in the generic body, wholly
+         * independent of the entry values. Only the current demand is
+         * refuted. Keep the error-before-empty rule on the ordinary
+         * route and replan when its program authority changes. */
+        if (program->he_typed_operation_computes && program->he_holds_zero) {
+            const char *recheck = getenv("CETTA_HE_RECHECK_CONFLICTS");
+            if (!recheck || !*recheck || strcmp(recheck, "0") == 0)
+                report->refusals |= current;
+        }
         if (program->compile_answer_gate_refused)
             report->refusals |= CETTA_PREPARED_PURE_REFUSE_ANSWERS;
     }
-    uint8_t current = answers ? CETTA_PREPARED_PURE_REFUSE_ANSWERS
-                              : CETTA_PREPARED_PURE_REFUSE_SCALAR;
     if ((report->refusals & current) != 0u)
         report->status = CETTA_PREPARED_PURE_COMPILE_STABLE_REFUSED;
 }
@@ -16559,9 +16695,7 @@ prepared_pure_program_compile_closed_mode(
         HeMacroArgument macro_arguments[HE_MACRO_MAX_ARITY];
         if (!generated_expression && root_head &&
             root_head->kind == ATOM_SYMBOL &&
-            !cetta_prepared_pure_call_policy_supported(
-                space, root_head->sym_id,
-                root_arity) &&
+            !prepared_pure_call_policy(space, root_head->sym_id, root_arity, true) &&
             !he_macro_signature(space, expression, macro_arguments, NULL))
             return NULL;
     }
@@ -16807,8 +16941,9 @@ bool cetta_prepared_pure_program_refresh(
         program->source_theory.token.instance_id != space_instance_id(space))
         return false;
     if (program->read_depends_on_all_decls &&
-        space_declaration_revision(space) !=
-            program->source_theory.token.declaration_revision)
+        (space_declaration_revision(space) !=
+            program->source_theory.token.declaration_revision ||
+         space_module_dependency_epoch(space) != program->source_module_dep_epoch))
         return false;
 
     uint64_t clock = space_global_program_epoch();
@@ -18496,6 +18631,10 @@ bool cetta_prepared_pure_program_has_repeated_entry_calls(
         }
     }
     return false;
+}
+
+bool cetta_prepared_pure_program_projects_inputs(const CettaPreparedPureProgram *program) {
+    return program && program->projects_inputs && cetta_prepared_pure_he_structural_enabled();
 }
 
 bool cetta_prepared_pure_program_has_native_calls(
@@ -20514,13 +20653,12 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                 value = prepared_pure_boolean_atom(
                     program,
                     arena, tested == PREPARED_PURE_MATCH_MATCHED);
-            } else if (node->auxiliary ==
-                       PREPARED_PURE_OBSERVE_ATOM_EXPRESSION) {
+            } else if (node->auxiliary == PREPARED_PURE_OBSERVE_ATOM_EXPRESSION) {
                 value = count == 1u && values[0]
-                    ? prepared_pure_boolean_atom(
-                          program,
-                          arena, values[0]->kind == ATOM_EXPR)
+                    ? prepared_pure_boolean_atom(program, arena, values[0]->kind == ATOM_EXPR)
                     : NULL;
+            } else if (node->auxiliary == PREPARED_PURE_OBSERVE_HE_METATYPE) {
+                value = count == 1u ? prepared_pure_he_metatype(arena, values[0]) : NULL;
             } else {
                 if ((node->auxiliary !=
                          CETTA_PREPARED_PURE_OBSERVE_IS_EXPRESSION &&
@@ -23017,16 +23155,17 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_internal_run(
             return prepared_pure_runtime_decline(
                 program, "the program answers nothing here", node);
         if (node->kind == PREPARED_PURE_OBSERVE &&
-            node->auxiliary == PREPARED_PURE_OBSERVE_ATOM_EXPRESSION) {
+            (node->auxiliary == PREPARED_PURE_OBSERVE_ATOM_EXPRESSION ||
+             node->auxiliary == PREPARED_PURE_OBSERVE_HE_METATYPE)) {
             if (node->child_count != 1u ||
                 program->value_len != (size_t)frame->value_base + 1u)
                 return prepared_pure_runtime_decline(
                     program, "invalid expression observation", node);
             Atom *operand = program->values[frame->value_base];
-            Atom *result = operand
-                ? prepared_pure_boolean_atom(
-                      program, arena, operand->kind == ATOM_EXPR)
-                : NULL;
+            Atom *result = node->auxiliary == PREPARED_PURE_OBSERVE_HE_METATYPE
+                ? prepared_pure_he_metatype(arena, operand)
+                : operand ? prepared_pure_boolean_atom(program, arena, operand->kind == ATOM_EXPR)
+                          : NULL;
             program->value_len = frame->value_base;
             if (!result || !prepared_pure_push_value(program, result))
                 return prepared_pure_runtime_decline(

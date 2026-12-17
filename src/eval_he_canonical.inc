@@ -1680,6 +1680,19 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
             Atom *branch = branches->expr.elems[i];
             if (branch->kind != ATOM_EXPR || branch->expr.len != 2u)
                 continue;
+            /* Two literal truth values can neither introduce a binding
+             * nor affect a later trial. Keep the original continuation,
+             * including its return demand and the caller's environment. */
+            Atom *pattern = branch->expr.elems[0];
+            if (pattern->kind == ATOM_GROUNDED && pattern->ground.gkind == GV_BOOL &&
+                value->kind == ATOM_GROUNDED && value->ground.gkind == GV_BOOL &&
+                he_environment_vacant(&source->env)) {
+                if (!atom_eq(pattern, value))
+                    continue;
+                he_canonical_control_body(frame, branch->expr.elems[1], &source->env,
+                    single, he_canonical_undefined_range_demand(frame));
+                return;
+            }
             /* Each branch is tried under the scrutinee's bindings, which
              * constrain its pattern as well as its body; a failed attempt
              * leaves the next one's start as it was. */

@@ -1232,10 +1232,16 @@ COMPILED_LANGUAGES_OBJ_SUFFIX = $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtim
 COMPILED_LANGUAGES_DEFAULT_H = runtime/generated/compiled_languages.h
 COMPILED_STAGE_OPS_DEFAULT_INC = runtime/generated/compiled_stage_ops.inc
 COMPILED_LANGUAGES_DEFAULT_KEYS_FILE = runtime/generated/compiled_languages.keys
+# Recursive builds can publish the same registry concurrently. Give each
+# writer its own file and leave an unchanged destination untouched.
+define publish_compiled_language_keys
+@set -eu; mkdir -p "$(@D)"; \
+tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+printf '%s\n' '$(strip $(1))' > "$$tmp"; \
+sh tools/generated_artifact.sh publish "$$tmp" "$@"
+endef
 $(COMPILED_LANGUAGES_DEFAULT_KEYS_FILE): FORCE
-	@mkdir -p $(dir $@)
-	@printf '%s\n' '$(strip $(COMPILED_LANGUAGE_DEFAULT_SPECS))' > $@.new
-	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+	$(call publish_compiled_language_keys,$(COMPILED_LANGUAGE_DEFAULT_SPECS))
 $(COMPILED_LANGUAGES_DEFAULT_H) $(COMPILED_STAGE_OPS_DEFAULT_INC) &: tools/compiled_languages.sh \
 		$(COMPILED_LANGUAGES_DEFAULT_KEYS_FILE)
 	@mkdir -p $(dir $(COMPILED_LANGUAGES_DEFAULT_H))
@@ -1252,9 +1258,7 @@ COMPILED_LANGUAGES_H = runtime/generated/compiled_languages$(COMPILED_LANGUAGES_
 COMPILED_STAGE_OPS_INC = runtime/generated/compiled_stage_ops$(COMPILED_LANGUAGES_TAG).inc
 COMPILED_LANGUAGES_KEYS_FILE = runtime/generated/compiled_languages$(COMPILED_LANGUAGES_TAG).keys
 $(COMPILED_LANGUAGES_KEYS_FILE): FORCE
-	@mkdir -p $(dir $@)
-	@printf '%s\n' '$(strip $(COMPILED_LANGUAGE_KEYS))' > $@.new
-	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+	$(call publish_compiled_language_keys,$(COMPILED_LANGUAGE_KEYS))
 $(COMPILED_LANGUAGES_H) $(COMPILED_STAGE_OPS_INC) &: tools/compiled_languages.sh $(COMPILED_LANGUAGES_KEYS_FILE) \
 		$(COMPILED_LANGUAGE_DEPS)
 	@mkdir -p $(dir $(COMPILED_LANGUAGES_H))
@@ -6996,6 +7000,11 @@ test-space-term-universe-membership: $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN)
 test-scoped-equational-alias-v1: $(BIN) tests/support/test_scoped_equational_alias_v1.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/test_scoped_equational_alias_v1.py ./$(BIN)
 
+.PHONY: test-count-preflight
+test-count-preflight: $(BIN) tests/support/check_count_preflight.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_count_preflight.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+test-he-shared-execution test-space-theory-head-region-v1 test-equation-admission: test-count-preflight
 test-space-theory-head-region-v1: $(BIN) tests/support/test_space_theory_head_region_v1.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/test_space_theory_head_region_v1.py ./$(BIN)
 
@@ -31172,7 +31181,13 @@ $(NATIVE_QUERY_PROJECTION_TEST_BIN): tests/test_native_query_projection.c $(FALL
 test-native-query-projection: $(NATIVE_QUERY_PROJECTION_TEST_BIN)
 	@$(call cetta_exec,./$(NATIVE_QUERY_PROJECTION_TEST_BIN))
 
-test-native-query: test-native-query-projection
+.PHONY: test-contextual-keys
+test-contextual-keys: $(BIN) tests/support/check_contextual_keys.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_contextual_keys.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+	@CETTA_SPACE_DENSE=eager $(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_contextual_keys.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+test-native-query-stats: test-contextual-keys
+test-native-query: test-native-query-projection test-contextual-keys
 test-petta-semantics: test-native-query
 # A match collected whole answers the same bag on the native query path as
 # on the ordinary one, and leaves the same spaces behind, over generated
@@ -37217,7 +37232,7 @@ test-he-type-policy: $(BIN) test-he-source-demand-discriminator \
 		tests/he/library_declarations_v1.metta tests/he/library_declarations_v1.expected \
 		tests/he/profile_symbol_data.metta tests/he/profile_symbol_data.expected \
 		$(wildcard tests/he/module_import_v1/*.metta) \
-		tests/he/module_import_v1/main.expected \
+		tests/he/module_import_v1/main.expected tests/he/module_import_v1/scalar_client.expected \
 		tests/he/module_import_v1/rollback.expected \
 		tests/he/module_import_v1/import_destination.expected
 	@set -eu -o pipefail; \
@@ -37239,7 +37254,7 @@ test-he-type-policy: $(BIN) test-he-source-demand-discriminator \
 	errors=$$(mktemp "$(BOOTSTRAP_TMPDIR)/test-he-result-boundary-errors.XXXXXX"); \
 	trap 'rm -f "$$actual" "$$errors"' EXIT; \
 	for fixture in result_boundary_v1 minimal_member_handoff_v1 library_module_v1 \
-			module_import_v1/main module_import_v1/rollback \
+			module_import_v1/main module_import_v1/rollback module_import_v1/scalar_client \
 			module_import_v1/import_destination; do \
 	for profile in "" "--profile extended" "--profile he-compat"; do \
 		for reference in 0 1; do \
@@ -37789,6 +37804,37 @@ test-prepared-pure-answer-producer: $(PREPARED_PURE_ANSWER_TEST_BIN)
 	@$(call cetta_exec,./$(PREPARED_PURE_ANSWER_TEST_BIN))
 
 .PHONY: test-owned-resumable-consumers
+.PHONY: test-petta-match-retirement
+test-petta-search-machine: test-petta-match-retirement
+test-petta-match-retirement: $(BIN) tests/support/check_petta_match_retirement.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_petta_match_retirement.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+.PHONY: test-petta-result-templates
+test-petta-search-machine: test-petta-result-templates
+test-petta-result-templates: $(BIN) tests/support/check_petta_result_templates.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_petta_result_templates.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+.PHONY: test-equation-admission
+test-he-shared-execution test-petta-search-machine: test-equation-admission
+test-equation-admission: $(BIN) benchmarks/inference_cost_axes/check_equation_admission.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 benchmarks/inference_cost_axes/check_equation_admission.py ./$(BIN) --summary $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+.PHONY: test-call-specialization test-closure-benchmarks
+test-he-shared-execution test-petta-search-machine: test-call-specialization
+test-call-specialization: $(BIN) tests/support/check_call_specialization.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_call_specialization.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+test-all: test-closure-benchmarks
+test-closure-benchmarks: $(BIN)
+	@python3 tests/support/check_delta_projection.py ./$(BIN)
+	@python3 benchmarks/datalog/closure.py --scale published
+	@set -e; for lang in he he-dtt petta; do \
+		python3 benchmarks/datalog/edge_delta.py --scan --cetta ./$(BIN) --lang $$lang --trials 1; \
+	done
+	@set -e; for lang in he petta; do for route in equations transform; do \
+		python3 benchmarks/datalog/closure.py --cetta ./$(BIN) --lang $$lang --route $$route; \
+	done; done
+
 .PHONY: test-shared-contextual-queries
 test-he-shared-execution test-petta-search-machine: test-shared-contextual-queries
 test-shared-contextual-queries: $(BIN) tests/support/check_shared_contextual_queries.py
@@ -48754,6 +48800,20 @@ test-tptp-official-reader-expression-inspection-v1:
 # includes and runs the binding operations under equations for p, word, and,
 # let, fof and JsonNumberV1, under the mixed and tagged policies, in the HE
 # and PeTTa lanes; the values are the same in both lanes.
+.PHONY: test-tptp-record-interpretation-v1
+test-tptp-data-boundary-v1-body: test-tptp-record-interpretation-v1
+test-tptp-record-interpretation-v1: $(BIN) $(TPTP_OFFICIAL_READER_V1) $(LIB_TPTP_V1) \
+		$(PETTA_LIB_TPTP_V1) tests/langdef/tptp/record_interpretation_v1.metta \
+		tests/langdef/tptp/record_interpretation_v1.expected
+	@set -eu; \
+	for lane in "he" "he --profile he-dtt" "petta" "he --profile extended" "petta --profile extended"; do \
+		result=$$($(CETTA_BIN_INVOKE) --quiet --lang $$lane tests/langdef/tptp/record_interpretation_v1.metta); \
+		got=$$(printf '%s\n' "$$result" | sed -e '/^true$$/d' -e '/^\[()\]$$/d' -e 's/^\[//' -e 's/\]$$//'); \
+		test "$$got" = "$$(cat tests/langdef/tptp/record_interpretation_v1.expected)" || \
+			{ echo "record interpretation differs in the $$lane lane" >&2; exit 1; }; \
+	done; \
+	echo '(TptpRecordInterpretationV1Summary 5)'
+
 .PHONY: test-tptp-data-boundary-v1-body
 test-tptp-data-boundary-v1-body: $(BIN) $(TPTP_OFFICIAL_READER_V1) \
 		lib/lib_tptp.metta lib/json.metta \
@@ -52473,8 +52533,11 @@ test-transform-he test-petta-transform: test-transform-commit
 # firing's footprint, so an equation's head is reduced there, and PeTTa
 # evaluates the control forms an equation holds where the atom is passed to
 # the host).
-.PHONY: test-part-module
-test-part-module: $(BIN) lib/part.metta lib/petta/part.metta \
+.PHONY: test-part-module test-part-scope
+test-part-scope: $(BIN) lib/part.metta lib/petta/part.metta tests/support/check_part_scope.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_part_scope.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+test-part-module: test-part-scope $(BIN) lib/part.metta lib/petta/part.metta \
 		tests/he/part_module.metta tests/he/part_module.expected \
 		tests/petta/part_module.metta tests/petta/part_module.expected \
 		tests/he/part_module_self.metta tests/he/part_module_self.expected \
