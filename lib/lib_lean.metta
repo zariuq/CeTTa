@@ -46,6 +46,9 @@
 (= (lean:environment $path $backend)
    (function (chain (eval (__cetta_lib_lean_environment $path $backend)) $result (return $result))))
 
+; The optional second argument can also be a sealed theory from a named
+; engine. The file is then checked over that theory in a temporary scope.
+; Use lean:load-file to retain the admitted declarations.
 (: lean:check-file (-> %Undefined% Atom))
 (: __cetta_lib_lean_check-file (-> Atom Atom Atom))
 (= (lean:check-file $path)

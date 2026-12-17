@@ -768,9 +768,13 @@ static Atom *statement(Call *c, uint32_t index) {
 
 /* ---- operations ---------------------------------------------------------- */
 
-static unsigned char *read_file(Call *c, const char *path, size_t *len) {
+static bool source_open(Call *c, const char *path, bool replay, Mm0Source *source) {
     FILE *f = !strcmp(path, "-") ? stdin : fopen(path, "rb");
-    if (!f) { fail(c, MM0_MALFORMED, "cannot open file"); return NULL; }
+    if (!f) { fail(c, MM0_MALFORMED, "cannot open file"); return false; }
+    if (!replay) {
+        *source = (Mm0Source){.stream=f};
+        return true;
+    }
     size_t cap = 1 << 16, n = 0;
     unsigned char *buf = malloc(cap);
     while (buf) {
@@ -784,11 +788,20 @@ static unsigned char *read_file(Call *c, const char *path, size_t *len) {
         n += got;
         if (!got) break;
     }
-    bool bad = !buf || ferror(f);
+    bool bad = ferror(f);
     if (f != stdin) fclose(f);
-    if (bad) { free(buf); fail(c, buf ? MM0_MALFORMED : MM0_NOMEM, "cannot read file"); return NULL; }
-    *len = n;
-    return buf;
+    if (!buf || bad) {
+        fail(c, buf ? MM0_FAULT : MM0_NOMEM, "cannot read file");
+        free(buf);
+        return false;
+    }
+    *source = (Mm0Source){.bytes=buf, .size=n};
+    return true;
+}
+
+static void source_close(Mm0Source source) {
+    if (source.stream && source.stream != stdin) fclose(source.stream);
+    free((void *)source.bytes);
 }
 
 static bool same_name(const char *x, const char *y) {
@@ -876,20 +889,26 @@ static bool resource_status(Mm0Status status) {
 }
 
 static void verify(const CettaProofProgram *program, Mm0Theory *theory,
-                   const uint8_t *proof, size_t n, const char *spec, size_t m,
-                   const Mm0Options *options, Mm0Error *error) {
-    if (program->engine == CETTA_ENGINE_AUTO)
-        mm0_load_mmb(theory, proof, n, spec, m, options, error);
-    else mm0_load_mmb_with(program->terms ? program : NULL, theory, proof, n, spec, m, options, error);
+                   Mm0Source proof, Mm0Source spec, const Mm0Options *options,
+                   Mm0TheoryStats *counts, Mm0Error *error) {
+    if (program->engine == CETTA_ENGINE_AUTO) {
+        if (mm0_load_mmb(theory, proof.bytes, proof.size, (const char *)spec.bytes, spec.size,
+                         options, error) == MM0_OK && counts)
+            *counts = (Mm0TheoryStats){.sorts=proof.bytes[5], .terms=mm0_le32(proof.bytes+8),
+                                       .theorems=mm0_le32(proof.bytes+12)};
+    } else {
+        Mm0Verification plan = {.program=program->terms ? program : NULL, .counts=counts};
+        mm0_load_mmb_with(plan, theory, proof, spec, options, error);
+    }
 }
 
 static bool check_documents(CettaProofEngines engines, Mm0Theory *theory,
-                            const uint8_t *proof, size_t n, const char *spec, size_t m,
-                            const Mm0Options *options, Mm0Error *error) {
+                            Mm0Source proof, Mm0Source spec,
+                            const Mm0Options *options, Mm0TheoryStats *counts, Mm0Error *error) {
     CettaProofPrograms programs;
     if (!cetta_proof_programs_open(&programs, CETTA_CHECK_KERNEL_MM0, engines, &mm0_instructions))
         return false;
-    verify(&programs.primary, theory, proof, n, spec, m, options, error);
+    verify(&programs.primary, theory, proof, spec, options, counts, error);
     if (!engines.compare) {
         cetta_proof_programs_close(&programs);
         return true;
@@ -899,7 +918,7 @@ static bool check_documents(CettaProofEngines engines, Mm0Theory *theory,
     bool ok = true;
     Comparison comparison = {0};
     if (!peer) mm0_error_set(&other, MM0_NOMEM, "comparison");
-    else verify(&programs.peer, peer, proof, n, spec, m, options, &other);
+    else verify(&programs.peer, peer, proof, spec, options, NULL, &other);
     cetta_proof_programs_close(&programs);
     bool agree = error->status == other.status &&
         (error->status != MM0_OK || same_history(&comparison, theory, peer));
@@ -919,6 +938,21 @@ static bool check_documents(CettaProofEngines engines, Mm0Theory *theory,
     return ok;
 }
 
+/* A pair needs the same immutable input twice. A single procedure
+ * streams the public statements in step with the proof packets. */
+static bool read_documents(Call *call, CettaProofEngines engines, Mm0Theory *theory,
+                           const char *proof_path, const char *spec_path,
+                           const Mm0Options *options, Mm0TheoryStats *counts, Mm0Error *error) {
+    bool replay = engines.compare || engines.primary == CETTA_ENGINE_AUTO;
+    Mm0Source proof = {0}, spec = {0};
+    bool ok = source_open(call, proof_path, replay, &proof) &&
+              source_open(call, spec_path, replay, &spec) &&
+              check_documents(engines, theory, proof, spec, options, counts, error);
+    source_close(spec);
+    source_close(proof);
+    return ok;
+}
+
 /* The executable always takes the independently supplied specification.
  * The check-only path validates the same file without keeping its theory. */
 int cetta_mm0_run_files(const char *proof_path, const char *spec_path,
@@ -931,18 +965,17 @@ int cetta_mm0_run_files(const char *proof_path, const char *spec_path,
     Mm0Options options = options_of(&call);
     options.budget = budget;
     options.check_only = !engines.compare;
-    size_t n = 0u, m = 0u;
-    unsigned char *proof = read_file(&call, proof_path, &n);
-    unsigned char *spec = proof ? read_file(&call, spec_path, &m) : NULL;
-    Mm0Theory *theory = spec ? mm0_theory_new() : NULL;
+    Mm0Theory *theory = mm0_theory_new();
+    Mm0TheoryStats counts = {0};
     int result = 0;
     if (!theory) {
         fprintf(stderr, "(mm0:error \"%s\")\n", call.reason ? call.reason : "theory allocation");
         result = 3;
     } else {
         Mm0Error error = {0};
-        if (!check_documents(engines, theory, proof, n, (const char *)spec, m, &options, &error)) {
-            fputs("(mm0:error \"proof procedure or comparison failed\")\n", stderr);
+        if (!read_documents(&call, engines, theory, proof_path, spec_path, &options, &counts, &error)) {
+            fprintf(stderr, "(mm0:error \"%s\")\n",
+                    call.reason ? call.reason : "proof procedure or comparison failed");
             result = 3;
         } else if (error.status != MM0_OK) {
             Mm0Status status = error.status;
@@ -954,62 +987,56 @@ int cetta_mm0_run_files(const char *proof_path, const char *spec_path,
                     result == 4 ? "resource" : "error",
                     mm0_status_name(status), call.reason ? call.reason : "failed", call.detail);
         } else if (!silent) {
-            if (count_only) printf("%u\n", mm0_le32(proof + 12));
-            else printf("(mm0:verified %u %u %u)\n", proof[5], mm0_le32(proof + 8),
-                        mm0_le32(proof + 12));
+            if (count_only) printf("%zu\n", counts.theorems);
+            else printf("(mm0:verified %zu %zu %zu)\n", counts.sorts, counts.terms, counts.theorems);
         }
     }
     mm0_theory_free(theory);
-    free(proof);
-    free(spec);
     return fflush(stdout) || ferror(stdout) ? 3 : result;
 }
 
 static Atom *load_mmb(Call *c, Atom *mmb_path, Atom *spec_path, bool check_only) {
     const char *mp = name_arg(mmb_path), *sp = name_arg(spec_path);
     if (!mp || !sp) { fail(c, MM0_MALFORMED, "expected MMB and .mm0 paths"); return NULL; }
-    size_t mlen = 0, slen = 0;
-    unsigned char *mmb = read_file(c, mp, &mlen);
-    unsigned char *spec = mmb ? read_file(c, sp, &slen) : NULL;
-    Atom *result = NULL;
-    if (spec) {
-        Mm0Options o = options_of(c);
-        CettaProofEngines engines = {0};
-        Mm0Theory *target = NULL;
-        Mm0Error e = {0};
-        if (!cetta_proof_select(CETTA_CHECK_KERNEL_MM0, CETTA_ENGINE_AUTO, &engines, NULL))
-            fail(c, MM0_FAULT, "engine selection");
-        else if (!check_only && c->theory->theory->norder)
-            fail(c, MM0_REFUSED, "an MMB file loads into an empty theory");
-        else if (!(target = mm0_theory_new())) fail(c, MM0_NOMEM, "theory allocation");
-        o.check_only = check_only && !engines.compare;
-        if (target && !check_documents(engines, target, mmb, mlen, (const char *)spec, slen, &o, &e))
-            fail(c, MM0_FAULT, "proof procedure or comparison failed");
-        if (e.status != MM0_OK) fail_error(c, &e);
-        if (target && c->status == MM0_OK) {
-            Mm0TheoryStats s = mm0_theory_stats(target);
-            Atom *items[4] = {atom_symbol(c->arena, check_only ? "mm0:verified" : "mm0:loaded"),
-                              atom_int(c->arena, (int64_t)s.sorts), atom_int(c->arena, (int64_t)s.terms),
-                              atom_int(c->arena, (int64_t)s.theorems)};
-            if (check_only) {
-                /* counts of a check-only run come from the file's header */
-                items[1] = atom_int(c->arena, mmb[5]);
-                items[2] = atom_int(c->arena, (int64_t)mm0_le32(mmb + 8));
-                items[3] = atom_int(c->arena, (int64_t)mm0_le32(mmb + 12));
-            }
-            result = atom_expr(c->arena, items, 4);
-            if (!result) fail(c, MM0_NOMEM, "theory result");
-            else if (!check_only) {
-                /* Publish only after every requested procedure has agreed. */
-                mm0_theory_free(c->theory->theory);
-                c->theory->theory = target;
-                target = NULL;
-            }
-        }
-        mm0_theory_free(target);
+    if (!strcmp(mp, "-") && !strcmp(sp, "-")) {
+        fail(c, MM0_MALFORMED, "specification and proof require separate inputs");
+        return NULL;
     }
-    free(mmb);
-    free(spec);
+    CettaProofEngines engines = {0};
+    if (!cetta_proof_select(CETTA_CHECK_KERNEL_MM0, CETTA_ENGINE_AUTO, &engines, NULL)) {
+        fail(c, MM0_FAULT, "engine selection");
+        return NULL;
+    }
+    if (!check_only && c->theory->theory->norder) {
+        fail(c, MM0_REFUSED, "an MMB file loads into an empty theory");
+        return NULL;
+    }
+    Mm0Theory *target = mm0_theory_new();
+    if (!target) { fail(c, MM0_NOMEM, "theory allocation"); return NULL; }
+    Mm0Options o = options_of(c);
+    o.check_only = check_only && !engines.compare;
+    Mm0TheoryStats counts = {0};
+    Mm0Error e = {0};
+    Atom *result = NULL;
+    if (!read_documents(c, engines, target, mp, sp, &o, &counts, &e))
+        fail(c, MM0_FAULT, "proof procedure or comparison failed");
+    else if (e.status != MM0_OK)
+        fail_error(c, &e);
+    else {
+        Atom *items[4] = {atom_symbol(c->arena, check_only ? "mm0:verified" : "mm0:loaded"),
+                          atom_int(c->arena, (int64_t)counts.sorts),
+                          atom_int(c->arena, (int64_t)counts.terms),
+                          atom_int(c->arena, (int64_t)counts.theorems)};
+        result = atom_expr(c->arena, items, 4);
+        if (!result) fail(c, MM0_NOMEM, "theory result");
+        else if (!check_only) {
+            /* Publish only after every requested procedure has agreed. */
+            mm0_theory_free(c->theory->theory);
+            c->theory->theory = target;
+            target = NULL;
+        }
+    }
+    mm0_theory_free(target);
     return result;
 }
 

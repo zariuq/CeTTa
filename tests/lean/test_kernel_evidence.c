@@ -1,5 +1,7 @@
 /* Exercise the evidence consumer independently of export parsing. */
 #include "native/lean/lean_kernel.h"
+#include "native/lean/lean_operations.h"
+#include "native/lean/lean_mm0.h"
 #include "runtime_names.h"
 #include <stdio.h>
 #include <string.h>
@@ -43,12 +45,37 @@ static bool universe_grid(LeanKernel *k) {
                 if (grid[i][s] > grid[j][s]) { expected = false; break; }
             CHECK(expected == lean_propose_le(k, levels[i], levels[j]));
             CHECK(expected == lean_level_le(k, levels[i], levels[j]));
+            LeanTerm product = lean_product_level(k, levels[i], levels[j]);
+            if (k->program.terms)
+                CHECK(product == lean_propose_product(k, levels[i], levels[j]));
+            unsigned sample = (i * 17 + j) & 255;
+            unsigned u = grid[i][sample], v = grid[j][sample];
+            CHECK(evaluate(k, product, sample/16, sample%16) == (v && u > v ? u : v));
+            LeanTerm m = lean_rebuild_max(k, L_MAX, levels[i], levels[j]);
+            LeanTerm im = lean_rebuild_max(k, L_IMAX, levels[i], levels[j]);
+            CHECK(evaluate(k, m, sample/16, sample%16) == (u > v ? u : v));
+            CHECK(evaluate(k, im, sample/16, sample%16) == (v && u > v ? u : v));
         }
     }
     return true;
 }
 
 static bool universe_cache_control(LeanKernel *k) {
+    LeanTerm u = LEAN_NODE(k, L_PARAM, k->nat), v = LEAN_NODE(k, L_PARAM, k->eq);
+    LeanTerm both = LEAN_NODE(k, L_MAX, u, v);
+    LeanDecl d = {.params=LEAN_TUPLE(k, k->nat, k->eq), .type=sort(k, both)};
+    LeanTerm zeros = LEAN_TUPLE(k, k->zero, k->zero);
+    LeanTerm raw = sort(k, LEAN_NODE(k, L_MAX, k->zero, k->zero));
+    CHECK(lean_instantiate(k, d.type, d.params, zeros) == raw);
+    CHECK(lean_container_type(k, &d, zeros) == k->prop);
+    CHECK(lean_instantiate(k, d.type, d.params, zeros) == raw);
+    /* A syntactically unchanged node keeps its original spelling. */
+    d.type = raw;
+    CHECK(lean_container_type(k, &d, zeros) == raw);
+    CHECK(lean_rebuild_max(k, L_MAX, both, v) == both);
+    CHECK(lean_rebuild_max(k, L_IMAX, succ(k, k->zero), u) == u);
+    CHECK(lean_rebuild_max(k, L_MAX, u, succ(k, u)) == succ(k, u));
+    CHECK(lean_rebuild_max(k, L_IMAX, u, v) == LEAN_NODE(k, L_IMAX, u, v));
     if (!k->program.terms) return true;
     /* Simulate a producer treating imax as max. At a zero codomain
      * these disagree. A cached answer must not authorize its own use. */
@@ -63,6 +90,65 @@ static bool universe_cache_control(LeanKernel *k) {
     k->program.answers[LP_IMAX] = original;
     lean_release_scratch(k);
     CHECK(!lean_propose_le(k, n, l));
+    return true;
+}
+
+static bool opening_controls(LeanKernel *k) {
+    LeanTerm p = k->prop, a = pi(k, p, var(k, 0)), b = pi(k, p, a);
+    LeanTerm left = lam(k, p, lam(k, p, var(k, 1)));
+    LeanTerm right = lam(k, p, lam(k, p, var(k, 0)));
+    LeanTerm args = LEAN_TUPLE(k, a, b);
+    CHECK(lean_open_arguments(k, left, args) == a);
+    CHECK(lean_open_arguments(k, right, args) == b);
+    CHECK(lean_open_arguments(k, left, LEAN_TUPLE(k, b, b)) == b);
+    CHECK(lean_open_arguments(k, left, args) == a);
+    LeanTerm capture = lam(k, p, lam(k, p, lam(k, p, var(k, 2))));
+    CHECK(lean_open_arguments(k, capture, LEAN_TUPLE(k, var(k, 0), b)) == lam(k, p, var(k, 1)));
+    LeanTerm open = app(k, app(k, capture, var(k, 0)), b);
+    LeanTerm scope = extend(k, k->nil, p);
+    CHECK(lean_validate(k, &(LeanStep){LE_BETA,0,scope,open,lam(k, p, var(k, 1)),{0}}));
+    CHECK(!lean_validate(k, &(LeanStep){LE_BETA,0,scope,open,lam(k, p, var(k, 0)),{0}}));
+
+    size_t before = k->count;
+    LeanDecl d = {.kind=LD_DEF, .name=lean_name(k, "chooseLeft"), .params=k->nil,
+                  .type=pi(k, p, pi(k, p, p)), .value=left};
+    LeanBlock block = {.decls=&d, .size=1};
+    CHECK(lean_admit(k, &block));
+    LeanTerm x = app(k, app(k, mono(k, d.name), a), b);
+    /* A mistaken producer cannot supply the evidence checker's answer. */
+    CHECK(lean_put(k, &k->head_cache, lean_key(left, args), b));
+    CHECK(lean_open_arguments(k, left, args) == b);
+    CHECK(!lean_validate(k, &(LeanStep){LE_DELTA,0,k->nil,x,b,{0}}));
+    CHECK(lean_validate(k, &(LeanStep){LE_DELTA,0,k->nil,x,a,{0}}));
+    lean_restore(k, before, k->quot_seen);
+    CHECK(!lean_unfold(k, x) && lean_open_arguments(k, left, args) == a);
+    return true;
+}
+
+static bool application_controls(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    /* fun (α : Type) (x y : α) => x, applied to Prop and two distinct
+     * propositions. Both argument order and the domain matter. */
+    LeanTerm fn = lam(k, type, lam(k, var(k, 0), lam(k, var(k, 1), var(k, 1))));
+    LeanTerm a = pi(k, prop, var(k, 0)), b = pi(k, prop, a);
+    LeanTerm term = app(k, app(k, app(k, fn, prop), a), b);
+    LeanProof f = lean_infer(k, k->nil, fn), u = lean_infer(k, k->nil, prop);
+    LeanProof x = lean_infer(k, k->nil, a), y = lean_infer(k, k->nil, b);
+    CHECK(f && u && x && y);
+    LeanStep step = {LT_APP,0,k->nil,term,prop,{f,u,x,y}};
+    LeanProof id = lean_issue(k, step);
+    CHECK(id);
+    LeanEvidence e = lean_evidence(k, id);
+    CHECK(lean_replay(k, &e, k->nil, term, prop));
+    CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,term,prop,{f,u,y,x}}));
+    CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,term,type,{f,u,x,y}}));
+    CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,term,prop,{f,u,0,y}}));
+    LeanTerm bad = app(k, first(k, term), prop);
+    CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,bad,prop,{f,u,x,u}}));
+    CHECK(!lean_infer(k, k->nil, bad));
+    CHECK(lean_infer(k, k->nil, term));
+    lean_begin(k, k->nil);
     return true;
 }
 
@@ -162,6 +248,95 @@ static bool context_controls(LeanKernel *k, uint32_t depth) {
     return true;
 }
 
+/* f (g h) under one more binder reads variables at 62, 65 and 511.
+ * Change each of them and their neighbours, including an unused
+ * assumption further out than any of the three. */
+static bool distant_controls(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    const uint32_t positions[] = {0, 62, 63, 64, 65, 66, 510, 511, 512, 1023};
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero)), fn = pi(k, prop, prop);
+    LeanTerm g = k->nil, alt[sizeof(positions) / sizeof(*positions)];
+    for (size_t j = 0; j < sizeof(alt) / sizeof(*alt); ++j) alt[j] = k->nil;
+    for (uint32_t i = 1024; i--;) {
+        LeanTerm t = (i == 62 || i == 65) ? fn : prop;
+        g = extend(k, g, t);
+        for (size_t j = 0; j < sizeof(alt) / sizeof(*alt); ++j)
+            alt[j] = extend(k, alt[j], i == positions[j] ? type : t);
+    }
+    LeanTerm a = lam(k, prop, app(k, var(k, 63), app(k, var(k, 66), var(k, 512))));
+    LeanProof source = lean_infer(k, g, a);
+    CHECK(source && result(k, source) == fn);
+    for (size_t j = 0; j < sizeof(alt) / sizeof(*alt); ++j) {
+        bool used = positions[j] == 62 || positions[j] == 65 || positions[j] == 511;
+        LeanStep step = {LT_CONTEXT,0,alt[j],a,fn,{source}};
+        CHECK(lean_validate(k, &step) == !used);
+        if (used) continue;
+        LeanProof p = lean_infer(k, alt[j], a);
+        CHECK(p && lean_step(k, p)->why == LT_CONTEXT);
+        LeanEvidence e = lean_evidence(k, p);
+        CHECK(lean_replay(k, &e, alt[j], a, fn));
+    }
+    return true;
+}
+
+static bool conversion_context_controls(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    /* P : Prop, p q : P, z : T. The argument for p = q uses the
+     * sort of P. Changing T is harmless. Changing P's sort is not. */
+    LeanTerm g = extend(k, k->nil, prop), h = extend(k, k->nil, type);
+    g = extend(k, extend(k, g, var(k, 0)), var(k, 1));
+    h = extend(k, extend(k, h, var(k, 0)), var(k, 1));
+    LeanTerm before = extend(k, g, prop), after = extend(k, g, type), bad = extend(k, h, type);
+    LeanTerm p = var(k, 2), q = var(k, 1);
+    LeanProof first_id = lean_compare(k, before, p, q);
+    LeanProof next_id = lean_compare(k, after, p, q);
+    CHECK(first_id && next_id);
+    LeanStep copy = *lean_step(k, next_id);
+    CHECK(copy.why == LE_CONTEXT && copy.premise[0] == first_id);
+    CHECK(copy.directions == lean_step(k, first_id)->directions);
+    CHECK(lean_validate(k, &copy));
+    copy.why = LT_CONTEXT;
+    CHECK(!lean_validate(k, &copy));
+    copy.why = LE_CONTEXT;
+    copy.b = p;
+    CHECK(!lean_validate(k, &copy));
+    copy.b = q;
+    copy.context = bad;
+    CHECK(!lean_validate(k, &copy));
+    CHECK(!lean_compare(k, bad, p, q));
+    /* A delayed local definition can affect a comparison even when
+     * both contexts have exactly the same sequence of types. */
+    LeanTerm lhs = var(k, 0);
+    LeanTerm left = define_local(k, g, type, prop);
+    LeanTerm right = define_local(k, g, type, pi(k, prop, prop));
+    LeanProof use = lean_compare(k, left, lhs, prop);
+    CHECK(use);
+    CHECK(!lean_validate(k, &(LeanStep){LE_CONTEXT,0,right,lhs,prop,{use}}));
+    CHECK(!lean_compare(k, right, lhs, prop));
+    return true;
+}
+
+static bool outer_weakening(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    LeanTerm before = extend(k, k->nil, prop);
+    LeanTerm after = extend(k, extend(k, k->nil, type), prop);
+    LeanTerm x = lam(k, prop, var(k, 1)), expected = pi(k, prop, prop);
+    LeanProof p = lean_infer(k, before, x), q = lean_infer(k, after, x);
+    CHECK(p && q && lean_step(k, q)->why == LT_CONTEXT && lean_step(k, q)->premise[0] == p);
+    LeanEvidence e = lean_evidence(k, q);
+    CHECK(lean_replay(k, &e, after, x, expected));
+    LeanStep change = {LT_CONTEXT,0,extend(k, before, type),x,expected,{p}};
+    CHECK(!lean_validate(k, &change));
+    change.context = extend(k, define_local(k, k->nil, type, prop), prop);
+    CHECK(!lean_validate(k, &change));
+    change.context = before;
+    change.premise[0] = q;
+    CHECK(!lean_validate(k, &change));
+    return true;
+}
+
 static bool history_controls(void) {
     /* A reader can see a sparse ID long before the declaration that
      * needs it. The next document can then reuse every source index. */
@@ -186,8 +361,27 @@ static bool history_controls(void) {
     CHECK(f && fputs(prefix, f) >= 0 && fputs(citation, f) >= 0);
     rewind(f);
     LeanVerdict forward = lean_history_read(&h, f, &opts);
-    CHECK((forward == LEAN_REFUSE || forward == LEAN_DECLINE) && !h.size && h.kernels[0].line == 8);
+    CHECK(forward == LEAN_REFUSE && !h.size && h.kernels[0].line == 8);
     CHECK(!fclose(f));
+    /* A complete declaration before a broken tail is local to the
+     * query. A later branch cannot cite it, even after collection. */
+    for (unsigned j = 0; j < 3; ++j) {
+        f = tmpfile();
+        CHECK(f && fputs(prefix, f) >= 0);
+        if (j != 2) CHECK(fputs(definition, f) >= 0);
+        if (j == 1) CHECK(fputs("{", f) >= 0);
+        else CHECK(fputs(citation, f) >= 0);
+        rewind(f);
+        h.collect_at = 1;
+        LeanObservation answer;
+        LeanVerdict v = lean_history_check(&h, f, false, &answer);
+        CHECK(!fclose(f));
+        CHECK(j == 0 ? v == LEAN_ACCEPT && answer.added == 2 && !strcmp(answer.root.name, "B")
+                     : v == LEAN_REFUSE && answer.added == (j == 1));
+        CHECK(!h.size && !h.kernels[0].count && h.total_work && h.collect_at == 1);
+        CHECK(!lean_history_root(&h, "A") && !lean_history_root(&h, "B"));
+        lean_observation_free(&answer);
+    }
     for (unsigned j = 0; j < 2; ++j) {
         f = tmpfile();
         CHECK(f && fputs(prefix, f) >= 0 && fputs(definition, f) >= 0 && fputs(citation, f) >= 0);
@@ -209,8 +403,34 @@ static bool kernel_controls(CettaProofEngine engine) {
     LeanKernel kernel;
     CettaLeanCliOpts opts = {.max_steps=UINT64_MAX};
     CHECK(lean_init(&kernel, &opts, engine));
-    bool ok = universe_grid(&kernel) && universe_cache_control(&kernel) && proof_controls(&kernel) &&
-              context_controls(&kernel, 1) && context_controls(&kernel, 80) && !kernel.status;
+    CettaByteBuffer label = {0};
+    CHECK(lean_receipt_label(&kernel, kernel.anonymous, &label) && !strcmp(label.bytes, "_a"));
+    cetta_byte_buffer_free(&label);
+    bool ok = universe_grid(&kernel) && universe_cache_control(&kernel) &&
+              opening_controls(&kernel) && application_controls(&kernel) && proof_controls(&kernel) &&
+              context_controls(&kernel, 1) && context_controls(&kernel, 80) &&
+              distant_controls(&kernel) && conversion_context_controls(&kernel) &&
+              outer_weakening(&kernel) && !kernel.status;
+    if (ok) {
+        LeanKernel *k = &kernel;
+        lean_begin(k, k->nil);
+        LeanTerm type = sort(k, succ(k, k->zero));
+        /* An unsuccessful comparison on a discarded argument cannot
+         * turn a later check into a refusal. No failure is evidence. */
+        LeanTerm fn = lam(k, type, k->prop);
+        LeanTerm x = app(k, fn, k->prop), y = app(k, fn, pi(k, k->prop, k->prop));
+        CHECK(!lean_compare(k, k->nil, second(k, x), second(k, y)));
+        CHECK(k->graph.blocked.used && !k->status);
+        CHECK(lean_compare(k, k->nil, x, y) && !k->status);
+        lean_begin(k, k->nil);
+        CHECK(!k->graph.blocked.used);
+        /* An unrelated failed comparison says nothing about the type
+         * of a literal whose expansion has no license in this prefix. */
+        CHECK(!lean_compare(k, k->nil, type, k->prop));
+        LeanTerm n = LEAN_NODE(k, L_NAT, small(k, 2));
+        CHECK(!lean_check(k, k->nil, n, k->prop));
+        CHECK(!lean_diagnose(k, n, k->prop) && k->status == LEAN_DECLINE);
+    }
     if (!ok) fprintf(stderr, "kernel status %d %s\n", kernel.status,
                      kernel.reason ? kernel.reason : "");
     lean_destroy(&kernel);

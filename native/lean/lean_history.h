@@ -25,9 +25,21 @@ typedef struct {
     bool has_proof;
 } LeanDeclaration;
 
+/* An observation owns its strings. No authority to cite a declaration
+ * leaves a temporary extension. */
+typedef struct {
+    LeanDeclaration root;
+    char **axioms;
+    size_t naxioms, added;
+    char *attempted;
+    const char *reason;
+} LeanObservation;
+
 LeanHistory *lean_history_new(const CettaLeanCliOpts *, CettaProofEngines, const char **error);
 void lean_history_free(LeanHistory *);
 LeanVerdict lean_history_read(LeanHistory *, FILE *, const CettaLeanCliOpts *);
+LeanVerdict lean_history_check(LeanHistory *, FILE *, bool extend, LeanObservation *);
+void lean_observation_free(LeanObservation *);
 void lean_history_budget(LeanHistory *, uint64_t);
 LeanHistoryInfo lean_history_info(const LeanHistory *);
 

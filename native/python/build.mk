@@ -27,7 +27,7 @@ PYTHON_HOST_UNIT = $(PYTHON_GEN_C_DIR)/host_instance.c
 
 PYTHON_STAGE_COMMON_DEPS = \
 	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
-	native/rule_components/rc_atoms.c native/rule_components/rc_atoms.h \
+	native/rule_components/rc_atoms.c native/rule_components/rc_atoms.h src/byte_source.h src/utf8.h \
 	native/rule_components/rc_cetta_bridge.h native/rule_components/rc_stage.h \
 	native/rule_components/rc_metta_ops.h native/rule_components/rc_metta_ops_decls.h
 

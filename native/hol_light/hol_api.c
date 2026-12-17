@@ -38,7 +38,7 @@ static void tag_release(uint16_t t) {
 
 const char *hol_status_name(HolStatus s) {
     static const char *const names[] = {"OK", "REFUSED", "MALFORMED", "STALE", "FOREIGN",
-                                        "NOMEM", "LIMIT", "INTERRUPTED", "POLICY", "DISAGREEMENT"};
+                                        "NOMEM", "LIMIT", "INTERRUPTED", "POLICY", "DISAGREEMENT", "IO"};
     return (unsigned)s < sizeof names / sizeof names[0] ? names[s] : "?";
 }
 

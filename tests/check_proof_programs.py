@@ -1,7 +1,9 @@
 """Reproduce the Transform programs embedded in the proof services."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -27,10 +29,80 @@ def run_source(binary, name, work):
     driver = work / 'source.metta'
     imports = ''.join(f'!(import! &self {json.dumps(str(PROGRAMS / (stem + ".metta")))})\n'
                       for stem in ('Scoped', name))
-    driver.write_text(imports + '!(proof:foldr1 Pair (A B C))\n' + f'!({query})\n')
+    driver.write_text(imports + '!(proof:foldr1 Pair (A B C))\n'
+                      + '!(proof:cases Pick ((false X) (p Y) (true Z)) W)\n' + f'!({query})\n')
     run = subprocess.run([binary, '--lang', 'petta', driver], cwd=ROOT, capture_output=True)
-    if run.returncode or run.stdout.decode().splitlines() != ['true', 'true', '(Pair A (Pair B C))', answer]:
+    if run.returncode or run.stdout.decode().splitlines() != [
+            'true', 'true', '(Pair A (Pair B C))', '(Pick p Y Z)', answer]:
         raise ValueError((name, run.returncode, run.stdout[:400], run.stderr[:200]))
+
+
+def check_telescopes(binary, work):
+    """A later domain can refer to an earlier value, including under another binder."""
+    driver = work / 'telescope.metta'
+    library = json.dumps(str(PROGRAMS / 'Telescope.metta'))
+    driver.write_text(f'''!(import! &self {library})
+(= (binder (Pi $a $b)) (DomainBody $a $b))
+(= (argument $x $a $_body) ((Check $x $a)))
+(= (family) (Pi A (|-> ($x) (Pi (B $x) (|-> ($y) (C $x $y))))))
+!(proof:walk binder argument (family) (t u))
+!(proof:specialize binder (family) (m n))
+!(proof:walk binder argument T ())
+!(collapse (proof:walk binder argument (family) (t u v)))
+!(proof:walk binder (|-> ($x $d $f) ((After $x ($f seed)))) (Pi P (|-> ($p) (Q $p))) (v))
+!(collapse (proof:walk binder (|-> ($x $d $f) (empty)) (family) (t)))
+''')
+    expected = ['true', '(Walk (C t u) ((Check t A) (Check u (B t))))', '(C m n)',
+                '(Walk T ())', '()', '(Walk (Q v) ((After v (Q seed))))', '()']
+    run = subprocess.run([binary, '--lang', 'petta', driver], cwd=ROOT, capture_output=True)
+    if run.returncode or run.stdout.decode().splitlines() != expected:
+        raise ValueError(('telescope', run.returncode, run.stdout[:400], run.stderr[:200]))
+
+
+def check_folds(binary, work):
+    driver = work / 'folds.metta'
+    library = json.dumps(str(PROGRAMS / 'Scoped.metta'))
+    driver.write_text(f'''!(import! &self {library})
+!(proof:fold + 1 (Finite (1 2 3)))
+!(proof:fold Pair A (Finite (x y)))
+!(proof:fold Pair A (Finite ()))
+!(proof:fold Pair A (Arguments X))
+!(proof:select-last + (|-> ($s $x) (> $x $s)) 0 (Finite (1 2 7 3)))
+!(proof:select-last + (|-> ($s $x) (> $x $s)) 12 (Finite (1 2 3 4)))
+!(proof:select-last + (|-> ($s $x) (> $x $s)) 0 (Finite ()))
+''')
+    expected = ['true', '7', '(Pair (Pair A x) y)', 'A',
+                '(Fold A (Arguments X) (Bind State (Bind Item (Pair State Item))))',
+                '(Finite (7))', '(Finite ())', '(Finite ())']
+    run = subprocess.run([binary, '--lang', 'petta', driver], cwd=ROOT, capture_output=True)
+    if run.returncode or run.stdout.decode().splitlines() != expected:
+        raise ValueError(('folds', run.returncode, run.stdout[:400], run.stderr[:200]))
+
+
+def check_environment(binary, work):
+    """Run the same declaration lookup at a symbolic and a concrete instance."""
+    libraries = ('Scoped', 'Environment', 'Lean', 'Maxima')
+    driver = work / 'environment.metta'
+    imports = [f'!(import! &self {json.dumps(str(PROGRAMS / (name + ".metta")))})'
+               for name in libraries]
+    driver.write_text('\n'.join(imports) + '''
+(= (TypeScheme family)
+   (Scheme (u v) (|-> ($lookup) (lean:sort (lean:imax ($lookup u) ($lookup v))))))
+!(derive (lean:sort (lean:zero)))
+!(derive (lean:const family ((lean:param v) (lean:zero))))
+!(collapse (derive (lean:const family ((lean:zero)))))
+!(collapse (proof:environment (u u) (1 2)))
+!(collapse (proof:lookup (proof:environment (u v) (2 3)) missing))
+!(proof:instantiate (Scheme (a b) (|-> ($f) (Pair ($f a) ($f b)))) (b a))
+!(proof:instantiate (Scheme () (|-> ($f) Closed)) ())
+''')
+    expected = ['true'] * len(libraries) + [
+        '(Universe (lean:sort (lean:succ (lean:zero))))',
+        '(Constant (lean:sort (lean:imax (lean:param v) (lean:zero))))',
+        '()', '()', '()', '(Pair b a)', 'Closed']
+    run = subprocess.run([binary, '--lang', 'petta', driver], cwd=ROOT, capture_output=True)
+    if run.returncode or run.stdout.decode().splitlines() != expected:
+        raise ValueError(('environment', run.returncode, run.stdout[:400], run.stderr[:200]))
 
 
 def check_levels(binary, work):
@@ -54,7 +126,15 @@ def check_levels(binary, work):
     imports = [f'!(import! &self {json.dumps(str(PROGRAMS / (name + ".metta")))})'
                for name in ('Scoped', 'Lean', 'Maxima')]
     queries = [f'!(level:order (Below {x} {y}))' for x, _ in levels for y, _ in levels]
-    expected = [str(all(a <= b for a, b in zip(xs, ys))).lower() for _, xs in levels for _, ys in levels]
+    expected = [{str(all(a <= b for a, b in zip(xs, ys))).lower()} for _, xs in levels for _, ys in levels]
+    for x, xs in levels:
+        for y, ys in levels:
+            queries.append(f'!(level:product (Family {x} {y}))')
+            # Compare the resulting expression with imax evaluated at
+            # each assignment, independently of the simplification order.
+            target = [max(i, j) if j else 0 for i, j in zip(xs, ys)]
+            forms = [(x, xs), (y, ys), join((x, xs), (y, ys)), join((x, xs), (y, ys), 'imax')]
+            expected.append({text for text, values in forms if values == target})
     driver = work / 'levels.metta'
     driver.write_text('\n'.join(imports + queries) + '\n')
     run = subprocess.run([binary, '--lang', 'petta', driver], cwd=ROOT, capture_output=True)
@@ -62,15 +142,15 @@ def check_levels(binary, work):
     if run.returncode or answers[:len(imports)] != ['true'] * len(imports):
         raise ValueError(('maxima', run.returncode, answers[:4], run.stderr[:200]))
     for expr, want, got in zip(queries, expected, answers[len(imports):], strict=True):
-        if got != want:
+        if got not in want:
             raise AssertionError((expr, want, got))
-    print(f'PASS {len(queries)} PeTTa universe comparisons on {len(points)} assignments')
+    print(f'PASS {len(queries)} PeTTa universe comparisons and products on {len(points)} assignments')
 
 
 def lean_library(directory):
     """Reproduce the joined Lean theory and remove the optional source index."""
-    header = '-- This is an autogenerated file constructed by `mm0-rs join strlit.mm0`.\n'
-    names = [name + '.mm0' for name in ('core', 'alpha', 'proj', 'natlit', 'conj', 'strlit')]
+    header = '-- This is an autogenerated file constructed by `mm0-rs join natops.mm0`.\n'
+    names = [name + '.mm0' for name in ('core', 'alpha', 'proj', 'natlit', 'conj', 'strlit', 'natops')]
     spec = header + '-- It concatenates the files:\n' + ''.join('-- * ' + n + '\n' for n in names)
     for i, name in enumerate(names):
         body = (directory / name).read_text()
@@ -81,8 +161,10 @@ def lean_library(directory):
             body = '\n' + body[len(prefix):]
         line = '-' * (len(name) + 6)
         spec += f'\n{line}\n-- {name} --\n{line}\n{body}'
-    data = bytearray((directory / 'strlit_base.mmb').read_bytes())
-    if data[:6] != b'MM0B\x01\x0e' or struct.unpack_from('<II', data, 8) != (92, 186):
+    if re.search(r'^\s*(?:(?:strict|pure|provable|free)\s+)*(?:sort|term|axiom|theorem)\s+_', spec, re.M):
+        raise ValueError('Lean receipt namespace occupied by base library')
+    data = bytearray((directory / 'natops_base.mmb').read_bytes())
+    if data[:6] != b'MM0B\x01\x0f' or struct.unpack_from('<II', data, 8) != (114, 242):
         raise ValueError('Unexpected Lean theory')
     offset, = struct.unpack_from('<I', data, 24)
     while data[offset]:
@@ -125,6 +207,9 @@ def main():
     library = (args.mettapedia / 'metta/gslt/module').resolve(strict=True)
     names = {'Lean', 'HOL', 'MM0', 'Megalodon'}
     with tempfile.TemporaryDirectory() as td:
+        check_telescopes(binary, Path(td))
+        check_folds(binary, Path(td))
+        check_environment(binary, Path(td))
         check_levels(binary, Path(td))
         for name in sorted(names):
             run_source(binary, name, Path(td))
@@ -145,6 +230,14 @@ def main():
         elif target.read_bytes() != built:
             raise ValueError(f'{target.name} differs from the Lean theory')
         print(f'{target.name}: {len(built)} bytes')
+    labels = (args.mettapedia / 'metta/mm0/lean/labels/corpus.tsv').read_bytes()
+    if hashlib.sha256(labels).hexdigest() != '53f1a94002e298c385b3e4d73c217375f5eef43f159563e9cd95dcd4d2fe68de':
+        raise ValueError('Review the new Lean receipt name corpus before updating the pin')
+    target = ROOT / 'tests/lean/receipt_labels.tsv'
+    if args.write:
+        target.write_bytes(labels)
+    elif target.read_bytes() != labels:
+        raise ValueError('Lean receipt name corpus differs from the verified encoder')
 
 
 if __name__ == '__main__':

@@ -57,24 +57,40 @@ static Proof sort_of(LeanClaim *c, Form g, Form expr) {
     return receipt_fit(c, p, equality(c, g, expr, expr, field(c, p, 5)));
 }
 
-/* The previous type and the opened telescope occur in the same premise.
- * Rename the binder on the right, with an explicit alpha proof. */
-static Proof open_type(LeanClaim *c, Form g, Form r, uint64_t avoid) {
+/* The declaration supplies a literal product. Its binder must be
+ * fresh for the original telescope and the incoming value. Renaming
+ * is justified separately from typing. */
+static Proof open_type(LeanClaim *c, Form r, uint64_t avoid) {
     if (!r || !named(c, r, "pi")) return outside(c, "MMB field telescope");
-    Proof p = sort_of(c, g, r);
     Form pi = receipt_apart(c, r, avoid | receipt_names(c, r));
-    return receipt_fit(c, p, equality(c, g, r, pi, field(c, p, 5)));
+    return receipt_alpha(c, r, pi);
 }
 
-static Proof walk_params(LeanClaim *c, Form g, Form params, Form r, uint64_t avoid) {
-    if (!r || !receipt_tick(c)) return 0;
-    if (named(c, params, "enil"))
-        return AX(c, "walkParamsNil", FORM(c, "walkParams", c->world, c->n, g, c->zero, params, r, r));
-    Proof h = open_type(c, g, r, avoid);
-    Form pi = field(c, h, 4), x = operand(c, pi, 0);
-    Proof sub = receipt_subst(c, x, operand(c, params, 0), operand(c, pi, 2));
-    Proof rest = walk_params(c, g, operand(c, params, 1), field(c, sub, 3), avoid | receipt_names(c, x));
-    return USE(c, "walkParamsCons", 0, h, sub, rest);
+/* Selection specializes the parameters. Reduction also checks each
+ * actual argument against the domain after the earlier substitutions. */
+static Proof walk_list(LeanClaim *c, Form g, Form values, Form r, bool check, uint64_t bound) {
+    if (!r || !values || !receipt_tick(c)) return 0;
+    if (named(c, values, "enil")) {
+        Form goal = check ? FORM(c, "walkArgs", c->world, c->n, g, values, r, r)
+                          : FORM(c, "walkParams", c->world, c->n, g, c->zero, values, r, r);
+        return AX(c, check ? "walkArgsNil" : "walkParamsNil", goal);
+    }
+    Proof h = open_type(c, r, bound | receipt_names(c, g) | receipt_names(c, values));
+    if (!h) return 0;
+    Form pi = field(c, h, 1), value = operand(c, values, 0);
+    Proof typed = 0;
+    if (check) {
+        Form a = operand(c, pi, 1);
+        LeanTerm x = receipt_read(c, g, value), t = receipt_read(c, g, a);
+        LeanProof p = lean_check(c->k, receipt_context(c, g), x, t);
+        typed = receipt_fit(c, receipt_typing(c, g, p), equality(c, g, value, value, a));
+        if (!typed) return 0;
+    }
+    Proof sub = receipt_subst(c, operand(c, pi, 0), value, operand(c, pi, 2));
+    Proof rest = walk_list(c, g, operand(c, values, 1), field(c, sub, 3), check,
+                           bound | receipt_names(c, operand(c, pi, 0)));
+    return check ? USE(c, "walkArgsCons", 0, h, typed, sub, rest)
+                 : USE(c, "walkParamsCons", 0, h, sub, rest);
 }
 
 static Proof walk_fields(LeanClaim *c, Form g, Form tn, Form object, Form r, uint32_t j, uint32_t i,
@@ -86,14 +102,15 @@ static Proof walk_fields(LeanClaim *c, Form g, Form tn, Form object, Form r, uin
                          c->world, c->n, g, tn, object, pos, pos, r, r);
         return AX(c, guarded ? "walkFieldsGNil" : "walkFieldsNil", goal);
     }
-    Proof h = open_type(c, g, r, avoid);
-    Form pi = field(c, h, 4), x = operand(c, pi, 0), a = operand(c, pi, 1), b = operand(c, pi, 2);
+    Proof h = open_type(c, r, avoid);
+    if (!h) return 0;
+    Form pi = field(c, h, 1), x = operand(c, pi, 0), a = operand(c, pi, 1), b = operand(c, pi, 2);
     Proof sub = receipt_subst(c, x, FORM(c, "proj", tn, pos, object), b);
     if (guarded) {
         if (receipt_names(c, b) & receipt_names(c, x)) {
             Proof dom = receipt_fit(c, sort_of(c, g, a), equality(c, g, a, a, FORM(c, "univ", c->base)));
             h = USE(c, "fstepProp", 0, h, dom);
-        } else h = USE(c, "fstepFree", 0, h);
+        } else h = USE(c, "fstepFree", FORM(c, "fstep", c->world, c->n, g, r, pi), h);
     }
     Proof rest = walk_fields(c, g, tn, object, field(c, sub, 3), j+1, i, guarded,
                              avoid | receipt_names(c, x));
@@ -118,22 +135,26 @@ Proof receipt_projection(LeanClaim *c, Form g, LeanTerm expr, Proof obj) {
     Form domain = field(c, record, 7);
     Proof inst = receipt_instance(c, ls, domain);
     Form ctor_type = field(c, inst, 2);
-    Proof formation = sort_of(c, g, type);
-    Proof nz = nonzero(c, operand(c, field(c, formation, 5), 0));
+    Proof level = receipt_instance(c, ls, field(c, record, 8));
+    Form l = field(c, level, 2);
+    Proof formation = receipt_fit(c, sort_of(c, g, type),
+                                  equality(c, g, type, type, FORM(c, "univ", l)));
+    Proof nz = nonzero(c, l);
     uint64_t context = receipt_names(c, g);
-    Proof ps = walk_params(c, g, xs, ctor_type, context | receipt_names(c, xs));
+    Proof ps = walk_list(c, g, xs, ctor_type, false, 0);
     Form start = field(c, ps, 6);
     Proof fs = walk_fields(c, g, tn, a, start, 0, i, !nz, context | receipt_names(c, a));
     Form last = field(c, fs, 8);
     uint64_t used = context | receipt_names(c, domain) | receipt_names(c, ctor_type) |
                     receipt_names(c, type) | receipt_names(c, a) | receipt_names(c, b) |
                     receipt_names(c, start);
-    Proof h = open_type(c, g, last, used);
-    Form t = operand(c, field(c, h, 4), 1);
+    Proof h = open_type(c, last, used);
+    Form t = operand(c, field(c, h, 1), 1);
     Proof field_sort = sort_of(c, g, t);
     Proof guard = nz ? nz : receipt_universes(c, operand(c, field(c, field_sort, 5), 0), c->base);
     return USE(c, nz ? "projEq" : "projEqProp", 0, record, index_lt(c, i, ctor->fields),
-               receipt_levels_eq(c, ls, ls), inst, params, indices, formation, obj, ps, fs, h, field_sort, guard);
+               receipt_levels_eq(c, ls, ls), inst, level, params, indices, formation, obj,
+               ps, fs, h, field_sort, guard);
 }
 
 static Proof nth(LeanClaim *c, Form xs, uint32_t i) {
@@ -160,8 +181,17 @@ Proof receipt_field(LeanClaim *c, Form g, LeanTerm expr, Proof obj) {
     Proof ty = receipt_typing(c, g, root);
     LeanTerm value = receipt_read(c, g, field(c, point, 2));
     Proof val = receipt_typing(c, g, lean_check(k, ctx, value, result(k, root)));
-    return USE(c, "projBeta", 0, info(c, tn, false), index_lt(c, index, ctor->fields),
-               params, fields, point, ty, val);
+    Form projected = FORM(c, "proj", tn, receipt_num(c, index), v);
+    Form term = field(c, point, 2), type = field(c, ty, 5);
+    ty = receipt_fit(c, ty, equality(c, g, projected, projected, type));
+    val = receipt_fit(c, val, equality(c, g, term, term, type));
+    Proof record = info(c, tn, false);
+    Form ls = operand(c, field(c, params, 1), 1);
+    Proof inst = receipt_instance(c, ls, field(c, record, 7));
+    Proof ps = walk_list(c, g, field(c, params, 2), field(c, inst, 2), true, 0);
+    Proof fs = walk_list(c, g, field(c, fields, 2), field(c, ps, 5), true, 0);
+    return USE(c, "projBeta", 0, record, receipt_levels_eq(c, ls, ls),
+               index_lt(c, index, ctor->fields), params, fields, point, inst, ps, fs, ty, val);
 }
 
 Proof receipt_struct_eta(LeanClaim *c, Form g, const LeanStep *s) {
@@ -174,12 +204,32 @@ Proof receipt_struct_eta(LeanClaim *c, Form g, const LeanStep *s) {
     const LeanDecl *ctor = d ? lean_find(k, part(k, d->ctors, 0)) : NULL;
     if (!ctor || !receipt_tick(c)) return outside(c, "MMB eta constructor");
     Proof rhs = receipt_typing(c, g, lean_check(k, s->context, s->b, type));
-    Form tn = receipt_name(c, d->name), e = field(c, obj, 3), mk = field(c, rhs, 3);
-    Form nfields = receipt_num(c, ctor->fields);
-    Form goal = FORM(c, "appProjs", tn, e, nfields, nfields, mk, mk);
+    if (!obj || !rhs) return 0;
+    /* The constructor application and the structure type must use the
+     * very same parameter list. A lambda in this list can have received
+     * a different fresh name on the constructor side. Reuse the spelling
+     * from the object and justify the change by alpha conversion. */
+    Form tn = receipt_name(c, d->name), e = field(c, obj, 3), t = field(c, obj, 5);
+    Proof params = spine(c, t, n);
+    if (!params) return 0;
+    Form ls = operand(c, field(c, params, 1), 1);
+    Form mk = FORM(c, "constant", receipt_name(c, ctor->name), ls);
+    Form xs = field(c, params, 2);
+    for (uint32_t j = 0; j < n; ++j) {
+        mk = FORM(c, "app", mk, operand(c, xs, 0));
+        xs = operand(c, xs, 1);
+    }
+    Proof ctor_params = spine(c, mk, n);
+    Form fields = c->zero;
+    for (uint32_t j = 0; j < ctor->fields; ++j) {
+        mk = FORM(c, "app", mk, FORM(c, "proj", tn, fields, e));
+        fields = FORM(c, "next", fields);
+    }
+    rhs = receipt_fit(c, rhs, equality(c, g, mk, mk, t));
+    if (!rhs) return 0;
+    Form goal = FORM(c, "appProjs", tn, e, fields, fields, mk, mk);
     Proof ps = AX(c, "appProjsNil", goal);
     for (uint32_t j = ctor->fields; j && ps; --j) ps = USE(c, "appProjsStep", 0, ps);
-    Proof params = spine(c, field(c, obj, 5), n);
-    Proof ctor_params = spine(c, field(c, ps, 4), n);
-    return USE(c, "structEta", 0, info(c, tn, true), params, ctor_params, ps, obj, rhs);
+    return USE(c, "structEta", 0, info(c, tn, true), receipt_levels_eq(c, ls, ls),
+               params, ctor_params, ps, obj, rhs);
 }

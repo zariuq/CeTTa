@@ -3,10 +3,10 @@
 #endif
 #include "mg_run.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 #include "mg_gslt_reader.h"
+#include "src/byte_file.h"
 
 /* The reader's error in Megalodon's words. */
 static void source_error(const MgSource *src, char *message, size_t cap) {
@@ -26,30 +26,46 @@ static void source_error(const MgSource *src, char *message, size_t cap) {
 MgRunStatus mg_run_files(MgElab *e, const MgRunFile *files, int count, char *message, size_t cap) {
     if (cap)
         message[0] = '\0';
-    MgSource *src = NULL;
-    char **texts = calloc(count > 0 ? (size_t)count : 1u, sizeof(char *));
-    MgRunStatus status = texts ? MG_RUN_OK : MG_RUN_UNREADABLE;
+    MgSource *src = mg_source_new(NULL, 0);
+    if (!src) {
+        snprintf(message, cap, "cannot start the document reader");
+        return MG_RUN_RESOURCE;
+    }
+    MgRunStatus status = MG_RUN_OK;
+    CettaByteFile input;
     for (int f = 0; f < count && status == MG_RUN_OK; ++f) {
-        size_t len;
-        texts[f] = mg_gslt_file_bytes(files[f].path, &len);
-        if (!texts[f]) {
-            snprintf(message, cap, "cannot read %s", files[f].path);
+        const char *path = files[f].path;
+        if (!cetta_byte_file_open(&input, path)) {
+            snprintf(message, cap, "cannot read %s", path);
             status = MG_RUN_UNREADABLE;
             break;
         }
-        if (!src)
-            src = mg_source_new(texts[f], len);
-        else
-            mg_source_set_input(src, texts[f], len);
+        mg_source_set_document(src, (CettaByteSource){.window=&input.window});
         mg_elab_begin_file(e, files[f].signature);
         for (;;) {
             const MgSourceItem *item;
             int r = mg_source_next(src, &item);
-            if (r == 0)
+            if (r == 0) {
+                if (!mg_source_complete(src)) {
+                    int line, ch;
+                    mg_source_position(src, &line, &ch);
+                    snprintf(message, cap, "Incomplete item after line %d char %d", line, ch);
+                    status = MG_RUN_FAILURE;
+                }
                 break;
+            }
             if (r < 0) {
-                source_error(src, message, cap);
-                status = MG_RUN_FAILURE;
+                MgGsltReadStatus why = mg_source_result(src);
+                if (why == MG_GSLT_READ_IO) {
+                    snprintf(message, cap, "cannot read %s", path ? path : "standard input");
+                    status = MG_RUN_UNREADABLE;
+                } else if (why == MG_GSLT_READ_NOMEM) {
+                    snprintf(message, cap, "out of memory reading document");
+                    status = MG_RUN_RESOURCE;
+                } else {
+                    source_error(src, message, cap);
+                    status = MG_RUN_FAILURE;
+                }
                 break;
             }
             int v = mg_elab_item(e, item);
@@ -59,10 +75,8 @@ MgRunStatus mg_run_files(MgElab *e, const MgRunFile *files, int count, char *mes
                 break;
             }
         }
+        cetta_byte_file_close(&input);
     }
     mg_source_free(src);
-    for (int f = 0; texts && f < count; ++f)
-        free(texts[f]);
-    free(texts);
     return status;
 }

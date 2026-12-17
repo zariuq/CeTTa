@@ -79,6 +79,10 @@ TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */
 TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument);
+/* Remove count consecutive binders. Arguments are in application order
+ * (outermost first) and live in the surrounding scope. Free references
+ * beyond the removed binders keep referring to that surrounding scope. */
+TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, uint32_t count);
 
 typedef struct {
     uint32_t index;

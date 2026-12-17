@@ -236,8 +236,10 @@ static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj)
         return bad(r);
     }
     if (kind == LD_DEF) {
-        if (!is(field(obj, "safety"), "safe"))
-            return lean_fail(k, LEAN_DECLINE, "unsafe or partial definition");
+        Atom *safety = field(obj, "safety");
+        if (is(safety, "unsafe")) return lean_fail(k, LEAN_REFUSE, "unsafe definition in safe export");
+        if (is(safety, "partial")) return lean_fail(k, LEAN_REFUSE, "partial definition in safe export");
+        if (!is(safety, "safe")) return lean_fail(k, LEAN_DECLINE, "unknown definition safety");
         Atom *hints = field(obj, "hints");
         if (is(hints, "abbrev")) decl->height = UINT32_MAX;
         else if (!is(hints, "opaque") &&
@@ -246,7 +248,7 @@ static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj)
     } else if (kind != LD_THM) {
         bool unsafe;
         if (!boolean(field(obj, "isUnsafe"), &unsafe)) return bad(r);
-        if (unsafe) return lean_fail(k, LEAN_DECLINE, "unsafe declaration");
+        if (unsafe) return lean_fail(k, LEAN_REFUSE, "unsafe declaration in safe export");
     }
     if (kind == LD_AXIOM) return true;
     if (kind != LD_CTOR) decl->members = vector(r, field(obj, "all"), &r->names);
@@ -388,46 +390,40 @@ typedef struct {
     Reader reader[2];
     LeanHistory *history;
     LeanReceipts *receipts;
+    LeanReadStats *stats;
     CettaNativeSha256 digest;
 } Stream;
 
 /* Collection runs only after a complete declaration. The input may
  * still refer to any earlier export index. Declaration records and any
  * saved arithmetic derivations can also own terms created by checking. */
-typedef struct {
-    LeanKernel *kernel;
-    LeanTerm *data;
-    size_t count, capacity;
-} Roots;
-
-static bool retain(Roots *r, LeanTerm x) {
-    if (!x || x < r->kernel->kinds) return true;
-    if (!lean_reserve(r->kernel, (void **)&r->data, &r->capacity, r->count+1, sizeof(*r->data)))
-        return false;
-    r->data[r->count++] = x;
-    return true;
+static bool retain(TcRetainer *r, LeanTerm x) {
+    return !x || tc_retain_term(r, x);
 }
 
-static bool retain_law(Roots *r, const LeanGraph *g) {
+static bool retain_law(TcRetainer *r, const LeanGraph *g) {
     for (size_t i = 0; i < g->size; ++i) {
         const LeanStep *s = &g->nodes[i];
         if (!retain(r, s->context) || !retain(r, s->a) || !retain(r, s->b)) return false;
     }
-    /* Memo values are proof indices. Both halves of a key are terms. */
-    const TcTermMemo *tables[] = {&g->inferred, &g->weak, &g->compared, &g->head};
+    /* Both halves of a key are terms. A blocked comparison also
+     * records a term as its value, where the others name proofs. */
+    const TcTermMemo *tables[] = {&g->inferred, &g->weak, &g->compared, &g->head, &g->blocked};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         const TcTermMemo *t = tables[i];
         for (size_t j = 0; j < t->capacity; ++j) {
             TcTermEntry e = t->slots[j];
             if (e.value && (!retain(r, (LeanTerm)(e.key >> 32)) || !retain(r, (LeanTerm)e.key)))
                 return false;
+            if (t == &g->blocked && !retain(r, e.value)) return false;
         }
     }
     return true;
 }
 
-static bool retain_stream(Roots *r, Stream *s) {
-    LeanKernel *k = r->kernel;
+static bool retain_stream(TcRetainer *r, const void *context) {
+    const Stream *s = context;
+    const LeanKernel *k = s->history->kernels;
     /* Paired readers share term identifiers. Spellings have a separate
      * occurrence store and do not belong in the semantic root set. */
     const Reader *reader = s->reader;
@@ -457,19 +453,19 @@ static bool retain_stream(Roots *r, Stream *s) {
 static bool collect_stream(Stream *s) {
     LeanHistory *h = s->history;
     LeanKernel *k = h->kernels;
-    if (tc_terms_live(k->terms) < h->collect_at) return true;
+    size_t live = tc_terms_live(k->terms);
+    if (live < h->collect_at) return true;
+    if (s->stats && live > s->stats->peak_terms) s->stats->peak_terms = live;
     for (size_t i = 0; i < h->engines; ++i) {
         lean_release_scratch(k+i);
         tc_binder_forget_recycled(k[i].binder);
     }
     if (s->receipts) {
         free(s->receipts->expanded.slots);
-        free(s->receipts->inductive.slots);
-        s->receipts->expanded = s->receipts->inductive = (TcTermMemo){0};
+        s->receipts->expanded = (TcTermMemo){0};
     }
-    Roots r = {.kernel=k};
-    bool ok = retain_stream(&r, s) && tc_terms_collect(k->terms, h->pinned, r.data, r.count);
-    free(r.data);
+    bool ok = tc_terms_collect_from(k->terms, h->pinned, retain_stream, s);
+    if (ok && s->stats) ++s->stats->collections;
     h->collect_at = 3 * tc_terms_live(k->terms) + 262144;
     return ok || lean_fail(k, LEAN_RESOURCE, "collecting term store");
 }
@@ -534,11 +530,23 @@ static bool read_line(void *context, Atom *value, size_t line) {
     LeanKernel *k = h->kernels;
     size_t before = k->count, checked = k->checked;
     uint8_t quot = k->quot_seen;
+    uint64_t work = k->work, proofs = k->proofs;
     if (check_line(s, value, line)) {
         if (k->checked == checked) return true;
         if (lean_reserve(k, (void **)&h->roots, &h->capacity, h->size+1, sizeof(*h->roots)) &&
             (!s->receipts || lean_receipts_block(s->receipts, k, before))) {
             h->roots[h->size++] = s->reader[0].attempted;
+            if (s->stats) {
+                if (k->work - work > s->stats->max_work) {
+                    s->stats->max_work = k->work - work;
+                    s->stats->max_work_line = line;
+                    s->stats->max_work_name = s->reader[0].attempted;
+                }
+                if (k->proofs - proofs > s->stats->max_proofs) {
+                    s->stats->max_proofs = k->proofs - proofs;
+                    s->stats->max_proofs_line = line;
+                }
+            }
             if (h->per_declaration)
                 for (size_t i = 0; i < h->engines; ++i) k[i].remaining = h->budget;
             return collect_stream(s);
@@ -606,7 +614,8 @@ static void input_error(LeanKernel *k, CettaJsonRuntimeV1Status status) {
 LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opts) {
     struct timespec begin = {0}, end = {0};
     clock_gettime(CLOCK_MONOTONIC, &begin);
-    Stream s = {.history=h};
+    h->stats = (LeanReadStats){0};
+    Stream s = {.history=h, .stats=opts->statistics ? &h->stats : NULL};
     LeanKernel *k = h->kernels;
     h->start = h->size;
     h->digest[0] = 0;
@@ -623,6 +632,7 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
         current->line = current->checked = 0;
         current->status = LEAN_ACCEPT;
         current->reason = NULL;
+        current->conflict = 0;
         Reader *r = &s.reader[i];
         r->kernel = current;
         if (!append(r, &r->names, 0, current->anonymous, 0) ||
@@ -662,6 +672,9 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
         lean_receipts_close(&receipts);
     }
     for (size_t i = 0; i < h->engines; ++i) reader_free(&s.reader[i]);
+    /* The live term count grows monotonically between collections. */
+    if (s.stats && tc_terms_live(k->terms) > s.stats->peak_terms)
+        s.stats->peak_terms = tc_terms_live(k->terms);
     clock_gettime(CLOCK_MONOTONIC, &end);
     h->elapsed_ms = 1000.0*(end.tv_sec-begin.tv_sec) + 1e-6*(end.tv_nsec-begin.tv_nsec);
     h->total_work += k->work;
@@ -681,6 +694,8 @@ int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts, Cett
     if (lean_history_open(&h, opts, engines)) {
         FILE *input = !strcmp(path, "-") ? stdin : fopen(path, "rb");
         if (!input) lean_fail(k, LEAN_FAULT, "cannot open export");
+        else if (input == stdin && opts->check_mmb && !strcmp(opts->check_mmb, "-"))
+            lean_fail(k, LEAN_FAULT, "export and proof require separate inputs");
         else {
             lean_history_read(&h, input, opts);
             if (input != stdin) fclose(input);
@@ -698,9 +713,7 @@ int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts, Cett
         if (opts->count_only) printf("%zu\n", k->checked);
         else printf("(lean:accepted %zu %" PRIu64 " \"%s\")\n", k->checked, k->proofs, engine);
     }
-    if (opts->statistics)
-        fprintf(stderr, "(LeanStats declarations=%zu proofs=%" PRIu64 " work=%" PRIu64 " terms=%zu)\n",
-                k->checked, k->proofs, k->work, k->terms ? tc_terms_live(k->terms) : 0);
+    if (opts->statistics) lean_history_print_stats(stderr, &h);
     lean_history_close(&h);
     if (!prior_symbols) {
         g_symbols = NULL;

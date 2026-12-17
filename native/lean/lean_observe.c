@@ -1,7 +1,8 @@
 /* Checking a ground observation by computation.
  *
  * The claim is that one expression, in a specified local context, computes
- * to a particular Boolean constructor or numeral. Only that claim escapes.
+ * to a particular Boolean constructor or numeral. A comparison can also
+ * report two conflicting constructor heads or numerals for diagnostics.
  * While checking it, keep delayed arguments in their lexical environment.
  * A constructor exposes its fields without computing them. A recursor can
  * demand one field, discard another and share a third with a recursive call.
@@ -14,7 +15,7 @@
 #include "lean_arithmetic.h"
 
 typedef struct Cell Cell;
-typedef enum { PAIR, DELAYED, BUSY, READY, FUNCTION, HEAD, NUMBER, UNKNOWN } Kind;
+typedef enum { PAIR, DELAYED, BUSY, READY, FUNCTION, HEAD, NUMBER, PROPOSITION, UNKNOWN } Kind;
 struct Cell {
     unsigned refs;
     Kind kind;
@@ -22,13 +23,44 @@ struct Cell {
     union { struct { Cell *arg, *rest; }; CettaBigInteger number; };
 };
 
+/* A closed application can share a suspension across demands in one
+ * declaration. A null value records that this code needs its caller's
+ * environment. The prefix is fixed for the lifetime of the table. */
+enum { DEMAND_SLOTS = 512 };
+typedef struct { LeanTerm code; Cell *value; } DemandSlot;
+
+/* A syntax cursor is independent of the lexical environment. The
+ * declaration pointer is valid until this observation ends. Only a
+ * closed application can additionally cache its delayed value. */
 typedef struct {
+    LeanTerm code;
+    LeanTag tag;
+    union {
+        const LeanDecl *decl;
+        uint32_t index;
+        struct { LeanTerm fn, arg; } app;
+        struct { LeanTerm body, value; } bind;
+        struct { LeanTerm obj; uint32_t field; } proj;
+    };
+} Head;
+
+enum { HEAD_SLOTS = 2048 };
+typedef struct {
+    Head heads[HEAD_SLOTS];
+    DemandSlot demands[DEMAND_SLOTS];
+} ObservationCache;
+
+typedef struct LeanEvaluation {
     LeanKernel *k;
     Arena heap;
     Cell *available;
+    TcTermMemo demanded;
     Cell **definitions;
-    Cell *zero;
+    size_t capacity;
+    Cell *zero, *neutral;
+    ObservationCache *cache;
     bool naturals;
+    bool equality;
     uint64_t reductions;
 } Observation;
 
@@ -61,7 +93,7 @@ static void release(Observation *o, Cell *v) {
     }
 }
 
-static Cell *cell(Observation *o, Kind kind, LeanTerm term, Cell *arg, Cell *rest) {
+static inline Cell *cell(Observation *o, Kind kind, LeanTerm term, Cell *arg, Cell *rest) {
     Cell *v = o->available;
     if (v) o->available = v->link;
     /* Charge growth, not reuse. A suspended recursion can have many
@@ -116,13 +148,63 @@ static Cell *prepend(Observation *o, Cell *xs, uint32_t n, Cell *ys) {
     return ys;
 }
 
-static Cell *delay(Observation *o, LeanTerm code, Cell *env) {
-    LeanKernel *k = o->k;
-    switch (tag(k, code)) {
-    case L_VAR: {
-        Cell *v = get(env, index_of(k, first(k, code)));
-        return v ? keep(v) : cell(o, UNKNOWN, 0, NULL, NULL);
+/* Forcing a theorem or an opaque head always gets stuck, regardless
+ * of its arguments. In particular a suspended constructor proof need
+ * not retain the entire recursion that produced its fields. This is
+ * local to evaluation. Typing still checks every argument. */
+static Cell *shared_application(Observation *o, LeanTerm code) {
+    DemandSlot *slot = &o->cache->demands[code % DEMAND_SLOTS];
+    if (slot->code != code) {
+        release(o, slot->value);
+        *slot = (DemandSlot){.code=code};
+        const LeanDecl *d = lean_root_decl(o->k, code);
+        if (d && (d->kind == LD_THM || d->kind == LD_OPAQUE || d->kind == LD_AXIOM))
+            slot->value = keep(o->neutral);
+        else if (tc_locally_closed(o->k->terms, code) == TC_DECIDED_ADMITTED)
+            slot->value = cell(o, DELAYED, code, NULL, NULL);
     }
+    return keep(slot->value);
+}
+
+static Head read_head(const LeanKernel *k, LeanTerm t) {
+    Head h = {.code=t, .tag=tag(k, t)};
+    switch (h.tag) {
+    case L_CONST: {
+        const LeanDecl *d = lean_find(k, first(k, t));
+        if (d && width(k, d->params) == width(k, second(k, t))) h.decl = d;
+        break;
+    }
+    case L_VAR: h.index = index_of(k, first(k, t)); break;
+    case L_APP: h.app.fn = first(k, t); h.app.arg = second(k, t); break;
+    case L_LAM: h.bind.body = body_of(k, t); break;
+    case L_LET: h.bind.body = body_of(k, t); h.bind.value = second(k, t); break;
+    case L_PROJ: h.proj.obj = third(k, t); h.proj.field = index_of(k, second(k, t)); break;
+    default: break;
+    }
+    return h;
+}
+
+static inline Head head(Observation *o, LeanTerm t) {
+    if (!o->cache) return read_head(o->k, t);
+    Head *h = &o->cache->heads[t % HEAD_SLOTS];
+    if (h->code != t) *h = read_head(o->k, t);
+    return *h;
+}
+
+static inline Cell *delay(Observation *o, LeanTerm code, Cell *env) {
+    Head h = head(o, code);
+    switch (h.tag) {
+    case L_VAR: {
+        Cell *v = get(env, h.index);
+        return keep(v ? v : o->neutral);
+    }
+    case L_SORT: case L_PI: return keep(o->neutral);
+    case L_APP:
+        if (o->cache) {
+            Cell *v = shared_application(o, code);
+            if (v) return v;
+        }
+        break;
     case L_LAM: return cell(o, FUNCTION, code, keep(env), NULL);
     case L_CONST: case L_NAT: case L_STRING: env = NULL; break;
     default: break;
@@ -147,10 +229,75 @@ static Cell *force(Observation *o, Cell *v) {
     return keep(v->arg);
 }
 
+/* Charge each observation for the definitions it actually needs. An
+ * observation of a single numeral after a long import can touch none.
+ * The table holds indices so recursively demanding another definition
+ * can grow the slot vector without invalidating a borrowed cell. */
+static Cell *global_value(Observation *o, const LeanDecl *d) {
+    uint32_t i = tc_memo_get(&o->demanded, d->name);
+    if (!i) {
+        size_t count = o->demanded.used;
+        if (!lean_reserve(o->k, (void **)&o->definitions, &o->capacity, count+1, sizeof(Cell *)))
+            return NULL;
+        i = (uint32_t)count + 1;
+        if (!lean_put(o->k, &o->demanded, d->name, i)) return NULL;
+        o->definitions[count] = delay(o, d->value, NULL);
+    }
+    return force(o, o->definitions[i-1]);
+}
+
+/* Numeric demand consumes a value and returns its compact form. Leave
+ * succ as a constructor until this point so that a recursor can use
+ * its head without computing the predecessor. An explicit spine can
+ * be arbitrarily deep. Accumulate its length on the way down. */
+static Cell *compact(Observation *o, Cell *v) {
+    LeanKernel *k = o->k;
+    if (!v || v->kind != HEAD || !o->naturals) return v;
+    LeanTerm s = mono(k, k->nat_succ);
+    int64_t extra = 0;
+    while (v && v->kind == HEAD && v->term == s && length(v->arg) == 1) {
+        if (extra == INT64_MAX || !lean_tick(k)) {
+            release(o, v);
+            lean_fail(k, LEAN_RESOURCE, "successor chain");
+            return NULL;
+        }
+        ++extra;
+        Cell *previous = force(o, v->arg->arg);
+        release(o, v);
+        v = previous;
+    }
+    if (!extra || !v) return v;
+    Cell *sum = v->kind == NUMBER ? number(o) : NULL;
+    if (sum && (!cetta_big_set_i64(&sum->number, extra) ||
+                !cetta_big_operation(CETTA_EXACT_INTEGER_V1_ADD, &sum->number, &sum->number, &v->number))) {
+        release(o, sum);
+        sum = NULL;
+        lean_fail(k, LEAN_RESOURCE, "successor sum");
+    }
+    release(o, v);
+    return sum;
+}
+
 static Cell *calculate(Observation *o, const LeanDecl *d, Cell *args) {
     LeanKernel *k = o->k;
-    Cell *rhs = args->rest ? force(o, args->rest->arg) : keep(o->zero);
-    Cell *lhs = rhs && rhs->kind == NUMBER ? force(o, args->arg) : NULL;
+    Cell *rhs = args->rest ? compact(o, force(o, args->rest->arg)) : keep(o->zero);
+    /* These three open equations are constant in the first operand.
+     * Asking for its value can force an arbitrarily large discarded term.
+     * A pointwise identity only on numerals would not suffice here. */
+    if (args->rest && rhs && rhs->kind == NUMBER && !cetta_big_sign(&rhs->number)) {
+        if (d->arithmetic == MUL || d->arithmetic == DIV) return rhs;
+        if (d->arithmetic == POW) {
+            release(o, rhs);
+            Cell *one = number(o);
+            if (one && !cetta_big_set_i64(&one->number, 1)) {
+                release(o, one);
+                lean_fail(k, LEAN_RESOURCE, "arithmetic identity");
+                return NULL;
+            }
+            return one;
+        }
+    }
+    Cell *lhs = rhs && rhs->kind == NUMBER ? compact(o, force(o, args->arg)) : NULL;
     Cell *result = NULL;
     if (lhs && lhs->kind == NUMBER) {
         result = number(o);
@@ -205,7 +352,7 @@ static LeanTerm at_position(LeanKernel *k, LeanTerm root, LeanTerm ctor, uint32_
 static Cell *lookup(Observation *o, const LeanDecl *d, Cell *args) {
     Cell *root = get(args, d->lookup.arity-2);
     if (!root || root->kind != DELAYED || !cons_cell(o->k, root->term, d->lookup.constructor)) return NULL;
-    Cell *index = force(o, get(args, d->lookup.arity-1));
+    Cell *index = compact(o, force(o, get(args, d->lookup.arity-1)));
     int64_t n = 0;
     bool known = index && index->kind == NUMBER && cetta_big_fits_i64(&index->number, &n);
     release(o, index);
@@ -216,6 +363,24 @@ static Cell *lookup(Observation *o, const LeanDecl *d, Cell *args) {
     Cell *result = force(o, v);
     release(o, v);
     return result;
+}
+
+static bool same_data(Observation *, Cell *, Cell *);
+
+/* K for a homogeneous equality with an opaque proof. The two endpoints
+ * must themselves compute to equal data, or inhabit one proposition.
+ * The existence of a proof argument alone cannot select this branch. */
+static bool diagonal(Observation *o, const LeanDecl *rec, Cell *args) {
+    LeanKernel *k = o->k;
+    if (k->status || rec->family != k->eq || !rec->singleton || rec->num_params != 2 ||
+        rec->indices != 1 || rec->motives != 1 || rec->minors != 1 ||
+        rec->rule_count != 1 || rec->rules[0].fields) return false;
+    if (!o->equality) o->equality = lean_equality_installed(k);
+    if (!o->equality) return false;
+    Cell *type = force(o, get(args, 0));
+    bool proofs = type && type->kind == PROPOSITION;
+    release(o, type);
+    return proofs || same_data(o, get(args, 1), get(args, 4));
 }
 
 /* Replace the recursor redex with the selected admitted equation.
@@ -229,8 +394,10 @@ static LeanTerm eliminate(Observation *o, const LeanDecl *d, Cell **pending) {
     Cell *v = force(o, get(args, major)), *fields = NULL;
     LeanTerm code = 0;
     const LeanEquation *eq;
-    if (!v) return 0;
-    if (v->kind == HEAD) {
+    if (!v) {
+        if (!diagonal(o, d, args)) return 0;
+        eq = d->rules;
+    } else if (v->kind == HEAD) {
         eq = lean_method(d, first(k, v->term));
         /* In a nested family the container can have a different
          * parameter count. Only the final fields enter the minor. */
@@ -271,11 +438,15 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
     Cell *v = NULL;
     while (code && !k->status) {
         if (!(++o->reductions & 63) && !lean_tick(k)) break;
-        LeanTerm a = first(k, code);
-        switch (tag(k, code)) {
+        /* Small observations pay no table allocation. A miss or an
+         * unavailable cache always leaves ordinary suspension usable. */
+        if (o->reductions == DEMAND_SLOTS)
+            o->cache = calloc(1, sizeof(*o->cache));
+        Head h = head(o, code);
+        switch (h.tag) {
         case L_APP:
-            args = cons(o, delay(o, second(k, code), scope), args);
-            code = a;
+            args = cons(o, delay(o, h.app.arg, scope), args);
+            code = h.app.fn;
             continue;
         case L_LAM: {
             if (!args) {
@@ -296,24 +467,24 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
                 release(o, args);
             }
             args = rest;
-            code = body_of(k, code);
+            code = h.bind.body;
             continue;
         }
         case L_LET:
-            scope = cons(o, delay(o, second(k, code), scope), scope);
-            code = body_of(k, code);
+            scope = cons(o, delay(o, h.bind.value, scope), scope);
+            code = h.bind.body;
             continue;
         case L_VAR:
-            v = force(o, get(scope, index_of(k, a)));
+            v = force(o, get(scope, h.index));
             break;
         case L_PROJ: {
-            Cell *object = delay(o, third(k, code), scope);
+            Cell *object = delay(o, h.proj.obj, scope);
             Cell *value = force(o, object);
             release(o, object);
             const LeanDecl *ctor = value && value->kind == HEAD
                 ? lean_find(k, first(k, value->term)) : NULL;
-            uint32_t i = index_of(k, second(k, code));
-            if (ctor && ctor->kind == LD_CTOR && ctor->family == a && i < ctor->fields &&
+            uint32_t i = h.proj.field;
+            if (ctor && ctor->kind == LD_CTOR && ctor->family == first(k, code) && i < ctor->fields &&
                 length(value->arg) == ctor->num_params + ctor->fields)
                 v = force(o, get(value->arg, ctor->num_params+i));
             release(o, value);
@@ -332,8 +503,9 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
             }
             goto done;
         case L_CONST: {
-            const LeanDecl *d = lean_find(k, a);
-            if (!d || width(k, d->params) != width(k, second(k, code))) goto done;
+            const LeanDecl *d = h.decl;
+            if (!d) goto done;
+            LeanTerm a = d->name;
             release(o, scope);
             scope = NULL;
             uint32_t n = length(args);
@@ -341,8 +513,7 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
                 v = keep(o->zero);
                 goto done;
             }
-            if ((d->arithmetic || (a == k->nat_succ && o->naturals)) &&
-                lean_natural_operation(k, d, n)) {
+            if (d->arithmetic && lean_natural_operation(k, d, n)) {
                 v = calculate(o, d, args);
                 goto done;
             }
@@ -350,7 +521,7 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
                 /* A field or a higher-order parameter can return a
                  * partially applied operation. Retain its head and
                  * arguments until the call is saturated. */
-                uint32_t arity = d->arithmetic ? (d->arithmetic == PRED ? 1u : 2u) : d->lookup.arity;
+                uint32_t arity = d->arithmetic ? lean_arithmetic_arity(d->arithmetic) : d->lookup.arity;
                 if (n < arity) {
                     v = cell(o, HEAD, code, args, NULL);
                     args = NULL;
@@ -367,14 +538,18 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
                     code = d->value;
                     continue;
                 }
-                Cell **slot = &o->definitions[d - k->decls];
-                if (!*slot) *slot = delay(o, d->value, NULL);
-                v = force(o, *slot);
+                v = global_value(o, d);
                 break;
             }
             if (d->kind == LD_REC && n > d->num_params+d->motives+d->minors+d->indices) {
                 code = eliminate(o, d, &args);
                 continue;
+            }
+            if (d->kind == LD_FAMILY && n == d->num_params + d->indices) {
+                LeanTerm t = d->type;
+                while (tag(k, t) == L_PI) t = body_of(k, t);
+                if (t == k->prop) v = cell(o, PROPOSITION, code, NULL, NULL);
+                goto done;
             }
             if (d->kind != LD_CTOR && d->kind != LD_REC) goto done;
             v = cell(o, HEAD, code, args, NULL);
@@ -399,97 +574,170 @@ done:
     return v;
 }
 
-static bool start(Observation *o, LeanKernel *k) {
-    *o = (Observation){.k=k};
-    o->definitions = calloc(k->count ? k->count : 1, sizeof(Cell *));
-    if (!o->definitions) return lean_fail(k, LEAN_RESOURCE, "observation");
-    arena_init(&o->heap);
+/* Keep the closed computations of a declaration together. Every query
+ * still supplies its own lexical environment. Release this state before
+ * changing the admitted prefix, recycling terms or replaying a proof. */
+static Observation *evaluation(LeanKernel *k) {
+    if (k->status) return NULL;
+    if (k->evaluation) return k->evaluation;
+    Observation *o = calloc(1, sizeof(*o));
+    if (!o || !arena_try_init(&o->heap)) {
+        free(o);
+        lean_fail(k, LEAN_RESOURCE, "evaluation storage");
+        return NULL;
+    }
+    k->evaluation = o;
+    o->k = k;
     o->zero = number(o);
+    o->neutral = cell(o, UNKNOWN, 0, NULL, NULL);
     o->naturals = lean_literal_type(k, LEAN_NODE(k, L_NAT, small(k, 0))) != 0;
-    return true;
+    return k->status ? NULL : o;
 }
 
-static void finish(Observation *o) {
+void lean_end_evaluation(LeanKernel *k) {
+    Observation *o = k->evaluation;
+    if (!o) return;
+    k->evaluation = NULL;
+    if (o->cache) {
+        for (size_t j = 0; j < DEMAND_SLOTS; ++j) release(o, o->cache->demands[j].value);
+        free(o->cache);
+    }
+    release(o, o->neutral);
     release(o, o->zero);
-    for (size_t i = 0; i < o->k->count; ++i) release(o, o->definitions[i]);
+    for (size_t i = 0; i < o->demanded.used; ++i) release(o, o->definitions[i]);
+    free(o->demanded.slots);
     free(o->definitions);
     arena_free(&o->heap);
+    free(o);
+}
+
+/* The surrounding equality fixes the type, hence the constructor's
+ * universe arguments and uniform parameters. Each earlier equal field
+ * fixes the type of the next. Omit only fields whose formation proof
+ * gives level zero unconditionally. Two suspended neutrals may have
+ * the same representation and still denote different variables. */
+static bool same_data(Observation *o, Cell *a, Cell *b) {
+    LeanKernel *k = o->k;
+    if (!lean_tick(k)) return false;
+    Cell *x = compact(o, force(o, a)), *y = x ? compact(o, force(o, b)) : NULL;
+    bool equal = false;
+    if (!x || !y || x->kind != y->kind) goto done;
+    if (x->kind == NUMBER) {
+        equal = cetta_big_cmp(&x->number, &y->number) == 0;
+        goto done;
+    }
+    if (x->kind != HEAD || first(k, x->term) != first(k, y->term)) goto done;
+    const LeanDecl *ctor = lean_find(k, first(k, x->term));
+    if (!ctor || ctor->kind != LD_CTOR || length(x->arg) != ctor->num_params + ctor->fields ||
+        length(x->arg) != length(y->arg) || width(k, ctor->field_levels) != ctor->fields ||
+        !lean_data_family(k, lean_find(k, ctor->family))) goto done;
+    Cell *l = skip(x->arg, ctor->num_params), *r = skip(y->arg, ctor->num_params);
+    for (uint32_t i = 0; i < ctor->fields; ++i, l = l->rest, r = r->rest) {
+        if (part(k, ctor->field_levels, i) != k->zero && !same_data(o, l->arg, r->arg))
+            goto done;
+    }
+    equal = true;
+done:
+    release(o, x);
+    release(o, y);
+    return equal;
 }
 
 /* A differing field can stop a search before building both normal forms.
  * A proof-valued family cannot distinguish its constructors. An unknown
  * field contributes no evidence in either direction. */
-static bool separates(Observation *o, Cell *x, Cell *y) {
+static LeanTerm separates(Observation *o, Cell *x, Cell *y) {
     LeanKernel *k = o->k;
-    if (!x || !y || x == y || !lean_tick(k)) return false;
-    if (x->kind == NUMBER && y->kind == NUMBER)
-        return cetta_big_cmp(&x->number, &y->number) != 0;
-    if (x->kind != HEAD || y->kind != HEAD) return false;
+    if (!x || !y || x == y || !lean_tick(k)) return 0;
+    if (x->kind == NUMBER && y->kind == NUMBER) {
+        if (!cetta_big_cmp(&x->number, &y->number)) return 0;
+        return LEAN_TUPLE(k, lean_encode_nat(k, &x->number), lean_encode_nat(k, &y->number));
+    }
+    if (x->kind != HEAD || y->kind != HEAD) return 0;
     const LeanDecl *a = lean_find(k, first(k, x->term));
     const LeanDecl *b = lean_find(k, first(k, y->term));
     if (!a || !b || a->kind != LD_CTOR || b->kind != LD_CTOR || a->family != b->family ||
         length(x->arg) != a->num_params + a->fields ||
         length(y->arg) != b->num_params + b->fields ||
-        !lean_data_family(k, lean_find(k, a->family))) return false;
-    if (a != b) return true;
+        !lean_data_family(k, lean_find(k, a->family))) return 0;
+    if (a != b) return LEAN_TUPLE(k, x->term, y->term);
     Cell *p = skip(x->arg, a->num_params), *q = skip(y->arg, b->num_params);
     for (; p && q && !k->status; p = p->rest, q = q->rest) {
         if (p->arg == q->arg) continue;
-        Cell *l = force(o, p->arg), *r = force(o, q->arg);
-        bool different = separates(o, l, r);
+        Cell *l = compact(o, force(o, p->arg)), *r = compact(o, force(o, q->arg));
+        LeanTerm different = separates(o, l, r);
         release(o, l);
         release(o, r);
-        if (different) return true;
+        if (different) return different;
     }
-    return false;
+    return 0;
 }
 
-bool lean_separate(LeanKernel *k, const LeanDecl *a, const LeanDecl *b) {
+LeanTerm lean_separate(LeanKernel *k, const LeanDecl *a, const LeanDecl *b) {
     if (!a || !b || a == b || a->kind != LD_DEF || b->kind != LD_DEF ||
         a->params != k->nil || b->params != k->nil || a->type != b->type ||
-        !lean_data_family(k, lean_root_decl(k, a->type))) return false;
-    Observation o;
-    if (!start(&o, k)) return false;
-    Cell *x = evaluate(&o, a->value, NULL, NULL), *y = evaluate(&o, b->value, NULL, NULL);
-    bool different = separates(&o, x, y);
-    release(&o, x);
-    release(&o, y);
-    finish(&o);
-    return different && !k->status;
+        !lean_data_family(k, lean_root_decl(k, a->type))) return 0;
+    Observation *o = evaluation(k);
+    if (!o) return 0;
+    Cell *x = compact(o, evaluate(o, a->value, NULL, NULL));
+    Cell *y = compact(o, evaluate(o, b->value, NULL, NULL));
+    LeanTerm different = separates(o, x, y);
+    release(o, x);
+    release(o, y);
+    return k->status ? 0 : different;
 }
 
-bool lean_observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, LeanTerm expected) {
-    bool literal = tag(k, expected) == L_NAT;
-    if (!literal && expected != mono(k, k->yes) && expected != mono(k, k->no)) return false;
-    Observation o;
-    if (!start(&o, k)) return false;
+/* A demand for a number may supply an expected literal. In that case
+ * compare it in place instead of encoding another copy. */
+static LeanTerm observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, bool numeric, LeanTerm literal) {
+    Observation *o = evaluation(k);
+    if (!o) return 0;
     Cell *scope = NULL;
     /* Install local definitions in dependency order. A bound variable
      * has no value and may occur only in an undemanded position. */
     for (LeanTerm g = ctx; g && g != k->nil && !k->status; g = first(k, g)) {
-        Cell *slot = third(k, g) ? cell(&o, DELAYED, third(k, g), NULL, NULL)
-                                 : cell(&o, UNKNOWN, 0, NULL, NULL);
-        scope = cons(&o, slot, scope);
+        Cell *slot = third(k, g) ? cell(o, DELAYED, third(k, g), NULL, NULL)
+                                 : keep(o->neutral);
+        scope = cons(o, slot, scope);
     }
     Cell *ordered = NULL;
     while (scope && !k->status) {
         Cell *slot = scope->arg;
         if (slot->kind == DELAYED) slot->arg = keep(ordered);
-        ordered = cons(&o, keep(slot), ordered);
+        ordered = cons(o, keep(slot), ordered);
         Cell *tail = keep(scope->rest);
-        release(&o, scope);
+        release(o, scope);
         scope = tail;
     }
-    release(&o, scope);
-    Cell *v = evaluate(&o, expr, ordered, NULL);
-    bool ok = false;
-    if (v && literal && v->kind == NUMBER) {
+    release(o, scope);
+    Cell *v = evaluate(o, expr, ordered, NULL);
+    if (numeric) v = compact(o, v);
+    LeanTerm answer = 0;
+    if (v && numeric && v->kind == NUMBER && !literal) {
+        answer = lean_encode_nat(k, &v->number);
+    } else if (v && literal && v->kind == NUMBER) {
         CettaBigInteger target;
         cetta_big_init(&target);
-        ok = lean_decode_nat(k, expected, &target) && !cetta_big_cmp(&v->number, &target);
+        if (lean_decode_nat(k, literal, &target) && !cetta_big_cmp(&v->number, &target))
+            answer = literal;
         cetta_big_free(&target);
-    } else if (v && !literal && v->kind == HEAD && !v->arg) ok = v->term == expected;
-    release(&o, v);
-    finish(&o);
-    return ok && !k->status;
+    } else if (v && !numeric && v->kind == HEAD && !v->arg &&
+               (v->term == mono(k, k->yes) || v->term == mono(k, k->no))) answer = v->term;
+    release(o, v);
+    return k->status ? 0 : answer;
+}
+
+bool lean_observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, LeanTerm expected) {
+    bool literal = tag(k, expected) == L_NAT;
+    if (!expected || (!literal && expected != mono(k, k->yes) && expected != mono(k, k->no)))
+        return false;
+    return observe(k, ctx, expr, literal, literal ? expected : 0) == expected;
+}
+
+LeanTerm lean_observed_number(LeanKernel *k, LeanTerm ctx, LeanTerm expr) {
+    return observe(k, ctx, expr, true, 0);
+}
+
+bool lean_decides_bool(LeanKernel *k, LeanTerm ctx, LeanTerm expr) {
+    return observe(k, ctx, expr, false, 0) != 0;
 }

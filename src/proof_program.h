@@ -16,8 +16,8 @@ typedef struct {
     char result;
 } CettaProofQuestion;
 
-/* First the result sort, then the operand sorts. An operand (X->Y)
- * binds an X in a body of sort Y. */
+/* First the result sort, then the operand sorts. An operand (X->Y->Z)
+ * binds an X and then a Y in a body of sort Z. */
 typedef struct { const char *name, *signature; } CettaProofOperation;
 typedef struct {
     const CettaProofQuestion *questions;
@@ -27,26 +27,33 @@ typedef struct {
 } CettaProofLanguage;
 
 enum { PROOF_INVALID, PROOF_SCOPE, PROOF_VARIABLE, PROOF_OPERATIONS };
+/* The procedure is immutable after scope and sort checking. An operation
+ * or a binder borrows its ordered children from the original term pool.
+ * A variable has no children and records its checked binding depth. */
+typedef struct {
+    uint16_t operation, arity;
+    uint32_t first;
+} CettaProofNode;
 struct TcTerms;
 typedef struct CettaProofProgram {
     struct TcTerms *terms;
     CettaProofEngine engine;
     uint32_t *answers;
-    uint16_t *operators;
-    uint32_t (*item)(const struct TcTerms *, uint32_t, uint32_t);
-    int64_t (*integer)(const struct TcTerms *, uint32_t);
+    CettaProofNode *nodes;
+    const uint32_t *items;
 } CettaProofProgram;
 
 static inline uint16_t proof_op(const CettaProofProgram *p, uint32_t term) {
-    return p->operators[term];
+    return p->nodes[term].operation;
 }
 
 static inline uint32_t proof_arg(const CettaProofProgram *p, uint32_t term, uint32_t i) {
-    return p->item(p->terms, term, i+1);
+    CettaProofNode n = p->nodes[term];
+    return i < n.arity ? p->items[n.first + i] : 0;
 }
 
 static inline uint32_t proof_index(const CettaProofProgram *p, uint32_t variable) {
-    return (uint32_t)p->integer(p->terms, proof_arg(p, variable, 0));
+    return p->nodes[variable].first;
 }
 
 /* A scoped operation borrows an operand for the duration of its body.

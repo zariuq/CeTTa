@@ -5,6 +5,12 @@
 ; Inference returns (Typed type proof). Proof references are local to one
 ; public question. A result becomes evidence only after independent replay.
 !(import! &self json)
+!(import! &self "lean_arithmetic.metta")
+!(import! &self "proof/Scoped.metta")
+!(import! &self "proof/Lean.metta")
+!(import! &self "proof/Maxima.metta")
+!(import! &self "proof/Environment.metta")
+!(import! &self "proof/Telescope.metta")
 
 ; A suspended term captures its lexical scope. Supply the expression
 ; table only at forcing time so the cached term owns no mutable space.
@@ -20,6 +26,8 @@
        (case (Pair (lean:force $job $a) (lean:force $job $b))
          (((Pair (Local $i) (Local $j)) (== $i $j))
           ((Pair (Sort $i) (Sort $j)) (== $i $j))
+          ((Pair (NatValue $i) (NatValue $j)) (== $i $j))
+          ((Pair (StrValue $s) (StrValue $t)) (== $s $t))
           ((Pair (Global $c $i $ls $v $a0) (Global $d $j $ms $w $b0))
            (and (== $c $d) (== $ls $ms)))
           ((Pair (Proj $r $i $p) (Proj $s $j $q))
@@ -69,13 +77,18 @@
           ($_out (add-atom $g (next output 0))))
      (add-atom $g (remaining $budget))))
 
-(= (lean:spend (Job $db $g))
+(= (lean:spend $job) (lean:charge $job 1))
+
+(= (lean:charge (Job $_db $g) $cost)
    (let $m (match $g (remaining $k) $k)
-     (if (> $m 0)
-         (let* (($n (- $m 1))
+     (if (>= $m $cost)
+         (let* (($n (- $m $cost))
                 ($_ (remove-atom $g (remaining $m))))
            (add-atom $g (remaining $n)))
-         (let $_ (add-atom $g exhausted) (empty)))))
+         (let* (($_old (remove-atom $g (remaining $m)))
+                ($_zero (add-atom $g (remaining 0)))
+                ($_stop (add-atom $g exhausted)))
+           (empty)))))
 
 (= (lean:fresh $g $which)
    (let* (($id (match $g (next $which $i) $i))
@@ -118,61 +131,19 @@
 ; evaluator. Replay independently validates equivalence and scope.
 (= (lean:level-code $l)
    (case $l
-     ((U0 (JsonArray ("zero")))
-      ((UVar $i) (JsonArray ("param" $i)))
-      ((US $u) (JsonArray ("succ" (lean:level-code $u))))
-      ((UMax $u $v) (JsonArray ("max" (lean:level-code $u) (lean:level-code $v))))
-      ((UIMax $u $v) (JsonArray ("imax" (lean:level-code $u) (lean:level-code $v)))))))
+     (((lean:zero) (JsonArray ("zero")))
+      ((lean:param $i) (JsonArray ("param" $i)))
+      ((lean:succ $u) (JsonArray ("succ" (lean:level-code $u))))
+      ((lean:max $u $v) (JsonArray ("max" (lean:level-code $u) (lean:level-code $v))))
+      ((lean:imax $u $v) (JsonArray ("imax" (lean:level-code $u) (lean:level-code $v)))))))
 
-(= (lean:join $a $b)
-   (if (== $a $b) $a
-       (case (Pair $a $b)
-         (((Pair U0 $_) $b)
-          ((Pair $_ U0) $a)
-          ((Pair (US $u) (US $v)) (US (lean:join $u $v)))
-          ($_ (UMax $a $b))))))
-
-; A successor anywhere in a maximum makes it positive. In an imax,
-; only the right operand can guarantee this.
-(= (lean:positive $u)
-   (case $u
-     (((US $_) true)
-      ((UMax $l $r) (or (lean:positive $l) (lean:positive $r)))
-      ((UIMax $_l $r) (lean:positive $r))
-      ($_ false))))
-
-; At a positive codomain, imax is max. Even if w may vanish,
-; imax 1 w = w. Keep the original levels in the evidence.
-(= (lean:product-level $u $w)
-   (if (or (== $u $w) (or (== $u U0) (== $u (US U0))))
-       $w
-       (if (lean:positive $w) (lean:join $u $w) (UIMax $u $w))))
-
-(= (lean:level-normal $l)
-   (case $l
-     (((US $u) (US (lean:level-normal $u)))
-      ((UMax $u $v) (lean:join (lean:level-normal $u) (lean:level-normal $v)))
-      ((UIMax $u $v)
-       (let $w (lean:level-normal $v)
-         (if (== $w U0) U0 (lean:product-level (lean:level-normal $u) $w))))
-      ($_ $l))))
-
-; A maximum is below another maximum when every summand is
-; dominated. Count successors instead of expanding a distributive tree.
-(= (lean:below $x $m $y $n)
-   (case (Pair $x $y)
-     (((Pair (US $u) $_v) (lean:below $u (+ 1 $m) $y $n))
-      ((Pair $_u (US $v)) (lean:below $x $m $v (+ 1 $n)))
-      ((Pair (UMax $a $b) $_v) (and (lean:below $a $m $y $n)
-                                      (lean:below $b $m $y $n)))
-      ((Pair $_u (UMax $a $b)) (or (lean:below $x $m $a $n)
-                                     (lean:below $x $m $b $n)))
-      ($_ (and (<= $m $n) (or (== $x U0) (== $x $y)))))))
+; Read the same guarded maxima as the staged program, using finite sets
+; of summands here. Keep the original levels in the witness.
+(= (lean:positive $u) (level:order (Below (lean:succ (lean:zero)) $u)))
 
 (= (lean:level-eq $u $v)
    (if (== $u $v) true
-       (let* (($x (lean:level-normal $u)) ($y (lean:level-normal $v)))
-         (and (lean:below $x 0 $y 0) (lean:below $y 0 $x 0)))))
+       (and (level:order (Below $u $v)) (level:order (Below $v $u)))))
 
 (= (lean:levels-code $ls)
    (JsonArray (map-atom $ls $l (lean:level-code $l))))
@@ -236,9 +207,36 @@
      (case $e
        (((Global $c $slot $ls $t (Definition $i $v))
          (Reduced $v $t (lean:save $g $ctx ("DefEq" $i 0 (lean:levels-code $ls)) ())))
+        ((NatValue $n) (lean:expand-number $g $ctx $n))
+        ((StrValue $s) (lean:expand-string $g $ctx $s))
         ((Proj $tn $i $s) (lean:project-step $g $ctx $tn $i $s))
         ((App $fn $x) (lean:contract-app $g $ctx $fn $x))
         ($_ (empty))))))
+
+; A literal stays compact until a comparison asks for its constructors.
+; Replay checks the installed declarations and computes the expansion.
+(= (lean:expand-number $g $ctx $n)
+   (let* (((Job $db $_cache) $g)
+          ($t (lean:instance $db ("Nat") ()))
+          ($v (lean:successor-form $db $n)))
+     (Reduced $v $t (lean:save $g $ctx ("NatExpand" (str:number->string $n)) ()))))
+
+; Build the list from right to left. The code points are Unicode
+; scalar values, so a multibyte character contributes exactly one cons.
+(= (lean:expand-string $g $ctx $s)
+   (let* (((Job $db $_cache) $g)
+          ($t (lean:instance $db ("String") ()))
+          ($ofList (lean:instance $db ("String" "ofList") ()))
+          ($char (lean:instance $db ("Char") ()))
+          ($nil (App (lean:instance $db ("List" "nil") ((lean:zero))) $char))
+          ($reversed (foldl-atom (str:codepoint-values $s) () $acc $x (cons-atom $x $acc)))
+          ($xs (foldl-atom $reversed $nil $tail $n
+                 (let* ((true (< $n 1114112))
+                        (true (or (< $n 55296) (> $n 57343)))
+                        ($cons (App (lean:instance $db ("List" "cons") ((lean:zero))) $char))
+                        ($c (App (lean:instance $db ("Char" "ofNat") ()) (NatValue $n))))
+                   (App (App $cons $c) $tail)))))
+     (Reduced (App $ofList $xs) $t (lean:save $g $ctx ("StrExpand" $s) ()))))
 
 (= (lean:reduce-app $g $ctx $f $x)
    (case $f
@@ -248,10 +246,12 @@
               ((Typed $t $i) (lean:infer $g (cons-atom $a $ctx) ($b (Local $n))))
               ($family (lean:abstract $n $t)))
          (Reduced ($b $x) ($family $x) (lean:save $g $ctx ("Beta") ($i $j)))))
-      ($_ (let* (((Reduced $w $t $step) (lean:reduce $g $ctx $f))
-                 ((Typed (Pi $l $a $b) $i) (lean:head $g $ctx (Typed $t $step)))
-                 ((Typed $_a $j) (lean:check $g $ctx $x $a)))
-            (Reduced (App $w $x) ($b $x) (lean:save $g $ctx ("App") ($i $j))))))))
+      ($_ (lean:change-function $g $ctx $x (lean:reduce $g $ctx $f))))))
+
+(= (lean:change-function $g $ctx $x (Reduced $w $t $step))
+   (let* (((Typed (Pi $_l $a $b) $i) (lean:head $g $ctx (Typed $t $step)))
+          ((Typed $_a $j) (lean:check $g $ctx $x $a)))
+     (Reduced (App $w $x) ($b $x) (lean:save $g $ctx ("App") ($i $j)))))
 
 ; Apply a proved equation between abstractions. Each argument uses one
 ; congruence and the two beta equations in the actual result type.
@@ -293,10 +293,13 @@
 (= (lean:apps $f $xs)
    (foldl-atom $xs $f $op $arg (App $op $arg)))
 
-; Specializing a constructor or recursor type needs only its own
-; telescope. These products are generated with the declaration.
+; A telescope from a declaration is already a product at every step.
+; Forcing a reference reads the next binder without reducing its type.
+(= (lean:domains $db)
+   (|-> ($t) (let (Pi $_name $a $b) (lean:resume $db $t) (DomainBody $a $b))))
+
 (= (lean:codomain $db $type $args)
-   (foldl-atom $args $type $t $x (let (Pi $_n $_a $b) (lean:resume $db $t) ($b $x))))
+   (proof:specialize (lean:domains $db) $type $args))
 
 ; All three components of a computation equation have the same telescope.
 ; Reuse its domains from the declared right side and change just the body.
@@ -329,13 +332,20 @@
    (lean:telescope $op $arity $rhs ()
      (|-> ($db $args) (lean:iota-result $db $op $r $c $np $n $args))))
 
+; The quotient equation has the first five domains of Quot.lift.
+; Its last argument is the representative instead of the quotient.
+(= (lean:lift-body $_db ($alpha $_r $_beta $f $_h))
+   (Lam () $alpha (|-> ($a) (App $f $a))))
+
 (= (lean:contract $g $ctx $subject $rec $fixed $ctor $fields (Clause $i $count $rhs))
    (let* (((Job $db $_cache) $g)
-          ((Global $name $_s $ls $_t (Recursor $block $np $n $_indices $_k)) $rec)
+          ((Global $name $_s $ls $family (Recursor $block $np $n $_indices $_k)) $rec)
           ((Declared $_slot $vars $_id $_kind) (lean:get $db Earlier $name))
           (true (== (size-atom $fields) $count))
           ($arity (+ $n $count))
-          ($r (lean:pending (Instance $vars $ls) () $rhs))
+          ($r (if (== $rhs QuotLift)
+                  (lean:telescope Lam $n $family () lean:lift-body)
+                  (lean:pending (proof:environment $vars $ls) () $rhs)))
           ($l (lean:iota-side Lam $rec $ctor $np $n $arity $r))
           ($t (lean:iota-side Pi $rec $ctor $np $n $arity $r))
           ($law (lean:save $g $ctx ("DefEq" $block $i (lean:levels-code $ls)) ())))
@@ -390,8 +400,10 @@
 
 ; Only the major argument needs evaluation to discover the constructor.
 (= (lean:major-step $g $ctx $fn $major)
+   (lean:change-argument $g $ctx $fn $major (lean:reduce $g $ctx (lean:force $g $major))))
+
+(= (lean:change-argument $g $ctx $fn $major (Reduced $v $t $p))
    (let* (((Typed (Pi $_label $a $b) $i) (lean:head $g $ctx (lean:infer $g $ctx $fn)))
-          ((Reduced $v $t $p) (lean:reduce $g $ctx (lean:force $g $major)))
           ((Typed $_a $j) (lean:fit $g $ctx (Typed $t $p) $a)))
      (Reduced (App $fn $v) ($b $major) (lean:save $g $ctx ("App") ($i $j)))))
 
@@ -417,21 +429,10 @@
          (if (== (size-atom $args) (+ $n $i))
              (lean:rec-step $g $ctx $f $x $head $args)
              (lean:reduce-app $g $ctx (lean:resume $db $f) $x)))
+        ((Global ("Nat" $op) $_s () $_type (Definition $_i $_v))
+         (lean:otherwise (|-> () (let ($lhs) $args (lean:arithmetic $g $ctx $op $f $lhs $x)))
+                         (|-> () (lean:reduce-app $g $ctx (lean:resume $db $f) $x))))
         ($_ (lean:reduce-app $g $ctx (lean:resume $db $f) $x))))))
-
-; Keep the equality that exposes a product. In particular a declaration
-; with a reducible field type still needs its own typing evidence.
-(= (lean:product $g $ctx $term)
-   (let $t (lean:force $g $term)
-     (case $t
-       (((Pi $_label $a $b)
-         (let (Typed (Sort $u) $p) (lean:head $g $ctx (lean:infer $g $ctx $term))
-           (Product $a $b $u $p)))
-        ($_ (let* (((Reduced $w $type $p) (lean:reduce $g $ctx $t))
-                   ((Typed (Sort $u) $i) (lean:head $g $ctx (Typed $type $p)))
-                   ((Product $a $b $v $j) (lean:product $g $ctx $w))
-                   ((Typed $_t $k) (lean:fit $g $ctx (Typed (Sort $v) $j) (Sort $u))))
-              (Product $a $b $u (lean:save $g $ctx ("Trans") ($i $k)))))))))
 
 ; Compare two fresh openings. Agreement means the telescope does not
 ; depend on this field. The reader checks the actual occurrence condition.
@@ -440,16 +441,12 @@
        (let $n (size-atom $ctx)
          (if (lean:same $g (+ $n 2) ($b (Local $n)) ($b (Local (+ $n 1))))
              ()
-             (let (Typed $_t $p) (lean:check $g $ctx $a (Sort U0)) ($p))))
+             (let (Typed $_t $p) (lean:check $g $ctx $a (Sort (lean:zero))) ($p))))
        ()))
 
-(= (lean:walk-fields $g $ctx $guard $t $args)
-   (if (== $args ()) (Walk $t ())
-       (let* (((Product $a $b $_u $p) (lean:product $g $ctx $t))
-              (($x $xs) (decons-atom $args))
-              ($more (lean:field-guard $g $ctx $guard $a $b))
-              ((Walk $stop $steps) (lean:walk-fields $g $ctx $guard ($b $x) $xs)))
-         (Walk $stop (cons-atom $p (append $more $steps))))))
+(= (lean:arguments $g $ctx)
+   (|-> ($x $a $_b)
+     (let (Typed $_type $id) (lean:check $g $ctx $x $a) ($id))))
 
 (= (lean:projections $tn $s $n $rest)
    (if (== $n 0) $rest
@@ -463,18 +460,21 @@
           ((Structure $name $np $ni $nf $_eta) (lean:get $db Fields $tn))
           (true (< $i $nf))
           ((Typed $st $r) (lean:head $g $ctx $comparison))
-          ((Spine (Global $tn $_slot $ls $_t $_op) $args) (lean:spine $db $st ()))
+          ((Spine (Global $tn $_slot $ls $former $_op) $args) (lean:spine $db $st ()))
           (true (== (size-atom $args) (+ $np $ni)))
-          ((Typed (Sort $sl) $p) (lean:head $g $ctx (lean:infer $g $ctx $st)))
+          ((Sort $sl) (lean:resume $db (lean:codomain $db $former $args)))
+          ((Typed $_sort $p) (lean:check $g $ctx $st (Sort $sl)))
           ((Split $params $_inds) (lean:split $np $args))
           ((Global $_c $_m $_us $ty $_body) (lean:instance $db $name $ls))
           ($guard (not (lean:positive $sl)))
-          ((Walk $f $ps) (lean:walk-fields $g $ctx false $ty $params))
-          ((Walk $final $fs) (lean:walk-fields $g $ctx $guard $f (lean:projections $tn $s $i ())))
-          ((Product $a $_b $_u $last) (lean:product $g $ctx $final))
+          ($f (lean:codomain $db $ty $params))
+          ($visit (|-> ($_x $d $body) (lean:field-guard $g $ctx $guard $d $body)))
+          ((Walk $final $fs) (proof:walk (lean:domains $db) $visit $f
+                                        (lean:projections $tn $s $i ())))
+          ((Pi $_label $a $_b) (lean:resume $db $final))
           ((Typed (Sort $fl) $q) (lean:head $g $ctx (lean:infer $g $ctx $a)))
-          (true (or (not $guard) (lean:level-eq $fl U0)))
-          ($refs (append ($p $r) (append $ps (append $fs ($last $q))))))
+          (true (or (not $guard) (lean:level-eq $fl (lean:zero))))
+          ($refs (append ($p $r) (append $fs ($q)))))
      (Typed $a (lean:save $g $ctx ("ProjEq" $i) $refs))))
 
 (= (lean:project-step $g $ctx $tn $i $s)
@@ -482,12 +482,14 @@
           ((Structure $ctor $np $_ni $nf $_eta) (lean:get $db Fields $tn))
           ((Spine $head $args) (lean:spine $db $s ())))
      (case $head
-       (((Global $ctor $_slot $_us $_t $_op)
+       (((Global $ctor $_slot $_us $ty $_op)
          (let* ((true (== (size-atom $args) (+ $np $nf)))
                 ((Typed $t $p) (lean:infer $g $ctx (Proj $tn $i $s)))
                 ($v (index-atom $args (+ $np $i)))
-                ((Typed $_v $d) (lean:check $g $ctx $v $t)))
-           (Reduced $v $t (lean:save $g $ctx ("ProjBeta") ($p $d)))))
+                ((Typed $_v $d) (lean:check $g $ctx $v $t))
+                ((Walk $_result $ps) (proof:walk (lean:domains $db) (lean:arguments $g $ctx)
+                                                $ty $args)))
+           (Reduced $v $t (lean:save $g $ctx ("ProjBeta") (append ($p $d) $ps)))))
         ($_ (let* (((Reduced $w $t $p) (lean:reduce $g $ctx (lean:force $g $s)))
                    ((Typed $type $id) (lean:field-eq $g $ctx $tn $i $s (Typed $t $p))))
               (Reduced (Proj $tn $i $w) $type $id)))))))
@@ -538,7 +540,7 @@
                (Typed (Pi $label $a (lean:abstract $n $t))
                       (lean:save $g $ctx ("Lam") ($i $j)))))
         (Pi (let (Typed (Sort $v) $j) (lean:head $g $more $body)
-              (Typed (Sort (UIMax $u $v))
+              (Typed (Sort (lean:imax $u $v))
                      (lean:save $g $ctx ("Pi") ($i $j)))))))))
 
 (= (lean:congruent $g $ctx $a $b)
@@ -551,11 +553,19 @@
                 (lean:save $g $ctx ("Var" $index) ()))))
       ((Pair (Sort $u) (Sort $v))
        (let true (lean:level-eq $u $v)
-         (Typed (Sort (US $u)) (lean:save $g $ctx
+         (Typed (Sort (lean:succ $u)) (lean:save $g $ctx
            ("SortEq" (lean:level-code $u) (lean:level-code $v)) ()))))
       ((Pair (Global $c $i $ls $t $left) (Global $d $j $ms $s $right))
        (let true (== $c $d)
          (lean:global-eq $g $ctx $c $i $ls $ms $t)))
+      ((Pair (NatValue $n) (NatValue $n))
+       (let (Job $db $_) $g
+         (Typed (lean:instance $db ("Nat") ())
+                (lean:save $g $ctx ("NatLit" (str:number->string $n)) ()))))
+      ((Pair (StrValue $s) (StrValue $s))
+       (let (Job $db $_) $g
+         (Typed (lean:instance $db ("String") ())
+                (lean:save $g $ctx ("StrLit" $s) ()))))
       ((Pair (Proj $tn $i $x) (Proj $tn $i $y))
        (lean:field-eq $g $ctx $tn $i $x (lean:compare $g $ctx $x $y)))
       ((Pair (App $f $x) (App $h $y))
@@ -598,7 +608,7 @@
 ; in Prop and that each of the two terms inhabits it.
 (= (lean:irrelevant $g $ctx $a $b)
    (let* (((Typed $t $i) (lean:infer $g $ctx $a))
-          ((Typed $_s $p) (lean:check $g $ctx $t (Sort U0)))
+          ((Typed $_s $p) (lean:check $g $ctx $t (Sort (lean:zero))))
           ((Typed $_u $j) (lean:check $g $ctx $b $t)))
      (Typed $t (lean:save $g $ctx ("ProofIrrel") ($p $i $j)))))
 
@@ -627,6 +637,8 @@
 (= (lean:redex $g $e)
    (case $e
      (((Global $_c $_slot $_us $_t (Definition $_i $_v)) true)
+      ((NatValue $_n) true)
+      ((StrValue $_text) true)
       ((Proj $tn $_i $s)
        (let* (((Job $db $_cache) $g)
               ((Structure $name $_np $_ni $_nf $_eta) (lean:get $db Fields $tn))
@@ -658,7 +670,12 @@
    (if (== $a $b) (lean:congruent $g $ctx $a $b)
        (if (lean:same $g (size-atom $ctx) $a $b) (lean:infer $g $ctx $a)
            (case (Pair $a $b)
-             (((Pair (Global $c $i $ls $_t $_l) (Global $d $j $ms $_u $_r))
+             (((Pair (NatValue $_m) (NatValue $_n)) (empty))
+              ((Pair (StrValue $_s) (StrValue $_t)) (empty))
+              ((Pair (NatValue $_n) $_v)
+               (if (lean:redex $g $b) (lean:reduce-right $g $ctx $a $b)
+                   (lean:reduce-left $g $ctx $a $b)))
+              ((Pair (Global $c $i $ls $_t $_l) (Global $d $j $ms $_u $_r))
                (if (and (== $c $d) (lean:same-levels $ls $ms))
                    (lean:congruent $g $ctx $a $b)
                    (lean:expose $g $ctx $a $b)))

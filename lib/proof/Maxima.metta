@@ -19,3 +19,7 @@
    (proof:all-of $xs (|-> ($x)
      (proof:any-of $ys (|-> ($y) (== $x $y))))))
 (= (Normal $l) (level:form $l))
+(= (SameLevel $a $b) (== $a $b))
+(= (NoHigher $a $b) (level:order (Below $a $b)))
+(= (ChooseLevel $test $yes $no) (if $test $yes $no))
+(= (AtLevels $scheme $levels) (proof:instantiate $scheme $levels))

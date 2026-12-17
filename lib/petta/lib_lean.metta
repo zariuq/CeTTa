@@ -17,6 +17,8 @@
 (= (lean:environment $path) (__cetta_lib_lean_environment $path standard))
 (= (lean:environment $path $backend) (__cetta_lib_lean_environment $path $backend))
 
+; A sealed theory in place of a backend supplies the common assumptions.
+; Checking a branch leaves that theory intact. A load extends the theory.
 (= (lean:check-file $path) (__cetta_lib_lean_check-file $path standard))
 (= (lean:check-file $path $backend) (__cetta_lib_lean_check-file $path $backend))
 

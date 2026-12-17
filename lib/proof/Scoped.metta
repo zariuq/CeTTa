@@ -9,6 +9,16 @@
      (if (== $tail ()) (car-atom $items)
          ($combine (car-atom $items) (proof:foldr1 $combine $tail)))))
 
+; An ordered choice among values. Concrete tests can decide immediately.
+; A symbolic test leaves the choice at the sort of the result.
+(= (proof:cases $choose $cases $otherwise)
+   (if (== $cases ()) $otherwise
+       (let (($test $value) $rest) (decons-atom $cases)
+         (case $test
+           ((true $value)
+            (false (proof:cases $choose $rest $otherwise))
+            ($_ ($choose $test $value (proof:cases $choose $rest $otherwise))))))))
+
 ; A finite domain can be traversed now. An unknown domain leaves a
 ; scoped operation to run when its elements become available.
 (= (proof:every $domain $name $f)
@@ -34,3 +44,25 @@
    (if (== $xs ()) ()
        (let (Finite $ys) ($f (car-atom $xs))
          (append $ys (proof:concat-map (cdr-atom $xs) $f)))))
+
+; A fold keeps the accumulator and the item in distinct scopes.
+(= (proof:binary $f)
+   (proof:scope State (|-> ($s)
+     (proof:scope Item (|-> ($x) ($f $s $x))))))
+
+(= (proof:fold $f $state $xs)
+   (case $xs
+     (((Finite $values) (foldl-atom $values $state $s $x ($f $s $x)))
+      ($_ (Fold $state $xs (proof:binary $f))))))
+
+; Return the last item satisfying a predicate of the incoming state
+; and that item. Zero or one witness is collected, in input order.
+(= (proof:select-last $f $predicate $state $xs)
+   (case $xs
+     (((Finite $values)
+       (let (AtEnd $_last $found)
+         (foldl-atom $values (AtEnd $state ()) $pair $x
+           (let (AtEnd $s $old) $pair
+             (AtEnd ($f $s $x) (if ($predicate $s $x) ($x) $old))))
+         (Finite $found)))
+      ($_ (SelectLast $state $xs (proof:binary $f) (proof:binary $predicate))))))

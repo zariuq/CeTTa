@@ -19,6 +19,7 @@
 #include "mg_elab.h"
 #include "mg_gslt_reader.h"
 #include "mg_run.h"
+#include "src/byte_file.h"
 #include "native/source_compiler_module_v1.h"
 #include "utf8.h"
 
@@ -2403,14 +2404,13 @@ typedef struct {
     size_t n;
     bool items;
     MgSource *source;         /* items: the reader */
-    char **bytes;             /* each file, borrowed by the reader */
     GsltNode *nodes;          /* the readings, one after another */
     size_t nnodes, nodecap;
     size_t *readings;         /* where each reading starts in nodes */
     size_t len, cap;
     char *text;
     size_t textlen, textcap;
-    bool nomem, unreadable;
+    bool nomem;
     MgGsltReadStatus status;
     char message[512];
 } GsltJob;
@@ -2534,51 +2534,33 @@ static Atom *gslt_atom(Arena *a, const GsltJob *j, size_t i) {
     return result;
 }
 
-static void gslt_read_tokens(GsltJob *j) {
-    size_t len;
-    if (!(j->bytes = calloc(1u, sizeof *j->bytes)) || !(j->bytes[0] = mg_gslt_file_bytes(j->paths[j->n - 1u], &len))) {
-        j->unreadable = j->bytes != NULL;
-        j->nomem = j->bytes == NULL;
-        return;
-    }
-    j->status = mg_gslt_read_tokens(j->bytes[0], len, gslt_collect, j);
-    if (j->status == MG_GSLT_READ_ERROR)
-        snprintf(j->message, sizeof j->message, "%s", MG_GSLT_LEXING_FAILURE);
-}
-
-/* The signatures read through, then the file's items kept. */
-static void gslt_read_items(GsltJob *j) {
-    if (!(j->bytes = calloc(j->n, sizeof *j->bytes))) {
-        j->nomem = true;
-        return;
-    }
-    j->status = MG_GSLT_READ_END;
-    for (size_t f = 0; f < j->n && j->status == MG_GSLT_READ_END; f++) {
-        size_t len;
-        if (!(j->bytes[f] = mg_gslt_file_bytes(j->paths[f], &len))) {
-            j->unreadable = true;
-            return;
-        }
-        if (!j->source) {
-            if (!(j->source = mg_source_new(j->bytes[f], len))) {
-                j->nomem = true;
-                return;
-            }
-        } else {
-            mg_source_set_input(j->source, j->bytes[f], len);
-        }
-        j->status = mg_source_read_items(j->source, f + 1u == j->n ? gslt_collect : NULL, j);
-        if (j->status != MG_GSLT_READ_END)
-            snprintf(j->message, sizeof j->message, "%s", mg_source_error(j->source));
-    }
-}
-
+/* The syntax result owns the collected terms. Each input window is
+ * released as soon as its last item is consumed. The notation state
+ * alone carries over from the signatures to the document. */
 static void gslt_run(MgDeepCall *call) {
     GsltJob *j = (GsltJob *)call;
-    if (j->items)
-        gslt_read_items(j);
-    else
-        gslt_read_tokens(j);
+    if (j->items && !(j->source = mg_source_new(NULL, 0))) {
+        j->status = MG_GSLT_READ_NOMEM;
+        return;
+    }
+    CettaByteFile file;
+    for (size_t f = 0; f < j->n; ++f) {
+        if (!cetta_byte_file_open(&file, j->paths[f])) {
+            j->status = MG_GSLT_READ_IO;
+            return;
+        }
+        CettaByteSource input = {.window=&file.window};
+        if (j->items) {
+            mg_source_set_document(j->source, input);
+            j->status = mg_source_read_items(j->source, f + 1 == j->n ? gslt_collect : NULL, j);
+        } else j->status = mg_gslt_source_tokens(input, gslt_collect, j);
+        cetta_byte_file_close(&file);
+        if (j->status != MG_GSLT_READ_END) {
+            snprintf(j->message, sizeof j->message, "%s",
+                     j->items ? mg_source_error(j->source) : MG_GSLT_LEXING_FAILURE);
+            return;
+        }
+    }
 }
 
 /* (mg:gslt-tokens PATH), (mg:gslt-items SIGNATURES PATH): a Megalodon file read
@@ -2603,7 +2585,7 @@ static bool op_gslt_read(const Call *c, bool items) {
     j.call.run = gslt_run;
     bool ran = mg_deep_call(&j.call, NULL, NULL);
     bool result;
-    if (ran && j.unreadable)
+    if (ran && j.status == MG_GSLT_READ_IO)
         result = raise_kind(c, "MegalodonSource", "cannot read the file");
     else if (!ran || j.nomem || j.status == MG_GSLT_READ_NOMEM)
         result = raise_kind(c, "MegalodonResource", "no-memory");
@@ -2626,9 +2608,6 @@ static bool op_gslt_read(const Call *c, bool items) {
     free(j.nodes);
     free(j.text);
     mg_source_free(j.source);
-    for (size_t f = 0; j.bytes && f < n; f++)
-        free(j.bytes[f]);
-    free(j.bytes);
     free(j.paths);
     return result;
 }
@@ -2836,8 +2815,10 @@ static bool op_check_document(const Call *c) {
         result = invalid(c, usage);
     } else if (ledger && !prepared) {
         result = raise_kind(c, "MegalodonError", "proof procedure");
-    } else if (!ledger || !ran || !j.e) {
+    } else if (!ledger || !ran || !j.e || j.run == MG_RUN_RESOURCE) {
         result = raise_kind(c, "MegalodonResource", "no-memory");
+    } else if (j.run == MG_RUN_UNREADABLE) {
+        result = raise_kind(c, "MegalodonSource", "cannot read the file");
     } else {
         Arena *a = c->a;
         MgTheory *t = mg_elab_theory(j.e);

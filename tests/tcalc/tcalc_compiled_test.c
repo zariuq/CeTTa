@@ -1,4 +1,5 @@
 #include "tcalc_compiled.h"
+#include "tcalc_cursor.h"
 #include "tcalc_pool.h"
 #include "tcalc_records.h"
 
@@ -253,6 +254,33 @@ static void binders(void) {
     TcTerm open = tc_binder_term(t, TC_BINDER_LAMBDA, &one, 1);
     assert(tc_binder_substitute(b, closed, zero) == closed);
     assert(tc_binder_substitute(b, open, zero) == open);
+    assert(tc_binder_shift(b, closed, UINT32_MAX) == closed);
+    assert(!tc_binder_shift(b, open, UINT32_MAX));
+    TcTerm shifted = index_term(t, 1 + zero);
+    TcTerm raised = tc_binder_term(t, TC_BINDER_LAMBDA, &shifted, 1);
+    assert(raised != open && tc_binder_shift(b, open, zero) == raised);
+    assert(tc_binder_substitute(b, open, zero) == open);
+    assert(tc_binder_shift(b, open, zero) == raised);
+
+    /* Compare a simultaneous opening with successive removal of the
+     * outermost remaining binder. Use the same variable at two depths.
+     * The last reference belongs to the surrounding context. */
+    TcTerm supplied[] = {one, zero, closed, open, one};
+    for (uint32_t n = 0; n <= 5; ++n) {
+        for (uint32_t i = 0; i <= n+2; ++i) {
+            TcTerm ref = index_term(t, i);
+            TcTerm under = tc_binder_term(t, TC_BINDER_LAMBDA, &ref, 1);
+            TcTerm pair = tc_expression(t, (TcTerm[]){symbol(t, "pair"), ref, under}, 3);
+            TcTerm expected = pair;
+            for (uint32_t j = n; j; --j)
+                expected = tc_binder_substitute_at(b, expected, j-1, supplied[n-j]);
+            assert(expected && tc_binder_instantiate(b, pair, supplied, n) == expected);
+        }
+    }
+    assert(!tc_binder_instantiate(b, closed, (TcTerm[]){zero, 0}, 2));
+    assert(tc_binder_instantiate(b, one, (TcTerm[]){one, zero}, 2) == one);
+    assert(tc_binder_instantiate(b, one, (TcTerm[]){closed, zero}, 2) == closed);
+    assert(tc_binder_instantiate(b, one, (TcTerm[]){closed, open, zero}, 3) == open);
 
     TcTerm constant = symbol(t, "constant");
     TcTerm apply_args[] = {constant, zero};
@@ -282,6 +310,25 @@ static void binders(void) {
     tc_terms_free(t);
 }
 
+static void child_cursor(void) {
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    TcTerm a = symbol(t, "a"), b = symbol(t, "b");
+    TcTerm root = tc_expression(t, (TcTerm[]){b, a}, 2);
+    TcChildren c = tc_children(t, root);
+    assert(c.count == 2 && tc_child(c, 0) == b);
+    assert(!tc_child(c, 2) && !tc_child(c, UINT32_MAX));
+    assert(!tc_children(t, a).count && !tc_children(t, 0).count);
+    assert(!tc_children(t, UINT32_MAX).count);
+    TcTerm x = root;
+    for (unsigned i = 0; i < 8192; ++i) x = unary(t, "wrap", x);
+    assert(x && tc_child(c, 1) == a);
+    assert(tc_terms_collect(t, 1, &root, 1));
+    assert(!tc_children(t, x).count);
+    assert(tc_child(tc_children(t, root), 1) == a);
+    tc_terms_free(t);
+}
+
 static void recycled_binder_info(void) {
     TcTerms *t = tc_terms_new();
     assert(t);
@@ -297,6 +344,16 @@ static void recycled_binder_info(void) {
     TcTerm zero = index_term(t, 0);
     assert(zero == old);
     assert(tc_binder_substitute(b, zero, a) == a);
+    /* A second consumer of the same pool can collect between calls.
+     * The old result id now belongs to an unrelated term. */
+    TcTerm seven = tc_binder_shift(b, zero, 7);
+    assert(seven == index_term(t, 7));
+    assert(tc_terms_collect(t, 1, &zero, 1));
+    assert(symbol(t, "p"));
+    assert(symbol(t, "q"));
+    assert(symbol(t, "r") == seven);
+    TcTerm moved = tc_binder_shift(b, zero, 7);
+    assert(moved != seven && moved == index_term(t, 7));
     tc_binder_free(b);
     tc_terms_free(t);
 }
@@ -342,9 +399,47 @@ static void pinned_recycled_parent(void) {
     tc_terms_free(t);
 }
 
+typedef struct { TcTerm a, b; bool complete; } RootPair;
+
+static bool pair_roots(TcRetainer *r, const void *context) {
+    const RootPair *pair = context;
+    return tc_retain_term(r, pair->a) && tc_retain_term(r, pair->a) &&
+           tc_retain_term(r, pair->b) && pair->complete;
+}
+
+static void enumerated_roots(void) {
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    TcTerm xs[257];
+    for (size_t j = 0; j < 257; ++j) xs[j] = unary(t, "index", tc_integer(t, j));
+    TcTerm a = tc_expression(t, xs, 257);
+    TcTerm hole = symbol(t, "discard");
+    TcTerm b = tc_expression(t, NULL, 0);
+    RootPair pair = {a, b, false};
+    size_t before = tc_terms_live(t);
+    assert(!tc_terms_collect_from(t, 1, pair_roots, &pair));
+    assert(tc_terms_live(t) == before && hole == symbol(t, "discard"));
+    pair.complete = true;
+    pair.b = UINT32_MAX;
+    assert(!tc_terms_collect_from(t, 1, pair_roots, &pair));
+    assert(tc_terms_live(t) == before && tc_expression(t, xs, 257) == a);
+    pair.b = b;
+    assert(tc_terms_collect_from(t, 1, pair_roots, &pair));
+    assert(tc_terms_live(t) + 1 == before);
+    assert(tc_expression(t, xs, 257) == a && tc_expression(t, NULL, 0) == b);
+    assert(!tc_terms_collect(t, 1, &hole, 1));
+    for (size_t j = 0; j < 257; ++j) {
+        assert(tc_child(tc_children(t, a), j) == xs[j]);
+        assert(xs[j] == unary(t, "index", tc_integer(t, j)));
+    }
+    tc_terms_free(t);
+}
+
 int main(void) {
+    child_cursor();
     term_index_survivors();
     pinned_recycled_parent();
+    enumerated_roots();
     guarded_bag();
     dispatch_priority(false);
     dispatch_priority(true);

@@ -1,29 +1,41 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "hol_cli.h"
 #include "hol_compiled_kernel.h"
 #include "eval.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static bool interrupted(void *unused) {
     (void)unused;
     return eval_native_interrupted();
 }
 
-HolReplay *cetta_hol_read_stream(HolKernel *kernel, FILE *file,
+HolReplay *cetta_hol_read_stream(HolKernel *kernel, int fd,
                                 HolAxiomPolicy policy, HolStatus *status) {
     *status = HOL_OK;
     HolReplay *replay = hol_replay_new(kernel, NULL, policy);
     if (!replay) { *status = HOL_NOMEM; return NULL; }
     HolReplayState state = HOL_REPLAY_NEED_INPUT;
     unsigned char bytes[65536];
-    while (state == HOL_REPLAY_NEED_INPUT || state == HOL_REPLAY_RUNNING) {
+    bool eof = false;
+    /* A short read can contain a complete record. An END can occur
+     * exactly at a chunk boundary. Publish only after observing EOF. */
+    while (state == HOL_REPLAY_NEED_INPUT || state == HOL_REPLAY_RUNNING ||
+           (state == HOL_REPLAY_ACCEPTED && !eof)) {
         if (interrupted(NULL)) { *status = HOL_INTERRUPTED; break; }
-        if (state == HOL_REPLAY_NEED_INPUT) {
-            size_t n = fread(bytes, 1, sizeof bytes, file);
-            if (ferror(file)) { *status = HOL_MALFORMED; break; }
-            state = hol_replay_feed(replay, bytes, n, feof(file) != 0);
+        if (state != HOL_REPLAY_RUNNING) {
+            ssize_t n = read(fd, bytes, sizeof bytes);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) { *status = HOL_IO; break; }
+            eof = n == 0;
+            state = hol_replay_feed(replay, bytes, (size_t)n, eof);
         }
         if (state == HOL_REPLAY_RUNNING || state == HOL_REPLAY_NEED_INPUT)
             state = hol_replay_resume(replay, 256);
@@ -51,25 +63,29 @@ HolKernel *cetta_hol_open(const HolConfig *config, CettaProofEngines engines, Ho
 
 int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel, uint32_t max_depth,
                        bool count_only, bool no_results, bool statistics, CettaProofEngines engines) {
-    FILE *file = !strcmp(path, "-") ? stdin : fopen(path, "rb");
-    if (!file) { perror(path); return 4; }
+    bool use_stdin = !strcmp(path, "-");
+    int fd = use_stdin ? STDIN_FILENO : open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { perror(path); return 4; }
     HolConfig config = {.max_depth = max_depth};
     HolStatus status;
     HolKernel *kernel = cetta_hol_open(&config, engines, &status);
     if (!kernel) {
-        if (file != stdin) fclose(file);
+        if (!use_stdin) close(fd);
         fputs(status == HOL_NOMEM ? "(hol:resource \"kernel allocation\")\n" :
               "(hol:error \"proof procedure\")\n", stderr);
         return status == HOL_NOMEM ? 3 : 4;
     }
     hol_set_fuel(kernel, fuel);
     hol_set_interrupt_poll(kernel, interrupted, NULL);
-    HolReplay *replay = cetta_hol_read_stream(kernel, file, policy, &status);
-    if (file != stdin) fclose(file);
+    HolReplay *replay = cetta_hol_read_stream(kernel, fd, policy, &status);
+    if (!use_stdin) close(fd);
     int result = 0;
     HolReplayInfo info = {0};
     if (replay) hol_replay_info(replay, &info);
-    if (kernel->disagreement) {
+    if (status == HOL_IO) {
+        fputs("(hol:error \"IO\" \"cannot read proof stream\")\n", stderr);
+        result = 4;
+    } else if (kernel->disagreement) {
         fputs("(hol:error \"theorem disagreement\")\n", stderr);
         result = 4;
     } else if (status != HOL_OK || !replay || hol_replay_state(replay) != HOL_REPLAY_ACCEPTED) {

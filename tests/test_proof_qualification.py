@@ -36,7 +36,7 @@ class Coverage(unittest.TestCase):
         self.assertEqual(expected_outcomes('mm0', 'hypothesis-missing', False, {}), ('refuse',))
         self.assertEqual(expected_outcomes('hol', 'truncated', False, {}), ('refuse',))
         self.assertEqual(expected_outcomes('mg', 'm', False, {'m': (2,)}), ('refuse',))
-        self.assertEqual(expected_outcomes('lean', 'invalid', False, {}), ('refuse', 'decline'))
+        self.assertEqual(expected_outcomes('lean', 'invalid', False, {}), ('refuse',))
         self.assertEqual(classify('hol', CompletedProcess([], 2, b'', b'(hol:error "MALFORMED" "x" 1)')), 'refuse')
         self.assertEqual(classify('hol', CompletedProcess([], 2, b'', b'(hol:error "INTERNAL" "x" 1)')), 'error')
         self.assertEqual(classify('mm0', CompletedProcess([], 3, b'', b'(mm0:refused x)')), 'error')
@@ -49,15 +49,19 @@ class Coverage(unittest.TestCase):
         for costs, best in [((12, 10, 11), 'metta'), ((12, 10, 9), 'derived'), ((9, 10, 16), 'native')]:
             runs = {e: [dict(median_ns=n)] for e, n in zip(ENGINES, costs)}
             self.assertEqual(ranking(runs)[0], best)
+        runs = {e: [dict(median_ns=wall, median_cpu_ns=cpu)] for e, wall, cpu in
+                zip(ENGINES, (20, 17, 15), (10, 12, 13))}
+        self.assertEqual(ranking(runs)[0], 'derived')
+        self.assertEqual(ranking(runs, 'median_cpu_ns')[0], 'native')
 
     def test_lean_judgment_includes_dependencies(self):
         row = dict(verdict='accepted', line=11, checked=1, decl_count=1, root='id', input_sha256='a',
                    root_type_hash='t', root_proof_hash='p', axioms=[], checker_backend='native',
                    has_sorryAx=False, has_trustCompiler=False)
 
-        def result(**fields):
+        def result(code=0, **fields):
             out = json.dumps(row | fields).encode()
-            status, obs = lean_observation(CompletedProcess([], 0, out, b''), 'native', 'a')
+            status, obs = lean_observation(CompletedProcess([], code, out, b''), 'native', 'a')
             return dict(name='example', verdict=status, observation=obs)
 
         self.assertEqual(result()['verdict'], 'accept')
@@ -65,6 +69,11 @@ class Coverage(unittest.TestCase):
         for change in (dict(axioms=['h']), dict(root='x'), dict(root_type_hash='s'), dict(input_sha256='b'),
                        dict(checker_backend='derived'), dict(line=10)):
             self.assertFalse(same_judgments([result()], [result(**change)]))
+        refused = result(code=1, verdict='rejected', reason='constant universe arity')
+        self.assertEqual(refused['verdict'], 'refuse')
+        self.assertEqual(result(code=1, verdict='rejected', reason='value typing')['verdict'], 'mismatch')
+        conflict = result(code=1, verdict='rejected', reason='projection field out of range')
+        self.assertFalse(same_judgments([refused], [conflict]))
 
 
 if __name__ == '__main__':

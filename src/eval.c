@@ -2194,6 +2194,7 @@ static int current_eval_fuel_limit(void) {
 
 static __thread uint32_t g_eval_c_stack_guard_depth = 0;
 static __thread uintptr_t g_eval_c_stack_anchor = 0;
+static __thread uint64_t g_eval_c_stack_entry_budget = 0;
 static __thread size_t g_eval_c_stack_budget_bytes = 0;
 static __thread uint32_t g_eval_parallel_resource_share_count = 1u;
 
@@ -2218,20 +2219,12 @@ static size_t eval_c_stack_budget_bytes(void) {
     size_t budget = CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES;
 #ifdef RLIMIT_STACK
     struct rlimit rl;
-    if (getrlimit(RLIMIT_STACK, &rl) == 0 &&
-        rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 0) {
-        size_t stack_soft_limit = (size_t)rl.rlim_cur;
-        size_t reserve = stack_soft_limit / 4;
-        if (reserve < (1024u * 1024u))
-            reserve = (1024u * 1024u);
-        if (stack_soft_limit > reserve)
-            budget = stack_soft_limit - reserve;
+    if (getrlimit(RLIMIT_STACK, &rl) == 0) {
+        uint64_t limit = rl.rlim_cur == RLIM_INFINITY ? UINT64_MAX : (uint64_t)rl.rlim_cur;
+        budget = (size_t)cetta_stack_recursion_budget(limit, CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES,
+                                                      CETTA_MAX_EVAL_C_STACK_BUDGET_BYTES);
     }
 #endif
-    if (budget < CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES)
-        budget = CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES;
-    if (budget > CETTA_MAX_EVAL_C_STACK_BUDGET_BYTES)
-        budget = CETTA_MAX_EVAL_C_STACK_BUDGET_BYTES;
     g_eval_c_stack_budget_bytes = budget;
     cetta_runtime_stats_set(CETTA_RUNTIME_COUNTER_EVAL_C_STACK_GUARD_BUDGET_BYTES,
                             (uint64_t)budget);
@@ -2286,6 +2279,19 @@ static bool eval_thread_stack_remaining_bytes(
     return true;
 }
 
+/* Process limits describe the initial thread. A worker can have a much
+ * smaller fixed stack. Take the intersection at the actual entry frame. */
+static uint64_t eval_stack_allowance(uintptr_t here, uint64_t budget) {
+    uint64_t remaining;
+    if (eval_thread_stack_remaining_bytes(here, &remaining)) {
+        uint64_t room = remaining > CETTA_EVAL_C_STACK_SERVICE_RESERVE_BYTES
+            ? remaining - CETTA_EVAL_C_STACK_SERVICE_RESERVE_BYTES : 0u;
+        return room < budget ? room : budget;
+    }
+    return budget < CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES
+        ? budget : CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES;
+}
+
 /* Where the thread's first directive or branch began; the watch while no
  * typing stack fault stands; and which watch it is: 0 a megabyte below the
  * top, 1 the evaluator's budget below it, 2 the stack's end above the
@@ -2298,9 +2304,9 @@ static __thread unsigned g_typing_stack_stage;
 void cetta_typing_stack_watch_from(uintptr_t top) {
     g_typing_stack_top = top;
     g_typing_stack_stage = 0u;
+    uint64_t initial = eval_stack_allowance(top, CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES);
     g_typing_stack_armed = g_cetta_typing_stack_watch =
-        top > CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES
-            ? top - CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES : 1u;
+        top > initial ? top - initial : 1u;
 }
 
 void cetta_typing_stack_fault_clear(void) {
@@ -2313,8 +2319,8 @@ bool cetta_typing_stack_reached(uintptr_t here) {
         return true;
     if (g_typing_stack_stage == 0u) {
         g_typing_stack_stage = 1u;
-        size_t budget = eval_c_stack_budget_bytes();
         uintptr_t top = g_typing_stack_top;
+        uint64_t budget = eval_stack_allowance(top, eval_c_stack_budget_bytes());
         uintptr_t watch = top > budget ? top - budget : 1u;
         if (watch < g_typing_stack_armed) {
             g_typing_stack_armed = g_cetta_typing_stack_watch = watch;
@@ -2346,22 +2352,8 @@ void eval_c_stack_boundary_capture(CettaEvalCStackBoundary *boundary) {
     if (!boundary)
         return;
     uintptr_t here = (uintptr_t)__builtin_frame_address(0);
-    uint64_t budget = (uint64_t)eval_c_stack_budget_bytes();
-    uint64_t remaining = 0u;
-    if (eval_thread_stack_remaining_bytes(here, &remaining)) {
-        budget = remaining > CETTA_EVAL_C_STACK_SERVICE_RESERVE_BYTES
-            ? remaining - CETTA_EVAL_C_STACK_SERVICE_RESERVE_BYTES : 0u;
-        uint64_t configured = (uint64_t)eval_c_stack_budget_bytes();
-        if (budget > configured)
-            budget = configured;
-    } else if (budget > CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES) {
-        /* Unknown stack mappings get the already-supported conservative
-         * default rather than an RLIMIT-derived distance from an unknown
-         * starting depth. */
-        budget = CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES;
-    }
     boundary->anchor = here;
-    boundary->budget_bytes = budget;
+    boundary->budget_bytes = eval_stack_allowance(here, eval_c_stack_budget_bytes());
 }
 
 static bool eval_c_stack_guard_enter(int fuel, EvalCStackGuard *guard) {
@@ -2371,8 +2363,10 @@ static bool eval_c_stack_guard_enter(int fuel, EvalCStackGuard *guard) {
     if (guard) guard->active = false;
     /* Fuel limits logical evaluation, but native recursion can still consume
        stack before fuel bottoms out, so guard both finite and infinite runs. */
-    if (g_eval_c_stack_guard_depth++ == 0)
+    if (g_eval_c_stack_guard_depth++ == 0) {
         g_eval_c_stack_anchor = here;
+        g_eval_c_stack_entry_budget = eval_stack_allowance(here, eval_c_stack_budget_bytes());
+    }
     cetta_runtime_stats_update_max(
         CETTA_RUNTIME_COUNTER_EVAL_C_STACK_GUARD_DEPTH_PEAK,
         (uint64_t)g_eval_c_stack_guard_depth);
@@ -2382,7 +2376,7 @@ static bool eval_c_stack_guard_enter(int fuel, EvalCStackGuard *guard) {
     cetta_runtime_stats_update_max(
         CETTA_RUNTIME_COUNTER_EVAL_C_STACK_GUARD_DELTA_BYTES_PEAK,
         (uint64_t)delta);
-    if (delta > eval_c_stack_budget_bytes()) {
+    if (!g_eval_c_stack_entry_budget || delta > g_eval_c_stack_entry_budget) {
         if (g_eval_c_stack_guard_depth > 0)
             g_eval_c_stack_guard_depth--;
         if (g_eval_c_stack_guard_depth == 0)

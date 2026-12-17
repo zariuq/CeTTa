@@ -22,10 +22,7 @@
  *
  * The report lists every theorem that is not verified (every theorem, with
  * the work its checking took, with --verbose) and every axiom the document
- * itself states, then a summary and the verdict.  Exit status: 0 when every theorem of the document, or
- * each --theorem, is verified; 1 when one is not; 2 when the document does
- * not go through (a syntax error, a failure, a kernel refusal, an
- * unreadable file); 64 for a usage error.
+ * itself states, then a summary and the verdict. See --help for exit codes.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,7 +50,8 @@
     "\n" \
     USAGE \
     "\n" \
-    "The document is read by the compiled Megalodon syntax GSLT, evaluated and proved\n" \
+    "Use - for one input from standard input. The document is read by the compiled\n" \
+    "Megalodon syntax GSLT, evaluated and proved\n" \
     "as Megalodon does it (its items, notations, tactics and megaauto), and the\n" \
     "selected proof kernel admits every declaration and checks\n" \
     "every proof.  A theorem is verified when the kernel checked its proof and every\n" \
@@ -118,10 +116,9 @@
     "budget.  Then every axiom the document itself states, a summary (including\n" \
     "hole counts) and the verdict.\n" \
     "\n" \
-    "Exit status: 0 when every theorem of the document, or each --theorem, is\n" \
-    "verified; 1 when one is not; 2 when the document does not go through (a\n" \
-    "syntax error, a failure, a kernel refusal, an unreadable file); 64 for a\n" \
-    "usage error.\n"
+    "Exit 0 means every requested theorem is verified. Exit 1 means at least\n" \
+    "one is unverified. Exit 2 indicates a document error or refusal, 3 an\n" \
+    "I/O or implementation failure, 4 a reader resource failure and 64 a usage error.\n"
 
 /* The default budget of one theorem, in work units: far above what any
  * theorem of the example corpus takes (tests/megalodon/corpus_verdicts.py
@@ -414,7 +411,8 @@ int cetta_mg_run_files(int argc, char **argv, CettaProofPrograms *programs) {
             fputs(HELP_2, stdout);
             return 0;
         }
-        else if (a[0] != '-' && nfiles < 255) files[nfiles++] = (MgRunFile){a, false};
+        else if ((a[0] != '-' || !strcmp(a, "-")) && nfiles < 255)
+            files[nfiles++] = (MgRunFile){a, false};
         else {
             fputs(USAGE, stderr);
             return 64;
@@ -434,6 +432,17 @@ int cetta_mg_run_files(int argc, char **argv, CettaProofPrograms *programs) {
     if (!nfiles || files[nfiles - 1].signature) {
         fputs(USAGE, stderr);
         return 64;
+    }
+    const char *document = files[nfiles - 1].path;
+    bool stdin_used = false;
+    for (int i = 0; i < nfiles; ++i) {
+        if (strcmp(files[i].path, "-")) continue;
+        if (stdin_used) {
+            fputs("mg-check: standard input supplies one document or signature\n", stderr);
+            return 64;
+        }
+        stdin_used = true;
+        files[i].path = NULL;
     }
     MgLedger *ledger = mg_ledger_new();
     options.ledger = ledger;
@@ -461,7 +470,7 @@ int cetta_mg_run_files(int argc, char **argv, CettaProofPrograms *programs) {
     }
     Ctx c = {ledger, mg_elab_theory(e), &allowed, allow_all, options.theorem_work};
 
-    printf("mg-check: %s (theory %s, %d signature%s)\n", files[nfiles - 1].path,
+    printf("mg-check: %s (theory %s, %d signature%s)\n", document,
            theory_name(options.theory), nsig, nsig == 1 ? "" : "s");
     uint32_t n = mg_ledger_len(ledger);
     uint64_t thms = 0, nchecked = 0, nverified = 0, admitted = 0, aby = 0, dependent = 0, pending = 0, exhausted = 0, daxioms = 0, dapproved = 0, most_work = 0;
@@ -543,7 +552,13 @@ int cetta_mg_run_files(int argc, char **argv, CettaProofPrograms *programs) {
             mg_ck_dump_profile(stderr);
     }
     int status;
-    if (c.theory->disagreement) {
+    if (run == MG_RUN_RESOURCE) {
+        fputs("(mg:resource \"document reader\")\n", stderr);
+        status = 4;
+    } else if (run == MG_RUN_UNREADABLE) {
+        fputs("(mg:error \"cannot read document\")\n", stderr);
+        status = 3;
+    } else if (c.theory->disagreement) {
         fputs("(mg:error \"proof procedure disagreement\")\n", stderr);
         status = 3;
     } else if (run != MG_RUN_OK) {

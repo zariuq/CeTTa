@@ -3,7 +3,6 @@
  * checker can reconstruct them without decoding any supplied MMB file. */
 #define _POSIX_C_SOURCE 200809L
 #include "lean_mm0.h"
-#include "text_source.h"
 #include "runtime/generated/lean_mm0.inc"
 
 #include <inttypes.h>
@@ -13,7 +12,8 @@ static bool status(LeanReceipts *r, LeanKernel *k, bool supplied) {
     Mm0Error *e = &r->book.error;
     LeanVerdict why = e->status == MM0_LIMIT || e->status == MM0_CAPACITY ||
         e->status == MM0_NOMEM || e->status == MM0_INTERRUPTED ? LEAN_RESOURCE :
-        e->status == MM0_UNSUPPORTED ? LEAN_DECLINE : supplied ? LEAN_REFUSE : LEAN_FAULT;
+        e->status == MM0_UNSUPPORTED ? LEAN_DECLINE :
+        supplied && e->status != MM0_FAULT ? LEAN_REFUSE : LEAN_FAULT;
     if (e->decl[0]) fprintf(stderr, "MMB %s at byte %" PRId64 "\n", e->decl, e->offset);
     return lean_fail(k, why, e->reason ? e->reason : "incomplete MMB derivation");
 }
@@ -21,7 +21,7 @@ static bool status(LeanReceipts *r, LeanKernel *k, bool supplied) {
 bool lean_receipts_open(LeanReceipts *r, LeanKernel *k, bool check) {
     *r = (LeanReceipts){.check=check};
     return mmb_writer_open(&r->book, lean_mmb, lean_mmb_len, lean_mm0, lean_mm0_len,
-            "-- Public statements generated independently from NDJSON export (strlit.mm0).\n")
+            "-- Public statements generated independently from NDJSON export (natops.mm0).\n")
         || status(r, k, false);
 }
 
@@ -29,27 +29,37 @@ void lean_receipts_close(LeanReceipts *r) {
     for (unsigned j = 0; j < NAT_OPS; ++j) lean_graph_free(&r->laws[j].graph);
     free(r->ends);
     free(r->expanded.slots);
-    free(r->inductive.slots);
     mmb_writer_close(&r->book);
 }
 
-static bool component(LeanKernel *k, LeanTerm x, CettaByteBuffer *buf) {
-    if (x == k->anonymous) return true;
-    if (!lean_tick(k) || !component(k, first(k, x), buf)) return false;
-    if (buf->len && !cetta_byte_buffer_append_byte(buf, '_')) return false;
+/* Match the theory's mm0Label on the name itself. A displayed dot
+ * can be data and a string of digits can be a string component.
+ * The double underscore stays available for auxiliary statements. */
+bool lean_receipt_label(LeanKernel *k, LeanTerm x, CettaByteBuffer *buf) {
+    if (x == k->anonymous) return cetta_byte_buffer_append(buf, "_a", 2);
+    if (!x || !lean_tick(k)) return false;
+    LeanTerm parent = first(k, x);
+    if (parent != k->anonymous && !lean_receipt_label(k, parent, buf)) return false;
     LeanTerm value = second(k, x);
     if (tag(k, x) == L_NUMBER) {
         char digits[24];
-        int n = snprintf(digits, sizeof digits, "%" PRIu64, (uint64_t)tc_value(k->terms, value));
+        int n = snprintf(digits, sizeof digits, "_n%" PRIu64, (uint64_t)tc_value(k->terms, value));
         return cetta_byte_buffer_append(buf, digits, (size_t)n);
     }
+    if (tag(k, x) != L_NAME || !cetta_byte_buffer_append(buf, "_d", 2)) return false;
     size_t n;
     const unsigned char *s = (const unsigned char *)tc_bytes(k->terms, value, &n);
+    static const char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < n; ++i) {
-        if ((s[i] & 0xC0) == 0x80) continue;
-        bool good = (s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'z') ||
-                    (s[i] >= 'A' && s[i] <= 'Z');
-        if (!cetta_byte_buffer_append_byte(buf, good ? s[i] : '_')) return false;
+        unsigned b = s[i];
+        if ((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) {
+            if (!cetta_byte_buffer_append_byte(buf, (uint8_t)b)) return false;
+        } else if (b == '_') {
+            if (!cetta_byte_buffer_append(buf, "_u", 2)) return false;
+        } else {
+            char escaped[] = {'_', 'x', hex[b >> 4], hex[b & 15]};
+            if (!cetta_byte_buffer_append(buf, escaped, sizeof escaped)) return false;
+        }
     }
     return true;
 }
@@ -121,11 +131,20 @@ static bool arguments(LeanClaim *c, MmbArgument *vars, char names[][8], uint32_t
  * The scope may mention the names used in the world, but the binders
  * in the equation must be fresh for it. The universe count stays
  * concrete because level comparison can split on its parameters. */
-static bool abstract_equation(LeanClaim *c, LeanLemma *out, LeanTerm lhs, LeanTerm rhs,
-                              LeanTerm type, LeanProof source) {
+static bool abstract_equation(LeanClaim *c, const LeanClaim *caller, LeanLemma *out,
+                              LeanTerm lhs, LeanTerm rhs, LeanTerm type, LeanProof source) {
     LeanKernel *k = c->k;
     initialize(c);
-    if (!receipt_dependencies(c, k->nil, lhs, type, rhs)) return false;
+    /* A private lemma used only inside this statement can take its
+     * whole public conjunction as one premise. Once the first proof
+     * has used a full stack of facts, keep the caller's exact tree.
+     * A reusable library law must still ask for its own individual facts. */
+    bool bundled = source && caller->nfacts > MMB_MAX_HYPOTHESES &&
+                   caller->witnesses.used >= MMB_MAX_HYPOTHESES;
+    if (bundled) {
+        if (!receipt_dependencies(c, caller->subject.context, caller->subject.value,
+                                  caller->subject.type, 0)) return false;
+    } else if (!receipt_dependencies(c, k->nil, lhs, type, rhs)) return false;
     uint32_t start = highest(dependencies(c));
     c->ambient_names = (UINT64_C(1) << start) - 1;
     Form a = receipt_expr(c, receipt_zeta(c, k->nil, lhs), k->parameters, c->empty, c->ambient_names);
@@ -145,9 +164,10 @@ static bool abstract_equation(LeanClaim *c, LeanLemma *out, LeanTerm lhs, LeanTe
     c->ambient = variable(c, bound+1);
     c->reserved = UINT64_C(1) << bound;
     Form goal = equality(c, c->ambient, a, b, t);
-    Form required[256];
-    c->required = required;
-    MmbStatement stmt = {NULL, vars, bound+2, required, 0, goal};
+    Form required[MMB_MAX_HYPOTHESES];
+    if (bundled) required[0] = receipt_bundle(c, 0, c->nfacts);
+    else c->required = required;
+    MmbStatement stmt = {NULL, vars, bound+2, required, bundled ? 1u : 0u, goal};
     if (!receipt_tick(c) || !mmb_statement(&c->graph, stmt)) return false;
     Proof p = source ? receipt_fit(c, receipt_transport(c, c->ambient, source), goal)
                      : receipt_judgment(c, goal);
@@ -163,13 +183,53 @@ bool receipt_abstract(LeanClaim *caller, LeanLemma *out, LeanTerm lhs, LeanTerm 
                       LeanProof source) {
     LeanClaim c = {.k=caller->k, .history=caller->history};
     bool ok = mmb_graph_open(&c.graph, &c.history->book, "expr") &&
-              abstract_equation(&c, out, lhs, rhs, type, source);
+              abstract_equation(&c, caller, out, lhs, rhs, type, source);
     release(&c);
     return ok;
 }
 
 static Proof world_fact(void *data, Form fact) {
-    return receipt_world(data, fact);
+    LeanClaim *c = data;
+    if (c->graph.statement.nhyps == 1 && c->graph.statement.hyps[0] == fact)
+        return mmb_hypothesis(&c->graph, 0);
+    return receipt_world(c, fact);
+}
+
+/* Prove the open equations once per operation and history. Only the
+ * world facts actually used become hypotheses of the private theorem.
+ * The caller must supply them from its own public statement. */
+static bool certify(LeanClaim *c, LeanLaw *law, unsigned op) {
+    LeanKernel *k = c->k;
+    initialize(c);
+    LeanTerm subject = op ? mono(k, k->decls[law->end-1].name) :
+                            LEAN_NODE(k, L_STRING, tc_string(k->terms, "", 0));
+    if (!receipt_dependencies(c, k->nil, subject, mono(k, k->nat), 0)) return false;
+    law->bound = highest(dependencies(c));
+    MmbArgument vars[1 + MMB_MAX_BOUND];
+    char names[MMB_MAX_BOUND][8];
+    if (!arguments(c, vars, names, law->bound)) return false;
+    Form required[MMB_MAX_HYPOTHESES];
+    c->required = required;
+    Form conclusion = receipt_law_goal(c, op);
+    MmbStatement stmt = {NULL, vars, law->bound+1, required, 0, conclusion};
+    if (!conclusion || !mmb_statement(&c->graph, stmt)) return false;
+    Proof p = receipt_law_proof(c, op);
+    if (p) law->proof = mmb_prove_local(&c->graph, p);
+    return law->proof != NULL;
+}
+
+Proof receipt_law(LeanClaim *c, unsigned op) {
+    LeanLaw *law = c->history->laws + op;
+    if (!law->proof) {
+        LeanClaim child = {.k=c->k, .history=c->history, .in_law=true};
+        bool ok = mmb_graph_open(&child.graph, &child.history->book, "expr") &&
+                  certify(&child, law, op);
+        release(&child);
+        if (!ok) return 0;
+    }
+    Form args[1 + MMB_MAX_BOUND];
+    for (uint32_t j = 0; j <= law->bound; ++j) args[j] = variable(c, j);
+    return mmb_invoke(&c->graph, law->proof, args, law->bound+1, world_fact, c);
 }
 
 Proof receipt_specialize(LeanClaim *c, Form g, const LeanLemma *lemma) {
@@ -189,6 +249,9 @@ static bool statement(LeanClaim *c, const char *label, LeanTerm ctx, LeanTerm va
                       LeanTerm type, LeanProof proof) {
     LeanKernel *k = c->k;
     initialize(c);
+    c->subject.context = ctx;
+    c->subject.value = value;
+    c->subject.type = type;
     if (!receipt_dependencies(c, ctx, value, type, 0)) return false;
     uint64_t world_names = dependencies(c);
     uint32_t start = highest(world_names), depth = 0;
@@ -262,17 +325,17 @@ static bool lets(LeanReceipts *r, LeanKernel *k, char *label, size_t at, size_t 
 
 static bool declaration(LeanReceipts *r, LeanKernel *k, const LeanDecl *d) {
     CettaByteBuffer buf = {0};
-    if (!component(k, d->name, &buf) || !buf.len) {
+    if (d->name == k->anonymous) return lean_fail(k, LEAN_REFUSE, "anonymous declaration");
+    if (!lean_receipt_label(k, d->name, &buf) || buf.len > SIZE_MAX - 32) {
         cetta_byte_buffer_free(&buf);
         return lean_fail(k, LEAN_RESOURCE, "MMB declaration name");
     }
-    const char *prefix = mmb_reserved(&r->book, buf.bytes) ? "decl_" :
-                         buf.bytes[0] >= '0' && buf.bytes[0] <= '9' ? "thm_" : "";
-    size_t at = strlen(prefix) + buf.len;
-    char *label = malloc(at+32);
-    if (label) { strcpy(label, prefix); memcpy(label + strlen(prefix), buf.bytes, buf.len+1); }
-    cetta_byte_buffer_free(&buf);
-    if (!label) return lean_fail(k, LEAN_RESOURCE, "MMB declaration label");
+    size_t at = buf.len;
+    char *label = realloc(buf.bytes, at + 32);
+    if (!label) {
+        cetta_byte_buffer_free(&buf);
+        return lean_fail(k, LEAN_RESOURCE, "MMB declaration label");
+    }
     size_t number = 0;
     TcTermMemo without = {0};
     bool ok = lets(r, k, label, at, &number, k->nil, d->type, &without) &&
@@ -296,8 +359,10 @@ bool lean_receipts_block(LeanReceipts *r, LeanKernel *k, size_t start) {
     if (start == end) return true;
     const LeanDecl *d = k->decls + start;
     if (d->kind <= LD_AXIOM) {
+        lean_end_evaluation(k);
         k->count = start;
         bool ok = declaration(r, k, d);
+        lean_end_evaluation(k);
         k->count = end;
         if (!ok) return false;
         if (d->arithmetic && !r->check) {
@@ -313,11 +378,11 @@ bool lean_receipts_block(LeanReceipts *r, LeanKernel *k, size_t start) {
     return true;
 }
 
-static bool stage(char *path, const CettaByteBuffer *buffer) {
+static bool stage(char *path, MmbWriter *w, bool binary) {
     int fd = mkstemp(path);
     if (fd < 0) return false;
-    FILE *f = fdopen(fd, "wb");
-    bool ok = f && fwrite(buffer->bytes, 1, buffer->len, f) == buffer->len;
+    FILE *f = fdopen(fd, "w+b");
+    bool ok = f && (binary ? mmb_finish(w, f) : mmb_write_spec(w, f));
     if (f ? fclose(f) : close(fd)) ok = false;
     if (!ok) unlink(path);
     return ok;
@@ -325,9 +390,11 @@ static bool stage(char *path, const CettaByteBuffer *buffer) {
 
 /* Publish complete files only. A receipt never overwrites an input, an
  * existing certificate, or another producer's result. */
-static bool publish(LeanKernel *k, const char *path, MmbWriter *w) {
+static bool publish(LeanKernel *k, const char *path, LeanReceipts *r) {
+    MmbWriter *w = &r->book;
     size_t n = strlen(path);
     if (n < 5 || strcmp(path + n - 4, ".mmb")) return lean_fail(k, LEAN_FAULT, "expected FILE.mmb");
+    if (n > SIZE_MAX / 3 - 12) return lean_fail(k, LEAN_RESOURCE, "MMB output names");
     char *buf = malloc(3*(n+12));
     if (!buf) return lean_fail(k, LEAN_RESOURCE, "MMB output names");
     char *spec = buf, *a = buf+n+12, *b = a+n+12;
@@ -337,9 +404,9 @@ static bool publish(LeanKernel *k, const char *path, MmbWriter *w) {
     memcpy(b, spec, n);
     memcpy(a+n, ".XXXXXX", 8);
     memcpy(b+n, ".XXXXXX", 8);
-    bool ok = stage(a, &w->output);
+    bool ok = stage(a, w, true);
     if (ok) {
-        ok = stage(b, &w->spec);
+        ok = stage(b, w, false);
         if (ok) {
             ok = !link(b, spec);
             if (ok && link(a, path)) { unlink(spec); ok = false; }
@@ -348,29 +415,22 @@ static bool publish(LeanKernel *k, const char *path, MmbWriter *w) {
         unlink(a);
     }
     free(buf);
+    if (w->error.status) return status(r, k, false);
     return ok || lean_fail(k, LEAN_FAULT, "cannot publish new .mm0 and .mmb files");
 }
 
 bool lean_receipts_finish(LeanReceipts *r, LeanKernel *k, const CettaLeanCliOpts *opts) {
     MmbWriter *w = &r->book;
-    size_t size;
     if (r->check) {
-        uint8_t *bytes;
-        int err;
-        CettaTextReadStatus s = cetta_text_read_file(opts->check_mmb, &bytes, &size, &err);
-        if (s != CETTA_TEXT_READ_OK)
-            return lean_fail(k, s == CETTA_TEXT_READ_IO ? LEAN_FAULT : LEAN_RESOURCE, "read MMB");
-        bool ok = mmb_verify(w, bytes, size);
-        free(bytes);
+        FILE *file = !strcmp(opts->check_mmb, "-") ? stdin : fopen(opts->check_mmb, "rb");
+        if (!file) return lean_fail(k, LEAN_FAULT, "read MMB");
+        bool ok = mmb_verify(w, file);
+        if (file != stdin && fclose(file)) return lean_fail(k, LEAN_FAULT, "close MMB");
         if (!ok) return status(r, k, true);
-    } else {
-        if (!mmb_finish(w)) return status(r, k, false);
-        if (!publish(k, opts->emit_mmb, w)) return false;
-        size = w->output.len;
-    }
+    } else if (!publish(k, opts->emit_mmb, r)) return false;
     if (opts->statistics)
-        fprintf(stderr, "(MMB public=%zu bytes=%zu applications=%" PRIu64 " refs=%" PRIu64
-                " peak_heap=%u local=%u)\n", w->labels.count, size, w->applications,
+        fprintf(stderr, "(MMB public=%zu bytes=%" PRIu64 " applications=%" PRIu64 " refs=%" PRIu64
+                " peak_heap=%u local=%u)\n", w->labels.count, w->verified_bytes, w->applications,
                 w->references, w->peak_heap, w->locals);
     return true;
 }
