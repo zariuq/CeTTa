@@ -22797,6 +22797,44 @@ static Atom *space_type_chain_declared(Space *s, const SpaceHeadChains *chains,
     return annotation->expr.elems[2];
 }
 
+/* A module contributes only its own occurrences. Refuse an incomplete
+ * index even when its local chain for the head looks empty. */
+static bool space_collect_symbol_declaration(Space *s, SymbolId head,
+    bool own, const Atom **found) {
+    if (!s || space_has_overlay_base(s) || s->match_backend.kind != SPACE_ENGINE_NATIVE)
+        return false;
+    ensure_ty_ann_index(s);
+    const SpaceHeadChains *chains = &s->native.ty_idx.chains;
+    if (s->native.ty_idx_dirty || s->native.ty_idx.has_open_occurrences ||
+        chains->headless.count)
+        return false;
+    const SpaceHeadChain *chain = space_head_chains_find(chains, head);
+    for (uint32_t i = chain ? chain->first : SPACE_HEAD_CHAIN_END;
+         i != SPACE_HEAD_CHAIN_END; i = chains->next[i]) {
+        if (own && chains->atom_indices[i] < s->imported_len)
+            continue;
+        if (*found)
+            return false;
+        *found = space_type_chain_declared(s, chains, chain, i);
+        if (!*found)
+            return false;
+    }
+    return true;
+}
+
+const Atom *space_single_symbol_declaration(Space *s, SymbolId head) {
+    CETTA_SCOPED_SPACE_OBSERVE(observation, s);
+    const Atom *found = NULL;
+    if (head == SYMBOL_ID_NONE || space_grounded_types(head, NULL) ||
+        !space_collect_symbol_declaration(s, head, false, &found))
+        return NULL;
+    for (uint32_t i = 0u; i < space_dependency_count(s); i++)
+        if (!space_collect_symbol_declaration(space_dependency_at(s, i), head,
+                                              true, &found))
+            return NULL;
+    return found;
+}
+
 /* The distinct types, up to the names of their variables, that the occurrences of
  * `chain` declare for its symbol.  Occurrences that repeat one type are one
  * declaration: one typed alternative, and one get-type answer. */

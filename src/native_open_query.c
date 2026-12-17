@@ -1,6 +1,7 @@
 #include "native_query.h"
 #include "space_match_scan.h"
 #include "term_molecule.h"
+#include "stats.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,8 @@ typedef struct {
     TermUniverse *universe;
     /* Where a leg's scan reads its pattern as the index reads it. */
     Arena *arena;
+    /* Live only for consumers that cannot publish ordered writes. */
+    Arena *probes;
     CettaMolStore mol;
     /* The frame of the query's own variables, those of its patterns and
      * effects. */
@@ -106,13 +109,51 @@ static bool native_open_solution(NativeOpenRun *run) {
     return true;
 }
 
+/* Only the selector sees the prior bindings. Unify the original
+ * pattern under the query frame, including its aliases, on every hit. */
+static Atom *native_open_probe(NativeOpenRun *run, size_t leg) {
+    Atom *raw = run->query->patterns[leg];
+    if (!leg || !run->probes ||
+        !atom_has_vars(raw) || !raw->expr.len ||
+        raw->expr.elems[0]->kind != ATOM_SYMBOL ||
+        tu_arity(run->universe, run->patterns[leg]) != raw->expr.len ||
+        !cetta_expr_len_mul_fits_size(raw->expr.len, sizeof(Atom *)))
+        return raw;
+    Atom **fields = NULL;
+    for (CettaExprIndex i = 1u; i < raw->expr.len; ++i) {
+        if (raw->expr.elems[i]->kind != ATOM_VAR)
+            continue;
+        AtomId var = tu_child(run->universe, run->patterns[leg], i);
+        AtomId key = cetta_mol_scalar_key(&run->mol, (CettaMol){var, run->frame});
+        if (key == CETTA_ATOM_ID_NONE)
+            continue;
+        Atom *value = term_universe_view_atom(run->universe, run->probes, key);
+        if (!value)
+            return raw;
+        if (!fields) {
+            size_t bytes = raw->expr.len * sizeof(*fields);
+            fields = arena_alloc(run->probes, bytes);
+            if (!fields)
+                return raw;
+            memcpy(fields, raw->expr.elems, bytes);
+        }
+        fields[i] = value;
+    }
+    Atom *probe = fields ? atom_expr(run->probes, fields, raw->expr.len) : NULL;
+    if (probe)
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_NATIVE_OPEN_BOUND_PROBE);
+    return probe ? probe : raw;
+}
+
 static bool native_open_leg(NativeOpenRun *run, size_t leg) {
     const CettaNativeQuery *query = run->query;
     if (leg == query->pattern_count)
         return native_open_solution(run);
     Space *space = query->sources ? query->sources[leg] : query->source;
     SpaceMatchScan scan;
-    if (space_match_scan_open(&scan, space, run->arena, query->patterns[leg],
+    ArenaMark probe_mark = run->probes ? arena_mark(run->probes) : (ArenaMark){0};
+    Atom *probe = native_open_probe(run, leg);
+    if (space_match_scan_open(&scan, space, run->arena, probe,
                               SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
             SPACE_MATCH_CURSOR_READY ||
         space_match_scan_universe(&scan) != run->universe) {
@@ -173,6 +214,8 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
         cetta_mol_undo(&run->mol, mark);
     }
     space_match_scan_release(&scan);
+    if (run->probes)
+        arena_reset(run->probes, probe_mark);
     return ok;
 }
 
@@ -276,7 +319,21 @@ CettaNativeQueryStatus cetta_native_open_query_run(
         native_open_free(&run);
         return CETTA_NATIVE_QUERY_DECLINED;
     }
+    /* The only remaining consumers count or return one constant per
+     * solution. Effect instances must keep their original delivery order. */
+    Arena probes;
+    if (!effects && query->pattern_count > 1u) {
+        static _Thread_local int enabled = -1;
+        if (enabled < 0) {
+            const char *ref = getenv("CETTA_OPEN_QUERY_KEYS_REFERENCE");
+            enabled = !ref || !*ref || strcmp(ref, "0") == 0;
+        }
+        if (enabled && arena_try_init_detached(&probes))
+            run.probes = &probes;
+    }
     bool done = native_open_leg(&run, 0u);
+    if (run.probes)
+        arena_free(run.probes);
     /* The effects, made once the loops have read everything. */
     bool made_effects = false;
     for (size_t e = 0u; done && e < effect_count; e++) {

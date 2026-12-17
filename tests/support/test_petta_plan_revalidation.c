@@ -164,6 +164,78 @@ static void check_mutations(void) {
     arena_free(&arena);
 }
 
+/* The catalog is populated by the Space here, without any prebuilt
+ * occurrence plans. Read only a subset before changing the interpretation. */
+static void check_demand(void) {
+    Arena arena;
+    Space space;
+    arena_init(&arena);
+    space_init(&space);
+    PettaProgram *program = petta_program_new();
+    assert(petta_program_enable_plan_revalidation(program));
+    space_add(&space, parse(&arena, "(= (entry $x) (later $x))"));
+    space_add(&space, parse(&arena, "(= (later $x) (missing $x))"));
+    space_add(&space, parse(&arena, "(= (snapshot $x) (missing $x))"));
+    space_add(&space, parse(&arena, "(= (unused $x) (other $x))"));
+    assert(petta_program_synchronize_space(program, &space));
+
+    PettaCandidateSnapshotLease first = take_lease(program, &space, &arena, "entry");
+    assert(first.items[0].rhs_plan->role == PETTA_PLAN_STATIC_CALL);
+    assert(first.items[0].equation_template);
+    const PettaPlanNode *arg = petta_plan_child(first.items[0].rhs_plan, 1u);
+    assert(arg && arg->has_equation_variable_slot);
+
+    /* A new head is visible when an as yet unread body is entered. */
+    Atom *inserted = parse(&arena, "(= (missing $x) $x)");
+    space_add(&space, inserted);
+    assert(petta_program_synchronize_space(program, &space));
+    PettaCandidateSnapshotLease active = take_lease(program, &space, &arena, "later");
+    assert(active.items[0].rhs_plan->role == PETTA_PLAN_STATIC_CALL);
+
+    /* Capture forces all remaining bodies. A source lease outlives the
+     * interpretation it borrowed, and the next live call is reclassified. */
+    PettaProgramRevisionView *view = petta_program_revision_view_capture(program, &space);
+    PettaProgramRevisionProjection projection = {0};
+    assert(view && petta_program_revision_view_bind(view, &space, &projection));
+    PettaCandidateSnapshotLease saved = {0};
+    assert(petta_program_revision_view_source_candidate_lease(&projection, &space,
+        atom_symbol(&arena, "snapshot")->sym_id, &saved, NULL));
+    assert(saved.len == 1u && saved.items[0].rhs_plan &&
+           saved.items[0].rhs_plan->role == PETTA_PLAN_STATIC_CALL);
+    assert(space_remove(&space, inserted));
+    assert(petta_program_synchronize_space(program, &space));
+    PettaCandidateSnapshotLease current = take_lease(program, &space, &arena, "snapshot");
+    assert(current.items[0].rhs_plan->role == PETTA_PLAN_DATA);
+    assert(current.items[0].source_root == saved.items[0].source_root);
+    assert(saved.items[0].rhs_plan->role == PETTA_PLAN_STATIC_CALL);
+    assert(!petta_program_revision_projection_current(&projection, &space));
+
+    /* Exact and wildcard occurrences interleave in source order. */
+    space_add(&space, parse(&arena, "(= ($head $arg) wildcard)"));
+    space_add(&space, parse(&arena, "(= (entry $x) (later $x))"));
+    assert(petta_program_synchronize_space(program, &space));
+    PettaCandidateSnapshotLease ordered = {0};
+    assert(petta_program_candidate_snapshot_lease_profiled(program, &space,
+        atom_symbol(&arena, "entry")->sym_id, &ordered, NULL));
+    assert(ordered.len == 3u && ordered.items[0].source_root == first.items[0].source_root);
+    for (size_t i = 0u; i < ordered.len; ++i) {
+        assert(ordered.items[i].rhs_plan);
+        if (i) assert(ordered.items[i - 1].occurrence.logical_index <
+                      ordered.items[i].occurrence.logical_index);
+    }
+    assert(ordered.items[0].source_root != ordered.items[2].source_root);
+    petta_program_candidate_snapshot_lease_release(&ordered);
+    petta_program_candidate_snapshot_lease_release(&current);
+    petta_program_candidate_snapshot_lease_release(&saved);
+    petta_program_revision_view_free(view);
+    petta_program_candidate_snapshot_lease_release(&active);
+    petta_program_candidate_snapshot_lease_release(&first);
+    petta_program_free(program);
+    space_free(&space);
+    arena_free(&arena);
+    puts("PASS: live catalog demand, unentered definitions, captures and wildcard order");
+}
+
 int main(void) {
     SymbolTable symbols;
     VarInternTable variables;
@@ -175,6 +247,7 @@ int main(void) {
     check(false);
     check(true);
     check_mutations();
+    check_demand();
     var_intern_free(&variables);
     symbol_table_free(&symbols);
     puts("PASS: plan revalidation preserves old leases, unrelated plans, held data and frame slots");

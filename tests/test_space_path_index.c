@@ -289,6 +289,104 @@ static void test_nested_prefix_admission(TermUniverse *universe, Arena *arena) {
     puts("PASS: bound nested prefixes use primary access; nested variables admit later rigid coordinates");
 }
 
+/* The nested key starts cheap to obtain but broad to read. A leading
+ * key must earn its build, retain wildcard rows and lose to a more
+ * selective nested key when the data changes. */
+static void test_nested_lead_choice(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    space.kind = SPACE_KIND_STACK;
+    SymbolId row = symbol_intern_cstr(g_symbols, "nested-lead-row");
+    SymbolId nest = symbol_intern_cstr(g_symbols, "nested-lead-pair");
+    Atom *id = atom_int(arena, 17);
+    Atom *left = atom_var(arena, "left");
+    Atom *right = atom_var(arena, "right");
+    Atom *value = atom_int(arena, 1);
+    Atom *query = atom(arena, row, id, atom(arena, nest, left, value));
+    for (int64_t i = 0; i < 128; i++)
+        add(&space, atom(arena, row, atom_int(arena, i),
+                         atom(arena, nest, atom_int(arena, i), atom_int(arena, i % 2))));
+    for (unsigned pass = 0; pass < 3; pass++) {
+        CettaIndex *positions = NULL, count = 0u;
+        assert(space_path_index_candidates(&space, query, &positions, &count));
+        assert(count == (pass < 2u ? 64u : 1u));
+        if (pass == 2u)
+            assert(positions[0] == 17u);
+        free(positions);
+    }
+    Atom *copy = atom(arena, row, id, atom(arena, nest, id, value));
+    add(&space, copy);
+    add(&space, atom(arena, row, right, atom(arena, nest, id, value)));
+    add(&space, atom(arena, row, right, atom(arena, nest, id, right)));
+    add(&space, atom_var(arena, "nested-lead-whole"));
+    compare_reference(&space, arena, query);
+    assert(space_remove(&space, copy));
+    compare_reference(&space, arena, query);
+    for (int64_t i = 0; i < 100; i++)
+        add(&space, atom(arena, row, id, atom(arena, nest, id, atom_int(arena, 2))));
+    CettaIndex *positions = NULL, count = 0u;
+    assert(space_path_index_candidates(&space, query, &positions, &count));
+    assert(count == 67u);
+    free(positions);
+    compare_reference(&space, arena, query);
+    space_free(&space);
+    puts("PASS: nested and leading scalars compete on live posting sizes including open rows");
+}
+
+/* Every row of the first head is open. The term key alone cannot
+ * distinguish them. Captured demands still name the unrefined posting. */
+static void test_open_term_posting(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    space.kind = SPACE_KIND_STACK;
+    SymbolId row = symbol_intern_cstr(g_symbols, "open-term-row");
+    SymbolId wrap = symbol_intern_cstr(g_symbols, "open-term-wrapper");
+    SymbolId other = symbol_intern_cstr(g_symbols, "open-term-other");
+    Atom *a = atom_symbol(arena, "red");
+    Atom *b = atom_symbol(arena, "blue");
+    Atom *x = atom_var(arena, "term-x");
+    Atom *id = atom_var(arena, "term-id");
+    Atom *probe = atom(arena, row, id, atom(arena, wrap, nested(arena, wrap, a, 1u), b));
+    Atom *duplicate = atom(arena, row, a, atom(arena, wrap, x, b));
+    add(&space, duplicate);
+    for (int i = 0; i < 80; ++i) {
+        add(&space, atom(arena, row, a, atom(arena, wrap, nested(arena, other, x, 1u), b)));
+        add(&space, atom(arena, other, a, b));
+    }
+    add(&space, duplicate);
+    add(&space, atom(arena, row, a, atom(arena, wrap, x, x)));
+    add(&space, atom(arena, row, b, x));
+    CettaIndex *positions = NULL, count = 0u;
+    assert(space_path_index_candidates(&space, probe, &positions, &count));
+    /* Repeated x cannot be discarded by its two separate projections. */
+    assert(count == 4u && positions[0] == 0u && positions[1] == 161u &&
+           positions[2] == 162u && positions[3] == 163u);
+    assert(!direct_match(&space, arena, probe, positions[2]));
+    free(positions);
+    CettaCount price = 0u;
+    bool wanted = false;
+    CettaSpacePathDemand *demand = space_path_index_offer(&space, probe, &price, &wanted);
+    assert(demand && wanted && price == 84u);
+    assert(space_path_index_demand_occurrences(&space, demand, &positions, &count));
+    assert(count == price);
+    free(positions);
+    free(demand);
+    compare_reference(&space, arena, probe);
+    assert(space_remove(&space, duplicate));
+    compare_reference(&space, arena, probe);
+    /* A clash beyond the bounded inspection remains for the full matcher. */
+    Atom *deep = nested(arena, wrap, atom(arena, other, x, b), 40u);
+    add(&space, atom(arena, row, a, deep));
+    Atom *ground = nested(arena, wrap, atom(arena, wrap, b, a), 40u);
+    probe = atom(arena, row, id, ground);
+    assert(space_path_index_candidates(&space, probe, &positions, &count));
+    assert(count >= 2u && positions[count - 1u] == space_length64(&space) - 1u);
+    free(positions);
+    compare_reference(&space, arena, probe);
+    space_free(&space);
+    puts("PASS: rigid clashes preserve alias checks, duplicate slots, captured offers and deep residuals");
+}
+
 static void test_nested_paths(TermUniverse *universe, Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
@@ -1397,7 +1495,9 @@ int main(void) {
     test_flat_and_captured_readers(&universe, &scratch);
     test_uncertain_atoms_keep_rigid_prefixes(&universe, &scratch);
     test_nested_prefix_admission(&universe, &scratch);
+    test_open_term_posting(&universe, &scratch);
     test_nested_paths(&universe, &scratch);
+    test_nested_lead_choice(&universe, &scratch);
     test_unrelated_atoms(&universe, &scratch, 1024u);
     test_unrelated_atoms(&universe, &scratch, 2048u);
     test_shortest_column(&universe, &scratch);

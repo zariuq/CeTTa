@@ -35,6 +35,8 @@ struct CettaSpacePathIndex {
     TermUniverse *universe;
     CettaExprIndex *path;
     size_t path_len;
+    /* Excess candidates read while the first column has no index. */
+    CettaCount lead_rent;
     CettaSpacePathKeyKind kind;
     bool headed;
     PathPosting *keys;
@@ -1280,6 +1282,62 @@ static CettaSpacePathIndex *path_wide_index(Space *space, Atom *pattern,
         : NULL;
 }
 
+#define PATH_RENT_FREE_OCCURRENCES 8u
+
+/* A broad posting hands order back to the original search. In
+ * particular, a trie can deliver a different first occurrence from
+ * a scan in slot order. Preserve this boundary after warming a key. */
+static inline bool path_offer_too_broad(const Space *space, CettaCount count) {
+    return count >= space->native.len - space->native.len / 4u;
+}
+
+/* A rigid field inside a nested argument need not be the best key.
+ * Compare it with the leading scalar, including the open postings of
+ * both. Pay for a new index only after repeated broad reads. */
+static CettaSpacePathIndex *path_compare_lead(Space *space, Atom *pattern,
+        CettaSpacePathIndex *nested, uint64_t *key, bool build) {
+    CettaSpacePathKeyKind kind;
+    uint64_t lead_key;
+    if (!nested->headed || pattern->expr.len < 2u ||
+        !path_query_key(pattern->expr.elems[1], &kind, &lead_key))
+        return nested;
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *ref = getenv("CETTA_NESTED_LEAD_REFERENCE");
+        enabled = !ref || !*ref || strcmp(ref, "0") == 0;
+    }
+    if (!enabled)
+        return nested;
+    PathPosting *posting, *open;
+    CettaCount open_len;
+    SymbolId head = path_query_head(pattern);
+    CettaCount n = path_offer(nested, *key, head, pattern->expr.len,
+                              &posting, &open, &open_len);
+    if (n <= PATH_RENT_FREE_OCCURRENCES || path_offer_too_broad(space, n))
+        return nested;
+    CettaExprIndex lead = 1u;
+    CettaSpacePathIndex *other = path_index_find(space, kind, &lead, 1u, true);
+    if (!other && build) {
+        CettaCount excess = n - PATH_RENT_FREE_OCCURRENCES;
+        CettaCount price = space->native.len - space->native.marked;
+        if (excess < price && nested->lead_rent < price - excess) {
+            nested->lead_rent += excess;
+            return nested;
+        }
+        nested->lead_rent = 0u;
+        other = path_index_build(space, kind, &lead, 1u, true);
+        if (other)
+            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_NESTED_LEAD_BUILD);
+    }
+    if (other && path_offer(other, lead_key, head, pattern->expr.len,
+                            &posting, &open, &open_len) < n) {
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_NESTED_LEAD_CHOSEN);
+        *key = lead_key;
+        return other;
+    }
+    return nested;
+}
+
 /* Choose a rigid coordinate after a variable in the trie's structural order
  * (*CHOSEN: whether there is one), and its index, built when `build` asks:
  * headed for a pattern a symbol heads, unheaded for any other.
@@ -1451,11 +1509,56 @@ static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
         free(frames);
     if (head_path != local_head_path)
         free(head_path);
+    if (index && depth > 1u)
+        index = path_compare_lead(space, pattern, index, key, build);
     return index;
 }
 
 static bool path_generation_current(const Space *space) {
     return path_directory_current(space, space->native.len);
+}
+
+/* A term hash cannot select among rows open somewhere in the term.
+ * Compare a bounded number of rigid constructors of these rows, in
+ * their original order (ScopedRigidPaths.refine_exact). Every recursive
+ * call spends one unit, including a visit through a shared subterm.
+ * Numeric equality and variable constraints stay with the matcher. */
+enum { PATH_RIGID_VISITS = 24u };
+
+static bool path_rigid_clash(const TermUniverse *universe, const CettaTermHdr *row,
+                             const Atom *query, unsigned *remaining) {
+    if (!row || !query || !*remaining)
+        return false;
+    --*remaining;
+    if (row->tag == ATOM_SYMBOL && query->kind == ATOM_SYMBOL)
+        return row->sym_or_head != query->sym_id;
+    if (row->tag == ATOM_VAR || query->kind == ATOM_VAR)
+        return false;
+    if (tu_hdr_is_carrier(universe, row) || atom_is_carrier(query))
+        return false;
+    if (row->tag != ATOM_EXPR || query->kind != ATOM_EXPR)
+        return (row->tag == ATOM_SYMBOL && query->kind == ATOM_EXPR) ||
+               (query->kind == ATOM_SYMBOL && row->tag == ATOM_EXPR);
+    if ((row->aux32 & CETTA_TERM_HDR_DATA_MASK) != query->expr.len)
+        return true;
+    CettaExprIndex first = 0u;
+    if (row->sym_or_head != SYMBOL_ID_NONE && query->expr.len &&
+        query->expr.elems[0] && query->expr.elems[0]->kind == ATOM_SYMBOL) {
+        if (row->sym_or_head != query->expr.elems[0]->sym_id)
+            return true;
+        first = 1u;
+    }
+    for (CettaExprIndex i = first; *remaining && i < query->expr.len; ++i) {
+        const Atom *child = query->expr.elems[i];
+        if (!child || child->kind == ATOM_VAR) {
+            --*remaining;
+            continue;
+        }
+        AtomId id = tu_child_from_header(universe, row, i);
+        if (path_rigid_clash(universe, tu_hdr(universe, id), child, remaining))
+            return true;
+    }
+    return false;
 }
 
 /* The candidates of a query that reads open occurrences: its key's posting merged
@@ -1465,7 +1568,7 @@ static bool path_generation_current(const Space *space) {
 static __attribute__((noinline)) CettaCount path_merge_open_occurrences(
     Space *space, CettaSpacePathIndex *index, PathPosting *posting,
     CettaCount known, PathPosting *headed, CettaCount headed_len,
-    SymbolId query_head, CettaCount candidates, CettaIndex *positions) {
+    SymbolId query_head, CettaCount candidates, CettaIndex *positions, const Atom *probe) {
     CettaCount exact_next = 0u, general_next = 0u, own_next = 0u;
     CettaCount retained = 0u;
     for (CettaCount position = 0u; position < candidates; position++) {
@@ -1501,6 +1604,11 @@ static __attribute__((noinline)) CettaCount path_merge_open_occurrences(
                 header->sym_or_head != SYMBOL_ID_NONE &&
                 header->sym_or_head != query_head)
                 continue;
+            if (probe) {
+                unsigned remaining = PATH_RIGID_VISITS;
+                if (path_rigid_clash(space->native.universe, header, probe, &remaining))
+                    continue;
+            }
             /* An occurrence kept only in decoded form (one holding a space or another
              * identity-bearing value) refutes by its head the same way. */
             if (!header) {
@@ -1540,7 +1648,6 @@ static __attribute__((noinline)) CettaCount path_merge_open_occurrences(
  * (rentOrBuyVar_le_two_mul_opt_add, Mettapedia's RelationStoreRentOrBuy):
  * however many lookups come, of however many heads. */
 #define PATH_SHAPES_KEPT 16u
-#define PATH_RENT_FREE_OCCURRENCES 8u
 
 struct CettaSpacePathShape {
     CettaSpacePathShape *next;
@@ -1791,7 +1898,7 @@ bool space_path_index_candidates(Space *space, Atom *pattern,
  * QUERY_HEAD over QUERY_LEN elements (SYMBOL_ID_NONE, for an unheaded
  * index, when no symbol heads it).  A broad offer, three quarters of the
  * occurrences or more, is declined unless `broad` admits it. */
-static bool path_candidates_head(Space *space, CettaSpacePathIndex *index,
+static bool path_candidates_head(Space *space, const Atom *probe, CettaSpacePathIndex *index,
                                  SymbolId query_head, CettaExprLen query_len,
                                  uint64_t key, bool broad,
                                  CettaIndex **out, CettaIndex *count) {
@@ -1802,7 +1909,7 @@ static bool path_candidates_head(Space *space, CettaSpacePathIndex *index,
     CettaCount candidates = path_offer(index, key, query_head, query_len,
                                        &posting, &headed, &headed_len);
     CettaCount known = posting ? posting->len : 0u;
-    if (!broad && candidates >= space->native.len - space->native.len / 4u) {
+    if (!broad && path_offer_too_broad(space, candidates)) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_BROAD_DECLINE);
         return false;
     }
@@ -1821,8 +1928,21 @@ static bool path_candidates_head(Space *space, CettaSpacePathIndex *index,
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_CANDIDATES, known);
         return true;
     }
+    /* Refine only when open rows dominate. Captured demands carry a key
+     * instead of a live query and retain their original posting. */
+    const Atom *refine = NULL;
+    if (probe && index->kind == CETTA_SPACE_PATH_TERM_KEY &&
+        open_len > known + PATH_RENT_FREE_OCCURRENCES) {
+        static _Thread_local int enabled = -1;
+        if (enabled < 0) {
+            const char *ref = getenv("CETTA_RIGID_PATH_REFERENCE");
+            enabled = !ref || !*ref || strcmp(ref, "0") == 0;
+        }
+        if (enabled)
+            refine = probe;
+    }
     CettaCount retained = path_merge_open_occurrences(space, index, posting, known,
-        headed, headed_len, query_head, candidates, positions);
+        headed, headed_len, query_head, candidates, positions, refine);
     *out = positions;
     *count = retained;
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_CANDIDATE,
@@ -1834,7 +1954,7 @@ static bool path_candidates_head(Space *space, CettaSpacePathIndex *index,
 static bool path_candidates(Space *space, CettaSpacePathIndex *index, Atom *pattern,
                             uint64_t key, bool broad, CettaIndex **out,
                             CettaIndex *count) {
-    return path_candidates_head(space, index, path_query_head(pattern),
+    return path_candidates_head(space, broad ? NULL : pattern, index, path_query_head(pattern),
                                 pattern->expr.len, key, broad, out, count);
 }
 
@@ -1923,7 +2043,7 @@ bool space_path_index_demand_occurrences(Space *space,
      * (path_merge_open_occurrences): not while occurrences are marked. */
     if (!index || (space->native.marked != 0u && index->uncertain_len != 0u))
         return false;
-    return path_candidates_head(space, index, demand->query_head,
+    return path_candidates_head(space, NULL, index, demand->query_head,
                                 demand->query_len, demand->key, true, out,
                                 count);
 }
@@ -2115,7 +2235,7 @@ static bool path_prefix_occurrences(Space *space, CettaSpacePathIndex *index,
                              CettaIndex **out, CettaIndex *count) {
     CettaCount offer;
     return path_prefix_offer(index, head, len, key, &offer) &&
-        path_candidates_head(space, index, head, len, key, true, out, count);
+        path_candidates_head(space, NULL, index, head, len, key, true, out, count);
 }
 
 static bool path_projection_columns(const CettaExprIndex *columns, size_t count) {
@@ -2291,7 +2411,7 @@ static bool path_prepared_projection(Space *space, Atom *pattern,
     uint64_t key;
     CettaSpacePathIndex *index = path_prepared_projection_offer(space, pattern, &key);
     return index && path_candidates_head(
-        space, index, path_query_head(pattern), pattern->expr.len, key, true, out, count);
+        space, NULL, index, path_query_head(pattern), pattern->expr.len, key, true, out, count);
 }
 
 uint32_t space_path_index_projection_refine(Space *space, const Atom *pattern,

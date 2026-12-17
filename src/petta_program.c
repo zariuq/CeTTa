@@ -266,6 +266,9 @@ typedef struct {
     uint32_t static_variable_count;
     SymbolId head;
     bool rhs_binds_variables;
+    /* A synchronized occurrence has a permanent identity before its first
+     * live candidate lease. Authored plans retain their original scope. */
+    bool prepare_on_entry;
 } PettaProgramEquation;
 
 struct PettaEquationTemplateC0 {
@@ -467,6 +470,7 @@ struct PettaProgram {
     /* Plans follow the program they run in: at entry each is revalidated
      * when the program clock has moved since it was decided. */
     bool revalidate_plans;
+    bool prepare_on_entry;
     Arena plans;
     /* Plans of runtime translations (eval, a computed hyperpose branch),
      * one per distinct content, and the arena each is first built in. */
@@ -4814,6 +4818,11 @@ bool petta_program_enable_plan_revalidation(PettaProgram *program) {
     if (!program || program->space_len)
         return false;
     program->revalidate_plans = true;
+    /* Only these programs have the live read barrier in candidate
+     * acquisition and revision capture (Specialization.DemandCatalog).
+     * Keep an independently selectable eager path for qualification. */
+    const char *ref = getenv("CETTA_EQUATION_PREPARATION_REFERENCE");
+    program->prepare_on_entry = !ref || !*ref || strcmp(ref, "0") == 0;
     return true;
 }
 
@@ -5422,6 +5431,10 @@ PettaDeclarationBlock *petta_program_declaration_block_new(
     PettaDeclarationBlock *block =
         cetta_malloc(sizeof(*block));
     memset(block, 0, sizeof(*block));
+    /* Registration retains syntax and identity for all occurrences. At
+     * the first call, the full block is visible to the live reader. */
+    if (program->prepare_on_entry)
+        return block;
     block->plan_count = atom_count;
     if (atom_count > 0) {
         if ((size_t)atom_count >
@@ -5577,6 +5590,45 @@ static bool petta_program_space_single_append(
     return true;
 }
 
+/* Build the entire payload before a candidate can borrow it. Template
+ * coordinates, open admission and binding behavior belong to the same
+ * occurrence. Both declaration-time and first-use preparation enter here. */
+static bool petta_program_prepare_record(PettaProgram *program,
+        PettaProgramEquation *record, Atom *lhs, Atom *rhs,
+        const PettaPlanNode *plan) {
+    Atom *atom = record->equation;
+    SymbolId head = record->head;
+    uint32_t static_variable_count = 0u;
+    bool open_template_admitted = false;
+    const PettaEquationTemplate *equation_template = NULL;
+    PettaEquationTemplateC0 *equation_template_c0 =
+        atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.equals)
+        ? petta_program_compile_equation_template_c0(
+            program, lhs, rhs, head,
+            &static_variable_count,
+            &open_template_admitted,
+            &equation_template) : NULL;
+    if (equation_template && plan) {
+        plan = petta_plan_rebind_frame_syntax(
+            program, equation_template->equation, plan);
+        if (!plan || !petta_plan_assign_equation_variable_slots(
+                equation_template->equation, plan, equation_template))
+            return false;
+    }
+    if (open_template_admitted &&
+        !petta_plan_mark_open_template_admitted(
+            petta_plan_child(plan, 2u))) {
+        return false;
+    }
+    record->plan = plan;
+    record->equation_template_c0 = equation_template_c0;
+    record->equation_template = equation_template;
+    record->static_variable_count = static_variable_count;
+    record->rhs_binds_variables = petta_program_rhs_binds_variables(lhs, rhs);
+    record->prepare_on_entry = false;
+    return true;
+}
+
 bool petta_program_note_add(
     PettaProgram *program, Space *space, Atom *atom,
     const PettaPlanNode *plan) {
@@ -5603,49 +5655,23 @@ bool petta_program_note_add(
         petta_program_ensure_space(program, space);
     SpaceReadToken append_read = {0};
     SpaceTheoryToken append_program = {0};
-    bool notified_append = plan && petta_program_space_single_append(
+    /* An explicit plan can contain held operands contributed by the
+     * specializer. Never reconstruct such a plan from plain syntax. */
+    bool on_entry = !plan && program->prepare_on_entry;
+    bool notified_append = (plan || on_entry) && petta_program_space_single_append(
         entry, space, atom, &append_read, &append_program);
     if (!petta_program_space_reserve_equation(entry)) {
         return false;
     }
-    uint32_t static_variable_count = 0u;
-    bool open_template_admitted = false;
-    const PettaEquationTemplate *equation_template = NULL;
-    PettaEquationTemplateC0 *equation_template_c0 =
-        atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.equals)
-        ? petta_program_compile_equation_template_c0(
-            program, lhs, rhs, head,
-            &static_variable_count,
-            &open_template_admitted,
-            &equation_template) : NULL;
-    if (equation_template && plan) {
-        plan = petta_plan_rebind_frame_syntax(
-            program, equation_template->equation, plan);
-        if (!plan || !petta_plan_assign_equation_variable_slots(
-                equation_template->equation, plan, equation_template))
-            return false;
-    }
-    if (open_template_admitted &&
-        !petta_plan_mark_open_template_admitted(
-            petta_plan_child(plan, 2u))) {
+    PettaProgramEquation record = {
+        .equation = atom, .head = head, .prepare_on_entry = on_entry,
+    };
+    if (!on_entry && !petta_program_prepare_record(program, &record, lhs, rhs, plan))
         return false;
-    }
-    uint64_t source_root = cetta_source_root_new();
-    if (!source_root)
+    record.source_root = cetta_source_root_new();
+    if (!record.source_root)
         return false;
-    petta_program_space_append_reserved_equation(
-        entry,
-        (PettaProgramEquation){
-            .equation = atom,
-            .source_root = source_root,
-            .plan = plan,
-            .equation_template_c0 = equation_template_c0,
-            .equation_template = equation_template,
-            .static_variable_count = static_variable_count,
-            .head = head,
-            .rhs_binds_variables =
-                petta_program_rhs_binds_variables(lhs, rhs),
-        });
+    petta_program_space_append_reserved_equation(entry, record);
     if (notified_append &&
         entry->catalog_generation == entry->synchronized_catalog_generation + 1u &&
         entry->equation_len == entry->synchronized_equation_len + 1u &&
@@ -5676,13 +5702,17 @@ static bool petta_program_space_sync_one_append(
     if (!atom || !petta_program_space_single_append(entry, space, atom, &read, &token) ||
         !petta_program_equation_view(program, atom, NULL, NULL, NULL))
         return false;
-    PettaCallabilityDomain callability = {0};
-    const PettaCallabilityDomain *view = NULL;
-    bool collected = petta_program_callability_view(program, &callability, &view);
-    const PettaPlanNode *plan = collected
-        ? petta_plan_build(program, view, atom) : NULL;
-    free(callability.named_heads);
-    if (!plan || !space_read_token_matches_live_space(read, space) ||
+    bool on_entry = program->prepare_on_entry;
+    const PettaPlanNode *plan = NULL;
+    if (!on_entry) {
+        PettaCallabilityDomain callability = {0};
+        const PettaCallabilityDomain *view = NULL;
+        if (petta_program_callability_view(program, &callability, &view))
+            plan = petta_plan_build(program, view, atom);
+        free(callability.named_heads);
+        if (!plan) return false;
+    }
+    if (!space_read_token_matches_live_space(read, space) ||
         !space_theory_token_matches_live_space(token, space) ||
         !petta_program_note_add(program, space, atom, plan))
         return false;
@@ -5931,13 +5961,25 @@ static bool petta_program_revalidate_plans(PettaProgram *program,
             if (head != SYMBOL_ID_NONE && record->head != SYMBOL_ID_NONE &&
                 record->head != head)
                 continue;
-            if (record->plan_program_epoch == clock)
+            if (!record->prepare_on_entry && record->plan_program_epoch == clock)
                 continue;
             checked_any = true;
             if (!domain &&
                 !petta_program_callability_view(program, &local, &domain)) {
                 ok = false;
                 break;
+            }
+            if (record->prepare_on_entry) {
+                /* No earlier lease or captured view can have observed this
+                 * unprepared record. Resolve the whole callability domain,
+                 * including definitions that have never been entered. */
+                Atom *lhs = NULL, *rhs = NULL;
+                const PettaPlanNode *plan = petta_plan_build(program, domain, record->equation);
+                ok = plan && petta_program_equation_view(program, record->equation,
+                        &lhs, &rhs, NULL) &&
+                    petta_program_prepare_record(program, record, lhs, rhs, plan);
+                if (ok) record->plan_program_epoch = clock;
+                continue;
             }
             Atom *syntax = record->equation_template
                 ? record->equation_template->equation : record->equation;
@@ -6181,7 +6223,8 @@ bool petta_program_synchronize_space(
     SpaceTheoryToken program_token = view.token;
     CettaCount atom_count = space_length64(space);
     CettaCount rule_atoms = space_rule_occurrences64(space);
-    CettaCount view_count = space_view_length64(space);
+    bool on_entry = program->prepare_on_entry;
+    CettaCount view_count = on_entry ? atom_count : space_view_length64(space);
     PettaCallabilityDomain callability = {0};
     bool ok = true;
     /* The view's first atoms are the space's own; the equations among them,
@@ -6214,6 +6257,7 @@ bool petta_program_synchronize_space(
                 }
                 own_rules[own_rule_len++] = index;
             }
+            if (on_entry) continue;
             if (petta_equation_lhs_admits_any_named_head(lhs)) {
                 callability.admits_any_head = true;
             } else if (head != SYMBOL_ID_NONE) {
@@ -6223,14 +6267,9 @@ bool petta_program_synchronize_space(
         }
     }
 
-    /*
-     * PeTTa compiles an equation once, against the program as it stood
-     * when the equation was defined.  The catalog's equations were
-     * compiled that way as they were added, so each keeps its plan here;
-     * only an equation the program has not seen is compiled now.  The
-     * space's equations are matched against the catalog's in source
-     * order, which PeTTa's own additions and removals preserve.
-     */
+    /* Match retained occurrences in source order. A new live occurrence
+     * records its syntax and source root now. Its first head lease (or a
+     * full snapshot) compiles against the same view as plan refresh. */
     PettaProgramSpace *entry =
         ok ? petta_program_ensure_space(program, space) : NULL;
     PettaProgramEquation *known = NULL;
@@ -6274,9 +6313,9 @@ bool petta_program_synchronize_space(
                     entry, known[match]);
             continue;
         }
-        const PettaPlanNode *plan =
-            petta_plan_build(program, &callability, atom);
-        ok = plan && petta_program_note_add(
+        const PettaPlanNode *plan = on_entry ? NULL
+            : petta_plan_build(program, &callability, atom);
+        ok = (on_entry || plan) && petta_program_note_add(
             program, space, atom, plan);
     }
     free(taken);

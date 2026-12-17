@@ -370,6 +370,9 @@ typedef struct {
      * finite transition purse.  A metered host leaves this false so equation
      * selection retains the canonical transition boundary. */
     bool unlimited_transition_budget;
+    /* Only the ordinary, unmetered PeTTa host may observe private returns
+     * for subsequent instantiation. Retained and scripted hosts default off. */
+    bool allow_result_templates;
     PettaMachineHostMode (*classify)(
         void *context, Space *space, Atom *expression);
     /* The classifier may answer PETTA_MACHINE_HOST_READY_OVERRIDE, which

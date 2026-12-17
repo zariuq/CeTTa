@@ -290,7 +290,48 @@ static void churn(uint32_t arity, uint32_t rounds) {
     free(held.held);
 }
 
+typedef struct {
+    uint32_t first;
+    uint32_t step;
+    uint32_t visits;
+    uint32_t stop;
+} VisitOrder;
+
+static bool check_position(void *context, const CettaDenseId *tuple) {
+    VisitOrder *order = context;
+    assert(tuple[2] == order->first + order->step * order->visits);
+    order->visits++;
+    return order->visits != order->stop;
+}
+
+/* Buying a column or switching to a shorter newly built column must
+ * preserve the scan's prefix as well as its complete result. */
+static void check_promotion(void) {
+    CettaTupleTable table;
+    assert(cetta_tuple_table_init(&table, 3u));
+    for (uint32_t i = 0u; i < 120u; ++i) {
+        CettaDenseId tuple[] = {i % 2, i % 5, i};
+        assert(cetta_tuple_table_add(&table, tuple, NULL, NULL, NULL));
+    }
+    const CettaDenseId even[] = {0, CETTA_DENSE_ANY, CETTA_DENSE_ANY};
+    const CettaDenseId both[] = {0, 3, CETTA_DENSE_ANY};
+    VisitOrder order = {.step = 2u};
+    assert(cetta_tuple_table_each(&table, even, check_position, &order));
+    assert(order.visits == 60u && !table.side_kept[0]);
+    order = (VisitOrder){.step = 2u, .stop = 1u};
+    assert(!cetta_tuple_table_each(&table, even, check_position, &order));
+    assert(order.visits == 1u && table.side_kept[0]);
+    for (unsigned i = 0u; i < 4u; ++i) {
+        order = (VisitOrder){.first = 8u, .step = 10u};
+        assert(cetta_tuple_table_each(&table, both, check_position, &order));
+        assert(order.visits == 12u);
+    }
+    assert(table.side_kept[1]);
+    cetta_tuple_table_free(&table);
+}
+
 int main(void) {
+    check_promotion();
     setvbuf(stdout, NULL, _IONBF, 0);
     CettaTupleTable bad;
     assert(!cetta_tuple_table_init(&bad, 0u));

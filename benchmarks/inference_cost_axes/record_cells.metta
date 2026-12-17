@@ -1,0 +1,26 @@
+; Column declarations may refer back to a column under a previous name.
+; Each record gets its own fresh set of cells.
+(= (new-cell) $value)
+(= (record $schema) (columns () $schema))
+(= (columns $past $schema)
+   (if (== $schema ()) ()
+       (let ($column $rest) ((car-atom $schema) (cdr-atom $schema))
+         (let $cell (if (== (get-metatype $column) Expression)
+                         (find $past (car-atom $column))
+                         (new-cell))
+           (cons-atom $cell (columns (cons-atom ($column $cell) $past) $rest))))))
+(= (find $past $key)
+   (if (== $past ()) missing
+       (let (($name $value) $rest) ((car-atom $past) (cdr-atom $past))
+         (if (== $key $name) $value (find $rest $key)))))
+(= (records $schema $n)
+   (if (== $n 0) done
+       (let* (($left (record $schema))
+              (($a $b $c $d $e $f $g $h) $left)
+              ($right (record $schema))
+              (($p $q $r $s $t $u $v $w) $right)
+              ($a $n) ($b second) ($p right))
+         (if (== ($h $g $w) ($n second right))
+             (records $schema (- $n 1))
+             (wrong $n)))))
+!(records (quote (a b c d e f (b) (a))) 250)

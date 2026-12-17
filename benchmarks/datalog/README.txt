@@ -1,5 +1,78 @@
+Closure and path observations
+=============================
+
+The benchmark uses the problem definitions, seeds and answer hashes from
+https://github.com/alienlang/alien/tree/5b1269ae06e839da9b4d816f4f29e9a495506fb0/bench/datalog
+The generators and reference algorithms here run with the Python standard
+library. The CeTTa runs require the extended HE or PeTTa profile.
+
+  make test-closure-benchmarks
+  python3 benchmarks/datalog/closure.py --scale published --lang he --cetta ./cetta
+  python3 benchmarks/datalog/closure.py --route equations --lang petta --cetta ./cetta
+  python3 benchmarks/datalog/closure.py --scale medium --emit FIXTURES
+  python3 benchmarks/datalog/edge_delta.py --scan --cetta ./cetta --lang he-dtt
+
+Choose --workload tc, andersen or sg for transitive closure, points-to
+analysis or same-generation recursion. Without a filter all three run.
+The small and medium fixtures exercise the same generators at reduced
+scales. The published scale also checks the SHA-256 digest of every
+reference relation collection. Rows sort by predicate and integer fields,
+with single spaces between fields and one newline per row.
+
+The default Transform route uses positive set saturation. The equations
+route repeats ordinary match and insertion until the set stops growing.
+For sg, absence is tested separately after the positive fixed point.
+Each route must complete and return every expected row exactly once.
+A set can be visited in a different order after a change of join plan.
+The optional --souffle and --alien arguments take paths to the respective
+Soufflé and datalog_alien executables. The --emit directory receives
+the MeTTa source, expected output, .dat file, .dl program and .facts files
+for each case. Reported CeTTa time includes loading and printing the rows.
+
+On the published DAG, the withdrawal case removes 115 -> 128. All 125510
+reachable pairs remain. A path through the removed edge consists of a
+prefix, that edge and a suffix. The edge_delta runner checks every changed
+pair against a full recount and times two MeTTa expressions for the total.
+One sums products over the join, the other multiplies two sums. Both
+receive the same coefficients. Factor construction is timed separately.
+This comparison uses explicit expressions. It measures the opportunity
+for a compiler that can establish independence and exact arithmetic.
+
+In PeTTa, the runner also imports lib_transform and edits a maintained
+view. The slice contains all edges between the selected endpoints in
+topological order, so it includes every path between them. The runner
+checks reachability, the number of paths and the current support before
+withdrawal, after withdrawal and after restoration. Any justified final
+witness is accepted.
+
+Use --edge U V to choose another edge. With --scan, a forward sweep and
+a backward sweep give the loss for every possible single deletion. The
+runner compares each with a separate recomputation and finds the largest
+loss among deletions preserving reachability.
+
+The same scan withdraws all 141 individually redundant edges together.
+Adding the individual losses would count a path once for every withdrawn
+edge it used. Charge each lost path to its first withdrawn edge instead.
+At a cut u -> v the allowed prefix into u uses surviving edges only.
+Every original suffix out of v is still eligible. Each side includes the
+empty path at its endpoint. The product counts exactly the paths charged
+to that cut. This is the ordered stream calculation in the Mettapedia
+BatchContribution development.
+
+All 125510 reachable pairs survive this batch. Of those, 112082 change
+multiplicity. The total path count falls from 94992300700489662990 to
+1065830835585598937. The runner verifies replacement paths in the final
+graph and recomputes both closures. With --cetta the emitted batch.metta
+receives only the two traversal orders and the edit mask. It computes
+both sweeps, the total loss and the ordered per-edge charges. The small
+graph gate checks all 59049 ways to mark the ten possible forward edges
+on five vertices as absent, retained or withdrawn against path enumeration.
+
 RuleC on positive Datalog
 =========================
+
+The following comparison is parked while the RuleC emitter lacks the
+exported entry points and symbol prefixes required by rulec_compare.py.
 
 Supply a Datalog source file, its tab-separated input facts, and a fresh
 output directory. Use a CeTTa image with the checked Datalog language installed.
