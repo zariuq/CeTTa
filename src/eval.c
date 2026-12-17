@@ -2581,6 +2581,9 @@ static bool mork_space_sugar_option_allows(const CettaEvalOptionEntry *option) {
 
 bool eval_current_prefer_rationals(void) {
     CettaEvalSession *session = active_eval_session();
+    /* A Relay integer quotient stays exact. Explicit inexact operands
+       still select floating arithmetic in the numeric dispatcher. */
+    if (session->language_id == CETTA_LANGUAGE_RELAY) return true;
     if (cetta_language_uses_rust_he_compat_semantics(session->language_id,
                                                      session->profile))
         return false;
@@ -33662,10 +33665,12 @@ static void prime_need_eval_canonical_app(Space *s, Arena *a, Atom *app,
 /* ── metta_eval: full recursive evaluation (metta.md lines 240-272) ────── */
 
 void metta_eval(Space *s, Arena *a, Atom *type, Atom *atom, int fuel, ResultSet *rs) {
-    if (eval_current_language_id() == CETTA_LANGUAGE_TMETTA) {
+    CettaLanguageId language = eval_current_language_id();
+    if (language == CETTA_LANGUAGE_TMETTA || language == CETTA_LANGUAGE_RELAY) {
         EvalOutcome outcome;
         eval_outcome_init(&outcome);
-        cetta_tmetta_eval(g_library_context, s, g_registry, a, atom, fuel, &outcome);
+        cetta_transform_machine_eval(g_library_context, s, g_registry, a, atom, fuel,
+            g_petta_value_invocation_atom == atom, &outcome);
         for (CettaIndex i = 0; i < outcome.results.len; ++i)
             result_set_add(rs, outcome.results.items[i]);
         if (outcome.completion != CETTA_EVAL_COMPLETE) eval_mark_incomplete(outcome.completion);
@@ -74398,8 +74403,10 @@ void metta_eval_outcome(Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
                         EvalOutcome *outcome) {
     if (!outcome)
         return;
-    if (eval_current_language_id() == CETTA_LANGUAGE_TMETTA) {
-        cetta_tmetta_eval(g_library_context, s, g_registry, a, atom, fuel, outcome);
+    CettaLanguageId language = eval_current_language_id();
+    if (language == CETTA_LANGUAGE_TMETTA || language == CETTA_LANGUAGE_RELAY) {
+        cetta_transform_machine_eval(g_library_context, s, g_registry, a, atom, fuel,
+            g_petta_value_invocation_atom == atom, outcome);
         return;
     }
     CettaEvalEpisode tracker = cetta_eval_episode_begin(g_eval_completion_tracker, fuel);

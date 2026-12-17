@@ -17,6 +17,12 @@
  * leaves the fragment (an integer result that is not a 64-bit word, a
  * comparison of two distinct expressions): the register code then runs. */
 
+/* Shared policy only. The caller determines whether stepping, branch
+ * order or other observations exclude whole-call native execution. */
+typedef enum { PPN_AUTO_OFF, PPN_AUTO_WORK, PPN_AUTO_EAGER } PpnAutoMode;
+PpnAutoMode ppn_auto_mode(void);
+bool ppn_debug_enabled(void);
+
 typedef enum {
     PPN_TYPE_UNKNOWN = 0,
     PPN_TYPE_INT,     /* a 64-bit word */

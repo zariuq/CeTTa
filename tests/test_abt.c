@@ -15,7 +15,7 @@
 
 enum {
     ABT_DEEP_TERM_DEPTH = CETTA_ABT_MUTATION == 0 ? 100000 : 1000,
-    ABT_EXPECTED_CHECKS = 117 + 45 + 22,
+    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6,
 };
 
 static unsigned failures = 0;
@@ -787,6 +787,23 @@ static void test_named_readback(Arena *arena,
     cycle->expr.elems[1] = cycle;
     CHECK(abt_parse(signature, arena, cycle) == NULL,
           "named parsing rejects a cyclic atom graph");
+    size_t before = arena->live_bytes;
+    CHECK(abt_parse_or_scoped(signature, arena, plain) == plain &&
+          arena->live_bytes == before,
+          "matching plain data allocates no new syntax in the caller arena");
+    CHECK(abt_parse_or_scoped(signature, arena, nested) == nested &&
+          arena->live_bytes == before,
+          "matching a canonical nested binder retains the same term");
+    CHECK(abt_alpha_eq(abt_parse_or_scoped(signature, arena, nested_syntax), nested),
+          "matching named syntax opens the binder before the scope fallback");
+    Atom *hidden = node2(arena, "Pair", x, simple_syntax);
+    CHECK(abt_alpha_eq(abt_parse_or_scoped(signature, arena, hidden),
+                       node2(arena, "Pair", x, simple)),
+          "matching resolves notation below an ordinary constructor");
+    CHECK(!abt_parse_or_scoped(signature, arena, node1(arena, "Body", var(arena, 0))),
+          "matching rejects a free index in an ordinary constructor");
+    CHECK(!abt_parse_or_scoped(signature, arena, cycle),
+          "matching rejects cycles under either reading");
 }
 
 static Atom *make_deep_lam(Arena *arena, Atom *type) {

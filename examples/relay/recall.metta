@@ -1,0 +1,28 @@
+!(import! &self relay_recall)
+!(recall:syntax (quote (fn x (P x))) (quote (fn y (P y))))
+!(recall:syntax (quote (fn x (P x))) (quote (fn y (Q y))))
+!(recall:syntax (quote (fn x (fn y (P x)))) (quote (fn x (fn y (P y)))))
+!(recall:l2 (quote (1/3 1 4)) (quote (2/3 -1 4)))
+!(recall:analogy (quote (0 1)) (quote (1 2)) (quote (1 2)))
+
+(= (sky) (quote ((Item dawn (1 0) low)
+                 (Item noon (1 2) high)
+                 (Item dusk (1 0) low)
+                 (Item uncertain (1) unknown)
+                 (Item point (2 3) projected))))
+!(recall:k 2 recall:l2 (quote (1 0)) (sky))
+!(recall:k 1 recall:l2 (recall:analogy (quote (0 1)) (quote (1 2)) (quote (1 2))) (sky))
+
+; A clue may even have zero distance from a request's description
+; and still fail the independently checked proof obligation.
+(= (articles)
+  (quote ((Item stale (Goal (succ zero)) (Refl zero))
+          (Item valid (Goal zero) (Refl (succ zero))))))
+(= (examine $k)
+   (let (Ranked $hits $unused)
+      (recall:k $k recall:syntax (quote (Goal (succ zero))) (articles))
+      (map-atom $hits (Hit $distance $slot $key $p)
+        (let $result (type:check $p (Id Nat (succ zero) (succ zero)))
+           (Read $key $distance (car-atom $result))))))
+!(examine 1)
+!(examine 2)

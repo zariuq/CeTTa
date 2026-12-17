@@ -51,6 +51,7 @@
 #include "compile.h"
 #include "cetta_stdlib.h"
 #include "runtime_prelude.h"
+#include "relay.h"
 #include "runtime_session.h"
 #include "runtime_names.h"
 #include "foreign.h"
@@ -1306,6 +1307,7 @@ static void write_results(FILE *out, ResultSet *rs,
     /* `Empty` is HE's no-result symbol.  PeTTa gives it a meaning only as a
      * `case` default, so a PeTTa result `Empty` is data and is printed. */
     bool hide_legacy_empty = language_id != CETTA_LANGUAGE_PRIME &&
+        language_id != CETTA_LANGUAGE_RELAY &&
         language_id != CETTA_LANGUAGE_PETTA &&
         !cetta_language_uses_embedded_gslt(language_id);
     for (uint32_t i = 0; i < rs->len; i++) {
@@ -1902,6 +1904,9 @@ static void print_usage(FILE *out) {
     fputs("       cetta -e|--expr '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
     fputs("       cetta --repl [--lang petta --profile extended] # multiline source; :cancel / :quit\n", out);
     fputs("       cetta --translate --lang A [--syntax S] --lang B [--syntax T] <file>\n", out);
+    fputs("       cetta --lang relay [--syntax metta|pystyle|spoken|sexpr|atoms] [--print-syntax T] <file>\n", out);
+    fputs("       cetta --lang relay [--relay-vault DIR | --relay-vault-ro DIR] <file> # bind &vault\n", out);
+    fputs("       cetta --lang relay [--relay-input NAME FILE]... <file> # bind &NAME to a document\n", out);
     fputs("       cetta --lang petta --profile extended --syntax <cstyle|pystyle|rhostyle|sexpr> <file> # read by a GSLT presentation compiled at build time\n", out);
     fputs("       cetta --lang petta --syntax <cstyle-gll|pystyle-gll> <file>   # the same presentation by run-time GLL in lib/presentation\n", out);
     fputs("       cetta --lang petta [--syntax S] --print-syntax T <file> # print the document's atoms in presentation T (metta, cstyle, pystyle, rhostyle, sexpr)\n", out);
@@ -3028,6 +3033,11 @@ static const char *main_source_origin(const MainSourceOrigins *origins,
         ? origins->paths[ordinal] : physical;
 }
 
+#include "relay_repl.inc"
+
+typedef struct { const char *name, *path; } RelayInput;
+static void relay_free_inputs(RelayInput **inputs) { free(*inputs); }
+
 static int cetta_main(int argc, char **argv) {
     __attribute__((cleanup(main_source_origins_free))) MainSourceOrigins source_origins = {0};
     /* Frame identity diagnostics: a bound on live identities, to reach their
@@ -3100,6 +3110,10 @@ static int cetta_main(int argc, char **argv) {
     bool compile_mode = false;
     bool repl_mode = false;
     bool compile_stdlib_mode = false;
+    const char *relay_vault_path = NULL;
+    __attribute__((cleanup(relay_free_inputs))) RelayInput *relay_inputs = NULL;
+    size_t relay_count = 0;
+    bool relay_writable = false;
     const char *run_report_path = NULL;
     const char *run_observation_path = NULL;
     bool run_contract = false;
@@ -3287,6 +3301,38 @@ static int cetta_main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--compile-stdlib") == 0) {
             compile_stdlib_mode = true;
+            continue;
+        }
+        if (!strcmp(argv[i], "--relay-input")) {
+            const char *name = i + 2 < argc ? argv[i+1] : NULL;
+            if (!name || !*name || !argv[i+2][0] || !strcmp(name, "self") ||
+                !strcmp(name, "vault") || strspn(name,
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(name)) {
+                fputs("error: --relay-input needs a fresh NAME and a readable FILE\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            for (size_t j = 0; j < relay_count; ++j) {
+                if (!strcmp(relay_inputs[j].name, name)) {
+                    fputs("error: duplicate Relay input name\n", stderr);
+                    free(inline_buf);
+                    return 2;
+                }
+            }
+            if (!relay_inputs) relay_inputs = calloc((size_t)argc, sizeof *relay_inputs);
+            if (!relay_inputs) { free(inline_buf); return 1; }
+            relay_inputs[relay_count++] = (RelayInput){name, argv[i+2]};
+            i += 2;
+            continue;
+        }
+        if (!strcmp(argv[i], "--relay-vault") || !strcmp(argv[i], "--relay-vault-ro")) {
+            if (relay_vault_path || i + 1 >= argc || !argv[i+1][0]) {
+                fputs("error: supply exactly one Relay vault directory\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            relay_writable = !strcmp(argv[i], "--relay-vault");
+            relay_vault_path = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--run-report") == 0) {
@@ -3642,6 +3688,12 @@ static int cetta_main(int argc, char **argv) {
                     continue;
                 }
             }
+            if (!strcmp(argv[i + 1], "atoms")) {
+                presentation_syntax = argv[++i];
+                presentation_tables = NULL;
+                presentation_gll = false;
+                continue;
+            }
             if (strcmp(argv[i + 1], "cstyle-gll") == 0 || strcmp(argv[i + 1], "pystyle-gll") == 0) {
                 presentation_syntax = argv[i + 1][0] == 'c' ? "cstyle" : "pystyle";
                 presentation_gll = true;
@@ -3764,9 +3816,18 @@ static int cetta_main(int argc, char **argv) {
             fputs("error: --repl requires an interactive document session without another source\n",stderr);
             free(inline_buf);return 2;
         }
-        if (!source_endpoint.profile_name) source_endpoint.profile_name="extended";
-        inline_text="!(import! &self lang)\n!(lang:repl)\n";
-        g_no_results=true;
+        const CettaLanguageSpec *requested = cetta_language_lookup(source_endpoint.lang_name);
+        if (requested && requested->id == CETTA_LANGUAGE_RELAY) {
+            if (print_syntax || print_tokens || check_looks || presentation_gll) {
+                fputs("error: --repl requires an execution reader\n", stderr);
+                return 2;
+            }
+            inline_text = "";
+        } else {
+            if (!source_endpoint.profile_name) source_endpoint.profile_name="extended";
+            inline_text="!(import! &self lang)\n!(lang:repl)\n";
+            g_no_results=true;
+        }
     }
 
     if (translate_mode && !target_endpoint.lang_name) {
@@ -3777,6 +3838,16 @@ static int cetta_main(int argc, char **argv) {
         return 2;
     }
     const CettaLanguageSpec *lang = source_endpoint.lang;
+    if (relay_count && lang->id != CETTA_LANGUAGE_RELAY) {
+        fputs("error: document grants require --lang relay\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
+    if (relay_vault_path && lang->id != CETTA_LANGUAGE_RELAY) {
+        fputs("error: a Relay vault requires --lang relay\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
     CettaCheckRoute proof_route =
         !lang ? CETTA_CHECK_ROUTE_COUNT :
         lang->id == CETTA_LANGUAGE_LEAN ? CETTA_CHECK_KERNEL_LEAN :
@@ -4458,7 +4529,8 @@ static int cetta_main(int argc, char **argv) {
         cetta_language_reads_raw_source(lang->id, profile) ? cetta_raw_source_scan : NULL);
     cleanup.parser_raw_source_set = true;
     cleanup.parser_namespace_sugar_old =
-        parser_set_namespace_sugar_enabled(lang->id != CETTA_LANGUAGE_HE);
+        parser_set_namespace_sugar_enabled(lang->id != CETTA_LANGUAGE_HE &&
+                                            lang->id != CETTA_LANGUAGE_RELAY);
     cleanup.parser_namespace_sugar_set = true;
 
     const char *document_reader_capability = NULL;
@@ -4611,6 +4683,33 @@ static int cetta_main(int argc, char **argv) {
         goto cleanup;
     }
 
+    if (relay_vault_path) {
+        Atom *vault = relay_open_vault(&runtime.libraries, arena, relay_vault_path, relay_writable);
+        if (!vault) {
+            fputs("error: cannot open Relay vault directory\n", stderr);
+            rc = 1;
+            goto cleanup;
+        }
+        registry_bind(&runtime.registry, "&vault", vault);
+    }
+    for (size_t j = 0; j < relay_count; ++j) {
+        Atom *doc = relay_open_document(&runtime.libraries, arena, relay_inputs[j].path);
+        size_t size = strlen(relay_inputs[j].name) + 2;
+        char *ref = arena_alloc(arena, size);
+        if (!doc || !ref) {
+            fputs("error: cannot snapshot Relay document\n", stderr);
+            rc = 1;
+            goto cleanup;
+        }
+        snprintf(ref, size, "&%s", relay_inputs[j].name);
+        registry_bind(&runtime.registry, ref, doc);
+    }
+    if (repl_mode && lang->id == CETTA_LANGUAGE_RELAY) {
+        rc = cetta_runtime_load_prelude(&runtime.space, arena, lang->id, profile)
+            ? relay_repl(&runtime, arena, presentation_syntax, presentation_tables) : 1;
+        goto cleanup;
+    }
+
     if (!lang_is_mm2) {
         char *presentation_text = NULL;
         bool presented = false;
@@ -4620,6 +4719,7 @@ static int cetta_main(int argc, char **argv) {
         /* A presentation grounds words as the dialect's own reader does. */
         GSLTPresentationGroundingKindV1 presentation_grounding =
             lang->id == CETTA_LANGUAGE_PETTA ? GSLT_PRES_GROUNDING_PETTA
+            : lang->id == CETTA_LANGUAGE_RELAY ? GSLT_PRES_GROUNDING_RELAY
                                              : GSLT_PRES_GROUNDING_HOST;
         if (check_looks && (!presentation_syntax || presentation_gll || inline_text || !filename)) {
             fprintf(stderr, "error: --check-looks reads a file written in a compiled presentation "
@@ -4641,11 +4741,14 @@ static int cetta_main(int argc, char **argv) {
                 rc = 1;
                 goto cleanup;
             }
-        } else if (presentation_syntax && !inline_text && filename) {
+        } else if (presentation_syntax && !presentation_gll &&
+                   ((!inline_text && filename) || (inline_text && lang->id == CETTA_LANGUAGE_RELAY))) {
             /* The presentation's reader compiled at build time: atoms are
                built directly, in this process. */
-            size_t source_len = 0u;
-            uint8_t *source = read_file_bytes(filename, &source_len);
+            size_t source_len = inline_text ? strlen(inline_text) : 0u;
+            const char *label = inline_text ? "<expression>" : filename;
+            uint8_t *owned = inline_text ? NULL : read_file_bytes(filename, &source_len);
+            const uint8_t *source = inline_text ? (const uint8_t *)inline_text : owned;
             if (!source) {
                 fprintf(stderr, "error: cannot read %s\n", filename);
                 rc = 1;
@@ -4653,13 +4756,19 @@ static int cetta_main(int argc, char **argv) {
             }
             const GSLTPresentationTablesV1 *read_tables =
                 presentation_tables ? presentation_tables : gslt_presentation_v1_find(presentation_syntax);
+            if (!read_tables && (print_tokens || check_looks)) {
+                fprintf(stderr, "error: these diagnostics require a presentation grammar\n");
+                free(owned);
+                rc = 2;
+                goto cleanup;
+            }
             if (print_tokens) {
                 int dumped = gslt_presentation_v1_print_tokens(read_tables, (const char *)source, source_len,
                                                                stdout, document_reader_error,
                                                                sizeof(document_reader_error));
-                free(source);
+                free(owned);
                 if (dumped < 0) {
-                    fprintf(stderr, "error: %s: %s\n", filename, document_reader_error);
+                    fprintf(stderr, "error: %s: %s\n", label, document_reader_error);
                     rc = 1;
                     goto cleanup;
                 }
@@ -4673,9 +4782,9 @@ static int cetta_main(int argc, char **argv) {
                     read_tables, presentation_grounding, (const char *)source, source_len,
                     cetta_library_context_universe(&runtime.libraries), &report,
                     document_reader_error, sizeof(document_reader_error));
-                free(source);
+                free(owned);
                 if (found < 0) {
-                    fprintf(stderr, "error: %s: %s\n", filename, document_reader_error);
+                    fprintf(stderr, "error: %s: %s\n", label, document_reader_error);
                     rc = 1;
                     goto cleanup;
                 }
@@ -4684,7 +4793,12 @@ static int cetta_main(int argc, char **argv) {
                 rc = found > 0 ? 1 : 0;
                 goto cleanup;
             }
-            n = print_syntax
+            n = !strcmp(presentation_syntax, "atoms")
+                ? gslt_presentation_v1_read_canonical(
+                      presentation_grounding, (const char *)source, source_len,
+                      cetta_library_context_universe(&runtime.libraries), &atom_ids,
+                      document_reader_error, sizeof(document_reader_error))
+                : print_syntax
                 ? gslt_presentation_v1_read_ids_comments(
                       read_tables, presentation_grounding,
                       (const char *)source, source_len,
@@ -4696,9 +4810,9 @@ static int cetta_main(int argc, char **argv) {
                       (const char *)source, source_len,
                       cetta_library_context_universe(&runtime.libraries), &atom_ids,
                       document_reader_error, sizeof(document_reader_error));
-            free(source);
+            free(owned);
             if (n < 0) {
-                fprintf(stderr, "error: %s: %s\n", filename, document_reader_error);
+                fprintf(stderr, "error: %s: %s\n", label, document_reader_error);
                 rc = 1;
                 goto cleanup;
             }
@@ -4726,15 +4840,46 @@ static int cetta_main(int argc, char **argv) {
             TermUniverse *universe = cetta_library_context_universe(&runtime.libraries);
             const GSLTPresentationTablesV1 *target =
                 print_tables ? print_tables : gslt_presentation_v1_find(print_syntax);
+            bool canonical_input = presentation_syntax && !strcmp(presentation_syntax, "atoms");
+            if (canonical_input && !strcmp(print_syntax, "metta"))
+                target = gslt_presentation_v1_find("sexpr");
             if (strcmp(print_syntax, "atoms") == 0) {
                 char *view = gslt_presentation_v1_canonical_ids(universe, atom_ids, (size_t)n);
-                fputs(view ? view : "", stdout);
+                if (!view) {
+                    fprintf(stderr, "error: canonical source could not be represented\n");
+                    free(atom_ids);
+                    gslt_presentation_v1_comments_free(doc_comments, n_doc_comments);
+                    rc = 1;
+                    goto cleanup;
+                }
+                fputs(view, stdout);
                 free(view);
             } else if (target) {
                 char *printed = gslt_presentation_v1_print_ids_comments(
                     target, presentation_grounding, universe, atom_ids, (size_t)n,
                     doc_comments, n_doc_comments,
                     document_reader_error, sizeof(document_reader_error));
+                if (printed && (canonical_input || lang->id == CETTA_LANGUAGE_RELAY)) {
+                    AtomId *back = NULL;
+                    int count = !strcmp(print_syntax, "metta")
+                        ? parse_metta_text_ids_diagnostic(printed, universe, &back,
+                              document_reader_error, sizeof(document_reader_error))
+                        : gslt_presentation_v1_read_ids(target, presentation_grounding, printed,
+                              strlen(printed), universe, &back, document_reader_error,
+                              sizeof(document_reader_error));
+                    char *before = gslt_presentation_v1_canonical_ids(universe, atom_ids, (size_t)n);
+                    char *after = count == n ?
+                        gslt_presentation_v1_canonical_ids(universe, back, (size_t)n) : NULL;
+                    if (!before || !after || strcmp(before, after)) {
+                        free(printed);
+                        printed = NULL;
+                        snprintf(document_reader_error, sizeof(document_reader_error),
+                                 "cannot preserve atom kinds or variable identity in %s", print_syntax);
+                    }
+                    free(before);
+                    free(after);
+                    free(back);
+                }
                 if (!printed) {
                     fprintf(stderr, "error: %s\n", document_reader_error);
                     free(atom_ids);
@@ -5277,6 +5422,7 @@ petta_next_slice:
                         (size_t)eval_outcome_fault_count(&detailed),
                         detailed.steps_spent);
             } else if (g_count_only || run_cli ||
+                       lang->id == CETTA_LANGUAGE_RELAY ||
                        lang->id == CETTA_LANGUAGE_TMETTA ||
                        lang->id == CETTA_LANGUAGE_PETTA ||
                        (lang->id == CETTA_LANGUAGE_HE && fuel_override_requested &&

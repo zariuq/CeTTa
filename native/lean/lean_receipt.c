@@ -6,15 +6,32 @@
 #include "text_source.h"
 #include "runtime/generated/lean_mm0.inc"
 
+#include "native_sha256.h"
 #include <inttypes.h>
+#include <pthread.h>
 #include <unistd.h>
+
+static LeanReceiptBasis basis;
+
+static void identify_basis(void) {
+    cetta_native_sha256_hex(lean_mm0, lean_mm0_len, basis.specification);
+    cetta_native_sha256_hex(lean_mmb, lean_mmb_len, basis.binary);
+}
+
+const LeanReceiptBasis *lean_receipt_basis(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, identify_basis);
+    return &basis;
+}
 
 static bool status(LeanReceipts *r, LeanKernel *k, bool supplied) {
     Mm0Error *e = &r->book.error;
     LeanVerdict why = e->status == MM0_LIMIT || e->status == MM0_CAPACITY ||
         e->status == MM0_NOMEM || e->status == MM0_INTERRUPTED ? LEAN_RESOURCE :
-        e->status == MM0_UNSUPPORTED ? LEAN_DECLINE : supplied ? LEAN_REFUSE : LEAN_FAULT;
-    if (e->decl[0]) fprintf(stderr, "MMB %s at byte %" PRId64 "\n", e->decl, e->offset);
+        e->status == MM0_UNSUPPORTED ? LEAN_DECLINE :
+        supplied && e->status != MM0_FAULT ? LEAN_REFUSE : LEAN_FAULT;
+    if (k->receipt_log && e->decl[0])
+        fprintf(k->receipt_log, "MMB %s at byte %" PRId64 "\n", e->decl, e->offset);
     return lean_fail(k, why, e->reason ? e->reason : "incomplete MMB derivation");
 }
 

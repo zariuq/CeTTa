@@ -110,7 +110,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cetta", required=True, type=Path)
     parser.add_argument("--stock-megalodon", default="megalodon")
-    parser.add_argument("--language", choices=["petta", "he", "prime"], action="append")
+    parser.add_argument("--language", choices=["petta", "he", "prime", "relay"], action="append")
     args = parser.parse_args()
     env = dict(os.environ, TCALC_GUEST_TRANSPORT="native", TCALC_MG_BIN="/no-such-tcalc-worker/mg")
     with tempfile.TemporaryDirectory(prefix="cetta-hotg-source-") as directory:
@@ -119,7 +119,13 @@ def main():
         dialects = args.language or ("petta", "he", "prime")
         check_definition_identity(args.cetta.resolve(), env, dialects, records)
         for dialect in dialects:
-            check(args.cetta.resolve(), env, dialect, program, "(stock true false () true ())", imports=2)
+            code, inputs = program, []
+            if dialect == "relay":
+                for key, path in (("current", SOURCE), ("oracle", records)):
+                    code = code.replace(json.dumps(str(path)), "&" + key)
+                    inputs.extend(["--relay-input", key, str(path)])
+            check(args.cetta.resolve(), env, dialect, code, "(stock true false () true ())",
+                  imports=2, inputs=inputs)
             print(f"{dialect}: live specialization agrees with stock {ids['StockResult']}; "
                   "distinct stock conclusion refused by conversion")
 

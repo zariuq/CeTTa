@@ -106,26 +106,55 @@ static bool private_variable(const TmAnswers *answers, VarId id) {
  * are already true in the caller. A new constraint on a shared name
  * must remain in the answer and is rejoined by reflect. */
 static int plain_record(Arena *arena, const TmAnswers *answers, const AnswerRecord *record,
-                        Bindings *caller) {
+                        Bindings *caller, bool closed_observer) {
     if (atom_has_vars(record->result) || record->bindings.eq_len ||
         bindings_prime_present(&record->bindings) || variant_instance_present(&record->variant))
         return 0;
     BindingsIterator iterator = {.bindings = &record->bindings};
     Binding binding;
     while (bindings_iterator_next(&iterator, &binding)) {
+        /* Once the returned value is closed a private assignment has no
+         * remaining observer. It need not close all its local aliases.
+         * Check every shared assignment against the actual caller, even
+         * if a different local assignment points to it. */
+        bool local = private_variable(answers, binding.var_id);
+        if (closed_observer && local) continue;
         Atom *image = bindings_apply_value(&record->bindings, arena, binding.value);
         if (!image) return -1;
-        if (atom_has_vars(image)) return 0;
-        if (!private_variable(answers, binding.var_id)) {
+        if (!closed_observer && atom_has_vars(image)) return 0;
+        if (!local) {
             BindingValue prior = bindings_lookup_value_id(caller, binding.var_id);
             if (!prior.skeleton || binding_value_is_contextual(prior) ||
                 binding_value_is_contextual(binding.value)) return 0;
             Atom *known = bindings_apply_value(caller, arena, prior);
             if (!known) return -1;
-            if (atom_has_vars(known) || !atom_eq(known, image)) return 0;
+            if ((!closed_observer && atom_has_vars(known)) || !atom_eq(known, image)) return 0;
         }
     }
     return 1;
+}
+
+/* An observer of plain values need not (and generally cannot) order all
+ * the caller's private resources. Forget assignments only through the
+ * same projection test as the ordered, knowledge-preserving observer. */
+int tm_answers_closed_values(Arena *arena, const TmAnswers *answers, Bindings *caller,
+                            Atom **values) {
+    CettaCount count = answers->bank.len;
+    if (count > SIZE_MAX / sizeof(Atom *)) return -1;
+    Atom **items = count ? arena_alloc(arena, count * sizeof *items) : NULL;
+    if (count && !items) return -1;
+    for (CettaIndex i = 0; i < count; ++i) {
+        const AnswerRecord *entry = answer_bank_get(&answers->bank, i);
+        int plain = plain_record(arena, answers, entry, caller, true);
+        if (plain < 1) return plain;
+        if (atom_has_thread_local_resource(entry->result) ||
+            (entry->result->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID)) return 0;
+        items[i] = entry->result;
+    }
+    Atom *sequence = atom_expr(arena, items, count);
+    if (!sequence) return -1;
+    *values = count > 1 ? cetta_term_msort_structural(arena, sequence) : sequence;
+    return *values ? 1 : tm_capacity_failed() ? -1 : 0;
 }
 
 bool tm_answers_project(CettaLibraryContext *context, Arena *arena, SymbolId head,
@@ -151,7 +180,7 @@ bool tm_answers_project(CettaLibraryContext *context, Arena *arena, SymbolId hea
     } else if (list || tuple) {
         for (CettaIndex i = 0; i < count; ++i) {
             const AnswerRecord *record = answer_bank_get(&answers->bank, i);
-            int plain = plain_record(arena, answers, record, caller);
+            int plain = plain_record(arena, answers, record, caller, false);
             if (plain < 0) return true;
             if (!plain) {
                 reason = "ConstrainedAnswerProjection";

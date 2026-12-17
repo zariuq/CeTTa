@@ -181,6 +181,8 @@ static uint32_t cetta_language_base_builtin_mask(CettaLanguageId language_id) {
         return CETTA_PROFILE_MASK_PRIME;
     case CETTA_LANGUAGE_TMETTA:
         return CETTA_PROFILE_MASK_HE_EXTENDED;
+    case CETTA_LANGUAGE_RELAY:
+        return 0;
     case CETTA_LANGUAGE_PETTA:
         return CETTA_PROFILE_MASK_PETTA_BASE;
     case CETTA_LANGUAGE_HOL_LIGHT:
@@ -275,6 +277,9 @@ static const CettaLanguageVersion CETTA_LANGUAGE_VERSIONS[] = {
      CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, false, .is_default = true},
     {CETTA_LANGUAGE_VERSION_TMETTA_0_1, CETTA_LANGUAGE_TMETTA, "0.1", "native", NULL,
      "Transform-native MeTTa, native and eager argument presets",
+     CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, false, .is_default = true},
+    {CETTA_LANGUAGE_VERSION_RELAY_0_1, CETTA_LANGUAGE_RELAY, "0.1", NULL, NULL,
+     "MeTTa Relay, with explicit demand and live higher-order rules",
      CETTA_RELATIVE_MODULE_POLICY_CURRENT_DIR_ONLY, false, .is_default = true},
 };
 

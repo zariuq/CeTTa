@@ -600,6 +600,69 @@ static Atom *op_budget(Arena *a, Atom **args, uint32_t nargs) {
     return atom_bool(a, true);
 }
 
+#if CETTA_BUILD_WITH_JSON_GSLT
+/* A proof of the supplied MM0 text and successful checking of a Lean
+ * export are independent observations. Here the public claims come
+ * from the export, not from an accompanying specification. The fresh
+ * history, including any prefix admitted before refusal, stays local. */
+static Atom *check_receipt(Arena *a, Atom **args, uint32_t nargs) {
+    const char *op = "lean:check-receipt";
+    const char *path = nargs == 3 ? text_arg(args[0]) : NULL;
+    const char *proof = nargs == 3 ? text_arg(args[1]) : NULL;
+    const char *policy = nargs == 3 ? text_arg(args[2]) : NULL;
+    if (!path || !*path || !proof || !*proof || !policy ||
+        !strcmp(path, "-") || !strcmp(proof, "-"))
+        return mk_verdict_err(a, LEAN_TCALC_FAULT, op, "expected export, receipt and profile");
+    CettaProofEngine engine;
+    CettaProofEngines engines;
+    CettaLeanCliOpts opts = {.max_steps=CETTA_LEAN_DECLARATION_WORK, .per_declaration=true,
+                              .check_mmb=proof};
+    if (!profile(policy, &engine, &opts.profile))
+        return mk_verdict_err(a, LEAN_TCALC_DECLINED, op, "profile does not support receipts");
+    if (!cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, engine, &engines, NULL))
+        return mk_verdict_err(a, LEAN_TCALC_FAULT, op, "engine conflicts with kernel.lean");
+    const char *reason = NULL;
+    LeanHistory *h = lean_history_new(&opts, engines, &reason);
+    if (!h) return mk_verdict_err(a, LEAN_TCALC_FAULT, op, reason);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        lean_history_free(h);
+        return mk_verdict_err(a, LEAN_TCALC_FAULT, op, "cannot open export");
+    }
+    LeanVerdict status = lean_history_read(h, f, &opts);
+    int failed = fclose(f);
+    LeanHistoryInfo info = lean_history_info(h);
+    Atom *out;
+    if (failed) out = mk_verdict_err(a, LEAN_TCALC_FAULT, op, "cannot close export");
+    else if (status != LEAN_ACCEPT) {
+        const char *tags[] = {"Checked", "Refused", "Declined", "Fault", "Resource"};
+        out = mk_expr3(a, tags[status], atom_string(a, op),
+                       atom_string(a, info.reason ? info.reason : "check failed"));
+    } else {
+        LeanDeclaration root;
+        lean_tcalc_batch_result result = {.decl_count=info.added, .has_type_hash=true};
+        if (lean_history_lookup(h, NULL, &root)) {
+            result.root_name = root.name;
+            result.type_hash = root.type;
+            result.has_proof_hash = root.has_proof;
+            result.proof_hash = root.proof;
+        }
+        if (result.root_name && lean_history_axioms(h, NULL, &result.axioms, &result.naxioms)) {
+            const LeanReceiptBasis *base = lean_receipt_basis();
+            Atom *items[] = {
+                atom_symbol(a, "Replayed"), atom_string(a, policy),
+                mk_expr3(a, "Basis", atom_string(a, base->specification), atom_string(a, base->binary)),
+                mk_checked_atom(a, &result, cetta_proof_engine_name(info.engine))
+            };
+            out = atom_expr(a, items, 4);
+        } else out = mk_verdict_err(a, LEAN_TCALC_FAULT, op, "reading declaration");
+        lean_tcalc_batch_result_free(&result);
+    }
+    lean_history_free(h);
+    return out;
+}
+#endif
+
 static Atom *op_rules(Arena *a) {
     char err[256] = {0};
     LeanTheory *theory = make_theory_obj("fast", err, sizeof err);
@@ -630,6 +693,7 @@ Atom *cetta_lean_dispatch(struct CettaLibraryContext *ctx, Space *space,
     const char *op = name + (sizeof(prefix) - 1u);
 
 #if CETTA_BUILD_WITH_JSON_GSLT
+    if (!strcmp(op, "check-receipt")) return check_receipt(arena, args, nargs);
     bool writing = !strcmp(op, "write-derivations") && nargs == 7;
     if (writing || (!strcmp(op, "check-authored") && nargs == 6)) {
         const char *path = text_arg(args[0]), *kernel = text_arg(args[1]);

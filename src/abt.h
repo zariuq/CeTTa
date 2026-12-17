@@ -201,6 +201,10 @@ Atom *abt_shift(const AbtSignature *signature, Arena *arena,
                 int64_t delta, uint64_t cutoff, Atom *term);
 Atom *abt_subst(const AbtSignature *signature, Arena *arena,
                 uint64_t index, Atom *substitution, Atom *term);
+/* Like substitution above; obtain the replacement at most once and only
+ * if the variable occurs. Each use still weakens at its own binder depth. */
+Atom *abt_subst_demand(const AbtSignature *signature, Arena *arena,
+                       uint64_t index, Atom *(*force)(void *), void *context, Atom *term);
 /* Remove a surrounding binder prefix in one traversal. `parameters` are
    free variable atoms in outer-to-inner parameter order, not argument data.
    Inner indices remain bound; outer indices decrease by `count`. */
@@ -239,8 +243,18 @@ Atom *abt_bind(const AbtSignature *signature, Arena *arena,
 Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term);
 Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax);
 
+/* Expand a surface binder into ABTBind at its point of scope entry. Return
+ * the original node when it is ordinary syntax. This keeps shadowing and
+ * signature validation in the same iterative reader for every notation. */
+typedef Atom *(*AbtNotation)(Arena *, Atom *, void *);
+Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *syntax,
+                         AbtNotation expand, void *context);
+
 bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
                      Atom *term);
+/* Matching accepts parsed notation or, when that does not parse,
+ * the original well-scoped operand. Never accept a free index. */
+Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term);
 bool abt_alpha_eq(Atom *left, Atom *right);
 
 bool abt_is_op(SymbolId id);

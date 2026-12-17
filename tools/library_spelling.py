@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The PeTTa or Prime spelling of a shared library source.
+"""The PeTTa, Prime or Relay spelling of a shared library source.
 
 A shared library is written in base HE.  Its spelling for another dialect
 is the same program with the HE-specific forms rewritten, and nothing else
@@ -102,7 +102,7 @@ from pathlib import Path
 
 HE_REALIZATIONS = "../langdef/he/generated/"
 PETTA_REALIZATIONS = "langdef/petta/generated/"
-DIALECTS = ("petta", "prime")
+DIALECTS = ("petta", "prime", "relay")
 
 
 def read_vocabulary(path: Path) -> tuple[set, set]:
@@ -328,7 +328,7 @@ def sealed_native_case_call(form):
 
 
 def spell_value_handoff(call, dialect: str):
-    if dialect == "petta":
+    if dialect in ("petta", "relay"):
         return call
     result = Symbol("$result")
     return [Symbol("function"),
@@ -592,6 +592,7 @@ def spelling(source: str, dialect: str) -> str:
     operations, natives = handoff_heads(forms)
     dropped = operations | natives
     description = {
+        "relay": "Relay spelling passes values directly. Quote program data explicitly.",
         "petta": "PeTTa spelling of the library: the same program with the\n"
                  "; HE-only native wrappers spelled as PeTTa calls.",
         "prime": "Prime spelling of the library: the same program with each\n"
@@ -603,7 +604,7 @@ def spelling(source: str, dialect: str) -> str:
     for form in forms:
         if not is_declaration_of(form, dropped):
             spelled.append(transform(form, dialect))
-        elif is_declaration_of(form, operations):
+        elif dialect != "relay" and is_declaration_of(form, operations):
             declaration = datum_handoff_declaration(form)
             if declaration is not None:
                 spelled.append(declaration)
@@ -632,7 +633,7 @@ def main(argv: list[str]) -> int:
             print(f"unknown option {option}", file=sys.stderr)
             return 2
     if len(args) != 2 or dialect not in DIALECTS:
-        print("usage: library_spelling.py SOURCE OUTPUT [--dialect=petta|prime] [--check]",
+        print("usage: library_spelling.py SOURCE OUTPUT [--dialect=petta|prime|relay] [--check]",
               file=sys.stderr)
         return 2
     source = Path(args[0]).read_text(encoding="utf-8")

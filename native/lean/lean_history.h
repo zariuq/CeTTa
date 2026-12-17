@@ -31,6 +31,13 @@ LeanVerdict lean_history_read(LeanHistory *, FILE *, const CettaLeanCliOpts *);
 void lean_history_budget(LeanHistory *, uint64_t);
 LeanHistoryInfo lean_history_info(const LeanHistory *);
 
+/* Identities of the embedded specification and binary base, respectively.
+ * They describe a successful check and are not inputs to it. */
+typedef struct {
+    char specification[65], binary[65];
+} LeanReceiptBasis;
+const LeanReceiptBasis *lean_receipt_basis(void);
+
 /* Caller owns the returned name and explanation strings. Indexing starts
  * at zero. The first unfilled index names the failed block, when known. */
 char *lean_history_name(const LeanHistory *, size_t index);

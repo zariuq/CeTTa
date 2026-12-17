@@ -1438,12 +1438,7 @@ bool cetta_prepared_pure_stamp_arena_epoch(const Atom *atom, uint32_t *arena,
 }
 
 static bool prepared_pure_debug_enabled(void) {
-    static _Thread_local int enabled = -1;
-    if (enabled < 0) {
-        const char *debug = getenv("CETTA_PREPARED_PURE_DEBUG");
-        enabled = debug && debug[0] != '\0' && debug[0] != '0';
-    }
-    return enabled != 0;
+    return ppn_debug_enabled();
 }
 
 /* CETTA_PREPARED_PURE_DEBUG=code also prints each program's register code. */
@@ -21261,12 +21256,12 @@ typedef enum {
 static PreparedPureNativeTier prepared_pure_native_tier(void) {
     static _Thread_local int tier = -1;
     if (tier < 0) {
-        const char *setting = getenv("CETTA_PREPARED_PURE_NATIVE");
+        PpnAutoMode mode = ppn_auto_mode();
 #ifdef CETTA_PREPARED_RULEC
         const char *worker = getenv("CETTA_PREPARED_RULEC_WORKER");
 #endif
-        tier = setting && strcmp(setting, "0") == 0 ? PREPARED_PURE_NATIVE_OFF
-             : setting && strcmp(setting, "eager") == 0 ? PREPARED_PURE_NATIVE_EAGER
+        tier = mode == PPN_AUTO_OFF ? PREPARED_PURE_NATIVE_OFF
+             : mode == PPN_AUTO_EAGER ? PREPARED_PURE_NATIVE_EAGER
 #ifdef CETTA_PREPARED_RULEC
              : worker && *worker ? PREPARED_PURE_NATIVE_WITH_RULEC
 #endif

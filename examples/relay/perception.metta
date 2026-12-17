@@ -1,0 +1,8 @@
+!(import! &self relay_recall)
+(= (icons)
+   (quote ((Item dash ((0 0 0) (1 1 1) (0 0 0)) horizontal)
+           (Item bar ((0 1 0) (0 1 0) (0 1 0)) vertical))))
+!(recall:classify recall:pixels (quote ((0 0 0) (1 1 0) (0 0 0))) (icons))
+!(recall:classify recall:pixels (quote ((0 1 0) (0 1 1) (0 1 0))) (icons))
+!(recall:classify recall:pixels (quote ((0 1 0) (1 1 1) (0 1 0))) (icons))
+!(recall:classify recall:pixels (quote ((1 1 1))) (icons))

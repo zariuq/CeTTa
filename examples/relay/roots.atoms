@@ -1,0 +1,7 @@
+((sym "=") ((sym "square") (var "x" 0)) ((sym "*") (var "x" 0) (var "x" 0)))
+(run ((sym "square") (gnd "7")))
+(run ((sym "App") ((sym "fn") (sym "x") ((sym "+") (sym "x") (gnd "2"))) (gnd "40")))
+(run ((sym "App") ((sym "App") ((sym "fn") (sym "x") ((sym "fn") (sym "x") (sym "x"))) (gnd "3")) (gnd "5")))
+(run ((sym "type:check") ((sym "fn") (sym "n") (sym "Nat") (sym "n")) ((sym "Pi") (sym "n") (sym "Nat") (sym "Nat"))))
+(run ((sym "amb") (sym "blue") (sym "blue")))
+(run ((sym "quote") ((sym "blue") (sym "green"))))

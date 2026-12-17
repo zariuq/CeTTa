@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Exercise the existing pinned proof workloads as Relay programs.
+
+The frontend matrix separately compares kernel observations. This gate
+tests the import, document permissions, transfer and verdict boundary.
+"""
+import argparse
+from collections import Counter
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_proof_engines as suite
+
+MODULES = {"lean": "lib_lean", "hol": "holkernel", "mm0": "mm0kernel", "mg": "megalodon"}
+
+
+def invocation(kernel, raw):
+    def grant(name, path):
+        return ["--relay-input", name, str(path)]
+
+    if kernel == "lean":
+        return grant("doc", raw[-1]), "(lean:check-file &doc open)"
+    if kernel == "hol":
+        return grant("doc", raw[-1]), "(hol:replay (hol:kernel open) &doc)"
+    if kernel == "mm0":
+        return grant("bits", raw[0])+grant("spec", raw[1]), "(mm0:check-mmb &bits &spec)"
+    args = grant("doc", raw[-1])
+    refs, options = [], []
+    commands = iter(raw[:-1])
+    for flag in commands:
+        if flag == "-I":
+            name = "sig" + str(len(refs))
+            args.extend(grant(name, next(commands)))
+            refs.append("&"+name)
+        elif flag in ("-mizar", "-hf", "-hoas"):
+            options.append(f"(theory {flag[1:]})")
+        else:
+            raise ValueError(f"unknown document option: {flag}")
+    return args, f"(mg:check-document ({' '.join(refs)}) &doc ({' '.join(options)}))"
+
+
+def observed(kernel, text, oracle):
+    if kernel == "lean":
+        return next((v for tag, v in (("Checked", "accept"), ("Refused", "refuse"),
+                                      ("Declined", "decline"))
+                     if text.startswith(f"({tag} ")), "error"), 0
+    if kernel == "mm0":
+        if re.fullmatch(r"\(mm0:verified \d+ \d+ \d+\)", text):
+            return "accept", 0
+        if text.startswith('(mm0:refused "UNSUPPORTED"'):
+            return "decline", 0
+        if text.startswith('(mm0:error "MALFORMED"'):
+            return "malformed", 0
+        if text.startswith('(mm0:refused "REFUSED"'):
+            return "refuse", 0
+        return "error", 0
+    if kernel == "hol":
+        if re.fullmatch(r"\(hol:accepted \d+ 0\)", text):
+            return "accept", 0
+        if text.startswith('(hol:error "MALFORMED"'):
+            return "malformed", 0
+        if text.startswith('(hol:refused "REFUSED"'):
+            return "refuse", 0
+        return "error", 0
+
+    header, _, tail = text.partition(" (summary ")
+    if not header.startswith("(Megalodon.document (Sealed megalodon-theory) (Sealed megalodon-authority) "):
+        return "error", 0
+    if header.endswith(" verified"):
+        verdict = "accept"
+    elif header.endswith(" not-verified"):
+        verdict = "conditional"
+    elif " (failed " in header and "ledger is incomplete" not in header:
+        verdict = "refuse"
+    else:
+        return "error", 0
+    labels = "theorems checked verified admitted aby dependent unfinished out-of-budget document-axioms"
+    match = re.match(" ".join(r"\(" + label + r" (\d+)\)" for label in labels.split()), tail)
+    if not match or tuple(map(int, match.groups())) != oracle[1][:9]:
+        return "mismatch", 0
+    return verdict, int(match[2])
+
+
+def run(args, work, kernel):
+    source = {"hol": lambda: suite.hol_cases(work, args.gen_streams),
+              "mm0": lambda: suite.mm0_cases(work), "mg": lambda: suite.mg_cases(args.examples),
+              "lean": lambda: suite.lean_cases(args.arena)}[kernel]
+    cases = list(source())
+    if suite.digest((name, digest) for name, _, _, digest in cases) != suite.INPUTS[kernel]:
+        raise ValueError(f"{kernel}: input fingerprint mismatch")
+    reference = suite.mg_reference(args, cases) if kernel == "mg" else {}
+    env = dict(os.environ, PATH="")
+    for key in ("CETTA_CHECK", "CETTA_CHECK_REPORT"):
+        env.pop(key, None)
+    counts, theorems = Counter(), 0
+    for name, tail, positive, _ in cases:
+        grants, call = invocation(kernel, tail)
+        code = f"!(import! &self {MODULES[kernel]}) !{call}"
+        cmd = [args.binary, "--lang", "relay",
+               "--check", f"kernel.{kernel}=checked:{args.pair}", *grants, "-e", code]
+        p = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=args.timeout)
+        if p.returncode or p.stderr:
+            raise RuntimeError((name, p.returncode, p.stderr[:240]))
+        lines = p.stdout.splitlines()
+        if len(lines) != 2 or lines[0] != "[()]" or not lines[1].startswith("[") or not lines[1].endswith("]"):
+            raise AssertionError((name, p.stdout[:300]))
+        verdict, proofs = observed(kernel, lines[1][1:-1], reference.get(name))
+        wanted = suite.expected_outcomes(kernel, name, positive, reference)
+        if kernel == "mm0" and any(n == name and s == "MALFORMED" for n, _, s, _ in suite.test_mmb.CASES):
+            wanted = ("malformed",)
+        if kernel == "hol" and name.endswith("-truncated"):
+            wanted = ("malformed",)
+        if verdict not in wanted:
+            raise AssertionError((name, wanted, verdict, lines[1][:420]))
+        counts[verdict] += 1
+        theorems += proofs
+    if len(cases) != suite.SIZES[kernel][0] or kernel == "mg" and theorems != suite.MG_THEOREMS:
+        raise AssertionError((kernel, counts, theorems))
+    print("PASS", kernel, args.pair, len(cases), dict(counts), "mg_checked", theorems, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=suite.ROOT/"cetta")
+    parser.add_argument("--arena", type=Path)
+    parser.add_argument("--examples", type=Path)
+    parser.add_argument("--gen-streams", type=Path, default=suite.ROOT/"runtime/hol-light/gen_streams")
+    parser.add_argument("--mg-check", type=Path, default=suite.ROOT/"runtime/megalodon/mg-check")
+    parser.add_argument("--kernel", choices=tuple(MODULES), action="append")
+    parser.add_argument("--timeout", type=float)
+    parser.add_argument("--pair", choices=["+".join(p) for p in suite.PAIRS], default="metta+native")
+    args = parser.parse_args()
+    args.binary = args.binary.resolve(strict=True)
+    kernels = args.kernel or MODULES
+    if ("lean" in kernels and not args.arena) or ("mg" in kernels and not args.examples):
+        parser.error("supply --arena for Lean and --examples for Megalodon")
+    with tempfile.TemporaryDirectory() as work:
+        for kernel in kernels:
+            run(args, Path(work), kernel)
+
+
+if __name__ == "__main__":
+    main()

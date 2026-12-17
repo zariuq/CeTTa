@@ -1,0 +1,1362 @@
+MeTTa Relay 0.1
+================
+
+Relay is an experimental CeTTa language. A source may describe a fact,
+a computation, a proof or a change to a world. Reading a description
+does not by itself authorize its execution.
+
+    make BUILD=core
+    ./cetta --lang relay examples/relay/roots.metta
+    ./cetta --lang relay --syntax spoken examples/relay/roots.spoken
+    ./cetta --lang relay --syntax pystyle examples/relay/roots.pystyle
+    ./cetta --lang relay --syntax atoms examples/relay/roots.atoms
+    ./cetta --lang relay --repl
+
+The REPL retains its Space and named bindings. Parenthesized input
+continues across lines. Use :begin and :end for explicit blocks in any
+reader. :cancel drops unfinished text; :quit ends the session.
+
+Functions and meanings
+----------------------
+
+    (= (square $x) (* $x $x))
+    !(square 7)
+    !(App (fn x (+ x 2)) 40)
+    !(amb blue red blue)
+
+The first two queries yield 49 and 42. The last has three answer
+occurrences. An unrecognized head may remain as a term. An empty
+enumeration is not evidence that a proposition is false.
+
+$variables are schematic. A named object variable in (fn x body) or
+(fn x Domain body) has lexical scope. In (Pi x A B) and (Sigma x A B),
+x is bound in B, not A. Internal Lam and idx forms are scoped terms,
+not names to invent in source. The named surface and the scoped term
+can have different observers. Inspect a declaration before lowering to
+retain its original spelling.
+
+    !(type:infer (fn n Nat (Refl n)))
+    !(type:check (Refl zero) (Id Nat zero (succ zero)))
+    !(type:infer (unfamiliar thing))
+
+The results distinguish successful checking, rejection and a residual
+obligation. type:normal normalizes checked terms; type:equal takes a
+common type then two terms. Conversion does not execute open equations.
+J computes on reflexivity; it does not identify arbitrary paths. Code
+is not compared by executing the quoted program. Direct replay through
+nik:check names a separate authority; it is not proof of the C checker's
+faithfulness. See identity.metta, families.metta and replay.metta.
+
+Use (Ref name arg ...) in a checked term or as a live call. Its
+operands are mathematical syntax: the call cannot perform IO merely
+by evaluating an operand. To compute an argument using live equations,
+pass its value with let or use (App (Ref name) live-expression).
+Both direct and staged applications check the whole residual Pi.
+A returned mathematical function keeps an inspectable Ann with its
+type. A captured function's environment is substituted without capture
+before checking. An invalid reply is rejected even if the caller would
+have ignored the argument. See contracts.metta.
+
+(: name (Definition type value)) makes a transparent checked name.
+(: name (Opaque type value)) checks the same declaration but does not
+unfold it in conversion. Either body is available to type:declarations;
+opacity is mathematical, not a secrecy boundary. An eliminator stuck
+on an opaque proof may remain neutral. There is no assumption of
+canonicity in the presence of such constants. Names refer only to
+earlier declarations and are looked up in the active signature. A
+quoted reference retains its spelling, not a snapshot of the theory.
+Use math:freeze for a snapshot. See opaque.metta.
+
+An unadmitted declaration produces InvalidSignature or
+UnresolvedSignature with its name and reason; neither is a verdict
+against the query. Use math:review with a frozen module and a quoted
+type question to retain a Judged record. math:recheck compares the
+signature and reruns the question. This is same-checker replay, not an
+independently verified proof. See judgments.metta.
+
+Cumulative use allows raising sorts, the result of a Pi at the same
+domain, both components of Sigma and the carrier of Id at convertible
+endpoints. It does not equate universe levels. The level of a family
+is its declared result sort. Stored fields have to fit in that sort;
+external indices do not count as stored fields. Built-in Id lives at
+the level of its carrier. An applied lambda with no written domain
+can take it from an independently typable argument. A discarded
+argument still has to check.
+
+    !(type:normal (CodeApp (quote (fn n Nat (Refl n))) (quote zero)))
+    !(type:normal (Unquote (CodeApp (quote (fn n Nat (Refl n))) (quote zero))))
+
+The first result contains an application. The second contains Refl zero.
+In a checked term a literal quotation has its own scope: quote a function
+to bind a variable, then pass code for its argument. Given code for a
+function from x:A to B(x) and q:Code A, CodeApp builds code for B(Unquote q).
+Unquote reduces in the pure theory, not in the live world. It cannot
+execute an effect or grant an authority. This restriction on capture is
+for literal code in proofs; ordinary Relay quotation still closes over
+lexical values. See staging.metta.
+
+For staged application trees, import relay_stage. The function and
+argument list are ordinary data. For example:
+
+    !(bind! &proof (stage:build (quote (fn n Nat (fn p (Id Nat n n) p)))
+                               (quote (zero (Refl zero)))))
+    !(stage:materialize &proof)
+    !(stage:run &proof)
+
+The first observation contains the application tree as written. The
+second gives (Normal (Id Nat zero zero) (Refl zero)). A Staged record
+is inspectable data, not a trusted typing verdict. The library checks
+the proposed type and checks the actual assembled quotation again.
+If an argument checks at its required domain but cannot synthesize it,
+stage:build can put an explicit Ann around the argument inside its
+literal. This changes the syntax visibly. A raw quote does not infer a
+missing dependent type from the use of the quotation.
+
+See staged_lookup.metta and relay_vector_index. A Fin n index contains
+a number i and evidence of Below n i. Lookup recurses on a Vec or on a
+length-indexed Tuple. run-stage-vector compares direct Vec lookup with
+staging the conversion to Tuple and then running lookup. The comparison
+is proved at each input, not by assuming identity of the two functions.
+A closed quotation can refer to a named definition. To retain its
+former meaning across a Space edit, query it in the module frozen by
+math:freeze. Rechecking just its type does not freeze its reference.
+
+An Inductive declaration supplies a parameter count, kind and named
+constructor telescopes. IndG checks the parameters, motive, complete
+case table, indices and scrutinee. Direct and function-valued recursive
+fields can nest through dependent pairs, including a pair's second
+component whose index depends on the first. A function input must be
+free of the family. This is not a mutual inductive package. A report
+with a field inside an unknown type former may remain residual.
+Two scoped extensions live outside the checker. level:instance in
+relay_levels builds a fresh mathematical module with the explicit
+sort levels displaced by a nonnegative amount. It checks both the
+original and the new module. The basis stays fixed. It declines to
+rewrite quotations. This is explicit specialization, not general
+inference of level constraints. See levels.metta.
+
+block:elaborate in relay_mutual lowers named recursive sorts and
+explicit ListOf instances to one indexed family. Each Data entry
+supplies a tag, a sort name and constructor names with closed field
+types. This handles a tree with a list of children and mutual
+expression/statement syntax. It is not unrestricted nested induction.
+module:install still checks the generated declarations, including
+negative occurrences. See rose_tree.metta.
+
+type:specialize unrolls known constructors and rechecks the resulting
+code. Ann records the type used for checking a term. See vectors.metta,
+forest.metta, inquiry.metta and specialize.metta.
+
+type:induction prints the admitted constructor type and one path plan
+per field after the shared parameters. Data gets no hypothesis. Child
+gets the motive at that child. Each binds a fresh argument. Components
+projects both sides of a pair, collecting just the recursive results,
+paired if both sides contribute. Opening a parameter at another recursive
+type cannot turn an ordinary field into a child. This is a readout, not
+an input to the checker.
+
+    !(type:declarations)
+    !(import! &self relay_vectors)
+    !(type:normal (Ref Tuple Bool (succ (succ zero))))
+    !(type:normal (Ref unpack-vector Bool (succ zero) (Pair True end)))
+
+type:declarations shows the scoped inputs to the checker, including
+the basis from lib/relay_basis.metta. These inputs are not judgments:
+a bad declaration is still visible. Nat is an ordinary inductive
+declaration, so the same IndG that works on Vec also computes the type
+Tuple A n by induction on n. The last two queries above produce a
+pair type with two Boolean fields, then a singleton vector. The library
+gives proofs in both directions for every length and every A in Sort 0.
+See tuple.metta. The shared congruence, symmetry and transitivity
+proofs in relay_identity use J, not equality reflection.
+
+The relay_effects library defines Program Q R A in this same language.
+Q is a request type, R is a family of replies over Q, A is the result
+type. Return, Fail, Choose and AskFor are ordinary constructors. Pass
+program syntax as data to handle; select the handler explicitly.
+program:bind is implemented by generic induction. A bad reply cannot
+enter its continuation. An unrecognized one produces Waiting. This
+checks the requested reply, not the motives or external honesty of the
+handler. See typed.metta and routes.metta.
+
+    ./cetta --lang relay examples/relay/agent_results.metta
+    python3 -B tests/relay/check_agent_results.py --binary ./cetta
+
+The relay_results library asks for a proof about every possible
+successful result of a Program, before choosing a handler. AllResults
+reduces to the required evidence at Return, Unit at Fail, a pair of
+proofs at Choose and a function accepting any typed reply at AskFor.
+certify-results attaches evidence to every answer in the original
+program. It does not filter results or run a handler. A failed
+program vacuously meets the requirement; a missing reply still waits.
+
+In agent_results a reply changes the agent's choice between drafting
+and revising. The reasons for both branches check. The owner picks a
+candidate from a live search and uses policy:with-proof to recheck its
+evidence at issuance. The remaining candidates can still be taken.
+The same program also checks a counterexample: answering one question
+twice from a fixed table always yields draft, but independent replies
+can yield send. mixed-refutation specializes a purported universal
+proof to the mixed replies and supplies the actual objecting gate.
+
+The comparison tests all 81 tables from two binary replies to three
+actions. Sixteen tables stay local. Twenty of the 65 others allow
+sending only off the diagonal: both constant responders miss it.
+This comparison is with fixed replies by question, not a responder
+with memory of previous questions.
+
+Let the agent construct the proof or its refutation. From the project
+root, in Relay:
+
+    !(import! &self "examples/relay/agent_results.metta")
+    !(import! &self relay_vote_results)
+    (= (inspect-plan $p)
+      (case (policy:audit Nat Action (quote (Ref rules)) $p)
+        (((Found $T $yes) AllLocal)
+         ((Excluded $T $no) Refuted)
+         ($other $other))))
+    !(inspect-plan (quote (Ref plan)))
+    !(inspect-plan (quote (Ref ask-twice)))
+
+The answers are AllLocal and Refuted. Remove the case analysis to
+inspect the evidence. policy:audit specializes decide-results to two
+possible replies per question. For other domains supply a procedure
+for deciding the property at one result and a procedure for deciding
+it for every reply at one question, including a way to refute the
+universal claim. No enumeration of arbitrary infinite types is assumed.
+check_agent_results.py rechecks the generated proof or refutation
+against the original client's AllResults type, ignoring the type tag
+in the response. This is replay in the same checker.
+
+relay_channels lets one receiver wait for a checked reply. Keep the
+Port private: it contains the owner of the mailbox. Give a sender
+only the result of port:grant, which fixes the message and the
+attribution chosen by the owner. It does not authenticate a network
+identity. The untrusted party can propose that one delivery but cannot
+read the mailbox, change the payload or mint new rights.
+
+    !(import! &self relay_channels)
+    !(bind! &client (quote (AskFor Nat (fn i Nat Nat) Nat zero
+        (fn x (Return Nat (fn i Nat Nat) Nat (succ x))))))
+    !(bind! &p (port:open (math:freeze) sample &client))
+    !(bind! &send (port:grant &p east zero))
+    !(commit &send (propose &send))
+    !(port:read &p)
+    !(port:receive &p)
+
+Each read inspects the same pure next program. A receive also
+consumes the message. A second receive reports Closed. It does not
+make the returned program linear. The grant and the continuation use
+the same frozen declarations even after a later edit. See meaning.metta
+and typed_channel.metta. Revoking a grant stops future publication,
+not the use of something already delivered.
+
+The relay_views library compares replies from several theories.
+For each (View label module A route), it checks route at A -> B in
+that module and rechecks the normalized result at B in the receiving
+module. The response is a Readout with all the individual outcomes.
+Agrees compares successful results only, as syntax up to alpha.
+Inspect the rows for missing or rejected reports. It does not certify
+coverage, independent support, authority or the truth of a route.
+See translation.metta.
+
+Conversion, inference and replay
+--------------------------------
+
+For an independently replayable natural-number fragment, import
+relay_receipts. proof:request takes the subject and type as data.
+It first checks the question, then builds an Article of rule instances,
+or returns NoArticle if the proof generator cannot handle the term.
+proof:replay takes rules installed with proof:admit, the subject, the
+type and the Article. The receiver chooses the rules, not the sender.
+
+The fragment covers zero, successor, pair projections on naturals,
+applications of a lambda adding a fixed number of successors, literal
+unquotation and staged applications of those lambdas. A Refl witness
+at Id Nat requires agreement of three evaluations. It is not a replay
+checker for arbitrary definitions or J. See receipts.metta. To compare
+the hosted rules and replay Relay articles in the mathematical reader:
+
+    python3 -B tests/relay/check_lean_receipts.py --lean-project PROJECT
+
+The separate Staging service in cetta.conversion reviews CodeApp trees
+with closed literals in the cumulative natural tower. It checks the
+literal output before normalization and reconstructs the dependent
+result by typing the leaves. Call stage:article with level, budget and
+a plan, or stage:review with the selected service and authority before
+those arguments. ChangedSource reports a different application tree.
+Unresolved includes budget exhaustion and missing conversion steps.
+Outside includes user-defined references, Ann and arbitrary families.
+This service does not check the whole staged_lookup library.
+
+    PYTHONPATH=python python3 -B tests/relay/check_lean_staging.py --lean-project PROJECT
+
+conversion.metta checks the normalized term again at its original
+dependent result type. Compare f with its eta expansion even under
+an unknown family P. Delta unfolding and user rewrite rules stay
+separate. Quoted syntax is compared literally. A bare lambda may be
+checked against a known domain, including the endpoint and path of J
+and the indices and major argument of IndG. type:infer on a bare
+lambda by itself still needs an annotation.
+
+For a second, independent comparison in the natural number tower:
+
+    make BUILD=core test-python-package
+    PYTHONPATH=python python3 -B tests/relay/check_lean_conversion.py \
+        --lean-project PROJECT
+    PYTHONPATH=python python3 -B tests/relay/check_lean_induction.py \
+        --lean-project PROJECT
+
+PROJECT supplies the built Mettapedia ConversionArticle module. The
+embedding's cetta.conversion.Conversion explicitly registers the chosen
+checker; conv:audit sends a batch to it. conv:compare shows the native
+verdict and the external one. The independent reader recognizes scoped
+Pi, Sigma, functions, pairs, identity formation and reflexivity, natural
+numbers, their IndG eliminator and numbered universes. Unresolved covers
+a failed search or insufficient fuel. Outside covers other syntax. This
+reader does not check J, general families, quotation or execution effects.
+The service is optional and its reply is not an extension to conversion.
+The second command uses InductionArticle and cetta.conversion.Induction
+for a distinct structural judgment. conv:induction queries a family by
+name and sends the printed row for review. It checks paths and uniformity
+in admitted syntax, not the formation of arbitrary families.
+
+Independent kernel interpretation
+---------------------------------
+
+    PYTHONPATH=python python3 -B tests/relay/check_lean_kernel.py --lean-project PROJECT
+    PYTHONPATH=python:tests/relay python3 -B benchmarks/relay/kernel_replay.py --lean-project PROJECT
+
+PROJECT is the Lean project containing scripts/relay_kernel.lean.
+Build Mettapedia.Tools.Formats.MeTTa.KernelArticle there first. The
+checker is optional: the language itself has no Lean dependency.
+With cetta.conversion.KernelReview installed as in the test, the last
+two questions in agent_results.metta return KernelTranslated for a
+proof that the first plan is local and a refutation for the second.
+Without that service both answer Unavailable.
+
+    !(import! &self relay_formation)
+    !(kernel:review host:relay-kernel "kernel"
+        (quote ((Has (Refl zero) (Id Nat zero zero)))))
+
+The receiver reads the ordered type:declarations and a nonempty list
+of independently chosen questions. It fixes Nat and constructs its
+own target basis and induction rules in an empty Lean environment.
+It checks every definition, including bodies of opaque declarations.
+User names cannot refer to imported Lean definitions. Evidence of
+identity is data in Type, not a proof-irrelevant equality in Prop.
+Answers are checked separately without adding assumptions to the
+next answer. A batch can share a common declaration prefix without
+sharing later definitions. Receipt digests cover complete articles.
+
+The target normally identifies every term of a nonrecursive,
+unindexed type with a single fieldless constructor. Relay requires
+an explicit elimination on an unknown value. Such types, including
+Unit, therefore denote the fiber over a private one-point index. The
+index may be identified with the point; the value may not. The test
+checks the distinction for a singleton and a parameterized singleton.
+
+KernelTranslated means the generated declaration checked in the
+target. The two theories are not identical. In particular implicit
+universe widening, staged code, arbitrary nested inductives and
+effectful equations are not validated by this service. A unary
+target level may not exceed its source row's compact byte count.
+Outside and Unresolved are not refutations. Check the actual claim:
+a valid refutation is itself a positively checked term.
+
+Paired recursive fields
+-----------------------
+
+    ./cetta --lang relay examples/relay/paired_elimination.metta
+    PYTHONPATH=python python3 -B tests/relay/check_lean_paired.py --lean-project PROJECT
+
+The program supplies two investigations at the horizon named by a
+reply. The horizon is ordinary data; it does not receive an induction
+hypothesis. Changing the selector changes the answer from zero to one.
+The final observation needs the optional KernelReview service.
+
+Both kernel interpretations can split a recursive pair inside a
+function into several functions of the same arguments. Source
+constructors still take the original pairs. The generated induction
+adapter gives each method its original arguments and the corresponding
+recursive answers. The kernel checks the constructor adapters at their
+original types, the combined induction operation at its generated type,
+and a symbolic equation at every constructor, including unused cases.
+These checks do not authorize recursion through arbitrary type formers.
+
+From the Lean project, run the symbolic-equation control with:
+
+    lake env lean --run scripts/relay_induction_control.lean
+
+The alternative is well typed and passes all twelve numeral checks.
+It recomputes the predecessor using a different recursor. Its open
+successor equation does not hold by conversion. Failing that check
+is not a proof that no propositional equality could relate the terms.
+
+Explicit universe transport
+---------------------------
+
+    ./cetta --lang relay examples/relay/universe_transfer.metta
+    ./cetta --lang relay examples/relay/observation_table.metta
+    PYTHONPATH=python python3 -B tests/relay/check_lean_lifts.py --lean-project PROJECT
+
+The direct interpretation remains available. In a separate question,
+kernel:lift (article tag KernelLift) selects an interpretation with
+checked, one-level lifts. A successful answer is LiftTranslated even
+when no lift was necessary. The mode is part of the receipt digest.
+Both operations use the same optional KernelReview service.
+
+    !(import! &self relay_formation)
+    !(kernel:lift host:relay-kernel "kernel" (quote ((Has Nat (Sort 2)))))
+
+Nat at level two is represented by two nested lifts, not by changing
+the type of Nat globally. Elements travel with their types. Applying
+a lifted function or projecting a lifted pair can remove the private
+wrappers. Moving a path to another carrier consumes the actual proof
+by path induction. This does not allow decreasing arbitrary universe
+levels or converting arbitrary paths to reflexivity. It is an
+interpretation of the submitted declarations and questions, not a
+general completeness or conservativity result. In particular family
+formation still uses the direct rule, not arbitrary widening under an
+unknown type constructor.
+
+For optional diagnostics call reader.install_display(engine) in the
+host. From Relay inspect a single article with
+
+    !(host:relay-display (cons-atom KernelLift
+       (cons-atom (type:declarations) (quote ((Has Nat (Sort 2)))))))
+
+The display gives target names, types and checked bodies, including
+inserted lifts. This text is not a proof or a receipt. The host can
+withdraw both services by calling reader.withdraw().
+
+Reviewing a signature and its users
+-----------------------------------
+
+In examples/relay/family_review.metta both a depth gauge and a clock
+report naturals. A series indexed by the gauge accepts a depth, not a
+clock reading. Its next length depends on the length of the old series.
+The example defines a one-element series and checks a named proof about
+that definition. It runs without a host: external requests then answer
+Unavailable. To repeat it with the independent Formation service:
+
+    PYTHONPATH=python python3 -B tests/relay/check_lean_formation.py --lean-project PROJECT
+
+Import relay_formation. Select a nonempty list of names in declaration
+order with formation:source. A missing, repeated or out-of-order name
+reports NotSelected. formation:paths optionally pairs each family with
+its native induction report. The receiver checks the report against the
+exact source. It can also compute paths from the bare source.
+
+    !(bind! &s (formation:source (quote (Instrument Reading Series))))
+    !(formation:review host:formation "formation" 128 &s)
+    !(formation:check host:formation "formation" 128 &s
+        (quote (start clock)) (quote (Series clock zero)))
+
+formation:check-all takes a list of (Has term type) requests instead of
+the final two arguments. Formed certifies the declarations alone, Checked
+also covers every requested judgment. No request becomes a premise for
+another. The joint receipt is for this exact input, not a collection of
+separate receipts or an authorization to change the current theory.
+Review a fresh selection after an edit.
+
+The receiver starts with Nat, zero and succ. Constructors see the
+family and the preceding signature, not each other. Their parameters
+can quantify over large types; stored fields must fit the family's
+universe. A Definition or Opaque row must include a checked value.
+Later references use its type without unfolding that value, even for
+a Definition. Supported clients use numbered universes, Pi, Sigma,
+functions, application, pairs, projections, Id, Refl, fully applied
+constructors, Ref, J and natural-number induction. Use the induction
+service below for generated families. This does not check quotation,
+general execution effects or initiality for arbitrary new families.
+
+For formation and induction review, supply either a numerical fuel
+allowance or (Levels fuel recursion carrier motive). The three levels
+bound the result universe of natural recursion, the universe of the
+carrier of J and the result universe of J. A fuel allowance alone uses
+zero for each. All entries in an article share this choice. A nonempty
+list of Has questions can be checked over (Declarations) alone.
+
+In examples/relay/path_transport.metta, path:lift builds the action on
+identity evidence for a directed inclusion. path:route iterates such
+steps; path:cohere constructs a proof relating the two results for the
+same input witness. The choices are explicit terms built using J.
+Inspect the returned (Has term type) and use formation:check-all for
+independent replay. Native type:check also accepts some proof variables
+at a wider carrier without inserting a term. The independent theory
+does not have this additional subtyping rule. It rechecks Refl at
+the new carrier but needs the explicit action on a variable.
+
+    PYTHONPATH=python python3 -B tests/relay/check_lean_paths.py --lean-project PROJECT
+
+BadShape, Conflict and UnknownName distinguish malformed structure,
+conflicting declarations or reports, and missing dependencies. TooLarge
+requires evidence against the field bound. Unresolved covers missing
+typing evidence, including insufficient budget; Outside covers syntax
+not read here. Neither means the requested type is empty.
+
+    PYTHONPATH=python python3 -B benchmarks/relay/formation.py --lean-project PROJECT
+
+For comparison by computation, separate the prefix from the bindings
+to unfold. For example, with &checked and &methods from family_review:
+
+    !(formation:compare host:formation "formation" 128 256 &checked &methods
+        (quote (Ref latest zero))
+        (quote (record gauge zero (depth zero) (start gauge)))
+        (quote (Series gauge (succ zero))))
+
+The two numbers are proof-search fuel and an expansion allowance.
+The prefix stays abstract. In the nonempty suffix of Definition and
+Opaque bindings, transparent values are substituted in order, opaque
+values stay abstract. Both programs must check at the given type in
+the interface before comparison. Agrees establishes equality under
+this interpretation, not literal identity of the written programs.
+ExpansionLimit is a separate refusal before expansion: charge one
+per erased syntax node after substituting public references in each
+public body, each opaque type, both clients and their common type.
+This is not a bound on total checking time or process memory.
+
+Checking programs that use induction
+-------------------------------------
+
+    ./cetta --lang relay examples/relay/induction_review.metta
+    PYTHONPATH=python python3 -B tests/relay/check_lean_elimination.py --lean-project PROJECT
+
+The example returns a sensor ID, a count, and evidence relating the
+returned ID to the requested one. The second command installs the
+optional Formation reviewer. Without it, the program still runs and
+the external comparisons say Unavailable.
+
+Select the declaration prefix with formation:source. A request to
+formation:eliminate takes the service, authority, search fuel, prefix,
+a list of (family motive-level) pairs, and a nonempty list of questions.
+Each family can be requested once per article. The reader constructs
+a local operation from its declared parameters, indices, constructors
+and recursive positions. It checks all named cases, including unused
+ones. The cases may appear in any order, exactly once per constructor.
+
+    !(formation:eliminate host:formation "formation" 192 &family
+      (quote ((Tally 0))) (cons-atom (formation:client reading) ()))
+
+formation:client reads an actual Definition or Opaque as (Has body type).
+Do not include that same definition in the prefix. The following three
+questions have different meanings:
+
+  (Has term type)                   Abstracted
+  (Interpret table (At x y T))      Interpreted
+  (Compute table (At x y T) ...)    Computes
+
+A list of Has questions checks programs as functions of the signature
+and the generated induction principles. No operation is added as an
+axiom. The other modes take one question containing an explicit table
+of closed implementations in the natural-number tower. Give (name value)
+in declaration order, family before constructors, then ((Elim name)
+value) for each operation in request order. Each supplied term checks
+at the type determined by the previous terms. An interpretation of
+a named slot is not required to reproduce its original definition.
+
+Interpreted checks one comparison under that assignment. Computes
+additionally requires the equation of every constructor of every
+requested operation. These compare whole functions of the parameters,
+motive, methods and fields, not just the input on this run. Compute
+supports several At comparisons under one interpretation; one failed
+comparison prevents success. No empty Compute earns a verdict.
+
+The distinction matters: an implementation may map two different
+constructors to the same zero and still be typed. It can pass a
+sample comparison while failing one of the case equations. Neither
+mode proves that all source distinctions are observable in the target.
+A receipt is not a new native conversion or an authority to install it.
+
+    PYTHONPATH=python python3 -B benchmarks/relay/formation.py --computations --lean-project PROJECT
+
+Use --counters for separate whole-process user-instruction and peak
+memory counts via perf and GNU time. The ordinary timing uses a warm
+receiver. The benchmark checks the same successful comparisons but a
+single batch only returns their conjunction.
+
+A verified map proposal
+-----------------------
+
+The relay_tables library checks precomputation on a table with an
+explicit fallback. Its entries are ordered; the first matching row
+wins. map-table applies the given total function to every answer
+and to the fallback. map-lookup proves agreement at every query for
+any supplied Match-valued predicate. The library never interprets an
+unfinished search as an empty result.
+
+In observation_table.metta the first reading at zero is a recorded
+empty list. A second reading at the same key contains an observation.
+A different key has no report. The chosen policy returns clear in the
+first case and ask in the last. Changing only the fallback to clear
+leaves every stored key unchanged but invalidates the universal proof.
+The checked table is used at Sort 2 via the lifted interpretation.
+
+In examples/relay/fusion.metta a first map makes a function for each
+element. A second map calls each function. The relay_vector_map library
+has vmap:plan return both programs and a term witnessing pointwise
+agreement for every length. vmap:observe exposes their source, proposal,
+witness or checked result. A different implementation of the intermediate
+type can require a different observer. No such transformation licenses
+erasure of a visible trace or a live action.
+
+vmap:install checks the definitions together in one read-only module.
+vmap:run checks each new application there. The retained theory has its
+own lifetime; another Space may revise its own copy independently.
+Checking caches successful declaration admission for a specific theory,
+not a call's result. It debits the same semantic cost for bounded callers.
+The benchmark includes setup and proof review:
+
+    python3 -B benchmarks/relay/fusion.py ./cetta
+
+Retaining work
+--------------
+
+    !(bind! &frontier (search (amb a b b c)))
+    !(take &frontier 1)
+    !(take &frontier 10)
+
+The second page contains b, b, c. A page may be complete, more, waiting
+for input, paused by the allowance, or faulted. Use (take HANDLE N FUEL)
+to limit a pull. Work with an independent budget (for example a guest
+Transform engine) may require an unrestricted pull. work:live permits
+effects and observes successive live revisions. search is read-only.
+It pins the home Space revision at creation. Between pulls it checks
+that revision and the other Spaces and symbol bindings it has read,
+including completed nested counts. A changed dependency reports
+invalidated; it never silently restarts from the beginning. Even an
+unrelated home edit can invalidate a search. Use module:search for an
+immutable theory. Work is moved by work:transfer, stopped by
+work:cancel, and forked only at exposed read-only cuts. A quota or a
+cancelled search cannot be turned into a negative proof.
+
+work:view reports delivered, pending and suspended counts, the queue
+discipline and work charged in this session. work:choices returns a
+detached view. work:select needs both the owner and a current ticket.
+work:replace cannot edit a protected continuation. work:schedule selects
+fifo or dfs. The functions in relay.metta can score alternatives or
+control sharing: evaluate eager, evaluate name, evaluate need. Strategies
+are observable. See focus.metta and languages.metta.
+
+A module:search has an immutable source and no caller registry.
+work:freeze preserves pending branches and eligible argument, dispatch
+and conditional frames. work:restore allocates a new owner and fresh
+counters. This is a new execution of the residual, not reconstruction
+of the original process. A blocked input, mutable service, unresolved
+constraint, protected closure, need cell, live write or unsupported frame
+can prevent a checkpoint. Do not treat protected as an empty search.
+
+Worlds
+------
+
+world:new takes a quoted bag. Its owner can inspect facts, fork, grant
+a rule, or revoke a grant. propose prepares without publishing. preview
+is descriptive; commit requires both the original grant and a pending
+proposal. A modified world invalidates the old proposal. Reinstalling
+a rule does not resurrect revoked authority. See permission.metta.
+
+Ordinary grants are independent of later edits to the issuer's theory.
+To require a live checked premise, use
+
+    (world:grant &world (quote (Requires (Has PROOF TYPE) RULE)))
+
+RULE is a Rule or Transform. Only the owner can issue it. A quoted
+Checked answer is not a proof. Invalid, unresolved and rejected
+judgments grant nothing. A successful check ties this grant to the
+issuing Space and its declaration revision. Both propose and commit
+check that coordinate, also for every member of Joint. A mismatch
+returns changed-theory. Even a new unrelated declaration invalidates
+it. In a plain Space, changes only to ordinary equations or data do
+not; the checker does not consult those. Changes to an overlay's base
+dependencies can conservatively invalidate the grant. Returning to the
+unchanged issuing Space after trying another one is allowed.
+
+The premise concerns closed syntax. Bind a required live fact to a
+read or take in the rule itself. The owner chooses which premise
+licenses which action; a proof does not establish that choice for
+arbitrary rules. No check can take back an already observed preview.
+
+A Rule offers a local Transform action. A Transform description offers
+distinct complete successor bags from the existing tcalc step. A space
+with two ways to reach the same bag need not have two such successors.
+In (Transform FORMS (observe Head ...)) only matching top-level facts
+of the next state appear in Observed, including all their fields and
+any unchanged facts of these kinds. Without observe no facts are shown.
+Joint previews and commit receipts intersect the permissions of all
+members. Counts and applicability remain observable. This is not a
+guarantee against inference from query results. A Rule exposes its
+explicit outputs at preview time. For a release that must stay private
+until authorization, use the separate request and release of
+dispatch.metta. A publication is a snapshot, not an authenticated fact.
+For collection matching, nested communication and programmable choice,
+see collections.metta, rooms.metta and competing.metta.
+
+(Joint BUDGET GRANT ...) asks whether all orders of all subsets of the
+listed operations yield the same result per subset. Grant identities
+must be distinct; order in the grant list names the coordinates. Supply
+a subset-edge allowance or (cover N) for the fixed ground take/make
+fragment. Only the latter uses the stock bound and one serial witness.
+Interleaving is not simultaneous disjoint consumption. In particular,
+a loan may be returned before the next use. See rounds.metta and
+borrow.metta. Neither checker declares a pairwise test sufficient.
+
+Programming over code
+---------------------
+
+    !(source:read spoken "ask add 7 to 4")
+    !(let (Source (Ask $term)) (source:read spoken "ask add 7 to 4") (run $term))
+
+The first returns syntax; the second explicitly runs the expression.
+source:write encodes a Source and checks the round trip. Use atoms for
+canonical source with explicit leaf kinds, variable ordinals and Ask
+markers. It does not contain native identities. Some machine terms have
+no faithful spelling on another surface. A source conversion must not
+turn a symbol into a number or two variables into one.
+
+    !(bind! &m (module:install (source:read metta "(= (square $x) (* $x $x))")))
+    !(module:query &m (quote (square 7)))
+
+The installation port accepts a document of records, never an Ask.
+module:inspect returns the source. module:query observes closed results
+in a private, read-only module. This is not a trusted proof service.
+For live definitions use new-space and in. Entering a mutable Space
+changes the theory, not the authority of the caller. The relay_language
+library expands binding signatures and rules into such Spaces; see
+laboratory.metta and live_language.metta.
+
+Loaded records can use named binders while add-atom receives scoped
+operands. Relay opens both for match and Transform in the active
+binding signature. remove-atom removes at most one matching occurrence.
+Renaming a bound variable or consistently renaming private schematic
+variables does not change this comparison. Variable sharing still
+matters; a repeated variable cannot match two different slots here.
+Withdrawal is not unification. Explicitly captured variables keep
+their identity. For literal source inspection use module:inspect.
+
+Images
+------
+
+Keep the exact storage key distinct from the binding comparison key.
+module:scoped returns scoped records with fresh schematic slots per
+record. image:scoped hashes this reading, retaining occurrence order.
+It can equate two modules whose binder spellings differ. It is not a
+key for restoring source, granting access, or certifying equivalent
+behavior across languages or engine versions.
+
+    !(import! &self relay_image)
+    !(bind! &img (image:pack (module:inspect &m)))
+    !(vault:put &vault &img)
+
+Select an existing directory with --relay-vault DIR to supply &vault.
+Without this option the session has no vault. A second session, even
+one started with --relay-vault-ro DIR, can read by digest:
+
+    !(import! &self relay_image)
+    !(bind! &m (image:load (vault:get &vault "DIGEST")))
+    !(module:query &m (quote (square 7)))
+
+Substitute the 64 lowercase hex characters from (Stored "DIGEST").
+Images contain canonical source bytes, addressed by SHA-256. A digest
+is not a signature, a proof or permission. The native writer uses an
+unnamed temporary file and links a complete image without replacement.
+It requires a filesystem supporting that operation. DurabilityUnknown
+means a link was made but directory synchronization was not confirmed.
+
+Use image:world and image:restore-world to copy knowledge into a new
+world, without copying grants. Use image:work and image:restore-work for
+portable search cuts. See versions.metta and checkpoint.metta.
+
+Applications and tests
+----------------------
+
+archive.metta records typed roles, occurrences, evidence and cycles.
+evidence.metta and community.metta distinguish withdrawal of an
+interpretation from removal of the local sources. scientist.metta
+compares two sampling mechanisms. Each relies on an explicit library
+interpretation, not a global commitment about knowledge.
+
+revision.metta (relay_revision) takes reports of a single topic with
+explicit proof bases. rev:compile checks the input shape, derives each
+basis and retains compatible explanations for future withdrawals.
+rev:at takes the surviving source names. rev:confirm checks membership
+against the receiving context, not a supplied cached result. It does
+not verify the original reports or authorize an effect. Distinct basis
+identifiers are a non-reuse condition, not probabilistic independence.
+
+The confidence chart uses weight k*c/(1-c), k > 0, 0 < c < 1 and exact
+rational inputs. An empty evidence base returns NoEvidence. All
+maximum-weight explanations survive; a tie does not select a single
+strength. The index partitions reports by shared bases before building
+each group. A connected group or the final list of ties may still be
+exponentially large. compare_revision.py checks the results by exhaustive
+subset enumeration; the optional --petta RUN_SH --chainer CHECKOUT
+compares six orders using PeTTaChainer's own pairwise revision rule.
+
+    make BUILD=core test-relay
+    make BUILD=core check-presentation-readers test-presentations
+    make BUILD=core test-tmetta test-embedding-api test-python-package
+    python3 -B benchmarks/relay/rounds.py --sizes 4 8 12
+    python3 -B benchmarks/relay/revision.py
+
+The round measurements require Linux perf and GNU time. Compare only
+policies with matching inputs and observation contracts. The stock
+test targets a closed fragment. Its speed relative to an exponential
+subset test does not predict speed on general programs.
+
+Proof, observation and finite interference
+------------------------------------------
+
+    (: twice (Definition (Pi x Nat Nat) (fn x (succ (succ x)))))
+    !(type:normal (Ref twice zero))
+
+A Definition is a request to check a closed named term at its indicated
+type. A Ref looks up the checked type. Missing or cyclic references
+cannot act as proven assumptions. Ordinary equation lookup is separate.
+See reversal.metta for a proof over all lists. See streams.metta for
+an inspectable Stream, defined by a seed and a total step in the
+checked fragment. stream:compare checks each head at its declared type
+and uses repeated state pairs to certify cycles. It can remain open
+forever; a cycle is not equality of machines. For a consumer that only
+needs observations, stream-project yields a Signal, a function from
+Nat to the output type. See signals.metta. The consumer no longer
+receives an Unfold constructor. Neither interface hides source code
+from an observer who already has the definitions.
+
+relay_equations translates a Source with a rec. function signature
+and exactly two ordinary clauses, one for zero and one for succ.
+Recursive calls must have the predecessor as first argument. The
+remaining variables on each left side must be distinct. The translator
+recognizes a limited pure body language and declines recursive calls
+under lambdas. The generated declaration is subject to normal admission.
+eqs:prove adds a checked opaque proof to this same module; see
+equations.metta for induction proving the right-zero law for addition.
+This does not turn live equations into conversion rules.
+
+For the binary Nat fragment, import relay_equation_method. Start with
+examples/relay/compiled_recursion.metta. The two clauses have the form
+f(zero,x)=z and f(succ(k),x)=s. Both bodies may use zero, successor
+and x. The second may also use k and calls f(k,e), nested arbitrarily.
+At each depth the answer is constant in x or is x plus an offset. The
+compiler updates both coefficients, so f(k,f(k,x)) needs no tree of
+recursive calls. This preserves the number returned, not the call trace.
+
+    !(bind! &p (aff:prepare &m 3))
+    !(aff:review &m 3 (aff:plan &p))
+    !(aff:apply &p 12)
+    !(aff:stats &p)
+
+Here &m is an immutable module from eqs:install or eqs:prove. The second
+argument is fixed; the first remains a natural number input. Preparation
+compares the checked definition to the translation of the actual clauses.
+Outside, MismatchedDefinition, BadArgument and NotPrepared are not negative
+answers to the original query. The generated equation runs in a separate
+working Space. An incompatible edit there yields Changed. If a checked
+machine operation overflows, the pure loop runs with exact arithmetic.
+
+aff:review compares plans, not mathematical functions. In
+examples/relay/revised_recursion.metta, moving a successor into a call
+changes the plan. With f(zero,x)=x it preserves every result; with
+f(zero,x)=zero it need not. For this grammar alone, equality on the five
+input pairs (0,0), (0,1), (1,0), (1,1), (2,0) implies equality everywhere.
+This is not a sampling policy for other recursive programs.
+
+Import relay_equation_observation for an explanation without any host
+service. (aff:observe &m) reads these five values from both the ordinary
+equations and the checked definition. (aff:compare &a &b) reports
+SameNumbers or (Different n x left right) with the first differing
+input and both unary values. A failed reading or an unsupported program
+on either side leaves the comparison Unresolved. This observation is
+not itself a review of a compiled method.
+
+aff:article exposes the scoped clauses, signature, checked definition,
+fixed parameter and register plan. aff:reviewed requests independent
+validation before returning a fresh method. aff:reuse asks the selected
+reviewer to check an existing plan against the old module and compare
+the two modules on every numerical input. It keeps the old method,
+not any theorem or permission from the new module. The host chooses
+the reviewer: a name, receipt or ordinary function is not authority.
+No supplied plan is installed or executed. Without the host service
+the example reports (NotReviewed Unavailable). To exercise both paths
+with the Python embedding built and the Lean reader imports available:
+
+    PYTHONPATH=python python3 -B tests/relay/check_lean_equation_plan.py --lean-project PROJECT
+
+PROJECT is the Mettapedia Lean project. The review concerns structured
+register plans, not machine bytes. benchmarks/relay/equation_methods.py
+--phases measures cumulative setup and whole calls, including the local
+comparison but excluding this optional external service.
+
+Specialization with a postcondition
+----------------------------------
+
+    ./cetta --lang relay examples/relay/contract_reuse.metta
+    PYTHONPATH=python python3 -B tests/relay/check_lean_contract.py --lean-project PROJECT
+
+The equations for height ignore their second argument. Addition does
+not. A method for height at 42 can nevertheless answer addition at zero
+for every first argument. The replacement module supplies an opaque
+proof of its right-zero law. The caller asks for a closed family over
+input and output, here (fn n Nat (fn y Nat (Id Nat y n))).
+
+    (aff:contract SERVICE AUTHORITY OLD 42 FRESH zero FAMILY METHOD)
+    (aff:contracts SERVICE AUTHORITY CHOICES FRESH zero FAMILY)
+
+CHOICES is a list of (Candidate OLD 42 METHOD) entries. The old
+argument is a machine integer accepted by aff:prepare; the fresh one
+is a unary natural. Use quote for a family literal. Keep the two
+domains on its lambdas explicit. aff:contracts preserves each position,
+including repeats. It does not choose which reviewed method to use.
+
+With cetta.conversion.EquationContract installed, a positive receipt
+requires both of the following:
+
+  * The retained register plan matches its own equations, and its
+    output agrees at all depths with the requested specialization.
+    On the binary grammar above the four initial results suffice.
+    Three do not: 2,4,8 may continue with either 12 or 16.
+  * Both readings in the independent kernel check the caller's family over
+    Nat alone. They check the replacement's generated definition and
+    opaque proof, then use that theorem at the requested family. The
+    receiver constructs this question; the sender cannot substitute
+    an unrelated theorem statement for it.
+
+An Incompatible plan, an Outside article and an Unresolved proof are
+different outcomes. Without the host service there is no review. A
+receipt is not an executable method or permission; aff:apply continues
+to check the method's working Space. The mathematical guarantee refers
+to numerical outputs, not costs or identity of the two programs.
+
+To retain an answer and ask for evidence later:
+
+    (aff:answer SERVICE AUTHORITY OLD 42 FRESH zero FAMILY METHOD 4)
+    (aff:explain SAVED 8)
+
+The first call reviews, then executes. A Conclusion retains the value,
+a receipt reference and the question in the immutable replacement
+module. It does not keep an open reviewer, permission to act, or the
+working Space. The second call checks evidence locally. Its allowance
+counts only the successors used to spell out the input and answer.
+For four and four an allowance of seven returns (NeedSuccessors 8).
+A changed number cannot be justified by retaining the receipt reference.
+
+To request the evidence itself, use (aff:witness FRESH ARG FAMILY N Y)
+with closed unary naturals. Witness carries a term and its type for
+rechecking in the same module. Its first component identifies the
+actual output at N with Y. Its second applies the checked theorem at
+N. A family that ignores the output cannot replace the first check.
+This direct dependent calculation can be expensive. It is not required
+to run the integer method, and is not a review of the machine code.
+Use benchmarks/relay/kernel_replay.py --contracts to compare individual
+and shared checks with the Python embedding and tests/relay on PYTHONPATH.
+
+Choosing a route in Relay
+-------------------------
+
+See examples/relay/adaptive_recursion.metta. The relay_equation_demand
+library handles the same two-clause fragment. Give it a module, a fixed
+second argument and a setup price in logical calls. Thread the returned
+state into the next request:
+
+    !(bind! &session (demand:start &m 3 6))
+    !(demand:ask &session 2)
+
+The answer (Served 7 Source 7 next) says that the value is 7, ordinary
+execution was chosen and the charge was 7. The next state remembers the
+savings forgone so far. Reusing the original session instead of next
+starts again. A request can choose Prepare, then Scan on a later call.
+Even after preparation a small input can take the Source route. A
+changed working Space can produce (Unserved Changed); start anew for
+a different source module. Session records are ordinary data, not
+receipts or transferable authorization.
+
+Count one per strict equation entry, versus n+2 for the scan. With r
+recursive calls written in the step, the tree size is C(0)=1 and
+C(n+1)=1+r*C(n). The decision stops counting at setup+n+3. This is
+an explicit cost model, not CPU time. In particular it excludes
+constructing unary numerals, validation, the decision itself and
+overflow fallback. Use small unary inputs for direct execution.
+Neither replay, an effectful body nor a third algorithm is priced here.
+
+Proof search
+------------
+
+superposition.metta discovers decreasing uses of equations under argument
+positions, including schematic equations instantiated at ground targets.
+proof_policy.metta changes policy on an existing frontier. A replay uses
+the current parents and numeric paths, not the discovery continuations.
+A successful replay certifies a unit contradiction; an empty search
+is not a decision procedure for general clauses.
+
+For multiple literals use relay_cnf and relay_saturation:
+
+    !(import! &self relay_cnf)
+    !(bind! &r (tptp:open-reader strict))
+    !(cnf:prove &r gc:balanced 12 decreasing
+      "cnf(one,axiom,p(X)). cnf(two,negated_conjecture,~p(a)).")
+
+cnf:problem accepts a fragment of CNF with uninterpreted names, variables
+and equality. This is not a general TPTP importer. Each Contextual row
+binds one clause. gc:seed and gc:advance preserve the active set, pending
+jobs, derivations and discard log; change the selection function on the
+next advance. gc:balanced reserves every fourth selection for the oldest
+job. gc:report distinguishes Refuted, Paused and Drained. Drained is not
+a model. In decreasing mode a source rewrite is excluded if its right
+side is greater than or equal to its left side after unification.
+Incomparable instances are admissible. Neither selection frequency
+nor this orientation check establishes refutational completeness.
+
+check:refutation in relay_clause_check replays resolution, factoring,
+equality resolution, equality factoring and superposition, checking each
+reported child. Parent and literal offsets start at zero. A second
+unary offset is in the remainder. Argument paths start at one. Use
+given_clause.metta for a policy change and a stale-proof refusal.
+
+relay_model enumerates finite interpretations and checks their tables.
+In relay_finite a function-free theory needs sizes 1 through the number
+of constants, with a minimum of 1. fm:advance accepts a table budget.
+fm:verify checks either a model or one counterexample per table, with
+no gaps or repeated ranks. See countermodel.metta and finite_decision.metta.
+
+portfolio.metta holds both searches in one Relay value. duel:advance
+can change controller without losing pending work; duel:review requires
+the caller's current inputs. To give advice but protect the table
+worker, use (duel:protect B ADVISER). With P proof selections and M
+table visits so far, a proof selection is allowed only if P < B*(M+1).
+For a finite table space of size N, duel:remaining returns the worst
+additional service budget given arbitrary productive guidance:
+0 if M >= N and (N-M) + max(0, B*N-P) otherwise. This accounts for
+turns, not time or memory. An invalid or diverging adviser is not a
+successful turn. A paused or forged cursor never certifies a verdict.
+
+    make test-relay-clauses
+    python3 -B tests/relay/compare_provers.py --e E --vampire VAMPIRE \
+        --fuel 12 --model-size 2 --cover-budget 80 --lean-project PROJECT
+
+The first command needs no external prover. In the second, PROJECT is a
+built Mettapedia Lean project with the Relay ClauseExclusion module.
+The independent Lean reader reconstructs the logical derivation from
+addresses alone, not the optimizer's ordering or the claimed children.
+The comparison driver checks the parsed input against a separate reader
+for its simple unquoted fragment. This is cross-checking, not a proof of
+the C reader or evaluator.
+
+The Python package's cetta.metamath.Metamath installs an optional host
+verifier over granted document bytes. Includes are disabled. The host
+chooses the mm-lean4 binary. Its identity and input digest appear in the
+receipt. Incomplete, unavailable and rejected are different observations.
+To exercise the full pinned database with an existing build:
+
+    PYTHONPATH=python python3 -B tests/relay/check_set_mm.py \
+        --verifier VERIFIER --database DATABASE
+
+The library relay_coherence checks a finite family of complex linear
+operations given sparse paths over named orthogonal outputs and records.
+Use (qc:check D COLUMNS) with integer real and imaginary numerators and
+a shared positive integer denominator D. qc:basis computes one column's
+mass; even if all these masses are at most one, the full operator can
+still fail the test. See coherence.metta for cancellation, reinforcement
+and a failure involving relative phase. No amplitudes are rescaled.
+
+Exact numbers, uncertainty and history
+----------------------------------------
+
+Integer division by / stays exact in Relay. Use a floating operand for
+inexact division. Rational numbers and arbitrary integers can be stored
+in worlds, source documents and private modules. charts.metta asks if
+three binary pair distributions have a joint law, reconstructs the
+eight cells given the free triple mass, and checks when a screening
+inference is justified. lottery.metta draws by refining an interval with
+supplied bits. A NeedBits value can be resumed. The distribution claim
+requires uniform prefixes; an arbitrary source is not certified random.
+
+history:record in relay_history takes a handler and typed client.
+history:replay takes the program and journal, not the handler. This
+checks one path with its recorded responses against the program, not
+that the responses really came from the service. See journal.metta.
+
+For action history, create a world with world:recorded instead of
+world:new. Only the owner can request world:history. Each Event names
+its local number, earlier parents and description. history:past returns
+the causal ancestors including the event itself. This is a conservative
+version graph; it need not be the smallest set of dependencies. A fork
+retains a snapshot but starts a fresh graph. causes.metta and
+reentry.metta show refusal, authorization changes and repeated states.
+
+Methods and their validity
+--------------------------
+
+    !(bind! &shift (method:prepare (fn x (+ 7 x))))
+    !(method:plan &shift)
+    !(App &shift 4)
+    !(method:stats &shift)
+
+method:prepare retains the scoped function. For a closed unary method
+over machine integers, including scalar captures, arithmetic, comparisons
+in tail conditionals and unique variable-headed definitions, the compiler
+attempts native register lowering through t-ISA. General execution handles
+other functions. An unsupported input or a word guard failure retries
+the original pure region with the actual arguments. Competing work,
+limited steps and speculative collection can require ordinary execution.
+
+method:source and method:plan inspect the closure and its integer code.
+method:check compares a supplied plan with fresh lowering of the source;
+it never executes submitted register instructions or validates x86 bytes.
+method:valid tests the current register plan including registry shadowing.
+An identical regenerated plan permits reuse after an edit, even with
+different bound names. An obsolete plan remains available for inspection.
+The counters in Executions are native answers, general calls, saved
+revalidations and last route. They are operational diagnostics, not
+mathematical observations. Read-only and speculative calls bypass them.
+
+Ordinary equations can enter the same backend without a method handle:
+
+    (= (reading $x) (+ $x 3))
+    (= (total $n $acc)
+       (if (<= $n 0) $acc (total (- $n 1) (+ (reading $n) $acc))))
+    !(total 20000 0)
+
+The answer is 200070000. In the automatic tier, 32 eligible entries to
+a head trigger an attempt. A program retains one such image, not its
+inputs or answers. An entry takes 1 to 16 ready machine integers, with
+a different variable in each position. Every reachable call must have
+a unique definition, without a declaration, custom demand or binder.
+Each use checks the current theory and the registry, including primitive
+names. Replacing an equation can remove the opportunity entirely.
+A failed word guard restarts that call in the ordinary evaluator and
+suppresses further attempts in that evaluation of the same theory.
+
+This optimization is for unrestricted value queries only. In particular
+a paused search, a limited episode or competing branches cannot rely
+on an unchanged number of steps. Work interfaces retain ordinary steps.
+CETTA_PREPARED_PURE_NATIVE=0 disables automatic compilation; eager
+attempts it immediately. Neither setting changes the explicit request
+method:prepare. CETTA_PREPARED_PURE_DEBUG=1 reports automatic routes
+on standard error. These environment controls also affect other dialects.
+
+See method.metta and procedure.metta. benchmarks/relay/methods.py
+compares ordinary, automatic, eager and explicit Relay with native HE
+and PeTTa. It checks routes separately, then charges setup and fallback
+without trace printing. It needs Linux perf, GNU time and the x86-64
+native emitter.
+
+A policy and its evidence
+-------------------------
+
+    ./cetta --lang relay examples/relay/gate_chain.metta
+    ./cetta --lang relay examples/relay/live_policy.metta
+    python3 -B tests/relay/check_gate_chain.py ./cetta
+
+The relay_gates library uses a list of total functions from a context
+to a Vote. Ref decide is the executable decision. An Objection names
+a position in that chain, at that context, together with the reason
+the gate vetoed. Ref veto-holds proves a veto from such a witness.
+Ref locate goes in the opposite direction: given proof of a veto it
+computes an objection. Ref explain returns a Review indexed by the
+actual decision, using the first objection when several apply.
+
+policy:review returns Allowed or (Blocked position), counting from
+one. policy:replay rechecks a supplied reason against the requested
+context and chain. It is not enough for two different chains to agree
+on the decision. Repeated occurrences of a gate remain distinct.
+A mathematical decision is not a capability. A live action must still
+revalidate its actual dependencies, permissions and resource claims.
+
+In live_policy, policy:grant checks a Clearance for the request. The
+Relay definition approve pairs a positive decision with a proof that
+any objection at this input and policy would yield a contradiction.
+The owner's delegate equation puts that same request in the action.
+policy:require also builds the description separately, for example
+for use with a (For ADDRESS PURPOSE) envelope. Changing the policy
+after selection leaves the waiting request in place. Restoring the
+definition lets a fresh review succeed, not an old permit or ticket.
+
+    python3 -B benchmarks/relay/delegation.py ./cetta
+
+This benchmark circulates a token under unchanged declarations. It
+charges for fresh grants, a caller rechecking each time with a plain
+grant, or retaining a checked grant. Only the last ties continued use
+of the same delegated right to the issuing declaration revision. It
+requires Linux perf and GNU time.
+
+The comparison uses identical untyped equations for the six-input
+decision in PeTTa, HE-DTT and Relay. It separately exercises HE-DTT's
+dependent argument checks and the checked Relay program. The object
+proofs concern total, pure gates. They make no termination or fairness
+claim for a search that might be used to discover inputs to the gates.
+
+Learning and consent
+--------------------
+
+learner.metta fits a finite observation sequence by an exact affine
+recurrence, checks the prefix by iterating the result, then emits a new
+recursive program with fresh local parameters. skill:admit installs it
+in an isolated read-only module. skill:prepare builds a working copy
+from the evidence for method execution. A prediction outside the prefix
+is a conjecture. skill:revise returns a counterexample rather than
+overwriting the old record. The proposal and generated code are data,
+not proofs of their correctness on an unseen stream.
+
+benchmarks/relay/learn.py takes --o2 DIRECTORY and --split-file FILE,
+the O2 corpus and its immutable v1 behavioral split. The scorer checks
+the split digest and membership, sends only terms 0 to 15 to Relay,
+and checks the generated module through index 19. See --help.
+
+consent.metta uses a policy in relay_care. An organizer declares
+participants, continuity identifiers, values, acceptable options and
+unresolved problems. Each participant keeps the private key from
+(mail:new) and gives the organizer only the address. The trusted setup
+uses care:start with the changes and one distinct address per person.
+It returns a session after world:seal has reduced the world owner to
+inspection. No alias can now mint, fork or revoke. A participant passes
+the private key, invitation, decision and reviewed changes to care:reply.
+Switching decision labels or reusing a different plan does not open the
+envelope. A withdrawal invalidates outstanding work. Mailboxes are local
+capabilities, not network identities. Do not share a registry holding
+private keys with untrusted code. A deployment must authenticate the
+roster and protect the setup code; the example runs all roles in one
+process. No check establishes roster completeness or global wellbeing.
+
+Scoped patterns and similarity
+------------------------------
+
+abstraction.metta generalizes two programs. A disagreement under a
+binder depends only on the local parameters used by its two sides.
+scope:view and scope:make consult the current signature; a constructor
+cannot move a child to an incompatible context. A disagreement used
+twice in one role differs from one used as syntax and also as a call.
+distill.metta compares full canonical encodings, including parameter
+lists and the reconstruction program's data, after reading the bytes
+back and reconstructing every example. This is a byte comparison, not
+a bound on compressibility or execution cost.
+
+recall.metta and perception.metta use relay_recall. Scores order
+candidates, with the input occurrence breaking ties. A hit does not
+license a proof. Incompatible dimensions or incomplete evidence do not
+count as negative observations.
+
+Proof services and guest languages
+----------------------------------
+
+    ./cetta --lang relay examples/relay/proof_services.metta
+    ./cetta --lang relay --relay-input bits tests/mm0/fixtures/hol.mmb \
+        --relay-input spec tests/mm0/fixtures/hol.mm0 \
+        -e '!(import! &self mm0kernel) !(document:info &bits) !(mm0:check-mmb &bits &spec)'
+
+The host grants snapshots of named files at session creation. Passing
+a filename, checksum or printed handle instead does not work. The
+MM0, HOL, Lean and Megalodon calls dispatch to the installed proof
+services. Inspect the returned judgment, including what was assumed;
+a refusal, conditional result or unsupported input is not a theorem.
+tests/relay/proof_corpus.py compares paired engines with the corpus
+oracles. Supply the actual inputs listed in --help.
+
+tests/relay/check_receipt_origins.py runs receipt_origins.metta with
+each pair of MM0 engines. It loads the shipped Lean base into distinct
+theories after refusals. The statements of strLitRefl agree, but a
+declaration belongs to its own theory. To check a change of base, pass
+--compare DIRECTORY containing the other Lean.mm0 and Lean.mmb. This
+comparison expects incompatible bases with the same strLitRefl axiom.
+It does not replace regenerating the library from its declared sources.
+
+relay_language_reader builds a parser from module source. relay_dedukti
+uses it with the guest checker. To compare parsed modules, their typing
+and failed edits with stock dk, run:
+
+    python3 -B tests/tcalc/test_dedukti_source.py --language relay
+
+Use --upstream-examples DIRECTORY for the additional stock programs.
+The caller supplies the source texts. Dependencies of guest documents
+are resolved by the guest's declared import policy.
+
+Replay against a Lean export
+----------------------------
+
+    ./cetta --lang relay --relay-input export theorem.ndjson \
+        --relay-input proof theorem.mmb examples/relay/receipt_replay.metta
+
+With lib_lean imported, use (lean:check-receipt &export &proof standard).
+The two-argument form selects standard. The export is a complete
+lean4export document, not a suffix for an existing theory. The checker
+reconstructs the public obligations and their earlier dependencies
+from the export using the embedded Lean-to-MM0 library. It does not
+accept a sender's choice of .mm0 file for this purpose. No declaration
+from this temporary check is installed in the caller's theory.
+
+Replayed includes the selected profile, the SHA-256 digests of the
+embedded specification and compiled base (in that order), and the
+ordinary Lean observation with root, assumptions and actual engine.
+Read the assumptions. A successful open-policy replay can rely on
+user axioms. An unsupported profile is Declined, not Refused. A
+failed attempt, a missing document and lack of resources do not
+establish that a theorem is false.
+
+Import relay_lean_evidence to keep document identities as well:
+
+    !(lean:replay &export &proof standard)
+    !(lean:replay-for &export &proof standard "second")
+
+A final theorem can be renamed without changing the proof bytes.
+The first call still returns Evidence; the second reports DifferentRoot
+if a successful replay names a different final declaration. A cited
+constant is different: changing its name can change the obligations.
+The service replays submitted proofs, not digests. Cross-version
+replay requires the appropriate proof library. A receipt does not
+certify a particular source spelling, nor grant permission to act.
+
+    python3 -B tests/relay/check_lean_mm0.py
+
+The test generates original, relabelled, renamed-dependency and
+inline-proof examples. It checks the three engine pairs and also
+exercises the shared check-receipt operation on HE, HE-DTT and PeTTa.
+Those dialects use their existing file convention. Relay uses document
+grants in both positions.
+
+Local equality and local proof rules
+------------------------------------
+
+    ./cetta --lang relay examples/relay/identity_scope.metta
+    ./cetta --lang relay examples/relay/checked_language.metta
+
+relay_hedberg derives uniqueness of identity proofs from a decision
+procedure. relay_nat builds one by induction: compare two constructors,
+lifting a positive witness through succ or pulling a refutation back
+through pred. Excluded contains a function to Void. A residual check is
+not such a function. local-k requires the witness for this particular
+carrier; neither UIP nor equality reflection is a conversion rule.
+
+relay_inference translates an authored Theory into the same
+GPresentationV1 form that the native inference checker consumes.
+il:admit creates a local, immutable presentation. Rule arguments carry
+their binder depths. The interpreter discovers a candidate with ctx,
+then the independent side condition recomputes the substitution. See
+relay_lambda for a language whose only step is root beta contraction.
+Its Path is nonempty. The policy may stop at a valid prefix, and running
+out of steps does not imply a normal form.
+
+inference:admit reads a literal presentation; inference:source returns
+the admitted input. inference:check and inference:prove take the local
+presentation handle, claim and article, and optionally a node budget.
+Claims and articles are syntax; for computed articles bind them to
+lexical variables first. Trees and both proof DAG versions are supported.
+check returns a status, prove returns a session-owned derivation on
+success. inference:work and inference:article inspect a derivation.
+inference:conclusion requires both the original presentation and the
+derivation. A different installation can replay the article instead.
+None of these operations registers a trusted system or grants permission
+to publish a result. A premise-free rule represents a local assumption.
+
+For a separate comparison with checked mathematics, feed the output of
+Mettapedia's scripts/relay_beta_articles.lean to tests/relay/check_lean_beta.py.
+This compares presentations, discovered proofs, goals and refusals. It
+does not establish the correctness of the C checker on all inputs.
+
+typing_service.metta builds a second guest. It takes checked base
+typings and derives applications. A result type can contain the
+actual argument more than once. The substitution is checked against
+the written term, not its eventual value. The local proof service
+has no rule for arbitrary conversion, so a mathematically correct
+normalization can require a different proof. The paired checks
+report this difference. To exercise the independent annotated model,
+feed the output of scripts/relay_typing_articles.lean from Mettapedia
+to tests/relay/check_lean_typing.py. Both scripts accept --binary.

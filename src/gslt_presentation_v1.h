@@ -55,7 +55,8 @@ enum {
     GSLT_PRES_LEAF_STRING = 6,   /* "...": BNFC string escapes */
     GSLT_PRES_LEAF_RAW = 7,      /* r#"..."#: the text between the fences */
     GSLT_PRES_LEAF_WORD = 8,     /* an S-expression word: variable, number or symbol */
-    GSLT_PRES_LEAF_TEXT = 9      /* the token's text exactly, as a string */
+    GSLT_PRES_LEAF_TEXT = 9,     /* the token's text exactly, as a string */
+    GSLT_PRES_LEAF_VARIABLE_NAME = 10 /* a name as a variable, with a grammar keyword */
 };
 
 /* Template code, prefix order. */
@@ -322,7 +323,8 @@ const GSLTPresentationTablesV1 *gslt_presentation_v1_at(size_t i);
  * word means in every presentation what it means in the standard one. */
 typedef enum {
     GSLT_PRES_GROUNDING_HOST = 0, /* CeTTa's host projection (HE, Prime) */
-    GSLT_PRES_GROUNDING_PETTA = 1 /* the PeTTa reader's grounding */
+    GSLT_PRES_GROUNDING_PETTA = 1, /* the PeTTa reader's grounding */
+    GSLT_PRES_GROUNDING_RELAY = 2 /* named $_ and literal namespace separators */
 } GSLTPresentationGroundingKindV1;
 
 /* Read a whole document into top-level AtomIds in the order the standard
@@ -399,10 +401,14 @@ int gslt_presentation_v1_check_looks(const GSLTPresentationTablesV1 *tables,
 void gslt_presentation_v1_put_metta_comment(const char *text, void *file);
 
 /* A canonical, kind-tagged view of atoms, one statement per line, for
- * comparing readers: (var "n") (sym "s") (str "...") (gnd "text"), and
+ * comparing readers: (var "n" ordinal) (sym "s") (str "...") (gnd "text"), and
  * (run e) for !e.  Returns malloc'd text. */
 char *gslt_presentation_v1_canonical_ids(TermUniverse *universe,
                                          const AtomId *ids, size_t n);
+/* Decode the whole document before returning any statements for execution. */
+int gslt_presentation_v1_read_canonical(GSLTPresentationGroundingKindV1 grounding,
+    const char *text, size_t len, TermUniverse *universe, AtomId **out,
+    char *error_buf, size_t error_buf_size);
 #endif /* GSLT_PRESENTATION_TABLES_ONLY */
 
 #endif

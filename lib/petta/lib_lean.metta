@@ -20,6 +20,9 @@
 (= (lean:check-file $path) (__cetta_lib_lean_check-file $path standard))
 (= (lean:check-file $path $backend) (__cetta_lib_lean_check-file $path $backend))
 
+(= (lean:check-receipt $export $proof) (__cetta_lib_lean_check-receipt $export $proof standard))
+(= (lean:check-receipt $export $proof $profile) (__cetta_lib_lean_check-receipt $export $proof $profile))
+
 (= (lean:load-file $th $path) (__cetta_lib_lean_load-file $th $path))
 
 (= (lean:add $th $path) (__cetta_lib_lean_add $th $path inherit))

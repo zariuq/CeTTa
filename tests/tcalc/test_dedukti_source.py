@@ -116,7 +116,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cetta", type=Path, default=ROOT / "cetta")
     parser.add_argument("--stock-dk", default="dk")
-    parser.add_argument("--language", action="append", choices=["he", "petta", "prime"])
+    parser.add_argument("--language", action="append", choices=["he", "petta", "prime", "relay"])
     parser.add_argument("--upstream-examples", type=Path, help="stock Dedukti examples directory")
     args = parser.parse_args()
     cases = dict(CASES)
@@ -138,7 +138,19 @@ def main():
         driver.write_text(PRELUDE + "!(let* (($p (dk:source-parser)) ($answers (observations " +
                           " ".join(checks) + ")) ($_ (langdef:close-parser $p))) $answers)\n", encoding="utf-8")
         for dialect in args.language or ["he", "petta", "prime"]:
-            proc = run([args.cetta.resolve(), "--quiet", "--lang", dialect, driver], ROOT, env)
+            program = driver
+            if dialect == "relay":
+                # The driver supplies only the named documents. No filesystem
+                # import is made available to the guest or the learner.
+                supplied = "".join(
+                    f"(= (dk:load-file $parser {json.dumps(str(tmp / (name + '.dk')))}) "
+                    f"(dk:load-text $parser {json.dumps(name)} {json.dumps(src + chr(10), ensure_ascii=False)}))\n"
+                    for name, (src, _) in cases.items())
+                program = tmp / "relay.metta"
+                program.write_text(driver.read_text().replace(
+                    "!(import! &self (library dk_source))",
+                    "!(import! &self relay_dedukti)\n" + supplied), encoding="utf-8")
+            proc = run([args.cetta.resolve(), "--quiet", "--lang", dialect, program], ROOT, env)
             answer = proc.stdout.strip().splitlines()[-1].strip("[]").replace("True", "true").replace("False", "false")
             if answer != "(observations " + " ".join(expected) + ")":
                 raise AssertionError(f"{dialect}: {answer}\n{proc.stderr[-800:]}")

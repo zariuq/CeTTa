@@ -48,13 +48,14 @@ def examples(project):
 
 def check(binary, project, work):
     for kernel, point, count, source, expected in examples(project):
-        for dialect in ('he', 'petta'):
+        for dialect in ('he', 'petta', 'relay'):
+            grants, text = grant_relay_inputs(source, project) if dialect == 'relay' else ([], source)
             for primary, other in PAIRS:
                 report = work / f'{kernel}-{dialect}-{primary}'
                 env = dict(os.environ, PATH='', CETTA_CHECK_REPORT=str(report))
                 env.pop('CETTA_CHECK', None)
                 setting = f'kernel.{kernel}=checked:{primary}+{other}'
-                p = subprocess.run([binary, '--lang', dialect, '--quiet', '--check', setting, '-e', source],
+                p = subprocess.run([binary, '--lang', dialect, '--quiet', '--check', setting, *grants, '-e', text],
                                    cwd=ROOT, env=env, text=True, capture_output=True, timeout=60)
                 if p.returncode or p.stderr:
                     raise AssertionError((setting, dialect, p.returncode, p.stderr))
@@ -70,7 +71,20 @@ def check(binary, project, work):
                         f'(check kernel.{kernel} {point} agree {count})' not in log or
                         re.search(r'(?:disagree|not-covered \S+) [1-9]', log)):
                     raise AssertionError((setting, dialect, log))
-        print(f'PASS {kernel} via HE and PeTTa, all named pairs')
+        print(f'PASS {kernel} via HE, PeTTa and Relay, all named pairs')
+
+
+def grant_relay_inputs(source, project):
+    grants = []
+    for key, path in (("article", str(project / "metta/mm0/lean/arena/013_thmProof.ndjson")),
+                      ("bits", "tests/mm0/fixtures/hol.mmb"),
+                      ("spec", "tests/mm0/fixtures/hol.mm0"),
+                      ("other", "tests/mm0/fixtures/peano.mm0"),
+                      ("identity", "tests/megalodon/verdict/checked-identity.mg")):
+        if json.dumps(path) in source:
+            grants += ["--relay-input", key, path]
+            source = source.replace(json.dumps(path), "&" + key)
+    return grants, source
 
 
 if __name__ == '__main__':

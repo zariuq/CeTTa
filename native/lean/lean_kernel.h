@@ -126,6 +126,7 @@ typedef struct {
     uintptr_t stack_anchor;
     size_t stack_budget;
     FILE *trace;
+    FILE *receipt_log;
 } LeanKernel;
 
 /* A session owns its admitted prefix. Names, expression indices and

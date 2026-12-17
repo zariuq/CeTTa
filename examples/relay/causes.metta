@@ -1,0 +1,16 @@
+; A selection is not a commitment. This archive can be given to a
+; witness without also giving the witness a right to act.
+!(bind! &hall (world:recorded (quote ((Waiting visitor)))))
+!(bind! &blue (world:grant &hall (quote (Rule (take (Waiting $who)) (Saw $who blue)))))
+!(bind! &green (world:grant &hall (quote (Rule (take (Waiting $who)) (Saw $who green)))))
+!(bind! &x (propose &blue))
+!(bind! &y (propose &green))
+!(world:history &hall)
+!(world:revoke &hall &blue)
+!(commit &blue &x)
+!(commit &green &y)
+!(commit &green &y)
+!(propose &green)
+!(world:history &hall)
+!(world:facts &hall)
+!(let $sim (world:fork &hall) (world:history $sim))

@@ -679,6 +679,7 @@ int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts, Cett
     LeanHistory h;
     LeanKernel *k = h.kernels;
     if (lean_history_open(&h, opts, engines)) {
+        k->receipt_log = stderr;
         FILE *input = !strcmp(path, "-") ? stdin : fopen(path, "rb");
         if (!input) lean_fail(k, LEAN_FAULT, "cannot open export");
         else {

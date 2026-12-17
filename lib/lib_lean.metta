@@ -55,6 +55,17 @@
 (= (lean:check-file $path $backend)
    (function (chain (eval (__cetta_lib_lean_check-file $path $backend)) $result (return $result))))
 
+; Replay an MMB proof against the claims reconstructed from a full
+; export. No separately supplied MM0 specification selects those claims.
+(: lean:check-receipt (-> %Undefined% %Undefined% Atom))
+(: __cetta_lib_lean_check-receipt (-> Atom Atom Atom Atom))
+(= (lean:check-receipt $export $proof)
+   (function (chain (eval (__cetta_lib_lean_check-receipt $export $proof standard)) $result (return $result))))
+
+(: lean:check-receipt (-> %Undefined% %Undefined% %Undefined% Atom))
+(= (lean:check-receipt $export $proof $profile)
+   (function (chain (eval (__cetta_lib_lean_check-receipt $export $proof $profile)) $result (return $result))))
+
 (: lean:load-file (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_lean_load-file (-> Atom Atom Atom))
 (= (lean:load-file $th $path)
