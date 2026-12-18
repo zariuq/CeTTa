@@ -120,7 +120,9 @@ int main(int argc, char **argv) {
         assert(cetta_http_worker_free(w)==0); cetta_telegram_credential_free(c);
         puts("TLS verification failure remains enabled and returns no request source"); return 0;
     }
-    for (unsigned i=1;i<=6;++i) {
+    /* The peer goes silent while it holds poll 7: that poll is lost to its
+     * timeout, and poll 8 must not go out on the same connection. */
+    for (unsigned i=1;i<=8;++i) {
         char body[64]; int n=snprintf(body,sizeof(body),"{\"request\":%u}",i);
         CettaHttpWorkerStatus status=(i<4 || i==6)
             ? cetta_telegram_submit_effect(c,w,i,"sendMessage","application/json",body,(size_t)n,2000,4096)
@@ -128,6 +130,7 @@ int main(int argc, char **argv) {
         assert(status==HTTP_WORKER_OK);
         CettaHttpResult r=take(w);
         if (i==2) assert(r.started && r.transport_code!=0);
+        else if (i==7) assert(r.started && r.transport_code==28 && r.status==0);
         else if (i==6) assert(r.status==307 && !r.transport_code);
         else if (i==3) {
             assert(r.status==200 && !r.transport_code);
@@ -139,6 +142,6 @@ int main(int argc, char **argv) {
         cetta_http_result_free(&r);
     }
     assert(cetta_http_worker_free(w)==0); cetta_telegram_credential_free(c);
-    puts("credential-backed requests: no ambient proxy, drop-after-read uncertainty, safe poll reuse and reflection screening and redirect refusal passed");
+    puts("credential-backed requests: no ambient proxy, drop-after-read uncertainty, safe poll reuse, recovery from a silent connection, reflection screening and redirect refusal passed");
     return 0;
 }

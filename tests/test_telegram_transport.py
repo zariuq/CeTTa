@@ -27,6 +27,14 @@ TOKEN = "123456789:TEST_ONLY_abcdefghijklmnopqrstuvwxyz0123456789"
 BIN = str(pathlib.Path(sys.argv[1]).resolve())
 
 
+SILENT = object()
+
+
+def listen_in_silence(sock):
+    while sock.recv(65536):
+        pass
+
+
 class Peer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -34,7 +42,7 @@ class Peer(socketserver.ThreadingTCPServer):
     def __init__(self, protocol, tls):
         self.protocol, self.tls = protocol, tls
         self.lock = threading.Lock()
-        self.calls, self.errors, self.negotiated = [], [], []
+        self.calls, self.errors, self.negotiated = [], [], {}
         self.next_connection = 0
         super().__init__(("127.0.0.1", 0), Handler)
 
@@ -43,10 +51,12 @@ class Peer(socketserver.ThreadingTCPServer):
         with self.lock:
             item = json.loads(body)["request"]
             self.calls.append((item, connection, method, path))
-        expected = "getUpdates" if item in (4, 5) else "sendMessage"
+        expected = "getUpdates" if item in (4, 5, 7, 8) else "sendMessage"
         assert method == "POST" and path == f"/bot{TOKEN}/{expected}"
         if item == 2:
             return None  # The effect happened; no response survives.
+        if item == 7:
+            return SILENT  # The connection stays open and never answers again.
         if item == 3:
             return 200, [], json.dumps({"ok": False, "description": TOKEN.split(":", 1)[1]}).encode()
         if item == 6:
@@ -67,6 +77,10 @@ class HTTP1(http.server.BaseHTTPRequestHandler):
         if result is None:
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        if result is SILENT:
+            self.close_connection = True
+            listen_in_silence(self.connection)
             return
         code, headers, response = result
         self.send_response(code)
@@ -92,9 +106,11 @@ class Handler(socketserver.BaseRequestHandler):
                     return  # Expected untrusted-CA/hostname tests.
                 selected = sock.selected_alpn_protocol()
                 with self.server.lock:
-                    self.server.negotiated.append(selected)
-                assert selected == self.server.protocol
-            if self.server.protocol != "h2":
+                    self.server.negotiated[connection] = selected
+                assert selected in self.server.offered
+            else:
+                selected = self.server.protocol
+            if selected != "h2":
                 class BoundHTTP1(HTTP1):
                     connection_id = connection
                 BoundHTTP1(sock, self.client_address, self.server)
@@ -117,6 +133,8 @@ class Handler(socketserver.BaseRequestHandler):
                         if result is None:
                             sock.shutdown(socket.SHUT_RDWR)
                             return
+                        if result is SILENT:
+                            return self.read_in_silence(h2, sock, streams, connection)
                         code, extra, response = result
                         h2.send_headers(event.stream_id,
                                         [(":status", str(code)), ("content-length", str(len(response)))] + extra,
@@ -140,15 +158,28 @@ class Handler(socketserver.BaseRequestHandler):
         finally:
             sock.close()
 
+    def read_in_silence(self, h2, sock, streams, connection):
+        # Later requests still arrive on this connection, and are counted.
+        while data := sock.recv(65536):
+            for event in h2.receive_data(data):
+                if isinstance(event, RequestReceived):
+                    streams[event.stream_id] = [dict(event.headers), bytearray()]
+                elif isinstance(event, DataReceived):
+                    streams[event.stream_id][1].extend(event.data)
+                elif isinstance(event, StreamEnded):
+                    headers, body = streams.pop(event.stream_id)
+                    self.server.receipt(connection, headers[":method"], headers[":path"], body)
+
 
 @contextlib.contextmanager
 def peer(protocol, cert=None, key=None, peer_type=Peer):
-    tls = None
+    tls, offered = None, ["h2", "http/1.1"] if protocol == "h2" else [protocol]
     if cert:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(cert, key)
-        tls.set_alpn_protocols([protocol])
+        tls.set_alpn_protocols(offered)
     server = peer_type(protocol, tls)
+    server.offered = offered
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -193,13 +224,14 @@ def main():
             with peer(protocol, cert if tls else None, key if tls else None) as (server, origin):
                 run(token_file, origin, cert if tls else "-")
                 assert not server.errors, server.errors
-                assert collections.Counter(x[0] for x in server.calls) == collections.Counter(range(1, 7)), server.calls
+                assert collections.Counter(x[0] for x in server.calls) == collections.Counter(range(1, 9)), server.calls
                 ids = {item: connection for item, connection, _, _ in server.calls}
                 assert len({ids[1], ids[2], ids[3], ids[4], ids[6]}) == 5, ids
-                assert ids[4] == ids[5], "trusted poll did not reuse its connection"
+                assert ids[4] == ids[5] == ids[7], "trusted poll did not reuse its connection"
+                assert ids[8] != ids[7], "a poll went out on the connection that had gone silent"
                 if tls:
-                    assert server.negotiated and set(server.negotiated) == {protocol}
-                print(f"{label}: complete requests 1..6 once each; dropped reply stays ambiguous; distinct effect connections, poll reuse, no redirect")
+                    assert {server.negotiated[ids[i]] for i in (1, 2, 3, 6)} == {protocol}
+                print(f"{label}: complete requests 1..8 once each; dropped reply stays ambiguous; distinct effect connections, poll reuse, recovery from a silent connection, no redirect")
         with peer("h2", cert, key) as (server, origin):
             run(token_file, origin, "-", "tls-failure")
             assert not server.calls and not server.errors

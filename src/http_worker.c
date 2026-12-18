@@ -443,6 +443,10 @@ static CURLcode configure(Job *j) {
      * Opt into pooling only when repeating the operation is explicitly safe. */
     SET(CURLOPT_FRESH_CONNECT,j->request.idempotent?0L:1L);
     SET(CURLOPT_FORBID_REUSE,j->request.idempotent?0L:1L);
+    /* A request that times out on a shared HTTP/2 connection leaves it in the
+     * pool, and one that has gone silent would carry every repetition. Over
+     * HTTP/1.1 curl closes it, and the next request opens another. */
+    if (j->request.idempotent) SET(CURLOPT_HTTP_VERSION,(long)CURL_HTTP_VERSION_1_1);
     if (j->request.proxy) SET(CURLOPT_PROXY,j->request.proxy);
     if (j->request.ca_file) SET(CURLOPT_CAINFO,j->request.ca_file);
     SET(CURLOPT_PROTOCOLS_STR,"http,https"); SET(CURLOPT_REDIR_PROTOCOLS_STR,"http,https");
