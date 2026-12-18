@@ -340,11 +340,16 @@
       ($fault $fault))))
 (= (tptp:read-file-document $reader $path)
    (tptp:read-file-document $reader mixed $path))
+; TPTP text holds no NUL byte: a source with one is refused by name here, in
+; every lane, rather than handed to the reader, which raises on it.
 (= (tptp:read-file-document $reader $policy $path)
    (case (fs:read-text $path)
      (((Error $source $message) (Error $source $message))
       ($text
-        (tptp-internal:document (TPTP:FileSource $path) $reader $policy $text)))))
+        (case (str:find $text (str:from-codepoints (0)))
+          (((TextNotFound $needle)
+             (tptp-internal:document (TPTP:FileSource $path) $reader $policy $text))
+           ($at (TPTP:SourceTextRefusedV1 (TPTP:FileSource $path) (NulByteAt $at)))))))))
 (= (tptp-internal:document $identity $reader $policy $text)
    (let $handle $reader
      (let $read (case (__cetta_lib_tptp_reader_read_compact_document_v1

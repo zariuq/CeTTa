@@ -76,7 +76,7 @@
 (= (tptp:read-text-document $reader $policy $text) (tptp-internal:document (TPTP:TextSource) $reader $policy $text))
 (= (tptp:read-file-document $path) (case (tptp:open-reader strict) (((NativeHandle $kind $id) (tptp:read-file-document (NativeHandle $kind $id) mixed $path)) ($fault $fault))))
 (= (tptp:read-file-document $reader $path) (tptp:read-file-document $reader mixed $path))
-(= (tptp:read-file-document $reader $policy $path) (case (fs:read-text $path) (((Error $source $message) (Error $source $message)) ($text (tptp-internal:document (TPTP:FileSource $path) $reader $policy $text)))))
+(= (tptp:read-file-document $reader $policy $path) (case (fs:read-text $path) (((Error $source $message) (Error $source $message)) ($text (case (str:find $text (str:from-codepoints (0))) (((TextNotFound $needle) (tptp-internal:document (TPTP:FileSource $path) $reader $policy $text)) ($at (TPTP:SourceTextRefusedV1 (TPTP:FileSource $path) (NulByteAt $at)))))))))
 (= (tptp-internal:document $identity $reader $policy $text) (let $handle $reader (let $read (case (__cetta_lib_tptp_reader_read_compact_document_v1 $handle $policy $text) (((return $value) $value) ($value $value))) (case $read (((TPTP:ReadDocument $records $spans) (let $digest (str:sha256 $text) (TPTP:SourceDocument $identity $digest $text $records $spans))) ($fault $fault))))))
 (= (tptp:source-document-identity (TPTP:SourceDocument $identity $_digest $_text $_records $_spans)) $identity)
 (= (tptp:source-document-digest (TPTP:SourceDocument $_identity $digest $_text $_records $_spans)) $digest)

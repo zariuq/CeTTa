@@ -19830,7 +19830,9 @@ NORMAL_TEST_TARGETS := \
 	check-presentation-readers \
 	test-presentations \
 	test-rulec-memo \
-	test-checked-registry
+	test-checked-registry \
+	test-atp-lanes \
+	test-he-not-reducible
 
 .PHONY: test test-all test-test-target-scope
 test: $(NORMAL_TEST_TARGETS)
@@ -21011,6 +21013,78 @@ test-string-layer-v1: $(BIN)
 		echo "FAIL: a file keeps a string's bytes: wrote $$written, read $$read_back"; exit 1; \
 	fi; \
 	echo "PASS: string layer, and a string holding NUL in six lanes and in a file"
+
+# The laws of tests/atp, in the HE, HE dependent-type and PeTTa lanes: of
+# lib/lib_atp, of the given-clause prover of examples/atp/given_clause.metta,
+# also on TPTP files read by lib_tptp, and of the runtime they rely on.  Each
+# law prints (pass NAME) or (fail NAME).  The names a file must pass are read
+# from the file, one per (law NAME ...); a file holds in a lane when each of
+# them passes exactly once and nothing else passes, no law fails and nothing
+# is an Error.  So a law that yields nothing or yields twice fails, and so
+# does a file that names no law or one law twice.
+# The laws of each tests/atp file, pinned as FILE:COUNT:CKSUM: COUNT laws
+# whose names, sorted one per line, have that cksum.  A law's name is read
+# from each (law NAME form of the file's text with its comments removed.  A
+# file missing from this list, and a law added, deleted or renamed, fails
+# the gate until its line is updated.
+ATP_LAWS = \
+	certificate_steps:22:3936252835 \
+	discovery:12:2266977449 \
+	fold_binders:10:120498468 \
+	given_clause:104:2741127392 \
+	given_clause_certificates:140:2788336560 \
+	given_clause_ordered:168:2266773644 \
+	given_clause_tptp:14:4139908141 \
+	given_clause_tptp_pair:51:3469178581 \
+	ordering:31:1535072987 \
+	proofs:6:23892272 \
+	search:20:1918133852 \
+	steps:39:3616477022 \
+	term_walks:23:2167992090 \
+	tptp_names:51:3134379289
+
+.PHONY: test-atp-lanes
+test-atp-lanes: $(BIN)
+	@set -u; export LC_ALL=C; status=0; \
+	for entry in $(ATP_LAWS); do \
+		[ -f "tests/atp/$${entry%%:*}.metta" ] || \
+			{ status=1; echo "FAIL: tests/atp/$${entry%%:*}.metta is pinned and missing"; }; \
+	done; \
+	for file in tests/atp/*.metta; do \
+		base=$$(basename "$$file" .metta); \
+		names=$$(sed 's/;.*$$//' "$$file" | grep -o '(law [^ ()$$]*' | sed 's/^(law //' | grep -v '^$$' | sort); \
+		laws=$$(printf '%s\n' "$$names" | grep -c . || true); \
+		sum=$$(printf '%s\n' "$$names" | cksum | cut -d' ' -f1); \
+		pinned=$$(for entry in $(ATP_LAWS); do \
+			case "$$entry" in "$$base":*) printf '%s' "$${entry#*:}";; esac; done); \
+		twice=$$(printf '%s\n' "$$names" | uniq -d | tr '\n' ' '); \
+		if [ "$$laws" -eq 0 ] || [ "$$pinned" != "$$laws:$$sum" ] || [ -n "$$twice" ]; then \
+			status=1; \
+			echo "FAIL: $$file names $$laws laws (cksum $$sum), pinned $${pinned:-nothing};" \
+				"named twice: $$twice"; \
+			continue; \
+		fi; \
+		for lane in "he" "he --profile he-dtt" "petta"; do \
+			out=$$(./$(BIN) --lang $$lane $$file 2>&1); \
+			passed=$$(printf '%s\n' "$$out" | sed -n 's/^(pass \(.*\))$$/\1/p' | sort); \
+			if [ "$$passed" = "$$names" ] && \
+			   ! printf '%s\n' "$$out" | grep -q '(fail \|Error'; then \
+				echo "PASS: $$file --lang $$lane: each of $$laws laws passed once"; \
+			else \
+				status=1; \
+				missing=$$(printf '%s\n' "$$names" | while read -r n; do \
+					[ "$$(printf '%s\n' "$$passed" | grep -cxF "$$n")" = 1 ] || printf '%s ' "$$n"; \
+				done); \
+				extra=$$(printf '%s\n' "$$passed" | grep -v '^$$' | while read -r n; do \
+					printf '%s\n' "$$names" | grep -qxF "$$n" || printf '%s ' "$$n"; \
+				done); \
+				echo "FAIL: $$file --lang $$lane: not passed exactly once: $$missing;" \
+					"passed without a law: $$extra"; \
+				printf '%s\n' "$$out" | grep -v '^(pass \|^\[()\]$$\|^true$$' | head -20; \
+			fi; \
+		done; \
+	done; \
+	exit $$status
 
 # The list value's atom contract: construction and normal form, printing,
 # equality and hashing apart from expressions, sharing, copying, matching.

@@ -9,7 +9,11 @@
 ; the certificate becomes (cnf c_N plain RESOLVENT
 ; (inference resolution [(status thm)] [LEFT RIGHT])), N the derived
 ; clause's index and the parents named as their records are; the last step
-; concludes $false.  Clauses are spelled as the mixed policy reads them: a
+; concludes $false.  A step of another kind names its rule the same way:
+; (inference factoring ...), (inference equality_resolution ...) and
+; (inference equality_factoring ...) with their one parent, (inference
+; superposition ...) with the clause rewritten from, then the clause
+; rewritten into.  Clauses are spelled as the mixed policy reads them: a
 ; disjunction of literals, (¬ A) and (≉ L R) for negative literals, the
 ; empty clause as §false, variables by their names, renamed apart within a
 ; clause when two variables of distinct scopes share a name.  An introduced
@@ -61,6 +65,8 @@
     (operator fo-proof:certificate 3)
     (operator fo-proof:steps-nil 0) (operator fo-proof:steps-cons 2)
     (operator fo-proof:step 4) (operator fo-proof:parent 3)
+    (operator fo-proof:factoring 4) (operator fo-proof:equality-resolution 3)
+    (operator fo-proof:superposition 6) (operator fo-proof:equality-factoring 6)
     (operator fo-proof:input-clause 1) (operator fo-proof:derived-clause 1)
     (operator tptp-cert-v1:files-nil 0) (operator tptp-cert-v1:files-cons 2)
     (operator tptp-cert-v1:file 2)
@@ -68,6 +74,7 @@
     (operator tptp-cert-v1:input-records 4) (operator tptp-cert-v1:input-record 7)
     (operator tptp-cert-v1:input-label 1)
     (operator tptp-cert-v1:step-records 3) (operator tptp-cert-v1:step-record 6)
+    (operator tptp-cert-v1:inference-record 6) (operator tptp-cert-v1:named-inference 2)
     (operator tptp-cert-v1:record 4)
     (operator tptp-cert-v1:name 1) (operator tptp-cert-v1:derived-name 1)
     (operator tptp-cert-v1:parent-name 2) (operator tptp-cert-v1:input-name 3)
@@ -199,6 +206,59 @@
         ?clauses ?vocabulary)
       (LCons (tptp-cert-v1:step-record ?conclusion ?left ?right ?literals ?clauses ?vocabulary)
         (tptp-cert-v1:step-records ?rest ?clauses ?vocabulary)))) (body))
+    (rule cert-step-records-factoring (head (metta-equation
+      (tptp-cert-v1:step-records
+        (fo-proof:steps-cons
+          (fo-proof:factoring ?conclusion (fo-proof:parent ?parent ?index ?substitution) ?other ?literals)
+          ?rest)
+        ?clauses ?vocabulary)
+      (LCons (tptp-cert-v1:inference-record ?conclusion "factoring"
+               (LCons (tptp-cert-v1:parent-name ?parent ?clauses) LNil) ?literals ?clauses ?vocabulary)
+        (tptp-cert-v1:step-records ?rest ?clauses ?vocabulary)))) (body))
+    (rule cert-step-records-equality-resolution (head (metta-equation
+      (tptp-cert-v1:step-records
+        (fo-proof:steps-cons
+          (fo-proof:equality-resolution ?conclusion (fo-proof:parent ?parent ?index ?substitution) ?literals)
+          ?rest)
+        ?clauses ?vocabulary)
+      (LCons (tptp-cert-v1:inference-record ?conclusion "equality_resolution"
+               (LCons (tptp-cert-v1:parent-name ?parent ?clauses) LNil) ?literals ?clauses ?vocabulary)
+        (tptp-cert-v1:step-records ?rest ?clauses ?vocabulary)))) (body))
+    (rule cert-step-records-superposition (head (metta-equation
+      (tptp-cert-v1:step-records
+        (fo-proof:steps-cons
+          (fo-proof:superposition ?conclusion
+            (fo-proof:parent ?from ?from-index ?from-substitution) ?orientation
+            (fo-proof:parent ?into ?into-index ?into-substitution) ?position ?literals)
+          ?rest)
+        ?clauses ?vocabulary)
+      (LCons (tptp-cert-v1:inference-record ?conclusion "superposition"
+               (LCons (tptp-cert-v1:parent-name ?from ?clauses)
+                 (LCons (tptp-cert-v1:parent-name ?into ?clauses) LNil))
+               ?literals ?clauses ?vocabulary)
+        (tptp-cert-v1:step-records ?rest ?clauses ?vocabulary)))) (body))
+    (rule cert-step-records-equality-factoring (head (metta-equation
+      (tptp-cert-v1:step-records
+        (fo-proof:steps-cons
+          (fo-proof:equality-factoring ?conclusion (fo-proof:parent ?parent ?index ?substitution)
+            ?orientation ?other ?other-orientation ?literals)
+          ?rest)
+        ?clauses ?vocabulary)
+      (LCons (tptp-cert-v1:inference-record ?conclusion "equality_factoring"
+               (LCons (tptp-cert-v1:parent-name ?parent ?clauses) LNil) ?literals ?clauses ?vocabulary)
+        (tptp-cert-v1:step-records ?rest ?clauses ?vocabulary)))) (body))
+    (rule cert-inference-record (head (metta-equation
+      (tptp-cert-v1:inference-record ?conclusion ?rule ?parents ?literals ?clauses ?vocabulary)
+      (tptp-cert-v1:record (tptp-cert-v1:parent-name ?conclusion ?clauses)
+        (tptp-compact:symbol "plain")
+        (tptp-cert-v1:clause-value ?literals ?vocabulary)
+        (tptp-cert-v1:named-inference ?rule ?parents)))) (body))
+    (rule cert-named-inference (head (metta-equation
+      (tptp-cert-v1:named-inference ?rule ?parents)
+      (tptp-compact:expression (LCons (tptp-compact:symbol "inference")
+        (LCons (tptp-compact:symbol ?rule)
+          (LCons (tptp-cert-v1:status)
+            (LCons (tptp-compact:list-value ?parents) LNil))))))) (body))
     (rule cert-step-record (head (metta-equation
       (tptp-cert-v1:step-record ?conclusion ?left ?right ?literals ?clauses ?vocabulary)
       (tptp-cert-v1:record (tptp-cert-v1:parent-name ?conclusion ?clauses)
@@ -474,6 +534,25 @@
     (rule cert-step-texts-cons (head (metta-equation
       (tptp-cert-v1:step-texts
         (fo-proof:steps-cons (fo-proof:step ?conclusion ?left ?right ?literals) ?rest) ?acc)
+      (tptp-cert-v1:step-texts ?rest (tptp-cert-v1:literal-texts ?literals ?acc)))) (body))
+    (rule cert-step-texts-factoring (head (metta-equation
+      (tptp-cert-v1:step-texts
+        (fo-proof:steps-cons (fo-proof:factoring ?conclusion ?parent ?other ?literals) ?rest) ?acc)
+      (tptp-cert-v1:step-texts ?rest (tptp-cert-v1:literal-texts ?literals ?acc)))) (body))
+    (rule cert-step-texts-equality-resolution (head (metta-equation
+      (tptp-cert-v1:step-texts
+        (fo-proof:steps-cons (fo-proof:equality-resolution ?conclusion ?parent ?literals) ?rest) ?acc)
+      (tptp-cert-v1:step-texts ?rest (tptp-cert-v1:literal-texts ?literals ?acc)))) (body))
+    (rule cert-step-texts-superposition (head (metta-equation
+      (tptp-cert-v1:step-texts
+        (fo-proof:steps-cons
+          (fo-proof:superposition ?conclusion ?from ?orientation ?into ?position ?literals) ?rest) ?acc)
+      (tptp-cert-v1:step-texts ?rest (tptp-cert-v1:literal-texts ?literals ?acc)))) (body))
+    (rule cert-step-texts-equality-factoring (head (metta-equation
+      (tptp-cert-v1:step-texts
+        (fo-proof:steps-cons
+          (fo-proof:equality-factoring ?conclusion ?parent ?orientation ?other ?other-orientation ?literals)
+          ?rest) ?acc)
       (tptp-cert-v1:step-texts ?rest (tptp-cert-v1:literal-texts ?literals ?acc)))) (body))
     (rule cert-literal-texts-nil (head (metta-equation
       (tptp-cert-v1:literal-texts (fo-resolution:literals-nil) ?acc) ?acc)) (body))
