@@ -20249,7 +20249,15 @@ test-test-target-scope:
 
 # Configuration probes recursively build shared generated sources and objects.
 # Serialize aggregate gates; each individual build may still use its jobserver.
+# GNU Make names the serial targets from 4.4 on.  An older one, such as the 4.3
+# of Ubuntu 24.04, takes the line for the whole run, so there it holds for the
+# test goals alone, and a build uses its jobs.
+MAKE_NAMES_SERIAL_TARGETS := $(filter notintermediate,$(.FEATURES))
+ifneq ($(MAKE_NAMES_SERIAL_TARGETS),)
 .NOTPARALLEL: test test-mettazero
+else ifneq ($(filter test%,$(MAKECMDGOALS)),)
+.NOTPARALLEL:
+endif
 
 .PHONY: test-builtin-policy-lookup
 test-builtin-policy-lookup:
@@ -50459,7 +50467,9 @@ test-json-gslt-sanitizers:
 		test-json-gslt-library-body
 
 .PHONY: test-json-gslt
+ifneq ($(MAKE_NAMES_SERIAL_TARGETS),)
 .NOTPARALLEL: test-json-gslt
+endif
 SUITE_COMPREHENSIVE_GATES += test-json-gslt-mutation
 test-json-gslt: \
 		test-json-direct-v1 \
@@ -50492,7 +50502,9 @@ NATIVE_ONLY_GRAMMAR_GATES_V1 := \
 # Serial grammar entry points share generated files. Within each one
 # the object builds can use the suite's allocation.
 .PHONY: test-grammar-native-only test-grammar-native-only-body
+ifneq ($(MAKE_NAMES_SERIAL_TARGETS),)
 .NOTPARALLEL: test-grammar-native-only-body
+endif
 test-grammar-native-only-body: $(NATIVE_ONLY_GRAMMAR_GATES_V1)
 SUITE_COMPREHENSIVE_GATES += test-grammar-native-only
 test-grammar-native-only:
