@@ -3984,15 +3984,18 @@ PRIME_LARGE_EXAMPLE_TESTS = \
 	examples/prime/iggp_multiplebuttonsandlights_ground_truth.metta \
 	examples/prime/iggp_tron_ground_truth.metta \
 	examples/prime/hopper_table1_first_order_ground_truth.metta
-# Per-test wall-clock cap for the prime conformance/completion gates.  A clean
-# prime_02_completion_resources run is a few seconds; a pathological blow-up
-# (e.g. the O(n^3) reify-judge regression) must fail LOUD instead of grinding
-# for hours and wedging the whole verification sweep.  A build that collects
-# at every safe point runs the largest completions several times slower.
+# Per-test cap for the prime conformance/completion gates, in seconds of
+# processor time.  A clean prime_02_completion_resources run is a few seconds and
+# the largest example about a minute; a pathological blow-up (e.g. the O(n^3)
+# reify-judge regression) must fail LOUD instead of grinding for hours and
+# wedging the whole verification sweep.  By the clock the largest ones failed
+# whenever the machine had other work.  A build that collects at every safe
+# point runs the largest completions several times slower.
 ifeq ($(TERM_UNIVERSE_COLLECTION_CHECKS),1)
-PRIME_COMPLETION_TIMEOUT ?= 300
+PRIME_COMPLETION_TIMEOUT ?= 600
 endif
-PRIME_COMPLETION_TIMEOUT ?= 60
+PRIME_COMPLETION_TIMEOUT ?= 120
+PRIME_LIMITED = $(CURDIR)/tests/support/limit_processor_time.sh $(PRIME_COMPLETION_TIMEOUT)
 PYTHON_TESTS = tests/test_py_ops_syntax.metta tests/test_import_foreign_python_file.metta tests/test_import_foreign_pkg_error.metta tests/test_namespace_sugar_guardrails.metta
 PATHMAP_REQUIRED_TESTS = \
 	tests/test_space_type.metta \
@@ -5982,7 +5985,7 @@ test-prime-need-identity-exhaustion: $(BIN)
 		esac; \
 		status=0; \
 		CETTA_TEST_PRIME_NEED_IDENTITY_SEED="$$value" \
-			timeout $(PRIME_COMPLETION_TIMEOUT) \
+			$(PRIME_LIMITED) \
 			$(call cetta_exec,./$$dir/cetta) --lang prime "$$source" \
 			>"$$dir/$$seed.out" 2>&1 || status=$$?; \
 		if ! diff -u "tests/prime/need_identity_exhaustion.$$seed.expected" \
@@ -6035,7 +6038,7 @@ test-prime-need-quote-preservation: $(BIN)
 	echo "PASS: Prime Need preserves syntax below quote and evaluates demanded values"
 
 test-prime-need-closure-capture: $(BIN)
-	@actual=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime \
+	@actual=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime \
 		tests/prime/need_closure_capture.metta 2>&1); \
 	status=$$?; \
 	expected=$$(cat tests/prime/need_closure_capture.expected); \
@@ -6288,7 +6291,7 @@ test-prime-causal-receipt-disabled-transparency-body: $(BIN)
 probe-prime-causal-region-guard: $(BIN)
 	@f=tests/prime/causal/region_guard.pending.metta; \
 	exp=tests/prime/causal/region_guard.pending.expected; \
-	result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
+	result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
 	if [ "$$result" = "$$(cat "$$exp")" ]; then \
 		echo "PASS: $$f (the region guard has landed; register the fixture in PRIME_CONFORMANCE_TESTS)"; \
 	else \
@@ -6429,7 +6432,7 @@ test-prime-first-answer-fair: $(BIN) tests/prime/first_answer_fair.metta \
 		tests/prime/first_answer_fair.expected
 	@set -eu -o pipefail; \
 	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1"; do \
-		env $$route timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) \
+		env $$route $(PRIME_LIMITED) $(CETTA_BIN_INVOKE) \
 			--lang prime tests/prime/first_answer_fair.metta 2>&1 \
 			| diff -u tests/prime/first_answer_fair.expected -; \
 	done; \
@@ -6443,7 +6446,7 @@ test-prime-data-atom-path-a: $(BIN) tests/prime/data_atom_path_a.metta \
 		tests/prime/data_atom_path_a.expected
 	@set -eu -o pipefail; \
 	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1"; do \
-		env $$route timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) \
+		env $$route $(PRIME_LIMITED) $(CETTA_BIN_INVOKE) \
 			--lang prime tests/prime/data_atom_path_a.metta 2>&1 \
 			| diff -u tests/prime/data_atom_path_a.expected -; \
 	done; \
@@ -6682,7 +6685,7 @@ test-prime-need-scratch-owner-mutation-body: $(BIN)
 		expected=$$(cat tests/prime/need_gc_lifetime.expected); \
 		stdout_file=$$(mktemp); stderr_file=$$(mktemp); \
 		trap 'rm -f "$$stdout_file" "$$stderr_file"' EXIT; \
-		CETTA_GC=1 CETTA_GC_BUDGET_MB=1 timeout $(PRIME_COMPLETION_TIMEOUT) \
+		CETTA_GC=1 CETTA_GC_BUDGET_MB=1 $(PRIME_LIMITED) \
 			$(CETTA_BIN_INVOKE) --emit-runtime-stats --lang prime "$$source" \
 			>"$$stdout_file" 2>"$$stderr_file"; \
 		collections=$$(sed -n \
@@ -6694,7 +6697,7 @@ test-prime-need-scratch-owner-mutation-body: $(BIN)
 			exit 1; \
 		fi; \
 		set +e; \
-		CETTA_GC=1 CETTA_GC_BUDGET_MB=1 timeout $(PRIME_COMPLETION_TIMEOUT) \
+		CETTA_GC=1 CETTA_GC_BUDGET_MB=1 $(PRIME_LIMITED) \
 			"$$binary" --emit-runtime-stats --lang prime "$$source" \
 			>"$$stdout_file" 2>"$$stderr_file"; \
 		status=$$?; set -e; \
@@ -6724,7 +6727,7 @@ test-prime-need-mutations: $(BIN) test-prime-need-algebra \
 	@set -eu; \
 	mutation_dir=runtime/prime-need-mutations; \
 	mkdir -p "$$mutation_dir"; \
-	actual=$$(timeout $(PRIME_COMPLETION_TIMEOUT) \
+	actual=$$($(PRIME_LIMITED) \
 		$(BIN) --lang prime tests/prime/need_lexical_scope.metta); \
 	if [ "$$actual" != "$$(cat tests/prime/need_lexical_scope.expected)" ]; then \
 		echo "FAIL: Prime Need lexical-scope control"; exit 1; \
@@ -6754,7 +6757,7 @@ test-prime-need-mutations: $(BIN) test-prime-need-algebra \
 		$(CC) $(filter-out src/eval.$(BUILD_OBJ_TAG).o src/eval.$(BUILD_OBJ_TAG).runtime-stats.o,$(OBJ)) \
 			"$$object" -o "$$binary" $(LDFLAGS); \
 		set +e; \
-		actual=$$(timeout $(PRIME_COMPLETION_TIMEOUT) \
+		actual=$$($(PRIME_LIMITED) \
 			"$$binary" --lang prime "$$source" 2>&1); \
 		status=$$?; set -e; \
 		if [ "$$mutation" = DYNAMIC_SCOPE ] && \
@@ -20320,7 +20323,7 @@ test-prime-level-instance-agreement: $(BIN)
 	batches=0; \
 	for seed in $(PRIME_LEVEL_INSTANCE_SEEDS); do \
 		python3 tests/support/prime_level_instances.py generate "$$seed" 24 "$$out/batch-$$seed.metta"; \
-		if ! timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$out/batch-$$seed.metta" > "$$out/batch-$$seed.out" 2>&1; then \
+		if ! $(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$out/batch-$$seed.metta" > "$$out/batch-$$seed.out" 2>&1; then \
 			echo "FAIL: the generated program of seed $$seed did not run"; \
 			exit 1; \
 		fi; \
@@ -20329,7 +20332,7 @@ test-prime-level-instance-agreement: $(BIN)
 	done; \
 	for seed in $(PRIME_LEVEL_INSTANCE_TWO_SEEDS); do \
 		python3 tests/support/prime_level_instances.py generate-two "$$seed" 10 "$$out/two-$$seed.metta"; \
-		if ! timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$out/two-$$seed.metta" > "$$out/two-$$seed.out" 2>&1; then \
+		if ! $(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$out/two-$$seed.metta" > "$$out/two-$$seed.out" 2>&1; then \
 			echo "FAIL: the generated program of seed $$seed with two level variables did not run"; \
 			exit 1; \
 		fi; \
@@ -23763,7 +23766,7 @@ test-prime-occurs-check-mutation: $(BIN)
 	if [ "$$baseline" != "$$expected" ]; then \
 		echo "FAIL: occurs-check mutation baseline is not green"; exit 1; \
 	fi; \
-	unsound=$$(timeout $(PRIME_COMPLETION_TIMEOUT) \
+	unsound=$$($(PRIME_LIMITED) \
 		"$$mutation_dir/cetta-no-occurs-check" \
 		--lang prime "$$fixture" 2>&1); \
 	if [ "$$unsound" = "$$expected" ] || \
@@ -23780,11 +23783,11 @@ test-prime-completion-mutation: $(BIN)
 	python3 scripts/mutate_prime_completion_gate.py src/prime_semantics.c "$$mutation_dir/prime_semantics.c" || exit 1; \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c "$$mutation_dir/prime_semantics.c" -o "$$mutation_dir/prime_semantics.o" || exit 1; \
 	$(CC) $(filter-out src/prime_semantics.$(BUILD_OBJ_TAG).o src/prime_semantics.$(BUILD_OBJ_TAG).runtime-stats.o,$(OBJ)) "$$mutation_dir/prime_semantics.o" -o "$$mutation_dir/cetta-forged-completion" $(LDFLAGS) || exit 1; \
-	baseline=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime tests/prime_02_completion_resources.metta 2>&1); \
+	baseline=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime tests/prime_02_completion_resources.metta 2>&1); \
 	if [ "$$baseline" != "$$(cat tests/prime_02_completion_resources.expected)" ]; then \
 		echo "FAIL: Prime completion mutation baseline is not green"; exit 1; \
 	fi; \
-	mutant=$$(timeout $(PRIME_COMPLETION_TIMEOUT) "$$mutation_dir/cetta-forged-completion" --lang prime tests/prime_02_completion_resources.metta 2>&1); \
+	mutant=$$($(PRIME_LIMITED) "$$mutation_dir/cetta-forged-completion" --lang prime tests/prime_02_completion_resources.metta 2>&1); \
 	baseline_delayed=$$(printf '%s\n' "$$baseline" | grep -F '(DelayedLow '); \
 	mutant_delayed=$$(printf '%s\n' "$$mutant" | grep -F '(DelayedLow '); \
 	if [ "$$baseline_delayed" != '[(DelayedLow (type:must (delayed-answer) Nat 520))]' ] || \
@@ -23825,11 +23828,11 @@ test-prime-variable-mutation: $(BIN)
 	$(CC) $(filter-out src/prime_semantics.$(BUILD_OBJ_TAG).o src/prime_semantics.$(BUILD_OBJ_TAG).runtime-stats.o,$(OBJ)) \
 		"$$mutation_dir/prime_semantics.o" \
 		-o "$$mutation_dir/cetta-variable-unsound" $(LDFLAGS) || exit 1; \
-	baseline=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime tests/prime_02_completion_resources.metta 2>&1); \
+	baseline=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime tests/prime_02_completion_resources.metta 2>&1); \
 	if [ "$$baseline" != "$$(cat tests/prime_02_completion_resources.expected)" ]; then \
 		echo "FAIL: Prime variable mutation baseline is not green"; exit 1; \
 	fi; \
-	mutant=$$(timeout $(PRIME_COMPLETION_TIMEOUT) "$$mutation_dir/cetta-variable-unsound" --lang prime tests/prime_02_completion_resources.metta 2>&1); \
+	mutant=$$($(PRIME_LIMITED) "$$mutation_dir/cetta-variable-unsound" --lang prime tests/prime_02_completion_resources.metta 2>&1); \
 	baseline_probes=$$(printf '%s\n' "$$baseline" | sed -n '1,3p'); \
 	mutant_probes=$$(printf '%s\n' "$$mutant" | sed -n '1,3p'); \
 	if [ "$$baseline_probes" = "$$mutant_probes" ] || \
@@ -23854,11 +23857,11 @@ test-prime-hol-checker-mutation: $(BIN)
 		"$$mutation_dir/prime_semantics.o" \
 		-o "$$mutation_dir/cetta-unchecked" $(LDFLAGS) || exit 1; \
 	fixture=tests/prime/conformance/he_declarations_hol_checked.metta; \
-	baseline=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$fixture" 2>&1); \
+	baseline=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$fixture" 2>&1); \
 	if [ "$$baseline" != "$$(cat $${fixture%.metta}.expected)" ]; then \
 		echo "FAIL: hosted-checker mutation baseline is not green"; exit 1; \
 	fi; \
-	mutant=$$(timeout $(PRIME_COMPLETION_TIMEOUT) "$$mutation_dir/cetta-unchecked" --lang prime "$$fixture" 2>&1); \
+	mutant=$$($(PRIME_LIMITED) "$$mutation_dir/cetta-unchecked" --lang prime "$$fixture" 2>&1); \
 	if [ "$$mutant" = "$$baseline" ] || \
 	   ! printf '%s\n' "$$mutant" | grep -Fqx '[(Arrows B True True (type:check (f Z) B) A)]'; then \
 		echo "FAIL: accepting HE-style judgments without the hosted checker survived"; exit 1; \
@@ -23969,11 +23972,11 @@ test-prime-applicability-capacity-mutation: $(BIN)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c "$$mutation_dir/he_type_policy.c" -o "$$mutation_dir/he_type_policy.o" || exit 1; \
 	$(CC) $(filter-out src/he_type_policy.$(BUILD_OBJ_TAG).o src/he_type_policy.$(BUILD_OBJ_TAG).runtime-stats.o,$(OBJ)) \
 		"$$mutation_dir/he_type_policy.o" -o "$$mutation_dir/cetta-silent-applicability-cap" $(LDFLAGS) || exit 1; \
-	baseline=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime tests/prime_02_completion_resources.metta 2>&1); \
+	baseline=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime tests/prime_02_completion_resources.metta 2>&1); \
 	if [ "$$baseline" != "$$(cat tests/prime_02_completion_resources.expected)" ]; then \
 		echo "FAIL: Prime applicability-capacity mutation baseline is not green"; exit 1; \
 	fi; \
-	mutant=$$(timeout $(PRIME_COMPLETION_TIMEOUT) "$$mutation_dir/cetta-silent-applicability-cap" --lang prime tests/prime_02_completion_resources.metta 2>&1); \
+	mutant=$$($(PRIME_LIMITED) "$$mutation_dir/cetta-silent-applicability-cap" --lang prime tests/prime_02_completion_resources.metta 2>&1); \
 	baseline_cap=$$(printf '%s\n' "$$baseline" | grep -F '[(DynamicApplicability ' | head -1); \
 	mutant_cap=$$(printf '%s\n' "$$mutant" | grep -F '[(DynamicApplicability ' | head -1); \
 	if [ "$$baseline_cap" != '[(DynamicApplicability True)]' ] || \
@@ -24623,7 +24626,7 @@ test-prime-native-proof-search-mutations: $(BIN)
 			*) fixture=tests/prime/scoped/native_dependent_search;; \
 		esac; \
 		status=0; \
-		timeout $(PRIME_COMPLETION_TIMEOUT) $(call cetta_exec,./$$mutation_dir/$$mutation) --lang prime "$$fixture.metta" \
+		$(PRIME_LIMITED) $(call cetta_exec,./$$mutation_dir/$$mutation) --lang prime "$$fixture.metta" \
 			>"$$mutation_dir/$$mutation.out" 2>&1 || status=$$?; \
 		if [ $$status -ne 0 ]; then \
 			echo "FAIL: $$mutation failed to execute (status $$status)"; exit 1; \
@@ -25415,7 +25418,7 @@ test-prime-identity-profiles: $(BIN)
 	for p in $(PRIME_IDENTITY_PROFILES); do \
 		exp="$${f%.metta}.$$p.expected"; \
 		[ -f "$$exp" ] || continue; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime --profile "$$p" "$$f" 2>&1); \
+		result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime --profile "$$p" "$$f" 2>&1); \
 		if [ "$$result" = "$$(cat "$$exp")" ]; then \
 			echo "PASS: $$f under $$p"; pass=$$((pass + 1)); \
 		else \
@@ -25435,7 +25438,7 @@ test-prime-context-profiles: $(BIN)
 	for p in $(PRIME_CONTEXT_PROFILES); do \
 		exp="$${f%.metta}.$$p.expected"; \
 		[ -f "$$exp" ] || continue; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime --profile "$$p" "$$f" 2>&1); \
+		result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime --profile "$$p" "$$f" 2>&1); \
 		if [ "$$result" = "$$(cat "$$exp")" ]; then \
 			echo "PASS: $$f under $$p"; pass=$$((pass + 1)); \
 		else \
@@ -25458,7 +25461,7 @@ test-prime-quote-profiles: $(BIN)
 	for p in $(PRIME_QUOTE_PROFILES); do \
 		exp="$${f%.metta}.$$p.expected"; \
 		[ -f "$$exp" ] || continue; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime --profile "$$p" "$$f" 2>&1); \
+		result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime --profile "$$p" "$$f" 2>&1); \
 		if [ "$$result" = "$$(cat "$$exp")" ]; then \
 			echo "PASS: $$f under $$p"; pass=$$((pass + 1)); \
 		else \
@@ -25499,7 +25502,7 @@ test-prime-fuel-verdicts: $(BIN)
 	@pass=0; fail=0; \
 	for f in tests/prime/fuel/*.metta; do \
 		exp="$${f%.metta}.fuel.expected"; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime --fuel 50 "$$f" 2>&1); \
+		result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime --fuel 50 "$$f" 2>&1); \
 		status=$$?; \
 		if [ $$status -eq 1 ] && [ "$$result" = "$$(cat "$$exp")" ]; then \
 			echo "PASS: $$f under --fuel 50"; pass=$$((pass + 1)); \
@@ -25541,7 +25544,7 @@ test-prime-route-agreement: $(BIN)
 			flags=""; envs=""; \
 			if [ $$route = fuel ]; then flags="--fuel 1000000"; fi; \
 			if [ $$route = reference ]; then envs="CETTA_PRIME_RELATIONAL_PLAN_REFERENCE=1"; fi; \
-			result=$$(env $$envs timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime $$flags "$$f" 2>&1); \
+			result=$$(env $$envs $(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime $$flags "$$f" 2>&1); \
 			status=$$?; \
 			result=$$(printf '%s\n' "$$result" | $(PRIME_INSTANCE_RENUMBER)); \
 			if [ $$status -eq 0 ] && [ "$$result" = "$$(cat "$$exp")" ]; then \
@@ -25573,7 +25576,7 @@ test-prime-eval-residuals: $(BIN)
 				flags=""; envs=""; \
 				if [ $$route = fuel ]; then flags="--fuel 1000000"; fi; \
 				if [ $$route = reference ]; then envs="CETTA_PRIME_RELATIONAL_PLAN_REFERENCE=1"; fi; \
-				result=$$(env $$envs timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime \
+				result=$$(env $$envs $(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime \
 					--prime-eval-residuals $$mode $$flags "$$f" 2>&1); \
 				status=$$?; \
 				if [ $$status -eq 0 ] && [ "$$result" = "$$(cat "$$exp")" ]; then \
@@ -25587,7 +25590,7 @@ test-prime-eval-residuals: $(BIN)
 		done; \
 	done; \
 	f=tests/prime/eval_residuals/residual_modes_pragma.metta; \
-	result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
+	result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
 	if [ $$? -eq 0 ] && [ "$$result" = "$$(cat "$${f%.metta}.expected")" ]; then \
 		pass=$$((pass + 1)); \
 	else \
@@ -25626,7 +25629,7 @@ test-prime-connective-routes-body: $(BIN)
 			flags=""; envs=""; \
 			if [ $$route = fuel ]; then flags="--fuel 1000000"; fi; \
 			if [ $$route = reference ]; then envs="CETTA_PRIME_RELATIONAL_PLAN_REFERENCE=1"; fi; \
-			result=$$(env $$envs timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime $$flags "$$f" 2>&1); \
+			result=$$(env $$envs $(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime $$flags "$$f" 2>&1); \
 			status=$$?; \
 			result=$$(printf '%s\n' "$$result" | $(PRIME_INSTANCE_RENUMBER)); \
 			if [ $$status -eq 0 ] && [ "$$result" = "$$(cat "$$exp")" ]; then \
@@ -25655,7 +25658,7 @@ test-prime-scope-spectrum: $(BIN)
 	for f in $(PRIME_SCOPE_SPECTRUM_TESTS); do \
 		exp="$${f%.metta}.expected"; \
 		lang=prime; case "$$(basename "$$f")" in he_*) lang=he;; esac; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang $$lang "$$f" 2>&1); \
+		result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang $$lang "$$f" 2>&1); \
 		status=$$?; \
 		result=$$(printf '%s\n' "$$result" | $(PRIME_INSTANCE_RENUMBER)); \
 		if [ $$status -eq 0 ] && [ -f "$$exp" ] && [ "$$result" = "$$(cat "$$exp")" ]; then \
@@ -25668,7 +25671,7 @@ test-prime-scope-spectrum: $(BIN)
 	done; \
 	for f in $(PRIME_SCOPE_SPECTRUM_REFUSED); do \
 		want="$$(cat "$${f%.metta}.refusal")"; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
+		result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
 		status=$$?; \
 		if [ $$status -ne 0 ] && [ $$status -ne 124 ] && [ -n "$$want" ] && \
 		   printf '%s\n' "$$result" | grep -Fq -- "$$want"; then \
@@ -25690,10 +25693,10 @@ test-prime-normal-fixtures: $(BIN) test-prime-capability-opening
 		if [ ! -f "$$exp" ]; then \
 			echo "FAIL: $$f (missing $$exp)"; fail=$$((fail + 1)); continue; \
 		fi; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
+		result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
 		status=$$?; \
 		if [ $$status -ne 0 ]; then \
-			echo "FAIL: $$f (exit $$status; timeout limit $(PRIME_COMPLETION_TIMEOUT)s)"; \
+			echo "FAIL: $$f (exit $$status; limit $(PRIME_COMPLETION_TIMEOUT)s of processor time)"; \
 			fail=$$((fail + 1)); continue; \
 		fi; \
 		if [ "$$result" = "$$(cat "$$exp")" ]; then \
@@ -51542,7 +51545,7 @@ test-prime-exploration: $(BIN)
 			fi; \
 			[ -f "$$exp" ] || continue; \
 			ran=1; \
-			result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime $$flags "$$f" 2>&1); \
+			result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime $$flags "$$f" 2>&1); \
 			status=$$?; \
 			if [ $$status -eq 0 ] && [ "$$result" = "$$(cat "$$exp")" ]; then \
 				echo "PASS: $$label"; pass=$$((pass + 1)); \
@@ -51589,7 +51592,7 @@ test-prime-demand-mutations: $(BIN)
 			BIND_RETRY_ALWAYS) source=tests/prime/routes/empty_source_once.metta ;; \
 		esac; \
 		expected="$${source%.metta}.expected"; \
-		actual=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$source" 2>&1); \
+		actual=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$source" 2>&1); \
 		if [ "$$actual" != "$$(cat "$$expected")" ]; then \
 			echo "FAIL: $$source does not pass on the unmutated binary"; exit 1; \
 		fi; \
@@ -51601,7 +51604,7 @@ test-prime-demand-mutations: $(BIN)
 		$(CC) $(filter-out src/eval.$(BUILD_OBJ_TAG).o src/eval.$(BUILD_OBJ_TAG).runtime-stats.o,$(OBJ)) \
 			"$$object" -o "$$binary" $(LDFLAGS); \
 		set +e; \
-		mutant=$$(timeout $(PRIME_COMPLETION_TIMEOUT) "$$binary" --lang prime "$$source" 2>&1); \
+		mutant=$$($(PRIME_LIMITED) "$$binary" --lang prime "$$source" 2>&1); \
 		status=$$?; set -e; \
 		if [ $$status -eq 0 ] && [ "$$mutant" = "$$(cat "$$expected")" ]; then \
 			echo "FAIL: Prime demand $$mutation mutation survived"; exit 1; \
@@ -52017,7 +52020,7 @@ test-prime-profile-megalodon-hotg: $(BIN)
 	@pass=0; fail=0; \
 	for f in $(PRIME_MEGALODON_HOTG_TESTS); do \
 		exp="$${f%.metta}.expected"; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
+		result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
 		status=$$?; \
 		if [ $$status -eq 0 ] && [ "$$result" = "$$(cat "$$exp")" ]; then \
 			echo "PASS: $$f"; pass=$$((pass + 1)); \
@@ -52907,7 +52910,7 @@ test-prime-interaction: $(BIN)
 	@pass=0; fail=0; \
 	for f in tests/prime/interaction/*.metta; do \
 		exp="$${f%.metta}.expected"; \
-		result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
+		result=$$($(PRIME_LIMITED) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
 		status=$$?; \
 		if [ $$status -eq 0 ] && [ "$$result" = "$$(cat "$$exp")" ]; then \
 			echo "PASS: $$f"; pass=$$((pass + 1)); \

@@ -1,4 +1,4 @@
-"""Run independent Prime fixtures with the Makefile's exact command and timeout."""
+"""Run independent Prime fixtures with the Makefile's exact command and limit."""
 from __future__ import annotations
 
 import argparse
@@ -8,15 +8,17 @@ from itertools import islice
 from pathlib import Path
 import subprocess
 
+LIMITED = str(Path(__file__).resolve().parents[1] / "tests/support/limit_processor_time.sh")
+
 
 def check(program, command, timeout):
     expected = Path(program).with_suffix(".expected")
     if not expected.is_file():
         return f"FAIL: {program} (missing {expected})"
-    result = subprocess.run(["timeout", timeout, *command, "--lang", "prime", program],
+    result = subprocess.run([LIMITED, timeout, *command, "--lang", "prime", program],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if result.returncode:
-        return f"FAIL: {program} (exit {result.returncode}; timeout limit {timeout}s)"
+        return f"FAIL: {program} (exit {result.returncode}; limit {timeout}s of processor time)"
     # Match the shell's command substitution. Preserve interior whitespace,
     # occurrence order, duplicate answers and diagnostics on stderr.
     actual = result.stdout.rstrip(b"\n")
