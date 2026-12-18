@@ -58427,7 +58427,11 @@ static bool petta_eval_machine_type_calls(
 /* The ordinary left fold of sequence concatenation from () is one ordered
  * flattening. Validation precedes construction; no callback is executed by
  * this realization. Child values share the same ready-value ownership
- * boundary as the ordinary union operation. */
+ * boundary as the ordinary union operation.  The accumulator and item are
+ * lexical binders, substituted into the step by every route
+ * (cetta_fold_bind_step_atom) and never bound, so the fold reads nothing of
+ * the caller's environment beyond its items: its cost does not grow with
+ * unrelated bindings. */
 static PettaMachineFoldResult petta_eval_flatten_fold(
     PettaEvalMachineContext *owner, Space *space, Arena *arena,
     Atom *items, Atom *initial, Atom *accumulator, Atom *item,
@@ -58442,8 +58446,6 @@ static PettaMachineFoldResult petta_eval_flatten_fold(
         !initial || initial->kind != ATOM_EXPR || initial->expr.len != 0u ||
         !accumulator || accumulator->kind != ATOM_VAR || !item || item->kind != ATOM_VAR ||
         var_id_eq(accumulator->var_id, item->var_id) ||
-        !cetta_observation_environment_var_is_private(environment, accumulator->var_id) ||
-        !cetta_observation_environment_var_is_private(environment, item->var_id) ||
         !step || step->kind != ATOM_EXPR || step->expr.len != 3u ||
         step->expr.elems[0]->kind != ATOM_SYMBOL ||
         !prepared_fold_concatenation_instruction(step->expr.elems[0]->sym_id) ||
@@ -58819,7 +58821,9 @@ static Atom *petta_scalar_atom(Arena *arena, const PettaScalarValue *value) {
     return value->integer ? atom_int(arena, value->i) : value->atom;
 }
 
-/* The fold, natively, where its step is of the scalar language. */
+/* The fold, natively, where its step is of the scalar language.  Its
+ * binders are lexical (see petta_eval_flatten_fold) and the step compiles
+ * to registers for them alone: any other variable declines. */
 static PettaMachineFoldResult petta_eval_scalar_fold(
     PettaEvalMachineContext *owner, Space *space, Arena *arena, Atom *items,
     Atom *initial, Atom *accumulator, Atom *item, Atom *step,
@@ -58831,11 +58835,7 @@ static PettaMachineFoldResult petta_eval_scalar_fold(
         prime_need_receipt_observer_requested() ||
         gslt_match_chain_trace_active() ||
         accumulator->kind != ATOM_VAR || item->kind != ATOM_VAR ||
-        var_id_eq(accumulator->var_id, item->var_id) ||
-        !cetta_observation_environment_var_is_private(environment,
-                                                      accumulator->var_id) ||
-        !cetta_observation_environment_var_is_private(environment,
-                                                      item->var_id))
+        var_id_eq(accumulator->var_id, item->var_id))
         return PETTA_MACHINE_FOLD_NOT_APPLICABLE;
     Atom *ready = bindings_apply_if_vars(environment, arena, items);
     Atom *start = bindings_apply_if_vars(environment, arena, initial);
