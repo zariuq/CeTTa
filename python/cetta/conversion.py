@@ -103,6 +103,31 @@ class EquationPlan(_Review):
     verdicts = ("Established", "Rejected", "Outside")
 
 
+def linked_payload(batch, lines):
+    """Factor one identical scoped document, never a partial or inferred match."""
+    if len(batch) < 2 or not all(
+        line != "null" and len(a) == 5 and a[1] == batch[0][1]
+        for a, line in zip(batch, lines)
+    ):
+        return "\n".join(lines) + "\n"
+    packet = (Symbol("LinkedPlans"), batch[0][1], *(a[2:] for a in batch))
+    return json.dumps(_wire(packet), ensure_ascii=True, separators=(",", ":")) + "\n"
+
+
+class LinkedPlan(_Review):
+    """Check all-depth numerical agreement, not a proof or a permission."""
+    default_name = "host:linked-plan"
+    verdicts = ("Established", "Rejected", "Unresolved", "Outside")
+
+    def _line(self, article):
+        if not isinstance(article, tuple) or article[:1] != (Symbol("LinkedPlan"),):
+            return "null"
+        return super()._line(article)
+
+    def _input(self, batch, lines):
+        return linked_payload(batch, lines)
+
+
 def contract_payload(batch, lines):
     """Factor exactly the shared proof, fixed input and requested family."""
     if len(batch) < 2 or not all(

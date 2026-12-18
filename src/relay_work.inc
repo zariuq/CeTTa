@@ -8,6 +8,8 @@ typedef struct {
     Atom *module;
     Registry private_names;
     bool isolated;
+    bool plain_home;
+    CettaCount home_length;
     uint64_t id, revision;
     uint64_t delivered;
     CettaIndex first;
@@ -69,7 +71,7 @@ static Atom *relay_work_new(TmMachine *parent, Atom *term, bool live, Atom *hand
     TmMachine *child = &w->machine;
     if (!machine_start(child, parent->context, module ? module->space : parent->space,
                        module ? &w->private_names : parent->registry,
-                       term, NULL, NULL, !live, module ? module->program : NULL)) {
+                       term, NULL, NULL, !live, TM_VALUES_ONLY, module ? module->program : NULL)) {
         machine_dispose(child);
         if (w->isolated) { registry_free(&w->private_names); arena_free(&w->capsule); }
         free(w);
@@ -77,6 +79,8 @@ static Atom *relay_work_new(TmMachine *parent, Atom *term, bool live, Atom *hand
     }
     child->checkpoint = space_read_token(child->home);
     child->retain_reads = !live && !module;
+    w->plain_home = child->retain_reads && append_readable(child->home);
+    if (w->plain_home) w->home_length = space_length64(child->home);
     child->root.program = space_theory_token(child->home);
     child->fifo = true;
     RelayOwner fresh = {w};
@@ -93,13 +97,75 @@ static bool relay_natural(Atom *a) {
     return a->kind == ATOM_GROUNDED && a->ground.gkind == GV_INT && a->ground.ival >= 0;
 }
 
-static bool relay_reads_current(TmMachine *m) {
-    if (!m->retain_reads) return true;
-    if (!space_read_token_matches_live_space(m->checkpoint, m->home) ||
-        !collection_current(m, &m->root)) return false;
+static bool relay_names_current(TmMachine *m) {
     for (TmNameRead *r = m->names_read; r; r = r->next)
         if ((uintptr_t)registry_lookup_id(m->registry, r->key) != r->identity) return false;
     return true;
+}
+
+static bool relay_reads_current(TmMachine *m) {
+    return !m->retain_reads || (space_read_token_matches_live_space(m->checkpoint, m->home) &&
+        collection_current(m, &m->root) && relay_names_current(m));
+}
+
+/* Check the old reads, not the next expression in the queue.
+ * Stored variables and scoped forms decline. */
+static bool relay_disjoint_suffix(TmMachine *parent, TmMachine *m, const TmRead *read) {
+    Space *space = read->owner->ground.ptr;
+    if (space_read_token_matches_live_space(read->version, space)) return true;
+    if (!read->keys || read->version.space != space ||
+        !space_read_token_prefix_intact(read->version) || !append_readable(space)) return false;
+    CETTA_SCOPED_SPACE_OBSERVE(scan, space);
+    CettaCount end = space_length64(space);
+    if (end <= read->ceiling ||
+        space_match_reads_occurrences(space, read->ceiling) != space_match_reads_occurrences(space, end))
+        return false;
+    for (CettaIndex i = read->ceiling; i < end; ++i) {
+        Atom *row = space_get_at64(space, i);
+        if (!rigid_key(m, row) || atom_has_vars(row) ||
+            relay_record_view(&m->program->binders, &parent->arena, row) != row) return false;
+        for (const TmReadKey *key = read->keys; key; key = key->next)
+            if (!cetta_eval_episode_step(&parent->episode, 1) ||
+                flat_read_refutes(m, key->pattern, row, NULL) != 1) return false;
+    }
+    return true;
+}
+
+/* Every nested read is also recorded on the root. Validate that
+ * union first. No version, ticket, or branch changes on refusal. */
+static Atom *relay_revalidate(TmMachine *parent, RelayWork *w) {
+    TmMachine *m = &w->machine;
+    Arena *a = &parent->arena;
+    if (!m->retain_reads) return atom_symbol(a, "protected");
+    if (relay_reads_current(m)) return atom_symbol(a, "current");
+    if (m->error || w->revision >= INT64_MAX || m->space != m->home ||
+        !space_theory_token_matches_live_space(m->root.program, m->home) ||
+        !relay_names_current(m)) goto invalid;
+    if (!space_read_token_matches_live_space(m->checkpoint, m->home) &&
+        (!w->plain_home || !append_readable(m->home) ||
+         !space_read_token_prefix_intact(m->checkpoint) ||
+         space_length64(m->home) <= w->home_length)) goto invalid;
+    for (TmRead *r = m->root.reads; r; r = r->next)
+        if (!read_captures_current(m, r) || !relay_disjoint_suffix(parent, m, r)) goto invalid;
+    for (TmCollector *c = m->collectors; c; c = c->next)
+        if ((c->caller || c->closing) && !space_theory_token_is_current(c->program)) goto invalid;
+
+    Atom *answer = atom_symbol(a, "revalidated");
+    if (!answer || tm_capacity_failed()) return NULL;
+    for (TmCollector *c = &m->root; c; c = c == &m->root ? m->collectors : c->next) {
+        if (c != &m->root && !c->caller && !c->closing) continue;
+        for (TmRead *r = c->reads; r; r = r->next) {
+            Space *s = r->owner->ground.ptr;
+            r->version = space_read_token(s);
+            if (r->keys) r->ceiling = space_length64(s);
+        }
+    }
+    m->checkpoint = space_read_token(m->home);
+    if (w->plain_home) w->home_length = space_length64(m->home);
+    ++w->revision;
+    return answer;
+invalid:
+    return atom_symbol(a, "invalidated");
 }
 
 static Atom *relay_work_view(Arena *arena, const RelayWork *w) {
@@ -296,6 +362,7 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
     bool isolated = n == 3 && tm_named(xs[0], "module:search");
     bool fresh = isolated || live || (n == 2 && tm_named(xs[0], "search"));
     bool view = n == 2 && tm_named(xs[0], "work:view");
+    bool revalidate = n == 2 && tm_named(xs[0], "work:revalidate");
     bool fork = n == 2 && tm_named(xs[0], "work:fork");
     bool supply = n == 4 && tm_named(xs[0], "work:input");
     bool choices = n == 2 && tm_named(xs[0], "work:choices");
@@ -306,7 +373,7 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
     bool schedule = n == 3 && tm_named(xs[0], "work:schedule");
     bool take = (n == 3 || n == 4) && tm_named(xs[0], "take");
     if (!fresh && !view && !cancel && !schedule && !take && !transfer && !choices && !select && !replace &&
-        !fork && !supply && !freeze && !restore) return true;
+        !fork && !supply && !freeze && !restore && !revalidate) return true;
     *handled = true;
     Arena *a = &parent->arena;
     Atom *answer = NULL;
@@ -337,10 +404,13 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
             w->cancelled = true;
             machine_dispose(m);
         } else if ((!w->isolated && (m->home != parent->space || m->registry != parent->registry)) ||
-                   m->checkpoint.instance_id != space_instance_id(m->home) ||
-                   !relay_reads_current(m)) {
+                   m->checkpoint.instance_id != space_instance_id(m->home)) {
             answer = atom_symbol(a, "invalidated");
-        } else if (view) answer = relay_work_view(a, w);
+        } else if (revalidate) {
+            answer = relay_revalidate(parent, w);
+            if (parent->episode.completion != CETTA_EVAL_COMPLETE) return true;
+        } else if (!relay_reads_current(m)) answer = atom_symbol(a, "invalidated");
+        else if (view) answer = relay_work_view(a, w);
         else if (transfer) answer = relay_handoff(parent, owner);
         else if (choices) answer = relay_choices(parent, w);
         else if (freeze) answer = relay_freeze(parent, w);
@@ -388,12 +458,12 @@ struct TmMachine *cetta_relay_open(CettaLibraryContext *ctx, Space *s, Registry 
     struct CettaTmettaRuntime *runtime = tm_runtime(ctx);
     if (!runtime || pthread_mutex_lock(&runtime->mutex)) return NULL;
     TmMachine *m = calloc(1, sizeof *m);
-    if (m && machine_start(m, ctx, s, r, source, NULL, NULL, false, NULL)) {
+    if (m && machine_start(m, ctx, s, r, source, NULL, NULL, false,
+                           exports ? TM_WITH_BINDINGS : TM_VALUES_ONLY, NULL)) {
         m->checkpoint = space_read_token(s);
         m->fifo = true;
         if (ready && m->pending) m->ready_call = m->pending->code;
         m->exports = exports;
-        if (exports) m->values_only = false;
     } else if (m) {
         frontier_free(m);
         m = NULL;

@@ -11975,6 +11975,11 @@ static __attribute__((noinline)) bool oem_lazy_atoms_fetch_filtered(
 
 static inline __attribute__((always_inline)) bool oem_lazy_atoms_fetch(
         CettaOpenEquationCursor *cursor, OemLazyAtoms *lazy, Atom *pattern) {
+    /* The decoded reader tries every offered occurrence, including a
+     * whole record for a kept fact. oem_try_candidate charges the try. */
+    if (__builtin_expect(cursor->stored_reference, 0))
+        return space_match_scan_next_occurrence(&lazy->scan, &lazy->next) ==
+               SPACE_MATCH_SCAN_OCCURRENCE;
     if (space_match_scan_next_kept(&lazy->scan, &lazy->next) !=
         SPACE_MATCH_SCAN_OCCURRENCE)
         return false;
@@ -11990,15 +11995,16 @@ static inline __attribute__((always_inline)) bool oem_lazy_atoms_fetch(
  * a first match costs the atoms before it, not every atom of the pattern.
  * The atoms and their order are the snapshot's, since the scan is pinned to
  * the space as the match runs and keeps those atoms through any later
- * change.  False when the space's scan declines the pattern, or under the
- * stored-atom reference; the snapshot is taken then. */
+ * change. The decoded reference takes a separate snapshot where that
+ * leaves the space alone. With kept facts it must use the captured reader:
+ * materializing the space would reorder a later read after an append. */
 static bool oem_match_lazy(CettaOpenEquationCursor *cursor,
                            const CettaOpenEquationProgram *program,
                            uint32_t pc, Atom **locals, uint32_t local_count,
                            const OemCont *cont, uint32_t depth,
                            const OemStep *step, Space *space, OemRun *run) {
     *run = OEM_RUN_HANDOFF;
-    if (cursor->stored_reference)
+    if (cursor->stored_reference && !space_dense_facts(space))
         return false;
     Atom *pattern = oem_instantiate(cursor, program, locals, step->pattern);
     if (!pattern)
@@ -21312,9 +21318,8 @@ static __attribute__((noinline)) OemRun oem_try_stored_in_place(
     return OEM_RUN_CALLED;
 }
 
-/* CETTA_OEM_STORED_REFERENCE=1 reads every match from its snapshot, whose
- * atoms are decoded, as the machine read them before it read a large
- * space's atoms by their ids: the stored-atom law compares the two. */
+/* CETTA_OEM_STORED_REFERENCE=1 unifies with decoded atoms rather than
+ * their stored records, including on a pinned relation view. */
 static __attribute__((noinline)) bool oem_stored_reference(void) {
     static _Thread_local int enabled = -1;
     if (enabled < 0) {
@@ -22976,8 +22981,17 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
                 /* The atom read ahead, and the one after it read now: a
                  * frame with none left goes before its last atom runs. */
                 OemLazyAtoms *lazy = frame->lazy;
-                stored_universe = space_match_scan_universe(&lazy->scan);
-                stored = lazy->next.id;
+                if (__builtin_expect(cursor->stored_reference, 0)) {
+                    candidate = space_match_scan_occurrence_atom(
+                        &lazy->scan, &cursor->region, lazy->next);
+                    if (!candidate) {
+                        cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_CAPACITY;
+                        return CETTA_OPEN_EQUATION_HANDOFF;
+                    }
+                } else {
+                    stored_universe = space_match_scan_universe(&lazy->scan);
+                    stored = lazy->next.id;
+                }
                 if (lazy->next.kept != SIZE_MAX) {
                     if (frame->args && frame->args[0]) {
                         const AtomId *holes = NULL;

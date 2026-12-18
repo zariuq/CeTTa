@@ -18,7 +18,7 @@ static bool relay_nonlocal(const Atom *term, void *unused) {
 static int relay_ground_scope(TmMachine *m, TmBranch *b, TmScope *parent,
         BindingsFrameSchema *schema, const VarId *keys, Atom *pattern, Atom *datum,
         TmScope **out) {
-    if (!m->query.relay || !m->values_only || m->exports || m->transaction ||
+    if (!m->query.relay || m->answer_use == TM_WITH_BINDINGS || m->exports || m->transaction ||
         b->collector != &m->root || b->retry_constraints || b->bindings.prime_ext ||
         b->bindings.eq_len || m->program->mixed.in_term_binders ||
         !datum || atom_has_vars(datum)) return 2;

@@ -72,8 +72,17 @@
 ; Submit the actual declarations with receiver-chosen questions.
 ; The receipt concerns the translated judgment, not native authority.
 (= (kernel:review $service $authority $questions)
-   (let* (($ds (type:declarations))
-          ($article (cons-atom Kernel (cons-atom $ds $questions))))
+   (kernel:submit $service $authority (type:declarations) $questions))
+
+; A returned term may mean something else in the caller's signature.
+; Ask in exactly the declarations retained by the immutable module.
+(= (kernel:review-in $service $authority $module $questions)
+   (case (module:query $module (quote (type:declarations)))
+     (((Answers ($ds)) (kernel:submit $service $authority $ds $questions))
+      ($other (NotReviewed $other)))))
+
+(= (kernel:submit $service $authority $ds $questions)
+   (let $article (cons-atom Kernel (cons-atom $ds $questions))
      (conv:audit $service $authority (cons-atom $article ()))))
 
 ; Select a representation that can insert checked lifts. The choice

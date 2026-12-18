@@ -74,13 +74,15 @@
       ($why (Refused $why)))))
 
 (= (care:roster $rows $members)
+   (let $ids (map-atom $rows (Change (At $id $p $v $o $b) $after) $id)
+     (care:addressed $ids $members)))
+
+(= (care:addressed $ids $members)
    (if (== (get-metatype $members) Expression)
-      (let* (($ids (map-atom $rows (Change (At $id $p $v $o $b) $after) $id))
-             ($used (foldl-atom $members (Register () ()) $r $m (care:register $r $m))))
-        (case $used
-           (((Register $seen $addresses)
-              (and (care:subset $ids $seen) (care:subset $seen $ids)))
-            ($bad False))))
+      (case (foldl-atom $members (Register () ()) $r $m (care:register $r $m))
+         (((Register $seen $addresses)
+            (and (care:subset $ids $seen) (care:subset $seen $ids)))
+          ($bad False)))
       False))
 (= (care:register $r $m)
     (case ($r $m)

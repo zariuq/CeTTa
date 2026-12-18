@@ -10,6 +10,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tmetta"))
 from check import bag
+from check_adaptive import adaptive
+from check_reports import reports
+from check_study_revision import revisions as study_revisions
+from check_consultation import consultation
 
 
 def sexp(tree):
@@ -924,6 +928,32 @@ def dependent_services(r):
 
 
 def join_counts(r):
+    # Observe a page, not just its cardinality. A second leg may select
+    # candidates by a key bound in the first; equal occurrences stay separate.
+    left = [("a", 3), ("b", 1), ("c", 3)]
+    right = [(3, "x"), (1, "skip"), (3, "y"), (1, "keep"), (3, "x")]
+    data = " ".join(f"(A {a} {k})" for a, k in left)
+    data += "".join(f" (B {k} {v})" for k, v in right)
+    data += "".join(f" (B {10+i} junk{i})" for i in range(44))
+    query = "!(take (search (match &self (, (A $a $k) (B $k $x)) (Pair $a $x))) 20)"
+    for extra, rows in [("", []), ("(ctx (Contextual 0 (B 1 via-ctx)))", [(1, "via-ctx")]),
+                        ("(B $key any)", [(None, "any")])]:
+        # A bag need not have insertion order. Use independent single reads
+        # for encounter order, checking their contents against the source.
+        source = f"{data} {extra} "
+        scans = r.execute(source + "!(match &self (A $a $k) $a) " +
+                          " ".join(f"!(match &self (B {k} $x) $x)" for k in (1, 3)))
+        scans.check_returncode()
+        names, ones, threes = [line[1:-1].split(", ") for line in scans.stdout.splitlines()]
+        by_key = {1: ones, 3: threes}
+        if (sorted(names) != sorted(a for a, _ in left) or
+                any(sorted(values) != sorted(v for j, v in right + rows if j is None or j == k)
+                    for k, values in by_key.items())):
+            raise AssertionError((extra, scans.stdout))
+        keys = dict(left)
+        answers = [f"(Pair {a} {v})" for a in names for v in by_key[keys[a]]]
+        r.check(source + query, f"(Page ({' '.join(answers)}) complete)")
+
     # The counted and fully enumerated forms must agree. The latter
     # crosses an extra let, so no fused count can answer it.
     rng = random.Random(1027)
@@ -2559,6 +2589,871 @@ def equations(r):
             "()", "(Unadmitted type-mismatch)")
 
 
+def linked_equations(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    example = (root / "linked_equations.metta").read_text()
+    # With no selected reviewer, a live method and a numerical proposal
+    # cannot themselves manufacture a positive receipt.
+    r.check((root / "linked_review.metta").read_text(), *["()"]*5, "different",
+            "(NotReviewed Unavailable)", "Unavailable")
+
+    def nat(n):
+        return "(succ " * n + "zero" + ")" * n
+
+    def answers(n):
+        return f"(Answers ({nat(n)}))"
+
+    def instructions(a, b):
+        return (f"(IntegerMethod (+ *) (Entry 1 0 (Set 1 * (Slot 0) {b}) "
+                f"(Set 2 + {a} (Slot 1)) (Return (Slot 2))))")
+
+    r.check(example, *["()"]*5, answers(6), answers(6),
+            f"(Answers ((Checked (Id Nat {nat(6)} {nat(6)}))))",
+            f"(Answers ((Typed (Id Nat {nat(2)} {nat(2)}))))",
+            "(Linked ((Entry rec.times (Map 0 0 0 1)) (Entry rec.plus (Map 0 1 1 0))))",
+            "()", "matches", "different", "()", instructions(0, 7), str(7*10**6),
+            str(7*(2**63-1)), "(Executions 1 1 0 declined)", "()",
+            "(Unadmitted type-mismatch)", answers(2))
+
+    # Reuse the previously authored proof unchanged with the new
+    # calling convention. The unwrapped syntax responds to the new
+    # signature, but the callable with its module still answers six.
+    returned = (root / "returned_functions.metta").read_text()
+    results = [*["()"]*2, answers(6), answers(6), "(Fault type-mismatch)",
+               "zero", answers(6), "()", "700", "(Executions 1 0 0 native)"]
+    r.check(returned, *["()"]*3, *results)
+    proof = example[example.index("!(bind! &unit-claim"):example.index("!(module:query")]
+    again = returned.replace("!(bind! &m (eqs:install &doc))", proof +
+        "!(module:query &m (quote (type:infer (Ref right-unit (succ (succ zero))))))")
+    r.check(again, *["()"]*5, f"(Answers ((Typed (Id Nat {nat(2)} {nat(2)}))))", *results)
+
+    # f(n,x)=x+2*n. Fixing seven in the first position gives
+    # 14+x, not 7+2*n. Multiplication would hide the error.
+    r.check("""
+        !(import! &self relay_linked_method)
+        !(bind! &doc (quote (Source
+            (Record (: rec.shift (Pi n Nat (Pi m Nat Nat))))
+            (Record (= (rec.shift zero) (fn x Nat x)))
+            (Record (= (rec.shift (succ $k)) (fn y Nat (succ (succ (App (rec.shift $k) y)))))))))
+        !(bind! &m (eqs:install &doc))
+        !(bind! &params (link:prepare-many &m (quote ((rec.shift 7) (rec.shift (Depth 7))))))
+        !(bind! &method (index-atom &params 1))
+        !(map-atom &params $p (aff:apply $p 3))
+        !(map-atom &params $p (aff:plan $p))
+        !(link:reuse &m rec.shift 7 &method)
+        !(link:reuse &m rec.shift (Depth 7) &method)
+        !(link:prepare &m rec.shift (Depth -1))
+        !(link:prepare &m rec.shift (Depth "a"))
+        """, *["()"]*5, "(13 17)", f"({instructions(7, 2)} {instructions(14, 1)})",
+            "different", "matches", "BadArgument", "BadArgument")
+
+    # Erasure of inserted references is a left inverse on these
+    # clauses. It is not a way of blessing arbitrary Ref syntax.
+    r.check(returned.split("!(bind! &twice")[0] + """
+        !(let $rows (module:inspect &m)
+            (map-atom (quote (2 3 5 6)) $i
+               (=alpha (index-atom &doc $i) (eqs:record Recover (index-atom $rows $i)))))""",
+            "()", "()", "()", "(True True True True)")
+    for body in ("(Ref)", "(Ref 1 2)", "(Ref succ y)", "(rec.plus y y)",
+                 "($head y)", "((fn x x) y)"):
+        r.check(f"""!(import! &self relay_equations)
+            !(eqs:record Recover (quote (Record (= (rec.foo zero) (fn y Nat {body})))))""",
+                "()", "Outside")
+
+    # The outer predecessor is below two binders. Swap arguments at
+    # each step so reversing, merging or capturing the slots is visible.
+    nested = """
+    !(import! &self relay_equations)
+    !(bind! &doc (quote (Source
+      (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
+      (Record (= (rec.plus zero $x) $x))
+      (Record (= (rec.plus (succ $k) $b) (succ (rec.plus $k $b))))
+      (Record (: rec.nest (Pi n Nat (Pi a Nat (Pi b Nat Nat)))))
+      (Record (= (rec.nest zero) (fn a Nat (fn b Nat (rec.plus a a)))))
+      (Record (= (rec.nest (succ $k)) (fn k Nat (fn b Nat
+          (succ (App (App (rec.nest $k) b) k)))))))))
+    !(bind! &m (eqs:install &doc))
+    !(module:query &m (quote (App (App (rec.nest zero) (succ zero)) (succ (succ zero)))))
+    !(module:query &m (quote (Ref rec.nest zero (succ zero) (succ (succ zero)))))
+    !(module:query &m (quote (App (App (rec.nest (succ zero)) (succ zero)) (succ (succ zero)))))
+    !(module:query &m (quote (Ref rec.nest (succ zero) (succ zero) (succ (succ zero)))))
+    !(module:query &m (quote (App (App (rec.nest (succ (succ zero))) (succ zero)) (succ (succ zero)))))
+    !(module:query &m (quote (Ref rec.nest (succ (succ zero)) (succ zero) (succ (succ zero)))))
+    """
+    r.check(nested, *["()"]*3, *(answers(n) for n in (2, 2, 5, 5, 4, 4)))
+    head = nested.split("!(bind! &m")[0]
+    for wrong in ("k", "b", "(succ $k)", "zero"):
+        bad = head.replace("(rec.nest $k)", f"(rec.nest {wrong})")
+        r.check(bad + "!(eqs:install &doc)", "()", "()", "(NotTranslated UnsafeBody)")
+
+    # Linking uses the declared telescope, not a hard-coded pair of
+    # arguments. The numerical summary theorem is only for binary Nat.
+    r.check("""
+        !(import! &self relay_equations)
+        !(bind! &m (eqs:install (quote (Source
+         (Record (: rec.inc (Pi n Nat Nat)))
+         (Record (= (rec.inc zero) (succ zero)))
+         (Record (= (rec.inc (succ $k)) (succ (rec.inc $k))))
+         (Record (: rec.three (Pi a Nat (Pi b Nat (Pi c Nat Nat)))))
+         (Record (= (rec.three zero $a $b) (rec.inc $b)))
+         (Record (= (rec.three (succ $k) $x $y) (rec.inc (rec.three $k $y $x))))
+         (Record (: rec.foo (Pi x Nat Nat)))
+         (Record (= (rec.foo zero) zero))
+         (Record (= (rec.foo (succ $k)) (rec.three $k (rec.foo $k) (succ $k))))))))
+        !(module:query &m (quote (rec.foo (succ (succ (succ zero))))))
+        !(module:query &m (quote (Ref rec.foo (succ (succ (succ zero))))))
+        """, "()", "()", answers(6), answers(6))
+
+    def definition(name, start, step, reverse=False):
+        rows = [f"(Record (= ({name} zero $u) {start}))",
+                f"(Record (= ({name} (succ $i) $v) {step}))"]
+        if reverse:
+            rows.reverse()
+        return f"(Record (: {name} (Pi n Nat (Pi m Nat Nat)))) " + " ".join(rows)
+
+    def original(n, x):
+        a, b = nat(n), nat(x)
+        return " ".join(f"!(module:query &m (quote ({head} {a} {b})))"
+                        for head in ("rec.test", "Ref rec.test"))
+
+    setup = "!(import! &self relay_linked_method) "
+    plus = definition("rec.sum", "$u", "(succ (rec.sum $i $v))")
+    mul = definition("rec.product", "zero", "(rec.sum $v (rec.product $i $v))", True)
+    y = "(rec.test $i $v)"
+    # Nontrivial coefficients, both clause orders, duplicated use of the
+    # parameter, and calls through two different earlier definitions.
+    for index, (base, step, start, delta) in enumerate([
+        ("$u", f"(rec.sum {y} $v)", lambda x: x, lambda x: x),
+        ("(succ zero)", f"(succ (rec.sum $v {y}))", lambda _: 1, lambda x: x+1),
+        ("(rec.sum $u $u)", f"(rec.sum (rec.sum $v $v) {y})", lambda x: 2*x, lambda x: 2*x),
+        ("zero", f"(rec.sum {y} (rec.product (succ (succ zero)) $v))",
+         lambda _: 0, lambda x: 2*x),
+        ("(rec.product $u zero)", f"(rec.sum (rec.product {y} (succ zero)) $v)",
+         lambda _: 0, lambda x: x),
+        ("(succ $u)", f"(rec.sum (rec.product $v zero) {y})", lambda x: x+1, lambda _: 0),
+    ]):
+        doc = f"{plus} {mul} {definition('rec.test', base, step, index % 2)}"
+        source = [setup, f"!(bind! &m (eqs:install (quote (Source {doc}))))"]
+        expected = ["()", "()"]
+        for x in (0, 1, 3):
+            source += [f"!(bind! &p (link:prepare &m rec.test {x}))", "!(aff:plan &p)"]
+            expected += ["()", instructions(start(x), delta(x))]
+            for n in (0, 1, 2):
+                v = start(x)
+                for _ in range(n):
+                    v += delta(x)
+                source += [original(n, x), f"!(aff:apply &p {n})"]
+                expected += [answers(v), answers(v), str(v)]
+            source += ["!(aff:apply &p 999999)", "!(aff:stats &p)"]
+            expected += [str(start(x) + 999999*delta(x)), "(Executions 4 0 0 native)"]
+        r.check("\n".join(source), *expected)
+
+    # Legal recursion does not imply a constant increment. In the first
+    # row both axes are zero for x*y; testing them alone loses the product.
+    for base, step, why, value in [
+        ("(succ zero)", f"(rec.product $v {y})", "Nonlinear", 4),
+        ("(succ zero)", f"(rec.sum {y} {y})", "NotTranslation", 4),
+        ("$u", "(rec.test $i (succ $v))", "Outside", 4),
+        ("$u", "$i", "Outside", 1),
+    ]:
+        doc = f"{plus} {mul} {definition('rec.test', base, step)}"
+        r.check(setup + f"!(bind! &m (eqs:install (quote (Source {doc})))) "
+                "!(link:prepare &m rec.test 2) " + original(2, 2),
+                "()", "()", why, answers(value), answers(value))
+
+    for doc, why in [
+        (f"{mul} {plus}", "UnsafeBody"), (f"{plus} {plus}", "DuplicateName"),
+        (plus + " (Record (: rec.orphan Nat))", "ExpectedTwoClauses"),
+        (plus + " " + definition("rec.test", "$u", "(rec.sum $v)"), "UnsafeBody"),
+        (plus + " " + definition("rec.test", "$u", "(rec.sum $v (rec.test $v $i))"),
+         "UnsafeBody"),
+        (plus + " " + definition("rec.test", "$u", "(rec.sum $v (amb $v $i))"), "UnsafeBody"),
+        (plus + " (Record (: rec.wrap (Pi n Nat (Pi m Nat Nat))))"
+                " (Record (= (rec.wrap zero) (fn y Nat (rec.sum zero y))))"
+                " (Record (= (rec.wrap (succ $k)) (fn y Nat (rec.sum $k))))", "UnsafeBody"),
+    ]:
+        r.check(setup + f"!(eqs:install (quote (Source {doc})))", "()", f"(NotTranslated {why})")
+
+    # A nonlinear helper may sit between two compilable functions.
+    # A caller that actually needs it cannot acquire its own summary.
+    exp = definition("rec.exp", "(succ zero)", "(rec.product $v (rec.exp $i $v))")
+    after = definition("rec.test", "zero", "(rec.sum $v (rec.test $i $v))")
+    depends = definition("rec.dep", "zero", "(rec.exp $v (rec.dep $i $v))")
+    r.check(setup + f"!(bind! &m (eqs:install (quote (Source {plus} {mul} {exp} {after} {depends})))) "
+            "!(aff:apply (link:prepare &m rec.product 7) 100) !(link:prepare &m rec.exp 2) "
+            "!(aff:apply (link:prepare &m rec.test 42) 100) !(link:prepare &m rec.dep 3)",
+            "()", "()", "700", "Nonlinear", "4200", "Outside")
+
+    # Repeated requests share the source analysis, not a cursor or counters.
+    requests = "((rec.product 4) (rec.sum 3) (rec.product 4) (rec.other 0) malformed (rec.sum -1))"
+    r.check(setup + f"!(bind! &m (eqs:install (quote (Source {plus} {mul})))) "
+            f"!(bind! &methods (link:prepare-many &m (quote {requests}))) "
+            "!(aff:apply (index-atom &methods 0) 10) !(aff:apply (index-atom &methods 1) 10) "
+            "!(aff:stats (index-atom &methods 2)) !(aff:stats (index-atom &methods 0)) "
+            "!(index-atom &methods 3) !(index-atom &methods 4) !(index-atom &methods 5) "
+            "!(link:prepare-many &m ())",
+            "()", "()", "()", "40", "13", "(Executions 0 0 0 prepared)",
+            "(Executions 1 0 0 native)", "Outside", "BadRequest", "BadArgument", "()")
+
+    # The body type alone would be a false positive for linking.
+    other = "(Record (: rec.sum (Definition (Pi n Nat (Pi m Nat Nat)) (fn n (fn m m)))))"
+    r.check(setup + f"!(bind! &false (module:install (quote (Source {plus} {other})))) "
+            "!(link:prepare &false rec.sum 2) "
+            f"!(bind! &m (eqs:install (quote (Source {plus} {mul})))) "
+            "!(bind! &p (link:prepare &m rec.product 1)) "
+            "!(link:review &m rec.sum 0 (quote (IntegerMethod))) "
+            "!(link:reuse &m rec.sum 0 &p) !(link:reuse &m rec.sum 2 &p) "
+            "!(link:prepare &m rec.missing 0) !(link:prepare &m rec.product -1)",
+            "()", "()", "MismatchedDefinition", "()", "()", "different", "matches",
+            "different", "Outside", "BadArgument")
+
+
+def indexed_equations(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    mapping = (root / "indexed_equations.metta").read_text()
+    branch = (root / "branch_equations.metta").read_text()
+    proof = (root / "length_after_map.metta").read_text()
+
+    def numeral(n):
+        return "(succ "*n + "zero" + ")"*n
+
+    def vector(items):
+        tail = "(Nil Nat)"
+        for i, x in enumerate(reversed(items)):
+            tail = f"(Cons Nat {numeral(i)} {numeral(x)} {tail})"
+        return tail
+
+    def answer(value):
+        return f"(Answers ({value}))"
+
+    one, two = numeral(1), numeral(2)
+    witness = answer(f"(Refl {two})")
+    r.check(mapping, *["()"]*5, *[answer(vector([1, 2]))]*2,
+            answer(f"(Typed (Id (Vec Nat {one}) {vector([2])} {vector([2])}))"),
+            "()", "Unavailable")
+    r.check(branch, *["()"]*5, *[answer("zero")]*2, *[answer(one)]*2, "()", "Unavailable")
+    four = answer(f"(Refl {numeral(4)})")
+    r.check(proof + """
+        !(survey:finish &m &early (Page () paused))
+        !(survey:finish &m &early (Page (unknown) complete))
+        """, *["()"]*7, witness, answer(two), answer(two), witness, witness,
+            "()", "()", "Checked", "Unavailable", *["()"]*6, "dfs", "()", "()", "()",
+            "revalidated", "()", four, "()", "invalidated", four, "Incomplete", "WrongReading")
+
+    # Reordering the rows or renaming their private variables never
+    # exchanges the two positions of the element and tail.
+    setup = mapping.split("!(bind! &m")[0]
+    for reverse in (False, True):
+        base = setup.replace("$xs", "$tail").replace("$x", "$item") if reverse else setup
+        doc = "(let (Source $hdr $z $s) &doc (quote (Source $hdr $s $z)))" if reverse else "&doc"
+        program = [base, f"!(bind! &m (ind:install &vec Vec {doc}))"]
+        expected = ["()"]*5
+        for n in range(6):
+            xs = [(i * 3 + n) % 4 for i in range(n)]
+            for delta in (0, 1, 2):
+                fn = "(fn i Nat " + "(succ "*delta + "i" + ")"*delta + ")"
+                for op in ("rec.map", "Ref rec.map"):
+                    program.append(f"!(module:query &m (quote ({op} Nat Nat {fn} {numeral(n)} {vector(xs)})))")
+                    expected.append(answer(vector([x+delta for x in xs])))
+        r.check("\n".join(program), *expected)
+
+
+    # A function can pass type checking after the method has erased a
+    # bad index. Check the original open equation before issuing a module.
+    start = setup.index("!(bind! &doc")
+    base, source = setup[:start], setup[start:]
+    for before, after, why in [
+        ("(App $f $x)", "(App $f $free)", "NotTranslated ExtraVariable"),
+        ("(Nil $A)", "(Nil $B)", "NotTranslated Coverage"),
+        ("(succ $k)", "zero", "NotTranslated Coverage"),
+        ("(Vec A n)", "(Vec A zero)", "NotTranslated WrongIndices"),
+        ("(Vec A n)", "(Vec n n)", "NotTranslated VaryingParameters"),
+        ("(App $f $x)", "$x", "Unadmitted type-mismatch"),
+    ]:
+        assert before in source
+        r.check(base + source.replace(before, after) + "!(ind:install &vec Vec &doc)",
+                *["()"]*4, f"({why})")
+
+    call = "(rec.map $A $B $f $k $xs)"
+    for args in ("$B $A $f $k $xs", "$A $B $f $k $x",
+                 "$A $B $f (succ $k) (Cons $A $k $x $xs)", "$A $B $f $k"):
+        r.check(setup.replace(call, f"(rec.map {args})") + "!(ind:install &vec Vec &doc)",
+                *["()"]*4, "(NotTranslated Nonstructural)")
+    r.check(setup.replace(call, "(rec.map $A $B $f zero $xs)") +
+            "!(ind:install &vec Vec &doc)", *["()"]*4, "(Unadmitted type-mismatch)")
+    for rows in ("$z $z", "$s", "$z $s $s"):
+        r.check(setup + f"""!(let (Source $hdr $z $s) &doc
+            (ind:install &vec Vec (quote (Source $hdr {rows}))))""",
+                *["()"]*4, "(NotTranslated Coverage)")
+
+    # The ignored argument of a constant function is evaluated by an
+    # eager caller. A recursive call inside it must still descend.
+    for op in ("rec.length", "Ref rec.length"):
+        r.check(base + f"""!(ind:install &vec Vec (quote (Source
+            (Record (: rec.length (Pi A (Sort 0) (Pi n Nat (Pi v (Vec A n) Nat)))))
+            (Record (= (rec.length $A zero (Nil $A)) zero))
+            (Record (= (rec.length $A (succ $k) (Cons $A $k $x $xs))
+              (succ (rec.length $A (App (fn i Nat $k)
+                  ({op} $A (succ $k) (Cons $A $k $x $xs))) $xs)))))))""",
+                *["()"]*3, "(NotTranslated Nonstructural)")
+
+
+    # Reversed clause order. The middle index is encountered after
+    # both endpoint arguments but is the second field of Join.
+    route = """
+        !(import! &self relay_family_equations)
+        !(bind! &base (module:install (quote (Source (Record (: Route (Inductive 0 (Pi i Nat (Pi j Nat (Sort 0)))
+          (Constructors
+            (Hop (Pi i Nat (Pi j Nat (Route i j))))
+            (Join (Pi i Nat (Pi k Nat (Pi j Nat (Pi l (Route i k) (Pi r (Route k j) (Route i j)))))))))))))))
+        !(bind! &doc (quote (Source
+          (Record (: rec.reverse (Pi a Nat (Pi b Nat (Pi path (Route a b) (Route b a))))))
+          (Record (= (rec.reverse $a $b (Join $a $middle $b $p $q))
+           (Join $b $middle $a (rec.reverse $middle $b $q) (rec.reverse $a $middle $p))))
+          (Record (= (rec.reverse $a $b (Hop $a $b)) (Hop $b $a))))))
+        !(bind! &m (ind:install &base Route &doc))
+        !(module:query &m (quote (rec.reverse zero (succ (succ zero))
+             (Join zero (succ zero) (succ (succ zero))
+               (Hop zero (succ zero)) (Hop (succ zero) (succ (succ zero)))))))
+        !(module:query &m (quote (Ref rec.reverse zero (succ (succ zero))
+             (Join zero (succ zero) (succ (succ zero))
+               (Hop zero (succ zero)) (Hop (succ zero) (succ (succ zero)))))))
+    """
+    turned = f"(Join {two} {one} zero (Hop {two} {one}) (Hop {one} zero))"
+    r.check(route, *["()"]*4, answer(turned), answer(turned))
+    r.check(route.split("!(bind! &m")[0].replace("(rec.reverse $middle $b $q)",
+            "(rec.reverse $a $middle $q)") + "!(ind:install &base Route &doc)",
+            *["()"]*3, "(Unadmitted type-mismatch)")
+
+    p = proof.split("!(bind! &xs")[0]
+    r.check(p.replace("(rec.length $A zero (Nil $A)) zero",
+                      "(rec.length $A zero (Nil $A)) (succ zero)") +
+            "!(id &m)", *["()"]*6, "(id (Unadmitted endpoints))")
+    r.check(p.split("!(bind! &m")[0] + """
+        !(let ($f $g) &items (ind:library &vec (quote ($f $f))))
+        !(let ($f $g) &items (ind:library &vec (quote ($g $f))))
+        """, *["()"]*5, "(NotTranslated DuplicateName)", "(NotTranslated BadSignature)")
+
+    # A missing hypothesis is not permission to project ordinary data.
+    r.check(branch.split("!(bind! &m")[0].replace("(Fst (Snd (App $plans $k)))",
+            "(Fst (App $plans $k))") + "!(ind:install &base Investigation &doc)",
+            *["()"]*4, "(NotTranslated Nonstructural)")
+
+
+    # A vector of vectors does not turn its elements into tails.
+    r.check(setup + """
+        !(bind! &m (ind:install &vec Vec &doc))
+        !(module:query &m (quote (rec.map (Vec Nat zero) Nat
+            (fn v (Vec Nat zero) zero) (succ zero)
+            (Cons (Vec Nat zero) zero (Nil Nat) (Nil (Vec Nat zero))))))
+        !(module:query &m (quote (Ref rec.map (Vec Nat zero) Nat
+            (fn v (Vec Nat zero) zero) (succ zero)
+            (Cons (Vec Nat zero) zero (Nil Nat) (Nil (Vec Nat zero))))))
+        """, *["()"]*5, *[answer(vector([0]))]*2)
+    r.check("""
+        !(import! &self relay_family_equations)
+        !(bind! &base (module:install (quote (Source (Record (: Void (Inductive 0 (Sort 0) (Constructors))))))))
+        !(bind! &doc (quote (Source
+          (Record (: rec.absurd (Pi A (Sort 0) (Pi v Void A)))))))
+        !(bind! &m (ind:install &base Void &doc))
+        !(module:query &m (quote (type:infer (Ref rec.absurd))))
+        """, *["()"]*4, answer("(Typed (Pi (Sort 0) (Pi Void (idx 1))))"))
+
+    # Multi-digit positions must never affect alignment of the labels.
+    for n in (1, 13, 24):
+        keys = [f"c{i}" for i in range(n)]
+        names = " ".join(f"({k} Color)" for k in keys)
+        rows = " ".join(f"(Record (= (rec.next {k}) {keys[(i+1)%n]}))"
+                        for i, k in reversed(list(enumerate(keys))))
+        r.check(f"""
+            !(import! &self relay_family_equations)
+            !(bind! &base (module:install (quote (Source
+                (Record (: Color (Inductive 0 (Sort 0) (Constructors {names}))))))))
+            !(bind! &m (ind:install &base Color (quote (Source
+                (Record (: rec.next (Pi t Color Color))) {rows}))))
+            !(module:query &m (quote (rec.next c0)))
+            !(module:query &m (quote (Ref rec.next {keys[-1]})))
+            """, "()", "()", "()", answer(keys[1%n]), answer("c0"))
+
+
+    # The result retains two binders. A recursive call must still
+    # refer to the predecessor outside them, not the inner element.
+    fill = """
+        !(import! &self relay_family_equations)
+        !(bind! &base (module:install (quote (Source (Record (: Vec (Inductive 1 (Pi A (Sort 0) (Pi n Nat (Sort 0)))
+             (Constructors
+               (Nil (Pi A (Sort 0) (Vec A zero)))
+               (Cons (Pi A (Sort 0) (Pi n Nat (Pi x A (Pi xs (Vec A n) (Vec A (succ n)))))))))))))))
+        !(bind! &doc (quote (Source
+          (Record (: rec.fill (Pi n Nat (Pi A (Sort 0) (Pi x A (Vec A n))))))
+          (Record (= (rec.fill zero) (fn A (fn x (Nil A)))))
+          (Record (= (rec.fill (succ $k)) (fn A (fn x
+           (Cons A $k x (App (App (rec.fill $k) A) x)))))))))
+        !(bind! &m (ind:install &base Nat &doc))
+        !(module:query &m (quote (App (App (rec.fill (succ (succ zero))) Nat) (succ zero))))
+        !(module:query &m (quote (Ref rec.fill (succ (succ zero)) Nat (succ zero))))
+    """
+    r.check(fill, *["()"]*4, *[answer(vector([1, 1]))]*2)
+    bad = fill.split("!(bind! &m")[0].replace("(rec.fill $k)", "(rec.fill x)")
+    r.check(bad + "!(ind:install &base Nat &doc)", *["()"]*3, "(NotTranslated Nonstructural)")
+
+
+def inspections(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    program = (root / "inspection.metta").read_text()
+    left = "(Fst (App (Field 1) (succ zero)))"
+    right = "(Snd (App (Field 1) (succ zero)))"
+    done = "(Visit noted () ())"
+    value = "(Answers ((Pair (succ zero) (Refl (succ zero)))))"
+
+    def survey(calls):
+        order = " ".join(str(i) for i in range(len(calls)))
+        edges = " ".join(f"({k} {v})" for k, v in calls)
+        return f"(Visit survey ({order}) ({edges}))"
+
+    one = survey([(left, done)])
+    both = survey([(left, done), (right, done)])
+    incomplete = survey([(left, done), (right, "Gap")])
+    eq = ("(Answers ((Equal (Pi (Sort 0) (Pi Nat (Pi (Inquiry (idx 1) (idx 0)) "
+          "(Sigma (idx 2) (Id Nat (idx 2) (idx 2)))))))))")
+    first = f"(Compared (Exposed {one}) {value} {value})"
+    r.check(program, *["()"]*6, eq, "()",
+            f"(Compared (Obstructed ({right}) {incomplete}) {value} waiting)",
+            first, "()", f"(Compared (Exposed {both}) {value} {value})", first)
+
+    # Ordinals address the actual projection, not just the parent horizon.
+    r.check(program.split("!(module:query &m")[0].replace("relay_inspection)", "relay_inspection_order)") + """
+        !(bind! &ix (let (Inspections ($strict $first)) &set (inspect:index (inspect:read $strict
+            (quote (Nat (succ zero) (survey Nat zero (fn j (Pair (noted Nat j j) (noted Nat zero zero))))))))))
+        !(inspect:at &ix 1)
+        !(inspect:at &ix 2)
+        !(let (Inspections ($strict $first)) &set
+           (inspect:at (inspect:index (inspect:read $strict (quote (Nat (succ zero) (Ref test))))) 2))
+    """, *["()"]*7, f"(VisitAt ({left}) noted)", f"(VisitAt ({right}) noted)",
+            f"(Obstructed ({right}))")
+
+    # Reordering the same two requests moves the first obstruction.
+    # Neither the payload type nor the output depends on the right reply.
+    source = program.split("!(bind! &hold")[0].replace(
+        "(Record (: sealed", "(Record (: missing (Opaque (Pi j Nat (Inquiry Nat j)) "
+        "(fn j (noted Nat j j))))) (Record (: sealed").replace("(noted Nat j j) (Ref sealed)",
+                                                               "(Ref missing j) (Ref sealed)")
+    suffix = """
+        !(bind! &p (inspect:install &base Inquiry &doc))
+        !(inspect:read &p (quote (Nat (succ zero) (Ref test))))
+    """
+    lhs = "(rec.both $A (succ $k) (Fst (App $more (succ $k))))"
+    rhs = "(rec.both $A $k (Snd (App $more (succ $k))))"
+    flip = source.replace(f"{lhs})\n          {rhs}", f"{rhs})\n          {lhs}").replace(
+        "(fn x (Sigma a $A (Id Nat (succ $k) (succ $k)))\n                 (fn y (Sigma a $A (Id Nat $k $k)) x))",
+        "(fn y (Sigma a $A (Id Nat $k $k)) (fn x (Sigma a $A (Id Nat (succ $k) (succ $k))) x))")
+    for s, x, y in [(source, left, right), (flip, right, left)]:
+        blocked = survey([(x, "Gap"), (y, "Gap")])
+        r.check(s + suffix, *["()"]*4, f"(Obstructed ({x}) {blocked})")
+
+    example = (root / "inspection_work.metta").read_text()
+    setup = example.split("!(bind! &i")[0]
+    bad = ("(Answers ((Rejected type-mismatch (type:check "
+           "(Inspections.rec.f.succ (Ref hidden) Inspections.rec.f.zero) "
+           "(Inspections.rec.f (succ (Ref hidden)))))))")
+    edge = "(Field 0)"
+    r.check(example, *["()"]*5, "(Answers ((Checked (Inspections.rec.f (succ zero)))))", bad,
+            "(Answers ((Checked (Inspections.rec.f (succ (Ref hidden))))))",
+            f"(Obstructed ({edge}) (Visit succ (0 0) (({edge} Gap))))",
+            "(Exposed (Visit succ (0 0) (((Field 0) (Visit succ (0 0) (((Field 0) (Visit zero () ()))))))))",
+            "(Node succ (((Field 0) (Node zero ())) ((Field 0) (Node zero ()))))",
+            "()", "()", f"(Entries {2**31 - 1})", "()",
+            f"(VisitAt ({edge}) succ)", f"(VisitAt ({edge}) succ)", "PastEnd")
+
+    # Compare rank selection against explicit pre-order, including
+    # identical positions in different copies of the same subtree.
+    order = [0]
+    for _ in range(4):
+        order = [0] + [n + 1 for n in order] * 2
+    seek = setup + """
+        !(bind! &i (inspect:install &base Nat &doc))
+        !(bind! &ix (inspect:index (inspect:read &i (quote ((succ (succ (succ (succ zero)))))))))
+    """
+    for index in range(len(order)+1):
+        seek += f"!(inspect:at &ix {index})\n"
+    expected = ["(VisitAt (" + " ".join([edge]*d) + ") " +
+                ("zero" if d == 4 else "succ") + ")" for d in order]
+    r.check(seek + "!(inspect:at &ix -1) !(inspect:at &ix missing)",
+            *["()"]*5, *expected, "PastEnd", "ExpectedOrdinal", "ExpectedOrdinal")
+
+    # Generate the source and an independent ordered occurrence tree.
+    # A missing leaf must not be reported as a successful inspection.
+    original = "(App (App (fn x Nat (fn y Nat x)) (rec.f $k)) (rec.f $k))"
+    for width in range(4):
+        body = "(rec.f $k)" if width else "zero"
+        for _ in range(1, width):
+            body = f"(App (App (fn x Nat (fn y Nat x)) {body}) (rec.f $k))"
+        group = setup.replace(original, body) + """
+            !(bind! &a (inspect:install &base Nat &doc))
+            !(bind! &b (inspect:occurrences &base Nat &doc))
+        """
+        rows = ["()"]*5
+        for leaf in ["zero", "(Ref hidden)"]:
+            node = "(Node zero ())" if leaf == "zero" else "Gap"
+            expected = 1
+            arg = leaf
+            for depth in range(4):
+                if node == "Gap" or " Gap" in node:
+                    count = "(Obstructed (" + " ".join([edge]*depth) + "))"
+                else:
+                    count = f"(Entries {expected})"
+                for variant in ["a", "b"]:
+                    report = f"(inspect:read &{variant} (quote ({arg})))"
+                    group += f"!(inspect:count {report})\n!(inspect:unfold {report})\n"
+                    rows.extend([count, node])
+                expected = 1 + width * expected
+                node = "(Node succ (" + " ".join([f"({edge} {node})"]*width) + "))"
+                arg = f"(succ {arg})"
+        r.check(group, *rows)
+
+    # A nested eliminator receives checked code; an eager application
+    # demands its argument, even if a beta step would erase that call.
+    inner = ("(IndG Nat (Params) (fn n Nat) (Cases (Case zero (rec.f $k)) "
+             "(Case succ (fn n (fn ih ih)))) (Indices) zero)")
+    status = "(Exposed (Visit succ () ()))"
+    stuck = f"(Obstructed ({edge}) (Visit succ (0) (({edge} Gap))))"
+    for body, at_hidden, at_zero in [
+            ("zero", status, status),
+            (inner, status, status),
+            ("(Ann Nat (rec.f $k))", status, status),
+            ("(App (fn y Nat (rec.f $k)) zero)", status, status),
+            ("(App (fn y Nat zero) (rec.f $k))", stuck,
+             f"(Exposed (Visit succ (0) (({edge} (Visit zero () ())))))")]:
+        r.check(setup.replace(original, body) + """
+            !(bind! &p (inspect:install &base Nat &doc))
+            !(inspect:read &p (quote ((succ (Ref hidden)))))
+            !(inspect:compare &p (quote ((succ zero))))
+            """, *["()"]*4, at_hidden,
+                f"(Compared {at_zero} (Answers (zero)) (Answers (zero)))")
+    r.check(setup.replace(original, "(rec.f (succ $k))") +
+            "!(inspect:install &base Nat &doc)", *["()"]*3, "(NotTranslated Nonstructural)")
+    r.check(setup + """
+        !(bind! &p (inspect:install &base Nat &doc))
+        !(inspect:read &p (quote (missing)))
+        !(inspect:read &p (quote (True)))
+        """, *["()"]*4, "(Undetermined (Answers ((Residual unknown "
+            "(type:normal (Ref rec.inspect.rec.f missing))))))",
+            "(Undetermined (Answers ((Rejected type-mismatch (type:normal (Ref rec.inspect.rec.f True))))))")
+
+    # These children contain the same payload. Their field paths
+    # differ, so neither the index nor equality of answers merges them.
+    branch = (root / "branch_equations.metta").read_text().split("!(bind! &m")[0]
+    branch = branch.replace("relay_family_equations", "relay_inspection")
+    branch = branch.replace("(ready Nat (succ q) (succ q))", "(ready Nat (succ q) q)")
+    paths = ("(Visit explore (0 1) (((Fst (Snd (App (Field 1) zero))) (Visit ready () ())) "
+             "((Snd (Snd (App (Field 1) zero))) (Visit ready () ()))))")
+    r.check(branch + """
+        !(bind! &p (inspect:install &base Investigation &doc))
+        !(inspect:compare &p (quote (Nat (fn x (fn y x)) (succ zero) (Ref trial))))
+        """, *["()"]*5, f"(Compared (Exposed {paths}) (Answers (zero)) (Answers (zero)))")
+
+
+def revised_equations(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    station = (root / "rebuild.metta").read_text()
+    r.check(station, *["()"]*5,
+            "((Cases rec.advise ((Branch Derived low) (Branch Derived high) (Branch Derived unknown))))",
+            "(Answers (wait))", "()", "((Reused rec.advise))",
+            "(Answers (review))", "(Answers (review))", "(Unadmitted type-mismatch)", "()", "()",
+            "((Cases rec.advise ((Branch Derived low) (Branch Reused high) (Branch Reused unknown))))",
+            "(Answers (review))", "(Answers (wait))", "()", "()", "()", "(Answers (review))",
+            "(NotRestored InputChanged)", "(NotRestored OutputChanged)")
+
+    # An image can be canonical, and have exactly the right mathematical
+    # declarations, yet run a different program. Repack it with its own hash.
+    setup = station.split("!(build:report &first)")[0]
+    r.check(setup + """
+        !(bind! &pin (build:pin &first))
+        !(bind! &m (build:module &first))
+        !(bind! &wrong (let $body (module:inspect &m)
+            (image:pack (cons-atom Source (map-atom (cdr-atom $body) $r
+               (if (== $r (quote (Record (= (rec.advise low) wait))))
+                   (quote (Record (= (rec.advise low) review))) $r))))))
+        !(bind! &x (image:load &wrong))
+        !(== (module:query &m (quote (type:declarations)))
+             (module:query &x (quote (type:declarations))))
+        !(module:query &x (quote (rec.advise low)))
+        !(module:query &x (quote (Ref rec.advise low)))
+        !(build:restore &pin &initial &rules &wrong)
+        !(build:restore &pin &initial &rules (RelayImage 1 "wrong" "bad"))
+        !(build:restore () &initial &rules &wrong)
+    """, *["()"]*9, "True", "(Answers (review))", "(Answers (wait))",
+            "(NotRestored OutputChanged)", "(NotRestored OutputChanged)", "(NotRestored ExpectedPin)")
+
+    # Move only source bytes across a process boundary. In a separate
+    # run the expectation comes from a local build, not from the image.
+    export = r.execute(setup + """
+        !(build:pin &first)
+        !(image:pack (module:inspect (build:module &first)))
+    """)
+    export.check_returncode()
+    pin, image = export.stdout.splitlines()[-2:]
+    if not pin.startswith("[(EquationImage 1 ") or not image.startswith("[(RelayImage 1 "):
+        raise AssertionError((pin[:80], image[:80]))
+    r.check(setup + f"""
+        !(== (build:pin &first) (quote {pin[1:-1]}))
+        !(bind! &again (build:restore (build:pin &first) &initial &rules (quote {image[1:-1]})))
+        !(module:query &again (quote (rec.advise unknown)))
+        !(module:query &again (quote (Ref rec.advise high)))
+    """, *["()"]*5, "True", "()", "(Answers (wait))", "(Answers (review))")
+
+    # A cached arm must not become executable code in its caller.
+    r.check(setup + """
+        (= (memo:translate $requests $old) wrong)
+        (= (Group $key $context $cells $ar $rows) wrong)
+        (= (rec.advise $x) wrong)
+        !(bind! &again (build:revise &first &new &rules))
+        !(build:report &again)
+        !(module:query (build:module &again) (quote (rec.advise unknown)))
+        !(rec.advise unknown)
+        !(build:report (build:revise &first &new ()))
+        !(build:report (build:revise &first &new (quote ((On Missing (Source))))))
+        !(build:report (build:revise &first &new (quote ((On Reading (Source))))))
+        !(build:report (build:revise &first &new (quote (missing))))
+    """, *["()"]*6, "((Reused rec.advise))", "(Answers (review))", "wrong",
+            "(NotTranslated ExpectedGroup)", "(NotTranslated UnknownFamily)",
+            "(NotTranslated MissingSignature)", "(NotTranslated ExpectedGroup)")
+
+    survey = (root / "length_after_map.metta").read_text().split("!(bind! &m")[0]
+    survey = survey.replace("relay_formation", "relay_rebuild")
+    initial = survey + """
+        !(bind! &inputs (cons-atom (On Vec &doc) &items))
+        !(bind! &plan (build:start &vec &inputs))
+        !(bind! &m (build:module &plan))
+    """
+    wrong = survey[survey.index("!(bind! &items"):].replace("&items", "&wrong").replace(
+        "(rec.length $A zero (Nil $A)) zero", "(rec.length $A zero (Nil $A)) (succ zero)")
+    renamed = survey[survey.index("!(bind! &doc"):survey.index("!(bind! &items")].replace(
+        "&doc", "&renamed").replace("$A", "$Source").replace("$k", "$horizon")
+    r.check(initial + wrong + renamed + """
+        !(== (module:scoped &m) (module:scoped (ind:library &vec &inputs)))
+        !(bind! &next (cons-atom (On Vec &renamed) &items))
+        !(build:report (build:revise &plan &vec &next))
+        !(bind! &saved (image:pack (module:inspect &m)))
+        !(bind! &loaded (build:restore (build:pin &plan) &vec &next &saved))
+        !(== (module:scoped &loaded) (module:scoped &m))
+        !(module:query &loaded (quote (rec.length-is-index Nat zero (Nil Nat))))
+        !(build:report (build:revise &plan &vec (cons-atom (On Vec &doc) &wrong)))
+        !(bind! &flip (let (Source $t $a $b) &doc (quote (Source $t $b $a))))
+        !(bind! &cross (build:revise &plan &vec (cons-atom (On Vec &flip) &items)))
+        !(build:report &cross)
+        !(== (module:scoped (build:module &cross)) (module:scoped &m))
+    """, *["()"]*10, "True", "()",
+            "((Reused rec.map) (Reused rec.length) (Reused rec.length-is-index))",
+            "()", "()", "True", "(Answers ((Refl zero)))", "(Unadmitted endpoints)", "()", "()",
+            "((Cases rec.map ((Branch Reused Nil) (Branch Reused Cons))) "
+            "(Reused rec.length) (Reused rec.length-is-index))", "True")
+
+    # A constructor may move, be added, or change its own telescope.
+    # Never choose a case by ordinal alone. Check every answer both ways
+    # and compare the entire newly installed program with clean elaboration.
+    names = [f"c{i}" for i in range(13)]
+
+    def world(keys, unary=False):
+        ctors = " ".join(f"({k} (Pi n Nat Color))" if unary and k == "c2" else f"({k} Color)"
+                         for k in keys)
+        return ("(module:install (quote (Source (Record (: Color (Inductive 0 (Sort 0) "
+                f"(Constructors {ctors})))))))")
+
+    def inputs(pairs):
+        clauses = " ".join(f"(Record (= (rec.paint {x}) {y}))" for x, y in pairs)
+        return f"(quote ((On Color (Source (Record (: rec.paint (Pi c Color Color))) {clauses}))))"
+
+    pairs = [(k, "c0") for k in names]
+    start = f"""!(import! &self relay_rebuild)
+        !(import! &self relay_family_equations)
+        !(bind! &old (build:start {world(names)} {inputs(pairs)}))
+    """
+    for keys, edit, unary in [(names, "c10", False), (names[::-1], "c2", True),
+                              (names + ["extra"], "extra", False)]:
+        def clause(k):
+            return ("(c2 $n)" if unary else k, "c1") if k == edit else (k, "c0")
+        rows = [clause(k) for k in keys]
+        report = " ".join(f"(Branch {'Derived' if k == edit else 'Reused'} {k})" for k in keys)
+        test = f"""!(bind! &basis {world(keys, unary)})
+            !(bind! &request {inputs(rows[3:] + rows[:3])})
+            !(bind! &new (build:revise &old &basis &request))
+            !(build:report &new)
+            !(bind! &m (build:module &new))
+            !(== (module:scoped &m) (module:scoped (ind:library &basis &request)))
+        """
+        answers = []
+        for x, y in rows:
+            for head in ("rec.paint", "Ref rec.paint"):
+                test += f"!(module:query &m (quote ({head} {x.replace('$n', 'zero')})))\n"
+                answers.append(f"(Answers ({y}))")
+        r.check(start + test, *["()"]*6, f"((Cases rec.paint ({report})))", "()", "True", *answers)
+    for bad in [pairs[:-1], [pairs[1], *pairs[1:]], [("other", "c0"), *pairs[1:]]]:
+        r.check(start + f"!(build:report (build:revise &old {world(names)} {inputs(bad)}))",
+                *["()"]*3, "(NotTranslated Coverage)")
+
+    # Closed queries still inspect the residual store and binder dependencies.
+    r.check("""
+        !(bind! &local (module:install (quote (Source
+            (Record (= (same (Box $x $x)) $x))
+            (Record (= (term (fn i $x)) $x))
+            (Record (= (under (fn i (ctx $f i))) (App (fn j (ctx $f j)) 9)))
+            (Record (= (rest) (Loose $x)))
+            (Record (= (branch $x) (amb $x $x)))
+            (Record (= (bad) (unify (fn x (ctx $p x)) (fn y (g y))
+                                  (App (fn x (ctx $p x x)) 5) bad)))))))
+        !(module:query &local (quote (same (Box a a))))
+        !(module:query &local (quote (same (Box a b))))
+        !(module:query &local (quote (term (fn i i))))
+        !(module:query &local (quote (term (fn i done))))
+        !(module:query &local (quote (under (fn x (g x)))))
+        !(module:query &local (quote (rest)))
+        !(module:query &local (quote (branch (Box a b))))
+        !(module:query &local (quote (bad)))
+    """, "()", "(Answers (a))", "(Answers ((same (Box a b))))", "(Answers ((term (Lam (idx 0)))))",
+            "(Answers (done))", "(Answers ((g 9)))", "not-closed-data",
+            "(Answers ((Box a b) (Box a b)))", "(Fault ContextualArityRefused)")
+
+
+def returned_evidence(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    example = (root / "returned_evidence.metta").read_text()
+    setup = example.split("!(bind! &two")[0]
+
+    def nat(n):
+        return "(succ " * n + "zero" + ")" * n
+
+    def carried(n):
+        y = nat(n)
+        return f"(Answers ((Pair {y} (Refl {y}))))"
+
+    r.check(example, *["()"]*4, carried(3), carried(3), "(Fault type-mismatch)",
+            "Outside", "()", "294", "(Executions 1 0 0 native)",
+            "()", "()", "()", "4", "()", "()", carried(4), "()", "Unavailable")
+    r.check(example.split("!(App &two")[0] + """
+        !(bind! &twice (let (Answers ($f)) (module:query &m
+          (quote (rec.times (succ (succ zero))))) $f))
+        !(App (eqs:within &m &twice) zero)
+        !(module:query &m (quote (Ref rec.times (succ zero) zero)))
+        !(case (eqs:graph &m &twice (quote (Ref rec.times (succ zero))))
+            (((NotWitnessed (Answers ((Rejected $why $term)))) $why)
+             ($other Unexpected)))
+        !(eqs:graph &m (quote (fn x Nat $free)) (quote (Ref rec.times zero)))
+        """, *["()"]*5, "(Answers (zero))", "(Answers (zero))", "endpoints",
+            "(NotWitnessed OpenTerms)")
+    # The checked endpoint depends on both arguments. The ordinary
+    # call and the induction term are each compared with integer addition.
+    queries, expected = [setup], ["()"]*3
+    for n in (0, 1, 3):
+        for x in (0, 2, 4):
+            for f in ("rec.carry", "rec.agree"):
+                for call in (f"(App ({f} {nat(n)}) {nat(x)})", f"(Ref {f} {nat(n)} {nat(x)})"):
+                    queries.append(f"!(module:query &m (quote {call}))")
+                    expected.append(carried(n+x) if f == "rec.carry"
+                                    else f"(Answers ((Refl {nat(n+x)})))")
+    r.check("\n".join(queries), *expected)
+    # A name in a type must come from the earlier telescope. A proof
+    # checked by J needs its actual induction hypothesis.
+    prefix = setup.split("!(bind! &m")[0]
+    # Replace the unary helper's base clause with a second definition
+    # of addition, without touching any checked declarations. Checking
+    # just the two numerical groups would silently drop an occurrence.
+    r.check(prefix + """
+        !(bind! &raw (eqs:translate &doc ()))
+        !(bind! &shadow (module:install (cons-atom Source
+           (map-atom (range-atom 1 (size-atom &raw)) $i
+             (index-atom &raw (if (== $i 5) 2 $i))))))
+        !(module:query &shadow (quote (rec.plus zero zero)))
+        !(link:prepare &shadow rec.times 7)
+        !(link:prepare &shadow rec.plus 1)
+        """, *["()"]*4, "(Answers (zero zero))", "Outside", "Outside")
+    for before, after, why in [
+        ("(rec.copy n)", "(rec.agree n)", "NotTranslated BadSignature"),
+        ("(rec.copy n)", "(rec.carry n)", "NotTranslated BadSignature"),
+        ("(rec.copy n)", "(rec.copy n n)", "NotTranslated BadSignature"),
+        ("(rec.copy n)", "(rec.plus n)", "NotTranslated BadSignature"),
+        ("(rec.copy n)", "(rec.unknown n)", "NotTranslated BadSignature"),
+        ("(rec.agree $k)", "(rec.agree x)", "NotTranslated UnsafeBody"),
+        ("(App (rec.agree $k) x)", "(Refl (rec.plus $k x))", "Unadmitted endpoints"),
+        ("(succ y)", "(succ x)", "Unadmitted endpoints"),
+        ("(rec.copy zero) zero", "(rec.copy zero) (succ zero)", "Unadmitted endpoints"),
+    ]:
+        assert before in prefix
+        r.check(prefix.replace(before, after) + "!(eqs:install &doc)",
+                "()", "()", f"({why})")
+
+    # Same arithmetic slot, different expansions. Each call computes a
+    # successor either directly or via addition of one to the prior answer.
+    r.check("""
+        !(import! &self relay_linked_method)
+        !(bind! &m (eqs:install (quote (Source
+          (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
+          (Record (= (rec.plus zero $x) $x))
+          (Record (= (rec.plus (succ $k) $b) (succ (rec.plus $k $b))))
+          (Record (: rec.other (Pi n Nat (Pi m Nat Nat))))
+          (Record (= (rec.other zero $x) $x))
+          (Record (= (rec.other (succ $k) $b) (rec.plus (rec.other $k $b) (succ zero))))))))
+        !(bind! &old (link:prepare &m rec.plus 7))
+        !(link:reuse &m rec.other 7 &old)
+        !(aff:apply &old 35)
+        !(module:query &m (quote (type:equal (Pi n Nat (Pi x Nat Nat)) (Ref rec.plus) (Ref rec.other))))
+        !(let $ds (module:inspect &m)
+           (let* (((Record (: $f (Definition $A $body))) (index-atom $ds 7))
+                  ((Record (: $g (Definition $B $other))) (index-atom $ds 8)))
+              (== $body $other)))
+        """, "()", "()", "()", "matches", "42",
+            "(Answers ((Rejected not-convertible (type:equal (Pi Nat (Pi Nat Nat)) "
+            "(Ref rec.plus) (Ref rec.other)))))", "False")
+
+    r.check(setup + """
+        !(case (eqs:graph &m (quote (Ref rec.copy)) (quote (fn n Nat n)))
+           (((NotWitnessed (Answers ((Rejected $why $term)))) $why)
+            ($other Unexpected)))
+        """, "()", "()", "()", "endpoints")
+
+    # Returning a dependent type leaves its binder intact. Compare by
+    # conversion: the live body may still contain a reference under it.
+    r.check("""
+        !(import! &self relay_equations)
+        !(bind! &m (eqs:install (quote (Source
+          (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
+          (Record (= (rec.plus zero $x) $x))
+          (Record (= (rec.plus (succ $k) $b) (succ (rec.plus $k $b))))
+          (Record (: rec.paths (Pi n Nat (Sort 0))))
+          (Record (= (rec.paths zero) (Pi x Nat (Id Nat (rec.plus zero x) x))))
+          (Record (= (rec.paths (succ $k)) (Sigma y Nat (Id Nat y (rec.plus $k y)))))))))
+        !(map-atom (quote (zero (succ zero) (succ (succ zero)))) $i
+          (let* (((Answers ($source)) (module:query &m (quote (rec.paths $i))))
+                 ((Answers ($checked)) (module:query &m (quote (Ref rec.paths $i)))))
+            (module:query &m (quote (type:equal (Sort 0) $source $checked)))))
+        """, "()", "()", "(" + " ".join(["(Answers ((Equal (Sort 0))))"]*3) + ")")
+
+    # A saturated step exposes J directly. Its arguments are still
+    # checked syntax, not calls to be dispatched before checking.
+    r.check("""
+        !(import! &self relay_linked_method)
+        !(bind! &m (eqs:install (quote (Source
+          (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
+          (Record (= (rec.plus zero $x) $x))
+          (Record (= (rec.plus (succ $k) $b) (succ (rec.plus $k $b))))
+          (Record (: rec.copy (Pi n Nat Nat)))
+          (Record (= (rec.copy zero) zero))
+          (Record (= (rec.copy (succ $k)) (succ (rec.copy $k))))
+          (Record (: rec.agree (Pi n Nat (Pi x Nat
+            (Id Nat (rec.plus (rec.copy n) x) (rec.plus n x))))))
+          (Record (= (rec.agree zero $x) (Refl $x)))
+          (Record (= (rec.agree (succ $k) $x)
+            (J Nat (rec.plus (rec.copy $k) $x)
+               (fn y (fn p (Id Nat (succ (rec.plus (rec.copy $k) $x)) (succ y))))
+               (Refl (succ (rec.plus (rec.copy $k) $x)))
+               (rec.plus $k $x)
+               (rec.agree $k $x))))))))
+        !(module:query &m (quote (rec.agree (succ zero) (succ (succ zero)))))
+        !(module:query &m (quote (Ref rec.agree (succ zero) (succ (succ zero)))))
+        !(link:lower &m rec.plus (Depth 2))
+        """, "()", "()", *[f"(Answers ((Refl {nat(3)})))"]*2, "(Lowered (Lam (+ 2 (* (idx 0) 1))))")
+
+
 def private_offers(r):
     # A proposal holder receives only the explicitly shared view.
     # The joint read permission is the intersection, not the union.
@@ -2634,6 +3529,163 @@ def retained_reads(r):
     """, "()", "()", "()", "dfs", "(Page (1) more)", "()", "invalidated")
 
 
+def revalidation(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    r.check((root / "retained_readings.metta").read_text(),
+            "()", "dfs", "(Page ((seen north warm)) more)", "()", "()", "()",
+            "invalidated", "revalidated", "True", "stale",
+            "(Page ((seen north warm) (seen south wet) (seen south cold)) complete)",
+            "()", "dfs", "(Page (0) more)", "()", "invalidated", "invalidated", "cancelled")
+
+    # Read a separate Space, including edits that keep the number of
+    # matching rows but replace the occurrences. Repeated advances move
+    # the start of the next suffix, not the queue.
+    for edit, valid in [
+        ("!(add-atom &db (p b 1))", True),
+        ("!(add-atom &db (p a 3 4))", True),
+        ("!(add-atom &db (p a 2))", False),
+        ("!(add-atom &db (p $x 3))", False),
+        ("!(add-atom &db (p b (nested)))", False),
+        ("!(add-atom &db (fn a a))", False),
+        ("!(bind! &db (new-space))", False),
+        ("!(remove-atom &db (p a 1)) !(add-atom &db (p a 1))", False),
+        ("!(add-atom &self (other 1)) !(add-atom &db (p c 2))", True),
+    ]:
+        r.check(f"""
+            !(bind! &db (new-space))
+            !(add-atom &db (p a 1))
+            !(add-atom &db (p a 2))
+            !(bind! &s (search (match &db (p a $i) $i)))
+            !(take &s 1)
+            {edit}
+            !(work:revalidate &s)
+            !(take &s 6)
+            """, *["()"]*4, "(Page (2) more)", *["()"]*edit.count("!("),
+                *(["revalidated", "(Page (1) complete)"] if valid else ["invalidated"]*2))
+
+    # A visited leg uses the preceding binding. An unvisited leg is
+    # not a read, but a visited leg with no answers is.
+    for facts, valid in [("(q 2)", True), ("(p 1)", False)]:
+        r.check(f"""
+            {facts}
+            !(bind! &s (search (amb (count (reify (match &self (, (p $i) (q $i)) $i))) next)))
+            !(work:schedule &s dfs)
+            !(take &s 1)
+            !(add-atom &self (q 1))
+            !(work:revalidate &s)
+            !(take &s 4)
+            """, "()", "dfs", "(Page (0) more)", "()",
+                *(["revalidated", "(Page (next) complete)"] if valid else ["invalidated"]*2))
+    for pattern, edit, suffix in [
+        ("(, (p $i) (q $i))", "(q 2)", "(Page (1) complete)"),
+        ("(, (p $i) (q $i))", "(q 1)", None),
+        ("(| (p $i) (q $i))", "(p 2)", None),
+        ("(| (p $i) (q $i))", "(r 2)", "(Page (1 1) complete)"),
+        ("(p $i)", "(: a Nat)", None),
+        ("(p $i)", "(= (f $x) $x)", None),
+    ]:
+        r.check(f"""(p 1) (p 1) (q 1)
+            !(bind! &s (search (match &self {pattern} $i)))
+            !(take &s 1)
+            !(add-atom &self {edit})
+            !(work:revalidate &s) !(take &s 9)
+            """, "()", "(Page (1) more)", "()",
+                *(["revalidated", suffix] if suffix else ["invalidated"]*2))
+
+    # A cut sweep should discover three nonempty phases: neither count
+    # read, just p read, both read. No exact instruction count is assumed.
+    phases = []
+    for cut in range(34):
+        admitted = []
+        for edit in ("p", "q", "pq", "r"):
+            changes = " ".join(f"!(add-atom &self ({key} 2))" for key in edit)
+            program = f"""(p 1) (q 1)
+                (= (both) (let $a (count (reify (match &self (p $i) $i)))
+                       (let $b (count (reify (match &self (q $j) $j))) (Pair $a $b))))
+                !(bind! &s (search (both)))
+                !(take &s 1 {cut})
+                {changes}
+                !(work:revalidate &s)
+                !(take &s 1 800)"""
+            result = r.execute(program)
+            outputs = result.stdout.splitlines()
+            if result.returncode or len(outputs) != 4 + len(edit):
+                raise AssertionError((program, result))
+            early, (status, page) = outputs[1], outputs[-2:]
+            if early not in ("[(Page () paused)]", "[(Page ((Pair 1 1)) complete)]"):
+                raise AssertionError((cut, early))
+            if status == "[revalidated]":
+                admitted.append(edit)
+                a, b = 1 + ("p" in edit), 1 + ("q" in edit)
+                want = f"[(Page ((Pair {a} {b})) complete)]" if "paused" in early else "[(Page () complete)]"
+                if page != want or ("complete" in early and edit != "r"):
+                    raise AssertionError((program, outputs, want))
+            elif (status, page) != ("[invalidated]", "[invalidated]"):
+                raise AssertionError((program, outputs))
+            r.count += 1
+        if not phases or phases[-1] != admitted:
+            phases.append(admitted)
+    if phases != [["p", "q", "pq", "r"], ["q", "r"], ["r"]]:
+        raise AssertionError(phases)
+
+
+    # Two parallel first edges, two later second edges. Identify the
+    # interval where the first read is fixed and the second is still open.
+    phases = []
+    for cut in range(24):
+        admitted = []
+        for edit, additions, remaining in [
+            ("first", "!(add-atom &self (edge a b))", ""),
+            ("second", "!(add-atom &self (edge b c)) !(add-atom &self (edge b c))",
+             " ".join(["(via b c)"]*4)),
+        ]:
+            program = f"""(edge a b)
+                (edge a b)
+                !(bind! &s (search
+                    (let $y (match &self (edge a $i) $i)
+                       (match &self (edge $y $j) (via $y $j)))))
+                !(take &s 1 {cut})
+                {additions}
+                !(work:revalidate &s)
+                !(take &s 8)"""
+            result = r.execute(program)
+            outputs = result.stdout.splitlines()
+            if result.returncode or len(outputs) != 4 + additions.count("!("):
+                raise AssertionError((program, result))
+            if outputs[-2:] == ["[revalidated]", f"[(Page ({remaining}) complete)]"]:
+                admitted.append(edit)
+            elif outputs[-2:] != ["[invalidated]"]*2:
+                raise AssertionError((cut, program, outputs))
+            r.count += 1
+        if not phases or phases[-1] != admitted:
+            phases.append(admitted)
+    if phases != [["first", "second"], ["second"], []]:
+        raise AssertionError(phases)
+
+    # Revalidate a union as one operation. An edit to either source
+    # can invalidate it. No-op revalidation does not advance the work.
+    for left, right, ok in [("q", "other", True), ("p", "other", False), ("q", "p", False)]:
+        r.check(f"""
+            !(bind! &db (new-space))
+            !(add-atom &db (other 1))
+            (p 1) (p 1)
+            !(bind! &s (search (match (| &self &db) (p $i) $i)))
+            !(take &s 1)
+            !(add-atom &self ({left} 2))
+            !(add-atom &db ({right} 2))
+            !(work:revalidate &s)
+            !(work:revalidate &s)
+            !(take &s 2)
+            """, "()", "()", "()", "(Page (1) more)", "()", "()",
+                *(["revalidated", "current", "(Page (1) complete)"] if ok else ["invalidated"]*3))
+    r.check("""
+        !(let $s (work:live (amb first second)) (work:revalidate $s))
+        !(let $s (search (amb a b)) (let $t (work:transfer $s)
+             (pair (work:revalidate $s) (work:revalidate $t))))
+        !(let $s (search next) (let $_ (work:cancel $s) (work:revalidate $s)))
+        """, "protected", "(pair moved current)", "cancelled")
+
+
 def review_laws(r):
     root = Path(__file__).resolve().parents[2] / "examples/relay"
     r.check((root / "judgments.metta").read_text(),
@@ -2690,6 +3742,21 @@ def review_laws(r):
 
 
 def scoped_observations(r):
+    # Revisit the same local datum on both sides of a signature change.
+    # A successful scope check in the outer program cannot follow
+    # the term to a Space where the same field binds nothing.
+    switch = """
+        (: Extra (AbtSignature Wrap (Fields body) (Bind1 body)))
+        !(bind! &other (new-space))
+        !(let* (($x (quote (Wrap (idx 0))))
+                ($here (unify $a $x yes no))
+                ($there (in &other (unify $b $x yes no)))
+                ($back (unify $c $x yes no)))
+           (Views $here $there $back))
+    """
+    r.check(switch, "()", "(Views yes no yes)")
+    r.check(switch.replace("Wrap (idx 0)", "Wrap ok"), "()", "(Views yes yes yes)")
+
     r.check("""
         !(import! &self relay_image)
         !(bind! &a (source:read metta "(= (square $x) (* $x $x))"))
@@ -3409,6 +4476,10 @@ def main():
     presentations(r)
     families(r)
     scientist(r)
+    consultation(r)
+    adaptive(r)
+    reports(r)
+    study_revisions(r)
     specialization(r)
     knowledge(r)
     transforms(r)
@@ -3457,8 +4528,14 @@ def main():
     contracts(r)
     signature(r)
     equations(r)
+    linked_equations(r)
+    returned_evidence(r)
+    indexed_equations(r)
+    revised_equations(r)
+    inspections(r)
     private_offers(r)
     retained_reads(r)
+    revalidation(r)
     review_laws(r)
     scoped_observations(r)
     signals(r)

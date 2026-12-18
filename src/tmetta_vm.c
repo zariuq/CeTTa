@@ -37,10 +37,19 @@ typedef struct {
     BindingValue value;
 } TmCaptureObservation;
 
+typedef struct TmReadKey {
+    Atom *pattern;
+    struct TmReadKey *next;
+} TmReadKey;
+
 typedef struct TmRead {
     TmCollector *collector;
     Atom *owner;
     SpaceReadToken version;
+    /* A retained root can justify a disjoint data append. A null
+     * key list pins the complete source, including a language switch. */
+    TmReadKey *keys;
+    CettaCount ceiling;
     const TmCaptureObservation *captures;
     size_t capture_count;
     struct TmRead *next;
@@ -148,7 +157,29 @@ typedef struct TmNameRead {
     struct TmNameRead *next;
 } TmNameRead;
 
+/* A closed query never exports local assignments, but even a scalar
+ * result must still be inspected for residual constraints. Read-only
+ * execution alone says nothing about either of these observations. */
+typedef enum {
+    TM_WITH_BINDINGS,
+    TM_CLOSED_ANSWERS,
+    TM_VALUES_ONLY
+} TmAnswerUse;
+
+/* Positive syntax facts are private to a running evaluation. A slot
+ * owns neither the atom nor the program; all programs stay pinned until
+ * machine_dispose. A collision simply forgets the previous facts. */
+enum { TM_FACT_SLOTS = 128 };
+typedef struct {
+    uintptr_t address;
+    const TmProgram *program;
+    uint64_t epoch;
+    uint32_t arena;
+    bool parsed, scoped, normal;
+} TmSyntaxFacts;
+
 typedef struct TmMachine {
+    TmSyntaxFacts *facts;
     CettaLibraryContext *context;
     Space *home;
     Space *space;
@@ -184,7 +215,7 @@ typedef struct TmMachine {
     bool read_only;
     bool retain_reads;
     TmNameRead *names_read;
-    bool values_only;
+    TmAnswerUse answer_use;
     bool escaped_locals;
     TmTransaction *transaction;
     Atom *error;
@@ -194,7 +225,7 @@ static const char tm_frontier_kind[] = "tmetta-frontier";
 
 static CettaCallOutcome evaluate(CettaLibraryContext *context, Space *space,
     Registry *registry, Arena *output, Atom *expression, int fuel,
-    const Bindings *seed, TmMachine *parent, bool read_only,
+    const Bindings *seed, TmMachine *parent, TmAnswerUse use,
     AnswerBank *answers, CettaEvalEpisode *episode, TmProgram *prepared);
 static Space *transaction_space(TmTransaction *transaction, Space *source);
 static Space *transaction_local(TmTransaction *transaction, Atom *ref);
@@ -563,7 +594,7 @@ static bool finish_branch(TmMachine *machine, TmBranch *branch, bool answer) {
         const Bindings *image = &branch->bindings;
         /* EvalOutcome observes a completed scalar directly. Collectors
          * and internal evaluations export the full answer image. */
-        if (collector == &machine->root && machine->values_only &&
+        if (collector == &machine->root && machine->answer_use == TM_VALUES_ONLY &&
             tm_scalar_leaf(branch->value)) image = NULL;
         if (!answer_bank_add(&collector->answers, branch->value, image, NULL, NULL)) return false;
     }
@@ -649,25 +680,29 @@ static bool scope_local_to(const TmScope *scope, const TmCollector *collector) {
     return false;
 }
 
-static bool collection_current(const TmMachine *machine, const TmCollector *collector) {
-    if (!space_theory_token_matches_live_space(collector->program, collector->program.space))
-        return false;
+static bool read_captures_current(const TmMachine *machine, const TmRead *read) {
     Bindings *captures = &tm_world(machine)->captures;
-    for (const TmRead *read = collector->reads; read; read = read->next) {
-        if (!space_read_token_matches_live_space(read->version, read->owner->ground.ptr))
+    for (size_t i = 0; i < read->capture_count; ++i) {
+        const TmCaptureObservation *observed = &read->captures[i];
+        BindingValue current = bindings_lookup_value_id(captures, observed->name);
+        if (current.skeleton != observed->value.skeleton || current.context != observed->value.context)
             return false;
-        for (size_t i = 0; i < read->capture_count; ++i) {
-            const TmCaptureObservation *observed = &read->captures[i];
-            BindingValue current = bindings_lookup_value_id(captures, observed->name);
-            if (current.skeleton != observed->value.skeleton || current.context != observed->value.context)
-                return false;
-        }
     }
     return true;
 }
 
+static bool collection_current(const TmMachine *machine, const TmCollector *collector) {
+    if (!space_theory_token_matches_live_space(collector->program, collector->program.space))
+        return false;
+    for (const TmRead *read = collector->reads; read; read = read->next)
+        if (!space_read_token_matches_live_space(read->version, read->owner->ground.ptr) ||
+            !read_captures_current(machine, read)) return false;
+    return true;
+}
+
 static bool prepare_read(TmMachine *machine, TmCollector *collector, Space *space,
-                         SpaceReadToken version, const TmCaptureSet *captures, TmRead **prepared) {
+                         SpaceReadToken version, const TmCaptureSet *captures, TmReadKey *keys,
+                         TmRead **prepared) {
     Atom *owner = NULL;
     TmCaptureObservation *observed = NULL;
     if ((collector->parent || machine->retain_reads) && captures->len) {
@@ -688,7 +723,7 @@ static bool prepare_read(TmMachine *machine, TmCollector *collector, Space *spac
                 machine->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
                 return false;
             }
-            if (!observed) continue;
+            if (!observed && (collector->parent || !read->keys || keys == read->keys)) continue;
         }
         read = work(machine, sizeof *read);
         if (!read) return false;
@@ -697,6 +732,10 @@ static bool prepare_read(TmMachine *machine, TmCollector *collector, Space *spac
         read->collector = collector;
         read->owner = owner;
         read->version = version;
+        if (!collector->parent && keys) {
+            read->keys = keys;
+            read->ceiling = space_length64(space);
+        }
         read->captures = observed;
         read->capture_count = captures->len;
         read->next = *prepared;
@@ -853,10 +892,53 @@ static Atom *reduce_opened(TmMachine *machine, Bindings *bindings, Atom *opened,
     return result;
 }
 
+/* Keep only immutable, variable-free graphs in a machine-owned
+ * allocation epoch. A child under a binder may be normal but need
+ * outer binders; neither normality nor parsing licenses extraction. */
+static TmSyntaxFacts *syntax_facts(TmMachine *m, const Atom *term) {
+    if (!term || term->kind != ATOM_EXPR || !term->expr.len ||
+        !m->query.relay || atom_has_vars(term) || !term->arena_id) return NULL;
+    const Arena *owner = arena_owns_atom(&m->arena, term) ? &m->arena :
+                         arena_owns_atom(&m->query.arena, term) ? &m->query.arena : NULL;
+    if (!owner || !atom_graph_is_closed_for_arena(owner, term)) return NULL;
+    if (!m->facts) {
+        m->facts = calloc(TM_FACT_SLOTS, sizeof *m->facts);
+        if (!m->facts) return NULL;
+    }
+    uintptr_t address = (uintptr_t)term;
+    size_t i = ((address >> 4) ^ (address >> 13)) % TM_FACT_SLOTS;
+    TmSyntaxFacts *entry = &m->facts[i];
+    if (entry->address != address || entry->program != m->program ||
+        entry->arena != owner->identity || entry->epoch != owner->reset_epoch)
+        *entry = (TmSyntaxFacts){.address = address, .program = m->program,
+            .arena = owner->identity, .epoch = owner->reset_epoch};
+    return entry;
+}
+
+static Atom *match_syntax(TmMachine *m, Atom *term) {
+    TmSyntaxFacts *facts = syntax_facts(m, term);
+    if (facts && facts->parsed) return term;
+    Atom *read = abt_parse_or_scoped(&m->program->binders, &m->arena, term);
+    if (facts && read == term && !tm_capacity_failed()) facts->parsed = true;
+    return read;
+}
+
+static bool match_closed(TmMachine *m, Atom *term) {
+    TmSyntaxFacts *facts = syntax_facts(m, term);
+    if (facts && facts->scoped) return true;
+    if (!abt_scope_check(&m->program->binders, 0, term)) return false;
+    if (facts) facts->scoped = true;
+    return true;
+}
+
 static Atom *contextual_normalize(TmMachine *machine, Bindings *bindings, Atom *source, int *status) {
     if (source && tm_scalar_leaf(source)) return source;
+    TmSyntaxFacts *facts = syntax_facts(machine, source);
+    if (facts && facts->normal) return source;
     Atom *opened = source ? apply_bindings(machine, bindings, source) : NULL;
-    return reduce_opened(machine, bindings, opened, status);
+    Atom *result = reduce_opened(machine, bindings, opened, status);
+    if (facts && result == source) facts->normal = true;
+    return result;
 }
 
 static Atom *contextual_projection(TmMachine *machine, uint32_t arity, Atom *helper,
@@ -1043,8 +1125,8 @@ static bool push_pair(TmPairs *stack, TmPair pair) {
 static int match_data_internal(TmMachine *machine, Bindings *bindings,
     Atom *left, Atom *right, BindingsBuilder *trail) {
     const AbtSignature *signature = &machine->program->binders;
-    left = abt_parse_or_scoped(signature, &machine->arena, left);
-    right = abt_parse_or_scoped(signature, &machine->arena, right);
+    left = match_syntax(machine, left);
+    right = match_syntax(machine, right);
     if (tm_capacity_failed()) return -1;
     if (!left || !right) return 0;
     TmPairs first = {0}, second = {0};
@@ -1092,7 +1174,7 @@ static int match_data_internal(TmMachine *machine, Bindings *bindings,
         }
         if (a->kind == ATOM_VAR || b->kind == ATOM_VAR) {
             Atom *body = a->kind == ATOM_VAR ? b : a;
-            if (!abt_scope_check(signature, 0, body) ||
+            if (!match_closed(machine, body) ||
                 !(trail ? match_atoms_builder(a, b, trail, &machine->arena) :
                     match_atoms(a, b, bindings, &machine->arena))) {
                 result = tm_capacity_failed() ? -1 : 0;
@@ -2013,7 +2095,7 @@ static bool transaction_evaluate_bound(void *context, Arena *arena, Atom *expres
     answer_bank_init(&answers);
     CettaEvalEpisode episode;
     CettaCallOutcome outcome = evaluate(machine->context, machine->space, machine->registry,
-        arena, expression, -1, bindings, machine, true, &answers, &episode, NULL);
+        arena, expression, -1, bindings, machine, TM_WITH_BINDINGS, &answers, &episode, NULL);
     *results = NULL; *len = 0; *error = NULL;
     if (givens) *givens = NULL;
     bool ok = outcome.kind != CETTA_CALL_RAISED && outcome.kind != CETTA_CALL_INTERRUPTED;
@@ -2390,7 +2472,7 @@ static int match_scalar_in_place(TmMachine *machine, TmBranch *branch, TmScope *
  * Everything needed by the next step consists of the pinned equation and
  * its scalar environment. Root answers are independently owned. */
 static bool can_rotate(const TmMachine *m, const TmBranch *b) {
-    return m->arena.live_bytes >= 256u * 1024u && m->values_only &&
+    return m->arena.live_bytes >= 256u * 1024u && m->answer_use == TM_VALUES_ONLY &&
         m->input_scope == &m->empty_scope && !m->collectors && !m->root.reads && !m->names_read &&
         !m->transaction &&
         !m->program_pins->next && m->query.allocated == m->entry_code &&
@@ -2695,7 +2777,7 @@ static bool relay_work_call(TmMachine *, TmBranch *, Atom *, bool *);
  * a subsequent continuation. Escape, capture, need, shared constraints
  * and outstanding alternatives all disable the projection. */
 static void relay_release_tail(TmMachine *m, TmBranch *b, Atom *call) {
-    if (!m->query.relay || !m->values_only || m->exports || m->escaped_locals ||
+    if (!m->query.relay || m->answer_use != TM_VALUES_ONLY || m->exports || m->escaped_locals ||
         m->input_scope != &m->empty_scope || m->collectors || m->transaction ||
         b->continuation || b->world || b->producer || b->census || b->delay ||
         b->residual || b->retry_constraints || b->collector != &m->root ||
@@ -3178,6 +3260,9 @@ typedef struct {
     SpaceReadToken version;
     TmCaptureSet captures;
     bool consulted;
+    bool rigid_rows;
+    bool watch;
+    TmReadKey *keys;
 } TmQuerySpace;
 
 typedef struct {
@@ -3273,24 +3358,88 @@ static int flat_read_refutes(const TmMachine *machine, const Atom *pattern, cons
     return 0;
 }
 
-/* Prepare the complete read before any selected template can run. The
- * scan of the space shares the transform reader on ordinary native bags.
- * Other space kinds keep their public view and existing encounter order.
- * An authored selector can miss a contextual atom whose head changes upon
- * opening, so the scan reads every atom and the scoped matcher tries each. */
+/* Use only scalar keys whose equality the index knows. A row must also
+ * keep its physical form when opened: even a closed ctx can change heads. */
+static bool rigid_key(const TmMachine *machine, const Atom *key) {
+    if (!flat_read_key(machine, key) || tm_named(key->expr.elems[0], "ABTBind"))
+        return false;
+    for (CettaExprIndex i = 1; i < key->expr.len; ++i) {
+        Atom *field = key->expr.elems[i];
+        if (field->kind == ATOM_GROUNDED && field->ground.gkind == GV_FLOAT) return false;
+    }
+    return true;
+}
+
+/* Every visited leg participates, even when it yielded nothing.
+ * Variables in this test are wildcards, not retained slot identities. */
+static bool same_read_key(const Atom *a, const Atom *b) {
+    if (a->expr.len != b->expr.len) return false;
+    for (CettaExprIndex i = 0; i < a->expr.len; ++i) {
+        Atom *x = a->expr.elems[i], *y = b->expr.elems[i];
+        if (x->kind == ATOM_VAR && y->kind == ATOM_VAR) continue;
+        if (!atom_eq(x, y)) return false;
+    }
+    return true;
+}
+
+static bool watch_key(TmMachine *m, TmQuerySpace *source, Atom *pattern) {
+    if (!rigid_key(m, pattern)) {
+        source->watch = false;
+        return true;
+    }
+    if (source->keys && same_read_key(source->keys->pattern, pattern)) return true;
+    /* An advancing generator can perform the same read indefinitely.
+     * Reuse the latest immutable test, never a result or its bindings. */
+    if (!source->keys) {
+        TmRead *last = m->root.reads;
+        while (last && last->version.space != source->space) last = last->next;
+        if (last && last->keys && !last->keys->next &&
+            same_read_key(last->keys->pattern, pattern)) {
+            source->keys = last->keys;
+            return true;
+        }
+    }
+    TmReadKey *key = work(m, sizeof *key);
+    if (!key || !(key->pattern = atom_deep_copy_single(&m->arena, pattern))) return false;
+    key->next = source->keys;
+    source->keys = key;
+    return true;
+}
+
+/* The first full scan can justify narrowing later legs of this same
+ * selection. The index offers occurrences in slot order, never bindings.
+ * The authored pattern and caller still decide every match. */
 static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *frame,
-                         Space *space, Atom *pattern, TmCaptureSet *captures, TmMatches *matches) {
+                         TmQuerySpace *source, Atom *pattern, TmCaptureSet *captures, TmMatches *matches) {
+    Space *space = source->space;
     SpaceMatchScan scan;
     space_match_scan_init_empty(&scan);
-    bool borrowed = false;
+    bool borrowed = false, certify = false;
+    Atom *key = pattern;
+    if ((source->rigid_rows || source->watch) && !branch->bindings.eq_len &&
+        !branch->bindings.prime_ext && rigid_key(machine, pattern)) {
+        key = apply_bindings(machine, &branch->bindings, pattern);
+        if (!key) return false;
+    }
+    if (source->watch && !watch_key(machine, source, key)) return false;
     if (space_plan_is_bag(space) && !space_dense_facts(space) && !space->overlay_base &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
-        Atom *any = atom_var_with_id(&machine->arena, "stored", fresh_var_id());
-        borrowed = any &&
-            space_match_scan_open(&scan, space, &machine->arena, any,
-                                  SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
-                SPACE_MATCH_CURSOR_READY;
+        if (source->rigid_rows && !branch->bindings.eq_len && !branch->bindings.prime_ext &&
+            rigid_key(machine, pattern) &&
+            space_read_token_matches_live_space(source->version, space)) {
+            if (rigid_key(machine, key))
+                borrowed = space_match_scan_open(&scan, space, &machine->arena, key,
+                    SPACE_MATCH_SCAN_MODULE_ORDER, NULL) == SPACE_MATCH_CURSOR_READY;
+        }
+        if (!borrowed) {
+            Atom *any = atom_var_with_id(&machine->arena, "stored", fresh_var_id());
+            borrowed = any && space_match_scan_open(&scan, space, &machine->arena, any,
+                SPACE_MATCH_SCAN_INDEX_ORDER, NULL) == SPACE_MATCH_CURSOR_READY;
+            certify = borrowed && matches && !source->consulted &&
+                !machine->program->mixed.in_term_binders && !space->dep_count &&
+                !space_imported_length(space) && !space_match_reads_occurrences(space, space_length64(space));
+        }
     }
     SpaceReadToken version =
         borrowed ? space_match_scan_read(&scan) : space_read_token(space);
@@ -3313,6 +3462,10 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
             if (index == length) break;
             stored = space_view_get_at64(space, index);
         }
+        if (certify)
+            certify = rigid_key(machine, stored) && !atom_has_vars(stored) &&
+                (!machine->query.relay ||
+                 relay_record_view(&machine->program->binders, &machine->arena, stored) == stored);
         if (flat_key) {
             int refuted = flat_read_refutes(machine, pattern, stored, captures);
             if (refuted < 0) { ok = false; break; }
@@ -3326,11 +3479,18 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
         machine->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
         ok = false;
     }
+    if (ok && certify) source->rigid_rows = true;
     return ok;
 }
 
 static bool query_form(const Atom *term, const char *head) {
     return term && term->kind == ATOM_EXPR && term->expr.len && tm_named(term->expr.elems[0], head);
+}
+
+static bool append_readable(Space *s) {
+    return space_plan_is_bag(s) && !s->overlay_base && !s->dep_count &&
+        !space_imported_length(s) && !space_dense_facts(s) &&
+        s->match_backend.kind == SPACE_ENGINE_NATIVE;
 }
 
 /* Comma threads each substitution through the remaining reads. Alternatives
@@ -3367,10 +3527,10 @@ static bool select_pattern(TmMachine *machine, TmBranch *branch, TmContinuation 
     }
     for (CettaExprIndex i = 0; i < count; ++i) {
         TmQuerySpace *source = &sources[i];
-        source->consulted = true;
-        if (!scan_matches(machine, branch, frame, source->space, pattern,
+        if (!scan_matches(machine, branch, frame, source, pattern,
                           branch->collector->parent || machine->retain_reads ?
                           &source->captures : NULL, matches)) return false;
+        source->consulted = true;
     }
     return true;
 }
@@ -3399,6 +3559,8 @@ static bool prepare_match(TmMachine *machine, TmBranch *branch, TmContinuation *
         }
         sources[i].space = space;
         sources[i].version = space_read_token(space);
+        sources[i].watch = machine->retain_reads && machine->space == machine->home &&
+            !machine->program->mixed.in_term_binders && append_readable(space);
     }
     Atom *pattern = NULL;
     if (frame->code->arity != 1) {
@@ -3415,7 +3577,7 @@ static bool prepare_match(TmMachine *machine, TmBranch *branch, TmContinuation *
                 ok = false;
             } else {
                 ok = prepare_read(machine, branch->collector, source->space,
-                                  source->version, &source->captures, &reads);
+                                  source->version, &source->captures, source->watch ? source->keys : NULL, &reads);
             }
         }
         capture_set_free(&source->captures);
@@ -3695,7 +3857,7 @@ static bool apply_continuation(TmMachine *machine, TmBranch *branch) {
         if (branch->collector->parent || machine->retain_reads) {
             TmRead *reads = NULL;
             if (!prepare_read(machine, branch->collector, world, space_read_token(world),
-                              &(TmCaptureSet){0}, &reads)) return false;
+                              &(TmCaptureSet){0}, NULL, &reads)) return false;
             publish_read(reads);
         }
         restore->saved_space = branch->world;
@@ -4161,14 +4323,14 @@ static bool execute(TmMachine *machine, TmBranch *branch) {
 
 static bool machine_start(TmMachine *machine, CettaLibraryContext *context,
     Space *space, Registry *registry, Atom *expression, const Bindings *seed,
-    TmMachine *parent, bool read_only, TmProgram *prepared) {
+    TmMachine *parent, bool read_only, TmAnswerUse use, TmProgram *prepared) {
     machine->context = context;
     machine->home = space;
     machine->space = space;
     machine->registry = registry;
     machine->transaction = parent ? parent->transaction : NULL;
     machine->read_only = read_only;
-    machine->values_only = parent == NULL;
+    machine->answer_use = use;
     machine->query.relay = context->session.language_id == CETTA_LANGUAGE_RELAY;
     machine->eager = context->session.profile &&
         context->session.profile->id == CETTA_PROFILE_TMETTA_EAGER;
@@ -4339,6 +4501,7 @@ static void machine_run(TmMachine *machine) {
 
 static void machine_dispose(TmMachine *machine) {
     while (machine->branches) drop_branch(machine, machine->branches);
+    free(machine->facts);
     bindings_builder_free(&machine->scalar_trail);
     for (TmCollector *collector = machine->collectors; collector; collector = collector->next)
         answer_bank_free(&collector->answers);
@@ -4379,11 +4542,11 @@ static CettaCallOutcome machine_outcome(TmMachine *machine, Arena *output) {
 
 static CettaCallOutcome evaluate(CettaLibraryContext *context, Space *space,
     Registry *registry, Arena *output, Atom *expression, int fuel,
-    const Bindings *seed, TmMachine *parent, bool read_only,
+    const Bindings *seed, TmMachine *parent, TmAnswerUse use,
     AnswerBank *answers, CettaEvalEpisode *episode, TmProgram *prepared) {
     TmMachine machine = {0};
     machine.episode = cetta_eval_episode_begin(&parent->episode, fuel);
-    if (machine_start(&machine, context, space, registry, expression, seed, parent, read_only, prepared))
+    if (machine_start(&machine, context, space, registry, expression, seed, parent, true, use, prepared))
         machine_run(&machine);
     else machine.episode.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
     CettaCallOutcome outcome = machine_outcome(&machine, output);
@@ -4460,7 +4623,8 @@ void cetta_transform_machine_eval(CettaLibraryContext *context, Space *space,
     }
     result->frontier = NULL;
     TmMachine *machine = calloc(1, sizeof *machine);
-    if (!machine || !machine_start(machine, context, space, registry, expression, NULL, NULL, false, NULL)) {
+    if (!machine || !machine_start(machine, context, space, registry, expression,
+                                  NULL, NULL, false, TM_VALUES_ONLY, NULL)) {
         result->completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
         if (machine) frontier_free(machine);
         pthread_mutex_unlock(&runtime->mutex);

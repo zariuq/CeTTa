@@ -15,7 +15,7 @@
 
 enum {
     ABT_DEEP_TERM_DEPTH = CETTA_ABT_MUTATION == 0 ? 100000 : 1000,
-    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6,
+    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6 + 10,
 };
 
 static unsigned failures = 0;
@@ -806,6 +806,39 @@ static void test_named_readback(Arena *arena,
           "matching rejects cycles under either reading");
 }
 
+static void test_operator_position(Arena *arena, const AbtSignature *signature) {
+    Atom *a = atom_symbol(arena, "A");
+    Atom *x = atom_symbol(arena, "x");
+    Atom *arg = atom_symbol(arena, "arg");
+    Atom *use = atom_expr2(arena, var(arena, 0), arg);
+    Atom *body = node2(arena, "Lam", a, use);
+    Atom *named = node4(arena, "ABTBind", atom_symbol(arena, "Lam"),
+                        node1(arena, "Binders", x), a, atom_expr2(arena, x, arg));
+    check_atom_eq("the head is a bound occurrence", abt_parse(signature, arena, named), body);
+    check_atom_eq("a printed operator keeps its binder",
+                  abt_parse(signature, arena, abt_print(signature, arena, body)), body);
+    Atom *free_head = node2(arena, "Lam", a, node1(arena, "a0", var(arena, 0)));
+    check_atom_eq("a free operator is not captured",
+                  abt_parse(signature, arena, abt_print(signature, arena, free_head)), free_head);
+    check_atom_eq("substitution reaches operator position",
+                  abt_subst(signature, arena, 0, x, use), atom_expr2(arena, x, arg));
+
+    /* Nest applications on the left. Checking just the operands misses
+     * the loose variable; visiting the operator twice doubles each level. */
+    Atom *spine = use;
+    for (unsigned i = 0; i < 128; i++) spine = atom_expr2(arena, spine, arg);
+    CHECK(!abt_scope_check(signature, 0, spine), "loose index under a compound head");
+    Atom *closed = node2(arena, "Lam", a, spine);
+    CHECK(abt_scope_check(signature, 0, closed), "compound head under a binder");
+    CHECK(abt_shift(signature, arena, 1, 0, closed) == closed, "closed head shift is unchanged");
+    CHECK(abt_alpha_eq(abt_parse(signature, arena, abt_print(signature, arena, closed)), closed),
+          "compound head is preserved by named readback");
+    Atom *cycle = atom_expr2(arena, x, arg);
+    cycle->expr.elems[0] = cycle;
+    CHECK(!abt_scope_check(signature, 0, cycle), "cyclic operator is not a finite term");
+    CHECK(!abt_parse(signature, arena, cycle), "cyclic operator has no named parse");
+}
+
 static Atom *make_deep_lam(Arena *arena, Atom *type) {
     Atom *term = var(arena, 0);
     for (uint32_t i = 0; i < ABT_DEEP_TERM_DEPTH; i++)
@@ -1182,6 +1215,7 @@ int main(void) {
     test_locally_nameless_seams(&arena, &signature);
     test_parameter_span(&arena, &signature);
     test_named_readback(&arena, &signature);
+    test_operator_position(&arena, &signature);
     test_deep_and_cyclic_inputs(&arena, &signature);
     test_named_binders(&arena);
 

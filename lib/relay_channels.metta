@@ -41,16 +41,19 @@
 
 ; Delivery consumes Waiting. The receiving continuation is checked in
 ; the same module. It produces another program; it runs no other handler.
+(= (port:continue $schema $Q $R $A $q $k $reply)
+   (let* (($ty (port:fibre $Q $R $q))
+          ($next (quote (App (Ann (Pi r $ty (Program $Q $R $A)) $k) $reply))))
+     (module:query $schema (quote (type:normal $next)))))
+
 (= (port:read (Port $world $schema $label (AskFor $Q $R $A $q $k)))
    (case (world:facts $world)
      ((((Waiting $label)) (Pending $label))
       (((Delivered $label $sender $q $reply))
-         (let* (($ty (port:fibre $Q $R $q))
-                ($next (quote (App (Ann (Pi r $ty (Program $Q $R $A)) $k) $reply))))
-            (case (module:query $schema (quote (type:normal $next)))
-               (((Answers ((Normal (Program $Q $R $A) $program)))
-                   (Resumed $label $sender $q $reply $program))
-                ($unknown (Unresolved $unknown))))))
+         (case (port:continue $schema $Q $R $A $q $k $reply)
+            (((Answers ((Normal (Program $Q $R $A) $program)))
+                (Resumed $label $sender $q $reply $program))
+             ($unknown (Unresolved $unknown)))))
       (((Received $label $sender)) (Closed $label $sender))
       ($other (Unexpected $other)))))
 

@@ -548,7 +548,7 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, TmEquation *eq, Atom *ca
                              bool *handled) {
     *handled = false;
     if (!eq->projection || eq->visits == UINT32_MAX || m->native_declined == m->program ||
-        !m->values_only || m->read_only || m->transaction || m->retain_reads ||
+        m->answer_use != TM_VALUES_ONLY || m->read_only || m->transaction || m->retain_reads ||
         m->checkpoint.instance_id || m->collectors || b->collector != &m->root ||
         b->producer || b->census || b->delay || b->residual || b->retry_constraints ||
         m->pending || m->suspended || m->episode.budget_limited ||

@@ -1191,6 +1191,8 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
                 signature, current->expr.elems[0]->sym_id, arity);
             elems[0] = current->expr.elems[0];
         }
+        /* In each traversal the loop includes child zero exactly when
+         * it is a term. A symbolic head has already been handled here. */
         CettaExprIndex first = symbolic_head ? 1u : 0u;
         for (CettaExprIndex i = current->expr.len; i > first; i--) {
             CettaExprIndex child = i - 1u;
@@ -1204,12 +1206,6 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
                 !abt_task_push(&stack, (AbtTask){
                     ABT_TASK_VISIT, current->expr.elems[child], child_depth,
                     &elems[child], NULL}))
-                goto fail;
-        }
-        if (!symbolic_head && current->expr.len > 0) {
-            if (!abt_task_push(&stack, (AbtTask){
-                    ABT_TASK_VISIT, current->expr.elems[0], task.depth,
-                    &elems[0], NULL}))
                 goto fail;
         }
     }
@@ -1593,11 +1589,6 @@ Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term) {
                     &elems[destination], NULL, 0u, false}))
                 goto fail;
         }
-        if (!symbolic_head && current->expr.len > 0u &&
-            !abt_print_stack_push(&stack, (AbtPrintTask){
-                ABT_PRINT_VISIT, current->expr.elems[0], task.depth,
-                &elems[0], NULL, 0u, false}))
-            goto fail;
     }
 
     abt_transform_memo_free(&memo);
@@ -1925,9 +1916,11 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
         }
 
         if (current != task.term) goto fail;
+        /* A bound name in operator position is a use, including in
+         * structural ABTBind syntax with no surface expansion hook. */
         bool symbolic_head = current->expr.len > 0u &&
             current->expr.elems[0]->kind == ATOM_SYMBOL &&
-            !(expand && abt_name_env_lookup(&env, current->expr.elems[0]));
+            (!env.depth || !abt_name_env_lookup(&env, current->expr.elems[0]));
         if (symbolic_head) {
             if (!cetta_expr_len_fits_u32(current->expr.len - 1u)) goto fail;
             const AbtSignatureEntry *entry = abt_signature_lookup(
@@ -1953,11 +1946,6 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
                     ABT_PARSE_VISIT, current->expr.elems[i - 1u],
                     &elems[i - 1u], NULL, NULL, 0u, 0u}))
                 goto fail;
-        if (!symbolic_head && current->expr.len > 0u &&
-            !abt_parse_stack_push(&stack, (AbtParseTask){
-                ABT_PARSE_VISIT, current->expr.elems[0], &elems[0],
-                NULL, NULL, 0u, 0u}))
-            goto fail;
     }
 
     if (env.depth != 0u || !result ||
@@ -2023,11 +2011,6 @@ static bool abt_scope_scan(const AbtSignature *signature, uint64_t initial_depth
                     NULL, NULL}))
                 goto fail;
         }
-        if (!symbolic_head && task.term->expr.len > 0 &&
-            !abt_task_push(&stack, (AbtTask){
-                ABT_TASK_VISIT, task.term->expr.elems[0], task.depth,
-                NULL, NULL}))
-            goto fail;
     }
     abt_active_free(&active);
     abt_tasks_free(&stack);

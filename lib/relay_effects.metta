@@ -28,15 +28,20 @@
 
 ; Bind is induction on the client's syntax. An AskFor method receives
 ; a whole function of recursive results; no handler is called here.
+(: chainProgram (Definition
+   (Pi Q (Sort 0) (Pi R (Pi q Q (Sort 0))
+     (Pi A (Sort 0) (Pi B (Sort 0) (Pi p (Program Q R A)
+        (Pi f (Pi a A (Program Q R B)) (Program Q R B)))))))
+   (fn Q (fn R (fn A (fn B (fn p (fn f
+     (IndG Program (Params Q R A) (fn code (Program Q R B))
+       (Cases (Case Return f)
+              (Case Fail (Fail Q R B))
+              (Case Choose (fn l (fn r (fn u (fn v (Choose Q R B u v))))))
+              (Case AskFor (fn q (fn k (fn answers (AskFor Q R B q answers))))))
+       (Indices) p)))))))))
+
 (= (program:bind $client $B $f)
    (case (type:infer $client)
      (((Typed (Program $Q $R $A))
-        (type:normal
-          (IndG Program (Params $Q $R $A)
-            (fn p (Program $Q $R $A) (Program $Q $R $B))
-            (Cases (Case Return $f)
-                   (Case Fail (Fail $Q $R $B))
-                   (Case Choose (fn l (fn r (fn u (fn v (Choose $Q $R $B u v))))))
-                   (Case AskFor (fn q (fn k (fn answers (AskFor $Q $R $B q answers))))))
-            (Indices) $client)))
+        (type:normal (Ref chainProgram $Q $R $A $B $client $f)))
       ($else (Obligation $else)))))

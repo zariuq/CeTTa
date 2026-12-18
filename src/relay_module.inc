@@ -66,7 +66,8 @@ static Atom *relay_module_eval(TmMachine *m, RelayModule *module, Atom *term) {
     answer_bank_init(&bank);
     CettaEvalEpisode episode;
     CettaCallOutcome result = evaluate(m->context, module->space, &isolated,
-                                       a, term, -1, NULL, m, true, &bank, &episode, module->program);
+                                       a, term, -1, NULL, m, TM_CLOSED_ANSWERS,
+                                       &bank, &episode, module->program);
     registry_free(&isolated);
     Atom *answer = NULL;
     if (result.kind == CETTA_CALL_RAISED) {
