@@ -47,15 +47,13 @@ static inline bool cetta_prepared_pure_compile_refused(
                                    : CETTA_PREPARED_PURE_REFUSE_SCALAR)) != 0u &&
         space_theory_token_matches_live_space(report->source, space);
 }
-/* Whether the prepared machine can call `head` with `arity` arguments: the
+/* Whether an open caller can request a prepared entry without proving
+ * operand readiness first. A typed HE-DTT head needs that evidence. The
  * dialect leaves the head untyped, or it is an HE head whose one signature
  * has that arity and value-class parameters and range (Number, String, Bool
  * or %Undefined%), which the machine checks where HE casts them. */
 bool cetta_prepared_pure_call_policy_supported(
     Space *space, SymbolId head, CettaExprLen arity);
-/* Whether `head` has such a value-class signature at `arity`; *checks_range
- * says whether its range names a class (Number, String or Bool) a call's
- * answer must have, rather than accepting every value. */
 /* Whether head/arity's one signature writes its range as the type variable
  * of one bare parameter, *parameter, that no other position names, the
  * prepared machine checking that argument's class as the answer's. */
@@ -71,6 +69,9 @@ bool cetta_prepared_pure_stamp_arena_epoch(const Atom *atom, uint32_t *arena,
 bool cetta_prepared_pure_parameter_range(Space *space, SymbolId head,
                                          CettaExprLen arity,
                                          CettaExprLen *parameter);
+/* A unique closed scalar arrow returning Bool. The caller still checks
+ * the actual operands and the origin of the result. */
+bool cetta_prepared_pure_he_predicate(Space *space, SymbolId head, CettaExprLen arity);
 /* *checks_range: a value-class range the answer is checked at;
  * *structural_range: a closed range that is no value class, which HE
  * checks where each activation returns. */
@@ -626,6 +627,10 @@ bool cetta_prepared_pure_answer_cursor_native_boundary(
     bool *entered, CettaOwnedReturn *returned);
 bool cetta_prepared_pure_answer_cursor_native_started(
     const CettaPreparedPureAnswerCursor *cursor);
+/* Internal qualification switch and demand for HE input refinement.
+ * These predicates never establish that a particular argument is inert. */
+bool cetta_prepared_pure_he_structural_enabled(void);
+bool cetta_prepared_pure_program_projects_inputs(const CettaPreparedPureProgram *program);
 /* Immutable compilation metadata for consumers that own only scalar or
  * equation frontiers and cannot yet complete a retained native return. */
 bool cetta_prepared_pure_program_has_native_calls(

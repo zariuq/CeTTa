@@ -209,14 +209,15 @@ typedef struct {
 typedef void (*HolRootFn)(HolKernel *k, void *ctx);
 typedef struct { HolRootFn fn; void *ctx; } HolRootRec;
 
-/* Generation-stamped pointer memo, cleared in O(1) per operation. */
+/* Weak entries for substitutions and their ordered environments.
+ * The collector retires the whole generation before pointers can recur. */
 typedef struct {
     const void *key;
     void *val;
     uint32_t ctx;
     uint32_t gen;
     uint32_t tag;
-    uint32_t pad;
+    uint32_t role;
 } HolMemoEntry;
 typedef struct {
     HolMemoEntry *e;

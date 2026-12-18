@@ -2,10 +2,13 @@
 ; its scope in the proof. Calling it on a value computes a substitution.
 (= (sort-of $a) (AsSort (Infer $a)))
 
-(= (derive (Local)) Variable)
-(= (derive (lean:sort $u)) Universe)
-(= (derive (Reference)) Constant)
-(= (derive (Literal)) LiteralType)
+(= (derive (Local $i)) (Variable (LocalType $i)))
+(= (derive (lean:sort $u)) (Universe (lean:sort (lean:succ $u))))
+(= (derive (lean:const $name $levels))
+   (Constant (AtLevels (TypeScheme $name) $levels)))
+(= (derive (Natural)) (Require HasNaturals (LiteralType NatType)))
+(= (derive (TextValue))
+   (Require HasNaturals (Require HasStrings (LiteralType StringType))))
 
 (= (derive (lean:app $f $x))
    (let* (($fn (AsPi (Infer $f)))
@@ -25,13 +28,50 @@
    (Define (sort-of $a) (Check $v $a)
      (under (|-> ($x) (Infer ($body $x))))))
 
-(= (derive (Field $x))
-   (let $receiver (Expose (Infer $x))
-     (Project $receiver (sort-of (TypeOf $receiver)))))
+; A field is used exactly when replacing it by a fresh variable
+; changes the remaining type.
+(= (uses-field $family $value)
+   (Different (Instantiate $family $value) (Instantiate $family FreshInput)))
+
+; Each earlier field specializes the rest of the constructor's type.
+; For a family that may live in Prop, the selected field must be a
+; proposition. Checking the last dependent projection checks its prefix.
+(= (derive (Field $path))
+   (let* (($p (Expose (Infer (Receiver $path))))
+          ($t (TypeOf $p))
+          ($s (sort-of $t))
+          ($fields (proof:fold Instantiate (ConstructorType $path $t) (Parameters $t)))
+          ($prior (EarlierFields $path))
+          ($a (Domain (proof:fold Instantiate $fields $prior))))
+     (IfData $s
+       (Project $p $s $a)
+       (ProjectProof $p $s (AsProp (sort-of $a))
+         (proof:select-last Instantiate uses-field $fields $prior) (under (|-> ($v) (Infer $v)))))))
 
 (= (derive (HasType $term $expected))
    (let $actual (Infer $term)
-     (Convert $actual (Compare (TypeOf $actual) $expected))))
+     (ChooseType (SameExpr (TypeOf $actual) $expected) $actual
+       (Convert $actual (Compare (TypeOf $actual) $expected)))))
+
+; Constrained inference exposes only the head requested by the caller.
+(= (expect-head $shape $p)
+   (ChooseType ($shape (TypeOf $p)) $p
+     (let $q (Expose $p) (Require ($shape (TypeOf $q)) $q))))
+(= (derive (FunctionType $p)) (expect-head IsPi $p))
+(= (derive (SortType $p)) (expect-head IsSort $p))
+(= (derive (Proposition $p))
+   (let $u (TypeOf $p)
+     (Require (EqualLevels $u PropType)
+       (ChooseType (SameExpr $u PropType) $p (Convert $p (Compare $u PropType))))))
+
+; A forward reduction carries formation to the new type. Expansion
+; can introduce an annotation, so it also needs a formation witness.
+(= (derive (Transport $p $eq))
+   (let $target (Right $eq)
+     (proof:cases ChooseType
+       (((SameExpr (TypeOf $p) $target) $p)
+        ((PreservesFormation $eq) (Coerce $p $eq)))
+       (CoerceAt $p $eq (sort-of $target)))))
 
 (= (derive (Applications $f $x $g $y))
    (AppEq (Compare $f $g) (Compare $x $y)))
@@ -74,6 +114,18 @@
    (proof:every (Normal $u) Lower (|-> ($a)
      (proof:some (Normal $v) Upper (|-> ($b) (level:covered $a $b))))))
 
+; The product lives at imax u v. If v is always positive, max suffices.
+; Sort 0 as codomain and Sort 1 as domain both leave v unchanged.
+(= (level:product (Family $u $v))
+   (let $one (lean:succ (lean:zero))
+     (proof:cases ChooseLevel
+       (((SameLevel $v (lean:zero)) $v)
+        ((SameLevel $u $one) $v)
+        ((NoHigher $u $v) $v)
+        ((NoHigher $one $v)
+          (ChooseLevel (NoHigher $v $u) $u (lean:max $u $v))))
+       (lean:imax $u $v))))
+
 ; Conversion. A proof carries its two endpoints. Exposing a type changes
 ; only the type of the original judgment and keeps its formation proof.
 (= (derive (ExposeType $p)) (Convert $p (Whnf (TypeOf $p))))
@@ -98,22 +150,30 @@
 
 (= (derive (Structure $x))
    (let* (($p (Expose (Infer $x))) ($type (TypeOf $p))
-          ($ctor (ApplyAll (Constructor $type) (Parameters $type))))
-     (RecordEta $p (ApplyAll $ctor (Projections $type $x)))))
+          ($ctor (proof:fold lean:app (Constructor $type) (Parameters $type))))
+     (RecordEta $p (proof:fold lean:app $ctor (Projections $type $x)))))
 
 ; Computation. A value is fetched at the actual universe arguments.
 ; A recursor applies its branch to the parameters, motives, minor
 ; premises and constructor fields. Indices are absent from this list.
 (= (evaluateHead (DefinedLocal $x)) (LocalStep (LocalValue $x)))
+; Open the visible lambda prefix together. Any remaining arguments
+; apply to its result, which may itself need another head step.
+(= (evaluateHead (AppliedLambda $x))
+   (BetaStep (OpenAll (Operator $x) (Arguments $x))))
 (= (evaluateHead (Definition $x))
-   (DeltaStep (OpenAll (DefinitionAt (Operator $x)) (Arguments $x))))
+   (let $f (Operator $x)
+     (DeltaStep (OpenAll (AtLevels (BodyScheme (NameOf $f)) (LevelsOf $f))
+                         (Arguments $x)))))
 (= (evaluateHead (Eliminate $x $major))
    (let* (($v (ConstructorForm (Right $major)))
-          ($branch (MethodAt (Operator $x) (Operator $v)))
+          ($rec (Operator $x))
+          ($method (MethodScheme (NameOf $rec) (NameOf (Operator $v))))
+          ($branch (AtLevels $method (LevelsOf $rec)))
           ($args (Append (BeforeIndices $x) (Fields $v))))
      (IotaStep (OpenAll $branch $args) $major)))
 (= (evaluateHead (Singleton $x))
-   (proof-equality (Argument $x) (ApplyAll (OnlyCase $x) (Parameters $x))))
+   (proof-equality (Argument $x) (proof:fold lean:app (OnlyCase $x) (Parameters $x))))
 (= (evaluateHead (Quotient $x $major))
    (let $v (AsQuotMk (Right $major))
      (QuotStep (lean:app (FourthArgument $x) (Argument $v)) $major)))
@@ -123,10 +183,22 @@
 (= (evaluateHead (UnderProjection $x $object))
    (FieldEq $x (ReplaceReceiver $x (Right $object)) $object))
 (= (evaluateHead (Unpack $x)) (LiteralStep (ExpandLiteral $x)))
-(= (evaluateHead (Unary $x $p))
-   (ComputeOne (Primitive (Operator $x) (One (Right $p))) $p))
-(= (evaluateHead (Binary $x $p $q))
-   (ComputeTwo (Primitive (Operator $x) (Two (Right $p) (Right $q))) $p $q))
+; A numeric operand can demand the whole numeral. A recursor seeing
+; the successor constructor needs only the head.
+(= (evaluateHead (Unary $x))
+   (let $p (Operand (Argument $x))
+     (ComputeOne (Primitive (Operator $x) (One (Right $p))) $p)))
+; At zero, demand the left operand only for a right unit, as in gcd a 0.
+; In particular, a ^ 0 can compute without looking at a. An addition can
+; also expose a constructor when its left operand stays unknown.
+(= (evaluateHead (Binary $x))
+   (let* (($q (Operand (Argument $x)))
+          ($p (Operand (Argument (Function $x))))
+          ($op (Operator $x))
+          ($need (Either (PositiveNumeral (Right $q))
+                         (Both (ZeroNumeral (Right $q)) (RightUnitZero $op)))))
+     (First (Given $need (ComputeTwo (Primitive $op (Two (Right $p) (Right $q))) $p $q))
+            (Given (Addition $x) (ByOffset $x $q)))))
 (= (evaluateHead (AddOffset $x $p))
    (let $v (ConstructorForm (Right $p))
      (OffsetStep

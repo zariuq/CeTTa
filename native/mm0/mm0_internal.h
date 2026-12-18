@@ -12,6 +12,7 @@
 #include <stdalign.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /* ---- arena: bump allocation in growing chunks ---------------------------
@@ -255,6 +256,8 @@ typedef struct {
     const uint8_t *thm_table;
 } MmbTables;
 
+/* The compiled comparison driver owns its own session. The named
+ * engines read the specification directly with the native parser. */
 typedef struct Mm0Spec Mm0Spec;
 
 Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps);
@@ -279,17 +282,18 @@ Mm0Status mm0_spec_finish(Mm0Spec *spec, const MmbTables *tables, Mm0Error *erro
 /* Release per-statement memory (the names of the last match). */
 void mm0_spec_release(Mm0Spec *spec);
 
-/* Hand-written native specification oracle (mm0_spec.c, preserved for diff and native-oracle modes). */
-Mm0Spec *mm0_spec_new_native_oracle(const char *text, size_t len, Mm0Steps *steps);
-void mm0_spec_free_native_oracle(Mm0Spec *spec);
-Mm0Status mm0_spec_sort_native_oracle(Mm0Spec *spec, const MmbTables *tables, uint32_t index,
-                                      Mm0SpecNames *names, Mm0Error *error);
-Mm0Status mm0_spec_term_native_oracle(Mm0Spec *spec, const MmbTables *tables, uint32_t index,
-                                      Mm0SpecNames *names, Mm0Error *error);
-Mm0Status mm0_spec_thm_native_oracle(Mm0Spec *spec, const MmbTables *tables, uint32_t index,
-                                     bool axiom, Mm0SpecNames *names, Mm0Error *error);
-Mm0Status mm0_spec_finish_native_oracle(Mm0Spec *spec, const MmbTables *tables, Mm0Error *error);
-void mm0_spec_release_native_oracle(Mm0Spec *spec);
+typedef struct Mm0NativeSpec Mm0NativeSpec;
+Mm0NativeSpec *mm0_native_spec_new(const char *text, size_t len, Mm0Steps *steps);
+Mm0NativeSpec *mm0_native_spec_open(FILE *input, Mm0Steps *steps);
+void mm0_native_spec_free(Mm0NativeSpec *spec);
+Mm0Status mm0_native_spec_sort(Mm0NativeSpec *spec, const MmbTables *tables, uint32_t index,
+                               Mm0SpecNames *names, Mm0Error *error);
+Mm0Status mm0_native_spec_term(Mm0NativeSpec *spec, const MmbTables *tables, uint32_t index,
+                               Mm0SpecNames *names, Mm0Error *error);
+Mm0Status mm0_native_spec_thm(Mm0NativeSpec *spec, const MmbTables *tables, uint32_t index,
+                              bool axiom, Mm0SpecNames *names, Mm0Error *error);
+Mm0Status mm0_native_spec_finish(Mm0NativeSpec *spec, const MmbTables *tables, Mm0Error *error);
+void mm0_native_spec_release(Mm0NativeSpec *spec);
 
 /* ---- hand-written native MMB & semantic oracles and pure retention helpers -- */
 Mm0Status mm0_load_mmb_native_oracle(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,

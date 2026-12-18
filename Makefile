@@ -914,6 +914,7 @@ $(PROOF_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) $(PROOF_SOURCES)
 src/proof_program.$(BUILD_OBJ_TAG).o src/proof_program.$(BUILD_OBJ_TAG).stage0.o \
 src/proof_program.$(BUILD_OBJ_TAG).runtime-stats.o: $(PROOF_INCLUDE)
 SRC += src/tmetta_compile.c src/tmetta_vm.c src/tmetta_answers.c
+SRC += src/relay.c src/relay_type.c src/relay_vault.c
 SRC += src/petta_priority_heap.c
 SRC += src/prepared_pure_native.c
 ifeq ($(ENABLE_PREPARED_RULEC),1)
@@ -1232,10 +1233,16 @@ COMPILED_LANGUAGES_OBJ_SUFFIX = $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtim
 COMPILED_LANGUAGES_DEFAULT_H = runtime/generated/compiled_languages.h
 COMPILED_STAGE_OPS_DEFAULT_INC = runtime/generated/compiled_stage_ops.inc
 COMPILED_LANGUAGES_DEFAULT_KEYS_FILE = runtime/generated/compiled_languages.keys
+# Recursive builds can publish the same registry concurrently. Give each
+# writer its own file and leave an unchanged destination untouched.
+define publish_compiled_language_keys
+@set -eu; mkdir -p "$(@D)"; \
+tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+printf '%s\n' '$(strip $(1))' > "$$tmp"; \
+sh tools/generated_artifact.sh publish "$$tmp" "$@"
+endef
 $(COMPILED_LANGUAGES_DEFAULT_KEYS_FILE): FORCE
-	@mkdir -p $(dir $@)
-	@printf '%s\n' '$(strip $(COMPILED_LANGUAGE_DEFAULT_SPECS))' > $@.new
-	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+	$(call publish_compiled_language_keys,$(COMPILED_LANGUAGE_DEFAULT_SPECS))
 $(COMPILED_LANGUAGES_DEFAULT_H) $(COMPILED_STAGE_OPS_DEFAULT_INC) &: tools/compiled_languages.sh \
 		$(COMPILED_LANGUAGES_DEFAULT_KEYS_FILE)
 	@mkdir -p $(dir $(COMPILED_LANGUAGES_DEFAULT_H))
@@ -1252,9 +1259,7 @@ COMPILED_LANGUAGES_H = runtime/generated/compiled_languages$(COMPILED_LANGUAGES_
 COMPILED_STAGE_OPS_INC = runtime/generated/compiled_stage_ops$(COMPILED_LANGUAGES_TAG).inc
 COMPILED_LANGUAGES_KEYS_FILE = runtime/generated/compiled_languages$(COMPILED_LANGUAGES_TAG).keys
 $(COMPILED_LANGUAGES_KEYS_FILE): FORCE
-	@mkdir -p $(dir $@)
-	@printf '%s\n' '$(strip $(COMPILED_LANGUAGE_KEYS))' > $@.new
-	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+	$(call publish_compiled_language_keys,$(COMPILED_LANGUAGE_KEYS))
 $(COMPILED_LANGUAGES_H) $(COMPILED_STAGE_OPS_INC) &: tools/compiled_languages.sh $(COMPILED_LANGUAGES_KEYS_FILE) \
 		$(COMPILED_LANGUAGE_DEPS)
 	@mkdir -p $(dir $(COMPILED_LANGUAGES_H))
@@ -4019,6 +4024,8 @@ STDLIB_SRC = lib/stdlib.metta
 STDLIB_BLOB = src/stdlib_blob.h
 ABT_DEFAULT_SIGNATURES_SRC = lib/abt_default_signatures.metta
 ABT_DEFAULT_SIGNATURES_BLOB = src/abt_default_signatures_blob.h
+RELAY_BASIS_SRC = lib/relay_basis.metta
+RELAY_BASIS_BLOB = src/relay_basis_blob.h
 
 all: $(BIN) $(TPTP_OFFICIAL_READER_V1)
 	@echo "Built ./$(BIN) [BUILD=$(BUILD_CANON), runtime-stats=$(ENABLE_RUNTIME_STATS)]"
@@ -6863,7 +6870,7 @@ test-comprehensive: test-abt-mutations
 test-abt: $(ABT_TEST_BIN) test-abt-mm2-boundary test-rhocalc-abt-substitution test-abt-default-signatures test-lib-parse-abt-bridge test-abt-integration-ledger
 	@result=$$(./$(ABT_TEST_BIN) 2>&1); \
 	printf '%s\n' "$$result"; \
-	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 184 184 0)')" -ne 1 ] || \
+	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 200 200 0)')" -ne 1 ] || \
 	   [ "$$(printf '%s\n' "$$result" | grep -Fxc 'PASS: iterative capture-avoiding ABT core')" -ne 1 ]; then \
 		echo "FAIL: ABT core exact summary absent or duplicated"; \
 		exit 1; \
@@ -6996,6 +7003,11 @@ test-space-term-universe-membership: $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN)
 test-scoped-equational-alias-v1: $(BIN) tests/support/test_scoped_equational_alias_v1.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/test_scoped_equational_alias_v1.py ./$(BIN)
 
+.PHONY: test-count-preflight
+test-count-preflight: $(BIN) tests/support/check_count_preflight.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_count_preflight.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+test-he-shared-execution test-space-theory-head-region-v1 test-equation-admission: test-count-preflight
 test-space-theory-head-region-v1: $(BIN) tests/support/test_space_theory_head_region_v1.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/test_space_theory_head_region_v1.py ./$(BIN)
 
@@ -7723,9 +7735,9 @@ $(STAGE0_BIN): $(STAGE0_OBJ) $(BRIDGE_DEPS)
 # cannot run in the build: the unsanitized one) compiles them again.  Their
 # bytes do not depend on the configuration of the binary that compiles them;
 # check-generated regenerates them and requires the same bytes.
-STDLIB_BLOBS = $(STDLIB_BLOB) $(ABT_DEFAULT_SIGNATURES_BLOB)
+STDLIB_BLOBS = $(STDLIB_BLOB) $(ABT_DEFAULT_SIGNATURES_BLOB) $(RELAY_BASIS_BLOB)
 STDLIB_BLOBS_IDENTITY = src/stdlib_blobs.identity
-STDLIB_BLOBS_INPUTS = $(STDLIB_SRC) $(ABT_DEFAULT_SIGNATURES_SRC) \
+STDLIB_BLOBS_INPUTS = $(STDLIB_SRC) $(ABT_DEFAULT_SIGNATURES_SRC) $(RELAY_BASIS_SRC) \
 	src/cetta_stdlib.c src/cetta_stdlib.h src/atom_blob.c src/atom_blob.h src/parser.c src/parser.h
 $(STDLIB_BLOBS) $(STDLIB_BLOBS_IDENTITY) &: $(STDLIB_BLOBS_INPUTS) tools/generated_artifact.sh
 	@set -eu; \
@@ -7744,14 +7756,18 @@ stdlib-blobs-regenerate: $(STAGE0_BIN)
 	tmp_blob=$$(mktemp "$(BOOTSTRAP_TMPDIR)/stdlib_blob.XXXXXX"); \
 	tmp_raw=$$(mktemp "$(BOOTSTRAP_TMPDIR)/abt-default-signatures.raw.XXXXXX"); \
 	tmp_abt=$$(mktemp "$(BOOTSTRAP_TMPDIR)/abt-default-signatures.XXXXXX"); \
-	trap 'rm -f "$$tmp_stage0" "$$tmp_blob" "$$tmp_raw" "$$tmp_abt"' EXIT INT TERM; \
+	tmp_relay=$$(mktemp "$(BOOTSTRAP_TMPDIR)/relay-basis.XXXXXX"); \
+	trap 'rm -f "$$tmp_stage0" "$$tmp_blob" "$$tmp_raw" "$$tmp_abt" "$$tmp_relay"' EXIT INT TERM; \
 	cp "$(STAGE0_BIN)" "$$tmp_stage0"; \
 	chmod +x "$$tmp_stage0"; \
 	$(call cetta_exec,"$$tmp_stage0") --lang he --compile-stdlib $(STDLIB_SRC) > "$$tmp_blob"; \
 	$(call cetta_exec,"$$tmp_stage0") --lang he --compile-stdlib $(ABT_DEFAULT_SIGNATURES_SRC) > "$$tmp_raw"; \
 	sed 's/STDLIB_BLOB/ABT_DEFAULT_SIGNATURES_BLOB/g' "$$tmp_raw" > "$$tmp_abt"; \
+	$(call cetta_exec,"$$tmp_stage0") --lang relay --compile-stdlib $(RELAY_BASIS_SRC) > "$$tmp_raw"; \
+	sed 's/STDLIB_BLOB/RELAY_BASIS_BLOB/g' "$$tmp_raw" > "$$tmp_relay"; \
 	sh tools/generated_artifact.sh publish "$$tmp_blob" $(STDLIB_BLOB); \
 	sh tools/generated_artifact.sh publish "$$tmp_abt" $(ABT_DEFAULT_SIGNATURES_BLOB); \
+	sh tools/generated_artifact.sh publish "$$tmp_relay" $(RELAY_BASIS_BLOB); \
 	sh tools/generated_artifact.sh record $(STDLIB_BLOBS_IDENTITY) -- $(STDLIB_BLOBS_INPUTS)
 
 # The names a cetta binary exports to the code it loads, and no others: the
@@ -7858,6 +7874,7 @@ PRESENTATIONS = cstyle:MeTTaCStylePresentation:CStyle:Prog \
 	pystyle:MeTTaPythonStylePresentation:PythonStyle:Prog \
 	rhostyle:MeTTaRhoStylePresentation:RhoStyle:Prog \
 	sexpr:MeTTaSExpressionPresentation:SExpression:SProg \
+	spoken:MeTTaSpokenPresentation:Spoken:Story \
 	cstyle:MeTTaCStylePresentation-1.0:CStyle:Prog:cstyle_1_0 \
 	rhostyle:MeTTaRhoStylePresentation-1.0:RhoStyle:Prog:rhostyle_1_0 \
 	python-tokens:langdef/python/Lexical:Tokens:TokenStream:python_tokens \
@@ -9427,6 +9444,7 @@ src/cetta_stdlib.$(BUILD_OBJ_TAG).runtime-stats.o: src/cetta_stdlib.c src/cetta_
 	$(call compile_c_object,$(CPPFLAGS) $(CFLAGS) $(DEPFLAGS))
 
 # Native ABT objects depend on the blob generated from the importable equation.
+src/tmetta_compile.$(BUILD_OBJ_TAG).o src/tmetta_compile.$(BUILD_OBJ_TAG).runtime-stats.o: $(RELAY_BASIS_BLOB)
 src/abt.$(BUILD_OBJ_TAG).o: src/abt.c src/abt.h src/atom_blob.h $(ABT_DEFAULT_SIGNATURES_BLOB) $(BUILD_CONFIG_HEADER)
 	$(call compile_c_object,$(CPPFLAGS) $(CFLAGS) $(DEPFLAGS))
 
@@ -19836,7 +19854,9 @@ NORMAL_TEST_TARGETS := \
 	check-presentation-readers \
 	test-presentations \
 	test-rulec-memo \
-	test-checked-registry
+	test-checked-registry \
+	test-atp-lanes \
+	test-he-not-reducible
 
 .PHONY: test test-all test-test-target-scope
 test: $(NORMAL_TEST_TARGETS)
@@ -21017,6 +21037,78 @@ test-string-layer-v1: $(BIN)
 		echo "FAIL: a file keeps a string's bytes: wrote $$written, read $$read_back"; exit 1; \
 	fi; \
 	echo "PASS: string layer, and a string holding NUL in six lanes and in a file"
+
+# The laws of tests/atp, in the HE, HE dependent-type and PeTTa lanes: of
+# lib/lib_atp, of the given-clause prover of examples/atp/given_clause.metta,
+# also on TPTP files read by lib_tptp, and of the runtime they rely on.  Each
+# law prints (pass NAME) or (fail NAME).  The names a file must pass are read
+# from the file, one per (law NAME ...); a file holds in a lane when each of
+# them passes exactly once and nothing else passes, no law fails and nothing
+# is an Error.  So a law that yields nothing or yields twice fails, and so
+# does a file that names no law or one law twice.
+# The laws of each tests/atp file, pinned as FILE:COUNT:CKSUM: COUNT laws
+# whose names, sorted one per line, have that cksum.  A law's name is read
+# from each (law NAME form of the file's text with its comments removed.  A
+# file missing from this list, and a law added, deleted or renamed, fails
+# the gate until its line is updated.
+ATP_LAWS = \
+	certificate_steps:22:3936252835 \
+	discovery:12:2266977449 \
+	fold_binders:10:120498468 \
+	given_clause:104:2741127392 \
+	given_clause_certificates:140:2788336560 \
+	given_clause_ordered:168:2266773644 \
+	given_clause_tptp:14:4139908141 \
+	given_clause_tptp_pair:51:3469178581 \
+	ordering:31:1535072987 \
+	proofs:6:23892272 \
+	search:20:1918133852 \
+	steps:39:3616477022 \
+	term_walks:23:2167992090 \
+	tptp_names:51:3134379289
+
+.PHONY: test-atp-lanes
+test-atp-lanes: $(BIN)
+	@set -u; export LC_ALL=C; status=0; \
+	for entry in $(ATP_LAWS); do \
+		[ -f "tests/atp/$${entry%%:*}.metta" ] || \
+			{ status=1; echo "FAIL: tests/atp/$${entry%%:*}.metta is pinned and missing"; }; \
+	done; \
+	for file in tests/atp/*.metta; do \
+		base=$$(basename "$$file" .metta); \
+		names=$$(sed 's/;.*$$//' "$$file" | grep -o '(law [^ ()$$]*' | sed 's/^(law //' | grep -v '^$$' | sort); \
+		laws=$$(printf '%s\n' "$$names" | grep -c . || true); \
+		sum=$$(printf '%s\n' "$$names" | cksum | cut -d' ' -f1); \
+		pinned=$$(for entry in $(ATP_LAWS); do \
+			case "$$entry" in "$$base":*) printf '%s' "$${entry#*:}";; esac; done); \
+		twice=$$(printf '%s\n' "$$names" | uniq -d | tr '\n' ' '); \
+		if [ "$$laws" -eq 0 ] || [ "$$pinned" != "$$laws:$$sum" ] || [ -n "$$twice" ]; then \
+			status=1; \
+			echo "FAIL: $$file names $$laws laws (cksum $$sum), pinned $${pinned:-nothing};" \
+				"named twice: $$twice"; \
+			continue; \
+		fi; \
+		for lane in "he" "he --profile he-dtt" "petta"; do \
+			out=$$(./$(BIN) --lang $$lane $$file 2>&1); \
+			passed=$$(printf '%s\n' "$$out" | sed -n 's/^(pass \(.*\))$$/\1/p' | sort); \
+			if [ "$$passed" = "$$names" ] && \
+			   ! printf '%s\n' "$$out" | grep -q '(fail \|Error'; then \
+				echo "PASS: $$file --lang $$lane: each of $$laws laws passed once"; \
+			else \
+				status=1; \
+				missing=$$(printf '%s\n' "$$names" | while read -r n; do \
+					[ "$$(printf '%s\n' "$$passed" | grep -cxF "$$n")" = 1 ] || printf '%s ' "$$n"; \
+				done); \
+				extra=$$(printf '%s\n' "$$passed" | grep -v '^$$' | while read -r n; do \
+					printf '%s\n' "$$names" | grep -qxF "$$n" || printf '%s ' "$$n"; \
+				done); \
+				echo "FAIL: $$file --lang $$lane: not passed exactly once: $$missing;" \
+					"passed without a law: $$extra"; \
+				printf '%s\n' "$$out" | grep -v '^(pass \|^\[()\]$$\|^true$$' | head -20; \
+			fi; \
+		done; \
+	done; \
+	exit $$status
 
 # The list value's atom contract: construction and normal form, printing,
 # equality and hashing apart from expressions, sharing, copying, matching.
@@ -31172,7 +31264,13 @@ $(NATIVE_QUERY_PROJECTION_TEST_BIN): tests/test_native_query_projection.c $(FALL
 test-native-query-projection: $(NATIVE_QUERY_PROJECTION_TEST_BIN)
 	@$(call cetta_exec,./$(NATIVE_QUERY_PROJECTION_TEST_BIN))
 
-test-native-query: test-native-query-projection
+.PHONY: test-contextual-keys
+test-contextual-keys: $(BIN) tests/support/check_contextual_keys.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_contextual_keys.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+	@CETTA_SPACE_DENSE=eager $(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_contextual_keys.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+test-native-query-stats: test-contextual-keys
+test-native-query: test-native-query-projection test-contextual-keys
 test-petta-semantics: test-native-query
 # A match collected whole answers the same bag on the native query path as
 # on the ordinary one, and leaves the same spaces behind, over generated
@@ -37217,7 +37315,7 @@ test-he-type-policy: $(BIN) test-he-source-demand-discriminator \
 		tests/he/library_declarations_v1.metta tests/he/library_declarations_v1.expected \
 		tests/he/profile_symbol_data.metta tests/he/profile_symbol_data.expected \
 		$(wildcard tests/he/module_import_v1/*.metta) \
-		tests/he/module_import_v1/main.expected \
+		tests/he/module_import_v1/main.expected tests/he/module_import_v1/scalar_client.expected \
 		tests/he/module_import_v1/rollback.expected \
 		tests/he/module_import_v1/import_destination.expected
 	@set -eu -o pipefail; \
@@ -37239,7 +37337,7 @@ test-he-type-policy: $(BIN) test-he-source-demand-discriminator \
 	errors=$$(mktemp "$(BOOTSTRAP_TMPDIR)/test-he-result-boundary-errors.XXXXXX"); \
 	trap 'rm -f "$$actual" "$$errors"' EXIT; \
 	for fixture in result_boundary_v1 minimal_member_handoff_v1 library_module_v1 \
-			module_import_v1/main module_import_v1/rollback \
+			module_import_v1/main module_import_v1/rollback module_import_v1/scalar_client \
 			module_import_v1/import_destination; do \
 	for profile in "" "--profile extended" "--profile he-compat"; do \
 		for reference in 0 1; do \
@@ -37789,6 +37887,37 @@ test-prepared-pure-answer-producer: $(PREPARED_PURE_ANSWER_TEST_BIN)
 	@$(call cetta_exec,./$(PREPARED_PURE_ANSWER_TEST_BIN))
 
 .PHONY: test-owned-resumable-consumers
+.PHONY: test-petta-match-retirement
+test-petta-search-machine: test-petta-match-retirement
+test-petta-match-retirement: $(BIN) tests/support/check_petta_match_retirement.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_petta_match_retirement.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+.PHONY: test-petta-result-templates
+test-petta-search-machine: test-petta-result-templates
+test-petta-result-templates: $(BIN) tests/support/check_petta_result_templates.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_petta_result_templates.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+.PHONY: test-equation-admission
+test-he-shared-execution test-petta-search-machine: test-equation-admission
+test-equation-admission: $(BIN) benchmarks/inference_cost_axes/check_equation_admission.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 benchmarks/inference_cost_axes/check_equation_admission.py ./$(BIN) --summary $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+.PHONY: test-call-specialization test-closure-benchmarks
+test-he-shared-execution test-petta-search-machine: test-call-specialization
+test-call-specialization: $(BIN) tests/support/check_call_specialization.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_call_specialization.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+test-all: test-closure-benchmarks
+test-closure-benchmarks: $(BIN)
+	@python3 tests/support/check_delta_projection.py ./$(BIN)
+	@python3 benchmarks/datalog/closure.py --scale published
+	@set -e; for lang in he he-dtt petta; do \
+		python3 benchmarks/datalog/edge_delta.py --scan --cetta ./$(BIN) --lang $$lang --trials 1; \
+	done
+	@set -e; for lang in he petta; do for route in equations transform; do \
+		python3 benchmarks/datalog/closure.py --cetta ./$(BIN) --lang $$lang --route $$route; \
+	done; done
+
 .PHONY: test-shared-contextual-queries
 test-he-shared-execution test-petta-search-machine: test-shared-contextual-queries
 test-shared-contextual-queries: $(BIN) tests/support/check_shared_contextual_queries.py
@@ -48754,6 +48883,20 @@ test-tptp-official-reader-expression-inspection-v1:
 # includes and runs the binding operations under equations for p, word, and,
 # let, fof and JsonNumberV1, under the mixed and tagged policies, in the HE
 # and PeTTa lanes; the values are the same in both lanes.
+.PHONY: test-tptp-record-interpretation-v1
+test-tptp-data-boundary-v1-body: test-tptp-record-interpretation-v1
+test-tptp-record-interpretation-v1: $(BIN) $(TPTP_OFFICIAL_READER_V1) $(LIB_TPTP_V1) \
+		$(PETTA_LIB_TPTP_V1) tests/langdef/tptp/record_interpretation_v1.metta \
+		tests/langdef/tptp/record_interpretation_v1.expected
+	@set -eu; \
+	for lane in "he" "he --profile he-dtt" "petta" "he --profile extended" "petta --profile extended"; do \
+		result=$$($(CETTA_BIN_INVOKE) --quiet --lang $$lane tests/langdef/tptp/record_interpretation_v1.metta); \
+		got=$$(printf '%s\n' "$$result" | sed -e '/^true$$/d' -e '/^\[()\]$$/d' -e 's/^\[//' -e 's/\]$$//'); \
+		test "$$got" = "$$(cat tests/langdef/tptp/record_interpretation_v1.expected)" || \
+			{ echo "record interpretation differs in the $$lane lane" >&2; exit 1; }; \
+	done; \
+	echo '(TptpRecordInterpretationV1Summary 5)'
+
 .PHONY: test-tptp-data-boundary-v1-body
 test-tptp-data-boundary-v1-body: $(BIN) $(TPTP_OFFICIAL_READER_V1) \
 		lib/lib_tptp.metta lib/json.metta \
@@ -52040,6 +52183,28 @@ $(TMETTA_RUNTIME_TEST): tests/tmetta/test_runtime.c $(EMBED_RUNTIME_OBJ) $(BRIDG
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS) \
 		-Wl,--wrap=cetta_native_handle_alloc -Wl,--wrap=match_atoms -Wl,--wrap=match_atoms_builder \
 		-Wl,--wrap=atom_deep_copy_session_new -Wl,--wrap=atom_deep_copy_session_copy
+.PHONY: test-relay test-relay-clauses test-relay-workloads
+test-relay-clauses: all
+	@python3 -B tests/relay/compare_provers.py --binary ./$(BIN) --offline --fuel 12 --model-size 2 --cover-budget 80
+
+test-relay: all test-relay-proof-ports test-relay-clauses
+	@python3 -B tests/relay/conformance.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_automatic.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_receipt_origins.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_lean_mm0.py --binary ./$(BIN)
+	@python3 -B tests/relay/compare_revision.py --binary ./$(BIN)
+
+test-relay-workloads: test-relay
+	@python3 -B tests/relay/check_agent_results.py --binary ./$(BIN)
+	@python3 -B benchmarks/relay/applications.py --binary ./$(BIN) --scale measure
+	@python3 -B benchmarks/relay/schema.py --binary ./$(BIN)
+
+.PHONY: relay-proof-ports test-relay-proof-ports
+relay-proof-ports:
+	@python3 -B tools/relay_proof_ports.py
+test-relay-proof-ports:
+	@python3 -B tools/relay_proof_ports.py --check
+
 .PHONY: test-tmetta
 test-tmetta: all $(TMETTA_RUNTIME_TEST)
 	@$(TMETTA_RUNTIME_TEST)
@@ -52473,8 +52638,11 @@ test-transform-he test-petta-transform: test-transform-commit
 # firing's footprint, so an equation's head is reduced there, and PeTTa
 # evaluates the control forms an equation holds where the atom is passed to
 # the host).
-.PHONY: test-part-module
-test-part-module: $(BIN) lib/part.metta lib/petta/part.metta \
+.PHONY: test-part-module test-part-scope
+test-part-scope: $(BIN) lib/part.metta lib/petta/part.metta tests/support/check_part_scope.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_part_scope.py ./$(BIN) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--stats)
+
+test-part-module: test-part-scope $(BIN) lib/part.metta lib/petta/part.metta \
 		tests/he/part_module.metta tests/he/part_module.expected \
 		tests/petta/part_module.metta tests/petta/part_module.expected \
 		tests/he/part_module_self.metta tests/he/part_module_self.expected \
@@ -52791,10 +52959,10 @@ PYTHON_HOST_RUNTIME_OBJ = $(filter-out src/foreign.% src/foreign_stub.%,$(EMBED_
 $(PYTHON_HOST_OBJ): src/foreign.c src/python_objects.inc src/python_streams.inc src/python_context.inc src/python_provider.inc src/python_ownership.inc src/foreign.h $(BUILD_CONFIG_HEADER) Makefile
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(PYTHON_EXTENSION_PATH_MAP) $(PYTHON_EXTENSION_INCLUDES) -c -o '$@' $<
 
-$(PYTHON_HOST_LIB): $(EMBED_OBJ) $(PYTHON_HOST_RUNTIME_OBJ) $(PYTHON_HOST_OBJ) tools/build_embedding_static.py include/cetta_embed.h src/embedding_python.h
+$(PYTHON_HOST_LIB): $(EMBED_OBJ) $(PYTHON_HOST_RUNTIME_OBJ) $(PYTHON_HOST_OBJ) $(EMBED_PRIVATE_LINK) tools/build_embedding_static.py include/cetta_embed.h src/embedding_python.h Makefile
 	python3 tools/build_embedding_static.py --cc '$(CC)' --ar '$(AR)' --nm '$(NM)' --objcopy '$(OBJCOPY)' \
 		--header include/cetta_embed.h --header src/embedding_python.h --output '$@' \
-		--allocator '$(EMBED_ALLOCATOR_OBJ)' $(EMBED_OBJ) $(PYTHON_HOST_RUNTIME_OBJ) $(PYTHON_HOST_OBJ)
+		--allocator '$(EMBED_ALLOCATOR_OBJ)' $(EMBED_OBJ) $(PYTHON_HOST_RUNTIME_OBJ) $(PYTHON_HOST_OBJ) $(EMBED_PRIVATE_LINK)
 
 .PHONY: python-native
 python-native: $(PYTHON_HOST_LIB) runtime/cetta-proc-scope python/native.c python/callbacks.inc python/host.inc python/handles.inc python/buffers.inc python/exports.map
@@ -52804,7 +52972,7 @@ python-native: $(PYTHON_HOST_LIB) runtime/cetta-proc-scope python/native.c pytho
 	trap 'rm -f "$$tmp_out"' EXIT INT TERM; \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(PYTHON_EXTENSION_PATH_MAP) -Iinclude $(PYTHON_EXTENSION_INCLUDES) -shared \
 		-o "$$tmp_out" python/native.c $(PYTHON_HOST_LIB) \
-		-Wl,--version-script=python/exports.map -Wl,--exclude-libs,ALL $(LDFLAGS); \
+		-Wl,--version-script=python/exports.map -Wl,--exclude-libs,ALL $(filter-out $(EMBED_PRIVATE_LINK),$(LDFLAGS)); \
 	mv "$$tmp_out" '$(PYTHON_EXTENSION_OUTPUT)'
 	@mkdir -p '$(dir $(PYTHON_EXTENSION_OUTPUT))resources/runtime'
 	cp runtime/cetta-proc-scope '$(dir $(PYTHON_EXTENSION_OUTPUT))resources/runtime/cetta-proc-scope'

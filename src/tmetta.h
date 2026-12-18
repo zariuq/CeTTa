@@ -2,9 +2,23 @@
 #define CETTA_TMETTA_H
 
 #include "eval.h"
+#include "eval_query.h"
 
 struct CettaLibraryContext;
 struct CettaTmettaRuntime;
+struct TmMachine;
+
+struct TmMachine *cetta_relay_open(struct CettaLibraryContext *, Space *, Registry *,
+                                   Atom *source, Atom *exports, bool ready);
+CettaEvalQueryStep cetta_relay_advance(struct TmMachine *, Arena *, CettaEvalEpisode *,
+                                       uint64_t allowance, EvalOutcome *,
+                                       CettaEvalQueryAnswer *, uint64_t *transitions);
+void cetta_relay_close(struct TmMachine *);
+
+/* A shared execution service; the session selects a language, not an
+ * alternate type checker or an implicit retry in another evaluator. */
+void cetta_transform_machine_eval(struct CettaLibraryContext *context, Space *space,
+    Registry *registry, Arena *output, Atom *expression, int fuel, bool ready, EvalOutcome *result);
 
 void cetta_tmetta_eval(struct CettaLibraryContext *context, Space *space,
     Registry *registry, Arena *output, Atom *expression, int fuel, EvalOutcome *result);

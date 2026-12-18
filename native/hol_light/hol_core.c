@@ -98,13 +98,18 @@ void hk_dealloc(HolKernel *k, void *p, size_t n) {
     k->bytes_live -= n;
 }
 
-bool hk_tick_slow(HolKernel *k) {
-    k->tick = HOL_TICK_INTERVAL;
+static bool poll_interrupt(HolKernel *k) {
     if ((k->interrupt && *k->interrupt) ||
         (k->interrupt_poll && k->interrupt_poll(k->interrupt_context))) {
         hk_fail(k, HOL_INTERRUPTED, HOL_R_INTERRUPT);
         return false;
     }
+    return true;
+}
+
+bool hk_tick_slow(HolKernel *k) {
+    k->tick = HOL_TICK_INTERVAL;
+    if (!poll_interrupt(k)) return false;
     if (k->fuel_per_call) {
         if (k->fuel <= HOL_TICK_INTERVAL) {
             hk_fail(k, HOL_INTERRUPTED, HOL_R_FUEL);
@@ -115,8 +120,14 @@ bool hk_tick_slow(HolKernel *k) {
     return true;
 }
 
+static void hk_memo_reset(HolKernel *k);
+
 void hk_begin_call(HolKernel *k) {
     hk_clear(k);
+    if (k->memo_ctx == UINT32_MAX) {
+        hk_memo_reset(k);
+        k->memo_ctx = 0;
+    }
     k->fuel = k->fuel_per_call;
     k->tick = HOL_TICK_INTERVAL;
 }
@@ -457,6 +468,7 @@ void hk_tysubst_init(HolTySubst *s, const HolTyPair *p, size_t n) {
 }
 
 static uint32_t hk_memo_ctx(HolKernel *k);
+static uint32_t type_context(HolKernel *k, const HolTyPair *pairs, size_t count);
 static inline bool memo_get(HolKernel *k, const void *key, uint32_t ctx, void **val,
                             uint32_t *tag);
 static inline void memo_put(HolKernel *k, const void *key, uint32_t ctx, void *val,
@@ -505,7 +517,8 @@ done:
 
 static HolType *hk_type_subst_native(HolKernel *k, const HolTySubst *s, HolType *ty) {
     if (s->n == 0) return ty;
-    return type_subst_rec(k, s, ty, hk_memo_ctx(k));
+    uint32_t ctx = type_context(k, s->p, s->n);
+    return HOL_ERR(k) ? NULL : type_subst_rec(k, s, ty, ctx);
 }
 
 HolType *hk_type_subst(HolKernel *k, const HolTySubst *s, HolType *ty) {
@@ -536,7 +549,7 @@ HolType *hk_type_subst(HolKernel *k, const HolTySubst *s, HolType *ty) {
 }
 
 /* ------------------------------------------------------------------------ */
-/* Memo (per-operation caches over hash-consed DAGs)                         */
+/* Memo for operations over hash-consed DAGs                                */
 /* ------------------------------------------------------------------------ */
 
 static void hk_memo_reset(HolKernel *k) {
@@ -577,53 +590,82 @@ static uint32_t hk_memo_ctx(HolKernel *k) {
             } else hk_memo_reset(k);
         } else hk_memo_reset(k);
     }
-    if (++k->memo_ctx == 0) {
-        hk_memo_reset(k);
-        k->memo_ctx = 1;
-    }
-    return k->memo_ctx;
+    /* A context still in use in an outer call cannot be recycled. */
+    return k->memo_ctx == UINT32_MAX ? 0 : ++k->memo_ctx;
 }
 
 /* Lookups and stores re-probe the table: no entry pointer is held across a
  * recursive call, because a nested operation may grow or reset the table. */
+enum { MEMO_VALUE, MEMO_TERM_BINDING, MEMO_TYPE_BINDING };
+
+static inline HolMemoEntry *memo_slot(HolMemo *m, const void *key, uint32_t ctx, uint32_t role) {
+    if (!m->cap) return NULL;
+    size_t mask = m->cap - 1;
+    size_t j = (((uintptr_t)key >> 4) ^ ctx * 0x9e3779b1u ^ role) & mask;
+    for (size_t probe = 0; probe < 8; probe++, j = (j + 1) & mask) {
+        HolMemoEntry *e = &m->e[j];
+        if (e->gen != m->gen || (e->key == key && e->ctx == ctx && e->role == role)) return e;
+    }
+    return NULL;
+}
+
 static inline bool memo_get(HolKernel *k, const void *key, uint32_t ctx, void **val,
                             uint32_t *tag) {
     HolMemo *m = &k->memo;
-    if (!ctx || !m->cap) return false;
-    size_t mask = m->cap - 1;
-    size_t j = (((uintptr_t)key >> 4) ^ ctx * 0x9e3779b1u) & mask;
-    for (size_t probe = 0; probe < 8; probe++, j = (j + 1) & mask) {
-        HolMemoEntry *e = &m->e[j];
-        if (e->gen != m->gen) return false;
-        if (e->key == key && e->ctx == ctx) {
-            *val = e->val;
-            *tag = e->tag;
-            return true;
-        }
-    }
-    return false;
+    if (!ctx) return false;
+    HolMemoEntry *e = memo_slot(m, key, ctx, MEMO_VALUE);
+    if (!e || e->gen != m->gen) return false;
+    *val = e->val;
+    *tag = e->tag;
+    return true;
+}
+
+static inline void memo_store(HolMemo *m, const void *key, uint32_t ctx, uint32_t role,
+                              void *val, uint32_t tag) {
+    HolMemoEntry *e = memo_slot(m, key, ctx, role);
+    if (!e) return;
+    if (e->gen != m->gen) ++m->used;
+    *e = (HolMemoEntry){.key=key, .val=val, .ctx=ctx, .gen=m->gen, .tag=tag, .role=role};
 }
 
 static inline void memo_put(HolKernel *k, const void *key, uint32_t ctx, void *val,
                             uint32_t tag) {
-    HolMemo *m = &k->memo;
-    if (!ctx || !m->cap) return;
-    size_t mask = m->cap - 1;
-    size_t j = (((uintptr_t)key >> 4) ^ ctx * 0x9e3779b1u) & mask;
-    for (size_t probe = 0; probe < 8; probe++, j = (j + 1) & mask) {
-        HolMemoEntry *e = &m->e[j];
-        if (e->gen != m->gen) {
-            m->used++;
-        } else if (e->key != key || e->ctx != ctx) {
-            continue;
-        }
-        e->key = key;
-        e->ctx = ctx;
-        e->gen = m->gen;
-        e->val = val;
-        e->tag = tag;
-        return;
+    if (ctx) memo_store(&k->memo, key, ctx, MEMO_VALUE, val, tag);
+}
+
+/* Each exact prefix of a simultaneous substitution denotes a context.
+ * Preserve order, including repeated keys. Switching the replacement
+ * evicts only this edge. A miss or table reset costs sharing alone.
+ * Shadowing and type clashes get fresh contexts in the traversals. */
+static uint32_t bind_context(HolKernel *k, uint32_t role, uint32_t parent,
+                             const void *key, void *value) {
+    HolMemoEntry *e = memo_slot(&k->memo, key, parent, role);
+    if (e && e->gen == k->memo.gen && e->val == value) return e->tag;
+    uint32_t child = hk_memo_ctx(k);
+    if (child) memo_store(&k->memo, key, parent, role, value, child);
+    return child;
+}
+
+/* Calls with explicit fuel keep their own traversal cost. A warm
+ * substitution can skip all recursive ticks, so poll at reuse. */
+static uint32_t term_context(HolKernel *k, const HolTmPair *p, size_t n) {
+    if (k->fuel_per_call || !n) return hk_memo_ctx(k);
+    uint32_t ctx = 0, before = k->memo_ctx;
+    for (size_t i = 0; i < n; ++i) {
+        ctx = bind_context(k, MEMO_TERM_BINDING, ctx, p[i].x, p[i].t);
+        if (!ctx) break;
     }
+    return ctx && ctx <= before && !poll_interrupt(k) ? 0 : ctx;
+}
+
+static uint32_t type_context(HolKernel *k, const HolTyPair *p, size_t n) {
+    if (k->fuel_per_call || !n) return hk_memo_ctx(k);
+    uint32_t ctx = 0, before = k->memo_ctx;
+    for (size_t i = 0; i < n; ++i) {
+        ctx = bind_context(k, MEMO_TYPE_BINDING, ctx, p[i].key, p[i].repl);
+        if (!ctx) break;
+    }
+    return ctx && ctx <= before && !poll_interrupt(k) ? 0 : ctx;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1574,8 +1616,8 @@ static HolTerm *hk_vsubst_native(HolKernel *k, const HolTmPair *p, size_t n, Hol
         HolDecl *a;
         if (join_or_fail(k, p[i].t->anchor, tm->anchor, &a) < 0) return NULL;
     }
-    VsList il = {p, n, vs_dom_sig(p, n), hk_memo_ctx(k)};
-    return vs_rec(k, &il, tm);
+    VsList il = {p, n, vs_dom_sig(p, n), term_context(k, p, n)};
+    return HOL_ERR(k) ? NULL : vs_rec(k, &il, tm);
 }
 
 HolTerm *hk_vsubst(HolKernel *k, const HolTmPair *p, size_t n, HolTerm *tm) {
@@ -1796,8 +1838,10 @@ static HolTerm *hk_inst_native(HolKernel *k, const HolTyPair *p, size_t n, HolTe
     InstCtx c;
     memset(&c, 0, sizeof c);
     hk_tysubst_init(&c.ts, p, n);
-    c.tctx = hk_memo_ctx(k);
-    c.ctx = hk_memo_ctx(k);
+    /* Types and terms are disjoint live nodes. At the empty binder
+     * environment the same substitution names both traversals. */
+    c.tctx = c.ctx = type_context(k, p, n);
+    if (HOL_ERR(k)) return NULL;
     HolTerm *out = NULL, *clash = NULL;
     int rc = inst_rec(k, &c, tm, &out, &clash);
     hk_dealloc(k, c.env, c.cap * sizeof(InstPair));
@@ -2344,8 +2388,8 @@ HolThm *hk_INST_TYPE(HolKernel *k, const HolTyPair *p, size_t n, HolThm *th) {
 typedef struct { const HolTmPair *p; size_t n; } VsubstCtx;
 static HolTerm *map_vsubst(HolKernel *k, void *ctx, HolTerm *t) {
     VsubstCtx *c = (VsubstCtx *)ctx;
-    VsList il = {c->p, c->n, vs_dom_sig(c->p, c->n), hk_memo_ctx(k)};
-    return vs_rec(k, &il, t);
+    VsList il = {c->p, c->n, vs_dom_sig(c->p, c->n), term_context(k, c->p, c->n)};
+    return HOL_ERR(k) ? NULL : vs_rec(k, &il, t);
 }
 
 /* let INST theta (Sequent(asl,c)) =

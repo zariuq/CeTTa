@@ -3667,8 +3667,8 @@ static bool resolve_module_candidate_with_format(CettaLibraryContext *ctx,
 
 /*
  * A library keeps its shared source in lib/NAME.metta, spelled in base HE,
- * and its PeTTa spelling in lib/petta/NAME.metta.  Under the PeTTa lane an
- * import that resolved to the shared source loads the PeTTa spelling when
+ * and its dialect spellings in lib/DIALECT/NAME.metta.  In PeTTa and Relay an
+ * import that resolved to the shared source loads the local spelling when
  * one exists: the importing program names the library, the lane picks the
  * spelling.  Other lanes, other directories and non-MeTTa modules are left
  * as resolved.
@@ -3682,7 +3682,8 @@ static void prefer_language_spelling(CettaLibraryContext *ctx,
     size_t dir_len;
     int n;
 
-    if (!ctx || ctx->session.language_id != CETTA_LANGUAGE_PETTA ||
+    if (!ctx || (ctx->session.language_id != CETTA_LANGUAGE_PETTA &&
+                 ctx->session.language_id != CETTA_LANGUAGE_RELAY) ||
         (format && format->kind != CETTA_MODULE_FORMAT_METTA)) {
         return;
     }
@@ -3695,8 +3696,9 @@ static void prefer_language_spelling(CettaLibraryContext *ctx,
         (dir_len > 3 && out[dir_len - 4] != '/')) {
         return;
     }
-    n = snprintf(candidate, sizeof(candidate), "%.*s/petta/%s",
-                 (int)dir_len, out, slash + 1);
+    const char *dialect = ctx->session.language_id == CETTA_LANGUAGE_RELAY ? "relay" : "petta";
+    n = snprintf(candidate, sizeof(candidate), "%.*s/%s/%s",
+                 (int)dir_len, out, dialect, slash + 1);
     if (!(n > 0 && (size_t)n < sizeof(candidate))) {
         return;
     }
@@ -8743,7 +8745,10 @@ static AtomId library_module_capture_tokens(CettaLibraryContext *ctx,
                                             Arena *persistent_arena,
                                             Registry *registry,
                                             AtomId statement) {
-    if (statement == CETTA_ATOM_ID_NONE)
+    /* Relay resolves names at demand sites in the machine. Replacing
+     * them throughout a document would also rewrite binding targets,
+     * quoted syntax and stored equations before they run. */
+    if (statement == CETTA_ATOM_ID_NONE || ctx->session.language_id == CETTA_LANGUAGE_RELAY)
         return statement;
     TermUniverse *universe = work_space->native.universe;
     /* Text read outside a module being loaded, such as an included file,
@@ -8763,6 +8768,8 @@ typedef struct {
     void *context;
     CettaEvalCompletion completion;
     bool refused;
+    AtomId *forms;
+    int form_count;
 } CettaDocumentExecution;
 
 static bool cetta_library_petta_execute_listed_document_ids(
@@ -10890,9 +10897,16 @@ static bool cetta_library_run_text_internal(CettaLibraryContext *ctx, Space *spa
     AtomId *ids = NULL;
     int count = 0;
     char diagnostic[512] = {0};
-    int parsed = parse_metta_bytes_prefix_ids(
-        (const uint8_t *)text, strlen(text), work->native.universe,
-        &ids, &count, diagnostic, sizeof(diagnostic));
+    bool supplied = execution && execution->forms;
+    int parsed = 0;
+    if (supplied) {
+        ids = execution->forms;
+        count = execution->form_count;
+    } else {
+        parsed = parse_metta_bytes_prefix_ids(
+            (const uint8_t *)text, strlen(text), work->native.universe,
+            &ids, &count, diagnostic, sizeof(diagnostic));
+    }
     bool dangling_directive = count > 0 &&
         tu_kind(work->native.universe, ids[count - 1]) == ATOM_SYMBOL &&
         tu_sym(work->native.universe, ids[count - 1]) == g_builtin_syms.bang;
@@ -10904,7 +10918,7 @@ static bool cetta_library_run_text_internal(CettaLibraryContext *ctx, Space *spa
                 : diagnostic[0] ? diagnostic : "MeTTa source parse failed");
         }
         cetta_library_pop_dir(ctx);
-        free(ids);
+        if (!supplied) free(ids);
         return false;
     }
     if (dangling_directive) count--;
@@ -10926,7 +10940,7 @@ static bool cetta_library_run_text_internal(CettaLibraryContext *ctx, Space *spa
     }
     ctx->module_token_scope = outer_scope;
     cetta_library_pop_dir(ctx);
-    free(ids);
+    if (!supplied) free(ids);
     /* A run that returned at an Error value never read the later text. */
     if (ok && parsed < 0 && failure != CETTA_PETTA_DOCUMENT_STOPPED_AT_ERROR) {
         if (error_out)
@@ -10951,6 +10965,18 @@ bool cetta_library_run_text(CettaLibraryContext *ctx, Space *space,
     CettaDocumentExecution execution = {.observer = observer, .context = observer_context};
     Atom *detail = NULL;
     return cetta_library_run_text_internal(ctx, space, registry, text, NULL, arena,
+        persistent, NULL, NULL, &execution, report, &detail);
+}
+
+bool cetta_library_run_forms(CettaLibraryContext *ctx, Space *space,
+    Registry *registry, AtomId *forms, int count, Arena *arena, Arena *persistent,
+    CettaDocumentOutcomeObserver observer, void *observer_context,
+    CettaDocumentRunReport *report) {
+    CettaDocumentExecution execution = {.observer = observer, .context = observer_context,
+        .forms = forms, .form_count = count};
+    Atom *detail = NULL;
+    if (count < 0 || (!forms && count)) return false;
+    return cetta_library_run_text_internal(ctx, space, registry, "", NULL, arena,
         persistent, NULL, NULL, &execution, report, &detail);
 }
 

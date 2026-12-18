@@ -110,6 +110,15 @@ CASES = (
 )
 
 
+# In eager layouts the first ground fact stays in the relation; later
+# open rows are occurrences. The index-order reader visits occurrences
+# before kept facts. Require the exact sequence in *each* layout.
+KEPT = {
+    "wildcard": "true\n12\ntrue\n17\n12\ntrue\n12\n",
+    "open": "true\n(pair 2 2)\ntrue\ntrue\n(pair $V0 $V0)\n(pair $V0 $V0)\n(pair 2 2)\n",
+}
+
+
 def check(binary, path, profile, name, expected, mode, stats):
     env = dict(os.environ, CETTA_HE_SHARED_EXECUTION="1",
                CETTA_OPEN_EQUATIONS_REFERENCE="0", CETTA_PETTA_MACHINE_STATS="1")
@@ -132,6 +141,8 @@ def check(binary, path, profile, name, expected, mode, stats):
             raise AssertionError((label, result))
         return
     observed = result.stdout
+    if profile[1] == "petta" and os.environ.get("CETTA_SPACE_DENSE") == "eager":
+        expected = KEPT.get(name, expected)
     if name == "open":
         ids = {}
         observed = re.sub(r"\$outside#\d+",
@@ -150,11 +161,50 @@ def check(binary, path, profile, name, expected, mode, stats):
                 raise AssertionError((label, "expected seven selections"))
 
 
+def check_join_views(binary, path):
+    # The bag is common until a contextual application opens as an extra
+    # row. Withdrawing a duplicate then removes either one copy or both.
+    requests = [("a", 3), ("b", 1), ("c", 3)]
+    replies = [(3, "x"), (1, "skip"), (3, "y"), (1, "keep"), (3, "x")]
+    records = [f"(request {a} {k})" for a, k in requests]
+    records += [f"(reply {k} {v})" for k, v in replies]
+    records += [f"(reply {i} unused)" for i in range(10, 54)]
+    query = "!(match &self (, (request $a $k) (reply $k $x)) (Pair $a $x))"
+    path.write_text("\n".join([*records, query, "(ctx (Contextual 0 (reply 1 via-ctx)))",
+                               query, "!(remove-atom &self (reply 3 x))", query, ""]))
+
+    def pairs(rows):
+        return sorted(f"(Pair {a} {v})" for a, k in requests for j, v in rows if k == j)
+
+    before = pairs(replies)
+    for profile in (*PROFILES, ("--lang", "relay"), ("--lang", "tmetta", "--profile", "native"),
+                    ("--lang", "tmetta", "--profile", "eager")):
+        result = subprocess.run([binary, *profile, path], cwd=ROOT, text=True,
+                                capture_output=True, timeout=30, check=True)
+        lines = result.stdout.splitlines()
+        live = replies + ([(1, "via-ctx")] if profile[1] in ("tmetta", "relay") else [])
+        if profile[1] == "petta":
+            n = len(before)
+            if lines[2*n:2*n+1] != ["true"]:
+                raise AssertionError((profile, lines))
+            actual = [lines[:n], lines[n:2*n], lines[2*n+1:]]
+            remaining = [row for row in live if row != (3, "x")]
+        else:
+            if len(lines) != 4 or lines[2] != "[()]":
+                raise AssertionError((profile, lines))
+            actual = [lines[i].removeprefix("[").removesuffix("]").split(", ") for i in (0, 1, 3)]
+            remaining = live[1:]
+        if list(map(sorted, actual)) != [before, pairs(live), pairs(remaining)]:
+            raise AssertionError((profile, actual))
+
+
 def main():
     binary = Path(sys.argv[1]).resolve()
     stats = "--stats" in sys.argv[2:]
     total = 0
     with tempfile.TemporaryDirectory(prefix="shared-query-", dir=ROOT / "runtime") as directory:
+        check_join_views(binary, Path(directory) / "joint.metta")
+        total += 6
         for name, source, he, petta in CASES:
             path = Path(directory) / (name + ".metta")
             path.write_text(source)

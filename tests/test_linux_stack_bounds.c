@@ -15,6 +15,11 @@ static void *worker(void *unused) {
 }
 
 int main(void) {
+    CHECK(cetta_stack_recursion_budget(0, 10, 160) == 10, "lower bound on nominal budget");
+    CHECK(cetta_stack_recursion_budget(30, 10, 160) == 20, "minimum reserve");
+    CHECK(cetta_stack_recursion_budget(80, 10, 160) == 60, "proportional reserve");
+    CHECK(cetta_stack_recursion_budget(320, 10, 160) == 160, "large finite stack obeys cap");
+    CHECK(cetta_stack_recursion_budget(UINT64_MAX, 10, 160) == 160, "unlimited stack obeys cap");
     CHECK(cetta_stack_growth_low(900, 1000, 200, 0, 600, 800) == 400, "growable pages are available");
     CHECK(cetta_stack_growth_low(900, 1000, 800, 0, 600, 800) == 800, "growth stops at preceding mapping");
     CHECK(cetta_stack_growth_low(900, 1000, 500, 150, 600, 800) == 650, "growth stops a guard gap above it");

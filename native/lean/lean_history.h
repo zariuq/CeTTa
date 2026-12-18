@@ -25,11 +25,30 @@ typedef struct {
     bool has_proof;
 } LeanDeclaration;
 
+/* An observation owns its strings. No authority to cite a declaration
+ * leaves a temporary extension. */
+typedef struct {
+    LeanDeclaration root;
+    char **axioms;
+    size_t naxioms, added;
+    char *attempted;
+    const char *reason;
+} LeanObservation;
+
 LeanHistory *lean_history_new(const CettaLeanCliOpts *, CettaProofEngines, const char **error);
 void lean_history_free(LeanHistory *);
 LeanVerdict lean_history_read(LeanHistory *, FILE *, const CettaLeanCliOpts *);
+LeanVerdict lean_history_check(LeanHistory *, FILE *, bool extend, LeanObservation *);
+void lean_observation_free(LeanObservation *);
 void lean_history_budget(LeanHistory *, uint64_t);
 LeanHistoryInfo lean_history_info(const LeanHistory *);
+
+/* Identities of the embedded specification and binary base, respectively.
+ * They describe a successful check and are not inputs to it. */
+typedef struct {
+    char specification[65], binary[65];
+} LeanReceiptBasis;
+const LeanReceiptBasis *lean_receipt_basis(void);
 
 /* Caller owns the returned name and explanation strings. Indexing starts
  * at zero. The first unfilled index names the failed block, when known. */

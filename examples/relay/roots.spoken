@@ -1,0 +1,7 @@
+define call square with slot x end as multiply slot x by slot x
+ask call square with 7 end
+ask apply function x returning add x to 2 to 40
+ask apply apply function x returning function x returning x to 3 to 5
+ask check function n of type Nat returning n against for n of type Nat yield Nat
+ask choose blue or blue
+ask quote group blue green end

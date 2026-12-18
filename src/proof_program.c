@@ -8,9 +8,11 @@
 #include "runtime_prelude.h"
 #include "parser.h"
 #include "native/tcalc/tcalc_binder.h"
+#include "native/tcalc/tcalc_cursor.h"
 #include "native/tcalc/tcalc_derivation.h"
 #include "native/tcalc/tcalc_pool.h"
 #include "native/tcalc/tcalc_syntax.h"
+#include "native/tcalc/tcalc_term_memo.h"
 #include "runtime/generated/proof_programs.inc"
 
 #include <stdlib.h>
@@ -20,11 +22,19 @@ static TcTerm text(TcTerms *t, const char *name) {
     return tc_string(t, name, strlen(name));
 }
 
-static bool spells(const TcTerms *t, TcTerm term, const char *expected) {
-    if (tc_kind(t, term) != TC_STRING) return false;
-    size_t n;
-    const char *bytes = tc_bytes(t, term, &n);
-    return n == strlen(expected) && !memcmp(bytes, expected, n);
+/* Both interpreters produce terms over this signature. Interning the
+ * names once also distinguishes an operation from an intermediate
+ * call that the authoring language still needs to evaluate. */
+static bool vocabulary(TcTerms *t, const CettaProofLanguage *language, TcTermMemo *names) {
+    for (size_t i = PROOF_OPERATIONS; i < language->symbols; ++i) {
+        const char *name = language->operations[i].name;
+        if (!name) continue;
+        TcTerm id = text(t, name);
+        if (!id || tc_memo_get(names, id)) return false;
+        tc_memo_put(names, id, (uint32_t)i);
+        if (tc_memo_get(names, id) != i) return false;
+    }
+    return true;
 }
 
 typedef struct Scope {
@@ -32,41 +42,58 @@ typedef struct Scope {
     const struct Scope *outer;
 } Scope;
 
+static bool inspect(CettaProofProgram *, const CettaProofLanguage *, const TcTermMemo *,
+                    TcTerm, char, const Scope *);
+
+/* Keep curried parameters as nested binders. A callback can refer to
+ * either input and to values captured outside the call. */
+static bool inspect_function(CettaProofProgram *p, const CettaProofLanguage *language,
+                             const TcTermMemo *names, TcTerm term, const char **signature,
+                             const Scope *scope) {
+    const char *sig = *signature;
+    TcChildren binder = tc_children(p->terms, term);
+    if (!sig[0] || sig[1] != '-' || sig[2] != '>' || !sig[3] ||
+        tc_binder_tag(p->terms, term) != TC_BINDER_LAMBDA || binder.count != 2) return false;
+    p->nodes[term] = (CettaProofNode){PROOF_SCOPE, 1, binder.start+1};
+    TcTerm body = tc_child(binder, 1);
+    Scope inner = {sig[0], scope};
+    *signature = sig+3;
+    if (sig[4] != ')')
+        return inspect_function(p, language, names, body, signature, &inner);
+    *signature = sig+5;
+    return inspect(p, language, names, body, sig[3], &inner);
+}
+
 /* Check once, before an observation can select an operation or index a
  * child. The context records the sort at each de Bruijn index. */
-static bool inspect(CettaProofProgram *p, const CettaProofLanguage *language,
+static bool inspect(CettaProofProgram *p, const CettaProofLanguage *language, const TcTermMemo *names,
                     TcTerm term, char sort, const Scope *scope) {
     TcTerms *t = p->terms;
-    if (!term || tc_kind(t, term) != TC_EXPRESSION || !tc_length(t, term)) return false;
-    TcTerm head = tc_item(t, term, 0);
+    TcChildren args = tc_children(t, term);
+    if (!args.count || args.count - 1 > UINT16_MAX) return false;
+    TcTerm head = tc_child(args, 0);
     if (tc_binder_tag(t, term) == TC_BINDER_INDEX) {
-        if (tc_length(t, term) != 2 || tc_kind(t, tc_item(t, term, 1)) != TC_INTEGER) return false;
-        uint64_t index = (uint64_t)tc_value(t, tc_item(t, term, 1));
-        while (scope && index) { scope = scope->outer; --index; }
-        p->operators[term] = PROOF_VARIABLE;
-        return scope && scope->sort == sort;
+        if (args.count != 2 || tc_kind(t, tc_child(args, 1)) != TC_INTEGER) return false;
+        uint64_t index = (uint64_t)tc_value(t, tc_child(args, 1));
+        if (index > UINT32_MAX) return false;
+        for (uint32_t i = 0; scope && i < index; ++i) scope = scope->outer;
+        if (!scope || scope->sort != sort) return false;
+        p->nodes[term] = (CettaProofNode){PROOF_VARIABLE, 0, (uint32_t)index};
+        return true;
     }
-    for (size_t i = PROOF_OPERATIONS; i < language->symbols; ++i) {
-        const CettaProofOperation *op = language->operations + i;
-        if (!op->name || !spells(t, head, op->name)) continue;
-        size_t arity = tc_length(t, term);
-        const char *sig = op->signature;
-        if (!sig || !*sig || *sig++ != sort) return false;
-        p->operators[term] = (uint16_t)i;
-        for (size_t j = 1; j < arity; ++j) {
-            TcTerm arg = tc_item(t, term, j);
-            if (*sig == '(') {
-                if (!sig[1] || strncmp(sig+2, "->", 2) || !sig[4] || sig[5] != ')' ||
-                    tc_binder_tag(t, arg) != TC_BINDER_LAMBDA || tc_length(t, arg) != 2) return false;
-                Scope inner = {sig[1], scope};
-                p->operators[arg] = PROOF_SCOPE;
-                if (!inspect(p, language, tc_item(t, arg, 1), sig[4], &inner)) return false;
-                sig += 6;
-            } else if (!*sig || !inspect(p, language, arg, *sig++, scope)) return false;
-        }
-        return !*sig;
+    uint32_t i = tc_memo_get(names, head);
+    if (!i) return false;
+    const char *sig = language->operations[i].signature;
+    if (!sig || !*sig || *sig++ != sort) return false;
+    p->nodes[term] = (CettaProofNode){(uint16_t)i, (uint16_t)(args.count-1), args.start+1};
+    for (uint32_t j = 1; j < args.count; ++j) {
+        TcTerm arg = tc_child(args, j);
+        if (*sig == '(') {
+            ++sig;
+            if (!inspect_function(p, language, names, arg, &sig, scope)) return false;
+        } else if (!*sig || !inspect(p, language, names, arg, *sig++, scope)) return false;
     }
-    return false;
+    return !*sig;
 }
 
 static TcTerm constructor(TcTerms *t, const char *name, const TcTerm *args, size_t count) {
@@ -96,7 +123,7 @@ static TcTerm request(TcTerms *t, const CettaProofQuestion *q) {
     return input ? constructor(t, q->function, &input, 1) : 0;
 }
 
-static bool transform(CettaProofProgram *p, const CettaProofLanguage *language,
+static bool transform(CettaProofProgram *p, const CettaProofLanguage *language, const TcTermMemo *names,
                       const uint8_t *source, size_t size) {
     TcDeclarations d = {0};
     TcSyntaxError error = {0};
@@ -106,24 +133,24 @@ static bool transform(CettaProofProgram *p, const CettaProofLanguage *language,
         .matches=TC_MATCHES_SYMMETRIC, .store=TC_STORE_MULTISET, .backend=TC_BACKEND_C,
         .observe=TC_OBSERVE_OUTCOMES, .budget=UINT64_MAX};
     bool ok = true;
+    /* A finite specialization can include local definitions and
+     * higher-order applications. Bound this phase by the source term
+     * graph, independently of the size of the proof being checked. */
+    size_t budget = tc_terms_extent(p->terms);
     for (size_t i = 0; ok && i < language->count; ++i) {
         TcTerm input = request(p->terms, language->questions+i);
-        /* A procedure may specialize via a second question. Follow
-         * these calls up to the number of cases in this finite family.
-         * The residual result is checked against its declared sort. */
-        for (size_t left = language->count; ok && left; --left) {
+        for (size_t left = budget; ok && left; --left) {
             TcOutcomes *next = input ? tc_successors(program, &how, &input, 1) : NULL;
             size_t count = 0;
-            ok = next && tc_outcomes_finished(next) && tc_outcomes_count(next) == 1;
+            ok = next && tc_outcomes_finished(next) && tc_outcomes_complete_memory(next) &&
+                 tc_outcomes_count(next) == 1;
             const TcTerm *answers = ok ? tc_outcome_atoms(next, 0, &count) : NULL;
             ok = answers && count == 1 && answers[0];
             if (ok) input = answers[0];
             if (next) tc_outcomes_free(next);
             if (!ok || !tc_length(p->terms, input)) break;
             TcTerm head = tc_item(p->terms, input, 0);
-            size_t j = 0;
-            while (j < language->count && !spells(p->terms, head, language->questions[j].function)) ++j;
-            if (j == language->count) { p->answers[i] = input; break; }
+            if (tc_memo_get(names, head)) { p->answers[i] = input; break; }
         }
         ok = ok && p->answers[i];
     }
@@ -251,7 +278,7 @@ static bool metta(CettaProofProgram *p, const CettaProofLanguage *language,
 void cetta_proof_program_close(CettaProofProgram *p) {
     if (p->terms) tc_terms_free(p->terms);
     free(p->answers);
-    free(p->operators);
+    free(p->nodes);
     *p = (CettaProofProgram){0};
 }
 
@@ -259,18 +286,21 @@ bool cetta_proof_program_read(CettaProofProgram *p, CettaProofEngine engine,
                               const CettaProofLanguage *language, const uint8_t *source, size_t size) {
     if (!language || !source || !size || !language->count ||
         language->symbols > UINT16_MAX || !language->questions || !language->operations) return false;
-    *p = (CettaProofProgram){.engine=engine, .item=tc_item, .integer=tc_value, .terms=tc_terms_new(),
+    *p = (CettaProofProgram){.engine=engine, .terms=tc_terms_new(),
         .answers=calloc(language->count, sizeof(uint32_t))};
-    bool ok = p->terms && p->answers &&
+    TcTermMemo names = {0};
+    bool ok = p->terms && p->answers && vocabulary(p->terms, language, &names) &&
         (engine == CETTA_ENGINE_METTA ? metta(p, language, source, size) :
-         engine == CETTA_ENGINE_DERIVED && transform(p, language, source, size));
+         engine == CETTA_ENGINE_DERIVED && transform(p, language, &names, source, size));
     if (ok) {
-        p->operators = calloc(tc_terms_extent(p->terms), sizeof(uint16_t));
-        ok = p->operators != NULL;
+        p->nodes = calloc(tc_terms_extent(p->terms), sizeof(*p->nodes));
+        ok = p->nodes != NULL;
     }
     for (size_t i = 0; ok && i < language->count; ++i)
-        ok = inspect(p, language, p->answers[i], language->questions[i].result, NULL);
-    if (!ok) cetta_proof_program_close(p);
+        ok = inspect(p, language, &names, p->answers[i], language->questions[i].result, NULL);
+    free(names.slots);
+    if (ok) p->items = p->terms->item;
+    else cetta_proof_program_close(p);
     return ok;
 }
 

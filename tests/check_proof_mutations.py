@@ -2,6 +2,8 @@
 import argparse
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 
 from check_proof_programs import PROGRAMS, ROOT, compile_source
@@ -11,8 +13,8 @@ from check_proof_programs import PROGRAMS, ROOT, compile_source
 # must run and reach the changed operation on an otherwise valid document.
 CHANGES = {
     'Lean': (
-        ('(derive (Local)) Variable', '(derive (Local)) Universe'),
-        ('"derive"("Local") ~> "Variable"', '"derive"("Local") ~> "Universe"')),
+        ('(Variable (LocalType $i))', '(Universe (LocalType $i))'),
+        ('"Variable"("LocalType"(i))', '"Universe"("LocalType"(i))')),
     'HOL': (
         ('(Equal $t $t)', '(Equal $t (Body $t))'),
         ('"Equal"(t,t)', '"Equal"(t,"Body"(t))')),
@@ -26,14 +28,22 @@ CHANGES = {
 
 
 def build(binary, project, work):
+    # Mutate one language at a time. If either driver silently uses
+    # the other's program, the unchanged control will expose the swap.
+    for engine in ('metta', 'derived'):
+        (work / engine / 'runtime/generated').mkdir(parents=True)
     for name, changes in CHANGES.items():
-        for suffix, (old, new) in zip(('.metta', '.module'), changes, strict=True):
-            path = work / (name + suffix)
+        for engine, suffix, (old, new) in zip(
+                ('metta', 'derived'), ('.metta', '.module'), changes, strict=True):
+            path = work / engine / (name + suffix)
             source = (PROGRAMS / path.name).read_text()
             if source.count(old) != 1:
                 raise ValueError(f'expected one occurrence in {path.name} of {old}')
             path.write_text(source.replace(old, new))
-        changed = compile_source(binary, project / 'metta/gslt/module', work / (name + '.module'), work)
+        for engine, suffix in (('metta', '.tcalc'), ('derived', '.metta')):
+            shutil.copyfile(PROGRAMS / (name + suffix), work / engine / (name + suffix))
+        target = work / 'derived'
+        changed = compile_source(binary, project / 'metta/gslt/module', target / (name + '.module'), target)
         if changed == (PROGRAMS / (name + '.tcalc')).read_bytes():
             raise ValueError(f'{name} change did not reach Transform')
 
@@ -51,22 +61,36 @@ def check(binary, project, work):
     for key in ('CETTA_CHECK', 'CETTA_CHECK_REPORT'):
         env.pop(key, None)
 
-    def run(exe, engine):
-        return subprocess.run([exe, '--lang', lang, '--engine', engine, *args],
-                              cwd=ROOT, env=env, capture_output=True, timeout=30)
+    def run(exe, engine, peer=None, report=None):
+        flags = ['--check', f'kernel.{lang}=checked:{engine}+{peer}'] if peer else []
+        settings = dict(env, CETTA_CHECK_REPORT=str(report)) if report else env
+        return subprocess.run([exe, '--lang', lang, '--engine', engine, *flags, *args],
+                              cwd=ROOT, env=settings, capture_output=True, timeout=30)
 
     for lang, (args, reason) in cases.items():
         for engine in ('native', 'metta', 'derived'):
             good = run(binary, engine)
-            changed = run(work / 'checker', engine)
             if good.returncode:
                 raise AssertionError((lang, engine, good.returncode, good.stderr[:200]))
-            if engine == 'native':
-                if changed.returncode or changed.stdout != good.stdout:
-                    raise AssertionError((lang, 'native result changed'))
-            elif changed.returncode <= 0 or reason.lower() not in (changed.stdout + changed.stderr).lower():
-                raise AssertionError((lang, engine, changed.returncode, changed.stdout[:300], changed.stderr[:300]))
-        print(f'PASS {lang}: both changed operations reached, native result preserved')
+            for altered in ('metta', 'derived'):
+                exe = work / altered / 'checker'
+                changed = run(exe, engine)
+                if altered != engine:
+                    if changed.returncode or changed.stdout != good.stdout:
+                        raise AssertionError((lang, altered, 'unrelated engine changed', engine))
+                    continue
+                if changed.returncode <= 0 or reason.lower() not in (changed.stdout + changed.stderr).lower():
+                    raise AssertionError((lang, engine, changed.returncode, changed.stdout[:300], changed.stderr[:300]))
+                for other in ('native', 'derived' if engine == 'metta' else 'metta'):
+                    for primary, peer in ((engine, other), (other, engine)):
+                        report = work / altered / f'{lang}-{primary}-{peer}.log'
+                        compared = run(exe, primary, peer, report)
+                        events = report.read_text()
+                        if (compared.returncode <= 0 or
+                                f'(kernel.{lang} checked:{primary}+{peer})' not in events or
+                                not re.search(rf'\(check kernel\.{lang} \S+ disagree [1-9]', events)):
+                            raise AssertionError((lang, altered, primary, peer, compared.stderr[:200], events))
+        print(f'PASS {lang} source isolation and disagreement in both comparison orders')
 
 
 if __name__ == '__main__':

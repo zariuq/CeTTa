@@ -166,6 +166,22 @@ static inline AtomId space_match_scan_lend_kept(SpaceMatchScan *scan,
     return occurrence.kept == SIZE_MAX
         ? occurrence.id : space_occurrence_cursor_lend_kept(&scan->cursor, occurrence.kept);
 }
+/* A positive answer certifies that a successful read consumed the last
+ * physical candidate. The captured order, including a descending walk,
+ * counts positions passed. Marks and failed matches can only remove rows.
+ * A module, dependency or kept relation may still supply a later row. */
+static inline bool space_match_scan_known_exhausted(const SpaceMatchScan *scan) {
+    if (!scan || !scan->open || scan->module)
+        return false;
+    const SpaceOccurrenceCursor *c = &scan->cursor;
+    if (!c->pinned || !c->has_last || c->composition || c->kept ||
+        c->order_scan || c->head_mode)
+        return false;
+    if (c->full_scan)
+        return c->full_next >= c->ceiling;
+    return c->flat_mode && c->flat_next >= c->flat_len;
+}
+
 /* The next occurrence EXTEND meets.  ARENA, when not NULL, is the matcher's: each
  * occurrence it does not meet leaves ARENA as the try found it. */
 SpaceMatchScanStep space_match_scan_next(

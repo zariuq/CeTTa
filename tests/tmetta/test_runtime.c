@@ -224,6 +224,36 @@ static void counted_query_captures(Fixture *fixture) {
     }
 }
 
+static void compiled_sharing(Fixture *fixture) {
+    Arena *a = &fixture->source;
+    TmProgram p = {0};
+    arena_init_detached(&p.arena);
+    Atom *part[257];
+    part[0] = atom_symbol(a, "row");
+    for (unsigned i = 1; i < 256; ++i) part[i] = atom_int(a, i);
+    part[256] = part[1];
+    TmCode *shared = tm_compile(&p, part[1]);
+    Atom *tuple = atom_expr(a, part, 257);
+    TmCode *row = tm_compile(&p, tuple);
+    assert(row && row->children[0] == shared && row->children[255] == shared);
+    assert(tm_compile(&p, tuple) == row);
+    /* A separately allocated equal leaf is not this occurrence. */
+    Atom copy = *part[1];
+    TmCode *other = tm_compile(&p, &copy);
+    assert(other && other != shared);
+    /* A back edge must fail without leaving a stale entry or losing
+     * the older row. Repair the input and retry at the same address. */
+    Atom loop = *tuple;
+    Atom *fields[] = {part[0], row->source, &loop};
+    loop.expr.elems = fields;
+    loop.expr.len = 3;
+    assert(!tm_compile(&p, &loop));
+    fields[2] = part[1];
+    TmCode *fixed = tm_compile(&p, &loop);
+    assert(fixed && fixed->children[0] == row && fixed->children[1] == shared);
+    tm_program_dispose(&p);
+}
+
 static void shared_dag(Fixture *fixture) {
     Atom *leaf = atom_var_with_id(&fixture->source, "dag", fresh_var_id());
     Atom *node = leaf;
@@ -1374,6 +1404,7 @@ int main(int argc, char **argv) {
     publication(fixture);
     escaped_answers(fixture);
     counted_query_captures(fixture);
+    compiled_sharing(fixture);
     shared_dag(fixture);
     retained_frontiers(fixture);
     ordered_answers(fixture);

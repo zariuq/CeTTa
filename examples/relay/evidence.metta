@@ -1,0 +1,13 @@
+; The same leaves, arranged into two distinct proof families.
+!(import! &self relay_evidence)
+(= (ab-cd) (Either (Both (Given A) (Given B)) (Both (Given C) (Given D))))
+(= (ac-bd) (Either (Both (Given A) (Given C)) (Both (Given B) (Given D))))
+(= (overlap) (Either (Given A) (Both (Given A) (Given B))))
+!(ev:minimal (ab-cd))
+!(ev:minimal (ac-bd))
+!(ev:count (ab-cd) (quote (C D)))
+!(ev:count (ac-bd) (quote (C D)))
+!(ev:minimal (overlap))
+!(ev:count (overlap) (quote (A B)))
+!(ev:mass (overlap) (quote ((Weight 1 ()) (Weight 1 (A)) (Weight 1 (B)) (Weight 1 (A B)))))
+!(ev:count (Both (Given A) (Unfinished B)) (quote (A)))

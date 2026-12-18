@@ -1438,6 +1438,8 @@ typedef struct {
 } PettaNativeRootStamp;
 
 struct PettaMachineImpl {
+    struct PettaResultTemplates *result_templates;
+    bool observing_result;
     uint64_t instance_id;
     /* The reader of a conjunction whose leg's choice was retired at its
      * last occurrence, held until the next leg begins: the next goal but
@@ -6206,6 +6208,15 @@ static CettaExprLen petta_append_whole_length(const Atom *whole) {
     Atom *const *elems;
     CettaExprLen len;
     return petta_semantics_sequence_view(whole, &elems, &len) ? len : 0u;
+}
+
+static bool petta_retire_pinned_match_enabled(void) {
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *ref = getenv("CETTA_PETTA_MATCH_RETIRE_REFERENCE");
+        enabled = !ref || !*ref || strcmp(ref, "0") == 0;
+    }
+    return enabled;
 }
 
 static bool petta_choice_exhausted_after_success(
@@ -22600,6 +22611,18 @@ static bool petta_machine_advance_choice(
         }
         if (step != SPACE_MATCH_SCAN_OCCURRENCE)
             return false;
+        /* PinnedScanRetirement.retire. Only the candidate stream ends.
+         * The selected bindings and body stay live. Keep scheduling and
+         * metering boundaries, and holds shared with another leg. */
+        choice->as.match.scan_exhausted =
+            space_match_scan_known_exhausted(scan) &&
+            !choice->as.match.point_held && !choice->as.match.conjunction_leg &&
+            machine->host.unlimited_transition_budget &&
+            !machine->host.admit_branch_capture && !machine->host.begin_relation_call &&
+            !machine->host.externalize_equation_choices &&
+            !machine->host.record_equation_use &&
+            petta_machine_resume_context_ready(machine) &&
+            petta_retire_pinned_match_enabled();
         if (!petta_push_solve_planned(
                 machine, choice->as.match.template,
                 choice->as.match.expected,
@@ -23629,6 +23652,8 @@ static bool petta_machine_stream_admitted(PettaMachineImpl *machine,
         machine->space, &machine->heap, call);
 }
 
+#include "petta_result_template.inc"
+
 static bool petta_machine_start_space_query(
     PettaMachineImpl *machine, const PettaSpaceQueryView *query,
     Atom *expected, uint32_t barrier, bool evaluate_result,
@@ -24285,6 +24310,24 @@ static bool petta_machine_start_space_query(
             has_statically_eligible_guard,
             evaluate_result, translate_result,
             count_collection_result);
+
+    /* Only a materialized value call with a single selected equation can
+     * offer a template. A miss observes the very execution below. */
+    if (whole_query && equation_len == 1u && !list_query && !translate_result &&
+        evaluate_result && value_result_admitted && !count_collection_result &&
+        machine->host.allow_result_templates && !machine->observing_result &&
+        whole_query->kind == ATOM_EXPR && whole_query->expr.len > 1u &&
+        whole_query->expr.len <= 4u && whole_query->expr.elems[1]->kind == ATOM_EXPR &&
+        whole_query->expr.elems[1]->expr.len >= 2u) {
+        bool taken = false;
+        bool answered = petta_result_enter(machine, whole_query, expected, barrier, &taken);
+        if (taken) {
+            free(query_values);
+            free(equations);
+            petta_program_candidate_snapshot_lease_release(&candidate_lease);
+            return answered;
+        }
+    }
 
     size_t entry_depth = machine->choice_len;
     size_t goal_trail_mark = petta_goal_trail_checkpoint(machine);
@@ -33487,6 +33530,79 @@ static bool petta_machine_typed_application(
 static bool petta_machine_evidence_head(
     PettaMachineImpl *machine, Atom *head);
 
+/* A computed application may project several fields from one lexical
+ * operand. Observe its root once and hand the projected values to the
+ * ordinary application continuation. In particular the first result may
+ * name a function. This never evaluates a producer to test eligibility.
+ * See Specialization.ProjectionSpine. */
+static PettaActivationCallViewStatus petta_project_argument_spine(
+        PettaMachineImpl *machine, const PettaGoal *goal, Atom **ready) {
+    Atom *source = goal->first;
+    CettaExprLen count = source->expr.len;
+    if (count < 2u || source->expr.elems[0]->expr.len != 2u ||
+        !petta_structural_read_allowed(machine) ||
+        !petta_machine_resume_context_ready(machine) || atom_term_graph_built())
+        return PETTA_ACTIVATION_CALL_VIEW_DECLINED;
+    Atom *operand = NULL;
+    CettaSequenceProjectionCall head = {0}, tail = {0};
+    CettaSequenceProjectionPolicy policy = machine->host.raises_empty_car
+        ? CETTA_SEQUENCE_PETTA_RAISE_EMPTY_HEAD : CETTA_SEQUENCE_PETTA_VALUE;
+    for (CettaExprIndex i = 0u; i < count; ++i) {
+        Atom *call = source->expr.elems[i];
+        if (call->kind != ATOM_EXPR || call->expr.len != 2u ||
+            call->expr.elems[1]->kind != ATOM_VAR)
+            return PETTA_ACTIVATION_CALL_VIEW_DECLINED;
+        SymbolId name = atom_head_symbol_id(call);
+        PettaSequenceCallInterpretation read = petta_plan_sequence_call(
+            &goal->plan->children[i], name, 1u, policy);
+        if (!read.source_arguments_are_values || read.argument->role != PETTA_PLAN_VALUE ||
+            (operand && !var_id_eq(operand->var_id, call->expr.elems[1]->var_id)) ||
+            !petta_branch_intrinsic(machine, call->expr.elems[0], 1u))
+            return PETTA_ACTIVATION_CALL_VIEW_DECLINED;
+        operand = call->expr.elems[1];
+        if (read.call.projection == CETTA_SEQUENCE_PROJECTION_HEAD)
+            head = read.call;
+        else
+            tail = read.call;
+    }
+    Bindings *bindings = NULL;
+    BindingsActivationView *frame = NULL;
+    BindingValue root;
+    PettaSequenceValueView sequence;
+    if (!petta_machine_prepare_activation_frame(machine, goal, &bindings, &frame) ||
+        bindings->cycle_state != BINDINGS_CYCLE_ACYCLIC ||
+        !bindings_observe_value_root(bindings, binding_value_from_context_kind(
+            operand, frame->epoch, frame->source_kind), &root) ||
+        !root.skeleton || atom_is_error(root.skeleton) ||
+        !petta_semantics_sequence_value_view(bindings, root, &sequence) ||
+        !sequence.sequence || sequence.list || !sequence.length ||
+        /* A projected variable can participate in return alias orientation.
+         * Leave that observation to the original destination. */
+        (head.projection && sequence.elements[0]->kind == ATOM_VAR))
+        return PETTA_ACTIVATION_CALL_VIEW_DECLINED;
+
+    Atom *first = NULL, *rest = NULL;
+    for (CettaExprIndex i = 0u; i < count; ++i) {
+        bool car = atom_head_symbol_id(source->expr.elems[i]) == g_builtin_syms.car_atom;
+        Atom **slot = car ? &first : &rest;
+        if (!*slot) {
+            CettaSequenceProjectionView projection = cetta_sequence_projection_view(
+                car ? head : tail, sequence.value.skeleton, true,
+                sequence.elements, sequence.length);
+            BindingValue field = cetta_sequence_projection_materialize_value(
+                &machine->heap, &projection, sequence.value, false);
+            *slot = binding_value_materialize(&machine->heap, field);
+            if (!*slot) return PETTA_ACTIVATION_CALL_VIEW_CAPACITY;
+        }
+        ready[i] = *slot;
+    }
+    Atom *application = atom_expr(&machine->heap, ready, count);
+    return application && petta_goal_push(machine, &(PettaGoal){
+        .kind = PETTA_GOAL_APPLY_READY, .first = application, .second = goal->second,
+        .barrier = goal->barrier, .plan = goal->plan,
+    }) ? PETTA_ACTIVATION_CALL_VIEW_READY : PETTA_ACTIVATION_CALL_VIEW_CAPACITY;
+}
+
 /* Activation-form dynamic-call staging (ActivationDispatch.readThrough_form):
  * when an expression-headed (or ordinary-expression-valued variable-headed)
  * DYNAMIC_CALL is not a special head (prolog compound, partial, lambda,
@@ -33587,6 +33703,12 @@ petta_machine_push_activation_dynamic_call(
                       sizeof(*needs_evaluation) * (size_t)length);
     if (!ready_elements || !needs_evaluation)
         return PETTA_ACTIVATION_CALL_VIEW_CAPACITY;
+    if (!ready_head && head->kind == ATOM_EXPR) {
+        PettaActivationCallViewStatus projected =
+            petta_project_argument_spine(machine, goal, ready_elements);
+        if (projected != PETTA_ACTIVATION_CALL_VIEW_DECLINED)
+            return projected;
+    }
     for (CettaExprIndex index = 0u; index < length; index++) {
         if (index == 0u && ready_head) {
             ready_elements[0] = ready_head;
@@ -36716,6 +36838,56 @@ static bool petta_machine_push_case(PettaMachineImpl *machine,
     return true;
 }
 
+/* A tuple made solely of still-free coordinates evaluates to the tuple
+ * of those same coordinates. Every computed head in it is then either
+ * unbound or an ordinary data tuple. A single bound head can change this
+ * decision. Check all occurrences before letting the producer write to
+ * the tuple, including coordinates shared with its continuation. */
+static Atom *petta_open_tuple_destination(PettaMachineImpl *machine,
+        const PettaGoal *goal, Atom *pattern, const PettaPlanNode *plan) {
+    if (!plan || plan->role != PETTA_PLAN_DYNAMIC_CALL ||
+        machine->host.classify_may_override || atom_term_graph_built())
+        return NULL;
+    BindingsActivationView *frame = NULL;
+    Bindings *bindings = NULL;
+    BindingsActivationRead read;
+    if (!petta_machine_prepare_activation_frame(machine, goal, &bindings, &frame) ||
+        bindings->cycle_state != BINDINGS_CYCLE_ACYCLIC ||
+        !bindings_activation_view_borrow(bindings, frame, &read))
+        return NULL;
+
+    typedef struct { Atom *atom; const PettaPlanNode *plan; } Item;
+    Item local[8], *pending = local;
+    size_t size = 1u, capacity = sizeof(local) / sizeof(*local);
+    local[0] = (Item){pattern, plan};
+    bool ok = true;
+    while (ok && size) {
+        Item next = pending[--size];
+        Atom *part = next.atom;
+        const PettaPlanNode *p = next.plan;
+        if (part->kind == ATOM_VAR) {
+            BindingValue value;
+            bool present;
+            ok = p->role == PETTA_PLAN_VALUE && p->has_equation_variable_slot &&
+                p->equation_variable_slot < frame->len &&
+                var_id_eq(frame->source_ids[p->equation_variable_slot], part->var_id) &&
+                bindings_activation_read_slot(
+                    &read, p->equation_variable_slot, &value, &present) && !present;
+            continue;
+        }
+        ok = part->kind == ATOM_EXPR && part->expr.len &&
+            p->role == PETTA_PLAN_DYNAMIC_CALL && p->child_count == part->expr.len &&
+            atom_petta_value_representation(part) == PETTA_VALUE_ORDINARY;
+        for (CettaExprIndex i = 0u; ok && i < part->expr.len; ++i) {
+            ok = petta_discovery_reserve(
+                (void **)&pending, local, &capacity, size, sizeof(*pending));
+            if (ok) pending[size++] = (Item){part->expr.elems[i], &p->children[i]};
+        }
+    }
+    if (pending != local) free(pending);
+    return ok ? petta_machine_freshen_atom(machine, pattern, frame->epoch) : NULL;
+}
+
 static bool petta_machine_dispatch_activation_solve(
     PettaMachineImpl *machine, const PettaGoal *goal,
     PettaMachineStep *failure) {
@@ -36750,6 +36922,11 @@ activation_tail_segment:;
     if (petta_machine_live_plan(machine, live_note, source, tail_goal.plan) !=
         tail_goal.plan)
         tail_goal.plan = NULL;
+
+    if (__builtin_expect(machine->observing_result, 0) &&
+        (!goal->plan || (goal->plan->role == PETTA_PLAN_DYNAMIC_CALL &&
+                         !petta_result_dynamic(machine, source))))
+        petta_result_decline(machine);
 
     /* A head withdrawn from PeTTa's function table routes through ordinary
      * SOLVE's data-expression path instead of planned call shortcuts. */
@@ -37267,6 +37444,12 @@ activation_tail_segment:;
                         joined = slot;
                 }
             }
+            if (!joined && !anonymous_hole_candidate && binder->kind == ATOM_EXPR &&
+                producer_plan && producer_plan->role == PETTA_PLAN_DYNAMIC_CALL &&
+                cetta_control_operation_binding_layout(control, 1u) &&
+                petta_structural_read_allowed(machine) &&
+                petta_machine_resume_context_ready(machine))
+                joined = petta_open_tuple_destination(machine, goal, binder, binder_plan);
             /* A ready structural read can fill the local here. No
              * variable or continuation escapes before the reader commits.
              * Continue at the body, even if it is an open call. */
@@ -39080,6 +39263,11 @@ static bool petta_machine_dispatch_solve(
         goal = &live_goal;
         plan = NULL;
     }
+
+    if (__builtin_expect(machine->observing_result, 0) &&
+        (!plan || (plan->role == PETTA_PLAN_DYNAMIC_CALL &&
+                   !petta_result_dynamic(machine, goal->first))))
+        petta_result_decline(machine);
 
     /* A retained caller may enter its first goal after the program has
      * moved. Offer that goal to the compiled tier only after the same
@@ -43238,6 +43426,10 @@ static bool petta_machine_dispatch_goal(
             if (handled)
                 return dispatched;
         }
+        /* The fallback can invoke a computed function. Leave it to the
+         * ordinary machine without saving its result. */
+        if (__builtin_expect(machine->observing_result, 0))
+            petta_result_decline(machine);
         break;
     case PETTA_GOAL_EQUAL_COMMIT:
         if (environment && environment->cycle_state == BINDINGS_CYCLE_ACYCLIC &&
@@ -46411,6 +46603,8 @@ static PettaMachineStep petta_machine_next_local(
 
 dispatch_body_resume_segment:
         failure = PETTA_MACHINE_STEP_EXHAUSTED;
+        if (__builtin_expect(impl->observing_result, 0))
+            petta_result_step(impl, &goal);
         bool dispatched = ordinary_dispatch
             ? petta_machine_dispatch_goal(impl, goal, &failure)
             : goal.kind == PETTA_GOAL_SOLVE_ACTIVATION
@@ -46420,6 +46614,12 @@ dispatch_body_resume_segment:
                     ? petta_machine_dispatch_solve(
                           impl, &goal, &failure)
                     : false;
+        if (__builtin_expect(impl->observing_result, 0)) {
+            if (!dispatched || impl->terminal || impl->raised_error)
+                petta_result_decline(impl);
+            else if (impl->goal_len <= impl->result_templates->height)
+                petta_result_finish(impl);
+        }
         if (dispatched) {
             bool resume_candidate =
                 !impl->terminal && !impl->raised_error &&
@@ -46609,6 +46809,7 @@ static void petta_machine_destroy_local(PettaMachineImpl *impl) {
             &impl->owned_match_decision_repository);
     }
     free(impl->owned_named_arity_source);
+    petta_result_templates_free(impl->result_templates);
     free(impl->equation_callability);
     free(impl->activation_admission);
     free(impl->deterministic_region_source_nodes);

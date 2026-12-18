@@ -35,6 +35,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+PpnAutoMode ppn_auto_mode(void) {
+    static _Thread_local int mode = -1;
+    if (mode < 0) {
+        const char *setting = getenv("CETTA_PREPARED_PURE_NATIVE");
+        mode = setting && !strcmp(setting, "0") ? PPN_AUTO_OFF
+             : setting && !strcmp(setting, "eager") ? PPN_AUTO_EAGER : PPN_AUTO_WORK;
+    }
+    return (PpnAutoMode)mode;
+}
+
+bool ppn_debug_enabled(void) {
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *debug = getenv("CETTA_PREPARED_PURE_DEBUG");
+        enabled = debug && debug[0] != '\0' && debug[0] != '0';
+    }
+    return enabled != 0;
+}
+
 enum {
     PPN_REGION_FRAMES = 0,
     PPN_REGION_STATE = 1,

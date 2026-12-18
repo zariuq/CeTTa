@@ -25,10 +25,10 @@ static LeanTerm at_level(LeanKernel *k, LeanTerm name, LeanTerm u) {
     return constant(k, name, LEAN_TUPLE(k, u));
 }
 
-/* The quotient needs an inductive with precisely the reflexivity
+/* Equality elimination and the quotient need precisely the reflexivity
  * constructor. Its name and the parameter/index split are immaterial.
  * The block checker has already checked ownership and the recursor. */
-static bool equality_installed(LeanKernel *k) {
+bool lean_equality_installed(LeanKernel *k) {
     const LeanDecl *eq = lean_find(k, k->eq);
     if (!eq || eq->kind != LD_FAMILY || width(k, eq->params) != 1 ||
         width(k, eq->ctors) != 1) return false;
@@ -98,7 +98,7 @@ bool lean_quotient_record(LeanKernel *k, const LeanDecl *d) {
 static bool install_quotient(LeanKernel *k, const LeanDecl *d) {
     if (d->ordinal) return lean_fail(k, LEAN_REFUSE, "missing Quot declaration");
     if (!lean_quotient_record(k, d)) return false;
-    if (!equality_installed(k)) return lean_fail(k, LEAN_REFUSE, "quotient requires Eq");
+    if (!lean_equality_installed(k)) return lean_fail(k, LEAN_REFUSE, "quotient requires Eq");
     for (unsigned i = 0; i < 4; ++i) {
         LeanDecl q = canonical_quotient(k, i);
         lean_begin(k, q.params);
@@ -129,7 +129,7 @@ static bool axiom_allowed(LeanKernel *k, const LeanDecl *d) {
     if (d->name == lean_name(k, "propext")) {
         const LeanDecl *iff = lean_find(k, lean_name(k, "Iff"));
         const LeanDecl *intro = standard_intro(k, iff, 0, 2, 2);
-        if (!intro || !equality_installed(k) || d->params != k->nil ||
+        if (!intro || !lean_equality_installed(k) || d->params != k->nil ||
             iff->type != relation(k, k->prop)) return false;
         LeanTerm iff_ab = app2(k, mono(k, iff->name), a, b);
         if (intro->type != forall(k, a, k->prop, forall(k, b, k->prop,
@@ -161,21 +161,6 @@ static bool axiom_allowed(LeanKernel *k, const LeanDecl *d) {
         forall(k, x, a, forall(k, y, a, arrow(k, app2(k, b, x, y), eq)))));
 }
 
-/* For types checked under the same telescope, distinct bound variables
- * or distinct axioms cannot unfold into one another. A failed search in
- * the general case establishes no such incompatibility. */
-static bool distinct_types(LeanKernel *k, LeanTerm x, LeanTerm y) {
-    while (tag(k, x) == L_PI && tag(k, y) == L_PI && domain(k, x) == domain(k, y)) {
-        x = body_of(k, x);
-        y = body_of(k, y);
-    }
-    if (tag(k, x) == L_VAR && tag(k, y) == L_VAR) return x != y;
-    if (tag(k, x) != L_CONST || tag(k, y) != L_CONST || first(k, x) == first(k, y))
-        return false;
-    const LeanDecl *a = lean_find(k, first(k, x)), *b = lean_find(k, first(k, y));
-    return a && b && a->kind == LD_AXIOM && b->kind == LD_AXIOM;
-}
-
 static bool admit_value(LeanKernel *k, LeanDecl *d) {
     if (lean_find(k, d->name)) return lean_fail(k, LEAN_REFUSE, "duplicate declaration");
     for (unsigned i = 0; i < 4; ++i)
@@ -185,19 +170,14 @@ static bool admit_value(LeanKernel *k, LeanDecl *d) {
     LeanTerm level;
     LeanProof formation;
     if (!lean_formation(k, d->type, &level, &formation))
-        return lean_fail(k, LEAN_DECLINE, "type formation");
+        return lean_diagnose(k, d->type, 0);
     if (d->kind == LD_THM && !lean_level_eq(k, level, k->zero))
         return lean_fail(k, LEAN_REFUSE, "theorem outside Prop");
     k->graph.formation = formation;
     if (d->kind != LD_AXIOM) {
         if (!lean_closed(k, d->value)) return false;
         LeanProof proof = lean_check(k, k->nil, d->value, d->type);
-        if (!proof) {
-            LeanProof p = tc_memo_get(&k->graph.inferred, lean_key(k->nil, d->value));
-            if (p && distinct_types(k, result(k, p), d->type))
-                return lean_fail(k, LEAN_REFUSE, "value has a distinct type");
-            return lean_fail(k, LEAN_DECLINE, "value typing");
-        }
+        if (!proof) return lean_diagnose(k, d->value, d->type);
         if (!lean_justify(k, proof, k->nil, d->value, d->type))
             return lean_fail(k, LEAN_FAULT, "proof conclusion");
         k->graph.witness = proof;

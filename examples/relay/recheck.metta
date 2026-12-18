@@ -1,0 +1,12 @@
+; Same one-based occurrence and withdrawal as UnitProofControls.
+!(import! &self relay_proof)
+(Equation 7 (p a) a)
+(Pos 4 (q a))
+(Neg 2 (q (p a)))
+(= (order) (quote ((q 1) (p 1) (a 0))))
+(= (article $i) (quote (Close (Start Pos 4 (q a))
+     (Rewrite (Start Neg 2 (q (p a))) 7 forward ($i) (p a) a (q a)))))
+!(sp:verify &self (order) (article 1))
+!(sp:verify &self (order) (article 0))
+!(remove-atom &self (Equation 7 (p a) a))
+!(sp:verify &self (order) (article 1))

@@ -355,6 +355,50 @@ bool lean_history_axioms(LeanHistory *h, const char *root, char ***names, size_t
     return d && lean_axioms(h->kernels, d, names, count);
 }
 
+void lean_observation_free(LeanObservation *out) {
+    free(out->attempted);
+    free(out->root.name);
+    lean_names_free(out->axioms, out->naxioms);
+    *out = (LeanObservation){0};
+}
+
+/* A document can be checked over an already admitted prefix. A temporary
+ * branch uses the same term store under the owner's lock. Copy the public
+ * answer before closing the scope, even on a failed or interrupted load.
+ * The work charged to the session includes all attempts. */
+LeanVerdict lean_history_check(LeanHistory *h, FILE *input, bool extend, LeanObservation *out) {
+    LeanKernel *k = h->kernels;
+    size_t count = k->count, roots = h->size, collect_at = h->collect_at;
+    uint8_t quot = k->quot_seen;
+    LeanVerdict verdict = lean_history_read(h, input, &(CettaLeanCliOpts){0});
+    *out = (LeanObservation){.added=h->size-roots};
+    if (verdict != LEAN_ACCEPT) {
+        out->attempted = lean_history_name(h, h->size);
+        out->reason = k->reason;
+    } else if (!lean_history_lookup(h, NULL, &out->root) ||
+               !lean_history_axioms(h, NULL, &out->axioms, &out->naxioms)) {
+        verdict = LEAN_RESOURCE;
+        out->reason = "declaration observations";
+    }
+    if (!extend) {
+        for (size_t j = 0; j < h->engines; ++j) {
+            LeanKernel *engine = k+j;
+            lean_restore(engine, count, quot);
+            engine->status = LEAN_ACCEPT;
+            engine->reason = NULL;
+            engine->conflict = 0;
+            engine->checked = engine->line = engine->work = engine->proofs = 0;
+        }
+        h->size = h->start = roots;
+        h->attempted = 0;
+        h->elapsed_ms = 0;
+        /* Discarded declarations need not raise the collection threshold
+         * of every subsequent sibling. */
+        if (h->collect_at > collect_at) h->collect_at = collect_at;
+    }
+    return verdict;
+}
+
 static void json_text(FILE *f, const char *s) {
     if (!s) { fputs("null", f); return; }
     fputc('"', f);
@@ -366,6 +410,62 @@ static void json_text(FILE *f, const char *s) {
         }
     }
     fputc('"', f);
+}
+
+static void json_name(FILE *f, const LeanKernel *k, LeanTerm x) {
+    char *name = lean_display_name(k, x);
+    json_text(f, name);
+    free(name);
+}
+
+void lean_history_print_stats(FILE *f, const LeanHistory *h) {
+    const LeanKernel *k = h->kernels;
+    const LeanReadStats *s = &h->stats;
+    fprintf(f, "(LeanStats declarations=%zu proofs=%" PRIu64 " work=%" PRIu64 " terms=%zu"
+            " peak_terms=%zu collections=%zu max_block_proofs=%" PRIu64 " max_proofs_line=%zu"
+            " max_block_work=%" PRIu64 " max_work_line=%zu max_work_name=",
+            k->checked, k->proofs, k->work, k->terms ? tc_terms_live(k->terms) : 0,
+            s->peak_terms, s->collections, s->max_proofs, s->max_proofs_line,
+            s->max_work, s->max_work_line);
+    json_name(f, k, s->max_work_name);
+    fputs(")\n", f);
+}
+
+/* Show the two heads at the failed comparison without unfolding either
+ * term for display. In particular a discarded argument stays unforced. */
+static void comparison_head(FILE *f, LeanKernel *k, LeanTerm x) {
+    uint32_t n;
+    LeanTerm head = lean_spine(k, x, &n), a = first(k, head);
+    fputc('{', f);
+    switch (tag(k, head)) {
+    case L_CONST:
+        fputs("\"constant\":", f);
+        json_name(f, k, a);
+        break;
+    case L_VAR: fprintf(f, "\"local\":%u", index_of(k, a)); break;
+    case L_SORT: {
+        uint32_t level = 0;
+        while (tag(k, a) == L_SUCC) { a = first(k, a); ++level; }
+        if (a == k->zero) fprintf(f, "\"sort\":%u", level);
+        else fputs("\"sort\":\"symbolic\"", f);
+        break;
+    }
+    case L_NAT:
+        fputs("\"nat\":\"", f);
+        tc_print(k->terms, a, f);
+        fputc('"', f);
+        break;
+    case L_PROJ:
+        fputs("\"family\":", f);
+        json_name(f, k, a);
+        fprintf(f, ",\"field\":%u", index_of(k, second(k, head)));
+        break;
+    case L_PI: fputs("\"form\":\"forall\"", f); break;
+    case L_LAM: fputs("\"form\":\"lambda\"", f); break;
+    default: fputs("\"form\":\"term\"", f); break;
+    }
+    if (n) fprintf(f, ",\"arguments\":%u", n);
+    fputc('}', f);
 }
 
 char *lean_history_explain(LeanHistory *h, const char *root, bool last_input, LeanVerdict *status) {
@@ -396,6 +496,17 @@ char *lean_history_explain(LeanHistory *h, const char *root, bool last_input, Le
                 ",\"checker_backend\":\"%s\",\"reason\":",
                 names[verdict], k->line, k->checked, k->proofs, cetta_proof_engine_name(k->engine));
         json_text(f, reason ? reason : "checked");
+        if (last_input && verdict && h->attempted) {
+            fputs(",\"attempted\":", f);
+            json_name(f, k, h->attempted);
+        }
+        if (last_input && verdict == LEAN_REFUSE && k->conflict) {
+            fputs(",\"comparison_heads\":[", f);
+            comparison_head(f, k, part(k, k->conflict, 0));
+            fputc(',', f);
+            comparison_head(f, k, part(k, k->conflict, 1));
+            fputc(']', f);
+        }
         if (last_input && *h->digest) fprintf(f, ",\"input_sha256\":\"%s\"", h->digest);
         fputs(",\"root\":", f);
         json_text(f, label);

@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "mg_source.h"
+#include "src/byte_source.h"
 
 typedef enum {
     MG_GSLT_READ_END = 0,        /* the whole input was read */
@@ -28,7 +29,13 @@ typedef enum {
     MG_GSLT_READ_REFUSED = 2,    /* the presentations have no reading */
     MG_GSLT_READ_MALFORMED = 3,  /* a step answered outside its contract */
     MG_GSLT_READ_NOMEM = 4,      /* out of memory */
+    MG_GSLT_READ_IO = 5,         /* input stopped before EOF */
 } MgGsltReadStatus;
+
+/* Borrow a source through its last item. A committed item no longer
+ * depends on bytes before the reader's current position. */
+void mg_source_set_document(MgSource *, CettaByteSource);
+MgGsltReadStatus mg_source_result(const MgSource *);
 
 /* The file's bytes, NUL-terminated, or NULL. */
 char *mg_gslt_file_bytes(const char *path, size_t *len);
@@ -57,6 +64,7 @@ typedef void (*MgGsltEmit)(void *ctx, const MgGsltValue *reading);
 /* The tokens of BYTES; MG_GSLT_READ_ERROR is lexer.mll's failure, where no
  * rule reads the next lexeme (MG_GSLT_LEXING_FAILURE). */
 MgGsltReadStatus mg_gslt_read_tokens(const char *bytes, size_t len, MgGsltEmit emit, void *ctx);
+MgGsltReadStatus mg_gslt_source_tokens(CettaByteSource, MgGsltEmit, void *);
 #define MG_GSLT_LEXING_FAILURE "failure: lexing: empty token"
 
 /* The items of SOURCE's current input to its end, each handed to EMIT

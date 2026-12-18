@@ -41,20 +41,12 @@
  *  - Variable binder groups (including empty '(: s)') must not follow
  *    hypothesis binders.
  */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "mm0_internal.h"
 
 #include <stdlib.h>
-
-/* Keep mm0_spec.c's implementation intact as the native oracle (for kernel.mm0
- * checked and fast); public mm0_spec_* entry points dispatch from
- * native/mm0/mm0_spec_compiled.c (rulec-compiled MM0Spec.module). */
-#define mm0_spec_new     mm0_spec_new_native_oracle
-#define mm0_spec_free    mm0_spec_free_native_oracle
-#define mm0_spec_release mm0_spec_release_native_oracle
-#define mm0_spec_sort    mm0_spec_sort_native_oracle
-#define mm0_spec_term    mm0_spec_term_native_oracle
-#define mm0_spec_thm     mm0_spec_thm_native_oracle
-#define mm0_spec_finish  mm0_spec_finish_native_oracle
 
 #define PREC_MAX UINT32_MAX
 #define APP_PREC 1024u
@@ -78,14 +70,15 @@ enum { COE_EMPTY, COE_ONE, COE_TRANS };
 typedef struct { uint32_t prec; uint8_t rassoc; } PrecAssoc;
 typedef struct { Mm0Expr *expr; uint32_t sort; uint32_t prec; } ExprSort;
 
-struct Mm0Spec {
+struct Mm0NativeSpec {
     const char *text;
     size_t len, pos;
+    FILE *input;
+    char *window;
+    size_t capacity;
+    uint32_t line, column, next_line, next_column;
     Mm0Steps *steps;
     Mm0Error *error;
-    bool text_ok;
-    const char *bad_byte_reason;
-    size_t bad_byte_pos;
 
     Mm0Arena arena;          /* notation tables, kept for the whole file */
     Mm0Arena scratch;        /* the current statement's parse */
@@ -116,12 +109,12 @@ struct Mm0Spec {
 
 /* ---- errors ------------------------------------------------------------ */
 
-static bool fail(Mm0Spec *s, Mm0Status status, const char *reason) {
+static bool fail(Mm0NativeSpec *s, Mm0Status status, const char *reason) {
     Mm0Error *e = s->error;
     if (e && e->status == MM0_OK) {
         e->status = status;
         e->reason = reason;
-        uint32_t line = 1, column = 1;
+        uint32_t line = s->line, column = s->column;
         for (size_t i = 0; i < s->pos && i < s->len; ++i) {
             if (s->text[i] == '\n') { ++line; column = 1; }
             else ++column;
@@ -137,7 +130,7 @@ static bool fail(Mm0Spec *s, Mm0Status status, const char *reason) {
 #define GROW(vec, cap, need) \
     do { if (!MM0_RESERVE(vec, cap, need)) return fail(s, MM0_NOMEM, "specification allocation"); } while (0)
 
-static bool step(Mm0Spec *s) {
+static bool step(Mm0NativeSpec *s) {
     Mm0Status status = mm0_step(s->steps);
     if (status == MM0_OK) return true;
     return fail(s, status, status == MM0_LIMIT ? "step budget exhausted" : "interrupted");
@@ -145,8 +138,8 @@ static bool step(Mm0Spec *s) {
 
 /* ---- lexical structure (mm0.md "Lexical structure"; parser.c ws/ch/kw) -- */
 
-static int cur(const Mm0Spec *s) { return s->pos < s->len ? (unsigned char)s->text[s->pos] : 0; }
-static int peek(const Mm0Spec *s, size_t k) {
+static int cur(const Mm0NativeSpec *s) { return s->pos < s->len ? (unsigned char)s->text[s->pos] : 0; }
+static int peek(const Mm0NativeSpec *s, size_t k) {
     return s->pos + k < s->len ? (unsigned char)s->text[s->pos + k] : 0;
 }
 static bool is_ws(int c) { return c == ' ' || c == '\n'; }
@@ -154,7 +147,7 @@ static bool ident_start(int c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c
 static bool ident_rest(int c) { return ident_start(c) || (c >= '0' && c <= '9'); }
 
 /* whitespace and line comments */
-static void ws(Mm0Spec *s) {
+static void ws(Mm0NativeSpec *s) {
     for (;;) {
         int c = cur(s);
         if (c == '-' && peek(s, 1) == '-') {
@@ -168,7 +161,49 @@ static void ws(Mm0Spec *s) {
     }
 }
 
-static bool ch(Mm0Spec *s, int c) {
+static const char *validate_utf8_and_blanks(const char *, size_t, size_t *);
+
+/* Preserve a contiguous slice for the precedence parser and its
+ * backtracking. Only a semicolon outside math and comments ends it.
+ * The parser itself must consume the terminator before this slice
+ * can be reused. A borrowed string already supplies stable storage. */
+static bool read_statement(Mm0NativeSpec *s) {
+    if (s->input) {
+        if (s->pos != s->len) return fail(s, MM0_FAULT, "unconsumed specification text");
+        s->line = s->next_line;
+        s->column = s->next_column;
+        s->pos = s->len = 0;
+        bool math = false, comment = false;
+        int c, prev = 0;
+        flockfile(s->input);
+        while ((c = getc_unlocked(s->input)) != EOF) {
+            if (s->len == SIZE_MAX || !MM0_RESERVE(s->window, s->capacity, s->len + 1)) {
+                funlockfile(s->input);
+                return fail(s, MM0_NOMEM, "specification allocation");
+            }
+            s->window[s->len++] = (char)c;
+            if (c == '\n') { ++s->next_line; s->next_column = 1; comment = false; }
+            else ++s->next_column;
+            if (!comment) {
+                if (c == '$') math = !math;
+                else if (!math && c == '-' && prev == '-') comment = true;
+                else if (!math && c == ';') break;
+            }
+            prev = c;
+        }
+        funlockfile(s->input);
+        if (ferror(s->input)) return fail(s, MM0_FAULT, "cannot read specification");
+        s->text = s->len ? s->window : "";
+    }
+    if (s->pos == 0) {
+        const char *reason = validate_utf8_and_blanks(s->text, s->len, &s->pos);
+        if (reason) return fail(s, MM0_MALFORMED, reason);
+        ws(s);
+    }
+    return true;
+}
+
+static bool ch(Mm0NativeSpec *s, int c) {
     if (cur(s) != c || c == 0) return false;
     ++s->pos;
     ws(s);
@@ -178,7 +213,7 @@ static bool ch(Mm0Spec *s, int c) {
 typedef struct { const char *text; size_t len; bool blank; } Ident;
 
 /* identifier ::= [a-zA-Z_][a-zA-Z0-9_]*  ('_' alone is blank) */
-static bool ident(Mm0Spec *s, Ident *out) {
+static bool ident(Mm0NativeSpec *s, Ident *out) {
     size_t start = s->pos;
     ENSURE(ident_start(cur(s)), "expecting identifier");
     while (ident_rest(cur(s))) ++s->pos;
@@ -187,7 +222,7 @@ static bool ident(Mm0Spec *s, Ident *out) {
     return true;
 }
 
-static bool named_ident(Mm0Spec *s, Ident *out) {
+static bool named_ident(Mm0NativeSpec *s, Ident *out) {
     CHECK(ident(s, out));
     ENSURE(!out->blank, "expecting an identifier, not '_'");
     return true;
@@ -200,7 +235,7 @@ typedef enum {
 } Keyword;
 
 /* A keyword is an identifier spelled as one (mm0.md "Pseudo-keywords"). */
-static Keyword kw(Mm0Spec *s) {
+static Keyword kw(Mm0NativeSpec *s) {
     static const struct { const char *text; Keyword kw; } words[] = {
         {"axiom", KW_AXIOM}, {"coercion", KW_COERCION}, {"def", KW_DEF},
         {"delimiter", KW_DELIMITER}, {"free", KW_FREE}, {"import", KW_IMPORT},
@@ -225,7 +260,7 @@ static Keyword kw(Mm0Spec *s) {
 }
 
 /* precedence-lvl ::= number | 'max' */
-static bool prec(Mm0Spec *s, uint32_t *out) {
+static bool prec(Mm0NativeSpec *s, uint32_t *out) {
     int c = cur(s);
     if (c < '0' || c > '9') {
         ENSURE(kw(s) == KW_MAX, "expected a number or 'max'");
@@ -254,23 +289,31 @@ static bool prec(Mm0Spec *s, uint32_t *out) {
 
 /* ---- tokens ------------------------------------------------------------ */
 
-static bool token_index(Mm0Spec *s, const char *text, size_t len, uint32_t *out, bool create) {
+/* Variable names live only within their statement. Declared names and
+ * notation tokens must also survive the next read from a pipe. */
+static bool publish_name(Mm0NativeSpec *s, Mm0NameMap *map, const char **text,
+                         size_t len, uint32_t index) {
+    if (s->input) *text = mm0_arena_strndup(&s->arena, *text, len);
+    return (*text && mm0_names_put(map, *text, len, index)) ||
+           fail(s, MM0_NOMEM, "specification allocation");
+}
+
+static bool token_index(Mm0NativeSpec *s, const char *text, size_t len, uint32_t *out, bool create) {
     uint32_t index;
     if (mm0_names_get(&s->token_map, text, len, &index)) { *out = index; return true; }
     if (!create) { *out = NO_INDEX; return true; }
     GROW(s->tokens, s->cap_tokens, s->ntokens + 1);
     ENSURE(s->ntokens < NO_INDEX, "too many tokens");
     index = (uint32_t)s->ntokens;
+    CHECK(publish_name(s, &s->token_map, &text, len, index));
     s->tokens[index] = (Token){text, (uint32_t)len, NO_INDEX, NO_INDEX, 0, 0, 0};
-    if (!mm0_names_put(&s->token_map, text, len, index))
-        return fail(s, MM0_NOMEM, "specification allocation");
     ++s->ntokens;
     *out = index;
     return true;
 }
 
 /* constant ::= '$' whitechar* constant-tk whitechar* '$' (parser.c parse_new_token) */
-static bool new_token(Mm0Spec *s, uint32_t *out) {
+static bool new_token(Mm0NativeSpec *s, uint32_t *out) {
     ENSURE(cur(s) == '$', "expecting '$'");
     do ++s->pos; while (is_ws(cur(s)));
     size_t start = s->pos;
@@ -284,7 +327,7 @@ static bool new_token(Mm0Spec *s, uint32_t *out) {
     return true;
 }
 
-static bool set_prec(Mm0Spec *s, uint32_t token, uint32_t p) {
+static bool set_prec(Mm0NativeSpec *s, uint32_t token, uint32_t p) {
     Token *t = &s->tokens[token];
     if (t->prec_set) {
         ENSURE(t->prec == p, "precedence mismatch");
@@ -295,7 +338,7 @@ static bool set_prec(Mm0Spec *s, uint32_t token, uint32_t p) {
     return true;
 }
 
-static bool insert_prec_assoc(Mm0Spec *s, uint32_t p, uint8_t rassoc) {
+static bool insert_prec_assoc(Mm0NativeSpec *s, uint32_t p, uint8_t rassoc) {
     for (size_t i = 0; i < s->nprec; ++i) {
         if (s->prec_assoc[i].prec == p) {
             ENSURE(s->prec_assoc[i].rassoc == rassoc, "precedence level is both left and right assoc");
@@ -311,7 +354,7 @@ static bool insert_prec_assoc(Mm0Spec *s, uint32_t p, uint8_t rassoc) {
  * split on whitespace, after every left delimiter and before every right
  * delimiter. */
 typedef struct { size_t start, end; } Span;
-static bool math_token(Mm0Spec *s, Span *out) {
+static bool math_token(Mm0NativeSpec *s, Span *out) {
     CHECK(step(s));
     int c = cur(s);
     ENSURE(c != '$' && c != 0, "expecting token");
@@ -327,7 +370,7 @@ static bool math_token(Mm0Spec *s, Span *out) {
     return true;
 }
 
-static const Token *token_of(const Mm0Spec *s, Span t) {
+static const Token *token_of(const Mm0NativeSpec *s, Span t) {
     uint32_t index;
     if (!mm0_names_get(&s->token_map, s->text + t.start, t.end - t.start, &index)) return NULL;
     return &s->tokens[index];
@@ -357,7 +400,7 @@ static const uint8_t *thm_args(const MmbTables *t, uint32_t thm) {
     return t->file + mm0_le32(t->thm_table + 8 * (size_t)thm + 4);
 }
 
-static bool sort_name(Mm0Spec *s, uint32_t *out) {
+static bool sort_name(Mm0NativeSpec *s, uint32_t *out) {
     Ident id;
     if (!ident_start(cur(s))) return fail(s, MM0_REFUSED, "expecting sort");
     CHECK(ident(s, &id));
@@ -367,7 +410,7 @@ static bool sort_name(Mm0Spec *s, uint32_t *out) {
     return true;
 }
 
-static bool term_name(Mm0Spec *s, uint32_t *out) {
+static bool term_name(Mm0NativeSpec *s, uint32_t *out) {
     Ident id;
     if (!ident_start(cur(s))) return fail(s, MM0_REFUSED, "unknown term");
     CHECK(ident(s, &id));
@@ -385,7 +428,7 @@ static uint32_t find(uint32_t *parent, uint32_t x) {
     return x;
 }
 
-static bool add_coercion(Mm0Spec *s, uint32_t term, uint32_t s1, uint32_t s2, uint32_t known) {
+static bool add_coercion(Mm0NativeSpec *s, uint32_t term, uint32_t s1, uint32_t s2, uint32_t known) {
     uint32_t n = s->nsorts;
     ENSURE(s1 != s2, "coercion cycle detected");
     Coe *coe = s->coe;
@@ -418,7 +461,7 @@ static bool add_coercion(Mm0Spec *s, uint32_t term, uint32_t s1, uint32_t s2, ui
 
 /* Insert the coercions from `e`'s sort to `target` (mm0.md "Type checking").
  * target == nsorts means "some provable sort". */
-static bool coerce(Mm0Spec *s, const MmbTables *tables, ExprSort e, uint32_t target, Mm0Expr **out) {
+static bool coerce(Mm0NativeSpec *s, const MmbTables *tables, ExprSort e, uint32_t target, Mm0Expr **out) {
     uint32_t n = s->nsorts;
     if (target == n) {
         if (e.sort < n && s->prov[e.sort] == e.sort) { *out = e.expr; return true; }
@@ -447,7 +490,7 @@ static bool coerce(Mm0Spec *s, const MmbTables *tables, ExprSort e, uint32_t tar
     return true;
 }
 
-static bool coerce_arg(Mm0Spec *s, const MmbTables *tables, ExprSort e, bool bound,
+static bool coerce_arg(Mm0NativeSpec *s, const MmbTables *tables, ExprSort e, bool bound,
                        uint32_t target, Mm0Expr **out) {
     if (bound) {
         ENSURE(e.expr->var && e.expr->head < s->nvars && s->var_bound[e.expr->head] && e.sort == target,
@@ -460,13 +503,13 @@ static bool coerce_arg(Mm0Spec *s, const MmbTables *tables, ExprSort e, bool bou
 
 /* ---- variables of the current statement --------------------------------- */
 
-static void clear_vars(Mm0Spec *s) {
+static void clear_vars(Mm0NativeSpec *s) {
     mm0_names_free(&s->vars);
     s->nvars = 0;
     s->ndummy_order = 0;
 }
 
-static bool new_var(Mm0Spec *s, uint32_t index, Ident name) {
+static bool new_var(Mm0NativeSpec *s, uint32_t index, Ident name) {
     GROW(s->var_names, s->cap_var_names, (size_t)index + 1);
     GROW(s->var_sorts, s->cap_var_sorts, (size_t)index + 1);
     GROW(s->var_bound, s->cap_var_bound, (size_t)index + 1);
@@ -482,7 +525,7 @@ static bool new_var(Mm0Spec *s, uint32_t index, Ident name) {
     return true;
 }
 
-static bool lookup_var(Mm0Spec *s, uint32_t *out) {
+static bool lookup_var(Mm0NativeSpec *s, uint32_t *out) {
     Ident id;
     if (!ident_start(cur(s))) return fail(s, MM0_REFUSED, "expecting variable");
     CHECK(ident(s, &id));
@@ -504,22 +547,22 @@ struct Frame {
 };
 typedef struct Frame Frame;
 
-static bool push_frame(Mm0Spec *s, Frame f) {
+static bool push_frame(Mm0NativeSpec *s, Frame f) {
     GROW(s->frames, s->cap_frames, s->nframes + 1);
     s->frames[s->nframes++] = f;
     return true;
 }
 
-static bool at_math_end(const Mm0Spec *s) { return cur(s) == '$' || cur(s) == 0; }
+static bool at_math_end(const Mm0NativeSpec *s) { return cur(s) == '$' || cur(s) == 0; }
 
 /* The infix operator a token starts, when it binds at precedence >= p. */
-static const Token *infix_at(const Mm0Spec *s, Span t, uint32_t p) {
+static const Token *infix_at(const Mm0NativeSpec *s, Span t, uint32_t p) {
     const Token *tk = token_of(s, t);
     if (!tk || tk->infix == NO_INDEX || tk->prec < p) return NULL;
     return tk;
 }
 
-static bool make_infix(Mm0Spec *s, const MmbTables *tables, Frame *f) {
+static bool make_infix(Mm0NativeSpec *s, const MmbTables *tables, Frame *f) {
     const Infix *ifx = &s->infixes[f->infix];
     Mm0Expr *e = mm0_expr_app(&s->scratch, ifx->term, 2);
     if (!e) return fail(s, MM0_NOMEM, "specification allocation");
@@ -537,7 +580,7 @@ typedef enum { M_PREFIX, M_NOTA, M_RETURN, M_LHS, M_INNER } Mode;
 
 /* expression(prec), iteratively: frames stand for the pending calls of the
  * recursive prefix_expr/lhs_expr pair in parser.c. */
-static bool parse_expr(Mm0Spec *s, const MmbTables *tables, uint32_t prec0, ExprSort *out) {
+static bool parse_expr(Mm0NativeSpec *s, const MmbTables *tables, uint32_t prec0, ExprSort *out) {
     size_t base = s->nframes;
     CHECK(push_frame(s, (Frame){.kind = F_DONE}));
     CHECK(push_frame(s, (Frame){.kind = F_EXPR, .prec = prec0}));
@@ -723,7 +766,7 @@ static bool parse_expr(Mm0Spec *s, const MmbTables *tables, uint32_t prec0, Expr
 }
 
 /* '$' expression(0) '$', coerced to `target` (nsorts: provable) */
-static bool formula(Mm0Spec *s, const MmbTables *tables, uint32_t target, Mm0Expr **out) {
+static bool formula(Mm0NativeSpec *s, const MmbTables *tables, uint32_t target, Mm0Expr **out) {
     ENSURE(cur(s) == '$', "expecting '$'");
     do ++s->pos; while (is_ws(cur(s)));
     ExprSort e;
@@ -737,7 +780,7 @@ static bool formula(Mm0Spec *s, const MmbTables *tables, uint32_t target, Mm0Exp
 
 typedef struct { Mm0Expr **items; size_t n, cap; } ExprList;
 
-static bool list_push(Mm0Spec *s, ExprList *l, Mm0Expr *e) {
+static bool list_push(Mm0NativeSpec *s, ExprList *l, Mm0Expr *e) {
     GROW(l->items, l->cap, l->n + 1);
     l->items[l->n++] = e;
     return true;
@@ -749,7 +792,7 @@ typedef enum { B_TERM, B_DEF, B_THEOREM } BinderKind;
  * checks them against the table entry's argument words.  For theorems the
  * formulas are returned in `hyps` in declaration order, followed by the
  * conclusion. */
-static bool binders(Mm0Spec *s, const MmbTables *tables, BinderKind kind, uint32_t nargs,
+static bool binders(Mm0NativeSpec *s, const MmbTables *tables, BinderKind kind, uint32_t nargs,
                     const uint8_t *args, uint64_t ret, ExprList *hyps) {
     clear_vars(s);
     s->nargs = nargs;
@@ -874,7 +917,7 @@ static bool binders(Mm0Spec *s, const MmbTables *tables, BinderKind kind, uint32
 
 /* ---- matching a parse with a unify stream (parser.c check_expr) --------- */
 
-static bool deep_eq(Mm0Spec *s, Mm0Expr *a, Mm0Expr *b) {
+static bool deep_eq(Mm0NativeSpec *s, Mm0Expr *a, Mm0Expr *b) {
     size_t base = s->usp;
     GROW(s->ustack, s->cap_ustack, s->usp + 2);
     s->ustack[s->usp++] = a;
@@ -896,7 +939,7 @@ static bool deep_eq(Mm0Spec *s, Mm0Expr *a, Mm0Expr *b) {
 
 /* `hyps` holds the hypotheses in declaration order; the stream reads them
  * last first (mmb.md "Unify Stream"). */
-static bool check_expr(Mm0Spec *s, const MmbTables *tables, uint32_t nargs, const uint8_t *cmd,
+static bool check_expr(Mm0NativeSpec *s, const MmbTables *tables, uint32_t nargs, const uint8_t *cmd,
                        Mm0Expr *target, Mm0Expr **hyps, size_t nhyps) {
     (void)tables;
     s->uhp = 0;
@@ -968,7 +1011,7 @@ static bool check_expr(Mm0Spec *s, const MmbTables *tables, uint32_t nargs, cons
 
 /* ---- statements (parser.c parse_until) ---------------------------------- */
 
-static bool record_names(Mm0Spec *s, Ident name, Mm0SpecNames *names, bool dummies) {
+static bool record_names(Mm0NativeSpec *s, Ident name, Mm0SpecNames *names, bool dummies) {
     names->name = name.text;
     names->name_len = name.len;
     size_t count = s->nargs + (dummies ? s->ndummy_order : 0);
@@ -982,7 +1025,7 @@ static bool record_names(Mm0Spec *s, Ident name, Mm0SpecNames *names, bool dummi
     return true;
 }
 
-static bool delimiter_stmt(Mm0Spec *s) {
+static bool delimiter_stmt(Mm0NativeSpec *s) {
     ENSURE(cur(s) == '$', "expecting '$'");
     do ++s->pos; while (is_ws(cur(s)));
     size_t start = s->pos;
@@ -1016,7 +1059,7 @@ static bool delimiter_stmt(Mm0Spec *s) {
     return true;
 }
 
-static bool simple_notation(Mm0Spec *s, const MmbTables *tables, Keyword k) {
+static bool simple_notation(Mm0NativeSpec *s, const MmbTables *tables, Keyword k) {
     uint32_t term;
     CHECK(term_name(s, &term));
     ENSURE(ch(s, ':'), "expecting ':'");
@@ -1058,7 +1101,7 @@ static bool simple_notation(Mm0Spec *s, const MmbTables *tables, Keyword k) {
 
 /* gen-notation-stmt ::= 'notation' identifier (type-binder)* ':' type '='
  *   prec-constant (notation-literal)* ';' */
-static bool general_notation(Mm0Spec *s, const MmbTables *tables) {
+static bool general_notation(Mm0NativeSpec *s, const MmbTables *tables) {
     uint32_t term;
     CHECK(term_name(s, &term));
     uint32_t nargs = term_nargs(tables, term);
@@ -1141,7 +1184,7 @@ static bool general_notation(Mm0Spec *s, const MmbTables *tables) {
 }
 
 /* coercion-stmt ::= 'coercion' identifier ':' identifier '>' identifier ';' */
-static bool coercion_stmt(Mm0Spec *s, const MmbTables *tables) {
+static bool coercion_stmt(Mm0NativeSpec *s, const MmbTables *tables) {
     uint32_t term;
     CHECK(term_name(s, &term));
     ENSURE(term_nargs(tables, term) == 1, "expected a unary operator");
@@ -1162,14 +1205,10 @@ typedef enum { WANT_SORT, WANT_TERM, WANT_AXIOM, WANT_THM, WANT_END } Want;
 
 /* Reads notation statements, then the declaration keyword, which must be
  * of the wanted kind.  Returns the keyword read in *k. */
-static bool next_declaration(Mm0Spec *s, const MmbTables *tables, Want want, Keyword *out,
+static bool next_declaration(Mm0NativeSpec *s, const MmbTables *tables, Want want, Keyword *out,
                              uint8_t *mods) {
-    if (!s->text_ok) return fail(s, MM0_MALFORMED, "Null character in input");
-    if (s->bad_byte_reason) {
-        s->pos = s->bad_byte_pos;
-        return fail(s, MM0_MALFORMED, s->bad_byte_reason);
-    }
     for (;;) {
+        CHECK(read_statement(s));
         CHECK(step(s));
         *mods = 0;
         uint8_t prev_mod = 0;
@@ -1233,7 +1272,7 @@ static bool next_declaration(Mm0Spec *s, const MmbTables *tables, Want want, Key
     }
 }
 
-Mm0Status mm0_spec_sort(Mm0Spec *s, const MmbTables *tables, uint32_t index,
+Mm0Status mm0_native_spec_sort(Mm0NativeSpec *s, const MmbTables *tables, uint32_t index,
                         Mm0SpecNames *names, Mm0Error *error) {
     s->error = error;
     Keyword k;
@@ -1247,17 +1286,14 @@ Mm0Status mm0_spec_sort(Mm0Spec *s, const MmbTables *tables, uint32_t index,
         return error->status;
     }
     if (mods != tables->sorts[index]) { fail(s, MM0_REFUSED, "sort modifiers do not match"); return error->status; }
-    if (!mm0_names_put(&s->sorts, name.text, name.len, index)) {
-        fail(s, MM0_NOMEM, "specification allocation");
-        return error->status;
-    }
+    if (!publish_name(s, &s->sorts, &name.text, name.len, index)) return error->status;
     if (mods & MM0_SORT_PROVABLE) s->prov[index] = index;
     if (!ch(s, ';')) { fail(s, MM0_REFUSED, "expecting ';'"); return error->status; }
     *names = (Mm0SpecNames){name.text, name.len, NULL, 0};
     return MM0_OK;
 }
 
-Mm0Status mm0_spec_term(Mm0Spec *s, const MmbTables *tables, uint32_t index,
+Mm0Status mm0_native_spec_term(Mm0NativeSpec *s, const MmbTables *tables, uint32_t index,
                         Mm0SpecNames *names, Mm0Error *error) {
     s->error = error;
     Keyword k;
@@ -1287,17 +1323,14 @@ Mm0Status mm0_spec_term(Mm0Spec *s, const MmbTables *tables, uint32_t index,
         fail(s, MM0_REFUSED, "duplicate term/def name");
         return error->status;
     }
-    if (!mm0_names_put(&s->terms, name.text, name.len, index)) {
-        fail(s, MM0_NOMEM, "specification allocation");
-        return error->status;
-    }
+    if (!publish_name(s, &s->terms, &name.text, name.len, index)) return error->status;
     if (!record_names(s, name, names, true)) return error->status;
     clear_vars(s);
     if (!ch(s, ';')) { fail(s, MM0_REFUSED, "expecting ';'"); return error->status; }
     return MM0_OK;
 }
 
-Mm0Status mm0_spec_thm(Mm0Spec *s, const MmbTables *tables, uint32_t index, bool axiom,
+Mm0Status mm0_native_spec_thm(Mm0NativeSpec *s, const MmbTables *tables, uint32_t index, bool axiom,
                        Mm0SpecNames *names, Mm0Error *error) {
     s->error = error;
     Keyword k;
@@ -1318,17 +1351,14 @@ Mm0Status mm0_spec_thm(Mm0Spec *s, const MmbTables *tables, uint32_t index, bool
         fail(s, MM0_REFUSED, "duplicate theorem name");
         return error->status;
     }
-    if (!mm0_names_put(&s->thms, name.text, name.len, index)) {
-        fail(s, MM0_NOMEM, "specification allocation");
-        return error->status;
-    }
+    if (!publish_name(s, &s->thms, &name.text, name.len, index)) return error->status;
     if (!record_names(s, name, names, false)) return error->status;
     clear_vars(s);
     if (!ch(s, ';')) { fail(s, MM0_REFUSED, "expecting ';'"); return error->status; }
     return MM0_OK;
 }
 
-Mm0Status mm0_spec_finish(Mm0Spec *s, const MmbTables *tables, Mm0Error *error) {
+Mm0Status mm0_native_spec_finish(Mm0NativeSpec *s, const MmbTables *tables, Mm0Error *error) {
     s->error = error;
     Keyword k;
     uint8_t mods;
@@ -1336,7 +1366,7 @@ Mm0Status mm0_spec_finish(Mm0Spec *s, const MmbTables *tables, Mm0Error *error) 
     return MM0_OK;
 }
 
-void mm0_spec_release(Mm0Spec *s) {
+void mm0_native_spec_release(Mm0NativeSpec *s) {
     mm0_arena_reset(&s->scratch, (Mm0ArenaMark){0});
 }
 
@@ -1345,6 +1375,10 @@ static const char *validate_utf8_and_blanks(const char *text, size_t len, size_t
     while (i < len) {
         unsigned char b0 = (unsigned char)text[i];
         if (b0 < 0x80) {
+            if (!b0) {
+                *bad_pos = i;
+                return "Null character in input";
+            }
             if (b0 == '\t' || b0 == '\v' || b0 == '\f' || b0 == '\r') {
                 *bad_pos = i;
                 return "forbidden whitespace character in input";
@@ -1406,11 +1440,13 @@ static const char *validate_utf8_and_blanks(const char *text, size_t len, size_t
     return NULL;
 }
 
-Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
-    Mm0Spec *s = calloc(1, sizeof *s);
+Mm0NativeSpec *mm0_native_spec_new(const char *text, size_t len, Mm0Steps *steps) {
+    Mm0NativeSpec *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->text = text;
     s->len = len;
+    s->line = s->next_line = 1;
+    s->column = s->next_column = 1;
     s->steps = steps;
     mm0_arena_init(&s->arena);
     mm0_arena_init(&s->scratch);
@@ -1425,21 +1461,25 @@ Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
     if (!s->coe || !s->prov || !s->component ||
         !token_index(s, "(", 1, &s->open_paren, true) ||
         !token_index(s, ")", 1, &s->close_paren, true)) {
-        mm0_spec_free(s);
+        mm0_native_spec_free(s);
         return NULL;
     }
     for (uint32_t i = 0; i < s->nsorts; ++i) {
         s->prov[i] = NO_INDEX;
         s->component[i] = i;
     }
-    s->text_ok = memchr(text, 0, len) == NULL;
-    if (s->text_ok) s->bad_byte_reason = validate_utf8_and_blanks(text, len, &s->bad_byte_pos);
-    ws(s);
     return s;
 }
 
-void mm0_spec_free(Mm0Spec *s) {
+Mm0NativeSpec *mm0_native_spec_open(FILE *input, Mm0Steps *steps) {
+    Mm0NativeSpec *s = mm0_native_spec_new("", 0, steps);
+    if (s) s->input = input;
+    return s;
+}
+
+void mm0_native_spec_free(Mm0NativeSpec *s) {
     if (!s) return;
+    free(s->window);
     mm0_arena_free(&s->arena);
     mm0_arena_free(&s->scratch);
     mm0_names_free(&s->sorts);

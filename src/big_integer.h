@@ -123,6 +123,16 @@ static inline bool cetta_big_abs(CettaBigInteger *out, const CettaBigInteger *a)
 #endif
 }
 
+static inline bool cetta_big_gcd(CettaBigInteger *out,
+                                 const CettaBigInteger *a, const CettaBigInteger *b) {
+#if CETTA_BUILD_WITH_GMP
+    mpz_gcd(out->z, a->z, b->z);
+    return true;
+#else
+    return cetta_decint_gcd(&out->d, &a->d, &b->d);
+#endif
+}
+
 /* One operation of the exact-integer theory (exact_integer.h). */
 static inline bool cetta_big_operation(CettaExactIntegerV1Operation operation,
                                        CettaBigInteger *out,

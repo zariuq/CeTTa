@@ -5,7 +5,8 @@ The default uses the authored GSLTs. With --evaluate the higher-order
 MeTTa program streams LeanLogic evidence to the Lean reader. Build
 leanEvidence in the Lean package for evaluation or --mmb. Only the
 evaluation path transfers proofs for mixed declaration kinds. Use --proj
-for projection syntax instead of let annotations. For --mmb also supply
+for projection syntax. Projection replay checks let annotations, but
+projection receipts cannot yet include them. For --mmb also supply
 mm0-rs and mm0-c on PATH.
 """
 import argparse
@@ -273,12 +274,13 @@ def claim_count(work):
         return sum(line.startswith("theorem ") for line in statements)
 
 
-def evaluate(binary, package, source, budget, policy, directory, work, *, projections=False):
+def evaluate(binary, package, source, budget, policy, directory, work, *, projections=False, compact=False):
     """Check each evidence pair as CeTTa evaluates the declaration."""
     producer = package / ".lake/build/bin/leanEvidence"
     require(producer.is_file(), "build leanEvidence in the Lean package")
     path = "-" if source == "-" else Path(source).resolve(strict=True)
-    command = [producer, *(["--proj"] if projections else []),
+    vocabulary = ["--compact"] if compact else ["--proj"] if projections else []
+    command = [producer, *vocabulary,
                *(["--open"] if policy == "open" else []), "--live", binary, str(budget), path]
     if directory:
         base, library = prepare_library(package, work, projections=projections)
@@ -316,14 +318,19 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--evaluate", action="store_true",
                         help="stream checked proofs from the higher-order MeTTa evaluator")
-    parser.add_argument("--proj", action="store_true",
-                        help="use the structure projection theory with --evaluate (no let annotations)")
+    vocabulary = parser.add_mutually_exclusive_group()
+    vocabulary.add_argument("--proj", action="store_true",
+                            help="check structure projections with --evaluate (let proofs require verdict-only mode)")
+    vocabulary.add_argument("--compact", action="store_true",
+                            help="check compact literals, arithmetic and projections with --evaluate")
     mode.add_argument("--derive", action="store_true", help="also derive both judgments per theorem")
     mode.add_argument("--mmb", type=Path, help="new directory for checked MM0 output (theorems only without --evaluate)")
     args = parser.parse_args()
     repository = args.mettapedia.resolve(strict=True)
-    if args.proj and not args.evaluate:
-        parser.error("--proj requires --evaluate")
+    if (args.proj or args.compact) and not args.evaluate:
+        parser.error("--proj and --compact require --evaluate")
+    if args.compact and args.mmb:
+        parser.error("the compact evaluator currently supports verdicts only")
     if args.evaluate and args.derive:
         parser.error("--evaluate produces its own evidence")
     if args.evaluate and args.fuel is not None:
@@ -338,7 +345,8 @@ def main():
         work = Path(tmp)
         if args.evaluate:
             return evaluate(args.binary.resolve(strict=True), repository / "lean/mettapedia",
-                            args.source, args.work, args.policy, args.mmb, work, projections=args.proj)
+                            args.source, args.work, args.policy, args.mmb, work,
+                            projections=args.proj, compact=args.compact)
         reader = Reader(args.binary.resolve(strict=True), repository / "metta/gslt/module", work)
         logical = args.derive or args.mmb is not None
         cmd = reader.command("-" if args.mmb else args.source, fuel=args.fuel, work=args.work, policy=args.policy,

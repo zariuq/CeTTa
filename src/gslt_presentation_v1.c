@@ -10,6 +10,7 @@
 #include "native/offside_layout_v1.h"
 #include "symbol.h"
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +59,8 @@ static bool ground_open(Ground *g, GSLTPresentationGroundingKindV1 kind, TermUni
         return g->petta != NULL;
     }
     g->host = parser_host_projection_v1_new(u);
+    if (g->host && kind == GSLT_PRES_GROUNDING_RELAY)
+        parser_host_projection_v1_set_namespace_sugar(g->host, false);
     return g->host != NULL;
 }
 
@@ -80,7 +83,8 @@ static AtomId ground_word(Ground *g, const uint8_t *b, size_t n) {
 static AtomId ground_variable(Ground *g, const uint8_t *b, size_t n) {
     if (g->petta) return petta_grounding_v1_variable(g->petta, b, n);
     if (n == 0) return parser_host_projection_v1_word_bytes(g->host, (const uint8_t *)"$", 1u);
-    if (n == 1 && b[0] == '_') return parser_host_projection_v1_anonymous_variable(g->host);
+    if (g->kind != GSLT_PRES_GROUNDING_RELAY && n == 1 && b[0] == '_')
+        return parser_host_projection_v1_anonymous_variable(g->host);
     return parser_host_projection_v1_variable_bytes(g->host, b, n);
 }
 
@@ -868,6 +872,8 @@ static AtomId leaf_of(Rd *r, int kind, uint32_t a, uint32_t b) {
     switch (kind) {
     case GSLT_PRES_LEAF_VAR:
         return n >= 1 && s[0] == '$' ? ground_variable(&r->g, s + 1, n - 1) : CETTA_ATOM_ID_NONE;
+    case GSLT_PRES_LEAF_VARIABLE_NAME:
+        return n && s[0] != '$' ? ground_variable(&r->g, s, n) : CETTA_ATOM_ID_NONE;
     case GSLT_PRES_LEAF_WORD:
         if (n >= 1 && s[0] == '$') return ground_variable(&r->g, s + 1, n - 1);
         return ground_word(&r->g, s, n);
@@ -1964,6 +1970,19 @@ static bool render_leaf(Pr *p, PT t, int fam) {
         s[0] = '$';
         memcpy(s + 1, name, n);
         s[n + 1] = '\0';
+        int bare = leaf_prod_in(tb, GSLT_PRES_LEAF_VARIABLE_NAME, fam);
+        if (bare >= 0 && n && name[0] != '$' &&
+            lex_single(tb, s + 1, n) == token_term_of(tb, bare)) {
+            const int16_t *rhs = tb->prod_rhs + tb->prod_rhs_off[bare];
+            for (int k = 0; k < tb->prod_len[bare]; ++k) {
+                int term = rhs[k];
+                if (term < 0) return false;
+                if (tb->terminal_kind[term] == GSLT_PRES_TERM_TOKEN) {
+                    if (!tok_push(p, s + 1, n, false, false, false)) return false;
+                } else if (!term_push(p, term, tb->terminal_text[term], false, false)) return false;
+            }
+            return true;
+        }
         for (int k = 0; k < 9; k++) {
             if (k != GSLT_PRES_LEAF_VAR && k != GSLT_PRES_LEAF_WORD) continue;
             int prod = leaf_prod_in(tb, k, fam);
@@ -2699,6 +2718,8 @@ char *gslt_presentation_v1_canonical_ids(TermUniverse *universe, const AtomId *i
     arena_free(&a);
     return out.s;
 }
+
+#include "gslt_canonical_reader.inc"
 
 /* a kept comment in the presentation's comment syntax, a line at a time */
 static void put_comment(const GSLTPresentationTablesV1 *tb, const char *text, SB *out) {

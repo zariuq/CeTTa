@@ -9,7 +9,9 @@ TCALC_CORE = native/tcalc/tcalc_core.export.c
 # The reference solver and the guest issuers are pinned together.
 # No source discovery in adjacent checkouts. See native/tcalc/SOURCES.
 override TCALC_REF_DIR := native/tcalc/reference
-TCALC_REF_BUILD_DIR := runtime/tcalc/pinned-reference
+# Shared libraries cannot reuse the executable's local-exec TLS objects.
+TCALC_PIC_CFLAGS := $(if $(filter 1,$(ENABLE_PIC)),-fPIC)
+TCALC_REF_BUILD_DIR := runtime/tcalc/pinned-reference$(if $(TCALC_PIC_CFLAGS),.pic)
 TCALC_VENDOR_LOCK := native/tcalc/vendor.sha256
 
 .PHONY: check-tcalc-vendor
@@ -22,22 +24,22 @@ TCALC_REF_SOLVER += $(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o h
 endif
 # Check the complete pin once per build, including incremental builds.
 # Header changes invalidate all consumers of the solver ABI.
-$(TCALC_REF_SOLVER): $(TCALC_VENDOR_LOCK) | check-tcalc-vendor
+$(TCALC_REF_SOLVER): $(TCALC_VENDOR_LOCK) native/tcalc/build.mk | check-tcalc-vendor
 $(TCALC_REF_BUILD_DIR):
 	@mkdir -p $@
 
 $(TCALC_REF_BUILD_DIR)/tcalc_ref.o: $(TCALC_REF_DIR)/tcalc_ref.c \
 		$(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h \
 		$(wildcard $(TCALC_REF_DIR)/x86/*_abi.h) | $(TCALC_REF_BUILD_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
 
 $(TCALC_REF_BUILD_DIR)/tcalc_engine.o: $(TCALC_REF_DIR)/tcalc_engine.c \
 		$(TCALC_REF_DIR)/tcalc_engine.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h | $(TCALC_REF_BUILD_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
 
 $(TCALC_REF_BUILD_DIR)/tcalc_premises.o: $(TCALC_REF_BUILD_DIR)/%.o: $(TCALC_REF_DIR)/%.c \
 		$(TCALC_REF_DIR)/tcalc_calls.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_premises.h | $(TCALC_REF_BUILD_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
 
 $(TCALC_REF_BUILD_DIR)/tcalc_x86_ho_v2.o: $(TCALC_REF_DIR)/x86/tcalc_x86_ho.S
 
@@ -53,9 +55,9 @@ $(TCALC_REF_BUILD_DIR)/tcalc_x86_%.o: $(TCALC_REF_DIR)/x86/tcalc_x86_%.S native/
 # snapshot is available to development comparisons only.
 TCALC_INFERENCE := runtime/tcalc/inference.$(BUILD_OBJ_TAG).o
 $(TCALC_INFERENCE): native/tcalc/tcalc_inference.c native/tcalc/tcalc_frontier.h \
-		native/tcalc/tcalc_replay.inc native/tcalc/tcalc_admission.inc $(TCALC_VENDOR_LOCK) | check-tcalc-vendor
+		native/tcalc/tcalc_replay.inc native/tcalc/tcalc_admission.inc native/tcalc/build.mk $(TCALC_VENDOR_LOCK) | check-tcalc-vendor
 	@mkdir -p $(@D)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) -MMD -MP -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) -MMD -MP -c $< -o $@
 -include $(TCALC_INFERENCE:.o=.d)
 TCALC_LINK = $(TCALC_INFERENCE) $(TCALC_REF_SOLVER)
 
@@ -79,7 +81,7 @@ SRC += native/json_direct_v1.c
 endif
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
-	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_frontier.h tcalc_judgments.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
+	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_frontier.h tcalc_judgments.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_pool.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \

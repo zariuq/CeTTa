@@ -339,10 +339,64 @@ static void prelude_evidence(void) {
     retained_fixture_free(fixture);
 }
 
+/* A name in a saved equation may already denote a captured Space. Even
+ * a replacement with an equally ground index cannot stand in for it.
+ * A symbolic reference, by contrast, must follow the new binding. */
+static void live_row_evidence(void) {
+    RetainedFixture *fixture = retained_fixture_new();
+    Space *program = &fixture->runtime.space;
+    Arena *arena = &fixture->persistent;
+    Registry names;
+    registry_init(&names);
+    Registry *outer = g_registry;
+    g_registry = &names;
+    Space *first = calloc(1u, sizeof(*first)), *next = calloc(1u, sizeof(*next));
+    assert(first && next);
+    space_init_with_universe(first, program->native.universe);
+    space_init_with_universe(next, program->native.universe);
+    Atom *binding = atom_symbol(arena, "&rows");
+    Atom *captured = atom_space(arena, first);
+    registry_bind_id(&names, binding->sym_id, captured);
+    size_t pos = 0u;
+    Atom *pattern = parse_sexpr(arena, "(, (p $x) (q $x) (q $x))", &pos);
+    assert(pattern && pattern->kind == ATOM_EXPR);
+    HeLiveGuard guard = {.head = atom_symbol(arena, "visit")->sym_id,
+                         .authority = he_execution_authority_generation(),
+                         .program = space_theory_token(program)};
+    HeExecutionAdmission admission = {.space = program, .arena = arena,
+                                      .live_checks = &guard.rows};
+    he_note_row_checks(&admission, captured, false, pattern);
+    assert(admission.live_checks && guard.rows.count == 2u);
+    assert(he_live_recheck(program, guard.head, &guard));
+    registry_bind_id(&names, binding->sym_id, atom_space(arena, next));
+    assert(!he_live_recheck(program, guard.head, &guard));
+    guard.rows.count = 0u;
+    he_note_row_checks(&admission, binding, false, pattern);
+    assert(admission.live_checks && guard.rows.count == 2u);
+    assert(he_live_recheck(program, guard.head, &guard));
+    pos = 0u;
+    assert(space_admit_atom(next, arena, parse_sexpr(arena, "(q $open)", &pos)));
+    assert(!he_live_recheck(program, guard.head, &guard));
+    registry_bind_id(&names, binding->sym_id, captured);
+    assert(he_live_recheck(program, guard.head, &guard));
+    pos = 0u;
+    assert(space_admit_atom(program, arena, parse_sexpr(arena, "(= (visit) changed)", &pos)));
+    assert(!he_live_recheck(program, guard.head, &guard));
+
+    g_registry = outer;
+    registry_free(&names);
+    space_free(first);
+    space_free(next);
+    free(first);
+    free(next);
+    retained_fixture_free(fixture);
+}
+
 int main(int argc, char **argv) {
     bool faults = argc > 1 && !strcmp(argv[1], "--faults");
     if (!faults) {
         prelude_evidence();
+        live_row_evidence();
         retained_stream_ownership("(&producer)", false, 0u, false);
         retained_stream_ownership("(function (metta (&producer) %Undefined% &self))", true, 0u, false);
         retained_stream_ownership("(let $f capture ($f (function (metta (&producer) %Undefined% &self))))", true, 0u, false);

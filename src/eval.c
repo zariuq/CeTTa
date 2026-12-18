@@ -2194,6 +2194,7 @@ static int current_eval_fuel_limit(void) {
 
 static __thread uint32_t g_eval_c_stack_guard_depth = 0;
 static __thread uintptr_t g_eval_c_stack_anchor = 0;
+static __thread uint64_t g_eval_c_stack_entry_budget = 0;
 static __thread size_t g_eval_c_stack_budget_bytes = 0;
 static __thread uint32_t g_eval_parallel_resource_share_count = 1u;
 
@@ -2218,20 +2219,12 @@ static size_t eval_c_stack_budget_bytes(void) {
     size_t budget = CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES;
 #ifdef RLIMIT_STACK
     struct rlimit rl;
-    if (getrlimit(RLIMIT_STACK, &rl) == 0 &&
-        rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 0) {
-        size_t stack_soft_limit = (size_t)rl.rlim_cur;
-        size_t reserve = stack_soft_limit / 4;
-        if (reserve < (1024u * 1024u))
-            reserve = (1024u * 1024u);
-        if (stack_soft_limit > reserve)
-            budget = stack_soft_limit - reserve;
+    if (getrlimit(RLIMIT_STACK, &rl) == 0) {
+        uint64_t limit = rl.rlim_cur == RLIM_INFINITY ? UINT64_MAX : (uint64_t)rl.rlim_cur;
+        budget = (size_t)cetta_stack_recursion_budget(limit, CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES,
+                                                      CETTA_MAX_EVAL_C_STACK_BUDGET_BYTES);
     }
 #endif
-    if (budget < CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES)
-        budget = CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES;
-    if (budget > CETTA_MAX_EVAL_C_STACK_BUDGET_BYTES)
-        budget = CETTA_MAX_EVAL_C_STACK_BUDGET_BYTES;
     g_eval_c_stack_budget_bytes = budget;
     cetta_runtime_stats_set(CETTA_RUNTIME_COUNTER_EVAL_C_STACK_GUARD_BUDGET_BYTES,
                             (uint64_t)budget);
@@ -2286,6 +2279,19 @@ static bool eval_thread_stack_remaining_bytes(
     return true;
 }
 
+/* Process limits describe the initial thread. A worker can have a much
+ * smaller fixed stack. Take the intersection at the actual entry frame. */
+static uint64_t eval_stack_allowance(uintptr_t here, uint64_t budget) {
+    uint64_t remaining;
+    if (eval_thread_stack_remaining_bytes(here, &remaining)) {
+        uint64_t room = remaining > CETTA_EVAL_C_STACK_SERVICE_RESERVE_BYTES
+            ? remaining - CETTA_EVAL_C_STACK_SERVICE_RESERVE_BYTES : 0u;
+        return room < budget ? room : budget;
+    }
+    return budget < CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES
+        ? budget : CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES;
+}
+
 /* Where the thread's first directive or branch began; the watch while no
  * typing stack fault stands; and which watch it is: 0 a megabyte below the
  * top, 1 the evaluator's budget below it, 2 the stack's end above the
@@ -2298,9 +2304,9 @@ static __thread unsigned g_typing_stack_stage;
 void cetta_typing_stack_watch_from(uintptr_t top) {
     g_typing_stack_top = top;
     g_typing_stack_stage = 0u;
+    uint64_t initial = eval_stack_allowance(top, CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES);
     g_typing_stack_armed = g_cetta_typing_stack_watch =
-        top > CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES
-            ? top - CETTA_MIN_EVAL_C_STACK_BUDGET_BYTES : 1u;
+        top > initial ? top - initial : 1u;
 }
 
 void cetta_typing_stack_fault_clear(void) {
@@ -2313,8 +2319,8 @@ bool cetta_typing_stack_reached(uintptr_t here) {
         return true;
     if (g_typing_stack_stage == 0u) {
         g_typing_stack_stage = 1u;
-        size_t budget = eval_c_stack_budget_bytes();
         uintptr_t top = g_typing_stack_top;
+        uint64_t budget = eval_stack_allowance(top, eval_c_stack_budget_bytes());
         uintptr_t watch = top > budget ? top - budget : 1u;
         if (watch < g_typing_stack_armed) {
             g_typing_stack_armed = g_cetta_typing_stack_watch = watch;
@@ -2346,22 +2352,8 @@ void eval_c_stack_boundary_capture(CettaEvalCStackBoundary *boundary) {
     if (!boundary)
         return;
     uintptr_t here = (uintptr_t)__builtin_frame_address(0);
-    uint64_t budget = (uint64_t)eval_c_stack_budget_bytes();
-    uint64_t remaining = 0u;
-    if (eval_thread_stack_remaining_bytes(here, &remaining)) {
-        budget = remaining > CETTA_EVAL_C_STACK_SERVICE_RESERVE_BYTES
-            ? remaining - CETTA_EVAL_C_STACK_SERVICE_RESERVE_BYTES : 0u;
-        uint64_t configured = (uint64_t)eval_c_stack_budget_bytes();
-        if (budget > configured)
-            budget = configured;
-    } else if (budget > CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES) {
-        /* Unknown stack mappings get the already-supported conservative
-         * default rather than an RLIMIT-derived distance from an unknown
-         * starting depth. */
-        budget = CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES;
-    }
     boundary->anchor = here;
-    boundary->budget_bytes = budget;
+    boundary->budget_bytes = eval_stack_allowance(here, eval_c_stack_budget_bytes());
 }
 
 static bool eval_c_stack_guard_enter(int fuel, EvalCStackGuard *guard) {
@@ -2371,8 +2363,10 @@ static bool eval_c_stack_guard_enter(int fuel, EvalCStackGuard *guard) {
     if (guard) guard->active = false;
     /* Fuel limits logical evaluation, but native recursion can still consume
        stack before fuel bottoms out, so guard both finite and infinite runs. */
-    if (g_eval_c_stack_guard_depth++ == 0)
+    if (g_eval_c_stack_guard_depth++ == 0) {
         g_eval_c_stack_anchor = here;
+        g_eval_c_stack_entry_budget = eval_stack_allowance(here, eval_c_stack_budget_bytes());
+    }
     cetta_runtime_stats_update_max(
         CETTA_RUNTIME_COUNTER_EVAL_C_STACK_GUARD_DEPTH_PEAK,
         (uint64_t)g_eval_c_stack_guard_depth);
@@ -2382,7 +2376,7 @@ static bool eval_c_stack_guard_enter(int fuel, EvalCStackGuard *guard) {
     cetta_runtime_stats_update_max(
         CETTA_RUNTIME_COUNTER_EVAL_C_STACK_GUARD_DELTA_BYTES_PEAK,
         (uint64_t)delta);
-    if (delta > eval_c_stack_budget_bytes()) {
+    if (!g_eval_c_stack_entry_budget || delta > g_eval_c_stack_entry_budget) {
         if (g_eval_c_stack_guard_depth > 0)
             g_eval_c_stack_guard_depth--;
         if (g_eval_c_stack_guard_depth == 0)
@@ -2581,6 +2575,9 @@ static bool mork_space_sugar_option_allows(const CettaEvalOptionEntry *option) {
 
 bool eval_current_prefer_rationals(void) {
     CettaEvalSession *session = active_eval_session();
+    /* A Relay integer quotient stays exact. Explicit inexact operands
+       still select floating arithmetic in the numeric dispatcher. */
+    if (session->language_id == CETTA_LANGUAGE_RELAY) return true;
     if (cetta_language_uses_rust_he_compat_semantics(session->language_id,
                                                      session->profile))
         return false;
@@ -27367,6 +27364,9 @@ struct PreparedPureProgramCache {
     PreparedPureCacheEntry *entries;
     size_t program_entry_count;
     size_t decline_entry_count;
+    /* A missing bit rules out every refusal for this head. Collisions
+     * and bits left by eviction still require the complete lookup. */
+    uint64_t decline_heads;
     size_t active_checkouts;
     /* Advanced by every change to `entries`; decline answers remembered
      * under an older generation are not read. */
@@ -27571,8 +27571,8 @@ static void prepared_pure_program_cache_unlink_entry(
         if (cache->program_entry_count > 0u)
             cache->program_entry_count--;
     } else {
-        if (cache->decline_entry_count > 0u)
-            cache->decline_entry_count--;
+        if (cache->decline_entry_count && --cache->decline_entry_count == 0u)
+            cache->decline_heads = 0u;
     }
     if (entry->in_use) {
         entry->detached = true;
@@ -31035,6 +31035,7 @@ typedef struct {
     const char *op;
     Atom **args;            /* the operands, after the operation's name */
     uint32_t nargs;
+    CettaVarMap *variables;
 } EvalPartCall;
 
 /* (Error (part:OP OPERANDS...) REASON). */
@@ -31099,8 +31100,40 @@ static Atom *eval_part_refused(const EvalPartCall *call, EvalPartPathRead read,
     return eval_part_error(call, "the part could not be stored");
 }
 
+/* An edit and both sides of a comparison have one variable context.
+ * Canonicalizing each operand on its own would conflate the first free
+ * variable of one with the first free variable of the other. Keep only
+ * local slots in the shared universe, then restore the caller's identities
+ * at the value boundary. Ground operands need neither traversal. */
+static AtomId eval_part_store_value(const EvalPartCall *call, Atom *value) {
+    Atom *syntax = atom_has_vars(value)
+        ? cetta_compile_frame_syntax(call->arena, value, call->variables)
+        : value;
+    return syntax ? term_universe_store_atom_id(call->universe, NULL, syntax)
+                  : CETTA_ATOM_ID_NONE;
+}
+
+static Atom *eval_part_restore_variable(Arena *arena, Atom *slot, void *context) {
+    const CettaVarMap *variables = context;
+    uint64_t ordinal = var_base_id(slot->var_id);
+    if (!ordinal || ordinal > variables->len)
+        return NULL;
+    const CettaVarMapEntry *entry = &variables->items[ordinal - 1u];
+    if (!entry->mapped_var || !var_id_eq(entry->mapped_var->var_id, slot->var_id))
+        return NULL;
+    return atom_var_like(arena, entry->mapped_var, entry->source_id);
+}
+
+static Atom *eval_part_value(const EvalPartCall *call, AtomId id) {
+    Atom *value = term_universe_copy_atom(call->universe, call->arena, id);
+    return value && atom_has_vars(value)
+        ? cetta_atom_rewrite_vars(call->arena, value, eval_part_restore_variable,
+                                  call->variables, true)
+        : value;
+}
+
 static Atom *eval_part_copy(const EvalPartCall *call, AtomId id) {
-    Atom *answer = term_universe_copy_atom(call->universe, call->arena, id);
+    Atom *answer = eval_part_value(call, id);
     return answer ? answer : eval_part_error(call, "the part could not be read");
 }
 
@@ -31112,7 +31145,7 @@ static Atom *eval_part_at(const EvalPartCall *call) {
     EvalPartPathRead read = eval_part_path_read(call->arena, call->args[1], &path);
     if (read != EVAL_PART_PATH_READ)
         return eval_part_refused(call, read, CETTA_PART_OK);
-    AtomId term = term_universe_store_atom_id(call->universe, NULL, call->args[0]);
+    AtomId term = eval_part_store_value(call, call->args[0]);
     AtomId part = CETTA_ATOM_ID_NONE;
     CettaPartStatus status = term == CETTA_ATOM_ID_NONE ? CETTA_PART_STORAGE
         : cetta_part_at(call->universe, term, path, &part);
@@ -31128,9 +31161,9 @@ static Atom *eval_part_replace(const EvalPartCall *call) {
     EvalPartPathRead read = eval_part_path_read(call->arena, call->args[1], &path);
     if (read != EVAL_PART_PATH_READ)
         return eval_part_refused(call, read, CETTA_PART_OK);
-    AtomId term = term_universe_store_atom_id(call->universe, NULL, call->args[0]);
+    AtomId term = eval_part_store_value(call, call->args[0]);
     AtomId replacement =
-        term_universe_store_atom_id(call->universe, NULL, call->args[2]);
+        eval_part_store_value(call, call->args[2]);
     AtomId version = CETTA_ATOM_ID_NONE;
     CettaPartStatus status =
         term == CETTA_ATOM_ID_NONE || replacement == CETTA_ATOM_ID_NONE
@@ -31145,8 +31178,8 @@ static Atom *eval_part_replace(const EvalPartCall *call) {
 static Atom *eval_part_count(const EvalPartCall *call) {
     if (call->nargs != 2u)
         return eval_part_error(call, "wrong number of arguments");
-    AtomId term = term_universe_store_atom_id(call->universe, NULL, call->args[0]);
-    AtomId part = term_universe_store_atom_id(call->universe, NULL, call->args[1]);
+    AtomId term = eval_part_store_value(call, call->args[0]);
+    AtomId part = eval_part_store_value(call, call->args[1]);
     CettaPartPathCount count = {0u, false};
     if (term == CETTA_ATOM_ID_NONE || part == CETTA_ATOM_ID_NONE ||
         !cetta_part_path_count_equal(
@@ -31229,7 +31262,7 @@ static Atom *eval_part_parts(const EvalPartCall *call) {
     Atom *head = call->nargs == 2u ? call->args[1] : NULL;
     TermUniverse *u = call->universe;
     Arena *a = call->arena;
-    AtomId root = term_universe_store_atom_id(u, NULL, call->args[0]);
+    AtomId root = eval_part_store_value(call, call->args[0]);
     if (root == CETTA_ATOM_ID_NONE)
         return eval_part_error(call, "the parts could not be read");
     Atom **items = NULL;
@@ -31243,7 +31276,7 @@ static Atom *eval_part_parts(const EvalPartCall *call) {
         /* Emit NODE at the path of the frames above it. */
         Atom *path = depth ? atom_expr(a, positions, (CettaExprLen)depth)
                            : atom_unit(a);
-        Atom *part = path ? term_universe_copy_atom(u, a, node) : NULL;
+        Atom *part = path ? eval_part_value(call, node) : NULL;
         Atom *pair = !part ? NULL
             : head ? atom_expr3(a, head, path, part) : atom_expr2(a, path, part);
         if (!pair) { ok = false; break; }
@@ -31530,9 +31563,11 @@ bool cetta_eval_part_call(Space *space, Arena *a, Atom *head, Atom **args,
         return false;
     const char *op = nargs && args[0] && args[0]->kind == ATOM_SYMBOL
         ? symbol_bytes(g_symbols, args[0]->sym_id) : NULL;
+    CettaVarMap variables;
+    cetta_var_map_init(&variables);
     EvalPartCall call = {space, a, space ? space->native.universe : NULL,
                          op ? op : "unknown", nargs ? args + 1 : NULL,
-                         nargs ? nargs - 1u : 0u};
+                         nargs ? nargs - 1u : 0u, &variables};
     Atom *answer = NULL;
     if (!call.universe) {
         answer = eval_part_error(&call, "no term universe");
@@ -31554,6 +31589,7 @@ bool cetta_eval_part_call(Space *space, Arena *a, Atom *head, Atom **args,
             : eval_part_error(&call, "unknown part operation");
         term_universe_collection_inhibit_leave(call.universe);
     }
+    cetta_var_map_free(&variables);
     /* (__cetta_lib_part refuse TEMPLATE REASON): a library's firing refused
      * as the native transform refuses it, (Error TEMPLATE REASON) answered in
      * HE and raised in PeTTa; where REASON is an undo's
@@ -32711,6 +32747,18 @@ static Atom *eval_expand_ground_singleton_equation(
         bound_call->expr.elems[0]->kind != ATOM_SYMBOL) {
         return NULL;
     }
+    /* HE evaluates an untyped call's operands even if the body ignores
+     * them. A closed operand can still write, fail or give many answers.
+     * Only bypass the argument continuation for ready values. */
+    if (eval_current_language_id() == CETTA_LANGUAGE_HE) {
+        for (CettaExprIndex i = 1u; i < bound_call->expr.len; ++i) {
+            Atom *arg = bound_call->expr.elems[i];
+            if (!arg || !atom_eval_is_immediate_value(arg, -1) ||
+                atom_is_legacy_empty_sentinel(arg) || he_not_reducible(arg) ||
+                atom_is_error(arg))
+                return NULL;
+        }
+    }
     if (eval_current_language_id() == CETTA_LANGUAGE_PRIME) {
         if (prime_need_atom_contains_private_capability(bound_call))
             return NULL;
@@ -33664,10 +33712,12 @@ static void prime_need_eval_canonical_app(Space *s, Arena *a, Atom *app,
 /* ── metta_eval: full recursive evaluation (metta.md lines 240-272) ────── */
 
 void metta_eval(Space *s, Arena *a, Atom *type, Atom *atom, int fuel, ResultSet *rs) {
-    if (eval_current_language_id() == CETTA_LANGUAGE_TMETTA) {
+    CettaLanguageId language = eval_current_language_id();
+    if (language == CETTA_LANGUAGE_TMETTA || language == CETTA_LANGUAGE_RELAY) {
         EvalOutcome outcome;
         eval_outcome_init(&outcome);
-        cetta_tmetta_eval(g_library_context, s, g_registry, a, atom, fuel, &outcome);
+        cetta_transform_machine_eval(g_library_context, s, g_registry, a, atom, fuel,
+            g_petta_value_invocation_atom == atom, &outcome);
         for (CettaIndex i = 0; i < outcome.results.len; ++i)
             result_set_add(rs, outcome.results.items[i]);
         if (outcome.completion != CETTA_EVAL_COMPLETE) eval_mark_incomplete(outcome.completion);
@@ -39995,6 +40045,15 @@ static __attribute__((noinline)) bool try_count_typed_projection(
     return admitted;
 }
 
+/* Substitution into the argument positions cannot make a fixed callable
+ * head inert. Skip a scan that would have to decline on the first hit.
+ * A variable head still needs the actual bindings. */
+static bool count_template_requires_evaluation(Space *s, const Atom *templ) {
+    return templ && templ->kind == ATOM_EXPR && templ->expr.len &&
+        templ->expr.elems[0]->kind == ATOM_SYMBOL &&
+        !symbol_heads_data(s, templ->expr.elems[0]->sym_id);
+}
+
 static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_atom,
                                              int fuel, uint64_t *out_count) {
     Bindings empty;
@@ -40013,13 +40072,16 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
     }
 
     bindings_init(&empty);
-    space_ref = expr_arg(match_atom, 0);
+    /* Resolve only an existing registry reference. Evaluating a computed
+     * receiver here can publish effects before the template declines.
+     * An unresolved reference licenses no reads from the caller's space. */
+    space_ref = resolve_registry_refs(a, expr_arg(match_atom, 0));
+    ms = g_registry ? resolve_registry_space_payload(g_registry, space_ref) : NULL;
+    if (!ms || space_occurrences_in_kind_order(ms))
+        return false;
     pattern = resolve_registry_refs(a, expr_arg(match_atom, 1));
     templ = resolve_registry_refs(a, expr_arg(match_atom, 2));
-    ms = resolve_single_space_arg(s, a, space_ref, fuel);
-    if (!ms)
-        ms = s;
-    if (!ms || space_occurrences_in_kind_order(ms))
+    if (!pattern || !templ)
         return false;
     SpaceObserverKind requested =
         space_observer_from_fuel(SPACE_OBSERVER_COUNT, fuel);
@@ -40061,6 +40123,10 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
             *out_count = typed_count;
             return true;
         }
+        if (count_template_requires_evaluation(s, templ)) {
+            match_visible_var_set_free(&visible);
+            return false;
+        }
         BindingSet matches;
         (void)match_query_bindings(ms, a, pattern, NULL, &matches);
         for (CettaIndex i = 0; i < matches.len && ok; i++) {
@@ -40072,6 +40138,10 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
         CettaIndex examined = 0u;
         bool unit_template = count_template_is_one_at_every_atom(
             s, a, ms, &pattern, 1u, templ, &visible, fuel);
+        if (!unit_template && count_template_requires_evaluation(s, templ)) {
+            match_visible_var_set_free(&visible);
+            return false;
+        }
         CountRegionPatternKey region_key;
         CountRegionCacheSlot *cache_slot = NULL;
         SpaceRegionGuard cache_guard = guard;
@@ -40201,6 +40271,13 @@ static bool eval_try_count_collapsed_match_source(
     Bindings empty;
     bindings_init(&empty);
     if (!s || !a || !source || !*source || !out_count)
+        return false;
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *ref = getenv("CETTA_MATCH_COUNT_REFERENCE");
+        enabled = !ref || !*ref || strcmp(ref, "0") == 0;
+    }
+    if (!enabled)
         return false;
     /* Macro-step atom counting scans atoms in C without spending per-atom source
      * fuel ticks.  A bounded-fuel caller observes SPACE_OBSERVER_TIMED, which
@@ -52776,6 +52853,8 @@ typedef struct {
     void *symbol_callabilities;
     void *single_answer_decisions;
     void *marks_decisions;
+    void *case_summaries;
+    void *live_queries;
 } HeAdmissionCaches;
 static _Thread_local HeAdmissionCaches g_he_admission_caches;
 static pthread_key_t g_he_admission_caches_key;
@@ -52789,6 +52868,8 @@ static void he_admission_caches_release(void *unused) {
     free(g_he_admission_caches.symbol_callabilities);
     free(g_he_admission_caches.single_answer_decisions);
     free(g_he_admission_caches.marks_decisions);
+    free(g_he_admission_caches.case_summaries);
+    free(g_he_admission_caches.live_queries);
     g_he_admission_caches = (HeAdmissionCaches){0};
 }
 
@@ -58346,7 +58427,11 @@ static bool petta_eval_machine_type_calls(
 /* The ordinary left fold of sequence concatenation from () is one ordered
  * flattening. Validation precedes construction; no callback is executed by
  * this realization. Child values share the same ready-value ownership
- * boundary as the ordinary union operation. */
+ * boundary as the ordinary union operation.  The accumulator and item are
+ * lexical binders, substituted into the step by every route
+ * (cetta_fold_bind_step_atom) and never bound, so the fold reads nothing of
+ * the caller's environment beyond its items: its cost does not grow with
+ * unrelated bindings. */
 static PettaMachineFoldResult petta_eval_flatten_fold(
     PettaEvalMachineContext *owner, Space *space, Arena *arena,
     Atom *items, Atom *initial, Atom *accumulator, Atom *item,
@@ -58361,8 +58446,6 @@ static PettaMachineFoldResult petta_eval_flatten_fold(
         !initial || initial->kind != ATOM_EXPR || initial->expr.len != 0u ||
         !accumulator || accumulator->kind != ATOM_VAR || !item || item->kind != ATOM_VAR ||
         var_id_eq(accumulator->var_id, item->var_id) ||
-        !cetta_observation_environment_var_is_private(environment, accumulator->var_id) ||
-        !cetta_observation_environment_var_is_private(environment, item->var_id) ||
         !step || step->kind != ATOM_EXPR || step->expr.len != 3u ||
         step->expr.elems[0]->kind != ATOM_SYMBOL ||
         !prepared_fold_concatenation_instruction(step->expr.elems[0]->sym_id) ||
@@ -58738,7 +58821,9 @@ static Atom *petta_scalar_atom(Arena *arena, const PettaScalarValue *value) {
     return value->integer ? atom_int(arena, value->i) : value->atom;
 }
 
-/* The fold, natively, where its step is of the scalar language. */
+/* The fold, natively, where its step is of the scalar language.  Its
+ * binders are lexical (see petta_eval_flatten_fold) and the step compiles
+ * to registers for them alone: any other variable declines. */
 static PettaMachineFoldResult petta_eval_scalar_fold(
     PettaEvalMachineContext *owner, Space *space, Arena *arena, Atom *items,
     Atom *initial, Atom *accumulator, Atom *item, Atom *step,
@@ -58750,11 +58835,7 @@ static PettaMachineFoldResult petta_eval_scalar_fold(
         prime_need_receipt_observer_requested() ||
         gslt_match_chain_trace_active() ||
         accumulator->kind != ATOM_VAR || item->kind != ATOM_VAR ||
-        var_id_eq(accumulator->var_id, item->var_id) ||
-        !cetta_observation_environment_var_is_private(environment,
-                                                      accumulator->var_id) ||
-        !cetta_observation_environment_var_is_private(environment,
-                                                      item->var_id))
+        var_id_eq(accumulator->var_id, item->var_id))
         return PETTA_MACHINE_FOLD_NOT_APPLICABLE;
     Atom *ready = bindings_apply_if_vars(environment, arena, items);
     Atom *start = bindings_apply_if_vars(environment, arena, initial);
@@ -61040,6 +61121,12 @@ static __attribute__((noinline)) bool petta_eval_machine_run(
         context.library_context, space);
     host.export_variables = expression == g_petta_export_variables_atom
         ? g_petta_export_variables : NULL;
+    host.allow_result_templates = host.unlimited_transition_budget &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
+        !prime_machine && !portable_machine && !frontier_admitted &&
+        !g_he_shared_execution && !context.transaction && !context.program_projection &&
+        !g_eval_payload_transactional && !g_petta_eval_delay_service &&
+        !host.export_variables && !cetta_parallel_worker_active();
     if (expression == g_petta_source_plan_atom && !preserve_bindings &&
         !prime_machine && !portable_machine && !frontier_admitted &&
         !g_he_shared_execution && !g_petta_eval_delay_service &&
@@ -62585,6 +62672,8 @@ static bool prepared_pure_program_cache_has_decline_head(
         bool answer_producer,
         bool entry_arguments_are_values,
         bool total_structural_equality, PreparedPureRefusalInquiry inquiry) {
+    if (!cache || !(cache->decline_heads & (UINT64_C(1) << (head & 63u))))
+        return false;
     uint64_t capability_revision = prepared_pure_cache_capability_revision();
     const CettaProfile *profile =
         g_library_context ? g_library_context->session.profile : NULL;
@@ -62718,8 +62807,10 @@ static bool prepared_pure_program_cache_store_entry(
     cache->entries = entry;
     if (program)
         cache->program_entry_count++;
-    else
+    else {
         cache->decline_entry_count++;
+        cache->decline_heads |= UINT64_C(1) << (head & 63u);
+    }
     cache->entry_generation++;
     cetta_runtime_stats_inc(program
         ? CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_PROGRAM_CACHE_STORE
@@ -63214,15 +63305,23 @@ petta_prepared_pure_expression_view(
         : CETTA_PREPARED_PURE_EXPRESSION_DEFAULT;
 }
 
+static bool he_prepared_return_marker(const Atom *atom, void *context) {
+    (void)context;
+    return atom->kind == ATOM_SYMBOL &&
+        (atom->sym_id == g_builtin_syms.not_reducible || atom->sym_id == g_builtin_syms.empty);
+}
+
 static CettaPreparedPureExpressionViewState
 he_prepared_pure_expression_view(
     const Atom *expression, const CettaComputationPlan *computation,
     CettaPreparedPureExpressionView *view) {
     (void)computation;
     (void)view;
-    /* NotReducible is HE's call-return marker: a body that is NotReducible
-     * leaves its own call unreduced, which the canonical evaluator does. */
-    if (atom_is_symbol_id((Atom *)expression, g_builtin_syms.not_reducible))
+    /* In evaluated position neither symbol is an ordinary register
+     * value. Empty supplies no input to the continuation. NotReducible
+     * leaves its own call unreduced. A held observation of the original
+     * syntax reaches neither of these evaluation steps. */
+    if (expression && he_prepared_return_marker(expression, NULL))
         return CETTA_PREPARED_PURE_EXPRESSION_CANONICAL_ONLY;
     return atom_is_computation_zero_form(expression)
         ? CETTA_PREPARED_PURE_EXPRESSION_ZERO
@@ -63327,16 +63426,6 @@ static bool prepared_pure_reference_enabled(void) {
  * realization.  The single-result executor and the finite answer producer
  * differ only after this boundary; unsupported effects, tables, traces, and
  * language-owned forms therefore decline in exactly the same way. */
-static bool atom_is_requested_symbol(const Atom *atom, void *context) {
-    return atom->kind == ATOM_SYMBOL && atom->sym_id == *(const SymbolId *)context;
-}
-
-/* Admission observes the complete source graph without interpreting it. */
-static bool atom_mentions_symbol_id(Atom *root, SymbolId symbol, bool *complete) {
-    return atom_graph_any_checked(root, atom_is_requested_symbol, NULL,
-        &symbol, SIZE_MAX, complete);
-}
-
 static bool prepared_pure_closed_invocation_plan_checked(
     Space *space, Arena *destination, const CettaInvocation *invocation,
     Atom *call, int fuel,
@@ -63399,8 +63488,8 @@ static bool prepared_pure_closed_invocation_plan_checked(
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_PRECHECK_OPEN, "open call", call);
         if (eval_current_language_id() == CETTA_LANGUAGE_HE) {
             bool complete = false;
-            bool marker = atom_mentions_symbol_id(
-                argument, g_builtin_syms.not_reducible, &complete);
+            bool marker = atom_graph_any_checked(argument, he_prepared_return_marker,
+                NULL, NULL, SIZE_MAX, &complete);
             if (!complete)
                 return prepared_pure_precheck_refuse(
                     CETTA_RUNTIME_COUNTER_PREPARED_PURE_PRECHECK_RESOURCE,
@@ -63766,8 +63855,9 @@ typedef enum {
     HE_PREPARED_MARKS_ROOT,
 } HePreparedMarks;
 
+static Atom *he_complete_literal_entry(Space *, Arena *, Atom *);
 static HePreparedMarks he_prepared_completion_admit(Space *, Arena *,
-    const CettaInvocation *, Atom *, bool);
+    const CettaInvocation *, Atom *, bool, const CettaPreparedPureProgram *);
 static void he_prepared_completion_finish(Arena *, OutcomeSet *, CettaCount,
                                           HePreparedMarks);
 
@@ -64148,6 +64238,20 @@ static bool prepared_pure_closed_invocation_try(
             entry_arguments_are_values, program_cache,
             early_program != NULL, &plan))
         return false;
+    /* Completing literal fields changes only this invocation. Subsequent
+     * entries, including hits, still obtain their own argument evidence. */
+    if (!plan.cache_entry_arguments_are_values && program_cache &&
+        plan.language_id == CETTA_LANGUAGE_HE && !early_program && eval_he_dtt_active()) {
+        Atom *complete = he_complete_literal_entry(space, destination, call);
+        if (complete) {
+            call = complete;
+            plan.invocation = (CettaInvocation){
+                .head = binding_value_from_atom(call->expr.elems[0]),
+                .supplied = {.atoms = call->expr.elems + 1u, .count = call->expr.len - 1u}};
+            plan.cache_entry_arguments_are_values = true;
+            plan.cacheable_program = true;
+        }
+    }
     CettaLanguageId language_id = plan.language_id;
     CettaPreparedPureBooleanValue boolean_value = plan.boolean_value;
     CettaPreparedPureConstructValue construct_value =
@@ -64355,7 +64459,7 @@ static bool prepared_pure_closed_invocation_try(
     }
     HePreparedMarks he_marks = language_id == CETTA_LANGUAGE_HE
         ? he_prepared_completion_admit(space, destination, &plan.invocation,
-                                       call, cache_entry_arguments_are_values)
+                                       call, cache_entry_arguments_are_values, program)
         : HE_PREPARED_MARKS_NONE;
     if (he_marks == HE_PREPARED_MARKS_DECLINED) {
         if (prepared_pure_precheck_debug_enabled())
@@ -64807,7 +64911,7 @@ prepared_pure_closed_answers_execute(
      * otherwise. */
     HePreparedMarks he_marks = plan.language_id == CETTA_LANGUAGE_HE
         ? he_prepared_completion_admit(space, destination, NULL, call,
-                                       plan.cache_entry_arguments_are_values)
+                                       plan.cache_entry_arguments_are_values, NULL)
         : HE_PREPARED_MARKS_NONE;
     if (he_marks == HE_PREPARED_MARKS_DECLINED) {
         prepared_pure_precheck_debug(
@@ -74401,8 +74505,10 @@ void metta_eval_outcome(Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
                         EvalOutcome *outcome) {
     if (!outcome)
         return;
-    if (eval_current_language_id() == CETTA_LANGUAGE_TMETTA) {
-        cetta_tmetta_eval(g_library_context, s, g_registry, a, atom, fuel, outcome);
+    CettaLanguageId language = eval_current_language_id();
+    if (language == CETTA_LANGUAGE_TMETTA || language == CETTA_LANGUAGE_RELAY) {
+        cetta_transform_machine_eval(g_library_context, s, g_registry, a, atom, fuel,
+            g_petta_value_invocation_atom == atom, outcome);
         return;
     }
     CettaEvalEpisode tracker = cetta_eval_episode_begin(g_eval_completion_tracker, fuel);

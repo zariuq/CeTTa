@@ -106,9 +106,10 @@ class HEQueryTests(unittest.TestCase):
         sources = (
             "(function (chain (metta (superpose (1 2)) %Undefined% &self) $x "
             "(chain (metta (emit $x) %Undefined% &self) $r (return $r))))",
-            "(function (let $x (superpose (1 2)) (let $u (add-atom &self (seen $x)) (return $x))))",
-            "(function (superpose ((let $u (add-atom &self (seen 1)) (return 1)) "
-            "(let $u (add-atom &self (seen 2)) (return 2)))))",
+            "(function (metta (let $x (superpose (1 2)) (let $u (add-atom &self (seen $x)) "
+            "(return $x))) %Undefined% &self))",
+            "(function (metta (superpose ((let $u (add-atom &self (seen 1)) (return 1)) "
+            "(let $u (add-atom &self (seen 2)) (return 2)))) %Undefined% &self))",
         )
         for profile in ("he", "he-compat"):
             for allowance in (1, 2, 10000):
@@ -119,6 +120,32 @@ class HEQueryTests(unittest.TestCase):
                             self.assertEqual(self.first(query, allowance).to_python(), 1)
                             self.assertEqual(self.seen(engine), [1])
                         self.assertEqual(self.seen(engine), [1])
+
+    def test_minimal_function_does_not_activate_noninstructions(self):
+        # A bare body is minimal MeTTa. Check this separately from pulling
+        # ordinary computation through an explicit metta instruction.
+        sources = (
+            "(function (let $x (superpose (1 2)) (let $u (add-atom &self (seen $x)) (return $x))))",
+            "(function (superpose ((let $u (add-atom &self (seen 1)) (return 1)) "
+            "(let $u (add-atom &self (seen 2)) (return 2)))))",
+            "(function (host:mixed))",
+        )
+        for profile in ("he", "he-compat"):
+            with Engine(language="he", profile=profile) as engine:
+                calls = []
+                engine.register_callback("host:mixed", Callback(lambda: calls.append(7), 0))
+                for source in sources:
+                    with self.subTest(profile=profile, source=source):
+                        with engine.query(source) as query:
+                            observed = next(query)
+                            self.assertEqual(query.to_python(), [])
+                        for item in (observed, engine.eval(source)[0]):
+                            if profile == "he":
+                                self.assertEqual(item.children[2].to_python(), Symbol("NoReturn"))
+                            else:
+                                self.assertEqual(item.kind, AtomKind.VARIABLE)
+                        self.assertEqual(self.seen(engine), [])
+                        self.assertEqual(calls, [])
 
     def test_function_return_syntax_keeps_its_one_step_observation(self):
         cases = (
@@ -201,11 +228,12 @@ class HEQueryTests(unittest.TestCase):
                             closes.append(1)
 
                     engine.register_callback("host:mixed", Callback(values, 0, generator=True))
+                    source = "(function (metta (host:mixed) %Undefined% &self))"
                     if profile == "he":
-                        self.assertEqual(engine.eval("(function (host:mixed))").to_python(), [11, 13])
+                        self.assertEqual(engine.eval(source).to_python(), [11, 13])
                         pulls.clear()
                         closes.clear()
-                    with engine.query("(function (host:mixed))") as query:
+                    with engine.query(source) as query:
                         if profile == "he-compat":
                             self.assertEqual(self.first(query, allowance).kind, AtomKind.VARIABLE)
                             self.assertEqual(pulls, [7])

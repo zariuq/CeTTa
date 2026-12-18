@@ -585,8 +585,9 @@ PettaDeclarationBlock *petta_program_declaration_block_new(
     const AtomId *atoms, int atom_count);
 void petta_program_declaration_block_free(
     PettaDeclarationBlock *block);
-/* The plan of the block's index-th form: an equation's, and NULL for any
- * other form, which is stored as it is. */
+/* Definition-time programs supply an equation plan here. A live program
+ * may defer the plan to the first candidate read. Pass the result, including
+ * NULL, to petta_program_note_add for the corresponding source occurrence. */
 const PettaPlanNode *petta_program_declaration_block_plan_at(
     const PettaDeclarationBlock *block, int index);
 

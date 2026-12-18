@@ -24,7 +24,7 @@ $(LEAN_MM0_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) lib/proof/Lean.mm0 lib/proof/L
 $(foreach variant,o stage0.o runtime-stats.o,native/lean/lean_receipt.$(BUILD_OBJ_TAG).$(variant)): $(LEAN_MM0_INCLUDE)
 SRC += native/lean/lean_authored.c \
        native/lean/lean_expr.c native/lean/lean_level.c native/lean/lean_input.c native/lean/lean_history.c \
-       native/lean/lean_admit.c native/lean/lean_inductive.c native/lean/lean_literal.c \
+       native/lean/lean_admit.c native/lean/lean_diagnose.c native/lean/lean_inductive.c native/lean/lean_literal.c \
        native/lean/lean_eval.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
        native/lean/lean_observe.c native/lean/lean_program.c native/lean/lean_search.c
 SRC += native/lean/lean_receipt.c native/lean/lean_encoding.c native/lean/lean_mm0_world.c \
@@ -69,7 +69,7 @@ SRC += native/lean/lean_compiled.c
 LEAN_COMPILED_PROGRAM := $(LEAN_TCALC_OBJ_DIR)/lean_kernel_program.$(BUILD_OBJ_TAG).o
 LEAN_CATALOGUE_SCHEMA ?= native/tcalc/reference/TcalcCatalogue.module
 $(LEAN_COMPILED_PROGRAM): $(LEAN_COMPILED_SOURCE) native/tcalc/tcalc_compiled.h native/tcalc/tcalc_core.h | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) -std=c11 -O0 -Wall -Wextra -Werror -Inative/tcalc -MMD -MP -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O0 -Wall -Wextra -Werror -Inative/tcalc -MMD -MP -c $< -o $@
 endif
 
 # The generated catalogue embeds TcRule initializers. A change to a
@@ -93,7 +93,7 @@ $(LEAN_TCALC_OBJ_DIR)/%.$(BUILD_OBJ_TAG).o: $(LEAN_RULES_SRC_DIR)/%.c \
 		$(LEAN_RULES_SRC_DIR)/lean_tcalc_execution.h \
 		$(LEAN_RULES_SRC_DIR)/lean_tcalc_session.h \
 		$(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_engine.h | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) -O2 -std=c11 -Wall -Wextra -Werror $(LEAN_TCALC_INCLUDES) -MMD -MP -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -O2 -std=c11 -Wall -Wextra -Werror $(LEAN_TCALC_INCLUDES) -MMD -MP -c $< -o $@
 
 $(LEAN_SHARED_ARCHIVE): $(LEAN_SHARED_OBJS) $(LEAN_COMPILED_PROGRAM) $(LEAN_TCALC_PREBUILT) | $(LEAN_TCALC_OBJ_DIR)
 	@set -eu; work=$$(mktemp -d "$(@D)/.lean-archive.XXXXXX"); \

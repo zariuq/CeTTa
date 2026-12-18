@@ -847,12 +847,19 @@ typedef enum {
 } AbtTransformKind;
 
 typedef struct {
+    Atom *(*force)(void *);
+    void *context;
+    Atom *value;
+} AbtDemand;
+
+typedef struct {
     AbtTransformKind kind;
     int64_t delta;
     uint64_t index;
     Atom *replacement;
     Atom *const *parameters;
     CettaExprLen parameter_count;
+    AbtDemand *demand;
 } AbtTransform;
 
 typedef enum { ABT_TASK_VISIT, ABT_TASK_BUILD } AbtTaskKind;
@@ -1045,11 +1052,19 @@ static Atom *abt_transform_var(const AbtSignature *signature, Arena *arena,
         if (transform->index > UINT64_MAX - depth) return NULL;
         target = transform->index + depth;
         if (variable == target) {
+            Atom *replacement = transform->replacement;
+            AbtDemand *d = transform->demand;
+            if (d) {
+                if (!d->value) {
+                    d->value = d->force(d->context);
+                    if (!d->value || !abt_alpha_eq(d->value, d->value)) return NULL;
+                }
+                replacement = d->value;
+            }
             if (CETTA_ABT_MUTATION == 1 || depth == 0u)
-                return transform->replacement;
+                return replacement;
             if (depth > INT64_MAX) return NULL;
-            return abt_shift(signature, arena, (int64_t)depth, 0u,
-                             transform->replacement);
+            return abt_shift(signature, arena, (int64_t)depth, 0u, replacement);
         }
         if (variable > target && CETTA_ABT_MUTATION != 2)
             return abt_make_idx(arena, variable - 1u);
@@ -1073,7 +1088,7 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
     if (!signature || !arena || !transform || !term ||
         signature->in_term_binders > 0u)
         return NULL;
-    if (transform->kind == ABT_TRANSFORM_SUBST &&
+    if (transform->kind == ABT_TRANSFORM_SUBST && !transform->demand &&
         (!transform->replacement ||
          !abt_alpha_eq(transform->replacement, transform->replacement)))
         return NULL;
@@ -1176,6 +1191,8 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
                 signature, current->expr.elems[0]->sym_id, arity);
             elems[0] = current->expr.elems[0];
         }
+        /* In each traversal the loop includes child zero exactly when
+         * it is a term. A symbolic head has already been handled here. */
         CettaExprIndex first = symbolic_head ? 1u : 0u;
         for (CettaExprIndex i = current->expr.len; i > first; i--) {
             CettaExprIndex child = i - 1u;
@@ -1189,12 +1206,6 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
                 !abt_task_push(&stack, (AbtTask){
                     ABT_TASK_VISIT, current->expr.elems[child], child_depth,
                     &elems[child], NULL}))
-                goto fail;
-        }
-        if (!symbolic_head && current->expr.len > 0) {
-            if (!abt_task_push(&stack, (AbtTask){
-                    ABT_TASK_VISIT, current->expr.elems[0], task.depth,
-                    &elems[0], NULL}))
                 goto fail;
         }
     }
@@ -1231,6 +1242,14 @@ Atom *abt_subst(const AbtSignature *signature, Arena *arena,
         .index = index,
         .replacement = substitution,
     };
+    return abt_transform_term(signature, arena, &transform, term);
+}
+
+Atom *abt_subst_demand(const AbtSignature *signature, Arena *arena,
+                       uint64_t index, Atom *(*force)(void *), void *context, Atom *term) {
+    if (!force) return NULL;
+    AbtDemand demand = {force, context, NULL};
+    AbtTransform transform = {.kind = ABT_TRANSFORM_SUBST, .index = index, .demand = &demand};
     return abt_transform_term(signature, arena, &transform, term);
 }
 
@@ -1570,11 +1589,6 @@ Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term) {
                     &elems[destination], NULL, 0u, false}))
                 goto fail;
         }
-        if (!symbolic_head && current->expr.len > 0u &&
-            !abt_print_stack_push(&stack, (AbtPrintTask){
-                ABT_PRINT_VISIT, current->expr.elems[0], task.depth,
-                &elems[0], NULL, 0u, false}))
-            goto fail;
     }
 
     abt_transform_memo_free(&memo);
@@ -1677,6 +1691,7 @@ static bool abt_name_env_enter(AbtNameEnv *env, Arena *arena,
         AbtNameSlot *slot = abt_name_env_slot(env, name, true);
         if (!slot) return false;
         AbtNameBinding *binding = arena_alloc(arena, sizeof(*binding));
+        if (!binding) return false;
         binding->name = name;
         binding->level = env->depth;
         binding->previous_same = slot->top;
@@ -1778,6 +1793,11 @@ static bool abt_parse_binders(Atom *names, uint32_t count) {
 }
 
 Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax) {
+    return abt_parse_notation(signature, arena, syntax, NULL, NULL);
+}
+
+Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *syntax,
+                         AbtNotation expand, void *context) {
     if (!signature || !arena || !syntax || signature->in_term_binders > 0u)
         return NULL;
     Atom *result = NULL;
@@ -1847,6 +1867,10 @@ Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax) {
         uint64_t forbidden_index = 0u;
         if (abt_idx_index(current, &forbidden_index) != 0) goto fail;
 
+        if (expand) {
+            current = expand(arena, current, context);
+            if (!current || current->kind != ATOM_EXPR) goto fail;
+        }
         bool is_bind = current->expr.len > 0u &&
             atom_is_symbol(current->expr.elems[0], "ABTBind");
         if (is_bind) {
@@ -1861,7 +1885,7 @@ Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax) {
             Atom *names = current->expr.elems[2];
             if (!entry || binder_count == 0u ||
                 !abt_parse_binders(names, binder_count) ||
-                !abt_active_enter(&active, current) ||
+                !abt_active_enter(&active, task.term) ||
                 !cetta_expr_len_mul_fits_size(
                     (CettaExprLen)arity + 1u, sizeof(Atom *)))
                 goto fail;
@@ -1870,7 +1894,7 @@ Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax) {
             if (!elems) goto fail;
             elems[0] = current->expr.elems[1];
             if (!abt_parse_stack_push(&stack, (AbtParseTask){
-                    ABT_PARSE_BUILD_BIND, current, task.destination, elems,
+                    ABT_PARSE_BUILD_BIND, task.term, task.destination, elems,
                     NULL, 0u, (CettaExprLen)arity + 1u}))
                 goto fail;
             for (uint32_t i = arity; i > 0u; i--) {
@@ -1891,8 +1915,12 @@ Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax) {
             continue;
         }
 
+        if (current != task.term) goto fail;
+        /* A bound name in operator position is a use, including in
+         * structural ABTBind syntax with no surface expansion hook. */
         bool symbolic_head = current->expr.len > 0u &&
-            current->expr.elems[0]->kind == ATOM_SYMBOL;
+            current->expr.elems[0]->kind == ATOM_SYMBOL &&
+            (!env.depth || !abt_name_env_lookup(&env, current->expr.elems[0]));
         if (symbolic_head) {
             if (!cetta_expr_len_fits_u32(current->expr.len - 1u)) goto fail;
             const AbtSignatureEntry *entry = abt_signature_lookup(
@@ -1918,11 +1946,6 @@ Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax) {
                     ABT_PARSE_VISIT, current->expr.elems[i - 1u],
                     &elems[i - 1u], NULL, NULL, 0u, 0u}))
                 goto fail;
-        if (!symbolic_head && current->expr.len > 0u &&
-            !abt_parse_stack_push(&stack, (AbtParseTask){
-                ABT_PARSE_VISIT, current->expr.elems[0], &elems[0],
-                NULL, NULL, 0u, 0u}))
-            goto fail;
     }
 
     if (env.depth != 0u || !result ||
@@ -1940,8 +1963,8 @@ fail:
     return NULL;
 }
 
-bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
-                     Atom *term) {
+static bool abt_scope_scan(const AbtSignature *signature, uint64_t initial_depth,
+                          Atom *term, bool *has_notation) {
     if (!signature || !term || signature->in_term_binders > 0u) return false;
     AbtTaskStack stack;
     AbtActiveSet active;
@@ -1969,6 +1992,8 @@ bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
             task.term->expr.elems[0]->kind == ATOM_SYMBOL;
         const AbtSignatureEntry *entry = NULL;
         if (symbolic_head) {
+            if (has_notation && atom_is_symbol(task.term->expr.elems[0], "ABTBind"))
+                *has_notation = true;
             if (!cetta_expr_len_fits_u32(task.term->expr.len - 1u)) goto fail;
             entry = abt_signature_lookup(
                 signature, task.term->expr.elems[0]->sym_id,
@@ -1986,11 +2011,6 @@ bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
                     NULL, NULL}))
                 goto fail;
         }
-        if (!symbolic_head && task.term->expr.len > 0 &&
-            !abt_task_push(&stack, (AbtTask){
-                ABT_TASK_VISIT, task.term->expr.elems[0], task.depth,
-                NULL, NULL}))
-            goto fail;
     }
     abt_active_free(&active);
     abt_tasks_free(&stack);
@@ -2000,6 +2020,22 @@ fail:
     abt_active_free(&active);
     abt_tasks_free(&stack);
     return false;
+}
+
+bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
+                     Atom *term) {
+    return abt_scope_scan(signature, initial_depth, term, NULL);
+}
+
+Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term) {
+    /* With no external notation a successful parse is the identity.
+     * Recognize that case in the scope traversal without allocating
+     * a second array of operands for each internal node. */
+    bool notation = false;
+    bool closed = abt_scope_scan(signature, 0, term, &notation);
+    if (closed && !notation) return term;
+    Atom *read = abt_parse(signature, arena, term);
+    return read ? read : closed ? term : NULL;
 }
 
 typedef enum {

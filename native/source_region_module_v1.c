@@ -37,7 +37,7 @@ static bool visit(void *context,const CettaRawSourceRegion *r,CettaRawSourceStat
     rs->items[rs->count++]=app(rs->arena,name,spans,5u);
     return rs->items[rs->count-1u]!=NULL;
 }
-static Atom *read_submission(Arena *a,bool raw_enabled) {
+Atom *cetta_read_submission_v1(Arena *a,bool raw_enabled,bool framed,bool balanced) {
     pthread_mutex_lock(&submission_lock);
     struct sigaction action={0},previous={0};
     action.sa_handler=cancel_submission;sigemptyset(&action.sa_mask);
@@ -45,27 +45,37 @@ static Atom *read_submission(Arena *a,bool raw_enabled) {
     bool installed=sigaction(SIGINT,&action,&previous)==0;
     char *source=NULL,*line=NULL;size_t length=0,line_capacity=0;bool tty=isatty(STDIN_FILENO);
     Atom *result=NULL;
+    bool block=false;
     for(;;) {
-        if(tty){fputs(length?"... ":"cetta> ",stdout);fflush(stdout);}
+        if(tty){fputs(length||block?"... ":"cetta> ",stdout);fflush(stdout);}
         errno=0;ssize_t n=getline(&line,&line_capacity,stdin);
         if(submission_cancelled){clearerr(stdin);result=atom_symbol(a,"SourceCancelledV1");break;}
         if(n<0) {
             if(errno==EINTR){clearerr(stdin);result=atom_symbol(a,"SourceCancelledV1");}
-            else if(length) {
-                Atom *v[]={atom_string_n(a,source,length)};
+            else if(length||block) {
+                Atom *v[]={atom_string_n(a,source?source:"",length)};
                 result=app(a,"SourceInputIncompleteV1",v,1u);
             }else result=atom_symbol(a,"SourceEOFV1");
             break;
         }
         size_t command=(size_t)n;
         while(command&&(line[command-1u]=='\n'||line[command-1u]=='\r'))command--;
-        if(!length&&command==7u&&!memcmp(line,":cancel",7u)){result=atom_symbol(a,"SourceCancelledV1");break;}
-        if(!length&&command==5u&&!memcmp(line,":quit",5u)){result=atom_symbol(a,"SourceEOFV1");break;}
+        if((!length||framed)&&command==7u&&!memcmp(line,":cancel",7u)){result=atom_symbol(a,"SourceCancelledV1");break;}
+        if((!length||framed)&&command==5u&&!memcmp(line,":quit",5u)){result=atom_symbol(a,"SourceEOFV1");break;}
+        if(framed&&!block&&!length&&command==6u&&!memcmp(line,":begin",6u)){block=true;continue;}
+        if(block&&command==4u&&!memcmp(line,":end",4u)){
+            Atom *v[]={atom_string_n(a,source?source:"",length),atom_int(a,0)};
+            result=app(a,"SourceSubmissionV1",v,2u);
+            break;
+        }
         if((size_t)n>SIZE_MAX-length-1u)break;
         char *grown=realloc(source,length+(size_t)n+1u);if(!grown)break;
         source=grown;memcpy(source+length,line,(size_t)n);length+=(size_t)n;source[length]=0;
         size_t offset=0;
-        CettaSourceDocumentStatus status=cetta_source_document_scan((const uint8_t *)source,length,raw_enabled,NULL,NULL,&offset);
+        if(block)continue;
+        CettaSourceDocumentStatus status=balanced?
+            cetta_source_document_scan((const uint8_t *)source,length,raw_enabled,NULL,NULL,&offset):
+            CETTA_SOURCE_DOCUMENT_COMPLETE;
         if(status==CETTA_SOURCE_DOCUMENT_INCOMPLETE)continue;
         Atom *v[]={atom_string_n(a,source,length),atom_int(a,offset)};
         result=app(a,status==CETTA_SOURCE_DOCUMENT_COMPLETE?"SourceSubmissionV1":"SourceInputInvalidV1",v,2u);
@@ -78,7 +88,7 @@ static Atom *read_submission(Arena *a,bool raw_enabled) {
 }
 Atom *cetta_source_region_dispatch_v1(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom **args,uint32_t nargs) {
     if(atom_is_symbol(head,"__cetta_lib_source_read_submission_v1")&&nargs==1u)
-        return read_submission(a,cetta_language_reads_raw_source(ctx->session.language_id,ctx->session.profile));
+        return cetta_read_submission_v1(a,cetta_language_reads_raw_source(ctx->session.language_id,ctx->session.profile),false,true);
     if(atom_is_symbol(head,"__cetta_lib_source_regions_v1")&&nargs==1u&&text(args[0])) {
         Regions rs={.arena=a};size_t offset=0;
         CettaSourceDocumentStatus status=cetta_source_document_scan((const uint8_t *)args[0]->ground.sval,

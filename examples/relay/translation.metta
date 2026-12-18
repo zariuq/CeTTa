@@ -1,0 +1,18 @@
+; Competing interpretations of one message. The offset is an explicit
+; policy, not evidence that the underlying instruments really agree.
+!(import! &self relay_views)
+(: answer (Definition Nat zero))
+!(bind! &initial (math:freeze))
+!(remove-atom &self (quote (: answer (Definition Nat zero))))
+(: answer (Definition Nat (succ zero)))
+!(bind! &current (math:freeze))
+!(bind! &wire (quote (Ref answer)))
+!(bind! &keep (quote (fn i i)))
+!(bind! &east (View east &initial Nat &keep))
+!(bind! &west (View west &current Nat &keep))
+!(bind! &shifted (View corrected &initial Nat (quote (fn i (succ i)))))
+!(view:compare &current Nat &wire (&east &west))
+!(view:compare &current Nat &wire (&shifted &west &west))
+!(view:compare &current Nat &wire (&east &east))
+!(view:compare &current Nat (quote (Refl zero)) (&east &west))
+!(view:compare &current Nat &wire ())

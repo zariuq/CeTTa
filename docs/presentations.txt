@@ -2,12 +2,13 @@ Presentations of MeTTa atoms
 ============================
 
 A presentation is a syntax for MeTTa programs: one more way to write the same
-atoms. CeTTa compiles four of them at build time from GSLT modules:
+atoms. CeTTa compiles these MeTTa presentations at build time from GSLT modules:
 
   cstyle    2.0  C-style statements and calls          (--syntax cstyle, file.cm)
   pystyle   1.1  Python-style, indentation for blocks  (--syntax pystyle)
   rhostyle  2.0  Rholang / f1r3lang style              (--syntax rhostyle)
   sexpr     1.0  the standard parenthesized text       (--syntax sexpr)
+  spoken    1.0  explicitly delimited spoken text     (--syntax spoken)
 
 and keeps the earlier versions cstyle 1.0 and rhostyle 1.0 compiled, frozen
 (see Versions).
@@ -308,3 +309,22 @@ keyword, the route reads the text again with the word written `quoted`, so a
 keyword is a name exactly where the grammar cannot take the keyword, which is
 the compiled reader's rule: the two routes read one language, soft keywords
 included. Its MeTTa printer does not know roles.
+
+Spoken and machine input for MeTTa Relay
+----------------------------------------
+
+Spoken 1.0 uses the MeTTaSpokenPresentation module. For example,
+
+  define call square with slot x end as multiply slot x by slot x
+  ask call square with 7 end
+
+declares an equation, then asks a question. Object names under function
+are distinct from pattern variables under slot. A group ends at end;
+call supplies a head separately. Backquoted words can escape keywords.
+See examples/relay/roots.spoken and the other roots files.
+
+The atoms view can be read with --syntax atoms. A variable records its
+spelling and its zero-based first-occurrence ordinal in the statement.
+Execution is marked by an outer (run ...). A module source is not an
+image of the heap; resource handles are not restored by reading text.
+See docs/relay.txt for the programming interface.

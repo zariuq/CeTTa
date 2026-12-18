@@ -3,9 +3,68 @@
  * equations directly. */
 #include "lean_kernel.h"
 
-/* A declaration is closed over its universe arguments. Open the longest
- * available lambda prefix in one simultaneous substitution, so unused
- * arguments never enter the body. */
+/* Lambda binders are consecutive only in the original function. A new
+ * lambda exposed by substitution starts a separate reduction. */
+static LeanTerm open_prefix(LeanKernel *k, LeanTerm body, const LeanTerm *xs, uint32_t count) {
+    uint32_t take = lean_lambda_prefix(k, body, count, &body);
+    body = lean_term(k, tc_binder_instantiate(k->binder, body, xs, take));
+    return lean_apply(k, body, xs+take, count-take);
+}
+
+void lean_arguments(const LeanKernel *k, LeanTerm term, LeanTerm *out, uint32_t n) {
+    while (n) {
+        out[--n] = second(k, term);
+        term = first(k, term);
+    }
+}
+
+static LeanTerm open_spines(LeanKernel *k, LeanTerm body, LeanTerm prefix, uint32_t n,
+                            LeanTerm suffix, uint32_t m) {
+    if (!body || (!n && !m)) return body;
+    LeanTerm stack[16];
+    if (n > UINT32_MAX - m) {
+        lean_fail(k, LEAN_RESOURCE, "declaration arity");
+        return 0;
+    }
+    LeanTerm *xs = n+m <= 16 ? stack : malloc((size_t)(n+m) * sizeof(*xs));
+    if (!xs) { lean_fail(k, LEAN_RESOURCE, "declaration arguments"); return 0; }
+    lean_arguments(k, prefix, xs, n);
+    lean_arguments(k, suffix, xs+n, m);
+    LeanTerm out = open_prefix(k, body, xs, n+m);
+    if (xs != stack) free(xs);
+    return out;
+}
+
+LeanTerm lean_open_arguments(LeanKernel *k, LeanTerm body, LeanTerm values) {
+    uint32_t n = width(k, values);
+    if (!body || !n) return body;
+    /* A procedure may specialize one body many times at the same
+     * arguments. Both the body and the complete vector are interned.
+     * Nonzero high words distinguish these proposals from the checker's
+     * unfolding of a named application. The binder caches unary opens. */
+    uint64_t key = lean_key(body, values);
+    if (n > 1) {
+        LeanTerm cached = tc_memo_get(&k->head_cache, key);
+        if (cached) return cached;
+    }
+    LeanTerm stack[16];
+    LeanTerm *xs = n <= 16 ? stack : malloc((size_t)n * sizeof(*xs));
+    if (!xs) { lean_fail(k, LEAN_RESOURCE, "declaration arguments"); return 0; }
+    for (uint32_t j = 0; j < n; ++j) xs[j] = part(k, values, j);
+    LeanTerm out = open_prefix(k, body, xs, n);
+    if (xs != stack) free(xs);
+    if (n > 1 && out && !lean_put(k, &k->head_cache, key, out)) return 0;
+    return out;
+}
+
+LeanTerm lean_beta(LeanKernel *k, LeanTerm a) {
+    if (tag(k, a) != L_APP) return 0;
+    if (tag(k, first(k, a)) == L_LAM) return lean_open(k, first(k, a), second(k, a));
+    uint32_t n;
+    LeanTerm fn = lean_spine(k, a, &n);
+    return tag(k, fn) == L_LAM ? open_spines(k, fn, a, n, 0, 0) : 0;
+}
+
 LeanTerm lean_unfold(LeanKernel *k, LeanTerm a) {
     LeanTerm cached = tc_memo_get(&k->head_cache, a);
     if (cached) return cached;
@@ -15,39 +74,18 @@ LeanTerm lean_unfold(LeanKernel *k, LeanTerm a) {
     const LeanDecl *d = lean_find(k, first(k, h));
     if (!d || d->kind != LD_DEF) return 0;
     LeanTerm body = lean_instantiate(k, d->value, d->params, second(k, h));
-    if (!body) return 0;
-    uint32_t take = 0;
-    while (take < n && tag(k, body) == L_LAM) {
-        body = body_of(k, body);
-        ++take;
-    }
-    TcBinderImage local[16];
-    TcBinderImage *args = n <= 16 ? local : malloc(n*sizeof(*args));
-    if (!args) { lean_fail(k, LEAN_RESOURCE, "unfolding arguments"); return 0; }
-    LeanTerm rest = a;
-    for (uint32_t i = n; i; --i) {
-        args[i-1] = (TcBinderImage){i <= take ? take-i : 0, second(k, rest)};
-        rest = first(k, rest);
-    }
-    if (take == 1) body = lean_term(k, tc_binder_substitute(k->binder, body, args[0].value));
-    else if (take && tc_binder_substitute_scope(k->binder, body, args, take, &body) != TC_DECIDED_ADMITTED) {
-        lean_fail(k, LEAN_RESOURCE, "unfolding scope");
-        body = 0;
-    }
-    for (uint32_t i = take; body && i < n; ++i) body = app(k, body, args[i].value);
-    if (args != local) free(args);
+    body = open_spines(k, body, a, n, 0, 0);
     if (body) lean_put(k, &k->head_cache, a, body);
     return body;
 }
 
-static LeanTerm instantiate_telescope(LeanKernel *k, const LeanDecl *d, LeanTerm levels,
-                                      LeanTerm type, uint32_t parameters, uint32_t indices) {
-    LeanTerm t = lean_instantiate(k, d->type, d->params, levels);
-    for (uint32_t i = parameters; i; --i) {
-        if (tag(k, t) != L_PI) return 0;
-        t = lean_open(k, t, lean_arg(k, type, i-1+indices));
-    }
-    return t;
+/* The declared telescope is a sequence of products. A fresh opening
+ * distinguishes a genuine dependency from a change of binder depth. */
+LeanTerm lean_specialize(LeanKernel *k, LeanTerm product, LeanTerm value, bool *dependent) {
+    if (tag(k, product) != L_PI || !value) return 0;
+    LeanTerm next = lean_open(k, product, value);
+    if (dependent) *dependent = next != lean_open(k, product, local_name(k, 0));
+    return next;
 }
 
 static const LeanDecl *single_ctor(LeanKernel *k, LeanTerm type, LeanTerm name,
@@ -60,25 +98,30 @@ static const LeanDecl *single_ctor(LeanKernel *k, LeanTerm type, LeanTerm name,
         n != d->num_params + d->indices || (structure && (d->recursive || d->indices))) return NULL;
     *levels = second(k, h);
     const LeanDecl *ctor = lean_find(k, part(k, d->ctors, 0));
-    return ctor && ctor->kind == LD_CTOR && ctor->family == name ? ctor : NULL;
+    return ctor && ctor->kind == LD_CTOR && ctor->family == name &&
+           width(k, *levels) == width(k, d->params) &&
+           width(k, *levels) == width(k, ctor->params) ? ctor : NULL;
+}
+
+LeanTerm lean_constructor_type(LeanKernel *k, LeanTerm type, LeanTerm name, uint32_t i) {
+    LeanTerm levels;
+    const LeanDecl *ctor = single_ctor(k, type, name, false, &levels);
+    if (!ctor || i >= ctor->fields) return 0;
+    return lean_instantiate(k, ctor->type, ctor->params, levels);
 }
 
 LeanTerm lean_field_type(LeanKernel *k, LeanTerm obj, LeanTerm type, LeanTerm name,
                          uint32_t i, uint32_t *dependency) {
     if (dependency) *dependency = UINT32_MAX;
-    LeanTerm levels;
-    const LeanDecl *ctor = single_ctor(k, type, name, false, &levels);
-    if (!ctor || i >= ctor->fields) return 0;
+    LeanTerm t = lean_constructor_type(k, type, name, i);
+    if (!t) return 0;
     const LeanDecl *d = lean_find(k, name);
-    LeanTerm t = instantiate_telescope(k, ctor, levels, type, d->num_params, d->indices);
-    for (uint32_t j = 0; j < i; ++j) {
-        if (tag(k, t) != L_PI) return 0;
-        LeanTerm next = lean_open(k, t, projection(k, name, j, obj));
-        /* If a later field mentions this one, a projection from a
-         * possibly proof-valued family must justify this field too.
-         * A fresh opening distinguishes a dependency from a shift. */
-        if (dependency && next != lean_open(k, t, local_name(k, 0))) *dependency = j;
-        t = next;
+    for (uint32_t j = d->num_params; t && j; --j)
+        t = lean_specialize(k, t, lean_arg(k, type, j-1+d->indices), NULL);
+    for (uint32_t j = 0; t && j < i; ++j) {
+        bool used = false;
+        t = lean_specialize(k, t, projection(k, name, j, obj), dependency ? &used : NULL);
+        if (used) *dependency = j;
     }
     return tag(k, t) == L_PI ? domain(k, t) : 0;
 }
@@ -113,16 +156,9 @@ static LeanTerm iota(LeanKernel *k, const LeanDecl *rec, LeanTerm levels,
     const LeanEquation *eq = lean_method(rec, first(k, h));
     if (!eq || n < eq->fields) return 0;
     LeanTerm rhs = lean_instantiate(k, eq->value, rec->params, levels);
-    if (!rhs) return 0;
-    for (uint32_t j = 0; j < fixed; ++j) {
-        LeanTerm arg = lean_arg(k, a, arity-j-1);
-        rhs = tag(k, rhs) == L_LAM ? lean_open(k, rhs, arg) : app(k, rhs, arg);
-    }
-    for (uint32_t j = eq->fields; j; --j) {
-        LeanTerm arg = lean_arg(k, v, j-1);
-        rhs = tag(k, rhs) == L_LAM ? lean_open(k, rhs, arg) : app(k, rhs, arg);
-    }
-    return rhs;
+    /* The parameters, motives and minors precede the indices and major. */
+    for (uint32_t j = arity; j > fixed; --j) a = first(k, a);
+    return open_spines(k, rhs, a, fixed, v, eq->fields);
 }
 
 static LeanTerm converted(const LeanKernel *k, LeanProof proof, LeanTerm ctx, LeanTerm a) {
@@ -157,6 +193,7 @@ LeanTerm lean_reduct(LeanKernel *k, LeanJustification why, LeanTerm ctx, LeanTer
         const LeanDecl *ctor = lean_find(k, first(k, h));
         uint32_t i = index_of(k, second(k, a));
         if (!ctor || ctor->kind != LD_CTOR || ctor->family != first(k, a) ||
+            width(k, second(k, h)) != width(k, ctor->params) ||
             i >= ctor->fields || n != ctor->num_params + ctor->fields) return 0;
         return lean_arg(k, v, ctor->fields-i-1);
     }

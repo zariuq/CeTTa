@@ -866,7 +866,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
             }
             r->pos += rec_len;
             r->ended = true;
-            if (r->final && r->pos != r->len) {
+            if (r->pos != r->len) {
                 result = stop(r, HOL_REPLAY_MALFORMED, HOL_MALFORMED, HOL_R_STREAM_TRAILING);
                 break;
             }

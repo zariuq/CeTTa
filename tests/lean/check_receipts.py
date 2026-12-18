@@ -1,7 +1,9 @@
 """Round-trip Lean receipts across producers, consumers and the stock checker."""
 import argparse
+import csv
 from collections import Counter
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -11,8 +13,37 @@ import sys
 import tempfile
 import time
 
+from perf_ladder import NDJSONBuilder
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check_proof_engines import ENGINES, INPUTS, ROOT, digest, lean_cases
+sys.path.insert(0, str(ROOT / 'tools'))
+import nested_inductives as nested
+
+
+# Receipt regressions are keyed by input identity. The verdict gate in
+# check_proof_engines.py always covers all 140 positive inputs.
+PERFORMANCE_RECEIPTS = {
+    'args-before-unfold', 'church-numerals', 'discarded-argument', 'discarded-argument-match',
+    'folded-constant-first', 'folded-constant-last', 'identical-nesting',
+    'irrelevance-before-evaluation', 'irrelevance-refutes', 'let-fold', 'let-ladder',
+    'proj-app-lazy-delta', 'proj-applied-struct', 'proj-cheap-struct', 'proj-lazy-struct',
+    'proj-stuck-struct', 'repeated-subproblem', 'unfold-before-literal',
+    'unfold-before-literal-fallback', 'unroll-versus-evaluate',
+}
+
+
+def receipt_cases(arena, extended):
+    cases = list(lean_cases(arena))
+    if digest((name, h) for name, _, _, h in cases) != INPUTS['lean']:
+        raise ValueError('Arena input set changed')
+    required = {'good/perf/' + name + '.ndjson' for name in PERFORMANCE_RECEIPTS}
+    families = ('good/tutorial/', 'good/bugs/', 'good/other/', 'good/corner-cases/')
+    selected = [row for row in cases if not row[2] or row[0].startswith('good/tutorial/') or
+                extended and (row[0].startswith(families) or row[0] in required)]
+    if sum(r[2] for r in selected) != (123 if extended else 94) or sum(not r[2] for r in selected) != 98:
+        raise ValueError('receipt workload changed')
+    return selected
 
 
 def packets(data):
@@ -59,15 +90,108 @@ def repeated(meta):
     return meta + b''.join(json.dumps(r).encode() + b'\n' for r in rows)
 
 
+def returning_a_function(valid, *, inline=False):
+    """The original binder prefix ends before the lambda supplied by the caller."""
+    b = NDJSONBuilder()
+    prop, x = b.sort(0), b.bvar(0)
+    family = b.pi('P', prop, prop)
+    identity = b.lam('X', prop, x)
+    if inline:
+        # Open two lambdas simultaneously. The returned function still
+        # has to be applied to the last argument in the original scope.
+        select = b.lam('f', family, b.lam('unused', prop, b.bvar(1)))
+        fn = b.apps(select, identity, b.bvar(2))
+    else:
+        b.add_def('forward', b.pi('f', family, family), b.lam('f', family, x))
+        fn = b.apps(b.const('forward'), identity)
+    # Given Q P : Prop and h : P, return h at forward (fun X => X) P.
+    # Changing P to Q must fail even though both variables have type Prop.
+    claim = b.apps(fn, b.bvar(1 if valid else 2))
+    b.add_thm('test', b.pi('Q', prop, b.pi('P', prop, b.pi('h', x, claim))),
+              b.lam('Q', prop, b.lam('P', prop, b.lam('h', x, x))))
+    return b.encode()
+
+
+def closed_result(valid):
+    """A closed global's function type can reuse the outer binder name."""
+    b = NDJSONBuilder()
+    prop, x = b.sort(0), b.bvar(0)
+    family = b.pi('P', prop, prop)
+    b.add_def('keep', family, b.lam('P', prop, x))
+    b.add_def('drop', b.pi('Q', prop, family), b.lam('Q', prop, b.const('keep')))
+    body = b.pi('h', x, b.bvar(1)) if valid else x
+    b.add_def('testProp', prop, b.pi('P', prop, body))
+    p = b.const('testProp')
+    b.add_thm('test', b.apps(b.const('drop'), p, p), b.lam('P', prop, b.lam('h', x, x)))
+    return b.encode()
+
+
+def erased_annotation(valid):
+    """Alias occurs only in a let type. Its own obligation must still check."""
+    b = NDJSONBuilder()
+    prop, x, y, z = b.sort(0), b.bvar(0), b.bvar(1), b.bvar(2)
+    b.add_def('Alias', b.pi('P', prop, prop), b.lam('P', prop, x))
+    annotation = b.app(b.const('Alias'), y if valid else z)
+    let = b.let_e('v', annotation, x, b.app(b.lam('t', z, x), x))
+    b.add_thm('test', b.pi('Q', prop, b.pi('P', prop, b.pi('h', x, y))),
+              b.lam('Q', prop, b.lam('P', prop, b.lam('h', x, let))))
+    return b.encode()
+
+
+def named_definitions(meta):
+    """Exercise the pinned Lean encoder's examples through the actual export reader."""
+    rows = [{'il': 1, 'succ': 0}, {'ie': 0, 'sort': 1}, {'ie': 1, 'sort': 0}]
+    labels = []
+    prefixes = {}
+    with Path(__file__).with_name('receipt_labels.tsv').open(encoding='utf-8') as f:
+        for r in csv.DictReader(f, delimiter='\t'):
+            parts = json.loads(r['components_json'])
+            if not parts:
+                if r['mm0_label'] != '_a':
+                    raise ValueError('anonymous name encoding')
+                continue
+            parent = 0
+            for kind, value in parts:
+                key = parent, kind, value
+                if key not in prefixes:
+                    n = len(prefixes) + 1
+                    if kind == 's':
+                        rows.append({'in': n, 'str': {'pre': parent, 'str': value}})
+                    elif kind == 'n':
+                        rows.append({'in': n, 'num': {'pre': parent, 'i': value}})
+                    else:
+                        raise ValueError(kind)
+                    prefixes[key] = n
+                parent = prefixes[key]
+            rows.append({'def': {'name': parent, 'levelParams': [], 'hints': 'opaque',
+                                 'safety': 'safe', 'all': [parent], 'type': 0, 'value': 1}})
+            labels.append(r['mm0_label'])
+    if not labels or len(set(labels)) != len(labels) or any('__' in name for name in labels):
+        raise ValueError('missing or ambiguous receipt labels')
+    return meta + encode(rows), labels
+
+
+def encode(rows):
+    return b''.join(json.dumps(r, ensure_ascii=False).encode() + b'\n' for r in rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('mettapedia', type=Path)
     parser.add_argument('--arena', type=Path)
+    parser.add_argument('--extended', action='store_true',
+                        help='include the larger receipt corpus in the Arena check')
+    parser.add_argument('--fresh', action='store_true', help='also replay fresh nested and mutual blocks')
+    parser.add_argument('--arithmetic', action='store_true',
+                        help='also replay large recursive arithmetic certificates from source')
+    parser.add_argument('--tools', type=Path, help='directory with lean and leanexport for fresh inputs')
     parser.add_argument('--engine', choices=ENGINES, action='append')
     parser.add_argument('--stock', type=Path, help='also run stock mm0-c')
     parser.add_argument('--claims', type=Path, help='also reconstruct all public statements with arenaMM0')
     args = parser.parse_args()
+    if args.extended and not args.arena:
+        parser.error('--extended requires --arena')
     binary = args.binary.resolve(strict=True)
     env = dict(os.environ, PATH='')
     for key in ('CETTA_CHECK', 'CETTA_CHECK_REPORT'):
@@ -85,9 +209,10 @@ def main():
     stats = Counter()
     times = Counter()
 
-    def run(what, flags, data=None, codes=(0,), external=False):
+    def run(what, flags, data=None, codes=(0,), external=False, stdin=None):
         start = time.monotonic_ns()
-        p = subprocess.run(flags, input=data, capture_output=True, env=outside if external else env)
+        p = subprocess.run(flags, input=data, stdin=stdin, capture_output=True,
+                           env=outside if external else env)
         times[what] += time.monotonic_ns() - start
         if p.returncode not in codes:
             raise AssertionError((what, flags, p.returncode, p.stdout[:300], p.stderr[:300]))
@@ -98,11 +223,26 @@ def main():
 
     def external(receipt, doc):
         if args.stock:
-            run('stock', [args.stock, receipt], receipt.with_suffix('.mm0').read_bytes(), external=True)
+            with receipt.with_suffix('.mm0').open('rb') as spec_file:
+                run('stock', [args.stock, receipt], stdin=spec_file, external=True)
         if args.claims:
-            p = run('claims', [args.claims, '--strlit', '--replay-claims', receipt, doc], external=True)
+            p = run('claims', [args.claims, '--natops', '--replay-claims', receipt, doc], external=True)
             if b'VERIFIED:' not in p.stdout:
                 raise AssertionError(p.stdout)
+
+    def roundtrip(root, label, data, bad=None):
+        doc = root / (label + '.ndjson')
+        doc.write_bytes(data)
+        for engine in args.engine or ENGINES:
+            target = root / (label + '-' + engine + '.mmb')
+            run(label, [*lean(engine), '--emit-mmb', target, doc])
+            run(label + ' replay', [*lean(engine), '--check-mmb', target, doc])
+            external(target, doc)
+            if bad is not None:
+                mismatch = root / 'mismatch.mmb'
+                run('scope mismatch', [*lean(engine), '--emit-mmb', mismatch, '-'], bad, (1,))
+                if mismatch.exists() or mismatch.with_suffix('.mm0').exists():
+                    raise AssertionError('published a mismatched scope')
 
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
@@ -112,12 +252,35 @@ def main():
         spec, proof = basic.with_suffix('.mm0').read_bytes(), basic.read_bytes()
         if spec.count(b'\ntheorem ') != 4:
             raise AssertionError('missing formation claim')
+        run('separate inputs', [*lean('native'), '--check-mmb', '-', '-'], source, (3,))
+        names, expected = named_definitions(lines[0])
+        doc = root / 'labels.ndjson'
+        doc.write_bytes(names)
+        labels = root / 'labels.mmb'
+        run('labels', [*lean('native'), '--emit-mmb', labels, doc])
+        actual = re.findall(r'^theorem (\w+)', labels.with_suffix('.mm0').read_text(), re.M)
+        if actual != expected:
+            raise AssertionError(('receipt labels', actual, expected))
+        external(labels, doc)
+        anonymous = repeated(lines[0]).replace(b'"name": 1', b'"name": 0', 1)
+        run('anonymous', [*lean('native'), '--emit-mmb', root / 'anonymous.mmb', '-'], anonymous, (1,))
+        roundtrip(root, 'forward', returning_a_function(True), returning_a_function(False))
+        roundtrip(root, 'lambda prefix', returning_a_function(True, inline=True),
+                  returning_a_function(False, inline=True))
+        roundtrip(root, 'closed', closed_result(True), closed_result(False))
+        roundtrip(root, 'annotation', erased_annotation(True), erased_annotation(False))
+        for engine in args.engine or ENGINES:
+            text = (root / ('annotation-' + engine + '.mm0')).read_text()
+            if text.count('\ntheorem ') != 4 or text.count('__let0 ') != 1:
+                raise AssertionError('missing or duplicated let obligation')
         for engine in ENGINES:
             alt = root / (engine + '.mmb')
             run('alpha', [*lean(engine), '--emit-mmb', alt, '-'], source.replace(b'"p"', '"π"'.encode()))
             if alt.read_bytes() != proof or alt.with_suffix('.mm0').read_bytes() != spec:
                 raise AssertionError('a display label changed the certificate')
             run('replay', [*lean(engine), '--check-mmb', alt, '-'], source)
+            run('proof stream', [*lean(engine), '--check-mmb', '-', example], proof)
+            run('truncated proof stream', [*lean(engine), '--check-mmb', '-', example], proof[:-1], (1,))
             run('foreign claims', [*lean(engine), '--check-mmb', alt, '-'], b''.join(lines[:12]), (1,))
             run('occupied', [*lean(engine), '--emit-mmb', alt, '-'], source, (3,))
             if alt.read_bytes() != proof or alt.with_suffix('.mm0').read_bytes() != spec:
@@ -140,15 +303,47 @@ def main():
         copy.write_bytes(cite_public(copy.read_bytes()))
         run('public reference', [binary, '--lang', 'mm0', '--engine', 'native', copy, copy.with_suffix('.mm0')])
         run('public reference', [*lean('native'), '--check-mmb', copy, '-'], twice, (1,))
+        if args.fresh or args.arithmetic:
+            from check_kernel import ARITHMETIC_ROOTS, evaluation_export, compile_module
+
+            project = args.mettapedia.resolve() / 'lean/mettapedia'
+            tools = args.tools or Path(subprocess.check_output(
+                ['lean', '--print-prefix'], cwd=project, text=True).strip()) / 'bin'
+            compile_module('Evaluation', project, root, tools.resolve())
+            if args.arithmetic:
+                data = evaluation_export(project, root, tools.resolve(), *ARITHMETIC_ROOTS)
+                roundtrip(root, 'arithmetic', data)
+        if args.fresh:
+            pair = subprocess.check_output(
+                [tools.resolve() / 'leanexport', 'Evaluation', '--', 'Evaluation.dependentPair'],
+                cwd=project, env=dict(os.environ, LEAN_PATH=str(root)))
+            roundtrip(root, 'dependentPair', pair)
+            for name, rows in nested.examples(project, root / 'nested', tools.resolve()):
+                original = root / 'nested' / (name + '.ndjson')
+                changed = root / (name + '-permuted.ndjson')
+                changed.write_bytes(encode(nested.permuted(rows)))
+                for engine in args.engine or ENGINES:
+                    receipts = []
+                    for doc in (original, changed):
+                        pair = root / (doc.stem + '-' + engine + '.mmb')
+                        run('nested', [*lean(engine), '--emit-mmb', pair, doc])
+                        run('nested replay', [*lean(engine), '--check-mmb', pair, original])
+                        external(pair, doc)
+                        receipts.append((pair.read_bytes(), pair.with_suffix('.mm0').read_bytes()))
+                    if receipts[0] != receipts[1]:
+                        raise AssertionError((name, engine, 'permuted record order changed receipt'))
+                    stats[engine + ' nested'] += 1
+                if name == 'Rose':
+                    for label, bad, _ in nested.rose_controls(rows):
+                        dest = root / 'wrong.mmb'
+                        run('nested negative', [*lean('native'), '--emit-mmb', dest, '-'], encode(bad), (1, 2))
+                        if dest.exists() or dest.with_suffix('.mm0').exists():
+                            raise AssertionError((label, 'published a receipt'))
         if args.arena:
-            cases = list(lean_cases(args.arena))
-            if digest((name, h) for name, _, _, h in cases) != INPUTS['lean']:
-                raise ValueError('Arena input set changed')
+            cases = receipt_cases(args.arena, args.extended)
             for engine in args.engine or ENGINES:
                 peer = ENGINES[(ENGINES.index(engine)+1) % len(ENGINES)]
                 for index, (name, flags, ok, _) in enumerate(cases):
-                    if ok and not name.startswith('good/tutorial/'):
-                        continue
                     doc = flags[-1]
                     pair = root / f'{engine}-{index}.mmb'
                     key = engine + (' valid' if ok else ' invalid')
@@ -162,8 +357,12 @@ def main():
                         run('replay ' + peer, [*lean(peer), '--check-mmb', pair, doc])
                         external(pair, doc)
                         stats[engine+' bytes'] += pair.stat().st_size
-                        stats[engine+' private lemmas'] += sum(tag == 14 for _, tag in packets(pair.read_bytes()))
-                        stats[engine+' public'] += sum(tag == 6 for _, tag in packets(pair.read_bytes()))
+                        with pair.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                            counts = Counter(tag for _, tag in packets(data))
+                        stats[engine+' private lemmas'] += counts[14]
+                        stats[engine+' public'] += counts[6]
+                        pair.unlink()
+                        pair.with_suffix('.mm0').unlink()
                     stats[key] += 1
     print('PASS Lean receipt controls', dict(stats))
     print('seconds', {k: round(v / 1e9, 3) for k, v in times.items()})

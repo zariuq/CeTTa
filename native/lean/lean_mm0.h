@@ -13,6 +13,8 @@ typedef struct {
     LeanGraph graph;
     size_t end;
     bool active;
+    const MmbLemma *proof;
+    uint32_t bound;
 } LeanLaw;
 
 typedef struct LeanLemma {
@@ -29,7 +31,7 @@ typedef struct {
 typedef struct {
     MmbWriter book;
     size_t *ends, blocks, capacity;
-    TcTermMemo expanded, inductive;
+    TcTermMemo expanded;
     LeanLaw laws[NAT_OPS];
     LeanLemma *add_zero, *add_succ;
     bool check;
@@ -44,6 +46,7 @@ typedef struct {
     uint64_t ambient_names, reserved;
     MmbTerm *facts;
     MmbTerm *required;
+    struct { LeanTerm context, value, type; } subject;
     MmbProof laws[NAT_OPS];
     size_t nfacts, capacity;
     TcTermMemo encoding, original, names, levels, alpha, subst, instances, conversions, typings, witnesses;
@@ -103,6 +106,7 @@ static inline uint32_t cached(LeanClaim *c, TcTermMemo *map, uint64_t key, uint3
 }
 
 bool lean_receipts_open(LeanReceipts *, LeanKernel *, bool check);
+bool lean_receipt_label(LeanKernel *, LeanTerm, CettaByteBuffer *);
 bool lean_receipts_block(LeanReceipts *, LeanKernel *, size_t start);
 bool lean_receipts_finish(LeanReceipts *, LeanKernel *, const CettaLeanCliOpts *);
 void lean_receipts_close(LeanReceipts *);
@@ -135,6 +139,9 @@ bool receipt_abstract(LeanClaim *, LeanLemma *, LeanTerm lhs, LeanTerm rhs, Lean
                       LeanProof source);
 Proof receipt_specialize(LeanClaim *, Form scope, const LeanLemma *);
 Proof receipt_addition(LeanClaim *, Form scope, bool successor);
+Proof receipt_law(LeanClaim *, unsigned);
+Form receipt_law_goal(LeanClaim *, unsigned);
+Proof receipt_law_proof(LeanClaim *, unsigned);
 Proof receipt_successor(LeanClaim *, Form x);
 Proof receipt_arithmetic(LeanClaim *, unsigned op, Form goal);
 Proof receipt_string(LeanClaim *, Form goal, bool expand);

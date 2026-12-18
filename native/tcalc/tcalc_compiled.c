@@ -898,25 +898,25 @@ static TcCommitStatus stage(void *context, const TcTerms *terms, const TcOccurre
     return TC_COMMIT_DONE;
 }
 
-static bool collect(TcCompiled *s) {
-    size_t count = s->occurrence_count - s->free_occurrences.count + s->flat_length;
-    TcTerm *roots = malloc((count ? count : 1) * sizeof *roots);
-    if (!roots) return false;
-    size_t write = 0;
+static bool retain_occurrences(TcRetainer *r, const void *context) {
+    const TcCompiled *s = context;
     for (size_t i = 0; i < s->occurrence_count; ++i)
-        if (s->records[i].value.term) roots[write++] = s->records[i].value.term;
-    for (uint32_t i = 0; i < s->flat_length; ++i) roots[write++] = s->flat_items[i];
+        if (s->records[i].value.term && !tc_retain_term(r, s->records[i].value.term)) return false;
+    for (uint32_t i = 0; i < s->flat_length; ++i)
+        if (!tc_retain_term(r, s->flat_items[i])) return false;
+    return true;
+}
+
+static bool collect(TcCompiled *s) {
     size_t used = 0, capacity = 128;
     for (size_t i = 0; i < s->bucket_capacity; ++i)
         if (s->buckets[i].occurrences.count) ++used;
     while ((used + 1) * 2 >= capacity) capacity *= 2;
     Bucket *table = calloc(capacity, sizeof *table);
-    if (!table || !tc_terms_collect(s->terms, s->pinned, roots, write)) {
-        free(roots);
+    if (!table || !tc_terms_collect_from(s->terms, s->pinned, retain_occurrences, s)) {
         free(table);
         return false;
     }
-    free(roots);
     for (size_t i = 0; i < s->bucket_capacity; ++i) {
         Bucket *old = s->buckets + i;
         if (old->occurrences.count) *bucket_at(table, capacity, old->key) = *old;

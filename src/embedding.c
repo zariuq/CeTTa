@@ -341,7 +341,8 @@ static void scope_enter(cetta_engine_t *engine, EmbeddingScope *scope) {
     scope->universal = parser_set_universal_name_syntax_enabled(false);
     scope->lists = parser_set_list_syntax_enabled(
         cetta_language_reads_lists(engine->language, engine->profile));
-    scope->namespaces = parser_set_namespace_sugar_enabled(engine->language != CETTA_LANGUAGE_HE);
+    scope->namespaces = parser_set_namespace_sugar_enabled(engine->language != CETTA_LANGUAGE_HE &&
+                                                           engine->language != CETTA_LANGUAGE_RELAY);
     scope->petta_scalars = parser_set_petta_scalar_policy(engine->language == CETTA_LANGUAGE_PETTA);
     ParserDocumentIdsBackend reader = {.context = engine, .parse_text_ids = reader_text,
         .parse_file_ids = reader_file, .parse_bytes_prefix_ids = reader_bytes_prefix,
@@ -479,7 +480,8 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     const CettaLanguageSpec *language = cetta_language_lookup(
         config && config->language ? config->language : "petta");
     /* Other dialects join this interface when their lifecycle is qualified. */
-    if (!language || (language->id != CETTA_LANGUAGE_PETTA && language->id != CETTA_LANGUAGE_HE))
+    if (!language || (language->id != CETTA_LANGUAGE_PETTA && language->id != CETTA_LANGUAGE_HE &&
+                      language->id != CETTA_LANGUAGE_RELAY))
         return CETTA_INVALID_ARGUMENT;
     const CettaProfile *profile = config && config->profile
         ? cetta_profile_from_name_for_language(language->id, config->profile) : NULL;
@@ -1626,6 +1628,7 @@ cetta_status_t cetta_embed_space_match(cetta_space_t *space, const cetta_atom_t 
     arena_init_detached(&scratch);
     Atom *variables = eval_query_pattern_variables(&scratch, pattern->value);
     Atom *body = template_value ? template_value->value
+        : engine->language == CETTA_LANGUAGE_RELAY ? pattern->value
         : engine->language == CETTA_LANGUAGE_PETTA
             ? atom_expr2(&scratch, atom_symbol_id(&scratch, g_builtin_syms.quote), pattern->value)
             : atom_unit(&scratch);

@@ -461,6 +461,9 @@ static void runtime_add_builtin_type_decls(Space *space, Arena *arena,
 
 bool cetta_runtime_load_prelude(Space *space, Arena *arena,
                                 CettaLanguageId language, const CettaProfile *profile) {
+    /* Relay's declarations are authored by its libraries. In particular
+     * HE's operand types do not determine the meaning of Relay programs. */
+    if (language == CETTA_LANGUAGE_RELAY) return true;
     if (language != CETTA_LANGUAGE_PETTA && arena && arena->hashcons)
         hashcons_reserve(arena->hashcons, 4096u);
     if (language == CETTA_LANGUAGE_HE && !he_library_tables_init()) return false;

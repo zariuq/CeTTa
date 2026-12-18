@@ -39,7 +39,12 @@ static Form replace(LeanClaim *c, Form x, Form y, Form body) {
 Form receipt_prepare(LeanClaim *c, Form e, Form x, uint64_t avoid) {
     if (!e || !x || !receipt_tick(c)) return 0;
     uint64_t vars = receipt_names(c, e);
-    if (!(vars & receipt_names(c, x)) || !(vars & avoid) || mmb_is_variable(&c->graph, e)) return e;
+    uint64_t input = receipt_names(c, x);
+    if (!(vars & input) || mmb_is_variable(&c->graph, e)) return e;
+    /* A closed type from the environment can reuse the spelling of x
+     * for an unrelated binder. Even substitution of a constant must
+     * move that inner binder before invoking substPi or substLam. */
+    avoid |= input;
     Form y = operand(c, e, 0), a = operand(c, e, 1), b = operand(c, e, 2);
     if (named(c, e, "app"))
         return FORM(c, "app", receipt_prepare(c, y, x, avoid), receipt_prepare(c, a, x, avoid));

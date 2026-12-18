@@ -185,6 +185,7 @@ static LeanTerm level_operation(const LevelInput *in, TcTerm term, const CettaPr
     switch (op) {
     case LEVEL_U: case LEVEL_INDEX: return in->u;
     case LEVEL_V: return in->v;
+    case LEVEL_ZERO: return k->zero;
     case EMPTY_MAX: return k->nil;
     case CONSTANT_ONE: return LEAN_TUPLE(k, k->nil, k->anonymous, small(k, 1));
     case PROOF_VARIABLE: {
@@ -194,8 +195,11 @@ static LeanTerm level_operation(const LevelInput *in, TcTerm term, const CettaPr
     }
     }
     LeanTerm a = level_operation(in, proof_arg(p, term, 0), env);
+    if (op == CHOOSE_LEVEL && !k->status)
+        return level_operation(in, proof_arg(p, term, a ? 1 : 2), env);
     if (!a || k->status) return 0;
     switch (op) {
+    case LEVEL_SUCC: return succ(k, a);
     case NORMAL: return proposed_normal(k, a);
     case ONE_TERM: return LEAN_TUPLE(k, a);
     case PARAMETER: return LEAN_TUPLE(k, LEAN_TUPLE(k, a), a, small(k, 0));
@@ -229,6 +233,10 @@ static LeanTerm level_operation(const LevelInput *in, TcTerm term, const CettaPr
     LeanTerm b = level_operation(in, proof_arg(p, term, 1), env);
     if (!b || k->status) return 0;
     switch (op) {
+    case LEVEL_MAX: return LEAN_NODE(k, L_MAX, a, b);
+    case LEVEL_IMAX: return LEAN_NODE(k, L_IMAX, a, b);
+    case SAME_LEVEL: return a == b;
+    case NO_HIGHER: return lean_propose_le(k, a, b);
     case JOIN_MAX: {
         LevelMax sum = {0};
         LeanTerm result = include_max(k, &sum, a) && include_max(k, &sum, b)
@@ -276,20 +284,43 @@ bool lean_propose_level_eq(LeanKernel *k, LeanTerm a, LeanTerm b) {
     return lean_propose_le(k, a, b) && lean_propose_le(k, b, a);
 }
 
-static LeanTerm product(LeanKernel *k, LeanTerm a, LeanTerm b,
-                        bool (*le)(LeanKernel *, LeanTerm, LeanTerm)) {
-    if (a == b || b == k->zero || a == k->zero) return b;
-    if (tag(k, a) == L_SUCC && first(k, a) == k->zero) return b;
-    if (le(k, a, b)) return b;
-    if (!lean_level_positive(k, b)) return LEAN_NODE(k, L_IMAX, a, b);
-    if (le(k, b, a)) return a;
+/* Reproduce the local simplifications of Lean's level constructors
+ * during declaration specialization. A stronger algebraic simplifier
+ * could change the syntax of a recomputed recursor. */
+LeanTerm lean_rebuild_max(LeanKernel *k, LeanTag op, LeanTerm a, LeanTerm b) {
+    if (a == b || a == k->zero) return b;
+    if (op == L_IMAX && !lean_level_positive(k, b)) {
+        if (b == k->zero || (tag(k, a) == L_SUCC && first(k, a) == k->zero)) return b;
+        return LEAN_NODE(k, L_IMAX, a, b);
+    }
+    if (b == k->zero) return a;
+    if (tag(k, b) == L_MAX && (first(k, b) == a || second(k, b) == a)) return b;
+    if (tag(k, a) == L_MAX && (first(k, a) == b || second(k, a) == b)) return a;
+    LeanTerm x = a, y = b;
+    while (tag(k, x) == L_SUCC && tag(k, y) == L_SUCC) {
+        x = first(k, x);
+        y = first(k, y);
+    }
+    if (tag(k, x) == L_SUCC) {
+        do x = first(k, x); while (tag(k, x) == L_SUCC);
+        if (x == y) return a;
+    } else if (tag(k, y) == L_SUCC) {
+        do y = first(k, y); while (tag(k, y) == L_SUCC);
+        if (x == y) return b;
+    }
     return LEAN_NODE(k, L_MAX, a, b);
 }
 
 LeanTerm lean_product_level(LeanKernel *k, LeanTerm a, LeanTerm b) {
-    return product(k, a, b, lean_level_le);
+    if (a == b || b == k->zero || a == k->zero) return b;
+    if (tag(k, a) == L_SUCC && first(k, a) == k->zero) return b;
+    if (lean_level_le(k, a, b)) return b;
+    if (!lean_level_positive(k, b)) return LEAN_NODE(k, L_IMAX, a, b);
+    if (lean_level_le(k, b, a)) return a;
+    return LEAN_NODE(k, L_MAX, a, b);
 }
 
 LeanTerm lean_propose_product(LeanKernel *k, LeanTerm a, LeanTerm b) {
-    return product(k, a, b, lean_propose_le);
+    LevelInput inputs = {k, a, b};
+    return level_operation(&inputs, k->program.answers[LP_PRODUCT_LEVEL], NULL);
 }

@@ -567,6 +567,12 @@ bool cetta_library_run_text(CettaLibraryContext *ctx, Space *space,
 /* A canonical file origin scopes relative imports and entry-directory
  * metadata. Completed documents join the existing import inventory; failed
  * attempts leave their already committed prefix and no completed-file entry. */
+/* Internal reader handoff. The forms are borrowed IDs in the target
+ * context's universe, never foreign IDs or a serialized heap. */
+bool cetta_library_run_forms(CettaLibraryContext *ctx, Space *space,
+    Registry *registry, AtomId *forms, int count, Arena *arena, Arena *persistent,
+    CettaDocumentOutcomeObserver observer, void *observer_context,
+    CettaDocumentRunReport *report);
 bool cetta_library_run_text_at(CettaLibraryContext *ctx, Space *space,
     Registry *registry, const char *text, const char *canonical_path,
     Arena *arena, Arena *persistent, CettaDocumentOutcomeObserver observer,

@@ -15,7 +15,8 @@
 typedef enum {
     TM_DATA, TM_CALL, TM_HOLD, TM_COPY_TERM, TM_RUN, TM_LET, TM_CHOICE, TM_FAIL,
     TM_COLLECT, TM_REFLECT, TM_SERIALIZE, TM_COUNT, TM_EMPTY, TM_MATCH,
-    TM_LET_STAR, TM_CASE, TM_EQUAL, TM_TYPE, TM_MAP, TM_FILTER, TM_FOLDL, TM_IF, TM_CHECK, TM_UNIFY, TM_EFFECT, TM_FOLD, TM_DELAY, TM_FORCE, TM_NEW
+    TM_LET_STAR, TM_CASE, TM_EQUAL, TM_TYPE, TM_MAP, TM_FILTER, TM_FOLDL, TM_IF, TM_CHECK, TM_UNIFY, TM_EFFECT, TM_FOLD, TM_DELAY, TM_FORCE, TM_NEW,
+    TM_IN
 } TmOpcode;
 
 typedef enum { TM_ORDER_CANONICAL, TM_ORDER_ANY, TM_ORDER_INVALID } TmOrder;
@@ -54,6 +55,7 @@ typedef struct {
     BindingsFrameSchema *schema;
     TmDemand *parameters;
     uint32_t count;
+    bool dependent;
     uint32_t next;  /* next declaration of the same head, or UINT32_MAX */
 } TmDeclaration;
 
@@ -62,6 +64,10 @@ typedef struct {
     TmCode *body;
     BindingsFrameSchema *schema;
     bool scalar_pattern;
+    uint32_t visits;
+    /* A bijection from lexical slots to operands for a linear variable
+     * head. Constants, repeated variables and hidden slots need matching. */
+    uint32_t *projection;
 } TmEquation;
 
 /* Leaves whose whole value is available to the first-order matcher.
@@ -89,8 +95,16 @@ typedef struct TmStrategy {
 
 typedef struct TmProgram {
     SpaceTheoryToken token;
+    bool relay;
+    /* One adaptive entry per theory. Access is serialized by the
+     * evaluation runtime, like the mutable register image it owns. */
+    struct RelayImage *auto_method;
+    struct RelayDeclaration *math_declarations;
+    _Atomic(struct RelayAdmission *) math_admission;
     Arena arena;
     TmCode *allocated;
+    TmCode **code_by_source;
+    size_t code_count, code_capacity;
     AbtSignature binders;
     /* When present, the complete mixed declaration. Indexed operations
      * use its fixed fields and named scopes retain their own binders. */
@@ -106,8 +120,15 @@ typedef struct TmProgram {
     _Atomic size_t refs;
 } TmProgram;
 
+static inline bool tm_program_matches(const TmProgram *program, bool relay,
+                                      SpaceTheoryToken token) {
+    return program && program->relay == relay && space_theory_token_cacheable(token) &&
+           space_theory_token_eq(program->token, token);
+}
+
 struct CettaTmettaRuntime {
     TmProgram *cached_program;
+    TmProgram *previous_program;
     pthread_mutex_t mutex;
     /* The capture world: identities that stored occurrences keep, in their own
      * namespace, and the knowledge committed about them. */
@@ -154,12 +175,15 @@ void tm_program_release(TmProgram *program);
 struct CettaTmettaRuntime *tm_runtime(CettaLibraryContext *context);
 BindingsFrameSchema *tm_schema(Atom *source);
 void tm_program_dispose(TmProgram *program);
+void tm_relay_image_drop(struct RelayImage *entry);
 TmAnswers *tm_answers_get(CettaLibraryContext *context, Atom *value);
 Atom *tm_answers_publish(CettaLibraryContext *context, Arena *output,
     const AnswerBank *bank, const CettaIndex *order, bool ordered,
     const CettaFrameIdentity *local_frames, size_t local_frame_count);
 int tm_answers_canonical_order(CettaLibraryContext *context, Arena *arena,
     const TmAnswers *answers, CettaIndex *order);
+int tm_answers_closed_values(Arena *arena, const TmAnswers *answers, Bindings *caller,
+                            Atom **values);
 int tm_answer_open(Arena *arena, const AnswerRecord *record, Bindings *caller,
     Atom **value);
 bool tm_is_sequence_operation(SymbolId head, uint32_t arity);

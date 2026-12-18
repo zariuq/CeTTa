@@ -16,6 +16,14 @@
 ; own replacement terms, which rejects direct cycles (`X` bound to `f(X)`) and
 ; indirect ones (`X` to `f(Y)` with `Y` also bound) alike.
 ;
+; Besides binary resolution the checker accepts the four other kinds of step
+; of a superposition prover, each recomputed the same way from the recorded
+; parents, substitutions, positions and orientations: factoring, equality
+; resolution, superposition and equality factoring (the trace language's
+; documentation states what each concludes).  The checker never searches:
+; every choice a step makes is recorded in it, and the step is accepted only
+; when the recomputed clause is the recorded one.
+;
 ; Input clauses are standardized apart by their occurrences: an input's
 ; variables are scoped by its occurrence.  The provenance check in
 ; `provenance_check.metta` validates that, rejecting two inputs that share an
@@ -255,7 +263,10 @@
                                        (tptp-resolution-example:check:literals-drop-at
                                          $right-instance $right-index))
                                   (if (== $recomputed $recorded)
-                                      (FOCheck.StepVerified $recomputed)
+                                      (if (tptp-resolution-example:check:scopes-own
+                                            $recorded $expected-identifier)
+                                          (FOCheck.StepVerified $recomputed)
+                                          (FOCheck.Rejected ForeignDerivedScope))
                                       (FOCheck.Rejected
                                         ResolventDoesNotMatch)))
                                 (FOCheck.Rejected
@@ -266,7 +277,25 @@
            (FOCheck.Rejected LeftSubstitutionMalformed))
        (FOCheck.Rejected StepIdentifierOutOfOrder)))
 
-(= (tptp-resolution-example:check:step
+(= (tptp-resolution-example:check:step $environment $expected-identifier $step)
+   (case $step
+     (((fo-proof:step $identifier $left $right $recorded)
+        (tptp-resolution-example:check:resolution-step $environment $expected-identifier $step))
+      ((fo-proof:factoring $identifier $parent $merged $recorded)
+        (tptp-resolution-example:check:unary-step $environment $expected-identifier $identifier
+          $parent (Factoring $merged) $recorded))
+      ((fo-proof:equality-resolution $identifier $parent $recorded)
+        (tptp-resolution-example:check:unary-step $environment $expected-identifier $identifier
+          $parent (EqualityResolution) $recorded))
+      ((fo-proof:equality-factoring $identifier $parent $orientation $other $other-orientation $recorded)
+        (tptp-resolution-example:check:unary-step $environment $expected-identifier $identifier
+          $parent (EqualityFactoring $orientation $other $other-orientation) $recorded))
+      ((fo-proof:superposition $identifier $from $orientation $into $position $recorded)
+        (tptp-resolution-example:check:superposition-step $environment $expected-identifier
+          $identifier $from $orientation $into $position $recorded))
+      ($other (FOCheck.Rejected UnknownStepKind)))))
+
+(= (tptp-resolution-example:check:resolution-step
       $environment $expected-identifier
       (fo-proof:step $identifier
         (fo-proof:parent $left-id $left-index $left-substitution)
@@ -281,6 +310,243 @@
           $right-literals $right-index $right-substitution
           $recorded))
       ($_ (FOCheck.Rejected ParentClauseNotDerived)))))
+
+;; ------------------------------------------------- the other kinds --
+
+; One parent instantiated by its own substitution: (FOCheck.Instance LITERALS)
+; or the rejection.
+(= (tptp-resolution-example:check:instance $environment
+      (fo-proof:parent $clause $index $substitution))
+   (case (tptp-resolution-example:check:lookup $environment $clause)
+     (((FOCheck.Found $literals)
+        (if (tptp-resolution-example:check:substitution-wellformed $substitution)
+            (let (fo-proof:substitution $bindings) $substitution
+              (FOCheck.Instance
+                (tptp-resolution-example:check:apply-literals $bindings $literals)))
+            (FOCheck.Rejected SubstitutionMalformed)))
+      ($_ (FOCheck.Rejected ParentClauseNotDerived)))))
+
+(= (tptp-resolution-example:check:conclude $expected-identifier $identifier $recomputed $recorded)
+   (if (== $identifier $expected-identifier)
+       (if (== $recomputed $recorded)
+           (if (tptp-resolution-example:check:scopes-own $recorded $identifier)
+               (FOCheck.StepVerified $recomputed)
+               (FOCheck.Rejected ForeignDerivedScope))
+           (FOCheck.Rejected ConclusionDoesNotMatch))
+       (FOCheck.Rejected StepIdentifierOutOfOrder)))
+
+; ----------------------------------------------------- derived scopes --
+; A derived clause's variable is scoped by an input occurrence, as one an
+; input carries, or by the derived scope of the step that concludes it:
+; (fo-proof:derived-scope N) belongs to step N alone.  So a later step that
+; keeps such a variable renames it through its parent's substitution.
+(= (tptp-resolution-example:check:scopes-own $literals (fo-proof:derived-clause $index))
+   (tptp-resolution-example:check:literals-scoped $literals $index))
+(= (tptp-resolution-example:check:literals-scoped (fo-resolution:literals-nil) $index) True)
+(= (tptp-resolution-example:check:literals-scoped (fo-resolution:literals-cons $first $rest) $index)
+   (if (tptp-resolution-example:check:terms-scoped
+         (tptp-resolution-example:check:atom-arguments
+           (tptp-resolution-example:check:literal-atom $first)) $index)
+       (tptp-resolution-example:check:literals-scoped $rest $index)
+       False))
+(= (tptp-resolution-example:check:terms-scoped (fo-resolution:terms-nil) $index) True)
+(= (tptp-resolution-example:check:terms-scoped (fo-resolution:terms-cons $first $rest) $index)
+   (if (tptp-resolution-example:check:term-scoped $first $index)
+       (tptp-resolution-example:check:terms-scoped $rest $index)
+       False))
+(= (tptp-resolution-example:check:term-scoped $term $index)
+   (case $term
+     (((fo-resolution:term-variable (fo-resolution:variable-id (fo-proof:derived-scope $owner) $name))
+        (== $owner $index))
+      ((fo-resolution:term-function $function $arguments)
+        (tptp-resolution-example:check:terms-scoped $arguments $index))
+      ($_ True))))
+
+; The literals without positions I and J (distinct), in order.
+(= (tptp-resolution-example:check:literals-drop-two $literals $i $j)
+   (if (< $i $j)
+       (tptp-resolution-example:check:literals-drop-at
+         (tptp-resolution-example:check:literals-drop-at $literals $j) $i)
+       (tptp-resolution-example:check:literals-drop-at
+         (tptp-resolution-example:check:literals-drop-at $literals $i) $j)))
+
+; A positive equation read in an orientation: (FOCheck.Sides LEFT RIGHT).
+(= (tptp-resolution-example:check:oriented
+      (fo-resolution:literal-positive (fo-resolution:atom-equality $a $b)) $orientation)
+   (case $orientation
+     (((fo-proof:left-to-right) (FOCheck.Sides $a $b))
+      ((fo-proof:right-to-left) (FOCheck.Sides $b $a))
+      ($_ (FOCheck.NotAnEquation)))))
+(= (tptp-resolution-example:check:oriented (fo-resolution:literal-positive (fo-resolution:atom-predicate $p $a)) $orientation)
+   (FOCheck.NotAnEquation))
+(= (tptp-resolution-example:check:oriented (fo-resolution:literal-negative $atom) $orientation)
+   (FOCheck.NotAnEquation))
+
+(= (tptp-resolution-example:check:unary-step $environment $expected-identifier $identifier
+      (fo-proof:parent $clause $index $substitution) $kind $recorded)
+   (case (tptp-resolution-example:check:instance $environment
+           (fo-proof:parent $clause $index $substitution))
+     (((FOCheck.Instance $instance)
+        (case (tptp-resolution-example:check:literal-at $instance $index)
+          (((FOCheck.Literal $literal)
+             (case (tptp-resolution-example:check:unary-conclusion $instance $index $literal $kind)
+               (((FOCheck.Recomputed $recomputed)
+                  (tptp-resolution-example:check:conclude
+                    $expected-identifier $identifier $recomputed $recorded))
+                ((FOCheck.Rejected $reason) (FOCheck.Rejected $reason)))))
+           ($_ (FOCheck.Rejected SelectedPositionOutOfRange)))))
+      ((FOCheck.Rejected $reason) (FOCheck.Rejected $reason)))))
+
+; Factoring: the selected literal and the merged one are the same literal.
+(= (tptp-resolution-example:check:unary-conclusion $instance $index $literal (Factoring $merged))
+   (if (== $merged $index) (FOCheck.Rejected FactoringNeedsTwoLiterals)
+       (case (tptp-resolution-example:check:literal-at $instance $merged)
+         (((FOCheck.Literal $other)
+            (if (== $other $literal)
+                (FOCheck.Recomputed
+                  (fo-resolution:literals-cons $literal
+                    (tptp-resolution-example:check:literals-drop-two $instance $index $merged)))
+                (FOCheck.Rejected FactoredLiteralsDiffer)))
+          ($_ (FOCheck.Rejected SelectedPositionOutOfRange))))))
+; Equality resolution: a negative equation whose sides are the same term.
+(= (tptp-resolution-example:check:unary-conclusion $instance $index $literal (EqualityResolution))
+   (case $literal
+     (((fo-resolution:literal-negative (fo-resolution:atom-equality $left $right))
+        (if (== $left $right)
+            (FOCheck.Recomputed
+              (tptp-resolution-example:check:literals-drop-at $instance $index))
+            (FOCheck.Rejected EquationSidesDiffer)))
+      ($_ (FOCheck.Rejected NotANegativeEquation)))))
+; Equality factoring: s = t and s = u give t != u and s = u.
+(= (tptp-resolution-example:check:unary-conclusion $instance $index $literal
+      (EqualityFactoring $orientation $other $other-orientation))
+   (if (== $other $index) (FOCheck.Rejected FactoringNeedsTwoLiterals)
+       (case (tptp-resolution-example:check:literal-at $instance $other)
+         (((FOCheck.Literal $second)
+            (case ((tptp-resolution-example:check:oriented $literal $orientation)
+                   (tptp-resolution-example:check:oriented $second $other-orientation))
+              ((((FOCheck.Sides $s $t) (FOCheck.Sides $s2 $u))
+                 (if (== $s $s2)
+                     (FOCheck.Recomputed
+                       (fo-resolution:literals-cons
+                         (fo-resolution:literal-negative (fo-resolution:atom-equality $t $u))
+                         (fo-resolution:literals-cons
+                           (fo-resolution:literal-positive (fo-resolution:atom-equality $s $u))
+                           (tptp-resolution-example:check:literals-drop-two $instance $index $other))))
+                     (FOCheck.Rejected EquationLeftSidesDiffer)))
+               ($_ (FOCheck.Rejected NotAPositiveEquation)))))
+          ($_ (FOCheck.Rejected SelectedPositionOutOfRange))))))
+
+; ------------------------------------------------------------ positions --
+; A position is a list of zero-based argument indices from a literal's atom:
+; the first selects an argument of a predicate or a side of an equation,
+; each next one an argument of the function application reached.
+(= (tptp-resolution-example:check:nth-term (fo-resolution:terms-nil) $index) (FOCheck.NoTerm))
+(= (tptp-resolution-example:check:nth-term (fo-resolution:terms-cons $first $rest) $index)
+   (if (== $index 0) (FOCheck.Term $first)
+       (tptp-resolution-example:check:nth-term $rest (- $index 1))))
+
+(= (tptp-resolution-example:check:atom-arguments (fo-resolution:atom-predicate $predicate $arguments))
+   $arguments)
+(= (tptp-resolution-example:check:atom-arguments (fo-resolution:atom-equality $left $right))
+   (fo-resolution:terms-cons $left (fo-resolution:terms-cons $right (fo-resolution:terms-nil))))
+(= (tptp-resolution-example:check:atom-with-arguments
+      (fo-resolution:atom-predicate $predicate $old) $arguments)
+   (fo-resolution:atom-predicate $predicate $arguments))
+(= (tptp-resolution-example:check:atom-with-arguments
+      (fo-resolution:atom-equality $old-left $old-right)
+      (fo-resolution:terms-cons $left (fo-resolution:terms-cons $right (fo-resolution:terms-nil))))
+   (fo-resolution:atom-equality $left $right))
+
+(= (tptp-resolution-example:check:literal-atom (fo-resolution:literal-positive $atom)) $atom)
+(= (tptp-resolution-example:check:literal-atom (fo-resolution:literal-negative $atom)) $atom)
+(= (tptp-resolution-example:check:literal-with-atom (fo-resolution:literal-positive $old) $atom)
+   (fo-resolution:literal-positive $atom))
+(= (tptp-resolution-example:check:literal-with-atom (fo-resolution:literal-negative $old) $atom)
+   (fo-resolution:literal-negative $atom))
+
+; The subterm at a position below a term.
+(= (tptp-resolution-example:check:term-at $term (fo-proof:position-nil)) (FOCheck.Term $term))
+(= (tptp-resolution-example:check:term-at $term (fo-proof:position-cons $index $rest))
+   (case $term
+     (((fo-resolution:term-function $function $arguments)
+        (case (tptp-resolution-example:check:nth-term $arguments $index)
+          (((FOCheck.Term $argument) (tptp-resolution-example:check:term-at $argument $rest))
+           ($_ (FOCheck.NoTerm)))))
+      ($_ (FOCheck.NoTerm)))))
+
+; TERMS with the INDEXth one's subterm at REST replaced by NEW.
+(= (tptp-resolution-example:check:replace-in-terms (fo-resolution:terms-nil) $index $rest $new)
+   (FOCheck.NoTerm))
+(= (tptp-resolution-example:check:replace-in-terms
+      (fo-resolution:terms-cons $first $more) $index $rest $new)
+   (if (== $index 0)
+       (case (tptp-resolution-example:check:replace-at $first $rest $new)
+         (((FOCheck.Term $replaced) (FOCheck.Terms (fo-resolution:terms-cons $replaced $more)))
+          ($_ (FOCheck.NoTerm))))
+       (case (tptp-resolution-example:check:replace-in-terms $more (- $index 1) $rest $new)
+         (((FOCheck.Terms $replaced) (FOCheck.Terms (fo-resolution:terms-cons $first $replaced)))
+          ($_ (FOCheck.NoTerm))))))
+(= (tptp-resolution-example:check:replace-at $term (fo-proof:position-nil) $new) (FOCheck.Term $new))
+(= (tptp-resolution-example:check:replace-at $term (fo-proof:position-cons $index $rest) $new)
+   (case $term
+     (((fo-resolution:term-function $function $arguments)
+        (case (tptp-resolution-example:check:replace-in-terms $arguments $index $rest $new)
+          (((FOCheck.Terms $replaced) (FOCheck.Term (fo-resolution:term-function $function $replaced)))
+           ($_ (FOCheck.NoTerm)))))
+      ($_ (FOCheck.NoTerm)))))
+
+; The same at a literal: a position names at least an argument of its atom.
+(= (tptp-resolution-example:check:literal-term-at $literal (fo-proof:position-nil)) (FOCheck.NoTerm))
+(= (tptp-resolution-example:check:literal-term-at $literal (fo-proof:position-cons $index $rest))
+   (case (tptp-resolution-example:check:nth-term
+           (tptp-resolution-example:check:atom-arguments
+             (tptp-resolution-example:check:literal-atom $literal)) $index)
+     (((FOCheck.Term $argument) (tptp-resolution-example:check:term-at $argument $rest))
+      ($_ (FOCheck.NoTerm)))))
+(= (tptp-resolution-example:check:literal-replace-at $literal (fo-proof:position-nil) $new) (FOCheck.NoTerm))
+(= (tptp-resolution-example:check:literal-replace-at $literal (fo-proof:position-cons $index $rest) $new)
+   (let $atom (tptp-resolution-example:check:literal-atom $literal)
+     (case (tptp-resolution-example:check:replace-in-terms
+             (tptp-resolution-example:check:atom-arguments $atom) $index $rest $new)
+       (((FOCheck.Terms $arguments)
+          (FOCheck.Literal
+            (tptp-resolution-example:check:literal-with-atom $literal
+              (tptp-resolution-example:check:atom-with-arguments $atom $arguments))))
+        ($_ (FOCheck.NoTerm))))))
+
+; Superposition: l = r of FROM rewrites l at the position of INTO's literal.
+(= (tptp-resolution-example:check:superposition-step $environment $expected-identifier
+      $identifier $from $orientation $into $position $recorded)
+   (let (fo-proof:parent $from-clause $from-index $from-substitution) $from
+     (let (fo-proof:parent $into-clause $into-index $into-substitution) $into
+       (case ((tptp-resolution-example:check:instance $environment $from)
+              (tptp-resolution-example:check:instance $environment $into))
+         ((((FOCheck.Instance $from-instance) (FOCheck.Instance $into-instance))
+            (case ((tptp-resolution-example:check:literal-at $from-instance $from-index)
+                   (tptp-resolution-example:check:literal-at $into-instance $into-index))
+              ((((FOCheck.Literal $equation) (FOCheck.Literal $target))
+                 (case (tptp-resolution-example:check:oriented $equation $orientation)
+                   (((FOCheck.Sides $left $right)
+                      (case (tptp-resolution-example:check:literal-term-at $target $position)
+                        (((FOCheck.Term $subterm)
+                           (if (== $subterm $left)
+                               (case (tptp-resolution-example:check:literal-replace-at $target $position $right)
+                                 (((FOCheck.Literal $rewritten)
+                                    (tptp-resolution-example:check:conclude
+                                      $expected-identifier $identifier
+                                      (fo-resolution:literals-cons $rewritten
+                                        (tptp-resolution-example:check:literals-append
+                                          (tptp-resolution-example:check:literals-drop-at $from-instance $from-index)
+                                          (tptp-resolution-example:check:literals-drop-at $into-instance $into-index)))
+                                      $recorded))
+                                  ($_ (FOCheck.Rejected PositionOutOfRange))))
+                               (FOCheck.Rejected RewrittenSubtermDiffers)))
+                         ($_ (FOCheck.Rejected PositionOutOfRange)))))
+                    ($_ (FOCheck.Rejected NotAPositiveEquation)))))
+               ($_ (FOCheck.Rejected SelectedPositionOutOfRange)))))
+          (((FOCheck.Rejected $reason) $_) (FOCheck.Rejected $reason))
+          (($_ (FOCheck.Rejected $reason)) (FOCheck.Rejected $reason)))))))
 
 (= (tptp-resolution-example:check:steps $environment (fo-proof:steps-nil) $index)
    (FOCheck.StepsVerified $environment))

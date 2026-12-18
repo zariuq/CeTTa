@@ -5,6 +5,11 @@
 
 #include "space.h"
 
+/* The one visible (: symbol type) occurrence, borrowed inside the calling
+ * read window. Refuse competing subject shapes and incomplete views.
+ * Reading this syntax never instantiates its variables. */
+const Atom *space_single_symbol_declaration(Space *space, SymbolId head);
+
 /* Every type annotation of `s` has a symbol subject, no subject is declared
  * twice and no equation can extend get-type.  The intrinsic type relation of
  * `s` then has at most one answer in every mode, and exactly one for a fresh

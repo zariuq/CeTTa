@@ -1,6 +1,13 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tmetta_internal.h"
+#include "relay.h"
+#include "relay_type.h"
+#include "atom_blob.h"
+#ifndef CETTA_NO_STDLIB
+#include "relay_basis_blob.h"
+#endif
 #include <stdlib.h>
+#include <string.h>
 
 bool tm_named(const Atom *atom, const char *name) {
     return atom && atom->kind == ATOM_SYMBOL &&
@@ -110,12 +117,116 @@ done:
 
 BindingsFrameSchema *tm_schema(Atom *source) { return source_schema(source, NULL, NULL); }
 
+/* An equation's frame contains its pattern slots and free logical
+ * variables. A spelling local to a let, iteration or case arm is not a
+ * second logical variable of the equation. Walk the compiled lexical
+ * structure, including let*'s expansion, not a flattened bag of names. */
+static bool relay_binds(const TmCode *code, VarId name) {
+    uint32_t count = bindings_frame_schema_len(code->schema);
+    for (uint32_t i = 0; i < count; ++i)
+        if (var_id_eq(code->bound_names[i], name)) return true;
+    return false;
+}
+
+static bool relay_free_in(const TmCode *code, VarId name) {
+    Atom *source = code->source;
+    if (!atom_has_vars(source)) return false;
+    if (source->kind == ATOM_VAR) return var_id_eq(source->var_id, name);
+    if (!code->head) return false;
+    if (code->op == TM_LET_STAR)
+        return relay_free_in(code->clause_count ? code->clauses[0] : code->children[1], name);
+    if (code->op == TM_CASE) {
+        if (relay_free_in(code->children[0], name)) return true;
+        for (uint32_t i = 0; i < code->clause_count; ++i) {
+            TmCode *arm = code->clauses[i];
+            if (!relay_binds(arm, name) && relay_free_in(arm->children[2], name))
+                return true;
+        }
+        return false;
+    }
+    /* A contextual operand can be read as a single binding problem. */
+    if (code->contextual) return true;
+    if (relay_free_in(code->head, name)) return true;
+    for (uint32_t i = 1; i <= code->arity; ++i) {
+        if (i == code->binding || (code->op == TM_FOLDL && i == 4)) continue;
+        if (i == code->arity && code->binding && relay_binds(code, name)) continue;
+        if (relay_free_in(code->children[i - 1], name)) return true;
+    }
+    return false;
+}
+
+static BindingsFrameSchema *equation_schema(Atom *source, TmCode *body, bool relay) {
+    BindingsFrameSchema *whole = tm_schema(source);
+    if (!whole || !relay || !body->lexical) return whole;
+    BindingsFrameSchema *pattern = tm_schema(source->expr.elems[1]);
+    if (!pattern) { bindings_frame_schema_release(whole); return NULL; }
+    const VarId *ids = bindings_frame_schema_source_ids(whole);
+    uint32_t count = bindings_frame_schema_len(whole);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t slot;
+        if (!bindings_frame_schema_find_slot(pattern, ids[i], &slot) &&
+            relay_free_in(body, ids[i])) {
+            bindings_frame_schema_release(pattern);
+            return whole;
+        }
+    }
+    bindings_frame_schema_release(whole);
+    return pattern;
+}
+
+/* The allocation list owns code. This index borrows entries, including
+ * in-progress nodes so that a back edge still rejects a cyclic input.
+ * The key is object identity, not equality of terms or variable names. */
+static TmCode **source_slot(TmCode **slots, size_t capacity, const Atom *source) {
+    uintptr_t h = (uintptr_t)source >> 3;
+    h ^= h >> 17;
+    h *= (uintptr_t)0xed5ad4bbu;
+    h ^= h >> 11;
+    size_t i = h & (capacity - 1);
+    while (slots[i] && slots[i]->source != source)
+        i = (i + 1) & (capacity - 1);
+    return slots + i;
+}
+
+static void release_code_index(TmProgram *program) {
+    free(program->code_by_source);
+    program->code_by_source = NULL;
+    program->code_capacity = 0;
+}
+
+static bool index_code(TmProgram *program) {
+    size_t capacity = program->code_capacity ? program->code_capacity : 64;
+    while (program->code_count >= capacity - capacity / 4) {
+        if (capacity > SIZE_MAX / 2) return false;
+        capacity *= 2;
+    }
+    if (capacity > SIZE_MAX / sizeof(TmCode *)) return false;
+    TmCode **slots = calloc(capacity, sizeof *slots);
+    if (!slots) return false;
+    for (TmCode *p = program->allocated; p; p = p->allocated_next)
+        *source_slot(slots, capacity, p->source) = p;
+    release_code_index(program);
+    program->code_by_source = slots;
+    program->code_capacity = capacity;
+    return true;
+}
+
 static TmCode *compile(TmProgram *program, Atom *source) {
     if (!source) return NULL;
-    for (TmCode *old = program->allocated; old; old = old->allocated_next)
-        if (old->source == source) return old->compiled ? old : NULL;
+    TmCode **slot = NULL;
+    if (program->code_count < 32) {
+        for (TmCode *old = program->allocated; old; old = old->allocated_next)
+            if (old->source == source) return old->compiled ? old : NULL;
+    } else {
+        size_t cap = program->code_capacity;
+        if (program->code_count >= cap - cap / 4 && !index_code(program)) return NULL;
+        slot = source_slot(program->code_by_source, program->code_capacity, source);
+        if (*slot) return (*slot)->compiled ? *slot : NULL;
+    }
     TmCode *code = calloc(1, sizeof *code);
     if (!code) return NULL;
+    if (slot) *slot = code;
+    ++program->code_count;
     code->allocated_next = program->allocated;
     program->allocated = code;
     code->source = source;
@@ -164,7 +275,9 @@ static TmCode *compile(TmProgram *program, Atom *source) {
     if (n == 3 && tm_named(items[0], "fold-space")) code->op = TM_FOLD;
     if (n == 1 && tm_named(items[0], "delay")) code->op = TM_DELAY;
     if (n == 1 && tm_named(items[0], "force")) code->op = TM_FORCE;
-    if (n == 2 && tm_named(items[0], "amb")) code->op = TM_CHOICE;
+    if ((program->relay || n == 2) && tm_named(items[0], "amb"))
+        code->op = n ? TM_CHOICE : TM_FAIL;
+    if (program->relay && n == 2 && tm_named(items[0], "in")) code->op = TM_IN;
     if (!n && (tm_named(items[0], "empty") || tm_named(items[0], "fail"))) code->op = TM_FAIL;
     if (n == 3 && tm_named(items[0], "if")) code->op = TM_IF;
     if (n == 2 && tm_named(items[0], "check")) code->op = TM_CHECK;
@@ -236,9 +349,12 @@ static TmCode *compile(TmProgram *program, Atom *source) {
 }
 
 static void discard_code(TmProgram *program, TmCode *checkpoint) {
+    /* A retry rebuilds from the surviving prefix only. */
+    release_code_index(program);
     while (program->allocated != checkpoint) {
         TmCode *code = program->allocated;
         program->allocated = code->allocated_next;
+        --program->code_count;
         bindings_frame_schema_release(code->schema);
         free(code->bound_names);
         free(code->children);
@@ -254,6 +370,9 @@ TmCode *tm_compile(TmProgram *program, Atom *source) {
 }
 
 void tm_program_dispose(TmProgram *program) {
+    tm_relay_image_drop(program->auto_method);
+    if (program->math_declarations)
+        relay_admission_free(atomic_load_explicit(&program->math_admission, memory_order_acquire));
     discard_code(program, NULL);
     for (size_t i = 0; i < program->len; ++i)
         bindings_frame_schema_release(program->equations[i].schema);
@@ -285,6 +404,7 @@ void tm_program_release(TmProgram *program) {
 void cetta_tmetta_runtime_free(struct CettaTmettaRuntime *runtime) {
     if (!runtime) return;
     tm_program_release(runtime->cached_program);
+    tm_program_release(runtime->previous_program);
     bindings_free(&runtime->captures);
     for (uint32_t k = 0; k < runtime->slot_schema_cap; ++k)
         bindings_frame_schema_release(runtime->slot_schemas[k]);
@@ -322,8 +442,14 @@ struct CettaTmettaRuntime *tm_runtime(CettaLibraryContext *context) {
 }
 
 static bool admit_declaration(TmProgram *program, Atom *head, Atom *type) {
-    if (head->kind != ATOM_SYMBOL || type->kind != ATOM_EXPR || type->expr.len < 2 ||
-        !tm_named(type->expr.elems[0], "->")) return true;
+    if (head->kind != ATOM_SYMBOL || type->kind != ATOM_EXPR || type->expr.len < 2)
+        return true;
+    bool dependent = program->relay && tm_named(type->expr.elems[0], "Pi");
+    if (!dependent && !tm_named(type->expr.elems[0], "->")) return true;
+    if (dependent) {
+        type = relay_scope(&program->binders, &program->arena, type, &program->error);
+        if (!type) return program->error != NULL;
+    }
     uint32_t last = UINT32_MAX;
     uint32_t first;
     if (cetta_u64_index_find(&program->declaration_index, head->sym_id, &first)) {
@@ -337,6 +463,15 @@ static bool admit_declaration(TmProgram *program, Atom *head, Atom *type) {
     }
     uint32_t index = program->declaration_count;
     uint64_t count = type->expr.len - 2;
+    if (dependent) {
+        count = 0;
+        for (Atom *p = type; p->kind == ATOM_EXPR && p->expr.len == 3 &&
+                tm_named(p->expr.elems[0], "Pi"); p = p->expr.elems[2]) ++count;
+        if (!count) {
+            program->error = atom_error(&program->arena, type, atom_symbol(&program->arena, "ExpectedPi"));
+            return program->error != NULL;
+        }
+    }
     if (index == UINT32_MAX || count >= UINT32_MAX || count > SIZE_MAX / sizeof(TmDemand) ||
         (size_t)index >= SIZE_MAX / sizeof(TmDeclaration))
         return false;
@@ -346,12 +481,13 @@ static bool admit_declaration(TmProgram *program, Atom *head, Atom *type) {
     program->declarations = declarations;
     program->declaration_count++;
     TmDeclaration *decl = &declarations[index];
-    *decl = (TmDeclaration){.type = type, .count = (uint32_t)count, .next = UINT32_MAX};
+    *decl = (TmDeclaration){.type = type, .count = (uint32_t)count,
+                            .dependent = dependent, .next = UINT32_MAX};
     if (atom_has_vars(type)) {
         decl->schema = tm_schema(type);
         if (!decl->schema) return false;
     }
-    if (count) {
+    if (count && !program->relay) {
         decl->parameters = arena_alloc(&program->arena, count * sizeof *decl->parameters);
         if (!decl->parameters) return false;
         for (uint32_t i = 0; i < decl->count; ++i)
@@ -448,13 +584,52 @@ static bool resolve_strategy(TmProgram *program, TmStrategy *strategy, TmFields 
     return true;
 }
 
+/* The boot image contains declarations, not trusted typing judgments.
+ * The ordinary admission pass checks them before any local extension. */
+static RelayDeclaration **relay_basis(TmProgram *program) {
+#ifdef CETTA_NO_STDLIB
+    (void)program;
+    return NULL;
+#else
+    Arena *a = &program->arena;
+    AtomBlobStatus status = ATOM_BLOB_OK;
+    Atom *forms = atom_blob_decode_single_ground(a, RELAY_BASIS_BLOB,
+        RELAY_BASIS_BLOB_LEN, &status);
+    if (status != ATOM_BLOB_OK || !forms || forms->kind != ATOM_EXPR || forms->expr.len < 2 ||
+        !tm_named(forms->expr.elems[0], "Declarations")) return NULL;
+    RelayDeclaration **end = &program->math_declarations;
+    for (CettaExprIndex i = 1; i < forms->expr.len; ++i) {
+        Atom *d = forms->expr.elems[i];
+        if (d->kind != ATOM_EXPR || d->expr.len != 3 || !tm_named(d->expr.elems[0], ":"))
+            return NULL;
+        *end = arena_alloc(a, sizeof **end);
+        if (!*end) return NULL;
+        **end = (RelayDeclaration){.name = d->expr.elems[1], .spec = d->expr.elems[2]};
+        end = &(*end)->next;
+    }
+    return end;
+#endif
+}
+
 TmProgram *tm_program(CettaLibraryContext *context, Space *space) {
     struct CettaTmettaRuntime *runtime = context->tmetta_runtime;
     TmProgram *cached = runtime->cached_program;
     SpaceTheoryToken token = space_theory_token(space);
-    if (cached && space_theory_token_eq(cached->token, token)) return cached;
+    bool relay = context->session.language_id == CETTA_LANGUAGE_RELAY;
+    if (tm_program_matches(cached, relay, token)) return cached;
+    /* A Relay call may enter a working Space and then return to the
+     * caller. Keep the two most recent distinct theories across calls.
+     * A hit moves ownership; no new reference and no saved call result. */
+    TmProgram *previous = runtime->previous_program;
+    if (relay && tm_program_matches(previous, relay, token)) {
+        runtime->previous_program = cached;
+        runtime->cached_program = previous;
+        return previous;
+    }
     TmProgram *program = calloc(1, sizeof *program);
     if (!program) return NULL;
+    program->relay = relay;
+    atomic_init(&program->math_admission, NULL);
     atomic_init(&program->refs, 1);
     if (!arena_try_init_detached(&program->arena)) { free(program); return NULL; }
     abt_signature_init(&program->binders);
@@ -464,6 +639,8 @@ TmProgram *tm_program(CettaLibraryContext *context, Space *space) {
             symbol_intern_cstr(g_symbols, "lam"), 1, body_depth)) goto fail;
     program->token = token;
     TmFields *fields = NULL;
+    RelayDeclaration **family = relay ? relay_basis(program) : &program->math_declarations;
+    if (!family) goto fail;
     CettaCount occurrence_count = space_view_length64(space);
     for (CettaIndex i = 0; i < occurrence_count; ++i) {
         Atom *atom = space_view_get_at64(space, i);
@@ -472,6 +649,15 @@ TmProgram *tm_program(CettaLibraryContext *context, Space *space) {
         if (!owned) goto fail;
         Atom *type = owned->expr.elems[2];
         Atom *subject = owned->expr.elems[1];
+        if (relay && type->kind == ATOM_EXPR && type->expr.len &&
+            (tm_named(type->expr.elems[0], "Inductive") ||
+             tm_named(type->expr.elems[0], "Definition") ||
+             tm_named(type->expr.elems[0], "Opaque"))) {
+            *family = arena_alloc(&program->arena, sizeof **family);
+            if (!*family) goto fail;
+            **family = (RelayDeclaration){.name = subject, .spec = type};
+            family = &(*family)->next;
+        }
         if (!admit_declaration(program, subject, type)) goto fail;
         if (subject->kind == ATOM_EXPR && subject->expr.len == 2 &&
             tm_named(subject->expr.elems[0], "Strategy") &&
@@ -506,6 +692,11 @@ TmProgram *tm_program(CettaLibraryContext *context, Space *space) {
                 goto fail;
         }
     }
+    for (RelayDeclaration *it = program->math_declarations; it; it = it->next) {
+        Atom *scoped = relay_scope(&program->binders, &program->arena, it->spec, &program->error);
+        if (!scoped && !program->error) goto fail;
+        if (scoped) it->spec = scoped;
+    }
     if (program->strategies) {
         if (!remember_fields(&program->arena, abt_default_signature_set(&program->arena), &fields))
             goto fail;
@@ -530,15 +721,39 @@ TmProgram *tm_program(CettaLibraryContext *context, Space *space) {
             program->cap = cap;
         }
         Atom *source = atom_deep_copy(&program->arena, occurrence.equation);
+        if (relay) {
+            source = relay_scope(&program->binders, &program->arena, source, &program->error);
+            if (!source && program->error) break;
+        }
         if (!source) goto fail;
         TmCode *body = tm_compile(program, source->expr.elems[2]);
         if (!body) goto fail;
-        BindingsFrameSchema *schema = tm_schema(source);
+        BindingsFrameSchema *schema = equation_schema(source, body, relay);
         if (!schema) goto fail;
         Atom *left = source->expr.elems[1];
-        program->equations[program->len++] = (TmEquation){left, body, schema, scalar_pattern(left)};
+        TmEquation *rule = &program->equations[program->len++];
+        *rule = (TmEquation){.left = left, .body = body, .schema = schema,
+                             .scalar_pattern = scalar_pattern(left)};
+        if (program->relay && rule->scalar_pattern && left->expr.len > 1 &&
+            left->expr.len - 1 == bindings_frame_schema_len(schema)) {
+            size_t bytes = (left->expr.len - 1) * sizeof(uint32_t);
+            uint32_t *slots = arena_alloc(&program->arena, bytes);
+            if (!slots) goto fail;
+            memset(slots, 0, bytes);
+            for (CettaExprIndex i = 1; i < left->expr.len; ++i) {
+                Atom *field = left->expr.elems[i];
+                uint32_t slot;
+                if (field->kind != ATOM_VAR ||
+                    !bindings_frame_schema_find_slot(schema, field->var_id, &slot) || slots[slot]) {
+                    slots = NULL;
+                    break;
+                }
+                slots[slot] = (uint32_t)i;
+            }
+            rule->projection = slots;
+        }
     }
-    if (next != SPACE_EQUATION_CURSOR_END) goto fail;
+    if (next != SPACE_EQUATION_CURSOR_END && !program->error) goto fail;
     if (program->len) {
         if (program->len > SIZE_MAX / sizeof *program->by_head) goto fail;
         program->by_head = malloc(program->len * sizeof *program->by_head);
@@ -546,6 +761,13 @@ TmProgram *tm_program(CettaLibraryContext *context, Space *space) {
         for (size_t i = 0; i < program->len; ++i)
             program->by_head[i] = (TmEquationKey){tm_equation_head(program->equations[i].left), i};
         qsort(program->by_head, program->len, sizeof *program->by_head, compare_equation_keys);
+    }
+    /* Sealed equation tables do not compile more query syntax. */
+    release_code_index(program);
+    if (relay && cached && cached->relay && cached->token.space != space &&
+        space_theory_token_cacheable(cached->token)) {
+        runtime->previous_program = cached;
+        cached = previous;
     }
     runtime->cached_program = program;
     tm_program_release(cached);

@@ -1,4 +1,5 @@
 #include "space.h"
+#include "space_type_evidence.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -57,6 +58,59 @@ static Answers run(Space *space, Arena *arena, Atom *argument, unsigned forms) {
     return answers;
 }
 
+/* A type lookup sees every local occurrence and each imported module's
+ * own suffix. The result is borrowed from the current view. */
+static void check_visible_declaration(Arena *arena, TermUniverse *universe) {
+    Space root, left, right, overlay;
+    space_init_with_universe(&root, universe);
+    space_init_with_universe(&left, universe);
+    space_init_with_universe(&right, universe);
+    Atom *colon = atom_symbol(arena, ":");
+    Atom *key = atom_symbol(arena, "admission-predicate");
+    SymbolId id = key->sym_id;
+    Atom *number = atom_symbol(arena, "Number");
+    Atom *boolean = atom_symbol(arena, "Bool");
+    Atom *arrow = atom_expr3(arena, atom_symbol(arena, "->"), number, boolean);
+    Atom *decl = atom_expr3(arena, colon, key, arrow);
+    Atom *hidden = atom_expr3(arena, colon, key, number);
+    space_add(&left, hidden);
+    assert(space_mark_imported_prefix(&left));
+    assert(space_add_dependency(&root, &left));
+    assert(space_add_dependency(&root, &right));
+    assert(!space_single_symbol_declaration(&root, id));
+    space_add(&left, decl);
+    const Atom *visible = space_single_symbol_declaration(&root, id);
+    assert(visible && atom_eq((Atom *)visible, arrow));
+
+    SpaceTheoryToken captured = space_theory_token(&root);
+    space_add(&right, decl);
+    assert(!space_theory_token_is_current(captured));
+    assert(!space_single_symbol_declaration(&root, id));
+    assert(space_remove(&right, decl));
+    assert(space_single_symbol_declaration(&root, id));
+    space_add(&root, hidden);
+    assert(!space_single_symbol_declaration(&root, id));
+    assert(space_remove(&root, hidden));
+
+    Atom *applied = atom_expr3(arena, colon, atom_expr2(arena, key, atom_int(arena, 7)), number);
+    space_add(&right, applied);
+    assert(!space_single_symbol_declaration(&root, id));
+    assert(space_remove(&right, applied));
+    Atom *wild = atom_expr3(arena, colon, atom_var(arena, "subject"), number);
+    space_add(&right, wild);
+    assert(!space_single_symbol_declaration(&root, id));
+    assert(space_remove(&right, wild));
+    assert(space_single_symbol_declaration(&root, id));
+    space_init_overlay(&overlay, &root);
+    assert(!space_single_symbol_declaration(&overlay, id));
+    space_free(&overlay);
+    assert(space_remove(&left, decl));
+    assert(!space_single_symbol_declaration(&root, id));
+    space_free(&root);
+    space_free(&right);
+    space_free(&left);
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -67,6 +121,7 @@ int main(void) {
     TermUniverse universe;
     term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &arena);
+    check_visible_declaration(&arena, &universe);
     Space space, dependency;
     space_init_with_universe(&space, &universe);
     space_init_with_universe(&dependency, &universe);

@@ -16,8 +16,8 @@ def query(bindings, result):
     return f"!(import! &self tcalc)\n!(let* ({pairs}) {result})\n"
 
 
-def observed(binary, env, lang, program, imports=1):
-    cmd = [binary, "--quiet", "--lang", lang]
+def observed(binary, env, lang, program, imports=1, inputs=()):
+    cmd = [binary, "--quiet", "--lang", lang, *inputs]
     if isinstance(program, Path):
         cmd.append(program)
     else:
@@ -38,8 +38,8 @@ def observed(binary, env, lang, program, imports=1):
     return answer.replace("True", "true").replace("False", "false")
 
 
-def check(binary, env, lang, program, expected, imports=1):
-    answer = observed(binary, env, lang, program, imports)
+def check(binary, env, lang, program, expected, imports=1, inputs=()):
+    answer = observed(binary, env, lang, program, imports, inputs)
     if answer != expected:
         raise AssertionError(f"{lang}: expected {expected!r}, got {answer!r}")
 

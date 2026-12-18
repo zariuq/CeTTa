@@ -1,0 +1,13 @@
+; Opaque bodies are checked at admission but not unfolded by conversion.
+(: proof (Opaque (Pi x Nat (Id Nat x x)) (fn x (Refl x))))
+(: proof2 (Opaque (Pi x Nat (Id Nat x x)) (fn x (Refl x))))
+(: copy (Definition (Id Nat zero zero) (Ref proof zero)))
+!(type:infer (Ref proof zero))
+!(type:normal (Ref copy))
+!(type:equal (Id Nat zero zero) (Ref proof zero) (Ref proof2 zero))
+!(type:equal (Id Nat zero zero) (Ref proof zero) (Refl zero))
+!(type:check (Ref proof) (Pi n Nat (Id Nat n n)))
+!(type:infer (quote (Ref proof zero)))
+!(type:normal (Unquote (quote (Ref proof zero))))
+!(type:elaborate (Ref proof))
+!(type:elaborate (Ref copy))
