@@ -51226,6 +51226,12 @@ test-space-service-replay:
 endif
 SUITE_ASYMPTOTIC_GATES += test-space-service-replay
 
+# What large answers took goes back to the system when the service is idle.
+.PHONY: test-space-service-memory
+test-space-service-memory: $(SPACE_SERVICE_BIN) tests/support/check_space_service_memory.py
+	@python3 tests/support/check_space_service_memory.py $(SPACE_SERVICE_BIN)
+SUITE_CORRECTNESS_GATES += test-space-service-memory
+
 .PHONY: test-native-kb-service
 test-native-kb-service: value-worker
 	python3 tests/support/check_native_kb_service.py $(VALUE_WORKER_BIN)

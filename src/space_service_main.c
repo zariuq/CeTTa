@@ -29,6 +29,9 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 /* Storage runs on one owner. Transport is nonblocking and bounded. There is
  * no evaluator entry point in this protocol: terms are stored and matched. */
@@ -1216,6 +1219,28 @@ static void expire(Service *s) {
     for (size_t i=0;i<RECEIPTS;++i)
         if (s->cancelled[i].until && s->cancelled[i].until<=now)
             s->cancelled[i]=(CancelledCreation){0};
+}
+/* What large answers needed and nobody uses any more goes back to the system
+ * once nothing has been asked for a second. The allocator keeps it otherwise,
+ * and a service that runs for weeks would hold what its largest hour took. The
+ * walk over the heap is made only after the process has grown. */
+enum { GIVE_BACK_AFTER_MS = 1000, GIVE_BACK_BYTES = 32 * 1024 * 1024 };
+#if defined(__GLIBC__)
+static size_t resident_bytes(void) {
+    FILE *f=fopen("/proc/self/statm","r"); if (!f) return 0;
+    unsigned long total=0, resident=0;
+    int got=fscanf(f,"%lu %lu",&total,&resident); fclose(f);
+    return got==2 ? (size_t)resident*(size_t)sysconf(_SC_PAGESIZE) : 0;
+}
+#endif
+static void give_back(size_t *settled) {
+#if defined(__GLIBC__)
+    size_t now=resident_bytes();
+    if (now>=*settled+GIVE_BACK_BYTES) { (void)malloc_trim(0); now=resident_bytes(); }
+    *settled=now;
+#else
+    (void)settled;
+#endif
 }
 static Snapshot *find_snapshot(Service *s, uint64_t id) {
     for (size_t i = 0; i < SNAPSHOTS; ++i) if (s->snapshots[i].id == id && id) return &s->snapshots[i];
@@ -4135,10 +4160,11 @@ int main(int argc,char **argv) {
     Client clients[CLIENTS]; for (size_t i=0;i<CLIENTS;++i) clients[i]=(Client){.fd=-1};
     s->clients=clients;
     fprintf(stderr,"space-service: ready\n");
+    uint64_t quiet=now_ms()+GIVE_BACK_AFTER_MS; size_t settled=0;
     while (!stopping && !s->poisoned) {
         /* poll ignores the negative descriptor of an absent shared listener. */
         struct pollfd pollfds[CLIENTS+2]={{listener,POLLIN,0},{shared,POLLIN,0}};
-        uint64_t current=now_ms(), deadline=UINT64_MAX;
+        uint64_t current=now_ms(), deadline=quiet;
         for (size_t i=0;i<CLIENTS;++i) {
             Client *c=&clients[i];
             if (c->fd>=0 && !client_wake(s,c)) client_close(s,c);
@@ -4179,6 +4205,9 @@ int main(int argc,char **argv) {
         expire(s);
         if (!s->poisoned && s->journal_bytes-s->checkpoint_bytes>s->max_journal_bytes && !compact(s))
             s->poisoned=true;
+        /* A wake that brought no request and found the second over. */
+        if (n==0 && now_ms()>=quiet) { give_back(&settled); quiet=UINT64_MAX; }
+        else quiet=now_ms()+GIVE_BACK_AFTER_MS;
     }
     for (size_t i=0;i<CLIENTS;++i) client_close(s,&clients[i]);
     (void)sigprocmask(SIG_SETMASK,&wait_signals,NULL);
