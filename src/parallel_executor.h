@@ -105,7 +105,10 @@ struct CettaParallelExecutor {
 
 /* Make an executor on the calling thread, its coordinator, whose name
    supply it forks for the tasks the thread pushes.  Executors one thread
-   makes are freed in the reverse order. */
+   makes are freed in the reverse order. Only coordinators outside a
+   worker episode may initialize or run executors. A worker can enqueue
+   work on its current executor or evaluate a nested operation locally.
+   Refused initialization acquires no resources and needs no free. */
 bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
                                   const CettaParallelExecutorConfig *config);
 /* Free an executor on the thread that made it: queued tasks that never ran

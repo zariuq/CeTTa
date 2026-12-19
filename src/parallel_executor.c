@@ -265,8 +265,14 @@ static void parallel_executor_coordinator_give_back(
 
 bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
                                   const CettaParallelExecutorConfig *config) {
-    if (!executor || !config || !config->task_fn ||
-        config->thread_count == 0u) {
+    if (!executor || !config || !config->task_fn || !config->thread_count)
+        return false;
+    /* A worker owns one running task. It may push further tasks onto
+       its queue, but cannot turn that grant into another set of workers. */
+    if (cetta_parallel_worker_active()) {
+        if (config->prefer_persistent_workers)
+            cetta_runtime_stats_inc(
+                CETTA_RUNTIME_COUNTER_PARALLEL_PERSISTENT_NESTED_DECLINE);
         return false;
     }
     memset(executor, 0, sizeof(*executor));
@@ -738,7 +744,8 @@ bool cetta_parallel_executor_run(CettaParallelExecutor *executor) {
         CETTA_PERSISTENT_POOL_RUN_UNAVAILABLE;
 
     if (!executor || !executor->threads || !executor->workers ||
-        executor->thread_count == 0u || executor->run_started) {
+        executor->thread_count == 0u || executor->run_started ||
+        cetta_parallel_worker_active()) {
         return false;
     }
     __attribute__((cleanup(parallel_stats_restore))) ParallelStatsScope stats = {
@@ -747,10 +754,7 @@ bool cetta_parallel_executor_run(CettaParallelExecutor *executor) {
     parallel_ready_queue_close_if_idle(&executor->queue);
 
     if (executor->config.prefer_persistent_workers) {
-        if (g_parallel_worker_depth != 0u) {
-            cetta_runtime_stats_inc(
-                CETTA_RUNTIME_COUNTER_PARALLEL_PERSISTENT_NESTED_DECLINE);
-        } else if (executor->config.stack_size_bytes <=
+        if (executor->config.stack_size_bytes <=
                    (size_t)PERSISTENT_WORKER_STACK_BYTES) {
             persistent_result = persistent_worker_pool_run(executor);
             if (persistent_result == CETTA_PERSISTENT_POOL_RUN_COMPLETE)

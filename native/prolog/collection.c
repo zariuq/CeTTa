@@ -254,6 +254,7 @@ Goal *pl_collect_shared(Pl *p, Goal *g, Name name, Atom *pattern, Atom *generato
     if (hidden && !key)
         return NULL;
     Collector *c = open_collection(p);
+    PL_OBSERVE(p, PL_SEEN_SHARED_COLLECT);
     c->answers = cetta_answer_storage_new(&p->run.scan->answers);
     if (!c->answers)
         pl_exhausted();
@@ -503,6 +504,7 @@ static bool emit_images(Pl *p, Goal *g, Collector *c, size_t first) {
 }
 
 static bool start(Pl *p, Goal *g) {
+    PL_OBSERVE(p, PL_SEEN_CELL_COLLECT);
     Term *call = deref(g->term), *templ = arg(call, 0), *generator = arg(call, 1);
     bool findall = has(call, "findall", 3);
     Term *key = NULL;

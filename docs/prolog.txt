@@ -64,6 +64,40 @@ answer followed by a semicolon, then false. on exhaustion. An interactive
 terminal accepts a semicolon for another answer or a return to leave that
 query. A piped REPL enumerates answers. halt. and end_of_file. exit.
 
+A query, whether from --query, a ?- sentence or the REPL, asks for every
+answer and shows its bindings. A directive and each initializer ask for
+the first answer and show nothing. Their output comes from the goal alone.
+When such a goal first succeeds, the machine commits as once/1 does:
+pending cleanups finish and every alternative is dropped before loading
+continues. Under --fuel that commit is one more transition, taken only
+when alternatives or cleanups remain. Neither the request nor the display
+decides which implementation runs the goal. For example, ancestor(alice,X)
+runs on the same shared activations as a query, inside once/1 or as an
+initializer. The SWI profile still declines a goal, parsed or structured,
+that can reach dynamic or meta predicates, module-qualified, unbound or
+extra-argument calls, or attribute and mutable-term operations. Such a
+goal runs on cells.
+
+In the SWI profile, a running goal that loads a unit with ensure_loaded/1,
+consult/1 or use_module/1,2, or calls a predicate that an autoload
+declaration provides, keeps its own activation. The unit's directives and
+initializers run after the whole unit has been read, in source order, as
+first-answer calls on that goal's continuation, ahead of the rest of the
+goal or the retried call. A goal already running on cells stacks them
+there as once/1 calls. When admission would decline one of them, the rest
+of the computation moves to cells after the load, and they run there as
+once/1 calls. A module unit's goals that call its own predicates are
+module-qualified, so admission declines them. A load error, such as a
+missing file, is an exception of the loading goal. These goals differ
+from SWI-Prolog's. A directive or initializer of such a unit that fails
+makes the loading call fail, so the goal backtracks and the unit's
+remaining goals never run. One that throws propagates to the loading
+goal. SWI-Prolog warns or prints the error and continues, except for a
+throwing directive, which propagates there too. A directive that calls a
+predicate defined later in the unit succeeds, where SWI-Prolog raises an
+existence error. The ISO profiles have no such loads: as a goal,
+ensure_loaded/1 is an unknown procedure there.
+
 Status 0 indicates successful loading or at least one answer, 1 indicates
 a failed query, 2 reports a load error or uncaught exception, and 3 reports
 pending work under --fuel. halt/1 supplies its own status. A finite budget
@@ -174,6 +208,9 @@ The following operations support those definitions and other imports.
 
 * get_time/1 and stamp_date_time/3 use the host clock and civil calendar.
   format_time/3 formats into atom/1 or string/1 with the native formatter.
+  Names of days, months and day periods follow the environment's LC_TIME
+  locale, as in SWI-Prolog. A day period that the locale leaves empty
+  formats as nothing, as it does in SWI-Prolog.
   The UTC offset in a date/9 is in seconds west of Greenwich.
 * read_file_to_string/3 reads UTF-8 with an empty options list. On Linux,
   building with the PCRE2 header enables on-demand loading of the 8-bit
@@ -226,10 +263,40 @@ Grammar rules and phrase/2,3 share one expansion into ordinary clauses
 and calls over list differences. Module names qualify predicate identities.
 Source directives support module/2 and use_module/1,2 with explicit exports,
 imports and except lists. Relative files resolve beside the requesting
-file. The CLI locates lib/prolog relative to the executable and initially
-imports lists. The supplied library(dcg/basics) covers blanks, blanks_to_nl,
-eos, number and string_without. The readutil and pcre imports select the
-native file and regular expression operations. The latter requires PCRE2.
+file. The CLI locates lib/prolog relative to the executable, loads the
+lists module without importing it and declares lists for autoloading, as
+SWI-Prolog autoloads it. The supplied library(dcg/basics) covers blanks,
+blanks_to_nl, eos, number and string_without. The readutil and pcre imports
+select the native file and regular expression operations. The latter
+requires PCRE2.
+
+A user file can define a predicate of the profile's built-ins or libraries,
+as in SWI-Prolog. Only the 157 predicates that SWI-Prolog 10.1.21 marks as
+ISO, such as once/1, length/2 and write/1, are protected. A clause for one
+of them, or its assertion, raises permission_error(modify,static_procedure,
+PI). For example, a file may define between/3, forall/2, ignore/1, msort/2
+or member/2. Calls from user code then reach that definition, including
+clauses compiled before it, and an application module resolves through
+user to it. A library module, one loaded from lib/prolog, still reaches
+the built-in. Its calls to built-ins that a user file may redefine are
+module-qualified, so they run on cells, as its calls to its own predicates
+do. A control construct such as the soft cut is compiled and never calls
+a user definition of its name. A retry continues the built-in that
+created it. Database operations treat an unprotected built-in's name like
+an undefined user predicate. clause/2 reports its clauses as private,
+retract/1 fails, and retractall/1 and dynamic/1 create a dynamic user
+predicate. A library predicate can be defined until a call imports it.
+After that a definition raises permission_error(redefine,
+imported_procedure,M:PI), as after use_module/2. An import made by
+use_module/1 is weak. A local definition, before or after it, replaces
+the import, with a warning. Importing a predicate that is already defined
+locally with use_module/2 raises permission_error(import_into(M),
+procedure,PI). SWI-Prolog additionally refuses a definition of a built-in
+that a clause body has already called, because that call linked the user
+module to the system definition. The profile accepts that definition. The
+ISO profiles keep the standard's rule. Every built-in predicate and control
+construct is a static procedure (ISO/IEC 13211-1 7.5.2), so a clause for
+one raises the same permission error (8.9.1.3, 8.9.2.3).
 
 The SWI soft cut (If *-> Then ; Else) keeps all alternatives of If.
 Its first success disables Else, even when Then fails. A cut in If is
@@ -445,6 +512,17 @@ Structured =/2 and unify_with_occurs_check/2
 use the same symmetric unifier. A cycle created by =/2 is closed into
 a sealed graph whose remaining variables are parameters. The bindings
 themselves stay acyclic. The checked operation refuses a new cycle.
+
+For a wide row of equations starting from an empty substitution, the
+shared matcher and unifier can check all dependencies in one scan. Each
+target must be distinct and absent from its own image and the images
+already scanned. In X=f(P,Y), Y=g(Q), scanning from the right succeeds.
+All dependencies between targets then go towards earlier positions in
+that scan. Any prefix of writes is acyclic, even when the caller uses
+the opposite order. The caller still writes from left to right. In
+X=f(P,Y), Y=g(X) neither scan succeeds, so normal cycle handling applies.
+The scan uses full variable identities and ends before any write.
+
 For a rule with a distinct variable in each position, the compiled body
 takes its arguments directly from the caller. Any additional variables
 are fresh. A structural head reads the caller's constructors and fills
@@ -482,6 +560,10 @@ the clause index. All solutions at that point can fill the same hole.
 The reader's variable inventory supplies the answer slots in lexical
 order. Queries with the same number of variables can reuse an immutable
 slot inventory. Each query has a fresh frame and its own variable names.
+A directive or an initializer numbers the variables of its goal, often
+a copy, in the same first-occurrence order, with no names to display.
+Repeated, anonymous and aliased variables keep their identities, and no
+goal reuses the names of an earlier query.
 An indexed predicate can use the argument vector directly. A structural
 selector that needs the full goal builds it before saving the cursor.
 Direct text queries and structured calls use the same search context
@@ -491,6 +573,13 @@ conditionals, negation, cut and call/1 through call/8. A meta-call fixes
 its control structure on entry and delimits its own cut. For example,
 after selecting an answer from pick(X), a direct cut commits to that
 answer. Executing call(!) leaves the remaining answers available.
+once/1 runs its goal as such a call, then commits exactly the alternatives
+that the call created and keeps older ones. With pick(a), pick(b) and
+pick(b), findall(X,(once(pick(X));X=z),L) gives L = [a,z]. In the SWI
+profile not/1 and forall/2 are negations of meta-calls, forall(C,A) runs
+as \+ (call(C), \+ call(A)), and ignore(G) runs as (call(G) -> true ;
+true). The ISO profiles have no ignore/1: a call raises the existence
+error of an unknown procedure.
 
 The shared operations include identity, type tests, copy_term/2,
 ground/1, acyclic_term/1, term_variables/2, subsumes_term/2, arg/3,
@@ -559,9 +648,20 @@ projection together, retaining the relative age of live variables. If
 an equation closed a cycle, both roots enter one graph. The importer
 visits its reachable nodes iteratively. Two references to the same node
 share a value only under the same parameter assignment. A short delay
-allows a pending caller to return before reclamation. With no choices
-or pending cyclic equations, the machine can move waiting compiled
-instructions too. Each live activation moves once.
+allows a pending caller to return before reclamation.
+
+Several alternatives can survive a collection together. For each retry,
+the shared term walker follows the variables in its saved inputs and
+frames through the substitution. If any reached variable was bound
+after that retry was saved, copying its current value would change the
+answer on rollback. The collector then defers. For example, an outer
+alternative may still need X unbound when an inner one already sees X=1.
+
+Otherwise the collector moves the live frames oldest first, saving a
+new mark after the data each retry needs. It keeps borrowed clause
+stores alive through their last reader. A later collection repeats the
+same checks against the new marks. Open cycle equations and protected
+operations still restrict when this collection can run.
 
 The reader still builds cells for syntax. Separate domains use term
 transport. Term output, character and byte output, nl and flush_output
@@ -1020,7 +1120,10 @@ Qualification
     python3 benchmarks/prolog/compare.py ./cetta --resident --size 10000
     python3 benchmarks/prolog/compare.py ./cetta --resident-cpu --case nrev
     python3 benchmarks/prolog/compare.py ./cetta --instructions --runs 5
-    python3 benchmarks/prolog/compare.py ./cetta --direct --instructions --case direct_walk
+    python3 benchmarks/prolog/compare.py ./cetta --direct --instructions --runs 5
+    python3 benchmarks/prolog/compare.py runtime/cetta-prolog-observe-TAG --direct --representation
+    python3 benchmarks/prolog/entries.py ./cetta --reference "$EARLIER_CETTA" --apps "$PROLOG_BENCH" \
+        --observer runtime/cetta-prolog-observe-TAG
     python3 tests/prolog/term_queries.py ./cetta --reference "$EARLIER_CETTA"
     python3 tests/prolog/lexical.py ./cetta "$CIAO_ISO_TESTS"
     python3 tests/prolog/ciao.py ./cetta "$CIAO_ISO_TESTS"
@@ -1038,6 +1141,52 @@ rules in a shared domain and across independent domains.
 Each comparison checks success or failure and the joint variable images
 up to renaming. Other tests pause a query before and after the first
 lookup of a join, change its postings and check the remaining answers.
+A generator that asserts one row per proof is asked for its first answer,
+made to fail, to throw before its first answer or in an unvisited second
+answer, to halt and to throw from a cleanup during the commit. A once/1
+query, run with unlimited fuel and one transition at a time, a directive
+and an initializer must leave the same rows in proof order, and none of
+them may start on cells. Closing the
+cursor of a plain query after its first answer keeps one row. Refusing
+each allocation in turn, including after an effect and while a transfer
+imports frames into cells, raises the memory error, performs every effect
+at most once and leaves a reusable session. A query that loads a unit
+runs the unit's directives and initializers on its own continuation, in
+the order SWI-Prolog gives. Paused after every transition, it leaves the
+rows of an unpaused run, and a choice made before the load still gives
+the second answer.
+
+For diagnostic runs, build runtime/cetta-prolog-observe-TAG separately.
+Its Prolog objects are compiled with CETTA_PROLOG_OBSERVE. It writes one
+JSON record per goal to the file named by CETTA_PROLOG_OBSERVE, including
+admission decisions, transitions, transfers, clause applications and
+calls to the optional SWI interface. See native/prolog/observe.h.
+These measurements are optional. The ordinary executable and the
+correctness tests work without them.
+
+tests/prolog/entry.py runs one goal as a
+command-line query, a ?- sentence, a piped REPL query, a once/1 query, a
+directive and each kind of initializer. Forms asking for every answer must
+agree, as must forms asking for the first answer, on answers in order,
+effects, exceptions, exit status and the point where cleanup runs.
+Displayed bindings are compared separately. A goal that cannot be called
+reports the same error from every form. Further programs fix the order of
+directives, each kind of initializer, a loaded unit's initializers, an
+initializer that loads a unit, and the command-line goal, and check that
+op/3 and double_quotes settings made by a directive or a now initializer
+apply to the next sentence. The tests cover nested loads and autoloading,
+including initializer exceptions caught by the enclosing goal. Structured
+queries exercise the same operations through prolog:query and prolog:begin
+in HE and both PeTTa execution settings. The ISO profiles report unknown
+procedures for ensure_loaded/1 and ignore/1 as goals.
+test-prolog-reference also checks the expected answer sequences with
+SWI-Prolog. tests/prolog/redefinition.py checks every built-in of the SWI
+profile, by assertion and the 157 protected ones also in source, against
+the rule above. It defines every unprotected built-in and a sample of
+library predicates in one file. It checks library and application scope,
+imports, database operations, retries, the soft cut, admission of a user
+definition and both ISO profiles. With --swipl, SWI-Prolog produces each
+expected SWI-profile result.
 The provider test runs PeTTa imports and a heap operation on both PeTTa
 execution settings. translation_keys.py checks 400 pairs of argument
 keys and 26 predicate controls. test-prolog-reference also runs the
@@ -1067,6 +1216,14 @@ remain separate native operations.
 The second target needs the MeTTapedia checkout and a separate swipl
 executable. It checks the reference fixtures and an
 ISO selection of the shared control traces.
+
+To measure substitution growth, run benchmarks/prolog/compare.py with
+--direct --instructions --case direct_proof_chain --case direct_proof_chain_reverse
+and double --size. Both issue an independent query over a loaded rule
+that checks the same open dependencies in opposite orders. The cases
+proof_chain and proof_chain_reverse without --direct measure the same
+rule inside a service loop entered through get_code/1. This includes
+the cost of that execution context.
 
 bench-prolog-atoms checks every projected integer from structured
 lookups on varying keys, full enumeration, a forwarding rule and a
@@ -1214,7 +1371,12 @@ order and reports the median net instructions per extra query. Small
 differences can be dominated by process startup and address placement.
 
 The usual resident run measures a compiled goal inside a service loop.
-Add --direct to measure new text queries against the loaded program.
+That loop reads each request with get_code/1, which has no shared
+implementation, so the resident run measures the goal on cells.
+Add --direct to measure new text queries against the loaded program,
+which run on shared activations. With an observation build as the
+executable, --representation runs each case once and reports where it
+ran: shared, started on cells, or moved to cells at a named operation.
 CeTTa uses its piped REPL and SWI runs a read_term loop that prints the
 same answers. The test checks the entire ordered transcript, including
 the final false. The direct cases include failed search, repeated
@@ -1228,6 +1390,24 @@ inner catcher, a repeated free variable, text conversion, concatenation
 and a long protected computation. The effect case checks an assertion
 after unwinding by retracting the same value in recovery. Each case
 checks the result after every request.
+
+benchmarks/prolog/entries.py compares two executables on the same entry
+forms with the same inputs. It runs the verification goals of the 27
+applications listed below through once/1, a file of 20,000 directives
+that a shared activation admits, a file of 2,000 initializers, and a
+naive reverse of varying input as a query, through once/1, as an
+initializer and, in the SWI profile, as a main initializer. Every run
+must print its expected output, the applications' ok and the reverse's
+checksum. The report gives the median user instructions of each
+executable over --runs runs in alternating order, and their ratio. The
+gate fails when a workload costs more than --limit percent, 5 by default,
+above the reference. It records the SHA-256 of every application program
+and the revision when the directory is a checkout. Differences from
+the revision below are recorded and the measurements still run.
+With --observer, an observation build reports how many goals
+entered shared activations or started on cells, the share of transitions
+on cells and the operations that moved work to cells.
+--reference-observer does the same for the reference.
 
 Add --reference with the path to an earlier CeTTa executable to include
 it in each comparison. The reverse inputs vary per iteration and the

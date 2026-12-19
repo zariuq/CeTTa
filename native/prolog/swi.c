@@ -29,6 +29,7 @@ static const PlSignature builtin_globals[] = {{"nb_delete", 1},  {"nb_setarg", 3
                                               {"nb_current", 2}, {"nb_getval", 2},
                                               {"nb_setval", 2},  {"nb_linkval", 2}};
 static const PlSignature builtin_host[] = {{"get_time", 1},
+                                           {"statistics", 2},
                                            {"stamp_date_time", 3},
                                            {"format_time", 3},
                                            {"read_file_to_string", 3},
@@ -40,6 +41,7 @@ static const PlSignature extra[] = {
     {"between", 3},
     {"msort", 2},
     {"not", 1},
+    {"ignore", 1},
     {"assert", 1},
     {"term_to_atom", 2},
     {"term_hash", 2},
@@ -105,6 +107,43 @@ static const PlSignature extra[] = {
     {"must_be", 2},
     {"instantiation_error", 1},
 };
+/* SWI-Prolog refuses a user definition only for a predicate with its iso
+ * property, which it gives to these 157 predicates in version 10.1.21,
+ * including some this profile does not implement. A user file can define
+ * any of its other built-in or library predicates. */
+static const PlSignature iso_flagged[] = {
+    {"!", 0}, {",", 2}, {"->", 2}, {";", 2}, {"<", 2}, {"=", 2}, {"=..", 2}, {"=:=", 2}, {"=<", 2},
+    {"==", 2}, {"=\\=", 2}, {">", 2}, {">=", 2}, {"@<", 2}, {"@=<", 2}, {"@>", 2}, {"@>=", 2},
+    {"\\+", 1}, {"\\=", 2}, {"\\==", 2}, {"abolish", 1}, {"acyclic_term", 1}, {"arg", 3},
+    {"asserta", 1}, {"assertz", 1}, {"at_end_of_stream", 0}, {"at_end_of_stream", 1}, {"atom", 1},
+    {"atom_chars", 2}, {"atom_codes", 2}, {"atom_concat", 3}, {"atom_length", 2}, {"atomic", 1},
+    {"bagof", 3}, {"call", 1}, {"call", 2}, {"call", 3}, {"call", 4}, {"call", 5}, {"call", 6},
+    {"call", 7}, {"call", 8}, {"callable", 1}, {"catch", 3}, {"char_code", 2},
+    {"char_conversion", 2}, {"clause", 2}, {"close", 1}, {"close", 2}, {"compare", 3},
+    {"compound", 1}, {"copy_term", 2}, {"current_char_conversion", 2}, {"current_input", 1},
+    {"current_op", 3}, {"current_output", 1}, {"current_predicate", 1}, {"current_prolog_flag", 2},
+    {"discontiguous", 1}, {"dynamic", 1}, {"fail", 0}, {"false", 0}, {"findall", 3}, {"float", 1},
+    {"flush_output", 0}, {"flush_output", 1}, {"functor", 3}, {"get_byte", 1}, {"get_byte", 2},
+    {"get_char", 1}, {"get_char", 2}, {"get_code", 1}, {"get_code", 2}, {"ground", 1}, {"halt", 0},
+    {"initialization", 1}, {"integer", 1}, {"is", 2}, {"keysort", 2}, {"length", 2},
+    {"message_queue_create", 2}, {"message_queue_destroy", 1}, {"message_queue_property", 2},
+    {"multifile", 1}, {"mutex_create", 2}, {"mutex_destroy", 1}, {"mutex_lock", 1},
+    {"mutex_property", 2}, {"mutex_trylock", 1}, {"mutex_unlock", 1}, {"nl", 0}, {"nl", 1},
+    {"nonvar", 1}, {"number", 1}, {"number_chars", 2}, {"number_codes", 2}, {"numbervars", 3},
+    {"once", 1}, {"op", 3}, {"open", 3}, {"open", 4}, {"peek_byte", 1}, {"peek_byte", 2},
+    {"peek_char", 1}, {"peek_char", 2}, {"peek_code", 1}, {"peek_code", 2}, {"phrase", 2},
+    {"phrase", 3}, {"predicate_property", 2}, {"put_byte", 1}, {"put_byte", 2}, {"put_char", 1},
+    {"put_char", 2}, {"put_code", 1}, {"put_code", 2}, {"read", 1}, {"read", 2}, {"read_term", 2},
+    {"read_term", 3}, {"repeat", 0}, {"retract", 1}, {"retractall", 1}, {"set_input", 1},
+    {"set_output", 1}, {"set_prolog_flag", 2}, {"set_stream_position", 2}, {"setof", 3},
+    {"sort", 2}, {"stream_property", 2}, {"sub_atom", 5}, {"subsumes_term", 2},
+    {"term_variables", 2}, {"thread_create", 3}, {"thread_detach", 1}, {"thread_get_message", 1},
+    {"thread_get_message", 2}, {"thread_get_message", 3}, {"thread_peek_message", 1},
+    {"thread_peek_message", 2}, {"thread_property", 2}, {"thread_self", 1},
+    {"thread_send_message", 2}, {"thread_signal", 2}, {"throw", 1}, {"true", 0},
+    {"unify_with_occurs_check", 2}, {"var", 1}, {"with_mutex", 2}, {"write", 1}, {"write", 2},
+    {"write_canonical", 1}, {"write_canonical", 2}, {"write_term", 2}, {"write_term", 3},
+    {"writeq", 1}, {"writeq", 2}};
 static bool listed(const PlSignature *table, size_t n, Name name, unsigned arity) {
     for (size_t i = 0; i < n; ++i)
         if (table[i].arity == arity && !strcmp(table[i].name, name))
@@ -112,6 +151,31 @@ static bool listed(const PlSignature *table, size_t n, Name name, unsigned arity
     return false;
 }
 #define SIGNATURES(table) table, sizeof(table) / sizeof(*(table))
+bool pl_swi_iso(Name name, unsigned arity) {
+    return listed(SIGNATURES(iso_flagged), name, arity);
+}
+
+/* Modules loaded from CeTTa's library directory. As SWI-Prolog's library
+ * modules do, they resolve a built-in in the system module and never see
+ * a user definition of its name. Other modules resolve through user. */
+typedef struct PlLibraryModule {
+    struct PlLibraryModule *next;
+    Name name;
+} LibraryModule;
+bool pl_library_module(const Pl *p, Name module) {
+    for (const LibraryModule *m = p->library_modules; m; m = m->next)
+        if (m->name == module)
+            return true;
+    return false;
+}
+void pl_remember_library_module(Pl *p, Name module) {
+    if (pl_library_module(p, module))
+        return;
+    LibraryModule *m = pl_alloc(&p->db, sizeof(*m));
+    m->name = module;
+    m->next = p->library_modules;
+    p->library_modules = m;
+}
 static bool active_host(const Pl *p, Name name) {
     if (!strcmp(name, "read_file_to_string"))
         return p->libraries & PL_READUTIL;
@@ -124,6 +188,12 @@ static bool host_op(const Pl *p, Name name, unsigned arity) {
 }
 bool pl_path_name(Name name, unsigned arity) {
     return listed(SIGNATURES(builtin_paths), name, arity);
+}
+/* A running goal can load another unit with these operations. */
+bool pl_load_operation(Name name, unsigned arity) {
+    return (arity == 1 && (!strcmp(name, "ensure_loaded") || !strcmp(name, "consult") ||
+                           !strcmp(name, "use_module"))) ||
+           (arity == 2 && !strcmp(name, "use_module"));
 }
 bool pl_global_name(Name name, unsigned arity) {
     return *name == 'n' && listed(SIGNATURES(builtin_globals), name, arity);
@@ -169,7 +239,7 @@ static unsigned meta_arguments(Pl *p, Term *t) {
         return 1;
     if (has(t, "with_mutex", 2) || has(t, "with_output_to", 2) || has(t, "freeze", 2))
         return 2;
-    if (has(t, "not", 1))
+    if (has(t, "not", 1) || has(t, "ignore", 1))
         return 1;
     if (has(t, "forall", 2))
         return 3;
@@ -187,19 +257,8 @@ static unsigned meta_arguments(Pl *p, Term *t) {
 
 /* Resolve calls at the leaves of a control expression. Data arguments
  * such as X in write(X) retain their original syntax and identity. */
-static Term *qualify(Pl *p, Name module, Term *t, unsigned depth) {
-    if (depth > 1024) {
-        pl_error(p, "resource_error", "goal_depth", NULL);
-        return NULL;
-    }
-    if (has(t, ":", 2) || !module)
-        return t;
-    if (pl_tag(t) == VARIABLE)
-        return binary(p, ":", atom(p, module), t);
-    if (pl_tag(t) != FUNCTOR)
-        return t;
-    if (!pl_reserved(p, pl_name(t), pl_arity(t)))
-        return binary(p, ":", atom(p, module), t);
+static Term *qualify(Pl *p, Name module, Term *t, unsigned depth);
+static Term *qualify_arguments(Pl *p, Name module, Term *t, unsigned depth) {
     unsigned mask = meta_arguments(p, t);
     if (!mask)
         return t;
@@ -211,6 +270,30 @@ static Term *qualify(Pl *p, Name module, Term *t, unsigned depth) {
         *pl_arg_slot(result, i) = child;
     }
     return result;
+}
+static Term *qualify(Pl *p, Name module, Term *t, unsigned depth) {
+    if (depth > 1024) {
+        pl_error(p, "resource_error", "goal_depth", NULL);
+        return NULL;
+    }
+    if (has(t, ":", 2) || !module)
+        return t;
+    if (pl_tag(t) == VARIABLE)
+        return binary(p, ":", atom(p, module), t);
+    if (pl_tag(t) != FUNCTOR)
+        return t;
+    /* A definition may answer the call, so the module resolves it when it
+     * runs. Compiled control and protected built-ins, which no definition
+     * can replace, are fixed here with their meta arguments. A name with a
+     * definition is therefore not protected. */
+    Name name = pl_name(t);
+    unsigned arity = pl_arity(t);
+    if (pl_name_opcode(p, name, arity) == CALL) {
+        Pred *pred = pl_pred_in(p, module, name, arity, false);
+        if ((pred && pred->defined) || !pl_protected(p, name, arity))
+            return binary(p, ":", atom(p, module), t);
+    }
+    return qualify_arguments(p, module, t, depth);
 }
 Term *pl_module_body(Pl *p, Name module, Term *body) {
     return qualify(p, module, body, 0);
@@ -239,8 +322,16 @@ bool pl_qualified_call(Pl *p, Goal *g, Term *t) {
         return false;
     if (pl_tag(goal) != FUNCTOR)
         return pl_type(p, "callable", goal);
+    Name name = pl_name(goal);
+    unsigned arity = pl_arity(goal);
     if (module) {
-        Pred *pred = pl_pred_in(p, module, pl_name(goal), pl_arity(goal), false);
+        /* The module's own definition or import answers first. Then an
+         * application module inherits user's definitions, while a library
+         * module and system see only the built-ins (SWI-Prolog's import
+         * modules). */
+        Pred *pred = pl_pred_in(p, module, name, arity, false);
+        if (!(pred && pred->defined) && !pl_library_module(p, module) && strcmp(module, "system"))
+            pred = pl_pred(p, name, arity, false);
         if (pred && pred->defined) {
             if (pred->meta_arguments)
                 return pl_call_meta_predicate(p, g, pred, module, goal);
@@ -250,16 +341,25 @@ bool pl_qualified_call(Pl *p, Goal *g, Term *t) {
                 .op = CALL, .term = goal, .next = g->next, .handler = g->handler, .cut = g->cut};
             return pl_dispatch(p, &call, pl_cursor(p, pred, goal), p->run.depth);
         }
-        if (p->autoload && !pl_reserved(p, pl_name(goal), pl_arity(goal))) {
-            if (pl_auto_call(p, g, module, pl_name(goal), pl_arity(goal)))
-                return true;
-            if (p->error)
+        if (pl_name_opcode(p, name, arity) == CALL) {
+            /* Only a built-in's own meta arguments run in the module. */
+            Term *call = qualify_arguments(p, module, goal, 0);
+            if (!call)
                 return false;
+            bool found;
+            bool ok = pl_builtin_call(p, pl_goal(p, CALL, call, g->next, g->handler, g->cut),
+                                      &found);
+            if (found || p->error)
+                return ok;
+            if (p->autoload) {
+                if (pl_auto_call(p, g, module, name, arity))
+                    return true;
+                if (p->error)
+                    return false;
+            }
+            return pl_error(p, "existence_error", "procedure",
+                            binary(p, ":", atom(p, module), pl_indicator(p, name, arity)));
         }
-        if (!pl_reserved(p, pl_name(goal), pl_arity(goal)))
-            return pl_error(
-                p, "existence_error", "procedure",
-                binary(p, ":", atom(p, module), pl_indicator(p, pl_name(goal), pl_arity(goal))));
     }
     goal = pl_goal_term(p, goal);
     if (!goal || !(goal = pl_module_body(p, module, goal)))
@@ -289,7 +389,8 @@ static bool property(Pl *p, Goal *g, Term *head, Term *prop) {
     if (pl_tag(head) != FUNCTOR)
         return pl_type(p, "callable", head);
     Pred *pred = pl_pred_in(p, module, pl_name(head), pl_arity(head), false);
-    bool builtin = pl_reserved(p, pl_name(head), pl_arity(head));
+    /* A user definition of a built-in's name replaces the built-in. */
+    bool builtin = !(pred && pred->defined) && pl_reserved(p, pl_name(head), pl_arity(head));
     if (!builtin && !(pred && pred->defined))
         return false;
     bool dynamic = pred && pred->dynamic;
@@ -366,7 +467,7 @@ static bool read_snapshot(Pl *p, Goal *g, Term *id, Term *goal, Term *body) {
     if (pl_tag(goal) != FUNCTOR)
         return pl_type(p, "callable", goal);
     Pred *pred = pl_pred_in(p, module, pl_name(goal), pl_arity(goal), false);
-    if ((pred && pred->defined && !pred->dynamic) || pl_reserved(p, pl_name(goal), pl_arity(goal)))
+    if (pred && pred->defined ? !pred->dynamic : pl_reserved(p, pl_name(goal), pl_arity(goal)))
         return pl_permission(p, "access", "private_procedure",
                              pl_indicator(p, pl_name(goal), pl_arity(goal)));
     if (body && (!pred || !pred->defined))
@@ -442,8 +543,7 @@ bool pl_swi_builtin(Pl *p, Goal *g, bool *found) {
     if (has(t, "call_cleanup", 2) || has(t, "setup_call_cleanup", 3) ||
         has(t, "setup_call_catcher_cleanup", 4))
         return pl_start_cleanup(p, g);
-    if (has(t, "ensure_loaded", 1) || has(t, "use_module", 1) || has(t, "use_module", 2) ||
-        has(t, "consult", 1))
+    if (pl_load_operation(pl_name(t), pl_arity(t)))
         return pl_load_goal(p, g, t);
     if (has(t, "$py_call", 3) || has(t, "$py_is_object", 1))
         return pl_python(p, t);
@@ -504,6 +604,13 @@ bool pl_swi_builtin(Pl *p, Goal *g, bool *found) {
         return list_length(p, g, x, y);
     if (has(t, "not", 1)) {
         p->run.todo = pl_goal(p, NEGATE, unary(p, "\\+", x), g->next, g->handler, g->cut);
+        return true;
+    }
+    if (has(t, "ignore", 1)) {
+        /* SWI-Prolog: ignore(Goal) :- Goal, !. ignore(_). */
+        Term *body = binary(p, ";", binary(p, "->", unary(p, "call", x), atom(p, "true")),
+                            atom(p, "true"));
+        p->run.todo = pl_goal(p, pl_opcode(p, body), body, g->next, g->handler, p->run.depth);
         return true;
     }
     if (has(t, "term_size", 2))
@@ -585,61 +692,85 @@ bool pl_swi_builtin(Pl *p, Goal *g, bool *found) {
 
 /* The effect of a meta-call depends on its target. A dynamic or
  * unbound target is admitted conservatively. Bound the inspection of
- * control trees and visit each referenced predicate only once. */
-static bool mutable_goal(Pl *p, Term *goal, PlMap *visited, unsigned depth);
-static bool mutable_procedure(Pl *p, Pred *pred, PlMap *visited, unsigned depth) {
+ * control trees and visit each referenced predicate only once.
+ * Without a reporter the first reason decides. A reporter receives
+ * every reachable reason with the rule path that reaches it. */
+typedef struct {
+    PlMutableNote note;
+    void *context;
+    Pred *path[PL_MUTABLE_PATH];
+    unsigned depth;
+} Reasons;
+static bool reason(Reasons *r, const char *kind, Name name, unsigned arity) {
+    if (r)
+        r->note(r->context, kind, name, arity, r->path,
+                r->depth < PL_MUTABLE_PATH ? r->depth : PL_MUTABLE_PATH);
+    return true;
+}
+static bool mutable_goal(Pl *p, Term *goal, PlMap *visited, unsigned depth, Reasons *r);
+static bool mutable_procedure(Pl *p, Pred *pred, PlMap *visited, unsigned depth, Reasons *r) {
     if (!pred || !pred->defined)
         return false;
     if (pred->dynamic || pred->meta_arguments || depth > 128)
-        return true;
+        return reason(r, pred->dynamic ? "dynamic" : pred->meta_arguments ? "meta_predicate" : "depth",
+                      pred->name, pred->arity);
     if (!pred->rules || pl_lookup(visited, pred))
         return false;
     pl_remember(p, visited, pred, pred);
-    for (Link *i = pred->all.first; i; i = i->next)
-        if (i->clause->died == UINT64_MAX &&
-            mutable_goal(p, i->clause->code->term, visited, depth + 1))
-            return true;
-    return false;
+    if (r && r->depth < PL_MUTABLE_PATH)
+        r->path[r->depth] = pred;
+    if (r)
+        ++r->depth;
+    bool found = false;
+    for (Link *i = pred->all.first; i && (r || !found); i = i->next)
+        if (i->clause->died == UINT64_MAX)
+            found |= mutable_goal(p, i->clause->code->term, visited, depth + 1, r);
+    if (r)
+        --r->depth;
+    return found;
 }
-static bool mutable_goal(Pl *p, Term *goal, PlMap *visited, unsigned depth) {
+static bool mutable_goal(Pl *p, Term *goal, PlMap *visited, unsigned depth, Reasons *r) {
     if (depth > 128 || pl_tag(goal) == VARIABLE)
-        return true;
+        return reason(r, depth > 128 ? "depth" : "variable_goal", "_", 0);
     if (pl_tag(goal) != FUNCTOR)
         return false;
+    /* A call reaches a user definition before any built-in of that name.
+     * Control constructs are compiled and never reach one. */
+    if (pl_name_opcode(p, pl_name(goal), pl_arity(goal)) == CALL) {
+        Pred *user = pl_pred(p, pl_name(goal), pl_arity(goal), false);
+        if (user && user->defined)
+            return mutable_procedure(p, user, visited, depth, r);
+    }
     if (has(goal, "put_attr", 3) || has(goal, "$clpfd", 1) || has(goal, "freeze", 2) ||
         has(goal, "nb_setarg", 3) || has(goal, "nb_linkval", 2))
-        return true;
+        return reason(r, "mutable_operation", pl_name(goal), pl_arity(goal));
     if (has(goal, ":", 2) || has(goal, "phrase", 2) || has(goal, "phrase", 3) ||
         has(goal, "db_snapshot_call", 2) || (pl_arity(goal) > 1 && !strcmp(pl_name(goal), "call")))
-        return true;
+        return reason(r, "unresolved_call", pl_name(goal), pl_arity(goal));
     unsigned mask = meta_arguments(p, goal);
     if (!mask)
         return mutable_procedure(p, pl_pred(p, pl_name(goal), pl_arity(goal), false), visited,
-                                 depth);
+                                 depth, r);
     if (pl_lookup(visited, goal))
         return false;
     pl_remember(p, visited, goal, goal);
-    for (unsigned i = 0; mask; ++i, mask >>= 1)
-        if ((mask & 1) && mutable_goal(p, raw_arg(goal, i), visited, depth + 1))
-            return true;
-    return false;
+    bool found = false;
+    for (unsigned i = 0; mask && (r || !found); ++i, mask >>= 1)
+        if (mask & 1)
+            found |= mutable_goal(p, raw_arg(goal, i), visited, depth + 1, r);
+    return found;
 }
-bool pl_mutable_query(Pl *p, Term *t) {
+static bool mutable_walk(Pl *p, Term *t, Reasons *r) {
     PlMap visited = {0};
     ArenaMark saved = arena_mark(&p->scratch);
-    bool result = mutable_goal(p, t, &visited, 0);
+    bool result = mutable_goal(p, t, &visited, 0, r);
     arena_reset(&p->scratch, saved);
     return result;
 }
-bool pl_mutable_atom(const Atom *a, void *context) {
-    bool symbol = a->kind == ATOM_SYMBOL;
-    if (!symbol && (a->kind != ATOM_EXPR || !a->expr.len || a->expr.elems[0]->kind != ATOM_SYMBOL))
-        return false;
-    Pl *p = context;
-    Name name = symbol_bytes(p->symbols, symbol ? a->sym_id : a->expr.elems[0]->sym_id);
-    unsigned n = symbol ? 0 : a->expr.len - 1;
-    if (pl_global_name(name, n) || !strcmp(name, "call") || !strcmp(name, ":"))
-        return true;
-    Pred *pred = pl_pred(p, name, n, false);
-    return pred && (pred->dynamic || pred->rules);
+bool pl_mutable_query(Pl *p, Term *t) {
+    return mutable_walk(p, t, NULL);
+}
+bool pl_mutable_reasons(Pl *p, Term *t, PlMutableNote note, void *context) {
+    Reasons r = {.note = note, .context = context};
+    return mutable_walk(p, t, &r);
 }

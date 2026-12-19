@@ -39,6 +39,16 @@ typedef struct {
 bool cetta_unify_edge(Bindings *bindings, const CettaCycleEquation *equations, VarId slot,
                       Atom **out);
 
+/* Extend a variable inventory with the support of materialized roots
+ * under one fixed substitution. Include the variables along every path,
+ * even when their final images are ground. NULL bindings collect syntax
+ * alone. Start empty, then reuse only successful prefixes for the same
+ * bindings and equations. The inventory borrows atoms. On false discard
+ * it, as no conclusion about absence can be drawn. */
+bool cetta_unify_support(CettaVarMap *support, Bindings *bindings,
+                         const CettaCycleEquation *equations,
+                         Atom *const *roots, size_t count);
+
 /* Seal the graph reachable from one root in the current substitution.
  * Unlike a tree expansion followed by sealing, this retains the identity
  * of constructors shared through several equations. */

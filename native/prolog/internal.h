@@ -32,7 +32,31 @@ typedef struct PlHandler Handler;
 typedef struct PlCollector Collector;
 typedef struct PlStream Stream;
 typedef struct PlSession Pl;
+typedef struct PlNameSymbol {
+    const char *name;
+    SymbolId symbol;
+} PlNameSymbol;
+/* A name is interned for the life of the session: it is the spelling of
+ * a symbol in the session's table, or an escaped spelling kept in the
+ * session's database. Its address therefore identifies its spelling,
+ * which lets the session compare names and cache their symbols by address. */
 typedef const char *Name;
+
+/* Where a goal enters the machine. A query asks for every answer and
+ * shows its bindings. A directive or an initializer asks for its first
+ * answer and shows nothing. Loading outside any goal, structured calls
+ * and predicate imports are further entries that observation tells apart. */
+typedef enum {
+    PL_ENTRY_LOAD,        /* reading and compiling source, outside any goal */
+    PL_ENTRY_QUERY,       /* a text query: command line, REPL, ?- or the C text API */
+    PL_ENTRY_STRUCTURED,  /* cetta_prolog_query_atoms, including prolog:begin */
+    PL_ENTRY_DIRECTIVE,   /* :- Goal */
+    PL_ENTRY_INITIALIZER, /* initialization/1 and initialization/2 other than main */
+    PL_ENTRY_MAIN,        /* initialization(Goal,main) */
+    PL_ENTRY_PROVIDER,    /* a PeTTa predicate import */
+    PL_ENTRY_KINDS
+} PlEntryKind;
+#include "observe.h"
 
 typedef enum {
     VARIABLE,
@@ -170,7 +194,9 @@ struct PlPredicate {
     Pred *next, *imported;
     Name name, module;
     unsigned arity;
-    bool dynamic, defined, multifile, sourced, reserved, exported;
+    /* A protected predicate is a built-in that no user file can define.
+     * A weak import, made by use_module/1, gives way to a local definition. */
+    bool dynamic, defined, multifile, sourced, protected, exported, weak;
     Chain all;
     uint64_t revision;
     /* A set bit permits a deep probe. A collision only costs a probe. */
@@ -347,6 +373,12 @@ typedef struct {
     struct PlScan *scan;
     uint64_t steps;
     bool yielded, finished, failed;
+    /* The entry asked for its first answer only. The machine commits
+     * when the goal first succeeds, before reporting the answer. */
+    bool first;
+    /* The activation's variables carry reader names. Only then does an
+     * answer publish their values to the reader's cells for display. */
+    bool named;
 } PlControl;
 
 /* Names belong to a session. Values belong to the same graph as
@@ -422,6 +454,9 @@ struct PlSession {
     Term *error, *memory_error;
     ClauseStore *building;
     CettaU64Index reader_names;
+    /* The symbol of each name converted so far, by its address. */
+    struct PlNameSymbol *name_symbols;
+    size_t name_count, name_capacity;
     Mark load_mark;
     size_t collect_after;
     Name context;
@@ -437,17 +472,30 @@ struct PlSession {
     bool optimise, autoload_enabled, deferring;
     Name source_origin;
     struct PlAutoload *autoload;
+    struct PlLibraryModule *library_modules;
     struct Init *pending_init;
     unsigned libraries;
     Globals *globals;
     struct PlFlag *flags;
     struct CettaPettaRuntimeState *random_state;
+    /* What statistics/2 reports: the session's start, its collection time,
+     * and the readings each "since last" value is measured from. */
+    struct {
+        double started, collecting, last_wall;
+        int64_t last_runtime, last_real;
+    } statistics;
+    /* The environment's LC_TIME locale, made when first used. */
+    void *time_locale;
+    bool time_locale_made;
     struct CettaForeignRuntime *python;
     PlJournal journal;
     PlControl run;
     struct PlSuspension *suspended;
     bool (*extension)(Pl *, Goal *, bool *);
     void *host;
+#ifdef CETTA_PROLOG_OBSERVE
+    struct PlObserver *observer;
+#endif
 };
 
 /* Only allocation failure unwinds the C stack. Ordinary throw/1 and
@@ -475,6 +523,7 @@ static inline void *pl_alloc(Arena *pool, size_t n) {
     return memset(pl_raw(pool, n), 0, n);
 }
 SymbolId pl_spelling_id(SymbolTable *, Arena *, Name);
+SymbolId pl_name_symbol(Pl *, Name);
 Name pl_escaped_name(Pl *, Name);
 bool pl_space_new(Pl *);
 void pl_space_free(Pl *);
@@ -487,7 +536,7 @@ struct Space;
 bool pl_public_rows(Pl *, struct Space *);
 bool pl_fact_rows(Pl *, Pred *, struct Space *);
 bool pl_open_scan(Pl *, const Atom *, const Atom *);
-bool pl_open_parsed(Pl *, Term *);
+bool pl_open_parsed(Pl *, Term *, bool, bool);
 void pl_scan_readout(Pl *);
 void pl_publish_variables(Pl *, Atom *);
 void pl_close_scan(Pl *);
@@ -514,7 +563,7 @@ const Atom *pl_scan_resolve(Pl *, const Atom *);
 Atom *pl_scan_image(Pl *, VarId);
 Atom *pl_scan_answer(Pl *, Arena *);
 Atom *pl_transport_graph(Pl *, Atom *, Arena *);
-bool pl_import_goal(Pl *, const Atom *, const Atom *);
+bool pl_import_goal(Pl *, const Atom *, const Atom *, bool);
 typedef enum {
     PL_RELATION_OK,
     PL_RELATION_FAIL,
@@ -598,6 +647,7 @@ void *pl_lookup(PlMap *, const void *);
 void pl_remember(Pl *, PlMap *, const void *, void *);
 bool pl_unify(Pl *, Term *, Term *, bool);
 static inline bool unify(Pl *p, Term *x, Term *y) {
+    PL_OBSERVE(p, PL_SEEN_CELL_UNIFY);
     return pl_unify(p, x, y, false);
 }
 bool pl_contains(Pl *, Term *, Term *);
@@ -610,6 +660,7 @@ Term *pl_instance(Pl *, Term *, Term **);
 Term *pl_list(Pl *, Term *const *, size_t);
 bool pl_error(Pl *, const char *, const char *, Term *);
 bool pl_permission(Pl *, Name, Name, Term *);
+bool pl_permission_term(Pl *, Term *, Name, Term *);
 bool pl_type(Pl *, Name, Term *);
 bool pl_domain(Pl *, Name, Term *);
 bool pl_uninstantiation(Pl *, Term *);
@@ -643,7 +694,7 @@ void pl_bindings(Pl *, FILE *);
 Op pl_opcode(Pl *, Term *);
 Term *pl_goal_term(Pl *, Term *);
 void pl_prepare(Pl *);
-void pl_begin(Pl *, Term *);
+void pl_begin(Pl *, Term *, bool);
 Pred *pl_by_indicator(Pl *, Term *, bool);
 Pred *pl_pred(Pl *, Name, unsigned, bool);
 bool pl_add(Pl *, Term *, bool, PlInsertion);
@@ -659,6 +710,7 @@ bool pl_end_output(Pl *, struct PlOutput *, Term *, bool);
 bool pl_update_flag(Pl *, Term *);
 bool pl_python(Pl *, Term *);
 void pl_free_delays(Pl *);
+void pl_host_free(Pl *);
 void pl_reset_delays(Pl *, WakeMark, size_t);
 void pl_wake(Pl *);
 bool pl_freeze(Pl *, Goal *, Term *);
@@ -693,6 +745,7 @@ bool pl_items(Pl *, Term *, bool, Term ***, size_t *);
 bool pl_structural(Pl *, Goal *, bool *);
 bool pl_environment(Pl *, Goal *, bool *);
 int pl_type_test(Name, Tag, bool);
+bool pl_type_test_name(Name);
 bool pl_builtin(Pl *, Goal *, bool *);
 typedef struct {
     Name name;
@@ -704,12 +757,33 @@ void pl_signature_rows(Pl *, Rows *, Term *, const PlSignature *, size_t);
 void pl_swi_rows(Pl *, Rows *, Term *);
 bool pl_swi_known(const Pl *, Name, unsigned);
 bool pl_load_goal(Pl *, Goal *, Term *);
+bool pl_begin_load(Pl *, Term *, Term ***, size_t *, ArenaMark *);
+int pl_begin_autoload(Pl *, Name, unsigned, Term ***, size_t *, ArenaMark *);
+void pl_end_load(Pl *, ArenaMark);
 bool pl_auto_declared(Pl *, Name, Name, unsigned);
 bool pl_auto_call(Pl *, Goal *, Name, Name, unsigned);
 bool pl_auto_reflection(Pl *, Goal *, Term *);
 static inline bool pl_reserved(const Pl *p, Name name, unsigned arity) {
     return pl_known(name, arity) || (pl_swi(p) && pl_swi_known(p, name, arity));
 }
+bool pl_swi_iso(Name, unsigned);
+/* The built-ins that no user file can define. In the ISO profiles every
+ * built-in predicate and control construct is a static procedure
+ * (ISO/IEC 13211-1 7.5.2), so a clause for one is a permission error
+ * (8.9.1.3, 8.9.2.3). SWI-Prolog protects only the predicates it marks
+ * as ISO. Another of its built-ins can be defined, and that definition
+ * then answers calls from user code. */
+static inline bool pl_protected(const Pl *p, Name name, unsigned arity) {
+    return pl_swi(p) ? pl_swi_iso(name, arity) : pl_known(name, arity);
+}
+/* The predicate that MODULE is about to define, or NULL after an error. */
+Pred *pl_definition(Pl *, Name module, Name, unsigned);
+/* A library module resolves built-ins in the system, never in user. */
+void pl_remember_library_module(Pl *, Name);
+bool pl_library_module(const Pl *, Name);
+/* Call a built-in directly, never a user definition of its name. */
+bool pl_builtin_call(Pl *, Goal *, bool *found);
+Op pl_name_opcode(const Pl *, Name, unsigned);
 bool pl_swi_terms(Pl *, Goal *, bool *);
 bool pl_swi_builtin(Pl *, Goal *, bool *);
 bool pl_global_builtin(Pl *, Term *, Goal *);
@@ -719,7 +793,13 @@ void pl_save_globals(Pl *);
 void pl_forget_updates(Globals *);
 void pl_filter_updates(Globals *, const Mark *);
 bool pl_mutable_query(Pl *, Term *);
-bool pl_mutable_atom(const Atom *, void *);
+/* Each reachable reason that the SWI profile's admission declines: its
+ * kind, the operation or predicate, and the rules that reach it. */
+#define PL_MUTABLE_PATH 16
+typedef void (*PlMutableNote)(void *, const char *kind, Name, unsigned, Pred *const *path,
+                              unsigned depth);
+bool pl_mutable_reasons(Pl *, Term *, PlMutableNote, void *);
+bool pl_load_operation(Name, unsigned);
 bool pl_start_cleanup(Pl *, Goal *);
 void pl_finish_query(Pl *);
 bool pl_qualified_call(Pl *, Goal *, Term *);
@@ -767,6 +847,8 @@ enum {
     PL_PCRE = 32
 };
 bool pl_host_builtin(Pl *, Term *, unsigned, bool *);
+/* CPU seconds used by the calling thread. */
+double pl_thread_cputime(void);
 Term *pl_string_text(Pl *, Name);
 Name pl_string_spelling(Pl *, Term *);
 bool pl_utf8(char *, uint32_t);

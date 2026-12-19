@@ -19952,9 +19952,9 @@ ifeq ($(ENABLE_PATHMAP_SPACE),1)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-pathmap-lane-body
 endif
 
-# The main corpus, MAIN_CORPUS_JOBS programs at a time; the report prints in
-# file order (tests/support/run_main_corpus.sh).
-MAIN_CORPUS_JOBS ?= 8
+# An xargs pool cannot borrow the make jobserver's slots. In a parallel
+# or recursive build use the recipe's own slot unless explicitly sized.
+MAIN_CORPUS_JOBS ?= $(if $(filter -j% --jobserver-auth=% --jobserver-fds=%,$(MAKEFLAGS))$(filter-out 0,$(MAKELEVEL)),1,8)
 test-main-corpus-default: $(BIN)
 	@cache_dir="$(GIT_TEST_CACHE_DIR)"; mkdir -p "$$cache_dir"; \
 	CETTA_GIT_MODULE_CACHE_DIR="$$cache_dir" \

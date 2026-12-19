@@ -29,6 +29,9 @@ typedef struct PlScan {
     CettaTermGraphAssumptions numbers;
     bool positional, indexed;
     Op primitive;
+#ifdef CETTA_PROLOG_OBSERVE
+    Pl *owner;
+#endif
 } Scan;
 
 /* The compacted root packs survivors of distinct activations, whose
@@ -68,6 +71,7 @@ static inline bool exact_leaf(Atom *a, Atom *b) {
     return same_leaf(a, b);
 }
 static inline bool meet(Scan *s, Atom *left, Atom *right, CettaCyclePolicy cycles) {
+    PL_OBSERVE(s->owner, PL_SEEN_SHARED_UNIFY);
     CettaUnifyPolicy policy = {s->constructors, cycles, s->equal, &s->equations, PL_ORDER_PREFIX};
     CettaUnifyStatus status = cetta_unify_compounds(&s->search, left, right, &policy);
     if (status == CETTA_UNIFY_OK)

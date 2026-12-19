@@ -137,6 +137,8 @@ static bool backtrack(Pl *p) {
         if (m->cleanup.returned > p->run.depth)
             m->cleanup.returned = 0;
     pl_reset(p, c->mark);
+    if (!c->resume || c->resume->op != RESTORE_ATOMS)
+        PL_OBSERVE(p, PL_SEEN_CELL_ROLLBACK);
     p->run.todo =
         c->resume && c->resume->op == RESTORE_ATOMS ? pl_scan_restore(p, c->resume) : c->resume;
     return true;
@@ -149,6 +151,7 @@ bool pl_dispatch(Pl *p, Goal *g, Cursor cursor, size_t cut) {
     if (pl_take(&probe))
         pl_alternative(p, g, TRY_CLAUSE, cut)->cursor = cursor;
     Term **slots;
+    PL_OBSERVE(p, PL_SEEN_CELL_HEAD);
     if (!pl_match_head(p, c, g->term, &slots))
         return false;
     /* step already installed the continuation. A fact has no body. */
@@ -653,6 +656,16 @@ static bool branch(Pl *p, Goal *g, Goal *otherwise) {
     p->run.todo = child(p, g, false, commit, p->run.depth);
     return true;
 }
+bool pl_builtin_call(Pl *p, Goal *g, bool *found) {
+    Term *t = deref(g->term);
+    p->context = pl_name(t);
+    p->context_arity = pl_arity(t);
+    *found = false;
+    bool ok = pl_builtin(p, g, found);
+    if (!*found && !p->error && p->extension)
+        ok = p->extension(p, g, found);
+    return ok;
+}
 static Goal *called(Pl *p, Goal *g, Term *term, Goal *rest) {
     if (term)
         return invoke(p, term, rest, g->handler, p->run.depth);
@@ -860,6 +873,7 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
             return (pl_compare(p, a, b) == 0) == (g->op == IDENTICAL);
         if (g->op == COPY_TERM)
             return unify(p, b, pl_copy(p, p->heap, a, false));
+        PL_OBSERVE(p, PL_SEEN_CELL_UNIFY);
         return pl_unify(p, a, b, g->op == CHECK_UNIFY);
     }
     case ARITHMETIC:
@@ -878,12 +892,20 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     case TRY_BAG: return pl_collection(p, g);
     case NEXT_SPLIT: return pl_next_split(p, g);
     case NEXT_ROW: return next_row(p, g, g->row);
-    case RETRY_BUILTIN:
+    case RETRY_BUILTIN: {
+        /* A retry continues the built-in that left it, never a user
+         * definition of its name made since. */
+        bool found;
+        bool ok = pl_builtin_call(p, g, &found);
+        assert(found || p->error);
+        return ok;
+    }
     case CALL: {
         if (pl_tag(t) != FUNCTOR)
             return pl_type(p, "callable", t);
         p->context = pl_name(t);
         p->context_arity = pl_arity(t);
+        PL_OBSERVE_CALL(p, pl_name(t), pl_arity(t));
         if (pl_swi(p) && has(t, ":", 2))
             return pl_qualified_call(p, g, t);
         Pred *pred = pl_pred(p, pl_name(t), pl_arity(t), false);
@@ -899,10 +921,8 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
             if (p->error)
                 return false;
         }
-        bool found = false;
-        bool ok = pl_builtin(p, g, &found);
-        if (!found && !p->error && p->extension)
-            ok = p->extension(p, g, &found);
+        bool found;
+        bool ok = pl_builtin_call(p, g, &found);
         if (found || p->error)
             return ok;
         if (p->autoload) {
@@ -928,7 +948,7 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
 }
 void pl_prepare(Pl *p) {
     p->active = true;
-    p->run.yielded = p->run.finished = p->run.failed = false;
+    p->run.yielded = p->run.finished = p->run.failed = p->run.first = p->run.named = false;
     pl_prune(p, 0);
     p->run.steps = 0;
     p->run.step_handler = NULL;
@@ -939,8 +959,26 @@ void pl_prepare(Pl *p) {
     p->load_mark = (Mark){0};
     p->collect_after = 1u << 20;
 }
-void pl_begin(Pl *p, Term *query) {
+/* A first-answer entry commits to its first proof as once/1 does: the
+ * same commit instruction at the entry depth, scheduled when the goal's
+ * continuation is complete. Pending cleanups finish and every
+ * alternative is dropped before the answer is reported. Each pending
+ * cleanup owns an alternative, so with none left the commit would
+ * change nothing and takes no transition. The assertion checks that
+ * invariant only. While it holds, removing it changes no execution. */
+static Goal *first_answer(Pl *p) {
+    p->run.first = false;
+    if (!p->run.depth) {
+        assert(!p->run.cleanup);
+        return NULL;
+    }
+    PL_OBSERVE(p, PL_SEEN_FIRST_COMMIT);
+    return pl_goal(p, COMMIT, NULL, NULL, NULL, 0);
+}
+void pl_begin(Pl *p, Term *query, bool first) {
+    PL_OBSERVE(p, PL_SEEN_CELL_BEGIN);
     pl_prepare(p);
+    p->run.first = first;
     Term *goal = pl_goal_term(p, query);
     p->run.todo = goal ? invoke(p, goal, NULL, NULL, 0) : NULL;
 }
@@ -983,9 +1021,11 @@ static PlStatus advance(Pl *p, int64_t budget) {
             p->run.failed = false;
         }
         Goal *current = p->run.todo;
+        if (!current && p->run.first)
+            current = p->run.todo = first_answer(p);
         if (!current) {
             p->run.step_handler = NULL;
-            if (p->run.scan && p->run.vars.len)
+            if (p->run.scan && p->run.vars.len && p->run.named)
                 pl_scan_readout(p);
             p->run.yielded = true;
             return PL_ANSWER;
@@ -1000,6 +1040,7 @@ static PlStatus advance(Pl *p, int64_t budget) {
             current = pl_scan_prepare(p, current);
         if (current->op == CALL && (p->heap->live_bytes > p->collect_after || pl_reclaim_due(p)))
             current = pl_compact_tail(p, current);
+        PL_OBSERVE_STEP(p, current);
         Handler *scope = current->handler;
         if (!step(p, current, &budget)) {
             if (p->error || current->op == THROW_GOAL) {

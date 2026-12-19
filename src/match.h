@@ -685,7 +685,7 @@ bool      bindings_register_complete_contextual_frame(
              uint32_t source_len, CettaFrameIdentity epoch);
 bool bindings_register_complete_frame_schema(
     Bindings *bindings, BindingsFrameSchema *schema, CettaFrameIdentity epoch);
-/* Admit one immutable presented schema into an activation whose complete
+/* Admit one presented schema into an activation whose complete
  * variable inventory is not known in advance.  Later schemas for the same
  * epoch are merged by source id until that frame is explicitly completed. */
 bool bindings_builder_register_frame_schema(
@@ -693,8 +693,8 @@ bool bindings_builder_register_frame_schema(
 bool bindings_builder_register_complete_frame_schema(
     BindingsBuilder *builder, BindingsFrameSchema *schema, CettaFrameIdentity epoch);
 /* Runtime-created slots extend the logical activation domain; backing is
- * reserved when a slot is written. The prepared syntax inventory remains
- * immutable, and no source-id inventory is collected. */
+ * reserved when a slot is written. The prepared syntax inventory keeps its
+ * slots, and no source-id inventory is collected. */
 Atom *bindings_builder_new_variable(BindingsBuilder *builder, Arena *arena,
                                     CettaFrameIdentity frame);
 /* One continuation-owned activation frame.  Writes remain private while a
@@ -935,7 +935,8 @@ bool bindings_from_atom(Atom *atom, Bindings *out);
  * immutable syntax; they never introduce another substitution authority. */
 void bindings_owners_retain(BindingsOwners *owners);
 void bindings_owners_release(BindingsOwners *owners);
-void bindings_inherit_owners(Bindings *destination, const Bindings *source);
+bool bindings_inherit_owners(Bindings *destination, const Bindings *source)
+    __attribute__((warn_unused_result));
 void      binding_set_init(BindingSet *bs);
 void      binding_set_free(BindingSet *bs);
 bool      binding_set_push(BindingSet *bs, const Bindings *b);
@@ -981,6 +982,11 @@ BindingsBuilderWriteMark bindings_builder_write_mark(const BindingsBuilder *bb);
  * undid.  False when `visit` is. */
 bool      bindings_builder_visit_bound_since(
               const BindingsBuilder *bb, BindingsBuilderWriteMark since,
+              bool (*visit)(void *context, VarId var), void *context);
+/* The same for the variables bound from `since` up to, not including, `until`. */
+bool      bindings_builder_visit_bound_between(
+              const BindingsBuilder *bb, BindingsBuilderWriteMark since,
+              BindingsBuilderWriteMark until,
               bool (*visit)(void *context, VarId var), void *context);
 /* Begin/end one non-nested region whose intermediate physical states are not
  * observed.  Begin captures the exact entrance mark.  End either publishes
@@ -1041,6 +1047,23 @@ bool      bindings_builder_add_id_fresh(BindingsBuilder *bb, VarId var_id,
                                         SymbolId spelling, Atom *val);
 bool      bindings_builder_add_var_fresh(BindingsBuilder *bb, Atom *var,
                                          Atom *val);
+/* Match two rows of materialized terms, one of fresh variables and
+ * the other of images in triangular order. Supply a builder or a plain
+ * binding store. An active builder owns the writes and their undo.
+ * DEFER leaves the store unchanged. A failed write, like sequential
+ * extension, leaves its successful prefix to the caller's rollback. */
+typedef enum {
+    BINDINGS_BATCH_DEFER, BINDINGS_BATCH_OK, BINDINGS_BATCH_FAILED
+} BindingsBatchResult;
+BindingsBatchResult bindings_try_triangular(
+    Bindings *bindings, BindingsBuilder *builder,
+    Atom *const *variables, Atom *const *values, size_t count);
+
+/* Bind VAR to VAL, which the caller has resolved, unless VAR already has a
+ * binding: then false, with that binding in *held and nothing written. False
+ * with *held empty is a refusal, as for bindings_builder_add_var_fresh. */
+bool      bindings_builder_add_var_unless_bound(BindingsBuilder *bb, Atom *var,
+                                                Atom *val, BindingValue *held);
 bool      bindings_builder_try_merge(BindingsBuilder *bb, const Bindings *src);
 const Bindings *bindings_builder_bindings(const BindingsBuilder *bb);
 void      bindings_builder_take(BindingsBuilder *bb, Bindings *out);

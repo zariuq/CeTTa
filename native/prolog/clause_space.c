@@ -103,7 +103,7 @@ static AtomId checked(AtomId id) {
 }
 static AtomId symbol(Pl *p, Name name) {
     return checked(tu_intern_symbol(cetta_term_domain_universe(p->domain),
-                                    pl_spelling_id(p->symbols, &p->scratch, name)));
+                                    pl_name_symbol(p, name)));
 }
 static VarId slot_id(Pl *p, size_t slot) {
     PlSpace *s = p->space;

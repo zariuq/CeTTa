@@ -6,8 +6,8 @@
 bool pl_term_operation(Name name, unsigned arity, Op op) {
     switch (arity) {
     case 1:
-        return !strcmp(name, "ground") || !strcmp(name, "acyclic_term") ||
-               pl_type_test(name, VARIABLE, false) >= 0;
+        return pl_type_test_name(name) || !strcmp(name, "ground") ||
+               !strcmp(name, "acyclic_term");
     case 2:
         return op == ARITHMETIC || pl_binary_term_op(op) || !strcmp(name, "subsumes_term") ||
                !strcmp(name, "term_variables") || !strcmp(name, "atom_length") ||

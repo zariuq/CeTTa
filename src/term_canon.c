@@ -180,11 +180,13 @@ bool cetta_var_map_reserve(CettaVarMap *map, uint32_t needed) {
     return true;
 }
 
+size_t cetta_var_map_position(const CettaVarMap *map, VarId source_id) {
+    return map ? cetta_var_index_find_records(
+        &map->index, map->items, sizeof(*map->items), map->len, source_id) : SIZE_MAX;
+}
+
 Atom *cetta_var_map_lookup(const CettaVarMap *map, VarId source_id) {
-    if (!map)
-        return NULL;
-    size_t position = cetta_var_index_find_records(
-        &map->index, map->items, sizeof(*map->items), map->len, source_id);
+    size_t position = cetta_var_map_position(map, source_id);
     return position == SIZE_MAX ? NULL : map->items[position].mapped_var;
 }
 

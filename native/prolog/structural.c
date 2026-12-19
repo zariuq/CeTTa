@@ -54,8 +54,11 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
     Term *x = pl_arity(t) ? arg(t, 0) : NULL, *y = pl_arity(t) > 1 ? arg(t, 1) : NULL,
          *z = pl_arity(t) > 2 ? arg(t, 2) : NULL;
     *found = true;
-    if (has(t, "subsumes_term", 2))
+    if (has(t, "subsumes_term", 2)) {
+        /* pl_subsumes makes exactly one call to the cell unifier. */
+        PL_OBSERVE(p, PL_SEEN_CELL_UNIFY);
         return pl_subsumes(p, x, y);
+    }
     if (has(t, "ground", 1) || has(t, "term_variables", 2)) {
         if (y && !pl_items(p, y, true, NULL, NULL))
             return false;

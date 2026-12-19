@@ -8338,6 +8338,8 @@ static void atom_deep_copy_buffer_store(
         if (cap < memo->buffer_cap || cap > SIZE_MAX / sizeof(*memo->buffers))
             cetta_oom(SIZE_MAX);
         AtomDeepCopyBufferSlot *slots = cetta_malloc(cap * sizeof(*slots));
+        if (!slots)
+            return;
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
             cap * sizeof(*slots));
         memset(slots, 0, cap * sizeof(*slots));
@@ -8404,7 +8406,7 @@ static Atom *atom_deep_copy_memo_lookup(const AtomDeepCopyMemo *memo,
     }
 }
 
-static bool atom_deep_copy_memo_grow(AtomDeepCopyMemo *memo) {
+static __attribute__((noinline)) bool atom_deep_copy_memo_grow(AtomDeepCopyMemo *memo) {
     if (!memo)
         return false;
     size_t old_cap = memo->cap;
@@ -8412,6 +8414,8 @@ static bool atom_deep_copy_memo_grow(AtomDeepCopyMemo *memo) {
     AtomDeepCopyMemoSlot *old_slots = memo->slots;
     AtomDeepCopyMemoSlot *new_slots =
         cetta_malloc(sizeof(AtomDeepCopyMemoSlot) * new_cap);
+    if (!new_slots)
+        return false;
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
         sizeof(*new_slots) * new_cap);
     atom_deep_copy_memo_clear(new_slots, new_cap);
@@ -9130,6 +9134,8 @@ bool atom_deep_copy_session_install_inventory(AtomDeepCopySession *session,
         atom_deep_copy_session_inventory(session, kind))
         return false;
     AtomDeepCopyInventory *entry = cetta_malloc(sizeof(*entry));
+    if (!entry)
+        return false;
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
                            sizeof(*entry));
     *entry = (AtomDeepCopyInventory){kind, inventory, release, session->inventories};

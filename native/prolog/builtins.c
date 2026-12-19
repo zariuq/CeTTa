@@ -179,11 +179,14 @@ Pred *pl_by_indicator(Pl *p, Term *x, bool create) {
         pl_error(p, "representation_error", "max_arity", NULL);
         return NULL;
     }
-    if (pl_reserved(p, pl_name(name), (unsigned)pl_i64(n) + extra)) {
+    unsigned arity = (unsigned)pl_i64(n) + extra;
+    if (pl_protected(p, pl_name(name), arity)) {
         pl_permission(p, "modify", "static_procedure", x);
         return NULL;
     }
-    return pl_pred_in(p, module, pl_name(name), (unsigned)pl_i64(n) + extra, create);
+    /* A declaration defines the predicate in its module. */
+    return create ? pl_definition(p, module, pl_name(name), arity)
+                  : pl_pred_in(p, module, pl_name(name), arity, false);
 }
 typedef struct {
     Cursor cursor;
@@ -202,6 +205,7 @@ static bool inspect(Pl *p, Goal *g, Term *head, Term *body, Cursor cursor, bool 
         pl_retry(p, g, 0, more);
     }
     Term **slots;
+    PL_OBSERVE(p, PL_SEEN_CELL_HEAD);
     if (!pl_match_head(p, c, head, &slots) || !unify(p, body, pl_instance(p, c->code->term, slots)))
         return false;
     Term *call = deref(g->term);
@@ -227,7 +231,12 @@ static bool clauses(Pl *p, Goal *g, Term *head, Term *body, bool retract) {
     if (pl_tag(head) != FUNCTOR)
         return pl_type(p, "callable", head);
     Pred *pred = pl_pred_in(p, module, pl_name(head), pl_arity(head), false);
-    if ((pred ? pred->reserved : pl_reserved(p, pl_name(head), pl_arity(head))) ||
+    /* Without a definition the name may be a built-in. Its clauses are
+     * private. Only a protected one is a static procedure to retract from. */
+    bool builtin = !(pred && pred->defined) &&
+                   (retract ? pl_protected(p, pl_name(head), pl_arity(head))
+                            : pl_reserved(p, pl_name(head), pl_arity(head)));
+    if (builtin || (pred && pred->protected) ||
         (pred && pred->defined && !pred->dynamic && (retract || !pl_swi(p))))
         return pl_permission(p, retract ? "modify" : "access",
                              retract ? "static_procedure" : "private_procedure",
@@ -252,25 +261,47 @@ static bool check_operator(Pl *p, int priority, Name spec, Term *x) {
                 return pl_permission(p, "create", "operator", x);
     return true;
 }
+/* The type tests of ISO 8.3 and callable/1. Their evaluation and the
+ * term operations both use this table. The signature table above lists
+ * the same names again, as built-in predicates. */
+typedef enum {
+    TEST_VAR,
+    TEST_NONVAR,
+    TEST_INTEGER,
+    TEST_FLOAT,
+    TEST_NUMBER,
+    TEST_ATOM,
+    TEST_ATOMIC,
+    TEST_COMPOUND,
+    TEST_CALLABLE,
+    TEST_NONE
+} TypeTest;
+static const char *const type_tests[TEST_NONE] = {
+    [TEST_VAR] = "var",       [TEST_NONVAR] = "nonvar", [TEST_INTEGER] = "integer",
+    [TEST_FLOAT] = "float",   [TEST_NUMBER] = "number", [TEST_ATOM] = "atom",
+    [TEST_ATOMIC] = "atomic", [TEST_COMPOUND] = "compound", [TEST_CALLABLE] = "callable"};
+static TypeTest type_test(Name name) {
+    for (TypeTest i = 0; i < TEST_NONE; i++)
+        if (*type_tests[i] == *name && !strcmp(type_tests[i], name))
+            return i;
+    return TEST_NONE;
+}
+bool pl_type_test_name(Name name) {
+    return type_test(name) != TEST_NONE;
+}
 int pl_type_test(Name name, Tag tag, bool compound) {
-    if (!strcmp(name, "var"))
-        return tag == VARIABLE;
-    if (!strcmp(name, "nonvar"))
-        return tag != VARIABLE;
-    if (!strcmp(name, "integer"))
-        return tag == INTEGER || tag == PL_BIGINT;
-    if (!strcmp(name, "float"))
-        return tag == REAL;
-    if (!strcmp(name, "number"))
-        return tag == REAL || tag == INTEGER || tag == PL_BIGINT;
-    if (!strcmp(name, "atom"))
-        return tag == FUNCTOR && !compound;
-    if (!strcmp(name, "atomic"))
-        return !compound && tag != VARIABLE;
-    if (!strcmp(name, "compound"))
-        return compound;
-    if (!strcmp(name, "callable"))
-        return tag == FUNCTOR;
+    switch (type_test(name)) {
+    case TEST_VAR: return tag == VARIABLE;
+    case TEST_NONVAR: return tag != VARIABLE;
+    case TEST_INTEGER: return tag == INTEGER || tag == PL_BIGINT;
+    case TEST_FLOAT: return tag == REAL;
+    case TEST_NUMBER: return tag == REAL || tag == INTEGER || tag == PL_BIGINT;
+    case TEST_ATOM: return tag == FUNCTOR && !compound;
+    case TEST_ATOMIC: return !compound && tag != VARIABLE;
+    case TEST_COMPOUND: return compound;
+    case TEST_CALLABLE: return tag == FUNCTOR;
+    case TEST_NONE: break;
+    }
     return -1;
 }
 
@@ -303,6 +334,7 @@ bool pl_builtin(Pl *p, Goal *g, bool *found) {
         if (!a)
             return false;
         Goal *cut = pl_goal(p, COMMIT, NULL, g->next, g->handler, p->run.depth);
+        PL_OBSERVE(p, PL_SEEN_FIRST_COMMIT);
         p->run.todo = pl_goal(p, pl_opcode(p, a), a, cut, g->handler, p->run.depth);
         return true;
     }
@@ -364,7 +396,7 @@ bool pl_builtin(Pl *p, Goal *g, bool *found) {
         if (pl_tag(a) != FUNCTOR)
             return pl_type(p, "callable", a);
         Pred *pred = pl_pred_in(p, module, pl_name(a), pl_arity(a), true);
-        if (pred->reserved || (pred->defined && !pred->dynamic))
+        if (pred->protected || (pred->defined && !pred->dynamic))
             return pl_permission(p, "modify", "static_procedure",
                                  pl_indicator(p, pl_name(a), pl_arity(a)));
         pred->defined = true;
@@ -373,6 +405,7 @@ bool pl_builtin(Pl *p, Goal *g, bool *found) {
         Clause *cl;
         while ((cl = pl_take(&cur))) {
             Mark saved = mark(p);
+            PL_OBSERVE(p, PL_SEEN_CELL_HEAD);
             if (pl_match_head(p, cl, a, NULL))
                 pl_retire(p, cl, ++p->generation);
             pl_reset(p, saved);

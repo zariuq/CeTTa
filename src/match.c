@@ -126,7 +126,7 @@ typedef struct {
 } BindingsExclusiveWrite;
 
 /* The candidate-local realization of BindingVersions.ExclusiveRegion.  The
- * immutable schema is borrowed from the compiled equation.  `values` is the
+ * schema is borrowed from the compiled equation holding it.  `values` is the
  * direct current image for rule slots. `writes` preserves their exact order
  * without manufacturing Binding entries; only an exceptional write to an outer
  * frame carries a payload in the write log.  Neither array is visible through
@@ -1338,10 +1338,13 @@ bool bindings_exclusive_frame_begin(
         }
         if ((size_t)cap > SIZE_MAX / sizeof(*frame->values))
             return false;
-        frame->values = frame->values
+        BindingValue *values = frame->values
             ? cetta_realloc(frame->values,
                   (size_t)cap * sizeof(*frame->values))
             : cetta_malloc((size_t)cap * sizeof(*frame->values));
+        if (!values)
+            return false;
+        frame->values = values;
         frame->value_cap = cap;
     }
     if (len > 0u)
@@ -1499,9 +1502,15 @@ static BindingsLookupIndex *bindings_lookup_index_alloc(size_t capacity) {
     bindings_single_reach_configure_invalidation();
 #endif
     BindingsLookupIndex *index = cetta_malloc(sizeof(*index));
+    if (!index)
+        return NULL;
     atomic_init(&index->references, 1u);
     index->slots =
         cetta_malloc(capacity * sizeof(*index->slots));
+    if (!index->slots) {
+        free(index);
+        return NULL;
+    }
     memset(index->slots, 0, capacity * sizeof(*index->slots));
     index->capacity = capacity;
     index->count = 0u;
@@ -2099,9 +2108,12 @@ static bool bindings_lookup_index_single_cached_reserve(
     }
     if (capacity > SIZE_MAX / sizeof(*index->single_cached_ids))
         return false;
-    index->single_cached_ids = cetta_realloc(
+    VarId *ids = cetta_realloc(
         index->single_cached_ids,
         capacity * sizeof(*index->single_cached_ids));
+    if (!ids)
+        return false;
+    index->single_cached_ids = ids;
     index->single_cached_cap = capacity;
     return true;
 }
@@ -2265,11 +2277,13 @@ static bool bindings_lookup_index_rehash(BindingsLookupIndex *index,
         capacity > SIZE_MAX / sizeof(*index->slots)) {
         return false;
     }
+    BindingsLookupIndexSlot *slots =
+        cetta_malloc(capacity * sizeof(*slots));
+    if (!slots)
+        return false;
     bindings_lookup_index_clear_single_reach_cache(index, 0u);
     BindingsLookupIndexSlot *old_slots = index->slots;
     size_t old_capacity = index->capacity;
-    BindingsLookupIndexSlot *slots =
-        cetta_malloc(capacity * sizeof(*slots));
     memset(slots, 0, capacity * sizeof(*slots));
     index->slots = slots;
     index->capacity = capacity;
@@ -2295,6 +2309,8 @@ static BindingsLookupIndex *bindings_lookup_index_build(
         return NULL;
     BindingsLookupIndex *index =
         bindings_lookup_index_alloc(capacity);
+    if (!index)
+        return NULL;
     for (uint32_t i = 0u; i < len; i++) {
         if (bindings_frame_index_owns_id(
                 bindings, bindings_entry_at(bindings, i)->var_id)) {
@@ -2319,6 +2335,8 @@ static bool bindings_lookup_index_detach(Bindings *bindings) {
     }
     BindingsLookupIndex *copy =
         bindings_lookup_index_alloc(index->capacity);
+    if (!copy)
+        return false;
     memcpy(copy->slots, index->slots,
            index->capacity * sizeof(*copy->slots));
     copy->count = index->count;
@@ -2328,6 +2346,10 @@ static bool bindings_lookup_index_detach(Bindings *bindings) {
         copy->single_cached_ids = cetta_malloc(
             index->single_cached_len *
             sizeof(*copy->single_cached_ids));
+        if (!copy->single_cached_ids) {
+            bindings_lookup_index_release(copy);
+            return false;
+        }
         memcpy(copy->single_cached_ids,
                index->single_cached_ids,
                index->single_cached_len *
@@ -2400,8 +2422,13 @@ static void bindings_lookup_index_truncate(Bindings *bindings,
     BindingsLookupIndex *index = bindings->lookup_index;
     if (!index || index->synced_len <= new_len)
         return;
-    if (!bindings_lookup_index_detach(bindings))
+    /* A shared index that cannot be copied is dropped: kept, it would
+     * describe the discarded suffix once the length matched again. */
+    if (!bindings_lookup_index_detach(bindings)) {
+        bindings_lookup_index_release(index);
+        bindings->lookup_index = NULL;
         return;
+    }
     index = bindings->lookup_index;
     /* A later append may reuse the same logical length with a different
      * suffix.  Derived terminal roots from the discarded suffix must not
@@ -3107,9 +3134,12 @@ static bool bindings_single_reach_path_reserve(size_t needed) {
     }
     if (capacity > SIZE_MAX / sizeof(*g_bindings_single_reach_path))
         return false;
-    g_bindings_single_reach_path = cetta_realloc(
+    size_t *path = cetta_realloc(
         g_bindings_single_reach_path,
         capacity * sizeof(*g_bindings_single_reach_path));
+    if (!path)
+        return false;
+    g_bindings_single_reach_path = path;
     g_bindings_single_reach_path_cap = capacity;
     return true;
 }
@@ -3734,6 +3764,8 @@ static bool bindings_normalize_constraints(Bindings *b) {
     BindingConstraint pending_stack[BINDINGS_TEMP_STACK_CAP];
     BindingConstraint *pending = bindings_temp_constraints_alloc(
         b->eq_len, pending_stack, BINDINGS_TEMP_STACK_CAP);
+    if (!pending)
+        return false;
     uint32_t npending = b->eq_len;
     for (uint32_t i = 0; i < npending; i++)
         pending[i] = b->constraints[i];
@@ -4004,8 +4036,10 @@ static bool bindings_fork_version(Bindings *dst, const Bindings *src) {
     dst->cycle_state = src->cycle_state;
     memcpy(dst->rhs_variable_bloom, src->rhs_variable_bloom,
            sizeof(dst->rhs_variable_bloom));
-    if (src->owners)
-        bindings_inherit_owners(dst, src);
+    if (src->owners && !bindings_inherit_owners(dst, src)) {
+        bindings_free(dst);
+        return false;
+    }
     bindings_prime_assign(dst, src);
     return true;
 }
@@ -4089,8 +4123,8 @@ bool bindings_transport_logical(Bindings *dst, const Bindings *src,
     bindings_init(dst);
     if (!transport || bindings_prime_present(src))
         return false;
-    if (src->owners)
-        bindings_inherit_owners(dst, src);
+    if (src->owners && !bindings_inherit_owners(dst, src))
+        goto fail;
     if (src->eq_len > 0u &&
         !bindings_reserve_constraints(dst, src->eq_len)) {
         bindings_free(dst);
@@ -4275,8 +4309,10 @@ bool bindings_factor_prefix(Bindings *full, const Bindings *base,
         same_receipt = prime_need_receipt_equal(
             bindings_receipt_view(base), bindings_receipt_view(full));
 #endif
-        if (full->owners)
-            bindings_inherit_owners(&suffix, full);
+        if (full->owners && !bindings_inherit_owners(&suffix, full)) {
+            bindings_free(&suffix);
+            return false;
+        }
         if (!same_need || !same_branch_state || !same_receipt ||
             !same_occurrence)
             bindings_prime_assign(&suffix, full);
@@ -4365,8 +4401,10 @@ bool bindings_factor_prefix(Bindings *full, const Bindings *base,
     same_receipt = prime_need_receipt_equal(
         bindings_receipt_view(base), bindings_receipt_view(full));
 #endif
-    if (full->owners)
-        bindings_inherit_owners(&suffix, full);
+    if (full->owners && !bindings_inherit_owners(&suffix, full)) {
+        bindings_free(&suffix);
+        return false;
+    }
     if (!same_need || !same_branch_state || !same_receipt ||
         !same_occurrence)
         bindings_prime_assign(&suffix, full);
@@ -4441,12 +4479,17 @@ static BindingsFrameRelocations *bindings_frame_relocations(
         session, &bindings_frame_relocation_inventory_kind);
     if (memo) return memo;
     memo = cetta_malloc(sizeof(*memo));
+    if (!memo) return NULL;
     memset(memo, 0, sizeof(*memo));
     /* A promotion relocates a frame or two: the table starts small and
      * doubles (bindings_frame_relocation_store), and its release walks
      * every slot. */
     memo->capacity = 4u;
     memo->entries = cetta_malloc(memo->capacity * sizeof(*memo->entries));
+    if (!memo->entries) {
+        free(memo);
+        return NULL;
+    }
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
         sizeof(*memo) + memo->capacity * sizeof(*memo->entries));
     memset(memo->entries, 0, memo->capacity * sizeof(*memo->entries));
@@ -4464,6 +4507,7 @@ static bool bindings_frame_relocation_store(BindingsFrameRelocations *memo,
         if (memo->capacity > SIZE_MAX / 2u / sizeof(*memo->entries)) return false;
         BindingsFrameRelocations grown = {.capacity = memo->capacity * 2u, .count = memo->count};
         grown.entries = cetta_malloc(grown.capacity * sizeof(*grown.entries));
+        if (!grown.entries) return false;
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES,
             grown.capacity * sizeof(*grown.entries));
         memset(grown.entries, 0, grown.capacity * sizeof(*grown.entries));
@@ -5135,6 +5179,8 @@ char *arena_tagged_var_name(Arena *a, const char *name, CettaFrameIdentity suffi
     size_t name_len = strlen(name);
     size_t needed = name_len + 1 + 20 + 1;
     char *buf = arena_alloc(a, needed);
+    if (!buf)
+        return NULL;
     snprintf(buf, needed, "%s#%" PRIu64, name, suffix.word);
     return buf;
 }
@@ -5488,8 +5534,8 @@ static bool bindings_merge_current_binding(
 }
 
 static bool bindings_try_merge_inplace(Bindings *dst, const Bindings *src) {
-    if (src->owners)
-        bindings_inherit_owners(dst, src);
+    if (src->owners && !bindings_inherit_owners(dst, src))
+        return false;
     bindings_assert_no_private_variant_slots(dst);
     bindings_assert_no_private_variant_slots(src);
     /* Only touch Prime state (and materialize dst's occurrence) when either
@@ -5520,6 +5566,8 @@ static bool bindings_try_merge_inplace(Bindings *dst, const Bindings *src) {
     BindingConstraint pending_stack[BINDINGS_TEMP_STACK_CAP];
     BindingConstraint *pending = bindings_temp_constraints_alloc(
         pending_cap, pending_stack, BINDINGS_TEMP_STACK_CAP);
+    if (!pending)
+        return false;
     uint32_t npending = 0;
     for (uint32_t i = 0; i < dst->eq_len; i++)
         pending[npending++] = dst->constraints[i];
@@ -5673,6 +5721,8 @@ static bool bindings_apply_seen_reserve(
         next *= 2u;
     }
     VarId *grown = cetta_malloc(sizeof(*grown) * (size_t)next);
+    if (!grown)
+        return false;
     if (used > 0u)
         memcpy(grown, seen->ids, sizeof(*grown) * (size_t)used);
     if (seen->heap)
@@ -5734,6 +5784,9 @@ static bool bindings_apply_memo_reserve(BindingApplyMemo *memo, uint32_t needed)
         new_cap *= 2;
     VarId *new_ids = cetta_malloc(sizeof(VarId) * new_cap);
     Atom **new_vals = cetta_malloc(sizeof(Atom *) * new_cap);
+    if (!new_ids || !new_vals) {
+        free(new_ids); free(new_vals); return false;
+    }
     if (memo->len > 0) {
         memcpy(new_ids, memo->ids, sizeof(VarId) * memo->len);
         memcpy(new_vals, memo->vals, sizeof(Atom *) * memo->len);
@@ -5782,6 +5835,8 @@ static bool bindings_apply_memo_index_build(
         return false;
     BindingApplyMemoSlot *slots =
         cetta_malloc(slot_cap * sizeof(*slots));
+    if (!slots)
+        return false;
     memset(slots, 0, slot_cap * sizeof(*slots));
     for (uint32_t i = 0u; i < memo->len; i++) {
         if (!bindings_apply_memo_index_insert(
@@ -6411,6 +6466,8 @@ static inline BindingsApplyFrame *bindings_apply_frames_push(
         uint32_t cap = frames->cap * 2u;
         BindingsApplyFrame *grown =
             cetta_malloc(sizeof(*grown) * (size_t)cap);
+        if (!grown)
+            return NULL;
         memcpy(grown, frames->items, sizeof(*grown) * (size_t)frames->len);
         if (frames->heap)
             free(frames->items);
@@ -7575,8 +7632,11 @@ static bool bindings_builder_frame_undo_reserve(
     return true;
 }
 
+/* `found` is the entry the caller looked `slot` up in, when nothing since
+ * that lookup can have moved the directory or the slot; otherwise NULL. */
 static bool bindings_builder_record_frame_slot_value(
-        BindingsBuilder *bb, BindingsFrameRef ref, uint32_t slot,
+        BindingsBuilder *bb, BindingsFrameRef ref,
+        BindingsFrameIndexEntry *found, uint32_t slot,
         VarId id, BindingValue value,
         bool *authority_moved_out) {
     if (authority_moved_out)
@@ -7586,7 +7646,7 @@ static bool bindings_builder_record_frame_slot_value(
         bb->trail_len == 0u) {
         return false;
     }
-    BindingsFrameIndexEntry *frame =
+    BindingsFrameIndexEntry *frame = found ? found :
         bindings_frame_index_find_ref(
             bb->current.frame_index, ref);
     if (!frame)
@@ -7596,7 +7656,8 @@ static bool bindings_builder_record_frame_slot_value(
      * cannot. Complete activation inventories keep the supplied coordinate;
      * sparse images translate it at this write boundary before recording undo. */
     VarId source_id = var_source_id(id);
-    if ((slot >= frame->slot_len ||
+    if (!found &&
+        (slot >= frame->slot_len ||
          !var_id_eq(bindings_frame_slot_source_id(frame, slot), source_id)) &&
         !bindings_frame_index_find_slot(frame, source_id, &slot)) {
         return false;
@@ -7606,7 +7667,8 @@ static bool bindings_builder_record_frame_slot_value(
             bb, bb->frame_undo_len + 1u)) {
         return false;
     }
-    BindingsFrameUndoEntry undo = {
+    BindingsFrameUndoEntry *undo = &bb->frame_undo[bb->frame_undo_len];
+    *undo = (BindingsFrameUndoEntry){
         .previous_value = bindings_frame_slot_value(frame, slot),
         .previous_write_version = bindings_frame_slot_version(frame, slot),
         .frame_ref = ref,
@@ -7617,10 +7679,10 @@ static bool bindings_builder_record_frame_slot_value(
     bool authority_moved = false;
     if (!bindings_frame_index_write_resolved_slot(
             &bb->current, frame, slot, value,
-            &undo.written_write_version, &authority_moved)) {
+            &undo->written_write_version, &authority_moved)) {
         return false;
     }
-    bb->frame_undo[bb->frame_undo_len++] = undo;
+    bb->frame_undo_len++;
     if (authority_moved_out)
         *authority_moved_out = authority_moved;
     return true;
@@ -7739,25 +7801,28 @@ static uint64_t bindings_builder_next_instance_id(void) {
 }
 
 /* The undo owns the previous dependency set; current owns the new set. */
-static void bindings_builder_inherit_owners(BindingsBuilder *bb, const Bindings *source) {
-    if (!source->owners || source->owners == bb->current.owners) return;
-    BindingsOwners *previous = bb->current.owners;
-    bindings_owners_retain(previous);
-    bindings_inherit_owners(&bb->current, source);
-    if (bb->current.owners == previous) {
-        bindings_owners_release(previous);
-        return;
-    }
-    assert(bb->trail_len > 0u);
+static bool bindings_builder_inherit_owners(BindingsBuilder *bb, const Bindings *source) {
+    if (!source->owners || source->owners == bb->current.owners) return true;
     if (bb->owner_undo_len == bb->owner_undo_cap) {
         uint32_t cap = bb->owner_undo_cap ? bb->owner_undo_cap * 2u : 4u;
         if (cap <= bb->owner_undo_len) abort();
-        bb->owner_undo = cetta_realloc(bb->owner_undo, (size_t)cap * sizeof(*bb->owner_undo));
+        BindingsOwnerUndo *undo = cetta_realloc(bb->owner_undo, (size_t)cap * sizeof(*bb->owner_undo));
+        if (!undo) return false;
+        bb->owner_undo = undo;
         bb->owner_undo_cap = cap;
     }
+    BindingsOwners *previous = bb->current.owners;
+    bindings_owners_retain(previous);
+    bool inherited = bindings_inherit_owners(&bb->current, source);
+    if (bb->current.owners == previous) {
+        bindings_owners_release(previous);
+        return inherited;
+    }
+    assert(bb->trail_len > 0u);
     bb->owner_undo[bb->owner_undo_len++] = (BindingsOwnerUndo){
         .previous = previous, .trail_mark = bb->trail_len - 1u,
     };
+    return inherited;
 }
 
 static void bindings_builder_discard_owner_history(BindingsBuilder *bb) {
@@ -7887,6 +7952,10 @@ bool bindings_builder_clone(BindingsBuilder *dst,
     }
     if (src->owner_undo_len > 0u) {
         dst->owner_undo = cetta_malloc((size_t)src->owner_undo_len * sizeof(*dst->owner_undo));
+        if (!dst->owner_undo) {
+            bindings_builder_free(dst);
+            return false;
+        }
         memcpy(dst->owner_undo, src->owner_undo,
                (size_t)src->owner_undo_len * sizeof(*dst->owner_undo));
         dst->owner_undo_len = dst->owner_undo_cap = src->owner_undo_len;
@@ -7901,6 +7970,10 @@ bool bindings_builder_clone(BindingsBuilder *dst,
         }
         dst->trail = cetta_malloc(
             (size_t)src->trail_len * sizeof(*dst->trail));
+        if (!dst->trail) {
+            bindings_builder_free(dst);
+            return false;
+        }
         memcpy(dst->trail, src->trail,
                (size_t)src->trail_len * sizeof(*dst->trail));
         dst->trail_len = src->trail_len;
@@ -7914,6 +7987,10 @@ bool bindings_builder_clone(BindingsBuilder *dst,
         }
         dst->frame_undo = cetta_malloc(
             (size_t)src->frame_undo_len * sizeof(*dst->frame_undo));
+        if (!dst->frame_undo) {
+            bindings_builder_free(dst);
+            return false;
+        }
         memcpy(dst->frame_undo, src->frame_undo,
                (size_t)src->frame_undo_len * sizeof(*dst->frame_undo));
         dst->frame_undo_len = src->frame_undo_len;
@@ -7928,6 +8005,10 @@ bool bindings_builder_clone(BindingsBuilder *dst,
         dst->frame_registration_undo = cetta_malloc(
             (size_t)src->frame_registration_undo_len *
                 sizeof(*dst->frame_registration_undo));
+        if (!dst->frame_registration_undo) {
+            bindings_builder_free(dst);
+            return false;
+        }
         memcpy(dst->frame_registration_undo,
                src->frame_registration_undo,
                (size_t)src->frame_registration_undo_len *
@@ -8186,13 +8267,30 @@ void bindings_builder_free(BindingsBuilder *bb) {
     bindings_free(&bb->current);
 }
 
+/* A mark to roll back to sits above every effect made before it.  A frame
+ * registration is recorded at the current trail length, above the latest
+ * checkpoint, so a rollback to that length would remove it with its escape
+ * evidence.  While one sits there (the save barrier) a checkpoint closes it
+ * first.  UINT32_MAX when the trail cannot grow. */
+static uint32_t bindings_builder_rollback_mark(BindingsBuilder *bb) {
+    if (bb->frame_registration_save_barrier) {
+        bool created = false;
+        if (!bindings_builder_snapshot(bb, &created) || !created)
+            return UINT32_MAX;
+    }
+    return bb->trail_len;
+}
+
 bool bindings_builder_begin_unobserved_write_region(
         BindingsBuilder *bb) {
     if (!bb || bb->unobserved_write_region_active)
         return false;
+    uint32_t entry_mark = bindings_builder_rollback_mark(bb);
+    if (entry_mark == UINT32_MAX)
+        return false;
     bb->unobserved_write_region_active = true;
     bb->unobserved_write_region_has_checkpoint = false;
-    bb->unobserved_write_region_entry_mark = bb->trail_len;
+    bb->unobserved_write_region_entry_mark = entry_mark;
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_BINDINGS_UNOBSERVED_REGION_ENTER);
     return true;
@@ -8218,14 +8316,9 @@ uint32_t bindings_builder_save(BindingsBuilder *bb) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_BINDINGS_UNOBSERVED_REGION_SAVE_BARRIER);
     }
-    if (bb->frame_registration_save_barrier) {
-        bool created = false;
-        bool recorded = bindings_builder_snapshot(bb, &created);
-        assert(recorded && created);
-        if (!recorded || !created)
-            return UINT32_MAX;
-    }
-    return bb->trail_len;
+    uint32_t mark = bindings_builder_rollback_mark(bb);
+    assert(mark != UINT32_MAX);
+    return mark;
 }
 
 void bindings_builder_rollback(BindingsBuilder *bb, uint32_t mark) {
@@ -8334,14 +8427,22 @@ BindingsBuilderWriteMark bindings_builder_write_mark(
 bool bindings_builder_visit_bound_since(
     const BindingsBuilder *bb, BindingsBuilderWriteMark since,
     bool (*visit)(void *context, VarId var), void *context) {
+    return bindings_builder_visit_bound_between(bb, since, bindings_builder_write_mark(bb), visit,
+                                                context);
+}
+
+bool bindings_builder_visit_bound_between(
+    const BindingsBuilder *bb, BindingsBuilderWriteMark since, BindingsBuilderWriteMark until,
+    bool (*visit)(void *context, VarId var), void *context) {
     if (!bb || !visit)
         return false;
-    for (uint32_t entry_index = since.entries; entry_index < bb->current.len; entry_index++) {
+    for (uint32_t entry_index = since.entries;
+         entry_index < until.entries && entry_index < bb->current.len; entry_index++) {
         if (!visit(context, bindings_entry_at(&bb->current, entry_index)->var_id))
             return false;
     }
-    for (uint32_t index = since.frame_writes; index < bb->frame_undo_len;
-         index++) {
+    for (uint32_t index = since.frame_writes;
+         index < until.frame_writes && index < bb->frame_undo_len; index++) {
         const BindingsFrameUndoEntry *undo = &bb->frame_undo[index];
         if (!visit(context, var_epoch_id(var_id_from_base(undo->source_id),
                                          undo->frame_ref.identity)))
@@ -8398,22 +8499,36 @@ static bool bindings_builder_add_constraint_internal(BindingsBuilder *bb,
                                                      BindingValue lhs, BindingValue rhs,
                                                      bool normalize_constraints);
 
+/* With `held_out`, the caller has resolved `val` and meets a variable that
+ * already has a binding itself: that binding is reported in *held_out and
+ * nothing is written. A resolved value is unbound or not a variable, so the
+ * guard below against a value already pointing back at the variable has
+ * nothing to find. */
 static bool bindings_builder_add_id_internal_with_cycle_evidence(
         BindingsBuilder *bb, VarId var_id,
         SymbolId spelling, Atom *name_key, BindingValue val,
         bool has_cycle_evidence,
         BindingsReachability cycle_evidence,
-        BindingValue *authoritative_value_out) {
+        BindingValue *authoritative_value_out,
+        BindingValue *held_out) {
     if (authoritative_value_out)
         *authoritative_value_out = binding_value_from_atom(NULL);
+    if (held_out)
+        *held_out = binding_value_from_atom(NULL);
     if (!bb)
         return false;
     const BindingsFrameIndexEntry *framed_entry = NULL;
     uint32_t framed_slot = 0u;
+    /* Taken just before the first effect of this write that a rollback
+     * undoes; a path with no such effect takes none. */
+    uint32_t rollback_mark = UINT32_MAX;
     bool framed = binding_id_has_frame(var_id);
     if (framed && !bindings_frame_index_find_coordinate(
             &bb->current, var_id, &framed_entry, &framed_slot)) {
-        if (!bindings_builder_frame_index_ensure_id(bb, var_id) ||
+        /* Registering the target's frame is the first such effect. */
+        rollback_mark = bindings_builder_rollback_mark(bb);
+        if (rollback_mark == UINT32_MAX ||
+            !bindings_builder_frame_index_ensure_id(bb, var_id) ||
             !bindings_frame_index_find_coordinate(
                 &bb->current, var_id, &framed_entry, &framed_slot))
             return false;
@@ -8421,7 +8536,7 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
     if (val.skeleton->kind == ATOM_VAR &&
         binding_var_eq(var_id, binding_value_variable_id(val)))
         return true;
-    if (val.skeleton->kind == ATOM_VAR) {
+    if (val.skeleton->kind == ATOM_VAR && !held_out) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_BINDINGS_LOOKUP_ADD_GUARD);
         BindingValue other = bindings_lookup_value(&bb->current, val);
         if (other.skeleton && other.skeleton->kind == ATOM_VAR &&
@@ -8432,6 +8547,9 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
     BindingsFrameRef framed_ref = framed
         ? (BindingsFrameRef){.identity = framed_entry->epoch}
         : (BindingsFrameRef){0};
+    /* Still the target's entry at the write unless presentation or RHS
+     * admission below has run: either may move the directory. */
+    BindingsFrameIndexEntry *write_entry = (BindingsFrameIndexEntry *)framed_entry;
     bool target_unescaped = framed && !framed_entry->rhs_escaped;
     BindingValue existing = binding_value_from_atom(NULL);
     if (framed) {
@@ -8439,10 +8557,17 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
          * boundary and keep only the stable reference afterward. RHS admission
          * below may also move sparse slots, so the write resolves them again. */
         existing = bindings_frame_slot_value(framed_entry, framed_slot);
-        if (!bindings_frame_index_ensure_presentation_slot(
-                &bb->current, framed_ref, framed_slot,
-                var_id, spelling, name_key)) {
+        if (existing.skeleton && held_out) {
+            *held_out = existing;
             return false;
+        }
+        if (!bindings_frame_slot_presents(framed_entry, framed_slot, var_id,
+                                          spelling, name_key)) {
+            write_entry = NULL;
+            if (!bindings_frame_index_ensure_presentation_slot(
+                    &bb->current, framed_ref, framed_slot,
+                    var_id, spelling, name_key))
+                return false;
         }
     } else {
         int32_t existing_idx = bindings_lookup_index(
@@ -8450,6 +8575,10 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
         if (existing_idx >= 0) {
             const Binding *existing_entry =
                 bindings_entry_at(&bb->current, (uint32_t)existing_idx);
+            if (held_out) {
+                *held_out = existing_entry->value;
+                return false;
+            }
             Atom *existing_key = existing_entry->name_key;
             if ((existing_key || name_key) &&
                 (!existing_key || !name_key ||
@@ -8467,18 +8596,26 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
             }
             return true;
         }
-        uint32_t mark = bb->trail_len;
+        if (rollback_mark == UINT32_MAX) {
+            rollback_mark = bindings_builder_rollback_mark(bb);
+            if (rollback_mark == UINT32_MAX)
+                return false;
+        }
         if (match_decoded_atoms_worklist(existing, val, NULL, bb, NULL, false)) {
             if (authoritative_value_out) {
                 *authoritative_value_out = existing;
             }
             return true;
         }
-        bindings_builder_rollback(bb, mark);
+        bindings_builder_rollback(bb, rollback_mark);
         return false;
     }
 
-    uint32_t rollback_mark = bb->trail_len;
+    if (rollback_mark == UINT32_MAX) {
+        rollback_mark = bindings_builder_rollback_mark(bb);
+        if (rollback_mark == UINT32_MAX)
+            return false;
+    }
     bool snapshot_created = false;
     if (!bindings_builder_snapshot(bb, &snapshot_created))
         return false;
@@ -8493,6 +8630,7 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
     bool val_has_vars = val.skeleton && atom_has_vars(val.skeleton);
     BindingsValueEscapeScan escape_scan;
     if (val_has_vars) {
+        write_entry = NULL;
         bindings_value_escape_scan_init(&escape_scan);
         if (!bindings_frame_index_prepare_value_context_with_escapes(
                 &bb->current, bb, &val, true, framed_ref.identity,
@@ -8501,6 +8639,12 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
             bindings_builder_rollback(bb, rollback_mark);
             return false;
         }
+        /* FreshFrameOccursCheck.bind_frame_preserves: no stored value
+         * mentions the target's frame (an unescaped entry is FrameFresh) and
+         * the value avoids the frame, so it reaches no frame variable
+         * (no_reach_of_avoids) and the occurs check has nothing to find. A
+         * frame some stored value mentions keeps the check
+         * (outer_write_breaks_elision). */
         if (!has_cycle_evidence && target_unescaped &&
             escape_scan.avoids_target) {
             if (bindings_private_audit_enabled()) {
@@ -8529,7 +8673,7 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
     if (framed) {
         bool frame_authority_moved = false;
         if (!bindings_builder_record_frame_slot_value(
-                bb, framed_ref, framed_slot, var_id, val,
+                bb, framed_ref, write_entry, framed_slot, var_id, val,
                 &frame_authority_moved)) {
             if (val_has_vars)
                 bindings_value_escape_scan_free(&escape_scan);
@@ -8606,7 +8750,7 @@ static bool bindings_builder_add_id_internal(
         SymbolId spelling, Atom *name_key, BindingValue val) {
     return bindings_builder_add_id_internal_with_cycle_evidence(
         bb, var_id, spelling, name_key, val, false,
-        BINDINGS_REACHABILITY_UNKNOWN, NULL);
+        BINDINGS_REACHABILITY_UNKNOWN, NULL, NULL);
 }
 
 bool bindings_builder_add_id_fresh(BindingsBuilder *bb, VarId var_id,
@@ -8620,6 +8764,16 @@ bool bindings_builder_add_var_fresh(BindingsBuilder *bb, Atom *var, Atom *val) {
         return false;
     return bindings_builder_add_id_internal(
         bb, var->var_id, var->sym_id, var->name_key, binding_value_from_atom(val));
+}
+
+bool bindings_builder_add_var_unless_bound(BindingsBuilder *bb, Atom *var, Atom *val,
+                                           BindingValue *held) {
+    *held = binding_value_from_atom(NULL);
+    if (!var || var->kind != ATOM_VAR)
+        return false;
+    return bindings_builder_add_id_internal_with_cycle_evidence(
+        bb, var->var_id, var->sym_id, var->name_key, binding_value_from_atom(val), false,
+        BINDINGS_REACHABILITY_UNKNOWN, NULL, held);
 }
 
 typedef enum {
@@ -8729,7 +8883,7 @@ static bool bindings_match_store_value(
         return bindings_builder_add_id_internal_with_cycle_evidence(
             builder, id, spelling, name_key, value,
             evidence != BINDINGS_REACHABILITY_UNKNOWN, evidence,
-            authoritative_out);
+            authoritative_out, NULL);
     bool added = bindings && bindings_add_internal(
         bindings, id, spelling, name_key, value, true);
     if (added && authoritative_out)
@@ -8829,9 +8983,10 @@ static bool bindings_builder_store_constraint(BindingsBuilder *bb,
         if (constraint_pair_eq(&bb->current.constraints[i], &next))
             return true;
     }
-    uint32_t rollback_mark = bb->trail_len;
+    uint32_t rollback_mark = bindings_builder_rollback_mark(bb);
     bool snapshot_created = false;
-    if (!bindings_builder_snapshot(bb, &snapshot_created))
+    if (rollback_mark == UINT32_MAX ||
+        !bindings_builder_snapshot(bb, &snapshot_created))
         return false;
     if (!bindings_reserve_constraints(&bb->current, bb->current.eq_len + 1)) {
         if (snapshot_created)
@@ -8865,6 +9020,8 @@ static bool bindings_builder_normalize_constraints(BindingsBuilder *bb) {
     BindingConstraint pending_stack[BINDINGS_TEMP_STACK_CAP];
     BindingConstraint *pending = bindings_temp_constraints_alloc(
         bb->current.eq_len, pending_stack, BINDINGS_TEMP_STACK_CAP);
+    if (!pending)
+        return false;
     uint32_t npending = bb->current.eq_len;
     for (uint32_t i = 0; i < npending; i++)
         pending[i] = bb->current.constraints[i];
@@ -8941,11 +9098,11 @@ bool bindings_builder_try_merge(BindingsBuilder *bb, const Bindings *src) {
     bindings_assert_no_private_variant_slots(&bb->current);
     bindings_assert_no_private_variant_slots(src);
 
-    uint32_t mark = bb->trail_len;
-    if (!bindings_builder_snapshot(bb, NULL))
+    uint32_t mark = bindings_builder_rollback_mark(bb);
+    if (mark == UINT32_MAX || !bindings_builder_snapshot(bb, NULL))
         return false;
-    bindings_builder_inherit_owners(bb, src);
-    if (!bindings_builder_merge_frame_schemas(bb, src)) {
+    if (!bindings_builder_inherit_owners(bb, src) ||
+        !bindings_builder_merge_frame_schemas(bb, src)) {
         bindings_builder_rollback(bb, mark);
         return false;
     }
@@ -8982,6 +9139,10 @@ bool bindings_builder_try_merge(BindingsBuilder *bb, const Bindings *src) {
     BindingConstraint pending_stack[BINDINGS_TEMP_STACK_CAP];
     BindingConstraint *pending = bindings_temp_constraints_alloc(
         pending_cap, pending_stack, BINDINGS_TEMP_STACK_CAP);
+    if (!pending) {
+        bindings_builder_rollback(bb, mark);
+        return false;
+    }
     uint32_t npending = 0;
     for (uint32_t i = 0; i < bb->current.eq_len; i++)
         pending[npending++] = bb->current.constraints[i];
@@ -9406,6 +9567,68 @@ static bool collect_value_var_ids(BindingValue value, VarIdSet *set) {
 static bool collect_var_ids(Atom *root, VarIdSet *set) {
     return root && set && (!atom_has_vars(root) ||
         collect_value_var_ids(binding_value_from_atom(root), set));
+}
+
+/* FreshFrameOccursCheck.not_reaches_of_covered. Each target must be
+ * absent from all earlier images and its own. Include earlier targets
+ * in the same set to require distinct assignments. This is a linear
+ * extension of the dependency order: a path through assigned variables
+ * can only move towards earlier positions. */
+static bool triangular_order(Atom *const *variables, Atom *const *values,
+                             size_t count, bool reverse) {
+    VarIdSet seen;
+    var_id_set_init(&seen);
+    bool ok = true;
+    for (size_t step = 0; step < count; ++step) {
+        size_t i = reverse ? count - 1 - step : step;
+        Atom *v = variables[i], *t = values[i];
+        if (!v || v->kind != ATOM_VAR || !t || t->kind == ATOM_VAR ||
+            !collect_var_ids(t, &seen) || var_id_set_contains(&seen, v->var_id) ||
+            !var_id_set_add(&seen, v->var_id)) {
+            ok = false;
+            break;
+        }
+    }
+    var_id_set_free(&seen);
+    return ok;
+}
+
+BindingsBatchResult bindings_try_triangular(
+        Bindings *bindings, BindingsBuilder *builder,
+        Atom *const *variables, Atom *const *values, size_t count) {
+    Bindings *env = builder ? &builder->current : bindings;
+    if (!env || !variables || !values || !count || env->len ||
+        bindings_frame_value_count(env) || env->eq_len || env->prime_ext ||
+        env->cycle_state != BINDINGS_CYCLE_ACYCLIC)
+        return BINDINGS_BATCH_DEFER;
+    if (variables[0] && variables[0]->kind != ATOM_VAR) {
+        Atom *const *other = variables;
+        variables = values;
+        values = other;
+    }
+    /* Every prefix is a subgraph of the acyclic whole. Check either
+       orientation but always perform the writes in the caller's order. */
+    if (!triangular_order(variables, values, count, false) &&
+        !triangular_order(variables, values, count, true))
+        return BINDINGS_BATCH_DEFER;
+
+    BindingsBuilder owned;
+    if (!builder)
+        bindings_builder_init_owned(&owned, bindings);
+    BindingsBatchResult result = BINDINGS_BATCH_OK;
+    for (size_t i = 0; i < count; ++i) {
+        Atom *v = variables[i];
+        if (!bindings_builder_add_id_internal_with_cycle_evidence(
+                builder ? builder : &owned, v->var_id, v->sym_id, v->name_key,
+                binding_value_from_atom(values[i]), true, BINDINGS_REACHABILITY_ABSENT,
+                NULL, NULL)) {
+            result = BINDINGS_BATCH_FAILED;
+            break;
+        }
+    }
+    if (!builder)
+        bindings_builder_take(&owned, bindings);
+    return result;
 }
 
 typedef struct {
@@ -10078,10 +10301,13 @@ static bool bindings_exclusive_frame_reserve_writes(
     }
     if ((size_t)cap > SIZE_MAX / sizeof(*frame->writes))
         return false;
-    frame->writes = frame->writes
+    BindingsExclusiveWrite *writes = frame->writes
         ? cetta_realloc(frame->writes,
               (size_t)cap * sizeof(*frame->writes))
         : cetta_malloc((size_t)cap * sizeof(*frame->writes));
+    if (!writes)
+        return false;
+    frame->writes = writes;
     frame->write_cap = cap;
     return true;
 }
@@ -10569,7 +10795,9 @@ bool bindings_exclusive_frame_freeze(
     if (!bindings_builder_prepare_fresh_entries(
             builder, frame->write_len))
         return false;
-    uint32_t mark = builder->trail_len;
+    uint32_t mark = bindings_builder_rollback_mark(builder);
+    if (mark == UINT32_MAX)
+        return false;
     uint32_t registrations = builder->frame_registration_undo_len;
     BindingsFrameRef authority_ref = {0};
     if (!bindings_builder_register_complete_frame_schema_ref(
@@ -10605,7 +10833,7 @@ bool bindings_exclusive_frame_freeze(
             : frame->values[write->local_slot];
         if (!bindings_builder_add_id_internal_with_cycle_evidence(
                 builder, id, spelling, name_key, value,
-                true, BINDINGS_REACHABILITY_ABSENT, NULL)) {
+                true, BINDINGS_REACHABILITY_ABSENT, NULL, NULL)) {
             bindings_builder_rollback(builder, mark);
             return false;
         }
@@ -10650,7 +10878,10 @@ bool bindings_exclusive_frame_publish_slots(
         BindingsExclusiveFrame *frame, BindingsBuilder *builder) {
     if (!frame || !frame->active || !frame->schema || !builder ||
         cetta_frame_identity_is_none(frame->epoch) ||
-        bindings_exclusive_frame_has_external_writes(frame) ||
+        bindings_exclusive_frame_has_external_writes(frame))
+        return false;
+    uint32_t mark = bindings_builder_rollback_mark(builder);
+    if (mark == UINT32_MAX ||
         frame->write_len > UINT32_MAX - builder->trail_len ||
         frame->write_len > UINT32_MAX - builder->frame_undo_len ||
         !bindings_builder_trail_reserve(
@@ -10659,7 +10890,6 @@ bool bindings_exclusive_frame_publish_slots(
             builder, builder->frame_undo_len + frame->write_len)) {
         return false;
     }
-    uint32_t mark = builder->trail_len;
     uint32_t registrations = builder->frame_registration_undo_len;
     BindingsFrameRef authority_ref = {0};
     /* The activation begins with this publication: the head's bindings are
@@ -10744,7 +10974,7 @@ bool bindings_exclusive_frame_publish_slots(
         }
         bool authority_moved = false;
         if (!bindings_builder_record_frame_slot_value(
-                builder, authority_ref, slot, id, value,
+                builder, authority_ref, NULL, slot, id, value,
                 &authority_moved)) {
             if (val_has_vars)
                 bindings_value_escape_scan_free(&escape_scan);
@@ -11353,8 +11583,8 @@ static bool bindings_project_reachable_sparse(
         src->cycle_state == BINDINGS_CYCLE_ACYCLIC
             ? BINDINGS_CYCLE_ACYCLIC
             : BINDINGS_CYCLE_UNKNOWN;
-    if (src->owners)
-        bindings_inherit_owners(dst, src);
+    if (src->owners && !bindings_inherit_owners(dst, src))
+        goto fail;
     bindings_prime_assign(dst, src);
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_BINDINGS_PROJECT_SPARSE);
@@ -11561,8 +11791,8 @@ static bool bindings_project_reachable_selected(
             : BINDINGS_CYCLE_UNKNOWN;
     if (!bindings_projection_copy_live_frame_values(src, dst, &live))
         goto fail_dst;
-    if (src->owners)
-        bindings_inherit_owners(dst, src);
+    if (src->owners && !bindings_inherit_owners(dst, src))
+        goto fail_dst;
     bindings_prime_assign(dst, src);
 
     free(index_slots);
@@ -12394,13 +12624,18 @@ static Atom *rename_var_map_add_fresh(RenameVarMap *map, Arena *a, Atom *var) {
     CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
     CettaFrameIdentity suffix = cetta_frame_identity_scope_fresh(&frame_identity_scope);
     Atom *fresh = atom_var_like(a, var, var_epoch_id(var->var_id, suffix));
+    if (!fresh)
+        return NULL;
     if (map->len >= map->cap) {
         uint32_t next_cap = map->cap ? map->cap * 2u : 8u;
         if (next_cap < map->cap ||
             (size_t)next_cap > SIZE_MAX / sizeof(*map->items))
             return NULL;
-        map->items = cetta_realloc(
+        RenameVarEntry *items = cetta_realloc(
             map->items, sizeof(*map->items) * (size_t)next_cap);
+        if (!items)
+            return NULL;
+        map->items = items;
         map->cap = next_cap;
     }
     map->items[map->len].id = var->var_id;
@@ -13457,6 +13692,8 @@ static bool decoded_match_push(DecodedMatchWorklist *work,
             return false;
         DecodedMatchPair *next = cetta_malloc(
             sizeof(*work->items) * next_cap);
+        if (!next)
+            return false;
         memcpy(next, work->items, sizeof(*work->items) * work->len);
         if (work->items != work->inline_items) free(work->items);
         work->items = next;
@@ -14061,6 +14298,20 @@ native_decompose_ready:
                     goto fail;
             }
             continue;
+        }
+        if (left->expr.len > CETTA_VAR_INDEX_SCAN && !native_scope && !undefined_is_wildcard &&
+            binding_value_kind(left_value) == BINDING_VALUE_MATERIALIZED &&
+            binding_value_kind(right_value) == BINDING_VALUE_MATERIALIZED &&
+            left->expr.elems[0]->kind == ATOM_SYMBOL &&
+            right->expr.elems[0]->kind == ATOM_SYMBOL &&
+            left->expr.elems[0]->sym_id == right->expr.elems[0]->sym_id) {
+            BindingsBatchResult batch = bindings_try_triangular(
+                bindings, builder, left->expr.elems + 1, right->expr.elems + 1,
+                left->expr.len - 1);
+            if (batch == BINDINGS_BATCH_FAILED)
+                goto fail;
+            if (batch == BINDINGS_BATCH_OK)
+                continue;
         }
         /* Push in reverse so binding effects retain the recursive
            implementation's left-to-right traversal order. */
@@ -15039,6 +15290,8 @@ static bool epoch_match_push(EpochMatchWorklist *work,
             return false;
         EpochMatchPair *next = cetta_malloc(
             sizeof(*work->items) * next_cap);
+        if (!next)
+            return false;
         memcpy(next, work->items, sizeof(*work->items) * work->len);
         if (work->items != work->inline_items) free(work->items);
         work->items = next;
@@ -15094,6 +15347,8 @@ static bool open_pattern_program_stack_push(
         }
         OpenPatternProgramItem *next = cetta_malloc(
             next_cap * sizeof(*next));
+        if (!next)
+            return false;
         memcpy(next, stack->items,
                stack->len * sizeof(*next));
         if (stack->items != stack->inline_items)
@@ -16636,9 +16891,11 @@ static bool stored_ground_pair_seen(StoredGroundPairs *memo,
     }
     if (memo->used >= memo->capacity / 2u) {
         if (memo->capacity > SIZE_MAX / (2u * sizeof(*memo->slots)))
-            return false;
+            goto lookup;
         size_t capacity = memo->capacity * 2u;
         StoredGroundPair *slots = cetta_malloc(capacity * sizeof(*slots));
+        if (!slots)
+            goto lookup;
         memset(slots, 0, capacity * sizeof(*slots));
         for (size_t i = 0u; i < memo->capacity; i++) {
             StoredGroundPair pair = memo->slots[i];
@@ -16654,12 +16911,16 @@ static bool stored_ground_pair_seen(StoredGroundPairs *memo,
         memo->slots = slots;
         memo->capacity = capacity;
     }
+lookup:;
     size_t at = stored_ground_pair_hash(left, right) & (memo->capacity - 1u);
     while (memo->slots[at].left) {
         if (memo->slots[at].left == left && memo->slots[at].right == right)
             return true;
         at = (at + 1u) & (memo->capacity - 1u);
     }
+    /* A table that could not grow is still read, but not filled further. */
+    if (memo->used >= memo->capacity / 2u)
+        return false;
     memo->slots[at] = (StoredGroundPair){left, right};
     memo->used++;
     return false;
@@ -16679,6 +16940,8 @@ static bool stored_match_push(StoredMatchWorklist *work, BindingValue left,
             return false;
         StoredMatchPair *next = cetta_malloc(
             sizeof(*work->items) * next_cap);
+        if (!next)
+            return false;
         memcpy(next, work->items, sizeof(*work->items) * work->len);
         if (work->items != work->inline_items) free(work->items);
         work->items = next;
@@ -16871,13 +17134,6 @@ retry_pair:
                     continue;
                 }
                 if (var_id_eq(binding_value_variable_id(left_value), right_var_id)) continue;
-                BindingValue value = binding_value_from_atom(NULL);
-                if (!term_universe_match_binding_value(
-                        candidate_universe, a, right_id, epoch, &value) ||
-                    !bindings_add_internal(
-                        b, binding_value_variable_id(left_value), left->sym_id,
-                        left->name_key, value, true)) goto fail;
-                continue;
             }
             BindingValue value = binding_value_from_atom(NULL);
             if (!term_universe_match_binding_value(
@@ -17044,6 +17300,21 @@ bool bindings_eq(Bindings *a, Bindings *b) {
         matched = b->eq_len <= BINDINGS_TEMP_STACK_CAP
             ? matched_stack
             : cetta_malloc(sizeof(bool) * b->eq_len);
+        if (!matched) {
+            /* Without scratch marks, compare each constraint's multiplicity
+             * in both lists: pair equality is an equivalence on constraints
+             * that equal themselves, and the others equal nothing. */
+            for (uint32_t i = 0; i < a->eq_len; i++) {
+                uint32_t in_a = 0u, in_b = 0u;
+                for (uint32_t j = 0; j < a->eq_len; j++) {
+                    in_a += constraint_pair_eq(&a->constraints[i], &a->constraints[j]);
+                    in_b += constraint_pair_eq(&a->constraints[i], &b->constraints[j]);
+                }
+                if (in_a == 0u || in_a != in_b)
+                    return false;
+            }
+            return true;
+        }
         memset(matched, 0, sizeof(bool) * b->eq_len);
     }
     for (uint32_t i = 0; i < a->eq_len; i++) {

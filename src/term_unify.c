@@ -51,6 +51,42 @@ bool cetta_unify_edge(Bindings *bindings, const CettaCycleEquation *equations, V
     return true;
 }
 
+static bool record_variable(const Atom *a, void *ctx) {
+    CettaVarMap *support = ctx;
+    return a->kind == ATOM_VAR && !cetta_var_map_lookup(support, a->var_id) &&
+           !cetta_var_map_add(support, a->var_id, (Atom *)a);
+}
+
+static bool extend_support(CettaVarMap *support, Atom *a) {
+    if (!a || !atom_has_vars(a))
+        return true;
+    if (a->kind == ATOM_VAR)
+        return !record_variable(a, support);
+    bool complete = false;
+    return !atom_graph_any_checked(a, record_variable, NULL, support, SIZE_MAX, &complete) &&
+           complete;
+}
+
+bool cetta_unify_support(CettaVarMap *support, Bindings *bindings,
+                         const CettaCycleEquation *equations,
+                         Atom *const *roots, size_t count) {
+    if (!support || (count && !roots))
+        return false;
+    /* The append order is also the work queue. Each newly encountered
+       identity contributes its edge once, even around a back edge. */
+    uint32_t first = support->len;
+    for (size_t i = 0; i < count; ++i)
+        if (!extend_support(support, roots[i]))
+            return false;
+    for (uint32_t i = first; bindings && i < support->len; ++i) {
+        Atom *image;
+        if (!cetta_unify_edge(bindings, equations, support->items[i].source_id, &image) ||
+            !extend_support(support, image))
+            return false;
+    }
+    return true;
+}
+
 /* Close X = F(X,...) at a single back edge, after applying the existing
  * acyclic substitution. The arena only receives a sealed graph. Each
  * remaining free variable is a parameter, shared by its full identity. */
@@ -162,15 +198,34 @@ Atom *cetta_unify_graph(SearchContext *search, Atom *root, const CettaCycleEquat
 static bool same_variable(const Atom *a, void *context) {
     return a->kind == ATOM_VAR && var_id_eq(a->var_id, *(const VarId *)context);
 }
-static CettaUnifyStatus extend(BindingsBuilder *b, Arena *arena, Atom *var, Atom *image,
-                               const CettaUnifyPolicy *policy, CettaCycleEquation **pending,
-                               Atom *source) {
-    /* The binding store already checks reachability. Only a refusal
-     * needs a witness distinguishing a back edge from a storage fault. */
-    if (bindings_builder_add_var_fresh(b, var, image))
-        return CETTA_UNIFY_OK;
+/* A refused store write leaves the store as it was: the bind undoes its
+ * own writes, back to a mark above everything made before it. So when one
+ * variable meets one value, that write is the call's only effect and needs
+ * no checkpoint. The checkpoint is taken before anything a later
+ * failure must undo: a descent into a compound pair, which can write
+ * several times, and the cycle path, which allocates and writes again.
+ * (A coalescing write region shares one checkpoint among its writes; only
+ * PeTTa's structural matcher opens one, never around this call.) */
+typedef struct {
+    SearchContext *search;
+    ChoicePoint mark;
+    bool taken;
+} Undo;
+static void checkpoint(Undo *undo) {
+    if (!undo->taken) {
+        undo->mark = search_context_save(undo->search);
+        undo->taken = true;
+    }
+}
+
+/* The binding store already checks reachability. Only a refusal
+ * needs a witness distinguishing a back edge from a storage fault. */
+static CettaUnifyStatus refused(Undo *undo, BindingsBuilder *b, Arena *arena, Atom *var,
+                                Atom *image, const CettaUnifyPolicy *policy,
+                                CettaCycleEquation **pending, Atom *source) {
     if (image->kind == ATOM_VAR || !atom_has_vars(image))
         return CETTA_UNIFY_CAPACITY;
+    checkpoint(undo);
     Atom *resolved = bindings_apply_graph(&b->current, arena, image);
     if (!resolved)
         return CETTA_UNIFY_CAPACITY;
@@ -194,14 +249,24 @@ static CettaUnifyStatus extend(BindingsBuilder *b, Arena *arena, Atom *var, Atom
     }
     return CETTA_UNIFY_OK;
 }
-static Atom *resolve(Bindings *env, Atom *a) {
-    if (!a || a->kind != ATOM_VAR)
-        return a;
+static CettaUnifyStatus extend(Undo *undo, BindingsBuilder *b, Arena *arena, Atom *var,
+                               Atom *image, const CettaUnifyPolicy *policy,
+                               CettaCycleEquation **pending, Atom *source) {
+    if (bindings_builder_add_var_fresh(b, var, image))
+        return CETTA_UNIFY_OK;
+    return refused(undo, b, arena, var, image, policy, pending, source);
+}
+static Atom *resolve_value(Bindings *env, BindingValue value) {
     BindingValue resolved;
-    if (!bindings_resolve_value_preview(env, binding_value_from_atom(a), &resolved) ||
+    if (!bindings_resolve_value_preview(env, value, &resolved) ||
         binding_value_is_contextual(resolved))
         return NULL;
     return resolved.skeleton;
+}
+static Atom *resolve(Bindings *env, Atom *a) {
+    if (!a || a->kind != ATOM_VAR)
+        return a;
+    return resolve_value(env, binding_value_from_atom(a));
 }
 
 /* A constructor can take part in a later equation. Descend through
@@ -233,7 +298,7 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
                                                                 : CETTA_UNIFY_MISMATCH;
     BindingsBuilder *b = search_context_builder(search);
     Arena *a = search_context_scratch(search);
-    ChoicePoint before = search_context_save(search);
+    Undo undo = {.search = search};
     CettaCycleEquation *pending = policy->equations ? *policy->equations : NULL;
     CettaTermGraphAssumptions visited = {0};
     CettaTermMatchPair small[16], *work = small;
@@ -242,18 +307,42 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
     CettaUnifyStatus result = CETTA_UNIFY_OK;
     for (;;) {
         Atom *original_left = left, *original_right = right;
-        left = resolve(&b->current, left);
-        right = resolve(&b->current, right);
-        if (!left || !right) {
-            result = CETTA_UNIFY_INVALID;
-            break;
+        if (left->kind == ATOM_VAR || right->kind == ATOM_VAR) {
+            /* Bind the variable to the resolved other side unless the store
+             * reports a binding it already has, so an unbound variable is
+             * looked up once, by the write. The side and direction are
+             * those of the resolved pair below. */
+            bool on_right = right->kind == ATOM_VAR;
+            Atom *var = on_right ? right : left;
+            Atom *value = resolve(&b->current, on_right ? left : right);
+            BindingValue held;
+            if (!value) {
+                result = CETTA_UNIFY_INVALID;
+                break;
+            }
+            if (bindings_builder_add_var_unless_bound(b, var, value, &held))
+                goto next;
+            if (!held.skeleton) {
+                result = refused(&undo, b, a, var, value, policy, &pending,
+                                 on_right ? original_left : original_right);
+                if (result != CETTA_UNIFY_OK)
+                    break;
+                goto next;
+            }
+            Atom *image = resolve_value(&b->current, held);
+            if (!image) {
+                result = CETTA_UNIFY_INVALID;
+                break;
+            }
+            left = on_right ? value : image;
+            right = on_right ? image : value;
         }
         if (left != right) {
             if (left->kind == ATOM_VAR || right->kind == ATOM_VAR) {
                 /* A fresh clause slot meeting a live variable points to it. */
                 result = right->kind == ATOM_VAR
-                             ? extend(b, a, right, left, policy, &pending, original_left)
-                             : extend(b, a, left, right, policy, &pending, original_right);
+                             ? extend(&undo, b, a, right, left, policy, &pending, original_left)
+                             : extend(&undo, b, a, left, right, policy, &pending, original_right);
                 if (result != CETTA_UNIFY_OK)
                     break;
             } else {
@@ -278,6 +367,7 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
                         goto next;
                 }
                 if (atom_is_rational_value(left) || atom_is_rational_value(right)) {
+                    checkpoint(&undo);
                     left = term_graph_open_compound(a, left, policy->constructors);
                     right = term_graph_open_compound(a, right, policy->constructors);
                     if (!left || !right) {
@@ -305,9 +395,20 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
                         result = CETTA_UNIFY_MISMATCH;
                         break;
                     }
+                    checkpoint(&undo);
                     if (budget)
                         --budget;
                     CettaExprLen n = left->expr.len - 1;
+                    if (n >= CETTA_VAR_INDEX_SCAN && !pending) {
+                        BindingsBatchResult batch = bindings_try_triangular(
+                            NULL, b, left->expr.elems + 1, right->expr.elems + 1, n);
+                        if (batch == BINDINGS_BATCH_FAILED) {
+                            result = CETTA_UNIFY_CAPACITY;
+                            break;
+                        }
+                        if (batch == BINDINGS_BATCH_OK)
+                            goto next;
+                    }
                     if (n > cap - count) {
                         bool first = work == small;
                         if (first) {
@@ -337,10 +438,12 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
     }
     if (work != small)
         free(work);
-    term_graph_assumptions_free(&visited);
-    if (result != CETTA_UNIFY_OK)
-        search_context_rollback(search, before);
-    else if (policy->equations)
+    if (visited.slots || visited.carriers || visited.carrier_contexts)
+        term_graph_assumptions_free(&visited);
+    if (result != CETTA_UNIFY_OK) {
+        if (undo.taken)
+            search_context_rollback(search, undo.mark);
+    } else if (policy->equations)
         *policy->equations = pending;
     return result;
 }

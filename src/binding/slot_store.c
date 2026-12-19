@@ -657,6 +657,13 @@ static bool bindings_frame_index_initialize_entry(
             atomic_load_explicit(&storage.schema->references, memory_order_acquire) != 1u) {
             bindings_frame_schema_release(storage.schema);
             storage.schema = bindings_frame_schema_alloc(source_len);
+        } else {
+            /* A recycled inventory still presents its last activation's
+             * variables; the new activation starts with none. */
+            for (uint32_t slot = 0u; slot < source_len; slot++)
+                storage.schema->spellings[slot] = SYMBOL_ID_NONE;
+            memset(storage.schema->name_keys, 0,
+                   (size_t)source_len * sizeof(*storage.schema->name_keys));
         }
         if (!storage.schema) { bindings_frame_index_entry_free(&storage); return false; }
         memcpy(storage.schema->source_ids, source_ids,
@@ -862,12 +869,15 @@ bool bindings_frame_index_ensure_presentation_slot(
     }
     BindingsFrameIndexEntry *frame = bindings_frame_index_find_ref(
         bindings->frame_index, ref);
-    if (!frame || slot >= frame->slot_len ||
-        !var_id_eq(bindings_frame_slot_source_id(frame, slot), var_source_id(id))) {
+    if (!frame)
+        return false;
+    if (bindings_frame_slot_presents(frame, slot, id, spelling, name_key))
+        return true;
+    if (slot >= frame->slot_len ||
+        !var_id_eq(bindings_frame_slot_source_id(frame, slot), var_source_id(id)) ||
+        slot >= frame->schema->len) {
         return false;
     }
-    if (slot >= frame->schema->len)
-        return name_key == NULL;
     SymbolId existing_spelling = frame->schema->spellings[slot];
     Atom *existing_key = frame->schema->name_keys[slot];
     if (existing_key && name_key &&
@@ -877,24 +887,27 @@ bool bindings_frame_index_ensure_presentation_slot(
     bool needs_spelling = existing_spelling == SYMBOL_ID_NONE &&
         spelling != SYMBOL_ID_NONE;
     bool needs_key = name_key && existing_key != name_key;
-    if (!needs_spelling && !needs_key)
-        return true;
+    assert(needs_spelling || needs_key);
     if (!bindings_frame_index_detach(bindings))
         return false;
     frame = bindings_frame_index_find_ref(bindings->frame_index, ref);
     if (!frame || slot >= frame->slot_len ||
         !var_id_eq(bindings_frame_slot_source_id(frame, slot), var_source_id(id)))
         return false;
-    BindingsFrameSchema *schema = bindings_frame_schema_clone(
-        frame->schema);
-    if (!schema)
-        return false;
+    /* A schema shared with a saved state or another image is copied before
+     * the write; one held by this frame alone is written in place. */
+    BindingsFrameSchema *schema = frame->schema;
+    if (atomic_load_explicit(&schema->references, memory_order_acquire) != 1u) {
+        schema = bindings_frame_schema_clone(schema);
+        if (!schema)
+            return false;
+        bindings_frame_schema_release(frame->schema);
+        frame->schema = schema;
+    }
     if (needs_spelling)
         schema->spellings[slot] = spelling;
     if (needs_key)
         schema->name_keys[slot] = name_key;
-    bindings_frame_schema_release(frame->schema);
-    frame->schema = schema;
     if (bindings->frame_index->schema_revision != UINT64_MAX)
         bindings->frame_index->schema_revision++;
     return true;
@@ -998,7 +1011,8 @@ bool bindings_frame_index_write_resolved_slot(
         if (!frame || slot >= frame->slot_len)
             return false;
     }
-    if (!bindings_frame_index_entry_detach(frame))
+    /* An unshared slab has nothing to detach. */
+    if (authority_moved && !bindings_frame_index_entry_detach(frame))
         return false;
     if (bindings->frame_index->write_clock == UINT64_MAX ||
         !bindings_frame_index_replace_slot_value(
@@ -1344,6 +1358,8 @@ static BindingsFrameSchema *bindings_frame_positional_schema(
         (size_t)frame->slot_len > SIZE_MAX / sizeof(VarId))
         return NULL;
     VarId *ids = cetta_malloc((size_t)frame->slot_len * sizeof(*ids));
+    if (!ids)
+        return NULL;
     for (uint32_t slot = 0u; slot < frame->slot_len; slot++)
         ids[slot] = bindings_frame_slot_source_id(frame, slot);
     BindingsFrameSchema *schema = bindings_frame_schema_new(ids, frame->slot_len);
@@ -1679,7 +1695,7 @@ bool bindings_builder_merge_frame_schemas(
 }
 
 /* A manufacture frame holds slots 1.. of one spelling.  Its one-slot
- * inventory is immutable (presentation changes clone a schema), so one
+ * inventory is immutable (presentation changes copy a shared schema), so one
  * published copy serves every registration, including the re-registration
  * after each rollback that undid the previous one. */
 static BindingsFrameSchema *bindings_manufacture_schema(SymbolId spelling) {
@@ -1775,11 +1791,17 @@ bool bindings_builder_frame_index_ensure_id(
         return true;
     }
     VarId source_id = var_source_id(id);
-    if (bindings_frame_index_grow_slots(&builder->current, epoch, (uint32_t)source_id.base))
-        return true;
+    /* A slot beyond the entry was issued after the entry was sized, and an
+     * allocator's slots are bound roughly in the order it issues them.  Size
+     * the entry to everything issued so far, as registration below does, so
+     * one growth serves the whole block an activation took, not one bind. */
     uint32_t extent = 0u;
-    if (cetta_frame_identity_slot_count(epoch, &extent) &&
-        source_id.base <= extent) {
+    bool issued = cetta_frame_identity_slot_count(epoch, &extent) &&
+        source_id.base <= extent;
+    if (bindings_frame_index_grow_slots(&builder->current, epoch,
+            issued ? extent : (uint32_t)source_id.base))
+        return true;
+    if (issued) {
         BindingsFrameSchema *schema = bindings_frame_schema_dense(extent);
         if (!schema)
             return false;

@@ -15,7 +15,7 @@ Pred *pl_pred_in(Pl *p, Name module, Name name, unsigned arity, bool create) {
     Pred *pred = pl_alloc(&p->db, sizeof(*pred));
     pred->name = name;
     pred->module = module;
-    pred->reserved = pl_reserved(p, name, arity);
+    pred->protected = pl_protected(p, name, arity);
     pred->arity = arity;
     pred->next = p->preds[i];
     p->preds[i] = pred;
@@ -271,25 +271,30 @@ Clause *pl_take(Cursor *cur) {
     return NULL;
 }
 
+/* The instruction that executes a goal of this name. Only CALL looks
+ * the name up as a predicate, so only then can a user definition answer. */
+Op pl_name_opcode(const Pl *p, Name name, unsigned arity) {
+    if (arity == 2) {
+        Op op = pl_binary_opcode(name);
+        if (op != CALL)
+            return op;
+    }
+    Op control = pl_control_opcode(p, name, arity);
+    if (control != CALL)
+        return control;
+    Op exception = pl_exception_op(name, arity);
+    if (exception != CALL)
+        return exception;
+    if (pl_collects(name, arity))
+        return COLLECT;
+    return CALL;
+}
 Op pl_opcode(Pl *p, Term *t) {
     if (pl_tag(t) == VARIABLE)
         return META;
     if (pl_tag(t) != FUNCTOR)
         return CALL;
-    if (pl_arity(t) == 2) {
-        Op op = pl_binary_opcode(pl_name(t));
-        if (op != CALL)
-            return op;
-    }
-    Op control = pl_control_opcode(p, pl_name(t), pl_arity(t));
-    if (control != CALL)
-        return control;
-    Op exception = pl_exception_op(pl_name(t), pl_arity(t));
-    if (exception != CALL)
-        return exception;
-    if (pl_collects(pl_name(t), pl_arity(t)))
-        return COLLECT;
-    return CALL;
+    return pl_name_opcode(p, pl_name(t), pl_arity(t));
 }
 
 /* Mark template constants bottom-up. A list is an unbounded spine of
@@ -900,7 +905,33 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
         term_universe_collect_at_safe_point(cetta_term_domain_universe(p->domain), NULL);
 }
 
+/* A protected built-in cannot be defined. Neither can a predicate this
+ * module imports, unless it is a weak import: that one gives way to the
+ * local definition with a warning, as in SWI-Prolog. */
+Pred *pl_definition(Pl *p, Name module, Name name, unsigned arity) {
+    Pred *pred = pl_pred_in(p, module, name, arity, true);
+    if (pred->imported) {
+        Pred *from = pred->imported;
+        Term *source = binary(p, ":", atom(p, from->module ? from->module : "user"),
+                              pl_indicator(p, name, arity));
+        if (!pred->weak) {
+            pl_permission(p, "redefine", "imported_procedure", source);
+            return NULL;
+        }
+        fprintf(p->err, "warning: local definition of %s:%s/%u overrides weak import from %s\n",
+                module ? module : "user", name, arity, from->module ? from->module : "user");
+        pred->imported = NULL;
+        pred->weak = pred->defined = false;
+    }
+    if (pred->protected) {
+        pl_permission(p, "modify", "static_procedure", pl_indicator(p, name, arity));
+        return NULL;
+    }
+    return pred;
+}
+
 bool pl_add(Pl *p, Term *source, bool front, PlInsertion insertion) {
+    PL_OBSERVE(p, PL_SEEN_COMPILED);
     bool dynamic = insertion != PL_SOURCE;
     source = deref(source);
     if (!pl_acyclic(p, source))
@@ -917,8 +948,17 @@ bool pl_add(Pl *p, Term *source, bool front, PlInsertion insertion) {
         return false;
     if (module && rule && !(body = pl_module_body(p, module, body)))
         return false;
-    Pred *pred = pl_pred_in(p, module, pl_name(head), pl_arity(head), true);
-    if (pred->reserved || (dynamic && pred->defined && !pred->dynamic))
+    /* A runtime write updates the definition this module sees: an import
+     * stays in place and its owner's definition decides whether it may
+     * change. Only a source clause defines the predicate locally, which
+     * overrides a weak import. */
+    Pred *pred = dynamic ? pl_pred_in(p, module, pl_name(head), pl_arity(head), true)
+                         : pl_definition(p, module, pl_name(head), pl_arity(head));
+    if (!pred)
+        return false;
+    if (dynamic && pred->imported)
+        pred = pred->imported;
+    if (dynamic && (pred->protected || (pred->defined && !pred->dynamic)))
         return pl_permission(p, "modify", "static_procedure",
                              pl_indicator(p, pl_name(head), pl_arity(head)));
     if (dynamic && p->journal.depth)

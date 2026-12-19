@@ -739,6 +739,7 @@ Goal *pl_compact_tail(Pl *p, Goal *current) {
     size_t external = protected ? p->run.trailed - base.trail : p->run.vars.len + 1;
     if (count + external + extra + delayed > UINT32_MAX)
         return current;
+    double started = pl_thread_cputime();
     if (!protected)
         arena_reset(p->saved, (ArenaMark){0});
     ArenaMark saved = arena_mark(p->saved);
@@ -863,6 +864,7 @@ Goal *pl_compact_tail(Pl *p, Goal *current) {
      * alternatives pin different prefixes of a long input. */
     if (!rebuild || !protected)
         p->collect_after = (p->heap->live_bytes - base.heap.live_bytes) * 2 + (1u << 20);
+    p->statistics.collecting += pl_thread_cputime() - started;
     if (rebuild)
         pl_collect_clauses(p, base.epoch);
     return rest;
@@ -990,12 +992,15 @@ bool pl_error(Pl *p, Name what, Name reason, Term *item) {
                             : atom(p, what);
     return fault(p, formal);
 }
-bool pl_permission(Pl *p, Name operation, Name type, Term *t) {
+bool pl_permission_term(Pl *p, Term *operation, Name type, Term *t) {
     Term *e = functor(p, "permission_error", 3);
-    e->args[0] = atom(p, operation);
+    e->args[0] = operation;
     e->args[1] = atom(p, type);
     e->args[2] = t;
     return fault(p, e);
+}
+bool pl_permission(Pl *p, Name operation, Name type, Term *t) {
+    return pl_permission_term(p, atom(p, operation), type, t);
 }
 bool pl_flag_overflow(Pl *p, Term *value) {
     return fault(p, unary(p, "representation_error", unary(p, "int64_t", value)));

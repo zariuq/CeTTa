@@ -107,6 +107,8 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->unknown = intern(p, "error");
     p->debug = intern(p, "off");
     p->budget = -1;
+    cetta_wall_time(&p->statistics.started);
+    p->statistics.last_wall = p->statistics.started;
     p->autoload_enabled = true;
     p->err = err;
     p->in = p->user_in = standard(p, in, "user_input", "read");
@@ -123,11 +125,14 @@ void cetta_prolog_free(Pl *p) {
         return;
     pl_recall(p);
     pl_finish_query(p);
+    PL_OBSERVE_FREE(p);
     pl_free_delays(p);
+    pl_host_free(p);
     for (Stream *s = p->streams; s; s = s->next)
         if (s->file && !s->standard)
             fclose(s->file);
     pl_drop(p->run.vars.items);
+    free(p->name_symbols);
     free(p->labels.items);
     free(p->journal.items);
     if (p->random_state)
@@ -160,6 +165,7 @@ void cetta_prolog_free(Pl *p) {
 void cetta_prolog_close(Pl *p) {
     pl_recall(p);
     pl_finish_query(p);
+    PL_OBSERVE_END(p);
     pl_free_delays(p);
     pl_close_scan(p);
     pl_prune(p, 0);
@@ -227,7 +233,12 @@ static bool display_answer(Pl *p) {
     pl_leave(&guard);
     return true;
 }
-static int run(Pl *p, bool print, bool interactive) {
+/* A caller asks for every answer, for one answer per request, or for
+ * the first answer only. Whether answers are shown is a separate choice.
+ * Neither decides which implementation executes the goal. */
+typedef enum { ALL_ANSWERS, ON_REQUEST, FIRST_ANSWER } Request;
+
+static int run(Pl *p, Request request, bool show) {
     bool any = false;
     int64_t left = p->budget;
     for (;;) {
@@ -240,17 +251,18 @@ static int run(Pl *p, bool print, bool interactive) {
         case PL_HALT: return p->exit_code;
         case PL_EXCEPTION: diagnostic(p, NULL); return 2;
         case PL_DONE:
-            if (print) {
+            if (show) {
                 fputs("false.\n", stdout);
                 fflush(stdout);
             }
             return any ? 0 : 1;
         case PL_ANSWER:
-            if (!print)
-                return 0;
-            if (!display_answer(p))
+            if (show && !display_answer(p))
                 return 2;
-            if (interactive) {
+            /* The machine has already committed to this answer. */
+            if (request == FIRST_ANSWER)
+                return 0;
+            if (request == ON_REQUEST) {
                 fputs(" ", stdout);
                 fflush(stdout);
                 Input *in = &p->user_in->input;
@@ -269,7 +281,7 @@ static int run(Pl *p, bool print, bool interactive) {
                     fputs(".\n", stdout);
                     return 0;
                 }
-            } else
+            } else if (show)
                 fputs(" ;\n", stdout);
             any = true;
             fflush(stdout);
@@ -288,6 +300,8 @@ typedef struct {
     CettaU64Index index;
     uint8_t *flags;
     size_t count, capacity;
+    /* The unit comes from CeTTa's library directory. */
+    bool library;
 } Unit;
 
 static uint8_t *local_flags(Pl *p, Unit *u, Pred *pred) {
@@ -407,9 +421,23 @@ static Source *find_source(Pl *p, FILE *file, bool record) {
     p->files = f;
     return f;
 }
+/* Every parsed goal starts here. Only the goal and its inputs decide
+ * whether a shared activation can run it. A first-answer request
+ * commits on the same machine in either representation. A query keeps
+ * the reader's names for display. Any other goal has no names to show
+ * and never inherits those of an earlier query. */
+static void prepare_goal(Pl *p, Term *goal, bool first, bool named) {
+    if (!named)
+        p->run.vars.len = 0;
+    if (!pl_open_parsed(p, goal, first, !named))
+        pl_begin(p, goal, first);
+}
+
 /* A source goal can run arbitrarily long. Preserve the reader's term,
- * its query variables and the pending initializers across collection. */
-static int source_goal(Pl *p, Term *goal, bool print) {
+ * its query variables and the pending initializers across collection.
+ * A ?- query enumerates and shows its answers. A directive or an
+ * initializer asks for its first answer and shows nothing. */
+static int source_goal(Pl *p, Term *goal, PlEntryKind kind) {
     if (p->deferring) {
         /* Reader settings affect the very next sentence. User code goes
          * on the caller's continuation and spends its ordinary budget. */
@@ -425,12 +453,14 @@ static int source_goal(Pl *p, Term *goal, bool print) {
         p->pending_init = i;
         return 0;
     }
+    bool query = kind == PL_ENTRY_QUERY;
     ArenaMark saved = arena_mark(p->saved);
-    if (!print || !pl_open_parsed(p, goal))
-        pl_begin(p, !print && pl_swi(p) ? unary(p, "once", goal) : goal);
+    PL_OBSERVE_BEGIN(p, kind, goal);
+    prepare_goal(p, goal, !query, query);
     p->load_mark = mark(p);
-    int rc = run(p, print, false);
+    int rc = run(p, query ? ALL_ANSWERS : FIRST_ANSWER, query);
     if (rc != 3) {
+        PL_OBSERVE_END(p);
         pl_close_scan(p);
         p->run.projection = NULL;
         if (!p->error)
@@ -438,7 +468,7 @@ static int source_goal(Pl *p, Term *goal, bool print) {
     }
     return rc;
 }
-static int load_unit(Pl *p, Input *in, unsigned level);
+static int load_unit(Pl *p, Input *in, unsigned level, bool library);
 static int load(Pl *p, Input *in, unsigned level, Unit *unit, bool initialize);
 static bool meta_declaration(Pl *p, Unit *u, Term *d) {
     if (has(d, ",", 2))
@@ -472,6 +502,8 @@ static bool module_header(Pl *p, Unit *unit, Source *source, Term *d) {
     unit->module = pl_name(name);
     if (source)
         source->module = unit->module;
+    if (unit->library)
+        pl_remember_library_module(p, unit->module);
     for (size_t i = 0; i < n; ++i) {
         Pred *pred = pl_by_indicator(p, binary(p, ":", name, exports[i]), true);
         if (!pred)
@@ -511,11 +543,28 @@ static bool import_module(Pl *p, Unit *unit, Name module, Term *spec, Term *sele
             if (selection && listed == except)
                 continue;
             Pred *alias = pl_pred_in(p, unit->module, pred->name, pred->arity, true);
-            if (alias->defined && alias->imported != pred)
-                return pl_permission(p, "import", "procedure",
-                                     pl_indicator(p, pred->name, pred->arity));
-            alias->imported = pred;
-            alias->defined = alias->reserved = true;
+            Pred *definition = pred->imported ? pred->imported : pred;
+            if (alias->defined && alias->imported != definition) {
+                /* As in SWI-Prolog, use_module/1 imports weakly: an existing
+                 * local definition stays. A selected import is a name clash. */
+                Name target = unit->module ? unit->module : "user";
+                if (!selection && !alias->imported) {
+                    fprintf(p->err,
+                            "warning: local definition of %s:%s/%u overrides weak import from %s\n",
+                            target, pred->name, pred->arity, module);
+                    continue;
+                }
+                return pl_permission_term(p, unary(p, "import_into", atom(p, target)),
+                                          "procedure",
+                                          binary(p, ":", atom(p, module),
+                                                 pl_indicator(p, pred->name, pred->arity)));
+            }
+            if (alias->imported != definition)
+                alias->weak = !selection;
+            else if (selection)
+                alias->weak = false;
+            alias->imported = definition;
+            alias->defined = true;
         }
     return true;
 }
@@ -627,7 +676,7 @@ static int load_request(Pl *p, Input *in, unsigned level, Unit *unit, Term *d, T
     if (include)
         rc = load(p, &nested, level + 1, unit, false);
     else if (!source)
-        rc = load_unit(p, &nested, level + 1);
+        rc = load_unit(p, &nested, level + 1, lib);
     if (!source && !rc)
         source = find_source(p, file, false);
     fclose(file);
@@ -729,10 +778,11 @@ static bool discover(Pl *p, Autoload *a) {
 }
 
 /* Source elaboration shares the session's database and operator state.
- * Stack the initializers ahead of the interrupted call without recursively
- * starting a new cursor, resetting the caller's choices or losing its cut. */
-static bool load_into_query(Pl *p, Goal *g, Name module, Name origin, Term *d, bool retry) {
-    ArenaMark saved = arena_mark(p->saved);
+ * A running goal loads a unit without recursively starting a new cursor,
+ * resetting its choices or losing its cut. The unit's directives and
+ * initializers wait as copies in the saved arena, latest first, to run
+ * as first-answer calls ahead of the rest of the goal. */
+static bool load_pending(Pl *p, Name module, Name origin, Term *d, Init **pending) {
     Unit u = {.module = module};
     Input in = {.origin = origin};
     PlGuard guard;
@@ -746,47 +796,118 @@ static bool load_into_query(Pl *p, Goal *g, Name module, Name origin, Term *d, b
     } else
         rc = load_request(p, &in, 0, &u, d, arg(d, 0));
     p->deferring = false;
-    Init *pending = p->pending_init;
+    *pending = p->pending_init;
     p->pending_init = NULL;
     pl_leave(&guard);
-    if (rc || p->error)
+    cetta_u64_index_free(&u.index);
+    free(u.flags);
+    return !rc && !p->error;
+}
+/* A goal running on cells stacks them as once/1 calls. */
+static bool load_into_query(Pl *p, Goal *g, Name module, Name origin, Term *d, bool retry) {
+    ArenaMark saved = arena_mark(p->saved);
+    Init *pending;
+    if (!load_pending(p, module, origin, d, &pending))
         return false;
     Goal *next = retry ? g : g->next;
-    for (Init *i = pending; i; i = i->next)
+    for (Init *i = pending; i; i = i->next) {
+        PL_OBSERVE(p, PL_SEEN_NESTED_CELL);
         next = pl_goal(p, CALL, unary(p, "once", pl_copy(p, p->heap, i->term, false)), next,
                        g->handler, g->cut);
+    }
     arena_reset(p->saved, saved);
     p->run.todo = next;
     return true;
 }
 
+static Name load_origin(Pl *p) {
+    return p->source_origin ? p->source_origin : "<query>";
+}
 bool pl_load_goal(Pl *p, Goal *g, Term *d) {
-    return load_into_query(p, g, NULL, p->source_origin ? p->source_origin : "<query>", d, false);
+    return load_into_query(p, g, NULL, load_origin(p), d, false);
+}
+/* A goal running in a shared activation loads a unit. Its directives and
+ * initializers come back in source order. They stay valid until
+ * pl_end_load releases them. */
+bool pl_begin_load(Pl *p, Term *d, Term ***goals, size_t *n, ArenaMark *mark) {
+    *mark = arena_mark(p->saved);
+    *goals = NULL;
+    *n = 0;
+    Init *pending;
+    if (!load_pending(p, NULL, load_origin(p), d, &pending))
+        return false;
+    for (Init *i = pending; i; i = i->next)
+        ++*n;
+    *goals = *n ? pl_raw(p->saved, *n * sizeof(**goals)) : NULL;
+    size_t k = *n;
+    for (Init *i = pending; i; i = i->next)
+        (*goals)[--k] = i->term;
+    return true;
+}
+void pl_end_load(Pl *p, ArenaMark mark) {
+    arena_reset(p->saved, mark);
 }
 
-bool pl_auto_call(Pl *p, Goal *g, Name module, Name name, unsigned arity) {
+/* The autoload declaration in MODULE that provides NAME/ARITY, if any. */
+static Autoload *providing(Pl *p, Name module, Name name, unsigned arity) {
     for (int pass = 1; pass >= 0; --pass) {
         for (Autoload *a = p->autoload; a; a = a->next) {
             if (a->module != module || a->explicit != pass)
                 continue;
             if (!a->exports && !discover(p, a)) {
                 if (p->error)
-                    return false;
+                    return NULL;
                 continue;
             }
-            if (!declares(p, a->exports, name, arity))
-                continue;
-            Term *pi = pl_indicator(p, name, arity);
-            Term *use = binary(p, "use_module", a->spec, cons(p, pi, nil(p)));
-            if (!load_into_query(p, g, module, a->origin, use, true))
-                return false;
-            Pred *pred = pl_pred_in(p, module, name, arity, false);
-            if (!pred || !pred->defined)
-                return pl_error(p, "existence_error", "procedure", pi);
-            return true;
+            if (declares(p, a->exports, name, arity))
+                return a;
         }
     }
-    return false;
+    return NULL;
+}
+static Term *autoload_request(Pl *p, Autoload *a, Name name, unsigned arity) {
+    return binary(p, "use_module", a->spec, cons(p, pl_indicator(p, name, arity), nil(p)));
+}
+static bool provided(Pl *p, Name module, Name name, unsigned arity) {
+    Pred *pred = pl_pred_in(p, module, name, arity, false);
+    return (pred && pred->defined) ||
+           pl_error(p, "existence_error", "procedure", pl_indicator(p, name, arity));
+}
+bool pl_auto_call(Pl *p, Goal *g, Name module, Name name, unsigned arity) {
+    Autoload *a = providing(p, module, name, arity);
+    /* As SWI-Prolog's autoload index does, user's declarations also load
+     * into another module whose own declarations do not provide it. */
+    if (!a && module && !p->error)
+        a = providing(p, NULL, name, arity);
+    if (!a)
+        return false;
+    if (!load_into_query(p, g, module, a->origin, autoload_request(p, a, name, arity), true))
+        return false;
+    return provided(p, module, name, arity);
+}
+/* The same lazy load for an unqualified call in a shared activation:
+ * 0 when no declaration provides the predicate, 1 after loading it, with
+ * the loaded unit's goals as for pl_begin_load, and -1 when the load
+ * fails. The call is to be retried after those goals. */
+int pl_begin_autoload(Pl *p, Name name, unsigned arity, Term ***goals, size_t *n,
+                      ArenaMark *mark) {
+    *mark = arena_mark(p->saved);
+    *goals = NULL;
+    *n = 0;
+    Autoload *a = providing(p, NULL, name, arity);
+    if (!a)
+        return p->error ? -1 : 0;
+    Init *pending;
+    if (!load_pending(p, NULL, a->origin, autoload_request(p, a, name, arity), &pending) ||
+        !provided(p, NULL, name, arity))
+        return -1;
+    for (Init *i = pending; i; i = i->next)
+        ++*n;
+    *goals = *n ? pl_raw(p->saved, *n * sizeof(**goals)) : NULL;
+    size_t k = *n;
+    for (Init *i = pending; i; i = i->next)
+        (*goals)[--k] = i->term;
+    return 1;
 }
 bool pl_auto_reflection(Pl *p, Goal *g, Term *t) {
     Term *head = arg(t, 0);
@@ -901,7 +1022,7 @@ static int sentences(Pl *p, Input *in, unsigned level, Unit *unit) {
                         diagnostic(p, in);
                         return 2;
                     }
-                    int rc = source_goal(p, goal, false);
+                    int rc = source_goal(p, goal, PL_ENTRY_INITIALIZER);
                     if (rc || p->halt)
                         return rc;
                 } else if (!schedule_init(p, unit, d)) {
@@ -932,7 +1053,7 @@ static int sentences(Pl *p, Input *in, unsigned level, Unit *unit) {
                     diagnostic(p, in);
                     return 2;
                 }
-                int rc = source_goal(p, d, query);
+                int rc = source_goal(p, d, query ? PL_ENTRY_QUERY : PL_ENTRY_DIRECTIVE);
                 if (rc >= 2 || p->halt)
                     return rc;
                 if (rc == 1)
@@ -955,7 +1076,7 @@ static int sentences(Pl *p, Input *in, unsigned level, Unit *unit) {
 static int initializers(Pl *p, Unit *unit) {
     for (Init *i = unit->first; i && !p->halt; i = i->next) {
         Mark saved = mark(p);
-        int rc = source_goal(p, pl_copy(p, p->heap, i->term, false), false);
+        int rc = source_goal(p, pl_copy(p, p->heap, i->term, false), PL_ENTRY_INITIALIZER);
         if (rc)
             return rc;
         if (!p->deferring) {
@@ -987,8 +1108,8 @@ static int load(Pl *p, Input *in, unsigned level, Unit *unit, bool initialize) {
     pl_leave(&guard);
     return result;
 }
-static int load_unit(Pl *p, Input *in, unsigned level) {
-    Unit unit = {0};
+static int load_unit(Pl *p, Input *in, unsigned level, bool library) {
+    Unit unit = {.library = library};
     int result = load(p, in, level, &unit, true);
     cetta_u64_index_free(&unit.index);
     free(unit.flags);
@@ -998,6 +1119,7 @@ int cetta_prolog_load(Pl *p, const char *path, const char *text) {
     if (p->active)
         return 2;
     cetta_prolog_close(p);
+    PL_OBSERVE_LOAD(p, true);
     Input in = {.origin = path ? path : "<source>", .text = text, .line = 1};
     if (!text) {
         in.file = path ? fopen(path, "r") : NULL;
@@ -1006,11 +1128,12 @@ int cetta_prolog_load(Pl *p, const char *path, const char *text) {
             return 2;
         }
     }
-    int result = load_unit(p, &in, 0);
+    int result = load_unit(p, &in, 0, false);
     if (in.file)
         fclose(in.file);
     if (result != 3)
         cetta_prolog_close(p);
+    PL_OBSERVE_LOAD(p, false);
     return result;
 }
 static int read_query(Pl *p, Input *in, bool single) {
@@ -1041,8 +1164,8 @@ static int read_query(Pl *p, Input *in, bool single) {
         }
         if (!p->error && goal && (single || !has(goal, "end_of_file", 0))) {
             Term *query = has(goal, "?-", 1) ? arg(goal, 0) : goal;
-            if (!pl_open_parsed(p, query))
-                pl_begin(p, query);
+            PL_OBSERVE_BEGIN(p, PL_ENTRY_QUERY, query);
+            prepare_goal(p, query, false, true);
         }
     }
     pl_leave(&guard);
@@ -1072,14 +1195,14 @@ static int repl(Pl *p) {
         }
         if (!p->active)
             break;
-        int rc = run(p, true, interactive);
+        int rc = run(p, interactive ? ON_REQUEST : ALL_ANSWERS, true);
         if (rc == 3)
             return rc;
         cetta_prolog_close(p);
     }
     return p->exit_code;
 }
-static int startup_goal(Pl *p, Term *goal) {
+static int startup_goal(Pl *p, Term *goal, PlEntryKind kind) {
     cetta_prolog_close(p);
     PlGuard guard;
     pl_enter(p, &guard);
@@ -1088,7 +1211,7 @@ static int startup_goal(Pl *p, Term *goal) {
         pl_memory_fault(p, &guard);
         rc = 2;
     } else {
-        rc = source_goal(p, pl_copy(p, p->heap, goal, false), false);
+        rc = source_goal(p, pl_copy(p, p->heap, goal, false), kind);
     }
     pl_leave(&guard);
     return rc;
@@ -1116,12 +1239,17 @@ int cetta_prolog_cli(const char *executable, const char *file, const char *sourc
         p->library_root = path;
         char lists[sizeof path];
         snprintf(lists, sizeof lists, "%s/lib/prolog/lists.pl", root);
+        /* SWI-Prolog autoloads these libraries, so a user file can define
+         * any of their predicates until a call imports it. The lists module
+         * is loaded without imports, which lets other libraries call it by
+         * its qualified name. */
         if (access(lists, R_OK) == 0)
             rc = cetta_prolog_load(p, NULL,
-                                   ":- use_module(library(lists)). :- autoload(library(occurs)). "
-                                   ":- autoload(library(terms)). :- autoload(library(apply)). :- "
-                                   "autoload(library(pairs)). :- autoload(library(assoc)). :- "
-                                   "autoload(library(solution_sequences)).");
+                                   ":- use_module(library(lists), []). :- autoload(library(lists)). "
+                                   ":- autoload(library(occurs)). :- autoload(library(terms)). "
+                                   ":- autoload(library(apply)). :- autoload(library(pairs)). "
+                                   ":- autoload(library(assoc)). "
+                                   ":- autoload(library(solution_sequences)).");
         if (!rc && (file || source))
             rc = cetta_prolog_load(p, file, source);
     } else if (file || source)
@@ -1132,12 +1260,12 @@ int cetta_prolog_cli(const char *executable, const char *file, const char *sourc
         if (rc)
             diagnostic(p, &in);
         else
-            rc = run(p, true, false);
+            rc = run(p, ALL_ANSWERS, true);
     }
     for (Init *i = p->startup; !rc && !p->halt && i; i = i->next)
-        rc = startup_goal(p, i->term);
+        rc = startup_goal(p, i->term, PL_ENTRY_INITIALIZER);
     if (!rc && !p->halt && p->main_goal)
-        rc = startup_goal(p, p->main_goal);
+        rc = startup_goal(p, p->main_goal, PL_ENTRY_MAIN);
     if (!rc && !p->halt && interactive)
         rc = repl(p);
     cetta_term_domain_leave(&scope);

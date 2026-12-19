@@ -1,17 +1,23 @@
 """Check PeTTa's predicate boundary against the existing ordered answers."""
+import locale
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN = Path(sys.argv[1]).resolve()
 
 
-def check(source, expected, machine, heap, quiet=False):
+def check(source, expected, machine, heap, quiet=False, time_locale=None):
+    # Run in one fixed locale. A time locale replaces only LC_TIME.
     env = dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine,
-               CETTA_PETTA_NATIVE_PRIORITY_HEAP=heap)
+               CETTA_PETTA_NATIVE_PRIORITY_HEAP=heap, LC_ALL="C.UTF-8")
+    if time_locale:
+        del env["LC_ALL"]
+        env.update(LANG="C.UTF-8", LC_TIME=time_locale)
     flags = ["--no-results"] if quiet else []
     run = subprocess.run([BIN, "--lang", "petta", "--profile", "extended", *flags, source],
                          cwd=ROOT, env=env, text=True, capture_output=True, timeout=30)
@@ -73,8 +79,26 @@ with tempfile.TemporaryDirectory() as work:
         check(source, '()\n((b 1) (b 1) (b 1))\n(b b c)\n()\n("hé🙂" hé🙂)\n' + '"hé🙂"\n' * 3 +
               '((item bound) 7)\n', setting, "1", True)
 
+
+def weekday_locale():
+    """An installed locale whose name for Saturday is not English."""
+    for name in ("cs_CZ.UTF-8", "de_DE.UTF-8", "fr_FR.UTF-8", "es_ES.UTF-8", "pl_PL.UTF-8"):
+        try:
+            locale.setlocale(locale.LC_TIME, name)
+        except locale.Error:
+            continue
+        try:
+            day = time.strftime("%A", time.gmtime(1766188800))
+        finally:
+            locale.setlocale(locale.LC_TIME, "C")
+        if day != "Saturday":
+            return name, day
+    return None
+
+
 # Consult a library descriptor through a quoted predicate. It has not
-# passed through ordinary argument evaluation at the call site.
+# passed through ordinary argument evaluation at the call site. Day names
+# follow LC_TIME, as in SWI-Prolog.
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "descriptor.metta"
     source.write_text("""!(import! &self (library lib_zar))
@@ -82,8 +106,13 @@ with tempfile.TemporaryDirectory() as work:
 !(import_prolog_function day_of_week)
 !(println! (day_of_week 1766188800))
 """)
+    second = weekday_locale()
+    if not second:
+        print("NOTE: no installed non-English locale; day names were checked in C.UTF-8 only")
     for setting in "01":
         check(source, "true\nSaturday\n", setting, "1", True)
+        if second:
+            check(source, f"true\n{second[1]}\n", setting, "1", True, time_locale=second[0])
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -131,4 +160,5 @@ check_all(L,yes) :- forall(member(X,L),number(X)).
               "missing\n(a a b b a)\n(yes)\n()\n", setting, "1", True)
         assert target.is_dir()
 
-print("PASS: PeTTa imports, aliases, strings, clause references, priority queues and host operations")
+print("PASS: PeTTa imports, aliases, strings, clause references, priority queues and host operations"
+      + (f", day names in C.UTF-8 and {second[0]}" if second else ""))

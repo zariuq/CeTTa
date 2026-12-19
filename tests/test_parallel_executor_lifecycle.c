@@ -99,6 +99,19 @@ static CettaParallelExecutorConfig episode_config(Episode *episode,
     };
 }
 
+/* A borrowed worker cannot start another group, even if a coordinator
+   prepared it. Refusal leaves the queued work available to its owner. */
+static bool try_nested(CettaParallelWorker *worker, void *task, void *user) {
+    (void)worker;
+    CettaParallelExecutor nested;
+    CettaParallelExecutorConfig config = episode_config(user, 2u);
+    assert(!cetta_parallel_executor_init(&nested, &config));
+    config.prefer_persistent_workers = false;
+    assert(!cetta_parallel_executor_init(&nested, &config));
+    assert(!cetta_parallel_executor_run(task));
+    return true;
+}
+
 static void *run_request_main(void *opaque) {
     RunRequest *request = opaque;
     request->ok = cetta_parallel_executor_run(request->executor);
@@ -217,6 +230,23 @@ int main(int argc, char **argv) {
 
     cetta_runtime_stats_reset();
     cetta_runtime_stats_enable();
+
+    Episode deferred;
+    episode_init(&deferred, false);
+    CettaParallelExecutor waiting, owner;
+    config = episode_config(&deferred, 2u);
+    assert(cetta_parallel_executor_init(&waiting, &config));
+    assert(cetta_parallel_executor_push(&waiting, &deferred));
+    config = (CettaParallelExecutorConfig){
+        .thread_count = 1u, .user = &deferred, .task_fn = try_nested};
+    assert(cetta_parallel_executor_init(&owner, &config));
+    assert(cetta_parallel_executor_push(&owner, &waiting));
+    assert(cetta_parallel_executor_run(&owner));
+    cetta_parallel_executor_free(&owner);
+    assert(cetta_parallel_executor_run(&waiting));
+    assert_episode_completed(&deferred, 1u);
+    cetta_parallel_executor_free(&waiting);
+    episode_free(&deferred);
 
     episode_init(&empty_episode, false);
     config = episode_config(&empty_episode, 1u);

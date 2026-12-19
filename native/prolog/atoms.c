@@ -5,6 +5,7 @@
 #include "scalar_trie.h"
 #include "u64_index.h"
 #include "var_index.h"
+#include <assert.h>
 
 typedef struct {
     VarId id;
@@ -106,6 +107,55 @@ Name pl_escaped_name(Pl *p, Name s) {
 }
 static SymbolId host_symbol(Arena *pool, Name s) {
     return pl_spelling_id(g_symbols, pool, s);
+}
+/* A name is the address of a spelling that lives as long as the session:
+ * the symbol table's, or an escaped spelling in the session's database.
+ * Intern each name once per session instead of on every conversion,
+ * remembering its symbol in an open-addressed table keyed by address. */
+static size_t name_slot(const PlNameSymbol *slots, size_t mask, Name name) {
+    size_t i = (size_t)(((uintptr_t)name >> 3) * UINT64_C(0x9e3779b97f4a7c15) >> 32) & mask;
+    while (slots[i].name && slots[i].name != name)
+        i = (i + 1) & mask;
+    return i;
+}
+#ifndef NDEBUG
+static bool interned(const Pl *p, Name name, SymbolId id) {
+    if (symbol_bytes(p->symbols, id) == name)
+        return true;
+    for (const EscapedName *e = p->escaped; e; e = e->next)
+        if (e->spelling == name)
+            return true;
+    return false;
+}
+#endif
+SymbolId pl_name_symbol(Pl *p, Name name) {
+    size_t mask = p->name_capacity - 1;
+    if (p->name_capacity) {
+        size_t i = name_slot(p->name_symbols, mask, name);
+        if (p->name_symbols[i].name)
+            return p->name_symbols[i].symbol;
+    }
+    SymbolId id = pl_spelling_id(p->symbols, &p->scratch, name);
+    /* Every key is an interned name, so no address is reused for another
+     * spelling while the session lives and each later hit is exact. */
+    assert(interned(p, name, id));
+    if (2 * (p->name_count + 1) > p->name_capacity) {
+        size_t capacity = p->name_capacity ? 2 * p->name_capacity : 256;
+        PlNameSymbol *slots = calloc(capacity, sizeof(*slots));
+        if (!slots)
+            return id;
+        for (size_t i = 0; i < p->name_capacity; i++)
+            if (p->name_symbols[i].name)
+                slots[name_slot(slots, capacity - 1, p->name_symbols[i].name)] =
+                    p->name_symbols[i];
+        free(p->name_symbols);
+        p->name_symbols = slots;
+        p->name_capacity = capacity;
+        mask = capacity - 1;
+    }
+    p->name_symbols[name_slot(p->name_symbols, mask, name)] = (PlNameSymbol){name, id};
+    p->name_count++;
+    return id;
 }
 /* A constructor can be reached from several roots of the same
  * sealed graph. Open only visited nodes and identify a node together
@@ -303,7 +353,7 @@ fail:
     pl_drop(todo);
     return NULL;
 }
-static bool import_query(Import *scope, const Atom *goal, const Atom *projection) {
+static bool import_query(Import *scope, const Atom *goal, const Atom *projection, bool first) {
     Pl *p = scope->p;
     PlGuard guard;
     pl_enter(p, &guard);
@@ -316,7 +366,7 @@ static bool import_query(Import *scope, const Atom *goal, const Atom *projection
     p->run.projection = from_atom(scope, projection);
     bool ok = target && pl_tag(target) == FUNCTOR && p->run.projection;
     if (ok)
-        pl_begin(p, target);
+        pl_begin(p, target, first);
     pl_leave(&guard);
     return ok && !p->error;
 }
@@ -371,7 +421,7 @@ static Term *read_petta(Import *scope, Arena *dst, Atom *value, bool function, P
                     *pl_arg_slot(packet, scope->len) = raw_arg(call, pl_arity(call) - 1);
                 p->run.projection = packet;
             }
-            pl_begin(p, call);
+            pl_begin(p, call, false);
         }
     }
     pl_leave(&guard);
@@ -381,6 +431,7 @@ bool pl_petta_open(Pl *p, Arena *dst, Atom *value, bool function, PlArguments *a
     if (p->active)
         return false;
     cetta_prolog_close(p);
+    PL_OBSERVE_BEGIN_ATOM(p, PL_ENTRY_PROVIDER, value);
     Import scope = {.p = p, .petta = true};
     bool ok = read_petta(&scope, dst, value, function, args) && !p->error;
     release_import(&scope);
@@ -630,9 +681,9 @@ void pl_import_frames(Pl *p, const Atom *goal, const Atom *projection, PlFrame *
         pl_exhausted();
 }
 
-bool pl_import_goal(Pl *p, const Atom *goal, const Atom *projection) {
+bool pl_import_goal(Pl *p, const Atom *goal, const Atom *projection, bool first) {
     Import scope = {.p = p};
-    bool ok = import_query(&scope, goal, projection);
+    bool ok = import_query(&scope, goal, projection, first);
     release_import(&scope);
     return ok;
 }
@@ -641,13 +692,14 @@ bool cetta_prolog_query_atoms(Pl *p, const Atom *goal, const Atom *projection) {
     if (!p || !g_symbols || p->active)
         return false;
     cetta_prolog_close(p);
+    PL_OBSERVE_BEGIN_ATOM(p, PL_ENTRY_STRUCTURED, goal);
     PlGuard guard;
     pl_enter(p, &guard);
     bool ok = false;
     if (setjmp(guard.jump))
         pl_memory_fault(p, &guard);
     else
-        ok = pl_open_scan(p, goal, projection) || pl_import_goal(p, goal, projection);
+        ok = pl_open_scan(p, goal, projection) || pl_import_goal(p, goal, projection, false);
     pl_leave(&guard);
     if (!ok)
         cetta_prolog_close(p);
@@ -664,7 +716,12 @@ typedef struct {
     Import *returning;
     PlFrame *frame;
     Vars *reader;
+    Pl *session;
 } Export;
+static SymbolId name_symbol(Export *ctx, Name s) {
+    Pl *p = ctx->session;
+    return p && p->symbols == g_symbols ? pl_name_symbol(p, s) : host_symbol(ctx->pool, s);
+}
 static Atom *scalar(Export *ctx, Term *x) {
     Arena *pool = ctx->pool;
     if (ctx->frame && pl_tag(x) == VARIABLE) {
@@ -709,7 +766,7 @@ static Atom *scalar(Export *ctx, Term *x) {
     case PL_OPAQUE:
     case PL_BIGINT:
     case PL_TEXT_STRING: return atom_deep_copy(pool, pl_leaf_atom(x));
-    case FUNCTOR: return atom_symbol_id(pool, host_symbol(pool, pl_name(x)));
+    case FUNCTOR: return atom_symbol_id(pool, name_symbol(ctx, pl_name(x)));
     case FORWARDED: abort();
     }
     return NULL;
@@ -729,7 +786,7 @@ static Atom *small_template(Export *ctx, Term *x, unsigned *remaining) {
     Atom *draft = atom_expr_builder_begin(ctx->pool, n + 1);
     if (!draft)
         pl_exhausted();
-    draft->expr.elems[0] = atom_symbol_id(ctx->pool, host_symbol(ctx->pool, pl_name(x)));
+    draft->expr.elems[0] = atom_symbol_id(ctx->pool, name_symbol(ctx, pl_name(x)));
     for (unsigned i = 0; i < n; i++) {
         Atom *child = small_template(ctx, raw_arg(x, i), remaining);
         if (!child)
@@ -822,7 +879,7 @@ static Atom *copy_template(Pl *p, Export *out, Term *term) {
     return result;
 }
 static Atom *frame_value(Pl *p, Arena *arena, Term *term, PlFrame *frame, Vars *reader) {
-    Export out = {.pool = arena, .frame = frame, .reader = reader};
+    Export out = {.pool = arena, .frame = frame, .reader = reader, .session = p};
     if (!pl_arity(term)) {
         Atom *leaf = scalar(&out, term);
         if (!leaf)
@@ -892,7 +949,7 @@ static uint32_t add_node(Export *ctx, Term *x) {
         index = term_graph_add_leaf(ctx->graph, scalar(ctx, x));
     else
         index =
-            term_graph_add_compound(ctx->graph, host_symbol(ctx->pool, pl_name(x)), pl_arity(x));
+            term_graph_add_compound(ctx->graph, name_symbol(ctx, pl_name(x)), pl_arity(x));
     if (index == CETTA_TERM_GRAPH_NO_NODE ||
         cetta_u64_index_insert(&ctx->index, (uintptr_t)x, index) !=
             CETTA_GSLT_U32_INDEX_INSERTED_V1)
@@ -960,7 +1017,7 @@ static Atom *export_value(Pl *p, Term *term, Export *ctx) {
     return result;
 }
 static Atom *export_term(Pl *p, Term *term, Arena *pool) {
-    Export ctx = {.pool = pool};
+    Export ctx = {.pool = pool, .session = p};
     ArenaMark heap = arena_mark(p->heap), scratch = arena_mark(&p->scratch);
     Atom *result = export_value(p, term, &ctx);
     if (ctx.graph)
@@ -977,7 +1034,7 @@ static Atom *export_term(Pl *p, Term *term, Arena *pool) {
 Atom *pl_capture_term(Pl *p, Term *term, Arena *pool) {
     Term *value = deref(term);
     if (!pl_arity(value))
-        return scalar(&(Export){.pool = pool}, value);
+        return scalar(&(Export){.pool = pool, .session = p}, value);
     return export_term(p, value, pool);
 }
 /* The provider compares translated argument keys up to a single
@@ -1104,7 +1161,7 @@ static Atom **images(Pl *p, Export *ctx, const PlArguments *args) {
 Atom **pl_petta_images(Pl *p, Arena *a, const PlArguments *args) {
     ArenaMark mark = arena_mark(&p->scratch);
     PlMap originals = {0};
-    Export output = {.pool = a, .petta = true, .originals = &originals};
+    Export output = {.pool = a, .petta = true, .originals = &originals, .session = p};
     Atom **values = images(p, &output, args);
     cetta_u64_index_free(&output.index);
     free(output.values);
@@ -1139,7 +1196,7 @@ static PlRelationResult host_outputs(Import *in, Term *call, Atom *body, Atom **
 }
 PlRelationResult pl_petta_relation(Pl *p, Arena *a, Term *call, PlRelation operation) {
     Import in = {.p = p, .petta = true};
-    Export output = {.pool = a, .petta = true, .returning = &in};
+    Export output = {.pool = a, .petta = true, .returning = &in, .session = p};
     ArenaMark mark = arena_mark(&p->scratch);
     Atom *value = export_value(p, call, &output);
     Atom *body = NULL;

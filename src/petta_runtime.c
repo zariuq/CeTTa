@@ -371,15 +371,17 @@ bool cetta_format_civil_time(
             index++;
             continue;
         }
-        char directive[3] = {'%', '\0', '\0'};
+        /* A leading space tells an empty conversion, such as %p in a
+         * locale without day periods, from a buffer that is too small. */
+        char directive[4] = {' ', '%', '\0', '\0'};
         if (!petta_format_time_directive(format[index]))
             return false;
-        directive[1] = format[index] == '+' ? 'c' : format[index];
+        directive[2] = format[index] == '+' ? 'c' : format[index];
         char piece[256];
         size_t written = strftime(piece, sizeof(piece), directive, civil);
         if (written == 0u ||
             !petta_format_append(
-                output, capacity, &length, piece, written)) {
+                output, capacity, &length, piece + 1u, written - 1u)) {
             return false;
         }
     }

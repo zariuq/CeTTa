@@ -1,9 +1,29 @@
 """Native SWI profile checks. This gate has no installed Prolog dependency."""
 
+import locale
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
+
+
+def period_locale():
+    """An installed locale that leaves the day period empty, and its name
+    for the weekday of the epoch."""
+    for name in ("cs_CZ.UTF-8", "de_DE.UTF-8", "pl_PL.UTF-8", "ru_RU.UTF-8", "fi_FI.UTF-8"):
+        try:
+            locale.setlocale(locale.LC_TIME, name)
+        except locale.Error:
+            continue
+        try:
+            period, day = time.strftime("%p", time.gmtime(0)), time.strftime("%A", time.gmtime(0))
+        finally:
+            locale.setlocale(locale.LC_TIME, "C")
+        if not period:
+            return name, day
+    return None
 
 
 def main():
@@ -372,6 +392,20 @@ def main():
         check("'*->'(user,relation),length(ordinary,name),variant_hash(user,defined)",
               "'*->'(user,relation). length(ordinary,name). variant_hash(user,defined).",
               profile=profile)
+    # Names of days and day periods follow LC_TIME, as in SWI-Prolog. A day
+    # period that the locale leaves empty formats as nothing.
+    query = ("stamp_date_time(0,D,'UTC'),format_time(atom(A),'%p|%P|%A',D),writeq(A),nl,halt.")
+    empty = period_locale()
+    for setting, expected in [("C.UTF-8", "'AM|am|Thursday'\n")] + (
+            [(empty[0], f"'||{empty[1]}'\n")] if empty else []):
+        env = {k: v for k, v in os.environ.items() if k != "LC_ALL"}
+        env.update(LANG="C.UTF-8", LC_TIME=setting)
+        result = subprocess.run([binary, "--lang", "prolog", "--profile", "swi", "--query", query],
+                                text=True, capture_output=True, timeout=30, env=env)
+        assert (result.returncode, result.stdout, result.stderr) == (0, expected, ""), result
+        probes += 1
+    if not empty:
+        print("NOTE: no installed locale with an empty day period; checked C.UTF-8 only")
     print(f"PASS: {probes} native SWI profile and ISO isolation checks")
 
 
