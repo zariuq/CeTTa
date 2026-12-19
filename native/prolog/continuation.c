@@ -61,11 +61,17 @@ static bool storage(const void *payload, CettaContinuationStorage *out) {
     *out = (CettaContinuationStorage){.exclusive_bytes = sizeof(*saved)};
     if (!p)
         return true;
-    out->exclusive_bytes += q->capacity * sizeof(Choice) + q->trail_cap * sizeof(Term *) +
-                            q->vars.cap * sizeof(Variable) + pl_scan_bytes(q->scan) +
-                            pl_collected_bytes(q->collecting) +
-                            arena_accounted_live_bytes(p->heap) +
-                            arena_accounted_live_bytes(p->saved);
+    out->exclusive_bytes +=
+        p->labels.capacity * sizeof(uint64_t) + q->capacity * sizeof(Choice) +
+        q->trail_cap * sizeof(Term *) + q->vars.cap * sizeof(Variable) +
+        q->delays.capacity * sizeof(Term *) + p->journal.capacity * sizeof(PlChange) +
+        pl_scan_bytes(q->scan) + pl_collected_bytes(q->collecting) +
+        arena_accounted_live_bytes(p->heap) + arena_accounted_live_bytes(p->saved);
+    if (p->globals) {
+        out->exclusive_bytes += p->globals->capacity * sizeof(Update);
+        if (p->globals->transfer)
+            out->exclusive_bytes += arena_accounted_live_bytes(p->globals->transfer);
+    }
     return true;
 }
 

@@ -27,6 +27,7 @@
 #include "native/regular_token_compiler_v1.h"
 #include "tcalc_binder.h"
 #include "tcalc_cli.h"
+#include "tcalc_collection.h"
 #include "tcalc_derivation.h"
 #include "tcalc_notation.h"
 #include "tcalc_records.h"
@@ -190,9 +191,34 @@ static Atom *rule_classes(Arena *arena, Atom *input, char *error, size_t capacit
     return answer;
 }
 
-/* Sort occurrences by the same order used to assemble a carrier. The
- * arguments can be closed over a shared scope that is opened for comparison. */
+/* Within a spliced member the offset names the child whose
+ * selection is lifted to this level. */
+typedef struct { size_t source; TcTerm value; uint32_t offset; bool spliced; } MemberImage;
+
+/* Sort in the receiving scope. With a target carrier, retain each
+ * source position through the same unit and flattening laws as assembly.
+ * A set can share a target rank, a bag keeps each copy. */
 static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *error, size_t capacity) {
+    Atom *head_form = NULL, *target = NULL;
+    int64_t local_depth = 0;
+    bool descriptor = open->kind == ATOM_EXPR && open->expr.len == 4 && is_string(open->expr.elems[3]);
+    bool match = descriptor && atom_is_symbol(open->expr.elems[0], "matching");
+    bool operands = descriptor && atom_is_symbol(open->expr.elems[0], "operands");
+    bool fields = operands || (descriptor && atom_is_symbol(open->expr.elems[0], "fields"));
+    if (descriptor && (match || fields || atom_is_symbol(open->expr.elems[0], "carrier"))) {
+        target = open->expr.elems[3];
+        head_form = open->expr.elems[2];
+        open = open->expr.elems[1];
+        if (open->kind == ATOM_EXPR && open->expr.len == 3 && atom_is_symbol(open->expr.elems[0], "scope")) {
+            Atom *depth = open->expr.elems[2];
+            if (depth->kind != ATOM_GROUNDED || depth->ground.gkind != GV_INT || depth->ground.ival < 0) {
+                snprintf(error, capacity, "expected a nonnegative local binder depth");
+                return NULL;
+            }
+            local_depth = depth->ground.ival;
+            open = open->expr.elems[1];
+        }
+    }
     if (members->kind != ATOM_EXPR || open->kind != ATOM_GROUNDED ||
         open->ground.gkind != GV_INT || open->ground.ival < 0) {
         snprintf(error, capacity, "collection-order takes a sequence and a nonnegative opening count");
@@ -202,7 +228,7 @@ static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *err
         snprintf(error, capacity, "too many collection members");
         return NULL;
     }
-    if (!members->expr.len) {
+    if (!members->expr.len && !target) {
         Atom *empty[] = {atom_symbol(arena, "CollectionOrder"), atom_expr(arena, NULL, 0)};
         return atom_expr(arena, empty, 2);
     }
@@ -216,6 +242,11 @@ static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *err
         print_form(members->expr.elems[i], stream);
         fputs(")\n", stream);
     }
+    if (head_form) {
+        fputs("(put (", stream);
+        print_form(head_form, stream);
+        fputs("))\n", stream);
+    }
     bool written = !ferror(stream);
     written = fclose(stream) == 0 && written;
     TcTerms *terms = written ? tc_terms_new() : NULL;
@@ -225,7 +256,8 @@ static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *err
     free(text);
     Atom *answer = NULL;
     TcTerm *values = NULL;
-    uint32_t *positions = NULL;
+    MemberImage *positions = NULL;
+    TcProgram *destination = NULL;
     TcBinder *binder = NULL;
     if (!program) {
         if (terms) snprintf(error, capacity, "%s", syntax.message);
@@ -236,19 +268,19 @@ static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *err
     tc_judgments_free(declarations.judgments);
     size_t count;
     const TcTerm *atoms = tc_program_atoms(program, &count);
-    if (count != members->expr.len) {
+    if (count != (size_t)members->expr.len + (target ? 1u : 0u)) {
         snprintf(error, capacity, "each member must read as one term");
         goto done;
     }
-    values = calloc(count, sizeof(*values));
-    positions = calloc(count, sizeof(*positions));
+    count = members->expr.len;
+    values = calloc(count ? count : 1, sizeof(*values));
     if (open->ground.ival) binder = tc_binder_new(terms);
-    if (!values || !positions || (open->ground.ival && !binder)) {
+    if (!values || (open->ground.ival && !binder)) {
         snprintf(error, capacity, "out of memory");
         goto done;
     }
     memcpy(values, atoms, count * sizeof(*values));
-    for (int64_t depth = 0; depth < open->ground.ival; ++depth) {
+    for (int64_t depth = 0; count && depth < open->ground.ival; ++depth) {
         TcTerm name = tc_private_name(terms);
         if (!name) { snprintf(error, capacity, "out of memory"); goto done; }
         for (size_t i = 0; i < count; ++i) {
@@ -260,23 +292,130 @@ static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *err
             if (!values[i]) { snprintf(error, capacity, "out of memory"); goto done; }
         }
     }
+    /* The outer telescope is open in the matcher. Inner pattern
+     * binders remain indices there. Remove their closing lambdas
+     * without substituting fresh names or changing the term order. */
+    for (size_t i = 0; i < count; ++i) {
+        for (int64_t depth = 0; depth < local_depth; ++depth) {
+            if (tc_binder_tag(terms, values[i]) != TC_BINDER_LAMBDA || tc_length(terms, values[i]) != 2) {
+                snprintf(error, capacity, "members must close over the local pattern binders");
+                goto done;
+            }
+            values[i] = tc_item(terms, values[i], 1);
+        }
+    }
+    TcCollectionKind kind = TC_NOT_COLLECTION;
+    const TcCollectionLaw *law = NULL;
+    ProgramView view = {0};
+    if (target) {
+        const char *input = target->ground.sval;
+        TcTerm singleton = atoms[count];
+        if (tc_kind(terms, singleton) != TC_EXPRESSION || tc_length(terms, singleton) != 1) {
+            snprintf(error, capacity, "expected one carrier head");
+            goto done;
+        }
+        TcTerm head = tc_item(terms, singleton, 0);
+        destination = tc_read_program(terms, input, strlen(input), &declarations, &syntax);
+        if (!destination) { snprintf(error, capacity, "%s", syntax.message); goto done; }
+        free(declarations.region);
+        tc_judgments_free(declarations.judgments);
+        view = tc_program_view(destination);
+        law = tc_collection_law(view.collection, view.collections, head);
+        kind = law ? law->kind : tc_builtin_collection_kind(terms, head);
+        if (kind == TC_NOT_COLLECTION) {
+            snprintf(error, capacity, "no receiving collection at the mapped head");
+            goto done;
+        }
+    }
+    uint64_t remaining = UINT64_MAX;
+    size_t total = 0;
+    bool changed = false;
     for (size_t i = 0; i < count; ++i) {
         if (!tc_ground(terms, values[i])) { snprintf(error, capacity, "members must be ground"); goto done; }
-        size_t j = i;
-        while (j && tc_term_order(terms, values[positions[j - 1]], values[i]) > 0) {
-            positions[j] = positions[j - 1];
-            --j;
+        if (target && tc_normalize_value(terms, values[i], false, &view, &values[i], &remaining) != TC_DECIDED_ADMITTED) {
+            snprintf(error, capacity, "the image of a member could not be normalized");
+            goto done;
         }
-        positions[j] = (uint32_t)i;
+        TcMemberSpan span = tc_member_span(terms, law, values[i]);
+        changed |= span.count != 1;
+        if (total > UINT32_MAX - span.count) { snprintf(error, capacity, "too many positions"); goto done; }
+        total += span.count;
     }
-    Atom **indices = arena_alloc(arena, count * sizeof(*indices));
-    for (size_t i = 0; i < count; ++i) indices[i] = atom_int(arena, positions[i]);
-    Atom *ordered[] = {atom_symbol(arena, "CollectionOrder"), atom_expr(arena, indices, (CettaExprLen)count)};
-    answer = atom_expr(arena, ordered, 2);
+    if (total && !(positions = calloc(total, sizeof(*positions)))) {
+        snprintf(error, capacity, "out of memory");
+        goto done;
+    }
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i) {
+        TcMemberSpan span = tc_member_span(terms, law, values[i]);
+        for (uint32_t k = 0; k < span.count; ++k) {
+            TcTerm member = span.splice ? tc_item(terms, values[i], k + 1) : values[i];
+            size_t j = used++;
+            while (kind != TC_VECTOR && j && tc_term_order(terms, positions[j - 1].value, member) > 0) {
+                positions[j] = positions[j - 1];
+                --j;
+            }
+            positions[j] = (MemberImage){i,member,k,span.splice};
+        }
+    }
+    Atom **indices = total ? arena_alloc(arena, total * sizeof(*indices)) : NULL;
+    size_t rank = 0;
+    for (size_t i = 0; i < total; ++i) {
+        Atom *origin = atom_int(arena, (int64_t)positions[i].source);
+        if (!target) { indices[i] = origin; continue; }
+        if (i && (kind != TC_SET || positions[i - 1].value != positions[i].value)) ++rank;
+        Atom *key = atom_int(arena, (int64_t)rank);
+        if (match) {
+            Atom *child = positions[i].spliced ? atom_int(arena, positions[i].offset) : atom_symbol(arena, "whole");
+            Atom *slot[] = {atom_symbol(arena, "Contribution"), origin, child, key};
+            indices[i] = atom_expr(arena, slot, 4);
+        } else {
+            Atom *slot[] = {atom_symbol(arena, "Slot"), origin, key};
+            indices[i] = atom_expr(arena, slot, 3);
+        }
+    }
+    Atom *list = atom_expr(arena, indices, (CettaExprLen)total);
+    if (target) {
+        const char *tag = kind == TC_SET ? "set" : kind == TC_BAG ? "bag" : "vector";
+        const char *shape = changed ? "split" : (total && rank + 1 != total) ? "merged" : "stable";
+        if (operands) shape = law && law->flatten ? "flat" : "fixed";
+        if (match || fields) {
+            /* A supplied pattern selects each member once. Individual
+             * supplied fields may have a remainder or flexible siblings,
+             * so report their raw modes before applying the width rule. */
+            size_t width = total ? rank + 1 : 0;
+            Atom **modes = width ? arena_alloc(arena, width * sizeof(*modes)) : NULL;
+            bool rigid_tail = true;
+            size_t next = width;
+            for (size_t i = total; i > 0; --i) {
+                TcTerm value = positions[i - 1].value;
+                if (kind == TC_SET && i > 1 && positions[i - 2].value == value) continue;
+                TcMemberMode mode = tc_member_mode(terms, &view, value, law);
+                bool group = mode == TC_MEMBER_GROUP ||
+                             (mode == TC_NESTED_MEMBER && kind == TC_VECTOR && !rigid_tail);
+                const char *tag_name = fields && mode == TC_NESTED_MEMBER ? "nested" : group ? "group" : "member";
+                modes[--next] = atom_symbol(arena, tag_name);
+                rigid_tail &= mode == TC_FIXED_MEMBER;
+            }
+            const char *form = !width ? "empty" : width == 1 && law && law->flatten ? "singleton" : "retained";
+            Atom *result[] = {atom_symbol(arena, match ? "MatchImage" : "FieldImage"),
+                              atom_symbol(arena, tag), atom_symbol(arena, match ? form : shape),
+                              atom_expr(arena, modes, (CettaExprLen)width), list};
+            answer = atom_expr(arena, result, 5);
+        } else {
+            Atom *result[] = {atom_symbol(arena, "CollectionImage"), atom_symbol(arena, tag),
+                              atom_symbol(arena, shape), list};
+            answer = atom_expr(arena, result, 4);
+        }
+    } else {
+        Atom *ordered[] = {atom_symbol(arena, "CollectionOrder"), list};
+        answer = atom_expr(arena, ordered, 2);
+    }
 done:
     tc_binder_free(binder);
     free(values);
     free(positions);
+    tc_program_free(destination);
     tc_program_free(program);
     tc_terms_free(terms);
     return answer;

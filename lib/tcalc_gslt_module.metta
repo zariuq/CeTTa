@@ -881,6 +881,9 @@
 ; binary operation whose two operands become collection members.
 (= (gslt:fits-arguments (byname $before $after) $args) (== (gslt:length $args) (gslt:length $before)))
 (= (gslt:fits-arguments (collect $kind) $args) (== (gslt:length $args) 2))
+; A compiled route also records how the receiving program prints the
+; collection. Declaration images retain the algebra regardless of notation.
+(= (gslt:fits-arguments (collect $kind $shape) $args) (gslt:fits-arguments (collect $kind) $args))
 ; At a declaration site the sequence of members is one collection field.
 (= (gslt:fits-arguments (members $shape) $args) (== (gslt:length $args) 1))
 (= (gslt:arguments-by-name $old $args LNil) LNil)
@@ -892,6 +895,7 @@
    (case $map
      (((byname $old $new) (gslt:arguments-by-name $old $args $new))
       ((members $shape) $args)
+      ((collect $kind $shape) (gslt:map-arguments (collect $kind) $args))
       ((collect $kind) (LCons (coll $kind $args none) LNil)))))
 (= (gslt:bare-params (grule $l $c $p $a bare)) $p)
 (= (gslt:bare-params (grule $l $c $p $a wrapped)) LNil)
@@ -1385,12 +1389,26 @@
             (and (gslt:shared-carrier-scope $reading $category $c $r)
                  (== (gslt:collection-parameter-kind (grule $l $c $p $a $r)) (some $kind))))
        True (gslt:other-shares-kind $reading $label $category $kind $rs)))
+; An indexed family retains its arguments as quoted sorts. Decode
+; those arguments with the same collection vocabulary as Operations.
+(= (gslt:types-mention-kind $kind LNil) False)
+(= (gslt:types-mention-kind $kind (LCons $t $ts))
+   (if (gslt:mentions-kind $kind $t) True (gslt:types-mention-kind $kind $ts)))
 (= (gslt:mentions-kind $kind $t)
    (case $t
-     (((tbase $n) False)
+     (((tbase $n)
+       (if (== (get-metatype $n) Expression)
+           (case (gslt:indexed-type $n)
+             (((tbase (apply $head $args)) (gslt:types-mention-kind $kind (gslt:indexed-types $args)))
+              ((tbase $_) False)
+              ($type (gslt:mentions-kind $kind $type))))
+           False))
+      ((tfamily $name $args) (gslt:types-mention-kind $kind $args))
       ((tarrow $d $c) (or (gslt:mentions-kind $kind $d) (gslt:mentions-kind $kind $c)))
+      ((tpi $name $d $c) (or (gslt:mentions-kind $kind $d) (gslt:mentions-kind $kind $c)))
       ((tmulti $b) (gslt:mentions-kind $kind $b))
-      ((tcoll $k $e) (or (== $k $kind) (gslt:mentions-kind $kind $e))))))
+      ((tcoll $k $e) (or (== $k $kind) (gslt:mentions-kind $kind $e)))
+      ($_ False))))
 (= (gslt:params-mention-kind $kind LNil) False)
 (= (gslt:params-mention-kind $kind (LCons $p $ps)) (or (gslt:mentions-kind $kind (gslt:param-type $p)) (gslt:params-mention-kind $kind $ps)))
 (= (gslt:other-mentions-kind $label $kind LNil) False)
@@ -1403,8 +1421,8 @@
      ((none (grule $l $c $p $a $r))
       ((some $k)
        (if (or (gslt:other-shares-kind $reading $l $c $k $all)
-               (and (== $reading by-kind)
-                    (and (and (gslt:member $l $binary) (== $a none)) (gslt:other-mentions-kind $l $k $all))))
+               (if (and (== $reading by-kind) (and (== $a none) (gslt:member $l $binary)))
+                   (gslt:other-mentions-kind $l $k $all) False))
            (grule $l $c $p $a wrapped)
            (grule $l $c $p $a $r))))))
 (= (gslt:retain-rules $reading $all $binary LNil) LNil)
@@ -1527,14 +1545,26 @@
 (= (gslt:lexical-rules (LCons (dgrammar $lexical) $rest)) (LCons $lexical (gslt:lexical-rules $rest)))
 (= (gslt:coercion-base LNil $c) $c)
 (= (gslt:coercion-base (LCons $lexical $grammar) $c)
-   (case $lexical
-     (((coercionsOf $base $levels)
-       (if (and (str:starts-with $c $base) (gslt:level-within (str:byte-slice $c (str:byte-length $base) (str:byte-length $c)) $levels))
-           $base (gslt:coercion-base $grammar $c)))
-      ($other (gslt:coercion-base $grammar $c)))))
+   (if (== (get-type $c) String)
+       (case $lexical
+         (((coercionsOf $base $levels)
+           (if (if (str:starts-with $c $base)
+                   (gslt:level-within (str:byte-slice $c (str:byte-length $base) (str:byte-length $c)) $levels)
+                   False)
+               $base (gslt:coercion-base $grammar $c)))
+          ($other (gslt:coercion-base $grammar $c))))
+       $c))
+; A level is precisely the decimal spelling of a number in 1..levels.
+; A suffix of a category name is never evaluated as a term.
 (= (gslt:level-within $digits $levels)
-   (if (== $digits "") False
-       (let $n (parse $digits) (if (== (get-metatype $n) Grounded) (and (>= $n 1) (<= $n $levels)) False))))
+   (gslt:read-level (str:byte-values $digits) 0 $levels))
+(= (gslt:read-level $bytes $n $limit)
+   (if (> $n $limit) False
+       (if (== (size-atom $bytes) 0) (> $n 0)
+           (let $c (car-atom $bytes)
+             (if (and (>= $c (if (== $n 0) 49 48)) (<= $c 57))
+                 (gslt:read-level (cdr-atom $bytes) (+ (* $n 10) (- $c 48)) $limit)
+                 False)))))
 (= (gslt:coerce-arguments $grammar LNil) LNil)
 (= (gslt:coerce-arguments $grammar (LCons $t $more))
    (LCons (gslt:coerce-type $grammar $t) (gslt:coerce-arguments $grammar $more)))

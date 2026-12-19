@@ -26,7 +26,7 @@ int pl_character(Pl *p, Term *x, bool codes) {
  * normal UTF-8 bytes with an explicit length. Neither conversion interns
  * the string as a symbol. */
 Name pl_string_spelling(Pl *p, Term *value) {
-    Atom *text = pl_string_value(value);
+    Atom *text = pl_leaf_atom(value);
     size_t n = atom_string_len(text);
     const char *s = text->ground.sval;
     if (!memchr(s, 0, n))
@@ -59,7 +59,7 @@ Term *pl_string_text(Pl *p, Name name) {
         }
         name = data;
     }
-    return pl_string_leaf(p, atom_string_n(p->heap, name, n));
+    return pl_owned_leaf(p, atom_string_n(p->heap, name, n));
 }
 static size_t length(Name s) {
     size_t n = 0;
@@ -77,6 +77,18 @@ static Term *part(Pl *p, Name from, Name end) {
     return atom(p, s);
 }
 static bool concat(Pl *p, Goal *g, Term *a, Term *b, Term *c) {
+    if (pl_swi(p)) {
+        Term **fields[] = {&a, &b, &c};
+        for (size_t i = 0; i < 3; i++) {
+            Term *value = *fields[i];
+            if (pl_tag(value) == VARIABLE || is_atom(value))
+                continue;
+            Name text = pl_atomic_text(p, value);
+            if (!text)
+                return false;
+            *fields[i] = atom(p, text);
+        }
+    }
     if (pl_tag(a) != VARIABLE && !is_atom(a))
         return pl_type(p, "atom", a);
     if (pl_tag(b) != VARIABLE && !is_atom(b))
@@ -199,12 +211,15 @@ static bool sub_text(Pl *p, Goal *g, Term *call, bool string) {
     return false;
 }
 
-static bool convert(Pl *p, Term *x, Term *list, bool codes, bool numbers) {
+typedef enum { TEXT_ATOM, TEXT_NUMBER, TEXT_STRING } TextKind;
+static bool convert(Pl *p, Term *x, Term *list, bool codes, TextKind kind) {
+    bool numbers = kind == TEXT_NUMBER;
+    bool string = kind == TEXT_STRING;
     if (pl_tag(x) != VARIABLE) {
-        if (numbers && pl_tag(x) != INTEGER && pl_tag(x) != REAL)
+        if (numbers && pl_tag(x) != INTEGER && pl_tag(x) != REAL && pl_tag(x) != PL_BIGINT)
             return pl_type(p, "number", x);
-        if (!numbers && !is_atom(x))
-            return pl_type(p, "atom", x);
+        if (!numbers && !is_atom(x) && !(string && pl_tag(x) == PL_TEXT_STRING))
+            return pl_type(p, string ? "text" : "atom", x);
     }
     Term **items;
     size_t len;
@@ -217,7 +232,8 @@ static bool convert(Pl *p, Term *x, Term *list, bool codes, bool numbers) {
             complete = false;
             continue;
         }
-        int code = pl_character(p, items[i], codes);
+        bool numeric = pl_swi(p) && !numbers ? !is_atom(items[i]) : codes;
+        int code = pl_character(p, items[i], numeric);
         if (code < 0)
             return false;
         pl_utf8(tail, code);
@@ -233,12 +249,16 @@ static bool convert(Pl *p, Term *x, Term *list, bool codes, bool numbers) {
         if (pl_tag(x) == VARIABLE)
             return pl_instantiation(p);
         if (!numbers)
-            return unify(p, list, pl_chars(p, pl_name(x), codes));
+            return unify(p, list, pl_chars(p, pl_as_text(p, x), codes));
+        if (pl_tag(x) == PL_BIGINT)
+            return unify(p, list, pl_chars(p, pl_big_text(x), codes));
         char rendered[80];
         pl_number_string(x, rendered);
         return unify(p, list, pl_chars(p, rendered, codes));
     }
     *tail = 0;
+    if (string)
+        return is_atom(x) ? !strcmp(pl_name(x), buf) : unify(p, x, pl_string_text(p, buf));
     if (!numbers)
         return unify(p, x, atom(p, buf));
     Term *value = pl_read_number(p, buf);
@@ -248,6 +268,28 @@ bool pl_text(Pl *p, Goal *g, bool *found) {
     Term *t = deref(g->term);
     Term *a = pl_arity(t) ? arg(t, 0) : NULL, *b = pl_arity(t) > 1 ? arg(t, 1) : NULL;
     *found = true;
+    if (pl_swi(p)) {
+        if (has(t, "string_codes", 2) || has(t, "string_chars", 2))
+            return convert(p, a, b, has(t, "string_codes", 2), TEXT_STRING);
+        if (has(t, "atom_string", 2)) {
+            if (pl_tag(a) == VARIABLE) {
+                Name name = pl_as_text(p, b);
+                return name && unify(p, a, atom(p, name));
+            }
+            char number[80];
+            Name name;
+            if (pl_tag(a) == PL_BIGINT)
+                name = pl_big_text(a);
+            else if (pl_tag(a) == INTEGER || pl_tag(a) == REAL) {
+                pl_number_string(a, number);
+                name = number;
+            } else if (!(name = pl_as_text(p, a)))
+                return false;
+            if (is_atom(b))
+                return !strcmp(pl_name(b), name);
+            return unify(p, b, pl_string_text(p, name));
+        }
+    }
     if (has(t, "char_code", 2)) {
         if (pl_tag(a) == VARIABLE) {
             int c = pl_character(p, b, true);
@@ -278,19 +320,19 @@ bool pl_text(Pl *p, Goal *g, bool *found) {
     if (has(t, "sub_atom", 5))
         return sub_text(p, g, t, false);
     if (has(t, "number_chars", 2))
-        return convert(p, a, b, false, true);
+        return convert(p, a, b, false, TEXT_NUMBER);
     if (has(t, "number_codes", 2))
-        return convert(p, a, b, true, true);
+        return convert(p, a, b, true, TEXT_NUMBER);
     if (has(t, "atom_chars", 2))
-        return convert(p, a, b, false, false);
+        return convert(p, a, b, false, TEXT_ATOM);
     if (has(t, "atom_codes", 2))
-        return convert(p, a, b, true, false);
+        return convert(p, a, b, true, TEXT_ATOM);
     *found = false;
     return false;
 }
 
-static bool read_term_text(Pl *p, Term *call) {
-    Name input = pl_as_text(p, arg(call, 0));
+bool pl_read_term_text(Pl *p, Term *source, Term *value, Term *names_out) {
+    Name input = pl_as_text(p, source);
     if (!input)
         return false;
     size_t n = strlen(input);
@@ -307,7 +349,7 @@ static bool read_term_text(Pl *p, Term *call) {
             names = cons(p, binary(p, "=", atom(p, v.name), v.var), names);
     }
     pl_drop(vars.items);
-    return term && unify(p, arg(call, 1), term) && unify(p, arg(call, 2), names);
+    return term && unify(p, value, term) && unify(p, names_out, names);
 }
 static bool contains_code(Name chars, int code) {
     while (*chars)
@@ -345,24 +387,65 @@ static bool split(Pl *p, Term *call) {
     *next = nil(p);
     return unify(p, arg(call, 3), result);
 }
+Name pl_atomic_text(Pl *p, Term *t) {
+    if (pl_tag(t) == PL_BIGINT)
+        return pl_big_text(t);
+    if (pl_tag(t) == INTEGER || pl_tag(t) == REAL) {
+        char *number = pl_raw(p->heap, 80);
+        pl_number_string(t, number);
+        return number;
+    }
+    return pl_as_text(p, t);
+}
+
+static bool split_fields(Pl *p, Term *list, Term *separator, Name sep, Term *value) {
+    Name text = pl_as_text(p, value);
+    if (!text)
+        return false;
+    size_t length = strlen(sep);
+    if (!length)
+        return pl_domain(p, "non_empty_atom", separator);
+    Term *result, **next = &result;
+    for (;;) {
+        Name end = strstr(text, sep);
+        Term *field = end ? part(p, text, end) : atom(p, text);
+        *next = cons(p, field, NULL);
+        next = pl_arg_slot(*next, 1);
+        if (!end)
+            break;
+        text = end + length;
+    }
+    *next = nil(p);
+    return unify(p, list, result);
+}
+
 static bool join(Pl *p, Term *call) {
-    Name sep = pl_as_text(p, arg(call, 1));
+    bool explicit_sep = pl_arity(call) == 3;
+    Term *list = arg(call, 0), *separator = explicit_sep ? arg(call, 1) : NULL;
+    Term *value = arg(call, pl_arity(call) - 1);
+    Name sep = explicit_sep ? pl_as_text(p, separator) : "";
     if (!sep)
         return false;
     Term **items;
     size_t count;
-    if (!pl_items(p, arg(call, 0), false, &items, &count))
+    bool string = !strcmp(pl_name(call), "atomics_to_string");
+    bool reverse = !string && explicit_sep && pl_tag(value) != VARIABLE;
+    if (!pl_items(p, list, reverse, &items, &count))
         return false;
+    if (reverse) {
+        Term *tail = list;
+        for (size_t i = 0; i < count; ++i) {
+            if (pl_tag(items[i]) == VARIABLE)
+                return split_fields(p, list, separator, sep, value);
+            tail = arg(tail, 1);
+        }
+        if (pl_tag(tail) == VARIABLE)
+            return split_fields(p, list, separator, sep, value);
+    }
     Name *fields = pl_raw(p->heap, count * sizeof(*fields));
     size_t total = 0, width = strlen(sep);
     for (size_t i = 0; i < count; i++) {
-        Term *t = items[i];
-        if (pl_tag(t) == INTEGER || pl_tag(t) == REAL) {
-            char *number = pl_raw(p->heap, 80);
-            pl_number_string(t, number);
-            fields[i] = number;
-        } else
-            fields[i] = pl_as_text(p, t);
+        fields[i] = pl_atomic_text(p, items[i]);
         if (!fields[i])
             return false;
         size_t len = strlen(fields[i]);
@@ -381,20 +464,22 @@ static bool join(Pl *p, Term *call) {
         s += len;
     }
     *s = 0;
-    return unify(p, arg(call, 2), atom(p, buf));
+    return unify(p, value, string ? pl_string_text(p, buf) : atom(p, buf));
 }
 bool pl_host_text(Pl *p, Goal *g, bool *found) {
     Term *t = deref(g->term);
     *found = true;
     if (has(t, "atom_to_term", 3))
-        return read_term_text(p, t);
+        return pl_read_term_text(p, arg(t, 0), arg(t, 1), arg(t, 2));
     if (has(t, "string", 1))
         return pl_tag(arg(t, 0)) == PL_TEXT_STRING;
     if (has(t, "sub_string", 5))
         return sub_text(p, g, t, true);
     if (has(t, "split_string", 4))
         return split(p, t);
-    if (has(t, "atomic_list_concat", 3))
+    if (has(t, "atomic_list_concat", 3) ||
+        (pl_swi(p) && (has(t, "atomic_list_concat", 2) || has(t, "atomics_to_string", 2) ||
+                       has(t, "atomics_to_string", 3))))
         return join(p, t);
     if (has(t, "string_length", 2)) {
         Name text = pl_as_text(p, arg(t, 0));

@@ -1,0 +1,67 @@
+-- Atoms, programs made of atoms, and what a run of a program shows.
+--
+-- A language definition imports this module, adds its own terms and rules, and states three judgments:
+--   "initial"() ~> s          the state before any atom of the program is read
+--   "load"(s, a) ~> s'        the state after the program's next atom a
+--   "ask"(s, q) ~> r          a reply to the query q; every derivation of a reply counts
+-- A reply is "reply"(answers, output, s') or "failure"(reason, output, s'), s' the state that the next atom or
+-- query meets, the same in every reply to a query that is not the last; the program ends where it is "ended"().  A
+-- query without any reply ends the run as a gap in the definition: one that has no answers replies with none.  A user observes the bag of the answers of all replies, the
+-- output, the failures, and which queries are asked.  A failure with the reason "notStated"(a) says that the
+-- definition leaves open what the operation a does: nothing is claimed about the rest of the program.
+--
+-- A name is a constructor without arguments of sort Name, an integer one of sort Integer spelled by its
+-- decimal numeral, a text one of sort Text.  A module declares the names, integers and texts its rules mention; a
+-- program may hold any others.  Rules ask for equality by using a variable twice and for its negation by
+-- "different", a built-in relation on atoms.
+Module Programs {
+  Theory Data() {
+    Empty
+    Types {
+      Bool; Name; Integer; Text; Texts; Value; Atom; Atoms; State; Reason; Reply;
+    }
+    Terms {
+      "tt". |- "tt" : Bool;
+      "ff". |- "ff" : Bool;
+
+      -- an opaque value is known by its text only; a space by the index it was made with; a mark of the language's own,
+      -- which only an answer holds, by the number that a run's events show for it
+      "int". i:Integer |- "int" i : Value;
+      "string". t:Text |- "string" t : Value;
+      "bool". b:Bool |- "bool" b : Value;
+      "opaque". t:Text |- "opaque" t : Value;
+      "space". i:Integer |- "space" i : Value;
+      "mark". i:Integer |- "mark" i : Value;
+
+      "symbol". n:Name |- "symbol" n : Atom;
+      "variable". n:Name |- "variable" n : Atom;
+      "grounded". v:Value |- "grounded" v : Atom;
+      "expression". xs:Atoms |- "expression" xs : Atom;
+
+      "[]". |- "[]" : Atoms;
+      "::". x:Atom, xs:Atoms |- "::" x xs : Atoms;
+
+      -- the output is the texts one after the other
+      "no-text". |- "no-text" : Texts;
+      "text". t:Text, ts:Texts |- "text" t ts : Texts;
+
+      "reply". answers:Atoms, output:Texts, s:State |- "reply" answers output s : Reply;
+      "failure". reason:Reason, output:Texts, s:State |- "failure" reason output s : Reply;
+      "notStated". a:Atom |- "notStated" a : Reason;
+      "ended". |- "ended" : State;
+
+      "appendAtoms". xs:Atoms, ys:Atoms |- "appendAtoms" xs ys : Atoms;
+      "reverseOnto". xs:Atoms, ys:Atoms |- "reverseOnto" xs ys : Atoms;
+    }
+    Rewrites {
+      "appendAtoms.nil". ys:Atoms |- "appendAtoms"("[]"(), ys) ~> ys;
+      "appendAtoms.cons". x:Atom, xs:Atoms, ys:Atoms, zs:Atoms |
+        "appendAtoms"(xs, ys) ~> zs |- "appendAtoms"("::"(x, xs), ys) ~> "::"(x, zs);
+
+      "reverseOnto.nil". ys:Atoms |- "reverseOnto"("[]"(), ys) ~> ys;
+      "reverseOnto.cons". x:Atom, xs:Atoms, ys:Atoms, zs:Atoms |
+        "reverseOnto"(xs, "::"(x, ys)) ~> zs |- "reverseOnto"("::"(x, xs), ys) ~> zs;
+    }
+  }
+  theory Data()
+}

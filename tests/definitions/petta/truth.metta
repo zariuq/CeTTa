@@ -1,0 +1,7 @@
+!(and True True)
+!(and True False)
+!(or False True)
+!(or False False)
+!(not True)
+!(not (== 1 2))
+!(and (< 1 2) (not (< 2 1)))

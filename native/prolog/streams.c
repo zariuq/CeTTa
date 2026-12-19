@@ -60,6 +60,84 @@ static Stream *select_stream(Pl *p, Term *x, bool input, int binary) {
     }
     return s;
 }
+/* The scope exit owns the buffer until the first success, failure,
+ * exception or cancellation. Stream descriptors may be reused while
+ * the goal runs, so verify the saved identity before restoring it. */
+struct PlOutput {
+    Stream *saved, stream;
+    unsigned saved_id;
+    char *data;
+    size_t size;
+};
+
+bool pl_begin_output(Pl *p, Term *dest, Goal *marker, struct PlOutput **slot) {
+    struct PlOutput *capture = pl_alloc(p->heap, sizeof(*capture));
+    Stream *out = &capture->stream;
+    bool memory = has(dest, "string", 1) || has(dest, "atom", 1) || has(dest, "codes", 1) ||
+                  has(dest, "chars", 1) || has(dest, "codes", 2) || has(dest, "chars", 2);
+    if (memory) {
+        out->mode = intern(p, "write");
+        out->eof_action = intern(p, "eof_code");
+        out->standard = true;
+    } else if (!(out = select_stream(p, dest, false, 0)))
+        return false;
+    capture->saved = p->out;
+    capture->saved_id = p->out->id;
+    *slot = capture;
+    pl_choice(p, marker);
+    if (memory) {
+        out->file = open_memstream(&capture->data, &capture->size);
+        if (!out->file) {
+            --p->run.depth;
+            pl_exhausted();
+        }
+        out->id = ++p->stream_id;
+        out->next = p->streams;
+        p->streams = out;
+    }
+    p->out = out;
+    return true;
+}
+
+bool pl_end_output(Pl *p, struct PlOutput *capture, Term *dest, bool success) {
+    Stream *saved = capture->saved, *out = &capture->stream;
+    p->out = saved->file && saved->id == capture->saved_id ? saved : p->user_out;
+    if (!out->file)
+        return true;
+    Stream **link = &p->streams;
+    while (*link != out)
+        link = &(*link)->next;
+    *link = out->next;
+    bool ok = !ferror(out->file);
+    if (fclose(out->file))
+        ok = false;
+    out->file = NULL;
+    Atom *value = success && ok ? atom_string_n(p->heap, capture->data, capture->size) : NULL;
+    free(capture->data);
+    if (!success)
+        return true;
+    if (!ok)
+        return pl_error(p, "system_error", NULL, NULL);
+    Term *result = pl_owned_leaf(p, value);
+    if (!has(dest, "string", 1)) {
+        Name text = pl_string_spelling(p, result);
+        if (has(dest, "atom", 1))
+            result = atom(p, text);
+        else {
+            result = pl_chars(p, text, !strcmp(pl_name(dest), "codes"));
+            if (p->error)
+                return false;
+            if (pl_arity(dest) == 2) {
+                Term **tail = &result;
+                while (pl_is_cell(p, *tail))
+                    tail = pl_arg_slot(*tail, 1);
+                *tail = raw_arg(dest, 1);
+            }
+        }
+    }
+    return unify(p, arg(dest, 0), result);
+}
+
 static bool options(Pl *p, Term *list, Term ***items, size_t *n) {
     *n = 0;
     if (!list)
@@ -404,6 +482,43 @@ static bool character_io(Pl *p, Term *call, bool write, bool peek, bool byte, bo
     pl_utf8(chars, c);
     return unify(p, x, atom(p, chars));
 }
+static bool read_line(Pl *p, Term *ref, Term *out) {
+    Stream *s = select_stream(p, ref, true, 0);
+    if (!s || !readable(p, s, ref))
+        return false;
+    char *data = NULL;
+    size_t n = 0, cap = 0;
+    for (;;) {
+        int c = pl_peek(&s->input, 0);
+        if (c == EOF) {
+            if (ferror(s->file)) {
+                pl_drop(data);
+                return pl_error(p, "system_error", NULL, NULL);
+            }
+            if (!n) {
+                s->past = true;
+                return unify(p, out, atom(p, "end_of_file"));
+            }
+            break;
+        }
+        if (c == '\n') {
+            pl_get(&s->input);
+            if (n && data[n - 1] == '\r')
+                --n;
+            break;
+        }
+        unsigned width = 1;
+        if (pl_input_code(&s->input, 0, &width) < 0) {
+            pl_drop(data);
+            return pl_error(p, "representation_error", "character", NULL);
+        }
+        while (width--)
+            PUSH_TEMP(data, n, cap, (char)pl_get(&s->input));
+    }
+    Atom *value = atom_string_n(p->heap, data ? data : "", n);
+    pl_drop(data);
+    return unify(p, out, pl_owned_leaf(p, value));
+}
 static bool input_term(Pl *p, Term *ref, Term *result, Term *opts) {
     Stream *s = select_stream(p, ref, true, 0);
     if (!s || !readable(p, s, ref))
@@ -415,7 +530,7 @@ static bool input_term(Pl *p, Term *ref, Term *result, Term *opts) {
     for (size_t i = 0; i < n; i++) {
         Term *t = items[i];
         if ((!has(t, "variables", 1) && !has(t, "variable_names", 1) && !has(t, "singletons", 1)) ||
-            !pl_list_tail(arg(t, 0), NULL))
+            !pl_list_tail(arg(t, 0), NULL, pl_swi(p)))
             return pl_domain(p, "read_option", t);
     }
     Vars vars = {0};
@@ -454,7 +569,7 @@ static bool output_term(Pl *p, Term *ref, Term *value, Term *opts, bool quoted, 
         if (has(o, "variable_names", 1)) {
             Term **pairs;
             size_t len;
-            if (!pl_list_tail(arg(o, 0), NULL))
+            if (!pl_list_tail(arg(o, 0), NULL, pl_swi(p)))
                 return pl_domain(p, "write_option", o);
             if (!pl_items(p, arg(o, 0), false, &pairs, &len))
                 return false;
@@ -492,10 +607,125 @@ static bool output_term(Pl *p, Term *ref, Term *value, Term *opts, bool quoted, 
     p->run.vars = saved;
     return !ferror(s->file) || pl_error(p, "system_error", NULL, NULL);
 }
+static bool render(Pl *p, FILE *out, Term *format, Term *values) {
+    Name text = pl_as_text(p, format);
+    if (!text)
+        return false;
+    size_t n = 1, i = 0;
+    Term **args = &values;
+    if ((pl_is_cell(p, values) || pl_is_nil(p, values)) && !pl_items(p, values, false, &args, &n))
+        return false;
+    while (*text) {
+        int ch = pl_code(&text);
+        if (ch != '~') {
+            char bytes[5];
+            if (!pl_utf8(bytes, ch))
+                return pl_error(p, "representation_error", "character", NULL);
+            if (!ch)
+                fputc(0, out);
+            else
+                fputs(bytes, out);
+            continue;
+        }
+        int op = pl_code(&text);
+        if (op == 'n' || op == '~') {
+            fputc(op == 'n' ? '\n' : '~', out);
+            continue;
+        }
+        if (i == n || op < 0)
+            return pl_domain(p, "format", format);
+        Term *t = args[i++];
+        if (op == 's' && (pl_is_cell(p, t) || pl_is_nil(p, t))) {
+            Term **codes;
+            size_t len;
+            if (!pl_items(p, t, false, &codes, &len))
+                return false;
+            for (size_t j = 0; j < len; ++j) {
+                int c = pl_character(p, codes[j], !is_atom(codes[j]));
+                if (c < 0)
+                    return false;
+                char bytes[5];
+                if (!c)
+                    fputc(0, out);
+                else {
+                    pl_utf8(bytes, (uint32_t)c);
+                    fputs(bytes, out);
+                }
+            }
+        } else if (op == 'w' || op == 'q' || op == 'k' || op == 'a' || op == 'd' || op == 's') {
+            if (op == 'd' && pl_tag(t) != INTEGER && pl_tag(t) != PL_BIGINT)
+                return pl_type(p, "integer", t);
+            if (op == 's' && !is_atom(t) && pl_tag(t) != PL_TEXT_STRING)
+                return pl_type(p, "text", t);
+            if (op == 'a' && (pl_arity(t) || pl_tag(t) == VARIABLE))
+                return pl_type(p, "atomic", t);
+            pl_write(p, out, t, op == 'q' || op == 'k', op == 'k', true);
+        } else
+            return pl_domain(p, "format", format);
+    }
+    return i == n || pl_domain(p, "format", format);
+}
+
+/* Complete the observation before unification. A failed format or
+ * allocation must not publish half an atom or leave a temporary stream. */
+static bool formatted_output(Pl *p, Term *dest, Term *format, Term *args) {
+    bool atom_dest = dest && has(dest, "atom", 1), string_dest = dest && has(dest, "string", 1);
+    Stream *stream = atom_dest || string_dest ? NULL : select_stream(p, dest, false, 0);
+    if (!stream && !atom_dest && !string_dest)
+        return false;
+    struct Buffer {
+        char *data;
+        size_t len;
+    } *buf = pl_alloc(p->heap, sizeof(*buf));
+    FILE *out = open_memstream(&buf->data, &buf->len);
+    if (!out)
+        pl_exhausted();
+    PlGuard guard;
+    pl_enter(p, &guard);
+    if (setjmp(guard.jump)) {
+        pl_leave(&guard);
+        fclose(out);
+        free(buf->data);
+        pl_exhausted();
+    }
+    bool ok = render(p, out, format, args);
+    pl_leave(&guard);
+    if (fclose(out) != 0)
+        ok = false;
+    if (ok && stream) {
+        size_t written = fwrite(buf->data, 1, buf->len, stream->file);
+        stream->written += written;
+        ok = written == buf->len;
+    }
+    Atom *value = ok && !stream ? atom_string_n(p->heap, buf->data, buf->len) : NULL;
+    free(buf->data);
+    if (!ok)
+        return p->error ? false : pl_error(p, "system_error", NULL, NULL);
+    if (stream)
+        return true;
+    Term *result = pl_owned_leaf(p, value);
+    if (atom_dest)
+        result = atom(p, pl_string_spelling(p, result));
+    return unify(p, arg(dest, 0), result);
+}
+
 bool pl_io(Pl *p, Goal *g, bool *found) {
     Term *t = deref(g->term);
     Term *x = pl_arity(t) ? arg(t, 0) : NULL, *y = pl_arity(t) > 1 ? arg(t, 1) : NULL;
     *found = true;
+    if (pl_swi(p) && (p->libraries & PL_READUTIL) && has(t, "read_line_to_string", 2))
+        return read_line(p, x, y);
+    if (pl_swi(p) && has(t, "term_to_atom", 2)) {
+        if (pl_tag(y) != VARIABLE)
+            return pl_read_term_text(p, y, x, variable(p));
+        return formatted_output(p, unary(p, "atom", y), atom(p, "~q"), cons(p, x, nil(p)));
+    }
+    if (pl_swi(p) && has(t, "format", 1))
+        return formatted_output(p, NULL, x, nil(p));
+    if (pl_swi(p) && has(t, "format", 2))
+        return formatted_output(p, NULL, x, y);
+    if (pl_swi(p) && has(t, "format", 3))
+        return formatted_output(p, x, y, arg(t, 2));
     if (has(t, "open", 3) || has(t, "open", 4))
         return open_file(p, t);
     if (has(t, "close", 1) || has(t, "close", 2))

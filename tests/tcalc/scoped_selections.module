@@ -1,0 +1,51 @@
+Module ScopedSelections {
+  Theory Main() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      D . |- "d" : T;
+      E . |- "e" : T;
+      Z . |- "z" : T;
+      US . |- "empty-set" : T;
+      UB . |- "empty-bag" : T;
+      UV . |- "empty-row" : T;
+      Done . |- "done" : T;
+      View . x:T |- "view" x : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Wrap . ^a.p:[T -> T] |- "wrap" p : T;
+      Return . x:T |- "return" x : T;
+      Look . x:T |- "look" x : T;
+      Copy . x:T, y:T |- "copy" x y : T;
+      Bound . x:T, y:T |- "bound" x y : T;
+      Both . x:T, y:T, z:T |- "both" x y z : T;
+      Start . x:T, y:T |- "start" x y : T;
+      Finish . x:T, y:T |- "finish" x y : T;
+      Row . xs:Vec(T) |- "[" xs sep(",") "]" : T ![bare, flatten, unit "UV"];
+      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : T ![bare, flatten, unit "UB"];
+      Set . xs:HashSet(T) |- "#{" xs sep(",") "}" : T ![bare, flatten, unit "US"];
+    }
+    Rewrites {
+      Value . x:T |- "Return"(x) ~> x;
+      AtView . x:T, v:T, r:HashSet(T)
+        | "Return"(x) ~> "Wrap"(^p. "Set"(#{"View"(v), ...r}))
+        |- "Look"(x) ~> "Done"();
+      AtCopy . x:T, y:T, r:HashBag(T)
+        | "Return"(x) ~> "Wrap"(^p. "Bag"({y, ...r}))
+        |- "Copy"(x,y) ~> "Done"();
+      AtNames . x:T, y:T, r:HashSet(T)
+        | "Return"(x) ~> "Wrap"(^p. "Wrap"(^q. "Set"(#{p, y, q, ...r})))
+        |- "Bound"(x,y) ~> "Done"();
+      Together . x:T, y:T, z:T, v:T, r:HashSet(T), s:HashSet(T)
+        | "Return"(x) ~> "Pair"("Row"([y, "Set"(#{v, ...r})]), "Row"(["Set"(#{...s}), z]))
+        |- "Both"(x,y,z) ~> "Done"();
+      Prefix . x:T, y:T, r:Vec(T) | "Return"(x) ~> "Row"([y, ...r])
+        |- "Start"(x,y) ~> "Done"();
+      Suffix . x:T, y:T, r:HashSet(T) | "Return"(x) ~> "Row"(["Set"(#{...r}), y])
+        |- "Finish"(x,y) ~> "Done"();
+      Body : if S ~> U then "Wrap"(^.S) ~> "Wrap"(^.U);
+    }
+  }
+  theory Main()
+}

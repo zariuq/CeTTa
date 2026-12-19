@@ -15,11 +15,11 @@ KERNEL_TCUNIFY_IMAGE = $(KERNEL_BUILD)/native_tcunify_image.o
 KERNEL_TCBUILD_IMAGE = $(KERNEL_BUILD)/native_tcbuild_image.o
 KERNEL_TCALC_IMAGES = $(KERNEL_TCUNIFY_IMAGE) $(KERNEL_TCBUILD_IMAGE)
 KERNEL_INPUTS = $(shell find $(KERNEL_TISA) $(KERNEL_MATCHING) -type f)
-KERNEL_CFLAGS = -O2 -std=c11 -Wall -Wextra -Werror
+KERNEL_CFLAGS = -O2 -std=c11 -Wall -Wextra $(WERROR_FLAG)
 KERNEL_PRIVATE_INCLUDES = -I$(KERNEL_TISA)/text -I$(KERNEL_TISA)
 native/kernel/pair.%.o native/kernel/observe.%.o native/kernel/constructor.%.o native/kernel/tcalc_native.%.o: private CFLAGS += $(KERNEL_PRIVATE_INCLUDES)
 ifeq ($(ENABLE_SANITIZERS),1)
-KERNEL_CFLAGS = -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=$(SANITIZERS) -fno-omit-frame-pointer
+KERNEL_CFLAGS = -O1 -g -std=c11 -Wall -Wextra $(WERROR_FLAG) -fsanitize=$(SANITIZERS) -fno-omit-frame-pointer
 endif
 # A configuration whose objects are linked into shared libraries compiles the
 # components as it compiles its own objects, so their thread-local storage

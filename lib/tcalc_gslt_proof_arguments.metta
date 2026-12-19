@@ -52,8 +52,6 @@
       ((step $sort $a $b $witness)
        (let (Pair $new $after) (gslt:walk-witness $state ~> $witness)
          (Pair (step $sort $a $b $new) $after)))
-      ((matched $choice $use)
-       (let (Pair $new $after) (gslt:walk-claim $state $use) (Pair (matched $choice $new) $after)))
       ($leaf
        (case (gslt:binder-form $proof)
          (((some (Binder $head $label $body))
@@ -78,9 +76,16 @@
            (Pair $edge $state)))
       ($other (Pair $other $state)))))
 
+; Selection belongs to the caller. Visit the cited proof exactly
+; once, so callers with different choices can share the same body.
 (= (gslt:walk-port $state $use)
-   (let (Pair $proof $next) (gslt:walk-claim $state $use)
-     (gslt:visit-port $next $proof)))
+   (case $use
+     (((matched $choice $body)
+       (let (Pair $new $after) (gslt:walk-port $state $body)
+         (Pair (matched $choice $new) $after)))
+      ($plain
+       (let (Pair $proof $next) (gslt:walk-claim $state $plain)
+         (gslt:visit-port $next $proof))))))
 
 (= (gslt:visit-port (MapPorts $f) $proof) (Pair ($f $proof) (MapPorts $f)))
 (= (gslt:map-proof-ports $visit $claim)
@@ -163,6 +168,21 @@
                (case (gslt:evidence-index $term)
                  (((some $i) (if (< $i $depth) $term (gslt:bound-index-atom (+ $i 1))))
                   (none $term)))))))))))
+
+; A shared premise binds inside the path and keeps its original frame
+; policy. Transform the body under each binder, leaving the arguments
+; and their order intact. A pending result carries no proof to rebind.
+(= (gslt:map-witness-body $visit $state $w)
+   (case $w
+     (((@apply $function $input)
+       (case (gslt:binder-form $function)
+         (((some (Binder $head $_ $body))
+           (case (gslt:map-witness-body $visit $state $body)
+             (((Ok $new)
+               (Ok (cons-atom @apply ((cons-atom $head (cons-atom $new ())) $input))))
+              ($other $other))))
+          (none ($visit $state $w)))))
+      ($other ($visit $state $w)))))
 
 (= (gslt:bind-proof-arguments $shared LNil $claim) $claim)
 (= (gslt:bind-proof-arguments $shared (LCons $proof $rest) $claim)

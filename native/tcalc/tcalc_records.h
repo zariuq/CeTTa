@@ -109,6 +109,8 @@ typedef struct {
     TcTerm proof_suggestions;  /* closed candidates available only during search */
     bool proof_alternatives;   /* retain the distinct proofs of a returned statement */
     bool proof_occurrences;    /* label each replayed edge with its typed instance */
+    bool proof_selections;     /* describe explicit choices by their original member positions */
+    TcTerm proof_constructors; /* also retain the ordered fields at these heads */
     size_t proof_rank;         /* zero leaves internal proof exploration unbounded */
     const struct TcReplayIndex *replay_index;
     const struct TcFormationTable *formed; /* closed formation facts of one proof replay */

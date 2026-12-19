@@ -139,6 +139,19 @@ def check_path_lifting(binary, work, opening):
     assert '("Fork" ("Mid") ("Mid"))' in moved[1], moved[1]
     assert '("Bag" ("A") ("Mid"))' in moved[0], moved[0]
 
+    # A match choice has no extra context depth. Both copies have a
+    # path image. A non-existent copy must fail at source replay.
+    selected = batch("selected", [
+        move("Two", supplied[0].replace("(at)", f"(at (choose {i}))", 1)) for i in (0, 1, 2)
+    ])
+    for answer in selected[:2]:
+        assert answer.startswith("(Transported "), answer
+        proof = answer.removeprefix("(Transported ")[:-1]
+        assert proof.count('(rewrite "Member"') == 2, proof
+        [replay] = execute(binary, programs["Two"].read_text(), f"(check-proof {proof})", 60000)
+        assert replay.startswith("(proof checked "), replay
+    assert selected[2].startswith('(gslt:refused "the source computation does not replay"'), selected[2]
+
     # The intermediate sort must fit. An extra test of x and a fixed
     # right endpoint each prevent the induction over arbitrary segments.
     unsafe = batch("negative", [f'!(gslt:rewrite-grades (example:move "{a}" "{b}"))'

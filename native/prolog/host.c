@@ -1,4 +1,4 @@
-/* Native host operations for Prolog source imported by PeTTa. */
+/* Native host operations shared by Prolog source and the PeTTa provider. */
 #define _GNU_SOURCE
 #include "internal.h"
 #include "petta_runtime.h"
@@ -10,6 +10,7 @@
 #include "library_fs.h"
 #include <sys/stat.h>
 #include <unistd.h>
+#include <locale.h>
 
 #if defined(__has_include)
 #if __has_include(<pcre2.h>) && !defined(__EMSCRIPTEN__)
@@ -113,6 +114,22 @@ static bool civil(Pl *p, Term *d, double *instant, struct tm *tm) {
     return true;
 }
 
+/* Names of days, months and day periods follow the LC_TIME locale of
+ * the environment, as in SWI-Prolog. Only this thread uses it, and only
+ * while formatting. Without such a locale the names are those of C. */
+static locale_t time_locale(Pl *p) {
+    if (!p->time_locale_made) {
+        p->time_locale = newlocale(LC_TIME_MASK, "", (locale_t)0);
+        p->time_locale_made = true;
+    }
+    return (locale_t)p->time_locale;
+}
+void pl_host_free(Pl *p) {
+    if (p->time_locale)
+        freelocale((locale_t)p->time_locale);
+    p->time_locale = NULL;
+    p->time_locale_made = false;
+}
 static bool format(Pl *p, Term *call) {
     Term *out = arg(call, 0);
     bool string = has(out, "string", 1);
@@ -124,7 +141,12 @@ static bool format(Pl *p, Term *call) {
     if (!fmt || !civil(p, arg(call, 2), &stamp, &tm))
         return false;
     char buffer[4096];
-    if (!cetta_format_civil_time(fmt, stamp, &tm, buffer, sizeof(buffer)))
+    locale_t names = time_locale(p);
+    locale_t previous = names ? uselocale(names) : (locale_t)0;
+    bool written = cetta_format_civil_time(fmt, stamp, &tm, buffer, sizeof(buffer));
+    if (names)
+        uselocale(previous);
+    if (!written)
         return pl_domain(p, "time_format", arg(call, 1));
     return unify(p, arg(out, 0), string ? pl_string_text(p, buffer) : atom(p, buffer));
 }
@@ -147,14 +169,14 @@ static bool bind_bytes(Pl *p, Term *out, uint8_t *bytes, size_t n) {
     free(bytes);
     if (!value)
         pl_exhausted();
-    return unify(p, out, pl_string_leaf(p, value));
+    return unify(p, out, pl_owned_leaf(p, value));
 }
 static bool read_file(Pl *p, Term *call) {
     Term *file = arg(call, 0), *options = arg(call, 2);
     Name name = pl_as_text(p, file);
     if (!name)
         return false;
-    if (!has(options, "[]", 0))
+    if (!pl_is_nil(p, options))
         return pl_tag(options) == VARIABLE ? pl_instantiation(p)
                                            : pl_domain(p, "read_option", options);
     if (strstr(name, "\xc0\x80"))
@@ -223,7 +245,7 @@ static bool replace(Pl *p, Term *t) {
         if (!s)
             return false;
         if (strchr(s, 0xc0)) {
-            Atom *string = pl_string_value(pl_string_text(p, s));
+            Atom *string = pl_leaf_atom(pl_string_text(p, s));
             values[i] = string->ground.sval;
             lengths[i] = atom_string_len(string);
         } else {
@@ -264,6 +286,59 @@ static bool host_regex(void) {
     return false;
 }
 #endif
+
+static double seconds(clockid_t clock) {
+    struct timespec t;
+    return clock_gettime(clock, &t) ? 0.0 : (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+double pl_thread_cputime(void) {
+    return seconds(CLOCK_THREAD_CPUTIME_ID);
+}
+/* SWI-Prolog's statistics/2 for the keys this engine measures. CPU time is
+ * the calling thread's, and runtime leaves out collections. A pair adds the
+ * change since the previous reading of the same key. As in SWI, only a key
+ * with a pair accepts a list; a shorter list takes the pair's first items. */
+static bool statistics(Pl *p, Term *key, Term *value) {
+    if (pl_tag(key) == VARIABLE)
+        return pl_instantiation(p);
+    if (!is_atom(key) && !pl_is_nil(p, key))
+        return pl_type(p, "atom", key);
+    Name name = pl_name(key);
+    bool list = pl_is_cell(p, value) || pl_is_nil(p, value);
+    double cpu = pl_thread_cputime(), wall;
+    int64_t total, change;
+    if (!list && !strcmp(name, "cputime"))
+        return unify(p, value, real(p, cpu));
+    if (!list && !strcmp(name, "process_cputime"))
+        return unify(p, value, real(p, seconds(CLOCK_PROCESS_CPUTIME_ID)));
+    if (!strcmp(name, "runtime")) {
+        total = (int64_t)((cpu - p->statistics.collecting) * 1000.0);
+        change = total - p->statistics.last_runtime;
+        p->statistics.last_runtime = total;
+    } else if (strcmp(name, "real_time") && strcmp(name, "walltime")) {
+        /* SWI-Prolog names the predicate itself, unqualified, in this error. */
+        if (!p->error)
+            p->error = binary(p, "error", binary(p, "domain_error", atom(p, "statistics_key"), key),
+                              binary(p, "context", pl_indicator(p, "statistics", 2), variable(p)));
+        return false;
+    } else if (!cetta_wall_time(&wall))
+        return pl_error(p, "system_error", NULL, NULL);
+    else if (*name == 'r') {
+        total = (int64_t)wall;
+        change = total - p->statistics.last_real;
+        p->statistics.last_real = total;
+    } else {
+        total = (int64_t)((wall - p->statistics.started) * 1000.0);
+        change = (int64_t)((wall - p->statistics.last_wall) * 1000.0);
+        p->statistics.last_wall = wall;
+    }
+    Term *pair[] = {integer(p, total), integer(p, change)};
+    unsigned i = 0;
+    for (; i < 2 && pl_is_cell(p, value); value = arg(value, 1))
+        if (!unify(p, arg(value, 0), pair[i++]))
+            return false;
+    return pl_tag(value) == VARIABLE ? unify(p, value, pl_list(p, pair + i, 2 - i)) : pl_is_nil(p, value);
+}
 
 unsigned pl_host_arity(Name name, unsigned libraries) {
     static const struct {
@@ -307,13 +382,22 @@ bool pl_host_builtin(Pl *p, Term *call, unsigned libraries, bool *found) {
         return (cetta_fs_make_directories(name, 0777) && !stat(name, &st) && S_ISDIR(st.st_mode)) ||
                pl_permission(p, "create", "directory", file);
     }
-    if ((libraries & PL_RANDOM) && has(call, "random_between", 3)) {
+    if ((libraries & PL_RANDOM) && (has(call, "random_between", 3) || has(call, "random", 1))) {
+        CettaLibraryContext *ctx = eval_current_library_context();
+        struct CettaPettaRuntimeState *state = ctx ? ctx->petta_runtime : NULL;
+        if (!state) {
+            if (!p->random_state && !(p->random_state = cetta_petta_runtime_state_new()))
+                pl_exhausted();
+            state = p->random_state;
+        }
+        int64_t result;
+        if (pl_arity(call) == 1)
+            return cetta_random_between(state, 1, INT64_C(9007199254740991), &result) &&
+                   unify(p, arg(call, 0), real(p, (double)result * 0x1p-53));
         Term *lo = arg(call, 0), *hi = arg(call, 1);
         if (pl_tag(lo) != INTEGER || pl_tag(hi) != INTEGER)
             return pl_type(p, "integer", pl_tag(lo) != INTEGER ? lo : hi);
-        CettaLibraryContext *ctx = eval_current_library_context();
-        int64_t result;
-        return ctx && cetta_random_between(ctx->petta_runtime, pl_i64(lo), pl_i64(hi), &result) &&
+        return cetta_random_between(state, pl_i64(lo), pl_i64(hi), &result) &&
                unify(p, arg(call, 2), integer(p, result));
     }
     if (has(call, "read_file_to_string", 3))
@@ -327,6 +411,8 @@ bool pl_host_builtin(Pl *p, Term *call, unsigned libraries, bool *found) {
         return cetta_wall_time(&instant) ? unify(p, arg(call, 0), real(p, instant))
                                          : pl_error(p, "system_error", NULL, NULL);
     }
+    if (has(call, "statistics", 2))
+        return statistics(p, arg(call, 0), arg(call, 1));
     if (has(call, "stamp_date_time", 3))
         return stamp(p, call);
     if (has(call, "format_time", 3))

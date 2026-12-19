@@ -1,0 +1,5 @@
+(: f (-> Number Number))
+(: f (-> String String))
+(= (f $x) $x)
+!(f "a")
+!(f True)

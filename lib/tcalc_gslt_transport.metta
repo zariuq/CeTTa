@@ -15,7 +15,7 @@
      (((some (grule $label $sort (LCons (psimple $name (tcoll $kind $type)) LNil) $laws $representation))
        (let $shape (if (== $representation bare) bare
                        (wrapped (parse (gslt:transform-type (tcoll $kind $type)))))
-         (if (== $source members) (members $shape) (collect $shape))))
+         (if (== $source members) (members $shape) (collect $kind $shape))))
       ($other (gslt:bad "a collection image needs its elaborated carrier" $other)))))
 
 (= (gslt:carrier-change $source $target)
@@ -159,6 +159,72 @@
            (((some $bad) $bad)
             (none (gslt:carry-literals $valid $source $target)))))))))
 
+; A path derived at the root can later be placed under a binder.
+; Retain the receiving domains alongside the carrier information.
+(= (gslt:body-domains LNil $ports) $ports)
+(= (gslt:body-domains (LCons (grule $head $_ $ps $_ $_) $rest) $ports)
+   (gslt:body-domains $rest (gslt:body-fields $head 0 $ps $ports)))
+
+(= (gslt:body-fields $head $i LNil $ports) $ports)
+(= (gslt:body-fields $head $i (LCons $p $ps) $ports)
+   (let $more (case $p
+                (((psimple $_ $_) $ports)
+                 ($_ (case (gslt:parameter-type $p)
+                       (((some (tarrow $domain $_))
+                         (LCons (("body" $head $i) (parse (gslt:transform-type $domain))) $ports))
+                        ($_ $ports))))))
+     (gslt:body-fields $head (+ $i 1) $ps $more)))
+
+(= (gslt:with-bodies (Interpretation $s $ops $j $r $eqs $c) $language)
+   (Interpretation $s $ops $j $r $eqs (gslt:body-domains (gslt:language-terms $language) $c)))
+
+; Equation frames are stored inside out. Only the lambdas along the
+; new path contribute sorts. The existing ambient context stays open.
+(= (gslt:place-sorts $map LNil $sorts) (some $sorts))
+(= (gslt:place-sorts $map (LCons (EquationFrame $head $_ $_) $rest) $sorts)
+   (if (gslt:stage-binder-head $head)
+       (case $rest
+         (((LCons (EquationFrame $op $_ $i) $_)
+           (case (gslt:lookup-type (gslt:interp-collections $map) ("body" $op $i))
+             (((some $domain) (gslt:place-sorts $map $rest (LCons $domain $sorts)))
+              (none none))))
+          ($_ none)))
+       (gslt:place-sorts $map $rest $sorts)))
+
+; A binary context can become an ordinary conditional rule when its
+; arguments are packed. Retain the source hole and the declaration
+; implementing it. A corresponding term port alone cannot replay it.
+(= (gslt:packed-frame $map $source $rule $tail)
+   (case $rule
+     (((rewrite $name $_ (LCons (step (fvar $x) (fvar $y)) LNil)
+                (apply $head $xs) (apply $head $ys) none)
+       (case (gslt:stage-constructor $map $head)
+         (((some (Ctor $_ (collect $_ $_)))
+           (case (gslt:transform-slot $x $y 0 (LCons $x (LCons $y LNil)) none $xs $ys)
+             (((some ($i term))
+               (case (gslt:frame-places $source $rule)
+                 ((LNil $tail)
+                  ($_ (let* (((some $op) (gslt:rule-of $head (gslt:language-terms $source)))
+                             ((some $field) (gslt:nth (gslt:occurrence-params $op $xs) $i))
+                             ((some $type) (gslt:parameter-type $field))
+                             ($sort (gslt:stage-sort $map (parse (gslt:transform-type $type)))))
+                        (LCons (("frame" $head $i) (FrameRule (gslt:stage-rule $map rewrite $name) $sort)) $tail))))))
+              ($_ $tail))))
+          ($_ $tail))))
+      ($_ $tail))))
+
+(= (gslt:packed-frames $map $source LNil) LNil)
+(= (gslt:packed-frames $map $source (LCons $rule $rest))
+   (gslt:packed-frame $map $source $rule (gslt:packed-frames $map $source $rest)))
+
+(= (gslt:install-frames (Interpretation $s $ops $j $r $e $c) (language $name $types $terms $eqs $rules))
+   (let $map (Interpretation $s $ops $j $r $e $c)
+     (if (== (gslt:packed-heads $ops) LNil) $map
+         (let $frames (gslt:packed-frames $map (language $name $types $terms $eqs $rules) $rules)
+           (if (== $frames LNil) $map
+               (gslt:with-bodies (Interpretation $s $ops $j $r $e (LCons (packed-frames $frames) $c))
+                 (language $name $types $terms $eqs $rules)))))))
+
 (= (gslt:compile-route-languages $source $sourceValue $target $targetValue)
    (let* (((language $targetName $types $terms $equations $targetRules) $target)
           ((gvalue $sourceItems $sx $so $sc $sb) $sourceValue)
@@ -176,7 +242,7 @@
                (((Compiled $rules2 $frames2 $after)
                  (let $positions (gslt:stage-judgments $actions $source $sourceItems $target $targetItems)
                    (case (gslt:bad-in $positions)
-                     ((none (CompiledRoute (gslt:interp-with-judgments $actions $positions) $before $after))
+                     ((none (CompiledRoute (gslt:install-frames (gslt:interp-with-judgments $actions $positions) $source) $before $after))
                       ((some (gslt:bad $reason $origin)) (gslt:refused $reason $origin))))))
                 ($bad $bad))))
             ($bad $bad))))))))
@@ -246,9 +312,12 @@
 (= (gslt:stage-sorts $map (LCons $sort $rest))
    (LCons (gslt:stage-sort $map $sort) (gslt:stage-sorts $map $rest)))
 
+(= (gslt:rendered-action $entry)
+   (case $entry (((OpTemplate $_ $_ $rendered) $rendered) ($action $action))))
+
 (= (gslt:stage-constructor $map $head)
    (case (gslt:lookup-type (gslt:interp-ops $map) $head)
-     (((some (OpTemplate $_ $_ $rendered)) (some $rendered))
+     (((some $op) (some (gslt:rendered-action $op)))
       ($other $other))))
 
 (= (gslt:binder-label $head)
@@ -381,8 +450,8 @@
            (cons-atom $new (gslt:list-to-tuple (if (== $before $after) $args
              (gslt:map-arguments (byname $before $after) $args))))
            (gslt:bad "a transported constructor occurrence has the wrong arity" $head)))
-      ((some (Ctor $new (collect $shape)))
-       (if (gslt:fits-arguments (collect $shape) $args)
+      ((some (Ctor $new (collect $kind $shape)))
+       (if (gslt:fits-arguments (collect $kind $shape) $args)
            (gslt:stage-pack $new $shape $args)
            (gslt:bad "a transported binary constructor needs two operands" $head)))
       ((some (Ctor $new (members $shape))) (gslt:stage-pack $new $shape $args))
@@ -447,7 +516,7 @@
            (gslt:get-or (gslt:index-of $name $next 0)
              (gslt:bad "the target constructor lost a proof port" ($head $port))))
           (none (gslt:bad "the source constructor has no such proof port" ($head $port))))))
-      ((some (Ctor $new (collect $shape)))
+      ((some (Ctor $new (collect $kind $shape)))
        (if (or (== $port 0) (== $port 1)) $port
            (gslt:bad "the source binary constructor has no such proof port" ($head $port))))
       ((some (Ctor $new (members $shape))) $port)
@@ -539,7 +608,7 @@
 (= (gslt:stage-packs LNil) False)
 (= (gslt:stage-packs (LCons ($name $action) $rest))
    (case $action
-     (((Ctor $_ (collect $_)) True)
+     (((Ctor $_ (collect $_ $_)) True)
       ((Ctor $_ (members (wrapped $_))) True)
       ((Ctor $_ (members (splice $_))) True)
       ((OpTemplate $_ $_ (Ctor $_ (members $_))) True)
@@ -547,7 +616,7 @@
 
 (= (gslt:stage-inner-ports $map $head $ports)
    (case (gslt:stage-constructor $map $head)
-     (((some (Ctor $new (collect (wrapped $type)))) (LCons 0 $ports))
+     (((some (Ctor $new (collect $_ (wrapped $type)))) (LCons 0 $ports))
       ((some (Ctor $new (members (wrapped $type)))) (LCons 0 $ports))
       ((some (Ctor $new (members (splice $type)))) (case $ports (((LCons 0 $inside) $inside) ($_ $ports))))
       ($other $ports))))
@@ -573,14 +642,524 @@
    (LCons (in (gslt:stage-image $map $written $binders $opened False))
           (gslt:stage-written-path $map $written $ports)))
 
+(= (gslt:stage-fixed-sorts LNil) True)
+(= (gslt:stage-fixed-sorts (LCons ($old $new) $rest))
+   (and (== $old $new) (gslt:stage-fixed-sorts $rest)))
+
+; The fields of a named constructor can be permuted as whole
+; subpatterns. Packing a new carrier can change the matching problem.
+; A context may copy the whole input at several declared splices.
+; Each copy still performs the local match under the receiving head.
+(= (gslt:template-child $node LNil) $node)
+(= (gslt:template-child $node (LCons $i $tail))
+   (case $node
+     (((apply $_ $children)
+       (case (gslt:nth $children $i)
+         (((some $next) (gslt:template-child $next $tail)) (none none))))
+      ($_ none))))
+
+(= (gslt:splice-heads $name $body LNil) LNil)
+(= (gslt:splice-heads $name $body (LCons ($path $role) $rest))
+   (let $tail (gslt:splice-heads $name $body $rest)
+     (if (== $role splice)
+         (case (gslt:template-child $body $path)
+           (((apply $head (LCons (fvar $name) LNil)) (LCons $head $tail))
+            ($_ (LCons none $tail))))
+         $tail)))
+
+(= (gslt:selection-action $action)
+   (case (gslt:rendered-action $action)
+     (((MemberTemplate $_ (LCons $name LNil) $body $roles)
+       (case (gslt:dedup (gslt:splice-heads $name $body $roles))
+         (((LCons $head LNil) (if (== $head none) changed (Ctor $head (members bare))))
+          ($_ changed))))
+      ($other $other))))
+
+; A binary operation may acquire a collection match. Ask only for
+; the argument positions of the constructors whose ports are packed.
+(= (gslt:packed-heads LNil) LNil)
+(= (gslt:packed-heads (LCons ($name $action) $rest))
+   (let $tail (gslt:packed-heads $rest)
+     (case (gslt:selection-action $action)
+       (((Ctor $_ (collect $_ $_)) (LCons $name $tail))
+        ($_ $tail)))))
+
+(= (gslt:selection-request $map)
+   (case (gslt:packed-heads (gslt:interp-ops $map))
+     ((LNil selections)
+      ($names (cons-atom selections (gslt:list-to-tuple $names))))))
+
+(= (gslt:selection-layout LNil) fixed)
+(= (gslt:selection-layout (LCons ($name $action) $rest))
+   (let $tail (gslt:selection-layout $rest)
+     (if (== $tail changed) changed
+         (case (gslt:selection-action $action)
+           (((Ctor $head (byname $before $after))
+             (if (and (== $name $head) (== $before $after)) $tail reindex))
+            ((Ctor $head (members bare)) (if (== $name $head) $tail reindex))
+            ((Ctor $_ (members (wrapped $_))) reindex)
+            ((Ctor $_ (members (splice $_))) reindex)
+            ((Ctor $_ (collect $_ $_)) reindex)
+            ($other changed))))))
+
+(= (gslt:for-replay (Interpretation $s $h $j $r $e $c) $target)
+   (Interpretation $s $h $j $r $e (LCons (receiving-program $target) $c)))
+
+; Map the original slots before the receiving carrier removes units,
+; splices nested occurrences, orders its members and identifies set
+; elements. Several slots can now have the same source or target.
+(= (gslt:selection-plan $projection $map $owner $opened (Carrier $head $args $binders))
+   (let* (($images (gslt:stage-arguments-image $map $binders $opened False $args))
+          ($closed (gslt:list-to-tuple (gslt:close-stage-members $binders $images)))
+          ($mapped (case (gslt:stage-constructor $map $head)
+                  (((some $op)
+                    (case (gslt:selection-action $op)
+                      (((Ctor $name (members bare)) $name)
+                       ((Ctor $_ (members (wrapped $type))) $type)
+                       ((Ctor $name (collect $_ bare)) $name)
+                       ((Ctor $_ (collect $_ (wrapped $type))) $type)
+                       ($_ (gslt:bad choice-order $head)))))
+                   (none (if (== (get-metatype $head) Expression) (gslt:stage-sort $map $head) $head))
+                   ($_ (gslt:bad choice-order $head)))))
+          ($new (case $owner
+                  ((none $mapped)
+                   ((some $type $name) (if (== $mapped $type) $name (gslt:bad choice-order $head)))))))
+     (case (gslt:lookup-type (gslt:interp-collections $map) receiving-program)
+       (((some $program)
+         (case (gslt:bad-in ($new $closed))
+           ((none (case (tcalc:collection-order $closed
+                      ($projection (scope $opened (- (gslt:length $binders) $opened)) $new $program))
+                    (((FieldImage $kind $shape $modes $slots)
+                      (Plan $kind $shape (gslt:tuple-list $modes) (gslt:tuple-list $slots)))
+                     ((MatchImage $kind $form $modes $slots)
+                      (MatchPlan $kind $form (gslt:tuple-list $modes) (gslt:tuple-list $slots)))
+                     ($_ (gslt:bad choice-order $head)))))
+            ((some $bad) $bad))))
+        (none (gslt:bad choice-order $head))))))
+
+; In a literal carrier the declaration fixes field order. An earlier
+; answer can supply one of its fields. A singleton image then uses the
+; receiving member's mode, and an empty or plural image uses a group.
+(= (gslt:field-ranks LNil $uses) LNil)
+(= (gslt:field-ranks (LCons (Slot $i $key) $tail) $uses)
+   (let $ranks (gslt:field-ranks $tail $uses)
+     (case (gslt:lookup-type $uses $i)
+       ((none $ranks) ((some $_) (LCons $key $ranks))))))
+
+(= (gslt:receiving-fields $modes $slots LNil) LNil)
+(= (gslt:receiving-fields $modes $slots (LCons $step $tail))
+   (let* ((($role $uses) (decons-atom $step))
+          ($field (case $role
+            (((supplied $_ $rest)
+              (case (gslt:dedup (gslt:field-ranks $slots (gslt:tuple-list $uses)))
+                (((LCons $rank LNil)
+                  (let (some $mode) (gslt:nth $modes $rank)
+                    (if (== $mode nested) (nested $rest) $mode)))
+                 ($_ group))))
+             ($_ $role)))))
+     (LCons (cons-atom $field $uses) (gslt:receiving-fields $modes $slots $tail))))
+
+(= (gslt:fixed-tail LNil) True)
+(= (gslt:fixed-tail (LCons $field $tail))
+   (and (== (car-atom $field) member) (gslt:fixed-tail $tail)))
+
+; A fixed tail can force the width of a nested match. Otherwise the
+; vector chooses a prefix. A bag or set offers member choices followed
+; by a group branch when there are at least two member choices.
+(= (gslt:receiving-mode $kind $field $tail $count)
+   (case $field
+     (((nested $rest)
+       (if (and (not (== $kind set))
+                (and (== $rest 0) (and (== $count (+ 1 (gslt:length $tail))) (gslt:fixed-tail $tail))))
+           member
+           (if (or (and (== $kind set) (> $count 0)) (and (== $kind bag) (> $count 1)))
+               nested group)))
+      ($_ $field))))
+
+; Dispositions 0, 1, 2 mean skip, consume, select and retain. If
+; source occurrences disagree, their single image belongs to both
+; the selected group and the remainder.
+(= (gslt:join-selection $key $action LNil) (LCons (AtKey $key $action) LNil))
+(= (gslt:join-selection $key $action (LCons (AtKey $next $other) $rest))
+   (if (== $key $next)
+       (LCons (AtKey $key (if (== $action $other) $action 2)) $rest)
+       (LCons (AtKey $key $action) (LCons (AtKey $next $other) $rest))))
+
+(= (gslt:partition-selection LNil $uses) (Pair LNil LNil))
+(= (gslt:partition-selection (LCons (Slot $i $key) $tail) $uses)
+   (let* (((Pair $ordered $rest) (gslt:partition-selection $tail $uses))
+          ($action (gslt:get-or (gslt:lookup-type $uses $i) 0)))
+     (Pair (gslt:join-selection $key $action $ordered)
+           (if (== $action 1) $rest (LCons (Slot $i $key) $rest)))))
+
+; Read the mask and identify singleton groups. The latter have a
+; dedicated branch when the nested pattern tries single members first.
+(= (gslt:selection-mask LNil $i $hits $mask)
+   (Mask $i $hits (gslt:reverse $mask)))
+(= (gslt:selection-mask (LCons (AtKey $_ $action) $tail) $i $hits $mask)
+   (gslt:selection-mask $tail (+ $i 1)
+     (if (== $action 0) $hits (LCons (Selected $i $action) $hits))
+     (LCons $action $mask)))
+
+(= (gslt:selection-digits $kind $field (Mask $count $hits $mask))
+   (let $miss (LCons (gslt:bad choice-order $mask) LNil)
+     (if (== $kind vector)
+         (if (== $field group)
+             (if (> $count 0) (LCons (gslt:length $hits) LNil) LNil)
+             (case $hits (((LCons (Selected 0 1) LNil) LNil) ($_ $miss))))
+         (let $width (if (== $kind set) (* 2 $count) $count)
+           (if (== $field group) $mask
+               (case $hits
+                 (((LCons (Selected $i $action) LNil)
+                   (if (== $width 1) LNil
+                       (LCons (if (== $kind set) (+ (* 2 $i) (- $action 1)) $i) LNil)))
+                  ($_ (if (== $field nested) (LCons $width $mask) $miss)))))))))
+
+(= (gslt:selection-fields $kind $slots LNil) LNil)
+(= (gslt:selection-fields $kind $slots (LCons $step $tail))
+   (let* ((($field $uses) (decons-atom $step))
+          ((Pair $ordered $remaining) (gslt:partition-selection $slots (gslt:tuple-list $uses)))
+          ($role (gslt:receiving-mode $kind $field $tail (gslt:length $ordered)))
+          ($digits (gslt:selection-digits $kind $role (gslt:selection-mask $ordered 0 LNil LNil))))
+     (gslt:append $digits (gslt:selection-fields $kind $remaining $tail))))
+
+; An ordinary argument has exactly one source position. A flat
+; image may turn that position into a whole group or its unit.
+; A wrapped image matches one member per written field.
+(= (gslt:operand-fields $shape LNil) LNil)
+(= (gslt:operand-fields $shape (LCons $step $tail))
+   (let* ((($role $uses) (decons-atom $step))
+          ($mode (if (== $shape fixed) member (if (== $role member) (supplied member 0) $role))))
+     (LCons (cons-atom $mode $uses) (gslt:operand-fields $shape $tail))))
+
+(= (gslt:selection-block $map $owner $block)
+   (let* ((($kind $parts) (decons-atom $block))
+          (($opened $rest) (decons-atom $parts))
+          (($value $fields) (decons-atom $rest))
+          ($sequence (gslt:tuple-list $fields))
+          ($projection (if (== $kind ordered) operands fields)))
+     (case (gslt:selection-plan $projection $map $owner $opened (gslt:read-carrier $value))
+       (((Plan $received $shape $modes $slots)
+         (if (or (== $kind $received) (== $kind ordered))
+             (let $source (if (== $kind ordered) (gslt:operand-fields $shape $sequence) $sequence)
+               (gslt:selection-fields $received $slots (gslt:receiving-fields $modes $slots $source)))
+             (LCons (gslt:bad choice-order $value) LNil)))
+        ($bad (LCons $bad LNil))))))
+
+; Read the preorder of the matching walk as a tree. A child of a
+; supplied value belongs to the corresponding pattern slot, even when
+; that slot moves, disappears or contributes several target members.
+(= (gslt:match-tree LNil) (Visit none LNil))
+(= (gslt:match-tree (LCons $block $rest))
+   (let $tree (gslt:match-tree $rest)
+     (case $block
+       (((within $ports $body)
+         (gslt:insert-visit (gslt:receipt-fields ports $ports) $body $tree))
+        ($root (gslt:insert-visit LNil $root $tree))))))
+
+(= (gslt:insert-visit LNil $body (Visit $_ $children)) (Visit (some $body) $children))
+(= (gslt:insert-visit (LCons $port $path) $body (Visit $root $children))
+   (case $children
+     (((LCons ($port $child) $rest)
+       (Visit $root (LCons ($port (gslt:insert-visit $path $body $child)) $rest)))
+      ($_ (Visit $root (LCons ($port (gslt:insert-visit $path $body (Visit none LNil))) $children))))))
+
+; The child order of an ordinary constructor follows the mapped ports.
+; Inside a supplied value keep the old index until the parent is rebuilt.
+(= (gslt:visit-port $map $part)
+   (case $part
+     (((field $head $i) (gslt:stage-port $map $head $i))
+      ((element $_ $_ $i) $i)
+      ($index (- $index 1)))))
+
+(= (gslt:place-visit $i $node LNil) (LCons ($i $node) LNil))
+(= (gslt:place-visit $i $node (LCons ($j $other) $rest))
+   (if (< $i $j)
+       (LCons ($i $node) (LCons ($j $other) $rest))
+       (LCons ($j $other) (gslt:place-visit $i $node $rest))))
+
+; A wrapped carrier occurs at port zero of its owner. When that
+; wrapper disappears, apply the receiving owner's collection laws
+; to this occurrence alone. Other carriers of the same type can
+; still be wrapped.
+(= (gslt:slot-carrier $map $port)
+   (case $port
+     (((field $head 0)
+       (case (gslt:stage-constructor $map $head)
+         (((some (Ctor $new (members (splice $type)))) (some $type $new))
+          ($_ none))))
+      ($_ none))))
+
+(= (gslt:move-visits $map LNil) LNil)
+(= (gslt:move-visits $map (LCons ($port $tree) $rest))
+   (gslt:place-visit (gslt:visit-port $map $port)
+     (gslt:move-visit $map (gslt:slot-carrier $map $port) $tree) (gslt:move-visits $map $rest)))
+
+(= (gslt:visit-digits LNil) LNil)
+(= (gslt:visit-digits (LCons ($_ $node) $rest))
+   (gslt:append (gslt:match-digits $node) (gslt:visit-digits $rest)))
+
+(= (gslt:identity-slots $i LNil) LNil)
+(= (gslt:identity-slots $i (LCons $_ $rest))
+   (LCons (Slot $i $i) (gslt:identity-slots (+ $i 1) $rest)))
+(= (gslt:visit-fields LNil LNil) LNil)
+(= (gslt:visit-fields (LCons $mode $modes) (LCons ($j $_) $rest))
+   (LCons ($mode ($j 1)) (gslt:visit-fields $modes $rest)))
+
+; A match at a normalized collection is a permutation of its slots
+; paired with a match at each selected member. Keep this structure
+; available until no enclosing carrier can absorb it by flattening.
+(= (gslt:match-digits (Digits $ds)) $ds)
+(= (gslt:match-digits (Aligned $kind $modes $edges))
+   (gslt:append
+     (gslt:selection-fields $kind (gslt:identity-slots 0 $modes)
+       (gslt:visit-fields $modes $edges))
+     (gslt:visit-digits $edges)))
+(= (gslt:match-digits (gslt:bad $why $where)) (LCons (gslt:bad $why $where) LNil))
+
+; A field of a supplied, closed value must point to its actual
+; match. A positional image uses each original member once.
+(= (gslt:match-indices LNil) LNil)
+(= (gslt:match-indices (LCons $field $rest))
+   (let $index (case $field ((($_ ($j 1)) $j) ($_ none)))
+     (LCons $index (gslt:match-indices $rest))))
+
+(= (gslt:receivers LNil) LNil)
+(= (gslt:receivers (LCons (Contribution $i $part $rank) $rest))
+   (LCons (($i $part) $rank) (gslt:receivers $rest)))
+
+; A whole member carries its child match. A spliced member sends
+; each part along that child's own permutation.
+(= (gslt:move-contribution (Contribution $i $part $rank) $indices $children $dest)
+   (let* (((some $j) (gslt:nth $indices $i))
+          ($child (gslt:get-or (gslt:lookup-type $children $i) (Digits LNil)))
+          ($choice (case $part
+                     ((whole (some (whole $child)))
+                      ($h (case $child
+                            (((Aligned $_ $_ $edges) (gslt:nth $edges $h))
+                             ($_ none))))))))
+     (case $choice
+       (((some ($offset $proof))
+         (case (gslt:lookup-type $dest ($j $offset))
+           (((some $k) (some ($k $proof)))
+            (none none))))
+        (none none)))))
+
+; Equal ranks are consecutive. At a shared rank, all contributions
+; must name the same target with the same descendant evidence.
+(= (gslt:add-match $key $edge LNil) (some (LCons ($key $edge) LNil)))
+(= (gslt:add-match $key $edge (LCons ($rank $old) $rest))
+   (let $next (LCons ($rank $old) $rest)
+     (if (== $key $rank)
+         (if (== $edge $old) (some $next) none)
+         (some (LCons ($key $edge) $next)))))
+
+(= (gslt:move-contributions LNil $indices $children $dest) (some LNil))
+(= (gslt:move-contributions (LCons (Contribution $i $part $key) $rest) $indices $children $dest)
+   (case (gslt:move-contribution (Contribution $i $part $key) $indices $children $dest)
+     (((some $edge)
+       (case (gslt:move-contributions $rest $indices $children $dest)
+         (((some $tail) (gslt:add-match $key $edge $tail))
+          (none none))))
+      (none none))))
+
+(= (gslt:edge-list LNil) LNil)
+(= (gslt:edge-list (LCons ($_ $edge) $rest)) (LCons $edge (gslt:edge-list $rest)))
+
+(= (gslt:match-targets LNil) LNil)
+(= (gslt:match-targets (LCons ($to $_) $rest))
+   (LCons $to (gslt:match-targets $rest)))
+
+(= (gslt:pack-match $kind empty LNil LNil) (Digits LNil))
+(= (gslt:pack-match $kind singleton $modes (LCons (0 $child) LNil)) $child)
+(= (gslt:pack-match $kind retained $modes $edges) (Aligned $kind $modes $edges))
+
+(= (gslt:realize-match $head $kind $form $modes $slots $indices $children $dest)
+   (let $miss (gslt:bad choice-order $head)
+     (case (gslt:move-contributions $slots $indices $children (gslt:receivers $dest))
+       (((some $table)
+         (let* (($edges (gslt:edge-list $table))
+                ($actual (gslt:match-targets $edges))
+                ($expected (gslt:range-from 0 (gslt:length $modes))))
+           (if (if (== $kind vector) (== $expected $actual) (gslt:permutation $expected $actual))
+               (gslt:pack-match $kind $form $modes $edges)
+               $miss)))
+        (none $miss)))))
+
+(= (gslt:instance-visit $map $owner $opened $pattern $block $children)
+   (let* ((($kind $parts) (decons-atom $block))
+          (($depth $rest) (decons-atom $parts))
+          (($subject $fields) (decons-atom $rest))
+          ((Carrier $head $args $binders) (gslt:read-carrier $pattern))
+          ($indices (gslt:match-indices (gslt:tuple-list $fields)))
+          ($miss (gslt:bad choice-order $head)))
+     (if (gslt:permutation (gslt:range-from 0 (gslt:length $args)) $indices)
+         (let* (($left (gslt:selection-plan matching $map $owner $opened (Carrier $head $args $binders)))
+                ($right (if (== $pattern $subject) $left
+                            (gslt:selection-plan matching $map $owner $depth (gslt:read-carrier $subject)))))
+           (case (Pair $left $right)
+             (((Pair (MatchPlan $result $form $modes $slots) (MatchPlan $result $form $modes $dest))
+               (if (or (== $kind $result) (== $kind ordered))
+                   (gslt:realize-match $head $result $form $modes $slots $indices $children $dest)
+                   $miss))
+              ($_ $miss))))
+         $miss)))
+
+(= (gslt:move-visit $map $owner (Visit $entry $subtrees))
+   (let $children (gslt:move-visits $map $subtrees)
+     (case $entry
+       (((some (instance $opened $value $block))
+         (gslt:instance-visit $map $owner $opened $value $block $children))
+        ((some $block)
+         (Digits (gslt:append (gslt:selection-block $map $owner $block) (gslt:visit-digits $children))))
+        (none (Digits (gslt:visit-digits $children)))))))
+
+(= (gslt:selection-image $map $blocks)
+   (case (gslt:selection-layout (gslt:interp-ops $map))
+     ((changed (gslt:bad choice-order $blocks))
+      ($_ (let $image (gslt:move-visit $map none (gslt:match-tree $blocks))
+            (cons-atom choose (gslt:list-to-tuple (gslt:match-digits $image))))))))
+
+; When every slot disappears the image has no branch to select.
+(= (gslt:with-choice $place $choice)
+   (if (== $choice (choose)) $place (gslt:append $place (LCons $choice LNil))))
+(= (gslt:matched-use $choice $use)
+   (if (== $choice (choose)) $use (matched $choice $use)))
+
+(= (gslt:stage-choice $map $choice)
+   (case $choice
+     (((choose $positions)
+       (if (and (== (get-metatype $positions) Expression) (not (== $positions ())))
+           (if (== (car-atom $positions) positions)
+               (gslt:selection-image $map (gslt:receipt-fields positions $positions))
+               (gslt:bad choice-order $choice))
+           (gslt:raw-choice $map $choice)))
+      ($other (gslt:raw-choice $map $choice)))))
+
+(= (gslt:raw-choice $map $choice)
+   (if (and (gslt:stage-fixed-sorts (gslt:interp-sorts $map))
+            (== (gslt:selection-layout (gslt:interp-ops $map)) fixed))
+       $choice
+       (gslt:bad choice-order $choice)))
+
+; A choice belongs to the match at the selected subterm. It follows
+; the context path, including any cut or segment. Only the path is
+; used to find the context of a separately proved image.
+(= (gslt:split-choice $ports)
+   (case (gslt:reverse $ports)
+     (((LCons $last $earlier)
+       (if (and (== (get-metatype $last) Expression) (not (== $last ())))
+           (if (== (car-atom $last) choose)
+               (Pair (gslt:reverse $earlier) (some $last))
+               (Pair $ports none))
+           (Pair $ports none)))
+      (LNil (Pair LNil none)))))
+
+(= (gslt:context-path $address)
+   (let (Pair $path $_) (gslt:split-choice (gslt:receipt-fields at $address)) $path))
+
 (= (gslt:stage-place $map $source $ports $binders $opened)
+   (let* (((Pair $path $match) (gslt:split-choice $ports))
+          ($place (gslt:stage-location $map $source $path $binders $opened)))
+     (case $match
+       ((none $place)
+        ((some $choice) (gslt:with-choice $place (gslt:stage-choice $map $choice)))))))
+
+(= (gslt:stage-location $map $source $ports $binders $opened)
    (case $ports
      (((LCons (in $written) $rest) (gslt:stage-representative-place $map $written $rest $binders $opened))
       ($other (if (gslt:stage-packs (gslt:interp-ops $map))
                   (gslt:stage-representative-place $map $source $ports $binders $opened)
                   (gslt:stage-address $map $source $ports $binders $opened))))))
 
+; Find the outermost packed hole. The prefix still uses ordinary
+; context descent. Its child gets the remaining address and its own
+; choice of match, recursively even when another hole is packed.
+(= (gslt:packed-hole $map $frames $s $t $prefix LNil $binders $stack) none)
+(= (gslt:packed-hole $map $frames $s $t $prefix (LCons $i $tail) $binders $stack)
+   (if (and (and (== (get-metatype $s) Expression) (not (== $s ())))
+            (and (== (get-metatype $t) Expression) (not (== $t ()))))
+       (let* ((($head $args) (decons-atom $s))
+              ($index (case $i (((keep $k) $k) ($_ $i)))))
+         (if (== (get-metatype $index) Grounded)
+          (case (Pair (gslt:nth (gslt:tuple-list $args) $index)
+                     (gslt:nth (gslt:tuple-list (cdr-atom $t)) $index))
+           (((Pair (some $x) (some $y))
+             (case (gslt:lookup-type $frames ("frame" $head $index))
+               (((some (FrameRule $name $sort))
+                 (case (gslt:place-sorts $map $stack LNil)
+                   (((some $domains)
+                     (Hole $name $sort $s $x $y (gslt:reverse $prefix) $tail $binders
+                       (gslt:stage-sorts $map $domains)))
+                    (none (gslt:bad choice-order $s)))))
+                (none
+                 (gslt:packed-hole $map $frames $x $y (LCons $i $prefix) $tail
+                   (if (gslt:stage-binder-head $head) (LCons $head $binders) $binders)
+                   (LCons (EquationFrame $head $args $index) $stack))))))
+            ($_ none)))
+          none))
+       none))
+
+(= (gslt:split-frame $map $action $source $target $ports $binders)
+   (if (== $action rewrite)
+       (case (gslt:lookup-type (gslt:interp-collections $map) packed-frames)
+         ((none none)
+          ((some $frames)
+           (let* (((Pair $path $choice) (gslt:split-choice $ports))
+                  ((Pair $term $fields) (case $path
+                     (((LCons (in $written) $rest) (Pair $written $rest)) ($_ (Pair $source $path))))))
+             (case (gslt:packed-hole $map $frames $term $target LNil $fields $binders LNil)
+               ((none none) ((gslt:bad $why $where) (gslt:bad $why $where))
+                ($found (Split $term $found $choice))))))))
+       none))
+
+; A new premise reopens the entire caller telescope, including
+; domains already crossed before an earlier context became a rule.
+; Keep a dependent telescope intact when appending local binder fields.
+(= (gslt:with-caller (Interpretation $s $ops $j $r $e $c) $domains)
+   (Interpretation $s $ops $j $r $e (LCons (caller-domains $domains) $c)))
+
+(= (gslt:extend-caller $telescope LNil) $telescope)
+(= (gslt:extend-caller $telescope (LCons $d $ds))
+   (let $extra (LCons $d $ds)
+     (case $telescope
+       ((() (Pi $d (lam (gslt:extend-caller () $ds))))
+        ((Pi $sort ($binder $remaining))
+         (Pi $sort ($binder (gslt:extend-caller $remaining $extra))))
+        ($sorts (cons-atom sorts (gslt:list-to-tuple
+                  (gslt:append (gslt:receipt-fields sorts $sorts) $extra))))))))
+
+(= (gslt:packed-premise LNil $telescope $claim) $claim)
+(= (gslt:packed-premise (LCons $head $tail) $telescope $claim)
+   (scope $telescope (gslt:close-stage-member (LCons $head $tail) $claim)))
+
+(= (gslt:packed-edge $map $binders $label $target $premises $written
+      (Hole $rule $sort $pair $x $y $prefix $rest $locals $domains) $choice)
+   (let* (($opened (gslt:length $binders))
+          ($caller (gslt:get-or (gslt:lookup-type (gslt:interp-collections $map) caller-domains) (sorts)))
+          ($telescope (gslt:extend-caller $caller $domains))
+          ($closed (gslt:close-stage-member $locals $pair))
+          ($digits (gslt:selection-block $map none (ordered $opened $closed (group (0 1)) (group (1 1)))))
+          ($place (gslt:stage-representative-place $map $written $prefix $binders $opened))
+          ($outer (gslt:with-choice $place (cons-atom choose (gslt:list-to-tuple $digits))))
+          ($child (case $choice ((none $rest) ((some $c) (gslt:with-choice $rest $c)))))
+          ($proof (gslt:stage-edge (gslt:with-caller $map $telescope) $x rewrite $label
+                    (cons-atom at (gslt:list-to-tuple $child))
+                    $y $premises $locals))
+          ($before (gslt:stage-image $map $x $locals $opened False))
+          ($after (gslt:stage-image $map $y $locals $opened False)))
+     (rewrite $rule (cons-atom at (gslt:list-to-tuple $outer))
+       (gslt:stage-image $map $target $binders $opened False)
+       (premises (gslt:packed-premise $locals $telescope (step $sort $before $after (witness $proof)))))))
+
 (= (gslt:stage-edge $map $source $action $label $address $target $premises $binders)
+   (case (gslt:split-frame $map $action $source $target (gslt:receipt-fields at $address) $binders)
+     (((Split $written $hole $choice)
+       (gslt:packed-edge $map $binders $label $target $premises $written $hole $choice))
+      ((gslt:bad $why $where) (gslt:bad $why $where))
+      (none (gslt:stage-direct-edge $map $source $action $label $address $target $premises $binders)))))
+
+(= (gslt:stage-direct-edge $map $source $action $label $address $target $premises $binders)
    (let* ((($at $ports) (decons-atom $address))
           ($opened (gslt:length $binders))
           ($rule (gslt:stage-rule $map $action $label))
@@ -691,8 +1270,12 @@
 
 (= (gslt:stage-citation $map $claim $binders)
    (case $claim
-     (((scope $sorts $body) (scope (gslt:stage-sort $map $sorts) (gslt:stage-citation $map $body LNil)))
+     (((scope $sorts $body)
+       (let $types (gslt:stage-sort $map $sorts)
+         (scope $types (gslt:stage-citation (gslt:with-caller $map $types) $body LNil))))
       ((listed $positions $raw) (listed $positions (gslt:stage-citation $map $raw $binders)))
+      ((matched $choice $use)
+       (gslt:matched-use (gslt:stage-choice $map $choice) (gslt:stage-citation $map $use $binders)))
       ((step $sort $source $target $witness)
        (let $opened (gslt:length $binders)
          (step (gslt:stage-sort $map $sort)
@@ -762,9 +1345,9 @@
       ((LCons (lemma $name checked) $rest) (gslt:receipt-result $rest))
       ($other (gslt:list-to-tuple $other)))))
 
-(= (gslt:read-derivation-receipt $program $receipt $profile)
+(= (gslt:read-derivation-receipt $map $program $receipt $profile)
    (gslt:receipt-result (gslt:tuple-list
-     (gslt:run-stage-goal $program (read-judgment $receipt (instances scopes computations citations definitions)) $profile))))
+     (gslt:run-stage-goal $program (read-judgment $receipt (instances scopes computations citations (gslt:selection-request $map) definitions)) $profile))))
 
 (= (gslt:receipt-body-pending $result)
    (case $result
@@ -803,9 +1386,12 @@
       ((Pair write (prove $_ $_ ~> $_ $_)) (compatible $edge))
       ($other $edge))))
 
+(= (view:path-body $direction $w)
+   (Ok (if (== (car-atom $w) witness)
+           (map-atom $w $item (view:segment $direction $item)) $w)))
+
 (= (view:witness $direction $w)
-   (if (== (car-atom $w) witness)
-       (map-atom $w $item (view:segment $direction $item)) $w))
+   (let (Ok $body) (gslt:map-witness-body view:path-body $direction $w) $body))
 
 (= (view:segments $direction $claim)
    (case $claim
@@ -881,16 +1467,19 @@
           ($bad $bad))))
       ($bad $bad))))
 
-(= (gslt:read-movement $mode $program $claim $profile $failure)
+(= (gslt:read-movement $map $mode $program $claim $profile $failure)
    (let (Pair $_ $body) (view:unframe $claim)
      (case (gslt:attached $body)
        (((some $receipt)
          (case (gslt:claim-check source $program $claim $profile $failure)
            (((Ok) (Attached $receipt)) ($bad $bad))))
-        (none (gslt:read-plain-movement $mode $program $claim $profile $failure))))))
+        (none (gslt:read-plain-movement $map $mode $program $claim $profile $failure))))))
 
-(= (gslt:read-plain-movement $mode $program $claim $profile $failure)
-   (let $options (if (== $mode occurrences) (citations occurrences) (citations))
+(= (gslt:read-plain-movement $map $mode $program $claim $profile $failure)
+   (let $options (case $mode
+          ((typed-selections (citations occurrences (gslt:selection-request $map)))
+           (selections (citations (gslt:selection-request $map)))
+           ($_ (citations))))
      (case (gslt:run-stage-goal $program (read-proof $claim $options) $profile)
        ((((proof-reading $graph) (proof checked (work $_)))
          (let (Pair $frames $body) (view:graph $graph) (Ok $frames $body)))
@@ -905,14 +1494,15 @@
 
 ; A transported claim is returned after replay on both presentations.
 (= (gslt:transport-computation $map $source $target $goal $profile)
-   (case (gslt:read-movement labels $source $goal $profile "the source proof does not replay")
+   (case (gslt:read-movement $map selections $source $goal $profile "the source proof does not replay")
      (((Attached $receipt)
        (gslt:attach-image $target (gslt:transport-derivation $map $source $target $receipt $profile) $profile))
       ((Ok $frames $graph)
-       (let $reading (gslt:stage-proof-reading $map $graph)
+       (let $reading (gslt:stage-proof-reading (gslt:for-replay $map $target) $graph)
          (case (gslt:bad-in $reading)
            ((none (gslt:receive-movement $target $frames $reading $profile
                     "the target does not replay the transported proof"))
+            ((some (gslt:bad choice-order $choice)) (TransportPending choice-order $choice))
             ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))))))
       ($bad $bad))))
 
@@ -1110,7 +1700,8 @@
 (= (gslt:checked-derivation-image $map $computations $readings $target $goal $profile)
    (let $image (gslt:stage-receipt $map $computations $readings $goal)
      (case (gslt:bad-in $image)
-       (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
+       (((some (gslt:bad choice-order $choice)) (TransportPending choice-order $choice))
+        ((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
         (none
          (case (gslt:receipt-result (gslt:tuple-list (gslt:run-stage-goal $target (read-judgment $image) $profile)))
            ((((judgment-proof checked $claim)) (Transported $image))
@@ -1121,9 +1712,9 @@
                         (none (gslt:refused "the target does not replay the transported derivation" $other))))))))))))
 
 (= (gslt:transport-derivation $map $source $target $goal $profile)
-   (case (gslt:read-derivation-receipt $source $goal $profile)
+   (case (gslt:read-derivation-receipt $map $source $goal $profile)
      ((((judgment-proof checked $claim) $instances $frames $computations $definitions)
-       (gslt:checked-derivation-image $map (gslt:receipt-fields computations $computations)
+       (gslt:checked-derivation-image (gslt:for-replay $map $target) (gslt:receipt-fields computations $computations)
          (gslt:receipt-fields definitions $definitions) $target $goal $profile))
       (((judgment-proof incomplete)) (TransportPending source $goal))
       (((judgment-proof undecided)) (TransportPending source $goal))

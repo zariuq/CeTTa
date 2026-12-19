@@ -18034,9 +18034,9 @@ static bool hyperpose_threaded_execute(
     HyperposeSourceFamilyCaptureReceipt capture_receipt = {0};
     /* An exclusive physical transition cannot be transferred to child
        threads while their parent waits for them.  Execute the same Hyperpose
-       operation through its cooperative realization inside such a region;
-       this is a realization choice, never a language-level refusal. */
-    if (cetta_guard_any_held()) {
+       operation cooperatively there. A nested call also shares its
+       enclosing worker's grant, before we allocate any branch copies. */
+    if (cetta_guard_any_held() || cetta_parallel_worker_active()) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_HYPERPOSE_COOPERATIVE_FALLBACK);
         return false;
@@ -34244,9 +34244,11 @@ typedef struct {
 } MatchVisibleVarRef;
 
 typedef struct {
+    MatchVisibleVarRef local[4];
     MatchVisibleVarRef *items;
     CettaExprLen len;
     CettaExprLen cap;
+    CettaVarIndex index;
 } MatchVisibleVarSet;
 
 typedef struct {
@@ -34263,13 +34265,17 @@ typedef struct {
 } MatchVisibleAliasSet;
 
 static __attribute__((unused)) void match_visible_var_set_init(MatchVisibleVarSet *set) {
-    set->items = NULL;
+    cetta_var_index_init(&set->index);
+    set->items = set->local;
     set->len = 0;
-    set->cap = 0;
+    set->cap = sizeof set->local / sizeof *set->local;
 }
 
 static __attribute__((unused)) void match_visible_var_set_free(MatchVisibleVarSet *set) {
-    free(set->items);
+    if (set->index.slots)
+        cetta_var_index_free(&set->index);
+    if (set->items != set->local)
+        free(set->items);
     set->items = NULL;
     set->len = 0;
     set->cap = 0;
@@ -34280,14 +34286,17 @@ static bool match_visible_var_set_reserve(MatchVisibleVarSet *set,
     if (needed <= set->cap)
         return true;
     CettaExprLen next_cap = set->cap ? set->cap * 2 : 8;
-    while (next_cap < needed)
-        next_cap *= 2;
+    if (next_cap < needed)
+        next_cap = needed;
     if (!cetta_expr_len_mul_fits_size(next_cap, sizeof(MatchVisibleVarRef)))
         return false;
-    MatchVisibleVarRef *items = set->items
+    bool local = set->items == set->local;
+    MatchVisibleVarRef *items = !local
         ? cetta_realloc(set->items, sizeof(MatchVisibleVarRef) * (size_t)next_cap)
         : cetta_malloc(sizeof(MatchVisibleVarRef) * (size_t)next_cap);
     if (!items) return false;
+    if (local)
+        memcpy(items, set->local, set->len * sizeof(*items));
     set->items = items;
     set->cap = next_cap;
     return true;
@@ -34296,10 +34305,9 @@ static bool match_visible_var_set_reserve(MatchVisibleVarSet *set,
 static bool match_visible_var_set_add(MatchVisibleVarSet *set, Atom *var) {
     if (!set || !var || var->kind != ATOM_VAR)
         return false;
-    for (CettaExprIndex i = 0; i < set->len; i++) {
-        if (var_id_eq(set->items[i].var_id, var->var_id))
-            return true;
-    }
+    if (cetta_var_index_find_records(&set->index, set->items, sizeof(*set->items),
+                                     set->len, var->var_id) != SIZE_MAX)
+        return true;
     if (!match_visible_var_set_reserve(set, set->len + 1))
         return false;
     set->items[set->len].var_id = var->var_id;
@@ -34308,16 +34316,16 @@ static bool match_visible_var_set_add(MatchVisibleVarSet *set, Atom *var) {
     set->items[set->len].presentation_cache = NULL;
     set->items[set->len].presentation_arena = NULL;
     set->len++;
+    if (!cetta_var_index_note_records(&set->index, set->items,
+                                      sizeof(*set->items), set->len))
+        cetta_var_index_free(&set->index);
     return true;
 }
 
 static bool match_visible_var_set_contains(const MatchVisibleVarSet *set,
                                            VarId var_id) {
-    for (CettaExprIndex i = 0; i < set->len; i++) {
-        if (var_id_eq(set->items[i].var_id, var_id))
-            return true;
-    }
-    return false;
+    return cetta_var_index_find_records(&set->index, set->items, sizeof(*set->items),
+                                        set->len, var_id) != SIZE_MAX;
 }
 
 static void match_visible_alias_set_init(MatchVisibleAliasSet *set) {

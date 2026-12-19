@@ -1,0 +1,13 @@
+; an argument of type Atom is not evaluated, nor a result of type Atom
+(: hold (-> Atom Atom))
+(= (hold $x) (held $x))
+(: look (-> Atom %Undefined%))
+(= (look $x) $x)
+(: list (-> Expression Expression))
+(= (list $x) $x)
+!(hold (+ 1 2))
+!(look (+ 1 2))
+!(list (+ 1 2))
+!(quote (+ 1 2))
+!(unify 1 1 (+ 1 2) no)
+!(unify 1 2 (+ 1 2) (+ 2 2))

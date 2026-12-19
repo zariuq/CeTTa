@@ -110,7 +110,10 @@ TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm s
 size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request);
 TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
                                   TcOpenScope scope, uint32_t spelling);
+bool tc_premise_expand(TcPremiseTable *table, size_t needed);
 void tc_premise_unresolved(TcPremiseTable *table);
+TcDecision tc_premise_inverse(TcPremiseTable *table, const ProgramView *program, TcStoredRule blocked);
+bool tc_premise_offer(TcPremiseTable *table, TcTerm value, bool preferred);
 TcDecision tc_suggest_endpoint(TcTerms *terms, TcPremiseTable *table, size_t request,
                               TcOpenScope scope, TcTerm value);
 TcTerm tc_suggested_endpoint(const TcPremiseTable *table);

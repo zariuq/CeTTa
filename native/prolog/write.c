@@ -17,6 +17,10 @@ void pl_number_string(Term *t, char *out) {
         snprintf(out, 80, "%" PRId64, pl_i64(t));
         return;
     }
+    if (!isfinite(pl_f64(t))) {
+        strcpy(out, isnan(pl_f64(t)) ? "1.5NaN" : signbit(pl_f64(t)) ? "-1.0Inf" : "1.0Inf");
+        return;
+    }
     char buf[60];
     for (int precision = 1; precision <= 17; precision++) {
         snprintf(buf, sizeof(buf), "%.*g", precision, pl_f64(t));
@@ -104,7 +108,13 @@ static void quoted_name(Writer *w, Name name, char delimiter) {
     emit_char(w, delimiter);
 }
 static void spelling(Writer *w, Name name) {
-    if (!w->quoted || bare(name)) {
+    /* Another reader may classify a Unicode bracket or symbol as an
+     * operator even if our reader accepts it as part of a word. */
+    bool protect = pl_swi(w->p) && !strcmp(name, "[]");
+    if (pl_swi(w->p) && w->quoted)
+        for (const unsigned char *s = (const unsigned char *)name; *s && !protect; ++s)
+            protect = *s >= 128;
+    if (!w->quoted || (!protect && bare(name))) {
         if (!*name)
             return;
         unsigned char first = *name;
@@ -159,7 +169,21 @@ static void leaf(Writer *w, Term *x) {
             emit_name(w, v->name);
             return;
         }
-        count_output(w, fprintf(w->out, "_G%" PRIu64, pl_variable_id(x)));
+        uint64_t id = pl_variable_id(x), index = id - w->p->labels.first;
+        if (index < w->p->labels.count && w->p->labels.items[index])
+            id = w->p->labels.items[index];
+        count_output(w, fprintf(w->out, "_G%" PRIu64, id));
+    } else if (pl_tag(x) == PL_NIL) {
+        emit_text(w, "[]");
+        w->last = SEPARATOR;
+    } else if (pl_tag(x) == PL_BIGINT) {
+        Name digits = pl_big_text(x);
+        begin_token(w, *digits == '-' ? GRAPHIC : WORD);
+        emit_text(w, digits);
+        w->last = WORD;
+    } else if (pl_tag(x) == PL_OPAQUE) {
+        begin_token(w, GRAPHIC);
+        emit_text(w, pl_is_reference(pl_leaf_atom(x)) ? "<clause>" : "<py_object>");
     } else if (pl_tag(x) == PL_TEXT_STRING) {
         Name name = pl_string_spelling(w->p, x);
         if (w->quoted)
@@ -194,8 +218,9 @@ static int operand_priority(Writer *w, Term *x, Operator *op, unsigned side) {
         child->spec[pl_arity(x)] == 'y')
         return op->priority - 1;
     if (!strcmp(op->name, "-") && op->spec[0] == 'f' &&
-        ((pl_tag(x) == INTEGER && pl_i64(x) >= 0) || (pl_tag(x) == REAL && !signbit(pl_f64(x))) ||
-         (child && child->spec[0] != 'f')))
+        ((pl_tag(x) == INTEGER && pl_i64(x) >= 0) ||
+         (pl_tag(x) == PL_BIGINT && *pl_big_text(x) != '-') ||
+         (pl_tag(x) == REAL && !signbit(pl_f64(x))) || (child && child->spec[0] != 'f')))
         return -1;
     return op->priority - (op->spec[side] == 'x');
 }
@@ -233,9 +258,9 @@ static void write_value(Writer *w, Term *root, int max) {
         }
         Term *x = deref(item.term);
         if (item.op == TAIL) {
-            if (has(x, "[]", 0))
+            if (pl_is_nil(w->p, x))
                 continue;
-            if (!has(x, ".", 2)) {
+            if (!pl_is_cell(w->p, x)) {
                 delimiter(w, '|');
                 TERM_PUSH(x, 999);
                 continue;
@@ -272,7 +297,7 @@ static void write_value(Writer *w, Term *root, int max) {
                 count_output(w, fprintf(w->out, "%" PRId64, number / 26));
             continue;
         }
-        if (!w->canonical && has(x, ".", 2)) {
+        if (!w->canonical && pl_is_cell(w->p, x)) {
             if (item.op == TAIL)
                 delimiter(w, ',');
             else {

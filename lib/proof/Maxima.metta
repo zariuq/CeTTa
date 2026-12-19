@@ -3,12 +3,17 @@
 ; A parameter in an active summand has minimum value one.
 (= (EmptyMax) (Finite ()))
 (= (OneTerm $x) (Finite ($x)))
-(= (JoinMax (Finite $xs) (Finite $ys)) (Finite (append $xs $ys)))
+(= (JoinMax (Finite $xs) (Finite $ys))
+   (Finite (foldl-atom $ys $xs $kept $y (maxima:add $y $kept))))
+; A summand that another one covers adds nothing to a maximum.
+(= (maxima:add $y $kept)
+   (if (proof:any-of $kept (|-> ($x) (level:covered $y $x))) $kept
+       (cons-atom $y (filter-atom $kept $x (not (level:covered $x $y))))))
 (= (ConstantOne) (Summand () Fixed 1))
 (= (Parameter $p) (Summand ($p) (From $p) 0))
 (= (Raise (Summand $g $x $n)) (Summand $g $x (+ $n 1)))
 (= (Guard (Summand $g $_ $_)) $g)
-(= (Restrict (Summand $g $x $n) $h) (Summand (append $g $h) $x $n))
+(= (Restrict (Summand $g $x $n) $h) (Summand (unique-atom (append $g $h)) $x $n))
 (= (Offset (Summand $_ $_ $n)) $n)
 (= (Minimum (Summand $_ $x $n)) (if (== $x Fixed) $n (+ $n 1)))
 (= (IfConstant (Summand $_ $x $_) $yes $no) (if (== $x Fixed) $yes $no))
@@ -18,7 +23,7 @@
 (= (Subset $xs $ys)
    (proof:all-of $xs (|-> ($x)
      (proof:any-of $ys (|-> ($y) (== $x $y))))))
-(= (Normal $l) (level:form $l))
+(= (Normal $l) (case $l (((Form $xs) $xs) ($_ (level:form $l)))))
 (= (SameLevel $a $b) (== $a $b))
 (= (NoHigher $a $b) (level:order (Below $a $b)))
 (= (ChooseLevel $test $yes $no) (if $test $yes $no))

@@ -8,6 +8,17 @@
 ; one step from a given state
 !(tcalc:step ((rule a (take (token $x)) (make (got a $x)))) "step=one" ((token 1) (token 2)))
 
+; Reading a server and recreating it give the same one-client result.
+; Only the read lets both clients use the same server in a joint step.
+!(tcalc:step ((rule serve (read (server $x)) (take (client $x)) (make)))
+    "step=one" ((server a) (client a) (client a)))
+!(tcalc:step ((rule serve (take (server $x) (client $x)) (make (server $x))))
+    "step=one" ((server a) (client a) (client a)))
+!(tcalc:step ((rule serve (read (server $x)) (take (client $x)) (make)))
+    "step=bag" ((server a) (client a) (client a)))
+!(tcalc:step ((rule serve (take (server $x) (client $x)) (make (server $x))))
+    "step=bag" ((server a) (client a) (client a)))
+
 ; a program MeTTa builds keeps its variables apart: the let renames $x and
 ; $y, and they stay two variables of the rule
 !(let $p ((pair 1 2) (rule second (read (pair $x $y)) (make (got $y)))) (tcalc:outcomes $p "step=one;store=set"))

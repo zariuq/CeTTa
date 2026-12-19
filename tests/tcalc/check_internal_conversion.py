@@ -11,6 +11,49 @@ from check_contextual_gslt import run
 from check_declared_equations import write_goal
 
 
+def check_returned_candidate(binary, work):
+    """Emit A and inspect B. The conversion word and the listing record different evidence."""
+    rules = """(step one)
+(result-sort A T)
+(result-sort B T)
+(result-sort In T)
+(result-sort Test T)
+(result-sort Done T)
+(equation Alias (at T (A) = (B)))
+(rewrite Emit (at T (In) ~> (A)))
+(rewrite Expect (at T (Test) ~> (Done) (when (step T (In) (B)))))
+"""
+    listing = "(presentations same (show T (A) (B)) (show T (B) (A)))\n"
+
+    def read(mode, goal, entries=listing, source=rules):
+        path = work / f"return-{mode}.tcalc"
+        path.write_text(source + (entries if mode == "presented" else "") + goal + "\n")
+        return run(binary, "--lang", "tcalc", "--profile", f"internal={mode}", path).splitlines()
+
+    goal = "(derivations T (Test) ~> (Done) (proofs 5))"
+    [none] = read("presentation", goal)
+    assert none.startswith("(derivations complete "), none
+    for mode in ("presented", "equational"):
+        [edge, status] = read(mode, goal)
+        assert edge.startswith("(edge (prove ") and status.startswith("(derivations complete "), (edge, status)
+        claim = edge[len("(edge "):-1]
+        assert '(rewrite "Emit" (at) (A))' in claim, claim
+        [checked] = read(mode, f"(check-proof {claim})")
+        assert checked.startswith("(proof checked "), checked
+        if mode == "equational":
+            turn = '(forward "Alias" (at) (B))'
+            assert turn in claim and "(step T (In) (B)" in claim, claim
+            [bad] = read(mode, f"(check-proof {claim.replace(turn, '')})")
+            # A different equation with the same endpoints gives a second word.
+            [first, second, end] = read(mode, goal, source=rules + "(equation Parallel (at T (A) = (B)))\n")
+            assert end.startswith("(derivations complete ") and first != second, (first, second, end)
+            assert all(f'(forward "{name}"' in first + second for name in ("Alias", "Parallel"))
+        else:
+            assert "(listed (positions 0 0) (step T (In) (A)" in claim, claim
+            [bad] = read(mode, f"(check-proof {claim})", "(presentations same)\n")
+        assert bad.startswith("(proof invalid-witness "), bad
+
+
 def check_choices(ask, theory):
     # B is available twice at A. The provider returns B and C, each
     # with a first alternative that fails the enclosing rule.
@@ -92,6 +135,7 @@ def main():
         return run(binary, "--lang", "tcalc", *profile, path).splitlines()
 
     check_choices(ask, theory)
+    check_returned_candidate(binary, work)
     proofs = {}
     for head, labels in {
         "Literal": ['"Fire"'],

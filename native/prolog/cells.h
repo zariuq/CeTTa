@@ -24,6 +24,10 @@ static inline Term *deref(Term *t) {
         t = t->ref;
     return t;
 }
+/* Only immutable scalar payloads can be installed in a flag slot. */
+static inline void pl_replace_scalar(Term *slot, const Term *value) {
+    *slot = *value;
+}
 /* Raw children retain the lexical variable, while arg follows a binding.
  * Only constructors may borrow a writable slot in an unpublished term. */
 static inline Tag pl_tag(const Term *t) {
@@ -32,7 +36,7 @@ static inline Tag pl_tag(const Term *t) {
 static inline unsigned pl_arity(const Term *t) {
     return t->arity;
 }
-static inline Atom *pl_string_value(const Term *t) {
+static inline Atom *pl_leaf_atom(const Term *t) {
     return t->text;
 }
 static inline Name pl_name(const Term *t) {
@@ -45,6 +49,9 @@ static inline double pl_f64(const Term *t) {
     return t->f;
 }
 static inline uint64_t pl_variable_id(const Term *t) {
+    return t->id;
+}
+static inline uint64_t pl_compound_position(const Term *t) {
     return t->id;
 }
 static inline uint64_t pl_template_use(const Term *t) {
@@ -66,8 +73,10 @@ static inline void pl_fill(Term *t, unsigned start, Term *const *src, size_t cou
     if (count)
         memcpy(t->args + start, src, count * sizeof(*src));
 }
-/* Identify fresh, unpublished variables belonging to one collection.
- * The whole group is discarded together, so no search binding is trailed. */
+static inline Term **pl_reference_slot(Term *var) {
+    return &var->ref;
+}
+/* Assign a fresh slot without adding a reversible search binding. */
 static inline void pl_alias_fresh(Term *var, Term *image) {
     var->ref = image;
 }
@@ -77,7 +86,19 @@ static inline bool has(Term *t, const char *name, unsigned arity) {
 }
 /* Only the control spine is interpreted at entry. Its operands
  * remain terms until the corresponding instruction runs. */
-static inline Op pl_control_opcode(Name name, unsigned arity) {
+static inline Op pl_exception_op(Name name, unsigned arity) {
+    if (arity == 3 && !strcmp(name, "catch"))
+        return CATCH_GOAL;
+    return arity == 1 && !strcmp(name, "throw") ? THROW_GOAL : CALL;
+}
+static inline bool pl_concatenates(Name name, unsigned arity) {
+    return arity == 3 && !strcmp(name, "atom_concat");
+}
+static inline bool pl_collects(Name name, unsigned arity) {
+    return arity == 3 &&
+           (!strcmp(name, "findall") || !strcmp(name, "bagof") || !strcmp(name, "setof"));
+}
+static inline Op pl_control_opcode(const Pl *p, Name name, unsigned arity) {
     if (arity == 2) {
         if (*name == ',' && !name[1])
             return BOTH;
@@ -85,6 +106,8 @@ static inline Op pl_control_opcode(Name name, unsigned arity) {
             return EITHER;
         if (*name == '-' && !strcmp(name, "->"))
             return IF;
+        if (*name == '*' && pl_swi(p) && !strcmp(name, "*->"))
+            return SOFT_IF;
     } else if (arity == 0) {
         if (*name == '!' && !name[1])
             return CUT;
@@ -101,7 +124,7 @@ static inline Op pl_control_opcode(Name name, unsigned arity) {
     return CALL;
 }
 static inline bool pl_branch(Op op) {
-    return op == BOTH || op == EITHER || op == IF;
+    return op == BOTH || op == EITHER || op == IF || op == SOFT_IF;
 }
 static inline Op pl_binary_opcode(Name name) {
     switch (*name) {
@@ -155,6 +178,10 @@ static inline Term *cell(Arena *pool, Tag kind, unsigned n) {
     Term *t = pl_alloc(pool, sizeof(*t) + n * sizeof(Term *));
     t->tag = kind;
     t->arity = n;
+    /* A live compound records its position. Clause templates reuse
+     * this word for the compiler's sharing classification instead. */
+    if (n)
+        t->id = pool->live_bytes;
     return t;
 }
 static inline Term *pl_constant(Pl *p, Name name) {
@@ -178,17 +205,43 @@ static inline Term *real(Pl *p, double f) {
     t->f = f;
     return t;
 }
-/* A native string is a CeTTa string leaf. Its bytes and length survive
- * embedded zeroes, and a string never has the identity of an atom. */
-static inline Term *pl_string_leaf(Pl *p, Atom *owned) {
+/* Shared leaves retain the CeTTa value and its identity across term
+ * copies. Machine integers can live directly in the scalar field. */
+static inline Term *pl_owned_leaf(Pl *p, Atom *owned) {
     if (!owned)
         pl_exhausted();
-    Term *t = cell(p->heap, PL_TEXT_STRING, 0);
+    Tag tag;
+    switch (owned->ground.gkind) {
+    case GV_STRING: tag = PL_TEXT_STRING; break;
+    case GV_BIGINT: tag = PL_BIGINT; break;
+    case GV_FOREIGN:
+    case GV_STRUCTURAL: tag = PL_OPAQUE; break;
+    case GV_INT: return integer(p, owned->ground.ival);
+    default: abort();
+    }
+    Term *t = cell(p->heap, tag, 0);
     t->text = owned;
     return t;
 }
+static inline int pl_opaque_compare(Atom *a, Atom *b) {
+    if (a->ground.gkind != b->ground.gkind)
+        return a->ground.gkind == GV_STRUCTURAL ? -1 : 1;
+    if (a->ground.gkind == GV_STRUCTURAL)
+        return atom_structural_compare(a, b);
+    uintptr_t x = (uintptr_t)a->ground.ptr, y = (uintptr_t)b->ground.ptr;
+    return (x > y) - (x < y);
+}
+static inline bool pl_held_leaf(Tag tag) {
+    return tag == PL_TEXT_STRING || tag == PL_BIGINT || tag == PL_OPAQUE;
+}
+static inline Name pl_big_text(Term *x) {
+    Name text = atom_bigint_cstr(pl_leaf_atom(x));
+    if (!text)
+        pl_exhausted();
+    return text;
+}
 static inline Term *pl_string(Pl *p, Atom *text) {
-    return pl_string_leaf(p, atom_deep_copy(p->heap, text));
+    return pl_owned_leaf(p, atom_deep_copy(p->heap, text));
 }
 static inline Term *pl_named(Pl *p, Name interned, unsigned n) {
     Term *t = cell(p->heap, FUNCTOR, n);
@@ -219,7 +272,16 @@ static inline Term *cons(Pl *p, Term *x, Term *y) {
     t->args[1] = y;
     return t;
 }
+static inline bool pl_is_cell(Pl *p, Term *x) {
+    return pl_tag(x) == FUNCTOR && pl_arity(x) == 2 && pl_name(x) == p->list_cons;
+}
+static inline bool pl_is_nil(Pl *p, Term *x) {
+    return p->lists.nil_is_term ? pl_tag(x) == PL_NIL : has(x, "[]", 0);
+}
 static inline Term *nil(Pl *p) {
-    return pl_named(p, symbol_bytes(p->symbols, p->lists.nil), 0);
+    Term *t = pl_named(p, p->list_nil, 0);
+    if (p->lists.nil_is_term)
+        t->tag = PL_NIL;
+    return t;
 }
 #endif

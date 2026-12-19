@@ -1,0 +1,12 @@
+; a type variable has one value in a call, and the result is checked against it
+(: same (-> $t $t))
+(= (same $x) "s")
+(: both (-> $t $t Atom))
+(= (both $x $y) (seen $x $y))
+(: mk (-> $t (List $t)))
+(: len (-> (List $t) Number))
+(= (len $x) 1)
+!(len (mk 1))
+!(both 1 2)
+!(same "a")
+!(same 1)

@@ -14,7 +14,12 @@
 # METAMATH_TEST_CHECKOUT.
 set -u
 invoke=$1
-jobs=$2
+jobs=${2:-}
+# xargs interprets zero as unlimited parallelism.
+if [[ ! $jobs =~ ^[1-9][0-9]*$ ]]; then
+    echo "Expected a positive number of corpus jobs" >&2
+    exit 2
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/cetta-main-corpus.XXXXXX") || exit 2
 trap 'rm -rf -- "$work"' EXIT
 export invoke work
@@ -92,7 +97,7 @@ for f in tests/test_*.metta tests/spec_*.metta tests/he_*.metta; do
     [ -f "$f" ] && files+=("$f")
 done
 for i in "${!files[@]}"; do printf '%s\t%s\n' "$i" "${files[$i]}"; done |
-    xargs -P "$jobs" -L 1 bash -c 'one "$0" "$1"'
+    xargs -P "$jobs" -L 1 bash -c 'one "$0" "$1"' || exit 2
 
 pass=0; fail=0; skip=0; no_exp=0
 for i in "${!files[@]}"; do

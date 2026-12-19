@@ -3912,9 +3912,15 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
         return f->effects ? TF_ERROR : TF_FAIL;
     bool copied = true;
     for (size_t r = 0u; copied && r < fp->firing_len; r++) {
-        instances[r] = publications_owned ? fp->firings[r].instance
+        Atom *instance = publications_owned ? fp->firings[r].instance
             : atom_deep_copy_session_copy(copy, fp->firings[r].instance);
-        copied = instances[r] != NULL;
+        /* PeTTa collects each extension separately. Keep repeated variables
+         * aliased inside the instance, but freshen them apart across matches. */
+        if (instance && f->host->dialect == CETTA_TRANSFORM_DIALECT_PETTA &&
+            atom_has_vars(instance))
+            instance = rename_vars_except(f->answer_arena, instance, atom_unit(f->answer_arena));
+        instances[r] = instance;
+        copied = instance != NULL;
     }
     for (size_t i = 0u; copied && i < g->len; i++) {
         if (g->groups[i].entry->access != TF_TAKE)
@@ -3926,12 +3932,6 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
     if (!copied)
         return f->effects ? TF_ERROR : TF_FAIL;
     Atom *fired = atom_expr(f->answer_arena, instances, (CettaExprLen)fp->firing_len);
-    if (fired && f->host->dialect == CETTA_TRANSFORM_DIALECT_PETTA && atom_has_vars(fired)) {
-        /* One namespace for the whole firing, including every all-extension;
-         * separate firings never publish the same unbound template variable. */
-        Atom *none = atom_unit(f->answer_arena);
-        fired = none ? rename_vars_except(f->answer_arena, fired, none) : NULL;
-    }
     if (!fired) return f->effects ? TF_ERROR : TF_FAIL;
     Atom *tag = fired ? atom_symbol(f->answer_arena, "tf:fired") : NULL;
     Atom *parts[2] = {tag, fired};
@@ -5632,7 +5632,15 @@ CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **va
                 return CETTA_TRANSFORM_FIRED;
             }
             if (run->part < instance->expr.len) {
-                *value = instance->expr.elems[run->part++];
+                Atom *part = instance->expr.elems[run->part++];
+                /* tf:route superposes the parts of a comma template. Each
+                 * answer has its own variables even when the packet shared them. */
+                if (run->host->dialect == CETTA_TRANSFORM_DIALECT_PETTA && atom_has_vars(part)) {
+                    part = rename_vars_except(&run->attempt, part, atom_unit(&run->attempt));
+                    if (!part)
+                        return tf_run_stop(run, CETTA_TRANSFORM_INTERRUPTED);
+                }
+                *value = part;
                 return CETTA_TRANSFORM_FIRED;
             }
             run->fired_at++;

@@ -74,6 +74,46 @@ static void compare(BindingValue value) {
     }
 }
 
+/* A frame given up by backtracking keeps nothing of its activation: the
+ * variable bound in the next activation is admitted and reads back under its
+ * own name, spelled or keyed. */
+static void recycled_frame_reads_back_own_names(Arena *arena) {
+    Atom *source = atom_expr2(arena, atom_symbol(arena, "activation"),
+                              atom_var_with_id(arena, "source", var_id_from_base(1u)));
+    for (int keyed = 0; keyed < 2; keyed++) {
+        CettaFrameIdentity frames[2];
+        Atom *variable = NULL;
+        BindingsBuilder builder;
+        assert(bindings_builder_init(&builder, NULL));
+        for (int activation = 0; activation < 2; activation++) {
+            Atom *name = atom_symbol(arena, activation ? "second" : "first");
+            assert(cetta_frame_identity_acquire(&frames[activation]));
+            VarId id = var_epoch_id(var_id_from_base(1u), frames[activation]);
+            variable = keyed
+                ? atom_var_with_name_key(arena, atom_expr2(arena, atom_symbol(arena, "name"), name), id)
+                : atom_var_with_id(arena, activation ? "y" : "x", id);
+            uint32_t mark = bindings_builder_save(&builder);
+            assert(bindings_builder_register_activation_source_frame(
+                &builder, source, frames[activation]));
+            assert(bindings_builder_add_var_fresh(&builder, variable, name));
+            if (activation == 0)
+                bindings_builder_rollback(&builder, mark);
+        }
+        Atom *observed = bindings_to_atom(arena, &builder.current);
+        assert(observed && observed->kind == ATOM_EXPR && observed->expr.len == 3u);
+        Atom *assignments = observed->expr.elems[1];
+        assert(assignments->kind == ATOM_EXPR && assignments->expr.len == 1u);
+        Atom *shown = assignments->expr.elems[0]->expr.elems[0];
+        assert(shown->kind == ATOM_VAR && var_id_eq(shown->var_id, variable->var_id));
+        assert(keyed ? shown->name_key && atom_eq(shown->name_key, variable->name_key)
+                     : shown->sym_id == variable->sym_id);
+        bindings_builder_free(&builder);
+        cetta_frame_identity_release(frames[0]);
+        cetta_frame_identity_release(frames[1]);
+    }
+    puts("PASS: a variable bound after backtracking reads back under its own name");
+}
+
 static uint64_t nanoseconds(void) {
     struct timespec value;
     assert(clock_gettime(CLOCK_MONOTONIC, &value) == 0);
@@ -152,6 +192,7 @@ int main(int argc, char **argv) {
         compare(binding_value_from_context(atom_int(&arena, 4), first));
         puts("PASS: ordered frame support agrees with the metadata-free leaf oracle");
         printf("FrameSupportInventorySummary %u\n", checks);
+        recycled_frame_reads_back_own_names(&arena);
     }
     arena_free(&arena);
     symbol_table_free(&symbols);

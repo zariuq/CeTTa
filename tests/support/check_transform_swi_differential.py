@@ -534,6 +534,7 @@ IMPORTED_HERE = ["transform_once", "transform_once_let"]
 # Fixed programs this check cannot compare, each with its reason; they are
 # printed with the result, never counted as agreeing.
 NOT_COMPARED = {
+    "transform_commit_map": "new-space map requires CeTTa extended and is checked by test-transform-commit",
     "transform_extended_let": "its statements are bare lets, which carry no label to compare by, "
                               "and it calls (new-space) inside a let, which SWI-PeTTa c3adb86 refuses",
 }

@@ -31,15 +31,15 @@ $(TCALC_REF_BUILD_DIR):
 $(TCALC_REF_BUILD_DIR)/tcalc_ref.o: $(TCALC_REF_DIR)/tcalc_ref.c \
 		$(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h \
 		$(wildcard $(TCALC_REF_DIR)/x86/*_abi.h) | $(TCALC_REF_BUILD_DIR)
-	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -c $< -o $@
 
 $(TCALC_REF_BUILD_DIR)/tcalc_engine.o: $(TCALC_REF_DIR)/tcalc_engine.c \
 		$(TCALC_REF_DIR)/tcalc_engine.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h | $(TCALC_REF_BUILD_DIR)
-	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -c $< -o $@
 
 $(TCALC_REF_BUILD_DIR)/tcalc_premises.o: $(TCALC_REF_BUILD_DIR)/%.o: $(TCALC_REF_DIR)/%.c \
 		$(TCALC_REF_DIR)/tcalc_calls.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_premises.h | $(TCALC_REF_BUILD_DIR)
-	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -c $< -o $@
 
 $(TCALC_REF_BUILD_DIR)/tcalc_x86_ho_v2.o: $(TCALC_REF_DIR)/x86/tcalc_x86_ho.S
 
@@ -57,7 +57,7 @@ TCALC_INFERENCE := runtime/tcalc/inference.$(BUILD_OBJ_TAG).o
 $(TCALC_INFERENCE): native/tcalc/tcalc_inference.c native/tcalc/tcalc_frontier.h \
 		native/tcalc/tcalc_replay.inc native/tcalc/tcalc_admission.inc native/tcalc/build.mk $(TCALC_VENDOR_LOCK) | check-tcalc-vendor
 	@mkdir -p $(@D)
-	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra -Werror -I$(TCALC_REF_DIR) -MMD -MP -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -I$(TCALC_REF_DIR) -MMD -MP -c $< -o $@
 -include $(TCALC_INFERENCE:.o=.d)
 TCALC_LINK = $(TCALC_INFERENCE) $(TCALC_REF_SOLVER)
 
@@ -472,7 +472,7 @@ tcalc-modules-regenerate: $(BIN)
 # The bundled providers have their own issuer ABI. A caller can supply
 # an explicit archive, or use the versioned loader on other platforms.
 override TCALC_GUEST_ROOT := native/tcalc/guests
-GUEST_CFLAGS ?= -O2 -std=gnu11 -Wall -Wextra -Werror
+GUEST_CFLAGS ?= -O2 -std=gnu11 -Wall -Wextra $(WERROR_FLAG)
 TCALC_GUEST_CPPFLAGS = $(if $(filter command,$(origin CPPFLAGS)),$(CPPFLAGS))
 
 .PHONY: check-tcalc-guest-abi

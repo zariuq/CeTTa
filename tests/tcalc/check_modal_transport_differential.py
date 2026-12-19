@@ -101,6 +101,7 @@ OP_IMG_CORE = """Module OpImgCore {
 }
 """
 
+COPY_TRIGGER = r'(interpret (sorts) (operators ("Trig" "\"Pair\"(\"Trig\"(x), \"Trig\"(x))") ("Done" "\"Pair\"(\"Done\"(), \"Done\"())")) (judgments))'
 OP_DUP = '(interpret (sorts) (operators ("Wrap" "\\"Pair\\"(\\"Wrap\\"(x), \\"Wrap\\"(x))")) (judgments))'
 
 FRESH_OP_MOD = """Module FreshOpImg {
@@ -1138,6 +1139,13 @@ def build_differential_cases(work: Path, full: bool, gslt_source: Path | None) -
 
     cases: list[DiffCase] = []
 
+    for frames in ("declared", "compatible"):
+        cases.append(DiffCase(
+            f"share_trig_{frames}", "R4", "C7", frames, f_op, "Src", f_op, "PathTarget",
+            single_hop(f_op, "PathTarget", COPY_TRIGGER), '"T"', '("Trig" ("A"))',
+            '"T"', '("Pair" ("Trig" ("A")) ("Trig" ("A")))',
+            "(box top)", "(box top)", expect_carried=False))
+
     # R1: Plain ops + op-images + reg_firetrig_erase (0-step RuleApplication)
     op_erase = '(interpret (sorts) (operators ("Trig" "\\"Seed\\"()") ("Done" "\\"Seed\\"()")) (judgments))'
     op_reorder = '(interpret (sorts) (operators ("Pair" "\\"Keep\\"(y, x)")) (judgments))'
@@ -1837,6 +1845,50 @@ def run_bracket_lifecycle_check(binary: Path, work: Path) -> tuple[int, list[str
 # Main entrypoint
 # ---------------------------------------------------------------------------
 
+def check_shared_image(binary: Path, work: Path) -> None:
+    """One premise shared by two target steps must keep its declared policy."""
+    source = work / "diff_mods" / "OpImgCore.module"
+    route = single_hop(source, "PathTarget", COPY_TRIGGER)
+    driver = work / "shared-path.metta"
+    driver.write_text(f'''!(import! &self {json.dumps(str(MODAL_LIB))})
+(= (mapped-path $frames $start $end $moves $profile)
+   (let* (($source (prove "T" ("Trig" ("A")) ~> ("Done")))
+          (($proof $_) (gslt:run-stage-goal $start (view:wrap $frames ~> $source) $profile))
+          ($claim (view:wrap $frames ~> (prove "T" ("Trig" ("A")) ~> ("Done") $proof))))
+     (case (modal:claim $moves path $claim $profile)
+       (((Ok $path)
+         (let* (((Pair $policy $plain) (view:unframe $path))
+                ($steps (if (== $policy compatible) (view:segments read $plain) $plain)))
+           (report $path (gslt:run-stage-goal $end (check-proof $path) $profile)
+             (gslt:one-step-image $steps))))
+        ($bad $bad)))))
+!(let* (($profile (gslt:stage-profile 28000 presentation))
+        ((Ok $stage) (gslt:compile-probe-stage (stage {json.dumps(str(source))} "Src") LNil))
+        ((Ok $tip $moves) (modal:route $stage {route} LNil (gslt:route-profile $profile)))
+        ((StageProgram $_ $_ $start) $stage)
+        ((StageProgram $_ $_ $end) $tip))
+    (mapped-path (superpose (declared compatible)) $start $end $moves $profile))
+''')
+    rows = run_cetta(binary, driver).splitlines()
+    assert len(rows) == 3 and rows[0] == "true", rows
+    policies = set()
+    for row in rows[1:]:
+        (tag, path, replay, narrow), = forms(row)
+        assert tag == "report", row
+        compatible = path[0] == "compatible"
+        policies.add(compatible)
+        expected = "compatible-proof" if compatible else "proof"
+        assert len(replay) == 1 and replay[0][:2] == (expected, "checked"), row
+        claim = path[1] if compatible else path
+        _, _, start, direction, end, witness = claim
+        assert direction == "~>*" and narrow == ("TransportPending", "proper-step-image", (start, end, "2")), row
+        apply, (binder, (_, left, right)), premise = witness
+        assert (apply, binder, premise[0]) == ("@apply", "lam", "prove"), row
+        assert all((edge[0] == "compatible") == compatible for edge in (left, right)), row
+        assert display(witness).count("(premises ^0)") == 2, row
+    assert policies == {True, False}, rows
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -1863,6 +1915,8 @@ def main() -> int:
     diff_cases = build_differential_cases(work, args.full, gslt_source)
     if only_re:
         diff_cases = [c for c in diff_cases if only_re.search(c.case_id)]
+    if any(c.case_id.startswith("share_trig_") for c in diff_cases):
+        check_shared_image(binary, work)
     if any(c.case_id.startswith("full_r1_dup_") for c in diff_cases):
         # Copying the operand of Wrap can take two steps at T. Keep
         # the original receiver as a negative control. The positive

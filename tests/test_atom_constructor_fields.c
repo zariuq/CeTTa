@@ -125,6 +125,18 @@ int main(void) {
         dirty(&arena, mark, byte);
         check_leaf(atom_bigint_take_mpz(&arena, big), &arena,
                    "big integer taking mpz");
+        check(mpz_sgn(big) == 0, "taking a large integer leaves its source empty");
+        mpz_set_si(big, -37);
+        dirty(&arena, mark, byte);
+        Atom *small = atom_bigint_take_mpz(&arena, big);
+        check_leaf(small, &arena, "small integer taking mpz");
+        check(small && small->ground.gkind == GV_INT && small->ground.ival == -37,
+              "taking a small integer preserves its signed value");
+        check(mpz_sgn(big) == 0, "taking a small integer leaves its source empty");
+        mpz_set_ui(big, 13);
+        check(!atom_bigint_take_mpz(NULL, big) && mpz_sgn(big) == 0,
+              "a failed transfer also releases its input");
+        mpz_clear(big);
         mpq_t ratio;
         mpq_init(ratio);
         mpq_set_str(ratio, "2/3", 10);

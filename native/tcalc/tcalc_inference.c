@@ -1061,8 +1061,13 @@ static bool match_value(run *r, frame *f, uint32_t mode, tr_term pattern, tr_ter
   if (r->views.normalize) {
     uint32_t names;
     if (!resolve_operand(r, f->world, &candidate)) return false;
-    if (tr_term_closed_scope(tr_state_ctx(f->world), candidate, &names) &&
-        !canonical_value(r, mode, &candidate)) return false;
+    if (tr_term_closed_scope(tr_state_ctx(f->world), candidate, &names)) {
+      /* An explicit instance can close the pattern before matching.
+       * Compare both operands at the same value boundary. An open
+       * pattern still needs the original grouping to recover locals. */
+      if (!canonical_value(r, mode, &candidate)) return false;
+      if (candidate != value && !canonical_value(r, mode, &value)) return false;
+    }
   }
   return equalize(r, f, candidate, value);
 }

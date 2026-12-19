@@ -227,6 +227,596 @@ def scoped_fillings(binary, work):
     assert verdict.startswith("(proof checked ") and actual in reading, reading
 
 
+def conditional_cancellation(binary, work):
+    """Erasing F(G(x)) can hide the only successful premise."""
+    signature = """(step one)
+(result-sort Z A)
+(result-sort Done A)
+(result-sort F A)
+(congruence F 0 B)
+(result-sort G B)
+(congruence G 0 A)
+(result-sort Box A)
+(congruence Box 0 A)"""
+    equation = '(equation Cancel (F (G $x)) = $x)'
+    table = '(relation-table expanded (sorts A) (tuple (F (G (Z)))))'
+    rule = '(rewrite Act (at A (Box $x) ~> (Done) (when (relation expanded (sorts A) $x))))'
+
+    def execute(program, question):
+        path = write_goal(work, "condition", program, question)
+        return run(binary, "--lang", "tcalc", "--profile", "budget=5000", path).splitlines()
+
+    for order in ((equation, table, rule), (rule, table, equation)):
+        program = "\n".join((signature, *order))
+        for source in ("(Box (Z))", "(Box (F (G (Z))))"):
+            claim = f"(prove A {source} ~> (Done))"
+            proof, verdict = execute(program, claim)
+            assert verdict.startswith("(proof proved "), (proof, verdict)
+            [checked] = execute(program, claim[:-1] + " " + proof + ")")
+            assert checked.startswith("(proof checked "), checked
+            outcomes = execute(program, source)
+            assert "(finished false)" in outcomes[-1] and not any(
+                line.startswith("(outcome (Box ") for line in outcomes), outcomes
+
+    direct = "\n".join((signature, equation, "(rewrite Act (at A (Box $x) ~> (Done)))"))
+    outcomes = execute(direct, "(Box (F (G (Z))))")
+    assert "(finished true)" in outcomes[-1] and "(outcome (Done))" in outcomes, outcomes
+
+
+def hidden_frames(binary):
+    """Erasing a singleton or a unit must preserve the permitted rewrites."""
+    from subprocess import run as invoke
+    from guest_derivations import display, execute, forms
+
+    base = """(step one)
+(native-binder lam)
+(result-sort A T) (result-sort B T) (result-sort Z T)
+(result-sort W T) (congruence W 0 T) (context W 0)
+(result-sort C T) (congruence C each T)
+(collection C set (rest (HashSet T)) (sort T) flatten (unit (Z)))"""
+    step = '(rewrite Act (at T (A) ~> (B)))'
+    ordinary = base + "\n" + step
+    allowed = base + "\n(context C each)\n"
+    active = allowed + step
+
+    def check(program, term, n, *, compatible=False, complete=True, proofs=None):
+        def run(question):
+            if compatible:
+                question = f"(compatible {question})"
+            return execute(binary, program, question, 5000)
+
+        prefix = "compatible-" if compatible else ""
+        for command in ("outgoing", "derivations"):
+            *edges, status = run(f"({command} T {term})")
+            result = "complete" if complete else "unfinished"
+            assert status.startswith(f"({prefix}{command} {result} "), (term, status)
+            claims = [forms(line)[0][1] for line in edges]
+            destinations = {(claim[1] if compatible else claim)[4] for claim in claims}
+            if complete:
+                assert len(destinations) == n, (term, destinations)
+                count = proofs if proofs and command == "derivations" else n
+                assert len(claims) == len(set(claims)) == count, (term, claims)
+            else:
+                assert len(destinations) >= n, (term, destinations)
+            for claim in claims:
+                reply = execute(binary, program, display(claim), 50000)[-1]
+                assert reply.startswith(f"({prefix}proof checked "), (claim, reply)
+
+    check(ordinary, "(A)", 1)
+    check(ordinary, "(W (A))", 1)
+    check(ordinary, "(W (A))", 4, compatible=True)
+    check(active, "(A)", 2)
+    check(active, "(W (W (A)))", 8)
+    check(allowed + '(rewrite Act (at T (C (A) (A) (@rest $r)) ~> (C (B) (@rest $r))))',
+          "(A)", 2, proofs=4)
+    nested = """(result-sort Box T) (congruence Box 0 T)
+(result-sort Out T) (congruence Out 0 T)
+(rewrite Lift (at T (Box $x) ~> (Out $y) (when (step T $x $y))))"""
+    check(active + "\n" + nested, "(Box (A))", 4)
+    unit = allowed + '(rewrite Unit (at T (Z) ~> (B)))'
+    check(unit, "(W (A))", 3)
+    check(unit, "(Z)", 1)
+    check(unit.replace("set", "bag").replace("HashSet", "HashBag"), "(A)", 1)
+    check(unit.replace("set", "vec").replace("HashSet", "Vec"), "(A)", 2)
+    nested_unit = unit.replace(" flatten", "")
+    check(nested_unit, "(C (A))", 4, complete=False)
+    check(nested_unit, "(Z)", 4, complete=False)
+    check(unit.replace("(context C each)", ""), "(A)", 0)
+
+    # A unit of a second bag can itself be exposed inside the first one.
+    pairs = unit.replace("set", "bag").replace("HashSet", "HashBag") + """
+(result-sort X T) (result-sort D T) (context D each)
+(collection D bag (rest (HashBag T)) (sort T) flatten (unit (X)))"""
+    check(pairs, "(A)", 4, complete=False)
+    alternate = "(prove T (A) ~> (C (A) (D (Z) (C (X) (B)))))"
+    answer = execute(binary, pairs, alternate, 5000)
+    assert answer[-1].startswith("(proof proved "), answer
+
+    # A second unit can supply a position twice, but cannot match A
+    # and B there. An impossible view must leave a finite empty result.
+    empty = allowed + """(result-sort X T) (result-sort D T) (context D each)
+(collection D bag (rest (HashBag T)) (sort T) flatten (unit (X)))
+(rewrite Join (at T (C (A) (B)) ~> (X)))"""
+    check(empty, "(A)", 0)
+
+    # A structural collection and its member have different sorts.
+    for op, kind in (("HashSet", "set"), ("HashBag", "bag"), ("Vec", "vec")):
+        bad = f"(step one) (collection ({op} T) {kind} flatten)"
+        rejected = invoke([binary, "--lang", "tcalc", "/dev/stdin"],
+                          input=bad, capture_output=True, text=True)
+        assert rejected.returncode == 2 and "compatible result sorts" in rejected.stderr, rejected
+
+    # Alternating the two different constructors exposes arbitrarily
+    # many outcomes in a single firing. One missing permission is decisive.
+    other = active + """
+(result-sort D T) (congruence D each T)
+(collection D set (rest (HashSet T)) (sort T) flatten)"""
+    check(other, "(A)", 2)
+    check(other, "(A)", 5, compatible=True, complete=False)
+    both = other + "\n(context D each)"
+    check(both, "(A)", 5, complete=False)
+    target = "(C (A) (D (A) (C (A) (B))))"
+    for program, verdict in ((both, "proved"), (other, "refused")):
+        result = execute(binary, program, f"(prove T (A) ~> {target})", 5000)
+        assert result[-1].startswith(f"(proof {verdict} "), (program, result)
+    # The outer C merges with the visible C until a D separates them.
+    visible = both.replace(step, '(rewrite Act (at T (C (A) (B)) ~> (Z)))')
+    answer = '(D (C (A) (B)) (Z))'
+    target = f'(C (A) (B) {answer})'
+    reply = execute(binary, visible, f'(prove T (C (A) (B)) ~> {target})', 10000)
+    assert reply[-1].startswith("(proof proved "), reply
+
+
+def infinite_presentations(binary, work):
+    """The Delay example in RedexSupport has no finite enumeration of representatives."""
+    from guest_derivations import compile_source, execute
+
+    source = work / "Delay.module"
+    source.write_text('''Module Delay {
+      Theory Main() {
+        Types { Term; }
+        Operations {
+          Zero () : Term; Done () : Term; Other () : Term;
+          Delay (p : Term) : Term;
+        }
+        Equations {
+          DelayZero . |- "Delay"("Zero"()) = "Zero"();
+        }
+        Rewrites {
+          Inside : if x ~> y then "Delay"(x) ~> "Delay"(y);
+          Accept . | "Ready"() |- "Delay"("Zero"()) ~> "Done"();
+          Absent . |- "Other"() ~> "Done"();
+        }
+      }
+      theory Main()
+    }''')
+    program = compile_source(binary, source, work)
+    extra = ('(result-sort "Contexts" "Term") '
+             '(collection "Contexts" bag (rest (HashBag "Term")) (sort "Term") flatten)')
+    for declaration in ("", extra):
+        for table, verdict in (("", "unfinished"), ('(relation-table "Ready" (sorts))', "refused"),
+                               ('(relation-table "Ready" (sorts) (tuple))', "proved")):
+            code = "\n".join((program, declaration, table))
+            term = '("Zero")'
+            for _ in range(5):
+                claim = f'(prove "Term" {term} ~> ("Done"))'
+                lines = execute(binary, code, claim, 10000)
+                assert lines[-1].startswith(f"(proof {verdict} "), (claim, table, lines)
+                if verdict == "proved":
+                    replay = execute(binary, code, claim[:-1] + " " + lines[0] + ")", 10000)
+                    assert replay[-1].startswith("(proof checked "), replay
+                term = f'("Delay" {term})'
+
+
+def scoped_support(binary, work):
+    """Rigid patterns can inspect a binder body. A beta redex can erase its argument."""
+    from guest_derivations import compile_source, execute
+
+    source = work / "Across.module"
+    source.write_text('''Module Across {
+      Theory Main() {
+        Types { T; }
+        Terms {
+          Nu . ^a.p:[T -> T] |- "nu" p : T;
+          Across . a:T, ^w.p:[T -> T] |- "across" a p : T;
+          Hit . a:T |- "hit" a : T;
+          Done . |- "done" : T;
+        }
+        Equations { Copy . p:T |- (Across p ^w.p) = p; }
+        Rewrites { Fire . |- (Nu ^a.(Hit a)) ~> (Done); }
+      }
+      theory Main()
+    }''')
+    program = compile_source(binary, source, work)
+    subject = '("Nu" (a. a))'
+    goal = f'(prove "T" {subject} ~> ("Done"))'
+    empty = f'(successors "T" {subject})'
+    [refused] = execute(binary, program, goal, 5000)
+    assert refused.startswith("(proof refused "), refused
+    [none] = execute(binary, program, empty, 5000)
+    assert none.startswith("(successors complete "), none
+    for pattern, body in [('("Hit" a)', '("Hit" a)'), ('("Across" a (w. a))', 'a'),
+                          ('(@apply (x. a) ("Hit" a))', 'a')]:
+        code = program.replace('("Hit" a)', pattern)
+        question = goal.replace('(a. a)', f'(a. {body})')
+        proof, result = execute(binary, code, question, 5000)
+        assert result.startswith("(proof proved "), result
+        if pattern.startswith('("Across"'):
+            assert '(reverse "Copy"' in proof and '(lam ^1)' in proof, proof
+        [checked] = execute(binary, code, question[:-1] + " " + proof + ")", 5000)
+        assert checked.startswith("(proof checked "), checked
+
+
+def higher_order_argument(binary, work):
+    """The same function can erase a constructor at one use and expose it at another."""
+    from guest_derivations import execute
+
+    code = '''(step one)
+(native-binder lam)
+(sort "T")
+(result-sort "Zero" "T") (result-sort "Hidden" "T") (result-sort "Done" "T")
+(result-sort "Box" "T") (result-sort "Call" "T") (result-sort "Out" "T")
+(congruence "Box" 0 (Arrow (Arrow "T" "T") "T") (body "T"))
+(congruence "Call" 0 "T") (congruence "Out" 0 "T")
+(equation "Erase" (at "T" ("Box" (a. (@apply $f a))) = ("Call" (@apply $f (y. ("Zero"))))))
+(equation "Reveal" (at "T" ("Box" (a. (@apply $f a))) = ("Out" (@apply $f (y. y)))))'''
+    direct = code + '''
+(rewrite "Use" (at "T" ("Out" ("Hidden")) ~> ("Done")))
+(object-signature)'''
+    question = '"T" ("Call" ("Zero")) ~> ("Done")'
+    witness = '''(witness
+      (symmetry ("Box" (a. (@apply a ("Hidden")))) (forward "Erase" (at) ("Call" ("Zero"))))
+      (forward "Reveal" (at) ("Out" ("Hidden")))
+      (rewrite "Use" (at) ("Done")))'''
+
+    def read(proof):
+        return execute(binary, direct, f"(read-proof {question} {proof})", 5000)[-1]
+
+    assert read(witness).startswith("(proof checked ")
+    changed = witness.replace('(@apply a ("Hidden"))', '(@apply a ("Zero"))')
+    assert read(changed).startswith("(proof invalid-witness ")
+    found, verdict = execute(binary, direct, f"(prove {question})", 5000)
+    assert verdict.startswith("(proof proved "), verdict
+    assert '(symmetry ' in found and read(found).startswith("(proof checked "), found
+
+    # Only the caller mentions the argument. A different premise can
+    # support the same conclusion without supporting this proof.
+    wrapped = code + '''
+(result-sort "Wrap" "T") (congruence "Wrap" 0 "T")
+(rewrite "Lift" (at "T" ("Wrap" $x) ~> ("Done") (when (step "T" $x ("Done")))))
+(object-signature)'''
+
+    def ask(name, proof=None):
+        goal = '"T" ("Wrap" ("Call" ("Zero"))) ~> ("Done")'
+        query = f'(read-proof {goal} {proof})' if proof else f'(prove {goal})'
+        if name:
+            query = f'(under (premises (step "T" ("Out" ((Free "T") "{name}")) ("Done"))) {query})'
+        path = write_goal(work, "caller-" + (name or "absent"), wrapped, query)
+        return run(binary, "--lang", "tcalc", "--profile", "internal=equational,budget=40000", path).splitlines()
+
+    old, state = ask("u")
+    assert state.startswith("(conditional-proof proved ") and '(at 0)' in old, (state, old)
+    assert ask("u", old)[-1].startswith("(conditional-proof checked ")
+    new, state = ask("v")
+    assert state.startswith("(conditional-proof proved ") and new != old, (state, new)
+    assert ask("v", new)[-1].startswith("(conditional-proof checked ")
+    assert ask("v", old)[-1].startswith("(conditional-proof invalid-witness ")
+    assert ask(None, old)[-1].startswith("(proof invalid-witness ")
+    assert ask(None)[-1].startswith("(proof unfinished ")
+
+
+def inverse_proofs(binary):
+    """An open equation cannot turn a direct proof from a different law into two proofs."""
+    from guest_derivations import execute
+
+    base = '''(step one)
+(native-binder lam) (sort "T")
+(result-sort "Zero" "T") (result-sort "Done" "T")
+(result-sort "Box" "T") (result-sort "Call" "T") (result-sort "Out" "T")
+(congruence "Box" 0 (Arrow "T" "T") (body "T"))
+(congruence "Call" 0 "T") (congruence "Out" 0 "T")
+(equation "Open" (at "T" ("Box" (a. (@apply $p a))) = ("Call" (@apply $p ("Zero")))))
+(rewrite "Fire" (at "T" ("Out" ("Zero")) ~> ("Done")))
+(relation-table "Ready" (sorts) (tuple))
+(object-signature)'''
+    # Two distinct declarations for the same endpoints still give two proofs.
+    for names in (["Swap"], ["Swap", "Again"]):
+        for guard in ("", ' (when (relation "Ready" (sorts)))'):
+            laws = [f'(equation "{n}" (at "T" ("Call" $x) = ("Out" $x){guard}))' for n in names]
+            code = "\n".join([base, *laws])
+            *edges, state = execute(binary, code, '(derivations "T" ("Call" ("Zero")))', 30000)
+            assert state.startswith("(derivations unfinished "), state
+            assert len(edges) == len(names), edges
+            for n in names:
+                [edge] = [e for e in edges if f'(forward "{n}"' in e]
+                assert "(symmetry " not in edge, edge
+                [checked] = execute(binary, code, edge[6:-1], 5000)
+                assert checked.startswith("(proof checked "), checked
+
+
+def inverse_positions(binary):
+    """A later occurrence may be the only one needed by a rewrite."""
+    from guest_derivations import execute
+
+    signature = '''(step one)
+(native-binder lam) (sort "T")
+(result-sort "Zero" "T") (result-sort "One" "T") (result-sort "Tag" "T")
+(result-sort "Box" "T") (result-sort "Call" "T") (result-sort "Out" "T")
+(result-sort "Done" "T") (result-sort "Pair" "T")
+(congruence "Pair" 0 "T") (congruence "Pair" 1 "T")
+(congruence "Box" 0 (Arrow "T" "T") (body "T"))
+(congruence "Call" 0 "T") (congruence "Out" 0 "T")'''
+    base = signature + '''
+(equation "ZeroAt" (at "T" ("Box" (a. (@apply $p a))) = ("Call" (@apply $p ("Zero")))))'''
+    call = '("Call" ("Zero"))'
+    identity = '("Box" (a. a))'
+
+    def trial(declarations, subject, redex, work):
+        law = f'(rewrite "Use" (at "T" {redex} ~> ("Done")))'
+        program = "\n".join([declarations, law, "(object-signature)"])
+        claim = f'"T" {subject} ~> ("Done")'
+        witness, state = execute(binary, program, f'(prove {claim})', work)
+        assert state.startswith("(proof proved ") and "(symmetry " in witness, (state, witness)
+        checked = execute(binary, program, f'(read-proof {claim} {witness})', work)[-1]
+        assert checked.startswith("(proof checked "), checked
+        return witness
+
+    same = f'("Pair" {call} {call})'
+    proof = trial(base, same, f'("Pair" {call} {identity})', 3000)
+    assert '(forward "ZeroAt" (at 1)' in proof, proof
+
+    laws = base + '''
+(result-sort "Bag" "T") (collection "Bag" bag flatten (unit ("Zero")) (sort "T"))
+(result-sort "Set" "T") (collection "Set" set flatten (unit ("Zero")) (sort "T"))
+(result-sort "Vec" "T") (collection "Vec" vec flatten (unit ("Zero")) (sort "T"))
+(context "Bag" each) (context "Set" each) (context "Vec" each)
+(equation "OneAt" (at "T" ("Box" (a. (@apply $p a))) = ("Out" (@apply $p ("One")))))'''
+
+    def mixed(item):
+        return f'("Bag" ("Set" {call} ("Tag")) ("Vec" {item} ("Tag")))'
+
+    marked = trial(laws, mixed(call), mixed('("Out" ("One"))'), 120000)
+    assert '(forward "ZeroAt" (at 1 0)' in marked and '(forward "OneAt" (at 1 0)' in marked, marked
+
+    # Here the unresolved application lies inside the equation's own
+    # pattern. A closed redex can determine the complete preimage.
+    wrapped = signature + '''
+(equation "Wrapped"
+  (at "T" ("Pair" ("Box" (a. (@apply $p a))) $y) = ("Pair" ("Call" (@apply $p ("Zero"))) $y)))'''
+    trial(wrapped, f'("Pair" {call} ("Tag"))', f'("Pair" {identity} ("Tag"))', 5000)
+
+
+def two_probes(binary, source, work):
+    """The same authored example is checked by Validation.GSLT.Preimages."""
+    from guest_derivations import compile_source, execute
+
+    code = compile_source(binary, source / "examples/TwoProbes.module", work)
+    start = '"T" ("Join" ("Zero") ("Zero"))'
+    hint = ' (suggest ("Both" (x. ("Zero")) (y. y)) ("Both" (x. x) (y. y)))'
+    for suffix in ("", hint):
+        *edges, end = execute(binary, code, f"(derivations {start}{suffix})", 30000)
+        assert end.startswith("(derivations unfinished "), end
+        for target in ('("Done1")', '("Done2")'):
+            assert any(f'~> {target} ' in e for e in edges), edges
+        for edge in edges:
+            assert '(symmetry ' in edge and '(forward "Eval0"' in edge, edge
+            [checked] = execute(binary, code, edge[6:-1], 30000)
+            assert checked.startswith("(proof checked "), checked
+    for target in ('("Done1")', '("Done2")'):
+        for op in ("~>", "~>*"):
+            query = f'(prove {start} {op} {target})'
+            proof, verdict = execute(binary, code, query, 30000)
+            assert verdict.startswith("(proof proved "), verdict
+            [checked] = execute(binary, code, query[:-1] + " " + proof + ")", 30000)
+            assert checked.startswith("(proof checked "), checked
+
+
+def recursive_support(binary, work):
+    """Only the first step request on a captured input is justified by descent."""
+    program = '''(step one)
+(native-binder lam)
+(result-sort "Zero" "T") (result-sort "Done" "T")
+(result-sort "Other" "T") (result-sort "Delay" "T")
+(congruence "Delay" 0 "T")
+(equation "DelayZero" (at "T" ("Delay" ("Zero")) = ("Zero")))
+(rewrite "Absent" (at "T" ("Other") ~> ("Done")))
+(rewrite "Inside" (at "T" ("Delay" $x) ~> ("Delay" $y) (when (step (sorts "T" "T") $x $y))))'''
+    goal = '(prove "T" ("Delay" ("Zero")) ~> ("Delay" ("Done")))'
+
+    def trial(tag, code, request=goal, *, mode="presentation", result="proved", evidence=""):
+        def ask(proof=None):
+            suffix = "))" if request.startswith("(under ") else ")"
+            line = request if proof is None else request[:-len(suffix)] + " " + proof + suffix
+            path = write_goal(work, "child-" + tag, code, line)
+            return run(binary, "--lang", "tcalc", "--profile", f"internal={mode},budget=7500", path).splitlines()
+
+        *proof, status = ask()
+        label = "conditional-proof" if request.startswith("(under ") else "proof"
+        assert status.startswith(f"({label} {result} "), (tag, status)
+        if result == "proved":
+            [witness] = proof
+            assert evidence and evidence in witness, (tag, witness)
+            [checked] = ask(witness)
+            assert checked.startswith(f"({label} checked "), (tag, checked)
+
+    for mode in ("presentation", "equational"):
+        trial(mode, program, mode=mode, result="refused")
+    trial("local", program, goal.replace('("Zero")', '("Other")'), evidence='(step "T" ("Other")')
+    trial("free", program.replace('$x) ~>', '$u) ~>'), evidence='(step "T" ("Other")')
+    trial("erased", program.replace('$x) ~>', '(@apply (z. ("Zero")) $x)) ~>'),
+          evidence='(step "T" ("Other")')
+    trial("listed", program + '\n(presentations same (show "T" ("Zero") ("Other")))',
+          mode="presented", evidence="(listed ")
+    trial("assumed", program, f'(under (premises (step (sorts "T" "T") ("Zero") ("Done"))) {goal})',
+          evidence="(hypothesis 1)")
+    trial("empty-path", program.replace("(step (sorts", "(path (sorts"),
+          goal.replace('("Done")', '("Zero")'), evidence="~>*")
+
+
+def constructor_support(binary):
+    """Check finite exclusions and cases in which an input can acquire a constructor."""
+    from guest_derivations import execute
+
+    base = """(step one)
+(native-binder lam)
+(result-sort "Z" "T") (result-sort "A" "T") (result-sort "B" "T")
+(result-sort "Ghost" "T")
+(result-sort "W" "T") (congruence "W" 0 "T")
+(result-sort "C" "T") (context "C" each)
+(collection "C" bag (rest (HashBag "T")) (sort "T") flatten (unit ("Z")))"""
+    noise = '(equation "Alias" (at "T" ("W" ("Z")) = ("Z")))'
+    ask = '(prove "T" ("A") ~> ("B"))'
+    absent = '(relation-table "Check" (sorts "T"))'
+    need = '(rewrite "Need" (at "T" ("A") ~> ("B") (when (relation "Check" (sorts "T") ("A")))))'
+
+    def trial(declarations, result, question=ask, equation=noise):
+        program = "\n".join((base, equation, declarations))
+        reply = execute(binary, program, question, 5000)[-1]
+        label = "conditional-proof" if question.startswith("(under ") else "proof"
+        assert reply.startswith(f"({label} {result} "), (declarations, reply)
+
+    # Inserting an empty component and converting it can grow forever.
+    trial('(rewrite "R" (at "T" ("Ghost") ~> ("B")))', "refused")
+    trial('(rewrite "R" (at "T" ("W" ("Z")) ~> ("B")))', "proved",
+          '(prove "T" ("A") ~> ("C" ("A") ("B")))')
+    trial(need + "\n" + absent, "refused")
+    trial(need, "unfinished")
+    trial(need + "\n" + absent, "proved",
+          f'(under (premises (relation "Check" (sorts "T") ("A"))) {ask})')
+    trial('(mode Check (in $v) (sorts "T")) (infer OK --- (Check ("A")))\n' + need + "\n" + absent, "proved")
+    trial(absent + """
+(rewrite "Vacuous" (at "T" ("C" ("A") (@rest $r)) ~> ("B")
+ (when (each (HashBag "T") $r (x. (relation "Check" (sorts "T") x))))))""", "proved")
+    trial('(rewrite "Beta" (at "T" (@apply (x. ("A")) ("Ghost")) ~> ("B")))', "proved")
+    trial('(rewrite "Use" (at "T" ("W" ("Ghost")) ~> ("B")))', "proved",
+          equation='(equation "Erase" (at "T" ("W" $x) = ("A")))')
+    trial('(rewrite "Missing" (at "T" ("Ghost") ~> ("B")))', "proved",
+          '(prove "T" ("A") ~>* ("A"))')
+
+
+def binder_member_addresses(binary):
+    """Rigid patterns consume one member. Nested patterns share the choice word."""
+    from guest_derivations import display, execute, forms
+
+    def check(sort, signature, pattern, result, subject, expected):
+        program = f"""(step one)
+(native-binder lam)
+(result-sort "Zero" {sort}) (result-sort "Go" {sort})
+(result-sort "A" {sort}) (result-sort "B" {sort})
+(result-sort "Done" {sort}) (result-sort "Bag" {sort})
+(congruence "Bag" each {sort})
+(collection "Bag" bag (rest (HashBag {sort})) (sort {sort}) flatten (unit ("Zero")))
+{signature}
+(rewrite "Hit" (at {sort} {pattern} ~> {result}))"""
+        *edges, status = execute(binary, program, f"(derivations {sort} {subject})", 10000)
+        assert status.startswith("(derivations complete "), status
+        assert len(edges) == len(expected), edges
+        for line in edges:
+            ((_, claim),) = forms(line)
+            address = display(claim[-1][1][2])
+            bad = expected.pop(address)
+            for at, verdict in ((address, "checked"), (bad, "invalid-witness")):
+                proof = display(claim).replace(address, at)
+                reply = execute(binary, program, f"(read-proof {proof})", 10000)[-1]
+                assert reply.startswith(f"(proof {verdict} "), (proof, reply)
+        assert not expected, expected
+
+    frame = '(context "Bag" each)'
+    check('(Arrow "T" "T")', frame, '("Bag" (x. x) ("Go") (@rest $r))',
+          '("Bag" ("Done") (@rest $r))', '("Bag" (y. y) ("Go") ("B"))',
+          {"(at (choose 2 1))": "(at (choose 0 0 1 1))",
+           "(at (cut 1 2) (choose 1))": "(at (cut 1 2) (choose 0 1))"})
+
+    wrap = """(result-sort "Wrap" "T") (congruence "Wrap" 0 (Arrow "T" "T") (body "T"))
+(congruence "Done" 0 "T")"""
+    check('"T"', wrap, '("Wrap" (x. ("Bag" x ("Go"))))',
+          '("Wrap" (x. ("Done" x)))', '("Wrap" (z. ("Bag" z ("Go"))))',
+          {"(at (choose 1))": "(at (choose 0 1))"})
+
+    # A variable applied to a bound index can capture any subbag of A and B.
+    check('"T"', wrap, '("Wrap" (x. ("Bag" (@apply $p x) ("Go") (@rest $r))))',
+          '("Wrap" (x. ("Done" (@apply $p x))))', '("Wrap" (z. ("Bag" ("B") ("Go") ("A"))))',
+          {f"(at (choose {ds}))": f"(at (choose {ds} 0))"
+           for ds in ("0 0 0 2", "0 1 0 1", "1 0 0 1", "1 1 0")})
+
+    box = frame + ' (result-sort "Box" "T") (congruence "Box" 0 "T")'
+    check('"T"', box, '("Bag" ("Box" ("Bag" ("A") ("B"))) ("Go") (@rest $r))',
+          '("Bag" ("Done") (@rest $r))', '("Bag" ("Box" ("Bag" ("A") ("B"))) ("Go") ("B"))',
+          {"(at (choose 1 1 0))": "(at (choose 1 1))",
+           "(at (cut 1 2) (choose 0 0))": "(at (cut 1 2) (choose 0))"})
+
+
+def singleton_under_binders(binary):
+    """Collapsed collections use the domain of the selected binder."""
+    from guest_derivations import display, execute, forms
+
+    prelude = """(step one)
+(native-binder lam)
+(sort "T")
+(result-sort "A" "T")
+(result-sort "UV" "T")
+(result-sort "US" "T")
+(result-sort "Vec" "T")
+(result-sort "Set" "T")
+(result-sort "Wrap" "T")
+(result-sort "Out" "T")
+(congruence "Wrap" 0 (Arrow "T" "T") (body "T"))
+(congruence "Out" 0 (Arrow "T" "T") (body "T"))
+(congruence "Out" 1 (Arrow "T" "T") (body "T"))
+(congruence "Out" 2 (Arrow "T" "T") (body "T"))
+(collection "Vec" vec flatten (unit ("UV")) (sort "T"))
+(collection "Set" set flatten (unit ("US")) (sort "T"))
+"""
+    def verify(program, subject, choices):
+        *edges, status = execute(binary, program, f'(derivations "T" {subject})', 10000)
+        assert status.startswith("(derivations complete "), status
+        assert len(edges) == len(choices), edges
+        for line in edges:
+            ((_, claim),) = forms(line)
+            at = display(claim[-1][1][2])
+            choices.remove(at)
+            for place, expected in ((at, "checked"), (at[:-2] + " 0))", "invalid-witness")):
+                proof = display(claim).replace(at, place)
+                result = execute(binary, program, f"(check-proof {proof})", 10000)[-1]
+                assert result.startswith(f"(proof {expected} "), (proof, result)
+
+    only = prelude + """(rewrite "Only" (at "T" ("Wrap" (x. ("Set" x (@apply $gs x))))
+                                       ~> ("Wrap" (x. (@apply $gs x)))))
+(object-signature)"""
+    verify(only, '("Wrap" (z. z))', {"(at (choose 0))", "(at (choose 1 1))"})
+    nested = prelude + """(rewrite "Split"
+  (at "T" ("Wrap" (x. ("Vec" (@apply $p x) ("Set" x (@apply $gs x)) (@apply $q x))))
+      ~> ("Out" (x. (@apply $p x)) (x. (@apply $gs x)) (x. (@apply $q x)))))
+(object-signature)"""
+    verify(nested, '("Wrap" (z. ("Vec" z ("Set" z ("A")))))',
+           {f"(at (choose {xs}))" for xs in ("0 1 0", "0 1 1 1", "1 2 1", "1 3 1 1")})
+
+    # A bound function is rigid. Infer the singleton's type after all
+    # arguments in the spine, including a spine split across applications.
+    for arity in (1, 2, 3):
+        domain = '(Arrow "T" ' * arity + '"T"' + ')' * arity
+        for curried in ((False, True) if arity > 1 else (False,)):
+            app = '(@apply x' + ' ("A")' * arity + ')'
+            if curried:
+                app = "x"
+                for _ in range(arity):
+                    app = f'(@apply {app} ("A"))'
+            applied = nested.replace('(Arrow "T" "T")', f'(Arrow {domain} "T")')
+            applied = applied.replace('("Set" x ', f'("Set" {app} ')
+            source = f'("Wrap" (x. ("Vec" {app} ("Set" {app} ("A")))))'
+            verify(applied, source,
+                   {f"(at (choose {xs}))" for xs in ("0 1 1 1", "0 1 1 2 1", "1 1 0 1 1", "1 1 0 2 1 1")})
+
+    # The proof wrapper must use the same validated table as direct replay.
+    for digit, expected in ((0, "checked"), (2, "invalid-witness")):
+        witness = (f'(shared (terms "US" (app "," 1) (lam 2) "Wrap" (app "," 4 3) "Only" {digit} '
+                   '(app "choose" 7) (app "at" 8) (app "rewrite" 6 9 5) (app "witness" 10)) 11)')
+        claim = f'(prove "T" ("Wrap" (lam ^0)) ~> ("Wrap" (lam ("US"))) {witness})'
+        for question in (claim, f"(check-proof {claim})", f"(read-proof {claim} (citations occurrences))"):
+            result = execute(binary, only, question, 10000)[-1]
+            assert result.startswith(f"(proof {expected} "), (question, result)
+
+
 def retained_member_addresses(binary, work):
     """Two parallel rules at one member give two proofs for each disposition."""
     program = """(step one)
@@ -330,6 +920,7 @@ def main():
     parser.add_argument("cetta", type=Path)
     parser.add_argument("modules", type=Path)
     parser.add_argument("work", type=Path)
+    parser.add_argument("--gslt-source", type=Path)
     options = parser.parse_args()
     binary = options.cetta.resolve(strict=True)
     modules = options.modules.resolve(strict=True)
@@ -337,6 +928,19 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     collection_fillings(binary, work)
     scoped_fillings(binary, work)
+    conditional_cancellation(binary, work)
+    hidden_frames(binary)
+    constructor_support(binary)
+    infinite_presentations(binary, work)
+    scoped_support(binary, work)
+    higher_order_argument(binary, work)
+    inverse_proofs(binary)
+    inverse_positions(binary)
+    if options.gslt_source:
+        two_probes(binary, options.gslt_source, work)
+    recursive_support(binary, work)
+    binder_member_addresses(binary)
+    singleton_under_binders(binary)
     retained_member_addresses(binary, work)
     nested_carriers(binary, work)
     lib = Path(__file__).resolve().parents[2] / "lib"

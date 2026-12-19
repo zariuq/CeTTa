@@ -40,6 +40,7 @@
 #endif
 
 #include "atom.h"
+#include "parallel_executor.h"
 #include "rhocalc_core.h"
 #include "rhocalc_syntax.h"
 #include "symbol.h"
@@ -73,9 +74,9 @@ static int g_failures;
 
 static Arena g_arena;
 
-static Atom *parse(const char *text) {
+static Atom *parse_as(const char *text, RhocalcSemanticProfileId profile) {
     Atom **atoms = NULL;
-    int n = rhocalc_parse_text(text, RHOCALC_SEMANTIC_PROFILE_STRICT_CORE,
+    int n = rhocalc_parse_text(text, profile,
                                CETTA_SYNTAX_MRHO, &g_arena, &atoms);
     Atom *atom = n == 1 ? atoms[0] : NULL;
     free(atoms);
@@ -83,6 +84,10 @@ static Atom *parse(const char *text) {
         fprintf(stderr, "FAIL: could not parse %s: %s\n", text,
                 rhocalc_last_parse_error() ? rhocalc_last_parse_error() : "");
     return atom;
+}
+
+static Atom *parse(const char *text) {
+    return parse_as(text, RHOCALC_SEMANTIC_PROFILE_STRICT_CORE);
 }
 
 static bool run(Atom *proc, uint32_t threads, uint32_t limit,
@@ -625,6 +630,46 @@ static void test_names(Atom *loop, Observed *o) {
     o->names_cap = 0u;
 }
 
+typedef struct {
+    Atom *loop, *funded, *receipt;
+} Nested;
+
+static bool nested_reduce(CettaParallelWorker *worker, void *task, void *user) {
+    (void)user;
+    Nested *input = task;
+    Arena *arena = cetta_parallel_worker_arena(worker);
+    RhoRuntimeProfile profile = {
+        .scheduler_policy = RUN_SCHEDULE_CANONICAL, .reduction_limit = 5,
+        .threaded = true, .thread_count = 4};
+    RhoReductionResult out;
+    if (!rhocalc_reduce_to_quiescence(arena, input->loop,
+            RHOCALC_SEMANTIC_PROFILE_STRICT_CORE, &profile, NULL, &out) ||
+        out.status != RHOCALC_REDUCTION_LIMIT_EXHAUSTED ||
+        out.reductions_taken != 5 || !out.residual)
+        return false;
+    Atom *receipt = rhocalc_cost_causal_trace_parallel_expr(arena, input->funded, 4);
+    return receipt && atom_eq(receipt, input->receipt);
+}
+
+/* The looping process stays pending at its bound. The funded process
+   has one possible COMM, with the same causal receipt inside a worker. */
+static void test_nested(Atom *loop) {
+    Atom *funded = parse_as(
+        "(rho:cost:par (rho:cost:signed (rho:recv pay $m (rho:cost:signed rho:nil cont)) alice)"
+        " (rho:cost:signed (rho:send pay (rho:cost:signed rho:nil payload)) bob)"
+        " (rho:cost:purse pay (rho:cost:stack-cons alice rho:cost:stack-empty))"
+        " (rho:cost:purse pay (rho:cost:stack-cons bob rho:cost:stack-empty)))",
+        RHOCALC_SEMANTIC_PROFILE_COST);
+    Atom *receipt = funded ? rhocalc_cost_causal_trace_expr(&g_arena, funded) : NULL;
+    Nested input = {loop, funded, receipt};
+    CettaParallelExecutor executor;
+    CettaParallelExecutorConfig config = {.thread_count = 1, .task_fn = nested_reduce};
+    bool ready = receipt && cetta_parallel_executor_init(&executor, &config);
+    CHECK(ready && cetta_parallel_executor_push(&executor, &input) &&
+          cetta_parallel_executor_run(&executor), "nested reduction or funded receipt failed");
+    if (ready) cetta_parallel_executor_free(&executor);
+}
+
 int main(void) {
     SymbolTable symbols;
     VarInternTable vars;
@@ -649,6 +694,7 @@ int main(void) {
     char *loop_text = loop_on("(rho:quote rho:nil)");
     Atom *loop = parse(loop_text);
     if (loop) {
+        test_nested(loop);
         test_memory(loop);
         test_memory_peak_falls();
         test_placement(&observed);

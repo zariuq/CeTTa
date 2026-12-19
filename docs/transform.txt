@@ -71,6 +71,11 @@ The native implementation uses these short internal names:
 Instantiation does not reserve an occurrence or freeze the store. Every branch
 rechecks its matched atoms when it fires.
 
+In PeTTa, each match collected by all gets fresh variables. Repeated uses
+of one variable inside an instance still refer to the same variable. A
+comma template keeps that sharing in the firing packet. Its parts receive
+fresh variables when routed to the caller as separate answers.
+
 The reference implementations also use tf:batch for a candidate footprint
 and its extensions' firings. It is distinct from the entry candidate tf:cand.
 

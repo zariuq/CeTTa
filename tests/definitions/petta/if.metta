@@ -1,0 +1,8 @@
+(= (sign $n) (if (< $n 0) negative (if (== $n 0) zero positive)))
+!(sign -3)
+!(sign 0)
+!(sign 3)
+!(if (== 1 1) yes)
+!(if (== 1 2) yes)
+!(if True (+ 1 2) (+ 3 4))
+!(if (superpose (True False True)) 1 2)

@@ -71,6 +71,10 @@ def compare_native(native, base, work, name, entry, check, reference, start, end
     return candidate, result
 
 
+def prolog_path(path):
+    return "'" + str(path.resolve()).replace("\\", "\\\\").replace("'", "''") + "'"
+
+
 def check_space_projections(swipl, base, native, work):
     """Compare the original space with the same rows as native clauses."""
     facts = ["U,U", "leaf,[box,leaf]", "V,V"]
@@ -96,7 +100,7 @@ def check_space_projections(swipl, base, native, work):
         queries.append(f"findall({value},({goals}),R{i}),write(R{i}),nl")
     expected = "".join(row + "\n" for _, _, row in cases)
 
-    def check(label, command):
+    def check(label, command, expected=expected):
         run = subprocess.run(command, text=True, capture_output=True, timeout=30)
         if (run.returncode, run.stdout, run.stderr) != (0, expected, ""):
             raise SystemExit(f"{label} projections returned {run.returncode}, "
@@ -104,10 +108,223 @@ def check_space_projections(swipl, base, native, work):
 
     check("SWI-PeTTa", [swipl, "-q", "-f", "none", "-s", base / "src/spaces.pl",
                         "-g", ",".join(reference), "-t", "halt"])
+    check("native SWI-PeTTa", [native, "--lang", "prolog", "--profile", "swi", "--query",
+                               ",".join(reference) + ",halt.", base / "src/spaces.pl"])
     for profile in ("iso", "iso-strict"):
         check(profile, [native, "--lang", "prolog", "--profile", profile, "--query",
                         ",".join(queries) + ",halt.", clauses])
-    print(f"PASS: {len(cases)} SWI-PeTTa space projections in both native Prolog profiles")
+    print(f"PASS: {len(cases)} SWI-PeTTa space projections with native spaces.pl and both ISO projections")
+
+    # A variable parsed twice in a row must still be one slot after
+    # installation, lookup and a subsequent removal of the other rows.
+    path = work / "flow.pl"
+    files = ("ext_points.pl", "parser.pl", "filereader.pl", "spaces.pl")
+    joined = ",".join(prolog_path(base / "src" / name) for name in files)
+    path.write_text(":- ensure_loaded([" + joined + "]).\n" + """
+load_line(Line) :- sread(Line, T), 'add-atom'(kb, T, true).
+check :-
+    load_line("(edge $x $x)"),
+    findall(K, match(kb,[edge,jane,X],X,K), Reflexive),
+    findall(no, match(kb,[edge,rain,snow],no,_), Impossible),
+    load_line("(edge jane alex)"), load_line("(edge jane alex)"),
+    load_line("(friend alex)"),
+    findall(Y, match(kb,[',',[edge,jane,Z],[friend,Z]],Z,Y), Proofs),
+    'remove-atom'(kb,[edge,jane,alex],Removed),
+    findall(Y, match(kb,[edge,jane,Z],Z,Y), After),
+    writeq([Reflexive,Impossible,Proofs,Removed,After]), nl.
+""", encoding="utf-8")
+    result = "[[jane],[],[alex,alex],true,[jane]]\n"
+    check("SWI reader and space", [swipl, "-q", "-f", "none", "-s", path, "-g", "check,halt"], result)
+    check("native reader and space", [native, "--lang", "prolog", "--profile", "swi",
+                                      "--query", "check,halt.", path], result)
+    print("PASS: original PeTTa reader, insertion, repeated variable, join and removal")
+
+
+def check_reader(swipl, base, native, work, entries):
+    """Run the same two original PeTTa files on every source, before translation."""
+    paths = [base / "examples" / e["name"] for e in entries]
+    program = "".join(f":- ensure_loaded({prolog_path(base / 'src' / name)}).\n"
+                      for name in ("parser.pl", "filereader.pl"))
+    program += "".join(f"example({i},{prolog_path(path)}).\n" for i, path in enumerate(paths))
+    # Keep every original string, classification and variable occurrence.
+    # Comparing a whole file also checks that variables in different forms
+    # were freshened independently. The harness does no MeTTa parsing.
+    program += """
+parse_all([], []).
+parse_all([F|Fs], [T|Ts]) :- parse_form(F,T), parse_all(Fs,Ts).
+parsed_file(Path, Parsed) :-
+    read_file_to_string(Path, Source, []), string_codes(Source, Cs),
+    strip(Cs,0,Codes), phrase(top_forms(Forms,1),Codes), parse_all(Forms,Parsed).
+"""
+    oracle_program = program + """
+reference :-
+    example(I,Path), once(parsed_file(Path,Actual)), length(Actual,Count),
+    write_term(want(I,Count,Actual), [quoted(true),ignore_ops(true)]), write('.'), nl,
+    fail.
+reference.
+"""
+    probe = work / "reader.pl"
+    probe.write_text(oracle_program, encoding="utf-8")
+    oracle = subprocess.run([swipl, "-q", "-f", "none", "-s", probe,
+                             "-g", "reference", "-t", "halt"],
+                            text=True, capture_output=True, timeout=90)
+    rows = oracle.stdout.splitlines()
+    if (oracle.returncode or oracle.stderr or len(rows) != len(paths) or
+            any(not row.startswith(f"want({i},") for i, row in enumerate(rows))):
+        raise SystemExit(f"SWI reader failed after {len(rows)} files, {oracle.stderr[:500]}")
+    counts = [int(row.split(",", 2)[1]) for row in rows]
+    probe.write_text(program + oracle.stdout + """
+check :-
+    example(I,Path), want(I,Count,Expected), once(parsed_file(Path,Actual)),
+    Actual =@= Expected, writeq(got(I,Count,Actual)), write('.'), nl, fail.
+check.
+
+% Read the native terms as data. A second comparison in the reference
+% catches distinctions lost by both the native reader and its matcher.
+reverse_check :-
+    forall(want(I,N,Expected),
+           (read_term(user_input,T,[]), T =@= got(I,N,Expected))),
+    read_term(user_input,end_of_file,[]).
+""", encoding="utf-8")
+    run = subprocess.run([native, "--lang", "prolog", "--profile", "swi", "--query",
+                          "check,halt.", probe], text=True, capture_output=True, timeout=120)
+    actual = run.stdout.splitlines()
+    if (run.returncode or run.stderr or len(actual) != len(paths)):
+        got = {row.split(",", 1)[0] for row in actual}
+        missing = [p.name for i, p in enumerate(paths) if f"got({i}" not in got]
+        raise SystemExit(f"native reader disagreement {missing[:8]}, {run.stderr[:500]}")
+    back = subprocess.run([swipl, "-q", "-f", "none", "-s", probe,
+                           "-g", "reverse_check", "-t", "halt"],
+                          input=run.stdout, text=True, capture_output=True, timeout=90)
+    if back.returncode or back.stderr or back.stdout:
+        raise SystemExit(f"SWI could not confirm the native reader output, {back.stderr[:500]}")
+    print(f"PASS: native SWI reader in both directions, {sum(counts)} forms in "
+          f"{len(paths)} original examples")
+    return program, counts
+
+
+def check_translator(swipl, base, native, work, reader_program, file_count):
+    """Check the compiler and publication of each file's non-runnable forms."""
+    files = ("ext_points.pl", "spaces.pl", "translator.pl")
+    joined = ",".join(prolog_path(base / "src" / name) for name in files)
+    program = reader_program + ":- ensure_loaded([" + joined + "]).\n" + r"""
+:- use_module(library(apply)).
+:- use_module(library(occurs), [sub_term/2]).
+:- dynamic fun/1, arity/2, translator_rule/1.
+
+% The surrounding application owns these registries.
+install(Line, Ref, Uses) :-
+    sread(Line, Term),
+    compile_equation(Term, Clause, Uses),
+    assertz(Clause, Ref).
+
+check :-
+    nb_linkval(petta_translation_uses, outer),
+    install("(= (pl_identity $x) $x)", I, A),
+    install("(= (pl_first (cons $x $xs)) $x)", F, B),
+    install("(= (pl_choose $x) (superpose ($x $x b)))", C, D),
+    install("(= (pl_group $x) (collapse (superpose (c $x $x))))", G, E),
+    nb_getval(petta_translation_uses, outer),
+    findall(X, pl_identity(atom, X), Id),
+    findall(X, pl_first([start, tail], X), First),
+    findall(X, pl_first([], X), Missing),
+    findall(X, pl_choose(a, X), Many),
+    findall(X, pl_group(d, X), All),
+    writeq([Id,First,Missing,Many,All]), nl,
+    writeq([A,B,D,E]), nl,
+    erase(I), erase(F), erase(C), erase(G),
+    \+ pl_choose(a,_),
+    findall(Vs,group_arg_chains([k(_)-one,q-two,k(_)-three,k(_,_)-four],_,Vs),Buckets),
+    X1=f(X1), X2=f(f(X2)),
+    findall(Vs,group_arg_chains([X1-one,q-two,X2-three],_,Vs),Cycles),
+    unique_chains([], [a(U),b,a(_),a(_,_),b], [a(W),b,a(_,_)]), U==W,
+    writeq([Buckets,Cycles]), nl.
+
+check_space :-
+    retractall(silent(_)), assertz(silent(true)),
+    process_metta_string("(edge $x $x)\n(= (id $x) $x)\n(edge a b)", Results, test_space, space_only),
+    findall(Z,match(test_space, [edge,a,Y],Y,Z), Edges),
+    findall(Z,match(test_space, [=,[id,a],Y],Y,Z), Rules),
+    writeq([Results,Edges,Rules]), nl.
+
+prepare(isolated, _, _).
+prepare(signatures, _, Forms) :-
+    findall(Ref,(retract(no_equations_clause(_,_,Ref)),erase(Ref)),_),
+    retractall(fun(_)), retractall(arity(_,_)), retractall(pending_signature(_,_,_)),
+    register_file_signatures(compile_functions, Forms, compile_functions(_)).
+
+equation(Mode, row(I, Text, Clause, Uses)) :-
+    example(I, Path), once(parsed_file(Path, Forms)), prepare(Mode, I, Forms),
+    member(parsed(function, Text, Term), Forms),
+    (Mode == isolated -> retractall(arity(_,_)) ; true),
+    compile_equation(Term, Clause, Uses).
+
+emit(Row) :- write_term(Row,[quoted(true),ignore_ops(true)]), write('.'), nl.
+reference(Mode) :- equation(Mode, Row), emit(Row), fail.
+reference(_).
+
+compare_rows(Mode) :-
+    equation(Mode, Row), read_term(user_input, Expected, []),
+    ( Row =@= Expected -> emit(Row) ; throw(mismatch(Row, Expected)) ), fail.
+compare_rows(_) :- read_term(user_input, End, []), End == end_of_file.
+"""
+    program += Path(__file__).with_name("petta_registration.pl").read_text(encoding="utf-8")
+    probe = work / "translator_test.pl"
+    probe.write_text(program, encoding="utf-8")
+
+    def run(engine, goal, data=""):
+        if engine == swipl:
+            args = [swipl, "-q", "-f", "none", "-s", probe, "-g", goal, "-t", "halt"]
+        else:
+            args = [native, "--lang", "prolog", "--profile", "swi", "--query",
+                    goal + ",halt.", probe]
+        result = subprocess.run(args, input=data, capture_output=True, text=True, timeout=120)
+        if result.returncode or result.stderr:
+            raise SystemExit(f"translator {engine} {goal} failed after "
+                             f"{len(result.stdout.splitlines())} rows, {result.stderr[:500]}")
+        return result.stdout
+
+    expected = ("[[atom],[start],[],[a,a,b],[[c,d,d]]]\n"
+                "[[use(pl_identity,body(1),evaluated)],[use(pl_first,body(1),evaluated)],"
+                "[use(pl_choose,body(1),evaluated)],[use(pl_group,body(1),evaluated)]]\n"
+                "[[[one,three],[two],[four]],[[one,three],[two]]]\n"
+                "[[],[a,b],[a]]\n")
+    for engine in (swipl, native):
+        observed = run(engine, "check,check_space")
+        if observed != expected:
+            raise SystemExit(f"translator execution disagreed on {engine}: {observed!r}")
+        observed = run(engine, "check_atomic,check_refresh")
+        if observed != "ok\n[[[pl_late,v]],[v],true,[[pl_late,v]]]\n":
+            raise SystemExit(f"PeTTa registration or recompilation failed on {engine}: {observed!r}")
+    print("PASS: original PeTTa translation, atomic registration, retries, refresh and erasure")
+
+    # Each engine reads the other one's output. This also observes the
+    # sharing between the compiled head, body and recorded dependencies.
+    for mode in ("isolated", "signatures"):
+        rows = run(swipl, f"reference({mode})")
+        lines = rows.splitlines()
+        sources = {line.split(",", 1)[0] for line in lines}
+        if (len(lines), len(sources)) != (581, 133):
+            raise SystemExit(f"expected 581 equations in 133 examples, got {len(lines)}, {len(sources)}")
+        compare = f"compare_rows({mode})"
+        observed = run(native, compare, rows)
+        if (len(observed.splitlines()) != len(lines) or
+                len(run(swipl, compare, observed).splitlines()) != len(lines)):
+            raise SystemExit(f"SWI could not confirm the {mode} equation sequence")
+        print(f"PASS: {len(lines)} equations from {len(sources)} original PeTTa examples ({mode})")
+
+    forms = clauses = exact = 0
+    for i in range(file_count):
+        rows = run(native, f"emit_file({i})")
+        summary = run(swipl, f"check_file({i})", rows)
+        n, installed, direct = map(int, summary.split())
+        forms += n
+        clauses += installed
+        exact += direct
+    if (forms, clauses) != (876, 581):
+        raise SystemExit(f"expected 876 loaded forms and 581 definitions, got {forms}, {clauses}")
+    print(f"PASS: {file_count} files, {forms} non-runnable forms, {clauses} installed clauses "
+          f"({exact} direct variants, {clauses-exact} after reference recompilation)")
 
 
 def main():
@@ -140,6 +357,8 @@ def main():
             corpus.copy_base(base, work / "native")
             args.native = args.native.resolve()
             check_space_projections(swipl, base, args.native, work)
+            program, _ = check_reader(swipl, base, args.native, work, check.manifest["entries"])
+            check_translator(swipl, base, args.native, work, program, len(check.manifest["entries"]))
             os.environ["CETTA_PETTA_SEARCH_MACHINE"] = "1"
         # Keep the original run.sh flags, paths and optional libraries.
         # The temporary launcher adds one goal before initialization(main).

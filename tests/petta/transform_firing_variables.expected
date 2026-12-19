@@ -1,10 +1,13 @@
 true
 true
 true
-(read-transform $V0)
-(read-match $V0)
-(captured-transform $V0)
-(captured-match $V0)
-(all-transform 5)
-(take-transform $V0)
+(read-transform true)
+(read-match true)
+(captured-transform true)
+(captured-match true)
+(all-transform true)
+(within-answer 5)
+(split-answers true)
+(distinct-in-answer true)
+(take-transform true)
 (remaining ())

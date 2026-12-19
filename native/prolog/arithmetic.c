@@ -1,27 +1,54 @@
 #include "activation.h"
 #include <errno.h>
 #include "exact_integer.h"
-#include "grounded.h"
+#include "big_integer.h"
 #include "numeric_bounds.h"
 
 /* Evaluate to a register. Only an escaping result or an error culprit
  * needs storage in the caller's term representation. */
-typedef CettaPlainScalar Number;
+typedef struct {
+    GroundedKind kind;
+    union {
+        int64_t integer;
+        double floating;
+        Atom *big;
+    } as;
+} Number;
 static bool whole(Number *out, int64_t i) {
-    *out = (Number){.kind = CETTA_PLAIN_SCALAR_INT, .as.integer = i};
+    *out = (Number){.kind = GV_INT, .as.integer = i};
     return true;
 }
 static bool floating(Number *out, double f) {
-    *out = (Number){.kind = CETTA_PLAIN_SCALAR_FLOAT, .as.floating = f};
+    *out = (Number){.kind = GV_FLOAT, .as.floating = f};
     return true;
 }
 static bool integral(Number x) {
-    return x.kind == CETTA_PLAIN_SCALAR_INT;
+    return x.kind == GV_INT;
+}
+static bool number_atom(Atom *a, Number *out) {
+    if (!a || a->kind != ATOM_GROUNDED)
+        return false;
+    switch (a->ground.gkind) {
+    case GV_INT: return whole(out, a->ground.ival);
+    case GV_FLOAT: return floating(out, a->ground.fval);
+    case GV_BIGINT: *out = (Number){.kind = GV_BIGINT, .as.big = a}; return true;
+    default: return false;
+    }
+}
+static Name digits(Number x) {
+    Name text = atom_bigint_cstr(x.as.big);
+    if (!text)
+        pl_exhausted();
+    return text;
 }
 static double numeric(Number x) {
+    if (x.kind == GV_BIGINT)
+        return strtod(digits(x), NULL);
     return integral(x) ? (double)x.as.integer : x.as.floating;
 }
 static Term *as_cell(Pl *p, Number x) {
+    if (x.kind == GV_BIGINT)
+        return pl_owned_leaf(p, atom_bigint_copy(p->heap, x.as.big));
     return integral(x) ? integer(p, x.as.integer) : real(p, x.as.floating);
 }
 static bool eval_error(Pl *p, Name reason) {
@@ -42,7 +69,29 @@ static bool checked_float(Pl *p, Number *out, double value) {
 
 /* Arithmetic comparisons and min/max compare values. Term order and
  * unification separately distinguish integers from floats. */
+static int compare_wide(Number big, Number other) {
+    Name a = digits(big);
+    if (other.kind == GV_BIGINT)
+        return cetta_bigint_compare_cstr(a, digits(other));
+    if (integral(other) || fabs(other.as.floating) < 0x1p63)
+        return *a == '-' ? -1 : 1;
+    /* Every finite double outside the small integer range is integral. */
+    char b[320];
+    snprintf(b, sizeof b, "%.0f", other.as.floating);
+    return cetta_bigint_compare_cstr(a, b);
+}
 static int numeric_order(Number x, Number y) {
+    if (x.kind == GV_FLOAT && !isfinite(x.as.floating)) {
+        if (y.kind == GV_FLOAT && !isfinite(y.as.floating))
+            return (x.as.floating > y.as.floating) - (x.as.floating < y.as.floating);
+        return x.as.floating > 0 ? 1 : -1;
+    }
+    if (y.kind == GV_FLOAT && !isfinite(y.as.floating))
+        return y.as.floating > 0 ? -1 : 1;
+    if (x.kind == GV_BIGINT)
+        return compare_wide(x, y);
+    if (y.kind == GV_BIGINT)
+        return -compare_wide(y, x);
     if (integral(x)) {
         if (integral(y))
             return (x.as.integer > y.as.integer) - (x.as.integer < y.as.integer);
@@ -53,13 +102,77 @@ static int numeric_order(Number x, Number y) {
     return (x.as.floating > y.as.floating) - (x.as.floating < y.as.floating);
 }
 
+/* Promotion is a property of the numeric profile. The exact operations
+ * and the canonical return to a machine integer belong to CeTTa. */
+static bool load_wide(CettaBigInteger *dest, Number x) {
+    return integral(x) ? cetta_big_set_i64(dest, x.as.integer) : cetta_big_set_atom(dest, x.as.big);
+}
+static bool wide(Pl *p, Number *out, Name op, Number x, Number y) {
+    if (x.kind == GV_FLOAT || y.kind == GV_FLOAT)
+        return pl_type(p, "integer", as_cell(p, x.kind == GV_FLOAT ? x : y));
+    bool power = *op == '^' || !strcmp(op, "**");
+    bool shift = *op == '<' || *op == '>';
+    if ((power || shift) && !integral(y))
+        return pl_error(p, "resource_error", "integer", NULL);
+    CettaBigInteger a, b, z;
+    cetta_big_init(&a);
+    cetta_big_init(&b);
+    cetta_big_init(&z);
+    bool ok = load_wide(&a, x) && load_wide(&b, y);
+    bool zero = false, large = false;
+    if (ok && (power || shift)) {
+        int64_t n = y.as.integer;
+        uint64_t count = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
+        uint64_t bits = cetta_big_bit_length(&a);
+        bool right = shift && ((*op == '>') != (n < 0));
+        /* Do not pass an unrepresentable result size to an allocator. */
+        large = power ? (bits > 1 && count > CETTA_STRING_BYTES_MAX / bits)
+                      : !right && bits && count > CETTA_STRING_BYTES_MAX;
+        if (!large)
+            ok = power   ? cetta_big_pow(&z, &a, count)
+                 : right ? cetta_big_fdiv_2exp(&z, &a, count)
+                         : cetta_big_mul_2exp(&z, &a, count);
+    } else if (ok && (!strcmp(op, "/\\") || !strcmp(op, "\\/") || !strcmp(op, "xor"))) {
+        CettaDecIntBitOp bit = *op == '/'    ? CETTA_DECINT_AND
+                               : *op == '\\' ? CETTA_DECINT_OR
+                                             : CETTA_DECINT_XOR;
+        ok = cetta_big_bitwise(&z, bit, &a, &b);
+    } else if (ok) {
+        CettaExactIntegerV1Operation code = *op == '+'   ? CETTA_EXACT_INTEGER_V1_ADD
+                                            : *op == '-' ? CETTA_EXACT_INTEGER_V1_SUB
+                                            : *op == '*' ? CETTA_EXACT_INTEGER_V1_MUL
+                                            : *op == '/' ? CETTA_EXACT_INTEGER_V1_TQUOT
+                                            : *op == 'd' ? CETTA_EXACT_INTEGER_V1_FQUOT
+                                            : *op == 'r' ? CETTA_EXACT_INTEGER_V1_TREM
+                                                         : CETTA_EXACT_INTEGER_V1_FREM;
+        zero = code >= CETTA_EXACT_INTEGER_V1_TQUOT && !cetta_big_sign(&b);
+        ok = !zero && cetta_big_operation(code, &z, &a, &b);
+    }
+    Atom *value = ok && !large ? cetta_big_atom(p->heap, &z) : NULL;
+    cetta_big_free(&a);
+    cetta_big_free(&b);
+    cetta_big_free(&z);
+    if (zero)
+        return eval_error(p, "zero_divisor");
+    if (large)
+        return pl_error(p, "resource_error", "integer", NULL);
+    if (!number_atom(value, out))
+        pl_exhausted();
+    return true;
+}
+static Number small(int64_t n) {
+    return (Number){.kind = GV_INT, .as.integer = n};
+}
 /* The ISO bounded profile observes promotion as an evaluation error. */
 static bool exact(Pl *p, Number *out, CettaExactIntegerV1Operation op, int64_t a, int64_t b) {
     int64_t result;
     switch (cetta_exact_integer_small(op, a, b, &result)) {
     case CETTA_EXACT_INTEGER_VALUE: return whole(out, result);
     case CETTA_EXACT_INTEGER_UNDEFINED: return eval_error(p, "zero_divisor");
-    case CETTA_EXACT_INTEGER_PROMOTE: return overflow(p);
+    case CETTA_EXACT_INTEGER_PROMOTE: {
+        static const Name operators[] = {"+", "-", "*", "//", "div", "rem", "mod"};
+        return pl_swi(p) ? wide(p, out, operators[op], small(a), small(b)) : overflow(p);
+    }
     }
     abort();
 }
@@ -84,6 +197,8 @@ static bool int_power(Pl *p, Number *out, int64_t base, int64_t n) {
     return whole(out, result);
 }
 static bool int_op(Pl *p, Name op, Number x, Number y, Number *out) {
+    if (x.kind == GV_BIGINT || y.kind == GV_BIGINT || (pl_swi(p) && (*op == '<' || *op == '>')))
+        return wide(p, out, op, x, y);
     if (!integral(x) || !integral(y))
         return pl_type(p, "integer", as_cell(p, integral(x) ? y : x));
     int64_t a = x.as.integer, b = y.as.integer;
@@ -127,11 +242,24 @@ static bool unary_value(Pl *p, Name op, Number x, Number *out) {
         *out = x;
         return true;
     }
+    if (x.kind == GV_BIGINT) {
+        if (!strcmp(op, "sign"))
+            return whole(out, *digits(x) == '-' ? -1 : 1);
+        if (!strcmp(op, "\\"))
+            return wide(p, out, "xor", x, small(-1));
+        if (!strcmp(op, "-") || !strcmp(op, "abs")) {
+            if (*op == 'a' && *digits(x) != '-') {
+                *out = x;
+                return true;
+            }
+            return wide(p, out, "-", small(0), x);
+        }
+    }
     if (!strcmp(op, "-") || !strcmp(op, "abs")) {
         if (!integral(x))
             return floating(out, op[0] == '-' ? -a : fabs(a));
         if (x.as.integer == INT64_MIN)
-            return overflow(p);
+            return pl_swi(p) ? wide(p, out, "-", small(0), x) : overflow(p);
         return whole(out, op[0] == '-' ? -x.as.integer : llabs(x.as.integer));
     }
     if (!strcmp(op, "sign"))
@@ -142,7 +270,7 @@ static bool unary_value(Pl *p, Name op, Number x, Number *out) {
         return whole(out, ~x.as.integer);
     }
     if (!strcmp(op, "float"))
-        return floating(out, a);
+        return checked_float(p, out, a);
     if (!strcmp(op, "sin"))
         return checked_float(p, out, sin(a));
     if (!strcmp(op, "cos"))
@@ -161,15 +289,23 @@ static bool unary_value(Pl *p, Name op, Number x, Number *out) {
         return a <= 0 ? eval_error(p, "undefined") : checked_float(p, out, log(a));
     if (!strcmp(op, "sqrt"))
         return a < 0 ? eval_error(p, "undefined") : checked_float(p, out, sqrt(a));
+    if (integral(x) && pl_swi(p) &&
+        (!strcmp(op, "floor") || !strcmp(op, "ceiling") || !strcmp(op, "round") ||
+         !strcmp(op, "truncate"))) {
+        *out = x;
+        return true;
+    }
     if (integral(x))
         return pl_type(p, "float", as_cell(p, x));
     if (!strcmp(op, "float_integer_part"))
         return floating(out, trunc(a));
     if (!strcmp(op, "float_fractional_part"))
         return floating(out, a - trunc(a));
+    if (!isfinite(a))
+        return eval_error(p, isnan(a) ? "undefined" : "float_overflow");
     double r = !strcmp(op, "ceiling") ? ceil(a)
                : !strcmp(op, "floor") ? floor(a)
-               : !strcmp(op, "round") ? round_integer(a)
+               : !strcmp(op, "round") ? (pl_swi(p) ? round(a) : round_integer(a))
                                       : trunc(a);
     if (r >= 0x1p63 || r < -0x1p63)
         return overflow(p);
@@ -182,6 +318,8 @@ static bool sum_product(Pl *p, char op, Number x, Number y, Number *out) {
                                                         : CETTA_EXACT_INTEGER_V1_MUL;
         return exact(p, out, code, x.as.integer, y.as.integer);
     }
+    if (x.kind != GV_FLOAT && y.kind != GV_FLOAT)
+        return wide(p, out, (char[]){op, 0}, x, y);
     double a = numeric(x), b = numeric(y);
     errno = 0;
     return checked_float(p, out, op == '+' ? a + b : op == '-' ? a - b : a * b);
@@ -189,9 +327,22 @@ static bool sum_product(Pl *p, char op, Number x, Number y, Number *out) {
 static bool binary_value(Pl *p, Name op, Number x, Number y, Number *out) {
     double a = numeric(x), b = numeric(y);
     errno = 0;
-    if (!strcmp(op, "/"))
-        return b == 0 ? eval_error(p, "zero_divisor") : checked_float(p, out, a / b);
-    if (!strcmp(op, "^") && integral(x) && integral(y))
+    if (!strcmp(op, "/")) {
+        if (!b)
+            return eval_error(p, "zero_divisor");
+        if (pl_swi(p) && x.kind != GV_FLOAT && y.kind != GV_FLOAT) {
+            Number rem;
+            if (!binary_value(p, "rem", x, y, &rem))
+                return false;
+            if (integral(rem) && !rem.as.integer)
+                return binary_value(p, "//", x, y, out);
+        }
+        return checked_float(p, out, a / b);
+    }
+    if (pl_swi(p) && (!strcmp(op, "^") || !strcmp(op, "**")) && x.kind != GV_FLOAT && integral(y) &&
+        y.as.integer >= 0)
+        return wide(p, out, op, x, y);
+    if (!pl_swi(p) && !strcmp(op, "^") && integral(x) && integral(y))
         return int_power(p, out, x.as.integer, y.as.integer);
     if (!strcmp(op, "**") || !strcmp(op, "^")) {
         if (a == 0 && b < 0)
@@ -258,6 +409,16 @@ static bool eval(Evaluation *, Expression, unsigned, Number *);
 static bool compute(Evaluation *state, Expression t, Name op, unsigned arity, unsigned depth,
                     Number *out) {
     Pl *p = state->p;
+    if (pl_swi(p)) {
+        if (!arity && !strcmp(op, "inf"))
+            return floating(out, INFINITY);
+        if (!arity && !strcmp(op, "nan"))
+            return floating(out, NAN);
+        if (!arity && !strcmp(op, "e"))
+            return floating(out, exp(1.0));
+        if (arity == 1 && !strcmp(op, "ceil"))
+            op = "ceiling";
+    }
     if (!arity && !strcmp(op, "pi"))
         return floating(out, acos(-1.0));
     bool simple = arity == 2 && (*op == '+' || *op == '-' || *op == '*') && !op[1];
@@ -344,7 +505,7 @@ static bool eval(Evaluation *state, Expression t, unsigned depth, Number *out) {
         if (a->kind == ATOM_VAR)
             return pl_instantiation(p);
         if (a->kind == ATOM_GROUNDED) {
-            if (grounded_plain_scalar_from_atom(a, out) && out->kind != CETTA_PLAIN_SCALAR_BOOL)
+            if (number_atom(a, out))
                 return true;
             return pl_type(p, "evaluable", pl_observe_term(p, p->run.scan->projection, a));
         }
@@ -359,6 +520,9 @@ static bool eval(Evaluation *state, Expression t, unsigned depth, Number *out) {
         case VARIABLE: return pl_instantiation(p);
         case INTEGER: return whole(out, pl_i64(a));
         case REAL: return floating(out, pl_f64(a));
+        case PL_BIGINT: return number_atom(pl_leaf_atom(a), out);
+        case PL_NIL:
+        case PL_OPAQUE:
         case PL_TEXT_STRING: return pl_type(p, "evaluable", a);
         case FUNCTOR: break;
         case FORWARDED: abort();
@@ -394,7 +558,10 @@ static bool result(Pl *p, Term **slots, PlFrame *frame, Expression lhs, Number v
         if (pl_tag(t) != VARIABLE) {
             if (pl_tag(t) == INTEGER)
                 return integral(value) && value.as.integer == pl_i64(t);
-            return pl_tag(t) == REAL && !integral(value) && value.as.floating == pl_f64(t);
+            if (pl_tag(t) == PL_BIGINT)
+                return value.kind == GV_BIGINT && atom_eq(pl_leaf_atom(t), value.as.big);
+            return pl_tag(t) == REAL && value.kind == GV_FLOAT &&
+                   pl_real_order(p, value.as.floating, pl_f64(t)) == 0;
         }
         uint64_t slot = pl_variable_id(t);
         if (!frame)
@@ -402,17 +569,23 @@ static bool result(Pl *p, Term **slots, PlFrame *frame, Expression lhs, Number v
         dest = &frame->slots[slot];
     } else if (lhs.kind == LIVE)
         return unify(p, lhs.cell, as_cell(p, value));
-    Atom *a = grounded_plain_scalar_materialize(&p->run.scan->terms, &value);
+    Arena *pool = &p->run.scan->terms;
+    Atom *a = integral(value)           ? atom_int(pool, value.as.integer)
+              : value.kind == GV_BIGINT ? atom_bigint_copy(pool, value.as.big)
+                                        : atom_float(pool, value.as.floating);
     if (!a)
         pl_exhausted();
     if (dest && !*dest) {
         *dest = a;
         return true;
     }
-    return meet(p->run.scan, dest ? *dest : lhs.atom, a, CETTA_CYCLE_CLOSE);
+    return supply(p, dest ? *dest : lhs.atom, a, CETTA_CYCLE_CLOSE);
 }
 
 static bool relation(Name name, Number x, Number y) {
+    if ((x.kind == GV_FLOAT && isnan(x.as.floating)) ||
+        (y.kind == GV_FLOAT && isnan(y.as.floating)))
+        return !strcmp(name, "=\\=");
     int order = numeric_order(x, y);
     switch (*name) {
     case '<': return order < 0;
@@ -427,8 +600,7 @@ static bool number_operand(Term *t, Term **slots, PlFrame *frame, Number *out) {
     if (pl_tag(t) == VARIABLE) {
         if (frame) {
             Atom *value = frame->slots[pl_variable_id(t)];
-            return grounded_plain_scalar_from_atom(value, out) &&
-                   out->kind != CETTA_PLAIN_SCALAR_BOOL;
+            return number_atom(value, out);
         }
         t = deref(slots ? slots[pl_variable_id(t)] : t);
     }
@@ -436,6 +608,8 @@ static bool number_operand(Term *t, Term **slots, PlFrame *frame, Number *out) {
         return whole(out, pl_i64(t));
     if (pl_tag(t) == REAL)
         return floating(out, pl_f64(t));
+    if (pl_tag(t) == PL_BIGINT)
+        return number_atom(pl_leaf_atom(t), out);
     return false;
 }
 static bool calculate(Evaluation *state, Name name, Expression left, Expression right) {

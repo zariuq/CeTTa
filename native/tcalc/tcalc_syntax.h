@@ -83,8 +83,10 @@ typedef struct {
     TcTerm proof_claim;
     TcTerm proof_assumptions;
     TcTerm proof_suggestions;
+    size_t proof_rank;   /* a finite observation of the proof family */
     TcTerm presentations;
-    bool check_proof, shared_proof_reading, proof_occurrences;
+    bool check_proof, shared_proof_reading, proof_occurrences, proof_selections;
+    TcTerm proof_constructors;
 } TcDeclarations;
 
 typedef struct {

@@ -457,6 +457,7 @@ uint32_t cetta_profile_mask(const CettaProfile *profile) {
     case CETTA_PROFILE_HOL_SEALED:
     case CETTA_PROFILE_PROLOG_ISO:
     case CETTA_PROFILE_PROLOG_ISO_STRICT:
+    case CETTA_PROFILE_PROLOG_SWI:
     case CETTA_PROFILE_LEAN_STANDARD:
     case CETTA_PROFILE_LEAN_OPEN:
     case CETTA_PROFILE_LEAN_SEALED:

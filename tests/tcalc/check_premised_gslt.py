@@ -524,6 +524,15 @@ def check_input_choices(binary, work):
 
 def check_reply_choices(binary, work):
     """Distinguish the proof being cited from the caller's use of its result."""
+    from guest_derivations import display, execute, forms
+
+    def implicit(term):
+        if isinstance(term, str):
+            return term
+        if term and term[0] == "matched":
+            return implicit(term[2])
+        return tuple(implicit(x) for x in term if not (isinstance(x, tuple) and x and x[0] == "choose"))
+
     rules = """(step one)
 (native-binder lam)
 (result-sort A T)
@@ -572,9 +581,32 @@ def check_reply_choices(binary, work):
         assert paths == set(product("01", repeat=arity)) and len(proofs) == len(paths), proofs
         seen[name] = proofs[0]
         check(f"{name}-read", proofs[0], "(matched (choose 0)", "read-proof")
+        # A compact proof leaves the selection to the checker. Reading
+        # occurrences recovers the choices at the individual uses.
+        [claim] = forms(proofs[0])
+        compact = display(implicit(claim))
+        assert "(choose " not in compact
+        read = f"(read-proof {compact} (citations occurrences))"
+        graph, verdict = execute(binary, rules, read, 50000)
+        assert verdict.startswith("(proof checked ") and graph.count("(choose ") == arity, graph
+        assert graph.count("(matched ") == arity - int(name == "combined"), graph
+        if name == "each":
+            assert graph.count("(proof-ref 0)") == 2, graph
         wrong = proofs[0].replace("(matched (choose 0)", "(matched (choose 2)", 1)
         check(f"{name}-invalid", wrong, "(proof invalid-witness ")
-    check("different", seen["show"].replace("(choose 0)", "(choose 1)"), "(proof invalid-witness ")
+    # The child's written target can present exactly the same checked
+    # bag in either order. The caller addresses its canonical result.
+    before = "((HashBag T) (A) (B))"
+    for written in (before, "((HashBag T) (B) (A))"):
+        claim = seen["show"].replace(before, written, 1)
+        for select in (0, 1):
+            attempt = claim.replace("(choose 0)", f"(choose {select})")
+            expected = "checked" if select == 0 else "invalid-witness"
+            for request in (f"(check-proof {attempt})", f"(read-proof {attempt})",
+                            f"(read-proof {attempt} (citations))", f"(read-proof {attempt} (citations selections))"):
+                reply = execute(binary, rules, request, 50000)
+                assert reply[-1].startswith(f"(proof {expected} "), (request, reply)
+
     check("more", seen["step"].replace("(choose 0)", "(choose 0 0)"), "(proof invalid-witness ")
 
     # Here only the second side of the equation supplies $y. The source

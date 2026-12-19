@@ -234,16 +234,8 @@
        (gslt:equation-quantified-clauses $lang $es))))
 
 ; ---- the clauses of a language ----
-(= (gslt:type-mentions $kind $t)
-   (case $t
-     (((tbase $n) False)
-      ((tarrow $d $c) (or (gslt:type-mentions $kind $d) (gslt:type-mentions $kind $c)))
-      ((tmulti $b) (gslt:type-mentions $kind $b))
-      ((tcoll $k $e) (or (== $k $kind) (gslt:type-mentions $kind $e))))))
-(= (gslt:params-mention $kind LNil) False)
-(= (gslt:params-mention $kind (LCons $p $ps)) (or (gslt:type-mentions $kind (gslt:param-type $p)) (gslt:params-mention $kind $ps)))
 (= (gslt:uses-collection LNil $kind) False)
-(= (gslt:uses-collection (LCons (grule $l $c $p $a $r) $rs) $kind) (or (gslt:params-mention $kind $p) (gslt:uses-collection $rs $kind)))
+(= (gslt:uses-collection (LCons (grule $l $c $p $a $r) $rs) $kind) (or (gslt:params-mention-kind $kind $p) (gslt:uses-collection $rs $kind)))
 (= (gslt:has-algebras LNil) False)
 (= (gslt:has-algebras (LCons (grule $l $c $p none $r) $rs)) (gslt:has-algebras $rs))
 (= (gslt:has-algebras (LCons (grule $l $c $p (algebra $f $u) $r) $rs)) True)

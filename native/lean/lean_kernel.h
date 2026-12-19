@@ -32,12 +32,20 @@ typedef struct {
     LeanTerm lhs, type;
 } LeanEquation;
 
+/* The height of a definition suggests which side of a comparison to
+ * unfold first. An abbreviation precedes every other definition. */
+#define LEAN_ABBREVIATION UINT32_MAX
+
 typedef struct {
     LeanDeclKind kind;
     LeanTerm name, params, type, value;
     LeanTerm family, members, ctors, field_levels;
+    /* The level of the sort a family lives in, which the type need not show. */
+    LeanTerm level;
+    /* For each field of a constructor, zero if nothing after it mentions it. */
+    LeanTerm field_uses;
     uint32_t num_params, indices, fields, ordinal, nested, motives, minors, height;
-    bool recursive, reflexive, singleton;
+    bool recursive, reflexive, singleton, hidden;
     unsigned arithmetic;
     LeanTerm radix;
     struct { LeanTerm constructor; uint32_t arity; } lookup;
@@ -106,8 +114,19 @@ typedef struct {
     /* A failed comparison remembers its residual pair, never a proof.
      * Only the admission boundary can decide if this pair mattered. */
     TcTermMemo blocked;
+    /* The work spent on a comparison that ran out of its allowance. */
+    TcTermMemo unfinished;
+    /* Proofs that recursion has unfolded, each with the theorem behind it. */
+    TcTermMemo origin;
+    /* Which constants of interest occur in a term. */
+    TcTermMemo constants;
     LeanReads reads;
 } LeanGraph;
+
+typedef enum { LEAN_NO_LIMIT, LEAN_SPENT, LEAN_TOO_LARGE } LeanLimit;
+/* Which proofs that a theorem hides take the constructor form of their
+ * proposition: none, those that are known to evaluate to it, or all. */
+typedef enum { LEAN_NO_FORM, LEAN_DETERMINED_FORM, LEAN_EVERY_FORM } LeanProofForms;
 
 typedef struct {
     TcTerms *terms;
@@ -133,6 +152,26 @@ typedef struct {
     const char *reason;
     LeanTerm conflict;
     uint64_t remaining, work, proofs;
+    /* The allowance of a search that may be given up, and how many of
+     * them are under way. */
+    uint64_t attempt;
+    uint32_t attempts;
+    LeanLimit limit;
+    /* Was a recursion left alone because a theorem hides its proof? Then
+     * a failure is no refutation. The declaration is checked again, now
+     * with the constructor forms of some such proofs or of all. */
+    bool held_by_proof;
+    LeanProofForms proof_forms;
+    /* The numeral or truth value that the last observation ended with. */
+    LeanTerm observed;
+    /* Why nothing is known about a declaration, the first such one in
+     * a document. The document goes on without it being settled, because
+     * a later declaration can still be wrong. */
+    bool document;
+    const char *doubt;
+    /* Does the declaration refer to a constant that is hidden, that is,
+     * one that is opaque or an axiom or itself refers to such a one? */
+    bool hidden;
     size_t line, checked;
     uintptr_t stack_anchor;
     size_t stack_budget;
@@ -156,6 +195,9 @@ struct LeanHistory {
     size_t pinned, collect_at;
     LeanTerm attempted;
     uint64_t budget, total_work;
+    /* Only a verdict is wanted, on a stack of this many bytes. */
+    bool checking;
+    size_t stack;
     bool per_declaration;
     char digest[65];
     double elapsed_ms;
@@ -177,6 +219,10 @@ void lean_references_free(LeanReferences *);
 
 bool lean_fail(LeanKernel *, LeanVerdict, const char *);
 bool lean_tick(LeanKernel *);
+/* A search can end without an answer because its allowance is spent, or
+ * at another limit, such as the size of a numeral. */
+bool lean_give_up(LeanKernel *, LeanLimit, const char *);
+enum { LEAN_ATTEMPT = 4096 };
 bool lean_reserve(LeanKernel *, void **, size_t *capacity, size_t need, size_t width);
 bool lean_init(LeanKernel *, const CettaLeanCliOpts *, CettaProofEngine);
 bool lean_init_shared(LeanKernel *, const CettaLeanCliOpts *, CettaProofEngine, TcTerms *);
@@ -324,6 +370,7 @@ bool lean_propose_le(LeanKernel *, LeanTerm, LeanTerm);
 bool lean_level_eq(LeanKernel *, LeanTerm, LeanTerm);
 bool lean_levels_eq(LeanKernel *, LeanTerm, LeanTerm);
 bool lean_level_positive(LeanKernel *, LeanTerm);
+bool lean_level_nonzero(LeanKernel *, LeanTerm);
 LeanTerm lean_product_level(LeanKernel *, LeanTerm, LeanTerm);
 bool lean_install(LeanKernel *, const LeanDecl *);
 void lean_restore(LeanKernel *, size_t count, uint8_t quot_seen);
@@ -331,6 +378,7 @@ void lean_begin(LeanKernel *, LeanTerm parameters);
 bool lean_admit(LeanKernel *, LeanBlock *);
 bool lean_inductive(LeanKernel *, LeanBlock *);
 bool lean_quotient_record(LeanKernel *, const LeanDecl *);
+bool lean_quotient_name(const LeanKernel *, LeanTerm name);
 
 LeanProof lean_infer(LeanKernel *, LeanTerm ctx, LeanTerm term);
 LeanProof lean_check(LeanKernel *, LeanTerm ctx, LeanTerm term, LeanTerm type);
@@ -368,14 +416,16 @@ LeanTerm lean_observed_number(LeanKernel *, LeanTerm ctx, LeanTerm expr);
 bool lean_decides_bool(LeanKernel *, LeanTerm ctx, LeanTerm expr);
 const LeanDecl *lean_root_decl(LeanKernel *, LeanTerm);
 bool lean_data_family(LeanKernel *, const LeanDecl *);
-LeanTerm lean_separate(LeanKernel *, const LeanDecl *, const LeanDecl *);
 bool lean_validate(LeanKernel *, const LeanStep *);
 bool lean_justify(LeanKernel *, LeanProof, LeanTerm ctx, LeanTerm source, LeanTerm type);
 LeanEvidence lean_evidence(const LeanKernel *, LeanProof);
 bool lean_replay(LeanKernel *, const LeanEvidence *, LeanTerm ctx, LeanTerm source, LeanTerm type);
 
+bool lean_projectable(LeanKernel *, const LeanDecl *family, const LeanDecl *ctor, LeanTerm levels);
 LeanTerm lean_constructor_type(LeanKernel *, LeanTerm type, LeanTerm name, uint32_t index);
 LeanTerm lean_specialize(LeanKernel *, LeanTerm product, LeanTerm value, bool *dependent);
+LeanTerm lean_domain_after(LeanKernel *, LeanTerm product, const LeanTerm *values, uint32_t count);
+uint32_t lean_last_mentioned(LeanKernel *, const LeanDecl *ctor, uint32_t field);
 LeanTerm lean_field_type(LeanKernel *, LeanTerm object, LeanTerm type, LeanTerm name, uint32_t index,
                          uint32_t *dependency);
 LeanTerm lean_unfold(LeanKernel *, LeanTerm);
@@ -391,6 +441,11 @@ LeanTerm lean_natural_reduce(LeanKernel *, LeanTerm source, bool expand);
 bool lean_closed(LeanKernel *, LeanTerm);
 bool lean_diagnose(LeanKernel *, LeanTerm term, LeanTerm expected);
 bool lean_formation(LeanKernel *, LeanTerm, LeanTerm *, LeanProof *);
+LeanTerm lean_converted(const LeanKernel *, LeanProof, LeanTerm ctx, LeanTerm a);
+LeanTerm lean_level_of(LeanKernel *, LeanTerm ctx, LeanTerm type, LeanProof *);
+bool lean_has_type(LeanKernel *, LeanTerm ctx, LeanTerm term, LeanTerm type);
+bool lean_agree(LeanKernel *, LeanTerm ctx, LeanTerm a, LeanTerm b);
+LeanTerm lean_value(LeanKernel *, LeanTerm ctx, LeanTerm a);
 void lean_recognize_arithmetic(LeanKernel *, LeanDecl *);
 void lean_recognize_lookup(LeanKernel *, LeanDecl *);
 int cetta_lean_check_export(const char *, const CettaLeanCliOpts *, CettaProofEngines);

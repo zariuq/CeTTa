@@ -1,3 +1,4 @@
+#define _XOPEN_SOURCE 700
 /* compiled_pipeline.c - A language's pipeline of stages run with its programs compiled.
  *
  * The manifest (gslt-language-pipeline-v1 (name NAME) (presentation P) [(refuse ENTRY)]

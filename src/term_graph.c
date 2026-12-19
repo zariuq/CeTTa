@@ -850,6 +850,8 @@ static inline TermView term_shape_child(const TermShape *shape, uint32_t index) 
 
 /* ── Hash ───────────────────────────────────────────────────────────────── */
 
+static inline TermShape term_match_shape(TermView, const CettaTermConstructors *);
+
 static uint32_t term_graph_hash_mix(uint32_t h, uint32_t v) {
     h ^= v + 0x9E3779B9u + (h << 6) + (h >> 2);
     return h;
@@ -861,9 +863,12 @@ static uint32_t term_graph_hash_mix(uint32_t h, uint32_t v) {
  * whatever part of either is open, so the hash agrees with every equality
  * that compares unfoldings (RationalTermGraph.observe_hash_compatible).
  */
-uint32_t term_graph_view_hash(Atom *atom, uint32_t (*leaf_hash)(Atom *)) {
+static inline uint32_t unfolding_hash(Atom *atom, uint32_t (*leaf_hash)(Atom *),
+                                      const CettaTermConstructors *syntax) {
     enum { TERM_GRAPH_HASH_NODES = 64u };
     TermView queue[TERM_GRAPH_HASH_NODES];
+    VarId variables[TERM_GRAPH_HASH_NODES];
+    uint32_t count = 0u;
     uint32_t head = 0u;
     uint32_t tail = 0u;
     uint32_t h = 0x5bd1e995u;
@@ -871,11 +876,25 @@ uint32_t term_graph_view_hash(Atom *atom, uint32_t (*leaf_hash)(Atom *)) {
         return 0u;
     queue[tail++] = term_view_atom(atom);
     while (head < tail) {
-        TermShape shape = term_view_shape(queue[head++]);
+        TermView view = queue[head++];
+        TermShape shape = syntax ? term_match_shape(term_view_resolve(view), syntax)
+                                 : term_view_shape(view);
         h = term_graph_hash_mix(h, (uint32_t)shape.kind);
         switch (shape.kind) {
         case SHAPE_LEAF:
-            h = term_graph_hash_mix(h, shape.leaf ? leaf_hash(shape.leaf) : 0u);
+            if (syntax && shape.leaf && shape.leaf->kind == ATOM_VAR) {
+                /* Number first occurrences in the unfolding. Physical
+                 * sharing and the number of turns in a cycle can differ. */
+                VarId id = shape.leaf->var_id;
+                uint32_t i = 0u;
+                while (i < count && !var_id_eq(variables[i], id))
+                    ++i;
+                if (i == count)
+                    variables[count++] = id;
+                h = term_graph_hash_mix(h, i);
+            } else {
+                h = term_graph_hash_mix(h, shape.leaf ? leaf_hash(shape.leaf) : 0u);
+            }
             continue;
         case SHAPE_NIL:
             continue;
@@ -894,6 +913,15 @@ uint32_t term_graph_view_hash(Atom *atom, uint32_t (*leaf_hash)(Atom *)) {
             queue[tail++] = term_shape_child(&shape, index);
     }
     return h;
+}
+
+uint32_t term_graph_view_hash(Atom *atom, uint32_t (*leaf_hash)(Atom *)) {
+    return unfolding_hash(atom, leaf_hash, NULL);
+}
+
+uint32_t term_graph_variant_hash(Atom *atom, CettaTermConstructors syntax,
+                                 uint32_t (*leaf_hash)(Atom *)) {
+    return unfolding_hash(atom, leaf_hash, &syntax);
 }
 
 typedef struct {
@@ -967,106 +995,170 @@ static bool term_pair_set_grow(TermPairSet *set) {
     return !failed;
 }
 
-static inline TermShape term_match_shape(TermView, const CettaTermConstructors *);
+static bool term_graph_work_reserve(void **storage, size_t *capacity,
+                                size_t count, size_t element_size) {
+    if (count <= *capacity)
+        return true;
+    size_t next = *capacity ? *capacity : 64u;
+    if (count > SIZE_MAX / element_size)
+        return false;
+    while (next < count) {
+        if (next > SIZE_MAX / 2u)
+            return false;
+        next *= 2u;
+    }
+    if (next > SIZE_MAX / element_size)
+        return false;
+    void *grown = cetta_realloc(*storage, next * element_size);
+    if (!grown)
+        return false;
+    *storage = grown;
+    *capacity = next;
+    return true;
+}
 
-/*
- * Build a bisimulation from the root pair: each pair met is recorded once,
- * its shapes compared, and its children's pairs followed.  Reaching every
- * pair without a mismatch, the recorded pairs are a bisimulation that holds
- * the roots (RationalTermGraph.checkCertificate_sound); a mismatch reachable
- * from the roots refutes them.  The pairs are finite: a finite atom has
- * finitely many views and a graph finitely many nodes.
- */
-static CettaTermMatchStatus equal_values(
+static inline bool term_match_reserve(void **items, size_t *capacity,
+        size_t needed, size_t width, void *local, size_t count) {
+    if (needed <= *capacity)
+        return true;
+    if (*items != local)
+        return term_graph_work_reserve(items, capacity, needed, width);
+    void *next = NULL;
+    if (!term_graph_work_reserve(&next, capacity, needed, width))
+        return false;
+    memcpy(next, local, count * width);
+    *items = next;
+    return true;
+}
+
+/* Short matches use the same search order and cycle keys as large
+ * matches. Start with a handful of pairs, then index those same pairs
+ * before continuing. A repeated pair never triggers a second visit. */
+enum { TERM_MATCH_LOCAL_PAIRS = 6 };
+static bool term_match_visit(TermPairSet *seen, TermViewPair *local,
+                             TermViewPair pair, bool *failed) {
+    if (!seen->cap) {
+        for (size_t i = 0u; i < seen->len; ++i)
+            if (term_view_same(local[i].left, pair.left) &&
+                term_view_same(local[i].right, pair.right))
+                return false;
+        if (seen->len < TERM_MATCH_LOCAL_PAIRS) {
+            local[seen->len++] = pair;
+            return true;
+        }
+        seen->len = 0u;
+        for (size_t i = 0u; i < TERM_MATCH_LOCAL_PAIRS; ++i)
+            if (!term_pair_set_add(seen, local[i], failed))
+                return false;
+    }
+    return term_pair_set_add(seen, pair, failed);
+}
+
+static CettaTermLabel term_label(TermShape shape, const CettaTermConstructors *symbols) {
+    SymbolId name = shape.kind == SHAPE_NIL ? symbols->nil :
+                    shape.kind == SHAPE_CELL ? symbols->cell : shape.name;
+    return (CettaTermLabel){name, shape.arity, shape.leaf};
+}
+
+/* Equal labels and a closed set of child pairs witness bisimulation
+ * (RationalTermGraph.checkCertificate_sound). An ordered traversal
+ * stops at the first differing label. Both traversals key a pair by
+ * its views, including the environments of parameterized graphs. */
+static CettaTermMatchStatus compare_views(
         Atom *left, Atom *right, const CettaTermConstructors *symbols,
-        bool (*leaf_eq)(Atom *, Atom *)) {
-    if (!left || !right || !leaf_eq)
+        bool (*leaf_eq)(Atom *, Atom *), CettaCompareLabels compare,
+        void *context, uint8_t prefix, int *order) {
+    if (!left || !right || (!leaf_eq && !compare))
         return CETTA_TERM_MATCH_INVALID;
     TermPairSet seen = {0};
-    size_t stack_len = 0u;
-    size_t stack_cap = 64u;
-    TermViewPair *stack = cetta_malloc(sizeof(*stack) * stack_cap);
-    if (!stack)
-        return CETTA_TERM_MATCH_NO_MEMORY;
-    stack[stack_len++] = (TermViewPair){term_view_atom(left),
-                                        term_view_atom(right)};
-    bool invalid = false;
-    bool equal = true;
-    bool failed = false;
-    while (equal && stack_len > 0u) {
-        TermViewPair pair = stack[--stack_len];
+    TermViewPair visited[TERM_MATCH_LOCAL_PAIRS], local[8], *stack = local;
+    size_t len = 0u, capacity = sizeof(local) / sizeof(*local);
+    stack[len++] = (TermViewPair){term_view_atom(left), term_view_atom(right)};
+    CettaTermMatchStatus status = CETTA_TERM_MATCH_OK;
+    while (len) {
+        TermViewPair pair = stack[--len];
         pair.left = term_view_resolve(pair.left);
         pair.right = term_view_resolve(pair.right);
-        /* A view is its own unfolding. */
         if (term_view_same(pair.left, pair.right))
             continue;
-        if (!term_pair_set_add(&seen, pair, &failed)) {
-            if (failed)
-                equal = false;
-            continue;
-        }
         TermShape a = term_match_shape(pair.left, symbols);
         TermShape b = term_match_shape(pair.right, symbols);
         if (symbols && ((a.kind == SHAPE_LEAF && !a.leaf) ||
                         (b.kind == SHAPE_LEAF && !b.leaf))) {
-            invalid = true;
+            status = CETTA_TERM_MATCH_INVALID;
             break;
         }
-        if (a.kind != b.kind) {
-            equal = false;
-            break;
-        }
-        switch (a.kind) {
-        case SHAPE_NIL:
-            continue;
-        case SHAPE_LEAF:
-            equal = a.leaf && b.leaf && leaf_eq(a.leaf, b.leaf);
-            continue;
-        case SHAPE_COMPOUND:
-            if (a.name != b.name || a.arity != b.arity) {
-                equal = false;
-                continue;
+        if (compare) {
+            *order = compare(term_label(a, symbols), term_label(b, symbols), context);
+            if (*order) {
+                status = CETTA_TERM_MATCH_MISMATCH;
+                break;
             }
+            if (a.arity != b.arity) {
+                status = CETTA_TERM_MATCH_INVALID;
+                break;
+            }
+        } else if (a.kind != b.kind ||
+                   (a.kind == SHAPE_LEAF && (!a.leaf || !b.leaf || !leaf_eq(a.leaf, b.leaf))) ||
+                   (a.kind == SHAPE_COMPOUND && (a.name != b.name || a.arity != b.arity))) {
+            status = CETTA_TERM_MATCH_MISMATCH;
             break;
-        case SHAPE_CELL:
+        }
+        if (!a.arity)
+            continue;
+        if (prefix) {
+            --prefix;
+        } else {
+            bool failed = false;
+            if (!term_match_visit(&seen, visited, pair, &failed)) {
+                if (!failed)
+                    continue;
+                status = CETTA_TERM_MATCH_NO_MEMORY;
+                break;
+            }
+        }
+        if (a.arity > SIZE_MAX - len ||
+            !term_match_reserve((void **)&stack, &capacity, len + a.arity,
+                                sizeof(*stack), local, len)) {
+            status = CETTA_TERM_MATCH_NO_MEMORY;
             break;
         }
         for (uint32_t index = 0u; index < a.arity; index++) {
-            if (stack_len == stack_cap) {
-                size_t next = stack_cap * 2u;
-                TermViewPair *grown = cetta_realloc(
-                    stack, sizeof(*stack) * next);
-                if (!grown) {
-                    failed = true;
-                    equal = false;
-                    break;
-                }
-                stack = grown;
-                stack_cap = next;
-            }
-            stack[stack_len++] = (TermViewPair){
-                term_shape_child(&a, index), term_shape_child(&b, index)};
+            uint32_t child = compare ? a.arity - 1u - index : index;
+            stack[len++] = (TermViewPair){
+                term_shape_child(&a, child), term_shape_child(&b, child)};
         }
     }
-    free(stack);
+    if (stack != local)
+        free(stack);
     free(seen.slots);
     free(seen.used);
-    if (failed)
-        return CETTA_TERM_MATCH_NO_MEMORY;
-    if (invalid)
-        return CETTA_TERM_MATCH_INVALID;
-    return equal ? CETTA_TERM_MATCH_OK : CETTA_TERM_MATCH_MISMATCH;
+    return status;
 }
 
 bool term_graph_value_eq(Atom *left, Atom *right,
                          bool (*leaf_eq)(Atom *, Atom *)) {
-    return equal_values(left, right, NULL, leaf_eq) == CETTA_TERM_MATCH_OK;
+    return compare_views(left, right, NULL, leaf_eq, NULL, NULL, 0, NULL) == CETTA_TERM_MATCH_OK;
 }
 
 CettaTermMatchStatus term_graph_equal_compounds(
         Atom *left, Atom *right, CettaTermConstructors constructors,
         bool (*leaf_eq)(Atom *, Atom *)) {
-    return equal_values(left, right, &constructors, leaf_eq);
+    return compare_views(left, right, &constructors, leaf_eq, NULL, NULL, 0, NULL);
+}
+
+CettaTermOrder term_graph_compare_compounds(
+        Atom *left, Atom *right, CettaTermConstructors constructors,
+        uint8_t prefix, CettaCompareLabels compare, void *context) {
+    int order = 0;
+    CettaTermMatchStatus status = compare_views(
+        left, right, &constructors, NULL, compare, context, prefix, &order);
+    if (status == CETTA_TERM_MATCH_NO_MEMORY)
+        return CETTA_TERM_ORDER_NO_MEMORY;
+    if (status == CETTA_TERM_MATCH_INVALID)
+        return CETTA_TERM_ORDER_INVALID;
+    return order < 0 ? CETTA_TERM_ORDER_LESS :
+           order > 0 ? CETTA_TERM_ORDER_GREATER : CETTA_TERM_ORDER_EQUAL;
 }
 
 /* Comparison uses the same resolved views as equality. A product node is a
@@ -1091,28 +1183,6 @@ typedef struct {
     size_t *edges;
     size_t edge_len, edge_cap;
 } TermOrderProduct;
-
-static bool term_graph_work_reserve(void **storage, size_t *capacity,
-                                size_t count, size_t element_size) {
-    if (count <= *capacity)
-        return true;
-    size_t next = *capacity ? *capacity : 64u;
-    if (count > SIZE_MAX / element_size)
-        return false;
-    while (next < count) {
-        if (next > SIZE_MAX / 2u)
-            return false;
-        next *= 2u;
-    }
-    if (next > SIZE_MAX / element_size)
-        return false;
-    void *grown = cetta_realloc(*storage, next * element_size);
-    if (!grown)
-        return false;
-    *storage = grown;
-    *capacity = next;
-    return true;
-}
 
 static size_t term_order_slot(const TermOrderProduct *product,
                               TermViewPair pair) {
@@ -1350,7 +1420,7 @@ Atom *term_graph_open_compound(Arena *arena, Atom *value, CettaTermConstructors 
     TermShape shape = term_view_shape(view);
     if (shape.kind == SHAPE_LEAF) return shape.leaf;
     if (shape.kind == SHAPE_NIL)
-        return syntax.nil ? atom_symbol_id(arena, syntax.nil) : NULL;
+        return cetta_term_nil(arena, syntax);
     SymbolId head = shape.kind == SHAPE_CELL ? syntax.cell : shape.name;
     if (!head || !cetta_expr_len_mul_fits_size((CettaExprLen)shape.arity + 1u,
                                                 sizeof(Atom *)))
@@ -1367,7 +1437,7 @@ Atom *term_graph_open_compound(Arena *arena, Atom *value, CettaTermConstructors 
             args[i + 1u] = term_graph_leaf(child.ptr, child.index);
         else if (child.kind == VIEW_NODE && syntax.nil &&
             term_graph_kind(child.ptr, child.index) == CETTA_TERM_GRAPH_NIL)
-            args[i + 1u] = atom_symbol_id(arena, syntax.nil);
+            args[i + 1u] = cetta_term_nil(arena, syntax);
         else
             args[i + 1u] = term_view_value(arena, child);
         if (!args[i + 1u]) return NULL;
@@ -1393,7 +1463,7 @@ static inline TermShape term_match_shape(TermView view, const CettaTermConstruct
     if (!symbols || view.kind != VIEW_ATOM)
         return term_view_shape(view);
     Atom *atom = (Atom *)view.ptr;
-    if (atom->kind == ATOM_SYMBOL && symbols->nil && atom->sym_id == symbols->nil)
+    if (cetta_term_is_nil(atom, *symbols))
         return (TermShape){.kind = SHAPE_NIL};
     if (atom->kind != ATOM_EXPR)
         return (TermShape){.kind = SHAPE_LEAF, .leaf = atom};
@@ -1431,43 +1501,6 @@ CettaTermMatchStatus term_graph_compound_list(Atom *list, CettaTermConstructors 
         if (term_view_same(tail, slow))
             return CETTA_TERM_MATCH_MISMATCH;
     }
-}
-
-/* Short matches use the same search order and cycle keys as large
- * matches. Start with a handful of pairs, then index those same pairs
- * before continuing. A repeated pair never triggers a second visit. */
-enum { TERM_MATCH_LOCAL_PAIRS = 6 };
-static bool term_match_visit(TermPairSet *seen, TermViewPair *local,
-                             TermViewPair pair, bool *failed) {
-    if (!seen->cap) {
-        for (size_t i = 0u; i < seen->len; ++i)
-            if (term_view_same(local[i].left, pair.left) &&
-                term_view_same(local[i].right, pair.right))
-                return false;
-        if (seen->len < TERM_MATCH_LOCAL_PAIRS) {
-            local[seen->len++] = pair;
-            return true;
-        }
-        seen->len = 0u;
-        for (size_t i = 0u; i < TERM_MATCH_LOCAL_PAIRS; ++i)
-            if (!term_pair_set_add(seen, local[i], failed))
-                return false;
-    }
-    return term_pair_set_add(seen, pair, failed);
-}
-
-static inline bool term_match_reserve(void **items, size_t *capacity,
-        size_t needed, size_t width, void *local, size_t count) {
-    if (needed <= *capacity)
-        return true;
-    if (*items != local)
-        return term_graph_work_reserve(items, capacity, needed, width);
-    void *next = NULL;
-    if (!term_graph_work_reserve(&next, capacity, needed, width))
-        return false;
-    memcpy(next, local, count * width);
-    *items = next;
-    return true;
 }
 
 /* Inspect actual constructor edges, including through graph parameters.

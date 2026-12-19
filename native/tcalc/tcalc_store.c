@@ -1075,6 +1075,13 @@ TcDecision tc_program_check_value_laws(const TcProgram *p) {
     for (size_t i = 0; i < p->collections; ++i) {
         TcCollectionLaw law = p->collection[i];
         if (law.head == erased || law.head == p->cancellation.inner) return TC_DECIDED_DECLINED;
+        /* Flattening a singleton preserves its sort. A structural
+         * collection of T has a different sort from a member of T. */
+        if (law.flatten && tc_builtin_collection_kind(p->terms, law.head) &&
+            tc_kind(p->terms, law.head) == TC_EXPRESSION) return TC_DECIDED_DECLINED;
+        if (law.flatten && law.sort && tc_builtin_collection_kind(p->terms, law.rest) &&
+            tc_kind(p->terms, law.rest) == TC_EXPRESSION && tc_item(p->terms, law.rest, 1) != law.sort)
+            return TC_DECIDED_DECLINED;
         for (size_t j = 0; law.sort && j < p->constructors; ++j) {
             TcConstructor known = p->constructor[j];
             if (known.head == law.head && (known.dependent || known.type != law.sort))

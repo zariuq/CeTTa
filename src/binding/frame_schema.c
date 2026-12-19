@@ -158,6 +158,8 @@ BindingsFrameSchema *bindings_frame_schema_clone(
     if (!source)
         return NULL;
     BindingsFrameSchema *copy = bindings_frame_schema_alloc(source->cap);
+    if (!copy)
+        return NULL;
     if (source->len > 0u) {
         memcpy(copy->source_ids, source->source_ids,
                (size_t)source->len * sizeof(*copy->source_ids));

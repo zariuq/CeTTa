@@ -596,6 +596,21 @@ static TcDecision local_terms(TcTerms *terms, const ProgramView *program, TcTerm
     if (!goal || *used == count || !tc_transition_premise(terms, goal, NULL)) return TC_DECIDED_ADMITTED;
     TcTerm in = tc_item(terms, goal, 2), out = tc_item(terms, goal, 3);
     if (tc_ground(terms, out)) propose(values, used, count, out);
+    /* A result field can supply a missing argument of an earlier call.
+     * Only offer closed fields of the requested endpoint. In particular
+     * an index beneath its binder cannot escape into a premise. The
+     * ordinary grammar still follows this finite list of proposals. */
+    TcTerm target = program->question_output;
+    if (target && tc_kind(terms, target) == TC_EXPRESSION && tc_binder_tag(terms, target) == TC_SYNTAX) {
+        for (uint32_t j = 1; j < tc_length(terms, target) && *used < count; ++j) {
+            if (!*remaining) return TC_DECIDED_INTERRUPTED;
+            --*remaining;
+            TcTerm field = tc_item(terms, target, j);
+            TcDecision closed = tc_locally_closed(terms, field);
+            if (closed == TC_DECIDED_NO_MEMORY) return closed;
+            if (closed == TC_DECIDED_ADMITTED) propose(values, used, count, field);
+        }
+    }
     if (tc_kind(terms, in) != TC_EXPRESSION) return TC_DECIDED_ADMITTED;
     for (uint32_t j = 1; j < tc_length(terms, in) && *used < count; ++j) {
         TcTerm arg = tc_item(terms, in, j);

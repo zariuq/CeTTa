@@ -113,8 +113,8 @@ static LeanTerm named(LeanKernel *k, const char *name) {
 }
 
 static bool equation(LeanKernel *k, LeanTerm ctx, LeanTerm lhs, LeanTerm rhs, LeanTerm type) {
-    return lean_check(k, ctx, lhs, type) && lean_check(k, ctx, rhs, type) &&
-           lean_compare(k, ctx, lhs, rhs);
+    return lean_has_type(k, ctx, lhs, type) && lean_has_type(k, ctx, rhs, type) &&
+           lean_agree(k, ctx, lhs, rhs);
 }
 
 /* Find a lookup on a family F A, with any preceding parameters.
@@ -258,7 +258,7 @@ static bool by_boolean_test(LeanKernel *k, LeanTerm ctx, LeanTerm decision, Lean
         LeanTerm value = choice ? truth : mono(k, k->no);
         LeanTerm query = app2(k, instance, value, truth);
         LeanTerm equal = equality(k, bool_ty, value, truth);
-        LeanTerm result_term = result(k, lean_whnf(k, k->nil, query));
+        LeanTerm result_term = lean_value(k, k->nil, query);
         if (tag(k, result_term) != L_APP || first(k, result_term) != app(k, ctor, equal) ||
             !equation(k, k->nil, query, result_term, app(k, dec, equal))) return false;
     }
@@ -272,11 +272,11 @@ static bool decision_nat(LeanKernel *k, LeanTerm ctx, LeanTerm x, LeanTerm y, un
     LeanTerm b = app2(k, test, x, y);
     LeanTerm decision = app2(k, named(k, op == BLE ? "Nat.decLe" : "Nat.decEq"), x, y);
     if (two_verdicts(k)) return by_boolean_test(k, ctx, decision, p, b);
-    LeanTerm d = result(k, lean_whnf(k, ctx, decision));
+    LeanTerm d = lean_value(k, ctx, decision);
     uint32_t argc;
     if (!d || lean_spine(k, d, &argc) != named(k, "Decidable.intro") || argc != 3) return false;
     LeanTerm proof = second(k, d), intro = app3(k, named(k, "Decidable.intro"), p, b, proof);
-    return lean_check(k, ctx, proof, app2(k, named(k, "Bool.Reflects"), b, p)) &&
+    return lean_has_type(k, ctx, proof, app2(k, named(k, "Bool.Reflects"), b, p)) &&
            equation(k, ctx, decision, intro, app(k, named(k, "Decidable"), p));
 }
 
@@ -292,7 +292,7 @@ static bool division(LeanKernel *k, LeanTerm f, unsigned op) {
     LeanTerm go = named(k, mod ? "Nat.modCore.go" : "Nat.div.go");
     LeanTerm gt = pi(k, n, pi(k, le(k, one, var(k, 0)),
         pi(k, n, pi(k, n, arrow(k, le(k, app(k, s, var(k, 0)), var(k, 1)), n)))));
-    if (!lean_check(k, k->nil, go, gt)) return false;
+    if (!lean_has_type(k, k->nil, go, gt)) return false;
     LeanTerm g = extend(k, k->nil, n);
     if (!mod && !equation(k, g, app2(k, f, var(k, 0), z), z, n)) return false;
     if (wrap && !equation(k, g, app2(k, f, z, var(k, 0)), z, n)) return false;
@@ -357,20 +357,21 @@ static bool fuel_recursion(LeanKernel *k, LeanTerm fixed, LeanTerm *decrease) {
         if (lean_arg(k, go, i) != lean_arg(k, fixed, i)) return false;
     LeanTerm fuel = lean_arg(k, start, 2), g = extend(k, k->nil, type);
     LeanTerm size = app(k, measure, a);
-    if (tag(k, fuel) != L_APP || !lean_check(k, g, size, n) ||
+    if (tag(k, fuel) != L_APP || !lean_has_type(k, g, size, n) ||
         !equation(k, g, second(k, fuel), app(k, s, size), n)) return false;
-    LeanTerm pf = result(k, lean_infer(k, g, second(k, start)));
-    if (!pf || !lean_check(k, g, pf, k->prop)) return false;
+    LeanProof bound = lean_infer(k, g, second(k, start));
+    if (!lean_justify(k, bound, g, second(k, start), result(k, bound)) ||
+        !lean_has_type(k, g, result(k, bound), k->prop)) return false;
     LeanTerm eager = first(k, fuel), t = var(k, 0);
     g = extend(k, k->nil, n);
     if (tc_locally_closed(k->terms, eager) != TC_DECIDED_ADMITTED ||
         !equation(k, g, app(k, eager, t), if_bool(k, app2(k, operation(k, BEQ), t, t), t, t), n))
         return false;
     LeanTerm rec = lean_unfold(k, app(k, go, t));
-    LeanTerm step = result(k, lean_whnf(k, g, app(k, go, app(k, s, t))));
+    LeanTerm step = lean_value(k, g, app(k, go, app(k, s, t)));
     if (!rec || tag(k, step) != L_LAM || domain(k, step) != type) return false;
     step = body_of(k, step);
-    if (tag(k, step) != L_LAM || !lean_check(k, extend(k, g, type), domain(k, step), k->prop))
+    if (tag(k, step) != L_LAM || !lean_has_type(k, extend(k, g, type), domain(k, step), k->prop))
         return false;
     LeanTerm rhs = body_of(k, step);
     if (tag(k, rhs) != L_APP || first(k, rhs) != app(k, f, var(k, 1))) return false;
@@ -619,7 +620,7 @@ static bool logarithm(LeanKernel *k, const LeanDecl *d) {
     LeanTerm test = app2(k, ble, two, x);
     LeanTerm half = app2(k, div, x, two);
     LeanTerm next = app(k, s, app2(k, go, f, half));
-    return lean_check(k, k->nil, go, arrow(k, n, arrow(k, n, n))) &&
+    return lean_has_type(k, k->nil, go, arrow(k, n, arrow(k, n, n))) &&
            equation(k, pair, app3(k, cond, mono(k, k->yes), f, x), f, n) &&
            equation(k, pair, app3(k, cond, mono(k, k->no), f, x), x, n) &&
            equation(k, one, app(k, mono(k, d->name), x), app2(k, go, x, x), n) &&
@@ -635,8 +636,8 @@ static bool equations(LeanKernel *k, LeanDecl *d, unsigned op) {
     if (op == LOG2) return logarithm(k, d);
     if (op == PRED)
         return d->type == arrow(k, n, n) &&
-            lean_compare(k, k->nil, app(k, f, zero), numeral(k, 0)) &&
-            lean_compare(k, one, app(k, f, sy), y);
+            lean_agree(k, k->nil, app(k, f, zero), numeral(k, 0)) &&
+            lean_agree(k, one, app(k, f, sy), y);
     bool comparison = op == BEQ || op == BLE;
     LeanTerm ret = comparison ? mono(k, k->boolean) : n;
     if (d->type != arrow(k, n, arrow(k, n, ret))) return false;
@@ -644,10 +645,10 @@ static bool equations(LeanKernel *k, LeanDecl *d, unsigned op) {
     if (comparison) {
         if (!declared(k, k->yes, ret) || !declared(k, k->no, ret)) return false;
         LeanTerm yes = mono(k, k->yes), no = mono(k, k->no);
-        return lean_compare(k, k->nil, app2(k, f, zero, zero), yes) &&
-               lean_compare(k, one, app2(k, f, zero, sy), op == BLE ? yes : no) &&
-               lean_compare(k, one, app2(k, f, sy, zero), no) &&
-               lean_compare(k, two, app2(k, f, sx, sy), rec);
+        return lean_agree(k, k->nil, app2(k, f, zero, zero), yes) &&
+               lean_agree(k, one, app2(k, f, zero, sy), op == BLE ? yes : no) &&
+               lean_agree(k, one, app2(k, f, sy, zero), no) &&
+               lean_agree(k, two, app2(k, f, sx, sy), rec);
     }
     LeanTerm base = y, next = 0;
     switch (op) {
@@ -674,8 +675,8 @@ static bool equations(LeanKernel *k, LeanDecl *d, unsigned op) {
     case LAND: case LOR: case XOR: return bitwise(k, d, op);
     default: return false;
     }
-    return lean_compare(k, one, app2(k, f, y, zero), base) &&
-           lean_compare(k, two, app2(k, f, x, sy), next);
+    return lean_agree(k, one, app2(k, f, y, zero), base) &&
+           lean_agree(k, two, app2(k, f, x, sy), next);
 }
 
 void lean_recognize_arithmetic(LeanKernel *k, LeanDecl *d) {
@@ -702,7 +703,7 @@ bool lean_is_addition(LeanKernel *k, LeanTerm term) {
  * Equal enormous expressions can still close directly by reflexivity. */
 static bool output_fits(LeanKernel *k, uint64_t bits, uint64_t scale, uint64_t extra) {
     if (extra > k->remaining || (scale && bits > (k->remaining-extra)/scale))
-        return lean_fail(k, LEAN_RESOURCE, "literal work");
+        return lean_give_up(k, LEAN_TOO_LARGE, "literal work");
     uint64_t cost = bits * scale + extra;
     k->remaining -= cost;
     k->work += cost;
@@ -759,7 +760,7 @@ static bool scale_nat(LeanKernel *k, bool left, LeanTerm radix,
         if (!bits) ok = cetta_big_set_i64(out, 0);
         else if (bits == 1) ok = cetta_big_abs(out, x);
         else if (!cetta_big_fits_i64(y, &n))
-            ok = left ? lean_fail(k, LEAN_RESOURCE, "literal exponent") : cetta_big_set_i64(out, 0);
+            ok = left ? lean_give_up(k, LEAN_TOO_LARGE, "literal exponent") : cetta_big_set_i64(out, 0);
         else if (!left && (uint64_t)n > (size-1)/(bits-1)) ok = cetta_big_set_i64(out, 0);
         else ok = output_fits(k, bits, (uint64_t)n, size) &&
                   cetta_big_pow(&factor, &base, (uint64_t)n) &&
@@ -810,7 +811,7 @@ bool lean_compute_nat(LeanKernel *k, unsigned op, LeanTerm radix,
         if (radix) { ok = scale_nat(k, true, radix, x, y, z); break; }
         if (!cetta_big_sign(x)) ok = cetta_big_set_i64(z, op == POW && !cetta_big_sign(y));
         else if (op == POW && cetta_big_bit_length(x) == 1) ok = cetta_big_set_i64(z, 1);
-        else if (!cetta_big_fits_i64(y, &exponent)) lean_fail(k, LEAN_RESOURCE, "literal exponent");
+        else if (!cetta_big_fits_i64(y, &exponent)) lean_give_up(k, LEAN_TOO_LARGE, "literal exponent");
         else if (op == POW)
             ok = output_fits(k, cetta_big_bit_length(x), (uint64_t)exponent, 0) &&
                  cetta_big_pow(z, x, (uint64_t)exponent);

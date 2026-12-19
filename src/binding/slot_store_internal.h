@@ -3,7 +3,8 @@
 
 /* Private storage interface shared with closure interpretation and unification.
  * Each frame owns its slot values; the handle table only addresses those frames.
- * Syntax inventories are immutable and are shared independently of versions. */
+ * Syntax inventories are shared independently of versions and never change
+ * while shared. */
 #include "../match.h"
 #include "../stats.h"
 #include "frame_schema_internal.h"
@@ -317,6 +318,27 @@ static inline SymbolId bindings_frame_slot_spelling(const BindingsFrameIndexEntr
 static inline Atom *bindings_frame_slot_name_key(const BindingsFrameIndexEntry *frame,
                                         uint32_t slot) {
     return slot < frame->schema->len ? frame->schema->name_keys[slot] : NULL;
+}
+
+/* The slot already presents the variable: the one condition under which
+ * bindings_frame_index_ensure_presentation_slot changes nothing and
+ * succeeds.  A caller that has just resolved the coordinate can skip the
+ * call; the call itself returns at once.  Pointer identity settles a key's
+ * agreement with itself unless the key may hold NaN; then atom_eq decides,
+ * as the call's conflict test does. */
+static inline bool bindings_frame_slot_presents(
+        const BindingsFrameIndexEntry *frame, uint32_t slot, VarId id,
+        SymbolId spelling, Atom *name_key) {
+    if (slot >= frame->slot_len ||
+        !var_id_eq(bindings_frame_slot_source_id(frame, slot), var_source_id(id)))
+        return false;
+    if (slot >= frame->schema->len)
+        return !name_key;
+    return (spelling == SYMBOL_ID_NONE ||
+            frame->schema->spellings[slot] != SYMBOL_ID_NONE) &&
+        (!name_key || (frame->schema->name_keys[slot] == name_key &&
+                       (!atom_structural_may_have_nan(name_key) ||
+                        atom_eq(name_key, name_key))));
 }
 
 static inline bool bindings_frame_index_find_slot(

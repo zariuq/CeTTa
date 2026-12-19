@@ -26,6 +26,7 @@ void cetta_prolog_close(PlSession *);
 /* Inspect all reachable clauses in the current database, including cycles.
  * This property alone does not permit replacing ordered Prolog search. */
 bool cetta_prolog_datalog_fragment(PlSession *, const char *predicate, unsigned arity);
-int cetta_prolog_cli(const char *file, const char *source, const char *query, int repl,
-                     int64_t budget, CettaProfileId profile);
+int cetta_prolog_cli(const char *executable, const char *file, const char *source,
+                     const char *query, int repl, int64_t budget, CettaProfileId profile, int argc,
+                     char *const *argv);
 #endif

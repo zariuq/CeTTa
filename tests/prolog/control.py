@@ -60,6 +60,25 @@ def examples():
         f"(Catch (out. {nested}) b {handler} (v. (Yield v)))"), ["b"]
     yield "catch((X=old,throw(b)),b,X=ok)", (
         "(Catch (k. (Bind old (x. (Throw b)))) b (ex. (k. (@apply k ok))) (v. (Yield v)))"), ["ok"]
+    # Neither the protected goal nor recovery may commit the caller.
+    inside = pick("(v. (Cut (@apply k v)))")
+    yield "catch((pick(X),!),z,X=z)", (
+        f"(Catch (k. {inside}) z {handler} (v. (Yield v)))"), ["a"]
+    cut = f"(Catch (k. (Cut (@apply k v))) z {handler} (x. (Yield x)))"
+    yield "pick(X),catch(!,z,X=z)", pick(f"(v. {cut})"), ["a", "b", "b"]
+    recover = "(ex. (resume. (Cut (@apply resume v))))"
+    cut = f"(Catch (k. (Throw z)) z {recover} (x. (Yield x)))"
+    yield "pick(X),catch(throw(z),z,!)", pick(f"(v. {cut})"), ["a", "b", "b"]
+    # Successful return and a rethrow in recovery both leave the inner trap.
+    inner = f"(Catch (k. (@apply k unit)) b {handler} (v. (Throw b)))"
+    yield "catch((catch(true,b,X=bad),throw(b)),b,X=b)", (
+        f"(Catch (out. {inner}) b {handler} (v. (Yield v)))"), ["b"]
+    inner = "(Catch (k. (Throw a)) a (ex. (resume. (Throw b))) (x. (@apply out x)))"
+    yield "catch(catch(throw(a),a,throw(b)),b,X=b)", (
+        f"(Catch (out. {inner}) b {handler} (v. (Yield v)))"), ["b"]
+    twice = "(ex. (resume. (Or (@apply resume ex) (@apply resume ex))))"
+    yield "catch((throw(b);X=c),b,(X=b;X=b))", (
+        f"(Catch (k. (Or (Throw b) (@apply k c))) b {twice} (v. (Yield v)))"), ["b", "b"]
 
 
 source = ("pick(a). pick(b). pick(b). first(X) :- pick(X),!. "

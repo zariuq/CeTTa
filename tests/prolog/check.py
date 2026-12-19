@@ -93,6 +93,26 @@ def control():
     succeeds("findall(Y,key(k(f(X)),Y),[one,other,two,three]).",
              "key(k(f(a)),one). key(k(f(b)),other). key(k(f(_)),two). key(_,three).")
     succeeds("findall(X,r(X),[a,b]).", "r(X) :- (X=a;X=b), Y=f(X), Y=f(X).")
+    handlers = ("alias(X,Y):-catch((Z=W,Z=a),_,fail),X=Z,Y=W. "
+                "cycles(X):-catch((A=f(A),A=z),_,fail),X=A. "
+                "go(X,Y):-catch((K=old,throw(pair(X,A,A))),pair(B,U,V),"
+                "(var(K),U==V,U\\==A)),Y=B. "
+                "keep(X):-catch((Y=lost,throw(note(Y))),note(X),var(Y)). ")
+    succeeds("alias(X,Y),X==a,Y==a.", handlers)
+    fails("cycles(_).", handlers)
+    succeeds("go(f(X),f(Y)),var(X),var(Y),X\\==Y,keep(lost).", handlers)
+    succeeds("catch((catch(throw(a),a,throw(b)),fail),b,true).")
+    succeeds("catch(findall(V,(p(V),assertz(seen(V)),"
+             "(V==b->throw(stop(V));true)),List),stop(At),(var(List),var(V),At==b)),"
+             "findall(S,seen(S),[a,b]).",":- dynamic(seen/1). p(a). p(b). p(c).")
+    succeeds("B=[Y|B],catch(atom_length(B,2),error(type_error(atom,C),_),"
+             "(C=[U|C],U\\==Y,cyclic_term_check(C))).",
+             "cyclic_term_check(X):- \\+ acyclic_term(X).")
+    succeeds("atom_codes(A,[97,0,955,128512]),atom_chars(A,[a,N,'λ','😀']),"
+             "char_code(N,0),atom_length(A,4),atom_codes(A,[97|T]),T==[0,955,128512].")
+    fails("atom_chars(ab,[X,X]).")
+    succeeds("findall(X,(p(X),atom_length(tag,3)),[a,b,b]),"
+             "findall(X,(p(X),atom_length(tag,4)),[]).","p(a). p(b). p(b).")
     succeeds("catch((X=bad,throw(ball(X))),ball(Y),(var(X),Y=bad)).")
     succeeds("catch(catch(throw(ball(4)),other,fail),ball(N),N=4).")
     error("call((fail,3))", "type_error(callable,(fail,3))")
@@ -127,6 +147,95 @@ def long_branches():
     succeeds("assertz(active(a)),assertz(active(b)),findall(X,(active(X),"
              "retractall(active(_)),walk(16000,0,16000)),[a,b]).",walk)
     succeeds("catch((walk(16000,0,N),(N=16000->true;fail)),_,fail),N=16000.",walk)
+
+    # Collect under one live alternative in compiled clauses. Its retry
+    # reads back unbound what the failed branch bound: directly, through a
+    # binding older than the alternative, as its only clause input, or
+    # just after an earlier collection. It finds its own terms with their
+    # sharing and distinct variables unchanged, also after output or a
+    # nested transfer has let a tail loop drop the older frames.
+    retry = ("binds(V):-V=1,walk(40000,0,40000),fail. binds(_). "
+             "nested:-X=f(Y),binds(Y),var(Y),X=f(Z),var(Z). "
+             "answer:-findall(_,true,[V]),binds(V),var(V). "
+             "alias:-A=_,B=_,(A=B,walk(40000,0,40000),fail;true),A\\==B. "
+             "second:-(walk(40000,0,N),N=:=0;N=alt),N==alt. "
+             "sharing:-T=f(X,_,X),(walk(40000,0,_),fail;true),T=f(A,B,C),"
+             "A==C,A\\==B,var(A),var(B). "
+             "made(X):-X=f(_). bound(X):-X=f(1). "
+             "earlier:-made(X),(bound(X),walk(40000,0,40000),fail;X=f(V),var(V)). "
+             "last(W):-W=1,walk(40000,0,40000),fail. last(W):-var(W). tail:-X=_,last(X). "
+             "spin([],_). spin([_|L],K):-functor(_,f,K),spin(L,K). "
+             "mk(0,[]):-!. mk(N,[a|L]):-M is N-1,mk(M,L). "
+             "late(N,K):-mk(N,L),V=_,(spin(L,K),V=1,spin(L,K),fail;var(V)). "
+             "late:-late(40,2000),late(40,5000),late(120,2000). "
+             "down(0):-!,fail. down(N):-M is N-1,down(M). "
+             "printed:-X=g(Y),(write(user_error,X),down(20000);var(Y),Y=1,X==g(1)). "
+             "inner:-(walk(40000,0,_),fail;true). "
+             "crossed:-X=g(Y),(inner,down(200000);var(Y),Y=1,X==g(1)). ")
+    for name in ["nested", "answer", "alias", "second", "sharing", "earlier", "tail", "late",
+                 "printed", "crossed"]:
+        succeeds(name + ".", walk + retry)
+
+    # Collect under several live alternatives at once. Retried newest first
+    # after further allocation and collection, each alternative finds its
+    # own terms with their sharing and unbound variables: nested
+    # disjunctions, clause alternatives with clauses left, a cut through
+    # several of them, negation, a control goal entered under pressure, and
+    # dynamic clauses retracted in between.
+    # An older retry reads a variable bound since its own mark as unbound,
+    # also when it was saved after a long binding history on a deep stack.
+    several = ("one(a). one(a). one(a). "
+               ":- dynamic(cnt/1). cnt(0). inc:-retract(cnt(N)),M is N+1,assertz(cnt(M)). "
+               "lv1(A):-(lv2(A);A=f(X),var(X)). "
+               "lv2(A):-B=g(A,A),(lv3(B);B=g(f(X),f(Y)),X==Y,var(X),"
+               "walk(40000,0,40000),fail). "
+               "lv3(B):-C=h(B),walk(40000,0,40000),C=h(g(f(X),f(Y))),X==Y,var(X),"
+               "walk(40000,0,40000),fail. "
+               "three:-lv1(f(_)). "
+               "leaf:-one(a),one(a),one(a),walk(20000,0,20000),inc,fail. "
+               "leaves:-(leaf;cnt(27)). "
+               "inner:-one(a),(one(a),walk(40000,0,40000),!;fail). "
+               "cutting:-(one(a),inner,inc,fail;cnt(3)). "
+               "nb(X):-walk(40000,0,40000),X==b. "
+               "negation:-(one(a),\\+nb(z),inc,fail;cnt(3)). "
+               "big:-functor(A,f,60000),functor(B,f,60000),functor(C,f,60000),"
+               "functor(D,f,60000),functor(E,f,60000),functor(F,f,60000),"
+               "functor(G,f,60000),functor(H,f,60000),A\\==B,C\\==D,E\\==F,G\\==H. "
+               "control:-T=t(_),(one(a),(big,\\+fail,call(arg,1,T,V),var(V),inc,fail;true),"
+               "fail;cnt(3)). "
+               "mk(0,[]):-!. mk(N,[x|T]):-M is N-1,mk(M,T). "
+               "kept:-mk(5,L),walk(40000,0,40000),L=[x|_],fail. "
+               "bs1(A):-(bs2(A);var(A)). bs2(A):-A=1,(kept;A==1,inc),fail. "
+               "older:-bs1(A),var(A),cnt(1). "
+               "cl(1). cl(2). cl(3). "
+               "work(0):-!. work(N):-T=f(N,[N,N,g(N)]),arg(1,T,M),M>0,K is M-1,work(K). "
+               "ordered:-cl(X),cl(Y),cl(Z),(work(60000),fail;true),"
+               "X+Y+Z>=8,!,X==2,Y==3,Z==3. "
+               ":- dynamic(dk/1). dk(a). dk(a). dk(a). :- dynamic(junk/1). "
+               "fill(0):-!. fill(N):-assertz(junk(N)),M is N-1,fill(M). "
+               ":- fill(400). "
+               "clauses:-dk(a),dk(a),(retract(junk(_)),fail;true),work(60000),inc,fail. "
+               "clauses:-cnt(9). "
+               "deep(0):-!. deep(N):-M is N-1,deep(M),true. "
+               "sa1(A):-(sa2(A);var(A),walk(20000,0,20000),A=c). sa2(A):-(sa3(A);A=b,fail). "
+               "sa3(A):-walk(40000,0,40000),A=a,fail. "
+               "stale:-deep(20000),mk(300,_),sa1(A),A==c. ")
+    for name in ["three", "leaves", "cutting", "negation", "control", "older", "clauses",
+                 "stale", "ordered"]:
+        succeeds(name + ".", walk + several)
+
+    # Multiple groups, a repeated witness, and an effect before capture.
+    groups = ("row(b,2). row(a,3). row(a,1). row(a,3). "
+              "shared(g(X),pair(X,X,V)). shared(g(Y),pair(Y,Y,W)). ")
+    succeeds("findall(K-L,bagof(X,row(K,X),L),[a-[3,1,3],b-[2]]).", groups)
+    succeeds("findall(K-L,setof(X,row(K,X),L),[a-[1,3],b-[2]]).", groups)
+    succeeds("bagof(X,shared(K,X),[pair(A,A,U),pair(A,A,V)]),K==g(A),U\\==V.", groups)
+    succeeds("findall(X,(row(_,X),assertz(seen(X))),[2,3,1,3]),"
+             "findall(V,seen(V),[2,3,1,3]).", ":- dynamic(seen/1). " + groups)
+    succeeds("findall(L,(bagof(X,row(_,X),L),!),[[3,1,3]]).", groups)
+    succeeds("setof(T,(T=f(T);T=f(T);T=a),[a,C]),C==f(C).")
+    succeeds("A=f(B),B=g(A,U),findall(A,true,[T]),T=f(g(T,V)),U\\==V.")
+    fails("bagof(X,(row(_,X),fail),[]).", groups)
 
     # The binary operations after the recursive call must still see
     # their original arguments when the collector moves the continuation.
@@ -254,7 +363,32 @@ def terms():
              "choose(a). choose(b). bind(X,Y):-(X=1;X=2),choose(Y).")
     succeeds("assertz((h(X,g(X,Y)):-k(Y,X))),clause(h(a,T),B),"
              "T=g(a,Z),B==k(Z,a),var(Z),retract((h(a,g(a,b)):-k(b,a))).")
+    # A proof chain can be presented in either direction. A retry must
+    # undo the entire assignment, including the shared free premise P.
+    xs = [f"X{i}" for i in range(32)]
+    images = ["base(P)"] + [f"step(P,{x})" for x in xs[:-1]]
+    def row(fields):
+        return "proof(" + ",".join(fields) + ")"
+    for order in (1, -1):
+        left, right = row(xs[::order]), row(images[::order])
+        cyclic = row((["base(X31)"] + images[1:])[::order])
+        succeeds(f"unify_with_occurs_check({left},{right}),"
+                 "X31==step(P,X30),X0==base(P),var(P).")
+        succeeds(f"(unify_with_occurs_check({right},{left}),P=a,fail;"
+                 "var(P),var(X0),var(X15),var(X31)).")
+        fails(f"unify_with_occurs_check({left},{cyclic}).")
+        succeeds(f"{left}={cyclic},\\+ acyclic_term(X31).")
+    # Repeated targets must agree, and an older edge can close a cycle.
+    fails(f"unify_with_occurs_check({row(xs + ['X0'])},{row(images + ['other'])}).")
+    fails(f"P=back(X31),unify_with_occurs_check({row(xs)},{row(images)}).")
+
     fails("unify_with_occurs_check(X,f(X)).")
+    # A cycle through a collected answer, closed after a rational term was built.
+    fails("findall(V,true,L), Z=f(Z), unify_with_occurs_check(L,[g(L)]).")
+    succeeds("findall(V,true,L), Z=f(Z), L=[g(L)], L=[g(M)], M==L.")
+    # A refused write in the same =/2 call keeps the frames an earlier write admitted.
+    succeeds("p1(_).", "p1(X) :- f(X,A) = f(h(A,C),g(A)), \\+ unify_with_occurs_check(C,k(X)).")
+    succeeds("p2(_).", "p2(X) :- f(X,A) = f(h(A,C),g(A)), C = k(X), \\+ acyclic_term(C).")
     fails("X=f(X), acyclic_term(X).")
     succeeds("unify_with_occurs_check(X,f(Y)), Y=ok, X==f(ok).")
     succeeds("subsumes_term(f(X,Y),f(A,A)), var(X),var(Y),var(A).")
@@ -402,6 +536,12 @@ def source_and_updates():
     run("--query", "char_conversion('A',a),char_conversion('&',','),char_conversion('^',''''),"
         "set_prolog_flag(char_conversion,on),read('A&A'),read('a,a'),get_char(' '),get_char('^').",
         stdin="'A&A'. ^A&A^. ^")
+    succeeds("findall(A-B,atom_concat(A,B,'aλ'),[''-'aλ',a-'λ','aλ'-'']).")
+    succeeds("findall(X,atom_concat(X,X,'λλ'),['λ']).")
+    succeeds(r"atom_concat('a\x0\',B,'a\x0\b'),B==b.")
+    succeeds("findall(A, (atom_concat(A,_,'😀b'),!), ['']).")
+    fails("atom_concat(X,X,'ab').")
+    goal("catch((write(begin),throw(done)),done,write(end)),nl,halt.", output="beginend\n")
     succeeds("atom_length('λβ',2),atom_chars('λβ',['λ','β']),char_code('λ',955).")
     for profile in ["iso", "iso-strict"]:
         term = r"f(λβ,λ_9,λ(α),名前,'λ x','λ+','λ\x0\')"

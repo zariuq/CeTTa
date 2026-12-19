@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import csv
 from dataclasses import asdict, dataclass
 import json
@@ -11,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from threading import Lock
 
 from direct_cases import CASES, GAPS, REFUSALS, TYPED_ENTRIES, Case, composed_numeral
 
@@ -419,7 +421,8 @@ def authored_checks(options, oslf):
     for name in ("application_scopes", "indexed_alternatives", "rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
                  "authored_judgments", "computed_judgments", "judgment_instances", "literal_carriers",
                  "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
-                 "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "growth_probes",
+                 "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "every_proof",
+                 "growth_probes",
                  "growth_behavior_boundary", "diagram_separation", "ind_maps", "presented_diagrams",
                  "parameter_transport",
                  "event_maps", "modal_maps", "modal_transport_differential", "argument_maps",
@@ -428,7 +431,8 @@ def authored_checks(options, oslf):
                  "conditional_images", "guarded_images", "logical_framework"):
         scripts[name] = []
     extras = {name: ["--gslt-source", source]
-              for name in ("indexed_formation", "judgment_computation", "freshness_premises", "theory_maps")}
+              for name in ("indexed_formation", "judgment_computation", "freshness_premises", "theory_maps",
+                           "declared_equations")}
     extras["modal_transport_differential"] = ["--gslt-source", source, "--jobs", str(options.jobs)]
     extras["logical_framework"] = ["--lean-root", oslf.parent.parent]
     extras["premised_gslt"] = ["--metta-core", modules / "MeTTaCore.module"]
@@ -438,6 +442,7 @@ def authored_checks(options, oslf):
         extras["modal_transport_differential"].append("--full")
         extras["sort_parameters"] = ["--require-complete"]
         extras["s7_stage_transport"] = ["--lean-root", oslf.parent.parent]
+        extras["collection_replacement"] = ["--lean-root", oslf.parent.parent]
         extras["judgment_instances"] = ["--lean-root", oslf.parent.parent]
         extras["event_maps"] = ["--lean-root", oslf.parent.parent]
         for name in ("dedukti_gslt", "hol_gslt", "opentheory_gslt", "opentheory_controls",
@@ -446,15 +451,23 @@ def authored_checks(options, oslf):
             extras[name] = ["--require-complete"]
     work = options.work / "authored"
     work.mkdir(exist_ok=True)
+    # Each suite owns its directory and log. Keep clients of the same
+    # Lean build tree serial, and write the ledger in declaration order.
+    lean = Lock()
+
+    def run_suite(name):
+        extra = extras.get(name, [])
+        cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta,
+               *scripts[name], work / name, *extra]
+        shared = "--lean-root" in extra or name in {"sort_parameters", "judgment_stages"}
+        with lean if shared else nullcontext(), (work / f"{name}.log").open("w") as log:
+            return name, subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
+
     failed = []
-    with (work / "verdicts.tsv").open("w", newline="") as ledger:
+    with (work / "verdicts.tsv").open("w", newline="") as ledger, ThreadPoolExecutor(options.suite_jobs) as pool:
         record = csv.writer(ledger, delimiter="\t", lineterminator="\n")
         record.writerow(("suite", "exit_code"))
-        for name, args in scripts.items():
-            cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta,
-                   *args, work / name, *extras.get(name, [])]
-            with (work / f"{name}.log").open("w") as log:
-                code = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
+        for name, code in pool.map(run_suite, scripts):
             record.writerow((name, code))
             ledger.flush()
             if code:
@@ -473,9 +486,13 @@ def main():
     parser.add_argument("--authored", action="store_true", help="also run the direct source and proof suites")
     parser.add_argument("--require-complete", action="store_true", help="also fail for individually identified gaps")
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--suite-jobs", type=int, default=1,
+                        help="independent authored suites to run concurrently (default 1)")
     parser.add_argument("--timeout", type=float)
     parser.add_argument("--budget", type=int, default=20000000, help="work allowance per Transform query")
     options = parser.parse_args()
+    if options.suite_jobs < 1:
+        parser.error("--suite-jobs must be positive")
     options.cetta = options.cetta.resolve(strict=True)
     root = options.gslt_source.resolve(strict=True)
     options.gslt_source = root

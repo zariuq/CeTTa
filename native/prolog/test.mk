@@ -3,21 +3,56 @@ PROLOG_SESSION_TEST := runtime/test_prolog_session-$(BUILD_OBJ_TAG)$(if $(filter
 test-prolog: $(BIN) $(PROLOG_SESSION_TEST)
 	@$(call cetta_exec,./$(PROLOG_SESSION_TEST))
 	@python3 tests/prolog/check.py ./$(BIN)
+	@python3 tests/prolog/swi.py ./$(BIN)
 	@python3 tests/prolog/control.py ./$(BIN)
 	@python3 tests/prolog/operators.py ./$(BIN)
 	@python3 tests/prolog/inventory.py ./$(BIN)
 
 $(PROLOG_SESSION_TEST): tests/prolog/session.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) \
-		$(LDFLAGS) -Wl,--wrap=arena_try_reserve,--wrap=realloc \
-		-Wl,--wrap=cetta_match_decision_select,--wrap=term_graph_match_compounds,--wrap=cetta_unify_compounds,--wrap=pl_import_frames
+		$(LDFLAGS) -Wl,--wrap=arena_try_reserve,--wrap=realloc,--wrap=malloc \
+		-Wl,--wrap=term_graph_match_compounds,--wrap=cetta_unify_compounds,--wrap=pl_import_frames
 
 test-all: test-prolog
+
+# An observation build of the command line. Its Prolog objects record which
+# representation executes each entered goal (native/prolog/observe.h). The
+# ordinary executable is built without observation and is left unchanged.
+PROLOG_OBSERVE_OBJ := $(patsubst native/prolog/%.c,runtime/prolog-observe/%.$(BUILD_OBJ_TAG).o,\
+	$(filter native/prolog/%.c,$(SRC)) native/prolog/observe.c)
+PROLOG_OBSERVE_BIN := runtime/cetta-prolog-observe-$(BUILD_OBJ_TAG)
+runtime/prolog-observe/%.$(BUILD_OBJ_TAG).o: native/prolog/%.c $(BUILD_CONFIG_HEADER)
+	$(call compile_c_object,$(CPPFLAGS) -DCETTA_PROLOG_OBSERVE=1 $(CFLAGS) $(DEPFLAGS))
+-include $(PROLOG_OBSERVE_OBJ:.o=.d)
+
+$(PROLOG_OBSERVE_BIN): $(filter-out native/prolog/%,$(CONFIG_BIN_OBJ)) $(PROLOG_OBSERVE_OBJ) \
+		$(BRIDGE_DEPS) $(CETTA_DYNAMIC_EXPORTS)
+	$(CC) $(CFLAGS) $(CETTA_EXPORT_LDFLAGS) -o $@ $(filter-out $(CETTA_DYNAMIC_EXPORTS),$^) \
+		$(LDFLAGS) $(if $(filter 1,$(LIB_PROLOG_ENABLED)),-Wl$(comma)--wrap=PL_open_query \
+		-Wl$(comma)--wrap=PL_call_predicate -Wl$(comma)--wrap=PL_call)
+
+.PHONY: test-prolog-entry
+test-prolog: test-prolog-entry
+test-prolog-entry: $(BIN)
+	@python3 tests/prolog/entry.py ./$(BIN)
+
+.PHONY: test-prolog-redefinition
+test-prolog: test-prolog-redefinition
+test-prolog-redefinition: $(BIN)
+	@python3 tests/prolog/redefinition.py ./$(BIN)
+
+.PHONY: test-prolog-growth
+test-prolog: test-prolog-growth
+test-prolog-growth: $(BIN)
+	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/growth.pl
 
 .PHONY: test-prolog-reference
 test-prolog-reference: $(BIN)
 	@python3 tests/prolog/reference.py ./$(BIN) "$(METTAPEDIA_LEAN_CHECKOUT)"
 	@python3 tests/prolog/translation_keys.py --swipl
+	@python3 tests/prolog/cleanup.py ./$(BIN)
+	@python3 tests/prolog/entry.py ./$(BIN) --swipl swipl
+	@python3 tests/prolog/redefinition.py ./$(BIN) --swipl swipl
 
 PROLOG_ATOMS_BENCH := runtime/bench_prolog_atoms-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 .PHONY: bench-prolog-atoms
@@ -65,6 +100,11 @@ test-prolog-petta-compare: $(CONFIG_BIN)
 endif
 endif
 
+.PHONY: bench-prolog-petta-reader
+bench-prolog-petta-reader: $(CONFIG_BIN) petta-corpus-root
+	@PYTHONDONTWRITEBYTECODE=1 python3 benchmarks/prolog/reader.py \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --native "$(CONFIG_BIN)"
+
 .PHONY: probe-prolog-petta-coverage
 probe-prolog-petta-coverage: petta-corpus-root
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py \
@@ -83,5 +123,18 @@ ifeq ($(LIB_PROLOG_ENABLED),0)
 test-prolog-petta-reference: $(CONFIG_BIN) petta-corpus-root
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/reference" \
+		--native "$(CONFIG_BIN)"
+endif
+
+# Exercise the original application through its Prolog entry point.
+# This comparison is independent of the two --lang petta providers.
+.PHONY: test-prolog-petta-programs prolog-petta-programs
+test-prolog-petta-programs:
+	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=0 prolog-petta-programs
+
+ifeq ($(LIB_PROLOG_ENABLED),0)
+prolog-petta-programs: $(CONFIG_BIN) petta-corpus-root
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/programs" \
 		--native "$(CONFIG_BIN)"
 endif

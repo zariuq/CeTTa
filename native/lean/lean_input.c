@@ -1,6 +1,6 @@
 /* A lean4export stream is an ordered graph, not a collection of claims.
- * Each record can refer only to previously published indices. Source
- * spellings stay with occurrences and never determine alpha equality. */
+ * Each record can refer only to previously published indices. A binder
+ * names an earlier record, which plays no part in checking. */
 #define _POSIX_C_SOURCE 200809L
 #include "lean_history.h"
 #include "lean_mm0.h"
@@ -9,17 +9,16 @@
 #include "eval.h"
 #include "native_sha256.h"
 #include "native/json_direct_v1.h"
-#include "native/tcalc/reference/tcalc_binder_name.h"
 #include "symbol.h"
 
 #include <inttypes.h>
+#include <pthread.h>
 #include <string.h>
 #include <time.h>
 
-typedef struct { LeanTerm term; TcSpelling spelling; } Entry;
 typedef struct {
     CettaRecordIndex ids;
-    Entry *entries;
+    LeanTerm *terms;
     size_t capacity;
 } InputTable;
 
@@ -28,11 +27,34 @@ typedef struct {
     LeanKernel *kernel;
     LeanTerm attempted;
     uint8_t pending_quot;
-    bool meta;
+    bool meta, outside;
 } Reader;
 
 static bool bad(Reader *r) {
     return lean_fail(r->kernel, LEAN_REFUSE, "malformed export");
+}
+
+/* Lean has names with a zero character, names with numbers beyond 63
+ * bits, and the empty name for a declaration. They are no mistake in the
+ * document, but nothing here represents them. */
+static bool unusual_name(Reader *r) {
+    return lean_fail(r->kernel, LEAN_DECLINE, "unusual name");
+}
+
+/* An unsafe or partial declaration is no part of the logic. Lean checks an
+ * export without them, and nothing here checks them either. So the document
+ * goes on without this one: a declaration that uses it is wrong, and
+ * otherwise the document stays unsettled. */
+static bool unchecked(Reader *r) {
+    if (!r->kernel->doubt) r->kernel->doubt = "unsafe or partial declaration";
+    r->outside = true;
+    return false;
+}
+
+static bool skipped(Reader *r) {
+    bool skip = r->outside;
+    r->outside = false;
+    return skip && !r->kernel->status;
 }
 
 static bool fields(Reader *r, Atom *a, const char *allowed) {
@@ -41,25 +63,27 @@ static bool fields(Reader *r, Atom *a, const char *allowed) {
         lean_fail(r->kernel, LEAN_DECLINE, "unknown field"));
 }
 
-static bool append(Reader *r, InputTable *t, uint64_t id, LeanTerm x, TcSpelling label) {
+static bool append(Reader *r, InputTable *t, uint64_t id, LeanTerm x) {
     uint32_t position = t->ids.count;
-    if (!lean_reserve(r->kernel, (void **)&t->entries, &t->capacity, (size_t)position+1,
-                      sizeof(*t->entries))) return false;
+    if (!lean_reserve(r->kernel, (void **)&t->terms, &t->capacity, (size_t)position+1,
+                      sizeof(*t->terms))) return false;
     CettaGsltU32IndexInsertResultV1 status = cetta_record_append(&t->ids, id);
     if (status == CETTA_GSLT_U32_INDEX_DUPLICATE_V1) return bad(r);
     if (status != CETTA_GSLT_U32_INDEX_INSERTED_V1)
         return lean_fail(r->kernel, LEAN_RESOURCE, "export index");
-    t->entries[position] = (Entry){x, label};
+    t->terms[position] = x;
     return true;
 }
 
 static LeanTerm prior(Reader *r, const InputTable *index, Atom *id) {
     uint64_t key;
     uint32_t at;
-    LeanTerm value = natural(id, &key) && cetta_record_find(&index->ids, key, &at)
-                     ? index->entries[at].term : 0;
-    if (!value) lean_fail(r->kernel, LEAN_REFUSE, "unknown or forward reference");
-    return value;
+    if (!natural(id, &key) || !cetta_record_find(&index->ids, key, &at)) {
+        lean_fail(r->kernel, LEAN_REFUSE, "unknown or forward reference");
+        return 0;
+    }
+    if (!index->terms[at]) lean_fail(r->kernel, LEAN_FAULT, "released expression");
+    return index->terms[at];
 }
 
 static LeanTerm name_at(Reader *r, Atom *v) { return prior(r, &r->names, v); }
@@ -93,15 +117,21 @@ static LeanTerm read_name(Reader *r, Atom *a) {
     if (!fields(r, v, s ? "pre str" : "pre i")) return 0;
     LeanTerm pre = name_at(r, field(v, "pre"));
     if (!pre) return 0;
+    Atom *component = field(v, s ? "str" : "i");
+    bool large = false;
     if (s) {
-        const char *label = string(field(v, "str"));
+        const char *label = string(component);
         if (label) return lean_suffix(k, pre, label);
+        large = component && component->kind == ATOM_GROUNDED && component->ground.gkind == GV_STRING;
     } else {
         uint64_t i;
-        if (natural(field(v, "i"), &i))
+        if (natural(component, &i))
             return LEAN_NODE(k, L_NUMBER, pre, tc_integer(k->terms, (int64_t)i));
+        large = component && component->kind == ATOM_GROUNDED && component->ground.gkind == GV_BIGINT &&
+            atom_bigint_cstr(component)[0] != '-';
     }
-    bad(r);
+    if (large) unusual_name(r);
+    else bad(r);
     return 0;
 }
 
@@ -110,7 +140,7 @@ static LeanTerm read_level(Reader *r, Atom *a) {
     Atom *v = field(a, "param");
     if (v) {
         LeanTerm name = name_at(r, v);
-        if (name == k->anonymous) { bad(r); return 0; }
+        if (name == k->anonymous) { unusual_name(r); return 0; }
         return LEAN_NODE(k, L_PARAM, name);
     }
     if ((v = field(a, "succ"))) return succ(k, level_at(r, v));
@@ -121,31 +151,7 @@ static LeanTerm read_level(Reader *r, Atom *a) {
         level_at(r, v->expr.elems[0]), level_at(r, v->expr.elems[1]));
 }
 
-static TcSpelling spelling(Reader *r, Atom *a) {
-    uint64_t key;
-    uint32_t at;
-    return natural(a, &key) && cetta_record_find(&r->exprs.ids, key, &at)
-           ? r->exprs.entries[at].spelling : 0;
-}
-
-static TcSpelling binding_spelling(Reader *r, LeanTerm abstraction, LeanTerm name, Atom *body_id) {
-    LeanKernel *k = r->kernel;
-    TcSpelling kids[] = {0, spelling(r, body_id)};
-    if (tag(k, name) != L_NAME)
-        return tc_spell(k->terms, abstraction, "v.", 2, kids, 2);
-    size_t n;
-    const char *s = tc_bytes(k->terms, second(k, name), &n);
-    char *label = malloc(n+1);
-    if (!label) { lean_fail(k, LEAN_RESOURCE, "binder name"); return 0; }
-    memcpy(label, s, n);
-    label[n] = '.';
-    bool valid = tr_binder_head(label, n+1);
-    TcSpelling out = tc_spell(k->terms, abstraction, valid ? label : "v.", valid ? n+1 : 2, kids, 2);
-    free(label);
-    return out;
-}
-
-static LeanTerm read_expr(Reader *r, Atom *a, TcSpelling *display) {
+static LeanTerm read_expr(Reader *r, Atom *a) {
     LeanKernel *k = r->kernel;
     Atom *v;
     uint32_t idx = 0;
@@ -158,19 +164,11 @@ static LeanTerm read_expr(Reader *r, Atom *a, TcSpelling *display) {
     }
     if ((v = field(a, "app"))) {
         if (!fields(r, v, "fn arg")) return 0;
-        Atom *f = field(v, "fn"), *x = field(v, "arg");
-        LeanTerm t = app(k, expr_at(r, f), expr_at(r, x));
-        TcSpelling kids[] = {0, spelling(r, f), spelling(r, x)};
-        if (t && (kids[1] || kids[2])) *display = tc_spell(k->terms, t, NULL, 0, kids, 3);
-        return t;
+        return app(k, expr_at(r, field(v, "fn")), expr_at(r, field(v, "arg")));
     }
     if ((v = field(a, "proj"))) {
         if (!fields(r, v, "typeName idx struct") || !small_nat(r, field(v, "idx"), &idx)) return 0;
-        Atom *obj = field(v, "struct");
-        LeanTerm t = projection(k, name_at(r, field(v, "typeName")), idx, expr_at(r, obj));
-        TcSpelling kids[] = {0, 0, 0, spelling(r, obj)};
-        if (t && kids[3]) *display = tc_spell(k->terms, t, NULL, 0, kids, 4);
-        return t;
+        return projection(k, name_at(r, field(v, "typeName")), idx, expr_at(r, field(v, "struct")));
     }
     if ((v = field(a, "natVal"))) {
         const char *s = string(v);
@@ -190,17 +188,13 @@ static LeanTerm read_expr(Reader *r, Atom *a, TcSpelling *display) {
     if (let ? !boolean(field(v, "nondep"), &nondep) :
         (!is(info, "default") && !is(info, "implicit") && !is(info, "strictImplicit") &&
          !is(info, "instImplicit"))) { bad(r); return 0; }
-    Atom *ty = field(v, "type"), *bod = field(v, "body"), *val = field(v, "value");
-    LeanTerm name = name_at(r, field(v, "name"));
-    LeanTerm type = expr_at(r, ty), b = expr_at(r, bod), x = let ? expr_at(r, val) : 0;
+    if (!name_at(r, field(v, "name"))) return 0;
+    LeanTerm type = expr_at(r, field(v, "type")), b = expr_at(r, field(v, "body"));
+    LeanTerm x = let ? expr_at(r, field(v, "value")) : 0;
     if (k->status) return 0;
     LeanTerm abstraction = bind_term(k, b);
-    LeanTerm t = let ? LEAN_NODE(k, L_LET, type, x, abstraction)
-                     : LEAN_NODE(k, lambda ? L_LAM : L_PI, type, abstraction);
-    TcSpelling bs = binding_spelling(r, abstraction, name, bod);
-    TcSpelling kids[] = {0, spelling(r, ty), let ? spelling(r, val) : bs, bs};
-    if (t) *display = tc_spell(k->terms, t, NULL, 0, kids, let ? 4 : 3);
-    return t;
+    return let ? LEAN_NODE(k, L_LET, type, x, abstraction)
+               : LEAN_NODE(k, lambda ? L_LAM : L_PI, type, abstraction);
 }
 
 static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj) {
@@ -220,11 +214,11 @@ static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj)
         .params=vector(r, field(obj, "levelParams"), &r->names),
         .type=expr_at(r, field(obj, "type"))};
     if (k->status) return false;
-    if (decl->name == k->anonymous) return bad(r);
+    if (decl->name == k->anonymous) return unusual_name(r);
     if (!r->attempted) r->attempted = decl->name;
     for (uint32_t i = 0; i < width(k, decl->params); ++i) {
         LeanTerm u = part(k, decl->params, i);
-        if (u == k->anonymous) return bad(r);
+        if (u == k->anonymous) return unusual_name(r);
         for (uint32_t j = 0; j < i; ++j)
             if (part(k, decl->params, j) == u) return bad(r);
     }
@@ -237,18 +231,19 @@ static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj)
     }
     if (kind == LD_DEF) {
         Atom *safety = field(obj, "safety");
-        if (is(safety, "unsafe")) return lean_fail(k, LEAN_REFUSE, "unsafe definition in safe export");
-        if (is(safety, "partial")) return lean_fail(k, LEAN_REFUSE, "partial definition in safe export");
+        if (is(safety, "unsafe") || is(safety, "partial")) return unchecked(r);
         if (!is(safety, "safe")) return lean_fail(k, LEAN_DECLINE, "unknown definition safety");
         Atom *hints = field(obj, "hints");
-        if (is(hints, "abbrev")) decl->height = UINT32_MAX;
+        if (is(hints, "abbrev")) decl->height = LEAN_ABBREVIATION;
         else if (!is(hints, "opaque") &&
                  (!fields(r, hints, "regular") || !small_nat(r, field(hints, "regular"), &decl->height)))
             return bad(r);
     } else if (kind != LD_THM) {
-        bool unsafe;
-        if (!boolean(field(obj, "isUnsafe"), &unsafe)) return bad(r);
-        if (unsafe) return lean_fail(k, LEAN_REFUSE, "unsafe declaration in safe export");
+        /* Some exporters leave the flag out of an opaque constant. */
+        Atom *flag = field(obj, "isUnsafe");
+        bool unsafe = false;
+        if ((flag || kind != LD_OPAQUE) && !boolean(flag, &unsafe)) return bad(r);
+        if (unsafe) return unchecked(r);
     }
     if (kind == LD_AXIOM) return true;
     if (kind != LD_CTOR) decl->members = vector(r, field(obj, "all"), &r->names);
@@ -303,7 +298,7 @@ static bool read_block(Reader *r, const char *kind, Atom *value) {
     if (decl_kind != LD_FAMILY) {
         LeanDecl decl;
         LeanBlock block = {.decls=&decl, .size=1};
-        if (!declaration(r, &decl, decl_kind, value)) return false;
+        if (!declaration(r, &decl, decl_kind, value)) return skipped(r);
         /* Only the type record installs the quotient package. An earlier
          * descriptor can be checked now, but grants no new constants. */
         LeanKernel *k = r->kernel;
@@ -339,7 +334,7 @@ static bool read_block(Reader *r, const char *kind, Atom *value) {
     for (uint32_t i = 0; ok && i < 3; ++i)
         for (uint32_t j = 0; ok && j < parts[i]->expr.len; ++j)
             ok = declaration(r, &b.decls[pos++], (LeanDeclKind)(LD_FAMILY+i), parts[i]->expr.elems[j]);
-    ok = ok && lean_admit(r->kernel, &b);
+    ok = ok ? lean_admit(r->kernel, &b) : skipped(r);
     for (uint32_t i = 0; i < b.size; ++i) free(b.decls[i].rules);
     free(b.decls);
     return ok;
@@ -370,7 +365,6 @@ static bool consume(Reader *r, Atom *a, size_t line) {
     uint64_t id;
     InputTable *table;
     LeanTerm result;
-    TcSpelling display = 0;
     if (natural(field(a, "in"), &id)) {
         table = &r->names;
         result = fields(r, a, "in str num") ? read_name(r, a) : 0;
@@ -380,10 +374,110 @@ static bool consume(Reader *r, Atom *a, size_t line) {
     } else if (natural(field(a, "ie"), &id)) {
         table = &r->exprs;
         result = fields(r, a, "ie bvar sort const app lam forallE letE natVal strVal proj")
-            ? read_expr(r, a, &display) : 0;
+            ? read_expr(r, a) : 0;
     } else return bad(r);
     if (!result || k->status) return bad(r);
-    return append(r, table, id, result, display);
+    return append(r, table, id, result);
+}
+
+/* Most expressions serve a single declaration, usually its proof. Read a
+ * seekable export ahead and mark each expression that is mentioned after
+ * the block of records that introduced it, where a declaration ends each
+ * block. The others leave the table as soon as that declaration is
+ * checked. A document that this pass cannot follow keeps them all. */
+typedef struct {
+    uint64_t *later;  /* one bit per expression, by position */
+    size_t words;
+    uint32_t first;   /* the first expression of the next block */
+    bool known;
+} Document;
+
+static bool mentions_expression(const char *key, size_t n) {
+    static const char *const keys[] = {"fn", "arg", "type", "body", "value", "struct", "rhs"};
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; ++i)
+        if (strlen(keys[i]) == n && !memcmp(keys[i], key, n)) return true;
+    return false;
+}
+
+static bool mark(Document *d, size_t at) {
+    size_t word = at / 64;
+    if (word >= d->words) {
+        size_t words = 2 * word + 64;
+        uint64_t *later = realloc(d->later, words * sizeof *later);
+        if (!later) return false;
+        memset(later + d->words, 0, (words - d->words) * sizeof *later);
+        d->later = later;
+        d->words = words;
+    }
+    d->later[word] |= UINT64_C(1) << (at % 64);
+    return true;
+}
+
+static int after_space(FILE *f) {
+    int c;
+    do c = getc_unlocked(f); while (c == ' ' || c == '\t' || c == '\r');
+    return c;
+}
+
+static bool look_ahead(Document *d, FILE *f) {
+    uint64_t first = 0, count = 0, block = 0;
+    char key[8];
+    size_t n = 0;
+    bool published = false;
+    for (int c = getc_unlocked(f); c != EOF;) {
+        if (c == '"') {
+            bool escaped = false;
+            n = 0;
+            while ((c = getc_unlocked(f)) != EOF && c != '"') {
+                if (n < sizeof key) key[n++] = (char)c;
+                if (c == '\\') { escaped = true; getc_unlocked(f); }
+            }
+            c = after_space(f);
+            if (c != ':') continue;
+            if (escaped) return false;
+            published |= (n == 2 && key[0] == 'i' && strchr("nle", key[1])) ||
+                         (n == 4 && !memcmp(key, "meta", 4));
+            c = after_space(f);
+            bool own = n == 2 && !memcmp(key, "ie", 2);
+            if (!own && !mentions_expression(key, n)) continue;
+            uint64_t id = 0;
+            if (c < '0' || c > '9') return false;
+            for (; c >= '0' && c <= '9'; c = getc_unlocked(f))
+                if ((id = 10*id + (uint64_t)(c-'0')) > UINT32_MAX) return false;
+            if (c != ',' && c != '}' && c != ' ' && c != '\t' && c != '\r') return false;
+            if (own) {
+                if (!count) first = id;
+                if (id != first + count++) return false;
+            } else if (id >= first && id - first < block && !mark(d, (size_t)(id - first))) return false;
+        } else {
+            if (c == '\n') {
+                if (!published) block = count;
+                published = false;
+            }
+            c = getc_unlocked(f);
+        }
+    }
+    return !ferror(f);
+}
+
+static void open_document(Document *d, FILE *input) {
+    *d = (Document){0};
+    off_t start = ftello(input);
+    if (start < 0 || fseeko(input, start, SEEK_SET)) return;
+    d->known = look_ahead(d, input);
+    clearerr(input);
+    if (fseeko(input, start, SEEK_SET)) d->known = false;
+}
+
+static bool needed(const Document *d, size_t at) {
+    return !d->known || (at / 64 < d->words && (d->later[at / 64] >> (at % 64) & 1));
+}
+
+/* Forget the expressions of a checked declaration that nothing mentions
+ * again. A term survives as long as another one or the history holds it. */
+static void release(InputTable *exprs, const Document *d, uint32_t from) {
+    for (uint32_t i = from; i < exprs->ids.count; ++i)
+        if (!needed(d, i)) exprs->terms[i] = 0;
 }
 
 typedef struct {
@@ -391,11 +485,16 @@ typedef struct {
     LeanHistory *history;
     LeanReceipts *receipts;
     LeanReadStats *stats;
+    Document document;
     CettaNativeSha256 digest;
+    /* What is settled, once a declaration is in doubt. */
+    struct { const char *reason; LeanTerm attempted; size_t line, count, checked, roots; uint8_t quot; } doubt;
 } Stream;
 
-/* Collection runs only after a complete declaration. The input may
- * still refer to any earlier export index. Declaration records and any
+enum { LEAN_HEADROOM = 1 << 24 };
+
+/* Collection runs only after a complete declaration. The tables hold
+ * every term that the input can still refer to. Declaration records and any
  * saved arithmetic derivations can also own terms created by checking. */
 static bool retain(TcRetainer *r, LeanTerm x) {
     return !x || tc_retain_term(r, x);
@@ -431,12 +530,12 @@ static bool retain_stream(TcRetainer *r, const void *context) {
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         const InputTable *t = tables[i];
         for (size_t j = 0; j < t->ids.count; ++j)
-            if (!retain(r, t->entries[j].term)) return false;
+            if (!retain(r, t->terms[j])) return false;
     }
     for (size_t i = 0; i < k->count; ++i) {
         const LeanDecl *d = k->decls + i;
         const LeanTerm fields[] = {d->name, d->params, d->type, d->value, d->family, d->members,
-            d->ctors, d->field_levels, d->radix, d->lookup.constructor};
+            d->ctors, d->field_levels, d->field_uses, d->level, d->radix, d->lookup.constructor};
         for (size_t j = 0; j < sizeof fields / sizeof *fields; ++j)
             if (!retain(r, fields[j])) return false;
         for (uint32_t j = 0; j < d->rule_count; ++j)
@@ -466,7 +565,10 @@ static bool collect_stream(Stream *s) {
     }
     bool ok = tc_terms_collect_from(k->terms, h->pinned, retain_stream, s);
     if (ok && s->stats) ++s->stats->collections;
-    h->collect_at = 3 * tc_terms_live(k->terms) + 262144;
+    /* Allow twice the live terms again while they are few. Bounding the
+     * allowance keeps the peak near the size of a large library. */
+    live = tc_terms_live(k->terms);
+    h->collect_at = live + (live < LEAN_HEADROOM / 2 ? 2 * live : LEAN_HEADROOM) + 262144;
     return ok || lean_fail(k, LEAN_RESOURCE, "collecting term store");
 }
 
@@ -476,8 +578,8 @@ static bool collect_stream(Stream *s) {
 static bool same_declaration(const LeanDecl *a, const LeanDecl *b) {
     if (a->kind != b->kind || a->name != b->name || a->params != b->params ||
         a->type != b->type || a->value != b->value || a->family != b->family ||
-        a->members != b->members || a->ctors != b->ctors || a->field_levels != b->field_levels ||
-        a->num_params != b->num_params ||
+        a->members != b->members || a->ctors != b->ctors || a->field_levels != b->field_levels || a->field_uses != b->field_uses ||
+        a->level != b->level || a->num_params != b->num_params ||
         a->indices != b->indices || a->fields != b->fields || a->ordinal != b->ordinal ||
         a->nested != b->nested || a->motives != b->motives || a->minors != b->minors ||
         a->recursive != b->recursive || a->reflexive != b->reflexive ||
@@ -532,6 +634,16 @@ static bool read_line(void *context, Atom *value, size_t line) {
     uint8_t quot = k->quot_seen;
     uint64_t work = k->work, proofs = k->proofs;
     if (check_line(s, value, line)) {
+        const char *doubt = k->doubt || h->engines == 1 ? k->doubt : k[1].doubt;
+        if (doubt && !s->doubt.reason) {
+            s->doubt.reason = doubt;
+            s->doubt.attempted = s->reader[0].attempted;
+            s->doubt.line = line;
+            s->doubt.count = before;
+            s->doubt.checked = checked;
+            s->doubt.roots = h->size;
+            s->doubt.quot = quot;
+        }
         if (k->checked == checked) return true;
         if (lean_reserve(k, (void **)&h->roots, &h->capacity, h->size+1, sizeof(*h->roots)) &&
             (!s->receipts || lean_receipts_block(s->receipts, k, before))) {
@@ -547,8 +659,17 @@ static bool read_line(void *context, Atom *value, size_t line) {
                     s->stats->max_proofs_line = line;
                 }
             }
-            if (h->per_declaration)
-                for (size_t i = 0; i < h->engines; ++i) k[i].remaining = h->budget;
+            for (size_t i = 0; i < h->engines; ++i) {
+                if (h->per_declaration) k[i].remaining = h->budget;
+                release(&s->reader[i].exprs, &s->document, s->document.first);
+                /* A checked proof is never used again: its proposition
+                 * says all that another proof can ask. Only a report on
+                 * the history reads it. */
+                for (size_t j = before; h->checking && j < k[i].count; ++j)
+                    if (k[i].decls[j].kind == LD_THM || k[i].decls[j].kind == LD_OPAQUE)
+                        k[i].decls[j].value = 0;
+            }
+            s->document.first = s->reader[0].exprs.ids.count;
             return collect_stream(s);
         }
     }
@@ -560,6 +681,22 @@ static bool read_line(void *context, Atom *value, size_t line) {
     return lean_fail(k, LEAN_FAULT, "incomplete declaration");
 }
 
+/* Nothing from the first doubt on stays. A refutation found after it
+ * stands, and otherwise the doubt is the verdict. */
+static void resolve(Stream *s) {
+    LeanHistory *h = s->history;
+    if (!s->doubt.reason) return;
+    for (size_t i = 0; i < h->engines; ++i) {
+        lean_restore(&h->kernels[i], s->doubt.count, s->doubt.quot);
+        h->kernels[i].checked = s->doubt.checked;
+    }
+    h->size = s->doubt.roots;
+    if (h->kernels->status) return;
+    h->attempted = s->doubt.attempted;
+    h->kernels->line = s->doubt.line;
+    lean_fail(h->kernels, LEAN_DECLINE, s->doubt.reason);
+}
+
 static void hash_line(void *context, const uint8_t *bytes, size_t n) {
     Stream *s = context;
     cetta_native_sha256_update(&s->digest, bytes, n);
@@ -569,7 +706,7 @@ static void reader_free(Reader *r) {
     InputTable *tables[] = {&r->names, &r->levels, &r->exprs};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         cetta_record_index_free(&tables[i]->ids);
-        free(tables[i]->entries);
+        free(tables[i]->terms);
     }
 }
 
@@ -625,7 +762,7 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
     for (size_t i = 0; i < h->engines; ++i) {
         LeanKernel *current = k+i;
         current->stack_anchor = stack.anchor;
-        current->stack_budget = stack.budget_bytes;
+        current->stack_budget = h->stack ? h->stack - (h->stack >> 4) : stack.budget_bytes;
         current->remaining = h->budget;
         current->retain_equations = opts->emit_mmb || opts->check_mmb;
         current->work = current->proofs = 0;
@@ -633,14 +770,18 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
         current->status = LEAN_ACCEPT;
         current->reason = NULL;
         current->conflict = 0;
+        current->limit = LEAN_NO_LIMIT;
+        current->document = true;
+        current->doubt = NULL;
         Reader *r = &s.reader[i];
         r->kernel = current;
-        if (!append(r, &r->names, 0, current->anonymous, 0) ||
-            !append(r, &r->levels, 0, current->zero, 0)) {
+        if (!append(r, &r->names, 0, current->anonymous) ||
+            !append(r, &r->levels, 0, current->zero)) {
             if (i) lean_fail(k, current->status, current->reason);
             break;
         }
     }
+    if (!k->status) open_document(&s.document, input);
     LeanReceipts receipts = {0};
     if (!k->status && (opts->emit_mmb || opts->check_mmb)) {
         if (h->size) lean_fail(k, LEAN_DECLINE, "receipt needs the full export");
@@ -664,6 +805,7 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
         h->attempted = k->quot[0];
         lean_fail(k, LEAN_REFUSE, "missing Quot declaration");
     }
+    resolve(&s);
     if (!k->checked) lean_fail(k, LEAN_DECLINE, "empty export");
     if (!k->status && opts->root_name && *opts->root_name && !lean_history_root(h, opts->root_name))
         lean_fail(k, LEAN_FAULT, "requested root absent");
@@ -672,6 +814,7 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
         lean_receipts_close(&receipts);
     }
     for (size_t i = 0; i < h->engines; ++i) reader_free(&s.reader[i]);
+    free(s.document.later);
     /* The live term count grows monotonically between collections. */
     if (s.stats && tc_terms_live(k->terms) > s.stats->peak_terms)
         s.stats->peak_terms = tc_terms_live(k->terms);
@@ -681,7 +824,7 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
     return k->status;
 }
 
-int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts, CettaProofEngines engines) {
+static int check_export(const char *path, const CettaLeanCliOpts *opts, CettaProofEngines engines, size_t stack) {
     SymbolTable symbols;
     SymbolTable *prior_symbols = g_symbols;
     if (!prior_symbols) {
@@ -693,6 +836,8 @@ int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts, Cett
     LeanKernel *k = h.kernels;
     if (lean_history_open(&h, opts, engines)) {
         k->receipt_log = stderr;
+        h.stack = stack;
+        h.checking = !opts->explain && !opts->emit_mmb && !opts->check_mmb;
         FILE *input = !strcmp(path, "-") ? stdin : fopen(path, "rb");
         if (!input) lean_fail(k, LEAN_FAULT, "cannot open export");
         else if (input == stdin && opts->check_mmb && !strcmp(opts->check_mmb, "-"))
@@ -721,4 +866,41 @@ int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts, Cett
         symbol_table_free(&symbols);
     }
     return fflush(stdout) || ferror(stdout) ? LEAN_FAULT : status;
+}
+
+/* Comparison and evaluation recurse as deeply as the terms nest. Give a
+ * whole document a thread whose stack leaves room for that. Only pages
+ * that are touched take up memory. */
+typedef struct {
+    const char *path;
+    const CettaLeanCliOpts *opts;
+    CettaProofEngines engines;
+    SymbolTable *symbols;
+    size_t stack;
+    int status;
+} Check;
+
+static void *check_thread(void *context) {
+    Check *c = context;
+    g_symbols = c->symbols;
+    c->status = check_export(c->path, c->opts, c->engines, c->stack);
+    return NULL;
+}
+
+int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts, CettaProofEngines engines) {
+    Check check = {.path=path, .opts=opts, .engines=engines, .symbols=g_symbols};
+    for (size_t size = (size_t)1 << 30; size >= (size_t)1 << 26; size >>= 2) {
+        pthread_attr_t attr;
+        pthread_t thread;
+        if (pthread_attr_init(&attr)) break;
+        check.stack = size;
+        bool started = !pthread_attr_setstacksize(&attr, size) &&
+                       !pthread_create(&thread, &attr, check_thread, &check);
+        pthread_attr_destroy(&attr);
+        if (started) {
+            pthread_join(thread, NULL);
+            return check.status;
+        }
+    }
+    return check_export(path, opts, engines, 0);
 }

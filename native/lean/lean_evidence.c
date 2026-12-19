@@ -238,7 +238,7 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
     case LT_PROJ: {
         if (op != L_PROJ || !typing(p, g, third(k, a)) || !formation(k, q, g, p->b))
             return false;
-        bool proof = !lean_level_positive(k, first(k, q->b));
+        bool proof = !lean_level_nonzero(k, first(k, q->b));
         uint32_t dep = UINT32_MAX;
         LeanTerm expected = lean_field_type(k, p->a, p->b, first(k, a),
             index_of(k, second(k, a)), proof ? &dep : NULL);

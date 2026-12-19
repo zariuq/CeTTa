@@ -96,7 +96,7 @@ static LeanProof infer_projection(LeanKernel *k, LeanTerm g, LeanTerm a, LeanPro
     if (!p || !q) return 0;
     LeanTerm type = result(k, p);
     LeanProof r = 0, prior = 0;
-    bool proof = !lean_level_positive(k, first(k, result(k, q)));
+    bool proof = !lean_level_nonzero(k, first(k, result(k, q)));
     uint32_t dep = UINT32_MAX;
     LeanTerm field = lean_field_type(k, obj, type, first(k, a), index_of(k, second(k, a)),
                                      proof ? &dep : NULL);
@@ -114,9 +114,8 @@ static LeanProof infer_projection(LeanKernel *k, LeanTerm g, LeanTerm a, LeanPro
 
 const LeanDecl *lean_reference(LeanKernel *k, LeanTerm name) {
     const LeanDecl *d = lean_find(k, name);
-    if (!d)
-        for (unsigned i = 0; i < 4; ++i)
-            if (name == k->quot[i]) lean_fail(k, LEAN_REFUSE, "missing Quot declaration");
+    if (!d && lean_quotient_name(k, name)) lean_fail(k, LEAN_REFUSE, "missing Quot declaration");
+    if (d && d->hidden) k->hidden = true;
     return d;
 }
 
@@ -200,7 +199,9 @@ LeanTerm lean_constructor(LeanKernel *k, LeanTerm ty, bool singleton) {
     if (!singleton) {
         if (d->kind != LD_FAMILY || d->recursive || d->indices || n != d->num_params ||
             width(k, d->ctors) != 1) return 0;
-        return constant(k, part(k, d->ctors, 0), second(k, h));
+        const LeanDecl *ctor = lean_find(k, part(k, d->ctors, 0));
+        return ctor && lean_projectable(k, d, ctor, second(k, h))
+            ? constant(k, ctor->name, second(k, h)) : 0;
     }
     if (d->kind != LD_REC || !d->singleton || d->rule_count != 1 || d->rules[0].fields) return 0;
     const LeanDecl *ctor = lean_find(k, d->rules[0].constructor);
@@ -373,6 +374,225 @@ bool lean_can_unfold(LeanKernel *k, LeanTerm g, LeanTerm term, bool unfold, Lean
     return d && d->kind == LD_DEF;
 }
 
+/* The function that returns field j of a telescope of binders. */
+static LeanTerm choose(LeanKernel *k, LeanTerm binders, uint32_t j, uint32_t depth) {
+    if (tag(k, binders) != L_PI) return var(k, depth-j-1);
+    return lam(k, domain(k, binders), choose(k, body_of(k, binders), j, depth+1));
+}
+
+typedef struct {
+    LeanKernel *k;
+    const LeanDecl *rec, *ctor;
+    LeanTerm call, levels, into_prop;
+    uint32_t arity;
+} Elimination;
+
+static LeanTerm argument(const Elimination *e, uint32_t i) {
+    return lean_arg(e->k, e->call, e->arity-i-1);
+}
+
+static LeanTerm field_of_proof(const Elimination *, uint32_t j, const LeanTerm *indices, LeanTerm proof);
+
+static LeanTerm type_of_field(const Elimination *e, uint32_t j, const LeanTerm *indices, LeanTerm proof) {
+    LeanKernel *k = e->k;
+    LeanTerm t = lean_instantiate(k, e->ctor->type, e->ctor->params, e->levels);
+    for (uint32_t i = 0; t && i < e->rec->num_params; ++i) t = lean_specialize(k, t, argument(e, i), NULL);
+    for (uint32_t i = 0; t && i < j; ++i) t = lean_specialize(k, t, field_of_proof(e, i, indices, proof), NULL);
+    return tag(k, t) == L_PI ? domain(k, t) : 0;
+}
+
+/* Eliminate into Prop to obtain a field that is a proof. Elimination
+ * into types requires that any other field be one of the indices. */
+static LeanTerm field_of_proof(const Elimination *e, uint32_t j, const LeanTerm *indices, LeanTerm proof) {
+    LeanKernel *k = e->k;
+    uint32_t params = e->rec->num_params, n = e->rec->indices;
+    if (!lean_level_eq(k, part(k, e->ctor->field_levels, j), k->zero)) {
+        LeanTerm t = e->ctor->type;
+        while (tag(k, t) == L_PI) t = body_of(k, t);
+        LeanTerm x = var(k, e->ctor->fields-j-1);
+        for (uint32_t i = 0; i < n; ++i)
+            if (lean_arg(k, t, n-i-1) == x) return indices[i];
+        return 0;
+    }
+    /* The motive at fresh indices and a fresh proof of that instance. */
+    const LeanDecl *family = lean_find(k, e->rec->family);
+    LeanTerm *fresh = malloc((n+1) * sizeof(*fresh)), *types = malloc((n+1) * sizeof(*types)), out = 0;
+    if (!family || !fresh || !types) {
+        lean_fail(k, LEAN_RESOURCE, "constructor form");
+        goto done;
+    }
+    LeanTerm t = lean_instantiate(k, family->type, family->params, e->levels);
+    LeanTerm here = constant(k, family->name, e->levels);
+    for (uint32_t i = 0; i < params; ++i) {
+        t = lean_specialize(k, t, argument(e, i), NULL);
+        here = app(k, here, argument(e, i));
+    }
+    for (uint32_t i = 0; i <= n; ++i) {
+        fresh[i] = local_name(k, i);
+        types[i] = i < n ? domain(k, t) : here;
+        if (i < n) {
+            t = lean_specialize(k, t, fresh[i], NULL);
+            here = app(k, here, fresh[i]);
+        }
+    }
+    LeanTerm motive = type_of_field(e, j, fresh, fresh[n]);
+    for (uint32_t i = n+1; motive && i; --i)
+        motive = abstract_as(k, L_LAM, fresh[i-1], types[i-1], motive);
+    if (!motive) goto done;
+    LeanTerm levels = e->into_prop;
+    t = lean_instantiate(k, e->rec->type, e->rec->params, levels);
+    out = constant(k, e->rec->name, levels);
+    for (uint32_t i = 0; t && i < params; ++i) {
+        t = lean_specialize(k, t, argument(e, i), NULL);
+        out = app(k, out, argument(e, i));
+    }
+    t = lean_specialize(k, t, motive, NULL);
+    out = t ? app(k, app(k, out, motive), choose(k, domain(k, t), j, 0)) : 0;
+    for (uint32_t i = 0; out && i < n; ++i) out = app(k, out, indices[i]);
+    if (out) out = app(k, out, proof);
+done:
+    free(fresh);
+    free(types);
+    return out;
+}
+
+/* The variable or constant, with its arguments, at which the evaluation
+ * of a proof stops. */
+static LeanTerm origin(LeanKernel *k, LeanTerm g, LeanTerm proof) {
+    while (lean_tick(k)) {
+        LeanTerm known = tc_memo_get(&k->graph.origin, lean_key(g, proof));
+        if (known) return known;
+        /* A closed term has been evaluated outside every scope. */
+        LeanTerm scope = tc_locally_closed(k->terms, proof) == TC_DECIDED_ADMITTED ? k->nil : g;
+        LeanTerm value = result(k, tc_memo_get(&k->graph.weak, lean_key(scope, proof)));
+        if (value) proof = value;
+        uint32_t n;
+        LeanTerm head = lean_spine(k, proof, &n), next;
+        uint32_t arity = eliminator_arity(tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL);
+        if (tag(k, head) == L_PROJ) next = third(k, head);
+        else if (arity && n >= arity) next = lean_arg(k, proof, n - arity);
+        else return proof;
+        proof = next;
+    }
+    return 0;
+}
+
+/* Does a theorem occur in the term, or a constant that rests on an axiom or
+ * on an opaque constant? */
+enum { SEEN = 1, THEOREM = 2, HIDDEN = 4 };
+
+static uint32_t constants_in(LeanKernel *k, LeanTerm t) {
+    if (!width(k, t)) return SEEN;
+    uint32_t found = tc_memo_get(&k->graph.constants, t);
+    if (found || !lean_tick(k)) return found;
+    found = SEEN;
+    if (tag(k, t) == L_CONST) {
+        const LeanDecl *d = lean_find(k, first(k, t));
+        if (d) found |= (d->kind == LD_THM ? THEOREM : 0) | (d->hidden ? HIDDEN : 0);
+    } else
+        for (uint32_t i = 1; i < width(k, t); ++i) found |= constants_in(k, part(k, t, i));
+    lean_put(k, &k->graph.constants, t, found);
+    return found;
+}
+
+/* Has the term a normal form that rests on no local variable, axiom or
+ * opaque constant? Evaluate it only as far as that takes. */
+static bool determined(LeanKernel *k, LeanTerm g, LeanTerm t) {
+    if (tc_memo_get(&k->graph.origin, lean_key(g, t))) return true;
+    if (constants_in(k, t) & HIDDEN) return false;
+    if (tc_locally_closed(k->terms, t) == TC_DECIDED_ADMITTED) return true;
+    t = result(k, lean_whnf(k, g, t));
+    if (!t || (constants_in(k, t) & HIDDEN)) return false;
+    if (tc_locally_closed(k->terms, t) == TC_DECIDED_ADMITTED) return true;
+    uint32_t n;
+    bool ok = tag(k, lean_spine(k, t, &n)) == L_CONST;
+    for (uint32_t i = 0; ok && i < n; ++i) ok = determined(k, g, lean_arg(k, t, i));
+    return ok;
+}
+
+/* Every proof of the quotient of a proposition is the class of an element.
+ * Lifting the identity finds it, since the elements are proofs and agree. */
+static LeanTerm quotient_form(LeanKernel *k, LeanTerm call) {
+    const LeanDecl *eq = lean_find(k, k->eq);
+    uint32_t n;
+    LeanTerm u = part(k, second(k, lean_spine(k, call, &n)), 0), level = LEAN_TUPLE(k, u);
+    LeanTerm a = lean_arg(k, call, 5), r = lean_arg(k, call, 4), q = second(k, call);
+    if (!eq || !level) return 0;
+    LeanTerm same = app2(k, constant(k, part(k, eq->ctors, 0), level), lift(k, a, 3), var(k, 2));
+    LeanTerm related = app2(k, lift(k, r, 2), var(k, 1), var(k, 0));
+    LeanTerm agree = lam(k, a, lam(k, lift(k, a, 1), lam(k, related, same)));
+    LeanTerm element = app3(k, constant(k, k->quot[2], LEAN_TUPLE(k, u, u)), a, r, a);
+    element = app3(k, element, lam(k, a, var(k, 0)), agree, q);
+    return app3(k, constant(k, k->quot[1], level), a, r, element);
+}
+
+/* A recursion on a proof, such as one of accessibility, can be held up
+ * by a theorem, which hides its proof. Every proof of the proposition
+ * equals one in constructor form, with fields that eliminate the given
+ * proof. When that rests on no axiom, no opaque constant and no local
+ * variable, the hidden proof evaluates to a constructor as well, and the
+ * recursion comes to an end. The same holds for a function lifted to the
+ * quotient of a proposition.
+ *
+ * Such a recursion can be long, and equal inputs usually decide a
+ * comparison without it. So leave it alone until the declaration has
+ * failed. */
+LeanProof lean_proof_form(LeanKernel *k, LeanTerm g, LeanTerm call) {
+    uint32_t n;
+    LeanTerm head = lean_spine(k, call, &n), actual = second(k, head);
+    const LeanDecl *rec = lean_root_decl(k, call), *ctor = NULL;
+    if (!rec || !lean_saturated(rec, n)) return 0;
+    bool quot = rec->kind == LD_QUOT;
+    uint32_t levels = 0;
+    if (quot) {
+        if (rec->ordinal != 2 || !lean_level_eq(k, part(k, actual, 0), k->zero) ||
+            lean_level_eq(k, part(k, actual, 1), k->zero)) return 0;
+    } else {
+        if (rec->rule_count != 1 || rec->motives != 1 || rec->minors != 1) return 0;
+        ctor = lean_find(k, rec->rules[0].constructor);
+        levels = ctor ? width(k, ctor->params) : 0;
+        if (!ctor || width(k, actual) != levels+1 || part(k, actual, 0) == k->zero ||
+            lean_data_family(k, lean_find(k, rec->family))) return 0;
+    }
+    LeanTerm proof = second(k, call), source = origin(k, g, proof);
+    const LeanDecl *theorem = source ? lean_root_decl(k, source) : NULL;
+    /* Nor is it known what a theorem further in would have led to. */
+    if (!source || !((constants_in(k, proof) | constants_in(k, source)) & THEOREM)) return 0;
+    bool known = theorem && theorem->kind == LD_THM && k->proof_forms != LEAN_NO_FORM;
+    if (k->proof_forms != LEAN_EVERY_FORM && !(known && determined(k, g, proof))) {
+        k->held_by_proof = true;
+        return 0;
+    }
+    lean_put(k, &k->graph.origin, lean_key(g, proof), source);
+    if (quot) {
+        LeanTerm form = quotient_form(k, call);
+        return form ? lean_proof_equality(k, g, proof, form) : 0;
+    }
+    LeanTerm local[16], *xs = levels+1 <= 16 ? local : malloc((levels+1) * sizeof(*xs));
+    LeanTerm *indices = malloc((rec->indices+1) * sizeof(*indices));
+    LeanProof equal = 0;
+    if (!xs || !indices) {
+        lean_fail(k, LEAN_RESOURCE, "constructor form");
+        goto done;
+    }
+    xs[0] = k->zero;
+    for (uint32_t i = 0; i < levels; ++i) xs[i+1] = part(k, actual, i+1);
+    Elimination e = {.k=k, .rec=rec, .ctor=ctor, .call=call, .arity=n,
+                     .levels=lean_vector(k, xs+1, levels), .into_prop=lean_vector(k, xs, levels+1)};
+    for (uint32_t i = 0; i < rec->indices; ++i) indices[i] = lean_arg(k, call, rec->indices-i);
+    LeanTerm form = constant(k, ctor->name, e.levels);
+    for (uint32_t i = 0; i < rec->num_params; ++i) form = app(k, form, argument(&e, i));
+    for (uint32_t j = 0; form && j < ctor->fields; ++j) {
+        LeanTerm x = field_of_proof(&e, j, indices, proof);
+        form = x ? app(k, form, x) : 0;
+    }
+    if (form) equal = lean_proof_equality(k, g, proof, form);
+done:
+    if (xs != local) free(xs);
+    free(indices);
+    return equal;
+}
+
 static LeanProof recursor(LeanKernel *k, LeanTerm g, LeanTerm a,
                            const LeanDecl *d, uint32_t n, LeanTerm *force) {
     bool quot = d->kind == LD_QUOT;
@@ -383,7 +603,11 @@ static LeanProof recursor(LeanKernel *k, LeanTerm g, LeanTerm a,
     LeanProof p = decl && decl->kind == LD_CTOR ? lean_refl(k, g, major) : lean_data_head(k, g, major, force);
     if (!p) return 0;
     LeanProof q = lean_computation(k, quot ? LE_QUOT : LE_IOTA, g, a, p, 0);
-    if (q || quot) return q;
+    if (q) return q;
+    if (quot) {
+        LeanProof class = lean_proof_form(k, g, a);
+        return class ? lean_computation(k, LE_QUOT, g, a, class, 0) : 0;
+    }
     if (d->singleton && d->rule_count == 1 && !d->rules[0].fields) {
         /* K is justified by proof irrelevance at this very instance.
          * A stuck index must agree with the constructor's index. */
@@ -399,7 +623,8 @@ static LeanProof recursor(LeanKernel *k, LeanTerm g, LeanTerm a,
         LeanProof eta = ty ? lean_computation(k, LE_STRUCT, g, major, ty, 0) : 0;
         if (eta) return lean_computation(k, LE_IOTA, g, a, eta, 0);
     }
-    return 0;
+    LeanProof proof = lean_proof_form(k, g, a);
+    return proof ? lean_computation(k, LE_IOTA, g, a, proof, 0) : 0;
 }
 
 LeanProof lean_head_step(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold, LeanTerm *force) {
@@ -474,10 +699,7 @@ const LeanDecl *lean_root_decl(LeanKernel *k, LeanTerm a) {
 }
 
 bool lean_data_family(LeanKernel *k, const LeanDecl *family) {
-    if (!family || family->kind != LD_FAMILY) return false;
-    LeanTerm type = family->type;
-    while (tag(k, type) == L_PI) type = body_of(k, type);
-    return tag(k, type) == L_SORT && lean_level_positive(k, first(k, type));
+    return family && family->kind == LD_FAMILY && lean_level_positive(k, family->level);
 }
 
 /* Stop comparing a constructor spine as soon as two rigid fields
@@ -505,9 +727,13 @@ bool lean_clash(LeanKernel *k, LeanTerm a, LeanTerm b, LeanTerm *conflict) {
     return false;
 }
 
+/* A call can return one of its arguments, or what a branch returns. */
 static bool argument_of(LeanKernel *k, LeanTerm arg, LeanTerm t) {
+    bool closed = tc_locally_closed(k->terms, arg) == TC_DECIDED_ADMITTED;
     while (tag(k, t) == L_APP) {
-        if (second(k, t) == arg) return true;
+        LeanTerm x = second(k, t);
+        while (closed && tag(k, x) == L_LAM) x = body_of(k, x);
+        if (x == arg) return true;
         t = first(k, t);
     }
     return false;
@@ -518,7 +744,6 @@ bool lean_preferred(LeanKernel *k, const LeanDecl *f, LeanTerm a, const LeanDecl
     if (!h || h->kind != LD_DEF || argument_of(k, b, a)) return true;
     if (argument_of(k, a, b)) return false;
     if (!!f->arithmetic != !!h->arithmetic) return !f->arithmetic;
-    if (tag(k, a) != tag(k, b)) return tag(k, a) == L_APP;
     return f->height >= h->height;
 }
 
@@ -545,6 +770,13 @@ LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     LeanProof found = tc_memo_get(&k->graph.compared, key);
     if (found) return found;
     if (k->graph.blocked.used && tc_memo_get(&k->graph.blocked, key)) return 0;
+    /* An attempt repeats a comparison only with twice the sum that was
+     * too small before. */
+    uint64_t spent = tc_memo_get(&k->graph.unfinished, key), start = k->work;
+    if (k->attempts && 2 * spent > k->remaining) {
+        lean_give_up(k, LEAN_SPENT, "work");
+        return 0;
+    }
     LeanTerm residual = pair;
     LeanProof eq;
     if (g != k->nil && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED &&
@@ -562,6 +794,7 @@ LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     if (!k->status) {
         if (eq) lean_put(k, &k->graph.compared, key, eq);
         else lean_put(k, &k->graph.blocked, key, residual);
-    }
+    } else if (k->limit == LEAN_SPENT && k->work - start > spent && k->work - start < UINT32_MAX)
+        tc_memo_put(&k->graph.unfinished, key, (uint32_t)(k->work - start));
     return eq;
 }

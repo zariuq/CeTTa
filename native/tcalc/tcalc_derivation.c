@@ -8,7 +8,14 @@
 #include <string.h>
 
 typedef struct {
+    TcTerm *value;
+    size_t count, capacity, preferred;
+    TcTermMemo seen;
+} Preimages;
+
+typedef struct {
     TcTerm sort, source, closed_source, closed_sort, sorts, suggestion;
+    Preimages *preimages;
     uint32_t spelling; /* formal display names, independent of the closed call key */
     TcSortEntry *opened;
     size_t openings;
@@ -30,6 +37,9 @@ struct TcPremiseTable {
     bool with_premises[TC_EDGE_RELATIONS];
     bool unresolved, has_paths;
     TcTermSupply *supply;
+    size_t current;  /* requests can reallocate the demand array */
+    bool *incoming; /* permitted orientations for this one equation request */
+    bool seeking, collecting;
     TcTerm suggestion;
     size_t input_prefix;
     bool generating;
@@ -424,7 +434,10 @@ TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
     const char *label = program->name + rule.name;
     TcTerm fields[] = {symbol(terms, direction), tc_string(terms, label, strlen(label)),
                        address, move.written ? move.written : move.value, move.premises};
-    return tc_expression(terms, fields, move.premises ? 5 : 4);
+    TcTerm edge = tc_expression(terms, fields, move.premises ? 5 : 4);
+    if (!edge || !move.symmetric) return edge;
+    TcTerm inverse[] = {symbol(terms, "symmetry"), move.value, edge};
+    return tc_expression(terms, inverse, 3);
 }
 
 TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
@@ -553,6 +566,15 @@ void tc_premise_unresolved(TcPremiseTable *table) {
     table->unresolved = true;
 }
 
+/* Ask the same fair enumeration used for open premise inputs for
+ * another round when a context can have arbitrarily many layers. */
+bool tc_premise_expand(TcPremiseTable *table, size_t needed) {
+    if (!table) return false;
+    if (needed <= table->input_prefix) return true;
+    table->generating = table->unresolved = true;
+    return false;
+}
+
 /* An open family requests another finite prefix. It stays runnable even
  * when no answer has been added since the last round. The proposal pass
  * at prefix zero is always tried before any generated assignment. */
@@ -627,10 +649,17 @@ void tc_premise_table_free(TcPremiseTable *table) {
     for (size_t i = 0; i < table->count; ++i) {
         free(table->demand[i].opened);
         free(table->demand[i].answer);
+        Preimages *sources = table->demand[i].preimages;
+        if (sources) {
+            free(sources->seen.slots);
+            free(sources->value);
+            free(sources);
+        }
         tc_reachability_free(table->demand[i].reach);
     }
     free(table->attempted.slots);
     tc_term_supply_free(table->supply);
+    free(table->incoming);
     free(table->demand);
     free(table);
 }
@@ -680,6 +709,114 @@ static TcDecision visit_reachability(TcTerms *terms, const ProgramView *program,
     return status;
 }
 
+/* An unresolved match asks for the other orientation of that
+ * declaration. Reversing unrelated equations would duplicate direct
+ * proofs. A declaration name may have several typed instances. */
+TcDecision tc_premise_inverse(TcPremiseTable *table, const ProgramView *program, TcStoredRule blocked) {
+    if (!table || !table->collecting || blocked.takes != 1 || blocked.makes != 1 ||
+        blocked.tells || blocked.check_count) return TC_DECIDED_DECLINED;
+    bool seed = false;
+    for (size_t j = 0; j < program->rules; ++j) {
+        TcStoredRule r = program->rule[j];
+        if (!r.contextual || r.direction == TC_REWRITE || r.direction == blocked.direction ||
+            r.takes != 1 || r.makes != 1 || r.tells || r.check_count || r.reads != blocked.reads ||
+            r.sort != blocked.sort || r.target_sort != blocked.target_sort || r.locals != blocked.locals)
+            continue;
+        const TcTerm *a = program->term + blocked.terms, *b = program->term + r.terms;
+        if (a[0] != b[1 + r.reads] || b[0] != a[1 + r.reads] ||
+            memcmp(a + 1, b + 1, r.reads * sizeof(*a)) ||
+            strcmp(program->name + blocked.name, program->name + r.name)) continue;
+        if (!table->incoming) {
+            table->incoming = calloc(program->rules, sizeof(*table->incoming));
+            if (!table->incoming) return TC_DECIDED_NO_MEMORY;
+        }
+        table->incoming[j] = true;
+        table->seeking = true;
+        seed = !table->demand[table->current].visited;
+    }
+    return seed ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+}
+
+/* A finite prefix belongs to the caller. In particular a candidate
+ * can mention an enclosing name absent from a different request. */
+bool tc_premise_offer(TcPremiseTable *table, TcTerm value, bool preferred) {
+    if (!value) return false;
+    Demand *entry = &table->demand[table->current];
+    if (!entry->preimages) entry->preimages = calloc(1, sizeof(*entry->preimages));
+    Preimages *p = entry->preimages;
+    if (!p) return false;
+    if (tc_memo_get(&p->seen, value)) return true;
+    if (p->count == p->capacity) {
+        TcTerm *more = grow(p->value, &p->capacity, sizeof(*more));
+        if (!more) return false;
+        p->value = more;
+    }
+    /* Keep a dense prefix of hints and goal-directed proposals.
+     * The displaced source is still tried before enumeration. */
+    size_t i = preferred ? p->preferred++ : p->count;
+    if (i < p->count) p->value[p->count] = p->value[i];
+    p->value[i] = value;
+    ++p->count;
+    tc_memo_put(&p->seen, value, value);
+    return tc_memo_get(&p->seen, value) != 0;
+}
+
+/* An equation need not be invertible by matching. In parallel with
+ * the ordinary attempts, propose a predecessor and run the actual
+ * equation rules from it. Only a firing back to this exact typed
+ * endpoint licenses symmetry. There is no inverse rule for a rewrite. */
+static TcDecision seek_preimage(TcTerms *terms, const ProgramView *program,
+                                const TcInterpretation *how, TcPremiseTable *table,
+                                Demand request, TcContextMoves **moves, uint64_t *remaining) {
+    table->generating = table->unresolved = true;
+    if (!request.input_prefix) return TC_DECIDED_ADMITTED;
+    /* A new source gets a turn with the known endpoint first. Interleave
+     * every source with every prefix of its own call and filling search. */
+    uint64_t turn = request.input_prefix - 1, pair = turn / 2;
+    /* A conditional proof can first become available after an earlier
+     * trial. Revisit growing finite sets of pairs on the odd turns. */
+    if (turn & 1)
+        for (uint64_t block = 1; block <= pair; block *= 2) pair -= block;
+    size_t rank = (turn & 1) ? (size_t)tc_split_rank(&pair) : (size_t)pair;
+    table->input_prefix = (turn & 1) ? (size_t)pair : 0;
+    table->suggestion = table->input_prefix ? 0 : request.source;
+    TcOpenScope scope = {request.opened, request.openings};
+    TcGoal trial = {.sort = request.sort};
+    TcDecision status = TC_DECIDED_ADMITTED;
+    size_t n = request.preimages ? request.preimages->count : 0;
+    if (rank < n) trial.source = request.preimages->value[rank];
+    else status = tc_term_in_scope(terms, program, &table->supply, rank - n, request.sort,
+                                   false, false, scope, &trial.source, remaining);
+    if (status == TC_DECIDED_ADMITTED)
+        status = tc_form_goal(terms, program, &trial, scope, remaining);
+    if (status == TC_DECIDED_ADMITTED)
+        status = tc_inhabitant_formed(terms, program, trial.source, request.sort, scope, remaining);
+    if (status != TC_DECIDED_ADMITTED) return status;
+    if (trial.source == request.source) return TC_DECIDED_DECLINED;
+    ProgramView selected = *program;
+    selected.displayed = trial.source;
+    selected.spelling = trial.source_names;
+    TcContextMoves *incoming = tc_labeled_moves_in(terms, &selected, how, trial.source, request.sort,
+                                                   true, request.places, (*moves)->witness, table,
+                                                   scope, table->incoming, remaining);
+    if (!incoming) return TC_DECIDED_NO_MEMORY;
+    status = tc_contextual_status(incoming);
+    for (size_t j = 0; j < incoming->count; ++j) {
+        TcContextMove move = incoming->move[j];
+        if (move.value != request.source || (move.sort && move.sort != request.sort)) continue;
+        if (!move.written) move.written = move.value;
+        move.value = trial.source;
+        move.spelling = trial.source_names;
+        move.symmetric = move.formed = true;
+        if (!tc_record_move(moves, move, tc_move_place(incoming, move))) {
+            status = TC_DECIDED_NO_MEMORY;
+            break;
+        }
+    }
+    tc_contextual_free(incoming);
+    return status;
+}
+
 static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                         TcPremiseTable *table, size_t i, bool witness, TcContextMoves **first,
                         uint64_t *remaining) {
@@ -705,9 +842,24 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
     ProgramView selected = *program;
     selected.displayed = input;
     selected.spelling = request.spelling;
+    table->seeking = false;
+    table->current = i;
+    table->collecting = equation;
+    if (equation && table->incoming)
+        memset(table->incoming, 0, program->rules * sizeof(*table->incoming));
     TcContextMoves *moves = tc_labeled_moves_in(terms, &selected, &local, input, type, equation,
-                                                  request.places, witness, table, scope, remaining);
+                                                request.places, witness, table, scope, NULL, remaining);
+    table->collecting = false;
     if (!moves) return TC_DECIDED_NO_MEMORY;
+    if (equation && table->seeking && *remaining) {
+        TcDecision attempt = seek_preimage(terms, &selected, &local, table, request, &moves, remaining);
+        if (attempt == TC_DECIDED_INTERRUPTED && !*remaining) status = attempt;
+        if (attempt != TC_DECIDED_ADMITTED && attempt != TC_DECIDED_DECLINED &&
+            attempt != TC_DECIDED_INTERRUPTED) {
+            tc_contextual_free(moves);
+            return attempt;
+        }
+    }
     for (size_t j = 0; j < moves->count; ++j) {
         TcContextMove move = moves->move[j];
         Demand *entry = &table->demand[i];

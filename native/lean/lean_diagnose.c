@@ -53,6 +53,17 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         return mismatch(k, extend(k, g, domain(k, a)), body_of(k, a), body_of(k, b));
     }
     if (l == L_NAT && r == L_NAT) return conflict(k, rest, "conversion: different natural numbers");
+    if ((l == L_NAT) != (r == L_NAT)) {
+        LeanTerm literal = l == L_NAT ? a : b, other = literal == a ? b : a;
+        const LeanDecl *c = lean_root_decl(k, other);
+        if (c && c->kind == LD_CTOR && c->family == k->nat) {
+            bool zero = first(k, literal) == small(k, 0);
+            if (zero != (c->name == k->nat_zero))
+                return conflict(k, rest, "conversion: different natural numbers");
+            LeanTerm next = zero ? 0 : expansion(k, g, literal, LE_LITERAL);
+            return next ? mismatch(k, g, second(k, next), second(k, other)) : NULL;
+        }
+    }
     /* A literal can be compared through its expansion. Use the actual
      * comparison, since the spelling alone says nothing about ofList. */
     if ((l == L_STRING) != (r == L_STRING)) {
@@ -73,10 +84,10 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         return conflict(k, rest, "conversion: recursor blocked on its major premise");
     if (l == L_APP && r == L_APP && m == n &&
         ((d && d == e && d->kind != LD_DEF) || f == h)) {
-        const char *why = mismatch(k, g, first(k, a), first(k, b));
-        if (why) return why;
-        why = mismatch(k, g, second(k, a), second(k, b));
-        if (why) return why;
+        for (uint32_t j = n; j; --j) {
+            const char *why = mismatch(k, g, lean_arg(k, a, j-1), lean_arg(k, b, j-1));
+            if (why) return why;
+        }
     }
     if (d && e && d != e) {
         if (d->kind == LD_CTOR && e->kind == LD_CTOR && d->family == e->family &&
@@ -159,7 +170,8 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
         if (!field) return NULL;
         LeanTerm sort = inferred(k, g, t);
         if (tag(k, sort) != L_SORT) sort = exposed(k, g, sort);
-        if (tag(k, sort) != L_SORT || lean_level_positive(k, first(k, sort))) return NULL;
+        if (sort && tag(k, sort) != L_SORT) return "type of a projection receiver must inhabit a sort";
+        if (!sort || lean_level_nonzero(k, first(k, sort))) return NULL;
         if (dep != UINT32_MAX) {
             LeanTerm prev = projection(k, a, dep, obj);
             if (!inferred(k, g, prev)) return requirement(k, g, prev, 0);

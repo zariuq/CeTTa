@@ -182,8 +182,10 @@ bool variant_shape_canonicalize_bindings(Arena *dst, const Bindings *src,
     bindings_init(out);
     if (!src)
         return true;
-    if (src->owners)
-        bindings_inherit_owners(out, src);
+    if (src->owners && !bindings_inherit_owners(out, src)) {
+        bindings_free(out);
+        return false;
+    }
     BindingsIterator iterator = {.bindings = src};
     Binding logical_binding;
     while (bindings_iterator_next(&iterator, &logical_binding)) {
@@ -231,8 +233,10 @@ bool variant_shape_materialize_bindings(Arena *dst, const Bindings *src,
     bindings_init(out);
     if (!src)
         return true;
-    if (src->owners)
-        bindings_inherit_owners(out, src);
+    if (src->owners && !bindings_inherit_owners(out, src)) {
+        bindings_free(out);
+        return false;
+    }
     BindingsIterator iterator = {.bindings = src};
     Binding logical_binding;
     while (bindings_iterator_next(&iterator, &logical_binding)) {

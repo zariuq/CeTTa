@@ -50,6 +50,10 @@ class RepositorySuiteTests(unittest.TestCase):
         stages = runner.stage_gates(database)
         planned, missing = runner.selected_gates(stages, database, runner.STAGES, [])
         self.assertFalse(missing)
+        self.assertFalse("test-atp-lanes" in runner.closure(prerequisites, "test"),
+                         "the full ATP suite must stay out of make test")
+        self.assertEqual(planned["correctness"].count("test-atp-lanes"), 1,
+                         "full qualification must run the ATP suite exactly once")
         self.assertTrue({
             "test-gslt-petta-direct-v1",
             "test-gslt-empty-relations-v1",

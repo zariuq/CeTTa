@@ -263,7 +263,7 @@ def main():
             raise AssertionError(('receipt labels', actual, expected))
         external(labels, doc)
         anonymous = repeated(lines[0]).replace(b'"name": 1', b'"name": 0', 1)
-        run('anonymous', [*lean('native'), '--emit-mmb', root / 'anonymous.mmb', '-'], anonymous, (1,))
+        run('anonymous', [*lean('native'), '--emit-mmb', root / 'anonymous.mmb', '-'], anonymous, (2,))
         roundtrip(root, 'forward', returning_a_function(True), returning_a_function(False))
         roundtrip(root, 'lambda prefix', returning_a_function(True, inline=True),
                   returning_a_function(False, inline=True))

@@ -5502,7 +5502,7 @@ static void rho_async_end_visit(RhoAsyncExecutor *executor, RhoTask *task,
     rho_task_end(executor, NULL, task);
 }
 
-static void rho_async_executor_init(RhoAsyncExecutor *executor,
+static bool rho_async_executor_init(RhoAsyncExecutor *executor,
                                     Arena *global_arena,
                                     const RhoRuntimeProfile *profile,
                                     const RhocalcEvalContext *eval_context) {
@@ -5552,7 +5552,14 @@ static void rho_async_executor_init(RhoAsyncExecutor *executor,
         .task_discard = rho_async_discard_task,
         .worker_failure_message = "rho threaded worker failed",
     };
-    cetta_parallel_executor_init(&executor->parallel, &parallel_config);
+    if (executor->workers &&
+        cetta_parallel_executor_init(&executor->parallel, &parallel_config))
+        return true;
+    free(executor->workers);
+    pthread_mutex_destroy(&executor->region_mutex);
+    rho_channel_table_free(&executor->channels);
+    pthread_mutex_destroy(&executor->stuck_mutex);
+    return false;
 }
 
 /* The run's end, on the thread that ran it: every live task ends, handing
@@ -5601,10 +5608,8 @@ static bool rhocalc_reduce_to_quiescence_threaded(
         return false;
     }
 
-    rho_async_executor_init(&executor, arena, profile, eval_context);
-    if (!executor.workers) {
+    if (!rho_async_executor_init(&executor, arena, profile, eval_context)) {
         rho_validation_set("could not allocate threaded rho workers");
-        rho_async_executor_free(&executor);
         return false;
     }
 
@@ -6462,6 +6467,8 @@ typedef struct {
 typedef struct {
     _Atomic unsigned char *claimed;
     uint32_t component_count;
+    Arena local;
+    bool local_active;
     _Atomic uint32_t remaining_budget;
 } RhoCostParallelWave;
 
@@ -6917,11 +6924,8 @@ static bool rhocost_parallel_try_take_budget(RhoCostParallelWave *wave) {
     return false;
 }
 
-static bool rhocost_parallel_process_task(CettaParallelWorker *worker,
-                                          void *raw_task, void *user) {
-    RhoCostParallelTask *task = raw_task;
-    RhoCostParallelWave *wave = user;
-    Arena *worker_arena = cetta_parallel_worker_arena(worker);
+static bool rhocost_parallel_fire(Arena *worker_arena, RhoCostParallelTask *task,
+                                   RhoCostParallelWave *wave) {
     bool claimed = task ? task->preclaimed : false;
 
     if (!task || !worker_arena) {
@@ -6947,6 +6951,11 @@ static bool rhocost_parallel_process_task(CettaParallelWorker *worker,
     }
     task->selected = true;
     return true;
+}
+
+static bool rhocost_parallel_process_task(CettaParallelWorker *worker,
+                                          void *raw_task, void *user) {
+    return rhocost_parallel_fire(cetta_parallel_worker_arena(worker), raw_task, user);
 }
 
 static void rhocost_step_set_acc_free(RhoCostStepSetAcc *acc) {
@@ -8916,6 +8925,10 @@ static bool rhocost_parallel_wave_start(
     *out_executor_initialized = false;
     wave->claimed = cetta_malloc(
         sizeof(_Atomic unsigned char) * (size_t)component_count);
+    if (!wave->claimed) {
+        rho_validation_set("could not reserve cost-rho occurrence claims");
+        return false;
+    }
     wave->component_count = component_count;
     atomic_init(&wave->remaining_budget, budget);
     for (uint32_t i = 0; i < component_count; i++) {
@@ -8942,20 +8955,30 @@ static bool rhocost_parallel_wave_start(
         .worker_leave = rho_async_worker_leave,
         .worker_failure_message = "cost-rho parallel wave worker failed",
     };
-    if (!cetta_parallel_executor_init(executor, &config)) {
-        free(wave->claimed);
-        wave->claimed = NULL;
-        return false;
+    /* Preserve wave membership checks, the anchor and the fuel account
+       even when the caller already owns a worker. Contracta live through
+       commit, so the local arena belongs to the whole wave. */
+    if (cetta_parallel_worker_active()) {
+        arena_init_detached(&wave->local);
+        wave->local_active = true;
+    } else {
+        if (!cetta_parallel_executor_init(executor, &config)) {
+            rho_validation_set("could not initialize cost-rho workers");
+            return false;
+        }
+        *out_executor_initialized = true;
     }
-    *out_executor_initialized = true;
     for (uint32_t offset = 0; offset < tasks->len; offset++) {
         uint32_t i = (start + offset) % tasks->len;
-        if (!cetta_parallel_executor_push(executor, &tasks->items[i])) {
-            rho_validation_set("cost-rho parallel wave could not queue a firing");
+        RhoCostParallelTask *task = &tasks->items[i];
+        if (wave->local_active
+                ? !rhocost_parallel_fire(&wave->local, task, wave)
+                : !cetta_parallel_executor_push(executor, task)) {
+            rho_validation_set("cost-rho parallel wave could not prepare a firing");
             return false;
         }
     }
-    if (!cetta_parallel_executor_run(executor)) {
+    if (*out_executor_initialized && !cetta_parallel_executor_run(executor)) {
         rho_validation_set("%s", cetta_parallel_executor_error(executor)
             ? cetta_parallel_executor_error(executor)
             : "cost-rho parallel wave execution failed");
@@ -8979,6 +9002,7 @@ static void rhocost_parallel_wave_finish(RhoCostParallelWave *wave,
                                          CettaParallelExecutor *executor,
                                          bool executor_initialized) {
     if (executor_initialized) cetta_parallel_executor_free(executor);
+    if (wave->local_active) arena_free(&wave->local);
     free(wave->claimed);
     wave->claimed = NULL;
     wave->component_count = 0u;
@@ -9549,7 +9573,7 @@ static bool rhocost_parallel_run(
 
     for (;;) {
         RhoCostParallelTaskVec tasks;
-        RhoCostParallelWave wave;
+        RhoCostParallelWave wave = {0};
         CettaParallelExecutor executor;
         RhoRuntimeProfile wave_profile = {
             .scheduler_policy = RUN_SCHEDULE_CANONICAL,
@@ -9612,12 +9636,12 @@ static bool rhocost_parallel_run(
                 selected, reductions, &applied) || applied != selected) {
             rho_validation_set(
                 "cost-rho parallel wave failed checked commit");
-            rhocost_parallel_wave_finish(&wave, &executor, true);
+            rhocost_parallel_wave_finish(&wave, &executor, executor_initialized);
             rhocost_parallel_task_vec_free(&tasks);
             ok = false;
             break;
         }
-        rhocost_parallel_wave_finish(&wave, &executor, true);
+        rhocost_parallel_wave_finish(&wave, &executor, executor_initialized);
         rhocost_parallel_task_vec_free(&tasks);
         reductions += applied;
     }
@@ -10057,7 +10081,7 @@ static bool rho_reduce_core(
     if (!rho_runtime_profile_supported(profile)) {
         return false;
     }
-    if (profile->threaded) {
+    if (profile->threaded && !cetta_parallel_worker_active()) {
         return rhocalc_reduce_to_quiescence_threaded(arena, proc, profile,
                                                      eval_context, out);
     }

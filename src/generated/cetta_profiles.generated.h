@@ -81,6 +81,7 @@ typedef enum {
     CETTA_PROFILE_LEAN_C11 = 29,
     CETTA_PROFILE_PROLOG_ISO = 30,
     CETTA_PROFILE_PROLOG_ISO_STRICT = 31,
+    CETTA_PROFILE_PROLOG_SWI = 32,
 } CettaProfileId;
 
 typedef enum {
@@ -183,7 +184,8 @@ typedef enum {
 
 #define CETTA_PROFILE_PROLOG_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_PROLOG_ISO_VALUE, CETTA_PROFILE_PROLOG_ISO, CETTA_LANGUAGE_PROLOG, "iso", "ISO core with common source conveniences (default)", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
-    cesta_table_apply_0(CETTA_PROFILE_PROLOG_ISO_STRICT_VALUE, CETTA_PROFILE_PROLOG_ISO_STRICT, CETTA_LANGUAGE_PROLOG, "iso-strict", "Restrict source syntax and directives to ISO Part 1", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE)
+    cesta_table_apply_0(CETTA_PROFILE_PROLOG_ISO_STRICT_VALUE, CETTA_PROFILE_PROLOG_ISO_STRICT, CETTA_LANGUAGE_PROLOG, "iso-strict", "Restrict source syntax and directives to ISO Part 1", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
+    cesta_table_apply_0(CETTA_PROFILE_PROLOG_SWI_VALUE, CETTA_PROFILE_PROLOG_SWI, CETTA_LANGUAGE_PROLOG, "swi", "Native SWI compatibility subset (experimental)", 0, 1, 0, 0, CETTA_LANGUAGE_VERSION_NONE)
 
 #define CETTA_PROFILE_LEAN_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_LEAN_STANDARD_VALUE, CETTA_PROFILE_LEAN_STANDARD, CETTA_LANGUAGE_LEAN, "standard", "Permit standard Lean axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \

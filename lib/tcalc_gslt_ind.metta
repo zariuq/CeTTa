@@ -1398,7 +1398,14 @@
 
 ; With a map, omit the cone of its receiving diagram. The same search
 ; finds receiving routes on which the supplied representatives agree.
-(= (gslt:search-transform-cone $shape $library (rounds $first $last $unit))
+(= (gslt:search-transform-cone $shape $library $rounds)
+   (case (ind:search-cones $shape (cone-for $shape) $library $rounds)
+     (((found $at $question $cone $proof) (found $cone))
+      ($other $other))))
+
+; The action requested of a cone may require more than a commuting
+; signature. Keep enumerating when that particular action fails.
+(= (ind:search-cones $shape $query $library (rounds $first $last $unit))
    (case (gslt:stage-plan $unit)
      (((Ok $n $reading)
        (case (ind:support (ind:codomain $shape))
@@ -1410,9 +1417,7 @@
                (case (ind:edges $objects $edges $library)
                  (((Ok)
                    (let $probes (with-argument ind:enumerate (Choices $scope $objects $listing $edges $library))
-                     (case (gslt:stage-search $probes (cone-for $shape) $library (rounds $first $last $unit))
-                       (((found $at $question $cone $proof) (found $cone))
-                        ($other $other)))))
+                     (gslt:stage-search $probes $query $library (rounds $first $last $unit))))
                   ($bad $bad))))
               ($bad $bad))))
           ($bad $bad))))

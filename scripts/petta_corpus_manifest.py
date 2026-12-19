@@ -1224,7 +1224,8 @@ def run_example(
     arguments: tuple[str, ...] = (),
     process_metrics: dict[str, int] | None = None,
 ) -> Run:
-    """Run one example of the base on CeTTa ("cetta") or SWI-PeTTa ("swi").
+    """Run a base example on CeTTa PeTTa ("cetta"), the original Prolog
+    application on CeTTa ("prolog"), or the SWI reference ("swi").
 
     Examples without an overlay or a workspace fixture run in ``root``; the
     others run in a private copy of it.  stdout and stderr come back
@@ -1246,6 +1247,13 @@ def run_example(
         if engine == "cetta":
             assert executable is not None
             return [str(executable), *arguments, "--lang", "petta", program]
+        if engine == "prolog":
+            assert executable is not None
+            main = workspace / "src" / "main.pl"
+            if not main.is_file():
+                main = (clone_root or root) / "src" / "main.pl"
+            return [str(executable), *arguments, "--lang", "prolog", "--profile", "swi",
+                    str(main), "--", program, "--silent"]
         if engine == "swi":
             run_sh = workspace / "run.sh"
             if not run_sh.is_file():

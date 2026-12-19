@@ -96,8 +96,16 @@ static TcDecision closed_fact(const JudgmentSource *source, uint32_t index, tr_t
         tr_term field = p < mode->inputs ? tr_term_arg(context, input, p)
                                         : tr_term_arg(context, output, p - mode->inputs);
         tuple[i + 1] = tc_scoped_value(terms, context, field);
-        if (!tuple[i + 1]) status = TC_DECIDED_NO_MEMORY;
-        else if (mode->telescope)
+        if (!tuple[i + 1]) { status = TC_DECIDED_NO_MEMORY; break; }
+        /* A receipt can retain the grouping used by its own inference.
+         * Supply the caller with the assembled field, including when
+         * later sorts in the telescope depend on this field. */
+        if (declarations->value_terms) {
+            status = tc_normalize_value(terms, tuple[i + 1], false,
+                                        &declarations->value_laws, &tuple[i + 1], remaining);
+            if (status != TC_DECIDED_ADMITTED) break;
+        }
+        if (mode->telescope)
             status = tc_function_scope(terms, &binder, telescope, tuple[i + 1], &sorts[i + 1], &telescope);
         else sorts[i + 1] = tc_item(terms, mode->sorts, p + 1);
     }

@@ -1,9 +1,8 @@
 /* Checking a ground observation by computation.
  *
  * The claim is that one expression, in a specified local context, computes
- * to a particular Boolean constructor or numeral. A comparison can also
- * report two conflicting constructor heads or numerals for diagnostics.
- * While checking it, keep delayed arguments in their lexical environment.
+ * to a particular Boolean constructor or numeral. While checking it, keep
+ * delayed arguments in their lexical environment.
  * A constructor exposes its fields without computing them. A recursor can
  * demand one field, discard another and share a third with a recursive call.
  * No expression is turned back into source text along this path.
@@ -13,25 +12,48 @@
  * stuck. There is no decision here about general definitional equality.
  */
 #include "lean_arithmetic.h"
+#include <string.h>
 
 typedef struct Cell Cell;
 typedef enum { PAIR, DELAYED, BUSY, READY, FUNCTION, HEAD, NUMBER, PROPOSITION, UNKNOWN } Kind;
 struct Cell {
     unsigned refs;
     Kind kind;
-    union { LeanTerm term; uint32_t length; Cell *link; };
+    union {
+        struct { union { LeanTerm term; uint32_t length; }; uint32_t number_of_cell; };
+        Cell *link;
+    };
     union { struct { Cell *arg, *rest; }; CettaBigInteger number; };
 };
 
-/* A closed application can share a suspension across demands in one
- * declaration. A null value records that this code needs its caller's
- * environment. The prefix is fixed for the lifetime of the table. */
-enum { DEMAND_SLOTS = 512 };
-typedef struct { LeanTerm code; Cell *value; } DemandSlot;
+/* Demands in one declaration can share a suspension. Its value depends on
+ * the code and on the values of the variables that the code mentions, and
+ * these are the key. A numeral or a constructor without fields is its own
+ * key wherever it was computed. Any other value is known by its cell, which
+ * the demand then owns, because the address of a released cell is used again.
+ * The prefix is fixed for the lifetime of the tables. */
+enum { MENTIONED = 6, SMALL_EVALUATION = 512, PLACES = 65536 };
+typedef struct {
+    LeanTerm code;
+    uint64_t key[MENTIONED];
+    Cell *value;
+} Demand;
+
+/* Each code keeps its last demand. A code whose earlier demands return,
+ * like the calls of a recursion on overlapping arguments, also uses the
+ * table of calls. Of a first call only a mark is left. The second one
+ * enters the table, so that calls without a return keep nothing alive.
+ * A code stops when fewer than one call in RETURN is found. */
+typedef struct { Demand last; uint32_t tries; } Place;
+enum { FIRST_CALLS = 1024, LARGEST_CALLS = 65536, MARKS = 65536, TRIES = 256, RETURN = 16 };
+
+/* What is known about a code: its variables and its place. */
+typedef struct { LeanTerm code; uint32_t place; uint64_t mentions; } Reach;
+static const uint64_t MANY = UINT64_C(1) << 63;
 
 /* A syntax cursor is independent of the lexical environment. The
- * declaration pointer is valid until this observation ends. Only a
- * closed application can additionally cache its delayed value. */
+ * declaration pointer is valid until this observation ends. It is read
+ * at every step and fits into two registers. */
 typedef struct {
     LeanTerm code;
     LeanTag tag;
@@ -47,16 +69,22 @@ typedef struct {
 enum { HEAD_SLOTS = 2048 };
 typedef struct {
     Head heads[HEAD_SLOTS];
-    DemandSlot demands[DEMAND_SLOTS];
+    Reach reach[HEAD_SLOTS];
 } ObservationCache;
 
 typedef struct LeanEvaluation {
     LeanKernel *k;
     Arena heap;
     Cell *available;
-    TcTermMemo demanded;
+    TcTermMemo demanded, mentions, places;
     Cell **definitions;
-    size_t capacity;
+    uint64_t *masks;
+    Place *place;
+    Demand *calls;
+    uint32_t *marks;
+    size_t capacity, mask_count, mask_capacity, place_count, place_capacity;
+    size_t call_capacity, call_count;
+    uint32_t cells;
     Cell *zero, *neutral;
     ObservationCache *cache;
     bool naturals;
@@ -106,7 +134,7 @@ static inline Cell *cell(Observation *o, Kind kind, LeanTerm term, Cell *arg, Ce
         release(o, rest);
         return NULL;
     }
-    *v = (Cell){.refs=1, .kind=kind, .term=term, .arg=arg, .rest=rest};
+    *v = (Cell){.refs=1, .kind=kind, .term=term, .number_of_cell=++o->cells, .arg=arg, .rest=rest};
     return v;
 }
 
@@ -152,18 +180,182 @@ static Cell *prepend(Observation *o, Cell *xs, uint32_t n, Cell *ys) {
  * of its arguments. In particular a suspended constructor proof need
  * not retain the entire recursion that produced its fields. This is
  * local to evaluation. Typing still checks every argument. */
-static Cell *shared_application(Observation *o, LeanTerm code) {
-    DemandSlot *slot = &o->cache->demands[code % DEMAND_SLOTS];
-    if (slot->code != code) {
-        release(o, slot->value);
-        *slot = (DemandSlot){.code=code};
-        const LeanDecl *d = lean_root_decl(o->k, code);
-        if (d && (d->kind == LD_THM || d->kind == LD_OPAQUE || d->kind == LD_AXIOM))
-            slot->value = keep(o->neutral);
-        else if (tc_locally_closed(o->k->terms, code) == TC_DECIDED_ADMITTED)
-            slot->value = cell(o, DELAYED, code, NULL, NULL);
+static bool always_stuck(LeanKernel *k, LeanTerm t) {
+    const LeanDecl *d = lean_root_decl(k, t);
+    return d && (d->kind == LD_THM || d->kind == LD_OPAQUE || d->kind == LD_AXIOM);
+}
+
+/* The variables that can influence the value of t, one bit for each. MANY
+ * stands for an index too large for a bit and for a term too deep to
+ * search, and only loses sharing. A type has no influence on a value. */
+static uint64_t mentions(Observation *o, LeanTerm t, unsigned depth) {
+    LeanKernel *k = o->k;
+    if (tc_locally_closed(k->terms, t) == TC_DECIDED_ADMITTED) return 0;
+    LeanTag op = tag(k, t);
+    if (op == L_VAR) {
+        uint32_t i = index_of(k, first(k, t));
+        return i < 63 ? UINT64_C(1) << i : MANY;
     }
-    return keep(slot->value);
+    uint32_t known = tc_memo_get(&o->mentions, t);
+    if (known) return o->masks[known-1];
+    if (depth == 64 || !lean_tick(k)) return MANY;
+    uint64_t m = MANY;
+    if (op == L_APP) {
+        m = always_stuck(k, t) ? 0 : mentions(o, first(k, t), depth+1) | mentions(o, second(k, t), depth+1);
+    } else if (op == L_PROJ) {
+        m = mentions(o, third(k, t), depth+1);
+    } else if (op == L_LAM || op == L_LET) {
+        m = mentions(o, body_of(k, t), depth+1);
+        m = (m & MANY) | (m & ~MANY) >> 1;
+        if (op == L_LET) m |= mentions(o, second(k, t), depth+1);
+    }
+    if (!lean_reserve(k, (void **)&o->masks, &o->mask_capacity, o->mask_count+1, sizeof(m))) return MANY;
+    o->masks[o->mask_count++] = m;
+    return lean_put(k, &o->mentions, t, (uint32_t)o->mask_count) ? m : MANY;
+}
+
+/* Cells are aligned, so the last two bits tell their addresses from the
+ * other keys. Nothing follows from a value that is stuck. */
+static uint64_t identity(Cell *v) {
+    int64_t n;
+    while (v && v->kind == READY) v = v->arg;
+    if (!v || v->kind == UNKNOWN) return 0;
+    if (v->kind == NUMBER && cetta_big_fits_i64(&v->number, &n) && n >= 0 && n <= INT64_MAX / 4)
+        return (uint64_t)n << 2 | 1;
+    if (v->kind == HEAD && !v->arg) return (uint64_t)v->term << 2 | 2;
+    return (uint64_t)(uintptr_t)v;
+}
+
+static Cell *owned(uint64_t key) { return key & 3 ? NULL : (Cell *)(uintptr_t)key; }
+
+static void forget(Observation *o, Demand *d) {
+    for (unsigned i = 0; i < MENTIONED; ++i) release(o, owned(d->key[i]));
+    release(o, d->value);
+    *d = (Demand){0};
+}
+
+/* The new copy has its owners before the old one loses them. */
+static void remember(Observation *o, Demand *d, const Demand *other) {
+    for (unsigned i = 0; i < MENTIONED; ++i) keep(owned(other->key[i]));
+    keep(other->value);
+    forget(o, d);
+    *d = *other;
+}
+
+static bool same_demand(const Demand *d, const Demand *e) {
+    return d->value && d->code == e->code && !memcmp(d->key, e->key, sizeof(d->key));
+}
+
+static void forget_demands(Observation *o) {
+    while (o->place_count) forget(o, &o->place[--o->place_count].last);
+    for (size_t i = 0; i < o->call_capacity; ++i) forget(o, &o->calls[i]);
+    free(o->calls);
+    o->calls = NULL;
+    free(o->marks);
+    o->marks = NULL;
+    o->call_capacity = o->call_count = 0;
+    free(o->places.slots);
+    o->places = (TcTermMemo){0};
+    if (o->cache) memset(o->cache->reach, 0, sizeof(o->cache->reach));
+}
+
+static bool find_place(Observation *o, Reach *r, LeanTerm code) {
+    uint64_t m = mentions(o, code, 0);
+    *r = (Reach){.code=code, .mentions=__builtin_popcountll(m) > MENTIONED ? MANY : m};
+    if (r->mentions & MANY) return true;
+    r->place = tc_memo_get(&o->places, code);
+    if (r->place) return true;
+    if (o->place_count == PLACES) {
+        Reach same = *r;
+        forget_demands(o);
+        *r = same;
+    }
+    if (!lean_reserve(o->k, (void **)&o->place, &o->place_capacity, o->place_count+1, sizeof(Place)) ||
+        !lean_put(o->k, &o->places, code, (uint32_t)o->place_count + 1)) return false;
+    o->place[o->place_count] = (Place){0};
+    r->place = (uint32_t)++o->place_count;
+    return true;
+}
+
+/* The numbers of the cells, unlike their addresses, are the same in every
+ * run, and so is the work. */
+static uint64_t call_hash(const Demand *d) {
+    uint64_t h = d->code;
+    for (unsigned i = 0; i < MENTIONED; ++i) {
+        Cell *v = owned(d->key[i]);
+        h = (h ^ (v ? (uint64_t)v->number_of_cell << 2 : d->key[i])) * UINT64_C(0x9e3779b97f4a7c15);
+        h ^= h >> 29;
+    }
+    return h ^ h >> 32;
+}
+
+/* Was there a call with this hash before? */
+static bool marked(Observation *o, uint64_t h) {
+    if (!o->marks) o->marks = calloc(MARKS, sizeof(*o->marks));
+    if (!o->marks) return false;
+    uint32_t *mark = &o->marks[h % MARKS], sign = (uint32_t)(h >> 32) | 1;
+    if (*mark == sign) return true;
+    *mark = sign;
+    return false;
+}
+
+/* A call takes the place of another one with the same hash. The table
+ * grows while it is being filled. Without memory there is less sharing. */
+static void remember_call(Observation *o, const Demand *d, uint64_t h) {
+    if (o->call_count >= o->call_capacity / 2 && o->call_capacity < LARGEST_CALLS) {
+        size_t capacity = o->call_capacity ? 2 * o->call_capacity : FIRST_CALLS;
+        Demand *calls = calloc(capacity, sizeof(*calls));
+        if (calls) {
+            o->call_count = 0;
+            for (size_t i = 0; i < o->call_capacity; ++i) {
+                Demand *old = &o->calls[i];
+                if (!old->value) continue;
+                Demand *slot = &calls[call_hash(old) & (capacity - 1)];
+                if (slot->value) forget(o, slot);
+                else ++o->call_count;
+                *slot = *old;
+            }
+            free(o->calls);
+            o->calls = calls;
+            o->call_capacity = capacity;
+        }
+    }
+    if (!o->calls) return;
+    Demand *slot = &o->calls[h & (o->call_capacity - 1)];
+    o->call_count += !slot->value;
+    remember(o, slot, d);
+}
+
+/* The suspension of a code in this environment, or its closure. */
+static Cell *shared(Observation *o, LeanTerm code, Cell *env) {
+    Reach *r = &o->cache->reach[code % HEAD_SLOTS];
+    if (r->code != code && !find_place(o, r, code)) {
+        *r = (Reach){0};
+        return NULL;
+    }
+    if (r->mentions & MANY) return NULL;
+    Demand d = {.code=code};
+    uint32_t n = 0;
+    for (uint64_t m = r->mentions; m; m &= m - 1) d.key[n++] = identity(get(env, (uint32_t)__builtin_ctzll(m)));
+    Place *p = &o->place[r->place-1];
+    if (same_demand(&p->last, &d)) return keep(p->last.value);
+    bool search = n && p->tries < TRIES;
+    uint64_t h = search ? call_hash(&d) : 0;
+    if (search) {
+        Demand *call = o->calls ? &o->calls[h & (o->call_capacity - 1)] : NULL;
+        if (call && same_demand(call, &d)) {
+            p->tries -= p->tries < RETURN ? p->tries : RETURN;
+            remember(o, &p->last, call);
+            return keep(call->value);
+        }
+        ++p->tries;
+    }
+    d.value = always_stuck(o->k, code) ? keep(o->neutral)
+            : cell(o, tag(o->k, code) == L_LAM ? FUNCTION : DELAYED, code, keep(n ? env : NULL), NULL);
+    if (!d.value) return NULL;
+    if (search && marked(o, h)) remember_call(o, &d, h);
+    remember(o, &p->last, &d);
+    return d.value;
 }
 
 static Head read_head(const LeanKernel *k, LeanTerm t) {
@@ -201,12 +393,23 @@ static inline Cell *delay(Observation *o, LeanTerm code, Cell *env) {
     case L_SORT: case L_PI: return keep(o->neutral);
     case L_APP:
         if (o->cache) {
-            Cell *v = shared_application(o, code);
+            Cell *v = shared(o, code, env);
             if (v) return v;
         }
         break;
-    case L_LAM: return cell(o, FUNCTION, code, keep(env), NULL);
-    case L_CONST: case L_NAT: case L_STRING: env = NULL; break;
+    case L_LAM:
+        if (o->cache) {
+            Cell *v = shared(o, code, env);
+            if (v) return v;
+        }
+        return cell(o, FUNCTION, code, keep(env), NULL);
+    case L_CONST: case L_NAT: case L_STRING:
+        env = NULL;
+        if (o->cache) {
+            Cell *v = shared(o, code, NULL);
+            if (v) return v;
+        }
+        break;
     default: break;
     }
     return cell(o, DELAYED, code, keep(env), NULL);
@@ -440,7 +643,7 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
         if (!(++o->reductions & 63) && !lean_tick(k)) break;
         /* Small observations pay no table allocation. A miss or an
          * unavailable cache always leaves ordinary suspension usable. */
-        if (o->reductions == DEMAND_SLOTS)
+        if (o->reductions == SMALL_EVALUATION)
             o->cache = calloc(1, sizeof(*o->cache));
         Head h = head(o, code);
         switch (h.tag) {
@@ -546,9 +749,7 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
                 continue;
             }
             if (d->kind == LD_FAMILY && n == d->num_params + d->indices) {
-                LeanTerm t = d->type;
-                while (tag(k, t) == L_PI) t = body_of(k, t);
-                if (t == k->prop) v = cell(o, PROPOSITION, code, NULL, NULL);
+                if (lean_level_eq(k, d->level, k->zero)) v = cell(o, PROPOSITION, code, NULL, NULL);
                 goto done;
             }
             if (d->kind != LD_CTOR && d->kind != LD_REC) goto done;
@@ -591,21 +792,24 @@ static Observation *evaluation(LeanKernel *k) {
     o->zero = number(o);
     o->neutral = cell(o, UNKNOWN, 0, NULL, NULL);
     o->naturals = lean_literal_type(k, LEAN_NODE(k, L_NAT, small(k, 0))) != 0;
-    return k->status ? NULL : o;
+    if (!k->status) return o;
+    lean_end_evaluation(k);
+    return NULL;
 }
 
 void lean_end_evaluation(LeanKernel *k) {
     Observation *o = k->evaluation;
     if (!o) return;
     k->evaluation = NULL;
-    if (o->cache) {
-        for (size_t j = 0; j < DEMAND_SLOTS; ++j) release(o, o->cache->demands[j].value);
-        free(o->cache);
-    }
+    forget_demands(o);
+    free(o->cache);
     release(o, o->neutral);
     release(o, o->zero);
     for (size_t i = 0; i < o->demanded.used; ++i) release(o, o->definitions[i]);
     free(o->demanded.slots);
+    free(o->mentions.slots);
+    free(o->masks);
+    free(o->place);
     free(o->definitions);
     arena_free(&o->heap);
     free(o);
@@ -643,50 +847,6 @@ done:
     return equal;
 }
 
-/* A differing field can stop a search before building both normal forms.
- * A proof-valued family cannot distinguish its constructors. An unknown
- * field contributes no evidence in either direction. */
-static LeanTerm separates(Observation *o, Cell *x, Cell *y) {
-    LeanKernel *k = o->k;
-    if (!x || !y || x == y || !lean_tick(k)) return 0;
-    if (x->kind == NUMBER && y->kind == NUMBER) {
-        if (!cetta_big_cmp(&x->number, &y->number)) return 0;
-        return LEAN_TUPLE(k, lean_encode_nat(k, &x->number), lean_encode_nat(k, &y->number));
-    }
-    if (x->kind != HEAD || y->kind != HEAD) return 0;
-    const LeanDecl *a = lean_find(k, first(k, x->term));
-    const LeanDecl *b = lean_find(k, first(k, y->term));
-    if (!a || !b || a->kind != LD_CTOR || b->kind != LD_CTOR || a->family != b->family ||
-        length(x->arg) != a->num_params + a->fields ||
-        length(y->arg) != b->num_params + b->fields ||
-        !lean_data_family(k, lean_find(k, a->family))) return 0;
-    if (a != b) return LEAN_TUPLE(k, x->term, y->term);
-    Cell *p = skip(x->arg, a->num_params), *q = skip(y->arg, b->num_params);
-    for (; p && q && !k->status; p = p->rest, q = q->rest) {
-        if (p->arg == q->arg) continue;
-        Cell *l = compact(o, force(o, p->arg)), *r = compact(o, force(o, q->arg));
-        LeanTerm different = separates(o, l, r);
-        release(o, l);
-        release(o, r);
-        if (different) return different;
-    }
-    return 0;
-}
-
-LeanTerm lean_separate(LeanKernel *k, const LeanDecl *a, const LeanDecl *b) {
-    if (!a || !b || a == b || a->kind != LD_DEF || b->kind != LD_DEF ||
-        a->params != k->nil || b->params != k->nil || a->type != b->type ||
-        !lean_data_family(k, lean_root_decl(k, a->type))) return 0;
-    Observation *o = evaluation(k);
-    if (!o) return 0;
-    Cell *x = compact(o, evaluate(o, a->value, NULL, NULL));
-    Cell *y = compact(o, evaluate(o, b->value, NULL, NULL));
-    LeanTerm different = separates(o, x, y);
-    release(o, x);
-    release(o, y);
-    return k->status ? 0 : different;
-}
-
 /* A demand for a number may supply an expected literal. In that case
  * compare it in place instead of encoding another copy. */
 static LeanTerm observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, bool numeric, LeanTerm literal) {
@@ -718,20 +878,25 @@ static LeanTerm observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, bool numeric
     } else if (v && literal && v->kind == NUMBER) {
         CettaBigInteger target;
         cetta_big_init(&target);
-        if (lean_decode_nat(k, literal, &target) && !cetta_big_cmp(&v->number, &target))
-            answer = literal;
+        if (lean_decode_nat(k, literal, &target))
+            answer = cetta_big_cmp(&v->number, &target) ? lean_encode_nat(k, &v->number) : literal;
         cetta_big_free(&target);
     } else if (v && !numeric && v->kind == HEAD && !v->arg &&
                (v->term == mono(k, k->yes) || v->term == mono(k, k->no))) answer = v->term;
     release(o, v);
-    return k->status ? 0 : answer;
+    if (!k->status) return answer;
+    /* The values under computation when the search stopped stay unknown. */
+    lean_end_evaluation(k);
+    return 0;
 }
 
 bool lean_observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, LeanTerm expected) {
     bool literal = tag(k, expected) == L_NAT;
+    k->observed = 0;
     if (!expected || (!literal && expected != mono(k, k->yes) && expected != mono(k, k->no)))
         return false;
-    return observe(k, ctx, expr, literal, literal ? expected : 0) == expected;
+    k->observed = observe(k, ctx, expr, literal, literal ? expected : 0);
+    return k->observed == expected;
 }
 
 LeanTerm lean_observed_number(LeanKernel *k, LeanTerm ctx, LeanTerm expr) {

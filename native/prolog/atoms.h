@@ -6,7 +6,9 @@
 #include "prolog.h"
 
 /* In an active CeTTa symbol session, a UTF-8 symbol denotes an atom and an
- * expression headed by a symbol denotes a compound. Lists use ./2 and [].
+ * expression headed by a symbol denotes a compound. The ISO profiles use
+ * ./2 and the symbol [] for lists. The SWI profile uses [|]/2 and the
+ * nullary expression ([]) so that the symbol [] remains an ordinary atom.
  * Goal and projection share variables by the full VarId, including epoch.
  * Input atoms are borrowed only during open. Each projected answer is
  * copied into the caller's arena and survives redo and cursor closure. */

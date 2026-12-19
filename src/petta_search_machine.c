@@ -12551,7 +12551,10 @@ static PettaEquationSlotMatch petta_machine_equation_slot_match(
     bool match_failure_rolled_back = false;
     if (checkpoint_region) {
         /* End owns the publish-or-restore boundary, so no caller can expose
-         * a failed intermediate state between region exit and rollback. */
+         * a failed intermediate state between region exit and rollback.
+         * A failure restores the region's entry mark, which sits above a
+         * frame registered before the region began, so that registration
+         * stays for the next candidate. */
         bindings_builder_end_unobserved_write_region(builder, matched);
         match_failure_rolled_back = !matched;
     }

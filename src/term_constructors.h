@@ -6,10 +6,36 @@
 /* In a constructor presentation, (f x y) denotes a binary node named f.
  * The two optional symbol ids identify the graph's nullary list value
  * and binary list cell. Zero leaves that constructor uninterpreted.
+ * When nil_is_term is set the empty list is a nullary application.
+ * Its head symbol can then also occur as an ordinary atomic value.
  * Names, arities and parameter identities remain observable. */
 typedef struct {
     SymbolId nil, cell;
+    bool nil_is_term;
 } CettaTermConstructors;
+
+static inline bool cetta_term_is_nil(const Atom *a, CettaTermConstructors syntax) {
+    if (!syntax.nil)
+        return false;
+    if (syntax.nil_is_term) {
+        if (a->kind != ATOM_EXPR || a->expr.len != 1 || !a->expr.elems[0])
+            return false;
+        a = a->expr.elems[0];
+    }
+    return a->kind == ATOM_SYMBOL && a->sym_id == syntax.nil;
+}
+
+static inline Atom *cetta_term_nil(Arena *pool, CettaTermConstructors syntax) {
+    if (!syntax.nil)
+        return NULL;
+    Atom *name = atom_symbol_id(pool, syntax.nil);
+    return name && syntax.nil_is_term ? atom_expr(pool, &name, 1) : name;
+}
+
+/* Index by the unfolding up to a renaming. Use variant matching to
+ * resolve collisions. leaf_hash must respect equality of nonvariables. */
+uint32_t term_graph_variant_hash(Atom *atom, CettaTermConstructors syntax,
+                                 uint32_t (*leaf_hash)(Atom *));
 
 /* Same protected-subject and lifetime contract as term_graph_match_many.
  * The caller supplies well-formed symbol-headed compounds and chooses
@@ -45,6 +71,25 @@ CettaTermMatchStatus term_graph_compound_list(
 CettaTermMatchStatus term_graph_equal_compounds(
     Atom *left, Atom *right, CettaTermConstructors constructors,
     bool (*leaf_eq)(Atom *, Atom *));
+
+/* A constructor has a name and arity. A leaf has only its atom.
+ * List labels use the selected names for the empty list and cell. */
+typedef struct {
+    SymbolId name;
+    uint32_t arity;
+    Atom *leaf;
+} CettaTermLabel;
+typedef int (*CettaCompareLabels)(CettaTermLabel, CettaTermLabel, void *);
+
+/* Observe the first unequal label in left-to-right depth-first order.
+ * After prefix compound visits, expand each pair of views once. The
+ * caller chooses where to begin identifying repeated pairs because
+ * it can affect which difference is observed on a cyclic path.
+ * Equal labels must have the same arity. This is a traversal policy,
+ * independent of the partial order used by term_graph_value_compare. */
+CettaTermOrder term_graph_compare_compounds(
+    Atom *left, Atom *right, CettaTermConstructors constructors,
+    uint8_t prefix, CettaCompareLabels compare, void *context);
 
 /* Read one constructor of a sealed graph, keeping recursive children
  * as graph references. Ordinary atoms pass through unchanged. */

@@ -193,7 +193,7 @@ def check_sessions(td, closed, axioms, bad, fragment, invalid, reference):
                          '(Checked (Root "idProp2")', f'"{engine}" "th" ("P" "hP") ("P" "hP") ()',
                          '(LeanStats (Declarations 5)', '(Interrupted (Refused ',
                          'requested backend differs from environment handle backend',
-                         '(Verdicts ((Accepted "idProp2")))', '(Refused "P" "axiom policy or statement")',
+                         '(Verdicts ((Accepted "idProp2")))', '(Declined "P" "axiom policy or statement")',
                          f'(Checked (Root "idProp") (Statement "{reference["root_type_hash"]}")'):
                 assert text in out, (dialect, engine, text, out)
         # No process-wide configured pair may change a requested
@@ -274,9 +274,9 @@ def main():
             assert r_bad.returncode == 1, f"expected rc=1 for bad proof ({extra}), got {r_bad.returncode}"
             assert json.loads(r_bad.stdout.strip().splitlines()[0])["verdict"] == "rejected"
 
-        # 5. Axiom policy enforcement: standard & sealed refuse user axiom P, open accepts P
+        # 5. Axiom policy enforcement: standard declines user axiom P, open accepts P
         r_std = run_cetta(["--lang", "lean", "--profile", "standard", str(f_ax)])
-        assert r_std.returncode == 1, f"standard should reject user axiom P: rc={r_std.returncode}"
+        assert r_std.returncode == 2, f"standard should decline user axiom P: rc={r_std.returncode}"
         r_open = run_cetta(["--lang", "lean", "--profile", "open", "--explain", str(f_ax)])
         assert r_open.returncode == 0, f"open should accept user axiom P: {r_open.stderr}"
         j_open = json.loads(r_open.stdout.strip().splitlines()[0])

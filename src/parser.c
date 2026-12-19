@@ -5,6 +5,7 @@
 #include "utf8.h"
 #include "raw_source_region.h"
 #include "name_key.h"
+#include "symbol_index.h"
 #include "petta_numeric.h"
 #include "unicode_category15.h"
 #include <stdio.h>
@@ -481,6 +482,7 @@ bool parser_rest_is_delimiters(const char *text, size_t *pos) {
 }
 
 typedef struct {
+    CettaSymbolIndex positions;
     SymbolId *spellings;
     VarId *ids;
     uint32_t len;
@@ -502,6 +504,7 @@ struct ParserHostProjectionV1 {
 };
 
 static void parser_var_scope_init(ParserVarScope *scope) {
+    scope->positions = (CettaSymbolIndex){0};
     scope->spellings = NULL;
     scope->ids = NULL;
     scope->len = 0;
@@ -515,6 +518,7 @@ static void parser_var_scope_init(ParserVarScope *scope) {
 
 static void parser_var_scope_free(ParserVarScope *scope) {
     int error = errno;
+    cetta_symbol_index_free(&scope->positions);
     free(scope->spellings);
     free(scope->ids);
     name_key_table_delete(scope->name_keys);
@@ -533,9 +537,15 @@ static void parser_var_scope_free(ParserVarScope *scope) {
 }
 
 static VarId parser_var_scope_id(ParserVarScope *scope, SymbolId spelling) {
-    for (uint32_t i = 0; i < scope->len; i++) {
-        if (scope->spellings[i] == spelling)
-            return scope->ids[i];
+    if (scope->positions.used) {
+        size_t at = cetta_symbol_index_find(&scope->positions, spelling);
+        if (at != SIZE_MAX)
+            return scope->ids[at];
+    } else {
+        for (uint32_t i = 0; i < scope->len; i++) {
+            if (scope->spellings[i] == spelling)
+                return scope->ids[i];
+        }
     }
     if (scope->len >= scope->cap) {
         uint32_t cap = scope->cap ? scope->cap * 2u : 8u;
@@ -556,6 +566,18 @@ static VarId parser_var_scope_id(ParserVarScope *scope, SymbolId spelling) {
     scope->spellings[scope->len] = spelling;
     scope->ids[scope->len] = id;
     scope->len++;
+    /* Name allocation remains in source order. The table only accelerates
+       repeated spellings and can always be dropped in favour of a scan. */
+    if (scope->len == 16u + 1u || scope->positions.used) {
+        int saved = errno;
+        for (size_t i = scope->positions.used; i < scope->len; ++i) {
+            if (!cetta_symbol_index_put(&scope->positions, scope->spellings[i], i)) {
+                cetta_symbol_index_free(&scope->positions);
+                errno = saved;
+                break;
+            }
+        }
+    }
     return id;
 }
 

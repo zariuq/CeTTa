@@ -1,0 +1,50 @@
+Language definitions
+====================
+
+langdef/definitions holds PeTTa and HE as definitions: one file for each
+language, which states its evaluation by rules. CeTTa can compile such a
+file and run programs on it. The definition is a reference beside the
+engines. It is slower than they are, and it replaces none of them.
+
+  PeTTa.module       the machine that evaluates PeTTa, one answer at a time
+  HE.module          evaluation by type in HE, with errors and Empty as atoms
+  Matching.module    substitution and matching, used by both
+  Programs.module    what every definition must say: how a program starts,
+                     and how the answers are read
+
+Build a definition and run a program on it:
+
+  sh tools/definition_build.sh langdef/definitions/PeTTa.module runtime/definitions/petta ./cetta
+  ./cetta --lang petta --print-syntax atoms program.metta | runtime/definitions/petta/run -
+
+A definition says where it ends. A query that needs something it does not
+state, such as import!, is reported as open, with the reason. It is never
+answered by guessing.
+
+Comparison with the engine
+--------------------------
+
+lib/definition.metta runs a program on the engine and on the definition and
+compares what a user can observe: the answers without their order, the
+output and the errors. make test-definitions builds both definitions and
+compares them with the engine on small programs, on generated programs, and
+with rules that were made wrong on purpose, which must be noticed.
+tests/definitions/differences holds the programs on which the engine and the
+definition are known to differ, each with the reason.
+
+Another language
+----------------
+
+The code that reads, compiles, runs and compares a definition knows no
+language. A new one imports Programs.module and states its own rules.
+tests/definitions/Heap.module is a small example.
+
+Receipts
+--------
+
+With --receipt FILE a run writes the sequence of its rules, two bytes each.
+MeTTapedia reads the same module files in Lean. Its checker follows the
+receipt, computes the replies again and compares them with what the run
+printed. What it accepts is derived by the rules of the definition, by a
+theorem. It does not say that no other replies can be derived. A run that
+does not end has no receipt.

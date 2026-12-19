@@ -164,16 +164,26 @@
 (= (classes:applications $term $profile)
    (if (and (== (get-metatype $term) Expression) (not (== $term ())))
        (if (== (car-atom $term) @apply)
-           (case (gslt:normalize-equation-term $term (gslt:free-index-depth $term 0) $profile)
-             (((Ok $normal) $normal) ($_ $term)))
-           (map-atom $term $x (classes:applications $x $profile)))
-       $term))
+           (gslt:normalize-equation-term $term (gslt:free-index-depth $term 0) $profile)
+           (classes:parts $term $profile))
+       (Ok $term)))
+
+(= (classes:parts $fields $profile)
+   (if (== $fields ()) (Ok ())
+       (let ($head $tail) (decons-atom $fields)
+         (case (classes:applications $head $profile)
+           (((Ok $first)
+             (case (classes:parts $tail $profile)
+               (((Ok $rest) (Ok (cons-atom $first $rest))) ($bad $bad))))
+            ($bad $bad))))))
 
 (= (classes:reduce $names $row $profile)
-   (let* (($body (gslt:alpha-canon LNil (gslt:abstract-scope $names 0 $row)))
-          ($normal (classes:applications $body $profile)))
-     (if (== $body $normal) $row
-         (classes:reopen (gslt:reverse $names) 0 $normal))))
+   (let $body (gslt:alpha-canon LNil (gslt:abstract-scope $names 0 $row))
+     (case (classes:applications $body $profile)
+       (((Ok $normal)
+         (if (== $body $normal) $row
+             (classes:reopen (gslt:reverse $names) 0 $normal)))
+        ($_ $row)))))
 
 (= (classes:operands-in $map $row $profile)
    (let* (((Row $locals (Operands $ps $sort $lhs $rhs)) (classes:operands local (gslt:guarded-open-rule $row)))
@@ -621,21 +631,26 @@
      (case (gslt:evaluate-proof-application $term (lam ^0) (cons-atom $body ()) $profile)
        (((Ok $value) (gslt:strip-equation-lambdas $value $ambient)) ($other $other)))))
 
-(= (gslt:instantiate-rule-image (RuleImage $label $formals (prove $sort $a $direction $b $witness))
-     $actual-left $actual-right $ambient $profile)
-   (if (and (gslt:alpha-eq $actual-left $actual-right) (== (gslt:receipt-fields witness $witness) LNil))
-       (Ok (witness))
-       (gslt:instantiate-rule-witness $label $formals $a $b $witness $actual-left $actual-right $ambient $profile)))
+(= (gslt:instantiate-rule-image $map $frames (RuleImage $label $formals $proof)
+     $left $right $ambient $profile)
+   (gslt:instantiate-rule-image $map $frames
+     (RuleApplication (RuleImage $label $formals $proof) LNil $ambient) $left $right $ambient $profile))
 
-(= (gslt:instantiate-rule-image (RuleApplication (RuleImage $label $formals (prove $sort $a $op $b $witness)) $given $depth)
+(= (gslt:instantiate-rule-image $map $frames
+     (RuleApplication (RuleImage $label $formals (prove $sort $a $op $b $witness)) $given $depth)
      $actual-left $actual-right $ambient $profile)
    (if (== $depth $ambient)
-       (case (gslt:instantiate-rule-image (RuleImage $label $formals (prove $sort $a $op $b $witness))
-               $actual-left $actual-right $ambient $profile)
-         (((Ok $body)
-           (let $open (gslt:discharge-witness $given $op $body)
-             (case (gslt:bad-in $open) (((some $bad) $bad) (none (Ok $open))))))
-          ($bad $bad)))
+       (if (and (gslt:alpha-eq $actual-left $actual-right) (== (gslt:receipt-fields witness $witness) LNil))
+           (Ok (witness))
+           (case (gslt:instantiate-rule-witness $label $formals $a $b $witness
+                    $actual-left $actual-right $ambient $profile)
+             (((Ok $body)
+               (case (gslt:place-sorts $map $frames LNil)
+                 (((some $sorts)
+                   (let $open (gslt:discharge-witness $given $sorts $body)
+                     (case (gslt:bad-in $open) (((some $bad) $bad) (none (Ok $open))))))
+                  (none (TransportPending frame-domains $label)))))
+              ($bad $bad))))
        (TransportPending guarded-scope-mapping $label)))
 
 ; A formal absent from both the boundary and its proof has no
@@ -667,8 +682,11 @@
      (case (gslt:tuple-list (gslt:run-stage-goal $matcher (query operands $actual) $profile))
        (((LCons (answer operands $tuple $evidence) $rest)
          (let $values (gslt:receipt-fields arguments $tuple)
-           (gslt:normalize-equation-term
-             (gslt:equation-substitution (gslt:scope-zip $formals $values) $ambient 0 $witness) $ambient $profile)))
+           ; Reduce object applications in their own scopes. An
+           ; ordinary judgment can read a singleton tuple such as
+           ; the root address (at) as a symbol. Keep the proof syntax.
+           (classes:applications
+             (gslt:equation-substitution (gslt:scope-zip $formals $values) $ambient 0 $witness) $profile)))
         ((LCons (queried operands refused) $rest) (gslt:bad "the receiving operands do not instantiate the rule image" $label))
         ($other (TransportPending rule-image-operands $label))))))
 
@@ -753,16 +771,16 @@
 (= (gslt:lift-equation-path $frames $prefix (LCons $edge $rest))
    (LCons (gslt:lift-equation-edge $frames $prefix $edge) (gslt:lift-equation-path $frames $prefix $rest)))
 
-(= (gslt:fill-equation-image $law $back $current $target $ambient LNil $profile)
+(= (gslt:fill-equation-image $map $law $back $current $target $ambient LNil $profile)
    (if (gslt:alpha-eq $current $target) (Ok LNil) (TransportPending equation-context ($current $target))))
-(= (gslt:fill-equation-image $law $back $current $target $ambient (LCons $path $rest) $profile)
+(= (gslt:fill-equation-image $map $law $back $current $target $ambient (LCons $path $rest) $profile)
    (case (Pair (gslt:equation-place $current $path $ambient LNil) (gslt:equation-place $target $path $ambient LNil))
      (((Pair (EquationPlace $before $depth $frames) (EquationPlace $after $depth $unused))
-       (case (gslt:instantiate-rule-image $law (if $back $after $before) (if $back $before $after) $depth $profile)
+       (case (gslt:instantiate-rule-image $map $frames $law (if $back $after $before) (if $back $before $after) $depth $profile)
          (((Ok $image)
            (let* (($edges (gslt:receipt-fields witness $image))
                   ($oriented (if $back (gslt:reverse-equation-path $after $edges LNil) $edges))
-                  ($tail (gslt:fill-equation-image $law $back (gslt:fill-equation-place $frames $after)
+                  ($tail (gslt:fill-equation-image $map $law $back (gslt:fill-equation-place $frames $after)
                             $target $ambient $rest $profile)))
              (case $tail
                (((Ok $later) (Ok (gslt:append (gslt:lift-equation-path $frames $path $oriented) $later)))
@@ -774,7 +792,7 @@
    (if (gslt:alpha-eq $before $after)
        (Ok LNil)
        (case (gslt:image-places $map $source $ambient $path $profile)
-         (((Ok $places) (gslt:fill-equation-image $law $back $before $after $ambient $places $profile))
+         (((Ok $places) (gslt:fill-equation-image $map $law $back $before $after $ambient $places $profile))
           ($other $other)))))
 
 (= (gslt:image-places $map $source $ambient $path $profile)
@@ -839,7 +857,7 @@
          (((some (RuleImage $name $params $claim))
            (gslt:equation-image-edge $map (RuleImage $name $params $claim)
              (not (== (== $direction reverse) $inverse))
-             $source $before $after $ambient (gslt:receipt-fields at $address) $profile))
+             $source $before $after $ambient (gslt:context-path $address) $profile))
           ((some (GuardedImage $name $receiving $grades $places))
            (case (gslt:carry-guarded-path $map $laws $rules $receiving $grades $places $direction $inverse $address
                     $source $before $after $sort $sort $ambient $premises $profile)
@@ -851,7 +869,7 @@
                     $source $address $ambient $premises $profile)
              (((Ok $image)
                (gslt:equation-image-edge $map $image (not (== (== $direction reverse) $inverse))
-                 $source $before $after $ambient (gslt:receipt-fields at $address) $profile))
+                 $source $before $after $ambient (gslt:context-path $address) $profile))
               ($bad $bad))))
           (none (TransportPending equation-declaration $selector))
           ($other (TransportPending equation-premises $selector)))))
