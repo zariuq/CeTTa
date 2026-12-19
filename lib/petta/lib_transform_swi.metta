@@ -49,11 +49,8 @@
 ; host before the first is made: a host that can say what add-atom or remove-atom
 ; would refuse without writing (CeTTa, by __cetta_lib_transform_admit) answers or
 ; raises that refusal, and the firing then changes nothing, every occurrence in its
-; position.  A host that decides a write only by making it leaves the question as it
-; is.  There, and for a failure no question foresees, a removal or addition that
-; raises a refusal stores back what the commit took and removes what it made, the
-; restored copies after the atoms that stayed, and the refused operation is asked
-; again, raising its refusal as before.
+; position. If the host refuses a write after admission, the takes roll
+; back together or the destination restores the rows the firing took.
 ;
 ; Parts.  Where the module part is imported (lib/part.metta), a read or take of
 ; (part:match P) or (part:match P A) reads parts: P matched at every part of each
@@ -90,10 +87,9 @@
 ; values at the argument boundary, without inserting quote syntax into raw
 ; data arguments inside the body.
 ;
-; The reference clears a taken atom's matching occurrences and restores the copies
-; the firing keeps. Its local loop accepts one-copy or all-copy removal hosts.
-; The restored copies follow the atoms added before the commit. Exact takes
-; of open stored atoms require the native kernel; this reference counts matches.
+; A proposal remembers the stored row before unification. Public removal
+; may also remove other unifying rows. Keep their original values and
+; restore their multiplicities. Restored rows may change position.
 ;
 ; Hosts whose branches run in parallel.  "Nothing runs between validation and the
 ; commit" holds by itself where branches run one after another.  Where hyperpose
@@ -412,12 +408,6 @@
                      (cons-atom (car-atom $c) (cons-atom $p ())))
          (let $tail (tf:accesses $c $more) (cons-atom $one $tail))))))
 
-; The atom A itself, matched as data when it is headed by ',': as ($h a1 ... an) with
-; $h then ','.  BODY is the match's template.
-(= (tf:exact $s $a $body)
-   (let $q (cons-atom $h (cdr-atom $a))
-     (match $s $q (if (== $h ,) $body (empty)))))
-
 (= (tf:comma $x)
    (if (== (tf:kind $x) Expression)
        (if (== $x ()) False (== (car-atom $x) ,))
@@ -548,14 +538,30 @@
          (let $tail (tf:answers-like $wanted $first $more)
            (if (== (=alpha $value $first) $wanted) (cons-atom $a $tail) $tail))))))
 
+; Match a fresh copy. The store still contains the original row, including
+; variables bound by this pattern or another member of the conjunction.
+(= (tf:row $s $p)
+   (match $s $row (let $p (copy_term $row) $row)))
+
+(= (tf:rows $s $ps)
+   (if (== $ps ()) ()
+     (let ($p $more) (decons-atom $ps)
+       (let $row (tf:row $s $p)
+         (let $tail (tf:rows $s $more) (cons-atom $row $tail))))))
+
+(= (tf:matched $s $p)
+   (if (tf:comma $p)
+       (let $rows (tf:rows $s (cdr-atom $p)) (cons-atom , $rows))
+       (tf:row $s $p)))
+
 (= (tf:unique $space $c $rest $fp $template $phase)
    (let (tf:at $mode $s $p) (tf:locate $space (car-atom (cdr-atom $c)))
-     (let $found (collapse (match $s $p $p))
+     (let $found (collapse (tf:matched $s $p))
        (if (== (size-atom $found) 1)
            (let $asked (tf:asked tf:asked-unique $s $p $phase $fp)
              (let $one (car-atom $found)
-               (let $p $one
-                 (let $fp2 (tf:entries-onto $mode $s $one (tf:comma $p) $asked)
+               (let $fp2 (tf:entries-onto $mode $s $one (tf:comma $p) $asked)
+                 (let $p (copy_term $one)
                    (tf:walk $space $rest $fp2 $template $phase)))))
            (empty)))))
 
@@ -563,11 +569,11 @@
    (let ($_a $inner $collection) (tf:parts $c)
      (let (tf:at $mode $s $p) (tf:locate $space $inner)
        (let $joint (tf:comma $p)
-         (let $found (tf:collected $s $p $mode)
+         (let (tf:collection $found $rows) (tf:collected $s $p $mode)
            (let $asked (tf:asked tf:asked-collect $s (tf:triple $p $mode $found) $phase $fp)
              (let $collection $found
                (let $fp2 (if (and (== $mode take) (not (== $phase tf:propose)))
-                             (tf:takes-onto $s $found $joint $asked) $asked)
+                             (tf:takes-onto $s $rows $joint $asked) $asked)
                  (tf:walk $space $rest $fp2 $template $phase)))))))))
 
 ; The footprint FP, with the condition KIND (tf:asked-absent, tf:asked-unique,
@@ -578,11 +584,15 @@
    (if (== $phase tf:propose) $fp
      (cons-atom (tf:triple $kind $s (copy_term $a)) $fp)))
 
-; The matches a collect of P in S collects: a take-mode joint one keeps the tuples
-; whose take positions are distinct occurrences.
+; A collection observes the answers. Only a take also needs their stored
+; rows, with distinct occurrences in each joint match.
 (= (tf:collected $s $p $mode)
-   (let $all (collapse (match $s $p $p))
-     (if (and (== $mode take) (tf:comma $p)) (tf:distinct-tuples $s $all) $all)))
+   (if (== $mode take)
+       (let $all (collapse (tf:matched $s $p))
+         (let $rows (if (tf:comma $p) (tf:distinct-tuples $s $all) $all)
+           (let $values (collapse (let $row (superpose $rows) (let $p (copy_term $row) $p)))
+             (tf:triple tf:collection $values $rows))))
+       (tf:triple tf:collection (collapse (match $s $p $p)) ())))
 
 ; A match of a pattern headed by ',' is a joint match: its footprint is each atom of
 ; the tuple, pushed in order onto the (reversed) footprint.
@@ -613,7 +623,7 @@
 (= (tf:add-new $atoms $seen)
    (if (== $atoms ()) $seen
      (let ($a $more) (decons-atom $atoms)
-       (tf:add-new $more (if (is-alpha-member $a $seen) $seen (cons-atom $a $seen))))))
+       (tf:add-new $more (if (> (tf:occurrences $a $seen) 0) $seen (cons-atom $a $seen))))))
 
 (= (tf:every-copy-onto $s $atoms $fp)
    (if (== $atoms ()) $fp
@@ -648,18 +658,17 @@
          (tf:walk $space $rest (tf:asked tf:asked-absent $s $p $phase $fp) $template $phase)
          (empty))))
 
-; Read sources hold no pattern headed by ',' here, so one is an atom a branch
-; accesses exactly, which is data.
+; The following tf:as identifies a guided access. Replay only a variant
+; of the proposed row. Bind a copy so later matches cannot change the row.
 (= (tf:match $space $c $rest $fp $template $phase)
    (let (tf:at $mode $s $p) (tf:locate $space $c)
      (if (tf:part-pattern $p)
          (tf:part-access $space $mode $s $p $rest $fp $template $phase)
-     (if (tf:comma $p)
-         (tf:exact $s $p
-           (let $fp2 (cons-atom (tf:triple $mode $s $p) $fp)
-             (tf:walk $space $rest $fp2 $template $phase)))
-         (match $s $p
-           (let $fp2 (cons-atom (tf:triple $mode $s $p) $fp)
+       (let $guided (if (== $rest ()) False (== (tf:mode (car-atom $rest)) tf:as))
+         (let $row (if $guided
+                       (match $s $r (if (=alpha $r $p) $r (empty)))
+                       (tf:row $s $p))
+           (let $fp2 (cons-atom (tf:triple $mode $s $row) $fp)
              (tf:walk $space $rest $fp2 $template $phase)))))))
 
 ;; ---- parts ------------------------------------------------------------------------
@@ -807,9 +816,7 @@
          (if (=alpha $e $entry) (+ $n 1) $n)))))
 
 (= (tf:stored $s $a)
-   (if (tf:comma $a)
-       (size-atom (collapse (tf:exact $s $a found)))
-       (size-atom (collapse (match $s $a found)))))
+   (size-atom (collapse (match $s $row (if (=alpha $a $row) found (empty))))))
 
 (= (tf:valid $all $todo)
    (if (== $todo ()) True
@@ -886,7 +893,8 @@
         (tf:part-read (let ($w $_path) $a (> (tf:stored $s $w) 0)))
         (tf:asked-absent (== (collapse (once (match $s $a found))) ()))
         (tf:asked-unique (== (size-atom (collapse (match $s $a found))) 1))
-        (tf:asked-collect (let ($p $m $found) $a (=alpha (tf:collected $s $p $m) $found)))
+        (tf:asked-collect (let ($p $m $found) $a
+            (let (tf:collection $now $_rows) (tf:collected $s $p $m) (=alpha $now $found))))
         ($_other True)))))
 
 ;; ---- the commit -------------------------------------------------------------------
@@ -896,9 +904,7 @@
 ; matching occurrences and stores back the copies the firing keeps.  The takes and the
 ; makes commit together or not at all.  Every write is asked of the host first
 ; (tf:admit): a refusal it answers is the firing's answer, one it raises is raised,
-; and nothing has been written.  A removal or addition that still raises a refusal
-; stores back every copy the commit took, removes every atom it made, and is asked
-; again, raising its refusal as before.
+; and nothing has been written.
 (= (tf:commit (tf:ok $distinct $fp $firings) $into $template)
    (let $groups (if $distinct (tf:takes-of $fp) (tf:groups-of $fp $fp ()))
      (let $instances (tf:firing-instances $firings)
@@ -907,7 +913,7 @@
            (if (tf:refused $edit-refusal) $edit-refusal
              (let $refusal (tf:admit $groups $instances $into)
                (if (tf:refused $refusal) $refusal
-                   (tf:take-all $groups () $instances $into $edits $template)))))))))
+                   (tf:apply $groups $instances $into $edits $template)))))))))
 
 ; The firing's edits, (S W PAIRS) each: its takes of parts, in footprint order, filled
 ; one each by the atoms it makes, PAIRS each part's (PATH MADE), grouped into the
@@ -1065,24 +1071,24 @@
    (if (== $todo ()) ()
      (let ($e $more) (decons-atom $todo)
        (let ($mode $s $a) $e
-         (if (and (== $mode take) (not (is-alpha-member $e $done)))
+         (if (and (== $mode take) (== (tf:count $e $done) 0))
              (cons-atom (tf:triple $s $a (tf:count $e $all))
                         (tf:groups-of $all $more (cons-atom $e $done)))
              (tf:groups-of $all $more $done))))))
 
-; Each group (S A N) of GROUPS taken in turn: the stored copies of A cleared, all but
-; N stored back.  DONE the groups taken, newest first.
-(= (tf:take-all $groups $done $instances $into $edits $template)
-   (if (== $groups ())
-       (let $_edited (tf:edit-all $edits $done $template) (tf:made $instances $into $done))
+; A refusal while restoring a neighbour must roll back the removal and
+; earlier takes. The existing edit and destination protocols undo their
+; own writes and put the taken groups back on refusal.
+(= (tf:apply $groups $instances $into $edits $template)
+   (let $taken (if (== $groups ()) () (transaction (tf:take-all $groups ())))
+     (let $_edited (tf:edit-all $edits $taken $template) (tf:made $instances $into $taken))))
+
+(= (tf:take-all $groups $done)
+   (if (== $groups ()) $done
      (let ($g $more) (decons-atom $groups)
        (let ($s $a $n) $g
-         (let $have (tf:stored $s $a)
-           (if (tf:refused (catch (tf:remove-matching $s $a)))
-               (let $_partly (tf:store-back $s $a (- $have (tf:stored $s $a)))
-                 (let $_before (tf:put-back $done) (remove-atom $s $a)))
-               (let $_kept (tf:store-back $s $a (- $have $n))
-                 (tf:take-all $more (cons-atom $g $done) $instances $into $edits $template))))))))
+         (let $_taken (tf:take-copies $s $a $n)
+           (tf:take-all $more (cons-atom $g $done)))))))
 
 (= (tf:refused $answer)
    (case $answer (((Error $type $context) True) ((Error $other) True) ($_value False))))
@@ -1151,9 +1157,7 @@
    (case $e
      ((holds ())
       ((displaces $x) (add-atom $d $x))
-      ($_adds (let $have (tf:stored $d $i)
-                (let $_r (tf:remove-matching $d $i)
-                  (tf:store-back $d $i (- $have 1))))))))
+      ($_adds (tf:take-copies $d $i 1)))))
 
 (= (tf:store-back $s $a $n)
    (if (<= $n 0) ()
@@ -1185,7 +1189,16 @@
          (let $instance (superpose $all) (eval $instance))
          (let $instance (superpose $all) (reduce ($destination $instance))))))
 
-; The public removal consumes one match. Keep the reference's erase-and-
-; restore protocol by completing that selection before restoring its suffix.
-(= (tf:remove-matching $s $a)
-   (if (remove-atom $s $a) (tf:remove-matching $s $a) ()))
+; remove-atom clears every unifying row. Save those rows before the
+; write and put back all but N variants of A, in their original forms.
+(= (tf:take-copies $s $a $n)
+   (let $rows (collapse (let $p (copy_term $a) (tf:row $s $p)))
+     (let True (remove-atom $s $a)
+       (tf:keep-others $s $a $n $rows))))
+
+(= (tf:keep-others $s $a $n $rows)
+   (if (== $rows ()) (if (== $n 0) () (empty))
+     (let ($row $more) (decons-atom $rows)
+       (if (and (> $n 0) (=alpha $a $row))
+           (tf:keep-others $s $a (- $n 1) $more)
+           (let $_kept (add-atom $s $row) (tf:keep-others $s $a $n $more))))))

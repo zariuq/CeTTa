@@ -294,6 +294,16 @@ typedef struct {
     uint64_t symbol_table_instance;
     uint64_t profile_identity;
 } CettaPettaPlanAuthority;
+static inline bool petta_program_plan_authority_eq(
+        const CettaPettaPlanAuthority *left,
+        const CettaPettaPlanAuthority *right) {
+    return left->host_identity == right->host_identity &&
+        left->foreign_instance == right->foreign_instance &&
+        left->foreign_capability_revision == right->foreign_capability_revision &&
+        left->admission_revision == right->admission_revision &&
+        left->symbol_table_instance == right->symbol_table_instance &&
+        left->profile_identity == right->profile_identity;
+}
 void eval_current_petta_plan_authority(CettaPettaPlanAuthority *out) __attribute__((weak));
 bool eval_current_pattern_module_enabled(void) __attribute__((weak));
 uint32_t eval_current_pattern_control_arity(SymbolId head) __attribute__((weak));

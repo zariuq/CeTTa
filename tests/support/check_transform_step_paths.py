@@ -27,6 +27,22 @@ IMPORT = "!(import! &self (library lib_transform))\n"
 SWI_IMPORT = "!(import! &self (library lib_transform_swi))\n"
 
 PATHS = [
+    ("template enters the current program", IMPORT +
+     "!(bind! &s (new-space))\n"
+     "!(add-atom &s (job 1))\n!(add-atom &s (job 1))\n"
+     "!(let $y (transform &s (job $x) (tag $x))"
+     " (let $_ (add-atom &self (= (tag $p) (changed $p))) $y))\n",
+     "(tag 1)\n(changed 1)"),
+    ("value arguments, independent choices and a function destination", IMPORT +
+     "!(bind! &s (new-space))\n"
+     "!(add-atom &s (p 2 3))\n!(add-atom &s (p 2 3))\n"
+     "(= (wrap $x) (bucket $x))\n"
+     "!(transform &s (p $x $y) (+ $x $y))\n"
+     "!(transform &s (p $x $y) (f $x $y) wrap)\n"
+     "!(sort-atom (collapse (transform &s (p $x $y)"
+     " (r (superpose ($x $y)) (superpose ($x $y))))))\n",
+     "5\n5\n(bucket (f 2 3))\n(bucket (f 2 3))\n"
+     "((r 2 2) (r 2 2) (r 2 3) (r 2 3) (r 3 2) (r 3 2) (r 3 3) (r 3 3))"),
     ("reads only", IMPORT +
      "!(bind! &s (new-space))\n"
      "!(add-atom &s (p a 1))\n!(add-atom &s (p a 2))\n!(add-atom &s (q 1 x))\n"

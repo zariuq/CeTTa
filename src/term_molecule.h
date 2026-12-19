@@ -98,9 +98,9 @@ void cetta_mol_undo(CettaMolStore *store, CettaMolMark mark);
  * clear of. */
 CettaMolResult cetta_mol_touch(CettaMolStore *store, CettaMol x);
 
-/* A direct scalar binding in a previously touched query frame, for a
+/* An exact, closed binding in a previously touched query frame, for a
  * selector only. Bare cells and open values supply no key. */
-AtomId cetta_mol_scalar_key(CettaMolStore *store, CettaMol x);
+AtomId cetta_mol_probe_key(CettaMolStore *store, CettaMol x);
 
 /* Unify A and B, binding cells; on FAIL or DECLINE the bindings made are
  * left for the caller's mark to undo. */

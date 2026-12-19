@@ -11,12 +11,17 @@
 (= (law $name $holds)
    (if $holds (println! (pass $name)) (println! (fail $name))))
 
+; The two converters share the same TPTP reader. Read and clausify once,
+; then compare the direct equations with the independent language fold.
 (= (agree $file)
-   (let $optimized (gct:clauses $file)
-     (let $derived (gctd:clauses $file)
-       (if (== (get-metatype $optimized) Expression)
-           (if (== $optimized ()) False (=alpha $optimized $derived))
-           False))))
+   (let $problem (gct:problem $file TPTP:NoLibraryRoot)
+     (let (fo-resolution:problem $source $clauses) $problem
+       (let $optimized (gct:interpreted (gct:clause-list $clauses))
+         (let $derived (gctd:problem-clauses $problem)
+           (if (== (get-metatype $optimized) Expression)
+               (if (== $optimized ()) False
+                   (if (== (car-atom $optimized) Refused) False (=alpha $optimized $derived)))
+               False))))))
 
 !(law pair-superposition (agree "tests/atp/problems/superposition_unit.p"))
 !(law pair-renaming (agree "tests/atp/problems/renaming_two_steps.p"))
@@ -58,8 +63,21 @@
 !(law pair-number-value (agree (names "num_plus_same")))
 !(law pair-objects-unequal-twin (agree (names "do_neq")))
 !(law pair-object-and-number (agree (names "object_number_sat")))
-!(law pair-rational-refused (agree (names "rational")))
-!(law pair-nul-refused (agree (names "nul")))
+; Equal failures alone do not identify the expected refusal. These two
+; cases exercise the complete file route on both sides.
+(= (rejects-number $answer)
+   (== $answer (Refused (UninterpretedNumber rational "1/2"))))
+!(law pair-rational-refused
+   (and (rejects-number (gct:clauses (names "rational")))
+        (rejects-number (gctd:clauses (names "rational")))))
+(= (rejects-nul $answer)
+   (case $answer
+     (((NoProblem (TPTP:IncludeLoadFaultV1 (TPTP:IncludeSourceReadFaultV1 $p
+          (TPTP:SourceTextRefusedV1 (TPTP:FileSource $q) (NulByteAt 19))))) True)
+      ($other False))))
+!(law pair-nul-refused
+   (and (rejects-nul (gct:clauses (names "nul")))
+        (rejects-nul (gctd:clauses (names "nul")))))
 ; The derived procedure's names, against spellings this file writes itself.
 (= (first-argument $clauses)
    (let ($clause $rest) (decons-atom $clauses)

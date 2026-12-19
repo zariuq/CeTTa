@@ -20,7 +20,15 @@ COUNTERS = ("match-position-index-lookup", "match-position-index-candidate",
 
 def workload(kind, width):
     """Return equations, query, static cardinality and a fresh live fact."""
-    if kind == "nested":
+    if kind == "compound":
+        # A first literal binds a whole term. Its partner has its own
+        # variable, resolved separately for each physical occurrence.
+        facts = [f"(lit {i} (pos (p a{i} b{i})) ())" for i in range(width)]
+        facts += [f"(lit {width+i} (neg (p a{i} $y)) (q $y))" for i in range(width)]
+        pattern = "(, (lit $i (pos $key) ()) (lit $j (neg $key) $r))"
+        extra = "(lit extra (neg (p a0 $z)) (q $z))"
+        answer = width
+    elif kind == "nested":
         facts = [f"(sample {i} (reading {i} {i % 7}) label)" for i in range(width)]
         pattern = "(sample 17 (reading $x 3) $tag)"
         extra = "(sample 17 (reading blue 3) new)"
@@ -40,7 +48,7 @@ def workload(kind, width):
         pattern = "(, (row $i (pair red red)) (enabled $i))"
         extra = "(enabled 1)"
         answer = 2 * len(range(0, width, 2))
-    if kind == "joined":
+    if kind in ("joined", "compound"):
         template = "answer"
     else:
         facts.append("(= (emit-label $x) (tagged $x))")
@@ -81,7 +89,7 @@ def check(binary, profile, source, expected, stats):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("shape", choices=("nested", "joined", "rigid"))
+    parser.add_argument("shape", choices=("nested", "joined", "rigid", "compound"))
     parser.add_argument("--width", type=int, default=256)
     parser.add_argument("--visits", type=int, default=64)
     parser.add_argument("--edits", choices=("related", "unrelated"))

@@ -33,7 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 # ',', which range over joint matches.
 FIXED = ["transform_concurrency", "transform_rules", "transform_aggregates",
          "transform_match_alignment", "transform_conjunctions",
-         "transform_store_effects"]
+         "transform_store_effects", "transform_open_atoms"]
 HEADER = ("!(import! &self (library lib_transform))\n"
           "(= (show $s) (sort-atom (collapse (match $s $a $a))))\n")
 LIBRARY_IMPORT = "!(import! &self (library lib_transform))"

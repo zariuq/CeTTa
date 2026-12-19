@@ -84,12 +84,43 @@ def programs(seed, profile):
         expected.extend([n] * 4)
     yield "joined", "\n".join(source), expected
 
+    # A previous leg supplies a compound below two constructors. Each
+    # stored variable belongs to its own occurrence, even across uses.
+    pairs = [(i, i % 7) for i in range(72)] + [(3, 3)] * 2
+    labels = [f"item{i}" for i in range(72)]
+    facts = [f"(left (pair k{x} k{y}))" for x, y in pairs]
+    facts.extend(f"(right (neg (p (pair k{i} $v))) {label})"
+                 for i, label in enumerate(labels))
+    facts.extend(["(right (neg (p (pair $x $x))) same)",
+                  "(right (neg $any) open)", "(right (neg (p $p)) any)"] * 2)
+    rng.shuffle(facts)
+    join = "(, (left $key) (right (neg (p $key)) $label))"
+    hits = Counter(labels[x] for x, _ in pairs)
+    hits.update({"same": 2 * sum(x == y for x, y in pairs),
+                 "open": 2 * len(pairs), "any": 2 * len(pairs)})
+    query = f"!(collapse (match &self {join} $label))"
+    count = f"!(let $xs (collapse (match &self {join} found)) (size-atom $xs))"
+    yield "compound", "\n".join(facts + [query, count] * 2), [hits, sum(hits.values())] * 2
+
+    # A rigid leaf inside a non-ground pattern also narrows candidates.
+    # An open binding from the first leg must still be allowed to specialize.
+    facts = ["(key $k)", "(key k3)", "(key k3)"]
+    facts.extend(f"(value (nested k{i} k{i}) label{i})" for i in range(80))
+    facts.extend(["(value (nested k3 k4) mismatch)", "(value (nested $x $x) every)"])
+    join = "(, (key $k) (value (nested $k $k) $name))"
+    expected = Counter(f"label{i}" for i in range(80))
+    expected.update({"label3": 2, "every": 3})
+    yield "nested", "\n".join(facts + [
+        f"!(collapse (match &self {join} $name))",
+        f"!(let $xs (collapse (match &self {join} found)) (size-atom $xs))",
+    ]), [expected, sum(expected.values())]
+
 
 def check(rows, name, profile, expected):
     if len(rows) != len(expected):
         raise AssertionError((name, profile, "length", len(rows), len(expected)))
     for i, (row, want) in enumerate(zip(rows, expected)):
-        if name in ("grid", "rigid"):
+        if isinstance(want, Counter):
             if not re.fullmatch(r"\[?\(\w+(?: \w+)*\)\]?", row):
                 raise AssertionError((name, profile, "format", row))
             got = Counter(re.findall(r"\w+", row))

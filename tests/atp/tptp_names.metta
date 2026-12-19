@@ -13,7 +13,7 @@
 (= (outcome $name $fuel)
    (case (gct:prove (path $name) lightest $fuel) (((refuted $steps) refuted) ($other $other))))
 (= (refutes $name $fuel) (== (outcome $name $fuel) refuted))
-(= (never-refutes $name $fuel) (let $o (outcome $name $fuel) (if (== $o refuted) False True)))
+(= (never-refutes $name $fuel) (let $o (outcome $name $fuel) (if (== $o saturated) True (== $o out-of-fuel))))
 
 ; The spelling of the argument of the literal of clause I, and of a symbol.
 (= (nth $i $items) (let ($first $rest) (decons-atom $items) (if (== $i 0) $first (nth (- $i 1) $rest))))

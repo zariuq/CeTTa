@@ -99,12 +99,12 @@ A row names the form and the test that holds it, or says why there is none.
                                            keeps the answer and drops the binding (reported to the
                                            native lane; not in the compared classes)
 
+  open and ground facts that unify        transform_open_atoms checks the read answers, surviving
+                                           copies and a joint take. The seeded open cases also
+                                           try once, which may choose a different surviving match.
+  refusal during a take                    transform_write_faults checks the whole surviving bag.
+
   limits of this representation
-  stored atoms that hold variables         class open (reported): remove-atom removes everything its
-                                           argument unifies with, so a take of one occurrence is exact
-                                           only where occurrences can be told apart by their atoms.
-                                           lib_step_rules keeps an identity with each occurrence and
-                                           takes exactly one.
   a destination named by a symbol          read as a function; lib_petta_by_transform's pt:add-atom
                                            stores under such a name through the caller
 

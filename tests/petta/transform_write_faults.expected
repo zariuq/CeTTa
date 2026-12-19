@@ -16,3 +16,6 @@ true
 true
 true
 (fault map-edits ((k 1) (j 2) (m 3)) committed ((j 9) (m 4)))
+true
+true
+(fault open-take (open (s b)) committed (open won))

@@ -2276,7 +2276,7 @@ static bool transform(TmMachine *machine, TmBranch *branch, Atom *call,
     Atom **args = call->expr.elems;
     Atom *conjuncts = NULL, *unused = NULL, *error = NULL;
     bool ok = cetta_transform_prepare(&machine->arena, args[2], args[3],
-        host.dialect, false, true, &conjuncts, &unused, &error);
+        host.dialect, false, true, NULL, &conjuncts, &unused, &error);
     AnswerBank made;
     answer_bank_init(&made);
     Bindings next;

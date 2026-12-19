@@ -1437,6 +1437,15 @@ typedef struct {
     uint64_t acquisition_generation;
 } PettaNativeRootStamp;
 
+/* What the consumer can observe in addition to the materialized answer.
+ * A private collector owns its delayed goals. The value driver must still
+ * export the roots of any delayed goals present at publication. */
+typedef enum {
+    PETTA_EXPORT_VISIBLE,
+    PETTA_EXPORT_UNLESS_CLOSED,
+    PETTA_EXPORT_PRIVATE,
+} PettaBindingReadout;
+
 struct PettaMachineImpl {
     struct PettaResultTemplates *result_templates;
     bool observing_result;
@@ -1596,7 +1605,7 @@ struct PettaMachineImpl {
     bool borrowed_root_table;
     bool bypass_root_table;
     CettaObservationAlgebra observation_algebra;
-    bool discard_visible_bindings;
+    PettaBindingReadout binding_readout;
     /* Every answer is taken before anything consumes them. */
     bool answers_collected_whole;
     /* A bounded collection (`select k`) takes at most this many of the
@@ -1768,7 +1777,7 @@ typedef struct {
     bool suspended_choice;
     bool terminal;
     CettaObservationAlgebra observation_algebra;
-    bool discard_visible_bindings;
+    PettaBindingReadout binding_readout;
     uint64_t pending_answer_weight;
     uint64_t last_answer_weight;
     bool last_answer_is_control_error;
@@ -10324,8 +10333,8 @@ static CettaContinuationStatus petta_continuation_capture(
     owned->readout.terminal = source->terminal;
     owned->readout.observation_algebra =
         source->observation_algebra;
-    owned->readout.discard_visible_bindings =
-        source->discard_visible_bindings;
+    owned->readout.binding_readout =
+        source->binding_readout;
     owned->readout.pending_answer_weight =
         source->pending_answer_weight;
     owned->readout.last_answer_weight = source->last_answer_weight;
@@ -10560,8 +10569,8 @@ static CettaContinuationStatus petta_continuation_restore(
     destination->terminal = saved->readout.terminal;
     destination->observation_algebra =
         saved->readout.observation_algebra;
-    destination->discard_visible_bindings =
-        saved->readout.discard_visible_bindings;
+    destination->binding_readout =
+        saved->readout.binding_readout;
     destination->pending_answer_weight =
         saved->readout.pending_answer_weight;
     destination->last_answer_weight =
@@ -26484,8 +26493,8 @@ static bool petta_machine_start_collapse_guarded(
      * but omit the ordinary visible exports that this private owner ignores
      * (Collapse.Publication.collect_mapReceipts). Externalized child work
      * keeps the full publication contract. */
-    inner->impl->discard_visible_bindings =
-        !machine->host.externalize_equation_choices;
+    inner->impl->binding_readout = machine->host.externalize_equation_choices
+        ? PETTA_EXPORT_VISIBLE : PETTA_EXPORT_PRIVATE;
     /* Collapse discards each answer's environment, as findall copies its
      * answers: the body's bindings are never read after it. */
     inner->impl->answers_are_values = true;
@@ -45921,8 +45930,13 @@ static bool petta_machine_emit(
     petta_answer_materialize_memo_init(&memo);
     Bindings caller_aliases;
     bindings_init(&caller_aliases);
-    bool export_visible =
-        !machine->discard_visible_bindings && machine->visible_len != 0u;
+    bool export_visible = machine->visible_len != 0u &&
+        machine->binding_readout != PETTA_EXPORT_PRIVATE;
+    if (export_visible && machine->binding_readout == PETTA_EXPORT_UNLESS_CLOSED &&
+        !control_error && !atom_has_vars(resolved) &&
+        !atom_has_thread_local_resource(resolved) &&
+        !petta_machine_delay_holds(machine) && !bindings_prime_present(current))
+        export_visible = false;
     AtomDeepCopySession *copies = export_visible
         ? atom_deep_copy_session_new(machine->answer_arena) : NULL;
     Atom *inline_exports[32];
@@ -46871,9 +46885,14 @@ void petta_machine_set_answer_limit(PettaMachine *machine, size_t limit) {
         machine->impl->answer_limit = limit;
 }
 
-void petta_machine_set_answers_are_values(PettaMachine *machine) {
-    if (machine && machine->impl)
+void petta_machine_set_answers_are_values(PettaMachine *machine, bool needs_merge) {
+    if (machine && machine->impl) {
         machine->impl->answers_are_values = true;
+        if (!needs_merge && !machine->impl->host.externalize_equation_choices &&
+            !machine->impl->host.export_variables &&
+            !machine->impl->host.retain_query_variable_identity)
+            machine->impl->binding_readout = PETTA_EXPORT_UNLESS_CLOSED;
+    }
 }
 
 void petta_machine_destroy(PettaMachine *machine) {

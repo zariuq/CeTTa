@@ -3703,17 +3703,6 @@ static CettaPettaPlanAuthority petta_program_plan_authority(void) {
     return authority;
 }
 
-static bool petta_program_plan_authority_eq(
-        const CettaPettaPlanAuthority *left,
-        const CettaPettaPlanAuthority *right) {
-    return left->host_identity == right->host_identity &&
-        left->foreign_instance == right->foreign_instance &&
-        left->foreign_capability_revision == right->foreign_capability_revision &&
-        left->admission_revision == right->admission_revision &&
-        left->symbol_table_instance == right->symbol_table_instance &&
-        left->profile_identity == right->profile_identity;
-}
-
 /* The spaces read, their equation tokens, the predeclared generation and
    the session's modules still describe the cached domain. */
 static bool petta_program_callability_cache_current(

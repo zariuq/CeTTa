@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate equivalent ways of testing a field from a named Space."""
+"""Generate field tests over a named Space. The return form uses HE syntax."""
 
 import argparse
 
@@ -10,6 +10,8 @@ BODIES = {
     "let-star": "let* (($y $x) ($z 2)) (> $y $z)",
     "nested": "threshold $x",
     "wrapped": "> $x 2",
+    "return": "function (return (> $x 2))",
+    "split": "let* ((($h $t) (decons-atom (2 7))) ($limit $h)) (> $x $limit)",
     "pattern": "let ($head $tail) (decons-atom (3 4)) (> $x 2)",
 }
 

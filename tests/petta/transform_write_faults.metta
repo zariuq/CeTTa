@@ -46,3 +46,12 @@
 !(let $before (store &r)
    (let $answer (catch (collapse (transform &r (, (take (part:match (k 1))) (take (part:match (m 3)))) (, (j 9) (m 4)))))
      (fault map-edits $before (outcome $answer) (store &r))))
+
+; A refused take must also keep the open fact that matches the ground one.
+(= (row-values $s) (sort-atom (collapse (match $s $r (if (=alpha $r (s $x)) open $r)))))
+!(bind! &rows (new-space))
+!(catch (add-atom &rows (s b)))
+!(catch (add-atom &rows (s $x)))
+!(let $before (row-values &rows)
+   (let $answer (catch (collapse (transform &rows (once (, (take (s $v)) (let True (== $v b)))) won &rows)))
+     (fault open-take $before (outcome $answer) (row-values &rows))))

@@ -11,14 +11,17 @@ Query helpers
 
   python3 benchmarks/inference_cost_axes/gen_query_helper_family.py helper --visits 257
 
-Save the output as a MeTTa file and run it with each dialect. The default
-eight rows produce the ordered answers 4 through 9 on every visit. Compare
-inline, helper, let, let-star, nested, wrapped and pattern with identical
-row counts. Subtract the cost of a single visit from 257 visits and divide
-by 256 to estimate incremental work. In a statistics build compare the
-bindings-version-fork and open-equation-activation counters, and on HE
-check he-case-summary-rigid and he-query-closure-reuse. The wrapped and
-pattern controls can require a different execution route.
+Compare inline, helper, let, let-star, nested, wrapped, pattern and split
+with identical row counts. With eight rows each visit returns 4 through 9.
+The split variant uses a field from a literal tuple. The return variant
+is specific to HE and HE-DTT. It delivers comparison syntax through an
+equation. PeTTa gives that syntax a different reading.
+
+Subtract the cost of a single visit from 257 visits and divide by 256 to
+estimate incremental work. In a statistics build compare bindings-version-fork
+and open-equation-activation. On HE check he-case-summary-rigid and
+he-query-closure-reuse. A shared result shape does not determine the
+number of times the guard can succeed.
 
 Use --unused 256 to measure the cost of registering unvisited equations.
 Compare the same input with CETTA_EQUATION_PREPARATION_REFERENCE=1 to
@@ -69,6 +72,7 @@ Contextual key selection
 
   python3 benchmarks/inference_cost_axes/contextual_keys.py nested --width 256 --visits 48
   python3 benchmarks/inference_cost_axes/contextual_keys.py joined --visits 12 --check ./cetta
+  python3 benchmarks/inference_cost_axes/contextual_keys.py compound --visits 5 --edits related --check ./cetta
   python3 benchmarks/inference_cost_axes/contextual_keys.py rigid --edits related --check ./cetta
 
 Without --check the generator writes an ordinary MeTTa program to stdout.
@@ -86,10 +90,12 @@ that the query can choose the shorter posting, including open rows.
 Compare match-nested-lead-build and match-nested-lead-chosen with
 match-position-index-build-occurrence and match-position-index-candidate.
 The joined query reads a binding from an earlier leg. An open row can
-meet every enabled occurrence. The native-open-bound-probe counter
-records selectors constructed from known scalars. The original patterns
-and their shared frame still determine which rows unify. Effect-producing
-legs retain their existing scan order.
+meet every enabled occurrence. The compound query binds a predicate term
+and uses it under the opposite polarity. Its partner contains a variable
+of its own. The native-open-bound-probe counter records selectors built
+from known scalar and closed compound bindings. The original patterns and
+their shared frame still determine which rows unify. Effect-producing legs
+retain their existing scan order.
 
 The rigid query asks for an exact tree, while many stored trees contain
 variables. When open rows dominate, the matcher checks a bounded prefix
@@ -110,6 +116,38 @@ for collapsed matches. An invalid receiver cannot authorize reading the
 program Space. Known callable templates can skip a speculative scan.
 The corresponding Lean developments in Mettapedia.Machines.Specialization
 are ScopedCandidateChoice, ScopedRigidPaths and CountPreflight.
+
+Transform over complementary literals
+-------------------------------------
+
+  python3 benchmarks/inference_cost_axes/gen_transform_join_family.py count --pairs 1024 | ./cetta --lang petta /dev/stdin
+
+For N pairs, match and stream emit one resolvent for each i from 0 to N-1.
+Its expected value is (new res i j ((pos (q i bi)))) with j = N+i and bi
+the symbol formed by appending i to b. The collect mode returns the bag
+as a tuple. The count mode returns N. Both dest and wrap add those N rows
+to the output space and emit one 1 per firing. The latter calls a helper.
+
+Use zero visits to measure setup, one for a cold call, and four to include
+three more calls to the same space. The destination keeps growing across
+visits. Measure the index and output space separately.
+
+Given-clause inference and certificate checking
+----------------------------------------------
+
+Generate a workload at the repository root and read it on standard input.
+
+  python3 benchmarks/inference_cost_axes/gen_atp_growth.py candidates 32 | ./cetta --lang petta /dev/stdin
+  python3 benchmarks/inference_cost_axes/gen_atp_growth.py certificate 8 | ./cetta --lang he /dev/stdin
+
+Measure clauses, candidates and inferences at the same size N. Each loads
+the same 2N complementary unit clauses. After import the answers must be
+2N, N and N respectively. Each positive unit meets one negative unit and
+there is one resolution in that orientation. The certificate workload
+instead supplies N resolution steps over N + 1 input clauses directly to
+the independent checker. Expect (FOCheck.Verified). Repeat at doubled
+sizes and check each answer before comparing work. The measurements include
+reading and constructing the input.
 
 Ordinary equation admission
 ---------------------------

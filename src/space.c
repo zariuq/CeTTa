@@ -18537,6 +18537,7 @@ Space *space_heap_clone_shallow(Space *src) {
         return NULL;
     space_init_with_universe(clone, src ? src->native.universe : NULL);
     clone->kind = src->kind;
+    clone->map_policy = src->map_policy;
     space_set_strict(clone, src->strict);
     (void)space_match_backend_try_set(clone, src->match_backend.kind);
     /* Each copy keeps its type evidence: an overlay's copy by copy, any
@@ -18625,6 +18626,10 @@ static void space_commit_replacement_classified(SpaceReplacement *plan,
     dst->importer_count = dst->importer_cap = 0u;
     /* Readers of dst read on: every atom it held leaves, every atom src
      * holds comes. */
+    /* The first journalled write retires an idle journal. Only carry a
+     * journal across replacement while readers still hold it. */
+    if (dst->journal)
+        space_journal_idle_end(dst);
     struct SpaceJournal *journal = dst->journal;
     if (journal) {
         CettaCount old_len = space_length64(dst);

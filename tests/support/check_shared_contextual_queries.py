@@ -95,9 +95,26 @@ WILDCARD = """!(bind! &rows (new-space))
 !(visit)
 """
 
+# Classification of individual answers must not imply uniqueness. The
+# guard remains Boolean across the edit, but the row now succeeds twice.
+PREDICATE = """!(bind! &rows (new-space))
+!(add-atom &rows (item 1))
+!(add-atom &rows (item 3))
+(= (threshold $x) (let* ((($h $t) (decons-atom (2 7))) ($limit $h)) (> $x $limit)))
+(= (ok $v) (threshold $v))
+(= (visit) (match &rows (item $x) (case (== (ok $x) True) ((True (+ $x 1))))))
+!(visit)
+!(add-atom &self (= (threshold 3) True))
+!(visit)
+!(remove-atom &self (= (threshold 3) True))
+!(visit)
+"""
+
 UNIT = "[()]\n"
 INSERT = "true\n"
 CASES = (
+    ("predicate", PREDICATE, UNIT * 3 + "[4]\n[()]\n[4, 4]\n[()]\n[4]\n",
+     INSERT * 2 + "4\ntrue\n4\n4\ntrue\n4\n"),
     ("named", ROWS, UNIT * 5 + "[4, 4, 0]\n[()]\n[4, 4, 0, 7]\n",
      INSERT * 4 + "4\n4\n0\ntrue\n4\n4\n0\n7\n"),
     ("local", LOCAL, UNIT * 4 + "[4, 4, 0]\n[()]\n[4, 4, 0, 7]\n",

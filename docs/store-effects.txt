@@ -46,10 +46,9 @@ PeTTa remove-atom
     variable retains its existing no-answer behavior.  Ground and indexed fast
     paths select the same occurrences as the general scan.
   Primitive effects
-    Remove one selected occurrence in one contraction, including any
+    Remove every unifying occurrence in one contraction, including any
     dense-ground representation, then update derived execution views for the
-    removed row.  The occurrences left are a bag: no order of them is
-    promised to a read.
+    removed rows. Ordinary bag reads have no promised order.
   Result and failure
     Answer true iff at least one occurrence was removed, false for an empty
     match.  Static/type/backend/allocation failures retain their current error
@@ -168,9 +167,10 @@ Native fused public additions
   format.  Their established per-instance order and failure behavior stand.
 
 Public PeTTa removal
-  petta_space_remove_pattern_all_impl performs the dialect selection.  Ground
-  exact rows and relation-backed facts prepare REMOVE_POSITIONS through the
-  exact-index specialization.  Ordinary data rows use that same effect with
+  petta_space_remove_pattern_all selects every unifying occurrence through
+  petta_space_remove_pattern_impl. Ground exact rows and relation-backed
+  facts prepare REMOVE_POSITIONS through the exact-index specialization.
+  Ordinary data rows use that same effect with
   validated logical positions and retained physical rows.  Other stores use
   REMOVE_MASK.  Native-query batches of exact removals call the thin
   space_remove_exact_ids wrapper, which is itself prepare/publish/dispose over

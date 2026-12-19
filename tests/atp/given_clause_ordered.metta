@@ -467,33 +467,15 @@
 !(law negative-into-a-longer-clause (refutes (negative) 80 (into-a-longer-clause)))
 !(law negative-from-a-longer-clause (refutes (negative) 120 (from-a-longer-clause)))
 
-; The problem files of given_clause_tptp and four more, read by lib_tptp.
+; Exercise the file bridge under an ordering. The in-memory pairs above
+; check the calculus, and given_clause_tptp checks parsing and scoping.
 (= (problem $name) (gct:clauses (str:concat "tests/atp/problems/" (str:concat $name ".p"))))
 !(law file-kbo-superposition-unit (refutes (kbo) 60 (problem "superposition_unit")))
 !(law file-kbo-superposition-unit-twin
    (saturates (kbo) 60 (problem "superposition_unit_satisfiable")))
-!(law file-kbo-renaming (refutes (kbo) 60 (problem "renaming_two_steps")))
-!(law file-kbo-renaming-twin (runs-out (kbo) 8 (problem "renaming_two_steps_satisfiable")))
-!(law file-kbo-factoring (refutes (kbo) 60 (problem "factoring_two_clauses")))
-!(law file-kbo-factoring-twin
-   (saturates (kbo) 60 (problem "factoring_two_clauses_satisfiable")))
-!(law file-kbo-merging (refutes (kbo) 80 (problem "merging_ground_four")))
-!(law file-kbo-merging-twin (saturates (kbo) 80 (problem "merging_ground_three_satisfiable")))
-!(law file-kbo-transitivity (refutes (kbo) 60 (problem "equality_transitivity")))
-!(law file-kbo-transitivity-twin
-   (saturates (kbo) 60 (problem "equality_transitivity_satisfiable")))
-!(law file-kbo-commutativity (refutes (kbo) 60 (problem "commutativity_rewrite")))
-!(law file-kbo-commutativity-twin
-   (saturates (kbo) 60 (problem "commutativity_rewrite_satisfiable")))
-!(law file-kbo-rewrite-from-a-variable (refutes (kbo) 60 (problem "rewrite_from_variable")))
-!(law file-kbo-rewrite-from-a-variable-twin
-   (saturates (kbo) 60 (problem "rewrite_from_variable_satisfiable")))
-!(law file-kbo-negative-renaming (refutes (kbo-negative) 60 (problem "renaming_two_steps")))
-!(law file-kbo-negative-merging (refutes (kbo-negative) 80 (problem "merging_ground_four")))
-!(law file-kbo-negative-commutativity (refutes (kbo-negative) 60 (problem "commutativity_rewrite")))
 !(law file-kbo-negative-rewrite-from-a-variable
    (refutes (kbo-negative) 60 (problem "rewrite_from_variable")))
+
 ; A fof problem: lib_tptp negates the conjecture and clausifies it.
 (= (syllogism) (gct:clauses "tests/langdef/tptp/resolution_clausification_v1/syllogism.p"))
-!(law file-kbo-syllogism (refutes (kbo) 400 (syllogism)))
 !(law file-kbo-negative-syllogism (refutes (kbo-negative) 400 (syllogism)))

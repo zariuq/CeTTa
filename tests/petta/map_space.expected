@@ -23,6 +23,8 @@ true
 (replaced ((x 1) (y 20) (z 3)))
 (replaced-key (20))
 true
+(replaced-in-transaction ((x 1) (y 21) (z 3)))
+true
 (declared-refuse DuplicateKey)
 (unknown-policy UnknownMapPolicy)
 true

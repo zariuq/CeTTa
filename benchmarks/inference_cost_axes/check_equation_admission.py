@@ -184,6 +184,21 @@ def guard_cases():
 
 
 def he_controls():
+    # An equation delivers the returned syntax to the enclosing demand.
+    # A second equation invalidates a single-definition comparison plan.
+    for name, body in (("return", "(function (return (> $x 2)))"),
+                       ("seq", "(let* (($y $x) ($z 2)) (> $y $z))"),
+                       ("binding", "(let $y $x (> $y 2))")):
+        yield "predicate-" + name, f"""(= (threshold $x) {body})
+(= (eligible $x) (threshold $x))
+(= (visit $x) (if (eligible $x) (+ $x 1) 0))
+!(visit 1)
+!(visit 3)
+!(add-atom &self (= (threshold 3) True))
+!(visit 3)
+!(remove-atom &self (= (threshold 3) True))
+!(visit 3)""", {}, "[0]\n[4]\n[()]\n[4, 4]\n[()]\n[4]\n"
+
     # The first three producers have no value. A held kind observation
     # and a held constructor still receive their literal operands.
     yield "empty-vs-held", """(= (pass $x) (let $y $x 42))

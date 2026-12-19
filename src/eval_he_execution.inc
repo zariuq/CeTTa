@@ -1661,6 +1661,35 @@ static bool he_execution_match_source(HeExecutionAdmission *admission,
 
 static bool he_case_row_key(Space *space, const Atom *pattern, const Atom *key);
 
+static bool he_literal_tuple_argument(Space *space, const Atom *value);
+
+/* A nonempty tuple of literal fields can neither run code nor bind into
+ * the caller. Splitting it has one result at the declared syntax boundary.
+ * Keep this shape fact separate from the multiplicity of the enclosing call. */
+static bool he_literal_split(Space *space, const Atom *pattern, const Atom *value) {
+    if (pattern->kind != ATOM_EXPR || pattern->expr.len != 2u ||
+        pattern->expr.elems[0]->kind != ATOM_VAR ||
+        pattern->expr.elems[1]->kind != ATOM_VAR ||
+        var_id_eq(pattern->expr.elems[0]->var_id, pattern->expr.elems[1]->var_id) ||
+        atom_head_symbol_id(value) != g_builtin_syms.decons_atom ||
+        value->expr.len != 2u || atom_is_he_evaluated(value) ||
+        !he_literal_tuple_argument(space, value->expr.elems[1]) ||
+        !value->expr.elems[1]->expr.len ||
+        !cetta_prepared_pure_he_structural_enabled() ||
+        eval_space_has_equations(space, g_builtin_syms.decons_atom))
+        return false;
+    HeMacroArgument modes[HE_MACRO_MAX_ARITY];
+    bool raw = false;
+    return he_macro_signature(space, (Atom *)value, modes, &raw) && raw &&
+        modes[0] == HE_MACRO_ARGUMENT_WRITTEN && !he_dtt_types_unfinished();
+}
+
+static bool he_execution_binding_source(HeExecutionAdmission *admission,
+                                         Atom *pattern, Atom *producer) {
+    return (!admission->stream && he_literal_split(admission->space, pattern, producer)) ||
+        he_execution_push(admission, producer);
+}
+
 static bool he_execution_source_admitted(HeExecutionAdmission *admission,
                                          Atom *source) {
     if (__builtin_expect(
@@ -1812,7 +1841,8 @@ static bool he_execution_source_admitted(HeExecutionAdmission *admission,
                 Atom *binding = bindings->expr.elems[index];
                 if (binding->kind != ATOM_EXPR || binding->expr.len != 2u ||
                     he_execution_atom_holds_resource(binding->expr.elems[0]) ||
-                    !he_execution_push(admission, binding->expr.elems[1]))
+                    !he_execution_binding_source(admission, binding->expr.elems[0],
+                                                 binding->expr.elems[1]))
                     return false;
             }
             if (!he_execution_push(admission, term->expr.elems[2]))
@@ -2002,6 +2032,12 @@ static bool he_execution_source_admitted(HeExecutionAdmission *admission,
         }
         if (term == source)
             body_frontier = admission->length;
+        if (head == g_builtin_syms.let && term->kind == ATOM_EXPR && term->expr.len == 4u) {
+            if (!he_execution_binding_source(admission, term->expr.elems[1], term->expr.elems[2]) ||
+                !he_execution_push(admission, term->expr.elems[3]))
+                return false;
+            continue;
+        }
         CettaExprIndex first = head == g_builtin_syms.let ? 2u :
             head == SYMBOL_ID_NONE ? 0u : 1u;
         for (CettaExprIndex index = first; expression && index < term->expr.len; index++) {
@@ -3417,6 +3453,23 @@ static bool he_prepared_comparison(HeReturnAnalysis *analysis,
             if (lhs->expr.elems[j]->kind != ATOM_VAR)
                 return false;
         key = eq->expr.elems[2];
+        /* A returned expression is evaluated at this equation boundary.
+         * A standalone function instead returns syntax. Only follow the
+         * direct return here, leaving chains to the delivery analysis. */
+        if (atom_head_symbol_id(key) == g_builtin_syms.function &&
+            key->expr.len == 2u && !atom_is_he_evaluated(key)) {
+            const Atom *step = key->expr.elems[1];
+            if (atom_head_symbol_id(step) != g_builtin_syms.return_text ||
+                step->expr.len != 2u || atom_is_he_evaluated(step))
+                return false;
+            key = step->expr.elems[1];
+        }
+        /* The body of a successful let or let* supplies its result. The
+         * caller separately verifies the producers and their bindings. */
+        while (++analysis->steps <= 32768u && !atom_is_he_evaluated(key) &&
+               ((atom_head_symbol_id(key) == g_builtin_syms.let && key->expr.len == 4u) ||
+                (atom_head_symbol_id(key) == g_builtin_syms.let_star && key->expr.len == 3u)))
+            key = key->expr.elems[key->expr.len - 1u];
     }
     return false;
 }
@@ -3490,6 +3543,15 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
                 producer = pair->expr.elems[1];
             }
             size_t before = env->length;
+            if (!analysis->prepared && !analysis->marks_roots &&
+                he_literal_split(analysis->space, pattern, producer)) {
+                if (analysis->reads)
+                    analysis->reads->broad = true;
+                if (!he_return_bind(env, pattern->expr.elems[0], HE_RETURN_SCALAR) ||
+                    !he_return_bind(env, pattern->expr.elems[1], HE_RETURN_COLLECTED))
+                    goto leave_let;
+                continue;
+            }
             if (!sequence && he_read_structural_binding(analysis, env, pattern, producer))
                 continue;
             env->length = before;
@@ -7246,8 +7308,12 @@ static bool he_case_observes_truth(const HeBindingOrder *order,
 static bool he_binding_order_pair(HeBindingOrder *order, const Atom *pattern,
                                   const Atom *value) {
     if (pattern && pattern->kind != ATOM_VAR &&
-        he_binding_order_may_be_open(value))
-        order->structured_binder = true;
+        he_binding_order_may_be_open(value)) {
+        bool fields = he_literal_tuple_argument(order->space, value) ||
+            he_literal_split(order->space, pattern, value);
+        if (!fields)
+            order->structured_binder = true;
+    }
     if (pattern && pattern->kind != ATOM_VAR && atom_has_vars(pattern) &&
         he_binding_order_reads_unbound(order, value))
         return false;

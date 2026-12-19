@@ -111,25 +111,36 @@ static bool native_open_solution(NativeOpenRun *run) {
 
 /* Only the selector sees the prior bindings. Unify the original
  * pattern under the query frame, including its aliases, on every hit. */
-static Atom *native_open_probe(NativeOpenRun *run, size_t leg) {
-    Atom *raw = run->query->patterns[leg];
-    if (!leg || !run->probes ||
-        !atom_has_vars(raw) || !raw->expr.len ||
-        raw->expr.elems[0]->kind != ATOM_SYMBOL ||
-        tu_arity(run->universe, run->patterns[leg]) != raw->expr.len ||
+static Atom *native_open_probe_term(NativeOpenRun *run, Atom *raw, AtomId id,
+                                    unsigned depth, unsigned *remaining) {
+    /* Budget this optional walk independently of the size of an unfolded
+     * DAG. An unchanged subtree is always a conservative probe. */
+    if (!*remaining || !atom_has_vars(raw) || id == CETTA_ATOM_ID_NONE)
+        return raw;
+    --*remaining;
+    if (raw->kind == ATOM_VAR) {
+        AtomId key = cetta_mol_probe_key(&run->mol, (CettaMol){id, run->frame});
+        if (key == CETTA_ATOM_ID_NONE)
+            return raw;
+        Atom *value = term_universe_view_atom(run->universe, run->probes, key);
+        return value ? value : raw;
+    }
+    const CettaTermHdr *hdr = tu_hdr(run->universe, id);
+    if (depth >= 64u || raw->kind != ATOM_EXPR || !raw->expr.len ||
+        raw->expr.elems[0]->kind != ATOM_SYMBOL || !hdr || hdr->tag != ATOM_EXPR ||
+        tu_arity(run->universe, id) != raw->expr.len ||
+        !tu_plain_expr(run->universe, id, hdr) ||
         !cetta_expr_len_mul_fits_size(raw->expr.len, sizeof(Atom *)))
         return raw;
     Atom **fields = NULL;
-    for (CettaExprIndex i = 1u; i < raw->expr.len; ++i) {
-        if (raw->expr.elems[i]->kind != ATOM_VAR)
+    for (CettaExprIndex i = 1u; i < raw->expr.len && *remaining; ++i) {
+        Atom *child = raw->expr.elems[i];
+        if (!atom_has_vars(child))
             continue;
-        AtomId var = tu_child(run->universe, run->patterns[leg], i);
-        AtomId key = cetta_mol_scalar_key(&run->mol, (CettaMol){var, run->frame});
-        if (key == CETTA_ATOM_ID_NONE)
+        Atom *value = native_open_probe_term(run, child, tu_child(run->universe, id, i),
+                                             depth + 1u, remaining);
+        if (value == child)
             continue;
-        Atom *value = term_universe_view_atom(run->universe, run->probes, key);
-        if (!value)
-            return raw;
         if (!fields) {
             size_t bytes = raw->expr.len * sizeof(*fields);
             fields = arena_alloc(run->probes, bytes);
@@ -140,9 +151,18 @@ static Atom *native_open_probe(NativeOpenRun *run, size_t leg) {
         fields[i] = value;
     }
     Atom *probe = fields ? atom_expr(run->probes, fields, raw->expr.len) : NULL;
-    if (probe)
-        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_NATIVE_OPEN_BOUND_PROBE);
     return probe ? probe : raw;
+}
+
+static Atom *native_open_probe(NativeOpenRun *run, size_t leg) {
+    Atom *raw = run->query->patterns[leg];
+    if (!leg || !run->probes || raw->kind != ATOM_EXPR)
+        return raw;
+    unsigned remaining = 512u;
+    Atom *probe = native_open_probe_term(run, raw, run->patterns[leg], 0u, &remaining);
+    if (probe != raw)
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_NATIVE_OPEN_BOUND_PROBE);
+    return probe;
 }
 
 static bool native_open_leg(NativeOpenRun *run, size_t leg) {

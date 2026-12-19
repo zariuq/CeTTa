@@ -46,6 +46,8 @@
 !(add-atom &r (y 20))
 !(replaced (collapse (get-atoms &r)))
 !(replaced-key (collapse (match &r (y $v) $v)))
+!(transaction (add-atom &r (y 21)))
+!(replaced-in-transaction (collapse (get-atoms &r)))
 !(bind! &d (new-space map refuse))
 !(add-atom &d (x 1))
 !(declared-refuse (case (catch (add-atom &d (x 2))) (((Error $call $why) $why) ($ok added))))

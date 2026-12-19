@@ -977,8 +977,9 @@ void petta_machine_set_answers_collected_whole(PettaMachine *machine);
 void petta_machine_set_answer_limit(PettaMachine *machine, size_t limit);
 /* Its answers are read as values alone (a query whose bindings no caller
  * keeps): its body's variables are its own, and a compound body may run on
- * the compiled open tier as a nullary equation's. */
-void petta_machine_set_answers_are_values(PettaMachine *machine);
+ * the compiled open tier as a nullary equation's. A driver merging with
+ * an enclosing substitution still observes consistency of the exports. */
+void petta_machine_set_answers_are_values(PettaMachine *machine, bool needs_merge);
 /* Change capture admission only at a suspended work boundary. Existing
  * producers still have to satisfy the provider capture contract. */
 void petta_machine_set_branch_capture(

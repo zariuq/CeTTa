@@ -19,7 +19,7 @@ int main(void) {
         /* HE refuses the malformed source with an error made in the caller's arena. */
         Atom *conjuncts=NULL,*instance=NULL,*answer=NULL;
         bool prepared=cetta_transform_prepare(&owner,invalid,atom_symbol(&source,"answer"),
-            CETTA_TRANSFORM_DIALECT_HE,true,false,&conjuncts,&instance,&answer);
+            CETTA_TRANSFORM_DIALECT_HE,true,false,NULL,&conjuncts,&instance,&answer);
         assert(!prepared && !conjuncts && !instance && answer);arena_free(&source);
         /* Reuse released scratch blocks before observing any returned field. */
         for (unsigned round=0;round<8;++round) {

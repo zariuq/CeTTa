@@ -424,10 +424,12 @@ bool cetta_transform_sources_take_parts(const Atom *sources);
 /* Prepare a public transform for the native step.  `work` owns the returned
  * conjuncts and template. PeTTa protects caller templates and syntax-only
  * let evaluators; bound code reads its variables from the firing's value
- * environment. HE keeps its conjuncts in the data wrapper tf:cs. */
+ * environment. For a single protected template parameters_out, when
+ * requested, receives its source variables in outer-to-inner let order.
+ * HE keeps its conjuncts in the data wrapper tf:cs. */
 bool cetta_transform_prepare(Arena *work, Atom *sources, Atom *template_atom,
                              CettaTransformDialect dialect, bool caller,
-                             bool bound_code,
+                             bool bound_code, Atom **parameters_out,
                              Atom **conjuncts_out, Atom **template_out,
                              Atom **error_out);
 

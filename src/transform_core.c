@@ -1713,11 +1713,10 @@ static TfStatus tf_native_condition(TfFire *f, const TfConjunct *c,
     size_t len = instances->expr.len;
     if (found->limit && len > found->limit)
         len = found->limit;
-    /* The engine answers instances.  A take's entry is the stored atom its
-     * match met, which is the instance where the instance is itself stored:
-     * the one match of a unique is then with that copy.  Where it is not,
-     * the match met an atom with variables, which the cursors read. */
-    for (size_t i = 0u; c->access == TF_TAKE && len == 1u && i < count; i++) {
+    /* A unique read needs the stored row too. If the firing also takes
+     * that row it needs another copy. Where the instance is not stored,
+     * use the cursors to recover the open row the query met. */
+    for (size_t i = 0u; c->kind == TF_UNIQUE && len == 1u && i < count; i++) {
         Atom *part = c->joint ? instances->expr.elems[0]->expr.elems[i + 1u]
                               : instances->expr.elems[0];
         size_t copies = 0u;
@@ -5445,12 +5444,14 @@ bool cetta_transform_sources_take_parts(const Atom *sources) {
 
 bool cetta_transform_prepare(Arena *work, Atom *sources, Atom *template_atom,
                              CettaTransformDialect dialect, bool caller,
-                             bool bound_code,
+                             bool bound_code, Atom **parameters_out,
                              Atom **conjuncts_out, Atom **template_out,
                              Atom **error_out) {
     *error_out = NULL;
     *conjuncts_out = NULL;
     *template_out = NULL;
+    if (parameters_out)
+        *parameters_out = NULL;
     if (!work || !sources || !template_atom)
         return false;
     Atom **cs;
@@ -5470,8 +5471,12 @@ bool cetta_transform_prepare(Arena *work, Atom *sources, Atom *template_atom,
             items = protected_cs.items;
             len = protected_cs.len;
         }
-        if (ok && caller)
+        if (ok && caller) {
             instance = tf_protect_template(work, &vars, template_atom);
+            if (parameters_out && instance && instance != template_atom &&
+                !tf_is_comma(template_atom))
+                *parameters_out = atom_expr(work, vars.items, (CettaExprLen)vars.len);
+        }
     }
     Atom *listed = ok ? atom_expr(work, items, (CettaExprLen)len) : NULL;
     if (listed && dialect == CETTA_TRANSFORM_DIALECT_HE) {
@@ -5753,7 +5758,7 @@ CettaTransformOutcome cetta_transform_collect(
     Atom *answer = NULL;
     Atom *listed = NULL, *prepared_template = NULL;
     if (!cetta_transform_prepare(&work, sources, template_atom, host->dialect,
-                                 false, host->evaluate_bound != NULL,
+                                 false, host->evaluate_bound != NULL, NULL,
                                  &listed, &prepared_template, &answer)) {
         if (answer) outcome = CETTA_TRANSFORM_ERROR;
         goto done;

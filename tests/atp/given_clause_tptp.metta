@@ -11,7 +11,7 @@
 (= (outcome $file $fuel)
    (case (gct:prove $file lightest $fuel) (((refuted $steps) refuted) ($other $other))))
 (= (refutes $file $fuel) (== (outcome $file $fuel) refuted))
-(= (never-refutes $file $fuel) (let $o (outcome $file $fuel) (if (== $o refuted) False True)))
+(= (never-refutes $file $fuel) (let $o (outcome $file $fuel) (if (== $o saturated) True (== $o out-of-fuel))))
 
 ; The problem's clauses arrive with MeTTa variables and prefixed symbols.
 !(law cnf-read

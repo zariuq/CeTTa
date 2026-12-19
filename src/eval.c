@@ -2528,8 +2528,12 @@ static HeConversionDecision he_conversion_evaluate(Space *s, Arena *a,
     bool outer_blocked = space_he_dtt_conversion_take_blocked();
     EvalOutcome outcome;
     eval_outcome_init(&outcome);
-    bool borrowed_types = space_session_he_type_conversion();
-    if (borrowed_types) eval_gc_external_owner_enter();
+    /* Both the ordinary and dependent checkers keep type and operand
+     * pointers on the C stack across this nested evaluation. The evaluator
+     * cannot relocate those references while the checker borrows them. */
+    __attribute__((cleanup(eval_gc_external_owner_guard_leave)))
+    EvalGcExternalOwnerGuard borrowed_types = {0};
+    eval_gc_external_owner_guard_enter(&borrowed_types);
     EvalObservationDemandGuard guard = eval_observation_demand_enter(
         (CettaObservationDemand){.completion = CETTA_OBSERVATION_COMPLETE_BAG});
     CettaEvalEpisode *parent = g_eval_completion_tracker;
@@ -2547,7 +2551,6 @@ static HeConversionDecision he_conversion_evaluate(Space *s, Arena *a,
     HeConversionDecision decision = he_conversion_result(&outcome, blocked,
                                                          allow_equal_answers, value);
     eval_outcome_free(&outcome);
-    if (borrowed_types) eval_gc_external_owner_leave();
     return decision;
 }
 
@@ -12800,9 +12803,7 @@ static void he_answer_evaluated_into(Space *s, Arena *a, Atom *value,
  * over its arguments' values.  he-compat marks only what Rust HE marks, an
  * answer equal to the atom evaluated (he_mark_answers_of). */
 static Atom *he_stuck_call_value(Arena *a, Atom *call) {
-    return eval_current_language_id() == CETTA_LANGUAGE_HE &&
-            !active_profile_uses_rust_he_compat_semantics()
-        ? he_answer_as_value(a, call) : call;
+    return he_check_tuple_values() ? he_answer_as_value(a, call) : call;
 }
 
 /* A single equation answering by its tail: a NotReducible tail answers the
@@ -12861,7 +12862,7 @@ static Atom *he_collected_value(Arena *arena, Atom *tuple) {
  * evaluated; an argument that changed leaves the call unmarked. */
 static Atom *he_compat_stuck_value(Arena *a, Atom *call, Atom *input) {
     return eval_current_language_id() == CETTA_LANGUAGE_HE &&
-            active_profile_uses_rust_he_compat_semantics() &&
+            !he_check_tuple_values() &&
             call && input && call->kind == ATOM_EXPR && call->expr.len &&
             !atom_is_legacy_empty_or_error(call) && atom_eq(call, input)
         ? atom_he_evaluated_copy(a, call) : call;
@@ -12963,28 +12964,25 @@ static void eval_delayed_outcome_for_caller(Space *s, Arena *a, Atom *invocation
         outcome_set_add_prefixed_outcome(a, outcomes, seed, NULL, preserve_bindings);
         return;
     }
-    if (preview->kind != ATOM_EXPR || preview->expr.len == 0) {
-        bool defer_to_canonical = false;
-        if (he_inert_result_cast(s, a, declared_type, seed,
-                                 preserve_bindings, outcomes,
-                                 &defer_to_canonical))
-            return;
-        if (!defer_to_canonical) {
-            outcome_set_add_prefixed_outcome(
-                a, outcomes, seed, NULL, preserve_bindings);
-            return;
-        }
-    }
-
+    /* The resolved answer may have acquired a value mark through a
+     * variable. Use the same delivery boundary as the canonical machine
+     * before considering an inert constructor's signature. */
     Atom *normal_candidate = preview;
-    if (!bindings_logically_empty(&seed->env) ||
-        variant_instance_present(&seed->variant)) {
+    if (eval_current_language_id() == CETTA_LANGUAGE_HE ||
+        !bindings_logically_empty(&seed->env) || variant_instance_present(&seed->variant)) {
         normal_candidate = outcome_atom_materialize(a, seed);
         if (!normal_candidate)
             return;
     }
-    if (!prime_need_atom_has_observable_ref(normal_candidate) &&
-        atom_is_constructor_normal_form(s, a, normal_candidate, fuel)) {
+    if (eval_current_language_id() == CETTA_LANGUAGE_HE &&
+        atom_is_he_evaluated(normal_candidate)) {
+        he_answer_evaluated_into(s, a, normal_candidate, declared_type, true,
+                                 preserve_bindings, &seed->env, outcomes);
+        return;
+    }
+    if (preview->kind != ATOM_EXPR || !preview->expr.len ||
+        (!prime_need_atom_has_observable_ref(normal_candidate) &&
+         atom_is_constructor_normal_form(s, a, normal_candidate, fuel))) {
         bool defer_to_canonical = false;
         if (he_inert_result_cast(s, a, declared_type, seed,
                                  preserve_bindings, outcomes,
@@ -31615,9 +31613,19 @@ static void eval_transform_raise(Atom *error) {
 }
 
 typedef struct {
+    Atom *parameters;
+    Atom *body;
+    SpaceTheoryToken theory;
+    CettaPettaPlanAuthority authority;
+    uint64_t modules;
+    CettaPreparedPureProgram *program;
+} PettaTransformTemplate;
+
+typedef struct {
     EvalLibraryHost context;
     CettaTransformHost host;
     CettaTransformRun *run;
+    PettaTransformTemplate prepared;
     Arena source;
     Arena route;
     ArenaMark route_origin;
@@ -31630,11 +31638,16 @@ typedef struct {
     bool caller, into;
 } EvalTransformProducer;
 
+static bool petta_transform_template_return(EvalTransformProducer *producer,
+    Atom *instance, CettaOwnedReturn *returned);
+
 static void eval_transform_producer_close(void *context) {
     EvalTransformProducer *producer = context;
     if (!producer)
         return;
     cetta_transform_run_close(producer->run);
+    if (producer->prepared.program)
+        cetta_prepared_pure_program_free(producer->prepared.program);
     bindings_free(&producer->environment);
     arena_free(&producer->route);
     arena_free(&producer->source);
@@ -31678,11 +31691,13 @@ static EvalTransformProducer *eval_transform_producer_open(
         !(producer->host.parts && cetta_transform_sources_take_parts(args[2]));
     if (!cetta_transform_prepare(&producer->source, args[2], args[3], dialect,
             protect, producer->host.evaluate_bound != NULL,
-            &sources, &instance, &producer->error)) {
+            &producer->prepared.parameters, &sources, &instance, &producer->error)) {
         if (producer->error)
             return producer;
         goto failed;
     }
+    if (producer->prepared.parameters)
+        producer->prepared.body = args[3];
     if (!he && !producer->into) {
         producer->held = atom_var_with_id(&producer->source, "tf-instance", fresh_var_id());
         if (!producer->held)
@@ -31739,6 +31754,15 @@ static CettaOwnedExecutionStep eval_transform_producer_next(void *context,
         *returned = (CettaOwnedReturn){.outcome = cetta_call_completed_value(value),
             .environment = &producer->environment};
         return CETTA_OWNED_EXECUTION_RETURN;
+    }
+    if (producer->prepared.theory.space &&
+        petta_transform_template_return(producer, value, returned)) {
+        if (returned->outcome.kind != CETTA_CALL_INTERRUPTED)
+            return CETTA_OWNED_EXECUTION_RETURN;
+        *completion = producer->stopped = g_eval_completion_tracker &&
+            g_eval_completion_tracker->completion != CETTA_EVAL_COMPLETE
+            ? g_eval_completion_tracker->completion : CETTA_EVAL_INCOMPLETE_HOST_FAILURE;
+        return CETTA_OWNED_EXECUTION_INTERRUPTED;
     }
     Arena *arena = &producer->route;
     Atom *argument = he ? value : producer->held;
@@ -58321,6 +58345,9 @@ static CettaOwnedExecutionStep petta_eval_machine_transform_next(void *context,
     return status;
 }
 
+static void petta_transform_template_prepare(PettaEvalMachineContext *owner,
+                                              EvalTransformProducer *producer);
+
 static bool petta_eval_machine_transform_open(void *context, Space *space,
         Arena *arena, Atom *call, bool first_firing, CettaOwnedExecution *execution) {
     PettaEvalMachineContext *owner = context;
@@ -58336,6 +58363,8 @@ static bool petta_eval_machine_transform_open(void *context, Space *space,
     if (!producer)
         return false;
     producer->transaction = transaction;
+    if (producer->prepared.body && !transaction)
+        petta_transform_template_prepare(owner, producer);
     cetta_owned_execution_init(execution, producer, petta_eval_machine_transform_next,
                                eval_transform_producer_close);
     return true;
@@ -61169,7 +61198,8 @@ static __attribute__((noinline)) bool petta_eval_machine_run(
                                        (size_t)control_plan.prefix_limit);
     /* No caller keeps this query's bindings: its answers are values. */
     if (machine_ready && !preserve_bindings && !host.export_variables)
-        petta_machine_set_answers_are_values(&machine);
+        petta_machine_set_answers_are_values(&machine,
+            !host.allow_result_templates || bindings_has_any_entries(outer_environment));
     /* It evaluates under the goals its host's caller delays. */
     if (machine_ready && g_petta_eval_delay_service &&
         !petta_machine_inherit_delayed_goals(
@@ -66205,6 +66235,107 @@ static bool petta_eval_open_callable_admitted(
           (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
           space_has_active_equations_slow(space)) &&
         !hyperpose_atom_has_thread_local_resource(callable);
+}
+
+/* Only the code belongs to the producer. Keep the protected instance
+ * available at each firing, even across a pause or a change of program. */
+static void petta_transform_template_prepare(PettaEvalMachineContext *owner,
+                                              EvalTransformProducer *producer) {
+    PettaTransformTemplate *plan = &producer->prepared;
+    Space *space = producer->context.root;
+    Atom *body = plan->body;
+    CettaExprLen width = plan->parameters->expr.len;
+    if (!owner || owner->controller_admitted || owner->diagnostic_transition_limit ||
+        owner->program_projection || !width || width > 64u ||
+        prepared_pure_reference_enabled() || atom_has_registry_refs(body) ||
+        !cetta_eval_episode_allows_unmetered(g_eval_completion_tracker, owner->fuel) ||
+        !petta_eval_open_callable_admitted(owner, space, body, (uint32_t)width))
+        return;
+    CETTA_SCOPED_SPACE_OBSERVE(transform_prepare, space);
+    if (space->overlay_base || space_has_dependencies(space))
+        return;
+    const PettaPlanNode *node = petta_eval_translation_plan_current(
+        owner->library_context, space, body, NULL, 0u);
+    if (!node)
+        return;
+    if (!petta_plan_match_template_is_single_data_answer(node) ||
+        !petta_native_region_answers_itself(space, body, 0u)) {
+        /* Use the existing two-argument register machine only for a pure,
+         * single-result expression with no calls to user equations. */
+        if (width > 2u || body->kind != ATOM_EXPR)
+            return;
+        PettaLexicalSource source = {.body = body};
+        source.parameters[0] = plan->parameters->expr.elems[0];
+        source.parameters[1] = width == 2u ? plan->parameters->expr.elems[1]
+            : atom_var_with_id(&producer->source, "tf-unused", fresh_var_id());
+        CettaPreparedPureProgram *code = prepared_pure_compile_lexical_source_values(
+            space, &source, (uint32_t)width);
+        if (!code)
+            return;
+        if (cetta_prepared_pure_program_has_native_calls(code) ||
+            cetta_prepared_pure_program_equation_count(code) ||
+            cetta_prepared_pure_program_root_local_count(code) > 2u ||
+            !cetta_prepared_pure_program_use_exportable_booleans(code)) {
+            cetta_prepared_pure_program_free(code);
+            return;
+        }
+        plan->program = code;
+    }
+    eval_current_petta_plan_authority(&plan->authority);
+    plan->modules = eval_current_module_mask();
+    plan->theory = space_theory_token(space);
+}
+
+static bool petta_transform_template_return(EvalTransformProducer *producer,
+        Atom *instance, CettaOwnedReturn *returned) {
+    PettaTransformTemplate *plan = &producer->prepared;
+    Space *space = producer->context.root;
+    CETTA_SCOPED_SPACE_OBSERVE(transform_return, space);
+    CettaPettaPlanAuthority authority;
+    eval_current_petta_plan_authority(&authority);
+    if (!space_theory_token_matches_live_space(plan->theory, space) ||
+        !petta_program_plan_authority_eq(&plan->authority, &authority) ||
+        plan->modules != eval_current_module_mask() ||
+        (plan->program && !cetta_prepared_pure_program_is_current(plan->program))) {
+        plan->theory = (SpaceTheoryToken){0};
+        return false;
+    }
+    /* Each fresh let binds one quoted value. The packet and the bindings
+     * used to run its body belong to this firing alone. */
+    Atom *values[64];
+    CettaExprLen width = plan->parameters->expr.len;
+    for (CettaExprIndex i = 0u; i < width; ++i) {
+        if (instance->kind != ATOM_EXPR || instance->expr.len != 4u ||
+            atom_head_symbol_id(instance) != g_builtin_syms.let)
+            return false;
+        Atom *quoted = instance->expr.elems[2];
+        if (quoted->kind != ATOM_EXPR || quoted->expr.len != 2u ||
+            atom_head_symbol_id(quoted) != g_builtin_syms.quote)
+            return false;
+        values[i] = quoted->expr.elems[1];
+        if (atom_has_vars(values[i]) || atom_has_registry_refs(values[i]) ||
+            atom_has_thread_local_resource(values[i]))
+            return false;
+        instance = instance->expr.elems[3];
+    }
+    CettaCallOutcome result = {0};
+    if (plan->program) {
+        if (!cetta_prepared_pure_program_execute_controlled(plan->program,
+                &producer->route, values[0], values[width - 1u],
+                eval_prepared_pure_interrupt_poll, NULL, &result))
+            return false;
+        if (result.kind != CETTA_CALL_INTERRUPTED &&
+            (result.kind != CETTA_CALL_VALUE || !result.term || atom_has_vars(result.term)))
+            return false;
+    } else {
+        Atom *value = petta_native_query_substitute(&producer->route, plan->body,
+            plan->parameters->expr.elems, values, width);
+        if (!value || atom_has_vars(value))
+            return false;
+        result = cetta_call_completed_value(value);
+    }
+    *returned = (CettaOwnedReturn){.outcome = result, .environment = &producer->environment};
+    return true;
 }
 
 static CettaOpenEquationProgram *petta_eval_open_compile_callable(

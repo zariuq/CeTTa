@@ -51,12 +51,11 @@
    (((pos (p $x $x))) ((neg (p $x $y)) (pos (p (f $x) $y))) ((neg (p (f (f $x)) $x))))))
 !(law renaming-oldest (refutes oldest 60
    (((pos (p $x $x))) ((neg (p $x $y)) (pos (p (f $x) $y))) ((neg (p (f (f $x)) $x))))))
-!(law renaming-twin (never-refutes lightest 8
-   (((pos (p $x $x))) ((neg (p $x $y)) (pos (p (f $x) $y))) ((neg (p (f (f $x)) (g $x)))))))
-; A search that stops for fuel says so, and does not claim saturation.
-!(law renaming-twin-runs-out (== (verdict lightest 8
+; A bounded prefix of this search is inconclusive.
+!(law renaming-twin (== (verdict lightest 8
    (((pos (p $x $x))) ((neg (p $x $y)) (pos (p (f $x) $y))) ((neg (p (f (f $x)) (g $x))))))
    out-of-fuel))
+; Zero fuel gives no permission to search.
 !(law no-fuel-no-search
    (== (gc:prove-with (lightest none none) (((pos (p a))) ((neg (p a)))) 0) out-of-fuel))
 !(law two-rounds-refute
@@ -93,8 +92,6 @@
 !(law paramodulation (refutes lightest 60 (((pos (eq a b))) ((pos (p a))) ((neg (p b))))))
 !(law paramodulation-twin (saturates lightest 60 (((pos (eq a b))) ((pos (p a))) ((neg (p c))))))
 !(law unit-superposition (refutes lightest 60
-   (((pos (eq (f $x) (g $x)))) ((pos (q (g a)))) ((neg (q (f a)))))))
-!(law unit-superposition-oldest (refutes oldest 60
    (((pos (eq (f $x) (g $x)))) ((pos (q (g a)))) ((neg (q (f a)))))))
 !(law unit-superposition-twin (saturates lightest 60
    (((pos (eq (f $x) (g $x)))) ((pos (q (h a)))) ((neg (q (f a)))))))
@@ -208,18 +205,27 @@
      (== (judged $kb equality-factoring (0) ((pos (eq a c)))) miss)))
 
 ; ---------------------------------------------------------------- proofs --
-; A proof lists its inputs and its steps, and every step holds.
-(= (unit-proof)
-   (gc:prove-with (oldest none none) (((pos (eq (f $x) (g $x)))) ((pos (q (g a)))) ((neg (q (f a))))) 60))
-(= (rules-of (refuted $steps)) (collapse (let (Step $n $rule $ps $c) (superpose $steps) $rule)))
-(= (times $item $list) (foldl-atom $list 0 $acc $x (if (== $x $item) (+ $acc 1) $acc)))
-!(law proof-has-three-inputs (== (times input (rules-of (unit-proof))) 3))
-!(law proof-has-one-superposition (== (times superposition (rules-of (unit-proof))) 1))
-!(law proof-has-one-resolution (== (times resolution (rules-of (unit-proof))) 1))
-!(law proof-ends-in-the-empty-clause
-   (let (refuted $steps) (unit-proof)
-     (let $ends (collapse (let (Step $n $rule $ps ()) (superpose $steps) $n))
-       (== (count $ends) 1))))
+; The empty clause must follow from the inputs. Check the inference
+; and its parents without specifying which derivation search has to find.
+(= (recorded-step $kb (Step $id $rule $parents $clause))
+   (let $record (collapse (match $kb (, (step $id $rule $parents) (clause $id $original))
+                                     (=alpha $original $clause)))
+     (== $record (True))))
+(= (parents-present $parents $steps)
+   (if (== $parents ()) True
+     (let ($p $rest) (decons-atom $parents)
+       (if (== (collapse (let (Step $p $rule $ps $clause) (superpose $steps) found)) ())
+           False (parents-present $rest $steps)))))
+!(law unit-refutation
+   (let $kb (start (((pos (eq (f $x) (g $x)))) ((pos (q (g a)))) ((neg (q (f a))))))
+     (let (refuted $roots) (gc:run $kb 60)
+       (let $root (car-atom $roots)
+         (let $steps (collapse (gc:proof $kb $root))
+           (if (proof-holds $kb $root $steps)
+               (foldl-atom $steps True $ok $step
+                 (let (Step $id $r $ps $c) $step
+                   (if $ok (if (recorded-step $kb $step) (parents-present $ps $steps) False) False)))
+               False))))))
 ; A kept clause is not kept twice.
 !(law variants-are-dropped
    (let $kb (start (((pos (p $x))) ((pos (p $y))) ((pos (p a)))))

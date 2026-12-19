@@ -914,8 +914,12 @@ static SymbolId petta_specialized_symbol(
 
 static bool petta_atom_contains_variable(
     Atom *root, VarId variable) {
-    if (!root)
+    /* The occurrence summary can prove absence. A possible occurrence
+     * still needs the exact scoped variable, including on a collision. */
+    if (!atom_variable_bloom_may_contain(root, variable))
         return false;
+    if (root->kind == ATOM_VAR)
+        return var_id_eq(root->var_id, variable);
     PettaAtomVector stack = {0};
     if (!petta_atom_vector_push(&stack, root))
         return false;
@@ -930,8 +934,9 @@ static bool petta_atom_contains_variable(
             continue;
         for (CettaExprIndex index = 0u;
              index < atom->expr.len; index++) {
-            if (!petta_atom_vector_push(
-                    &stack, atom->expr.elems[index])) {
+            Atom *child = atom->expr.elems[index];
+            if (atom_variable_bloom_may_contain(child, variable) &&
+                !petta_atom_vector_push(&stack, child)) {
                 free(stack.items);
                 return false;
             }

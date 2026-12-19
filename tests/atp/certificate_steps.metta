@@ -51,8 +51,7 @@
 ;   3: q(g(f(a)))         4: c = d | c = e       5: ~p(a)
 ;   6: p(a) | p(b)        7: f(a) != f(b)        8: c = d | b = e
 (= (clause $i $literals) (fo-resolution:clause (occurrence $i) (fo-resolution:formula-name-integer "1") (fo-resolution:role "axiom") $literals))
-(= (inputs)
-   (tptp-resolution-example:check:inputs
+(= (clauses)
      (fo-resolution:clauses-cons (clause 0 (two (positive (atom "p" (x))) (positive (atom "p" (y)))))
      (fo-resolution:clauses-cons (clause 1 (one (negative (equation (app "f" (a)) (app "f" (a))))))
      (fo-resolution:clauses-cons (clause 2 (one (positive (equation (app "f" (a)) (b)))))
@@ -62,8 +61,8 @@
      (fo-resolution:clauses-cons (clause 6 (two (positive (atom "p" (a))) (positive (atom "p" (b)))))
      (fo-resolution:clauses-cons (clause 7 (one (negative (equation (app "f" (a)) (app "f" (b))))))
      (fo-resolution:clauses-cons (clause 8 (two (positive (equation (c) (d))) (positive (equation (b) (e)))))
-       (fo-resolution:clauses-nil))))))))))
-     ()))
+       (fo-resolution:clauses-nil)))))))))))
+(= (inputs) (tptp-resolution-example:check:inputs (clauses) ()))
 
 (= (run $steps) (tptp-resolution-example:check:steps (inputs) $steps 0))
 (= (accepted $steps)
@@ -154,12 +153,34 @@
 ; ---------------------------------------------- steps meet each other --
 ; A derived clause, with its own variable, is a parent of the next step:
 ; p(Z) resolves with ~p(a) to the empty clause.
-!(law derived-parent-accepted
-   (accepted (then (factor-0)
-                   (fo-proof:step (derived 1)
-                     (parent (derived 0) 0 (bind (identity (fo-proof:derived-scope 0) "Z") (a)))
-                     (parent (input 5) 0 (keep))
-                     (none)))))
+(= (instantiated) (parent (derived 0) 0 (bind (identity (fo-proof:derived-scope 0) "Z") (a))))
+(= (opposite) (parent (input 5) 0 (keep)))
+(= (resolve $l $r $c) (fo-proof:step (derived 1) $l $r $c))
+(= (check $digest $steps $last)
+   (tptp-resolution-example:check:certificate
+      (fo-resolution:problem (source) (clauses)) (fo-proof:certificate $digest $steps $last)))
+(= (proof $l $r) (then (factor-0) (resolve $l $r (none))))
+(= (valid-proof $steps) (== (check (source) $steps (derived 1)) (FOCheck.Verified)))
+!(law derived-parent-accepted (valid-proof (proof (instantiated) (opposite))))
+!(law resolution-parents-reversed (valid-proof (proof (opposite) (instantiated))))
+!(law resolution-conclusion-forged
+   (rejected (then (factor-0) (resolve (instantiated) (opposite) (one (positive (atom "p" (a))))))
+             ResolventDoesNotMatch))
+!(law resolution-instance-missing
+   (rejected (proof (parent (derived 0) 0 (keep)) (opposite)) SelectedLiteralsNotComplementary))
+!(law resolution-bad-position
+   (rejected (proof (instantiated) (parent (input 5) 1 (keep))) SelectedPositionOutOfRange))
+!(law missing-parent
+   (rejected (proof (parent (derived 9) 0 (keep)) (opposite)) ParentClauseNotDerived))
+!(law conclusion-not-empty
+   (== (check (source) (proof (instantiated) (opposite)) (derived 0))
+       (FOCheck.Rejected ConcludingClauseNotEmpty)))
+!(law conclusion-not-derived
+   (== (check (source) (proof (instantiated) (opposite)) (derived 9))
+       (FOCheck.Rejected ConcludingClauseNotDerived)))
+!(law different-problem
+   (== (check (fo-resolution:source-digest "other") (proof (instantiated) (opposite)) (derived 1))
+       (FOCheck.Rejected SourceDigestMismatch)))
 ; A derived clause's variables are its own or an input's: step 0 may not
 ; name the scope of clause 7, and may keep an input's variable.
 (= (w7) (variable (fo-proof:derived-scope 7) "W"))

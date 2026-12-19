@@ -71,6 +71,18 @@ The native implementation uses these short internal names:
 Instantiation does not reserve an occurrence or freeze the store. Every branch
 rechecks its matched atoms when it fires.
 
+An ordinary pattern reads every match. Only an explicit take consumes rows.
+For example, (s b) matches both (s b) and (s $x). Each match has its own
+stored row, even when both yield the value (s b). The firing takes the
+specified number of copies of its selected row, up to variable renaming.
+Repeated variables within that row must still agree.
+
+PeTTa's remove-atom removes every unifying row. The two portable PeTTa
+implementations therefore save the original rows and restore the survivors
+in the same transaction as the removal. This preserves the bag. A later
+once can choose a different survivor. Use native Transform for CeTTa's
+ordered spaces, where a queue or stack operation can observe position.
+
 In PeTTa, each match collected by all gets fresh variables. Repeated uses
 of one variable inside an instance still refer to the same variable. A
 comma template keeps that sharing in the firing packet. Its parts receive

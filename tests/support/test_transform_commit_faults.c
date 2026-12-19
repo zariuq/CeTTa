@@ -806,7 +806,7 @@ static uint64_t completion_trial(CettaTransformDialect dialect, CettaTransformDe
         t.host.spend = debit;
     Atom *sources = NULL, *instance = NULL, *error = NULL;
     assert(cetta_transform_prepare(&t.request, parse_one(&t.request, "(take (job $j))"),
-        parse_one(&t.request, "(done $j)"), dialect, false, false, &sources, &instance, &error));
+        parse_one(&t.request, "(done $j)"), dialect, false, false, NULL, &sources, &instance, &error));
     Atom *self = parse_one(&t.request, "&self");
     CettaTransformRun *cursor = cetta_transform_run_open(self, sources, instance, self,
                                                           &t.host, demand);
