@@ -10263,17 +10263,22 @@ static bool transform_native_head(SymbolId head) {
     return false;
 }
 
+/* Whether an equation with this left side may apply to one of the operations:
+ * it is one's name or a call of one, or a variable where the name would be.
+ * Another symbol's equation, (= pi 3.14), leaves them as they are. */
+static bool transform_native_lhs(const Atom *lhs) {
+    const Atom *head = lhs && lhs->kind == ATOM_EXPR && lhs->expr.len != 0u
+        ? lhs->expr.elems[0] : lhs;
+    return !head || head->kind == ATOM_VAR ||
+        (head->kind == ATOM_SYMBOL && transform_native_head(head->sym_id));
+}
+
 static bool transform_native_atom(Atom *atom) {
     CettaRuleDescriptor rule;
     if (cetta_rule_view(atom,
                         CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
-                        &rule)) {
-        Atom *lhs = atom->expr.elems[1];
-        if (!lhs || lhs->kind != ATOM_EXPR || lhs->expr.len == 0u ||
-            lhs->expr.elems[0]->kind != ATOM_SYMBOL)
-            return true;
-        return transform_native_head(lhs->expr.elems[0]->sym_id);
-    }
+                        &rule))
+        return transform_native_lhs(atom->expr.elems[1]);
     return atom && atom->kind == ATOM_EXPR && atom->expr.len == 3u &&
            atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.colon) &&
            atom->expr.elems[1]->kind == ATOM_SYMBOL &&

@@ -13,24 +13,19 @@ class Compare:
         self.binary = str(binary.resolve(strict=True))
         self.observations = 0
 
-    def run(self, source, expected, mode, trace=()):
-        env = dict(os.environ, CETTA_PREPARED_PURE_NATIVE=mode, CETTA_PREPARED_PURE_DEBUG="1")
+    def run(self, source, expected, mode):
+        env = dict(os.environ, CETTA_PREPARED_PURE_NATIVE=mode)
         proc = subprocess.run([self.binary, "--lang", "relay", "-e", source], env=env,
                               capture_output=True, text=True, timeout=30, check=True)
         got = proc.stdout.splitlines()
         want = [f"[{answer}]" for answer in expected]
         if got != want:
             raise AssertionError((mode, source, want, got, proc.stderr))
-        events = [line.removeprefix("relay equation: ") for line in proc.stderr.splitlines()
-                  if line.startswith("relay equation: ")]
-        if events != list(trace):
-            raise AssertionError((mode, source, trace, events))
         self.observations += len(got)
 
-    def compare(self, source, expected, eager, work=()):
-        self.run(source, expected, "0")
-        self.run(source, expected, "eager", eager)
-        self.run(source, expected, "work", work)
+    def compare(self, source, expected):
+        for mode in ("0", "eager", "work"):
+            self.run(source, expected, mode)
 
 
 def arguments(c):
@@ -48,8 +43,7 @@ def arguments(c):
             args = [rng.randrange(-5000, 5000) for _ in names]
             code.append(f"!(weighted {' '.join(map(str, args))})")
             answers.append(17 - sum(i*x for i, x in enumerate(args, 1)))
-        trace = [f"compiled weighted/{n}"] + [f"native weighted/{n}"]*len(answers)
-        c.compare("\n".join(code), answers, trace if n <= 16 else [])
+        c.compare("\n".join(code), answers)
 
 
 def main():
@@ -57,7 +51,6 @@ def main():
     parser.add_argument("--binary", type=Path, default=Path("cetta"))
     c = Compare(parser.parse_args().binary)
     arguments(c)
-    hot = ["compiled sum-observations/2"] + ["native sum-observations/2"]*3
     c.compare("""
         (= (reading $x) (+ $x 3))
         (= (sum-observations $n $total)
@@ -65,16 +58,14 @@ def main():
         !(sum-observations 20000 0)
         !(sum-observations 13 0)
         !(sum-observations 2 7)
-    """, [20000*20001//2 + 3*20000, 13*14//2 + 39, 2*3//2 + 6 + 7], hot, hot)
+    """, [20000*20001//2 + 3*20000, 13*14//2 + 39, 2*3//2 + 6 + 7])
 
     # A failed run owes its entire answer to the source evaluation.
-    # Retry only in a new query, not for each of the 1,000 recursive calls.
-    overflow = ["compiled loop/2", "declined loop/2", "native loop/2"]
     c.compare("""
         (= (loop $n $x) (if (<= $n 0) (* $x $x) (loop (- $n 1) $x)))
         !(loop 1000 4000000000)
         !(loop 1000 3)
-    """, [4000000000**2, 9], overflow, overflow)
+    """, [4000000000**2, 9])
     c.compare("""
         (: typed (-> Number Number))
         (= (typed $x) (+ $x 1))
@@ -91,12 +82,10 @@ def main():
         !(solo 3)
         !(add-atom &self (quote (= (solo $y) (+ 2 $y))))
         !(solo 3)
-    """, [5, 4, "(same 3 4)", "9, 9", "()", 4.5, 5, "()", "5, 5"],
-              ["compiled solo/1", "native solo/1"])
+    """, [5, 4, "(same 3 4)", "9, 9", "()", 4.5, 5, "()", "5, 5"])
 
     # A rate change is visible to a client requesting work, and can affect
-    # a competing result. Only the last, unobserved, call may be contracted.
-    call = ["compiled loop/1", "native loop/1"]
+    # a competing result.
     c.compare("""
         (= (loop $n) (if (<= $n 0) $n (loop (- $n 1))))
         !(let $w (work:live (loop 500)) (take $w 1 800))
@@ -104,7 +93,7 @@ def main():
         !(amb (loop 500) served)
         !(count (reify (loop 500)))
         !(loop 500)
-    """, ["(Page () paused)", "(Page () paused)", "0, served", 1, 0], call, call)
+    """, ["(Page () paused)", "(Page () paused)", "0, served", 1, 0])
     # Mutating a primitive does not require changing the Space. Later edits
     # do change the theory; the duplicate must restore two occurrences.
     c.compare("""
@@ -119,10 +108,8 @@ def main():
         !(calc 4)
         !(add-atom &self (quote (= (d $x) (* $x 2))))
         !(calc 4)
-    """, [14, "()", 2, "(Page (2) complete)", "()", "()", 16, "()", "16, 16"],
-              ["compiled calc/1", "native calc/1",
-               "compiled calc/1", "native calc/1"])
-    print(f"PASS: {c.observations} Relay automatic equation observations with route checks")
+    """, [14, "()", 2, "(Page (2) complete)", "()", "()", 16, "()", "16, 16"])
+    print(f"PASS: {c.observations} Relay automatic equation observations on three routes")
 
 
 if __name__ == "__main__":

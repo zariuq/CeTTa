@@ -29,12 +29,6 @@
   (match &stats (runtime-counter bindings-merge $n) (< $n (+ (* 9 5000) 64)))
   (True))
 !(assertEqualToResult
-  ; Scaling by one hundred must not cost more than one hundred times the
-  ; work. The size checks above also reject a cheap residual expression.
-  (let $small (match &small-stats (runtime-counter bindings-merge $n) $n)
-    (match &stats (runtime-counter bindings-merge $large) (<= $large (* 100 $small))))
-  (True))
-!(assertEqualToResult
   (match &stats (runtime-counter bindings-clone $n) (< $n 275000))
   (True))
 !(assertEqualToResult

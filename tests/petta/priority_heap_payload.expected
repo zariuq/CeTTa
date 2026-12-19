@@ -3,6 +3,7 @@
 (prolog-iface-nonground (heap (t (item $V0) 1.0 ()) 1))
 (Agree true)
 (AgreeMany true 3 true ((0 (pair $V0 $V0)) (1 (early $V1)) (1 (late $V2))))
+(TwoEqualEntries ((1 a) (1 a)) ((1 a) (1 a)))
 (TakeShares 2 (item bound) 0)
 (GetShares 2 (item bound) 0)
 (RationalValue true 1 true)

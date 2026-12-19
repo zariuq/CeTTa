@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = [
     ("duplicate", "2"), ("missing", "0"), ("resolved", "2"),
     ("failed-template", "0"), ("multiple-template", "4"),
-    ("effects", "2"), ("effect-rows", "2"), ("removed-one", "1"),
+    ("effects", "2"), ("effect-atoms", "2"), ("removed-one", "1"),
     ("removed-all", "0"), ("open-stored", "3"),
 ]
 

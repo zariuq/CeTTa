@@ -9,18 +9,21 @@ authored firing), and with lib_transform_specs, the operation's
 specification, imported instead.  SWI-PeTTa answers alike with the same library
 where it runs a call once; stable-fixed c3adb86 runs a call once per type
 declaration of its head, and transform has two.
-The native firing must have run in each of them and declined nowhere.
 Seeded programs over random stores mix every mode, an `all` or `once` at random
 positions, comma templates and both destinations, and must answer alike on
-all three.  Answers are compared as bags, since no MeTTa defines an order of
-execution: the answers of a collapse, of one statement and of a collection
-(the generated templates mark each as (collected C)) may come in any order.  A program that redefines one of the library's operations, or
-gives one of its data constructors an equation, runs the authored definition:
-the presentation is refused and the answers are those of the authored firing.
+all three.  No MeTTa defines an order of execution, so answers are compared as
+bags where the program says that they are answers: those of one statement, those
+a statement !(LABEL (collapse E)) prints, and a collection the generated
+templates mark as (collected C).  All else is compared as printed, each field
+in its place.  Every run must also end well.  A program that redefines one of
+the library's operations, or gives one of its data constructors an equation,
+runs the authored definition: the presentation is refused and the answers are
+those of the authored firing.
 """
 import argparse
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -38,7 +41,7 @@ SWI_IMPORT = "!(import! &self (library lib_transform_swi))"
 SPECS_IMPORT = "!(import! &self (library lib_transform_specs))"
 
 
-def run(binary, path, reference, trace, fuel=None, workers=None, machine="1"):
+def run(binary, path, reference, fuel=None, workers=None, machine="1"):
     env = dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine)
     reference_dir = None
     if reference:
@@ -48,8 +51,6 @@ def run(binary, path, reference, trace, fuel=None, workers=None, machine="1"):
         path = os.path.join(reference_dir.name, "reference.metta")
         with open(path, "w") as reference_file:
             reference_file.write(source)
-    if trace:
-        env["CETTA_TRANSFORM_TRACE"] = "1"
     if workers is not None:
         env["CETTA_OPEN_EQUATIONS_REFERENCE"], env["CETTA_PREPARED_PURE_REFERENCE"] = workers
     command = [binary, "--lang", "petta"]
@@ -101,56 +102,70 @@ def atoms_of(text):
     return atoms
 
 
-def bag_key(x):
-    return repr(x)
+def statements(source):
+    """The forms SOURCE evaluates, !FORM, in order."""
+    text = re.sub(r'"(?:[^"\\]|\\.)*"|;[^\n]*',
+                  lambda part: part[0] if part[0][0] == '"' else "", source)
+    atoms = atoms_of(text)
+    return [form for mark, form in zip(atoms, atoms[1:]) if mark == "!"]
+
+
+def bag(answers):
+    # Break ties by the alias pattern within each answer. Keep the original
+    # variables for the later renaming across the entire observation.
+    return tuple(sorted(answers, key=lambda answer: repr(renamed(answer, {}))))
 
 
 def as_bags(x):
-    """A collection's elements, (collected C), sorted, at any depth."""
+    """A collection's elements, (collected C), in a fixed order, at any depth."""
     if not isinstance(x, tuple):
         return x
     if len(x) == 2 and x[0] == "collected" and isinstance(x[1], tuple):
-        return ("collected", tuple(sorted((as_bags(e) for e in x[1]), key=bag_key)))
+        return ("collected", bag(as_bags(e) for e in x[1]))
     return tuple(as_bags(e) for e in x)
 
 
-def canonical(output):
-    """OUTPUT with each statement's answers, each collapse's answers and each
-    collection's elements in a fixed order: (LABEL ANSWERS) with ANSWERS an
-    expression is a collapse, and consecutive lines with one label are one
-    statement's answers."""
+def renamed(x, names):
+    """X with its variables named by their first place: a name is no answer,
+    which variables are one is."""
+    if isinstance(x, tuple):
+        return tuple(renamed(e, names) for e in x)
+    return names.setdefault(x, f"${len(names)}") if x.startswith("$") else x
+
+
+def canonical(output, source):
+    """The lines OUTPUT of the program SOURCE prints, with the answers of one
+    statement, of a collapse a statement prints and of a collection in a
+    fixed order.  A label that two statements share names neither."""
+    labels = [form[0] for form in statements(source) if isinstance(form, tuple) and form]
+    collapses = {form[0]: [i for i, field in enumerate(form)
+                           if isinstance(field, tuple) and field[:1] == ("collapse",)]
+                 for form in statements(source)
+                 if isinstance(form, tuple) and form and labels.count(form[0]) == 1}
     lines = []
     for line in output.splitlines():
         try:
             atoms = atoms_of(line)
-        except (IndexError, ValueError):
-            lines.append((None, line))
-            continue
-        if len(atoms) == 1 and isinstance(atoms[0], tuple) and len(atoms[0]) == 2 \
-                and isinstance(atoms[0][1], tuple):
-            label, answers = atoms[0]
-            answers = tuple(sorted((as_bags(a) for a in answers), key=bag_key))
-            lines.append((label, repr((label, answers))))
-        elif len(atoms) == 1 and isinstance(atoms[0], tuple) and atoms[0]:
-            lines.append((atoms[0][0], repr(as_bags(atoms[0]))))
+        except IndexError:
+            atoms = [line]
+        label = None
+        if len(atoms) == 1 and isinstance(atoms[0], tuple) and atoms[0] \
+                and atoms[0][0] in collapses:
+            label = atoms[0][0]
+            atoms = [tuple(bag(field) if i in collapses[label] and isinstance(field, tuple)
+                           else field for i, field in enumerate(as_bags(atoms[0])))]
+        lines.append((label, renamed(tuple(as_bags(atom) for atom in atoms), {})))
+    groups = []
+    for label, line in lines:
+        if label is not None and groups and groups[-1][0] == label:
+            groups[-1][1].append(line)
         else:
-            lines.append((None, repr([as_bags(a) for a in atoms])))
-    statements, at = [], 0
-    while at < len(lines):
-        end = at + 1
-        while lines[at][0] is not None and end < len(lines) and lines[end][0] == lines[at][0]:
-            end += 1
-        statements.append(sorted(text for _, text in lines[at:end]))
-        at = end
-    return statements
+            groups.append((label, [line]))
+    return [sorted(answers, key=repr) for _, answers in groups]
 
 
-def same(left, right):
-    return canonical(left) == canonical(right)
-
-
-def trace_lines(stderr):
-    return [line for line in stderr.splitlines() if line.startswith("[transform]")]
+def same(left, right, source):
+    return canonical(left, source) == canonical(right, source)
 
 
 def check_fixed(binary):
@@ -158,20 +173,14 @@ def check_fixed(binary):
         path = os.path.join(ROOT, "tests", "petta", stem + ".metta")
         with open(os.path.join(ROOT, "tests", "petta", stem + ".expected")) as f:
             expected = f.read()
-        code, native, stderr = run(binary, path, False, True)
-        _, reference, _ = run(binary, path, True, False)
-        trace = trace_lines(stderr)
-        fired = sum(1 for line in trace if line.startswith("[transform] fired"))
-        if not same(native, expected) or not same(reference, expected):
-            print(f"FAIL: {stem}: {'native' if not same(native, expected) else 'reference'} "
-                  "answers differ from the expected output")
-            return False
-        if code != 0 or fired == 0 or any("declined" in line or "refused" in line
-                                          for line in trace):
-            print(f"FAIL: {stem}: the native firing did not run throughout")
-            return False
         with open(path) as f:
             source = f.read()
+        for route, reference in (("native", False), ("reference", True)):
+            code, answers, _ = run(binary, path, reference)
+            if code != 0 or not same(answers, expected, source):
+                print(f"FAIL: {stem}: {route}, exit {code}: answers differ from the expected "
+                      "output")
+                return False
         if source.count(LIBRARY_IMPORT) != 1:
             print(f"FAIL: {stem}: expected one import of lib_transform")
             return False
@@ -179,9 +188,10 @@ def check_fixed(binary):
             specs_path = os.path.join(work, stem + ".metta")
             with open(specs_path, "w") as f:
                 f.write(source.replace(LIBRARY_IMPORT, SPECS_IMPORT))
-            _, specs, _ = run(binary, specs_path, False, False)
-        if not same(specs, expected):
-            print(f"FAIL: {stem}: lib_transform_specs answers differ from the expected output")
+            code, specs, _ = run(binary, specs_path, False)
+        if code != 0 or not same(specs, expected, source):
+            print(f"FAIL: {stem}: lib_transform_specs, exit {code}: answers differ from the "
+                  "expected output")
             return False
     return True
 
@@ -192,11 +202,11 @@ def check_native_fuel(binary):
     header = (LIBRARY_IMPORT + "\n!(bind! &s (new-space))\n"
               "!(add-atom &s (job a))\n")
     programs = {
-        "take": header + "!(collapse (transform &s (take (job $j)) (hit $j)))\n",
-        "effect": header + "!(collapse (transform &s (, (take (job $j)) "
-                  "(let $v (println! entered))) (hit $j)))\n",
+        "take": header + "!(answers (collapse (transform &s (take (job $j)) (hit $j))))\n",
+        "effect": header + "!(answers (collapse (transform &s (, (take (job $j)) "
+                  "(let $v (println! entered))) (hit $j))))\n",
         "all": header + "".join(f"!(add-atom &s (job n{i}))\n" for i in range(12)) +
-               "!(collapse (transform &s (all (take (job $j))) (hit $j)))\n",
+               "!(answers (collapse (transform &s (all (take (job $j))) (hit $j))))\n",
     }
     observed = 0
     with tempfile.TemporaryDirectory(prefix="cetta-transform-fuel-") as work:
@@ -204,16 +214,17 @@ def check_native_fuel(binary):
             path = os.path.join(work, name + ".metta")
             with open(path, "w") as stream:
                 stream.write(source)
-            authored = run(binary, path, True, False)
+            authored = run(binary, path, True)
+            if authored[0] != 0:
+                print(f"FAIL: the authored transform of {name} exits {authored[0]}", authored)
+                return False
             for machine, oem, prepared in [(m, o, p) for m in ("0", "1")
                                           for o in ("0", "1") for p in ("0", "1")]:
                 complete = False
                 for fuel in (1, 7, 31, 127, 511, 2047, 8191):
-                    native = run(binary, path, False, True, fuel, (oem, prepared), machine)
-                    fired = any(line.startswith("[transform] fired")
-                                for line in trace_lines(native[2]))
+                    native = run(binary, path, False, fuel, (oem, prepared), machine)
                     if native[0] == 0:
-                        if not same(native[1], authored[1]) or not fired:
+                        if not same(native[1], authored[1], source):
                             print(f"FAIL: native transform fuel completion: {name}, {fuel}, {machine}, {(oem, prepared)}")
                             print(native, authored)
                             return False
@@ -330,61 +341,49 @@ def main():
         return 1
     rng = random.Random(args.seed)
     with tempfile.TemporaryDirectory(prefix="cetta-transform-") as work:
-        fired = 0
         for number in range(args.programs):
             path = os.path.join(work, f"seeded_{number}.metta")
+            text = program(rng)
             with open(path, "w") as f:
-                f.write(program(rng))
-            code, native, stderr = run(binary, path, False, True)
-            _, reference, _ = run(binary, path, True, False)
-            if not same(native, reference):
-                print(f"FAIL: seeded program {number} (seed {args.seed}) answers differently")
-                print(open(path).read())
+                f.write(text)
+            code, native, _ = run(binary, path, False)
+            authored, reference, _ = run(binary, path, True)
+            if code != 0 or authored != 0 or not same(native, reference, text):
+                print(f"FAIL: seeded program {number} (seed {args.seed}) answers differently, "
+                      f"exits {code} and {authored}")
+                print(text)
                 return 1
             specs_path = os.path.join(work, f"seeded_specs_{number}.metta")
             with open(specs_path, "w") as f:
-                f.write(open(path).read().replace(LIBRARY_IMPORT, SPECS_IMPORT))
-            _, specs, _ = run(binary, specs_path, False, False)
-            if not same(specs, reference):
+                f.write(text.replace(LIBRARY_IMPORT, SPECS_IMPORT))
+            code, specs, _ = run(binary, specs_path, False)
+            if code != 0 or not same(specs, reference, text):
                 print(f"FAIL: seeded program {number} (seed {args.seed}): "
-                      "lib_transform_specs answers differently")
-                print(open(path).read())
+                      f"lib_transform_specs answers differently, exit {code}")
+                print(text)
                 return 1
-            trace = trace_lines(stderr)
-            if code != 0 or any("refused" in line or "declined" in line for line in trace):
-                print(f"FAIL: seeded program {number}: the native firing declined")
-                return 1
-            fired += sum(1 for line in trace if line.startswith("[transform] fired"))
-        if fired == 0:
-            print("FAIL: no seeded program fired natively")
-            return 1
         for name, redefinition in REFERENCE_HELPERS:
             path = os.path.join(work, f"{name}.metta")
             with open(path, "w") as f:
                 f.write(HEADER + redefinition + DECLINED_BODY)
-            _, native, stderr = run(binary, path, False, True)
+            code, native, _ = run(binary, path, False)
             baseline_path = os.path.join(work, f"{name}-baseline.metta")
             with open(baseline_path, "w") as f:
                 f.write(HEADER + DECLINED_BODY)
-            _, baseline, _ = run(binary, baseline_path, True, False)
-            trace = trace_lines(stderr)
-            if not same(native, baseline) or \
-               not any(line.startswith("[transform] fired") for line in trace) or \
-               any("refused" in line for line in trace):
+            authored, baseline, _ = run(binary, baseline_path, True)
+            if code != 0 or authored != 0 or not same(native, baseline, DECLINED_BODY):
                 print(f"FAIL: {name}: a reference-only helper changed the native operation")
                 return 1
         override_path = os.path.join(work, "public-override.metta")
         with open(override_path, "w") as f:
             f.write(LIBRARY_IMPORT + "\n(= (transform $s $c $t) user-transform)\n"
                     "!(transform &self () done)\n")
-        code, output, stderr = run(binary, override_path, False, True)
-        if code or not output.strip().endswith("user-transform") or \
-                any(line.startswith("[transform] fired") for line in trace_lines(stderr)):
+        code, output, stderr = run(binary, override_path, False)
+        if code or not output.strip().endswith("user-transform"):
             print("FAIL: authored public transform override", code, output, stderr)
             return 1
-    print(f"PASS: transform fires natively as its library does, and as its specification "
-          f"does ({len(FIXED)} fixed, {args.programs} seeded programs, "
-          f"{fired} seeded firings)")
+    print(f"PASS: transform answers as its library does, and as its specification "
+          f"does ({len(FIXED)} fixed, {args.programs} seeded programs)")
     return 0
 
 

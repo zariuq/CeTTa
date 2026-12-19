@@ -18,6 +18,12 @@ Native results sealed by function/case (the PeTTa spelling):
 A native answers (return VALUE); HE's function hands VALUE back untouched,
 and PeTTa never evaluates a value twice, so the plain case is exact there.
 
+Native data that HE must not compute is sealed by instructions alone, whose
+branches reach the function as they are, and is spelled as the case above:
+
+  (function (chain (eval (N ARGS...)) $r
+    (unify $r (return $v) (return $v) (return $r))))
+
 HE's unify of two values is spelled as PeTTa's lib_he defines it, at the
 call itself, so the spelling needs no import for it (PeTTa resolves a
 nested import against the top-level program's directory, where lib_he is
@@ -393,6 +399,27 @@ def computed_positions(form):
     return new if changed else None
 
 
+def sealed_native_envelope(body):
+    """The sealed case of a native's data handed over by instructions, or None."""
+    def form(x, name, size):
+        return (isinstance(x, list) and len(x) == size
+                and isinstance(x[0], Symbol) and x[0] == name)
+
+    if not form(body, "function", 2) or not form(body[1], "chain", 4):
+        return None
+    _, evaluated, answer, choice = body[1]
+    if not (form(evaluated, "eval", 2) and is_variable(answer) and form(choice, "unify", 5)):
+        return None
+    _, scrutinee, wrapped, value, other = choice
+    if not (scrutinee == answer and form(wrapped, "return", 2) and is_variable(wrapped[1])
+            and wrapped[1] != answer and is_return_of(value, wrapped[1])
+            and is_return_of(other, answer)):
+        return None
+    case = [Symbol("function"), [Symbol("case"), evaluated[1],
+                                 [[wrapped, value], [answer, other]]]]
+    return case if sealed_native_case_call(case) is not None else None
+
+
 def minimal_handoff(body):
     """Recognize a private context used for exactly one full evaluation.
 
@@ -404,6 +431,9 @@ def minimal_handoff(body):
         return (isinstance(x, list) and len(x) == size and
                 isinstance(x[0], Symbol) and x[0] == name)
 
+    sealed = sealed_native_envelope(body)
+    if sealed is not None:
+        return sealed
     if not instruction(body, "function", 2) or not instruction(body[1], "chain", 4):
         return body
     _, source, context, step = body[1]

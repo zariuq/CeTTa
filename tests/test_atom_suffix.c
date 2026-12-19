@@ -61,8 +61,27 @@ static void check_prefix_collection(bool reverse) {
     arena_free(&collected);
 }
 
+static bool exact_by_walk(const Atom *atom) {
+    if (atom->kind != ATOM_EXPR)
+        return atom->kind == ATOM_SYMBOL ||
+               (atom->kind == ATOM_GROUNDED &&
+                (atom->ground.gkind == GV_INT || atom->ground.gkind == GV_STRING ||
+                 atom->ground.gkind == GV_BOOL));
+    for (CettaExprIndex index = 0u; index < atom->expr.len; index++)
+        if (!exact_by_walk(atom->expr.elems[index]))
+            return false;
+    return true;
+}
+
+/* An atom says it is exact when a walk finds every leaf so, and only then. */
+static void assert_exactness(const Atom *atom) {
+    assert(((atom->structural_facts & ATOM_STRUCTURAL_EXACT) != 0u) ==
+           exact_by_walk(atom));
+}
+
 /* The summary a suffix carries is the one its own children fold to. */
 static void assert_same_summary(const Atom *suffix, const Atom *folded) {
+    assert_exactness(suffix);
     assert(atom_eq((Atom *)suffix, (Atom *)folded));
     assert(suffix->flags == folded->flags);
     assert(suffix->structural_facts == folded->structural_facts);
@@ -138,6 +157,7 @@ static void check_prepends(Arena *arena, Atom *tail, Atom **heads,
             items[index + 1u] = tail->expr.elems[index];
         Atom *folded = atom_expr(arena, items, tail->expr.len + 1u);
         assert(prepended != NULL && folded != NULL);
+        assert_exactness(prepended);
         assert(atom_eq(prepended, folded));
         assert(prepended->flags == folded->flags);
         /* Front slack says where the prepended list's storage has room, not
@@ -178,10 +198,10 @@ int main(void) {
      * the summary and shares the storage. */
     Atom *fa = atom_expr2(&arena, f, a);
     Atom *ground[] = {
-        atom_int(&arena, 1), a, fa, atom_string(&arena, "s"), b,
-        atom_float(&arena, 2.5),
+        atom_int(&arena, 1), a, fa, atom_float(&arena, 2.5),
+        atom_string(&arena, "s"), b, atom_bool(&arena, true),
     };
-    check_suffixes(&arena, list(&arena, ground, 6u), true);
+    check_suffixes(&arena, list(&arena, ground, 7u), true);
 
     /* One variable throughout, then two: a departed child with variables
      * leaves the suffix's variables to its own fold. */

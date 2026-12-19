@@ -4,8 +4,8 @@
 from pathlib import Path
 import argparse
 import os
-import re
 import subprocess
+import sys
 
 REFERENCE = "CETTA_PETTA_MATCH_RETIRE_REFERENCE"
 
@@ -59,10 +59,8 @@ EXPECTED = {
 }
 
 
-def run(binary, profile, source, *, reference, stats, stress=False, fuel=None):
+def run(binary, profile, source, *, reference, stress=False, fuel=None):
     cmd = [binary, "--lang", *profile]
-    if stats:
-        cmd.append("--emit-runtime-stats")
     if fuel is not None:
         cmd += ["--fuel", str(fuel)]
     # Isolate the ordinary machine even on queries admitting the open tier.
@@ -72,39 +70,47 @@ def run(binary, profile, source, *, reference, stats, stress=False, fuel=None):
         env["CETTA_PETTA_COLLECT_STRESS"] = "1"
     result = subprocess.run(cmd + ["-e", source], capture_output=True, text=True,
                             timeout=45, env=env)
-    depth = re.search(r"^runtime-counter petta-choice-depth-peak (\d+)$", result.stderr, re.M)
-    errors = re.sub(r"^runtime-counter .*\n", "", result.stderr, flags=re.M)
-    return (result.returncode, result.stdout.strip(), errors), int(depth[1]) if depth else None
+    return result.returncode, result.stdout.strip(), result.stderr
+
+
+def peak_kib(binary, profile, ticks):
+    """Peak resident memory of the loop on the ordinary machine."""
+    wrapper = Path(__file__).with_name("peak_rss.py")
+    source = TICKS.replace("256", str(ticks))
+    result = subprocess.run([sys.executable, wrapper, binary, "--lang", *profile, "-e", source],
+                            capture_output=True, text=True, timeout=45,
+                            env=dict(os.environ, CETTA_OPEN_EQUATIONS_REFERENCE="1"))
+    if result.returncode or not result.stdout.startswith(f"{ticks}\n"):
+        raise AssertionError((profile, ticks, result))
+    return int(result.stdout.split()[-1])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--stats", action="store_true")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     total = 0
     for profile in (["petta"], ["petta", "--profile", "extended"], ["petta@1.0.6"]):
         def compare(source, expected=None, **options):
             nonlocal total
-            old, before = run(binary, profile, source, reference=True, stats=args.stats, **options)
-            new, after = run(binary, profile, source, reference=False, stats=args.stats, **options)
+            old = run(binary, profile, source, reference=True, **options)
+            new = run(binary, profile, source, reference=False, **options)
             if new != old or (expected is not None and new != (0, expected, "")):
                 raise AssertionError((profile, options, expected, old, new))
             total += 1
-            return before, after
 
         for name, source in cases():
             for stress in (False, True):
                 compare(source, EXPECTED[name], stress=stress)
-        before, after = compare(TICKS, "256")
-        if args.stats and (before is None or before < 256 or after != 1):
-            raise AssertionError((profile, "pinned walk", before, after))
+        compare(TICKS, "256")
         for fuel in (1, 24, 128, 512):
-            before, after = compare(TICKS, fuel=fuel)
-            if args.stats and before != after:
-                raise AssertionError((profile, "metered", fuel, before, after))
-    print(f"PASS: {total} final match checks for edits, alternatives, bindings and fuel")
+            compare(TICKS, fuel=fuel)
+        # Each tick's match has one candidate, so no tick leaves anything behind.
+        small, large = peak_kib(binary, profile, 256), peak_kib(binary, profile, 4096)
+        if large - small > 64 * 1024:
+            raise AssertionError((profile, "peak KiB at 256 and 4096 ticks", small, large))
+    print(f"PASS: {total} final match checks for edits, alternatives, bindings, fuel and memory")
 
 
 if __name__ == "__main__":

@@ -2524,6 +2524,7 @@ static uint32_t atom_hash_flags_for_eligible_leaf(void);
 static uint32_t atom_flags_for_grounded_kind(GroundedKind gkind);
 static uint32_t atom_flags_for_internal_tag(int64_t tag);
 static uint32_t atom_structural_facts_for_internal_tag(int64_t tag);
+static uint32_t atom_structural_facts_for_grounded_kind(GroundedKind gkind);
 static uint32_t atom_flags_for_symbol_id(SymbolId sym_id);
 static inline __attribute__((always_inline)) uint32_t
 atom_flags_from_children(uint32_t arena_id, uint32_t older_id, Atom **elems,
@@ -2546,7 +2547,7 @@ static bool atom_hashcons_graph_admitted(const Atom *atom) {
     switch (atom->kind) {
     case ATOM_SYMBOL:
         expected = atom_flags_for_symbol_id(atom->sym_id);
-        expected_structural_facts |= ATOM_STRUCTURAL_SYMBOLIC;
+        expected_structural_facts |= ATOM_STRUCTURAL_OF_EVERY_CHILD;
         break;
     case ATOM_VAR:
         if (var_id_is_none(atom->var_id) ||
@@ -2569,6 +2570,8 @@ static bool atom_hashcons_graph_admitted(const Atom *atom) {
             break;
         }
         expected = atom_flags_for_grounded_kind(atom->ground.gkind);
+        expected_structural_facts =
+            atom_structural_facts_for_grounded_kind(atom->ground.gkind);
         /* Interning copies a string's bytes into independent global storage;
          * its arena-retention representation is not an admissibility change. */
         if (atom->ground.gkind == GV_STRING)
@@ -4094,7 +4097,9 @@ static uint32_t atom_structural_facts_for_grounded_kind(
                 ? ATOM_STRUCTURAL_HAS_INTERNAL_TAG : 0u) |
            (gkind == GV_STATE || gkind == GV_TERM_GRAPH
                 ? ATOM_STRUCTURAL_HAS_NAN : 0u) |
-           (gkind == GV_TERM_GRAPH ? ATOM_STRUCTURAL_HAS_RATIONAL : 0u);
+           (gkind == GV_TERM_GRAPH ? ATOM_STRUCTURAL_HAS_RATIONAL : 0u) |
+           (gkind == GV_INT || gkind == GV_STRING || gkind == GV_BOOL
+                ? ATOM_STRUCTURAL_EXACT : 0u);
 }
 
 /* Lists and nominal callable constructors are immutable structural data.
@@ -4411,14 +4416,14 @@ static inline __attribute__((always_inline)) uint32_t atom_summary_finish(
     uint32_t structural_facts =
         (summary->all_facts & ATOM_STRUCTURAL_FACTS_VALID)
         ? ATOM_STRUCTURAL_FACTS_VALID |
-              (summary->all_facts & ATOM_STRUCTURAL_SYMBOLIC) |
+              (summary->all_facts & ATOM_STRUCTURAL_OF_EVERY_CHILD) |
               (summary->any_facts & ~(ATOM_STRUCTURAL_FACTS_VALID |
                                       ATOM_STRUCTURAL_GENERATION_CLOSED |
                                       ATOM_STRUCTURAL_OWNER_CLOSED |
                                       ATOM_STRUCTURAL_FRONT_SLACK |
                                       ATOM_STRUCTURAL_STRING_STORAGE |
                                       ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE |
-                                      ATOM_STRUCTURAL_SYMBOLIC |
+                                      ATOM_STRUCTURAL_OF_EVERY_CHILD |
                                       ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT))
         : 0u;
     bool generation_closed = summary->generation_closed;
@@ -4513,7 +4518,7 @@ void atom_init_symbol(Atom *target, SymbolId sym_id) {
         .flags = atom_flags_for_symbol_id(sym_id),
         .var_id = VAR_ID_NONE,
         .sym_id = sym_id,
-        .structural_facts = ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_SYMBOLIC,
+        .structural_facts = ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_OF_EVERY_CHILD,
     };
 }
 
@@ -4820,7 +4825,7 @@ Atom *atom_native_handle_identifier_tracked(Arena *a, int64_t id, void *owner,
             .arena_id = a->identity,
             .structural_facts = ATOM_STRUCTURAL_FACTS_VALID |
                                 ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID |
-                                ATOM_STRUCTURAL_OWNER_CLOSED,
+                                ATOM_STRUCTURAL_OWNER_CLOSED | ATOM_STRUCTURAL_EXACT,
             .ground = {.gkind = GV_INT, .ival = id},
         },
         .owner = owner,
@@ -6380,9 +6385,10 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
         generation_inherits = generation_inherits &&
             atom_generation_admits(a->identity, a->older_identity, departed);
     }
-    /* A symbolic term is one whose every element is: a fact the suffix
-     * holds when no remaining element lacks it, as a required flag. */
-    const uint32_t facts_all = ATOM_STRUCTURAL_SYMBOLIC;
+    /* A symbolic term is one whose every element is, and so an exact one:
+     * a fact the suffix holds when no remaining element lacks it, as a
+     * required flag. */
+    const uint32_t facts_all = ATOM_STRUCTURAL_OF_EVERY_CHILD;
     const uint32_t facts_any = ~(ATOM_STRUCTURAL_FACTS_VALID |
                                  ATOM_STRUCTURAL_GENERATION_CLOSED |
                                  ATOM_STRUCTURAL_OWNER_CLOSED |
@@ -6657,7 +6663,8 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
         flags = atom_summary_head_adjust(head, flags);
         /* The facts are the list's and the head's, as a fold gives them:
          * a string's storage stays with the string, and the term is
-         * symbolic only when the head and every element of the list are. */
+         * symbolic, or exact, only when the head and every element of the
+         * list are. */
         uint32_t facts =
             (list->structural_facts & ~(ATOM_STRUCTURAL_GENERATION_CLOSED |
                                         ATOM_STRUCTURAL_OWNER_CLOSED |
@@ -6670,9 +6677,8 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
                                         ATOM_STRUCTURAL_STRING_STORAGE |
                                         ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE |
                                         ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT));
-        if ((list->structural_facts & head->structural_facts &
-             ATOM_STRUCTURAL_SYMBOLIC) == 0u)
-            facts &= ~ATOM_STRUCTURAL_SYMBOLIC;
+        facts &= ~ATOM_STRUCTURAL_OF_EVERY_CHILD |
+                 (list->structural_facts & head->structural_facts);
         if ((flags & ATOM_FLAG_ARENA_CLOSED) == 0u &&
             atom_graph_is_owner_closed_for_arena(a, list) &&
             atom_graph_is_owner_closed_for_arena(a, head))

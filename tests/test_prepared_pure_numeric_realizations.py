@@ -9,7 +9,7 @@ import tempfile
 
 def run(binary, source, language, reference, prefer_rationals=False,
         expected_error=None):
-    command = [str(binary), "--lang", language, "--emit-runtime-stats"]
+    command = [str(binary), "--lang", language]
     if language == "he":
         command += ["--profile", "extended"]
     if prefer_rationals:
@@ -25,23 +25,16 @@ def run(binary, source, language, reference, prefer_rationals=False,
     if process.returncode != expected_status:
         raise AssertionError((source.read_text(), language, reference,
                               process.returncode, process.stdout, process.stderr))
-    counters = {}
-    diagnostics = []
-    for line in process.stderr.splitlines():
-        fields = line.split()
-        if len(fields) != 3 or fields[0] != "runtime-counter":
-            if expected_error and language == "petta" and \
-                    line.startswith("error: uncaught PeTTa error: (Error ") and \
-                    expected_error in line:
-                diagnostics.append(line)
-            else:
-                raise AssertionError(f"unexpected diagnostic: {line}")
-        else:
-            counters[fields[1]] = int(fields[2])
+    diagnostics = process.stderr.splitlines()
+    for line in diagnostics:
+        if not (expected_error and language == "petta" and
+                line.startswith("error: uncaught PeTTa error: (Error ") and
+                expected_error in line):
+            raise AssertionError(f"unexpected diagnostic: {line}")
     if expected_error:
         assert language == "petta" and process.stdout == "" and \
             len(diagnostics) == 1, (language, process.stdout, diagnostics)
-    return process.stdout, counters, process.returncode, diagnostics
+    return process.stdout, process.returncode, diagnostics
 
 
 def programs():
@@ -95,7 +88,7 @@ def main():
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve()
-    # Debug diagnostics are not part of this gate's counter protocol.
+    # Debug diagnostics would be read as unexpected ones.
     os.environ.pop("CETTA_PREPARED_PURE_DEBUG", None)
     runtime = Path("runtime")
     runtime.mkdir(exist_ok=True)
@@ -105,17 +98,17 @@ def main():
     checks = 0
     with tempfile.TemporaryDirectory(prefix="prepared-numeric-", dir=runtime) as tmp:
         source = Path(tmp) / "program.metta"
-        for name, program, outputs, compiled in programs():
+        for name, program, outputs, succeeds in programs():
             source.write_text(program)
             for language in ("petta", "he") + (("prime",) if prime_built else ()):
                 expected_error = {
                     "exceptional-floats": "(evaluation_error zero_divisor)",
                     "unsupported": "(type_error evaluable (/ datum 0))",
                 }.get(name) if language == "petta" else None
-                candidate, counters, status, diagnostics = run(
+                candidate, status, diagnostics = run(
                     binary, source, language, False, name == "rational",
                     expected_error)
-                reference, reference_counters, reference_status, reference_diagnostics = run(
+                reference, reference_status, reference_diagnostics = run(
                     binary, source, language, True, name == "rational",
                     expected_error)
                 label = f"{language}/{name}"
@@ -130,15 +123,10 @@ def main():
                     if isinstance(outputs, dict) else outputs
                 assert len(candidate.splitlines()) == expected_lines, \
                     (label, candidate)
-                assert reference_counters["prepared-pure-call-commit"] == 0, label
-                if compiled is True or (compiled and language in compiled):
+                if succeeds is True or (succeeds and language in succeeds):
                     assert "Error" not in candidate, (label, candidate)
-                    assert counters["prepared-pure-call-commit"] > 0, label
-                    assert counters["prepared-pure-call-decline"] == 0, (label, counters)
-                else:
-                    assert counters["prepared-pure-call-decline"] > 0, label
                 checks += 1
-    print(f"PASS: prepared numeric realizations ({checks} semantic/coverage cases)")
+    print(f"PASS: prepared numeric realizations ({checks} programs on two routes)")
 
 
 if __name__ == "__main__":

@@ -82,12 +82,16 @@ transform engine. Old private helpers such as tf:valid and tf:batch belong to
 those reference libraries; defining them does not reprogram the native engine.
 An authored override of the public transform operation is still honored.
 
-A transform first materializes its entry candidates. The evaluator then
-continues branches, rechecking each against the store left by previous
-firings. PeTTa and HE/extended provide outer once, which stops after the
+The candidates of a transform are the matches its space holds when the call
+begins. The evaluator continues their branches, rechecking each against the
+store left by previous firings: what a firing, or an answer's own code, writes
+meanwhile adds no candidate, and a candidate whose atoms have gone does not
+fire. A condition after a let whose code writes reads the space as that code
+left it. PeTTa and HE/extended provide outer once, which stops after the
 first answering branch; it does not fire all branches and discard their later answers. Plain HE keeps once as an
-uninterpreted head, so its argument evaluation can fire several branches. Candidate enumeration itself
-is still eager, so this is not a constant-memory cursor over a large join.
+uninterpreted head, so its argument evaluation can fire several branches.
+Which routes find the next candidate only when it is asked for is in
+stream-control.txt.
 
 Parts of atoms (import part)
 ----------------------------

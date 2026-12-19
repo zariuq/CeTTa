@@ -75,12 +75,12 @@ DOMAIN_CASES = (
     (
         "list-at-negative",
         "(list:at (a b) -1)",
-        '[(Error (index-atom (a b) -1) "Index is out of bounds")]',
+        '[(Error (index-atom (a b) -1) Index is out of bounds)]',
     ),
     (
         "list-at-high",
         "(list:at (a b) 9)",
-        '[(Error (index-atom (a b) 9) "Index is out of bounds")]',
+        '[(Error (index-atom (a b) 9) Index is out of bounds)]',
     ),
     (
         "list-cons-non-expression",

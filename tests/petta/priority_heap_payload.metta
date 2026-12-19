@@ -32,6 +32,9 @@
              1 (late $z))))
     (AgreeMany (== $native $imported) (heap:size $native)
       (heap:valid? $native) (heap-drain $native))))
+!(println! (TwoEqualEntries
+  (heap-drain (heap:insert (heap:insert (heap:empty) 1 a) 1 a))
+  (heap-drain (add_to_heap (add_to_heap (empty_heap) 1 a) 1 a))))
 !(println!
   (let* (($heap (heap:insert (heap:empty) 2 (item $x)))
          ((Heap:Item $key $value $rest) (heap:take $heap))

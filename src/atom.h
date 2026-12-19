@@ -289,6 +289,14 @@ static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
  * holds of every child; any other leaf, or a hand-built atom, leaves it
  * unset. */
 #define ATOM_STRUCTURAL_SYMBOLIC UINT32_C(0x00002000)
+/* Every leaf of the atom is a symbol, an integer, a string or a truth value,
+ * so the atom is ground, no carrier, and equal to whatever it matches.  A
+ * reader needs no walk to know it, which a term of shared parts would make
+ * once per path to each.  It folds as the symbolic fact does, and a
+ * hand-built atom leaves it unset. */
+#define ATOM_STRUCTURAL_EXACT UINT32_C(0x00010000)
+/* The facts an expression has exactly when every child has them. */
+#define ATOM_STRUCTURAL_OF_EVERY_CHILD (ATOM_STRUCTURAL_SYMBOLIC | ATOM_STRUCTURAL_EXACT)
 /* HE's evaluated mark at every node: the expression carries the mark and
  * every expression child with fields holds this fact.  Set where a marked
  * node is built (atom_he_evaluated_build); a fact of the node alone, which
@@ -313,6 +321,7 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                        ATOM_STRUCTURAL_HAS_PETTA_NONLIST +
                        ATOM_STRUCTURAL_OWNER_CLOSED + ATOM_STRUCTURAL_STRING_STORAGE +
                        ATOM_STRUCTURAL_HAS_HE_EVALUATED + ATOM_STRUCTURAL_SYMBOLIC +
+                       ATOM_STRUCTURAL_EXACT +
                        ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT +
                        ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE ==
                    (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_INTERNAL_TAG |
@@ -324,6 +333,7 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                     ATOM_STRUCTURAL_HAS_PETTA_NONLIST |
                     ATOM_STRUCTURAL_OWNER_CLOSED | ATOM_STRUCTURAL_STRING_STORAGE |
                     ATOM_STRUCTURAL_HAS_HE_EVALUATED | ATOM_STRUCTURAL_SYMBOLIC |
+                    ATOM_STRUCTURAL_EXACT |
                     ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT |
                     ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE),
                "structural fact bits overlap");

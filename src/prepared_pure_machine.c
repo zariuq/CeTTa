@@ -4671,7 +4671,7 @@ static bool prepared_pure_compile_template_in_source(
 
 /* Literal operands that the program types as %Undefined%. */
 static uint8_t prepared_pure_undefined_type_operands(
-    const CettaPreparedPureProgram *program,
+    CettaPreparedPureProgram *program,
     CettaGsltRegisterInstruction instruction,
     const uint32_t *children, uint32_t arity) {
     CettaGsltRegisterOperandDiscipline discipline;
@@ -4684,6 +4684,10 @@ static uint8_t prepared_pure_undefined_type_operands(
     uint8_t operands = 0u;
     for (uint32_t i = 0u; i < arity; i++) {
         const PreparedPureNode *child = &program->nodes[children[i]];
+        /* Having no type is part of what the program read. */
+        if (child->kind == PREPARED_PURE_LITERAL && child->atom &&
+            child->atom->kind == ATOM_SYMBOL)
+            prepared_pure_note_read_head(program, child->atom->sym_id);
         /* StructuralRead.unit_peer. A zero-field construction with the
          * ordinary expression constructor produces HE's unit, just as a
          * literal does. Its shared formal leaves the peer unconstrained. */

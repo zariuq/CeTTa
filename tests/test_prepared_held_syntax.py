@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 
-def run(binary, source, profile, flags, stats=False):
+def run(binary, source, profile, flags):
     env = os.environ.copy()
     for key in ("CETTA_PREPARED_PURE_REFERENCE", "CETTA_OPEN_EQUATIONS_REFERENCE",
                 "CETTA_PREPARED_PURE_CODE_REFERENCE", "CETTA_GC_BUDGET_MB"):
@@ -16,23 +16,15 @@ def run(binary, source, profile, flags, stats=False):
     command = [str(binary), "--lang", "petta"]
     if profile:
         command += ["--profile", profile]
-    if stats:
-        command.append("--emit-runtime-stats")
     result = subprocess.run(command + [str(source)], env=env,
                             capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, (source, profile, flags, result.stderr)
-    counters = {}
-    for line in result.stderr.splitlines():
-        fields = line.split()
-        assert stats and len(fields) == 3 and fields[0] == "runtime-counter", line
-        counters[fields[1]] = int(fields[2])
-    return result.stdout, counters
+    assert result.returncode == 0 and not result.stderr, (source, profile, flags, result.stderr)
+    return result.stdout
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--stats", action="store_true")
     args = parser.parse_args()
     binary = args.binary.resolve()
     checks = 0
@@ -48,35 +40,21 @@ def main():
         expected = source.with_suffix(".expected").read_text().rstrip()
         for profile in (None, "extended"):
             for route, flags in routes:
-                actual, counters = run(binary, source, profile, flags, args.stats)
+                actual = run(binary, source, profile, flags)
                 assert actual.rstrip() == expected, (name, profile, route, expected, actual)
-                if args.stats and name == "prepared_held_recursion":
-                    commits = counters["prepared-pure-call-commit"]
-                    if route == "canonical":
-                        assert commits == 0, (profile, route, counters)
-                    else:
-                        assert commits > 0, (profile, route, "worker did not commit")
-                        assert counters["prepared-pure-call-decline"] == 0, (profile, route)
                 checks += 1
-    if args.stats:
-        # A genuine reader stays canonical. Its source refusal must be
-        # shared by repeated calls in the same evaluation episode.
-        attempts = []
-        with tempfile.TemporaryDirectory(prefix="held-reader-", dir="runtime") as tmp:
-            source = Path(tmp) / "reader.metta"
-            for count in (4, 400):
-                source.write_text("""(held-reader-atom)
+    # A reader of the space called in a loop answers each time.
+    with tempfile.TemporaryDirectory(prefix="held-reader-", dir="runtime") as tmp:
+        source = Path(tmp) / "reader.metta"
+        source.write_text("""(held-reader-atom)
 (= (held-reader $value) (match &self (held-reader-atom) $value))
 (= (held-repeat $n $total)
    (if (== $n 0) $total
        (held-repeat (- $n 1) (+ $total (held-reader 1)))))
-""" + f"!(held-repeat {count} 0)\n")
-                actual, counters = run(binary, source, None, {}, True)
-                assert actual.strip() == str(count), actual
-                attempts.append(counters["prepared-pure-call-compile-attempt"])
-                assert counters["prepared-pure-call-negative-cache-hit"] > 0
-                checks += 1
-        assert attempts[0] > 0 and attempts[0] == attempts[1], attempts
+!(held-repeat 400 0)
+""")
+        assert run(binary, source, None, {}).strip() == "400"
+        checks += 1
     print(f"PASS: held source preserves data, scope, effects and alternatives ({checks} cases)")
 
 

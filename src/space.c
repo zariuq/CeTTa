@@ -5077,6 +5077,24 @@ bool space_occurrence_cursor_lends_kept(const SpaceOccurrenceCursor *cursor) {
     return cursor && cursor->kept && cursor->kept->len != 0u;
 }
 
+CettaCount space_occurrence_cursor_offer(const SpaceOccurrenceCursor *cursor) {
+    if (!cursor || !cursor->pinned || cursor->order_scan || cursor->head_mode)
+        return UINT64_MAX;
+    CettaCount offer = cursor->full_scan ? cursor->ceiling : cursor->flat_len;
+    for (uint32_t i = 0u; i < cursor->node_len; i++)
+        offer += cursor->nodes[i] ? cursor->nodes[i]->leaf_count : 0u;
+    if (cursor->kept)
+        offer += cursor->kept->len;
+    const SpaceOccurrenceComposition *c = cursor->composition;
+    for (uint32_t d = 0u; c && d < c->len; d++) {
+        CettaCount member = space_occurrence_cursor_offer(&c->members[d].cursor);
+        if (member > UINT64_MAX - offer)
+            return UINT64_MAX;
+        offer += member;
+    }
+    return offer;
+}
+
 TermUniverse *space_occurrence_cursor_universe(
         const SpaceOccurrenceCursor *cursor) {
     CETTA_SCOPED_SPACE_OBSERVE(transition, cursor ? cursor->space : NULL);

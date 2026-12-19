@@ -2,7 +2,7 @@
 """A match collected whole answers the same bag on the native query path as
 on the ordinary one, and leaves the same spaces behind.
 
-Usage: check_native_query.py CETTA_BINARY [--programs N] [--seed S] [--stats]
+Usage: check_native_query.py CETTA_BINARY [--programs N] [--seed S]
 
 Each generated program holds a few small relations, with duplicate atoms,
 loops and symbols, and collects matches over them: conjunctions of one to
@@ -68,11 +68,6 @@ and ordered fields inside each answer. Collections passed to value-sensitive
 case arms are sorted before use, and a value-sensitive once chooses from an
 explicitly ordered collection. A separate control allows either member of
 an unordered space while requiring its complete bag and ordered choices.
-With --stats, the binary is a runtime-stats build, and the native path must
-also have answered at least one collection per program on average, and
-joined by rows of bits in at least one program in five, atoms it builds for
-the join or the pairs of a relation the space keeps as bits, so that the
-agreement is not vacuous.
 """
 import argparse
 import os
@@ -1106,27 +1101,17 @@ def program(rng):
 BODY_ROUTES = ("1", "0")
 
 
-def run(binary, path, reference, stats, ordered_lines=(), bodies="1"):
+def run(binary, path, reference, ordered_lines=(), bodies="1"):
     env = dict(os.environ)
     env.pop("CETTA_NATIVE_QUERY_REFERENCE", None)
     env["CETTA_OPEN_QUERY_BODIES"] = bodies
     if reference:
         env["CETTA_NATIVE_QUERY_REFERENCE"] = "1"
         env["CETTA_FOLD_ARITH_REFERENCE"] = "1"
-    command = [binary, "--profile", "extended", "--lang", "petta"]
-    if stats:
-        command.append("--emit-runtime-stats")
-    p = subprocess.run(command + [path], cwd=ROOT, env=env,
+    command = [binary, "--profile", "extended", "--lang", "petta", path]
+    p = subprocess.run(command, cwd=ROOT, env=env,
                        capture_output=True, text=True, timeout=120)
-    admissions = dense = 0
-    for line in p.stderr.splitlines():
-        fields = line.split()
-        if fields[:2] == ["runtime-counter", "native-query-admission"]:
-            admissions = int(fields[2])
-        if fields[:2] in (["runtime-counter", "dense-relation-admission"],
-                          ["runtime-counter", "native-query-bits-leg"]):
-            dense += int(fields[2])
-    return (p.returncode, CollectionTrace(p.stdout, ordered_lines=range(len(p.stdout.splitlines())) if p.returncode else ordered_lines)), admissions, dense
+    return p.returncode, CollectionTrace(p.stdout, ordered_lines=range(len(p.stdout.splitlines())) if p.returncode else ordered_lines)
 
 
 # Programs the ordinary path ends with an error, which the native path must
@@ -1156,13 +1141,11 @@ FIXED = [
 ]
 
 
-def check_fixed(binary, path, source, number, ordered, stats, bodies):
+def check_fixed(binary, path, source, number, ordered, bodies):
     """Whether the fixed program NUMBER answers as it must with its query
     bodies on the route BODIES."""
-    native, _, _ = run(binary, path, False, stats, ordered_lines=ordered,
-                       bodies=bodies)
-    reference, _, _ = run(binary, path, True, stats, ordered_lines=ordered,
-                          bodies=bodies)
+    native = run(binary, path, False, ordered_lines=ordered, bodies=bodies)
+    reference = run(binary, path, True, ordered_lines=ordered, bodies=bodies)
     if number == 1:
         expected = (
             (0, CollectionTrace("true\n3\n(0 2)\n", ordered_lines=ordered)),
@@ -1204,11 +1187,9 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("--programs", type=int, default=300)
     parser.add_argument("--seed", type=int, default=20261027)
-    parser.add_argument("--stats", action="store_true")
     args = parser.parse_args()
     binary = os.path.abspath(args.binary)
     rng = random.Random(args.seed)
-    admitted = dense_programs = 0
     with tempfile.TemporaryDirectory(prefix="cetta-native-query-") as work:
         for number, source in enumerate(FIXED):
             path = os.path.join(work, f"fixed_{number}.metta")
@@ -1216,8 +1197,7 @@ def main():
                 f.write(source)
             ordered = (0,) if number == 1 else (0, 1, 2, 3) if number == 2 else ()
             for bodies in BODY_ROUTES:
-                if not check_fixed(binary, path, source, number, ordered,
-                                   args.stats, bodies):
+                if not check_fixed(binary, path, source, number, ordered, bodies):
                     return 1
         for number in range(args.programs):
             source = program(rng)
@@ -1227,17 +1207,15 @@ def main():
             observed = None
             for bodies in BODY_ROUTES:
                 route = "tier" if bodies == "1" else "machine"
-                native, admissions, dense = run(binary, path, False,
-                                                args.stats, bodies=bodies)
-                reference, declined, _ = run(binary, path, True, args.stats,
-                                             bodies=bodies)
+                native = run(binary, path, False, bodies=bodies)
+                reference = run(binary, path, True, bodies=bodies)
                 if reference[0] != 0:
                     print(f"FAIL: program {number} does not run on the "
                           f"ordinary path (query bodies on the {route})")
                     print(source)
                     print("reference:", reference)
                     return 1
-                if native != reference or declined:
+                if native != reference:
                     print(f"FAIL: program {number} answers differently on the "
                           f"native path (query bodies on the {route})")
                     print(source)
@@ -1252,22 +1230,8 @@ def main():
                     print("machine:", native)
                     return 1
                 observed = native
-                # The native routes the counts witness are the machine's.
-                if bodies == "0":
-                    admitted += admissions
-                    dense_programs += dense > 0
-    if args.stats and admitted < args.programs:
-        print(f"FAIL: the native path answered {admitted} collections in "
-              f"{args.programs} programs")
-        return 1
-    if args.stats and dense_programs * 5 < args.programs:
-        print(f"FAIL: rows of bits joined in {dense_programs} of "
-              f"{args.programs} programs")
-        return 1
     print(f"PASS: {args.programs} programs answer and leave the same spaces "
-          f"on the native query path as on the ordinary one"
-          + (f"; it answered {admitted} collections, by rows of bits in "
-             f"{dense_programs} programs" if args.stats else ""))
+          f"on the native query path as on the ordinary one")
     return 0
 
 

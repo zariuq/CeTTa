@@ -3,6 +3,7 @@
 
 #include "space.h"
 #include "stats.h"
+#include "u64_index.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,10 +33,14 @@ struct CettaSpacePathIndex {
     uint32_t directory_height;
     struct CettaSpacePathDirectory *directory;
     CettaSpacePathIndex *budget_older, *budget_newer;
+    /* Its last two questions, by the directory's count (0: none).  The one it
+     * was built for is counted when it is built. */
+    uint64_t asked, asked_before;
+    bool unread;
     TermUniverse *universe;
     CettaExprIndex *path;
     size_t path_len;
-    /* Excess candidates read while the first column has no index. */
+    /* Excess candidates read while another coordinate has no index. */
     CettaCount lead_rent;
     CettaSpacePathKeyKind kind;
     bool headed;
@@ -66,6 +71,11 @@ struct CettaSpacePathIndex {
     uint64_t shape;
 };
 
+/* An index the pool dropped, and its last question. */
+typedef struct { uint64_t identity, asked; } PathDropped;
+
+enum { PATH_DROPPED_KEPT = 16u };
+
 typedef struct CettaSpacePathDirectory {
     CettaSpacePathIndex *root;
     size_t len, projections;
@@ -73,6 +83,9 @@ typedef struct CettaSpacePathDirectory {
     uint64_t universe_instance, universe_epoch, prefix_epoch;
     CettaCount source_len;
     size_t bytes, budget;
+    uint64_t questions; /* that its indexes served */
+    PathDropped dropped[PATH_DROPPED_KEPT];
+    uint32_t dropped_next;
     CettaSpacePathIndex *oldest, *newest;
 } CettaSpacePathDirectory;
 
@@ -81,7 +94,7 @@ static bool path_nonprefix_projection(const CettaSpacePathIndex *index) {
         index->path[index->path_len - 1u] > index->path_len;
 }
 
-enum { PATH_CACHE_FLOOR = 64u * 1024u };
+enum { PATH_CACHE_FLOOR = 64u * 1024u, PATH_POOLS_IN_USE = 4u };
 
 static size_t path_scaled_budget(CettaCount occurrence_count, size_t unit, size_t floor) {
     return occurrence_count > (SIZE_MAX - floor) / unit ? SIZE_MAX : floor + (size_t)occurrence_count * unit;
@@ -90,7 +103,10 @@ static size_t path_scaled_budget(CettaCount occurrence_count, size_t unit, size_
 /* Initial tables need at most 8/3 slots per distinct key across keyed and
  * uncertain-head tables; position arrays need at most two words per occurrence.
  * The extra occurrence allowance and floor cover descriptions and small tables.
- * This is one shared retained-storage pool, not one allowance per index. */
+ * This is one shared retained-storage pool, not one allowance per index, and
+ * each space has its own.  Indexes in use may take PATH_POOLS_IN_USE pools
+ * (path_budget_trim_slow); one being built comes on top until its question is
+ * answered. */
 static size_t path_cache_budget(CettaCount occurrence_count) {
     size_t unit = (8u * sizeof(PathPosting) + 2u) / 3u +
                   2u * sizeof(CettaIndex) + 16u;
@@ -118,7 +134,7 @@ static void path_budget_query_leave(Space **space) {
     path_budget_trim(*space);
 }
 
-static void path_budget_touch(CettaSpacePathIndex *index) {
+static void path_budget_newest(CettaSpacePathIndex *index) {
     CettaSpacePathDirectory *directory = index->directory;
     if (!directory || directory->newest == index)
         return;
@@ -135,6 +151,18 @@ static void path_budget_touch(CettaSpacePathIndex *index) {
     directory->newest = index;
     if (!directory->oldest)
         directory->oldest = index;
+}
+
+/* INDEX serves a question.  Comparing what indexes offer does not count. */
+static void path_budget_touch(CettaSpacePathIndex *index) {
+    if (!index->directory)
+        return;
+    if (!index->unread) {
+        index->asked_before = index->asked;
+        index->asked = ++index->directory->questions;
+    }
+    index->unread = false;
+    path_budget_newest(index);
 }
 
 /* One shared stamp covers the whole coherent directory. An unaffected
@@ -161,6 +189,33 @@ typedef struct {
 static PathIndexKey path_index_key(const CettaSpacePathIndex *index) {
     return (PathIndexKey){index->headed, index->kind, index->path_len,
                            index->path};
+}
+
+static uint64_t path_key_hash(uint64_t key) {
+    key ^= key >> 30u;
+    key *= UINT64_C(0xbf58476d1ce4e5b9);
+    key ^= key >> 27u;
+    key *= UINT64_C(0x94d049bb133111eb);
+    return key ^ (key >> 31u);
+}
+
+/* A name for an index, by its kind and path.  The kind is mixed before the
+ * path: their small numbers would otherwise combine alike for different
+ * indexes.  Two that share a name only keep each other longer. */
+static uint64_t path_identity(const PathIndexKey *key) {
+    uint64_t identity = path_key_hash((uint64_t)key->kind * 2u + key->headed + 1u);
+    for (size_t step = 0u; step < key->depth; step++)
+        identity = path_key_hash(identity ^ (uint64_t)key->path[step]) + 1u;
+    return identity;
+}
+
+/* What the pool remembers of an index, if it dropped it lately. */
+static PathDropped *path_dropped(CettaSpacePathDirectory *directory, uint64_t identity) {
+    for (size_t i = 0u; i < PATH_DROPPED_KEPT; i++) {
+        if (directory->dropped[i].identity == identity)
+            return &directory->dropped[i];
+    }
+    return NULL;
 }
 
 /* Full canonical keys. No truncated tag decides equality. The path
@@ -308,6 +363,11 @@ static void path_directory_add(Space *space, CettaSpacePathIndex *index) {
     if (index->bytes > SIZE_MAX - directory->bytes)
         cetta_oom(SIZE_MAX);
     directory->bytes += index->bytes;
+    PathIndexKey key = path_index_key(index);
+    const PathDropped *dropped = path_dropped(directory, path_identity(&key));
+    index->asked_before = dropped ? dropped->asked : 0u;
+    index->asked = ++directory->questions;
+    index->unread = true;
     index->budget_older = directory->newest;
     if (directory->newest)
         directory->newest->budget_newer = index;
@@ -357,25 +417,54 @@ static void path_index_unlink(Space *space, CettaSpacePathIndex *index) {
     path_directory_remove(space, index);
 }
 
+/* How many questions pass between an index's own, as far as its last two and
+ * the time since tell. */
+static uint64_t path_gap(const CettaSpacePathDirectory *directory,
+                         const CettaSpacePathIndex *index) {
+    if (!index->asked_before)
+        return UINT64_MAX;
+    uint64_t between = index->asked - index->asked_before;
+    uint64_t since = directory->questions - index->asked;
+    return between > since ? between : since;
+}
+
+/* Drop indexes until the pool holds the rest, those not in use first, the one
+ * longest unasked first.  An index is in use while fewer than N questions
+ * pass between its own, N the occurrences its build reads: building it for
+ * each of them would cost every question more than one occurrence.  Indexes
+ * in use may take PATH_POOLS_IN_USE pools.  Where they do not fit these, the
+ * one with the longest gap goes, and of equals the newest: questions that go
+ * round more indexes than the pools hold would otherwise each find theirs
+ * just dropped for another's. */
 static void path_budget_trim_slow(Space *space) {
     for (;;) {
         CettaSpacePathDirectory *directory = space->match_backend.native.path_directory;
         if (!directory || directory->bytes <= directory->budget)
             return;
-        CettaSpacePathIndex *oldest = directory->oldest;
-        if (!oldest)
-            abort();
-        path_index_unlink(space, oldest);
-        path_index_free(oldest);
+        CettaSpacePathIndex *victim = directory->oldest;
+        while (victim && path_gap(directory, victim) < directory->source_len)
+            victim = victim->budget_newer;
+        if (!victim) {
+            if (directory->bytes / PATH_POOLS_IN_USE <= directory->budget)
+                return;
+            victim = directory->oldest;
+            if (!victim)
+                abort();
+            for (CettaSpacePathIndex *index = victim->budget_newer; index;
+                 index = index->budget_newer) {
+                if (path_gap(directory, index) >= path_gap(directory, victim))
+                    victim = index;
+            }
+        }
+        PathIndexKey key = path_index_key(victim);
+        uint64_t identity = path_identity(&key);
+        PathDropped *dropped = path_dropped(directory, identity);
+        if (!dropped)
+            dropped = &directory->dropped[directory->dropped_next++ % PATH_DROPPED_KEPT];
+        *dropped = (PathDropped){identity, victim->asked};
+        path_index_unlink(space, victim);
+        path_index_free(victim);
     }
-}
-
-static uint64_t path_key_hash(uint64_t key) {
-    key ^= key >> 30u;
-    key *= UINT64_C(0xbf58476d1ce4e5b9);
-    key ^= key >> 27u;
-    key *= UINT64_C(0x94d049bb133111eb);
-    return key ^ (key >> 31u);
 }
 
 static void path_charge(CettaSpacePathIndex *index, size_t added) {
@@ -545,24 +634,8 @@ static inline uint64_t path_float_key(double value) {
  * stay in the uncertain posting, including numbers that may meet these
  * integers by promotion. Equal admitted trees have equal structural hashes;
  * a hash collision only offers an extra candidate to the matcher. */
-static bool path_exact_atom(const Atom *atom, unsigned depth) {
-    if (!atom || atom->kind == ATOM_VAR || depth >= 4096u ||
-        atom_structural_has_rational(atom))
-        return false;
-    if (atom->kind == ATOM_SYMBOL)
-        return true;
-    if (atom->kind == ATOM_GROUNDED)
-        return atom->ground.gkind == GV_INT || atom->ground.gkind == GV_STRING ||
-            atom->ground.gkind == GV_BOOL;
-    if (atom->kind != ATOM_EXPR || atom_is_carrier(atom))
-        return false;
-    if (!atom_has_vars(atom) &&
-        (atom->structural_facts & ATOM_STRUCTURAL_SYMBOLIC) != 0u)
-        return true;
-    for (CettaExprIndex i = 0u; i < atom->expr.len; i++)
-        if (!path_exact_atom(atom->expr.elems[i], depth + 1u))
-            return false;
-    return true;
+static bool path_exact_atom(const Atom *atom) {
+    return atom && (atom->structural_facts & ATOM_STRUCTURAL_EXACT) != 0u;
 }
 
 /* A scoped image already supplies its Atom tree. Read only the selected
@@ -581,7 +654,7 @@ static PathProjection path_project_atom(const CettaSpacePathIndex *index,
         atom = atom->expr.elems[index->path[depth++]];
     }
     if (index->kind == CETTA_SPACE_PATH_TERM_KEY) {
-        if (!path_exact_atom(atom, 0u))
+        if (!path_exact_atom(atom))
             return PATH_UNCERTAIN;
         *key = path_term_key(atom_hash((Atom *)atom));
         return PATH_KEY;
@@ -614,39 +687,70 @@ static uint64_t path_prefix_mix(uint64_t mixed, AtomId id) {
 /* Terms deeper than this are not keyed by a prefix: their occurrences stay open. */
 #define PATH_PREFIX_DEPTH 4096u
 
-/* Whether a stored term is equal only to itself: a symbol, an integer, a
- * string, a truth value, or an expression of them, however nested. */
-static bool path_prefix_exact_term(const TermUniverse *universe, AtomId id,
-                                   unsigned depth) {
+/* A stored expression has no fact of its exactness, so it is walked.  Parts
+ * may be shared, and a term of few parts may hold them in exponentially many
+ * places: past PATH_WALK_PLAIN expressions the walk keeps those it found
+ * exact and passes them by. */
+enum { PATH_WALK_PLAIN = 256u };
+
+typedef struct {
+    CettaU64Index exact;
+    unsigned met;
+} PathExactWalk;
+
+static inline bool path_exact_leaf(const CettaTermHdr *header) {
+    return header->tag == ATOM_SYMBOL ||
+        (header->tag == ATOM_GROUNDED &&
+         (header->subtag == GV_INT || header->subtag == GV_STRING ||
+          header->subtag == GV_BOOL));
+}
+
+static bool path_walk_exact(const TermUniverse *universe, AtomId id,
+                            unsigned depth, PathExactWalk *walk) {
     const CettaTermHdr *header = tu_hdr(universe, id);
     if (!header)
         return false;
-    if (header->tag == ATOM_SYMBOL)
-        return true;
-    if (header->tag == ATOM_GROUNDED) {
-        GroundedKind kind = tu_ground_kind(universe, id);
-        return kind == GV_INT || kind == GV_STRING || kind == GV_BOOL;
-    }
-    if (header->tag != ATOM_EXPR || depth == PATH_PREFIX_DEPTH ||
-        tu_has_vars(universe, id))
+    if (header->tag != ATOM_EXPR)
+        return path_exact_leaf(header);
+    if (depth == PATH_PREFIX_DEPTH || tu_has_vars(universe, id))
         return false;
     CettaExprLen arity = tu_arity(universe, id);
     if (arity != 0u && tu_internal_tag(universe, tu_child(universe, id, 0u)) != 0)
         return false;
+    uint32_t unused;
+    bool keep = walk->met == PATH_WALK_PLAIN;
+    if (keep && cetta_u64_index_find(&walk->exact, id, &unused))
+        return true;
+    walk->met += !keep;
     for (CettaExprIndex child = 0u; child < arity; child++) {
-        if (!path_prefix_exact_term(universe, tu_child(universe, id, child),
-                                    depth + 1u))
+        if (!path_walk_exact(universe, tu_child(universe, id, child), depth + 1u, walk))
             return false;
     }
+    /* A failed insertion only lets the part be walked again. */
+    if (keep)
+        (void)cetta_u64_index_insert(&walk->exact, id, 0u);
     return true;
+}
+
+/* Whether a stored term is equal only to itself: a symbol, an integer, a
+ * string, a truth value, or an expression of them, however nested. */
+static bool path_prefix_exact_term(const TermUniverse *universe, AtomId id) {
+    const CettaTermHdr *header = tu_hdr(universe, id);
+    if (header && header->tag != ATOM_EXPR)
+        return path_exact_leaf(header);
+    PathExactWalk walk = {.met = 0u};
+    bool exact = path_walk_exact(universe, id, 0u, &walk);
+    if (walk.met == PATH_WALK_PLAIN)
+        cetta_u64_index_free(&walk.exact);
+    return exact;
 }
 
 /* An occurrence's column under a prefix key: its id when only a query's equal
  * value meets it; NONE when the occurrence may meet a query there without holding
  * the query's id: a variable, or a number another number may equal. */
 static AtomId path_prefix_column(const TermUniverse *universe, AtomId column) {
-    return path_prefix_exact_term(universe, column, 0u) ? column
-                                                        : CETTA_ATOM_ID_NONE;
+    return path_prefix_exact_term(universe, column) ? column
+                                                    : CETTA_ATOM_ID_NONE;
 }
 
 
@@ -709,7 +813,7 @@ static PathProjection path_project_column(const CettaSpacePathIndex *index,
     if (header->tag == ATOM_VAR)
         return PATH_UNCERTAIN;
     if (index->kind == CETTA_SPACE_PATH_TERM_KEY) {
-        if (!path_prefix_exact_term(universe, id, 0u))
+        if (!path_prefix_exact_term(universe, id))
             return PATH_UNCERTAIN;
         /* Decoded atoms adopt this exact structural hash. Keep encoded
          * coordinates encoded rather than materializing their key trees. */
@@ -979,7 +1083,7 @@ static bool path_query_key(const Atom *atom, CettaSpacePathKeyKind *kind,
 }
 
 bool space_path_index_term_key_admits(const Atom *element) {
-    return element && element->kind == ATOM_EXPR && path_exact_atom(element, 0u);
+    return element && element->kind == ATOM_EXPR && path_exact_atom(element);
 }
 
 /* The same structural key for encoded and image-backed occurrence parts. The
@@ -1045,7 +1149,6 @@ static inline __attribute__((always_inline)) CettaSpacePathIndex *path_index_fin
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_DIRECTORY_PROBE);
         int order = path_directory_compare(&key, index);
         if (order == 0) {
-            path_budget_touch(index);
             cetta_runtime_stats_update_max(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_DIRECTORY_PROBE_PEAK, probes);
             return index;
         }
@@ -1283,6 +1386,8 @@ static CettaSpacePathIndex *path_wide_index(Space *space, Atom *pattern,
 }
 
 #define PATH_RENT_FREE_OCCURRENCES 8u
+/* How many coordinates of a nested pattern are compared. */
+#define PATH_COORDINATES_COMPARED 10u
 
 /* A broad posting hands order back to the original search. In
  * particular, a trie can deliver a different first occurrence from
@@ -1291,66 +1396,21 @@ static inline bool path_offer_too_broad(const Space *space, CettaCount count) {
     return count >= space->native.len - space->native.len / 4u;
 }
 
-/* A rigid field inside a nested argument need not be the best key.
- * Compare it with the leading scalar, including the open postings of
- * both. Pay for a new index only after repeated broad reads. */
-static CettaSpacePathIndex *path_compare_lead(Space *space, Atom *pattern,
-        CettaSpacePathIndex *nested, uint64_t *key, bool build) {
-    CettaSpacePathKeyKind kind;
-    uint64_t lead_key;
-    if (!nested->headed || pattern->expr.len < 2u ||
-        !path_query_key(pattern->expr.elems[1], &kind, &lead_key))
-        return nested;
-    static _Thread_local int enabled = -1;
-    if (enabled < 0) {
-        const char *ref = getenv("CETTA_NESTED_LEAD_REFERENCE");
-        enabled = !ref || !*ref || strcmp(ref, "0") == 0;
-    }
-    if (!enabled)
-        return nested;
-    PathPosting *posting, *open;
-    CettaCount open_len;
-    SymbolId head = path_query_head(pattern);
-    CettaCount n = path_offer(nested, *key, head, pattern->expr.len,
-                              &posting, &open, &open_len);
-    if (n <= PATH_RENT_FREE_OCCURRENCES || path_offer_too_broad(space, n))
-        return nested;
-    CettaExprIndex lead = 1u;
-    CettaSpacePathIndex *other = path_index_find(space, kind, &lead, 1u, true);
-    if (!other && build) {
-        CettaCount excess = n - PATH_RENT_FREE_OCCURRENCES;
-        CettaCount price = space->native.len - space->native.marked;
-        if (excess < price && nested->lead_rent < price - excess) {
-            nested->lead_rent += excess;
-            return nested;
-        }
-        nested->lead_rent = 0u;
-        other = path_index_build(space, kind, &lead, 1u, true);
-        if (other)
-            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_NESTED_LEAD_BUILD);
-    }
-    if (other && path_offer(other, lead_key, head, pattern->expr.len,
-                            &posting, &open, &open_len) < n) {
-        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_NESTED_LEAD_CHOSEN);
-        *key = lead_key;
-        return other;
-    }
-    return nested;
-}
-
-/* Choose a rigid coordinate after a variable in the trie's structural order
- * (*CHOSEN: whether there is one), and its index, built when `build` asks:
- * headed for a pattern a symbol heads, unheaded for any other.
+/* Choose a rigid coordinate after a variable in the trie's structural order,
+ * the one after the first PASSED (*CHOSEN: whether there is one), and its
+ * index, built when `build` asks: headed for a pattern a symbol heads,
+ * unheaded for any other.  Past a ground term come the values inside it.
  * Prefix-selective patterns keep their existing access path. Explicit frames
  * make the coordinate search independent of the C call stack. */
-static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
-                                      uint64_t *key, bool build, bool *chosen) {
+static CettaSpacePathIndex *path_coordinate(Space *space, Atom *pattern, size_t passed,
+                                          uint64_t *key, bool build, bool *chosen) {
     *chosen = false;
+    bool later = passed != 0u;
     if (!pattern || pattern->kind != ATOM_EXPR || !atom_has_vars(pattern) ||
         atom_structural_may_have_list_carrier(pattern) ||
         atom_structural_may_have_internal_tag(pattern))
         return NULL;
-    if (pattern->expr.len > CETTA_INDEX_CHILD_TOKEN_LIMIT) {
+    if (!later && pattern->expr.len > CETTA_INDEX_CHILD_TOKEN_LIMIT) {
         CettaSpacePathIndex *wide = path_wide_index(space, pattern, key, build);
         if (wide) {
             *chosen = true;
@@ -1385,12 +1445,14 @@ static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
         if ((unbound || depth > CETTA_INDEX_DEPTH_LIMIT) &&
             path_query_key(child, &kind, key)) {
             if (frame->child != 0u) {
-                found = true;
-                break;
+                if (passed-- == 0u) {
+                    found = true;
+                    break;
+                }
             }
             /* A rigid nested head is useful when no later value is bound.
              * Prefer the first bound value over its surrounding constructor. */
-            if (!head_path) {
+            else if (!head_path) {
                 head_depth = depth;
                 head_kind = kind;
                 head_key = *key;
@@ -1410,7 +1472,8 @@ static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
              * it would stay a candidate.  Before any variable a ground term
              * holds no coordinate to find. */
             if (unbound && frame->child != 0u && path_term_holds_term(child) &&
-                path_query_term_key(space->native.universe, child, key)) {
+                path_query_term_key(space->native.universe, child, key) &&
+                passed-- == 0u) {
                 kind = CETTA_SPACE_PATH_TERM_KEY;
                 found = true;
                 break;
@@ -1452,7 +1515,7 @@ static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
             break;
         }
     }
-    for (unsigned round = 0u; !found && !head_path && round < 2u; round++) {
+    for (unsigned round = 0u; !found && !later && !head_path && round < 2u; round++) {
         CettaExprIndex from = round == 0u ? lead_first : 1u;
         CettaExprIndex to = round == 0u ? lead_last : lead_first;
         for (CettaExprIndex step = from; step < to; step++) {
@@ -1475,14 +1538,14 @@ static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
     }
     /* With nothing else bound, a bound number head is the coordinate: the
      * head trie selects by symbol heads only. */
-    if (!found && !head_path &&
+    if (!found && !later && !head_path &&
         path_query_key(pattern->expr.elems[0], &kind, key) &&
         kind == CETTA_SPACE_PATH_NUMBER_KEY) {
         frames[0] = (PathQueryFrame){.term = pattern, .child = 0u};
         depth = 1u;
         found = true;
     }
-    bool selected_head = !found && head_path;
+    bool selected_head = !found && !later && head_path;
     if (selected_head) {
         depth = head_depth;
         kind = head_kind;
@@ -1509,9 +1572,75 @@ static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
         free(frames);
     if (head_path != local_head_path)
         free(head_path);
-    if (index && depth > 1u)
-        index = path_compare_lead(space, pattern, index, key, build);
     return index;
+}
+
+/* The index of a nested pattern's coordinate NUMBER: 1 its leading scalar,
+ * then those after its first.  *EXISTS: whether there is one. */
+static CettaSpacePathIndex *path_numbered_coordinate(Space *space, Atom *pattern,
+        size_t number, uint64_t *key, bool build, bool *exists) {
+    if (number != 1u)
+        return path_coordinate(space, pattern, number - 1u, key, build, exists);
+    CettaSpacePathKeyKind kind = CETTA_SPACE_PATH_SYMBOL_KEY;
+    CettaExprIndex lead = 1u;
+    *exists = path_query_headed(pattern) && pattern->expr.len > 1u &&
+        path_query_key(pattern->expr.elems[1], &kind, key);
+    return *exists ? path_index_for(space, kind, &lead, 1u, true, build) : NULL;
+}
+
+/* The index of a pattern's first coordinate. */
+static inline CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
+                                             uint64_t *key, bool build, bool *chosen) {
+    return path_coordinate(space, pattern, 0u, key, build, chosen);
+}
+
+/* The first coordinate of a nested pattern need not tell the occurrences
+ * apart: the stored terms may hold variables there, or all hold one value.
+ * Where its index FIRST offers N occurrences, open ones counted, the index of
+ * a later coordinate offering fewer serves, with its key in *KEY.  Another
+ * index is built, when `build` asks, once broad reads have read as many
+ * occurrences as its build reads. */
+static __attribute__((noinline)) CettaSpacePathIndex *path_narrower_index(
+        Space *space, Atom *pattern, CettaSpacePathIndex *first, CettaCount n,
+        uint64_t *key, bool build) {
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *ref = getenv("CETTA_NESTED_LEAD_REFERENCE");
+        enabled = !ref || !*ref || strcmp(ref, "0") == 0;
+    }
+    if (!enabled || path_flat_shape(pattern) != 0u)
+        return first;
+    PathPosting *posting, *open;
+    CettaCount open_len;
+    SymbolId head = path_query_head(pattern);
+    CettaSpacePathIndex *best = first;
+    for (size_t number = 1u; number < PATH_COORDINATES_COMPARED &&
+                             n > PATH_RENT_FREE_OCCURRENCES; number++) {
+        uint64_t other_key = 0u;
+        bool exists = false;
+        CettaSpacePathIndex *other = path_numbered_coordinate(space, pattern, number,
+                                                              &other_key, false, &exists);
+        if (!exists && number != 1u)
+            break;
+        if (exists && !other) {
+            first->lead_rent += n - PATH_RENT_FREE_OCCURRENCES;
+            if (!build || first->lead_rent < space->native.len - space->native.marked)
+                break;
+            first->lead_rent = 0u;
+            other = path_numbered_coordinate(space, pattern, number, &other_key, true, &exists);
+            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_NESTED_LEAD_BUILD);
+        }
+        CettaCount offer = other ? path_offer(other, other_key, head, pattern->expr.len,
+                                              &posting, &open, &open_len) : n;
+        if (offer < n) {
+            best = other;
+            n = offer;
+            *key = other_key;
+        }
+    }
+    if (best != first)
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_NESTED_LEAD_CHOSEN);
+    return best;
 }
 
 static bool path_generation_current(const Space *space) {
@@ -1902,12 +2031,21 @@ static bool path_candidates_head(Space *space, const Atom *probe, CettaSpacePath
                                  SymbolId query_head, CettaExprLen query_len,
                                  uint64_t key, bool broad,
                                  CettaIndex **out, CettaIndex *count) {
-    path_budget_touch(index);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_LOOKUP);
     PathPosting *posting, *headed;
     CettaCount headed_len;
     CettaCount candidates = path_offer(index, key, query_head, query_len,
                                        &posting, &headed, &headed_len);
+    if (probe && candidates > PATH_RENT_FREE_OCCURRENCES) {
+        CettaSpacePathIndex *narrower = path_narrower_index(space, (Atom *)probe, index,
+                                                            candidates, &key, true);
+        if (narrower != index) {
+            index = narrower;
+            candidates = path_offer(index, key, query_head, query_len,
+                                    &posting, &headed, &headed_len);
+        }
+    }
+    path_budget_touch(index);
     CettaCount known = posting ? posting->len : 0u;
     if (!broad && path_offer_too_broad(space, candidates)) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_BROAD_DECLINE);
@@ -2016,6 +2154,11 @@ CettaSpacePathDemand *space_path_index_offer(Space *space, Atom *pattern,
     CettaCount headed_len;
     *price = path_offer(index, key, query_head, pattern->expr.len, &posting,
                         &headed, &headed_len);
+    if (*price > PATH_RENT_FREE_OCCURRENCES) {
+        index = path_narrower_index(space, pattern, index, *price, &key, false);
+        *price = path_offer(index, key, query_head, pattern->expr.len, &posting,
+                            &headed, &headed_len);
+    }
     CettaSpacePathDemand *demand = cetta_malloc(path_demand_bytes(index->path_len));
     *demand = (CettaSpacePathDemand){
         .kind = index->kind, .headed = index->headed, .query_head = query_head,
@@ -2128,7 +2271,7 @@ bool space_path_index_posting_open(Space *space, const CettaSpacePostingRead *re
     if (!read->column || read->column >= read->length || read->head == SYMBOL_ID_NONE ||
         !path_query_key(read->key, &kind, &key)) return false;
     CettaSpacePathIndex *index = path_index_find(space, kind, &read->column, 1u, true);
-    if (!index && path_exact_atom(read->key, 0u)) {
+    if (!index && path_exact_atom(read->key)) {
         kind = CETTA_SPACE_PATH_PREFIX_KEY;
         index = path_index_find(space, kind, &read->column, 1u, true);
         if (index)
@@ -2142,6 +2285,7 @@ bool space_path_index_posting_open(Space *space, const CettaSpacePostingRead *re
                                   &posting, &open, &open_len);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_LOOKUP);
     if (offer != (posting ? posting->len : 0u)) return false;
+    path_budget_touch(index);
     *cursor = (CettaSpacePostingCursor){
         .placement = index->placement, .key = key,
         .head = read->head, .length = read->length, .column = read->column, .kind = kind,
@@ -2154,6 +2298,7 @@ static const PathPosting *path_posting_resume(Space *space, const CettaSpacePost
     if (space->native.marked || !path_generation_current(space)) return NULL;
     CettaSpacePathIndex *index = path_index_find(space, cursor->kind, &cursor->column, 1u, true);
     if (!index || index->placement != cursor->placement) return NULL;
+    path_budget_newest(index);
     return path_query_posting(index, cursor->key, cursor->head, cursor->length);
 }
 
@@ -2185,32 +2330,8 @@ CettaSpacePostingStep space_path_index_posting_next(Space *space,
     return CETTA_SPACE_POSTING_ITEM;
 }
 
-/* Whether a pattern's column can be part of a bound prefix: a value only an
- * equal one meets (a symbol, an integer, a string, a truth value, or an
- * expression of them), whose id the universe looks up. */
-static bool path_prefix_query_column(const Atom *atom, unsigned depth) {
-    if (!atom)
-        return false;
-    if (atom->kind == ATOM_SYMBOL)
-        return true;
-    if (atom->kind == ATOM_GROUNDED)
-        return atom->ground.gkind == GV_INT || atom->ground.gkind == GV_STRING ||
-            atom->ground.gkind == GV_BOOL;
-    if (atom->kind != ATOM_EXPR || depth == PATH_PREFIX_DEPTH ||
-        atom_has_vars(atom))
-        return false;
-    if (space_path_index_term_key_admits(atom))
-        return true;
-    if (atom_structural_may_have_list_carrier(atom) ||
-        atom_structural_may_have_internal_tag(atom))
-        return false;
-    for (CettaExprIndex child = 0u; child < atom->expr.len; child++) {
-        if (!path_prefix_query_column(atom->expr.elems[child], depth + 1u))
-            return false;
-    }
-    return true;
-}
-
+/* The columns of a bound prefix are exact: values only an equal one meets,
+ * whose ids the universe looks up. */
 enum { PATH_PREFIX_COLUMNS = 16u };
 
 /* A bound prefix's occurrences from its headed index, for a query headed by HEAD
@@ -2350,7 +2471,7 @@ static CettaSpacePathIndex *path_prepared_projection_offer(
     CettaExprIndex columns[PATH_PREFIX_COLUMNS];
     size_t ncolumns = 0u;
     for (CettaExprIndex i = 1u; i < pattern->expr.len; ++i) {
-        if (!path_prefix_query_column(pattern->expr.elems[i], 0u)) continue;
+        if (!path_exact_atom(pattern->expr.elems[i])) continue;
         if (ncolumns == PATH_PREFIX_COLUMNS) return NULL;
         columns[ncolumns++] = i;
     }
@@ -2454,7 +2575,7 @@ size_t space_path_index_prefix_bound(const Atom *pattern) {
         return 0u;
     size_t bound = 0u;
     while (bound < PATH_PREFIX_COLUMNS && bound + 1u < pattern->expr.len &&
-           path_prefix_query_column(pattern->expr.elems[bound + 1u], 0u))
+           path_exact_atom(pattern->expr.elems[bound + 1u]))
         bound++;
     /* The prefix holds all the pattern's bound content: a column after it
      * that binds structure, such as (REG 2 $v), is descended by the trie to
@@ -2832,6 +2953,8 @@ bool space_path_indexes_info(const Space *space, CettaSpacePathIndexInfo *out) {
     out->index_count = directory->len;
     out->retained_bytes = directory->bytes;
     out->budget_bytes = directory->budget;
+    out->limit_bytes = directory->budget > SIZE_MAX / PATH_POOLS_IN_USE
+        ? SIZE_MAX : directory->budget * PATH_POOLS_IN_USE;
     return true;
 }
 

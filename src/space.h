@@ -1616,6 +1616,9 @@ TermUniverse *space_occurrence_cursor_universe(
  * another fact the same one: a reader that names occurrences by index across
  * cursors cannot read such a cursor. */
 bool space_occurrence_cursor_lends_kept(const SpaceOccurrenceCursor *cursor);
+/* At most how many atoms CURSOR lends from its start, counted without reading
+ * them; UINT64_MAX where its index does not know (an order, a head's atoms). */
+CettaCount space_occurrence_cursor_offer(const SpaceOccurrenceCursor *cursor);
 /* The atom at an index the cursor yielded, from the occurrences it captured. */
 Atom *space_occurrence_cursor_atom(const SpaceOccurrenceCursor *cursor,
                                    CettaIndex index);

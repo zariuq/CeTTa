@@ -115,7 +115,6 @@ Ordinary equation admission
 ---------------------------
 
   make test-equation-admission
-  make ENABLE_RUNTIME_STATS=1 test-equation-admission
   python3 benchmarks/inference_cost_axes/check_equation_admission.py BINARY --stats
 
 The last command takes a statistics binary. Each JSON line records the
@@ -174,8 +173,8 @@ A generic HE program with a typed operation over a computed operand and
 a possible empty result retains ordinary evaluation. Earlier argument
 errors must survive that empty result. The compiler can reuse its refusal
 for the same result demand and program revision. CETTA_HE_RECHECK_CONFLICTS=1
-repeats preparation. The test compares errors, post-edit answers, cache
-hits and compilation attempts with and without that reuse.
+repeats preparation. The test compares errors and post-edit answers with
+and without that reuse.
 
 A missing bit in the per-cache head mask skips the refusal lookup.
 A present bit still requires the full key and authority checks. The

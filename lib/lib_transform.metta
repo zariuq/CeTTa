@@ -18,8 +18,8 @@
 ; branch; a branch fires only when continued, against the store then current.
 ; Reads alone answer as match.  Takes validate occurrence multiplicity before
 ; the commit, and nothing runs between validation and the commit.  Proposals,
-; firings and collect keep occurrence order; collected reads-only answers are
-; a bag where the consumer takes every answer.  HE's remove-atom removes one
+; firings and collected atoms are bags: their order is free, as a space's
+; answers are.  HE's remove-atom removes one
 ; copy, so a firing removes exactly the copies it takes.
 ;
 ; A firing's takes and makes commit together.  A take remove-atom would

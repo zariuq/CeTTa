@@ -90,3 +90,21 @@
 !(collapse (let $a (+ $b 1) (let $b (superpose (1 1 2)) (pair $a))))
 !(let $a (quote (+ $b 1)) (let $b 1 $a))
 !(collapse (let* (($a (+ $b 1)) ($b "s")) $a))
+
+; A scan answers once for each value asked, and an equation written in its
+; place answers from then on.
+(= (scan $x $xs)
+   (if (== $xs ()) True
+       (let ($a $rest) (decons-atom $xs)
+          (if (== $x $a) False (scan $x $rest)))))
+!(scan 9 (0 1 2))
+!(scan 2 (0 1 2))
+!(scan 5 (0 1 2))
+!(let $answers (collapse (let $x (superpose (0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)) (scan $x (a b c d)))) ((size-atom $answers) (unique-atom $answers)))
+!(remove-atom &self (= (scan $x $xs)
+   (if (== $xs ()) True
+       (let ($a $rest) (decons-atom $xs)
+          (if (== $x $a) False (scan $x $rest))))))
+(= (scan $x $xs) (+ $x 2))
+!(scan 8 ())
+!(scan 9 (0 1 2))

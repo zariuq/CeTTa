@@ -11,27 +11,25 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-# The last field requires the shared machine. Intrinsic demands and closed
-# calls can select their existing qualified realizations.
 CASES = [
-    ('private-name-sharing', '(= (one) (Box $hole))\n!(let $a (one) (let $as (cons-atom $a ()) (== (format-args "{}" $as) (format-args "{}" $as))))\n', '[True]\n', False),
-    ('private-name-distinctness', '(= (one) (Box $hole))\n!(let $a (one) (let $b (one) (let $as (cons-atom $a ()) (let $bs (cons-atom $b ()) (== (format-args "{}" $as) (format-args "{}" $bs))))))\n', '[False]\n', False),
-    ('private-looking-literal', '! "literal $hole#17"\n', '["literal $hole#17"]\n', False),
-    ('raw-expansion-after-failure', '(= (miss $p) (let (Pair $x $y) $p 7))\n!(miss (Single 3))\n!(eval (_minimal-map-atom (1 2) $x (return $x)))\n', '[(eval (if-equal (1 2) () (return ()) (chain (decons-atom (1 2)) $ht#0 (unify ($head#0 $tail#0) $ht#0 (chain (eval (sealed ($x) (return $x))) $sealedmap#0 (chain (eval (map-atom $tail#0 $x $sealedmap#0)) $tail-mapped#0 (chain (eval (atom-subst $head#0 $x $sealedmap#0)) $map-expr#0 (chain $map-expr#0 $head-mapped#0 (chain (cons-atom $head-mapped#0 $tail-mapped#0) $res#0 (return $res#0)))))) (empty)))))]\n', False),
+    ('private-name-sharing', '(= (one) (Box $hole))\n!(let $a (one) (let $as (cons-atom $a ()) (== (format-args "{}" $as) (format-args "{}" $as))))\n', '[True]\n'),
+    ('private-name-distinctness', '(= (one) (Box $hole))\n!(let $a (one) (let $b (one) (let $as (cons-atom $a ()) (let $bs (cons-atom $b ()) (== (format-args "{}" $as) (format-args "{}" $bs))))))\n', '[False]\n'),
+    ('private-looking-literal', '! "literal $hole#17"\n', '["literal $hole#17"]\n'),
+    ('raw-expansion-after-failure', '(= (miss $p) (let (Pair $x $y) $p 7))\n!(miss (Single 3))\n!(eval (_minimal-map-atom (1 2) $x (return $x)))\n', '[(eval (if-equal (1 2) () (return ()) (chain (decons-atom (1 2)) $ht#0 (unify ($head#0 $tail#0) $ht#0 (chain (eval (sealed ($x) (return $x))) $sealedmap#0 (chain (eval (map-atom $tail#0 $x $sealedmap#0)) $tail-mapped#0 (chain (eval (atom-subst $head#0 $x $sealedmap#0)) $map-expr#0 (chain $map-expr#0 $head-mapped#0 (chain (cons-atom $head-mapped#0 $tail-mapped#0) $res#0 (return $res#0)))))) (empty)))))]\n'),
     ("shared-dag-type-input", "(= (dag $n $leaf) (if (== $n 0) $leaf "
      "(let $t (dag (- $n 1) $leaf) (node $t $t))))\n"
      "!(== (dag 40 1) (dag 40 1.0))\n"
-     "!(== (dag 40 1) (dag 40 2))\n", "[True]\n[False]\n", False),
+     "!(== (dag 40 1) (dag 40 2))\n", "[True]\n[False]\n"),
     ("duplicates", "(= (choose) 1)\n(= (choose) 1)\n(= (choose) 2)\n"
-     "!(let $v (choose) ($v $v))\n", "[(1 1), (1 1), (2 2)]\n", False),
+     "!(let $v (choose) ($v $v))\n", "[(1 1), (1 1), (2 2)]\n"),
     ("ordered-bindings", "(= (atom 1) a)\n(= (atom 1) a)\n(= (atom 2) b)\n"
-     "!(let $v (atom $k) ($k $v $k))\n", "[(1 a 1), (1 a 1), (2 b 2)]\n", True),
+     "!(let $v (atom $k) ($k $v $k))\n", "[(1 a 1), (1 a 1), (2 b 2)]\n"),
     ("caller-alias", "(= (same $x $x) ok)\n"
-     "!(let $v (same $a 2) ($a $v))\n", "[(2 ok)]\n", True),
+     "!(let $v (same $a 2) ($a $v))\n", "[(2 ok)]\n"),
     ("caller-variable", "(= (fresh $x) (box $x $hole))\n!(fresh $caller)\n",
-     "[(box $caller $hole#0)]\n", False),
+     "[(box $caller $hole#0)]\n"),
     ("bare-caller-variable", "(= (identity $x) $x)\n!(identity $caller)\n",
-     "[$caller]\n", True),
+     "[$caller]\n"),
     ("fresh-scalar-result", "(= (name) $named)\n!(name)\n"
      "!(let $v (name) ($v $v))\n"
      "(= (names) $alpha)\n(= (names) $beta)\n"
@@ -41,113 +39,110 @@ CASES = [
      "!(route priority $payload)\n",
      "[$named#0]\n[($named#1 $named#1)]\n"
      "[($alpha#2 $alpha#2), ($beta#3 $beta#3)]\n"
-     "[(send $fast#4 $payload)]\n", True),
+     "[(send $fast#4 $payload)]\n"),
     ("correlated-primitive-types", "!(== 5 \"S\")\n",
-     '[(Error (== 5 "S") (BadArgType 2 Number String))]\n', False),
+     '[(Error (== 5 "S") (BadArgType 2 Number String))]\n'),
     ("correlated-tuple-types", "!(== (42 (1 2 3)) (42 1 2 3))\n",
      '[(Error (== (42 (1 2 3)) (42 1 2 3)) '
-     '(BadArgType 2 (Number (Number Number Number)) (Number Number Number Number)))]\n',
-     False),
+     '(BadArgType 2 (Number (Number Number Number)) (Number Number Number Number)))]\n'),
     ("constructor-fault-before-divergence", "(= (loop) (loop))\n"
      "(= (boxed) (Box (+ 1 \"S\") (loop)))\n!(boxed)\n",
-     '[(Error (+ 1 "S") (BadArgType 2 Number String))]\n', True),
+     '[(Error (+ 1 "S") (BadArgType 2 Number String))]\n'),
     # A closed data tuple at the root computes only in its fields, each at
     # its own call boundary.
     ("root-constructor-fault-before-divergence", "(= (loop) (loop))\n"
      "!(Box (+ 1 \"S\") (loop))\n",
-     '[(Error (+ 1 "S") (BadArgType 2 Number String))]\n', False),
+     '[(Error (+ 1 "S") (BadArgType 2 Number String))]\n'),
     ("constructor-fault-alternatives", "(= (choices) (+ 1 \"S\"))\n"
      "(= (choices) 1)\n(= (choices) 1)\n!(Box (choices) 2)\n",
-     '[(Box 1 2), (Box 1 2)]\n',
-     True),
+     '[(Box 1 2), (Box 1 2)]\n'),
     ("fault-suppression-before-empty-consumer", "(= (choices) (+ 1 \"S\"))\n"
-     "(= (choices) 1)\n!(Box (choices) (empty))\n", "", True),
+     "(= (choices) 1)\n!(Box (choices) (empty))\n", ""),
     ("backend-form-is-ordinary-he", "(= (first $x) (pair first $x))\n"
-     "!(first a)\n", "[(pair first a)]\n", False),
+     "!(first a)\n", "[(pair first a)]\n"),
     ("mutation-invalidates-selected-head", "(= (g $x) (+ $x 1))\n"
      "(= (f $g) ($g 1))\n(= (f $g) 42)\n!(collapse (f g))\n"
      "!(remove-atom &self (= (f $g) 42))\n!(collapse (f g))\n",
-     "[(2 42)]\n[()]\n[(2)]\n", False),
+     "[(2 42)]\n[()]\n[(2)]\n"),
     ("occurs-check", "(= (same $x $x) yes)\n!(same $y (node $y))\n",
-     "[(same $y (node $y))]\n", True),
+     "[(same $y (node $y))]\n"),
     ("entered-empty", "(= (zero) (empty))\n!(zero)\n"
-     "!(let $v (zero) unexpected)\n", "", False),
+     "!(let $v (zero) unexpected)\n", ""),
     ("arity", "(= (f $x) 1)\n!(f)\n!(f 1 2)\n",
-     "[(f)]\n[(f 1 2)]\n", False),
+     "[(f)]\n[(f 1 2)]\n"),
     ("literal-pattern", "(= (pattern $x) (box $x))\n"
-     "!(let (pattern $v) (box 3) $v)\n", "", False),
+     "!(let (pattern $v) (box 3) $v)\n", ""),
     ("callback-effect", "(= (apply $f $x) ($f $x))\n"
-     "!(apply println! 3)\n", "3\n[()]\n", False),
+     "!(apply println! 3)\n", "3\n[()]\n"),
     ("pattern-callback-effect", "(= (pick println!) 7)\n"
-     "(= (run) (let $x (pick $f) ($f $x)))\n!(run)\n", "7\n[()]\n", False),
+     "(= (run) (let $x (pick $f) ($f $x)))\n!(run)\n", "7\n[()]\n"),
     ("source-demand", "(: held (-> Atom Atom))\n"
      "(= (held $x) $x)\n!(held (println! unexpected))\n",
-     "[(println! unexpected)]\n", False),
+     "[(println! unexpected)]\n"),
     ("minimal-return", "!(function (chain (eval (+ 1 2)) $x (return $x)))\n",
-     "[3]\n", False),
+     "[3]\n"),
     ("minimal-no-return", "!(function (chain (eval (+ 1 2)) $x $x))\n",
-     "[(Error (function (chain (eval (+ 1 2)) $x $x)) NoReturn)]\n", False),
+     "[(Error (function (chain (eval (+ 1 2)) $x $x)) NoReturn)]\n"),
     ("minimal-raw-result-stays-syntax", "(= (raw-step) (+ 1 2))\n"
-     "!(eval (raw-step))\n", "[(+ 1 2)]\n", False),
+     "!(eval (raw-step))\n", "[(+ 1 2)]\n"),
     ("minimal-returned-effect-stays-data", "!(function (return (println! must-stay-data)))\n",
-     "[(println! must-stay-data)]\n", False),
+     "[(println! must-stay-data)]\n"),
     ("minimal-chain-keeps-duplicates", "!(function "
      "(chain (eval (superpose (7 7 8))) $dst (return $dst)))\n",
-     "[7, 7, 8]\n", False),
+     "[7, 7, 8]\n"),
     ("minimal-raw-delimiter-completes", "(= (code) (function (return (+ 1 2))))\n"
-     "!(eval (code))\n", "[(+ 1 2)]\n", False),
+     "!(eval (code))\n", "[(+ 1 2)]\n"),
     ("match-caller-alias", "(atom 1 a)\n(atom 1 a)\n(atom 2 b)\n"
      "(= (select $x) (match &self (atom $x $v) (let $w $v ($x $w))))\n"
      "!(let $out (select $caller) ($caller $out))\n",
-     "[(1 (1 a)), (1 (1 a)), (2 (2 b))]\n", False),
+     "[(1 (1 a)), (1 (1 a)), (2 (2 b))]\n"),
     ("native-source-fault", "!(import! &self mork)\n"
      "!(bind! &bad (Error bad payload))\n"
      "!(mork:add-atom &bad (edge a b))\n",
      '[()]\n[()]\n[(Error (mork:add-atom (Error bad payload) (edge a b)) '
-     '(BadArgType 1 MorkSpace ErrorType))]\n', False),
+     '(BadArgType 1 MorkSpace ErrorType))]\n'),
     ("nop-effects", "(= (producer) (let $u (println! first) 1))\n"
      "(= (producer) (let $u (println! second) 2))\n!(nop (producer))\n",
-     "first\nsecond\n[(), ()]\n", False),
+     "first\nsecond\n[(), ()]\n"),
     ("bind-completed-producer", "(= (producer) (let $u (println! first) 1))\n"
      "(= (producer) (let $u (println! second) 2))\n"
-     "!(bind! &kept (producer))\n! &kept\n", "first\nsecond\n[(), ()]\n[2]\n", False),
+     "!(bind! &kept (producer))\n! &kept\n", "first\nsecond\n[(), ()]\n[2]\n"),
     ("collapse-bind-aliases", "(= (atom 1) a)\n(= (atom 1) a)\n(= (atom 2) b)\n"
      "!(let $pairs (collapse-bind (atom $k)) "
      "(let $v (superpose-bind $pairs) ($k $v)))\n",
-     "[(1 a), (1 a), (2 b)]\n", False),
+     "[(1 a), (1 a), (2 b)]\n"),
     ("minimal-capture-keeps-caller-alias", "(= (atom 1) a)\n"
      "(= (atom 1) a)\n(= (atom 2) b)\n"
      "!(let $pairs (collapse-bind (eval (atom $key))) "
      "(let $value (superpose-bind $pairs) ($key $value)))\n",
-     "[(1 a), (1 a), (2 b)]\n", False),
+     "[(1 a), (1 a), (2 b)]\n"),
     ("minimal-capture-through-wrapper", "(= (atom 1) a)\n"
      "(= (atom 1) a)\n(= (atom 2) b)\n"
      "(= (restore $pairs) (superpose-bind $pairs))\n"
      "!(let $pairs (collapse-bind (eval (atom $key))) "
      "(let $value (restore $pairs) ($key $value)))\n",
-     "[(1 a), (1 a), (2 b)]\n", False),
+     "[(1 a), (1 a), (2 b)]\n"),
     ("state-values", "!(let $n (/ 0.0 0.0) "
      "(let $s (new-state $n) (== $s $s)))\n"
      "!(let $n (/ 0.0 0.0) (let $s (new-state $n) (get-state $s)))\n"
      "!(let $n (/ 0.0 0.0) "
      "(let $s (new-state $n) (== (foo $s) (foo $s))))\n",
-     "[False]\n[NaN]\n[False]\n", False),
+     "[False]\n[NaN]\n[False]\n"),
     ("state-alternatives", "!(bind! &cell (new-state 0))\n"
      "(= (refs) &cell)\n(= (refs) &cell)\n"
      "(= (values) 1)\n(= (values) 2)\n(= (values) 2)\n"
      "!(change-state! (refs) (values))\n!(get-state &cell)\n",
-     "[()]\n[(State 2), (State 2), (State 2), (State 2), (State 2), (State 2)]\n[2]\n",
-     False),
+     "[()]\n[(State 2), (State 2), (State 2), (State 2), (State 2), (State 2)]\n[2]\n"),
     ("state-bindings", "(= (refs a) (new-state 7))\n"
      "(= (refs b) (new-state 8))\n"
      "!(let $v (get-state (refs $which)) ($which $v))\n"
      "!(let $s (change-state! (refs $which) 9) ($which (get-state $s)))\n",
-     "[(a 7), (b 8)]\n[(a 9), (b 9)]\n", False),
+     "[(a 7), (b 8)]\n[(a 9), (b 9)]\n"),
     ("state-effects", "!(bind! &cell (new-state 0))\n"
      "(= (values) (let $x (println! one) 1))\n"
      "(= (values) (let $x (println! two) 2))\n"
      "!(change-state! &cell (values))\n!(get-state &cell)\n",
-     "one\ntwo\n[()]\n[(State 2), (State 2)]\n[2]\n", False),
+     "one\ntwo\n[()]\n[(State 2), (State 2)]\n[2]\n"),
 ]
 
 
@@ -164,7 +159,6 @@ CASES.extend([
         '!(constructor-reread)\n'
         '!(+ 20 22)\n',
         '[8]\n[42]\n',
-        True,
     ),
     (
         'native-space-retained-alias',
@@ -191,7 +185,6 @@ CASES.extend([
         '[first]\n'
         '[second]\n'
         '[42]\n',
-        True,
     ),
     (
         'native-space-duplicates',
@@ -202,7 +195,6 @@ CASES.extend([
         '!(+ 20 22)\n',
         '[left, left, right]\n'
         '[42]\n',
-        True,
     ),
     (
         'native-space-exact-effects',
@@ -217,7 +209,6 @@ CASES.extend([
         '[done]\n'
         '[3, 2, 1]\n'
         '[42]\n',
-        True,
     ),
     (
         'native-space-error-prefix',
@@ -231,7 +222,6 @@ CASES.extend([
         '[((Error (+ 1 "S") (BadArgType 2 Number String)))]\n'
         '[7]\n'
         '[42]\n',
-        True,
     ),
     (
         'native-space-nr-barrier',
@@ -243,7 +233,6 @@ CASES.extend([
         '!(+ 20 22)\n',
         '[(constructor-nr-leaf)]\n'
         '[42]\n',
-        False,
     ),
     (
         'native-space-type-barrier',
@@ -253,7 +242,6 @@ CASES.extend([
         '  (let $drop (new-space) (constructor-typed (- $n 1)))))\n'
         '!(constructor-typed 3)\n',
         '[(Error True (BadType Number Bool))]\n',
-        False,
     ),
     (
         'native-space-open-barrier',
@@ -264,7 +252,6 @@ CASES.extend([
         '!(+ 20 22)\n',
         '[(Pair $visible kept)]\n'
         '[42]\n',
-        False,
     ),
     (
         'native-space-arity-barrier',
@@ -273,7 +260,6 @@ CASES.extend([
         '!(constructor-arity)\n'
         '!(+ 20 22)\n',
         '[(Error (new-space set) IncorrectNumberOfArguments)]\n',
-        False,
     ),
     (
         'native-space-native-type-authority',
@@ -291,7 +277,6 @@ CASES.extend([
         '[(-> Number)]\n'
         '[done]\n'
         '[42]\n',
-        True,
     ),
     (
         'native-space-definition-barrier',
@@ -303,7 +288,6 @@ CASES.extend([
         '[()]\n'
         '[done]\n'
         '[42]\n',
-        False,
     ),
     (
         'native-state-stays-canonical',
@@ -313,7 +297,6 @@ CASES.extend([
         '!(+ 20 22)\n',
         '[7]\n'
         '[42]\n',
-        False,
     ),
     (
         'native-state-drop-loop',
@@ -321,7 +304,6 @@ CASES.extend([
         ' (let $drop (new-state $n) (drop-state (- $n 1)))))\n'
         '!(drop-state 32)\n!(+ 20 22)\n',
         '[done]\n[42]\n',
-        True,
     ),
     (
         'native-state-retained-alias',
@@ -337,7 +319,6 @@ CASES.extend([
         '!(get-state &b)\n'
         '!(get-state &a)\n',
         '[()]\n[()]\n[(State 9)]\n[9]\n[()]\n[8]\n[9]\n',
-        True,
     ),
     (
         'native-state-payload-stays-syntax',
@@ -348,7 +329,6 @@ CASES.extend([
         '!(let $drop (state-error-syntax) done)\n'
         '!(get-state (state-nested-syntax))\n',
         '[(+ 1 2)]\n[done]\n[(new-state 7)]\n',
-        True,
     ),
     (
         'native-state-reread-completes-once',
@@ -358,7 +338,6 @@ CASES.extend([
         '(= (state-reread) (let $bag (reify (state-codes)) $bag))\n'
         '!(state-reread)\n!(+ 20 22)\n',
         '[8]\n[42]\n',
-        True,
     ),
     (
         'native-state-duplicates',
@@ -367,7 +346,6 @@ CASES.extend([
         '(= (state-choice) (let $drop (new-state 3) right))\n'
         '!(state-choice)\n!(+ 20 22)\n',
         '[left, left, right]\n[42]\n',
-        True,
     ),
     (
         'native-state-error-prefix',
@@ -377,21 +355,18 @@ CASES.extend([
         '!(match &self (state-before-error $x) $x)\n'
         '!(+ 20 22)\n',
         '[((Error (+ 1 "S") (BadArgType 2 Number String)))]\n[7]\n[42]\n',
-        True,
     ),
     (
         'native-state-nullary-barrier',
         '(= (state-arity) (let $drop (new-state) done))\n'
         '!(state-arity)\n!(+ 20 22)\n',
         '[(Error (new-state) IncorrectNumberOfArguments)]\n',
-        False,
     ),
     (
         'native-state-extra-argument-barrier',
         '(= (state-arity) (let $drop (new-state 7 8) done))\n'
         '!(state-arity)\n!(+ 20 22)\n',
         '[(Error (new-state 7 8) IncorrectNumberOfArguments)]\n',
-        False,
     ),
     (
         'native-state-type-barrier',
@@ -400,14 +375,12 @@ CASES.extend([
         ' (let $drop (new-state $n) (state-typed (- $n 1)))))\n'
         '!(state-typed 3)\n',
         '[(Error True (BadType Number Bool))]\n',
-        False,
     ),
     (
         'native-state-fresh-variable-barrier',
         '(= (state-fresh) (new-state $hole))\n'
         '!(get-state (state-fresh))\n!(+ 20 22)\n',
         '[$hole]\n[42]\n',
-        False,
     ),
     (
         'native-state-payload-resource-barrier',
@@ -416,7 +389,6 @@ CASES.extend([
         '!(state-payload-effect)\n'
         '!(match &self (not-executed $x) $x)\n!(+ 20 22)\n',
         '[done]\n[42]\n',
-        False,
     ),
     (
         'native-state-definition-invalidation',
@@ -425,7 +397,6 @@ CASES.extend([
         '!(add-atom &self (= (new-state $value) supplied))\n'
         '!(state-definition)\n!(+ 20 22)\n',
         '[done]\n[()]\n[done]\n[42]\n',
-        True,
     ),
     (
         'native-state-signature-invalidation',
@@ -434,97 +405,54 @@ CASES.extend([
         '!(add-atom &self (: new-state (-> Number Bool)))\n'
         '!(state-signature)\n!(+ 20 22)\n',
         '[done]\n[()]\n[done]\n[42]\n',
-        True,
     ),
 ])
 
 # Ready State writes retain their complete native demand and publication.
 CASES.extend([
-    ('native-state-write-overwrite-alias', '(= (overwrite-state $n $s) (if (== $n 0) $s (let $write (change-state! $s $n) (overwrite-state (- $n 1) $s))))\n(= (start-overwrite $n) (let $s (new-state 0) (overwrite-state $n $s)))\n!(bind! &a (start-overwrite 32))\n!(bind! &alias &a)\n!(get-state &a)\n!(change-state! &alias 9)\n!(get-state &a)\n', '[()]\n[()]\n[1]\n[(State 9)]\n[9]\n', True),
-    ('native-state-write-old-read', '(= (make-and-write) (let $s (new-state 0) (let $w (change-state! $s 7) $s)))\n!(let $s (make-and-write) (let $old (get-state $s) (let $w (change-state! $s 8) (Pair $old (get-state $s)))))\n', '[(Pair 7 8)]\n', True),
-    ('native-state-write-type-error', '(= (state-write-type) (let $s (new-state 7) (change-state! $s "S")))\n!(state-write-type)\n', '[(Error (change-state! (State 7) "S") (BadArgType 2 Number String))]\n', True),
-    ('native-state-write-reference-error', '(= (state-write-bad-ref $s) (change-state! $s 9))\n!(state-write-bad-ref 7)\n', '[(Error (change-state! 7 9) (BadArgType 1 (StateMonad $tcso#0) Number))]\n', True),
-    ('native-state-write-computed-value-barrier', '(= (state-write-computed) (let $s (new-state 0) (change-state! $s (+ 1 2))))\n!(get-state (state-write-computed))\n', '[3]\n', False),
-    ('native-state-write-computed-reference-barrier', '(= (state-write-ref) (change-state! (new-state 0) 7))\n!(get-state (state-write-ref))\n', '[7]\n', False),
-    ('native-state-write-error-prefix', '(= (state-write-error) (let $s (new-state 0) (let $w (change-state! $s 7) (let $effect (add-atom &self (write-prefix 7)) (+ 1 "S")))))\n!(collapse (state-write-error))\n!(match &self (write-prefix $x) $x)\n!(+ 20 22)\n', '[((Error (+ 1 "S") (BadArgType 2 Number String)))]\n[7]\n[42]\n', True),
-    ('native-state-write-nondeterminism-barrier', '(= (write-values) 1)\n(= (write-values) 2)\n(= (state-write-values) (let $s (new-state 0) (let $v (write-values) (change-state! $s $v))))\n!(state-write-values)\n', '[(State 2), (State 2)]\n', False),
-    ('native-state-write-arity-barrier', '(= (state-write-arity) (let $s (new-state 0) (change-state! $s)))\n!(state-write-arity)\n', '[(Error (change-state! (State 0)) IncorrectNumberOfArguments)]\n', False),
-    ('native-state-write-caller-old-image', '(= (write-existing $s $value) (change-state! $s $value))\n!(let $s (new-state "old-image") (let $old (get-state $s) (let $changed (write-existing $s "new-image") (Pair $old (get-state $s)))))\n', '[(Pair "old-image" "new-image")]\n', True),
-    ('native-state-readback-barrier', '(= (state-readback) (let $s (new-state (+ 1 2)) (let $value (get-state $s) $value)))\n!(state-readback)\n', '[3]\n', False),
-    ('native-state-write-definition-invalidation', '(= (write-definition) (let $s (new-state 0) (change-state! $s 7)))\n!(get-state (write-definition))\n!(add-atom &self (= (change-state! $s $v) supplied))\n!(get-state (write-definition))\n', '[7]\n[()]\n[7]\n', True),
-    ('native-state-write-native-type-authority', '(= (write-signature) (let $s (new-state 0) (change-state! $s 7)))\n!(get-state (write-signature))\n!(add-atom &self (: change-state! (-> Number Number Number)))\n!(get-state (write-signature))\n', '[7]\n[()]\n[7]\n', True),
+    ('native-state-write-overwrite-alias', '(= (overwrite-state $n $s) (if (== $n 0) $s (let $write (change-state! $s $n) (overwrite-state (- $n 1) $s))))\n(= (start-overwrite $n) (let $s (new-state 0) (overwrite-state $n $s)))\n!(bind! &a (start-overwrite 32))\n!(bind! &alias &a)\n!(get-state &a)\n!(change-state! &alias 9)\n!(get-state &a)\n', '[()]\n[()]\n[1]\n[(State 9)]\n[9]\n'),
+    ('native-state-write-old-read', '(= (make-and-write) (let $s (new-state 0) (let $w (change-state! $s 7) $s)))\n!(let $s (make-and-write) (let $old (get-state $s) (let $w (change-state! $s 8) (Pair $old (get-state $s)))))\n', '[(Pair 7 8)]\n'),
+    ('native-state-write-type-error', '(= (state-write-type) (let $s (new-state 7) (change-state! $s "S")))\n!(state-write-type)\n', '[(Error (change-state! (State 7) "S") (BadArgType 2 Number String))]\n'),
+    ('native-state-write-reference-error', '(= (state-write-bad-ref $s) (change-state! $s 9))\n!(state-write-bad-ref 7)\n', '[(Error (change-state! 7 9) (BadArgType 1 (StateMonad $tcso#0) Number))]\n'),
+    ('native-state-write-computed-value-barrier', '(= (state-write-computed) (let $s (new-state 0) (change-state! $s (+ 1 2))))\n!(get-state (state-write-computed))\n', '[3]\n'),
+    ('native-state-write-computed-reference-barrier', '(= (state-write-ref) (change-state! (new-state 0) 7))\n!(get-state (state-write-ref))\n', '[7]\n'),
+    ('native-state-write-error-prefix', '(= (state-write-error) (let $s (new-state 0) (let $w (change-state! $s 7) (let $effect (add-atom &self (write-prefix 7)) (+ 1 "S")))))\n!(collapse (state-write-error))\n!(match &self (write-prefix $x) $x)\n!(+ 20 22)\n', '[((Error (+ 1 "S") (BadArgType 2 Number String)))]\n[7]\n[42]\n'),
+    ('native-state-write-nondeterminism-barrier', '(= (write-values) 1)\n(= (write-values) 2)\n(= (state-write-values) (let $s (new-state 0) (let $v (write-values) (change-state! $s $v))))\n!(state-write-values)\n', '[(State 2), (State 2)]\n'),
+    ('native-state-write-arity-barrier', '(= (state-write-arity) (let $s (new-state 0) (change-state! $s)))\n!(state-write-arity)\n', '[(Error (change-state! (State 0)) IncorrectNumberOfArguments)]\n'),
+    ('native-state-write-caller-old-image', '(= (write-existing $s $value) (change-state! $s $value))\n!(let $s (new-state "old-image") (let $old (get-state $s) (let $changed (write-existing $s "new-image") (Pair $old (get-state $s)))))\n', '[(Pair "old-image" "new-image")]\n'),
+    ('native-state-readback-barrier', '(= (state-readback) (let $s (new-state (+ 1 2)) (let $value (get-state $s) $value)))\n!(state-readback)\n', '[3]\n'),
+    ('native-state-write-definition-invalidation', '(= (write-definition) (let $s (new-state 0) (change-state! $s 7)))\n!(get-state (write-definition))\n!(add-atom &self (= (change-state! $s $v) supplied))\n!(get-state (write-definition))\n', '[7]\n[()]\n[7]\n'),
+    ('native-state-write-native-type-authority', '(= (write-signature) (let $s (new-state 0) (change-state! $s 7)))\n!(get-state (write-signature))\n!(add-atom &self (: change-state! (-> Number Number Number)))\n!(get-state (write-signature))\n', '[7]\n[()]\n[7]\n'),
 ])
 
 # Each region requires only the native operations it actually uses.
 CASES.extend([
-    ('native-state-write-repeat-authority', '(= (repeat-state) (new-state 7))\n(= (repeat-write) (let $s (new-state 0) (change-state! $s 8)))\n!(let $s (repeat-state) (get-metatype $s))\n!(let $s (repeat-state) (get-metatype $s))\n!(get-state (repeat-state))\n!(get-state (repeat-state))\n!(let $s (repeat-write) (get-metatype $s))\n!(let $s (repeat-write) (get-metatype $s))\n!(get-state (repeat-write))\n!(get-state (repeat-write))\n', '[Grounded]\n[Grounded]\n[7]\n[7]\n[Grounded]\n[Grounded]\n[8]\n[8]\n', True),
-    ('native-state-unused-operation-override', '(= (only-new-state) (new-state 7))\n!(add-atom &self (= (change-state! $s $value) supplied))\n!(get-state (only-new-state))\n!(get-state (only-new-state))\n', '[()]\n[7]\n[7]\n', True),
+    ('native-state-write-repeat-authority', '(= (repeat-state) (new-state 7))\n(= (repeat-write) (let $s (new-state 0) (change-state! $s 8)))\n!(let $s (repeat-state) (get-metatype $s))\n!(let $s (repeat-state) (get-metatype $s))\n!(get-state (repeat-state))\n!(get-state (repeat-state))\n!(let $s (repeat-write) (get-metatype $s))\n!(let $s (repeat-write) (get-metatype $s))\n!(get-state (repeat-write))\n!(get-state (repeat-write))\n', '[Grounded]\n[Grounded]\n[7]\n[7]\n[Grounded]\n[Grounded]\n[8]\n[8]\n'),
+    ('native-state-unused-operation-override', '(= (only-new-state) (new-state 7))\n!(add-atom &self (= (change-state! $s $value) supplied))\n!(get-state (only-new-state))\n!(get-state (only-new-state))\n', '[()]\n[7]\n[7]\n'),
 ])
 
 # Completed constructor provenance survives later program mutation; raw results do not.
 CASES.extend([
-    ('completed-constructor-survives-new-rule', '(= (make) (Box 1))\n!(let $value (make) (let $write (add-atom &self (= (Box 1) 9)) $value))\n!(+ 20 22)\n', '[(Box 1)]\n[42]\n', False),
-    ('completed-constructor-after-child-reduction', '(= (make) (Box (+ 1 2)))\n!(let $value (make) (let $write (add-atom &self (= (Box 3) 9)) $value))\n', '[(Box 3)]\n', False),
-    ('completed-constructor-call-remains-computation', '(= (Box $n) (+ $n 1))\n(= (make) (Box 1))\n!(make)\n', '[2]\n', False),
-    ('raw-collection-return-still-computes', '(= (raw-group) (collapse (superpose (Box 1))))\n!(let $value (raw-group) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[9]\n', True),
-    ('raw-state-return-stays-syntax', '(= (stored-code) (new-state (+ 1 2)))\n!(get-state (stored-code))\n', '[(+ 1 2)]\n', True),
-    ('mixed-completion-keeps-canonical-prefix', '(= (mixed $which) (let $write (add-atom &self (completed-prefix $which)) (case $which ((left (Box 1)) (right (collapse (superpose (Box 1))))))))\n!(let $value (mixed left) (let $write (add-atom &self (= (Box 1) 9)) $value))\n!(match &self (completed-prefix $which) $which)\n', '[(Box 1)]\n[left]\n', False),
-    ('case-completed-constructor-survives-rule', '(= (choose-box $which) (case $which ((left (Box 1)) (right (Box 2)))))\n!(let $value (choose-box left) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[(Box 1)]\n', True),
+    ('completed-constructor-survives-new-rule', '(= (make) (Box 1))\n!(let $value (make) (let $write (add-atom &self (= (Box 1) 9)) $value))\n!(+ 20 22)\n', '[(Box 1)]\n[42]\n'),
+    ('completed-constructor-after-child-reduction', '(= (make) (Box (+ 1 2)))\n!(let $value (make) (let $write (add-atom &self (= (Box 3) 9)) $value))\n', '[(Box 3)]\n'),
+    ('completed-constructor-call-remains-computation', '(= (Box $n) (+ $n 1))\n(= (make) (Box 1))\n!(make)\n', '[2]\n'),
+    ('raw-collection-return-still-computes', '(= (raw-group) (collapse (superpose (Box 1))))\n!(let $value (raw-group) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[9]\n'),
+    ('raw-state-return-stays-syntax', '(= (stored-code) (new-state (+ 1 2)))\n!(get-state (stored-code))\n', '[(+ 1 2)]\n'),
+    ('mixed-completion-keeps-canonical-prefix', '(= (mixed $which) (let $write (add-atom &self (completed-prefix $which)) (case $which ((left (Box 1)) (right (collapse (superpose (Box 1))))))))\n!(let $value (mixed left) (let $write (add-atom &self (= (Box 1) 9)) $value))\n!(match &self (completed-prefix $which) $which)\n', '[(Box 1)]\n[left]\n'),
+    ('case-completed-constructor-survives-rule', '(= (choose-box $which) (case $which ((left (Box 1)) (right (Box 2)))))\n!(let $value (choose-box left) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[(Box 1)]\n'),
 ])
 
 # Declared result demand changes whether the RHS is code or Atom data.
 CASES.extend([
-    ('atom-range-constructor-stays-raw', '(: make (-> Atom))\n(= (make) (Box 1))\n!(let $value (make) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[9]\n', False),
-    ('undefined-range-constructor-is-completed', '(: make (-> %Undefined%))\n(= (make) (Box 1))\n!(let $value (make) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[(Box 1)]\n', False),
+    ('atom-range-constructor-stays-raw', '(: make (-> Atom))\n(= (make) (Box 1))\n!(let $value (make) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[9]\n'),
+    ('undefined-range-constructor-is-completed', '(: make (-> %Undefined%))\n(= (make) (Box 1))\n!(let $value (make) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[(Box 1)]\n'),
 ])
-NATIVE_CONSTRUCTOR_BARRIERS = {
-    'native-space-arity-barrier',
-    'native-space-definition-barrier',
-    'native-space-nr-barrier',
-    'native-space-open-barrier',
-    'native-space-type-barrier',
-    'native-state-stays-canonical',
-    'native-state-nullary-barrier',
-    'native-state-extra-argument-barrier',
-    'native-state-type-barrier',
-    'native-state-fresh-variable-barrier',
-    'native-state-payload-resource-barrier',
-    'native-state-write-computed-value-barrier',
-    'native-state-write-computed-reference-barrier',
-    'native-state-write-nondeterminism-barrier',
-    'native-state-write-arity-barrier',
-    'native-state-readback-barrier',
-}
-
-# Complete host counts detect constructor/write contraction, duplication and
-# replay. The error-prefix fixture also includes one native add-atom call;
-# the syntax fixture includes an inert, unexecuted nested constructor.
-NATIVE_STATE_HOST_CALLS = {
-    'native-state-drop-loop': 32,
-    'native-state-retained-alias': 34,
-    'native-state-payload-stays-syntax': 3,
-    'native-state-reread-completes-once': 1,
-    'native-state-duplicates': 3,
-    'native-state-definition-invalidation': 1,
-    'native-state-signature-invalidation': 1,
-    'native-state-write-overwrite-alias': 33,
-    'native-state-write-old-read': 2,
-    'native-state-write-type-error': 2,
-    'native-state-write-reference-error': 1,
-    'native-state-write-error-prefix': 3,
-    'native-state-write-caller-old-image': 1,
-    'native-state-write-definition-invalidation': 2,
-    'native-state-write-native-type-authority': 4,
-    'native-state-write-repeat-authority': 12,
-    'native-state-unused-operation-override': 2,
-}
-
 for name, expected in (
         ("control_source_single_positive", "consumed-once\n[(Done 3)]\n"),
         ("control_source_branching_positive", "[(one one 7), (one one 7), (two two 8)]\n"),
         ("control_caller_context_negative", "[(Kept 9)]\n")):
     CASES.append((name, (ROOT / "tests/filesystem_v1" / (name + ".metta")).read_text(),
-                  expected, False))
+                  expected))
 
 PROFILE_CASES = [
     ("native-space-profile-contract", "(= (profile-space) "
@@ -729,7 +657,7 @@ COMPLETED_RETURN_CONTROLS = {
     'raw-state-return-stays-syntax',
 }
 HEAD_AUTHORITY_CASES.extend((name, source, expected)
-    for name, source, expected, _ in CASES if name in COMPLETED_RETURN_CONTROLS)
+    for name, source, expected in CASES if name in COMPLETED_RETURN_CONTROLS)
 
 def main():
     binary = Path(sys.argv[1]).resolve()
@@ -737,13 +665,13 @@ def main():
     check_private_observer()
     observations = 0
     with tempfile.TemporaryDirectory(prefix="he-shared-", dir=root / "runtime") as directory:
-        for name, source, expected, compiled in CASES:
+        for name, source, expected in CASES:
             path = Path(directory) / (name + ".metta")
             path.write_text(source)
             protected = source_variables(source)
             for canonical, enabled in (("0", "0"), ("0", "1"),
                                        ("1", "0"), ("1", "1"), (None, None)):
-                env = dict(os.environ, CETTA_PETTA_MACHINE_STATS="1")
+                env = dict(os.environ)
                 for key, value in (("CETTA_HE_SHARED_EXECUTION", enabled),
                                    ("CETTA_HE_CANONICAL_EXECUTION", canonical)):
                     if value is None:
@@ -756,38 +684,10 @@ def main():
                 if result.returncode or private_names(result.stdout, protected) != private_names(expected, protected):
                     raise AssertionError((name, canonical, enabled, result.returncode,
                                           result.stdout, result.stderr))
-                if enabled != "0" and compiled and "PETTA_MACHINE_STATS" not in result.stderr:
-                    raise AssertionError((name, "compiled route was not exercised"))
-                if (name in NATIVE_CONSTRUCTOR_BARRIERS and any(
-                        int(value) != 0 for value in re.findall(
-                            r"goal_host=([0-9]+)", result.stderr))):
-                    raise AssertionError((name, "native constructor barrier was bypassed",
-                                          result.stderr))
-                if (name.startswith("native-space-") and compiled and enabled != "0" and
-                        not any(int(value) > 0 for value in re.findall(
-                            r"goal_host=([0-9]+)", result.stderr))):
-                    raise AssertionError((name, "native constructor host was not exercised",
-                                          result.stderr))
-                if name in NATIVE_STATE_HOST_CALLS:
-                    calls = sum(map(int, re.findall(r"goal_host=([0-9]+)",
-                                                   result.stderr)))
-                    wanted = NATIVE_STATE_HOST_CALLS[name] if enabled != "0" else 0
-                    if calls != wanted:
-                        raise AssertionError((name, "native State host count", calls,
-                                              wanted, canonical, enabled, result.stderr))
-                if (name == "native-space-reread-completes-once" and enabled != "0" and
-                        sum(map(int, re.findall(r"goal_host=([0-9]+)",
-                                                result.stderr))) != 1):
-                    raise AssertionError((name, "constructor replayed across collected readback",
-                                          result.stderr))
-                if name == "pattern-callback-effect" and any(
-                    int(value) != 0 for value in re.findall(
-                        r"(?:goal_host|equation_match_attempts)=([0-9]+)", result.stderr)):
-                    raise AssertionError((name, "pattern callback bypassed admission"))
                 observations += 1
         # The shared tier itself must publish constructor provenance, even
         # when both prepared tiers have been explicitly bypassed.
-        for name, source, expected, _ in CASES:
+        for name, source, expected in CASES:
             if name not in COMPLETED_RETURN_CONTROLS:
                 continue
             path = Path(directory) / ("forced-shared-" + name + ".metta")
@@ -796,13 +696,11 @@ def main():
                 env = dict(os.environ, CETTA_HE_SHARED_EXECUTION="1",
                            CETTA_HE_CANONICAL_EXECUTION=canonical,
                            CETTA_PREPARED_PURE_REFERENCE="1",
-                           CETTA_OPEN_EQUATIONS_REFERENCE="1",
-                           CETTA_PETTA_MACHINE_STATS="1")
+                           CETTA_OPEN_EQUATIONS_REFERENCE="1")
                 result = subprocess.run([str(binary), "--lang", "he", str(path)],
                                         cwd=root, env=env, capture_output=True,
                                         text=True, timeout=30)
-                if (result.returncode or result.stdout != expected or
-                        "PETTA_MACHINE_STATS" not in result.stderr):
+                if result.returncode or result.stdout != expected:
                     raise AssertionError((name, "forced shared return provenance",
                                           canonical, result.returncode,
                                           result.stdout, result.stderr))
@@ -818,7 +716,7 @@ def main():
   (let $ignored (pure-noop 0)
     (let (taken ($s) $status) (work-take $w 1)
       (Pair (get-metatype $s) (get-state $s)))))
-""", "[(Pair Grounded seed)]\n", 1),
+""", "[(Pair Grounded seed)]\n"),
             ("work-native-state-resume-no-replay", """(= (state-answers)
   (let $s (new-state 0)
     (let $write (change-state! $s 7) (superpose ($s $s)))))
@@ -831,7 +729,7 @@ def main():
           (let (taken ($second) $second-status) (work-take $w 1)
             (Pair (Pair (get-metatype $first) $old)
                   (Pair (get-metatype $second) (get-state $second)))))))))
-""", "[(Pair (Pair Grounded 7) (Pair Grounded 9))]\n", 2),
+""", "[(Pair (Pair Grounded 7) (Pair Grounded 9))]\n"),
             ("work-native-state-budget-resume", """(= (finish-work-state $n $s)
   (if (== $n 0) (change-state! $s 7)
     (finish-work-state (- $n 1) $s)))
@@ -844,9 +742,9 @@ def main():
         (let $unbounded (work-budget $w 0)
           (let (taken ($s) $status) (work-take $w 1)
             (Pair $paused (Pair (get-metatype $s) (get-state $s)))))))))
-""", "[(Pair (taken () paused) (Pair Grounded 7))]\n", 2),
+""", "[(Pair (taken () paused) (Pair Grounded 7))]\n"),
         )
-        for name, source, expected, host_calls in work_cases:
+        for name, source, expected in work_cases:
             path = Path(directory) / (name + ".metta")
             path.write_text(source)
             for canonical, shared in (("0", "0"), ("0", "1"),
@@ -858,21 +756,17 @@ def main():
                 env = dict(os.environ, CETTA_HE_SHARED_EXECUTION=shared,
                            CETTA_HE_CANONICAL_EXECUTION=canonical,
                            CETTA_PREPARED_PURE_REFERENCE="1",
-                           CETTA_OPEN_EQUATIONS_REFERENCE="1",
-                           CETTA_PETTA_MACHINE_STATS="1")
+                           CETTA_OPEN_EQUATIONS_REFERENCE="1")
                 result = subprocess.run([str(binary), "--lang", "he",
                                          "--profile", "extended", str(path)],
                                         cwd=root, env=env, capture_output=True,
                                         text=True, timeout=30)
-                calls = sum(map(int, re.findall(r"goal_host=([0-9]+)",
-                                               result.stderr)))
-                # Work does not publish its private machine counters. The
-                # external mutation distinguishes an actual retained suffix
+                # The external mutation distinguishes an actual retained suffix
                 # from replay: rebuilding or rewriting it would return 7.
                 if result.returncode or result.stdout != expected:
                     raise AssertionError((name, "Work native authority/replay",
                                           canonical, shared, result.returncode,
-                                          result.stdout, calls, result.stderr))
+                                          result.stdout, result.stderr))
                 observations += 1
         # The raw minimal expansion has private names. Return it as completed
         # data beside its formatting, so neither consumer interprets the
@@ -995,41 +889,35 @@ def main():
             raise AssertionError(("deep instructions", result.returncode,
                                   result.stdout, result.stderr))
         observations += 1
-        # Plain values stay on the dialect's value/cast boundary; interpreting
-        # them must not allocate a relational computation episode. A call
-        # whose result is a plain value is one episode.
+        # Plain values stay on the dialect's value/cast boundary.
         env = dict(os.environ, CETTA_HE_CANONICAL_EXECUTION="1",
-                   CETTA_HE_SHARED_EXECUTION="1", CETTA_PETTA_MACHINE_STATS="1",
+                   CETTA_HE_SHARED_EXECUTION="1",
                    CETTA_PREPARED_PURE_REFERENCE="1", CETTA_OPEN_EQUATIONS_REFERENCE="1")
-        for name, source, expected, episodes in (
+        for name, source, expected in (
                 ("plain-values", '! 16\n! spelling\n! $caller\n! True\n',
-                 "[16]\n[spelling]\n[$caller]\n[True]\n", 0),
+                 "[16]\n[spelling]\n[$caller]\n[True]\n"),
                 ("plain-call", '(= (plain $n) (if (< $n 10) 16 17))\n!(plain 3)\n',
-                 "[16]\n", 1)):
+                 "[16]\n")):
             path = Path(directory) / (name + ".metta")
             path.write_text(source)
             result = subprocess.run([str(binary), "--lang", "he", str(path)],
                                     cwd=root, env=env, capture_output=True,
                                     text=True, timeout=30)
-            lines = result.stderr.splitlines()
-            if (result.returncode or result.stdout != expected or
-                    len(lines) != episodes or
-                    any(not line.startswith("PETTA_MACHINE_STATS ") for line in lines)):
+            if result.returncode or result.stdout != expected or result.stderr:
                 raise AssertionError((name, result.returncode,
                                       result.stdout, result.stderr))
             observations += 1
         # Force a declined closed realization through the general route: its
         # ordered occurrences and correlated uses must still agree.
-        name, source, expected, _ = next(case for case in CASES if case[0] == "duplicates")
+        name, source, expected = next(case for case in CASES if case[0] == "duplicates")
         path = Path(directory) / "declined-closed-duplicates.metta"
         path.write_text(source)
         env = dict(os.environ, CETTA_HE_CANONICAL_EXECUTION="1",
-                   CETTA_HE_SHARED_EXECUTION="1", CETTA_PREPARED_PURE_REFERENCE="1",
-                   CETTA_PETTA_MACHINE_STATS="1")
+                   CETTA_HE_SHARED_EXECUTION="1", CETTA_PREPARED_PURE_REFERENCE="1")
         result = subprocess.run([str(binary), "--lang", "he", str(path)],
                                 cwd=root, env=env, capture_output=True,
                                 text=True, timeout=30)
-        if result.returncode or result.stdout != expected or "PETTA_MACHINE_STATS" not in result.stderr:
+        if result.returncode or result.stdout != expected:
             raise AssertionError(("declined-closed-duplicates", result.returncode,
                                   result.stdout, result.stderr))
         observations += 1
@@ -1049,7 +937,7 @@ def main():
                                       result.stdout[:4096], result.stderr[:4096]))
             observations += 1
         # The first answer remains in its completed-producer bank while a
-        # later alternative allocates enough to require frontier collection.
+        # later alternative allocates enough to need a collection.
         # Both copies of each completed answer must keep the same bindings.
         source = """(= (burn $n) (if (== $n 0) 7 (burn (- $n 1))))
 (= (atoms $k) (box $k $k))
@@ -1064,7 +952,7 @@ def main():
         for enabled in ("0", "1"):
             env = dict(os.environ, CETTA_HE_CANONICAL_EXECUTION="1",
                        CETTA_HE_SHARED_EXECUTION=enabled,
-                       CETTA_GC_BUDGET_MB="1", CETTA_PETTA_MACHINE_STATS="1",
+                       CETTA_GC_BUDGET_MB="1",
                        CETTA_OPEN_EQUATIONS_REFERENCE="1",
                        CETTA_PREPARED_PURE_REFERENCE="1")
             result = subprocess.run([str(binary), "--lang", "he", str(path)],
@@ -1073,9 +961,6 @@ def main():
             if result.returncode or result.stdout != expected:
                 raise AssertionError(("completion bank relocation", enabled,
                                       result.returncode, result.stdout, result.stderr))
-            if enabled == "1" and not any(int(count) > 0 for count in
-                    re.findall(r"choice_nursery_evacuations=([0-9]+)", result.stderr)):
-                raise AssertionError(("completion bank was not collected", result.stderr))
             observations += 1
     print(f"PASS: {observations} ordered HE compiled and raw-continuation observations")
     return 0

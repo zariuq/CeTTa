@@ -161,8 +161,20 @@ static void exercise_unknown_heads(Space *space, Arena *scratch,
     }
 }
 
-static void exercise_shared_budget(TermUniverse *universe, Arena *scratch) {
-    enum { DIMENSIONS = 12u, FACTS = 2560u };
+/* A column's value in a fact: with MIXED, every other pair of columns holds
+ * symbols. */
+static Atom *budget_value(Arena *arena, bool mixed, unsigned fact, unsigned col) {
+    if (!mixed || (col & 2u))
+        return atom_int(arena, (int64_t)fact * 16 + col);
+    char name[48];
+    snprintf(name, sizeof(name), "budget-value-%u-%u", fact, col);
+    return atom_symbol(arena, name);
+}
+
+/* Questions asked once share one pool whatever kinds of values they ask by;
+ * columns asked again and again may take more, up to the stated limit. */
+static void exercise_shared_budget(TermUniverse *universe, Arena *scratch, bool mixed) {
+    enum { DIMENSIONS = 12u, FACTS = 2560u, ROUNDS = 4u };
     Space space;
     space_init_with_universe(&space, universe);
     SymbolId head = symbol_intern_cstr(g_symbols, "directory-budget");
@@ -171,7 +183,7 @@ static void exercise_shared_budget(TermUniverse *universe, Arena *scratch) {
         Atom *parts[DIMENSIONS + 1u];
         parts[0] = atom_symbol_id(scratch, head);
         for (unsigned col = 1u; col <= DIMENSIONS; col++)
-            parts[col] = atom_int(scratch, (int64_t)atom_index * 16 + col);
+            parts[col] = budget_value(scratch, mixed, atom_index, col);
         assert(space_admit_atom(&space, universe->persistent_arena,
                                 atom_expr(scratch, parts, DIMENSIONS + 1u)));
         arena_reset(scratch, mark);
@@ -179,13 +191,14 @@ static void exercise_shared_budget(TermUniverse *universe, Arena *scratch) {
     CettaIndex *held = NULL;
     bool retired = false;
     size_t largest = 0u;
-    for (unsigned bound = 1u; bound <= DIMENSIONS; bound++) {
+    for (unsigned question = 0u; question < ROUNDS * DIMENSIONS; question++) {
+        const unsigned bound = question % DIMENSIONS + 1u;
         ArenaMark mark = arena_mark(scratch);
         Atom *parts[DIMENSIONS + 1u];
         parts[0] = atom_symbol_id(scratch, head);
         for (unsigned col = 1u; col <= DIMENSIONS; col++) {
             if (col == bound) {
-                parts[col] = atom_int(scratch, (int64_t)bound * 7 * 16 + col);
+                parts[col] = budget_value(scratch, mixed, bound * 7u, col);
             } else {
                 char name[48];
                 snprintf(name, sizeof(name), "$budget-column-%u", col);
@@ -199,10 +212,12 @@ static void exercise_shared_budget(TermUniverse *universe, Arena *scratch) {
         assert(count == 1u);
         Atom *atom_index = space_get_at64(&space, positions[0]);
         assert(atom_index && atom_index->kind == ATOM_EXPR && atom_index->expr.len == DIMENSIONS + 1u);
-        assert(atom_index->expr.elems[bound]->ground.ival == (int64_t)bound * 7 * 16 + bound);
+        assert(atom_eq(atom_index->expr.elems[bound],
+                       budget_value(scratch, mixed, bound * 7u, bound)));
         CettaSpacePathIndexInfo info;
         assert(space_path_indexes_info(&space, &info));
-        assert(info.retained_bytes <= info.budget_bytes);
+        assert(info.retained_bytes <=
+               (question < DIMENSIONS ? info.budget_bytes : info.limit_bytes));
         retired |= info.index_count < bound;
         if (info.retained_bytes > largest)
             largest = info.retained_bytes;
@@ -215,10 +230,12 @@ static void exercise_shared_budget(TermUniverse *universe, Arena *scratch) {
     assert(retired && held);
     /* The first index has retired; its copied result still names its atom. */
     Atom *first = space_get_at64(&space, held[0]);
-    assert(first && first->kind == ATOM_EXPR && first->expr.elems[1]->ground.ival == 113);
+    assert(first && first->kind == ATOM_EXPR &&
+           atom_eq(first->expr.elems[1], budget_value(scratch, mixed, 7u, 1u)));
     free(held);
     space_free(&space);
-    printf("PASS: twelve column indexes share one budget (%zu bytes retained at most); copied candidates outlive retirement\n", largest);
+    printf("PASS: indexes of twelve %s columns share one budget while each is asked for once, and stay within their limit (%zu bytes retained at most); copied candidates outlive retirement\n",
+           mixed ? "mixed" : "numeric", largest);
 }
 
 
@@ -291,7 +308,8 @@ int main(void) {
     space_path_indexes_retire(&space);
     assert(!space_path_indexes_info(&space, &info));
     query(&space, &scratch, 0u, heads[0], values, false, false, false, false);
-    exercise_shared_budget(&universe, &scratch);
+    exercise_shared_budget(&universe, &scratch, false);
+    exercise_shared_budget(&universe, &scratch, true);
     space_free(&space);
     term_universe_free(&universe);
     arena_free(&scratch);

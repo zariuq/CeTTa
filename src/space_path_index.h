@@ -33,7 +33,9 @@ typedef enum {
 typedef struct {
     size_t index_count;
     size_t retained_bytes;
-    size_t budget_bytes;
+    /* What the space's indexes may retain between questions, and what they may
+     * while it is indexes in use that need more. */
+    size_t budget_bytes, limit_bytes;
     CettaCount source_occurrences;
     CettaCount keyed_occurrences;
     CettaCount uncertain_occurrences;

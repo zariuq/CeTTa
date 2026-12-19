@@ -2104,6 +2104,12 @@ static bool native_count_flat_linear_view(
     AtomExprBorrowedView probe_view;
     Atom *probe = rigid && complete && atom_expr_borrowed_view_init(
         &probe_view, columns, column_count) ? &probe_view.root : NULL;
+    /* A closed pattern names one atom, which a match finds at once; a count
+     * by its leading column would read every atom that shares the column.  A
+     * small space is read whole either way. */
+    if (probe && !atom_has_vars(probe) &&
+        !space_match_reads_occurrences(s, s->native.len))
+        return false;
     /* A priority space's order finds the atoms a pattern with a ground
      * front may match, as its reads find them (native_count_flat_linear). */
     bool keyed = probe && space_is_priority(s) &&

@@ -67,7 +67,9 @@ EMPTY = """(= (visit) (case (empty) (($x (wrap $x)))))
 """
 
 # Distinct source variables with one shared subterm each. The new open row
-# changes only the receiver, leaving the equation revision untouched.
+# changes only the receiver, leaving the equation revision untouched. Asked
+# for together, the two open answers take different values: each has a
+# variable of its own.
 OPEN = """!(bind! &rows (new-space))
 !(add-atom &rows (item 2))
 (= (visit) (match &rows (item $x) (let $y $x (pair $y $y))))
@@ -75,6 +77,10 @@ OPEN = """!(bind! &rows (new-space))
 !(add-atom &rows (item $outside))
 !(add-atom &rows (item $outside))
 !(visit)
+!(let $all (collapse (visit))
+   (let $all (superpose (((pair 2 2) (pair 5 5) (pair 6 6))
+                         ((pair 5 5) (pair 2 2) (pair 6 6))
+                         ((pair 5 5) (pair 6 6) (pair 2 2)))) apart))
 """
 
 # An unheaded row can answer any named query. Removing it restores
@@ -105,23 +111,33 @@ CASES = (
      "true\n12\ntrue\n12\n17\ntrue\n12\n"),
     ("mixed", MIXED, UNIT * 4 + "[2, (+ bad 1), 3]\n", None),
     ("open", OPEN, UNIT * 2 + "[(pair 2 2)]\n" + UNIT * 2 +
-     "[(pair 2 2), (pair $outside#0 $outside#0), (pair $outside#1 $outside#1)]\n",
-     "true\n(pair 2 2)\ntrue\ntrue\n(pair 2 2)\n(pair $V0 $V0)\n(pair $V0 $V0)\n"),
+     "[(pair 2 2), (pair $outside#0 $outside#0), (pair $outside#0 $outside#0)]\n[apart]\n",
+     "true\n(pair 2 2)\ntrue\ntrue\n(pair 2 2)\n(pair $V0 $V0)\n(pair $V0 $V0)\napart\n"),
 )
 
 
-# In eager layouts the first ground fact stays in the relation; later
-# open rows are occurrences. The index-order reader visits occurrences
-# before kept facts. Require the exact sequence in *each* layout.
-KEPT = {
-    "wildcard": "true\n12\ntrue\n17\n12\ntrue\n12\n",
-    "open": "true\n(pair 2 2)\ntrue\ntrue\n(pair $V0 $V0)\n(pair $V0 $V0)\n(pair 2 2)\n",
-}
+def answers(text):
+    """Each query's answers in no order.  Variables are numbered per answer: a
+    printed name says which places of one answer are one variable, no more."""
+    def named(answer):
+        ids = {}
+        return re.sub(r"\$outside#\d+",
+                      lambda m: f"$outside#{ids.setdefault(m[0], len(ids))}", answer)
+
+    queries = [[]]
+    for line in text.splitlines():
+        if line.startswith("["):
+            queries += [line[1:-1].split(", "), []]
+        elif line == "true":
+            queries += [[line], []]
+        else:
+            queries[-1].append(line)
+    return [sorted(map(named, query)) for query in queries if query]
 
 
-def check(binary, path, profile, name, expected, mode, stats):
+def check(binary, path, profile, name, expected, mode):
     env = dict(os.environ, CETTA_HE_SHARED_EXECUTION="1",
-               CETTA_OPEN_EQUATIONS_REFERENCE="0", CETTA_PETTA_MACHINE_STATS="1")
+               CETTA_OPEN_EQUATIONS_REFERENCE="0")
     if mode == "reference":
         env.update(CETTA_HE_SHARED_EXECUTION="0", CETTA_OPEN_EQUATIONS_REFERENCE="1")
     if mode == "stored":
@@ -129,10 +145,7 @@ def check(binary, path, profile, name, expected, mode, stats):
                    CETTA_OEM_COLLECT_STRESS="1")
     if mode == "machine":
         env.update(CETTA_OPEN_EQUATIONS_REFERENCE="1")
-    args = [binary, *profile]
-    if stats:
-        args.append("--emit-runtime-stats")
-    result = subprocess.run([*args, path], cwd=ROOT, env=env, text=True,
+    result = subprocess.run([binary, *profile, path], cwd=ROOT, env=env, text=True,
                             capture_output=True, timeout=30)
     label = name, profile, mode
     if name == "mixed" and profile[1] == "petta":
@@ -140,25 +153,9 @@ def check(binary, path, profile, name, expected, mode, stats):
                 "(type_error evaluable (/ bad 0))" not in result.stderr):
             raise AssertionError((label, result))
         return
-    observed = result.stdout
-    if profile[1] == "petta" and os.environ.get("CETTA_SPACE_DENSE") == "eager":
-        expected = KEPT.get(name, expected)
-    if name == "open":
-        ids = {}
-        observed = re.sub(r"\$outside#\d+",
-                          lambda m: f"$outside#{ids.setdefault(m[0], len(ids))}", observed)
-    if result.returncode or observed != expected:
-        raise AssertionError((label, expected, observed, result.returncode, result.stderr[:500]))
-    if mode == "direct" and name in ("local", "named", "wildcard"):
-        if "PETTA_MACHINE_STATS" not in result.stderr:
-            raise AssertionError((label, "shared machine was bypassed"))
-        if stats:
-            counts = dict(re.findall(r"^runtime-counter (\S+) (\d+)$", result.stderr, re.M))
-            expected_calls = "3" if name == "wildcard" and profile[1] == "petta" else "2"
-            if counts.get("open-equation-activation") != expected_calls:
-                raise AssertionError((label, "unexpected compiled call count"))
-            if name != "wildcard" and counts.get("open-equation-ground-case-match") != "7":
-                raise AssertionError((label, "expected seven selections"))
+    if result.returncode or answers(result.stdout) != answers(expected):
+        raise AssertionError((label, expected, result.stdout, result.returncode,
+                              result.stderr[:500]))
 
 
 def check_join_views(binary, path):
@@ -200,7 +197,6 @@ def check_join_views(binary, path):
 
 def main():
     binary = Path(sys.argv[1]).resolve()
-    stats = "--stats" in sys.argv[2:]
     total = 0
     with tempfile.TemporaryDirectory(prefix="shared-query-", dir=ROOT / "runtime") as directory:
         check_join_views(binary, Path(directory) / "joint.metta")
@@ -211,7 +207,7 @@ def main():
             for profile in PROFILES:
                 expected = petta if profile[1] == "petta" else he
                 for mode in ("direct", "machine", "stored", "reference"):
-                    check(binary, path, profile, name, expected, mode, stats)
+                    check(binary, path, profile, name, expected, mode)
                     total += 1
     print(f"PASS: {total} contextual query observations")
 

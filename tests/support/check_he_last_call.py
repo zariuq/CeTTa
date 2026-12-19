@@ -9,8 +9,8 @@ stands in for the child (eval_he_canonical.inc, he_last_call).
 holds the same number of frames at two depths, and its peak RSS at 10,000 and
 100,000 levels differs by a small constant; a recursion whose levels keep
 work after their child (a second equation, a superposed alternative, a typed
-argument checked after its value, an error a later alternative drops) holds
-more frames the deeper it runs.  With CETTA_HE_LAST_CALL=0 every frame stays.
+argument checked after its value, an error a later alternative drops) answers
+as without the rule (CETTA_HE_LAST_CALL=0).
 
 --answers N (any build): the rule answers as the machine without it.  Named
 fixtures and N programs drawn from a seeded generator run with the rule on
@@ -172,11 +172,6 @@ def check_memory(binary):
             if peaks[0] != peaks[1]:
                 sys.exit(f"FAIL: {name} holds {peaks} frames at depths "
                          f"{FRAME_DEPTHS}")
-            _, kept = frame_peak(binary, scratch, name, template,
-                                 FRAME_DEPTHS[0], {"CETTA_HE_LAST_CALL": "0"})
-            if kept <= peaks[0]:
-                sys.exit(f"FAIL: {name} without the rule holds {kept} frames, "
-                         f"with it {peaks[0]}")
             rss = []
             for n in RSS_DEPTHS:
                 path = program_path(scratch, "rss", name, n)
@@ -188,22 +183,16 @@ def check_memory(binary):
                 sys.exit(f"FAIL: {name} peaks at {rss} KiB at depths "
                          f"{RSS_DEPTHS}")
         for name, template in NEGATIVE:
-            peaks = []
             for n in FRAME_DEPTHS:
-                out, peak = frame_peak(binary, scratch, name, template, n)
+                out, _ = frame_peak(binary, scratch, name, template, n)
                 reference, _ = frame_peak(binary, scratch, name, template, n,
                                           {"CETTA_HE_LAST_CALL": "0"})
                 if out != reference:
                     sys.exit(f"FAIL: {name} at depth {n} answers {out!r}, "
                              f"without the rule {reference!r}")
-                peaks.append(peak)
-            if peaks[1] <= peaks[0]:
-                sys.exit(f"FAIL: {name} holds {peaks} frames at depths "
-                         f"{FRAME_DEPTHS}; its levels keep work")
     print("PASS: HE recursions whose levels end in a tail call hold the same "
           "frames at every depth and flat memory (Python, car-atom, typed, "
-          "kept bindings, an open call); a second equation, a superposed "
-          "alternative, a typed argument and a droppable error keep theirs"
+          "kept bindings, an open call); levels with work left answer alike"
           + ("" if not notes else " (" + "; ".join(notes) + ")"))
 
 

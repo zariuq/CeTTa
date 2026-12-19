@@ -56,9 +56,14 @@ its parent. Thus a rejected firing resumes the actual next match rather than
 re-emitting a partial guide or restarting the product.
 
 Every level's initial view is captured before the first firing, using its
-source pattern before later bindings narrow it. That frontier is a superset of
-the matches available under those later bindings; matching still performs the
-actual unification. Re-entering a level clones its unstarted view. Later
+source pattern before later bindings narrow it. A later level is entered at
+the atoms its pattern may meet under the bindings so far: in the space as it
+is while nothing written since the capture concerns the pattern, and after
+such a write as the space stood at the capture, from its journal of changes.
+It clones the captured view instead under a meter, in a small or a strict
+space, in an ordered space once written, and where the capture offers fewer
+atoms. Each of these is a superset of the matches under those bindings;
+matching still performs the actual unification. Later
 inserts therefore do not join late, deleted rows can remain discoverable, and
 phase-one live validation separately decides whether a captured firing remains
 enabled. Public `tf:propose` remains materializing, and no cursor atom is
@@ -69,22 +74,18 @@ this choice is made before constructing cursor pins or traversal arrays, and
 first-answer evaluation streams at every size. The established reads-only bag
 fast path and all ineligible walkers remain in place.
 
-An eligible first-answer destination firing closes its cursor before live
-validation and publication, so inserting the answer does not detach every
-unread row merely to preserve a continuation that will not be used after the
-answer. A successful destination firing returns immediately. If validation
-declines without a write, reopening reads the unchanged store and skips the
-already-tried prefix. Metered evaluation keeps the captured cursor instead;
-source computations never acquire a second observable execution. The
-self-destination counter control checks both the answers and that no pinned
-view or row is detached by the write.
+An eligible first-answer destination firing closes its cursor once the firing
+is validated and before its first write, so inserting the answer does not
+detach every unread row merely to preserve a continuation that will not be
+used after the answer. A successful destination firing returns immediately. A
+declined firing has written nothing, and the same cursor goes on past it.
+Metered evaluation keeps the captured cursor instead;
+source computations never acquire a second observable execution.
 
 `CETTA_TRANSFORM_CURSOR_REFERENCE=1` permanently selects the former
 materializing proposal route for both first-answer evaluation and public
-collection in the same binary. The differential gate compares complete stdout,
-termination and diagnostics after normalizing fresh variable identities and
-space addresses. Its counter gates additionally reject an implementation that
-hides an eager fallback behind equal answers.
+collection in the same binary. The gate accepts any legal outcome, an answer
+with the store it leaves, from either.
 
 The counters separate open/close ownership, completed entry candidates,
 occurrence rows yielded to matching, proposal-guide allocation work, and two
@@ -102,18 +103,17 @@ before binding/arena rollback and before active occurrence-view release, so
 failed matches and a traversal with no proposals cannot lose their transient
 peak merely because later cleanup frees the storage.
 
-`test-transform-stream-control` checks 40,000 and 160,000 answer products with
-a successful first candidate: one candidate and two occurrence rows in each.
+`test-transform-stream-control` checks that a first answer from a product costs
+what its store costs and not what its pairs do.
 It also covers a rejected prefix through cursor exhaustion, an empty producer,
 a 200 by 200 disjoint traversal yielding no proposals, an empty first
 public-proposal frontier followed by a nonempty one, 100 repeated early closes,
 nested answerless firings, later insert/delete/reinsert, equal copies, overlapping read/take footprints, irrelevant writes, function and
 invalid destinations, captured bindings, dynamic-space and `let` barriers,
-full-drain controls, a first-answer self-destination write with no pinned-view
-detachment, and a seeded differential corpus. A same-objects fault
-executable refuses the second outer row's inner cursor clone; the first
-answerless effect must remain exactly once, with no whole-transform fallback.
-The cursor counter gates run under ASan/UBSan as well as in the ordinary build.
+full-drain controls, a first-answer self-destination write, and a seeded corpus
+with a model of its legal outcomes. A same-objects fault
+executable refuses each scan of a space in turn; no answerless effect may be
+repeated, with no whole-transform fallback.
 
 Evaluation barriers and retained views
 --------------------------------------

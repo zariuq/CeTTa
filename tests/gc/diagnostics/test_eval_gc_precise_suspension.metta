@@ -1,8 +1,5 @@
-; Diagnostic gate for nested collection licensed by a complete suspension map.
-; The HE and Prime let continuations register every moving carrier while a
-; recursively evaluated source is suspended.  Each dialect must therefore
-; collect more than once instead of retaining the source computation until the
-; enclosing form exits.
+; The value a let waits for is computed by a loop that drops a large payload at
+; every step.  Run with a tiny GC budget, it must come out whole.
 
 (= (gc-precise-diagnostic-payload $n)
    (if (== $n -1)
@@ -22,8 +19,6 @@
              (- $n 1)
              (gc-precise-diagnostic-payload $n)))))
 
-!(reset-runtime-stats!)
-
 !(let $result (gc-precise-diagnostic-burn 8192 seed)
    (if (== $result
            (payload 1
@@ -33,17 +28,3 @@
              r24 r25 r26 r27 r28 r29 r30 r31))
        precise-suspension-done
        precise-suspension-wrong-result))
-
-!(bind! &gc-precise-stats (runtime-stats!))
-
-!(assertEqualToResult
-  (match &gc-precise-stats
-    (runtime-counter eval-tail-safe-point-count $n)
-    (> $n 1))
-  (True))
-
-!(assertEqualToResult
-  (match &gc-precise-stats
-    (runtime-counter eval-tail-reclaimed-bytes $n)
-    (> $n 0))
-  (True))

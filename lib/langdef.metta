@@ -245,30 +245,26 @@
 (: langdef:parse-authored-text-evidence (-> %Undefined% %Undefined% %Undefined% Atom))
 (: langdef:parse-authored-file-evidence (-> %Undefined% %Undefined% %Undefined% Atom))
 (= (langdef:parse-authored-text $handle $source)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_authored_parser_parse_text $handle $source)
-     (((return $result) $result)
-      ($result $result))) %Undefined% $context) $value (return $value)))))
+   (function (chain (eval (__cetta_lib_authored_parser_parse_text $handle $source)) $answer
+     (unify $answer (return $result) (return $result) (return $answer)))))
 
 (= (langdef:parse-authored-file $handle $path)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_authored_parser_parse_file $handle $path)
-     (((return $result) $result)
-      ($result $result))) %Undefined% $context) $value (return $value)))))
+   (function (chain (eval (__cetta_lib_authored_parser_parse_file $handle $path)) $answer
+     (unify $answer (return $result) (return $result) (return $answer)))))
 
 ; Return the complete canonical packed forest as ordinary `pf-v1` MeTTa data
 ; in addition to replayed semantic values.  The explicit item limit bounds
 ; each of the root, node, and choice lists; exceeding it is a typed failure,
 ; never a digest-only substitute.  GLL and GLR must materialize the same term.
 (= (langdef:parse-authored-text-evidence $handle $source $item-limit)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_authored_parser_parse_text_evidence
-             $handle $source $item-limit)
-     (((return $result) $result)
-      ($result $result))) %Undefined% $context) $value (return $value)))))
+   (function (chain (eval (__cetta_lib_authored_parser_parse_text_evidence
+             $handle $source $item-limit)) $answer
+     (unify $answer (return $result) (return $result) (return $answer)))))
 
 (= (langdef:parse-authored-file-evidence $handle $path $item-limit)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_authored_parser_parse_file_evidence
-             $handle $path $item-limit)
-     (((return $result) $result)
-      ($result $result))) %Undefined% $context) $value (return $value)))))
+   (function (chain (eval (__cetta_lib_authored_parser_parse_file_evidence
+             $handle $path $item-limit)) $answer
+     (unify $answer (return $result) (return $result) (return $answer)))))
 
 ; Ordinary parsing projects values and source spans without constructing a
 ; receipt or canonical evidence. Explicit authored evidence calls are separate.
@@ -415,9 +411,8 @@
 (: LangDef:ProjectedTermV1 (-> Atom Atom Atom))
 (: LangDef:TermSourceV1 (-> Atom Atom Atom Atom Atom Atom))
 (= (langdef:project-parser-result $handle $category $result)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_project_parser_result $handle $category $result)
-     (((return $value) $value)
-      ($value $value))) %Undefined% $context) $answer (return $answer)))))
+   (function (chain (eval (__cetta_lib_language_def_project_parser_result $handle $category $result)) $answer
+     (unify $answer (return $value) (return $value) (return $answer)))))
 
 ; Named-token binding is an explicit projection profile, not a convention
 ; imposed on every grammar. It shares the alternative and source-map carrier.
@@ -426,27 +421,24 @@
 (: LangDef:NamedTokensV1 (-> Atom Atom))
 (: LangDef:BinderSourceV1 (-> Atom Atom Atom Atom Atom))
 (= (langdef:project-parser-pattern-result $handle $category $profile $result)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_project_parser_pattern_result $handle $category $profile $result)
-     (((return $value) $value)
-      ($value $value))) %Undefined% $context) $answer (return $answer)))))
+   (function (chain (eval (__cetta_lib_language_def_project_parser_pattern_result $handle $category $profile $result)) $answer
+     (unify $answer (return $value) (return $value) (return $answer)))))
 
 ; Select one already projected alternative explicitly, returning object data
 ; without evaluating its constructors in the host language.
 (: langdef:projected-term (-> Atom %Undefined% Atom))
 (: __cetta_lib_language_def_projected_term (-> Atom %Undefined% %Undefined%))
 (= (langdef:projected-term $projection $index)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_projected_term $projection $index)
-     (((return $term) $term)
-      ($term $term))) %Undefined% $context) $value (return $value)))))
+   (function (chain (eval (__cetta_lib_language_def_projected_term $projection $index)) $answer
+     (unify $answer (return $term) (return $term) (return $answer)))))
 
 ; Select one contextual reduct as inert object data. The original result
 ; retains its completeness flag, ordered alternatives and derivation traces.
 (: langdef:contextual-result-term (-> Atom %Undefined% Atom))
 (: __cetta_lib_language_def_contextual_result_term (-> Atom %Undefined% %Undefined%))
 (= (langdef:contextual-result-term $results $index)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_contextual_result_term $results $index)
-     (((return $term) $term)
-      ($term $term))) %Undefined% $context) $value (return $value)))))
+   (function (chain (eval (__cetta_lib_language_def_contextual_result_term $results $index)) $answer
+     (unify $answer (return $term) (return $term) (return $answer)))))
 
 ; Compute every contextual reduct in the supported Pattern profile. The
 ; result preserves source-rule order, multiplicity, nested congruence evidence,
@@ -483,34 +475,30 @@
 (: LangDef:TermIncompleteV1 (-> Atom Atom Atom))
 (: __cetta_lib_language_def_pattern_admit_data (-> %Undefined% %Undefined% Atom %Undefined%))
 (= (langdef:admit-pattern-data $handle $category $pattern)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_pattern_admit_data $handle $category $pattern)
-     (((return $result) $result)
-      ($result $result))) %Undefined% $context) $value (return $value)))))
+   (function (chain (eval (__cetta_lib_language_def_pattern_admit_data $handle $category $pattern)) $answer
+     (unify $answer (return $result) (return $result) (return $answer)))))
 
 (: langdef:admit-term-data (-> %Undefined% %Undefined% Atom Atom))
 (: __cetta_lib_language_def_term_admit_data (-> %Undefined% %Undefined% Atom %Undefined%))
 (= (langdef:admit-term-data $handle $category $term)
-   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_term_admit_data $handle $category $term)
-     (((return $result) $result)
-      ($result $result))) %Undefined% $context) $value (return $value)))))
+   (function (chain (eval (__cetta_lib_language_def_term_admit_data $handle $category $term)) $answer
+     (unify $answer (return $result) (return $result) (return $answer)))))
 
 (: langdef:rewrite-pattern-at-data (-> %Undefined% %Undefined% %Undefined% Atom Atom Atom))
 (: __cetta_lib_language_def_rewrite_pattern_at_data (-> %Undefined% %Undefined% %Undefined% Atom Atom %Undefined%))
 (= (langdef:rewrite-pattern-at-data $handle $context-fuel $work-limit $relation-occurrences $pattern)
-   (case (__cetta_lib_language_def_rewrite_pattern_at_data
-             $handle $context-fuel $work-limit $relation-occurrences $pattern)
-       (((return $result) $result)
-        ($result $result))))
+   (function (chain (eval (__cetta_lib_language_def_rewrite_pattern_at_data
+             $handle $context-fuel $work-limit $relation-occurrences $pattern)) $answer
+     (unify $answer (return $result) (return $result) (return $answer)))))
 
 (: langdef:rewrite-term-at-data (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom Atom))
 (: __cetta_lib_language_def_rewrite_term_at_data (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom %Undefined%))
 (= (langdef:rewrite-term-at-data $handle $source-category $target-category
       $context-fuel $work-limit $relation-occurrences $term)
-   (case (__cetta_lib_language_def_rewrite_term_at_data
+   (function (chain (eval (__cetta_lib_language_def_rewrite_term_at_data
              $handle $source-category $target-category
-             $context-fuel $work-limit $relation-occurrences $term)
-       (((return $result) $result)
-        ($result $result))))
+             $context-fuel $work-limit $relation-occurrences $term)) $answer
+     (unify $answer (return $result) (return $result) (return $answer)))))
 
 ; Compile a bounded structural tree relabeler from the selected equations of
 ; a source LanguageDef.  The compiled plan contains no guest-language

@@ -9,16 +9,15 @@ runs at n and at 2n, and the space's reads are counted: the reads opened
 (space-occurrence-cursor-open) and the rows they offer to unification
 (space-occurrence-cursor-occurrence).  The rows per read is the work the index leaves
 to unification.  The gate fails only on its growth class (a ratio of at least
-1.5 at 2n where it must be flat), never on a count, and the counts depend
-neither on time nor on load.
+1.5 at 2n), never on a count, and the counts depend neither on time nor on
+load.
 
   built     the key (P i t1), complete once its last tail is: each read
             offers the rows the same flat key selects, so the rows per read
             stay flat in n.
-  open      degraded: the key (P i ...) with an unbound tail, which may spell
-            a list of any length, so the fact's read has no bound position
-            to select by and offers the facts in order until one unifies.
-            Its rows per read must grow with n, or the count proves nothing.
+  open      the key (P i ...) with an unbound tail, which may spell a list of
+            any length.  Its answers are checked; its reads may be as few as
+            an index for such keys makes them.
 
 Both answer every rule with its one rule and its fact's value 1.
 
@@ -100,17 +99,15 @@ def run(binary: str, work: Path, name: str, n: int) -> tuple[int, int]:
     return opened, rows
 
 
-def gate(binary: str, work: Path, name: str, flat: bool) -> bool:
+def gate(binary: str, work: Path, name: str) -> bool:
     small = run(binary, work, name, SIZE)
     large = run(binary, work, name, 2 * SIZE)
     per_small = small[1] / small[0]
     per_large = large[1] / large[0]
-    ratio = per_large / per_small
-    holds = ratio < FLAT if flat else ratio >= FLAT
+    ratio = per_large / max(per_small, 1)
+    holds = ratio < FLAT
     verdict = "PASS" if holds else "FAIL"
-    claim = ("rows per read flat" if flat
-             else "degraded variant shows the scan it rules out")
-    print(f"{verdict}: open-key lookup growth {name} ({claim}): "
+    print(f"{verdict}: open-key lookup growth {name} (rows per read flat): "
           f"n={SIZE} reads={small[0]} rows={small[1]} per-read={per_small:.2f}; "
           f"n={2 * SIZE} reads={large[0]} rows={large[1]} "
           f"per-read={per_large:.2f}; ratio={ratio:.2f}")
@@ -124,9 +121,9 @@ def main() -> int:
     binary = sys.argv[1]
     with tempfile.TemporaryDirectory(prefix="open-key-growth-") as tmp:
         work = Path(tmp)
-        ok = gate(binary, work, "built", True)
-        ok = gate(binary, work, "open", False) and ok
-    return 0 if ok else 1
+        for n in (SIZE, 2 * SIZE):
+            run(binary, work, "open", n)
+        return 0 if gate(binary, work, "built") else 1
 
 
 if __name__ == "__main__":

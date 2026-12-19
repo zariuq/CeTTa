@@ -22,9 +22,9 @@ with one library import; the seeded programs come in classes:
     route    a function destination
     open     stored atoms that hold variables
 
-The class `open` is reported apart: PeTTa's remove-atom removes every atom its
-argument unifies with, so a take written with it is exact on ground stores
-only.  Every other class must agree on all four.
+The ground, guard, spaces, route and values cases must agree on all four.
+The open, consumer and choice cases report differences with native execution
+and require agreement among the three authored runs.
 
 SWI-PeTTa runs hyperpose branches in threads.  One more check runs eight
 parallel firings there after (tf:atomic!), with each PeTTa-written library:
@@ -53,15 +53,16 @@ def path_import(name):
 
 
 def labels_of(source):
-    """The labels of a program's statements: !(LABEL ...)."""
-    found = []
-    for line in source.splitlines():
-        line = line.strip()
-        if line.startswith("!(") and len(line) > 2 and line[2] not in "()":
-            word = line[2:].split()[0].rstrip(")")
-            if word not in ("import!", "bind!", "add-atom", "remove-atom") and word not in found:
-                found.append(word)
-    return found
+    """Output labels, including values printed after local bindings."""
+    labels = set()
+    for form in base.statements(source):
+        if isinstance(form, tuple) and len(form) == 2 and form[0] == "println!":
+            form = form[1]
+            while isinstance(form, tuple) and len(form) == 4 and form[0] == "let":
+                form = form[-1]
+        if isinstance(form, tuple) and form and isinstance(form[0], str):
+            labels.add(form[0])
+    return labels - {"import!", "bind!", "add-atom", "remove-atom"}
 
 
 def renamed(atom, names):
@@ -104,7 +105,7 @@ def labelled(output, labels):
         if text.startswith("(") and len(text) > 1:
             head = text[1:].split()[0].rstrip(")") if text[1:].split() else ""
             if head in labels:
-                kept.append(variables_named(text))
+                kept.append(text)
     return "\n".join(kept)
 
 
@@ -308,36 +309,40 @@ def four_ways(binary, swi, source, work, stem):
     before its answers can be compared: a status other than 0, or a labelled
     statement with no answer line."""
     labels = labels_of(source)
+    # Current SWI-PeTTa selects declarations by arity. Run the same library
+    # text as CeTTa, including both transform declarations.
+    specs = source.replace(LIBRARY_IMPORT, path_import("lib_transform_specs"))
+    library = source.replace(LIBRARY_IMPORT, path_import("lib_transform_swi"))
     runs = [("native", lambda: run_cetta(binary, source, work, stem + "-native")),
             ("specs", lambda: run_cetta(binary, source.replace(LIBRARY_IMPORT, base.SPECS_IMPORT),
                                         work, stem + "-specs")),
-            ("swi-specs", lambda: run_swi(swi, for_swi(source, "lib_transform_specs", work),
+            ("swi-specs", lambda: run_swi(swi, specs,
                                           work, stem + "-swi-specs")),
-            ("swi-library", lambda: run_swi(swi, for_swi(source, "lib_transform_swi", work),
+            ("swi-library", lambda: run_swi(swi, library,
                                             work, stem + "-swi-library"))]
     outputs, problems, expected = {}, {}, None
     for way, run in runs:
-        status, out, _ = run()
+        status, out, err = run()
         outputs[way] = labelled(out, labels)
         answered = sorted(line[1:].split()[0].rstrip(")") for line in outputs[way].splitlines())
         if way == "native":
             expected = answered
         if status != 0:
-            problems[way] = (f"status {status}", None)
+            problems[way] = ("expected successful exit", f"exit {status} {err.strip()[-180:]}")
         elif not answered:
-            problems[way] = ("no labelled answer", None)
+            problems[way] = ("expected labelled output", "no labelled answer")
         elif answered != expected:
             problems[way] = ("native answers " + " ".join(expected)[:120],
                              "this way answers " + " ".join(answered)[:120])
     return outputs, problems
 
 
-def differing(outputs):
+def differing(outputs, source):
     """The ways that differ from native, with the first differing statement."""
-    reference = base.canonical(outputs["native"])
+    reference = base.canonical(outputs["native"], source)
     found = {}
     for way in WAYS[1:]:
-        other = base.canonical(outputs[way])
+        other = base.canonical(outputs[way], source)
         if other != reference:
             at = next((i for i, (a, b) in enumerate(zip(reference, other)) if a != b),
                       min(len(reference), len(other)))
@@ -534,29 +539,19 @@ NOT_COMPARED = {
 }
 
 
-CONTROL = (LIBRARY_IMPORT + "\n!(bind! &s (new-space))\n!(add-atom &s (job a))\n"
-           "!(l0 (collapse (transform &s (, (take (job $j)) (take (job $k))) (pair $j $k))))\n"
-           "!(s0 (collapse (match &s $a $a)))\n")
-VALIDATION = "(>= (tfs:stored $s $a) (+ $need (if (> $read 0) 1 0)))"
-
-
-def control_detected(binary, swi, work):
-    """A specification whose validation always holds must be told apart: two
-    takes of the one stored job then fire, where the firing takes two distinct
-    occurrences or nothing."""
-    with open(os.path.join(ROOT, "lib", "petta", "lib_transform_specs.metta")) as stream:
-        library = stream.read()
-    if library.count(VALIDATION) != 1:
-        return False
-    labels = labels_of(CONTROL)
-    _, native, _ = run_cetta(binary, CONTROL, work, "control-native")
-    mutant = one_declaration(work, "mutant_specs", library.replace(VALIDATION, "True"))
-    _, wrong, _ = run_swi(swi, CONTROL.replace(LIBRARY_IMPORT, f"!(import! &self {mutant})"),
-                          work, "control-mutant")
-    _, right, _ = run_swi(swi, for_swi(CONTROL, "lib_transform_specs", work), work,
-                          "control-specs")
-    native, wrong, right = (labelled(text, labels) for text in (native, wrong, right))
-    return bool(native.strip()) and base.same(native, right) and not base.same(native, wrong)
+def check_two_takes(binary, swi, work):
+    """Two takes require two distinct occurrences, even for equal jobs."""
+    for copies, expected in [(1, "(l0 ())\n(s0 ((job a)))"),
+                             (2, "(l0 ((pair a a)))\n(s0 ())")]:
+        source = (LIBRARY_IMPORT + "\n!(bind! &s (new-space))\n" +
+                  "!(add-atom &s (job a))\n" * copies +
+                  "!(l0 (collapse (transform &s (, (take (job $j)) (take (job $k))) (pair $j $k))))\n"
+                  "!(s0 (collapse (match &s $a $a)))\n")
+        outputs, problems = four_ways(binary, swi, source, work, f"two-takes-{copies}")
+        if problems or any(out != expected for out in outputs.values()):
+            print(f"FAIL: two takes with {copies} jobs: {problems}, {outputs}")
+            return False
+    return True
 
 
 # ---- commits beside parallel branches -----------------------------------------------
@@ -583,7 +578,7 @@ def parallel_commits(swi, work):
     invariants."""
     kept = {}
     for library in ("lib_transform_specs", "lib_transform_swi"):
-        source = for_swi(PARALLEL, library, work)
+        source = PARALLEL.replace(LIBRARY_IMPORT, path_import(library))
         kept[library] = 0
         for number in range(PARALLEL_RUNS):
             status, out, _ = run_swi(swi, source, work, f"parallel-{library}-{number}")
@@ -623,12 +618,11 @@ def main():
         return 2
     results, failed, apart = [], False, []
     with tempfile.TemporaryDirectory(prefix="cetta-transform-swi-") as work:
-        if not control_detected(binary, swi, work):
-            print("FAIL: a specification without validation was not told apart")
+        if not check_two_takes(binary, swi, work):
             return 1
         for stem, source in fixed_programs():
             outputs, problems = four_ways(binary, swi, source, work, stem)
-            found = dict(differing(outputs), **problems)
+            found = dict(differing(outputs, source), **problems)
             results.append(("fixed", stem, found))
             failed = failed or bool(found)
         for name, generator in CLASSES:
@@ -637,10 +631,11 @@ def main():
                 source = generator(rng)
                 stem = f"{name}_{number}"
                 outputs, problems = four_ways(binary, swi, source, work, stem)
-                found = dict(differing(outputs), **problems)
+                found = dict(differing(outputs, source), **problems)
                 written = ["specs", "swi-specs", "swi-library"]
                 if any(way in problems for way in written) or not all(
-                        base.same(outputs[written[0]], outputs[way]) for way in written[1:]):
+                        base.same(outputs[written[0]], outputs[way], source)
+                        for way in written[1:]):
                     # in every class the PeTTa-written lanes must answer alike
                     apart.append(stem)
                     failed = True

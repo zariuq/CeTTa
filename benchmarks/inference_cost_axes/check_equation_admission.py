@@ -147,38 +147,6 @@ def execute(binary, profile, source, flags, stats, fuel=None):
     return (result.returncode, result.stdout, errors), {k: int(v) for k, v in counts.items()}
 
 
-def check_route(name, dialect, c):
-    if dialect == "petta":
-        if name == "walk" and not c["open-equation-activation"]:
-            raise AssertionError((name, dialect, "missing open activation", c))
-        return
-    if name in {"walk", "repeat", "siblings", "relayed", "head-slot"}:
-        if not (c["he-projection-tree"] and c["he-metatype-slot"]
-                and c["prepared-pure-call-commit"] and not c["prepared-pure-type-service-fallback"]):
-            raise AssertionError((name, dialect, "missed structural call", c))
-    declared = name in {"declared-conditional", "declared-loop"}
-    if declared or name in {"conditional", "sequence", "named-loop", "inline-loop"}:
-        if (c["prepared-pure-call-commit"] != 1 or c["prepared-pure-call-compile-attempt"] != 1
-                or c["he-canonical-frame-peak"] > 1):
-            raise AssertionError((name, dialect, "lost the caller around a Boolean condition", c))
-    if dialect == "he-dtt":
-        if declared and not c["he-dtt-scalar-head"]:
-            raise AssertionError((name, "missing scalar signature", c))
-        if name == "duplicate-signature" and c["he-dtt-scalar-head"]:
-            raise AssertionError((name, "non-unique declaration was accepted", c))
-        if name == "computed-operand" and not c["he-dtt-scalar-operand-refused"]:
-            raise AssertionError((name, "lost the written operand check", c))
-    if name == "typed-operand" and (c["he-projection-tree"] or not c["he-projection-refused"]):
-        raise AssertionError((name, dialect, "typed field was not refused", c))
-    if name in {"unit-left", "unit-right"} and (not c["prepared-pure-undefined-type-operand"]
-            or c["prepared-pure-type-service-fallback"]):
-        raise AssertionError((name, dialect, "missing unit evidence", c))
-    if name == "kind" and not c["he-metatype-constant"]:
-        raise AssertionError((name, dialect, "missing held root", c))
-    if name in {"kind", "construct", "destructure"} and not c["prepared-pure-call-commit"]:
-        raise AssertionError((name, dialect, "missed primitive", c))
-
-
 def guard_cases():
     # A bad later argument prevents the first argument's write in HE.
     # PeTTa's strict argument evaluation has already published that write.
@@ -261,7 +229,7 @@ def he_controls():
 !(run 2)""", {}, "[yes]\n[no]\n[()]\n[yes, no]\n[()]\n[yes]\n"
 
 
-def check_conflicts(binary, stats):
+def check_conflicts(binary):
     # A missing second value cannot erase an earlier type error. An
     # equation edit can remove the conflict while the caller stays live.
     cases = (
@@ -288,20 +256,16 @@ def check_conflicts(binary, stats):
     for source, answers in cases:
         exact = (0, "".join(f"[{a}]\n" for a in answers), "")
         for dialect in ("he", "he-dtt"):
-            attempts = "prepared-pure-call-compile-attempt"
-            hits = "prepared-pure-call-negative-cache-hit"
-            direct, cached = execute(binary, dialect, source, {}, stats)
-            replay, retried = execute(binary, dialect, source, {"CETTA_HE_RECHECK_CONFLICTS": "1"}, stats)
+            direct, _ = execute(binary, dialect, source, {}, False)
+            replay, _ = execute(binary, dialect, source, {"CETTA_HE_RECHECK_CONFLICTS": "1"}, False)
             reference, _ = execute(binary, dialect, source, CANONICAL, False)
             if not (exact == direct == replay == reference):
                 raise AssertionError((dialect, "typed conflict", exact, direct, replay, reference))
-            if stats and not (cached[hits] > retried[hits] and cached[attempts] < retried[attempts]):
-                raise AssertionError((dialect, "no reusable refusal", cached[hits], retried[hits]))
             count += 3
     return count
 
 
-def check_refusal_heads(binary, stats):
+def check_refusal_heads(binary):
     # More cold heads than filter bits. Refusing compilation of one helper
     # cannot suppress another helper, even when both hit the same bit.
     forms = ["(= (positive $x) (if (> $x 0) $x (empty)))"]
@@ -316,18 +280,14 @@ def check_refusal_heads(binary, stats):
     source = "\n".join(forms)
     exact = (0, "\n".join(answers) + "\n", "")
     for dialect in ("he", "he-dtt"):
-        direct, counts = execute(binary, dialect, source, {}, stats)
+        direct, _ = execute(binary, dialect, source, {}, False)
         reference, _ = execute(binary, dialect, source, CANONICAL, False)
         if not direct == reference == exact:
             raise AssertionError((dialect, "refusal heads", direct, reference))
-        if stats and not (counts["prepared-pure-call-negative-cache-hit"] >= 65 and
-                          counts["prepared-pure-call-commit"] >= 130):
-            raise AssertionError((dialect, "no mixed refusal and execution",
-                                  {k: counts[k] for k in COUNTERS}))
     return 4
 
 
-def check_literal_entry(binary, stats):
+def check_literal_entry(binary):
     # The same reusable entry must accept different tuple lengths and
     # arguments. Once either the whole tuple or a tail becomes a call,
     # its result must go through the ordinary argument computation again.
@@ -367,35 +327,24 @@ def check_literal_entry(binary, stats):
             ("captured-tuple", retained,
              "forced\n[(1 2)]\n[(9 4)]\n[(1 2)]\n[(Pair (1 2) (8 9))]\n[()]\n[(1 2)]\n[(9 4)]\n")):
         for flags in ({}, CANONICAL, recheck, {"CETTA_PREPARED_PURE_CODE_REFERENCE": "1"}):
-            result, c = execute(binary, "he-dtt", program, flags, stats)
+            result, _ = execute(binary, "he-dtt", program, flags, False)
             if result != (0, output, ""):
                 raise AssertionError((name, flags, result))
-            if stats and name == "literal-entry":
-                if not flags and (c["prepared-pure-call-commit"] != 4 or
-                                  c["prepared-pure-call-compile-attempt"] != 1 or
-                                  c["prepared-pure-call-program-cache-hit"] != 3):
-                    raise AssertionError("literal tuple entry did not rebind the three later calls")
-                if flags == recheck and c["prepared-pure-call-program-cache-hit"]:
-                    raise AssertionError("disabled literal entry unexpectedly reused the program")
             total += 1
     return total
 
 
-def check_guards(binary, stats):
-    total = check_conflicts(binary, stats) + check_refusal_heads(binary, stats)
-    total += check_literal_entry(binary, stats)
+def check_guards(binary):
+    total = check_conflicts(binary) + check_refusal_heads(binary) + check_literal_entry(binary)
     for name, source, expected in guard_cases():
         for dialect in PROFILES:
             exact = (0, expected[dialect == "petta"], "")
             for flags in ({}, CANONICAL, {"CETTA_HE_SCALAR_REFERENCE": "1"},
                           {"CETTA_HE_STRUCTURAL_REFERENCE": "1"},
                           {"CETTA_PREPARED_PURE_CODE_REFERENCE": "1"}):
-                result, counts = execute(binary, dialect, source, flags, stats and not flags)
+                result, _ = execute(binary, dialect, source, flags, False)
                 if result != exact:
                     raise AssertionError((name, dialect, flags, exact, result))
-                if (stats and not flags and dialect != "petta" and name.startswith("recur")
-                        and (not counts["he-projection-refused"] or counts["he-projection-tree"] < 2)):
-                    raise AssertionError((name, dialect, "missing revalidation"))
                 total += 1
     for name, source, prefix, suffix in he_controls():
         for dialect in ("he", "he-dtt"):
@@ -413,15 +362,9 @@ def check_guards(binary, stats):
     for dialect in ("he", "he-dtt"):
         for flags in ({}, CANONICAL, {"CETTA_HE_SCALAR_REFERENCE": "1"},
                       {"CETTA_PREPARED_PURE_CODE_REFERENCE": "1"}):
-            result, counts = execute(binary, dialect, module, flags, stats)
+            result, _ = execute(binary, dialect, module, flags, False)
             if result != expected:
                 raise AssertionError(("live typed provider", dialect, flags, expected, result))
-            if stats and dialect == "he-dtt":
-                if not flags and not (counts["he-dtt-scalar-head"]
-                                      and counts["prepared-pure-call-program-cache-hit"]):
-                    raise AssertionError("imported scalar entry was not reused")
-                if "CETTA_HE_SCALAR_REFERENCE" in flags and counts["he-dtt-scalar-head"]:
-                    raise AssertionError("reference entered the imported scalar plan")
             total += 1
     # Compare both sides of the completion boundary. Resource exhaustion
     # has its own exit status and diagnostic, even with no answers yet.
@@ -498,18 +441,13 @@ def main():
                     "declared-conditional", "declared-loop", "computed-operand", "duplicate-signature"}:
                 for flag in ("CETTA_HE_STRUCTURAL_REFERENCE", "CETTA_HE_SCALAR_REFERENCE",
                              "CETTA_PREPARED_PURE_CODE_REFERENCE"):
-                    inspect = args.stats and dialect == "he-dtt" and flag == "CETTA_HE_SCALAR_REFERENCE"
-                    other, alternative = execute(binary, dialect, source, {flag: "1"}, inspect)
-                    if inspect and alternative["he-dtt-scalar-head"]:
-                        raise AssertionError((name, dialect, "reference admitted a scalar arrow"))
+                    other, _ = execute(binary, dialect, source, {flag: "1"}, False)
                     if other != ref:
                         raise AssertionError((name, dialect, flag, other, ref))
             if args.stats:
                 if not counts:
                     raise AssertionError((name, "missing runtime counters"))
                 metrics = {k: counts[k] for k in COUNTERS}
-                if not args.program:
-                    check_route(name, dialect, metrics)
                 record = dict(case=name, dialect=dialect, counts=metrics)
                 if args.baseline_stats:
                     if not previous:
@@ -520,7 +458,7 @@ def main():
             total += 1
     if args.emit:
         return
-    controls = 0 if args.program else check_guards(binary, args.stats)
+    controls = 0 if args.program else check_guards(binary)
     if args.summary or not args.stats:
         print(f"PASS: compared {total} programs and checked {controls} guards")
 

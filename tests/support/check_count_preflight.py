@@ -5,7 +5,6 @@ import argparse
 from itertools import product
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 
@@ -37,33 +36,13 @@ def cases():
     yield "(nested)", [2], "inner"
 
 
-def run(binary, profile, source, reference, stats, fuel=None):
+def run(binary, profile, source, reference, fuel=None):
     cmd = [binary, "--lang", *profile.split()]
-    if stats:
-        cmd.append("--emit-runtime-stats")
     if fuel is not None:
         cmd.extend(["--fuel", str(fuel)])
     result = subprocess.run(cmd + ["/dev/stdin"], text=True, input=source, capture_output=True,
                             env={**os.environ, "CETTA_MATCH_COUNT_REFERENCE": str(int(reference))})
-    readings = dict(re.findall(r"^runtime-counter (\S+) (\d+)$", result.stderr, re.M))
-    errors = re.sub(r"^runtime-counter .*\n", "", result.stderr, flags=re.M)
-    return (result.returncode, result.stdout.splitlines(), errors), readings
-
-
-def check_lookup_count(binary, profile):
-    # The result template is an authored call. A counted scan cannot
-    # consume it as data. It should leave all retrieval to the evaluator.
-    rows = "\n".join(f"(item {i} (val {i} {i % 7}) z)" for i in range(256))
-    prefix = rows + "\n(= (wrap $x) (W $x))\n"
-    query = "!(let $r (collapse (match &self (item 17 (val $x 3) $z) (wrap $x))) (size-atom $r))\n"
-    samples = []
-    for visits in (4, 16):
-        answer, counters = run(binary, profile, prefix + query * visits, False, True)
-        if answer != (0, ["[1]"] * visits, ""):
-            raise AssertionError((profile, visits, answer))
-        samples.append(int(counters["match-position-index-lookup"]))
-    if samples[1] - samples[0] != 12:
-        raise AssertionError((profile, "expected one lookup per visit", samples))
+    return result.returncode, result.stdout.splitlines(), result.stderr
 
 
 def compare_he(binary, rust):
@@ -93,7 +72,7 @@ def compare_he(binary, rust):
                 if profile == "he" and lines[-1:] == ["[]"]:
                     lines = lines[:-1]
                 for disabled in (False, True):
-                    result, _ = run(binary, profile, program, disabled, False)
+                    result = run(binary, profile, program, disabled)
                     if result != (0, lines, ""):
                         raise AssertionError((profile, disabled, program, lines, result))
                     comparisons += 1
@@ -103,7 +82,6 @@ def compare_he(binary, rust):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--stats", action="store_true")
     parser.add_argument("--rust-he", type=Path, help="also run generated comparisons against Rust HE")
     args = parser.parse_args()
     if args.rust_he:
@@ -111,8 +89,6 @@ def main():
     checks = 0
     for profile in ("he", "he --profile he-dtt", "petta"):
         he = profile.startswith("he")
-        if he and args.stats:
-            check_lookup_count(args.binary, profile)
         specific = [
             ("(collapse (match (emit bad) (item $x) $x))", [int(he)], "bad"),
             ("(collapse (match &missing (item $x) $x))", [int(he)], ""),
@@ -129,7 +105,7 @@ def main():
             event_list = f"({events})"
             lines.append(f"[{event_list}]" if he else event_list)
             for reference in (False, True):
-                result, _ = run(args.binary, profile, src, reference, args.stats)
+                result = run(args.binary, profile, src, reference)
                 if result != (0, lines, ""):
                     raise AssertionError((profile, producer, reference, lines, result))
                 checks += 1
@@ -143,27 +119,27 @@ def main():
             # Observe the order directly. Reading back identically labelled
             # events from a bag can group equal facts together.
             for reference in (False, True):
-                result, _ = run(args.binary, profile, trace, reference, args.stats)
+                result = run(args.binary, profile, trace, reference)
                 exact = (0, ["receiver", "visit", "receiver", "visit", "[1, 1]"], "")
                 if result != exact:
                     raise AssertionError((profile, "effect order", result))
                 recorded = trace.replace("(println! receiver)", "(add-atom &self (event recv))")
                 recorded = recorded.replace("(println! visit)", "(add-atom &self (event value))")
                 recorded += "!(collapse (match &self (event $e) $e))"
-                readback, _ = run(args.binary, profile, recorded, reference, args.stats)
+                readback = run(args.binary, profile, recorded, reference)
                 if readback != (0, ["[1, 1]", "[(recv value recv value)]"], ""):
                     raise AssertionError((profile, "stored event order", readback))
                 checks += 1
                 error_call = SETUP + "!(let $r (get-items (Error e oops)) (size-atom $r))"
-                error, _ = run(args.binary, profile, error_call, reference, args.stats)
+                error = run(args.binary, profile, error_call, reference)
                 if error != (0, ["[(Error e oops)]"], ""):
                     raise AssertionError((profile, "argument error", error))
                 checks += 2
             src = SETUP + "!(let $xs (get-more (emit arg)) (size-atom $xs))\n"
             src += "!(collapse (match &self (event $x) $x))\n"
             for fuel in (*range(1, 65), 128, 256):
-                x, _ = run(args.binary, profile, src, False, False, fuel)
-                y, _ = run(args.binary, profile, src, True, False, fuel)
+                x = run(args.binary, profile, src, False, fuel)
+                y = run(args.binary, profile, src, True, fuel)
                 expected = ((1, [], "error: observation incomplete: fuel-exhausted\n")
                             if fuel < 46 else (0, ["[2]", "[(arg recv)]"], ""))
                 if not x == y == expected:

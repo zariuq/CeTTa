@@ -15,7 +15,6 @@
 (: re:group-span (-> %Undefined% Atom %Undefined%))
 (: re:group-text (-> %Undefined% %Undefined% Atom %Undefined%))
 (: re:match-relation (-> %Undefined% %Undefined% %Undefined%))
-(: re:symbol-query (-> %Undefined% Atom))
 (: re:symbol-query-with (-> %Undefined% Atom %Undefined%))
 (= (re:compile-value $pattern) (__cetta_lib_re compile-value ($pattern)))
 (= (re:compile $text) (re:compile-with $text (re:lookbehind-policy Forward)))

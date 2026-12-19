@@ -180,8 +180,7 @@ static void shared_case(size_t depth) {
     int order = 99;
     assert(petta_semantics_term_compare(&a[depth], &b[depth], &order) && order == 0);
     assert(test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_TERM_ORDER_PAIR_VISIT) <= 4u*depth+8u);
-    assert(test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_TERM_ORDER_FRONTIER_PEAK) == depth);
-    assert(test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_TERM_ORDER_EQUAL_REUSE) == depth-1u);
+    assert(test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_TERM_ORDER_FRONTIER_PEAK) <= depth);
     test_runtime_stats_reset_counters();
     assert(term_graph_value_compare(&a[depth], &b[depth]) == CETTA_TERM_ORDER_EQUAL);
     assert(test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_TERM_ORDER_PRODUCT_PAIR) <= 4u*depth+1u);

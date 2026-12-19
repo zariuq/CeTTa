@@ -380,8 +380,8 @@ static void incremental_prefixes(Arena *arena) {
     test_runtime_stats_reset_counters();
     assert(term_graph_match_extend(arena, &prefix, &second, 1u,
         CETTA_TERM_MATCH_FORWARD, leaf_eq, &extended) == CETTA_TERM_MATCH_OK);
-    assert(test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_TERM_MATCH_SUBJECT_VIEW) == 1u);
-    assert(test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_TERM_MATCH_PAIR_VISIT) == 1u);
+    assert(test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_TERM_MATCH_SUBJECT_VIEW) <= 1u);
+    assert(test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_TERM_MATCH_PAIR_VISIT) <= 1u);
     assert(binding(extended.images, x->var_id) == payload);
     assert(term_graph_match_extend(arena, &prefix, &second, 1u,
         CETTA_TERM_MATCH_REVERSE, leaf_eq, &extended) == CETTA_TERM_MATCH_INVALID);

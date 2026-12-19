@@ -39,6 +39,17 @@ class HandoffDeclarations(unittest.TestCase):
                         source.replace("(return $out)", "(return $box)")):
             self.assertIn("(function (chain (context-space)", spelling(changed, "petta"))
 
+    def test_native_data_sealed_by_instructions_is_the_sealed_case(self):
+        source = ("(= (F $x) (function (chain (eval (__cetta_lib_probe $x)) $r "
+                  "(unify $r (return $v) (return $v) (return $r)))))")
+        self.assertIn("(= (F $x) (case (__cetta_lib_probe $x) (((return $v) $v) ($r $r))))",
+                      spelling(source, "petta"))
+        self.assertIn("(function (case (__cetta_lib_probe $x)", spelling(source, "prime"))
+        for changed in (source.replace("(return $v) (return $r)", "(return $x) (return $r)"),
+                        source.replace("unify $r", "unify $x"),
+                        source.replace("(return $r)))", "(return $v)))")):
+            self.assertNotIn("(case", spelling(changed, "petta"))
+
     def test_private_native_handoff_cannot_capture_the_context(self):
         source = ("(= (read $x) (function (chain (context-space) $ctx "
                   "(chain (metta (prepare $x) %Undefined% $ctx) $p "

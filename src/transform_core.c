@@ -749,6 +749,7 @@ typedef struct {
     struct TfReadyReceipt *ready;
     TfDestination *destination;
     struct TfAnswers *reads_answers; /* reads only: each kernel match's instance */
+    CettaTransformCandidateCursor **reader; /* let go before the first write */
     Atom **proposals;       /* (tf:cand GUIDE), in the answer arena */
     size_t proposal_len, proposal_cap;
     Atom *answer;
@@ -1939,12 +1940,20 @@ static TfStatus tf_propose(TfFire *f) {
 typedef struct {
     SpaceMatchScan unstarted;
     SpaceMatchScan active;
+    /* The point the level is read at by its bound pattern, how many atoms the
+     * capture offers at most, and the atoms read at the point after a write. */
+    SpaceEntry entry;
+    CettaCount offer;
+    Atom **listed;
+    CettaCount listed_len, listed_next;
     ArenaMark arena_origin;
     ArenaMark candidate_origin;
     uint32_t binding_origin;
     uint32_t candidate_binding;
     size_t entries_origin;
     bool active_owned;
+    bool from_list;   /* entered at LISTED, not at a scan */
+    bool as_captured; /* from now on the level reads its capture */
     bool entered;
 } TfCursorLevel;
 
@@ -1980,6 +1989,7 @@ static void tf_cursor_note_bytes(CettaTransformCandidateCursor *cursor) {
         owned += unstarted;
         if (level->active_owned)
             owned += space_match_scan_accounted_bytes(&level->active, false);
+        owned += (uint64_t)level->listed_len * sizeof(*level->listed);
         bool first_view = space_match_scan_is_open(&level->unstarted);
         for (size_t j = 0u; first_view && j < i; j++)
             if (space_match_scan_shares_view(&cursor->levels[j].unstarted,
@@ -1999,7 +2009,10 @@ static void tf_cursor_note_bytes(CettaTransformCandidateCursor *cursor) {
 static void tf_cursor_release_level(TfCursorLevel *level) {
     if (level->active_owned)
         space_match_scan_release(&level->active);
-    level->active_owned = false;
+    free(level->listed);
+    level->listed = NULL;
+    level->listed_len = level->listed_next = 0u;
+    level->active_owned = level->from_list = false;
     level->entered = false;
 }
 
@@ -2099,6 +2112,71 @@ static TfStatus tf_cursor_backtrack(CettaTransformCandidateCursor *cursor,
     return TF_CONTINUE;
 }
 
+/* Begin the point a later level is read at, which is its capture's where the
+ * conjunct still names the captured space in the state the capture read.  The
+ * point holds that space and journals the writes the pattern's head may meet.
+ * A space read atom by atom (a small or a strict one) has nothing to choose. */
+static bool tf_cursor_point_begin(TfFire *f, const TfConjunct *c,
+                                  TfCursorLevel *level) {
+    Space *named = NULL;
+    if (!f->host->resolve_space(f->host->context, c->space_ref, &named) ||
+        named != c->space)
+        return false;
+    CETTA_SCOPED_SPACE_OBSERVE(point, named);
+    if (!space_read_token_matches_live_space(
+            space_match_scan_read(&level->unstarted), named) ||
+        space_match_reads_occurrences(named, space_length64(named)) ||
+        !space_entry_open_watching(named, &level->entry))
+        return false;
+    space_entry_watch(named, c->pattern);
+    level->offer = space_occurrence_cursor_offer(&level->unstarted.cursor);
+    return level->entry.space == named;
+}
+
+/* Enter a later level at the atoms its pattern under the bindings so far may
+ * meet, as match reads a conjunction's later patterns (space.h, "Entry
+ * reads"): in the space as it is while no write since the level's point
+ * concerns it, and after one in the space as it stood at that point.  The
+ * matcher still decides each atom on the pattern as written.  False: the
+ * level reads its capture.  It does so from then on once a choice fails,
+ * once it offers more atoms than the capture, and once an ordered space is
+ * written, whose atoms then no longer come in its order; it always does so
+ * under a meter, whose charges are the capture's scan. */
+static bool tf_cursor_choose(CettaTransformCandidateCursor *cursor, size_t at) {
+    TfFire *f = &cursor->fire;
+    TfCursorLevel *level = &cursor->levels[at];
+    const TfConjunct *c = &f->plan.items[at];
+    if (at == 0u || level->as_captured || f->host->spend)
+        return false;
+    Atom *selector = tf_apply(f, c->pattern);
+    if (!selector || atom_eq(selector, c->pattern))
+        return false;
+    bool chosen = level->entry.space || tf_cursor_point_begin(f, c, level);
+    if (chosen) {
+        CETTA_SCOPED_SPACE_OBSERVE(choice, c->space);
+        if (!space_entry_written_at(c->space, &level->entry)) {
+            level->active_owned = space_match_scan_open(&level->active,
+                c->space, &cursor->scratch, selector,
+                SPACE_MATCH_SCAN_INDEX_ORDER, NULL) == SPACE_MATCH_CURSOR_READY;
+            chosen = level->active_owned &&
+                space_occurrence_cursor_offer(&level->active.cursor) <= level->offer;
+        } else {
+            selector = match_index_selector(&cursor->scratch, selector, NULL);
+            chosen = selector && space_plan_plain_bag(c->space) &&
+                space_entry_candidates(&level->entry, selector, &level->listed,
+                                       &level->listed_len) &&
+                level->listed_len <= level->offer;
+            level->from_list = chosen;
+        }
+    }
+    if (!chosen) {
+        tf_cursor_release_level(level);
+        space_entry_close(&level->entry);
+        level->entered = level->as_captured = true;
+    }
+    return chosen;
+}
+
 CettaTransformOutcome cetta_transform_candidate_cursor_next(
     CettaTransformCandidateCursor *cursor, Atom **proposal_out) {
     if (proposal_out)
@@ -2166,7 +2244,7 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
             level->candidate_origin = level->arena_origin;
             level->candidate_binding = level->binding_origin;
             level->entered = true;
-            if (c->space) {
+            if (c->space && !tf_cursor_choose(cursor, at)) {
                 if (!space_match_scan_clone(&level->unstarted,
                                             &level->active)) {
                     failure = TF_FAIL;
@@ -2180,7 +2258,10 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
             break;
         }
         SpaceMatchScanOccurrence occurrence;
-        SpaceMatchScanStep step = c->space
+        SpaceMatchScanStep step = level->from_list
+            ? (level->listed_next < level->listed_len ? SPACE_MATCH_SCAN_OCCURRENCE
+                                                      : SPACE_MATCH_SCAN_END)
+            : c->space
             ? space_match_scan_next_occurrence(&level->active, &occurrence)
             : SPACE_MATCH_SCAN_END;
         if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END) {
@@ -2205,7 +2286,8 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
         }
         cetta_runtime_stats_add(
             CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_SCAN_OCCURRENCE, 1u);
-        Atom *candidate = space_match_scan_occurrence_stored(&level->active, occurrence);
+        Atom *candidate = level->from_list ? level->listed[level->listed_next++]
+            : space_match_scan_occurrence_stored(&level->active, occurrence);
         if (transform_trace()) {
             fprintf(stderr, "[transform] candidate cursor occurrence %zu ", at);
             atom_print(candidate, stderr);
@@ -2260,6 +2342,7 @@ void cetta_transform_candidate_cursor_close(
         for (size_t i = 0u; i < cursor->fire.plan.len; i++) {
             tf_cursor_release_level(&cursor->levels[i]);
             space_match_scan_release(&cursor->levels[i].unstarted);
+            space_entry_close(&cursor->levels[i].entry);
         }
     }
     free(cursor->levels);
@@ -3966,6 +4049,11 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
         }
     }
     f->effects = true;
+    /* The firing is valid and admitted; what follows writes. */
+    if (f->reader) {
+        cetta_transform_candidate_cursor_close(*f->reader);
+        *f->reader = NULL;
+    }
     bool selected = false;
     if (g->len && !edits.len && !f->destination && f->host->logic &&
         f->host->logic->take_selected) {
@@ -4561,7 +4649,7 @@ static void tf_print_firing(Atom *space, Atom *sources, Atom *template_atom, Ato
 static CettaTransformOutcome tf_fire_execute(
     Arena *a, Atom *space, Atom *sources, Atom *template_atom, Atom *target,
     const CettaTransformHost *host, const TfPlan *prepared, Atom *selected,
-    Atom **answer_out) {
+    CettaTransformCandidateCursor **reader, Atom **answer_out) {
     *answer_out = NULL;
     if (host && host->extension_basis_out) *host->extension_basis_out = NULL;
     if (!space || !sources || !template_atom || !host || !host->resolve_space ||
@@ -4579,6 +4667,7 @@ static CettaTransformOutcome tf_fire_execute(
         .template_atom = template_atom,
         .scope = &scope,
         .destination = target ? &destination : NULL,
+        .reader = reader,
     };
     TfPlanner planner = {host, space};
     CettaTransformOutcome outcome = CETTA_TRANSFORM_DECLINED;
@@ -4724,7 +4813,7 @@ CettaTransformOutcome cetta_transform_step(
     Arena *a, Atom *space, Atom *sources, Atom *template_atom, Atom *target,
     const CettaTransformHost *host, Atom **answer_out) {
     return tf_fire_execute(a, space, sources, template_atom, target, host,
-                           NULL, NULL, answer_out);
+                           NULL, NULL, NULL, answer_out);
 }
 
 CettaTransformOutcome cetta_transform_fire(
@@ -5416,7 +5505,7 @@ struct CettaTransformRun {
     CettaExprIndex proposal_position, fired_at, part;
     CettaTransformDemand demand;
     CettaTransformObservation observation;
-    bool split, initialized, streaming, release_before_fire;
+    bool split, initialized, streaming, release_before_write;
     bool skip_proposal_errors, published, first_firing;
 };
 
@@ -5487,9 +5576,11 @@ static CettaTransformOutcome tf_run_start(CettaTransformRun *run, Atom **error) 
         tf_candidate_cursor_open(NULL, &run->attempt, run->propose,
                                  run->host, &run->plan, &run->cursor);
     if (run->streaming) {
-        /* This observer stops at the first successful destination count. A
-         * declined firing has made no write, so a reopened read can skip it. */
-        run->release_before_fire = run->demand == CETTA_TRANSFORM_FIRST &&
+        /* This observer stops at the first successful destination count, so
+         * its reader is done once a firing is about to write, and then keeps
+         * no space from being written in place.  A declined firing writes
+         * nothing, and the same reader goes on past it. */
+        run->release_before_write = run->demand == CETTA_TRANSFORM_FIRST &&
             run->target && !run->host->spend && !cetta_shared_transition_scope_active();
         return CETTA_TRANSFORM_FIRED;
     }
@@ -5514,23 +5605,9 @@ static CettaTransformOutcome tf_run_candidate(CettaTransformRun *run, Atom **out
         *out = run->matches->expr.elems[run->proposal_position++];
         return CETTA_TRANSFORM_FIRED;
     }
-    CettaExprIndex skip = 0u;
-    if (!run->cursor) {
-        if (!tf_candidate_cursor_open(NULL, &run->attempt, run->propose,
-                run->host, &run->plan, &run->cursor))
-            return CETTA_TRANSFORM_DECLINED;
-        skip = run->proposal_position;
-    }
-    CettaTransformOutcome outcome;
-    do {
-        outcome = cetta_transform_candidate_cursor_next(run->cursor, out);
-    } while (outcome == CETTA_TRANSFORM_FIRED && skip && skip--);
-    if (outcome == CETTA_TRANSFORM_FIRED && run->release_before_fire) {
-        run->proposal_position++;
-        cetta_transform_candidate_cursor_close(run->cursor);
-        run->cursor = NULL;
-    }
-    return outcome;
+    /* Its reader gone, a run has written the firing its observer asked for. */
+    return run->cursor ? cetta_transform_candidate_cursor_next(run->cursor, out)
+                       : CETTA_TRANSFORM_DECLINED;
 }
 
 CettaTransformObservation cetta_transform_run_observation(const CettaTransformRun *run) {
@@ -5586,7 +5663,8 @@ CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **va
         Atom **args = run->propose->expr.elems;
         Atom *fired = NULL;
         outcome = tf_fire_execute(&run->attempt, args[1], args[2], args[3],
-            run->target, run->host, &run->plan, candidate->expr.elems[1], &fired);
+            run->target, run->host, &run->plan, candidate->expr.elems[1],
+            run->release_before_write ? &run->cursor : NULL, &fired);
         if (outcome == CETTA_TRANSFORM_NONE)
             continue;
         if (outcome != CETTA_TRANSFORM_FIRED) {

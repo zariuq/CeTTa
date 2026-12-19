@@ -31835,9 +31835,13 @@ bool cetta_eval_transform_first(Space *space, Arena *a, Atom *call,
     for (;;) {
         CettaOwnedReturn returned = {0};
         CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        if (eval_transform_producer_next(producer, &returned, &completion) !=
-            CETTA_OWNED_EXECUTION_RETURN)
+        CettaOwnedExecutionStep next = eval_transform_producer_next(
+            producer, &returned, &completion);
+        if (next != CETTA_OWNED_EXECUTION_RETURN) {
+            if (next != CETTA_OWNED_EXECUTION_COMPLETE)
+                eval_mark_interrupted(completion);
             break;
+        }
         if (returned.outcome.kind == CETTA_CALL_RAISED) {
             Atom *error = atom_deep_copy(a, returned.outcome.term);
             if (error)

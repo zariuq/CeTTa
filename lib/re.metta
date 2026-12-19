@@ -113,7 +113,7 @@
 ; Results retain interning order. The metadata counts the captured table and
 ; opaque non-UTF-8 names, which are not silently treated as nonmatches.
 (= (re:symbol-query $pattern)
-   (re:symbol-query-with $pattern Search))
+   (function (chain (eval (re:symbol-query-with $pattern Search)) $value (return $value))))
 (= (re:symbol-query-with $pattern $mode)
    (function (chain (context-space) $context (chain (metta (re-internal:prepared $pattern) %Undefined% $context) $prepared (chain (eval (__cetta_lib_re symbol-query ($prepared $mode))) $value (return $value))))))
 

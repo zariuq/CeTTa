@@ -1,0 +1,3 @@
+(one-valid-firing (cases 72) (right))
+(one-valid-firing-into-the-source (cases 72) (right))
+(two-valid-firings (cases 72) (right))

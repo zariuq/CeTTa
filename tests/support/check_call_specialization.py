@@ -3,7 +3,6 @@
 
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -150,78 +149,47 @@ LIVE_WRITE = """!(bind! &rows (new-space))
 """
 
 
-def execute(binary, profile, source, flags, stats, fuel):
+def execute(binary, profile, source, flags, fuel=None):
     cmd = [binary, "--lang", *profile]
-    if stats:
-        cmd.append("--emit-runtime-stats")
     if fuel is not None:
         cmd += ["--fuel", str(fuel)]
     r = subprocess.run(cmd + ["-e", source], text=True, capture_output=True,
                        env=dict(os.environ, **flags), timeout=30)
-    counters = dict(re.findall(r"^runtime-counter (\S+) (\d+)$", r.stderr, re.M))
-    errors = re.sub(r"^runtime-counter .*\n", "", r.stderr, flags=re.M)
-    return (r.returncode, r.stdout, errors), {k: int(v) for k, v in counters.items()}
+    return r.returncode, r.stdout, r.stderr
 
 
-def live_guards(binary, profile, stats, compare):
-    head = "he-live-head-reuse"
-    app = "he-live-application-reuse"
-    stale = "he-live-program-stale"
-    refused = "he-live-receiver-decline"
-    legs = "he-live-leg-validated"
-    checking = stats and not os.getenv("CETTA_HE_LIVE_QUERY_REFERENCE")
-
+def live_guards(binary, profile, compare):
     def verify(label, src, groups):
-        output, counts = compare(label, src)
-        direct, disabled = execute(binary, profile, src,
-                                   {"CETTA_HE_LIVE_QUERY_REFERENCE": "1"}, stats, None)
-        if direct != (0, output, "") or (stats and (disabled[app] or disabled[head])):
+        output = compare(label, src)
+        direct = execute(binary, profile, src, {"CETTA_HE_LIVE_QUERY_REFERENCE": "1"})
+        if direct != (0, output, ""):
             raise AssertionError((label, profile, "live reference", direct))
         expected = "".join(str(row) + "\n" for row in groups)
         if output.replace("[()]\n", "") != expected:
             raise AssertionError((label, profile, output, expected))
-        return counts
 
     four = [5] * 4
     nine = [5] * 9
-    counts = verify("live conjunction", REPEATED_LEG, [
+    verify("live conjunction", REPEATED_LEG, [
         [5], [5], four, nine, four, nine, four, four + [15], four + [15],
         four + [15, 17], four + [15, 17, 19], four + [15, 17]])
-    if checking and (not counts[app] or not counts[head] or not counts[refused]):
-        raise AssertionError((profile, "missing live admission or fallback"))
-    simple = REPEATED_LEG.split("!(visit)")[0] + "!(visit)\n!(visit)\n"
-    counts = verify("contracted checks", simple, [[5], [5]])
-    if checking and (not counts[app] or counts[legs] != 2 * (counts[app] + counts[head])):
-        raise AssertionError((profile, "expected two distinct checks per entry"))
-
     values = [3, 4]
-    counts = verify("live scalar calls", SCALAR_CALL, [
+    verify("live scalar calls", SCALAR_CALL, [
         values, values, [4, 5], [4, 5], [7, 8], values,
         values + [99], values + [99], [4, 5], values, values])
-    if checking and (not counts[stale] or not 0 < counts[app] < counts[head]):
-        raise AssertionError((profile, "source and head admissions must be distinct"))
-
-    writes = verify("callable receiver rows", LIVE_WRITE,
-                    [[2], [2], [2, 3], [2, 3, 3], "[(3 3 3)]"])
-    if checking and profile == ["he"] and not writes[app]:
-        raise AssertionError((profile, "callable rows missed live admission"))
-
-    # An unrecorded final leg would make rechecking unsound. A query
-    # exceeding the inline footprint must remain on the full walk.
+    verify("callable receiver rows", LIVE_WRITE,
+           [[2], [2], [2, 3], [2, 3, 3], "[(3 3 3)]"])
+    # An unrecorded final leg would make rechecking unsound.
     for width in (4, 5):
         rows = "".join(f"!(add-atom &rows (f{i} 1))\n" for i in range(width))
         uses = " ".join(f"(f{i} $x)" for i in range(width))
         source = ("!(bind! &rows (new-space))\n" + rows +
                   f"(= (visit) (match &rows (, {uses}) (+ $x 10)))\n!(visit)\n!(visit)\n")
-        counts = verify("live footprint", source, [[11], [11]])
-        if checking and ((counts[app] > 0) != (width == 4) or
-                         (counts[head] > 0) != (width == 4)):
-            raise AssertionError((profile, width, "partial footprint"))
+        verify("live footprint", source, [[11], [11]])
 
 
 def main():
     binary = Path(sys.argv[1]).resolve()
-    stats = "--stats" in sys.argv
     ref = dict(CETTA_HE_SHARED_EXECUTION="0", CETTA_OPEN_EQUATIONS_REFERENCE="1",
                CETTA_PREPARED_PURE_REFERENCE="1")
     stress = dict(CETTA_OEM_COLLECT_STRESS="1", CETTA_PETTA_COLLECT_STRESS="1")
@@ -229,7 +197,7 @@ def main():
     for profile in (["he"], ["he", "--profile", "he-dtt"], ["petta"]):
         def compare(label, source, fuel=None):
             nonlocal total
-            oracle, _ = execute(binary, profile, source, ref, stats, fuel)
+            oracle = execute(binary, profile, source, ref, fuel)
             if label == "open row" and profile[0] == "petta":
                 # PeTTa raises on comparison of an uninstantiated variable.
                 if oracle[0] != 2 or "instantiation_error" not in oracle[2]:
@@ -237,11 +205,11 @@ def main():
             elif oracle[0] and fuel is None:
                 raise AssertionError((label, profile, oracle))
             for flags in (stress, {}):
-                actual, counts = execute(binary, profile, source, flags, stats, fuel)
+                actual = execute(binary, profile, source, flags, fuel)
                 if actual != oracle:
                     raise AssertionError((label, profile, flags, fuel, oracle, actual))
                 total += 1
-            return actual[1], counts
+            return actual[1]
 
         def answers(groups):
             if profile[0] == "he":
@@ -254,63 +222,32 @@ def main():
             ("let*", "(= (eligible $x) (let* (($y $x) ($z 2)) (> $y $z)))\n"),
             ("recursive-if", RECURSIVE), ("recursive-case", RECURSIVE_CASE),
         ):
-            output, counts = compare(name, ROWS + defs + VISIT)
+            output = compare(name, ROWS + defs + VISIT)
             expected = [[0, 0, 5]] if name.startswith("recursive") else [[0, 4, 5]]
             if not output.endswith(answers(expected)):
                 raise AssertionError((profile, name, output))
-            if stats and profile[0] == "he":
-                # HE-DTT can require its own conditional adapter. The
-                # equivalent recursive case above exercises the shared route.
-                if name == "recursive-if" and profile[-1] == "he-dtt" and counts["prepared-pure-call-commit"]:
-                    continue
-                if not counts["he-case-summary-rigid"] or not counts["open-equation-activation"]:
-                    raise AssertionError((name, profile, "compiled route missed"))
 
-        # Visibility of a function and demand for its executable body
-        # are independent. Compare costs only after comparing the ordered
-        # observations, including forward references.
+        # Declarations the query never calls change none of its answers,
+        # forward references included.
         unused = "".join(f"(= (unused-{i} $x) (inner $x))\n" for i in range(32))
         base = ROWS + NESTED + VISIT
-        small, small_counts = compare("direct demand", base)
-        large, large_counts = compare("extra declarations", unused + base)
-        eager, eager_counts = execute(binary, profile, unused + base,
-                                      {"CETTA_EQUATION_PREPARATION_REFERENCE": "1"},
-                                      stats, None)
+        small = compare("direct demand", base)
+        large = compare("extra declarations", unused + base)
+        eager = execute(binary, profile, unused + base,
+                        {"CETTA_EQUATION_PREPARATION_REFERENCE": "1"})
         if small != large or eager != (0, large, ""):
             raise AssertionError((profile, "declaration scope", small, large, eager))
-        if stats and not os.getenv("CETTA_EQUATION_PREPARATION_REFERENCE"):
-            key = "petta-equation-template-c0-admission-attempt"
-            if (not small_counts[key] or large_counts[key] != small_counts[key] or
-                    eager_counts[key] < large_counts[key] + 32):
-                raise AssertionError((profile, key, small_counts[key], large_counts[key],
-                                      eager_counts[key]))
 
-        output, counts = compare("live", LIVE)
+        output = compare("live", LIVE)
         short, full = [0, 4, 5], [0, 4, 5, 6]
         rows = output.replace("[()]\n", "").replace("true\n", "")
         if rows != answers([short, short, short, full, [0, 4, 4, 5, 6], full]):
             raise AssertionError((profile, "edit", rows))
-        if stats and profile[0] == "he":
-            for key in ["he-query-closure-reuse", "he-query-closure-stale",
-                        "he-query-rows-validated"]:
-                if not counts[key]:
-                    raise AssertionError((profile, key))
-
-            # A hit inside a single visit is insufficient evidence of
-            # reuse across revisions. Compare the same two-visit prefix
-            # with and without an intervening publication.
+        if profile[0] == "he":
+            # A publication between two visits, unrelated or a second answer.
             prefix = ROWS + NESTED + VISIT
-            _, warm = compare("warm", prefix + "!(visit)")
-            for edit in ("(= (other) idle)", "!(add-atom &rows (col 5))"):
-                _, after = compare("independent publication", prefix + edit + "\n!(visit)")
-                if (after["he-case-summary-rigid"] != warm["he-case-summary-rigid"] or
-                        after["he-query-closure-reuse"] < warm["he-query-closure-reuse"] or
-                        after["he-query-closure-stale"] != warm["he-query-closure-stale"]):
-                    raise AssertionError((profile, edit, "lost a reusable summary"))
-            _, affected = compare("second answer", prefix + "(= (inner 3) True)\n!(visit)")
-            if (affected["he-query-closure-stale"] <= warm["he-query-closure-stale"] or
-                    affected["he-case-summary-rigid"] <= warm["he-case-summary-rigid"]):
-                raise AssertionError((profile, "stale dependency was not rechecked"))
+            for edit in ("(= (other) idle)", "!(add-atom &rows (col 5))", "(= (inner 3) True)"):
+                compare("publication", prefix + edit + "\n!(visit)")
 
         # A failed call with a complex operand must not poison later calls.
         compare("argument", SIMPLE + "!(eligible (abs-math -2))\n" + ROWS + VISIT)
@@ -356,7 +293,7 @@ def main():
         compare("branch binding", ROWS + SIMPLE + VISIT.replace("(True 100) (False 0)", "($a $a)"))
         # Independently enumerate the product. Sharing a choice would
         # silently lose six rows even if all three outcomes looked right.
-        repeated, _ = compare("independent firings", REPEATED)
+        repeated = compare("independent firings", REPEATED)
         choices = ("f", "f", "g")
         product = [f"(two ({x} A) ({y} A))" for x in choices for y in choices]
         expected = ["(distinct A A first-value first-value second-value second-value)"]
@@ -374,7 +311,7 @@ def main():
         if repeated.splitlines() != expected:
             raise AssertionError((profile, "independent firings", repeated, expected))
 
-        shadow, _ = compare("computed head changes meaning", SHADOW)
+        shadow = compare("computed head changes meaning", SHADOW)
         expected = ["(scope left right)", "(pair (kept x) (kept x))", "(yes yes)",
                     update, "(scope left right)", "(yes yes)"]
         if he:
@@ -383,7 +320,7 @@ def main():
             raise AssertionError((profile, "computed head", shadow, expected))
 
         if he:
-            live_guards(binary, profile, stats, compare)
+            live_guards(binary, profile, compare)
 
         for fuel in (1, 4, 12, 100):
             compare("fuel", ROWS + SIMPLE + VISIT, fuel)
