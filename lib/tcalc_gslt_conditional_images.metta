@@ -218,8 +218,8 @@
      (((hypothesis $index)
        (gslt:get-or (gslt:nth $given (- $index 1)) (gslt:bad "no proof argument at the cited premise" $index)))
       ((scope $sorts $body) (scope $sorts (gslt:discharge-premise $given $body)))
-      ((prove $sort $a $op $b $witness) (prove $sort $a $op $b (gslt:discharge-witness $given $op $witness)))
-      ((step $sort $a $b $witness) (step $sort $a $b (gslt:discharge-witness $given ~> $witness)))
+      ((prove $sort $a $op $b $witness) (prove $sort $a $op $b (gslt:discharge-witness $given LNil $witness)))
+      ((step $sort $a $b $witness) (step $sort $a $b (gslt:discharge-witness $given LNil $witness)))
       ((member-at $carrier $index) (member-proof $index))
       ($other
        (case (gslt:binder-form $claim)
@@ -229,35 +229,66 @@
            (if (and (== (get-metatype $claim) Expression) (not (== $claim ())))
                (if (== (car-atom $claim) each-at)
                    (let* ((($head $fields) (decons-atom $claim)) (($carrier $rest) (decons-atom $fields)))
-                     (cons-atom each-proof (gslt:list-to-tuple (gslt:discharge-premises $given (gslt:tuple-list $rest)))))
+                     (cons-atom each-proof (gslt:list-to-tuple (gslt:discharge-premises $given LNil (gslt:tuple-list $rest)))))
                    $claim)
                $claim))))))))
 
-(= (gslt:discharge-premises $given LNil) LNil)
-(= (gslt:discharge-premises $given (LCons $node $rest))
-   (LCons (gslt:discharge-premise $given $node) (gslt:discharge-premises $given $rest)))
+; A source hypothesis already carries the scope of its caller.
+; A new premise proved at the receiving root needs the additional
+; binders of the context in which the image is placed.
+(= (gslt:close-premise LNil $proof) $proof)
+(= (gslt:close-premise (LCons $sort $rest) $proof)
+   (let $inner (gslt:close-premise $rest $proof)
+     (case $inner
+       (((scope $sorts $body)
+         (scope (cons-atom sorts (cons-atom $sort (cdr-atom $sorts))) (lam $body)))
+        ($other (scope (sorts $sort) (lam $inner)))))))
 
-(= (gslt:discharge-edge $given $edge)
+(= (gslt:discharge-use $given $sorts $claim)
+   (case $claim
+     (((hypothesis $_) (gslt:discharge-premise $given $claim))
+      ((matched $choice $body) (matched $choice (gslt:discharge-use $given $sorts $body)))
+      ((member-at $_ $index) (member-proof $index))
+      ($_ (let $head (if (and (== (get-metatype $claim) Expression) (not (== $claim ()))) (car-atom $claim) none)
+            (case $head
+              ((each-at
+                (cons-atom each-proof (gslt:list-to-tuple (gslt:discharge-premises $given $sorts
+                  (gslt:tuple-list (cdr-atom (cdr-atom $claim)))))))
+               (each-proof
+                (cons-atom each-proof (gslt:list-to-tuple (gslt:discharge-premises $given $sorts
+                  (gslt:tuple-list (cdr-atom $claim))))))
+               ($_ (let $proof (gslt:discharge-premise $given $claim)
+                     (if (gslt:member $head (LCons step (LCons prove (LCons scope (LCons fact LNil)))))
+                         (gslt:close-premise $sorts $proof) $proof))))))))))
+
+(= (gslt:discharge-premises $given $sorts LNil) LNil)
+(= (gslt:discharge-premises $given $sorts (LCons $node $rest))
+   (LCons (gslt:discharge-use $given $sorts $node) (gslt:discharge-premises $given $sorts $rest)))
+
+(= (gslt:discharge-edge $given $sorts $edge)
    (case $edge
-     (((symmetry $value $body) (symmetry $value (gslt:discharge-edge $given $body)))
+     (((symmetry $value $body) (symmetry $value (gslt:discharge-edge $given $sorts $body)))
+      ((prove $type $left $op $right $witness)
+       (prove $type $left $op $right (gslt:discharge-witness $given $sorts $witness)))
+      ((step $type $left $right $witness)
+       (step $type $left $right (gslt:discharge-witness $given $sorts $witness)))
       (($action $label $address $value $premises)
        (let $conditions (cons-atom premises (gslt:list-to-tuple
-                           (gslt:discharge-premises $given (gslt:receipt-fields premises $premises))))
+                           (gslt:discharge-premises $given $sorts (gslt:receipt-fields premises $premises))))
          (cons-atom $action ($label $address $value $conditions))))
-      ($other $other))))
+      ($other (gslt:discharge-premise $given $other)))))
 
-(= (gslt:discharge-edges $given LNil) LNil)
-(= (gslt:discharge-edges $given (LCons $edge $rest))
-   (LCons (gslt:discharge-edge $given $edge) (gslt:discharge-edges $given $rest)))
+(= (gslt:discharge-edges $given $sorts LNil) LNil)
+(= (gslt:discharge-edges $given $sorts (LCons $edge $rest))
+   (LCons (gslt:discharge-edge $given $sorts $edge) (gslt:discharge-edges $given $sorts $rest)))
 
-(= (gslt:discharge-witness $given $op $witness)
-   (let $nodes (gslt:receipt-fields witness $witness)
-     (cons-atom witness (gslt:list-to-tuple
-       (if (== $op ~>*) (gslt:discharge-premises $given $nodes) (gslt:discharge-edges $given $nodes))))))
+(= (gslt:discharge-witness $given $sorts $witness)
+   (cons-atom witness (gslt:list-to-tuple
+     (gslt:discharge-edges $given $sorts (gslt:receipt-fields witness $witness)))))
 
 (= (gslt:conditional-use $map $laws $rules (ConditionalImage $label $formals $grades $claim)
      $source $address $ambient $premises $profile)
-   (case (gslt:equation-place $source (gslt:receipt-fields at $address) $ambient LNil)
+   (case (gslt:equation-place $source (gslt:context-path $address) $ambient LNil)
      (((EquationPlace $part $depth $frames)
        (case (gslt:map-guard-premises $map $laws $rules LNil $grades (gslt:receipt-fields premises $premises) $profile)
          (((Ok $images) (Ok (RuleApplication (RuleImage $label $formals $claim) $images $depth)))

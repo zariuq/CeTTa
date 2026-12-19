@@ -222,7 +222,7 @@
      (((premises $proof)
        (case (lift:child $map $laws $rules $proof $profile)
          (((Ok $path)
-           (case (gslt:image-places $map $source $ambient (gslt:receipt-fields at $address) $profile)
+           (case (gslt:image-places $map $source $ambient (gslt:context-path $address) $profile)
              (((Ok $sites)
                (case (lift:sites $law $path $from $ambient $before $after $sites $profile)
                  (((Ok $segments) (PathPart $to $segments)) ($bad $bad))))

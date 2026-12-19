@@ -1,0 +1,6 @@
+!(superpose (1 2 3))
+!(superpose ())
+!(superpose (1 (+ 1 2)))
+!(+ (superpose (1 2)) (superpose (10 20)))
+!(collapse (superpose (1 2)))
+!(collapse (superpose (1 Empty (+ 1 2))))

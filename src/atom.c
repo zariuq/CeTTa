@@ -4993,20 +4993,30 @@ Atom *atom_bigint_from_mpz(Arena *a, const mpz_t value) {
     return at->ground.bigint ? at : NULL;
 }
 
+/* Consume the limbs, leaving an initialized zero for callers that
+ * reuse or clear the source. A small result moves no limbs into the
+ * arena, so it must release them here. */
 Atom *atom_bigint_take_mpz(Arena *a, mpz_t value) {
-    if (!a)
-        return NULL;
+    Atom *at = NULL;
+    if (!a) goto reset;
     if (mpz_fits_slong_p(value)) {
         long small = mpz_get_si(value);
         int64_t narrowed = (int64_t)small;
-        if ((long)narrowed == small)
-            return atom_int(a, narrowed);
+        if ((long)narrowed == small) {
+            at = atom_int(a, narrowed);
+            goto reset;
+        }
     }
-    Atom *at = arena_alloc(a, sizeof(Atom));
-    if (!at) return NULL;
+    at = arena_alloc(a, sizeof(Atom));
+    if (!at) goto reset;
     *at = atom_grounded_leaf(a, GV_BIGINT);
     at->ground.bigint = cetta_bigint_new_arena_take_mpz(a, value);
-    return at->ground.bigint ? at : NULL;
+    if (at->ground.bigint) return at; /* mpz_swap emptied value */
+    at = NULL;
+reset:
+    mpz_clear(value);
+    mpz_init(value);
+    return at;
 }
 #endif
 

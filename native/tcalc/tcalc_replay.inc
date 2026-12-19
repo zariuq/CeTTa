@@ -31,7 +31,12 @@ static bool replay_premise(run *r, frame *f, const tc_call_evidence *nodes, size
   request expected;
   if (!open_premise(r, f, judgment, input, child, NULL, scope, nscope, &expected,
                     observing ? &withs : NULL, &nwiths)) return false;
-  bool matches = child->input == expected.input &&
+  /* The child's own match can depend on its written representative.
+   * At the call boundary compare its value with the instantiated request.
+   * canonical_value leaves the operands of a computation untouched. */
+  tr_term cited_input = child->input;
+  bool matches = (cited_input == expected.input ||
+                  (canonical_value(r, judgment, &cited_input) && cited_input == expected.input)) &&
                  same_assumptions(&expected, child) &&
                  match_value(r, f, judgment, output, child->output);
   if (matches && observing) {

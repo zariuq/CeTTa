@@ -49,7 +49,9 @@ if __package__ in (None, ""):
 
 from calculator.compare import LIB_EVENT_MAPS, LIB_MODAL, get_cetta, set_cetta
 from calculator.printer import print_pair_module, print_pat, sort_to_tcalc, term_to_tcalc
-from calculator.calculator import BoundVal, InternalMode, RefCalc, infer_sort, instantiate_pat, norm_term, term_size
+from calculator.calculator import (
+    BoundVal, InternalMode, RefCalc, infer_sort, instantiate_pat, norm_term, term_key, term_size,
+)
 from calculator.language import (
     BV,
     BinderParam,
@@ -315,7 +317,7 @@ def enumerate_ground_terms(lang: LangSpec, max_size: int = 4, per_sort_cap: int 
 
 
 # =============================================================================
-# 3. INDEPENDENT MAP JUDGE (RefCalc(S) vs RefCalc(T) ON ALL GROUND TERMS!)
+# 3. INDEPENDENT MAP JUDGE ON THE ENUMERATED GROUND TERMS
 # =============================================================================
 
 @dataclass
@@ -325,6 +327,11 @@ class JudgeResult:
     checked_eqs: int = 0
     checked_judgs: int = 0
     unknowns: int = 0
+
+    def missing(self, explanation: str) -> None:
+        # Limit the diagnostic sample, keeping the full set of checks.
+        if len(self.missing_images) < 5:
+            self.missing_images.append(explanation)
 
 
 def judge_map(
@@ -337,7 +344,7 @@ def judge_map(
 ) -> JudgeResult:
     res = JudgeResult()
     if m.has_sort_conflict:
-        res.missing_images.append("sort-ctor image disagrees with sort_map")
+        res.missing("sort-ctor image disagrees with sort_map")
         return res
 
     rc_s = RefCalc(lang_s)
@@ -361,40 +368,33 @@ def judge_map(
                 )
                 if ans == "no":
                     op = "~>" if mode == "steps" else "~>" + "*"
-                    res.missing_images.append(
+                    res.missing(
                         f"MISSING {mode.upper()} IMAGE: S has {term_to_tcalc(lang_s, t)} ~> {term_to_tcalc(lang_s, nxt)}, "
                         f"but T lacks {term_to_tcalc(lang_t, ft)} {op} {term_to_tcalc(lang_t, fnxt)}"
                     )
-                    if len(res.missing_images) >= 5:
-                        return res
                 elif ans == "unknown":
                     res.unknowns += 1
 
             # Equations of S
             if lang_s.equations:
                 ec_s, _ = rc_s.eq_class(s, t)
-                for eq_t in ec_s:
+                for eq_t in sorted(ec_s, key=term_key):
                     if eq_t == t:
                         continue
                     res.checked_eqs += 1
                     feq_t = map_term(lang_s, lang_t, m, eq_t)
                     ans_e = rc_t.are_equal(ts, ft, feq_t)
                     if ans_e == "no":
-                        res.missing_images.append(
+                        res.missing(
                             f"MISSING EQ IMAGE: S has {term_to_tcalc(lang_s, t)} = {term_to_tcalc(lang_s, eq_t)}, "
                             f"but T lacks {term_to_tcalc(lang_t, ft)} = {term_to_tcalc(lang_t, feq_t)}"
                         )
-                        if len(res.missing_images) >= 5:
-                            return res
                     elif ans_e == "unknown":
                         res.unknowns += 1
 
     # 2. Check every judgment of S on ground tuples up to size 3!
     for jd in lang_s.judgments:
         tpred = m.judg_map.get(jd.pred, jd.pred)
-        if tpred not in lang_t.judg_map():
-            # If any tuple is derivable in S, its image is missing in T!
-            pass
         arg_lists = [terms_by_sort.get(si, [])[:8] for si in jd.in_sorts]
         if not arg_lists or any(not al for al in arg_lists):
             continue
@@ -403,23 +403,21 @@ def judge_map(
             in_tuples = [pref + (x,) for pref in in_tuples for x in al][:30]
         for in_tup in in_tuples:
             outs_s, _ = rc_s.eval_judgment(jd.pred, in_tup, internal=internal)
-            for out_tup in outs_s:
+            for out_tup in sorted(outs_s, key=lambda row: tuple(map(term_key, row))):
                 res.checked_judgs += 1
                 full_s = in_tup + out_tup
                 full_t = tuple(map_term(lang_s, lang_t, m, a) for a in full_s)
                 if tpred not in lang_t.judg_map():
-                    res.missing_images.append(
+                    res.missing(
                         f"MISSING JUDG PRED: S derives {jd.pred}({[term_to_tcalc(lang_s, a) for a in full_s]}), but {tpred} not in T"
                     )
-                    return res
+                    continue
                 ans_j = rc_t.query_judgment_ground(tpred, full_t, internal=internal)
                 if ans_j == "no":
-                    res.missing_images.append(
+                    res.missing(
                         f"MISSING JUDG IMAGE: S derives {jd.pred}({[term_to_tcalc(lang_s, a) for a in full_s]}), "
                         f"but T refuses {tpred}({[term_to_tcalc(lang_t, a) for a in full_t]})"
                     )
-                    if len(res.missing_images) >= 5:
-                        return res
                 elif ans_j == "unknown":
                     res.unknowns += 1
 
@@ -1332,7 +1330,7 @@ def eval_map_case(case: MapCase, work: Path, rng_seed: int) -> MapEvalResult:
     grow_s = is_approved(got.get("grow:steps", ""))
     grow_p = is_approved(got.get("grow:paths", ""))
 
-    # 2. Independently judge BOTH steps and paths using RefCalc on all ground terms up to size <= 4!
+    # 2. Check both modes over the bounded ground-term sample.
     for mode, app_flag, exp_sound, grow_flag in (
         ("steps", app_s, case.expected_sound_steps, grow_s),
         ("paths", app_p, case.expected_sound_paths, grow_p),
@@ -1537,7 +1535,7 @@ def run_fuzz_maps(
         dt = time.perf_counter() - t0
         if not quiet:
             print(f"\n=== RANDOM MAPS FUZZ ({count} maps = {2*count} approvals, seed={seed}, {dt:.1f}s) ===")
-            print(f"  Independent judge checks : {tot_judge} (steps + eqs + judgs across all ground terms <= size 4)")
+            print(f"  Independent judge checks : {tot_judge} (steps, equations and judgments on the bounded sample)")
             print(f"  Carried modal checks     : {tot_carry}")
             print(f"  Growth survival checks   : {tot_grow}")
             print(f"  Errors/timeouts          : {len(errs)}")

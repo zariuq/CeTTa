@@ -85,7 +85,8 @@ struct TcJudgments {
     const tc_assumption *receipt_context;
     size_t nreceipt_context;
     bool proofs, check_formation, open_receipt, instances, premise_scopes, computations, definitions;
-    bool computation_citations, computation_occurrences, check_parameters;
+    bool computation_citations, computation_occurrences, computation_selections, check_parameters;
+    TcTerm computation_constructors;
     ReceiptTable *reading_terms;
     bool shared_receipt;
     bool proof_question, read_question, unavailable_point;
@@ -1164,10 +1165,7 @@ static bool judgment_query(Reader *source, TcTerms *terms, TcJudgments *program,
     if (derive && form->count > position + 1 && item_of(source, form, position)->kind == F_LIST) {
         const Form *option = item_of(source, form, form->count - 1);
         if (form_head(source, option, "proofs")) {
-            const Form *limit = option->count == 2 ? item_of(source, option, 1) : NULL;
-            if (!limit || limit->kind != F_INTEGER || limit->value <= 0 || (uint64_t)limit->value >= SIZE_MAX)
-                return fail(source, option->line, option->column, "expected (proofs POSITIVE-RANK)");
-            rank = (size_t)limit->value;
+            if (!read_proof_rank(source, option, &rank)) return false;
             --original.count;
             form = &original;
         }
@@ -1640,9 +1638,10 @@ static bool judgment_read_derivation(Reader *r, TcTerms *terms, TcJudgments *pro
     bool observing = observation && form_head(r, observation, "instances");
     bool citations = observing && observation->count >= 4 &&
                      is_word(r, item_of(r, observation, 3), "citations");
-    bool occurrences = citations && observation->count >= 5 &&
-                       is_word(r, item_of(r, observation, 4), "occurrences");
-    uint32_t computation_fields = occurrences ? 5 : citations ? 4 : 3;
+    bool occurrences = false, selections = false;
+    TcTerm constructors = 0;
+    uint32_t computation_fields = citations ? citation_fields(r, observation, 4, &occurrences, &selections,
+                                                             &constructors) : 3;
     bool definitions = observing && observation->count == computation_fields + 1 &&
                        is_word(r, item_of(r, observation, computation_fields), "definitions");
     bool computations = observing && (observation->count == computation_fields || definitions) &&
@@ -1678,6 +1677,8 @@ static bool judgment_read_derivation(Reader *r, TcTerms *terms, TcJudgments *pro
     program->computations = computations;
     program->computation_citations = computations && citations;
     program->computation_occurrences = computations && occurrences;
+    program->computation_selections = computations && selections;
+    program->computation_constructors = computations ? constructors : 0;
     program->definitions = computations && definitions;
     if (!receipt_derivation(r, terms, program, derivation, &program->receipt, &program->nreceipt)) return false;
     if (program->receipt[program->nreceipt - 1].judgment == program->nmodes)
@@ -2156,7 +2157,7 @@ static bool judgment_question(Reader *r, TcTerms *terms, const ProgramView *prog
         claim = item_of(r, form, 1);
     bool compatible = form_head(r, claim, "compatible");
     if (compatible) claim = item_of(r, claim, 1);
-    bool listing = d->goal.step && !d->goal.target;
+    bool listing = tc_goal_listing(d->goal);
     if (!listing && !form_head(r, claim, "prove") && !form_head(r, claim, "read-proof")) return true;
     const Form *tree = claim->count == 6 ? item_of(r, claim, 5) : NULL;
     if (tree && !form_head(r, tree, "derivation")) tree = NULL;
@@ -2207,7 +2208,8 @@ static bool judgment_question(Reader *r, TcTerms *terms, const ProgramView *prog
         js->read_question = form_head(r, form, "read-proof");
         if (!receipt_derivation(r, terms, js, tree, &js->receipt, &js->nreceipt)) return false;
     } else if (!judgment_enqueue(r, js, (JudgmentQuery){.mode = root.mode, .input = root.input,
-                                                          .expected = root.output, .derive = true})) return false;
+                                                          .expected = root.output, .derive = true,
+                                                          .rank = d->proof_rank})) return false;
     d->goal = (TcGoal){0};
     d->proof_claim = 0;
     return true;
@@ -2870,7 +2872,8 @@ typedef struct {
     tr_ctx *context;
     const tc_call_evidence *receipt;
     JudgmentComputation *computations;
-    bool computation_citations, computation_occurrences;
+    bool computation_citations, computation_occurrences, computation_selections;
+    TcTerm computation_constructors;
 } JudgmentReplay;
 
 typedef struct {
@@ -3061,6 +3064,8 @@ static tr_verdict judgment_replay_computation(const tc_call_evidence *node, size
     TcJudgmentPremises calls = {.context = context, .count = node->nparents};
     ProgramView program = *source->proof.program;
     program.proof_occurrences = replay->computation_occurrences;
+    program.proof_selections = replay->computation_selections;
+    program.proof_constructors = replay->computation_constructors;
     if (status == TC_DECIDED_ADMITTED && calls.count) {
         calls.children = calloc(calls.count, sizeof(*calls.children));
         if (!calls.children) status = TC_DECIDED_NO_MEMORY;
@@ -3338,7 +3343,8 @@ static tr_verdict judgment_replay_typed(TcJudgments *program, TcTerms *terms, co
     JudgmentSites sites = {.program = program, .formation = {terms, formation, NULL}};
     observer.formation = judgment_formation_checks(&sites);
     JudgmentReplay replay = {rules, program->context, proof, reading ? reading->computations : NULL,
-                              program->computation_citations, program->computation_occurrences};
+                              program->computation_citations, program->computation_occurrences,
+                              program->computation_selections, program->computation_constructors};
     size_t work = (size_t)*budget;
     tr_verdict status = tc_replay_with_views(frame, rules, nsites, proof, count, scope, nscope,
                           tc_set_providers, tc_set_nproviders, judgment_replay_computation,
@@ -4094,7 +4100,7 @@ static bool judgment_select_answers(TcJudgments *program, TcTerms *terms, const 
                         else unchecked = TR_BUDGET_EXHAUSTED;
                         break;
                     }
-                    if (listing && slice.height < height) {
+                    if (listing && !query.rank && slice.height < height) {
                         tc_proof_slice_free(&slice);
                         continue;
                     }
@@ -4121,7 +4127,7 @@ static bool judgment_select_answers(TcJudgments *program, TcTerms *terms, const 
                 if (!ok) break;
             }
         }
-        if (!ok || *stale || !listing || !family || tc_proofs_complete(family) ||
+        if (!ok || *stale || !listing || query.rank || !family || tc_proofs_complete(family) ||
             unchecked == TR_BUDGET_EXHAUSTED) break;
         if (height == SIZE_MAX || !tc_proofs_extend(family, ++height, remaining)) {
             if (*remaining) ok = false;
@@ -4165,7 +4171,7 @@ static bool judgment_print_proof(TcJudgments *program, TcTerms *terms, const tc_
     if (!judgment_slice(result, root, &slice)) return false;
     bool ok = true;
     TcGoal listing = program->listing;
-    bool edge = listing.path || tc_observe_sorts(listing.observation);
+    bool edge = tc_lists_claims(listing);
     bool compatible = listing.places == TC_COMPATIBLE_PLACES;
     if (listing.source) {
         const tc_call_evidence *reply = &slice.nodes[slice.count - 1];
@@ -4179,7 +4185,7 @@ static bool judgment_print_proof(TcJudgments *program, TcTerms *terms, const tc_
             tc_print(terms, tc_item(terms, args, 1), out);
             fputc(' ', out);
             tc_print(terms, actual.source, out);
-            fputs(listing.path ? " ~>* " : " ~> ", out);
+            fputs(listing.path ? " ~>* " : listing.step ? " ~> " : " = ", out);
         } else if (ok) fputs(compatible ? "(compatible-successor " : "(successor ", out);
         if (ok) {
             if (edge) tc_print(terms, actual.target, out);

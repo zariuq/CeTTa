@@ -1,22 +1,23 @@
 """Exercise the authored literal operations with the declaration reader."""
 
 import json
+import math
 import subprocess
 
 from lean_gslt import require
 from perf_ladder import NDJSONBuilder, gen_a3_nat_lit_add
 
 
-def first_projection(expected):
-    """This Nat.add has the usual type but returns its first argument."""
+def first_projection(expected, operation="Nat.add", operands=(1, 1)):
+    """This operation has the usual type but returns its first argument."""
     b = NDJSONBuilder()
     b.add_eq()
     b.add_nat_like("Nat")
     one = b.lsucc(0)
     nat = b.const("Nat")
     ty = b.pi("x", nat, b.pi("y", nat, nat))
-    b.add_def("Nat.add", ty, b.lam("x", nat, b.lam("y", nat, b.bvar(1))))
-    lhs = b.apps(b.const("Nat.add"), b.nat_val(1), b.nat_val(1))
+    b.add_def(operation, ty, b.lam("x", nat, b.lam("y", nat, b.bvar(1))))
+    lhs = b.apps(b.const(operation), *map(b.nat_val, operands))
     value = b.apps(b.const("Eq.refl", [one]), nat, lhs)
     b.add_thm("test", b.apps(b.const("Eq", [one]), nat, lhs, b.nat_val(expected)), value)
     return b.encode()
@@ -33,6 +34,67 @@ def unrelated_literal():
     body = b.app(b.lam("_", nat, symbolic), b.nat_val(0))
     b.add_def("symbolic", ty, b.lam("x", nat, b.lam("y", nat, body)))
     return b.encode()
+
+
+OPERATIONS = {
+    "succ": lambda a: a + 1, "pred": lambda a: max(a - 1, 0), "log2": lambda a: max(a.bit_length() - 1, 0),
+    "add": lambda a, b: a + b, "sub": lambda a, b: max(a - b, 0), "mul": lambda a, b: a * b,
+    "div": lambda a, b: a // b if b else 0, "mod": lambda a, b: a % b if b else a, "gcd": math.gcd,
+    "beq": lambda a, b: a == b, "ble": lambda a, b: a <= b, "land": lambda a, b: a & b, "lor": lambda a, b: a | b,
+    "xor": lambda a, b: a ^ b, "shiftLeft": lambda a, b: a << b, "shiftRight": lambda a, b: a >> b,
+    "pow": lambda a, b: a ** b}
+NUMERALS = (0, 1, 2, 3, 10, 2**31, 2**63 - 1, 2**63, 2**64 - 1, 2**64, 10**20, 2**128 + 1)
+
+
+def numeral_cases(data):
+    """The equations of Evaluation.Operation at other numerals: the true ones together, some false ones alone."""
+    rows = [json.loads(row) for row in data.splitlines()]
+    names = {r["in"]: r["str"] for r in rows if "str" in r}
+    terms = {r["ie"]: r for r in rows if "ie" in r}
+    by_name = {names[t["const"]["name"]]["str"]: i for i, t in terms.items() if "const" in t and not t["const"]["us"]}
+    uses = {names[r["thm"]["name"]]["str"]: r["thm"] for r in rows
+            if "thm" in r and names.get(names[r["thm"]["name"]]["pre"], {}).get("str") == "Operation"}
+    require(uses.keys() == OPERATIONS.keys(), uses.keys())
+    prefix = [r for r in rows if r.get("thm") not in uses.values()]
+
+    def claim(name, operands, answer, at):
+        """The records of one theorem, whose indices begin at a given number."""
+        records = [{"in": at, "str": {"pre": 0, "str": f"{name} {at}"}}]
+
+        def term(key, value):
+            records.append({"ie": at + len(records), key: value})
+            return records[-1]["ie"]
+
+        theorem = uses[name]
+        equation = terms[terms[theorem["type"]]["app"]["fn"]]["app"]
+        call = terms[equation["arg"]]["app"]["fn"]
+        if len(operands) == 2:
+            call = terms[call]["app"]["fn"]
+        for x in operands:
+            call = term("app", {"fn": call, "arg": term("natVal", str(x))})
+        value = by_name[str(answer).lower()] if isinstance(answer, bool) else term("natVal", str(answer))
+        left = term("app", {"fn": equation["fn"], "arg": call})
+        ty = term("app", {"fn": left, "arg": value})
+        proof = term("app", {"fn": terms[theorem["value"]]["app"]["fn"], "arg": call})
+        return [*records, {"thm": dict(theorem, name=at, all=[at], type=ty, value=proof)}]
+
+    def encode(rows):
+        return b"".join(json.dumps(row, separators=(",", ":")).encode() + b"\n" for row in rows)
+
+    start = 1 + max(max(names), max(terms))
+    true, false = [], []
+    for name, run in OPERATIONS.items():
+        small = (0, 1, 2, 3, 64, 100)
+        for a in NUMERALS:
+            for b in [None] if name in ("succ", "pred", "log2") else small if name in ("pow", "shiftLeft", "shiftRight") else NUMERALS:
+                operands = (a,) if b is None else (a, b)
+                answer = run(*operands)
+                true.append((name, operands, answer))
+                if a in (0, 3, 2**64 - 1) and b in (None, a, 1, 3):
+                    false.append((name, operands, not answer if isinstance(answer, bool) else answer + 1))
+    yield "numerals", encode([*prefix, *(r for i, c in enumerate(true) for r in claim(*c, start + 10 * i))]), True
+    for name, operands, answer in false:
+        yield f"{name} {operands} = {answer}", encode([*prefix, *claim(name, operands, answer, start)]), False
 
 
 def twice(bits):

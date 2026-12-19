@@ -1,0 +1,5 @@
+(= (f) (empty))
+(= (f) 1)
+!(f)
+!(collapse (empty))
+!(collapse (let $x (empty) 1))

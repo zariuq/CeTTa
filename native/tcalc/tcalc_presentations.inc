@@ -58,7 +58,7 @@ static TcStoreStatus lookup_presentations(TcTerms *terms, const PartCursor *read
 static TcTerm listed_citation(TcTerms *terms, const PartStore *store, TcTerm proof,
                                const Presentation *fields, uint32_t count) {
     if (!proof || count == UINT32_MAX) return 0;
-    if (store->read && proof < store->read->count && store->read->citation[proof])
+    if (store->read && store->read->citation && proof < store->read->count && store->read->citation[proof])
         proof = store->read->citation[proof];
     TcTerm local[8];
     TcTerm *indices = count < 8 ? local : calloc((size_t)count + 1, sizeof(*indices));

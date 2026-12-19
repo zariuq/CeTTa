@@ -787,7 +787,11 @@ CHECKED_EXECUTION_CPPFLAGS = -DCETTA_CHECKED_EXECUTION_OFF=1
 endif
 CPPFLAGS = -Isrc -I. -Iexperiments/gslt2parse_foundation/native $(BRIDGE_CFLAGS) $(PY_CFLAGS) $(GMP_CFLAGS) $(LIB_PROLOG_CFLAGS) $(HTTP_CFLAGS) $(DURABLE_CFLAGS) $(PROVENANCE_CPPFLAGS) $(PRIME_RECEIPT_INDEX_CPPFLAGS) $(PRIME_NEED_HEAP_INDEX_CPPFLAGS) $(PRIME_NEED_CLOSURE_CAPTURE_CPPFLAGS) $(PRIME_EVAL_STACK_CPPFLAGS) $(PROC_FORK_SPAWN_CPPFLAGS) $(CHECKED_EXECUTION_CPPFLAGS) -include $(BUILD_CONFIG_HEADER)
 CPPFLAGS += $(PREPARED_RULEC_CPPFLAGS)
-CFLAGS = -O3 -Wall -Werror -std=c11 -pthread
+# Another compiler, or the next version of this one, can have more to say.
+# Its warnings stop the build only with WERROR=1, which the test targets set.
+WERROR ?= $(if $(filter test% check%,$(MAKECMDGOALS)),1,0)
+WERROR_FLAG = $(if $(filter 1,$(WERROR)),-Werror)
+CFLAGS = -O3 -Wall $(WERROR_FLAG) -std=c11 -pthread
 
 CESTA_CHECKER ?= $(CESTA)
 .PHONY: check-cesta check-cesta-space
@@ -807,7 +811,7 @@ LDFLAGS = -Wl,--as-needed $(BRIDGE_LDFLAGS) -ldl -lm -pthread $(GMP_LDFLAGS) $(L
 PACK_RELATIVE_RELOCS := $(shell t="$(BOOTSTRAP_TMPDIR)/pack-relocs-probe"; mkdir -p "$(BOOTSTRAP_TMPDIR)"; printf 'static int x; int *p = &x; int main(void){return *p;}\n' | $(CESTA_NATIVE_CC) -x c -Wl,-z,pack-relative-relocs -o "$$t" - >/dev/null 2>&1 && "$$t" >/dev/null 2>&1 && printf '%s' -Wl,-z,pack-relative-relocs; rm -f "$$t")
 LDFLAGS += $(PACK_RELATIVE_RELOCS)
 ifeq ($(ENABLE_SANITIZERS),1)
-CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=$(SANITIZERS) -fno-sanitize-recover=all -Wall -Werror -std=c11 -pthread
+CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=$(SANITIZERS) -fno-sanitize-recover=all -Wall $(WERROR_FLAG) -std=c11 -pthread
 LDFLAGS += -fsanitize=$(SANITIZERS) -fno-sanitize-recover=all
 endif
 ifeq ($(ENABLE_PIC),1)
@@ -7614,7 +7618,7 @@ $(OP_LANG_PREPARE_TOOL_V1): tools/emit_operational_reader_v1.c native/operationa
 		src/lib_parse_native_grammar.c src/lib_parse_native_grammar.h src/gslt_dense_bitset_v1.c \
 		native/cetta_standalone_alloc_v1.c src/native_sha256.c
 	@mkdir -p $(dir $@)
-	$(CC) -Isrc -I. -std=c11 -O2 -Wall -Werror -ffunction-sections -fdata-sections -o $@ \
+	$(CC) -Isrc -I. -std=c11 -O2 -Wall $(WERROR_FLAG) -ffunction-sections -fdata-sections -o $@ \
 		tools/emit_operational_reader_v1.c src/lib_parse_native_grammar.c src/gslt_dense_bitset_v1.c \
 		native/cetta_standalone_alloc_v1.c src/native_sha256.c -Wl,--gc-sections
 $(OP_LANG_PREPARED_HEADER_V1): $(OP_LANG_PREPARE_TOOL_V1)
@@ -7791,7 +7795,7 @@ endef
 
 $(sort $(BIN).proc-scope $(CONFIG_BIN).proc-scope $(BASE_CONFIG_BIN).proc-scope): tools/process_scope_v1.c native/process_scope_v1.h Makefile
 	@mkdir -p $(dir $@)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I. tools/process_scope_v1.c -o $@
+	$(CC) -std=c11 -O2 -Wall -Wextra $(WERROR_FLAG) -I. tools/process_scope_v1.c -o $@
 
 # A configuration's binary is linked once, under its configuration's name (CONFIG_BIN); the public
 # name (./cetta) and any other name a make selects is that binary, published by a hard link (a copy
@@ -9559,22 +9563,22 @@ $(RULEC_LIBRARY_OBJ): $(RULEC_COMPILER_SRC) tools/rulec/compiler/rulec.h
 	work=$$(mktemp -d "$(BOOTSTRAP_TMPDIR)/rulec-library.XXXXXX"); \
 	trap 'rm -rf "$$work"' EXIT INT TERM; \
 	for source in $(RULEC_COMPILER_SRC); do \
-		$(CC) -O2 -Wall -Werror -DRULEC_LIBRARY -c "$$source" -o "$$work/$$(basename "$$source" .c).o"; \
+		$(CC) -O2 -Wall $(WERROR_FLAG) -DRULEC_LIBRARY -c "$$source" -o "$$work/$$(basename "$$source" .c).o"; \
 	done; \
 	ld -r -o "$$work/rulec.o" "$$work"/*.o; \
 	objcopy --keep-global-symbol=rulec_main "$$work/rulec.o" $@
 
 $(RULEC_BIN): $(RULEC_COMPILER_SRC) tools/rulec/compiler/rulec.h native/rule_runtime/rc_rep.h
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -Wall -Werror -o $@ $(RULEC_COMPILER_SRC)
+	$(CC) -O2 -Wall $(WERROR_FLAG) -o $@ $(RULEC_COMPILER_SRC)
 
 $(RULEC_VALIDATE_BIN): tools/rulec/rulec_validate.c
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -Wall -Werror -o $@ $<
+	$(CC) -O2 -Wall $(WERROR_FLAG) -o $@ $<
 
 $(RULEC_TRACECHECK_BIN): tools/rulec/rulec_tracecheck.c
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -Wall -Werror -o $@ $<
+	$(CC) -O2 -Wall $(WERROR_FLAG) -o $@ $<
 
 $(LANGDEF_GSLT_TCALC_DIRECT_V1_OBJ): \
 		native/gslt_tcalc_direct_v1.c \
@@ -26027,6 +26031,17 @@ test-petta-capability-ledger: $(BIN)
 			$(if $(filter 1,$(ENABLE_CPYTHON)),,--without-cpython)
 
 .PHONY: test-rulec-prepared-worker
+# The language definitions of langdef/definitions beside the engine (docs/definitions.txt).
+.PHONY: test-definitions
+test-definitions: $(BIN) $(RULEC_BIN) $(RULEC_VALIDATE_BIN)
+	RULEC="$(abspath $(RULEC_BIN))" RULEC_VALIDATE="$(abspath $(RULEC_VALIDATE_BIN))" \
+		sh tests/definitions/run.sh "$(abspath $(BIN))" runtime/definitions mutations
+
+# A judgment called from one rule, which is also tried beside others, is written once.
+.PHONY: test-rulec-blocks
+test-rulec-blocks: $(RULEC_BIN) $(RULEC_VALIDATE_BIN)
+	sh tests/rulec/blocks/run.sh "$(abspath $(RULEC_BIN))" "$(abspath $(RULEC_VALIDATE_BIN))" runtime/rulec-blocks
+
 .PHONY: test-rulec-memo
 test-rulec-memo: $(RULEC_BIN)
 	@set -eu; \

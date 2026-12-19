@@ -1435,7 +1435,7 @@ class RefCalc:
             if d >= self.max_eq_depth:
                 if any(x not in seen for x in ns): complete = False
                 continue
-            for nxt in ns:
+            for nxt in sorted(ns, key=term_key):
                 if nxt not in seen:
                     if len(seen) >= self.max_eq_nodes:
                         complete = False; break
@@ -1460,13 +1460,13 @@ class RefCalc:
                 prev = len(seen)
                 def allow_cond(prems, env, tmap):
                     return self._check_premises(prems, env, tmap, internal="equational", depth=2)
-                q: deque[tuple[Term, int]] = deque((x, 0) for x in list(seen))
+                q: deque[tuple[Term, int]] = deque((x, 0) for x in sorted(seen, key=term_key))
                 while q:
                     cur, d = q.popleft()
                     if d >= min(self.max_eq_depth, 3): continue
                     ns, c_ok = self._eq_neighbors(cur, sort, allow_cond_fn=allow_cond)
                     if not c_ok: complete = False
-                    for nxt in ns:
+                    for nxt in sorted(ns, key=term_key):
                         if nxt not in seen:
                             if len(seen) >= self.max_eq_nodes: complete = False; break
                             seen.add(nxt); q.append((nxt, d + 1))
@@ -1756,17 +1756,15 @@ class RefCalc:
         ec, c_ec = self.eq_class(sort, t0)
         reps: dict[Term, Term] = {}
         comp = c_ec
-        raw_nxts: list[Term] = []
-        seen_raw: set[Term] = set()
+        raw_nxts: set[Term] = set()
         for alt in ec:
             s1, c1 = self.raw_step1(sort, alt, internal=internal, depth=0)
             if not c1: comp = False
-            for nxt in s1:
-                if nxt not in seen_raw:
-                    seen_raw.add(nxt)
-                    raw_nxts.append(nxt)
+            raw_nxts.update(s1)
         known_rep: dict[tuple[Sort, Term], tuple[Term, bool]] = {}
-        for nxt in raw_nxts:
+        # Each class contributes one representative. The differential tests
+        # sample these in order, even when Python changes its set iteration.
+        for nxt in sorted(raw_nxts, key=term_key):
             ns = infer_sort(self.lang, nxt) or sort
             kr = known_rep.get((ns, nxt))
             if kr is not None:
@@ -1837,7 +1835,7 @@ class RefCalc:
                 if d >= max_d:
                     continue
                 ns, _ = self._eq_neighbors(cur, sort, allow_cond_fn=allow_cond)
-                for nxt in ns:
+                for nxt in sorted(ns, key=term_key):
                     if nxt not in dists:
                         if len(dists) >= self.max_eq_nodes:
                             break
@@ -1889,7 +1887,7 @@ class RefCalc:
             if c1 + 1 > max_uses:
                 continue
             nxt_set, _ = self.raw_step1(sort, alt, internal=internal, depth=0)
-            for nxt in nxt_set:
+            for nxt in sorted(nxt_set, key=term_key):
                 if nxt in d_tgt:
                     tot = c1 + 1 + d_tgt[nxt]
                     if tot <= max_uses and (best is None or tot < best):
@@ -1919,7 +1917,7 @@ class RefCalc:
             if d >= max_uses:
                 continue
             s1, _ = self.raw_step1(sort, cur, internal=internal, depth=0)
-            for nxt in s1:
+            for nxt in sorted(s1, key=term_key):
                 if nxt == t0:
                     return d + 1
                 if d + 1 < max_uses:

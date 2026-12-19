@@ -15,6 +15,9 @@ typedef struct {
     bool needs_formation;
     uint32_t source_names, view_names; /* occurrence labels before and after the current choice */
     TcTerm selection;  /* optional exact branch sequence for replay */
+    TcTerm description; /* original member positions for the selection reader */
+    TcTerm pattern; /* original pattern of a premise before binding its inputs */
+    TcTerm source_sort; /* expected sort when the selected subject itself binds */
 } TcCollectionSearch;
 typedef struct {
     TcTerm part, frame, selection;
@@ -61,6 +64,14 @@ TcDecision tc_normalize_presented(TcTerms *terms, TcTerm input, bool splice,
                                   const ProgramView *program, TcTerm *value, uint32_t *spelling, uint64_t *remaining);
 TcDecision tc_normalize_value(TcTerms *terms, TcTerm input, bool splice,
                               const ProgramView *program, TcTerm *value, uint64_t *remaining);
+
+/* The same decomposition supplies assembly and the image of a match. */
+typedef struct { uint32_t count; bool splice; } TcMemberSpan;
+TcMemberSpan tc_member_span(const TcTerms *terms, const TcCollectionLaw *law, TcTerm child);
+/* The field's possible alignments before considering the residual width. */
+typedef enum { TC_FIXED_MEMBER, TC_MEMBER_GROUP, TC_NESTED_MEMBER } TcMemberMode;
+TcMemberMode tc_member_mode(const TcTerms *terms, const ProgramView *program,
+                            TcTerm field, const TcCollectionLaw *law);
 
 bool tc_sort_terms(const TcTerms *terms, TcTerm *items, uint32_t count);
 

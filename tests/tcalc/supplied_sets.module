@@ -1,0 +1,51 @@
+Module SuppliedSets {
+  Theory Main() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      D . |- "d" : T;
+      E . |- "e" : T;
+      Z . |- "z" : T;
+      UV . |- "empty-row" : T;
+      UB . |- "empty-bag" : T;
+      US . |- "empty-set" : T;
+      Tag . x:T |- "tag" x : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Wrap . ^a.p:[T -> T] |- "wrap" p : T;
+      Return . x:T |- "return" x : T;
+      Twice . x:T |- "twice" x : T;
+      Done . |- "done" : T;
+      Select . x:T, y:T |- "select" x y : T;
+      Divide . x:T, y:T |- "divide" x y : T;
+      Prefix . x:T, y:T |- "prefix" x y : T;
+      Remainder . x:T, y:T |- "remainder" x y : T;
+      Row . xs:Vec(T) |- "[" xs sep(",") "]" : T ![bare, flatten, unit "UV"];
+      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : T ![bare, flatten, unit "UB"];
+      Set . xs:HashSet(T) |- "#{" xs sep(",") "}" : T ![bare, flatten, unit "US"];
+    }
+    Rewrites {
+      Value . x:T |- "Return"(x) ~> x;
+      Same . x:T, y:T | "Return"(x) ~> y, "Return"(x) ~> y |- "Twice"(x) ~> y;
+      Rest . x:T, y:T, r:HashSet(T) | "Return"(x) ~> "Set"(#{y, ...r})
+        |- "Remainder"(x,y) ~> "Set"(#{...r});
+      Forget . x:T, y:T, r:HashSet(T) | "Return"(x) ~> "Set"(#{y, ...r})
+        |- "Select"(x,y) ~> "Done"();
+      Share . x:T, y:T, r:HashBag(T) | "Return"(x) ~> "Bag"({y, ...r})
+        |- "Divide"(x,y) ~> "Done"();
+      Initial . x:T, y:T, r:Vec(T) | "Return"(x) ~> "Row"([y, ...r])
+        |- "Prefix"(x,y) ~> "Done"();
+      Body : if S ~> U then "Wrap"(^.S) ~> "Wrap"(^.U);
+    }
+  }
+  Theory Rename(m:Main) {
+    m Replacements {
+      Set => Union . xs:HashSet(T) |- "set" xs sep(",") : T ![bare, flatten, unit "US"];
+      Tag => Label . x:T |- "tagged" x : T;
+      Pair => View . y:T, x:T |- "view" y x : T;
+    }
+  }
+  Theory Renamed() { Rename(Main()) }
+  theory Main()
+}

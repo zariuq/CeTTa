@@ -89,9 +89,32 @@
 (= (modal:decide $ctx $point (MDia $sub)) (modal:next $ctx $point yes $sub))
 (= (modal:decide $ctx $point (MBox $sub)) (modal:next $ctx $point no $sub))
 
-(= (modal:next (Access $frames $program $profile) $point $stop $sub)
-   (modal:scan (Access $frames $program $profile) $stop $sub
-     (bs:outgoing (view:theory $frames $program) $profile $point) LNil clear))
+; A literal test can supply the missing endpoint to a premise call.
+; Success gives a witness or a counterexample. Every other outcome
+; leaves the full search available, including equivalent endpoints.
+(= (modal:target $sign $code)
+   (case $code
+     (((MIs $point) (if (== $sign yes) (Target $point same) none))
+      ((MNeg $sub)
+       (case (modal:target (modal:flip $sign) $sub)
+         (((Target $point $proof) (Target $point (negated $proof)))
+          (none none))))
+      ($other none))))
+
+(= (modal:next (Access $frames $program $profile) (point $s $x) $stop $sub)
+   (let $found
+     (case (modal:target $stop $sub)
+       (((Target (point $t $y) $child)
+         (let $types (gslt:probe-path-sort $s $t)
+           (case (view:prove $frames $program $profile ~> $types $x $y)
+             (((Ok $w) (let $tag (modal:choice $stop)
+                         (Decision $stop ($tag (prove $types $x ~> $y $w) $child))))
+              ($other none)))))
+        (none none)))
+     (if (== $found none)
+         (modal:scan (Access $frames $program $profile) $stop $sub
+           (bs:outgoing (view:theory $frames $program) $profile (point $s $x)) LNil clear)
+         $found)))
 
 ; Preserve the original witness, including sort change, conversions
 ; and premise uses. A pending child must not hide a later decisive edge.
@@ -237,7 +260,8 @@
 (: modal:answer (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom %Undefined%))
 (= (modal:answer $visited $ctx $point $code $header $mode)
    (case (quote $mode)
-     ((ask
+     (((weighted $limit $policy $op) (mass:start $visited $ctx $point $code $header $limit $policy $op))
+      (ask
        (case (modal:decide $ctx $point $code)
          (((Decision $sign $p) (modal $sign $header $p))
           ($bad $bad))))
@@ -292,3 +316,158 @@
 (= (gslt:check-transform-modal $frames $endpoint $formula $certificate $library $work)
    (modal:outcomes replay (collapse
      (modal:result (modal:start $frames $endpoint $formula $library $work (replay $certificate))))))
+
+; Natural weights on actual derivations. The observation is anchored at
+; the supplied point. The child predicate is an ordinary modal formula.
+; An equation between two sources need not preserve derivation counts.
+; The proof key keeps the whole claim, including the redex address,
+; conversion choices and ordered premise proofs, up to binder names.
+
+(= (mass:valid LNil $seen) True)
+(= (mass:valid (LCons $entry $rest) $seen)
+   (case $entry
+     ((($name $w)
+       (if (and (== (get-type $name) String) (gslt:stage-search-natural $w))
+           (if (gslt:member $name $seen) False (mass:valid $rest (LCons $name $seen)))
+           False))
+      ($_ False))))
+
+(= (mass:policy $policy)
+   (case $policy
+     ((unit (Ok unit))
+      ($table
+       (if (if (== (get-metatype $table) Expression) (not (== $table ())) False)
+           (case (decons-atom $table)
+             (((weights $rest)
+               (let $pairs (gslt:tuple-list $rest)
+                 (if (mass:valid $pairs LNil) (Ok $pairs) invalid)))
+              ($_ invalid)))
+           invalid)))))
+
+(= (mass:rule LNil) none)
+(= (mass:rule (LCons $part $rest))
+   (case $part
+     (((rewrite $name $_ $_) (some $name))
+      ((rewrite $name $_ $_ $_) (some $name))
+      ($_ (mass:rule $rest)))))
+
+(= (mass:amount $policy (prove $_ $_ ~> $_ $witness))
+   (if (== $policy unit) (Ok 1)
+       (case (mass:rule (gslt:receipt-fields witness $witness))
+         (((some $label) (Ok (gslt:get-or (gslt:lookup-type $policy $label) 0)))
+          (none (TransportPending rule-label $witness))))))
+
+; A finite selection can settle a lower bound before the list closes.
+; An explicit zero amount never requires a test of the destination.
+(= (mass:collect $policy $stream $seen $out)
+   (case $stream
+     (((LCons (edge $raw) $rest)
+       (let $claim (case $raw (((compatible $proof) $proof) ($plain $plain)))
+         (case (mass:amount $policy $claim)
+           (((Ok $w)
+             (let $key (gslt:alpha-canon LNil $claim)
+               (if (or (== $w 0) (gslt:member $key $seen))
+                   (mass:collect $policy $rest $seen $out)
+                   (mass:collect $policy $rest (LCons $key $seen) (LCons (credit $claim $w) $out)))))
+            ($bad $bad)))))
+      ((LCons (derivations $status $_) LNil) (mass:close $status $out))
+      ((LCons (compatible-derivations $status $_) LNil) (mass:close $status $out))
+      ($_ (TransportPending derivations $stream)))))
+
+(= (mass:close $status $out)
+   (case $status
+     ((complete (Bank complete (gslt:reverse $out)))
+      (unfinished (Bank open (gslt:reverse $out)))
+      (undecided (Bank open (gslt:reverse $out)))
+      ($_ (gslt:refused "a weighted query needs a formed source" $status)))))
+
+(= (mass:bank (Access $frames $program $profile) (point $sort $source) $policy)
+   (let $question (view:wrap $frames ~> (derivations $sort $source))
+     (mass:collect $policy (gslt:tuple-list (gslt:run-stage-goal $program $question $profile)) LNil LNil)))
+
+; Subtract from the outstanding amount, stopping before a subtraction
+; would go negative. This also avoids summing beyond the threshold.
+(= (mass:owe $need $w yes) (if (>= $w $need) 0 (- $need $w)))
+(= (mass:owe $need $w no) $need)
+
+(= (mass:decide $ctx $code $need $status $rows $out)
+   (if (== $need 0) (Decision yes (selection (gslt:reverse $out)))
+       (case $rows
+         ((LNil (if (== $status complete) (Decision no (selection (gslt:reverse $out)))
+                    (TransportPending weight $need)))
+          ((LCons (credit (prove $types $x ~> $y $witness) $w) $rest)
+           (case (modal:decide $ctx (point (gslt:reached-sort $types) $y) $code)
+             (((Decision $sign $proof)
+               (let $claim (prove $types $x ~> $y $witness)
+                 (mass:decide $ctx $code (mass:owe $need $w $sign) $status $rest
+                   (LCons (use $claim $sign $proof) $out))))
+              ((TransportPending $_ $_) (mass:decide $ctx $code $need open $rest $out))
+              ($bad $bad))))))))
+
+; A receipt cannot set its own weights or use the same proof twice.
+; Consume the native entry and replay its proof and the signed child.
+(= (mass:take $key LNil $prefix) none)
+(= (mass:take $key (LCons (credit $claim $w) $rest) $prefix)
+   (if (== $key (gslt:alpha-canon LNil $claim))
+       (Taken $claim $w (gslt:append $prefix $rest))
+       (mass:take $key $rest (LCons (credit $claim $w) $prefix))))
+
+(: mass:verify (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined%))
+(= (mass:verify $ctx $point $code $need $status $rows $answer $proofs $used)
+   (case (quote $proofs)
+     ((LNil
+       (if (== $answer yes) (if (== $need 0) (Ok) (modal:invalid))
+           (if (or (== $need 0) (not (== $rows LNil))) (modal:invalid)
+               (if (== $status complete) (Ok) (TransportPending coverage $point)))))
+      ((LCons (use $claim $sign $proof) $rest)
+       (let $key (gslt:alpha-canon LNil (quote $claim))
+         (if (or (gslt:member $key $used) (not (or (== (quote $sign) yes) (== (quote $sign) no))))
+             (modal:invalid)
+             (case (mass:take $key $rows LNil)
+               (((Taken $actual $w $remaining)
+                 (case (modal:edge $ctx $point $actual)
+                   (((Ok $next)
+                     (case (modal:verify $ctx $next $code $sign $proof)
+                       (((Ok) (mass:verify $ctx $point $code (mass:owe $need $w $sign)
+                                $status $remaining $answer $rest (LCons $key $used)))
+                        ($bad $bad))))
+                    ($bad $bad))))
+                (none (if (== $status complete) (modal:invalid) (TransportPending coverage $point))))))))
+      ($_ (modal:invalid)))))
+
+(: mass:answer (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom %Undefined%))
+(= (mass:answer $visited $ctx $point $code $header $limit $bank $mode)
+   (case $bank
+     (((Bank $status $rows)
+       (case (quote $mode)
+         ((ask
+           (case (mass:decide $ctx $code $limit $status $rows LNil)
+             (((Decision $s $p) (modal $s $header $p)) ($bad $bad))))
+          ((replay (modal $s $question (selection $items)))
+           (if (and (modal:matches $question $header) (or (== (quote $s) yes) (== (quote $s) no)))
+               (case (mass:verify $ctx $point $code $limit $status $rows $s $items LNil)
+                 (((Ok) (CheckedModal $visited $s $header (selection $items)))
+                  ($bad $bad)))
+               (modal:invalid)))
+          ($_ (modal:invalid)))))
+      ($bad $bad))))
+
+(: mass:start (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom Atom %Undefined%))
+(= (mass:start $visited $ctx $point $code (question $frames $at $reading $_) $limit $policy $mode)
+   (case (mass:policy (quote $policy))
+     (((Ok $table)
+       (if (gslt:stage-search-natural (quote $limit))
+           (mass:answer $visited $ctx $point $code (question $frames $at $reading (at-least $limit $policy $code))
+             $limit (if (== (quote $limit) 0) (Bank open LNil) (mass:bank $ctx $point $table)) $mode)
+           (gslt:refused "expected a natural threshold" (repr $limit))))
+      ($_ (gslt:refused "expected unit or distinct rule names with natural weights" (repr $policy))))))
+
+(: gslt:observe-transform-weight (-> %Undefined% %Undefined% Atom Atom Atom %Undefined% %Undefined% %Undefined%))
+(= (gslt:observe-transform-weight $frames $endpoint $limit $policy $formula $library $work)
+   (modal:outcomes weight (collapse (modal:result
+     (modal:start $frames $endpoint $formula $library $work (weighted $limit $policy ask))))))
+
+(: gslt:check-transform-weight (-> %Undefined% %Undefined% Atom Atom Atom Atom %Undefined% %Undefined% %Undefined%))
+(= (gslt:check-transform-weight $frames $endpoint $limit $policy $formula $receipt $library $work)
+   (modal:outcomes weight (collapse (modal:result
+     (modal:start $frames $endpoint $formula $library $work (weighted $limit $policy (replay $receipt)))))))

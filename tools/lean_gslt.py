@@ -2,12 +2,12 @@
 """Check Lean exports in CeTTa.
 
 The default uses the authored GSLTs. With --evaluate the higher-order
-MeTTa program streams LeanLogic evidence to the Lean reader. Build
-leanEvidence in the Lean package for evaluation or --mmb. Only the
-evaluation path transfers proofs for mixed declaration kinds. Use --proj
-for projection syntax. Projection replay checks let annotations, but
-projection receipts cannot yet include them. For --mmb also supply
-mm0-rs and mm0-c on PATH.
+MeTTa program streams its evidence to the Lean reader, one packet of proof
+steps for each declaration, also for projections, literals and let
+annotations. With --mmb the reader writes a receipt as well, a proof file
+for MM0 checkers. Build leanEvidence in the Lean package for evaluation or
+--mmb. Only the evaluation path transfers proofs for mixed declaration
+kinds. For --mmb also supply mm0-rs and mm0-c on PATH.
 """
 import argparse
 import contextlib
@@ -211,40 +211,29 @@ def replay(reader, stream, destination):
     raise AssertionError("incomplete proof stream")
 
 
-def prepare_library(package, work, *, projections=False):
-    """Fix the library independently of the submitted proof."""
-    theory = package.parents[1] / "metta/mm0/lean"
-    lib = (theory / "core.mm0").read_text()
-    parent = "core"
-    for name in (("alpha", "proj") if projections else ("alpha",)):
-        (work / f"{parent}.mm0").write_text(lib)
-        layer = (theory / f"{name}.mm0").read_text()
-        include = f'import "{parent}.mm0";'
-        require(layer.count(include) == 1, f"unexpected import in {name}.mm0")
-        lib = layer.replace(include, lib)
-        parent = name
-    (work / "base.mm1").write_text(layer)
+def prepare_library(package, work):
+    """Join the theory of the receipts from its layers and compile it, independently
+    of the submitted proof."""
+    lib = subprocess.run(["mm0-rs", "join", "natops.mm0"], cwd=package.parents[1] / "metta/mm0/lean",
+                         capture_output=True, text=True, check=True).stdout
+    (work / "base.mm1").write_text(lib)
     base = work / "base.mmb"
     subprocess.run(["mm0-rs", "compile", "-W", "base.mm1", base], cwd=work, check=True)
     subprocess.run(["mm0-c", base], input=lib, text=True, cwd=work, check=True)
     return base, lib
 
 
-def join_statements(work, lib, *, projections=False):
-    spec = work / "joined.mm0"
-    text = (work / "statements.mm0").read_text()
-    include = 'import "proj.mm0";' if projections else 'import "alpha.mm0";'
-    require(text.count(include) == 1, "unexpected statement format")
-    spec.write_text(text.replace(include, lib))
-    return spec
-
-
 def statements(package, source, work):
     """Fix the public claims from the export before consuming any proof."""
     base, lib = prepare_library(package, work)
-    subprocess.run(["lake", "env", "lean", "--run", "scripts/arena_statements.lean",
+    subprocess.run(["lake", "env", "lean", "--run", "scripts/arena_statements.lean", "--natops",
                     source, work / "statements.mm0"], cwd=package, check=True)
-    return base, join_statements(work, lib)
+    text = (work / "statements.mm0").read_text()
+    include = 'import "natops.mm0";'
+    require(text.count(include) == 1, "unexpected statement format")
+    spec = work / "joined.mm0"
+    spec.write_text(text.replace(include, lib))
+    return base, spec
 
 
 def transport(package, base, source, applications, output):
@@ -274,23 +263,21 @@ def claim_count(work):
         return sum(line.startswith("theorem ") for line in statements)
 
 
-def evaluate(binary, package, source, budget, policy, directory, work, *, projections=False, compact=False):
-    """Check each evidence pair as CeTTa evaluates the declaration."""
+def evaluate(binary, package, source, budget, policy, directory, work):
+    """Check each packet as CeTTa evaluates the declaration."""
     producer = package / ".lake/build/bin/leanEvidence"
     require(producer.is_file(), "build leanEvidence in the Lean package")
     path = "-" if source == "-" else Path(source).resolve(strict=True)
-    vocabulary = ["--compact"] if compact else ["--proj"] if projections else []
-    command = [producer, *vocabulary,
-               *(["--open"] if policy == "open" else []), "--live", binary, str(budget), path]
+    command = [producer, *(["--open"] if policy == "open" else []), "--live", binary, str(budget), path]
     if directory:
-        base, library = prepare_library(package, work, projections=projections)
-        proof = work / "proof.mmb"
+        base, library = prepare_library(package, work)
+        proof, spec = work / "proof.mmb", work / "statements.mm0"
         steps = work / "applications.ndjson"
-        command.extend((base, proof, work / "statements.mm0", steps))
+        command.extend((base, proof, spec, steps))
     code = subprocess.run(command, cwd=ROOT).returncode
     if code or not directory:
         return code if code in (0, 1, 2) else 3
-    spec = join_statements(work, library, projections=projections)
+    require(spec.read_text().startswith(library), "the statements are not those of this theory")
     with spec.open("rb") as reference:
         subprocess.run(["mm0-c", proof], stdin=reference, cwd=work, check=True)
     directory.mkdir()
@@ -318,19 +305,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument("--evaluate", action="store_true",
                         help="stream checked proofs from the higher-order MeTTa evaluator")
-    vocabulary = parser.add_mutually_exclusive_group()
-    vocabulary.add_argument("--proj", action="store_true",
-                            help="check structure projections with --evaluate (let proofs require verdict-only mode)")
-    vocabulary.add_argument("--compact", action="store_true",
-                            help="check compact literals, arithmetic and projections with --evaluate")
     mode.add_argument("--derive", action="store_true", help="also derive both judgments per theorem")
     mode.add_argument("--mmb", type=Path, help="new directory for checked MM0 output (theorems only without --evaluate)")
     args = parser.parse_args()
     repository = args.mettapedia.resolve(strict=True)
-    if (args.proj or args.compact) and not args.evaluate:
-        parser.error("--proj and --compact require --evaluate")
-    if args.compact and args.mmb:
-        parser.error("the compact evaluator currently supports verdicts only")
     if args.evaluate and args.derive:
         parser.error("--evaluate produces its own evidence")
     if args.evaluate and args.fuel is not None:
@@ -345,8 +323,7 @@ def main():
         work = Path(tmp)
         if args.evaluate:
             return evaluate(args.binary.resolve(strict=True), repository / "lean/mettapedia",
-                            args.source, args.work, args.policy, args.mmb, work,
-                            projections=args.proj, compact=args.compact)
+                            args.source, args.work, args.policy, args.mmb, work)
         reader = Reader(args.binary.resolve(strict=True), repository / "metta/gslt/module", work)
         logical = args.derive or args.mmb is not None
         cmd = reader.command("-" if args.mmb else args.source, fuel=args.fuel, work=args.work, policy=args.policy,

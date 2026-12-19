@@ -94,6 +94,7 @@ typedef struct {
     uint32_t premise_height;
     TcTerm sort;  /* result sort of the whole subject */
     bool formed;
+    bool symmetric;  /* the recorded equation ran from value to written */
     TcTerm instance;  /* contracted right side before collection normalization */
     uint32_t spelling;
     TcTerm written; /* target before enclosing collections are normalized */
@@ -135,7 +136,7 @@ TcDecision tc_check_relation_definition(TcTerms *terms, const ProgramView *progr
 TcContextMoves *tc_labeled_moves_in(TcTerms *terms, const ProgramView *program,
                                     const TcInterpretation *how, TcTerm subject, TcTerm sort,
                                     bool equational, TcPlaces places, bool witness, TcPremiseTable *table,
-                                    TcOpenScope scope, uint64_t *remaining);
+                                    TcOpenScope scope, const bool *only, uint64_t *remaining);
 bool tc_typed_rewrites(const ProgramView *program);
 bool tc_passive_atom(const TcTerms *terms, const ProgramView *program, TcTerm term);
 TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
@@ -172,6 +173,7 @@ TcContextMoves *tc_state_reductions(TcTerms *terms, const ProgramView *program, 
 typedef struct {
     TcTerm *citation;
     size_t count;
+    const struct TcTermMemo *normalized; /* changed endpoints of checked children */
 } TcProofRead;
 
 TcDecision tc_replay_move(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,

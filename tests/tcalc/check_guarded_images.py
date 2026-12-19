@@ -70,7 +70,15 @@ def check_collection_contexts(binary, work):
 
         assert display(path[2]) == image(x) and display(path[4]) == image(y), path
         proof = display(path)
-        assert '(at 0)' in proof and ('(at 1)' in proof) == (op == "copy"), proof
+        if op == "copy":
+            # Each copy uses the same member of its own bag.
+            assert '(at 0 (choose 0))' in proof and '(at 1 (choose 0))' in proof, proof
+            for port in (0, 1):
+                wrong = proof.replace(f"(at {port} (choose 0))", f"(at {port} (choose 1))")
+                [state] = execute(binary, dst.read_text(), f"(check-proof {wrong})", 28000)
+                assert state.startswith("(proof invalid-witness "), (wrong, state)
+        else:
+            assert '(at 0)' in proof and '(at 1)' not in proof, proof
         received = dst.read_text()
         [status] = execute(binary, received, f"(check-proof {proof})", 28000)
         assert status.startswith("(proof checked "), status

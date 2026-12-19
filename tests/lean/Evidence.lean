@@ -2,6 +2,7 @@ module
 
 prelude
 public import Init.Notation
+public import Init.Data.Nat.Log2
 
 /-! Conversion under binders, repeated hypotheses and dependent types. -/
 
@@ -25,10 +26,10 @@ theorem betaHead : ∀ P : Prop, P → (fun Q : Prop => Q) (P → P) → P := fu
 theorem lifted (P : Prop) (f : (fun Q : Prop => Q) P → P) (h : P) :
     (fun Q : Prop => Q) P := f h
 
-theorem etaLeft (P : Prop) (F : (P → P) → Prop) (f : P → P)
+theorem etaLeft (A : Type) (F : (A → A) → Prop) (f : A → A)
     (h : F (fun a => f a)) : F f := h
 
-theorem etaRight (P : Prop) (F : (P → P) → Prop) (f : P → P)
+theorem etaRight (A : Type) (F : (A → A) → Prop) (f : A → A)
     (h : F f) : F (fun a => f a) := h
 
 theorem irrelevant (P : Prop) (F : P → Prop) (p q : P) (h : F p) : F q := h
@@ -139,5 +140,33 @@ theorem power : Eq (Nat.pow (nat_lit 2) (nat_lit 80)) (nat_lit 12089258196146291
   Eq.refl _
 
 end Numerals
+
+namespace Division
+
+-- Some operands have to be computed first. No large number is ever unrolled.
+theorem values :
+    And (Eq (Nat.div (Nat.succ (nat_lit 99999999999999999999)) (nat_lit 7)) (nat_lit 14285714285714285714))
+      (And (Eq (Nat.div (nat_lit 10) (nat_lit 0)) (nat_lit 0))
+        (And (Eq (Nat.log2 (nat_lit 8)) (nat_lit 3))
+          (Eq (Nat.div (Nat.add (nat_lit 4) (nat_lit 6)) (Nat.sub (nat_lit 5) (nat_lit 2))) (nat_lit 3)))) :=
+  And.intro (Eq.refl _) (And.intro (Eq.refl _) (And.intro (Eq.refl _) (Eq.refl _)))
+
+end Division
+
+namespace Nested
+
+-- The rules of Rose.rec_1 are for the constructors of List at Rose.
+inductive Rose where
+  | node : Nat → List Rose → Rose
+
+noncomputable def count (t : Rose) : Nat :=
+  Rose.rec (motive_1 := fun _ => Nat) (motive_2 := fun _ => Nat)
+    (fun _ _ n => Nat.succ n) Nat.zero (fun _ _ m n => Nat.add m n) t
+
+theorem inner (a b : Nat) :
+    Eq (count (Rose.node a (List.cons (Rose.node b List.nil) List.nil))) (Nat.succ (Nat.succ Nat.zero)) :=
+  Eq.refl _
+
+end Nested
 
 end Evidence

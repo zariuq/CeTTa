@@ -48,6 +48,29 @@ theorem powerZero : Nat.beq (Nat.pow (Nat.pow 2 127) 0) 1 = true := rfl
 theorem productZero : Nat.beq (Nat.mul (Nat.pow 2 127) 0) 0 = true := rfl
 theorem divisionZero : Nat.beq (Nat.div (Nat.pow 2 127) 0) 0 = true := rfl
 
+/-! One use of every operation on numerals. The tests put other numerals in their place. -/
+namespace Operation
+
+theorem succ : Nat.succ 11 = 12 := rfl
+theorem pred : Nat.pred 11 = 10 := rfl
+theorem add : Nat.add 11 22 = 33 := rfl
+theorem sub : Nat.sub 33 22 = 11 := rfl
+theorem mul : Nat.mul 11 22 = 242 := rfl
+theorem pow : Nat.pow 11 3 = 1331 := rfl
+theorem div : Nat.div 242 22 = 11 := rfl
+theorem mod : Nat.mod 247 22 = 5 := rfl
+theorem gcd : Nat.gcd 242 33 = 11 := rfl
+theorem log2 : Nat.log2 1000 = 9 := rfl
+theorem beq : Nat.beq 11 22 = false := rfl
+theorem ble : Nat.ble 11 22 = true := rfl
+theorem land : Nat.land 11 22 = 2 := rfl
+theorem lor : Nat.lor 11 22 = 31 := rfl
+theorem xor : Nat.xor 11 22 = 29 := rfl
+theorem shiftLeft : Nat.shiftLeft 11 3 = 88 := rfl
+theorem shiftRight : Nat.shiftRight 242 3 = 30 := rfl
+
+end Operation
+
 inductive Side where
   | left
   | right
@@ -66,6 +89,11 @@ def useWhen (take : Bool) (later : Unit → Nat) : Nat :=
 theorem unusedFunction :
     useWhen (Nat.beq 113 114) (fun _ => Nat.pow 2 127) =
     useWhen (Nat.beq 113 114) (fun _ => 19) := rfl
+
+def third (_ _ z : Nat) : Nat := z
+
+theorem unusedNumbers :
+    third (Nat.pow 2 121) (Nat.pow 2 122) 4 = third (Nat.pow 2 123) (Nat.pow 2 124) (Nat.succ 3) := rfl
 
 def diagonal {α : Sort u} (x y : α) (h : x = y) : Bool :=
   @Eq.rec α x (fun _ _ => Bool) true y h
@@ -113,6 +141,47 @@ theorem twoLocalSeeds :
 
 -- The family parameter is a lambda. The same parameter occurs in the
 -- constructor, the type of the receiver and its eta expansion.
+theorem accessible (n : Nat) : Acc (· < ·) n := Nat.lt_wfRel.wf.apply n
+
+/-- Add two for each step of a recursion on the proof. -/
+noncomputable def twiceByProof (n : Nat) : Nat :=
+  Acc.rec (motive := fun _ _ => Nat)
+    (fun x _ smaller => if h : x = 0 then 0
+      else smaller (x - 1) (Nat.sub_lt (Nat.pos_of_ne_zero h) Nat.one_pos) + 2) (accessible n)
+
+theorem recursionOnProof : Nat.beq (twiceByProof 7) 14 = true := by decide +kernel
+
+/-! Calls that share their work: 2 ^ 64 of them, and 65 different ones. -/
+def bothTimes : Nat → Bool → Bool
+  | 0, b => b
+  | n + 1, b => bothTimes n b && bothTimes n b
+
+theorem repeatedCalls : bothTimes 64 true = true := by decide +kernel
+
+/-- Zero, after `n ^ 4` steps. -/
+def slowZero (n : Nat) : Nat :=
+  let times (step : Nat → Nat) (start : Nat) : Nat :=
+    Nat.rec (motive := fun _ => Nat) start (fun _ s => step s) n
+  times (times (times (times fun s => s))) 0
+
+/-- No two of the calls below are equal, but their first steps are. -/
+def fromSlowZero (n i : Nat) : Bool :=
+  let start := slowZero n
+  Nat.ble start i
+
+set_option maxRecDepth 100000 in
+theorem commonPart :
+    Nat.rec (motive := fun _ => Bool) true (fun i rest => fromSlowZero 20 i && rest) 400 = true := by
+  decide +kernel
+
+/-- Pascal's triangle: 155 million calls, and 450 different ones. -/
+def binomial : Nat → Nat → Nat
+  | _, 0 => 1
+  | 0, _ + 1 => 0
+  | n + 1, k + 1 => binomial n k + binomial n (k + 1)
+
+theorem overlappingCalls : Nat.beq (binomial 30 15) 155117520 = true := by decide +kernel
+
 theorem dependentPair (t : PSigma (fun _ : Unit => Unit)) :
     t = ⟨t.1, t.2⟩ := rfl
 

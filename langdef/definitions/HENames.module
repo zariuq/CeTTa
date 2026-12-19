@@ -1,0 +1,288 @@
+import "Matching.module" as matching
+
+-- The names of HE's library functions and minimal instructions that HE.module does not state.  A program that uses
+-- one is outside the definition: its run ends with notStated(name).  A name leaves this list when its rules are
+-- written.
+Module HENames {
+  Theory Unstated() {
+    matching.Patterns()
+    Terms {
+      "first-from-pair". |- "first-from-pair" : Name;
+      "match-type-or". |- "match-type-or" : Name;
+      "match-types". |- "match-types" : Name;
+      "type-cast". |- "type-cast" : Name;
+      "undefined-doc-function-type". |- "undefined-doc-function-type" : Name;
+      "_minimal-foldl-atom". |- "_minimal-foldl-atom" : Name;
+      "call-native". |- "call-native" : Name;
+      "BadType". |- "BadType" : Name;
+      "BadArgType". |- "BadArgType" : Name;
+      "@doc". |- "@doc" : Name;
+      "@doc-formal". |- "@doc-formal" : Name;
+      "@desc". |- "@desc" : Name;
+      "@param". |- "@param" : Name;
+      "@params". |- "@params" : Name;
+      "@return". |- "@return" : Name;
+      "@item". |- "@item" : Name;
+      "@type". |- "@type" : Name;
+      "/". |- "/" : Name; "=alpha". |- "=alpha" : Name; "abs-math". |- "abs-math" : Name;
+      "acos-math". |- "acos-math" : Name; "add-atom". |- "add-atom" : Name; "add-atoms". |- "add-atoms" : Name;
+      "add-reduct". |- "add-reduct" : Name; "add-reducts". |- "add-reducts" : Name;
+      "asin-math". |- "asin-math" : Name; "assert". |- "assert" : Name;
+      "assertAlphaEqual". |- "assertAlphaEqual" : Name; "assertAlphaEqualMsg". |- "assertAlphaEqualMsg" : Name;
+      "assertAlphaEqualToResult". |- "assertAlphaEqualToResult" : Name;
+      "assertAlphaEqualToResultMsg". |- "assertAlphaEqualToResultMsg" : Name;
+      "assertEqualMsg". |- "assertEqualMsg" : Name;
+      "assertEqualToResultMsg". |- "assertEqualToResultMsg" : Name; "assertIncludes". |- "assertIncludes" : Name;
+      "atan-math". |- "atan-math" : Name; "atom-subst". |- "atom-subst" : Name; "bind!". |- "bind!" : Name;
+      "capture". |- "capture" : Name; "car-atom". |- "car-atom" : Name; "case". |- "case" : Name;
+      "catalog-clear!". |- "catalog-clear!" : Name; "catalog-list!". |- "catalog-list!" : Name;
+      "catalog-update!". |- "catalog-update!" : Name; "cdr-atom". |- "cdr-atom" : Name;
+      "ceil-math". |- "ceil-math" : Name; "chain". |- "chain" : Name; "change-state!". |- "change-state!" : Name;
+      "charsToString". |- "charsToString" : Name; "collapse-bind". |- "collapse-bind" : Name;
+      "cons-atom". |- "cons-atom" : Name; "context-space". |- "context-space" : Name;
+      "cos-math". |- "cos-math" : Name; "decons-atom". |- "decons-atom" : Name; "eval". |- "eval" : Name;
+      "evalc". |- "evalc" : Name; "filter-atom". |- "filter-atom" : Name; "flip". |- "flip" : Name;
+      "floor-math". |- "floor-math" : Name; "foldl-atom". |- "foldl-atom" : Name;
+      "for-each-in-atom". |- "for-each-in-atom" : Name; "format-args". |- "format-args" : Name;
+      "function". |- "function" : Name; "get-atoms". |- "get-atoms" : Name; "get-doc". |- "get-doc" : Name;
+      "get-doc-atom". |- "get-doc-atom" : Name; "get-doc-function". |- "get-doc-function" : Name;
+      "get-doc-params". |- "get-doc-params" : Name; "get-doc-single-atom". |- "get-doc-single-atom" : Name;
+      "get-metatype". |- "get-metatype" : Name; "get-state". |- "get-state" : Name; "get-type". |- "get-type" : Name;
+      "get-type-space". |- "get-type-space" : Name; "git-module!". |- "git-module!" : Name;
+      "help!". |- "help!" : Name; "help-internal!". |- "help-internal!" : Name;
+      "help-param!". |- "help-param!" : Name; "help-space!". |- "help-space!" : Name; "id". |- "id" : Name;
+      "if-decons-expr". |- "if-decons-expr" : Name; "if-equal". |- "if-equal" : Name;
+      "if-error". |- "if-error" : Name; "import!". |- "import!" : Name; "include". |- "include" : Name;
+      "index-atom". |- "index-atom" : Name; "intersection". |- "intersection" : Name;
+      "intersection-atom". |- "intersection-atom" : Name; "is-function". |- "is-function" : Name;
+      "isinf-math". |- "isinf-math" : Name; "isnan-math". |- "isnan-math" : Name; "log-math". |- "log-math" : Name;
+      "map-atom". |- "map-atom" : Name; "max-atom". |- "max-atom" : Name; "metta". |- "metta" : Name;
+      "min-atom". |- "min-atom" : Name; "mod-space!". |- "mod-space!" : Name;
+      "new-random-generator". |- "new-random-generator" : Name; "new-space". |- "new-space" : Name;
+      "new-state". |- "new-state" : Name; "noeval". |- "noeval" : Name; "nop". |- "nop" : Name;
+      "noreduce-eq". |- "noreduce-eq" : Name; "parse". |- "parse" : Name; "pow-math". |- "pow-math" : Name;
+      "pragma!". |- "pragma!" : Name; "print-alternatives!". |- "print-alternatives!" : Name;
+      "print-mods!". |- "print-mods!" : Name; "println!". |- "println!" : Name;
+      "random-float". |- "random-float" : Name; "random-int". |- "random-int" : Name;
+      "register-module!". |- "register-module!" : Name; "remove-atom". |- "remove-atom" : Name;
+      "repr". |- "repr" : Name; "reset-random-generator". |- "reset-random-generator" : Name;
+      "return". |- "return" : Name; "return-on-error". |- "return-on-error" : Name;
+      "round-math". |- "round-math" : Name; "sealed". |- "sealed" : Name;
+      "set-random-seed". |- "set-random-seed" : Name; "sin-math". |- "sin-math" : Name;
+      "size-atom". |- "size-atom" : Name; "sort-strings". |- "sort-strings" : Name;
+      "sqrt-math". |- "sqrt-math" : Name; "stringToChars". |- "stringToChars" : Name;
+      "subtraction". |- "subtraction" : Name; "subtraction-atom". |- "subtraction-atom" : Name;
+      "superpose-bind". |- "superpose-bind" : Name; "switch". |- "switch" : Name;
+      "switch-internal". |- "switch-internal" : Name; "switch-minimal". |- "switch-minimal" : Name;
+      "tan-math". |- "tan-math" : Name; "test". |- "test" : Name; "trace!". |- "trace!" : Name;
+      "trunc-math". |- "trunc-math" : Name; "union". |- "union" : Name; "union-atom". |- "union-atom" : Name;
+      "unique". |- "unique" : Name; "unique-atom". |- "unique-atom" : Name; "unquote". |- "unquote" : Name;
+      "xor". |- "xor" : Name;
+
+      "isUnstated". h:Name |- "isUnstated" h : Bool;
+    }
+    Rewrites {
+      "isUnstated.first-from-pair". |- "isUnstated"("first-from-pair"()) ~> "tt"();
+      "isUnstated.match-type-or". |- "isUnstated"("match-type-or"()) ~> "tt"();
+      "isUnstated.match-types". |- "isUnstated"("match-types"()) ~> "tt"();
+      "isUnstated.type-cast". |- "isUnstated"("type-cast"()) ~> "tt"();
+      "isUnstated.undefined-doc-function-type". |- "isUnstated"("undefined-doc-function-type"()) ~> "tt"();
+      "isUnstated._minimal-foldl-atom". |- "isUnstated"("_minimal-foldl-atom"()) ~> "tt"();
+      "isUnstated.call-native". |- "isUnstated"("call-native"()) ~> "tt"();
+      "isUnstated.BadType". |- "isUnstated"("BadType"()) ~> "tt"();
+      "isUnstated.BadArgType". |- "isUnstated"("BadArgType"()) ~> "tt"();
+      "isUnstated.@doc". |- "isUnstated"("@doc"()) ~> "tt"();
+      "isUnstated.@doc-formal". |- "isUnstated"("@doc-formal"()) ~> "tt"();
+      "isUnstated.@desc". |- "isUnstated"("@desc"()) ~> "tt"();
+      "isUnstated.@param". |- "isUnstated"("@param"()) ~> "tt"();
+      "isUnstated.@params". |- "isUnstated"("@params"()) ~> "tt"();
+      "isUnstated.@return". |- "isUnstated"("@return"()) ~> "tt"();
+      "isUnstated.@item". |- "isUnstated"("@item"()) ~> "tt"();
+      "isUnstated.@type". |- "isUnstated"("@type"()) ~> "tt"();
+      "isUnstated./". |- "isUnstated"("/"()) ~> "tt"(); "isUnstated.=alpha". |- "isUnstated"("=alpha"()) ~> "tt"();
+      "isUnstated.abs-math". |- "isUnstated"("abs-math"()) ~> "tt"();
+      "isUnstated.acos-math". |- "isUnstated"("acos-math"()) ~> "tt"();
+      "isUnstated.add-atom". |- "isUnstated"("add-atom"()) ~> "tt"();
+      "isUnstated.add-atoms". |- "isUnstated"("add-atoms"()) ~> "tt"();
+      "isUnstated.add-reduct". |- "isUnstated"("add-reduct"()) ~> "tt"();
+      "isUnstated.add-reducts". |- "isUnstated"("add-reducts"()) ~> "tt"();
+      "isUnstated.asin-math". |- "isUnstated"("asin-math"()) ~> "tt"();
+      "isUnstated.assert". |- "isUnstated"("assert"()) ~> "tt"();
+      "isUnstated.assertAlphaEqual". |- "isUnstated"("assertAlphaEqual"()) ~> "tt"();
+      "isUnstated.assertAlphaEqualMsg". |- "isUnstated"("assertAlphaEqualMsg"()) ~> "tt"();
+      "isUnstated.assertAlphaEqualToResult". |- "isUnstated"("assertAlphaEqualToResult"()) ~> "tt"();
+      "isUnstated.assertAlphaEqualToResultMsg". |- "isUnstated"("assertAlphaEqualToResultMsg"()) ~> "tt"();
+
+      "isUnstated.assertEqualMsg". |- "isUnstated"("assertEqualMsg"()) ~> "tt"();
+
+      "isUnstated.assertEqualToResultMsg". |- "isUnstated"("assertEqualToResultMsg"()) ~> "tt"();
+      "isUnstated.assertIncludes". |- "isUnstated"("assertIncludes"()) ~> "tt"();
+      "isUnstated.atan-math". |- "isUnstated"("atan-math"()) ~> "tt"();
+      "isUnstated.atom-subst". |- "isUnstated"("atom-subst"()) ~> "tt"();
+      "isUnstated.bind!". |- "isUnstated"("bind!"()) ~> "tt"();
+      "isUnstated.capture". |- "isUnstated"("capture"()) ~> "tt"();
+      "isUnstated.car-atom". |- "isUnstated"("car-atom"()) ~> "tt"();
+      "isUnstated.case". |- "isUnstated"("case"()) ~> "tt"();
+      "isUnstated.catalog-clear!". |- "isUnstated"("catalog-clear!"()) ~> "tt"();
+      "isUnstated.catalog-list!". |- "isUnstated"("catalog-list!"()) ~> "tt"();
+      "isUnstated.catalog-update!". |- "isUnstated"("catalog-update!"()) ~> "tt"();
+      "isUnstated.cdr-atom". |- "isUnstated"("cdr-atom"()) ~> "tt"();
+      "isUnstated.ceil-math". |- "isUnstated"("ceil-math"()) ~> "tt"();
+      "isUnstated.chain". |- "isUnstated"("chain"()) ~> "tt"();
+      "isUnstated.change-state!". |- "isUnstated"("change-state!"()) ~> "tt"();
+      "isUnstated.charsToString". |- "isUnstated"("charsToString"()) ~> "tt"();
+      "isUnstated.collapse-bind". |- "isUnstated"("collapse-bind"()) ~> "tt"();
+      "isUnstated.cons-atom". |- "isUnstated"("cons-atom"()) ~> "tt"();
+      "isUnstated.context-space". |- "isUnstated"("context-space"()) ~> "tt"();
+      "isUnstated.cos-math". |- "isUnstated"("cos-math"()) ~> "tt"();
+      "isUnstated.decons-atom". |- "isUnstated"("decons-atom"()) ~> "tt"();
+      "isUnstated.eval". |- "isUnstated"("eval"()) ~> "tt"();
+      "isUnstated.evalc". |- "isUnstated"("evalc"()) ~> "tt"();
+      "isUnstated.filter-atom". |- "isUnstated"("filter-atom"()) ~> "tt"();
+      "isUnstated.flip". |- "isUnstated"("flip"()) ~> "tt"();
+      "isUnstated.floor-math". |- "isUnstated"("floor-math"()) ~> "tt"();
+      "isUnstated.foldl-atom". |- "isUnstated"("foldl-atom"()) ~> "tt"();
+      "isUnstated.for-each-in-atom". |- "isUnstated"("for-each-in-atom"()) ~> "tt"();
+      "isUnstated.format-args". |- "isUnstated"("format-args"()) ~> "tt"();
+      "isUnstated.function". |- "isUnstated"("function"()) ~> "tt"();
+      "isUnstated.get-atoms". |- "isUnstated"("get-atoms"()) ~> "tt"();
+      "isUnstated.get-doc". |- "isUnstated"("get-doc"()) ~> "tt"();
+      "isUnstated.get-doc-atom". |- "isUnstated"("get-doc-atom"()) ~> "tt"();
+      "isUnstated.get-doc-function". |- "isUnstated"("get-doc-function"()) ~> "tt"();
+      "isUnstated.get-doc-params". |- "isUnstated"("get-doc-params"()) ~> "tt"();
+      "isUnstated.get-doc-single-atom". |- "isUnstated"("get-doc-single-atom"()) ~> "tt"();
+      "isUnstated.get-metatype". |- "isUnstated"("get-metatype"()) ~> "tt"();
+      "isUnstated.get-state". |- "isUnstated"("get-state"()) ~> "tt"();
+      "isUnstated.get-type". |- "isUnstated"("get-type"()) ~> "tt"();
+      "isUnstated.get-type-space". |- "isUnstated"("get-type-space"()) ~> "tt"();
+      "isUnstated.git-module!". |- "isUnstated"("git-module!"()) ~> "tt"();
+      "isUnstated.help!". |- "isUnstated"("help!"()) ~> "tt"();
+      "isUnstated.help-internal!". |- "isUnstated"("help-internal!"()) ~> "tt"();
+      "isUnstated.help-param!". |- "isUnstated"("help-param!"()) ~> "tt"();
+      "isUnstated.help-space!". |- "isUnstated"("help-space!"()) ~> "tt"();
+      "isUnstated.id". |- "isUnstated"("id"()) ~> "tt"();
+      "isUnstated.if-decons-expr". |- "isUnstated"("if-decons-expr"()) ~> "tt"();
+      "isUnstated.if-equal". |- "isUnstated"("if-equal"()) ~> "tt"();
+      "isUnstated.if-error". |- "isUnstated"("if-error"()) ~> "tt"();
+      "isUnstated.import!". |- "isUnstated"("import!"()) ~> "tt"();
+      "isUnstated.include". |- "isUnstated"("include"()) ~> "tt"();
+      "isUnstated.index-atom". |- "isUnstated"("index-atom"()) ~> "tt"();
+      "isUnstated.intersection". |- "isUnstated"("intersection"()) ~> "tt"();
+      "isUnstated.intersection-atom". |- "isUnstated"("intersection-atom"()) ~> "tt"();
+      "isUnstated.is-function". |- "isUnstated"("is-function"()) ~> "tt"();
+      "isUnstated.isinf-math". |- "isUnstated"("isinf-math"()) ~> "tt"();
+      "isUnstated.isnan-math". |- "isUnstated"("isnan-math"()) ~> "tt"();
+      "isUnstated.log-math". |- "isUnstated"("log-math"()) ~> "tt"();
+      "isUnstated.map-atom". |- "isUnstated"("map-atom"()) ~> "tt"();
+      "isUnstated.max-atom". |- "isUnstated"("max-atom"()) ~> "tt"();
+      "isUnstated.metta". |- "isUnstated"("metta"()) ~> "tt"();
+      "isUnstated.min-atom". |- "isUnstated"("min-atom"()) ~> "tt"();
+      "isUnstated.mod-space!". |- "isUnstated"("mod-space!"()) ~> "tt"();
+      "isUnstated.new-random-generator". |- "isUnstated"("new-random-generator"()) ~> "tt"();
+      "isUnstated.new-space". |- "isUnstated"("new-space"()) ~> "tt"();
+      "isUnstated.new-state". |- "isUnstated"("new-state"()) ~> "tt"();
+      "isUnstated.noeval". |- "isUnstated"("noeval"()) ~> "tt"();
+      "isUnstated.nop". |- "isUnstated"("nop"()) ~> "tt"();
+      "isUnstated.noreduce-eq". |- "isUnstated"("noreduce-eq"()) ~> "tt"();
+      "isUnstated.parse". |- "isUnstated"("parse"()) ~> "tt"();
+      "isUnstated.pow-math". |- "isUnstated"("pow-math"()) ~> "tt"();
+      "isUnstated.pragma!". |- "isUnstated"("pragma!"()) ~> "tt"();
+      "isUnstated.print-alternatives!". |- "isUnstated"("print-alternatives!"()) ~> "tt"();
+      "isUnstated.print-mods!". |- "isUnstated"("print-mods!"()) ~> "tt"();
+      "isUnstated.println!". |- "isUnstated"("println!"()) ~> "tt"();
+      "isUnstated.random-float". |- "isUnstated"("random-float"()) ~> "tt"();
+      "isUnstated.random-int". |- "isUnstated"("random-int"()) ~> "tt"();
+      "isUnstated.register-module!". |- "isUnstated"("register-module!"()) ~> "tt"();
+      "isUnstated.remove-atom". |- "isUnstated"("remove-atom"()) ~> "tt"();
+      "isUnstated.repr". |- "isUnstated"("repr"()) ~> "tt"();
+      "isUnstated.reset-random-generator". |- "isUnstated"("reset-random-generator"()) ~> "tt"();
+      "isUnstated.return". |- "isUnstated"("return"()) ~> "tt"();
+      "isUnstated.return-on-error". |- "isUnstated"("return-on-error"()) ~> "tt"();
+      "isUnstated.round-math". |- "isUnstated"("round-math"()) ~> "tt"();
+      "isUnstated.sealed". |- "isUnstated"("sealed"()) ~> "tt"();
+      "isUnstated.set-random-seed". |- "isUnstated"("set-random-seed"()) ~> "tt"();
+      "isUnstated.sin-math". |- "isUnstated"("sin-math"()) ~> "tt"();
+      "isUnstated.size-atom". |- "isUnstated"("size-atom"()) ~> "tt"();
+      "isUnstated.sort-strings". |- "isUnstated"("sort-strings"()) ~> "tt"();
+      "isUnstated.sqrt-math". |- "isUnstated"("sqrt-math"()) ~> "tt"();
+      "isUnstated.stringToChars". |- "isUnstated"("stringToChars"()) ~> "tt"();
+      "isUnstated.subtraction". |- "isUnstated"("subtraction"()) ~> "tt"();
+      "isUnstated.subtraction-atom". |- "isUnstated"("subtraction-atom"()) ~> "tt"();
+      "isUnstated.superpose-bind". |- "isUnstated"("superpose-bind"()) ~> "tt"();
+      "isUnstated.switch". |- "isUnstated"("switch"()) ~> "tt"();
+      "isUnstated.switch-internal". |- "isUnstated"("switch-internal"()) ~> "tt"();
+      "isUnstated.switch-minimal". |- "isUnstated"("switch-minimal"()) ~> "tt"();
+      "isUnstated.tan-math". |- "isUnstated"("tan-math"()) ~> "tt"();
+      "isUnstated.test". |- "isUnstated"("test"()) ~> "tt"();
+      "isUnstated.trace!". |- "isUnstated"("trace!"()) ~> "tt"();
+      "isUnstated.trunc-math". |- "isUnstated"("trunc-math"()) ~> "tt"();
+      "isUnstated.union". |- "isUnstated"("union"()) ~> "tt"();
+      "isUnstated.union-atom". |- "isUnstated"("union-atom"()) ~> "tt"();
+      "isUnstated.unique". |- "isUnstated"("unique"()) ~> "tt"();
+      "isUnstated.unique-atom". |- "isUnstated"("unique-atom"()) ~> "tt"();
+      "isUnstated.unquote". |- "isUnstated"("unquote"()) ~> "tt"();
+      "isUnstated.xor". |- "isUnstated"("xor"()) ~> "tt"();
+      "isUnstated.other". h:Name |
+        "distinct"(h, "first-from-pair"()),
+        "distinct"(h, "match-type-or"()),
+        "distinct"(h, "match-types"()),
+        "distinct"(h, "type-cast"()),
+        "distinct"(h, "undefined-doc-function-type"()),
+        "distinct"(h, "_minimal-foldl-atom"()),
+        "distinct"(h, "call-native"()),
+        "distinct"(h, "BadType"()),
+        "distinct"(h, "BadArgType"()),
+        "distinct"(h, "@doc"()),
+        "distinct"(h, "@doc-formal"()),
+        "distinct"(h, "@desc"()),
+        "distinct"(h, "@param"()),
+        "distinct"(h, "@params"()),
+        "distinct"(h, "@return"()),
+        "distinct"(h, "@item"()),
+        "distinct"(h, "@type"()),
+        "distinct"(h, "/"()), "distinct"(h, "=alpha"()), "distinct"(h, "abs-math"()), "distinct"(h, "acos-math"()),
+        "distinct"(h, "add-atom"()), "distinct"(h, "add-atoms"()), "distinct"(h, "add-reduct"()),
+        "distinct"(h, "add-reducts"()), "distinct"(h, "asin-math"()), "distinct"(h, "assert"()),
+        "distinct"(h, "assertAlphaEqual"()), "distinct"(h, "assertAlphaEqualMsg"()),
+        "distinct"(h, "assertAlphaEqualToResult"()), "distinct"(h, "assertAlphaEqualToResultMsg"()),
+        "distinct"(h, "assertEqualMsg"()),
+        "distinct"(h, "assertEqualToResultMsg"()), "distinct"(h, "assertIncludes"()), "distinct"(h, "atan-math"()),
+        "distinct"(h, "atom-subst"()), "distinct"(h, "bind!"()), "distinct"(h, "capture"()),
+        "distinct"(h, "car-atom"()), "distinct"(h, "case"()), "distinct"(h, "catalog-clear!"()),
+        "distinct"(h, "catalog-list!"()), "distinct"(h, "catalog-update!"()), "distinct"(h, "cdr-atom"()),
+        "distinct"(h, "ceil-math"()), "distinct"(h, "chain"()), "distinct"(h, "change-state!"()),
+        "distinct"(h, "charsToString"()), "distinct"(h, "collapse-bind"()), "distinct"(h, "cons-atom"()),
+        "distinct"(h, "context-space"()), "distinct"(h, "cos-math"()), "distinct"(h, "decons-atom"()),
+        "distinct"(h, "eval"()), "distinct"(h, "evalc"()), "distinct"(h, "filter-atom"()), "distinct"(h, "flip"()),
+        "distinct"(h, "floor-math"()), "distinct"(h, "foldl-atom"()), "distinct"(h, "for-each-in-atom"()),
+        "distinct"(h, "format-args"()), "distinct"(h, "function"()), "distinct"(h, "get-atoms"()),
+        "distinct"(h, "get-doc"()), "distinct"(h, "get-doc-atom"()), "distinct"(h, "get-doc-function"()),
+        "distinct"(h, "get-doc-params"()), "distinct"(h, "get-doc-single-atom"()), "distinct"(h, "get-metatype"()),
+        "distinct"(h, "get-state"()), "distinct"(h, "get-type"()), "distinct"(h, "get-type-space"()),
+        "distinct"(h, "git-module!"()), "distinct"(h, "help!"()), "distinct"(h, "help-internal!"()),
+        "distinct"(h, "help-param!"()), "distinct"(h, "help-space!"()), "distinct"(h, "id"()),
+        "distinct"(h, "if-decons-expr"()), "distinct"(h, "if-equal"()), "distinct"(h, "if-error"()),
+        "distinct"(h, "import!"()), "distinct"(h, "include"()), "distinct"(h, "index-atom"()),
+        "distinct"(h, "intersection"()), "distinct"(h, "intersection-atom"()), "distinct"(h, "is-function"()),
+        "distinct"(h, "isinf-math"()), "distinct"(h, "isnan-math"()), "distinct"(h, "log-math"()),
+        "distinct"(h, "map-atom"()), "distinct"(h, "max-atom"()), "distinct"(h, "metta"()),
+        "distinct"(h, "min-atom"()), "distinct"(h, "mod-space!"()), "distinct"(h, "new-random-generator"()),
+        "distinct"(h, "new-space"()), "distinct"(h, "new-state"()), "distinct"(h, "noeval"()), "distinct"(h, "nop"()),
+        "distinct"(h, "noreduce-eq"()), "distinct"(h, "parse"()), "distinct"(h, "pow-math"()),
+        "distinct"(h, "pragma!"()), "distinct"(h, "print-alternatives!"()), "distinct"(h, "print-mods!"()),
+        "distinct"(h, "println!"()), "distinct"(h, "random-float"()), "distinct"(h, "random-int"()),
+        "distinct"(h, "register-module!"()), "distinct"(h, "remove-atom"()), "distinct"(h, "repr"()),
+        "distinct"(h, "reset-random-generator"()), "distinct"(h, "return"()), "distinct"(h, "return-on-error"()),
+        "distinct"(h, "round-math"()), "distinct"(h, "sealed"()), "distinct"(h, "set-random-seed"()),
+        "distinct"(h, "sin-math"()), "distinct"(h, "size-atom"()), "distinct"(h, "sort-strings"()),
+        "distinct"(h, "sqrt-math"()), "distinct"(h, "stringToChars"()), "distinct"(h, "subtraction"()),
+        "distinct"(h, "subtraction-atom"()), "distinct"(h, "superpose-bind"()), "distinct"(h, "switch"()),
+        "distinct"(h, "switch-internal"()), "distinct"(h, "switch-minimal"()), "distinct"(h, "tan-math"()),
+        "distinct"(h, "test"()), "distinct"(h, "trace!"()), "distinct"(h, "trunc-math"()), "distinct"(h, "union"()),
+        "distinct"(h, "union-atom"()), "distinct"(h, "unique"()), "distinct"(h, "unique-atom"()),
+        "distinct"(h, "unquote"()), "distinct"(h, "xor"())
+        |- "isUnstated"(h) ~> "ff"();
+    }
+  }
+  theory Unstated()
+}

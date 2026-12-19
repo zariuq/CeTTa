@@ -13,12 +13,17 @@ bool lean_fail(LeanKernel *k, LeanVerdict status, const char *reason) {
     return false;
 }
 
+bool lean_give_up(LeanKernel *k, LeanLimit limit, const char *reason) {
+    if (k->status == LEAN_ACCEPT) k->limit = limit;
+    return lean_fail(k, LEAN_RESOURCE, reason);
+}
+
 bool lean_tick(LeanKernel *k) {
     if (k->status != LEAN_ACCEPT) return false;
     uintptr_t here = (uintptr_t)__builtin_frame_address(0);
     size_t depth = here < k->stack_anchor ? k->stack_anchor - here : here - k->stack_anchor;
-    if (depth > k->stack_budget) return lean_fail(k, LEAN_RESOURCE, "stack");
-    if (!k->remaining) return lean_fail(k, LEAN_RESOURCE, "work");
+    if (depth > k->stack_budget) return lean_give_up(k, LEAN_TOO_LARGE, "stack");
+    if (!k->remaining) return lean_give_up(k, LEAN_SPENT, "work");
     --k->remaining;
     if (!(++k->work & 4095u) && eval_native_interrupted())
         return lean_fail(k, LEAN_RESOURCE, "interrupted");
@@ -75,7 +80,7 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEng
     CettaEvalCStackBoundary stack;
     eval_c_stack_boundary_capture(&stack);
     *k = (LeanKernel){.engine = engine, .policy = opts->profile,
-        .remaining = opts->max_steps,
+        .remaining = opts->max_steps, .attempt = LEAN_ATTEMPT,
         .stack_anchor = stack.anchor, .stack_budget = stack.budget_bytes};
     k->borrowed_terms = terms != NULL;
     k->terms = terms ? terms : tc_terms_new();
@@ -139,7 +144,11 @@ void lean_begin(LeanKernel *k, LeanTerm parameters) {
     clear(&k->graph.inferred);
     clear(&k->graph.compared);
     clear(&k->graph.blocked);
+    clear(&k->graph.unfinished);
     clear(&k->graph.weak);
+    clear(&k->graph.origin);
+    clear(&k->graph.constants);
+    k->hidden = false;
     clear(&k->graph.head);
     clear(&k->graph.reusable);
 }
@@ -149,7 +158,10 @@ void lean_graph_free(LeanGraph *g) {
     free(g->inferred.slots);
     free(g->compared.slots);
     free(g->blocked.slots);
+    free(g->unfinished.slots);
     free(g->weak.slots);
+    free(g->origin.slots);
+    free(g->constants.slots);
     free(g->head.slots);
     free(g->reusable.slots);
     free(g->reads.masks);
@@ -186,6 +198,7 @@ bool lean_install(LeanKernel *k, const LeanDecl *decl) {
     if (!lean_reserve(k, (void **)&k->decls, &k->capacity, k->count + 1, sizeof(*decl)))
         return false;
     LeanDecl copy = *decl;
+    copy.hidden = k->hidden || copy.kind == LD_AXIOM || copy.kind == LD_OPAQUE;
     if (copy.rule_count) {
         size_t bytes = copy.rule_count * sizeof(*copy.rules);
         copy.rules = malloc(bytes);

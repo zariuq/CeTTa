@@ -1,0 +1,6 @@
+(: code (-> Atom %Undefined%))
+(= (code $x) (seen $x))
+(: both (-> Number Atom %Undefined%))
+(= (both $n $x) ($n $x))
+!(code (+ 1 2))
+!(both (+ 1 2) (+ 3 4))

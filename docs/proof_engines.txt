@@ -137,7 +137,7 @@ Direct PeTTa evaluation of Lean expressions
 The reference library reads a Lean export from standard input. Run it
 from the checkout with a work allowance per judgment.
 
-  ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_export.metta") !(lean:propose-projections 155000)' < proof.ndjson
+  ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_export.metta") !(lean:propose-compact 300000)' < proof.ndjson
 
 The PeTTa evaluator runs the procedures in lib/lean_evidence.metta on
 the actual terms. A binder body is a function. Calling it with a fresh
@@ -148,29 +148,34 @@ previous declarations. For example, a quotient lift applies the same
 telescope specialization as a recursor. The four quotient records
 produce a single packet.
 
-The output consists of proposals. An end record gives the number of
-packets and input lines. Neither the record nor a packet confers an
-acceptance. Use a matching evidence reader for validation. For example,
-the leanEvidence development executable can feed each declaration to
-PeTTa and check its graph before sending the next declaration.
+The output consists of proposals, one packet of proof steps for each
+declaration. An end record gives the number of packets and input lines.
+Neither the record nor a packet confers an acceptance. Use the evidence
+reader for validation. The leanEvidence development executable can feed
+each declaration to PeTTa and check its graphs before sending the next
+declaration.
 
-  leanEvidence --proj --live ./cetta 155000 proof.ndjson
+  leanEvidence --live ./cetta 300000 proof.ndjson
 
 The external reader checks the declaration policy, inductive blocks,
-quotient package and graph against the original input. The standalone
+quotient package and graphs against the original input. The standalone
 document engines do not invoke it. A decline leaves the question open.
 
-The experimental lean:propose-compact vocabulary includes projections,
-natural and string literals, their constructor expansions and arithmetic.
-Run it with a corresponding compact reader.
+There is one vocabulary of steps. It has the rules of typed equality,
+projections with their reduction and structure eta, natural and string
+literals with their constructor expansions, and the arithmetic on them.
+Three more steps share work. A weakening cites a fact inside the scope
+in which it was proved. A function is applied to all of its arguments at
+once. A step may cite a line of an earlier graph. So a fact is proved
+once and used wherever it holds.
 
-  leanEvidence --compact --live ./cetta 155000 proof.ndjson
+Each let binding has a typing proof, stated as a closed function of the
+variables around it. Even an unused binding needs a proof because
+reducing the body can hide an ill-typed value.
 
-Both vocabularies require a reader that checks a typing proof for
-each let binding in its original scope. Even an unused binding needs
-a proof because reducing the body can hide an ill-typed value.
-The development reader currently declines projection receipts that
-would need these extra claims. Compact replay checks verdicts only.
+With an output file the reader also writes a receipt, a proof for MM0
+checkers. The compilers to Micromath and to Megalodon in MeTTapedia read
+the same packets. They decline projections and literals.
 
 Numerals use decimal strings.
 The producer checks open equations before suggesting an arithmetic step.

@@ -1,0 +1,5 @@
+(= (color) red)
+(= (color) green)
+(= (color) blue)
+(= (walk $n) (if (== $n 0) (color) (let $x (color) (walk (- $n 1)))))
+!(size-atom (collapse (walk 9)))

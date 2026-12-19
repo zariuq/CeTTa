@@ -7,7 +7,7 @@
 /* One pure traversal with fixed parameters. Include the local depth in
  * the key whenever it affects the image. Zero never denotes a result. */
 typedef struct { uint64_t key; TcTerm value; } TcTermEntry;
-typedef struct {
+typedef struct TcTermMemo {
     TcTermEntry *slots;
     size_t capacity, used;
 } TcTermMemo;

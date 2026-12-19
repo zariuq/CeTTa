@@ -3878,7 +3878,8 @@ static void plan_blocks(void) {
     block_site = xmalloc((size_t)N * sizeof(int));
     frame_noinline = xcalloc((size_t)N, 1);
     int *calls = xcalloc((size_t)N, sizeof(int)), *site = xmalloc((size_t)N * sizeof(int));
-    bool *plain = xcalloc((size_t)N, 1), *keeps = xcalloc((size_t)N, 1), *alone = xcalloc((size_t)(nrules ? nrules : 1), 1);
+    bool *plain = xcalloc((size_t)N, 1), *keeps = xcalloc((size_t)N, 1), *alone = xcalloc((size_t)(nrules ? nrules : 1), 1),
+         *tried = xcalloc((size_t)(nrules ? nrules : 1), 1);   /* the rules a leaf tries with others: written there too */
     bool *trialj = xcalloc((size_t)N, 1), *glue = xcalloc((size_t)N, 1);
     bool *seen = xcalloc((size_t)(nnodes ? nnodes : 1), 1);
     int *order = xmalloc((size_t)(nnodes ? nnodes : 1) * sizeof(int));
@@ -3891,7 +3892,9 @@ static void plan_blocks(void) {
         for (int i = 0; i < no; i++) {
             const Node *x = &nodes[order[i]];
             if (x->kind != N_LEAF) continue;
-            if (x->ncand == 1) alone[x->rule] = true; else trialj[c] = true;
+            if (x->ncand == 1) { alone[x->rule] = true; continue; }
+            trialj[c] = true;
+            for (int q = 0; q < x->ncand; q++) tried[x->cand[q]] = true;
         }
     }
     for (int i = 0; i < nnative_ops; i++)
@@ -3921,7 +3924,7 @@ static void plan_blocks(void) {
             continue;
         const Rule *r = &rules[site[J] / 512];
         int j = site[J] % 512, C = r->head;
-        if (j >= 511 || !alone[r->id] || ctors[C].nondet || native_op_of(C) >= 0 || (need_u && need_u[C]) || (need_ua && need_ua[C]) ||
+        if (j >= 511 || !alone[r->id] || tried[r->id] || ctors[C].nondet || native_op_of(C) >= 0 || (need_u && need_u[C]) || (need_ua && need_ua[C]) ||
             (need_uau && need_uau[C]) || (need_pa && need_pa[C]) || (need_pau && need_pau[C]) || (peel_elig && peel_elig[C]) || (trmc_w && trmc_w[r->id] >= 0 && j >= r->np - 2))
             continue;
         plain[J] = true;
@@ -3963,7 +3966,7 @@ static void plan_blocks(void) {
             continue;
         if (ctors[rules[site[J] / 512].head].recursive) { frame_noinline[J] = true; n_frame_noinline++; }
     }
-    free(calls); free(site); free(plain); free(keeps); free(alone); free(trialj); free(glue); free(seen); free(order);
+    free(calls); free(site); free(plain); free(keeps); free(alone); free(tried); free(trialj); free(glue); free(seen); free(order);
     fprintf(stderr, "rulec: %d judgments written as blocks of their callers; %d kept procedures for their recursive callers' frames; "
             "%d called at several places kept one procedure\n", n_blocks, n_frame_noinline, n_shared_noinline);
 }

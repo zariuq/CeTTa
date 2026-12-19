@@ -28,25 +28,21 @@
    (Define (sort-of $a) (Check $v $a)
      (under (|-> ($x) (Infer ($body $x))))))
 
-; A field is used exactly when replacing it by a fresh variable
-; changes the remaining type.
-(= (uses-field $family $value)
-   (Different (Instantiate $family $value) (Instantiate $family FreshInput)))
-
-; Each earlier field specializes the rest of the constructor's type.
-; For a family that may live in Prop, the selected field must be a
-; proposition. Checking the last dependent projection checks its prefix.
+; The type of a field is the next domain of the constructor's type at the
+; parameters and the earlier fields. For a family that may live in Prop,
+; the selected field must be a proposition, and so must each earlier field
+; that the rest of that type mentions. Checking the projection of the last
+; one checks the others.
 (= (derive (Field $path))
    (let* (($p (Expose (Infer (Receiver $path))))
           ($t (TypeOf $p))
           ($s (sort-of $t))
-          ($fields (proof:fold Instantiate (ConstructorType $path $t) (Parameters $t)))
-          ($prior (EarlierFields $path))
-          ($a (Domain (proof:fold Instantiate $fields $prior))))
+          ($a (DomainAfter (ConstructorType $path $t)
+                           (Append (Parameters $t) (EarlierFields $path)))))
      (IfData $s
        (Project $p $s $a)
        (ProjectProof $p $s (AsProp (sort-of $a))
-         (proof:select-last Instantiate uses-field $fields $prior) (under (|-> ($v) (Infer $v)))))))
+         (LastMentioned $path) (under (|-> ($v) (Infer $v)))))))
 
 (= (derive (HasType $term $expected))
    (let $actual (Infer $term)
@@ -207,7 +203,8 @@
 
 ; Weak head evaluation is the reflexive transitive closure of a head
 ; step. At a projection only its receiver is demanded. At a recursor
-; only the major premise is demanded before selecting a branch.
+; only the major premise is demanded before selecting a branch. A proof
+; that a theorem hides still equals one in constructor form.
 (= (derive (WeakHead $x))
    (Iterate $x (under (|-> ($t) (HeadStep $t)))))
 
@@ -219,12 +216,14 @@
    (let $s (Argument $x)
      (First (ByCase $x (First (ConstructorWitness $s) (DataHead $s)))
        (First (Given (HasK $x) (ByCase $x (UniqueProof $x)))
-              (Given (RecordElim $x) (ByCase $x (ExpandRecord $s)))))))
+         (First (Given (RecordElim $x) (ByCase $x (ExpandRecord $s)))
+                (ByCase $x (ProofForm $x)))))))
 
 (= (evaluateHead (ApplicationHead $x))
    (First (AtBeta $x)
      (First (Given (AtRecursor $x) (UseRecursor $x))
-       (First (Given (AtQuotient $x) (UseQuotient $x (Whnf (Argument $x))))
+       (First (Given (AtQuotient $x)
+                (First (UseQuotient $x (Whnf (Argument $x))) (UseQuotient $x (ProofForm $x))))
          (First (Given (MayUnfold $x) (First (Arithmetic $x) (Unfold $x)))
                 (UnderApplication $x))))))
 
@@ -237,11 +236,15 @@
    (proof:foldr1 Earlier
      ((Solve (First (Identical $x $y)
                (First (CommonDefinition $x $y) (either-way Observe $x $y))))
-      (Advance (ReduceOffset $x $y) (ReduceOffset $y $x))
+      ; Two proofs agree exactly when their propositions do. That their
+      ; arguments agree can be plain to see.
+      (Solve (Given (ProofCandidate $x $y)
+               (First (Given (Similar $x $y) (Attempt (Congruent $x $y)))
+                      (ProofEquality $x $y))))
+      (Stuck (IsProof $x))
       (Solve (First (SameReceiver $x $y) (either-way VisibleField $x $y)))
       (Solve (Given (Similar $x $y) (Congruent $x $y)))
-      (Solve (Given (ClosedNumbers $x $y) (MeetHeads (Whnf $x) (Whnf $y))))
-      (Solve (Given (ProofCandidate $x $y) (ProofEquality $x $y)))
+      (Advance (ReduceOffset $x $y) (ReduceOffset $y $x))
       (Stuck (Incompatible $x $y))
       (Solve (either-way ExpandString $x $y))
       (Advance (Principal $x) (Principal $y))

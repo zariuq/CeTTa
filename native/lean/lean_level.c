@@ -158,6 +158,14 @@ bool lean_level_positive(LeanKernel *k, LeanTerm u) {
     return false;
 }
 
+/* Is the level above zero under some assignment, if not under all? The
+ * fields of a family in such a sort need no guard. Its declared level is
+ * not always zero either, so it bounds the level of every field, and
+ * wherever the family is a proposition the fields are proofs. */
+bool lean_level_nonzero(LeanKernel *k, LeanTerm u) {
+    return lean_level_positive(k, u) || (!lean_level_eq(k, u, k->zero) && !k->status);
+}
+
 /* The two authored procedures compute with finite maxima. Values under
  * Every, SomeOf and Collect are the actual summands of the outer maximum.
  * The operations on the guard sets and the antichain representation are

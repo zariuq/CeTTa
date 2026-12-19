@@ -1,0 +1,6 @@
+(= (h) 5)
+(= (h) 6)
+(b 1)
+(b 2)
+!(collapse (h))
+!(collapse (match &self (b $x) $x))

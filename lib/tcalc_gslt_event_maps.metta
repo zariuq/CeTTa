@@ -67,7 +67,7 @@
           ($duplicate (gslt:refused "repeated event table" $stage)))))
       ($bad (gslt:refused "expected a stage and its proofs" $table)))))
 
-(= (event:proof identity (Row $_ $graph) $program $profile) (Ok $graph))
+(= (event:proof identity $row $program $profile) (Ok $row))
 (= (event:proof (Action $map $before $after) (Row $claim $_) $program $profile)
    (case (ind:proof-image path $map $before $after $claim $profile)
      (((Transported $path) (event:target $program $path $profile))
@@ -84,16 +84,20 @@
 
 (= (event:target $program $path $profile)
    (case (gslt:one-step-image $path)
-     (((Ok $image) (event:read $program $image $profile)) ($bad $bad))))
+     (((Ok $image)
+       (case (event:read $program $image $profile)
+         (((Ok $graph) (Ok (Row $image $graph))) ($bad $bad))))
+      ($bad $bad))))
 
-(= (event:check $action LNil $program $target LNil $profile)
+(= (event:valid-action $action)
    (case $action
      ((identity (Ok)) ((Action $_ $_ $_) (Ok)) ((Route $_ $_ $_ $_) (Ok)) ($bad $bad))))
+(= (event:check $action LNil $program $target LNil $profile) (event:valid-action $action))
 (= (event:check $action (LCons $row $rows) $program $target (LCons $i $indices) $profile)
    (case (gslt:nth $target $i)
      (((some (Row $_ $expected))
        (case (event:proof $action $row $program $profile)
-         (((Ok $image)
+         (((Ok (Row $_ $image))
            (if (gslt:alpha-eq $image $expected)
                (event:check $action $rows $program $target $indices $profile)
                (gslt:refused "the receiving position has a different proof" $i)))
@@ -591,3 +595,199 @@
               ($bad $bad)))
            (gslt:refused "the event comparisons differ" $questions)))
       ($bad (gslt:refused "expected a receipt for event comparisons" $bad)))))
+
+; Each column pairs a pattern position (its index) with a subject
+; position. Source columns carry one proof. A receiving column lists
+; its nonempty fibre of source pairs. Two such columns may cite the
+; same source pair, and a source pair may disappear.
+(= (event:columns LNil) (Ok LNil))
+(= (event:columns (LCons $slot $slots))
+   (case (ind:fields slot $slot)
+     (((Ok (LCons $j (LCons $first $rest)))
+       (case (event:columns $slots)
+         (((Ok $more) (Ok (LCons ($j (LCons $first $rest)) $more)))
+          ($bad $bad))))
+      ($_ (gslt:refused "a match needs nonempty slots" $slot)))))
+
+(= (event:permutation $slots)
+   (case (event:columns $slots)
+     (((Ok $columns)
+       (let $order (gslt:match-targets $columns)
+         (if (and (ind:naturals $order) (gslt:permutation (gslt:range-from 0 (gslt:length $order)) $order))
+             (Ok $columns)
+             (gslt:refused "the match does not permute the subject" $order))))
+      ($bad $bad))))
+
+; Check even the entries that the first hop erases.
+(= (event:read-match $program LNil $profile) (Ok LNil))
+(= (event:read-match $program (LCons ($j $claims) $rest) $profile)
+   (case $claims
+     (((LCons $claim LNil)
+       (case (event:read $program $claim $profile)
+         (((Ok $graph)
+           (case (event:read-match $program $rest $profile)
+             (((Ok $tail) (Ok (LCons ($j (Row $claim $graph)) $tail))) ($bad $bad))))
+          ($bad $bad))))
+      ($_ (gslt:refused "a source slot needs exactly one proof" $j)))))
+
+(= (event:at-pair $rows $pair)
+   (case $pair
+     ((($i $j)
+       (if (and (gslt:stage-search-natural $i) (gslt:stage-search-natural $j))
+           (case (gslt:nth $rows $i)
+             (((some ($j $row)) (Ok $row))
+              ($_ (gslt:refused "the source pair is absent" $pair))))
+           (gslt:refused "expected two source positions" $pair)))
+      ($_ (gslt:refused "expected two source positions" $pair)))))
+
+; Compare the replayed graphs, including every child proof. Keep the
+; submitted claim with its graph for replay at the next hop.
+(= (event:fibre $action $program $rows LNil $profile (some $picked)) (Ok $picked))
+(= (event:fibre $action $program $rows (LCons $pair $rest) $profile $chosen)
+   (case (event:at-pair $rows $pair)
+     (((Ok $row)
+       (case (event:proof $action $row $program $profile)
+         (((Ok (Row $claim $image))
+           (case $chosen
+             ((none (event:fibre $action $program $rows $rest $profile (some (Row $claim $image))))
+              ((some (Row $_ $expected))
+               (if (gslt:alpha-eq $image $expected)
+                   (event:fibre $action $program $rows $rest $profile $chosen)
+                   (gslt:refused "the selected proof images disagree at a shared slot" $pair))))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (event:place $action $program $rows LNil $profile) (Ok LNil))
+(= (event:place $action $program $rows (LCons ($j $pairs) $rest) $profile)
+   (case (event:fibre $action $program $rows $pairs $profile none)
+     (((Ok $row)
+       (case (event:place $action $program $rows $rest $profile)
+         (((Ok $tail) (Ok (LCons ($j $row) $tail))) ($bad $bad))))
+      ($bad $bad))))
+
+(= (event:write-match LNil) ())
+(= (event:write-match (LCons ($j (Row $claim $_)) $rest))
+   (cons-atom (slot $j $claim) (event:write-match $rest)))
+
+; Probe declared operators on distinct formal arguments with their
+; ordinary binder depths. Work on the syntax before taking a collection
+; quotient. An internal binder contributes no argument of its own.
+(= (event:origins $arity $depth $term)
+   (case (gslt:binder-form $term)
+     (((some (Binder $_ $_ $body)) (event:origins $arity (+ 1 $depth) $body))
+      (none
+       (if (== (get-metatype $term) Expression)
+           (event:arguments $arity $depth (gslt:tuple-list $term))
+           (case (gslt:evidence-index $term)
+             ((none LNil)
+              ((some $i)
+               (if (< $i $depth) LNil
+                   (LCons (- (- $arity 1) (- $i $depth)) LNil))))))))))
+
+(= (event:arguments $arity $depth LNil) LNil)
+(= (event:arguments $arity $depth (LCons $x $xs))
+   (gslt:append (event:origins $arity $depth $x) (event:arguments $arity $depth $xs)))
+
+(= (event:formal $name $n LNil) LNil)
+(= (event:formal $name $n (LCons $head $tail))
+   (let $rest (event:formal $name $n $tail)
+     (case $head
+       (((template $n $body)
+         (if (== (car-atom $body) $name) (LCons $head $rest) $rest))
+        ($_ $rest)))))
+
+(= (event:trace $name $n $declared $syntax $profile)
+   (case (gslt:dedup (event:formal $name $n $declared))
+     (((LCons $op LNil)
+       (case (ind:operator $syntax $op $profile)
+         (((Ok (template $n $body))
+           (let $uses (event:origins $n 0 $body)
+             (if (ind:naturals $uses) (Ok $uses) (gslt:refused "escaped template parameter" $name))))
+          ($bad $bad))))
+      (LNil (gslt:refused "expected a declared operator at this arity" ($name $n)))
+      ($_ (TransportPending operator-reading $name)))))
+
+; Choose a receiving subject occurrence in the required fibre, then
+; remove just that occurrence. Distinct equal copies retain their rank.
+(= (event:number LNil $j) LNil)
+(= (event:number (LCons $x $xs) $j) (LCons ($j $x) (event:number $xs (+ 1 $j))))
+
+(= (event:assign $rows LNil $free $placed)
+   (if (== $free LNil) (gslt:reverse $placed) (empty)))
+(= (event:assign $rows (LCons $i $tail) $free $placed)
+   (case (gslt:nth $rows $i)
+     (((some ($j $_))
+       (let* (($choices (gslt:list-to-tuple $free)) (($slot $origin) (superpose $choices)))
+         (if (== $origin $j)
+             (event:assign $rows $tail (gslt:remove-name ($slot $origin) $free)
+               (LCons ($slot (LCons ($i $j) LNil)) $placed))
+             (empty))))
+      (none (empty)))))
+
+(= (event:layout (Columns $columns) $source $syntax $rows $profile) (Ok $columns))
+(= (event:layout (Infer $left $right) (Presented $_ $lang $_) $syntax $rows $profile)
+   (let* (($declared (ind:generators (gslt:language-terms $lang)))
+          ($n (gslt:length $rows)))
+     (case (Pair (event:trace $left $n $declared $syntax $profile)
+                 (event:trace $right $n $declared $syntax $profile))
+       (((Pair (Ok $p) (Ok $q))
+         (let $plans (collapse (event:assign $rows $p (event:number $q 0) LNil))
+           (if (== $plans ())
+               (gslt:refused "no permutation preserves the parameter origins" ($left $right))
+               (let $plan (superpose $plans) (Ok $plan)))))
+        ((Pair (Ok $_) $bad) $bad)
+        ((Pair $bad $_) $bad)))))
+
+(= (event:match-route (StageProgram $stage $_ $_) $rows LNil $lib $profile)
+   (Ok (cons-atom at (cons-atom $stage (event:write-match $rows)))))
+(= (event:match-route $from $rows (LCons $next $rest) $lib $profile)
+   (case $next
+     (((infer $hop $left $right) (event:match-hop $from $rows $hop (Infer $left $right) $rest $lib $profile))
+      ($_ (case (ind:fields place $next)
+           (((Ok (LCons $hop $slots))
+             (case (event:permutation $slots)
+               (((Ok $columns) (event:match-hop $from $rows $hop (Columns $columns) $rest $lib $profile))
+                ($bad $bad))))
+            ($_ (gslt:refused "expected a placement along a stage map" $next))))))))
+
+; A hop can discard every row. It still owes the map of declarations
+; and the image of the supplied relation environment.
+(= (event:compile-hop (StageProgram $from $source $text) $to $map $lib $profile)
+   (if (ind:identity-map $from $to $map)
+       (Ok (gslt:interp-stage LNil LNil LNil LNil LNil) (StageProgram $to $source $text) identity)
+       (gslt:checked-probe-action (StageProgram $from $source $text) $to $map $lib $profile)))
+
+(= (event:match-hop (StageProgram $from $source $text) $rows $hop $how $rest $lib $profile)
+   (case (gslt:route-arrow $from $hop $lib)
+     (((Ok $to $map)
+       (let $checks (gslt:route-profile $profile)
+         (case (event:compile-hop (StageProgram $from $source $text) $to $map $lib $checks)
+           (((Ok $syntax (StageProgram $at $actual $program) $action)
+             (case (event:layout $how $source $syntax $rows $checks)
+               (((Ok $columns)
+                 (case (event:place $action $program $rows $columns $profile)
+                   (((Ok $out) (event:match-route (StageProgram $at $actual $program) $out $rest $lib $profile))
+                    ($bad $bad))))
+                ($bad $bad))))
+            ($bad $bad)))))
+      ($bad $bad))))
+
+(= (event:match-source $from $slots $hops $lib $profile)
+   (case (gslt:compile-probe-stage $from $lib)
+     (((Ok (StageProgram $at $source $program))
+       (case (event:permutation $slots)
+         (((Ok $columns)
+           (case (event:read-match $program $columns $profile)
+             (((Ok $rows) (event:match-route (StageProgram $at $source $program) $rows $hops $lib $profile)) ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+(= (gslt:transport-transform-match $source $route $library $work)
+   (if (is-ground (quote ($source $route)))
+       (case (Pair (ind:fields at $source) (ind:fields via $route))
+         (((Pair (Ok (LCons $from $slots)) (Ok $hops))
+           (case (gslt:stage-work $work)
+             (((Ok $n $policy) (event:match-source $from $slots $hops $library (gslt:stage-profile $n $policy)))
+              ($bad $bad))))
+          ($_ (gslt:refused "expected an initial match and a route of placements" $source))))
+       (gslt:refused "a match and its placements must be ground" evidence)))

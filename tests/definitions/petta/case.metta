@@ -1,0 +1,7 @@
+(= (name $n) (case $n ((1 one) (2 two) ($other (many $other)))))
+!(name 1)
+!(name 2)
+!(name 7)
+!(case (pair 1 2) (((pair $a $a) same) ((pair $a $b) (differ $a $b))))
+!(case (superpose (1 2 3)) ((1 a) (3 c)))
+!(case foo ((bar 1)))

@@ -1,0 +1,12 @@
+; an atom that no equation applies to is its own value; a query is an expression
+!(number 7)
+!(number -7)
+!(number 123456789012345678901234567890)
+!(text "a text")
+!(text "with \"marks\" and \\")
+!(truth True False)
+!(foo)
+!()
+!(foo 1 "s")
+!((1 2) (3 (4)))
+!(1 2 3)

@@ -32,15 +32,20 @@ def partial_frontier(binary, search, work):
     first, second, end = forms("\n".join(execute(binary, program, goal, 1000)))
     assert end[:2] == ("outgoing", "complete"), end
     assert {edge[1][4] for edge in (first, second)} == {('"Answer"',), ('"Spin"',)}
-    claims = execute(binary, program, '(derivations "Goal" ("Start"))', 1000)
+    derivations = '(derivations "Goal" ("Start"))'
+    claims = execute(binary, program, derivations, 1000)
     assert len(claims) == 4 and claims[-1].startswith("(derivations complete "), claims
     assert sum('~> ("Answer")' in claim for claim in claims) == 2, claims
-    for budget in range(1, int(end[2][1]) + 1):
-        output = execute(binary, program, goal, budget)
-        if len(output) == 2 and output[-1].startswith("(outgoing unfinished "):
-            assert forms(output[0]) == [first], output
-            return budget
-    raise AssertionError("no one-edge prefix of the two-target frontier")
+    def prefix(request, tag, status, expected):
+        for budget in range(1, int(status[2][1]) + 1):
+            output = execute(binary, program, request, budget)
+            if len(output) == 2 and output[-1].startswith(f"({tag} unfinished "):
+                assert forms(output[0]) == [expected], output
+                return budget
+        raise AssertionError(f"no one-edge prefix for {tag}")
+
+    return (prefix(goal, "outgoing", end, first),
+            prefix(derivations, "derivations", forms(claims[-1])[0], forms(claims[0])[0]))
 
 
 def stuck_states(work, batch):
@@ -69,6 +74,92 @@ def stuck_states(work, batch):
         assert all(r[0] == "gslt:refused" for r in rows[2:]), rows
 
 
+def generated_successors(work, batch):
+    """A specified endpoint can supply an argument even when the frontier is infinite."""
+    module = work / "Words.module"
+    module.write_text("""Module Words {
+  Theory Words() {
+    Types { T; }
+    Terms {
+      token Word letter+ ;
+      Start . |- "start" : T;
+      Write . w:Word |- "write" w : T;
+    }
+    Judgments { val(Word); }
+    Inferences { Val . w:Word |- val(w); }
+    Rewrites { Go . w:Word | val(w) |- "Start"() ~> "Write"(w); }
+  }
+  theory Words()
+}
+""")
+    start = f'(at (stage {json.dumps(str(module))} "Words") "T" ("Start"))'
+    hit = '(is (point "T" ("Write" "longword")))'
+    miss = '(is (point "T" ("Start")))'
+    for mode in ("declared", "compatible"):
+        questions = [Query(start, formula, mode, 12000) for formula in (
+            f"(dia {hit})", f"(box (not {hit}))", f"(dia {miss})", f"(box (not {miss}))", "(box top)")]
+        answers = batch(f"words-{mode}", [q.ask() for q in questions])
+        assert [a[:2] for a in answers] == [
+            ("modal", sign) for sign in ("yes", "no", "pending", "pending", "pending")], answers
+        claims = [q.replay(a, 30000) for q, a in zip(questions, answers[:2])]
+        assert batch(f"words-replay-{mode}", claims) == [("modal-checked", "yes"), ("modal-checked", "no")]
+
+
+def weighted(batch, partial):
+    answer = '(is (point "Goal" ("Answer")))'
+    costs = '(weights ("AnswerOnce" 2) ("AnswerAgain" 3))'
+    queries = {
+        "count": (f"declared (start) 2 unit {answer}", "yes"),
+        "two": (f"declared (start) 3 unit {answer}", "no"),
+        "enough": (f"declared (start) 5 {costs} {answer}", "yes"),
+        "short": (f"declared (start) 6 {costs} {answer}", "no"),
+        "none": ("declared (other) 1 unit top", "no"),
+        "zero": ("declared (other) 0 unit bot", "yes"),
+        "changed-sort": ('declared (toss) 1 unit (is (point "Side" ("T")))', "yes"),
+        "nested": ("compatible (nested) 1 unit top", "yes"),
+        "continuation": ("declared (start) 2 unit (box bot)", "yes"),
+    }
+
+    def observe(name, work=1000):
+        return f"!(gslt:observe-transform-weight {queries[name][0]} LNil {work})"
+
+    def replay(name, proof, work=2000):
+        return f"!(gslt:check-transform-weight {queries[name][0]} {display(proof)} LNil {work})"
+
+    answers = dict(zip(queries, batch("weighted", [observe(q) for q in queries]), strict=True))
+    for q, (_, sign) in queries.items():
+        assert answers[q][:2] == ("modal", sign), (q, answers[q])
+    checked = batch("weighted-replay", [replay(q, a) for q, a in answers.items()])
+    assert checked == [("modal-checked", sign) for _, sign in queries.values()], checked
+
+    positive, negative = answers["enough"], answers["short"]
+    _, first, (_, second, end) = positive[3][1]
+    assert end == "LNil" and first != second, positive
+    reordered = positive[:3] + (("selection", ("LCons", second, ("LCons", first, "LNil"))),)
+    # Duplicating the heavier proof could meet the threshold by itself.
+    heavy = next(p for p in (first, second) if '"AnswerAgain"' in display(p))
+    doubled = positive[:3] + (("selection", ("LCons", heavy, ("LCons", heavy, "LNil"))),)
+    omitted = negative[:3] + (("selection", ("LCons", first, "LNil")),)
+    accepted, *rejected = batch("weighted-changes", [
+        replay("enough", reordered), replay("enough", doubled), replay("short", omitted),
+        replay("short", positive), replay("enough", negative),
+        '!(gslt:observe-transform-weight declared (start) -1 unit top LNil 1000)',
+        '!(gslt:observe-transform-weight declared (start) 1 (weights ("Wait" 3) ("Wait" 2)) top LNil 1000)',
+        '!(gslt:observe-transform-weight declared (start) 1 (weights ("Wait" -2)) top LNil 1000)',
+    ])
+    assert accepted == ("modal-checked", "yes"), accepted
+    assert all(proof[0] == "gslt:refused" for proof in rejected), rejected
+    # One published proof already suffices for the first question.
+    witnessed, waiting, retry = batch("weighted-open", [
+        f"!(gslt:observe-transform-weight declared (start) 1 unit top LNil {partial})",
+        f"!(gslt:observe-transform-weight declared (start) 2 unit top LNil {partial})",
+        replay("short", negative, partial),
+    ])
+    assert witnessed[:2] == ("modal", "yes"), witnessed
+    assert waiting[:2] == retry[:2] == ("modal", "pending"), (waiting, retry)
+    print(f"Checked {len(queries)} weighted questions with replay, altered selections and an open frontier.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -81,7 +172,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     here = Path(__file__).resolve().parent
     search = here / "modules/must/Search.module"
-    partial = partial_frontier(binary, search, work)
+    partial, one_proof = partial_frontier(binary, search, work)
 
     def path(p):
         return json.dumps(str(p.resolve(strict=True)))
@@ -110,7 +201,9 @@ def main():
             answers.append(answer)
         return answers
 
+    weighted(batch, one_proof)
     stuck_states(work, batch)
+    generated_successors(work, batch)
     tail = '(dia (is (point "Side" ("T"))))'
     only_heads = '(box (is (point "Side" ("H"))))'
     continuing = '(box (or (is (point "Goal" ("Answer"))) (dia (is (point "Goal" ("Spin"))))))'

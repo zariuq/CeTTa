@@ -110,6 +110,247 @@ def check_diagram(binary, work, library, data):
     print("Lean and CeTTa agree on seven proof actions, the failed early comparison and the later merger.")
 
 
+def positions(answer):
+    [(ok, (tag, _, _, legs))] = forms(answer)
+    assert (ok, tag, legs[0]) == ("Ok", "event-cone", "legs"), answer
+    return [tuple(map(int, row[2:])) for row in legs[1:]]
+
+
+def collection_square(binary, work, library):
+    """The two syntax actions agree. An equal pair of final values still has two proofs."""
+    module = work / "Moves.module"
+    module.write_text("""Module Moves {
+  Theory Main() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Z . |- "z" : T;
+      E . |- "e" : T;
+      Out . x:T, y:T |- "out" x y : T;
+      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : T ![bare, flatten, unit "E"];
+    }
+    Rewrites {
+      Select . x:T, y:T |- "Bag"({x, y}) ~> "Out"(x,y);
+    }
+  }
+  theory Main()
+}""")
+
+    # Order each table by the occurrence selected from the canonical bag.
+    def take(left, right, x, y, choice):
+        goal = f'("Out" ("{x}") ("{y}"))'
+        return (f'(prove "T" ("Bag" ("{left}") ("{right}")) ~> {goal} '
+                f'(witness (rewrite "Select" (at (choose {choice})) {goal})))')
+
+    def pair(left, right, lo, hi):
+        return take(left, right, lo, hi, "1 0 1"), take(left, right, hi, lo, "0 1 1")
+
+    source = pair("A", "B", "A", "B")
+    middle = pair("B", "A", "A", "B")
+    target = pair("Z", "Z", "Z", "Z")
+    inferred = (source[0].replace("(at (choose 1 0 1))", "(at)"),
+                source[1].replace("(at (choose 0 1 1))", "(at)"))
+    script = work / "bag-square.metta"
+    script.write_text(f"""!(import! &self {json.dumps(str(library))})
+(= (vertex $i) (stage-at $i (stage {json.dumps(str(module))} "Main")))
+""" + r'''(= (exchange) (interpret (sorts) (operators ("A" "\"B\"()") ("B" "\"A\"()")) (judgments)))
+(= (identify) (interpret (sorts) (operators ("A" "\"Z\"()") ("B" "\"Z\"()")) (judgments)))
+(= (swap-to-middle) (to (vertex 1) (exchange)))
+(= (tie-at-end) (to (vertex 2) (identify)))
+(= (triangle) (diagram (stages (vertex 0) (vertex 1) (vertex 2))
+  (arrows (arrow (vertex 0) (swap-to-middle)) (arrow (vertex 1) (tie-at-end)) (arrow (vertex 0) (tie-at-end)))
+  (cone (vertex 2) (routes (word 2) (word 1) (word)))))
+!(gslt:check-transform-cone (triangle) LNil 500000)
+(= (edges $arrows $tip $routes $tables $actions $stages)
+   (gslt:check-transform-event-cone (diagram $stages $arrows (cone $tip $routes)) $tables $actions LNil 500000))
+''' + f'''(= (initial) (at (vertex 0) {' '.join(source)}))
+(= (inferred) (at (vertex 0) {' '.join(inferred)}))
+(= (middle) (at (vertex 1) {' '.join(middle)}))
+(= (final) (at (vertex 2) {' '.join(target)}))
+(= (direct $table $i $j)
+   (edges (arrows (arrow (vertex 0) (tie-at-end))) (vertex 2) (routes (word 0) (word))
+     (tables $table (final)) (actions (at 0 $i $j)) (stages (vertex 0) (vertex 2))))
+!(direct (initial) 0 1)
+!(direct (inferred) 0 1)
+!(direct (initial) 1 0)
+!(direct (initial) 0 0)
+!(edges (arrows (arrow (vertex 0) (swap-to-middle)) (arrow (vertex 1) (tie-at-end))) (vertex 2) (routes (word 0 1) (word 1) (word))
+    (tables (initial) (middle) (final)) (actions (at 0 1 0) (at 1 0 1)) (stages (vertex 0) (vertex 1) (vertex 2)))
+!(gslt:check-transform-event-cone (triangle) (tables (initial) (middle) (final))
+    (actions (at 0 1 0) (at 1 0 1) (at 2 0 1)) LNil 500000)
+''')
+    loaded, syntax, direct, implicit, swapped, merged, via, conflict = run(binary, script).splitlines()
+    assert loaded == "true" and syntax.startswith("(Ok (syntax-action "), syntax
+    assert positions(direct) == positions(implicit) == [(0, 1), (0, 1)]
+    for wrong in swapped, merged:
+        assert wrong.startswith('(gslt:refused "the receiving position has a different proof"'), wrong
+    assert positions(via) == [(1, 0), (0, 1), (0, 1)]
+    assert conflict.startswith('(gslt:refused "a generator changes the receiving occurrence"'), conflict
+    print("Both legs kept the selected copies. Only syntax commuted in the triangle.")
+
+
+def contribution(binary, work, library):
+    """The new bag has the old size. Neither slot means what it did before."""
+    from guest_derivations import compile_source, execute
+
+    for kind, syntax, form, count in (("bag", "HashBag", "{x,y}", 4),
+                                      ("set", "HashSet", "#{x,y}", 9),
+                                      ("vector", "Vec", "[x,y]", 3)):
+        def theory(name, head, extra):
+            return f'''Theory {name}() {{
+              Types {{ T; }}
+              Terms {{
+                A . |- "a" : T;
+                B . |- "b" : T;
+                C . |- "c" : T;
+                E . |- "e" : T;
+                Done . |- "done" : T;
+                Bag2 . xs:{syntax}(T) |- "i(" xs sep(",") ")" : T ![bare, flatten, unit "E"];
+                {extra}
+              }}
+              Rewrites {{ Fire . x:T, y:T |- "{head}"({form}) ~> "Done"(); }}
+            }}'''
+
+        outer = f'Outer . xs:{syntax}(T) |- "o(" xs sep(",") ")" : T ![bare, flatten, unit "E"];'
+        module = work / f"Contribution-{kind}.module"
+        module.write_text("Module Contribution {\n" + theory("Source", "Outer", outer) +
+                          "\n" + theory("Target", "Bag2", "") + "\n theory Source()\n}")
+        code = compile_source(binary, module, work)
+        claims, expected = [], []
+        for term, empty in [('("Outer" ("Bag2" ("A") ("B")) ("C"))', False),
+                            ('("Outer" ("C") ("C"))', True)]:
+            *edges, done = execute(binary, code, f'(derivations "T" {term})', 80000)
+            assert done.startswith("(derivations complete "), done
+            assert edges, (kind, term)
+            if not empty:
+                assert len(edges) == count, edges
+            for edge in edges:
+                claim = forms(edge)[0][1]
+                claims.append(display(claim))
+                if empty:
+                    expected.append(("at",))
+                    continue
+                # Bag2 precedes C in the source order.
+                # C becomes the unit. Both A and B follow Bag2's original disposition.
+                digits = claim[5][1][2][1][1:]
+                if kind == "vector":
+                    word = ("0", "2") if digits[0] == "0" else ("2",)
+                else:
+                    word = {"0": ("0", "0", "1", "1"), "1": ("1", "1"),
+                            "2": ("2", "2", "1", "1")}[digits[0]]
+                expected.append(("at", ("choose", *word)))
+
+        script = work / f"contribution-{kind}.metta"
+        script.write_text(f'''!(import! &self {json.dumps(str(library))})
+(= (from) (stage {json.dumps(str(module))} "Source"))
+(= (to-stage) (stage {json.dumps(str(module))} "Target"))
+''' + r'''(= (change) (interpret (sorts) (operators ("Outer" "\"Bag2\"(xs)") ("C" "\"E\"()")) (judgments)))
+!(case (ind:hop-action (from) (to-stage) (change) LNil "budget=200000")
+  (((Action $act $l $r)
+    (map-atom (''' + " ".join(claims) + ''') $c (collapse (ind:proof-image path $act $l $r $c "budget=200000"))))
+   ($other $other)))
+''')
+        loaded, batch = run(binary, script).splitlines()
+        [rows] = forms(batch)
+        assert loaded == "true" and len(rows) == len(expected), batch
+        for result, place in zip(rows, expected, strict=True):
+            [(status, path)] = result
+            assert status == "Transported" and path[5][1][5][1][2] == place, (kind, place, result)
+    print("Selected groups followed units and flattening through bag, set and vector maps.")
+
+
+def matched_occurrences(issue):
+    """Distinguish a merge at an intermediate stage from erasure at the end."""
+    def send(source, *route, work=15000):
+        return f'(gslt:transport-transform-match {source} (via {" ".join(route)}) LNil {work})'
+
+    def pair(rule):
+        return f'(at (ex:m 0) (slot 1 (ex:root "Again")) (slot 0 (ex:root "{rule}")))'
+
+    different = pair("Here")
+    join = "(place (ev:arrow 1) (slot 0 (0 1) (1 0)))"
+    copy = "(place (ev:arrow 1) (slot 1 (0 1)) (slot 0 (0 1)))"
+    merge = '(to (ex:m 1) (interpret (sorts) (operators) (judgments) (rewrites ("Again" "Here"))))'
+    shared, named, conflict, late, direct, copied, opened, absent, bad, repeated, empty, lost, pending = issue(
+        "matched-occurrences",
+        send(pair("Again"), join),
+        send(different, f"(place {merge} (slot 0 (0 1) (1 0)))"),
+        send(different, join),
+        send(different, join, "(place (ev:arrow 2))"),
+        send(different, "(place (ev:arrow 2))"),
+        send(different, copy),
+        send('(at (ex:m 0) (slot 0 (ex:open "Again")))',
+             "(place (ev:arrow 1) (slot 1 (0 0)) (slot 0 (0 0)))",
+             "(place (ev:arrow 2) (slot 0 (1 0) (0 1)))"),
+        send(different, "(place (ev:arrow 1) (slot 0 (0 0)))"),
+        send(pair("Missing"), "(place (ev:arrow 1))"),
+        send(different, "(place (ev:arrow 1) (slot 0 (0 1)) (slot 0 (1 0)))"),
+        send(different, "(place (ev:arrow 1) (slot 0))"),
+        send(different, f'(place {merge.replace("Here", "Missing")})'),
+        send(different, join, work=1))
+
+    def slots(line, index):
+        [(ok, (tag, stage, *rows))] = forms(line)
+        assert (ok, tag, stage[:2]) == ("Ok", "at", ("stage-at", str(index))), line
+        return rows
+
+    [(slot, position, proof)] = slots(shared, 1)
+    assert (slot, position) == ("slot", "0") and '"Again"' in display(proof), shared
+    assert '"Here"' in display(slots(named, 1)[0][2]), named
+    assert not slots(direct, 2), direct
+    assert slots(copied, 1) == [("slot", "1", proof), ("slot", "0", proof)], copied
+    [(_, _, scoped)] = slots(opened, 2)
+    assert scoped[0] == "scope" and "^1" in display(scoped) and "^0" in display(scoped), opened
+    for result, reason in [
+        (conflict, "the selected proof images disagree at a shared slot"),
+        (late, "the selected proof images disagree at a shared slot"),
+        (absent, "the source pair is absent"),
+        (bad, "the event does not replay at its stage"),
+        (repeated, "the match does not permute the subject"),
+        (empty, "a match needs nonempty slots"),
+        (lost, "an image needs a source and target declaration"),
+    ]:
+        assert result.startswith(f'(gslt:refused "{reason}"'), result
+    assert pending.startswith("(TransportPending event "), pending
+
+
+    # A declared template fixes the origins before the match is chosen.
+    # Preserve the selected rule names to make every copy observable.
+    def infer(body):
+        operators = f'(operators ("Keep" {json.dumps(body)}))'
+        rewrites = '(rewrites ("Again" "Again") ("Here" "Here"))'
+        return f'(infer (to (ex:m 1) (interpret (sorts) {operators} (judgments) {rewrites})) "Keep" "Keep")'
+
+    repeat = infer('"Keep"("Keep"(u,u),v)')
+    erase = infer('"Keep"("A"(),v)')
+    wrap = infer('"Keep"("Scope"(^w.u),v)')
+    paired = '(at (ex:m 0) (slot 0 (ex:open "Again")) (slot 1 (ex:root "Here")))'
+    provider = ('(at (stage $path $base (relations (relation-table "permit" (sorts "T") (tuple ("A"))))))')
+    missing = send(provider, "(place (ev:arrow 1))")
+    copies, wrong, dropped, deeper, binder, mismatch, absent = issue("inferred-positions",
+        f"(collapse {send(paired, repeat)})",
+        send(different, repeat),
+        send(paired, erase),
+        send(paired, wrap),
+        send('(at (ex:m 0) (slot 0 (ex:open "Again")))', '(infer (ev:arrow 1) "Scope" "Scope")'),
+        send(paired, '(infer (ev:arrow 1) "Keep" "Wrap")'),
+        f"(let (stage-at $_ (stage $path $base)) (ex:m 0) {missing})")
+    [all_copies] = forms(copies)
+    plans = [slots(display(result), 1) for result in all_copies]
+    assert sorted(tuple(r[1] for r in plan) for plan in plans) == [
+        ("0", "1", "2"), ("1", "0", "2")], copies
+    for plan in plans:
+        assert plan[0][2] == plan[1][2] and '"Again"' in display(plan[0][2]), plan
+        assert '"Here"' in display(plan[2][2]), plan
+    assert wrong.startswith('(gslt:refused "no permutation preserves the parameter origins"'), wrong
+    [(_, _, last)] = slots(dropped, 1)
+    assert '"Here"' in display(last), last
+    assert "^2" in display(slots(deeper, 1)[0]), deeper
+    assert "^1" in display(slots(binder, 1)[0]), binder
+    assert mismatch.startswith('(gslt:refused "expected a declared operator at this arity"'), mismatch
+    assert absent.startswith('(gslt:refused "the receiving stage drops a relation declaration or fact"'), absent
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -125,6 +366,8 @@ def main():
     source.write_text(_TARGET)
     initial.write_text(_SOURCE)
     library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_event_maps.metta"
+    collection_square(binary, work, library)
+    contribution(binary, work, library)
     if args.lean_root:
         check_diagram(binary, work, library, checked_diagram(args.lean_root, work))
     elif args.lean_output:
@@ -214,10 +457,7 @@ def main():
         assert lines[0] == "true" and len(lines) == len(commands) + 1, (case, lines)
         return lines[1:]
 
-    def positions(answer):
-        [(ok, (tag, _, _, legs))] = forms(answer)
-        assert (ok, tag, legs[0]) == ("Ok", "event-cone", "legs"), answer
-        return [tuple(map(int, row[2:])) for row in legs[1:]]
+    matched_occurrences(issue)
 
     # The first two proofs have equal endpoints. Only one uses Again.
     ok, swapped, missing, short, repeated, malformed = issue("positions",

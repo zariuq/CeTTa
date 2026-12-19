@@ -73,6 +73,75 @@ def selected_rewrite(binary, work):
     assert reversed_premise.startswith('(gslt:refused "the selected rewrite does not cover'), reversed_premise
 
 
+def nested_address(binary, work):
+    """A derivation inside a path carries its own root address."""
+    from guest_derivations import compile_source, display, execute, forms
+
+    def theory(name, rules):
+        return f'''
+  Theory {name}() {{
+    Types {{ T; U; }}
+    Terms {{
+      A . |- "a" : T;
+      Wrap . ^a.p:[T -> T] |- "wrap" p : T;
+      Outer . ^a.p:[U -> T] |- "outer" p : T;
+      Start . x:T |- "start" x : T;
+      Middle . x:T |- "middle" x : T;
+      Done . x:T |- "done" x : T;
+      Test . x:T |- "test" x : T;
+      Good . x:T |- "good" x : T;
+    }}
+    Rewrites {{
+      {rules}
+      Inside : if P ~> Q then "Wrap"(^.P) ~> "Wrap"(^.Q);
+      Outside : if P ~> Q then "Outer"(^.P) ~> "Outer"(^.Q);
+    }}
+  }}'''
+
+    before = theory("Source", 'Move . x:T |- "Start"(x) ~> "Done"(x);')
+    after = theory("Target", '''
+      First . x:T |- "Start"(x) ~> "Middle"(x);
+      Check . x:T |- "Test"(x) ~> "Good"(x);
+      Last . x:T | "Test"(x) ~> "Good"(x) |- "Middle"(x) ~> "Done"(x);''')
+    source = work / "NestedAddress.module"
+    target = work / "NestedTarget.module"
+    document = "Module NestedAddress {" + before + after
+    source.write_text(document + "\n  theory Source()\n}\n")
+    target.write_text(document + "\n  theory Target()\n}\n")
+    original, receiver = (compile_source(binary, stage, work) for stage in (source, target))
+    terms = ['("Start" ("A"))', '("Wrap" (x. ("Start" x)))', '("Outer" (u. ("Wrap" (x. ("Start" x)))))']
+    library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_ind.metta"
+    file = json.dumps(str(source))
+    driver = work / "nested-address.metta"
+    text = f'!(import! &self {json.dumps(str(library))})\n'
+    for term in terms:
+        edge, complete = execute(binary, original, f'(derivations "T" {term})', 10000)
+        assert complete.startswith("(derivations complete "), complete
+        claim = display(forms(edge)[0][1])
+        text += f'''!(ind:carry path (stage {file} "Source")
+   (LCons (to (stage {file} "Target") (interpret (sorts) (operators) (judgments))) LNil)
+   {claim} LNil "budget=50000")
+'''
+    driver.write_text(text)
+    loaded, *images = run(binary, driver).splitlines()
+    assert loaded == "true" and len(images) == len(terms), images
+    for depth, image in enumerate(images):
+        [answer] = forms(image)
+        assert answer[0] == "Arrived", image
+        proof = display(answer[-1])
+        assert '(rewrite "Check" (at)' in proof, proof
+        if depth == 2:
+            assert '(scope (sorts "U" "T") (lam (lam (step "T" ("Test" ^0)' in proof, proof
+        [reply] = execute(binary, receiver, f"(check-proof {proof})", 50000)
+        assert reply.startswith("(proof checked "), reply
+        mutations = [proof.replace('(rewrite "Check" (at)', '(rewrite "Check" at')]
+        if depth == 2:
+            mutations.append(proof.replace('(sorts "U" "T")', '(sorts "T" "U")'))
+        for wrong in mutations:
+            [reply] = execute(binary, receiver, f"(check-proof {wrong})", 50000)
+            assert reply.startswith("(proof invalid-witness "), reply
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -82,6 +151,7 @@ def main():
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     selected_rewrite(binary, work)
+    nested_address(binary, work)
     here = Path(__file__).resolve().parent
     module = here / "conditional_images.module"
     library = here.parents[1] / "lib/tcalc_gslt_theory_maps.metta"

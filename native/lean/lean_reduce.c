@@ -88,6 +88,17 @@ LeanTerm lean_specialize(LeanKernel *k, LeanTerm product, LeanTerm value, bool *
     return next;
 }
 
+/* Every field of a record has a projection, except for a proposition
+ * that holds data, such as Exists. Its data cannot be taken out. */
+bool lean_projectable(LeanKernel *k, const LeanDecl *family, const LeanDecl *ctor, LeanTerm levels) {
+    if (lean_level_nonzero(k, lean_instantiate(k, family->level, family->params, levels))) return true;
+    for (uint32_t i = 0; i < ctor->fields; ++i) {
+        LeanTerm level = lean_instantiate(k, part(k, ctor->field_levels, i), ctor->params, levels);
+        if (!lean_level_eq(k, level, k->zero)) return false;
+    }
+    return true;
+}
+
 static const LeanDecl *single_ctor(LeanKernel *k, LeanTerm type, LeanTerm name,
                                    bool structure, LeanTerm *levels) {
     uint32_t n;
@@ -100,7 +111,8 @@ static const LeanDecl *single_ctor(LeanKernel *k, LeanTerm type, LeanTerm name,
     const LeanDecl *ctor = lean_find(k, part(k, d->ctors, 0));
     return ctor && ctor->kind == LD_CTOR && ctor->family == name &&
            width(k, *levels) == width(k, d->params) &&
-           width(k, *levels) == width(k, ctor->params) ? ctor : NULL;
+           width(k, *levels) == width(k, ctor->params) &&
+           (!structure || lean_projectable(k, d, ctor, *levels)) ? ctor : NULL;
 }
 
 LeanTerm lean_constructor_type(LeanKernel *k, LeanTerm type, LeanTerm name, uint32_t i) {
@@ -110,20 +122,35 @@ LeanTerm lean_constructor_type(LeanKernel *k, LeanTerm type, LeanTerm name, uint
     return lean_instantiate(k, ctor->type, ctor->params, levels);
 }
 
+/* The domain that follows a number of binders, at values for them. Nothing
+ * beyond it has to be opened. */
+LeanTerm lean_domain_after(LeanKernel *k, LeanTerm t, const LeanTerm *xs, uint32_t n) {
+    for (uint32_t j = 0; j < n && tag(k, t) == L_PI; ++j) t = body_of(k, t);
+    return tag(k, t) == L_PI ? lean_term(k, tc_binder_instantiate(k->binder, domain(k, t), xs, n)) : 0;
+}
+
+/* The last field before i that anything after it mentions. */
+uint32_t lean_last_mentioned(LeanKernel *k, const LeanDecl *ctor, uint32_t i) {
+    while (i--)
+        if (part(k, ctor->field_uses, i) != small(k, 0)) return i;
+    return UINT32_MAX;
+}
+
 LeanTerm lean_field_type(LeanKernel *k, LeanTerm obj, LeanTerm type, LeanTerm name,
                          uint32_t i, uint32_t *dependency) {
     if (dependency) *dependency = UINT32_MAX;
     LeanTerm t = lean_constructor_type(k, type, name, i);
     if (!t) return 0;
-    const LeanDecl *d = lean_find(k, name);
-    for (uint32_t j = d->num_params; t && j; --j)
-        t = lean_specialize(k, t, lean_arg(k, type, j-1+d->indices), NULL);
-    for (uint32_t j = 0; t && j < i; ++j) {
-        bool used = false;
-        t = lean_specialize(k, t, projection(k, name, j, obj), dependency ? &used : NULL);
-        if (used) *dependency = j;
-    }
-    return tag(k, t) == L_PI ? domain(k, t) : 0;
+    const LeanDecl *d = lean_find(k, name), *ctor = lean_find(k, part(k, d->ctors, 0));
+    uint32_t params = d->num_params, n = params + i;
+    LeanTerm stack[16], *xs = n <= 16 ? stack : malloc(n * sizeof(*xs));
+    if (!xs) { lean_fail(k, LEAN_RESOURCE, "projections"); return 0; }
+    for (uint32_t j = 0; j < params; ++j) xs[j] = lean_arg(k, type, params-j-1+d->indices);
+    for (uint32_t j = 0; j < i; ++j) xs[params+j] = projection(k, name, j, obj);
+    t = lean_domain_after(k, t, xs, n);
+    if (xs != stack) free(xs);
+    if (dependency) *dependency = lean_last_mentioned(k, ctor, i);
+    return t;
 }
 
 static LeanTerm structure_eta(LeanKernel *k, LeanTerm a, LeanTerm type) {
@@ -161,7 +188,8 @@ static LeanTerm iota(LeanKernel *k, const LeanDecl *rec, LeanTerm levels,
     return open_spines(k, rhs, a, fixed, v, eq->fields);
 }
 
-static LeanTerm converted(const LeanKernel *k, LeanProof proof, LeanTerm ctx, LeanTerm a) {
+/* The other side of a checked conversion that starts at a in this context. */
+LeanTerm lean_converted(const LeanKernel *k, LeanProof proof, LeanTerm ctx, LeanTerm a) {
     const LeanStep *p = lean_step(k, proof);
     return p && p->context == ctx && p->why >= LE_REFL && p->a == a ? p->b : 0;
 }
@@ -177,7 +205,7 @@ LeanTerm lean_reduct(LeanKernel *k, LeanJustification why, LeanTerm ctx, LeanTer
         return !p && !q ? lean_natural_reduce(k, a, true) : 0;
     if (why == LE_OFFSET) {
         if (q || !lean_is_addition(k, a)) return 0;
-        LeanTerm rhs = constructor_form(k, converted(k, p, ctx, second(k, a)));
+        LeanTerm rhs = constructor_form(k, lean_converted(k, p, ctx, second(k, a)));
         if (rhs == mono(k, k->nat_zero)) return second(k, first(k, a));
         LeanTerm s = mono(k, k->nat_succ);
         if (tag(k, rhs) == L_APP && first(k, rhs) == s)
@@ -186,7 +214,7 @@ LeanTerm lean_reduct(LeanKernel *k, LeanJustification why, LeanTerm ctx, LeanTer
     }
     if (why == LE_FIELD) {
         if (q || tag(k, a) != L_PROJ) return 0;
-        LeanTerm v = constructor_form(k, converted(k, p, ctx, third(k, a)));
+        LeanTerm v = constructor_form(k, lean_converted(k, p, ctx, third(k, a)));
         uint32_t n;
         LeanTerm h = lean_spine(k, v, &n);
         if (tag(k, h) != L_CONST) return 0;
@@ -206,18 +234,18 @@ LeanTerm lean_reduct(LeanKernel *k, LeanJustification why, LeanTerm ctx, LeanTer
         if (n > 2 || (n >= 1) != !!p || (n == 2) != !!q) return 0;
         LeanTerm args = h;
         if (p) {
-            LeanTerm x = converted(k, p, ctx, lean_arg(k, a, n-1));
+            LeanTerm x = lean_converted(k, p, ctx, lean_arg(k, a, n-1));
             if (!x) return 0;
             args = app(k, args, x);
         }
         if (q) {
-            LeanTerm y = converted(k, q, ctx, lean_arg(k, a, 0));
+            LeanTerm y = lean_converted(k, q, ctx, lean_arg(k, a, 0));
             if (!y) return 0;
             args = app(k, args, y);
         }
         return lean_natural_reduce(k, args, false);
     }
-    LeanTerm value = converted(k, p, ctx, lean_arg(k, a, 0));
+    LeanTerm value = lean_converted(k, p, ctx, lean_arg(k, a, 0));
     if (q || !value) return 0;
     if (why == LE_IOTA && d->kind == LD_REC)
         return iota(k, d, second(k, h), a, n, value);

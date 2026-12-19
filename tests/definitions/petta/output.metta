@@ -1,0 +1,5 @@
+!(println! (value 1 "text" (a ())))
+!(println! (+ 1 2))
+!(let $_ (println! first) (println! second))
+!(let $x (superpose (1 2 3)) (println! (item $x)))
+!(let $_ (println! (pair $u $v $u)) done)

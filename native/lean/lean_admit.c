@@ -12,13 +12,41 @@ bool lean_closed(LeanKernel *k, LeanTerm e) {
     return lean_fail(k, LEAN_REFUSE, "loose variable");
 }
 
-bool lean_formation(LeanKernel *k, LeanTerm e, LeanTerm *level, LeanProof *proof) {
-    if (!lean_closed(k, e)) return false;
-    LeanProof p = lean_expose(k, lean_infer(k, k->nil, e), L_SORT);
-    if (!p || !lean_justify(k, p, k->nil, e, result(k, p))) return false;
-    if (level) *level = first(k, result(k, p));
+/* A search answers with a proof, and the proof says what it proves. What
+ * is admitted rests on that, so the answer to another question is none. */
+LeanTerm lean_level_of(LeanKernel *k, LeanTerm g, LeanTerm type, LeanProof *proof) {
+    LeanProof p = lean_expose(k, lean_infer(k, g, type), L_SORT);
+    LeanTerm sort = result(k, p);
+    if (!p || tag(k, sort) != L_SORT || !lean_justify(k, p, g, type, sort)) return 0;
     if (proof) *proof = p;
-    return k->status == LEAN_ACCEPT;
+    return first(k, sort);
+}
+
+bool lean_has_type(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm type) {
+    return lean_justify(k, lean_check(k, g, a, type), g, a, type);
+}
+
+bool lean_agree(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    return b && lean_converted(k, lean_compare(k, g, a, b), g, a) == b;
+}
+
+/* The weak head normal form, which has a type whenever the term has one. */
+LeanTerm lean_value(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    LeanProof p = lean_whnf(k, g, a);
+    return p && (lean_step(k, p)->directions & LE_FORWARD) ? lean_converted(k, p, g, a) : 0;
+}
+
+bool lean_formation(LeanKernel *k, LeanTerm e, LeanTerm *level, LeanProof *proof) {
+    LeanTerm u = lean_closed(k, e) ? lean_level_of(k, k->nil, e, proof) : 0;
+    if (level) *level = u;
+    return u && k->status == LEAN_ACCEPT;
+}
+
+/* Only the quotient package declares these four. */
+bool lean_quotient_name(const LeanKernel *k, LeanTerm name) {
+    for (unsigned i = 0; i < 4; ++i)
+        if (name == k->quot[i]) return true;
+    return false;
 }
 
 static LeanTerm at_level(LeanKernel *k, LeanTerm name, LeanTerm u) {
@@ -163,10 +191,10 @@ static bool axiom_allowed(LeanKernel *k, const LeanDecl *d) {
 
 static bool admit_value(LeanKernel *k, LeanDecl *d) {
     if (lean_find(k, d->name)) return lean_fail(k, LEAN_REFUSE, "duplicate declaration");
-    for (unsigned i = 0; i < 4; ++i)
-        if (d->name == k->quot[i]) return lean_fail(k, LEAN_REFUSE, "reserved quotient name");
+    if (lean_quotient_name(k, d->name)) return lean_fail(k, LEAN_REFUSE, "reserved quotient name");
+    /* An axiom outside the policy is no mistake in the document. */
     if (d->kind == LD_AXIOM && !axiom_allowed(k, d))
-        return lean_fail(k, LEAN_REFUSE, "axiom policy or statement");
+        return lean_fail(k, LEAN_DECLINE, "axiom policy or statement");
     LeanTerm level;
     LeanProof formation;
     if (!lean_formation(k, d->type, &level, &formation))
@@ -201,16 +229,64 @@ void lean_restore(LeanKernel *k, size_t count, uint8_t quot_seen) {
     lean_begin(k, k->nil);
 }
 
-bool lean_admit(LeanKernel *k, LeanBlock *block) {
-    if (k->status || !block || !block->decls || !block->size) return false;
-    size_t before = k->count;
-    uint8_t quot = k->quot_seen;
+static bool admit(LeanKernel *k, LeanBlock *block) {
     LeanDecl *d = block->decls;
     lean_begin(k, d->params);
     bool ok = d->kind == LD_FAMILY ? lean_inductive(k, block) :
               d->kind == LD_QUOT ? install_quotient(k, d) : admit_value(k, d);
-    if (ok && !k->status) return true;
-    /* No part of a failed block is visible to an observer of the prefix. */
+    return ok && !k->status;
+}
+
+/* The block has failed, and a theorem hid a proof on the way. Suppose that
+ * every such proof has constructor form, which allows all that unfolding
+ * the theorems could. What is refused even so is wrong, and otherwise
+ * nothing is known. Within a document the block then stays for the time
+ * being, to learn whether anything after it is wrong. */
+static bool settle(LeanKernel *k, LeanBlock *block, size_t before, uint8_t quot) {
+    enum { WORK = 1 << 24 };
+    LeanVerdict verdict = k->status;
+    const char *reason = k->reason;
+    LeanTerm conflict = k->conflict;
+    uint64_t rest = k->remaining > WORK ? k->remaining - WORK : 0;
+    k->remaining -= rest;
+    k->status = LEAN_ACCEPT;
+    k->reason = NULL;
+    k->conflict = 0;
+    k->proof_forms = LEAN_EVERY_FORM;
+    bool possible = admit(k, block), wrong = !possible && k->status == LEAN_REFUSE;
+    k->proof_forms = LEAN_NO_FORM;
+    k->remaining += rest;
+    if (possible && k->document) {
+        if (!k->doubt) k->doubt = reason;
+        return true;
+    }
     lean_restore(k, before, quot);
+    k->status = wrong ? LEAN_REFUSE : LEAN_DECLINE;
+    if (!wrong || verdict != LEAN_DECLINE) {
+        k->reason = reason;
+        k->conflict = conflict;
+    }
     return false;
+}
+
+bool lean_admit(LeanKernel *k, LeanBlock *block) {
+    if (k->status || !block || !block->decls || !block->size) return false;
+    size_t before = k->count;
+    uint8_t quot = k->quot_seen;
+    for (;;) {
+        k->held_by_proof = false;
+        bool ok = admit(k, block);
+        bool again = !ok && k->held_by_proof && k->proof_forms == LEAN_NO_FORM &&
+                     (k->status == LEAN_REFUSE || k->status == LEAN_DECLINE);
+        k->proof_forms = again ? LEAN_DETERMINED_FORM : LEAN_NO_FORM;
+        if (ok) return true;
+        /* No part of a failed block is visible to an observer of the prefix. */
+        lean_restore(k, before, quot);
+        if (!again) break;
+        k->status = LEAN_ACCEPT;
+        k->reason = NULL;
+        k->conflict = 0;
+    }
+    return k->held_by_proof && (k->status == LEAN_REFUSE || k->status == LEAN_DECLINE) &&
+        settle(k, block, before, quot);
 }

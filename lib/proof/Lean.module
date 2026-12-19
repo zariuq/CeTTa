@@ -95,10 +95,8 @@ Module LeanInference {
       ConstructorType . path:Expr, t:Expr |- "ConstructorType" path t : Expr;
       EarlierFields . path:Expr |- "EarlierFields" path : ArgumentsOf;
       Fold . t:Expr, xs:ArgumentsOf, ^s.f:[Expr -> Expr -> Expr] |- "Fold" t xs f : Expr;
-      SelectLast . t:Expr, xs:ArgumentsOf, ^s.f:[Expr -> Expr -> Expr], ^u.p:[Expr -> Expr -> Test]
-        |- "SelectLast" t xs f p : ArgumentsOf;
-      FreshInput . |- "FreshInput" : Expr;
-      Different . u:Expr, v:Expr |- "Different" u v : Test;
+      DomainAfter . t:Expr, xs:ArgumentsOf |- "DomainAfter" t xs : Expr;
+      LastMentioned . path:Expr |- "LastMentioned" path : ArgumentsOf;
       IfData . s:Evidence, p:Evidence, q:Evidence |- "IfData" s p q : Evidence;
       Project . p:Evidence, s:Evidence, a:Expr |- "Project" p s a : Evidence;
       ProjectProof . p:Evidence, s:Evidence, d:Evidence, xs:ArgumentsOf, ^x.f:[Expr -> Evidence]
@@ -215,6 +213,7 @@ Module LeanInference {
       UniqueProof . x:Expr |- "UniqueProof" x : Evidence;
       RecordElim . x:Expr |- "RecordElim" x : Test;
       ExpandRecord . x:Expr |- "ExpandRecord" x : Evidence;
+      ProofForm . x:Expr |- "ProofForm" x : Evidence;
       AtBeta . x:Expr |- "AtBeta" x : Evidence;
       AtRecursor . x:Expr |- "AtRecursor" x : Test;
       AtQuotient . x:Expr |- "AtQuotient" x : Test;
@@ -237,19 +236,19 @@ Module LeanInference {
       Stuck . h:Test |- "Stuck" h : Search;
       Advance . p:Evidence, q:Evidence |- "Advance" p q : Search;
       Reverse . p:Evidence |- "Reverse" p : Evidence;
+      Attempt . p:Evidence |- "Attempt" p : Evidence;
       Identical . x:Expr, y:Expr |- "Identical" x y : Evidence;
       CommonDefinition . x:Expr, y:Expr |- "CommonDefinition" x y : Evidence;
       Observe . x:Expr, y:Expr |- "Observe" x y : Evidence;
       ReduceOffset . x:Expr, y:Expr |- "ReduceOffset" x y : Evidence;
       SameReceiver . x:Expr, y:Expr |- "SameReceiver" x y : Evidence;
       VisibleField . x:Expr, y:Expr |- "VisibleField" x y : Evidence;
-      ClosedNumbers . x:Expr, y:Expr |- "ClosedNumbers" x y : Test;
-      MeetHeads . p:Evidence, q:Evidence |- "MeetHeads" p q : Evidence;
       Similar . x:Expr, y:Expr |- "Similar" x y : Test;
       Dissimilar . x:Expr, y:Expr |- "Dissimilar" x y : Test;
       Congruent . x:Expr, y:Expr |- "Congruent" x y : Evidence;
       ProofCandidate . x:Expr, y:Expr |- "ProofCandidate" x y : Test;
       ProofEquality . x:Expr, y:Expr |- "ProofEquality" x y : Evidence;
+      IsProof . x:Expr |- "IsProof" x : Test;
       Incompatible . x:Expr, y:Expr |- "Incompatible" x y : Test;
       ExpandString . x:Expr, y:Expr |- "ExpandString" x y : Evidence;
       Principal . x:Expr |- "Principal" x : Evidence;
@@ -287,14 +286,10 @@ Module LeanInference {
           "Bind"("Expose"("Infer"("Receiver"(x))), ^p.
           "Bind"("TypeOf"(p), ^t.
           "Bind"("AsSort"("Infer"(t)), ^s.
-          "Bind"("Fold"("ConstructorType"(x,t), "Parameters"(t), ^a.^v."Instantiate"(a,v)), ^fields.
-          "Bind"("EarlierFields"(x), ^prior.
-          "Bind"("Domain"("Fold"(fields,prior,^f.^v."Instantiate"(f,v))), ^a.
+          "Bind"("DomainAfter"("ConstructorType"(x,t), "Append"("Parameters"(t),"EarlierFields"(x))), ^a.
             "IfData"(s, "Project"(p,s,a),
-              "ProjectProof"(p,s,"AsProp"("AsSort"("Infer"(a))),
-                "SelectLast"(fields, prior, ^f.^v."Instantiate"(f,v),
-                  ^f.^v."Different"("Instantiate"(f,v),"Instantiate"(f,"FreshInput"))),
-                ^v."Infer"(v)))))))));
+              "ProjectProof"(p,s,"AsProp"("AsSort"("Infer"(a))), "LastMentioned"(x),
+                ^v."Infer"(v)))))));
       Checking . x:Expr, a:Expr |-
         "derive"("HasType"(x,a)) ~> "Bind"("Infer"(x), ^actual.
           "ChooseType"("SameExpr"("TypeOf"(actual),a), actual,
@@ -431,12 +426,14 @@ Module LeanInference {
         "evaluateHead"("RecursorHead"(x)) ~>
           "First"("ByCase"(x, "First"("ConstructorWitness"("Argument"(x)), "DataHead"("Argument"(x)))),
             "First"("Given"("HasK"(x), "ByCase"(x, "UniqueProof"(x))),
-                    "Given"("RecordElim"(x), "ByCase"(x, "ExpandRecord"("Argument"(x))))));
+              "First"("Given"("RecordElim"(x), "ByCase"(x, "ExpandRecord"("Argument"(x)))),
+                      "ByCase"(x, "ProofForm"(x)))));
       DemandFunction . x:Expr |-
         "evaluateHead"("ApplicationHead"(x)) ~>
           "First"("AtBeta"(x),
             "First"("Given"("AtRecursor"(x), "UseRecursor"(x)),
-              "First"("Given"("AtQuotient"(x), "UseQuotient"(x,"Whnf"("Argument"(x)))),
+              "First"("Given"("AtQuotient"(x),
+                        "First"("UseQuotient"(x,"Whnf"("Argument"(x))), "UseQuotient"(x,"ProofForm"(x)))),
                 "First"("Given"("MayUnfold"(x), "First"("Arithmetic"(x), "Unfold"(x))),
                         "UnderApplication"(x)))));
 
@@ -444,12 +441,13 @@ Module LeanInference {
         "conversion"("Equality"(x,y)) ~>
           "Earlier"("Solve"("First"("Identical"(x,y),
                        "First"("CommonDefinition"(x,y), "First"("Observe"(x,y), "Reverse"("Observe"(y,x)))))),
-          "Earlier"("Advance"("ReduceOffset"(x,y), "ReduceOffset"(y,x)),
+          "Earlier"("Solve"("Given"("ProofCandidate"(x,y),
+                       "First"("Given"("Similar"(x,y), "Attempt"("Congruent"(x,y))), "ProofEquality"(x,y)))),
+          "Earlier"("Stuck"("IsProof"(x)),
           "Earlier"("Solve"("First"("SameReceiver"(x,y),
                        "First"("VisibleField"(x,y), "Reverse"("VisibleField"(y,x))))),
           "Earlier"("Solve"("Given"("Similar"(x,y), "Congruent"(x,y))),
-          "Earlier"("Solve"("Given"("ClosedNumbers"(x,y), "MeetHeads"("Whnf"(x),"Whnf"(y)))),
-          "Earlier"("Solve"("Given"("ProofCandidate"(x,y), "ProofEquality"(x,y))),
+          "Earlier"("Advance"("ReduceOffset"(x,y), "ReduceOffset"(y,x)),
           "Earlier"("Stuck"("Incompatible"(x,y)),
           "Earlier"("Solve"("First"("ExpandString"(x,y), "Reverse"("ExpandString"(y,x)))),
           "Earlier"("Advance"("Principal"(x), "Principal"(y)),

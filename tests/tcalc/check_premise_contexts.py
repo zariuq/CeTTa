@@ -42,6 +42,67 @@ def render_table(module, modules, path, name, types, tuples):
                   (table {label}))'''
 
 
+def approval_replay(binary):
+    """A tuple can survive withdrawal of one of its justifications."""
+    from itertools import permutations
+    from guest_derivations import execute
+
+    names = ("First", "Second", "New")
+    signature = """(step one)
+(result-sort A Thing)
+(result-sort Ask Decision)
+(congruence Ask 0 Thing)
+(result-sort Accepted Decision)""" + "".join(f"\n(result-sort {name} Approval)" for name in names)
+    relation = "Decision (Ask (A)) ~> (Accepted)"
+    for keyed in (False, True):
+        sorts = "(sorts Thing Approval)" if keyed else "(sorts Thing)"
+        key = " $id" if keyed else ""
+        rule = f"(rewrite Accept (at Decision (Ask $x) ~> (Accepted) (when (relation ok {sorts} $x{key}))))"
+        rows = {name: f"(tuple (A) ({name}))" if keyed else "(tuple (A))" for name in names}
+        proofs = {name: f'(witness (rewrite "Accept" (at) (Accepted) (premises (fact ok {sorts} {row}))))'
+                  for name, row in rows.items()}
+        for count in range(len(names) + 1):
+            for live in permutations(names, count):
+                tuples = " ".join(rows[name] for name in live)
+                program = f"{signature}\n(relation-table ok {sorts} {tuples})\n{rule}"
+                *steps, verdict = execute(binary, program, "(successors Decision (Ask (A)))", 5000)
+                assert verdict.startswith("(successors complete ") and len(steps) == bool(live), steps
+                *edges, verdict = execute(binary, program, "(derivations Decision (Ask (A)))", 5000)
+                expected = {f"(edge (prove {relation} {proofs[name]}))" for name in live}
+                assert verdict.startswith("(derivations complete ") and sorted(edges) == sorted(expected), edges
+                for name, witness in proofs.items():
+                    [reply] = execute(binary, program, f"(prove {relation} {witness})", 5000)
+                    valid = name in live if keyed else bool(live)
+                    kind = "checked" if valid else "invalid-witness"
+                    assert reply.startswith(f"(proof {kind} "), (live, name, reply)
+
+
+def shared_binding(binary):
+    """Separate witnesses for intersecting pairs need not share one time."""
+    from guest_derivations import execute
+
+    people = ("Alice", "Bob", "Clara")
+    times = ("Dawn", "Noon", "Night")
+    pairs = (people[:2], people[1:], people[::2])
+    signature = "(step one)\n(result-sort Ask D)\n(result-sort Accepted D)\n"
+    signature += "".join(f"(result-sort {p} Person)\n" for p in people)
+    signature += "".join(f"(result-sort {t} Time)\n" for t in times)
+    rows = [f"(tuple ({p}) ({times[j]}))" for i, p in enumerate(people) for j in (i, (i + 1) % 3)]
+    for extra, expected in (("", (1, 0)), ("(tuple (Alice) (Night))", (4, 1))):
+        table = f"(relation-table Seen (sorts Person Time) {' '.join(rows)} {extra})"
+        for groups, count in zip((pairs, (people,)), expected):
+            premises = " ".join(f"(relation Seen (sorts Person Time) ({p}) $t{i})"
+                                for i, group in enumerate(groups) for p in group)
+            rule = f"(rewrite Accept (at D (Ask) ~> (Accepted) (when {premises})))"
+            program = f"{signature}{table}\n{rule}"
+            *edges, verdict = execute(binary, program, "(derivations D (Ask))", 10000)
+            assert verdict.startswith("(derivations complete ") and len(edges) == count, edges
+            for edge in edges:
+                assert edge.startswith("(edge (prove D (Ask) ~> (Accepted) "), edge
+                [checked] = execute(binary, program, edge[6:-1], 10000)
+                assert checked.startswith("(proof checked "), checked
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -52,6 +113,8 @@ def main():
     modules = options.modules.resolve(strict=True)
     work = options.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    approval_replay(binary)
+    shared_binding(binary)
     lib = Path(__file__).resolve().parents[2] / "lib"
     scoped = Path(__file__).with_name("scoped_premises.module").resolve(strict=True)
     goals = (SCOPE, PROJECTION, CCS, RHO)

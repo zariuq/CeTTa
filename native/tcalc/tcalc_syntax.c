@@ -754,7 +754,12 @@ static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
         if (i == UINT32_MAX) return 0;
         return in_rule ? tc_local(t, i) : tc_unknown(t, i);
     }
-    case F_SHARED_TERM: return 0;
+    case F_SHARED_TERM:
+        /* read_shared_streaming already checked scope and reachability.
+         * A witness inside a wrapped claim lives in the same term arena. */
+        if (scope->witness && !in_rule && !binders && t == r->terms) return (TcTerm)f->value;
+        fail(r, f->line, f->column, "expected a closed shared proof or witness");
+        return 0;
     case F_LIST: {
         TcBinderTag operation = TC_SYNTAX;
         const Form *head = f->count ? item_of(r, f, 0) : NULL;
@@ -1288,7 +1293,7 @@ static TcTerm read_contextual_premise(Reader *r, TcTerms *terms, Scope *scope, c
 
 static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, const Form *name,
                                  const Form *before, const Form *after, const Form *annotation,
-                                 const Form *when, bool equational, bool infer_cancellation) {
+                                 const Form *when, bool equational, TcCancellation *candidate) {
     Scope scope = {0};
     TcTerm left = term_of(r, terms, before, &scope, true);
     TcSpelling left_names = scope.spelling;
@@ -1343,10 +1348,9 @@ static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, 
                 if (ok && tc_has_binding(terms, left))
                     tc_rule_spellings(program, tc_spell_cons(terms, 0, 0, left_names));
             }
-            if (ok && infer_cancellation) {
-                TcCancellation law = cancellation(terms, left, right);
-                if (!law.outer) law = cancellation(terms, right, left);
-                if (law.outer) ok = tc_program_set_cancellation(program, law);
+            if (ok && candidate) {
+                *candidate = cancellation(terms, left, right);
+                if (!candidate->outer) *candidate = cancellation(terms, right, left);
             }
             free(label);
         }
@@ -1358,7 +1362,7 @@ static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, 
 }
 
 static bool read_contextual_rule(Reader *r, TcTerms *terms, TcProgram *program, const Form *form,
-                                 bool equational, bool infer_cancellation) {
+                                 bool equational, TcCancellation *candidate) {
     const Form *name = form->count > 2 ? item_of(r, form, 1) : NULL;
     if (!name || (name->kind != F_SYMBOL && name->kind != F_STRING))
         return fail(r, form->line, form->column, "a rewrite or equation needs a declaration name and its instances");
@@ -1366,7 +1370,7 @@ static bool read_contextual_rule(Reader *r, TcTerms *terms, TcProgram *program, 
     const char *separator = equational ? "=" : "~>";
     if (form->count == 5 && is_word(r, item_of(r, form, 3), separator))
         return read_contextual_case(r, terms, program, name, item_of(r, form, 2), item_of(r, form, 4),
-                                    NULL, NULL, equational, infer_cancellation);
+                                    NULL, NULL, equational, candidate);
     for (uint32_t i = 2; i < form->count; ++i) {
         const Form *instance = item_of(r, form, i);
         bool typed = instance->kind == F_LIST && instance->count && is_word(r, item_of(r, instance, 0), "at");
@@ -1380,7 +1384,7 @@ static bool read_contextual_rule(Reader *r, TcTerms *terms, TcProgram *program, 
                         "a typed instance is written (at SORT LEFT ~> RIGHT) or (at SORT LEFT = RIGHT), with optional (when PREMISE ...)");
         if (!read_contextual_case(r, terms, program, name, item_of(r, instance, first),
                                   item_of(r, instance, first + 2), typed ? item_of(r, instance, 1) : NULL,
-                                  when, equational, false))
+                                  when, equational, NULL))
             return false;
     }
     return true;
@@ -1501,6 +1505,53 @@ static bool proof_form(Reader *r, const Form *goal) {
            form_head(r, goal, "check-proof") || form_head(r, goal, "compatible") || listing_form(r, goal);
 }
 
+/* Read identifiers as data even when the object language has a binder
+ * with the same spelling as the profile head. */
+static TcTerm read_identifiers(Reader *r, TcTerms *terms, const Form *form, const char *tag) {
+    TcTerm *names = calloc(form->count, sizeof(*names));
+    if (!names) { no_memory(r); return 0; }
+    names[0] = tc_symbol(terms, tag, strlen(tag));
+    for (uint32_t i = 1; i < form->count; ++i) {
+        const Form *name = item_of(r, form, i);
+        if (name->kind != F_STRING && name->kind != F_SYMBOL) {
+            fail(r, name->line, name->column, "expected an identifier");
+            free(names);
+            return 0;
+        }
+        names[i] = name->kind == F_STRING ? tc_string(terms, word_text(r, name), name->length)
+                                          : tc_symbol(terms, name->text, name->length);
+    }
+    TcTerm profile = tc_expression(terms, names, form->count);
+    free(names);
+    if (!profile) no_memory(r);
+    return profile;
+}
+
+/* Both readers can request the declaration occurrence and the member
+ * selections independently. Return the next field after the projection. */
+static uint32_t citation_fields(Reader *r, const Form *form, uint32_t next,
+                                bool *occurrences, bool *selections, TcTerm *constructors) {
+    *occurrences = next < form->count && is_word(r, item_of(r, form, next), "occurrences");
+    if (*occurrences) ++next;
+    *constructors = 0;
+    const Form *field = next < form->count ? item_of(r, form, next) : NULL;
+    if (field && field->count > 1 && form_head(r, field, "selections")) {
+        *constructors = read_identifiers(r, r->terms, field, "selections");
+        *selections = *constructors != 0;
+    } else {
+        *selections = field && is_word(r, field, "selections");
+    }
+    return next + (uint32_t)*selections;
+}
+
+static bool read_proof_rank(Reader *r, const Form *option, size_t *rank) {
+    const Form *limit = option->count == 2 ? item_of(r, option, 1) : NULL;
+    if (!limit || limit->kind != F_INTEGER || limit->value <= 0 || (uint64_t)limit->value >= SIZE_MAX)
+        return fail(r, option->line, option->column, "expected (proofs POSITIVE-RANK)");
+    *rank = (size_t)limit->value;
+    return true;
+}
+
 static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclarations *declarations) {
     TcGoal *goal = &declarations->goal;
     /* Compatible closure is an observation of this goal alone. Unwrap
@@ -1520,7 +1571,19 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
             return fail(r, form->line, form->column, "compatible expects a step or reachability observation");
     }
     bool derivations = form_head(r, form, "derivations");
-    bool outgoing = derivations || form_head(r, form, "outgoing");
+    Form request;
+    if (derivations && (form->count == 4 || form->count == 6 ||
+        ((form->count == 5 || form->count == 7) && form_head(r, item_of(r, form, form->count - 2), "suggest")))) {
+        const Form *option = item_of(r, form, form->count - 1);
+        if (form_head(r, option, "proofs")) {
+            if (!read_proof_rank(r, option, &declarations->proof_rank)) return false;
+            request = *form;
+            --request.count;
+            form = &request;
+        }
+    }
+    bool between = derivations && form->count >= 5;
+    bool outgoing = (derivations && !between) || form_head(r, form, "outgoing");
     bool successors = outgoing || form_head(r, form, "successors");
     bool reachable = form_head(r, form, "reachable");
     bool unary = reachable || successors || form_head(r, form, "canonical");
@@ -1533,11 +1596,12 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     bool shared = false;
     if (readback && form->count == 3) {
         const Form *option = item_of(r, form, 2);
-        declarations->proof_occurrences = option->count == 2 && form_head(r, option, "citations") &&
-                                          is_word(r, item_of(r, option, 1), "occurrences");
-        shared = declarations->proof_occurrences || (form_head(r, option, "citations") && option->count == 1);
+        shared = form_head(r, option, "citations") &&
+                 citation_fields(r, option, 1, &declarations->proof_occurrences,
+                                 &declarations->proof_selections, &declarations->proof_constructors) == option->count;
         if (!shared)
-            return fail(r, option->line, option->column, "expected (citations) or (citations occurrences)");
+            return fail(r, option->line, option->column,
+                        "expected citations with optional occurrences and selections, in that order");
     }
     if (((readback || check) && form->count == 2) || shared) {
         const Form *claim = item_of(r, form, 1);
@@ -1560,6 +1624,8 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
         return fail(r, form->line, form->column, "expected a prove, read-proof, canonical, successors, outgoing, derivations, or reachable goal");
     if (readback && form->count != 6)
         return fail(r, form->line, form->column, "read-proof needs a witness");
+    if (between && form->count == 6 && !form_head(r, item_of(r, form, 5), "suggest"))
+        return fail(r, form->line, form->column, "a derivation listing accepts only a suggestion after the target");
     bool step = successors || reachable, path = reachable;
     if (!unary) {
         const Form *separator = item_of(r, form, 3);
@@ -1602,31 +1668,9 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
                      .source_names = source_names, .target_names = target_names,
                      .path = path, .witness = suggest ? 0 : extra, .target_sort = target_sort,
                      .places = compatible ? TC_COMPATIBLE_PLACES : TC_DECLARED_PLACES,
-                     .observation = derivations ? TC_PROOF_DERIVATIONS :
+                     .observation = between ? TC_PROOF_WITNESSES : derivations ? TC_PROOF_DERIVATIONS :
                                     outgoing ? TC_PROOF_OUTGOING : TC_PROOF_ENDPOINTS};
     return true;
-}
-
-/* Read identifiers as data even when the object language has a binder
- * with the same spelling as the profile head. */
-static TcTerm support_parameters(Reader *r, TcTerms *terms, const Form *form) {
-    TcTerm *names = calloc(form->count, sizeof(*names));
-    if (!names) { no_memory(r); return 0; }
-    names[0] = tc_symbol(terms, "parameters", 10);
-    for (uint32_t i = 1; i < form->count; ++i) {
-        const Form *name = item_of(r, form, i);
-        if (name->kind != F_STRING && name->kind != F_SYMBOL) {
-            fail(r, name->line, name->column, "a schematic parameter needs a name");
-            free(names);
-            return 0;
-        }
-        names[i] = name->kind == F_STRING ? tc_string(terms, word_text(r, name), name->length)
-                                          : tc_symbol(terms, name->text, name->length);
-    }
-    TcTerm profile = tc_expression(terms, names, form->count);
-    free(names);
-    if (!profile) no_memory(r);
-    return profile;
 }
 
 static bool read_open_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclarations *declarations) {
@@ -1648,7 +1692,7 @@ static bool read_open_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclar
     Scope scope = {0};
     /* A support profile occupies the head, keeping hypothesis positions
      * one-based and independent of the number of schematic parameters. */
-    fields[0] = parameters ? support_parameters(r, terms, parameters) : tc_symbol(terms, "premises", 8);
+    fields[0] = parameters ? read_identifiers(r, terms, parameters, "parameters") : tc_symbol(terms, "premises", 8);
     bool ok = fields[0] != 0;
     for (uint32_t i = 1; ok && i < premises->count; ++i) {
         const Form *premise = item_of(r, premises, i);
@@ -1730,9 +1774,8 @@ static const Form *word_arg(Reader *r, const Form *f, const char *what, bool *ma
 
 void tc_print_goal_status(FILE *out, TcGoal goal, bool conditional, bool canonical,
                           const char *answer, uint64_t used) {
-    const char *name = canonical ? "canonical" : !goal.step || goal.target ? "proof" :
-        goal.path ? "reachable" :
-        goal.observation == TC_PROOF_DERIVATIONS ? "derivations" :
+    const char *name = canonical ? "canonical" : tc_observe_proofs(goal.observation) ? "derivations" :
+        !tc_goal_listing(goal) ? "proof" : goal.path ? "reachable" :
         goal.observation == TC_PROOF_OUTGOING ? "outgoing" : "successors";
     fprintf(out, "(%s%s%s %s (work %" PRIu64 "))\n",
             goal.places == TC_COMPATIBLE_PLACES ? "compatible-" : "",
@@ -1811,8 +1854,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
     /* atoms share their unknowns across the whole program */
     Scope atoms = {0};
     size_t equations = 0;
-    for (size_t k = 0; ok && k < tops; ++k)
-        if (form_head(&r, form_at(&r, top[k]), "equation")) ++equations;
+    TcCancellation candidate = {0};
     /* region names refer to rules, so they are resolved after the rules */
     const Form *region = NULL, *equation = NULL, *relation = NULL, *presentations = NULL;
     const Form *goal_form = NULL;
@@ -1820,9 +1862,10 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         const Form *f = form_at(&r, top[k]);
         const Form *head = f->kind == F_LIST && f->count > 0 ? item_of(&r, f, 0) : NULL;
         if (head && is_word(&r, head, "rule")) ok = read_rule(&r, t, p, f);
-        else if (head && is_word(&r, head, "rewrite")) ok = read_contextual_rule(&r, t, p, f, false, false);
+        else if (head && is_word(&r, head, "rewrite")) ok = read_contextual_rule(&r, t, p, f, false, NULL);
         else if (head && is_word(&r, head, "equation")) {
-            ok = read_contextual_rule(&r, t, p, f, true, equations == 1);
+            ++equations;
+            ok = read_contextual_rule(&r, t, p, f, true, equations == 1 ? &candidate : NULL);
             equation = f;
         }
         else if (head && is_word(&r, head, "object-signature")) {
@@ -1957,6 +2000,17 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
     if (ok && d->judgments && r.open_collections) {
         d->judgments->value_laws = r.value_laws;
         d->judgments->value_terms = t;
+    }
+    /* Select value normalization only after reading the whole program.
+     * A premise can observe the expanded representative, for example
+     * via a relation table containing F(G(x)) but not x. Such steps
+     * need the ordinary witnessed equation search in either source order. */
+    if (ok && equations == 1 && candidate.outer) {
+        ProgramView view = tc_program_view(p);
+        bool unconditional = true;
+        for (size_t i = 0; unconditional && i < view.rules; ++i)
+            unconditional = view.rule[i].reads == 0;
+        if (unconditional && !tc_program_set_cancellation(p, candidate)) ok = no_memory(&r);
     }
     if (ok && (collection || equation)) {
         TcDecision status = tc_program_check_value_laws(p);

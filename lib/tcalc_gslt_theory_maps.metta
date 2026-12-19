@@ -686,7 +686,40 @@
    (LCons (if (== $name (builtin prove)) $name (gslt:judgment-image $map $name))
           (gslt:context-judgment-names $map $rest)))
 
-(= (gslt:derive-map-images $mode $map $source-program $source-language $before $language $target $text $readings $profile)
+; Widening a step premise can admit a proof that recomputes a
+; witness already supplied by its caller. Use the original grades
+; when the whole presentation has direct declaration images. A step
+; derived through equations need not be usable as a raw premise.
+(= (classes:direct-rules $comparison $map $source $target $text $profile LNil) True)
+(= (classes:direct-rules $comparison $map $source $target $text $profile (LCons $rule $more))
+   (let* (((Readings $frames $instances) (gslt:context-readings $source $rule))
+          ($framed (if (== $frames LNil) True
+                       (== (gslt:check-frame ~> $map $source $target $text $rule $profile) (Ok LNil))))
+          ($plain (if (and (not (== $frames LNil)) (== $instances LNil)) True
+                     (not (== (classes:find $comparison steps $map (SourceReading $source LNil)
+                                 $text (drewrite $rule)) none)))))
+     (if (and $framed $plain)
+         (classes:direct-rules $comparison $map $source $target $text $profile $more) False)))
+
+(= (classes:direct-laws $comparison $map $source $text LNil) True)
+(= (classes:direct-laws $comparison $map $source $text (LCons $eq $more))
+   (case (classes:find $comparison steps $map $source $text (dequation $eq))
+     (((some $_) (classes:direct-laws $comparison $map $source $text $more))
+      ($_ False))))
+
+(= (classes:would-widen LNil) False)
+(= (classes:would-widen (LCons ($_ $_ $_ $premises $_ $_ $_) $more))
+   (if (== $premises (gslt:as-path-premises $premises)) (classes:would-widen $more) True))
+
+(= (classes:direct-theory $comparison $map $source $structural $formations $language $text $profile)
+   (let* (((language $_ $_ $_ $equations $_) $structural)
+          ((language $_ $_ $_ $_ $rules) $source))
+     (if (or (classes:would-widen $equations) (classes:would-widen $rules))
+         (and (classes:direct-laws $comparison $map (SourceReading $structural $formations) $text $equations)
+              (classes:direct-rules $comparison $map $source $language $text $profile $rules))
+         False)))
+
+(= (gslt:derive-map-images $mode $declared $map $source-program $source-language $before $language $target $text $readings $profile)
    (let* (((gvalue $items $exports $origins $collections $bare) $target)
           ((JudgmentPresentation $source-modes $source-rules $source-families) (gslt:judgment-presentation $before))
           ((JudgmentPresentation $modes $inferences $families) (gslt:judgment-presentation $items))
@@ -700,7 +733,29 @@
           ((JudgmentClauses $target-lang $target-forms $target-rules $target-laws)
             (gslt:judgment-clauses $language $readings $items $inferences))
           ($targets (gslt:declaration-bodies (gslt:append $target-rules $target-laws)))
-          ($observers (gslt:image-observers (ObserverEnv $mode $map $language $readings $prefix $targets) 0 $source)))
+          ($comparison (classes:prepare $profile $prefix $map $source-program $structural $source-formations $text))
+          ($job (MapProblem $map $source-program $source-language $source $source-readings $source-families
+                    $structural $source-formations $language $target $text $targets $readings $families
+                    $target-lang $target-rules $target-laws $prefix $comparison $profile))
+          ($required (or (== $mode steps) (gslt:step-observed $declared)))
+          ($prefer (if (or $required (or (and (== $map (gslt:interp-empty)) (== $source-program $text))
+                        (retained:observes-step (gslt:declaration-bodies (gslt:declarations-of-kind inference $before)))))
+                      True
+                      (classes:direct-theory $comparison $map $source-language $structural
+                        $source-formations $language $text $profile))))
+     (case (gslt:realize-map (if $prefer steps paths) $job)
+       (((TheoryMapWitnesses $a $b $p $ps) (TheoryMapWitnesses $a $b $p $ps))
+        ($miss (if $required $miss
+                  (if $prefer (gslt:realize-map paths $job)
+                      (case (gslt:realize-map steps $job)
+                        (((TheoryMapWitnesses $a $b $p $ps) (TheoryMapWitnesses $a $b $p $ps))
+                         ($_ $miss))))))))))
+
+(= (gslt:realize-map $mode
+      (MapProblem $map $source-program $source-language $source $source-readings $source-families
+        $structural $source-formations $language $target $text $targets $readings $families
+        $target-lang $target-rules $target-laws $prefix $comparison $profile))
+   (let $observers (gslt:image-observers (ObserverEnv $mode $map $language $readings $prefix $targets) 0 $source)
      (case $observers
        (((Ok $plans)
          (let* (($first (gslt:length $targets))
@@ -713,7 +768,6 @@
                           (format-args "(mode {} (in $values))\n(infer {} --- ({} $values))\n{}{}"
                             ($operands $operands $operands $declarations $observer-text))))
                 ($program (str:concat $text $suffix))
-                ($comparison (classes:prepare $profile $prefix $map $source-program $structural $source-formations $text))
                 ($fallback (if (== $suffix "") none (gslt:observer-search $language $target $map $readings $suffix))))
            (case (gslt:equation-images $mode $map $structural $source-formations $language $text $comparison $profile)
              (((Ok $laws)
@@ -731,7 +785,7 @@
                                   (LCons (builtin prove) LNil))
                                 (Positions (gslt:context-judgment-names $map $source-families) $families) $prefix))
                               ($boundary (ScopeBoundary (gslt:length $families) $first $contexts)))
-                         (TheoryMapWitnesses (MapSource $map $source-program $source $boundary $computations) $text $program $proofs)))
+                         (TheoryMapWitnesses (MapSource (gslt:with-bodies $map $language) $source-program $source $boundary $computations) $text $program $proofs)))
                       ($bad $bad))))
                   ($bad $bad))))
               ($bad $bad)))))
@@ -765,20 +819,8 @@
      (case (gslt:check-operation-images $map $target (gslt:language-terms $source))
        ((ok
          (case (gslt:check-judgment-images $map $target $readings $declared)
-           ((ok (let* (($required (gslt:step-observed $declared))
-                      ($inferences (gslt:declaration-bodies (gslt:declarations-of-kind inference $before)))
-                      ($identity (and (== $map (gslt:interp-empty)) (== $text $after)))
-                      ($strong (or $required (or $identity (or (== $mode steps) (retained:observes-step $inferences))))))
-                 (case (gslt:derive-map-images (if $strong steps paths)
-                         $map $text $source $before $target $value $after $readings $profile)
-                   (((TheoryMapWitnesses $a $b $p $ps) (TheoryMapWitnesses $a $b $p $ps))
-                    ($miss
-                     (if (or (== $mode steps) $required) $miss
-                       (if $strong
-                           (gslt:derive-map-images paths $map $text $source $before $target $value $after $readings $profile)
-                           (case (gslt:derive-map-images steps $map $text $source $before $target $value $after $readings $profile)
-                             (((TheoryMapWitnesses $a $b $p $ps) (TheoryMapWitnesses $a $b $p $ps))
-                              ($other $miss))))))))))
+           ((ok (gslt:derive-map-images $mode $declared $map $text $source $before
+                   $target $value $after $readings $profile))
             ($bad $bad))))
         ($bad $bad)))))
 
@@ -1173,9 +1215,9 @@
      (gslt:receipt-fields instances $instances) (gslt:receipt-fields premises $premises)
      (gslt:receipt-fields computations $computations) $definitions))
 
-(= (gslt:read-map-derivation $program $receipt $profile)
+(= (gslt:read-map-derivation $map $program $receipt $profile)
    (case (gslt:receipt-result (gslt:tuple-list (gslt:run-stage-goal $program
-           (read-judgment $receipt (instances scopes computations citations occurrences definitions)) $profile)))
+           (read-judgment $receipt (instances scopes computations citations occurrences (gslt:selection-request $map) definitions)) $profile)))
      ((((judgment-proof checked $claim) $instances $premises $computations $readings)
        (let (ReceiptParts $definitions $body) (gslt:receipt-parts $receipt)
          (ReadDerivation (gslt:observed-derivation $body $instances $premises $computations
@@ -1200,11 +1242,11 @@
 (= (gslt:proof-image (TheoryMapWitnesses (MapSource $map $source $rules $boundary $images)
                                        $target $observer $proofs)
                       $derivation $profile)
-   (case (gslt:read-map-derivation $source $derivation $profile)
+   (case (gslt:read-map-derivation $map $source $derivation $profile)
      (((ReadDerivation $reading)
        (case (gslt:bad-in (gslt:interp-ops $map))
          ((none (gslt:check-image-root $target
-                  (gslt:compose-source-proof (ProofMap $map $rules $proofs $boundary $images)
+                  (gslt:compose-source-proof (ProofMap (gslt:for-replay $map $target) $rules $proofs $boundary $images)
                     $reading $profile) $profile))
           ((some (gslt:bad $why $detail)) (gslt:refused $why $detail)))))
       ($other $other))))

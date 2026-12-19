@@ -1,0 +1,45 @@
+import "../../langdef/definitions/Programs.module" as programs
+
+-- A language of its own, to show that nothing beside its definition knows it.  A statement puts its atom on a heap; the
+-- query (any) has a reply for each atom of the heap, (how-many) gives their number, (stop) ends the program, and what
+-- any other query means is left open.
+Module Heap {
+  Theory Evaluation() {
+    programs.Data()
+    Terms {
+      "any". |- "any" : Name;             "how-many". |- "how-many" : Name;
+      "stop". |- "stop" : Name;           "a query". |- "a query" : Name;
+      "0". |- "0" : Integer;              "1". |- "1" : Integer;
+      "heap". xs:Atoms |- "heap" xs : State;
+      "member". xs:Atoms |- "member" xs : Atom;
+      "count". xs:Atoms, n:Integer |- "count" xs n : Integer;
+      "answer". h:Name, xs:Atoms |- "answer" h xs : Reply;
+      "initial". |- "initial" : State;
+      "load". s:State, a:Atom |- "load" s a : State;
+      "ask". s:State, q:Atom |- "ask" s q : Reply;
+    }
+    Rewrites {
+      "member.here". x:Atom, xs:Atoms |- "member"("::"(x, xs)) ~> x;
+      "member.later". x:Atom, xs:Atoms, y:Atom | "member"(xs) ~> y |- "member"("::"(x, xs)) ~> y;
+      "count.none". n:Integer |- "count"("[]"(), n) ~> n;
+      "count.more". x:Atom, xs:Atoms, n:Integer, m:Integer, r:Integer |
+        "int-add"(n, "1"(), m), "count"(xs, m) ~> r |- "count"("::"(x, xs), n) ~> r;
+      "answer.any". xs:Atoms, x:Atom | "member"(xs) ~> x
+        |- "answer"("any"(), xs) ~> "reply"("::"(x, "[]"()), "no-text"(), "heap"(xs));
+      "answer.how-many". xs:Atoms, n:Integer | "count"(xs, "0"()) ~> n
+        |- "answer"("how-many"(), xs) ~> "reply"("::"("grounded"("int"(n)), "[]"()), "no-text"(), "heap"(xs));
+      "answer.stop". xs:Atoms |- "answer"("stop"(), xs) ~> "reply"("[]"(), "no-text"(), "ended"());
+      "answer.other". h:Name, xs:Atoms |
+        "distinct"(h, "any"()), "distinct"(h, "how-many"()), "distinct"(h, "stop"())
+        |- "answer"(h, xs) ~> "failure"("notStated"("symbol"(h)), "no-text"(), "heap"(xs));
+      "initial". |- "initial"() ~> "heap"("[]"());
+      "load". xs:Atoms, a:Atom |- "load"("heap"(xs), a) ~> "heap"("::"(a, xs));
+      "ask". xs:Atoms, h:Name, r:Reply | "answer"(h, xs) ~> r
+        |- "ask"("heap"(xs), "expression"("::"("symbol"(h), "[]"()))) ~> r;
+    }
+  }
+  Theory Definition() {
+    Evaluation()
+  }
+  theory Definition()
+}

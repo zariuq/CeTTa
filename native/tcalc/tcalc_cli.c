@@ -506,12 +506,15 @@ static bool outcomes_action(Run *run, void *env, FILE *out) {
 static int prove_goal(Run *run, FILE *out, FILE *err) {
     uint64_t remaining = run->how.budget;
     TcGoal goal = run->d.goal;
-    bool listing = goal.step && !goal.target;
+    bool listing = tc_goal_listing(goal);
     bool canonical = !goal.step && !goal.target && !run->d.proof_claim;
     bool checking = goal.witness || run->d.proof_claim;
     ProgramView program = tc_program_view(run->program);
     program.proof_assumptions = run->d.proof_assumptions;
+    program.proof_rank = run->d.proof_rank;
     program.proof_occurrences = run->d.proof_occurrences;
+    program.proof_selections = run->d.proof_selections;
+    program.proof_constructors = run->d.proof_constructors;
     if (!checking) program.proof_suggestions = run->d.proof_suggestions;
     program.binding_free = !tc_program_has_binding(run->program) &&
         !tc_has_binding(run->terms, goal.source) && !tc_has_binding(run->terms, goal.target) &&

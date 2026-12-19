@@ -1,0 +1,7 @@
+!(if True 1 2)
+!(if (== 1 2) 1 2)
+!(let $x 5 (+ $x 1))
+!(let $x (superpose (1 2)) (+ $x 1))
+!(let (a $x) (a 1) $x)
+!(let (a $x) (b 1) $x)
+!(let* (($x 1) ($y (+ $x 1))) ($x $y))

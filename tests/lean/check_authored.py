@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import statistics
 import re
+import struct
 import sys
 import subprocess
 import tarfile
@@ -160,6 +161,17 @@ def controls(reader):
     print("Authored kernel, hypothetical judgments, streaming and refusal controls passed.", flush=True)
 
 
+def inventory(proof, spec):
+    """The sorts, terms and theorems of a proof file. Theorems that the specification
+    does not state are local lemmas. Everything else it has to state."""
+    text = spec.read_text()
+    sorts, terms, public = (len(re.findall(rf"^\s*(?:{kind}) ", text, re.M)) for kind in
+                            ("(?:(?:strict|pure|provable|free) )*sort", "term|def", "axiom|theorem"))
+    _, _, *counts = struct.unpack_from("<4sBBxxII", proof.read_bytes())
+    require(counts[:2] == [sorts, terms] and counts[2] >= public, (counts, sorts, terms, public))
+    return tuple(counts)
+
+
 def proof_transfer(reader, package, tcalc, examples):
     """Run the producer from the supplied applications, then tamper at each boundary."""
     from check_lean_mmb import check_cetta, change_last_rule
@@ -172,26 +184,27 @@ def proof_transfer(reader, package, tcalc, examples):
             require(not path.exists() and b"DECLINE:" in p.stderr, (case, p.stderr[-300:]))
         return path
 
-    def verify(path, spec, total, ok):
+    def verify(path, spec, ok):
         checked = subprocess.run(["mm0-c", path], input=spec.read_bytes(), capture_output=True)
         require(checked.returncode == (0 if ok else 255), checked.stderr[-300:])
         verified = subprocess.run([tcalc, path, spec], capture_output=True)
         require(verified.returncode == (0 if ok else 1), verified.stdout[-300:])
         for mode in ("reference", "fast", "checked"):
-            check_cetta(reader.binary, mode, path, spec, reader.binary.parent, ok, total)
+            check_cetta(reader.binary, mode, path, spec, reader.binary.parent, ok, claims=0,
+                        inventory=inventory(path, spec) if ok else None)
 
     base, spec = statements(package, reader.example, reader.work)
     steps = reader.work / "applications.ndjson"
     out = transfer("proof", reader.example, steps, 0)
-    verify(out, spec, 2, True)
+    verify(out, spec, True)
     damaged = reader.work / "wrong-rule.mmb"
     damaged.write_bytes(change_last_rule(out.read_bytes())[0])
-    verify(damaged, spec, 2, False)
+    verify(damaged, spec, False)
     alternate = reader.work / "wrong-claim.mm0"
     binder = "(lam x0 (univ base) (lam x1 x0 x1))"
     require(binder in spec.read_text(), "no binder to change")
     alternate.write_text(spec.read_text().replace(binder, binder.replace("x0 x1", "x0 x0"), 2))
-    verify(out, alternate, 2, False)
+    verify(out, alternate, False)
     print("Stock, formal, Transform and CeTTa MM0 replays passed.", out.stat().st_size,
           hashlib.sha256(out.read_bytes()).hexdigest(), flush=True)
 
@@ -222,7 +235,7 @@ def proof_transfer(reader, package, tcalc, examples):
             app = reader.work / (path.stem + ".ndjson")
             require(replay(reader, stream, app) == 3, path)
             binary = transfer(path.stem, path, app, 0)
-            verify(binary, path.with_name(path.stem + "_joined.mm0"), 3, True)
+            verify(binary, statements(package, path, reader.work)[1], True)
             print("Checked", path.stem, binary.stat().st_size, "bytes", flush=True)
 
 

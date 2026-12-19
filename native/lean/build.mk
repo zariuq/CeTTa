@@ -38,6 +38,7 @@ test-lean-kernel: $(BIN)
 		$(filter-out src/main.%,$(CONFIG_BIN_OBJ)) $(LDFLAGS) -o $(LEAN_EVIDENCE_CHECK)
 	$(LEAN_EVIDENCE_CHECK)
 	python3 tests/lean/check_kernel.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" \
+		--controls "$(abspath $(LEAN_EVIDENCE_CHECK))" \
 		$(if $(LEAN_ARENA_SUITE),--arena "$(LEAN_ARENA_SUITE)")
 
 test-lean-receipts: $(BIN)
@@ -69,7 +70,7 @@ SRC += native/lean/lean_compiled.c
 LEAN_COMPILED_PROGRAM := $(LEAN_TCALC_OBJ_DIR)/lean_kernel_program.$(BUILD_OBJ_TAG).o
 LEAN_CATALOGUE_SCHEMA ?= native/tcalc/reference/TcalcCatalogue.module
 $(LEAN_COMPILED_PROGRAM): $(LEAN_COMPILED_SOURCE) native/tcalc/tcalc_compiled.h native/tcalc/tcalc_core.h | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O0 -Wall -Wextra -Werror -Inative/tcalc -MMD -MP -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -std=c11 -O0 -Wall -Wextra $(WERROR_FLAG) -Inative/tcalc -MMD -MP -c $< -o $@
 endif
 
 # The generated catalogue embeds TcRule initializers. A change to a
@@ -93,7 +94,7 @@ $(LEAN_TCALC_OBJ_DIR)/%.$(BUILD_OBJ_TAG).o: $(LEAN_RULES_SRC_DIR)/%.c \
 		$(LEAN_RULES_SRC_DIR)/lean_tcalc_execution.h \
 		$(LEAN_RULES_SRC_DIR)/lean_tcalc_session.h \
 		$(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_engine.h | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) $(TCALC_PIC_CFLAGS) -O2 -std=c11 -Wall -Wextra -Werror $(LEAN_TCALC_INCLUDES) -MMD -MP -c $< -o $@
+	$(CC) $(TCALC_PIC_CFLAGS) -O2 -std=c11 -Wall -Wextra $(WERROR_FLAG) $(LEAN_TCALC_INCLUDES) -MMD -MP -c $< -o $@
 
 $(LEAN_SHARED_ARCHIVE): $(LEAN_SHARED_OBJS) $(LEAN_COMPILED_PROGRAM) $(LEAN_TCALC_PREBUILT) | $(LEAN_TCALC_OBJ_DIR)
 	@set -eu; work=$$(mktemp -d "$(@D)/.lean-archive.XXXXXX"); \

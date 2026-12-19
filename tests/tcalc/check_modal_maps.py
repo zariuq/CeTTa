@@ -178,7 +178,10 @@ def check_presentation_maps(module, batch):
   Theory Single() {
     Letters()
     Terms { Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item; }
-    Rewrites { Flip . |- "Group"({"A"()}) ~> "B"(); }
+    Rewrites {
+      Flip . |- "Group"({"A"()}) ~> "B"();
+      Twins . |- "Group"({"A"(), "A"()}) ~> "B"();
+    }
   }
   Theory Several() {
     Single()
@@ -190,7 +193,10 @@ def check_presentation_maps(module, batch):
       Group . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item;
       More . xs:HashBag(Item) |- "[" xs sep(",") "]" : Item;
     }
-    Rewrites { Flip . |- "Group"({"A"()}) ~> "B"(); }
+    Rewrites {
+      Flip . |- "Group"({"A"()}) ~> "B"();
+      Twins . |- "Group"({"A"(), "A"()}) ~> "B"();
+    }
   }
   theory Single()
 }
@@ -233,6 +239,18 @@ def check_presentation_maps(module, batch):
         f'!(gslt:compare-transform-maps (then-map {append} {reverse}) {one(old)} LNil 24000)',
         f'!(gslt:compare-transform-maps {append} {along(old, new, explicit)} LNil 24000)'])
     assert all(c[0] == "Ok" and c[1][0] == "same-syntax-action" for c in comparisons), comparisons
+    # Removing a wrapper still has to retain the selected equal copy.
+    requests = []
+    for index in (0, 1, 2):
+        claim = (f'(prove "Item" ("Group" ((HashBag "Item") ("A") ("A"))) ~> ("B") '
+                 f'(witness (rewrite "Twins" (at (choose {index})) ("B"))))')
+        requests.append(f'!(ind:carry path {new} (LCons (to {old} {collapse}) LNil) {claim} LNil "budget=24000")')
+    first, second, forged = batch("carrier-map-copies", requests)
+    for i, image in enumerate((first, second)):
+        assert image[0] == "Arrived" and f'(choose {i})' in display(image[-1]), image
+        assert display(image[-1][2]) == '("Group" ("A") ("A"))', image
+    assert forged[0] == "gslt:refused", forged
+
     print("Both projections and carrier actions agree under explicit and inferred syntax.")
 
 
