@@ -73,16 +73,26 @@ typedef enum {
 
 uint32_t he_grounded_symbol_types(SymbolId symbol, HeGroundedTier tier,
                                   Atom *const **types);
+/* One of upstream's grounded tokens, typed or not: Hyperon's reader builds a
+ * grounded atom for it, so its metatype is Grounded. */
+bool he_grounded_operation(SymbolId symbol);
+/* The types he-dtt gives a grounded operation's name: upstream's, but for
+ * the one the dependent-types edition changes. */
+uint32_t he_dtt_grounded_symbol_types(SymbolId symbol, Atom *const **types);
 
 /* The declarations of HE's standard library, in upstream's order, parsed by
  * he_library_tables_init.  In HE profiles they are the declarations of the
  * library module &self imports. */
 size_t he_library_declaration_count(void);
 Atom *he_library_declaration_at(size_t index);
+Atom *he_library_compat_declaration_at(size_t index);
 /* Standard equations of the same library module. The exact-semantics
  * profile installs them beside the declarations; other profiles do not. */
 size_t he_library_equation_count(void);
 Atom *he_library_equation_at(size_t index);
+size_t he_dtt_library_atom_count(void);
+Atom *he_dtt_library_atom_at(size_t index);
+bool he_dtt_library_redefines(const Atom *head);
 /* Whether a CeTTa library declaration with this subject concerns a name of
  * upstream's library: one upstream declares, or one it defines or uses
  * without declaring. */
@@ -131,6 +141,20 @@ typedef struct {
      * Callbacks must keep borrowed application terms stable. A service
      * doing type-level evaluation must prevent relocation of fold locals. */
     uint32_t (*infer)(void *context, Atom *subject, Atom ***types);
+    /* Optional: the errors with which the last `infer` was left unfinished
+     * by a bound on its search. They end the argument's branch, after its
+     * types; the array belongs to the application arena. */
+    uint32_t (*unfinished)(void *context, Atom ***errors);
+    /* Optional: after an `infer` which found no type, the argument's errors
+     * when every typing of it is one: they end the argument's branch, as the
+     * call's errors. The array belongs to the application arena. */
+    uint32_t (*argument_errors)(void *context, Atom ***errors);
+    /* Optional: after an `infer`, the argument's typings that are errors
+     * beside the types it found (HE's get_atom_types gives a head with a
+     * value type as well as function types its tuple typing and its
+     * application's errors): each error ends a branch of its own, after the
+     * types.  The array belongs to the application arena. */
+    uint32_t (*beside_errors)(void *context, Atom ***errors);
     /* Optional profile-owned normalization of an instantiated domain or
      * codomain before refinement. False retains an incomplete judgment;
      * it must not be turned into a type refutation. */
@@ -145,6 +169,16 @@ typedef struct {
     /* NULL uses HE interpreter refinement. Non-HE clients of the shared
      * applicability mechanism supply their own relation explicitly. */
     bool (*refine)(Atom *actual, Atom *expected, BindingsBuilder *, Arena *);
+    /* Optional normal forms for a retry after syntactic refinement fails. */
+    bool (*convert)(void *context, Atom **actual, Atom **expected,
+                    const Bindings *bindings);
+    /* A call that does not apply, where a type with variables failed, is
+     * typed by the static checker, whose equalities all the arguments decide:
+     * whether a call is well typed does not depend on where each argument
+     * stands. The function types
+     * `signature` takes in the valid typings of `call`. */
+    uint32_t (*call_types)(void *context, Arena *arena, Atom *call,
+                           Atom *signature, Atom ***types);
     /* The remaining services are optional; NULL keeps HE's reading. They
      * serve a client whose telescope and type equality are richer. */
     /* Reads one domain. A binder that is not a variable is a name: it is
@@ -163,7 +197,21 @@ typedef struct {
     /* Optional observation of an accepted instantiated codomain together
      * with its refinement. It runs before the fold releases its path. */
     bool (*accepted)(void *context, Atom *codomain, const Bindings *refinement);
+    /* Optional: what a dependent position's variable binder names, once the
+     * argument's type has met the position's, given the later parameter
+     * types and the result type; NULL when no atom can be made. Without it a
+     * binder names the argument as written. */
+    Atom *(*receive)(void *context, Arena *arena, Atom *argument, Atom *domain,
+                     Atom *binder, Atom **later, uint32_t later_count,
+                     const Bindings *bindings);
     bool first_applicable;
+    /* HE's search is depth first: every argument type that fails reports
+     * its error, and the errors come in the order of that search. */
+    bool depth_first_errors;
+    /* Optional: set when an unfinished search's error comes, in that order,
+     * before the first applicable path, or when no path applies after one:
+     * the verdict then depends on the bound. */
+    bool *unfinished_first;
     /* HE treats metatype recognition as an early success; its mismatch
      * still permits inferred declared types. Other clients may reject it. */
     bool infer_after_metatype_mismatch;

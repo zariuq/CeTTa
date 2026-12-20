@@ -106,6 +106,7 @@ bool is_grounded_op(SymbolId id);
 /* Source-declared sequence constructors return completed data, and may hold
  * individual operands. Unlisted heads keep their existing call contract. */
 bool grounded_op_is_sequence_constructor(SymbolId id);
+bool grounded_op_preserves_result_origin(SymbolId id);
 bool grounded_op_sequence_accepts_arity(SymbolId id, uint32_t arity);
 bool grounded_op_sequence_data_arg(SymbolId id, uint32_t argument_index);
 
@@ -120,7 +121,7 @@ static inline bool grounded_op_is_pattern(SymbolId id) {
 }
 
 /* Capability: ops admitted into TYPE-LEVEL conversion (normalize_type_expr
-   and the he-prime checked normalizer).  Deterministic, effect-free, and
+   and the typing operations' checked normalizer).  Deterministic, effect-free, and
    independent of live mutable state.  A positive list, not a blocklist: an op
    absent here is left un-dispatched inside a type, so new grounded ops never
    silently become type-runnable.  Deliberately absent: space mutation

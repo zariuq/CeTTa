@@ -39,6 +39,10 @@
 ; input is not sent to the generated raw fallback.
 !(import! &self ../langdef/he/generated/plain_bnf_semantic_admission_v1.metta)
 
+; A fault keeps its error payload as data: in HE an Error argument of an
+; undeclared constructor would replace the whole fault.
+(: BNF:ReadFault (-> Atom Atom Atom))
+
 (= (bnf:empty-lexical-environment)
    (bnf-v1:lexical-environment
      (bnf-v1:lexical-declarations-nil)))
@@ -884,10 +888,9 @@
    (bnf-internal:canonical-outcome $receipt (langdef:parse-authored-file $parser $path)))
 
 (= (bnf-internal:canonical-terms $plain $origins $authority $trees)
-   (function
-     (case (__cetta_lib_bnf_ebnf_canonical_v1 $plain $origins $authority $trees)
-       (((return $terms) (return $terms))
-        ($terms (return $terms))))))
+   (case (__cetta_lib_bnf_ebnf_canonical_v1 $plain $origins $authority $trees)
+     (((return $terms) $terms)
+      ($terms $terms))))
 
 (= (bnf-internal:canonical-outcome $receipt $parsed)
    (case $receipt
@@ -965,10 +968,9 @@
 (= (bnf:canonical-language (EBNF:SourceParser $parser $binding $source $receipt))
    (bnf-internal:canonical-language $receipt))
 (= (bnf-internal:canonical-language (EBNF:LoweredGrammar $original $authority $plain $origins))
-   (function
-     (case (__cetta_lib_bnf_ebnf_canonical_language_v1 $plain $origins $authority)
-       (((return $language) (return $language))
-        ($language (return $language))))))
+   (case (__cetta_lib_bnf_ebnf_canonical_language_v1 $plain $origins $authority)
+     (((return $language) $language)
+      ($language $language))))
 
 ; The sorts of a parser's grammar at which two productions give canonical
 ; values of one shape, so that canonical terms there do not determine their
@@ -979,10 +981,9 @@
 (= (bnf:canonical-collisions (EBNF:SourceParser $parser $binding $source $receipt))
    (bnf-internal:canonical-collisions $receipt))
 (= (bnf-internal:canonical-collisions (EBNF:LoweredGrammar $original $authority $plain $origins))
-   (function
-     (case (__cetta_lib_bnf_ebnf_canonical_collisions_v1 $plain $origins $authority)
-       (((return $collisions) (return $collisions))
-        ($collisions (return $collisions))))))
+   (case (__cetta_lib_bnf_ebnf_canonical_collisions_v1 $plain $origins $authority)
+     (((return $collisions) $collisions)
+      ($collisions $collisions))))
 
 ; Text of a canonical term occupying a position of the named rule, printed by
 ; the rows of the derived LanguageDef.
@@ -992,10 +993,9 @@
    (bnf-internal:print-canonical $receipt $rule $term))
 (= (bnf-internal:print-canonical (EBNF:LoweredGrammar $original $authority $plain $origins)
                                  $rule $term)
-   (function
-     (case (__cetta_lib_bnf_ebnf_canonical_print_v1 $plain $origins $authority $rule $term)
-       (((return $text) (return $text))
-        ($text (return $text))))))
+   (case (__cetta_lib_bnf_ebnf_canonical_print_v1 $plain $origins $authority $rule $term)
+     (((return $text) $text)
+      ($text $text))))
 
 (= (bnf:element-kind (ebnf-v1:group $_body $_span)) group)
 (= (bnf:element-kind (ebnf-v1:optional $_body $_span)) optional)
@@ -1012,10 +1012,9 @@
 ; deterministic transformation remains the independently executable oracle,
 ; pinned output-identical by dedicated equivalence tests.
 (= (bnf-internal:project-ebnf-native $plain $origins $authority $trees)
-   (function
-     (case (__cetta_lib_bnf_ebnf_project_v1 $plain $origins $authority $trees)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_bnf_ebnf_project_v1 $plain $origins $authority $trees)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (bnf:project-ebnf-trees $receipt $trees)
    (case $receipt

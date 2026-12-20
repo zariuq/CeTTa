@@ -29,7 +29,7 @@ struct CettaDiskStore {
     int directory;
     dev_t device;
     ino_t inode;
-    bool uncertain, confirmed;
+    bool uncertain, confirmed, counted, readonly;
     Meta durable;
     CettaActBase *base;
 };
@@ -47,6 +47,23 @@ struct CettaDiskStoreBatch {
     bool failed;
 };
 
+/* Owners of this process that are write-poisoned: their last publication
+ * outcome is uncertain and they have not been recovered or closed since.
+ * A backup's private destination owner is not counted. */
+static atomic_size_t uncertain_owners;
+static void mark_uncertain(CettaDiskStore *store) {
+    if (store && !store->uncertain) {
+        store->uncertain=true;
+        if (store->counted) atomic_fetch_add(&uncertain_owners,1);
+    }
+}
+static void clear_uncertain(CettaDiskStore *store) {
+    if (store && store->uncertain) {
+        store->uncertain=false;
+        if (store->counted) atomic_fetch_sub(&uncertain_owners,1);
+    }
+}
+size_t cetta_disk_store_uncertain_owners(void) { return atomic_load(&uncertain_owners); }
 static uint64_t get_number(const unsigned char *p) {
     uint64_t value=0;
     for (size_t i=0;i<8;++i) value=(value<<8)|p[i];
@@ -221,29 +238,35 @@ static CettaDiskStoreStatus read_meta(int directory,bool writing,Meta *meta,int 
     if (status!=CETTA_STORE_OK) close(fd);else *out=fd;
     return status;
 }
+/* The manifest names its base by identity, digest, size and limits. */
+static bool base_matches(const CettaActBase *base,const Meta *meta) {
+    CettaActBaseInfo info;
+    return cetta_act_base_info(base,&info) &&
+        !memcmp(info.generation,meta->base,16) && !memcmp(info.digest,meta->base_digest,32) &&
+        info.bytes==meta->base_bytes && info.limits.key_bytes==meta->limits.key_bytes &&
+        info.limits.value_bytes==meta->limits.value_bytes;
+}
+static bool base_is(const CettaActBase *base,const CettaActBaseInfo *built) {
+    CettaActBaseInfo info;
+    return cetta_act_base_info(base,&info) && info.bytes==built->bytes && info.records==built->records &&
+        !memcmp(info.generation,built->generation,16) && !memcmp(info.digest,built->digest,32) &&
+        info.limits.key_bytes==built->limits.key_bytes && info.limits.value_bytes==built->limits.value_bytes;
+}
 static CettaDiskStoreStatus view_base(CettaDiskStore *store,CettaDiskStoreView *view) {
     const Meta *meta=&view->meta;
     if (!nonzero(meta->base,16)) return CETTA_STORE_OK;
-    CettaActBaseInfo info;
-    if (store->base && cetta_act_base_info(store->base,&info) &&
-        !memcmp(info.generation,meta->base,16) && !memcmp(info.digest,meta->base_digest,32) &&
-        info.bytes==meta->base_bytes && info.limits.key_bytes==meta->limits.key_bytes &&
-        info.limits.value_bytes==meta->limits.value_bytes) {
-        view->base=store->base;cetta_act_base_retain(view->base);return CETTA_STORE_OK;
+    if (!base_matches(store->base,meta)) {
+        char name[45];base_name(meta->base,name);int fd=file_open(store->directory,name,O_RDONLY);
+        if (fd<0) return open_error();
+        CettaActBase *base=NULL;
+        CettaDiskStoreStatus status=disk_status(act_status(
+            store->readonly ? cetta_act_base_open_fd_lazy(fd,&base) : cetta_act_base_open_fd(fd,&base)));
+        close(fd);
+        if (status==CETTA_STORE_OK && !base_matches(base,meta)) status=CETTA_STORE_CORRUPT;
+        if (status!=CETTA_STORE_OK) { cetta_act_base_release(base);return status; }
+        cetta_act_base_release(store->base);store->base=base;
     }
-    char name[45];base_name(meta->base,name);int fd=file_open(store->directory,name,O_RDONLY);
-    if (fd<0) return open_error();
-    CettaActBase *base=NULL;CettaDiskStoreStatus status=disk_status(act_status(cetta_act_base_open_fd(fd,&base)));
-    close(fd);
-    if (status!=CETTA_STORE_OK) return status;
-    cetta_act_base_info(base,&info);
-    if (memcmp(info.generation,meta->base,16) || memcmp(info.digest,meta->base_digest,32) ||
-        info.bytes!=meta->base_bytes || info.limits.key_bytes!=meta->limits.key_bytes ||
-        info.limits.value_bytes!=meta->limits.value_bytes) {
-        cetta_act_base_release(base);return CETTA_STORE_CORRUPT;
-    }
-    cetta_act_base_release(store->base);store->base=base;
-    view->base=base;cetta_act_base_retain(base);return CETTA_STORE_OK;
+    view->base=store->base;cetta_act_base_retain(view->base);return CETTA_STORE_OK;
 }
 static CettaDiskStoreStatus view_load(CettaDiskStore *store,bool writing,
                                       CettaDiskStoreView **out,int *manifest) {
@@ -303,19 +326,20 @@ static CettaDiskStoreStatus publish(CettaDiskStore *store,int *manifest,const Me
     if (status==CETTA_JOURNAL_OK) {
         store->durable=*meta; store->confirmed=true; return CETTA_STORE_OK;
     }
-    if (status==CETTA_JOURNAL_UNKNOWN) { store->uncertain=true; return CETTA_STORE_UNKNOWN; }
+    if (status==CETTA_JOURNAL_UNKNOWN) { mark_uncertain(store); return CETTA_STORE_UNKNOWN; }
     return status==CETTA_JOURNAL_NOMEM ? CETTA_STORE_NOMEM : CETTA_STORE_IO;
 }
 CettaDiskStoreLimits cetta_disk_store_limits(void) {
     return (CettaDiskStoreLimits){65536,UINT32_MAX-1u};
 }
 static CettaDiskStoreStatus store_open_directory(int directory,bool create,bool create_act,
-        const CettaDiskStoreLimits *limits,CettaDiskStore **out) {
+        bool readonly,const CettaDiskStoreLimits *limits,CettaDiskStore **out) {
     struct stat st;
     if (fstat(directory,&st)) { close(directory);return CETTA_STORE_IO; }
     CettaDiskStore *store=calloc(1,sizeof(*store));
     if (!store) { close(directory); return CETTA_STORE_NOMEM; }
-    *store=(CettaDiskStore){.directory=directory,.device=st.st_dev,.inode=st.st_ino};
+    *store=(CettaDiskStore){.directory=directory,.device=st.st_dev,.inode=st.st_ino,
+        .counted=!readonly,.readonly=readonly};
     atomic_init(&store->references,1);
     if (create) {
         int fd=file_open(directory,"writer.lock",O_RDWR|O_CREAT);
@@ -371,7 +395,56 @@ CettaDiskStoreStatus cetta_disk_store_open(const char *path,bool create,
     if (!path || !*path) return CETTA_STORE_INVALID;
     int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if (directory<0) return errno==ENOENT ? CETTA_STORE_ABSENT : open_error();
-    return store_open_directory(directory,create,false,limits,out);
+    return store_open_directory(directory,create,false,false,limits,out);
+}
+CettaDiskStoreStatus cetta_disk_store_open_readonly(const char *path,
+        const CettaDiskStoreLimits *limits,CettaDiskStore **out) {
+    if (!out) return CETTA_STORE_INVALID;
+    *out=NULL;
+    if (!path || !*path) return CETTA_STORE_INVALID;
+    int directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if (directory<0) return errno==ENOENT ? CETTA_STORE_ABSENT : open_error();
+    return store_open_directory(directory,false,false,true,limits,out);
+}
+/* Reading a frame checks the digest it carries, so a complete walk checks
+ * every record a layer can reach. */
+static CettaDiskStatus root_verify(const CettaDiskRoot *root) {
+    if (!root->root) return CETTA_DISK_OK;
+    CettaDiskCursor *cursor=NULL;
+    CettaDiskStatus status=cetta_disk_cursor_open(root,&cursor);
+    while (status==CETTA_DISK_OK) {
+        CettaDiskBuffer key={0};CettaDiskBlob value;CettaDiskBlobReader *record=NULL;
+        status=cetta_disk_cursor_next(cursor,&key,&value);
+        if (status==CETTA_DISK_OK) status=cetta_disk_blob_reader_open(root,value,&record);
+        cetta_disk_blob_reader_close(record);cetta_disk_buffer_free(&key);
+    }
+    cetta_disk_cursor_close(cursor);
+    return status==CETTA_DISK_END ? CETTA_DISK_OK : status;
+}
+CettaDiskStoreStatus cetta_disk_store_verify(CettaDiskStore *store) {
+    if (!store) return CETTA_STORE_INVALID;
+    int lock=-1,manifest=-1,file=-1;CettaDiskStoreView *view=NULL;
+    CettaDiskStoreStatus status=acquire(store,false,&lock);
+    if (status==CETTA_STORE_OK) status=view_load(store,false,&view,&manifest);
+    if (status==CETTA_STORE_OK && view->base) {
+        char name[45];base_name(view->meta.base,name);file=file_open(store->directory,name,O_RDONLY);
+        if (file<0) status=open_error();
+    }
+    if (manifest>=0) close(manifest);
+    /* The captured files stay readable, so writers need not wait for the walk. */
+    if (lock>=0) close(lock);
+    if (status==CETTA_STORE_OK) status=disk_status(root_verify(&view->root));
+    if (status==CETTA_STORE_OK) status=disk_status(root_verify(&view->removes));
+    if (status==CETTA_STORE_OK) status=disk_status(root_verify(&view->frozen_puts));
+    if (status==CETTA_STORE_OK) status=disk_status(root_verify(&view->frozen_removes));
+    if (status==CETTA_STORE_OK && file>=0) {
+        CettaActBase *base=NULL;
+        status=disk_status(act_status(cetta_act_base_open_fd(file,&base)));
+        if (status==CETTA_STORE_OK && !base_matches(base,&view->meta)) status=CETTA_STORE_CORRUPT;
+        cetta_act_base_release(base);
+    }
+    if (file>=0) close(file);
+    cetta_disk_store_view_close(view);return status;
 }
 
 /* Create only the requested leaf. The already-existing parent is retained
@@ -404,7 +477,7 @@ static CettaDiskStoreStatus open_created(const char *path,bool act,
     bool durable=synchronize(parent_fd);
     close(parent_fd);free(copy);
     if (!durable) { close(directory);return CETTA_STORE_IO; }
-    return store_open_directory(directory,true,act,limits,out);
+    return store_open_directory(directory,true,act,false,limits,out);
 }
 
 CettaDiskStoreStatus cetta_disk_store_open_created(const char *path,
@@ -430,7 +503,9 @@ bool cetta_disk_store_has_domain(const CettaDiskStore *store,const CettaDiskStor
     return store && view && store->device==view->device && store->inode==view->inode;
 }
 void cetta_disk_store_close(CettaDiskStore *store) {
-    if (store && atomic_fetch_sub(&store->references,1)==1) {cetta_act_base_release(store->base);close(store->directory);free(store);}
+    if (store && atomic_fetch_sub(&store->references,1)==1) {
+        clear_uncertain(store);cetta_act_base_release(store->base);close(store->directory);free(store);
+    }
 }
 CettaDiskStoreStatus cetta_disk_store_clone_owner(const CettaDiskStore *origin,CettaDiskStore **out) {
     if (!out) return CETTA_STORE_INVALID;
@@ -439,10 +514,11 @@ CettaDiskStoreStatus cetta_disk_store_clone_owner(const CettaDiskStore *origin,C
     copy->directory=fcntl(origin->directory,F_DUPFD_CLOEXEC,0);
     if (copy->directory<0) {free(copy);return CETTA_STORE_IO;}
     atomic_init(&copy->references,1);copy->device=origin->device;copy->inode=origin->inode;
+    copy->counted=origin->counted;copy->readonly=origin->readonly;
     *out=copy;return CETTA_STORE_OK;
 }
 void cetta_disk_store_require_recovery(CettaDiskStore *store) {
-    if (store) store->uncertain=true;
+    mark_uncertain(store);
 }
 void cetta_disk_store_view_close(CettaDiskStoreView *view) {
     if (view) {close(view->root.fd);if (view->frozen_puts.fd>=0) close(view->frozen_puts.fd);cetta_act_base_release(view->base);free(view);}
@@ -557,6 +633,15 @@ CettaDiskStatus cetta_disk_store_blob_read(const CettaDiskStoreView *view,
     }
     const CettaDiskRoot *root=blob_root(view,blob.storage);
     return root ? cetta_disk_blob_read(root,(CettaDiskBlob){blob.reference,blob.size},offset,data,size,written) : CETTA_DISK_INVALID;
+}
+bool cetta_disk_store_blob_mmap_view(const CettaDiskStoreView *view,
+        CettaDiskStoreBlob blob,CettaDiskBytes *out) {
+    if (!view || !out || blob.storage!=2 || !view->base) return false;
+    CettaActBytes value;
+    if (cetta_act_base_value(view->base,blob.reference,&value)!=CETTA_ACT_OK || value.size!=blob.size)
+        return false;
+    *out=(CettaDiskBytes){value.data,value.size};
+    return true;
 }
 CettaDiskStatus cetta_disk_store_blob_reader_open(const CettaDiskStoreView *view,
         CettaDiskStoreBlob blob,CettaDiskStoreBlobReader **out) {
@@ -916,6 +1001,7 @@ CettaDiskStoreStatus cetta_disk_store_batch_open(CettaDiskStore *store,
     if (!out) return CETTA_STORE_INVALID;
     *out=NULL;
     if (!store || !view || maximum<CETTA_DISK_SEGMENT_HEADER_BYTES || maximum>INT64_MAX) return CETTA_STORE_INVALID;
+    if (store->readonly) return CETTA_STORE_OWNERSHIP;
     CettaDiskStoreStatus status=cetta_disk_store_check_view(store,view);
     if (status!=CETTA_STORE_OK) return status;
     unsigned char generation[16];if (!random_bytes(generation)) return CETTA_STORE_IO;
@@ -1014,6 +1100,7 @@ static CettaDiskStoreStatus commit(CettaDiskStore *store,
         (write_count && !writes)) return CETTA_STORE_INVALID;
     if (batch && (scoped || batch->failed || count || batch->device!=expected->device ||
         batch->inode!=expected->inode || memcmp(batch->epoch,expected->meta.epoch,16))) return CETTA_STORE_INVALID;
+    if (store->readonly) return CETTA_STORE_OWNERSHIP;
     if (store->uncertain) return CETTA_STORE_RECOVERY_REQUIRED;
     int lock=-1,manifest=-1; CettaDiskStoreView *current=NULL;
     CettaDiskStoreStatus status=acquire(store,true,&lock);
@@ -1069,7 +1156,7 @@ static CettaDiskStoreStatus commit(CettaDiskStore *store,
     if (status==CETTA_STORE_OK) {
         current->root=candidate;if (layered) current->removes=candidate_removes;current->meta=next;
         if (readonly_view(store,current)!=CETTA_STORE_OK) {
-            store->uncertain=true; status=CETTA_STORE_UNKNOWN;
+            mark_uncertain(store); status=CETTA_STORE_UNKNOWN;
         } else { *committed=current; current=NULL; }
     }
 done:
@@ -1101,13 +1188,14 @@ CettaDiskStoreStatus cetta_disk_store_recover(CettaDiskStore *store,CettaDiskSto
     if (!out) return CETTA_STORE_INVALID;
     *out=NULL;
     if (!store) return CETTA_STORE_INVALID;
+    if (store->readonly) return CETTA_STORE_OWNERSHIP;
     int lock=-1,manifest=-1; CettaDiskStoreView *view=NULL;
     CettaDiskStoreStatus status=acquire(store,true,&lock);
     if (status==CETTA_STORE_OK) status=view_load(store,false,&view,&manifest);
     if (status==CETTA_STORE_OK) {
         status=confirm(store,&view->meta);
         if (status!=CETTA_STORE_OK) { /* The handle remains write-poisoned. */ }
-        else { store->uncertain=false; *out=view; view=NULL; }
+        else { clear_uncertain(store); *out=view; view=NULL; }
     }
     cetta_disk_store_view_close(view);
     if (manifest>=0) close(manifest);
@@ -1118,6 +1206,7 @@ CettaDiskStoreStatus cetta_disk_store_compact(CettaDiskStore *store,CettaDiskSto
     if (!out) return CETTA_STORE_INVALID;
     *out=NULL;
     if (!store) return CETTA_STORE_INVALID;
+    if (store->readonly) return CETTA_STORE_OWNERSHIP;
     if (store->uncertain) return CETTA_STORE_RECOVERY_REQUIRED;
     CettaDiskStoreView *source=NULL,*current=NULL;
     int lock=-1,manifest=-1,segment=-1; unsigned char id[16];
@@ -1148,7 +1237,7 @@ CettaDiskStoreStatus cetta_disk_store_compact(CettaDiskStore *store,CettaDiskSto
          * file lock after the operation, including through its returned view. */
         char name[45]; segment_name(id,name);
         int reader=file_open(store->directory,name,O_RDONLY);
-        if (reader<0) { store->uncertain=true; status=CETTA_STORE_UNKNOWN; }
+        if (reader<0) { mark_uncertain(store); status=CETTA_STORE_UNKNOWN; }
         else {
             close(current->root.fd); current->root=candidate; current->root.fd=reader; current->meta=next;
             *out=current; current=NULL;
@@ -1164,6 +1253,7 @@ done:
 CettaDiskStoreStatus cetta_disk_store_collect(CettaDiskStore *store,uint64_t *removed) {
     if (!store || !removed) return CETTA_STORE_INVALID;
     *removed=0;
+    if (store->readonly) return CETTA_STORE_OWNERSHIP;
     if (store->uncertain) return CETTA_STORE_RECOVERY_REQUIRED;
     int lock=-1,manifest=-1; CettaDiskStoreView *current=NULL;
     CettaDiskStoreStatus status=acquire(store,true,&lock);
@@ -1358,13 +1448,14 @@ void cetta_disk_store_compact_act_close(CettaDiskCompaction *job) {
     cetta_disk_store_close(job->owner);free(job);
 }
 static CettaDiskStoreStatus compaction_fail(CettaDiskCompaction *job,CettaDiskStoreStatus status) {
-    if (status==CETTA_STORE_UNKNOWN) job->owner->uncertain=true;
+    if (status==CETTA_STORE_UNKNOWN) mark_uncertain(job->owner);
     job->failure=status;return status;
 }
 CettaDiskStoreStatus cetta_disk_store_compact_act_open(CettaDiskStore *store,
         size_t budget,CettaDiskCompaction **out) {
     if (!out) return CETTA_STORE_INVALID;
     *out=NULL;if (!store) return CETTA_STORE_INVALID;
+    if (store->readonly) return CETTA_STORE_OWNERSHIP;
     if (store->uncertain) return CETTA_STORE_RECOVERY_REQUIRED;
     if (budget<cetta_act_base_builder_minimum_memory()) return CETTA_STORE_LIMIT;
     CettaDiskCompaction *job=calloc(1,sizeof(*job));if (!job) return CETTA_STORE_NOMEM;
@@ -1374,7 +1465,7 @@ CettaDiskStoreStatus cetta_disk_store_compact_act_open(CettaDiskStore *store,
     job->maintenance=file_open(store->directory,"compact.lock",O_RDWR|O_CREAT);
     if (job->maintenance<0) status=open_error();
     else if (flock(job->maintenance,LOCK_EX|LOCK_NB)) status=errno==EWOULDBLOCK || errno==EAGAIN ? CETTA_STORE_BUSY : CETTA_STORE_IO;
-    int lock=-1,manifest=-1,segment=-1;CettaDiskStoreView *current=NULL;bool rotation_attempted=false;
+    int lock=-1,manifest=-1,segment=-1;CettaDiskStoreView *current=NULL;
     if (status==CETTA_STORE_OK) status=acquire(store,true,&lock);
     if (status==CETTA_STORE_OK) status=view_load(store,false,&current,&manifest);
     if (status==CETTA_STORE_OK) status=confirm(store,&current->meta);
@@ -1387,7 +1478,7 @@ CettaDiskStoreStatus cetta_disk_store_compact_act_open(CettaDiskStore *store,
             next.frozen_removes=current->meta.format==3 ? current->meta.removes : 0;
             next.frozen_end=current->meta.end;next.frozen_revision=current->meta.revision;
             memcpy(next.segment,identity,16);next.root=next.removes=0;next.end=CETTA_DISK_SEGMENT_HEADER_BYTES;
-            rotation_attempted=true;status=publish(store,&manifest,&next);
+            status=publish(store,&manifest,&next);
         }
         if (segment>=0) {close(segment);segment=-1;}
         if (status==CETTA_STORE_OK) {
@@ -1420,10 +1511,10 @@ CettaDiskStoreStatus cetta_disk_store_compact_act_open(CettaDiskStore *store,
             (CettaActBaseLimits){limits.key_bytes,limits.value_bytes},&job->builder)));
     }
     if (status==CETTA_STORE_OK) status=disk_status(cetta_disk_store_cursor_open_range(job->source,NULL,false,NULL,&job->cursor));
-    if (status!=CETTA_STORE_OK) {
-        if (rotation_attempted) {store->uncertain=true;status=CETTA_STORE_UNKNOWN;}
-        cetta_disk_store_compact_act_close(job);return status;
-    }
+    /* publish already poisoned an uncertain rotation. A refused one changed
+     * nothing, and after a completed one the frozen cut is published and
+     * synchronized, so a later failure leaves the owner writable. */
+    if (status!=CETTA_STORE_OK) { cetta_disk_store_compact_act_close(job);return status; }
     *out=job;return CETTA_STORE_OK;
 }
 static CettaDiskStoreStatus install_compaction(CettaDiskCompaction *job) {
@@ -1514,11 +1605,7 @@ CettaDiskStoreStatus cetta_disk_store_compact_act_step(CettaDiskCompaction *job,
         CettaActStatus a=cetta_act_base_validation_step(job->validation,work,&job->base);
         if (a==CETTA_ACT_PROGRESS) return CETTA_STORE_PROGRESS;
         if (a!=CETTA_ACT_OK) return compaction_fail(job,disk_status(act_status(a)));
-        CettaActBaseInfo actual;cetta_act_base_info(job->base,&actual);
-        if (actual.bytes!=job->base_info.bytes || actual.records!=job->base_info.records ||
-            memcmp(actual.generation,job->base_info.generation,16) || memcmp(actual.digest,job->base_info.digest,32) ||
-            actual.limits.key_bytes!=job->base_info.limits.key_bytes || actual.limits.value_bytes!=job->base_info.limits.value_bytes)
-            return compaction_fail(job,CETTA_STORE_CORRUPT);
+        if (!base_is(job->base,&job->base_info)) return compaction_fail(job,CETTA_STORE_CORRUPT);
         if (!synchronize(job->output) || !synchronize(job->owner->directory)) return compaction_fail(job,CETTA_STORE_IO);
         job->info.phase=3;return CETTA_STORE_PROGRESS;
     }
@@ -1567,4 +1654,150 @@ void cetta_disk_store_compact_act_storage(const CettaDiskCompaction *job,CettaSt
 
 void cetta_disk_store_storage(const CettaDiskStore *store,CettaStorageCensus *census) {
     if (store && cetta_storage_object(census,store,sizeof(*store),CETTA_STORAGE_BLOCK)) cetta_act_base_storage(store->base,census);
+}
+
+struct CettaDiskBulk {
+    CettaDiskStore *owner;
+    CettaActBaseBuilder *builder;
+    CettaActBase *base;
+    CettaActBaseInfo info;
+    CettaDiskStoreLimits limits;
+    int maintenance,output,scratch[4];
+    unsigned char identity[16],epoch[16];
+    uint64_t revision,records;
+    bool publication_attempted;
+    CettaDiskStoreStatus failure;
+};
+void cetta_disk_store_bulk_close(CettaDiskBulk *bulk) {
+    if (!bulk) return;
+    cetta_act_base_builder_close(bulk->builder);cetta_act_base_release(bulk->base);
+    for (unsigned i=0;i<4;i++) if (bulk->scratch[i]>=0) close(bulk->scratch[i]);
+    if (bulk->output>=0) {
+        if (!bulk->publication_attempted) {char name[45];base_name(bulk->identity,name);unlinkat(bulk->owner->directory,name,0);}
+        close(bulk->output);
+    }
+    if (bulk->maintenance>=0) close(bulk->maintenance);
+    cetta_disk_store_close(bulk->owner);free(bulk);
+}
+CettaDiskStoreStatus cetta_disk_store_bulk_open(CettaDiskStore *store,size_t budget,CettaDiskBulk **out) {
+    if (!out) return CETTA_STORE_INVALID;
+    *out=NULL;if (!store) return CETTA_STORE_INVALID;
+    if (store->readonly) return CETTA_STORE_OWNERSHIP;
+    if (store->uncertain) return CETTA_STORE_RECOVERY_REQUIRED;
+    if (!budget) budget=64u*1024u*1024u;
+    if (budget<cetta_act_base_builder_minimum_memory()) return CETTA_STORE_LIMIT;
+    CettaDiskBulk *bulk=calloc(1,sizeof(*bulk));if (!bulk) return CETTA_STORE_NOMEM;
+    bulk->maintenance=bulk->output=-1;for (unsigned i=0;i<4;i++) bulk->scratch[i]=-1;
+    bulk->owner=store;atomic_fetch_add(&store->references,1);
+    CettaDiskStoreStatus status=CETTA_STORE_OK;
+    bulk->maintenance=file_open(store->directory,"compact.lock",O_RDWR|O_CREAT);
+    if (bulk->maintenance<0) status=open_error();
+    else if (flock(bulk->maintenance,LOCK_EX|LOCK_NB)) status=errno==EWOULDBLOCK || errno==EAGAIN ? CETTA_STORE_BUSY : CETTA_STORE_IO;
+    int lock=-1,manifest=-1;Meta meta;
+    if (status==CETTA_STORE_OK) status=acquire(store,false,&lock);
+    if (status==CETTA_STORE_OK) status=read_meta(store->directory,false,&meta,&manifest);
+    if (status==CETTA_STORE_OK) {
+        bulk->limits=meta.limits;bulk->revision=meta.revision;memcpy(bulk->epoch,meta.epoch,16);
+        /* Collection, which the lock keeps out, removes a base no one has locked. */
+        status=base_create(store,bulk->identity,&bulk->output);
+    }
+    if (manifest>=0) close(manifest);
+    if (lock>=0) close(lock);
+    for (unsigned i=0;status==CETTA_STORE_OK && i<4;i++) status=private_scratch(store,&bulk->scratch[i]);
+    if (status==CETTA_STORE_OK)
+        status=disk_status(act_status(cetta_act_base_builder_open(bulk->output,bulk->scratch[0],bulk->scratch[1],
+            bulk->scratch[2],bulk->scratch[3],budget,bulk->identity,
+            (CettaActBaseLimits){bulk->limits.key_bytes,bulk->limits.value_bytes},&bulk->builder)));
+    if (status!=CETTA_STORE_OK) { cetta_disk_store_bulk_close(bulk);return status; }
+    *out=bulk;return CETTA_STORE_OK;
+}
+CettaDiskStoreStatus cetta_disk_store_bulk_put(CettaDiskBulk *bulk,CettaDiskBytes key,CettaDiskBytes value) {
+    if (!bulk) return CETTA_STORE_INVALID;
+    if (bulk->failure!=CETTA_STORE_OK) return bulk->failure;
+    if (!bulk->builder) return CETTA_STORE_INVALID;
+    if (key.size>bulk->limits.key_bytes || value.size>bulk->limits.value_bytes) return bulk->failure=CETTA_STORE_LIMIT;
+    CettaActStatus status=cetta_act_base_value_begin(bulk->builder,value.size);
+    if (status==CETTA_ACT_OK && value.size) status=cetta_act_base_value_write(bulk->builder,(CettaActBytes){value.data,value.size});
+    if (status==CETTA_ACT_OK) status=cetta_act_base_key(bulk->builder,(CettaActBytes){key.data,key.size});
+    if (status!=CETTA_ACT_OK) return bulk->failure=disk_status(act_status(status));
+    ++bulk->records;return CETTA_STORE_OK;
+}
+static uint32_t little32(const unsigned char p[4]) {
+    return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
+}
+CettaDiskStoreStatus cetta_disk_store_bulk_import_kv_file(CettaDiskBulk *bulk,const char *path,uint64_t *records) {
+    if (!bulk || !path || !*path || !records) return CETTA_STORE_INVALID;
+    *records=0;
+    if (bulk->failure!=CETTA_STORE_OK) return bulk->failure;
+    if (!bulk->builder) return CETTA_STORE_INVALID;
+    FILE *file=fopen(path,"rbe");
+    if (!file) return open_error();
+    unsigned char lengths[8],*key=NULL,*value=NULL;size_t key_room=0,value_room=0;
+    CettaDiskStoreStatus status=fread(lengths,1,4,file)==4 && !memcmp(lengths,"KV01",4) ? CETTA_STORE_OK : CETTA_STORE_CORRUPT;
+    while (status==CETTA_STORE_OK) {
+        size_t got=fread(lengths,1,8,file);
+        if (!got && feof(file)) break;
+        if (got!=8) { status=CETTA_STORE_CORRUPT;break; }
+        size_t key_size=little32(lengths),value_size=little32(lengths+4);
+        if (key_size>bulk->limits.key_bytes || value_size>bulk->limits.value_bytes) { status=CETTA_STORE_LIMIT;break; }
+        if (key_size>key_room) {
+            unsigned char *grown=realloc(key,key_size);if (!grown) { status=CETTA_STORE_NOMEM;break; }
+            key=grown;key_room=key_size;
+        }
+        if (value_size>value_room) {
+            unsigned char *grown=realloc(value,value_size);if (!grown) { status=CETTA_STORE_NOMEM;break; }
+            value=grown;value_room=value_size;
+        }
+        if (fread(key,1,key_size,file)!=key_size || fread(value,1,value_size,file)!=value_size) { status=CETTA_STORE_CORRUPT;break; }
+        status=cetta_disk_store_bulk_put(bulk,(CettaDiskBytes){key,key_size},(CettaDiskBytes){value,value_size});
+        if (status==CETTA_STORE_OK) ++*records;
+    }
+    if (ferror(file)) status=CETTA_STORE_IO;
+    fclose(file);free(key);free(value);
+    return bulk->failure=status;
+}
+/* Done once: a busy store then needs only another attempt to publish. */
+static CettaDiskStoreStatus bulk_build(CettaDiskBulk *bulk,bool verify) {
+    CettaActStatus status=cetta_act_base_builder_finish(bulk->builder,&bulk->info);
+    cetta_act_base_builder_close(bulk->builder);bulk->builder=NULL;
+    for (unsigned i=0;i<4;i++) { close(bulk->scratch[i]);bulk->scratch[i]=-1; }
+    if (status==CETTA_ACT_OK) status=verify ? cetta_act_base_open_fd(bulk->output,&bulk->base)
+                                            : cetta_act_base_open_fd_lazy(bulk->output,&bulk->base);
+    if (status!=CETTA_ACT_OK) return disk_status(act_status(status));
+    if (bulk->info.records!=bulk->records || !base_is(bulk->base,&bulk->info)) return CETTA_STORE_CORRUPT;
+    return synchronize(bulk->output) && synchronize(bulk->owner->directory) ? CETTA_STORE_OK : CETTA_STORE_IO;
+}
+CettaDiskStoreStatus cetta_disk_store_bulk_publish(CettaDiskBulk *bulk,bool verify,CettaDiskStoreView **out) {
+    if (!out) return CETTA_STORE_INVALID;
+    *out=NULL;if (!bulk) return CETTA_STORE_INVALID;
+    if (bulk->failure!=CETTA_STORE_OK) return bulk->failure;
+    CettaDiskStore *store=bulk->owner;
+    if (store->uncertain) return CETTA_STORE_RECOVERY_REQUIRED;
+    if (bulk->builder) bulk->failure=bulk_build(bulk,verify);
+    if (bulk->failure!=CETTA_STORE_OK) return bulk->failure;
+    if (!bulk->base) return CETTA_STORE_INVALID;
+    int lock=-1,manifest=-1,segment=-1;Meta old;
+    Meta next={.format=3,.end=CETTA_DISK_SEGMENT_HEADER_BYTES,.limits=bulk->limits,
+        .revision=bulk->revision+1,.base_bytes=bulk->info.bytes};
+    memcpy(next.epoch,bulk->epoch,16);memcpy(next.base,bulk->identity,16);memcpy(next.base_digest,bulk->info.digest,32);
+    CettaDiskStoreStatus status=acquire(store,true,&lock);
+    if (status==CETTA_STORE_BUSY) return status;
+    if (status==CETTA_STORE_OK) status=read_meta(store->directory,false,&old,&manifest);
+    if (status==CETTA_STORE_OK && (memcmp(old.epoch,bulk->epoch,16) || old.revision!=bulk->revision)) status=CETTA_STORE_CONFLICT;
+    if (status==CETTA_STORE_OK && old.revision==UINT64_MAX) status=CETTA_STORE_LIMIT;
+    if (status==CETTA_STORE_OK) status=segment_create(store,next.segment,&segment);
+    if (status==CETTA_STORE_OK && (!synchronize(segment) || !synchronize(store->directory))) status=CETTA_STORE_IO;
+    if (status==CETTA_STORE_OK) {
+        bulk->publication_attempted=true;
+        status=publish(store,&manifest,&next);
+    }
+    if (status==CETTA_STORE_OK) {
+        cetta_act_base_release(store->base);store->base=bulk->base;bulk->base=NULL;
+        if (manifest>=0) { close(manifest);manifest=-1; }
+        if (view_load(store,false,out,&manifest)!=CETTA_STORE_OK) { mark_uncertain(store);status=CETTA_STORE_UNKNOWN; }
+    }
+    if (segment>=0) close(segment);
+    if (manifest>=0) close(manifest);
+    if (lock>=0) close(lock);
+    return bulk->failure=status;
 }

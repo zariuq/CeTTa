@@ -31,13 +31,12 @@
 ; names the actual source and its expected revision. Unsupported carriers
 ; and bounded-fuel evaluation use the authored all-row observation below.
 (= (postings:sources-current $guards)
-   (function
-     (let $rows (postings:sequence $guards)
+   (let $rows (postings:sequence $guards)
        (case (__cetta_lib_postings_sources_current $rows)
          ((Postings:Fallback
             (let $result (postings:sources-current-reference $rows)
-              (return $result)))
-          ($result (return $result)))))))
+              $result))
+          ($result $result)))))
 (= (postings:sources-current-reference $guards)
    (let $rows (postings:sequence $guards)
      (let $stale
@@ -51,11 +50,10 @@
    (if (== (get-metatype $value) List)
      (__cetta_lib_list_to_expression $value) $value))
 (= (postings:prepare $groups)
-   (function
-     (let $items (postings:sequence $groups)
+   (let $items (postings:sequence $groups)
        (case (__cetta_lib_postings_prepare $items)
          (((NativeHandle "postings-index-v1" $ready-id)
-            (return (NativeHandle "postings-index-v1" $ready-id)))
+            (NativeHandle "postings-index-v1" $ready-id))
           ($unsorted
             (let $sorted (map-atom $items $row
               (let $pair (postings:sequence $row)
@@ -65,19 +63,18 @@
                     ($key $numbers)))))
               (case (__cetta_lib_postings_prepare $sorted)
                 (((NativeHandle "postings-index-v1" $packed-id)
-                   (return (NativeHandle "postings-index-v1" $packed-id)))
+                   (NativeHandle "postings-index-v1" $packed-id))
                  ($other
                    (let $owner (postings:own $sorted)
-                     (return $owner))))))))))))
+                     $owner))))))))))
 (= (postings:own $groups)
    (function (chain (eval (__cetta_lib_postings_own $groups)) $result (return $result))))
 
 ; The group order is canonical key order, not first event order. Repeated
 ; events remain repeated positions. Unsupported packing keeps this meaning.
 (= (postings:prepare-events $events)
-   (function
-     (case (__cetta_lib_postings_prepare (Postings:Events $events))
-       (((NativeHandle "postings-index-v1" $id) (return (NativeHandle "postings-index-v1" $id)))
+   (case (__cetta_lib_postings_prepare (Postings:Events $events))
+       (((NativeHandle "postings-index-v1" $id) (NativeHandle "postings-index-v1" $id))
         ($other
           (let* (($all-keys (map-atom $events $event (car-atom $event)))
                  ($unique-keys (unique-atom $all-keys))
@@ -88,20 +85,19 @@
                           ($positions (map-atom $matching $event (index-atom $event 1))))
                      ($key $positions))))
                  ($index (postings:prepare $groups)))
-            (return $index)))))))
+            $index)))))
 
 ; Each block is (outer-keys group position). Every key occurrence contributes
 ; one occurrence to that numeric group. This is the compact event form of an
 ; inverted relation; preparation does not erase repeated keys or events.
 (= (postings:prepare-blocks $blocks)
-   (function
-     (let $items (postings:sequence $blocks)
+   (let $items (postings:sequence $blocks)
        (case (__cetta_lib_postings_prepare (Postings:Blocks $items))
          (((NativeHandle "postings-table-v1" $id)
-            (return (NativeHandle "postings-table-v1" $id)))
+            (NativeHandle "postings-table-v1" $id))
           ($other
             (let $owner (postings:own (Postings:Blocks $items))
-              (return $owner))))))))
+              $owner))))))
 
 ; A declared projection may borrow an exact immutable space snapshot and feed
 ; the same table builder without first constructing its ordinary block tree.

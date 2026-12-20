@@ -14,6 +14,8 @@
 #include "stats.h"
 #include "allocator_info.h"
 #include "eval.h"
+#include "he_type_policy.h"
+#pragma weak eval_mark_interrupted
 #include "state_cell.h"
 #pragma weak state_cell_snapshot_acquire
 #pragma weak state_cell_snapshot_release
@@ -5540,6 +5542,14 @@ static void ty_ann_index_rebuild(Space *s);
 static bool exact_index_rebuild(Space *s);
 static void recompute_has_non_exact_atoms(Space *s);
 
+/* Whether a row has variables (has_non_exact_atoms) after rows left: no
+ * removal adds such a row, and only removing one can take the last away,
+ * so the record stays as it stood, current or not, unless one left. */
+static inline void space_note_rows_left(Space *s, bool non_exact_left) {
+    if (non_exact_left)
+        s->native.has_non_exact_atoms_dirty = true;
+}
+
 static TermUniverse g_space_default_universe = {0};
 static Arena g_space_default_arena = {0};
 static bool g_space_default_universe_ready = false;
@@ -8655,6 +8665,7 @@ static void space_logical_positions_publish(
         presence_removed++;
     }
     SpaceMatchNativeState *native_state = &s->match_backend.native;
+    bool non_exact_left = false;
     for (CettaCount i = 0u; i < count; i++) {
         space_marks_mark(s, rows[i]);
         /* The row leaves the match trie and the exact index now, so lookups
@@ -8662,6 +8673,7 @@ static void space_logical_positions_publish(
          * settle, and their reader drops marked rows. */
         AtomId atom_id = space_atom_id_storage_load_at(
             s->native.atom_ids, s->native.atom_id_width_bits, rows[i]);
+        non_exact_left = non_exact_left || !atom_id_is_exact_indexable(s, atom_id);
         term_universe_release(s->native.universe, atom_id);
         if (native_state->match_trie && !native_state->match_trie_dirty)
             (void)disc_remove_id(native_state->match_trie,
@@ -8671,7 +8683,7 @@ static void space_logical_positions_publish(
             s->native.exact_idx_dirty = true;
         space_path_indexes_note_mark(s, rows[i], atom_id);
     }
-    s->native.has_non_exact_atoms_dirty = true;
+    space_note_rows_left(s, non_exact_left);
     if (presence_follows) {
         s->native.id_present_synced_len -= presence_removed;
         id_present_keys_compact(&s->native,
@@ -10686,6 +10698,35 @@ static bool space_admitted_rule_view(Atom *atom, unsigned admitted_forms,
     return true;
 }
 
+/* A rule is read by every call of its head, and callers keep what they read
+ * of it (a program's candidate snapshots live across top-level forms): its
+ * atom is the term universe's persistent copy, kept for the entry's life, as
+ * every decoded atom was before decoded copies went into epochs. */
+static Atom *space_rule_atom_kept(const Space *s, AtomId id, Atom *atom) {
+    if (!atom || !s || !s->native.universe || id == CETTA_ATOM_ID_NONE ||
+        !term_universe_identity_is_decoded(atom->arena_id))
+        return atom;
+    Atom *kept = term_universe_get_pinned_atom(s->native.universe, id);
+    return kept ? kept : atom;
+}
+
+/* The rule at logical index IDX, from the space that holds its row. */
+static Atom *space_rule_atom_at64(const Space *s, CettaIndex idx) {
+    if (!s)
+        return NULL;
+    if (space_has_overlay_base(s)) {
+        CettaCount base_visible = space_overlay_visible_base_count(s);
+        if (idx < base_visible) {
+            CettaIndex raw = 0;
+            return space_overlay_visible_base_raw_index(s, idx, &raw)
+                ? space_rule_atom_at64(s->overlay_base, raw) : NULL;
+        }
+        return space_get_at64(s, idx);
+    }
+    return space_rule_atom_kept(s, space_get_atom_id_at64(s, idx),
+                                space_get_at64(s, idx));
+}
+
 static inline __attribute__((always_inline)) bool space_rule_occurrence_resolve_view_unguarded(
         SpaceEquationOccurrenceId id, unsigned admitted_forms, bool include_graded,
         SpaceEquationOccurrence *out) {
@@ -10695,10 +10736,11 @@ static inline __attribute__((always_inline)) bool space_rule_occurrence_resolve_
         return false;
     }
     Atom *equation = id.has_equation_id
-        ? term_universe_get_atom(
-              id.read.space->native.universe, id.equation_id)
+        ? space_rule_atom_kept(id.read.space, id.equation_id,
+              term_universe_get_atom(id.read.space->native.universe,
+                                     id.equation_id))
         : (id.logical_index < space_length64(id.read.space)
-               ? space_get_at64(id.read.space, id.logical_index)
+               ? space_rule_atom_at64(id.read.space, id.logical_index)
                : NULL);
     CettaRuleDescriptor rule;
     if (!space_admitted_rule_view(equation, admitted_forms, include_graded, &rule) ||
@@ -14193,7 +14235,7 @@ static const QueryVisibleVar *query_visible_alias_for_var(
     return found;
 }
 
-static Atom *rewrite_query_visible_aliases(Arena *a, Atom *atom,
+static Atom *rewrite_query_visible_aliases_tree(Arena *a, Atom *atom,
                                            const QueryVisibleVarSet *visible,
                                            const Bindings *full) {
     if (!atom || !visible || visible->len == 0 || !atom_has_vars(atom))
@@ -14212,7 +14254,7 @@ static Atom *rewrite_query_visible_aliases(Arena *a, Atom *atom,
     Atom **rewritten = NULL;
     for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
         Atom *child = atom->expr.elems[i];
-        Atom *next = rewrite_query_visible_aliases(a, child, visible, full);
+        Atom *next = rewrite_query_visible_aliases_tree(a, child, visible, full);
         if (!rewritten && next != child) {
             rewritten = arena_alloc(a, sizeof(Atom *) * atom->expr.len);
             for (CettaExprIndex j = 0; j < i; j++)
@@ -14221,7 +14263,36 @@ static Atom *rewrite_query_visible_aliases(Arena *a, Atom *atom,
         if (rewritten)
             rewritten[i] = next;
     }
-    return rewritten ? atom_expr(a, rewritten, atom->expr.len) : atom;
+    return rewritten ? bindings_retain_rebuilt_role(a, atom,
+        atom_expr(a, rewritten, atom->expr.len)) : atom;
+}
+
+typedef struct {
+    const QueryVisibleVarSet *visible;
+    const Bindings *bindings;
+} QueryAliasGraph;
+
+static Atom *query_alias_graph_variable(Arena *arena, Atom *variable, void *context) {
+    QueryAliasGraph *graph = context;
+    const QueryVisibleVar *alias = query_visible_alias_for_var(
+        variable, graph->visible, graph->bindings);
+    return alias ? atom_var_with_presentation(arena,
+        alias->spelling, alias->name_key, alias->var_id) : variable;
+}
+
+static Atom *rewrite_query_visible_aliases(Arena *arena, Atom *atom,
+    const QueryVisibleVarSet *visible, const Bindings *bindings) {
+    if (atom && visible && visible->len && atom_has_vars(atom) &&
+        atom_may_hold_he_mark(atom) && eval_current_uses_failure_values &&
+        eval_current_uses_failure_values()) {
+        QueryAliasGraph graph = {visible, bindings};
+        Atom *result = cetta_atom_rewrite_vars(arena, atom,
+            query_alias_graph_variable, &graph, false);
+        if (!result && eval_mark_interrupted)
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        return result;
+    }
+    return rewrite_query_visible_aliases_tree(arena, atom, visible, bindings);
 }
 
 static Atom *bindings_resolve_query_visible_var(Arena *a, const Bindings *full,
@@ -15255,6 +15326,10 @@ static CettaMatchCompletion space_remove_local_index(Space *s, CettaIndex remove
 
     AtomId swap_removed_id = CETTA_ATOM_ID_NONE, swap_moved_id = CETTA_ATOM_ID_NONE;
     CettaIndex swap_moved_from = 0u;
+    bool exactness_dirty = s->native.has_non_exact_atoms_dirty;
+    bool non_exact_left = !atom_id_is_exact_indexable(s,
+        space_atom_id_storage_load_at(s->native.atom_ids,
+                                      s->native.atom_id_width_bits, remove_idx));
     if (space_is_ordered(s)) {
         size_t width = space_atom_id_width_bytes_bits(s->native.atom_id_width_bits);
         AtomId removed_id = space_atom_id_storage_load_at(
@@ -15286,6 +15361,8 @@ static CettaMatchCompletion space_remove_local_index(Space *s, CettaIndex remove
     space_mark_indexes_dirty(s);
     s->native.eq_idx_dirty = !retained.equations;
     s->native.ty_idx_dirty = !retained.declarations;
+    s->native.has_non_exact_atoms_dirty = exactness_dirty;
+    space_note_rows_left(s, non_exact_left);
     if (exact_current && swap_removed_id != CETTA_ATOM_ID_NONE)
         s->native.exact_idx_dirty = !exact_index_note_swap_remove(
             s, remove_idx, swap_removed_id, swap_moved_from, swap_moved_id);
@@ -15665,6 +15742,8 @@ static bool space_remove_atom_id_rows(Space *s, AtomId atom_id) {
         SpaceDispatchRetention retained = space_transport_dispatch_coordinates(
             s, equation_projection, NULL, i);
         space_pinned_occurrences_detach(s);
+        bool exactness_dirty = s->native.has_non_exact_atoms_dirty;
+        bool non_exact_left = !atom_id_is_exact_indexable(s, atom_id);
         if (space_is_ordered(s)) {
             size_t width = space_atom_id_width_bytes_bits(s->native.atom_id_width_bits);
             memmove(s->native.atom_ids + ((size_t)i * width),
@@ -15675,6 +15754,8 @@ static bool space_remove_atom_id_rows(Space *s, AtomId atom_id) {
             space_mark_indexes_dirty(s);
             s->native.eq_idx_dirty = !retained.equations;
             s->native.ty_idx_dirty = !retained.declarations;
+            s->native.has_non_exact_atoms_dirty = exactness_dirty;
+            space_note_rows_left(s, non_exact_left);
             space_match_backend_note_remove(s);
         } else {
             CettaIndex moved_from = s->native.len - 1u;
@@ -15689,6 +15770,8 @@ static bool space_remove_atom_id_rows(Space *s, AtomId atom_id) {
             space_mark_indexes_dirty(s);
             s->native.eq_idx_dirty = !retained.equations;
             s->native.ty_idx_dirty = !retained.declarations;
+            s->native.has_non_exact_atoms_dirty = exactness_dirty;
+            space_note_rows_left(s, non_exact_left);
             if (exact_current)
                 s->native.exact_idx_dirty = !exact_index_note_swap_remove(
                     s, i, atom_id, moved_from, tail_id);
@@ -15705,6 +15788,92 @@ static bool space_remove_atom_id_rows(Space *s, AtomId atom_id) {
         return true;
     }
     return false;
+}
+
+bool space_replace_first_atom_in_place(Space *s, Atom *old_atom, Atom *new_atom) {
+    if (!space_proof_prepare_storage(space_mutation_target(s)))
+        return false;
+    space_settle_marks(s);
+    s = space_mutation_target(s);
+    if (!s || !old_atom || !new_atom ||
+        s->match_backend.kind == SPACE_ENGINE_SOURCE ||
+        space_has_overlay_base(s) ||
+        s->kind == SPACE_KIND_SET ||
+        !space_tracks_atom_ids(s))
+        return false;
+    space_dense_settle_for_pattern(s, old_atom);
+    if (!space_match_backend_materialize_native_storage(s, NULL))
+        return false;
+    if (space_is_queue(s))
+        space_linearize(s);
+
+    AtomId old_id = term_universe_lookup_atom_id(s->native.universe, old_atom);
+    if (old_id != CETTA_ATOM_ID_NONE && space_atom_id_imported_only(s, old_id))
+        return false;
+
+    CettaIndex found_idx = s->native.len;
+    if (old_id != CETTA_ATOM_ID_NONE) {
+        CettaIndex start = s->imported_len;
+        bool before = false, found = false;
+        CettaIndex first = 0u;
+        if (!space_is_ordered(s))
+            (void)ensure_exact_index(s);
+        if (!space_is_ordered(s) &&
+            space_exact_rows(s, old_id, s->imported_len, &before, &found, &first)) {
+            if (!found)
+                return false;
+            start = first;
+        }
+        for (CettaIndex i = start; i < s->native.len; i++) {
+            if (space_get_atom_id_at64(s, i) == old_id) {
+                found_idx = i;
+                break;
+            }
+        }
+    } else {
+        for (CettaIndex i = s->imported_len; i < s->native.len; i++) {
+            Atom *candidate = space_get_at64(s, i);
+            if (candidate && atom_eq(candidate, old_atom)) {
+                found_idx = i;
+                old_id = space_get_atom_id_at64(s, i);
+                break;
+            }
+        }
+    }
+    if (found_idx >= s->native.len || old_id == CETTA_ATOM_ID_NONE)
+        return false;
+
+    SPACE_STORE_SCOPE();
+    AtomId new_id = term_universe_store_atom_id(s->native.universe, NULL, new_atom);
+    if (new_id == CETTA_ATOM_ID_NONE)
+        return false;
+    if (new_id == old_id)
+        return true;
+    if (!space_sync_atom_id_storage_width(s))
+        return false;
+
+    space_dense_note_row(s, new_id);
+    SpaceMutationEquationProjection projection =
+        (SpaceMutationEquationProjection)(
+            space_local_removal_equation_projection(s, found_idx) |
+            space_atom_equation_projection(s, new_id, new_atom));
+    space_pinned_occurrences_detach(s);
+    space_hold_row(s, new_id);
+    (void)space_atom_id_storage_store_at(
+        s->native.atom_ids, s->native.atom_id_width_bits, found_idx, new_id);
+    space_release_row(s, old_id);
+    bool exact_current = !s->native.exact_idx_dirty;
+    space_mark_derived_state_dirty(s);
+    if (exact_current) {
+        bool kept = exact_index_forget_row(s, old_id, found_idx) &&
+            exact_index_note_row(s, new_id, found_idx);
+        s->native.exact_idx_dirty = !kept;
+        if (!kept)
+            exact_index_give_up(s);
+    }
+    space_match_backend_note_remove(s);
+    space_publish_mutation(s, projection, SPACE_MUTATION_PREFIX_REWRITTEN);
+    return true;
 }
 
 bool space_remove_atom_ids_batch(Space *s, const AtomId *atom_ids,
@@ -15916,14 +16085,20 @@ static bool space_contract_occurrence_mask(
                         source_index))
                     exact_current = false;
             }
+            /* Settling drops rows that left when they were marked, and
+             * accounted then for whether they had variables. */
+            bool exactness_dirty = s->native.has_non_exact_atoms_dirty;
+            bool non_exact_left = false;
             for (CettaIndex source_index = 0u;
                  !settling && source_index < logical_len; source_index++) {
-                if (remove_mask[source_index] != 0u)
-                    term_universe_release(
-                        s->native.universe,
-                        space_atom_id_storage_load_at(
-                            s->native.atom_ids, s->native.atom_id_width_bits,
-                            source_index));
+                if (remove_mask[source_index] != 0u) {
+                    AtomId atom_id = space_atom_id_storage_load_at(
+                        s->native.atom_ids, s->native.atom_id_width_bits,
+                        source_index);
+                    non_exact_left = non_exact_left ||
+                        !atom_id_is_exact_indexable(s, atom_id);
+                    term_universe_release(s->native.universe, atom_id);
+                }
             }
             CettaCount moved = 0u;
             for (CettaIndex source_index = 0u;
@@ -15958,6 +16133,8 @@ static bool space_contract_occurrence_mask(
                 s->native.id_present_dirty = presence_dirty;
             s->native.eq_idx_dirty = !retained.equations;
             s->native.ty_idx_dirty = !retained.declarations;
+            s->native.has_non_exact_atoms_dirty = exactness_dirty;
+            space_note_rows_left(s, non_exact_left);
             s->native.exact_idx_dirty =
                 !exact_current ||
                 !exact_index_transport(&s->native.exact_idx,
@@ -16506,6 +16683,72 @@ bool space_remove_occurrence_mask_stable(
         CettaCount *out_removed) {
     return space_contract_occurrence_mask(
         s, remove_mask, mask_len, out_removed, false);
+}
+
+typedef struct {
+    AtomId id;
+    size_t index;
+} SpaceSoughtAtom;
+
+static int space_sought_compare(const void *left, const void *right) {
+    const SpaceSoughtAtom *a = left, *b = right;
+    if (a->id != b->id) return a->id < b->id ? -1 : 1;
+    return a->index < b->index ? -1 : a->index > b->index;
+}
+
+/* The first entry of SOUGHT (sorted) for ID that GONE does not have yet. */
+static SpaceSoughtAtom *space_sought_find(SpaceSoughtAtom *sought, size_t count, AtomId id, const bool *gone) {
+    size_t low = 0u, high = count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2u;
+        if (sought[middle].id < id) low = middle + 1u;
+        else high = middle;
+    }
+    while (low < count && sought[low].id == id && gone[sought[low].index]) low++;
+    return low < count && sought[low].id == id ? &sought[low] : NULL;
+}
+
+bool space_remove_atoms_in_order(Space *s, Atom *const *atoms, size_t count, bool *gone) {
+    CETTA_SCOPED_SHARED_TRANSITION(removal);
+    if (!s || !s->native.universe || (count && (!atoms || !gone))) return false;
+    if (count) memset(gone, 0, count * sizeof(*gone));
+    CettaCount length = space_length64(s);
+    if (!count || !length) return true;
+    if (length > SIZE_MAX || count > SIZE_MAX / sizeof(SpaceSoughtAtom)) return false;
+    SpaceSoughtAtom *sought = malloc(count * sizeof(*sought));
+    uint8_t *mask = calloc((size_t)length, 1u);
+    size_t known = 0u, found = 0u;
+    for (size_t i = 0u; sought && i < count; i++) {
+        AtomId id = term_universe_lookup_atom_id(s->native.universe, atoms[i]);
+        if (id != CETTA_ATOM_ID_NONE) sought[known++] = (SpaceSoughtAtom){.id = id, .index = i};
+    }
+    if (sought) qsort(sought, known, sizeof(*sought), space_sought_compare);
+    for (CettaIndex row = space_imported_length(s); sought && mask && row < length && found < known; row++) {
+        SpaceSoughtAtom *entry = space_sought_find(sought, known, space_get_atom_id_at64(s, row), gone);
+        if (!entry) continue;
+        gone[entry->index] = true;
+        mask[row] = 1u;
+        found++;
+    }
+    /* A row whose id is another for an equal atom, as one that holds a closure,
+     * is sought as space_remove seeks it. */
+    for (size_t i = 0u; sought && mask && found < count && i < count; i++) {
+        SpaceRemovalSearch search;
+        if (gone[i] || !space_removal_search_init(s, &search) || search.end != length) continue;
+        SpaceRemovalSearchStep step;
+        do step = space_removal_search_step(&search, atoms[i], space_representation_equal, atom_alpha_eq_checked, mask, length);
+        while (step == SPACE_REMOVAL_PROGRESS);
+        if (step != SPACE_REMOVAL_SELECTED) continue;
+        gone[i] = true;
+        mask[search.selected] = 1u;
+        found++;
+    }
+    CettaCount removed = 0u;
+    bool ok = sought && mask && (!found || space_remove_occurrence_mask_stable(s, mask, length, &removed));
+    if (!ok) memset(gone, 0, count * sizeof(*gone));
+    free(mask);
+    free(sought);
+    return ok;
 }
 
 CettaCount space_length64(const Space *s) {
@@ -17665,6 +17908,12 @@ Atom *get_grounded_type(Arena *a, Atom *atom) {
     case GV_BOOL:   return atom_symbol_literal(a, "Bool");
     case GV_STRING: return atom_symbol_literal(a, "String");
     case GV_SPACE: {
+        /* Hyperon types every space SpaceType; extended types a space by
+         * its kind. */
+        if (eval_current_language_id && eval_current_language_id() == CETTA_LANGUAGE_HE &&
+            !(eval_current_profile_enables_cetta_extensions &&
+              eval_current_profile_enables_cetta_extensions()))
+            return atom_symbol_literal(a, "SpaceType");
         const Space *space = (const Space *)atom->ground.ptr;
         const char *space_type = "atom";
         if (space) {
@@ -17712,8 +17961,12 @@ Atom *get_grounded_type(Arena *a, Atom *atom) {
         Atom *content_type = held ? snapshot.content_type : cell->content_type;
         Atom *owned_type = held && content_type ? atom_deep_copy(a, content_type) : content_type;
         Atom *result;
-        if (eval_current_uses_rust_he_compat_semantics &&
-            eval_current_uses_rust_he_compat_semantics())
+        /* HE types a state by its value's type, %Undefined% for a value
+         * with none, which get-state's (StateMonad $t) then reads. */
+        if ((eval_current_uses_rust_he_compat_semantics &&
+             eval_current_uses_rust_he_compat_semantics()) ||
+            (eval_current_language_id &&
+             eval_current_language_id() == CETTA_LANGUAGE_HE))
             result = atom_expr2(a, atom_symbol_literal(a, "StateMonad"),
                 owned_type ? owned_type : atom_undefined_type(a));
         else
@@ -18982,7 +19235,7 @@ static bool type_stamps_enabled(void) {
         const char *setting = getenv("CETTA_TYPE_STAMPS");
         enabled = !setting || strcmp(setting, "0") != 0;
     }
-    return enabled != 0;
+    return enabled != 0 && !space_he_dtt_active();
 }
 
 static void type_stamps_clear(void) {
@@ -19331,18 +19584,21 @@ static TypeStampSymbol *type_stamps_symbol(SymbolId symbol) {
     return &store->symbols[slot];
 }
 
-/* Whether a node headed by `head` may be typed by its shape: every type row
- * filed under `head` is a declaration of the symbol itself, so no row has an
- * expression with that head as its subject, and no row is headless. */
+bool space_type_rows_have_symbol_heads(Space *s) {
+    if (!s)
+        return false;
+    ensure_ty_ann_index(s);
+    return !s->native.ty_idx_dirty && !s->native.ty_idx.has_open_rows &&
+        s->native.ty_idx.rows.headless.count == 0u;
+}
+
 /* Whether every type row whose subject `head` heads is a declaration of
  * `head` itself: no expression subject headed by it, no open row, no
  * headless row in the space. */
 bool space_type_rows_only_declare(Space *s, SymbolId head) {
     if (!s || head == SYMBOL_ID_NONE)
         return false;
-    ensure_ty_ann_index(s);
-    bool ok = !s->native.ty_idx_dirty && !s->native.ty_idx.has_open_rows &&
-        s->native.ty_idx.rows.headless.count == 0u;
+    bool ok = space_type_rows_have_symbol_heads(s);
     const SpaceHeadChains *rows = &s->native.ty_idx.rows;
     const SpaceHeadChain *chain = ok ? space_head_chains_find(rows, head) : NULL;
     for (uint32_t i = chain ? chain->first : SPACE_HEAD_CHAIN_END;
@@ -19352,11 +19608,7 @@ bool space_type_rows_only_declare(Space *s, SymbolId head) {
 }
 
 bool space_type_rows_type_no_expression_of(Space *s, SymbolId head) {
-    if (!s || head == SYMBOL_ID_NONE)
-        return false;
-    ensure_ty_ann_index(s);
-    if (s->native.ty_idx_dirty || s->native.ty_idx.has_open_rows ||
-        s->native.ty_idx.rows.headless.count != 0u)
+    if (head == SYMBOL_ID_NONE || !space_type_rows_have_symbol_heads(s))
         return false;
     const SpaceHeadChains *rows = &s->native.ty_idx.rows;
     const SpaceHeadChain *chain = space_head_chains_find(rows, head);
@@ -20116,6 +20368,9 @@ static uint32_t get_atom_types_mode(Space *s, Arena *a, Atom *atom,
                                     Atom ***out_types,
                                     bool include_direct_annotations,
                                     CettaTypeInferenceBudget *budget) {
+    if (space_he_dtt_active())
+        return space_he_dtt_valid_types(s, a, atom, out_types,
+                                        include_direct_annotations, budget);
     TypeInferenceMemoQuestion question = include_direct_annotations
         ? TYPE_INFERENCE_MEMO_TYPES_DECLARED
         : TYPE_INFERENCE_MEMO_TYPES_INFERRED;
@@ -20517,13 +20772,24 @@ static bool he_type_is_function(const Atom *type) {
         atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow);
 }
 
+typedef bool (*HeSupertypeGuard)(void *context, const HeTypings *types,
+                                 uint32_t premise, const Bindings *bindings);
+
+/* A bound on the rounds of a supertype closure: `limit` rounds that add
+ * types, 0 for none.  `hit` reports that a further round would add some. */
+typedef struct {
+    uint32_t limit;
+    bool hit;
+} HeClosureDepth;
+
 /* The types T of the rows (:< type T). */
-static uint32_t he_direct_supertypes(Space *s, Arena *a, Atom *type,
-                                     Atom ***out) {
+static uint32_t he_direct_supertypes(Space *s, Arena *a, const HeTypings *types,
+                                     uint32_t premise, Atom ***out,
+                                     HeSupertypeGuard guard, void *context) {
     *out = NULL;
     Atom *super = atom_var(a, "%he-supertype");
     Atom *pattern = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.subtype),
-                               type, super);
+                               types->items[premise].type, super);
     BindingSet found;
     binding_set_init(&found);
     space_query_conjunction(s, a, &pattern, 1u, NULL, &found);
@@ -20531,6 +20797,8 @@ static uint32_t he_direct_supertypes(Space *s, Arena *a, Atom *type,
     if (found.len) {
         *out = cetta_malloc(sizeof(Atom *) * found.len);
         for (CettaCount i = 0u; i < found.len; i++) {
+            if (guard && !guard(context, types, premise, &found.items[i]))
+                continue;
             Atom *value = bindings_apply_if_vars(&found.items[i], a, super);
             if (value && !(value->kind == ATOM_VAR &&
                            var_id_eq(value->var_id, super->var_id)))
@@ -20573,11 +20841,14 @@ static bool he_repeats_ancestor(const HeTypings *list, uint32_t index,
 /* HE's supertype closure from `from` on, in rounds: a round adds each
  * supertype of the previous round's types unless it was known before the
  * round, or repeats one of its own ancestors up to renaming. */
-static void he_close_supertypes(Space *s, Arena *a, HeTypings *list,
-                                uint32_t from, CettaTypeInferenceBudget *budget) {
+static void he_close_supertypes_guarded(Space *s, Arena *a, HeTypings *list,
+                                        uint32_t from, CettaTypeInferenceBudget *budget,
+                                        HeSupertypeGuard guard, void *context,
+                                        HeClosureDepth *depth) {
     if (list->len == from || !he_program_declares_subtypes(s))
         return;
     uint32_t round_start = from;
+    uint32_t rounds = 0u;
     for (;;) {
         Atom **found = NULL;
         uint32_t *found_parent = NULL;
@@ -20587,7 +20858,7 @@ static void he_close_supertypes(Space *s, Arena *a, HeTypings *list,
             if (list->items[i].error || !type_inference_step(budget, 1))
                 continue;
             Atom **supers = NULL;
-            uint32_t n = he_direct_supertypes(s, a, list->items[i].type, &supers);
+            uint32_t n = he_direct_supertypes(s, a, list, i, &supers, guard, context);
             for (uint32_t j = 0u; j < n; j++) {
                 bool seen = false;
                 for (uint32_t k = 0u; k < known && !seen; k++)
@@ -20605,6 +20876,14 @@ static void he_close_supertypes(Space *s, Arena *a, HeTypings *list,
             }
             free(supers);
         }
+        /* As HE-fixed's lazy closure: a round past the bound that would
+         * add types ends the search unfinished instead. */
+        if (found_len && depth && depth->limit && rounds == depth->limit) {
+            depth->hit = true;
+            free(found);
+            free(found_parent);
+            return;
+        }
         round_start = list->len;
         for (uint32_t j = 0u; j < found_len; j++)
             he_typings_push(list, found[j], false, found_parent[j], budget);
@@ -20612,13 +20891,38 @@ static void he_close_supertypes(Space *s, Arena *a, HeTypings *list,
         free(found_parent);
         if (!found_len || list->len == round_start)
             return;
+        rounds++;
     }
+}
+
+static void he_close_supertypes(Space *s, Arena *a, HeTypings *list,
+                                uint32_t from, CettaTypeInferenceBudget *budget) {
+    he_close_supertypes_guarded(s, a, list, from, budget, NULL, NULL, NULL);
 }
 
 /* The declared types of `atom` other than %Undefined%, then their
  * supertypes. */
 static void he_declared_typings(Space *s, Arena *a, Atom *atom, HeTypings *out,
                                 CettaTypeInferenceBudget *budget) {
+    /* HE's query for a closed expression can instantiate variables
+     * in a declaration, including those shared with its result type.
+     * Keep the exact declaration service for other languages and for
+     * symbols (in particular the signatures owned by grounded heads). */
+    if (atom->kind == ATOM_EXPR && !atom_has_vars(atom) &&
+        !space_type_rows_type_no_expression_of(s, atom_head_symbol_id(atom))) {
+        Atom *type = atom_var(a, "%he-declared-type");
+        Atom *query = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.colon), atom, type);
+        BindingSet rows;
+        binding_set_init(&rows);
+        space_query_conjunction(s, a, &query, 1u, NULL, &rows);
+        for (CettaCount i = 0u; i < rows.len; ++i) {
+            Atom *value = bindings_apply_if_vars(&rows.items[i], a, type);
+            if (value && !atom_is_symbol_id(value, g_builtin_syms.undefined_type))
+                he_typings_push(out, value, false, HE_TYPING_NO_PARENT, budget);
+        }
+        binding_set_free(&rows);
+        return;
+    }
     Atom **declared = NULL;
     uint32_t n = get_annotated_types(s, a, atom, &declared, budget, NULL);
     for (uint32_t i = 0u; i < n; i++)
@@ -20635,24 +20939,591 @@ typedef struct {
     Arena *arena;
     Atom *call;
     Atom *function;          /* the function type as declared */
-    Atom **expected;         /* its parameters, instantiated */
+    Atom *arrow;             /* the function type, instantiated */
+    Atom **expected;         /* its parameters */
     Atom *result;
     HeTypings *arguments;
     CettaExprLen count;
     HeTypings *out;
     CettaTypeInferenceBudget *budget;
+    bool signatures;         /* a typing is the arrow its bindings give */
 } HeApplication;
 
+/* Whether a type is a call which may compute: of a built-in operation, or of
+ * a function with an equation which may apply to it. */
+/* HE's tables, where the binary links them. */
+bool he_grounded_operation(SymbolId symbol) __attribute__((weak));
+uint32_t he_grounded_symbol_types(SymbolId symbol, HeGroundedTier tier,
+                                  Atom *const **types) __attribute__((weak));
+
+/* HE's minimal instructions, which an expression may run. */
+static bool he_minimal_instruction_name(Atom *head) {
+    static const char *const instructions[] = {
+        "eval", "evalc", "chain", "unify", "cons-atom", "decons-atom",
+        "function", "return", "collapse-bind", "superpose-bind", "metta",
+        "context-space",
+    };
+    for (size_t i = 0u; i < sizeof instructions / sizeof instructions[0]; i++)
+        if (atom_is_symbol_named(head, instructions[i])) return true;
+    return false;
+}
+
+static bool he_may_compute(Space *s, Arena *a, Atom *type) {
+    if (!type || type->kind != ATOM_EXPR || type->expr.len == 0u)
+        return false;
+    Atom *head = type->expr.elems[0];
+    /* A grounded operation or a function of HE's library, or one of HE's
+     * minimal instructions. A symbol which another dialect builds in, such
+     * as List, is HE data unless the space gives it equations. */
+    if (head->kind == ATOM_SYMBOL && !atom_is_symbol_named(head, "->") &&
+        !atom_is_symbol_named(head, ":") && !atom_is_symbol_named(head, ":<")) {
+        SymbolId id = atom_symbol_current_id(head);
+        if ((he_grounded_operation && he_grounded_operation(id)) ||
+            he_minimal_instruction_name(head) ||
+            (he_grounded_symbol_types &&
+             he_grounded_symbol_types(id, HE_GROUNDED_TIER_EXTENDED_PROFILE, NULL)))
+            return true;
+    }
+    /* A part of the call can reduce before an equation matches it: (F (+ 1 1)
+     * $b) can use an equation for (F 2 True) once $b is known. Those parts
+     * are left open here. */
+    Atom *pattern = type;
+    Atom **parts = NULL;
+    for (CettaExprIndex i = 1u; i < type->expr.len; i++) {
+        if (type->expr.elems[i]->kind != ATOM_EXPR) continue;
+        if (!parts) {
+            parts = arena_alloc(a, sizeof(*parts) * type->expr.len);
+            if (!parts) return false;
+            memcpy(parts, type->expr.elems, sizeof(*parts) * type->expr.len);
+        }
+        parts[i] = atom_var_with_id(a, "part", fresh_var_id());
+    }
+    if (parts) pattern = atom_expr(a, parts, type->expr.len);
+    QueryResults qr;
+    query_results_init(&qr);
+    query_equations(s, pattern, a, &qr);
+    bool reducible = qr.len != 0u;
+    query_results_free(&qr);
+    return reducible;
+}
+
+/* Whether a type is a call that conversion could reduce once its variables
+ * are bound: of a built-in operation or of a function with equations. */
+static bool he_open_call(Space *s, Arena *a, Atom *type) {
+    return type && atom_has_vars(type) && he_may_compute(s, a, type);
+}
+
+/* Whether a part of a type is a call that conversion could reduce once its
+ * variables are bound. Matching alone does not depend on the order of the
+ * arguments. */
+static bool he_open_by_conversion(Space *s, Arena *a, Atom *type) {
+    if (he_open_call(s, a, type)) return true;
+    if (!type || type->kind != ATOM_EXPR) return false;
+    for (CettaExprIndex i = 0u; i < type->expr.len; i++)
+        if (he_open_by_conversion(s, a, type->expr.elems[i])) return true;
+    return false;
+}
+
+/* An equality between an argument's type and its parameter's type that waits
+ * for the other arguments, because they may bind variables of a call in it.
+ * An error names the argument's place and its whole types as they stood when
+ * it was checked. */
+typedef struct HePending {
+    const struct HePending *next;
+    int64_t position;
+    Atom *formal, *actual;
+    Atom *parameter, *argument;
+} HePending;
+
+/* Ways types meet: the bindings of each, with the equalities it leaves
+ * pending. Of a solved call, the equality that failed, or NULL, or
+ * HE_PENDING_UNFINISHED where the search stopped before deciding: running
+ * out of work establishes nothing about whether the equalities hold. */
+typedef struct {
+    Bindings *bindings;
+    const HePending **pending;
+    uint32_t len, cap;
+} HeWays;
+
+static const HePending he_pending_unfinished_mark;
+#define HE_PENDING_UNFINISHED (&he_pending_unfinished_mark)
+
+/* How two types are compared, by the checker that asks. */
+typedef struct {
+    Space *space;
+    Arena *arena;
+    bool conversion;         /* types also convert by evaluation */
+    bool (*meet)(void *context, Atom *actual, Atom *formal,
+                 const Bindings *bindings, Bindings *out);
+    void *context;
+    CettaTypeInferenceBudget *budget;
+    /* The bindings applied to a type, and whether a type has free variables;
+     * NULL applies them to every variable.  A dependent arrow binds its own
+     * variables, which stay as written. */
+    Atom *(*resolve)(Arena *arena, Atom *type, const Bindings *bindings);
+    bool (*has_free_vars)(Atom *type);
+} HeEqualities;
+
+/* Whether a function type has a dependent position, (: $x T), whose variable
+ * the arrow binds. */
+static bool he_binds_own_vars(Atom *type) {
+    if (!type || type->kind != ATOM_EXPR || type->expr.len < 2u ||
+        !atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow))
+        return false;
+    for (CettaExprIndex i = 1u; i + 1u < type->expr.len; i++) {
+        Atom *domain = type->expr.elems[i];
+        if (domain->kind == ATOM_EXPR && domain->expr.len == 3u &&
+            atom_is_symbol_id(domain->expr.elems[0], g_builtin_syms.colon) &&
+            domain->expr.elems[1]->kind == ATOM_VAR)
+            return true;
+    }
+    return false;
+}
+
+static Atom *he_resolve_type(const HeEqualities *eq, const Bindings *bindings,
+                             Atom *type) {
+    return eq->resolve ? eq->resolve(eq->arena, type, bindings)
+                       : bindings_apply_if_vars(bindings, eq->arena, type);
+}
+
+/* What may still bind a variable of a comparison: the parameters after it and
+ * the equalities already waiting, or the other parts of the same type. */
+typedef struct {
+    Atom **parameters;
+    CettaExprLen count;
+    const HePending *pending;
+    bool parts;
+} HeLater;
+
+static bool he_ways_push(HeWays *ways, const Bindings *bindings,
+                         const HePending *pending) {
+    if (ways->len == ways->cap) {
+        uint32_t cap = ways->cap ? ways->cap * 2u : 4u;
+        ways->bindings = cetta_realloc(ways->bindings, sizeof(Bindings) * cap);
+        ways->pending = cetta_realloc((void *)ways->pending,
+                                      sizeof(*ways->pending) * cap);
+        ways->cap = cap;
+    }
+    bindings_init(&ways->bindings[ways->len]);
+    if (!bindings_copy(&ways->bindings[ways->len], bindings)) {
+        bindings_free(&ways->bindings[ways->len]);
+        return false;
+    }
+    ways->pending[ways->len++] = pending;
+    return true;
+}
+
+static void he_ways_free(HeWays *ways) {
+    for (uint32_t i = 0u; i < ways->len; i++) bindings_free(&ways->bindings[i]);
+    free(ways->bindings);
+    free((void *)ways->pending);
+    *ways = (HeWays){0};
+}
+
+static bool he_type_has_var(Atom *type, VarId var) {
+    if (!type || !atom_has_vars(type)) return false;
+    if (type->kind == ATOM_VAR) return var_id_eq(type->var_id, var);
+    if (type->kind != ATOM_EXPR) return false;
+    for (CettaExprIndex i = 0u; i < type->expr.len; i++)
+        if (he_type_has_var(type->expr.elems[i], var)) return true;
+    return false;
+}
+
+static bool he_types_share_var(Atom *left, Atom *right) {
+    if (!left || !atom_has_vars(left) || !atom_has_vars(right)) return false;
+    if (left->kind == ATOM_VAR) return he_type_has_var(right, left->var_id);
+    if (left->kind != ATOM_EXPR) return false;
+    for (CettaExprIndex i = 0u; i < left->expr.len; i++)
+        if (he_types_share_var(left->expr.elems[i], right)) return true;
+    return false;
+}
+
+static bool he_later_may_bind(const HeEqualities *eq, Atom *actual, Atom *formal,
+                              const Bindings *bindings, const HeLater *later) {
+    if (later->parts) return true;
+    if (later->count == 0u && !later->pending) return false;
+    if (atom_has_vars(actual)) return true;
+    Arena *a = eq->arena;
+    Atom *indices = bindings_apply_if_vars(bindings, a, formal);
+    if (!atom_has_vars(indices)) return false;
+    for (CettaExprIndex i = 0u; i < later->count; i++)
+        if (he_types_share_var(indices, bindings_apply_if_vars(
+                bindings, a, later->parameters[i])))
+            return true;
+    for (const HePending *p = later->pending; p; p = p->next)
+        if (he_types_share_var(indices, bindings_apply_if_vars(bindings, a, p->formal)) ||
+            he_types_share_var(indices, bindings_apply_if_vars(bindings, a, p->actual)))
+            return true;
+    return false;
+}
+
+/* The ways `at->actual` meets `at->formal` under `bindings`, onto `out`, each
+ * with the equalities left pending after `pending`.
+ *
+ * A computed type can have one value at several indices: with (= (F True)
+ * Nat) and (= (F False) Nat), matching (F $b) with (F True) as written would
+ * choose $b too early. So a call that conversion could reduce waits while
+ * something else may bind its variables, and the parts of a type constructor
+ * around it are matched as usual, so they bind what they can. */
+static void he_match_with_pending(const HeEqualities *eq, const HePending *at,
+                                  const Bindings *bindings,
+                                  const HePending *pending,
+                                  const HeLater *later, HeWays *out) {
+    Arena *a = eq->arena;
+    Atom *actual = at->actual, *formal = at->formal;
+    Bindings met;
+    bool matched = eq->meet(eq->context, actual, formal, bindings, &met);
+    bool written = !eq->conversion ||
+        (matched && (actual->kind != ATOM_EXPR || formal->kind != ATOM_EXPR ||
+                     (!atom_has_vars(actual) && !atom_has_vars(formal)) ||
+                     atom_eq(actual, formal)));
+    bool wait = !written && he_later_may_bind(eq, actual, formal, bindings, later);
+    if (written || (matched && !wait)) goto as_written;
+
+    Atom *formal_now = he_resolve_type(eq, bindings, formal);
+    Atom *actual_now = he_resolve_type(eq, bindings, actual);
+    if (atom_eq(formal_now, actual_now)) goto as_written;
+    /* Only the comparison of whole types opens an arrow's binders.  Split,
+     * the arrow could bind a variable of its own, or let it out into the
+     * call's type.  It waits whole while an argument can supply a free
+     * variable that conversion needs. */
+    if (he_binds_own_vars(formal_now) || he_binds_own_vars(actual_now)) {
+        bool free_vars = eq->has_free_vars
+            ? eq->has_free_vars(formal_now) || eq->has_free_vars(actual_now)
+            : atom_has_vars(formal_now) || atom_has_vars(actual_now);
+        if (!wait || !free_vars ||
+            !(he_open_by_conversion(eq->space, a, formal_now) ||
+              he_open_by_conversion(eq->space, a, actual_now)))
+            goto as_written;
+        HePending *left = arena_alloc(a, sizeof(*left));
+        if (left) {
+            *left = *at;
+            left->next = pending;
+            he_ways_push(out, bindings, left);
+        }
+        if (matched) bindings_free(&met);
+        return;
+    }
+    /* A type that is itself a call conversion could reduce is compared as a
+     * whole.  Its value can depend on its parts as written, so parts that
+     * convert do not make it convert. */
+    bool postpone = he_open_call(eq->space, a, formal_now) ||
+                    he_open_call(eq->space, a, actual_now);
+    if (postpone && !wait) goto as_written;
+    if (!postpone) {
+        bool open = false;
+        if (formal_now->kind == ATOM_EXPR && actual_now->kind == ATOM_EXPR &&
+            formal_now->expr.len == actual_now->expr.len)
+            for (CettaExprIndex i = 0u; i < formal_now->expr.len && !open; i++)
+                open = he_open_by_conversion(eq->space, a, formal_now->expr.elems[i]) ||
+                       he_open_by_conversion(eq->space, a, actual_now->expr.elems[i]);
+        if (!open) goto as_written;
+        HeWays ways = {0};
+        he_ways_push(&ways, bindings, pending);
+        for (CettaExprIndex i = 0u; i < formal_now->expr.len && ways.len; i++) {
+            HePending part = *at;
+            part.formal = formal_now->expr.elems[i];
+            part.actual = actual_now->expr.elems[i];
+            HeWays next = {0};
+            for (uint32_t w = 0u; w < ways.len; w++)
+                he_match_with_pending(eq, &part, &ways.bindings[w], ways.pending[w],
+                                      &(HeLater){.parts = true}, &next);
+            he_ways_free(&ways);
+            ways = next;
+        }
+        for (uint32_t w = 0u; w < ways.len; w++)
+            he_ways_push(out, &ways.bindings[w], ways.pending[w]);
+        /* Conversion can give a closed side another shape. The whole types
+         * still meet when their written parts do not. */
+        postpone = ways.len == 0u && matched;
+        he_ways_free(&ways);
+    }
+    if (postpone) {
+        HePending *left = arena_alloc(a, sizeof(*left));
+        if (left) {
+            *left = *at;
+            left->next = pending;
+            he_ways_push(out, bindings, left);
+        }
+    }
+    if (matched) bindings_free(&met);
+    return;
+
+as_written:
+    if (matched) {
+        he_ways_push(out, &met, pending);
+        bindings_free(&met);
+    }
+}
+
+/* `list` without `omit`, in order, followed by `tail`. */
+static const HePending *he_pending_join(Arena *a, const HePending *list,
+                                        const HePending *omit,
+                                        const HePending *tail) {
+    const HePending *first = tail;
+    const HePending **link = &first;
+    for (; list; list = list->next) {
+        if (list == omit) continue;
+        HePending *copy = arena_alloc(a, sizeof(*copy));
+        if (!copy) break;
+        *copy = *list;
+        copy->next = tail;
+        *link = copy;
+        link = &copy->next;
+    }
+    return first;
+}
+
+/* The equalities left by the arguments, newest first, in written order. */
+static const HePending *he_pending_in_order(Arena *a, const HePending *list) {
+    const HePending *first = NULL;
+    for (; list; list = list->next) {
+        HePending *copy = arena_alloc(a, sizeof(*copy));
+        if (!copy) break;
+        *copy = *list;
+        copy->next = first;
+        first = copy;
+    }
+    return first;
+}
+
+static void he_solve_pending(const HeEqualities *eq, const HePending *pending,
+                             const Bindings *bindings, uint32_t rounds,
+                             HeWays *out);
+
+/* Equalities that share variables, solved together. Each one the bindings now
+ * let conversion decide is decided and the others are tried again. When none
+ * can be, the match of each as written is tried as the source of bindings, so
+ * the order of the arguments does not choose one. */
+static void he_solve_group(const HeEqualities *eq, const HePending *group,
+                           const Bindings *bindings, uint32_t rounds,
+                           HeWays *out) {
+    Arena *a = eq->arena;
+    /* An equality decided in exactly one way that leaves nothing pending
+     * shrinks the problem: it is settled here, in this frame, and takes no
+     * round. A branch, or an equality that leaves others, recurses and takes
+     * one: the rounds bound the search's branching, not the call's size. */
+    Bindings settled;
+    bindings_init(&settled);
+    const Bindings *current = bindings;
+    for (bool scan = true; scan;) {
+        scan = false;
+        if (!group) {
+            he_ways_push(out, current, NULL);
+            bindings_free(&settled);
+            return;
+        }
+        HeLater others = {.parts = group->next != NULL};
+        for (const HePending *p = group; p; p = p->next) {
+            HeWays ways = {0};
+            he_match_with_pending(eq, p, current, NULL, &others, &ways);
+            const HePending *left = ways.len == 1u ? ways.pending[0] : NULL;
+            if (left && !left->next && left->formal == p->formal &&
+                left->actual == p->actual) {
+                he_ways_free(&ways);
+                continue;
+            }
+            if (ways.len == 1u && !ways.pending[0]) {
+                if (!type_inference_step(eq->budget, 1)) {
+                    he_ways_free(&ways);
+                    if (eq->budget)
+                        eq->budget->complete = false;
+                    he_ways_push(out, current, HE_PENDING_UNFINISHED);
+                    bindings_free(&settled);
+                    return;
+                }
+                Bindings next;
+                bindings_init(&next);
+                bool copied = bindings_copy(&next, &ways.bindings[0]);
+                he_ways_free(&ways);
+                bindings_free(&settled);
+                bindings_init(&settled);
+                if (!copied || !bindings_copy(&settled, &next)) {
+                    bindings_free(&next);
+                    bindings_free(&settled);
+                    return;
+                }
+                bindings_free(&next);
+                current = &settled;
+                group = p == group ? group->next : he_pending_join(a, group, p, NULL);
+                scan = true;
+                break;
+            }
+            if (ways.len == 0u) he_ways_push(out, current, p);
+            for (uint32_t w = 0u; w < ways.len; w++)
+                he_solve_pending(eq, he_pending_join(a, group, p, ways.pending[w]),
+                                 &ways.bindings[w], rounds + 1u, out);
+            he_ways_free(&ways);
+            bindings_free(&settled);
+            return;
+        }
+    }
+    bindings = current;
+    uint32_t before = out->len;
+    bool unfinished = false;
+    for (const HePending *p = group; p; p = p->next) {
+        Bindings met;
+        if (!eq->meet(eq->context, p->actual, p->formal, bindings, &met)) continue;
+        HeWays solved = {0};
+        he_solve_pending(eq, he_pending_join(a, group, p, NULL), &met, rounds + 1u,
+                         &solved);
+        bindings_free(&met);
+        for (uint32_t i = 0u; i < solved.len; i++) {
+            if (solved.pending[i] == HE_PENDING_UNFINISHED) {
+                unfinished = true;
+                continue;
+            }
+            bool seen = solved.pending[i] != NULL;
+            for (uint32_t j = before; j < out->len && !seen; j++)
+                seen = bindings_eq(&out->bindings[j], &solved.bindings[i]);
+            if (!seen) he_ways_push(out, &solved.bindings[i], NULL);
+        }
+        he_ways_free(&solved);
+    }
+    if (out->len == before)
+        he_ways_push(out, bindings, unfinished ? HE_PENDING_UNFINISHED : group);
+    bindings_free(&settled);
+}
+
+/* Solves the equalities left once every argument is matched, onto `out`.
+ * Those that share no variable cannot constrain one another, and are solved
+ * one group after another. */
+static void he_solve_pending(const HeEqualities *eq, const HePending *pending,
+                             const Bindings *bindings, uint32_t rounds,
+                             HeWays *out) {
+    Arena *a = eq->arena;
+    if (!pending) {
+        he_ways_push(out, bindings, NULL);
+        return;
+    }
+    if (rounds >= 256u || !type_inference_step(eq->budget, 1)) {
+        if (eq->budget)
+            eq->budget->complete = false;
+        he_ways_push(out, bindings, HE_PENDING_UNFINISHED);
+        return;
+    }
+    if (!pending->next) {
+        he_solve_group(eq, pending, bindings, rounds, out);
+        return;
+    }
+    uint32_t count = 0u;
+    for (const HePending *p = pending; p; p = p->next) count++;
+    bool *grouped = cetta_malloc(sizeof(*grouped) * count);
+    Atom **types = cetta_malloc(sizeof(*types) * count);
+    uint32_t i = 0u;
+    for (const HePending *p = pending; p; p = p->next, i++) {
+        Atom *both[2] = { bindings_apply_if_vars(bindings, a, p->formal),
+                          bindings_apply_if_vars(bindings, a, p->actual) };
+        types[i] = atom_expr(a, both, 2u);
+        grouped[i] = i == 0u;
+    }
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (uint32_t j = 1u; j < count; j++)
+            for (uint32_t k = 0u; k < count && !grouped[j]; k++)
+                if (grouped[k] && he_types_share_var(types[j], types[k]))
+                    grouped[j] = grew = true;
+    }
+    const HePending *group = NULL, *rest = NULL;
+    const HePending **ends[2] = { &rest, &group };
+    i = 0u;
+    for (const HePending *p = pending; p; p = p->next, i++) {
+        HePending *copy = arena_alloc(a, sizeof(*copy));
+        if (!copy) break;
+        *copy = *p;
+        copy->next = NULL;
+        *ends[grouped[i]] = copy;
+        ends[grouped[i]] = &copy->next;
+    }
+    free(grouped);
+    free(types);
+    if (!rest) {
+        he_solve_group(eq, group, bindings, rounds, out);
+        return;
+    }
+    HeWays solved = {0};
+    he_solve_group(eq, group, bindings, rounds, &solved);
+    for (uint32_t w = 0u; w < solved.len; w++) {
+        if (solved.pending[w])
+            he_ways_push(out, &solved.bindings[w], solved.pending[w]);
+        else
+            he_solve_pending(eq, rest, &solved.bindings[w], rounds, out);
+    }
+    he_ways_free(&solved);
+}
+
+/* The ordinary comparison: matching, then conversion. */
+static bool he_types_meet(void *context, Atom *given, Atom *formal,
+                          const Bindings *bindings, Bindings *out) {
+    HeApplication *app = context;
+    bindings_init(out);
+    if (!bindings_copy(out, bindings)) return false;
+    if (match_types(given, formal, out, app->arena)) return true;
+    bindings_free(out);
+    Atom *g = given, *f = formal;
+    if (space_he_convert_types(app->space, app->arena, &g, &f, bindings)) {
+        bindings_init(out);
+        if (bindings_copy(out, bindings) && match_types(g, f, out, app->arena))
+            return true;
+        bindings_free(out);
+    }
+    return false;
+}
+
+static HeEqualities he_application_equalities(HeApplication *app) {
+    return (HeEqualities){
+        .space = app->space, .arena = app->arena,
+        .conversion = space_session_he_type_conversion &&
+                      space_session_he_type_conversion(),
+        .meet = he_types_meet, .context = app, .budget = app->budget };
+}
+
+/* The error typings of an argument that meets its parameter nowhere. */
+static void he_argument_rejected(HeApplication *app, CettaExprLen index) {
+    HeTypings *actual = &app->arguments[index];
+    for (uint32_t i = 0u; i < actual->len; i++)
+        if (!actual->items[i].error)
+            he_typings_push(app->out, app->function, true,
+                            HE_TYPING_NO_PARENT, app->budget);
+}
+
 /* One application typing per combination of argument typings that meets
- * the parameters; errors where an argument meets none. */
+ * the parameters; errors where an argument meets none. Whether a call is
+ * well typed, and how, does not depend on where each argument stands: an
+ * equality a later argument may decide waits for it, and is decided once
+ * every argument is matched. */
+static void he_application_typed(HeApplication *app, const Bindings *bindings) {
+    Atom *result = normalize_type_expr(app->arena, bindings_apply_if_vars(
+        bindings, app->arena, app->signatures ? app->arrow : app->result));
+    he_typings_push(app->out, result, false, HE_TYPING_NO_PARENT, app->budget);
+}
+
 static void he_check_arguments(HeApplication *app, CettaExprLen index,
-                               const Bindings *bindings) {
+                               const Bindings *bindings,
+                               const HePending *pending) {
     if (!type_inference_step(app->budget, 1))
         return;
+    if (index == app->count && !pending) {
+        he_application_typed(app, bindings);
+        return;
+    }
+    HeEqualities eq = he_application_equalities(app);
     if (index == app->count) {
-        Atom *result = normalize_type_expr(app->arena,
-            bindings_apply_if_vars(bindings, app->arena, app->result));
-        he_typings_push(app->out, result, false, HE_TYPING_NO_PARENT, app->budget);
+        HeWays solved = {0};
+        he_solve_pending(&eq, he_pending_in_order(app->arena, pending), bindings,
+                         0u, &solved);
+        for (uint32_t i = 0u; i < solved.len; i++) {
+            /* An unfinished search is no evidence of an error: the budget
+             * already records that this typing is incomplete. */
+            if (solved.pending[i] == HE_PENDING_UNFINISHED)
+                continue;
+            if (solved.pending[i])
+                he_typings_push(app->out, app->function, true,
+                                HE_TYPING_NO_PARENT, app->budget);
+            else
+                he_application_typed(app, &solved.bindings[i]);
+        }
+        he_ways_free(&solved);
         return;
     }
     HeTypings *actual = &app->arguments[index];
@@ -20662,7 +21533,7 @@ static void he_check_arguments(HeApplication *app, CettaExprLen index,
         atom_is_symbol_id(expected, g_builtin_syms.undefined_type) ||
         atom_meta_type_accepts(app->arena, expected, argument);
     if (unchecked) {
-        he_check_arguments(app, index + 1u, bindings);
+        he_check_arguments(app, index + 1u, bindings, pending);
         return;
     }
     bool valid = false;
@@ -20675,31 +21546,41 @@ static void he_check_arguments(HeApplication *app, CettaExprLen index,
                             HE_TYPING_NO_PARENT, app->budget);
         return;
     }
-    Atom *wanted = bindings_apply_if_vars(bindings, app->arena, expected);
-    bool matched = false;
+    HeWays ways = {0};
+    HeLater later = { .parameters = app->expected + index + 1u,
+                      .count = app->count - index - 1u, .pending = pending };
     for (uint32_t i = 0u; i < actual->len; i++) {
-        if (actual->items[i].error)
-            continue;
-        Bindings next;
-        bindings_init(&next);
-        if (bindings_copy(&next, bindings) &&
-            match_types(actual->items[i].type, wanted, &next, app->arena)) {
-            matched = true;
-            he_check_arguments(app, index + 1u, &next);
-        }
-        bindings_free(&next);
+        Atom *type = actual->items[i].type;
+        HePending at = { .position = (int64_t)index + 1, .formal = expected,
+                         .actual = type, .parameter = expected, .argument = type };
+        if (!actual->items[i].error)
+            he_match_with_pending(&eq, &at, bindings, pending, &later, &ways);
     }
-    if (!matched)
-        for (uint32_t i = 0u; i < actual->len; i++)
-            if (!actual->items[i].error)
-                he_typings_push(app->out, app->function, true,
-                                HE_TYPING_NO_PARENT, app->budget);
+    for (uint32_t w = 0u; w < ways.len; w++)
+        he_check_arguments(app, index + 1u, &ways.bindings[w], ways.pending[w]);
+    if (ways.len == 0u)
+        he_argument_rejected(app, index);
+    he_ways_free(&ways);
 }
+
+static void he_application_typings_as(Space *s, Arena *a, Atom *call,
+                                      Atom *function, HeTypings *arguments,
+                                      HeTypings *out,
+                                      CettaTypeInferenceBudget *budget,
+                                      bool signatures);
 
 static void he_application_typings(Space *s, Arena *a, Atom *call,
                                    Atom *function, HeTypings *arguments,
                                    HeTypings *out,
                                    CettaTypeInferenceBudget *budget) {
+    he_application_typings_as(s, a, call, function, arguments, out, budget, false);
+}
+
+static void he_application_typings_as(Space *s, Arena *a, Atom *call,
+                                      Atom *function, HeTypings *arguments,
+                                      HeTypings *out,
+                                      CettaTypeInferenceBudget *budget,
+                                      bool signatures) {
     CettaExprLen count = call->expr.len - 1u;
     if (function->expr.len - 2u != count) {
         he_typings_push(out, function, true, HE_TYPING_NO_PARENT, budget);
@@ -20709,19 +21590,47 @@ static void he_application_typings(Space *s, Arena *a, Atom *call,
         ? cetta_instantiate_frame_syntax(a, function) : function;
     HeApplication app = {
         .space = s, .arena = a, .call = call, .function = function,
-        .expected = fresh->expr.elems + 1u,
+        .arrow = fresh, .expected = fresh->expr.elems + 1u,
         .result = fresh->expr.elems[fresh->expr.len - 1u],
         .arguments = arguments, .count = count, .out = out, .budget = budget,
+        .signatures = signatures,
     };
     Bindings empty;
     bindings_init(&empty);
-    he_check_arguments(&app, 0u, &empty);
+    he_check_arguments(&app, 0u, &empty, NULL);
     bindings_free(&empty);
 }
 
 static void he_atom_typings_derived(Space *s, Arena *a, Atom *atom,
                                     HeTypings *out,
                                     CettaTypeInferenceBudget *budget);
+
+uint32_t space_he_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
+                             Atom ***types) {
+    *types = NULL;
+    if (!call || call->kind != ATOM_EXPR || call->expr.len == 0u || !signature ||
+        signature->kind != ATOM_EXPR || signature->expr.len < 2u)
+        return 0u;
+    CettaTypeInferenceBudget budget = {.complete = true};
+    CettaExprLen count = call->expr.len - 1u;
+    HeTypings *arguments = cetta_malloc(sizeof(HeTypings) * (count ? count : 1u));
+    for (CettaExprLen i = 0u; i < count; i++) {
+        arguments[i] = (HeTypings){0};
+        he_atom_typings(s, a, call->expr.elems[i + 1u], &arguments[i], &budget);
+    }
+    HeTypings out = {0};
+    he_application_typings_as(s, a, call, signature, arguments, &out, &budget, true);
+    uint32_t found = 0u;
+    for (uint32_t i = 0u; i < out.len; i++) {
+        if (out.items[i].error) continue;
+        if (!*types) *types = cetta_malloc(sizeof(Atom *) * out.len);
+        (*types)[found++] = out.items[i].type;
+    }
+    he_typings_free(&out);
+    for (CettaExprLen i = 0u; i < count; i++) he_typings_free(&arguments[i]);
+    free(arguments);
+    return found;
+}
 
 static void he_atom_typings(Space *s, Arena *a, Atom *atom, HeTypings *out,
                             CettaTypeInferenceBudget *budget) {
@@ -20864,11 +21773,37 @@ static uint32_t he_close_type_array(Space *s, Arena *a, Atom ***types_io,
     return count;
 }
 
+#include "space_he_dtt.inc"
+
+bool space_he_diagnostic_arrows(Space *s, Arena *a, Atom *head,
+                                    Atom ***arrows, uint32_t *count) {
+    *arrows = NULL;
+    *count = 0u;
+    HeTypings typings = {0};
+    he_atom_typings(s, a, head, &typings, NULL);
+    for (uint32_t i = 0u; i < typings.len; i++) {
+        if (!he_type_is_function(typings.items[i].type))
+            continue;
+        if (!*arrows) {
+            *arrows = cetta_malloc(sizeof(Atom *) * typings.len);
+            if (!*arrows) {
+                he_typings_free(&typings);
+                return false;
+            }
+        }
+        (*arrows)[(*count)++] = typings.items[i].type;
+    }
+    he_typings_free(&typings);
+    return true;
+}
+
 uint32_t space_he_type_answers(Space *s, Arena *a, Atom *atom,
                                Atom ***out_types) {
     *out_types = NULL;
     if (!s || !a || !atom)
         return 0u;
+    if (space_he_dtt_active())
+        return space_he_dtt_get_types(s, a, atom, out_types);
     HeTypings typings = {0};
     he_atom_typings(s, a, atom, &typings, NULL);
     uint32_t count = 0u;
@@ -24622,6 +25557,7 @@ bool space_checkpoint_native_copy(const Space *source, Space *image,
         image->id_present_key_len++;
     }
     image->id_present_incomplete=source->id_present_incomplete;
+    image->id_present_shared=source->id_present_shared;
     /* The exact index is copied as it is laid out: every slot of its table
      * (a vacant one included) and every slot of its head counts. */
     image->exact_idx = (ExactAtomIndex){0};

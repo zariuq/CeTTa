@@ -444,10 +444,15 @@ static void resident_cohort_gc_case(void) {
     Bindings environment;bindings_init(&environment);
     PrimeNeedSnapshot heap={0},next;assert(prime_need_snapshot_begin(&heap));
     Atom *references[2];
+    /* Each source is a computation, not a value: a pending argument whose
+     * program can give only one value is read without a hub. */
     for(size_t i=0u;i<2u;i++) {
         uint64_t thunk=0u;
+        Atom *items[1]={atom_int(&episode->arena,23+(int64_t)i)};
+        Atom *source[2]={atom_symbol(&episode->arena,"superpose"),
+            atom_expr(&episode->arena,items,1u)};
         assert(prime_need_snapshot_allocate(&episode->arena,&heap,
-            atom_int(&episode->arena,23+(int64_t)i),&next,&thunk));
+            atom_expr(&episode->arena,source,2u),&next,&thunk));
         heap=next;references[i]=prime_need_ref(&input,&heap,thunk);assert(references[i]);
     }
     *bindings_need_mut(&environment)=heap;

@@ -60,6 +60,11 @@
       "source": "lts.metta",
       "old": "(: lts:diamond (-> Atom Atom Atom Bool))",
       "new": "(: lts:diamond (-> Proc Proc Atom Bool))"
+    },
+    {
+      "source": "path.metta",
+      "old": "(= (path:text? $path)\n   (or (== (get-type $path) String)\n       (== (get-metatype $path) Symbol)))",
+      "new": "(= (path:text? $path)\n   (let $text $path\n     (or (== (get-type $text) String)\n         (== (get-metatype $text) Symbol))){$text})"
     }
   ],
   "groups": [

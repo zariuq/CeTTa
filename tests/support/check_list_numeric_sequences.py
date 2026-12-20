@@ -93,7 +93,9 @@ def main():
         effect = prelude + '!(list:repeat 3 (seq:effect))\n'
         result = subprocess.run(command + ['-e', effect], cwd=ROOT,
                                 text=True, capture_output=True, timeout=120)
-        assert result.returncode == 0 and result.stdout.count('SequenceEffect') == (0 if language == 'prime' else 1), (
+        # The repeated value is computed once, when the list is observed, in
+        # every language; the legacy repeat-atom checks below agree.
+        assert result.returncode == 0 and result.stdout.count('SequenceEffect') == 1, (
             language, result.stdout, result.stderr)
         checks += 1
         if profile == 'extended' or language == 'prime':

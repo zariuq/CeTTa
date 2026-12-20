@@ -47,7 +47,7 @@ for reference in ("0", "1"):
         check("petta", profile, source, petta_expected, environment)
 
 for language, profile in (("he", "he"), ("he", "he-compat"),
-                          ("he", "he-prime")):
+                          ("he", "he-dtt")):
     for operator in operators:
         call = f"({operator} a b)"
         expected = f"[{call}]\n" if language == "he" else call + "\n"

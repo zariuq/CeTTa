@@ -182,7 +182,7 @@ static Atom *datum_value(Arena *a, const toml_datum_t *d) {
     case TOML_STRING: return atom_string_n(a, d->u.str.ptr, (size_t)d->u.str.len);
     case TOML_INT64: return atom_int(a, d->u.int64);
     case TOML_FP64: return atom_float(a, d->u.fp64);
-    case TOML_BOOLEAN: return atom_bool(a, d->u.boolean);
+    case TOML_BOOLEAN: return cetta_library_truth(a, d->u.boolean);
     case TOML_DATE: case TOML_TIME: case TOML_DATETIME: case TOML_DATETIMETZ: {
         JsonText text = {0};
         put_datum(&text, d);

@@ -2782,6 +2782,28 @@ static bool bindings_store_constraint(Bindings *b, BindingValue lhs, BindingValu
     return true;
 }
 
+/* HE's custom matching of a space (eval.c, for he-dtt): 1 when the space
+ * holds an atom matching `other`, 0 when it holds none, and -1 when the rule
+ * does not apply and the ordinary comparison decides. */
+int match_space_custom(Atom *space, Atom *other, Arena *a) __attribute__((weak));
+
+_Thread_local bool g_match_spaces_custom;
+
+static inline bool match_space_leaf(const Atom *atom) {
+    return atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_SPACE;
+}
+
+static bool match_holds_space(const Atom *atom) {
+    /* Only a term with an identity-bearing grounded atom can hold a space,
+     * which its flags tell at once. */
+    if (!atom_has_identity_grounded(atom)) return false;
+    if (match_space_leaf(atom)) return true;
+    if (atom->kind != ATOM_EXPR) return false;
+    for (CettaExprIndex i = 0u; i < atom->expr.len; i++)
+        if (match_holds_space(atom->expr.elems[i])) return true;
+    return false;
+}
+
 static bool match_decoded_atoms_worklist(BindingValue left, BindingValue right,
                                          Bindings *bindings, BindingsBuilder *builder,
                                          Arena *a, bool undefined_is_wildcard);
@@ -6183,7 +6205,7 @@ typedef struct {
     bool heap;
 } BindingsApplyFrames;
 
-static bool bindings_apply_frames_push(BindingsApplyFrames *frames,
+static __attribute__((always_inline)) inline bool bindings_apply_frames_push(BindingsApplyFrames *frames,
                                        BindingsApplyFrame frame) {
     if (frames->len == frames->cap) {
         if (frames->cap > UINT32_MAX / 2u)
@@ -6375,6 +6397,21 @@ static void bindings_apply_walk_release(BindingsApplyWalk *walk) {
     bindings_structure_hooks_release(&walk->owned_hooks);
 }
 
+static __attribute__((noinline, cold)) Atom *bindings_retain_rebuilt_role_owned(
+        Arena *arena, Atom *source, Atom *rebuilt) {
+    /* Keep the source occurrence's barrier; surrounding code inherits none.
+     * Stable HE keeps its existing code-substitution policy. */
+    return atom_is_error(source) &&
+            eval_current_uses_failure_values && eval_current_uses_failure_values()
+        ? atom_he_evaluated_copy(arena, rebuilt) : rebuilt;
+}
+
+Atom *bindings_retain_rebuilt_role(Arena *arena, Atom *source, Atom *rebuilt) {
+    if (!rebuilt || !atom_is_he_evaluated(source))
+        return rebuilt;
+    return bindings_retain_rebuilt_role_owned(arena, source, rebuilt);
+}
+
 /* One traversal serves synchronous and retained callers. Synchronous entry
  * points specialize away the yield boundaries and keep their ordinary atom
  * constructor. Retained private construction folds each child's summary on
@@ -6523,6 +6560,10 @@ ascend:
         walk->result = top->assembly ? atom_expr_assembly_finish_splicing(top->assembly)
             : top->draft ? atom_expr_builder_finish(fold->a, top->draft) : top->atom;
         atom_expr_assembly_free(top->assembly);top->assembly = NULL;
+        if (changed)
+            walk->result = bindings_retain_rebuilt_role(fold->a, top->atom, walk->result);
+        if (changed && atom_prime_held_made() && atom_prime_held_is(top->atom))
+            walk->result = atom_prime_held_canonical(walk->result);
         if (walk->result && changed && hooks && hooks->formed_node &&
             len > 0u && elems[0]->kind == ATOM_VAR &&
             walk->result->expr.elems[0] && walk->result->expr.elems[0]->kind == ATOM_SYMBOL)
@@ -6689,8 +6730,20 @@ static Atom *bindings_apply_shared_fold(BindingsApplyFold *fold,
     return bindings_apply_fold_impl(fold, atom, scope, seen_len, false, graph);
 }
 
+static __attribute__((noinline)) Atom *bindings_apply_epoch_graph(
+    BindingsApplyFold *fold, Atom *atom, BindingsApplyScope scope, uint32_t seen_len) {
+    BindingApplyGraph active = {0};
+    BindingApplyGraph graph = {.active_path = &active};
+    Atom *result = bindings_apply_fold_impl(fold, atom, scope, seen_len, true, &graph);
+    free(graph.entries);
+    free(active.entries);
+    return result;
+}
+
 static Atom *bindings_apply_epoch_fold(BindingsApplyFold *fold, Atom *atom,
         BindingsApplyScope scope, uint32_t seen_len) {
+    if (eval_current_uses_failure_values && eval_current_uses_failure_values())
+        return bindings_apply_epoch_graph(fold, atom, scope, seen_len);
     return bindings_apply_fold_impl(fold, atom, scope, seen_len, true, NULL);
 }
 
@@ -9980,7 +10033,8 @@ static Atom *binding_value_instantiate_ground_node(
             return NULL;
         draft->expr.elems[index] = child;
     }
-    return atom_expr_builder_finish(arena, draft);
+    return bindings_retain_rebuilt_role(
+        arena, skeleton, atom_expr_builder_finish(arena, draft));
 }
 
 static BindingValue binding_value_ground_or_self(
@@ -12470,6 +12524,21 @@ typedef struct {
     Atom *right_rest;
 } AtomPairFrame;
 
+/* A hold is not syntax: Prime holds a part that a body must not run, so a
+ * held value meets a pattern as the syntax it holds.  Reads a pair that did
+ * not match through its holds; false when neither side is held.  A side that
+ * is compiled pattern syntax (`right_fixed`) is read as it is. */
+static inline bool match_pair_read_through_hold(Atom **left, Atom **right,
+                                                bool right_fixed) {
+    if (!atom_prime_held_made()) return false;
+    bool left_held = atom_prime_held_is(*left);
+    bool right_held = !right_fixed && atom_prime_held_is(*right);
+    if (!left_held && !right_held) return false;
+    if (left_held) *left = atom_prime_held_payload(*left);
+    if (right_held) *right = atom_prime_held_payload(*right);
+    return true;
+}
+
 static CettaMatchCompletion atom_pair_walk(Atom *left, Atom *right, Bindings *bindings,
                             BindingsBuilder *builder, Arena *arena, bool alpha,
                             const AlphaFrameScope *scope, bool resolve_spaces) {
@@ -12491,15 +12560,15 @@ static CettaMatchCompletion atom_pair_walk(Atom *left, Atom *right, Bindings *bi
         }
         if (alpha && (left->kind == ATOM_VAR || right->kind == ATOM_VAR)) {
             if (left->kind != ATOM_VAR || right->kind != ATOM_VAR)
-                goto mismatch;
+                goto pair_mismatch;
             if (scope) {
                 bool local_left = alpha_frame_local(left->var_id, scope->left_epochs, scope->left_count);
                 bool local_right = alpha_frame_local(right->var_id, scope->right_epochs, scope->right_count);
                 if (local_left != local_right)
-                    goto mismatch;
+                    goto pair_mismatch;
                 if (!local_left) {
                     if (!var_id_eq(left->var_id, right->var_id))
-                        goto mismatch;
+                        goto pair_mismatch;
                     goto advance_pair;
                 }
             }
@@ -12507,7 +12576,7 @@ static CettaMatchCompletion atom_pair_walk(Atom *left, Atom *right, Bindings *bi
             VarId mapped_left = alpha_lookup_right(&pairs, right->var_id);
             if (!var_id_is_none(mapped_right) || !var_id_is_none(mapped_left)) {
                 if (!var_id_eq(mapped_right, right->var_id) || !var_id_eq(mapped_left, left->var_id))
-                    goto mismatch;
+                    goto pair_mismatch;
             } else if (!alpha_add_pair(&pairs, left->var_id, right->var_id)) {
                 goto done;
             }
@@ -12517,25 +12586,25 @@ static CettaMatchCompletion atom_pair_walk(Atom *left, Atom *right, Bindings *bi
                 goto done;
         } else {
             if (left->kind != right->kind)
-                goto mismatch;
+                goto pair_mismatch;
             if (left->kind != ATOM_EXPR) {
                 if (!(alpha ? (resolve_spaces ? atom_eq_with_resolved_spaces(left, right)
                                              : atom_eq(left, right))
                             : simple_match_leaf(left, right)))
-                    goto mismatch;
+                    goto pair_mismatch;
             } else {
                 AtomPairFrame frame = {.left = left, .right = right};
                 if (alpha) {
                     if (atom_authored_len(left) != atom_authored_len(right))
-                        goto mismatch;
+                        goto pair_mismatch;
                     frame.end = atom_authored_len(left);
                 } else {
                     if (!atom_petta_decomposition_compatible(left, right))
-                        goto mismatch;
+                        goto pair_mismatch;
                     MatchListMeeting meet;
                     MatchListOutcome outcome = match_list_meet(arena, left, right, &meet);
                     if (outcome == MATCH_LIST_MISMATCH)
-                        goto mismatch;
+                        goto pair_mismatch;
                     if (outcome == MATCH_LIST_INCOMPLETE)
                         goto done;
                     if (outcome == MATCH_LIST_ELEMENTS) {
@@ -12545,7 +12614,7 @@ static CettaMatchCompletion atom_pair_walk(Atom *left, Atom *right, Bindings *bi
                         frame.right_rest = meet.right_rest;
                     } else {
                         if (atom_authored_len(left) != atom_authored_len(right))
-                            goto mismatch;
+                            goto pair_mismatch;
                         frame.end = atom_authored_len(left);
                     }
                 }
@@ -12597,6 +12666,11 @@ advance_pair:
             completion = CETTA_MATCH_MATCHED;
             break;
         }
+        continue;
+pair_mismatch:
+        if (!alpha && match_pair_read_through_hold(&left, &right, false))
+            continue;
+        goto mismatch;
     }
     goto done;
 mismatch:
@@ -12637,7 +12711,7 @@ static void decoded_match_worklist_free(DecodedMatchWorklist *work) {
     if (work->items != work->inline_items) free(work->items);
 }
 
-static bool decoded_match_push(DecodedMatchWorklist *work,
+static inline __attribute__((always_inline)) bool decoded_match_push(DecodedMatchWorklist *work,
                                MatchTerm left, MatchTerm right) {
     if (work->len == work->cap) {
         size_t next_cap = work->cap * 2u;
@@ -12875,10 +12949,13 @@ static void match_note_unification_attempt(
  * compiled workers use this walk; the plain body omits direct cost-scope
  * tests and event calls. Observed walks retain attempted-node counts even
  * when matching fails. */
+/* `spaces_custom` is HE's custom matching of spaces, a he-dtt session's
+ * alone (g_match_spaces_custom): a constant at every instance, so the
+ * ordinary instances carry none of its code. */
 static inline __attribute__((always_inline)) bool match_decoded_atoms_worklist_mode(
     BindingValue left_value, BindingValue right_value, Bindings *bindings,
     BindingsBuilder *builder, Arena *a, bool undefined_is_wildcard,
-    bool meter_cost, CettaMatchCompletion *failure) {
+    bool meter_cost, CettaMatchCompletion *failure, bool spaces_custom) {
     if (failure) *failure = CETTA_MATCH_INCOMPLETE;
     if (meter_cost)
         cetta_native_cost_charge_observed(CETTA_COST_MATCH_ATTEMPT, 1u);
@@ -12931,7 +13008,10 @@ retry_pair:
                 var_id_eq(binding_value_variable_id(left_value), binding_value_variable_id(right_value)) &&
                 (!current || (current->cycle_state == BINDINGS_CYCLE_ACYCLIC)))
                 continue;
-            if (match_shared_ground_reflexivity_try(
+            /* A space matches by what it holds, even itself: an empty one
+             * does not. */
+            if (!(spaces_custom && match_holds_space(left)) &&
+                match_shared_ground_reflexivity_try(
                     left, right, true,
                     match_shared_occurrence_same_environment(
                         binding_value_is_contextual(left_value),
@@ -12940,17 +13020,25 @@ retry_pair:
                 continue;
         }
         bool closed_equal = false;
-        if (!undefined_is_wildcard &&
+        /* Closed equality does not decide a space, which matches by what it
+         * holds; the closed-expression decision is never HE's, whose
+         * sessions alone match spaces so, and the ground comparison asks
+         * whether a space is held only where it would decide. */
+        if (!undefined_is_wildcard && !spaces_custom &&
             match_closed_expression_decision_try(
                 left, right, &closed_equal)) {
             if (!closed_equal)
-                goto mismatch;
+                goto pair_mismatch;
             continue;
         }
         if (!undefined_is_wildcard &&
+            !(spaces_custom && left != right &&
+              left->kind == ATOM_EXPR && right->kind == ATOM_EXPR &&
+              !atom_has_vars(left) && !atom_has_vars(right) &&
+              (match_holds_space(left) || match_holds_space(right))) &&
             match_finite_ground_equal_try(left, right, &closed_equal)) {
             if (!closed_equal)
-                goto mismatch;
+                goto pair_mismatch;
             continue;
         }
         if (left->kind == ATOM_VAR) {
@@ -13018,11 +13106,26 @@ retry_pair:
             }
             continue;
         }
+        /* A space matches the atoms it holds, the left side asked first,
+         * where the session follows HE's custom matching (he-dtt). */
+        if (spaces_custom && match_space_custom &&
+            (match_space_leaf(left) || match_space_leaf(right))) {
+            bool left_space = match_space_leaf(left);
+            int custom = match_space_custom(left_space ? left : right,
+                                            left_space ? right : left, a);
+            if (custom == 0) {
+                if (attempt_resolving_bound)
+                    attempt_repeated_var = true;
+                goto pair_mismatch;
+            }
+            if (custom == 1)
+                continue;
+        }
         if (left->kind == ATOM_SYMBOL && right->kind == ATOM_SYMBOL) {
             if (!atom_symbols_equal(left, right)) {
                 if (attempt_resolving_bound)
                     attempt_repeated_var = true;
-                goto mismatch;
+                goto pair_mismatch;
             }
             continue;
         }
@@ -13030,12 +13133,12 @@ retry_pair:
             if (!atom_eq_with_resolved_spaces(left, right)) {
                 if (attempt_resolving_bound)
                     attempt_repeated_var = true;
-                goto mismatch;
+                goto pair_mismatch;
             }
             continue;
         }
         if (!atom_petta_decomposition_compatible(left, right))
-            goto mismatch;
+            goto pair_mismatch;
         MatchListMeeting meet;
         MatchListOutcome list_outcome =
             left->kind == ATOM_EXPR && right->kind == ATOM_EXPR
@@ -13048,7 +13151,7 @@ retry_pair:
              atom_authored_len(left) != atom_authored_len(right))) {
             if (attempt_resolving_bound)
                 attempt_repeated_var = true;
-            goto mismatch;
+            goto pair_mismatch;
         }
         if (!track_path &&
             ++untracked_pairs > MATCH_UNTRACKED_PAIR_LIMIT)
@@ -13109,6 +13212,14 @@ retry_pair:
             dereference_limit = 0u;
             goto retry_pair;
         }
+        continue;
+pair_mismatch:
+        if (match_pair_read_through_hold(&left, &right, false)) {
+            left_value = binding_value_with_skeleton(left_value, left);
+            right_value = binding_value_with_skeleton(right_value, right);
+            goto retry_pair;
+        }
+        goto mismatch;
     }
     decoded_match_worklist_free(&work);
     match_path_free(&path);
@@ -13138,19 +13249,38 @@ static __attribute__((noinline)) bool match_decoded_atoms_worklist_plain(
     BindingValue left_value, BindingValue right_value, Bindings *bindings,
     BindingsBuilder *builder, Arena *a, bool undefined_is_wildcard) {
     return match_decoded_atoms_worklist_mode(
-        left_value, right_value, bindings, builder, a, undefined_is_wildcard, false, NULL);
+        left_value, right_value, bindings, builder, a, undefined_is_wildcard, false, NULL,
+        false);
 }
 
 static __attribute__((noinline)) bool match_decoded_atoms_worklist_observed(
     BindingValue left_value, BindingValue right_value, Bindings *bindings,
     BindingsBuilder *builder, Arena *a, bool undefined_is_wildcard) {
     return match_decoded_atoms_worklist_mode(
-        left_value, right_value, bindings, builder, a, undefined_is_wildcard, true, NULL);
+        left_value, right_value, bindings, builder, a, undefined_is_wildcard, true, NULL,
+        false);
+}
+
+/* The instance for a he-dtt session, which matches a space by what it holds. */
+static __attribute__((noinline)) bool match_decoded_atoms_worklist_spaces(
+    BindingValue left_value, BindingValue right_value, Bindings *bindings,
+    BindingsBuilder *builder, Arena *a, bool undefined_is_wildcard,
+    CettaMatchCompletion *failure) {
+    return cetta_native_cost_active()
+        ? match_decoded_atoms_worklist_mode(
+            left_value, right_value, bindings, builder, a, undefined_is_wildcard,
+            true, failure, true)
+        : match_decoded_atoms_worklist_mode(
+            left_value, right_value, bindings, builder, a, undefined_is_wildcard,
+            false, failure, true);
 }
 
 static bool match_decoded_atoms_worklist(
     BindingValue left_value, BindingValue right_value, Bindings *bindings,
     BindingsBuilder *builder, Arena *a, bool undefined_is_wildcard) {
+    if (__builtin_expect(g_match_spaces_custom, 0))
+        return match_decoded_atoms_worklist_spaces(
+            left_value, right_value, bindings, builder, a, undefined_is_wildcard, NULL);
     return cetta_native_cost_active()
         ? match_decoded_atoms_worklist_observed(
             left_value, right_value, bindings, builder, a, undefined_is_wildcard)
@@ -13167,11 +13297,16 @@ static bool match_decoded_atoms_worklist_checked(
     if (!failure)
         return match_decoded_atoms_worklist(
             left, right, bindings, builder, arena, undefined_is_wildcard);
+    if (__builtin_expect(g_match_spaces_custom, 0))
+        return match_decoded_atoms_worklist_spaces(
+            left, right, bindings, builder, arena, undefined_is_wildcard, failure);
     return cetta_native_cost_active()
         ? match_decoded_atoms_worklist_mode(
-            left, right, bindings, builder, arena, undefined_is_wildcard, true, failure)
+            left, right, bindings, builder, arena, undefined_is_wildcard, true, failure,
+            false)
         : match_decoded_atoms_worklist_mode(
-            left, right, bindings, builder, arena, undefined_is_wildcard, false, failure);
+            left, right, bindings, builder, arena, undefined_is_wildcard, false, failure,
+            false);
 }
 
 /* The public SpaceType name and a concrete (Space discipline) value type
@@ -15062,13 +15197,13 @@ retry_pair:
         if (!decision && match_closed_expression_decision_try(
                 left, right, &closed_equal)) {
             if (!closed_equal)
-                goto fail;
+                goto pair_fail;
             continue;
         }
         if (!decision && !right_plan &&
             match_finite_ground_equal_try(left, right, &closed_equal)) {
             if (!closed_equal)
-                goto fail;
+                goto pair_fail;
             continue;
         }
         if (left->kind == ATOM_VAR) {
@@ -15347,7 +15482,7 @@ retry_pair:
             if (!atom_symbols_equal(left, right)) {
                 if (attempt_resolving_bound)
                     attempt_repeated_var = true;
-                goto mismatch;
+                goto pair_mismatch;
             }
             continue;
         }
@@ -15355,17 +15490,17 @@ retry_pair:
             if (!atom_eq_with_resolved_spaces(left, right)) {
                 if (attempt_resolving_bound)
                     attempt_repeated_var = true;
-                goto mismatch;
+                goto pair_mismatch;
             }
             continue;
         }
         if (!atom_petta_decomposition_compatible(left, right))
-            goto mismatch;
+            goto pair_mismatch;
         if (left->kind == ATOM_EXPR && right->kind == ATOM_EXPR &&
             match_expr_is_braces(left) != match_expr_is_braces(right)) {
             if (attempt_resolving_bound)
                 attempt_repeated_var = true;
-            goto fail;
+            goto pair_fail;
         }
         if (left->kind == ATOM_EXPR && right_shape == ATOM_EXPR &&
             (match_expr_is_list(left) || match_expr_is_list(right))) {
@@ -15374,7 +15509,7 @@ retry_pair:
             if (list_outcome == MATCH_LIST_MISMATCH) {
                 if (attempt_resolving_bound)
                     attempt_repeated_var = true;
-                goto mismatch;
+                goto pair_mismatch;
             }
             if (list_outcome != MATCH_LIST_ELEMENTS ||
                 (right_plan &&
@@ -15431,8 +15566,8 @@ retry_pair:
                 attempt_repeated_var = true;
             if (left->kind != ATOM_EXPR || right->kind != ATOM_EXPR ||
                 left->expr.len != right->expr.len)
-                goto mismatch;
-            goto fail;
+                goto pair_mismatch;
+            goto pair_fail;
         }
         if (!track_path &&
             ++untracked_pairs > MATCH_UNTRACKED_PAIR_LIMIT)
@@ -15510,6 +15645,20 @@ retry_pair:
         }
         }
         continue;
+pair_mismatch:
+        if (match_pair_read_through_hold(&left, &right, right_plan != NULL)) {
+            left_value.skeleton = left;
+            right_value.skeleton = right;
+            goto retry_pair;
+        }
+        goto mismatch;
+pair_fail:
+        if (match_pair_read_through_hold(&left, &right, right_plan != NULL)) {
+            left_value.skeleton = left;
+            right_value.skeleton = right;
+            goto retry_pair;
+        }
+        goto fail;
 pause_primitive:
         if (!suspension || !primitive_pending) goto fail;
         {
@@ -16634,12 +16783,17 @@ typedef struct {
 
 typedef struct {
     const Atom *left;
+    uint64_t context;
     AtomId right;
 } StoredGroundPair;
 
-/* Scoped to one synchronous closed-ground comparison and one TermUniverse.
- * No variable binding, source epoch or mutable resource can be memoized here.
- * Repeated graph pairs skip construction work, not stored row occurrences. */
+/* Scoped to one synchronous comparison and one TermUniverse. A pair is one
+ * equation between a pattern term and a stored term; a repeated equation
+ * adds nothing, since bindings only grow during the comparison and the first
+ * occurrence decides it. A closed comparison keys its terms by syntax; an
+ * open one also by the binding context, so the same skeleton under another
+ * context stays a different term. Repeated graph pairs skip construction
+ * work, not stored row occurrences. */
 typedef struct {
     StoredGroundPair local[64];
     StoredGroundPair *slots;
@@ -16647,16 +16801,19 @@ typedef struct {
     unsigned warmup;
 } StoredGroundPairs;
 
-static size_t stored_ground_pair_hash(const Atom *left, AtomId right) {
+static size_t stored_ground_pair_hash(const Atom *left, uint64_t context,
+                                      AtomId right) {
     uint64_t x = ((uint64_t)(uintptr_t)left >> 4u) ^
-                 (right * UINT64_C(0x9e3779b97f4a7c15));
+                 (right * UINT64_C(0x9e3779b97f4a7c15)) ^
+                 (context * UINT64_C(0xc2b2ae3d27d4eb4f));
     x ^= x >> 33u;
     x *= UINT64_C(0xff51afd7ed558ccd);
     return (size_t)(x ^ (x >> 33u));
 }
 
 static bool stored_ground_pair_seen(StoredGroundPairs *memo,
-                                    const Atom *left, AtomId right) {
+                                    const Atom *left, uint64_t context,
+                                    AtomId right) {
     if (memo->warmup < 32u) {
         memo->warmup++;
         return false;
@@ -16676,7 +16833,8 @@ static bool stored_ground_pair_seen(StoredGroundPairs *memo,
             StoredGroundPair pair = memo->slots[i];
             if (!pair.left)
                 continue;
-            size_t at = stored_ground_pair_hash(pair.left, pair.right) & (capacity - 1u);
+            size_t at = stored_ground_pair_hash(pair.left, pair.context, pair.right) &
+                        (capacity - 1u);
             while (slots[at].left)
                 at = (at + 1u) & (capacity - 1u);
             slots[at] = pair;
@@ -16686,13 +16844,14 @@ static bool stored_ground_pair_seen(StoredGroundPairs *memo,
         memo->slots = slots;
         memo->capacity = capacity;
     }
-    size_t at = stored_ground_pair_hash(left, right) & (memo->capacity - 1u);
+    size_t at = stored_ground_pair_hash(left, context, right) & (memo->capacity - 1u);
     while (memo->slots[at].left) {
-        if (memo->slots[at].left == left && memo->slots[at].right == right)
+        if (memo->slots[at].left == left && memo->slots[at].context == context &&
+            memo->slots[at].right == right)
             return true;
         at = (at + 1u) & (memo->capacity - 1u);
     }
-    memo->slots[at] = (StoredGroundPair){left, right};
+    memo->slots[at] = (StoredGroundPair){left, context, right};
     memo->used++;
     return false;
 }
@@ -16998,7 +17157,8 @@ retry_pair:
                 closed = match_occurrence_is_finite_dag_qualified(ground_root, true);
                 ground_qualified = true;
             }
-            if (closed && stored_ground_pair_seen(&ground_pairs, left, right_id))
+            if (stored_ground_pair_seen(&ground_pairs, left,
+                                        closed ? 0u : left_value.context, right_id))
                 break;
             for (CettaExprIndex i = atom_authored_len(left); i > 0; i--) {
                 CettaExprIndex child = i - 1u;

@@ -6,10 +6,13 @@ import grp
 import hashlib
 import importlib.util
 import json
+import math
 from pathlib import Path
 import os
 import pwd
+import random
 import socket
+import shutil
 import socketserver
 import struct
 import subprocess
@@ -113,6 +116,15 @@ class ServiceTests(unittest.TestCase):
 
     def space(self, backend="native"):
         return self.client.open("test-" + backend, backend)
+
+    def restart_with(self, **options):
+        """This case's own service, started with options."""
+        self.client.close()
+        self.fixture.close()
+        self.fixture = Fixture(**options)
+        self.addCleanup(self.fixture.close)
+        self.client = Client(self.fixture.socket)
+        self.addCleanup(self.client.close)
 
     def test_f32_capability_and_durable_bits(self):
         from array import array
@@ -501,6 +513,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(space.match_count(S("prefix")), 0)
 
     def test_transport_valid_batch_too_large_for_journal_has_no_effect(self):
+        self.restart_with(max_frame_bytes=csp.MAX_BYTES)
         space = self.space()
         request_id = "large-preflight"
         empty = E("ops", E("add", E("chunk", b"")), E("add", E("chunk", b"")))
@@ -838,6 +851,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(answer[1], "fragment")
 
     def test_malformed_and_oversize_frames_do_not_break_service(self):
+        self.restart_with(max_frame_bytes=csp.MAX_BYTES)
         packets = [b"NOPE"+struct.pack(">I",4)+b"CAV1",
                    b"CSP1"+struct.pack(">I",csp.MAX_BYTES+1),
                    b"CSP1"+struct.pack(">I",9)+b"CAV1V"+struct.pack("<I",99)]
@@ -854,8 +868,12 @@ class ServiceTests(unittest.TestCase):
 
     def test_socket_and_directory_are_private(self):
         self.assertEqual(Path(self.fixture.socket).stat().st_mode & 0o777, 0o600)
-        self.assertEqual(self.fixture.data.stat().st_mode & 0o777, 0o700)
-        self.assertEqual((self.fixture.data / "journal.csl").stat().st_mode & 0o777, 0o600)
+        reference_dir = self.fixture.root / "reference-dir"
+        reference_dir.mkdir(mode=0o777)
+        reference_file = self.fixture.root / "reference-file"
+        reference_file.touch(mode=0o666)
+        self.assertEqual(self.fixture.data.stat().st_mode & 0o777, reference_dir.stat().st_mode & 0o777)
+        self.assertEqual((self.fixture.data / "journal.csl").stat().st_mode & 0o777, reference_file.stat().st_mode & 0o777)
 
     def test_second_writer_is_refused(self):
         other = subprocess.run([SERVICE, "--socket", str(self.fixture.root / "other.sock"),
@@ -903,6 +921,643 @@ class ServiceTests(unittest.TestCase):
             self.assertIn("rotated-principal",process.stdout)
             self.assertIn(f'"{space.name}" native bag',process.stdout)
             self.assertEqual(space.match(E("helper",Var(0)),Var(0)),[17])
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_group_replacement_replay_and_recovery(self):
+        space = self.space()
+        space.add(E("MemoryProfile", "p", '{"embedding_output_dim":2}'))
+        worker = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch",
+                        language="petta", import_mode="ancestor-walk")
+        self.addCleanup(worker.close)
+        sock = self.fixture.socket
+
+        def base():
+            return worker.call(E("read", sock, space.describe(), "file"))
+
+        def publish(before, key, meta, rows):
+            return worker.call(E("publish", sock, space.describe(), before, key, "p", 2, meta, rows))
+
+        def row(i, text):
+            return E("Memory", i, 1, "p", csp.Tensor.vector([1., 0.]), text, (("source", "file"),))
+
+        personal = row("personal", "personal")
+        before = base()
+        self.assertEqual(before[0], S("GroupBase"))
+        original = tuple(row(i, i) for i in ("one", "two", "three"))
+        self.assertEqual(publish(before, "first", "hash1", original),
+                         E("SpaceCommitted", E("GroupVersion", 1, "hash1", ("one", "two", "three"))))
+        prepared = base()
+        space.describe()
+        space.add(personal)
+        self.assertEqual(publish(prepared, "collision", "bad", (personal,))[0], S("SpaceRefused"))
+        corrupt = E("Memory", "one", 2, "p", csp.Tensor.vector([2.]), "invalid", ())
+        self.assertEqual(publish(prepared, "invalid", "bad", (corrupt,))[0], S("MemoryFailure"))
+        self.assertEqual(base(), prepared)
+        replacement = (row("one", "new"),)
+        expected = E("SpaceCommitted", E("GroupVersion", 2, "hash2", ("one",)))
+        journal = self.fixture.data / "journal.csl"
+        prefix = journal.read_bytes()
+        self.assertEqual(publish(prepared, "second", "hash2", replacement), expected)
+        durable = journal.read_bytes()
+        self.assertTrue(durable.startswith(prefix))
+        self.assertGreater(len(durable), len(prefix) + 2)
+        self.client.close()
+        self.fixture.restart(crash=True)
+        self.client = Client(sock)
+        self.addCleanup(self.client.close)
+        space = self.space()
+        self.assertEqual(publish(prepared, "second", "hash2", replacement), expected)
+        self.assertEqual(publish(prepared, "second", "hash2", original)[0], S("SpaceRefused"))
+        self.assertEqual(publish(prepared, "stale", "late", original), E("SpaceRefused", S("stale-group-version")))
+        pattern = E("Memory", *(Var(j) for j in range(6)))
+        self.assertCountEqual(space.match(pattern, pattern), [*replacement, personal])
+
+        # Reopen independent copies at real byte cuts in the replacement's
+        # journal record. The head, rows and application receipt move together.
+        self.client.close()
+        self.fixture.stop()
+        original_data = self.fixture.data
+        cuts = [len(prefix), len(prefix) + 1, (len(prefix) + len(durable)) // 2, len(durable) - 1, len(durable)]
+        for cut in cuts:
+            with self.subTest(cut=cut):
+                self.fixture.data = self.fixture.root / f"cut-{cut}"
+                shutil.copytree(original_data, self.fixture.data)
+                (self.fixture.data / "journal.csl").write_bytes(durable[:cut])
+                self.fixture.start()
+                try:
+                    with Client(sock) as recovered:
+                        view = recovered.open("test-native")
+                        new = cut == len(durable)
+                        self.assertCountEqual(view.match(pattern, pattern), [*(replacement if new else original), personal])
+                        head = worker.call(E("read", sock, view.describe(), "file"))
+                        self.assertEqual(head[4:6], (2, "hash2") if new else (1, "hash1"))
+                        self.assertEqual(view.match_count(E("SpaceReceiptV1", "second", Var(0), Var(1))), int(new))
+                finally:
+                    self.fixture.stop()
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_group_indexing_concurrent_recall_and_unchanged_sources(self):
+        space = self.client.open("mixed")
+        handle = space.describe()
+        worker = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch",
+                        language="petta", import_mode="ancestor-walk")
+        self.addCleanup(worker.close)
+        foreground = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch",
+                            language="petta", import_mode="ancestor-walk")
+        self.addCleanup(foreground.close)
+        sock, profile, desc = self.fixture.socket, "fixture", '{"embedding_output_dim":2}'
+        self.assertEqual(foreground.call(E("profile", sock, handle, profile, desc)), E("MemoryProfile", profile, desc))
+        def recall(vector, kind):
+            return foreground.call(E("recall", sock, handle, csp.Tensor.vector(vector), 1,
+                                     E("Kind", kind), S("memory:nearest-l2")))
+        def read_row(identity):
+            observation = foreground.call(E("rows", sock, handle, identity))
+            self.assertEqual(observation[0], S("SpaceObserved"))
+            return observation[-1][0][-1][0]
+        directory = self.fixture.root / "priors"
+        directory.mkdir()
+        files = [f"{i:03}.md" for i in range(120)]
+        for i, name in enumerate(files):
+            (directory / name).write_text(f"prior {i}")
+
+        def index(name):
+            return worker.call(E("index-file", self.fixture.socket, handle, profile, str(directory), name))
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            background = pool.submit(lambda: [index(name) for name in files])
+            try:
+                until = time.monotonic() + 15
+                while not (directory / "held").exists():
+                    if background.done():
+                        self.fail(f"worker finished before rendezvous: {background.result()[:1]}")
+                    if time.monotonic() >= until:
+                        self.fail("background preparation did not reach the rendezvous")
+                    time.sleep(.01)
+                prior = recall([1., 0.], "chunk")[0][1]
+                self.assertTrue(prior[3].startswith("prior "))
+                self.assertIn(("time", "knowledge_prior"), prior[4])
+                personal = E("Memory", "personal", 1, profile, csp.Tensor.vector([0., 1.]),
+                             "runtime memory", (("time", "runtime"),))
+                self.assertEqual(foreground.call(E("personal", sock, space.describe(), personal))[2], S("ok"))
+                self.assertEqual(recall([0., 1.], "memory")[0][1][1], "personal")
+            finally:
+                (directory / "release").touch()
+            outcomes = background.result(timeout=30)
+        self.assertTrue(all(result[0] == S("SpaceCommitted") for result in outcomes), outcomes[:1])
+        self.assertEqual(read_row("119.md_chunk_0")[5], "prior 119")
+        self.assertEqual(worker.call(E("embed-count")), 120)
+        self.assertTrue(all(index(name) == E("GroupUnchanged", 1) for name in files))
+        self.assertEqual(worker.call(E("embed-count")), 120)
+        (directory / files[0]).write_text("controlled failure")
+        self.assertEqual(index(files[0]), E("PreparationFailed", S("embedding")))
+        self.assertEqual(read_row("000.md_chunk_0")[5], "prior 0")
+        head = worker.call(E("read", self.fixture.socket, handle, "hash_000.md"))
+        self.assertEqual(head[5][1], hashlib.sha256(b"prior 0").hexdigest())
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_selectors_on_copied_preupgrade_rows(self):
+        from memory_collection import NativeCollection, plain, profile_identity
+        # Construct the historical wire format directly, then reopen an
+        # independent copy using the new collection entry points.
+        profile = {"embedding_backend": "fixture", "embedding_model": "model",
+                   "embedding_output_dim": 2, "hnsw:space": "cosine"}
+        identity, _, desc = profile_identity(profile)
+        space = self.client.open("historical")
+        self.assertEqual(json.loads(desc)["metric"], "cosine")
+        space.add(E("MemoryProfile", identity, desc))
+        def row(i, vector, extra=()):
+            return E("Memory", i, 1, identity, csp.Tensor.vector(vector), i, extra)
+        keep = (("source", "f"), ("breadcrumb", "alpha"), ("extra", ("a", "b")))
+        original = [row("far", [10, 0], keep), row("b", [1, 2], (("priority", 9),)), row("a", [1, -2])]
+        space.batch(*(E("add", r) for r in original))
+        legacy = NativeCollection(self.fixture.socket, "historical", profile, WORKER)
+        try:
+            self.assertEqual(legacy.query([[1, 0]], 1)["ids"], [["far"]])
+            saved = legacy.get(ids=["far"], include=["documents", "metadatas", "embeddings"])
+        finally:
+            legacy.close()
+        self.fixture.stop()
+        copy = self.fixture.root / "copied-store"
+        shutil.copytree(self.fixture.data, copy)
+        self.fixture.data = copy
+        self.fixture.start()
+        self.client.close()
+        collection = NativeCollection(self.fixture.socket, "historical", profile, WORKER)
+        self.addCleanup(collection.close)
+        self.assertEqual(collection.get(ids=["far"], include=["documents", "metadatas", "embeddings"]), saved)
+        self.assertEqual(collection.query([[1, 0]], 1)["ids"], [["far"]])
+        self.client = Client(self.fixture.socket)
+        self.addCleanup(self.client.close)
+        space = self.client.open("historical")
+        handle, sock = space.describe(), self.fixture.socket
+        worker = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch", language="petta")
+        self.addCleanup(worker.close)
+        def recall(filt, selector, q=None, k=1):
+            return worker.call(E("recall", sock, handle, csp.Tensor.vector([1., 0.]) if q is None else q,
+                                 k, filt, S(selector)))
+        chunk = E("Not", E("Kind", "hash"))
+        self.assertEqual(recall(E("Exists", "breadcrumb"), "memory:nearest-cosine")[0][1][1], "far")
+        self.assertEqual(recall(S("All"), "memory:nearest-l2")[0][1][1], "a")
+        sentinel = row("hash_f", [0., 0.], (("type", "hash"), ("hash", "abc"), ("source", "f")))
+        self.assertEqual(worker.call(E("personal", sock, handle, sentinel))[2], S("ok"))
+        self.assertEqual(recall(S("All"), "memory:nearest-l2")[0][1][1], "hash_f")
+        hits = recall(chunk, "memory:nearest-l2", k=2)
+        self.assertEqual([hit[1][1] for hit in hits], ["a", "b"])
+        self.assertEqual([plain(hit[0]) for hit in hits], [4., 4.])
+        self.assertEqual(recall(chunk, "group-test:priority", "priority", k=1), ("b",))
+        self.assertCountEqual(recall(S("All"), "group-test:ids", "arbitrary query"), ["far", "b", "a", "hash_f"])
+        by_source = E("And", (E("Kind", "hash"), E("Eq", "source", "f")))
+        self.assertEqual(recall(by_source, "group-test:ids", "ignored"), ("hash_f",))
+        invalid = self.client.open("invalid-profile")
+        invalid.add(E("MemoryProfile", "broken", "{}"))
+        self.assertEqual(worker.call(E("recall", sock, invalid.describe(), "query", 1, S("All"), S("group-test:ids"))),
+                         E("SpaceRefused", S("invalid-profile-dimensions")))
+        cosine = recall(chunk, "memory:nearest-cosine", k=3)
+        self.assertEqual([hit[1][1] for hit in cosine], ["far", "a", "b"])
+        self.assertTrue(math.isclose(plain(cosine[1][0]), 1 - 1 / math.sqrt(5),
+                                     rel_tol=1e-12, abs_tol=1e-12))
+        self.assertEqual(recall(chunk, "memory:nearest-l2", k=0), ())
+        self.assertEqual(recall(chunk, "memory:nearest-l2", k=-1)[0], S("MemoryFailure"))
+        self.assertEqual(recall(E("Kind", "absent"), "memory:nearest-cosine", csp.Tensor.vector([0., 0.]))[0],
+                         S("MemoryFailure"))
+        self.fixture.restart(crash=True)
+        self.assertEqual(recall(chunk, "memory:nearest-l2", k=2), hits)
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_interrupted_preparation_and_competing_publishers(self):
+        space = self.space()
+        handle, sock = space.describe(), self.fixture.socket
+        def new_worker():
+            worker = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch", language="petta")
+            self.addCleanup(worker.close)
+            return worker
+        first, second = new_worker(), new_worker()
+        directory = self.fixture.root
+        file = directory / "060.md"
+        release, held = directory / "release", directory / "held"
+        release.touch()
+        file.write_text("original")
+        desc = '{"embedding_output_dim":2}'
+        self.assertEqual(first.call(E("profile", sock, handle, "p", desc)), E("MemoryProfile", "p", desc))
+        def index(worker):
+            return worker.call(E("index-file", sock, handle, "p", str(directory), file.name))
+        self.assertEqual(index(first)[0], S("SpaceCommitted"))
+        old = first.call(E("read", sock, handle, "hash_060.md"))
+        def block():
+            release.unlink()
+            held.unlink(missing_ok=True)
+            file.write_text("new version")
+        def wait_held():
+            until = time.monotonic() + 5
+            while not held.exists():
+                if time.monotonic() >= until:
+                    self.fail("preparation never reached hold")
+                time.sleep(.005)
+        block()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(index, first)
+            try:
+                wait_held()
+                first.process.kill()
+            finally:
+                release.touch()
+            with self.assertRaises((WorkerUnavailable, BrokenPipeError)):
+                future.result(timeout=5)
+        self.client.close()
+        self.fixture.restart(crash=True)
+        self.assertEqual(second.call(E("read", sock, handle, "hash_060.md")), old)
+        rows = second.call(E("rows", sock, handle, "060.md_chunk_0"))
+        self.assertEqual(rows[-1][0][-1][0][5], "original")
+        block()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(index, first)
+            try:
+                wait_held()
+                winning = E("Memory", "winner", 2, "p", csp.Tensor.vector([0., 1.]), "winner", ())
+                self.assertEqual(second.call(E("publish", sock, handle, old, "winning-write", "p", 2,
+                                               "newer hash", (winning,)))[0], S("SpaceCommitted"))
+            finally:
+                release.touch()
+            self.assertEqual(future.result(timeout=5), E("SpaceRefused", S("stale-group-version")))
+        self.assertEqual(second.call(E("read", sock, handle, "hash_060.md"))[4:], (2, "newer hash", ("winner",)))
+        self.assertEqual(second.call(E("rows", sock, handle, "060.md_chunk_0"))[-1][0][-1], ())
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_recall_native_selection_and_revision(self):
+        space = self.space()
+        worker = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch", language="petta")
+        self.addCleanup(worker.close)
+        h, sock = space.describe(), self.fixture.socket
+        desc = '{"embedding_output_dim":4}'
+        self.assertEqual(worker.call(E("profile", sock, h, "p", desc)), E("MemoryProfile", "p", desc))
+        def row(i, direction, tag, priority):
+            return E("Memory", i, 1, "p", csp.Tensor.vector(direction), i, (("type", tag), ("priority", priority)))
+        rows = [row(f"{i:03}", [-1., i/100, 0., 0.], "chunk", i) for i in range(60)]
+        rows += [row("aa", [1.,0.,0.,0.], "chunk", 0), row("ab", [1.,0.,0.,0.], "chunk", 20),
+                 row("skip", [0.,0.,0.,0.], "hash", 100)]
+        space.describe()
+        space.batch(*(E("add", r) for r in reversed(rows)))
+        filt = E("And", (E("Kind", "chunk"), E("Exists", "priority")))
+        def measured(query, method, k=1):
+            result = worker.call(E("recall", sock, h, query, k, filt, E("Measured", method)))
+            self.assertEqual(result[0], S("RecallAnswer"), result)
+            return result[1:]
+        query = csp.Tensor.vector([1.,0.,0.,0.])
+        for method in (S("memory:nearest-cosine"), S("memory:nearest-l2")):
+            screened, stats = measured(query, method)
+            full, reference = measured(query, E("Reference", method))
+            self.assertEqual(screened, full)
+            self.assertEqual(screened[0][1][1], "aa")
+            self.assertEqual(stats[:3], (S("RecallStats"), 63, 62))
+            self.assertLess(stats[3], 8)
+            self.assertEqual((stats[4], stats[-1]), (4*62, 1))
+            self.assertEqual(reference[3], 62)
+        ranked, stats = measured("priority", E("RankBy", S("group-test:rank-score")), 2)
+        self.assertEqual([x[1][1] for x in ranked], ["059", "058"])
+        self.assertEqual((stats[2], stats[3], stats[-1]), (62, 62, 2))
+        space.describe()
+        space.batch(E("remove", rows[59]), E("add", row("changed", [1.,0.,0.,0.], "chunk", 200)))
+        new, stats = measured("priority", E("RankBy", S("group-test:rank-score")), 1)
+        self.assertEqual(new[0][1][1], "changed")
+        self.assertEqual(stats[2], 62)
+        # These adjacent integers alias if the scorer coerces them to f64.
+        space.describe()
+        space.batch(E("add", row("aaa", [1.,0.,0.,0.], "chunk", 2**53)),
+                    E("add", row("zzz", [1.,0.,0.,0.], "chunk", 2**53+1)))
+        exact, _ = measured("priority", E("RankBy", S("group-test:rank-score")), 1)
+        self.assertEqual((exact[0][0], exact[0][1][1]), (-(2**53+1), "zzz"))
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_recall_native_reopen_at_same_revision(self):
+        space = self.space()
+        sock, handle = self.fixture.socket, space.describe()
+        worker = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch", language="petta")
+        self.addCleanup(worker.close)
+        space.add(E("MemoryProfile", "p", '{"embedding_output_dim":2}'))
+        self.client.close()
+        self.fixture.stop()
+        alternate = self.fixture.root / "other-history"
+        shutil.copytree(self.fixture.data, alternate)
+        def query_after_write(label):
+            self.fixture.start()
+            with Client(sock) as c:
+                store = c.open("test-native")
+                store.add(E("Memory", label, 1, "p", csp.Tensor.vector([1.,0.]), label, ()))
+                result = worker.call(E("recall", sock, handle, csp.Tensor.vector([1.,0.]), 1,
+                                       S("All"), S("memory:nearest-l2")))
+                self.assertEqual(result[0][1][1], label)
+                return store.describe()
+        first = query_after_write("first")
+        self.fixture.stop()
+        self.fixture.data = alternate
+        second = query_after_write("second")
+        self.assertEqual(first, second)
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_recall_native_update_growth(self):
+        for size in (128, 2048):
+            with self.subTest(rows=size):
+                space = self.client.open("growth-" + str(size))
+                sock, handle, q = self.fixture.socket, space.describe(), csp.Tensor.vector([1., 0.])
+                doc = lambda i, v: E("Memory", str(i), 1, "p", csp.Tensor.vector(v), str(i), ())
+                space.add(E("MemoryProfile", "p", '{"embedding_output_dim":2}'))
+                rows = [doc(i, [-1., i/size]) for i in range(size)]
+                for start in range(0, size, 256):
+                    space.batch(*(E("add", r) for r in rows[start:start+256]))
+                reader = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch", language="petta")
+                self.addCleanup(reader.close)
+                def check(total, added, removed, expected):
+                    for metric in ("l2", "cosine"):
+                        method = E("Measured", E("Maintenance", S("memory:nearest-"+metric)))
+                        result = reader.call(E("recall", sock, handle, q, 1, S("All"), method))
+                        self.assertEqual(result[:4], (S("RecallMaintenance"), total, added, removed))
+                        self.assertEqual(result[4][1][0][1][1], expected[metric])
+                nearest = {"l2": "0", "cosine": str(size-1)}
+                check(size, size, 0, nearest)
+                winner = doc("winner", [1., 0.])
+                space.add(winner)
+                check(size+1, 1, 0, dict.fromkeys(nearest, "winner"))
+                changed = doc("winner", [1., .01])
+                space.batch(E("remove", winner), E("add", changed), E("add", E("Other", 1)))
+                check(size+2, 1, 1, dict.fromkeys(nearest, "winner"))
+                space.remove(changed)
+                check(size+2, 0, 1, nearest)
+                space.remove(changed)  # Absent removal still advances the durable revision.
+                check(size+2, 0, 0, nearest)
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_recall_native_incremental_source_order(self):
+        q = csp.Tensor.vector([1.,0.])
+        for backend in ("native", "native-ordered"):
+            space = self.client.open("occurrences-"+backend, backend)
+            handle, sock = space.describe(), self.fixture.socket
+            space.add(E("MemoryProfile", "p", '{"embedding_output_dim":2}'))
+            reader = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch", language="petta")
+            self.addCleanup(reader.close)
+            def row(i):
+                return E("Memory", str(i), 1, "p", q, str(i), ())
+            pattern = E("Memory", *(Var(j) for j in range(6)))
+            def check():
+                expected = space.match(pattern, Var(0))
+                found = reader.call(E("recall",sock,handle,"ignored",10,S("All"),S("group-test:ids")))
+                self.assertEqual(list(found), expected)
+            other = E("Other", 12)
+            for x in [row(0), other, row(1), row(2), row(1), row(3)]:
+                space.add(x)
+            check()
+            for writes in [(E("remove",other),), (E("remove",row(1)), E("add",row(4))),
+                           (E("remove",row(0)), E("remove",row(3))), (E("add",other),),
+                           (E("remove",row(1)),), (E("remove", row(4)),)]:
+                space.batch(*writes)
+                check()
+            # Compare the cache with the owner's own enumeration after mixed
+            # edits, including unrelated facts, duplicate rows and no-ops.
+            rng = random.Random(7381)
+            facts = [row(i) for i in range(24)] + [E("Other",i) for i in range(6)]
+            for step in range(100):
+                edits = tuple(E("add" if rng.randrange(2) else "remove", rng.choice(facts))
+                              for _ in range(1 + step % 4))
+                space.batch(*edits)
+                check()
+            reader.close()
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_recall_owner_enumeration_at_tied_cutoff(self):
+        q = csp.Tensor.vector([1., 0.])
+        pattern = E("Memory", *(Var(j) for j in range(6)))
+        for backend in ("native", "native-ordered"):
+            with self.subTest(backend=backend):
+                space = self.client.open("tied-cutoff-" + backend, backend)
+                space.add(E("MemoryProfile", "p", '{"embedding_output_dim":2}'))
+                # Equal canonical IDs and distances, distinguishable documents.
+                # Interleave duplicates above and below the small-space scan threshold.
+                row = lambda name: E("Memory", "same", 1, "p", q, name, (("type", "chunk"),))
+                a, b, c = (row(name) for name in ("alpha", "beta", "gamma"))
+                space.batch(*(E("add", r) for r in [a, b, c, a] * 5), E("add", E("Other", 0)))
+                reader = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch", language="petta")
+                self.addCleanup(reader.close)
+                def recall(method, k):
+                    return reader.call(E("recall", self.fixture.socket, space.describe(), q, k, E("Kind", "chunk"), method))
+                def check():
+                    # An unordered owner can promote a cold scan to its trie
+                    # within one revision. Exercise the warmed cutoff here;
+                    # the paired-cursor test checks each cold and warm read.
+                    for _ in range(8):
+                        space.match_count(pattern)
+                    expected = list(space.match(pattern, Var(4)))
+                    self.assertEqual(list(recall(S("group-test:docs"), 3)), expected)
+                    for method in (S("memory:nearest-l2"), S("memory:nearest-cosine"),
+                                   E("Reference", S("memory:nearest-l2")), E("RankBy", S("group-test:rank-score")),
+                                   E("RankBy", S("group-test:visit-rank"))):
+                        for k in (3, len(expected)):
+                            found = recall(method, k)
+                            self.assertEqual([hit[1][3] for hit in found], expected[:k], method)
+                check()
+                visits = reader.call(E("visits"))
+                self.assertEqual(recall(S("group-test:returns-reopen"), 1), S("Reopen"))
+                self.assertEqual(reader.call(E("visits")), visits + 1)
+                space.batch(E("remove", a), E("remove", b), E("add", c), E("add", a))
+                check()
+                space.batch(*(E("remove", r) for r in [a, b, c, a] * 4))
+                check()
+                reader.close()
+
+    def test_paired_cursor_order_on_cold_and_warm_reads(self):
+        self.check_paired_cursor_order(paged=False)
+
+    def test_paired_cursor_order_with_bounded_pages(self):
+        self.restart_with(max_query_bytes=512)
+        self.check_paired_cursor_order(paged=True)
+
+    def check_paired_cursor_order(self, paged):
+        pattern = E("Memory", *(Var(j) for j in range(6)))
+        for backend in ("native", "native-ordered"):
+            oracle = self.client.open("ordinary-"+backend, backend)
+            coordinates = self.client.open("coordinates-"+backend, backend)
+            q = csp.Tensor.vector([1.,0.])
+            row = lambda name: E("Memory", "id", 1, "p", q, name, ())
+            slots = [E("Unrelated", 0), *[row(n) for n in ("A","B","C","A")]*6,
+                     *(E("Other", i) for i in range(64))]
+            matching = [i for i, record in enumerate(slots) if record[0] == S("Memory")]
+            ops = [E("add", r) for r in slots]
+            for store in (oracle, coordinates):
+                store.batch(*ops)
+            boot = self.client.hello()[3]
+            for _ in range(12):
+                # Each store takes exactly one corresponding cursor per read.
+                expected = oracle.match(pattern, Var(4))
+                reply = self.client.call("query-order", coordinates.uuid, coordinates.id, pattern,
+                                         E("version",boot,coordinates.revision), 128, 30000)
+                if reply == S("slot-order"):
+                    positions = matching
+                elif reply[0] == S("slot-permutation"):
+                    self.assertFalse(paged)
+                    self.assertEqual(reply[1].shape, (len(expected),))
+                    positions = list(struct.unpack_from("<" + "q"*len(expected),reply[1].encoded,17))
+                else:
+                    self.assertTrue(paged)
+                    positions = []
+                    try:
+                        while True:
+                            page = coordinates.fetch(reply,len(positions),3)
+                            positions.extend(page[3][1:])
+                            if page[5]:
+                                break
+                    finally:
+                        coordinates.close_query(reply)
+                self.assertCountEqual(positions, matching)
+                self.assertEqual([slots[pos][5] for pos in positions], expected)
+            self.denied("stale-order", self.client.call, "query-order", coordinates.uuid, coordinates.id,
+                        pattern, E("version",boot,coordinates.revision-1), 128, 30000)
+            self.denied("stale-order", self.client.call, "query-order", coordinates.uuid, coordinates.id,
+                        pattern, E("version","different-boot",coordinates.revision), 128, 30000)
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_recall_native_resident_observed_order(self):
+        reader = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch", language="petta")
+        self.addCleanup(reader.close)
+        q = csp.Tensor.vector([1.,0.])
+        row = lambda doc: E("Memory","id",1,"p",q,doc,())
+        def send(command):
+            return reader.call(E("resident",command))
+        send(E("load","p",2,S("finite"),tuple(row(c) for c in "abca"*6)))
+        for change in (None, (E("remove",row("a")),E("add",row("d")))):
+            if change:
+                send(E("apply",change))
+            for _ in range(8):
+                expected = reader.call(E("resident-docs"))
+            found = send(E("MemoryRecall","p",q,3,S("All"),S("memory:nearest-l2")))
+            self.assertEqual([item[1][3] for item in found],list(expected[:3]))
+            self.assertEqual(send(E("MemoryRecall","p",q,1,S("All"),S("group-test:docs"))),expected)
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_recall_native_resident_incremental_updates(self):
+        reader = Worker(WORKER, ROOT / "lib/petta/lib_memory_collection.metta","memory:dispatch",language="petta")
+        self.addCleanup(reader.close)
+        q = csp.Tensor.vector([1.,0.])
+        row = lambda ident: E("Memory", ident, 1, "p", q, ident, ())
+        reader.call(E("load", "p", 2, S("finite"), (row("a"),)))
+        def check(total, added, removed, expected):
+            result = reader.call(E("MemoryRecall", "p", q, 5, S("All"), E("Measured", E("Maintenance", S("memory:nearest-l2")))))
+            self.assertEqual(result[:4], (S("RecallMaintenance"), total, added, removed))
+            self.assertEqual([x[1][1] for x in result[4][1]], expected)
+        check(1,1,0,["a"])
+        reader.call(E("apply", (E("add",row("b")),)))
+        check(2,1,0,["a","b"])
+        reader.call(E("apply", (E("remove",row("a")),)))
+        check(2,0,1,["b"])
+        reader.call(E("load","p",2,S("finite"),(row("c"),)))
+        check(3,1,0,["b","c"])
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_recall_native_projection_gap_and_profile_revalidation(self):
+        space = self.space()
+        profile = E("MemoryProfile", "p", '{"embedding_output_dim":2}')
+        space.add(profile)
+        q = csp.Tensor.vector([1.,0.])
+        row = lambda ident: E("Memory", ident, 1, "p", q, ident, ())
+        for name in ("a","b","c"):
+            space.add(row(name))
+        reader = Worker(WORKER, ROOT / "tests/memory_group_worker.metta", "group-test:dispatch", language="petta")
+        self.addCleanup(reader.close)
+        handle = space.describe()
+        def measurement():
+            return reader.call(E("recall",self.fixture.socket,handle,q,1,S("All"),
+                                 E("Measured",E("Maintenance",S("memory:nearest-l2")))))
+        self.assertEqual(measurement()[:4],(S("RecallMaintenance"),3,3,0))
+        space.add(row("d"))
+        self.assertEqual(measurement()[:4],(S("RecallMaintenance"),4,1,0))
+        for i in range(260):
+            space.add(E("elsewhere",i))
+        self.assertEqual(measurement()[:4],(S("RecallMaintenance"),4,4,0))
+        space.batch(E("remove",profile),E("add",E("MemoryProfile","p","{}")))
+        self.assertEqual(measurement(),E("SpaceRefused",S("invalid-profile-dimensions")))
+        space.batch(E("remove",E("MemoryProfile","p","{}")),E("add",profile))
+        self.assertEqual(measurement()[:4],(S("RecallMaintenance"),4,4,0))
+        self.client.call("compact",space.uuid)
+        space.remove(row("a"))
+        self.assertEqual(measurement()[:4],(S("RecallMaintenance"),4,0,1))
+
+    def test_projection_cursor_bounds_history_and_selection(self):
+        space = self.space()
+        def cursor(previous, tag="Memory"):
+            return self.client.call("project-since",space.uuid,space.id,100,30000,previous,S(tag),S("MemoryProfile"))
+        first = cursor(S("none"))
+        self.assertEqual(first[4], S("rebuild"))
+        token = E("since",first[1],first[2],space.revision)
+        self.assertEqual(cursor(token)[4],S("current"))
+        space.add(E("Memory","new"))
+        changes = cursor(token)
+        self.assertEqual(changes[4],E("edits",(E("put",E("Memory","new")),)))
+        self.assertEqual(cursor(token,"Other")[4],S("rebuild"))
+        fresh = cursor(S("none"))
+        self.assertEqual(cursor(E("since",fresh[1],fresh[2],0))[4],S("rebuild"))
+        space.remove(E("Memory","new"))
+        self.assertEqual(cursor(token)[4], E("edits",(E("put",E("Memory","new")),),(E("erase",0),)))
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_collection_selectors_and_metadata_projection(self):
+        from memory_collection import plain
+        worker = Worker(WORKER, ROOT / "lib/petta/lib_memory_collection.metta", "memory:dispatch", language="petta")
+        self.addCleanup(worker.close)
+        vec = csp.Tensor.vector
+        def row(i, v, meta):
+            return E("Memory", i, 1, "p", vec(v), i, meta)
+        rows = (row("a", [1., 2.], (("type", "chunk"), ("label", "keep"))),
+                row("b", [10., 0.], (("type", "chunk"), ("label", "other"))))
+        self.assertEqual(worker.call(E("load", "p", 2, S("bogus"), ())), E("MemoryFailure", S("validation"), S("unsupported-domain")))
+        self.assertEqual(worker.call(E("index-fields", ("type",))), E("IndexFields", ("type",)))
+        self.assertEqual(worker.call(E("load", "p", 2, S("finite"), rows)), E("Loaded", 2))
+        keep = E("Eq", "label", "keep")
+        self.assertEqual(worker.call(E("MemoryQuery", "p", vec([1, 0]), 1, keep))[0][1][1], "a")
+        self.assertEqual(worker.call(E("records", ("a",)))[0], rows[0])
+        q = (vec([1, 0]), vec([10, 0]))
+        found = worker.call(E("MemoryRecallMany", "p", q, 1, E("Kind", "chunk"), S("memory:nearest-l2")))
+        self.assertEqual([(i, hits[0][1][1], plain(hits[0][0])) for i, hits in found], [(0, "a", 4.), (1, "b", 0.)])
+        def recall(profile, vector, filt):
+            return worker.call(E("MemoryRecall", profile, vector, 1, filt, S("memory:nearest-l2")))
+        self.assertEqual(recall("p", q[0], E("Not", S("unknown"))), E("MemoryFailure", S("query"), S("invalid-filter")))
+        self.assertEqual(recall("wrong", q[0], S("All")), E("MemoryFailure", S("query"), S("profile-mismatch")))
+        self.assertEqual(recall("p", vec([float("nan"), 0]), S("All"))[0], S("MemoryFailure"))
+        self.assertEqual(recall("p", vec([1]), S("All"))[0], S("MemoryFailure"))
+
+        for magnitude in (5e-324, 1e-300, 1e300, 1e308):
+            vector = vec([magnitude, 0.])
+            scaled = row("scaled", [magnitude, 0.], (("type", "scaled"),))
+            ops = worker.call(E("upsert", "p", 2, S("finite"), scaled))
+            self.assertEqual(worker.call(E("apply", ops))[0], S("Applied"))
+            found = worker.call(E("MemoryRecall", "p", vector, 1, E("Kind", "scaled"), S("memory:nearest-cosine")))
+            self.assertAlmostEqual(plain(found[0][0]), 0.)
+            opposite = worker.call(E("MemoryRecall", "p", vec([-magnitude, 0.]), 1,
+                                     E("Kind", "scaled"), S("memory:nearest-cosine")))
+            self.assertAlmostEqual(plain(opposite[0][0]), 2.)
+
+    @unittest.skipUnless(WORKER, "provide native worker")
+    def test_collection_selectors_against_distance_oracle(self):
+        from memory_collection import plain
+        worker = Worker(WORKER, ROOT / "lib/petta/lib_memory_collection.metta", "memory:dispatch", language="petta")
+        self.addCleanup(worker.close)
+        rng = random.Random(1903)
+        dimensions = 17
+        def sample():
+            return [rng.uniform(-20, 20) for _ in range(dimensions)]
+        vectors = {f"{i:02}": sample() for i in range(32)}
+        vectors["31"] = vectors["00"]
+        rows = tuple(E("Memory", i, 1, "p", csp.Tensor.vector(vector), i, ())
+                     for i, vector in reversed(vectors.items()))
+        self.assertEqual(worker.call(E("load", "p", dimensions, S("finite"), rows)), E("Loaded", len(rows)))
+        for query in (vectors["00"], *(sample() for _ in range(5))):
+            for metric in ("l2", "cosine"):
+                def reference(v):
+                    if metric == "l2":
+                        return math.fsum((x - y) ** 2 for x, y in zip(query, v))
+                    return 1 - math.fsum(x * y for x, y in zip(query, v)) / (math.hypot(*query) * math.hypot(*v))
+                expected = sorted((reference(v), i) for i, v in vectors.items())
+                actual = worker.call(E("MemoryRecall", "p", csp.Tensor.vector(query), len(rows), S("All"),
+                                       S("memory:nearest-" + metric)))
+                self.assertEqual([hit[1][1] for hit in actual], [i for _, i in expected])
+                for hit, (distance, _) in zip(actual, expected):
+                    self.assertTrue(math.isclose(plain(hit[0]), distance, rel_tol=1e-12, abs_tol=1e-12))
 
     def transaction_worker(self):
         module = self.fixture.root / "transactions.metta"
@@ -1540,7 +2195,10 @@ class PrincipalTests(unittest.TestCase):
         mail = member.open("mail")
         self.assertEqual(mail.revision, 0)
         for operation, args in (("describe", ()), ("verify", ()), ("count", (Var(0),)),
-                                ("query", (Var(0), Var(0), 10, 1000)), ("watch", (0, 10)),
+                                ("query", (Var(0), Var(0), 10, 1000)), ("read-version", (10, 1000)),
+                                ("project-since", (10, 1000, S("none"), S("Memory"), S("MemoryProfile"))),
+                                ("query-positions",(Var(0),Var(0),10,1000)),
+                                ("query-order",(Var(0),E("version","none",0),10,1000)), ("watch", (0, 10)),
                                 ("batch", (0, E("ops"))), ("drop", (0, 0)),
                                 ("grant", (E("account", MEMBER), E("rights"), S("none"), S("none"))),
                                 ("append", (E("bundle", S("loose")),))):
@@ -1777,6 +2435,9 @@ class PrincipalTests(unittest.TestCase):
                     E("visible", Var(0)), Var(0), 10, 30000)
         authority = E("authority", grant)
         descriptor = member.call("describe", space.uuid, space.id, authority)
+        stamp = member.call("read-version", space.uuid, space.id, 10, 30000, authority)
+        self.assertEqual(stamp, E("read-version", member.hello()[3], descriptor))
+        self.denied("limit", member.call, "read-version", space.uuid, space.id, 0, 30000, authority)
         view = csp.Space(member, descriptor)
         self.assertEqual(view.verify(grant)[0], S("verified"))
         self.assertEqual(view.match_count(E("visible", Var(0)), grant=grant), 2)
@@ -1963,6 +2624,34 @@ class PrincipalTests(unittest.TestCase):
 
 
 class QuotaTests(unittest.TestCase):
+    def test_fact_size_rows_and_query_time_are_options_not_ceilings(self):
+        # By default a fact may be far past the old 512 KiB and a query may ask
+        # for more rows than the old 65,536; each stays an explicit option.
+        fixture = Fixture(query_ms=120000)
+        try:
+            with Client(fixture.socket, maximum_bytes=8 * 1024 * 1024) as client:
+                space = client.open("large-default")
+                large = "x" * (1024 * 1024)
+                space.add(E("Large", large))
+                self.assertEqual(space.match(E("Large", Var(0)), Var(0)), [large])
+                space.batch(E("add", E("p", 1)), E("add", E("p", 2)))
+                self.assertEqual(sorted(space.match(E("p", Var(0)), Var(0), 100000)), [1, 2])
+        finally:
+            fixture.close()
+        fixture = Fixture(max_fact_bytes=1024, max_query_rows=2)
+        try:
+            with Client(fixture.socket) as client:
+                space = client.open("small-options")
+                with self.assertRaises(csp.ServiceError) as caught:
+                    space.add(E("Large", "x" * 2048))
+                self.assertEqual(caught.exception.reason, S("fact-limit"))
+                space.batch(E("add", E("p", 1)), E("add", E("p", 2)))
+                with self.assertRaises(csp.ServiceError) as caught:
+                    space.query(E("p", Var(0)), Var(0), 3)
+                self.assertEqual(caught.exception.reason, S("limit"))
+        finally:
+            fixture.close()
+
     def test_optional_principal_limit_refuses_new_accounts_not_rotation(self):
         fixture = Fixture(max_principals=1)
         try:
@@ -2091,7 +2780,9 @@ class QuotaTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    suite = (unittest.defaultTestLoader.loadTestsFromNames(sys.argv[4:], sys.modules[__name__])
+             if len(sys.argv)>4 else unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
     if os.environ.get("CETTA_SPACE_TRACE"):
         Path(os.environ["CETTA_SPACE_TRACE"]).write_text(json.dumps(TRACE,indent=2)+"\n")
     sys.exit(not result.wasSuccessful())

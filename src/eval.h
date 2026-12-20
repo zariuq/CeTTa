@@ -410,6 +410,9 @@ void eval_prime_owned_region_storage_census(const EvalOutcome *outcome,
     CettaStorageCensus *census);
 
 void eval_outcome_init(EvalOutcome *outcome);
+/* Explicit experiment boundary. Ordinary evaluation does not install it. */
+bool cetta_eval_outcome_kernel_call(struct CettaLibraryContext *context, Space *space,
+    Arena *arena, Atom *head, Atom **arguments, uint32_t count, CettaCallOutcome *out);
 void eval_outcome_free(EvalOutcome *outcome);
 /* Derived, deliberately lossy projections of the exact occurrence bag.  The
    projected ResultSets borrow their Atom payloads from `outcome`; callers own
@@ -506,6 +509,7 @@ bool cetta_prime_open_code_head(SymbolId head);
 int eval_get_default_fuel(void);
 int eval_current_effective_fuel_limit(void);
 bool eval_current_prefer_rationals(void);
+bool eval_current_profile_enables_cetta_extensions(void) __attribute__((weak));
 bool eval_current_uses_rust_he_compat_semantics(void) __attribute__((weak));
 bool eval_current_builtin_allowed(const char *name) __attribute__((weak));
 bool eval_current_pattern_module_enabled(void) __attribute__((weak));
@@ -538,6 +542,13 @@ void eval_read_scope_leave(CettaEvalReadScope *scope);
 bool eval_interaction_values(Space *space, Arena *arena, Atom *expression,
     Atom ***values_out, size_t *len_out, Atom **error_out);
 bool eval_current_profile_enables_dependent_telescope(void) __attribute__((weak));
+/* Native call boundaries consult this only after a producer has recorded
+ * its own fault. It never classifies an arbitrary Error-shaped value. */
+bool eval_current_uses_failure_values(void) __attribute__((weak));
+/* Called only on a producer's native raised edge, before legacy projection.
+ * An explicit dynamic observer may retain that edge for its own handler. */
+bool eval_outcome_kernel_native_raise(Atom *diagnostic) __attribute__((weak));
+bool eval_outcome_kernel_capture_active(void) __attribute__((weak));
 /* The type stamp store (space.c) keeps typings across inferences where the
  * evaluator vouches for an atom's arena.  eval_type_stamp_scope says whether
  * the current evaluation may, and names the language and profile it types
@@ -585,6 +596,12 @@ bool eval_petta_head_is_function(Space *space, SymbolId head)
    allocated and must be freed by the caller; atoms live in `a`. */
 uint32_t eval_get_atom_types_profiled(Space *s, Arena *a, Atom *atom,
                                       Atom ***out_types);
+/* Whether a symbol or expression may require a declared or tuple
+ * typing beyond the operand kinds the machine can decide. */
+bool eval_he_value_typed(Space *space, Atom *value);
+/* An equality needs the full HE check when a declaration or tuple
+ * typing on one side could exclude the other. */
+bool eval_he_equality_needs_check(Space *space, Atom *left, Atom *right);
 /* The same profile-aware judgment without publishing the subject or result in
    the persistent memo.  Use for nursery-owned machine values whose identities
    are intentionally shorter-lived than the evaluation episode. */
@@ -797,6 +814,14 @@ bool eval_native_weight_head(SymbolId head);
 void metta_eval(Space *s, Arena *a, Atom *type, Atom *atom, int fuel, ResultSet *rs);
 /* Evaluate through the same engine as metta_eval while also reporting whether
    the returned frontier is complete for the supplied resource bound. */
+/* he-dtt under automatic type checking: the errors of a form added to the
+ * program, none when it is typed (or the profile does not check forms). */
+uint32_t eval_he_dtt_added_errors(Space *s, Arena *a, Atom *form,
+                                  ResultSet *errors);
+/* he-dtt under automatic type checking: the errors of a query, none when it
+ * has a valid typing (or the profile does not check queries). */
+uint32_t eval_he_dtt_query_errors(Space *s, Arena *a, Atom *query,
+                                  ResultSet *errors);
 void metta_eval_outcome(Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
                         EvalOutcome *outcome);
 

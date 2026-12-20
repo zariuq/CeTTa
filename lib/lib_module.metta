@@ -15,7 +15,7 @@
 
 ; Compile a declaration block together, retaining forward and mutual calls.
 ; This boundary accepts definitions only; it never executes source directives.
-(: __cetta_lib_module_install_definitions_v1 (-> Atom String Atom))
+(: __cetta_lib_module_install_definitions_v1 (-> SpaceType String Atom))
 (: module:install-definitions (-> %Undefined% %Undefined% Atom))
 (= (module:install-definitions $space $source)
    (function (chain (eval (__cetta_lib_module_install_definitions_v1 $space $source))
@@ -23,7 +23,7 @@
 
 ; Explicit host-source execution for interactive clients. Guest-language
 ; source enters its own parser and is never passed to this operation.
-(: __cetta_lib_module_run_source_v1 (-> Atom String Atom))
+(: __cetta_lib_module_run_source_v1 (-> SpaceType String Atom))
 (: module:run-source (-> %Undefined% %Undefined% Atom))
 (= (module:run-source $space $source)
    (function (chain (eval (__cetta_lib_module_run_source_v1 $space $source))

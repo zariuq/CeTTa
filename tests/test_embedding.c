@@ -86,6 +86,28 @@ static void concurrent_engines(void) {
     }
 }
 
+static void he_profile_default(void) {
+    const char *profiles[] = {NULL, "he"};
+    for (size_t i = 0; i < sizeof(profiles) / sizeof(*profiles); ++i) {
+        cetta_engine_config_t config = {
+            sizeof(config), CETTA_EMBED_ABI_VERSION, "he", profiles[i], NULL};
+        cetta_engine_t *engine = NULL;
+        assert(cetta_embed_engine_new(&config, &engine) == CETTA_OK);
+        cetta_result_t *result = run(engine,
+            "(: Vec (-> Number Type)) (= (next $n) (+ 1 $n)) "
+            "(: two (Vec (next 1))) (: want (-> (Vec 2) Symbol)) "
+            "(= (want $x) accepted) !(want two)");
+        assert(cetta_embed_result_count(result) == 1);
+        cetta_atom_t *answer = NULL;
+        assert(cetta_embed_result_get(result, 0, &answer) == CETTA_OK);
+        formatted(answer, "accepted");
+        cetta_embed_atom_release(answer);
+        cetta_embed_result_release(result);
+        cetta_embed_engine_close(engine);
+        cetta_embed_engine_release(engine);
+    }
+}
+
 static void ready_calls(void) {
     const char *languages[] = {"petta", "he"};
     for (unsigned language = 0; language < 2; ++language) {
@@ -315,6 +337,7 @@ static void public_spaces(void) {
 int main(void) {
     /* Exercise first-use initialization concurrently, before a warm engine. */
     concurrent_engines();
+    he_profile_default();
     ready_calls();
     document_contracts();
     public_queries();

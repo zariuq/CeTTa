@@ -395,6 +395,9 @@ typedef struct {
      * A fault occurrence returns from this application, rather than becoming
      * a field in its constructed value. */
     bool eager_argument_faults;
+    /* Typed raised occurrences propagate to the nearest explicit observer;
+     * no Error-shaped completed value is reclassified here. */
+    bool failure_values;
     /* PeTTa's collections are findall: an error raised while collecting
      * aborts the collection and propagates, as an exception does in
      * SWI-PeTTa.  Other dialects keep a raised error as an occurrence. */
@@ -447,6 +450,12 @@ typedef struct {
      * reads a collected value so. */
     bool (*collected_value_reducible)(void *context, Space *space,
                                       Atom *value);
+    /* A run admitted free of effects (completion_streams_successes): a
+     * value a space's row gives a match's template that the language would
+     * evaluate further, whose code may have effects, which a run evaluated
+     * again would run twice.  The machine declines before any instance of
+     * such a match runs. */
+    bool (*row_value_reducible)(void *context, Space *space, Atom *value);
     /* The aggregate of a call of one of HE's library collection functions
      * whose library equation is in force (`unique` and the like), or
      * SYMBOL_ID_NONE: the machine runs the call as that definition, with
@@ -602,6 +611,27 @@ typedef struct {
         const CettaInvocation *invocation,
         const Bindings *environment, OutcomeSet *outcomes,
         CettaCallOutcome *end);
+    /* A typed call whose arguments `computed` marks the machine is about
+     * to evaluate, read before any of them runs: `written` holds the call's
+     * `length` elements as written, `ready` its other arguments' values.
+     * False where the host types no such call.  Otherwise *defer leaves the
+     * call, as written, to the host's evaluation, or formals[i] is what
+     * argument i's value is cast at once it returns (he_cast_argument): a
+     * type, a variable holding another argument's value, whose type it is,
+     * or NULL for no cast; and batches[i] whether that argument may give
+     * more than one answer, which the cast then reads as one batch.
+     * Optional. */
+    bool (*he_argument_formals)(
+        void *context, Space *space, Arena *arena, Atom *const *written,
+        CettaExprLen length, Atom *const *ready, const uint8_t *computed,
+        Atom **formals, uint8_t *batches, bool *defer);
+    /* The cast of an argument's value at its formal: adds nothing where it
+     * passes, otherwise the errors that answer the call.  With `peer`,
+     * `formal` is the value whose type the formal is.  Required with
+     * he_argument_formals. */
+    bool (*he_cast_argument)(
+        void *context, Space *space, Arena *arena, Atom *value,
+        Atom *formal, bool peer, OutcomeSet *errors);
     /* Mark a completed datum (a native operation's completed value or a
      * matched space row) so later demand treats its closed expressions as
      * values rather than re-executing them as code. */
@@ -1239,6 +1269,11 @@ int petta_machine_typecheck_exit_code(const PettaMachine *machine);
 /* True when the last answer is an Error that was raised and not caught,
  * rather than an Error value. */
 bool petta_machine_last_answer_raised(const PettaMachine *machine);
+/* Read an interrupted root collector's already-established, unconditional
+ * prefix and terminal diagnostic. This performs no computation or resumption;
+ * pending logical conditions cannot be exported as unconditional answers. */
+bool petta_machine_observe_interrupted_collection(
+    PettaMachine *machine, Arena *arena, Atom *diagnostic, Atom **value);
 /* A machine created to evaluate for a caller that delays goals starts from
  * a copy of them, as a child machine does. */
 bool petta_machine_inherit_delayed_goals(PettaMachine *machine,

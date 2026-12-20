@@ -2,6 +2,7 @@
 #include "library_store.h"
 #include "library.h"
 #include "native_disk_store.h"
+#include "native_disk_postings.h"
 #include "native_disk_space.h"
 #include "source_owner.h"
 #include "remote_db.h"
@@ -26,8 +27,9 @@ static const char *reader_kind="disk-store-body",*scan_kind="disk-store-scan";
 static const char *query_kind="disk-space-query";
 static const char *batch_kind="disk-store-batch";
 static const char *program_kind="program-watch";
-static const char *compaction_kind="disk-store-compaction";
+static const char *compaction_kind="disk-store-compaction",*bulk_kind="disk-store-bulk";
 static const char *source_kind="occurrence-source",*candidate_kind="candidate-cursor",*remote_kind="remote-db",*remote_resource_kind="remote-resource";
+static void free_bulk(void *raw){cetta_disk_store_bulk_close(raw);}
 static void free_remote(void *raw){cetta_remote_db_release(raw);}
 static void free_remote_resource(void *raw){cetta_remote_resource_release(raw);}
 typedef struct {CettaOccurrenceSource *source;CettaDiskStoreView *origin;CettaDiskBuffer metadata;} SourceLease;
@@ -441,11 +443,11 @@ static Atom *remote_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom *
         Atom *result=NULL;
         if(observation)result=cetta_remote_capture_context(origin,a);
         else {
-            Arena owned;arena_init_detached(&owned);Atom *collection=atom_deep_copy(&owned,args[1]);
+            Arena owned;arena_init_detached(&owned);Atom *collection=atom_deep_copy(&owned,args[1]),*refusal=NULL;
             CettaRemoteCapture *source=NULL;cetta_shared_transition_guard_leave(&guard);
-            CettaValueRpcStatus status=cetta_remote_capture_related(origin,collection,&source);
+            CettaValueRpcStatus status=cetta_remote_capture_related(origin,collection,&owned,&source,&refusal);
             cetta_shared_transition_guard_enter(&guard);
-            if(status!=CETTA_RPC_OK)result=remote_status(a,status);
+            if(status!=CETTA_RPC_OK)result=refusal ? atom_deep_copy(a,refusal) : remote_status(a,status);
             else {
                 StoredSpace *space=stored_space_new(NULL,(CettaDiskBytes){0});
                 if(!space)result=refused(a,"capacity");
@@ -502,9 +504,10 @@ static Atom *remote_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom *
         else {
             cetta_shared_transition_guard_leave(&guard);
             if(capture) {
-                CettaRemoteCapture *source=NULL;CettaValueRpcStatus status=cetta_remote_db_capture(db,argument,&source);
+                CettaRemoteCapture *source=NULL;Atom *refusal=NULL;
+                CettaValueRpcStatus status=cetta_remote_db_capture(db,argument,&owned,&source,&refusal);
                 cetta_shared_transition_guard_enter(&guard);
-                if(status!=CETTA_RPC_OK)result=remote_status(a,status);
+                if(status!=CETTA_RPC_OK)result=refusal ? atom_deep_copy(a,refusal) : remote_status(a,status);
                 else {
                     StoredSpace *space=stored_space_new(NULL,(CettaDiskBytes){0});
                     if(!space)result=refused(a,"capacity");
@@ -822,7 +825,7 @@ static bool edit_observe(void *raw,SpaceReadToken read) {
  * validate it here, then seal the global mutation epoch in the existing
  * program watch. The final guarded commit checks that epoch and the durable
  * revision in one physical publication interval. */
-static Atom *execute_space_edit(CettaLibraryContext *ctx,Arena *a,StoredSpace *owned,Atom *value,Atom *body,ProgramWatch *watch) {
+static Atom *execute_space_edit(CettaLibraryContext *ctx,Arena *a,StoredSpace *owned,Atom *value,Atom *body,ProgramWatch *watch,bool remote) {
     EditReads reads={.workspace=&owned->space};arena_init_detached(&reads.pins);
     CettaEvalReadScope scope={.observe=edit_observe,.context=&reads};
     Atom **values=NULL,*error=NULL;size_t count=0;
@@ -832,10 +835,12 @@ static Atom *execute_space_edit(CettaLibraryContext *ctx,Arena *a,StoredSpace *o
     eval_read_scope_leave(&scope);
     CettaSharedTransitionGuard publication={0};cetta_shared_transition_guard_enter(&publication);
     bool alive=stored_space_current(owned);
+    bool limit=alive && space_source_overlay_limit_exceeded(&owned->space);
     bool current=alive && !scope.incomplete && program_current(ctx,watch);
     for (size_t i=0;current && i<reads.count;i++) current=space_read_token_is_current(reads.items[i]);
     Atom *result=NULL,*added=NULL,*removed=NULL;
-    if (!complete) result=error ? atom_expr2(a,atom_symbol(a,"StoreSpaceFailed"),error) : refused(a,"edit-incomplete");
+    if (limit) result=remote ? remote_status(a,CETTA_RPC_LIMIT) : refused(a,"limit");
+    else if (!complete) result=error ? atom_expr2(a,atom_symbol(a,"StoreSpaceFailed"),error) : refused(a,"edit-incomplete");
     else if (!alive) result=refused(a,"edit-workspace-closed");
     else if (!current) result=refused(a,"edit-read-invalidated");
     else if (!count) result=atom_symbol(a,"StoreSpaceAborted");
@@ -882,7 +887,7 @@ static Atom *space_edit(CettaLibraryContext *ctx,Arena *a,Atom **args,uint32_t n
     Atom *value=opened->expr.elems[1];StoredSpace *owned=stored_space_arg(value);
     if (!owned) { cetta_native_handle_use_release(&view_use);cetta_native_handle_use_release(&use);return refused(a,"invalid-workspace"); }
     EditDomain domain={.view=view,.previous=active_edit_domains};active_edit_domains=&domain;
-    Atom *result=execute_space_edit(ctx,a,owned,value,args[2],watch);
+    Atom *result=execute_space_edit(ctx,a,owned,value,args[2],watch,false);
     active_edit_domains=domain.previous;
     cetta_native_handle_use_release(&view_use);cetta_native_handle_use_release(&use);
     return result ? result : refused(a,"capacity");
@@ -907,7 +912,7 @@ static Atom *source_edit(CettaLibraryContext *ctx,Arena *a,Atom **args,uint32_t 
     else {
         Atom *value=atom_space(a,&owned->space);RemoteEditDomain domain={.db=capture ? cetta_remote_capture_db(capture) : NULL,.previous=active_remote_edits};
         if(capture)active_remote_edits=&domain;
-        cetta_shared_transition_guard_leave(&guard);result=execute_space_edit(ctx,a,owned,value,args[1],watch);cetta_shared_transition_guard_enter(&guard);
+        cetta_shared_transition_guard_leave(&guard);result=execute_space_edit(ctx,a,owned,value,args[1],watch,capture!=NULL);cetta_shared_transition_guard_enter(&guard);
         if(capture)active_remote_edits=domain.previous;
     }
     if(owned)stored_space_release(owned);
@@ -1316,15 +1321,169 @@ Atom *cetta_store_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom **a
     if (atom_is_symbol(head,"__cetta_lib_store_open")) {
         CettaDiskBytes path;
         if (n!=2 || !string(args[0],&path) || !path.size || memchr(path.data,0,path.size) ||
-            (!word(args[1],"create") && !word(args[1],"existing") && !word(args[1],"create-directory") && !word(args[1],"create-act-directory"))) return refused(a,"invalid-open");
+            (!word(args[1],"create") && !word(args[1],"existing") && !word(args[1],"readonly") &&
+             !word(args[1],"create-directory") && !word(args[1],"create-act-directory"))) return refused(a,"invalid-open");
         CettaDiskStore *store=NULL;
-        CettaDiskStoreStatus status=word(args[1],"create-act-directory")
+        CettaDiskStoreStatus status=word(args[1],"readonly")
+            ? cetta_disk_store_open_readonly((const char *)path.data,NULL,&store)
+            : word(args[1],"create-act-directory")
             ? cetta_disk_store_open_created_act((const char *)path.data,NULL,&store)
             : word(args[1],"create-directory") ? cetta_disk_store_open_created((const char *)path.data,NULL,&store)
             : cetta_disk_store_open((const char *)path.data,word(args[1],"create"),NULL,&store);
         if (status!=CETTA_STORE_OK) return status_value(a,status);
         Atom *handle=own(ctx,a,owner_kind,store,free_owner);
         return handle ? atom_expr2(a,atom_symbol(a,"StoreOpened"),handle) : refused(a,"capacity");
+    }
+    if (atom_is_symbol(head,"__cetta_lib_store_verify")) {
+        CettaNativeHandleUse use={0};
+        if (n!=1 || !acquire(ctx,owner_kind,args[0],CETTA_NATIVE_HANDLE_USE_LIFETIME,&use)) return refused(a,"closed-or-busy");
+        CettaDiskStoreStatus status=cetta_disk_store_verify(cetta_native_handle_use_resource(&use));
+        cetta_native_handle_use_release(&use);
+        return status==CETTA_STORE_OK ? atom_symbol(a,"StoreVerified") : status_value(a,status);
+    }
+    if (atom_is_symbol(head,"__cetta_lib_store_bulk_open")) {
+        uint64_t budget=0; CettaNativeHandleUse use={0};
+        if (n!=2 || !number(args[1],&budget) || budget>SIZE_MAX) return refused(a,"bulk-budget");
+        if (!acquire(ctx,owner_kind,args[0],CETTA_NATIVE_HANDLE_USE_EXCLUSIVE,&use)) return refused(a,"closed-or-busy");
+        CettaDiskStore *store=cetta_native_handle_use_resource(&use);
+        CettaDiskBulk *bulk=NULL;
+        CettaDiskStoreStatus status=cetta_disk_store_bulk_open(store,(size_t)budget,&bulk);
+        Atom *result=NULL;
+        if (status!=CETTA_STORE_OK) result=status_value(a,status);
+        else {
+            Atom *handle=own(ctx,a,bulk_kind,bulk,free_bulk);
+            result=handle ? atom_expr2(a,atom_symbol(a,"StoreBulkOpened"),handle) : refused(a,"capacity");
+        }
+        cetta_native_handle_use_release(&use);
+        return result;
+    }
+    if (atom_is_symbol(head,"__cetta_lib_store_bulk_put")) {
+        CettaDiskBytes key,val; CettaNativeHandleUse use={0};
+        if (n!=3 || !string(args[1],&key) || !string(args[2],&val)) return refused(a,"invalid-bulk-put");
+        if (!acquire(ctx,bulk_kind,args[0],CETTA_NATIVE_HANDLE_USE_EXCLUSIVE,&use)) return refused(a,"closed-or-busy-bulk");
+        CettaDiskStoreStatus status=cetta_disk_store_bulk_put(cetta_native_handle_use_resource(&use),key,val);
+        cetta_native_handle_use_release(&use);
+        return status==CETTA_STORE_OK ? atom_symbol(a,"StoreBulkPut") : status_value(a,status);
+    }
+    if (atom_is_symbol(head,"__cetta_lib_store_bulk_import_kv_file")) {
+        CettaDiskBytes path; CettaNativeHandleUse use={0};
+        if (n!=2 || !string(args[1],&path) || !path.size || memchr(path.data,0,path.size)) return refused(a,"invalid-kv-path");
+        if (!acquire(ctx,bulk_kind,args[0],CETTA_NATIVE_HANDLE_USE_EXCLUSIVE,&use)) return refused(a,"closed-or-busy-bulk");
+        uint64_t count=0;
+        CettaDiskStoreStatus status=cetta_disk_store_bulk_import_kv_file(cetta_native_handle_use_resource(&use),(const char *)path.data,&count);
+        cetta_native_handle_use_release(&use);
+        return status==CETTA_STORE_OK ? atom_expr2(a,atom_symbol(a,"StoreBulkImported"),unsigned_value(a,count)) : status_value(a,status);
+    }
+    if (atom_is_symbol(head,"__cetta_lib_store_bulk_publish")) {
+        if (n!=2) return refused(a,"invalid-bulk-publish");
+        bool verify=false;
+        if (args[1] && args[1]->kind==ATOM_GROUNDED && args[1]->ground.gkind==GV_BOOL) verify=args[1]->ground.bval;
+        else if (atom_is_symbol(args[1],"true") || atom_is_symbol(args[1],"True")) verify=true;
+        else if (atom_is_symbol(args[1],"false") || atom_is_symbol(args[1],"False")) verify=false;
+        else return refused(a,"invalid-bulk-publish");
+        CettaNativeHandleUse use={0};
+        if (!acquire(ctx,bulk_kind,args[0],CETTA_NATIVE_HANDLE_USE_EXCLUSIVE,&use)) return refused(a,"closed-or-busy-bulk");
+        CettaDiskStoreView *view=NULL;
+        CettaDiskStoreStatus status=cetta_disk_store_bulk_publish(cetta_native_handle_use_resource(&use),verify,&view);
+        Atom *result=status==CETTA_STORE_OK ? view_value(ctx,a,view,true,NULL) : status_value(a,status);
+        cetta_native_handle_use_release(&use);
+        return result;
+    }
+    if (atom_is_symbol(head,"__cetta_lib_store_delta_count")) {
+        CettaDiskBytes bytes; uint32_t count=0;
+        if (n!=1 || !string(args[0],&bytes) || !cetta_delta_count(bytes.data,bytes.size,&count))
+            return refused(a,"invalid-delta-list");
+        return atom_expr2(a,atom_symbol(a,"StoreDeltaCount"),atom_int(a,(int64_t)count));
+    }
+    if (atom_is_symbol(head,"__cetta_lib_store_delta_pack")) {
+        uint64_t flags=0;
+        if (n!=2 || !number(args[0],&flags) || flags>3u) return refused(a,"invalid-delta-pack");
+        Atom *list=args[1];
+        if (eval_current_language_id && eval_current_language_id()==CETTA_LANGUAGE_PETTA &&
+            petta_semantics_value_contains_observable_open_cons(list))
+            list=petta_semantics_materialize_value(a,list);
+        if (!list || list->kind!=ATOM_EXPR) return refused(a,"invalid-delta-pack");
+        size_t count=list->expr.len;
+        uint32_t *ids=count ? calloc(count,sizeof(*ids)) : NULL;
+        uint32_t *payloads=count ? calloc(count,sizeof(*payloads)) : NULL;
+        if (count && (!ids || !payloads)) { free(ids); free(payloads); return refused(a,"capacity"); }
+        bool ok=true;
+        for (size_t i=0;i<count;++i) {
+            Atom *item=list->expr.elems[i];
+            uint64_t id=0,pay=0;
+            if (flags==0u) {
+                if (!number(item,&id) || id>UINT32_MAX) { ok=false; break; }
+            } else {
+                if (!item || item->kind!=ATOM_EXPR || item->expr.len!=2u ||
+                    !number(item->expr.elems[0],&id) || id>UINT32_MAX ||
+                    !number(item->expr.elems[1],&pay) || pay>UINT32_MAX) { ok=false; break; }
+            }
+            ids[i]=(uint32_t)id; payloads[i]=(uint32_t)pay;
+        }
+        unsigned char *packed=NULL; size_t packed_len=0;
+        if (ok) ok=cetta_delta_pack((uint8_t)flags,ids,payloads,count,&packed,&packed_len);
+        free(ids); free(payloads);
+        if (!ok) { free(packed); return refused(a,"invalid-delta-pack"); }
+        Atom *res=atom_expr2(a,atom_symbol(a,"StoreDeltaPacked"),atom_string_n(a,(const char *)packed,packed_len));
+        free(packed);
+        return res;
+    }
+    if (atom_is_symbol(head,"__cetta_lib_store_delta_unpack")) {
+        CettaDiskBytes bytes; uint64_t limit=0;
+        if (n!=2 || !string(args[0],&bytes) || !number(args[1],&limit) || limit>SIZE_MAX)
+            return refused(a,"invalid-delta-unpack");
+        uint32_t *ids=NULL,*payloads=NULL,total=0; size_t decoded=0;
+        if (!cetta_delta_unpack(bytes.data,bytes.size,(size_t)limit,&ids,&payloads,&total,&decoded))
+            return refused(a,"invalid-delta-list");
+        Atom **items=decoded ? calloc(decoded,sizeof(*items)) : NULL;
+        if (decoded && !items) { free(ids); free(payloads); return refused(a,"capacity"); }
+        for (size_t i=0;i<decoded;++i)
+            items[i]=atom_expr2(a,atom_int(a,(int64_t)ids[i]),atom_int(a,(int64_t)payloads[i]));
+        Atom *list=atom_expr(a,items,(CettaExprLen)decoded);
+        free(items); free(ids); free(payloads);
+        return atom_expr3(a,atom_symbol(a,"StoreDeltaList"),atom_int(a,(int64_t)total),list);
+    }
+    if (atom_is_symbol(head,"__cetta_lib_store_postings_bm25")) {
+        CettaDiskBytes prefix; uint64_t total_docs=0,limit=0;
+        if (n!=6 || !string(args[1],&prefix) || !number(args[4],&total_docs) || !number(args[5],&limit) || limit>SIZE_MAX)
+            return refused(a,"invalid-bm25");
+        Atom *terms_atom=args[2],*weights_atom=args[3];
+        if (eval_current_language_id && eval_current_language_id()==CETTA_LANGUAGE_PETTA) {
+            if (petta_semantics_value_contains_observable_open_cons(terms_atom))
+                terms_atom=petta_semantics_materialize_value(a,terms_atom);
+            if (petta_semantics_value_contains_observable_open_cons(weights_atom))
+                weights_atom=petta_semantics_materialize_value(a,weights_atom);
+        }
+        if (!terms_atom || terms_atom->kind!=ATOM_EXPR || !weights_atom || weights_atom->kind!=ATOM_EXPR || weights_atom->expr.len!=4u)
+            return refused(a,"invalid-bm25");
+        double weights[4]={0};
+        for (size_t i=0;i<4u;++i) {
+            Atom *w=weights_atom->expr.elems[i];
+            if (w && w->kind==ATOM_GROUNDED && w->ground.gkind==GV_FLOAT) weights[i]=w->ground.fval;
+            else if (w && w->kind==ATOM_GROUNDED && w->ground.gkind==GV_INT) weights[i]=(double)w->ground.ival;
+            else return refused(a,"invalid-bm25-weights");
+        }
+        size_t tcount=terms_atom->expr.len;
+        CettaDiskBytes *terms=tcount ? calloc(tcount,sizeof(*terms)) : NULL;
+        if (tcount && !terms) return refused(a,"capacity");
+        for (size_t i=0;i<tcount;++i) {
+            if (!string(terms_atom->expr.elems[i],&terms[i])) { free(terms); return refused(a,"invalid-bm25-terms"); }
+        }
+        CettaNativeHandleUse use={0};
+        if (!acquire(ctx,view_kind,args[0],CETTA_NATIVE_HANDLE_USE_LIFETIME,&use)) { free(terms); return refused(a,"closed-view"); }
+        const CettaDiskStoreView *view=cetta_native_handle_use_resource(&use);
+        CettaBm25Hit *hits=NULL; size_t hits_len=0,total_matched=0;
+        CettaDiskStatus st=cetta_disk_postings_bm25(view,prefix,terms,tcount,weights,total_docs,(size_t)limit,&hits,&hits_len,&total_matched);
+        cetta_native_handle_use_release(&use);
+        free(terms);
+        if (st!=CETTA_DISK_OK) { free(hits); return status_value(a,disk_status(st)); }
+        Atom **items=hits_len ? calloc(hits_len,sizeof(*items)) : NULL;
+        if (hits_len && !items) { free(hits); return refused(a,"capacity"); }
+        for (size_t i=0;i<hits_len;++i)
+            items[i]=atom_expr2(a,atom_int(a,(int64_t)hits[i].doc_id),atom_float(a,hits[i].score));
+        Atom *list=atom_expr(a,items,(CettaExprLen)hits_len);
+        free(items); free(hits);
+        return atom_expr3(a,atom_symbol(a,"StoreBm25Hits"),unsigned_value(a,total_matched),list);
     }
 
     if (atom_is_symbol(head,"__cetta_lib_store_storage_info")) {
@@ -1411,7 +1570,7 @@ Atom *cetta_store_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom **a
         if (n!=1) return refused(a,"invalid-close");
         StoredSpace *space=stored_space_arg(args[0]);
         if (space) { stored_space_close(space);return atom_symbol(a,"StoreClosed"); }
-        const char *kinds[]={owner_kind,view_kind,reader_kind,scan_kind,query_kind,batch_kind,program_kind,compaction_kind,source_kind,candidate_kind,remote_kind,remote_resource_kind};
+        const char *kinds[]={owner_kind,view_kind,reader_kind,scan_kind,query_kind,batch_kind,program_kind,compaction_kind,bulk_kind,source_kind,candidate_kind,remote_kind,remote_resource_kind};
         for (size_t i=0;i<sizeof(kinds)/sizeof(*kinds);++i) {
             CettaNativeHandleUse use={0};uint64_t id=0;
             if (!acquire(ctx,kinds[i],args[0],CETTA_NATIVE_HANDLE_USE_LIFETIME,&use)) continue;

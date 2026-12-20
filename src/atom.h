@@ -181,6 +181,16 @@ typedef enum {
      * against quoted code (prime_semantics_code_canonical): binders meet by
      * position, never by spelling.  It exists only during that match. */
     CETTA_INTERNAL_TAG_PRIME_CODE_BINDER = 16,
+    /* he-dtt's plan for a call's arguments, between its check and the
+     * arguments' evaluation (eval.c, he_dtt_argument_plan): a parameter
+     * whose binder takes the value its argument evaluates to, (TAKES named
+     * type); a parameter's type at the values received in place of neutral
+     * terms, (AT_VALUES type); and the last parameter's type wrapped with
+     * the call's result type at the names and at the values,
+     * (RESULT_AT_VALUES at-names at-values type). */
+    CETTA_INTERNAL_TAG_HE_DTT_TAKES = 17,
+    CETTA_INTERNAL_TAG_HE_DTT_AT_VALUES = 18,
+    CETTA_INTERNAL_TAG_HE_DTT_RESULT_AT_VALUES = 19,
 } CettaInternalTag;
 
 static inline bool cetta_internal_tag_is_list(int64_t tag) {
@@ -1018,6 +1028,10 @@ void arena_storage_census(const Arena *arena, CettaStorageCensus *census);
  * An allocation larger than that still gets a block of its own size. */
 void  arena_set_block_growth(Arena *a, size_t first);
 void  arena_free(Arena *a);
+/* arena_free, overwriting each block with BYTE after the finalizers run:
+ * a later read of a freed atom then reads BYTE, for tests that look for
+ * one. */
+void  arena_free_poisoned(Arena *a, uint8_t byte);
 void  arena_reserve(Arena *a, size_t size);
 void  arena_set_hashcons(Arena *a, HashConsTable *hc);
 void  arena_set_runtime_kind(Arena *a, CettaArenaRuntimeKind kind);
@@ -1678,6 +1692,10 @@ typedef struct CettaSealHold {
     uint64_t (*identity)(const void *object);
     /* The object's type symbol for get-type: Sealed, SealFacet or Key. */
     const char *(*type_name)(const void *object);
+    /* Optional: the bytes an object owns beyond its handle, charged to the
+     * first arena segment that holds it, and the census of that storage. */
+    size_t (*footprint)(const void *object);
+    CettaStorageVisitor storage;
 } CettaSealHold;
 
 /* The atom of seal object `object`, retained by `a`.  NULL when the object
@@ -1780,6 +1798,7 @@ Atom *atom_internal_tag(Arena *a, CettaInternalTag tag);
    that already has a Data type is passed as it is. */
 bool atom_prime_held_is(const Atom *atom);
 Atom *atom_prime_held_payload(Atom *atom);
+Atom *atom_prime_held_canonical(Atom *atom);
 Atom *atom_prime_held_wrap(Arena *a, Atom *atom);
 /* Whether the process has made a held value yet: until it has, no term can
    contain one, and atom_contains_prime_held need not look. */
@@ -1980,6 +1999,9 @@ Atom *atom_expression_type(Arena *a);  /* Symbol "Expression" */
 Atom *atom_grounded_type(Arena *a);    /* Symbol "Grounded" */
 Atom *atom_list_type(Arena *a);        /* Symbol "List": metatype and type of a list */
 /* Metatype identity in the current symbol context, without constructing an atom. */
+/* A word Hyperon's standard library reads as a grounded operation, while
+ * HE is the active language. */
+bool atom_he_grounded_token(const Atom *atom);
 SymbolId atom_meta_type_id(const Atom *atom);
 Atom *get_meta_type(Arena *a, Atom *atom);  /* Meta-type of atom */
 bool atom_is_meta_type(Atom *type);

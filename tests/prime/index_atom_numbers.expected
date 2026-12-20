@@ -1,0 +1,4 @@
+[((Error (index-atom (a b c) 1.5) "Index must be an integer"))]
+[((Error (index-atom (a b c) 1/2) "Index must be an integer"))]
+[((Error (index-atom (a b c) 9223372036854775808) "Index is out of bounds"))]
+[(c)]

@@ -9,6 +9,7 @@
 #include "space_path_index.h"
 #include "symbol.h"
 #include "term_universe.h"
+#include "tensor_dense_v1.h"
 #include "mork_space_bridge_runtime.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -28,14 +29,35 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 /* Storage runs on one owner. Transport is nonblocking and bounded. There is
  * no evaluator entry point in this protocol: terms are stored and matched. */
 enum { WAITER_NAME_MAX = 128 };
-enum { CLIENTS = 32, STORES = 32, SNAPSHOTS = 64, RECEIPTS = 256,
-       RECEIPT_BYTES = 16 * 1024 * 1024, QUERY_BYTES = 8 * 1024 * 1024,
-       SNAPSHOT_BYTES = 32 * 1024 * 1024, PAGE_ROWS = 1024,
-       QUERY_ROWS = 65536, FACT_BYTES = 512 * 1024 };
+/* Slots and default budgets. Every data budget is an option (--help); a
+ * query's rows default to the store's fact budget and a fact may be as large
+ * as a receipt can retain. */
+enum { CLIENTS = 256, STORES = 256, SNAPSHOTS = 64, RECEIPTS = 256,
+       RECEIPT_BYTES = 256 * 1024 * 1024, PAGE_ROWS = 1024 };
+#define DEFAULT_MAX_FACTS (16u * 1024u * 1024u)
+#define DEFAULT_LIVE_BYTES (1024ull * 1024u * 1024u)
+#define DEFAULT_QUERY_BYTES (256ull * 1024u * 1024u)
+#define DEFAULT_SNAPSHOT_BYTES (1024ull * 1024u * 1024u)
+#define DEFAULT_FACT_BYTES (64ull * 1024u * 1024u)
+/* A CSP1 frame and a CAV1 packet may be this large (--max-frame-bytes). The
+ * journal replays records up to the larger of it and the default, so a lower
+ * option never strands records written under a higher one. */
+#define DEFAULT_FRAME_BYTES (256ull * 1024u * 1024u)
+static uint64_t frame_bytes = DEFAULT_FRAME_BYTES;
+/* A page of several rows stays within a reader's default allowance, so a
+ * client that has not raised its own reads every page; a single row may fill
+ * the frame. A reader shortens its page when it meets page-byte-limit. */
+static uint64_t page_byte_budget(uint64_t rows) {
+    uint64_t shared = frame_bytes < CETTA_ATOM_WIRE_BYTES ? frame_bytes : CETTA_ATOM_WIRE_BYTES;
+    return (rows == 1 ? frame_bytes : shared) - 1024;
+}
 /* Rights another account may hold on one store. Reading implies observing;
  * writing implies reading and unconstrained appends. The service owner holds
  * every right on every store, which is the trusted single-account profile. */
@@ -67,6 +89,21 @@ typedef struct {
     TicketStatus status;
     char spent_id[129];
 } Ticket;
+/* A derived stream records effective occurrence edits at publication. Losing
+ * this bounded history invalidates a projection, never a durable write. */
+typedef struct {
+    Arena *arena;
+    Atom **items;
+    size_t used, capacity;
+    bool valid;
+} ProjectionBuild;
+typedef struct { uint64_t store, revision; Bytes edits; } ProjectionChange;
+typedef struct {
+    char token[33];
+    uint8_t selection[32];
+    Principal holder;
+    uint64_t store, grant, generation, floor;
+} ProjectionReader;
 typedef struct {
     uint64_t id, revision, grant_generation, ticket_generation;
     char name[129];
@@ -77,6 +114,8 @@ typedef struct {
     Space *space;
     CettaMorkSpaceHandle *backend;
     uint64_t live_bytes, churn;
+    bool projection_tracked;
+    ProjectionBuild *projecting;
     Grant *grants;
     size_t grant_count, grant_capacity;
     size_t *grant_slots;
@@ -135,6 +174,9 @@ typedef struct {
     size_t decision_count, decision_capacity;
     size_t *decision_slots;
     size_t decision_slot_capacity;
+    ProjectionChange changes[RECEIPTS];
+    size_t change_start, change_count, change_bytes, reader_next;
+    ProjectionReader readers[CLIENTS];
     size_t receipt_count, receipt_bytes, snapshot_bytes, observation_bytes;
     PrincipalBinding *principals;
     size_t principal_count, principal_capacity;
@@ -144,7 +186,7 @@ typedef struct {
     bool principal_clock_restored;
     uint64_t next_store, next_cursor, catalog_revision;
     uint64_t max_facts, max_live_bytes, max_journal_bytes, journal_bytes, checkpoint_bytes;
-    uint64_t max_query_bytes, max_snapshot_bytes;
+    uint64_t max_query_bytes, max_snapshot_bytes, max_query_rows, max_fact_bytes;
     uint64_t max_account_view_bytes;
     uint64_t max_decisions, max_tickets, max_grants, max_principals;
     unsigned query_ms;
@@ -263,10 +305,10 @@ static Atom *error(Arena *a, Atom *request, const char *reason) {
     return reply(a, request, false, atom_symbol(a, reason));
 }
 static bool wire(Atom *atom, Bytes *out) {
-    return cetta_atom_wire_encode(atom, &out->data, &out->size) == ATOM_WIRE_OK;
+    return cetta_atom_wire_encode_bounded(atom, (size_t)frame_bytes, &out->data, &out->size) == ATOM_WIRE_OK;
 }
 static bool decode(Arena *arena, Bytes bytes, Atom **out) {
-    return cetta_atom_wire_decode(arena, bytes.data, bytes.size, out) == ATOM_WIRE_OK;
+    return cetta_atom_wire_decode_bounded(arena, bytes.data, bytes.size, (size_t)frame_bytes, out) == ATOM_WIRE_OK;
 }
 static Store *find_store(Service *s, uint64_t id) {
     for (size_t i = 0; i < STORES; ++i) if (s->stores[i] && s->stores[i]->id == id) return s->stores[i];
@@ -533,6 +575,10 @@ static AuthorityView grant_authority(Service *s,Store *st,Grant *leaf,Principal 
     }
     return (AuthorityView){0};
 }
+/* A budget left at zero is its default: rows up to the fact budget, facts up
+ * to DEFAULT_FACT_BYTES. */
+static uint64_t query_row_limit(const Service *s) { return s->max_query_rows ? s->max_query_rows : s->max_facts; }
+static uint64_t fact_byte_limit(const Service *s) { return s->max_fact_bytes ? s->max_fact_bytes : DEFAULT_FACT_BYTES; }
 static AuthorityView authority_of(Service *s,Client *c, Store *st) {
     if (c->owner) return (AuthorityView){.rights=~0u,.delegable=true};
     return grant_authority(s,st,find_grant(st,c->principal),c->principal);
@@ -960,7 +1006,7 @@ static bool has_nan(Atom *atom) {
  * IEEE numeric equality cannot establish membership of a NaN's storage key.
  * Failed lookup is distinct from absence: it must never acknowledge a removal
  * as a successful no-op or admit a second occurrence to a set backend. */
-static bool find_equal(Store *st, Atom *atom, Atom **found) {
+static bool find_equal_at(Store *st, Atom *atom, Atom **found, CettaIndex *position) {
     *found=NULL;
     if (!atom_has_vars(atom) && !has_nan(atom)) {
         /* Exact-index absence is authoritative only for indexable atoms.
@@ -970,6 +1016,25 @@ static bool find_equal(Store *st, Atom *atom, Atom **found) {
             bool present=space_contains_exact(st->space,atom);
             if (space_match_backend_last_error_code()!=SPACE_MATCH_BACKEND_ERROR_NONE) return false;
             if (!present) return true;
+            /* A present exact atom's rows come from the exact index: equality
+             * needs no match candidates. The candidate search below reads the
+             * match trie, which every removal leaves to be rebuilt, so a
+             * journal of removals rebuilt it once per record on replay. That
+             * is the path whenever symbols decoded from the wire stay spelled
+             * (managed symbols): then no head index or certified frontier
+             * answers before the trie. */
+            CettaIndex *rows=NULL;
+            CettaIndex count=space_exact_match_indices64(st->space,atom,&rows);
+            bool ok=space_match_backend_last_error_code()==SPACE_MATCH_BACKEND_ERROR_NONE && (!count || rows);
+            for (CettaIndex i=0; ok && i<count && !*found; ++i) {
+                Atom *candidate=space_get_at64(st->space,rows[i]);
+                bool equal=false;
+                ok=candidate && atom_same(candidate,atom,&equal);
+                if (ok && equal) { *found=candidate; if (position) *position=rows[i]; }
+            }
+            free(rows);
+            if (!ok) return false;
+            if (*found) return true;
         }
         CettaIndex *indices = NULL;
         CettaIndex n = space_match_candidates64(st->space, atom, &indices);
@@ -978,7 +1043,7 @@ static bool find_equal(Store *st, Atom *atom, Atom **found) {
             Atom *candidate = space_match_candidate_at64(st->space, indices[i]);
             bool equal=false;
             ok=candidate && atom_same(candidate,atom,&equal);
-            if (ok && equal) *found=candidate;
+            if (ok && equal) { *found=candidate; if (position) *position=indices[i]; }
         }
         free(indices); return ok;
     }
@@ -987,9 +1052,18 @@ static bool find_equal(Store *st, Atom *atom, Atom **found) {
         Atom *candidate = space_get_at64(st->space, i);
         bool equal=false;
         if (!candidate || !atom_same(candidate,atom,&equal)) return false;
-        if (equal) { *found=candidate; return true; }
+        if (equal) { *found=candidate; if (position) *position=i; return true; }
     }
     return true;
+}
+static bool find_equal(Store *st, Atom *value, Atom **found) {
+    return find_equal_at(st,value,found,NULL);
+}
+static void projection_edit(ProjectionBuild *b, Atom *edit) {
+    if (b && b->valid) {
+        if (!edit || b->used>=b->capacity) b->valid=false;
+        else b->items[b->used++]=edit;
+    }
 }
 static bool store_add(Store *st, Atom *atom) {
     Atom *present=NULL;
@@ -1002,12 +1076,17 @@ static bool store_add(Store *st, Atom *atom) {
     bytes_free(&b); if (!ok) return false;
     if (present) return true;
     if (!space_admit_atom(st->space, &st->arena, atom)) return false;
+    if (st->projecting && st->projecting->valid) {
+        if (atom_has_vars(atom)) st->projecting->valid=false;
+        else projection_edit(st->projecting,form(st->projecting->arena,"put",&atom,1));
+    }
     st->live_bytes += size; st->churn += size;
     return true;
 }
 static bool store_remove(Store *st, Atom *atom) {
     Atom *found=NULL;
-    if (!find_equal(st,atom,&found)) return false;
+    CettaIndex position=0;
+    if (!find_equal_at(st,atom,&found,st->projecting ? &position : NULL)) return false;
     if (!found) return true;
     Bytes b = {0};
     if (!wire(found, &b)) return false;
@@ -1015,7 +1094,22 @@ static bool store_remove(Store *st, Atom *atom) {
     bool ok=backend_change(st,b,false,1);
     bytes_free(&b); if (!ok) return false;
     AtomId identity=term_universe_lookup_atom_id(&st->universe,found);
+    ProjectionBuild *bld=st->projecting;
+    CettaCount old_count=bld && bld->valid ? space_length64(st->space) : 0;
+    AtomId successor=CETTA_ATOM_ID_NONE;
+    if (bld && bld->valid) {
+        if (position+1<old_count)
+            successor=space_get_atom_id_at64(st->space,st->ordered ? position+1 : old_count-1);
+        if (atom_has_vars(atom) || space_get_atom_id_at64(st->space,position)!=identity) bld->valid=false;
+        else {
+            Atom *head=part(atom,0);
+            Atom *args[]={atom_int(bld->arena,position),head && head->kind==ATOM_SYMBOL ? head : atom_unit(bld->arena)};
+            projection_edit(bld,form(bld->arena,"erase",args,2));
+        }
+    }
     if (!space_remove_atom_id(st->space,identity)) return false;
+    if (bld && bld->valid && (space_length64(st->space)+1!=old_count ||
+        (position+1<old_count && space_get_atom_id_at64(st->space,position)!=successor))) bld->valid=false;
     if (st->live_bytes < size) return false;
     st->live_bytes -= size; st->churn += size;
     return true;
@@ -1125,6 +1219,28 @@ static void expire(Service *s) {
     for (size_t i=0;i<RECEIPTS;++i)
         if (s->cancelled[i].until && s->cancelled[i].until<=now)
             s->cancelled[i]=(CancelledCreation){0};
+}
+/* What large answers needed and nobody uses any more goes back to the system
+ * once nothing has been asked for a second. The allocator keeps it otherwise,
+ * and a service that runs for weeks would hold what its largest hour took. The
+ * walk over the heap is made only after the process has grown. */
+enum { GIVE_BACK_AFTER_MS = 1000, GIVE_BACK_BYTES = 32 * 1024 * 1024 };
+#if defined(__GLIBC__)
+static size_t resident_bytes(void) {
+    FILE *f=fopen("/proc/self/statm","r"); if (!f) return 0;
+    unsigned long total=0, resident=0;
+    int got=fscanf(f,"%lu %lu",&total,&resident); fclose(f);
+    return got==2 ? (size_t)resident*(size_t)sysconf(_SC_PAGESIZE) : 0;
+}
+#endif
+static void give_back(size_t *settled) {
+#if defined(__GLIBC__)
+    size_t now=resident_bytes();
+    if (now>=*settled+GIVE_BACK_BYTES) { (void)malloc_trim(0); now=resident_bytes(); }
+    *settled=now;
+#else
+    (void)settled;
+#endif
 }
 static Snapshot *find_snapshot(Service *s, uint64_t id) {
     for (size_t i = 0; i < SNAPSHOTS; ++i) if (s->snapshots[i].id == id && id) return &s->snapshots[i];
@@ -1270,8 +1386,10 @@ static bool is_ticketed_request(Atom *request) {
 static size_t observation_request_base_length(Atom *request) {
     Atom *operation=part(request,2);
     if (atom_is_symbol(operation,"describe") || atom_is_symbol(operation,"verify")) return 5;
+    if (atom_is_symbol(operation,"project-since")) return 10;
+    if (atom_is_symbol(operation,"query-positions") || atom_is_symbol(operation,"query-order")) return 9;
     if (atom_is_symbol(operation,"count")) return 6;
-    if (atom_is_symbol(operation,"watch")) return 7;
+    if (atom_is_symbol(operation,"watch") || atom_is_symbol(operation,"read-version")) return 7;
     if (atom_is_symbol(operation,"query") || atom_is_symbol(operation,"query-first") ||
         atom_is_symbol(operation,"query-profile") ||
         atom_is_symbol(operation,"query-first-profile")) return 9;
@@ -1599,6 +1717,20 @@ static Atom *committed(Service *s, Arena *a, Atom *request, uint64_t id, uint64_
 }
 static void affected_scope_watches(Service *s, Atom *application, Atom *bundle,
                                    bool affected[CLIENTS]);
+static void projection_remember(Service *s,Store *st,ProjectionBuild *build) {
+    if (!build->valid) return;
+    Bytes bytes={0};
+    if (!wire(atom_expr(build->arena,build->items,build->used),&bytes)) return;
+    size_t budget=s->max_query_bytes<frame_bytes ? s->max_query_bytes : frame_bytes;
+    if (bytes.size>budget) { bytes_free(&bytes); return; }
+    while (s->change_count && (s->change_count==RECEIPTS || s->change_bytes>budget-bytes.size)) {
+        ProjectionChange *old=&s->changes[s->change_start];
+        s->change_bytes-=old->edits.size; bytes_free(&old->edits);
+        s->change_start=(s->change_start+1)%RECEIPTS; s->change_count--;
+    }
+    size_t slot=(s->change_start+s->change_count++)%RECEIPTS;
+    s->changes[slot]=(ProjectionChange){st->id,st->revision,bytes}; s->change_bytes+=bytes.size;
+}
 static Atom *commit_resolved(Service *s, Arena *a, Client *client, Atom *request,
                              Atom *application, Bytes raw, Atom *answer,
                              PreparedCommit *prepared) {
@@ -1649,11 +1781,30 @@ static Atom *commit_resolved(Service *s, Arena *a, Client *client, Atom *request
      * notifying a watcher never adds an allocation after the durable write. */
     bool affected[CLIENTS]={0};
     affected_scope_watches(s,application,prepared ? prepared->bundle : NULL,affected);
+    ProjectionBuild build={.arena=a};
+    uint64_t id_for_projection=0;
+    Store *tracked=NULL;
+    if ((is_batch_request(application) || is_append_request(application)) &&
+        integer(part(application,4),&id_for_projection)) {
+        tracked=find_store(s,id_for_projection);
+        if (tracked && tracked->projection_tracked && raw.size<=s->max_query_bytes && raw.size<=frame_bytes) {
+            Atom *ops=is_batch_request(application) ? request_ops(application) :
+                prepared && prepared->bundle ? prepared->bundle : request_bundle(application);
+            build.capacity=ops->expr.len-1;
+            build.items=build.capacity ? malloc(build.capacity*sizeof(*build.items)) : NULL;
+            build.valid=!build.capacity || build.items;
+            tracked->projecting=&build;
+        } else tracked=NULL;
+    }
     bool recorded=journal_bytes(s->journal,record_bytes,true,&s->journal_bytes);
     bytes_free(&record_bytes);
-    if (!recorded || !apply(s,client,application,prepared) ||
-        (prepared && prepared->has_principal) ||
-        !decision_spend_ticket(s,&decision)) {
+    bool applied=recorded && apply(s,client,application,prepared);
+    if (tracked) {
+        tracked->projecting=NULL;
+        if (applied) projection_remember(s,tracked,&build);
+    }
+    free(build.items);
+    if (!applied || (prepared && prepared->has_principal) || !decision_spend_ticket(s,&decision)) {
         s->poisoned=true;
         prepared_commit_free(prepared); receipt_free(&receipt);
         return NULL;
@@ -1683,11 +1834,21 @@ static Atom *query(Service *s, Arena *a, Atom *request, Store *st, bool counting
                    bool original_records, uint64_t deadline) {
     bool profile=!counting && (atom_is_symbol(part(request,2),"query-profile") ||
                               atom_is_symbol(part(request,2),"query-first-profile"));
+    bool positioned=!counting && atom_is_symbol(part(request,2),"query-positions");
     bool first=!counting && (atom_is_symbol(part(request,2),"query-first") ||
                             atom_is_symbol(part(request,2),"query-first-profile"));
     uint64_t limit = 0, lease = 0;
     if (!counting && (!integer(part(request,7),&limit) || !integer(part(request,8),&lease) ||
-        !limit || limit > QUERY_ROWS || lease < 1 || lease > 300000)) return error(a,request,"limit");
+        !limit || limit > query_row_limit(s) || lease < 1 || lease > 300000)) return error(a,request,"limit");
+    bool order=!counting && atom_is_symbol(part(request,2),"query-order");
+    if (order) {
+        uint64_t revision;
+        Atom *fence=part(request,6);
+        if (!shape(fence,"version",3) || !integer(part(fence,2),&revision))
+            return error(a,request,"invalid-order-fence");
+        if (!boot_matches(s,part(fence,1)) || revision!=st->revision)
+            return error(a,request,"stale-order");
+    }
     expire(s);
     if (now_ms()>=deadline) return error(a,request,"query-time-limit");
     size_t slot = SNAPSHOTS;
@@ -1698,8 +1859,16 @@ static Atom *query(Service *s, Arena *a, Atom *request, Store *st, bool counting
     Atom *pattern = part(request,5), *projection = counting ? pattern : part(request,6);
     SpaceOccurrenceCursor cursor;
     space_occurrence_cursor_init_empty(&cursor);
-    if (!store_consistent(st) || !space_occurrence_cursor_init(st->space,pattern,&cursor))
+    if (!store_consistent(st) || !(positioned ? space_occurrence_cursor_init_scan(st->space,&cursor) :
+                                   space_occurrence_cursor_init(st->space,pattern,&cursor)))
         return error(a,request,"backend");
+    /* The consumer already has matching slots at the fenced revision. A
+     * source-ordered cursor needs no permutation. Other access paths are
+     * observed below using exactly the cursor and matcher of ordinary query. */
+    if (order && space_length64(st->space)<=limit && space_occurrence_cursor_in_slot_order(&cursor)) {
+        space_occurrence_cursor_release(&cursor);
+        return reply(a,request,true,atom_symbol(a,"slot-order"));
+    }
     Snapshot q = {.id=s->next_cursor,.source=st->id,.revision=st->revision,.holder=holder,
                   .authority_grant=authority_grant,
                   .authority_generation=authority_generation};
@@ -1711,6 +1880,22 @@ static Atom *query(Service *s, Arena *a, Atom *request, Store *st, bool counting
          * Capture its remaining allowance once, not once per returned row. */
         const char *refused=view_room(s,uid,original_records ? 0 : 1,&account_room);
         if (refused) { space_occurrence_cursor_release(&cursor); return error(a,request,refused); }
+    }
+    /* An order read generally fits in a single packed coordinate vector.
+     * Retain the snapshot paging path when the upper bound exceeds a frame
+     * or a storage allowance. No row payload enters either representation. */
+    size_t coordinate_capacity=0;
+    int64_t *coordinates=NULL;
+    bool increasing=true;
+    if (order) {
+        uint64_t extent=space_length64(st->space);
+        if (extent>limit) extent=limit;
+        if (extent && extent<=page_byte_budget(1)/sizeof(*coordinates) &&
+            extent<=s->max_query_bytes/sizeof(*coordinates) &&
+            extent<=account_room/sizeof(*coordinates) && extent<=total_room/sizeof(*coordinates)) {
+            coordinate_capacity=(size_t)extent;
+            coordinates=malloc(coordinate_capacity*sizeof(*coordinates));
+        }
     }
     uint64_t matches = 0, examined = 0, payload_bytes=0;
     const char *failure = NULL;
@@ -1734,8 +1919,19 @@ static Atom *query(Service *s, Arena *a, Atom *request, Store *st, bool counting
             ++matches;
             if (!counting) {
                 if (q.count == limit) failure="query-row-limit";
-                else {
-                    Atom *value = original_records ? source : bindings_apply(&bindings,&scratch,projection);
+                else if (coordinates) {
+                    if (q.count==coordinate_capacity || index>INT64_MAX) failure="backend";
+                    else {
+                        if (q.count && coordinates[q.count-1]>=(int64_t)index) increasing=false;
+                        coordinates[q.count++]=(int64_t)index;
+                    }
+                } else {
+                    Atom *value = order ? atom_int(&scratch,index) :
+                        original_records ? source : bindings_apply(&bindings,&scratch,projection);
+                    if (value && positioned) {
+                        Atom *pair[]={atom_int(&scratch,index),value};
+                        value=form(&scratch,"at",pair,2);
+                    }
                     Bytes b = {0};
                     if (!value || !wire(value,&b)) failure="query-value-limit";
                     else if (b.size>s->max_query_bytes-payload_bytes || b.size>total_room-q.size) {
@@ -1767,6 +1963,20 @@ static Atom *query(Service *s, Arena *a, Atom *request, Store *st, bool counting
     }
     space_occurrence_cursor_release(&cursor);
     if (!failure && step != SPACE_OCCURRENCE_CURSOR_ITEM && step != SPACE_OCCURRENCE_CURSOR_END) failure="backend";
+    if (coordinates) {
+        Atom *value=NULL;
+        if (!failure && increasing) value=atom_symbol(a,"slot-order");
+        else if (!failure) {
+            CettaDenseTensorV1 *packed=NULL;
+            if (cetta_dense_tensor_v1_new(CETTA_DENSE_TENSOR_V1_I64,&q.count,1u,coordinates,
+                    q.count*sizeof(*coordinates),&packed)==CETTA_DENSE_TENSOR_V1_OK) {
+                value=atom_expr2(a,atom_symbol(a,"slot-permutation"),atom_tensor(a,packed));
+                cetta_dense_tensor_v1_release(packed);
+            }
+        }
+        free(coordinates);
+        return value ? reply(a,request,true,value) : error(a,request,failure ? failure : "memory");
+    }
     if (failure) {
         for (size_t i = 0; i < q.count; ++i) bytes_free(&q.rows[i]);
         free(q.rows); return error(a,request,failure);
@@ -1807,7 +2017,7 @@ static Atom *observe_scopes(Service *s, Client *client, Arena *a, Atom *request,
     uint64_t limit,lease;
     if (!reads || !writes || reads->kind!=ATOM_EXPR || writes->kind!=ATOM_EXPR ||
         !atom_is_symbol(part(reads,0),"reads") || !atom_is_symbol(part(writes,0),"writes") ||
-        !integer(part(request,7),&limit) || !limit || limit>QUERY_ROWS ||
+        !integer(part(request,7),&limit) || !limit || limit>query_row_limit(s) ||
         !integer(part(request,8),&lease) || !lease || lease>300000)
         return error(a,request,"invalid-observation");
     expire(s);
@@ -1936,7 +2146,7 @@ static const char *batch_admit(Service *s, Store *st, Atom *ops) {
         if (!(shape(op,"add",2) || shape(op,"remove",2))) return "invalid-batch";
         if (!wire(part(op,1),&b)) return "unsupported-value";
         size_t size=b.size; bytes_free(&b);
-        if (size>FACT_BYTES) return "fact-limit";
+        if (size>fact_byte_limit(s)) return "fact-limit";
         if (shape(op,"add",2)) { ++added; added_bytes+=size; }
     }
     return space_length64(st->space)+added>s->max_facts ||
@@ -2055,7 +2265,7 @@ static Atom *append_admit(Service *s,Arena *a,Client *client,Store *st,Atom *req
         if (atom_has_vars(value)) return error(a,request,"open-value");
         if (!wire(value,&b)) return error(a,request,"unsupported-value");
         size_t size = b.size; bytes_free(&b);
-        if (size > FACT_BYTES) return error(a,request,"fact-limit");
+        if (size > fact_byte_limit(s)) return error(a,request,"fact-limit");
         added_bytes += size;
     }
     if (space_length64(st->space) + (bundle->expr.len - 1) > s->max_facts ||
@@ -2095,6 +2305,81 @@ static Atom *append_admit(Service *s,Arena *a,Client *client,Store *st,Atom *req
     }
     bindings_free(&bindings); return outcome;
 }
+/* A read cursor starts at the caller's first observed revision. Binding it to
+ * the live principal and grant prevents a new reader from requesting earlier
+ * payloads. Missing history returns a fresh snapshot instruction. */
+static Atom *projection_read(Service *s, Client *c, Arena *a, Atom *request, Store *st, AuthorityView auth) {
+    uint64_t limit,lease,base=0;
+    Atom *previous=part(request,7), *head=part(request,8), *guard=part(request,9);
+    if (!integer(part(request,5),&limit) || !limit || limit>query_row_limit(s) ||
+        !integer(part(request,6),&lease) || !lease || lease>300000) return error(a,request,"limit");
+    if (head->kind!=ATOM_SYMBOL || guard->kind!=ATOM_SYMBOL) return error(a,request,"invalid-projection");
+    CettaNativeSha256 digest; uint8_t selection[32];
+    cetta_native_sha256_init(&digest);
+    Atom *tags[]={head,guard};
+    for (size_t j=0;j<2;j++) {
+        uint32_t length=atom_symbol_length(tags[j]);
+        cetta_native_sha256_update(&digest,(const uint8_t *)&length,sizeof(length));
+        cetta_native_sha256_update(&digest,(const uint8_t *)atom_symbol_bytes(tags[j]),length);
+    }
+    cetta_native_sha256_finish(&digest,selection);
+    ProjectionReader *reader=NULL;
+    const char *ticket=NULL;
+    if (shape(previous,"since",4) && boot_matches(s,part(previous,1)) &&
+        token(part(previous,2),&ticket) && integer(part(previous,3),&base)) {
+        for (size_t i=0;i<CLIENTS;i++) {
+            ProjectionReader *r=&s->readers[i];
+            if (r->store==st->id && principal_same(r->holder,c->principal) &&
+                r->grant==auth.grant && r->generation==auth.generation && !strcmp(r->token,ticket) &&
+                !memcmp(r->selection,selection,sizeof(selection)) &&
+                base>=r->floor && base<=st->revision) { reader=r; break; }
+        }
+    }
+    Atom *status=atom_symbol(a,"rebuild");
+    if (!reader) {
+        reader=&s->readers[s->reader_next++%CLIENTS];
+        *reader=(ProjectionReader){.store=st->id,.holder=c->principal,.grant=auth.grant,
+                                   .generation=auth.generation,.floor=st->revision};
+        memcpy(reader->selection,selection,sizeof(selection));
+        if (!random_id(reader->token)) return error(a,request,"projection-unavailable");
+        st->projection_tracked=true;
+    } else if (base==st->revision) status=atom_symbol(a,"current");
+    else if (st->revision-base<=s->change_count) {
+        /* Walk backwards to the requested revision. No scan of the space or
+         * durable journal is needed, even for an unrelated store's writes. */
+        const ProjectionChange *chain[RECEIPTS];
+        size_t used=0,bytes=0;uint64_t needed=st->revision;
+        for (size_t i=s->change_count;i && needed>base;i--) {
+            const ProjectionChange *ch=&s->changes[(s->change_start+i-1)%RECEIPTS];
+            if (ch->store!=st->id) continue;
+            if (ch->revision!=needed || ch->edits.size>s->max_query_bytes-bytes) break;
+            bytes+=ch->edits.size;
+            if (bytes>page_byte_budget(1) || (s->max_account_view_bytes && bytes>s->max_account_view_bytes)) break;
+            chain[used++]=ch;needed--;
+        }
+        if (needed==base) {
+            Atom *batches[RECEIPTS];size_t n=0;bool valid=true;
+            while (valid && used) {
+                Atom *ops=NULL;
+                if (!decode(a,chain[--used]->edits,&ops) || ops->kind!=ATOM_EXPR) break;
+                for (CettaExprIndex j=0;j<ops->expr.len;j++) {
+                    Atom *op=part(ops,j);
+                    bool put=shape(op,"put",2);
+                    if (!put && !shape(op,"erase",3)) { valid=false; break; }
+                    Atom *value=part(op,put ? 1 : 2);
+                    Atom *tag=put ? part(value,0) : value;
+                    if (tag && atom_eq(tag,guard)) { valid=false; break; }
+                    if (!put) ops->expr.elems[j]=form(a,"erase",&op->expr.elems[1],1);
+                    else if (!tag || !atom_eq(tag,head)) ops->expr.elems[j]=atom_symbol(a,"skip");
+                }
+                batches[n++]=ops;
+            }
+            if (valid && n==st->revision-base) status=form(a,"edits",batches,n);
+        }
+    }
+    Atom *parts[]={atom_string(a,s->boot),atom_string(a,reader->token),describe(s,a,st),status};
+    return reply(a,request,true,form(a,"projection",parts,4));
+}
 static bool compact(Service *s);
 static Atom *dispatch(Service *s, Client *client, Arena *a, Atom *request, Bytes raw) {
     const char *id = NULL;
@@ -2106,7 +2391,7 @@ static Atom *dispatch(Service *s, Client *client, Arena *a, Atom *request, Bytes
             atom_symbol(a,"bounded-receipts"),atom_symbol(a,"journal-checkpoint"),atom_symbol(a,"no-eval"),
             atom_symbol(a,"portable-value-keys"),atom_symbol(a,"native-match-index"),
             atom_symbol(a,"tensor-ctn1-native"),atom_symbol(a,"tensor-f32-native"),
-            atom_symbol(a,"revision-waits"),atom_symbol(a,"first-occurrence"),
+            atom_symbol(a,"revision-waits"),atom_symbol(a,"read-version"),atom_symbol(a,"project-since"),atom_symbol(a,"query-positions"),atom_symbol(a,"query-order"),atom_symbol(a,"first-occurrence"),
             atom_symbol(a,"peer-principals"),atom_symbol(a,"one-shot-tickets"),
             atom_symbol(a,"attenuating-grants"),atom_symbol(a,"account-origins"),
             atom_symbol(a,"explicit-read-grants"),atom_symbol(a,"stable-principals"),
@@ -2168,7 +2453,7 @@ static Atom *dispatch(Service *s, Client *client, Arena *a, Atom *request, Bytes
         Atom **rows=arena_alloc(a,count*sizeof(*rows)); size_t bytes=0;
         for (size_t i=0;i<count;++i) {
             bytes+=view->rows[offset+i].size;
-            if (bytes>CETTA_ATOM_WIRE_BYTES-1024) return error(a,request,"page-byte-limit");
+            if (bytes>page_byte_budget(count)) return error(a,request,"page-byte-limit");
             if (!decode(a,view->rows[offset+i],&rows[i])) return error(a,request,"corrupt");
         }
         Atom *args[]={atom_int(a,o->revision),atom_int(a,offset),form(a,"rows",rows,count),
@@ -2202,7 +2487,7 @@ static Atom *dispatch(Service *s, Client *client, Arena *a, Atom *request, Bytes
         size_t total = 0;
         for (size_t i = 0; i < count; ++i) {
             total += q->rows[offset+i].size;
-            if (total > CETTA_ATOM_WIRE_BYTES - 1024) return error(a,request,"page-byte-limit");
+            if (total > page_byte_budget(count)) return error(a,request,"page-byte-limit");
             if (!decode(a,q->rows[offset+i],&rows[i])) return error(a,request,"corrupt");
         }
         Atom *args[] = {atom_int(a,q->revision),atom_int(a,offset),form(a,"rows",rows,count),
@@ -2462,9 +2747,24 @@ static Atom *dispatch(Service *s, Client *client, Arena *a, Atom *request, Bytes
         if (!(rights & RIGHT_OBSERVE)) return error(a,request,"forbidden");
         return reply(a,request,true,describe(s,a,st));
     }
+    if (atom_is_symbol(part(request,2),"project-since") && observation_request_shape(request)) {
+        if (!(rights & RIGHT_READ)) return error(a,request,"forbidden");
+        return projection_read(s,client,a,request,st,authority);
+    }
+    /* A cached read view must establish read authority again after each
+     * request. Its boot identity also separates two restored histories at
+     * the same store revision. The allowances are those of a query. */
+    if (atom_is_symbol(part(request,2),"read-version") && observation_request_shape(request)) {
+        uint64_t limit, lease;
+        if (!(rights & RIGHT_READ)) return error(a,request,"forbidden");
+        if (!integer(part(request,5),&limit) || !limit || limit>query_row_limit(s) ||
+            !integer(part(request,6),&lease) || !lease || lease>300000) return error(a,request,"limit");
+        Atom *parts[]={atom_string(a,s->boot),describe(s,a,st)};
+        return reply(a,request,true,form(a,"read-version",parts,2));
+    }
     if (atom_is_symbol(part(request,2),"verify") && observation_request_shape(request)) {
         if (!(rights & RIGHT_READ)) return error(a,request,"forbidden");
-        if (space_length64(st->space)>QUERY_ROWS || st->live_bytes>QUERY_BYTES)
+        if (space_length64(st->space)>query_row_limit(s) || st->live_bytes>s->max_query_bytes)
             return error(a,request,"verification-limit");
         if (!store_consistent(st) || !verify_backend(st))
             return error(a,request,"backend-divergence");
@@ -2472,7 +2772,7 @@ static Atom *dispatch(Service *s, Client *client, Arena *a, Atom *request, Bytes
                       atom_int(a,st->revision),atom_int(a,space_length64(st->space))};
         return reply(a,request,true,form(a,"verified",args,4));
     }
-    if ((atom_is_symbol(part(request,2),"query") || atom_is_symbol(part(request,2),"query-first") ||
+    if ((atom_is_symbol(part(request,2),"query") || atom_is_symbol(part(request,2),"query-order") || atom_is_symbol(part(request,2),"query-positions") || atom_is_symbol(part(request,2),"query-first") ||
          atom_is_symbol(part(request,2),"query-profile") || atom_is_symbol(part(request,2),"query-first-profile")) &&
         observation_request_shape(request)) {
         if (!(rights & RIGHT_READ)) return error(a,request,"forbidden");
@@ -3429,7 +3729,7 @@ static bool recover(Service *s) {
     while (position<(uint64_t)st.st_size) {
         CettaJournalRecord frame={0};
         CettaJournalStatus status=cetta_journal_read(s->journal,position,
-            (uint64_t)st.st_size,CETTA_ATOM_WIRE_BYTES,&frame);
+            (uint64_t)st.st_size,frame_bytes>DEFAULT_FRAME_BYTES ? frame_bytes : DEFAULT_FRAME_BYTES,&frame);
         if (status==CETTA_JOURNAL_TORN) break;
         if (status!=CETTA_JOURNAL_OK || frame.size<4u) {
             cetta_journal_record_free(&frame); s->replaying=false; return false;
@@ -3609,7 +3909,7 @@ static bool compact(Service *s) {
         old->grants=NULL; old->grant_count=old->grant_capacity=0;
         old->grant_slots=NULL; old->grant_slot_capacity=0;
         old->tickets=NULL; old->ticket_count=old->ticket_capacity=0;
-        fresh->churn=0; s->stores[i]=fresh; store_free(old);
+        fresh->churn=0; fresh->projection_tracked=old->projection_tracked; s->stores[i]=fresh; store_free(old);
     }
     uint64_t size=0;
     bool ok=cetta_journal_checkpoint(s->directory,"journal.csl","checkpoint.new",
@@ -3696,7 +3996,7 @@ static bool client_read(Service *s,Client *c) {
     if (!c->input.data) {
         if (memcmp(c->header,"CSP1",4)) return false;
         size_t size=0; for (size_t i=4;i<8;++i) size=(size<<8)|c->header[i];
-        if (size<4 || size>CETTA_ATOM_WIRE_BYTES) return false;
+        if (size<4 || size>frame_bytes) return false;
         c->input=(Bytes){malloc(size),size}; if (!c->input.data) return false;
     }
     while (c->input_read<c->input.size) {
@@ -3766,8 +4066,9 @@ int main(int argc,char **argv) {
     s->journal=s->directory=s->lock=-1;
     s->next_cursor=1;
     s->process_uid=s->owner_uid=(uint32_t)geteuid();
-    s->max_facts=1000000; s->max_live_bytes=64*1024*1024;
-    s->max_query_bytes=QUERY_BYTES; s->max_snapshot_bytes=SNAPSHOT_BYTES;
+    s->max_facts=DEFAULT_MAX_FACTS; s->max_live_bytes=DEFAULT_LIVE_BYTES;
+    s->max_query_bytes=DEFAULT_QUERY_BYTES; s->max_snapshot_bytes=DEFAULT_SNAPSHOT_BYTES;
+    s->max_query_rows=0; s->max_fact_bytes=DEFAULT_FACT_BYTES;
     s->max_journal_bytes=32*1024*1024; s->query_ms=5000;
     s->max_watchers=CLIENTS/2;
     for (int i=1;i<argc;++i) {
@@ -3776,6 +4077,8 @@ int main(int argc,char **argv) {
                  "  [--shared-socket ABSOLUTE_PATH --shared-group GROUP] [--owner-uid N]\n"
                  "  [--max-facts N] [--max-live-bytes N] [--max-journal-bytes N] [--query-ms N]\n"
                  "  [--max-query-bytes N] [--max-snapshot-bytes N] [--max-watchers N]\n"
+                 "  [--max-query-rows N] (default: the fact budget) [--max-fact-bytes N]\n"
+                 "  [--max-frame-bytes N] (default: 256 MiB)\n"
                  "  [--max-account-view-bytes N] [--max-account-views N] [--max-account-watchers N]\n"
                  "  [--max-decisions N] (default: unlimited, refusal instead of eviction)\n"
                  "  [--max-tickets N] (default: unlimited, refusal instead of reuse)\n"
@@ -3799,6 +4102,9 @@ int main(int argc,char **argv) {
             else if (!strcmp(option,"--max-journal-bytes")) s->max_journal_bytes=n;
             else if (!strcmp(option,"--max-query-bytes")) s->max_query_bytes=n;
             else if (!strcmp(option,"--max-snapshot-bytes")) s->max_snapshot_bytes=n;
+            else if (!strcmp(option,"--max-query-rows") && n) s->max_query_rows=n;
+            else if (!strcmp(option,"--max-frame-bytes") && n>=65536 && n<=UINT32_MAX) frame_bytes=n;
+            else if (!strcmp(option,"--max-fact-bytes") && n && n<=RECEIPT_BYTES/2) s->max_fact_bytes=n;
             else if (!strcmp(option,"--max-account-view-bytes")) s->max_account_view_bytes=n;
             else if (!strcmp(option,"--max-account-views") && n<=SNAPSHOTS*2+CLIENTS) s->max_account_views=(size_t)n;
             else if (!strcmp(option,"--max-account-watchers") && n<CLIENTS) s->max_account_watchers=(size_t)n;
@@ -3806,7 +4112,7 @@ int main(int argc,char **argv) {
             else if (!strcmp(option,"--max-tickets")) s->max_tickets=n;
             else if (!strcmp(option,"--max-grants")) s->max_grants=n;
             else if (!strcmp(option,"--max-principals")) s->max_principals=n;
-            else if (!strcmp(option,"--query-ms") && n<=60000) s->query_ms=(unsigned)n;
+            else if (!strcmp(option,"--query-ms") && n && n<=UINT_MAX) s->query_ms=(unsigned)n;
             else if (!strcmp(option,"--max-watchers") && n<CLIENTS) s->max_watchers=(size_t)n;
             else goto invalid;
         }
@@ -3817,11 +4123,21 @@ int main(int argc,char **argv) {
     symbol_table_init_builtins(&symbols,&g_builtin_syms);
     int listener=-1, shared=-1, result=1;
     struct stat socket_identity={0}, shared_identity={0};
+    /* Take stop requests before any start-up work. A stop that arrives while
+     * the journal is replayed ends the service once replay is done, before
+     * a socket is bound; none ends it with a socket bound and unserved. */
+    struct sigaction action={.sa_handler=stop,.sa_flags=SA_RESTART}; sigemptyset(&action.sa_mask);
+    sigaction(SIGINT,&action,NULL); sigaction(SIGTERM,&action,NULL);
+    signal(SIGPIPE,SIG_IGN);
     if (!random_id(s->boot) || !directory_open(s,directory) || !recover(s)) {
         fprintf(stderr,"space-service: storage unavailable or corrupt\n"); goto done;
     }
+    if (stopping) { fprintf(stderr,"space-service: stopped during start-up\n"); result=0; goto done; }
     listener=listen_socket(path,0600,(gid_t)-1);
-    if (listener<0) { fprintf(stderr,"space-service: socket unavailable\n"); goto done; }
+    if (listener<0) {
+        int failure=errno;
+        fprintf(stderr,"space-service: socket unavailable: %s (socket path of %zu bytes)\n",strerror(failure),strlen(path)); goto done;
+    }
     if (lstat(path,&socket_identity)) goto done;
     if (shared_path) {
         struct group entry,*found=NULL; char buffer[4096];
@@ -3830,12 +4146,10 @@ int main(int argc,char **argv) {
         }
         shared=listen_socket(shared_path,0660,found->gr_gid);
         if (shared<0 || lstat(shared_path,&shared_identity)) {
-            fprintf(stderr,"space-service: shared socket unavailable\n"); goto done;
+            int failure=errno;
+            fprintf(stderr,"space-service: shared socket unavailable: %s (socket path of %zu bytes)\n",strerror(failure),strlen(shared_path)); goto done;
         }
     }
-    struct sigaction action={.sa_handler=stop}; sigemptyset(&action.sa_mask);
-    sigaction(SIGINT,&action,NULL); sigaction(SIGTERM,&action,NULL);
-    signal(SIGPIPE,SIG_IGN);
     /* Check the stop flag with these signals blocked, then unblock them
      * atomically in ppoll. A stop between the check and poll must not wait
      * for the ordinary 30-second idle deadline. */
@@ -3846,10 +4160,11 @@ int main(int argc,char **argv) {
     Client clients[CLIENTS]; for (size_t i=0;i<CLIENTS;++i) clients[i]=(Client){.fd=-1};
     s->clients=clients;
     fprintf(stderr,"space-service: ready\n");
+    uint64_t quiet=now_ms()+GIVE_BACK_AFTER_MS; size_t settled=0;
     while (!stopping && !s->poisoned) {
         /* poll ignores the negative descriptor of an absent shared listener. */
         struct pollfd pollfds[CLIENTS+2]={{listener,POLLIN,0},{shared,POLLIN,0}};
-        uint64_t current=now_ms(), deadline=UINT64_MAX;
+        uint64_t current=now_ms(), deadline=quiet;
         for (size_t i=0;i<CLIENTS;++i) {
             Client *c=&clients[i];
             if (c->fd>=0 && !client_wake(s,c)) client_close(s,c);
@@ -3890,6 +4205,9 @@ int main(int argc,char **argv) {
         expire(s);
         if (!s->poisoned && s->journal_bytes-s->checkpoint_bytes>s->max_journal_bytes && !compact(s))
             s->poisoned=true;
+        /* A wake that brought no request and found the second over. */
+        if (n==0 && now_ms()>=quiet) { give_back(&settled); quiet=UINT64_MAX; }
+        else quiet=now_ms()+GIVE_BACK_AFTER_MS;
     }
     for (size_t i=0;i<CLIENTS;++i) client_close(s,&clients[i]);
     (void)sigprocmask(SIG_SETMASK,&wait_signals,NULL);
@@ -3906,6 +4224,7 @@ done:
     for (size_t i=0;i<STORES;++i) store_free(s->stores[i]);
     for (size_t i=0;i<SNAPSHOTS;++i) snapshot_free(s,&s->snapshots[i]);
     for (size_t i=0;i<SNAPSHOTS;++i) observation_free(s,&s->observations[i]);
+    for (size_t i=0;i<s->change_count;i++) bytes_free(&s->changes[(s->change_start+i)%RECEIPTS].edits);
     for (size_t i=0;i<s->receipt_count;++i) receipt_free(&s->receipts[i]);
     free(s->decisions); free(s->decision_slots);
     free(s->principals); free(s->principal_slots);

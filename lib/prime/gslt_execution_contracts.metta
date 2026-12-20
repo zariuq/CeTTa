@@ -946,6 +946,13 @@
   (query-head __cetta_lib_fs_try_canonical_from_file relational-query)
   (query-head __cetta_lib_fs_try_canonical_under relational-query)
   (query-head __cetta_lib_fs_read_text relational-query)
+  (query-head __cetta_lib_tensor_file_info relational-query)
+  (query-head __cetta_lib_tensor_load relational-query)
+  (query-head __cetta_lib_tensor_map relational-query)
+  (query-head __cetta_lib_tensor_load_all relational-query)
+  (query-head __cetta_lib_tensor_map_all relational-query)
+  (query-head __cetta_lib_tensor_save_npy world-write)
+  (query-head __cetta_lib_tensor_save_safetensors world-write)
   (query-head __cetta_lib_fs_write world-write)
   (query-head __cetta_lib_fs_rename world-write)
   (query-head __cetta_lib_fs_append_text world-write)
@@ -959,6 +966,7 @@
   (query-head __cetta_lib_fs_next_entry world-write)
   (query-head __cetta_lib_fs_open_read world-write)
   (query-head __cetta_lib_fs_read_chunk world-write)
+  (query-head __cetta_lib_fs_seek world-write)
   (query-head __cetta_lib_fs_close world-write)
   (query-head __cetta_lib_fs_open_write world-write)
   (query-head __cetta_lib_fs_write_all world-write)
@@ -966,9 +974,15 @@
   (query-head __cetta_lib_fs_lock world-write)
   (query-head __cetta_lib_fs_unlock world-write)
   (query-head __cetta_lib_fs_make_directories world-write)
+  (query-head __cetta_lib_fs_resolve_path relational-query)
+  (query-head __cetta_lib_tar world-write)
   (query-head __cetta_lib_fs_set_mode world-write)
   (query-head __cetta_lib_fs_remove world-write)
   (query-head __cetta_lib_fs_access relational-query)
+  (query-head __cetta_lib_chroma_info relational-query)
+  (query-head __cetta_lib_chroma_open world-write)
+  (query-head __cetta_lib_chroma_request world-write)
+  (query-head __cetta_lib_chroma_close world-write)
   (query-head __cetta_lib_io_submit world-write)
   (query-head __cetta_lib_io_poll world-write)
   (query-head __cetta_lib_io_http_read relational-query)
@@ -1276,6 +1290,28 @@
     __cetta_lib_str 4 strict-all library-value-dispatch)
   (prepared-pure-intrinsic-head
     __cetta_lib_str_value 2 strict-all library-value-dispatch)
+  ; An outcome event is an immutable capsule, so reading its channel or
+  ; payload, and comparing two events, are functions of the operands.  A
+  ; constructor seals a fresh capsule: equal compares channel and payload,
+  ; never capsule identity, and an abandoned attempt's capsule is
+  ; unreachable.  The dispatcher still refuses an undeclared session on
+  ; every call.  Capture and invoke evaluate code and are not listed.
+  (prepared-pure-intrinsic-head
+    __cetta_lib_outcome_kind 1 strict-all library-value-dispatch)
+  (prepared-pure-intrinsic-head
+    __cetta_lib_outcome_payload 1 strict-all library-value-dispatch)
+  (prepared-pure-intrinsic-head
+    __cetta_lib_outcome_equal 2 strict-all library-value-dispatch)
+  (prepared-pure-intrinsic-head
+    __cetta_lib_outcome_value 1 strict-all library-value-dispatch)
+  (prepared-pure-intrinsic-head
+    __cetta_lib_outcome_raised 1 strict-all library-value-dispatch)
+  (prepared-pure-intrinsic-head
+    __cetta_lib_outcome_incomplete 1 strict-all library-value-dispatch)
+  (prepared-pure-intrinsic-head
+    __cetta_lib_outcome_rechannel 2 strict-all library-value-dispatch)
+  (prepared-pure-intrinsic-head
+    __cetta_lib_outcome_pack 1 strict-all library-value-dispatch)
   (owned-local Bindings bindings_init bindings_free))
 
 (fixtures relational-admission

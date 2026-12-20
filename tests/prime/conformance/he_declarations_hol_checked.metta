@@ -93,7 +93,7 @@
    (type:check (k a a) B)
    (type:check (k a) (-> A B)))
 
-; A binder `(: $x A)` names its argument, the `he-prime` extension: what
+; A binder `(: $x A)` names its argument, HE's dependent binder: what
 ; follows it sees the argument itself.  The hosted LF kernel decides it.
 (: Fam (-> A Type))
 (: dep (-> (: $x A) (Fam $x)))

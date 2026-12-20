@@ -16,3 +16,11 @@
   ((Error (repeat-atom 1) IncorrectNumberOfArguments)))
 !(assertEqualToResult (repeat-atom "s" z)
   ((Error (repeat-atom "s" z) (BadArgType 1 Number String))))
+
+; Only the matching arity can reject a written operand. Rejecting the
+; first argument must also leave the second one's effect unexecuted.
+!(assertEqualToResult (range-atom "s" 1)
+  ((Error (range-atom "s" 1) (BadArgType 1 Number String))))
+!(collapse (case (range-atom "bad" (add-atom &self r9-ran))
+   (((Error $call $reason) $reason))))
+!(collapse (match &self r9-ran hit))

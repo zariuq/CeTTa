@@ -8,17 +8,22 @@ Each fixture is first run under a transition bound.  A run that does not
 finish within that bound or the time limit (searches meant for a bounded
 controller, fixtures written for the other profile), or that a resource
 limit stops, is not compared: it is skipped and listed with its reason, as
-are fixtures that answer differently from run to run.  A run ended by any
-other signal is a crash, and fails the law.
+are fixtures that answer differently from run to run.  A fixture that needs
+the optional Prolog library this build lacks is skipped as its own gate
+skips it.  A run ended by any other signal is a crash, and fails the law.
 
 Usage: check_admission_fixture_law.py BINARY [FIXTURE_DIR ...]"""
-import concurrent.futures
+from petta_corpus_jobs import comparisons, needs_absent_prolog
 import glob
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 
+# Keep the fixture's write/read assertions in this run's own directory,
+# as in the other two PeTTa corpus checks.
+FIXTURES = tempfile.TemporaryDirectory(prefix="petta-corpus-fixtures-")
 TIMEOUT = 60
 # The bound under which the machine alone decides which runs are finite.
 TRANSITIONS = "2000000"
@@ -27,7 +32,8 @@ PROFILES = ([], ["--profile", "extended"])
 
 
 def run(binary, path, normalize, profile, bounded):
-    env = dict(os.environ, CETTA_ADMISSION_NORMALIZE=normalize)
+    env = dict(os.environ, CETTA_ADMISSION_NORMALIZE=normalize,
+               CETTA_VALUE_FIXTURE_DIR=FIXTURES.name)
     if bounded:
         env.setdefault("CETTA_PETTA_MACHINE_TRANSITION_LIMIT", TRANSITIONS)
     else:
@@ -90,6 +96,10 @@ def compare_in(binary, path, profile):
 
 
 def compare(binary, path):
+    if needs_absent_prolog(path):
+        return path, [(' '.join(profile) or 'plain',
+                       'skipped: needs the optional Prolog library, absent here')
+                      for profile in PROFILES]
     results = []
     for profile in PROFILES:
         results.append((' '.join(profile) or 'plain',
@@ -103,17 +113,16 @@ def main():
     fixtures = sorted(p for d in directories for p in glob.glob(os.path.join(d, '*.metta'))
                       if os.path.exists(p[:-len('.metta')] + '.expected'))
     differing, skipped, crashes, runs = [], [], [], 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        for path, results in pool.map(lambda p: compare(binary, p), fixtures):
-            for label, result in results:
-                if result is None:
-                    runs += 1
-                elif isinstance(result, str):
-                    skipped.append((path, label, result[len('skipped: '):]))
-                elif result[0] == 'crash':
-                    crashes.append((path, label, result[1], result[2]))
-                else:
-                    differing.append((path, label, result))
+    for path, results in comparisons(fixtures, lambda p: compare(binary, p)):
+        for label, result in results:
+            if result is None:
+                runs += 1
+            elif isinstance(result, str):
+                skipped.append((path, label, result[len('skipped: '):]))
+            elif result[0] == 'crash':
+                crashes.append((path, label, result[1], result[2]))
+            else:
+                differing.append((path, label, result))
     for path, label, which, (code, out, err) in crashes:
         print(f'FAIL: {path} [{label}]: the {which} run ended by signal '
               f'{-code} ({signal.Signals(-code).name})')
@@ -129,7 +138,8 @@ def main():
     print(f'PASS: {runs} runs of {len(fixtures)} PeTTa fixtures (plain and extended '
           f'profiles) answer the same with and without admission by normal form '
           f'({len(skipped)} skipped: unfinished within their budget, stopped by '
-          f'a resource limit, or varying by themselves; none crashed)')
+          f'a resource limit, varying by themselves, or needing the absent Prolog '
+          f'library; none crashed)')
     for path, label, reason in skipped:
         print(f'  {os.path.basename(path)} [{label}]: {reason}')
     return 0

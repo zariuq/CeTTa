@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from check_symbol_lifetimes import ast_holders, classify, declarations
+from check_symbol_lifetimes import ast_holders, classify, declarations, declaration_tree
 
 
 class HolderCensusTest(unittest.TestCase):
@@ -30,7 +30,10 @@ class HolderCensusTest(unittest.TestCase):
         result = subprocess.run(
             [self.clang, "-std=c11", "-fsyntax-only", "-Xclang", "-ast-dump=json", str(self.file)],
             check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        return ast_holders(json.loads(result.stdout), self.root)
+        full = ast_holders(json.loads(result.stdout), self.root)
+        projected = ast_holders(json.loads(result.stdout, object_hook=declaration_tree), self.root)
+        self.assertEqual(full, projected)
+        return projected
 
     def test_compiler_expands_and_distinguishes_storage(self):
         rows = self.scan("""
@@ -56,6 +59,15 @@ void compute(void) { static Alias cached_id; SymbolId local_id; (void)local_id; 
                     "static:.global_id", "static:.thread_id", "static:compute:.cached_id"}
         self.assertEqual({row["member"] for row in rows.values()}, expected)
 
+    def test_nested_declaration_in_statement_expression(self):
+        rows = self.scan("""
+typedef unsigned SymbolId;
+int val(void) {
+  return 1 + ({ static SymbolId stored; (int)stored; });
+}
+""")
+        self.assertEqual({"static:val:.stored"}, {r["member"] for r in rows.values()})
+
     def test_new_holder_cannot_inherit_a_file_default(self):
         before = self.scan("typedef unsigned SymbolId; typedef struct { SymbolId known; } Owner;")
         rules = {key: "owned-vocabulary" for key in before}
@@ -78,11 +90,26 @@ void compute(void) { static Alias cached_id; SymbolId local_id; (void)local_id; 
         fragment.write_text(
             "typedef unsigned SymbolId; "
             "typedef struct { SymbolId known; } Owner;")
+        (self.root / "src/other.c").write_text("int other;\n")
         command = [sys.executable, str(scripts / "check_symbol_lifetimes.py"),
-                   "--clang", self.clang, "--sources", "src/holders.c"]
+                   "--clang", self.clang, "--jobs", "2",
+                   "--sources", "src/holders.c", "src/other.c"]
         first = subprocess.run(command, cwd=self.root, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        cache = self.root / "runtime/symbol-holder-ast-cache"
+        report = self.root / "runtime/symbol-holder-inventory.json"
+        original = json.loads(report.read_text())["holders"][0]["offset"]
+        self.assertEqual(len(list(cache.glob("*.json"))), 2)
+        (self.root / "src/unused.h").write_text("#error unused\n")
+        subprocess.run(command, cwd=self.root, check=True, capture_output=True)
+        self.assertEqual(len(list(cache.glob("*.json"))), 2)
+        # A comment can change the stored offset with identical tokens.
+        fragment.write_text("/* moved */ " + fragment.read_text())
+        subprocess.run(command, cwd=self.root, check=True, capture_output=True)
+        self.assertEqual(len(list(cache.glob("*.json"))), 3)
+        self.assertEqual(json.loads(report.read_text())["holders"][0]["offset"],
+                         original + len("/* moved */ "))
         fragment.write_text(
             "typedef unsigned SymbolId; "
             "typedef struct { SymbolId known, added; } Owner;")
@@ -90,6 +117,7 @@ void compute(void) { static Alias cached_id; SymbolId local_id; (void)local_id; 
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertNotEqual(second.returncode, 0)
         self.assertIn("Owner.added", second.stderr)
+        self.assertEqual(len(list(cache.glob("*.json"))), 4)
 
     def test_unresolved_is_a_destructive_collection_blocker(self):
         rows = self.scan("typedef unsigned SymbolId; typedef struct { SymbolId unknown; } Owner;")

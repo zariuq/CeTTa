@@ -22,6 +22,26 @@
 !(is-alpha-member $x (a b))
 !(is-alpha-member $x (a $y))
 !(is-alpha-member (f $x $x) ((f $a $b)))
+; The list is evaluated wherever the call stands.
+(= (letters ()) ())
+(= (letters (cons $h $t)) (let $rest (letters $t) (cons-atom $h $rest)))
+!(is-alpha-member b (letters (a b)))
+!(if (is-alpha-member c (letters (a b))) yes no)
+!(let $found (is-alpha-member (f $x) (letters ((f a) (f b)))) ($found $x))
+!(let $found (is-alpha-member c (cons a (cons b $open))) ($found (car-atom $open)))
+!(if (== (first-from-pair (letters (a b))) a) same other)
+!(second-from-pair (letters (a b)))
+; A generator's arguments are evaluated before a fold, and inside a forall.
+(= (digits) (1 2))
+(= (many) (superpose (1 2 3)))
+(= (positive $x) (> $x 0))
+!(foldall + (superpose (digits)) 0)
+!(collapse (foldall + (superpose ((many) 10)) 0))
+!(forall (superpose (digits)) positive)
+!(let $l (digits) (foldall + (superpose $l) 0))
+(= (same $x) $x)
+!(collapse (foldall + (same (many)) 0))
+!(collapse (forall (same (superpose (1 -2 3))) positive))
 
 ; `cons` remains relational in pattern positions, including nested spines.
 !(let (cons $head $tail) (1 2 3) ($head $tail))

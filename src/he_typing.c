@@ -1,4 +1,4 @@
-/* he_typing.c — he-prime diagnostics, refinements, checked type-level
+/* he_typing.c — Prime's typing operations: diagnostics, refinements, checked type-level
  * computation, and typed inhabitation search over the shared HE type engine.
  * See he_typing.h for the frame.  Comments here state constraints only. */
 
@@ -996,7 +996,7 @@ static HeEdge consistency_bind(Arena *arena, Atom *actual, Atom *expected, uint6
 }
 
 /* All term-type inference comes from the native profile-aware HE engine.
- * he-prime keeps only diagnostics, refinements, checked type computation, and
+ * The typing operations keep only diagnostics, refinements, checked type computation, and
  * proof search over those shared results. */
 static bool infer_shared_types_mode(Arena *a, Space *space, Atom *term,
                                     uint64_t *fuel, HeTypeSet *out,
@@ -3723,7 +3723,9 @@ bool he_typing_op_data_arg(const char *name, uint32_t arg_index) {
 
 Atom *he_typing_dispatch(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     if (head->kind != ATOM_SYMBOL) return NULL;
-    if (!eval_current_profile_enables_dependent_telescope()) return NULL;
+    /* The typing operations are Prime's; HE's dependent typing has none. */
+    if (!eval_current_profile_enables_dependent_telescope() ||
+        eval_current_language_id() == CETTA_LANGUAGE_HE) return NULL;
     const char *name = atom_symbol_bytes(head);
     if (!he_typing_is_op(name)) return NULL;
 

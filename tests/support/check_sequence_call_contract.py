@@ -38,7 +38,12 @@ def cases(petta, modern):
     for operation in ('car-atom', 'cdr-atom'):
         for value in ('()', '5'):
             source = f'!({operation} {value})\n'
-            if not petta:
+            if not petta and value != '()':
+                # HE's typed check refuses a scalar where the signature
+                # takes an Expression, before the operation runs.
+                expected = (0, wrap(f'(Error ({operation} {value}) '
+                                    '(BadArgType 1 Expression Number))'), '')
+            elif not petta:
                 expected = (0, wrap(f'(Error ({operation} {value}) "{operation} expects a '
                                     'non-empty expression as an argument")'), '')
             elif modern and operation == 'car-atom' and value == '()':
@@ -100,6 +105,62 @@ def cases(petta, modern):
     return entries
 
 
+def space_operand_cases(profile):
+    """Count producer effects independently of the consumer's result shape."""
+    if profile not in ('petta', 'petta-extended', 'prime', 'he-extended'):
+        return
+    petta = profile.startswith('petta')
+    prefix = 'true\n' if petta else '[()]\n[()]\n'
+    for op, args in [('add-atom', ' bar'), ('remove-atom', ' foo'),
+                     ('get-atoms', ''), ('match', ' foo ok'),
+                     ('space-len', ''), ('count-atoms', ''), ('size', ''), ('step!', '')]:
+        # Stable PeTTa leaves these extension calls as data.
+        extension = op in ('space-len', 'count-atoms', 'size', 'step!')
+        effect = '()' if profile == 'petta' and extension else '(hit)'
+        source = f"""!(bind! &s (new-space))
+!(add-atom &s foo)
+(= (src) (let $_ (add-atom &self ran) &s))
+!(let $_ (collapse ({op} (src){args})) done)
+!(collapse (match &self ran hit))
+"""
+        output = 'done\n' + effect + '\n' if petta else f'[done]\n[{effect}]\n'
+        yield 'computed-' + op, source, (0, prefix + output, '')
+
+
+def projected_data_cases(profile):
+    # A sequence operation can return an expression which would compute
+    # if read again. Consumers must observe the returned data.
+    if profile == 'he-extended':
+        yield 'constructed-size', """!(size (cons-atom + (1 2)))
+!(bind! &st (new-state (cdr-atom (x + 1 2))))
+!(size (get-state &st))
+""", (0, '[3]\n[()]\n[2]\n', '')
+    if profile != 'prime':
+        return
+    yield 'size-does-not-run-projected-code', """(= (boom) (let $_ (add-atom &self fired) (1 2 3 4)))
+!(size (cdr-atom (x boom)))
+!(collapse (match &self fired hit))
+""", (0, '[1]\n[()]\n', '')
+    yield 'projected-size', """(= (boom) (1 2 3 4))
+!(size (cdr-atom (x + 1 2)))
+!(size (cdr-atom (x empty)))
+!(size (cdr-atom (x new-space)))
+!(size (cdr-atom (x boom)))
+""", (0, '[3]\n[1]\n[1]\n[1]\n', '')
+    for op, answer in (
+        ('space-len', '(Error (space-len (cdr-atom (x boom))) '
+                      'space-len expects a space as its argument)'),
+        ('count-atoms', '(count-atoms (cdr-atom (x boom)))'),
+        ('step!', '(Error (step! (cdr-atom (x boom))) '
+                  'step! expects a space as its first argument)'),
+    ):
+        source = f"""(= (boom) (let () (add-atom &self fired) &self))
+!(collapse ({op} (cdr-atom (x boom))))
+!(collapse (match &self fired hit))
+"""
+        yield 'projected-' + op, source, (0, f'[({answer})]\n[()]\n', '')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cetta', type=Path)
@@ -108,7 +169,8 @@ def main():
     binary = args.cetta.resolve()
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=False)
-    profiles = [('petta', ['--lang', 'petta'], True, False),
+    profiles = [('prime', ['--lang', 'prime'], False, False),
+                ('petta', ['--lang', 'petta'], True, False),
                 ('petta-extended', ['--lang', 'petta', '--profile', 'extended'], True, False),
                 ('petta11', ['--lang', 'petta@1.1'], True, True),
                 ('he', ['--lang', 'he'], False, False),
@@ -116,7 +178,10 @@ def main():
                 ('he-extended', ['--lang', 'he', '--profile', 'extended'], False, False)]
     rows = []
     for profile, options, petta, modern in profiles:
-        for name, source, expected in cases(petta, modern):
+        entries = [] if profile == 'prime' else cases(petta, modern)
+        entries.extend(projected_data_cases(profile))
+        entries.extend(space_operand_cases(profile))
+        for name, source, expected in entries:
             path = args.out / (profile + '-' + name + '.metta')
             path.write_text(source)
             for machine, reference in [('0', '1'), ('1', '0'), ('1', '1')]:

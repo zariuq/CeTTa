@@ -150,6 +150,16 @@ typedef struct {
      * variable pattern meets.  The machine's case is PeTTa's, where such a
      * key fails, so a case with a variable arm stays with the host. */
     bool case_switches_on_empty;
+    /* HE's typed operations: arithmetic and comparison check their
+     * arguments as written, then cast each one they evaluate at its formal
+     * before the next (interpret_args).  The region computes such an
+     * operation over arguments it evaluates only where `he_operation_plain`
+     * says HE's reading of its written arguments is settled; it checks each
+     * argument's value as it returns, before the next argument runs, and
+     * withdraws a run where a value does not decide.  Otherwise the
+     * equation is no region's. */
+    bool typed_operations;
+    bool (*he_operation_plain)(void *context, Space *space, Atom *expr);
 } CettaOpenEquationHost;
 
 /* Term carriers the compiled region interprets. Sharing is visited once;
@@ -434,6 +444,14 @@ typedef struct {
      * language would evaluate further (an expression the program can
      * reduce, or a variable).  NULL: no row is checked. */
     bool (*value_reducible)(void *context, Space *space, Atom *row);
+    /* HE compares two computed values directly where their kinds settle
+     * equality or one has no type to constrain the other. */
+    bool (*he_equality_needs_check)(Space *space, Atom *left, Atom *right);
+    /* HE: whether evaluating a term may evaluate a space's rows, which may
+     * hold code with effects.  A run that withdraws on an error gives the
+     * host no such goal: it withdraws first, so its replay repeats
+     * nothing. */
+    bool (*he_term_reaches_rows)(void *context, Space *space, Atom *term);
     /* HE's error is a value that replaces the evaluation reading it, and
      * that a completed producer drops beside a success; the region keeps
      * PeTTa's reading.  An error a host goal answers, or one the region
@@ -656,6 +674,11 @@ bool cetta_open_equation_cursor_host_goal(
  * terminal cursor transfer. */
 bool cetta_open_equation_cursor_host_first(
     const CettaOpenEquationCursor *cursor);
+/* Whether the cursor reads the newest host goal's variable INDEX again once
+ * the host passes it back; a variable it does not is the goal's own, such
+ * as a binder only the goal's body reads.  True when unknown. */
+bool cetta_open_equation_cursor_host_var_live(
+    const CettaOpenEquationCursor *cursor, uint32_t index);
 bool cetta_open_equation_cursor_host_return(
     const CettaOpenEquationCursor *cursor, CettaCallOutcome *outcome);
 /* A terminal host goal needs no cursor continuation or alternatives. Its
@@ -758,6 +781,13 @@ CettaOpenEquationStep cetta_open_equation_cursor_continue(
  * of those it borrows from it.  False only when out of memory. */
 bool cetta_open_equation_cursor_detach(CettaOpenEquationCursor *cursor,
                                        const Arena *arena);
+/* The host hands the cursor values that may share the universe's decoded
+ * copies (its answer to a host goal): the cursor keeps their epochs too.
+ * RECLAIMED: the host has released what it made after MARK, its mark at the
+ * storage mark it returned to (term_universe_decode_holder_receive). */
+void cetta_open_equation_cursor_decode_receive(CettaOpenEquationCursor *cursor,
+                                               bool reclaimed,
+                                               TermUniverseDecodeMark mark);
 
 CettaOpenEquationHandoff cetta_open_equation_cursor_handoff(
     const CettaOpenEquationCursor *cursor);

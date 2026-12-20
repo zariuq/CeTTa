@@ -12,6 +12,18 @@ false
 false
 true
 true
+true
+no
+(true a)
+(true c)
+same
+b
+3
+(11 12 13)
+true
+3
+(1 2 3)
+(false)
 (1 (2 3))
 (1 2 (3))
 (4 (5))

@@ -1,0 +1,30 @@
+{
+  "abi_version": "chroma-c-abi-v1",
+  "header": "vendor/chroma/chroma_native_c_abi.h",
+  "header_sha256": "4857a596f0ea07b66dba3560ea7ac820740aea9e7d49dbbac452be22cb60c0f5",
+  "upstream": {
+    "repository": "https://github.com/chroma-core/chroma",
+    "tag": "1.5.9",
+    "commit": "11f3c7435e71024aa0a2b53710a28d3289d922d1",
+    "cargo_locked": true,
+    "hnswlib_crate": "hnswlib v0.8.2",
+    "hnswlib_commit": "6868102b"
+  },
+  "toolchain_contract": {
+    "rustc": "1.92.0 (ded5c06cf 2025-12-08)",
+    "cxx_compiler": "clang-21",
+    "cpp_stdlib": "static LLVM libc++ (std::__1::) + libc++abi",
+    "forbidden_dynamic_deps": [
+      "libpython",
+      "libstdc++",
+      "libc++.so"
+    ]
+  },
+  "exported_symbols": [
+    "chroma_native_open",
+    "chroma_native_request",
+    "chroma_native_close",
+    "chroma_native_free",
+    "chroma_native_buffer_free"
+  ]
+}

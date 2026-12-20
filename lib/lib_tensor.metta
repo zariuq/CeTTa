@@ -196,6 +196,18 @@
 (= (tensor:mask-not $mask)
    (function (chain (eval (__cetta_lib_tensor_mask_not $mask)) $result (return $result))))
 
+; A u8 mask of a vector's elements equal (==) to a value of its dtype.
+(: __cetta_lib_tensor_mask_equal (-> Atom Atom Atom))
+(: tensor:mask-equal (-> %Undefined% %Undefined% Atom))
+(= (tensor:mask-equal $tensor $value)
+   (function (chain (eval (__cetta_lib_tensor_mask_equal $tensor $value)) $result (return $result))))
+
+; The booleans of a u8 mask, as an expression.
+(: __cetta_lib_tensor_to_booleans (-> Atom Atom))
+(: tensor:to-booleans (-> %Undefined% Atom))
+(= (tensor:to-booleans $mask)
+   (function (chain (eval (__cetta_lib_tensor_to_booleans $mask)) $result (return $result))))
+
 (: __cetta_lib_tensor_nonzero (-> Atom Atom))
 (: tensor:nonzero (-> %Undefined% Atom))
 (= (tensor:nonzero $mask)
@@ -231,6 +243,25 @@
 (: tensor:top-k-candidates (-> %Undefined% %Undefined% %Undefined% Atom))
 (= (tensor:top-k-candidates $lower $upper $k)
    (function (chain (eval (__cetta_lib_tensor_top_k_candidates $lower $upper $k)) $result (return $result))))
+
+; Certified 8-bit copy of an f64 matrix: (codes record), codes as two's-complement u8.
+(: __cetta_lib_tensor_int8_rows (-> Atom Atom))
+(: tensor:int8-rows (-> %Undefined% Atom))
+(= (tensor:int8-rows $source)
+   (function (chain (eval (__cetta_lib_tensor_int8_rows $source)) $result (return $result))))
+
+; Bounds on each selected row's f64 score from the int8 copy: (lower upper).
+(: __cetta_lib_tensor_int8_bounds (-> Atom Atom Atom Atom Atom))
+(: tensor:int8-bounds (-> %Undefined% %Undefined% %Undefined% %Undefined% Atom))
+(= (tensor:int8-bounds $codes $record $query $indices)
+   (function (chain (eval (__cetta_lib_tensor_int8_bounds $codes $record $query $indices)) $result (return $result))))
+
+; Selected row identifiers whose exact f64 scores may reach the top k, ties included.
+; Codes and record must come from tensor:int8-rows of the matrix that reranks.
+(: __cetta_lib_tensor_int8_candidates (-> Atom Atom Atom Atom Atom Atom))
+(: tensor:int8-candidates (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom))
+(= (tensor:int8-candidates $codes $record $query $indices $k)
+   (function (chain (eval (__cetta_lib_tensor_int8_candidates $codes $record $query $indices $k)) $result (return $result))))
 
 ; Bounds and compact storage must belong to the same immutable source view.
 ; Returned indices are candidates, including every ambiguous boundary tie.
@@ -270,3 +301,94 @@
       ($norm (if (or (<= $norm 0) (or (isnan-math $norm) (isinf-math $norm)))
         (TensorFailure invalid-value)
         (tensor:matvec-selected $matrix (tensor:scale $query (/ 1.0 $norm)) $indices))))))
+
+; Standard tensor files, recognized by their magic: NumPy .npy (format 1.0 to
+; 3.0), safetensors and CeTTa's CTN1. tensor:load copies, converting what CeTTa
+; does not store (f16 and bf16 to f32, narrower or unsigned integers to i64,
+; big-endian and Fortran order). tensor:map shares the file read-only; it never
+; converts, and fails with the reason when it would have to. With a name, the
+; named tensor of a safetensors file; without, the file's only tensor.
+(: __cetta_lib_tensor_file_info (-> Atom Atom))
+(: tensor:file-info (-> %Undefined% Atom))
+(= (tensor:file-info $path)
+   (function (chain (eval (__cetta_lib_tensor_file_info $path)) $result (return $result))))
+(: __cetta_lib_tensor_load (-> Atom Atom))
+(: __cetta_lib_tensor_load (-> Atom Atom Atom))
+(: tensor:load (-> %Undefined% Atom))
+(: tensor:load (-> %Undefined% %Undefined% Atom))
+(= (tensor:load $path)
+   (function (chain (eval (__cetta_lib_tensor_load $path)) $result (return $result))))
+(= (tensor:load $path $name)
+   (function (chain (eval (__cetta_lib_tensor_load $path $name)) $result (return $result))))
+(: __cetta_lib_tensor_map (-> Atom Atom))
+(: __cetta_lib_tensor_map (-> Atom Atom Atom))
+(: tensor:map (-> %Undefined% Atom))
+(: tensor:map (-> %Undefined% %Undefined% Atom))
+(= (tensor:map $path)
+   (function (chain (eval (__cetta_lib_tensor_map $path)) $result (return $result))))
+(= (tensor:map $path $name)
+   (function (chain (eval (__cetta_lib_tensor_map $path $name)) $result (return $result))))
+(: __cetta_lib_tensor_load_all (-> Atom Atom))
+(: tensor:load-all (-> %Undefined% Atom))
+(= (tensor:load-all $path)
+   (function (chain (eval (__cetta_lib_tensor_load_all $path)) $result (return $result))))
+(: __cetta_lib_tensor_map_all (-> Atom Atom))
+(: tensor:map-all (-> %Undefined% Atom))
+(= (tensor:map-all $path)
+   (function (chain (eval (__cetta_lib_tensor_map_all $path)) $result (return $result))))
+; Every tensor of a file, each shared when CeTTa reads it as stored and
+; copied otherwise.
+(: __cetta_lib_tensor_open_all (-> Atom Atom))
+(: tensor:open-all (-> %Undefined% Atom))
+(= (tensor:open-all $path)
+   (function (chain (eval (__cetta_lib_tensor_open_all $path)) $result (return $result))))
+; Writing goes through a temporary file renamed into place. NumPy data starts
+; at a multiple of 64 bytes and safetensors orders tensors by element width,
+; so a reader can share every tensor. A safetensors entry (name tensor bool)
+; stores a u8 tensor of 0 and 1 as BOOL.
+(: __cetta_lib_tensor_save_npy (-> Atom Atom Atom))
+(: tensor:save-npy (-> %Undefined% %Undefined% Atom))
+(= (tensor:save-npy $path $tensor)
+   (function (chain (eval (__cetta_lib_tensor_save_npy $path $tensor)) $result (return $result))))
+(: __cetta_lib_tensor_save_safetensors (-> Atom Atom Atom))
+(: __cetta_lib_tensor_save_safetensors (-> Atom Atom Atom Atom))
+(: tensor:save-safetensors (-> %Undefined% %Undefined% Atom))
+(: tensor:save-safetensors (-> %Undefined% %Undefined% %Undefined% Atom))
+(= (tensor:save-safetensors $path $entries)
+   (function (chain (eval (__cetta_lib_tensor_save_safetensors $path $entries)) $result (return $result))))
+(= (tensor:save-safetensors $path $entries $metadata)
+   (function (chain (eval (__cetta_lib_tensor_save_safetensors $path $entries $metadata)) $result (return $result))))
+; A string column, as Arrow stores one: i64 offsets [n + 1] into u8 UTF-8 bytes.
+(: __cetta_lib_tensor_string_column (-> Atom Atom))
+(: tensor:string-column (-> %Undefined% Atom))
+(= (tensor:string-column $strings)
+   (function (chain (eval (__cetta_lib_tensor_string_column $strings)) $result (return $result))))
+(: __cetta_lib_tensor_strings (-> Atom Atom Atom))
+(: tensor:strings (-> %Undefined% %Undefined% Atom))
+(= (tensor:strings $offsets $bytes)
+   (function (chain (eval (__cetta_lib_tensor_strings $offsets $bytes)) $result (return $result))))
+; The number of strings, after checking every offset and string.
+(: __cetta_lib_tensor_string_count (-> Atom Atom Atom))
+(: tensor:string-count (-> %Undefined% %Undefined% Atom))
+(= (tensor:string-count $offsets $bytes)
+   (function (chain (eval (__cetta_lib_tensor_string_count $offsets $bytes)) $result (return $result))))
+(: __cetta_lib_tensor_string_at (-> Atom Atom Atom Atom))
+(: tensor:string-at (-> %Undefined% %Undefined% %Undefined% Atom))
+(= (tensor:string-at $offsets $bytes $index)
+   (function (chain (eval (__cetta_lib_tensor_string_at $offsets $bytes $index)) $result (return $result))))
+; A column's rows by value. string-index builds a hash table of the rows,
+; after checking the column as string-count does, and refuses two equal
+; strings; string-find gives the row of a string in it, or -1. string-mask is
+; a u8 mask of the rows equal to a string.
+(: __cetta_lib_tensor_string_index (-> Atom Atom Atom))
+(: tensor:string-index (-> %Undefined% %Undefined% Atom))
+(= (tensor:string-index $offsets $bytes)
+   (function (chain (eval (__cetta_lib_tensor_string_index $offsets $bytes)) $result (return $result))))
+(: __cetta_lib_tensor_string_find (-> Atom Atom Atom Atom Atom))
+(: tensor:string-find (-> %Undefined% %Undefined% %Undefined% %Undefined% Atom))
+(= (tensor:string-find $index $offsets $bytes $value)
+   (function (chain (eval (__cetta_lib_tensor_string_find $index $offsets $bytes $value)) $result (return $result))))
+(: __cetta_lib_tensor_string_mask (-> Atom Atom Atom Atom))
+(: tensor:string-mask (-> %Undefined% %Undefined% %Undefined% Atom))
+(= (tensor:string-mask $offsets $bytes $value)
+   (function (chain (eval (__cetta_lib_tensor_string_mask $offsets $bytes $value)) $result (return $result))))

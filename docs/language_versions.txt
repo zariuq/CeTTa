@@ -9,9 +9,31 @@ Unversioned language names retain their existing defaults.
   he@0.2.10      Hyperon Experimental 0.2.10, the release CeTTa's HE forks.
                  CeTTa develops one fork, not several HE versions; its
                  profiles are variants of it: he (the default, the fork with
-                 its deliberate differences), he-compat (Rust's behavior
-                 where he differs, used to run Rust's own tests), extended
-                 and he-prime.
+                 its deliberate differences), extended, he-dtt (Rust's
+                 dependent-types edition: the repaired release with
+                 dependent typing), and he-compat, deprecated (Rust's
+                 release behavior where he differs).
+                 In he and extended, a failed type match retries after
+                 bounded, pure evaluation of the parts of both types that
+                 have no variables. A part reduces only when evaluation has
+                 one valid result. he-dtt evaluates a type with its
+                 variables held: a step may not decide anything about a
+                 held variable, so an equation applies only if it applies
+                 for every value of it, and (plus (S $n) Z) becomes
+                 (S (plus $n Z)) while (plus $n Z) stays. Each demand for
+                 a held index's value is a separate suspended evaluation.
+                 Each suspension survives exactly once. Atom parameters
+                 hold syntax, which if-equal can compare. A symbolic call
+                 stays as written when its signatures disagree on whether
+                 an argument is held. Whether a call is
+                 well typed, and how, does not depend on where each
+                 argument stands: an equality a call in it leaves open waits
+                 until the other arguments are matched, the parts of a type
+                 constructor around it bind as usual, and the pending
+                 equalities are then decided as their variables allow.
+                 In every profile, function runs its body as minimal MeTTa,
+                 as Rust HE does: a non-instruction body is data, and only a
+                 body that becomes (return X) returns.
   petta          Corrected stable PeTTa; extended remains an explicit profile.
                  petta@stable-fixed names this same current contract. The
                  historical 1.0.6 endpoint is no longer registered. Imports

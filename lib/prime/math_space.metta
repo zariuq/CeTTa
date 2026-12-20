@@ -138,6 +138,15 @@
        ((type (try (type:check $theory $proof $statement $budget)))
         (hol (try (hol:proves $theory $proof $statement $budget)))
         ($other (Math:UnsupportedChecker $kind)))))))
+; A checker that fails leaves the check undetermined: the attempt records its
+; reason instead of being lost with the error.
+(: math-internal:checked (-> Atom %Undefined%))
+(= (math-internal:checked $checking)
+   (case $checking
+     (((Error $call $reason) (Undetermined $reason))
+      ($value $value))))
+; A checker's answer comes unevaluated, so its error reaches the Error branch.
+(: math:verdict (-> Atom %Undefined%))
 (= (math:verdict $raw)
    (case $raw
      ((True checked) (False rejected)
@@ -155,7 +164,7 @@
      (case (math:goal-entry $project $goal)
        (((Math:Goal $goal $kind $statement $description)
           (let* (($key (math:task-key $project $goal))
-                 ($raw (math:check-native $project $kind $statement (quote $proof) $budget))
+                 ($raw (math-internal:checked (math:check-native $project $kind $statement (quote $proof) $budget)))
                  ($verdict (math:verdict $raw))
                  ($record (Math:Attempt $id $goal $strategy $key (quote $proof) $verdict $raw))
                  ($records (math:records $project)))

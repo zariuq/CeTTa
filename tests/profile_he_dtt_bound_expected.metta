@@ -1,0 +1,7 @@
+(: f (-> $t $t Bool))
+(= (f $x $y) True)
+!(f 1 "a")
+(: g (-> (List $t) $t Bool))
+(: List (-> Type Type))
+(: nil (List Number))
+!(g nil "s")

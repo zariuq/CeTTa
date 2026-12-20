@@ -267,9 +267,13 @@ static void test_grounded_profile_inference(
     assert(count == 1u && atom_eq(types[0], atom_expr2(
         &arena, atom_symbol(&arena, "StateMonad"), string)));
     free(types);
+    /* HE types a state whose value has no type (StateMonad %Undefined%),
+     * which get-state's (StateMonad $t) reads. */
     cell.content_type = NULL;
     count = service->infer(&space, &arena, state, &types);
-    assert(count == 1u && atom_is_symbol(types[0], "State"));
+    assert(count == 1u && atom_eq(types[0], atom_expr2(
+        &arena, atom_symbol(&arena, "StateMonad"),
+        atom_symbol(&arena, "%Undefined%"))));
     free(types);
     eval_profiled_type_cache_free_for_current_thread();
     space_free(&space);

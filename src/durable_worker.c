@@ -25,6 +25,10 @@ typedef struct {
     char after_epoch[33];
     int64_t after_revision;
     uint64_t due;
+    /* The store position at which this wait last read no new work. */
+    bool read;
+    char read_epoch[33];
+    int64_t read_revision;
 } Peer;
 struct CettaWorkerEndpoint {
     CettaDurableStore *store;
@@ -261,6 +265,20 @@ static uint64_t monotonic_ms(void);
  * unanswered tasks do not trigger repeated wakes; only new work or a new
  * store epoch does. This is a notification, never a receive or receipt. */
 static CettaDurableStatus watch_task(CettaWorkerEndpoint *e, Peer *p, bool initial) {
+    /* Nothing published since the last read found this wait current: the
+     * same read would find the same, so only its deadline can end it. */
+    if (!initial && p->read) {
+        char epoch[33]; int64_t revision;
+        CettaDurableStatus s=cetta_durable_position(e->store,epoch,&revision);
+        if (s!=DURABLE_OK) return s;
+        if (!strcmp(epoch,p->read_epoch) && revision==p->read_revision) {
+            if (monotonic_ms()<p->due) return DURABLE_OK;
+            char token[64];
+            snprintf(token,sizeof(token),"%s.%" PRId64,epoch,revision);
+            p->waiting=false; p->read=false;
+            return reply(p,WORKER_IDLE,token,NULL,0);
+        }
+    }
     CettaDurableSnapshot snapshot={0},ordinary={0};
     int64_t since=initial?INT64_MAX:p->after_revision;
     CettaDurableStatus s=cetta_durable_next_in_partition(e->store,CONTROL_READY_SPACE,e->prefix,NULL,since,&snapshot);
@@ -277,8 +295,12 @@ static CettaDurableStatus watch_task(CettaWorkerEndpoint *e, Peer *p, bool initi
     char token[64];
     snprintf(token, sizeof(token), "%s.%" PRId64, snapshot.epoch, snapshot.revision);
     if (initial || changed || monotonic_ms() >= p->due) {
-        p->waiting = false;
+        p->waiting = false; p->read = false;
         s = reply(p, changed ? WORKER_PENDING : WORKER_IDLE, token, NULL, 0);
+    } else {
+        /* The earlier read's position, as for the token. */
+        p->read = true; memcpy(p->read_epoch, snapshot.epoch, 33);
+        p->read_revision = snapshot.revision;
     }
     cetta_durable_snapshot_free(&snapshot);cetta_durable_snapshot_free(&ordinary);
     return s;
@@ -306,7 +328,7 @@ static CettaDurableStatus start_watch(CettaWorkerEndpoint *e, Peer *p, const cha
         return reply(p, WORKER_INVALID, "", NULL, 0);
     memcpy(p->after_epoch, token, 32); p->after_epoch[32] = 0;
     p->after_revision = revision; p->due = monotonic_ms() + milliseconds;
-    p->waiting = true;
+    p->waiting = true; p->read = false;
     return watch_task(e, p, false);
 }
 CettaDurableStatus cetta_worker_endpoint_wait(CettaWorkerEndpoint *e,
@@ -332,6 +354,33 @@ CettaDurableStatus cetta_worker_endpoint_wait_io(CettaWorkerEndpoint *e,
         fds[i+3]=(struct pollfd){e->peers[i].fd,e->peers[i].reply?POLLOUT:POLLIN,0};
     int n=poll(fds,e->peer_capacity+3u,(int)timeout_ms);
     return n<0 && errno!=EINTR?DURABLE_IO:DURABLE_OK;
+}
+uint64_t cetta_worker_endpoint_next_deadline_ms(const CettaWorkerEndpoint *e) {
+    if (!e) return UINT64_MAX;
+    uint64_t best = UINT64_MAX;
+    for (size_t i = 0; i < e->peer_capacity; ++i) {
+        const Peer *p = &e->peers[i];
+        if (p->fd < 0) continue;
+        uint64_t due = p->waiting ? p->due : (p->touched <= UINT64_MAX - 30000 ? p->touched + 30000 : UINT64_MAX);
+        if (due < best) best = due;
+    }
+    return best;
+}
+CettaDurableStatus cetta_worker_endpoint_wait_extra(CettaWorkerEndpoint *e,
+        const struct pollfd *extra, size_t extra_count, unsigned timeout_ms) {
+    if (!e || (extra_count && !extra) || timeout_ms > 60000) return DURABLE_INVALID;
+    size_t total = 1u + e->peer_capacity + extra_count;
+    struct pollfd stack_fds[64];
+    struct pollfd *fds = total <= 64u ? stack_fds : malloc(total * sizeof(*fds));
+    if (!fds) return DURABLE_NOMEM;
+    fds[0] = (struct pollfd){e->listener, POLLIN, 0};
+    for (size_t i = 0; i < e->peer_capacity; ++i)
+        fds[1u + i] = (struct pollfd){e->peers[i].fd, e->peers[i].reply ? POLLOUT : POLLIN, 0};
+    for (size_t i = 0; i < extra_count; ++i) fds[1u + e->peer_capacity + i] = extra[i];
+    int n = poll(fds, (nfds_t)total, (int)timeout_ms);
+    int err = errno;
+    if (fds != stack_fds) free(fds);
+    return n < 0 && err != EINTR ? DURABLE_IO : DURABLE_OK;
 }
 static CettaDurableStatus result(CettaWorkerEndpoint *e, Peer *p, const char *id,
                                 const unsigned char *body, size_t size, bool receipt) {
@@ -415,7 +464,7 @@ static CettaDurableStatus submit(CettaWorkerEndpoint *e, Peer *p, const char *id
 }
 static CettaDurableStatus request(CettaWorkerEndpoint *e, Peer *p, const unsigned char *packet, size_t size) {
     /* A new request replaces this peer's outstanding notification wait. */
-    p->waiting = false;
+    p->waiting = false; p->read = false;
     if (size<6 || size>CETTA_WORKER_PACKET_MAX || memcmp(packet,"CWP1",4) || packet[5]>64 || 6u+packet[5]>size)
         return reply(p,WORKER_INVALID,"",NULL,0);
     char id[65]; size_t n=packet[5]; memcpy(id,packet+6,n); id[n]=0;

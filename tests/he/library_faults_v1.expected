@@ -1,0 +1,9 @@
+(SourceSubmissionRejectedV1 boom)
+[()]
+[()]
+[()]
+[((BNF:ReadFault text-codec (Error __cetta_lib_deterministic_equations_run "langdef:string->codepoints expects a string")))]
+[((bnf-v1:text-cons 111 (bnf-v1:text-cons 107 (bnf-v1:text-nil))))]
+[((TPTP:StageFault parse (Error src msg)))]
+[((TPTP:StageFault include-resolution-result (Error src msg)))]
+[(())]

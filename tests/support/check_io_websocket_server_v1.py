@@ -34,11 +34,13 @@ printed results and what the clients observed are both checked:
 - the io runtime's own client (ws:connect) against its listener, both ways.
 """
 import argparse
+import atexit
 import base64
 import hashlib
 import os
 import queue
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -215,6 +217,22 @@ FLOOD = HEAD + r'''
 '''
 
 
+# A check that fails, raises or is terminated still stops every program it
+# started: a listening program outlives its check otherwise.
+STARTED = []
+
+
+def stop_started():
+    for process in STARTED:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+atexit.register(stop_started)
+signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+
+
 class Program:
     """A running case program whose output lines arrive on a queue."""
 
@@ -223,6 +241,7 @@ class Program:
         path.write_text(source, encoding="utf-8")
         self.process = subprocess.Popen([str(binary), "--lang", "petta", str(path)], stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
+        STARTED.append(self.process)
         self.lines = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.port = None

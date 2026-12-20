@@ -271,6 +271,10 @@ struct TermUniverse {
     /* Lazily allocated ownership slots for entries without a record. A
      * scoped reader can keep an image after its entry is reclaimed. */
     struct TermUniverseFallbackSlots *fallbacks;
+    /* Where the decoded copies of record-backed entries live when the
+     * universe keeps them in epochs (term_universe_enable_decode_epochs);
+     * NULL keeps them in the persistent arena for the universe's life. */
+    struct TermUniverseDecodeEpochs *decode_epochs;
     uint64_t fallback_bytes;
     /* Called only at an exclusive universe collection boundary. */
     void (*resource_collector)(TermUniverse *);
@@ -563,6 +567,104 @@ void term_universe_collection_inhibit_leave(TermUniverse *universe);
  * using the universe: a safe point lies outside concurrent evaluation. */
 bool term_universe_collect(TermUniverse *universe,
                            TermUniverseCollectionReport *out);
+/* ── Decoded-copy epochs ────────────────────────────────────────────────
+ *
+ * A record's decoded atom is a cache: the record can be decoded again.  A
+ * universe that keeps decoded copies in epochs allocates each one in its
+ * current epoch's own storage instead of the persistent arena, so the copies
+ * of collected entries can be freed although a reader may still hold one.
+ *
+ * - Closing the current epoch clears every slot that holds one of its
+ *   atoms, so later reads decode afresh into the next epoch and an epoch's
+ *   atoms point only into the same epoch or into the persistent arena.
+ * - An epoch's atoms are settled for no other arena: every copy copies
+ *   them, and an atom built in long-lived storage copies such a child
+ *   instead of sharing it.  term_universe_store_atom, whose callers keep its
+ *   atom, pins the entry's copy in the persistent arena.
+ * - A holder of decoded copies (a machine running on the thread, or the
+ *   thread itself) records the epochs whose atoms it may keep.  A read adds
+ *   the current epoch to the innermost holder; a holder that ends adds its
+ *   set to the holder below it, since its results may carry what it read; a
+ *   holder's collection that copies out an epoch's atoms removes that
+ *   epoch, and a top-level form's start empties the thread's own set.  A
+ *   closed epoch is freed once no thread's holders keep it.
+ *
+ * MeTTapedia GSLT/Dynamics/EpochReclamation proves this protocol: a closed
+ * epoch older than every live owner's last collection holds no reachable
+ * atom (freeable_unreachable).  CETTA_DECODE_EPOCHS=0 keeps the persistent
+ * arena; CETTA_DECODE_EPOCH_KB sets an epoch's least budget (1024 by default);
+ * CETTA_DECODE_EPOCH_POISON=1 overwrites a freed epoch before releasing it. */
+bool term_universe_enable_decode_epochs(TermUniverse *universe);
+/* The current epoch's number. */
+uint64_t term_universe_decode_clock(void);
+/* Free every closed epoch that no thread's holders keep. */
+void term_universe_decode_epochs_release(void);
+/* Whether ATOM lies in an epoch's storage (current or closed). */
+bool term_universe_atom_in_decode_epoch(const Atom *atom);
+/* Whether IDENTITY names an unfreed epoch's storage; without a lock. */
+bool term_universe_identity_is_decoded(uint32_t identity);
+/* For an unfreed epoch's storage named IDENTITY: its reset epoch, which with
+ * the identity names that storage for its life (an epoch's storage is never
+ * reset, and a later arena of the same identity has a higher one). */
+bool term_universe_decode_arena_epoch(uint32_t identity, uint64_t *reset_epoch);
+/* The entry's atom for a holder that keeps it for the universe's life (a
+ * program's definitions): a persistent copy, pinned in the entry's slot, never
+ * an epoch's. */
+Atom *term_universe_get_pinned_atom(const TermUniverse *universe, AtomId id);
+
+/* A holder of decoded copies.  Epoch e is bit (e mod 64) of its set: at most
+ * 64 epochs are unfreed at a time.  An epoch closes when its storage reaches
+ * the budget: CETTA_DECODE_EPOCH_KB (1024 by default), or a quarter of the
+ * closed epochs still unfreed when that is more, so long-kept epochs do not
+ * exhaust the 64. */
+typedef struct TermUniverseDecodeHolder {
+    uint64_t held;
+    /* Names this holder's current run among every holder's (its thread's
+     * number and the push's), for marks (term_universe_decode_mark_now). */
+    uint64_t thread_number, push_number;
+    struct TermUniverseDecodeHolder *below;
+    /* While it is suspended (it left and lives on): the thread that counts
+     * its set among the epochs it keeps.  Any thread may resume or forget
+     * it. */
+    void *suspended_on;
+} TermUniverseDecodeHolder;
+#define TERM_UNIVERSE_DECODE_HOLDER_INIT { 0u, 0u, 0u, NULL, NULL }
+void term_universe_decode_holder_push(TermUniverseDecodeHolder *holder);
+/* The holder ends and its results may carry what it read: the holder below
+ * keeps its epochs too. */
+void term_universe_decode_holder_pop(TermUniverseDecodeHolder *holder);
+/* A holder that lives on (a suspended cursor) stops running.  What it hands
+ * out (a host goal, an answer) may share its decoded copies, so the holder
+ * below keeps its epochs too, until a reclaim restores that holder's set
+ * (term_universe_decode_holder_receive). */
+void term_universe_decode_holder_leave(TermUniverseDecodeHolder *holder);
+/* A holder that left ends (a closed cursor): what it kept goes with it. */
+void term_universe_decode_holder_forget(TermUniverseDecodeHolder *holder);
+/* The running holder and its set now.  A host records the mark with a
+ * storage mark that a later reclaim returns to. */
+typedef struct TermUniverseDecodeMark {
+    uint64_t thread_number, push_number, held;
+} TermUniverseDecodeMark;
+TermUniverseDecodeMark term_universe_decode_mark_now(void);
+/* The running holder hands HOLDER (one that left it) values that may share
+ * its decoded copies: HOLDER keeps its epochs too.  RECLAIMED: the giver has
+ * since released everything it made after MARK, so, when MARK names it, it
+ * keeps only what it kept then. */
+void term_universe_decode_holder_receive(TermUniverseDecodeHolder *holder,
+                                         bool reclaimed,
+                                         TermUniverseDecodeMark mark);
+/* Whether a collection of HOLDER that copies out every decoded copy it
+ * keeps (term_universe_decode_holder_emptied) is due: the closed epochs it
+ * alone keeps, which that collection lets be freed, amount to the epoch
+ * budget and to half of COLLECT_BYTES, the storage the collection reaches.
+ * Its cost is then repaid by the decoding that filled those epochs. */
+bool term_universe_decode_detach_due(const TermUniverseDecodeHolder *holder,
+                                     size_t collect_bytes);
+/* HOLDER copied out every decoded copy it kept, of every epoch. */
+void term_universe_decode_holder_emptied(TermUniverseDecodeHolder *holder);
+/* A top-level form begins on this thread: its earlier results are dead. */
+void term_universe_decode_top_level_begin(void);
+
 /* A safe point: collect when the trigger asks for it.  The trigger keeps a
  * collection's work proportional to the entries made since the last one. */
 bool term_universe_collect_at_safe_point(TermUniverse *universe,

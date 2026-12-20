@@ -10,6 +10,8 @@
  * test share these. */
 
 void cetta_crypto_wipe(void *bytes, size_t length);
+bool cetta_crypto_compare_digest(const uint8_t *a, size_t a_len,
+                                 const uint8_t *b, size_t b_len);
 bool cetta_crypto_entropy(uint8_t *out, size_t length);
 
 /* HMAC-SHA256 (RFC 2104) of the concatenation of `count` message parts. */
@@ -21,6 +23,19 @@ void cetta_crypto_hmac_sha256(const uint8_t *key, size_t key_len,
  * else should use it. */
 void cetta_crypto_sha1(const uint8_t *const *parts, const size_t *lengths, size_t count,
                        uint8_t out[20]);
+/* MD5 (RFC 1321) incremental byte-exact digest for non-cryptographic
+ * compatibility sentinels and content fingerprints (not collision-resistant). */
+typedef struct {
+    uint32_t state[4];
+    uint64_t byte_len;
+    uint8_t block[64];
+    uint32_t block_len;
+} CettaCryptoMd5;
+
+void cetta_crypto_md5_init(CettaCryptoMd5 *md5);
+void cetta_crypto_md5_update(CettaCryptoMd5 *md5, const uint8_t *bytes, size_t len);
+void cetta_crypto_md5_finish(CettaCryptoMd5 *md5, uint8_t out[16]);
+void cetta_crypto_md5_finish_hex(CettaCryptoMd5 *md5, char out[33]);
 /* ChaCha20 (RFC 8439) with a 32-bit block counter and a 96-bit nonce. */
 void cetta_crypto_chacha20(const uint8_t key[32], const uint8_t nonce[12],
                            uint32_t counter, const uint8_t *in, uint8_t *out,

@@ -274,10 +274,14 @@ def parse_perf(stderr):
     return counters
 
 
-def execute(binary, case, source, seed, perf=True, fixed_layout=False):
+def execute(binary, case, source, seed, perf=True, fixed_layout=False,
+            heap_offset=None, preload=None):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("CETTA_")}
     env["CETTA_PLACEMENT_KEY"] = str(seed)
+    if heap_offset and preload:
+        env["CETTA_LAYOUT_HEAP_OFFSET"] = str(heap_offset)
+        env["LD_PRELOAD"] = " ".join(filter(None, (str(preload), env.get("LD_PRELOAD"))))
     argv = command(binary, case, source)
     if perf:
         argv = ["perf", "stat", "--no-big-num", "-x", ";", "-e",
@@ -294,6 +298,29 @@ def execute(binary, case, source, seed, perf=True, fixed_layout=False):
 
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+# Which byte of a page each heap object starts at is fixed for one binary and
+# input, and it can decide whether hot loads split across pages: the same
+# work then costs several percent more cycles.  Seeds and address-space
+# randomization move whole pages, never these offsets, so each matched pair
+# also shifts both programs' heaps by the same offset, 0 to 4080 bytes in
+# steps of 16.  Fixed-layout runs keep one placement.
+HEAP_OFFSET_STEPS = 256
+
+
+def build_heap_offset_preload(root, work):
+    source = root / "tests" / "support" / "heap_offset_preload.c"
+    target = work / "heap_offset_preload.so"
+    compiler = os.environ.get("CC", "cc")
+    run = subprocess.run([compiler, "-O2", "-shared", "-fPIC", "-o", str(target), str(source)],
+                         capture_output=True, text=True)
+    return target if run.returncode == 0 and target.is_file() else None
+
+
+def heap_offset(seed, turn):
+    mixed = (seed * 2654435761 + (turn + 1) * 40503) & 0xffffffff
+    return (mixed % HEAP_OFFSET_STEPS) * 16
 
 
 def compare_samples(case, baseline, candidate):
@@ -338,17 +365,28 @@ def interval(deltas):
             "samples": len(deltas)}
 
 
-def instruction_verdict(deltas):
-    """Instruction counts decide, and exactly.
+# Instruction counts of one binary still move with where memory lands
+# (tables keyed by address): comparing an executable with itself, the 95%
+# interval of the median paired delta reaches three thousandths of the count
+# (a PeTTa join). A change within this share of the baseline's own median is
+# no change; a rise beyond it is a regression.
+INSTRUCTION_RESOLUTION_SHARE = 0.005
 
-    The interval of the median paired delta at or below zero passes; wholly
-    above zero fails; anything else is undecided, never a pass.
+
+def instruction_verdict(deltas, baseline=()):
+    """Instruction counts decide.
+
+    The interval of the median paired delta at or below the resolution (a
+    share of the baseline's median count) passes; wholly above it fails;
+    anything else is undecided, never a pass.
     """
     if not deltas:
         return "unavailable", None
     detail = interval(deltas)
-    verdict = ("pass" if detail["upper_95"] <= 0 else
-               "fail" if detail["lower_95"] > 0 else "inconclusive")
+    detail["resolution"] = (INSTRUCTION_RESOLUTION_SHARE * statistics.median(baseline)
+                            if baseline else 0.0)
+    verdict = ("pass" if detail["upper_95"] <= detail["resolution"] else
+               "fail" if detail["lower_95"] > detail["resolution"] else "inconclusive")
     return verdict, detail
 
 
@@ -373,7 +411,7 @@ def time_verdict(deltas, baseline, floor=0.0):
 
 def qualify_pairs(case, pairs):
     deltas = {"instructions:u": [], "cycles:u": [], "seconds": []}
-    before = {"cycles:u": [], "seconds": []}
+    before = {"instructions:u": [], "cycles:u": [], "seconds": []}
     pair_verdicts = []
     for baseline, candidate in pairs:
         verdict, reason = compare_samples(case, baseline, candidate)
@@ -382,6 +420,7 @@ def qualify_pairs(case, pairs):
             deltas["seconds"].append(candidate["seconds"] - baseline["seconds"])
             before["seconds"].append(baseline["seconds"])
             before["cycles:u"].append(baseline["counters"]["cycles:u"])
+            before["instructions:u"].append(baseline["counters"]["instructions:u"])
             for event in ("instructions:u", "cycles:u"):
                 deltas[event].append(candidate["counters"][event] -
                                      baseline["counters"][event])
@@ -389,7 +428,8 @@ def qualify_pairs(case, pairs):
         return "fail", {"pair_validation": pair_verdicts}
     if any(verdict == "unavailable" for verdict, _ in pair_verdicts):
         return "unavailable", {"pair_validation": pair_verdicts}
-    instructions, instruction_detail = instruction_verdict(deltas["instructions:u"])
+    instructions, instruction_detail = instruction_verdict(deltas["instructions:u"],
+                                                           before["instructions:u"])
     cycles, cycle_detail = time_verdict(deltas["cycles:u"], before["cycles:u"])
     seconds, seconds_detail = time_verdict(deltas["seconds"], before["seconds"],
                                            WALL_RESOLUTION_SECONDS)
@@ -429,6 +469,21 @@ def self_test():
             print(f"FAIL: performance-gate self-test {name}: {actual}, expected {expected}")
             return 1
         print(f"PASS: performance-gate self-test {name}: {actual}")
+    # At realistic counts, layout noise within the resolution is no change,
+    # and a rise beyond it still fails.
+    for name, candidates, expected in (
+            ("instruction noise within the resolution",
+             [(1000040, 1000000, 1.0), (999970, 1000000, 1.0), (1000010, 1000000, 1.0)], "pass"),
+            ("instruction rise beyond the resolution",
+             [(1010000, 1000000, 1.0), (1009000, 1000000, 1.0), (1011000, 1000000, 1.0)], "fail")):
+        actual = qualify_pairs(case, [
+            (sample(instructions=1000000, cycles=1000000),
+             sample(instructions=count, cycles=cycles, seconds=seconds))
+            for count, cycles, seconds in candidates])[0]
+        if actual != expected:
+            print(f"FAIL: performance-gate self-test {name}: {actual}, expected {expected}")
+            return 1
+        print(f"PASS: performance-gate self-test {name}: {actual}")
     controls = [
         ("output mismatch", sample(), sample(output="wrong\n", instructions=99), "fail"),
         ("unavailable counters", sample(), sample(instructions=None), "unavailable"),
@@ -440,6 +495,38 @@ def self_test():
             return 1
         print(f"PASS: performance-gate self-test {name}: {actual}")
     return 0
+
+
+def caller_make_overrides():
+    """The calling make's command-line variables (BUILD, ENABLE_..., and so
+    on), so the baseline is built in the candidate's configuration: a
+    baseline of another configuration measures the configuration, not the
+    change. The performance gate's own variables are left out."""
+    overrides = os.environ.get("MAKEFLAGS", "").partition(" -- ")[2]
+    words = [word.replace("\\ ", " ") for word in re.split(r"(?<!\\) ", overrides) if word]
+    return [word for word in words
+            if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word)
+            and not word.startswith(("ORDINARY_PERFORMANCE_", "BIN=", "SUITE_STAGE=",
+                                     "SUITE_TARGETS=", "SUITE_FAILED=", "SUITE_JOBS=",
+                                     "SUITE_MEMORY_MIB=", "SUITE_BASE=", "SUITE_KEEP_GOING="))]
+
+
+def same_settings(stored, current):
+    """Make reverses overrides when passing through another make level.
+
+    Accept that permutation for distinct literal assignments only. Preserve
+    order for repeated names or references to other Make variables. The first
+    line pins the revision (and for a staged candidate, its binary tag).
+    """
+    if stored == current:
+        return True
+    tag, _, flags = stored.partition("\n")
+    wanted, _, overrides = current.partition("\n")
+    if tag != wanted or "$" in overrides:
+        return False
+    lines = overrides.splitlines()
+    names = {line.partition("=")[0] for line in lines}
+    return len(names) == len(lines) and sorted(flags.splitlines()) == sorted(lines)
 
 
 def own_make_environment():
@@ -457,14 +544,72 @@ def own_make_environment():
     return env
 
 
+def stage_candidate(root, candidate, work):
+    """Stage both executables in their own archives, away from build products.
+
+    An iteration may change the library before commit. Include these changes
+    in the measured candidate and keep any working copy binary out of the
+    cache of committed baselines, even when only the C sources changed.
+    """
+    full = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root,
+                          capture_output=True, text=True, check=True).stdout.strip()
+    tracked = subprocess.check_output(
+        ["git", "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", full, "--"],
+        cwd=root)
+    extra = subprocess.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard"],
+                                    cwd=root)
+    edits = {os.fsdecode(p) for p in (tracked + extra).split(b"\0") if p}
+    tag = full + "-" + hashlib.sha256(candidate.read_bytes()).hexdigest()[:16]
+    directory = work / (("working-" if edits else "candidate-") + tag)
+    binary = directory / "cetta"
+    stamp = directory / ".ordinary-candidate-staged"
+    # The configuration is recorded too: a later run whose baseline is this
+    # commit, in this configuration, reuses this staging instead of building.
+    key = tag + "\n" + "\n".join(caller_make_overrides()) + "\n"
+    if not edits and binary.is_file() and stamp.is_file() and same_settings(stamp.read_text(), key):
+        return binary
+    if directory.exists():
+        shutil.rmtree(directory)
+    directory.mkdir(parents=True)
+    archive = work / f"candidate-{tag}.tar"
+    subprocess.run(["git", "archive", "--format=tar", f"--output={archive}", full],
+                   cwd=root, check=True)
+    subprocess.run(["tar", "-xf", archive, "-C", directory], check=True)
+    archive.unlink()
+    for path in sorted(edits):
+        if not path.startswith("lib/"):
+            continue
+        dest = directory / path
+        dest.unlink(missing_ok=True)
+        if (root / path).is_file():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / path, dest, follow_symlinks=False)
+    shutil.copy2(candidate, binary)
+    if not edits:
+        stamp.write_text(key)
+    return binary
+
+
 def build_baseline(root, revision, work):
     full = subprocess.run(["git", "rev-parse", revision], cwd=root,
                           capture_output=True, text=True, check=True).stdout.strip()
+    configuration = caller_make_overrides()
     directory = work / f"source-{full}"
     binary = directory / "cetta"
     stamp = directory / ".ordinary-baseline-built"
-    if binary.is_file() and stamp.is_file() and stamp.read_text() == full + "\n":
+    key = full + "\n" + "\n".join(configuration) + "\n"
+    if binary.is_file() and stamp.is_file() and same_settings(stamp.read_text(), key):
         return binary
+    # A candidate staged from this commit in this configuration, as the last
+    # qualification of the deployed engine left it, is the same executable.
+    for staged in sorted(work.glob(f"candidate-{full}-*"), key=lambda path: path.stat().st_mtime,
+                         reverse=True):
+        mark = staged / ".ordinary-candidate-staged"
+        if ((staged / "cetta").is_file() and mark.is_file() and
+                same_settings(mark.read_text(),
+                              staged.name.removeprefix("candidate-") + "\n" +
+                              "\n".join(configuration) + "\n")):
+            return staged / "cetta"
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir(parents=True)
@@ -473,10 +618,11 @@ def build_baseline(root, revision, work):
                    cwd=root, check=True)
     subprocess.run(["tar", "-xf", archive, "-C", directory], check=True)
     archive.unlink()
-    subprocess.run(["make", "-s", "BUILD=python", "ENABLE_RUNTIME_STATS=0",
-                    "BIN=cetta", "-j3"], cwd=directory, check=True,
+    jobs = int(os.environ.get("CETTA_SUITE_BUILD_JOBS", "3"))
+    subprocess.run(["make", "-s", *(configuration or ["BUILD=python"]), "ENABLE_RUNTIME_STATS=0",
+                    "BIN=cetta", f"-j{jobs}"], cwd=directory, check=True,
                    env=own_make_environment())
-    stamp.write_text(full + "\n")
+    stamp.write_text(key)
     return binary
 
 
@@ -535,7 +681,7 @@ def main():
     root = args.root.resolve()
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    candidate = args.candidate.resolve()
+    candidate = stage_candidate(root, args.candidate.resolve(), work)
     try:
         baseline = args.baseline.resolve() if args.baseline else \
             build_baseline(root, args.baseline_rev, work)
@@ -544,12 +690,15 @@ def main():
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"UNAVAILABLE: ordinary-performance baseline is unusable: {error}")
         return 2
+    preload = None if args.fixed_layout else build_heap_offset_preload(root, work)
     report = {"candidate": str(candidate), "baseline": str(baseline),
               "candidate_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
               "baseline_sha256": hashlib.sha256(baseline.read_bytes()).hexdigest(),
               "rounds": args.rounds, "seeds": args.seeds,
               "max_batches": MAX_BATCHES,
               "fixed_layout": args.fixed_layout,
+              "heap_offsets": ("fixed layout" if args.fixed_layout else
+                               "sampled per matched pair" if preload else "unavailable"),
               "method": "alternating matched pairs; median paired delta; fixed-seed percentile bootstrap; instructions: at or below zero passes, above zero fails, otherwise resampled then undecided; cycles: a measured loss fails; a failure must repeat on fresh samples; wall time reported",
               "cases": {}}
     overall = "pass"
@@ -579,12 +728,15 @@ def main():
                         if turn % 2:
                             order = tuple(reversed(order))
                         pair = {}
+                        offset = None if args.fixed_layout else heap_offset(seed, turn)
                         for label, binary in order:
                             pair[label] = execute(binary, case, source, seed,
-                                                  fixed_layout=args.fixed_layout)
+                                                  fixed_layout=args.fixed_layout,
+                                                  heap_offset=offset, preload=preload)
                         pairs.append((pair["baseline"], pair["candidate"]))
                         verdict, reason = compare_samples(case, pair["baseline"], pair["candidate"])
-                        rows.append({"seed": seed, "turn": turn, "validation": verdict,
+                        rows.append({"seed": seed, "turn": turn, "heap_offset": offset,
+                                     "validation": verdict,
                                      "validation_reason": reason,
                                      "baseline_seconds": pair["baseline"]["seconds"],
                                      "candidate_seconds": pair["candidate"]["seconds"],

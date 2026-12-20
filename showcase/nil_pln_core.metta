@@ -1,4 +1,4 @@
-; Nil Geisweiller's dependent-PLN wishes, ported to the he-prime checked typer.
+; Nil Geisweiller's dependent-PLN wishes, ported to Prime's checked typer.
 ; Proof constructors are ordinary typed MeTTa terms.  Formula functions are
 ; explicitly admitted for bounded computation inside dependent codomains.
 

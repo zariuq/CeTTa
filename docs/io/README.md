@@ -60,9 +60,23 @@ long the evaluator waited before consuming it. Timers have no worker effects.
 requests the whole file. `fs:entries path` lists names without a page limit.
 `fs:update-text` operation `replace` atomically updates a state file without
 a backup, creating its parent directories. The existing `write` operation
-continues to preserve a backup. `system:wall-time`, `system:format-time`,
-`system:pid`, `system:pid-alive?` and `system:read-line` expose native host
-utilities; `format-time` takes a format, epoch seconds and `local` or `utc`.
+continues to preserve a backup. `system:wall-time`, `system:wall-time-ns`,
+`system:cpu-time-ns`, `system:format-time`, `system:pid`, `system:pid-alive?`
+and `system:read-line` expose native host utilities; `format-time` takes a
+format, epoch seconds and `local` or `utc`, `wall-time-ns` is the wall clock
+as integer nanoseconds, and `cpu-time-ns` is the processor time the process
+has used, which stands still while it waits. `system:instructions` counts the
+user-space instructions the calling thread has retired since its first
+reading, a cost unchanged by load or clock frequency, or gives
+`(system:os-error errno message)` where the platform has no counter.
+`system:notify text` sends one datagram to `$NOTIFY_SOCKET` (systemd's notify
+protocol, for example `READY=1` or `WATCHDOG=1`): `True` when sent, `False`
+when the variable is unset or empty, or `(system:os-error errno message)`. It
+never waits for the service manager. The engine reads the variable once at
+startup and removes it from its environment: no program the engine starts
+inherits it, so none can speak for the service (with `NotifyAccess=all`, a
+child such as podman would otherwise name its own process as the service's
+main process).
 
 With `ENABLE_HTTP=1`, native requests run on one curl owner thread per I/O
 runtime. The evaluator can sleep or compute without polling to drive transfers.
@@ -331,6 +345,7 @@ Native Unix notifications also use the same handles:
 (io:submit (space:request socket (request id operation arguments) deadline-ms))
 (io:submit (host:notice))
 (io:submit (fs:changed directory (selected-file-names)))
+(io:submit (fs:changed directory (except ignored-file-names) modified))
 (io:wait-ready (io:ids handle other-handle) wait-ms)
 ```
 
@@ -338,7 +353,13 @@ CWP and space requests reuse their existing wire formats. A deadline of zero
 leaves the transaction open without a deadline. Failed space transactions
 distinguish no request sent from a missing reply after sending; the client
 does not automatically replay a write. File notifications are Linux inotify
-subscriptions; omit the file-name list to observe the whole directory.
+subscriptions; omit the file-name list to observe the whole directory, or
+give `(except name ...)` to observe all but those names. A watch completes
+when an entry is created, written and closed, moved in or deleted, or when
+the directory itself goes; with `modified` it also completes on a write to
+an entry its writer keeps open, as a long-lived SQLite writer commits to its
+WAL. Submit the watch before reading what it guards, so that a change made
+meanwhile completes it.
 `host:notice` observes a native generation counter. Existing embedded-host
 producers may call `cetta_bridge.notice()` after publishing their data; the
 notifier neither evaluates MeTTa nor owns the producer's queue.

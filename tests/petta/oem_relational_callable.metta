@@ -78,8 +78,8 @@
        (Pair $first ($join "Me" "TTa" right left)))))
 !(captured-native-wide-body)
 
-; Non-parameter variables stay with the enclosing form. Reusing this open
-; capture for different results fails instead of inventing private locals.
+; A variable every use of which lies inside the lambda belongs to each
+; invocation, so the two parses keep their own nodes.
 (= (captured-native-shared-local)
    (let $parse (|-> ($text)
         (let $node (__cetta_lib_json_parse_v1 $text) (JsonBox $node $node)))

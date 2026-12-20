@@ -1,0 +1,28 @@
+()
+(Error demanded (Fault bad))
+(Error demanded (Fault bad))
+(Error demanded (Fault bad))
+(Box (Error source (Fault bad)))
+(Box (Error inert (Fault data)))
+(Error field (Fault bad))
+()
+fallback
+()
+unit
+matched
+held
+ordinary-data
+inspectable
+(Error held (Forbidden data))
+((Error origin (Fault (Error nested (Forbidden inert)))) 7)
+(Box (ai-pattern))
+()
+(Empty (Query (ai-pattern)))
+((Error branch (Fault bad)) live)
+(Error body (Fault bad))
+(Error body (Fault bad))
+(Error body (Fault bad))
+(Error inner (Fault bad))
+(Error inner (Fault bad))
+(Error source (Fault bad))
+(Box (Error selected-source (Fault bad)))

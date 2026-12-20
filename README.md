@@ -85,7 +85,7 @@ implementation, and a program is written for one of them.
 | `--lang` | Language | Profiles (`--profile`) |
 |---|---|---|
 | `petta` (default) | Corrected stable PeTTa | `extended` adds CeTTa's labeled extensions; `typecheck-v2` and `typecheck-v3` add opt-in native type checking (`petta@1.1`); `petta@1.1.c` is the typed line with declarations as call contracts |
-| `he` | Hyperon Experimental MeTTa 0.2.10, in CeTTa's fork | `he` (default) is the fork with its deliberate differences; `he-compat` keeps the Rust implementation's behavior where `he` differs; `extended` adds CeTTa's labeled extensions; `he-prime` adds dependent binders and typed inhabitation search |
+| `he` | Hyperon Experimental MeTTa 0.2.10, in CeTTa's fork | `he` (default) is the fork with its deliberate differences; `extended` adds CeTTa's labeled extensions; `he-dtt` is Rust Hyperon Experimental's dependent-types edition, the repaired release with dependent typing; `he-compat`, deprecated, keeps the Rust release's behavior where `he` differs |
 | `prime` | Experimental local Prime adapter, very much a work in progress | Frozen compatibility endpoint `prime@0.0.1` |
 | `hol-light` | the HOL Light kernel, checking HOLR proof streams | `standard` (default), `open`, `sealed` |
 | `rhocalc` | the reflective higher-order rho-calculus | `strict-core`, `cost`, `rhometta` |
@@ -138,17 +138,21 @@ sudo apt install build-essential pkg-config python3-dev python3-venv libgmp-dev
 
 Optional:
 
-- SWI-Prolog: when `pkg-config` finds `swipl`, the build links the Prolog
-  interoperation library automatically (`ENABLE_LIB_PROLOG=auto`)
+- SWI-Prolog: opt-in Prolog interoperation library (`make ENABLE_LIB_PROLOG=1`
+  when `pkg-config` finds `swipl`, or `ENABLE_LIB_PROLOG=auto` to auto-detect).
+  Pure-C PeTTa (`ENABLE_LIB_PROLOG=0`) is the default.
 - libcurl: `make ENABLE_HTTP=1` enables the HTTP operations
 - Native Sign in with ChatGPT: `ENABLE_HTTP=1 ENABLE_SIWC=1` with cJOSE,
   Jansson and OpenSSL; see [native sign-in](docs/siwc/README.md)
 - Rust/Cargo and `MORK` and `PathMap` checkouts, for the bridge builds below
 
-The Prolog library supplies some PeTTa primitives in addition to the native
-ones; it is separate from Python support. With `ENABLE_LIB_PROLOG=0`, an
-unregistered operation stays uninterpreted. Optimized execution follows the
-same availability rule as ordinary execution.
+The core PeTTa standard library runs in pure C by default (`ENABLE_LIB_PROLOG=0`).
+The optional Prolog library (`ENABLE_LIB_PROLOG=1`) adds explicit SWI-Prolog
+interoperation predicates (`callPredicate`, `translatePredicate`,
+`import_prolog_function`, `assertaPredicate`, `assertzPredicate`,
+`retractPredicate`) and is separate from Python support. Without it, an
+unregistered Prolog operation stays uninterpreted. Optimized execution follows
+the same availability rule as ordinary execution.
 
 ## Build
 
@@ -380,6 +384,8 @@ kernel checks and what it leaves to the dialect.
 |---|---|---|
 | Semantic contracts | focused source/value, completion and sidecar checks | `make test-execution-semantic-ledger test-petta-corrected-stable` |
 | Regular development | representative suite in the current build | `make test` |
+| Changed files | performance first, then affected checks | `make test-changed SUITE_BASE=HEAD` |
+| Staged qualification | all five stages and profile checks | `make test-qualify` |
 | Dialect/profile changes | admission, imports and dialect boundaries | `make test-profiles` |
 | Performance changes | focused benchmark correctness and cost checks | `make bench-light` |
 | Candidate readiness | bounded PeTTa/HE/Python checks, reusing unchanged passing evidence | `make main-readiness` |
@@ -668,7 +674,15 @@ Choose the smallest lane that matches the decision being made:
 `bench-light` is a development performance smoke test. `bench-heavy` is an
 opt-in scale diagnostic, not a substitute for any correctness lane.
 
-Run the ordinary checked suite for the current build:
+For performance feedback first, run `make test-changed-plan SUITE_BASE=HEAD`
+to inspect the checks selected for work in progress, then
+`make test-changed SUITE_BASE=HEAD`. Build changes and unknown inputs widen the run to
+the full suite. For landing, `make test-qualify` runs all five stages and
+`test-profiles`. Set `ORDINARY_PERFORMANCE_BASELINE_REV` to the revision being
+replaced. See the [staged suite guide](docs/main_readiness.txt) for scheduling,
+failure handling and timings.
+
+Run the ordinary checked suite for the current build.
 
 ```bash
 make test

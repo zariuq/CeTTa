@@ -57,14 +57,14 @@ SOURCE_PATHS = {
 
 MASK_PROFILES = {
     "CETTA_PROFILE_MASK_HE_FORMAL": ["he"],
-    "CETTA_PROFILE_MASK_HE_BASE": ["he", "he-compat"],
-    "CETTA_PROFILE_MASK_HE_COMPAT": ["he-compat"],
+    "CETTA_PROFILE_MASK_HE_BASE": ["he", "he-compat", "he-dtt"],
+    "CETTA_PROFILE_MASK_HE_COMPAT": ["he-compat", "he-dtt"],
     "CETTA_PROFILE_MASK_HE_EXTENDED": ["extended"],
-    "CETTA_PROFILE_MASK_HE_PRIME": ["he-prime"],
-    "CETTA_PROFILE_MASK_HE_PUBLIC": ["he", "he-compat", "extended", "he-prime"],
-    "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS": ["extended", "he-prime"],
-    "CETTA_PROFILE_MASK_HE_NON_COMPAT": ["he", "extended", "he-prime"],
-    "CETTA_PROFILE_MASK_ALL": ["he", "he-compat", "extended", "he-prime"],
+    "CETTA_PROFILE_MASK_HE_PRIME": [],
+    "CETTA_PROFILE_MASK_HE_PUBLIC": ["he", "he-compat", "extended", "he-dtt"],
+    "CETTA_PROFILE_MASK_HE_EXTENDED_PLUS": ["extended"],
+    "CETTA_PROFILE_MASK_HE_NON_COMPAT": ["he", "extended"],
+    "CETTA_PROFILE_MASK_ALL": ["he", "he-compat", "extended", "he-dtt"],
 }
 
 OSLF_ANCHORS = {

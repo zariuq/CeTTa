@@ -2118,8 +2118,17 @@ static Atom *petta_selector_shape_of(
     if (!petta_semantics_partial_view(value, NULL, NULL))
         return value;
     for (size_t index = 0u; index < context->shape_memo_len; index++) {
-        if (atom_eq(context->shape_memo[index].value, value))
-            return context->shape_memo[index].shape;
+        if (!atom_eq(context->shape_memo[index].value, value))
+            continue;
+        /* Each use holds its own holes.  Two equal closures selected by one
+         * call still carry independent values: sharing a hole between their
+         * positions would make the lifted head demand equal values from
+         * every later call routed to it. */
+        Atom *shape = context->shape_memo[index].shape;
+        if (!atom_has_vars(shape))
+            return shape;
+        Atom *none = atom_expr(&context->shapes, NULL, 0u);
+        return none ? rename_vars_except(&context->shapes, shape, none) : NULL;
     }
     if (!context->shapes_ready) {
         arena_init(&context->shapes);
@@ -5094,6 +5103,72 @@ static void petta_discard_record_at(size_t index) {
     petta_artifact_heads_clear();
 }
 
+/* Generated equations leaving their spaces.  A program's rows lie among them, and
+ * keep their order, so the equations of every record that goes with one change
+ * leave in one contraction of their space. */
+typedef struct {
+    Space *space;
+    PettaProgram *program;
+    Atom *atom;
+} PettaWithdrawal;
+typedef struct {
+    PettaWithdrawal *items;
+    size_t len, cap;
+} PettaWithdrawals;
+
+/* Discard a record and withdraw its equations with the rest of WITHDRAWALS. */
+static void petta_withdraw_record_at(PettaWithdrawals *withdrawals, size_t index) {
+    PettaSpecializationRecord *record = &g_petta_specializations.items[index];
+    if (record->space && record->space_instance == space_instance_id(record->space)) {
+        size_t needed = withdrawals->len + record->artifact_len;
+        if (needed > withdrawals->cap) {
+            size_t cap = needed > 2u * withdrawals->cap ? needed : 2u * withdrawals->cap;
+            PettaWithdrawal *grown = cap <= SIZE_MAX / sizeof(*grown)
+                ? realloc(withdrawals->items, cap * sizeof(*grown)) : NULL;
+            if (!grown) {
+                petta_remove_record_at(index);
+                return;
+            }
+            withdrawals->items = grown;
+            withdrawals->cap = cap;
+        }
+        for (size_t artifact = 0u; artifact < record->artifact_len; artifact++)
+            withdrawals->items[withdrawals->len++] = (PettaWithdrawal){
+                .space = record->space, .program = record->program, .atom = record->artifacts[artifact].atom};
+    }
+    petta_discard_record_at(index);
+}
+
+/* Take the withdrawn equations out, a space at a time. */
+static void petta_withdrawals_apply(PettaWithdrawals *withdrawals) {
+    for (size_t from = 0u; from < withdrawals->len; ) {
+        Space *space = withdrawals->items[from].space;
+        size_t to = from;
+        for (size_t i = from; i < withdrawals->len; i++) {
+            if (withdrawals->items[i].space != space) continue;
+            PettaWithdrawal moved = withdrawals->items[i];
+            withdrawals->items[i] = withdrawals->items[to];
+            withdrawals->items[to++] = moved;
+        }
+        size_t count = to - from;
+        Atom **atoms = malloc(count * sizeof(*atoms));
+        bool *gone = malloc(count * sizeof(*gone));
+        for (size_t i = 0u; atoms && i < count; i++) atoms[i] = withdrawals->items[from + i].atom;
+        bool batched = atoms && gone && space_remove_atoms_in_order(space, atoms, count, gone);
+        for (size_t i = 0u; i < count; i++) {
+            PettaWithdrawal *item = &withdrawals->items[from + i];
+            bool removed = batched ? gone[i] : space_remove(space, item->atom);
+            if (removed && item->program)
+                petta_program_note_remove_one(item->program, space, item->atom);
+        }
+        free(atoms);
+        free(gone);
+        from = to;
+    }
+    free(withdrawals->items);
+    *withdrawals = (PettaWithdrawals){0};
+}
+
 static void petta_remove_record_at(size_t index) {
     PettaSpecializationRecord *record =
         &g_petta_specializations.items[index];
@@ -5150,12 +5225,13 @@ static void petta_specializer_invalidate(
      * artifact graph. Clear completed failures for this space whenever a
      * definition changes; the dependency closure below still handles
      * productive records precisely. */
+    PettaWithdrawals withdrawals = {0};
     for (size_t index = 0u; index < g_petta_specializations.len;) {
         PettaSpecializationRecord *record =
             &g_petta_specializations.items[index];
         if (record->negative && record->space == space &&
             record->space_instance == instance) {
-            petta_remove_record_at(index);
+            petta_withdraw_record_at(&withdrawals, index);
         } else {
             index++;
         }
@@ -5215,12 +5291,13 @@ static void petta_specializer_invalidate(
         if (record->space == space &&
             record->space_instance == instance &&
             (invalidate_all || record->invalidating)) {
-            petta_remove_record_at(index);
+            petta_withdraw_record_at(&withdrawals, index);
             continue;
         }
         record->invalidating = false;
         index++;
     }
+    petta_withdrawals_apply(&withdrawals);
 }
 
 void petta_specializer_note_import(Space *space) {
@@ -5228,16 +5305,18 @@ void petta_specializer_note_import(Space *space) {
         return;
     petta_relation_relevance_cache_clear();
     uint64_t instance = space_instance_id(space);
+    PettaWithdrawals withdrawals = {0};
     for (size_t index = 0u; index < g_petta_specializations.len;) {
         PettaSpecializationRecord *record =
             &g_petta_specializations.items[index];
         if (record->space == space &&
             record->space_instance == instance) {
-            petta_remove_record_at(index);
+            petta_withdraw_record_at(&withdrawals, index);
             continue;
         }
         index++;
     }
+    petta_withdrawals_apply(&withdrawals);
 }
 
 bool petta_specializer_capture_publications(PettaProgram *program,
@@ -5275,6 +5354,7 @@ void petta_specializer_finish_publications(PettaSpecializerPublicationWatch *wat
     free(current);
     if (!unchanged) {
         petta_relation_relevance_cache_clear();
+        PettaWithdrawals withdrawals = {0};
         for (size_t i = 0u; i < g_petta_specializations.len;) {
             PettaSpecializationRecord *record = &g_petta_specializations.items[i];
             if (record->program != watch->program) {
@@ -5284,10 +5364,11 @@ void petta_specializer_finish_publications(PettaSpecializerPublicationWatch *wat
             SpaceProgramToken live;
             if (petta_program_registered_space_token(watch->program,
                     record->space, record->space_instance, &live))
-                petta_remove_record_at(i);
+                petta_withdraw_record_at(&withdrawals, i);
             else
                 petta_discard_record_at(i);
         }
+        petta_withdrawals_apply(&withdrawals);
     }
     free(watch->reads);
     *watch = (PettaSpecializerPublicationWatch){0};

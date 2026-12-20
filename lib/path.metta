@@ -87,6 +87,20 @@
            (path:is-absolute $norm)))
        (Error (quote (path:dirname $path)) "expected a path string")))
 
+;; The last part of the normalized path: "" for the root and for ".".
+(= (path:basename $path)
+   (if (path:text? $path)
+       (path:last-part (path:parts $path))
+       (Error (quote (path:basename $path)) "expected a path string")))
+
+(= (path:last-part $parts)
+   (if (== $parts ())
+       ""
+       (let ($head $tail) (decons-atom $parts)
+         (if (== $tail ())
+             $head
+             (path:last-part $tail)))))
+
 (= (path:join $base $rel)
    (if (and (path:text? $base) (path:text? $rel))
        (path:join-text $base $rel)

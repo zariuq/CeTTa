@@ -22,7 +22,7 @@
    (if (== $stamp $built) (index:mask-local $count $fields $masks $capacity $filter)
      (IndexFailure stale-view)))
 (= (index:describe (RowIndex $stamp $count $fields $masks $capacity))
-   (IndexInfo $stamp $count exact row-mask (All Eq And Or) $capacity))
+   (IndexInfo $stamp $count exact row-mask (All Eq And Or Not Exists Kind) $capacity))
 
 (= (index:eq-mask $n $fields $masks $capacity $key $value)
    (case (collapse (match $masks (Mask $key $value $mask) $mask))
@@ -32,10 +32,18 @@
                     (add-atom $masks (Mask $key $value $mask)) ())))
             $mask))
       (($mask) $mask))))
+(= (index:kind-filter $kind)
+   (if (== $kind "memory") (Or ((Eq "type" "memory") (Not (Exists "type")))) (Eq "type" $kind)))
 (= (index:mask-local $n $fields $masks $capacity $filter)
    (case $filter
      ((All (tensor:full u8 ($n) 1))
       ((Eq $key $value) (index:eq-mask $n $fields $masks $capacity $key $value))
+      ((Kind $kind)
+       (index:mask-local $n $fields $masks $capacity (index:kind-filter $kind)))
+      ((Exists $key) (tensor:mask-indices $n (tensor:indices (unique-atom
+         (collapse (match $fields (Field $key $_ $row) $row))))))
+      ((Not $part) (case (index:mask-local $n $fields $masks $capacity $part)
+        (((IndexFailure $why) (IndexFailure $why)) ($mask (tensor:mask-not $mask)))))
       ((And $filters) (index:mask-fold $n $fields $masks $capacity $filters (tensor:full u8 ($n) 1) And))
       ((Or $filters) (index:mask-fold $n $fields $masks $capacity $filters (tensor:full u8 ($n) 0) Or))
       ($_ (IndexFailure unsupported-filter)))))

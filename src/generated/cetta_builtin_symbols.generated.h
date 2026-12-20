@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#if defined(CETTA_BUILTIN_SYMBOL_ROWS) || defined(CETTA_PETTA_ONLY_BUILTIN_SYMBOL_ROWS) || defined(CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_ROWS) || defined(CETTA_PUBLIC_LIBRARY_NATIVE_SYMBOL_ROWS) || defined(CETTA_STATIC_GROUNDED_SYMBOL_ROWS) || defined(CETTA_PURE_GROUNDED_SYMBOL_ROWS) || defined(CETTA_TYPE_PURE_EXTRA_GROUNDED_SYMBOL_ROWS) || defined(CETTA_SPECULATIVE_SYMBOL_ROWS)
+#if defined(CETTA_BUILTIN_SYMBOL_ROWS) || defined(CETTA_PETTA_ONLY_BUILTIN_SYMBOL_ROWS) || defined(CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_ROWS) || defined(CETTA_PUBLIC_LIBRARY_NATIVE_SYMBOL_ROWS) || defined(CETTA_STATIC_GROUNDED_SYMBOL_ROWS) || defined(CETTA_PURE_GROUNDED_SYMBOL_ROWS) || defined(CETTA_TYPE_PURE_EXTRA_GROUNDED_SYMBOL_ROWS) || defined(CETTA_SPECULATIVE_SYMBOL_ROWS) || defined(CETTA_NATIVE_PRESERVED_RESULT_ROWS)
 #error an exported name is defined as a preprocessor macro
 #endif
 #define CETTA_BUILTIN_SYMBOL_ROWS(cesta_table_apply_0) \
@@ -288,6 +288,13 @@
     cesta_table_apply_0(binary_value_kind, "binary:value-kind") \
     cesta_table_apply_0(binary_portable_kind, "binary:portable-kind") \
     cesta_table_apply_0(binary_is_unsigned, "binary:unsigned\?") \
+    cesta_table_apply_0(binary_base64_decode, "binary:base64-decode") \
+    cesta_table_apply_0(binary_base64_encode, "binary:base64-encode") \
+    cesta_table_apply_0(binary_raw_bytes, "binary:raw-bytes") \
+    cesta_table_apply_0(binary_from_raw_bytes, "binary:from-raw-bytes") \
+    cesta_table_apply_0(binary_from_f32_le, "binary:from-f32-le") \
+    cesta_table_apply_0(binary_to_f32_le, "binary:to-f32-le") \
+    cesta_table_apply_0(binary_f32_le_values, "binary:f32-le-values") \
     cesta_table_apply_0(heap_empty, "heap:empty") \
     cesta_table_apply_0(heap_insert, "heap:insert") \
     cesta_table_apply_0(heap_take, "heap:take") \
@@ -409,6 +416,7 @@
     cesta_table_apply_0(lib_fs_next_entry, "__cetta_lib_fs_next_entry") \
     cesta_table_apply_0(lib_fs_open_read, "__cetta_lib_fs_open_read") \
     cesta_table_apply_0(lib_fs_read_chunk, "__cetta_lib_fs_read_chunk") \
+    cesta_table_apply_0(lib_fs_seek, "__cetta_lib_fs_seek") \
     cesta_table_apply_0(lib_fs_close, "__cetta_lib_fs_close") \
     cesta_table_apply_0(lib_fs_open_write, "__cetta_lib_fs_open_write") \
     cesta_table_apply_0(lib_fs_write_all, "__cetta_lib_fs_write_all") \
@@ -416,6 +424,7 @@
     cesta_table_apply_0(lib_fs_lock, "__cetta_lib_fs_lock") \
     cesta_table_apply_0(lib_fs_unlock, "__cetta_lib_fs_unlock") \
     cesta_table_apply_0(lib_fs_make_directories, "__cetta_lib_fs_make_directories") \
+    cesta_table_apply_0(lib_fs_resolve_path, "__cetta_lib_fs_resolve_path") \
     cesta_table_apply_0(lib_fs_set_mode, "__cetta_lib_fs_set_mode") \
     cesta_table_apply_0(lib_fs_remove, "__cetta_lib_fs_remove") \
     cesta_table_apply_0(lib_fs_access, "__cetta_lib_fs_access") \
@@ -453,9 +462,11 @@
     cesta_table_apply_0(lib_json_object_get, "__cetta_lib_json_object_get") \
     cesta_table_apply_0(lib_str, "__cetta_lib_str") \
     cesta_table_apply_0(lib_str_value, "__cetta_lib_str_value") \
+    cesta_table_apply_0(lib_float, "__cetta_lib_float") \
     cesta_table_apply_0(lib_re, "__cetta_lib_re") \
     cesta_table_apply_0(lib_crypto, "__cetta_lib_crypto") \
     cesta_table_apply_0(lib_toml, "__cetta_lib_toml") \
+    cesta_table_apply_0(lib_tar, "__cetta_lib_tar") \
     cesta_table_apply_0(lib_lts_he_transitions, "__cetta_lib_lts_he_transitions") \
     cesta_table_apply_0(lib_lts_he_step_rules, "__cetta_lib_lts_he_step_rules") \
     cesta_table_apply_0(lib_lts_rho_transitions, "__cetta_lib_lts_rho_transitions") \
@@ -731,7 +742,37 @@
     cesta_table_apply_0(lib_provenance_supports, "__cetta_lib_provenance_supports") \
     cesta_table_apply_0(lib_provenance_supports_each, "__cetta_lib_provenance_supports_each") \
     cesta_table_apply_0(prime_eval_value, "__cetta_prime_eval_value") \
-    cesta_table_apply_0(lib_llm_response_body, "__cetta_lib_llm_response_body")
+    cesta_table_apply_0(lib_llm_response_body, "__cetta_lib_llm_response_body") \
+    cesta_table_apply_0(lib_durable_attach, "__cetta_lib_durable_attach") \
+    cesta_table_apply_0(lib_durable_read_key, "__cetta_lib_durable_read_key") \
+    cesta_table_apply_0(lib_durable_read_prefix, "__cetta_lib_durable_read_prefix") \
+    cesta_table_apply_0(lib_outcome_capture, "__cetta_lib_outcome_capture") \
+    cesta_table_apply_0(lib_outcome_invoke, "__cetta_lib_outcome_invoke") \
+    cesta_table_apply_0(lib_outcome_value, "__cetta_lib_outcome_value") \
+    cesta_table_apply_0(lib_outcome_raised, "__cetta_lib_outcome_raised") \
+    cesta_table_apply_0(lib_outcome_incomplete, "__cetta_lib_outcome_incomplete") \
+    cesta_table_apply_0(lib_outcome_kind, "__cetta_lib_outcome_kind") \
+    cesta_table_apply_0(lib_outcome_payload, "__cetta_lib_outcome_payload") \
+    cesta_table_apply_0(lib_outcome_rechannel, "__cetta_lib_outcome_rechannel") \
+    cesta_table_apply_0(lib_outcome_equal, "__cetta_lib_outcome_equal") \
+    cesta_table_apply_0(lib_outcome_pack, "__cetta_lib_outcome_pack") \
+    cesta_table_apply_0(lib_system_env_nonempty, "__cetta_lib_system_env_nonempty") \
+    cesta_table_apply_0(lib_system_redact_secrets, "__cetta_lib_system_redact_secrets") \
+    cesta_table_apply_0(lib_io_http_head, "__cetta_lib_io_http_head") \
+    cesta_table_apply_0(lib_host_io, "__cetta_lib_host_io") \
+    cesta_table_apply_0(lib_chroma_info, "__cetta_lib_chroma_info") \
+    cesta_table_apply_0(lib_chroma_open, "__cetta_lib_chroma_open") \
+    cesta_table_apply_0(lib_chroma_request, "__cetta_lib_chroma_request") \
+    cesta_table_apply_0(lib_chroma_close, "__cetta_lib_chroma_close") \
+    cesta_table_apply_0(lib_tensor_file_info, "__cetta_lib_tensor_file_info") \
+    cesta_table_apply_0(lib_tensor_load, "__cetta_lib_tensor_load") \
+    cesta_table_apply_0(lib_tensor_map, "__cetta_lib_tensor_map") \
+    cesta_table_apply_0(lib_tensor_load_all, "__cetta_lib_tensor_load_all") \
+    cesta_table_apply_0(lib_tensor_map_all, "__cetta_lib_tensor_map_all") \
+    cesta_table_apply_0(lib_tensor_save_npy, "__cetta_lib_tensor_save_npy") \
+    cesta_table_apply_0(lib_tensor_save_safetensors, "__cetta_lib_tensor_save_safetensors") \
+    cesta_table_apply_0(raise_op, "raise") \
+    cesta_table_apply_0(lib_space_replace_first, "__cetta_lib_space_replace_first")
 
 #define CETTA_PETTA_ONLY_BUILTIN_SYMBOL_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(petta_member) \
@@ -763,6 +804,13 @@
     cesta_table_apply_0(binary_value_kind) \
     cesta_table_apply_0(binary_portable_kind) \
     cesta_table_apply_0(binary_is_unsigned) \
+    cesta_table_apply_0(binary_base64_decode) \
+    cesta_table_apply_0(binary_base64_encode) \
+    cesta_table_apply_0(binary_raw_bytes) \
+    cesta_table_apply_0(binary_from_raw_bytes) \
+    cesta_table_apply_0(binary_from_f32_le) \
+    cesta_table_apply_0(binary_to_f32_le) \
+    cesta_table_apply_0(binary_f32_le_values) \
     cesta_table_apply_0(heap_empty) \
     cesta_table_apply_0(heap_insert) \
     cesta_table_apply_0(heap_take) \
@@ -943,7 +991,9 @@
     cesta_table_apply_0(compile_rule_program_run_native) \
     cesta_table_apply_0(compile_link_package) \
     cesta_table_apply_0(remove_all_atom) \
-    cesta_table_apply_0(sort_numbers_atom)
+    cesta_table_apply_0(sort_numbers_atom) \
+    cesta_table_apply_0(raise_op) \
+    cesta_table_apply_0(lib_space_replace_first)
 
 #define CETTA_PURE_GROUNDED_SYMBOL_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(car_atom) \
@@ -1085,6 +1135,7 @@
     cesta_table_apply_0(lib_json_get_last_v1) \
     cesta_table_apply_0(lib_json_object_get) \
     cesta_table_apply_0(lib_str) \
+    cesta_table_apply_0(lib_float) \
     cesta_table_apply_0(lib_lts_rho_transitions) \
     cesta_table_apply_0(lib_rhometta_run) \
     cesta_table_apply_0(lib_rhometta_run_canonical) \
@@ -1092,6 +1143,18 @@
     cesta_table_apply_0(lib_rhometta_values) \
     cesta_table_apply_0(if_text) \
     cesta_table_apply_0(lib_llm_response_body)
+
+#define CETTA_NATIVE_PRESERVED_RESULT_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(car_atom) \
+    cesta_table_apply_0(cdr_atom) \
+    cesta_table_apply_0(decons_atom) \
+    cesta_table_apply_0(petta_decons) \
+    cesta_table_apply_0(index_atom) \
+    cesta_table_apply_0(trace_bang) \
+    cesta_table_apply_0(sealed_text) \
+    cesta_table_apply_0(if_equal) \
+    cesta_table_apply_0(lib_list_from_expression) \
+    cesta_table_apply_0(lib_list_to_expression)
 
 
 #endif

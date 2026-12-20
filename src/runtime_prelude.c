@@ -87,14 +87,14 @@ static bool runtime_try_add_builtin_type_decls_direct(Space *space,
     return true;
 }
 
-/* he-prime typing ops: the declared types are what STAGE the term/type
+/* Prime's typing ops: the declared types are what STAGE the term/type
  * arguments (Atom = arrives unreduced), so argument evaluation cannot run a
  * computation before the checker has ruled on its admissibility.  Space and
  * fuel arguments evaluate normally. Verdicts are DATA too: their proof and
  * type fields must reach the consumer unchanged, not run as runtime calls.
  * The rows double as the ops' visible self-description; no declaration here
  * is marked as a chaining rule. */
-static void runtime_add_he_prime_typing_op_decls(Space *space, Arena *arena) {
+static void runtime_add_typing_op_decls(Space *space, Arena *arena) {
     /* u = %Undefined% (evaluated), A = Atom (staged), N = Number */
     static const struct { const char *name; const char *sig; } ops[] = {
         {"normalize-type", "uAN"},
@@ -303,6 +303,7 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
                                     const CettaProfile *profile) {
     bool extensions = !cetta_language_uses_rust_he_compat_semantics(
         CETTA_LANGUAGE_HE, profile);
+    bool dtt = profile && profile == cetta_profile_he_dtt();
     CettaCount len = space_length64(space);
     uint8_t *mask = calloc(len ? (size_t)len : 1u, 1u);
     AtomId *kept = calloc(len ? (size_t)len : 1u, sizeof(*kept));
@@ -325,7 +326,8 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
                     CETTA_LANGUAGE_HE, profile, atom_name_cstr(head)) ||
                  (!extensions && pattern->kind == ATOM_EXPR &&
                   he_library_declares(head) &&
-                  !he_library_declares_arity(head, pattern->expr.len - 1u))))
+                  !he_library_declares_arity(head, pattern->expr.len - 1u)) ||
+                 (dtt && he_dtt_library_redefines(head))))
                 mask[i] = 1u;
             continue;
         }
@@ -355,7 +357,8 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
     CettaCount removed = 0u;
     bool ok = space_remove_occurrence_mask_stable(space, mask, len, &removed);
     for (size_t i = 0u; ok && i < he_library_declaration_count(); i++) {
-        Atom *declaration = he_library_declaration_at(i);
+        Atom *declaration = extensions || dtt
+            ? he_library_declaration_at(i) : he_library_compat_declaration_at(i);
         if (!space_admit_atom(space, arena, declaration))
             space_add(space, declaration);
     }
@@ -371,6 +374,16 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
         if (!space_admit_atom(space, arena, equation))
             space_add(space, equation);
     }
+    /* he-dtt takes HE-fixed's rows where they differ from upstream's. */
+    for (size_t i = 0u; ok && dtt && i < he_dtt_library_atom_count(); i++) {
+        Atom *row = he_dtt_library_atom_at(i);
+        if (!row) {
+            ok = false;
+            break;
+        }
+        if (!space_admit_atom(space, arena, row))
+            space_add(space, row);
+    }
     for (CettaCount i = 0u; ok && i < kept_len; i++)
         space_add_atom_id(space, kept[i]);
     free(mask);
@@ -381,10 +394,10 @@ static bool runtime_he_prepare_library(Space *space, Arena *arena,
 static void runtime_add_builtin_type_decls(Space *space, Arena *arena,
                                         CettaLanguageId language_id,
                                         const CettaProfile *profile) {
-    if ((language_id == CETTA_LANGUAGE_HE ||
-         language_id == CETTA_LANGUAGE_PRIME) &&
+    /* The typing operations are Prime's: HE's dependent typing has none. */
+    if (language_id == CETTA_LANGUAGE_PRIME &&
         profile && profile->enable_dependent_telescope)
-        runtime_add_he_prime_typing_op_decls(space, arena);
+        runtime_add_typing_op_decls(space, arena);
     if (language_id == CETTA_LANGUAGE_PRIME)
         runtime_add_prime_semantic_op_decls(space, arena);
     if (runtime_try_add_builtin_type_decls_direct(space, language_id, profile))

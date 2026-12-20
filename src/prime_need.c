@@ -6009,7 +6009,7 @@ static bool prime_need_recording_payload_charge(
                     break;
                 case GV_INTERNAL_TAG:
                     if (atom->ground.ival <= 0 ||
-                        atom->ground.ival > CETTA_INTERNAL_TAG_PRIME_CODE_BINDER)
+                        atom->ground.ival > CETTA_INTERNAL_TAG_HE_DTT_RESULT_AT_VALUES)
                         goto done;
                     break;
                 case GV_PRIME_NEED_CAPABILITY:

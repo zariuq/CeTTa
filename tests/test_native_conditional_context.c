@@ -4423,7 +4423,7 @@ typedef struct {
 
 static bool prepared_plan_equation_source(void *opaque, Space *space,
         SymbolId head, size_t ordinal, SpaceEquationOccurrenceId occurrence,
-        const Atom *equation, const void **body) {
+        const Atom *equation, const void **body, Atom **execution_out) {
     (void)occurrence;
     PreparedPlanSource *context = opaque;
     if (space != context->space || head != context->head)
@@ -4431,6 +4431,8 @@ static bool prepared_plan_equation_source(void *opaque, Space *space,
     assert(ordinal == 0u && equation && equation->kind == ATOM_EXPR &&
         equation->expr.len == 3u);
     *body = context->body;
+    if (execution_out)
+        *execution_out = (Atom *)equation;
     return true;
 }
 
@@ -6365,8 +6367,10 @@ static unsigned he_instruction_completion_controls(bool receipts) {
             "(Error 7 (BadType Expression Number))"}, 3u, false},
         {"(eval (completion-empty))", {NULL}, 0u, false},
         {"(eval (completion-missing))", {"(completion-missing)"}, 1u, false},
+        /* At Number, HE evaluates the returned call's %Undefined%-ranged
+         * answer there: add-atom's range (->) refuses it before it runs. */
         {"(function (return (completion-tick)))", {"(completion-tick)", "()",
-            "()", "(completion-tick)"}, 1u, true},
+            NULL, "(completion-tick)"}, 1u, true},
         {"(function (return (function (return (+ 1 2)))))",
             {"(function (return (+ 1 2)))", "(+ 1 2)", "(+ 1 2)",
              "(function (return (+ 1 2)))"}, 1u, false},
@@ -6462,7 +6466,7 @@ static unsigned he_instruction_completion_controls(bool receipts) {
                 fixture_atom(&arena, demands[demand]), &prefix, canonical, tail, &outcomes);
             g_eval_completion_tracker = NULL;
             CettaCount effects = space_length64(&space) - before;
-            bool expected_effect = cases[sample].effect && (demand == 1u || demand == 2u);
+            bool expected_effect = cases[sample].effect && demand == 1u;
             assert(effects <= (expected_effect ? 1u : 0u));
             if (episode.completion == CETTA_EVAL_COMPLETE) {
                 assert(outcomes.len == cases[sample].count);
@@ -6475,11 +6479,19 @@ static unsigned he_instruction_completion_controls(bool receipts) {
                     if (sample == 2u && profile == 1u)
                         text = cases[sample].source;
                     Atom *actual = outcome_atom_materialize(&arena, &outcomes.items[i]);
-                    if (!atom_eq(actual, fixture_atom(&arena, text)))
+                    Atom *wanted = sample == 3u && demand == 2u
+                        ? atom_expr3(&arena, atom_symbol(&arena, "Error"),
+                              atom_expr3(&arena, atom_symbol(&arena, "add-atom"),
+                                         atom_space(&arena, &space),
+                                         atom_symbol(&arena, "completion-effect")),
+                              fixture_atom(&arena, "(BadType Number (->))"))
+                        : fixture_atom(&arena, text);
+                    if (!atom_eq(actual, wanted))
                         fprintf(stderr, "HE completion profile=%u sample=%u demand=%u canonical=%u tail=%u: %s != %s\n",
                             profile, sample, demand, canonical, tail,
-                            atom_to_string(&arena, actual), text);
-                    assert(atom_eq(actual, fixture_atom(&arena, text)));
+                            atom_to_string(&arena, actual),
+                            atom_to_string(&arena, wanted));
+                    assert(atom_eq(actual, wanted));
                     if (outer)
                         assert(atom_eq(bindings_apply_if_vars(&outcomes.items[i].env,
                             &arena, outer), atom_int(&arena, 99)));

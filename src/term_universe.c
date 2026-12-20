@@ -465,7 +465,12 @@ static Atom *term_universe_entry_decoded(const TermUniverse *universe,
                                          const TermEntry *entry);
 static bool term_universe_set_decoded_at(TermUniverse *universe, size_t index,
                                          Atom *atom);
+static void term_universe_decode_log_slot(TermUniverse *universe, size_t index,
+                                          const Atom *atom);
+static Atom *term_universe_decode_for_reader(TermUniverse *universe, AtomId id,
+                                             Atom *atom);
 static void term_universe_free_decoded(TermUniverse *universe);
+static void term_universe_disable_decode_epochs(TermUniverse *universe);
 static bool term_universe_entry_has_blob(const TermEntry *entry);
 static uint64_t term_universe_logical_atom_id_base(
     const TermUniverse *universe);
@@ -1589,6 +1594,7 @@ bool term_universe_init_with_store_format(TermUniverse *universe,
     universe->instance_id = term_universe_fresh_instance_id();
     universe->storage_epoch = 1u;
     universe->persistent_arena = NULL;
+    universe->decode_epochs = NULL;
     universe->resource_scope = NULL;
     universe->fallbacks = NULL;
     universe->fallback_bytes = 0u;
@@ -1676,6 +1682,7 @@ void term_universe_free(TermUniverse *universe) {
     if (!universe)
         return;
     term_universe_clear_storage(universe);
+    term_universe_disable_decode_epochs(universe);
     universe->counting = false;
     free(universe->observers);
     universe->observers = NULL;
@@ -2316,6 +2323,9 @@ static bool term_universe_set_decoded_at(TermUniverse *universe, size_t index,
     }
     universe->decoded_pages[page][index & (TERM_DECODED_PAGE_ENTRIES - 1u)] =
         atom;
+    /* A tagged slot value (low bit set) is a view, never an epoch's atom. */
+    if (atom && !((uintptr_t)atom & 1u) && universe->decode_epochs)
+        term_universe_decode_log_slot(universe, index, atom);
     return true;
 }
 
@@ -2325,6 +2335,831 @@ static void term_universe_free_decoded(TermUniverse *universe) {
     free(universe->decoded_pages);
     universe->decoded_pages = NULL;
     universe->decoded_page_cap = 0u;
+}
+
+/* ── Decoded-copy epochs (term_universe.h) ──────────────────────────────── */
+
+/* Epoch e is bit (e mod 64) of a holder's set: at most 64 epochs are unfreed
+ * at once, so a bit names one epoch while any holder may keep its atoms. */
+enum { TERM_UNIVERSE_DECODE_WINDOW = 64u };
+static inline uint64_t term_universe_decode_bit(uint64_t epoch) {
+    return (uint64_t)1u << (epoch & (TERM_UNIVERSE_DECODE_WINDOW - 1u));
+}
+
+typedef struct {
+    Arena *arena;
+    uint64_t epoch;
+    /* A read inside a parallel shared scope may hand one of its atoms to
+     * another thread, which no holder records: such an epoch stays. */
+    bool shared;
+} TermUniverseClosedEpoch;
+
+typedef struct TermUniverseDecodeEpochs {
+    TermUniverse *universe;
+    /* Decodes go here; its epoch is the clock's value. */
+    Arena *current;
+    bool current_shared;
+    /* Closed epochs not yet freed, oldest first. */
+    TermUniverseClosedEpoch closed[TERM_UNIVERSE_DECODE_WINDOW - 1u];
+    uint32_t closed_len;
+    /* The current epoch closes at budget_bytes, never below least_budget. */
+    size_t budget_bytes, least_budget;
+    /* The slots (physical indexes) given the current epoch's atoms, so a
+     * close visits those alone; when one could not be noted, every slot. */
+    size_t *slot_log;
+    size_t slot_log_len, slot_log_cap;
+    bool slot_log_lost;
+    /* Decodes in progress: a close waits until none is, so a decode's atoms
+     * all lie in the epoch it began in. */
+    uint32_t decoding;
+    bool poison;
+    uint64_t closes, frees, freed_bytes;
+} TermUniverseDecodeEpochs;
+
+static void term_universe_decode_log_slot(TermUniverse *universe, size_t index,
+                                          const Atom *atom) {
+    TermUniverseDecodeEpochs *epochs = universe->decode_epochs;
+    if (atom->arena_id != epochs->current->identity || epochs->slot_log_lost)
+        return;
+    if (epochs->slot_log_len == epochs->slot_log_cap) {
+        size_t cap = epochs->slot_log_cap ? epochs->slot_log_cap * 2u : 256u;
+        size_t *log = cap <= SIZE_MAX / sizeof(*log)
+            ? realloc(epochs->slot_log, cap * sizeof(*log)) : NULL;
+        if (!log) {
+            epochs->slot_log_lost = true;
+            return;
+        }
+        epochs->slot_log = log;
+        epochs->slot_log_cap = cap;
+    }
+    epochs->slot_log[epochs->slot_log_len++] = index;
+}
+
+/* A thread with holders, and the epochs it may keep atoms of, published for
+ * other threads' releases as one word: the union of the sets on its holder
+ * stack (running) and of the sets of the holders that left it and live on
+ * (suspended).  The word changes under the thread's lock, one transition at a
+ * time, so a release never sees a holder between the two; a holder handed
+ * between threads moves under the release lock. */
+typedef struct TermUniverseDecodeThread {
+    _Atomic uint64_t held;
+    pthread_mutex_t lock;
+    /* Under lock: the running union (the owner computes it) and the
+     * suspended union, with, for each epoch bit, how many suspended holders
+     * keep it. */
+    uint64_t running_held, suspended_mask;
+    uint32_t suspended_count[64];
+    /* Under lock: the holders whose suspended_on names this record.  The
+     * record outlives its thread while any does. */
+    uint64_t suspended_holders;
+    bool exited;
+    /* The thread's own holder, below every machine's: what C code outside
+     * the machines reads, and what ended machines passed down.  The stack
+     * is the owner's alone. */
+    TermUniverseDecodeHolder base;
+    TermUniverseDecodeHolder *innermost;
+    /* This thread's number among all threads', and its pushes so far. */
+    uint64_t number, pushes;
+    struct TermUniverseDecodeThread *prev, *next;
+} TermUniverseDecodeThread;
+
+static pthread_mutex_t g_decode_epoch_mutex = PTHREAD_MUTEX_INITIALIZER;
+/* The current epoch. */
+static _Atomic uint64_t g_decode_clock = 1u;
+/* Whether a closed epoch waits to be freed. */
+static _Atomic bool g_decode_waiting;
+/* The one universe that keeps epochs. */
+static TermUniverseDecodeEpochs *g_decode_epochs;
+static TermUniverseDecodeThread *g_decode_threads;
+static _Thread_local TermUniverseDecodeThread *t_decode_thread;
+static pthread_key_t g_decode_thread_key;
+static pthread_once_t g_decode_thread_key_once = PTHREAD_ONCE_INIT;
+/* A thread that could not list itself: nothing is freed from then on. */
+static _Atomic bool g_decode_thread_unlisted;
+/* The threads listed so far. */
+static _Atomic uint64_t g_decode_thread_numbers;
+/* The identities of every unfreed epoch's storage, read without the lock:
+ * a mask of (identity mod 64) answers most questions at once. */
+static _Atomic uint64_t g_decode_identity_mask;
+static _Atomic uint32_t g_decode_identities[TERM_UNIVERSE_DECODE_WINDOW];
+
+/* Under the lock, after the epochs changed.  Each unfreed epoch's identity
+ * keeps one slot for the epoch's life: a reader scanning the slots while they
+ * change sees every identity that was unfreed before its scan began and stays
+ * unfreed through it.  New identities are placed before freed ones are
+ * cleared, and the mask is recomputed last. */
+static void term_universe_decode_identities_publish(const TermUniverseDecodeEpochs *epochs) {
+    uint32_t live[TERM_UNIVERSE_DECODE_WINDOW];
+    uint32_t live_len = 0u;
+    if (epochs && epochs->current) {
+        live[live_len++] = epochs->current->identity;
+        for (uint32_t index = 0u; index < epochs->closed_len; index++)
+            live[live_len++] = epochs->closed[index].arena->identity;
+    }
+    for (uint32_t index = 0u; index < live_len; index++) {
+        bool placed = false;
+        for (uint32_t slot = 0u; !placed && slot < TERM_UNIVERSE_DECODE_WINDOW; slot++)
+            placed = atomic_load_explicit(&g_decode_identities[slot],
+                                          memory_order_relaxed) == live[index];
+        for (uint32_t slot = 0u; !placed && slot < TERM_UNIVERSE_DECODE_WINDOW; slot++) {
+            if (atomic_load_explicit(&g_decode_identities[slot], memory_order_relaxed) == 0u) {
+                atomic_store_explicit(&g_decode_identities[slot], live[index],
+                                      memory_order_release);
+                placed = true;
+            }
+        }
+    }
+    uint64_t mask = 0u;
+    for (uint32_t slot = 0u; slot < TERM_UNIVERSE_DECODE_WINDOW; slot++) {
+        uint32_t seen = atomic_load_explicit(&g_decode_identities[slot],
+                                             memory_order_relaxed);
+        bool keep = false;
+        for (uint32_t index = 0u; !keep && seen && index < live_len; index++)
+            keep = live[index] == seen;
+        if (seen && !keep)
+            atomic_store_explicit(&g_decode_identities[slot], 0u, memory_order_release);
+        else if (seen)
+            mask |= (uint64_t)1u << (seen & 63u);
+    }
+    atomic_store_explicit(&g_decode_identity_mask, mask, memory_order_release);
+}
+
+bool term_universe_identity_is_decoded(uint32_t identity) {
+    if (identity == 0u ||
+        !(atomic_load_explicit(&g_decode_identity_mask, memory_order_acquire) &
+          ((uint64_t)1u << (identity & 63u))))
+        return false;
+    for (uint32_t index = 0u; index < TERM_UNIVERSE_DECODE_WINDOW; index++) {
+        if (atomic_load_explicit(&g_decode_identities[index],
+                                 memory_order_acquire) == identity)
+            return true;
+    }
+    return false;
+}
+/* Threads inside a parallel shared scope, when that module is linked. */
+extern _Atomic unsigned cetta_shared_transition_active_scopes
+    __attribute__((weak));
+
+static inline bool term_universe_decode_shared_scope_active(void) {
+    return &cetta_shared_transition_active_scopes &&
+        atomic_load(&cetta_shared_transition_active_scopes) != 0u;
+}
+
+static bool term_universe_decode_trace(void) {
+    static int trace = -1;
+    if (trace < 0) {
+        const char *value = getenv("CETTA_DECODE_EPOCH_TRACE");
+        trace = value && strcmp(value, "1") == 0;
+    }
+    return trace != 0;
+}
+
+/* Under the release lock: unlist and free a record no holder names. */
+static void term_universe_decode_thread_free_locked(TermUniverseDecodeThread *thread) {
+    if (thread->prev)
+        thread->prev->next = thread->next;
+    else
+        g_decode_threads = thread->next;
+    if (thread->next)
+        thread->next->prev = thread->prev;
+    pthread_mutex_destroy(&thread->lock);
+    free(thread);
+}
+
+static void term_universe_decode_thread_exit(void *record) {
+    TermUniverseDecodeThread *thread = record;
+    if (!thread)
+        return;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    pthread_mutex_lock(&thread->lock);
+    thread->base.held = 0u;
+    thread->innermost = &thread->base;
+    thread->running_held = 0u;
+    thread->exited = true;
+    atomic_store_explicit(&thread->held, thread->suspended_mask, memory_order_release);
+    /* Holders that left this thread and live on still name the record. */
+    bool named = thread->suspended_holders != 0u;
+    pthread_mutex_unlock(&thread->lock);
+    if (!named)
+        term_universe_decode_thread_free_locked(thread);
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+}
+
+static void term_universe_decode_thread_key_make(void) {
+    (void)pthread_key_create(&g_decode_thread_key,
+                             term_universe_decode_thread_exit);
+}
+
+/* List the calling thread before it holds a decoded copy. */
+static inline void term_universe_decode_thread_enter(void) {
+    if (__builtin_expect(t_decode_thread != NULL, 1))
+        return;
+    pthread_once(&g_decode_thread_key_once, term_universe_decode_thread_key_make);
+    TermUniverseDecodeThread *thread = calloc(1u, sizeof(*thread));
+    if (!thread) {
+        atomic_store(&g_decode_thread_unlisted, true);
+        return;
+    }
+    atomic_init(&thread->held, 0u);
+    if (pthread_mutex_init(&thread->lock, NULL) != 0) {
+        free(thread);
+        atomic_store(&g_decode_thread_unlisted, true);
+        return;
+    }
+    thread->number = atomic_fetch_add(&g_decode_thread_numbers, 1u) + 1u;
+    thread->base = (TermUniverseDecodeHolder)TERM_UNIVERSE_DECODE_HOLDER_INIT;
+    thread->base.thread_number = thread->number;
+    thread->innermost = &thread->base;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    thread->next = g_decode_threads;
+    if (g_decode_threads)
+        g_decode_threads->prev = thread;
+    g_decode_threads = thread;
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+    t_decode_thread = thread;
+    (void)pthread_setspecific(g_decode_thread_key, thread);
+}
+
+uint64_t term_universe_decode_clock(void) {
+    return atomic_load_explicit(&g_decode_clock, memory_order_acquire);
+}
+
+/* The union of the sets on the thread's stack; the owner's alone.  A holder
+ * that ended passed its set down, so the stack covers it. */
+static uint64_t term_universe_decode_stack_union(const TermUniverseDecodeThread *thread) {
+    uint64_t held = 0u;
+    for (const TermUniverseDecodeHolder *holder = thread->innermost; holder;
+         holder = holder->below)
+        held |= holder->held;
+    return held;
+}
+
+/* Under the thread's lock: publish its word. */
+static void term_universe_decode_word_store(TermUniverseDecodeThread *thread) {
+    atomic_store_explicit(&thread->held,
+                          thread->running_held | thread->suspended_mask,
+                          memory_order_release);
+}
+
+/* The owner, under its lock, after changing its stack: publish. */
+static void term_universe_decode_running_store(TermUniverseDecodeThread *thread) {
+    thread->running_held = term_universe_decode_stack_union(thread);
+    term_universe_decode_word_store(thread);
+}
+
+/* Under the thread's lock: suspended holders keep BITS more, or (ADD false)
+ * no longer. */
+static void term_universe_decode_suspended_count(TermUniverseDecodeThread *thread,
+                                                 uint64_t bits, bool add) {
+    for (uint64_t rest = bits; rest; rest &= rest - 1u) {
+        unsigned index = (unsigned)__builtin_ctzll(rest);
+        uint64_t bit = UINT64_C(1) << index;
+        if (add) {
+            if (thread->suspended_count[index]++ == 0u)
+                thread->suspended_mask |= bit;
+        } else if (thread->suspended_count[index] != 0u &&
+                   --thread->suspended_count[index] == 0u) {
+            thread->suspended_mask &= ~bit;
+        }
+    }
+}
+
+/* Under the thread's lock: HOLDER, suspended on THREAD, is no longer.  True
+ * when the record is now free to go (its thread exited, nothing names it). */
+static bool term_universe_decode_unsuspend_locked(TermUniverseDecodeThread *thread,
+                                                  TermUniverseDecodeHolder *holder) {
+    term_universe_decode_suspended_count(thread, holder->held, false);
+    holder->suspended_on = NULL;
+    thread->suspended_holders--;
+    term_universe_decode_word_store(thread);
+    return thread->exited && thread->suspended_holders == 0u;
+}
+
+/* HOLDER, suspended on another thread's record, is no longer: under the
+ * release lock, so no release sees it neither running nor suspended. */
+static void term_universe_decode_unsuspend_foreign_locked(TermUniverseDecodeHolder *holder) {
+    TermUniverseDecodeThread *owner = holder->suspended_on;
+    pthread_mutex_lock(&owner->lock);
+    bool free_owner = term_universe_decode_unsuspend_locked(owner, holder);
+    pthread_mutex_unlock(&owner->lock);
+    if (free_owner)
+        term_universe_decode_thread_free_locked(owner);
+}
+
+/* A read hands out atoms of the current epoch: the innermost holder may
+ * keep them from now on. */
+static inline void term_universe_decode_note_read(TermUniverseDecodeEpochs *epochs) {
+    term_universe_decode_thread_enter();
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (term_universe_decode_shared_scope_active())
+        epochs->current_shared = true;
+    if (!thread)
+        return;
+    uint64_t bit = term_universe_decode_bit(
+        atomic_load_explicit(&g_decode_clock, memory_order_acquire));
+    if (!(thread->innermost->held & bit)) {
+        if (term_universe_decode_trace())
+            fprintf(stderr, "[decode-epoch] read taints %p%s bit %#" PRIx64 "\n",
+                    (void *)thread->innermost, thread->innermost == &thread->base ? " (base)" : "", bit);
+        pthread_mutex_lock(&thread->lock);
+        thread->innermost->held |= bit;
+        thread->running_held |= bit;
+        term_universe_decode_word_store(thread);
+        pthread_mutex_unlock(&thread->lock);
+    }
+}
+
+static void term_universe_decode_epoch_destroy(Arena *arena, bool poison,
+                                               uint64_t *freed_bytes) {
+    if (!arena)
+        return;
+    if (freed_bytes)
+        *freed_bytes += arena->reserved_bytes;
+    if (poison)
+        arena_free_poisoned(arena, 0xdb);
+    else
+        arena_free(arena);
+    free(arena);
+}
+
+/* Free every closed epoch no thread holds.
+ * Lean (EpochReclamation): freeable e := e closed ∧ ∀ live o, ¬ holds o e. */
+static void term_universe_decode_release_locked(void) {
+    TermUniverseDecodeEpochs *epochs = g_decode_epochs;
+    if (!epochs || epochs->closed_len == 0u) {
+        atomic_store_explicit(&g_decode_waiting, false, memory_order_release);
+        return;
+    }
+    uint64_t held = 0u;
+    for (TermUniverseDecodeThread *thread = g_decode_threads; thread;
+         thread = thread->next)
+        held |= atomic_load_explicit(&thread->held, memory_order_acquire);
+    if (atomic_load(&g_decode_thread_unlisted))
+        held = UINT64_MAX;
+    bool trace = term_universe_decode_trace();
+    uint32_t kept = 0u;
+    for (uint32_t index = 0u; index < epochs->closed_len; index++) {
+        TermUniverseClosedEpoch *closed = &epochs->closed[index];
+        bool holds = (held & term_universe_decode_bit(closed->epoch)) != 0u;
+        if (trace)
+            fprintf(stderr, "[decode-epoch] epoch %" PRIu64 " %s%s\n", closed->epoch,
+                    holds ? "held" : "free", closed->shared ? " (shared: kept)" : "");
+        if (!holds && !closed->shared) {
+            term_universe_decode_epoch_destroy(closed->arena, epochs->poison,
+                                               &epochs->freed_bytes);
+            epochs->frees++;
+            cetta_runtime_stats_inc(
+                CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_DECODE_EPOCH_FREE);
+            continue;
+        }
+        epochs->closed[kept++] = *closed;
+    }
+    epochs->closed_len = kept;
+    term_universe_decode_identities_publish(epochs);
+    atomic_store_explicit(&g_decode_waiting, kept != 0u, memory_order_release);
+}
+
+void term_universe_decode_epochs_release(void) {
+    if (!atomic_load_explicit(&g_decode_waiting, memory_order_acquire))
+        return;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    term_universe_decode_release_locked();
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+}
+
+/* Under the owner's lock: HOLDER runs innermost on THREAD. */
+static void term_universe_decode_link(TermUniverseDecodeThread *thread,
+                                      TermUniverseDecodeHolder *holder) {
+    holder->thread_number = thread->number;
+    holder->push_number = ++thread->pushes;
+    holder->below = thread->innermost;
+    thread->innermost = holder;
+    term_universe_decode_running_store(thread);
+}
+
+void term_universe_decode_holder_push(TermUniverseDecodeHolder *holder) {
+    if (!holder)
+        return;
+    term_universe_decode_thread_enter();
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (!thread)
+        return;
+    TermUniverseDecodeThread *owner = holder->suspended_on;
+    if (owner && owner != thread) {
+        /* Running here first, then not suspended there, under the release
+         * lock: no release sees the holder in neither. */
+        pthread_mutex_lock(&g_decode_epoch_mutex);
+        pthread_mutex_lock(&thread->lock);
+        term_universe_decode_link(thread, holder);
+        pthread_mutex_unlock(&thread->lock);
+        term_universe_decode_unsuspend_foreign_locked(holder);
+        pthread_mutex_unlock(&g_decode_epoch_mutex);
+    } else {
+        pthread_mutex_lock(&thread->lock);
+        if (owner)
+            (void)term_universe_decode_unsuspend_locked(thread, holder);
+        term_universe_decode_link(thread, holder);
+        pthread_mutex_unlock(&thread->lock);
+    }
+    if (term_universe_decode_trace())
+        fprintf(stderr, "[decode-epoch] push %p held %#" PRIx64 "\n", (void *)holder, holder->held);
+}
+
+void term_universe_decode_holder_pop(TermUniverseDecodeHolder *holder) {
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (!holder || !thread || thread->innermost != holder || !holder->below)
+        return;
+    pthread_mutex_lock(&thread->lock);
+    TermUniverseDecodeHolder *below = holder->below;
+    thread->innermost = below;
+    holder->below = NULL;
+    below->held |= holder->held;
+    term_universe_decode_running_store(thread);
+    pthread_mutex_unlock(&thread->lock);
+}
+
+void term_universe_decode_holder_leave(TermUniverseDecodeHolder *holder) {
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (!holder || !thread || thread->innermost != holder || !holder->below)
+        return;
+    /* One transition: running below (which it lends to) and suspended. */
+    pthread_mutex_lock(&thread->lock);
+    TermUniverseDecodeHolder *below = holder->below;
+    thread->innermost = below;
+    holder->below = NULL;
+    below->held |= holder->held;
+    term_universe_decode_suspended_count(thread, holder->held, true);
+    holder->suspended_on = thread;
+    thread->suspended_holders++;
+    term_universe_decode_running_store(thread);
+    pthread_mutex_unlock(&thread->lock);
+}
+
+void term_universe_decode_holder_forget(TermUniverseDecodeHolder *holder) {
+    if (!holder)
+        return;
+    TermUniverseDecodeThread *owner = holder->suspended_on;
+    if (owner && owner == t_decode_thread) {
+        pthread_mutex_lock(&owner->lock);
+        (void)term_universe_decode_unsuspend_locked(owner, holder);
+        pthread_mutex_unlock(&owner->lock);
+    } else if (owner) {
+        pthread_mutex_lock(&g_decode_epoch_mutex);
+        term_universe_decode_unsuspend_foreign_locked(holder);
+        pthread_mutex_unlock(&g_decode_epoch_mutex);
+    }
+    holder->held = 0u;
+}
+
+TermUniverseDecodeMark term_universe_decode_mark_now(void) {
+    term_universe_decode_thread_enter();
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (!thread)
+        return (TermUniverseDecodeMark){0u, 0u, UINT64_MAX};
+    const TermUniverseDecodeHolder *running = thread->innermost;
+    return (TermUniverseDecodeMark){
+        running->thread_number, running->push_number, running->held};
+}
+
+/* Under OWNER's lock (OWNER is HOLDER's suspended record, or NULL): HOLDER
+ * keeps HELD from now on. */
+static void term_universe_decode_holder_set_locked(TermUniverseDecodeThread *owner,
+                                                   TermUniverseDecodeHolder *holder,
+                                                   uint64_t held) {
+    if (owner) {
+        term_universe_decode_suspended_count(owner, held & ~holder->held, true);
+        term_universe_decode_suspended_count(owner, holder->held & ~held, false);
+    }
+    holder->held = held;
+}
+
+void term_universe_decode_holder_receive(TermUniverseDecodeHolder *holder,
+                                         bool reclaimed,
+                                         TermUniverseDecodeMark mark) {
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (!holder || !thread)
+        return;
+    TermUniverseDecodeHolder *giver = thread->innermost;
+    if (giver == holder)
+        return;
+    /* Lean (EpochReclamation): an owner's collection may shrink its set to
+     * the epochs it still points into. */
+    bool restore = reclaimed && mark.thread_number == giver->thread_number &&
+        mark.push_number == giver->push_number;
+    TermUniverseDecodeThread *owner = holder->suspended_on;
+    if (!owner || owner == thread) {
+        /* One transition: the receiver gains, then the giver may drop. */
+        pthread_mutex_lock(&thread->lock);
+        term_universe_decode_holder_set_locked(owner, holder,
+                                               holder->held | giver->held);
+        if (restore)
+            giver->held &= mark.held;
+        term_universe_decode_running_store(thread);
+        pthread_mutex_unlock(&thread->lock);
+        return;
+    }
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    pthread_mutex_lock(&owner->lock);
+    term_universe_decode_holder_set_locked(owner, holder, holder->held | giver->held);
+    term_universe_decode_word_store(owner);
+    pthread_mutex_unlock(&owner->lock);
+    pthread_mutex_lock(&thread->lock);
+    if (restore)
+        giver->held &= mark.held;
+    term_universe_decode_running_store(thread);
+    pthread_mutex_unlock(&thread->lock);
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+}
+
+bool term_universe_decode_detach_due(const TermUniverseDecodeHolder *holder,
+                                     size_t collect_bytes) {
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (!holder || !holder->held || !thread ||
+        !atomic_load_explicit(&g_decode_waiting, memory_order_acquire))
+        return false;
+    /* The epochs every other holder keeps: this thread's other running ones,
+     * its suspended ones (HOLDER runs, so it is not among them), and every
+     * other thread's. */
+    uint64_t others = 0u;
+    for (const TermUniverseDecodeHolder *below = thread->innermost; below;
+         below = below->below)
+        if (below != holder)
+            others |= below->held;
+    size_t alone = 0u;
+    size_t least = 0u;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    pthread_mutex_lock(&thread->lock);
+    others |= thread->suspended_mask;
+    pthread_mutex_unlock(&thread->lock);
+    for (TermUniverseDecodeThread *other = g_decode_threads; other;
+         other = other->next)
+        if (other != thread)
+            others |= atomic_load_explicit(&other->held, memory_order_acquire);
+    TermUniverseDecodeEpochs *epochs = g_decode_epochs;
+    for (uint32_t index = 0u; epochs && index < epochs->closed_len; index++) {
+        const TermUniverseClosedEpoch *closed = &epochs->closed[index];
+        uint64_t bit = term_universe_decode_bit(closed->epoch);
+        if (!closed->shared && (holder->held & bit) && !(others & bit))
+            alone += arena_accounted_live_bytes(closed->arena);
+    }
+    if (epochs)
+        least = epochs->least_budget;
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+    bool due = alone != 0u && alone >= least && alone >= collect_bytes / 2u;
+    if (term_universe_decode_trace())
+        fprintf(stderr, "[decode-epoch] detach: holder %#" PRIx64 " others %#" PRIx64
+                " alone %zu collect %zu -> %s\n", holder->held, others, alone,
+                collect_bytes, due ? "due" : "not yet");
+    return due;
+}
+
+void term_universe_decode_holder_emptied(TermUniverseDecodeHolder *holder) {
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (!holder || !holder->held || !thread)
+        return;
+    TermUniverseDecodeThread *owner = holder->suspended_on;
+    if (owner && owner != thread) {
+        pthread_mutex_lock(&owner->lock);
+        term_universe_decode_holder_set_locked(owner, holder, 0u);
+        term_universe_decode_word_store(owner);
+        pthread_mutex_unlock(&owner->lock);
+    } else {
+        pthread_mutex_lock(&thread->lock);
+        term_universe_decode_holder_set_locked(owner, holder, 0u);
+        term_universe_decode_running_store(thread);
+        pthread_mutex_unlock(&thread->lock);
+    }
+    term_universe_decode_epochs_release();
+}
+
+void term_universe_decode_top_level_begin(void) {
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (!thread || thread->innermost != &thread->base || !thread->base.held)
+        return;
+    pthread_mutex_lock(&thread->lock);
+    thread->base.held = 0u;
+    term_universe_decode_running_store(thread);
+    pthread_mutex_unlock(&thread->lock);
+    term_universe_decode_epochs_release();
+}
+
+static Arena *term_universe_decode_epoch_new(void) {
+    Arena *arena = malloc(sizeof(*arena));
+    if (!arena)
+        return NULL;
+    arena_init(arena);
+    arena_set_hashcons(arena, NULL);
+    return arena;
+}
+
+bool term_universe_enable_decode_epochs(TermUniverse *universe) {
+    if (!universe)
+        return false;
+    if (universe->decode_epochs)
+        return true;
+    const char *enabled = getenv("CETTA_DECODE_EPOCHS");
+    if (enabled && strcmp(enabled, "0") == 0)
+        return false;
+    TermUniverseDecodeEpochs *epochs = calloc(1u, sizeof(*epochs));
+    if (!epochs)
+        return false;
+    epochs->current = term_universe_decode_epoch_new();
+    if (!epochs->current) {
+        free(epochs);
+        return false;
+    }
+    const char *kb = getenv("CETTA_DECODE_EPOCH_KB");
+    unsigned long long budget = kb && kb[0] ? strtoull(kb, NULL, 10) : 0u;
+    if (budget == 0u || budget > SIZE_MAX / 2048u)
+        budget = 1024u;
+    epochs->least_budget = epochs->budget_bytes = (size_t)budget * 1024u;
+    const char *poison = getenv("CETTA_DECODE_EPOCH_POISON");
+    epochs->poison = poison && strcmp(poison, "1") == 0;
+    epochs->universe = universe;
+    /* One universe keeps epochs: holders' sets name its epochs alone. */
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    bool taken = g_decode_epochs != NULL;
+    if (!taken) {
+        g_decode_epochs = epochs;
+        term_universe_decode_identities_publish(epochs);
+    }
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+    if (taken) {
+        term_universe_decode_epoch_destroy(epochs->current, false, NULL);
+        free(epochs);
+        return false;
+    }
+    universe->decode_epochs = epochs;
+    return true;
+}
+
+static void term_universe_disable_decode_epochs(TermUniverse *universe) {
+    TermUniverseDecodeEpochs *epochs = universe ? universe->decode_epochs : NULL;
+    if (!epochs)
+        return;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    if (g_decode_epochs == epochs) {
+        g_decode_epochs = NULL;
+        term_universe_decode_identities_publish(NULL);
+    }
+    /* The universe's storage goes with it: nothing may hold its copies. */
+    for (uint32_t index = 0u; index < epochs->closed_len; index++)
+        term_universe_decode_epoch_destroy(epochs->closed[index].arena,
+                                           epochs->poison, NULL);
+    term_universe_decode_epoch_destroy(epochs->current, epochs->poison, NULL);
+    atomic_store(&g_decode_waiting, false);
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+    free(epochs->slot_log);
+    free(epochs);
+    universe->decode_epochs = NULL;
+}
+
+bool term_universe_decode_arena_epoch(uint32_t identity, uint64_t *reset_epoch) {
+    if (!reset_epoch || !term_universe_identity_is_decoded(identity))
+        return false;
+    bool found = false;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    TermUniverseDecodeEpochs *epochs = g_decode_epochs;
+    if (epochs && epochs->current && epochs->current->identity == identity) {
+        *reset_epoch = epochs->current->reset_epoch;
+        found = true;
+    }
+    for (uint32_t index = 0u; epochs && !found && index < epochs->closed_len; index++) {
+        if (epochs->closed[index].arena->identity == identity) {
+            *reset_epoch = epochs->closed[index].arena->reset_epoch;
+            found = true;
+        }
+    }
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+    return found;
+}
+
+bool term_universe_atom_in_decode_epoch(const Atom *atom) {
+    if (!atom || atom->arena_id == 0u)
+        return false;
+    bool found = false;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    TermUniverseDecodeEpochs *epochs = g_decode_epochs;
+    if (epochs) {
+        found = epochs->current && atom->arena_id == epochs->current->identity;
+        for (uint32_t index = 0u; !found && index < epochs->closed_len; index++)
+            found = atom->arena_id == epochs->closed[index].arena->identity;
+    }
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+    return found;
+}
+
+/* Where a record's decoded atom goes. */
+static Arena *term_universe_decode_destination(const TermUniverse *universe) {
+    if (!universe)
+        return NULL;
+    return universe->decode_epochs ? universe->decode_epochs->current
+                                   : universe->persistent_arena;
+}
+
+/* Whether ARENA_ID names storage the universe decodes into now: its slots
+ * and pointer table hold atoms of these arenas only. */
+static inline bool term_universe_decoded_identity(const TermUniverse *universe,
+                                                  uint32_t arena_id) {
+    const Arena *persistent = universe->persistent_arena;
+    if (arena_id == 0u)
+        return true;
+    if (persistent && (arena_id == persistent->identity ||
+                       (persistent->older_identity != 0u &&
+                        arena_id == persistent->older_identity)))
+        return true;
+    return universe->decode_epochs &&
+        arena_id == universe->decode_epochs->current->identity;
+}
+
+static void term_universe_ptr_remove(TermUniverse *universe, Atom *atom,
+                                     AtomId id);
+
+/* At a close: clear the slot at INDEX when it holds an atom of the closing
+ * storage CLOSING and its entry has a record (the slot is then a cache; an
+ * entry without a record keeps its atom). */
+static void term_universe_decode_clear_slot(TermUniverse *universe,
+                                            size_t index, uint32_t closing) {
+    size_t page = index >> TERM_DECODED_PAGE_BITS;
+    if (page >= universe->decoded_page_cap || !universe->decoded_pages[page] ||
+        index >= universe->len ||
+        !term_universe_entry_has_blob(&universe->entries[index]))
+        return;
+    Atom **slot = &universe->decoded_pages[page][index & (TERM_DECODED_PAGE_ENTRIES - 1u)];
+    Atom *atom = *slot;
+    if (!atom || ((uintptr_t)atom & 1u) || atom->arena_id != closing)
+        return;
+    term_universe_ptr_remove(
+        universe, atom, term_universe_physical_index_to_atom_id(universe, index));
+    *slot = NULL;
+}
+
+/* Close the current epoch when it has outgrown its budget: clear every slot
+ * holding one of its atoms (a record's cache; an entry without a record keeps
+ * its atom), then start the next epoch.  Called at the top of a read, never
+ * inside a decode, and never while a parallel shared scope may read the
+ * slots.  The next epoch's bit must name no unfreed epoch. */
+static void term_universe_decode_maybe_close(TermUniverse *universe) {
+    TermUniverseDecodeEpochs *epochs = universe->decode_epochs;
+    if (!epochs || epochs->decoding != 0u ||
+        arena_accounted_live_bytes(epochs->current) < epochs->budget_bytes ||
+        term_universe_decode_shared_scope_active())
+        return;
+    uint64_t now = atomic_load_explicit(&g_decode_clock, memory_order_acquire);
+    if (epochs->closed_len == TERM_UNIVERSE_DECODE_WINDOW - 1u) {
+        term_universe_decode_epochs_release();
+        if (epochs->closed_len == TERM_UNIVERSE_DECODE_WINDOW - 1u)
+            return;
+    }
+    /* Epoch numbers are names: the next one skips any whose bit an unfreed
+     * epoch still has, so an epoch held for long (a program's own reads)
+     * does not stop the others. */
+    uint64_t taken = term_universe_decode_bit(now);
+    for (uint32_t index = 0u; index < epochs->closed_len; index++)
+        taken |= term_universe_decode_bit(epochs->closed[index].epoch);
+    uint64_t following = now + 1u;
+    while (taken & term_universe_decode_bit(following))
+        following++;
+    Arena *next = term_universe_decode_epoch_new();
+    if (!next)
+        return;
+    uint32_t closing = epochs->current->identity;
+    if (!epochs->slot_log_lost) {
+        for (size_t logged = 0u; logged < epochs->slot_log_len; logged++)
+            term_universe_decode_clear_slot(universe, epochs->slot_log[logged],
+                                            closing);
+    } else {
+        for (size_t page = 0u; page < universe->decoded_page_cap; page++) {
+            if (!universe->decoded_pages[page])
+                continue;
+            for (size_t at = 0u; at < TERM_DECODED_PAGE_ENTRIES; at++)
+                term_universe_decode_clear_slot(
+                    universe, (page << TERM_DECODED_PAGE_BITS) | at, closing);
+        }
+    }
+    epochs->slot_log_len = 0u;
+    epochs->slot_log_lost = false;
+    pthread_mutex_lock(&g_decode_epoch_mutex);
+    epochs->closed[epochs->closed_len++] = (TermUniverseClosedEpoch){
+        .arena = epochs->current, .epoch = now, .shared = epochs->current_shared};
+    epochs->current_shared = false;
+    epochs->current = next;
+    epochs->closes++;
+    /* The next budget: a quarter of what closed epochs still hold, at least
+     * the least budget.  An epoch kept long makes the following ones larger,
+     * so the window of 64 is not used up. */
+    size_t unfreed = 0u;
+    for (uint32_t index = 0u; index < epochs->closed_len; index++)
+        unfreed += arena_accounted_live_bytes(epochs->closed[index].arena);
+    epochs->budget_bytes = unfreed / 4u > epochs->least_budget
+        ? unfreed / 4u : epochs->least_budget;
+    term_universe_decode_identities_publish(epochs);
+    atomic_store_explicit(&g_decode_clock, following, memory_order_release);
+    atomic_store_explicit(&g_decode_waiting, true, memory_order_release);
+    pthread_mutex_unlock(&g_decode_epoch_mutex);
+    if (term_universe_decode_trace())
+        fprintf(stderr, "[decode-epoch] closed epoch %" PRIu64 "\n", now);
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_DECODE_EPOCH_CLOSE);
 }
 
 static bool term_universe_entry_has_blob(const TermEntry *entry) {
@@ -5100,9 +5935,8 @@ static AtomId term_universe_decoded_subterm_id(const TermUniverse *universe,
     AtomId origin = term_universe_view_origin(universe, atom);
     if (origin != CETTA_ATOM_ID_NONE)
         return origin;
-    const Arena *persistent = universe->persistent_arena;
-    if (!persistent || !atom || atom->kind != ATOM_EXPR ||
-        (atom->arena_id != persistent->identity && atom->arena_id != 0u))
+    if (!universe->persistent_arena || !atom || atom->kind != ATOM_EXPR ||
+        !term_universe_decoded_identity(universe, atom->arena_id))
         return CETTA_ATOM_ID_NONE;
     return term_universe_lookup_ptr_id(universe, atom);
 }
@@ -6173,11 +7007,9 @@ static AtomId term_universe_lookup_ptr_id_probing(
     /* The table holds decoded atoms only: atoms of the persistent arena, the
      * universe clearing its storage when that arena changes, or shared atoms
      * no arena owns.  An atom of any other arena is not in it. */
-    const Arena *persistent = universe->persistent_arena;
     if (!universe->fallbacks && src->arena_id != 0u &&
-        (!persistent ||
-         (src->arena_id != persistent->identity &&
-          src->arena_id != persistent->older_identity)))
+        (!universe->persistent_arena ||
+         !term_universe_decoded_identity(universe, src->arena_id)))
         return CETTA_ATOM_ID_NONE;
     uint32_t h = term_universe_ptr_hash(src);
     for (size_t probe = 0; probe <= universe->ptr_mask; probe++) {
@@ -6930,7 +7762,7 @@ static Atom *term_universe_get_atom_at(TermUniverse *universe, AtomId id,
  * children one level further down. */
 static Atom *term_universe_decode_atom(TermUniverse *universe, AtomId id,
                                        uint32_t depth) {
-    Arena *dst = universe ? universe->persistent_arena : NULL;
+    Arena *dst = term_universe_decode_destination(universe);
     const CettaTermHdr *hdr = tu_hdr(universe, id);
     const uint8_t *payload = term_universe_payload(universe, id);
     if (!hdr || !payload || !dst)
@@ -6941,8 +7773,9 @@ static Atom *term_universe_decode_atom(TermUniverse *universe, AtomId id,
         return atom_symbol_id(dst, hdr->sym_or_head);
     case ATOM_VAR:
         if (hdr->subtag == CETTA_VAR_SPELLING_NAME_KEY) {
-            Atom *key = term_universe_get_atom(
-                universe, tu_var_name_key_id(universe, id));
+            /* Within this decode, which a close never interrupts. */
+            Atom *key = term_universe_get_atom_at(
+                universe, tu_var_name_key_id(universe, id), depth + 1u);
             return key ? atom_var_with_name_key(
                              dst, key,
                              term_universe_load_var_id(payload))
@@ -7406,6 +8239,10 @@ Atom *term_universe_view_atom(const TermUniverse *universe, Arena *dst,
         return NULL;
     if (!term_universe_borrow_scope(universe, dst))
         return NULL;
+    /* A kept atom, or a view sharing kept children, is a read: the running
+     * holder keeps the current epoch from now on. */
+    if (universe->decode_epochs)
+        term_universe_decode_note_read(universe->decode_epochs);
     size_t physical = 0u;
     if (universe->fallbacks &&
         term_universe_atom_id_to_physical_index(universe, id, &physical)) {
@@ -7425,7 +8262,7 @@ Atom *term_universe_view_atom(const TermUniverse *universe, Arena *dst,
     if (term_universe_atom_id_to_physical_index(universe, id, &index)) {
         Atom *slot = term_universe_decoded_slot(universe, index);
         if (slot && !term_universe_slot_counts_views(slot))
-            return slot;
+            return term_universe_decode_for_reader((TermUniverse *)universe, id, slot);
         uintptr_t views = (uintptr_t)slot >> 1u;
         if (views + 1u >= TERM_UNIVERSE_VIEW_READS)
             return term_universe_get_atom(universe, id);
@@ -7442,16 +8279,31 @@ Atom *term_universe_view_atom(const TermUniverse *universe, Arena *dst,
 }
 
 Atom *term_universe_decoded_atom_at(const TermUniverse *universe, AtomId id) {
+    if (universe && universe->decode_epochs)
+        term_universe_decode_note_read(universe->decode_epochs);
     size_t physical_index = 0;
     return term_universe_atom_id_to_physical_index(universe, id,
                                                    &physical_index)
-        ? term_universe_decoded_at(universe, physical_index) : NULL;
+        ? term_universe_decode_for_reader(
+              (TermUniverse *)universe, id,
+              term_universe_decoded_at(universe, physical_index))
+        : NULL;
 }
 
 /* Decode one entry and keep its atom. */
 static Atom *term_universe_decode_one(TermUniverse *universe, AtomId id,
                                       size_t physical_index, uint32_t depth) {
+    TermUniverseDecodeEpochs *epochs = universe->decode_epochs;
+    if (epochs)
+        epochs->decoding++;
     Atom *decoded = term_universe_decode_atom(universe, id, depth);
+    if (epochs)
+        epochs->decoding--;
+    /* A record carries its term's structural hash: a decode, which an
+     * epoch's close may repeat, starts with it, as a view does. */
+    const CettaTermHdr *decoded_hdr = decoded ? tu_hdr(universe, id) : NULL;
+    if (decoded_hdr)
+        atom_hash_cache_adopt(decoded, decoded_hdr->hash32);
     if (!decoded ||
         !term_universe_set_decoded_at(universe, physical_index, decoded))
         return NULL;
@@ -7545,6 +8397,10 @@ enum { TERM_UNIVERSE_DECODE_RECURSION = 256u };
 
 static Atom *term_universe_get_atom_at(TermUniverse *universe, AtomId id,
                                        uint32_t depth) {
+    if (universe->decode_epochs && depth == 0u) {
+        term_universe_decode_maybe_close(universe);
+        term_universe_decode_note_read(universe->decode_epochs);
+    }
     size_t physical_index = 0;
     if (!term_universe_atom_id_to_physical_index(universe, id, &physical_index))
         return NULL;
@@ -7573,7 +8429,9 @@ static Atom *term_universe_get_atom_at(TermUniverse *universe, AtomId id,
 }
 
 Atom *term_universe_get_atom(const TermUniverse *universe, AtomId id) {
-    return term_universe_get_atom_at((TermUniverse *)universe, id, 0u);
+    return term_universe_decode_for_reader(
+        (TermUniverse *)universe, id,
+        term_universe_get_atom_at((TermUniverse *)universe, id, 0u));
 }
 
 Atom *term_universe_scoped_atom(const TermUniverse *universe, Arena *dst,
@@ -7603,6 +8461,53 @@ Atom *term_universe_peek_atom(const TermUniverse *universe, AtomId id) {
     return term_universe_get_atom(universe, id);
 }
 
+/* The caller keeps the atom term_universe_store_atom returns, so an entry
+ * whose copy lies in an epoch gets a persistent copy instead: a whole copy,
+ * whose children are persistent too, kept in the entry's slot from now on. */
+static Atom *term_universe_pin_decoded(TermUniverse *universe, AtomId id,
+                                       Atom *decoded) {
+    size_t index = 0u;
+    if (!universe->persistent_arena ||
+        !term_universe_atom_id_to_physical_index(universe, id, &index))
+        return NULL;
+    Atom *pinned = atom_deep_copy(universe->persistent_arena, decoded);
+    if (!pinned)
+        return NULL;
+    term_universe_ptr_remove(universe, decoded, id);
+    if (!term_universe_set_decoded_at(universe, index, pinned))
+        return NULL;
+    term_universe_track_ptr_id(universe, id);
+    return pinned;
+}
+
+/* What a reader outside every machine gets for an atom of the current
+ * epoch.  Code outside the machines keeps what it reads for as long as it
+ * likes (a program's candidate snapshots, a judgment environment's rules
+ * and definitions), as every decoded atom allowed before epochs, so it gets
+ * the entry's persistent copy, pinned in its slot.  A machine's reads are
+ * its holder's and stay in the epoch: the loops whose rows change are the
+ * machines'. */
+static Atom *term_universe_decode_for_reader(TermUniverse *universe, AtomId id,
+                                             Atom *atom) {
+    TermUniverseDecodeEpochs *epochs = universe ? universe->decode_epochs : NULL;
+    if (!epochs || !atom || ((uintptr_t)atom & 1u) ||
+        atom->arena_id != epochs->current->identity)
+        return atom;
+    TermUniverseDecodeThread *thread = t_decode_thread;
+    if (thread && thread->innermost != &thread->base)
+        return atom;
+    Atom *pinned = term_universe_pin_decoded(universe, id, atom);
+    return pinned ? pinned : atom;
+}
+
+Atom *term_universe_get_pinned_atom(const TermUniverse *universe, AtomId id) {
+    Atom *atom = term_universe_get_atom(universe, id);
+    if (atom && universe->decode_epochs &&
+        atom->arena_id == universe->decode_epochs->current->identity)
+        atom = term_universe_pin_decoded((TermUniverse *)universe, id, atom);
+    return atom;
+}
+
 Atom *term_universe_store_atom(TermUniverse *universe, Arena *fallback,
                                Atom *src) {
     Arena *persistent = universe ? universe->persistent_arena : NULL;
@@ -7616,6 +8521,9 @@ Atom *term_universe_store_atom(TermUniverse *universe, Arena *fallback,
         return NULL;
     }
     Atom *stored = term_universe_get_atom(universe, id);
+    if (stored && universe->decode_epochs &&
+        stored->arena_id == universe->decode_epochs->current->identity)
+        stored = term_universe_pin_decoded(universe, id, stored);
     if (!stored)
         stored = term_universe_store_persistent_atom(universe, src);
     cetta_provenance_assert_not_transient(stored, "term_universe.store_atom");

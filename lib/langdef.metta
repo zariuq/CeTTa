@@ -181,27 +181,24 @@
 (: __cetta_lib_parser_compile (-> Atom Atom %Undefined%))
 (: langdef:compile-parser (-> Atom Atom %Undefined%))
 (= (langdef:compile-parser $syntax $strategy)
-   (function
-     (case (__cetta_lib_parser_compile $syntax $strategy)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+   (case (__cetta_lib_parser_compile $syntax $strategy)
+     (((return $handle) $handle)
+      ($result $result))))
 
 (= (langdef:load-syntax-gslt-parser $value)
-   (function
-     (case (__cetta_lib_authored_parser_load_syntax $value)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+   (case (__cetta_lib_authored_parser_load_syntax $value)
+     (((return $handle) $handle)
+      ($result $result))))
 
 ; Compile an authored concrete-syntax LanguageDef and its independently
 ; authored lexical profile directly into a reusable native parser.  This is
 ; the source-facing construction boundary: no generated manifest or
 ; language-specific host callback is involved.
 (= (langdef:load-authored-parser $language-path $profile-path)
-   (function
-     (case (__cetta_lib_authored_parser_load
+   (case (__cetta_lib_authored_parser_load
              $language-path $profile-path)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+     (((return $handle) $handle)
+      ($result $result))))
 
 ; Compile an already constructed LanguageDef and parser-profile value through
 ; the same canonical ingress, typed decoders, ParserPack compiler, and native
@@ -209,56 +206,49 @@
 (: __cetta_lib_authored_parser_load_values (-> Atom Atom %Undefined%))
 (: langdef:load-authored-parser-values (-> Atom Atom %Undefined%))
 (= (langdef:load-authored-parser-values $language $profile)
-   (function
-     (case (__cetta_lib_authored_parser_load_values $language $profile)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+   (case (__cetta_lib_authored_parser_load_values $language $profile)
+     (((return $handle) $handle)
+      ($result $result))))
 
 (= (langdef:close-authored-parser $handle)
-   (function
-     (case (__cetta_lib_authored_parser_close $handle)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_authored_parser_close $handle)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:authored-parser-info $handle)
-   (function
-     (case (__cetta_lib_authored_parser_info $handle)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_authored_parser_info $handle)
+     (((return $result) $result)
+      ($result $result))))
 
 (: langdef:parse-authored-text (-> %Undefined% %Undefined% Atom))
 (: langdef:parse-authored-file (-> %Undefined% %Undefined% Atom))
 (: langdef:parse-authored-text-evidence (-> %Undefined% %Undefined% %Undefined% Atom))
 (: langdef:parse-authored-file-evidence (-> %Undefined% %Undefined% %Undefined% Atom))
 (= (langdef:parse-authored-text $handle $source)
-   (function
-     (case (__cetta_lib_authored_parser_parse_text $handle $source)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_authored_parser_parse_text $handle $source)
+     (((return $result) $result)
+      ($result $result))) %Undefined% $context) $value (return $value)))))
 
 (= (langdef:parse-authored-file $handle $path)
-   (function
-     (case (__cetta_lib_authored_parser_parse_file $handle $path)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_authored_parser_parse_file $handle $path)
+     (((return $result) $result)
+      ($result $result))) %Undefined% $context) $value (return $value)))))
 
 ; Return the complete canonical packed forest as ordinary `pf-v1` MeTTa data
 ; in addition to replayed semantic values.  The explicit item limit bounds
 ; each of the root, node, and choice lists; exceeding it is a typed failure,
 ; never a digest-only substitute.  GLL and GLR must materialize the same term.
 (= (langdef:parse-authored-text-evidence $handle $source $item-limit)
-   (function
-     (case (__cetta_lib_authored_parser_parse_text_evidence
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_authored_parser_parse_text_evidence
              $handle $source $item-limit)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))) %Undefined% $context) $value (return $value)))))
 
 (= (langdef:parse-authored-file-evidence $handle $path $item-limit)
-   (function
-     (case (__cetta_lib_authored_parser_parse_file_evidence
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_authored_parser_parse_file_evidence
              $handle $path $item-limit)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))) %Undefined% $context) $value (return $value)))))
 
 ; Ordinary parsing projects values and source spans without constructing a
 ; receipt or canonical evidence. Explicit authored evidence calls are separate.
@@ -318,10 +308,9 @@
      (chain (eval (__cetta_lib_parser_info $handle))
        $result (return $result))))
 (= (langdef:close-parser $handle)
-   (function
-     (case (__cetta_lib_authored_parser_close $handle)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_authored_parser_close $handle)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Freeze owns construction work; ordinary loading restores immutable programs.
 ; Checked loading additionally verifies integrity and the stored structure.
@@ -351,58 +340,51 @@
        $result (return $result))))
 
 (= (langdef:load $manifest)
-   (function
-     (case (__cetta_lib_langdef_load $manifest)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_load $manifest)
+     (((return $handle) $handle)
+      ($result $result))))
 
 (= (langdef:close $handle)
-   (function
-     (case (__cetta_lib_langdef_close $handle)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_close $handle)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Load one checked LanguageDef wire as a reusable ground-term admission
 ; authority.  This handle does not parse source text and does not install any
 ; language-specific evaluator; it only owns the decoded constructor profile.
 (= (langdef:load-language $wire-path)
-   (function
-     (case (__cetta_lib_language_def_term_load $wire-path)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+   (case (__cetta_lib_language_def_term_load $wire-path)
+     (((return $handle) $handle)
+      ($result $result))))
 
 (= (langdef:close-language $handle)
-   (function
-     (case (__cetta_lib_language_def_term_close $handle)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_language_def_term_close $handle)
+     (((return $result) $result)
+      ($result $result))))
 
 (: __cetta_lib_language_def_term_load_value (-> Atom %Undefined%))
 (: langdef:load-language-value (-> Atom %Undefined%))
 (= (langdef:load-language-value $wire)
-   (function
-     (case (__cetta_lib_language_def_term_load_value $wire)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+   (case (__cetta_lib_language_def_term_load_value $wire)
+     (((return $handle) $handle)
+      ($result $result))))
 
 ; Exact content identity of the checked LanguageDef wire owned by a live
 ; admission handle.  The digest covers the wire bytes that were decoded; it
 ; is suitable for rejecting artifacts produced against a different revision.
 (= (langdef:language-wire-sha256 $handle)
-   (function
-     (case (__cetta_lib_language_def_term_wire_sha256 $handle)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_language_def_term_wire_sha256 $handle)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Exact admission of a ground term at a named category.  Rejection is data,
 ; preserving the decoder's stable status and diagnostic rather than turning a
 ; malformed transformation result into an installed atom.
 (= (langdef:admit-term $handle $category $term)
-   (function
-     (case (__cetta_lib_language_def_term_admit
+   (case (__cetta_lib_language_def_term_admit
              $handle $category $term)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))))
 
 ; Project every labelled parser alternative into the selected LanguageDef's
 ; ground carrier, retaining its occurrence source map. Non-accepted parser
@@ -413,10 +395,9 @@
 (: LangDef:ProjectedTermV1 (-> Atom Atom Atom))
 (: LangDef:TermSourceV1 (-> Atom Atom Atom Atom Atom Atom))
 (= (langdef:project-parser-result $handle $category $result)
-   (function
-     (case (__cetta_lib_language_def_project_parser_result $handle $category $result)
-       (((return $value) (return $value))
-        ($value (return $value))))))
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_project_parser_result $handle $category $result)
+     (((return $value) $value)
+      ($value $value))) %Undefined% $context) $answer (return $answer)))))
 
 ; Named-token binding is an explicit projection profile, not a convention
 ; imposed on every grammar. It shares the alternative and source-map carrier.
@@ -425,30 +406,27 @@
 (: LangDef:NamedTokensV1 (-> Atom Atom))
 (: LangDef:BinderSourceV1 (-> Atom Atom Atom Atom Atom))
 (= (langdef:project-parser-pattern-result $handle $category $profile $result)
-   (function
-     (case (__cetta_lib_language_def_project_parser_pattern_result $handle $category $profile $result)
-       (((return $value) (return $value))
-        ($value (return $value))))))
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_project_parser_pattern_result $handle $category $profile $result)
+     (((return $value) $value)
+      ($value $value))) %Undefined% $context) $answer (return $answer)))))
 
 ; Select one already projected alternative explicitly, returning object data
 ; without evaluating its constructors in the host language.
 (: langdef:projected-term (-> Atom %Undefined% Atom))
 (: __cetta_lib_language_def_projected_term (-> Atom %Undefined% %Undefined%))
 (= (langdef:projected-term $projection $index)
-   (function
-     (case (__cetta_lib_language_def_projected_term $projection $index)
-       (((return $term) (return $term))
-        ($term (return $term))))))
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_projected_term $projection $index)
+     (((return $term) $term)
+      ($term $term))) %Undefined% $context) $value (return $value)))))
 
 ; Select one contextual reduct as inert object data. The original result
 ; retains its completeness flag, ordered alternatives and derivation traces.
 (: langdef:contextual-result-term (-> Atom %Undefined% Atom))
 (: __cetta_lib_language_def_contextual_result_term (-> Atom %Undefined% %Undefined%))
 (= (langdef:contextual-result-term $results $index)
-   (function
-     (case (__cetta_lib_language_def_contextual_result_term $results $index)
-       (((return $term) (return $term))
-        ($term (return $term))))))
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_contextual_result_term $results $index)
+     (((return $term) $term)
+      ($term $term))) %Undefined% $context) $value (return $value)))))
 
 ; Compute every contextual reduct in the supported Pattern profile. The
 ; result preserves source-rule order, multiplicity, nested congruence evidence,
@@ -456,11 +434,10 @@
 ; deliberately does not coerce ordinary guest atoms into Pattern values.
 (= (langdef:rewrite-pattern-at
       $handle $context-fuel $work-limit $relation-rows $pattern)
-   (function
-     (case (__cetta_lib_language_def_rewrite_pattern_at
+   (case (__cetta_lib_language_def_rewrite_pattern_at
              $handle $context-fuel $work-limit $relation-rows $pattern)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))))
 
 ; Typed convenience boundary over the same contextual relation.  The source
 ; guest term is admitted at source-category, every reduct is admitted at
@@ -470,12 +447,11 @@
 (= (langdef:rewrite-term-at
       $handle $source-category $target-category
       $context-fuel $work-limit $relation-rows $term)
-   (function
-     (case (__cetta_lib_language_def_rewrite_term_at
+   (case (__cetta_lib_language_def_rewrite_term_at
              $handle $source-category $target-category
              $context-fuel $work-limit $relation-rows $term)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))))
 
 ; The data variants use the same admission and contextual engines, but keep
 ; term, Pattern and relation-row operands inert under host equations. Compute
@@ -487,72 +463,64 @@
 (: LangDef:TermIncompleteV1 (-> Atom Atom Atom))
 (: __cetta_lib_language_def_pattern_admit_data (-> %Undefined% %Undefined% Atom %Undefined%))
 (= (langdef:admit-pattern-data $handle $category $pattern)
-   (function
-     (case (__cetta_lib_language_def_pattern_admit_data $handle $category $pattern)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_pattern_admit_data $handle $category $pattern)
+     (((return $result) $result)
+      ($result $result))) %Undefined% $context) $value (return $value)))))
 
 (: langdef:admit-term-data (-> %Undefined% %Undefined% Atom Atom))
 (: __cetta_lib_language_def_term_admit_data (-> %Undefined% %Undefined% Atom %Undefined%))
 (= (langdef:admit-term-data $handle $category $term)
-   (function
-     (case (__cetta_lib_language_def_term_admit_data $handle $category $term)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_term_admit_data $handle $category $term)
+     (((return $result) $result)
+      ($result $result))) %Undefined% $context) $value (return $value)))))
 
 (: langdef:rewrite-pattern-at-data (-> %Undefined% %Undefined% %Undefined% Atom Atom Atom))
 (: __cetta_lib_language_def_rewrite_pattern_at_data (-> %Undefined% %Undefined% %Undefined% Atom Atom %Undefined%))
 (= (langdef:rewrite-pattern-at-data $handle $context-fuel $work-limit $relation-rows $pattern)
-   (function
-     (case (__cetta_lib_language_def_rewrite_pattern_at_data
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_rewrite_pattern_at_data
              $handle $context-fuel $work-limit $relation-rows $pattern)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))) %Undefined% $context) $value (return $value)))))
 
 (: langdef:rewrite-term-at-data (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom Atom))
 (: __cetta_lib_language_def_rewrite_term_at_data (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom %Undefined%))
 (= (langdef:rewrite-term-at-data $handle $source-category $target-category
       $context-fuel $work-limit $relation-rows $term)
-   (function
-     (case (__cetta_lib_language_def_rewrite_term_at_data
+   (function (chain (context-space) $context (chain (metta (case (__cetta_lib_language_def_rewrite_term_at_data
              $handle $source-category $target-category
              $context-fuel $work-limit $relation-rows $term)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))) %Undefined% $context) $value (return $value)))))
 
 ; Compile a bounded structural tree relabeler from the selected equations of
 ; a source LanguageDef.  The compiled plan contains no guest-language
 ; constructor table other than the constructors read from those equations.
 (= (langdef:load-structural-tree-relabel
       $language-path $entry-operator $label-operator)
-   (function
-     (case (__cetta_lib_structural_tree_relabel_load
+   (case (__cetta_lib_structural_tree_relabel_load
              $language-path $entry-operator $label-operator)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+     (((return $handle) $handle)
+      ($result $result))))
 
 ; Compile the same relabeler from an ordered gslt-composition-v1.  The native
 ; plan reads every named source; the composition is therefore the runtime
 ; authority rather than a provenance-only companion to a flattened table.
 (= (langdef:load-structural-tree-relabel-composition
       $composition-path $entry-operator $label-operator)
-   (function
-     (case (__cetta_lib_structural_tree_relabel_load_composition
+   (case (__cetta_lib_structural_tree_relabel_load_composition
              $composition-path $entry-operator $label-operator)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+     (((return $handle) $handle)
+      ($result $result))))
 
 (= (langdef:structural-tree-relabel $handle $source)
-   (function
-     (case (__cetta_lib_structural_tree_relabel_apply $handle $source)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_structural_tree_relabel_apply $handle $source)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:close-structural-tree-relabel $handle)
-   (function
-     (case (__cetta_lib_structural_tree_relabel_close $handle)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_structural_tree_relabel_close $handle)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Compile an exact deterministic first-order evaluator from one or more
 ; source equation LanguageDefs.  Sources are supplied in a
@@ -573,16 +541,14 @@
 (: langdef:quote-syntax (-> Atom %Undefined%))
 
 (= (langdef:load-deterministic-equations $sources)
-   (function
-     (case (__cetta_lib_deterministic_equations_load $sources)
-       (((return $handle) (return $handle))
-        ($result (return $result))))))
+   (case (__cetta_lib_deterministic_equations_load $sources)
+     (((return $handle) $handle)
+      ($result $result))))
 
 (= (langdef:run-deterministic-equations $handle $call)
-   (function
-     (case (__cetta_lib_deterministic_equations_run $handle $call)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_deterministic_equations_run $handle $call)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Apply an authored transformation to already computed data arguments.
 ; Neither argument subtrees nor the returned value are implicitly executed.
@@ -590,52 +556,45 @@
 ; distinct from the authored equations' metavariables. A Prime target is
 ; formed explicitly with prime:elaborate before using it as executable code.
 (= (langdef:run-deterministic-equations-data $handle $call)
-   (function
-     (case (__cetta_lib_deterministic_equations_run_data $handle $call)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_deterministic_equations_run_data $handle $call)
+     (((return $result) $result)
+      ($result $result))))
 
 ; The same deterministic run with a caller-selected work allowance.
 ; Ordinary run and run-data impose no implicit work or continuation ceiling.
 (= (langdef:run-deterministic-equations-allowance $handle $call $allowance)
-   (function
-     (case (__cetta_lib_deterministic_equations_run_allowance $handle $call $allowance)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_deterministic_equations_run_allowance $handle $call $allowance)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:close-deterministic-equations $handle)
-   (function
-     (case (__cetta_lib_deterministic_equations_close $handle)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_deterministic_equations_close $handle)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:info $handle)
-   (function
-     (case (__cetta_lib_langdef_info $handle)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_info $handle)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:parse-text $handle $source)
-   (function
-     (case (__cetta_lib_langdef_parse_text $handle $source)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_parse_text $handle $source)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:parse-file $handle $path)
-   (function
-     (case (__cetta_lib_langdef_parse_file $handle $path)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_parse_file $handle $path)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Recognize one complete source with the checked parser, without constructing
 ; a canonical forest or replaying semantic actions.  Acceptance cardinality is
 ; one; it is not a parse-tree or semantic-result count.  Clients that need
 ; values must use parse-file, prepare-import-file, or import-file explicitly.
 (= (langdef:recognize-file $handle $path)
-   (function
-     (case (__cetta_lib_langdef_recognize_file $handle $path)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_recognize_file $handle $path)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Bounded recognition for a top-level language that is a concatenable sequence
 ; of records.  The delimiter byte proposes cut points but does not decide them:
@@ -645,57 +604,48 @@
 (= (langdef:recognize-delimited-sequence-file
       $handle $record-state $delimiter-byte
       $candidate-limit $buffer-limit $path)
-   (function
-     (case
-       (__cetta_lib_langdef_recognize_delimited_sequence_file
+   (case (__cetta_lib_langdef_recognize_delimited_sequence_file
          $handle $record-state $delimiter-byte
          $candidate-limit $buffer-limit $path)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+     (((return $result) $result)
+      ($result $result))))
 
 ; Parse a source graph into immutable constructor data for a generated target
 ; program.  Includes are expanded by the declared source-control plan; no
 ; source occurrence is installed as executable target code.
 (= (langdef:parse-occurrence-stream-file $handle $path)
-   (function
-     (case (__cetta_lib_langdef_parse_occurrence_stream_file $handle $path)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_parse_occurrence_stream_file $handle $path)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:prepare-import-file $handle $path)
-   (function
-     (case (__cetta_lib_langdef_prepare_import_file $handle $path)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_prepare_import_file $handle $path)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:import-identity-file $handle $path)
-   (function
-     (case (__cetta_lib_langdef_import_identity_file $handle $path)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_import_identity_file $handle $path)
+     (((return $result) $result)
+      ($result $result))))
 
 ; The native syntax-import interface is retained as an explicit diagnostic seam.
 ; Language users normally call langdef:import-file, whose generated entry
 ; transforms syntax before anything is published.
 (= (langdef:import-syntax-file $handle $path)
-   (function
-     (case (__cetta_lib_langdef_import_syntax_file $handle $path)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_import_syntax_file $handle $path)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:import-entry $handle)
-   (function
-     (case (__cetta_lib_langdef_import_entry $handle)
-       (((return $entry) (return $entry))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_import_entry $handle)
+     (((return $entry) $entry)
+      ($result $result))))
 
 (= (langdef:publish $handle $protocol)
-   (function
-     (case (__cetta_lib_langdef_publish $handle $protocol)
-       (((return (LangDef:PublishResult $result)) (return $result))
-        ((return (LangDef:PublishFailure $source $message))
-         (return (Error $source $message)))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_publish $handle $protocol)
+     (((return (LangDef:PublishResult $result)) $result)
+      ((return (LangDef:PublishFailure $source $message)) (Error $source $message))
+      ($result $result))))
 
 ; Apply a manifest-owned import entry through an ordinary equation boundary.
 ; The entry remains data until this rule binds it as the callable head.
@@ -725,31 +675,27 @@
 ; Generic projection from SyntaxCoreV1's cp/pair/cons carrier to one symbol.
 ; Language stages use this instead of reimplementing UTF-8 assembly.
 (= (langdef:codepoints->symbol $codepoints)
-   (function
-     (case (__cetta_lib_langdef_codepoints_symbol $codepoints)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_codepoints_symbol $codepoints)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Generic projection from SyntaxCoreV1's cp/pair/cons carrier to one grounded
 ; UTF-8 string.  Unlike symbol projection, the empty sequence is valid.
 (= (langdef:codepoints->string $codepoints)
-   (function
-     (case (__cetta_lib_langdef_codepoints_string $codepoints)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_codepoints_string $codepoints)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Inverse of codepoints->symbol for generic source-language algorithms.
 (= (langdef:symbol->codepoints $symbol)
-   (function
-     (case (__cetta_lib_langdef_symbol_codepoints $symbol)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_symbol_codepoints $symbol)
+     (((return $result) $result)
+      ($result $result))))
 
 (= (langdef:append-symbol $left $right)
-   (function
-     (case (__cetta_lib_langdef_symbol_append $left $right)
-       (((return $result) (return $result))
-        ($result (return $result))))))
+   (case (__cetta_lib_langdef_symbol_append $left $right)
+     (((return $result) $result)
+      ($result $result))))
 
 ; Named binding over an ABT signature whose binders declare names that occur
 ; in the term (BindTelescope, BindPattern): the free variable names in order
@@ -770,9 +716,7 @@
 ; newest name first. Bound references become idx nodes; free names stay
 ; unresolved. The result is sealed syntax, with no implicit execution.
 (= (langdef:resolve-context $signature $context $term)
-   (function
-     (case (__cetta_abt_contextual_canonical $signature $context $term)
-       (($result (return $result))))))
+   (__cetta_abt_contextual_canonical $signature $context $term))
 
 ; Instantiate the local names of declared syntax. Variables uses private
 ; identities, as `new` does; nominal name classes use freshness relative to

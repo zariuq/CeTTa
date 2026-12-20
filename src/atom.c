@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
+#include <execinfo.h>
 #include <string.h>
 #if defined(__APPLE__)
 #include <xlocale.h>
@@ -1172,10 +1173,17 @@ enum {
         HASHCONS_SMALL_INT_MAX - HASHCONS_SMALL_INT_MIN + 1,
 };
 
+/* The cache is two-way set associative: a symbol may live in either slot of
+ * its set, so two symbols whose ids hash alike can both stay cached.  With
+ * one slot per symbol, a later symbol colliding with the slot's first owner
+ * in a scalar-cache arena (whose owners are never replaced) was never cached
+ * at all, and which symbols collide shifts whenever the symbol table grows. */
 enum {
     ARENA_SYMBOL_CACHE_LOG2_CAPACITY = 6u,
     ARENA_SYMBOL_CACHE_CAPACITY =
         1u << ARENA_SYMBOL_CACHE_LOG2_CAPACITY,
+    ARENA_SYMBOL_CACHE_WAYS = 2u,
+    ARENA_SYMBOL_CACHE_LOG2_SETS = ARENA_SYMBOL_CACHE_LOG2_CAPACITY - 1u,
 };
 
 _Static_assert(ARENA_SYMBOL_CACHE_CAPACITY <= 64u,
@@ -1190,6 +1198,10 @@ struct ArenaSymbolCache {
     Atom *atoms[ARENA_SYMBOL_CACHE_CAPACITY];
     uint64_t epochs[ARENA_SYMBOL_CACHE_CAPACITY];
     uint64_t occupied;
+    /* Per set, the way most recently stored or found; the other one is
+     * replaced when both hold live entries of an arena without a scalar
+     * cache. */
+    uint32_t recent;
     uint64_t symbol_table_instance;
     /* An arena with a scalar cache keeps its canonical scalars here instead,
      * in storage its own resets never reclaim: one atom per symbol slot and
@@ -2066,7 +2078,20 @@ static void arena_release_names(Arena *a) {
     }
 }
 
+static void arena_free_impl(Arena *a, int poison);
+
 void arena_free(Arena *a) {
+    arena_free_impl(a, -1);
+}
+
+void arena_free_poisoned(Arena *a, uint8_t byte) {
+    arena_free_impl(a, byte);
+}
+
+/* POISON, when not negative, overwrites every block's bytes after the
+ * finalizers ran (they may read the atoms they finalize) and before the
+ * blocks are released. */
+static void arena_free_impl(Arena *a, int poison) {
     if (!a)
         return;
 #if CETTA_MANAGED_SYMBOLS
@@ -2077,6 +2102,10 @@ void arena_free(Arena *a) {
     arena_invalidate_allocations(a, CETTA_GSLT_LIFETIME_ARENA_FREE);
     provenance_unregister_arena(a);
     arena_run_finalizers_until(a, NULL);
+    if (poison >= 0) {
+        for (ArenaBlock *block = a->head; block; block = block->next)
+            memset(block->data, poison, block->used);
+    }
     arena_free_block_list(a->head, a->recycle_blocks);
     arena_free_block_list(a->spare, a->recycle_blocks);
     arena_symbol_cache_free(a);
@@ -4076,9 +4105,41 @@ static void arena_symbol_cache_refresh_table(
     cache->symbol_table_instance = instance;
 }
 
-static uint32_t arena_symbol_cache_slot(SymbolId sym_id) {
+/* The first slot of the set `sym_id` belongs to; the set's slots follow it. */
+static uint32_t arena_symbol_cache_set(SymbolId sym_id) {
     uint32_t mixed = sym_id * UINT32_C(2654435761);
-    return mixed >> (32u - ARENA_SYMBOL_CACHE_LOG2_CAPACITY);
+    return (mixed >> (32u - ARENA_SYMBOL_CACHE_LOG2_SETS)) *
+        ARENA_SYMBOL_CACHE_WAYS;
+}
+
+/* Whether `slot` holds an entry `a` may still answer from: scalar-cache
+ * entries live as long as the symbol table, others until the arena resets. */
+static bool arena_symbol_cache_live(const Arena *a,
+                                    const ArenaSymbolCache *cache,
+                                    uint32_t slot) {
+    return (cache->occupied & (UINT64_C(1) << slot)) != 0u &&
+        (a->scalar_cache || cache->epochs[slot] == a->reset_epoch);
+}
+
+/* A slot of `sym_id`'s set without a live entry, or UINT32_MAX. */
+static uint32_t arena_symbol_cache_free_slot(const Arena *a,
+                                             const ArenaSymbolCache *cache,
+                                             SymbolId sym_id) {
+    uint32_t first = arena_symbol_cache_set(sym_id);
+    for (uint32_t slot = first; slot < first + ARENA_SYMBOL_CACHE_WAYS; slot++) {
+        if (!arena_symbol_cache_live(a, cache, slot))
+            return slot;
+    }
+    return UINT32_MAX;
+}
+
+static void arena_symbol_cache_mark_recent(ArenaSymbolCache *cache,
+                                           uint32_t slot) {
+    uint32_t set = slot / ARENA_SYMBOL_CACHE_WAYS;
+    if (slot % ARENA_SYMBOL_CACHE_WAYS)
+        cache->recent |= UINT32_C(1) << set;
+    else
+        cache->recent &= ~(UINT32_C(1) << set);
 }
 
 static ArenaSymbolCache *arena_symbol_cache_ensure(Arena *a) {
@@ -4103,15 +4164,17 @@ static Atom *arena_symbol_cache_get(Arena *a, SymbolId sym_id) {
         return NULL;
     ArenaSymbolCache *cache = a->symbol_cache;
     arena_symbol_cache_refresh_table(cache);
-    uint32_t slot = arena_symbol_cache_slot(sym_id);
-    uint64_t occupied = UINT64_C(1) << slot;
-    if ((cache->occupied & occupied) == 0u ||
-        (!a->scalar_cache && cache->epochs[slot] != a->reset_epoch))
-        return NULL;
-    Atom *atom = cache->atoms[slot];
-    if (!atom || atom->kind != ATOM_SYMBOL || atom->symbol_number != sym_id)
-        return NULL;
-    return atom;
+    uint32_t first = arena_symbol_cache_set(sym_id);
+    for (uint32_t slot = first; slot < first + ARENA_SYMBOL_CACHE_WAYS; slot++) {
+        if (!arena_symbol_cache_live(a, cache, slot))
+            continue;
+        Atom *atom = cache->atoms[slot];
+        if (atom && atom->kind == ATOM_SYMBOL && atom->symbol_number == sym_id) {
+            arena_symbol_cache_mark_recent(cache, slot);
+            return atom;
+        }
+    }
+    return NULL;
 }
 
 static bool arena_symbol_cache_is_active(const Arena *a) {
@@ -4133,10 +4196,21 @@ static void arena_symbol_cache_store(
     ArenaSymbolCache *cache = arena_symbol_cache_ensure(a);
     if (!cache || !atom)
         return;
-    uint32_t slot = arena_symbol_cache_slot(sym_id);
+    uint32_t slot = arena_symbol_cache_free_slot(a, cache, sym_id);
+    if (slot == UINT32_MAX) {
+        /* Both ways are live.  A scalar-cache arena keeps its owners, which
+         * the never-reset storage holds one atom per slot for; elsewhere the
+         * way not used most recently takes the newcomer. */
+        if (a->scalar_cache)
+            return;
+        uint32_t first = arena_symbol_cache_set(sym_id);
+        uint32_t set = first / ARENA_SYMBOL_CACHE_WAYS;
+        slot = first + ((cache->recent >> set) & 1u ? 0u : 1u);
+    }
     cache->atoms[slot] = atom;
     cache->epochs[slot] = a->reset_epoch;
     cache->occupied |= UINT64_C(1) << slot;
+    arena_symbol_cache_mark_recent(cache, slot);
 }
 
 static Atom *atom_maybe_hashcons(Arena *a, const Atom *temp) {
@@ -4664,8 +4738,7 @@ Atom *atom_symbol_id(Arena *a, SymbolId sym_id) {
      * so a colliding symbol cannot grow the never-reset storage. */
     Arena *owner = NULL;
     if (a->scalar_cache && a->symbol_cache) {
-        uint32_t slot = arena_symbol_cache_slot(sym_id);
-        if ((a->symbol_cache->occupied & (UINT64_C(1) << slot)) == 0u)
+        if (arena_symbol_cache_free_slot(a, a->symbol_cache, sym_id) != UINT32_MAX)
             owner = arena_scalar_owner(a);
     } else if (a->scalar_cache && !a->symbol_cache) {
         owner = arena_scalar_owner(a);
@@ -5586,7 +5659,10 @@ Atom *atom_tensor(Arena *a, CettaDenseTensorV1 *value) {
 Atom *atom_seal(Arena *a, void *object) {
     const CettaSealHold *hold = cetta_seal_hold_of(object);
     if (!a || !hold || !hold->retain || !hold->release ||
-        !arena_retain_owner(a, object, hold->retain, hold->release))
+        !(hold->footprint
+            ? arena_retain_owner_sized_with_storage(a, object, hold->retain,
+                  hold->release, hold->footprint(object), hold->storage)
+            : arena_retain_owner(a, object, hold->retain, hold->release)))
         return NULL;
     Atom *at = arena_alloc(a, sizeof(Atom));
     if (!at) return NULL;
@@ -5868,6 +5944,19 @@ bool atom_prime_held_is(const Atom *atom) {
 
 Atom *atom_prime_held_payload(Atom *atom) {
     return atom_prime_held_is(atom) ? atom->expr.elems[1] : atom;
+}
+
+/* A body keeps a pattern's parts held by holding their variables, so the
+ * value substituted for one can be held already, or be a cell.  The image
+ * follows atom_prime_held_wrap: one hold around syntax, none around a cell. */
+Atom *atom_prime_held_canonical(Atom *atom) {
+    if (!atom_prime_held_is(atom)) return atom;
+    Atom *payload = atom->expr.elems[1];
+    while (atom_prime_held_is(payload)) {
+        atom = payload;
+        payload = atom->expr.elems[1];
+    }
+    return atom_prime_need_capability_value(payload) ? payload : atom;
 }
 
 /* A process-wide monotone hint, shared by worker-local arenas. The arenas'
@@ -6636,9 +6725,37 @@ static bool atom_list_rest_parts_splice(Atom *const *elems, CettaExprLen len,
 }
 
 /* An expression in an arena that interns nothing, with its summary. */
+#if CETTA_BUILD_WITH_DECODE_EPOCH_CHECKS
+/* Report a long-lived arena that receives a decoded copy as a child
+ * (term_universe.h: static storage copies such a child instead). */
+extern bool term_universe_identity_is_decoded(uint32_t identity)
+    __attribute__((weak));
+static void atom_decode_epoch_check(const Arena *a, Atom *const *elems,
+                                    CettaExprLen len) {
+    if (!a || a->runtime_kind != CETTA_ARENA_RUNTIME_KIND_PERSISTENT ||
+        !term_universe_identity_is_decoded || !elems)
+        return;
+    for (CettaExprLen i = 0u; i < len; i++) {
+        if (elems[i] && term_universe_identity_is_decoded(elems[i]->arena_id)) {
+            static _Atomic unsigned reported;
+            if (atomic_fetch_add(&reported, 1u) < 8u) {
+                fprintf(stderr, "[decode-epoch-check] persistent atom shares a decoded copy\n");
+                void *frames[24];
+                int count = backtrace(frames, 24);
+                backtrace_symbols_fd(frames, count, 2);
+            }
+            return;
+        }
+    }
+}
+#else
+#define atom_decode_epoch_check(a, elems, len) ((void)0)
+#endif
+
 static inline __attribute__((always_inline)) Atom *atom_expr_build(
     Arena *a, Atom **elems, CettaExprLen len, uint32_t flags,
     uint32_t structural_facts, VarId var_id) {
+    atom_decode_epoch_check(a, elems, len);
     size_t elems_bytes = (size_t)len * sizeof(Atom *);
     if (elems_bytes > SIZE_MAX - sizeof(Atom))
         cetta_oom(SIZE_MAX);
@@ -6850,6 +6967,7 @@ Atom *atom_expr(Arena *a, Atom **elems, CettaExprLen len) {
     temp.expr.elems = elems;
     Atom *shared = atom_maybe_hashcons(a, &temp);
     if (shared) return shared;
+    atom_decode_epoch_check(a, elems, len);
     if (elems_bytes > SIZE_MAX - sizeof(Atom))
         cetta_oom(SIZE_MAX);
     /* The expression header and its immutable child vector have exactly the
@@ -7621,9 +7739,25 @@ Atom *atom_expression_type(Arena *a){ return atom_symbol_id(a, g_builtin_syms.ex
 Atom *atom_grounded_type(Arena *a)  { return atom_symbol_id(a, g_builtin_syms.grounded); }
 Atom *atom_list_type(Arena *a)      { return atom_symbol_id(a, g_builtin_syms.list_type); }
 
+CettaLanguageId eval_current_language_id(void) CETTA_ATOM_OPTIONAL_IMPORT;
+
+bool he_grounded_operation(SymbolId symbol) CETTA_ATOM_OPTIONAL_IMPORT;
+
+/* In HE a word Hyperon's reader builds a grounded atom for is Grounded, not
+ * Symbol: the HE tables know upstream's grounded tokens. A word the library
+ * defines by equations, such as `if` or `let`, stays a Symbol. */
+bool atom_he_grounded_token(const Atom *atom) {
+    return atom && atom->kind == ATOM_SYMBOL && he_grounded_operation &&
+           eval_current_language_id &&
+           eval_current_language_id() == CETTA_LANGUAGE_HE &&
+           he_grounded_operation(atom_symbol_current_id(atom));
+}
+
 SymbolId atom_meta_type_id(const Atom *atom) {
     switch (atom->kind) {
-    case ATOM_SYMBOL:   return g_builtin_syms.symbol;
+    case ATOM_SYMBOL:
+        return atom_he_grounded_token(atom) ? g_builtin_syms.grounded
+                                            : g_builtin_syms.symbol;
     case ATOM_VAR:      return g_builtin_syms.variable;
     case ATOM_GROUNDED: return g_builtin_syms.grounded;
     case ATOM_EXPR:
@@ -7635,7 +7769,9 @@ SymbolId atom_meta_type_id(const Atom *atom) {
 
 Atom *get_meta_type(Arena *a, Atom *atom) {
     switch (atom->kind) {
-    case ATOM_SYMBOL:   return atom_symbol_type(a);
+    case ATOM_SYMBOL:
+        return atom_he_grounded_token(atom) ? atom_grounded_type(a)
+                                            : atom_symbol_type(a);
     case ATOM_VAR:      return atom_variable_type(a);
     case ATOM_GROUNDED: return atom_grounded_type(a);
     case ATOM_EXPR:
@@ -7935,13 +8071,22 @@ bool atom_graph_any_checked(const Atom *root, AtomTreePredicate predicate,
 CettaLanguageId eval_current_language_id(void) CETTA_ATOM_OPTIONAL_IMPORT;
 bool eval_current_uses_rust_he_compat_semantics(void) CETTA_ATOM_OPTIONAL_IMPORT;
 struct Space *eval_resolve_space_read(struct Space *space) CETTA_ATOM_OPTIONAL_IMPORT;
+bool space_session_he_dtt(void) CETTA_ATOM_OPTIONAL_IMPORT;
 
-/* The HE lane outside he-compat, where numbers compare by exact value. */
+/* Hyperon 0.2.10 rounds an integer to a float before comparing it with
+ * one, and he-compat keeps that.  he-dtt follows HE-fixed, whose numeric
+ * equality and indexed matching are exact, as everywhere else in HE. */
+static bool atom_he_rounds_mixed_numbers(void) {
+    return eval_current_uses_rust_he_compat_semantics &&
+           eval_current_uses_rust_he_compat_semantics() &&
+           !(space_session_he_dtt && space_session_he_dtt());
+}
+
+/* The HE lane where numbers compare by exact value. */
 static bool atom_he_exact_semantics(void) {
     return eval_current_language_id &&
            eval_current_language_id() == CETTA_LANGUAGE_HE &&
-           !(eval_current_uses_rust_he_compat_semantics &&
-             eval_current_uses_rust_he_compat_semantics());
+           !atom_he_rounds_mixed_numbers();
 }
 
 static bool cetta_number_kind_as_float(int kind, int64_t ival, double fval,
@@ -7980,8 +8125,7 @@ bool cetta_he_promoted_kind_equal(int left_kind, int64_t left_int,
     /* Hyperon compares the integer rounded to a float, so it finds
      * 9007199254740993 equal to 9007199254740992.0; he-compat keeps that.
      * Otherwise an integer equals only the float of exactly its value. */
-    if (eval_current_uses_rust_he_compat_semantics &&
-        eval_current_uses_rust_he_compat_semantics())
+    if (atom_he_rounds_mixed_numbers())
         return left == right;
     return left_kind == GV_INT
         ? float_is_int64(right_float, left_int)
@@ -8255,6 +8399,16 @@ static __attribute__((noinline)) bool atom_eq_walk(Atom *a, Atom *b, AtomCompare
          ATOM_STRUCTURAL_SYMBOLIC) != 0u) {
         uint32_t left_hash = atom_hash_cache_load(a);
         uint32_t right_hash = atom_hash_cache_load(b);
+        /* One side's hash is known (a decoded copy starts with its record's):
+         * the other's, computed once and kept, decides most unequal pairs
+         * without a walk, as interned terms' hashes did. */
+        if ((left_hash == 0u) != (right_hash == 0u) && atom_is_hash_stable(a) &&
+            atom_is_hash_stable(b)) {
+            if (left_hash == 0u)
+                left_hash = atom_hash(a);
+            else
+                right_hash = atom_hash(b);
+        }
         if (left_hash != 0u && right_hash != 0u && left_hash != right_hash)
             return false;
     }
@@ -11254,7 +11408,12 @@ Atom *atom_deep_copy_shared(Arena *dst, Atom *src) {
 
 static _Thread_local bool g_host_display;
 
+static int cetta_format_float_he(char *buf, size_t size, double value);
+
 int cetta_format_float(char *buf, size_t size, double value) {
+    if (!g_host_display && eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_HE)
+        return cetta_format_float_he(buf, size, value);
     if (isnan(value)) {
         return snprintf(buf, size, "NaN");
     } else if (isinf(value)) {
@@ -11520,6 +11679,73 @@ static bool petta_float_same_bits(double left, double right) {
     memcpy(&left_bits, &left, sizeof(left_bits));
     memcpy(&right_bits, &right, sizeof(right_bits));
     return left_bits == right_bits;
+}
+
+/* Hyperon prints a float as Rust's `{:?}` does: the shortest digits that
+ * read back to the same bits, in exponent form below 1e-4 and from 1e16 up
+ * (`1e16`, `9e-5`, `1.5e20`), and otherwise in decimal form with at least one
+ * fractional digit (`100.0`, `0.30000000000000004`). */
+static int cetta_format_float_he(char *buf, size_t size, double value) {
+    if (isnan(value))
+        return snprintf(buf, size, "NaN");
+    if (isinf(value))
+        return snprintf(buf, size, "%s", signbit(value) ? "-inf" : "inf");
+    if (value == 0.0)
+        return snprintf(buf, size, "%s", signbit(value) ? "-0.0" : "0.0");
+    pthread_once(&petta_output_locale_once, petta_output_locale_init);
+    locale_t previous = petta_output_locale ? uselocale(petta_output_locale) : (locale_t)0;
+    char scientific[48];
+    int length = -1;
+    for (int fractional = 0; fractional <= 16; fractional++) {
+        length = snprintf(scientific, sizeof(scientific), "%.*e", fractional, value);
+        if (length > 0 && (size_t)length < sizeof(scientific) &&
+            petta_float_same_bits(strtod(scientific, NULL), value))
+            break;
+    }
+    if (previous)
+        (void)uselocale(previous);
+    const char *exponent_text = strchr(scientific, 'e');
+    if (length <= 0 || !exponent_text)
+        return snprintf(buf, size, "%.17g", value);
+    char digits[24];
+    size_t count = 0u;
+    for (const char *cursor = scientific; cursor < exponent_text; cursor++)
+        if (*cursor >= '0' && *cursor <= '9' && count + 1u < sizeof(digits))
+            digits[count++] = *cursor;
+    while (count > 1u && digits[count - 1u] == '0')
+        count--;
+    digits[count] = '\0';
+    long exponent = strtol(exponent_text + 1, NULL, 10);
+    const char *sign = value < 0.0 ? "-" : "";
+    double magnitude = fabs(value);
+    if (magnitude < 1e-4 || magnitude >= 1e16) {
+        return count > 1u
+            ? snprintf(buf, size, "%s%c.%se%ld", sign, digits[0], digits + 1, exponent)
+            : snprintf(buf, size, "%s%ce%ld", sign, digits[0], exponent);
+    }
+    char text[64];
+    size_t at = 0u;
+    if (exponent < 0) {
+        text[at++] = '0';
+        text[at++] = '.';
+        for (long zeros = -exponent - 1; zeros > 0; zeros--)
+            text[at++] = '0';
+        for (size_t i = 0u; i < count; i++)
+            text[at++] = digits[i];
+    } else {
+        size_t whole = (size_t)exponent + 1u;
+        for (size_t i = 0u; i < whole; i++)
+            text[at++] = i < count ? digits[i] : '0';
+        text[at++] = '.';
+        if (count > whole) {
+            for (size_t i = whole; i < count; i++)
+                text[at++] = digits[i];
+        } else {
+            text[at++] = '0';
+        }
+    }
+    text[at] = '\0';
+    return snprintf(buf, size, "%s%s", sign, text);
 }
 
 int cetta_petta_number_format_float(
@@ -12490,7 +12716,10 @@ bool atom_checkpoint_internal_tag_admitted(int64_t tag) {
     case CETTA_INTERNAL_TAG_PRIME_HELD:
     case CETTA_INTERNAL_TAG_PRIME_BRACES:
     case CETTA_INTERNAL_TAG_PRIME_OWN:
-    case CETTA_INTERNAL_TAG_PRIME_CODE_BINDER:return true;
+    case CETTA_INTERNAL_TAG_PRIME_CODE_BINDER:
+    case CETTA_INTERNAL_TAG_HE_DTT_TAKES:
+    case CETTA_INTERNAL_TAG_HE_DTT_AT_VALUES:
+    case CETTA_INTERNAL_TAG_HE_DTT_RESULT_AT_VALUES:return true;
     default:return false;
     }
 }

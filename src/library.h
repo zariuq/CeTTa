@@ -253,6 +253,10 @@ typedef struct CettaLibraryContext {
     uint32_t retired_module_len, retired_module_cap;
     CettaNativeHandleRegistry *native_handle_registry;
     uint64_t native_handle_next_id;
+    /* The outcome kernel's private brand per channel (value, raised,
+     * incomplete): root facets, created on first use, released with the
+     * context.  Another context's events are its data. */
+    struct CettaSealObject *outcome_brands[3];
     SymbolId *petta_translator_rules;
     uint32_t petta_translator_rule_len;
     uint32_t petta_translator_rule_cap;
@@ -384,6 +388,10 @@ const CettaLoadedModule *cetta_library_loaded_module_at(const CettaLibraryContex
 
 /* Whether NAME is one of CeTTa's registered libraries, native or built in. */
 bool cetta_library_registered(const char *name);
+
+/* A truth value within a value a native answers, as the running language
+ * writes it: PeTTa's true and false, a grounded boolean elsewhere. */
+Atom *cetta_library_truth(Arena *arena, bool value);
 /* CeTTa's own library file NAME, lib/NAME.metta under the library root, for
  * the lanes that read lib/; false for a NAME that is no plain name or no
  * such file. */

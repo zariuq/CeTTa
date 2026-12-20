@@ -381,6 +381,7 @@ ROUTES = {
     "hotg": hotg_route,
     "he-upstream": lambda args, path: he_upstream(args.upstream_root, path),
     "cetta-he": lambda args, path: cetta(["--lang", "he", "--profile", "he"], path),
+    "cetta-dtt": lambda args, path: cetta(["--lang", "he", "--profile", "he-dtt"], path),
     "cetta-ext": lambda args, path: cetta(["--lang", "he", "--profile", "extended"], path),
     "prime-hol": lambda args, path: cetta(["--lang", "prime"], path),
     "hol-flat": hol_flat_route,
@@ -388,8 +389,8 @@ ROUTES = {
 }
 
 
-PROBE = ("profile_he_prime_dependent_binders", "profile_he_prime_type_formation",
-         "profile_he_prime_dtt_typed_corpus", "profile_he_prime_dtt_tutorial_ladder")
+PROBE = ("profile_he_dtt_dependent_binders", "profile_he_dtt_typed_corpus",
+         "profile_he_dtt_tutorial_ladder")
 
 
 def programmes(args) -> list[corpus.Programme]:
@@ -411,9 +412,9 @@ def main() -> None:
                         default=ROOT.parents[1] / "Mettapedia" / "MettaKernel" / "kernel")
     parser.add_argument("--json", type=Path)
     parser.add_argument("--cetta", type=Path, default=ROOT / "cetta",
-                        help="the CeTTa binary of the cetta-he, cetta-ext and prime-hol routes")
+                        help="the CeTTa binary of the cetta-he, cetta-dtt, cetta-ext and prime-hol routes")
     parser.add_argument("--probe", action="store_true",
-                        help="the he-prime dependent probe instead of HE's corpus")
+                        help="the he-dtt dependent probe instead of HE's corpus")
     args = parser.parse_args()
     global CETTA
     CETTA = args.cetta

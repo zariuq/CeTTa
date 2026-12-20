@@ -1455,6 +1455,7 @@ typedef struct {
     char lang_base[64];
     const char *version_name;
     const char *profile_name;
+    bool ai_profile;
     CettaSyntaxId syntax;
     const CettaLanguageSpec *lang;
     const CettaProfile *profile;
@@ -1466,6 +1467,7 @@ static void endpoint_init(CettaCliEndpoint *endpoint, const char *lang_name) {
     endpoint->lang_base[0] = '\0';
     endpoint->version_name = NULL;
     endpoint->profile_name = NULL;
+    endpoint->ai_profile = false;
     endpoint->syntax = CETTA_SYNTAX_AUTO;
     endpoint->lang = NULL;
     endpoint->profile = NULL;
@@ -1577,6 +1579,20 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
         fprintf(stderr, "note: %s\n", endpoint->lang->note);
         return false;
     }
+    if (endpoint->ai_profile) {
+        if (strcmp(endpoint->profile_name, "ai") &&
+            strcmp(endpoint->profile_name, "extended")) {
+            fprintf(stderr, "error: ai currently composes with the default or extended profile\n");
+            return false;
+        }
+        endpoint->profile_name = "ai";
+    }
+    if (endpoint->lang->id == CETTA_LANGUAGE_AI && endpoint->profile_name &&
+        strcmp(endpoint->profile_name, "ai") &&
+        strcmp(endpoint->profile_name, "extended")) {
+        fputs("error: ai currently composes with the default or extended profile\n", stderr);
+        return false;
+    }
     if (endpoint->profile_name) {
         if (!cetta_language_has_named_profiles(endpoint->lang->id)) {
             fprintf(stderr, "error: %s language '%s' has no named profiles\n",
@@ -1596,8 +1612,11 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
     }
     if (!endpoint_resolve_version(endpoint, role))
         return false;
+    endpoint->profile = cetta_resolve_he_default(endpoint->lang->id, endpoint->profile);
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_PRIME)
         endpoint->profile = cetta_profile_prime_default();
+    if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_AI)
+        endpoint->profile = cetta_profile_petta_extended();
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_HOL_LIGHT)
         endpoint->profile = cetta_profile_from_name_for_language(CETTA_LANGUAGE_HOL_LIGHT, "standard");
     return true;
@@ -1956,14 +1975,15 @@ static void print_usage(FILE *out) {
     fputs("       cetta -e '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
     fputs("       cetta --repl [--lang petta --profile extended] # multiline source; :cancel / :quit\n", out);
     fputs("       cetta --translate --lang A [--syntax S] --lang B [--syntax T] <file>\n", out);
-    fputs("       cetta [--lang he[@0.2.10] --profile <he|he-compat|extended|he-prime>] <file.metta>\n", out);
+    fputs("       cetta [--lang he[@0.2.10] --profile <he|he-compat|extended|he-dtt|ai>] <file.metta>\n", out);
     fputs("       note: HE is CeTTa's fork of Hyperon Experimental 0.2.10; he-compat keeps Rust's behavior where he differs\n", out);
     fputs("       cetta --lang prime [--profile <prime-default|identity-j|identity-scoped|identity-uip|identity-univalence>] <file.metta>\n", out);
     fputs("       cetta --lang prime@0.0.1 <file.metta> # Prime runtime\n", out);
     fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] <proof.holr>\n", out);
     fputs("       note: hol aliases hol-light; HOLR is a checked proof stream, not OCaml source\n", out);
     fputs("       cetta --lang petta <file.metta> # corrected stable PeTTa\n", out);
-    fputs("       cetta --lang petta --profile ai <file.metta> # sealed sorts: declarations type answers, not held calls\n", out);
+    fputs("       cetta --lang petta --profile ai <file.metta> # extended syntax, sealed sorts; experiments opt in\n", out);
+    fputs("       cetta --lang ai <file.metta> # PeTTa extended; enable named experiments with !(ai:experiment failure-values)\n", out);
 #if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
     fputs("       cetta --lang petta@1.1 [--strict|--strict-det] <file.metta>\n", out);
     fputs("       cetta --lang petta --profile typecheck-v2 [--strict|--strict-det] <file.metta>\n", out);
@@ -2179,6 +2199,12 @@ typedef struct {
     CettaEvalGc *previous_collector;
     bool parser_rational_literals_set;
     bool parser_rational_literals_old;
+    bool parser_he_fixed_numbers_set;
+    bool parser_he_fixed_numbers_old;
+    bool parser_he_numbers_set;
+    bool parser_he_numbers_old;
+    bool parser_he_exponents_set;
+    bool parser_he_exponents_old;
     bool parser_universal_names_set;
     bool parser_universal_names_old;
     bool parser_list_syntax_set;
@@ -2250,6 +2276,18 @@ static bool cetta_main_cleanup(CettaMainCleanup *cleanup) {
     if (cleanup->parser_rational_literals_set) {
         parser_set_rational_literals_enabled(cleanup->parser_rational_literals_old);
         cleanup->parser_rational_literals_set = false;
+    }
+    if (cleanup->parser_he_fixed_numbers_set) {
+        parser_set_he_fixed_numbers(cleanup->parser_he_fixed_numbers_old);
+        cleanup->parser_he_fixed_numbers_set = false;
+    }
+    if (cleanup->parser_he_numbers_set) {
+        parser_set_he_number_grammar(cleanup->parser_he_numbers_old);
+        cleanup->parser_he_numbers_set = false;
+    }
+    if (cleanup->parser_he_exponents_set) {
+        parser_set_he_exponent_floats(cleanup->parser_he_exponents_old);
+        cleanup->parser_he_exponents_set = false;
     }
     if (cleanup->parser_universal_names_set) {
         parser_set_universal_name_syntax_enabled(
@@ -2382,7 +2420,7 @@ static bool main_petta_predeclare_forms(CettaLibraryContext *libraries,
             continue;
         }
         Atom *declaration =
-            term_universe_get_atom(cetta_library_context_universe(libraries), ids[index]);
+            term_universe_get_pinned_atom(cetta_library_context_universe(libraries), ids[index]);
         if (petta_program_admits_equation(libraries->petta_program,
                                           declaration) &&
             !petta_program_predeclare_equation(libraries->petta_program,
@@ -2541,7 +2579,7 @@ static MainPettaBlockLoadResult main_petta_check_forms(
     if (!forms)
         return MAIN_PETTA_BLOCK_LOAD_FAILED;
     for (int index = 0; index < atom_count; index++)
-        forms[index] = term_universe_get_atom(universe, atom_ids[index]);
+        forms[index] = term_universe_get_pinned_atom(universe, atom_ids[index]);
     bool use_v3 = libraries && libraries->session.profile &&
         libraries->session.profile->id == CETTA_PROFILE_PETTA_TYPECHECK_V3;
     PettaTypecheckBlockResult checked = {0};
@@ -2628,7 +2666,7 @@ static MainPettaBlockLoadResult main_petta_load_declaration_block(
             continue;
         }
         Atom *source =
-            term_universe_get_atom(universe, atom_ids[index]);
+            term_universe_get_pinned_atom(universe, atom_ids[index]);
         Atom *definition_error = eval_petta_builtin_definition_error(
             &diagnostic_arena, registry, space, source);
         if (definition_error) {
@@ -2686,7 +2724,7 @@ static bool main_load_planned_declaration_block(
         if (!petta_program_form_id_may_affect_metadata(universe,
                                                        atom_ids[index]))
             continue;
-        Atom *source = term_universe_get_atom(
+        Atom *source = term_universe_get_pinned_atom(
             universe, atom_ids[index]);
         const PettaPlanNode *plan =
             petta_program_declaration_block_plan_at(block, index);
@@ -2885,6 +2923,18 @@ static int cetta_main(int argc, char **argv) {
     current_endpoint = &source_endpoint;
 
     for (int i = 1; i < argc; i++) {
+        /* An informational exit cannot bypass validation of a preceding
+         * invalid budget. Zero-work execution belongs to an AI host. */
+        if (fuel_override_requested && fuel_override == 0 &&
+            (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h") ||
+             !strcmp(argv[i], "--version") || !strcmp(argv[i], "-v") ||
+             !strcmp(argv[i], "--list-languages") ||
+             !strcmp(argv[i], "--list-space-engines") ||
+             !strcmp(argv[i], "--list-space-match-backends") ||
+             !strcmp(argv[i], "--list-profiles"))) {
+            fputs("error: invalid fuel '0'\n", stderr);
+            return 2;
+        }
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             print_usage(stdout);
             return 0;
@@ -3092,7 +3142,7 @@ static int cetta_main(int argc, char **argv) {
             parsed = strtol(argv[++i], &endp, 10);
             if (!endp || *endp != '\0' ||
                 (parsed != -1 &&
-                 (parsed <= 0 || parsed > 100000000L))) {
+                 (parsed < 0 || parsed > 100000000L))) {
                 fprintf(stderr, "error: invalid fuel '%s'\n", argv[i]);
                 return 2;
             }
@@ -3240,7 +3290,19 @@ static int cetta_main(int argc, char **argv) {
                 print_usage(stderr);
                 return 1;
             }
-            current_endpoint->profile_name = argv[++i];
+            const char *requested = argv[++i];
+            const char *previous = current_endpoint->profile_name;
+            if ((current_endpoint->ai_profile && strcmp(requested, "ai") &&
+                    strcmp(requested, "extended")) ||
+                (!strcmp(requested, "ai") && previous &&
+                    strcmp(previous, "ai") && strcmp(previous, "extended"))) {
+                fputs("error: ai currently composes with the default or extended profile\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
+            current_endpoint->profile_name = requested;
+            if (!strcmp(current_endpoint->profile_name, "ai"))
+                current_endpoint->ai_profile = true;
             continue;
         }
         if (strcmp(argv[i], "--import-mode") == 0) {
@@ -3321,6 +3383,12 @@ static int cetta_main(int argc, char **argv) {
     if (translate_mode && !target_endpoint.lang_name) {
         target_endpoint = source_endpoint;
     }
+    if (fuel_override_requested && fuel_override == 0 &&
+        strcmp(source_endpoint.lang_name, "ai") && !source_endpoint.ai_profile) {
+        fputs("error: invalid fuel '0'\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
     if (!endpoint_resolve(&source_endpoint, "source", argv[0])) {
         free(inline_buf);
         return 2;
@@ -3389,7 +3457,17 @@ static int cetta_main(int argc, char **argv) {
     }
 
     const CettaLanguageSpec *lang = source_endpoint.lang;
+    bool ai_dialect = lang->id == CETTA_LANGUAGE_AI;
+    if (ai_dialect)
+        lang = cetta_language_from_id(CETTA_LANGUAGE_PETTA);
     profile = source_endpoint.profile;
+    if (fuel_override_requested && fuel_override == 0 && !ai_dialect &&
+        !(profile && (profile->id == CETTA_PROFILE_PETTA_AI ||
+                      profile->id == CETTA_PROFILE_HE_AI))) {
+        fputs("error: invalid fuel '0'\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
     if (lang->id == CETTA_LANGUAGE_PETTA && filename && !inline_text) {
         petta_file_arg_cursor = filename_arg_index;
         petta_file_arg_end = filename_arg_index + 1;
@@ -3741,7 +3819,8 @@ static int cetta_main(int argc, char **argv) {
         goto cleanup;
     }
 
-    if (!cetta_runtime_session_init_in_domain(&runtime, arena, lang->id, profile, term_domain)) {
+    if (!cetta_runtime_session_init_in_domain(&runtime, arena,
+            ai_dialect ? CETTA_LANGUAGE_AI : lang->id, profile, term_domain)) {
         fprintf(stderr, "error: could not allocate execution resources\n");
         rc = 1;
         goto cleanup;
@@ -3812,10 +3891,25 @@ static int cetta_main(int argc, char **argv) {
             CETTA_EVAL_OPTION_VALUE_SYMBOL, prime_held_text, 0);
     }
     eval_set_library_context(&runtime.libraries);
+    if (fuel_override_requested && fuel_override == 0)
+        cetta_eval_session_set_fuel_limit(&runtime.libraries.session, 0);
     cleanup.parser_rational_literals_old =
         parser_set_rational_literals_enabled(
-            !cetta_language_uses_rust_he_compat_semantics(lang->id, profile));
+            cetta_language_reads_rational_literals(lang->id, profile));
     cleanup.parser_rational_literals_set = true;
+    /* he-dtt reads number tokens as HE-fixed does: digits of any script,
+     * integers of any size. */
+    cleanup.parser_he_fixed_numbers_old = parser_set_he_fixed_numbers(
+        lang->id == CETTA_LANGUAGE_HE && profile == cetta_profile_he_dtt());
+    cleanup.parser_he_fixed_numbers_set = true;
+    /* HE's profiles that follow Rust HE read numbers by its grammar. */
+    cleanup.parser_he_numbers_old = parser_set_he_number_grammar(
+        cetta_language_uses_rust_he_compat_semantics(lang->id, profile));
+    cleanup.parser_he_numbers_set = true;
+    /* Every HE profile reads 1e300 as a float. */
+    cleanup.parser_he_exponents_old = parser_set_he_exponent_floats(
+        lang->id == CETTA_LANGUAGE_HE);
+    cleanup.parser_he_exponents_set = true;
     cleanup.parser_universal_names_old =
         parser_set_universal_name_syntax_enabled(
             lang->id == CETTA_LANGUAGE_PRIME);
@@ -4073,7 +4167,7 @@ static int cetta_main(int argc, char **argv) {
         Atom **forms = n > 0
             ? cetta_malloc(sizeof(*forms) * (size_t)n) : NULL;
         for (int index = 0; index < n; index++)
-            forms[index] = term_universe_get_atom(
+            forms[index] = term_universe_get_pinned_atom(
                 cetta_library_context_universe(&runtime.libraries), atom_ids[index]);
         CettaGsltLanguageResult observed = {0};
         CettaGsltHornLimits limits = {
@@ -4440,6 +4534,9 @@ petta_next_slice:
             continue;
         }
 
+        /* A form begins: the earlier forms' results are dead, so the thread
+         * keeps no decoded copy of theirs (term_universe_decode_top_level_begin). */
+        term_universe_decode_top_level_begin();
         /* ! prefix and (syn:exec form) are the same source directive. */
         AtomId payload_id = CETTA_ATOM_ID_NONE;
         int exec_width = 0;
@@ -4475,7 +4572,7 @@ petta_next_slice:
             }
             const PettaPlanNode *source_plan = NULL;
             if (lang->id == CETTA_LANGUAGE_PETTA) {
-                Atom *source = term_universe_get_atom(
+                Atom *source = term_universe_get_pinned_atom(
                     cetta_library_context_universe(&runtime.libraries), payload_id);
                 source_plan = source
                     ? petta_program_plan_current(
@@ -4511,9 +4608,22 @@ petta_next_slice:
                 prime_arith_oracle_query_begin();
             Atom *administrative = g_durable_admin
                 ? cetta_library_durable_admin(&runtime.libraries, &eval_arena, expr) : NULL;
+            /* he-dtt under automatic type checking: HE's runner types the
+             * query first and answers an ill-typed one by its errors. */
+            bool refused_query = false;
+            if (!administrative && lang->id == CETTA_LANGUAGE_HE && profile &&
+                profile->id == CETTA_PROFILE_HE_DTT &&
+                runtime.libraries.session.options.type_check_auto) {
+                result_set_init(&rs);
+                refused_query = eval_he_dtt_query_errors(
+                    &runtime.space, &eval_arena, expr, &rs) != 0u;
+                if (!refused_query) result_set_free(&rs);
+            }
             if (administrative) {
                 result_set_init(&rs);
                 result_set_add(&rs,administrative);
+            } else if (refused_query) {
+                /* rs holds the query's errors. */
             } else if (emit_prime_need_trace) {
                 eval_outcome_init(&detailed);
                 detailed_initialized = true;
@@ -4538,7 +4648,7 @@ petta_next_slice:
                        lang->id == CETTA_LANGUAGE_PRIME ||
                        (lang->id == CETTA_LANGUAGE_HE && fuel_override_requested &&
                         fuel_override >= 0) ||
-                       (profile && profile->id == CETTA_PROFILE_HE_EXTENDED)) {
+                       (profile && cetta_profile_base(profile)->id == CETTA_PROFILE_HE_EXTENDED)) {
                 /* Complete directive streams are observed with a tracker, which
                  * claims there are no further answers, so it is always
                  * observed with a completion tracker.  Finite fuel reaches
@@ -4614,7 +4724,10 @@ petta_next_slice:
                  * in its place in the output, as an incomplete verdict
                  * rather than an answer list, and goes on with the next
                  * query; the run then exits 1. */
-                if (lang->id == CETTA_LANGUAGE_PRIME && !g_count_only) {
+                if ((runtime.libraries.session.experiments & CETTA_EXPERIMENT_FAILURE_VALUES) &&
+                    !g_count_only) {
+                    report_incomplete_and_continue = true;
+                } else if (lang->id == CETTA_LANGUAGE_PRIME && !g_count_only) {
                     fprintf(output_spool, "(Incomplete %s)\n",
                             eval_completion_reason(detailed.completion));
                     prime_incomplete_seen = true;
@@ -4649,6 +4762,7 @@ petta_next_slice:
             /* In Prime an Error is a value: it is reported as the query's
              * answer and the run goes on with the next query. */
             bool stop_after_error = !report_incomplete_and_continue &&
+                                    !(runtime.libraries.session.experiments & CETTA_EXPERIMENT_FAILURE_VALUES) &&
                                     lang->id != CETTA_LANGUAGE_PRIME &&
                                     result_set_has_error(results);
             /* SWI-PeTTa goes on after an Error value, a caught error among
@@ -4716,7 +4830,8 @@ petta_next_slice:
                     }
                 }
             } else if (!petta_answer_without_text) {
-                if (!report_incomplete_and_continue)
+                if (!report_incomplete_and_continue ||
+                    (runtime.libraries.session.experiments & CETTA_EXPERIMENT_FAILURE_VALUES))
                     write_results(output_spool, results, lang->id, profile);
                 /* The trust records of the oracles this answer used, and
                  * a failed check of one, which stops the run.  Without an
@@ -4823,7 +4938,7 @@ petta_next_slice:
             for (int k = i; k < block_end && !refused; k++) {
                 refused = cetta_prime_reserved_definition_error(
                     &eval_arena,
-                    term_universe_get_atom(cetta_library_context_universe((CettaLibraryContext *)(&runtime.libraries)),
+                    term_universe_get_pinned_atom(cetta_library_context_universe((CettaLibraryContext *)(&runtime.libraries)),
                                            atom_ids[k]));
                 if (refused) block_end = k;
             }
@@ -4846,6 +4961,40 @@ petta_next_slice:
         bool planned =
             runtime.libraries.prime_relational_plan_enabled ||
             (lang->id == CETTA_LANGUAGE_HE && runtime.libraries.petta_program);
+        /* HE's dependent typing checks each form as it is added, after the
+         * forms before it, and reports a refused form in its place. */
+        if (lang->id == CETTA_LANGUAGE_HE && profile &&
+            profile->id == CETTA_PROFILE_HE_DTT &&
+            runtime.libraries.session.options.type_check_auto) {
+            bool refused_form = false;
+            for (int form = i; form < block_end && !refused_form; form++) {
+                Atom *atom = term_universe_get_pinned_atom(
+                    cetta_library_context_universe(&runtime.libraries),
+                    atom_ids[form]);
+                ResultSet errors;
+                result_set_init(&errors);
+                if (eval_he_dtt_added_errors(&runtime.space, &eval_arena, atom,
+                                             &errors)) {
+                    write_results(output_spool, &errors, lang->id, profile);
+                    refused_form = true;
+                } else if (!(planned
+                        ? main_load_planned_declaration_block(
+                              runtime.libraries.petta_program, &runtime.space,
+                              cetta_library_context_universe(&runtime.libraries),
+                              atom_ids + form, 1)
+                        : space_add_atom_ids_batch(&runtime.space,
+                                                   atom_ids + form, 1))) {
+                    fprintf(stderr, "error: could not load declaration block\n");
+                    result_set_free(&errors);
+                    rc = 1;
+                    goto cleanup;
+                }
+                result_set_free(&errors);
+            }
+            if (refused_form) break;
+            i = block_end;
+            continue;
+        }
         bool loaded = planned
             ? main_load_planned_declaration_block(
                   runtime.libraries.petta_program, &runtime.space,

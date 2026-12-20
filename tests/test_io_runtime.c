@@ -554,8 +554,11 @@ static void test_incremental_http(CettaIoRuntime *runtime, Arena *arena,
     }
     CHECK(http_error_kind(invalid, "non-utf8-response"),
           "incremental text explicitly refuses malformed UTF-8");
-    id_arg = atom_int(arena, id);
-    event = dispatch(runtime, arena, "__cetta_lib_io_poll", &id_arg, 1u);
+    /* The malformed byte is visible to an incremental read as soon as it
+     * arrives, before the transfer completes, so the final response is
+     * awaited rather than polled once. */
+    Atom *invalid_wait_args[] = {atom_int(arena, id), atom_int(arena, 5000)};
+    event = dispatch(runtime, arena, "__cetta_lib_io_wait", invalid_wait_args, 2u);
     CHECK(event_parts(event, &event_id, &result) && event_id == id &&
           result && result->kind == ATOM_EXPR && result->expr.len == 3u &&
           atom_is_symbol(result->expr.elems[0], "http:response") &&
@@ -690,7 +693,7 @@ int main(int argc, char **argv) {
     const uint32_t first = 0u;
 #endif
     CHECK(capabilities && capabilities->kind == ATOM_EXPR &&
-              capabilities->expr.len == 10u + first &&
+              capabilities->expr.len == 11u + first &&
               (first == 0u ||
                atom_is_symbol(capabilities->expr.elems[0], "siwc")) &&
               atom_is_symbol(capabilities->expr.elems[first], "http") &&
@@ -698,8 +701,9 @@ int main(int argc, char **argv) {
               atom_is_symbol(capabilities->expr.elems[first + 2u], "timer") &&
               atom_is_symbol(capabilities->expr.elems[first + 7u], "ws") &&
               atom_is_symbol(capabilities->expr.elems[first + 8u], "tcp") &&
-              atom_is_symbol(capabilities->expr.elems[first + 9u], "ws-server"),
-          "native providers advertise HTTP, processes, timers, WebSockets and TCP");
+              atom_is_symbol(capabilities->expr.elems[first + 9u], "ws-server") &&
+              atom_is_symbol(capabilities->expr.elems[first + 10u], "tcp-direct"),
+          "native providers advertise HTTP, processes, timers, WebSockets, TCP and direct TCP");
 
     if (getenv("CETTA_IO_REPLAY_ONLY")) {
         char replay_url[512];

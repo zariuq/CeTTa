@@ -9,116 +9,260 @@
 typedef struct { const char *name; int value; } CettaErrnoName;
 
 static const CettaErrnoName cetta_errno_names[] = {
-#ifdef E2BIG
-    {"E2BIG", E2BIG},
+#ifdef ENODEV
+    {"ENODEV", ENODEV},
 #endif
-#ifdef EACCES
-    {"EACCES", EACCES},
+#ifdef ENOCSI
+    {"ENOCSI", ENOCSI},
 #endif
-#ifdef EADDRINUSE
-    {"EADDRINUSE", EADDRINUSE},
+#ifdef EHOSTUNREACH
+    {"EHOSTUNREACH", EHOSTUNREACH},
 #endif
-#ifdef EADDRNOTAVAIL
-    {"EADDRNOTAVAIL", EADDRNOTAVAIL},
+#ifdef ENOMSG
+    {"ENOMSG", ENOMSG},
+#endif
+#ifdef EUCLEAN
+    {"EUCLEAN", EUCLEAN},
+#endif
+#ifdef EL2NSYNC
+    {"EL2NSYNC", EL2NSYNC},
+#endif
+#ifdef EL2HLT
+    {"EL2HLT", EL2HLT},
+#endif
+#ifdef ENODATA
+    {"ENODATA", ENODATA},
+#endif
+#ifdef ENOTBLK
+    {"ENOTBLK", ENOTBLK},
+#endif
+#ifdef ENOSYS
+    {"ENOSYS", ENOSYS},
+#endif
+#ifdef EPIPE
+    {"EPIPE", EPIPE},
+#endif
+#ifdef EINVAL
+    {"EINVAL", EINVAL},
+#endif
+#ifdef EOVERFLOW
+    {"EOVERFLOW", EOVERFLOW},
 #endif
 #ifdef EADV
     {"EADV", EADV},
 #endif
-#ifdef EAFNOSUPPORT
-    {"EAFNOSUPPORT", EAFNOSUPPORT},
+#ifdef EINTR
+    {"EINTR", EINTR},
 #endif
-#ifdef EAGAIN
-    {"EAGAIN", EAGAIN},
+#ifdef EUSERS
+    {"EUSERS", EUSERS},
 #endif
-#ifdef EALREADY
-    {"EALREADY", EALREADY},
+#ifdef ENOTEMPTY
+    {"ENOTEMPTY", ENOTEMPTY},
 #endif
-#ifdef EAUTH
-    {"EAUTH", EAUTH},
+#ifdef ENOBUFS
+    {"ENOBUFS", ENOBUFS},
 #endif
-#ifdef EBADARCH
-    {"EBADARCH", EBADARCH},
+#ifdef EPROTO
+    {"EPROTO", EPROTO},
 #endif
-#ifdef EBADE
-    {"EBADE", EBADE},
+#ifdef EREMOTE
+    {"EREMOTE", EREMOTE},
 #endif
-#ifdef EBADEXEC
-    {"EBADEXEC", EBADEXEC},
-#endif
-#ifdef EBADF
-    {"EBADF", EBADF},
-#endif
-#ifdef EBADFD
-    {"EBADFD", EBADFD},
-#endif
-#ifdef EBADMACHO
-    {"EBADMACHO", EBADMACHO},
-#endif
-#ifdef EBADMSG
-    {"EBADMSG", EBADMSG},
-#endif
-#ifdef EBADR
-    {"EBADR", EBADR},
-#endif
-#ifdef EBADRPC
-    {"EBADRPC", EBADRPC},
-#endif
-#ifdef EBADRQC
-    {"EBADRQC", EBADRQC},
-#endif
-#ifdef EBADSLT
-    {"EBADSLT", EBADSLT},
-#endif
-#ifdef EBFONT
-    {"EBFONT", EBFONT},
-#endif
-#ifdef EBUSY
-    {"EBUSY", EBUSY},
-#endif
-#ifdef ECANCELED
-    {"ECANCELED", ECANCELED},
+#ifdef ENAVAIL
+    {"ENAVAIL", ENAVAIL},
 #endif
 #ifdef ECHILD
     {"ECHILD", ECHILD},
 #endif
-#ifdef ECHRNG
-    {"ECHRNG", ECHRNG},
+#ifdef ELOOP
+    {"ELOOP", ELOOP},
 #endif
-#ifdef ECOMM
-    {"ECOMM", ECOMM},
+#ifdef EXDEV
+    {"EXDEV", EXDEV},
 #endif
-#ifdef ECONNABORTED
-    {"ECONNABORTED", ECONNABORTED},
+#ifdef E2BIG
+    {"E2BIG", E2BIG},
 #endif
-#ifdef ECONNREFUSED
-    {"ECONNREFUSED", ECONNREFUSED},
+#ifdef ESRCH
+    {"ESRCH", ESRCH},
 #endif
-#ifdef ECONNRESET
-    {"ECONNRESET", ECONNRESET},
+#ifdef EMSGSIZE
+    {"EMSGSIZE", EMSGSIZE},
 #endif
-#ifdef EDEADLK
-    {"EDEADLK", EDEADLK},
+#ifdef EAFNOSUPPORT
+    {"EAFNOSUPPORT", EAFNOSUPPORT},
 #endif
-#ifdef EDEADLOCK
-    {"EDEADLOCK", EDEADLOCK},
+#ifdef EBADR
+    {"EBADR", EBADR},
 #endif
-#ifdef EDESTADDRREQ
-    {"EDESTADDRREQ", EDESTADDRREQ},
+#ifdef EHOSTDOWN
+    {"EHOSTDOWN", EHOSTDOWN},
 #endif
-#ifdef EDEVERR
-    {"EDEVERR", EDEVERR},
+#ifdef EPFNOSUPPORT
+    {"EPFNOSUPPORT", EPFNOSUPPORT},
 #endif
-#ifdef EDOM
-    {"EDOM", EDOM},
+#ifdef ENOPROTOOPT
+    {"ENOPROTOOPT", ENOPROTOOPT},
+#endif
+#ifdef EBUSY
+    {"EBUSY", EBUSY},
+#endif
+#ifdef EWOULDBLOCK
+    {"EWOULDBLOCK", EWOULDBLOCK},
+#endif
+#ifdef EBADFD
+    {"EBADFD", EBADFD},
 #endif
 #ifdef EDOTDOT
     {"EDOTDOT", EDOTDOT},
 #endif
-#ifdef EDQUOT
-    {"EDQUOT", EDQUOT},
+#ifdef EISCONN
+    {"EISCONN", EISCONN},
+#endif
+#ifdef ENOANO
+    {"ENOANO", ENOANO},
+#endif
+#ifdef ESHUTDOWN
+    {"ESHUTDOWN", ESHUTDOWN},
+#endif
+#ifdef ECHRNG
+    {"ECHRNG", ECHRNG},
+#endif
+#ifdef ELIBBAD
+    {"ELIBBAD", ELIBBAD},
+#endif
+#ifdef ENONET
+    {"ENONET", ENONET},
+#endif
+#ifdef EBADE
+    {"EBADE", EBADE},
+#endif
+#ifdef EBADF
+    {"EBADF", EBADF},
+#endif
+#ifdef EMULTIHOP
+    {"EMULTIHOP", EMULTIHOP},
+#endif
+#ifdef EIO
+    {"EIO", EIO},
+#endif
+#ifdef EUNATCH
+    {"EUNATCH", EUNATCH},
+#endif
+#ifdef EPROTOTYPE
+    {"EPROTOTYPE", EPROTOTYPE},
+#endif
+#ifdef ENOSPC
+    {"ENOSPC", ENOSPC},
+#endif
+#ifdef ENOEXEC
+    {"ENOEXEC", ENOEXEC},
+#endif
+#ifdef EALREADY
+    {"EALREADY", EALREADY},
+#endif
+#ifdef ENETDOWN
+    {"ENETDOWN", ENETDOWN},
+#endif
+#ifdef ENOTNAM
+    {"ENOTNAM", ENOTNAM},
+#endif
+#ifdef EACCES
+    {"EACCES", EACCES},
+#endif
+#ifdef ELNRNG
+    {"ELNRNG", ELNRNG},
+#endif
+#ifdef EILSEQ
+    {"EILSEQ", EILSEQ},
+#endif
+#ifdef ENOTDIR
+    {"ENOTDIR", ENOTDIR},
+#endif
+#ifdef ENOTUNIQ
+    {"ENOTUNIQ", ENOTUNIQ},
+#endif
+#ifdef EPERM
+    {"EPERM", EPERM},
+#endif
+#ifdef EDOM
+    {"EDOM", EDOM},
+#endif
+#ifdef EXFULL
+    {"EXFULL", EXFULL},
+#endif
+#ifdef ECONNREFUSED
+    {"ECONNREFUSED", ECONNREFUSED},
+#endif
+#ifdef EISDIR
+    {"EISDIR", EISDIR},
+#endif
+#ifdef EPROTONOSUPPORT
+    {"EPROTONOSUPPORT", EPROTONOSUPPORT},
+#endif
+#ifdef EROFS
+    {"EROFS", EROFS},
+#endif
+#ifdef EADDRNOTAVAIL
+    {"EADDRNOTAVAIL", EADDRNOTAVAIL},
+#endif
+#ifdef EIDRM
+    {"EIDRM", EIDRM},
+#endif
+#ifdef ECOMM
+    {"ECOMM", ECOMM},
+#endif
+#ifdef ESRMNT
+    {"ESRMNT", ESRMNT},
+#endif
+#ifdef EREMOTEIO
+    {"EREMOTEIO", EREMOTEIO},
+#endif
+#ifdef EL3RST
+    {"EL3RST", EL3RST},
+#endif
+#ifdef EBADMSG
+    {"EBADMSG", EBADMSG},
+#endif
+#ifdef ENFILE
+    {"ENFILE", ENFILE},
+#endif
+#ifdef ELIBMAX
+    {"ELIBMAX", ELIBMAX},
+#endif
+#ifdef ESPIPE
+    {"ESPIPE", ESPIPE},
+#endif
+#ifdef ENOLINK
+    {"ENOLINK", ENOLINK},
+#endif
+#ifdef ENETRESET
+    {"ENETRESET", ENETRESET},
+#endif
+#ifdef ETIMEDOUT
+    {"ETIMEDOUT", ETIMEDOUT},
+#endif
+#ifdef ENOENT
+    {"ENOENT", ENOENT},
 #endif
 #ifdef EEXIST
     {"EEXIST", EEXIST},
+#endif
+#ifdef EDQUOT
+    {"EDQUOT", EDQUOT},
+#endif
+#ifdef ENOSTR
+    {"ENOSTR", ENOSTR},
+#endif
+#ifdef EBADSLT
+    {"EBADSLT", EBADSLT},
+#endif
+#ifdef EBADRQC
+    {"EBADRQC", EBADRQC},
+#endif
+#ifdef ELIBACC
+    {"ELIBACC", ELIBACC},
 #endif
 #ifdef EFAULT
     {"EFAULT", EFAULT},
@@ -126,245 +270,179 @@ static const CettaErrnoName cetta_errno_names[] = {
 #ifdef EFBIG
     {"EFBIG", EFBIG},
 #endif
-#ifdef EFTYPE
-    {"EFTYPE", EFTYPE},
-#endif
-#ifdef EHOSTDOWN
-    {"EHOSTDOWN", EHOSTDOWN},
-#endif
-#ifdef EHOSTUNREACH
-    {"EHOSTUNREACH", EHOSTUNREACH},
-#endif
-#ifdef EIDRM
-    {"EIDRM", EIDRM},
-#endif
-#ifdef EILSEQ
-    {"EILSEQ", EILSEQ},
-#endif
-#ifdef EINPROGRESS
-    {"EINPROGRESS", EINPROGRESS},
-#endif
-#ifdef EINTR
-    {"EINTR", EINTR},
-#endif
-#ifdef EINVAL
-    {"EINVAL", EINVAL},
-#endif
-#ifdef EIO
-    {"EIO", EIO},
-#endif
-#ifdef EISCONN
-    {"EISCONN", EISCONN},
-#endif
-#ifdef EISDIR
-    {"EISDIR", EISDIR},
-#endif
-#ifdef EISNAM
-    {"EISNAM", EISNAM},
-#endif
-#ifdef EKEYEXPIRED
-    {"EKEYEXPIRED", EKEYEXPIRED},
-#endif
-#ifdef EKEYREJECTED
-    {"EKEYREJECTED", EKEYREJECTED},
-#endif
-#ifdef EKEYREVOKED
-    {"EKEYREVOKED", EKEYREVOKED},
-#endif
-#ifdef EL2HLT
-    {"EL2HLT", EL2HLT},
-#endif
-#ifdef EL2NSYNC
-    {"EL2NSYNC", EL2NSYNC},
-#endif
-#ifdef EL3HLT
-    {"EL3HLT", EL3HLT},
-#endif
-#ifdef EL3RST
-    {"EL3RST", EL3RST},
-#endif
-#ifdef ELIBACC
-    {"ELIBACC", ELIBACC},
-#endif
-#ifdef ELIBBAD
-    {"ELIBBAD", ELIBBAD},
-#endif
-#ifdef ELIBEXEC
-    {"ELIBEXEC", ELIBEXEC},
-#endif
-#ifdef ELIBMAX
-    {"ELIBMAX", ELIBMAX},
-#endif
-#ifdef ELIBSCN
-    {"ELIBSCN", ELIBSCN},
-#endif
-#ifdef ELNRNG
-    {"ELNRNG", ELNRNG},
-#endif
-#ifdef ELOCKUNMAPPED
-    {"ELOCKUNMAPPED", ELOCKUNMAPPED},
-#endif
-#ifdef ELOOP
-    {"ELOOP", ELOOP},
-#endif
-#ifdef EMEDIUMTYPE
-    {"EMEDIUMTYPE", EMEDIUMTYPE},
-#endif
-#ifdef EMFILE
-    {"EMFILE", EMFILE},
-#endif
-#ifdef EMLINK
-    {"EMLINK", EMLINK},
-#endif
-#ifdef EMSGSIZE
-    {"EMSGSIZE", EMSGSIZE},
-#endif
-#ifdef EMULTIHOP
-    {"EMULTIHOP", EMULTIHOP},
-#endif
-#ifdef ENAMETOOLONG
-    {"ENAMETOOLONG", ENAMETOOLONG},
-#endif
-#ifdef ENAVAIL
-    {"ENAVAIL", ENAVAIL},
-#endif
-#ifdef ENEEDAUTH
-    {"ENEEDAUTH", ENEEDAUTH},
-#endif
-#ifdef ENETDOWN
-    {"ENETDOWN", ENETDOWN},
-#endif
-#ifdef ENETRESET
-    {"ENETRESET", ENETRESET},
-#endif
-#ifdef ENETUNREACH
-    {"ENETUNREACH", ENETUNREACH},
-#endif
-#ifdef ENFILE
-    {"ENFILE", ENFILE},
-#endif
-#ifdef ENOANO
-    {"ENOANO", ENOANO},
-#endif
-#ifdef ENOATTR
-    {"ENOATTR", ENOATTR},
-#endif
-#ifdef ENOBUFS
-    {"ENOBUFS", ENOBUFS},
-#endif
-#ifdef ENOCSI
-    {"ENOCSI", ENOCSI},
-#endif
-#ifdef ENODATA
-    {"ENODATA", ENODATA},
-#endif
-#ifdef ENODEV
-    {"ENODEV", ENODEV},
-#endif
-#ifdef ENOENT
-    {"ENOENT", ENOENT},
-#endif
-#ifdef ENOEXEC
-    {"ENOEXEC", ENOEXEC},
-#endif
-#ifdef ENOKEY
-    {"ENOKEY", ENOKEY},
-#endif
-#ifdef ENOLCK
-    {"ENOLCK", ENOLCK},
-#endif
-#ifdef ENOLINK
-    {"ENOLINK", ENOLINK},
-#endif
-#ifdef ENOMEDIUM
-    {"ENOMEDIUM", ENOMEDIUM},
-#endif
-#ifdef ENOMEM
-    {"ENOMEM", ENOMEM},
-#endif
-#ifdef ENOMSG
-    {"ENOMSG", ENOMSG},
-#endif
-#ifdef ENONET
-    {"ENONET", ENONET},
-#endif
-#ifdef ENOPKG
-    {"ENOPKG", ENOPKG},
-#endif
-#ifdef ENOPOLICY
-    {"ENOPOLICY", ENOPOLICY},
-#endif
-#ifdef ENOPROTOOPT
-    {"ENOPROTOOPT", ENOPROTOOPT},
-#endif
-#ifdef ENOSPC
-    {"ENOSPC", ENOSPC},
-#endif
-#ifdef ENOSR
-    {"ENOSR", ENOSR},
-#endif
-#ifdef ENOSTR
-    {"ENOSTR", ENOSTR},
-#endif
-#ifdef ENOSYS
-    {"ENOSYS", ENOSYS},
-#endif
-#ifdef ENOTACTIVE
-    {"ENOTACTIVE", ENOTACTIVE},
-#endif
-#ifdef ENOTBLK
-    {"ENOTBLK", ENOTBLK},
-#endif
-#ifdef ENOTCAPABLE
-    {"ENOTCAPABLE", ENOTCAPABLE},
+#ifdef EDEADLK
+    {"EDEADLK", EDEADLK},
 #endif
 #ifdef ENOTCONN
     {"ENOTCONN", ENOTCONN},
 #endif
-#ifdef ENOTDIR
-    {"ENOTDIR", ENOTDIR},
+#ifdef EDESTADDRREQ
+    {"EDESTADDRREQ", EDESTADDRREQ},
 #endif
-#ifdef ENOTEMPTY
-    {"ENOTEMPTY", ENOTEMPTY},
+#ifdef ELIBSCN
+    {"ELIBSCN", ELIBSCN},
 #endif
-#ifdef ENOTNAM
-    {"ENOTNAM", ENOTNAM},
+#ifdef ENOLCK
+    {"ENOLCK", ENOLCK},
 #endif
-#ifdef ENOTRECOVERABLE
-    {"ENOTRECOVERABLE", ENOTRECOVERABLE},
+#ifdef EISNAM
+    {"EISNAM", EISNAM},
+#endif
+#ifdef ECONNABORTED
+    {"ECONNABORTED", ECONNABORTED},
+#endif
+#ifdef ENETUNREACH
+    {"ENETUNREACH", ENETUNREACH},
+#endif
+#ifdef ESTALE
+    {"ESTALE", ESTALE},
+#endif
+#ifdef ENOSR
+    {"ENOSR", ENOSR},
+#endif
+#ifdef ENOMEM
+    {"ENOMEM", ENOMEM},
 #endif
 #ifdef ENOTSOCK
     {"ENOTSOCK", ENOTSOCK},
 #endif
-#ifdef ENOTSUP
-    {"ENOTSUP", ENOTSUP},
+#ifdef ESTRPIPE
+    {"ESTRPIPE", ESTRPIPE},
 #endif
-#ifdef ENOTTY
-    {"ENOTTY", ENOTTY},
+#ifdef EMLINK
+    {"EMLINK", EMLINK},
 #endif
-#ifdef ENOTUNIQ
-    {"ENOTUNIQ", ENOTUNIQ},
+#ifdef ERANGE
+    {"ERANGE", ERANGE},
 #endif
-#ifdef ENXIO
-    {"ENXIO", ENXIO},
+#ifdef ELIBEXEC
+    {"ELIBEXEC", ELIBEXEC},
+#endif
+#ifdef EL3HLT
+    {"EL3HLT", EL3HLT},
+#endif
+#ifdef ECONNRESET
+    {"ECONNRESET", ECONNRESET},
+#endif
+#ifdef EADDRINUSE
+    {"EADDRINUSE", EADDRINUSE},
 #endif
 #ifdef EOPNOTSUPP
     {"EOPNOTSUPP", EOPNOTSUPP},
 #endif
-#ifdef EOVERFLOW
-    {"EOVERFLOW", EOVERFLOW},
+#ifdef EREMCHG
+    {"EREMCHG", EREMCHG},
+#endif
+#ifdef EAGAIN
+    {"EAGAIN", EAGAIN},
+#endif
+#ifdef ENAMETOOLONG
+    {"ENAMETOOLONG", ENAMETOOLONG},
+#endif
+#ifdef ENOTTY
+    {"ENOTTY", ENOTTY},
+#endif
+#ifdef ERESTART
+    {"ERESTART", ERESTART},
+#endif
+#ifdef ESOCKTNOSUPPORT
+    {"ESOCKTNOSUPPORT", ESOCKTNOSUPPORT},
+#endif
+#ifdef ETIME
+    {"ETIME", ETIME},
+#endif
+#ifdef EBFONT
+    {"EBFONT", EBFONT},
+#endif
+#ifdef EDEADLOCK
+    {"EDEADLOCK", EDEADLOCK},
+#endif
+#ifdef ETOOMANYREFS
+    {"ETOOMANYREFS", ETOOMANYREFS},
+#endif
+#ifdef EMFILE
+    {"EMFILE", EMFILE},
+#endif
+#ifdef ETXTBSY
+    {"ETXTBSY", ETXTBSY},
+#endif
+#ifdef EINPROGRESS
+    {"EINPROGRESS", EINPROGRESS},
+#endif
+#ifdef ENXIO
+    {"ENXIO", ENXIO},
+#endif
+#ifdef ENOPKG
+    {"ENOPKG", ENOPKG},
+#endif
+#ifdef ENOMEDIUM
+    {"ENOMEDIUM", ENOMEDIUM},
+#endif
+#ifdef EMEDIUMTYPE
+    {"EMEDIUMTYPE", EMEDIUMTYPE},
+#endif
+#ifdef ECANCELED
+    {"ECANCELED", ECANCELED},
+#endif
+#ifdef ENOKEY
+    {"ENOKEY", ENOKEY},
+#endif
+#ifdef EKEYEXPIRED
+    {"EKEYEXPIRED", EKEYEXPIRED},
+#endif
+#ifdef EKEYREVOKED
+    {"EKEYREVOKED", EKEYREVOKED},
+#endif
+#ifdef EKEYREJECTED
+    {"EKEYREJECTED", EKEYREJECTED},
 #endif
 #ifdef EOWNERDEAD
     {"EOWNERDEAD", EOWNERDEAD},
 #endif
-#ifdef EPERM
-    {"EPERM", EPERM},
+#ifdef ENOTRECOVERABLE
+    {"ENOTRECOVERABLE", ENOTRECOVERABLE},
 #endif
-#ifdef EPFNOSUPPORT
-    {"EPFNOSUPPORT", EPFNOSUPPORT},
+#ifdef ERFKILL
+    {"ERFKILL", ERFKILL},
 #endif
-#ifdef EPIPE
-    {"EPIPE", EPIPE},
+#ifdef ENOTSUP
+    {"ENOTSUP", ENOTSUP},
+#endif
+#ifdef ELOCKUNMAPPED
+    {"ELOCKUNMAPPED", ELOCKUNMAPPED},
+#endif
+#ifdef ENOTACTIVE
+    {"ENOTACTIVE", ENOTACTIVE},
+#endif
+#ifdef EAUTH
+    {"EAUTH", EAUTH},
+#endif
+#ifdef EBADARCH
+    {"EBADARCH", EBADARCH},
+#endif
+#ifdef EBADEXEC
+    {"EBADEXEC", EBADEXEC},
+#endif
+#ifdef EBADMACHO
+    {"EBADMACHO", EBADMACHO},
+#endif
+#ifdef EBADRPC
+    {"EBADRPC", EBADRPC},
+#endif
+#ifdef EDEVERR
+    {"EDEVERR", EDEVERR},
+#endif
+#ifdef EFTYPE
+    {"EFTYPE", EFTYPE},
+#endif
+#ifdef ENEEDAUTH
+    {"ENEEDAUTH", ENEEDAUTH},
+#endif
+#ifdef ENOATTR
+    {"ENOATTR", ENOATTR},
+#endif
+#ifdef ENOPOLICY
+    {"ENOPOLICY", ENOPOLICY},
 #endif
 #ifdef EPROCLIM
     {"EPROCLIM", EPROCLIM},
@@ -378,41 +456,8 @@ static const CettaErrnoName cetta_errno_names[] = {
 #ifdef EPROGUNAVAIL
     {"EPROGUNAVAIL", EPROGUNAVAIL},
 #endif
-#ifdef EPROTO
-    {"EPROTO", EPROTO},
-#endif
-#ifdef EPROTONOSUPPORT
-    {"EPROTONOSUPPORT", EPROTONOSUPPORT},
-#endif
-#ifdef EPROTOTYPE
-    {"EPROTOTYPE", EPROTOTYPE},
-#endif
 #ifdef EPWROFF
     {"EPWROFF", EPWROFF},
-#endif
-#ifdef EQFULL
-    {"EQFULL", EQFULL},
-#endif
-#ifdef ERANGE
-    {"ERANGE", ERANGE},
-#endif
-#ifdef EREMCHG
-    {"EREMCHG", EREMCHG},
-#endif
-#ifdef EREMOTE
-    {"EREMOTE", EREMOTE},
-#endif
-#ifdef EREMOTEIO
-    {"EREMOTEIO", EREMOTEIO},
-#endif
-#ifdef ERESTART
-    {"ERESTART", ERESTART},
-#endif
-#ifdef ERFKILL
-    {"ERFKILL", ERFKILL},
-#endif
-#ifdef EROFS
-    {"EROFS", EROFS},
 #endif
 #ifdef ERPCMISMATCH
     {"ERPCMISMATCH", ERPCMISMATCH},
@@ -420,56 +465,11 @@ static const CettaErrnoName cetta_errno_names[] = {
 #ifdef ESHLIBVERS
     {"ESHLIBVERS", ESHLIBVERS},
 #endif
-#ifdef ESHUTDOWN
-    {"ESHUTDOWN", ESHUTDOWN},
+#ifdef EQFULL
+    {"EQFULL", EQFULL},
 #endif
-#ifdef ESOCKTNOSUPPORT
-    {"ESOCKTNOSUPPORT", ESOCKTNOSUPPORT},
-#endif
-#ifdef ESPIPE
-    {"ESPIPE", ESPIPE},
-#endif
-#ifdef ESRCH
-    {"ESRCH", ESRCH},
-#endif
-#ifdef ESRMNT
-    {"ESRMNT", ESRMNT},
-#endif
-#ifdef ESTALE
-    {"ESTALE", ESTALE},
-#endif
-#ifdef ESTRPIPE
-    {"ESTRPIPE", ESTRPIPE},
-#endif
-#ifdef ETIME
-    {"ETIME", ETIME},
-#endif
-#ifdef ETIMEDOUT
-    {"ETIMEDOUT", ETIMEDOUT},
-#endif
-#ifdef ETOOMANYREFS
-    {"ETOOMANYREFS", ETOOMANYREFS},
-#endif
-#ifdef ETXTBSY
-    {"ETXTBSY", ETXTBSY},
-#endif
-#ifdef EUCLEAN
-    {"EUCLEAN", EUCLEAN},
-#endif
-#ifdef EUNATCH
-    {"EUNATCH", EUNATCH},
-#endif
-#ifdef EUSERS
-    {"EUSERS", EUSERS},
-#endif
-#ifdef EWOULDBLOCK
-    {"EWOULDBLOCK", EWOULDBLOCK},
-#endif
-#ifdef EXDEV
-    {"EXDEV", EXDEV},
-#endif
-#ifdef EXFULL
-    {"EXFULL", EXFULL},
+#ifdef ENOTCAPABLE
+    {"ENOTCAPABLE", ENOTCAPABLE},
 #endif
     {0, 0}
 };

@@ -41,10 +41,7 @@
 ; argument first, in the caller's space: a failure is seen whether it arrives
 ; bound or is produced by the argument itself.
 (: out:is-failure (-> Atom Bool))
-(= (out:is-failure $value)
-   (if (== (get-metatype $value) Expression)
-     (if (== $value ()) False (== (car-atom $value) Error))
-     False))
+(= (out:is-failure $value) (if-error $value True False))
 (: out:failed? (-> Atom %Undefined%))
 (= (out:failed? $source)
    (chain (metta $source %Undefined% (context-space)) $value (out:is-failure $value)))

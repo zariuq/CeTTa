@@ -9,3 +9,6 @@
 [()]
 [()]
 [()]
+[()]
+[((BadArgType 1 Number String))]
+[()]

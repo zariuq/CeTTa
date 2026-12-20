@@ -12,12 +12,17 @@ after their first evaluation.
 
 Usage: check_petta_dispatch_memo.py CETTA [--key-changes | PROGRAM ...]
 """
-import concurrent.futures
+from petta_corpus_jobs import comparisons, needs_absent_prolog
 import glob
 import os
 import re
 import subprocess
 import sys
+import tempfile
+
+# A program that writes a fixture file writes it here, not into the source
+# tree, and apart from other runs of the same program.
+FIXTURES = tempfile.TemporaryDirectory(prefix="petta-corpus-fixtures-")
 
 TIMEOUT = 60
 # Some fixtures are infinite searches meant for a bounded controller; a
@@ -26,7 +31,8 @@ TRANSITIONS = "2000000"
 
 
 def run(cetta, program, memo, timeout):
-    env = dict(os.environ, CETTA_PETTA_DISPATCH_MEMO=memo)
+    env = dict(os.environ, CETTA_PETTA_DISPATCH_MEMO=memo,
+               CETTA_VALUE_FIXTURE_DIR=FIXTURES.name)
     env.setdefault("CETTA_PETTA_MACHINE_TRANSITION_LIMIT", TRANSITIONS)
     try:
         result = subprocess.run([cetta, "--lang", "petta", program],
@@ -41,6 +47,8 @@ def compare(cetta, program):
     """None when the program answers alike; a reason to skip (the program
     ends abnormally or answers differently without the memo, run twice);
     or the failure."""
+    if needs_absent_prolog(program):
+        return program, "skipped: needs the optional Prolog library, absent here"
     off = run(cetta, program, "off", TIMEOUT)
     if off is None or off[0] < 0:
         # Still read what checking reports before the program ends.
@@ -106,22 +114,20 @@ def main():
     else:
         programs = sys.argv[2:] or sorted(glob.glob("tests/petta/*.metta"))
     failures, skipped = [], []
-    workers = 2
-    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        for program, problem in pool.map(lambda p: compare(cetta, p), programs):
-            if problem is None:
-                continue
-            if problem.startswith("skipped"):
-                skipped.append((program, problem))
-            else:
-                failures.append((program, problem))
+    for program, problem in comparisons(programs, lambda p: compare(cetta, p)):
+        if problem is None:
+            continue
+        if problem.startswith("skipped"):
+            skipped.append((program, problem))
+        else:
+            failures.append((program, problem))
     for program, problem in failures:
         print(f"FAIL: {program}: {problem}")
     if failures:
         sys.exit(1)
     print(f"PASS: {len(programs) - len(skipped)} PeTTa programs answer the same "
           f"with every remembered dispatch decision checked as without the memo"
-          + (f" ({len(skipped)} skipped: they end abnormally or vary without it)"
+          + (f" ({len(skipped)} skipped: they end abnormally or vary without it, or need the absent Prolog library)"
              if skipped else ""))
     for program, reason in skipped:
         print(f"  {program}: {reason[len('skipped: '):]}")

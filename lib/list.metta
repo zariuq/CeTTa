@@ -19,30 +19,32 @@
 (: __cetta_lib_list_group_sums (-> Atom Atom))
 (: __cetta_lib_list_group_sums_blocks (-> Atom Atom))
 (= (list:group-sums-number-blocks $blocks)
-   (function
-     (let $items (tuple:from $blocks)
+   (let $items (tuple:from $blocks)
        (case (__cetta_lib_list_group_sums_blocks $items)
-         (((List:GroupedSums $rows) (return $rows))
+         (((List:GroupedSums $rows) $rows)
           ($other
             (let* (($flat (foldl-atom $items () $out $block (union-atom $out $block)))
                    ($fallback-rows (list:group-sums-number-reference $flat)))
-              (return $fallback-rows))))))))
+              $fallback-rows))))))
 (= (list:group-sums-number $entries)
-   (function
-     (let $items (tuple:from $entries)
+   (let $items (tuple:from $entries)
        (case (__cetta_lib_list_group_sums $items)
-         (((List:GroupedSums $rows) (return $rows))
+         (((List:GroupedSums $rows) $rows)
           ($other (let $fallback-rows (list:group-sums-number-reference $items)
-                    (return $fallback-rows))))))))
+                    $fallback-rows))))))
+; The sums are bound and returned by their variable, so a caller's type demand
+; meets the rows themselves: HE checks a let's body at the type the let is
+; expected at, where map-atom's declared range Expression meets only Expression.
 (= (list:group-sums-number-reference $entries)
    (let* (($all-keys (map-atom $entries $row (car-atom $row)))
-          ($keys (unique-atom $all-keys)))
-     (map-atom $keys $key
-       (let* (($rows (filter-atom $entries $row
-                        (let $row-key (car-atom $row) (== $row-key $key))))
-              ($amount (foldl-atom $rows 0 $total $row
-                         (let $value (index-atom $row 1) (+ $total $value)))))
-         ($key $amount)))))
+          ($keys (unique-atom $all-keys))
+          ($sums (map-atom $keys $key
+                   (let* (($rows (filter-atom $entries $row
+                                    (let $row-key (car-atom $row) (== $row-key $key))))
+                          ($amount (foldl-atom $rows 0 $total $row
+                                     (let $value (index-atom $row 1) (+ $total $value)))))
+                     ($key $amount)))))
+     $sums))
 
 ; Stable first-matching-key encoding. Codes retain every occurrence; keys
 ; follow first introduction, and firsts records each key's source position.
@@ -51,12 +53,11 @@
 ; the input. A code identifies a representative, not a mutable space entry.
 (: __cetta_lib_list_factorize (-> Atom Atom))
 (= (list:factorize $xs)
-   (function
-     (let $items (tuple:from $xs)
+   (let $items (tuple:from $xs)
        (case (__cetta_lib_list_factorize $items)
          (((List:Factorization $keys $codes $firsts)
-            (return (List:Factorization $keys $codes $firsts)))
-          ($other (let $answer (list:factorize-reference $items) (return $answer))))))))
+            (List:Factorization $keys $codes $firsts))
+          ($other (let $answer (list:factorize-reference $items) $answer))))))
 (= (list:factorize-reference $xs)
    (list-internal:factorize (tuple:from $xs) 0 () () ()))
 (= (list-internal:key-position $key $keys $position)

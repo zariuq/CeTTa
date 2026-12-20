@@ -1,0 +1,230 @@
+AI experiments
+==============
+
+Status: experimental, declaration-only, PeTTa and HE implementations.
+Default and extended profiles retain their existing semantics. Selecting
+PeTTa's existing AI preset retains its sealed-sort behavior and does not
+activate failure-values. Both PeTTa and HE admit the declaration.
+The AI preset now includes extended infrastructure, so it is not byte-equivalent
+to the earlier base-only AI preset on extension-specific programs.
+
+Hosts and activation
+--------------------
+
+  cetta --lang petta --profile ai program.metta
+  cetta --lang ai program.metta
+
+The AI language has its own dialect identity and starts as PeTTa extended.
+The AI profile retains its pre-existing sealed-sort policy. Both support
+extended reader features, including list syntax and raw source regions.
+Repeating --profile ai and --profile extended works in either order.
+Combining ai with a typed profile is rejected consistently in either order.
+
+Enable a named experiment at an evaluation root:
+
+  !(ai:experiment failure-values)
+
+Declarations are session-local and idempotent. A quoted declaration is data.
+Unknown names and malformed declarations report Unsolvable. The experiment
+registry admits only its declared hosts. HE --profile ai retains extended
+behavior until the declaration is evaluated. With the experiment active,
+both hosts publish failures and continue later directives. A diagnostic
+printed as data does not imply a nonzero process exit. The inactive HE
+stop-after-Error policy is unchanged.
+
+Experiment: failure-values
+--------------------------
+
+A produced failure has the public spelling:
+
+  (Error WHERE (KIND DETAIL))
+
+KIND is Unsolvable, Forbidden, Incomplete or Fault. An already classified
+kind and its fields survive propagation. An unclassified legacy raise is
+Fault. Type-applicability rejection is Unsolvable. Budget exhaustion and
+no verdict are Incomplete; a host/protocol failure is Fault. WHERE and
+DETAIL are inert data, including when they describe executable syntax.
+
+Classify at the producer that knows the cause. Carry failure provenance
+through the ordinary outcome protocol. Propagation and explicit observation
+are evaluator boundaries, rather than conventions based on function names
+or on the appearance of a payload. A native RAISED occurrence is control;
+a fresh native VALUE containing an Error term is data. A PRESERVED_VALUE
+projects existing occurrences without changing their roles. catch converts a produced
+failure to data. Atom-typed holding positions leave source unexecuted;
+holding alone does not complete it. Return, identity, declared Atom/Expression
+outputs, substitution and extraction preserve each occurrence's origin.
+They never catch an authored failure merely by returning it. A source Error
+that arrives as an authored result raises even if its declared type is Atom.
+An admitted Error datum passed through the same function remains data.
+
+HE data admission protects diagnostic occurrences, recursively, using private
+value copies. It does not complete arbitrary constructed code: such code can
+still reduce under equations added after its construction. Substitution keeps
+a protected diagnostic's own barrier; surrounding templates inherit none.
+Match and direct space readers share this admission. Equality and hashing
+still ignore value marks, and a stored term is admitted anew on readback.
+Variable-alias renaming preserves a diagnostic's own data barrier too.
+
+Constructors admit only a new diagnostic root. A new Box around written
+Error syntax keeps its source child; extracting that child raises a failure.
+The same Box around a caught Error keeps its data child. Constructing a new
+Error root from parts produces diagnostic data, with existing child roles
+preserved. This differs from observers, storage readback and fresh native
+VALUE receipts, which admit their observed data as a whole.
+
+Native PRESERVED_VALUE completes a projection without fresh admission or
+re-evaluating its children. A returned source Error root raises; a data root
+stays data. The projection property is declared in builtin_symbols.data:
+car-atom, cdr-atom, decons-atom/decons, index-atom and trace! transport existing
+values, along with sealed's renaming, if-equal's selected arm and list/tuple
+conversion. A conversion keeps existing components; a newly constructed
+diagnostic root receives its own data mark. Sequence value constructors
+likewise preserve existing components.
+Suspended results cannot claim this finished-projection form. Old native tag
+numbers remain unchanged; the experiment alone produces the added form.
+
+Position                         Rule
+--------                         ----
+let / let* source                Propagate; evaluate sources left to right.
+let / let* pattern               Held syntax; a mismatch gives zero.
+                                 Structural cons patterns can destructure
+                                 computed lists without running user code.
+let / let* continuation          Run only for that branch's successful match.
+if condition                    Propagate; choose by the host's truth policy.
+if branches                     Run only the selected branch.
+case scrutinee                  An explicit resolved Error pattern may handle
+                                 a failure. A wildcard is not a handler.
+case pattern                    Held syntax, resolved in captured bindings.
+case body                       Run only the selected match.
+collapse source                 Observe every occurrence, including failures,
+                                 duplicates and partial progress.
+unique / alpha-unique source     Collect, then deduplicate ordinary data.
+union / intersection /          Collect each source, then combine ordinary
+subtraction sources             data using their existing sequence/set rules.
+superpose container             Held sequence of alternative programs.
+superpose alternative           Each branch keeps its own failure.
+unify operands                  Held terms, not programs to execute.
+unify branches                  Run only the selected branch.
+computed operator               Propagate before demanding its arguments.
+demanded function/native args   Propagate left to right; no later effect.
+held function/native args       Keep syntax according to the signature.
+constructor fields              Propagate where demanded; held fields retain
+                                 their unexecuted source or admitted data role.
+catch source                    Observe each failure as one ordinary datum.
+forall completed generator      Preserve its first produced failure before
+                                 treating its values as Boolean control.
+forall selected predicate       Propagate its failure rather than return false.
+foldall generator / step        Propagate the original failure instead of
+                                 publishing an apparently completed state.
+hyperpose alternatives          Preserve branch occurrences and failure roles.
+directive result                Print failures; continue subsequent directives.
+eval / metta source             Activate where the host interprets code;
+                                 typed Atom/Expression inspection stays inert.
+
+The collection operators' internal reify is an explicit observation boundary.
+For example, unique of two identical produced failures emits one intact Error
+datum; different WHERE or KIND fields stay distinct. Intersection and
+subtraction may exclude such data by their ordinary data rules. A failure in
+the operator before collection, or in its consumer afterward, still propagates.
+
+In the active experiment, an uncaught failure or a budget cut is a returned
+value and does not by itself change the process exit status. Command-line,
+reader and explicit process-exit failures retain their separate status rules.
+Programs that use this profile must inspect the returned outcomes.
+
+Explicit evaluation selects a code view of the operand's root. Typed metta
+does so only when its source-demand rule interprets the operand; inspection
+at Atom or Expression preserves the occurrence. Equation heads
+that open a quotation similarly select the captured roots as code. Their
+children retain their own data roles. Ordinary parameters, if, and let/case
+pattern inspection are not quotation activation. No function-name exception
+or standard-library rewrite supplies this policy. PeTTa's quote removes its
+wrapper; HE's quote retains it, so source fixtures account for that difference.
+
+A held container can discard a source child without running it. If the host
+evaluates that container again before matching, its demanded child runs then,
+even when the following pattern would discard it. HE retains that existing
+re-evaluation behavior; inspecting a finished projection is a different path.
+
+A completed absence report (Empty SCOPE) is one ordinary datum, neither
+computational zero nor failure. The engine adds no declaration to the user's
+space. SCOPE must already be constructed inert data: a report does not
+execute its described query, prove coverage or grant publication authority.
+PeTTa's case-on-zero retains its explicit bare Empty fallback; that fallback
+does not establish a scoped absence certificate.
+
+An ordinary library can observe with out:kind (catch SOURCE), out:reify
+(catch SOURCE), or an explicit Error case clause. The evaluator does not
+maintain a list of privileged library-function names.
+
+Native conditional answers retain their delay owner inside the machine.
+An atom-only interface cannot acquire that owner from a copied term. An
+empty condition packet needs no solver; unresolved conditions report
+Incomplete with an inert description of the value and obligations. That
+report is not a continuation or transferable solver capability. Malformed
+native metadata reports Fault, never completed absence.
+
+Execution and qualification scope
+---------------------------------
+
+The canonical PeTTa machine owns foreign calls, delays and occurrence roles.
+Disabling an acceleration tier does not select an incomplete legacy PeTTa
+evaluator. Tests compare translator expansion and its per-call fallback,
+including multiple matching translator rules. They do not claim two full
+independent C implementations of PeTTa.
+
+AI_UNTABLED: native table/memo admission and reuse are declined while
+failure-values is active. Declared functions run by ordinary, untabled
+evaluation, with its answer order, multiplicity and budget/cancellation rules.
+This includes the first would-be cache miss: the old generator protocol loses
+the raised channel before storing answers. Cache counters do not advance;
+memo aggregation and tabled fixpoint termination are not provided by this
+experiment. Tabling's deduplication is also absent: equal-valued equation
+occurrences remain separate in ordinary untabled evaluation.
+Default/extended retain their existing two-field records, keys
+and cache hit/miss behavior. Re-enabling tables requires captured input roles,
+semantic-mode identity and stored VALUE/RAISED outcomes through replay,
+lattice, aggregation, counting and forwarding. Atom equality alone is not
+sufficient to certify reuse.
+
+Prepared accelerators and query answer banks without per-occurrence failure provenance are declined
+when this experiment is active. In particular, hyperpose uses the existing
+cooperative scheduler until parallel transport carries typed outcomes. This
+may cost parallel performance and changes which answer once/select sees
+first when the inactive host would run a worker race. A bounded work request
+is refused if its required resumable route is unavailable. Derived
+specialization equations are absent when their accelerator is declined;
+optimizer-record introspection is not promised by the active experiment.
+The inactive paths keep
+their existing acceleration and scheduling.
+
+FailurePropagation.lean specifies pure/read-only observation. Its independent
+denotational and continuation interpreters agree, with ordered occurrences
+and multiplicity. It proves causal sequencing, preserved diagnostic fields,
+held-data distinctions and a control-aggregate demand contract. These are
+abstract models, not C refinement or effect-confluence proofs.
+
+The conservative-extension theorem fixes a host policy and requires a
+failure-free demanded trace. It does not establish global conservativity
+of every experimental choice over PeTTa. Completed-value opacity, held
+binding patterns and the existing sealed-sort preset have separate
+contracts. Graduation into a stable host requires a stronger review.
+
+Repeatable controls live in tests/ai/. test-ai runs their CeTTa driver and
+native protocol fixture and is in the suite's correctness stage.
+Qualification records must name the revision, Lean hash, changed golden
+programs, mutations, performance and limitations. HE controls exercise canonical and reference
+execution, including nested strict contexts and native producer provenance.
+
+HE instruction returns retain their result channel through metta, chain and
+function. These boundaries forward an existing raised occurrence and retain
+the origin of returned values. A type signature grants no data admission.
+The same handler operation
+implements catch in either host, while user equations retain ownership of
+their head. Ordinary HE quotation and minimal-step eval keep HE's syntax
+policy; unquote activates quoted code. Explicit collectors retain a partial
+prefix together with its terminal diagnostic without replaying effects.
+Completed native packets are validated as a whole before their first
+publication. A malformed suffix is a fault, not a partially admitted packet.
+Valid empty packets remain zero, and valid duplicates remain distinct.

@@ -120,9 +120,11 @@ bool petta_libpl_call(
  * PeTTa arithmetic off CeTTa's native fast path.  The embedded Prolog
  * evaluates functor(args...) with is/2, or with no functor the single
  * argument, so the value, the float flags in force and any error are
- * exactly SWI-PeTTa's.  *out is the number as a VALUE, or the error is/2
- * raised as (Error Formal Context), RAISED.  False when no embedded Prolog
- * is available.
+ * exactly SWI-PeTTa's; a build without Prolog computes the same natively
+ * under the reference's flags (petta_swi_arith.c).  *out is the number as a
+ * VALUE, or the error is/2 raised as (Error Formal Context), RAISED.  False
+ * where the question is declined: an argument that does not cross to Prolog,
+ * or no embedded Prolog available in that build.
  */
 bool petta_libpl_evaluate_arithmetic(
     Arena *arena, const char *functor, Atom **args, uint32_t nargs,
@@ -132,6 +134,17 @@ bool petta_libpl_evaluate_arithmetic(
  * overflow rules. The result is a PeTTa truth value or a raised payload. */
 bool petta_libpl_compare_arithmetic(
     Arena *arena, const char *relation, Atom **args, CettaCallOutcome *out);
+
+/* Builds without Prolog only (petta_swi_arith.c): the reference's CLP(FD)
+ * function or relation NAME (#+ ... #\\=), whose arithmetic OPERATION
+ * is + - * min max div // mod, or < > =:= =\\= for a RELATION, on two
+ * arguments. Bound integers decide at once, as library(clpfd)'s propagation
+ * does: an integer, or true/false. Another bound argument raises SWI's
+ * domain_error(clpfd_expression, Arg); a zero divisor has no answer. An
+ * unbound argument would need the solver, which this build does not have:
+ * it raises instantiation_error in context NAME/3. False where declined. */
+bool petta_libpl_clpfd(Arena *arena, const char *name, const char *operation,
+                       bool relation, Atom **args, CettaCallOutcome *out);
 
 /* SWI's prefer_rationals flag in the embedded Prolog: whether PeTTa's /
  * gives a rational for integers that do not divide. */

@@ -1,4 +1,4 @@
-/* he_typing.h — he-prime extensions over the shared HE type engine.
+/* he_typing.h — Prime's typing operations over the shared HE type engine.
  *
  * Frame (implemented to, deviations named in the census):
  *  - HE typing is SUCCESS TYPING: a rejection is proven, an acceptance is not a
@@ -32,7 +32,7 @@
 Atom *he_typing_dispatch(Arena *a, Atom *head, Atom **args, uint32_t nargs)
     __attribute__((weak));
 
-/* True for the he-prime typing op names only; result constructors such as
+/* True for the typing op names only; result constructors such as
  * he-accept / he-reject / he-unknown are ordinary inert atoms.
  * Weak: standalone unit-test binaries link grounded.c without he_typing.c, so
  * the symbol resolves to NULL there and the grounded.c hook is skipped. */
@@ -64,7 +64,7 @@ bool he_typing_op_service_id(SymbolId id, CettaHeTypingService *service)
 bool he_typing_op_data_arg(const char *name, uint32_t arg_index)
     __attribute__((weak));
 
-/* Optional he-prime normalization hook used by the shared native HE type
+/* Optional normalization hook of the typing operations, used by the shared native HE type
  * engine. On success `complete` is true and the returned atom is the checked
  * normal form. On ambiguity, exhaustion, or an inadmissible effect it is false
  * and callers preserve the original residual type. */

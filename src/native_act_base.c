@@ -193,6 +193,15 @@ CettaActStatus cetta_act_base_open_fd(int fd,CettaActBase **out) {
     do {s=cetta_act_base_validation_step(v,65536,out);} while (s==CETTA_ACT_PROGRESS);
     cetta_act_base_validation_close(v);return s;
 }
+CettaActStatus cetta_act_base_open_fd_lazy(int fd,CettaActBase **out) {
+    if (!out) return CETTA_ACT_CORRUPT;
+    *out=NULL;CettaActBaseValidation *v=NULL;
+    CettaActStatus s=cetta_act_base_validation_open(fd,&v);
+    if (s!=CETTA_ACT_OK) return s;
+    s=cetta_act_view(v->base->mapping,HEADER,(size_t)v->trie_size,&v->base->trie);
+    if (s==CETTA_ACT_OK) {*out=v->base;cetta_act_base_retain(*out);}
+    cetta_act_base_validation_close(v);return s;
+}
 static CettaActStatus fail(CettaActBaseBuilder *b,CettaActStatus s) {
     if (b && b->failure==CETTA_ACT_OK) b->failure=s;
     return s;

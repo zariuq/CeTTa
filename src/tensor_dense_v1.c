@@ -1,4 +1,5 @@
 #include "tensor_dense_v1.h"
+#include "int8_screen_kernel.h"
 #include <float.h>
 #include <fenv.h>
 #include <inttypes.h>
@@ -23,11 +24,21 @@ _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
 _Static_assert(sizeof(float) == 4 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128 && FLT_RADIX == 2,
                "native f32 tensors require binary32");
 
+/* Content hashes are computed when first asked for, not when a tensor is made:
+ * most tensors are intermediate values nobody hashes, and hashing reads every
+ * byte. A cached hash is 0 until known, then the value with HASH_KNOWN set.
+ * Published data never changes, so racing readers compute the same value. */
+#define HASH_KNOWN (UINT64_C(1) << 32)
+
+/* Storage is malloc'd, or owned elsewhere (a file mapping) and handed back
+ * through release(context) when its last view goes. */
 typedef struct {
     _Atomic size_t holds;
     size_t bytes;
-    uint32_t hash;
+    _Atomic uint64_t hash;
     unsigned char *data;
+    void (*release)(void *context);
+    void *release_context;
 } TensorStorage;
 
 struct CettaDenseTensorV1 {
@@ -35,7 +46,7 @@ struct CettaDenseTensorV1 {
     TensorStorage *storage;
     CettaDenseTensorV1DType dtype;
     size_t rank, count;
-    uint32_t hash;
+    _Atomic uint64_t hash;
     size_t shape[];
 };
 
@@ -120,11 +131,23 @@ static uint32_t storage_hash(CettaDenseTensorV1DType dtype, const TensorStorage 
     return hash;
 }
 
-static void finish_hash(CettaDenseTensorV1 *tensor) {
-    uint32_t hash = hash_word(tensor->storage->hash, tensor->dtype);
+static uint32_t storage_hash_value(CettaDenseTensorV1DType dtype, TensorStorage *storage) {
+    uint64_t state = atomic_load_explicit(&storage->hash, memory_order_acquire);
+    if (state & HASH_KNOWN) return (uint32_t)state;
+    uint32_t hash = storage_hash(dtype, storage);
+    atomic_store_explicit(&storage->hash, HASH_KNOWN | hash, memory_order_release);
+    return hash;
+}
+
+static uint32_t tensor_hash_value(const CettaDenseTensorV1 *tensor) {
+    CettaDenseTensorV1 *cache = (CettaDenseTensorV1 *)tensor;
+    uint64_t state = atomic_load_explicit(&cache->hash, memory_order_acquire);
+    if (state & HASH_KNOWN) return (uint32_t)state;
+    uint32_t hash = hash_word(storage_hash_value(tensor->dtype, tensor->storage), tensor->dtype);
     hash = hash_word(hash, tensor->rank);
     for (size_t i = 0; i < tensor->rank; ++i) hash = hash_word(hash, tensor->shape[i]);
-    tensor->hash = hash;
+    atomic_store_explicit(&cache->hash, HASH_KNOWN | hash, memory_order_release);
+    return hash;
 }
 
 static CettaDenseTensorV1Status descriptor(TensorStorage *storage, CettaDenseTensorV1DType dtype,
@@ -136,7 +159,7 @@ static CettaDenseTensorV1Status descriptor(TensorStorage *storage, CettaDenseTen
     tensor->storage = storage; tensor->dtype = dtype;
     tensor->rank = rank; tensor->count = count;
     if (rank) memcpy(tensor->shape, shape, rank * sizeof(size_t));
-    finish_hash(tensor);
+    atomic_init(&tensor->hash, UINT64_C(0));
     *out = tensor;
     return CETTA_DENSE_TENSOR_V1_OK;
 }
@@ -152,7 +175,8 @@ static CettaDenseTensorV1Status allocate(CettaDenseTensorV1DType dtype, const si
     if (rank > (SIZE_MAX - sizeof(CettaDenseTensorV1)) / sizeof(size_t)) return CETTA_DENSE_TENSOR_V1_OVERFLOW;
     TensorStorage *storage = calloc(1u, sizeof(*storage));
     if (!storage) return CETTA_DENSE_TENSOR_V1_NOMEM;
-    atomic_init(&storage->holds, 1u); storage->bytes = bytes;
+    atomic_init(&storage->holds, 1u); atomic_init(&storage->hash, UINT64_C(0));
+    storage->bytes = bytes;
     if (bytes) {
         storage->data = malloc(bytes);
         if (!storage->data) { free(storage); return CETTA_DENSE_TENSOR_V1_NOMEM; }
@@ -162,9 +186,10 @@ static CettaDenseTensorV1Status allocate(CettaDenseTensorV1DType dtype, const si
     return status;
 }
 
+/* Filling an unpublished tensor's data forgets any hash taken before. */
 static void finish_storage(CettaDenseTensorV1 *tensor) {
-    tensor->storage->hash = storage_hash(tensor->dtype, tensor->storage);
-    finish_hash(tensor);
+    atomic_store_explicit(&tensor->storage->hash, UINT64_C(0), memory_order_relaxed);
+    atomic_store_explicit(&tensor->hash, UINT64_C(0), memory_order_relaxed);
 }
 
 CettaDenseTensorV1Status cetta_dense_tensor_v1_new(CettaDenseTensorV1DType dtype, const size_t *shape,
@@ -180,6 +205,47 @@ CettaDenseTensorV1Status cetta_dense_tensor_v1_new(CettaDenseTensorV1DType dtype
     if (status != CETTA_DENSE_TENSOR_V1_OK) return status;
     if (bytes) memcpy((*out)->storage->data, data, bytes);
     finish_storage(*out);
+    return CETTA_DENSE_TENSOR_V1_OK;
+}
+
+CettaDenseTensorV1Status cetta_dense_tensor_v1_new_filled(CettaDenseTensorV1DType dtype, const size_t *shape,
+    size_t rank, bool (*fill)(void *context, unsigned char *data, size_t bytes), void *context,
+    CettaDenseTensorV1 **out) {
+    if (!out || !fill) return CETTA_DENSE_TENSOR_V1_VALUE;
+    *out = NULL;
+    CettaDenseTensorV1 *tensor = NULL;
+    CettaDenseTensorV1Status status = allocate(dtype, shape, rank, &tensor);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) return status;
+    if (!fill(context, tensor->storage->data, tensor->storage->bytes)) {
+        cetta_dense_tensor_v1_release(tensor);
+        return CETTA_DENSE_TENSOR_V1_VALUE;
+    }
+    finish_storage(tensor);
+    *out = tensor;
+    return CETTA_DENSE_TENSOR_V1_OK;
+}
+
+CettaDenseTensorV1Status cetta_dense_tensor_v1_new_external(CettaDenseTensorV1DType dtype, const size_t *shape,
+    size_t rank, const void *data, size_t bytes, void (*release)(void *context), void *context,
+    CettaDenseTensorV1 **out) {
+    if (!out || !release) return CETTA_DENSE_TENSOR_V1_VALUE;
+    *out = NULL;
+    size_t count, required;
+    CettaDenseTensorV1Status status = cetta_dense_tensor_v1_byte_count(dtype, shape, rank, &count, &required);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) return status;
+    if (bytes != required) return CETTA_DENSE_TENSOR_V1_COUNT;
+    size_t width = cetta_dense_tensor_v1_itemsize(dtype);
+    if ((bytes && !data) || ((uintptr_t)data % width) != 0u) return CETTA_DENSE_TENSOR_V1_VALUE;
+    TensorStorage *storage = calloc(1u, sizeof(*storage));
+    if (!storage) return CETTA_DENSE_TENSOR_V1_NOMEM;
+    atomic_init(&storage->holds, 1u); atomic_init(&storage->hash, UINT64_C(0));
+    storage->bytes = bytes;
+    storage->data = (unsigned char *)data;
+    status = descriptor(storage, dtype, shape, rank, count, out);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) { free(storage); return status; }
+    /* Only a published tensor hands its storage back. */
+    storage->release = release;
+    storage->release_context = context;
     return CETTA_DENSE_TENSOR_V1_OK;
 }
 
@@ -201,7 +267,11 @@ void cetta_dense_tensor_v1_release(void *value) {
     free(tensor);
     old = atomic_fetch_sub_explicit(&storage->holds, 1u, memory_order_acq_rel);
     if (!old) abort();
-    if (old == 1u) { free(storage->data); free(storage); }
+    if (old == 1u) {
+        if (storage->release) storage->release(storage->release_context);
+        else free(storage->data);
+        free(storage);
+    }
 }
 
 size_t cetta_dense_tensor_v1_retained_bytes(const CettaDenseTensorV1 *tensor) {
@@ -209,6 +279,8 @@ size_t cetta_dense_tensor_v1_retained_bytes(const CettaDenseTensorV1 *tensor) {
     size_t metadata = sizeof(*tensor) + tensor->rank * sizeof(size_t);
     if (metadata > SIZE_MAX - sizeof(TensorStorage)) return SIZE_MAX;
     metadata += sizeof(TensorStorage);
+    /* External bytes belong to their owner, such as a file's page cache. */
+    if (tensor->storage->release) return metadata;
     if (metadata > SIZE_MAX - tensor->storage->bytes) return SIZE_MAX;
     return metadata + tensor->storage->bytes;
 }
@@ -219,7 +291,7 @@ size_t cetta_dense_tensor_v1_nbytes(const CettaDenseTensorV1 *tensor) { return t
 const size_t *cetta_dense_tensor_v1_shape(const CettaDenseTensorV1 *tensor) { return tensor->shape; }
 CettaDenseTensorV1DType cetta_dense_tensor_v1_dtype(const CettaDenseTensorV1 *tensor) { return tensor->dtype; }
 const void *cetta_dense_tensor_v1_data(const CettaDenseTensorV1 *tensor) { return tensor->storage->data; }
-uint32_t cetta_dense_tensor_v1_hash(const CettaDenseTensorV1 *tensor) { return tensor ? tensor->hash : 0u; }
+uint32_t cetta_dense_tensor_v1_hash(const CettaDenseTensorV1 *tensor) { return tensor ? tensor_hash_value(tensor) : 0u; }
 bool cetta_dense_tensor_v1_shares_storage(const CettaDenseTensorV1 *left, const CettaDenseTensorV1 *right) {
     return left && right && left->storage == right->storage;
 }
@@ -231,9 +303,14 @@ static bool same_shape(const CettaDenseTensorV1 *left, const CettaDenseTensorV1 
 
 bool cetta_dense_tensor_v1_equal(const CettaDenseTensorV1 *left, const CettaDenseTensorV1 *right) {
     if (left == right) return true;
-    return left && right && left->dtype == right->dtype && left->hash == right->hash &&
-        same_shape(left, right) && (!left->storage->bytes ||
-        memcmp(left->storage->data, right->storage->data, left->storage->bytes) == 0);
+    if (!left || !right || left->dtype != right->dtype || !same_shape(left, right)) return false;
+    /* Known hashes reject at once; computing them would read both tensors,
+     * which the comparison does anyway and stops at the first difference. */
+    uint64_t a = atomic_load_explicit(&((CettaDenseTensorV1 *)left)->hash, memory_order_acquire);
+    uint64_t b = atomic_load_explicit(&((CettaDenseTensorV1 *)right)->hash, memory_order_acquire);
+    if ((a & HASH_KNOWN) && (b & HASH_KNOWN) && a != b) return false;
+    return left->storage == right->storage || !left->storage->bytes ||
+        memcmp(left->storage->data, right->storage->data, left->storage->bytes) == 0;
 }
 
 int cetta_dense_tensor_v1_compare(const CettaDenseTensorV1 *left, const CettaDenseTensorV1 *right) {
@@ -585,18 +662,23 @@ static CettaDenseTensorV1Status divide_rows(const CettaDenseTensorV1 *matrix,
     const CettaDenseTensorV1 *divisors, CettaDenseTensorV1 **out) {
     if (!out || !matrix || !divisors) return CETTA_DENSE_TENSOR_V1_VALUE;
     *out = NULL;
-    if (matrix->dtype != CETTA_DENSE_TENSOR_V1_F64 || divisors->dtype != CETTA_DENSE_TENSOR_V1_F64)
+    /* An f32 matrix divides its exact f64 values; the quotient is f64. */
+    if ((matrix->dtype != CETTA_DENSE_TENSOR_V1_F64 && matrix->dtype != CETTA_DENSE_TENSOR_V1_F32) ||
+        divisors->dtype != CETTA_DENSE_TENSOR_V1_F64)
         return CETTA_DENSE_TENSOR_V1_DTYPE;
     if (matrix->rank != 2u || divisors->rank != 1u || divisors->count != matrix->shape[0])
         return CETTA_DENSE_TENSOR_V1_SHAPE;
-    CettaDenseTensorV1Status status = allocate(matrix->dtype, matrix->shape, 2u, out);
+    CettaDenseTensorV1Status status = allocate(CETTA_DENSE_TENSOR_V1_F64, matrix->shape, 2u, out);
     if (status != CETTA_DENSE_TENSOR_V1_OK) return status;
     const double *data = (const double *)matrix->storage->data;
+    const float *narrow = (const float *)matrix->storage->data;
+    bool f32 = matrix->dtype == CETTA_DENSE_TENSOR_V1_F32;
     const double *denoms = (const double *)divisors->storage->data;
     double *result = (double *)(*out)->storage->data;
     size_t width = matrix->shape[1];
     for (size_t i = 0; i < matrix->shape[0]; ++i)
-        for (size_t j = 0; j < width; ++j) result[i*width+j] = data[i*width+j] / denoms[i];
+        for (size_t j = 0; j < width; ++j)
+            result[i*width+j] = (f32 ? (double)narrow[i*width+j] : data[i*width+j]) / denoms[i];
     finish_storage(*out);
     return CETTA_DENSE_TENSOR_V1_OK;
 }
@@ -645,6 +727,35 @@ CettaDenseTensorV1Status cetta_dense_tensor_v1_mask_not(const CettaDenseTensorV1
     if (status != CETTA_DENSE_TENSOR_V1_OK) return status;
     for (size_t i = 0; i < mask->count; ++i)
         (*out)->storage->data[i] = !mask->storage->data[i];
+    finish_storage(*out);
+    return CETTA_DENSE_TENSOR_V1_OK;
+}
+
+CettaDenseTensorV1Status cetta_dense_tensor_v1_mask_equal(const CettaDenseTensorV1 *values,
+    const unsigned char element[8], CettaDenseTensorV1 **out) {
+    if (!out || !values || !element) return CETTA_DENSE_TENSOR_V1_VALUE;
+    *out = NULL;
+    if (values->rank != 1u) return CETTA_DENSE_TENSOR_V1_SHAPE;
+    size_t width = values->dtype == CETTA_DENSE_TENSOR_V1_U8 ? 1u : values->dtype == CETTA_DENSE_TENSOR_V1_F32 ? 4u : 8u;
+    if (values->dtype != CETTA_DENSE_TENSOR_V1_F64 && values->dtype != CETTA_DENSE_TENSOR_V1_F32 &&
+        values->dtype != CETTA_DENSE_TENSOR_V1_I64 && values->dtype != CETTA_DENSE_TENSOR_V1_U8)
+        return CETTA_DENSE_TENSOR_V1_DTYPE;
+    CettaDenseTensorV1Status status = allocate(CETTA_DENSE_TENSOR_V1_U8, values->shape, 1u, out);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) return status;
+    const unsigned char *data = values->storage->data;
+    unsigned char *mask = (*out)->storage->data;
+    if (values->dtype == CETTA_DENSE_TENSOR_V1_F64) {
+        double wanted, x; memcpy(&wanted, element, 8u);
+        for (size_t i = 0; i < values->count; ++i) { memcpy(&x, data + i * width, 8u); mask[i] = x == wanted; }
+    } else if (values->dtype == CETTA_DENSE_TENSOR_V1_F32) {
+        float wanted, x; memcpy(&wanted, element, 4u);
+        for (size_t i = 0; i < values->count; ++i) { memcpy(&x, data + i * width, 4u); mask[i] = x == wanted; }
+    } else if (values->dtype == CETTA_DENSE_TENSOR_V1_I64) {
+        int64_t wanted, x; memcpy(&wanted, element, 8u);
+        for (size_t i = 0; i < values->count; ++i) { memcpy(&x, data + i * width, 8u); mask[i] = x == wanted; }
+    } else {
+        for (size_t i = 0; i < values->count; ++i) mask[i] = data[i] == element[0];
+    }
     finish_storage(*out);
     return CETTA_DENSE_TENSOR_V1_OK;
 }
@@ -870,41 +981,352 @@ CettaDenseTensorV1Status cetta_dense_tensor_v1_matvec_bounds(const CettaDenseTen
     return CETTA_DENSE_TENSOR_V1_OK;
 }
 
+/* Rows whose upper bound reaches the k-th largest lower bound, as selected row
+ * identifiers (or positions when selected is NULL). Ties at the threshold stay. */
+static CettaDenseTensorV1Status bounds_candidates(const double *lo, const double *hi, size_t count,
+    size_t k, const int64_t *selected, CettaDenseTensorV1 **out) {
+    *out = NULL;
+    if (count > INT64_MAX) return CETTA_DENSE_TENSOR_V1_OVERFLOW;
+    for (size_t i = 0; i < count; ++i)
+        if (isnan(lo[i]) || isnan(hi[i]) || lo[i] > hi[i]) return CETTA_DENSE_TENSOR_V1_VALUE;
+    size_t capacity = k < count ? k : count, held = 0;
+    if (capacity > SIZE_MAX / sizeof(double)) return CETTA_DENSE_TENSOR_V1_OVERFLOW;
+    double *heap = capacity ? malloc(capacity * sizeof(double)) : NULL;
+    if (capacity && !heap) return CETTA_DENSE_TENSOR_V1_NOMEM;
+    /* A min-heap of the largest lower bounds seen; its root is the threshold. */
+    for (size_t i = 0; capacity && i < count; ++i) {
+        if (held < capacity) {
+            size_t child = held++; heap[child] = lo[i];
+            while (child) {
+                size_t parent = (child - 1u) / 2u;
+                if (!(heap[parent] > heap[child])) break;
+                double old = heap[parent]; heap[parent] = heap[child]; heap[child] = old; child = parent;
+            }
+        } else if (lo[i] > heap[0]) {
+            heap[0] = lo[i];
+            for (size_t root = 0;;) {
+                size_t left = 2u * root + 1u, right = left + 1u, least = root;
+                if (left < held && heap[left] < heap[least]) least = left;
+                if (right < held && heap[right] < heap[least]) least = right;
+                if (least == root) break;
+                double old = heap[root]; heap[root] = heap[least]; heap[least] = old; root = least;
+            }
+        }
+    }
+    double threshold = held ? heap[0] : INFINITY;
+    free(heap);
+    size_t kept = 0;
+    if (capacity) for (size_t i = 0; i < count; ++i) if (hi[i] >= threshold) ++kept;
+    CettaDenseTensorV1Status status = allocate(CETTA_DENSE_TENSOR_V1_I64, &kept, 1u, out);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) return status;
+    int64_t *values = (int64_t *)(*out)->storage->data;
+    size_t j = 0;
+    if (capacity) for (size_t i = 0; i < count; ++i)
+        if (hi[i] >= threshold) values[j++] = selected ? selected[i] : (int64_t)i;
+    finish_storage(*out);
+    return CETTA_DENSE_TENSOR_V1_OK;
+}
+
 CettaDenseTensorV1Status cetta_dense_tensor_v1_top_k_candidates(const CettaDenseTensorV1 *lower,
     const CettaDenseTensorV1 *upper, size_t k, CettaDenseTensorV1 **out) {
     if (!out || !lower || !upper) return CETTA_DENSE_TENSOR_V1_VALUE;
     *out = NULL;
     if (lower->dtype != CETTA_DENSE_TENSOR_V1_F64 || upper->dtype != CETTA_DENSE_TENSOR_V1_F64) return CETTA_DENSE_TENSOR_V1_DTYPE;
     if (lower->rank != 1u || !same_shape(lower, upper)) return CETTA_DENSE_TENSOR_V1_SHAPE;
-    if (lower->count > INT64_MAX) return CETTA_DENSE_TENSOR_V1_OVERFLOW;
-    const double *lo = (const double *)lower->storage->data, *hi = (const double *)upper->storage->data;
-    size_t capacity = k < lower->count ? k : lower->count, count = 0;
-    if (capacity > SIZE_MAX / sizeof(size_t)) return CETTA_DENSE_TENSOR_V1_OVERFLOW;
-    size_t *heap = capacity ? malloc(capacity*sizeof(size_t)) : NULL;
-    if (capacity && !heap) return CETTA_DENSE_TENSOR_V1_NOMEM;
-    for (size_t i = 0; i < lower->count; ++i) {
-        if (isnan(lo[i]) || isnan(hi[i]) || lo[i] > hi[i]) { free(heap); return CETTA_DENSE_TENSOR_V1_VALUE; }
-        if (!capacity) continue;
-        if (count < capacity) {
-            size_t child = count++; heap[child] = i;
-            while (child) {
-                size_t parent = (child-1u)/2u;
-                if (!score_better(lower, heap[parent], heap[child])) break;
-                size_t old = heap[parent]; heap[parent] = heap[child]; heap[child] = old; child = parent;
-            }
-        } else if (score_better(lower, i, heap[0])) { heap[0] = i; heap_down(lower, heap, count, 0); }
+    return bounds_candidates((const double *)lower->storage->data, (const double *)upper->storage->data,
+                             lower->count, k, NULL, out);
+}
+
+/* Certified 8-bit screen; the model and its exactness theorem are
+ * Mettapedia/Algebra/CertifiedInt8Screening.lean. Codes stay in [-127, 127], so every
+ * partial int32 sum is exact for widths up to 2^17, and an AVX2 pair sum of
+ * |x| * sign(y, x) never exceeds 2 * 127 * 127 < 2^15. */
+#define INT8_SCREEN_WIDTH_LIMIT ((size_t)1 << 17)
+/* One row or query: codes, an upper bound on |x - scale * codes|, an upper bound on
+ * |scale * codes| and an upper bound on |x|. Returns false for non-finite input.
+ * The codes need not be nearest: the bounds are computed from the codes chosen.
+ * Sums of squares run in plain binary64 and are widened once: for n terms,
+ * sum (x_j - fl(scale c_j))^2 <= (computed + n m) / (1 - u)^(n + 2), and
+ * 1 / (1 - u)^(n + 2) <= 1 + 2 (n + 2) u; likewise for sum x_j^2. Then
+ * |x - scale c| <= |x - fl(scale c)| + u |scale c| + sqrt(n) m. */
+bool cetta_int8_quantize(const double *x, size_t width, int8_t *codes, double *scale_out,
+    double *error_out, double *copy_out, double *norm_out) {
+    double peak = 0;
+    for (size_t j = 0; j < width; ++j) {
+        if (!isfinite(x[j])) return false;
+        if (fabs(x[j]) > peak) peak = fabs(x[j]);
     }
-    double threshold = count ? lo[heap[0]] : INFINITY;
-    free(heap);
-    count = 0;
-    if (capacity) for (size_t i = 0; i < lower->count; ++i) if (hi[i] >= threshold) ++count;
-    CettaDenseTensorV1Status status = allocate(CETTA_DENSE_TENSOR_V1_I64, &count, 1u, out);
-    if (status == CETTA_DENSE_TENSOR_V1_OK) {
-        int64_t *values = (int64_t *)(*out)->storage->data;
-        size_t j = 0;
-        if (capacity) for (size_t i = 0; i < lower->count; ++i) if (hi[i] >= threshold) values[j++] = (int64_t)i;
-        finish_storage(*out);
+    double scale = peak / 127.0, inverse = scale > 0 ? 1.0 / scale : 0;
+    if (!isfinite(inverse)) inverse = 0;
+    double residual = 0, magnitude = 0;
+    int64_t squares = 0;
+    for (size_t j = 0; j < width; ++j) {
+        double code = nearbyint(x[j] * inverse);
+        if (code > 127) code = 127;
+        if (code < -127) code = -127;
+        codes[j] = (int8_t)code;
+        squares += (int64_t)code * (int64_t)code;
+        double gap = x[j] - scale * code;
+        residual += gap * gap;
+        magnitude += x[j] * x[j];
     }
+    double n = (double)width;
+    double widening = add_up(1., mul_up(mul_up(2., add_up(n, 2.)), DBL_EPSILON / 2.));
+    double slack = mul_up(n, DBL_TRUE_MIN);
+    double copy = mul_up(scale, step_up(sqrt((double)squares)));
+    double distance = step_up(sqrt(mul_up(add_up(residual, slack), widening)));
+    *scale_out = scale;
+    *copy_out = copy;
+    *norm_out = step_up(sqrt(mul_up(add_up(magnitude, slack), widening)));
+    *error_out = add_up(add_up(distance, mul_up(DBL_EPSILON, copy)), slack);
+    return true;
+}
+/* Kernels take the correction 128 * sum of b over whole 64-byte blocks, modulo
+ * 2^32; only the biased kernel uses it. It depends on the query alone. */
+typedef CettaInt8Dot Int8Dot;
+static uint32_t int8_block_correction(const int8_t *b, size_t width) {
+    uint32_t sum = 0;
+    for (size_t j = 0; j < width - width % 64u; ++j) sum += (uint32_t)(int32_t)b[j];
+    return 128u * sum;
+}
+static int32_t int8_dot_scalar(const int8_t *a, const int8_t *b, size_t width, uint32_t correction) {
+    (void)correction;
+    int32_t total = 0;
+    for (size_t j = 0; j < width; ++j) total += (int32_t)a[j] * (int32_t)b[j];
+    return total;
+}
+#if CETTA_HAS_AVX4
+/* |x| times y with the sign of x: pairs stay below 2 * 127 * 127 < 2^15. */
+__attribute__((target("avx2")))
+static int32_t int8_dot_avx2(const int8_t *a, const int8_t *b, size_t width, uint32_t correction) {
+    (void)correction;
+    __m256i lanes = _mm256_setzero_si256();
+    const __m256i ones = _mm256_set1_epi16(1);
+    size_t j = 0;
+    for (; width - j >= 32u; j += 32u) {
+        __m256i x = _mm256_loadu_si256((const __m256i *)(a + j));
+        __m256i y = _mm256_loadu_si256((const __m256i *)(b + j));
+        __m256i pairs = _mm256_maddubs_epi16(_mm256_sign_epi8(x, x), _mm256_sign_epi8(y, x));
+        lanes = _mm256_add_epi32(lanes, _mm256_madd_epi16(pairs, ones));
+    }
+    __m128i half = _mm_add_epi32(_mm256_castsi256_si128(lanes), _mm256_extracti128_si256(lanes, 1));
+    half = _mm_hadd_epi32(half, half);
+    half = _mm_hadd_epi32(half, half);
+    int32_t total = _mm_cvtsi128_si32(half);
+    for (; j < width; ++j) total += (int32_t)a[j] * (int32_t)b[j];
+    return total;
+}
+/* Flipping each byte's sign bit gives x + 128 as an unsigned byte, so
+ * sum (x + 128) y - 128 sum y = sum x y. A lane never exceeds 4 * 255 * 127
+ * per block; the total adds modulo 2^32 and the exact result fits in int32. */
+__attribute__((target("avx512f,avx512bw,avx512vnni")))
+static int32_t int8_dot_avx512_vnni(const int8_t *a, const int8_t *b, size_t width, uint32_t correction) {
+    __m512i lanes = _mm512_setzero_si512();
+    const __m512i flip = _mm512_set1_epi8((char)0x80);
+    size_t j = 0;
+    for (; width - j >= 64u; j += 64u) {
+        __m512i x = _mm512_loadu_si512((const void *)(a + j));
+        __m512i y = _mm512_loadu_si512((const void *)(b + j));
+        lanes = _mm512_dpbusd_epi32(lanes, _mm512_xor_si512(x, flip), y);
+    }
+    /* The add intrinsics wrap; a signed reduction would overflow on extreme codes. */
+    __m256i half = _mm256_add_epi32(_mm512_castsi512_si256(lanes), _mm512_extracti64x4_epi64(lanes, 1));
+    __m128i quarter = _mm_add_epi32(_mm256_castsi256_si128(half), _mm256_extracti128_si256(half, 1));
+    quarter = _mm_add_epi32(quarter, _mm_shuffle_epi32(quarter, _MM_SHUFFLE(1, 0, 3, 2)));
+    quarter = _mm_add_epi32(quarter, _mm_shuffle_epi32(quarter, _MM_SHUFFLE(2, 3, 0, 1)));
+    uint32_t total = (uint32_t)_mm_cvtsi128_si32(quarter) - correction;
+    for (; j < width; ++j) total += (uint32_t)((int32_t)a[j] * (int32_t)b[j]);
+    return (int32_t)total;
+}
+#endif
+bool cetta_dense_tensor_v1_int8_kernel_available(CettaDenseTensorV1Int8Kernel kernel) {
+    if (kernel == CETTA_INT8_KERNEL_SCALAR) return true;
+#if CETTA_HAS_AVX4
+    if (kernel == CETTA_INT8_KERNEL_AVX2) return __builtin_cpu_supports("avx2") != 0;
+    if (kernel == CETTA_INT8_KERNEL_AVX512_VNNI)
+        return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+               __builtin_cpu_supports("avx512vnni");
+#endif
+    return false;
+}
+static Int8Dot int8_kernel(CettaDenseTensorV1Int8Kernel kernel) {
+#if CETTA_HAS_AVX4
+    if (kernel == CETTA_INT8_KERNEL_AVX512_VNNI) return int8_dot_avx512_vnni;
+    if (kernel == CETTA_INT8_KERNEL_AVX2) return int8_dot_avx2;
+#endif
+    (void)kernel;
+    return int8_dot_scalar;
+}
+static Int8Dot int8_best_kernel(void) {
+    if (cetta_dense_tensor_v1_int8_kernel_available(CETTA_INT8_KERNEL_AVX512_VNNI)) return int8_kernel(CETTA_INT8_KERNEL_AVX512_VNNI);
+    if (cetta_dense_tensor_v1_int8_kernel_available(CETTA_INT8_KERNEL_AVX2)) return int8_kernel(CETTA_INT8_KERNEL_AVX2);
+    return int8_dot_scalar;
+}
+bool cetta_int8_screen_admitted(size_t width) {
+    return width <= INT8_SCREEN_WIDTH_LIMIT && bounds_rounding_admitted();
+}
+CettaInt8Dot cetta_int8_prepare_dot(const int8_t *query, size_t width, uint32_t *correction) {
+    *correction = int8_block_correction(query, width);
+    return int8_best_kernel();
+}
+CettaDenseTensorV1Status cetta_dense_tensor_v1_int8_dot(CettaDenseTensorV1Int8Kernel kernel,
+    const int8_t *a, const int8_t *b, size_t width, int32_t *out) {
+    if (!out || (width && (!a || !b))) return CETTA_DENSE_TENSOR_V1_VALUE;
+    if (!cetta_dense_tensor_v1_int8_kernel_available(kernel)) return CETTA_DENSE_TENSOR_V1_PROVIDER;
+    if (width > INT8_SCREEN_WIDTH_LIMIT) return CETTA_DENSE_TENSOR_V1_OVERFLOW;
+    for (size_t j = 0; j < width; ++j)
+        if (a[j] == INT8_MIN || b[j] == INT8_MIN) return CETTA_DENSE_TENSOR_V1_VALUE;
+    *out = width ? int8_kernel(kernel)(a, b, width, int8_block_correction(b, width)) : 0;
+    return CETTA_DENSE_TENSOR_V1_OK;
+}
+
+CettaDenseTensorV1Status cetta_dense_tensor_v1_int8_rows(const CettaDenseTensorV1 *source,
+    CettaDenseTensorV1 **codes, CettaDenseTensorV1 **record) {
+    if (!codes || !record || codes == record || !source) return CETTA_DENSE_TENSOR_V1_VALUE;
+    *codes = NULL; *record = NULL;
+    /* f32 rows widen exactly to f64, as the reference matvec reads them, so
+     * the same bound covers them. */
+    if (source->dtype != CETTA_DENSE_TENSOR_V1_F64 && source->dtype != CETTA_DENSE_TENSOR_V1_F32)
+        return CETTA_DENSE_TENSOR_V1_DTYPE;
+    if (source->rank != 2u) return CETTA_DENSE_TENSOR_V1_SHAPE;
+    size_t rows = source->shape[0], width = source->shape[1];
+    size_t shape[] = {rows, 4u};
+    bool narrow = source->dtype == CETTA_DENSE_TENSOR_V1_F32;
+    double *widened = narrow && width ? malloc(width * sizeof *widened) : NULL;
+    if (narrow && width && !widened) return CETTA_DENSE_TENSOR_V1_NOMEM;
+    CettaDenseTensorV1Status status = allocate(CETTA_DENSE_TENSOR_V1_U8, source->shape, 2u, codes);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) { free(widened); return status; }
+    status = allocate(CETTA_DENSE_TENSOR_V1_F64, shape, 2u, record);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) {
+        cetta_dense_tensor_v1_release(*codes); *codes = NULL; free(widened); return status;
+    }
+    const double *data = (const double *)source->storage->data;
+    const float *narrow_data = (const float *)source->storage->data;
+    int8_t *out = (int8_t *)(*codes)->storage->data;
+    double *meta = (double *)(*record)->storage->data;
+    bool admitted = bounds_rounding_admitted() && width <= INT8_SCREEN_WIDTH_LIMIT;
+    for (size_t row = 0; row < rows; ++row) {
+        double *entry = meta + row * 4u;
+        const double *x = width ? data + row * width : NULL;
+        if (narrow && width) {
+            for (size_t j = 0; j < width; ++j) widened[j] = (double)narrow_data[row * width + j];
+            x = widened;
+        }
+        if (!cetta_int8_quantize(x, width, width ? out + row * width : NULL,
+                &entry[0], &entry[1], &entry[2], &entry[3])) {
+            cetta_dense_tensor_v1_release(*codes); cetta_dense_tensor_v1_release(*record);
+            *codes = NULL; *record = NULL; free(widened); return CETTA_DENSE_TENSOR_V1_VALUE;
+        }
+        if (!admitted) entry[1] = INFINITY;
+    }
+    free(widened);
+    finish_storage(*codes); finish_storage(*record);
+    return CETTA_DENSE_TENSOR_V1_OK;
+}
+
+static CettaDenseTensorV1Status int8_screen_check(const CettaDenseTensorV1 *codes,
+    const CettaDenseTensorV1 *record, const CettaDenseTensorV1 *query, const CettaDenseTensorV1 *indices) {
+    if (!codes || !record || !query) return CETTA_DENSE_TENSOR_V1_VALUE;
+    if (codes->dtype != CETTA_DENSE_TENSOR_V1_U8 || record->dtype != CETTA_DENSE_TENSOR_V1_F64 ||
+        query->dtype != CETTA_DENSE_TENSOR_V1_F64) return CETTA_DENSE_TENSOR_V1_DTYPE;
+    if (codes->rank != 2u || record->rank != 2u || record->shape[0] != codes->shape[0] ||
+        record->shape[1] != 4u || query->rank != 1u || query->count != codes->shape[1])
+        return CETTA_DENSE_TENSOR_V1_SHAPE;
+    if (indices && !indices_valid(indices, codes->shape[0])) return CETTA_DENSE_TENSOR_V1_INDEX;
+    return CETTA_DENSE_TENSOR_V1_OK;
+}
+
+/* Bounds for the checked inputs, one pair per selected row. */
+static CettaDenseTensorV1Status int8_screen_fill(const CettaDenseTensorV1 *codes,
+    const CettaDenseTensorV1 *record, const CettaDenseTensorV1 *query, const CettaDenseTensorV1 *indices,
+    double *lower, double *upper) {
+    size_t width = codes->shape[1];
+    size_t count = indices ? indices->count : codes->shape[0];
+    int8_t *qcodes = width ? malloc(width) : NULL;
+    if (width && !qcodes) return CETTA_DENSE_TENSOR_V1_NOMEM;
+    double qscale = 0, qerror = INFINITY, qcopy = 0, qnorm = INFINITY;
+    if (!cetta_int8_quantize((const double *)query->storage->data, width, qcodes, &qscale, &qerror, &qcopy, &qnorm)) {
+        free(qcodes); return CETTA_DENSE_TENSOR_V1_VALUE;
+    }
+    /* For a row x, its copy x' = scale * codes and the query's copy q':
+     *   |ref - a| <= |ref - <x,q>| + |x - x'| |q| + |x'| |q - q'| + |a - <x',q'>|,
+     * where a = fl(fl(scale * qscale) * D) for the exact integer dot D. The reference
+     * is the lane4 f64 dot of this query, bounded as for the f32 screen by
+     * (8 d + 64) eps |x| |q| plus underflow; a is within 8u |a| of <x',q'> plus
+     * |D| + 1 minimum subnormals, and |D| <= 127^2 d. */
+    double operations = add_up(mul_up(8., (double)width), 64.);
+    double relative = mul_up(operations, DBL_EPSILON);
+    double reference = mul_up(relative, qnorm);
+    double underflow = add_up(mul_up(mul_up(2., operations), DBL_TRUE_MIN),
+                              mul_up(DBL_TRUE_MIN, add_up(mul_up(127. * 127., (double)width), 1.)));
+    const double relative_a = 4. * DBL_EPSILON, widen = 1. + 0x1p-48;
+    bool admitted = bounds_rounding_admitted() && width <= INT8_SCREEN_WIDTH_LIMIT && relative < .125 &&
+        isfinite(qnorm) && isfinite(qerror) && isfinite(reference) && isfinite(underflow);
+    Int8Dot dot = int8_best_kernel();
+    uint32_t correction = int8_block_correction(qcodes, width);
+    const int8_t *data = (const int8_t *)codes->storage->data;
+    const double *meta = (const double *)record->storage->data;
+    const int64_t *selected = indices ? (const int64_t *)indices->storage->data : NULL;
+    for (size_t i = 0; i < count; ++i) {
+        size_t row = selected ? (size_t)selected[i] : i;
+        const double *entry = meta + row * 4u;
+        double scale = entry[0], error = entry[1], copy = entry[2], norm = entry[3];
+        if (!admitted || !(scale >= 0) || !isfinite(scale) || !(error >= 0) || !isfinite(error) ||
+            !(copy >= 0) || !(norm >= 0)) {
+            lower[i] = -INFINITY; upper[i] = INFINITY; continue;
+        }
+        int32_t integer = width ? dot(data + row * width, qcodes, width, correction) : 0;
+        double approximate = (scale * qscale) * (double)integer;
+        /* Every term is non-negative, so this evaluation is within (1 - u)^-4 of
+         * the real sum plus four product underflows; the widening covers both. */
+        double radius = ((error * qnorm + norm * reference) + (copy * qerror + relative_a * fabs(approximate))) + underflow;
+        radius = radius * widen + 8. * DBL_TRUE_MIN;
+        if (!isfinite(approximate) || !isfinite(radius)) { lower[i] = -INFINITY; upper[i] = INFINITY; continue; }
+        lower[i] = step_down(approximate - radius);
+        upper[i] = step_up(approximate + radius);
+    }
+    free(qcodes);
+    return CETTA_DENSE_TENSOR_V1_OK;
+}
+
+CettaDenseTensorV1Status cetta_dense_tensor_v1_int8_bounds(const CettaDenseTensorV1 *codes,
+    const CettaDenseTensorV1 *record, const CettaDenseTensorV1 *query, const CettaDenseTensorV1 *indices,
+    CettaDenseTensorV1 **lower, CettaDenseTensorV1 **upper) {
+    if (!lower || !upper || lower == upper) return CETTA_DENSE_TENSOR_V1_VALUE;
+    *lower = NULL; *upper = NULL;
+    CettaDenseTensorV1Status status = int8_screen_check(codes, record, query, indices);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) return status;
+    size_t count = indices ? indices->count : codes->shape[0];
+    status = allocate(CETTA_DENSE_TENSOR_V1_F64, &count, 1u, lower);
+    if (status == CETTA_DENSE_TENSOR_V1_OK) status = allocate(CETTA_DENSE_TENSOR_V1_F64, &count, 1u, upper);
+    if (status == CETTA_DENSE_TENSOR_V1_OK)
+        status = int8_screen_fill(codes, record, query, indices,
+                                  (double *)(*lower)->storage->data, (double *)(*upper)->storage->data);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) {
+        cetta_dense_tensor_v1_release(*lower); cetta_dense_tensor_v1_release(*upper);
+        *lower = NULL; *upper = NULL; return status;
+    }
+    finish_storage(*lower); finish_storage(*upper);
+    return CETTA_DENSE_TENSOR_V1_OK;
+}
+
+/* The bounds stay private arrays here: they never become values. */
+CettaDenseTensorV1Status cetta_dense_tensor_v1_int8_candidates(const CettaDenseTensorV1 *codes,
+    const CettaDenseTensorV1 *record, const CettaDenseTensorV1 *query,
+    const CettaDenseTensorV1 *indices, size_t k, CettaDenseTensorV1 **out) {
+    if (!out) return CETTA_DENSE_TENSOR_V1_VALUE;
+    *out = NULL;
+    CettaDenseTensorV1Status status = int8_screen_check(codes, record, query, indices);
+    if (status != CETTA_DENSE_TENSOR_V1_OK) return status;
+    size_t count = indices ? indices->count : codes->shape[0];
+    if (count > SIZE_MAX / (2u * sizeof(double))) return CETTA_DENSE_TENSOR_V1_OVERFLOW;
+    double *bounds = count ? malloc(2u * count * sizeof(double)) : NULL;
+    if (count && !bounds) return CETTA_DENSE_TENSOR_V1_NOMEM;
+    status = int8_screen_fill(codes, record, query, indices, bounds, bounds + count);
+    if (status == CETTA_DENSE_TENSOR_V1_OK)
+        status = bounds_candidates(bounds, bounds + count, count, k,
+                                   indices ? (const int64_t *)indices->storage->data : NULL, out);
+    free(bounds);
     return status;
 }
 
@@ -1098,6 +1520,9 @@ static Atom *element_atom(Arena *arena, const CettaDenseTensorV1 *tensor, size_t
     X(row_error_bounds) \
     X(matvec_bounds_selected) \
     X(top_k_candidates) \
+    X(int8_rows) \
+    X(int8_bounds) \
+    X(int8_candidates) \
     X(matvec_provider) \
     X(matvec_selected_with) \
     X(matvec_with) \
@@ -1111,12 +1536,29 @@ static Atom *element_atom(Arena *arena, const CettaDenseTensorV1 *tensor, size_t
     X(mask_or) \
     X(mask_and) \
     X(mask_not) \
+    X(mask_equal) \
+    X(to_booleans) \
     X(nonzero) \
     X(top_k_masked) \
     X(top_k) \
     X(stack) \
     X(row_norms) \
-    X(cosine_rows)
+    X(cosine_rows) \
+    X(file_info) \
+    X(load) \
+    X(map) \
+    X(load_all) \
+    X(map_all) \
+    X(open_all) \
+    X(save_npy) \
+    X(save_safetensors) \
+    X(strings) \
+    X(string_count) \
+    X(string_at) \
+    X(string_index) \
+    X(string_find) \
+    X(string_mask) \
+    X(string_column)
 
 typedef enum {
     DENSE_TENSOR_OP_NONE,
@@ -1126,10 +1568,20 @@ typedef enum {
 } DenseTensorNamedOperation;
 
 static DenseTensorNamedOperation dense_tensor_named_operation(const Atom *head) {
+    static const char prefix[] = "__cetta_lib_tensor_";
+    const uint32_t prefix_len = (uint32_t)sizeof(prefix) - 1u;
     if (!head || head->kind != ATOM_SYMBOL)
         return DENSE_TENSOR_OP_NONE;
+    /* Every library native passes through this test; the shared prefix
+     * decides most of them with one comparison. */
+    const char *bytes = atom_symbol_bytes(head);
+    uint32_t len = atom_symbol_length(head);
+    if (!bytes || len <= prefix_len || memcmp(bytes, prefix, prefix_len) != 0)
+        return DENSE_TENSOR_OP_NONE;
+    bytes += prefix_len;
+    len -= prefix_len;
 #define DENSE_TENSOR_SELECT(name) \
-    if (atom_symbol_equals_cstr(head, "__cetta_lib_tensor_" #name)) return DENSE_TENSOR_OP_##name;
+    if (len == sizeof(#name) - 1u && memcmp(bytes, #name, len) == 0) return DENSE_TENSOR_OP_##name;
     DENSE_TENSOR_NAMED_OPERATIONS(DENSE_TENSOR_SELECT)
 #undef DENSE_TENSOR_SELECT
     return DENSE_TENSOR_OP_NONE;
@@ -1146,9 +1598,19 @@ bool cetta_dense_tensor_v1_owns_head(const Atom *head) {
            dense_tensor_named_operation(head) != DENSE_TENSOR_OP_NONE;
 }
 
+/* Tensor files live in tensor_files_v1.c; a build without it refuses them. */
+Atom *cetta_tensor_files_v1_dispatch(Arena *arena, const char *operation, size_t length,
+    Atom **args, uint32_t nargs) __attribute__((weak));
+
 Atom *cetta_dense_tensor_v1_dispatch(Arena *arena, Atom *head, Atom **args, uint32_t nargs) {
     if (!head || head->kind != ATOM_SYMBOL) return NULL;
     DenseTensorNamedOperation operation = dense_tensor_named_operation(head);
+    if (operation >= DENSE_TENSOR_OP_file_info && operation <= DENSE_TENSOR_OP_string_column) {
+        if (!cetta_tensor_files_v1_dispatch) return failure(arena, CETTA_DENSE_TENSOR_V1_PROVIDER);
+        static const char prefix[] = "__cetta_lib_tensor_";
+        return cetta_tensor_files_v1_dispatch(arena, atom_symbol_bytes(head) + sizeof(prefix) - 1u,
+            atom_symbol_length(head) - (sizeof(prefix) - 1u), args, nargs);
+    }
     CettaDenseTensorV1 *bulk = NULL;
     CettaDenseTensorV1Status bulk_status;
     if ((operation == DENSE_TENSOR_OP_cast)) {
@@ -1178,6 +1640,30 @@ Atom *cetta_dense_tensor_v1_dispatch(Arena *arena, Atom *head, Atom **args, uint
         size_t k;
         if (nargs != 3u || !natural(args[2], &k)) return failure(arena, CETTA_DENSE_TENSOR_V1_VALUE);
         bulk_status = cetta_dense_tensor_v1_top_k_candidates(from_atom(args[0]), from_atom(args[1]), k, &bulk);
+        return publish(arena, bulk_status, bulk);
+    }
+    if ((operation == DENSE_TENSOR_OP_int8_rows)) {
+        if (nargs != 1u) return failure(arena, CETTA_DENSE_TENSOR_V1_VALUE);
+        CettaDenseTensorV1 *record = NULL;
+        bulk_status = cetta_dense_tensor_v1_int8_rows(from_atom(args[0]), &bulk, &record);
+        if (bulk_status != CETTA_DENSE_TENSOR_V1_OK) return failure(arena, bulk_status);
+        Atom *pair[] = {publish(arena, CETTA_DENSE_TENSOR_V1_OK, bulk), publish(arena, CETTA_DENSE_TENSOR_V1_OK, record)};
+        return atom_expr(arena, pair, 2u);
+    }
+    if ((operation == DENSE_TENSOR_OP_int8_bounds)) {
+        if (nargs != 4u || !from_atom(args[3])) return failure(arena, CETTA_DENSE_TENSOR_V1_VALUE);
+        CettaDenseTensorV1 *upper = NULL;
+        bulk_status = cetta_dense_tensor_v1_int8_bounds(from_atom(args[0]), from_atom(args[1]),
+            from_atom(args[2]), from_atom(args[3]), &bulk, &upper);
+        if (bulk_status != CETTA_DENSE_TENSOR_V1_OK) return failure(arena, bulk_status);
+        Atom *pair[] = {publish(arena, CETTA_DENSE_TENSOR_V1_OK, bulk), publish(arena, CETTA_DENSE_TENSOR_V1_OK, upper)};
+        return atom_expr(arena, pair, 2u);
+    }
+    if ((operation == DENSE_TENSOR_OP_int8_candidates)) {
+        size_t k;
+        if (nargs != 5u || !natural(args[4], &k) || !from_atom(args[3])) return failure(arena, CETTA_DENSE_TENSOR_V1_VALUE);
+        bulk_status = cetta_dense_tensor_v1_int8_candidates(from_atom(args[0]), from_atom(args[1]),
+            from_atom(args[2]), from_atom(args[3]), k, &bulk);
         return publish(arena, bulk_status, bulk);
     }
     if ((operation == DENSE_TENSOR_OP_matvec_provider)) {
@@ -1248,6 +1734,22 @@ Atom *cetta_dense_tensor_v1_dispatch(Arena *arena, Atom *head, Atom **args, uint
         bulk_status = cetta_dense_tensor_v1_mask_not(from_atom(args[0]), &bulk);
         return publish(arena, bulk_status, bulk);
     }
+    if ((operation == DENSE_TENSOR_OP_mask_equal)) {
+        const CettaDenseTensorV1 *values = nargs == 2u ? from_atom(args[0]) : NULL;
+        if (!values) return failure(arena, CETTA_DENSE_TENSOR_V1_VALUE);
+        unsigned char element[8];
+        bulk_status = element_from_atom(values->dtype, args[1], element);
+        if (bulk_status != CETTA_DENSE_TENSOR_V1_OK) return failure(arena, bulk_status);
+        bulk_status = cetta_dense_tensor_v1_mask_equal(values, element, &bulk);
+        return publish(arena, bulk_status, bulk);
+    }
+    if ((operation == DENSE_TENSOR_OP_to_booleans)) {
+        const CettaDenseTensorV1 *mask = nargs == 1u ? from_atom(args[0]) : NULL;
+        if (!mask_valid(mask)) return failure(arena, CETTA_DENSE_TENSOR_V1_VALUE);
+        Atom **items = arena_alloc(arena, (mask->count ? mask->count : 1u) * sizeof *items);
+        for (size_t i = 0; i < mask->count; ++i) items[i] = atom_bool(arena, mask->storage->data[i] != 0u);
+        return atom_expr(arena, items, (CettaExprLen)mask->count);
+    }
     if ((operation == DENSE_TENSOR_OP_nonzero)) {
         if (nargs != 1u) return failure(arena, CETTA_DENSE_TENSOR_V1_VALUE);
         bulk_status = cetta_dense_tensor_v1_nonzero(from_atom(args[0]), &bulk);
@@ -1288,8 +1790,11 @@ Atom *cetta_dense_tensor_v1_dispatch(Arena *arena, Atom *head, Atom **args, uint
     if (row_norms || cosine_rows) {
         if (nargs!=(row_norms ? 1u : 3u)) return failure(arena,CETTA_DENSE_TENSOR_V1_VALUE);
         CettaDenseTensorV1 *matrix=from_atom(args[0]);
-        if (!matrix || matrix->dtype!=CETTA_DENSE_TENSOR_V1_F64 || matrix->rank!=2)
+        /* f32 rows are read as their exact f64 values. */
+        if (!matrix || (matrix->dtype!=CETTA_DENSE_TENSOR_V1_F64 && matrix->dtype!=CETTA_DENSE_TENSOR_V1_F32) ||
+            matrix->rank!=2)
             return failure(arena,CETTA_DENSE_TENSOR_V1_SHAPE);
+        bool narrow=matrix->dtype==CETTA_DENSE_TENSOR_V1_F32;
         size_t rows=matrix->shape[0], columns=matrix->shape[1];
         CettaDenseTensorV1 *norms=cosine_rows ? from_atom(args[1]) : NULL;
         CettaDenseTensorV1 *query=cosine_rows ? from_atom(args[2]) : NULL;
@@ -1313,7 +1818,8 @@ Atom *cetta_dense_tensor_v1_dispatch(Arena *arena, Atom *head, Atom **args, uint
             double total=0;
             for (size_t j=0;j<columns;++j) {
                 double v,q;
-                memcpy(&v,matrix->storage->data+(i*columns+j)*8,8);
+                if (narrow) { float f;memcpy(&f,matrix->storage->data+(i*columns+j)*4,4);v=f; }
+                else memcpy(&v,matrix->storage->data+(i*columns+j)*8,8);
                 if (cosine_rows) memcpy(&q,query->storage->data+j*8,8);else q=v;
                 volatile double product=v*q;total+=product;
             }

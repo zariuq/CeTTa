@@ -533,6 +533,207 @@ static void writer_controls(CettaLibraryContext *ctx, Arena *arena, const char *
     umask(saved);
 }
 
+static unsigned count_open_fds(void) {
+    DIR *dir = opendir("/proc/self/fd");
+    if (!dir) return 0u;
+    unsigned count = 0u;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) count++;
+    }
+    closedir(dir);
+    return count;
+}
+
+static Atom *seek_call(CettaLibraryContext *ctx, Arena *arena, Atom *owner,
+                       int64_t offset, const char *whence) {
+    return call(ctx, arena, "seek",
+                (Atom *[]){owner, atom_int(arena, offset), atom_symbol(arena, whence)}, 3u);
+}
+
+static void seek_and_open_file_controls(CettaLibraryContext *ctx, Arena *arena, const char *base) {
+    char file[4096], dir[4096], dir_link[4096], file_link[4096], fifo_path[4096], wpath[4096];
+    assert(snprintf(file, sizeof(file), "%s/seek-file", base) < (int)sizeof(file));
+    assert(snprintf(dir, sizeof(dir), "%s/seek-dir", base) < (int)sizeof(dir));
+    assert(snprintf(dir_link, sizeof(dir_link), "%s/seek-dir-link", base) < (int)sizeof(dir_link));
+    assert(snprintf(file_link, sizeof(file_link), "%s/seek-file-link", base) < (int)sizeof(file_link));
+    assert(snprintf(fifo_path, sizeof(fifo_path), "%s/seek-fifo", base) < (int)sizeof(fifo_path));
+    assert(snprintf(wpath, sizeof(wpath), "%s/seek-write", base) < (int)sizeof(wpath));
+    int fd = open(file, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
+    assert(fd >= 0 && write(fd, "0123456789", 10u) == 10 && close(fd) == 0);
+    assert(mkdir(dir, 0700) == 0 || errno == EEXIST);
+    (void)unlink(dir_link);
+    (void)unlink(file_link);
+    (void)unlink(fifo_path);
+    assert(symlink("seek-dir", dir_link) == 0);
+    assert(symlink("seek-file", file_link) == 0);
+    assert(mkfifo(fifo_path, 0600) == 0);
+
+    /* 1-arg open-read on a directory stays allowed (used for directory fsync). */
+    Atom *dir_reader = open_reader(ctx, arena, dir);
+    check(headed(dir_reader, "NativeHandle", 3u));
+    check(atom_is_symbol(call(ctx, arena, "sync", &dir_reader, 1u), "fs:synced"));
+    close_reader(ctx, arena, dir_reader);
+
+    /* 2-arg open-read with file rejects directories and dir symlinks via fstat without leaking fds. */
+    unsigned fds_before = count_open_fds();
+    Atom *refused = call(ctx, arena, "open_read",
+                         (Atom *[]){atom_string(arena, dir), atom_symbol(arena, "file")}, 2u);
+    check(headed(refused, "fs:failed", 7u) && failed_code(refused) == EISDIR);
+    check(atom_is_symbol(refused->expr.elems[2], "open-read"));
+    check(count_open_fds() == fds_before);
+
+    refused = call(ctx, arena, "open_read",
+                   (Atom *[]){atom_string(arena, dir_link), atom_symbol(arena, "file")}, 2u);
+    check(headed(refused, "fs:failed", 7u) && failed_code(refused) == EISDIR);
+    check(count_open_fds() == fds_before);
+
+    /* Invalid second argument to open-read is rejected without opening. */
+    refused = call(ctx, arena, "open_read",
+                   (Atom *[]){atom_string(arena, file), atom_symbol(arena, "directory")}, 2u);
+    check(headed(refused, "fs:failed", 7u) && atom_is_symbol(refused->expr.elems[1], "fs:invalid-argument"));
+    refused = call(ctx, arena, "open_read",
+                   (Atom *[]){atom_string(arena, file), atom_string(arena, "file")}, 2u);
+    check(headed(refused, "fs:failed", 7u) && atom_is_symbol(refused->expr.elems[1], "fs:invalid-argument"));
+    check(count_open_fds() == fds_before);
+
+    /* 2-arg open-read with file accepts regular files, symlinks to files, and /dev/null. */
+    Atom *owner = call(ctx, arena, "open_read",
+                       (Atom *[]){atom_string(arena, file_link), atom_symbol(arena, "file")}, 2u);
+    check(headed(owner, "NativeHandle", 3u));
+    Atom *devnull = call(ctx, arena, "open_read",
+                         (Atom *[]){atom_string(arena, "/dev/null"), atom_symbol(arena, "file")}, 2u);
+    check(headed(devnull, "NativeHandle", 3u));
+    close_reader(ctx, arena, devnull);
+
+    /* Seek on reader: set/current/end, alias visibility, independent owner isolation, atomic error. */
+    Arena seek_survivor;
+    arena_init_detached(&seek_survivor);
+    Atom *alias = atom_deep_copy(&seek_survivor, owner);
+    Atom *independent = call(ctx, arena, "open_read",
+                             (Atom *[]){atom_string(arena, file), atom_symbol(arena, "file")}, 2u);
+    check(headed(independent, "NativeHandle", 3u));
+
+    Atom *pos = seek_call(ctx, arena, owner, 0, "current");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 0);
+    Atom *c = chunk(ctx, arena, owner, 3);
+    check(headed(c, "fs:chunk", 3u) && atom_string_equals_cstr(c->expr.elems[1], "012") &&
+          c->expr.elems[2]->ground.ival == 0);
+    pos = seek_call(ctx, arena, alias, 0, "current");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 3);
+    pos = seek_call(ctx, arena, alias, -2, "current");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 1);
+    c = chunk(ctx, arena, owner, 2);
+    check(headed(c, "fs:chunk", 3u) && atom_string_equals_cstr(c->expr.elems[1], "12") &&
+          c->expr.elems[2]->ground.ival == 1);
+    /* Independent owner stays at offset 0. */
+    c = chunk(ctx, arena, independent, 2);
+    check(headed(c, "fs:chunk", 3u) && atom_string_equals_cstr(c->expr.elems[1], "01") &&
+          c->expr.elems[2]->ground.ival == 0);
+
+    /* Seek from end (negative and zero) and past EOF. */
+    pos = seek_call(ctx, arena, owner, -3, "end");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 7);
+    c = chunk(ctx, arena, alias, 4);
+    check(headed(c, "fs:chunk", 3u) && atom_string_equals_cstr(c->expr.elems[1], "789") &&
+          c->expr.elems[2]->ground.ival == 7);
+    pos = seek_call(ctx, arena, owner, 0, "end");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 10);
+    c = chunk(ctx, arena, owner, 1);
+    check(headed(c, "fs:end", 2u) && c->expr.elems[1]->ground.ival == 10);
+    pos = seek_call(ctx, arena, alias, 25, "set");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 25);
+    c = chunk(ctx, arena, owner, 4);
+    check(headed(c, "fs:end", 2u) && c->expr.elems[1]->ground.ival == 25);
+
+    /* Failed seeks (negative result, overflow, bad whence/offset) leave offset unchanged and healthy. */
+    pos = seek_call(ctx, arena, owner, 4, "set");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 4);
+    refused = seek_call(ctx, arena, owner, -1, "set");
+    check(headed(refused, "fs:failed", 7u) && failed_code(refused) == EINVAL &&
+          failed_progress(refused) == 4 &&
+          atom_is_symbol(refused->expr.elems[5]->expr.elems[2], "known-position"));
+    refused = seek_call(ctx, arena, alias, -5, "current");
+    check(headed(refused, "fs:failed", 7u) && failed_code(refused) == EINVAL &&
+          failed_progress(refused) == 4);
+    refused = seek_call(ctx, arena, owner, -11, "end");
+    check(headed(refused, "fs:failed", 7u) && failed_code(refused) == EINVAL &&
+          failed_progress(refused) == 4);
+    refused = seek_call(ctx, arena, owner, INT64_MAX, "current");
+    check(headed(refused, "fs:failed", 7u) &&
+          (failed_code(refused) == EINVAL || failed_code(refused) == EOVERFLOW) &&
+          failed_progress(refused) == 4);
+    refused = seek_call(ctx, arena, owner, 0, "bogus");
+    check(headed(refused, "fs:failed", 7u) &&
+          atom_is_symbol(refused->expr.elems[1], "fs:invalid-argument") && failed_progress(refused) == 4);
+    refused = call(ctx, arena, "seek",
+                   (Atom *[]){owner, atom_string(arena, "0"), atom_symbol(arena, "set")}, 3u);
+    check(headed(refused, "fs:failed", 7u) &&
+          atom_is_symbol(refused->expr.elems[1], "fs:invalid-argument") && failed_progress(refused) == 4);
+    /* Cursor is completely untouched at offset 4 after every refused seek. */
+    pos = seek_call(ctx, arena, alias, 0, "current");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 4);
+    c = chunk(ctx, arena, owner, 2);
+    check(headed(c, "fs:chunk", 3u) && atom_string_equals_cstr(c->expr.elems[1], "45") &&
+          c->expr.elems[2]->ground.ival == 4);
+
+    /* Latched read fault refuses seek with unknown-position. */
+    read_fault = true;
+    refused = chunk(ctx, arena, owner, 1);
+    check(headed(refused, "fs:failed", 7u) && failed_code(refused) == EIO);
+    read_fault = false;
+    refused = seek_call(ctx, arena, alias, 0, "set");
+    check(headed(refused, "fs:failed", 7u) && failed_code(refused) == EIO &&
+          atom_is_symbol(refused->expr.elems[5]->expr.elems[2], "unknown-position"));
+
+    /* Closing owner invalidates alias for seek too; directory owners are invalid handles for seek. */
+    close_reader(ctx, arena, owner);
+    refused = seek_call(ctx, arena, alias, 0, "set");
+    check(headed(refused, "fs:failed", 7u) && atom_is_symbol(refused->expr.elems[1], "fs:invalid-handle"));
+    close_reader(ctx, arena, independent);
+    arena_free(&seek_survivor);
+
+    Atom *dpath = atom_string(arena, dir);
+    Atom *dir_owner = call(ctx, arena, "open_directory", &dpath, 1u);
+    refused = seek_call(ctx, arena, dir_owner, 0, "set");
+    check(headed(refused, "fs:failed", 7u) && atom_is_symbol(refused->expr.elems[1], "fs:invalid-handle"));
+    close_reader(ctx, arena, dir_owner);
+
+    /* Non-seekable FIFO returns ESPIPE and stays readable. */
+    int fifo_w = open(fifo_path, O_RDWR | O_CLOEXEC);
+    assert(fifo_w >= 0 && write(fifo_w, "hi", 2u) == 2);
+    Atom *fifo_r = call(ctx, arena, "open_read",
+                        (Atom *[]){atom_string(arena, fifo_path), atom_symbol(arena, "file")}, 2u);
+    check(headed(fifo_r, "NativeHandle", 3u));
+    refused = seek_call(ctx, arena, fifo_r, 0, "set");
+    check(headed(refused, "fs:failed", 7u) && failed_code(refused) == ESPIPE);
+    c = chunk(ctx, arena, fifo_r, 2);
+    check(headed(c, "fs:chunk", 3u) && atom_string_equals_cstr(c->expr.elems[1], "hi") &&
+          c->expr.elems[2]->ground.ival == 0);
+    close_reader(ctx, arena, fifo_r);
+    assert(close(fifo_w) == 0);
+    (void)unlink(fifo_path);
+
+    /* Seek on writer: reposition overwrite, tell via current/end, error keeps writer healthy. */
+    const char *create_trunc[] = {"create", "truncate"};
+    Atom *writer = open_writer(ctx, arena, wpath, strings(arena, create_trunc, 2u), 0600);
+    check(headed(writer, "NativeHandle", 3u));
+    check(headed(write_text(ctx, arena, writer, "abcdef", 6u), "fs:written", 2u));
+    pos = seek_call(ctx, arena, writer, 2, "set");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 2);
+    check(headed(write_text(ctx, arena, writer, "XY", 2u), "fs:written", 2u));
+    pos = seek_call(ctx, arena, writer, 0, "current");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 4);
+    pos = seek_call(ctx, arena, writer, 0, "end");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 6);
+    refused = seek_call(ctx, arena, writer, -1, "set");
+    check(headed(refused, "fs:failed", 7u) && failed_code(refused) == EINVAL);
+    pos = seek_call(ctx, arena, writer, 0, "current");
+    check(headed(pos, "fs:offset", 2u) && pos->expr.elems[1]->ground.ival == 6);
+    close_reader(ctx, arena, writer);
+    check(file_holds(wpath, "abXYef", 6u));
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
 #if CETTA_BUILD_WITH_RUNTIME_STATS
@@ -659,6 +860,7 @@ int main(int argc, char **argv) {
 
     rename_controls(ctx, &arena, argv[1]);
     writer_controls(ctx, &arena, argv[1]);
+    seek_and_open_file_controls(ctx, &arena, argv[1]);
     Atom *hash_args[] = {atom_string(&arena, file), atom_symbol(&arena, "content-sha256")};
     Atom *hashed = call(ctx, &arena, "metadata", hash_args, 2u);
     check(headed(hashed, "fs:hashed-v1", 3u));

@@ -25,8 +25,15 @@
    (size-atom (union-atom $m (tail)))) 4)
 !(assertEqual (transform &sequences (read (programs $m))
    (size-atom (subtraction-atom $m (reason)))) 2)
+!(assertEqual (transform &sequences (read (programs $m))
+   (size-atom (subtraction-atom (reason) $m))) 0)
+!(assertEqual (transform &sequences (read (programs $m))
+   (size-atom (intersection-atom $m (reason)))) 1)
 !(assertEqual (collapse (get-atoms &sequence-effects)) ())
 
 ; Native validation failures keep their error role.
+!(assertEqual (transform &sequences (read (members $m))
+   (size-atom (subtraction-atom (sort-numbers-atom $m) (a))))
+   (sort-numbers-atom (a b a)))
 !(assertEqual (get-metatype
    (transform &sequences (read (members $m)) (sort-numbers-atom $m))) Expression)

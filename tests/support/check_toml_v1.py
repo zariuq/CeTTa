@@ -12,6 +12,8 @@ of 1.0.  Each document is read raw from its file inside the engine.
 - An invalid document must be refused.
 - A few documents also run through toml:to-json and toml:parse in PeTTa, HE
   and Prime.
+- toml:parse-value gives every document tomllib reads, infinities and NaN
+  included, the same typed value in each dialect.
 """
 import argparse
 import datetime
@@ -23,6 +25,8 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+
+from cetta_atoms import atoms, boolean, canonical_float
 
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "tests/support/fixtures/toml-test"
@@ -73,6 +77,49 @@ def plain(value):
     if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
         return value.isoformat()
     return value
+
+
+def typed(value, dialect):
+    """tomllib's value as the atom toml:parse-value prints reads."""
+    if isinstance(value, dict):
+        return ["Word:TomlTableV1", [["Word:TomlFieldV1", key.encode(), typed(item, dialect)] for key, item in value.items()]]
+    if isinstance(value, list):
+        return ["Word:TomlArrayV1", [typed(item, dialect) for item in value]]
+    if isinstance(value, bool):
+        return boolean(value, dialect)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return canonical_float(value)
+    if isinstance(value, str):
+        return value.encode()
+    kind = ("time" if isinstance(value, datetime.time) else "date" if not isinstance(value, datetime.datetime)
+            else "datetime-offset" if value.tzinfo else "datetime")
+    return ["Word:TomlTemporalV1", "Word:" + kind, value.isoformat().encode()]
+
+
+def check_values(binary, names):
+    """toml:parse-value of every document tomllib reads, in each dialect."""
+    documents = []
+    for name in names:
+        try:
+            documents.append((name, tomllib.loads((CORPUS / name).read_bytes().decode("utf-8"))))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+            pass
+    failures = []
+    for dialect in ("petta", "he", "prime"):
+        program = IMPORTS[dialect] + "(= (emit $id $value) (println! (CASE $id $value)))\n" + "".join(
+            '!(emit %d (case (fs:read-text-result %s 0 "raw") (((ok $text) (toml:parse-value $text)) '
+            '(("ok" $text) (toml:parse-value $text)) ($other $other))))\n' % (i, literal(str(CORPUS / name)))
+            for i, (name, _) in enumerate(documents))
+        result = subprocess.run([str(binary.resolve()), "--quiet", "--lang", dialect, "/dev/stdin"],
+                                input=program.encode(), capture_output=True, timeout=1200)
+        got = {atom[1]: atom[2] for atom in atoms(result.stdout)
+               if isinstance(atom, list) and len(atom) == 3 and atom[0] == "Word:CASE"}
+        for i, (name, value) in enumerate(documents):
+            if got.get(i) != typed(value, dialect):
+                failures.append(("%s parse-value %s" % (dialect, name), str(got.get(i))[:200], str(typed(value, dialect))[:200]))
+    return failures, 3 * len(documents)
 
 
 def literal(text):
@@ -166,10 +213,12 @@ def main():
         if parsed != '(JsonObject ((JsonPair "a" 1)))':
             failures.append((dialect + " toml:parse", parsed, '(JsonObject ((JsonPair "a" 1)))'))
 
+    value_failures, values = check_values(arguments.binary, names)
+    failures += value_failures
     for name, got, want in failures[:30]:
         print("FAIL %s:\n  got  %s\n  want %s" % (name, got, want))
-    print("toml: %d valid (%d also against tomllib), %d invalid, %d unrepresentable documents, %d failures"
-          % (counts["valid"], counts["tomllib"], counts["invalid"], counts["unrepresentable"], len(failures)))
+    print("toml: %d valid (%d also against tomllib), %d invalid, %d unrepresentable documents, %d typed values, %d failures"
+          % (counts["valid"], counts["tomllib"], counts["invalid"], counts["unrepresentable"], values, len(failures)))
     return 1 if failures else 0
 
 

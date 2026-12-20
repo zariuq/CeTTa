@@ -33,11 +33,27 @@
  * is also the size of its input buffer afterwards. */
 #define WS_REQUEST_MAX 16384u
 #define WS_ACCEPT_GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+#define WS_CREDENTIAL_REFLECTED_CODE 94
+#define WS_MAX_CREDENTIAL_GUARDS 16u
+
+typedef struct WsSendOutcome {
+    struct WsSendOutcome *next;
+    uint64_t position;
+    CettaTcpSendStatus status;
+    size_t bytes_sent;
+} WsSendOutcome;
 
 typedef struct WsText {
     struct WsText *next;
     char *bytes;
     size_t length;
+    size_t offset;
+    uint64_t position;
+    uint64_t deadline_ms;
+    bool cancelled;
+    bool is_ping;
+    bool is_binary;
+    WsSendOutcome *outcome;
 } WsText;
 
 /* A listener's count of live server connections, shared with their
@@ -50,11 +66,25 @@ typedef struct WsGate {
 
 struct CettaWsConnection {
     pthread_mutex_t lock;
+    pthread_cond_t outbox_cond;
     int control[2];         /* the evaluator wakes the worker through this pipe */
     int wakeup_fd;          /* the runtime's; not owned, -1 once released */
     char *url;              /* a client's */
+    char *unix_path;        /* a raw local connection's endpoint, else NULL */
     char *ca_file;          /* a client's trust anchors for TLS, else the default store */
+    char **headers;         /* a WebSocket client's custom upgrade headers */
+    size_t header_count;
+    char **guard_secrets;   /* host-retained credential secrets guarded on wire */
+    size_t *guard_secret_lens;
+    size_t guard_count;
+    size_t guard_max_len;
     uint32_t connect_timeout_ms;
+    uint32_t ping_interval_ms;
+    uint32_t ping_timeout_ms;
+    uint32_t close_timeout_ms;
+    bool has_close_timeout;
+    bool close_timeout_unbounded;
+    bool accept_binary;
     size_t max_message_bytes;
     unsigned references;    /* the evaluator's and the worker's */
     CettaWsState state;
@@ -62,9 +92,21 @@ struct CettaWsConnection {
     WsText *inbox, *inbox_tail;
     size_t inbox_bytes;
     WsText *outbox, *outbox_tail;
+    bool outbox_in_flight;
+    WsSendOutcome *send_outcomes;
     uint64_t queued, sent;
-    /* A raw TCP client's: its queue holds lines, or text pieces. */
-    bool raw, lines;
+    /* A raw TCP client's framing mode: pieces, lines, 4-byte BE frames, or raw bytes. */
+    bool raw;
+    bool no_proxy;
+    bool transport_posix;
+    bool direct_handoff;
+    int handoff_fd;
+    char *posix_host;
+    char posix_port[8];
+    int posix_family;
+    CettaTcpFraming framing;
+    unsigned shut_requested;
+    unsigned shut_done;
     bool close_requested;
     int close_code;
     char close_reason[124];
@@ -104,26 +146,85 @@ static void poke(CettaWsConnection *c) {
 static void texts_free(WsText *t) {
     while (t) {
         WsText *next = t->next;
+        free(t->outcome);
         free(t->bytes);
         free(t);
         t = next;
     }
 }
 
+static void send_outcomes_free(WsSendOutcome *o) {
+    while (o) {
+        WsSendOutcome *next = o->next;
+        free(o);
+        o = next;
+    }
+}
+
+static void ws_wipe_bytes(void *ptr, size_t len) {
+    if (!ptr || !len) return;
+    volatile unsigned char *p = (volatile unsigned char *)ptr;
+    while (len--) *p++ = 0;
+}
+
+static void ws_wipe_headers(CettaWsConnection *c) {
+    if (!c || !c->headers) return;
+    for (size_t i = 0u; i < c->header_count; ++i) {
+        if (c->headers[i]) {
+            ws_wipe_bytes(c->headers[i], strlen(c->headers[i]));
+            free(c->headers[i]);
+        }
+    }
+    free(c->headers);
+    c->headers = NULL;
+    c->header_count = 0u;
+}
+
+static bool ws_bytes_contain_secret(const CettaWsConnection *c,
+                                    const void *data, size_t size) {
+    if (!c || !c->guard_count || !data || !size) return false;
+    const unsigned char *hay = (const unsigned char *)data;
+    for (size_t i = 0u; i < c->guard_count; ++i) {
+        const unsigned char *needle = (const unsigned char *)c->guard_secrets[i];
+        size_t nlen = c->guard_secret_lens[i];
+        if (!needle || !nlen || nlen > size) continue;
+        for (size_t off = 0u; off + nlen <= size; ++off) {
+            if (hay[off] == needle[0] && memcmp(hay + off, needle, nlen) == 0)
+                return true;
+        }
+    }
+    return false;
+}
+
 static void connection_free(CettaWsConnection *c) {
     texts_free(c->inbox);
     texts_free(c->outbox);
+    send_outcomes_free(c->send_outcomes);
     close(c->control[0]);
     close(c->control[1]);
     if (c->url) {
         /* URLs may carry credentials. */
-        volatile char *p = c->url;
-        while (*p) *p++ = 0;
+        ws_wipe_bytes(c->url, strlen(c->url));
         free(c->url);
     }
     free(c->ca_file);
+    ws_wipe_headers(c);
+    if (c->guard_secrets) {
+        for (size_t i = 0u; i < c->guard_count; ++i) {
+            if (c->guard_secrets[i]) {
+                ws_wipe_bytes(c->guard_secrets[i], c->guard_secret_lens[i]);
+                free(c->guard_secrets[i]);
+            }
+        }
+        free(c->guard_secrets);
+        free(c->guard_secret_lens);
+    }
+    free(c->unix_path);
+    free(c->posix_host);
+    if (c->handoff_fd >= 0) close(c->handoff_fd);
     free(c->request_text);
     free(c->request_fields);
+    pthread_cond_destroy(&c->outbox_cond);
     pthread_mutex_destroy(&c->lock);
     free(c);
 }
@@ -136,11 +237,13 @@ static CettaWsConnection *connection_new(size_t max_message_bytes, int wakeup_fd
         return NULL;
     }
     pthread_mutex_init(&c->lock, NULL);
+    pthread_cond_init(&c->outbox_cond, NULL);
     c->wakeup_fd = wakeup_fd;
     c->max_message_bytes = max_message_bytes;
     c->references = 2u;
     c->state = CETTA_WS_CONNECTING;
     c->fd = -1;
+    c->handoff_fd = -1;
     return c;
 }
 
@@ -164,10 +267,19 @@ static void unreference(CettaWsConnection *c) {
     if (last) connection_free(c);
 }
 
+static const char *errno_text(int code, char *buffer, size_t size) {
+#if defined(__GLIBC__)
+    return strerror_r(code, buffer, size);
+#else
+    return strerror_r(code, buffer, size) ? "unknown error" : buffer;
+#endif
+}
+
 static void gate_drop(WsGate *gate, bool connection);
 
-static void finish(CettaWsConnection *c, int code, const char *reason, size_t reason_length,
-                   int transport, const char *message) {
+static void finish_detail(CettaWsConnection *c, int code, const char *reason, size_t reason_length,
+                          int transport, const char *message, int os_errno, int gai_errno,
+                          const char *os_detail) {
     /* A server connection's socket closes and its slot frees before the
      * runtime hears that it ended, so a listener pumped on that news finds
      * the room.  Only the connection's own thread finishes it. */
@@ -177,6 +289,21 @@ static void finish(CettaWsConnection *c, int code, const char *reason, size_t re
         gate_drop(c->gate, true);
         c->gate = NULL;
     }
+    if (c->guard_count > 0u) {
+        bool leaked = (reason && reason_length && ws_bytes_contain_secret(c, reason, reason_length)) ||
+                      (message && *message && ws_bytes_contain_secret(c, message, strlen(message))) ||
+                      (os_detail && *os_detail && ws_bytes_contain_secret(c, os_detail, strlen(os_detail)));
+        if (leaked) {
+            code = 1008;
+            reason = "credential reflected";
+            reason_length = 20u;
+            transport = WS_CREDENTIAL_REFLECTED_CODE;
+            message = "credential-in-response";
+            os_errno = 0;
+            gai_errno = 0;
+            os_detail = "";
+        }
+    }
     pthread_mutex_lock(&c->lock);
     if (c->state != CETTA_WS_CLOSED) {
         c->state = CETTA_WS_CLOSED;
@@ -185,10 +312,28 @@ static void finish(CettaWsConnection *c, int code, const char *reason, size_t re
         memcpy(c->closed.reason, reason, reason_length);
         c->closed.reason[reason_length] = '\0';
         c->closed.transport_code = transport;
-        snprintf(c->closed.transport_message, sizeof(c->closed.transport_message), "%s", message);
+        snprintf(c->closed.transport_message, sizeof(c->closed.transport_message), "%s", message ? message : "");
+        c->closed.os_errno = os_errno;
+        c->closed.gai_errno = gai_errno;
+        snprintf(c->closed.os_detail, sizeof(c->closed.os_detail), "%s", os_detail ? os_detail : "");
     }
     pthread_mutex_unlock(&c->lock);
     notify(c);
+}
+
+static void finish_os(CettaWsConnection *c, int code, const char *reason, size_t reason_length,
+                      int transport, const char *message, int os_errno, const char *os_detail) {
+    finish_detail(c, code, reason, reason_length, transport, message, os_errno, 0, os_detail);
+}
+
+static void finish_gai(CettaWsConnection *c, int code, const char *reason, size_t reason_length,
+                       int transport, const char *message, int gai_errno, const char *os_detail) {
+    finish_detail(c, code, reason, reason_length, transport, message, 0, gai_errno, os_detail);
+}
+
+static void finish(CettaWsConnection *c, int code, const char *reason, size_t reason_length,
+                   int transport, const char *message) {
+    finish_detail(c, code, reason, reason_length, transport, message, 0, 0, "");
 }
 
 static size_t close_payload(char *out, int code, const char *reason) {
@@ -207,9 +352,17 @@ static bool utf8_valid(const char *bytes, size_t length) {
     return true;
 }
 
+static size_t inbox_charge(const CettaWsConnection *c, size_t length) {
+    if (c->raw && c->framing == CETTA_TCP_FRAMES_BE32) {
+        return length <= SIZE_MAX - 4u ? length + 4u : SIZE_MAX;
+    }
+    return length;
+}
+
 /* Queues a received message; false when memory is exhausted.  *reading
  * says whether the queue still has room. */
-static bool inbox_push(CettaWsConnection *c, const char *message, size_t length, bool *reading) {
+static bool inbox_push_ex(CettaWsConnection *c, const char *message, size_t length,
+                          bool is_binary, bool *reading) {
     WsText *text = malloc(sizeof(*text));
     char *bytes = malloc(length + 1u);
     if (!text || !bytes) {
@@ -217,17 +370,22 @@ static bool inbox_push(CettaWsConnection *c, const char *message, size_t length,
         free(bytes);
         return false;
     }
-    if (length) memcpy(bytes, message, length);
+    if (length && message) memcpy(bytes, message, length);
     bytes[length] = '\0';
-    *text = (WsText){NULL, bytes, length};
+    *text = (WsText){.bytes = bytes, .length = length, .is_binary = is_binary};
     pthread_mutex_lock(&c->lock);
     if (c->inbox_tail) c->inbox_tail->next = text; else c->inbox = text;
     c->inbox_tail = text;
-    c->inbox_bytes += length;
+    size_t charge = inbox_charge(c, length);
+    c->inbox_bytes = charge <= SIZE_MAX - c->inbox_bytes ? c->inbox_bytes + charge : SIZE_MAX;
     *reading = c->inbox_bytes < c->max_message_bytes;
     pthread_mutex_unlock(&c->lock);
     notify(c);
     return true;
+}
+
+static bool inbox_push(CettaWsConnection *c, const char *message, size_t length, bool *reading) {
+    return inbox_push_ex(c, message, length, false, reading);
 }
 
 /* ------------------------------------------------------------------------
@@ -269,37 +427,172 @@ static void send_close(CURL *easy, curl_socket_t fd, int code, const char *reaso
     }
 }
 
+typedef struct {
+    const CettaWsConnection *c;
+    char *tail;
+    size_t tail_len;
+    size_t tail_cap;
+    char *win;
+    bool *reflected;
+} WsGuardScanner;
+
+static bool ws_guard_scan_chunk(WsGuardScanner *s, const char *data, size_t len) {
+    if (!s || !s->c || !s->c->guard_count || !len) return false;
+    if (*s->reflected) return true;
+    if (ws_bytes_contain_secret(s->c, data, len)) {
+        *s->reflected = true;
+        return true;
+    }
+    if (s->tail_cap && s->tail_len) {
+        size_t head_take = len < s->tail_cap ? len : s->tail_cap;
+        memcpy(s->win, s->tail, s->tail_len);
+        memcpy(s->win + s->tail_len, data, head_take);
+        if (ws_bytes_contain_secret(s->c, s->win, s->tail_len + head_take)) {
+            ws_wipe_bytes(s->win, s->tail_len + head_take);
+            *s->reflected = true;
+            return true;
+        }
+        ws_wipe_bytes(s->win, s->tail_len + head_take);
+    }
+    if (s->tail_cap) {
+        if (len >= s->tail_cap) {
+            memcpy(s->tail, data + (len - s->tail_cap), s->tail_cap);
+            s->tail_len = s->tail_cap;
+        } else {
+            size_t total = s->tail_len + len;
+            if (total > s->tail_cap) {
+                size_t drop = total - s->tail_cap;
+                memmove(s->tail, s->tail + drop, s->tail_len - drop);
+                s->tail_len -= drop;
+            }
+            memcpy(s->tail + s->tail_len, data, len);
+            s->tail_len += len;
+        }
+    }
+    return false;
+}
+
+static size_t ws_handshake_guard_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    WsGuardScanner *s = (WsGuardScanner *)userdata;
+    if (!size || !nmemb) return 0u;
+    if (size > SIZE_MAX / nmemb) {
+        if (s && s->reflected) *s->reflected = true;
+        return 0u;
+    }
+    size_t total = size * nmemb;
+    if (ws_guard_scan_chunk(s, ptr, total)) return 0u;
+    return total;
+}
+
+static void ws_wipe_slist(struct curl_slist *list) {
+    for (struct curl_slist *node = list; node; node = node->next) {
+        if (node->data) ws_wipe_bytes(node->data, strlen(node->data));
+    }
+    if (list) curl_slist_free_all(list);
+}
+
 static void *client_worker(void *argument) {
     CettaWsConnection *c = argument;
     char *buffer = malloc(WS_READ_CHUNK), *message = NULL;
     size_t length = 0, capacity = 0, offset = 0;
     bool assembling = false, binary = false, close_sent = false;
     uint64_t close_deadline = 0;
+    uint64_t next_ping_at = 0, keepalive_sent_at = 0, pong_deadline = 0;
+    uint32_t keepalive_seq = 0;
+    char keepalive_token[4] = {0, 0, 0, 0};
+    bool keepalive_ping_due = false, keepalive_waiting_pong = false;
     int sent_code = 0;
     char sent_reason[124] = "", pong[125];
     size_t pong_length = 0;
     bool pong_due = false;
     curl_socket_t fd = CURL_SOCKET_BAD;
+    struct curl_slist *ws_headers = NULL;
+    char *hdr_tail = NULL, *body_tail = NULL, *scan_win = NULL;
+    size_t tail_cap = 0u, win_cap = 0u;
+    bool handshake_reflected = false;
+    WsGuardScanner hdr_scanner = {0}, body_scanner = {0};
     CURL *easy = buffer ? curl_easy_init() : NULL;
     if (!easy) {
         finish(c, 1006, "", 0, CURLE_OUT_OF_MEMORY, curl_easy_strerror(CURLE_OUT_OF_MEMORY));
         goto done;
     }
+    if (c->guard_count > 0u) {
+        tail_cap = c->guard_max_len > 1u ? (c->guard_max_len - 1u) : 0u;
+        win_cap = tail_cap ? (2u * tail_cap) : 0u;
+        if (tail_cap) {
+            hdr_tail = malloc(tail_cap);
+            body_tail = malloc(tail_cap);
+            scan_win = malloc(win_cap);
+            if (!hdr_tail || !body_tail || !scan_win) {
+                finish(c, 1006, "", 0, CURLE_OUT_OF_MEMORY, curl_easy_strerror(CURLE_OUT_OF_MEMORY));
+                goto done;
+            }
+        }
+        hdr_scanner = (WsGuardScanner){
+            .c = c, .tail = hdr_tail, .tail_len = 0u, .tail_cap = tail_cap,
+            .win = scan_win, .reflected = &handshake_reflected,
+        };
+        body_scanner = (WsGuardScanner){
+            .c = c, .tail = body_tail, .tail_len = 0u, .tail_cap = tail_cap,
+            .win = scan_win, .reflected = &handshake_reflected,
+        };
+    }
     curl_easy_setopt(easy, CURLOPT_URL, c->url);
     CURLcode code = connection_trust(easy, c->ca_file);
+    if (code == CURLE_OK && c->header_count) {
+        for (size_t i = 0u; i < c->header_count; ++i) {
+            struct curl_slist *next = curl_slist_append(ws_headers, c->headers[i]);
+            if (!next) {
+                code = CURLE_OUT_OF_MEMORY;
+                break;
+            }
+            ws_headers = next;
+        }
+        if (code == CURLE_OK) code = curl_easy_setopt(easy, CURLOPT_HTTPHEADER, ws_headers);
+    }
     if (code != CURLE_OK) {
         finish(c, 1006, "", 0, code, curl_easy_strerror(code));
         goto done;
     }
     curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "ws,wss");
+    curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(easy, CURLOPT_CONNECT_ONLY, 2L);
     /* Connect-only mode would queue an automatic pong until the next send;
-     * pongs are sent here instead, between whole frames. */
+     * pongs are sent here instead, between whole frames. An older curl cannot
+     * turn it off: its pong goes out after ours, which the protocol allows. */
+#ifdef CURLWS_NOAUTOPONG
     curl_easy_setopt(easy, CURLOPT_WS_OPTIONS, (long)CURLWS_NOAUTOPONG);
+#endif
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, (long)c->connect_timeout_ms);
     curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, (long)c->connect_timeout_ms);
+    if (c->guard_count > 0u) {
+        /* Guard handshake status line, response headers, and any HTTP error
+         * response body against credential reflection and suppress stdout dumps. */
+        curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, ws_handshake_guard_cb);
+        curl_easy_setopt(easy, CURLOPT_HEADERDATA, &hdr_scanner);
+        curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, ws_handshake_guard_cb);
+        curl_easy_setopt(easy, CURLOPT_WRITEDATA, &body_scanner);
+    }
     code = curl_easy_perform(easy);
+    /* Immediately clear upgrade headers and handshake scan buffers so secret
+     * header lines never outlive the opening handshake. */
+    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, NULL);
+    curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, NULL);
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, NULL);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, NULL);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, NULL);
+    ws_wipe_slist(ws_headers);
+    ws_headers = NULL;
+    ws_wipe_headers(c);
+    ws_wipe_bytes(hdr_tail, tail_cap); free(hdr_tail); hdr_tail = NULL;
+    ws_wipe_bytes(body_tail, tail_cap); free(body_tail); body_tail = NULL;
+    ws_wipe_bytes(scan_win, win_cap); free(scan_win); scan_win = NULL;
+    if (handshake_reflected) {
+        finish(c, 1008, "credential reflected", 20u,
+               WS_CREDENTIAL_REFLECTED_CODE, "credential-in-response");
+        goto done;
+    }
     if (code == CURLE_OK && (curl_easy_getinfo(easy, CURLINFO_ACTIVESOCKET, &fd) != CURLE_OK ||
                              fd == CURL_SOCKET_BAD))
         code = CURLE_COULDNT_CONNECT;
@@ -311,17 +604,47 @@ static void *client_worker(void *argument) {
     if (c->state == CETTA_WS_CONNECTING) c->state = CETTA_WS_OPEN;
     pthread_mutex_unlock(&c->lock);
     notify(c);
+    if (c->ping_interval_ms) next_ping_at = now_ms() + (uint64_t)c->ping_interval_ms;
 
     for (;;) {
         bool want_write = false;
-        /* Answer a ping between frames, write queued frames in order, then
-         * the close frame if one is due. */
+        uint64_t loop_now = now_ms();
+        if (!close_sent && c->ping_interval_ms && !keepalive_waiting_pong &&
+            !keepalive_ping_due && loop_now >= next_ping_at) {
+            ++keepalive_seq;
+            keepalive_token[0] = (char)((keepalive_seq >> 24) & 0xffu);
+            keepalive_token[1] = (char)((keepalive_seq >> 16) & 0xffu);
+            keepalive_token[2] = (char)((keepalive_seq >> 8) & 0xffu);
+            keepalive_token[3] = (char)(keepalive_seq & 0xffu);
+            keepalive_ping_due = true;
+        }
+        /* Answer a ping between frames, send keepalive ping if due, write
+         * queued frames in order, then the close frame if one is due. */
         if (pong_due && offset == 0) {
             size_t sent = 0;
             code = curl_ws_send(easy, pong, pong_length, &sent, 0, CURLWS_PONG);
             if (code == CURLE_OK) pong_due = false;
             else if (code == CURLE_AGAIN) want_write = true;
             else {
+                finish(c, 1006, "", 0, code, curl_easy_strerror(code));
+                goto done;
+            }
+        }
+        if (!want_write && keepalive_ping_due && !close_sent && offset == 0) {
+            size_t sent = 0;
+            code = curl_ws_send(easy, keepalive_token, sizeof(keepalive_token), &sent, 0, CURLWS_PING);
+            if (code == CURLE_OK) {
+                keepalive_ping_due = false;
+                keepalive_sent_at = now_ms();
+                if (c->ping_timeout_ms) {
+                    keepalive_waiting_pong = true;
+                    pong_deadline = keepalive_sent_at + (uint64_t)c->ping_timeout_ms;
+                } else {
+                    next_ping_at = keepalive_sent_at + (uint64_t)c->ping_interval_ms;
+                }
+            } else if (code == CURLE_AGAIN) {
+                want_write = true;
+            } else {
                 finish(c, 1006, "", 0, code, curl_easy_strerror(code));
                 goto done;
             }
@@ -336,14 +659,16 @@ static void *client_worker(void *argument) {
             pthread_mutex_unlock(&c->lock);
             if (frame) {
                 size_t sent = 0;
-                code = curl_ws_send(easy, frame->bytes + offset, frame->length - offset, &sent, 0, CURLWS_TEXT);
+                unsigned int ws_flags = frame->is_ping ? CURLWS_PING
+                                      : (frame->is_binary ? CURLWS_BINARY : CURLWS_TEXT);
+                code = curl_ws_send(easy, frame->bytes + offset, frame->length - offset, &sent, 0, ws_flags);
                 if (code == CURLE_AGAIN) { want_write = true; break; }
                 if (code != CURLE_OK) {
                     finish(c, 1006, "", 0, code, curl_easy_strerror(code));
                     goto done;
                 }
                 offset += sent;
-                if (offset < frame->length) continue;
+                if (!frame->is_ping && offset < frame->length) continue;
                 pthread_mutex_lock(&c->lock);
                 c->outbox = frame->next;
                 if (!c->outbox) c->outbox_tail = NULL;
@@ -367,7 +692,11 @@ static void *client_worker(void *argument) {
                     finish(c, sent_code, sent_reason, strlen(sent_reason), 0, "");
                     goto done;
                 }
-                close_deadline = now_ms() + WS_CLOSE_WAIT_MS;
+                if (!c->close_timeout_unbounded) {
+                    uint64_t wait_ms = c->has_close_timeout ? (uint64_t)c->close_timeout_ms
+                                                            : (uint64_t)WS_CLOSE_WAIT_MS;
+                    close_deadline = now_ms() + wait_ms;
+                }
             }
             break;
         }
@@ -389,6 +718,14 @@ static void *client_worker(void *argument) {
             if (!meta) continue;
             if (meta->flags & CURLWS_CLOSE) {
                 int peer = got >= 2u ? ((unsigned char)buffer[0] << 8 | (unsigned char)buffer[1]) : 1005;
+                if (c->guard_count > 0u && got > 2u &&
+                    ws_bytes_contain_secret(c, buffer + 2, got - 2u)) {
+                    ws_wipe_bytes(buffer, got);
+                    if (!close_sent) send_close(easy, fd, 1008, "credential reflected");
+                    finish(c, 1008, "credential reflected", 20u,
+                           WS_CREDENTIAL_REFLECTED_CODE, "credential-in-response");
+                    goto done;
+                }
                 if (!close_sent) send_close(easy, fd, peer == 1005 ? 1000 : peer, "");
                 finish(c, peer, got > 2u ? buffer + 2 : "", got > 2u ? got - 2u : 0u, 0, "");
                 goto done;
@@ -400,7 +737,18 @@ static void *client_worker(void *argument) {
                 pong_due = true;
                 continue;
             }
-            if (meta->flags & CURLWS_PONG) continue;
+            if (meta->flags & CURLWS_PONG) {
+                if (keepalive_waiting_pong && got == sizeof(keepalive_token) &&
+                    memcmp(buffer, keepalive_token, sizeof(keepalive_token)) == 0) {
+                    uint64_t rtt_now = now_ms();
+                    uint64_t rtt = rtt_now >= keepalive_sent_at ? (rtt_now - keepalive_sent_at) : 0u;
+                    uint64_t wait_next = rtt < (uint64_t)c->ping_interval_ms
+                                       ? ((uint64_t)c->ping_interval_ms - rtt) : 0u;
+                    keepalive_waiting_pong = false;
+                    next_ping_at = rtt_now + wait_next;
+                }
+                continue;
+            }
             if (!assembling) {
                 assembling = true;
                 binary = (meta->flags & CURLWS_BINARY) != 0;
@@ -423,41 +771,72 @@ static void *client_worker(void *argument) {
                 message = bigger;
                 capacity = grown;
             }
-            memcpy(message + length, buffer, got);
+            if (got) memcpy(message + length, buffer, got);
             length += got;
             if (meta->bytesleft != 0 || (meta->flags & CURLWS_CONT)) continue;
             assembling = false;
-            if (binary) {
-                send_close(easy, fd, 1003, "binary messages are not accepted");
-                finish(c, 1003, "binary messages are not accepted", 32u, 0, "");
+            if (c->guard_count > 0u && length > 0u &&
+                ws_bytes_contain_secret(c, message, length)) {
+                ws_wipe_bytes(message, length);
+                send_close(easy, fd, 1008, "credential reflected");
+                finish(c, 1008, "credential reflected", 20u,
+                       WS_CREDENTIAL_REFLECTED_CODE, "credential-in-response");
                 goto done;
+            }
+            if (binary) {
+                if (!c->accept_binary) {
+                    send_close(easy, fd, 1003, "binary messages are not accepted");
+                    finish(c, 1003, "binary messages are not accepted", 32u, 0, "");
+                    goto done;
+                }
+                if (!inbox_push_ex(c, message, length, true, &reading)) {
+                    send_close(easy, fd, 1011, "out of memory");
+                    finish(c, 1011, "out of memory", 13u, CURLE_OUT_OF_MEMORY, curl_easy_strerror(CURLE_OUT_OF_MEMORY));
+                    goto done;
+                }
+                continue;
             }
             if (!utf8_valid(message, length)) {
                 send_close(easy, fd, 1007, "text is not UTF-8");
                 finish(c, 1007, "text is not UTF-8", 17u, 0, "");
                 goto done;
             }
-            if (!inbox_push(c, message, length, &reading)) {
+            if (!inbox_push_ex(c, message, length, false, &reading)) {
                 send_close(easy, fd, 1011, "out of memory");
                 finish(c, 1011, "out of memory", 13u, CURLE_OUT_OF_MEMORY, curl_easy_strerror(CURLE_OUT_OF_MEMORY));
                 goto done;
             }
         }
 
-        if (pong_due && !want_write) continue;
         uint64_t now = now_ms();
-        if (close_sent && now >= close_deadline) {
+        if (close_sent && !c->close_timeout_unbounded && now >= close_deadline) {
             finish(c, sent_code, sent_reason, strlen(sent_reason), 0, "");
             goto done;
         }
+        if (!close_sent && keepalive_waiting_pong && now >= pong_deadline) {
+            send_close(easy, fd, 1011, "keepalive ping timeout");
+            finish(c, 1011, "keepalive ping timeout", 22u, 0, "");
+            goto done;
+        }
+        if ((pong_due || (keepalive_ping_due && !close_sent)) && !want_write) continue;
+        if (!close_sent && c->ping_interval_ms && !keepalive_waiting_pong && !keepalive_ping_due &&
+            now >= next_ping_at) continue;
         /* Wait for the evaluator, the socket when there is room to read or
-         * data to write, or the close deadline.  A full queue leaves the
-         * socket out, so a hung-up peer cannot spin this loop. */
+         * data to write, or the earliest active keepalive/close deadline. */
         struct pollfd fds[2] = {
             {c->control[0], POLLIN, 0},
             {fd, (short)((reading ? POLLIN : 0) | (want_write ? POLLOUT : 0)), 0},
         };
-        int timeout = close_sent ? (int)(close_deadline - now) : -1;
+        int timeout = -1;
+        uint64_t earliest = UINT64_MAX;
+        if (close_sent && !c->close_timeout_unbounded) earliest = close_deadline;
+        if (!close_sent && keepalive_waiting_pong && pong_deadline < earliest) earliest = pong_deadline;
+        if (!close_sent && c->ping_interval_ms && !keepalive_waiting_pong && !keepalive_ping_due &&
+            next_ping_at < earliest) earliest = next_ping_at;
+        if (earliest != UINT64_MAX) {
+            uint64_t rem = earliest > now ? (earliest - now) : 0u;
+            timeout = rem > (uint64_t)INT_MAX ? INT_MAX : (int)rem;
+        }
         if (poll(fds, reading || want_write ? 2u : 1u, timeout) < 0 && errno != EINTR) {
             finish(c, 1006, "", 0, CURLE_RECV_ERROR, "waiting on the connection failed");
             goto done;
@@ -468,24 +847,81 @@ static void *client_worker(void *argument) {
         }
     }
 done:
+    if (c->guard_count > 0u) {
+        ws_wipe_bytes(message, capacity);
+        ws_wipe_bytes(buffer, WS_READ_CHUNK);
+        ws_wipe_bytes(pong, sizeof(pong));
+    }
+    ws_wipe_bytes(hdr_tail, tail_cap); free(hdr_tail);
+    ws_wipe_bytes(body_tail, tail_cap); free(body_tail);
+    ws_wipe_bytes(scan_win, win_cap); free(scan_win);
     free(message);
     free(buffer);
     if (easy) curl_easy_cleanup(easy);
+    ws_wipe_slist(ws_headers);
+    ws_wipe_headers(c);
     unreference(c);
     return NULL;
 }
 
-CettaWsConnection *cetta_ws_open(const char *url, uint32_t connect_timeout_ms,
-                                 size_t max_message_bytes, const char *ca_file, int wakeup_fd) {
+CettaWsConnection *cetta_ws_open_ex(const char *url, uint32_t connect_timeout_ms,
+                                    size_t max_message_bytes, const char *ca_file,
+                                    const char *const *headers, size_t header_count,
+                                    const CettaWsOptions *options, int wakeup_fd) {
     pthread_once(&ws_curl_once, ws_init_curl);
     if (!ws_curl_ready || !url || max_message_bytes == 0u ||
+        (header_count && !headers) ||
+        (options && options->credential_guard_count > WS_MAX_CREDENTIAL_GUARDS) ||
+        (options && options->credential_guard_count && !options->credential_guards) ||
         (strncmp(url, "ws://", 5) && strncmp(url, "wss://", 6)))
         return NULL;
     CettaWsConnection *c = connection_new(max_message_bytes, wakeup_fd);
     if (!c) return NULL;
     c->url = strdup(url);
     c->ca_file = ca_file ? strdup(ca_file) : NULL;
+    if (header_count) {
+        c->headers = calloc(header_count, sizeof(*c->headers));
+        if (!c->headers) {
+            connection_free(c);
+            return NULL;
+        }
+        c->header_count = header_count;
+        for (size_t i = 0u; i < header_count; ++i) {
+            if (!headers[i] || !(c->headers[i] = strdup(headers[i]))) {
+                connection_free(c);
+                return NULL;
+            }
+        }
+    }
     c->connect_timeout_ms = connect_timeout_ms;
+    if (options) {
+        c->ping_interval_ms = options->ping_interval_ms;
+        c->ping_timeout_ms = options->ping_timeout_ms;
+        c->close_timeout_ms = options->close_timeout_ms;
+        c->has_close_timeout = options->has_close_timeout;
+        c->close_timeout_unbounded = options->close_timeout_unbounded;
+        c->accept_binary = options->accept_binary;
+        if (options->credential_guard_count) {
+            c->guard_secrets = calloc(options->credential_guard_count, sizeof(*c->guard_secrets));
+            c->guard_secret_lens = calloc(options->credential_guard_count, sizeof(*c->guard_secret_lens));
+            if (!c->guard_secrets || !c->guard_secret_lens) {
+                connection_free(c);
+                return NULL;
+            }
+            c->guard_count = options->credential_guard_count;
+            for (size_t i = 0u; i < options->credential_guard_count; ++i) {
+                const char *g = options->credential_guards[i];
+                size_t glen = g ? strlen(g) : 0u;
+                if (!glen || !(c->guard_secrets[i] = malloc(glen + 1u))) {
+                    connection_free(c);
+                    return NULL;
+                }
+                memcpy(c->guard_secrets[i], g, glen + 1u);
+                c->guard_secret_lens[i] = glen;
+                if (glen > c->guard_max_len) c->guard_max_len = glen;
+            }
+        }
+    }
     if (!c->url || (ca_file && !c->ca_file) || !start_worker(c, client_worker)) {
         connection_free(c);
         return NULL;
@@ -493,8 +929,92 @@ CettaWsConnection *cetta_ws_open(const char *url, uint32_t connect_timeout_ms,
     return c;
 }
 
+CettaWsConnection *cetta_ws_open(const char *url, uint32_t connect_timeout_ms,
+                                 size_t max_message_bytes, const char *ca_file,
+                                 const char *const *headers, size_t header_count,
+                                 int wakeup_fd) {
+    return cetta_ws_open_ex(url, connect_timeout_ms, max_message_bytes, ca_file,
+                            headers, header_count, NULL, wakeup_fd);
+}
+
+#else
+
+CettaWsConnection *cetta_ws_open_ex(const char *url, uint32_t connect_timeout_ms,
+                                    size_t max_message_bytes, const char *ca_file,
+                                    const char *const *headers, size_t header_count,
+                                    const CettaWsOptions *options, int wakeup_fd) {
+    (void)url; (void)connect_timeout_ms; (void)max_message_bytes; (void)ca_file;
+    (void)headers; (void)header_count; (void)options; (void)wakeup_fd;
+    return NULL;
+}
+CettaWsConnection *cetta_ws_open(const char *url, uint32_t connect_timeout_ms,
+                                 size_t max_message_bytes, const char *ca_file,
+                                 const char *const *headers, size_t header_count,
+                                 int wakeup_fd) {
+    (void)url; (void)connect_timeout_ms; (void)max_message_bytes; (void)ca_file;
+    (void)headers; (void)header_count; (void)wakeup_fd;
+    return NULL;
+}
+
+#endif
+
 /* ------------------------------------------------------------------------
  * Raw TCP and TLS client connections */
+
+#define CETTA_TCP_ERR_RESOLVE 6
+#define CETTA_TCP_ERR_CONNECT 7
+#define CETTA_TCP_ERR_OOM     27
+#define CETTA_TCP_ERR_TIMEOUT 28
+#define CETTA_TCP_ERR_SEND    55
+#define CETTA_TCP_ERR_RECV    56
+
+/* Parses plain tcp://host:port (including bracketed IPv6 tcp://[::1]:port). */
+static bool tcp_parse_posix_url(const char *url, char **host_out, char port_out[8]) {
+    if (!url || strncmp(url, "tcp://", 6) != 0) return false;
+    const char *p = url + 6;
+    if (!*p) return false;
+    for (const unsigned char *q = (const unsigned char *)p; *q; ++q) {
+        if (*q <= 0x20u || *q >= 0x7fu || *q == '/' || *q == '?' || *q == '#' || *q == '@')
+            return false;
+    }
+    const char *host_start = NULL;
+    size_t host_len = 0u;
+    const char *port_start = NULL;
+    if (*p == '[') {
+        const char *close_bracket = strchr(p + 1, ']');
+        if (!close_bracket || close_bracket == p + 1 || close_bracket[1] != ':') return false;
+        host_start = p + 1;
+        host_len = (size_t)(close_bracket - host_start);
+        port_start = close_bracket + 2;
+    } else {
+        const char *colon = strchr(p, ':');
+        if (!colon || colon == p || strchr(colon + 1, ':')) return false;
+        host_start = p;
+        host_len = (size_t)(colon - host_start);
+        port_start = colon + 1;
+    }
+    if (!*port_start) return false;
+    unsigned long port_val = 0ul;
+    size_t digits = 0u;
+    for (const char *d = port_start; *d; ++d) {
+        if (*d < '0' || *d > '9' || ++digits > 5u) return false;
+        port_val = port_val * 10ul + (unsigned long)(*d - '0');
+    }
+    if (port_val > 65535ul) return false;
+    if (host_out) {
+        char *host = malloc(host_len + 1u);
+        if (!host) return false;
+        memcpy(host, host_start, host_len);
+        host[host_len] = '\0';
+        *host_out = host;
+    }
+    if (port_out) snprintf(port_out, 8u, "%lu", port_val);
+    return true;
+}
+
+bool cetta_tcp_valid_posix_url(const char *url) {
+    return tcp_parse_posix_url(url, NULL, NULL);
+}
 
 /* The text of these bytes, each byte that is not part of a UTF-8 scalar
  * read as U+FFFD; *out_length is its length.  NULL when memory is short. */
@@ -520,8 +1040,11 @@ static char *tcp_text(const char *bytes, size_t length, size_t *out_length) {
 /* Queues these bytes as text; false when memory is exhausted. */
 static bool tcp_push(CettaWsConnection *c, const char *bytes, size_t length, bool *reading) {
     size_t text_length = 0u;
-    char *text = tcp_text(bytes, length, &text_length);
+    /* Local protocol clients validate their complete frame. Preserve bytes
+     * so invalid UTF-8 cannot become a different, accepted JSON value. */
+    char *text = c->unix_path ? malloc(length + 1u) : tcp_text(bytes, length, &text_length);
     if (!text) return false;
+    if (c->unix_path) { memcpy(text, bytes, length); text[length] = '\0'; text_length = length; }
     bool pushed = inbox_push(c, text, text_length, reading);
     free(text);
     return pushed;
@@ -540,92 +1063,263 @@ static size_t tcp_whole(const char *bytes, size_t length) {
 }
 
 static void tcp_out_of_memory(CettaWsConnection *c) {
-    finish(c, 1011, "out of memory", 13u, CURLE_OUT_OF_MEMORY, curl_easy_strerror(CURLE_OUT_OF_MEMORY));
+    finish_os(c, 1011, "out of memory", 13u, CETTA_TCP_ERR_OOM, "Out of memory", ENOMEM, "Out of memory");
 }
 
-static void *tcp_worker(void *argument) {
-    CettaWsConnection *c = argument;
-    char *buffer = malloc(WS_READ_CHUNK), *pending = NULL;
-    size_t pending_length = 0u, capacity = 0u, offset = 0u;
-    curl_socket_t fd = CURL_SOCKET_BAD;
-    CURL *easy = buffer ? curl_easy_init() : NULL;
-    if (!easy) {
-        finish(c, 1006, "", 0, CURLE_OUT_OF_MEMORY, curl_easy_strerror(CURLE_OUT_OF_MEMORY));
-        goto done;
+#if CETTA_BUILD_HTTP_PROVIDER_CURL
+static void tcp_finish_curl(CettaWsConnection *c, CURL *easy, CURLcode code, const char *errbuf) {
+    long os_errno = 0;
+    if (easy) (void)curl_easy_getinfo(easy, CURLINFO_OS_ERRNO, &os_errno);
+    int errnum = (os_errno > 0 && os_errno <= INT_MAX) ? (int)os_errno : 0;
+    const char *curl_msg = curl_easy_strerror(code);
+    char detail[256] = "";
+    if (errbuf && errbuf[0]) {
+        snprintf(detail, sizeof(detail), "%s", errbuf);
+    } else if (errnum > 0) {
+        char ebuf[128] = "";
+        snprintf(detail, sizeof(detail), "%s", errno_text(errnum, ebuf, sizeof(ebuf)));
+    } else {
+        snprintf(detail, sizeof(detail), "%s", curl_msg);
     }
-    curl_easy_setopt(easy, CURLOPT_URL, c->url);
-    CURLcode code = connection_trust(easy, c->ca_file);
-    if (code != CURLE_OK) {
-        finish(c, 1006, "", 0, code, curl_easy_strerror(code));
-        goto done;
-    }
-    curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https");
-    /* Connect, and for https also complete TLS, then hand over the stream.
-     * HTTP/1.1 keeps TLS from negotiating HTTP/2, whose framing libcurl would
-     * then expect on what is a raw stream. */
-    curl_easy_setopt(easy, CURLOPT_CONNECT_ONLY, 1L);
-    curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
-    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, (long)c->connect_timeout_ms);
-    code = curl_easy_perform(easy);
-    if (code == CURLE_OK && (curl_easy_getinfo(easy, CURLINFO_ACTIVESOCKET, &fd) != CURLE_OK ||
-                             fd == CURL_SOCKET_BAD))
-        code = CURLE_COULDNT_CONNECT;
-    if (code != CURLE_OK) {
-        finish(c, 1006, "", 0, code, curl_easy_strerror(code));
-        goto done;
-    }
-    pthread_mutex_lock(&c->lock);
-    if (c->state == CETTA_WS_CONNECTING) c->state = CETTA_WS_OPEN;
-    pthread_mutex_unlock(&c->lock);
-    notify(c);
+    finish_os(c, 1006, "", 0, (int)code, curl_msg, errnum, detail);
+}
+#endif
+
+/* Shared post-connect I/O loop for both libcurl (easy_arg != NULL) and direct
+ * POSIX socket (easy_arg == NULL) raw TCP connections. */
+static void tcp_run_loop(CettaWsConnection *c, void *easy_arg, int fd, char *errbuf, char *buffer) {
+#if CETTA_BUILD_HTTP_PROVIDER_CURL
+    CURL *easy = (CURL *)easy_arg;
+#else
+    (void)easy_arg;
+    (void)errbuf;
+#endif
+    char *pending = NULL;
+    size_t pending_length = 0u, capacity = 0u;
 
     for (;;) {
-        /* Write queued text in order; a close takes effect once it is out. */
-        bool want_write = false;
-        for (;;) {
+        /* Apply any requested socket half/full shutdown immediately on the
+         * worker thread that owns fd, waking any pending receives or sends. */
+        pthread_mutex_lock(&c->lock);
+        unsigned shut_todo = c->shut_requested & ~c->shut_done;
+        pthread_mutex_unlock(&c->lock);
+        if (shut_todo) {
+            int how = (shut_todo == CETTA_TCP_SHUT_RDWR) ? SHUT_RDWR
+                    : (shut_todo == CETTA_TCP_SHUT_RD) ? SHUT_RD : SHUT_WR;
+            if (fd >= 0) (void)shutdown(fd, how);
+            WsText *dropped = NULL;
             pthread_mutex_lock(&c->lock);
-            WsText *piece = c->outbox;
-            bool close_due = !piece && c->close_requested;
-            pthread_mutex_unlock(&c->lock);
-            if (close_due) {
-                finish(c, 1000, "", 0, 0, "");
-                goto done;
+            c->shut_done |= shut_todo;
+            if (shut_todo & CETTA_TCP_SHUT_WR) {
+                dropped = c->outbox;
+                c->outbox = c->outbox_tail = NULL;
             }
-            if (!piece) break;
-            size_t sent = 0u;
-            code = curl_easy_send(easy, piece->bytes + offset, piece->length - offset, &sent);
-            if (code == CURLE_AGAIN) { want_write = true; break; }
-            if (code != CURLE_OK) {
-                finish(c, 1006, "", 0, code, curl_easy_strerror(code));
-                goto done;
-            }
-            offset += sent;
-            if (offset < piece->length) continue;
-            pthread_mutex_lock(&c->lock);
-            c->outbox = piece->next;
-            if (!c->outbox) c->outbox_tail = NULL;
-            c->sent++;
             pthread_mutex_unlock(&c->lock);
-            free(piece->bytes);
-            free(piece);
-            offset = 0u;
+            texts_free(dropped);
             notify(c);
         }
 
-        /* Read whatever is there, unless the queue is full. */
-        pthread_mutex_lock(&c->lock);
-        bool reading = c->inbox_bytes < c->max_message_bytes;
-        pthread_mutex_unlock(&c->lock);
-        while (reading) {
-            size_t got = 0u;
-            code = curl_easy_recv(easy, buffer, WS_READ_CHUNK, &got);
-            if (code == CURLE_AGAIN) break;
-            if (code != CURLE_OK) {
-                finish(c, 1006, "", 0, code, curl_easy_strerror(code));
+        /* Write queued text in order; a close takes effect once it is out.
+         * Timed sends expire immediately at their deadline without writing
+         * further tail bytes, and cancelled sends are dropped synchronously. */
+        bool want_write = false;
+        for (;;) {
+            pthread_mutex_lock(&c->lock);
+            WsText *piece = (c->shut_done & CETTA_TCP_SHUT_WR) ? NULL : c->outbox;
+            bool close_due = !piece && c->close_requested;
+            if (close_due) {
+                pthread_mutex_unlock(&c->lock);
+                finish(c, 1000, "", 0, 0, "");
                 goto done;
             }
+            if (!piece) {
+                pthread_mutex_unlock(&c->lock);
+                break;
+            }
+            if (piece->cancelled) {
+                c->outbox = piece->next;
+                if (!c->outbox) c->outbox_tail = NULL;
+                pthread_mutex_unlock(&c->lock);
+                free(piece->outcome);
+                free(piece->bytes);
+                free(piece);
+                continue;
+            }
+            if (piece->length > piece->offset && piece->deadline_ms && now_ms() >= piece->deadline_ms) {
+                c->outbox = piece->next;
+                if (!c->outbox) c->outbox_tail = NULL;
+                if (piece->outcome) {
+                    piece->outcome->position = piece->position;
+                    piece->outcome->status = CETTA_TCP_SEND_TIMED_OUT;
+                    piece->outcome->bytes_sent = piece->offset;
+                    piece->outcome->next = c->send_outcomes;
+                    c->send_outcomes = piece->outcome;
+                    piece->outcome = NULL;
+                }
+                pthread_mutex_unlock(&c->lock);
+                free(piece->bytes);
+                free(piece);
+                notify(c);
+                continue;
+            }
+            if (piece->length > piece->offset) {
+                const char *ptr = piece->bytes + piece->offset;
+                size_t rem = piece->length - piece->offset;
+                c->outbox_in_flight = true;
+                pthread_mutex_unlock(&c->lock);
+
+                size_t sent = 0u;
+                bool send_ok = false, send_again = false;
+                int posix_err = 0;
+#if CETTA_BUILD_HTTP_PROVIDER_CURL
+                CURLcode curl_code = CURLE_OK;
+                if (easy) {
+                    errbuf[0] = '\0';
+                    curl_code = curl_easy_send(easy, ptr, rem, &sent);
+                    if (curl_code == CURLE_OK) send_ok = true;
+                    else if (curl_code == CURLE_AGAIN) send_again = true;
+                } else
+#endif
+                {
+                    int flags = 0;
+#ifdef MSG_NOSIGNAL
+                    flags |= MSG_NOSIGNAL;
+#endif
+                    ssize_t n;
+                    do {
+                        n = send(fd, ptr, rem, flags);
+                    } while (n < 0 && errno == EINTR);
+                    if (n >= 0) {
+                        sent = (size_t)n;
+                        send_ok = true;
+                    } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                        send_again = true;
+                    } else {
+                        posix_err = errno;
+                    }
+                }
+
+                pthread_mutex_lock(&c->lock);
+                c->outbox_in_flight = false;
+                pthread_cond_broadcast(&c->outbox_cond);
+                if (send_ok) piece->offset += sent;
+                if (piece->cancelled) {
+                    c->outbox = piece->next;
+                    if (!c->outbox) c->outbox_tail = NULL;
+                    pthread_mutex_unlock(&c->lock);
+                    free(piece->outcome);
+                    free(piece->bytes);
+                    free(piece);
+                    continue;
+                }
+                if (send_again) {
+                    if (piece->deadline_ms && now_ms() >= piece->deadline_ms) {
+                        c->outbox = piece->next;
+                        if (!c->outbox) c->outbox_tail = NULL;
+                        if (piece->outcome) {
+                            piece->outcome->position = piece->position;
+                            piece->outcome->status = CETTA_TCP_SEND_TIMED_OUT;
+                            piece->outcome->bytes_sent = piece->offset;
+                            piece->outcome->next = c->send_outcomes;
+                            c->send_outcomes = piece->outcome;
+                            piece->outcome = NULL;
+                        }
+                        pthread_mutex_unlock(&c->lock);
+                        free(piece->bytes);
+                        free(piece);
+                        notify(c);
+                        continue;
+                    }
+                    want_write = true;
+                    pthread_mutex_unlock(&c->lock);
+                    break;
+                }
+                if (!send_ok) {
+                    pthread_mutex_unlock(&c->lock);
+#if CETTA_BUILD_HTTP_PROVIDER_CURL
+                    if (easy) {
+                        tcp_finish_curl(c, easy, curl_code, errbuf);
+                        goto done;
+                    }
+#endif
+                    char ebuf[128] = "";
+                    finish_os(c, 1006, "", 0, CETTA_TCP_ERR_SEND, "Failed sending data to the peer",
+                              posix_err, errno_text(posix_err, ebuf, sizeof(ebuf)));
+                    goto done;
+                }
+                if (piece->offset < piece->length) {
+                    pthread_mutex_unlock(&c->lock);
+                    continue;
+                }
+            }
+            c->outbox = piece->next;
+            if (!c->outbox) c->outbox_tail = NULL;
+            if (piece->position > c->sent) c->sent = piece->position;
+            pthread_mutex_unlock(&c->lock);
+            free(piece->outcome);
+            free(piece->bytes);
+            free(piece);
+            notify(c);
+        }
+
+        /* Read whatever is there, unless read-shutdown or the queue is full. */
+        pthread_mutex_lock(&c->lock);
+        bool read_shut = (c->shut_done & CETTA_TCP_SHUT_RD) != 0u;
+        size_t room = (!read_shut && c->inbox_bytes < c->max_message_bytes)
+            ? c->max_message_bytes - c->inbox_bytes : 0u;
+        bool reading = room > 0u;
+        pthread_mutex_unlock(&c->lock);
+        while (reading) {
+            size_t want = WS_READ_CHUNK;
+            if (c->framing == CETTA_TCP_BYTES && room < want) want = room;
+            size_t got = 0u;
+            bool recv_again = false;
+#if CETTA_BUILD_HTTP_PROVIDER_CURL
+            if (easy) {
+                errbuf[0] = '\0';
+                CURLcode curl_code = curl_easy_recv(easy, buffer, want, &got);
+                if (curl_code == CURLE_AGAIN) {
+                    recv_again = true;
+                } else if (curl_code != CURLE_OK) {
+                    tcp_finish_curl(c, easy, curl_code, errbuf);
+                    goto done;
+                }
+            } else
+#endif
+            {
+                ssize_t n;
+                do {
+                    n = recv(fd, buffer, want, 0);
+                } while (n < 0 && errno == EINTR);
+                if (n < 0) {
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                        recv_again = true;
+                    } else {
+                        int saved = errno;
+                        char ebuf[128] = "";
+                        finish_os(c, 1006, "", 0, CETTA_TCP_ERR_RECV,
+                                  "Failure when receiving data from the peer",
+                                  saved, errno_text(saved, ebuf, sizeof(ebuf)));
+                        goto done;
+                    }
+                } else {
+                    got = (size_t)n;
+                }
+            }
+            if (recv_again) break;
             if (got == 0u) {
+                if (c->framing == CETTA_TCP_FRAMES_BE32) {
+                    if (pending_length) {
+                        finish(c, 1006, "truncated frame", 15u, 0, "");
+                    } else {
+                        finish(c, 1000, "", 0, 0, "");
+                    }
+                    goto done;
+                }
+                if (c->framing == CETTA_TCP_BYTES) {
+                    finish(c, 1000, "", 0, 0, "");
+                    goto done;
+                }
                 /* The peer ended the stream: what is left is the last piece. */
                 if (pending_length && !tcp_push(c, pending, pending_length, &reading)) {
                     tcp_out_of_memory(c);
@@ -633,6 +1327,20 @@ static void *tcp_worker(void *argument) {
                 }
                 finish(c, 1000, "", 0, 0, "");
                 goto done;
+            }
+            if (c->framing == CETTA_TCP_BYTES) {
+                if (!inbox_push(c, buffer, got, &reading)) {
+                    tcp_out_of_memory(c);
+                    goto done;
+                }
+                pthread_mutex_lock(&c->lock);
+                bool pending_control = (c->shut_requested & ~c->shut_done) != 0u || c->close_requested;
+                read_shut = (c->shut_done & CETTA_TCP_SHUT_RD) != 0u;
+                room = (!read_shut && !pending_control && c->inbox_bytes < c->max_message_bytes)
+                    ? c->max_message_bytes - c->inbox_bytes : 0u;
+                reading = room > 0u;
+                pthread_mutex_unlock(&c->lock);
+                continue;
             }
             if (pending_length + got > capacity) {
                 size_t grown = capacity ? capacity : 4096u;
@@ -648,7 +1356,7 @@ static void *tcp_worker(void *argument) {
             memcpy(pending + pending_length, buffer, got);
             pending_length += got;
             size_t used = 0u;
-            if (c->lines) {
+            if (c->framing == CETTA_TCP_LINES) {
                 for (char *end; (end = memchr(pending + used, '\n', pending_length - used)); ) {
                     size_t length = (size_t)(end - (pending + used));
                     if (length && pending[used + length - 1u] == '\r') length--;
@@ -666,6 +1374,26 @@ static void *tcp_worker(void *argument) {
                     finish(c, 1009, "line longer than max-bytes", 26u, 0, "");
                     goto done;
                 }
+            } else if (c->framing == CETTA_TCP_FRAMES_BE32) {
+                while (pending_length - used >= 4u) {
+                    const uint8_t *header = (const uint8_t *)(pending + used);
+                    uint32_t frame_length = ((uint32_t)header[0] << 24) |
+                                            ((uint32_t)header[1] << 16) |
+                                            ((uint32_t)header[2] << 8) |
+                                            (uint32_t)header[3];
+                    if ((size_t)frame_length > c->max_message_bytes) {
+                        finish(c, 1009, "frame longer than max-bytes", 27u, 0, "");
+                        goto done;
+                    }
+                    if (pending_length - used - 4u < (size_t)frame_length) {
+                        break;
+                    }
+                    if (!inbox_push(c, pending + used + 4u, (size_t)frame_length, &reading)) {
+                        tcp_out_of_memory(c);
+                        goto done;
+                    }
+                    used += 4u + (size_t)frame_length;
+                }
             } else {
                 used = tcp_whole(pending, pending_length);
                 if (used && !tcp_push(c, pending, used, &reading)) {
@@ -680,12 +1408,28 @@ static void *tcp_worker(void *argument) {
         /* Wait for the evaluator, or the socket when there is room to read
          * or text to write.  A full queue leaves the socket out, so a peer
          * that hung up cannot spin this loop. */
+        int poll_timeout_ms = -1;
+        pthread_mutex_lock(&c->lock);
+        if (want_write) {
+            WsText *head = (c->shut_done & CETTA_TCP_SHUT_WR) ? NULL : c->outbox;
+            if (!head) {
+                want_write = false;
+            } else if (head->deadline_ms) {
+                uint64_t now = now_ms();
+                uint64_t rem = now >= head->deadline_ms ? 0u : head->deadline_ms - now;
+                poll_timeout_ms = rem > (uint64_t)INT_MAX ? INT_MAX : (int)rem;
+            }
+        }
+        pthread_mutex_unlock(&c->lock);
         struct pollfd fds[2] = {
             {c->control[0], POLLIN, 0},
             {fd, (short)((reading ? POLLIN : 0) | (want_write ? POLLOUT : 0)), 0},
         };
-        if (poll(fds, reading || want_write ? 2u : 1u, -1) < 0 && errno != EINTR) {
-            finish(c, 1006, "", 0, CURLE_RECV_ERROR, "waiting on the connection failed");
+        if (poll(fds, reading || want_write ? 2u : 1u, poll_timeout_ms) < 0 && errno != EINTR) {
+            int saved = errno;
+            char ebuf[128] = "";
+            finish_os(c, 1006, "", 0, CETTA_TCP_ERR_RECV, "waiting on the connection failed",
+                      saved, errno_text(saved, ebuf, sizeof(ebuf)));
             goto done;
         }
         if (fds[0].revents & POLLIN) {
@@ -695,61 +1439,351 @@ static void *tcp_worker(void *argument) {
     }
 done:
     free(pending);
+}
+
+/* Direct POSIX getaddrinfo + sequential per-address non-blocking connect
+ * worker for plain tcp:// connections opened with (transport posix). */
+static void *tcp_posix_worker(void *argument) {
+    CettaWsConnection *c = argument;
+    char *buffer = malloc(WS_READ_CHUNK);
+    int fd = -1;
+    if (!buffer) {
+        tcp_out_of_memory(c);
+        goto done;
+    }
+    pthread_mutex_lock(&c->lock);
+    bool early_close = c->close_requested;
+    pthread_mutex_unlock(&c->lock);
+    if (early_close) {
+        finish(c, 1000, "", 0, 0, "");
+        goto done;
+    }
+
+    struct addrinfo hints, *found = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = c->posix_family;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICSERV;
+    errno = 0;
+    int gai = getaddrinfo(c->posix_host, c->posix_port, &hints, &found);
+    if (gai != 0) {
+        int saved = errno;
+        char ebuf[128] = "";
+        const char *detail = (gai == EAI_SYSTEM && saved != 0)
+            ? errno_text(saved, ebuf, sizeof(ebuf))
+            : gai_strerror(gai);
+        finish_gai(c, 1006, "", 0, CETTA_TCP_ERR_RESOLVE, detail, gai, detail);
+        goto done;
+    }
+    if (!found) {
+        finish_os(c, 1006, "", 0, CETTA_TCP_ERR_CONNECT,
+                  "getaddrinfo returns an empty list", 0, "getaddrinfo returns an empty list");
+        goto done;
+    }
+
+    int last_errno = 0;
+    for (struct addrinfo *a = found; a && fd < 0; a = a->ai_next) {
+        pthread_mutex_lock(&c->lock);
+        bool closing = c->close_requested;
+        pthread_mutex_unlock(&c->lock);
+        if (closing) {
+            freeaddrinfo(found);
+            finish(c, 1000, "", 0, 0, "");
+            goto done;
+        }
+        int s = socket(a->ai_family, a->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, a->ai_protocol);
+        if (s < 0) {
+            last_errno = errno;
+            continue;
+        }
+        /* Per-address connect deadline matching CPython socket.create_connection. */
+        uint64_t deadline = 0u;
+        if (c->connect_timeout_ms > 0u) {
+            uint64_t now = now_ms();
+            deadline = (uint64_t)c->connect_timeout_ms <= UINT64_MAX - now
+                ? now + (uint64_t)c->connect_timeout_ms : UINT64_MAX;
+            if (deadline == 0u) deadline = 1u;
+        }
+        int rc = connect(s, a->ai_addr, a->ai_addrlen);
+        if (rc == 0) {
+            fd = s;
+            break;
+        }
+        if (errno != EINPROGRESS) {
+            last_errno = errno;
+            close(s);
+            continue;
+        }
+        for (;;) {
+            int poll_ms = -1;
+            if (deadline) {
+                uint64_t now = now_ms();
+                if (now >= deadline) {
+                    last_errno = ETIMEDOUT;
+                    close(s);
+                    s = -1;
+                    break;
+                }
+                uint64_t rem = deadline - now;
+                poll_ms = rem > (uint64_t)INT_MAX ? INT_MAX : (int)rem;
+            }
+            struct pollfd fds[2] = {
+                {c->control[0], POLLIN, 0},
+                {s, POLLOUT, 0},
+            };
+            int pr = poll(fds, 2u, poll_ms);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                last_errno = errno;
+                close(s);
+                s = -1;
+                break;
+            }
+            if (pr == 0) {
+                last_errno = ETIMEDOUT;
+                close(s);
+                s = -1;
+                break;
+            }
+            if (fds[0].revents & POLLIN) {
+                char drain[64];
+                while (read(c->control[0], drain, sizeof(drain)) > 0) {}
+                pthread_mutex_lock(&c->lock);
+                bool close_now = c->close_requested;
+                pthread_mutex_unlock(&c->lock);
+                if (close_now) {
+                    close(s);
+                    freeaddrinfo(found);
+                    finish(c, 1000, "", 0, 0, "");
+                    goto done;
+                }
+            }
+            if (fds[1].revents & (POLLOUT | POLLERR | POLLHUP)) {
+                int so_err = 0;
+                socklen_t so_len = sizeof(so_err);
+                if (getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &so_len) < 0)
+                    so_err = errno;
+                if (so_err != 0) {
+                    last_errno = so_err;
+                    close(s);
+                    s = -1;
+                } else {
+                    fd = s;
+                }
+                break;
+            }
+        }
+    }
+    freeaddrinfo(found);
+    if (fd < 0) {
+        if (!last_errno) last_errno = ECONNREFUSED;
+        int tcode = (last_errno == ETIMEDOUT) ? CETTA_TCP_ERR_TIMEOUT : CETTA_TCP_ERR_CONNECT;
+        const char *tmsg = (last_errno == ETIMEDOUT) ? "Timeout was reached" : "Could not connect to server";
+        char ebuf[128] = "";
+        finish_os(c, 1006, "", 0, tcode, tmsg, last_errno, errno_text(last_errno, ebuf, sizeof(ebuf)));
+        goto done;
+    }
+
+    pthread_mutex_lock(&c->lock);
+    bool handoff = c->direct_handoff;
+    bool closing_now = c->close_requested;
+    if (handoff && !closing_now) {
+        c->handoff_fd = fd;
+        fd = -1;
+        if (c->state == CETTA_WS_CONNECTING) c->state = CETTA_WS_OPEN;
+    } else if (!handoff && c->state == CETTA_WS_CONNECTING) {
+        c->state = CETTA_WS_OPEN;
+    }
+    pthread_mutex_unlock(&c->lock);
+    if (handoff) {
+        if (closing_now) {
+            finish(c, 1000, "", 0, 0, "");
+        } else {
+            notify(c);
+        }
+        goto done;
+    }
+    notify(c);
+
+    tcp_run_loop(c, NULL, fd, NULL, buffer);
+done:
+    if (fd >= 0) close(fd);
+    free(buffer);
+    unreference(c);
+    return NULL;
+}
+
+#if CETTA_BUILD_HTTP_PROVIDER_CURL
+static void *tcp_worker(void *argument) {
+    CettaWsConnection *c = argument;
+    char *buffer = malloc(WS_READ_CHUNK);
+    char errbuf[CURL_ERROR_SIZE];
+    errbuf[0] = '\0';
+    curl_socket_t fd = CURL_SOCKET_BAD;
+    CURL *easy = buffer ? curl_easy_init() : NULL;
+    if (!easy) {
+        finish(c, 1006, "", 0, CURLE_OUT_OF_MEMORY, curl_easy_strerror(CURLE_OUT_OF_MEMORY));
+        goto done;
+    }
+    curl_easy_setopt(easy, CURLOPT_ERRORBUFFER, errbuf);
+    curl_easy_setopt(easy, CURLOPT_URL, c->url);
+    CURLcode code = connection_trust(easy, c->ca_file);
+    if (code != CURLE_OK) {
+        tcp_finish_curl(c, easy, code, errbuf);
+        goto done;
+    }
+    curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https");
+    if (c->unix_path) {
+        code = curl_easy_setopt(easy, CURLOPT_UNIX_SOCKET_PATH, c->unix_path);
+        if (code != CURLE_OK) {
+            finish_os(c, 1006, "", 0, code, "local connection setup failed", 0,
+                      errbuf[0] ? errbuf : "local connection setup failed");
+            goto done;
+        }
+    }
+    if (c->unix_path || c->no_proxy) {
+        code = curl_easy_setopt(easy, CURLOPT_PROXY, "");
+        if (code == CURLE_OK) code = curl_easy_setopt(easy, CURLOPT_NOPROXY, "*");
+        if (code != CURLE_OK) {
+            finish_os(c, 1006, "", 0, code, "direct connection proxy setup failed", 0,
+                      errbuf[0] ? errbuf : "direct connection proxy setup failed");
+            goto done;
+        }
+    }
+    /* Connect, and for https also complete TLS, then hand over the stream.
+     * HTTP/1.1 keeps TLS from negotiating HTTP/2, whose framing libcurl would
+     * then expect on what is a raw stream. */
+    curl_easy_setopt(easy, CURLOPT_CONNECT_ONLY, 1L);
+    curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, (long)c->connect_timeout_ms);
+    errbuf[0] = '\0';
+    code = curl_easy_perform(easy);
+    if (code == CURLE_OK && (curl_easy_getinfo(easy, CURLINFO_ACTIVESOCKET, &fd) != CURLE_OK ||
+                             fd == CURL_SOCKET_BAD))
+        code = CURLE_COULDNT_CONNECT;
+    if (code != CURLE_OK) {
+        tcp_finish_curl(c, easy, code, errbuf);
+        goto done;
+    }
+    pthread_mutex_lock(&c->lock);
+    if (c->state == CETTA_WS_CONNECTING) c->state = CETTA_WS_OPEN;
+    pthread_mutex_unlock(&c->lock);
+    notify(c);
+
+    tcp_run_loop(c, easy, (int)fd, errbuf, buffer);
+done:
     free(buffer);
     if (easy) curl_easy_cleanup(easy);
     unreference(c);
     return NULL;
 }
+#endif
 
 CettaWsConnection *cetta_tcp_open(const char *url, uint32_t connect_timeout_ms,
-                                  size_t max_bytes, bool lines, const char *ca_file, int wakeup_fd) {
+                                  size_t max_bytes, CettaTcpFraming framing,
+                                  const char *ca_file, unsigned options, int wakeup_fd) {
+    bool use_posix = (options & CETTA_TCP_OPT_POSIX) != 0u;
+    bool use_direct = (options & CETTA_TCP_OPT_DIRECT) != 0u;
+    if (!url || max_bytes == 0u) return NULL;
+    if (use_direct && (!use_posix || framing != CETTA_TCP_BYTES)) return NULL;
+    if (use_posix) {
+        char *host = NULL;
+        char port[8] = "";
+        if (ca_file || !tcp_parse_posix_url(url, &host, port)) {
+            free(host);
+            return NULL;
+        }
+        CettaWsConnection *c = connection_new(max_bytes, wakeup_fd);
+        if (!c) {
+            free(host);
+            return NULL;
+        }
+        c->raw = true;
+        c->no_proxy = true;
+        c->transport_posix = true;
+        c->direct_handoff = use_direct;
+        c->framing = framing;
+        c->posix_host = host;
+        c->posix_family = AF_UNSPEC;
+        snprintf(c->posix_port, sizeof(c->posix_port), "%s", port);
+        c->connect_timeout_ms = connect_timeout_ms;
+        if (!start_worker(c, tcp_posix_worker)) {
+            connection_free(c);
+            return NULL;
+        }
+        return c;
+    }
+#if CETTA_BUILD_HTTP_PROVIDER_CURL
     pthread_once(&ws_curl_once, ws_init_curl);
-    bool tls = url && !strncmp(url, "tls://", 6);
-    if (!ws_curl_ready || !url || max_bytes == 0u || (!tls && strncmp(url, "tcp://", 6)))
+    bool tls = !strncmp(url, "tls://", 6);
+    bool local = !strncmp(url, "unix://", 7);
+    if (!ws_curl_ready || (!tls && !local && strncmp(url, "tcp://", 6)) || (local && url[7] != '/'))
         return NULL;
     CettaWsConnection *c = connection_new(max_bytes, wakeup_fd);
     if (!c) return NULL;
     c->raw = true;
-    c->lines = lines;
+    c->no_proxy = (options & CETTA_TCP_OPT_NO_PROXY) != 0u;
+    c->framing = framing;
     /* libcurl's connect-only mode reaches a host and port through these
      * schemes without sending a request; https completes TLS first. */
-    size_t length = strlen(url + 6) + 9u;
-    c->url = malloc(length);
-    if (c->url) snprintf(c->url, length, "%s://%s", tls ? "https" : "http", url + 6);
+    size_t length = strlen(url + (local ? 7 : 6)) + 9u;
+    c->url = local ? strdup("http://localhost/") : malloc(length);
+    if (!local && c->url) snprintf(c->url, length, "%s://%s", tls ? "https" : "http", url + 6);
+    c->unix_path = local ? strdup(url + 7) : NULL;
     c->ca_file = ca_file ? strdup(ca_file) : NULL;
     c->connect_timeout_ms = connect_timeout_ms;
-    if (!c->url || (ca_file && !c->ca_file) || !start_worker(c, tcp_worker)) {
+    if (!c->url || (local && !c->unix_path) || (ca_file && !c->ca_file) || !start_worker(c, tcp_worker)) {
+        connection_free(c);
+        return NULL;
+    }
+    return c;
+#else
+    (void)connect_timeout_ms; (void)framing; (void)ca_file; (void)wakeup_fd;
+    return NULL;
+#endif
+}
+
+CettaWsConnection *cetta_tcp_open_host_port(const char *host, uint16_t port,
+                                            CettaTcpFamily family,
+                                            uint32_t connect_timeout_ms,
+                                            size_t max_bytes, CettaTcpFraming framing,
+                                            unsigned options, int wakeup_fd) {
+    bool use_direct = (options & CETTA_TCP_OPT_DIRECT) != 0u;
+    if (max_bytes == 0u) return NULL;
+    if (use_direct && framing != CETTA_TCP_BYTES) return NULL;
+    int ai_family = AF_UNSPEC;
+    if (family == CETTA_TCP_FAMILY_IPV4) ai_family = AF_INET;
+    else if (family == CETTA_TCP_FAMILY_IPV6) ai_family = AF_INET6;
+    else if (family != CETTA_TCP_FAMILY_UNSPEC) return NULL;
+    char *host_copy = NULL;
+    if (host != NULL) {
+        host_copy = strdup(host);
+        if (!host_copy) return NULL;
+    }
+    CettaWsConnection *c = connection_new(max_bytes, wakeup_fd);
+    if (!c) {
+        free(host_copy);
+        return NULL;
+    }
+    c->raw = true;
+    c->no_proxy = true;
+    c->transport_posix = true;
+    c->direct_handoff = use_direct;
+    c->framing = framing;
+    c->posix_host = host_copy;
+    c->posix_family = ai_family;
+    snprintf(c->posix_port, sizeof(c->posix_port), "%u", (unsigned)port);
+    c->connect_timeout_ms = connect_timeout_ms;
+    if (!start_worker(c, tcp_posix_worker)) {
         connection_free(c);
         return NULL;
     }
     return c;
 }
 
-#else
-
-CettaWsConnection *cetta_ws_open(const char *url, uint32_t connect_timeout_ms,
-                                 size_t max_message_bytes, const char *ca_file, int wakeup_fd) {
-    (void)url; (void)connect_timeout_ms; (void)max_message_bytes; (void)ca_file; (void)wakeup_fd;
-    return NULL;
-}
-CettaWsConnection *cetta_tcp_open(const char *url, uint32_t connect_timeout_ms,
-                                  size_t max_bytes, bool lines, const char *ca_file, int wakeup_fd) {
-    (void)url; (void)connect_timeout_ms; (void)max_bytes; (void)lines; (void)ca_file; (void)wakeup_fd;
-    return NULL;
-}
-
-#endif
-
 /* ------------------------------------------------------------------------
  * Server connections */
-
-static const char *errno_text(int code, char *buffer, size_t size) {
-#if defined(__GLIBC__)
-    return strerror_r(code, buffer, size);
-#else
-    return strerror_r(code, buffer, size) ? "unknown error" : buffer;
-#endif
-}
 
 static void gate_drop(WsGate *gate, bool connection) {
     pthread_mutex_lock(&gate->lock);
@@ -762,7 +1796,7 @@ static void gate_drop(WsGate *gate, bool connection) {
     }
 }
 
-typedef enum { WIRE_NONE, WIRE_TEXT, WIRE_PONG, WIRE_PING, WIRE_CLOSE } WsWireKind;
+typedef enum { WIRE_NONE, WIRE_TEXT, WIRE_BINARY, WIRE_PONG, WIRE_PING, WIRE_QUEUED_PING, WIRE_CLOSE } WsWireKind;
 
 /* The frame being written: its header, then its payload, which is a queued
  * text's bytes or a control payload copied here.  Server frames are not
@@ -813,7 +1847,7 @@ static void wire_start(WsWire *w, WsWireKind kind, unsigned opcode, const uint8_
         for (unsigned i = 0u; i < 8u; ++i) w->header[2u + i] = (uint8_t)((uint64_t)length >> (56u - 8u * i));
         w->header_length = 10u;
     }
-    if (kind != WIRE_TEXT && length) {
+    if (kind != WIRE_TEXT && kind != WIRE_BINARY && length) {
         memcpy(w->control, payload, length);
         payload = w->control;
     }
@@ -1242,7 +2276,10 @@ static void server_serve(CettaWsConnection *c, WsServer *s) {
                     wire_start(&s->wire, WIRE_PONG, 10u, s->pong, s->pong_length);
                     s->pong_due = false;
                 } else if (frame) {
-                    wire_start(&s->wire, WIRE_TEXT, 1u, (const uint8_t *)frame->bytes, frame->length);
+                    wire_start(&s->wire, frame->is_ping ? WIRE_QUEUED_PING
+                                       : (frame->is_binary ? WIRE_BINARY : WIRE_TEXT),
+                               frame->is_ping ? 9u : (frame->is_binary ? 2u : 1u),
+                               (const uint8_t *)frame->bytes, frame->length);
                 } else if (close_due) {
                     char payload[125];
                     size_t n = close_payload(payload, close_code, close_reason);
@@ -1268,7 +2305,7 @@ static void server_serve(CettaWsConnection *c, WsServer *s) {
                 }
                 return;
             }
-            if (s->wire.kind == WIRE_TEXT) {
+            if (s->wire.kind == WIRE_TEXT || s->wire.kind == WIRE_BINARY || s->wire.kind == WIRE_QUEUED_PING) {
                 pthread_mutex_lock(&c->lock);
                 WsText *frame = c->outbox;
                 c->outbox = frame->next;
@@ -1600,66 +2637,336 @@ CettaWsState cetta_ws_state(CettaWsConnection *c, CettaWsClosed *closed) {
     return state;
 }
 
-bool cetta_ws_take(CettaWsConnection *c, char **text, size_t *length) {
+bool cetta_ws_take_ex(CettaWsConnection *c, char **text, size_t *length, bool *is_binary) {
     pthread_mutex_lock(&c->lock);
     WsText *head = c->inbox;
     bool was_full = c->inbox_bytes >= c->max_message_bytes;
     if (head) {
         c->inbox = head->next;
         if (!c->inbox) c->inbox_tail = NULL;
-        c->inbox_bytes -= head->length;
+        size_t charge = inbox_charge(c, head->length);
+        c->inbox_bytes = charge <= c->inbox_bytes ? c->inbox_bytes - charge : 0u;
     }
     bool resume = head && was_full && c->inbox_bytes < c->max_message_bytes;
     pthread_mutex_unlock(&c->lock);
     if (!head) return false;
     *text = head->bytes;
     *length = head->length;
+    if (is_binary) *is_binary = head->is_binary;
     free(head);
     if (resume) poke(c);
     return true;
 }
 
-void cetta_ws_untake(CettaWsConnection *c, char *bytes, size_t length) {
+bool cetta_ws_take(CettaWsConnection *c, char **text, size_t *length) {
+    return cetta_ws_take_ex(c, text, length, NULL);
+}
+
+bool cetta_ws_take_bytes(CettaWsConnection *c, size_t max_bytes,
+                         char **out_bytes, size_t *out_length) {
+    if (!c || max_bytes == 0u) return false;
+    pthread_mutex_lock(&c->lock);
+    WsText *head = c->inbox;
+    while (head && head->offset >= head->length) {
+        c->inbox = head->next;
+        if (!c->inbox) c->inbox_tail = NULL;
+        free(head->bytes);
+        free(head);
+        head = c->inbox;
+    }
+    if (!head) {
+        pthread_mutex_unlock(&c->lock);
+        return false;
+    }
+    bool was_full = c->inbox_bytes >= c->max_message_bytes;
+    size_t avail = head->length - head->offset;
+    size_t take = avail <= max_bytes ? avail : max_bytes;
+    char *result = NULL;
+    if (take == avail && head->offset == 0u) {
+        c->inbox = head->next;
+        if (!c->inbox) c->inbox_tail = NULL;
+        result = head->bytes;
+        free(head);
+    } else {
+        result = malloc(take + 1u);
+        if (!result) {
+            pthread_mutex_unlock(&c->lock);
+            return false;
+        }
+        memcpy(result, head->bytes + head->offset, take);
+        result[take] = '\0';
+        if (take == avail) {
+            c->inbox = head->next;
+            if (!c->inbox) c->inbox_tail = NULL;
+            free(head->bytes);
+            free(head);
+        } else {
+            head->offset += take;
+        }
+    }
+    size_t charge = inbox_charge(c, take);
+    c->inbox_bytes = charge <= c->inbox_bytes ? c->inbox_bytes - charge : 0u;
+    bool resume = was_full && c->inbox_bytes < c->max_message_bytes;
+    pthread_mutex_unlock(&c->lock);
+    *out_bytes = result;
+    *out_length = take;
+    if (resume) poke(c);
+    return true;
+}
+
+void cetta_ws_untake_ex(CettaWsConnection *c, char *bytes, size_t length, bool is_binary) {
     WsText *text = malloc(sizeof(*text));
     if (!text) {
         free(bytes);
         return;
     }
-    *text = (WsText){NULL, bytes, length};
+    *text = (WsText){.bytes = bytes, .length = length, .is_binary = is_binary};
     pthread_mutex_lock(&c->lock);
     text->next = c->inbox;
     c->inbox = text;
     if (!c->inbox_tail) c->inbox_tail = text;
-    c->inbox_bytes += length;
+    size_t charge = inbox_charge(c, length);
+    c->inbox_bytes = charge <= SIZE_MAX - c->inbox_bytes ? c->inbox_bytes + charge : SIZE_MAX;
     pthread_mutex_unlock(&c->lock);
 }
 
-uint64_t cetta_ws_send(CettaWsConnection *c, const char *bytes, size_t length) {
+void cetta_ws_untake(CettaWsConnection *c, char *bytes, size_t length) {
+    cetta_ws_untake_ex(c, bytes, length, false);
+}
+
+bool cetta_tcp_shutdown(CettaWsConnection *c, CettaTcpShutdownHow how) {
+    if (!c || !c->raw) return false;
+    unsigned bits = (unsigned)how & 3u;
+    if (!bits) return false;
+    bool closed = false;
+    pthread_mutex_lock(&c->lock);
+    c->shut_requested |= bits;
+    if (c->state == CETTA_WS_CLOSED) {
+        c->shut_done |= bits;
+        closed = true;
+    }
+    pthread_mutex_unlock(&c->lock);
+    poke(c);
+    if (closed) notify(c);
+    return true;
+}
+
+bool cetta_tcp_shutdown_done(CettaWsConnection *c, CettaTcpShutdownHow how) {
+    if (!c) return true;
+    unsigned bits = (unsigned)how & 3u;
+    pthread_mutex_lock(&c->lock);
+    bool done = ((c->shut_done & bits) == bits) || c->state == CETTA_WS_CLOSED;
+    pthread_mutex_unlock(&c->lock);
+    return done;
+}
+
+uint64_t cetta_tcp_send(CettaWsConnection *c, const char *bytes,
+                        size_t length, uint32_t timeout_ms) {
+    if (!c) return 0;
+    bool framed = c->raw && c->framing == CETTA_TCP_FRAMES_BE32;
+    if (framed ? (length > UINT32_MAX || length > SIZE_MAX - 5u) : (length > SIZE_MAX - 1u)) return 0;
+    size_t wire_length = framed ? length + 4u : length;
     WsText *text = malloc(sizeof(*text));
-    char *copy = malloc(length + 1u);
-    if (!text || !copy) {
+    char *copy = malloc(wire_length + 1u);
+    WsSendOutcome *outcome = timeout_ms > 0u ? calloc(1, sizeof(*outcome)) : NULL;
+    if (!text || !copy || (timeout_ms > 0u && !outcome)) {
+        free(outcome);
         free(text);
         free(copy);
         return 0;
     }
-    memcpy(copy, bytes, length);
-    copy[length] = '\0';
-    *text = (WsText){NULL, copy, length};
+    if (framed) {
+        uint32_t n = (uint32_t)length;
+        copy[0] = (char)((n >> 24) & 0xffu);
+        copy[1] = (char)((n >> 16) & 0xffu);
+        copy[2] = (char)((n >> 8) & 0xffu);
+        copy[3] = (char)(n & 0xffu);
+        if (length) memcpy(copy + 4u, bytes, length);
+    } else if (length) {
+        memcpy(copy, bytes, length);
+    }
+    copy[wire_length] = '\0';
+    uint64_t deadline_ms = 0u;
+    if (timeout_ms > 0u) {
+        uint64_t now = now_ms();
+        deadline_ms = (uint64_t)timeout_ms <= UINT64_MAX - now ? now + (uint64_t)timeout_ms : UINT64_MAX;
+        if (deadline_ms == 0u) deadline_ms = 1u;
+    }
+    *text = (WsText){
+        .bytes = copy,
+        .length = wire_length,
+        .deadline_ms = deadline_ms,
+        .outcome = outcome,
+    };
     uint64_t position = 0;
     pthread_mutex_lock(&c->lock);
-    if (c->state != CETTA_WS_CLOSED && !c->close_requested) {
+    if (c->state != CETTA_WS_CLOSED && !c->close_requested &&
+        !(c->shut_done & CETTA_TCP_SHUT_WR)) {
+        position = ++c->queued;
+        text->position = position;
         if (c->outbox_tail) c->outbox_tail->next = text; else c->outbox = text;
         c->outbox_tail = text;
-        position = ++c->queued;
     }
     pthread_mutex_unlock(&c->lock);
     if (!position) {
+        free(outcome);
         free(copy);
         free(text);
         return 0;
     }
     poke(c);
     return position;
+}
+
+uint64_t cetta_ws_send(CettaWsConnection *c, const char *bytes, size_t length) {
+    return cetta_tcp_send(c, bytes, length, 0u);
+}
+
+uint64_t cetta_ws_send_binary(CettaWsConnection *c, const char *bytes, size_t length) {
+    if (!c || c->raw || length > SIZE_MAX - 1u) return 0;
+    WsText *frame = malloc(sizeof(*frame));
+    char *copy = malloc(length + 1u);
+    if (!frame || !copy) {
+        free(frame);
+        free(copy);
+        return 0;
+    }
+    if (length && bytes) memcpy(copy, bytes, length);
+    copy[length] = '\0';
+    *frame = (WsText){
+        .bytes = copy,
+        .length = length,
+        .is_binary = true,
+    };
+    uint64_t position = 0;
+    pthread_mutex_lock(&c->lock);
+    if (c->state != CETTA_WS_CLOSED && !c->close_requested) {
+        position = ++c->queued;
+        frame->position = position;
+        if (c->outbox_tail) c->outbox_tail->next = frame; else c->outbox = frame;
+        c->outbox_tail = frame;
+    }
+    pthread_mutex_unlock(&c->lock);
+    if (!position) {
+        free(copy);
+        free(frame);
+        return 0;
+    }
+    poke(c);
+    return position;
+}
+
+uint64_t cetta_ws_ping(CettaWsConnection *c, const char *payload, size_t length) {
+    if (!c || c->raw || length > 125u) return 0;
+    WsText *frame = malloc(sizeof(*frame));
+    char *copy = malloc(length + 1u);
+    if (!frame || !copy) {
+        free(frame);
+        free(copy);
+        return 0;
+    }
+    if (length && payload) memcpy(copy, payload, length);
+    copy[length] = '\0';
+    *frame = (WsText){
+        .bytes = copy,
+        .length = length,
+        .is_ping = true,
+    };
+    uint64_t position = 0;
+    pthread_mutex_lock(&c->lock);
+    if (c->state != CETTA_WS_CLOSED && !c->close_requested) {
+        position = ++c->queued;
+        frame->position = position;
+        if (c->outbox_tail) c->outbox_tail->next = frame; else c->outbox = frame;
+        c->outbox_tail = frame;
+    }
+    pthread_mutex_unlock(&c->lock);
+    if (!position) {
+        free(copy);
+        free(frame);
+        return 0;
+    }
+    poke(c);
+    return position;
+}
+
+static CettaTcpSendStatus tcp_send_lookup(CettaWsConnection *c, uint64_t position,
+                                          size_t *bytes_sent, bool consume) {
+    if (bytes_sent) *bytes_sent = 0u;
+    if (!c) return CETTA_TCP_SEND_WRITE_SHUT;
+    WsSendOutcome *popped = NULL;
+    CettaTcpSendStatus status = CETTA_TCP_SEND_PENDING;
+    pthread_mutex_lock(&c->lock);
+    if (position) {
+        for (WsSendOutcome **pp = &c->send_outcomes; *pp; pp = &(*pp)->next) {
+            if ((*pp)->position == position) {
+                WsSendOutcome *o = *pp;
+                status = o->status;
+                if (bytes_sent) *bytes_sent = o->bytes_sent;
+                if (consume) {
+                    *pp = o->next;
+                    popped = o;
+                }
+                pthread_mutex_unlock(&c->lock);
+                free(popped);
+                return status;
+            }
+        }
+        if (c->sent >= position) status = CETTA_TCP_SEND_SENT;
+        else if (c->shut_done & CETTA_TCP_SHUT_WR) status = CETTA_TCP_SEND_WRITE_SHUT;
+    } else if (c->shut_done & CETTA_TCP_SHUT_WR) {
+        status = CETTA_TCP_SEND_WRITE_SHUT;
+    }
+    pthread_mutex_unlock(&c->lock);
+    return status;
+}
+
+CettaTcpSendStatus cetta_tcp_send_status(CettaWsConnection *c, uint64_t position, size_t *bytes_sent) {
+    return tcp_send_lookup(c, position, bytes_sent, false);
+}
+
+CettaTcpSendStatus cetta_tcp_send_take_outcome(CettaWsConnection *c, uint64_t position, size_t *bytes_sent) {
+    return tcp_send_lookup(c, position, bytes_sent, true);
+}
+
+void cetta_tcp_cancel_send(CettaWsConnection *c, uint64_t position) {
+    if (!c || !c->raw || !position) return;
+    WsText *dropped_text = NULL;
+    WsSendOutcome *dropped_outcome = NULL;
+    pthread_mutex_lock(&c->lock);
+    if (c->outbox && c->outbox->position == position && c->outbox_in_flight) {
+        c->outbox->cancelled = true;
+        while (c->outbox && c->outbox->position == position && c->outbox_in_flight)
+            pthread_cond_wait(&c->outbox_cond, &c->lock);
+    }
+    WsText *prev = NULL;
+    for (WsText **pp = &c->outbox; *pp; ) {
+        WsText *cur = *pp;
+        if (cur->position == position) {
+            *pp = cur->next;
+            if (c->outbox_tail == cur) c->outbox_tail = prev;
+            cur->next = NULL;
+            dropped_text = cur;
+            break;
+        }
+        prev = cur;
+        pp = &cur->next;
+    }
+    for (WsSendOutcome **pp = &c->send_outcomes; *pp; pp = &(*pp)->next) {
+        if ((*pp)->position == position) {
+            dropped_outcome = *pp;
+            *pp = dropped_outcome->next;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&c->lock);
+    if (dropped_text) {
+        free(dropped_text->outcome);
+        free(dropped_text->bytes);
+        free(dropped_text);
+        poke(c);
+    }
+    free(dropped_outcome);
 }
 
 bool cetta_ws_sent(CettaWsConnection *c, uint64_t position) {
@@ -1689,33 +2996,119 @@ void cetta_ws_release(CettaWsConnection *c) {
     unreference(c);
 }
 
+int cetta_tcp_take_handoff_fd(CettaWsConnection *c) {
+    if (!c) return -1;
+    pthread_mutex_lock(&c->lock);
+    int fd = c->handoff_fd;
+    c->handoff_fd = -1;
+    pthread_mutex_unlock(&c->lock);
+    return fd;
+}
+
 #else
 
+CettaWsConnection *cetta_ws_open_ex(const char *url, uint32_t connect_timeout_ms,
+                                    size_t max_message_bytes, const char *ca_file,
+                                    const char *const *headers, size_t header_count,
+                                    const CettaWsOptions *options, int wakeup_fd) {
+    (void)url; (void)connect_timeout_ms; (void)max_message_bytes; (void)ca_file;
+    (void)headers; (void)header_count; (void)options; (void)wakeup_fd;
+    return NULL;
+}
 CettaWsConnection *cetta_ws_open(const char *url, uint32_t connect_timeout_ms,
-                                 size_t max_message_bytes, const char *ca_file, int wakeup_fd) {
-    (void)url; (void)connect_timeout_ms; (void)max_message_bytes; (void)ca_file; (void)wakeup_fd;
+                                 size_t max_message_bytes, const char *ca_file,
+                                 const char *const *headers, size_t header_count,
+                                 int wakeup_fd) {
+    (void)url; (void)connect_timeout_ms; (void)max_message_bytes; (void)ca_file;
+    (void)headers; (void)header_count; (void)wakeup_fd;
     return NULL;
 }
 CettaWsConnection *cetta_tcp_open(const char *url, uint32_t connect_timeout_ms,
-                                  size_t max_bytes, bool lines, const char *ca_file, int wakeup_fd) {
-    (void)url; (void)connect_timeout_ms; (void)max_bytes; (void)lines; (void)ca_file; (void)wakeup_fd;
+                                  size_t max_bytes, CettaTcpFraming framing,
+                                  const char *ca_file, unsigned options, int wakeup_fd) {
+    (void)url; (void)connect_timeout_ms; (void)max_bytes; (void)framing;
+    (void)ca_file; (void)options; (void)wakeup_fd;
     return NULL;
+}
+bool cetta_tcp_valid_posix_url(const char *url) {
+    (void)url;
+    return false;
+}
+CettaWsConnection *cetta_tcp_open_host_port(const char *host, uint16_t port,
+                                            CettaTcpFamily family,
+                                            uint32_t connect_timeout_ms,
+                                            size_t max_bytes, CettaTcpFraming framing,
+                                            unsigned options, int wakeup_fd) {
+    (void)host; (void)port; (void)family; (void)connect_timeout_ms;
+    (void)max_bytes; (void)framing; (void)options; (void)wakeup_fd;
+    return NULL;
+}
+int cetta_tcp_take_handoff_fd(CettaWsConnection *c) {
+    (void)c;
+    return -1;
 }
 CettaWsState cetta_ws_state(CettaWsConnection *c, CettaWsClosed *closed) {
     (void)c; (void)closed;
     return CETTA_WS_CLOSED;
 }
+bool cetta_ws_take_ex(CettaWsConnection *c, char **text, size_t *length, bool *is_binary) {
+    (void)c; (void)text; (void)length;
+    if (is_binary) *is_binary = false;
+    return false;
+}
 bool cetta_ws_take(CettaWsConnection *c, char **text, size_t *length) {
     (void)c; (void)text; (void)length;
     return false;
+}
+bool cetta_ws_take_bytes(CettaWsConnection *c, size_t max_bytes, char **bytes, size_t *length) {
+    (void)c; (void)max_bytes; (void)bytes; (void)length;
+    return false;
+}
+void cetta_ws_untake_ex(CettaWsConnection *c, char *text, size_t length, bool is_binary) {
+    (void)c; (void)length; (void)is_binary;
+    free(text);
 }
 void cetta_ws_untake(CettaWsConnection *c, char *text, size_t length) {
     (void)c; (void)length;
     free(text);
 }
+bool cetta_tcp_shutdown(CettaWsConnection *c, CettaTcpShutdownHow how) {
+    (void)c; (void)how;
+    return false;
+}
+bool cetta_tcp_shutdown_done(CettaWsConnection *c, CettaTcpShutdownHow how) {
+    (void)c; (void)how;
+    return true;
+}
 uint64_t cetta_ws_send(CettaWsConnection *c, const char *text, size_t length) {
     (void)c; (void)text; (void)length;
     return 0;
+}
+uint64_t cetta_ws_send_binary(CettaWsConnection *c, const char *bytes, size_t length) {
+    (void)c; (void)bytes; (void)length;
+    return 0;
+}
+uint64_t cetta_ws_ping(CettaWsConnection *c, const char *payload, size_t length) {
+    (void)c; (void)payload; (void)length;
+    return 0;
+}
+uint64_t cetta_tcp_send(CettaWsConnection *c, const char *bytes,
+                        size_t length, uint32_t timeout_ms) {
+    (void)c; (void)bytes; (void)length; (void)timeout_ms;
+    return 0;
+}
+CettaTcpSendStatus cetta_tcp_send_status(CettaWsConnection *c, uint64_t position, size_t *bytes_sent) {
+    (void)c; (void)position;
+    if (bytes_sent) *bytes_sent = 0u;
+    return CETTA_TCP_SEND_WRITE_SHUT;
+}
+CettaTcpSendStatus cetta_tcp_send_take_outcome(CettaWsConnection *c, uint64_t position, size_t *bytes_sent) {
+    (void)c; (void)position;
+    if (bytes_sent) *bytes_sent = 0u;
+    return CETTA_TCP_SEND_WRITE_SHUT;
+}
+void cetta_tcp_cancel_send(CettaWsConnection *c, uint64_t position) {
+    (void)c; (void)position;
 }
 bool cetta_ws_sent(CettaWsConnection *c, uint64_t position) {
     (void)c; (void)position;

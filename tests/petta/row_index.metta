@@ -29,3 +29,7 @@
 !(index:insert (get-state &projection) 1 "number" 1.0)
 !(tensor:to-expr (index:mask 1 (get-state &projection) (Eq "number" 1)))
 !(tensor:to-expr (index:mask 1 (get-state &projection) (Eq "number" 1.0)))
+!(index:insert (get-state &projection) 1 "type" "catalogue")
+!(tensor:to-expr (index:mask 1 (get-state &projection) (Kind "memory")))
+!(tensor:to-expr (index:mask 1 (get-state &projection) (Kind "catalogue")))
+!(tensor:to-expr (index:mask 1 (get-state &projection) (Not (Exists "time"))))

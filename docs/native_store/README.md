@@ -110,7 +110,12 @@ backend requirements.
 ```
 
 HE and Prime use `!(import! &self act)`. `act:open` returns an ordinary
-read-only Space. `act:workspace` supplies an editable overlay on the captured
+read-only Space. It validates the whole snapshot first: its checksum, the
+order of every key and every index entry, about 10 s for a million rows.
+`(act:open path digest)` opens a snapshot already validated once, given the
+SHA-256 that `act:info` reported for it then. A `CACT0001` snapshot with that
+digest is hashed once instead of walked again; any other file is refused as
+`corrupt`. `act:workspace` supplies an editable overlay on the captured
 base; additions and removals use the ordinary Space operations. It retains
 the base independently. `act:dump!` publishes a new immutable snapshot;
 `act:load!` copies atoms into an editable Space as one admission batch.
@@ -226,10 +231,9 @@ workload using the configured native test executable.
 The PeTTa `(library db)` interface exposes connections, ordinary captured
 Spaces and scoped transactions over this same owner. Start with the short
 [Space example](../../examples/kb/README.md#using-persistent-spaces).
-`store:open path "create-directory"` creates only the requested private leaf
-and synchronizes its parent entry before initialization. Its immediate parent
-must already be a private directory owned by the process; ancestors must exist
-durably.
+`store:open path "create-directory"` creates only the requested directory and
+synchronizes its parent entry before initialization. The parent must already
+exist durably.
 The existing `"create"` and `"existing"` modes retain their prior contracts.
 `"create-act-directory"` selects CDS3 only for a newly created store.
 `db:compact connection` builds and installs an ACT base; `db:info connection`
@@ -1459,10 +1463,16 @@ Import `(library store)` in PeTTa, or `store` in HE and Prime.
 
 - `(store:open path "create")` initializes a missing store, or opens an existing
   one. `"existing"` never initializes a store. Both return `(StoreOpened owner)`.
-- The directory must already exist durably, including its parent entry. It must
-  belong to the process user and have no group or other permission bits. The
-  owner does not create parent directories. It refuses an empty or damaged
-  published manifest instead of silently creating new state.
+- The directory must already exist durably, including its parent entry. Its file
+  permissions decide who may open it. The owner does not create parent
+  directories. It refuses an empty or damaged published manifest instead of
+  silently creating new state.
+- `(store:open path "readonly")` opens an existing store without reading its
+  base file first, so it takes the same time at any size. Lookups check every
+  bound, and operations that would write are refused as `ownership`.
+- `(store:verify owner)` reads the current revision completely, checking each
+  record's digest and the base file's digest, structure and key order. It
+  returns `StoreVerified`.
 - `(store:snapshot owner)` returns `(StoreSnapshot view epoch revision)`.
   It confirms the durability of a first-seen root before returning it.
 - `(store:view-info view)` returns `(StoreViewInfo epoch revision)` for a live
@@ -1513,6 +1523,44 @@ including negative and capacity dependencies. Unrelated scopes do not conflict.
 One root publishes all operations. A snapshot is a repeatable read view, not
 a one-use protocol authority. Applications must commit durable idempotency
 receipts together with their changes; a bounded reply cache is insufficient.
+
+## Bulk loads
+
+A bulk load replaces a store's whole contents in one publication, without
+writing the records twice.
+
+- `(store:bulk-open owner memory-bytes)` returns `(StoreBulkOpened load)`. Zero
+  selects 64 MiB of working memory.
+- `(store:bulk-put load key value)` adds a record. Keys must increase.
+- `(store:bulk-import-kv-file load path)` adds the records of a file and returns
+  `(StoreBulkImported count)`. The file holds `KV01`, then for each record the
+  lengths of its key and value as 32-bit little-endian numbers, and both bodies.
+- `(store:bulk-publish load verify)` publishes the records and returns their
+  `StoreSnapshot`. `True` first reads the finished file back. Earlier snapshots
+  keep the contents they captured.
+
+The load is refused as a `conflict` if another writer published after it was
+opened. A `busy` store keeps the load ready, so publishing can be tried again.
+`store:close` abandons a load that was not published.
+
+## Packed lists and ranked search
+
+`(store:delta-pack kind items)` returns `(StoreDeltaPacked bytes)`, a compact
+list of increasing 32-bit numbers. Kind 0 holds numbers alone, kind 1 pairs each
+with one bit, kind 2 with a second number, and kind 3 holds distinct numbers,
+each with a mask from 0 to 3. `(store:delta-count bytes)` returns
+`(StoreDeltaCount count)` without decoding the list. `(store:delta-unpack bytes
+limit)` returns `(StoreDeltaList count ((number value) ...))` with its first
+items, where the value is 0 in a kind 0 list.
+
+`(store:postings-bm25 view prefix terms weights documents limit)` ranks documents
+by BM25. The store holds a kind 2 list for each word, at the key formed by
+`prefix` and the word. Each item pairs a document's number with the word's counts
+in four fields, two bits each, and the document's length in the next eight bits,
+where 16 is the average. A term matches every word it begins, and a document must
+match every term. `weights` are the four fields' weights and `documents` the
+number of documents. `(StoreBm25Hits count ((document score) ...))` reports how
+many documents match and the best of them, highest score first.
 
 ## Reads without materializing the archive
 

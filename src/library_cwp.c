@@ -84,6 +84,15 @@ static Atom *cwp_call(Arena *arena, Atom **args, uint32_t nargs) {
         result = unavailable(arena, errno == ENOENT || errno == ECONNREFUSED ? "absent" : "connect");
         goto done;
     }
+    /* The service must be this user's own: a reply from another user's
+     * process is never read as a task or a receipt. */
+    struct ucred peer;
+    socklen_t peer_size = sizeof(peer);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_size) || peer_size != sizeof(peer) ||
+        peer.uid != geteuid()) {
+        result = unavailable(arena, "foreign-owner");
+        goto done;
+    }
     memcpy(packet, "CWP1", 4); packet[4] = (unsigned char)code; packet[5] = (unsigned char)name_len;
     memcpy(packet + 6, name, name_len); memcpy(packet + 6 + name_len, body, body_len);
     ssize_t sent;
@@ -91,9 +100,12 @@ static Atom *cwp_call(Arena *arena, Atom **args, uint32_t nargs) {
         if (!ready(fd, POLLOUT, deadline)) break;
     if (sent != (ssize_t)size) { result = unavailable(arena, "send"); goto done; }
     ssize_t got;
-    while ((got = recv(fd, packet, CWP_REPLY_MAX, 0)) < 0 && (errno == EAGAIN || errno == EINTR))
+    /* MSG_TRUNC answers a packet's whole length, so a reply longer than the
+     * protocol allows is refused whole instead of read cut short. */
+    while ((got = recv(fd, packet, CWP_REPLY_MAX, MSG_TRUNC)) < 0 && (errno == EAGAIN || errno == EINTR))
         if (!ready(fd, POLLIN, deadline)) break;
     if (got < 0) { result = unavailable(arena, "timeout"); goto done; }
+    if ((size_t)got > CWP_REPLY_MAX) { result = unavailable(arena, "oversized"); goto done; }
     result = cetta_cwp_decode_reply(arena, packet, (size_t)got);
 done:
     if (fd >= 0) close(fd);

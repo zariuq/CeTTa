@@ -1,5 +1,6 @@
 ; Shared HE typing canaries derived from the pinned upstream Rust behavior.
-; Run under he, he-compat, extended, and he-prime.
+; Run under he, he-compat and extended; he-dtt runs its own copy, which
+; differs where its dependent typing makes a value of type Atom gradual.
 (: SharedR Type)
 (: SharedA Type)
 (: SharedB Type)

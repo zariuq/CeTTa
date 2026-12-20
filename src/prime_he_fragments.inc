@@ -298,7 +298,7 @@ static bool prime_he_native_binder(Atom *root) {
     return found || !ok;
 }
 
-/* A telescope component `(: $x A)`, the `he-prime` binder that names its
+/* A telescope component `(: $x A)`, HE's dependent binder that names its
  * argument: its variable and its domain. */
 static bool prime_he_binder_component(Atom *component, Atom **var_out,
                                       Atom **domain_out) {
@@ -907,7 +907,7 @@ static PrimeHeCandidates prime_he_leaf_candidates(Space *space, Arena *a,
                                 .derivations = items,
                                 .derivation_len = count};
     /* A declaration whose type applies a declared type family outside the
-     * family's domain declares nothing, as in `he-prime`: its type is not
+     * family's domain declares nothing, as in HE's dependent typing: its type is not
      * formed, and the failed attempts of its formation answer for it. */
     PrimeHeAttemptList ill_formed = {0};
     size_t kept = 0u;
@@ -2190,7 +2190,7 @@ static PrimeHolVerdict prime_hol_check_meta(Arena *a, Atom *term,
 
 /* A telescope component `(: $x A)` names its argument: the components after
  * it and the result see the argument itself for `$x`.  Upstream HE has no
- * such binder; it is the `he-prime` extension.  A derivation through a
+ * such binder; it is HE's dependent binder.  A derivation through a
  * declaration with such components is a dependent derivation, and the
  * hosted LF kernel decides it, in the deep embedding of HE's typing rules
  * as an LF signature:

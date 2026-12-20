@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from test_telegram_transport import TOKEN, Peer, peer
@@ -106,8 +107,23 @@ with tempfile.TemporaryDirectory(prefix='cetta-cwp-') as temp:
             for mode, out, err in metta(f'!(import! &self cwp)\n!(cwp:call "{silent}" 1 "" "" 300)\n', 'he'):
                 assert out[-1] == '(cwp:unavailable timeout)', (mode, out, err)
             assert time.monotonic() - started < 5
+            # A reply longer than the protocol allows is refused whole, never
+            # read cut short. (The owner check passes for this user's own
+            # services above; another user's cannot be staged unprivileged.)
+            oversized = root / 'oversized.sock'
+            loud = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            loud.bind(str(oversized)); loud.listen(4)
+            def answer():
+                connection, _ = loud.accept()
+                with connection:
+                    connection.recv(70000)
+                    connection.send(b'CWP1' + bytes([64, 0]) + b'x' * (255 + 65536 + 1))
+            threading.Thread(target=answer, daemon=True).start()
+            for mode, out, err in metta(f'!(import! &self cwp)\n!(cwp:call "{oversized}" 1 "" "" 5000)\n', 'he'):
+                assert out[-1] == '(cwp:unavailable oversized)', (mode, out, err)
+            loud.close()
         finally:
             proc.send_signal(signal.SIGTERM); proc.communicate(timeout=15)
             listener.close(); mute.close()
     print('cwp client: delivery read, acknowledged, send submitted and receipted from MeTTa (HE and PeTTa); '
-          'absent and silent services reported within the timeout')
+          'absent and silent services reported within the timeout; an oversized reply refused')

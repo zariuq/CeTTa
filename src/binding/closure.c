@@ -144,7 +144,14 @@ Atom *bindings_capture_value(Arena *arena, const Bindings *bindings) {
         .references = 1u,
     };
     arena_init_detached(&captured->syntax);
-    if (!bindings_clone(&captured->bindings, bindings) ||
+    bool cloned = bindings_clone(&captured->bindings, bindings);
+    /* A place in a shared computation belongs to the call still reading it.
+     * The saved value drops it: a later demand then answers for itself. */
+    if (cloned && prime_need_reader_context_can_promote(
+            bindings_reader_context_view(&captured->bindings),
+            bindings_need_view(&captured->bindings), &captured->syntax) != CETTA_MATCH_MATCHED)
+        bindings_reader_context_set(&captured->bindings, NULL);
+    if (!cloned ||
         !bindings_promote_atoms_to_arena(&captured->bindings, &captured->syntax)) {
         captured_bindings_release(captured);
         return NULL;

@@ -125,6 +125,49 @@
    (function
      (chain (eval (__cetta_lib_str python-lower $text)) $result (return $result))))
 
+; Code-point word wrap with tab expansion (default tabstop 8, CR/LF resetting
+; the column), ASCII control whitespace normalized to space, splitting on ASCII
+; whitespace runs, Unicode whitespace edge-chunk dropping, breaking long words
+; across code-point widths without hyphen breaks, and no invented width cap.
+; Reads Python surrogatepass UTF-8 (preserving lone surrogates and NUL) and
+; refuses other malformed bytes or non-positive widths.
+(= (str:wrap-codepoints $text $width)
+   (function
+     (chain (eval (__cetta_lib_str wrap-codepoints $text $width 8)) $result (return $result))))
+(= (str:wrap-codepoints $text $width $tabsize)
+   (function
+     (chain (eval (__cetta_lib_str wrap-codepoints $text $width $tabsize)) $result (return $result))))
+; CPython 3.12's str.casefold over Unicode 15.0.0: full case folding (C and F
+; mappings), context-independent, expanding one code point to up to three
+; (e.g. ß -> ss, ﬁ -> fi, Σ -> σ, ς -> σ, İ -> i + U+0307, K -> k).
+; The text is read as str:python-codepoints reads it, so lone surrogates are
+; kept; other malformed bytes are refused.
+(= (str:python-casefold $text)
+   (function
+     (chain (eval (__cetta_lib_str python-casefold $text)) $result (return $result))))
+
+; CPython 3.12's str.upper: full Unicode 15.0.0 uppercase, one to three code
+; points for each (ß -> SS). The text is read as str:python-casefold reads it.
+(= (str:python-upper $text)
+   (function
+     (chain (eval (__cetta_lib_str python-upper $text)) $result (return $result))))
+
+; CPython 3.12's repr of a text: quoted, with characters that str.isprintable
+; refuses escaped. The text is read as str:python-codepoints reads it.
+(= (str:python-repr $text)
+   (function
+     (chain (eval (__cetta_lib_str python-repr $text)) $result (return $result))))
+
+; Percent-encoding (RFC 3986): a text's UTF-8 bytes but the unreserved characters
+; and those of SAFE as %XX; and back, with U+FFFD for what is not UTF-8.  See
+; (library uri).
+(= (str:percent-encode $text $safe)
+   (function
+     (chain (eval (__cetta_lib_str percent-encode $text $safe)) $result (return $result))))
+(= (str:percent-decode $text)
+   (function
+     (chain (eval (__cetta_lib_str percent-decode $text)) $result (return $result))))
+
 ; The codepoints of a text as a list value of one-codepoint strings, so that
 ; [$c | $rest] matches over its characters.
 (= (str:codepoints $text)
@@ -298,3 +341,51 @@
 (= (str:unwrap-envelopes $text $head $depth)
    (function
      (chain (eval (__cetta_lib_str unwrap-envelopes $text $head $depth)) $result (return $result))))
+
+; Unicode character data (Unicode 15.1.0), trimming/splitting by property mask,
+; code-point substring search, and raw byte construction.
+(= (str:byte-values $text)
+   (function
+     (chain (eval (__cetta_lib_str byte-values $text)) $result (return $result))))
+(= (str:siphash13 $k0 $k1 $text)
+   (function
+     (chain (eval (__cetta_lib_str siphash13 $k0 $k1 $text)) $result (return $result))))
+(= (str:codepoint-values $text)
+   (function
+     (chain (eval (__cetta_lib_str codepoint-values $text)) $result (return $result))))
+(= (str:from-bytes $values)
+   (function
+     (chain (eval (__cetta_lib_str from-bytes $values)) $result (return $result))))
+(= (str:from-codepoints-generalized $values)
+   (function
+     (chain (eval (__cetta_lib_str from-codepoints-generalized $values)) $result (return $result))))
+(= (str:case-map $kind $text)
+   (function
+     (chain (eval (__cetta_lib_str case-map $kind $text)) $result (return $result))))
+(= (str:props-all $mask $text)
+   (function
+     (chain (eval (__cetta_lib_str props-all $mask $text)) $result (return $result))))
+(= (str:props-any $mask $text)
+   (function
+     (chain (eval (__cetta_lib_str props-any $mask $text)) $result (return $result))))
+(= (str:code-props $cp)
+   (function
+     (chain (eval (__cetta_lib_str code-props $cp)) $result (return $result))))
+(= (str:trim-props $mask $side $text)
+   (function
+     (chain (eval (__cetta_lib_str trim-props $mask $side $text)) $result (return $result))))
+(= (str:trim-chars $chars $side $text)
+   (function
+     (chain (eval (__cetta_lib_str trim-chars $chars $side $text)) $result (return $result))))
+(= (str:split-props $mask $limit $text)
+   (function
+     (chain (eval (__cetta_lib_str split-props $mask $limit $text)) $result (return $result))))
+(= (str:rsplit-props $mask $limit $text)
+   (function
+     (chain (eval (__cetta_lib_str rsplit-props $mask $limit $text)) $result (return $result))))
+(= (str:find-index $sub $text)
+   (function
+     (chain (eval (__cetta_lib_str find-index $sub $text)) $result (return $result))))
+(= (str:rfind-index $sub $text)
+   (function
+     (chain (eval (__cetta_lib_str rfind-index $sub $text)) $result (return $result))))

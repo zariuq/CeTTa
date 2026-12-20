@@ -158,6 +158,7 @@ int main(void) {
     assert(cetta_native_handle_alloc(&left->session.libraries, "session-test", &native, native_close, &id));
     select_names(right);
     assert(cetta_runtime_session_init(&right->session, &right->storage, CETTA_LANGUAGE_HE, NULL));
+    assert(right->session.libraries.session.profile == cetta_profile_he_formal());
     assert(cetta_runtime_session_open_root(&right->session, &right->storage));
     eval_exchange_library_context(&right->session.libraries);
     eval_resources_exchange(right->session.resources);

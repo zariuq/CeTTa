@@ -1,0 +1,4 @@
+(got (boom 4 5) "1")
+(got (boom 4 5) "1")
+(read (+ 1 2))
+(kept (cdr-atom (a boom 4 5)))

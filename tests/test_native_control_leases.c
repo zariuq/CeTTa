@@ -6433,7 +6433,7 @@ static void binding_role_case(unsigned which) {
     } else if(which==9u) {
         Outcome seed;outcome_init(&seed);seed.atom=atom_int(&arena,7);
         seed.result_form=CETTA_CALL_RESULT_EXPRESSION;
-        eval_delayed_outcome_for_caller(&space,&arena,NULL,NULL,&seed,-1,true,&rows);
+        eval_delayed_outcome_for_caller(&space,&arena,NULL,NULL,&seed,-1,true,false,&rows);
         assert(rows.len==1u && rows.items[0].result_form==CETTA_CALL_RESULT_COMPLETED_VALUE);
         outcome_free_fields(&seed);
     } else if(which==10u) {
@@ -16171,7 +16171,9 @@ static void br_promotion_control_destroy(void *raw) {
 static void call_source_promotion_cycle_controls(Space *space,Space *other,
     Arena *syntax,const Bindings *world) {
     RefusalDemand demand;
-    refusal_demand_open(&demand,space,syntax,world,"(+ 1 2)",NULL,NULL);
+    /* A closed scalar skips the source hub. Read a registry binding
+     * so this test actually owns a reader and its parent episode. */
+    refusal_demand_open(&demand,space,syntax,world,"(+ &resident-value 1)",NULL,NULL);
     CHECK(prime_need_call_force(space,syntax,demand.reference,demand.thunk,-1,&demand.out,true));
     PrimeEvalStackFrame *frame=demand.driver.top;assert(frame && frame->call_force_reader);
     PrimeNeedCallLink *link=frame->call_force_reader->link;
@@ -16792,7 +16794,7 @@ static void call_source_context_name_identity_controls(Space *space,Space *alter
         if(left && which==4u && context_slot) {
             bool found=false;
             for(size_t i=0u;i<context_slot->inputs->context_count;i++)
-                if(context_slot->inputs->contexts[i].name==g_builtin_syms.amp_here) {
+                if(context_slot->inputs->contexts[i].symbol==g_builtin_syms.amp_here) {
                     found=true;CHECK(!(context_slot->source->context_names_observed & EVAL_CONTEXT_ROLE_HERE));
                 }
             CHECK(found);
@@ -16804,7 +16806,7 @@ static void call_source_context_name_identity_controls(Space *space,Space *alter
             g_context_here_depth--;
             g_prime_eval_stack_driver=previous_driver;
             for(size_t i=0u;i<context_slot->inputs->context_count;i++)
-                if(context_slot->inputs->contexts[i].name==g_builtin_syms.amp_here)
+                if(context_slot->inputs->contexts[i].symbol==g_builtin_syms.amp_here)
                     CHECK(!(context_slot->source->context_names_observed & EVAL_CONTEXT_ROLE_HERE));
             CHECK(!context_slot->source->input_refused);
         }
@@ -17094,7 +17096,7 @@ static void flat_source_service_controls(Space *space,Arena *syntax,const Bindin
     unsigned effects=br_resident_effects;
     Bindings allocated;bindings_init(&allocated);Atom *reference=NULL;
     CHECK(prime_need_allocate_ref(syntax,
-        parse_one(syntax,pure ? "(+ 20 21)" : "(let $_ (println! flat-service-effect) 41)"),
+        parse_one(syntax,pure ? "(+ &resident-value 34)" : "(let $_ (println! flat-service-effect) 41)"),
         world,&allocated,&reference));
     bool installed=false;
     CHECK(prime_need_call_sources_prepare(space,syntax,&reference,1u,
@@ -17247,7 +17249,7 @@ static void flat_source_consumer_revocation_case(Space *space,Arena *syntax,
     for(size_t i=0u;i<3u;i++) {
         Bindings next;bindings_init(&next);
         Atom *origin=i ? atom_expr3(syntax,atom_symbol_id(syntax,g_builtin_syms.op_plus),
-            references[i-1u],atom_int(syntax,0)) : parse_one(syntax,"(+ 20 21)");
+            references[i-1u],atom_int(syntax,0)) : parse_one(syntax,"(+ &resident-value 34)");
         CHECK(prime_need_allocate_ref(syntax,origin,&heap,&next,&references[i]));
         bindings_replace(&heap,&next);
         bool installed=false;
@@ -17480,24 +17482,24 @@ static void call_source_refusal_controls(Space *space,Arena *syntax,const Bindin
         frame->call_force_reader && frame->call_force_reader->slot==slot);
     g_eval_completion_tracker=outer;refusal_demand_close(&demand);
 
-    /* An unadmitted context transfer is incomplete; the input profile has
-     * not established that the receiver lacks authority to run it. */
+    /* A first-answer consumer tries to share the context transfer.
+     * The whole-bag path runs it directly in one world. */
     episode=cetta_eval_episode_begin(NULL,-1);g_eval_completion_tracker=&episode;
-    refusal_demand_open(&demand,space,syntax,world,"(metta 7 %Undefined% &self)",NULL,NULL);
-    CHECK(prime_need_call_force(space,syntax,demand.reference,demand.thunk,-1,&demand.out,true));
-    frame=demand.driver.top;assert(frame && frame->call_force_reader);
-    slot=frame->call_force_reader->slot;
-    for(unsigned poll=0u;poll<10000u && demand.driver.top==frame &&
-            !episode.interrupted && !demand.out.len;poll++)
-        prime_need_call_force_resume(frame);
-    if(demand.out.len) {
-        CHECK(demand.out.len==1u && atom_eq(demand.out.items[0].atom,atom_int(syntax,7)));
-    } else {
-        CHECK(episode.interrupted && episode.completion!=CETTA_EVAL_INCOMPLETE_EFFECT_DENIED &&
-            episode.completion!=CETTA_EVAL_COMPLETE && frame->call_force_reader &&
-            frame->call_force_reader->slot==slot);
-    }
+    Atom *transfer=parse_one(syntax,"(metta 7 %Undefined% &self)");
+    EvalObservationDemandGuard first_answer=eval_observation_demand_enter(
+        (CettaObservationDemand){.completion=CETTA_OBSERVATION_FIRST},transfer);
+    refusal_demand_open_value(&demand,space,syntax,world,transfer,NULL,NULL);
+    /* A refusal to share is local to the reader. Ordinary force can run
+     * the authorized request without reporting a permission failure. */
+    demand.driver.raw_call_depth++;
+    CHECK(prime_eval_stack_schedule_force(space,syntax,demand.reference,demand.thunk,-1,&demand.out));
+    demand.driver.raw_call_depth--;
+    CHECK(demand.driver.top && !demand.driver.top->call_force_reader);
+    CHECK(refusal_drive(&demand.driver,10000u));
+    CHECK(!episode.interrupted && demand.out.len==1u &&
+        atom_eq(demand.out.items[0].atom,atom_int(syntax,7)));
     g_eval_completion_tracker=outer;refusal_demand_close(&demand);
+    eval_observation_demand_leave(&first_answer);
 
     /* A pure observer cannot run the effect, but it cannot poison the
      * retained producer for a later receiver that holds the authority. */
@@ -19424,6 +19426,11 @@ static PrimeNeedArgumentMode demand_linear_oracle(SymbolId head,
 
 static void *demand_index_thread_control(void *raw) {
     bool *ok=raw;
+    /* Both the builtin names and their table are thread-local. */
+    SymbolTable symbols;
+    symbol_table_init(&symbols);
+    symbol_table_init_builtins(&symbols,&g_builtin_syms);
+    g_symbols=&symbols;
     CettaLibraryContext context;
     cetta_library_context_init_for_language_profile(&context,CETTA_LANGUAGE_PRIME,
         cetta_profile_prime_default());
@@ -19431,9 +19438,12 @@ static void *demand_index_thread_control(void *raw) {
     *ok=prime_need_argument_mode(g_builtin_syms.match,3u,0u)==
         PRIME_NEED_ARGUMENT_SPACE_REFERENCE &&
         prime_need_argument_mode(g_builtin_syms.match,3u,1u)==
-        PRIME_NEED_ARGUMENT_PATTERN && g_prime_need_demand_index.prepared;
+        PRIME_NEED_ARGUMENT_PATTERN && g_prime_need_demand_index.prepared &&
+        g_prime_need_demand_index.symbol_instance==symbols.instance_id;
     eval_swap_library_context(previous);
     cetta_library_context_free(&context);
+    g_symbols=NULL;
+    symbol_table_free(&symbols);
     /* The real pthread destructor releases this thread's derived table. */
     return NULL;
 }

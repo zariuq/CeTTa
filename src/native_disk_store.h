@@ -47,6 +47,14 @@ CettaDiskStoreStatus cetta_disk_store_open_created(const char *directory,
  * unchanged; conversion is an explicit maintenance operation. */
 CettaDiskStoreStatus cetta_disk_store_open_created_act(const char *directory,
     const CettaDiskStoreLimits *limits,CettaDiskStore **out);
+/* Open for reading only. The base is mapped on demand instead of being read
+ * and hashed first, so opening takes the same time at any size; lookups check
+ * every bound. Operations that would write are refused. */
+CettaDiskStoreStatus cetta_disk_store_open_readonly(const char *directory,
+    const CettaDiskStoreLimits *limits,CettaDiskStore **out);
+/* Read the current revision completely: every record and its digest, and the
+ * base file's digest, structure and key order. */
+CettaDiskStoreStatus cetta_disk_store_verify(CettaDiskStore *store);
 /* Physical commit-domain equality only: no freshness or write authority. */
 bool cetta_disk_store_view_same_domain(const CettaDiskStoreView *left,
     const CettaDiskStoreView *right);
@@ -60,6 +68,10 @@ void cetta_disk_store_storage(const CettaDiskStore *,struct CettaStorageCensus *
 /* The caller holds its exclusive owner use. A lost post-publication reply
  * resource must use the same write gate as an uncertain filesystem reply. */
 void cetta_disk_store_require_recovery(CettaDiskStore *store);
+/* Owner handles of this process that are write-poisoned now: an uncertain
+ * publication outcome that neither recover nor the last close has cleared.
+ * A service that keeps one owner for its life must not serve past it. */
+size_t cetta_disk_store_uncertain_owners(void);
 CettaDiskStoreStatus cetta_disk_store_snapshot(CettaDiskStore *store, CettaDiskStoreView **out);
 /* Own another descriptor for exactly this captured root, without reopening
  * the publisher or confirming a later revision. The source stays borrowed
@@ -210,5 +222,28 @@ CettaDiskStoreStatus cetta_disk_store_collect(CettaDiskStore *store, uint64_t *r
  */
 CettaDiskStoreStatus cetta_disk_store_backup(const CettaDiskStoreView *view,
     const char *destination);
+
+/* A value's bytes in place, while the view is open. False when the value is
+ * not in the mapped base; read it with cetta_disk_store_blob_read then. */
+bool cetta_disk_store_blob_mmap_view(const CettaDiskStoreView *view,
+    CettaDiskStoreBlob blob, CettaDiskBytes *out);
+
+/* Replace a store's whole contents with records given in increasing key order.
+ * They are written to a new base within memory_bytes (0 selects 64 MiB), and
+ * one publication makes them visible. It is refused as a conflict if another
+ * writer published after the load was opened. A busy store keeps the load
+ * ready: call publish again. An imported file holds "KV01", then for each
+ * record the key and value lengths as 32-bit little-endian numbers and the
+ * bytes of both. */
+typedef struct CettaDiskBulk CettaDiskBulk;
+CettaDiskStoreStatus cetta_disk_store_bulk_open(CettaDiskStore *store,
+    size_t memory_bytes, CettaDiskBulk **out);
+CettaDiskStoreStatus cetta_disk_store_bulk_put(CettaDiskBulk *bulk,
+    CettaDiskBytes key, CettaDiskBytes value);
+CettaDiskStoreStatus cetta_disk_store_bulk_import_kv_file(CettaDiskBulk *bulk,
+    const char *path, uint64_t *records_out);
+CettaDiskStoreStatus cetta_disk_store_bulk_publish(CettaDiskBulk *bulk,
+    bool verify, CettaDiskStoreView **out);
+void cetta_disk_store_bulk_close(CettaDiskBulk *bulk);
 
 #endif

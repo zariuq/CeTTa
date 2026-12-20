@@ -223,10 +223,12 @@
 
 (: json:array-items (-> %Undefined% Atom))
 (= (json:array-items $value)
-   (function (case $value (((JsonArray $items) (return $items))))))
+   (function (chain (context-space) $context (chain (metta (case $value
+     (((JsonArray $items) $items))) %Undefined% $context) $answer (return $answer)))))
 (: json:object-pairs (-> %Undefined% Atom))
 (= (json:object-pairs $value)
-   (function (case $value (((JsonObject $pairs) (return $pairs))))))
+   (function (chain (context-space) $context (chain (metta (case $value
+     (((JsonObject $pairs) $pairs))) %Undefined% $context) $answer (return $answer)))))
 
 (: json:to-legacy (-> %Undefined% Atom))
 (= (json:to-legacy $value)

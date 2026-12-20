@@ -36,7 +36,7 @@ static bool cetta_observation_work_reserve(
     return true;
 }
 
-static bool cetta_observation_value_contains_var(
+bool cetta_observation_value_contains_var(
         BindingValue value, VarId variable) {
     const Atom *root = value.skeleton;
     bool contextual = binding_value_is_contextual(value);

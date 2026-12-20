@@ -210,6 +210,28 @@ int main(int argc, char **argv) {
         }
         parser_host_projection_v1_free(projection);
     }
+    if (!benchmark) {
+        /* In HE a float may be written with an exponent and no fraction;
+         * words strtod alone would also take stay symbols. */
+        static const WordCase he_cases[] = {
+            FLOAT("1e0", 1.0), FLOAT("1e400", INFINITY), FLOAT("1e-400", 0.0),
+            FLOAT("2E-3", 0.002), FLOAT("-1e3", -1000.0), FLOAT("+5e+2", 500.0),
+            SYMBOL("inf", "inf"), SYMBOL("NaN", "NaN"), SYMBOL("0x10", "0x10"),
+            SYMBOL("1e", "1e"), SYMBOL("e5", "e5"), SYMBOL("1e5x", "1e5x"),
+        };
+        parser_set_rational_literals_enabled(true);
+        parser_set_namespace_sugar_enabled(false);
+        parser_set_he_exponent_floats(true);
+        for (size_t index = 0; index < sizeof(he_cases) / sizeof(he_cases[0]); index++) {
+            size_t pos = 0u;
+            arena_reset(&legacy, legacy_root);
+            Atom *atom = parse_sexpr(&legacy, he_cases[index].source, &pos);
+            expect(pos == strlen(he_cases[index].source) &&
+                       expected_value(atom, &he_cases[index], true, false),
+                   "HE exponent float", he_cases[index].source, true, false);
+        }
+        parser_set_he_exponent_floats(false);
+    }
     term_universe_free(&universe);
     arena_free(&legacy);
     arena_free(&persistent);

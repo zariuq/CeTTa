@@ -20,7 +20,7 @@ result all keep it.  Two positions run it:
 
   - an equation whose right-hand side is exactly a variable bound at a
     holding parameter, in a function whose applicable result types all run
-    (none of them Atom, Data or (Data T)):
+    (none is Proc, Atom or a data type such as Data or (Data T)):
 
         (: pick (-> Atom %Undefined%))
         (= (pick $x) $x)
@@ -39,6 +39,11 @@ runs    The default, and the lane's behaviour without the setting.  The
 stays   Held text is a completed value from then on.  No position runs it:
         (+ 1 2), and (swapped - 3 10).  Only explicit evaluation (eval,
         metta, evalc, a chain the program writes) runs it.
+
+Returning a held parameter directly to Proc preserves it in both readings.
+For example, with `(: hold (-> Atom Proc))` and `(= (hold $x) $x)`,
+`(hold (+ 1 2))` returns the expression and `(eval (hold (+ 1 2)))` gives 3.
+An equation with a computation in its body still performs that computation.
 
 A value that was computed before it reached a holding parameter is that
 value under both readings.  So is closed text read from a space, which is

@@ -49,36 +49,124 @@ The cache is local to this checkout and does not certify another machine.
 The complete suite, in stages
 -----------------------------
 
-test-all runs in four stages, cheapest first:
+Run all five stages and then the profile interface checks in one invocation.
 
-    make main-readiness-suite
+    make test-qualify ORDINARY_PERFORMANCE_BASELINE_REV=HEAD^
 
-Correctness comes first: test-all's own gates, which are unit and fixture
-checks. Then the asymptotic checks, which measure how time or memory grows
-with size; they run one at a time, since other runs would disturb them. Then
-the examples. Then the comprehensive sweeps: whole corpora under each switch,
-generated programs, and the mutation tests, which check that a test catches
-the defects it is for. The run stops after the first stage with a failure.
+Use the usual build settings. Choose the revision the change will replace as
+the performance baseline. The performance gate retains its default of HEAD~1
+when no baseline is supplied. Its first use may have to build that revision.
+A later run with the same revision and build settings reuses the executable.
+Changing only the suite schedule does not invalidate this build.
+The candidate uses its own archive with working library edits applied.
+Only a clean checkout can supply a staged baseline for a future revision.
 
-Within a stage, the gates that failed when last run go first, then the
-longest. The gates that build another configuration run one at a time; the
-others run three at a time (MAIN_READINESS_SUITE_JOBS). After a repair, rerun
-only what failed:
+The five stages of make test-all run in this order.
 
-    make main-readiness-suite-failed
+1. Asymptotic checks start with test-ordinary-performance. The runner builds
+   only that gate's prerequisites before starting it. Growth checks run one
+   at a time so other gates cannot disturb their measurements.
+2. Performance runs the three large Prime examples against the same
+   baseline on the same host. Both versions must match the expected output
+   exactly. Each example must meet the ordinary instruction-count rule.
+   A missing counter or an unsuccessful run cannot pass. A candidate taking
+   more than four times the reference duration is stopped as a runaway.
+   Wall time alone never earns a pass. Measurements are written to
+   runtime/ordinary-performance/prime-performance.json.
+3. Correctness checks cover unit tests and fixtures. In this stage the
+   ordinary test target includes test-main-corpus, so its default corpus
+   runs once and its backend checks still run.
+4. Examples run in their own stage.
+5. Comprehensive checks run the corpora under each switch, generated
+   programs, mutation tests and alternate build configurations.
 
-or one stage, or named gates:
+The runner stops after a failed stage. To get all failures from one run, use
+make test-qualify SUITE_KEEP_GOING=1. The command still exits unsuccessfully
+if any stage fails. Use make test-all for the five stages without test-profiles.
 
-    python3 scripts/cetta_main_readiness.py --tier suite --stage comprehensive
-    python3 scripts/cetta_main_readiness.py --tier suite --target test-megalodon
+Iteration
+~~~~~~~~~
 
-Each gate's latest output is runtime/main-readiness/suite/logs/GATE.log, and
-every result is appended to runtime/main-readiness/suite/results.tsv.
+Preview the changed files and the checks they select, then run that plan.
 
-A gate joins a stage in the Makefile, next to its rule: test-all for
-correctness, otherwise test-asymptotic, test-examples or test-comprehensive.
-A feature whose broad check belongs to a later stage keeps a small essential
-check in correctness, so the first stage still covers it.
+    make test-changed-plan SUITE_BASE=HEAD
+    make test-changed SUITE_BASE=HEAD
+
+The default base is HEAD^, which includes the last commit and work in
+progress. Use HEAD to check only work in progress. Both sides of renames,
+deletions, staged edits and untracked files count. The iteration suite
+always runs the whole asymptotic stage. It adds checks for the affected
+areas, directly named consumers and previously failed or blocked gates.
+If a complete run on the clean base revision in this configuration
+recorded the identical failure log, the plan names that failure separately
+when it falls outside the changed areas. Changing a relevant input always
+selects the check, even for an existing failure. Missing evidence or a
+different failure log forces a retry. The full suite uses no such filter.
+Changes to engine source also select the profile checks.
+In an iteration the symbol census, proof-search mutations and read-ahead
+mutations can run with correctness checks. The full suite keeps those
+checks in the comprehensive stage.
+
+The ownership rules in scripts/cetta_suite_scope.py cover the evaluator,
+the search, open-equation and prepared machines, space.c, MeTTa libraries,
+dialect fixtures and selected test drivers. Shared engine changes exercise
+HE, PeTTa and Prime, and select the profile checks. Changes to the library
+also exercise Prime scope. A clean qualification records the generated
+standard library digest to detect edits to the ignored header. Changes to
+the build, runner or tests/support harness, an unknown path or a comparison with no changes select full
+qualification. A focused result is labeled ITERATION. These rules select
+regression coverage by area. Run test-qualify before landing a change.
+
+For a specific diagnosis the existing selectors still work.
+
+    make test-all SUITE_FAILED=1
+    make test-all SUITE_STAGE=correctness
+    make test-asymptotic
+    make test-performance
+    make test-comprehensive
+    make test-all SUITE_TARGETS='test-list-numeric-sequences test-main-corpus'
+
+Scheduling and evidence
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The suite makes shared files and the required runtime-stats products before
+launching their consumers. Each gate inherits the requested configuration
+through CETTA_SUITE_STAGE. Alternate configurations share generated files,
+so only one such build writes at a time. Its individual compilations can run
+in parallel with one another and with independent checks.
+
+The mutation gates reuse configuration-specific objects. A change to the
+mutated source, its included files or its generator invalidates the affected
+objects. Every rejection check runs on each invocation. The symbol census
+checks each translation unit's preprocessing result and dependency contents
+before reusing its declarations. Classification runs on every invocation.
+
+SUITE_JOBS sets the worker count. Its default is half the available logical
+CPUs, at least one. SUITE_MEMORY_MIB sets a planning budget. The scheduler
+also considers available memory, the enclosing cgroup and each gate's peak
+on prior runs. An oversized gate runs alone. Estimates control concurrency
+and do not change any assertion or deadline.
+
+Inspect runtime/main-readiness/suite for the following records.
+
+    logs/GATE.log   latest output for one gate or prebuild
+    results.tsv     completion times, stage, status and elapsed seconds
+    peaks.tsv       worker slots and observed peak resident MiB per gate
+    last-run.json   stage timings, scope, prebuilds, gates and failures
+    base-*.json     clean revision failure digests and standard library identity
+
+Memory figures combine periodic process-tree samples and individual child
+high-water marks. Shared pages can be counted more than once. A blocked gate
+did not run because a prerequisite failed. SUITE_FAILED=1 retries it.
+main-readiness-suite and main-readiness-suite-failed use the same runner.
+
+Declare each gate in the Makefile beside its rule, in exactly one of
+SUITE_ASYMPTOTIC_GATES, SUITE_PERFORMANCE_GATES, SUITE_CORRECTNESS_GATES,
+SUITE_EXAMPLES_GATES or
+SUITE_COMPREHENSIVE_GATES. Stage entry points have no prerequisites. A
+configuration probe belongs in comprehensive. Keep a focused correctness
+check for any feature whose broad sweep runs later.
+
 
 Stronger qualification
 ----------------------

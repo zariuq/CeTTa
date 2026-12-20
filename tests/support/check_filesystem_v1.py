@@ -46,7 +46,8 @@ def main():
         if not (aliases / name).is_symlink(): (aliases / name).symlink_to("../walk-target")
     count = 0
 
-    def run(language, name, source=None, path=None, *, cwd=ROOT, flags=(), inline=False):
+    def run(language, name, source=None, path=None, *, cwd=ROOT, flags=(),
+            inline=False, profile="extended"):
         nonlocal count
         if source is None:
             script = ROOT / "tests/filesystem_v1" / f"{name}.metta"
@@ -55,7 +56,7 @@ def main():
             script.write_text(source, encoding="utf-8")
         command = [str(binary), "--lang", language]
         if language != "prime":
-            command += ["--profile", "extended"]
+            command += ["--profile", profile]
         program = ["-e", script.read_text(encoding="utf-8")] if inline else [str(script)]
         result = subprocess.run(command + list(flags) + program +
                                 ([str(path)] if path is not None else []),
@@ -69,6 +70,13 @@ def main():
 
     prefix = "!(import! &self fs)\n!(import! &self system)\n"
     for language in args.language or ("he", "petta", "prime"):
+        if language == "he":
+            fixture = ROOT / "tests/spec_profile_fs_extension.metta"
+            source = fixture.read_text(encoding="utf-8")
+            expected = fixture.with_suffix(".expected").read_bytes()
+            for profile in ("he-compat", "he-dtt"):
+                observed = run(language, f"native-results-{profile}", source, profile=profile)
+                assert observed == expected, (profile, observed)
         staged, published = output / f"{language}-staged", output / f"{language}-published"
         staged.write_bytes(b"new\x00content")
         staged.chmod(0o640)
@@ -197,11 +205,58 @@ def main():
         source = prefix + '(= (fs:chunk $bytes $offset) (println! forbidden-chunk))\n' \
             + '(= (fs:progress $count $position) (println! forbidden-progress))\n' \
             + '(= (fs:end $offset) (println! forbidden-end))\n' \
-            + f'!(let $owner (fs:open-read {json.dumps(str(data))}) ' \
+            + '(= (fs:offset $pos) (println! forbidden-offset))\n' \
+            + f'!(let $owner (fs:open-read {json.dumps(str(data))} file) ' \
+            + '(let $pos (fs:seek $owner 0 current) ' \
             + '(let $value (fs:read-chunk $owner 1) (let $closed (fs:close $owner) ' \
-            + '(function (return $value)))))\n' \
+            + '(function (return (InertPair $pos $value)))))))\n' \
             + f'!(fs:metadata {json.dumps(str(output / "absent"))} follow)\n'
-        assert b"fs:chunk" in run(language, "inert-native-data", source), source
+        observed = run(language, "inert-native-data", source)
+        assert b"fs:chunk" in observed and b"(fs:offset 0)" in observed and b"forbidden-" not in observed, observed
+        # 2-arg (fs:open-read path file) rejects directories via fstat while 1-arg keeps opening them.
+        source = prefix + f'!(let $dir1 (fs:open-read {json.dumps(str(empty))}) ' \
+            + '(let $synced (fs:sync $dir1) (let $closed (fs:close $dir1) ' \
+            + f'(let $dir2 (fs:open-read {json.dumps(str(empty))} file) ' \
+            + f'(let $bad (fs:open-read {json.dumps(str(data))} directory) ' \
+            + '(OpenReadFilePolicy $synced $closed $dir2 $bad))))))\n'
+        observed = run(language, "open-read-file-policy", source)
+        assert b"OpenReadFilePolicy fs:synced fs:closed (fs:failed fs:io open-read" in observed, observed
+        assert b" 21 (fs:progress 0 known-position)" in observed, observed
+        assert b"(fs:failed fs:invalid-argument open-read" in observed, observed
+        # (fs:seek owner signed-offset set|current|end): atomic offset/error, alias visibility,
+        # independent owners, and closed-handle refusal.
+        source = prefix + f'!(let $owner (fs:open-read {json.dumps(str(data))} file) ' \
+            + f'(let $other (fs:open-read {json.dumps(str(data))} file) ' \
+            + '(let $alias $owner ' \
+            + '(let $c0 (fs:read-chunk $owner 2) ' \
+            + '(let $t1 (fs:seek $alias 0 current) ' \
+            + '(let $s1 (fs:seek $alias -1 current) ' \
+            + '(let $c1 (fs:read-chunk $owner 1) ' \
+            + '(let $se (fs:seek $owner -1 end) ' \
+            + '(let $c2 (fs:read-chunk $alias 2) ' \
+            + '(let $neg (fs:seek $owner -1 set) ' \
+            + '(let $badw (fs:seek $owner 0 bogus) ' \
+            + '(let $still (fs:seek $alias 0 current) ' \
+            + '(let $ind (fs:seek $other 0 current) ' \
+            + '(let $cl1 (fs:close $owner) ' \
+            + '(let $after (fs:seek $alias 0 set) ' \
+            + '(let $cl2 (fs:close $other) ' \
+            + '(SeekFlow $t1 $s1 $c1 $se $c2 $neg $badw $still $ind $cl1 $after $cl2)))))))))))))))))\n'
+        observed = run(language, "seek-reader-flow", source)
+        assert b"(fs:offset 2) (fs:offset 1)" in observed, observed
+        assert b'(fs:offset 3) (fs:chunk "z" 3)' in observed, observed
+        assert b"(fs:failed fs:io seek" in observed and b" 22 (fs:progress 4 known-position)" in observed, observed
+        assert b"(fs:failed fs:invalid-argument seek" in observed, observed
+        assert b"(fs:offset 4) (fs:offset 0) fs:closed (fs:failed fs:invalid-handle seek" in observed, observed
+        # Alias retained in a space shares seek and read position.
+        source = prefix + f'!(let $owner (fs:open-read {json.dumps(str(data))} file) ' \
+            + '(let $_ (add-atom &self (saved-seek-reader $owner)) ' \
+            + '(let $s1 (fs:seek $owner 3 set) ' \
+            + '(let $c1 (match &self (saved-seek-reader $h) (fs:read-chunk $h 2)) ' \
+            + '(let $t1 (fs:seek $owner 0 current) ' \
+            + '(let $cl (fs:close $owner) (SpaceAliasSeek $s1 $c1 $t1 $cl)))))))\n'
+        observed = run(language, "seek-space-alias", source)
+        assert b'(SpaceAliasSeek (fs:offset 3) (fs:chunk "z" 3) (fs:offset 4) fs:closed)' in observed, observed
         source = prefix + f'!(let $owner (fs:open-read {json.dumps(str(data))}) ' \
             + '(let $invalid (fs:read-chunk $owner -1) ' \
             + '(let $value (fs:read-chunk $owner 1) (let $closed (fs:close $owner) (AfterInvalid $invalid $value)))))\n'

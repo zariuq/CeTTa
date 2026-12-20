@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static void snap_error(char *buf, size_t size, const char *msg) {
     if (buf && size)
@@ -1114,17 +1116,37 @@ bool pp_table_snapshot_v1_write_path(
         free(buf);
         return false;
     }
-    file = fopen(path, "wb");
+    /* Written beside the path and renamed over it, so that a reader never
+     * sees part of a snapshot another process or thread is writing. */
+    static atomic_uint temporaries;
+    size_t temporary_size = strlen(path) + 48u;
+    char *temporary = malloc(temporary_size);
+    if (!temporary) {
+        free(buf);
+        snap_error(error_buf, error_buf_size, "out of memory writing snapshot");
+        return false;
+    }
+    snprintf(temporary, temporary_size, "%s.%ld.%u.tmp", path, (long)getpid(),
+             atomic_fetch_add(&temporaries, 1u));
+    file = fopen(temporary, "wb");
     if (!file) {
+        free(temporary);
         free(buf);
         snap_error(error_buf, error_buf_size, "cannot open snapshot for write");
         return false;
     }
     ok = fwrite(buf, 1u, written, file) == written;
-    fclose(file);
+    ok = fclose(file) == 0 && ok;
     free(buf);
-    if (!ok)
+    if (!ok) {
         snap_error(error_buf, error_buf_size, "snapshot write short");
+    } else if (rename(temporary, path) != 0) {
+        ok = false;
+        snap_error(error_buf, error_buf_size, "cannot move snapshot into place");
+    }
+    if (!ok)
+        remove(temporary);
+    free(temporary);
     return ok;
 }
 

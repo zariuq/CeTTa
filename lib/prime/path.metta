@@ -17,8 +17,9 @@
 ;; parts below would otherwise take it apart without end. The refused call is
 ;; quoted, so that a dialect evaluating Error's arguments does not repeat it.
 (= (path:text? $path)
-   (or (== (get-type $path) String)
-       (== (get-metatype $path) Symbol)))
+   (let $text $path
+     (or (== (get-type $text) String)
+         (== (get-metatype $text) Symbol))){$text})
 
 (= (path:is-absolute $path)
    (if (path:text? $path)
@@ -89,6 +90,20 @@
            (path:drop-last (path:parts $norm))
            (path:is-absolute $norm))){$norm}
        (Error (quote (path:dirname $path)) "expected a path string")))
+
+;; The last part of the normalized path: "" for the root and for ".".
+(= (path:basename $path)
+   (if (path:text? $path)
+       (path:last-part (path:parts $path))
+       (Error (quote (path:basename $path)) "expected a path string")))
+
+(= (path:last-part $parts)
+   (if (== $parts ())
+       ""
+       (let ($head $tail) (decons-atom $parts)
+         (if (== $tail ())
+             $head
+             (path:last-part $tail))){$head $tail}))
 
 (= (path:join $base $rel)
    (if (and (path:text? $base) (path:text? $rel))

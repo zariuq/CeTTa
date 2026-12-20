@@ -80,7 +80,7 @@ static const char *const HE_LIBRARY_DECLARATIONS[] = {
     "(: get-doc-single-atom (-> SpaceType Atom %Undefined%))",
     "(: get-doc-function (-> SpaceType Atom Type %Undefined%))",
     "(: undefined-doc-function-type (-> Expression Type))",
-    "(: get-doc-params (-> Expression Atom Expression (Expression Atom)))",
+    "(: get-doc-params (-> Expression Atom Expression Expression))",
     "(: get-doc-atom (-> SpaceType Atom %Undefined%))",
     "(: help! (-> Atom (->)))",
     "(: help! (-> (->)))",
@@ -109,6 +109,15 @@ static const char *const HE_LIBRARY_DECLARATIONS[] = {
 static const char *const HE_LIBRARY_EQUATIONS[] = {
     "(= (let $pattern $atom $template) (unify $atom $pattern $template Empty))",
     "(= (switch-minimal $atom $cases) (function (chain (decons-atom $cases) $list (chain (eval (switch-internal $atom $list)) $res (chain (eval (if-equal $res NotReducible Empty $res)) $x (return $x))))))",
+};
+
+/* HE-fixed's library rows that he-dtt takes in place of upstream's: an
+ * unknown part of a type matches any type in match-types too, as in the
+ * type checker. */
+static const char *const HE_DTT_LIBRARY_ATOMS[] = {
+    "(= (match-types $type1 $type2 $then $else) (function (eval (if-equal $type1 %Undefined% (return $then) (eval (if-equal $type2 %Undefined% (return $then) (eval (if-equal $type1 Atom (return $then) (eval (if-equal $type2 Atom (return $then) (chain (eval (undefined-to-variables $type1)) $known1 (chain (eval (undefined-to-variables $type2)) $known2 (unify $known1 $known2 (return $then) (return $else))))))))))))))",
+    "(@doc undefined-to-variables (@desc \"Replaces each %Undefined% inside a type by a fresh variable, so that an unknown part of a type matches any type\") (@params ((@param \"Type\"))) (@return \"Type with each %Undefined% replaced by a fresh variable\"))",
+    "(= (undefined-to-variables $type) (function (eval (if-equal $type %Undefined% (return $unknown) (chain (eval (get-metatype $type)) $meta (eval (if-equal $meta Expression (chain (eval (map-atom $type $part (eval (undefined-to-variables $part)))) $mapped (return $mapped)) (return $type))))))))",
 };
 
 /* Names upstream's library defines or uses without declaring a type for
@@ -205,6 +214,19 @@ static const struct {
     {"xor", "(-> Bool Bool Bool)"},
 };
 
+/* Upstream's grounded tokens whose grounded type is %Undefined%, absent
+ * from the rows above: their atoms are grounded operations all the same. */
+static const char *const HE_GROUNDED_UNTYPED_NAMES[] = {"nop", "pragma!"};
+
+/* The dependent-types edition gives one grounded operation another type:
+ * get-type answers atoms, which are kept as they are. */
+static const struct {
+    const char *name;
+    const char *type;
+} HE_DTT_GROUNDED_TYPES[] = {
+    {"get-type", "(-> Atom Atom)"},
+};
+
 /* CeTTa's extensions of grounded operations, outside the profile that keeps
  * upstream's exact semantics. */
 static const struct {
@@ -219,6 +241,7 @@ static const struct {
     {"new-space", "(-> Atom SpaceType)"},
     {"new-space", "(-> Atom Atom SpaceType)"},
     {"import-as!", "(-> Atom Atom Atom (->))"},
+    {"raise", "(-> %Undefined% %Undefined%)"},
 };
 
 /* The extended profile's own operations: the transform family.  An
@@ -239,27 +262,35 @@ static const struct {
 #define HE_GROUNDED_TYPES_PER_NAME 3u
 #define HE_GROUNDED_TIERS 3u
 
-/* A name's types in tier order; counts[t] is how many tier t has. */
+/* A name's types in tier order; counts[t] is how many tier t has.
+ * `operation` marks one of upstream's grounded tokens, typed or not;
+ * `dtt_type` is the dependent-types edition's type, where it differs. */
 typedef struct {
     SymbolId symbol;
     uint32_t counts[HE_GROUNDED_TIERS];
     Atom *types[HE_GROUNDED_TYPES_PER_NAME];
+    Atom *dtt_type;
+    bool operation;
 } HeGroundedTypeSlot;
 
 #define HE_LIBRARY_DECLARATION_COUNT \
     (sizeof HE_LIBRARY_DECLARATIONS / sizeof HE_LIBRARY_DECLARATIONS[0])
 #define HE_LIBRARY_EQUATION_COUNT \
     (sizeof HE_LIBRARY_EQUATIONS / sizeof HE_LIBRARY_EQUATIONS[0])
+#define HE_DTT_LIBRARY_ATOM_COUNT \
+    (sizeof HE_DTT_LIBRARY_ATOMS / sizeof HE_DTT_LIBRARY_ATOMS[0])
 
 struct CettaHeTypeTables {
     HeGroundedTypeSlot slots[HE_GROUNDED_TYPE_SLOTS];
     Arena arena;
     Atom *declarations[HE_LIBRARY_DECLARATION_COUNT];
+    Atom *compat_doc_params;
     Atom *equations[HE_LIBRARY_EQUATION_COUNT];
+    Atom *dtt_atoms[HE_DTT_LIBRARY_ATOM_COUNT];
     SymbolId undeclared[sizeof HE_LIBRARY_UNDECLARED_NAMES / sizeof HE_LIBRARY_UNDECLARED_NAMES[0]];
     SymbolId module_space_no_deps;
     uint64_t symbol_instance;
-    bool initialized, loaded;
+    bool initialized, loaded, dtt_loaded;
 };
 static _Thread_local CettaHeTypeTables *g_he_active_tables;
 static _Thread_local CettaHeTypeTables *g_he_fallback_tables;
@@ -346,6 +377,19 @@ static bool he_grounded_add_type(const char *name, Atom *type,
     return true;
 }
 
+/* Marks one of upstream's grounded tokens; a type given is the
+ * dependent-types edition's. */
+static bool he_grounded_mark(const char *name, Atom *dtt_type) {
+    SymbolId symbol = symbol_try_intern_cstr(g_symbols, name);
+    HeGroundedTypeSlot *slot = symbol == SYMBOL_ID_NONE ? NULL
+        : he_grounded_slot(symbol, true);
+    if (!slot) return false;
+    slot->symbol = symbol;
+    slot->operation = true;
+    if (dtt_type) slot->dtt_type = dtt_type;
+    return true;
+}
+
 static bool he_grounded_add(const char *name, const char *text,
                             HeGroundedTier tier) {
     return he_grounded_add_type(name, he_parse_catalog_atom(text), tier);
@@ -380,6 +424,14 @@ Atom *he_library_declaration_at(size_t index) {
         ? g_he_library_declarations[index] : NULL;
 }
 
+Atom *he_library_compat_declaration_at(size_t index) {
+    Atom *declaration = he_library_declaration_at(index);
+    if (!declaration) return NULL;
+    Atom *compat = he_type_tables_current()->compat_doc_params;
+    return atom_eq(declaration->expr.elems[1], compat->expr.elems[1])
+        ? compat : declaration;
+}
+
 size_t he_library_equation_count(void) {
     return he_library_tables_init() ? HE_LIBRARY_EQUATION_COUNT : 0u;
 }
@@ -387,6 +439,50 @@ size_t he_library_equation_count(void) {
 Atom *he_library_equation_at(size_t index) {
     return he_library_tables_init() && index < HE_LIBRARY_EQUATION_COUNT
         ? g_he_library_equations[index] : NULL;
+}
+
+/* he-dtt's library rows, read when he-dtt first asks for them: no other
+ * profile reads them. */
+static bool he_dtt_library_rows(void) {
+    if (!he_library_tables_init())
+        return false;
+    CettaHeTypeTables *tables = he_type_tables_current();
+    if (tables->dtt_loaded)
+        return true;
+    for (size_t i = 0u; i < HE_DTT_LIBRARY_ATOM_COUNT; i++) {
+        Atom *row = he_parse_catalog_atom(HE_DTT_LIBRARY_ATOMS[i]);
+        if (!row || row->kind != ATOM_EXPR || row->expr.len < 2u)
+            return false;
+        tables->dtt_atoms[i] = row;
+    }
+    tables->dtt_loaded = true;
+    return true;
+}
+
+size_t he_dtt_library_atom_count(void) {
+    return he_dtt_library_rows() ? HE_DTT_LIBRARY_ATOM_COUNT : 0u;
+}
+
+Atom *he_dtt_library_atom_at(size_t index) {
+    return he_dtt_library_rows() && index < HE_DTT_LIBRARY_ATOM_COUNT
+        ? he_type_tables_current()->dtt_atoms[index] : NULL;
+}
+
+/* Whether he-dtt's library rows define `head`, so that CeTTa's own
+ * definition of it gives way to them. */
+bool he_dtt_library_redefines(const Atom *head) {
+    if (!head || head->kind != ATOM_SYMBOL || !he_dtt_library_rows())
+        return false;
+    for (size_t i = 0u; i < HE_DTT_LIBRARY_ATOM_COUNT; i++) {
+        Atom *row = he_type_tables_current()->dtt_atoms[i];
+        if (!atom_is_symbol_id(row->expr.elems[0], g_builtin_syms.equals))
+            continue;
+        Atom *pattern = row->expr.elems[1];
+        if (pattern->kind == ATOM_EXPR && pattern->expr.len &&
+            atom_eq(pattern->expr.elems[0], (Atom *)head))
+            return true;
+    }
+    return false;
 }
 
 bool he_library_names_subject(const Atom *subject) {
@@ -434,6 +530,13 @@ bool he_library_declares_arity(const Atom *subject, CettaExprLen arity) {
 static bool he_library_tables_build(void) {
     if (!arena_try_init_detached(&g_he_grounded_arena)) return false;
     he_type_tables_current()->initialized = true;
+    /* A nested parameter list has a structural type of its own. Only the
+     * legacy catalogue promises the metatype Expression in this field. */
+    Atom *compat = he_parse_catalog_atom(
+        "(: get-doc-params (-> Expression Atom Expression (Expression Atom)))");
+    if (!compat || compat->kind != ATOM_EXPR || compat->expr.len != 3u)
+        return false;
+    he_type_tables_current()->compat_doc_params = compat;
     for (size_t i = 0u; i < HE_LIBRARY_DECLARATION_COUNT; i++) {
         Atom *declaration = he_parse_catalog_atom(HE_LIBRARY_DECLARATIONS[i]);
         if (!declaration || declaration->kind != ATOM_EXPR ||
@@ -458,7 +561,21 @@ static bool he_library_tables_build(void) {
     for (size_t i = 0u; i < sizeof HE_GROUNDED_TYPES / sizeof HE_GROUNDED_TYPES[0]; i++) {
         if (!he_grounded_add(HE_GROUNDED_TYPES[i].name,
                              HE_GROUNDED_TYPES[i].type,
-                             HE_GROUNDED_TIER_UPSTREAM))
+                             HE_GROUNDED_TIER_UPSTREAM) ||
+            !he_grounded_mark(HE_GROUNDED_TYPES[i].name, NULL))
+            return false;
+    }
+    for (size_t i = 0u; i < sizeof HE_GROUNDED_UNTYPED_NAMES /
+                            sizeof HE_GROUNDED_UNTYPED_NAMES[0]; i++) {
+        if (!he_grounded_mark(HE_GROUNDED_UNTYPED_NAMES[i], NULL))
+            return false;
+    }
+    for (size_t i = 0u; i < sizeof HE_DTT_GROUNDED_TYPES /
+                            sizeof HE_DTT_GROUNDED_TYPES[0]; i++) {
+        /* NULL marks a deliberately untyped token. A failed parse of a
+         * declared DTT signature must instead abort catalogue construction. */
+        Atom *type = he_parse_catalog_atom(HE_DTT_GROUNDED_TYPES[i].type);
+        if (!type || !he_grounded_mark(HE_DTT_GROUNDED_TYPES[i].name, type))
             return false;
     }
     for (size_t i = 0u; i < sizeof HE_GROUNDED_EXTENSION_TYPES /
@@ -520,6 +637,27 @@ uint32_t he_grounded_symbol_types(SymbolId symbol, HeGroundedTier tier,
     if (count != 0u && types)
         *types = slot->types;
     return count;
+}
+
+bool he_grounded_operation(SymbolId symbol) {
+    if (symbol == SYMBOL_ID_NONE || !he_library_tables_init())
+        return false;
+    HeGroundedTypeSlot *slot = he_grounded_slot(symbol, false);
+    return slot && slot->operation;
+}
+
+uint32_t he_dtt_grounded_symbol_types(SymbolId symbol, Atom *const **types) {
+    if (types)
+        *types = NULL;
+    if (symbol == SYMBOL_ID_NONE || !he_library_tables_init())
+        return 0u;
+    HeGroundedTypeSlot *slot = he_grounded_slot(symbol, false);
+    if (slot && slot->dtt_type) {
+        if (types)
+            *types = &slot->dtt_type;
+        return 1u;
+    }
+    return he_grounded_symbol_types(symbol, HE_GROUNDED_TIER_UPSTREAM, types);
 }
 
 static HeTypeDemand he_type_demand_after_atom(
@@ -750,13 +888,31 @@ static HeTypeDomain apply_domain(const HeTypeApplicationServices *services,
 }
 
 /* A name is instantiated in the later domains and in the result; only a
- * variable binder enters the binding store. */
+ * variable binder enters the binding store, bound to what the function
+ * receives (services->receive) or else to the argument as written. A binder
+ * a static typing already bound keeps that value. */
 static bool apply_bind_domain(const HeTypeApplicationServices *services,
-                              BindingsBuilder *builder, Atom *domain,
-                              Atom *argument, bool dependent) {
+                              Arena *arena, BindingsBuilder *builder,
+                              Atom *signature, CettaExprIndex index,
+                              Atom *domain, Atom *argument, bool dependent) {
     HeTypeDomain view = apply_domain(services, domain, dependent);
-    return !view.binder || view.binder->kind != ATOM_VAR ||
-           bindings_builder_add_var_fresh(builder, view.binder, argument);
+    if (!view.binder || view.binder->kind != ATOM_VAR)
+        return true;
+    if (!services->receive)
+        return bindings_builder_add_var_fresh(builder, view.binder, argument);
+    const Bindings *current = bindings_builder_bindings(builder);
+    Atom *bound = bindings_apply_if_vars(current, arena, view.binder);
+    if (bound && !(bound->kind == ATOM_VAR &&
+                   var_id_eq(bound->var_id, view.binder->var_id)))
+        return true;
+    /* The later parameter types and the result type. */
+    Atom **later = signature->expr.elems + index + 2u;
+    uint32_t later_count = (uint32_t)(signature->expr.len - index - 2u);
+    Atom *received = services->receive(services->context, arena, argument,
+                                       view.formal, view.binder, later,
+                                       later_count, current);
+    return received &&
+        bindings_builder_add_var_fresh(builder, view.binder, received);
 }
 
 #define HE_TYPE_TELESCOPE_NAMES 8u
@@ -764,8 +920,16 @@ static bool apply_bind_domain(const HeTypeApplicationServices *services,
 static bool apply_refine(const HeTypeApplicationServices *services,
                           Atom *actual, Atom *expected, BindingsBuilder *builder,
                           Arena *arena) {
-    return services->refine ? services->refine(actual, expected, builder, arena)
-        : he_type_refine_builder(actual, expected, builder, arena);
+    bool (*refine)(Atom *, Atom *, BindingsBuilder *, Arena *) =
+        services->refine ? services->refine : he_type_refine_builder;
+    if (!services->convert)
+        return refine(actual, expected, builder, arena);
+    uint32_t mark = bindings_builder_save(builder);
+    if (refine(actual, expected, builder, arena)) return true;
+    bindings_builder_rollback(builder, mark);
+    return services->convert(services->context, &actual, &expected,
+                             bindings_builder_bindings(builder)) &&
+        refine(actual, expected, builder, arena);
 }
 
 static Atom *argument_error(Arena *arena, Atom *expression, CettaExprIndex index,
@@ -775,18 +939,296 @@ static Atom *argument_error(Arena *arena, Atom *expression, CettaExprIndex index
     return atom_error(arena, expression, reason);
 }
 
-HeTypeApplicability he_type_call_applicable(
+/* HE's search for an applicable path is depth first: each argument type is
+ * a branch, tried in order, and an error comes where that search meets it.
+ * The breadth-first fold records where each path comes from, its parent
+ * path and the index of the argument type that continued it, and keeps
+ * each error as a description at its place: a path at its level and the
+ * type tried there (APPLY_AFTER_TYPES after all of them, APPLY_AT_PATH the
+ * path itself). A call that applies needs none of them; a call that does
+ * not has its errors built in the order of the search. A call that has not
+ * branched, one path whose every argument took its first type, records
+ * nothing: its history is implicit until it branches. Small calls use no
+ * allocation for this. */
+#define APPLY_AFTER_TYPES UINT32_MAX
+#define APPLY_AT_PATH (UINT32_MAX - 1u)
+#define APPLY_NO_PATH UINT32_MAX
+
+typedef struct {
+    uint32_t parent, choice;
+} ApplyStep;
+
+typedef enum {
+    APPLY_PENDING_ARGUMENT,
+    APPLY_PENDING_RESULT,
+    APPLY_PENDING_READY,
+} ApplyPendingKind;
+
+/* An error not built yet: an argument's (index, expected, actual), a result
+ * type's (expected, instance), or one built already (expected). */
+typedef struct {
+    uint32_t level, path, choice, index;
+    ApplyPendingKind kind;
+    bool unfinished;
+    Atom *expected, *actual;
+} ApplyPending;
+
+typedef struct {
+    /* While `straight`, levels 1..levels each hold the one step (0, 0) and
+     * the current level `here` steps of it (0 or 1); nothing is stored. */
+    bool straight;
+    uint32_t levels, here;
+    ApplyStep *steps;
+    uint32_t step_len, step_cap;
+    /* starts[l - 1]: the first step of level l. */
+    uint32_t *starts;
+    uint32_t start_len, start_cap;
+    ApplyPending *pending;
+    uint32_t pending_len, pending_cap;
+    ApplyStep step_inline[16];
+    uint32_t start_inline[8];
+    ApplyPending pending_inline[8];
+} ApplyOrder;
+
+static inline void apply_order_init(ApplyOrder *order) {
+    order->straight = true;
+    order->levels = 0u;
+    order->here = 0u;
+    order->steps = order->step_inline;
+    order->step_len = 0u;
+    order->step_cap = sizeof order->step_inline / sizeof order->step_inline[0];
+    order->starts = order->start_inline;
+    order->start_len = 0u;
+    order->start_cap = sizeof order->start_inline / sizeof order->start_inline[0];
+    order->pending = order->pending_inline;
+    order->pending_len = 0u;
+    order->pending_cap = sizeof order->pending_inline / sizeof order->pending_inline[0];
+}
+
+static void apply_order_free(ApplyOrder *order) {
+    if (order->steps != order->step_inline) free(order->steps);
+    if (order->starts != order->start_inline) free(order->starts);
+    if (order->pending != order->pending_inline) free(order->pending);
+    apply_order_init(order);
+}
+
+static bool apply_order_grow(void **items, uint32_t *cap, const void *inline_items,
+                             size_t size) {
+    uint32_t wanted = *cap * 2u;
+    if (wanted <= *cap || (size_t)wanted > SIZE_MAX / size) return false;
+    void *grown = cetta_malloc(size * (size_t)wanted);
+    if (!grown) return false;
+    memcpy(grown, *items, size * (size_t)*cap);
+    if (*items != inline_items) free(*items);
+    *items = grown;
+    *cap = wanted;
+    return true;
+}
+
+static bool apply_order_start(ApplyOrder *order) {
+    if (order->start_len == order->start_cap &&
+        !apply_order_grow((void **)&order->starts, &order->start_cap,
+                          order->start_inline, sizeof(uint32_t)))
+        return false;
+    order->starts[order->start_len++] = order->step_len;
+    return true;
+}
+
+static bool apply_order_store(ApplyOrder *order, uint32_t parent, uint32_t choice) {
+    if (order->step_len == order->step_cap &&
+        !apply_order_grow((void **)&order->steps, &order->step_cap,
+                          order->step_inline, sizeof(ApplyStep)))
+        return false;
+    order->steps[order->step_len++] = (ApplyStep){parent, choice};
+    return true;
+}
+
+/* The paths of the next level begin. */
+static inline bool apply_order_level(ApplyOrder *order) {
+    if (order->straight) {
+        order->levels++;
+        order->here = 0u;
+        return true;
+    }
+    return apply_order_start(order);
+}
+
+/* The call branches: its implicit history is stored. */
+static bool apply_order_branch(ApplyOrder *order) {
+    order->straight = false;
+    for (uint32_t level = 1u; level <= order->levels; level++) {
+        if (!apply_order_start(order)) return false;
+        if ((level < order->levels || order->here) &&
+            !apply_order_store(order, 0u, 0u))
+            return false;
+    }
+    return true;
+}
+
+static inline bool apply_order_step(ApplyOrder *order, uint32_t parent, uint32_t choice) {
+    if (order->straight) {
+        if (order->here == 0u && parent == 0u && choice == 0u) {
+            order->here = 1u;
+            return true;
+        }
+        if (!apply_order_branch(order)) return false;
+    }
+    return apply_order_store(order, parent, choice);
+}
+
+static inline bool apply_order_pending(ApplyOrder *order, ApplyPending pending) {
+    if (order->pending_len == order->pending_cap &&
+        !apply_order_grow((void **)&order->pending, &order->pending_cap,
+                          order->pending_inline, sizeof(ApplyPending)))
+        return false;
+    order->pending[order->pending_len++] = pending;
+    return true;
+}
+
+/* A place's key in the order of the search: the type tried at each level of
+ * its path's ancestry, then its own choice. key holds level + 1 entries. */
+static uint32_t apply_order_key(const ApplyOrder *order, uint32_t level, uint32_t path,
+                                uint32_t choice, uint32_t *key) {
+    uint32_t len = level;
+    if (choice != APPLY_AT_PATH) key[len++] = choice;
+    if (order->straight) {
+        for (uint32_t at = 0u; at < level; at++) key[at] = 0u;
+        return len;
+    }
+    for (uint32_t at = level; at >= 1u; at--) {
+        ApplyStep step = order->steps[order->starts[at - 1u] + path];
+        key[at - 1u] = step.choice;
+        path = step.parent;
+    }
+    return len;
+}
+
+/* Lexicographic, a prefix first. */
+static int apply_order_compare_keys(const uint32_t *x, uint32_t x_len,
+                                    const uint32_t *y, uint32_t y_len) {
+    uint32_t shared = x_len < y_len ? x_len : y_len;
+    for (uint32_t i = 0u; i < shared; i++)
+        if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    return x_len < y_len ? -1 : x_len > y_len ? 1 : 0;
+}
+
+/* Whether an unfinished enumeration's error comes, in the order of the
+ * search, before the applicable path `accepted` of level `level`, or there
+ * is no applicable path after one. */
+static bool apply_order_unfinished_first(const ApplyOrder *order, uint32_t level,
+                                         uint32_t accepted, bool *answer) {
+    *answer = false;
+    bool any = false;
+    for (uint32_t i = 0u; i < order->pending_len && !any; i++)
+        any = order->pending[i].unfinished;
+    if (!any) return true;
+    if (accepted == APPLY_NO_PATH) {
+        *answer = true;
+        return true;
+    }
+    uint32_t width = (order->straight ? order->levels : order->start_len) + 1u;
+    uint32_t local[2u * 33u];
+    uint32_t *keys = width <= 33u ? local : cetta_malloc(sizeof(uint32_t) * 2u * width);
+    if (!keys) return false;
+    uint32_t accepted_len = apply_order_key(order, level, accepted, APPLY_AT_PATH, keys);
+    for (uint32_t i = 0u; i < order->pending_len && !*answer; i++) {
+        const ApplyPending *pending = &order->pending[i];
+        if (!pending->unfinished) continue;
+        uint32_t len = apply_order_key(order, pending->level, pending->path,
+                                       pending->choice, keys + width);
+        *answer = apply_order_compare_keys(keys + width, len, keys, accepted_len) < 0;
+    }
+    if (keys != local) free(keys);
+    return true;
+}
+
+static Atom *apply_pending_error(Arena *arena, Atom *expression,
+                                 const ApplyPending *pending) {
+    switch (pending->kind) {
+    case APPLY_PENDING_ARGUMENT:
+        return argument_error(arena, expression, pending->index,
+                              pending->expected, pending->actual);
+    case APPLY_PENDING_RESULT:
+        return atom_error(arena, expression,
+            atom_expr3(arena, atom_symbol(arena, "BadType"),
+                       pending->expected, pending->actual));
+    case APPLY_PENDING_READY:
+        return pending->expected;
+    }
+    return NULL;
+}
+
+/* The errors of a call that does not apply, in the order of the search;
+ * errors at one place in the order they were found (a stable merge sort). */
+static bool apply_order_publish(const ApplyOrder *order, Arena *arena, Atom *expression,
+                                HeTypeErrors *errors) {
+    uint32_t count = order->pending_len;
+    if (count == 0u) return true;
+    if (count == 1u) {
+        Atom *error = apply_pending_error(arena, expression, &order->pending[0]);
+        return error && he_type_errors_push(errors, error);
+    }
+    uint32_t width = (order->straight ? order->levels : order->start_len) + 1u;
+    uint32_t *keys = cetta_malloc(sizeof(uint32_t) * (size_t)count * width);
+    uint32_t *lens = cetta_malloc(sizeof(uint32_t) * (size_t)count);
+    uint32_t *sorted = cetta_malloc(sizeof(uint32_t) * (size_t)count * 2u);
+    bool saved = keys && lens && sorted;
+    if (saved) {
+        for (uint32_t i = 0u; i < count; i++) {
+            const ApplyPending *pending = &order->pending[i];
+            lens[i] = apply_order_key(order, pending->level, pending->path,
+                                      pending->choice, keys + (size_t)i * width);
+            sorted[i] = i;
+        }
+        uint32_t *from = sorted, *to = sorted + count;
+        for (uint32_t run = 1u; run < count; run *= 2u) {
+            for (uint32_t low = 0u; low < count; low += 2u * run) {
+                uint32_t middle = low + run < count ? low + run : count;
+                uint32_t high = low + 2u * run < count ? low + 2u * run : count;
+                uint32_t left = low, right = middle, out = low;
+                while (left < middle && right < high) {
+                    uint32_t x = from[left], y = from[right];
+                    bool take_right = apply_order_compare_keys(
+                        keys + (size_t)y * width, lens[y],
+                        keys + (size_t)x * width, lens[x]) < 0;
+                    to[out++] = take_right ? from[right++] : from[left++];
+                }
+                while (left < middle) to[out++] = from[left++];
+                while (right < high) to[out++] = from[right++];
+            }
+            uint32_t *swap = from;
+            from = to;
+            to = swap;
+            if (run > UINT32_MAX / 2u) break;
+        }
+        for (uint32_t i = 0u; saved && i < count; i++) {
+            Atom *error = apply_pending_error(arena, expression, &order->pending[from[i]]);
+            saved = error && he_type_errors_push(errors, error);
+        }
+    }
+    free(keys);
+    free(lens);
+    free(sorted);
+    return saved;
+}
+
+/* One fold of a call. `quiet` keeps no errors: it answers whether the call
+ * applies, as cheaply as can be. Each use is compiled for its own `quiet`. */
+static inline __attribute__((always_inline)) HeTypeApplicability he_type_call_fold(
     Arena *arena, Atom *expression, Atom *signature, Atom *expected_result,
     bool dependent, const HeTypeApplicationServices *services,
-    HeTypeErrors *errors, HeTypeContracts *contracts) {
+    HeTypeErrors *errors, HeTypeContracts *contracts, bool quiet,
+    bool *open_failures, const Bindings *initial) {
     HeTypeCall call;
+    if (services && services->unfinished_first)
+        *services->unfinished_first = false;
     if (!arena || !expression || !expected_result || !services || !services->infer ||
         !errors || !he_type_call_open(signature, &call))
         return HE_TYPE_APPLICATION_INCOMPLETE;
     CettaExprLen supplied = expression->kind == ATOM_EXPR && expression->expr.len
         ? expression->expr.len - 1u : 0u;
     if (supplied != call.arity) {
-        return he_type_errors_push(errors, atom_error(arena, expression,
+        return quiet || he_type_errors_push(errors, atom_error(arena, expression,
                    atom_symbol(arena, "IncorrectNumberOfArguments")))
             ? HE_TYPE_INAPPLICABLE : HE_TYPE_APPLICATION_INCOMPLETE;
     }
@@ -796,7 +1238,17 @@ HeTypeApplicability he_type_call_applicable(
         return HE_TYPE_APPLICATION_INCOMPLETE;
     ApplyBindings paths;
     apply_bindings_init(&paths);
-    if (!apply_bindings_push(&paths)) return HE_TYPE_APPLICATION_INCOMPLETE;
+    Bindings *start = apply_bindings_push(&paths);
+    if (!start || (initial && !bindings_copy(start, initial))) {
+        apply_bindings_free(&paths);
+        return HE_TYPE_APPLICATION_INCOMPLETE;
+    }
+    /* HE's search places its paths and errors; see ApplyOrder. */
+    bool depth_first = services->depth_first_errors && !quiet;
+    ApplyOrder order;
+    if (!quiet)
+        apply_order_init(&order);
+    uint32_t level = 0u;
     Atom *names[HE_TYPE_TELESCOPE_NAMES];
     Atom *named_arguments[HE_TYPE_TELESCOPE_NAMES];
     size_t named = 0u;
@@ -810,6 +1262,7 @@ HeTypeApplicability he_type_call_applicable(
             argument = services->source_argument(services->context, argument);
         ApplyBindings next;
         apply_bindings_init(&next);
+        if (depth_first && !apply_order_level(&order)) goto incomplete;
         for (uint32_t p = 0u; p < paths.len; p++) {
             HeTypeDomain view = apply_domain(services, domain, dependent);
             Atom *expected = bindings_apply_if_vars(&paths.items[p], arena, view.formal);
@@ -817,10 +1270,37 @@ HeTypeApplicability he_type_call_applicable(
                 !services->normalize(services->context, expected, &expected))
                 goto incomplete;
             HeTypeArgumentCheck check = he_type_argument_check(expected);
+            /* A type variable whose value is a metatype demands it as if
+             * written, except that it holds no expression: an expression is
+             * evaluated for it, so its type compares with the metatype, with
+             * the interpreter's matching, in which a value of type Atom fits
+             * it.  A bare metatype needs no conversion of a profile's own. */
+            bool metatype_variable = false;
+            if (check == HE_TYPE_ARGUMENT_METATYPE && view.formal->kind == ATOM_VAR &&
+                argument->kind == ATOM_EXPR &&
+                services->infer_after_metatype_mismatch) {
+                check = HE_TYPE_ARGUMENT_INFER;
+                metatype_variable = true;
+            }
             if (check == HE_TYPE_ARGUMENT_ANY ||
                 (services->takes_source &&
                  services->takes_source(services->context, expected))) {
-                if (!apply_bindings_move(&next, &paths.items[p])) goto incomplete;
+                if (services->receive) {
+                    /* The binder names what the function receives here too. */
+                    BindingsBuilder candidate;
+                    if (!bindings_builder_init(&candidate, &paths.items[p])) goto incomplete;
+                    bool bound = apply_bind_domain(services, arena, &candidate, signature, i,
+                                                   domain, argument, dependent);
+                    bool saved = !bound ||
+                        (apply_bindings_clone(&next, bindings_builder_bindings(&candidate)) &&
+                         (!depth_first || apply_order_step(&order, p, 0u)));
+                    bindings_builder_free(&candidate);
+                    if (!saved) goto incomplete;
+                    continue;
+                }
+                if (!apply_bindings_move(&next, &paths.items[p]) ||
+                    (depth_first && !apply_order_step(&order, p, 0u)))
+                    goto incomplete;
                 continue;
             }
             bool metatype_fits = check == HE_TYPE_ARGUMENT_METATYPE &&
@@ -832,9 +1312,15 @@ HeTypeApplicability he_type_call_applicable(
                 for (uint32_t t = 0u; services->metatype_by_declared_type &&
                      !metatype_fits && t < count; t++)
                     metatype_fits = atom_eq(actual[t], expected);
-                bool saved = metatype_fits || he_type_errors_push(errors, argument_error(
-                    arena, expression, i + 1u, expected,
-                    count ? actual[0] : get_meta_type(arena, argument)));
+                bool saved = true;
+                if (!metatype_fits && !quiet) {
+                    Atom *error = argument_error(arena, expression, i + 1u, expected,
+                        count ? actual[0] : get_meta_type(arena, argument));
+                    saved = depth_first
+                        ? apply_order_pending(&order, (ApplyPending){i, p, 0u, 0u,
+                              APPLY_PENDING_READY, false, error, NULL})
+                        : he_type_errors_push(errors, error);
+                }
                 free(actual);
                 if (!saved) goto incomplete;
                 if (!metatype_fits) continue;
@@ -842,8 +1328,11 @@ HeTypeApplicability he_type_call_applicable(
             if (metatype_fits) {
                 BindingsBuilder candidate;
                 if (!bindings_builder_init(&candidate, &paths.items[p])) goto incomplete;
-                bool matched = apply_bind_domain(services, &candidate, domain, argument, dependent);
-                bool saved = !matched || apply_bindings_clone(&next, bindings_builder_bindings(&candidate));
+                bool matched = apply_bind_domain(services, arena, &candidate, signature, i,
+                                                 domain, argument, dependent);
+                bool saved = !matched ||
+                    (apply_bindings_clone(&next, bindings_builder_bindings(&candidate)) &&
+                     (!depth_first || apply_order_step(&order, p, 0u)));
                 bindings_builder_free(&candidate);
                 if (!saved) goto incomplete;
                 continue;
@@ -853,26 +1342,69 @@ HeTypeApplicability he_type_call_applicable(
              * an undeclared subject can still have wildcard Undefined. */
             Atom **actual = NULL;
             uint32_t count = services->infer(services->context, argument, &actual);
+            /* The errors with which the argument's enumeration was left
+             * unfinished end its branch, after its types. */
+            Atom **unfinished = NULL;
+            uint32_t unfinished_count = services->unfinished
+                ? services->unfinished(services->context, &unfinished) : 0u;
             if (!count) {
-                bool saved = services->require_positive_type
-                    ? he_type_errors_push(errors, argument_error(arena, expression,
-                        i + 1u, expected, atom_undefined_type(arena)))
-                    : apply_bindings_move(&next, &paths.items[p]);
+                bool saved = true;
+                Atom **only = NULL;
+                uint32_t only_count = !unfinished_count && services->argument_errors
+                    ? services->argument_errors(services->context, &only) : 0u;
+                if (unfinished_count) {
+                    /* The branch has only its errors. */
+                } else if (only_count) {
+                    /* Every typing of the argument is an error: they are the
+                     * branch's errors. */
+                    for (uint32_t u = 0u; saved && !quiet && u < only_count; u++)
+                        saved = depth_first
+                            ? apply_order_pending(&order, (ApplyPending){i, p, APPLY_AFTER_TYPES,
+                                  0u, APPLY_PENDING_READY, false, only[u], NULL})
+                            : he_type_errors_push(errors, only[u]);
+                } else if (services->require_positive_type) {
+                    if (depth_first)
+                        saved = apply_order_pending(&order, (ApplyPending){i, p, 0u, i + 1u,
+                            APPLY_PENDING_ARGUMENT, false, expected,
+                            atom_undefined_type(arena)});
+                    else if (!quiet)
+                        saved = he_type_errors_push(errors, argument_error(arena, expression,
+                            i + 1u, expected, atom_undefined_type(arena)));
+                } else {
+                    saved = apply_bindings_move(&next, &paths.items[p]) &&
+                        (!depth_first || apply_order_step(&order, p, 0u));
+                }
+                for (uint32_t u = 0u; saved && !quiet && u < unfinished_count; u++)
+                    saved = depth_first
+                        ? apply_order_pending(&order, (ApplyPending){i, p, APPLY_AFTER_TYPES,
+                              0u, APPLY_PENDING_READY, true, unfinished[u], NULL})
+                        : he_type_errors_push(errors, unfinished[u]);
                 free(actual);
                 if (!saved) goto incomplete;
                 continue;
             }
             bool found = false;
+            bool kept = true;
             SearchContext trial;
             search_context_init_owned(&trial, &paths.items[p], NULL);
-            for (uint32_t t = 0u; t < count; t++) {
-                if (services->require_positive_type &&
-                    atom_is_symbol_id(actual[t], g_builtin_syms.undefined_type)) continue;
-                if (services->refuted &&
-                    services->refuted(services->context, argument, actual[t],
-                                      expected)) continue;
+            for (uint32_t t = 0u; t < count && kept; t++) {
+                /* HE tries each of the argument's types as its own branch:
+                 * in its search, each type that fails has its error in its
+                 * place, whether or not another type continues the call. */
+                if ((services->require_positive_type &&
+                     atom_is_symbol_id(actual[t], g_builtin_syms.undefined_type)) ||
+                    (services->refuted &&
+                     services->refuted(services->context, argument, actual[t],
+                                       expected))) {
+                    if (depth_first)
+                        kept = apply_order_pending(&order, (ApplyPending){i, p, t, i + 1u,
+                            APPLY_PENDING_ARGUMENT, false, expected, actual[t]});
+                    continue;
+                }
                 ChoicePoint point = search_context_save(&trial);
-                bool matched = apply_refine(services, actual[t], expected, search_context_builder(&trial), arena);
+                bool matched = metatype_variable
+                    ? he_type_refine_builder(actual[t], expected, search_context_builder(&trial), arena)
+                    : apply_refine(services, actual[t], expected, search_context_builder(&trial), arena);
                 if (!matched && services->equivalent) {
                     /* Undo the failed attempt's partial substitution. */
                     search_context_rollback(&trial, point);
@@ -880,8 +1412,11 @@ HeTypeApplicability he_type_call_applicable(
                     matched = services->equivalent(services->context, actual[t], expected);
                 }
                 matched = matched &&
-                    apply_bind_domain(services, search_context_builder(&trial), domain, argument, dependent);
-                bool saved = !matched || apply_bindings_clone(&next, search_context_bindings(&trial));
+                    apply_bind_domain(services, arena, search_context_builder(&trial),
+                                      signature, i, domain, argument, dependent);
+                bool saved = !matched ||
+                    (apply_bindings_clone(&next, search_context_bindings(&trial)) &&
+                     (!depth_first || apply_order_step(&order, p, t)));
                 search_context_rollback(&trial, point);
                 if (!saved) {
                     search_context_free(&trial);
@@ -889,18 +1424,40 @@ HeTypeApplicability he_type_call_applicable(
                     goto incomplete;
                 }
                 found |= matched;
+                if (depth_first && !matched)
+                    kept = apply_order_pending(&order, (ApplyPending){i, p, t, i + 1u,
+                        APPLY_PENDING_ARGUMENT, false, expected, actual[t]});
             }
             search_context_free(&trial);
-            /* HE tries each of the argument's types as its own branch, so
-             * each type that fails reports its own error. */
-            bool saved = true;
-            for (uint32_t t = 0u; saved && !found && t < count; t++)
+            /* A parameter with variables may be met once other arguments
+             * bind them, or bind them differently. */
+            if (!found && open_failures && atom_has_vars(view.formal))
+                *open_failures = true;
+            /* Outside HE's search, the types fail together. */
+            bool saved = kept;
+            for (uint32_t t = 0u; saved && !quiet && !depth_first && !found && t < count; t++)
                 saved = he_type_errors_push(errors, argument_error(
                     arena, expression, i + 1u, expected, actual[t]));
+            for (uint32_t u = 0u; saved && !quiet && u < unfinished_count; u++)
+                saved = depth_first
+                    ? apply_order_pending(&order, (ApplyPending){i, p, APPLY_AFTER_TYPES,
+                          0u, APPLY_PENDING_READY, true, unfinished[u], NULL})
+                    : he_type_errors_push(errors, unfinished[u]);
+            /* The argument's error typings beside its types: each its own
+             * branch's error, after the types. */
+            Atom **beside = NULL;
+            uint32_t beside_count = services->beside_errors
+                ? services->beside_errors(services->context, &beside) : 0u;
+            for (uint32_t u = 0u; saved && !quiet && u < beside_count; u++)
+                saved = depth_first
+                    ? apply_order_pending(&order, (ApplyPending){i, p, APPLY_AFTER_TYPES,
+                          0u, APPLY_PENDING_READY, false, beside[u], NULL})
+                    : he_type_errors_push(errors, beside[u]);
             free(actual);
             if (!saved) goto incomplete;
         }
         apply_bindings_replace(&paths, &next);
+        level++;
         if (paths.len && services->instantiate && named < HE_TYPE_TELESCOPE_NAMES) {
             HeTypeDomain view = apply_domain(services, signature->expr.elems[i + 1u], dependent);
             if (view.binder && view.binder->kind != ATOM_VAR) {
@@ -912,12 +1469,15 @@ HeTypeApplicability he_type_call_applicable(
 incomplete:
         apply_bindings_free(&next);
         apply_bindings_free(&paths);
+        if (!quiet)
+            apply_order_free(&order);
         return HE_TYPE_APPLICATION_INCOMPLETE;
     }
     if (named)
         call.result_type = services->instantiate(services->context, arena, call.result_type,
                                                  names, named_arguments, named);
     bool accepted = false;
+    uint32_t accepted_path = APPLY_NO_PATH;
     for (uint32_t p = 0u; p < paths.len; p++) {
         SearchContext trial;
         search_context_init_owned(&trial, &paths.items[p], NULL);
@@ -927,11 +1487,14 @@ incomplete:
             !services->normalize(services->context, result, &result)) {
             search_context_free(&trial);
             apply_bindings_free(&paths);
+            if (!quiet)
+                apply_order_free(&order);
             return HE_TYPE_APPLICATION_INCOMPLETE;
         }
         /* The result type as this path's argument typings instantiate it,
          * which a rejection names, as HE does. */
-        Atom *instance = bindings_apply_if_vars(search_context_bindings(&trial), arena, result);
+        Atom *instance = quiet ? NULL
+            : bindings_apply_if_vars(search_context_bindings(&trial), arena, result);
         bool saved;
         bool matched;
         if (services->equivalent) {
@@ -945,24 +1508,120 @@ incomplete:
             matched = apply_refine(services, result, expected_result, search_context_builder(&trial), arena);
         }
         if (matched) {
+            if (!accepted) accepted_path = p;
             accepted = true;
             Atom *contract = bindings_apply_if_vars(search_context_bindings(&trial), arena, result);
             saved = he_type_contracts_push_unique(contracts, he_type_result_demand(arena, contract));
             if (saved && services->accepted)
                 saved = services->accepted(services->context, contract,
                                           search_context_bindings(&trial));
+        } else if (depth_first) {
+            saved = apply_order_pending(&order, (ApplyPending){level, p, APPLY_AT_PATH, 0u,
+                APPLY_PENDING_RESULT, false, expected_result, instance});
         } else {
-            saved = he_type_errors_push(errors, atom_error(arena, expression,
-                        atom_expr3(arena, atom_symbol(arena, "BadType"), expected_result, instance)));
+            saved = quiet || he_type_errors_push(errors, atom_error(arena, expression,
+                atom_expr3(arena, atom_symbol(arena, "BadType"), expected_result, instance)));
         }
         search_context_free(&trial);
+        if (!matched && open_failures && atom_has_vars(call.result_type))
+            *open_failures = true;
         if (!saved) {
             apply_bindings_free(&paths);
+            if (!quiet)
+                apply_order_free(&order);
             return HE_TYPE_APPLICATION_INCOMPLETE;
         }
         if (accepted && services->first_applicable)
             break;
     }
     apply_bindings_free(&paths);
+    /* Whether the verdict waited on an unfinished enumeration, and the
+     * errors of a call that does not apply, in the order of HE's search. */
+    bool ordered = true;
+    if (depth_first) {
+        bool first = false;
+        if (services->unfinished_first) {
+            ordered = apply_order_unfinished_first(&order, level,
+                accepted ? accepted_path : APPLY_NO_PATH, &first);
+            *services->unfinished_first = first;
+        }
+        if (ordered && !accepted)
+            ordered = apply_order_publish(&order, arena, expression, errors);
+        apply_order_free(&order);
+    }
+    if (!ordered) return HE_TYPE_APPLICATION_INCOMPLETE;
     return accepted ? HE_TYPE_APPLICABLE : HE_TYPE_INAPPLICABLE;
+}
+
+/* Set while a call that did not apply is folded again for its errors. */
+static _Thread_local bool g_he_type_fold_for_errors;
+
+/* A call that does not apply, where a type with variables failed, is folded
+ * again with the signature's variables bound as each of its static typings
+ * binds them, whose equalities all the arguments decided. */
+static HeTypeApplicability he_type_call_solved(
+    Arena *arena, Atom *expression, Atom *signature, Atom *expected_result,
+    bool dependent, const HeTypeApplicationServices *services,
+    HeTypeErrors *errors, HeTypeContracts *contracts) {
+    Atom **types = NULL;
+    uint32_t count = services->call_types(services->context, arena, expression,
+                                          signature, &types);
+    HeTypeApplicability result = HE_TYPE_INAPPLICABLE;
+    for (uint32_t t = 0u; t < count && result == HE_TYPE_INAPPLICABLE; t++) {
+        /* The signature's own variables, bound as the typing binds them. */
+        Bindings initial;
+        bindings_init(&initial);
+        if (match_atoms(signature, types[t], &initial, arena))
+            result = he_type_call_fold(arena, expression, signature, expected_result,
+                                       dependent, services, errors, contracts, true,
+                                       NULL, &initial);
+        bindings_free(&initial);
+    }
+    free(types);
+    return result;
+}
+
+/* A call whose errors HE orders by its search is first folded quietly; one
+ * that does not apply, having accepted nothing, is folded again for its
+ * errors. A check that waits on unfinished enumerations (he-dtt's bound)
+ * folds once with the search placed throughout. */
+HeTypeApplicability he_type_call_applicable(
+    Arena *arena, Atom *expression, Atom *signature, Atom *expected_result,
+    bool dependent, const HeTypeApplicationServices *services,
+    HeTypeErrors *errors, HeTypeContracts *contracts) {
+    if (!services || !services->depth_first_errors || services->unfinished_first ||
+        g_he_type_fold_for_errors) {
+        bool reorder = services && services->call_types &&
+            !g_he_type_fold_for_errors && errors;
+        uint32_t errors_before = errors ? errors->len : 0u;
+        bool open = false;
+        HeTypeApplicability result = he_type_call_fold(arena, expression, signature,
+            expected_result, dependent, services, errors, contracts, false,
+            reorder ? &open : NULL, NULL);
+        if (result == HE_TYPE_INAPPLICABLE && reorder && open) {
+            /* A moved argument stays after the binders its type names,
+             * which scope to the right. */
+            HeTypeApplicability retry = he_type_call_solved(arena, expression,
+                signature, expected_result, dependent, services, errors, contracts);
+            if (retry == HE_TYPE_APPLICABLE)
+                errors->len = errors_before;
+            if (retry != HE_TYPE_INAPPLICABLE)
+                return retry;
+        }
+        return result;
+    }
+    bool open = false;
+    HeTypeApplicability result = he_type_call_fold(
+        arena, expression, signature, expected_result, dependent, services,
+        errors, contracts, true, &open, NULL);
+    if (result == HE_TYPE_INAPPLICABLE && services->call_types && open)
+        result = he_type_call_solved(arena, expression, signature,
+            expected_result, dependent, services, errors, contracts);
+    if (result != HE_TYPE_INAPPLICABLE)
+        return result;
+    g_he_type_fold_for_errors = true;
+    result = he_type_call_applicable(arena, expression, signature, expected_result,
+                                     dependent, services, errors, contracts);
+    g_he_type_fold_for_errors = false;
+    return result;
 }

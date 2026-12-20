@@ -114,3 +114,49 @@ reports that it was held; each consumer wraps the fragments it hands out
 as held, as car-atom and index-atom already do.  Open: whether a
 rearranging operation (sort-atom, unique-atom) returns a held expression
 or an unheld expression of held fragments.
+
+
+PK-7  Restoring answers saved with a parameter fails
+----------------------------------------------------
+
+Reproducer:
+
+    (= (saved $x) (let $all (collapse-bind (pair $x 1)) (superpose-bind $all)))
+    (= (colour) red)
+    !(saved (colour))
+
+Observed: (Incomplete host-failure).  !(saved red) answers (pair red 1).
+
+Diagnosis: bindings_effective_merge cannot join the world in which
+collapse-bind saw $x computed with the world that restores it.
+
+
+PK-8  if-decons-expr returns its branch instead of running it
+-------------------------------------------------------------
+
+Reproducer:
+
+    (= (next $x) (after $x))
+    !(if-decons-expr (1 2) $head $tail (next $head) none)
+
+Observed: (next 1) instead of (after 1).
+
+Diagnosis: the library definition returns the branch, which its declaration
+takes as Atom, and Prime keeps an Atom result as data.
+
+
+PK-9  A fold over a written list shares the names its template declares
+-----------------------------------------------------------------------
+
+Reproducer:
+
+    !(foldl-atom (1 2) (True 0) $state $item
+        (let ($ok $n) $state ($ok (+ $n 1))){$ok $n})
+
+Observed: no answer.  The same fold over a list bound by a let answers
+(True 2), and so does either fold without the braces.
+
+Diagnosis: a written list is folded by the template's record, where a step
+that refines a declared name refines it for the steps after it, so the second
+step cannot match.  Another list is folded by the library, which keeps the
+steps apart.

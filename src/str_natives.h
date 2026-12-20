@@ -45,4 +45,10 @@ typedef struct {
 /* The operation lib/str calls `name`, without the str: prefix, or NULL. */
 const CettaStrNative *cetta_str_native(const char *name);
 
+/* The ASCII CPython's int() and float() read a text as: a decimal digit of
+ * any script as 0-9, white space past ASCII as a space, and any other
+ * character past ASCII as '?', which ends the text.  `out` holds `len` bytes;
+ * the length written. */
+size_t cetta_python_number_ascii(const char *text, size_t len, char *out);
+
 #endif

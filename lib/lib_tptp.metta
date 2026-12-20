@@ -44,6 +44,10 @@
 !(import! &self str)
 !(import! &self system)
 
+; A fault keeps its error payload as data: in HE an Error argument of an
+; undeclared constructor would replace the whole fault.
+(: TPTP:StageFault (-> Atom Atom Atom))
+
 ; Pinned official SyntaxBNF digest. A mismatch is a named fault, not a parse.
 (= (tptp:official-syntaxbnf-digest)
    "f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6")
@@ -54,79 +58,67 @@
 (= (tptp:corpus-compatible-snapshot-path)
    "runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/corpus-compatible/tables.tpp1")
 (= (tptp:snapshot-construct $pack $out)
-   (function
-     (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $out)
-       (((return $ok) (return $ok))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $out)
+     (((return $ok) $ok)
+      ($result $result))))
 ; A corpus-compatible pack is constructed against the strict snapshot of the
 ; same SyntaxBNF; the productions its extensions add are the ones a reading
 ; avoids.
 (= (tptp:snapshot-construct-compatible $pack $strict $out)
-   (function
-     (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $strict $out)
-       (((return $ok) (return $ok))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_snapshot_construct_v1 $pack $strict $out)
+     (((return $ok) $ok)
+      ($result $result))))
 (= (tptp:snapshot-info $path)
-   (function
-     (case (__cetta_lib_tptp_snapshot_info_v1 $path)
-       (((return $ok) (return $ok))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_snapshot_info_v1 $path)
+     (((return $ok) $ok)
+      ($result $result))))
 (= (tptp:write-atom $path $atom)
-   (function
-     (case (__cetta_lib_tptp_write_atom_v1 $path $atom)
-       (((return $ok) (return $ok))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_write_atom_v1 $path $atom)
+     (((return $ok) $ok)
+      ($result $result))))
 (= (tptp:read-atom $path)
-   (function
-     (case (__cetta_lib_tptp_read_atom_v1 $path)
-       (((return $atom) (return $atom))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_read_atom_v1 $path)
+     (((return $atom) $atom)
+      ($result $result))))
 (= (tptp:syntaxbnf-digest $path)
-   (function
-     (case (__cetta_lib_tptp_syntaxbnf_digest_v1 $path)
-       (((return $digest) (return $digest))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_syntaxbnf_digest_v1 $path)
+     (((return $digest) $digest)
+      ($result $result))))
 
 ; A reusable reader owns one validated pinned snapshot selected by an explicit
 ; profile. Its lifetime follows the arena that owns the handle; callers do not
 ; need a matching close. The ordinary read operations below select strict.
 (= (tptp:open-reader $profile)
-   (function
-     (case (__cetta_lib_tptp_reader_open_v1 $profile)
-       (((return $reader) (return $reader))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_open_v1 $profile)
+     (((return $reader) $reader)
+      ($result $result))))
 ; A caller can locate the prepared snapshot independently of its working
 ; directory. The same profile, digest and manifest checks still apply.
 (= (tptp:open-reader $profile $snapshot)
-   (function
-     (case (__cetta_lib_tptp_reader_open_v1 $profile $snapshot)
-       (((return $reader) (return $reader))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_open_v1 $profile $snapshot)
+     (((return $reader) $reader)
+      ($result $result))))
 (= (tptp:reader-info $reader)
-   (function
-     (case (__cetta_lib_tptp_reader_info_v1 $reader)
-       (((return $info) (return $info))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_info_v1 $reader)
+     (((return $info) $info)
+      ($result $result))))
 ; Text of a canonical term occupying a position of the named grammar symbol,
 ; printed by the rows of the derived LanguageDef.
 (= (tptp:print-canonical $reader $symbol $term)
    (let $handle $reader
      (let $rule $symbol
-       (function
-         (case (__cetta_lib_tptp_reader_canonical_print_v1 $handle $rule $term)
-           (((return $text) (return $text))
-            ($result (return $result))))))))
+       (case (__cetta_lib_tptp_reader_canonical_print_v1 $handle $rule $term)
+         (((return $text) $text)
+          ($result $result))))))
 ; The LanguageDef of the reader's canonical terms, derived from the grammar.
 (= (tptp:canonical-language $reader)
-   (function
-     (case (__cetta_lib_tptp_reader_canonical_language_v1 $reader)
-       (((return $language) (return $language))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_canonical_language_v1 $reader)
+     (((return $language) $language)
+      ($result $result))))
 (= (tptp:reader-artifact-info $reader)
-   (function
-     (case (__cetta_lib_tptp_reader_artifact_info_v1 $reader)
-       (((return $info) (return $info))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_artifact_info_v1 $reader)
+     (((return $info) $info)
+      ($result $result))))
 
 ; Default public read: the compact records of a file or text, from the pinned
 ; snapshot of the strict profile, under the mixed leaf policy.  A reader of
@@ -142,10 +134,9 @@
 (= (tptp:read-file $reader $path)
    (tptp:read-file $reader mixed $path))
 (= (tptp:read-file $reader $policy $path)
-   (function
-     (case (__cetta_lib_tptp_reader_read_compact_file_v1 $reader $policy $path)
-       (((return $records) (return $records))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_read_compact_file_v1 $reader $policy $path)
+     (((return $records) $records)
+      ($result $result))))
 (= (tptp:read-text $text)
    (case (tptp:open-reader strict)
      (((NativeHandle $kind $id)
@@ -154,10 +145,9 @@
 (= (tptp:read-text $reader $text)
    (tptp:read-text $reader mixed $text))
 (= (tptp:read-text $reader $policy $text)
-   (function
-     (case (__cetta_lib_tptp_reader_read_compact_text_v1 $reader $policy $text)
-       (((return $records) (return $records))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_read_compact_text_v1 $reader $policy $text)
+     (((return $records) $records)
+      ($result $result))))
 (= (tptp:read-input $text)
    (tptp:read-text $text))
 
@@ -171,10 +161,9 @@
       ($fault $fault))))
 (= (tptp:print $reader $records)
    (let $handle $reader
-     (function
-       (case (__cetta_lib_tptp_reader_print_compact_v1 $handle (quote $records))
-         (((return $text) (return $text))
-          ($result (return $result)))))))
+     (case (__cetta_lib_tptp_reader_print_compact_v1 $handle (quote $records))
+       (((return $text) $text)
+        ($result $result)))))
 
 ; Import adds records to a space the caller names, in file order and one atom
 ; per occurrence, so a duplicated input is two atoms, and returns the records
@@ -320,20 +309,18 @@
         (tptp:read-canonical-file (NativeHandle $kind $id) $path))
       ($fault $fault))))
 (= (tptp:read-canonical-file $reader $path)
-   (function
-     (case (__cetta_lib_tptp_reader_read_file_v1 $reader $path)
-       (((return $records) (return $records))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_read_file_v1 $reader $path)
+     (((return $records) $records)
+      ($result $result))))
 (= (tptp:read-canonical-text $text)
    (case (tptp:open-reader strict)
      (((NativeHandle $kind $id)
         (tptp:read-canonical-text (NativeHandle $kind $id) $text))
       ($fault $fault))))
 (= (tptp:read-canonical-text $reader $text)
-   (function
-     (case (__cetta_lib_tptp_reader_read_text_v1 $reader $text)
-       (((return $records) (return $records))
-        ($result (return $result))))))
+   (case (__cetta_lib_tptp_reader_read_text_v1 $reader $text)
+     (((return $records) $records)
+      ($result $result))))
 
 ; A source document keeps the exact original text beside its records and
 ; the span of each record's input, (TPTP:Span START STOP) in bytes.  The spans
@@ -362,11 +349,10 @@
         (tptp-internal:document (TPTP:FileSource $path) $reader $policy $text)))))
 (= (tptp-internal:document $identity $reader $policy $text)
    (let $handle $reader
-     (let $read (function
-                  (case (__cetta_lib_tptp_reader_read_compact_document_v1
+     (let $read (case (__cetta_lib_tptp_reader_read_compact_document_v1
                           $handle $policy $text)
-                    (((return $value) (return $value))
-                     ($value (return $value)))))
+                  (((return $value) $value)
+                   ($value $value)))
        (case $read
          (((TPTP:ReadDocument $records $spans)
             (let $digest (str:sha256 $text)
@@ -446,12 +432,12 @@
    (tptp:resolution-input-run-with $program
      (LangDef:DeterministicCall tptp-res-v1:problem $document)))
 (= (tptp:resolution-input-run-with $program $call)
-   (let $value (langdef:run-deterministic-equations $program $call)
-     (case $value
-       (((TPTP:ResolutionInputUnsupportedV1 $family) $value)
-        ($_ (tptp:admit-or-propagate resolution-input
+   (case (langdef:run-deterministic-equations $program $call)
+       (((TPTP:ResolutionInputUnsupportedV1 $family) (TPTP:ResolutionInputUnsupportedV1 $family))
+        ((Error $source $message) (TPTP:StageFault resolution-input (Error $source $message)))
+        ($value (tptp:admit-or-propagate resolution-input
               "langdef/logic/first_order_resolution_input_v1.metta"
-              "Problem" $value))))))
+              "Problem" $value)))))
 ; The resolution input of a file with its includes expanded, every file read
 ; under the tagged policy.  Each clause of each file reached is an input whose
 ; occurrence names its own file's digest and index and the include directive
@@ -1216,14 +1202,17 @@
                  ($_ (TPTP:StageFault $stage $admission)))))))
         ($_ (TPTP:StageFault $stage $language))))))
 
+; The value comes unevaluated, so an error reaches the Error branch instead of
+; replacing the call; the case evaluates it once.
+(: tptp:admit-or-propagate (-> Atom Atom Atom Atom %Undefined%))
 (= (tptp:admit-or-propagate
       $stage $language-path $category $value)
    (case $value
      (((Error $source $message)
-        (TPTP:StageFault $stage $value))
-      ($_
+        (TPTP:StageFault $stage (Error $source $message)))
+      ($admitted
         (tptp:admit-stage
-          $stage $language-path $category $value)))))
+          $stage $language-path $category $admitted)))))
 
 ; --------------------------------------------------------------- syntax --
 
@@ -1252,11 +1241,14 @@
                             "langdef/tptp/official_extended_bnf_ast_projection_v1.metta"))
                      (case $projection
                        (((NativeHandle $projection-kind $projection-id)
-                          (let $ast
-                               (langdef:run-deterministic-equations
+                          (case (langdef:run-deterministic-equations
                                  $projection
                                  (LangDef:DeterministicCall
                                    tptp-ebnf-v1:project $cst))
+                               (((Error $source $message)
+                                 (let $_ (langdef:close-deterministic-equations $projection)
+                                   (TPTP:StageFault extended-bnf-ast (Error $source $message))))
+                                ($ast
                             (let $_
                                  (langdef:close-deterministic-equations
                                    $projection)
@@ -1271,7 +1263,7 @@
                                      (TPTP:ExtendedBnfAst
                                        $binding-digest $source-digest
                                        $admitted)))
-                                 ($result $result))))))
+                                 ($result $result))))))))
                         ($_ (TPTP:StageFault
                               extended-bnf-projection $projection))))))
                   ((LangDef:AuthoredParseRejected
@@ -1673,6 +1665,7 @@
 ; includes the resolved formula order, every formula origin and include edge,
 ; and every declared resolution failure.  Admission checks structure only;
 ; the resolver LanguageDef and its agreement theorem remain separate.
+(: tptp:admit-include-resolution-result (-> Atom %Undefined%))
 (= (tptp:admit-include-resolution-result $result)
    (tptp:admit-or-propagate
      include-resolution-result
@@ -1739,6 +1732,7 @@
 ; carrier shared by later transformation and derivation layers.  Extracting
 ; occurrences from a document remains explicit: this function validates the
 ; resulting value, but does not invent an input-selection policy.
+(: tptp:admit-official-annotated-input (-> Atom %Undefined%))
 (= (tptp:admit-official-annotated-input $value)
    (tptp:admit-or-propagate
      official-annotated-input
@@ -1748,6 +1742,7 @@
 ; Admit an all-family official semantic derivation as inert data.  This checks
 ; the carrier shape only: name/occurrence uniqueness, parent topology, rule
 ; support, status, and calculus soundness remain separate obligations.
+(: tptp:admit-official-derivation (-> Atom %Undefined%))
 (= (tptp:admit-official-derivation $value)
    (tptp:admit-or-propagate
      official-derivation

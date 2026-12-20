@@ -967,8 +967,10 @@ typedef struct {
                        Bindings *bindings, bool *matched);
     /*   code_selection  `term` as an index reads it to select candidates:
      *                   code that holds binders, whose spellings decide
-     *                   nothing, a fresh variable.  `term` itself when it
-     *                   holds none; NULL on failure. */
+     *                   nothing, a fresh variable, and anything else the
+     *                   matchers read through (a Prime hold) read through.
+     *                   `term` itself when nothing changes; NULL on
+     *                   failure. */
     Atom *(*code_selection)(const void *context, Arena *a, Atom *term);
 } BindingsStructureHooks;
 void bindings_structure_hooks_set(const BindingsStructureHooks *hooks);
@@ -992,6 +994,10 @@ static inline bool bindings_structure_quotes_children(const Atom *atom) {
 }
 
 Atom     *bindings_apply(Bindings *b, Arena *a, Atom *atom);
+/* Finish a substitution's changed node, retaining only the experimental
+ * diagnostic datum's own role. Parents inherit no role from their fields;
+ * ordinary HE's code-substitution policy is unchanged. */
+Atom     *bindings_retain_rebuilt_role(Arena *arena, Atom *source, Atom *rebuilt);
 /* Same substitution and borrowed-result contract, retaining shared open
  * syntax under each lexical reading for acyclic binding environments.
  * Cyclic environments keep the ordinary active-path interpretation. */
@@ -1355,6 +1361,9 @@ bool match_binding_value_epoch_builder_rule_local_in_exclusive_frame(
          BindingsBuilder *bb, Arena *a, CettaFrameIdentity right_epoch,
          BindingsExclusiveFrame *exclusive, bool linear);
 bool match_atoms(Atom *left, Atom *right, Bindings *b, Arena *a);
+/* Set while the active session follows HE's custom matching of spaces
+ * (he-dtt): a space then matches the atoms it holds (match_space_custom). */
+extern _Thread_local bool g_match_spaces_custom;
 bool match_atoms_builder(Atom *left, Atom *right, BindingsBuilder *bb,
                          Arena *a);
 /* Same matcher when the caller already holds the attempt frame

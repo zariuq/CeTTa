@@ -59,31 +59,31 @@ typedef struct {
 
 static const PrimeReaderRejectionV1 REJECTIONS[] = {
     {"form missing a close", LONG_FORM_MISSING_CLOSE,
-     "source is outside the compiled prefix S-expression LanguageDef: the input "
+     "line 7, column 1: source is outside the compiled prefix S-expression LanguageDef: the input "
      "ends inside the expression opened at line 1, column 2"},
     {"stray close after a complete form", "!(f x)\n  (g y))\n",
-     "source is outside the compiled prefix S-expression LanguageDef: no rule "
+     "line 2, column 8: source is outside the compiled prefix S-expression LanguageDef: no rule "
      "reads ')' at line 2, column 8"},
     {"unterminated string on a later line", "(a b)\n(c \"d e\n",
-     "source is outside the compiled prefix S-expression LanguageDef: the input "
+     "line 3, column 1: source is outside the compiled prefix S-expression LanguageDef: the input "
      "ends inside the string opened at line 2, column 4"},
     {"unclosed list after non-ASCII text", "(λ x [1 2\n",
-     "source is outside the compiled prefix S-expression LanguageDef: the input "
+     "line 2, column 1: source is outside the compiled prefix S-expression LanguageDef: the input "
      "ends inside the list opened at line 1, column 6"},
     {"prefix without payload at the end", "(a b) @",
-     "source is outside the compiled prefix S-expression LanguageDef: the input "
+     "line 1, column 8: source is outside the compiled prefix S-expression LanguageDef: the input "
      "ends before the payload of the prefix at line 1, column 7"},
     {"binding mark inside a list", "(f [x := a])",
-     "source is outside the compiled prefix S-expression LanguageDef: the "
+     "line 1, column 7: source is outside the compiled prefix S-expression LanguageDef: the "
      "binding mark is reserved in a list after layout at line 1, column 7"},
     {"touching bracket left open", "@(f x)[x := @a",
-     "source is outside the compiled prefix S-expression LanguageDef: the input "
+     "line 1, column 15: source is outside the compiled prefix S-expression LanguageDef: the input "
      "ends inside the meta-argument opened at line 1, column 7"},
     {"touching braces left open", "(f x){$a",
-     "source is outside the compiled prefix S-expression LanguageDef: the input "
+     "line 1, column 9: source is outside the compiled prefix S-expression LanguageDef: the input "
      "ends inside the meta-argument opened at line 1, column 6"},
     {"braces left open", "(g {a b",
-     "source is outside the compiled prefix S-expression LanguageDef: the input "
+     "line 1, column 8: source is outside the compiled prefix S-expression LanguageDef: the input "
      "ends inside the braces opened at line 1, column 4"},
 };
 

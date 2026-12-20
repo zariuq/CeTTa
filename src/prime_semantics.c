@@ -5863,28 +5863,40 @@ static Atom *prime_kernel_rule_cons(Arena *a, Space *space, Atom *atom,
     return prime_kernel_rule_wrap(a, atom, list);
 }
 
-/* The admitted rules of an indexed space, remembered per thread for one
- * state of the space and of admission.  Every covered call asks for the
- * rules; finding them reads the space's index and asks admission about each
- * candidate, a digest per rule, which made a call cost a pass over all rules
- * with a hash each.  The rules found are the same while the space is the same
- * instance at the same revision (every addition or removal changes it) and
- * admission has published or withdrawn nothing (its epoch), so the rule atoms
- * are kept with those four keys, one array that a rebuild overwrites, and the
- * list is built again in the caller's arena, in the same order, on every
- * call: what is remembered is bounded by the number of rules, and the list
- * lives exactly as long as an uncached one.  The atoms are the space's own,
- * which live while the space keeps them, that is, at least until its
- * revision moves. */
+/* The admitted rules of a space, remembered per thread for one state of the
+ * space and of admission.  Every covered call asks for the rules; finding
+ * them reads the space's index (an overlay's rows, for an overlay) and asks
+ * admission about each candidate, a digest per rule, which made a call cost a
+ * pass over all rules with a hash each.  The rules found are the same while
+ * the space is the same instance at the same revision (every addition or
+ * removal changes it), so are the spaces an overlay reads beneath it, and
+ * admission has published or withdrawn nothing (its epoch).  So the rule
+ * atoms are kept with those keys, and the list is built again in the
+ * caller's arena, in the same order, on every call: what is remembered is
+ * bounded by the number of rules, and the list lives exactly as long as an
+ * uncached one.  The atoms are the space's own, which live while the space
+ * keeps them, that is, at least until its revision moves.  Readers alternate
+ * between a space and the overlay its stored occurrences make of it, so a
+ * few spaces keep an entry each. */
+#define PRIME_KERNEL_RULE_CHAIN 4u
+#define PRIME_KERNEL_RULE_CACHE_WAYS 4u
+
 typedef struct {
     const Space *space;
-    uint64_t instance;
-    uint64_t revision;
+    /* The space's instance and revision, then those of each space beneath
+     * an overlay, as deep as PRIME_KERNEL_RULE_CHAIN; zero past the end. */
+    uint64_t instance[PRIME_KERNEL_RULE_CHAIN];
+    uint64_t revision[PRIME_KERNEL_RULE_CHAIN];
     uint64_t admission;
     Atom **rules;
     size_t count;
     size_t cap;
     bool valid;
+} PrimeKernelRuleCacheEntry;
+
+typedef struct {
+    PrimeKernelRuleCacheEntry entries[PRIME_KERNEL_RULE_CACHE_WAYS];
+    size_t next_victim;
 } PrimeKernelRuleCache;
 
 static _Thread_local PrimeKernelRuleCache *t_kernel_rule_cache;
@@ -5895,7 +5907,8 @@ static bool g_kernel_rule_cache_key_ready = false;
 static void prime_kernel_rule_cache_destroy(void *raw) {
     PrimeKernelRuleCache *cache = raw;
     if (!cache) return;
-    free(cache->rules);
+    for (size_t i = 0u; i < PRIME_KERNEL_RULE_CACHE_WAYS; i++)
+        free(cache->entries[i].rules);
     free(cache);
 }
 
@@ -5918,27 +5931,61 @@ static PrimeKernelRuleCache *prime_kernel_rule_cache_get(void) {
     return cache;
 }
 
-static bool prime_kernel_rule_cache_hit(const PrimeKernelRuleCache *cache,
-                                        const Space *space) {
-    return cache && cache->valid && cache->space == space &&
-           cache->instance == space_instance_id(space) &&
-           cache->revision == space_revision(space) &&
-           cache->admission == prime_scoped_judgment_admission_epoch();
+/* The state a rule list read from SPACE depends on, or false for an overlay
+ * chain deeper than an entry records. */
+static bool prime_kernel_rule_key(const Space *space,
+                                  uint64_t instance[PRIME_KERNEL_RULE_CHAIN],
+                                  uint64_t revision[PRIME_KERNEL_RULE_CHAIN]) {
+    size_t depth = 0u;
+    for (const Space *s = space; s; s = s->overlay_base) {
+        if (depth == PRIME_KERNEL_RULE_CHAIN) return false;
+        instance[depth] = space_instance_id(s);
+        revision[depth] = space_revision(s);
+        depth++;
+    }
+    for (; depth < PRIME_KERNEL_RULE_CHAIN; depth++) {
+        instance[depth] = 0u;
+        revision[depth] = 0u;
+    }
+    return true;
 }
 
-static void prime_kernel_rule_cache_note(PrimeKernelRuleCache *cache, Atom *atom) {
-    if (!cache || !cache->valid) return;
-    if (cache->count == cache->cap) {
-        size_t next = cache->cap ? cache->cap * 2u : 64u;
-        Atom **grown = realloc(cache->rules, sizeof(Atom *) * next);
+static bool prime_kernel_rule_entry_matches(
+    const PrimeKernelRuleCacheEntry *entry, const Space *space,
+    const uint64_t instance[PRIME_KERNEL_RULE_CHAIN],
+    const uint64_t revision[PRIME_KERNEL_RULE_CHAIN], uint64_t admission) {
+    return entry->valid && entry->space == space &&
+           entry->admission == admission &&
+           memcmp(entry->instance, instance,
+                  sizeof(entry->instance)) == 0 &&
+           memcmp(entry->revision, revision,
+                  sizeof(entry->revision)) == 0;
+}
+
+/* The entry to fill for SPACE: its own stale one, else the next in turn. */
+static PrimeKernelRuleCacheEntry *prime_kernel_rule_cache_victim(
+    PrimeKernelRuleCache *cache, const Space *space) {
+    for (size_t i = 0u; i < PRIME_KERNEL_RULE_CACHE_WAYS; i++)
+        if (cache->entries[i].space == space) return &cache->entries[i];
+    PrimeKernelRuleCacheEntry *entry = &cache->entries[cache->next_victim];
+    cache->next_victim = (cache->next_victim + 1u) % PRIME_KERNEL_RULE_CACHE_WAYS;
+    return entry;
+}
+
+static void prime_kernel_rule_cache_note(PrimeKernelRuleCacheEntry *entry,
+                                         Atom *atom) {
+    if (!entry || !entry->valid) return;
+    if (entry->count == entry->cap) {
+        size_t next = entry->cap ? entry->cap * 2u : 64u;
+        Atom **grown = realloc(entry->rules, sizeof(Atom *) * next);
         if (!grown) {
-            cache->valid = false;
+            entry->valid = false;
             return;
         }
-        cache->rules = grown;
-        cache->cap = next;
+        entry->rules = grown;
+        entry->cap = next;
     }
-    cache->rules[cache->count++] = atom;
+    entry->rules[entry->count++] = atom;
 }
 
 /* Physical candidate coordinates belong to the indexed store, not to an
@@ -5949,45 +5996,63 @@ static void prime_kernel_rule_cache_note(PrimeKernelRuleCache *cache, Atom *atom
 Atom *prime_semantics_kernel_rules(Arena *a, Space *space) {
     if (!space) return NULL;
     Atom *list = NULL;
+    uint64_t instance[PRIME_KERNEL_RULE_CHAIN];
+    uint64_t revision[PRIME_KERNEL_RULE_CHAIN];
+    uint64_t admission = prime_scoped_judgment_admission_epoch();
+    bool keyed = prime_kernel_rule_key(space, instance, revision);
+    PrimeKernelRuleCache *cache = keyed ? prime_kernel_rule_cache_get() : NULL;
+    if (cache) {
+        for (size_t i = 0u; i < PRIME_KERNEL_RULE_CACHE_WAYS; i++) {
+            PrimeKernelRuleCacheEntry *entry = &cache->entries[i];
+            if (!prime_kernel_rule_entry_matches(entry, space, instance,
+                                                 revision, admission))
+                continue;
+            for (size_t k = 0u; k < entry->count; k++)
+                list = prime_kernel_rule_wrap(a, entry->rules[k], list);
+            return list;
+        }
+    }
+    PrimeKernelRuleCacheEntry *entry =
+        cache ? prime_kernel_rule_cache_victim(cache, space) : NULL;
+    if (entry) {
+        entry->valid = true;
+        entry->count = 0u;
+    }
     if (space->overlay_base) {
         CettaCount count = space_length64(space);
-        for (CettaIndex i = 0u; i < count; i++)
-            list = prime_kernel_rule_cons(
-                a, space, space_get_at64(space, i), list);
-        return list;
+        for (CettaIndex i = 0u; i < count; i++) {
+            Atom *atom = space_get_at64(space, i);
+            Atom *extended = prime_kernel_rule_cons(a, space, atom, list);
+            if (extended != list) prime_kernel_rule_cache_note(entry, atom);
+            list = extended;
+        }
+    } else {
+        Atom *items[5] = {atom_symbol(a, "type:rule"), atom_var(a, "h"), atom_var(a, "n"),
+                          atom_var(a, "p"), atom_var(a, "r")};
+        Atom *pattern = atom_expr(a, items, 5u);
+        CettaIndex *candidates = NULL;
+        CettaIndex count = space_match_candidates64(space, pattern, &candidates);
+        for (CettaIndex i = 0u; i < count; i++) {
+            Atom *atom = space_match_candidate_at64(space, candidates[i]);
+            Atom *extended = prime_kernel_rule_cons(a, space, atom, list);
+            if (extended != list) prime_kernel_rule_cache_note(entry, atom);
+            list = extended;
+        }
+        free(candidates);
     }
-    PrimeKernelRuleCache *cache = prime_kernel_rule_cache_get();
-    if (prime_kernel_rule_cache_hit(cache, space)) {
-        for (size_t i = 0u; i < cache->count; i++)
-            list = prime_kernel_rule_wrap(a, cache->rules[i], list);
-        return list;
-    }
-    uint64_t admission = prime_scoped_judgment_admission_epoch();
-    uint64_t revision = space_revision(space);
-    if (cache) {
-        cache->valid = true;
-        cache->count = 0u;
-    }
-    Atom *items[5] = {atom_symbol(a, "type:rule"), atom_var(a, "h"), atom_var(a, "n"),
-                      atom_var(a, "p"), atom_var(a, "r")};
-    Atom *pattern = atom_expr(a, items, 5u);
-    CettaIndex *candidates = NULL;
-    CettaIndex count = space_match_candidates64(space, pattern, &candidates);
-    for (CettaIndex i = 0u; i < count; i++) {
-        Atom *atom = space_match_candidate_at64(space, candidates[i]);
-        Atom *extended = prime_kernel_rule_cons(a, space, atom, list);
-        if (extended != list) prime_kernel_rule_cache_note(cache, atom);
-        list = extended;
-    }
-    free(candidates);
     /* Kept only when nothing moved while the rules were read. */
-    if (cache) {
-        cache->valid = cache->valid && space_revision(space) == revision &&
-                       prime_scoped_judgment_admission_epoch() == admission;
-        cache->space = space;
-        cache->instance = space_instance_id(space);
-        cache->revision = revision;
-        cache->admission = admission;
+    if (entry) {
+        uint64_t instance_after[PRIME_KERNEL_RULE_CHAIN];
+        uint64_t revision_after[PRIME_KERNEL_RULE_CHAIN];
+        entry->space = space;
+        memcpy(entry->instance, instance, sizeof(entry->instance));
+        memcpy(entry->revision, revision, sizeof(entry->revision));
+        entry->admission = admission;
+        entry->valid = entry->valid &&
+            prime_kernel_rule_key(space, instance_after, revision_after) &&
+            memcmp(instance_after, instance, sizeof(instance_after)) == 0 &&
+            memcmp(revision_after, revision, sizeof(revision_after)) == 0 &&
+            prime_scoped_judgment_admission_epoch() == admission;
     }
     return list;
 }
@@ -8998,6 +9063,15 @@ static PrimeIterationStep prime_semantics_iteration_step_interpreted(const Prime
         !atom_sequence_view(list, &elements, &element_len) ||
         (fold && !space)) {
         *out = atom_expr(arena, call->expr.elems, call->expr.len - 1u);
+        if (*out && fold) {
+            /* The library takes the starting value as data, so it is computed
+             * first, as the first step of a written list computes it. */
+            Atom *start = atom_var_with_id(arena, "fold-start", fresh_var_id());
+            Atom *library = start ? prime_iter_with(arena, *out, 2u, start) : NULL;
+            Atom *items[4] = {atom_symbol_id(arena, g_builtin_syms.chain),
+                              call->expr.elems[2], start, library};
+            *out = library ? atom_expr(arena, items, 4u) : NULL;
+        }
         return *out ? PRIME_ITERATION_REENTER : PRIME_ITERATION_DECLINE;
     }
     if (element_len == 0u) {
@@ -13739,9 +13813,10 @@ static bool prime_code_holds_binder(const Atom *term, uint32_t nesting) {
 /* `term` as an index reads it (BindingsStructureHooks.code_selection): code
  * that holds a binder is a fresh variable, since its binders' spellings
  * decide nothing (stage 5, item 2); candidates are then matched binder by
- * binder. */
+ * binder.  A held part is the syntax it holds, as the matchers read it. */
 static Atom *prime_code_selection_rec(Arena *arena, Atom *term,
                                       uint32_t nesting) {
+    term = atom_prime_held_payload(term);
     if (!term || term->kind != ATOM_EXPR) return term;
     if (nesting > PRIME_ELAB_NESTING_LIMIT) return NULL;
     if (prime_code_like(term))
@@ -16590,6 +16665,10 @@ Atom *prime_semantics_scope_activation(Arena *arena, Atom *term, Atom *space) {
 
 Atom *prime_semantics_dispatch(Arena *a, Atom *head, Atom **args,
                                uint32_t nargs) {
+    if (eval_current_language_id() != CETTA_LANGUAGE_PRIME ||
+        !head || head->kind != ATOM_SYMBOL) {
+        return NULL;
+    }
     CettaPrimeInterpretation *interpretation = prime_interpretation_capture_current();
     if (!interpretation) {
         eval_native_interrupt(CETTA_EVAL_INCOMPLETE_HOST_FAILURE);

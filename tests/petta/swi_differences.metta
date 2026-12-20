@@ -106,34 +106,16 @@
 ; 11. A binding that would make a term cyclic has no answer: unification
 ;     checks, as it binds a variable, that the variable does not occur in
 ;     its value.  SWI-PeTTa runs with occurs_check=false and builds the
-;     rational tree, so both queries below answer there.  CeTTa reads a
-;     cyclic term that arrives from Prolog as the term it is, but its own
-;     bindings keep terms finite.
+;     rational tree, so this query answers done there.  The translatePredicate
+;     companion query (11b) and cyclic-term entries 12 and 13 live in
+;     swi_differences_prolog.metta (gated on ENABLE_LIB_PROLOG=1).
 ;     Recorded: Oruži, 2026-09-29 (the check at the bind dates from
 ;     2026-09-22).  The contract is Zar's to set.
 ; SWI-PeTTa: done
 !(let $x (f $x) done)
-; SWI-PeTTa: ok
-!(let* (($_ (translatePredicate (= $c (f $x $c)))) ($x (g $c))) ok)
 
-; 12. A `let` pattern headed by a variable meets its value as a pattern.
-;     SWI-PeTTa's translator runs such a pattern as a run-time dispatch,
-;     whose data answer may not be cyclic, and runs it before the let's
-;     value when that value is computed but after it when the value is a
-;     variable: the query below has no answer there, while the same pattern
-;     over (index-atom $c 2), the same term, has one.  CeTTa answers both.
-;     Recorded: Oruži, 2026-09-29.  The contract is Zar's to set.
-; SWI-PeTTa: no answer.
-!(let $_ (translatePredicate (= $c (a b $c))) (let ($x $y $z) $c (== $z $c)))
-
-; 13. Writing a term that is not a finite tree raises
-;     representation_error(cyclic_term).  SWI-PeTTa's writer never ends on
-;     such a term and runs out of stack, so what its catch gives is a
-;     resource_error whose context describes the host's stack.  Uncaught,
-;     both stop the run with status 2 (tests/petta/rational_terms_text).
-;     Recorded: Oruži, 2026-09-29.  The contract is Zar's to set.
-; SWI-PeTTa: (Error (resource_error stack) (dict stack_overflow ...))
-!(let $_ (translatePredicate (= $c (f $c))) (catch (repr $c)))
+; 12-13. See swi_differences_prolog.metta (translatePredicate cyclic-term
+;        entries gated on ENABLE_LIB_PROLOG=1).
 
 ; 14. A call uses the declarations present when it starts, including a
 ;     call whose head is resolved from a variable. SWI's translated caller
@@ -244,6 +226,27 @@
 (= (dt-i $x $y) (dt-t $y $x))
 (= (dt-i $x $y) (dt-p $y $x))
 !(collapse (dt-t c1 c0))
+
+; 20. term_hash/1 and term_hash/3 compute a portable deterministic structural
+;     hash natively (independent of libswipl, process memory layout, and
+;     internal symbol IDs), counting depth by MeTTa expression nesting rather
+;     than Prolog cons-cell spines, while preserving SWI's contract: a
+;     deterministic non-negative integer for ground terms (in [0, 2^32 - 1]
+;     for /1 and [0, Range - 1] for /3 with 1 <= Range <= INT32_MAX), a fresh
+;     unbound variable when a variable is reached within the inspected depth,
+;     and matching representation/domain/type/instantiation errors.  Because
+;     SWI-PeTTa's term_hash/2 and term_hash/4 expose SWI's internal
+;     MurmurHash2 over Prolog terms, the exact integer digests differ from
+;     SWI-PeTTa.  In addition, when Range < 1 (and within int32_t), native
+;     term_hash/3 reports the offending Range atom as the culprit in
+;     domain_error(not_less_than_one, Range), whereas SWI-Prolog 10.1.9 has
+;     an upstream bug passing the Depth argument (A2) instead of Range (A3)
+;     (e.g. domain_error(not_less_than_one, 7) for term_hash(foo, 7, 0, H)).
+;     Decided: 2026-11-22 (native PeTTa stdlib parity without libswipl).
+; SWI-PeTTa: 2481857053, 598, (Error (domain_error not_less_than_one 7) (context (: system (/ term_hash 4)) $V0))
+!(term_hash (a 1))
+!(term_hash (a (b 1)) 2 1000)
+!(catch (term_hash foo 7 0))
 
 ; Python boolean interchange (qualified separately by test-python-objects,
 ; since this fixture also runs without Python): true/false argument values

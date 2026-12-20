@@ -23,9 +23,8 @@
             ($script-value (cons-atom $script $selected)) ($base (cons-atom "python3" $script-value))
             ($extra-value (cons-atom $lean-root ())) ($extra (cons-atom "--lean-root" $extra-value))
             ($argv (if (== $lean-root "") $base (union-atom $base $extra))))
-       (function
-         (case (proc:spawn $argv ((lifetime owner) (mode stream) (max-bytes $bytes)))
-           (($owner (return (Math:Client $owner $timeout $bytes))))))))
+       (case (proc:spawn $argv ((lifetime owner) (mode stream) (max-bytes $bytes)))
+         (($owner (Math:Client $owner $timeout $bytes))))))
 (= (math:client-failure $state $reason)
    (JsonObject ((JsonPair "schema" "prime.math-space.reply.v1") (JsonPair "id" "")
                 (JsonPair "state" $state) (JsonPair "reason" $reason))))

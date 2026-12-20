@@ -45,6 +45,8 @@
         ((proc:result $termination proc:timed-out $out $err $capture)
           (Math:ProviderUnfinished deadline))
         ($other (Math:ProviderUnavailable process $observation))))))
+; The response comes as received, so a transport error reaches its branch.
+(: math:provider-native-result (-> Atom %Undefined%))
 (= (math:provider-native-result $result)
    (case $result
      (((http:response $status $text)

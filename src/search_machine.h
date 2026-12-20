@@ -129,6 +129,10 @@ typedef bool (*CettaObservationExecutableChildrenPredicate)(
 
 bool cetta_observation_atom_contains_var(
     const Atom *root, VarId variable);
+/* Whether VARIABLE occurs in VALUE read in its context: a contextual value's
+ * variables are those of its frame. */
+bool cetta_observation_value_contains_var(
+    BindingValue value, VarId variable);
 bool cetta_observation_environment_var_is_private(
     const Bindings *environment, VarId variable);
 bool cetta_observation_variable_uses_only_unary_consumers(

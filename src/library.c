@@ -1,7 +1,10 @@
 #define _GNU_SOURCE
 #include "library.h"
+#include "seal.h"
 #include "atom_wire.h"
 #include "expand_user.h"
+#include "env_overlay.h"
+#include "petta_semantics.h"
 #include "errno_names.h"
 #include "effect_policy.h"
 #include "term_domain.h"
@@ -29,6 +32,7 @@
 #include "library_cwp.h"
 #include "library_space_service.h"
 #include "library_store.h"
+#include "library_recall.h"
 #include "library_act.h"
 #include "act_space.h"
 #include "library_math.h"
@@ -36,12 +40,17 @@
 #include "proc_child.h"
 #include "proc_capture.h"
 #include "library_fs.h"
+#include "library_host_io.h"
+#include "library_chroma.h"
+#include "float_natives.h"
 #include "library_postings.h"
 #include "library_asp.h"
 #include "library_provenance.h"
 #include "library_tensor.h"
 #include "library_crypto.h"
 #include "library_toml.h"
+#include "library_tar.h"
+#include "library_yaml.h"
 #include "library_group.h"
 #include "library_re.h"
 #include "library_proc_run.h"
@@ -53,6 +62,9 @@
 #include "utf8.h"
 #include <math.h>
 #include <ctype.h>
+#if !defined(__linux__) && !defined(__APPLE__) && !defined(_WIN32)
+#include <sys/utsname.h>
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -69,6 +81,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/perf_event.h>
+#include <sys/syscall.h>
+#endif
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
@@ -304,6 +320,11 @@ enum {
 #define CETTA_LIBRARY_SAT (UINT64_C(1) << 51)
 #define CETTA_LIBRARY_IPASIR (UINT64_C(1) << 52)
 #define CETTA_LIBRARY_SMT (UINT64_C(1) << 53)
+#define CETTA_LIBRARY_HOST_IO (UINT64_C(1) << 55)
+#define CETTA_LIBRARY_CHROMA (UINT64_C(1) << 56)
+#define CETTA_LIBRARY_FLOAT (UINT64_C(1) << 57)
+#define CETTA_LIBRARY_TAR (UINT64_C(1) << 59)
+#define CETTA_LIBRARY_YAML (UINT64_C(1) << 58)
 
 _Static_assert(((CETTA_LIBRARY_ASP | CETTA_LIBRARY_CLINGO |
                  CETTA_LIBRARY_PROVENANCE | CETTA_LIBRARY_SAT |
@@ -336,6 +357,12 @@ static bool library_prime_host_intrinsic(SymbolId head) {
            eval_native_weight_head(head);
 }
 
+/* Keep the host call boundary stable while an AI experiment is enabled
+ * between roots. The native handler returns data when failure-values is off. */
+static bool library_ai_host_intrinsic(SymbolId head) {
+    return head == g_builtin_syms.error || eval_native_weight_head(head);
+}
+
 typedef struct {
     const char *name;
     CettaLibraryMask bit;
@@ -345,12 +372,17 @@ typedef struct {
 static const CettaLibrarySpec CETTA_LIBRARIES[] = {
     {"system", CETTA_LIBRARY_SYSTEM, NULL},
     {"fs", CETTA_LIBRARY_FS, NULL},
+    {"host_io", CETTA_LIBRARY_HOST_IO, NULL},
+    {"chroma", CETTA_LIBRARY_CHROMA, NULL},
     {"str", CETTA_LIBRARY_STR, NULL},
+    {"float", CETTA_LIBRARY_FLOAT, NULL},
     {"re", CETTA_LIBRARY_RE, NULL},
     {"postings", CETTA_LIBRARY_POSTINGS, NULL},
     {"tensor", CETTA_LIBRARY_TENSOR, NULL},
     {"crypto", CETTA_LIBRARY_CRYPTO, NULL},
     {"toml", CETTA_LIBRARY_TOML, NULL},
+    {"tar", CETTA_LIBRARY_TAR, NULL},
+    {"yaml", CETTA_LIBRARY_YAML, NULL},
     {"lang", CETTA_LIBRARY_LANG, NULL},
     {"py", CETTA_LIBRARY_PY, NULL},
     {"lts", CETTA_LIBRARY_LTS, NULL},
@@ -733,6 +765,8 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
     if (!ctx) { errno = EINVAL; return false; }
     memset(ctx, 0, sizeof(*ctx));
     cetta_eval_session_init(&ctx->session, language_id, profile);
+    language_id = ctx->session.language_id;
+    profile = cetta_profile_base(ctx->session.profile);
     ctx->prime_interpretation = prime_interpretation_selection_new(language_id,
         cetta_language_uses_rust_he_compat_semantics(language_id, profile),
         language_id == CETTA_LANGUAGE_PRIME && !(profile && profile->quote_as_written));
@@ -798,6 +832,7 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
     ctx->retired_module_cap = 0u;
     ctx->native_handle_registry = NULL;
     ctx->native_handle_next_id = 1;
+    memset(ctx->outcome_brands, 0, sizeof(ctx->outcome_brands));
     ctx->petta_translator_rules = NULL;
     ctx->petta_translator_rule_len = 0u;
     ctx->petta_translator_rule_cap = 0u;
@@ -882,7 +917,9 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
             language_id == CETTA_LANGUAGE_PRIME
                 ? (native_weight_profile ? library_prime_host_intrinsic
                                          : cetta_prime_host_intrinsic_head)
-                : (native_weight_profile ? eval_native_weight_head : NULL))
+                : cetta_session_allows_experiments(&ctx->session)
+                    ? library_ai_host_intrinsic
+                    : (native_weight_profile ? eval_native_weight_head : NULL))
         : NULL;
     if (ctx->petta_program && native_weight_profile)
         petta_program_enable_graded_equations(ctx->petta_program);
@@ -994,6 +1031,10 @@ void cetta_library_context_free(CettaLibraryContext *ctx) {
     /* Captured native work may borrow session resources and program views.
      * Retire it before any of those dependencies, including loaded spaces. */
     cetta_native_handle_cleanup_all(ctx);
+    for (size_t i = 0u; i < sizeof(ctx->outcome_brands) / sizeof(ctx->outcome_brands[0]); i++) {
+        cetta_seal_release(ctx->outcome_brands[i]);
+        ctx->outcome_brands[i] = NULL;
+    }
     prime_interpretation_selection_free(ctx->prime_interpretation);
     ctx->prime_interpretation = NULL;
     eval_named_mutex_registry_free(ctx);
@@ -5198,6 +5239,66 @@ static Atom *system_getenv_or_default(Arena *a, Atom *head,
     return atom_deep_copy(a, args[1]);
 }
 
+static bool system_env_name_bytes(Atom *arg, const char **bytes_out, size_t *len_out) {
+    if (!arg || !bytes_out || !len_out) return false;
+    if (arg->kind == ATOM_GROUNDED && arg->ground.gkind == GV_STRING) {
+        *bytes_out = arg->ground.sval;
+        *len_out = arg->ground.slen;
+        return true;
+    }
+    if (arg->kind == ATOM_SYMBOL) {
+        const char *s = atom_name_cstr(arg);
+        *bytes_out = s;
+        *len_out = s ? strlen(s) : 0u;
+        return s != NULL;
+    }
+    return false;
+}
+
+static bool system_bool_arg(Atom *arg, bool *out) {
+    if (!arg || !out) return false;
+    if (arg->kind == ATOM_GROUNDED && arg->ground.gkind == GV_BOOL) {
+        *out = arg->ground.bval;
+        return true;
+    }
+    if (arg->kind == ATOM_SYMBOL) {
+        if (atom_is_symbol(arg, "True") || atom_is_symbol(arg, "true")) {
+            *out = true;
+            return true;
+        }
+        if (atom_is_symbol(arg, "False") || atom_is_symbol(arg, "false")) {
+            *out = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+static Atom *system_bool_value(const CettaLibraryContext *ctx, Arena *a, bool value) {
+    if (ctx && ctx->session.language_id == CETTA_LANGUAGE_PETTA)
+        return petta_semantics_boolean_value(a, value);
+    return value ? atom_true(a) : atom_false(a);
+}
+
+static Atom *system_env_nonempty(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
+    const char *bytes = NULL;
+    size_t len = 0u;
+    if (nargs != 1 || !system_env_name_bytes(args[0], &bytes, &len))
+        return library_signature_error(a, head, args, nargs, "expected an environment variable name");
+    return cetta_env_state(bytes, len) == CETTA_ENV_NONEMPTY ? atom_true(a) : atom_false(a);
+}
+
+/* Redaction observes host-owned process and native-overlay secrets without
+ * returning their values or names. */
+static Atom *system_redact_secrets(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
+    const char *input = nargs == 1 ? library_text_arg(args[0]) : NULL;
+    if (!input) return library_signature_error(a, head, args, nargs, "expected text");
+    char *redacted = cetta_env_redact_secrets(input);
+    if (!redacted) return NULL;
+    Atom *result = atom_string(a, redacted);
+    free(redacted);
+    return result;
+}
 static Atom *system_is_flag_arg(Arena *a, Atom *head,
                                 Atom **args, uint32_t nargs) {
     const char *value;
@@ -5442,6 +5543,44 @@ static char *library_executable_path(void) {
 #endif
 }
 
+/* The calling thread's counter of retired user-space instructions, opened at
+ * its first reading: a count of work that load on the machine, the clock
+ * frequency and a busy sibling hardware thread leave unchanged. Pinned, so a
+ * reading is exact or refused, never scaled from a sampled share. */
+static _Thread_local int library_instruction_counter = -1;
+
+static Atom *library_os_error(Arena *a, int code) {
+    return atom_expr3(a, atom_symbol(a, "system:os-error"), atom_int(a, code),
+                      atom_string(a, strerror(code)));
+}
+
+static Atom *library_instructions(Arena *a) {
+#ifdef __linux__
+    if (library_instruction_counter < 0) {
+        struct perf_event_attr attr;
+        memset(&attr, 0, sizeof attr);
+        attr.size = sizeof attr;
+        attr.type = PERF_TYPE_HARDWARE;
+        attr.config = PERF_COUNT_HW_INSTRUCTIONS;
+        attr.exclude_kernel = 1;
+        attr.exclude_hv = 1;
+        attr.pinned = 1;
+        long fd = syscall(SYS_perf_event_open, &attr, 0, -1, -1, PERF_FLAG_FD_CLOEXEC);
+        if (fd < 0) return library_os_error(a, errno);
+        library_instruction_counter = (int)fd;
+    }
+    uint64_t count = 0;
+    ssize_t got = read(library_instruction_counter, &count, sizeof count);
+    if (got < 0) return library_os_error(a, errno);
+    /* A pinned counter that lost its place on the processor reads as end of
+     * file: the count is incomplete. */
+    if (got != (ssize_t)sizeof count || count > INT64_MAX) return library_os_error(a, EIO);
+    return atom_int(a, (int64_t)count);
+#else
+    return library_os_error(a, ENOSYS);
+#endif
+}
+
 static Atom *cetta_library_dispatch_system(CettaLibraryContext *ctx,
                                            Arena *a, Atom *head,
                                            Atom **args, uint32_t nargs) {
@@ -5451,18 +5590,48 @@ static Atom *cetta_library_dispatch_system(CettaLibraryContext *ctx,
         const char *operation = nargs ? library_text_arg(args[0]) : NULL;
         struct timespec now;
         if (!operation) return library_signature_error(a, head, args, nargs, "expected system operation");
-        if (!strcmp(operation, "wall-time") && nargs == 1) {
+        if ((!strcmp(operation, "wall-time") || !strcmp(operation, "wall-time-ns")) && nargs == 1) {
             int64_t ns;
             if (clock_gettime(CLOCK_REALTIME, &now) ||
                 __builtin_mul_overflow((int64_t)now.tv_sec, INT64_C(1000000000), &ns) ||
                 __builtin_add_overflow(ns, (int64_t)now.tv_nsec, &ns))
                 return library_signature_error(a, head, args, nargs, "cannot read wall clock");
+            /* time.time_ns(): the clock's nanoseconds since the epoch. */
+            if (!strcmp(operation, "wall-time-ns")) return atom_int(a, ns);
             /* time.time() as CPython 3.12 converts the clock's nanoseconds
              * (_PyTime_AsSecondsDouble): whole seconds by integer division,
              * any other count divided by 1e9 as a double. */
             return atom_float(a, ns % 1000000000 == 0 ? (double)(ns / 1000000000)
                                                       : (double)ns / 1e9);
         }
+        /* sd_notify: the text as one datagram to the socket the process was
+         * given in $NOTIFY_SOCKET (taken at startup, see library_proc_run.c).
+         * True when sent, False when none was given, or the errno and message
+         * of the refusal. */
+        if (!strcmp(operation, "notify") && nargs == 2) {
+            const char *message = library_text_arg(args[1]);
+            if (!message || !message[0])
+                return library_signature_error(a, head, args, nargs,
+                    "expected a nonempty notification text, such as READY=1");
+            int sent = cetta_service_notify(message, strlen(message));
+            if (sent >= 0) return sent ? atom_true(a) : atom_false(a);
+            int code = errno;
+            return atom_expr3(a, atom_symbol(a, "system:os-error"), atom_int(a, code),
+                              atom_string(a, strerror(code)));
+        }
+        /* time.process_time_ns(): the processor time this process has used,
+         * all its threads, in nanoseconds. It does not advance while the
+         * process waits, so a measured cost does not grow with the load
+         * other processes put on the machine. */
+        if (!strcmp(operation, "cpu-time-ns") && nargs == 1) {
+            int64_t ns;
+            if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now) ||
+                __builtin_mul_overflow((int64_t)now.tv_sec, INT64_C(1000000000), &ns) ||
+                __builtin_add_overflow(ns, (int64_t)now.tv_nsec, &ns))
+                return library_signature_error(a, head, args, nargs, "cannot read the process clock");
+            return atom_int(a, ns);
+        }
+        if (!strcmp(operation, "instructions") && nargs == 1) return library_instructions(a);
         if (!strcmp(operation, "pid") && nargs == 1) return atom_int(a, getpid());
         /* The running executable, for a program that starts another process
          * of the same runtime, or the errno and message when it cannot be
@@ -5533,12 +5702,39 @@ static Atom *cetta_library_dispatch_system(CettaLibraryContext *ctx,
             return atom_int(a, 10000);
 #endif
         }
+        /* sys.platform as CPython names the platform it was built for:
+         * "linux", "darwin", "win32", else the system's lowercased name. */
+        if (!strcmp(operation, "platform") && nargs == 1) {
+#if defined(__linux__)
+            return atom_string(a, "linux");
+#elif defined(__APPLE__)
+            return atom_string(a, "darwin");
+#elif defined(_WIN32)
+            return atom_string(a, "win32");
+#else
+            struct utsname system_name;
+            if (uname(&system_name) < 0)
+                return library_signature_error(a, head, args, nargs, "cannot name the platform");
+            for (char *c = system_name.sysname; *c; c++)
+                *c = (char)tolower((unsigned char)*c);
+            return atom_string(a, system_name.sysname);
+#endif
+        }
         if (!strcmp(operation, "errno-value") && nargs == 2) {
             const char *name = library_text_arg(args[1]);
             if (!name) return library_signature_error(a, head, args, nargs, "expected an errno name");
             for (const CettaErrnoName *entry = cetta_errno_names; entry->name; entry++)
                 if (!strcmp(entry->name, name)) return atom_int(a, entry->value);
             return atom_unit(a);
+        }
+        /* errno.errorcode: of two names with one value, the later. */
+        if (!strcmp(operation, "errno-name") && nargs == 2) {
+            if (args[1]->kind != ATOM_GROUNDED || args[1]->ground.gkind != GV_INT)
+                return library_signature_error(a, head, args, nargs, "expected an errno value");
+            const char *name = NULL;
+            for (const CettaErrnoName *entry = cetta_errno_names; entry->name; entry++)
+                if (entry->value == args[1]->ground.ival) name = entry->name;
+            return name ? atom_string(a, name) : atom_unit(a);
         }
         /* os.path.expanduser as CPython 3.12's posixpath has it; see
          * src/expand_user.c. MemoryError is reported, as CPython raises it. */
@@ -5590,6 +5786,127 @@ static Atom *cetta_library_dispatch_system(CettaLibraryContext *ctx,
             Atom *result = atom_string_n(a, output + 1, size - 1);
             free(pattern); free(output); return result;
         }
+        if (!strcmp(operation, "env-state") && nargs == 2) {
+            const char *bytes = NULL;
+            size_t len = 0u;
+            if (!system_env_name_bytes(args[1], &bytes, &len))
+                return library_signature_error(a, head, args, nargs, "expected an environment variable name");
+            switch (cetta_env_state(bytes, len)) {
+            case CETTA_ENV_EMPTY: return atom_symbol(a, "empty");
+            case CETTA_ENV_NONEMPTY: return atom_symbol(a, "nonempty");
+            default: return atom_symbol(a, "absent");
+            }
+        }
+        if (!strcmp(operation, "env-ordinary") && nargs == 3) {
+            const char *bytes = NULL;
+            size_t len = 0u;
+            if (!system_env_name_bytes(args[1], &bytes, &len))
+                return library_signature_error(a, head, args, nargs, "expected an environment variable name and default");
+            char *val = NULL;
+            size_t vlen = 0u;
+            switch (cetta_env_lookup_ordinary(bytes, len, &val, &vlen)) {
+            case CETTA_ENV_ORDINARY_VALUE: {
+                Atom *res = atom_string_n(a, val, vlen);
+                free(val);
+                return res;
+            }
+            case CETTA_ENV_ORDINARY_ABSENT:
+                return atom_deep_copy(a, args[2]);
+            case CETTA_ENV_ORDINARY_PROTECTED:
+                return atom_expr2(a, atom_symbol(a, "system:env-protected"), atom_deep_copy(a, args[1]));
+            default:
+                return library_signature_error(a, head, args, nargs, "out of memory reading environment");
+            }
+        }
+        if (!strcmp(operation, "env-seal") && nargs == 1) {
+            cetta_env_seal();
+            return system_bool_value(ctx, a, true);
+        }
+        if (!strcmp(operation, "env-sealed") && nargs == 1) {
+            return system_bool_value(ctx, a, cetta_env_is_sealed());
+        }
+        if (!strcmp(operation, "stream-isatty") && nargs == 2) {
+            int fd = -1;
+            if (args[1] && args[1]->kind == ATOM_SYMBOL) {
+                if (atom_is_symbol(args[1], "stdin")) fd = STDIN_FILENO;
+                else if (atom_is_symbol(args[1], "stdout")) fd = STDOUT_FILENO;
+                else if (atom_is_symbol(args[1], "stderr")) fd = STDERR_FILENO;
+            }
+            if (fd < 0)
+                return library_signature_error(a, head, args, nargs, "expected stdin, stdout, or stderr");
+            return system_bool_value(ctx, a, isatty(fd) != 0);
+        }
+        if (!strcmp(operation, "dotenv-load") && nargs == 6) {
+            const char *path = "";
+            if (args[1] && args[1]->kind == ATOM_EXPR && args[1]->expr.len == 0u) {
+                path = "";
+            } else if (args[1] && args[1]->kind == ATOM_GROUNDED && args[1]->ground.gkind == GV_STRING) {
+                if (memchr(args[1]->ground.sval, '\0', args[1]->ground.slen)) {
+                    return atom_expr3(a, atom_symbol(a, "system:dotenv-error"),
+                                      atom_symbol(a, "value-error"),
+                                      atom_string(a, "embedded null byte"));
+                }
+                path = args[1]->ground.sval;
+            } else {
+                return library_signature_error(a, head, args, nargs,
+                    "expected path string or (), override bool, interpolate bool, encoding string, and protected key list");
+            }
+            bool override = false, interpolate = true;
+            const char *encoding = library_text_arg(args[4]);
+            if (!system_bool_arg(args[2], &override) || !system_bool_arg(args[3], &interpolate) ||
+                !encoding || !args[5] || args[5]->kind != ATOM_EXPR) {
+                return library_signature_error(a, head, args, nargs,
+                    "expected path string or (), override bool, interpolate bool, encoding string, and protected key list");
+            }
+            size_t pcount = (size_t)args[5]->expr.len;
+            const char **pkeys = NULL;
+            if (pcount > 0u) {
+                pkeys = (const char **)cetta_malloc(pcount * sizeof(const char *));
+                for (size_t i = 0u; i < pcount; i++) {
+                    const char *k = library_text_arg(args[5]->expr.elems[i]);
+                    if (!k) {
+                        free(pkeys);
+                        return library_signature_error(a, head, args, nargs,
+                            "expected string entries in protected key list");
+                    }
+                    pkeys[i] = k;
+                }
+            }
+            char detail[256];
+            CettaDotenvLoadStatus st = cetta_env_dotenv_load(
+                path, override, interpolate, encoding, pkeys, pcount, detail, sizeof(detail));
+            free(pkeys);
+            switch (st) {
+            case CETTA_DOTENV_LOADED_TRUE:
+                return atom_expr2(a, atom_symbol(a, "system:dotenv-loaded"), system_bool_value(ctx, a, true));
+            case CETTA_DOTENV_LOADED_FALSE:
+                return atom_expr2(a, atom_symbol(a, "system:dotenv-loaded"), system_bool_value(ctx, a, false));
+            case CETTA_DOTENV_ERR_SEALED:
+                return atom_expr3(a, atom_symbol(a, "system:dotenv-error"),
+                                  atom_symbol(a, "sealed"), atom_string(a, detail));
+            case CETTA_DOTENV_ERR_LOOKUP:
+                return atom_expr3(a, atom_symbol(a, "system:dotenv-error"),
+                                  atom_symbol(a, "lookup-error"), atom_string(a, detail));
+            case CETTA_DOTENV_ERR_UNICODE:
+                return atom_expr3(a, atom_symbol(a, "system:dotenv-error"),
+                                  atom_symbol(a, "unicode-decode-error"), atom_string(a, detail));
+            case CETTA_DOTENV_ERR_RESERVED_SCOPE:
+                return atom_expr3(a, atom_symbol(a, "system:dotenv-error"),
+                                  atom_symbol(a, "reserved-credential-scope"), atom_string(a, detail));
+            case CETTA_DOTENV_ERR_VALUE:
+                return atom_expr3(a, atom_symbol(a, "system:dotenv-error"),
+                                  atom_symbol(a, "value-error"), atom_string(a, detail));
+            case CETTA_DOTENV_ERR_TOO_LARGE:
+                return atom_expr3(a, atom_symbol(a, "system:dotenv-error"),
+                                  atom_symbol(a, "too-large"), atom_string(a, detail));
+            case CETTA_DOTENV_ERR_IO:
+                return atom_expr3(a, atom_symbol(a, "system:dotenv-error"),
+                                  atom_symbol(a, "io-error"), atom_string(a, detail));
+            default:
+                return atom_expr3(a, atom_symbol(a, "system:dotenv-error"),
+                                  atom_symbol(a, "out-of-memory"), atom_string(a, "out of memory"));
+            }
+        }
         return library_signature_error(a, head, args, nargs, "unsupported system operation or arguments");
     }
     if (head_id == g_builtin_syms.lib_system_read_line)
@@ -5609,6 +5926,10 @@ static Atom *cetta_library_dispatch_system(CettaLibraryContext *ctx,
     if (head_id == g_builtin_syms.lib_system_getenv_or_default) {
         return system_getenv_or_default(a, head, args, nargs);
     }
+    if (head_id == g_builtin_syms.lib_system_env_nonempty)
+        return system_env_nonempty(a, head, args, nargs);
+    if (head_id == g_builtin_syms.lib_system_redact_secrets)
+        return system_redact_secrets(a, head, args, nargs);
     if (head_id == g_builtin_syms.lib_system_is_flag_arg) {
         return system_is_flag_arg(a, head, args, nargs);
     }
@@ -6327,6 +6648,12 @@ bool cetta_library_native_execution_open(CettaLibraryContext *ctx, Space *space,
 static Atom *fs_exists(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     const char *path;
     struct stat st;
+    /* os.path.exists and Path.exists: a text the system cannot name (one
+     * holding NUL) names nothing that exists. */
+    if (nargs == 1 && args[0] && args[0]->kind == ATOM_GROUNDED &&
+        args[0]->ground.gkind == GV_STRING &&
+        memchr(args[0]->ground.sval, '\0', args[0]->ground.slen))
+        return atom_false(a);
     if (nargs != 1 || !(path = library_text_arg(args[0]))) {
         return library_signature_error(a, head, args, nargs, "expected filename");
     }
@@ -6971,6 +7298,37 @@ static Atom *cetta_library_dispatch_str(Arena *a, Atom *head,
                           atom_expr2(a, atom_symbol(a, refusal.reason),
                                      atom_int(a, (int64_t)refusal.offset)), values);
     return str_operation_refusal(a, call, atom_symbol(a, refusal.expected), values);
+}
+
+/* ── lib/float: IEEE 754 binary64 as C computes it ────────────────────────
+ * (__cetta_lib_float name args...) is the float: operation `name` of the
+ * native table; a call outside an operation's signature is
+ * (Error (float:name args...) expectation). */
+static Atom *cetta_library_dispatch_float(Arena *a, Atom *head,
+                                          Atom **args, uint32_t nargs,
+                                          CettaCallResultForm *result_form) {
+    if (head->kind != ATOM_SYMBOL || atom_symbol_current_id(head) != g_builtin_syms.lib_float)
+        return NULL;
+    const char *name = nargs > 0u && args[0] && args[0]->kind == ATOM_SYMBOL
+        ? atom_name_cstr(args[0]) : NULL;
+    const CettaFloatNative *native = cetta_float_native(name);
+    if (!native)
+        return atom_error(a, library_call_expr(a, head, args, nargs),
+                          atom_string(a, "unknown float operation"));
+    Atom **operands = args + 1u;
+    uint32_t count = nargs - 1u;
+    CettaFloatRefusal refusal = {0};
+    Atom *result = count == native->arity ? native->fn(a, operands, &refusal) : NULL;
+    if (result) {
+        *result_form = CETTA_CALL_RESULT_COMPLETED_VALUE;
+        return result;
+    }
+    size_t public_len = strlen(name) + 7u;
+    char *public_name = arena_alloc(a, public_len);
+    snprintf(public_name, public_len, "float:%s", name);
+    Atom *call = library_call_expr(a, atom_symbol(a, public_name), operands, count);
+    return atom_error(a, call, atom_string(a, count != native->arity
+        ? "wrong number of arguments" : refusal.expected));
 }
 
 static CettaMorkSpaceResource *library_mork_space_resource(CettaLibraryContext *ctx,
@@ -10272,6 +10630,18 @@ static bool cetta_library_petta_execute_listed_document_ids(
             bool has_error =
                 first_error != NULL ||
                 result_set_has_error(results);
+            /* A PeTTa import or text run takes an Error a directive returns
+             * as that directive's answer and goes on, as the top level and
+             * the reference loader do. Only a raised error or an incomplete
+             * run stops the document; the importer then raises it. */
+            if (has_error && !execution && !last_results && !observer &&
+                observed.completion == CETTA_EVAL_COMPLETE &&
+                observed.petta_raise_known && !observed.petta_raised_error &&
+                eval_current_language_id &&
+                eval_current_language_id() == CETTA_LANGUAGE_PETTA) {
+                has_error = false;
+                first_error = NULL;
+            }
             /* HE compatibility include and Python runner observations retain
                complete directive frontiers, including language Error values.
                Imports and PeTTa text processing keep their failure policy. */
@@ -13328,8 +13698,10 @@ static bool library_import_native(CettaLibraryContext *ctx, const char *name,
     }
     if (import_bit == CETTA_LIBRARY_DURABLE && !ctx->durable_runtime)
         ctx->durable_runtime = cetta_durable_runtime_new();
-    if (import_bit == CETTA_LIBRARY_IO && !ctx->io_runtime)
+    if (import_bit == CETTA_LIBRARY_IO && !ctx->io_runtime) {
         ctx->io_runtime = cetta_io_runtime_new_with_value_limit(cetta_library_value_byte_limit(ctx));
+        cetta_io_runtime_set_library_context(ctx->io_runtime, ctx);
+    }
     if (import_bit == CETTA_LIBRARY_PY)
         cetta_foreign_enable_objects(ctx->foreign_runtime, registry);
     return true;
@@ -14104,6 +14476,11 @@ static bool import_rooted_library_reference(
     return imported;
 }
 
+Atom *cetta_library_truth(Arena *arena, bool value) {
+    return eval_current_language_id() == CETTA_LANGUAGE_PETTA
+        ? petta_semantics_boolean_value(arena, value) : atom_bool(arena, value);
+}
+
 void cetta_library_import_observe_begin(CettaLibraryContext *context, CettaImportFailureScope *scope) {
     scope->previous = context->import_failure_scope;
     context->import_failure_scope = scope;
@@ -14199,10 +14576,11 @@ Atom *cetta_library_durable_admin(CettaLibraryContext *ctx, Arena *a, Atom *form
         form->expr.elems[0]->kind!=ATOM_SYMBOL) return NULL;
     const char *name=atom_name_cstr(form->expr.elems[0]);
     if (strncmp(name,"durable:",8)) return NULL;
-    const char *operations[]={"open","read","commit","checkpoint","close"};
+    const char *operations[]={"open","read","commit","checkpoint","close","attach","read-key","read-prefix"};
     for (size_t i=0;i<sizeof(operations)/sizeof(*operations);++i) {
         if (strcmp(name+8,operations[i])) continue;
         char native[64]; snprintf(native,sizeof(native),"__cetta_lib_durable_%s",operations[i]);
+        for (char *c=native;*c;++c) if (*c=='-') *c='_';
         return cetta_durable_admin_dispatch(ctx->durable_runtime,a,atom_symbol(a,native),
             form->expr.elems+1,form->expr.len-1);
     }
@@ -14234,6 +14612,9 @@ static Atom *cetta_library_dispatch_native_value(
         Atom *result=NULL;
         if (ctx->active_mask & CETTA_LIBRARY_STR)
             result=cetta_library_dispatch_str(a,head,args,nargs,result_form);
+        if (result) return result;
+        if (ctx->active_mask & CETTA_LIBRARY_FLOAT)
+            result=cetta_library_dispatch_float(a,head,args,nargs,result_form);
         if (result) return result;
         if (ctx->active_mask & CETTA_LIBRARY_MATH) {
             result=cetta_math_dispatch(a,head,args,nargs);
@@ -14311,7 +14692,10 @@ static Atom *cetta_library_dispatch_native_value(
         if (result) { *result_form = CETTA_CALL_RESULT_COMPLETED_VALUE; return result; }
     }
     if (ctx->active_mask & CETTA_LIBRARY_STORE) {
-        Atom *result=cetta_store_dispatch(ctx,a,head,args,nargs);
+        if (atom_is_symbol(head,"__cetta_lib_store_recall") && nargs && atom_is_symbol(args[0],"live") &&
+            !(ctx->active_mask & CETTA_LIBRARY_SPACE_SERVICE)) return NULL;
+        Atom *result=atom_is_symbol(head,"__cetta_lib_store_recall")
+            ? cetta_recall_dispatch(ctx,space,a,args,nargs) : cetta_store_dispatch(ctx,a,head,args,nargs);
         if (result) {
             *result_form=CETTA_CALL_RESULT_COMPLETED_VALUE;
             return result;
@@ -14346,6 +14730,10 @@ static Atom *cetta_library_dispatch_native_value(
         Atom *result = cetta_library_dispatch_str(a, head, args, nargs, result_form);
         if (result) return result;
     }
+    if (ctx->active_mask & CETTA_LIBRARY_FLOAT) {
+        Atom *result = cetta_library_dispatch_float(a, head, args, nargs, result_form);
+        if (result) return result;
+    }
     if (ctx->active_mask & CETTA_LIBRARY_RHOMETTA) {
         Atom *result = cetta_library_dispatch_rhometta(ctx, space, a, head,
                                                        args, nargs, result_form);
@@ -14357,6 +14745,10 @@ static Atom *cetta_library_dispatch_native_value(
 bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
                                Arena *a, Atom *head, Atom **args,
                                uint32_t nargs, CettaCallOutcome *out) {
+    if (head && head->kind == ATOM_SYMBOL &&
+        atom_symbol_current_id(head) >= g_builtin_syms.lib_outcome_capture &&
+        atom_symbol_current_id(head) <= g_builtin_syms.lib_outcome_pack)
+        return cetta_eval_outcome_kernel_call(ctx, space, a, head, args, nargs, out);
     Atom **visible = library_native_arguments(a, args, nargs);
     if (nargs && !visible) {
         eval_native_interrupt(CETTA_EVAL_INCOMPLETE_HOST_FAILURE);
@@ -14398,8 +14790,16 @@ bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
         cetta_crypto_call(ctx, a, head, args, nargs, out)) return true;
     if (ctx && (ctx->active_mask & CETTA_LIBRARY_TOML) &&
         cetta_toml_call(ctx, a, head, args, nargs, out)) return true;
+    if (ctx && (ctx->active_mask & CETTA_LIBRARY_TAR) &&
+        cetta_tar_call(ctx, a, head, args, nargs, out)) return true;
+    if (ctx && (ctx->active_mask & CETTA_LIBRARY_YAML) &&
+        cetta_yaml_call(ctx, a, head, args, nargs, out)) return true;
     if (ctx && (ctx->active_mask & CETTA_LIBRARY_FS) &&
         cetta_fs_call(ctx, a, head, args, nargs, out)) return true;
+    if (ctx && (ctx->active_mask & CETTA_LIBRARY_HOST_IO) &&
+        cetta_host_io_call(ctx, a, head, args, nargs, out)) return true;
+    if (ctx && (ctx->active_mask & CETTA_LIBRARY_CHROMA) &&
+        cetta_chroma_call(ctx, a, head, args, nargs, out)) return true;
     /* lib/proc offers two families: owned process jobs (spawn, poll, wait,
      * status, cancel, close, await, and run with argv and options), and the
      * capturing runner proc:run with cwd, environment, timeout and capture

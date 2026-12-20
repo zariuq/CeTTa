@@ -6,6 +6,7 @@
 #include "string_ops.h"
 #include "unicode_category15.h"
 #include "python_lower15.h"
+#include "python_case15.h"
 #include "str_stream.h"
 #include "utf8.h"
 
@@ -362,6 +363,17 @@ static Atom *str_utf8_error(Arena *a, Atom *const *args, CettaStrRefusal *r) {
     return atom_symbol(a, "StrUtf8WellFormedV1");
 }
 
+/* The run of cetta_unicode_category15 a code point is in. */
+static size_t str_category_run(uint32_t code) {
+    size_t low = 0u, high = CETTA_UNICODE_CATEGORY15_RUNS;
+    while (high - low > 1u) {
+        size_t middle = low + (high - low) / 2u;
+        if (cetta_unicode_category15_starts[middle] <= code) low = middle;
+        else high = middle;
+    }
+    return low;
+}
+
 /* The Unicode 15.0.0 General_Category of a code point, given as an integer
  * or as a text of one scalar, spelled as Python 3.12's unicodedata.category
  * spells it: "Lu", "Nd", "Cn". Surrogates, which no text holds, are Cs. */
@@ -378,13 +390,7 @@ static Atom *str_unicode_category(Arena *a, Atom *const *args, CettaStrRefusal *
                width != len) {
         return str_expects(r, "expected a code point or a text of one scalar");
     }
-    size_t low = 0u, high = CETTA_UNICODE_CATEGORY15_RUNS;
-    while (high - low > 1u) {
-        size_t middle = low + (high - low) / 2u;
-        if (cetta_unicode_category15_starts[middle] <= code) low = middle;
-        else high = middle;
-    }
-    return atom_string(a, cetta_unicode_category15_names[cetta_unicode_category15_values[low]]);
+    return atom_string(a, cetta_unicode_category15_names[cetta_unicode_category15_values[str_category_run(code)]]);
 }
 
 /* The code points of a Python text, as integers. Its bytes are UTF-8
@@ -437,6 +443,124 @@ static Atom *str_from_python_codepoints(Arena *a, Atom *const *args, CettaStrRef
         size_t width = cetta_utf8_encode((uint32_t)item->ground.ival, encoded);
         str_append(&out, (const char *)encoded, width);
     }
+    return str_from_buffer(a, &out);
+}
+
+/* str.isprintable() of a code point: no category C* and no Z* but the space. */
+static bool str_python_printable(uint32_t code) {
+    if (code < 0x7fu) return code >= 0x20u;
+    char major = cetta_unicode_category15_names[cetta_unicode_category15_values[str_category_run(code)]][0];
+    return major != 'C' && major != 'Z';
+}
+
+/* CPython 3.12's repr() of a text over Unicode 15.0.0: in single quotes unless
+ * it holds one and no double quote; the quote and the backslash escaped, tab,
+ * newline and carriage return as \t \n \r, and every other character that is not
+ * printable as \xhh, \uhhhh or \Uhhhhhhhh. The text is read as
+ * str_python_codepoints reads it. */
+static Atom *str_python_repr(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *text;
+    size_t len;
+    if (!str_text(args[0], &text, &len))
+        return str_expects(r, "expected text argument");
+    char quote = len && memchr(text, '\'', len) && !memchr(text, '"', len) ? '"' : '\'';
+    CettaByteBuffer out;
+    cetta_byte_buffer_init(&out);
+    str_append(&out, &quote, 1u);
+    size_t kept = 0u;
+    for (size_t at = 0u; at < len;) {
+        uint32_t code, width;
+        if (!cetta_utf8_decode_surrogatepass((const uint8_t *)text, len, at, &code, &width)) {
+            cetta_byte_buffer_free(&out);
+            return str_refuses(r, "StrMalformedUtf8V1", at);
+        }
+        char escape[12];
+        int size = 0;
+        if (code == (uint32_t)quote || code == '\\') size = snprintf(escape, sizeof(escape), "\\%c", (char)code);
+        else if (code == '\t') size = snprintf(escape, sizeof(escape), "\\t");
+        else if (code == '\n') size = snprintf(escape, sizeof(escape), "\\n");
+        else if (code == '\r') size = snprintf(escape, sizeof(escape), "\\r");
+        else if (str_python_printable(code)) size = 0;
+        else if (code <= 0xffu) size = snprintf(escape, sizeof(escape), "\\x%02x", (unsigned)code);
+        else if (code <= 0xffffu) size = snprintf(escape, sizeof(escape), "\\u%04x", (unsigned)code);
+        else size = snprintf(escape, sizeof(escape), "\\U%08x", (unsigned)code);
+        if (size > 0) {
+            str_append(&out, text + kept, at - kept);
+            str_append(&out, escape, (size_t)size);
+            kept = at + width;
+        }
+        at += width;
+    }
+    str_append(&out, text + kept, len - kept);
+    str_append(&out, &quote, 1u);
+    return str_from_buffer(a, &out);
+}
+
+/* Percent-encoding (RFC 3986, section 2.1) as urllib.parse.quote has it: the
+ * UTF-8 bytes of the text, each but the unreserved characters and the ASCII ones
+ * of SAFE as %XX. */
+static Atom *str_percent_encode(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *text, *safe;
+    size_t len, safe_len;
+    if (!str_text(args[0], &text, &len) || !str_text(args[1], &safe, &safe_len))
+        return str_expects(r, "expected text and the characters to keep");
+    bool keep[256] = {false};
+    for (int c = 0; c < 128; c++)
+        keep[c] = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  c == '-' || c == '.' || c == '_' || c == '~';
+    for (size_t k = 0u; k < safe_len; k++)
+        if (!((unsigned char)safe[k] & 0x80u)) keep[(unsigned char)safe[k]] = true;
+    for (size_t at = 0u; at < len;) {
+        uint32_t code, width;
+        if (!cetta_utf8_decode_one((const uint8_t *)text, len, at, &code, &width))
+            return str_refuses(r, "StrMalformedUtf8V1", at);
+        at += width;
+    }
+    CettaByteBuffer out;
+    cetta_byte_buffer_init(&out);
+    for (size_t at = 0u; at < len; at++) {
+        unsigned char byte = (unsigned char)text[at];
+        char escape[4] = {'%', "0123456789ABCDEF"[byte >> 4], "0123456789ABCDEF"[byte & 15u], 0};
+        if (keep[byte]) str_append(&out, text + at, 1u);
+        else str_append(&out, escape, 3u);
+    }
+    return str_from_buffer(a, &out);
+}
+
+static int str_hex_digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+         : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* urllib.parse.unquote: each %XX its byte, any other % kept, and U+FFFD for each
+ * maximal subpart that is not UTF-8. */
+static Atom *str_percent_decode(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *text;
+    size_t len;
+    if (!str_text(args[0], &text, &len))
+        return str_expects(r, "expected text argument");
+    CettaByteBuffer bytes, out;
+    cetta_byte_buffer_init(&bytes);
+    cetta_byte_buffer_init(&out);
+    for (size_t at = 0u; at < len; at++) {
+        int high = text[at] == '%' && at + 2u < len ? str_hex_digit(text[at + 1u]) : -1;
+        int low = high >= 0 ? str_hex_digit(text[at + 2u]) : -1;
+        char byte = low >= 0 ? (char)(high * 16 + low) : text[at];
+        str_append(&bytes, &byte, 1u);
+        if (low >= 0) at += 2u;
+    }
+    const uint8_t *raw = (const uint8_t *)bytes.bytes;
+    for (size_t at = 0u; at < bytes.len;) {
+        uint32_t code, width;
+        if (cetta_utf8_decode_one(raw, bytes.len, at, &code, &width)) {
+            str_append(&out, bytes.bytes + at, width);
+            at += width;
+        } else {
+            str_append(&out, "\xef\xbf\xbd", 3u);
+            at += cetta_utf8_maximal_subpart(raw, bytes.len, at);
+        }
+    }
+    cetta_byte_buffer_free(&bytes);
     return str_from_buffer(a, &out);
 }
 
@@ -541,6 +665,50 @@ static Atom *str_python_lower(Arena *a, Atom *const *args, CettaStrRefusal *r) {
     Atom *result = atom_string_n(a, out, written);
     free(out);
     return result;
+}
+
+/* A Python text (UTF-8 extended by surrogatepass, as str:python-codepoints
+ * and str:python-lower read it) with each code point mapped on its own, to as
+ * many as three. Lone surrogates are kept; other malformed bytes are refused
+ * with StrMalformedUtf8V1. */
+static Atom *str_python_case(Arena *a, Atom *const *args, CettaStrRefusal *r,
+                             const CettaPythonCase15 *rows, size_t count) {
+    const char *text;
+    size_t len;
+    if (!str_text(args[0], &text, &len))
+        return str_expects(r, "expected text argument");
+    size_t written = 0u;
+    char *out = len < SIZE_MAX / CETTA_PYTHON_CASE15_GROWTH ? malloc(CETTA_PYTHON_CASE15_GROWTH * len + 1u) : NULL;
+    for (size_t at = 0u; out && at < len;) {
+        uint32_t code, width;
+        if (!cetta_utf8_decode_surrogatepass((const uint8_t *)text, len, at, &code, &width)) {
+            free(out);
+            return str_refuses(r, "StrMalformedUtf8V1", at);
+        }
+        at += width;
+        size_t low = 0u, high = count;
+        while (low < high) {
+            size_t middle = low + (high - low) / 2u;
+            if (rows[middle].from < code) low = middle + 1u;
+            else high = middle;
+        }
+        uint32_t mapped[3] = {code, 0u, 0u};
+        if (low < count && rows[low].from == code) memcpy(mapped, rows[low].to, sizeof(mapped));
+        for (size_t k = 0u; k < 3u && (k == 0u || mapped[k]); k++)
+            written += cetta_utf8_encode(mapped[k], (uint8_t *)out + written);
+    }
+    Atom *result = out && written <= CETTA_STRING_BYTES_MAX ? atom_string_n(a, out, written) : NULL;
+    free(out);
+    return result ? result : str_expects(r, "expected a text whose mapping fits a string");
+}
+
+/* CPython 3.12's str.casefold and str.upper (Unicode 15.0.0). */
+static Atom *str_python_casefold(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_python_case(a, args, r, cetta_python_casefold15, CETTA_PYTHON_CASEFOLD15_ROWS);
+}
+
+static Atom *str_python_upper(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_python_case(a, args, r, cetta_python_upper15, CETTA_PYTHON_UPPER15_ROWS);
 }
 
 static Atom *str_unicode_version(Arena *a, Atom *const *args, CettaStrRefusal *r) {
@@ -987,6 +1155,31 @@ static bool str_python_space(uint32_t c) {
         c == 0x2029u || c == 0x202fu || c == 0x205fu || c == 0x3000u;
 }
 
+/* Unicode encodes each set of decimal digits as ten consecutive code points
+ * from zero, so a digit's value is its place in its run, modulo ten. */
+size_t cetta_python_number_ascii(const char *text, size_t len, char *out) {
+    size_t written = 0u;
+    for (size_t at = 0u; at < len;) {
+        uint32_t code, width;
+        if (!cetta_utf8_decode_one((const uint8_t *)text, len, at, &code, &width)) {
+            out[written++] = '?';
+            break;
+        }
+        at += width;
+        if (code < 127u || str_python_space(code)) {
+            out[written++] = code < 127u ? (char)code : ' ';
+            continue;
+        }
+        size_t run = str_category_run(code);
+        if (strcmp(cetta_unicode_category15_names[cetta_unicode_category15_values[run]], "Nd") != 0) {
+            out[written++] = '?';
+            break;
+        }
+        out[written++] = (char)('0' + (code - cetta_unicode_category15_starts[run]) % 10u);
+    }
+    return written;
+}
+
 /* Python's strip over Unicode scalars; default whitespace differs from the
  * C-locale byte trim. A character set is a set, never a prefix or suffix. */
 static Atom *str_strip_python(Arena *a, Atom *const *args, CettaStrRefusal *r) {
@@ -1132,8 +1325,817 @@ static Atom *str_unwrap_envelopes(Arena *arena, Atom *const *args,
     return atom_string_n(arena, text, len);
 }
 
+static Atom *str_codepoint_values(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *text;
+    size_t len, count = 0u, bad = 0u;
+    CettaUtf8Unit *units = NULL;
+    if (!str_text(args[0], &text, &len))
+        return str_expects(r, "expected text argument");
+    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+        return str_refuses(r, "StrMalformedUtf8V1", bad);
+    Atom **items = arena_alloc(a, sizeof(Atom *) * (count ? count : 1u));
+    for (size_t k = 0u; k < count; k++)
+        items[k] = atom_int(a, (int64_t)units[k].scalar);
+    free(units);
+    return atom_list(a, items, (CettaExprLen)count);
+}
+
+static bool str_u64_arg(Atom *arg, uint64_t *out) {
+    if (!arg || arg->kind != ATOM_GROUNDED)
+        return false;
+    if (arg->ground.gkind == GV_INT) {
+        if (arg->ground.ival < 0)
+            return false;
+        *out = (uint64_t)arg->ground.ival;
+        return true;
+    }
+    if (arg->ground.gkind != GV_BIGINT)
+        return false;
+#if CETTA_BUILD_WITH_GMP
+    mpz_t z;
+    mpz_init(z);
+    bool ok = atom_bigint_get_mpz(arg, z) && mpz_sgn(z) >= 0 && mpz_sizeinbase(z, 2) <= 64u;
+    if (ok) {
+        uint64_t v = 0u;
+        size_t words = 0u;
+        mpz_export(&v, &words, -1, sizeof(v), 0, 0, z);
+        *out = words ? v : 0u;
+    }
+    mpz_clear(z);
+    return ok;
+#else
+    const char *text = atom_bigint_cstr(arg);
+    if (!text || !*text || *text == '-' || *text == '+')
+        return false;
+    uint64_t v = 0u;
+    for (const char *c = text; *c; c++) {
+        if (*c < '0' || *c > '9')
+            return false;
+        uint64_t digit = (uint64_t)(*c - '0');
+        if (v > (UINT64_MAX - digit) / 10u)
+            return false;
+        v = v * 10u + digit;
+    }
+    *out = v;
+    return true;
+#endif
+}
+
+#define STR_SIP_ROTATE(x, b) (uint64_t)(((x) << (b)) | ((x) >> (64 - (b))))
+#define STR_SIP_HALF_ROUND(a, b, c, d, s, t) \
+    a += b; c += d;                          \
+    b = STR_SIP_ROTATE(b, s) ^ a;            \
+    d = STR_SIP_ROTATE(d, t) ^ c;            \
+    a = STR_SIP_ROTATE(a, 32);
+#define STR_SIP_ROUND(v0, v1, v2, v3)                \
+    STR_SIP_HALF_ROUND(v0, v1, v2, v3, 13, 16);      \
+    STR_SIP_HALF_ROUND(v2, v1, v0, v3, 17, 21);
+
+static uint64_t str_siphash13_bytes(uint64_t k0, uint64_t k1, const uint8_t *in, size_t len) {
+    uint64_t b = (uint64_t)len << 56;
+    uint64_t v0 = k0 ^ 0x736f6d6570736575ULL;
+    uint64_t v1 = k1 ^ 0x646f72616e646f6dULL;
+    uint64_t v2 = k0 ^ 0x6c7967656e657261ULL;
+    uint64_t v3 = k1 ^ 0x7465646279746573ULL;
+    while (len >= 8u) {
+        uint64_t mi = 0u;
+        for (size_t k = 0u; k < 8u; k++)
+            mi |= (uint64_t)in[k] << (8u * k);
+        in += 8u;
+        len -= 8u;
+        v3 ^= mi;
+        STR_SIP_ROUND(v0, v1, v2, v3);
+        v0 ^= mi;
+    }
+    uint64_t t = 0u;
+    for (size_t k = 0u; k < len; k++)
+        t |= (uint64_t)in[k] << (8u * k);
+    b |= t;
+    v3 ^= b;
+    STR_SIP_ROUND(v0, v1, v2, v3);
+    v0 ^= b;
+    v2 ^= 0xff;
+    STR_SIP_ROUND(v0, v1, v2, v3);
+    STR_SIP_ROUND(v0, v1, v2, v3);
+    STR_SIP_ROUND(v0, v1, v2, v3);
+    return (v0 ^ v1) ^ (v2 ^ v3);
+}
+
+static Atom *str_siphash13(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    uint64_t k0 = 0u, k1 = 0u;
+    const char *text;
+    size_t len, count = 0u, bad = 0u;
+    CettaUtf8Unit *units = NULL;
+    if (!str_u64_arg(args[0], &k0) || !str_u64_arg(args[1], &k1))
+        return str_expects(r, "expected two keys from 0 to 2^64 - 1 and a text");
+    if (!str_text(args[2], &text, &len))
+        return str_expects(r, "expected two keys from 0 to 2^64 - 1 and a text");
+    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+        return str_refuses(r, "StrMalformedUtf8V1", bad);
+    if (count == 0u) {
+        free(units);
+        return atom_int(a, 0);
+    }
+    uint32_t max = 0u;
+    for (size_t k = 0u; k < count; k++)
+        if (units[k].scalar > max)
+            max = units[k].scalar;
+    size_t width = max < 0x100u ? 1u : max < 0x10000u ? 2u : 4u;
+    uint8_t *buf = malloc(count * width);
+    if (!buf) {
+        free(units);
+        return str_expects(r, "expected a text that fits in memory");
+    }
+    for (size_t k = 0u; k < count; k++)
+        for (size_t j = 0u; j < width; j++)
+            buf[k * width + j] = (uint8_t)(units[k].scalar >> (8u * j));
+    uint64_t h = str_siphash13_bytes(k0, k1, buf, count * width);
+    free(buf);
+    free(units);
+#if CETTA_BUILD_WITH_GMP
+    mpz_t z;
+    mpz_init(z);
+    mpz_import(z, 1, -1, sizeof(h), 0, 0, &h);
+    return atom_bigint_take_mpz(a, z);
+#else
+    char digits[24];
+    snprintf(digits, sizeof digits, "%llu", (unsigned long long)h);
+    return atom_bigint(a, digits);
+#endif
+}
+
+static Atom *str_byte_values(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *text;
+    size_t len;
+    if (!str_text(args[0], &text, &len))
+        return str_expects(r, "expected text argument");
+    Atom **items = arena_alloc(a, sizeof(Atom *) * (len ? len : 1u));
+    for (size_t k = 0u; k < len; k++)
+        items[k] = atom_int(a, (int64_t)(unsigned char)text[k]);
+    return atom_list(a, items, (CettaExprLen)len);
+}
+
+static Atom *str_from_bytes(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    Atom *const *items = NULL;
+    CettaExprLen count = 0u;
+    if (!atom_sequence_view(args[0], &items, &count))
+        return str_expects(r, "expected a list of byte values");
+    CettaByteBuffer out;
+    cetta_byte_buffer_init(&out);
+    for (CettaExprLen k = 0u; k < count; k++) {
+        Atom *item = items[k];
+        if (!item || item->kind != ATOM_GROUNDED || item->ground.gkind != GV_INT ||
+            item->ground.ival < 0 || item->ground.ival > 255) {
+            cetta_byte_buffer_free(&out);
+            return str_refuses(r, "StrNotAByteV1", (size_t)k);
+        }
+        char byte = (char)(uint8_t)item->ground.ival;
+        str_append(&out, &byte, 1u);
+    }
+    return str_from_buffer(a, &out);
+}
+
+static Atom *str_from_codepoints_generalized(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    Atom *const *items = NULL;
+    CettaExprLen count = 0u;
+    if (!atom_sequence_view(args[0], &items, &count))
+        return str_expects(r, "expected a list of codepoints");
+    CettaByteBuffer out;
+    cetta_byte_buffer_init(&out);
+    for (CettaExprLen k = 0u; k < count; k++) {
+        Atom *item = items[k];
+        if (!(item && item->kind == ATOM_GROUNDED && item->ground.gkind == GV_INT &&
+              item->ground.ival >= 0 && item->ground.ival <= 0x10ffff)) {
+            cetta_byte_buffer_free(&out);
+            return str_refuses(r, "StrNotACodepointV1", (size_t)k);
+        }
+        uint8_t encoded[4];
+        size_t width = cetta_utf8_encode((uint32_t)item->ground.ival, encoded);
+        str_append(&out, (const char *)encoded, width);
+    }
+    return str_from_buffer(a, &out);
+}
+
+typedef struct {
+    uint32_t first;
+    uint64_t props;
+} CettaUnicodeRange;
+
+typedef struct {
+    uint32_t cp;
+    uint16_t at;
+    uint8_t len;
+} CettaUnicodeMapping;
+
+#include "generated/unicode_tables_v1.generated.h"
+
+#define UNICODE_COUNT(table) (sizeof(table) / sizeof((table)[0]))
+
+static uint64_t unicode_props(uint32_t cp) {
+    size_t lo = 0u, hi = UNICODE_COUNT(cetta_unicode_ranges);
+    while (hi - lo > 1u) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (cetta_unicode_ranges[mid].first <= cp)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return cetta_unicode_ranges[lo].props;
+}
+
+static const CettaUnicodeMapping *unicode_mapping(const CettaUnicodeMapping *table,
+                                                  size_t n, uint32_t cp) {
+    size_t lo = 0u, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (table[mid].cp < cp)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return lo < n && table[lo].cp == cp ? &table[lo] : NULL;
+}
+
+static bool unicode_final_sigma(const CettaUtf8Unit *s, size_t n, size_t k) {
+    size_t j;
+    uint64_t p = 0u;
+    for (j = k; j > 0u; j--) {
+        p = unicode_props(s[j - 1u].scalar);
+        if (!(p & CETTA_UNICODE_CASE_IGNORABLE))
+            break;
+    }
+    if (j == 0u || !(p & CETTA_UNICODE_CASED))
+        return false;
+    for (j = k + 1u; j < n; j++) {
+        p = unicode_props(s[j].scalar);
+        if (!(p & CETTA_UNICODE_CASE_IGNORABLE))
+            break;
+    }
+    return j == n || !(p & CETTA_UNICODE_CASED);
+}
+
+static void str_append_scalar(CettaByteBuffer *out, uint32_t scalar) {
+    uint8_t encoded[4];
+    size_t width = cetta_utf8_encode(scalar, encoded);
+    str_append(out, (const char *)encoded, width);
+}
+
+static Atom *str_case_map(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *kind, *text;
+    size_t kind_len, len, count = 0u, bad = 0u;
+    if (!str_text(args[0], &kind, &kind_len) || !str_text(args[1], &text, &len))
+        return str_expects(r, "expected a case kind and a text");
+    const CettaUnicodeMapping *table;
+    size_t n;
+    bool lower = false;
+    if (kind_len == 5u && memcmp(kind, "lower", 5u) == 0) {
+        table = cetta_unicode_lower; n = UNICODE_COUNT(cetta_unicode_lower); lower = true;
+    } else if (kind_len == 5u && memcmp(kind, "upper", 5u) == 0) {
+        table = cetta_unicode_upper; n = UNICODE_COUNT(cetta_unicode_upper);
+    } else if (kind_len == 5u && memcmp(kind, "title", 5u) == 0) {
+        table = cetta_unicode_title; n = UNICODE_COUNT(cetta_unicode_title);
+    } else if (kind_len == 4u && memcmp(kind, "fold", 4u) == 0) {
+        table = cetta_unicode_fold; n = UNICODE_COUNT(cetta_unicode_fold);
+    } else {
+        return str_expects(r, "expected lower, upper, title or fold");
+    }
+    CettaUtf8Unit *units = NULL;
+    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+        return str_refuses(r, "StrMalformedUtf8V1", bad);
+    CettaByteBuffer out;
+    cetta_byte_buffer_init(&out);
+    for (size_t k = 0u; k < count; k++) {
+        uint32_t cp = units[k].scalar;
+        if (lower && cp == 0x3a3u) {
+            str_append_scalar(&out, unicode_final_sigma(units, count, k) ? 0x3c2u : 0x3c3u);
+            continue;
+        }
+        const CettaUnicodeMapping *m = unicode_mapping(table, n, cp);
+        if (!m) {
+            str_append(&out, text + units[k].offset, units[k].width);
+            continue;
+        }
+        for (uint8_t i = 0u; i < m->len; i++)
+            str_append_scalar(&out, cetta_unicode_pool[m->at + i]);
+    }
+    free(units);
+    return str_from_buffer(a, &out);
+}
+
+static Atom *str_props_test(Arena *a, Atom *const *args, CettaStrRefusal *r, bool all) {
+    const char *text;
+    size_t len, count = 0u, bad = 0u;
+    if (!args[0] || args[0]->kind != ATOM_GROUNDED || args[0]->ground.gkind != GV_INT ||
+        args[0]->ground.ival < 0 || !str_text(args[1], &text, &len))
+        return str_expects(r, "expected a property mask and a text");
+    uint64_t mask = (uint64_t)args[0]->ground.ival;
+    CettaUtf8Unit *units = NULL;
+    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+        return str_refuses(r, "StrMalformedUtf8V1", bad);
+    bool result = all;
+    for (size_t k = 0u; k < count; k++) {
+        bool has = (unicode_props(units[k].scalar) & mask) != 0u;
+        if (has != all) {
+            result = !all;
+            break;
+        }
+    }
+    free(units);
+    return result ? atom_true(a) : atom_false(a);
+}
+
+static Atom *str_props_all(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_props_test(a, args, r, true);
+}
+
+static Atom *str_props_any(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_props_test(a, args, r, false);
+}
+
+static Atom *str_code_props(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    if (!args[0] || args[0]->kind != ATOM_GROUNDED || args[0]->ground.gkind != GV_INT ||
+        args[0]->ground.ival < 0 || args[0]->ground.ival > 0x10ffff)
+        return str_expects(r, "expected a code point");
+    return atom_int(a, (int64_t)unicode_props((uint32_t)args[0]->ground.ival));
+}
+
+static int str_side(Atom *arg) {
+    const char *side;
+    size_t len;
+    if (!str_text(arg, &side, &len))
+        return 0;
+    if (len == 4u && memcmp(side, "left", 4u) == 0) return 1;
+    if (len == 5u && memcmp(side, "right", 5u) == 0) return 2;
+    if (len == 4u && memcmp(side, "both", 4u) == 0) return 3;
+    return 0;
+}
+
+static bool str_unit_in(uint32_t scalar, const CettaUtf8Unit *set, size_t n) {
+    for (size_t i = 0u; i < n; i++)
+        if (set[i].scalar == scalar)
+            return true;
+    return false;
+}
+
+static Atom *str_trim_by(Arena *a, Atom *const *args, CettaStrRefusal *r, bool props) {
+    const char *text, *chars = NULL;
+    size_t len, chars_len = 0u, count = 0u, n_set = 0u, bad = 0u;
+    uint64_t mask = 0u;
+    int side = str_side(args[1]);
+    if (props) {
+        if (!args[0] || args[0]->kind != ATOM_GROUNDED || args[0]->ground.gkind != GV_INT ||
+            args[0]->ground.ival < 0)
+            side = 0;
+        else
+            mask = (uint64_t)args[0]->ground.ival;
+    } else if (!str_text(args[0], &chars, &chars_len)) {
+        side = 0;
+    }
+    if (!side || !str_text(args[2], &text, &len))
+        return str_expects(r, props ? "expected a property mask, a side and a text"
+                                    : "expected characters, a side and a text");
+    CettaUtf8Unit *units = NULL, *set = NULL;
+    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+        return str_refuses(r, "StrMalformedUtf8V1", bad);
+    if (!props && !cetta_utf8_units(chars, chars_len, &set, &n_set, &bad)) {
+        free(units);
+        return str_refuses(r, "StrMalformedUtf8V1", bad);
+    }
+    size_t lo = 0u, hi = count;
+    if (side & 1)
+        while (lo < hi && (props ? (unicode_props(units[lo].scalar) & mask) != 0u
+                                 : str_unit_in(units[lo].scalar, set, n_set)))
+            lo++;
+    if (side & 2)
+        while (hi > lo && (props ? (unicode_props(units[hi - 1u].scalar) & mask) != 0u
+                                 : str_unit_in(units[hi - 1u].scalar, set, n_set)))
+            hi--;
+    size_t from = lo < count ? units[lo].offset : len;
+    size_t to = hi > 0u && hi > lo ? units[hi - 1u].offset + units[hi - 1u].width : from;
+    free(units);
+    free(set);
+    return atom_string_n(a, text + from, to - from);
+}
+
+static Atom *str_trim_props(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_trim_by(a, args, r, true);
+}
+
+static Atom *str_trim_chars(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_trim_by(a, args, r, false);
+}
+
+static Atom *str_split_props_by(Arena *a, Atom *const *args, CettaStrRefusal *r, bool from_end) {
+    const char *text;
+    size_t len, count = 0u, bad = 0u;
+    if (!args[0] || args[0]->kind != ATOM_GROUNDED || args[0]->ground.gkind != GV_INT ||
+        args[0]->ground.ival < 0 || !args[1] || args[1]->kind != ATOM_GROUNDED ||
+        args[1]->ground.gkind != GV_INT || !str_text(args[2], &text, &len))
+        return str_expects(r, "expected a property mask, a split count and a text");
+    uint64_t mask = (uint64_t)args[0]->ground.ival;
+    int64_t limit = args[1]->ground.ival;
+    CettaUtf8Unit *units = NULL;
+    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+        return str_refuses(r, "StrMalformedUtf8V1", bad);
+    Atom **items = arena_alloc(a, sizeof(Atom *) * (count + 1u));
+    size_t n = 0u;
+#define STR_IN(k) ((unicode_props(units[(k)].scalar) & mask) != 0u)
+    if (!from_end) {
+        size_t i = 0u;
+        int64_t splits = 0;
+        while (i < count) {
+            while (i < count && STR_IN(i)) i++;
+            if (i == count) break;
+            if (limit >= 0 && splits == limit) {
+                items[n++] = atom_string_n(a, text + units[i].offset, len - units[i].offset);
+                break;
+            }
+            size_t j = i;
+            while (j < count && !STR_IN(j)) j++;
+            size_t end = j < count ? units[j].offset : len;
+            items[n++] = atom_string_n(a, text + units[i].offset, end - units[i].offset);
+            splits++;
+            i = j;
+        }
+    } else {
+        size_t i = count;
+        int64_t splits = 0;
+        while (i > 0u) {
+            while (i > 0u && STR_IN(i - 1u)) i--;
+            if (i == 0u) break;
+            size_t end = units[i - 1u].offset + units[i - 1u].width;
+            if (limit >= 0 && splits == limit) {
+                items[n++] = atom_string_n(a, text, end);
+                break;
+            }
+            size_t j = i;
+            while (j > 0u && !STR_IN(j - 1u)) j--;
+            items[n++] = atom_string_n(a, text + units[j].offset, end - units[j].offset);
+            splits++;
+            i = j;
+        }
+        for (size_t k = 0u; k < n / 2u; k++) {
+            Atom *t = items[k];
+            items[k] = items[n - 1u - k];
+            items[n - 1u - k] = t;
+        }
+    }
+#undef STR_IN
+    free(units);
+    return atom_list(a, items, (CettaExprLen)n);
+}
+
+static Atom *str_split_props(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_split_props_by(a, args, r, false);
+}
+
+static Atom *str_rsplit_props(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_split_props_by(a, args, r, true);
+}
+
+static Atom *str_find_index_by(Arena *a, Atom *const *args, CettaStrRefusal *r, bool last) {
+    const char *sub, *text;
+    size_t sub_len, len, count = 0u, bad = 0u;
+    if (!str_text(args[0], &sub, &sub_len) || !str_text(args[1], &text, &len))
+        return str_expects(r, "expected a substring and a text");
+    size_t at = SIZE_MAX;
+    if (sub_len <= len) {
+        if (!last) {
+            const char *hit = str_memmem(text, len, sub, sub_len);
+            if (hit)
+                at = (size_t)(hit - text);
+        } else {
+            for (size_t i = len - sub_len + 1u; i-- > 0u;) {
+                if (memcmp(text + i, sub, sub_len) == 0) {
+                    at = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (at == SIZE_MAX)
+        return atom_int(a, -1);
+    if (!cetta_utf8_count(text, at, &count, &bad))
+        return str_refuses(r, "StrMalformedUtf8V1", bad);
+    return atom_int(a, (int64_t)count);
+}
+
+static Atom *str_find_index(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_find_index_by(a, args, r, false);
+}
+
+static Atom *str_rfind_index(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    return str_find_index_by(a, args, r, true);
+}
+
+/* Parse a non-negative (or strictly positive) integer, saturating arbitrary-
+ * precision positive big integers to SIZE_MAX (setting *saturated = true) so
+ * callers impose no artificial width cap while staying overflow-safe. */
+static bool str_wrap_size_arg(Atom *arg, bool require_positive,
+                              size_t *out, bool *saturated) {
+    *saturated = false;
+    if (!arg || arg->kind != ATOM_GROUNDED)
+        return false;
+    if (arg->ground.gkind == GV_INT) {
+        if (require_positive ? (arg->ground.ival <= 0) : (arg->ground.ival < 0))
+            return false;
+        *out = (size_t)arg->ground.ival;
+        return true;
+    }
+    if (arg->ground.gkind != GV_BIGINT)
+        return false;
+#if CETTA_BUILD_WITH_GMP
+    mpz_t z;
+    mpz_init(z);
+    bool ok = atom_bigint_get_mpz(arg, z);
+    int sgn = ok ? mpz_sgn(z) : -1;
+    if (!ok || (require_positive ? (sgn <= 0) : (sgn < 0))) {
+        mpz_clear(z);
+        return false;
+    }
+    if (sgn == 0) {
+        *out = 0u;
+    } else if (mpz_sizeinbase(z, 2) > sizeof(size_t) * 8u) {
+        *out = SIZE_MAX;
+        *saturated = true;
+    } else {
+        uint64_t v = 0u;
+        size_t words = 0u;
+        mpz_export(&v, &words, -1, sizeof(v), 0, 0, z);
+        if (v > (uint64_t)SIZE_MAX) {
+            *out = SIZE_MAX;
+            *saturated = true;
+        } else {
+            *out = (size_t)v;
+        }
+    }
+    mpz_clear(z);
+    return true;
+#else
+    const char *text = atom_bigint_cstr(arg);
+    if (!text || !*text || *text == '-')
+        return false;
+    if (*text == '+')
+        text++;
+    if (!*text)
+        return false;
+    size_t v = 0u;
+    bool sat = false;
+    for (const char *c = text; *c; c++) {
+        if (*c < '0' || *c > '9')
+            return false;
+        size_t d = (size_t)(*c - '0');
+        if (!sat) {
+            if (v > (SIZE_MAX - d) / 10u) {
+                v = SIZE_MAX;
+                sat = true;
+            } else {
+                v = v * 10u + d;
+            }
+        }
+    }
+    if (require_positive && !sat && v == 0u)
+        return false;
+    *out = v;
+    *saturated = sat;
+    return true;
+#endif
+}
+
+typedef struct {
+    size_t byte_start;
+    size_t byte_end;
+    size_t cp_len;
+    size_t last_nonspace;
+    bool is_ascii_space;
+    bool all_py_space;
+} StrWrapChunk;
+
+/* Linear O(N) code-point word wrap matching CPython 3.12's
+ * textwrap.wrap(text, width=width, tabsize=tabsize, expand_tabs=True,
+ * replace_whitespace=True, drop_whitespace=True, break_long_words=True,
+ * break_on_hyphens=False). Reads Python surrogatepass UTF-8 (preserving lone
+ * surrogates and embedded NUL) and refuses other malformed UTF-8. */
+static Atom *str_wrap_codepoints(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *text;
+    size_t len, width = 0u, tabsize = 0u;
+    bool width_sat = false, tab_sat = false;
+    if (!str_text(args[0], &text, &len))
+        return str_expects(r, "expected text, positive width and non-negative tabsize");
+    if (!str_wrap_size_arg(args[1], true, &width, &width_sat))
+        return str_expects(r, "expected a positive integer width");
+    if (!str_wrap_size_arg(args[2], false, &tabsize, &tab_sat))
+        return str_expects(r, "expected a non-negative integer tabsize");
+    (void)width_sat;
+
+    /* Pass 1: validate surrogatepass UTF-8 and size the munged buffer. */
+    uint64_t munged_bytes = 0u;
+    uint64_t total_cps = 0u;
+    uint64_t col = 0u;
+    for (size_t at = 0u; at < len;) {
+        uint32_t cp = 0u, w = 0u;
+        if (!cetta_utf8_decode_surrogatepass((const uint8_t *)text, len, at, &cp, &w))
+            return str_refuses(r, "StrMalformedUtf8V1", at);
+        uint64_t add_bytes, add_cps;
+        if (cp == 0x09u) {
+            if (tabsize == 0u && !tab_sat) {
+                add_bytes = 0u;
+                add_cps = 0u;
+            } else if (tab_sat || (uint64_t)tabsize > CETTA_STRING_BYTES_MAX) {
+                return str_refuses(r, "StrCapacityV1", 0u);
+            } else {
+                uint64_t pad = (uint64_t)tabsize - (col % (uint64_t)tabsize);
+                add_bytes = pad;
+                add_cps = pad;
+                col += pad;
+            }
+        } else if (cp == 0x0au || cp == 0x0du) {
+            add_bytes = 1u;
+            add_cps = 1u;
+            col = 0u;
+        } else if (cp == 0x0bu || cp == 0x0cu) {
+            add_bytes = 1u;
+            add_cps = 1u;
+            col += 1u;
+        } else {
+            add_bytes = (uint64_t)w;
+            add_cps = 1u;
+            col += 1u;
+        }
+        if (add_bytes > CETTA_STRING_BYTES_MAX - munged_bytes ||
+            add_cps > (uint64_t)SIZE_MAX - total_cps)
+            return str_refuses(r, "StrCapacityV1", 0u);
+        munged_bytes += add_bytes;
+        total_cps += add_cps;
+        at += w;
+    }
+    if (total_cps == 0u)
+        return atom_expr(a, NULL, 0u);
+
+    char *buf = malloc((size_t)munged_bytes);
+    if (!buf)
+        return str_expects(r, "memory for wrapped text");
+
+    /* Pass 2: materialize munged text and alternating ASCII-space / word chunks. */
+    StrWrapChunk *chunks = NULL;
+    size_t n_chunks = 0u, chunk_cap = 0u;
+    size_t buf_pos = 0u;
+    col = 0u;
+    for (size_t at = 0u; at < len;) {
+        uint32_t cp = 0u, w = 0u;
+        (void)cetta_utf8_decode_surrogatepass((const uint8_t *)text, len, at, &cp, &w);
+        bool is_space = false;
+        size_t emit_cps = 0u;
+        size_t emit_start = buf_pos;
+        if (cp == 0x09u) {
+            if (tabsize == 0u && !tab_sat) {
+                at += w;
+                continue;
+            }
+            size_t pad = (size_t)((uint64_t)tabsize - (col % (uint64_t)tabsize));
+            memset(buf + buf_pos, ' ', pad);
+            buf_pos += pad;
+            col += (uint64_t)pad;
+            is_space = true;
+            emit_cps = pad;
+        } else if (cp == 0x0au || cp == 0x0du) {
+            buf[buf_pos++] = ' ';
+            col = 0u;
+            is_space = true;
+            emit_cps = 1u;
+        } else if (cp == 0x0bu || cp == 0x0cu || cp == 0x20u) {
+            buf[buf_pos++] = ' ';
+            col += 1u;
+            is_space = true;
+            emit_cps = 1u;
+        } else {
+            memcpy(buf + buf_pos, text + at, w);
+            buf_pos += w;
+            col += 1u;
+            is_space = false;
+            emit_cps = 1u;
+        }
+        if (n_chunks == 0u || chunks[n_chunks - 1u].is_ascii_space != is_space) {
+            if (n_chunks == chunk_cap) {
+                size_t next_cap = chunk_cap ? chunk_cap * 2u : 16u;
+                if (next_cap < chunk_cap || next_cap > SIZE_MAX / sizeof(*chunks)) {
+                    free(buf);
+                    free(chunks);
+                    return str_refuses(r, "StrCapacityV1", 0u);
+                }
+                StrWrapChunk *grown = realloc(chunks, next_cap * sizeof(*chunks));
+                if (!grown) {
+                    free(buf);
+                    free(chunks);
+                    return str_expects(r, "memory for wrapped chunks");
+                }
+                chunks = grown;
+                chunk_cap = next_cap;
+            }
+            bool cp_py_space = is_space || str_python_space(cp);
+            chunks[n_chunks++] = (StrWrapChunk){
+                .byte_start = emit_start,
+                .byte_end = buf_pos,
+                .cp_len = emit_cps,
+                .last_nonspace = cp_py_space ? SIZE_MAX : emit_start,
+                .is_ascii_space = is_space,
+                .all_py_space = cp_py_space,
+            };
+        } else {
+            StrWrapChunk *cur = &chunks[n_chunks - 1u];
+            cur->byte_end = buf_pos;
+            cur->cp_len += emit_cps;
+            if (!is_space && !str_python_space(cp)) {
+                cur->last_nonspace = emit_start;
+                cur->all_py_space = false;
+            }
+        }
+        at += w;
+    }
+
+    /* Pass 3: greedy line fill + long-chunk split + Unicode edge-space drop. */
+    Atom **lines = NULL;
+    uint32_t n_lines = 0u, lines_cap = 0u;
+    size_t head = 0u;
+    while (head < n_chunks) {
+        if (n_lines > 0u && chunks[head].all_py_space) {
+            head++;
+            if (head == n_chunks)
+                break;
+        }
+        size_t line_start = chunks[head].byte_start;
+        size_t line_end = line_start;
+        size_t prev_end = line_start;
+        size_t cur_len = 0u;
+        size_t cur_chunks = 0u;
+        bool last_blank = false;
+
+        while (head < n_chunks && chunks[head].cp_len <= width - cur_len) {
+            prev_end = line_end;
+            line_end = chunks[head].byte_end;
+            last_blank = chunks[head].all_py_space;
+            cur_len += chunks[head].cp_len;
+            cur_chunks++;
+            head++;
+        }
+
+        if (head < n_chunks && chunks[head].cp_len > width) {
+            size_t take = width - cur_len;
+            StrWrapChunk *c = &chunks[head];
+            size_t split_byte = c->byte_start;
+            bool prefix_blank = true;
+            if (take > 0u) {
+                if (c->is_ascii_space) {
+                    split_byte = c->byte_start + take;
+                } else {
+                    for (size_t k = 0u; k < take; k++) {
+                        uint32_t cp = 0u, w = 0u;
+                        (void)cetta_utf8_decode_surrogatepass(
+                            (const uint8_t *)buf, c->byte_end, split_byte, &cp, &w);
+                        if (!str_python_space(cp))
+                            prefix_blank = false;
+                        split_byte += w;
+                    }
+                }
+            }
+            prev_end = line_end;
+            line_end = split_byte;
+            last_blank = prefix_blank;
+            cur_len += take;
+            cur_chunks++;
+            c->byte_start = split_byte;
+            c->cp_len -= take;
+            c->all_py_space = c->is_ascii_space || c->last_nonspace == SIZE_MAX ||
+                              c->last_nonspace < split_byte;
+        }
+
+        if (cur_chunks > 0u && last_blank) {
+            line_end = prev_end;
+            cur_chunks--;
+        }
+
+        if (cur_chunks > 0u) {
+            if (n_lines == UINT32_MAX) {
+                free(lines);
+                free(buf);
+                free(chunks);
+                return str_refuses(r, "StrCapacityV1", 0u);
+            }
+            str_push_piece(&lines, &n_lines, &lines_cap,
+                           atom_string_n(a, buf + line_start, line_end - line_start));
+        }
+    }
+
+    Atom *result = atom_expr(a, lines, n_lines);
+    free(lines);
+    free(buf);
+    free(chunks);
+    return result;
+}
+
 static const CettaStrNative str_natives[] = {
     {"unwrap-envelopes", 3u, 0u, str_unwrap_envelopes, CETTA_STR_RESULT_ATOM},
+    {"wrap-codepoints", 3u, 0u, str_wrap_codepoints, CETTA_STR_RESULT_STRUCTURE},
     {"utf8-new", 1u, 0u, cetta_str_utf8_new, CETTA_STR_RESULT_STRUCTURE},
     {"utf8-feed", 3u, 1u << 0, cetta_str_utf8_feed, CETTA_STR_RESULT_STRUCTURE},
     {"line-segments", 2u, 0u, cetta_str_line_segments, CETTA_STR_RESULT_STRUCTURE},
@@ -1161,6 +2163,11 @@ static const CettaStrNative str_natives[] = {
     {"python-codepoints", 1u, 0u, str_python_codepoints, CETTA_STR_RESULT_STRUCTURE},
     {"from-python-codepoints", 1u, 1u << 0, str_from_python_codepoints, CETTA_STR_RESULT_ATOM},
     {"python-lower", 1u, 0u, str_python_lower, CETTA_STR_RESULT_ATOM},
+    {"python-casefold", 1u, 0u, str_python_casefold, CETTA_STR_RESULT_ATOM},
+    {"python-upper", 1u, 0u, str_python_upper, CETTA_STR_RESULT_ATOM},
+    {"python-repr", 1u, 0u, str_python_repr, CETTA_STR_RESULT_ATOM},
+    {"percent-encode", 2u, 0u, str_percent_encode, CETTA_STR_RESULT_ATOM},
+    {"percent-decode", 1u, 0u, str_percent_decode, CETTA_STR_RESULT_ATOM},
     {"codepoints", 1u, 0u, str_codepoints, CETTA_STR_RESULT_STRUCTURE},
     {"from-codepoints", 1u, 1u << 0, str_from_codepoints, CETTA_STR_RESULT_ATOM},
     {"is-all-in", 2u, 0u, str_all_in, CETTA_STR_RESULT_ATOM},
@@ -1184,6 +2191,21 @@ static const CettaStrNative str_natives[] = {
     {"lower", 1u, 0u, str_lower, CETTA_STR_RESULT_ATOM},
     {"char-length", 1u, 0u, str_char_length, CETTA_STR_RESULT_ATOM},
     {"char-slice", 3u, 0u, str_char_slice, CETTA_STR_RESULT_ATOM},
+    {"byte-values", 1u, 0u, str_byte_values, CETTA_STR_RESULT_STRUCTURE},
+    {"siphash13", 3u, 0u, str_siphash13, CETTA_STR_RESULT_ATOM},
+    {"codepoint-values", 1u, 0u, str_codepoint_values, CETTA_STR_RESULT_STRUCTURE},
+    {"from-bytes", 1u, 1u << 0, str_from_bytes, CETTA_STR_RESULT_ATOM},
+    {"from-codepoints-generalized", 1u, 1u << 0, str_from_codepoints_generalized, CETTA_STR_RESULT_ATOM},
+    {"case-map", 2u, 0u, str_case_map, CETTA_STR_RESULT_ATOM},
+    {"props-all", 2u, 0u, str_props_all, CETTA_STR_RESULT_ATOM},
+    {"props-any", 2u, 0u, str_props_any, CETTA_STR_RESULT_ATOM},
+    {"code-props", 1u, 0u, str_code_props, CETTA_STR_RESULT_ATOM},
+    {"trim-props", 3u, 0u, str_trim_props, CETTA_STR_RESULT_ATOM},
+    {"trim-chars", 3u, 0u, str_trim_chars, CETTA_STR_RESULT_ATOM},
+    {"split-props", 3u, 0u, str_split_props, CETTA_STR_RESULT_STRUCTURE},
+    {"rsplit-props", 3u, 0u, str_rsplit_props, CETTA_STR_RESULT_STRUCTURE},
+    {"find-index", 2u, 0u, str_find_index, CETTA_STR_RESULT_ATOM},
+    {"rfind-index", 2u, 0u, str_rfind_index, CETTA_STR_RESULT_ATOM},
 };
 
 const CettaStrNative *cetta_str_native(const char *name) {

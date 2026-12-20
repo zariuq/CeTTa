@@ -551,6 +551,105 @@ uint32_t space_session_grounded_symbol_types(SymbolId symbol,
 /* Whether the active session reads function types curried (HE's
  * curried-arrows setting).  Weak, as above: without the evaluator, no. */
 bool space_session_curried_arrows(void) __attribute__((weak));
+/* Whether the active session types HE by its dependent rules (the he-dtt
+ * profile), and the deterministic evaluation that gives a type's normal
+ * form: false when the type has no unique result. Weak: without the
+ * evaluator, HE is not dependently typed. */
+bool space_session_he_dtt(void) __attribute__((weak));
+bool space_session_he_type_conversion(void) __attribute__((weak));
+bool space_session_type_normal_form(Space *s, Arena *a, Atom *type,
+                                    Atom **normal) __attribute__((weak));
+/* The value of a closed argument at the type its position demands, by the
+ * same bounded pure evaluation: false unless its results are all one atom
+ * which is neither Empty nor an error. Weak, as above. */
+bool space_session_argument_value(Space *s, Arena *a, Atom *argument,
+                                  Atom *demand, Atom **value) __attribute__((weak));
+/* Prepare normal forms for a retry of the same type comparison. */
+bool space_he_convert_types(Space *s, Arena *a, Atom **left, Atom **right,
+                            const Bindings *bindings);
+
+/* HE's dependent typing (space_he_dtt.inc). */
+struct CettaTypeInferenceBudget;
+bool space_he_dtt_active(void);
+/* What a dependent position's binder names, for the interpreter's check of
+ * a call: as space_he_dtt.inc's dtt_received_argument, given the later
+ * parameter types and the result type. NULL when no atom can be made. */
+Atom *space_he_dtt_received_argument(Space *s, Arena *a, Atom *argument,
+                                     Atom *domain, Atom *binder, Atom **later,
+                                     uint32_t later_count, const Bindings *b);
+/* How many unknown values the checker has made: an unknown made since a
+ * count was read has an id at least that count. */
+uint64_t space_he_dtt_unknowns_made(void);
+/* The variables a call's check opens its unknowns into, one per unknown. */
+typedef struct {
+    uint64_t *ids;
+    Atom **vars;
+    uint32_t len, cap;
+} SpaceHeDttOpened;
+void space_he_dtt_opened_free(SpaceHeDttOpened *opened);
+/* `atom` with each unknown made since `since` replaced by its variable. */
+Atom *space_he_dtt_open_unknowns(Arena *a, Atom *atom, uint64_t since,
+                                 SpaceHeDttOpened *opened);
+/* The same for every value of `env`; false when it cannot be rewritten. */
+bool space_he_dtt_open_bindings(Arena *a, Bindings *env, uint64_t since,
+                                SpaceHeDttOpened *opened);
+/* Whether a variable is one an unknown was opened into. */
+bool space_he_dtt_opened_var(const SpaceHeDttOpened *opened, const Atom *var);
+uint32_t space_he_dtt_valid_types(Space *s, Arena *a, Atom *atom,
+                                  Atom ***out_types, bool own_rows,
+                                  struct CettaTypeInferenceBudget *budget);
+/* HE-fixed's bound on subtype derivations (max-type-depth), 0 for none, and
+ * the errors with which it left the last interpreter query unfinished. */
+extern _Thread_local uint32_t g_space_he_dtt_type_depth;
+extern _Thread_local uint32_t g_space_he_dtt_unfinished_len;
+extern _Thread_local bool g_space_he_dtt_applications;
+static inline uint32_t space_he_dtt_type_depth(void) {
+    return g_space_he_dtt_type_depth;
+}
+uint32_t space_he_dtt_set_type_depth(uint32_t depth);
+/* The bound HE's lazy checks first search with when the program sets none,
+ * and the most an analysis of CeTTa's own searches. */
+#define SPACE_HE_DTT_SEARCH_BOUND 64u
+/* A query made as one of HE's own eager steps takes the program's bound as
+ * it is, none included. Returns the previous setting. */
+bool space_he_dtt_set_exact(bool exact);
+static inline void space_he_dtt_unfinished_reset(void) {
+    g_space_he_dtt_unfinished_len = 0u;
+}
+static inline bool space_he_dtt_unfinished_pending(void) {
+    return g_space_he_dtt_unfinished_len != 0u;
+}
+/* The application view of an expression value's types, for its cast. */
+bool space_he_dtt_set_applications(bool on);
+static inline bool space_he_dtt_applications_active(void) {
+    return g_space_he_dtt_applications;
+}
+uint32_t space_he_dtt_unfinished(Arena *a, Atom ***errors);
+bool space_he_dtt_is_unfinished_error(Atom *error);
+/* The errors of a query typed by HE's runner, none when it has a valid
+ * typing: only the unfinished errors when its search was left unfinished. */
+uint32_t space_he_dtt_query_errors(Space *s, Arena *a, Atom *atom,
+                                   Atom ***errors);
+uint32_t space_he_dtt_get_types(Space *s, Arena *a, Atom *atom,
+                                Atom ***out_types);
+uint32_t space_he_dtt_check_added(Space *s, Arena *a, Atom *atom,
+                                  Atom ***errors);
+bool space_he_dtt_match_types(Space *s, Arena *a, Atom *left, Atom *right,
+                              Bindings *b);
+/* A head's type as a function type when it converts to one. A type which
+ * converts to an ill-formed one, such as an alias of a dependent type whose
+ * binder is out of scope, is NULL, with that error in *error. */
+Atom *space_he_dtt_head_type(Space *s, Arena *a, Atom *type, Atom **error);
+/* The errors among an atom's typings, beside valid ones too; the caller
+ * frees *errors. */
+uint32_t space_he_dtt_error_typings(Space *s, Arena *a, Atom *atom,
+                                    Atom ***errors);
+Atom *space_he_dtt_normal_form(Space *s, Arena *a, Atom *type);
+bool space_he_dtt_value_typing(bool on);
+bool space_he_dtt_converting(void);
+bool space_he_dtt_conversion_allows(SymbolId id);
+void space_he_dtt_conversion_block(void);
+bool space_he_dtt_conversion_take_blocked(void);
 /* The function type `type` read curried at `given` arguments: its domains,
  * with those of a result arrow after them, the first `given` the call's and
  * the rest the result's.  NULL when it has fewer than `given` in all. */
@@ -822,6 +921,9 @@ typedef enum {
 SpaceAdditiveCopyResult space_heap_additive_copy(
     TermUniverse *destination_universe, Space *left, Space *right, Space **out);
 void space_replace_contents(Space *dst, Space *src);
+/* Replace the first local occurrence matching `old_atom` with `new_atom` in
+ * place, preserving row order.  Returns false when absent or unsupported. */
+bool space_replace_first_atom_in_place(Space *s, Atom *old_atom, Atom *new_atom);
 /* Notified after a space takes over the contents of a space with another
  * lifetime identity, so that records keyed by the source's identity follow
  * its contents.  There is one subscriber. */
@@ -1236,6 +1338,12 @@ typedef struct {
     bool kept_turn;
 } SpaceOccurrenceCursor;
 
+/* Sufficient certificate for consuming matching physical slots in ascending
+ * order. A backend or flat frontier without this certificate is read normally. */
+static inline bool space_occurrence_cursor_in_slot_order(const SpaceOccurrenceCursor *c) {
+    return !c->source_ops && !c->kept &&
+           (c->full_scan || c->head_mode || (c->row_order && !c->flat_mode));
+}
 void space_occurrence_cursor_init_empty(SpaceOccurrenceCursor *cursor);
 bool space_occurrence_cursor_init(Space *s, Atom *pattern,
                                   SpaceOccurrenceCursor *cursor);
@@ -1505,6 +1613,12 @@ void query_results_free(QueryResults *qr);
 /* Find all (= lhs rhs) in space where lhs matches query (bidirectional).
    Returns substituted RHS for each match, plus bindings. */
 void query_equations(Space *s, Atom *query, Arena *a, QueryResults *out);
+/* The function types `signature` takes in the valid typings of `call`, as
+ * the static checker finds them: in he and extended, and in he-dtt. */
+uint32_t space_he_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
+                             Atom ***types);
+uint32_t space_he_dtt_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
+                                 Atom ***types);
 bool space_equations_may_match_known_head(Space *s, SymbolId head);
 bool space_equations_may_match_unnamed_head(Space *s);
 /* A clean local equation index is already a maintained absence certificate.
@@ -1849,6 +1963,11 @@ bool space_remove_atom_ids_batch(Space *s, const AtomId *atom_ids,
 bool space_remove_occurrence_mask_stable(
     Space *s, const uint8_t *remove_mask, CettaCount mask_len,
     CettaCount *out_removed);
+/* Remove one occurrence of each of ATOMS, as space_remove does, in one such
+ * contraction: the rows that stay keep their order.  GONE[i] tells whether
+ * ATOMS[i] was there.  False, having removed nothing, when a contraction cannot
+ * be applied. */
+bool space_remove_atoms_in_order(Space *s, Atom *const *atoms, size_t count, bool *gone);
 
 /* One prepared primitive store effect.  This is the publication role shared
  * by add/remove adapters and transform's ordered takes/routing, conceptually
@@ -2208,6 +2327,10 @@ Atom *normalize_type_expr_head(Arena *a, Atom *ty);
  * when nothing types it; none when every typing is an application error. */
 uint32_t space_he_type_answers(Space *s, Arena *a, Atom *atom,
                                Atom ***out_types);
+/* Only for diagnosing an operator with no valid typing. The caller frees
+ * the array. Rejected arrows are never get-type results. */
+bool space_he_diagnostic_arrows(Space *s, Arena *a, Atom *head,
+                                    Atom ***arrows, uint32_t *count);
 uint32_t get_atom_types(Space *s, Arena *a, Atom *atom,
                         Atom ***out_types);
 
@@ -2249,6 +2372,8 @@ int space_type_stamps_structural_count(Space *s, Arena *a, Atom *atom);
 const Space *space_type_stamps_run_enter(Space *s);
 void space_type_stamps_run_leave(const Space *outer);
 bool space_type_stamps_has_type(Space *s, Arena *a, Atom *atom, Atom *type);
+/* Whether every declaration has a subject with a known symbol head. */
+bool space_type_rows_have_symbol_heads(Space *s);
 /* Whether every type row whose subject `head` heads declares `head` itself
  * (no expression subject headed by it, no open or headless row). */
 bool space_type_rows_only_declare(Space *s, SymbolId head);

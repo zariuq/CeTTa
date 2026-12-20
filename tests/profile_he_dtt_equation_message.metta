@@ -1,0 +1,6 @@
+!(pragma! type-check auto)
+(: Z Nat)
+(: identity (-> Nat Nat))
+(= (identity $x) $x)
+(: should-be-invalid (-> (-> Nat Nat) ((-> Nat Nat) Nat)))
+(= (should-be-invalid $f) ($f Z))

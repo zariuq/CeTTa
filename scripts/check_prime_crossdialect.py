@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Check independently versioned HE-prime and Prime lane contracts."""
+"""Check independently versioned HE (he-dtt) and Prime lane contracts.
+
+A case without an HE source is a Prime contract alone."""
 
 from __future__ import annotations
 
@@ -65,15 +67,16 @@ def main() -> int:
         prime_source = row.get("prime_source") or source
         he_expected_path = row["he_expected"]
         prime_expected_path = row["prime_expected"]
-        if he_expected_path == prime_expected_path:
+        has_he = bool(source and he_expected_path)
+        if has_he and he_expected_path == prime_expected_path:
             print(f"FAIL: {row['id']}: lane contracts share one golden path")
             failures += 1
             continue
 
         try:
-            he = run(binary, "--profile", "he-prime", "--lang", "he", source)
+            he = run(binary, "--profile", "he-dtt", "--lang", "he", source) if has_he else None
             prime = run(binary, "--lang", "prime", prime_source)
-            he_golden = expected(he_expected_path)
+            he_golden = expected(he_expected_path) if has_he else None
             prime_golden = expected(prime_expected_path)
         except (OSError, RuntimeError) as error:
             print(f"FAIL: {row['id']}: {error}")
@@ -85,17 +88,18 @@ def main() -> int:
             identity_boundary_seen = True
             ok = ok and he != prime
 
+        lanes = "independent lane contracts" if has_he else "Prime lane contract"
         if ok:
-            print(f"PASS: {row['id']} (independent lane contracts)")
+            print(f"PASS: {row['id']} ({lanes})")
             passed += 1
         else:
-            print(f"FAIL: {row['id']} (independent lane contracts)")
+            print(f"FAIL: {row['id']} ({lanes})")
             if he != he_golden:
-                show_difference("HE-prime", he_golden, he)
+                show_difference("HE", he_golden, he)
             if prime != prime_golden:
                 show_difference("Prime", prime_golden, prime)
             if row["id"] == "language-identity" and he == prime:
-                print("  Prime-only judgments collapsed into the HE-prime lane")
+                print("  Prime-only judgments collapsed into the HE lane")
             failures += 1
 
     if not identity_boundary_seen:
@@ -117,14 +121,14 @@ def main() -> int:
     if make_result.returncode != 0:
         print("FAIL: could not inspect normative test-prime target")
         failures += 1
-    elif "--profile he-prime" in make_result.stdout:
-        print("FAIL: normative test-prime target invokes the HE-prime profile")
+    elif "--profile he-dtt" in make_result.stdout:
+        print("FAIL: normative test-prime target invokes the he-dtt profile")
         failures += 1
     else:
-        print("PASS: expanded test-prime prerequisite recipes do not select HE-prime")
+        print("PASS: expanded test-prime prerequisite recipes do not select he-dtt")
         passed += 1
 
-    print(f"Prime/HE-prime ownership gate: {passed} passed, {failures} failed")
+    print(f"Prime/HE ownership gate: {passed} passed, {failures} failed")
     return 1 if failures else 0
 
 

@@ -4,7 +4,8 @@
 system:signal-probe is compared with os.kill(pid, 0) for the caller, process
 groups, a process of another user, a reaped child and the ends of pid_t; IDs
 outside pid_t must be refused. system:errno-value is compared with
-getattr(errno, name) for every name the engine's table carries.
+getattr(errno, name) for every name the engine's table carries, and
+system:errno-name with errno.errorcode.
 str:format-fixed is compared with '%.*f' over random bit patterns, integers,
 special values and ties, at digit counts from 0 to 40 and a few large ones.
 system:wall-time must read within a second of time.time().
@@ -70,6 +71,17 @@ def errno_cases(binary, work, failures):
         if text != want:
             failures.append(("errno-value %s" % name, text, want))
     return len(names)
+
+
+def errno_name_cases(binary, work, failures):
+    values = list(range(-1, 140)) + [524, 1 << 40]
+    results = run(binary, work, ["(system:errno-name %d)" % value for value in values])
+    for value, text in zip(values, results):
+        name = errno.errorcode.get(value)
+        want = "()" if name is None else '"%s"' % name
+        if text.strip('"') != want.strip('"'):
+            failures.append(("errno-name %d" % value, text, want))
+    return len(values)
 
 
 def number_literal(value):
@@ -139,6 +151,7 @@ def main():
         binary = args.binary.resolve()
         checked = probe_cases(binary, work, failures)
         checked += errno_cases(binary, work, failures)
+        checked += errno_name_cases(binary, work, failures)
         checked += fixed_cases(binary, work, failures, args.count, args.seed)
         checked += wall_cases(binary, work, failures)
     for what, got, want in failures[:12]:

@@ -9,6 +9,7 @@ audits. `unresolved` is an explicit blocker for destructive collection.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import re
@@ -30,16 +31,34 @@ def descendants(node):
         yield from descendants(child)
 
 
+# These are all the kinds inspected by ast_holders. Clang also elides
+# repeated filenames across nodes, so keep every location, even on a kind
+# that cannot itself be a holder. json decodes children first. Keeping
+# ancestors of retained children preserves scope and sibling order.
+DECLARATIONS = {"TypedefDecl", "FunctionDecl", "RecordDecl", "FieldDecl", "VarDecl",
+                "FunctionProtoType", "FunctionNoProtoType"}
+
+
+def declaration_tree(node):
+    if "inner" in node:
+        node["inner"] = [c for c in node["inner"]
+                         if c.get("inner") or "loc" in c or "ownedTagDecl" in c
+                         or c.get("kind") in DECLARATIONS]
+    return node
+
+
 def ast_holders(ast, root: Path):
-    nodes = list(descendants(ast))
-    function_aliases = {node["name"] for node in nodes if node.get("kind") == "TypedefDecl"
-                        and any(t.get("kind") in ("FunctionProtoType", "FunctionNoProtoType")
-                                for t in descendants(node))}
+    typedefs = [node for node in descendants(ast) if node.get("kind") == "TypedefDecl"]
+    function_aliases = {
+        node["name"] for node in typedefs
+        if any(t.get("kind") in ("FunctionProtoType", "FunctionNoProtoType")
+               for t in descendants(node))
+    }
     aliases = {"SymbolId"}
     while True:
         before = len(aliases)
-        for node in nodes:
-            if node.get("kind") == "TypedefDecl" and node.get("name") not in function_aliases:
+        for node in typedefs:
+            if node.get("name") not in function_aliases:
                 spelling = node.get("type", {}).get("qualType", "")
                 if set(re.findall(r"\w+", spelling)) & aliases:
                     aliases.add(node["name"])
@@ -47,12 +66,11 @@ def ast_holders(ast, root: Path):
             break
 
     record_names = {}
-    for node in nodes:
-        if node.get("kind") == "TypedefDecl":
-            for typ in descendants(node):
-                record = typ.get("ownedTagDecl", {})
-                if record.get("kind") == "RecordDecl":
-                    record_names[record["id"]] = node["name"]
+    for node in typedefs:
+        for typ in descendants(node):
+            record = typ.get("ownedTagDecl", {})
+            if record.get("kind") == "RecordDecl":
+                record_names[record["id"]] = node["name"]
 
     def offset(location):
         return location.get("expansionLoc", location).get("offset")
@@ -183,9 +201,55 @@ def classify(rows, rules, require_resolved=False):
     return blocked
 
 
+def translation_key(source, compiler, command, cache):
+    """Recheck the include graph on every run, even on a warm cache.
+
+    The preprocessed stream covers conditionals such as __has_include.
+    Raw dependency bytes also matter because the inventory records byte
+    offsets, even for declarations after a comment. A build header belonging
+    to another configuration cannot invalidate this translation unit.
+    """
+    with tempfile.NamedTemporaryFile(dir=cache) as deps:
+        result = subprocess.run([*command, "-E", "-MD", "-MT", "census", "-MF",
+                                 deps.name, source], cwd=ROOT, capture_output=True)
+        if result.returncode:
+            raise ValueError(f"Preprocessing failed for {source}:\n" +
+                             result.stderr.decode(errors="replace"))
+        names = shlex.split(Path(deps.name).read_text().replace("\\\n", " "))
+    if len(names) < 2 or names[0] != "census:":
+        raise ValueError(f"Missing Clang dependencies for {source}")
+    digest = hashlib.sha256(json.dumps(["census-v6", compiler, command, source]).encode())
+    digest.update(hashlib.sha256(result.stdout).digest())
+    for escaped in names[1:]:
+        path = escaped.replace("$$", "$")
+        digest.update(path.encode() + b"\0")
+        digest.update(hashlib.sha256((ROOT / path).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def scan_source(job):
+    index, source, compiler, command, cache = job
+    cached = cache / (translation_key(source, compiler, command, cache) + ".json")
+    if not cached.exists():
+        with tempfile.TemporaryFile(mode="w+", dir=cached.parent) as output:
+            result = subprocess.run([*command, "-fsyntax-only", "-Xclang", "-ast-dump=json",
+                                     source], cwd=ROOT, stdout=output,
+                                    stderr=subprocess.PIPE, text=True)
+            if result.returncode:
+                raise ValueError("AST compilation failed for " + source + ":\n" + result.stderr)
+            output.seek(0)
+            found = ast_holders(json.load(output, object_hook=declaration_tree), ROOT)
+        # Another reader must only see a complete cache entry.
+        with tempfile.NamedTemporaryFile(mode="w", dir=cached.parent, delete=False) as tmp:
+            json.dump(found, tmp, sort_keys=True)
+        Path(tmp.name).replace(cached)
+    return index, cached
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clang", default="clang")
+    parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--cppflags", default="-Isrc -I.")
     parser.add_argument("--sources", nargs="+", required=True)
     parser.add_argument("--spec", type=Path, default=ROOT / "lib/symbol_lifetimes.metta")
@@ -195,35 +259,21 @@ def main():
     args = parser.parse_args()
     cache = ROOT / "runtime/symbol-holder-ast-cache"
     cache.mkdir(parents=True, exist_ok=True)
-    # Headers and included C fragments can change any translation unit,
-    # including macro expansions and declarations moved out of a .c file.
-    headers = hashlib.sha256()
-    for base in ("src", "native", "experiments/gslt2parse_foundation/native", "runtime/bootstrap"):
-        for path in sorted(path for path in (ROOT / base).rglob("*")
-                           if path.suffix in {".h", ".inc"}):
-            headers.update(str(path.relative_to(ROOT)).encode())
-            headers.update(path.read_bytes())
     compiler = subprocess.check_output([args.clang, "--version"], text=True).splitlines()[0]
-    config = "census-v5" + headers.hexdigest() + compiler + args.cppflags
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    command = [args.clang, *shlex.split(args.cppflags), "-std=c11", "-pthread", "-w"]
+    jobs = [(i, source, compiler, command, cache) for i, source in enumerate(args.sources)]
+    if args.jobs == 1 or len(jobs) < 2:
+        scanned = list(map(scan_source, jobs))
+    else:
+        jobs.sort(key=lambda job: -(ROOT / job[1]).stat().st_size)
+        with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
+            scanned = list(pool.map(scan_source, jobs))
+    # Preserve the input order for declarations shared by several units.
     rows = {}
-    for source in args.sources:
-        path = ROOT / source
-        digest = hashlib.sha256(config.encode() + source.encode() + path.read_bytes()).hexdigest()
-        cached = cache / (digest + ".json")
-        if cached.exists():
-            found = json.loads(cached.read_text())
-        else:
-            command = [args.clang, *shlex.split(args.cppflags), "-std=c11", "-pthread", "-w",
-                       "-fsyntax-only", "-Xclang", "-ast-dump=json", source]
-            with tempfile.TemporaryFile(mode="w+", dir=cache) as output:
-                result = subprocess.run(command, cwd=ROOT, stdout=output,
-                                        stderr=subprocess.PIPE, text=True)
-                if result.returncode:
-                    raise ValueError("AST compilation failed for " + source + ":\n" + result.stderr)
-                output.seek(0)
-                found = ast_holders(json.load(output), ROOT)
-            cached.write_text(json.dumps(found, sort_keys=True))
-        rows.update(found)
+    for _, cached in sorted(scanned):
+        rows.update(json.loads(cached.read_text()))
     blocked = [] if args.scan_only else classify(rows, declarations(args.spec), args.require_resolved)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps({"compiler": compiler, "holders": list(rows.values()),

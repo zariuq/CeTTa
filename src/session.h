@@ -290,6 +290,8 @@ typedef struct {
 } CettaProcessControl;
 
 typedef struct {
+    /* Public dialect identity, independent of its current evaluator family. */
+    CettaLanguageId dialect_id;
     CettaLanguageId language_id;
     const CettaProfile *profile;
     CettaModulePolicy module_policy;
@@ -298,6 +300,8 @@ typedef struct {
     /* Native host authority, never a pragma/environment/MeTTa option. The
      * host supplies a fresh observation and accepts only closed proposals. */
     bool speculative;
+    /* Named experiments are session-local, never process-global switches. */
+    uint32_t experiments;
     /* Shared by nested evaluations and their workers; never rolled back with
      * a rejected branch or hidden by an expression's error handling. */
     _Atomic uint64_t effect_denials;
@@ -306,6 +310,22 @@ typedef struct {
     void (*test_verdict)(void *context, bool passed);
     void *test_verdict_context;
 } CettaEvalSession;
+
+typedef enum {
+    CETTA_EXPERIMENT_FAILURE_VALUES = 1u << 0,
+    CETTA_EXPERIMENT_OUTCOME_KERNEL = 1u << 1,
+    CETTA_EXPERIMENT_HE_COMPOSED_EXECUTION = 1u << 2,
+} CettaExperiment;
+
+bool cetta_session_allows_experiments(const CettaEvalSession *session);
+typedef enum {
+    CETTA_EXPERIMENT_ENABLED,
+    CETTA_EXPERIMENT_UNKNOWN,
+    CETTA_EXPERIMENT_UNSUPPORTED_HOST,
+    CETTA_EXPERIMENT_CONFLICT,
+} CettaExperimentAdmission;
+CettaExperimentAdmission cetta_session_enable_experiment(
+    CettaEvalSession *session, const char *name);
 
 typedef struct {
     const char *name;
@@ -316,9 +336,17 @@ typedef struct {
 const CettaProfile *cetta_profile_he_formal(void);
 const CettaProfile *cetta_profile_he_compat(void);
 const CettaProfile *cetta_profile_he_extended(void);
-const CettaProfile *cetta_profile_he_prime(void);
+const CettaProfile *cetta_profile_he_dtt(void);
 const CettaProfile *cetta_profile_prime_default(void);
 const CettaProfile *cetta_profile_petta_extended(void);
+/* HE has one default, including for callers that omit a profile. Preserve
+ * the other dialects' own convention for an unspecified profile. */
+static inline const CettaProfile *cetta_resolve_he_default(
+        CettaLanguageId language, const CettaProfile *profile) {
+    return language == CETTA_LANGUAGE_HE && !profile ? cetta_profile_he_formal() : profile;
+}
+/* Experiments layer on a stable evaluator profile; they do not replace it. */
+const CettaProfile *cetta_profile_base(const CettaProfile *profile);
 #if CETTA_BUILD_WITH_PETTA_TYPECHECK_V2
 const CettaProfile *cetta_profile_petta_typecheck_v2(void);
 const CettaProfile *cetta_profile_petta_typecheck_v3(void);
@@ -371,6 +399,8 @@ bool cetta_language_enables_dependent_telescope(CettaLanguageId language_id,
                                                 const CettaProfile *profile);
 bool cetta_language_reads_lists(CettaLanguageId language_id,
                                 const CettaProfile *profile);
+bool cetta_language_reads_rational_literals(CettaLanguageId language_id,
+                                            const CettaProfile *profile);
 bool cetta_language_reads_raw_source(CettaLanguageId language_id,
                                      const CettaProfile *profile);
 bool cetta_language_uses_rust_he_compat_semantics(CettaLanguageId language_id,
@@ -431,6 +461,5 @@ void cetta_eval_session_init(CettaEvalSession *session,
                              const CettaProfile *profile);
 void cetta_eval_session_init_he_compat(CettaEvalSession *session);
 void cetta_eval_session_init_he_extended(CettaEvalSession *session);
-void cetta_eval_session_init_he_prime(CettaEvalSession *session);
 
 #endif /* CETTA_SESSION_H */

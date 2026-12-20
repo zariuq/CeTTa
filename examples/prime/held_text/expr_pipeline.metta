@@ -10,4 +10,9 @@
 !(rebuild (- 10 3))
 !(parts (- 10 3))
 !(as-data (- 10 3))
+; Under stays the pattern can read all three fields of the returned value.
+; Compare a Proc return, which preserves the same expression in both modes.
 !(mirror (as-data (- 10 3)))
+(: as-written (-> Atom Proc))
+(= (as-written $e) $e)
+!(mirror (as-written (- 10 3)))

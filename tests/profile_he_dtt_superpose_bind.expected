@@ -1,0 +1,1 @@
+[(Error (superpose-bind ((a))) expected: (superpose-bind (: <collapsed> Expression)), where <collapsed> is a list of (<atom> <bindings>) pairs, found: (superpose-bind ((a))))]

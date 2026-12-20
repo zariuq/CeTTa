@@ -14,6 +14,10 @@ typedef struct {
     CettaActBaseLimits limits;
 } CettaActBaseInfo;
 CettaActStatus cetta_act_base_open_fd(int, CettaActBase **);
+/* O(1) demand-paged mmap open: validates the 128-byte CDBACT01 header,
+ * section bounds, payload sentinel, and ACTree03 root node without hashing
+ * or walking the full image. Every lookup/cursor read remains bounds-checked. */
+CettaActStatus cetta_act_base_open_fd_lazy(int, CettaActBase **);
 CettaActStatus cetta_act_base_validation_open(int,CettaActBaseValidation **);
 CettaActStatus cetta_act_base_validation_step(CettaActBaseValidation *,
     uint64_t work,CettaActBase **);

@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""A language console prints the results of each submission, reports one it
+rejects, and goes on to the next."""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+SUBMISSIONS = '!(+ 1 "a")\n)\n!(superpose (a b))\n(= (f $x) (g $x))\n!(f 1)\n!(+ 1 2)\n'
+EXPECTED = {
+    "he": ['(SourceSubmissionRejectedV1 (Error (+ 1 "a") (BadArgType 2 Number String)))',
+           '(SourceInputInvalidV1 ")\\n" 0)', "a", "b", "(g 1)", "3"],
+}
+EXPECTED["prime"] = EXPECTED["he"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cetta", required=True, type=Path)
+    binary = str(parser.parse_args().cetta.resolve())
+    with tempfile.TemporaryDirectory() as directory:
+        script = Path(directory) / "console.metta"
+        for language in ("he", "prime", "petta"):
+            module = "(library lang)" if language == "petta" else "lang"
+            script.write_text(f"!(import! &self {module})\n!(lang:repl)\n")
+            result = subprocess.run([binary, "--lang", language, str(script)], input=SUBMISSIONS,
+                                    capture_output=True, text=True, timeout=60)
+            lines = [line for line in result.stdout.splitlines() if line not in ("[()]", "()", "true")]
+            if language == "petta":
+                # PeTTa prints the line break of the second submission as one.
+                assert lines[0].startswith("(SourceSubmissionRejectedV1 (Error "), lines
+                assert lines[3:] == EXPECTED["he"][2:], (lines, result.stderr)
+            else:
+                assert lines == EXPECTED[language], (language, lines, result.stderr)
+    print("lang-repl: he, prime and petta")
+
+
+if __name__ == "__main__":
+    main()

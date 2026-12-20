@@ -19,3 +19,7 @@
 !(bind! math.isinf math:isinf)
 !(bind! math.binary64-parts math:binary64-parts)
 !(bind! math.integer-divmod math:integer-divmod)
+!(bind! math.bit-and math:bit-and)
+!(bind! math.bit-or math:bit-or)
+!(bind! math.bit-xor math:bit-xor)
+!(bind! math.bit-not math:bit-not)

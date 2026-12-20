@@ -56,7 +56,9 @@ class HandoffDeclarations(unittest.TestCase):
         self.assertEqual(declarations(datum), ["(: F (-> Atom %Undefined%))"])
 
     def test_io_handoff_declarations_run_instead_of_returning_private_calls(self):
-        source = (Path(__file__).resolve().parents[2] / "lib/io.metta").read_text()
+        # The io library as written for the generator, before HE's text followed
+        # its function rule and the dialect spellings became authored.
+        source = (Path(__file__).resolve().parent / "library_spelling_io_v1.metta").read_text()
         self.assertIn("(: io:try-submit (-> Atom %Undefined%))", declarations(source))
         # submit computes a request producer; try-submit retains its explicit
         # datum parameter. Neither keeps HE's result-holding declaration.

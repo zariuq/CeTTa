@@ -1,5 +1,5 @@
-; HE reads %Undefined% as any type at the top of a formal only: (List
-; %Undefined%) rejects (List String).
+; In HE, (List %Undefined%) rejects (List String). In he-dtt, the
+; nested unknown matches, so g reports the narrower type mismatch.
 (: List (-> Type Type))
 (: Nil (List $a))
 (: Cons (-> $a (List $a) (List $a)))

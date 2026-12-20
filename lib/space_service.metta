@@ -35,29 +35,41 @@
    (function (chain (eval (__cetta_lib_space_disconnect $connection)) $result (return $result))))
 
 (= (space:list $socket)
-   (function
-     (let $rid (space:request-id)
+   (let $rid (space:request-id)
        (case (space:call $socket (request $rid hello) 5000)
          (((reply $hello-id ok (service $version $uuid $boot $catalog $caps))
            (let $list-id (space:request-id)
              (case (space:call $socket (request $list-id list $uuid) 5000)
-               (($listed (return $listed))))))
-          ($other (return $other)))))))
+               (($listed $listed)))))
+          ($other $other)))))
 
 (= (space:open $socket $name $backend)
-   (function
-     (let $rid (space:request-id)
+   (let $rid (space:request-id)
        (case (space:call $socket (request $rid hello) 5000)
          (((reply $hello-id ok (service $version $uuid $boot $catalog $caps))
            (let $open-id (space:request-id)
              (case (space:call $socket
                      (request $open-id open $uuid $name $backend $catalog) 5000)
-               (($opened (return $opened))))))
-          ($other (return $other)))))))
+               (($opened $opened)))))
+          ($other $other)))))
 
 (= (space:describe $socket (space $uuid $id $name $backend $kind $rev $count))
    (let $rid (space:request-id)
      (space:call $socket (request $rid describe $uuid $id) 5000)))
+
+(= (space:read-version $socket (space $uuid $id $name $backend $kind $rev $count) $limit $lease)
+   (let $rid (space:request-id)
+     (space:call $socket (request $rid read-version $uuid $id $limit $lease) 5000)))
+
+(= (space:project-since $socket (space $uuid $id $name $backend $kind $rev $n) $limit $lease $since $head $guard)
+   (let $rid (space:request-id)
+     (space:call $socket (request $rid project-since $uuid $id $limit $lease $since $head $guard) 5000)))
+(= (space:query-order $socket (space $uuid $id $name $backend $kind $rev $n) $pattern $boot $revision $limit $lease)
+   (let $rid (space:request-id)
+     (space:call $socket (request $rid query-order $uuid $id $pattern (version $boot $revision) $limit $lease) 5000)))
+(= (space:query-positions $socket (space $uuid $id $name $backend $kind $rev $n) $pattern $template $limit $lease)
+   (let $rid (space:request-id)
+     (space:call $socket (request $rid query-positions $uuid $id $pattern $template $limit $lease) 5000)))
 
 ; Explicit grants stay reference-only: supplying one for an observation never
 ; installs it as the account's ambient/default grant.
@@ -142,28 +154,26 @@
 ; The principal reference includes the service-issued incarnation. It is the
 ; identity carried by grants, tickets, retained reads and retry receipts.
 (= (space:principal-ref $socket)
-   (function
-     (let $rid (space:request-id)
+   (let $rid (space:request-id)
        (case (space:call $socket (request $rid hello) 5000)
          (((reply $hello-id ok (service $version $uuid $boot $catalog $caps))
            (let $principal-id (space:request-id)
              (case (space:call $socket
                      (request $principal-id principal-ref $uuid) 5000)
-               (($principal (return $principal))))))
-          ($other (return $other)))))))
+               (($principal $principal)))))
+          ($other $other)))))
 
 ; Owner-only rotation gives an account a fresh incarnation. Previously issued
 ; grants and retained work remain historical data but no longer authorize it.
 (= (space:rotate-principal $socket $account)
-   (function
-     (let $rid (space:request-id)
+   (let $rid (space:request-id)
        (case (space:call $socket (request $rid hello) 5000)
          (((reply $hello-id ok (service $version $uuid $boot $catalog $caps))
            (let $rotate-id (space:request-id)
              (case (space:call $socket
                      (request $rotate-id rotate-principal $uuid $account) 5000)
-               (($rotated (return $rotated))))))
-          ($other (return $other)))))))
+               (($rotated $rotated)))))
+          ($other $other)))))
 
 ; An append needs only the right to append: it names no revision and reads
 ; nothing. The values form one (bundle ...) committed whole, or not at all.

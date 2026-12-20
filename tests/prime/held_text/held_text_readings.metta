@@ -46,14 +46,16 @@
 
 ; By reading: held text returned bare where the result runs, and held
 ; arithmetic that a callee takes apart.
-!(held (+ 1 2))
+!(held-undefined (+ 1 2))
 !(held-undefined (f a))
 !(held-data-number (f a))
 !(first-part ((f a) (f b)))
 !(mirror-held (- 10 3))
 
-; Every reading: an Atom result keeps the text, a wrapper keeps it, and
-; explicit evaluation runs it.
+; A bare return to Proc or Atom preserves the argument in both readings.
+; Explicit evaluation still runs the text that Proc returned.
+!(held (+ 1 2))
+!(eval (held (f a)))
 !(kept (f a))
 !(wrapped (f a))
 !(run-it (f a))

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Write the errno name table system:errno-value uses.
+"""Write the errno name table system:errno-value and system:errno-name use.
 
 The names are those CPython's Modules/errnomodule.c can define, so on every
 platform the engine knows exactly the names Python's errno module has there:
 each row is compiled only where the platform defines that macro, as in
-CPython. Give the errnomodule.c of the CPython release to match.
+CPython. The names keep their order there: of two with one value, the later
+is errno.errorcode's. Give the errnomodule.c of the CPython release to match.
 """
 import argparse
 import re
@@ -38,7 +39,7 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("src/errno_names.h"))
     args = parser.parse_args()
     source = args.errnomodule.read_text()
-    names = sorted(set(re.findall(r'add_errcode\("(E[A-Z0-9_]*)",\s*\1,', source)))
+    names = list(dict.fromkeys(re.findall(r'add_errcode\("(E[A-Z0-9_]*)",\s*\1,', source)))
     if not names:
         raise SystemExit("no errno names found in %s" % args.errnomodule)
     args.output.write_text(render(names, args.release))

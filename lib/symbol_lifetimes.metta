@@ -64,6 +64,7 @@
   (holder src/eval.c MatchVisibleVarRef.spelling transient)
   (holder src/eval.c PettaBuiltinAdmissionCacheEntry.head compare-only-cache)
   (holder src/eval.c PettaDeclinedRegion.head compare-only-cache)
+  (holder src/eval.c PettaHeldHead.head transient)
   (holder src/eval.c PettaOpenProgramCacheEntry.head compare-only-cache)
   (holder src/eval.c PettaOpenProgramCacheEntry.reify_head compare-only-cache)
   (holder src/eval.c PettaRelationAdmissionCacheEntry.head compare-only-cache)
@@ -122,10 +123,21 @@
   ; Admission arrays borrow namespace IDs during source qualification and are
   ; freed before the search episode begins. They are not persistent caches.
   (holder src/eval_he_execution.inc HeExecutionAdmission.heads transient)
+  (holder src/eval_he_execution.inc HeAritySignatures.head compare-only-cache)
+  (holder src/eval_he_execution.inc HeCastMemo.head compare-only-cache)
+  (holder src/eval_he_execution.inc HeHeadFacts.head compare-only-cache)
+  (holder src/eval_he_execution.inc HeRangeMemo.head compare-only-cache)
+  ; A walk's heads in progress, dropped when the walk returns.
+  (holder src/eval_he_execution.inc HeRowReach.heads transient)
+  (holder src/eval_he_execution.inc HeRowReachMemo.head compare-only-cache)
+  ; Fixed type names, interned once per symbol table.
+  (holder src/eval_he_execution.inc HeLiteralTypeIds.* owned-vocabulary)
+  (holder src/eval_he_execution.inc HeReturnMemo.head compare-only-cache)
   (holder src/eval_he_execution.inc HeSingleAnswerDecision.head compare-only-cache)
   (holder src/eval_he_execution.inc HeSingleAnswerScope.heads transient)
   (holder src/eval_he_execution.inc HeStreamHeadDecision.head compare-only-cache)
   (holder src/eval_he_execution.inc HeSymbolCallability.symbol compare-only-cache)
+  (holder src/eval_outcome_kernel.inc static:cetta_eval_outcome_kernel_call:.kinds owned-vocabulary)
   (holder src/eval_owned_execution.inc EvalOwnedHead.head transient)
   ; Prime's standard-head verdicts are compared by head with the library rows
   ; and program token they read.
@@ -242,6 +254,10 @@
   (holder src/petta_program.c PettaIntrinsicNameIds.the owned-vocabulary)
   (holder src/petta_program.c PettaIntrinsicNameIds.transaction owned-vocabulary)
   (holder src/petta_program.c PettaIntrinsicNameIds.with_mutex owned-vocabulary)
+  ; The heads a translator expansion read stay with the program equation;
+  ; the list they are gathered in is freed once they are kept.
+  (holder src/petta_program.c PettaProgramEquation.translator_reads program-structure)
+  (holder src/petta_program.c PettaTranslatorReads.items transient)
   (holder src/petta_program.c PettaPortableRelation.head program-structure)
   (holder src/petta_program.c PettaProgramCandidateSnapshot.head unresolved)
   (holder src/petta_program.c PettaProgramEquation.head program-structure)
@@ -276,11 +292,14 @@
   (holder src/petta_semantics.c PeTTaSymbolIds.append owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.asserta_predicate owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.assertz_predicate owned-vocabulary)
+  (holder src/petta_semantics.c PeTTaSymbolIds.atom_chars owned-vocabulary)
+  (holder src/petta_semantics.c PeTTaSymbolIds.atom_concat owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.call owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.call_predicate owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.canonical_lam owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.catch_text owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.cons owned-vocabulary)
+  (holder src/petta_semantics.c PeTTaSymbolIds.copy_term owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.cut owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.eval owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.exclude_item owned-vocabulary)
@@ -324,6 +343,7 @@
   (holder src/petta_semantics.c PeTTaSymbolIds.stream_union owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.stream_unique owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.tabled owned-vocabulary)
+  (holder src/petta_semantics.c PeTTaSymbolIds.term_hash owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.test owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.translate_predicate owned-vocabulary)
   (holder src/petta_semantics.c PeTTaSymbolIds.true_text owned-vocabulary)
@@ -567,7 +587,6 @@
   (holder src/eval.c anonymous[table,table_instance_id,head].head unresolved)
   (holder src/eval.c static:petta_eval_transform_collect:.transform unresolved)
   (holder src/eval_he_execution.inc HeCastAssumption.head unresolved)
-  (holder src/eval_he_execution.inc HeCastMemo.head unresolved)
   (holder src/eval_he_execution.inc HeDispatchMemo.head unresolved)
   (holder src/eval_he_execution.inc HeReturnAssumption.head unresolved)
   (holder src/eval_he_execution.inc HeTypedReach.heads unresolved)

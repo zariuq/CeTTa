@@ -1,0 +1,7 @@
+[(b)]
+[(a)]
+[((Error (index-atom (a b c) -1.5) Index is out of bounds))]
+[((Error (index-atom (a b c) x) index-atom expects two arguments: expression and atom))]
+[((Error (index-atom (a b c) $v) index-atom expects two arguments: expression and atom))]
+[((Error (index-atom (a b c) (f 1)) index-atom expects two arguments: expression and atom))]
+[((Error (index-atom (a b c) "s") (BadArgType 2 Number String)))]

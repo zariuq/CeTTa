@@ -6,7 +6,8 @@
 #include <sys/types.h>
 
 /* Shared local service listener and CSP1 framing. Stale owned socket files
- * may be removed after a connection probe; callers serialize startup. */
+ * may be removed after a connection probe; callers serialize startup. A
+ * refused listener answers -1 with its reason in errno. */
 int cetta_ipc_listen(const char *path, mode_t mode, gid_t group, int backlog);
 bool cetta_ipc_csp_header(unsigned char header[8], size_t bytes);
 bool cetta_ipc_csp_size(const unsigned char header[8], size_t maximum, size_t *bytes);

@@ -22,13 +22,11 @@
       ($other (llm:v1:failure invalid-header-data)))))
 (: llm:v1:headers-json (-> %Undefined% %Undefined%))
 (= (llm:v1:headers-json $text)
-   (function
-     (case
-       (let* (($value (llm:v1:parse $text)) ($items (llm:v1:array $value))
+   (case (let* (($value (llm:v1:parse $text)) ($items (llm:v1:array $value))
               ($headers (llm:v1:headers-value $items))) (llm:v1:checked $headers))
-       (((llm:v1:failure $code) (return (llm:v1:error $code)))
-        ((Error $source $reason) (return (llm:v1:error invalid-header-data)))
-        ($headers (return (llm:v1:ok $headers)))))))
+     (((llm:v1:failure $code) (llm:v1:error $code))
+      ((Error $source $reason) (llm:v1:error invalid-header-data))
+      ($checked (llm:v1:ok $checked)))))
 
 (: llm:v1:submit (-> Atom Atom %Undefined% %Undefined% Atom %Undefined% Number Number %Undefined%))
 (= (llm:v1:submit $epoch $correlation $protocol $base $headers $request $timeout $cap)
@@ -44,11 +42,10 @@
       ($other (llm:v1:failed $epoch $correlation invalid-request not-started)))))
 (: llm:v1:start (-> Atom Atom Atom Atom Atom Atom Atom Atom %Undefined%))
 (= (llm:v1:start $epoch $correlation $protocol $url $headers $body $timeout $cap)
-   (function
-     (case (io:submit (http:request "POST" $url $headers $body $timeout $cap))
-       (((io:pending $id) (return (llm:v1:pending $epoch $correlation $protocol $id)))
-        ((Error $source $reason) (return (llm:v1:failed $epoch $correlation submit-error not-started)))
-        ($other (return (llm:v1:failed $epoch $correlation submit-error not-started)))))))
+   (case (io:submit (http:request "POST" $url $headers $body $timeout $cap))
+     (((io:pending $id) (llm:v1:pending $epoch $correlation $protocol $id))
+      ((Error $source $reason) (llm:v1:failed $epoch $correlation submit-error not-started))
+      ($other (llm:v1:failed $epoch $correlation submit-error not-started)))))
 (: llm:v1:observe (-> Atom Atom %Undefined%))
 (= (llm:v1:observe $state $event)
    (case $state
@@ -92,16 +89,14 @@
 ; only this selected handle's call. Diagnostics never become provider data.
 (: llm:v1:poll-id (-> Atom Atom Atom Atom %Undefined%))
 (= (llm:v1:poll-id $state $epoch $correlation $id)
-   (function
-     (case (io:poll $id)
-       (((Error $source $reason) (return (llm:v1:failed $epoch $correlation transport-error remote-outcome-unknown)))
-        ($event (return (llm:v1:observe $state $event)))))))
+   (case (io:poll $id)
+     (((Error $source $reason) (llm:v1:failed $epoch $correlation transport-error remote-outcome-unknown))
+      ($event (llm:v1:observe $state $event)))))
 (: llm:v1:wait-id (-> Atom Atom Atom Atom Atom %Undefined%))
 (= (llm:v1:wait-id $state $epoch $correlation $id $milliseconds)
-   (function
-     (case (io:wait $id $milliseconds)
-       (((Error $source $reason) (return (llm:v1:failed $epoch $correlation transport-error remote-outcome-unknown)))
-        ($event (return (llm:v1:observe $state $event)))))))
+   (case (io:wait $id $milliseconds)
+     (((Error $source $reason) (llm:v1:failed $epoch $correlation transport-error remote-outcome-unknown))
+      ($event (llm:v1:observe $state $event)))))
 (: llm:v1:cancel (-> Atom %Undefined%))
 (= (llm:v1:cancel $state)
    (case $state
@@ -109,8 +104,7 @@
       ($terminal $state))))
 (: llm:v1:cancel-id (-> Atom Atom Atom %Undefined%))
 (= (llm:v1:cancel-id $epoch $correlation $id)
-   (function
-     (case (io:cancel $id)
-       ((() (return (llm:v1:cancelled $epoch $correlation remote-outcome-unknown)))
-        ((Error $source $reason) (return (llm:v1:failed $epoch $correlation retired-handle remote-outcome-unknown)))
-        ($other (return (llm:v1:failed $epoch $correlation cancel-error remote-outcome-unknown)))))))
+   (case (io:cancel $id)
+     ((() (llm:v1:cancelled $epoch $correlation remote-outcome-unknown))
+      ((Error $source $reason) (llm:v1:failed $epoch $correlation retired-handle remote-outcome-unknown))
+      ($other (llm:v1:failed $epoch $correlation cancel-error remote-outcome-unknown)))))

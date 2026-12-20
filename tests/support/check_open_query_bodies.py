@@ -9,11 +9,16 @@ machine alone are skipped and listed.
 
 Usage: check_open_query_bodies.py CETTA [PROGRAM ...]
 """
-import concurrent.futures
+from petta_corpus_jobs import comparisons, needs_absent_prolog
 import glob
 import os
 import subprocess
 import sys
+import tempfile
+
+# A program that writes a fixture file writes it here, not into the source
+# tree, and apart from other runs of the same program.
+FIXTURES = tempfile.TemporaryDirectory(prefix="petta-corpus-fixtures-")
 
 TIMEOUT = 60
 # Some fixtures are infinite searches meant for a bounded controller: the
@@ -26,7 +31,8 @@ PROFILES = ([], ["--profile", "extended"])
 
 
 def run(cetta, program, bodies, timeout, bounded, profile=()):
-    env = dict(os.environ, CETTA_OPEN_QUERY_BODIES=bodies)
+    env = dict(os.environ, CETTA_OPEN_QUERY_BODIES=bodies,
+               CETTA_VALUE_FIXTURE_DIR=FIXTURES.name)
     if bounded:
         env.setdefault("CETTA_PETTA_MACHINE_TRANSITION_LIMIT", TRANSITIONS)
     else:
@@ -41,6 +47,8 @@ def run(cetta, program, bodies, timeout, bounded, profile=()):
 
 
 def compare(cetta, program):
+    if needs_absent_prolog(program):
+        return program, "skipped: needs the optional Prolog library, absent here"
     for profile in PROFILES:
         name, problem = compare_in(cetta, program, profile)
         if problem is not None:
@@ -89,22 +97,20 @@ def main():
     cetta = os.path.abspath(sys.argv[1])
     programs = sys.argv[2:] or sorted(glob.glob("tests/petta/*.metta"))
     failures, skipped = [], []
-    workers = 2
-    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        for program, problem in pool.map(lambda p: compare(cetta, p), programs):
-            if problem is None:
-                continue
-            if problem.startswith("skipped"):
-                skipped.append((program, problem))
-            else:
-                failures.append((program, problem))
+    for program, problem in comparisons(programs, lambda p: compare(cetta, p)):
+        if problem is None:
+            continue
+        if problem.startswith("skipped"):
+            skipped.append((program, problem))
+        else:
+            failures.append((program, problem))
     for program, problem in failures:
         print(f"FAIL: {program}: {problem}")
     if failures:
         sys.exit(1)
     print(f"PASS: {len(programs) - len(skipped)} PeTTa programs answer the same "
           f"with their query bodies compiled as on the machine"
-          + (f" ({len(skipped)} skipped: they end abnormally or vary on the machine)"
+          + (f" ({len(skipped)} skipped: they end abnormally or vary on the machine, or need the absent Prolog library)"
              if skipped else ""))
     for program, reason in skipped:
         print(f"  {program}: {reason[len('skipped: '):]}")

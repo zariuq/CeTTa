@@ -107,18 +107,16 @@
 
 
 (= (mailbox:open $socket $name)
-   (function (case (case (space:open $socket $name native)
-     (((reply $ignored9 ok $space) $space) ($error $error)))
-     (($result (return $result))))))
+   (case (space:open $socket $name native)
+     (((reply $ignored9 ok $space) $space) ($error $error))))
 
 (= (mailbox:at (space $uuid $id $name $backend $kind $ignored10 $count) $revision)
-   (function (case (space $uuid $id $name $backend $kind $revision $count)
-     (($result (return $result))))))
+   (space $uuid $id $name $backend $kind $revision $count))
 
 ; An indexed first occurrence, with the revision used to select it. The
 ; temporary snapshot is closed even for an empty selection.
 (= (mailbox:one $socket (space $uuid $id $name $backend $kind $rev $count) $pattern $template)
-   (function (case (let $rid (space:request-id)
+   (let $rid (space:request-id)
      (case (space:call $socket
              (request $rid query-first $uuid $id $pattern $template 1 30000) 5000)
        (((reply $ignored11 ok (selection $boot $cursor $source $revision $total $lease))
@@ -129,24 +127,21 @@
                  (((reply $ignored12 ok (page $ignored13 $ignored14 $rows $ignored15 $ignored16))
                    (mailbox:found $revision (cdr-atom $rows)))
                   ($error $error)))))))
-        ($error $error))))
-     (($result (return $result))))))
+        ($error $error)))))
 
 (= (mailbox:commit $socket $space $ops)
-   (function (case (case (space:batch $socket $space (cons-atom ops $ops))
+   (case (space:batch $socket $space (cons-atom ops $ops))
      (((space:uncertain $rid $reason)
        (case (space:receipt $socket $space $rid)
          (((reply $ignored17 ok (reply $original ok $answer)) (reply $original ok $answer))
           ($other (space:uncertain $rid $reason)))))
-      ($answer $answer)))
-     (($result (return $result))))))
+      ($answer $answer))))
 
 (= (mailbox:send $socket $name $id $to $sender $body)
-   (function (case (let $space (mailbox:open $socket $name)
-     (mailbox:send-in $socket $space $id $to $sender $body))
-     (($result (return $result))))))
+   (let $space (mailbox:open $socket $name)
+     (mailbox:send-in $socket $space $id $to $sender $body)))
 (= (mailbox:send-in $socket $space $id $to $sender $body)
-   (function (case (case $space
+   (case $space
      (((space $ignored18 $ignored19 $ignored20 $ignored21 $ignored22 $ignored23 $ignored24)
        (case (mailbox:one $socket $space (MailboxMessage 1 $id $c $q $s $b)
                          (MailboxMessage 1 $id $c $q $s $b))
@@ -162,14 +157,13 @@
                     ($error $error)))))
               ($error $error))))
           ($error $error))))
-      ($error $error)))
-     (($result (return $result))))))
+      ($error $error))))
 
 ; A send from another account is one append and reads nothing. The service
 ; binds (caller) in its grant's shape to the authenticated account, so that
 ; account cannot be forged; the agent name within an account is the caller's.
 (= (mailbox:post $socket $name $id $to $agent $body)
-   (function (case (case (space:whoami $socket)
+   (case (space:whoami $socket)
      (((reply $ignored59 ok (principal $account $ignored60))
        (let $space (mailbox:open $socket $name)
          (case $space
@@ -181,12 +175,11 @@
                 ((reply $ignored69 ok duplicate) (mailbox:sent $id duplicate))
                 ($error $error))))
             ($error $error)))))
-      ($error $error)))
-     (($result (return $result))))))
+      ($error $error))))
 
 ; The same authenticated bundle under an explicit commit-spent ticket.
 (= (mailbox:post-ticket $socket $name $ticket $id $to $agent $body)
-   (function (case (case (space:whoami $socket)
+   (case (space:whoami $socket)
      (((reply $ignored70 ok (principal $account $ignored71))
        (let $space (mailbox:open $socket $name)
          (case $space
@@ -198,31 +191,27 @@
                 ((reply $ignored80 ok duplicate) (mailbox:sent $id duplicate))
                 ($error $error))))
             ($error $error)))))
-      ($error $error)))
-     (($result (return $result))))))
+      ($error $error))))
 
 (= (mailbox:next $socket $name $owner)
-   (function (case (let $space (mailbox:open $socket $name)
-     (mailbox:next-in $socket $space $owner))
-     (($result (return $result))))))
+   (let $space (mailbox:open $socket $name)
+     (mailbox:next-in $socket $space $owner)))
 (= (mailbox:next-in $socket $space $owner)
-   (function (case (case $space
+   (case $space
      (((space $ignored28 $ignored29 $ignored30 $ignored31 $ignored32 $ignored33 $ignored34)
        (case (mailbox:one $socket $space (MailboxReady 1 $id $owner 0 () $id) $id)
          (((mailbox:found $ignored35 ()) (mailbox:take-in $socket $space $owner))
           ((mailbox:found $ignored36 ($id)) (mailbox:body $socket $space $id $owner))
           ($error $error))))
-      ($error $error)))
-     (($result (return $result))))))
+      ($error $error))))
 (= (mailbox:body $socket $space $id $owner)
-   (function (case (case (mailbox:one $socket $space (MailboxMessage 1 $id $owner $q $sender $body)
+   (case (mailbox:one $socket $space (MailboxMessage 1 $id $owner $q $sender $body)
                      (mailbox:delivery $id $sender $body))
      (((mailbox:found $ignored37 ($delivery)) $delivery)
       ((mailbox:found $ignored38 ()) (MailboxFailure missing-body))
-      ($error $error)))
-     (($result (return $result))))))
+      ($error $error))))
 (= (mailbox:take-in $socket $space $owner)
-   (function (case (case (mailbox:one $socket $space (MailboxPending 1 $owner $q $sender $id)
+   (case (mailbox:one $socket $space (MailboxPending 1 $owner $q $sender $id)
                      (MailboxPending 1 $owner $q $sender $id))
      (((mailbox:found $ignored39 ()) (mailbox:idle))
       ((mailbox:found $revision ($pending))
@@ -242,15 +231,13 @@
                (mailbox:next-in $socket $space $owner)))
             ((mailbox:found $ignored43 ()) (MailboxFailure missing-body))
             ($error $error)))))
-      ($error $error)))
-     (($result (return $result))))))
+      ($error $error))))
 
 (= (mailbox:ack $socket $name $owner $id)
-   (function (case (let $space (mailbox:open $socket $name)
-     (mailbox:ack-in $socket $space $owner $id))
-     (($result (return $result))))))
+   (let $space (mailbox:open $socket $name)
+     (mailbox:ack-in $socket $space $owner $id)))
 (= (mailbox:ack-in $socket $space $owner $id)
-   (function (case (case $space
+   (case $space
      (((space $ignored44 $ignored45 $ignored46 $ignored47 $ignored48 $ignored49 $ignored50)
        (case (mailbox:one $socket $space (MailboxReady 1 $id $owner 0 () $id)
                          (MailboxReady 1 $id $owner 0 () $id))
@@ -265,23 +252,20 @@
                     ($error $error)))))
               ($error $error))))
           ($error $error))))
-      ($error $error)))
-     (($result (return $result))))))
+      ($error $error))))
 
 ; Watching is read-only. The revision check and registration are atomic on
 ; the store, so a send between a scan and this watch cannot be missed.
 (= (mailbox:watch $socket (space $uuid $id $ignored55 $ignored56 $ignored57 $revision $ignored58) $milliseconds)
-   (function (case (let $rid (space:request-id)
+   (let $rid (space:request-id)
      (let $timeout (+ $milliseconds 1000)
-       (space:call $socket (request $rid watch $uuid $id $revision $milliseconds) $timeout)))
-     (($result (return $result))))))
+       (space:call $socket (request $rid watch $uuid $id $revision $milliseconds) $timeout))))
 
 ; A watch that names its waiter: the account's wait for $name, and the
 ; waiter's generation, when it started. A newer waiter's watch answers the
 ; older copies' watches "superseded", and an older waiter is refused with
 ; "superseded", so copies of one waiter hold one slot.
 (= (mailbox:watch-as $socket (space $uuid $id $ignored60 $ignored61 $ignored62 $revision $ignored63) $milliseconds $name $generation)
-   (function (case (let $rid (space:request-id)
+   (let $rid (space:request-id)
      (let $timeout (+ $milliseconds 1000)
-       (space:call $socket (request $rid watch $uuid $id $revision $milliseconds (waiter $name $generation)) $timeout)))
-     (($result (return $result))))))
+       (space:call $socket (request $rid watch $uuid $id $revision $milliseconds (waiter $name $generation)) $timeout))))
