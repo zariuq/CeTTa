@@ -960,7 +960,7 @@ static bool verify_backend(Store *st) {
     if (!st->backend) return true;
     uint64_t count=space_length64(st->space),reported=0;
     Bytes packet={0};
-    if (!cetta_mork_bridge_space_dump_expr_rows(st->backend,&packet.data,&packet.size,&reported))
+    if (!cetta_mork_bridge_space_dump_expr_atoms(st->backend,&packet.data,&packet.size,&reported))
         return false;
     Bytes *expected=calloc(count ? (size_t)count : 1,sizeof(*expected));
     Bytes *actual=calloc(count ? (size_t)count : 1,sizeof(*actual));
@@ -2000,7 +2000,8 @@ static Atom *query(Service *s, Arena *a, Atom *request, Store *st, bool counting
         CettaSpacePathIndexInfo info={0};
         space_path_indexes_info(st->space,&info);
         Atom *metrics[]={atom_int(a,examined),atom_int(a,info.index_count),
-            atom_int(a,info.source_rows),atom_int(a,info.keyed_rows),atom_int(a,info.uncertain_rows)};
+            atom_int(a,info.source_occurrences),atom_int(a,info.keyed_occurrences),
+            atom_int(a,info.uncertain_occurrences)};
         Atom *values[]={view,form(a,"query-work",metrics,5)};
         view=form(a,"profile",values,2);
     }
