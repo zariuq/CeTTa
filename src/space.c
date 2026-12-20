@@ -25585,7 +25585,8 @@ bool space_type_rows_have_symbol_heads(Space *s) {
         s->match_backend.kind != SPACE_ENGINE_NATIVE)
         return false;
     ensure_ty_ann_index(s);
-    return !s->native.ty_idx_dirty && !s->native.ty_idx.has_open_occurrences;
+    return !s->native.ty_idx_dirty && !s->native.ty_idx.has_open_occurrences &&
+           s->native.ty_idx.chains.headless.count == 0u;
 }
 
 bool space_type_subjects_are_symbols(Space *s) {
