@@ -270,6 +270,9 @@ typedef struct {
     void *context;
     const void *root;
     CettaCallResultPolicy result_policy;
+    /* Applying a symbol supplied as a value can enter an ordinary pure
+     * equation on ready operands. Recheck live redirects on every reuse. */
+    bool (*value_head_admitted)(Space *space, SymbolId head);
     CettaPreparedPureSourceRoleFn role;
     CettaPreparedPureSourceComputationFn computation;
     CettaPreparedPureSourceChildFn child;

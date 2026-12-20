@@ -33,4 +33,5 @@
 
 ; A goal Prolog does not define raises its existence error, as the
 ; reference's compiled call does.
-!(catch (translatePredicate (unknown-predicate a $x)))
+!(progn (import! &self (library lib_import))
+    (catch (translatePredicate (unknown-predicate a $x))))

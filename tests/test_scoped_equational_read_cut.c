@@ -158,7 +158,13 @@ static int64_t eval_int_once(Space *s, Arena *arena, const char *src, int fuel) 
     eval_set_default_fuel(fuel);
     ResultSet rs;
     result_set_init(&rs);
-    eval_top(s, arena, expr, &rs);
+    /* A counted read must resolve its receiver through the same
+     * registry binding as the program that requests it. */
+    Registry registry;
+    registry_init(&registry);
+    registry_bind_id(&registry, g_builtin_syms.self, atom_space(arena, s));
+    eval_top_with_registry(s, arena, arena, &registry, expr, &rs);
+    registry_free(&registry);
     eval_set_default_fuel(prev_fuel);
     assert(rs.len == 1u && rs.items[0] &&
            rs.items[0]->kind == ATOM_GROUNDED &&

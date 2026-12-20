@@ -291,6 +291,17 @@ def stored_clauses():
     # Permissive load order can make an existing static definition dynamic.
     succeeds("retract(v(a)),churn(1400),findall(X,v(X),[b]),abolish(v/1),"
              "asserta(v(c)),churn(1400),v(c).",source+"v(a). v(b). :- dynamic(v/1).")
+    # A committed guard can end in success or failure. A later
+    # assignment sees the bindings and effects of just that branch.
+    guards = (":- dynamic(saved/1). saved(3). "
+              "get(N,V):-I is N+1,!, (retract(saved(I))->true;true), J is I+N,V=J. "
+              "test(N,V):-I is N+1, (compare(<,I,4)->true;true), J is I+N,V=J. "
+              "choice(X):- (true -> (X=1;X=2) ; fail), Y is X+3,Y>3. "
+              "introduced(X):- (between_value(X)->true;X=3), X is 3. between_value(2). "
+              "dup(X):- (X=1;X=2), call((assertz(saved(X)),true)).")
+    succeeds("get(2,5),get(2,5),test(2,5),test(8,17),"
+             "findall(X,choice(X),[1,2]),\\+introduced(_),"
+             "findall(X,dup(X),[1,2]),findall(X,saved(X),[1,2]).", guards)
 
 
 def collections():
@@ -409,6 +420,22 @@ def terms():
     error("a =.. [f(3)]", "type_error(atomic,f(3))")
     fails("a =.. [f(3)|_].")
     succeeds("f(a) =.. [F|T],F==f,T==[a].")
+    # Decomposition shares the original variables. A second solution can
+    # change a field, but never the orientation of a previous comparison.
+    parts = ("inspect(T,R):-functor(T,F,A),T=..[H|Xs],compare(C,F,H),arg(A,T,X),"
+             "Y=X,Z=t(Y,Xs),R=answer(C,A,Z). "
+             "choose(T,R):- (atom(T)->R=atom;arg(1,T,X),R=X). "
+             "field(I,T,R):-arg(I,T,X),R=X. "
+             "same(T):-functor(T,V,V). paired(T):-T=..[Y|Y]. "
+             "capture(R):-compare(X,f(X),a),R=X.")
+    succeeds("inspect(f(A,B),answer(=,2,t(x,[p,x]))),B==x,A==p.", parts)
+    succeeds("X=f(X),inspect(X,answer(=,1,t(Y,[Z]))),X==Y,Y==Z.", parts)
+    succeeds("findall(R,((T=a;T=g(b);T=h(c)),choose(T,R)),[atom,b,c]).", parts)
+    succeeds("findall(R,((I=0;I=2;I=3;I=1),field(I,f(a,b),R)),[b,a]).", parts)
+    succeeds("catch((field(-1,f(a),_),fail),error(domain_error(not_less_than_zero,-1),_),true),"
+             "catch((inspect(_,_),fail),error(instantiation_error,_),true),capture(>).", parts)
+    fails("same(f(x)).", parts)
+    fails("paired(f(x)).", parts)
     succeeds("(-3) is round(-3.5),4 is round(3.5),0 is round(-0.5).")
     succeeds("(-4) is round(-3.5000000000000004),0 is round(0.49999999999999994),"
              "4503599627370497 is round(4503599627370497.0).")
@@ -691,6 +718,14 @@ def source_units():
 
 
 def variable_order():
+    # Aliasing the oldest slot to the newest does not make it younger.
+    # A copy starts after both caller variables. Key sorting keeps ties.
+    succeeds("var(A),var(B),var(C),C=A,compare(<,A,B),B@>C,"
+             "copy_term(A,D),D@>B,sort([D,B,C,A],L),L==[A,B,D],"
+             "keysort([D-d,A-a,B-b,C-c],K),K==[A-a,C-c,B-b,D-d].")
+    succeeds("var(A),var(B),X=t(X,A),Y=t(Y,B),X@<Y,"
+             "sort([Y,X,Y],L),L==[X,Y],compare(>,Y,X).")
+    succeeds("var(A),var(B),var(C),(C=A,B@<A;true),A@<B,B@<C.")
     names = [f"V{i}" for i in range(1000)]
     source = f"v({','.join(names)},V0,V12,V999,_,_)."
     run("--query", "read_term(T,[variables(V),variable_names(N),singletons(S)]),"

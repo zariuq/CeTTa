@@ -44,7 +44,7 @@ static Term *target(Pl *p, Term *ref, bool input) {
         return atom(p, input ? "current_input_stream" : "current_output_stream");
     return handle(p, input ? p->in : p->out);
 }
-static Stream *select_stream(Pl *p, Term *x, bool input, int binary) {
+Stream *pl_select_stream(Pl *p, Term *x, bool input, int binary) {
     Stream *s = x ? lookup(p, x, true) : (input ? p->in : p->out);
     if (!s)
         return NULL;
@@ -79,7 +79,7 @@ bool pl_begin_output(Pl *p, Term *dest, Goal *marker, struct PlOutput **slot) {
         out->mode = intern(p, "write");
         out->eof_action = intern(p, "eof_code");
         out->standard = true;
-    } else if (!(out = select_stream(p, dest, false, 0)))
+    } else if (!(out = pl_select_stream(p, dest, false, 0)))
         return false;
     capture->saved = p->out;
     capture->saved_id = p->out->id;
@@ -183,6 +183,50 @@ static FILE *open_append(Name path) {
     errno = error;
     return NULL;
 }
+static bool publish_stream(Pl *p, Term *ref, Stream value) {
+    p->opening = value.file;
+    value.id = p->stream_id + 1;
+    value.next = p->streams;
+    value.input = (Input){.file = value.file, .origin = value.path, .line = 1};
+    if (!unify(p, ref, handle(p, &value))) {
+        fclose(value.file);
+        p->opening = NULL;
+        return false;
+    }
+    Stream *s = p->free_streams;
+    if (s)
+        p->free_streams = s->next;
+    else
+        s = pl_alloc(&p->db, sizeof(*s));
+    *s = value;
+    p->streams = s;
+    p->stream_id = s->id;
+    p->opening = NULL;
+    return true;
+}
+
+/* The stream owns its input across backtracking and heap collection.
+ * The ordinary reader and its buffered lookahead serve both sources. */
+static bool open_string(Pl *p, Term *text, Term *ref) {
+    Atom *a = pl_input_string(p, text);
+    if (!a)
+        return false;
+    if (pl_tag(ref) != VARIABLE)
+        return pl_uninstantiation(p, ref);
+    if (p->stream_id == UINT_MAX)
+        return pl_error(p, "resource_error", "open_streams", NULL);
+    size_t n = atom_string_len(a);
+    FILE *f = fmemopen(NULL, n + 1, "w+");
+    if (!f)
+        return pl_error(p, "resource_error", "open_streams", NULL);
+    if (fwrite(a->ground.sval, 1, n, f) != n || fseek(f, 0, SEEK_SET)) {
+        fclose(f);
+        return pl_error(p, "system_error", NULL, NULL);
+    }
+    return publish_stream(p, ref, (Stream){.file = f, .mode = "read",
+                                          .reposition = true, .eof_action = "eof_code"});
+}
+
 static bool open_file(Pl *p, Term *call) {
     Term *path = arg(call, 0), *mode = arg(call, 1), *ref = arg(call, 2);
     if (pl_tag(path) == VARIABLE || pl_tag(mode) == VARIABLE)
@@ -250,26 +294,9 @@ static bool open_file(Pl *p, Term *call) {
         }
         reposition = false;
     }
-    p->opening = f;
-    Stream *s = p->free_streams;
-    if (s) {
-        p->free_streams = s->next;
-        *s = (Stream){0};
-    } else
-        s = pl_alloc(&p->db, sizeof(*s));
-    s->input = (Input){.file = f, .origin = pl_name(path), .line = 1};
-    s->file = f;
-    s->alias = alias;
-    s->eof_action = eof;
-    s->path = pl_name(path);
-    s->mode = pl_name(mode);
-    s->binary = binary;
-    s->reposition = reposition;
-    s->id = ++p->stream_id;
-    s->next = p->streams;
-    p->streams = s;
-    p->opening = NULL;
-    return unify(p, ref, handle(p, s));
+    return publish_stream(p, ref, (Stream){.file = f, .path = pl_name(path), .alias = alias,
+                                          .mode = pl_name(mode), .eof_action = eof,
+                                          .binary = binary, .reposition = reposition});
 }
 static bool close_file(Pl *p, Term *call) {
     Stream *s = lookup(p, arg(call, 0), true);
@@ -428,7 +455,7 @@ static bool character_io(Pl *p, Term *call, bool write, bool peek, bool byte, bo
         return pl_instantiation(p);
     if (write && byte && (pl_tag(x) != INTEGER || pl_i64(x) < 0 || pl_i64(x) > 255))
         return pl_type(p, "byte", x);
-    Stream *s = select_stream(p, ref, !write, byte);
+    Stream *s = pl_select_stream(p, ref, !write, byte);
     if (!s)
         return false;
     if (write) {
@@ -482,26 +509,34 @@ static bool character_io(Pl *p, Term *call, bool write, bool peek, bool byte, bo
     pl_utf8(chars, c);
     return unify(p, x, atom(p, chars));
 }
-static bool read_line(Pl *p, Term *ref, Term *out) {
-    Stream *s = select_stream(p, ref, true, 0);
+static bool read_string(Pl *p, Term *ref, Term *length, Term *out) {
+    Stream *s = pl_select_stream(p, ref, true, 0);
     if (!s || !readable(p, s, ref))
         return false;
+    size_t limit = SIZE_MAX, chars = 0;
+    if (length && pl_tag(length) != VARIABLE) {
+        if (pl_tag(length) != INTEGER)
+            return pl_type(p, "integer", length);
+        if (pl_i64(length) < 0)
+            return pl_domain(p, "not_less_than_zero", length);
+        limit = (size_t)pl_i64(length);
+    }
     char *data = NULL;
     size_t n = 0, cap = 0;
-    for (;;) {
+    while (chars < limit) {
         int c = pl_peek(&s->input, 0);
         if (c == EOF) {
             if (ferror(s->file)) {
                 pl_drop(data);
                 return pl_error(p, "system_error", NULL, NULL);
             }
-            if (!n) {
+            if (!length && !n) {
                 s->past = true;
                 return unify(p, out, atom(p, "end_of_file"));
             }
             break;
         }
-        if (c == '\n') {
+        if (!length && c == '\n') {
             pl_get(&s->input);
             if (n && data[n - 1] == '\r')
                 --n;
@@ -514,13 +549,15 @@ static bool read_line(Pl *p, Term *ref, Term *out) {
         }
         while (width--)
             PUSH_TEMP(data, n, cap, (char)pl_get(&s->input));
+        ++chars;
     }
     Atom *value = atom_string_n(p->heap, data ? data : "", n);
     pl_drop(data);
-    return unify(p, out, pl_owned_leaf(p, value));
+    return (!length || pl_tag(length) != VARIABLE || unify(p, length, integer(p, chars))) &&
+           unify(p, out, pl_owned_leaf(p, value));
 }
 static bool input_term(Pl *p, Term *ref, Term *result, Term *opts) {
-    Stream *s = select_stream(p, ref, true, 0);
+    Stream *s = pl_select_stream(p, ref, true, 0);
     if (!s || !readable(p, s, ref))
         return false;
     Term **items = NULL;
@@ -555,7 +592,7 @@ static bool input_term(Pl *p, Term *ref, Term *result, Term *opts) {
     return ok;
 }
 static bool output_term(Pl *p, Term *ref, Term *value, Term *opts, bool quoted, bool canonical) {
-    Stream *s = select_stream(p, ref, false, 0);
+    Stream *s = pl_select_stream(p, ref, false, 0);
     if (!s)
         return false;
     bool numbered = !opts && !canonical;
@@ -670,7 +707,7 @@ static bool render(Pl *p, FILE *out, Term *format, Term *values) {
  * allocation must not publish half an atom or leave a temporary stream. */
 static bool formatted_output(Pl *p, Term *dest, Term *format, Term *args) {
     bool atom_dest = dest && has(dest, "atom", 1), string_dest = dest && has(dest, "string", 1);
-    Stream *stream = atom_dest || string_dest ? NULL : select_stream(p, dest, false, 0);
+    Stream *stream = atom_dest || string_dest ? NULL : pl_select_stream(p, dest, false, 0);
     if (!stream && !atom_dest && !string_dest)
         return false;
     struct Buffer {
@@ -714,7 +751,28 @@ bool pl_io(Pl *p, Goal *g, bool *found) {
     Term *x = pl_arity(t) ? arg(t, 0) : NULL, *y = pl_arity(t) > 1 ? arg(t, 1) : NULL;
     *found = true;
     if (pl_swi(p) && (p->libraries & PL_READUTIL) && has(t, "read_line_to_string", 2))
-        return read_line(p, x, y);
+        return read_string(p, x, NULL, y);
+    if (pl_swi(p) && has(t, "open_string", 2))
+        return open_string(p, x, y);
+    if (pl_swi(p) && has(t, "read_string", 3))
+        return read_string(p, x, y, arg(t, 2));
+    if (pl_swi(p) && has(t, "is_stream", 1))
+        return lookup(p, x, false) != NULL;
+    if (pl_swi(p) && has(t, "fast_term_serialized", 2))
+        return pl_record(p, x, y, NULL, pl_tag(y) != VARIABLE);
+    if (pl_swi(p) && (has(t, "fast_read", 2) || has(t, "fast_write", 2))) {
+        bool read = has(t, "fast_read", 2);
+        Stream *s = pl_select_stream(p, x, read, 1);
+        if (!s || (read && !readable(p, s, x)))
+            return false;
+        if (read && pl_peek(&s->input, 0) == EOF) {
+            if (ferror(s->file))
+                return pl_error(p, "system_error", NULL, NULL);
+            s->past = true;
+            return unify(p, y, atom(p, "end_of_file"));
+        }
+        return pl_record(p, y, NULL, s, read);
+    }
     if (pl_swi(p) && has(t, "term_to_atom", 2)) {
         if (pl_tag(y) != VARIABLE)
             return pl_read_term_text(p, y, x, variable(p));
@@ -737,7 +795,7 @@ bool pl_io(Pl *p, Goal *g, bool *found) {
     }
     if (has(t, "set_input", 1) || has(t, "set_output", 1)) {
         bool input = has(t, "set_input", 1);
-        Stream *s = select_stream(p, x, input, -1);
+        Stream *s = pl_select_stream(p, x, input, -1);
         if (!s)
             return false;
         if (input)
@@ -752,17 +810,20 @@ bool pl_io(Pl *p, Goal *g, bool *found) {
         return set_position(p, x, y);
     if (has(t, "at_end_of_stream", 0) || has(t, "at_end_of_stream", 1)) {
         /* ISO 8.11.8.5 tests the property of any open stream. */
-        Stream *s = x && p->strict ? lookup(p, x, true) : select_stream(p, x, true, -1);
+        Stream *s = x && p->strict ? lookup(p, x, true) : pl_select_stream(p, x, true, -1);
         return s && at_end(s);
     }
     if (has(t, "flush_output", 0) || has(t, "flush_output", 1)) {
-        Stream *s = select_stream(p, x, false, -1);
+        Stream *s = pl_select_stream(p, x, false, -1);
         return s && (!fflush(s->file) || pl_error(p, "system_error", NULL, NULL));
     }
-    if (has(t, "nl", 0) || has(t, "nl", 1)) {
-        Stream *s = select_stream(p, x, false, 0);
+    bool writeln = pl_swi(p) && (has(t, "writeln", 1) || has(t, "writeln", 2));
+    if (has(t, "nl", 0) || has(t, "nl", 1) || writeln) {
+        Stream *s = pl_select_stream(p, writeln && !y ? NULL : x, false, 0);
         if (!s)
             return false;
+        if (writeln)
+            s->written += pl_write(p, s->file, y ? y : x, false, false, true);
         if (fputc('\n', s->file) == EOF)
             return pl_error(p, "system_error", NULL, NULL);
         s->written++;

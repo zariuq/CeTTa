@@ -9,6 +9,7 @@
 struct PlScope {
     struct PlScope *next;
     Pl *owner;
+    Arena *worker;
     Name lock;
     size_t start;
     struct PlOutput *output;
@@ -28,10 +29,12 @@ bool pl_enter_scope(Pl *p, Term *call, Goal *marker) {
         return true;
     }
     s->owner = p;
+    s->worker = p->local;
     s->lock = pl_name(arg(call, 0));
     pthread_mutex_lock(&registry);
     for (struct PlScope *i = locks; i; i = i->next) {
-        if (i->owner != p && i->owner->domain == p->domain && i->lock == s->lock) {
+        if ((i->owner != p || i->worker != p->local) &&
+            i->owner->domain == p->domain && i->lock == s->lock) {
             pthread_mutex_unlock(&registry);
             --p->run.depth;
             return false;

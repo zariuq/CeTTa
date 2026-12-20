@@ -1,5 +1,6 @@
 #include "binding/frame_identity_quiet.h"
 #include "atom.h"
+#include "arena_inline.h"
 #include "space.h"
 #include "open_equation_machine.h"
 #include "owned_execution.h"
@@ -4217,7 +4218,7 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
     }
     /* A written head of a declared function may be a partial application
      * whose call continues under the function's declarations, a decision
-     * the host makes when the call runs (petta_machine_try_staged_typed_call).
+     * the host makes when the call runs (petta_machine_try_staged_call).
      * So may a head written as a form whose result position holds one
      * (petta_semantics_head_result_child). */
     if (!undefined && oem_apply_call(expr, plan) &&
@@ -9089,20 +9090,8 @@ static bool oem_sequence_size_value(
  * runtime-stats build, which counts every allocation, take arena_alloc. */
 static inline __attribute__((always_inline)) void *oem_region_alloc(
     CettaOpenEquationCursor *cursor, size_t size) {
-#if CETTA_BUILD_WITH_RUNTIME_STATS
-    return arena_alloc(&cursor->region, size);
-#else
-    Arena *region = &cursor->region;
-    ArenaBlock *head = region->head;
-    size = (size + 7u) & ~(size_t)7u;
-    if (__builtin_expect(head && head->used + size <= head->capacity, 1)) {
-        void *at = head->data + head->used;
-        head->used += size;
-        region->live_bytes += size;
-        return at;
-    }
-    return arena_alloc(region, size);
-#endif
+    void *at = arena_alloc_in_block(&cursor->region, size);
+    return __builtin_expect(at != NULL, 1) ? at : arena_alloc(&cursor->region, size);
 }
 
 static Atom *oem_new_cell(CettaOpenEquationCursor *cursor) {
@@ -11592,7 +11581,7 @@ static OemRun oem_match_count(CettaOpenEquationCursor *cursor, Space *space,
 static OemRun oem_match_host_step(
     CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
     uint32_t pc, Atom **locals, uint32_t local_count, const OemCont *cont,
-    uint32_t depth, const OemStep *step, Atom *reference);
+    uint32_t depth, Atom *reference);
 
 static OemRun oem_match_fallback_host(
     CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
@@ -12075,21 +12064,20 @@ static inline __attribute__((always_inline)) void oem_leg_point_end(
  * later leg reads at its conjunction's point once one is begun, holding it
  * only when something was written since (then it reads the space as it
  * stood), and otherwise reads the space as it is. */
-static __attribute__((noinline)) void oem_leg_point_begin(
+static __attribute__((noinline)) bool oem_leg_point_begin(
     CettaOpenEquationCursor *cursor, const OemStep *step, Atom **locals,
     Space *space, OemLegPoint *leg) {
     uint32_t slot = step->first_arg - 1u;
     if (step->arg_count & OEM_LEG_FIRST) {
-        if (locals[slot])
-            (void)oem_store_slot(cursor, locals, slot, NULL);
-        return;
+        return !locals[slot] || oem_store_slot(cursor, locals, slot, NULL);
     }
-    if (!locals[slot] ||
-        !space_entry_from_point(oem_deref(cursor, locals[slot]), &leg->entry) ||
-        !space_entry_written_at(space, &leg->entry))
-        return;
+    if (!space_entry_from_point(oem_deref(cursor, locals[slot]), &leg->entry))
+        return false;
+    if (!space_entry_written_at(space, &leg->entry))
+        return true;
     leg->held = space_entry_reacquire(space, &leg->entry);
     leg->written = leg->held && space_entry_written(&leg->entry);
+    return leg->held;
 }
 
 /* The match's newest frame: one of atoms read as the space stood holds the
@@ -12149,27 +12137,26 @@ static void oem_watch_later_legs(Space *space,
  * begins when none is yet, nothing having been written since the call.
  * The point is in the slot its leg's step names, among the locals its atoms
  * resume with. */
-static __attribute__((noinline)) void oem_frame_point_hold(
+static __attribute__((noinline)) bool oem_frame_point_hold(
     CettaOpenEquationCursor *cursor, OemFrame *frame) {
     const OemCont *resume = frame->cont;
     const OemStep *step = &resume->program->steps[resume->pc - 1u];
     uint32_t slot = step->first_arg - 1u;
     Atom *point = resume->locals[slot];
     SpaceEntry entry;
-    frame->point_wanted = false;
     if (point) {
         if (!space_entry_from_point(oem_deref(cursor, point), &entry) ||
             !space_entry_reacquire(frame->point_space, &entry))
-            return;
+            return false;
     } else {
         if (!space_entry_open_watching(frame->point_space, &entry))
-            return;
+            return false;
         oem_watch_later_legs(frame->point_space, resume->program,
                              resume->pc - 1u, step->first_arg);
         point = space_entry_point(&cursor->region, &entry);
         if (!point || !oem_store_slot(cursor, resume->locals, slot, point)) {
             space_entry_close(&entry);
-            return;
+            return false;
         }
         /* The frame, the newest, keeps the point through backtracking into
          * it: its marks move past the point's storage and store, the only
@@ -12178,17 +12165,18 @@ static __attribute__((noinline)) void oem_frame_point_hold(
         frame->store_mark = cursor->store_len;
         frame->remembered_slot_mark = cursor->remembered_slot_len;
     }
+    frame->point_wanted = false;
     frame->point_space = entry.space;
     frame->point_held = true;
     cursor->external_frames++;
+    return true;
 }
 
-/* The atoms PATTERN may match in the space as it stood at the leg's point:
- * false when that space cannot be read, and the leg reads the space as it
- * is. */
+/* If the held version cannot be read, hand off the pending match with
+ * its point intact. Starting it again on the current rows could mix states. */
 static __attribute__((noinline)) bool oem_leg_point_atoms(
     CettaOpenEquationCursor *cursor, const OemLegPoint *leg, Atom *pattern,
-    OemAtoms **atoms_out, uint32_t *len_out, bool *capacity) {
+    OemAtoms **atoms_out, uint32_t *len_out) {
     Atom *query = oem_pattern_resolved(pattern)
         ? pattern : oem_resolve_mode(cursor, pattern, true);
     query = query ? match_index_selector(&cursor->region, query, NULL)
@@ -12206,10 +12194,8 @@ static __attribute__((noinline)) bool oem_leg_point_atoms(
         if (oem_atom_may_unify(cursor, query, atoms[index], 0u))
             leg_atoms->atoms[len++] = atoms[index];
     free(atoms);
-    if (count && !leg_atoms) {
-        *capacity = true;
+    if (count && !leg_atoms)
         return false;
-    }
     *atoms_out = leg_atoms;
     *len_out = len;
     return true;
@@ -12248,7 +12234,7 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
          (head && head->kind == ATOM_SYMBOL &&
           strcmp(symbol_bytes(g_symbols, head->sym_id), "cons") == 0)))
         return oem_match_host_step(cursor, program, pc, locals,
-                                    local_count, cont, depth, step, reference);
+                                    local_count, cont, depth, reference);
     Space *space = cursor->runtime.resolve_space
         ? cursor->runtime.resolve_space(cursor->runtime.context,
                                         program->space, &cursor->region,
@@ -12261,27 +12247,28 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
          * equation search's. */
         if (!space) {
             return oem_match_host_step(cursor, program, pc, locals,
-                                        local_count, cont, depth, step, reference);
+                                        local_count, cont, depth, reference);
         }
     }
     if (!space)
         /* A malformed or unbound receiver is not an empty space. Preserve
          * the ordinary match's observable call refusal. */
         return oem_match_host_step(cursor, program, pc, locals,
-                                    local_count, cont, depth, step, reference);
+                                    local_count, cont, depth, reference);
     /* A space keeping type evidence beside its stored terms is read by the
      * host's scan, which reads each copy with its evidence. */
     if (space->overlay_base || space_reads_type_evidence(space) ||
         (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         return oem_match_host_step(cursor, program, pc, locals,
-                                    local_count, cont, depth, step, reference);
+                                    local_count, cont, depth, reference);
     }
     /* A leg reads at its conjunction's point once one is begun. */
     __attribute__((cleanup(oem_leg_point_end))) OemLegPoint leg = {
         .space = space};
-    if (leg_step && !he && locals[step->first_arg - 1u])
-        oem_leg_point_begin(cursor, step, locals, space, &leg);
+    if (leg_step && !he && locals[step->first_arg - 1u] &&
+        !oem_leg_point_begin(cursor, step, locals, space, &leg))
+        return OEM_RUN_HANDOFF;
     bool counted_only = cursor->runtime.count_only && !cont &&
         program->steps[pc + 1u].kind == OEM_S_RET && !leg.written;
     /* The pattern, built only where it is read as a term: for the index's
@@ -12295,10 +12282,8 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
         pattern = oem_instantiate(cursor, program, locals, step->pattern);
         if (!pattern)
             return OEM_RUN_HANDOFF;
-        bool capacity = false;
-        point_atoms = oem_leg_point_atoms(cursor, &leg, pattern, &atoms, &len,
-                                        &capacity);
-        if (capacity)
+        point_atoms = oem_leg_point_atoms(cursor, &leg, pattern, &atoms, &len);
+        if (!point_atoms)
             return OEM_RUN_HANDOFF;
     }
     if (point_atoms) {
@@ -13179,6 +13164,53 @@ static __attribute__((noinline)) OemRun oem_host_step(
                          goal, destination, plan, mode, step->tail != 0u);
 }
 
+/* The remaining patterns of one conjunctive match cross the boundary
+ * together. A reader already opened by an earlier leg keeps its point.
+ * The slot belongs to this conjunction alone. Nested matches start anew. */
+static Atom *oem_match_goal(CettaOpenEquationCursor *cursor, Arena *arena,
+    const CettaOpenEquationProgram *program, Atom **locals, uint32_t *pc,
+    Atom *reference, Atom *success) {
+    const OemStep *step = &program->steps[*pc];
+    uint32_t end = *pc + 1u;
+    Atom *point = NULL;
+    if (step->first_arg && !step->relation) {
+        while (program->steps[end - 1u].arg_count & OEM_LEG_FOLLOWED) {
+            if (end >= program->step_len || program->steps[end].kind != OEM_S_MATCH ||
+                program->steps[end].first_arg != step->first_arg)
+                return NULL;
+            end++;
+        }
+        if (!(step->arg_count & OEM_LEG_FIRST)) {
+            Atom *saved = locals[step->first_arg - 1u];
+            SpaceEntry entry;
+            if (space_entry_from_point(saved, &entry))
+                point = saved;
+        }
+    }
+    uint32_t count = end - *pc;
+    Atom *pattern;
+    if (count == 1u) {
+        pattern = oem_instantiate_in(cursor, arena, program, locals, step->pattern);
+    } else {
+        Atom **items = arena_alloc(arena, sizeof(*items) * ((size_t)count + 1u));
+        if (!items || !(items[0] = atom_symbol_id(arena, g_builtin_syms.comma)))
+            return NULL;
+        for (uint32_t i = 0u; i < count; ++i) {
+            items[i + 1u] = oem_instantiate_in(cursor, arena, program, locals, step[i].pattern);
+            if (!items[i + 1u])
+                return NULL;
+        }
+        pattern = atom_expr(arena, items, (CettaExprLen)count + 1u);
+    }
+    Atom *head = atom_symbol_id(arena, point ? g_builtin_syms.match_at_point : g_builtin_syms.match);
+    if (!pattern || !reference || !success || !head)
+        return NULL;
+    *pc = end;
+    if (point)
+        return atom_expr(arena, (Atom *[]){head, point, reference, pattern, success}, 5u);
+    return atom_expr(arena, (Atom *[]){head, reference, pattern, success}, 4u);
+}
+
 /* The host enumerates match environments; each resumes the compiled body.
  * The constant result is a control value, never an existence test: the host
  * protocol transports every occurrence and its pattern-variable bindings.
@@ -13186,15 +13218,13 @@ static __attribute__((noinline)) OemRun oem_host_step(
 static OemRun oem_match_host_step(
     CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
     uint32_t pc, Atom **locals, uint32_t local_count, const OemCont *cont,
-    uint32_t depth, const OemStep *step, Atom *reference) {
-    Atom *pattern = oem_instantiate(cursor, program, locals, step->pattern);
+    uint32_t depth, Atom *reference) {
     Atom *success = petta_semantics_success_value(&cursor->region);
-    Atom *head = atom_symbol(&cursor->region, "match");
-    if (!pattern || !success || !head)
+    Atom *goal = oem_match_goal(cursor, &cursor->region, program, locals, &pc,
+                                reference, success);
+    if (!goal)
         return OEM_RUN_HANDOFF;
-    Atom *parts[] = {head, reference, pattern, success};
-    Atom *goal = atom_expr(&cursor->region, parts, 4u);
-    return oem_host_goal(cursor, program, pc + 1u, locals, local_count, cont, depth,
+    return oem_host_goal(cursor, program, pc, locals, local_count, cont, depth,
                          goal, success, NULL, CETTA_OPEN_EQUATION_HOST_SOLVE,
                          false);
 }
@@ -22342,6 +22372,16 @@ static bool oem_export_activation(OemContinuationExport *export,
             pc++;
             break;
         case OEM_S_MATCH: {
+            if (step->first_arg && !step->relation) {
+                Atom *reference = oem_export_template(export, program, locals, step->value);
+                Atom *success = petta_semantics_success_value(cursor->answer_arena);
+                Atom *match = oem_match_goal(cursor, cursor->answer_arena, program,
+                                             locals, &pc, reference, success);
+                if (!match || !oem_export_emit(export, CETTA_OPEN_EQUATION_HOST_SOLVE,
+                                               match, success, NULL))
+                    return false;
+                break;
+            }
             Atom *parts[] = {
                 oem_export_template(export, program, locals, step->value),
                 oem_export_template(export, program, locals, step->pattern),
@@ -23017,8 +23057,11 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
             const OemCont *resume = frame->cont;
             if (frame->lazy_atoms ? !more : frame->next >= frame->atoms->len)
                 oem_pop_frame(cursor);
-            else if (__builtin_expect(frame->point_wanted, 0))
-                oem_frame_point_hold(cursor, frame);
+            else if (__builtin_expect(frame->point_wanted, 0) &&
+                     !oem_frame_point_hold(cursor, frame)) {
+                cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_CAPACITY;
+                return CETTA_OPEN_EQUATION_HANDOFF;
+            }
             if (stored_universe && kept_spine)
                 run = oem_try_kept(cursor, pattern, stored_universe,
                                    kept_spine, kept_holes);

@@ -342,6 +342,7 @@ void pl_observe_step(Pl *p, Goal *g) {
     else
         switch (g->op) {
         case MATCH_ATOMS:
+        case INSPECT_ATOMS:
         case BUILD_OUTPUT:
         case NEXT_SPLIT: kind = PL_SEEN_SHARED_STEP; break;
         case META:

@@ -405,6 +405,44 @@ static void scratch(Evaluation *state) {
     }
 }
 
+/* The reader of arithmetic syntax and current_arithmetic_function/1
+ * see the same evaluable signatures. The additional spellings belong
+ * to the SWI profile only. */
+static const PlSignature functions[] = {
+    {"abs",1}, {"acos",1}, {"/\\",2}, {"asin",1}, {"atan",1}, {"atan2",2}, {"\\",1},
+    {"\\/",2}, {"ceiling",1}, {"cos",1}, {"div",2}, {"//",2}, {"/",2}, {"**",2},
+    {"exp",1}, {"float",1}, {"float_fractional_part",1}, {"float_integer_part",1},
+    {"floor",1}, {"^",2}, {"log",1}, {"<<",2}, {"max",2}, {"min",2}, {"-",1},
+    {"-",2}, {"mod",2}, {"pi",0}, {"+",1}, {"+",2}, {"rem",2}, {"round",1},
+    {">>",2}, {"sign",1}, {"sin",1}, {"sqrt",1}, {"*",2}, {"tan",1}, {"truncate",1},
+    {"xor",2}, {"ceil",1}, {"e",0}, {"inf",0}, {"nan",0}
+};
+static bool evaluable(Name name, unsigned arity) {
+    for (size_t i = 0; i < sizeof(functions)/sizeof(*functions); ++i) {
+        const PlSignature *f = &functions[i];
+        if (arity == f->arity && *name == *f->name && !strcmp(name, f->name))
+            return true;
+    }
+    return false;
+}
+bool pl_arithmetic_functions(Pl *p, Goal *g, Term *head) {
+    if (pl_tag(head) != VARIABLE) {
+        if (pl_tag(head) == INTEGER || pl_tag(head) == REAL || pl_tag(head) == PL_BIGINT)
+            return pl_type(p, "callable", head);
+        return (pl_tag(head) == FUNCTOR || pl_tag(head) == PL_NULLARY) &&
+               evaluable(pl_name(head), pl_arity(head));
+    }
+    Rows rows = {0};
+    for (size_t i = 0; i < sizeof(functions)/sizeof(*functions); ++i) {
+        const PlSignature *f = &functions[i];
+        Term *t = functor(p, f->name, f->arity);
+        for (unsigned j = 0; j < f->arity; ++j)
+            *pl_arg_slot(t, j) = variable(p);
+        pl_add_row(p, &rows, t, NULL, NULL);
+    }
+    return pl_rows(p, g, rows);
+}
+
 static bool eval(Evaluation *, Expression, unsigned, Number *);
 static bool compute(Evaluation *state, Expression t, Name op, unsigned arity, unsigned depth,
                     Number *out) {
@@ -422,38 +460,9 @@ static bool compute(Evaluation *state, Expression t, Name op, unsigned arity, un
     if (!arity && !strcmp(op, "pi"))
         return floating(out, acos(-1.0));
     bool simple = arity == 2 && (*op == '+' || *op == '-' || *op == '*') && !op[1];
-    if (!simple) {
-        static const char *const unary_ops[] = {"+",
-                                                "-",
-                                                "abs",
-                                                "sign",
-                                                "\\",
-                                                "float",
-                                                "float_integer_part",
-                                                "float_fractional_part",
-                                                "ceiling",
-                                                "round",
-                                                "floor",
-                                                "truncate",
-                                                "sin",
-                                                "cos",
-                                                "exp",
-                                                "log",
-                                                "atan",
-                                                "asin",
-                                                "acos",
-                                                "sqrt",
-                                                "tan",
-                                                NULL};
-        static const char *const binary_ops[] = {"/",   "//",  "rem", "mod",   "div", "**",
-                                                 "^",   "max", "min", "atan2", "<<",  ">>",
-                                                 "/\\", "\\/", "xor", NULL};
-        const char *const *known = arity == 1 ? unary_ops : arity == 2 ? binary_ops : NULL;
-        while (known && *known && strcmp(op, *known))
-            ++known;
-        if (!known || !*known)
-            return pl_type(p, "evaluable", pl_indicator(p, op, arity));
-    }
+    if (!simple && ((!arity || arity > 2 || (!pl_swi(p) && !strcmp(op, "ceil"))) ||
+                    !evaluable(op, arity)))
+        return pl_type(p, "evaluable", pl_indicator(p, op, arity));
     Number x, y;
     if (!eval(state, child(t, 0), depth + 1, &x))
         return false;
@@ -524,6 +533,7 @@ static bool eval(Evaluation *state, Expression t, unsigned depth, Number *out) {
         case PL_NIL:
         case PL_OPAQUE:
         case PL_TEXT_STRING: return pl_type(p, "evaluable", a);
+        case PL_NULLARY:
         case FUNCTOR: break;
         case FORWARDED: abort();
         }
@@ -596,10 +606,12 @@ static bool relation(Name name, Number x, Number y) {
 }
 /* Observe only scalar operands here. Expressions carried by a slot
  * need the general evaluator and its graph identity map. */
-static bool number_operand(Term *t, Term **slots, PlFrame *frame, Number *out) {
+static bool number_operand(Pl *p, Term *t, Term **slots, PlFrame *frame, Number *out) {
     if (pl_tag(t) == VARIABLE) {
         if (frame) {
             Atom *value = frame->slots[pl_variable_id(t)];
+            if (value && value->kind == ATOM_VAR)
+                value = (Atom *)pl_scan_resolve(p, value);
             return number_atom(value, out);
         }
         t = deref(slots ? slots[pl_variable_id(t)] : t);
@@ -637,13 +649,13 @@ static inline bool execute_math(Pl *p, Term *t, Term **slots, PlFrame *frame) {
     Number a, b, z;
     Expression root = {.kind = (slots || frame) ? TEMPLATE_SLOT : LIVE, .cell = t};
     if (*op != 'i') {
-        if (number_operand(left, slots, frame, &a) && number_operand(right, slots, frame, &b))
+        if (number_operand(p, left, slots, frame, &a) && number_operand(p, right, slots, frame, &b))
             return relation(op, a, b);
     } else if (pl_arity(right) == 2) {
         Name name = pl_name(right);
         if ((*name == '+' || *name == '-' || *name == '*') && !name[1] &&
-            number_operand(raw_arg(right, 0), slots, frame, &a) &&
-            number_operand(raw_arg(right, 1), slots, frame, &b)) {
+            number_operand(p, raw_arg(right, 0), slots, frame, &a) &&
+            number_operand(p, raw_arg(right, 1), slots, frame, &b)) {
             if (!sum_product(p, *name, a, b, &z))
                 return false;
             return result(p, slots, frame, child(root, 0), z);

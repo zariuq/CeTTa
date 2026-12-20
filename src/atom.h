@@ -148,7 +148,7 @@ typedef enum {
      * result position whose typed partial application also binds $evidence
      * to the declaration instances it leaves standing.  Only the PeTTa
      * search machine makes one, inside a head it evaluates
-     * (petta_machine_try_staged_typed_call); it is never a value. */
+     * (petta_machine_try_staged_call). It is never a value. */
     CETTA_INTERNAL_TAG_PETTA_TYPE_EVIDENCE = 13,
     CETTA_INTERNAL_TAG_TCALC_LAMBDA = 14,
     CETTA_INTERNAL_TAG_TCALC_BOUND = 15,

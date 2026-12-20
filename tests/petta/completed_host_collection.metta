@@ -1,4 +1,4 @@
-!(callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl"))))
+!(progn (import! &self (library lib_import)) (callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl")))))
 !(import_prolog_function cold_mixed_answer)
 (= (completion_owned $x)
    (sort-atom (collapse (let $tag (cold_mixed_answer $x) (Pair $tag $x)))))

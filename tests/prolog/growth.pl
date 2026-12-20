@@ -1,5 +1,5 @@
-% Growth of CPU time with the size of the input. Making the input of the
-% non-tail-recursive len/2 32 times longer must multiply its time by less
+% Growth of CPU time with the size of the input. Making either the list
+% or the chain of aliases 32 times longer must multiply its time by less
 % than 32^1.5, a growth exponent of 1.5, halfway between linear and
 % quadratic. Report naive reverse alongside it as a comparison.
 % Faster implementations of either are welcome. Each run checks its
@@ -19,8 +19,17 @@ app([H|T], L, [H|R]) :- app(T, L, R).
 list(0, []) :- !.
 list(N, [N|T]) :- M is N - 1, list(M, T).
 
+% Extend one class, read it through its oldest and newest names, and
+% retry after joining a different pair. Each retry restores two classes.
+aliases(0,A,B) :- !, A == B.
+aliases(N,A,B) :-
+    var(C), var(D), D=B, compare(<,A,C),
+    ( C=D, A==C, fail ; C @> D ),
+    M is N-1, aliases(M,A,D).
+
 work(len, N) :- list(N, L), len(L, N).
 work(nrev, N) :- list(N, L), nrev(L, R), ascending(R, 1, N).
+work(aliases, N) :- aliases(N,A,A).
 
 ascending([], I, N) :- I =:= N + 1.
 ascending([I|R], I, N) :- J is I + 1, ascending(R, J, N).
@@ -48,9 +57,10 @@ check :-
     \+ failed(_, _),
     Bound is 32 ** 1.5,
     ratio(len, 1000, Linear),
+    ratio(aliases, 1000, Aliases),
     ratio(nrev, 100, Quadratic),
-    write(growth(len(Linear), bound(Bound), nrev(Quadratic))), nl,
-    Linear < Bound.
+    write(growth(len(Linear), aliases(Aliases), bound(Bound), nrev(Quadratic))), nl,
+    Linear < Bound, Aliases < Bound.
 
 :- statistics(cputime, T), assertz(clock(T)).
 :- work(len, 1000), assertz(done(len, 1000)).  :- lap(len, 1000).
@@ -73,4 +83,14 @@ check :-
 :- work(len, 32000), assertz(done(len, 32000)).  :- lap(len, 32000).
 :- work(nrev, 100), assertz(done(nrev, 100)).  :- lap(nrev, 100).
 :- work(nrev, 3200), assertz(done(nrev, 3200)).  :- lap(nrev, 3200).
+:- work(aliases, 1000), assertz(done(aliases, 1000)).  :- lap(aliases, 1000).
+:- work(aliases, 32000), assertz(done(aliases, 32000)). :- lap(aliases, 32000).
+:- work(aliases, 1000), assertz(done(aliases, 1000)).  :- lap(aliases, 1000).
+:- work(aliases, 32000), assertz(done(aliases, 32000)). :- lap(aliases, 32000).
+:- work(aliases, 1000), assertz(done(aliases, 1000)).  :- lap(aliases, 1000).
+:- work(aliases, 32000), assertz(done(aliases, 32000)). :- lap(aliases, 32000).
+:- work(aliases, 1000), assertz(done(aliases, 1000)).  :- lap(aliases, 1000).
+:- work(aliases, 32000), assertz(done(aliases, 32000)). :- lap(aliases, 32000).
+:- work(aliases, 1000), assertz(done(aliases, 1000)).  :- lap(aliases, 1000).
+:- work(aliases, 32000), assertz(done(aliases, 32000)). :- lap(aliases, 32000).
 :- check -> write('PASS: linear recursion stays linear'), nl ; halt(1).

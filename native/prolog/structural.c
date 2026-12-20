@@ -36,7 +36,7 @@ bool pl_items(Pl *p, Term *x, bool open, Term ***items, size_t *count) {
 static bool construct(Pl *p, Term *x, Term *name, size_t n, Term **args) {
     if (pl_tag(name) == VARIABLE)
         return pl_instantiation(p);
-    if (pl_arity(name))
+    if (pl_compound(name))
         return pl_type(p, n ? "atom" : "atomic", name);
     if (!n)
         return unify(p, x, name);
@@ -54,6 +54,33 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
     Term *x = pl_arity(t) ? arg(t, 0) : NULL, *y = pl_arity(t) > 1 ? arg(t, 1) : NULL,
          *z = pl_arity(t) > 2 ? arg(t, 2) : NULL;
     *found = true;
+    if (pl_swi(p) && (has(t, "compound_name_arguments", 3) || has(t, "compound_name_arity", 3))) {
+        bool args = has(t, "compound_name_arguments", 3);
+        if (pl_tag(x) != VARIABLE) {
+            if (!pl_compound(x))
+                return pl_type(p, "compound", x);
+            if (args && !pl_items(p, z, true, NULL, NULL))
+                return false;
+            return unify(p, y, atom(p, pl_name(x))) &&
+                   unify(p, z, args ? pl_list(p, pl_children(x), pl_arity(x))
+                                    : integer(p, pl_arity(x)));
+        }
+        if (!is_atom(y))
+            return pl_type(p, "atom", y);
+        Term **items = NULL;
+        size_t n;
+        if (args) {
+            if (!pl_items(p, z, false, &items, &n))
+                return false;
+        } else {
+            if (pl_tag(z) != INTEGER)
+                return pl_type(p, "integer", z);
+            if (pl_i64(z) < 0)
+                return pl_domain(p, "not_less_than_zero", z);
+            n = pl_i64(z);
+        }
+        return n ? construct(p, x, y, n, items) : unify(p, x, pl_application(p, pl_name(y), 0));
+    }
     if (has(t, "subsumes_term", 2)) {
         /* pl_subsumes makes exactly one call to the cell unifier. */
         PL_OBSERVE(p, PL_SEEN_CELL_UNIFY);
@@ -73,12 +100,14 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
             return pl_instantiation(p);
         if (pl_tag(x) != INTEGER)
             return pl_type(p, "integer", x);
-        if (!pl_arity(y))
+        if (!pl_compound(y))
             return pl_type(p, "compound", y);
         if (pl_i64(x) < 0)
             return pl_domain(p, "not_less_than_zero", x);
         return pl_i64(x) > 0 && pl_i64(x) <= pl_arity(y) && unify(p, z, arg(y, pl_i64(x) - 1));
     }
+    if (x && pl_tag(x) == PL_NULLARY && (has(t, "functor", 3) || has(t, "=..", 2)))
+        return pl_domain(p, "compound_non_zero_arity", x);
     if (has(t, "functor", 3)) {
         if (pl_tag(x) != VARIABLE)
             return unify(p, y, pl_arity(x) ? atom(p, pl_name(x)) : x) &&
@@ -89,7 +118,7 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
             return pl_type(p, "integer", z);
         if (pl_i64(z) < 0)
             return pl_domain(p, "not_less_than_zero", z);
-        if (pl_arity(y))
+        if (pl_compound(y))
             return pl_type(p, "atomic", y);
         return construct(p, x, y, pl_i64(z), NULL);
     }
@@ -101,7 +130,7 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
                 return pl_type(p, "list", y);
             if (len && pl_tag(tail) != VARIABLE) {
                 Term *head = arg(y, 0);
-                if (len == 1 && pl_arity(head))
+                if (len == 1 && pl_compound(head))
                     return pl_type(p, "atomic", head);
                 if (len > 1 && pl_tag(head) != VARIABLE && !is_atom(head))
                     return pl_type(p, "atom", head);
@@ -153,14 +182,18 @@ bool pl_structural(Pl *p, Goal *g, bool *found) {
         Name module = NULL;
         if (pl_swi(p) && !(x = pl_strip_module(p, x, &module)))
             return false;
-        if (pl_tag(x) != FUNCTOR)
+        if (!pl_callable(x))
             return pl_type(p, "callable", x);
-        unsigned arity = pl_arity(x) + pl_arity(t) - 1;
-        if (arity > PL_MAX_ARITY)
+        Term *target = pl_extend_call(p->heap, x, t);
+        if (!target)
             return pl_error(p, "representation_error", "max_arity", NULL);
-        Term *target = functor(p, pl_name(x), arity);
-        pl_fill(target, 0, pl_children(x), pl_arity(x));
-        pl_fill(target, pl_arity(x), pl_children(t) + 1, pl_arity(t) - 1);
+        /* call/N strips the lexical module before extending its target.
+         * An extended functor named : therefore denotes the procedure. */
+        if (pl_swi(p) && has(target, ":", 2)) {
+            Term *pi = pl_indicator(p, pl_name(target), 2);
+            return pl_error(p, "existence_error", "procedure",
+                            module ? binary(p, ":", atom(p, module), pi) : pi);
+        }
         target = pl_goal_term(p, target);
         if (module && target)
             target = pl_module_body(p, module, target);

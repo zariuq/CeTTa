@@ -927,6 +927,216 @@ static void cetta_library_petta_admission_advance(
     space_global_mutation_epoch_advance();
 }
 
+typedef struct {
+    CettaLibraryContext *ctx;
+    Space *space;
+    Registry *registry;
+    Arena arena;
+} PettaRuleContext;
+
+typedef struct PettaRuleSite {
+    Atom *term;
+    const PettaPlanNode *plan;
+    struct PettaRuleSite *parent;
+    CettaExprIndex position, next;
+    PettaTypeCall *types;
+    uint32_t type_count;
+} PettaRuleSite;
+
+static bool petta_rule_operand_held(const PettaRuleSite *site, CettaExprIndex i) {
+    Atom *head = site->term->expr.elems[0];
+    if (!i || head->kind != ATOM_SYMBOL) return false;
+    SymbolId id = head->sym_id;
+    PeTTaForm form = petta_semantics_form(id);
+    if (id == g_builtin_syms.quote ||
+        (i == 1 && (form == PETTA_FORM_LET || form == PETTA_FORM_VALUE_LET ||
+                    form == PETTA_FORM_LAMBDA)) ||
+        (i == 2 && (form == PETTA_FORM_CHAIN || id == g_builtin_syms.match ||
+                    id == g_builtin_syms.add_atom || id == g_builtin_syms.remove_atom)))
+        return true;
+    for (uint32_t j = 0; j < site->type_count; j++)
+        if (petta_type_call_argument(&site->types[j], i, false).demand == PETTA_TYPE_RAW)
+            return true;
+    return false;
+}
+
+/* Traverse executable operands in source order. A rule is applied after
+ * its arguments. The path names one occurrence even on a shared term DAG. */
+static bool petta_rule_site(PettaRuleContext *ctx, Atom *equation,
+        const PettaPlanNode *plan, PettaPendingCall **pending,
+        bool *has_rule, PettaRuleSite **out) {
+    Arena *a = &ctx->arena;
+    PettaProgram *program = ctx->ctx->petta_program;
+    *out = NULL;
+    PettaRuleSite *site = arena_alloc(a, sizeof(*site));
+    if (!site || !plan) return false;
+    *site = (PettaRuleSite){.term = equation, .plan = plan, .next = 2};
+    while (site) {
+        Atom *term = site->term;
+        Atom *head = term->expr.elems[0];
+        CettaExprLen width = term->expr.len;
+        if (!site->next && head->kind == ATOM_SYMBOL &&
+            site->plan->role == PETTA_PLAN_STATIC_CALL) {
+            bool hold;
+            if (!petta_program_type_calls(program, ctx->space, head, width - 1, a,
+                    &site->types, &site->type_count, &hold))
+                return false;
+        }
+        if (site->next < width) {
+            CettaExprIndex i = site->next++;
+            Atom *child = term->expr.elems[i];
+            const PettaPlanNode *subplan = petta_plan_child(site->plan, i);
+            if (child->kind != ATOM_EXPR || !child->expr.len ||
+                !subplan || subplan->role == PETTA_PLAN_VALUE ||
+                petta_rule_operand_held(site, i))
+                continue;
+            PettaRuleSite *next = arena_alloc(a, sizeof(*next));
+            if (!next) return false;
+            *next = (PettaRuleSite){.term = child, .plan = subplan,
+                                     .parent = site, .position = i};
+            site = next;
+            continue;
+        }
+        if (site->parent && head->kind == ATOM_SYMBOL) {
+            bool rule = cetta_library_petta_translator_rule_contains(ctx->ctx, head->sym_id);
+            if (rule) {
+                *has_rule = true;
+                CettaExprLen lo, hi;
+                bool exact;
+                if (space_equation_head_arity_bounds(ctx->space, head->sym_id,
+                        &lo, &hi, &exact, width - 1) && exact) {
+                    *out = site;
+                    break;
+                }
+            }
+            if (rule || (site->plan->role == PETTA_PLAN_DATA &&
+                         !site->plan->relation_head_admitted)) {
+                PettaPendingCall *read = arena_alloc(a, sizeof(*read));
+                if (!read) return false;
+                *read = (PettaPendingCall){head->sym_id, rule ? width : 0, *pending};
+                *pending = read;
+            }
+        }
+        free(site->types);
+        site->types = NULL;
+        site = site->parent;
+    }
+    for (PettaRuleSite *p = site ? site->parent : NULL; p; p = p->parent)
+        free(p->types);
+    return true;
+}
+
+static Atom *petta_rule_replace(Arena *a, PettaRuleSite *site, Atom *replacement) {
+    while (site->parent) {
+        CettaExprIndex i = site->position;
+        site = site->parent;
+        Atom *parent = site->term;
+        Atom **items = arena_alloc(a, parent->expr.len * sizeof(*items));
+        if (!items) return NULL;
+        memcpy(items, parent->expr.elems, parent->expr.len * sizeof(*items));
+        items[i] = replacement;
+        replacement = atom_expr(a, items, parent->expr.len);
+    }
+    return replacement;
+}
+
+/* Evaluate just the rule body. The quotation carries the surrounding binders
+ * through the same answer projection as the expansion. Evaluated operands
+ * get a let at the original call site so their effects happen there, once. */
+static Atom *petta_expand_rule(PettaRuleContext *ctx, PettaRuleSite *site) {
+    Arena *a = &ctx->arena;
+    Atom *body = atom_var_with_id(a, "body", fresh_var_id());
+    Atom *out = atom_var_with_id(a, "expanded", fresh_var_id());
+    Atom *replacement = out;
+    Atom *call = site->term;
+    Atom **args = arena_alloc(a, call->expr.len * sizeof(*args));
+    if (!args) return NULL;
+    memcpy(args, call->expr.elems, call->expr.len * sizeof(*args));
+    Atom *let = atom_symbol(a, "let");
+    for (CettaExprIndex i = call->expr.len - 1; i; i--) {
+        Atom *arg = args[i];
+        if (arg->kind != ATOM_EXPR || petta_rule_operand_held(site, i)) continue;
+        if (arg->expr.len == 2 && atom_is_symbol_id(arg->expr.elems[0], g_builtin_syms.quote)) {
+            args[i] = arg->expr.elems[1];
+            continue;
+        }
+        args[i] = atom_var_with_id(a, "value", fresh_var_id());
+        replacement = atom_expr(a, (Atom *[]){let, args[i], arg, replacement}, 4);
+    }
+    Atom *expanded = petta_rule_replace(a, site, replacement);
+    if (!expanded) return NULL;
+    Atom *pattern = atom_expr3(a, atom_symbol(a, "="), atom_expr(a, args, call->expr.len), body);
+    Atom *project = atom_expr(a, (Atom *[]){let, out,
+        atom_expr2(a, atom_symbol(a, "eval"), body),
+        atom_expr2(a, atom_symbol(a, "quote"), expanded)}, 4);
+    Atom *match = atom_expr(a, (Atom *[]){atom_symbol(a, "match"),
+        atom_symbol(a, "&self"), pattern, project}, 4);
+    Atom *once = atom_expr2(a, atom_symbol(a, "once"), match);
+    EvalOutcome result;
+    eval_outcome_init(&result);
+    eval_top_with_registry_outcome(ctx->space, a, ctx->space->native.universe->persistent_arena,
+                                   ctx->registry, once, &result, NULL, NULL);
+    Atom *value = result.completion == CETTA_EVAL_COMPLETE && result.results.len == 1 &&
+                  !result.petta_raised_error ? result.results.items[0] : NULL;
+    eval_outcome_free(&result);
+    return value;
+}
+
+static bool petta_translate_rules(void *context, PettaRuleTranslation *work) {
+    PettaRuleContext *ctx = context;
+    Atom *source = work->source;
+    Atom *lhs = source->expr.elems[1];
+    if (lhs->kind != ATOM_EXPR || !lhs->expr.len || lhs->expr.elems[0]->kind != ATOM_SYMBOL)
+        return true;
+    PettaTypeCall *types;
+    uint32_t count;
+    bool held;
+    if (!petta_program_type_calls(ctx->ctx->petta_program, ctx->space, lhs->expr.elems[0],
+            lhs->expr.len - 1, &ctx->arena, &types, &count, &held))
+        return false;
+    free(types);
+    if (held) return true;
+    const PettaPlanNode *plan = work->plan;
+    SpaceEquationToken token = space_equation_token(ctx->space);
+    bool has_rule = false;
+    for (;;) {
+        if (!plan) plan = petta_program_plan_current_in(
+            ctx->ctx->petta_program, &ctx->arena, source);
+        PettaRuleSite *site = NULL;
+        if (!petta_rule_site(ctx, source, plan, &work->pending, &has_rule, &site))
+            return false;
+        if (!site) break;
+        Atom *next = petta_expand_rule(ctx, site);
+        free(site->types);
+        if (!next || !petta_program_is_equation(next) || atom_alpha_eq(source, next))
+            return false;
+        source = work->executable = next;
+        plan = NULL;
+    }
+    /* A rule which publishes definitions has already performed its effect. */
+    if (!has_rule || !space_equation_token_matches_live_space(token, ctx->space))
+        work->pending = NULL;
+    return true;
+}
+
+bool cetta_library_petta_publish(CettaLibraryContext *ctx, Space *space,
+        Registry *registry, Arena *storage, Atom *added, AtomId code, const PettaPlanNode *plan) {
+    if (!ctx || !ctx->petta_program) return !added;
+    uint64_t root = 0;
+    if (added && !petta_program_observe_addition(
+            ctx->petta_program, space, storage, added, code, plan, &root))
+        return false;
+    if (!ctx->petta_translator_rule_len || (added && !root))
+        return true;
+    PettaRuleContext action = {.ctx = ctx, .space = space,
+        .registry = registry ? registry : ctx->top_module_registry};
+    arena_init(&action.arena);
+    bool ok = petta_program_translate_rules(ctx->petta_program, space, root,
+                                            petta_translate_rules, &action);
+    arena_free(&action.arena);
+    return ok;
+}
+
 static void cetta_library_petta_translator_rule_advance(
     CettaLibraryContext *ctx) {
     if (!ctx)
@@ -2766,29 +2976,6 @@ static bool git_cache_root(CettaLibraryContext *ctx, char *out, size_t out_sz,
  * found on PATH and the environment built before the fork. */
 extern char **environ;
 
-static bool library_find_program(const char *name, char *out,
-                                 size_t out_size) {
-    if (strchr(name, '/')) {
-        int n = snprintf(out, out_size, "%s", name);
-        return n > 0 && (size_t)n < out_size && access(out, X_OK) == 0;
-    }
-    const char *path = getenv("PATH");
-    if (!path || !*path)
-        path = "/usr/local/bin:/usr/bin:/bin";
-    for (const char *entry = path;;) {
-        const char *colon = strchr(entry, ':');
-        size_t length = colon ? (size_t)(colon - entry) : strlen(entry);
-        int n = length
-            ? snprintf(out, out_size, "%.*s/%s", (int)length, entry, name)
-            : snprintf(out, out_size, "./%s", name);
-        if (n > 0 && (size_t)n < out_size && access(out, X_OK) == 0)
-            return true;
-        if (!colon)
-            return false;
-        entry = colon + 1;
-    }
-}
-
 /* The inherited environment with `extra` ("NAME=VALUE") in place of any
  * entry of that name.  The caller frees the array, not its strings. */
 static char **library_child_environment(const char *extra) {
@@ -2821,7 +3008,7 @@ static pid_t library_spawn_captured(const char *name, char *argv[],
     *output_out = *report_out = -1;
     *not_found_out = false;
     char program[PATH_MAX];
-    if (!library_find_program(name, program, sizeof program)) {
+    if (!cetta_proc_find_program(name, program, sizeof program)) {
         *not_found_out = true;
         return -1;
     }
@@ -2835,14 +3022,8 @@ static pid_t library_spawn_captured(const char *name, char *argv[],
         free(env);
         return -1;
     }
-    sigset_t blocked, previous;
-    sigfillset(&blocked);
-    pthread_sigmask(SIG_SETMASK, &blocked, &previous);
-    pid_t pid = fork();
-    if (pid == 0)
-        cetta_proc_child_exec_group(program, argv, env, cwd ? cwd : ".",
-                                    -1, output[1], output[1], report[1], 0);
-    pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    pid_t pid = cetta_proc_start(program, argv, env, cwd, -1,
+                                 output[1], output[1], report[1]);
     free(env);
     close(output[1]);
     close(report[1]);
@@ -8871,6 +9052,10 @@ static bool cetta_library_petta_execute_listed_document_ids(
         }
     }
 
+    if (!cetta_library_petta_publish(ctx, work_space, registry, NULL, NULL, CETTA_ATOM_ID_NONE, NULL)) {
+        if (failure_out) *failure_out = CETTA_PETTA_DOCUMENT_PLAN_FAILED;
+        return false;
+    }
     int index = 0;
     while (index < atom_count) {
         AtomId atom_id = atom_ids[index];
@@ -9047,15 +9232,14 @@ static bool cetta_library_petta_execute_listed_document_ids(
                 ctx, work_space, eval_arena, persistent_arena, registry,
                 atom_ids[block_index]);
         }
-        cetta_petta_prepare_document_forms(
+        AtomId *code = cetta_petta_prepare_declarations(
             work_space, work_space->native.universe, atom_ids + index,
-            block_end - index);
+            block_end - index, eval_arena);
         PettaDeclarationBlock *block = NULL;
         if (ctx->petta_program) {
             block = petta_program_declaration_block_new(
                 ctx->petta_program,
-                work_space->native.universe,
-                atom_ids + index, block_end - index);
+                work_space->native.universe, code, block_end - index);
             if (!block) {
                 if (failure_out)
                     *failure_out =
@@ -9120,10 +9304,10 @@ static bool cetta_library_petta_execute_listed_document_ids(
                 return false;
             }
             space_add_atom_id(work_space, block_atom_id);
-            if (block &&
-                !petta_program_note_add(
-                    ctx->petta_program, work_space,
-                    source, source_plan)) {
+            if (block && !cetta_library_petta_publish(
+                    ctx, work_space, registry, NULL, source,
+                    code[block_index - index] == block_atom_id
+                        ? CETTA_ATOM_ID_NONE : code[block_index - index], source_plan)) {
                 petta_program_declaration_block_free(block);
                 if (failure_out)
                     *failure_out =
@@ -12520,8 +12704,7 @@ static bool library_register_petta_ids(CettaLibraryContext *ctx, Space *target,
         Atom *src = term_universe_get_atom(u, ids[i]);
         const PettaPlanNode *plan_node =
             petta_program_declaration_block_plan_at(block, (int)i);
-        if (!src || !petta_program_note_add(ctx->petta_program, target, src,
-                                            plan_node)) {
+        if (!src || !cetta_library_petta_publish(ctx, target, NULL, NULL, src, CETTA_ATOM_ID_NONE, plan_node)) {
             petta_program_declaration_block_free(block);
             *error_out = atom_symbol(eval_arena, "ModuleCompilePlanFailed");
             return false;

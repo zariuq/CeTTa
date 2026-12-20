@@ -114,16 +114,15 @@ EXPECTED = {
                    '[((Pair a $V0) (Pair b $V1) (Pair a $V0))]\n'
                    '[((once (Pair a $V0)) (once (Pair b $V1)) (once (Pair a $V0)))]\n'
                    '[(shared shared)]\n'},
+ # Only a mismatch reaches the next pattern, also with an Empty arm.
  'prepare-effects': {'petta': 'key\n'
                               'first\n'
-                              'second\n'
                               'chosen\n'
                               'key\n'
                               'first\n'
                               'second\n'
-                              'first\n'
-                              'second\n'
                               'key\n'
+                              'first\n'
                               '(one)\n'
                               '(two)\n'
                               '(one)\n'
@@ -303,6 +302,33 @@ EXPECTED["rigid-refusal-boundaries"] = {
         "(BoundHit a ok)\n"
         "((Pair alt (BoundHit alt ok)))\n"
     ),
+}
+
+
+CASES["reachable-arms"] = """(= (record $tag $v) (let $_ (add-atom &self (effect $tag)) $v))
+!(collapse (case yes ((yes ok) ((record skipped no) dead))))
+!(collapse (case yes ((yes ok) ((empty) dead))))
+!(collapse (case yes ((yes ok) ((/ 1 0) dead))))
+!(collapse (case yes ((yes (empty)) ((record dead yes) bad) (Empty fallback))))
+!(collapse (case (empty) (((record dead2 1) bad) (Empty fallback))))
+!(collapse (match &self (effect $tag) $tag))
+!(collapse (case (record key b)
+    (((record p a) a) ((record q b) (record hit c)) (Empty fallback))))
+!(collapse (case (superpose (a b b)) ((a first) ((record later b) second))))
+!(collapse (case b (((superpose (b a b)) yes) ((record after b) no))))
+!(collapse (case yes (((empty) bad) (yes ok) (Empty fallback))))
+!(collapse (match &self (effect $tag) $tag))
+(= (skip) (case a ((a yes) ((let $_ (cut) b) bad))))
+(= (skip) again)
+!(collapse (skip))
+(= (reach) (case a (((let $_ (cut) b) bad) (a yes))))
+(= (reach) again)
+!(collapse (reach))
+"""
+EXPECTED["reachable-arms"] = {
+    "petta": "(ok)\n(ok)\n(ok)\n()\n(fallback)\n()\n(c)\n"
+             "(first second second)\n(yes no yes)\n()\n"
+             "(key p q hit later later after)\n(yes again)\n(yes)\n",
 }
 
 

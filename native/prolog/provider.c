@@ -4,15 +4,17 @@
 #include "internal.h"
 #include "atoms.h"
 #include "petta_libpl.h"
-#include "petta_priority_heap.h"
 #include "src/library.h"
 #include "native_handle.h"
+#include "foreign.h"
+#include "shared_transition.h"
 #include "term_graph.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
 
-typedef struct {
+typedef struct ImportEntry {
+    struct ImportEntry *next;
     SymbolId head;
     unsigned arity;
 } ImportEntry;
@@ -20,10 +22,10 @@ typedef struct {
     Pl *p;
     CettaLibPrologRuntime *owner;
     pthread_mutex_t lock;
-    ImportEntry *imports;
-    _Atomic size_t count;
+    _Atomic(ImportEntry *) imports[PL_PRED_BUCKETS];
     unsigned libraries;
-    Arena *output;
+    const PettaLibplDelay *delay;
+    Arena *answers;
 } Provider;
 struct CettaLibPrologRuntime {
     uint64_t id;
@@ -32,6 +34,13 @@ struct CettaLibPrologRuntime {
 };
 static _Atomic uint64_t instances;
 static _Thread_local uint64_t reads;
+static _Thread_local Provider *serving;
+
+/* A callback can read its own engine. A reader holding another
+ * observation must use published signatures without taking the lock. */
+static bool observing(Provider *r) {
+    return cetta_shared_transition_scope_depth && serving != r && cetta_guard_any_held();
+}
 
 /* An inactive capability needs only its read token. Allocate and publish
  * the import table and its lock on the first admitted operation. */
@@ -49,12 +58,21 @@ static Provider *acquire(CettaLibPrologRuntime *runtime) {
     if (r)
         return r;
     r = calloc(1, sizeof(*r));
-    if (!r || pthread_mutex_init(&r->lock, NULL)) {
+    pthread_mutexattr_t attributes;
+    if (!r || pthread_mutexattr_init(&attributes)) {
+        free(r);
+        return NULL;
+    }
+    bool ready = !pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE) &&
+                 !pthread_mutex_init(&r->lock, &attributes);
+    pthread_mutexattr_destroy(&attributes);
+    if (!ready) {
         free(r);
         return NULL;
     }
     r->owner = runtime;
-    atomic_init(&r->count, 0);
+    for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
+        atomic_init(&r->imports[i], NULL);
     Provider *empty = NULL;
     if (atomic_compare_exchange_strong(&runtime->state, &empty, r))
         return r;
@@ -69,7 +87,14 @@ void cetta_lib_prolog_runtime_free(CettaLibPrologRuntime *runtime) {
     if (r) {
         cetta_prolog_free(r->p);
         pthread_mutex_destroy(&r->lock);
-        free(r->imports);
+        for (size_t i = 0; i < PL_PRED_BUCKETS; ++i) {
+            ImportEntry *e = r->imports[i];
+            while (e) {
+                ImportEntry *next = e->next;
+                free(e);
+                e = next;
+            }
+        }
         free(r);
     }
     free(runtime);
@@ -102,48 +127,44 @@ void petta_libpl_record_live_table_read(void) {
     reads++;
 }
 
+/* An evaluator can ask about a name while holding a space observation.
+ * It must not wait for a callback that needs the same space. Import is
+ * monotone, so readers can borrow an immutable prefix until session close.
+ * Only the writer holds the engine lock. */
 static bool register_arity(Provider *r, SymbolId id, unsigned arity) {
-    size_t n = r->count;
-    for (size_t i = 0; i < n; i++)
-        if (r->imports[i].head == id && r->imports[i].arity == arity)
+    _Atomic(ImportEntry *) *bucket = &r->imports[id % PL_PRED_BUCKETS];
+    ImportEntry *first = atomic_load_explicit(bucket, memory_order_relaxed);
+    for (ImportEntry *e = first; e; e = e->next)
+        if (e->head == id && e->arity == arity)
             return true;
-    ImportEntry *entries = realloc(r->imports, (n + 1) * sizeof(*entries));
-    if (!entries)
+    ImportEntry *entry = malloc(sizeof(*entry));
+    if (!entry)
         return false;
-    r->imports = entries;
-    entries[n] = (ImportEntry){id, arity};
-    r->count = n + 1;
+    *entry = (ImportEntry){first, id, arity};
+    atomic_store_explicit(bucket, entry, memory_order_release);
     ++r->owner->revision;
+    /* A previously inert head can now be called from stored code. */
+    space_global_mutation_epoch_advance();
     return true;
 }
 static PeTTaNamedArity arities(Provider *r, SymbolId id, CettaExprLen supplied) {
     PeTTaNamedArity result = {0};
-    for (size_t i = 0; i < r->count; i++) {
-        ImportEntry e = r->imports[i];
-        if (e.head != id)
+    ImportEntry *e = atomic_load_explicit(&r->imports[id % PL_PRED_BUCKETS],
+                                          memory_order_acquire);
+    for (; e; e = e->next) {
+        if (e->head != id)
             continue;
         result.known = true;
-        result.exact |= supplied == e.arity;
-        result.larger |= supplied < e.arity;
-        result.smaller |= supplied > e.arity;
+        result.exact |= supplied == e->arity;
+        result.larger |= supplied < e->arity;
+        result.smaller |= supplied > e->arity;
     }
-    return result;
-}
-/* Most application heads see no predicate imports. Keep the lock and
- * the linear search out of that path, including the two arity readers. */
-static __attribute__((noinline)) PeTTaNamedArity registered_arity(Provider *r, SymbolId id,
-                                                                  CettaExprLen supplied) {
-    pthread_mutex_lock(&r->lock);
-    PeTTaNamedArity result = arities(r, id, supplied);
-    pthread_mutex_unlock(&r->lock);
     return result;
 }
 PeTTaNamedArity petta_libpl_named_arity(CettaLibPrologRuntime *runtime, SymbolId id,
                                         CettaExprLen supplied) {
     Provider *r = runtime ? runtime->state : NULL;
-    if (!r || !r->count)
-        return (PeTTaNamedArity){0};
-    return registered_arity(r, id, supplied);
+    return r ? arities(r, id, supplied) : (PeTTaNamedArity){0};
 }
 PeTTaNamedArity petta_libpl_named_arity_including_resolved(CettaLibPrologRuntime *r, SymbolId id,
                                                            CettaExprLen n) {
@@ -151,10 +172,16 @@ PeTTaNamedArity petta_libpl_named_arity_including_resolved(CettaLibPrologRuntime
 }
 PeTTaNamedArity petta_libpl_named_arity_resolving(CettaLibPrologRuntime *r, SymbolId id,
                                                   CettaExprLen n) {
-    return petta_libpl_named_arity(r, id, n);
+    PeTTaNamedArity result = petta_libpl_named_arity(r, id, n);
+    /* A symbolic match asks for an existing row predicate. Seeing
+     * that predicate does not import it in ordinary data positions. */
+    if (!result.known && n < PL_MAX_ARITY && petta_libpl_predicate_defined(r, id, n + 1u))
+        result.known = result.exact = true;
+    return result;
 }
 static bool defined(Provider *r, SymbolId id, size_t arity) {
-    if (!r->p || arity > PL_MAX_ARITY || g_symbols != r->p->symbols)
+    if (!r->p || arity > PL_MAX_ARITY || g_symbols != r->p->symbols ||
+        strlen(symbol_bytes(g_symbols, id)) != symbol_len(g_symbols, id))
         return false;
     Pred *pred = pl_pred(r->p, symbol_bytes(g_symbols, id), arity, false);
     return pred && pred->defined;
@@ -164,7 +191,7 @@ bool petta_libpl_predicate_defined(CettaLibPrologRuntime *runtime, SymbolId id, 
         return false;
     petta_libpl_record_live_table_read();
     Provider *r = runtime->state;
-    if (!r)
+    if (!r || observing(r))
         return false;
     pthread_mutex_lock(&r->lock);
     bool found = defined(r, id, arity);
@@ -172,38 +199,23 @@ bool petta_libpl_predicate_defined(CettaLibPrologRuntime *runtime, SymbolId id, 
     return found;
 }
 
-static const struct {
-    const char *name;
-    unsigned arity;
-} heap_predicates[] = {{"empty_heap", 1},
-                       {"add_to_heap", 4},
-                       {"get_from_heap", 4},
-                       {"min_of_heap", 3},
-                       {"heap_size", 2}};
-static bool heap_op(const char *name, unsigned *arity) {
-    for (size_t i = 0; i < sizeof(heap_predicates) / sizeof(heap_predicates[0]); i++)
-        if (!strcmp(name, heap_predicates[i].name)) {
-            *arity = heap_predicates[i].arity;
-            return true;
-        }
-    return false;
+bool petta_libpl_dynamic_rows(CettaLibPrologRuntime *runtime, SymbolId id, size_t arity) {
+    Provider *r = runtime ? runtime->state : NULL;
+    if (!r || !id || !g_symbols || arity > PL_MAX_ARITY || observing(r))
+        return false;
+    petta_libpl_record_live_table_read();
+    pthread_mutex_lock(&r->lock);
+    Pred *pred = r->p && r->p->symbols == g_symbols
+        ? pl_pred(r->p, symbol_bytes(g_symbols, id), arity, false) : NULL;
+    bool found = false;
+    if (pred && pred->dynamic && !pred->module) {
+        Cursor scan = {.exact = pred->all.first, .generation = r->p->generation};
+        found = pl_take(&scan) != NULL;
+    }
+    pthread_mutex_unlock(&r->lock);
+    return found;
 }
 
-static PlRelationResult heap_call(Arena *a, Atom **terms, unsigned n) {
-    PettaPriorityHeapAnswer answer;
-    switch (petta_priority_heap_relation(a, atom_expr(a, terms, n - 1), &answer)) {
-    case PETTA_PRIORITY_HEAP_NO_ANSWER: return PL_RELATION_FAIL;
-    case PETTA_PRIORITY_HEAP_DECLINED: return PL_RELATION_TYPE;
-    case PETTA_PRIORITY_HEAP_CAPACITY: return PL_RELATION_MEMORY;
-    case PETTA_PRIORITY_HEAP_ANSWER: break;
-    }
-    if (answer.key) {
-        terms[2] = answer.key;
-        terms[3] = answer.value;
-    }
-    terms[n - 1] = answer.result;
-    return PL_RELATION_OK;
-}
 /* These imports enable the native operations defined for each library.
  * Unimplemented predicates still raise a procedure existence error. */
 static bool enable_library(Provider *r, Name name) {
@@ -220,9 +232,40 @@ static bool enable_library(Provider *r, Name name) {
     }
     return true;
 }
+static bool callback(Name name) {
+    return !strcmp(name, "eval") || !strcmp(name, "swrite") || !strcmp(name, "py-call");
+}
+
+static bool invoke(Arena *a, Name name, Atom *input, ResultSet *results) {
+    if (!strcmp(name, "eval")) {
+        CettaEvalCompletion completion;
+        return eval_petta_from_lib_prolog(a, input, results, &completion);
+    }
+    result_set_init(results);
+    if (!strcmp(name, "swrite")) {
+        char *text = atom_to_parseable_string_petta(a, input);
+        if (!text) return false;
+        result_set_add(results, atom_string(a, text));
+        return true;
+    }
+    CettaLibraryContext *ctx = eval_current_library_context();
+    CettaCallOutcome value = cetta_call_failure();
+    if (!ctx || !ctx->foreign_runtime || atom_has_vars(input) ||
+        !cetta_foreign_call_native(ctx->foreign_runtime, NULL, a, atom_symbol(a, "py-call"),
+                                  &input, 1, &value))
+        return false;
+    if ((value.kind == CETTA_CALL_VALUE || value.kind == CETTA_CALL_RAISED) && value.term)
+        result_set_add(results, value.term);
+    return value.kind == CETTA_CALL_VALUE;
+}
+
 static bool extension(Pl *p, Goal *g, bool *found) {
     Provider *r = p->host;
     Term *call = deref(g->term);
+    if (pl_arity(call) == 2 && callback(pl_name(call))) {
+        *found = true;
+        return r->answers && pl_host_answers(p, g, r->answers, invoke);
+    }
     if (has(call, "use_module", 1) && has(arg(call, 0), "library", 1) &&
         is_atom(arg(arg(call, 0), 0)) && enable_library(r, pl_name(arg(arg(call, 0), 0)))) {
         *found = true;
@@ -231,23 +274,7 @@ static bool extension(Pl *p, Goal *g, bool *found) {
     bool host = pl_host_builtin(p, call, r->libraries, found);
     if (*found)
         return host;
-    bool handled = false;
-    bool ok = pl_swi_terms(p, g, &handled);
-    if (handled || p->error) {
-        *found = true;
-        return ok;
-    }
-    unsigned arity;
-    if (!(r->libraries & PL_HEAPS) || !heap_op(pl_name(call), &arity) || arity != pl_arity(call))
-        return false;
-    *found = true;
-    switch (pl_petta_relation(p, r->output, call, heap_call)) {
-    case PL_RELATION_MEMORY: pl_exhausted();
-    case PL_RELATION_FAIL: return false;
-    case PL_RELATION_TYPE: return pl_type(p, "heap", arg(call, 0));
-    case PL_RELATION_OK: return true;
-    }
-    abort();
+    return pl_swi_builtin(p, g, found);
 }
 
 static bool initialize(Provider *r) {
@@ -256,37 +283,18 @@ static bool initialize(Provider *r) {
     CettaTermDomain *d = cetta_library_context_term_domain(eval_current_library_context());
     if (!d || cetta_term_domain_symbols(d) != g_symbols)
         return false;
-    Pl *p = cetta_prolog_new_in_domain(d, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_ISO);
+    Pl *p = cetta_prolog_new_in_domain(d, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
     if (!p)
         return false;
     p->host = r;
-    p->double_quotes = "string";
     p->extension = extension;
-    if (cetta_prolog_load(
-            p, NULL,
-            ":- op(700,xfx,[=@=,\\=@=]). "
+    const CettaLibraryContext *ctx = eval_current_library_context();
+    if (pl_swi_libraries(p, ctx->root_dir) ||
+        cetta_prolog_load(p, NULL,
+            ":- use_module(library(lists)). "
             "'get-atoms'(Space,Pattern):-current_predicate(Space/N),functor(H,Space,N),"
             "clause(H,true),H=..[Space|Pattern]. "
-            "plus(A,B,C):- (var(A)-> A is C-B ; var(B)-> B is C-A ; C is A+B). "
-            "between(A,B,I):-integer(A),integer(B),A=<B,"
-            "(nonvar(I)->integer(I),A=<I,I=<B ; I=A ; A<B,N is A+1,between(N,B,I)). "
-            "member(X,[X|_]). member(X,[_|R]):-member(X,R). "
-            "append([],Ys,Ys). append([X|Xs],Ys,[X|Zs]):-append(Xs,Ys,Zs). "
-            "memberchk(X,Xs):-member(X,Xs),!. "
-            "intersection([],_,[]). "
-            "intersection([X|Xs],Ys,Zs):- (memberchk(X,Ys)->Zs=[X|Rest];Zs=Rest),"
-            "intersection(Xs,Ys,Rest). "
-            "forall(Condition,Action):- \\+ (call(Condition), \\+ call(Action)). "
-            "'+'(A,B,C):-C is A+B. "
-            "length(L,N):- (var(N)->'$count'(L,0,N);integer(N),N>=0,'$list'(N,L)). "
-            "'$count'([],N,N). '$count'([_|R],I,N):-J is I+1,'$count'(R,J,N). "
-            "'$list'(0,[]). '$list'(N,[_|R]):-N>0,M is N-1,'$list'(M,R). "
-            "nth0(I,L,X):-nth0(I,L,X,_). "
-            "nth0(I,L,X,R):- (var(I)->'$choose'(L,X,R,0,I);integer(I),I>=0,'$index'(I,L,X,R)). "
-            "'$choose'([X|Xs],X,Xs,I,I). "
-            "'$choose'([Y|Ys],X,[Y|Zs],I,N):-J is I+1,'$choose'(Ys,X,Zs,J,N). "
-            "'$index'(0,[X|Xs],X,Xs). "
-            "'$index'(I,[Y|Ys],X,[Y|Zs]):-I>0,J is I-1,'$index'(J,Ys,X,Zs).")) {
+            "'+'(A,B,C):-C is A+B.")) {
         cetta_prolog_free(p);
         return false;
     }
@@ -311,10 +319,14 @@ static bool register_name(Provider *r, Atom *name) {
         return register_arity(r, id, 0);
     if (atom_is_symbol(name, "process_metta_string"))
         return register_arity(r, id, 1);
+    if (callback(s) || atom_is_symbol(name, "length") || atom_is_symbol(name, "forall"))
+        return register_arity(r, id, 1);
+    if (atom_is_symbol(name, "plus") || atom_is_symbol(name, "between"))
+        return register_arity(r, id, 2);
     unsigned arity = pl_host_arity(s, r->libraries);
     if (arity)
         return register_arity(r, id, arity - 1);
-    if (heap_op(s, &arity)) {
+    if (pl_heap_op(s, &arity)) {
         enable_library(r, "heaps");
         return register_arity(r, id, arity - 1);
     }
@@ -323,7 +335,7 @@ static bool register_name(Provider *r, Atom *name) {
     bool found = false;
     for (size_t i = 0; i < PL_PRED_BUCKETS; i++)
         for (Pred *pred = r->p->preds[i]; pred; pred = pred->next)
-            if (pred->defined && pred->name == s && pred->arity) {
+            if (pred->defined && !pred->module && pred->name == s && pred->arity) {
                 if (!register_arity(r, id, pred->arity - 1))
                     return false;
                 found = true;
@@ -374,24 +386,49 @@ static bool function_path(Provider *r, Arena *a, Atom *head, Atom *value, Outcom
     }
     return answer(a, out, value, NULL, NULL);
 }
-static bool query(Provider *r, Arena *a, Atom *body, bool function, OutcomeSet *out,
+static bool query(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet *out,
                   CettaCallOutcome *end) {
+    bool function = form == PETTA_FORM_NONE;
+    bool retract = form == PETTA_FORM_RETRACT_PREDICATE;
     if (!initialize(r))
         return false;
     Pl *p = r->p;
     uint64_t before = p->generation;
-    PlArguments args = {0};
+    PlArguments args = {.carried = r->delay ? r->delay->carried : NULL};
     if (!pl_petta_open(p, a, body, function, &args))
         return false;
     bool ok = true;
     for (;;) {
         PlStatus state = cetta_prolog_next(p, 1024);
-        if (state == PL_DONE)
+        if (state == PL_DONE && !eval_native_interrupted()) {
+            if (retract)
+                ok = answer(a, out, petta_semantics_boolean_value(a, false), NULL, NULL);
             break;
+        }
         if (state == PL_EXCEPTION) {
             Atom *ball = cetta_prolog_exception_atom(p, a);
-            if (end && ball)
-                *end = cetta_call_raised(atom_expr2(a, atom_symbol(a, "Error"), ball));
+            Atom *error = ball ? petta_libpl_error(a, ball) : NULL;
+            /* The compiled and explicit calls have different source
+             * contexts. Preserve the context of a deeper user call. */
+            Term *cause = p->error;
+            if (error && has(cause, "error", 2) && error->kind == ATOM_EXPR &&
+                error->expr.len == 3 && !function) {
+                Term *formal = arg(cause, 0), *pi = arg(cause, 1);
+                bool missing = has(formal, "existence_error", 2) &&
+                    has(arg(formal, 0), "procedure", 0) && has(pi, "/", 2) &&
+                    has(arg(pi, 0), atom_name_cstr(body->expr.elems[0]), 0);
+                bool bad_goal = has(formal, "type_error", 2) &&
+                    has(arg(formal, 0), "callable", 0) &&
+                    atom_is_symbol(body->expr.elems[0], "call");
+                if (missing || bad_goal) {
+                    bool direct = form == PETTA_FORM_CALL_PREDICATE;
+                    Atom *context = petta_semantics_predicate_context(a, direct ? NULL : "system",
+                        direct ? "callPredicate" : "<meta-call>", direct ? 2 : 1);
+                    error = context ? atom_error(a, error->expr.elems[1], context) : NULL;
+                }
+            }
+            if (end && error)
+                *end = cetta_call_raised(error);
             else
                 ok = false;
             break;
@@ -405,8 +442,9 @@ static bool query(Provider *r, Arena *a, Atom *body, bool function, OutcomeSet *
         }
         if (state == PL_PENDING)
             continue;
-        Atom **images = pl_petta_images(p, a, &args);
-        if (!images) {
+        Atom *residual = NULL, *delayed = NULL;
+        Atom **images = pl_petta_images(p, a, &args, r->delay ? &residual : NULL);
+        if (!images || (r->delay && !petta_libpl_delay_packet(r->delay, a, residual, &delayed))) {
             ok = false;
             break;
         }
@@ -424,9 +462,11 @@ static bool query(Provider *r, Arena *a, Atom *body, bool function, OutcomeSet *
             CettaCount size = out->len;
             outcome_set_add(out, result, &b);
             ok = out->len == size + 1;
+            if (ok && delayed)
+                outcome_set_delay_last(out, delayed);
         }
         bindings_free(&b);
-        if (!ok)
+        if (!ok || retract)
             break;
     }
     cetta_prolog_close(p);
@@ -471,11 +511,17 @@ static bool add(Provider *r, Arena *a, Atom *form, Atom *slot, bool front, Outco
     }
     return answer(a, out, petta_semantics_success_value(a), slot, value);
 }
-static bool goal(Provider *r, Arena *a, Atom *body, OutcomeSet *out, bool *known,
-                 CettaCallOutcome *end) {
+static bool goal(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet *out,
+                 bool *known, CettaCallOutcome *end) {
+    if (body && body->kind == ATOM_SYMBOL)
+        body = atom_expr(a, &body, 1);
     if (!body || body->kind != ATOM_EXPR || !body->expr.len ||
-        body->expr.elems[0]->kind != ATOM_SYMBOL)
-        return true;
+        body->expr.elems[0]->kind != ATOM_SYMBOL) {
+        if (form != PETTA_FORM_CALL_PREDICATE)
+            return true;
+        *known = true;
+        return body && query(r, a, atom_expr2(a, atom_symbol(a, "call"), body), form, out, end);
+    }
     Atom **v = body->expr.elems;
     size_t n = body->expr.len - 1;
     *known = true;
@@ -557,18 +603,9 @@ static bool goal(Provider *r, Arena *a, Atom *body, OutcomeSet *out, bool *known
             return success(a, out);
         }
     }
-    /* A first explicit call can name a prelude predicate before any
-     * source file or function has been imported. */
-    if (!initialize(r))
-        return false;
-    unsigned arity;
-    if (((r->libraries & PL_HEAPS) && heap_op(atom_name_cstr(v[0]), &arity) && n == arity) ||
-        (n && pl_host_arity(atom_name_cstr(v[0]), r->libraries) == n) ||
-        defined(r, v[0]->sym_id, n) || atom_is_symbol(v[0], "get-atoms") ||
-        (n <= PL_MAX_ARITY && pl_known(atom_name_cstr(v[0]), n)))
-        return query(r, a, body, false, out, end);
-    *known = false;
-    return true;
+    /* Explicit goals retain Prolog's resolution and error behavior,
+     * including autoload of library predicates. */
+    return query(r, a, body, form, out, end);
 }
 static bool dispatch(Provider *r, Arena *a, Atom *expr, Atom *expected, OutcomeSet *out,
                      bool *known, CettaCallOutcome *end) {
@@ -583,30 +620,22 @@ static bool dispatch(Provider *r, Arena *a, Atom *expr, Atom *expected, OutcomeS
         return success(a, out);
     }
     if (n == 1 && form == PETTA_FORM_TRANSLATE_PREDICATE)
-        return goal(r, a, v[1], out, known, end);
+        return goal(r, a, v[1], form, out, known, end);
     Atom *body = NULL;
-    if (n == 1 && atom_petta_prolog_compound_body(v[1], &body)) {
-        if (form == PETTA_FORM_CALL_PREDICATE)
-            return goal(r, a, body, out, known, end);
-        if (form == PETTA_FORM_ASSERTA_PREDICATE || form == PETTA_FORM_ASSERTZ_PREDICATE) {
-            *known = true;
-            return add(r, a, v[1], NULL, form == PETTA_FORM_ASSERTA_PREDICATE, out);
-        }
-        if (form == PETTA_FORM_RETRACT_PREDICATE) {
-            *known = true;
-            if (!initialize(r))
-                return false;
-            Atom *call = atom_expr2(a, atom_symbol(a, "retract"), v[1]);
-            if (!pl_petta_open(r->p, a, call, false, NULL))
-                return false;
-            PlStatus status = cetta_prolog_next(r->p, -1);
-            cetta_prolog_close(r->p);
-            if (status == PL_ANSWER)
-                ++r->owner->revision;
-            return (status == PL_DONE || status == PL_ANSWER) &&
-                   answer(a, out, petta_semantics_boolean_value(a, status == PL_ANSWER), NULL,
-                          NULL);
-        }
+    if (n == 1 && form == PETTA_FORM_CALL_PREDICATE) {
+        body = v[1];
+        Atom *inner;
+        while (petta_libpl_predicate_body(body, &inner))
+            body = inner;
+        return goal(r, a, body, form, out, known, end);
+    }
+    if (n == 1 && (form == PETTA_FORM_ASSERTA_PREDICATE ||
+                   form == PETTA_FORM_ASSERTZ_PREDICATE || form == PETTA_FORM_RETRACT_PREDICATE)) {
+        *known = true;
+        const char *operation = form == PETTA_FORM_RETRACT_PREDICATE ? "retract"
+                              : form == PETTA_FORM_ASSERTA_PREDICATE ? "asserta" : "assertz";
+        Atom *call = atom_expr2(a, atom_symbol(a, operation), v[1]);
+        return call && query(r, a, call, form, out, end);
     }
     if (n == 0 &&
         (atom_is_symbol(v[0], "exists_file") || atom_is_symbol(v[0], "consult") ||
@@ -625,8 +654,22 @@ static bool dispatch(Provider *r, Arena *a, Atom *expr, Atom *expected, OutcomeS
     }
     if (n == 0 && atom_is_symbol(v[0], "working_dir"))
         return answer(a, out, atom_symbol(a, working_dir()), NULL, NULL);
-    return query(r, a, expr, true, out, end);
+    return query(r, a, expr, PETTA_FORM_NONE, out, end);
 }
+typedef struct {
+    Provider *provider;
+    Arena *arena;
+    Atom *expression, *expected;
+    OutcomeSet *out;
+    bool *known;
+    CettaCallOutcome *end;
+} Request;
+
+static bool serve(void *context) {
+    Request *q = context;
+    return dispatch(q->provider, q->arena, q->expression, q->expected, q->out, q->known, q->end);
+}
+
 bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression, Atom *expected,
                       const Bindings *environment, OutcomeSet *out, bool *known,
                       CettaCallOutcome *end, const CettaDelayView *delay) {
@@ -649,17 +692,26 @@ bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression
         form != PETTA_FORM_TRANSLATE_PREDICATE && form != PETTA_FORM_IMPORT_PROLOG_FUNCTION &&
         !petta_libpl_named_arity(runtime, id, expression->expr.len - 1).exact)
         return true;
-    if (delay && cetta_delay_holds(delay->service))
-        return true;
     Atom *expr = bindings_apply_if_vars(environment, a, expression);
     Atom *dest = bindings_apply_if_vars(environment, a, expected);
     Provider *r = acquire(runtime);
     if (!r || !expr || !dest)
         return false;
+    PettaLibplDelay input = {.service = delay ? delay->service : NULL};
+    if (input.service && !petta_libpl_delay_collect(&input, a, environment, expr))
+        return false;
     pthread_mutex_lock(&r->lock);
-    r->output = a;
-    bool ok = dispatch(r, a, expr, dest, out, known, end);
-    r->output = NULL;
+    const PettaLibplDelay *prev = r->delay;
+    Arena *outer = r->answers;
+    r->delay = delay ? &input : NULL;
+    r->answers = a;
+    Provider *previous = serving;
+    serving = r;
+    Request request = {r, a, expr, dest, out, known, end};
+    bool ok = r->p && r->p->active ? pl_nested_query(r->p, serve, &request) : serve(&request);
+    serving = previous;
+    r->delay = prev;
+    r->answers = outer;
     pthread_mutex_unlock(&r->lock);
     return ok;
 }

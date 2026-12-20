@@ -401,6 +401,10 @@ static int compare_numbers(CettaTermLabel a, CettaTermLabel b, void *ctx) {
     int64_t x = a.leaf->ground.ival, y = b.leaf->ground.ival;
     return (x > y) - (x < y);
 }
+static int compare_kinds(CettaTermLabel a, CettaTermLabel b, void *unused) {
+    (void)unused;
+    return (a.kind > b.kind) - (a.kind < b.kind);
+}
 
 static void constructors(Arena *a) {
     Atom *x = atom_var_with_id(a, "X", fresh_var_id());
@@ -412,6 +416,7 @@ static void constructors(Arena *a) {
     uint32_t root = term_graph_add_compound(graph, cycle->sym_id, 2u);
     uint32_t cell = term_graph_add_cell(graph);
     uint32_t empty = term_graph_add_nil(graph);
+    uint32_t named_empty = term_graph_add_compound(graph, nil->sym_id, 0u);
     uint32_t one = term_graph_add_leaf(graph, atom_int(a, 1));
     assert(term_graph_set_child(graph, root, 0u, cell));
     assert(term_graph_set_child(graph, root, 1u, root));
@@ -429,6 +434,7 @@ static void constructors(Arena *a) {
     const uint32_t *ids = term_graph_node_params(graph, parent, &count);
     assert(ids && count == 1u && ids[0] == 0u);
     Atom *r = term_graph_node_value(a, graph, root, NULL);
+    Atom *application = term_graph_node_value(a, graph, named_empty, NULL);
     term_graph_release(graph);
     Atom *list = atom_expr3(a, cons, x, nil);
     CettaTermConstructors distinct = {nil->sym_id, cons->sym_id, true};
@@ -437,6 +443,13 @@ static void constructors(Arena *a) {
     assert(!cetta_term_is_nil(nil, distinct) && !cetta_term_is_nil(terminator, syntax));
     assert(term_graph_equal_compounds(nil, terminator, distinct, leaf_eq)
            == CETTA_TERM_MATCH_MISMATCH);
+    /* A graph can distinguish three values with the same spelling. */
+    assert(term_graph_equal_compounds(application, terminator, distinct, leaf_eq)
+           == CETTA_TERM_MATCH_MISMATCH);
+    assert(term_graph_equal_compounds(application, nil, distinct, leaf_eq)
+           == CETTA_TERM_MATCH_MISMATCH);
+    assert(term_graph_compare_compounds(application, terminator, distinct, 0,
+                                        compare_kinds, NULL) == CETTA_TERM_ORDER_GREATER);
     Atom *opened = term_graph_open_compound(a, r, distinct);
     Atom *first_cell = term_graph_open_compound(a, opened->expr.elems[1], distinct);
     assert(first_cell && cetta_term_is_nil(first_cell->expr.elems[2], distinct));

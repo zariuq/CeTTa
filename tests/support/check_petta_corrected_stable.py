@@ -11,8 +11,8 @@ import subprocess
 FIXTURE_ASSERTIONS = {
     'corrected_stable_arithmetic.metta': 25,
     'corrected_stable_builtin_guards.metta': 11,
-    'corrected_stable_dynamic_argument_scope.metta': 17,
-    'corrected_stable_forward_application_plans.metta': 15,
+    'corrected_stable_dynamic_argument_scope.metta': 24,
+    'corrected_stable_forward_application_plans.metta': 25,
     'corrected_stable_live_declarations.metta': 21,
     'corrected_stable_memo_definition_dependencies.metta': 13,
     'corrected_stable_named_space_lambda_revision.metta': 10,

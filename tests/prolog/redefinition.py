@@ -324,6 +324,37 @@ def check_imports(r):
              "      findall(X, pick(X), L), findall(Y, held:pick(Y), A),\n"
              "      writeq(result(L, A)), nl.\n:- initialization(go, main).\n",
              ["result([imported],[imported])"])
+    r.file("rows.pl", """:- module(rows,[stamp/1,insert/1,install/1,ask/1,drop/1]).
+:- dynamic stamp/1, item/1.
+stamp(a). stamp(b). stamp(b).
+item(local).
+tag(from_module).
+insert(X) :- assertz(item(X)).
+install(Rule) :- assertz(Rule).
+ask(X) :- clause(item(X),true).
+drop(X) :- retract(item(X)).
+""")
+    r.expect("an imported dynamic relation keeps its owner", "swi", """
+:- use_module(rows).
+go :- findall(X,(stamp(X),retractall(stamp(b))),Before),
+      assertz(stamp(c)), findall(X,rows:stamp(X),After),
+      predicate_property(stamp(_),imported_from(M)), writeq(result(Before,After,M)), nl.
+:- initialization(go, main).
+""", ["result([a,b,b],[a,c],rows)"])
+    r.expect("a rule's target and body context can differ", "swi", r"""
+:- use_module(rows).
+:- dynamic item/1.
+item(user).
+tag(from_user).
+go :- insert(other),findall(X,ask(X),Local),drop(local),
+      assertz((rows:item(X):-tag(X)),R), install((item(Y):-tag(Y))),
+      clause(M:item(A),B,R), B == user:tag(A),
+      findall(V,rows:item(V),There),findall(V,item(V),Here),
+      writeq(result(M,Local,There,Here)), nl,
+      retract(rows:(item(_):-user:tag(_))), \+ clause(_,_,R),
+      rows:retractall(item(_)),findall(V,rows:item(V),Empty),writeq(Empty),nl.
+:- initialization(go, main).
+""", ["result(rows,[local,other],[other,from_user,from_module],[user])", "[]"])
     # A module's own definition answers its calls, before or after them.
     r.file("own.pl", ":- module(own, [run/0]).\nbetween(_, _, local).\n"
            "run :- between(1, 2, X), writeq(X), nl, msort([b,a], Y), writeq(Y), nl.\n"
@@ -349,6 +380,41 @@ def check_imports(r):
              "go :- maplist(inc, [1,2], L), foldl(add, L, 0, S), writeq(L-S), nl,\n"
              "      use_module(closures), step(2, Z), writeq(Z), nl.\n"
              ":- initialization(go, main).\n", ["[2,3]-5", "3"])
+    r.file("dispatch.pl", r"""
+:- module(dispatch, [local/1, apply_one/2, remember/2]).
+:- meta_predicate apply_one(1,?), remember(:,?).
+apply_one(F,X) :- call(F,X).
+remember(F,F).
+local(X) :- call(atom(one), X).
+atom(one,inside).
+atom(one,again).
+""")
+    r.expect("module context belongs to the extended call", "swi", r"""
+:- use_module(dispatch).
+atom(one,outside).
+go :- findall(X,local(X),A), findall(X,apply_one(atom(one),X),B),
+      findall(X,call(user:dispatch:atom(one),X),C),
+      findall(X,(dispatch:call(atom(one),X),!;X=wrong),D),
+      findall(X,call(dispatch:apply_one,atom(one),X),E),
+      remember(one,F), dispatch:remember(user:two,G),
+      writeq(result(A,B,C,D,E,F,G)), nl.
+:- initialization(go, main).
+""", ["result([inside,again],[outside],[inside,again],[inside],[inside,again],user:one,user:two)"])
+    r.expect("an autoloaded closure can change an older object", "swi", r"""
+:- autoload(dispatch,[apply_one/2]).
+edit(B) :- nb_setarg(1,B,changed).
+go :- A=box(old), (call(apply_one,edit,A), fail ; true),
+      B=box(old), (maplist(edit,[B]), fail ; true),
+      C=box(old), (call(nb_setarg(1,C),new), fail ; true),
+      writeq(result(A,B,C)), nl.
+:- initialization(go, main).
+""", ["result(box(changed),box(changed),box(new))"])
+    r.expect("call/N extends its selected predicate only once", "swi", r"""
+invoke(N) :- catch(call(N,user,write(bad)),error(existence_error(procedure,P),_),true),
+      P == (':')/2, writeq(missing), nl.
+go :- invoke(':').
+:- initialization(go, main).
+""", ["missing"])
 
 
 DATABASE = r"""

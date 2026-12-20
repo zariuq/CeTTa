@@ -73,13 +73,18 @@ CettaTermMatchStatus term_graph_equal_compounds(
     bool (*leaf_eq)(Atom *, Atom *));
 
 /* A constructor has a name and arity. A leaf has only its atom.
- * List labels use the selected names for the empty list and cell. */
+ * The kind keeps the empty list distinct from an explicit nullary
+ * constructor with the same spelling. Parameters have been resolved. */
 typedef struct {
     SymbolId name;
     uint32_t arity;
     Atom *leaf;
+    CettaTermGraphKind kind;
 } CettaTermLabel;
 typedef int (*CettaCompareLabels)(CettaTermLabel, CettaTermLabel, void *);
+/* Resolve a variable to its representative or outer constructor under
+ * one fixed substitution. The returned graph is borrowed for the read. */
+typedef const Atom *(*CettaReadVariable)(void *context, const Atom *var);
 
 /* Observe the first unequal label in left-to-right depth-first order.
  * After prefix compound visits, expand each pair of views once. The
@@ -90,9 +95,20 @@ typedef int (*CettaCompareLabels)(CettaTermLabel, CettaTermLabel, void *);
 CettaTermOrder term_graph_compare_compounds(
     Atom *left, Atom *right, CettaTermConstructors constructors,
     uint8_t prefix, CettaCompareLabels compare, void *context);
+CettaTermOrder term_graph_compare_under(
+    Atom *left, Atom *right, CettaTermConstructors constructors,
+    uint8_t prefix, CettaCompareLabels compare, CettaReadVariable read, void *context);
+CettaTermMatchStatus term_graph_equal_under(
+    Atom *left, Atom *right, CettaTermConstructors constructors,
+    bool (*leaf_eq)(Atom *, Atom *), CettaReadVariable read, void *context);
 
 /* Read one constructor of a sealed graph, keeping recursive children
  * as graph references. Ordinary atoms pass through unchanged. */
 Atom *term_graph_open_compound(Arena *arena, Atom *value, CettaTermConstructors syntax);
+/* An ordinary spelling can be reserved by the list presentation.
+ * When rebuilding or comparing constructors, keep the resolved kind
+ * alongside that spelling so an explicit constructor round-trips. */
+Atom *term_graph_open_labelled(Arena *arena, Atom *value, CettaTermConstructors syntax,
+                               CettaTermGraphKind *kind);
 
 #endif

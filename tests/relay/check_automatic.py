@@ -13,14 +13,14 @@ class Compare:
         self.binary = str(binary.resolve(strict=True))
         self.observations = 0
 
-    def run(self, source, expected, mode):
+    def run(self, source, expected, mode, language="relay"):
         env = dict(os.environ, CETTA_PREPARED_PURE_NATIVE=mode)
-        proc = subprocess.run([self.binary, "--lang", "relay", "-e", source], env=env,
+        proc = subprocess.run([self.binary, "--lang", language, "-e", source], env=env,
                               capture_output=True, text=True, timeout=30, check=True)
         got = proc.stdout.splitlines()
         want = [f"[{answer}]" for answer in expected]
         if got != want:
-            raise AssertionError((mode, source, want, got, proc.stderr))
+            raise AssertionError((language, mode, source, want, got, proc.stderr))
         self.observations += len(got)
 
     def compare(self, source, expected):
@@ -50,6 +50,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("cetta"))
     c = Compare(parser.parse_args().binary)
+    example = Path(__file__).resolve().parents[2] / "examples" / "iterated_functions.metta"
+    expected = [10 + 2 * 123 * 2, 10 - 2 * 123 * 3, "(unknown (unknown 4))",
+                1 + 21 * 2 - 20 * 3, 100, "()", "(rise (rise 2))", "()", 3 * 2**4]
+    for language in ("he", "relay"):
+        for mode in ("0", "eager", "work"):
+            c.run(example.read_text(), expected, mode, language)
     arguments(c)
     c.compare("""
         (= (reading $x) (+ $x 3))
@@ -109,7 +115,7 @@ def main():
         !(add-atom &self (quote (= (d $x) (* $x 2))))
         !(calc 4)
     """, [14, "()", 2, "(Page (2) complete)", "()", "()", 16, "()", "16, 16"])
-    print(f"PASS: {c.observations} Relay automatic equation observations on three routes")
+    print(f"PASS: {c.observations} Relay and HE equation observations on three routes")
 
 
 if __name__ == "__main__":

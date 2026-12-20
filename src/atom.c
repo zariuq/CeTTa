@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "atom.h"
+#include "arena_inline.h"
 #include "state_cell.h"
 #include "u64_index.h"
 #pragma weak state_cell_lease_into
@@ -3535,9 +3536,7 @@ void *arena_alloc(Arena *a, size_t size) {
     size = (size + 7) & ~(size_t)7;
     if (!a->head || size > a->head->capacity - a->head->used)
         if (!arena_grow(a, size)) return NULL;
-    void *ptr = a->head->data + a->head->used;
-    a->head->used += size;
-    a->live_bytes += size;
+    void *ptr = arena_take_aligned(a, size);
     arena_runtime_note_alloc(a, size);
     return ptr;
 }

@@ -9405,7 +9405,7 @@ static SpaceTransferResult transfer_bridge_logical_atoms_direct(Space *dst, Spac
     uint64_t logical = 0;
     uint64_t added = 0;
 
-    if (!transfer_space_can_try_bridge_atoms(dst) ||
+    if (space_entry_needs_occurrences(dst) || !transfer_space_can_try_bridge_atoms(dst) ||
         !transfer_space_can_try_bridge_atoms(src)) {
         return SPACE_TRANSFER_NEEDS_TEXT_FALLBACK;
     }
@@ -9629,7 +9629,8 @@ static bool pathmap_local_apply_text_chunk_direct(Space *s,
         *out_changed = 0;
     if (!s || s->match_backend.kind != SPACE_ENGINE_PATHMAP || space_is_ordered(s))
         return false;
-    if (s->match_backend.pathmap.bridge.bridge_unavailable ||
+    if (space_entry_needs_occurrences(s) ||
+        s->match_backend.pathmap.bridge.bridge_unavailable ||
         s->match_backend.pathmap.bridge.preserve_logical_order)
         return false;
     if (!(text || len == 0))

@@ -82,6 +82,10 @@ static bool flag(Pl *p, Goal *g, Term *x, Term *v, bool set) {
     return (set || !pl_swi(p)) && pl_domain(p, "prolog_flag", x);
 }
 static bool current_predicate(Pl *p, Goal *g, Term *indicator) {
+    Name module = NULL;
+    Term *given = indicator;
+    if (pl_swi(p) && !(indicator = pl_strip_module(p, indicator, &module)))
+        return false;
     if (pl_tag(indicator) != VARIABLE) {
         if (!has(indicator, "/", 2))
             return pl_type(p, "predicate_indicator", indicator);
@@ -92,17 +96,17 @@ static bool current_predicate(Pl *p, Goal *g, Term *indicator) {
         if (is_atom(name) && pl_tag(arity) == INTEGER) {
             if (pl_i64(arity) > PL_MAX_ARITY)
                 return false;
-            Pred *pred = pl_pred(p, pl_name(name), pl_i64(arity), false);
+            Pred *pred = pl_lookup_procedure(p, module, pl_name(name), pl_i64(arity));
             return (pred && pred->defined) ||
                    (pl_swi(p) && pl_reserved(p, pl_name(name), pl_i64(arity))) ||
                    (p->autoload &&
-                    pl_auto_declared(p, NULL, pl_name(name), (unsigned)pl_i64(arity)));
+                    pl_auto_declared(p, module, pl_name(name), (unsigned)pl_i64(arity)));
         }
     }
     Rows rows = {0};
     for (size_t i = 0; i < PL_PRED_BUCKETS; i++)
         for (Pred *pred = p->preds[i]; pred; pred = pred->next) {
-            if (!pred->defined || pred->module)
+            if (!pred->defined || pred->module != module)
                 continue;
             if (pl_tag(indicator) != VARIABLE) {
                 Term *name = arg(indicator, 0), *arity = arg(indicator, 1);
@@ -114,6 +118,8 @@ static bool current_predicate(Pl *p, Goal *g, Term *indicator) {
         }
     if (pl_swi(p))
         pl_builtin_rows(p, &rows, indicator);
+    if (given != indicator)
+        g = pl_goal(p, CALL, unary(p, "current_predicate", indicator), g->next, g->handler, g->cut);
     return pl_rows(p, g, rows);
 }
 static bool current_op(Pl *p, Goal *g, Term *priority, Term *spec, Term *name) {

@@ -3,6 +3,7 @@
 
 #include "prolog.h"
 #include "atom.h"
+#include "arena_inline.h"
 #include "term_domain.h"
 #include "term_constructors.h"
 #include "native_memory.h"
@@ -15,7 +16,10 @@
 
 typedef struct PlTerm Term;
 typedef struct PlGoal Goal;
-typedef struct PlRow Row;
+typedef struct PlRow {
+    struct PlRow *next;
+    Term *values[3];
+} Row;
 typedef struct {
     Row *first, *last;
 } Rows;
@@ -35,6 +39,7 @@ typedef struct PlSession Pl;
 typedef struct PlNameSymbol {
     const char *name;
     SymbolId symbol;
+    Term *constant;
 } PlNameSymbol;
 /* A name is interned for the life of the session: it is the spelling of
  * a symbol in the session's table, or an escaped spelling kept in the
@@ -67,7 +72,8 @@ typedef enum {
     PL_NIL,
     PL_TEXT_STRING,
     PL_BIGINT,
-    PL_OPAQUE
+    PL_OPAQUE,
+    PL_NULLARY
 } Tag;
 typedef struct {
     Name name;
@@ -89,7 +95,7 @@ typedef struct {
     FILE *file;
     Name origin;
     int look[4 * 4]; /* four UTF-8 characters of lexical lookahead */
-    unsigned buffered, line, column;
+    unsigned buffered, line, column, term_line;
     unsigned error_line, error_column;
     uint64_t consumed;
 } Input;
@@ -131,6 +137,7 @@ typedef enum {
     PROPAGATE,
     TRY_CLAUSE,
     MATCH_ATOMS,
+    INSPECT_ATOMS,
     BUILD_OUTPUT,
     ENTER_ATOMS,
     RESTORE_ATOMS,
@@ -140,6 +147,12 @@ typedef enum {
     FINISH_BAG,
     SAVE_SOLUTION,
     TRY_BAG,
+    TABLE_ENTER,
+    TABLE_SAVE,
+    TABLE_JOIN,
+    TABLE_FINISH,
+    TABLE_NEXT,
+    WORK_STEP,
     SUCCEED,
     FAIL,
     SOFT_IF,
@@ -151,10 +164,22 @@ typedef enum {
 static inline bool pl_binary_term_op(Op op) {
     return op >= UNIFY && op <= COPY_TERM;
 }
+typedef enum {
+    PL_SUPPLY_NONE, PL_SUPPLY_TEST, PL_SUPPLY_STANDARD, PL_SUPPLY_ORDER,
+    PL_SUPPLY_FIELD, PL_SUPPLY_FUNCTOR,
+    PL_SUPPLY_PARTS, PL_SUPPLY_LEFT, PL_SUPPLY_RIGHT
+} PlSupplier;
 typedef struct Code {
     Op op;
-    /* One-based slots proven private on entering a straight-line catch. */
-    uint16_t output, pattern;
+    union {
+        /* One-based slots proven private on entering a straight-line catch. */
+        struct { uint16_t output, pattern; };
+        /* A protected term operation. A local output, if present, has a single supplier. */
+        struct {
+            uint16_t kind;
+            union { uint16_t first, accepted; };
+        } supply;
+    };
     Term *term;
     union {
         struct {
@@ -163,6 +188,9 @@ typedef struct Code {
         Atom *literal[2];
     };
 } Code;
+static inline bool pl_static_term(const Code *code) {
+    return pl_binary_term_op(code->op) || (code->op == CALL && code->supply.kind);
+}
 typedef struct PlLink {
     Clause *clause;
     struct PlLink *next;
@@ -176,19 +204,28 @@ typedef struct PlBucket {
     Chain rows;
     struct PlBucket *next;
 } Bucket;
+typedef struct {
+    Name file, unit;
+    unsigned line;
+} PlSourceSite;
 struct PlClause {
     Atom *syntax;
-    Term *head;
+    Term *head, *body;
     Code *code;
     Pred *owner;
+    Name context;
+    PlSourceSite *source;
+    size_t bytes;
     uint64_t born, died;
     int64_t order;
-    uint32_t slots, head_slots, computed_from;
+    uint32_t slots, head_slots, computed_from, computed_to;
     bool datalog, distinct_variables, has_reference;
     /* An edit still held by a transaction cannot be trimmed. A hidden
      * occurrence is omitted from the committed Space projection. */
     bool held : 1, hidden : 1;
     uint16_t input, child;
+    /* A leading type test on a plain head operand. */
+    uint16_t tested_argument, accepted;
 };
 struct PlPredicate {
     Pred *next, *imported;
@@ -196,11 +233,13 @@ struct PlPredicate {
     unsigned arity;
     /* A protected predicate is a built-in that no user file can define.
      * A weak import, made by use_module/1, gives way to a local definition. */
-    bool dynamic, defined, multifile, sourced, protected, exported, weak;
+    bool dynamic, defined, multifile, sourced, protected, exported, weak, tabled;
+    struct PlTableJoin *join;
     Chain all;
     uint64_t revision;
-    /* A set bit permits a deep probe. A collision only costs a probe. */
-    uint64_t deep_columns;
+    /* A column of just variables cannot narrow a selection. Bits
+     * may collide or outlive a posting, costing only another probe. */
+    uint64_t rigid_columns, deep_columns;
     uint64_t meta_arguments;
     size_t rules;
     Bucket **index;
@@ -233,6 +272,7 @@ typedef struct {
     ArenaMark heap;
     struct PlSnapshot *snapshot;
     WakeMark wake;
+    size_t assignments;
 } Mark;
 
 /* A saved cursor needs the original first link even if a subsequent
@@ -284,6 +324,9 @@ typedef struct PlFrame {
     struct PlFrame *parent;
     Term **cells;
     uint32_t count, pending;
+    /* Earlier activations already own the head arguments up to
+     * this position. They cannot introduce a new variable here. */
+    uint32_t inherited;
     uint64_t label_base;
     Atom *slots[];
 } PlFrame;
@@ -309,6 +352,7 @@ struct PlGoal {
             };
         } compiled;
         struct PlInvocation *invocation;
+        struct PlAgePoint *ages;
         struct PlBuild *build;
         Goal *target;
         struct {
@@ -322,6 +366,14 @@ struct PlGoal {
         } cleanup;
         Cursor cursor;
         Row *row;
+        struct {
+            union {
+                Pred *predicate;
+                struct PlTable *source;
+            };
+            Atom *call;
+            uint32_t position, end;
+        } table;
         struct {
             uint64_t pos;
             void *data;
@@ -365,6 +417,8 @@ typedef struct {
     size_t finishing;
     bool closing, halting;
     Collector *collecting;
+    struct PlProducer *producer;
+    size_t work_depth;
     /* End of a newly materialized answer list in the current heap. */
     size_t answers_end;
     Vars vars;
@@ -387,14 +441,22 @@ typedef struct PlGlobal {
     struct PlGlobal *next;
     Name name;
     Term *value;
+    size_t assignment;
 } Global;
+typedef struct {
+    Global *entry;
+    Term *previous;
+    size_t older;
+} PlAssignment;
 typedef struct PlUpdate {
     Term *owner;
     Term **slot;
 } Update;
 typedef struct {
     Global *names;
-    size_t count;
+    size_t count; /* All live values, including those saved for retry. */
+    PlAssignment *history;
+    size_t assignments, room;
     struct {
         ArenaMark heap;
         uint64_t epoch;
@@ -448,6 +510,7 @@ struct PlSession {
     Conversion *conversions;
     Stream *streams, *free_streams, *in, *out, *user_in, *user_out;
     unsigned stream_id;
+    struct PlProcess *processes;
     FILE *err, *opening;
     int exit_code;
     bool halt, active;
@@ -456,21 +519,32 @@ struct PlSession {
     CettaU64Index reader_names;
     /* The symbol of each name converted so far, by its address. */
     struct PlNameSymbol *name_symbols;
+    Term *empty_list;
     size_t name_count, name_capacity;
+    SymbolId atom_epoch;
     Mark load_mark;
     size_t collect_after;
     Name context;
     unsigned context_arity;
     Collector *collections;
+    struct PlTables *tables;
+    struct PlWork *work;
+    struct PlJob *caller;
+    Arena *local;
     int64_t budget;
     struct PlSource *files;
+    struct PlReload *reload;
     Name source_directory, library_root;
     int argc;
     char *const *argv;
     struct Init *startup, *last_startup;
     Term *main_goal;
     bool optimise, autoload_enabled, deferring;
-    Name source_origin;
+    /* A published session may acquire new executable clauses between
+     * any two transitions, including while its continuation is held. */
+    bool exclusive_writer;
+    Name source_origin, source_unit;
+    unsigned source_line;
     struct PlAutoload *autoload;
     struct PlLibraryModule *library_modules;
     struct Init *pending_init;
@@ -515,15 +589,22 @@ void pl_keep(void *);
 _Noreturn void pl_exhausted(void);
 void pl_discard_build(Pl *);
 static inline void *pl_raw(Arena *pool, size_t n) {
-    if ((!pool->head || n > pool->head->capacity - pool->head->used) && !arena_try_reserve(pool, n))
+    void *at = arena_alloc_in_block(pool, n);
+    if (__builtin_expect(at != NULL, 1))
+        return at;
+    if (!arena_try_reserve(pool, n) || !(at = arena_alloc(pool, n)))
         pl_exhausted();
-    return arena_alloc(pool, n);
+    return at;
 }
 static inline void *pl_alloc(Arena *pool, size_t n) {
     return memset(pl_raw(pool, n), 0, n);
 }
 SymbolId pl_spelling_id(SymbolTable *, Arena *, Name);
 SymbolId pl_name_symbol(Pl *, Name);
+Term *pl_shared_symbol(Pl *, Name, bool);
+bool pl_current_atom(Pl *, Goal *, Term *);
+bool pl_arithmetic_functions(Pl *, Goal *, Term *);
+void pl_collect_atoms(Pl *, Goal *);
 Name pl_escaped_name(Pl *, Name);
 bool pl_space_new(Pl *);
 void pl_space_free(Pl *);
@@ -536,7 +617,7 @@ struct Space;
 bool pl_public_rows(Pl *, struct Space *);
 bool pl_fact_rows(Pl *, Pred *, struct Space *);
 bool pl_open_scan(Pl *, const Atom *, const Atom *);
-bool pl_open_parsed(Pl *, Term *, bool, bool);
+bool pl_open_parsed(Pl *, Term *, Term *, bool, bool);
 void pl_scan_readout(Pl *);
 void pl_publish_variables(Pl *, Atom *);
 void pl_close_scan(Pl *);
@@ -547,7 +628,13 @@ void pl_free_index(Pl *);
 bool pl_term_operation(Name, unsigned, Op);
 bool pl_scan_enter(Pl *);
 bool pl_scan_step(Pl *, Goal *);
-bool pl_build_step(Pl *, Goal *);
+/* Called only for an available transition. A negative budget is unlimited. */
+static inline void pl_charge_step(Pl *p, int64_t *budget) {
+    ++p->run.steps;
+    if (*budget > 0)
+        --*budget;
+}
+bool pl_build_step(Pl *, Goal *, int64_t *);
 PlFrame **pl_frame_order(Pl *, PlFrame *, size_t *);
 void pl_import_frames(Pl *, const Atom *, const Atom *, PlFrame *);
 Atom *pl_capture_term(Pl *, Term *, Arena *);
@@ -574,15 +661,21 @@ typedef PlRelationResult (*PlRelation)(Arena *, Atom **, unsigned);
 PlRelationResult pl_petta_relation(Pl *, Arena *, Term *, PlRelation);
 struct PlClauseRef;
 bool pl_is_reference(const Atom *);
-Term *pl_reference(Pl *, uint64_t);
+Term *pl_reference(Pl *, const Clause *);
+Atom *pl_reference_atom(Pl *, Arena *, const Clause *);
+void pl_reference_published(Pl *, Term *);
+bool pl_clause_property(Pl *, Goal *, Term *, Term *);
 Clause *pl_dereference(Pl *, Term *);
 bool pl_petta_assert(Pl *, Atom *, bool, struct PlClauseRef *);
 typedef struct {
     Atom **names;
     size_t count;
+    Atom *carried;
 } PlArguments;
 bool pl_petta_open(Pl *, Arena *, Atom *, bool, PlArguments *);
-Atom **pl_petta_images(Pl *, Arena *, const PlArguments *);
+Atom **pl_petta_images(Pl *, Arena *, const PlArguments *, Atom **);
+Term *pl_residuals(Pl *, Term *);
+bool pl_dif(Pl *, Term *);
 static inline Name intern(Pl *p, const char *s) {
     if (strchr(s, 0xc0))
         return pl_escaped_name(p, s);
@@ -594,6 +687,11 @@ static inline Name intern(Pl *p, const char *s) {
 
 static inline bool pl_swi(const Pl *p) {
     return p->profile == CETTA_PROFILE_PROLOG_SWI;
+}
+/* The persistent part of one logical worker. Clauses and interned
+ * spellings always live in the enclosing session. */
+static inline Arena *pl_local(Pl *p) {
+    return p->local ? p->local : &p->db;
 }
 /* Finite reals have two encodings of zero. Term comparison may
  * distinguish them even though arithmetic comparison always ties. */
@@ -620,7 +718,8 @@ static inline void pl_unfreeze_values(Globals *gs) {
 
 static inline Mark mark(Pl *p) {
     return (Mark){p->run.trailed,      p->serial,       p->borrowed_epoch,
-                  arena_mark(p->heap), p->run.snapshot, p->run.delays.mark};
+                  arena_mark(p->heap), p->run.snapshot, p->run.delays.mark,
+                  p->globals ? p->globals->assignments : 0};
 }
 
 void *pl_grow(void *, size_t *, size_t, bool);
@@ -645,6 +744,7 @@ static inline void *pl_spill(void *items, void *local, size_t *cap, size_t width
 void pl_reset(Pl *, Mark);
 void *pl_lookup(PlMap *, const void *);
 void pl_remember(Pl *, PlMap *, const void *, void *);
+bool pl_first_visit(Pl *, PlMap *, const void *, const void *);
 bool pl_unify(Pl *, Term *, Term *, bool);
 static inline bool unify(Pl *p, Term *x, Term *y) {
     PL_OBSERVE(p, PL_SEEN_CELL_UNIFY);
@@ -653,8 +753,9 @@ static inline bool unify(Pl *p, Term *x, Term *y) {
 bool pl_contains(Pl *, Term *, Term *);
 bool pl_acyclic(Pl *, Term *);
 int pl_compare(Pl *, Term *, Term *);
-Goal *pl_compact_tail(Pl *, Goal *);
+Goal *pl_compact_tail(Pl *, Goal *, bool);
 Term *pl_copy(Pl *, Arena *, Term *, bool);
+Term *pl_copy_answer(Pl *, Arena *, Term *, const Mark *);
 bool pl_match_head(Pl *, Clause *, Term *, Term ***);
 Term *pl_instance(Pl *, Term *, Term **);
 Term *pl_list(Pl *, Term *const *, size_t);
@@ -698,6 +799,25 @@ void pl_begin(Pl *, Term *, bool);
 Pred *pl_by_indicator(Pl *, Term *, bool);
 Pred *pl_pred(Pl *, Name, unsigned, bool);
 bool pl_add(Pl *, Term *, bool, PlInsertion);
+static inline bool pl_assertion(const Pl *p, Name name, unsigned arity) {
+    if (*name != 'a' || (arity != 1 && (arity != 2 || !pl_swi(p))))
+        return false;
+    return !strcmp(name, "asserta") || !strcmp(name, "assertz") ||
+           (arity == 1 && pl_swi(p) && !strcmp(name, "assert"));
+}
+/* The first argument designates a predicate in the caller's module.
+ * The reference consumed by erase/1 already identifies its store. */
+static inline bool pl_clause_operation(const Pl *p, Name name, unsigned arity) {
+    switch (*name) {
+    case 'a': return pl_assertion(p, name, arity) || (arity == 1 && !strcmp(name, "abolish"));
+    case 'c': return (arity == 2 || (arity == 3 && pl_swi(p))) && !strcmp(name, "clause");
+    case 'r': return arity == 1 && (!strcmp(name, "retract") || !strcmp(name, "retractall"));
+    default: return false;
+    }
+}
+void pl_begin_reload(Pl *, Name);
+void pl_finish_reload(Pl *);
+void pl_release_reload(struct PlReload *);
 void pl_publish_retirement(Pl *, Clause *);
 void pl_flush_retired(Pl *);
 void pl_host_retire(Pl *, Clause *);
@@ -716,6 +836,7 @@ void pl_wake(Pl *);
 bool pl_freeze(Pl *, Goal *, Term *);
 bool pl_constraint(Pl *, Term *);
 bool pl_attribute(Pl *, Term *);
+bool pl_copy_attributes(Pl *, Term *, Term *, Term *);
 bool pl_flag_overflow(Pl *, Term *);
 void pl_retire(Pl *, Clause *, uint64_t);
 static inline bool pl_reclaim_due(const Pl *p) {
@@ -726,6 +847,10 @@ void pl_abolish(Pl *, Pred *);
 void pl_release_older(Pl *, uint64_t);
 void pl_collect_clauses(Pl *, uint64_t);
 Cursor pl_cursor(Pl *, Pred *, Term *);
+Pred *pl_clause_access(Pl *, Name, Name, unsigned, bool);
+Pred *pl_writable_predicate(Pl *, Name, Name, unsigned);
+Term *pl_owner_indicator(Pl *, const Pred *);
+bool pl_inspect_step(Pl *, Goal *);
 bool pl_atom_inputs(Pl *, Pred *, Atom *const *, Cursor *);
 static inline bool pl_atom_cursor(Pl *p, Pred *pred, const Atom *goal, Cursor *cursor) {
     return pl_atom_inputs(p, pred, pred->arity ? goal->expr.elems + 1 : NULL, cursor);
@@ -734,7 +859,16 @@ Atom *pl_ground_view(Arena *, Term *);
 Atom *pl_clause_head(Pl *, Clause *, Arena *);
 Clause *pl_take(Cursor *);
 bool pl_unique_constructor(Clause *);
-Goal *pl_goal(Pl *, Op, Term *, Goal *, Handler *, size_t);
+static inline Goal *pl_goal(Pl *p, Op op, Term *t, Goal *rest, Handler *handler, size_t cut) {
+    Goal *g = pl_raw(p->heap, sizeof(*g));
+    g->op = op;
+    g->conditional = false;
+    g->term = t;
+    g->next = rest;
+    g->handler = handler;
+    g->cut = cut;
+    return g;
+}
 void pl_choice(Pl *, Goal *);
 Goal *pl_alternative(Pl *, Goal *, Op, size_t);
 void pl_add_row(Pl *, Rows *, Term *, Term *, Term *);
@@ -790,6 +924,7 @@ bool pl_global_builtin(Pl *, Term *, Goal *);
 bool pl_global_name(Name, unsigned);
 Term *pl_store_value(Pl *, Term *, Term *);
 void pl_save_globals(Pl *);
+void pl_finish_assignments(Globals *, size_t, bool);
 void pl_forget_updates(Globals *);
 void pl_filter_updates(Globals *, const Mark *);
 bool pl_mutable_query(Pl *, Term *);
@@ -802,25 +937,48 @@ bool pl_mutable_reasons(Pl *, Term *, PlMutableNote, void *);
 bool pl_load_operation(Name, unsigned);
 bool pl_start_cleanup(Pl *, Goal *);
 void pl_finish_query(Pl *);
+void pl_free_execution(Pl *);
+bool pl_work_begin(Pl *, Goal *);
+bool pl_work_step(Pl *, Goal *, int64_t *);
+void pl_work_end(Pl *);
+uint64_t pl_work_epoch(const Pl *, uint64_t);
+ArenaMark pl_scratch_floor(const Pl *);
+bool pl_nested_query(Pl *, bool (*run)(void *), void *);
+struct ResultSet;
+typedef bool (*PlHostOperation)(Arena *, Name, Atom *, struct ResultSet *);
+bool pl_host_answers(Pl *, Goal *, Arena *, PlHostOperation);
 bool pl_qualified_call(Pl *, Goal *, Term *);
 bool pl_call_meta_predicate(Pl *, Goal *, Pred *, Name, Term *);
 Pred *pl_pred_in(Pl *, Name, Name, unsigned, bool);
+Pred *pl_lookup_procedure(Pl *, Name, Name, unsigned);
 Term *pl_strip_module(Pl *, Term *, Name *);
 Term *pl_module_body(Pl *, Name, Term *);
 Term *pl_expand_dcg(Pl *, Term *);
 bool pl_phrase(Pl *, Goal *);
 bool pl_expand_phrase(Pl *, Term *, Term *);
 bool pl_dispatch(Pl *, Goal *, Cursor, size_t);
+bool pl_table_call(Pl *, Goal *, Pred *);
+bool pl_table_step(Pl *, Goal *);
+bool pl_table_declare(Pl *, Term *, bool);
+bool pl_tables_clear(Pl *);
+void pl_tables_free(Pl *);
+size_t pl_tables_bytes(const struct PlTables *);
+void pl_tables_prune(Pl *, size_t);
+void pl_table_forget(Pl *, Pred *);
 bool pl_inspect(Pl *, Goal *, Term *, Term *, Cursor);
 bool pl_arithmetic(Pl *, Term *, Term **);
 bool pl_frame_arithmetic(Pl *, Term *, PlFrame *);
+Stream *pl_select_stream(Pl *, Term *, bool, int);
 bool pl_io(Pl *, Goal *, bool *);
+bool pl_record(Pl *, Term *, Term *, Stream *, bool);
 /* The caller owns the pointer vector. Cells remain in the term graph. */
 Term **pl_vars(Pl *, Term *, Term *, size_t *);
+bool pl_term_singletons(Pl *, Term *, Term *);
 size_t pl_term_size(Pl *, Term *);
 bool pl_subsumes(Pl *, Term *, Term *);
 bool pl_host_variant(Pl *, Term *, Term *);
 bool pl_variant(Pl *, Atom *, Atom *);
+int pl_compare_images(Pl *, Atom *, Atom *);
 size_t pl_sort(Pl *, Term **, size_t, bool, bool);
 bool pl_collection(Pl *, Goal *);
 void pl_prune(Pl *, size_t);
@@ -832,11 +990,14 @@ void pl_number_string(Term *, char *);
 bool pl_text(Pl *, Goal *, bool *);
 bool pl_host_text(Pl *, Goal *, bool *);
 Name pl_as_text(Pl *, Term *);
+Atom *pl_input_string(Pl *, Term *);
 Name pl_atomic_text(Pl *, Term *);
 Name pl_library_name(Pl *, Term *, unsigned);
 bool pl_path_builtin(Pl *, Goal *, bool *);
 Name pl_absolute_path(Pl *, Name, Name);
 bool pl_path_name(Name, unsigned);
+int pl_swi_libraries(Pl *, const char *);
+bool pl_heap_op(Name, unsigned *);
 unsigned pl_host_arity(Name, unsigned);
 enum {
     PL_HEAPS = 1,

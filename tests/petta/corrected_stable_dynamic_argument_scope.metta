@@ -53,3 +53,15 @@
             (catch (let $f scope-checked ($f (scope-tick) 2))) rejected)
        rejected)
 !(test (get-state &scope-count) 2)
+
+; A failed operand contributes no comparison. Each successful operand
+; contributes one, even when the comparison is false.
+!(test (collapse (let $f (+ 40) (= ($f $y) 42))) ())
+!(test (collapse (let $f (+ 40) (if (= 42 ($f $y)) ok no))) ())
+(scope-edge a b)
+(scope-edge a c)
+!(test (collapse (= (match &self (scope-edge z $x) $x) b)) ())
+!(test (collapse (let false (= b (match &self (scope-edge a $x) $x)) other)) (other))
+!(test (collapse (let true (= (match &self (scope-edge a $x) $x) b) same)) (same))
+!(test (collapse (let $f (#+ 40) (progn (= ($f $y) 42) $y))) (2))
+!(test (collapse (= a b)) (false))

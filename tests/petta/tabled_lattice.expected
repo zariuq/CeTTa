@@ -1,6 +1,7 @@
 true
 true
 true
+true
 ((a 3) (b 1) (c 2) (d 4))
 (4)
 ((a 4) (b 3) (c 2))

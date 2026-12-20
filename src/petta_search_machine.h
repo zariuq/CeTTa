@@ -768,6 +768,9 @@ typedef struct {
      * registering nothing.  NULL: it defines none. */
     bool (*foreign_predicate_defined)(
         void *context, SymbolId name, CettaExprLen arity);
+    /* A program function with no current equation may have live rows
+     * asserted for the same source arity in the predicate store. */
+    bool (*source_predicate)(void *context, Space *space, SymbolId name, CettaExprLen arity);
     /* Whether NAME at ARITY arguments is a function of PeTTa's library
      * still as the library defines it, no Prolog the program ran having
      * redefined it.  NULL: the session has no such library. */

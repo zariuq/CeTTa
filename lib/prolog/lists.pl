@@ -1,11 +1,31 @@
 :- module(lists, [member/2, memberchk/2, append/3, append/2, reverse/2, flatten/2, last/2, select/3,
-                  list_to_set/2, sum_list/2, min_list/2, max_list/2, nth0/3, nth0/4, nth1/3, nth1/4]).
+                  list_to_set/2, sum_list/2, min_list/2, max_list/2, nth0/3, nth0/4, nth1/3, nth1/4,
+                  same_length/2, intersection/3, subtract/3, numlist/3]).
+
+same_length([], []).
+same_length([_|Xs], [_|Ys]) :- same_length(Xs, Ys).
 
 % Carry the next alternative in the tail so the final proof is deterministic.
 member(X, [H|T]) :- member_tail(T, X, H).
 member_tail(_, X, X).
 member_tail([H|T], X, _) :- member_tail(T, X, H).
 memberchk(X, Xs) :- member(X, Xs), !.
+
+% Each element commits to its first unifier in the second list.
+intersection([], _, []).
+intersection([X|Xs], Ys, Zs) :-
+    ( memberchk(X, Ys) -> Zs = [X|Rest] ; Zs = Rest ),
+    intersection(Xs, Ys, Rest).
+
+subtract([], _, []).
+subtract([X|Xs], Ys, Zs) :-
+    ( memberchk(X, Ys) -> Zs = Rest ; Zs = [X|Rest] ),
+    subtract(Xs, Ys, Rest).
+
+numlist(Lo, Hi, List) :-
+    must_be(integer, Lo), must_be(integer, Hi), Lo =< Hi, numbers(Lo, Hi, List).
+numbers(Lo, Hi, [Lo|Rest]) :-
+    ( Lo == Hi -> Rest = [] ; Next is Lo+1, numbers(Next, Hi, Rest) ).
 
 append([], Ys, Ys).
 append([X|Xs], Ys, [X|Zs]) :- append(Xs, Ys, Zs).

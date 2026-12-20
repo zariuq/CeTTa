@@ -108,6 +108,114 @@ static void add(Trial *t, Space *space, const char *text) {
     space_add_atom_id(space, term(t, text));
 }
 
+static void check_visible_copies(Trial *t, SpaceEntry *entry, const char *expected) {
+    Atom **candidates = NULL;
+    CettaCount count = 0;
+    assert(space_entry_candidates(entry, atom_of(t, "(seen $x)"), &candidates, &count));
+    int copies[256] = {0};
+    for (const char *v = expected; *v; ++v)
+        ++copies[(unsigned char)*v];
+    for (CettaIndex i = 0; i < count; ++i) {
+        Atom *a = candidates[i];
+        if (a->kind != ATOM_EXPR || a->expr.len != 2 || !atom_is_symbol(a->expr.elems[0], "seen"))
+            continue;
+        const char *name = atom_name_cstr(a->expr.elems[1]);
+        assert(name && name[0] && !name[1]);
+        if (!copies[(unsigned char)name[0]])
+            fprintf(stderr, "expected %s, unexpected %s at %zu of %zu\n",
+                    expected, name, (size_t)i, (size_t)count);
+        assert(--copies[(unsigned char)name[0]] >= 0);
+    }
+    for (size_t i = 0; i < 256; ++i) {
+        if (copies[i] != 0)
+            fprintf(stderr, "expected %s, missing %d occurrences of %c\n",
+                    expected, copies[i], (int)i);
+        assert(!copies[i]);
+    }
+    free(candidates);
+}
+
+static void composed_read_trial(void) {
+    Trial t;
+    trial_open(&t, "petta");
+    Space *root = trial_space(&t, SPACE_KIND_ATOM);
+    Space *module = trial_space(&t, SPACE_KIND_ATOM);
+    Space *extra = trial_space(&t, SPACE_KIND_ATOM);
+    add(&t, root, "(seen a)");
+    add(&t, module, "(seen z)");
+    assert(space_mark_imported_prefix(module));
+    add(&t, module, "(seen b)");
+    add(&t, module, "(seen b)");
+    add(&t, extra, "(seen c)");
+    assert(space_add_dependency(root, module));
+    SpaceEntry before, middle, after;
+    assert(space_entry_open(root, &before));
+    check_visible_copies(&t, &before, "abb");
+    assert(space_remove(module, atom_of(&t, "(seen b)")));
+    add(&t, module, "(seen x)");
+    assert(space_entry_written(&before));
+    assert(space_entry_open(root, &middle));
+    assert(space_add_dependency(root, extra));
+    add(&t, root, "(seen x)");
+    assert(space_remove(module, atom_of(&t, "(seen x)")));
+    assert(space_entry_open(root, &after));
+    check_visible_copies(&t, &before, "abb");
+    check_visible_copies(&t, &middle, "abx");
+    check_visible_copies(&t, &after, "abxc");
+    space_entry_close(&middle);
+    space_entry_close(&before);
+    space_entry_close(&after);
+
+    /* An unheld point cannot be revived after a module write. */
+    assert(space_entry_begin(root, &before));
+    add(&t, extra, "(unrelated 0)");
+    assert(!space_entry_reacquire(root, &before));
+    assert(space_entry_open(root, &before));
+    space_note_external_backend_mutation(module);
+    assert(space_entry_written(&before) && space_entry_lost(&before));
+    space_entry_close(&before);
+
+    Space *own = malloc(sizeof(*own));
+    assert(own && space_init_module_own_view(own, module));
+    t.spaces[t.space_len++] = own;
+    assert(space_entry_open(own, &before));
+    assert(space_module_own_view_select(own, extra));
+    assert(space_entry_open(own, &middle));
+    add(&t, module, "(seen d)");
+    space_module_own_view_release(own, extra);
+    assert(space_entry_open(own, &after));
+    check_visible_copies(&t, &before, "b");
+    check_visible_copies(&t, &middle, "c");
+    check_visible_copies(&t, &after, "bd");
+    space_entry_close(&middle);
+    space_entry_close(&before);
+    space_entry_close(&after);
+
+    Space *base = trial_space(&t, SPACE_KIND_ATOM);
+    add(&t, base, "(seen a)");
+    add(&t, base, "(seen b)");
+    add(&t, base, "(seen c)");
+    Space *overlay = malloc(sizeof(*overlay));
+    assert(overlay);
+    space_init_overlay(overlay, base);
+    t.spaces[t.space_len++] = overlay;
+    add(&t, overlay, "(seen d)");
+    assert(space_entry_open(overlay, &before));
+    assert(space_remove(overlay, atom_of(&t, "(seen b)")));
+    assert(space_truncate64(overlay, 1));
+    check_visible_copies(&t, &before, "abcd");
+    /* An unreported change to the positional base must never be
+     * mistaken for the original prefix. */
+    assert(space_replace_occurrence(base, 0, term(&t, "(seen a)"), term(&t, "(seen e)"))
+           == SPACE_REPLACE_IN_PLACE);
+    assert(space_entry_written(&before) && space_entry_lost(&before));
+    space_entry_close(&before);
+    assert(space_entry_open(overlay, &after));
+    check_visible_copies(&t, &after, "e");
+    space_entry_close(&after);
+    trial_close(&t);
+}
+
 static AtomId part(Trial *t, AtomId id, CettaPartPath path) {
     AtomId found = CETTA_ATOM_ID_NONE;
     assert(cetta_part_at(t->universe, id, path, &found) == CETTA_PART_OK);
@@ -1589,6 +1697,7 @@ static void gslt_operand_equation_trial(void) {
 }
 
 int main(int argc, char **argv) {
+    composed_read_trial();
     sharing_trial();
     convention_trial();
     gslt_operand_equation_trial();

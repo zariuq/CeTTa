@@ -190,6 +190,10 @@ static void leaf(Writer *w, Term *x) {
             quoted_name(w, name, '"');
         else
             emit_name(w, name);
+    } else if (pl_tag(x) == PL_NULLARY) {
+        spelling(w, pl_name(x));
+        emit_text(w, "()");
+        w->last = SEPARATOR;
     } else if (pl_tag(x) == FUNCTOR)
         spelling(w, pl_name(x));
     else {

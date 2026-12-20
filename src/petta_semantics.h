@@ -535,8 +535,8 @@ Atom *petta_semantics_private_procedure_formal(
     Arena *arena, SymbolId name, int64_t arity);
 Atom *petta_semantics_private_procedure_error(
     Arena *arena, SymbolId name, int64_t arity, const char *predicate);
-/* instantiation_error in context(Module:Name/Arity, _): the predicate needed
- * a bound argument. */
+Atom *petta_semantics_predicate_context(
+    Arena *, const char *module, const char *name, int64_t arity);
 /* A read of a state name that was never set: the reference's nb_getval/2
  * raises existence_error(variable, Name). */
 Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name);
@@ -548,6 +548,7 @@ bool petta_semantics_state_name(const Atom *name);
  * for change-state! and bind! of (new-state V); an instantiation error for
  * an unbound name, a type error otherwise (P-ERR-5). */
 Atom *petta_semantics_state_name_error(Arena *arena, Atom *name, bool write);
+/* An unbound argument where the predicate needed a bound one. */
 Atom *petta_semantics_instantiation_error(
     Arena *arena, const char *module, const char *name, int64_t arity);
 /* Public removal needs a bound atom and, for an equation, a bound function
@@ -874,9 +875,9 @@ Atom *petta_semantics_partial_value_with_evidence(
     Atom *evidence);
 /* The type evidence a partial value carries, or NULL. */
 Atom *petta_semantics_partial_evidence(const Atom *partial);
-/* A returned function carries its remaining ground arrow in the same
- * private evidence slot as a named partial's declaration instances. */
-Atom *petta_semantics_result_arrow(const Atom *value);
+/* A returned function carries the remaining arrows of the declarations
+ * selected by its creator. A named partial carries full declaration instances. */
+Atom *petta_semantics_result_arrows(const Atom *value);
 /* Whether VALUE is a partial value carrying type evidence, or holds one
  * among the arguments of the partial values it is made of. */
 bool petta_semantics_value_carries_partial_evidence(const Atom *value);

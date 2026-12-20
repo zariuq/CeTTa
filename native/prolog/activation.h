@@ -20,6 +20,9 @@ typedef struct PlScan {
     Cursor cursor;
     PlFrame *frames, *roots;
     bool crossed, printed;
+    /* A paused binding trail can still read borrowed clause constants
+     * while its continuation is operating on a different heap. */
+    uint64_t paused_epoch;
     uint64_t *root_labels;
     CettaFrameIdentity locals;
     CettaAnswerStorageAccount *answers;
@@ -32,6 +35,9 @@ typedef struct PlScan {
 #ifdef CETTA_PROLOG_OBSERVE
     Pl *owner;
 #endif
+    struct PlVariableOrder *order;
+    Arena *survivor;
+    size_t last_full;
 } Scan;
 
 /* The compacted root packs survivors of distinct activations, whose
@@ -106,13 +112,21 @@ Atom *pl_ordered_image(Pl *, Atom *);
 Atom *pl_fresh_image(Scan *, Atom *);
 bool pl_list_output(Pl *, Atom *);
 PlFrame *pl_variable_frame(Scan *, Atom *);
+struct PlVariableOrder *pl_variable_order(Pl *);
+uint32_t pl_variable_age(struct PlVariableOrder *, VarId);
+int pl_compare_active(Pl *, Atom *, Atom *);
+bool pl_run_primitive(Pl *, const Code *, PlFrame *);
+size_t pl_sort_active(Pl *, Atom **, size_t, bool, bool);
+Goal *pl_invoke_clauses(Pl *, Pred *, Atom *, Goal *);
 bool pl_project_fact(Pl *, Goal *, Atom *const *, Clause *, bool);
 Goal *pl_collect_shared(Pl *, Goal *, Name, Atom *, Atom *, Atom *, Atom *);
 void pl_fresh_slots(Scan *, PlFrame *, uint32_t);
 Goal *pl_concat_goal(Pl *, Goal *, Atom *const *);
 bool pl_next_split(Pl *, Goal *);
 bool pl_apply_term(Pl *, Name, unsigned, Op, Atom *const *);
+Tag pl_constructor_category(Scan *, const Atom *);
 Term *pl_observe_term(Pl *, Atom *, Atom *);
+Term *pl_observe_tuple(Pl *, Term *, PlFrame *);
 Term *pl_output_term(Pl *, Atom *, Atom *, PlFrame *);
 
 #endif

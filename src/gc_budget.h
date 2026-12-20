@@ -30,4 +30,11 @@ static inline size_t cetta_gc_collection_budget(size_t configured,
         cetta_gc_nursery_budget(configured, retained_bytes));
 }
 
+/* Immutable survivors may stay where they are until the destination
+ * has doubled since the last full copy. Mutable edges require their
+ * own liveness pass and cannot use this bound alone. */
+static inline bool cetta_gc_keep_survivors(size_t occupied, size_t last_full) {
+    return occupied / 2u < last_full;
+}
+
 #endif

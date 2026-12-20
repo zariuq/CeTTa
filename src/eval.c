@@ -4793,11 +4793,9 @@ static bool grounded_dispatch_is_deterministic_equations_run_data(
     Atom *head) {
     if (!head || head->kind != ATOM_SYMBOL)
         return false;
-    SymbolId head_id = head->sym_id;
-    const char *name =
-        head_id == SYMBOL_ID_NONE ? NULL : symbol_bytes(g_symbols, head_id);
-    return name &&
-           strcmp(name, "__cetta_lib_deterministic_equations_run_data") == 0;
+    static const char name[] = "__cetta_lib_deterministic_equations_run_data";
+    SymbolSpelling text = symbol_spelling(g_symbols, head->sym_id);
+    return text.len == sizeof(name) - 1u && !memcmp(text.bytes, name, sizeof(name) - 1u);
 }
 
 static bool grounded_dispatch_accepts_data_arg(Atom *head, uint32_t arg_index) {
@@ -8032,10 +8030,11 @@ static AtomId petta_scope_lambda_form_id(
     return result;
 }
 
-void cetta_petta_prepare_document_forms(
-    Space *space, TermUniverse *universe, AtomId *atom_ids, int atom_count) {
+AtomId *cetta_petta_prepare_declarations(
+    Space *space, TermUniverse *universe, AtomId *atom_ids, int atom_count, Arena *arena) {
     if (!universe || !atom_ids || atom_count <= 0)
-        return;
+        return atom_ids;
+    AtomId *code = atom_ids;
     bool as_patterns = cetta_petta_profile_admits_data_and_as_patterns();
     SymbolId as_pattern = as_patterns
         ? symbol_lookup_cstr(g_symbols, "@") : SYMBOL_ID_NONE;
@@ -8054,10 +8053,27 @@ void cetta_petta_prepare_document_forms(
         }
         bool query = index > 0 &&
             tu_sym(universe, atom_ids[index - 1]) == g_builtin_syms.bang;
-        atom_ids[index] = petta_scope_lambda_form_id(&unit, id, query, as_patterns ? &summary : NULL);
+        AtomId scoped = petta_scope_lambda_form_id(
+            &unit, id, query, as_patterns ? &summary : NULL);
+        /* A query is itself executable. A declaration has two readings:
+         * match and removal see the source, application sees the closure. */
+        atom_ids[index] = query ? scoped : id;
+        if (arena && scoped != atom_ids[index] && code == atom_ids) {
+            code = arena_alloc(arena, (size_t)atom_count * sizeof(*code));
+            if (!code)
+                break;
+            memcpy(code, atom_ids, (size_t)index * sizeof(*code));
+        }
+        code[index] = scoped;
     }
     cetta_symbol_index_free(&unit.signatures);
     free(unit.next);
+    return code;
+}
+
+void cetta_petta_prepare_document_forms(
+    Space *space, TermUniverse *universe, AtomId *atom_ids, int atom_count) {
+    cetta_petta_prepare_declarations(space, universe, atom_ids, atom_count, NULL);
 }
 
 static CettaLanguageId active_language_id(void) {
@@ -8843,6 +8859,10 @@ EvalSpaceMutationEffect eval_apply_space_addition_unchecked_static_from_source(
                 !cetta_shared_transition_scope_active()
             ? g_library_context->petta_program
             : NULL;
+    /* Facts change the space, but publish no executable definition or
+     * type evidence. They need no program observation on either side. */
+    if (program && !petta_program_atom_affects_metadata(payload))
+        program = NULL;
     const PettaPlanNode *add_plan = NULL;
     if (program && petta_program_admits_equation(program, payload)) {
         add_plan = petta_program_plan_dynamic_add(program, payload);
@@ -8870,9 +8890,8 @@ EvalSpaceMutationEffect eval_apply_space_addition_unchecked_static_from_source(
     }
     if (language_id == CETTA_LANGUAGE_PETTA)
         petta_specializer_note_mutation(target, payload);
-    if (program &&
-        !petta_program_observe_addition(
-            program, target, storage, payload, add_plan)) {
+    if (program && !cetta_library_petta_publish(
+            g_library_context, target, g_registry, storage, payload, CETTA_ATOM_ID_NONE, add_plan)) {
         /* Storage has committed, but its authoritative executable metadata
          * could not be recorded. A host engine must close after unwinding. */
         if (cetta_native_memory_failed && cetta_native_memory_failed() &&
@@ -19644,11 +19663,19 @@ static bool eval_prepared_pure_native_call(
     return true;
 }
 
+static bool he_prepared_value_head(Space *space, SymbolId head) {
+    return !space_he_dtt_active() && active_search_table_mode() == CETTA_TABLE_MODE_NONE &&
+           (!g_registry || !registry_lookup_id(g_registry, head)) &&
+           eval_prepared_pure_head_admitted(NULL, space, head);
+}
+
 static CettaPreparedPureSourceView prepared_pure_source_view_for_language(
         CettaLanguageId language_id, const Atom *source) {
     CettaPreparedPureSourceView view = {0};
     view.result_policy = cetta_language_call_result_policy(language_id);
     view.head_admitted = eval_prepared_pure_head_admitted;
+    if (language_id == CETTA_LANGUAGE_HE)
+        view.value_head_admitted = he_prepared_value_head;
     view.source_call_owned = eval_prepared_pure_source_call_owned;
     view.source_ownership_stamp = eval_prepared_pure_source_ownership_stamp;
     view.native_context = g_library_context;
@@ -48164,8 +48191,8 @@ static bool petta_eval_machine_is_data_constructor(
     PettaEvalMachineContext *context = opaque;
     if (!context || !context->data_ops || head == SYMBOL_ID_NONE)
         return false;
-    const char *name = symbol_bytes(g_symbols, head);
-    return name && strcmp(name, "data") == 0;
+    SymbolSpelling name = symbol_spelling(g_symbols, head);
+    return name.len == 4u && !memcmp(name.bytes, "data", 4u);
 }
 
 enum {
@@ -50302,6 +50329,15 @@ static bool petta_eval_machine_foreign_predicate_defined(
            petta_libpl_predicate_defined(
                eval_context->library_context->lib_prolog,
                name, (size_t)arity);
+}
+
+static bool petta_eval_machine_source_predicate(
+    void *context, Space *space, SymbolId name, CettaExprLen arity) {
+    PettaEvalMachineContext *ctx = context;
+    CettaLibraryContext *lib = ctx ? ctx->library_context : NULL;
+    return lib && lib->lib_prolog && !ctx->transaction &&
+        petta_program_source_arity(lib->petta_program, space, name, arity) &&
+        petta_libpl_dynamic_rows(lib->lib_prolog, name, arity + 1u);
 }
 
 static bool petta_eval_machine_library_function_current(
@@ -59827,6 +59863,14 @@ static bool petta_eval_machine_admits_root(
         eval_space_has_equations(space, head)) {
         return true;
     }
+    /* A document signature can acquire a predicate implementation
+     * before its first equation. Let the same call protocol as a nested
+     * occurrence decide whether this invocation is still data. */
+    if (head != SYMBOL_ID_NONE && g_library_context &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
+        petta_program_source_arity(g_library_context->petta_program, space, head,
+                                   expression->expr.len - 1u))
+        return true;
     if (head != SYMBOL_ID_NONE && g_library_context &&
         petta_eval_extension_named_arity(
             head, expression->expr.len - 1u).known) {
@@ -60479,6 +60523,7 @@ static PettaMachineHost petta_eval_machine_host(
             petta_eval_machine_foreign_named_arity_resolving,
         .foreign_predicate_defined =
             petta_eval_machine_foreign_predicate_defined,
+        .source_predicate = petta_eval_machine_source_predicate,
         .library_function_current =
             petta_eval_machine_library_function_current,
         .extension_call =

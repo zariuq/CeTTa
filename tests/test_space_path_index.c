@@ -292,6 +292,34 @@ static void test_nested_lead_choice(TermUniverse *universe, Arena *arena) {
 
 /* Every row of the first head is open. The term key alone cannot
  * distinguish them. An offer hands over as many occurrences as it priced. */
+static void test_open_erasure(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    SymbolId row = symbol_intern_cstr(g_symbols, "open-row");
+    Atom *a = atom_symbol(arena, "red");
+    Atom *x = atom_var(arena, "x");
+    Atom *query = atom(arena, row, x, a);
+    for (unsigned i = 0u; i < 64u; i++)
+        add(&space, atom(arena, row, atom_var(arena, "x"), a));
+    for (unsigned i = 0u; i < 4u; i++)
+        assert(!space_remove(&space, query));  /* ambiguous up to renaming */
+    /* A later exact occurrence wins even under another spelling. */
+    Atom *same = atom_var_with_id(arena, "another", x->var_id);
+    add(&space, atom(arena, row, same, a));
+    assert(space_remove(&space, query));
+    assert(!space_remove(&space, query));
+    assert(space_length64(&space) == 64u);
+    /* A single variant still goes. An ordinary query must see every
+     * occurrence, including the ones erasure distinguished by identity. */
+    Atom *b = atom_symbol(arena, "blue");
+    add(&space, atom(arena, row, atom_var(arena, "y"), b));
+    assert(space_remove(&space, atom(arena, row, x, b)));
+    assert(space_length64(&space) == 64u);
+    compare_query_reference(&space, arena, query);
+    compare_query_reference(&space, arena, atom(arena, row, b, a));
+    space_free(&space);
+}
+
 static void test_open_term_posting(TermUniverse *universe, Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
@@ -1346,6 +1374,7 @@ int main(void) {
     test_flat_and_captured_readers(&universe, &scratch);
     test_uncertain_atoms_keep_rigid_prefixes(&universe, &scratch);
     test_nested_prefix_admission(&universe, &scratch);
+    test_open_erasure(&universe, &scratch);
     test_open_term_posting(&universe, &scratch);
     test_nested_paths(&universe, &scratch);
     test_nested_lead_choice(&universe, &scratch);

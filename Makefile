@@ -537,6 +537,7 @@ LIB_PROLOG_CONFIG_ID := disabled
 LIB_PROLOG_RPATH :=
 LIB_PROLOG_SRC := src/petta_libpl_stub.c native/prolog/provider.c
 endif
+LIB_PROLOG_SRC += src/petta_predicate_delay.c
 HTTP_ENABLED := 0
 HTTP_PROVIDER_CURL := 0
 HTTP_PROVIDER_EMSCRIPTEN := 0
@@ -27539,7 +27540,7 @@ test-petta-type-policy: $(BIN)
 				actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
 					--lang petta $$profile tests/petta/$$fixture.metta); \
 				expected_file=tests/petta/$$fixture.expected; \
-				if [ "$(LIB_PROLOG_ENABLED)" != 1 ] && \
+				if [ -z "$$profile" ] && [ "$(LIB_PROLOG_ENABLED)" != 1 ] && \
 					[ -f tests/petta/$$fixture.disabled.expected ]; then \
 					expected_file=tests/petta/$$fixture.disabled.expected; \
 				fi; \
@@ -31179,7 +31180,7 @@ test-all: test-he-value-marks
 test-prepared-bound-heads: $(BIN) tests/support/check_prepared_bound_heads.py \
 		tests/support/prepared_bound_heads_expected.json
 	@$(CETTA_SCRIPT_RUN_ENV) PYTHONDONTWRITEBYTECODE=1 python3 \
-		tests/support/check_prepared_bound_heads.py ./$(BIN) --lanes petta,he,he-native
+		tests/support/check_prepared_bound_heads.py ./$(BIN) --lanes petta,he,he-native --jobs $(MAIN_CORPUS_JOBS)
 
 # Prime's lane runs with Prime's suite, in the build with Prime.
 .PHONY: test-prepared-bound-heads-prime
@@ -32345,7 +32346,7 @@ test-petta-conjunction-reads-one-state: $(BIN)
 		done; \
 	done; \
 	echo "PASS: a conjunctive match reads its space as it stood at the call, on the tier and in the machine, in both profiles"
-	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_conjunction_entry_reads.py ./$(BIN) --programs 300
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_conjunction_entry_reads.py ./$(BIN) --programs 300 $(if $(filter 1,$(ENABLE_PATHMAP_SPACE)),--pathmap)
 
 .PHONY: test-petta-host-answer-in-call-tail
 test-petta-semantics: test-petta-host-answer-in-call-tail
@@ -48975,7 +48976,6 @@ test-fs-write-standard-stream: $(BIN) tests/fs_write_standard_stream.metta tests
 	fi
 
 .PHONY: test-petta-imported-host-bridges
-ifeq ($(LIB_PROLOG_ENABLED),1)
 test-petta-imported-host-bridges: $(BIN) \
   tests/petta/libpl_native_return_data.metta tests/petta/libpl_native_return_data.expected
 	@set -eu; \
@@ -48990,14 +48990,9 @@ test-petta-imported-host-bridges: $(BIN) \
 	$(CETTA_BIN_INVOKE) --lang petta tests/petta/imported_swrite.metta > "$$actual"; \
 	diff -u tests/petta/imported_swrite.expected "$$actual"; \
 	echo "PASS: imported Prolog eval and swrite host bridges"
-else
-test-petta-imported-host-bridges:
-	@echo "test-petta-imported-host-bridges requires ENABLE_LIB_PROLOG=1" >&2
-	@exit 1
-endif
 
 .PHONY: test-petta-imported-python-host-bridge
-ifeq ($(ENABLE_CPYTHON)$(LIB_PROLOG_ENABLED),11)
+ifeq ($(ENABLE_CPYTHON),1)
 test-petta-imported-python-host-bridge: $(BIN)
 	@set -eu; \
 	actual=$$(mktemp "$(BOOTSTRAP_TMPDIR)/petta-imported-python-host.XXXXXX"); \
@@ -49008,13 +49003,13 @@ test-petta-imported-python-host-bridge: $(BIN)
 	echo "PASS: imported Prolog to Python callback boundary"
 else
 test-petta-imported-python-host-bridge:
-	@echo "test-petta-imported-python-host-bridge requires BUILD=cpython and ENABLE_LIB_PROLOG=1" >&2
+	@echo "test-petta-imported-python-host-bridge requires BUILD=cpython" >&2
 	@exit 1
 endif
 
-test-petta-search-machine: test-petta-imported-host-bridges
-ifeq ($(ENABLE_CPYTHON)$(LIB_PROLOG_ENABLED),11)
-test-petta-libpl: test-petta-imported-python-host-bridge
+test-petta-search-machine: test-petta-imported-host-bridges test-petta-libpl-callback-source
+ifeq ($(ENABLE_CPYTHON),1)
+test-petta-libpl test-prolog-provider: test-petta-imported-python-host-bridge
 endif
 
 # The native result protocol distinguishes a missing answer, a completed
@@ -50132,11 +50127,7 @@ test-petta-comparison-authority: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_comparison_authority.py ./$(BIN) --library $(LIB_PROLOG_ENABLED)
 
 test-petta-libpl-callback-source: $(BIN)
-ifeq ($(LIB_PROLOG_ENABLED),1)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_libpl_callback_source.py ./$(BIN)
-else
-	@echo "SKIP: Prolog callback source entry (embedded Prolog disabled)"
-endif
 
 ifeq ($(LIB_PROLOG_ENABLED),1)
 PETTA_CALLBACK_PROBE = runtime/libpl_callback_probe-$(BUILD_OBJ_TAG).so
@@ -50163,9 +50154,6 @@ endif
 test-petta-libpl: test-petta-libpl-concurrent-arity
 test-petta-libpl-concurrent-arity: $(BIN)
 	@set -eu; \
-	if [ "$(LIB_PROLOG_ENABLED)" != 1 ]; then \
-		echo "SKIP: concurrent Prolog callbacks (embedded Prolog disabled)"; exit 0; \
-	fi; \
 	expected=$$(cat tests/petta/libpl_callback_concurrent_arity.expected); \
 	for run in $$(seq 1 40); do \
 		status=0; actual=$$(timeout 60 $(CETTA_BIN_INVOKE) --lang petta \

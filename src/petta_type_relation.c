@@ -661,9 +661,13 @@ static bool petta_type_answers_fresh(
      * builds may inline the intervening bound wrapper. */
     if (!petta_type_stack_available())
         return false;
-    Atom *arrow = petta_semantics_result_arrow(subject);
-    if (arrow)
-        return petta_type_list_push(out, arrow);
+    Atom *arrows = petta_semantics_result_arrows(subject);
+    if (arrows) {
+        for (CettaExprIndex i = 0; i < arrows->expr.len; ++i)
+            if (!petta_type_list_push(out, arrows->expr.elems[i]))
+                return false;
+        return true;
+    }
     bool found = false;
     if (!petta_type_fact_lookup(space, arena, subject, NULL, out, &found))
         return false;
@@ -1163,10 +1167,10 @@ static bool petta_type_answers_bound(
     Space *space, Arena *arena, Atom *subject, Atom *target, PeTTaTypeList *out) {
     if (!petta_type_stack_available())
         return false;
-    Atom *arrow = petta_semantics_result_arrow(subject);
-    if (arrow) {
-        PeTTaTypeList one = {.items = &arrow, .length = 1u};
-        return petta_type_append_matching(arena, &one, target, out);
+    Atom *arrows = petta_semantics_result_arrows(subject);
+    if (arrows) {
+        PeTTaTypeList types = {.items = arrows->expr.elems, .length = (uint32_t)arrows->expr.len};
+        return petta_type_append_matching(arena, &types, target, out);
     }
     /* A ground tree of constructors read at a closed type: one walk instead
      * of a query a node (petta_type_walk_once). */

@@ -26,6 +26,7 @@ CettaProofAtomStatus __wrap_cetta_proof_atom_materialize(TermUniverse *u, const 
 #include "library.h"
 
 static bool refuse_authority_table, refuse_seal_storage;
+static unsigned realloc_until_refusal;
 void *cetta_test_refuse_realloc_target;
 unsigned cetta_test_refused_link_reserves;
 void *__real_cetta_fallible_calloc(size_t count, size_t width);
@@ -34,11 +35,36 @@ void *__wrap_cetta_fallible_calloc(size_t count, size_t width) {
 }
 void *__real_cetta_fallible_realloc(void *old, size_t size);
 void *__wrap_cetta_fallible_realloc(void *old, size_t size) {
+    if (realloc_until_refusal && !--realloc_until_refusal)
+        return NULL;
     if (cetta_test_refuse_realloc_target && cetta_test_refuse_realloc_target == old) {
         ++cetta_test_refused_link_reserves;
         return NULL;
     }
     return refuse_seal_storage ? NULL : __real_cetta_fallible_realloc(old, size);
+}
+
+static void checked_removal_reservation(TermUniverse *u, Arena *arena) {
+    Space s;
+    space_init_with_universe(&s, u);
+    for (int i = 0; i < 160; ++i)
+        space_add(&s, atom_int(arena, i));
+    assert(space_remove_logical_positions(&s, (CettaIndex[]){1}, 1));
+    SpaceReadToken before = space_read_token(&s);
+    CettaIndex positions[] = {4, 149};
+    for (unsigned fail = 1; fail <= 2; ++fail) {
+        realloc_until_refusal = fail;
+        assert(!space_remove_logical_positions(&s, positions, 2));
+        realloc_until_refusal = 0;
+        assert(space_read_token_prefix_intact(before) && space_length64(&s) == 159);
+        for (int i = 0; i < 159; ++i)
+            assert(space_get_at64(&s, i)->ground.ival == i + (i > 0));
+    }
+    assert(space_remove_logical_positions(&s, positions, 2));
+    assert(space_length64(&s) == 157);
+    for (int i = 0; i < 157; ++i)
+        assert(space_get_at64(&s, i)->ground.ival == i + (i > 0) + (i >= 4) + (i >= 148));
+    space_free(&s);
 }
 
 static void checked_authority_paths(TermUniverse *u, Arena *arena) {
@@ -319,6 +345,7 @@ int main(void) {
     puts("PASS: failed reverse-link reservation leaves two dirty spaces and their binding unchanged; retry registers both importers");
     checked_swap_authority(&universe, &arena);
     checked_authority_paths(&universe, &arena);
+    checked_removal_reservation(&universe, &arena);
     checked_renamed_authority(&universe, &arena);
     puts("PASS: deep cyclic imports, copied overlays, nested equation symbols and allocation refusal preserve write authority");
     puts("PASS: native batch refuses conflicting authority before any swap; successful swaps preserve both brands");

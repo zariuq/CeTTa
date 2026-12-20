@@ -59,7 +59,15 @@ static Atom *argument(Pl *p, Term *value, unsigned depth) {
                 return NULL;
         return atom_expr(p->heap, items, n);
     }
-    if (pl_arity(value) || (pl_tag(value) == PL_OPAQUE && pl_is_reference(pl_leaf_atom(value)))) {
+    if (pl_compound(value) && !strcmp(pl_name(value), "-")) {
+        unsigned n = pl_arity(value);
+        Atom **items = pl_raw(p->heap, (n + 1) * sizeof(*items));
+        for (unsigned i = 0; i < n; ++i)
+            if (!(items[i] = argument(p, arg(value, i), depth + 1)))
+                return NULL;
+        return operation(p, "py:tuple", items, n);
+    }
+    if (pl_compound(value) || (pl_tag(value) == PL_OPAQUE && pl_is_reference(pl_leaf_atom(value)))) {
         pl_type(p, "py_term", value);
         return NULL;
     }
@@ -83,7 +91,7 @@ static Atom *invoke(Pl *p, Term *spec) {
         object = operation(p, "py:import", (Atom *[]){atom_string(p->heap, "builtins")}, 1);
     while (object) {
         Term *part = has(spec, ":", 2) ? arg(spec, 0) : spec;
-        if (pl_tag(part) != FUNCTOR) {
+        if (!pl_callable(part)) {
             pl_type(p, "callable", part);
             return NULL;
         }
@@ -91,7 +99,7 @@ static Atom *invoke(Pl *p, Term *spec) {
         if (!object)
             return NULL;
         unsigned n = pl_arity(part);
-        if (n) {
+        if (pl_compound(part)) {
             Atom **args = pl_raw(p->heap, (n + 1) * sizeof(*args));
             args[0] = object;
             for (unsigned i = 0; i < n; ++i)
@@ -166,7 +174,7 @@ static Term *result(Pl *p, Atom *value, bool strings, bool objects, Sequence *ou
         pl_error(p, "representation_error", "max_arity", NULL);
         return NULL;
     }
-    Term *tuple = functor(p, "-", n);
+    Term *tuple = pl_application(p, intern(p, "-"), n);
     pl_fill(tuple, 0, fields, n);
     return tuple;
 unsupported:
