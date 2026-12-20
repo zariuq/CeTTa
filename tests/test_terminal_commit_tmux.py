@@ -36,7 +36,7 @@ def run_tmux_commit_check(cetta_bin: Path, repo_root: Path, cols: int) -> None:
     heredoc_open = "cat <<'EOF'"
     heredoc_body = "  indent_two && echo \"hello world\" | awk '{print $1}' --extra-long-argument-segment-for-wrapping-at-40-cols"
     heredoc_close = "EOF"
-    long_path = "/home/agent/.local/state/runtime-x/artifacts/2026-11-21/very-long-session-directory-name/command-output-0001.log"
+    long_path = "/mock/agent/.local/state/runtime-x/artifacts/2026-11-21/very-long-session-directory-name/command-output-0001.log"
 
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
