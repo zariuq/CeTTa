@@ -238,3 +238,5 @@
 [((Error (_new-state "hi" (String)) (BadType Number (StateMonad String))) (Error (new-state "hi") (BadType Number (StateMonad String))))]
 [((Error (add-atom ModuleSpace(GroundingSpace-top) r6-seen) (BadType Number (->))))]
 [()]
+[((Error (r8-eager 3) NoReturn))]
+[((Error (r8-held (+ 1 2)) NoReturn))]
