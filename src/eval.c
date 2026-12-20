@@ -5051,9 +5051,8 @@ static Atom *rewrite_error_call(Arena *a, Atom *syntax_atom, Atom *result) {
 static inline bool dispatch_native_implementation(Space *space, Arena *arena,
     Atom *head, Atom **arguments, uint32_t count, bool checked,
     CettaCallOutcome *outcome) {
-    /* A library's native goes to the libraries, which alone serve it. */
-    if (!(head && head->kind == ATOM_SYMBOL &&
-          grounded_dispatch_declines_head(atom_symbol_current_id(head))) &&
+    /* Some library operations have a grounded provider of their own. */
+    if (!grounded_dispatch_declines_head(head) &&
         (checked
             ? grounded_call_with_operand_types(arena, head, arguments, count, true, outcome)
             : grounded_call(arena, head, arguments, count, outcome)))

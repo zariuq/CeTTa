@@ -47,7 +47,7 @@ bool grounded_op_is_binary_numeric(SymbolId head);
 /* Whether grounded_dispatch declines HEAD before it reads an argument: a
  * library's native operation that no core grounded operation shares, which
  * only the session's libraries serve. */
-bool grounded_dispatch_declines_head(SymbolId head);
+bool grounded_dispatch_declines_head(const Atom *head);
 
 /* Run a grounded operation and report what it did (call_outcome.h): its
  * value; FAILURE for PeTTa's no-result; RAISED for the error it raised.

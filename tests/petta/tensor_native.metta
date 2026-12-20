@@ -64,3 +64,6 @@
 !(tensor:to-expr (tensor:matvec-selected-with auto (tensor:from f64 (2 3) (1 2 3 4 5 6)) (tensor:from f64 (3) (2 -1 0.5)) (tensor:indices (1 0 1))))
 !(== (tensor:matvec-with (tensor:matvec-provider) (tensor:from f64 (1 3) (1 2 3)) (tensor:from f64 (3) (2 -1 0.5))) (tensor:matvec-with scalar4 (tensor:from f64 (1 3) (1 2 3)) (tensor:from f64 (3) (2 -1 0.5))))
 !(tensor:matvec-with unknown-provider (tensor:from f64 (1 1) (1)) (tensor:from f64 (1) (1)))
+; Both the fixed operation names and the run-time cast must reach the dense provider.
+!(let $t (tensor:from f64 (2) (1.0 2.0))
+   ((tensor:dtype $t) (tensor:shape $t) (tensor:dtype (tensor:cast f32 $t)) (tensor:sum $t)))
