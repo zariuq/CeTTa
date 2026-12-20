@@ -50804,7 +50804,7 @@ SUITE_CORRECTNESS_GATES += test-list-numeric-sequences
 runtime/test_postings-$(BUILD_OBJ_TAG): tests/support/test_postings.c src/library_postings.c src/library_postings.h src/generated/postings_descriptors.generated.h src/tensor.c src/tensor.h src/native_handle.c src/atom.c src/binding/frame_identity.c src/name_key.c $(SYMBOL_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_NATIVE_HANDLE_TEST_HOOKS \
-		-Wl,--wrap=malloc,--wrap=calloc,--wrap=cetta_shared_transition_guard_acquire,--wrap=cetta_shared_transition_guard_release -o $@ tests/support/test_postings.c \
+		-Wl,--wrap=malloc,--wrap=calloc,--wrap=cetta_shared_transition_guard_acquire,--wrap=cetta_shared_transition_guard_release,--wrap=cetta_guard_section_end -o $@ tests/support/test_postings.c \
 		src/library_postings.c src/tensor.c src/native_handle.c src/atom.c src/binding/frame_identity.c src/name_key.c \
 		$(SYMBOL_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(STANDALONE_LDFLAGS)
 

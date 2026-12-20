@@ -76,7 +76,7 @@ static bool exact_by_walk(const Atom *atom) {
 static bool he_marker_by_walk(const Atom *atom, void *unused) {
     (void)unused;
     if (atom->kind != ATOM_SYMBOL) return false;
-    const char *name = symbol_bytes(g_symbols, atom->sym_id);
+    const char *name = atom_symbol_bytes(atom);
     return strcmp(name, "Empty") == 0 || strcmp(name, "NotReducible") == 0;
 }
 

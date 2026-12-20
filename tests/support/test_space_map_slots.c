@@ -286,7 +286,7 @@ static void test_heap(const char *snapshot_path) {
     CHECK(mutstore_omap_get(st, d, str("a"), &val) && same(val, num(11)));
     CHECK(mutstore_omap_get_i64(st, d, 3, &val) && same(val, str("three")));
     CHECK(!mutstore_omap_get_i64(st, d, 4, &val));
-    SymbolId f = atom_symbol(&g_arena, "field")->sym_id;
+    SymbolId f = atom_symbol_current_id(atom_symbol(&g_arena, "field"));
     CHECK(mutstore_rec_set_sym(st, r, f, num(5)));
     CHECK(mutstore_rec_get_sym(st, r, f, &val) && same(val, num(5)));
 
