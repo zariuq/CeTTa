@@ -2307,12 +2307,22 @@ static bool dtt_has_free_type_vars(Atom *type) {
     return found;
 }
 
+static Atom *dtt_type_dependencies(Arena *arena, Atom *resolved) {
+    if (!dtt_contains_binder(resolved)) return resolved;
+    DttAtoms free_vars = {0};
+    dtt_free_type_vars(resolved, &free_vars);
+    Atom *indices = atom_expr(arena, free_vars.items, free_vars.len);
+    dtt_atoms_free(&free_vars);
+    return indices;
+}
+
 static HeEqualities dtt_equalities(Dtt *d) {
     return (HeEqualities){ .space = d->space, .arena = d->arena, .conversion = true,
                            .meet = dtt_types_meet, .context = d,
                            .budget = d->budget,
                            .resolve = dtt_instantiate_context_type,
-                           .has_free_vars = dtt_has_free_type_vars };
+                           .has_free_vars = dtt_has_free_type_vars,
+                           .dependencies = dtt_type_dependencies };
 }
 
 /* The typing a call has once its arguments' types meet its parameters'. */

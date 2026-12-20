@@ -28653,6 +28653,8 @@ typedef struct {
      * variables, which stay as written. */
     Atom *(*resolve)(Arena *arena, Atom *type, const Bindings *bindings);
     bool (*has_free_vars)(Atom *type);
+    /* Project out locally bound indices before testing shared variables. */
+    Atom *(*dependencies)(Arena *arena, Atom *resolved);
 } HeEqualities;
 
 /* Whether a function type has a dependent position, (: $x T), whose variable
@@ -28729,21 +28731,30 @@ static bool he_types_share_var(Atom *left, Atom *right) {
     return false;
 }
 
+/* The variables a comparison could still learn about. Resolve aliases
+ * using the same scope as the comparison itself. A bound arrow parameter
+ * cannot connect two separate postponed constraints. */
+static Atom *he_type_dependencies(const HeEqualities *eq, const Bindings *bindings,
+                                  Atom *type) {
+    Atom *resolved = he_resolve_type(eq, bindings, type);
+    return eq->dependencies && resolved && atom_has_vars(resolved)
+        ? eq->dependencies(eq->arena, resolved) : resolved;
+}
+
 static bool he_later_may_bind(const HeEqualities *eq, Atom *actual, Atom *formal,
                               const Bindings *bindings, const HeLater *later) {
     if (later->parts) return true;
     if (later->count == 0u && !later->pending) return false;
-    if (atom_has_vars(actual)) return true;
-    Arena *a = eq->arena;
-    Atom *indices = bindings_apply_if_vars(bindings, a, formal);
-    if (!atom_has_vars(indices)) return false;
+    if (atom_has_vars(actual) && (!eq->has_free_vars ||
+        eq->has_free_vars(he_resolve_type(eq, bindings, actual)))) return true;
+    Atom *indices = he_type_dependencies(eq, bindings, formal);
+    if (!indices || !atom_has_vars(indices)) return false;
     for (CettaExprIndex i = 0u; i < later->count; i++)
-        if (he_types_share_var(indices, bindings_apply_if_vars(
-                bindings, a, later->parameters[i])))
+        if (he_types_share_var(indices, he_type_dependencies(eq, bindings, later->parameters[i])))
             return true;
     for (const HePending *p = later->pending; p; p = p->next)
-        if (he_types_share_var(indices, bindings_apply_if_vars(bindings, a, p->formal)) ||
-            he_types_share_var(indices, bindings_apply_if_vars(bindings, a, p->actual)))
+        if (he_types_share_var(indices, he_type_dependencies(eq, bindings, p->formal)) ||
+            he_types_share_var(indices, he_type_dependencies(eq, bindings, p->actual)))
             return true;
     return false;
 }
@@ -28878,6 +28889,8 @@ static const HePending *he_pending_in_order(Arena *a, const HePending *list) {
     return first;
 }
 
+enum { HE_PENDING_ROUND_LIMIT = 256 };
+
 static void he_solve_pending(const HeEqualities *eq, const HePending *pending,
                              const Bindings *bindings, uint32_t rounds,
                              HeWays *out);
@@ -28987,7 +29000,7 @@ static void he_solve_pending(const HeEqualities *eq, const HePending *pending,
         he_ways_push(out, bindings, NULL);
         return;
     }
-    if (rounds >= 256u || !type_inference_step(eq->budget, 1)) {
+    if (rounds >= HE_PENDING_ROUND_LIMIT || !type_inference_step(eq->budget, 1)) {
         if (eq->budget)
             eq->budget->complete = false;
         he_ways_push(out, bindings, HE_PENDING_UNFINISHED);
@@ -29003,8 +29016,8 @@ static void he_solve_pending(const HeEqualities *eq, const HePending *pending,
     Atom **types = cetta_malloc(sizeof(*types) * count);
     uint32_t i = 0u;
     for (const HePending *p = pending; p; p = p->next, i++) {
-        Atom *both[2] = { bindings_apply_if_vars(bindings, a, p->formal),
-                          bindings_apply_if_vars(bindings, a, p->actual) };
+        Atom *both[2] = { he_type_dependencies(eq, bindings, p->formal),
+                          he_type_dependencies(eq, bindings, p->actual) };
         types[i] = atom_expr(a, both, 2u);
         grouped[i] = i == 0u;
     }

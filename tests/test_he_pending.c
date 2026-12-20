@@ -45,11 +45,15 @@ static void check_decisions(Dtt *d) {
     Bindings empty;
     bindings_init(&empty);
     HeWays answers = {0};
+    CettaTypeInferenceBudget budget = {.complete = true};
+    eq.budget = &budget;
     he_solve_pending(&eq, &row, &empty, HE_PENDING_ROUND_LIMIT, &answers);
-    assert(answers.round_limit && !answers.len);
+    assert(!budget.complete && answers.len == 1u &&
+           answers.pending[0] == HE_PENDING_UNFINISHED);
     he_ways_free(&answers);
+    budget.complete = true;
     he_solve_pending(&eq, &row, &empty, HE_PENDING_ROUND_LIMIT - 1u, &answers);
-    assert(!answers.round_limit && answers.len == 1u && !answers.pending[0]);
+    assert(budget.complete && answers.len == 1u && !answers.pending[0]);
     he_ways_free(&answers);
     /* Two comparisons of the same unknown must agree on one value.
      * Both can settle with a single search round still available. */
@@ -57,24 +61,26 @@ static void check_decisions(Dtt *d) {
     HePending second = {.position = 2, .formal = index, .actual = number};
     HePending first = {.position = 1, .formal = index, .actual = number, .next = &second};
     he_solve_pending(&eq, &first, &empty, HE_PENDING_ROUND_LIMIT - 1u, &answers);
-    assert(!answers.round_limit && answers.len == 1u && !answers.pending[0]);
+    assert(budget.complete && answers.len == 1u && !answers.pending[0]);
     assert(atom_eq(he_resolve_type(&eq, &answers.bindings[0], index), number));
     he_ways_free(&answers);
     second.actual = atom_symbol(d->arena, "String");
     he_solve_pending(&eq, &first, &empty, HE_PENDING_ROUND_LIMIT - 1u, &answers);
-    assert(!answers.round_limit && answers.len == 1u && answers.pending[0]);
+    assert(budget.complete && answers.len == 1u && answers.pending[0] &&
+           answers.pending[0] != HE_PENDING_UNFINISHED);
     assert(answers.pending[0]->position == 2);
     he_ways_free(&answers);
     assert(atom_eq(he_resolve_type(&eq, &empty, index), index));
 
     row.actual = atom_symbol(d->arena, "String");
     he_solve_pending(&eq, &row, &empty, 0u, &answers);
-    assert(!answers.round_limit && answers.len == 1u && answers.pending[0] == &row);
+    assert(budget.complete && answers.len == 1u && answers.pending[0] == &row);
     he_ways_free(&answers);
     CettaTypeInferenceBudget stopped = {.complete = false};
     eq.budget = &stopped;
     he_solve_pending(&eq, &row, &empty, 0u, &answers);
-    assert(!answers.len && !stopped.complete);
+    assert(!stopped.complete && answers.len == 1u &&
+           answers.pending[0] == HE_PENDING_UNFINISHED);
     he_ways_free(&answers);
     bindings_free(&empty);
 }
