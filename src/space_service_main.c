@@ -1859,8 +1859,10 @@ static Atom *query(Service *s, Arena *a, Atom *request, Store *st, bool counting
     Atom *pattern = part(request,5), *projection = counting ? pattern : part(request,6);
     SpaceOccurrenceCursor cursor;
     space_occurrence_cursor_init_empty(&cursor);
+    /* A first match, a page and its coordinates must name the same rows
+     * regardless of which index happened to serve the request. */
     if (!store_consistent(st) || !(positioned ? space_occurrence_cursor_init_scan(st->space,&cursor) :
-                                   space_occurrence_cursor_init(st->space,pattern,&cursor)))
+                                   space_occurrence_cursor_init_in_slot_order(st->space,pattern,&cursor)))
         return error(a,request,"backend");
     /* The consumer already has matching slots at the fenced revision. A
      * source-ordered cursor needs no permutation. Other access paths are
@@ -2092,7 +2094,7 @@ static const char *scope_current(Service *s, Store *st, ScopeView *view, uint64_
     SpaceOccurrenceCursor cursor; space_occurrence_cursor_init_empty(&cursor);
     const char *failure=NULL; size_t position=0; uint64_t examined=0;
     if (!decode(&terms,view->pattern,&pattern) ||
-        !space_occurrence_cursor_init(st->space,pattern,&cursor)) failure="backend";
+        !space_occurrence_cursor_init_in_slot_order(st->space,pattern,&cursor)) failure="backend";
     CettaIndex index; SpaceOccurrenceCursorStep step=SPACE_OCCURRENCE_CURSOR_END;
     while (!failure && (step=space_occurrence_cursor_next(&cursor,&index,NULL))==SPACE_OCCURRENCE_CURSOR_ITEM) {
         if ((examined++ & 255u)==0 && now_ms()>=deadline) { failure="query-time-limit"; break; }

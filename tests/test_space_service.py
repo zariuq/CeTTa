@@ -574,6 +574,22 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(first[5])
         self.assertTrue(last[5])
 
+    def test_indexed_first_and_pages_follow_the_same_stored_order(self):
+        for backend in ("native", "native-ordered"):
+            with self.subTest(backend=backend):
+                space = self.space(backend)
+                ids = ["id-" + str(i) for i in range(1030)]
+                for name in ids:
+                    space.match(E("Body", 1, name, Var(0)), Var(0))
+                    space.batch(E("add", E("Body", 1, name, "text")),
+                                E("add", E("Pending", 1, "box", "", E("from", 2), name)))
+                pattern = E("Pending", 1, "box", Var(1), Var(2), Var(0))
+                first = self.client.call("query-first", space.uuid, space.id,
+                                         pattern, Var(0), 1, 30000)
+                self.assertEqual(list(space.fetch(first)[3][1:]), ids[:1])
+                space.close_query(first)
+                self.assertEqual(space.match(pattern, Var(0), 2048), ids)
+
     def test_query_row_limit_never_looks_like_exhaustion(self):
         space = self.space()
         space.batch(E("add", E("p", 1)), E("add", E("p", 2)))
