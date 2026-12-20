@@ -539,6 +539,24 @@ static bool relay_native_run(TmMachine *m, TmBranch *b, PpnImage *image,
     return true;
 }
 
+/* The event interface is independent of diagnostic prose. Encode the
+ * symbol bytes so even quoted names cannot change record boundaries. */
+static void relay_route_event(const char *event, Atom *head, uint32_t arity) {
+    if (!ppn_debug_enabled()) return;
+    const char *name = atom_name_cstr(head);
+    const char *mode = getenv("CETTA_PREPARED_PURE_DEBUG");
+    if (!mode || strcmp(mode, "events")) {
+        fprintf(stderr, "relay equation: %s %s/%u\n", event, name, arity);
+        return;
+    }
+    flockfile(stderr);
+    fprintf(stderr, "relay.route.v1\t%s\t%u\t", event, arity);
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
+        fprintf(stderr, "%02x", (unsigned)*p);
+    fputc('\n', stderr);
+    funlockfile(stderr);
+}
+
 /* Count actual selected calls, not results and not elapsed time.
  * A hot region gets one cache entry on its immutable program. Replacing
  * that entry starts a new warm-up for the former owner. */
@@ -572,8 +590,7 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, TmEquation *eq, Atom *ca
         eq->visits = 0;
         entry = relay_promote(p, eq, head, arity);
         if (!entry) return !tm_capacity_failed();
-        if (ppn_debug_enabled())
-            fprintf(stderr, "relay equation: compiled %s/%u\n", atom_name_cstr(head), arity);
+        relay_route_event("compiled", head, arity);
     }
     for (size_t j = 0; j < entry->read_len; ++j)
         if (registry_lookup_id(m->registry, entry->reads[j])) {
@@ -584,10 +601,9 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, TmEquation *eq, Atom *ca
         }
     if (!space_theory_token_matches_live_space(p->token, m->space)) return true;
     bool ok = relay_native_run(m, b, entry->image, args, arity, handled);
-    if (ok && ppn_debug_enabled())
-        fprintf(stderr, "relay equation: %s %s/%u\n", !*handled ? "declined" :
-            m->episode.completion == CETTA_EVAL_COMPLETE ? "native" : "interrupted",
-            atom_name_cstr(head), arity);
+    if (ok)
+        relay_route_event(!*handled ? "declined" :
+            m->episode.completion == CETTA_EVAL_COMPLETE ? "native" : "interrupted", head, arity);
     return ok;
 }
 

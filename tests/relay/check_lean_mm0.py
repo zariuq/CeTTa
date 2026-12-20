@@ -125,7 +125,8 @@ def check(binary, work):
             raise AssertionError(("root observation", result[17:]))
         if (not result[21].startswith(f'[(Replayed "open" {basis} (Checked (Root "conditional") ') or
                 f'(Axioms ("premise")) (Backend "{first}")' not in result[21] or
-                not all(row.startswith('[(Refused "lean:check-receipt" ') for row in result[22:24]) or
+                # The document is valid; these profiles lack its premise.
+                not all(row.startswith('[(Declined "lean:check-receipt" ') for row in result[22:24]) or
                 result[21] != result[24]):
             raise AssertionError(("assumption scope", result[21:]))
         original = accepted(result[1], "source", mmb, first)

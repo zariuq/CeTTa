@@ -251,6 +251,174 @@ the same frozen declarations even after a later edit. See meaning.metta
 and typed_channel.metta. Revoking a grant stops future publication,
 not the use of something already delivered.
 
+Sessions: see the choices before spending the resources
+------------------------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/second_opinion.metta
+    ./cetta --quiet --lang relay examples/relay/checked_measurement.metta
+    ./cetta --quiet --lang relay examples/relay/open_measurement.metta
+    ./cetta --quiet --lang relay examples/relay/two_grounds.metta
+
+The first observer can agree, or decline and ask a second observer.
+With just the decline in the world, nothing is spent. When the second
+reply arrives the whole conversation can be published in one step.
+
+    first agrees                   -> use-first
+    first declines, second agrees  -> use-other
+    both decline                   -> wait-here
+
+In relay_sessions an ordinary Program asks questions (Access K).
+(look K key) inspects a reply. (spend K key) consumes one. The key
+determines the type of the reply. Looking before spending can use the
+same item. Spending before looking needs another item.
+
+    (Session K replies A policy menu client proof)
+
+Here replies is a family, menu lists replies per key, and proof is an
+AllResults term for the client and policy. A short menu cannot hide
+an unsafe return from this last check. From the project root:
+
+    !(import! &self "examples/relay/second_opinion.metta")
+    !(bind! &s (local-session))
+    !(bind! &c (trail:start (math:freeze) &s))
+    !(bind! &other (trail:advance &c (At 1)))
+    !(trail:pending &other)
+    !(let (Complete $path $qs $a) (trail:finish (trail:advance &other (At 0))) $a)
+    !(let (Complete $path $qs $a) (trail:finish (trail:advance &other (At 1))) $a)
+
+The last two results are use-other and wait-here. The prefix &other
+can be used twice: it contains decisions in a frozen theory, no live
+permissions. At a Choose use Left or Right. At a question use (At i)
+for the zero-based slot in this menu. trail:resume takes a list of
+decisions. An extra decision after a return is not silently discarded.
+
+Choose the question you need answered:
+
+* session:plan constructs the entire finite table of successful
+  transcripts and answers. PathLaw checks it against program-paths,
+  retaining even equal rows. session:with-reasons pairs every answer
+  with its dependent reason.
+* trail:plan checks one supplied path and its reason. It also accepts
+  an OpenSession with a family of evidence in place of a finite menu.
+  In open_measurement the first reply n is any positive natural.
+  The second reply carries evidence about that particular n. A
+  certificate about 6 cannot be used for 7. There is no enumeration
+  of all naturals. The finite-table compilers return (Outside menu).
+* For possible answers and residual bags use relay_outcomes (build
+  the full table, then project) or relay_path_frontier (project while
+  building). A route is redundant if another has the same answer and
+  consumes the same bag but needs a subset of its persistent reads.
+  RetainedLaw checks the listed witnesses. It does not by itself
+  prove nothing was omitted. Neither projection gives route counts.
+
+session:compile, trail:compile and frontier:compile return proposals.
+The corresponding grants use the owner's world. A successful firing
+takes (Start tag) and the spent (Reply tag key value) facts, checks
+the reads and publishes (Returned tag slot answer). The slot is a
+table ordinal, selected for a supplied path, or outcome after projection.
+NoListedPath is relative to the menu. A missing live reply is no-match.
+A grant issued before revocation cannot be reused after it. The premise
+checks mathematical evidence, not the meaning of arbitrary replacement
+rules. Use the paired compiler and grant operations as in the examples.
+
+frontier:compile-in accepts a previously frozen mathematical module
+before the tag and client. A different declaration document gives
+ChangedDeclarations. Restoring equivalent syntax can let the computation
+run again without making the old grant usable.
+
+Recovering an investigation after a revision
+---------------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/reply_revision.metta
+    ./cetta --quiet --lang relay examples/relay/ranked_replies.metta
+
+When a prompt shows (Provide T), give the value and the evidence
+for that value together. The checker uses the frozen signature of
+the cursor. In the example the first request requires a positive size.
+The second request depends on the number received. From the project root:
+
+    !(import! &self "examples/relay/open_measurement.metta")
+    !(trail:pending &c)
+    !(trail:advance &c (quote (Give zero (Pair zero (Refl zero)))))
+    !(let (Question (spend Instrument (height $n)) (Provide $t)) (trail:pending &later)
+       (WaitingForHeight (nat:read $n)))
+    !(car-atom (trail:advance &later (observed-depth 6)))
+    !(let (Complete $p $e $x) (trail:finish (trail:advance &later (observed-depth 7)))
+       (== $p &sample))
+
+The first reply with zero fails; the saved prefix &later has size
+seven. A depth proof for six cannot advance that prefix, even though
+both sizes have depth two. The final True compares a completed path
+with the independently supplied one. The example then changes a spend
+to a read: same reply type but a different question.
+
+trail:history stores choices, questions, normalized replies and
+evidence in order. (trail:replay MODULE SESSION HISTORY) checks this
+data against the receiving program, including the actual questions,
+and returns a cursor. On a mismatch (Stopped REASON CURSOR REST)
+keeps the longest accepted prefix and the rest of the history,
+including the disputed step. Resuming the prefix explores that
+program. It does not record a new observation of a person or device.
+
+(trail:repair MODULE SESSION HISTORY POLICY) allows the policy to
+propose a different proof at a question. The policy receives
+(Used QUESTION VALUE EVIDENCE) and returns (At INDEX) or
+(Give VALUE EVIDENCE). The result must still answer the same
+question with the same normalized value. An alternative value that
+merely has the right type stops with ChangedReply.
+
+For a finite menu, choose what matters:
+
+* Exact replay keeps the witness itself. Occurs records a particular
+  list, so even appending an unrelated option can require a new proof.
+* trail:by-position uses the original module to recover an ordinal.
+  The new menu must have the same reply at that position.
+* relay_reply_rank uses a supplied DecidableId at the reply type.
+  rank:transfer proposes the same occurrence among equal values and
+  returns its proof of equal ranks. rank:move supplies the decision
+  to a repair policy. The old proof must still typecheck in this
+  interpretation. NoCandidate is not evidence that the value is absent.
+
+For example, the second zero in [0,0] is at position 1. In [0,1,0]
+the second zero has moved to position 2. In [0,1] there is still a
+zero, but no second one. None of these comparisons checks a person's
+identity or carries authority to commit a proposal.
+
+Checking a change of simultaneous actions
+-----------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/shared_read.metta
+    python3 -B benchmarks/relay/requests.py --binary ./cetta
+
+Can a shared observation be implemented by taking and returning a
+sample? It works in isolation. It need not work alongside a second
+reader. Joint checks interleavings. relay_waves compares simultaneous
+requirements of closed (Action label takes reads outputs) instances.
+Takes and outputs are bags; equal reads can share one copy.
+
+    !(import! &self relay_waves)
+    !(bind! &a (quote ((Action sample () ((X)) ()))))
+    !(bind! &b (quote ((Action sample ((X)) () ((X))))))
+    !(wave:cover &a &b)
+    !(wave:cover &b &a)
+    !(wave:replay &a &b (wave:cover &a &b))
+
+The first comparison returns Separates and an experiment: put down
+one X and ask another reader to inspect it. The second returns Covers
+and the matching position for each source action. Replay runs the
+specified experiment in a fresh Space. A separation must exhibit a
+successful source observation and exclude every target action. No
+operating world is changed.
+
+wave:outcomes projects the closed take/read/single-Returned rules of a
+session proposal to this observation. Compare in both directions.
+This erases route numbers, not answer data or reply occurrences.
+It says nothing about validity of the premise, ability to issue a
+grant, ordering, fairness, timing, partial histories or proof counts.
+
+Reading one question in several theories
+----------------------------------------
+
 The relay_views library compares replies from several theories.
 For each (View label module A route), it checks route at A -> B in
 that module and rechecks the normalized result at B in the receiving
@@ -321,6 +489,74 @@ for a distinct structural judgment. conv:induction queries a family by
 name and sends the printed row for review. It checks paths and uniformity
 in admitted syntax, not the formation of arbitrary families.
 
+For the material reading build Mettapedia.Tools.Formats.MeTTa.MaterialSignature
+in the Lean project. Then run:
+
+    PYTHONPATH=python python3 -B tests/relay/check_lean_induction.py \
+        --material --lean-project PROJECT
+    PYTHONPATH=python python3 -B tests/relay/check_lean_formation.py --lean-project PROJECT
+
+The first command also reconstructs an indexed polynomial from the
+written constructor fields. The second checks formation and that
+reading together against one declaration. With its service installed:
+
+    !(formation:material host:formation "formation" 128 Panel)
+
+Use the declaration in examples/relay/indexed_panel.metta. Both
+dimensions are indices. Swapping the arguments of a recursive call
+can change the tree it requires. An unchanged recursive path alone
+cannot justify that change. Small type parameters, some response
+families, dependent products, sums and natural index telescopes are
+supported. A family storing a small type needs a larger result sort.
+The interpretation is relative to supplied material presentations
+and a catalogue of small types. MaterialFamily is not a blanket
+consistency theorem.
+
+A material family and a particular proof
+----------------------------------------
+
+A family specifies a set at each index. Indices can include a
+parameter's elements and lists of them. Import relay_port_paths and
+ask for the exact list declaration together with the family using it:
+
+    !(formation:material host:formation "formation" 256 (After List Occurs))
+
+With two copies of x in a list, the set interpreting "x occurs"
+has two distinct addresses for those copies. Remove one: membership
+can still hold, but the old proof belongs to the old list.
+
+An index can also be a calculation. Import relay_binary_depth:
+
+    !(formation:material host:formation "formation" 512
+        (Using 1000 (halves half Depth)))
+    !(formation:member host:formation "formation" 512
+        (Using 1000 (halves half Depth)) 26
+        (quote (halve (succ zero) zero small-one))
+        (quote (Depth (succ (succ (succ zero))) (succ zero))))
+
+The first request reviews the family and its definitions. The second
+also asks about a specific proof of Depth 3 1. The proof says that
+halving 3 leads to 1, which requires no more steps. Using small-zero
+instead leads to WitnessMismatch: it is not that proof. This does
+not refute Depth 3 1. See examples/relay/halving_revision.metta:
+projecting the other component changes the answer to 2, without
+changing the text of the family.
+
+512 is the formation budget, 1000 bounds expansion of transparent
+definitions, and 26 counts visits in the arithmetic of this proof.
+With 25 visits the second request reports IndexLimit. That differs
+from ExpansionLimit. An opaque definition does not supply an index
+calculation. Supported calculations use unary functions on naturals
+with local bindings, pairs, projections and primitive folds.
+
+MaterialMember currently reads closed constructor expressions for
+parameter-free families with natural indices, natural arguments and
+direct recursive children. The receiver checks the declared row at
+each occurrence, not just the final index. Other presentations can
+have a MaterialFamily reading without a reader for individual proofs.
+Use constructor expressions, not unreduced program calls. Neither
+review changes which judgments the native checker accepts.
+
 Independent kernel interpretation
 ---------------------------------
 
@@ -348,6 +584,9 @@ identity is data in Type, not a proof-irrelevant equality in Prop.
 Answers are checked separately without adding assumptions to the
 next answer. A batch can share a common declaration prefix without
 sharing later definitions. Receipt digests cover complete articles.
+Boolean literals have a dedicated two-constructor type. They are
+distinct from quoted names and numerical indices, including when
+factoring declaration prefixes across queries.
 
 The target normally identifies every term of a nonrecursive,
 unindexed type with a single fieldless constructor. Relay requires
@@ -737,6 +976,28 @@ dispatch.metta. A publication is a snapshot, not an authenticated fact.
 For collection matching, nested communication and programmable choice,
 see collections.metta, rooms.metta and competing.metta.
 
+    ./cetta --quiet --lang relay examples/relay/firing_observations.metta
+    python3 -B tests/relay/check_firing_observations.py --binary ./cetta
+
+The saved closure still pairs y with b after the equation changes.
+A fresh call pairs b with y. The subsequent Transform experiments
+use scoped continuations to test which calls and writes take place.
+Two accepting guards on one call need not produce two writes. Two
+equal calls can produce two equal writes in one final multiset.
+
+For example, take two copies of a -> b, one a -> c, one b -> d and
+one c -> e. There are three two-edge paths from a. A matching query
+that returns only ok still answers three times. The Find rule keeps
+all edges, consumes the request, and records the middle and end
+points. It has only two distinct final stores: both paths through b
+leave exactly the same facts. Counting stores would lose an answer.
+
+The checker compares complete final multisets, up to renaming bound
+variables, with independent finite examples. These rules describe
+ground experiments, not a translation of a whole dialect. Add --cross
+to also require the PeTTa, HE and he-compat probes on the same binary.
+The cross-dialect check exits nonzero on any difference.
+
 (Joint BUDGET GRANT ...) asks whether all orders of all subsets of the
 listed operations yield the same result per subset. Grant identities
 must be distinct; order in the grant list names the coordinates. Supply
@@ -821,6 +1082,31 @@ interpretation from removal of the local sources. scientist.metta
 compares two sampling mechanisms. Each relies on an explicit library
 interpretation, not a global commitment about knowledge.
 
+    ./cetta --quiet --lang relay examples/relay/stock_experiments.metta
+    python3 -B tests/relay/check_stocks.py
+    python3 -B benchmarks/relay/evidence.py
+
+For a closed finite family, ev:holds asks whether some derivation
+survives and ev:count counts the surviving occurrences. ev:derive
+lists the witnesses. The first two operations do not construct the
+list. Via requires its named link in addition to the child proof.
+Repeating a Given in one derivation does not require the observation
+twice. Two branches of Either count separately, even with identical
+support. ev:mass weights complete live states once, not once per proof.
+An open proof or stock gives Unknown, not a count of zero.
+
+Can Q replace P without losing the last proof? stock:replace P Q N
+checks inclusion between their classes of worlds. It returns Included,
+a separating (Withdraw IDS) or an unresolved status. stock:replay
+P Q EDIT checks the two counts on that edit using the original
+explanations. No edit is applied to a Space. A reported withdrawal
+is inclusion-minimal: returning any one of the removed observations
+restores Q. Another withdrawal could remove fewer observations.
+This concerns arbitrary withdrawals from the named stock, not edits
+to the proof rules or an assertion of truth. stock:publish sends the
+directory, judgment article, assignments and bit to an independent
+receiver. The external stock reader accepts symbolic keys.
+
 revision.metta (relay_revision) takes reports of a single topic with
 explicit proof bases. rev:compile checks the input shape, derives each
 basis and retains compatible explanations for future withdrawals.
@@ -848,6 +1134,686 @@ The round measurements require Linux perf and GNU time. Compare only
 policies with matching inputs and observation contracts. The stock
 test targets a closed fragment. Its speed relative to an exponential
 subset test does not predict speed on general programs.
+
+Six programs, one signature
+---------------------------
+
+    ./cetta --quiet --lang relay examples/relay/trinity_readings.metta
+
+The notebook runs as an ordinary Relay file. The optional kernel
+test submits the declarations, general laws and concrete paths as
+one article. It also tries a different executable, an edited table
+and an incorrect number without repairing the evidence.
+
+Append and reversal. seq:graph converts a checked List Nat into
+an initial segment of the position relation. The right table in
+seq:join moves by the length of the left list. seq:mirror moves an
+address i to n-1-i. Neither operation runs a list reversal. Shuffling
+or duplicating a pair changes its presentation; seq:decode reads the
+same list. A missing position or conflicting values at one position
+give Outside. seq:at takes a declared length and an index. A list can
+answer PastEnd; a stream page cannot.
+
+Logarithm. In relay_course, Before P n contains P i at every i < n.
+The step of course receives this history. To use recall at position
+i in a history of length j+1, supply evidence of AtMost i j. No new
+recursion rule is needed. In relay_binary_depth the family Depth n k
+has two base constructors, at 0 and 1. Its third consumes a derivation
+for half the argument. depth-of computes the depth and its evidence.
+floor-log instead uses natural recursion on a clock. depth-correct
+and depth-from-answer relate the two, and depth-unique identifies
+the numbers, not arbitrary proofs. The cap computes a lower bound.
+
+    !(import! &self relay_binary_depth)
+    !(bind! &part (depth:resume (depth:start 65) 2))
+    !(depth:report &part)
+    !(depth:report (depth:resume &part 4))
+
+The replies are (Paused 2 16) and (Explained 65 6). Replacing 16 by
+17 preserves the count at every remaining budget but fails validation
+of the prefix. The budget counts halvings, not kernel instructions.
+The two inputs to depth:resume are ordinary data and a budget. A
+reconstructed valid trace is evidence for an equation, not proof of
+an external event. The checked interface uses unary naturals.
+
+Multiple answers. hop:snapshot reads Port entries of one role. Each
+(source,rank) in that role must have a unique occurrence. hop:witness
+constructs a path in the typed list; hop:check checks and reads its
+position. After an edit, hop:rebuild looks for the same triple in the
+new snapshot and constructs fresh evidence. Roles are compared outside
+the dependent list. hop:relation forgets rank and membership forgets
+multiplicity. Reinstalling a row cannot restore an old permission.
+
+Infinite stream. stream:observe returns retained work emitting
+(position,value) pairs. relation:slice takes these rows and a budget
+for vertices plus ports; relation:resume retries a Deferred table.
+stream:review independently checks the reported positions by applying
+stream-project. It does not assert that a page is exhaustive.
+relation:at reports Unobserved for an uncovered position.
+
+    !(import! &self relay_stream_view)
+    !(bind! &s (quote (Unfold Nat Nat zero (fn x (Pair x (succ x))))))
+    !(stream:window &s 10)
+    !(set:observe (stream:perspective &s) 10)
+
+The first result, (Window 10 (0 1 1)), describes the second. In
+the circular reading a cell is {<label,tail>} with Kuratowski pairs.
+At depth d the number at i is visible only up to d-3*(i+1), truncated
+at zero. For 0,1,2,... the third label therefore appears as 1, not 2.
+stream:picture turns a window into a graph for the requested depth.
+Never use the loop in that representative as evidence about later
+behavior. stream:distinguish finds the first membership depth up to
+a limit, not the first unequal label. A label that fails to compute
+can leave this experiment unresolved.
+
+Power enclosure. reading:present replays an HOTG article and constructs
+a dependent theorem. reading:replay takes the question, article and
+budget separately. In (Under context proof goal) the required laws
+have become arguments; no axiom has been installed. The translation
+supports set quantifiers, implications, applications, selected universe
+and closure laws, and set induction. Falsehood is interpreted as the
+identity of the distinct Boolean constructors. Set equality is not
+silently read as a path. Unmapped marks missing translations.
+The proof of power closure and the proof of union closure can yield
+the very same abstract function and type with different labelled
+assumptions. Keep the telescope and source article for reflection.
+See ambient_notebook.metta for the additional checked Egal reading.
+
+
+Material sets and observations
+------------------------------
+
+    ./cetta --lang relay examples/relay/ambient_scientist.metta
+    ./cetta --lang relay examples/relay/ambient_search.metta
+    python3 -B benchmarks/relay/ambient.py
+    python3 -B benchmarks/relay/observation.py
+
+    !(import! &self relay_perspectives)
+    !(bind! &q (set:interpret (Picture 0 ((0))) aczel))
+    !(bind! &p (set:interpret (Picture 0 ((1) (0))) aczel))
+    !(set:equal &q &p)
+    !(set:explain (Member &q (set:pair &q &p)))
+    !(set:ask (Member &p (Power &q)))
+
+A Picture contains a root index and complete rows of successor indices,
+starting at zero. Thus row i lists the members of node i, not the
+containers in which i occurs. An empty row is a finished observation.
+Use Perspectives for incomplete knowledge, not a row with guessed edges.
+
+set:read checks all indices. Without an explicit interpretation it uses
+common, the accessible part of the graph. foundation is explicit and
+likewise checks accessibility from the root, not from unrelated nodes.
+aczel accepts cycles. compact maps finite pictures to their coherent
+finite-depth views; on these inputs it agrees with aczel. To change
+explicit interpretations, interpret the original picture again.
+Invalid syntax, Outside a domain, Unresolved interpretation, an Open
+comparison and a negative result have different meanings.
+
+set:empty, set:pair, set:union and set:power construct finite pictures
+or their readings. The pair retains both edges even for equal children.
+set:power enumerates the distinct material subsets, potentially exponential.
+Use set:ask with (Member X (Power Y)) for the equivalent subset question
+without enumeration. set:compare Equal or Member takes two inputs and a
+round budget. set:check takes that operation, the inputs and a certificate.
+It checks positive blocks for matching successor supports and the indicated
+port matches; negatives replay a separating round. A stable partition need
+not be the coarsest one to certify a positive result. Class numbers are
+local. Never compare the numbers from different investigations.
+
+An optional independent receipt checker lives in Mettapedia. With
+the Python embedding built, build the checker in the Lean project:
+
+    lake build Mettapedia.Tools.Formats.MeTTa.Material
+
+Then in CeTTa run:
+
+    PYTHONPATH=python python3 -B tests/relay/check_lean_material.py --lean-project path/to/Mettapedia/lean/mettapedia
+
+The checker receives the two finite pictures, the requested relation
+and a proposed certificate. It checks matching successors directly or
+removes pairs for the claimed number of rounds. It interprets finite
+pictures as Aczel graphs; it does not license a Foundation claim,
+validate a source signature, or confer authority to act.
+The Relation and StreamWindow requests also check the ordered table
+against supplied pairs or original stream labels. The latter checks
+one finite depth, not the execution of the label-producing program.
+
+set:snapshot takes one read of a closed typed graph, a node sort and
+a role on that sort. set:at selects a named root. set:study and set:review
+keep the input, role, reading and evidence together. Review compares the
+entire current snapshot, not an edit log. Identical restored facts can
+agree again; this cannot reissue publication authority.
+
+set:comprehend admits All, Self, (Is P), (Inside P), (Contains P), Both
+and Either for positive unary classes with finite parameters. Query
+membership with set:ask. All includes itself within this reading. This
+is not unrestricted separation or a universal object in other theories.
+
+set:separate A B asks for an actual member of A that is missing
+from B. For positive classes with finite parameters, a finite picture
+always suffices. Included means that none exists. The corresponding
+screen in relay_compact answers a cheaper question:
+
+    ./cetta --quiet --lang relay examples/relay/symbolic_classes.metta
+    ./cetta --quiet --lang relay examples/relay/compact_questions.metta
+
+set:screen-class checks only the supplied finite view. Excluded is
+decisive for every continuation. Open is not a membership witness:
+two equalities can pass separately without a single common solution.
+set:investigate-class can continue with finer views on demand.
+
+Nested descriptions in the compact interpretation
+-------------------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/nested_sets.metta
+
+    !(import! &self relay_descriptions)
+    !(bind! &u (quote (Collect (fn p (Same p p)))))
+    !(bind! &singleton (let $u &u (quote (Collect (fn p (Same p $u))))))
+    !(compact:ask (Equal &singleton EmptySet) 5000)
+    !(compact:ask (Member &u &singleton) 5000)
+
+The answers are False and True. U is the universal set of this
+interpretation. No finite picture denotes U, so testing finite pictures
+for membership alone cannot distinguish its singleton from the empty
+set. Binding $u before quoting supplies its actual description.
+
+Here the parameters can be other closed descriptions. Use EmptySet,
+PairSet, Union, and Collect with a single binder. Its tests are Same
+or In of the bound variable with itself or a closed parameter, In
+with the parameter on the left, and Both and Either of tests. A nested
+parameter cannot refer back to the outer variable. The presentation
+does not give arbitrary formulas a material extension.
+
+compact:explain returns a comparison and the article that formed
+the two operands. Use compact:review with the original question,
+answer and budget. compact:publish includes the rule instantiations
+for independent replay. The budget limits each Transform request;
+it does not bound the cost of the comparison. Distributing nested
+intersections over alternatives can produce exponentially many cases.
+The plan is an inspectable material summary, not an article.
+
+The running library retains the positive requirements in factored
+form. It does not need to enumerate combinations to test one candidate.
+A failed inclusion has a witness:
+
+    ./cetta --quiet --lang relay examples/relay/compact_witnesses.metta
+    python3 -B benchmarks/relay/compact.py
+
+compact:separate A B N asks whether A is included in B. Included is
+a positive answer. (Named I) indexes an explicit alternative of A.
+(Fresh BIT SITES) specifies self-membership and which named members
+are required at a new point distinct from the explicit alternatives.
+SITES indexes the Contains leaves of the compiled left test, not the
+source text. Positions start at zero. Pass the original operands,
+witness and budget to compact:check-separation. This operation checks
+formation anew. The same list of sites can mean something different
+under another question.
+
+From a finite view to a finer one
+---------------------------------
+
+A (Perspectives F) producer supplies a finite picture at each requested
+depth. set:investigate returns a search; take or set:resume can advance
+it. Each next stage is compared with its predecessor at the earlier
+resolution. No finite prefix certifies the whole producer. set:probe X F D
+uses child depth D and parent depth D+1. Established and Excluded apply to
+every completion of that reading; Possible is neither. See relay_tail for
+a different question: eventual agreement of two checked Boolean streams.
+set:eventually compares normalized state pairs through a supplied
+budget. EventuallyEqual and RecurringDifference give the boundaries
+of a repeated interval; the latter also gives a mismatching position.
+Open means that the budget did not establish a cycle. set:replay-tail
+rechecks the proposed interval under the current definitions.
+
+set:picture-at asks the producer for its representative; this is
+source access. set:observe asks only what is visible through a depth.
+In particular, at depth one a self-loop, a one-edge chain, and a box
+containing both kinds of child all give the same answer:
+
+    !(import! &self relay_extensions)
+    !(bind! &v (set:observe (Picture 0 ((1) ())) (Depth 1)))
+    !(set:extension-count &v 10)        ; (Exact 3)
+    !(set:children (set:extension &v 2))
+    !(set:project &v 2)                 ; (Unresolved horizon 1)
+
+A Shadow carries the depth and ordered tables, not a row number in a
+private graph. The first table has one row. Each row is the increasing
+set of child positions in the next table. Rows sort by length and then
+lexicographically. At depth zero all objects have the single colour 0;
+the table for it is implicit. Stop early when no child remains.
+set:shadow? rejects spare rows, holes, repeated children and ambiguous
+numbering. The view forgets occurrence, attribution and choice of model;
+keep the original Frame for these. Never use a Shadow as a Material set.
+
+set:project can shorten a view. set:children extracts one-level-shallower
+child views. set:probe-view takes a child and parent at adjacent depths.
+A miss is Excluded. A hit is Established only if the child has no path
+reaching its horizon (set:isolated); otherwise the hit is Possible.
+These are conclusions about arbitrary completions at that resolution.
+
+set:fill imagines one continuation at every unresolved tip. set:futures
+shows two such examples, or Determined if both coincide. This does not
+enumerate all possibilities: one child may split. set:extensions instead
+produces a resumable search over all distinct next views. set:extension
+addresses one by a zero-based rank. A rank fixes a nonempty mask for
+each distinct old child, first child least significant, first bit naming
+its first refinement. The output is a possibility, not a new observation.
+set:extension-count returns Exact up to a supplied limit and MoreThan
+beyond it. No infinite collection or stage universe is built.
+
+    ./cetta --quiet --lang relay examples/relay/futures.metta
+    make test-relay-views
+    python3 -B tests/relay/check_views.py --exhaustive
+
+The independent test uses sets of bits. Through depth four the full
+stage has 65,536 reports. --exhaustive additionally checks every rank
+rather than sampling the larger groups.
+
+relay_material_vectors encodes a normalized Vec Bool n by a set of true
+positions with end marker n. set:in-vector checks membership by bounds;
+set:decode-vector constructs and normalizes a typed vector from those tests.
+
+The HOTG notebook requires external, pinned mathematical inputs:
+
+    make test-relay-ambient-hotg RELAY_MEGALODON=path/to/Mettapedia/megalodon
+
+The guest derives the power enclosure theorem in the supplied theory.
+The specialized graph theorem is a criterion for decoration, not a proof
+of accessibility. A Transfer reports theorem validity, statement agreement
+and the number of supporting grants, not an assertion of independence.
+
+relay_egal also translates a HOTG proof term and its requested formula
+independently. The notebook checks a power enclosure, membership
+induction and a term with alternating proof and object binders. It
+matches named universe laws by conversion of the actual proposition
+in the supplied signature. There is no general proof translation:
+an Aczel edge is not a native membership law in Egal.
+
+Revising an observer
+--------------------
+
+    ./cetta --quiet --lang relay examples/relay/revise_views.metta
+    ./cetta --quiet --lang relay examples/relay/instrument_scope.metta
+    python3 -B benchmarks/relay/recheck.py
+
+Can a set be a member of itself? A finite report cannot force Yes.
+A depth-n+1 report permits it exactly when the shorter depth-n report
+of the root already appears as a child. set:self-worlds returns either
+Excluded or two actual pictures, a terminating one and one with a
+self-edge. set:self-witness checks a proposed answer under Aczel, not
+an inference about the original source or a change to Foundation.
+
+    !(bind! &watch (set:monitor &g Point next 3))
+    !(&watch &g)
+    !(&watch (Along &other ((From p left) (From q right))))
+
+The monitor is a function. Read Retained 3 as agreement through depth
+three for every new root with its proposed old root. This claim concerns
+unlabelled membership only. A map gives exactly one old name to every
+new one; two new names may refer to a single old name. Without Along
+the set of names must be unchanged. The typed role must agree.
+Neither a repeated port, a payload, a belief nor authority is covered.
+To review the original frame including its evidence use set:review.
+
+Direct labels are the default. (set:prepare-monitor &g Point next 3
+reduced) additionally forgets the distinctions between classes that
+no old child occupied. Keep the class of a previously unused object
+when it can stand in for a familiar child. These are the least labels
+for arbitrary replacement given the sets of new labels per row. They
+are not necessarily cheaper to store. An early mismatch can also make
+starting over cheaper than preparing either monitor.
+
+In instrument_scope, pulling a match out of its helper and inserting
+it under map-atom shares the schematic instrument across all positions.
+Only the map pattern and nested local binders are freshly introduced by
+the traversal. A compiler that inlines the helper must retain the
+per-call scope. The 64 combinations of six independently chosen readings
+include only two sharing one source; after two withdrawals 16 remain
+and none share a source.
+
+Executable mathematical presentations
+--------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/theories.metta
+    make test-relay-theories
+
+    !(import! &self relay_synthesis)
+    !(theory:show (theory:infer Dependent (quote (has (fn x Nat (Refl x)))) 500))
+    !(theory:check Dependent (quote (has (Sort 0) (Sort 0))) 500)
+
+The first answer reads: for each natural number x the function supplies
+a proof of x = x. The second answer is NotDerived. The display prints
+fresh local names for these signatures. It is not the proof object.
+
+In langdef/relay/Material.module, Shared gives intuitionistic deduction
+with substituted equality, empty set, pairs, union and extensionality.
+Common adds an inductive set and bounded separation. Foundation adds
+membership induction. Aczel extends Common instead with decoration
+of a graph of vertices and Kuratowski edges. Compact extends only
+Shared by a positive unary class grammar. In particular Russell's
+predicate is not positive. HOTG extends Foundation by power, image,
+transitivity and local universe laws. These are selected rules, not
+presentations of all of ZF, the compact semantics or the Egal library.
+
+In langdef/relay/Dependent.module, Core gives syntax-directed synthesis
+(has), directional checking (checks) and typed contractions (computes).
+The admitted structures include predicative sorts, Pi, Sigma, identity
+with J, natural induction, Boolean introduction and closed code. Local
+hypotheses are indexed by stage. contract is an open, untyped reduction
+relation. joins compares endpoints by contraction on either side and
+under successors and function types. Function arguments must agree by
+this comparison; results can widen. Neither relation alone licenses a
+typed computation.
+This presentation does not implement full conversion, eta, or general
+user-declared families. The natural eliminator uses the resident basis,
+its zero method and a successor method binding the predecessor and the
+recursive result, in that order. The same IndG terms run in Relay.
+
+    ./cetta --quiet --lang relay examples/relay/checked_count.metta
+
+repeat-count builds n back up one successor at a time. repeat-law takes
+the program as data and states that its result equals its argument for
+every n. It uses natural induction and J. Substituting drop-last keeps
+the function type, but invalidates the proof. judgment:compare records
+both the derivation under the GSLT rules and a separate use in the
+supplied frozen mathematics module. A native check against a larger
+universe can succeed where exact synthesis fails. In particular use
+(checks Nat (Sort 1)), not (has Nat (Sort 1)), for cumulativity.
+Mathematical equality of two terms is not a trace of how one ran.
+
+A constructor can also answer a question about its own type. Try:
+
+    !(import! &self relay_binary_depth)
+    !(import! &self relay_family)
+    !(bind! &m (math:freeze))
+    !(bind! &proof (quote (halve (succ zero) zero small-one)))
+    !(family:show (family:infer &m Depth &proof 60000))
+
+    "(halve 1 0 small-one) : (Depth 3 1)"
+
+Depth names a family in this module. The library collects its named
+references in declaration order. Use (quote (halves half Depth)) in
+place of Depth to specify that projection exactly. The display writes
+numbers in decimal; use the original terms, not that string, for replay.
+
+The realizes judgment reads the constructor types as dependent products.
+A number fills a slot. At a recursive field the child's result must
+match the required indices. A method can call the preceding methods
+but not itself, and the natural eliminator binds its predecessor and
+earlier value. Method bodies are shared in the table. This is a question
+about a supplied telescope, not a way to admit a family. The projection
+is for parameter-free families with natural indices, natural fields,
+direct recursive children and supported equations on numbers and pairs.
+It does not replace checking a general IndG or its motive.
+
+family:infer hides the result indices. family:compare takes an additional
+expected type before the budget. The FamilyRead retains the names, scoped
+question, Transform evidence and separate native judgment. family:replay
+adds the article between the expected type and the budget. See:
+
+    ./cetta --quiet --lang relay examples/relay/halving_revision.metta
+    ./cetta --quiet --lang relay examples/relay/measurement_revision.metta
+
+At 2 both rounding methods yield 1. The proof still checks after the
+edit. The old article cites a different method table and must be rebuilt.
+In the measurement example, changing only one scale breaks agreement;
+changing both restores the composite proof, not the old child judgment.
+
+    !(import! &self relay_ambient_proofs)
+    !(bind! &q (set:no-self-members))
+    !(bind! &p (theory:article (theory:derive Foundation &q 5000)))
+    !(theory:replay HOTG &q &p 5000)
+    !(theory:explain Aczel (set:loop-claim EmptySet) 5000)
+
+The first proof uses induction. The second follows an edge from a
+vertex to itself. Do not combine their assumptions. The receiver
+supplies a profile, a complete question, the article and a budget.
+Reusing a position in the rule list is not enough: a changed rule can
+invalidate a saved article. Pending means more work may help. Rejected
+refers to an article, NotDerived to this search, Outside to an input
+outside the interface. None proves the negation. A failed stage check
+does not authorize running the quoted term.
+
+theory:forms shows the installed Transform program. theory:infer takes
+only the input ports, reconstructs the output and replays the proof.
+theory:explain publishes the full question, proof and instantiations.
+The budget applies to each Transform invocation. Sort expansion uses
+unary levels with a separate check against the same budget.
+
+The build uses the GSLT compiler in lib/tcalc_gslt_transform.metta.
+After editing a module, run make relay-theories. Only the generated
+data and the Relay libraries are needed at run time. The ordinary
+test recompiles the sources, checks the installed data and changes
+one premise in an isolated copy. The independent replay runs from
+Mettapedia's Lean package, using the same CeTTa checkout as input:
+
+    lake build Mettapedia.Validation.GSLT.InferenceReceiptControls \
+               Mettapedia.Validation.GSLT.KeyedHypotheses \
+               Mettapedia.Validation.MeTTa.Relay.StockReview \
+               Mettapedia.Validation.MeTTa.Relay.LayerReview \
+               Mettapedia.Validation.MeTTa.Relay.OccurrenceReview
+    lake env lean --run scripts/CheckRelayTheories.lean path/to/CeTTa
+
+For repeated reviews, build the same reader as an executable in the
+Lean package. Rebuild whenever the reader or its dependencies change.
+
+    lake build relayTheoryCheck
+    .lake/build/bin/relayTheoryCheck path/to/CeTTa
+
+The reader uses the shared module grammar parser, checks the rule
+table against the selected source, separately reads the original
+scoped question, and reconstructs the cited steps. The admitted local
+hypotheses are keyed by the last input, the variable just bound. An
+ambiguous key is refused. This checks derivability in the selected
+system, not the truth of every assumption. Lean is not a runtime
+dependency.
+
+A receiver can also submit a family reading to a separately installed
+cetta.conversion.ConstructorReview. With that host registered as
+"family", and the module and proof above:
+
+    !(bind! &answer (family:infer &m Depth &proof 60000))
+    !(bind! &expected (quote (Depth (succ (succ (succ zero))) (succ zero))))
+    !(bind! &packet (family:packet &m Depth &proof &expected &answer))
+    !(family:submit host:constructors "family" (Budget 512 4096 4096) (&packet))
+
+Use the receiver's module, term and expected type. The three budgets
+are formation, definition expansion and arithmetic visits. Packets in
+one batch share a load of the authored theory. ConstructorChecked
+requires material membership, typing of the same expression in the
+expanded signature, and replay for the exact question rebuilt from
+the source. A malformed packet is Outside or Unresolved. Neither
+means a type is empty. The receipt is about this packet, not any
+later module or authorization. The signature stamp in the displayed
+native answer is not used as a proof.
+
+    PYTHONPATH=python python3 -B tests/relay/check_lean_constructors.py --lean-project PROJECT
+
+With the executable built, add --checker PROJECT/.lake/build/bin/relayTheoryCheck
+to that command. PROJECT is the directory containing the Lean package.
+
+A value is not a position
+-------------------------
+
+    ./cetta --quiet --lang relay examples/relay/occurrences.metta
+
+Think of the list [0,0]. Here are two answers to one question:
+
+    !(import! &self relay_port_paths)
+    !(import! &self relay_family)
+    !(bind! &s (math:freeze))
+    !(bind! &p (quote (first-at Nat zero (cons Nat zero (nil Nat)))))
+    !(bind! &q (quote (past-one Nat zero zero (cons Nat zero (nil Nat))
+                         (first-at Nat zero (nil Nat)))))
+    !(family:show (family:infer &s Occurs &p 60000))
+    !(family:show (family:infer &s Occurs &q 60000))
+
+Both results have type Occurs Nat 0 [0,0]. The first points at cell
+zero, the second at cell one. Appending another zero changes neither
+address, yet both proofs refer to the old list. Rebuild the path when
+the list changes. The example performs a related experiment with two
+ports on a graph. A rank belongs to a port; the proof's address belongs
+to one particular listing of the ports.
+
+The formedBy rules take an ordered table of family declarations.
+Each family has its own constructor table. Selection uses two local
+addresses. To supply an argument, check it at the domain of the
+current Pi, then substitute it into the codomain. A parameter is an
+ordinary argument here. No rule is specific to Occurs. The table
+is supplied from the module, not admitted by these rules. This
+fragment includes numbers, pairs, small type arguments and fully
+applied constructors with matching indices, not arbitrary conversion.
+
+A family name selects its dependencies and those of the argument,
+in declaration order. The selected family need not be last. For
+example, after importing relay_vectors and relay_lists, freeze
+another module &m and try both directions:
+
+    !(family:show (family:infer &m Vec (quote (Cons (List Nat) zero (nil Nat) (Nil (List Nat)))) 60000))
+    !(family:show (family:infer &m List (quote (cons (Vec Nat zero) (Nil Nat) (nil (Vec Nat zero)))) 60000))
+
+An explicit list of names specifies the table exactly and chooses
+the final family. Quoting preserves parsed syntax: a Pi at the head
+of a four-item expression introduces a binder even inside a quote.
+
+With the independent host registered, request either a typed reading
+of the block, or the additional material meaning at position zero:
+
+    !(bind! &t (quote (Occurs Nat zero (cons Nat zero (cons Nat zero (nil Nat))))))
+    !(bind! &r (family:infer &s Occurs &p 60000))
+    !(bind! &article (family:packet &s Occurs &p &t &r))
+    !(family:submit host:constructors "family" (Budget 512 4096 4096)
+         ((ForCatalogue &article) (AtPosition 0 &article) (AtPosition 1 &article)))
+
+Expect CatalogueChecked, OccurrenceChecked, Unresolved. The position
+review recognizes the specified List and Occurs declarations and
+elements built from naturals and nested pairs. A list extended with
+another constructor may still pass the general typing review; it
+does not acquire this interpretation. Unresolved never refutes
+the existence of another witness.
+
+Proof sketches
+--------------
+
+    ./cetta --quiet --lang relay examples/relay/sketches.metta
+
+With the target and module from that example:
+
+    !(sketch:show &m &target (quote (By first-at)))
+    !(sketch:show &m &target (quote (By past-one (By first-at))))
+
+The first selects cell zero; the second skips it. By matches the
+constructor's declared result against the written goal. Put the
+remaining fields in declaration order. Use supplies an explicit
+term. A nested By requests another constructor at the field type,
+after substituting earlier inputs. For example, at type Vec Nat 1,
+the sketch (By Cons (Use zero) (By Nil)) gives a vector containing
+zero. Both the element type and the length of the tail are inferred.
+
+sketch:check asks the module to check the expanded term. Needs carries
+a zero-based field number and the type required at that point. The
+display numbers arguments from one. A constructor result can fail to
+match even when a conversion would identify the two types. Use the
+full term in that case. No conversion rule is added by matching.
+sketch:describe starts with a checked term and returns a description
+only after expanding it back to the original syntax. It shortens direct
+recursive children, not arbitrary fields of a recursive type.
+
+sketch:packet requests a separate shared Transform article for the
+expanded term, using the same presentation as family:shared. It is
+restricted to the fragment that presentation can read. A shorter
+description has not made the expanded proof or its checking free.
+
+Shared explanations
+-------------------
+
+    !(import! &self relay_synthesis)
+    !(theory:shared Dependent (quote (has (fn x Nat x) (Pi n Nat Nat))) 60000)
+
+theory:shared performs discovery and replay for a specified question.
+family:shared accepts the same inputs as family:compare. The derivation
+and its substitutions retain two local term tables, not a common index
+space. Share term structure, not the identity of proof steps.
+
+For independent review of a shared family packet add a fourth natural
+to Budget. It bounds the number of syntax nodes exposed in the proof,
+the displayed conclusion and the substitution table together. Omitting
+it grants no expansion of shared articles. ExposureLimit is a resource
+outcome. The earlier three fields keep their meanings.
+
+    !(family:submit host:constructors "family" (Budget 512 4096 4096 100000)
+       ((AtPosition 1 &packet)))
+
+Use &packet from sketches.metta. In the Lean package run the paired
+test with .lake/build/bin/relayTheoryCheck path/to/CeTTa --shared.
+It checks both tables, compares every exposed inference and assignment
+to the ordinary article, then independently replays that article.
+
+Opening a dependent branch
+--------------------------
+
+    ./cetta --quiet --lang relay examples/relay/one_layer.metta
+    ./cetta --quiet --lang relay examples/relay/what_to_keep.metta
+
+In the first program a fork has the fields n, left, weight and right.
+Its method takes those four arguments, then the two recursive results.
+The cases are written in reverse order. Opening the pair-valued fold
+once gives a pair of projections from pending eliminations. Running it
+to completion gives (1, 2). The returned-function case moves those
+pending eliminations under a new binder. The dependent proof needs
+neither child result.
+
+    !(bind! &answer (induction:open &orchard &pair 60000))
+    !(induction:pending &answer)
+    !(induction:replay &orchard &pair &answer 60000)
+    !(induction:compare &orchard &answer)
+
+Run these in the same session as one_layer.metta. Opening is for a
+typed, closed IndG with a ground constructor as its major premise,
+no parameters, numeral indices and the direct fields admitted by
+family:infer. Use explicit bare lambdas for the method arguments.
+The method body language covers variables, naturals, products,
+projections, identity and reflexivity, typed functions, application
+and the indicated type formers. Other bodies can be Outside. The
+calculation retains named methods and the full motive with the
+original expression. A pending call is not a new resident primitive.
+Replaying checks the original source and exact residual. Comparing
+asks a separate type:equal question that may do more computation.
+
+The positions of the pending calls are positions in the residual, not
+in the constructor. An unused recursive result leaves no site there.
+Using it twice gives two sites even if the two job descriptions agree.
+Positions are argument indices starting at one; a Contextual value
+records how many enclosing binders there are.
+
+    !(induction:uses &orchard &pair Raw)
+    !(induction:uses &orchard &pair Written)
+
+For the pair method, (Calls (From 1 1) (From 3 1)) means that the
+recursive fields at slots 1 and 3 of the original telescope (numbered
+from zero) each have one use. The count is syntactic, not a cost model
+or a test of statistical independence. Written includes the types in
+annotations and typed lambdas. Raw forgets those types. Neither is
+the set of inputs required for checking a result type or for replay
+of a complete source article.
+
+With the independent host above, the receiver can request one precise
+opening, with an explicit motive universe and result type:
+
+    !(bind! &p (induction:packet &orchard 0 &pair (quote (Sigma i Nat Nat)) &layer))
+    !(induction:submit host:constructors "family" (Budget 512 4096 4096) (&p))
+
+LayerChecked requires both terms to check at the specified result type
+under the generated principle. It also requires the material constructor
+witness, specialization of the corresponding generated equation and
+the replay of the exact unfoldAt request in the selected presentation.
+DifferentResidual indicates a different raw expression, even if a
+subsequent computation would give the same answer. The independent
+reader admits fewer terms than the native language. Its current
+declaration block ends with one parameter-free family. The recursor
+is checked relative to its generated principle; this check does not
+prove normalization or consistency of the entire language.
 
 Proof, observation and finite interference
 ------------------------------------------

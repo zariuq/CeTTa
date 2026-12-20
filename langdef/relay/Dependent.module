@@ -1,0 +1,318 @@
+-- The judgement at a stage carries its own local hypotheses. Quoting
+-- uses a fresh stage, so an ordinary variable cannot enter closed code.
+Module Dependent {
+  Theory Core() {
+    Types { Level; Stage; Term; Parameters; Arguments; Method; Branches; Rows; Selector; Fields; Methods; }
+    Terms {
+      Params . |- "params" : Parameters;
+      Indices . |- "indices" : Arguments;
+      ZeroCase . d:Term |- "case" "zero" d : Method;
+      NextCase . ^b:[Term -> Term -> Term] |- "case" "succ" b : Method;
+      Cases . z:Method, s:Method |- "cases" z s : Branches;
+      IndG . t:Term, p:Parameters, ^m:[Term -> Term], b:Branches, i:Arguments, x:Term
+        |- "ind" t p m b i x : Term;
+      Base . |- "0" : Level;
+      Up . l:Level |- "next" l : Level;
+      Here . |- "here" : Stage;
+      Sort . l:Level |- "sort" l : Term;
+      Nat . |- "nat" : Term;
+      Zero . |- "zero" : Term;
+      Succ . x:Term |- "succ" x : Term;
+      Bool . |- "bool" : Term;
+      Yes . |- "true" : Term;
+      No . |- "false" : Term;
+      Pi . a:Term, ^x.b:[Term -> Term] |- "pi" a x "." b : Term;
+      Lam . a:Term, ^x.b:[Term -> Term] |- "fun" a x "." b : Term;
+      App . f:Term, a:Term |- "app" f a : Term;
+      Sigma . a:Term, ^x.b:[Term -> Term] |- "sigma" a x "." b : Term;
+      Pair . a:Term, b:Term |- "pair" a b : Term;
+      Ann . a:Term, t:Term |- "at" a t : Term;
+      Fst . p:Term |- "fst" p : Term;
+      Snd . p:Term |- "snd" p : Term;
+      Id . a:Term, x:Term, y:Term |- "id" a x y : Term;
+      Refl . x:Term |- "refl" x : Term;
+      J . a:Term, x:Term, ^m:[Term -> Term -> Term], d:Term, y:Term, p:Term |- "J" a x m d y p : Term;
+      Code . a:Term |- "code" a : Term;
+      Quote . t:Term |- "quote" t : Term;
+      Unquote . t:Term |- "unquote" t : Term;
+      CodeApp . f:Term, x:Term |- "codeApp" f x : Term;
+      EndRows . |- "endRows" : Rows;
+      Row . a:Term, r:Rows |- "row" a r : Rows;
+      FirstRow . |- "firstRow" : Selector;
+      AfterRow . k:Selector |- "afterRow" k : Selector;
+      NoFields . |- "noFields" : Fields;
+      Field . x:Term, xs:Fields |- "field" x xs : Fields;
+      Fibre . is:Fields |- "fibre" is : Term;
+      Build . k:Selector, xs:Fields |- "build" k xs : Term;
+      LetIndex . a:Term, ^x.b:[Term -> Term] |- "letIndex" a x "." b : Term;
+      NoMethods . |- "noMethods" : Methods;
+      MethodBody . ^x.b:[Term -> Term], ds:Methods |- "method" x "." b ds : Methods;
+      Invoke . k:Selector, x:Term |- "invoke" k x : Term;
+      Accept . ^x.b:[Term -> Term] |- "accept" x "." b : Term;
+      Return . body:Term |- "return" body : Term;
+      Again . is:Fields, t:Term |- "again" is t : Term;
+      FamilyRows . h:Term, r:Rows |- "familyRows" h r : Term;
+      AppliedFamily . i:Selector, xs:Fields |- "appliedFamily" i xs : Term;
+      Issued . i:Selector, t:Term |- "issued" i t : Term;
+    }
+    Judgments {
+      contract(Term) -> (Term);
+      joins(Term,Term);
+      below(Level,Level);
+      widens(Term,Term);
+      fits(Stage,Term,Term);
+      checks(Term,Term);
+      maximum(Level,Level) -> (Level);
+      infer(Stage,Term) -> (Term);
+      has(Term) -> (Term);
+      computes(Term) -> (Term,Term);
+      numeral(Term);
+      invokeIndex(Methods,Selector,Term) -> (Term);
+      calculate(Methods,Term) -> (Term);
+      iterate(Methods,Branches,Term) -> (Term);
+      coordinates(Methods,Fields) -> (Fields);
+      selectRow(Rows,Selector) -> (Term);
+      supply(Methods,Rows,Term,Fields) -> (Fields);
+      realizes(Methods,Rows,Term) -> (Fields);
+      methodWidth(Term) -> (Term);
+      covers(Term,Term);
+      complete(Rows,Rows);
+      children(Methods,Term,Fields) -> (Fields);
+      pass(Term,Fields) -> (Term);
+      unfoldAt(Methods,Rows,Rows,Term) -> (Fields,Term);
+      applyFields(Rows,Term,Fields) -> (Term);
+      inhabits(Rows,Term,Term);
+      formedBy(Rows,Term) -> (Term);
+    }
+    Inferences {
+      MaxZero . n:Level |- maximum("Base",n,n);
+      MaxRight . n:Level |- maximum("Up"(n),"Base","Up"(n));
+      MaxBoth . m:Level,n:Level,k:Level | maximum(m,n,k) |- maximum("Up"(m),"Up"(n),"Up"(k));
+      AtHome . a:Term, t:Term | infer("Here",t,a) |- has(t,a);
+      Hierarchy . s:Stage, n:Level |- infer(s,"Sort"(n),"Sort"("Up"(n)));
+      Natural . s:Stage |- infer(s,"Nat","Sort"("Base"));
+      Initial . s:Stage |- infer(s,"Zero","Nat");
+      Successor . s:Stage, x:Term | infer(s,x,"Nat") |- infer(s,"Succ"(x),"Nat");
+      Boolean . s:Stage |- infer(s,"Bool","Sort"("Base"));
+      TrueIntro . s:Stage |- infer(s,"Yes","Bool");
+      FalseIntro . s:Stage |- infer(s,"No","Bool");
+      Function . s:Stage, a:Term, b:Term -> Term, l:Level, k:Level, u:Level |
+        infer(s,a,"Sort"(l)), fresh x:Term in {with infer(s,x,a) in {infer(s,?b[x],"Sort"(k))}},
+        maximum(l,k,u) |- infer(s,"Pi"(a,^x.?b[x]),"Sort"(u));
+      Abstraction . s:Stage, a:Term, b:Term -> Term, m:Term -> Term, l:Level |
+        infer(s,a,"Sort"(l)), fresh x:Term in {with infer(s,x,a) in {infer(s,?m[x],?b[x])}}
+        |- infer(s,"Lam"(a,^x.?m[x]),"Pi"(a,^x.?b[x]));
+      Application . s:Stage, f:Term, a:Term, b:Term -> Term, y:Term |
+        infer(s,f,"Pi"(a,^x.?b[x])), fits(s,y,a) |- infer(s,"App"(f,y),?b[y]);
+      Sum . s:Stage, a:Term, b:Term -> Term, l:Level, k:Level, u:Level |
+        infer(s,a,"Sort"(l)), fresh x:Term in {with infer(s,x,a) in {infer(s,?b[x],"Sort"(k))}},
+        maximum(l,k,u) |- infer(s,"Sigma"(a,^x.?b[x]),"Sort"(u));
+      Tuple . s:Stage, t:Term, u:Term, a:Term, b:Term |
+        infer(s,t,a), infer(s,u,b) |- infer(s,"Pair"(t,u),"Sigma"(a,^x.b));
+      Projection1 . s:Stage, p:Term, a:Term, b:Term -> Term |
+        infer(s,p,"Sigma"(a,^x.?b[x])) |- infer(s,"Fst"(p),a);
+      Projection2 . s:Stage, p:Term, a:Term, b:Term -> Term |
+        infer(s,p,"Sigma"(a,^x.?b[x])) |- infer(s,"Snd"(p),?b["Fst"(p)]);
+      Identity . s:Stage, a:Term, x:Term, y:Term, l:Level |
+        infer(s,a,"Sort"(l)), fits(s,x,a), fits(s,y,a) |- infer(s,"Id"(a,x,y),"Sort"(l));
+      Reflexivity . s:Stage, a:Term, x:Term | infer(s,x,a) |- infer(s,"Refl"(x),"Id"(a,x,x));
+      Eliminate . s:Stage, a:Term, x:Term, m:Term -> Term -> Term, d:Term, y:Term, p:Term, l:Level, k:Level |
+        infer(s,a,"Sort"(l)), fits(s,x,a),
+        fresh u:Term in {with infer(s,u,a) in {
+          fresh v:Term in {with infer(s,v,"Id"(a,x,u)) in {infer(s,?m[u,v],"Sort"(k))}}}},
+        fits(s,d,?m[x,"Refl"(x)]), fits(s,y,a), fits(s,p,"Id"(a,x,y))
+        |- infer(s,"J"(a,x,^u.^v.?m[u,v],d,y,p),?m[y,p]);
+      CodeFormation . s:Stage, a:Term, l:Level | infer(s,a,"Sort"(l))
+        |- infer(s,"Code"(a),"Sort"(l));
+      Quotation . s:Stage, a:Term, t:Term | fresh u:Stage in {infer(u,t,a)}
+        |- infer(s,"Quote"(t),"Code"(a));
+      Unquotation . s:Stage, a:Term, t:Term | infer(s,t,"Code"(a)) |- infer(s,"Unquote"(t),a);
+      ApplyCode . s:Stage, a:Term, b:Term -> Term, f:Term, t:Term |
+        infer(s,f,"Code"("Pi"(a,^x.?b[x]))), infer(s,t,"Code"(a))
+        |- infer(s,"CodeApp"(f,t),"Code"(?b["Unquote"(t)]));
+      Beta . a:Term, b:Term -> Term, v:Term
+        |- contract("App"("Lam"(a,^x.?b[x]),v),?b[v]);
+      Iota . a:Term, x:Term, m:Term -> Term -> Term, d:Term
+        |- contract("J"(a,x,^u.^v.?m[u,v],d,x,"Refl"(x)),d);
+      Splice . a:Term
+        |- contract("Unquote"("Quote"(a)),a);
+      RunApp . f:Term, x:Term
+        |- contract("Unquote"("CodeApp"(f,x)),"App"("Unquote"(f),"Unquote"(x)));
+      Annotation . s:Stage, a:Term, t:Term, l:Level |
+        infer(s,a,"Sort"(l)), fits(s,t,a) |- infer(s,"Ann"(a,t),a);
+      ProjectLeft . x:Term,y:Term
+        |- contract("Fst"("Pair"(x,y)),x);
+      ProjectRight . x:Term,y:Term
+        |- contract("Snd"("Pair"(x,y)),y);
+      -- The same open computational contractions are used under
+      -- binders. Only the closed typed judgment exposes a computation.
+      Compute . e:Term,r:Term,a:Term | has(e,a), contract(e,r) |- computes(e,r,a);
+      CommonRoot . x:Term |- joins(x,x);
+      ContractLeft . x:Term,y:Term,z:Term | contract(x,z), joins(z,y) |- joins(x,y);
+      ContractRight . x:Term,y:Term,z:Term | contract(y,z), joins(x,z) |- joins(x,y);
+      UnderSuccessor . x:Term,y:Term | joins(x,y) |- joins("Succ"(x),"Succ"(y));
+      -- Compare an argument telescope at the very same variable. In
+      -- particular this permits a higher-order motive to compute inside
+      -- the type of the induction hypothesis.
+      UnderFunction . a:Term, d:Term, b:Term -> Term, c:Term -> Term |
+        joins(a,d), fresh x:Term in {joins(?b[x],?c[x])}
+        |- joins("Pi"(a,^x.?b[x]),"Pi"(d,^x.?c[x]));
+      -- Shape comparison is directional. It is an auxiliary relation,
+      -- not a well-formedness or equality judgment on its own.
+      BelowZero . l:Level |- below("Base",l);
+      BelowNext . l:Level,k:Level | below(l,k) |- below("Up"(l),"Up"(k));
+      SameShape . t:Term |- widens(t,t);
+      LiftSort . l:Level,k:Level | below(l,k) |- widens("Sort"(l),"Sort"(k));
+      -- The argument type may compute, not change universe by
+      -- subtyping. Only the result can be used at a wider level.
+      LiftFunction . a:Term, d:Term, b:Term -> Term, c:Term -> Term |
+        joins(a,d), fresh x:Term in {widens(?b[x],?c[x])}
+        |- widens("Pi"(a,^x.?b[x]),"Pi"(d,^x.?c[x]));
+      LiftPair . a:Term, b:Term -> Term, u:Term, v:Term -> Term |
+        widens(a,u), fresh x:Term in {widens(?b[x],?v[x])}
+        |- widens("Sigma"(a,^x.?b[x]),"Sigma"(u,^x.?v[x]));
+      LiftIdentity . a:Term,b:Term,x:Term,y:Term,z:Term,w:Term |
+        widens(a,b), joins(x,z), joins(y,w)
+        |- widens("Id"(a,x,y),"Id"(b,z,w));
+      ReduceSource . a:Term,b:Term,r:Term | contract(a,r), widens(r,b) |- widens(a,b);
+      ReduceTarget . a:Term,b:Term,r:Term | contract(b,r), widens(a,r) |- widens(a,b);
+      Use . s:Stage,t:Term,a:Term,b:Term | infer(s,t,a), widens(a,b) |- fits(s,t,b);
+      DependentPair . s:Stage,t:Term,u:Term,a:Term,b:Term -> Term |
+        fits(s,t,a), fits(s,u,?b[t]) |- fits(s,"Pair"(t,u),"Sigma"(a,^x.?b[x]));
+      Check . t:Term,a:Term,l:Level |
+        infer("Here",a,"Sort"(l)), fits("Here",t,a) |- checks(t,a);
+      -- Ordinary IndG for the resident natural family. The step has
+      -- separate slots for the predecessor and the recursive result.
+      NatElim . s:Stage, m:Term -> Term, z:Term, b:Term -> Term -> Term, n:Term, l:Level |
+        fresh i:Term in {with infer(s,i,"Nat") in {infer(s,?m[i],"Sort"(l))}},
+        fits(s,z,?m["Zero"]),
+        fresh j:Term in {with infer(s,j,"Nat") in {
+          fresh h:Term in {with infer(s,h,?m[j]) in {fits(s,?b[j,h],?m["Succ"(j)])}}}},
+        fits(s,n,"Nat")
+        |- infer(s,"IndG"("Nat","Params",^x.?m[x],
+          "Cases"("ZeroCase"(z),"NextCase"(^k.^r.?b[k,r])),"Indices",n),?m[n]);
+      NatZero . m:Term -> Term, z:Term, b:Term -> Term -> Term
+        |- contract("IndG"("Nat","Params",^x.?m[x],
+          "Cases"("ZeroCase"(z),"NextCase"(^k.^r.?b[k,r])),"Indices","Zero"),z);
+      NatNext . m:Term -> Term, z:Term, b:Term -> Term -> Term, n:Term
+        |- contract("IndG"("Nat","Params",^x.?m[x],
+          "Cases"("ZeroCase"(z),"NextCase"(^k.^r.?b[k,r])),"Indices","Succ"(n)),
+          ?b[n,"IndG"("Nat","Params",^x.?m[x],
+             "Cases"("ZeroCase"(z),"NextCase"(^k.^r.?b[k,r])),"Indices",n)]);
+
+      -- Closed calculations in a constructor's indices. Bind once
+      -- before descending, including the result at the predecessor.
+      NumberZero . |- numeral("Zero");
+      NumberNext . x:Term | numeral(x) |- numeral("Succ"(x));
+      CountZero . ds:Methods |- calculate(ds,"Zero","Zero");
+      CountNext . ds:Methods,t:Term,r:Term | calculate(ds,t,r) |- calculate(ds,"Succ"(t),"Succ"(r));
+      MakePair . ds:Methods,x:Term,y:Term,u:Term,v:Term |
+        calculate(ds,x,u), calculate(ds,y,v) |- calculate(ds,"Pair"(x,y),"Pair"(u,v));
+      GetLeft . ds:Methods,t:Term,u:Term,v:Term | calculate(ds,t,"Pair"(u,v)) |- calculate(ds,"Fst"(t),u);
+      GetRight . ds:Methods,t:Term,u:Term,v:Term | calculate(ds,t,"Pair"(u,v)) |- calculate(ds,"Snd"(t),v);
+      SubstituteIndex . ds:Methods,t:Term,b:Term -> Term,x:Term,y:Term |
+        calculate(ds,t,x), calculate(ds,?b[x],y) |- calculate(ds,"LetIndex"(t,^z.?b[z]),y);
+      FoldIndex . ds:Methods,m:Term -> Term,b:Branches,t:Term,n:Term,y:Term |
+        calculate(ds,t,n), iterate(ds,b,n,y)
+        |- calculate(ds,"IndG"("Nat","Params",^x.?m[x],b,"Indices",t),y);
+      IndexBase . ds:Methods,z:Term,s:Term -> Term -> Term,x:Term | calculate(ds,z,x)
+        |- iterate(ds,"Cases"("ZeroCase"(z),"NextCase"(^k.^r.?s[k,r])),"Zero",x);
+      IndexStep . ds:Methods,z:Term,s:Term -> Term -> Term,n:Term,x:Term,y:Term |
+        iterate(ds,"Cases"("ZeroCase"(z),"NextCase"(^k.^r.?s[k,r])),n,x), calculate(ds,?s[n,x],y)
+        |- iterate(ds,"Cases"("ZeroCase"(z),"NextCase"(^k.^r.?s[k,r])),"Succ"(n),y);
+      -- Each body sees precisely the methods before it. In particular
+      -- the currently selected name cannot be used to call itself.
+      InvokeFirst . b:Term -> Term,ds:Methods,x:Term,y:Term | calculate(ds,?b[x],y)
+        |- invokeIndex("MethodBody"(^s.?b[s],ds),"FirstRow",x,y);
+      InvokeEarlier . b:Term -> Term,ds:Methods,k:Selector,x:Term,y:Term | invokeIndex(ds,k,x,y)
+        |- invokeIndex("MethodBody"(^s.?b[s],ds),"AfterRow"(k),x,y);
+      InvokeResult . ds:Methods,k:Selector,t:Term,x:Term,y:Term |
+        calculate(ds,t,x), invokeIndex(ds,k,x,y) |- calculate(ds,"Invoke"(k,t),y);
+      NoIndices . ds:Methods |- coordinates(ds,"NoFields","NoFields");
+      OneMoreIndex . ds:Methods,t:Term,r:Term,xs:Fields,ys:Fields |
+        calculate(ds,t,r), numeral(r), coordinates(ds,xs,ys)
+        |- coordinates(ds,"Field"(t,xs),"Field"(r,ys));
+
+      -- The table supplies constructor types in declaration order.
+      -- Selection does not depend on equality of those types.
+      HeadRow . a:Term,rs:Rows |- selectRow("Row"(a,rs),"FirstRow",a);
+      SkipRow . a:Term,b:Term,rs:Rows,k:Selector | selectRow(rs,k,b)
+        |- selectRow("Row"(a,rs),"AfterRow"(k),b);
+      FinishRow . ds:Methods,rs:Rows,is:Fields,js:Fields | coordinates(ds,is,js)
+        |- supply(ds,rs,"Fibre"(is),"NoFields",js);
+      GiveNumber . ds:Methods,rs:Rows,t:Term,b:Term -> Term,xs:Fields,js:Fields |
+        numeral(t), supply(ds,rs,?b[t],xs,js)
+        |- supply(ds,rs,"Pi"("Nat",^x.?b[x]),"Field"(t,xs),js);
+      GiveChild . ds:Methods,rs:Rows,t:Term,b:Term -> Term,is:Fields,us:Fields,xs:Fields,js:Fields |
+        realizes(ds,rs,t,us), coordinates(ds,is,us), supply(ds,rs,?b[t],xs,js)
+        |- supply(ds,rs,"Pi"("Fibre"(is),^x.?b[x]),"Field"(t,xs),js);
+      Introduce . ds:Methods,rs:Rows,k:Selector,xs:Fields,a:Term,js:Fields |
+        selectRow(rs,k,a), supply(ds,rs,a,xs,js)
+        |- realizes(ds,rs,"Build"(k,xs),js);
+
+      -- All arms must be present. Count the fields and the subsequent
+      -- hypotheses without inspecting what an unselected arm computes.
+      ReturnWidth . is:Fields |- methodWidth("Fibre"(is),"Zero");
+      NumberWidth . a:Term -> Term,n:Term |
+        fresh x:Term in {methodWidth(?a[x],n)}
+        |- methodWidth("Pi"("Nat",^x.?a[x]),"Succ"(n));
+      ChildWidth . is:Fields,a:Term -> Term,n:Term |
+        fresh x:Term in {methodWidth(?a[x],n)}
+        |- methodWidth("Pi"("Fibre"(is),^x.?a[x]),"Succ"("Succ"(n)));
+      Returns . x:Term |- covers("Return"(x),"Zero");
+      Receives . a:Term -> Term,n:Term |
+        fresh x:Term in {covers(?a[x],n)}
+        |- covers("Accept"(^x.?a[x]),"Succ"(n));
+      Covered . |- complete("EndRows","EndRows");
+      Matched . t:Term,m:Term,n:Term,rs:Rows,cs:Rows |
+        methodWidth(t,n), covers(m,n), complete(rs,cs)
+        |- complete("Row"(t,rs),"Row"(m,cs));
+
+      -- Compute positions from the telescope. A pending call is local
+      -- to the surrounding elimination and includes its child's indices.
+      NoChildren . ds:Methods,is:Fields |- children(ds,"Fibre"(is),"NoFields","NoFields");
+      KeepData . ds:Methods,a:Term -> Term,x:Term,xs:Fields,hs:Fields |
+        children(ds,?a[x],xs,hs)
+        |- children(ds,"Pi"("Nat",^y.?a[y]),"Field"(x,xs),hs);
+      KeepChild . ds:Methods,a:Term -> Term,x:Term,is:Fields,js:Fields,xs:Fields,hs:Fields |
+        coordinates(ds,is,js), children(ds,?a[x],xs,hs)
+        |- children(ds,"Pi"("Fibre"(is),^y.?a[y]),"Field"(x,xs),"Field"("Again"(js,x),hs));
+      NoArguments . t:Term |- pass(t,"NoFields",t);
+      PassOne . b:Term -> Term,x:Term,xs:Fields,y:Term |
+        pass(?b[x],xs,y) |- pass("Accept"(^v.?b[v]),"Field"(x,xs),y);
+      OpenConstructor . ds:Methods,rs:Rows,cs:Rows,k:Selector,xs:Fields,is:Fields,
+          t:Term,m:Term,hs:Fields,u:Term,y:Term |
+        complete(rs,cs), selectRow(rs,k,t), selectRow(cs,k,m),
+        supply(ds,rs,t,xs,is), children(ds,t,xs,hs),
+        pass(m,xs,u), pass(u,hs,"Return"(y))
+        |- unfoldAt(ds,rs,cs,"Build"(k,xs),is,y);
+
+      -- A table of checked family declarations. Its row addresses
+      -- and the constructor addresses within each row are distinct.
+      -- Parameters are actual arguments, never new recursive fields.
+      FullyApplied . book:Rows,t:Term |- applyFields(book,t,"NoFields",t);
+      ApplyField . book:Rows,a:Term,b:Term -> Term,x:Term,xs:Fields,t:Term |
+        inhabits(book,x,a), applyFields(book,?b[x],xs,t)
+        |- applyFields(book,"Pi"(a,^v.?b[v]),"Field"(x,xs),t);
+      SmallType . book:Rows,a:Term | has(a,"Sort"("Base"))
+        |- inhabits(book,a,"Sort"("Base"));
+      FamilyType . book:Rows,i:Selector,h:Term,rs:Rows,xs:Fields |
+        selectRow(book,i,"FamilyRows"(h,rs)), applyFields(book,h,xs,"Sort"("Base"))
+        |- inhabits(book,"AppliedFamily"(i,xs),"Sort"("Base"));
+      ClosedNumber . book:Rows,n:Term | numeral(n)
+        |- inhabits(book,n,"Nat");
+      ClosedPair . book:Rows,a:Term,b:Term -> Term,x:Term,y:Term |
+        inhabits(book,x,a), inhabits(book,y,?b[x])
+        |- inhabits(book,"Pair"(x,y),"Sigma"(a,^v.?b[v]));
+      ClosedConstructor . book:Rows,t:Term,i:Selector,is:Fields |
+        formedBy(book,t,"AppliedFamily"(i,is))
+        |- inhabits(book,t,"AppliedFamily"(i,is));
+      ByDeclaration . book:Rows,i:Selector,h:Term,rs:Rows,k:Selector,
+          xs:Fields,row:Term,is:Fields |
+        selectRow(book,i,"FamilyRows"(h,rs)), selectRow(rs,k,row),
+        applyFields(book,row,xs,"AppliedFamily"(i,is))
+        |- formedBy(book,"Issued"(i,"Build"(k,xs)),"AppliedFamily"(i,is));
+    }
+  }
+  theory Core()
+}

@@ -1,0 +1,276 @@
+-- Shared natural deduction for membership. Equality is a formula, not
+-- a global instruction to identify the codes of two presentations.
+Module Material {
+  Theory Logic() {
+    Types { Obj; Form; Proof; }
+    Terms {
+      Falsehood . |- "bottom" : Form;
+      Same . a:Obj, b:Obj |- a "=" b : Form;
+      In . a:Obj, b:Obj |- a "in" b : Form;
+      Both . p:Form, q:Form |- p "and" q : Form;
+      Either . p:Form, q:Form |- p "or" q : Form;
+      Implies . p:Form, q:Form |- p "implies" q : Form;
+      All . ^x.p:[Obj -> Form] |- "forall" x "." p : Form;
+      Some . ^x.p:[Obj -> Form] |- "exists" x "." p : Form;
+
+      Reflexive . x:Obj |- "refl" x : Proof;
+      Transport . ^x.p:[Obj -> Form], eq:Proof, pr:Proof |- "transport" x "." p eq pr : Proof;
+      Conjoin . l:Proof, r:Proof |- "conjoin" l r : Proof;
+      First . p:Proof |- "fst" p : Proof;
+      Second . p:Proof |- "snd" p : Proof;
+      Left . p:Proof, q:Form |- "left" p q : Proof;
+      Right . p:Form, q:Proof |- "right" p q : Proof;
+      Cases . choice:Proof, ^h.l:[Proof -> Proof], ^k.r:[Proof -> Proof] |- "cases" choice h "." l k "." r : Proof;
+      Assume . p:Form, ^h.b:[Proof -> Proof] |- "assume" p h "." b : Proof;
+      Apply . f:Proof, p:Proof |- "apply" f p : Proof;
+      Absurd . p:Proof, q:Form |- "absurd" p q : Proof;
+      Generalize . ^x.b:[Obj -> Proof] |- "intro" x "." b : Proof;
+      Specialize . b:Proof, x:Obj |- "at" b x : Proof;
+      Witness . x:Obj, ^y.p:[Obj -> Form], b:Proof |- "witness" x y "." p b : Proof;
+      Open . p:Proof, ^x.b:[Obj -> Proof] |- "open" p x "." b : Proof;
+    }
+    Judgments { proves(Proof) -> (Form); }
+    Inferences {
+      Refl . x:Obj |- proves("Reflexive"(x),"Same"(x,x));
+      Substitute . a:Obj, b:Obj, p:Obj -> Form, e:Proof, r:Proof |
+        proves(e,"Same"(a,b)), proves(r,?p[a])
+        |- proves("Transport"(^x.?p[x],e,r),?p[b]);
+      AndIntro . p:Form, q:Form, a:Proof, b:Proof | proves(a,p), proves(b,q)
+        |- proves("Conjoin"(a,b),"Both"(p,q));
+      AndLeft . p:Form, q:Form, a:Proof | proves(a,"Both"(p,q)) |- proves("First"(a),p);
+      AndRight . p:Form, q:Form, a:Proof | proves(a,"Both"(p,q)) |- proves("Second"(a),q);
+      OrLeft . p:Form, q:Form, a:Proof | proves(a,p) |- proves("Left"(a,q),"Either"(p,q));
+      OrRight . p:Form, q:Form, b:Proof | proves(b,q) |- proves("Right"(p,b),"Either"(p,q));
+      OrElim . p:Form, q:Form, r:Form, a:Proof, l:Proof -> Proof, b:Proof -> Proof |
+        proves(a,"Either"(p,q)),
+        fresh h:Proof in {with proves(h,p) in {proves(?l[h],r)}},
+        fresh k:Proof in {with proves(k,q) in {proves(?b[k],r)}}
+        |- proves("Cases"(a,^h.?l[h],^k.?b[k]),r);
+      ImpIntro . p:Form, q:Form, b:Proof -> Proof |
+        fresh h:Proof in {with proves(h,p) in {proves(?b[h],q)}}
+        |- proves("Assume"(p,^h.?b[h]),"Implies"(p,q));
+      ImpElim . p:Form, q:Form, a:Proof, b:Proof | proves(a,"Implies"(p,q)), proves(b,p)
+        |- proves("Apply"(a,b),q);
+      ExFalso . a:Proof, p:Form | proves(a,"Falsehood") |- proves("Absurd"(a,p),p);
+      AllIntro . p:Obj -> Form, b:Obj -> Proof |
+        fresh x:Obj in {proves(?b[x],?p[x])}
+        |- proves("Generalize"(^x.?b[x]),"All"(^x.?p[x]));
+      AllElim . p:Obj -> Form, b:Proof, a:Obj | proves(b,"All"(^x.?p[x]))
+        |- proves("Specialize"(b,a),?p[a]);
+      SomeIntro . p:Obj -> Form, a:Obj, b:Proof | proves(b,?p[a])
+        |- proves("Witness"(a,^x.?p[x],b),"Some"(^x.?p[x]));
+      SomeElim . p:Obj -> Form, q:Form, a:Proof, b:Obj -> Proof |
+        proves(a,"Some"(^x.?p[x])), fresh x:Obj in {proves(?b[x],"Implies"(?p[x],q))}
+        |- proves("Open"(a,^x.?b[x]),q);
+    }
+  }
+
+  -- Named witnesses for the common extensional operations. A proof
+  -- of extensionality supplies both inclusions at one fresh element.
+  Theory Sets(base:Logic) {
+    base
+    Terms {
+      EmptySet . |- "empty" : Obj;
+      PairSet . a:Obj, b:Obj |- "pair" a b : Obj;
+      Union . a:Obj |- "union" a : Obj;
+      EmptyElim . x:Obj |- "emptyElim" x : Proof;
+      PairIntro . x:Obj, a:Obj, b:Obj, p:Proof |- "pairIntro" x a b p : Proof;
+      PairElim . p:Proof |- "pairElim" p : Proof;
+      UnionIntro . e:Proof, f:Proof |- "unionIntro" e f : Proof;
+      UnionElim . p:Proof |- "unionElim" p : Proof;
+      Ext . a:Obj, b:Obj, ^x.l:[Obj -> Proof], ^y.r:[Obj -> Proof] |- "ext" a b x "." l y "." r : Proof;
+    }
+    Inferences {
+      EmptyLaw . x:Obj |- proves("EmptyElim"(x),"Implies"("In"(x,"EmptySet"),"Falsehood"));
+      PairIn . x:Obj, a:Obj, b:Obj, p:Proof | proves(p,"Either"("Same"(x,a),"Same"(x,b)))
+        |- proves("PairIntro"(x,a,b,p),"In"(x,"PairSet"(a,b)));
+      PairOut . x:Obj, a:Obj, b:Obj, p:Proof | proves(p,"In"(x,"PairSet"(a,b)))
+        |- proves("PairElim"(p),"Either"("Same"(x,a),"Same"(x,b)));
+      UnionIn . x:Obj, a:Obj, b:Obj, p:Proof, q:Proof | proves(p,"In"(a,b)), proves(q,"In"(x,a))
+        |- proves("UnionIntro"(p,q),"In"(x,"Union"(b)));
+      UnionOut . x:Obj, b:Obj, p:Proof | proves(p,"In"(x,"Union"(b)))
+        |- proves("UnionElim"(p),"Some"(^a."Both"("In"(a,b),"In"(x,a))));
+      Extensional . a:Obj, b:Obj, l:Obj -> Proof, r:Obj -> Proof |
+        fresh x:Obj in {proves(?l[x],"Implies"("In"(x,a),"In"(x,b))),
+                        proves(?r[x],"Implies"("In"(x,b),"In"(x,a)))}
+        |- proves("Ext"(a,b,^x.?l[x],^y.?r[y]),"Same"(a,b));
+    }
+  }
+  Theory Shared() { Sets(Logic()) }
+
+  -- The common constructive profile: infinity and only bounded
+  -- separation. Bounded quantifiers are implications / conjunctions
+  -- guarded by membership in a set independent of the bound name.
+  Theory Constructive(base:Shared) {
+    base
+    Terms {
+      Infinity . |- "infinity" : Obj;
+      Initial . |- "initial" : Proof;
+      Next . e:Proof |- "next" e : Proof;
+      Separate . a:Obj, ^x.p:[Obj -> Form] |- "separate" a x "." p : Obj;
+      Restrict . ^x.p:[Obj -> Form], e:Proof, f:Proof |- "restrict" x "." p e f : Proof;
+      Unpack . e:Proof |- "unpack" e : Proof;
+    }
+    Judgments { bounded(Form); }
+    Inferences {
+      ContainsEmpty . |- proves("Initial","In"("EmptySet","Infinity"));
+      ContainsSuccessor . e:Proof, a:Obj | proves(e,"In"(a,"Infinity"))
+        |- proves("Next"(e),"In"("Union"("PairSet"(a,"PairSet"(a,a))),"Infinity"));
+      BFalse . |- bounded("Falsehood");
+      BIdentity . a:Obj, b:Obj |- bounded("Same"(a,b));
+      BMember . a:Obj, b:Obj |- bounded("In"(a,b));
+      BAnd . p:Form, q:Form | bounded(p), bounded(q) |- bounded("Both"(p,q));
+      BOr . p:Form, q:Form | bounded(p), bounded(q) |- bounded("Either"(p,q));
+      BArrow . p:Form, q:Form | bounded(p), bounded(q) |- bounded("Implies"(p,q));
+      BAll . a:Obj, p:Obj -> Form | fresh x:Obj in {bounded(?p[x])}
+        |- bounded("All"(^x."Implies"("In"(x,a),?p[x])));
+      BSome . a:Obj, p:Obj -> Form | fresh x:Obj in {bounded(?p[x])}
+        |- bounded("Some"(^x."Both"("In"(x,a),?p[x])));
+      SeparationIn . a:Obj, z:Obj, p:Obj -> Form, e:Proof, f:Proof |
+        fresh x:Obj in {bounded(?p[x])}, proves(e,"In"(z,a)), proves(f,?p[z])
+        |- proves("Restrict"(^x.?p[x],e,f),"In"(z,"Separate"(a,^x.?p[x])));
+      SeparationOut . a:Obj, z:Obj, p:Obj -> Form, e:Proof |
+        proves(e,"In"(z,"Separate"(a,^x.?p[x]))), fresh x:Obj in {bounded(?p[x])}
+        |- proves("Unpack"(e),"Both"("In"(z,a),?p[z]));
+    }
+  }
+  Theory Common() { Constructive(Shared()) }
+
+  Theory Founded(base:Common) {
+    base
+    Terms {
+      SetInduction . ^z.p:[Obj -> Form], ^x.m:[Obj -> Proof] |- "induct" z "." p x "." m : Proof;
+    }
+    Inferences {
+      MembershipInduction . p:Obj -> Form, m:Obj -> Proof |
+        fresh x:Obj in {proves(?m[x],"Implies"("All"(^y."Implies"("In"(y,x),?p[y])),?p[x]))}
+        |- proves("SetInduction"(^z.?p[z],^x.?m[x]),"All"(^x.?p[x]));
+    }
+  }
+  Theory Foundation() { Founded(Common()) }
+
+  -- A graph is a set of vertices and a set of Kuratowski pairs.
+  -- Decorate(V,E,x) is observed only at a vertex x in V. An edge
+  -- between points outside V supplies no membership evidence.
+  Theory Decorated(base:Common) {
+    base
+    Terms {
+      Decorate . v:Obj, e:Obj, x:Obj |- "decorate" v e x : Obj;
+      Follow . v:Obj, e:Obj, x:Obj, y:Obj, a:Proof, b:Proof, c:Proof |- "follow" v e x y a b c : Proof;
+      Preimage . v:Obj, e:Obj, x:Obj, z:Obj, a:Proof, b:Proof |- "preimage" v e x z a b : Proof;
+      Unique . v:Obj, e:Obj, ^x.f:[Obj -> Obj], a:Proof, b:Proof |- "unique" v e x "." f a b : Proof;
+    }
+    Inferences {
+      DecorationIn . v:Obj, e:Obj, x:Obj, y:Obj, a:Proof, b:Proof, c:Proof |
+        proves(a,"In"(x,v)), proves(b,"In"(y,v)),
+        proves(c,"In"("PairSet"("PairSet"(x,x),"PairSet"(x,y)),e))
+        |- proves("Follow"(v,e,x,y,a,b,c),"In"("Decorate"(v,e,y),"Decorate"(v,e,x)));
+      DecorationOut . v:Obj, e:Obj, x:Obj, z:Obj, a:Proof, b:Proof |
+        proves(a,"In"(x,v)), proves(b,"In"(z,"Decorate"(v,e,x)))
+        |- proves("Preimage"(v,e,x,z,a,b),"Some"(^y."Both"("In"(y,v),
+            "Both"("In"("PairSet"("PairSet"(x,x),"PairSet"(x,y)),e),"Same"(z,"Decorate"(v,e,y))))));
+      DecorationUnique . v:Obj, e:Obj, u:Obj, f:Obj -> Obj, a:Proof, b:Proof |
+        proves(b,"In"(u,v)),
+        proves(a,"All"(^x."Implies"("In"(x,v),"All"(^z."Both"(
+          "Implies"("In"(z,?f[x]),"Some"(^y."Both"("In"(y,v),
+            "Both"("In"("PairSet"("PairSet"(x,x),"PairSet"(x,y)),e),"Same"(z,?f[y]))))),
+          "Implies"("Some"(^y."Both"("In"(y,v),
+            "Both"("In"("PairSet"("PairSet"(x,x),"PairSet"(x,y)),e),"Same"(z,?f[y])))),"In"(z,?f[x])))))))
+        |- proves("Unique"(v,e,^x.?f[x],a,b),"Same"(?f[u],"Decorate"(v,e,u)));
+    }
+  }
+  Theory Aczel() { Decorated(Common()) }
+
+  -- Positive unary comprehension. Each parameter a below is outside the
+  -- scope of x; it cannot smuggle an x-dependent subexpression into a test.
+  Theory ClosedClasses(base:Shared) {
+    base
+    Types { Test; }
+    Terms {
+      TestAt . ^x.p:[Obj -> Form] |- "test" x "." p : Test;
+      Collect . ^x.p:[Obj -> Form] |- "collect" x "." p : Obj;
+      Exhibit . a:Obj, ^x.p:[Obj -> Form], e:Proof |- "exhibit" a x "." p e : Proof;
+      Inspect . e:Proof |- "inspect" e : Proof;
+    }
+    Judgments { positive(Test); denotes(Obj); }
+    Inferences {
+      -- Closed expressions only. A raw equality about a quoted term
+      -- does not issue the interpretation of a collection inside it.
+      EmptyDenotes . |- denotes("EmptySet");
+      PairDenotes . a:Obj,b:Obj | denotes(a), denotes(b) |- denotes("PairSet"(a,b));
+      UnionDenotes . a:Obj | denotes(a) |- denotes("Union"(a));
+      ClassDenotes . p:Obj -> Form | positive("TestAt"(^x.?p[x]))
+        |- denotes("Collect"(^x.?p[x]));
+      AllPoints . |- positive("TestAt"(^x."Same"(x,x)));
+      SelfMember . |- positive("TestAt"(^x."In"(x,x)));
+      Singleton . a:Obj | denotes(a) |- positive("TestAt"(^x."Same"(x,a)));
+      Inside . a:Obj | denotes(a) |- positive("TestAt"(^x."In"(x,a)));
+      Contains . a:Obj | denotes(a) |- positive("TestAt"(^x."In"(a,x)));
+      Intersection . p:Obj -> Form, q:Obj -> Form |
+        positive("TestAt"(^x.?p[x])), positive("TestAt"(^x.?q[x]))
+        |- positive("TestAt"(^x."Both"(?p[x],?q[x])));
+      BinaryUnion . p:Obj -> Form, q:Obj -> Form |
+        positive("TestAt"(^x.?p[x])), positive("TestAt"(^x.?q[x]))
+        |- positive("TestAt"(^x."Either"(?p[x],?q[x])));
+      ComprehensionIn . a:Obj, p:Obj -> Form, e:Proof |
+        positive("TestAt"(^x.?p[x])), proves(e,?p[a])
+        |- proves("Exhibit"(a,^x.?p[x],e),"In"(a,"Collect"(^x.?p[x])));
+      ComprehensionOut . a:Obj, p:Obj -> Form, e:Proof |
+        proves(e,"In"(a,"Collect"(^x.?p[x]))), positive("TestAt"(^x.?p[x]))
+        |- proves("Inspect"(e),?p[a]);
+    }
+  }
+  Theory Compact() { ClosedClasses(Shared()) }
+
+  -- The universe fragment of the Egal signature. These are local
+  -- assumptions of HOTG, not evidence supplied by an installed kernel.
+  Theory Universes(base:Foundation) {
+    base
+    Terms {
+      Power . a:Obj |- "pow" a : Obj;
+      Image . a:Obj, ^x.f:[Obj -> Obj] |- "image" a x "." f : Obj;
+      UnivOf . a:Obj |- "univ" a : Obj;
+      Transitive . a:Obj |- "transitive" a : Form;
+      Closed . a:Obj |- "closed" a : Form;
+      UniverseIn . |- "universeIn" : Proof;
+      UniverseTransitive . |- "universeTransitive" : Proof;
+      UniverseClosed . |- "universeClosed" : Proof;
+      UniverseLeast . |- "universeLeast" : Proof;
+      ClosedPower . |- "closedPower" : Proof;
+      ClosedUnion . |- "closedUnion" : Proof;
+      ClosedImage . ^x.f:[Obj -> Obj] |- "closedImage" x "." f : Proof;
+      Descend . |- "descend" : Proof;
+      PowerIntro . x:Obj, a:Obj, e:Proof |- "powerIntro" x a e : Proof;
+      PowerElim . e:Proof |- "powerElim" e : Proof;
+      ImageIntro . ^x.f:[Obj -> Obj], e:Proof |- "imageIntro" x "." f e : Proof;
+      ImageElim . e:Proof |- "imageElim" e : Proof;
+    }
+    Inferences {
+      UnivOfIn . |- proves("UniverseIn","All"(^n."In"(n,"UnivOf"(n))));
+      UnivOfTransSet . |- proves("UniverseTransitive","All"(^n."Transitive"("UnivOf"(n))));
+      UnivOfClosed . |- proves("UniverseClosed","All"(^n."Closed"("UnivOf"(n))));
+      UnivOfMin . |- proves("UniverseLeast","All"(^n."All"(^u."Implies"("In"(n,u),
+        "Implies"("Transitive"(u),"Implies"("Closed"(u),
+          "All"(^x."Implies"("In"(x,"UnivOf"(n)),"In"(x,u)))))))));
+      TransSet . |- proves("Descend","All"(^u."Implies"("Transitive"(u),
+        "All"(^x."Implies"("In"(x,u),"All"(^y."Implies"("In"(y,x),"In"(y,u))))))));
+      ZFPowerClosed . |- proves("ClosedPower","All"(^u."Implies"("Closed"(u),
+        "All"(^x."Implies"("In"(x,u),"In"("Power"(x),u))))));
+      ZFUnionClosed . |- proves("ClosedUnion","All"(^u."Implies"("Closed"(u),
+        "All"(^x."Implies"("In"(x,u),"In"("Union"(x),u))))));
+      ZFImageClosed . f:Obj -> Obj |- proves("ClosedImage"(^x.?f[x]),"All"(^u."Implies"("Closed"(u),
+        "All"(^a."Implies"("In"(a,u),"Implies"("All"(^x."Implies"("In"(x,a),"In"(?f[x],u))),
+          "In"("Image"(a,^x.?f[x]),u)))))));
+      PowerIn . x:Obj, a:Obj, e:Proof | proves(e,"All"(^y."Implies"("In"(y,x),"In"(y,a))))
+        |- proves("PowerIntro"(x,a,e),"In"(x,"Power"(a)));
+      PowerOut . x:Obj, a:Obj, e:Proof | proves(e,"In"(x,"Power"(a)))
+        |- proves("PowerElim"(e),"All"(^y."Implies"("In"(y,x),"In"(y,a))));
+      ImageIn . a:Obj, z:Obj, f:Obj -> Obj, e:Proof | proves(e,"In"(z,a))
+        |- proves("ImageIntro"(^x.?f[x],e),"In"(?f[z],"Image"(a,^x.?f[x])));
+      ImageOut . a:Obj, z:Obj, f:Obj -> Obj, e:Proof | proves(e,"In"(z,"Image"(a,^x.?f[x])))
+        |- proves("ImageElim"(e),"Some"(^x."Both"("In"(x,a),"Same"(z,?f[x]))));
+    }
+  }
+  Theory HOTG() { Universes(Foundation()) }
+  theory Common()
+}

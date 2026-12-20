@@ -1,0 +1,20 @@
+; Numbers on the interface between arithmetic and checked Nat.
+; A neutral term does not expose a numeral, even if its type is Nat.
+(= (nat:integer? $x)
+   (if (== (get-metatype $x) Grounded)
+      (let $bits (integer:bit-length $x)
+         (if (== (get-metatype $bits) Grounded) (>= $x 0) False))
+      False))
+(= (nat:term $n)
+   (if (nat:integer? $n)
+      (foldl-atom (range-atom 0 $n) zero $v $i (succ $v))
+      Unresolved))
+(= (nat:read $value)
+   (case (scope:generalize $value)
+      (((Contextual 0 $term) (nat:digits $term 0))
+       ($other Unresolved))))
+(= (nat:digits $term $acc)
+   (case $term
+     ((zero $acc)
+      ((succ $x) (nat:digits $x (+ 1 $acc)))
+      ($other Unresolved))))

@@ -18,6 +18,7 @@ def articles():
         "relay_lists": ("List",),
         "relay_stream": ("Stream",),
         "relay_effects": ("Program",),
+        "relay_course": ("AtMost",),
     }
     for source, names in fixtures.items():
         with Engine(language="relay") as e:
@@ -50,24 +51,74 @@ def alterations(packet):
             yield f"path{i}.{k}", change([*rows[:i], (constructor, body, new), *rows[i+1:]]), "Rejected"
 
 
+def pair_projection(packet):
+    if packet == Symbol("Fst"):
+        return Symbol("Snd")
+    if isinstance(packet, tuple):
+        return tuple(pair_projection(x) for x in packet)
+    return packet
+
+
+def panel():
+    with Engine(language="relay") as e:
+        packet, value, good, bad = e.load(ROOT / "examples/relay/indexed_panel.metta").to_python()
+        if packet[:2] != (Symbol("Induction"), Symbol("Panel")):
+            raise AssertionError(packet)
+        one = (Symbol("succ"), Symbol("zero"))
+        if value[1][-2:] != (Symbol("zero"), one) or good[1][-2:] != (one, one):
+            raise AssertionError((value, good))
+        if bad[:2] != (Symbol("Rejected"), Symbol("type-mismatch")):
+            raise AssertionError(bad)
+        return packet
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lean-project", required=True, type=Path)
+    parser.add_argument("--material", action="store_true")
     parser.add_argument("--lean-command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.lean_command or ["lake", "env", "lean", "--run", "scripts/relay_induction.lean"]
+    authority = "material" if args.material else "structural"
+    if args.material:
+        command = [*command, "--material"]
     checks, escapes = [], []
-    for packet in articles():
+    with Engine(language="relay") as e:
+        e.import_("relay_port_paths")
+        occurrence, = e.eval("(type:induction Occurs)").to_python()
+    for packet in [*articles(), panel(), occurrence]:
         checks.append(("original", packet, "Established"))
+        if packet[1] == Symbol("Stream"):
+            op, key, (d, n, (pi, small, _), cs) = packet
+            other = op, key, (d, n, (pi, small, small), cs)
+            checks.append(("lowered-sort", other, "Outside" if args.material else "Established"))
+        if packet[1] == Symbol("Program"):
+            op, key, (d, n, kind, (cs, *ctors)) = packet
+            ask, body, positions = ctors[-1]
+            assert ask == Symbol("AskFor")
+            # Substitute the result type A for Q in the request slot.
+            # The binder typing R q no longer has the right argument.
+            pi, domain_q, (_, domain_r, (_, domain_a, (_, q, k))) = body
+            assert q == (Symbol("idx"), 2)
+            altered = (pi, domain_q, (pi, domain_r, (pi, domain_a, (pi, (Symbol("idx"), 0), k))))
+            ctors[-1] = (ask, altered, positions)
+            other = op, key, (d, n, kind, (cs, *ctors))
+            checks.append(("wrong-reply", other, "Outside" if args.material else "Established"))
+        if packet[1] == Symbol("Level"):
+            # Snd refers to the child, not to the field holding the index.
+            # The structural path check alone cannot tell the difference.
+            other = pair_projection(packet)
+            assert packet != other
+            checks.append(("child-index", other, "Outside" if args.material else "Established"))
         for item in alterations(packet):
             if item[0] == "escape":
                 escapes.append(item[1])
             else:
                 checks.append(item)
     with Engine(language="relay") as e:
-        reader = Induction(e, command, "structural", cwd=args.lean_project, timeout=180)
+        reader = Induction(e, command, authority, cwd=args.lean_project, timeout=180)
         result = reader.verify(e, [case for _, case, _ in checks]).to_python()[0]
-        if result[:2] != (Symbol("Audited"), "structural") or len(result[2]) != len(checks):
+        if result[:2] != (Symbol("Audited"), authority) or len(result[2]) != len(checks):
             raise AssertionError(str(result)[-250:])
         counts = Counter()
         for (change, packet, expected), receipt in zip(checks, result[2]):
@@ -81,10 +132,10 @@ def main():
                 raise AssertionError(("escape", str(result)[-250:]))
             counts["IllScopedTerm"] += 1
         e.import_("relay_vectors")
-        vec = e.eval('(conv:induction host:induction "structural" Vec)').to_python()[0]
+        vec = e.eval(f'(conv:induction host:induction "{authority}" Vec)').to_python()[0]
         if vec[:2] != (Symbol("Paths"), Symbol("Vec")) or vec[2][2][0][-1] != Symbol("Established"):
             raise AssertionError(vec)
-        print("PASS induction paths:", dict(counts), "and live Vec review")
+        print("PASS", authority, "induction articles:", dict(counts), "and live Vec review")
 
 
 if __name__ == "__main__":

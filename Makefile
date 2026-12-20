@@ -50188,11 +50188,28 @@ $(TMETTA_RUNTIME_TEST): tests/tmetta/test_runtime.c $(EMBED_RUNTIME_OBJ) $(BRIDG
 		-Wl,--wrap=cetta_native_handle_alloc -Wl,--wrap=match_atoms -Wl,--wrap=match_atoms_builder \
 		-Wl,--wrap=atom_deep_copy_session_new -Wl,--wrap=atom_deep_copy_session_copy
 .PHONY: test-relay test-relay-clauses test-relay-workloads
+.PHONY: test-relay-ambient-hotg relay-theories test-relay-theories test-relay-views
+test-relay-views: all
+	@python3 -B tests/relay/check_views.py --binary ./$(BIN)
+
+relay-theories: all
+	@python3 -B tools/relay_theories.py --binary ./$(BIN)
+
+test-relay-theories: all
+	@python3 -B tools/relay_theories.py --binary ./$(BIN) --check
+	@python3 -B tests/relay/check_theories.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_stocks.py --binary ./$(BIN)
+
+test-relay-ambient-hotg: all
+	@test -n "$(RELAY_MEGALODON)" || { echo "Set RELAY_MEGALODON to the Megalodon source directory."; exit 2; }
+	@python3 -B tests/relay/check_ambient_hotg.py --binary ./$(BIN) --megalodon "$(RELAY_MEGALODON)"
+
 test-relay-clauses: all
 	@python3 -B tests/relay/compare_provers.py --binary ./$(BIN) --offline --fuel 12 --model-size 2 --cover-budget 80
 
-test-relay: all test-relay-proof-ports test-relay-clauses
+test-relay: all test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses
 	@python3 -B tests/relay/conformance.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_firing_observations.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_automatic.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_receipt_origins.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_lean_mm0.py --binary ./$(BIN)

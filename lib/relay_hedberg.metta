@@ -46,7 +46,7 @@
              (App (App c y) p) (App (App c y) q) constant)
           (Ref straightens A x c y q))))))))))))
 
-(: Void (Inductive 0 (Sort 0) (Constructors)))
+!(import! &self relay_empty)
 (: Decision (Inductive 1 (Pi A (Sort 0) (Sort 0))
    (Constructors
      (Found (Pi A (Sort 0) (Pi reason A (Decision A))))

@@ -1,4 +1,5 @@
 !(import! &self relay_equation_method)
+!(import! &self relay_numerals)
 
 ; Prices are in logical calls. A source visit includes every recursive
 ; argument. The scan enters once and then visits depths n through zero.
@@ -48,17 +49,10 @@
            ($bad $bad))))
       BadArgument))
 
-(= (demand:encode $n)
-   (foldl-atom (range-atom 0 $n) zero $val $i (succ $val)))
-(= (demand:decode $term $acc)
-   (case $term
-     ((zero $acc)
-      ((succ $x) (demand:decode $x (+ 1 $acc)))
-      ($other Unresolved))))
 (= (demand:original $module $name $x $n)
-   (let* (($arg (demand:encode $x)) ($k (demand:encode $n)))
+   (let* (($arg (nat:term $x)) ($k (nat:term $n)))
       (case (module:query $module (quote ($name $k $arg)))
-        (((Answers ($term)) (demand:decode $term 0))
+        (((Answers ($term)) (nat:read $term))
          ($other Unresolved)))))
 
 ; Price accounting covers successfully served requests. A refusal

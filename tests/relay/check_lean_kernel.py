@@ -542,6 +542,223 @@ def returned_cases(e, reader):
         yield title, (k, declarations, quote(e, claim)), answer
 
 
+def literal_cases():
+    with Engine(language="relay") as e:
+        declarations, = e.eval("(type:declarations)").to_python()
+        k = S("Kernel")
+        for term, want in [("(Has True Bool)", OK), ("(Has False Bool)", OK),
+                           ("(Has (Refl False) (Id Bool False True))", NO),
+                           ("(Has (Refl True) (Id Bool True True))", OK),
+                           ("(Has True Nat)", NO), ("(Has (Sort False) (Sort 1))", OUT)]:
+            yield term, (k, declarations, quote(e, term)), want
+        for atom, want in [(1, OUT), (S("True"), NO), (0, OUT), (S("False"), NO)]:
+            yield str(atom), (k, declarations, (S("Has"), atom, S("Bool"))), want
+
+
+def boolean_branch(bit):
+    # Python equates True with 1 and False with 0. Sharing such a row
+    # would change a declaration even in an unrelated question.
+    with Engine(language="relay") as e:
+        ds, = e.eval("(type:declarations)").to_python()
+        simple = quote(e, "(Has zero Nat)")
+        for value, verdict in [(bit, OK), (int(bit), OUT)]:
+            row = (S(":"), S("constant"), (S("Definition"), S("Bool"), value))
+            yield str(value), (S("Kernel"), (*ds, row), simple), verdict
+
+
+def set_readings():
+    """The target questions do not come from the translating program."""
+    with Engine(language="relay") as e:
+        e.load(ROOT / "tests/relay/reading_cases.metta")
+        declarations, = e.eval("(type:declarations)").to_python()
+        goals, = e.eval("(reading:goals)").to_python()
+        enclosure = """(Pi S (Sort 1) (Pi In (Pi x S (Pi y S (Sort 0)))
+          (Pi U (Pi x S S) (Pi Closed (Pi x S (Sort 0)) (Pi op (Pi x S S)
+          (Pi member (Pi x S (App (App In x) (App U x)))
+          (Pi closed (Pi x S (App Closed (App U x)))
+          (Pi step (Pi u S (Pi h (App Closed u) (Pi y S (Pi e (App (App In y) u)
+               (App (App In (App op y)) u)))))
+          (Pi n S (App (App In (App op n)) (App U n)))))))))))"""
+        mixed = """(Pi S (Sort 1) (Pi In (Pi x S (Pi y S (Sort 0))) (Pi U (Pi x S S)
+          (Pi x S (Pi h (App (App In x) (App U x))
+            (Pi y S (Pi k (App (App In y) x) (App (App In x) (App U x)))))))))"""
+        no_self = """(Pi S (Sort 1) (Pi In (Pi x S (Pi y S (Sort 0)))
+          (Pi induction (Pi P (Pi x S (Sort 0))
+            (Pi step (Pi x S (Pi ih (Pi y S (Pi e (App (App In y) x) (App P y)))
+                             (App P x)))
+                   (Pi z S (App P z))))
+              (Pi n S (Pi evidence (App (App In n) n) (Id Bool True False))))))"""
+        for (tag, body, goal), spec, name in zip(
+                goals, (enclosure, no_self, mixed, enclosure),
+                ("power", "induction", "mixed", "union"), strict=True):
+            expected = quote(e, spec)
+            if tag != S("checks") or goal != expected:
+                raise AssertionError((name, goal, expected))
+            other = mixed if spec == enclosure else enclosure
+            for typ, status in [(expected, OK), (quote(e, other), NO)]:
+                yield name, (S("Kernel"), declarations, (S("Has"), body, typ)), status
+        changed = enclosure.replace("(App Closed (App U x))", "(App Closed x)")
+        yield "changed-law", (S("Kernel"), declarations,
+                              (S("Has"), goals[0][1], quote(e, changed))), NO
+
+
+def notebook_claims():
+    """One signature, one article. Change one premise or answer at a time."""
+    specs = [
+        "(Has (Ref append-nil) (Pi A (Sort 0) (Pi xs (List A) "
+        "(Id (List A) (Ref append A xs (nil A)) xs))))",
+        "(Has (Ref depth-agrees) (Pi n Nat (Id Nat (Ref floor-log n) (Fst (Ref depth-of n)))))",
+        "(Has (Ref log-explained) (Pi n Nat (Depth n (Ref floor-log n))))",
+        "(Has (Ref depth-unique) (Pi n Nat (Pi i Nat (Pi j Nat (Pi p (Depth n i) "
+        "(Pi q (Depth n j) (Id Nat i j)))))))",
+        "(Has (Ref finish-log) (Pi n Nat (Pi rest Nat (Pi t Nat (Pi h (Halvings n rest t) "
+        "(Pi d Nat (Pi proof (Depth rest d) (Depth n (Ref reserve t d)))))))))",
+        "(Has (Ref position-of) (Pi A (Sort 0) (Pi x A (Pi xs (List A) "
+        "(Pi p (Occurs A x xs) Nat)))))",
+        "(Has (Ref stream-project) (Pi A (Sort 0) (Pi s (Stream A) (Pi i Nat A))))",
+        "(Has (Ref reversals-agree) (Pi A (Sort 0) (Pi xs (List A) "
+        "(Id (List A) (Ref onto A xs (nil A)) (Ref plain A xs)))))",
+    ]
+    with Engine(language="relay") as e:
+        e.load(ROOT / "examples/relay/trinity_readings.metta")
+        ds, = e.eval("(type:declarations)").to_python()
+        old, = e.eval("(hop:claim &before &saved)").to_python()
+        new, = e.eval("(hop:claim &after &saved)").to_python()
+        valid, = e.eval("(let (Rebuilt $k $p) (hop:rebuild &before &after &saved) "
+                        "(hop:claim &after $p))").to_python()
+        (_, n, k, proof), = e.eval("(depth:resume &prefix 4)").to_python()
+        fact = S("Has"), proof, (S("Depth"), n, k)
+        if (n, k) != tuple(quote(e, "(succ " * v + "zero" + ")" * v) for v in (65, 6)):
+            raise AssertionError((n, k))
+        (_, theorem, goal), = e.eval(
+            "(reading:question (reading:present (hotg:power-claim) 5000))").to_python()
+        packet = S("Kernel"), ds, *(quote(e, s) for s in specs), old, valid, fact, (S("Has"), theorem, goal)
+        yield "joint", packet, OK
+        yield "old path in new table", (*packet, new), NO
+        yield "false depth", (*packet, (S("Has"), proof, (S("Depth"), n, (S("succ"), k)))), NO
+        alternate = quote(e, "(: floor-log (Definition (Pi n Nat Nat) (fn n zero)))")
+        yield "changed executable", (packet[0], replace_row(ds, "floor-log", alternate), *packet[2:]), NO
+
+
+def session_claims():
+    """Review the full table, or exactly the table of retained witnesses."""
+    for name, request in [("second_opinion", "(local-session)"),
+                          ("checked_measurement", "(experiment (quote (Ref possible)))")]:
+        for mode in ("session", "frontier"):
+            yield from plan_claims(name, request, mode)
+
+
+def plan_claims(name, request, mode):
+    with Engine(language="relay") as e:
+        if mode == "frontier":
+            e.import_("relay_path_frontier")
+        e.load(ROOT / f"examples/relay/{name}.metta")
+        ds, = e.eval("(type:declarations)").to_python()
+        for client in (request, f"(session:with-reasons {request})"):
+            (status, rows, claim), = e.eval(f"({mode}:plan {client})").to_python()
+            if status != S("Plan"):
+                raise AssertionError((name, status))
+            packet = S("Kernel"), ds, claim
+            label = f"{name}/{mode}"
+            yield label, packet, OK
+            # Shorten the path transcript and change both the equality
+            # witness and the stated table. The rows still have the
+            # right types, but this program did not produce them.
+            has, (pair, all_safe, (refl, actual)), law = claim
+            assert actual == law[-1] == rows
+            cons, ty, (entry, steps, result), later = rows
+            assert steps[0] == S("cons")
+            changed = cons, ty, (entry, steps[-1], result), later
+            other = has, (pair, all_safe, (refl, changed)), (*law[:-1], changed)
+            yield label + ": lost reply", (S("Kernel"), ds, other), NO
+            yield label + ": omit alternative", (S("Kernel"), ds,
+                  (has, (pair, all_safe, (refl, later)), (*law[:-1], later))), NO
+
+
+def check_trail(name, ds, status, row, claim):
+    if status != S("SelectedPath"):
+        raise AssertionError((name, status))
+    yield name, (S("Kernel"), ds, claim), OK
+    has, (pair, all_safe, (_, (refl, got), reason)), law = claim
+    assert got == row == law[-1]
+    changed = pair, row[1][-1], row[2]
+    fake = has, (pair, all_safe, (pair, (refl, changed), reason)), (*law[:-1], changed)
+    yield name + ": missing question", (S("Kernel"), ds, fake), NO
+
+
+def trail_claims():
+    """The selected row, the evidence for its result, and the impossibility control."""
+    for name, request, choices in [
+            ("second_opinion", "(local-session)", "((At 1) (At 0))"),
+            ("checked_measurement", "(experiment (quote (Ref possible)))", "((At 0) (At 0))")]:
+        with Engine(language="relay") as e:
+            e.eval("(import! &self relay_trails)")
+            e.load(ROOT / f"examples/relay/{name}.metta")
+            ds, = e.eval("(type:declarations)").to_python()
+            for value in (request, f"(session:with-reasons {request})"):
+                (status, row, claim), = e.eval(f"""(let* (($s {value})
+                     ($c (trail:start (math:freeze) $s))
+                     ((Complete $path $events $v) (trail:finish (trail:resume $c (quote {choices})))))
+                     (trail:plan $s $path))""").to_python()
+                yield from check_trail(name, ds, status, row, claim)
+    with Engine(language="relay") as e:
+        e.load(ROOT / "examples/relay/open_measurement.metta")
+        ds, = e.eval("(type:declarations)").to_python()
+        for request in ("(survey)", "(session:with-reasons (survey))"):
+            record, = e.eval(f"""(let (Complete $path $qs $r)
+                  (trail:finish (trail:replay &m (survey) &old-trail))
+                  (trail:plan {request} $path))""").to_python()
+            yield from check_trail("open measurement", ds, *record)
+        record, = e.eval("""(let (Stopped $why $cut $remainder) &shifted
+             (let (Complete $p $es $a) (trail:finish (trail:advance $cut (observed-depth 7)))
+               (trail:plan (survey-with look) $p)))""").to_python()
+        yield from check_trail("revised question", ds, *record)
+    with Engine(language="relay") as e:
+        e.load(ROOT / "examples/relay/reply_revision.metta")
+        ds, = e.eval("(type:declarations)").to_python()
+        for cursor, session in (("&repaired", "&extra"), ("&moved", "&swapped")):
+            record, = e.eval(f"""(let (Complete $p $qs $x)
+                  (trail:finish (trail:advance {cursor} (At 0)))
+                  (trail:plan {session} $p))""").to_python()
+            yield from check_trail("repaired position", ds, *record)
+    with Engine(language="relay") as e:
+        e.load(ROOT / "examples/relay/ranked_replies.metta")
+        ds, = e.eval("(type:declarations)").to_python()
+        (_, _, claim), = e.eval("&comparison").to_python()
+        wrong, = e.eval("""(let (Used $q $v $path) &event
+           (rank:claim Nat (quote (Ref compare-nat)) $v &xs $path &ys
+                 (hop:path Nat zero &ys 0) zero))""").to_python()
+        yield "second occurrence", (S("Kernel"), ds, claim), OK
+        yield "different rank", (S("Kernel"), ds, wrong), NO
+        record, = e.eval("""(let (Complete $p $es $a) (trail:finish &moved)
+             (trail:plan &new $p))""").to_python()
+        yield from check_trail("ranked repair", ds, *record)
+    with Engine(language="relay") as e:
+        e.load(ROOT / "examples/relay/two_grounds.metta")
+        ds, = e.eval("(type:declarations)").to_python()
+        law = "(Has (Ref information-lost) (Pi h (Ref grounds) (Pi keeps (Ref preserves-all h) Void)))"
+        kept = "(Has (Refl zero) (Id Nat zero (Ref assigned-index (Ref collapsed) (Ref second-pass))))"
+        lost = "(Has (Refl zero) (Id Nat zero (Ref original-index (Ref second-pass))))"
+        both = S("Kernel"), ds, quote(e, law), quote(e, kept)
+        yield "cannot reconstruct", both, OK
+        yield "same original position", (*both, quote(e, lost)), NO
+
+
+def count_laws():
+    """The ordinary executable, not an independently written target proof."""
+    with Engine(language="relay") as e:
+        e.import_("relay_count_law")
+        e.import_("relay_theory")
+        declarations, = e.eval("(type:declarations)").to_python()
+        for name, verdict, article in [("repeat-count", OK, "Checked"), ("drop-last", NO, "NotDerived")]:
+            request = f"(repeat-law ({name}))"
+            (tag, body, goal), = e.eval(request).to_python()
+            observed, = e.eval(f"(theory:check Dependent {request} 60000)").to_python()
+            if tag != S("checks") or observed != (S(article), S("Dependent")):
+                raise AssertionError((name, observed))
+            yield name, (S("Kernel"), declarations, (S("Has"), body, goal)), verdict
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lean-project", required=True, type=Path)
@@ -559,6 +776,16 @@ def main():
         returned = list(returned_cases(e, reader))
         print("PASS returned evidence:", dict(check(reader, e, returned)))
         print("PASS indexed equations:", dict(check(reader, e, list(indexed_cases()))))
+        print("PASS recursive copy:", dict(check(reader, e, list(count_laws()))))
+        print("PASS set readings:", dict(check(reader, e, list(set_readings()))))
+        print("PASS joint notebook:", dict(check(reader, e, list(notebook_claims()))))
+        print("PASS typed sessions:", dict(check(reader, e, list(session_claims()))))
+        print("PASS typed trails:", dict(check(reader, e, list(trail_claims()))))
+        print("PASS ground literals:", dict(check(reader, e, list(literal_cases()))))
+        for bit in (True, False):
+            branches = list(boolean_branch(bit))
+            check(reader, e, branches)
+            check(reader, e, branches[::-1])
         print("PASS revised equations:", dict(check(reader, e, list(revision_cases()))))
         print("PASS inspection witnesses:", dict(check(reader, e, list(inspection_cases()))))
         print("PASS consultation:", dict(check(reader, e, list(consultation_cases()))))

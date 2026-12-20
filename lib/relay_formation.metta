@@ -6,7 +6,10 @@
     (foldl-atom $names False $found $name (or $found (== $id $name))))
 
 (= (formation:source $names)
-    (let* (($all (cdr-atom (type:declarations)))
+    (formation:project (type:declarations) $names))
+
+(= (formation:project $declarations $names)
+    (let* (($all (cdr-atom $declarations))
            ($entries (filter-atom $all (: $id $value) (formation:selected $names $id)))
            ($actual (map-atom $entries (: $id $value) $id)))
        (if (and (not (== $actual ())) (== $names $actual))
@@ -31,6 +34,39 @@
        (let $item (quote (Formation $budget $block))
          (conv:audit $service $authority (cons-atom $item ())))
        $block))
+
+; The basis is an input to the reading, not a lookup at the receiver.
+; A preceding declaration travels with its own induction paths.
+(= (formation:material-source $request)
+   (case (scope:generalize $request)
+     (((Contextual 0 $closed)
+        (let* ((($limit $names) (case $closed
+                   (((Using $space $ds) ((Cap $space) $ds))
+                    ((After $prior $family) (Immediate ($prior $family)))
+                    ($name (Immediate (cons-atom $name ()))))))
+               ($block (formation:paths (formation:source $names))))
+           (if (== (car-atom $block) Declarations)
+             (let $item (case $limit
+                    (((Cap $size) (quote (Using $size $block)))
+                     (Immediate (if (== (size-atom $block) 2) (index-atom $block 1) $block))))
+               (Selected $item))
+             $block)))
+      ($other (Outside open)))))
+
+(= (formation:material $service $authority $budget $request)
+   (case (formation:material-source $request)
+     (((Selected $item)
+        (conv:audit $service $authority (quote ((MaterialFamily $budget $item)))))
+      ($other $other))))
+
+; Ask about exactly one constructor expression in the projected
+; signature, not just the existence of some element of the set.
+(= (formation:member $service $authority $budget $request $visits $proof $T)
+   (case (formation:material-source $request)
+     (((Selected $item)
+        (conv:audit $service $authority
+          (quote ((MaterialMember $budget $item $visits (Has $proof $T))))))
+      ($other $other))))
 
 ; The claim is a question, not another declaration or a new axiom.
 (= (formation:check $service $authority $budget $block $term $T)
