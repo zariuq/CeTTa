@@ -5,6 +5,7 @@ The fixture checks the real evaluator's choices and answers, including genuine
 same-arity alternatives. All I/O is local polling without pending requests.
 """
 import argparse
+from itertools import product
 import os
 from pathlib import Path
 import re
@@ -53,7 +54,9 @@ def main():
     checks = 0
     with tempfile.TemporaryDirectory(prefix="overloaded-choice-") as directory:
         path = Path(directory) / "fixture.metta"
-        for reference in (False, True):
+        # A prepared producer can enter the machine without leaving any
+        # choices. Exercise the ordinary machine even then.
+        for reference, prepared_reference in product((False, True), repeat=2):
             for name, (definitions, body) in cases.items():
                 depths = []
                 for count in (32, 256):
@@ -61,7 +64,8 @@ def main():
                         "(= (repeat-test $n) (if (== $n 0) done "
                         "(let $w " + body + " (repeat-test (- $n 1)))))\n"
                         "!(repeat-test " + str(count) + ")\n")
-                    output, depth = run(binary, path, source, reference=reference)
+                    output, depth = run(binary, path, source, reference=reference,
+                                        prepared_reference=prepared_reference)
                     assert output[-1:] == ["done"], (name, output)
                     if depth is None:
                         # A fully prepared pure producer need not enter the
@@ -74,8 +78,9 @@ def main():
                     assert depth is not None, (name, "missing machine statistics")
                     depths.append(depth)
                     checks += 1
-                assert depths[1] <= depths[0] + 2, (name, reference, depths)
-                assert max(depths) <= 8, (name, reference, depths)
+                route = (name, reference, prepared_reference, depths)
+                assert depths[1] <= depths[0] + 2, route
+                assert max(depths) <= 8, route
                 checks += 2
 
         # Arity pruning must retain every same-arity answer, in order, including
@@ -90,6 +95,32 @@ def main():
         for reference in (False, True):
             output, _ = run(binary, path, source, reference=reference)
             assert output == ["(first first second)", "(first first second)"], output
+            checks += 1
+
+        # Both larger heads remain callable at their own arity. A partial
+        # keeps every answer when completed, including an open caller's.
+        source = """(= (choose $x $y $z) (triple $x $y $z))
+(= (choose $x $y) (pair $x $y))
+(= (choose $x $y) (pair $x $y))
+(= (choose $x $y $z) (triple2 $x $y $z))
+(= (choose $x $y) (other $x $y))
+!(collapse (choose a))
+!(collapse ((choose a) b))
+!(collapse (let $p (choose a) ($p b)))
+!(collapse (choose a b))
+!(collapse (choose a b c))
+!(catch (choose a b c (println! IMPOSSIBLE-ARGUMENT)))
+!(collapse (let $result (choose $q b) (let $q a $result)))
+"""
+        pairs = "((pair a b) (pair a b) (other a b))"
+        expected = ["((partial choose (a)))", pairs, pairs, pairs,
+                    "((triple a b c) (triple2 a b c))",
+                    "(Error (domain_error (function_input_arities choose (2 3)) 4) none)",
+                    pairs]
+        for reference, prepared_reference in product((False, True), repeat=2):
+            output, _ = run(binary, path, source, reference=reference,
+                            prepared_reference=prepared_reference)
+            assert output == expected, (reference, prepared_reference, output)
             checks += 1
     print(f"overloaded choice retention: {checks} checks passed")
 
