@@ -249,6 +249,18 @@ def main():
         basic = root / 'identity.mmb'
         run('identity', [*lean('native'), '--emit-mmb', basic, '-'], source)
         external(basic, example)
+        # A receipt is relative to the exact theory it proves claims in.
+        # Even a declaration in the shared fragment cannot switch the
+        # document's version while borrowing the old receipt basis.
+        header = json.loads(lines[0])
+        header['meta']['format']['version'] = '3.2.0'
+        newer = encode([header, *map(json.loads, lines[1:])])
+        for engine in args.engine or ENGINES:
+            target = root / 'different-version.mmb'
+            run('updated format', [*lean(engine), '--emit-mmb', target, '-'], newer, (2,))
+            if target.exists() or target.with_suffix('.mm0').exists():
+                raise AssertionError('published a receipt for a different theory')
+            run('old receipt', [*lean(engine), '--check-mmb', basic, '-'], newer, (2,))
         spec, proof = basic.with_suffix('.mm0').read_bytes(), basic.read_bytes()
         if spec.count(b'\ntheorem ') != 4:
             raise AssertionError('missing formation claim')

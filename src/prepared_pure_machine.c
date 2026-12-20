@@ -11039,7 +11039,11 @@ static Atom *prepared_pure_execute_intrinsic(
     switch (instruction) {
     case CETTA_GSLT_PREPARED_PURE_INTRINSIC_GROUNDED_DISPATCH: {
         Atom *result = grounded_dispatch(arena, head, (Atom **)arguments, arity);
-        return result && !atom_is_empty_or_error(result) ? result : NULL;
+        /* PeTTa can return no answer from a partial operation such as
+         * index-atom. Let the evaluator propagate that absence through
+         * the surrounding call before testing or storing a value. */
+        return result && !atom_is_petta_no_result(result) &&
+               !atom_is_empty_or_error(result) ? result : NULL;
     }
     case CETTA_GSLT_PREPARED_PURE_INTRINSIC_BOOLEAN_DISPATCH: {
         if (arity != 1u && arity != 2u)

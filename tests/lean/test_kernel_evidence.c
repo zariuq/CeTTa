@@ -93,6 +93,37 @@ static bool universe_cache_control(LeanKernel *k) {
     return true;
 }
 
+/* The bound for one result is in bits. The running charge is in
+ * packed bytes, rounded up even for the zeroth power. Exercise the
+ * guard through both operations without ever allocating a large value. */
+static bool output_budget(void) {
+    LeanKernel budget = {.remaining=24};
+    CettaBigInteger x, y, z;
+    cetta_big_init(&x);
+    cetta_big_init(&y);
+    cetta_big_init(&z);
+    LeanTerm boolean = 0;
+    CHECK(cetta_big_set_i64(&x, 4) && cetta_big_set_i64(&y, 3));
+    CHECK(lean_compute_nat(&budget, POW, 0, &x, &y, &z, &boolean));
+    CHECK(budget.remaining == 22 && budget.work == 2);
+    CHECK(cetta_big_set_i64(&y, 0));
+    CHECK(lean_compute_nat(&budget, POW, 0, &x, &y, &z, &boolean));
+    CHECK(budget.remaining == 21 && budget.work == 3);
+    CHECK(cetta_big_set_i64(&y, 18));
+    CHECK(lean_compute_nat(&budget, SHL, 0, &x, &y, &z, &boolean));
+    CHECK(budget.remaining == 18 && budget.work == 6);
+    CHECK(!lean_compute_nat(&budget, SHL, 0, &x, &y, &z, &boolean));
+    CHECK(budget.status == LEAN_RESOURCE && budget.limit == LEAN_TOO_LARGE && budget.work == 6);
+    budget = (LeanKernel){.remaining=UINT64_MAX};
+    CHECK(cetta_big_set_i64(&y, INT64_MAX));
+    CHECK(!lean_compute_nat(&budget, POW, 0, &x, &y, &z, &boolean));
+    CHECK(budget.status == LEAN_RESOURCE && budget.limit == LEAN_TOO_LARGE && !budget.work);
+    cetta_big_free(&x);
+    cetta_big_free(&y);
+    cetta_big_free(&z);
+    return true;
+}
+
 static bool opening_controls(LeanKernel *k) {
     LeanTerm p = k->prop, a = pi(k, p, var(k, 0)), b = pi(k, p, a);
     LeanTerm left = lam(k, p, lam(k, p, var(k, 1)));
@@ -141,6 +172,8 @@ static bool application_controls(LeanKernel *k) {
     CHECK(id);
     LeanEvidence e = lean_evidence(k, id);
     CHECK(lean_replay(k, &e, k->nil, term, prop));
+    e.version = lean_version("3.2.0");
+    CHECK(!lean_replay(k, &e, k->nil, term, prop));
     CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,term,prop,{f,u,y,x}}));
     CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,term,type,{f,u,x,y}}));
     CHECK(!lean_validate(k, &(LeanStep){LT_APP,0,k->nil,term,prop,{f,u,0,y}}));
@@ -149,6 +182,96 @@ static bool application_controls(LeanKernel *k) {
     CHECK(!lean_infer(k, k->nil, bad));
     CHECK(lean_infer(k, k->nil, term));
     lean_begin(k, k->nil);
+    return true;
+}
+
+/* A fresh product segment must supply all its premises, including the last
+ * argument when the result type ignores it. The input sequence is part of
+ * the borrowed evidence. No appeal to the producer's lookup table. */
+static bool spine_controls(LeanKernel *k) {
+    lean_begin(k, k->nil);
+    LeanTerm prop = k->prop, type = sort(k, succ(k, k->zero));
+    LeanTerm a = pi(k, prop, var(k, 0)), b = pi(k, prop, a);
+    LeanTerm fn = var(k, 4);
+    for (unsigned j = 5; j; --j) fn = lam(k, var(k, j-1), fn);
+    fn = lam(k, type, fn);
+    LeanTerm actual[] = {fn, prop, a, b, a, b, a}, call = fn;
+    LeanProof ids[7];
+    for (unsigned j = 0; j < 7; ++j) {
+        ids[j] = lean_infer(k, k->nil, actual[j]);
+        CHECK(ids[j]);
+        if (j) call = app(k, call, actual[j]);
+    }
+    LeanProof id = lean_application(k, k->nil, call, prop, ids, 7);
+    CHECK(id && lean_step(k, id)->why == LT_SPINE);
+    LeanEvidence e = lean_evidence(k, id);
+    CHECK(e.input_count == 7 && lean_replay(k, &e, k->nil, call, prop));
+    LeanStep bad = *lean_step(k, id);
+    bad.premise[0] = UINT32_MAX;
+    CHECK(!lean_validate(k, &bad));
+    bad = *lean_step(k, id);
+    bad.premise[1] = UINT32_MAX;
+    CHECK(!lean_validate(k, &bad));
+    bad = *lean_step(k, id);
+    bad.premise[2] = ids[0];
+    CHECK(!lean_validate(k, &bad));
+    bad = *lean_step(k, id);
+    bad.b = type;
+    CHECK(!lean_validate(k, &bad));
+    e.inputs = NULL;
+    CHECK(!lean_replay(k, &e, k->nil, call, prop));
+    LeanProof changed[8];
+    e.inputs = changed;
+    for (unsigned i = 0; i < 7; ++i) changed[i] = ids[i];
+    for (unsigned i = 0; i < 7; ++i) {
+        changed[i] = id;
+        CHECK(!lean_replay(k, &e, k->nil, call, prop));
+        changed[i] = 0;
+        CHECK(!lean_replay(k, &e, k->nil, call, prop));
+        changed[i] = ids[i];
+    }
+    changed[6] = ids[5];
+    CHECK(!lean_replay(k, &e, k->nil, call, prop));
+    changed[6] = ids[6];
+    changed[7] = ids[6];
+    e.input_count = 8;
+    CHECK(!lean_replay(k, &e, k->nil, call, prop));
+    e.input_count = 6;
+    CHECK(!lean_replay(k, &e, k->nil, call, prop));
+    e.input_count = 7;
+    CHECK(lean_replay(k, &e, k->nil, call, prop));
+
+    /* The later premises read assumptions too far out for a bit mask.
+     * Changing a used one must invalidate transport, even when the term
+     * is definitionally constant in that argument. */
+    lean_begin(k, k->nil);
+    LeanTerm g = k->nil, changed5 = k->nil, changed6 = k->nil, other = k->nil;
+    for (uint32_t j = 128; j--;) {
+        g = extend(k, g, prop);
+        changed5 = extend(k, changed5, j == 65 ? type : prop);
+        changed6 = extend(k, changed6, j == 109 ? type : prop);
+        other = extend(k, other, j == 80 ? type : prop);
+    }
+    fn = var(k, 5);
+    for (unsigned j = 0; j < 6; ++j) fn = lam(k, prop, fn);
+    uint32_t indices[] = {1, 0, 3, 5, 65, 109};
+    ids[0] = lean_infer(k, g, fn);
+    call = fn;
+    for (unsigned i = 0; i < 6; ++i) {
+        LeanTerm x = var(k, indices[i]);
+        ids[i+1] = lean_infer(k, g, x);
+        call = app(k, call, x);
+    }
+    id = lean_application(k, g, call, prop, ids, 7);
+    CHECK(id);
+    CHECK(!lean_validate(k, &(LeanStep){LT_CONTEXT,0,changed5,call,prop,{id}}));
+    CHECK(!lean_validate(k, &(LeanStep){LT_CONTEXT,0,changed6,call,prop,{id}}));
+    LeanProof transport = lean_issue(k, (LeanStep){LT_CONTEXT,0,other,call,prop,{id}});
+    CHECK(transport);
+    e = lean_evidence(k, transport);
+    CHECK(lean_replay(k, &e, other, call, prop));
+    lean_begin(k, k->nil);
+    CHECK(k->graph.input_count == 0);
     return true;
 }
 
@@ -383,6 +506,44 @@ static bool attempt_controls(LeanKernel *k) {
     return !k->status;
 }
 
+/* Two proof variables of the same proposition, plus two arbitrary
+ * inhabitants whose equality is proved in their own extended context.
+ * Check the open and closed case and change one premise at a time. */
+static bool uniqueness_controls(LeanKernel *k) {
+    const LeanVersion *previous = k->version;
+    size_t before = k->count;
+    LeanTerm closed = define(k, "Proposition", k->prop, 0, 0);
+    CHECK(closed);
+    for (unsigned i = 0; i < 2; ++i) {
+        k->version = lean_version("3.2.0");
+        lean_begin(k, k->nil);
+        LeanTerm g = extend(k, k->nil, k->prop);
+        LeanTerm x = var(k, 1), y = var(k, 0);
+        g = extend_twice(k, g, i ? closed : y);
+        LeanProof left = lean_infer(k, g, x), right = lean_infer(k, g, y);
+        CHECK(left && right && result(k, left) == result(k, right));
+        LeanTerm type = result(k, left);
+        LeanTerm under = extend_twice(k, i ? k->nil : g, type);
+        LeanProof same = lean_proof_equality(k, under, x, y);
+        LeanProof other = lean_proof_equality(k, g, x, y);
+        CHECK(same && other);
+        LeanStep step = {LE_UNIQUE,0,g,x,y,{left,right,same}};
+        CHECK(lean_validate(k, &step));
+        step.premise[2] = other;
+        CHECK(!lean_validate(k, &step));
+        step.premise[2] = lean_symm(k, same);
+        CHECK(!lean_validate(k, &step));
+        step.premise[2] = same;
+        step.premise[0] = right;
+        CHECK(!lean_validate(k, &step));
+        step.premise[0] = left;
+        k->version = previous;
+        CHECK(!lean_validate(k, &step));
+    }
+    lean_restore(k, before, 0);
+    return !k->status;
+}
+
 static bool history_controls(void) {
     /* A reader can see a sparse ID long before the declaration that
      * needs it. The next document can then reuse every source index. */
@@ -411,6 +572,17 @@ static bool history_controls(void) {
     CHECK(!fclose(f));
     /* A complete declaration before a broken tail is local to the
      * query. A later branch cannot cite it, even after collection. */
+    /* The document's profile is local to a temporary query. A committed
+     * prefix fixes the profile before any new declaration is admitted. */
+    const char upgraded[] = "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n";
+    const char *names = strchr(prefix, '\n') + 1;
+    f = tmpfile();
+    CHECK(f && fputs(upgraded, f) >= 0 && fputs(names, f) >= 0 && fputs(definition, f) >= 0);
+    rewind(f);
+    LeanObservation upgraded_answer;
+    CHECK(lean_history_check(&h, f, false, &upgraded_answer) == LEAN_ACCEPT);
+    lean_observation_free(&upgraded_answer);
+    CHECK(!fclose(f) && !h.size && h.kernels->version == lean_version("3.1.0"));
     for (unsigned j = 0; j < 3; ++j) {
         f = tmpfile();
         CHECK(f && fputs(prefix, f) >= 0);
@@ -441,6 +613,11 @@ static bool history_controls(void) {
         const LeanDecl *a = lean_history_root(&h, "A"), *b = lean_history_root(&h, "B");
         CHECK(a && b && a->value == k->prop && b->value == mono(k, a->name));
     }
+    f = tmpfile();
+    CHECK(f && fputs(upgraded, f) >= 0 && fputs(names, f) >= 0);
+    rewind(f);
+    CHECK(lean_history_read(&h, f, &opts) == LEAN_DECLINE);
+    CHECK(!fclose(f) && h.size == 2 && h.kernels->version == lean_version("3.1.0"));
     lean_history_close(&h);
     return true;
 }
@@ -453,10 +630,12 @@ static bool kernel_controls(CettaProofEngine engine) {
     CHECK(lean_receipt_label(&kernel, kernel.anonymous, &label) && !strcmp(label.bytes, "_a"));
     cetta_byte_buffer_free(&label);
     bool ok = universe_grid(&kernel) && universe_cache_control(&kernel) &&
-              opening_controls(&kernel) && application_controls(&kernel) && proof_controls(&kernel) &&
+              opening_controls(&kernel) && application_controls(&kernel) &&
+              spine_controls(&kernel) && proof_controls(&kernel) &&
               context_controls(&kernel, 1) && context_controls(&kernel, 80) &&
               distant_controls(&kernel) && conversion_context_controls(&kernel) &&
-              outer_weakening(&kernel) && attempt_controls(&kernel) && !kernel.status;
+              outer_weakening(&kernel) && attempt_controls(&kernel) &&
+              uniqueness_controls(&kernel) && !kernel.status;
     if (ok) {
         LeanKernel *k = &kernel;
         lean_begin(k, k->nil);
@@ -1005,7 +1184,7 @@ static bool step_controls(int documents, char **paths) {
 }
 
 int main(int argc, char **argv) {
-    bool ok = kernel_controls(CETTA_ENGINE_NATIVE) && kernel_controls(CETTA_ENGINE_METTA) &&
+    bool ok = output_budget() && kernel_controls(CETTA_ENGINE_NATIVE) && kernel_controls(CETTA_ENGINE_METTA) &&
               kernel_controls(CETTA_ENGINE_DERIVED);
     CettaNameDomain names;
     if (!ok || !cetta_name_domain_try_init(&names)) return 1;

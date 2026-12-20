@@ -480,10 +480,17 @@ static Proof typing(LeanClaim *c, Form g, const LeanStep *s) {
     }
     case LT_CONST: return by_const(c, g, s->a, s->a);
     case LT_PI: case LT_LAM: return abstraction(c, g, s, false);
-    case LT_APP: {
-        Proof fn = receipt_typing(c, g, x);
-        for (unsigned j = 1; fn && j < LEAN_PREMISES && s->premise[j]; ++j)
-            fn = application(c, fn, receipt_typing(c, g, s->premise[j]));
+    case LT_APP: case LT_SPINE: {
+        unsigned limit;
+        const LeanProof *premises = lean_inputs(c->k, s, &limit);
+        if (!premises) return outside(c, "MMB application");
+        /* A recursive conversion can extend the graph while we consume
+         * its arguments. Snapshot this short vector before the first call. */
+        LeanProof inputs[LEAN_SPINE + 1];
+        for (unsigned j = 0; j < limit; ++j) inputs[j] = premises[j];
+        Proof fn = receipt_typing(c, g, inputs[0]);
+        for (unsigned j = 1; fn && j < limit && inputs[j]; ++j)
+            fn = application(c, fn, receipt_typing(c, g, inputs[j]));
         return fn;
     }
     case LT_CONV: {

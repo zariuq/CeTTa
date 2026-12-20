@@ -23,6 +23,198 @@ def encode(rows):
     return b''.join(json.dumps(row, separators=(',', ':')).encode() + b'\n' for row in rows)
 
 
+def declared_records(doc, *, small=None, no_eta=None):
+    rows = list(map(json.loads, doc.lines))
+    rows[0]['meta']['format']['version'] = '3.2.0'
+    for row in rows:
+        if 'inductive' not in row:
+            continue
+        block = row['inductive']
+        family, = block['types']
+        del family['isReflexive']
+        eta = len(family['ctors']) == 1 and not family['numIndices']
+        large = small is None or family['name'] != doc.name(small)
+        if not large:
+            for rec in block['recs']:
+                rec['rules'] = []
+        family.update(isImpredicative=False, isK=block['recs'][0]['k'],
+                      hasProjections=eta, hasEta=eta and (no_eta is None or family['name'] != doc.name(no_eta)),
+                      hasLargeElim=large)
+    return encode(rows)
+
+
+def dependent_units():
+    """The type of map compares projections of the records under extra binders."""
+    point, fiber, record = map(blocks.const, ('Point', 'Fiber', 'Record'))
+    doc = blocks.Library().need('Eq')
+    doc.family('Point', blocks.TYPE, [('mk', [])])
+    doc.family('Fiber', blocks.TYPE, [('mk', [])], [point])
+
+    def mapping(a, obj):
+        return blocks.every(a, body=lambda x: blocks.call(fiber, blocks.call(obj, x)))
+
+    doc.family('Record', blocks.TYPE, [('mk', [lambda a: blocks.arrow(a, point), mapping])], [blocks.TYPE])
+    eq = blocks.const('Eq', blocks.ONE)
+    refl = blocks.const('Eq.refl', blocks.ONE)
+    decl = [blocks.TYPE, lambda a: blocks.call(record, a), lambda a, _: blocks.call(record, a)]
+    doc.theorem('allEqual',
+                blocks.every(*decl, body=lambda a, x, y: blocks.call(eq, blocks.call(record, a), x, y)),
+                blocks.fun(*decl, body=lambda a, x, y: blocks.call(refl, blocks.call(record, a), y)))
+    return declared_records(doc)
+
+
+def unit_comparisons():
+    """Looking through a field and applying a function can both revisit the parent comparison."""
+    for data in (False, True):
+        doc = blocks.Library().need('Bool', 'Eq')
+        doc.family('Point', blocks.TYPE, [('mk', [blocks.BOOL] if data else [])])
+        point = blocks.const('Point')
+        function = blocks.arrow(blocks.BOOL, point)
+        doc.family('Entry', blocks.TYPE, [('mk', [function])])
+        entry = blocks.const('Entry')
+        doc.family('Pair', blocks.TYPE, [('mk', [entry, entry])])
+        pair = blocks.const('Pair')
+        eq, refl = blocks.const('Eq', blocks.ONE), blocks.const('Eq.refl', blocks.ONE)
+        doc.theorem('allEqual',
+                    blocks.every(pair, pair, body=lambda x, y: blocks.call(eq, pair, x, y)),
+                    blocks.fun(pair, pair, body=lambda x, y: blocks.call(refl, pair, y)))
+        yield 'nested unit with data' if data else 'nested unit', declared_records(doc), not data
+
+
+def nested_permissions():
+    """Tree.rec_1 has an equation for Wrap.mk, but Wrap may forbid using it."""
+    for large in (True, False):
+        doc = blocks.Library().need('Bool', 'Eq')
+        tree = blocks.const('Tree')
+        wrap = blocks.call(blocks.const('Wrap'), tree)
+        doc.family('Wrap', blocks.TYPE, [('mk', [lambda a: a])], [blocks.TYPE], large=large)
+        doc.family('Tree', blocks.TYPE, [('leaf', []), ('node', [wrap])])
+
+        leaf = blocks.const('Tree.leaf')
+        value = blocks.call(blocks.const('Wrap.mk'), tree, leaf)
+        base = blocks.const('Bool.true')
+        methods = (blocks.fun(tree, body=lambda _: blocks.BOOL),
+                   blocks.fun(wrap, body=lambda _: blocks.BOOL), base,
+                   blocks.fun(wrap, blocks.BOOL, body=lambda _, ih: ih),
+                   blocks.fun(tree, blocks.BOOL, body=lambda _, ih: ih))
+
+        def compute(name, rec, arg):
+            result = blocks.call(blocks.const(rec, blocks.ONE), *methods, arg)
+            doc.theorem(name, blocks.call(blocks.const('Eq', blocks.ONE), blocks.BOOL, result, base),
+                        blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.BOOL, base))
+
+        small = None if large else 'Wrap'
+        yield 'nested declarations', declared_records(doc, small=small), True
+        compute('direct', 'Tree.rec', leaf)
+        yield 'outer equation alone', declared_records(doc, small=small), True
+        compute('nested', 'Tree.rec_1', value)
+        yield 'nested equation', declared_records(doc, small=small), large
+
+
+def byte_fields():
+    """A literal exposes its payload. Constructor equality additionally needs eta."""
+    doc = blocks.Library().need('Nat', 'Eq', 'List')
+    const, call = blocks.const, blocks.call
+    byte, array, data = const('UInt8'), const('Array', blocks.ZERO), const('ByteArray')
+    doc.define('UInt8', blocks.TYPE, blocks.NAT)
+    doc.define('UInt8.ofNat', blocks.arrow(blocks.NAT, byte), blocks.fun(blocks.NAT, body=lambda x: x))
+    doc.family('Array', blocks.sort(blocks.up(blocks.U)),
+               [('mk', [lambda a: call(const('List', blocks.U), a)])],
+               [blocks.sort(blocks.up(blocks.U))], levels=['u'])
+    doc.family('ByteArray', blocks.TYPE, [('mk', [call(array, byte)])])
+    empty = call(const('Array.mk', blocks.ZERO), byte, call(const('List.nil', blocks.ZERO), byte))
+    literal = doc._expr(('bytes', ''), {'byteArrayVal': ''})
+
+    def equal(name, type_, x, y):
+        level = [doc.level(blocks.ONE)]
+        typ = doc.apps(doc.const('Eq', level), doc.term(type_), x, y)
+        doc.add_thm(name, typ, doc.apps(doc.const('Eq.refl', level), doc.term(type_), y))
+
+    def data_field(family, term):
+        return doc._expr(('data', term), {'proj': {'idx': 0, 'struct': term, 'typeName': doc.name(family)}})
+
+    equal('read', call(array, byte), data_field('ByteArray', literal), doc.term(empty))
+    yield 'byte data without eta', declared_records(doc, no_eta='ByteArray'), True
+
+    char, text = const('Char'), const('String')
+    doc.define('Char', blocks.TYPE, blocks.NAT)
+    doc.define('Char.ofNat', blocks.arrow(blocks.NAT, char), blocks.fun(blocks.NAT, body=lambda x: x))
+    doc.family('String', blocks.TYPE, [('mk', [data])])
+    chars = call(const('List', blocks.ZERO), char)
+    payload = call(const('ByteArray.mk'), empty)
+    word = call(const('String.mk'), payload)
+    doc.define('String.ofList', blocks.arrow(chars, text), blocks.fun(chars, body=lambda _: word))
+    string = doc._expr(('text', ''), {'strVal': ''})
+    equal('utf8', data, data_field('String', string), literal)
+    for name in ('ByteArray', 'String'):
+        yield 'UTF-8 view without ' + name + ' eta', declared_records(doc, no_eta=name), True
+    equal('restore', text, string, doc.term(word))
+    yield 'text constructor with eta', declared_records(doc), True
+    for name in ('ByteArray', 'String'):
+        yield 'text constructor without ' + name + ' eta', declared_records(doc, no_eta=name), False
+
+
+def version_cases():
+    """The declaration selects its eliminator, and its fields must justify the selection."""
+    yield from unit_comparisons()
+    yield from nested_permissions()
+    yield from byte_fields()
+    yield 'dependent unit fields', dependent_units(), True
+    for large in (True, False):
+        doc = blocks.Document()
+        doc.family('N', blocks.TYPE, [('zero', []), ('succ', [blocks.const('N')])], large=large)
+        rows = list(map(json.loads, doc.lines))
+        block = rows[-1]['inductive']
+        family, = block['types']
+        rec, = block['recs']
+        del family['isReflexive']
+        family.update(isImpredicative=False, isK=False, hasEta=False,
+                      hasProjections=False, hasLargeElim=large)
+        if not large:
+            with_rules = encode(rows)
+            rec['rules'] = []
+            yield 'small elimination with computation', with_rules, False
+        yield 'transitional features', encode(rows), True
+        rows[0]['meta']['format']['version'] = '3.2.0'
+        yield 'declared elimination', encode(rows), True
+        for key in ('hasLargeElim', 'isK', 'isImpredicative', 'hasEta', 'hasProjections'):
+            family[key] = not family[key]
+            yield 'changed ' + key, encode(rows), False
+            family[key] = not family[key]
+        family['isReflexive'] = False
+        yield 'conflicting feature encodings', encode(rows), False
+    doc = blocks.Document()
+    doc.family('Wrap', blocks.sort(blocks.U), [('mk', [lambda a: a])],
+               [blocks.sort(blocks.U)], levels=['u'], large=True)
+    rows = list(map(json.loads, doc.lines))
+    yield 'polymorphic record without declared features', encode(rows), False
+    rows[0]['meta']['format']['version'] = '3.2.0'
+    yield 'missing features', encode(rows), False
+    family, = rows[-1]['inductive']['types']
+    del family['isReflexive']
+    family.update(isImpredicative=False, isK=False, hasEta=True,
+                  hasProjections=True, hasLargeElim=True)
+    yield 'polymorphic record with eta and projections', encode(rows), True
+    family['hasEta'] = False
+    yield 'polymorphic record without eta', encode(rows), False
+
+    # A legacy document can select the new format by its first family
+    # only before the first declaration has been admitted.
+    doc = blocks.Document()
+    doc.add_def('P', doc.sort(doc.lsucc(0)), doc.sort(0))
+    doc.family('U', blocks.TYPE, [('mk', [])], large=True)
+    rows = list(map(json.loads, doc.lines))
+    family, = rows[-1]['inductive']['types']
+    del family['isReflexive']
+    family.update(isImpredicative=False, isK=False, hasEta=True,
+                  hasProjections=True, hasLargeElim=True)
+    yield 'late switch of logic', encode(rows), False
+    rows[0]['meta']['format']['version'] = '3.2.0'
+    yield 'consistent logic', encode(rows), True
+    for value, valid in (('00ff', True), ('', True), ('a0c', False), ('z1', False), ('\0b', False)):
+        yield 'byte literal encoding', encode([*rows, dict(ie=doc.next_e, byteArrayVal=value)]), valid
+
+
 def diagnosis_cases():
     """Distinguish a required mismatch from a discarded comparison."""
     for keep in (False, True):
@@ -975,6 +1167,8 @@ def main():
             raise AssertionError((label, p.returncode, p.stdout, p.stderr))
         count += 1
 
+    for label, data, good in version_cases():
+        check(label, data, good, verdict='accepted' if good else 'rejected')
     source = (args.mettapedia / 'metta/mm0/lean/arena/013_thmProof.ndjson').read_bytes()
     lines = source.splitlines(keepends=True)
     first = b''.join(lines[:12])

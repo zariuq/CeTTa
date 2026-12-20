@@ -26,30 +26,61 @@ bool lean_naturals_installed(LeanKernel *k) {
     return declared(k, k->nat_zero, n) && declared(k, k->nat_succ, arrow(k, n, n));
 }
 
-bool lean_strings_installed(LeanKernel *k) {
-    LeanTerm type = sort(k, succ(k, k->zero)), c = mono(k, k->character);
-    if (!declared(k, k->character, type) ||
-        !declared(k, k->char_of_nat, arrow(k, mono(k, k->nat), c)) ||
-        !declared(k, k->string, type)) return false;
-    LeanTerm levels = LEAN_TUPLE(k, k->zero);
-    LeanTerm chars = app(k, constant(k, k->list, levels), c);
-    if (!declared(k, k->string_of_list, arrow(k, chars, mono(k, k->string)))) return false;
-    /* A string uses List at universe zero. Only that instance and its
-     * two constructors at Char occur in the expansion. */
+/* Typed witnesses for literals use the file's constants. A string has
+ * String.ofList applied to its characters, a byte array its constructor
+ * applied to its bytes. Conversion additionally checks the permitted views. */
+static LeanTerm list_of(LeanKernel *k, LeanTerm c) {
+    return app(k, constant(k, k->list, LEAN_TUPLE(k, k->zero)), c);
+}
+
+/* Is there a type with a function from numbers, and are there lists of it?
+ * Only List at universe zero and its two constructors at this type occur. */
+static bool elements(LeanKernel *k, LeanTerm name, LeanTerm of_nat) {
+    LeanTerm type = sort(k, succ(k, k->zero)), c = mono(k, name), list = list_of(k, c);
+    if (!declared(k, name, type) || !declared(k, of_nat, arrow(k, mono(k, k->nat), c))) return false;
     for (unsigned i = 0; i < 2; ++i) {
         const LeanDecl *d = lean_find(k, i ? k->cons : k->nil_ctor);
         if (!d || width(k, d->params) != 1) return false;
-        LeanTerm ty = lean_instantiate(k, d->type, d->params, levels);
-        LeanTerm rhs = i ? arrow(k, c, arrow(k, chars, chars)) : chars;
+        LeanTerm ty = lean_instantiate(k, d->type, d->params, LEAN_TUPLE(k, k->zero));
+        LeanTerm rhs = i ? arrow(k, c, arrow(k, list, list)) : list;
         if (tag(k, ty) != L_PI || domain(k, ty) != type || lean_open(k, ty, c) != rhs) return false;
     }
     return true;
 }
 
+bool lean_strings_installed(LeanKernel *k) {
+    return elements(k, k->character, k->char_of_nat) &&
+           declared(k, k->string, sort(k, succ(k, k->zero))) &&
+           declared(k, k->string_of_list, arrow(k, list_of(k, mono(k, k->character)), mono(k, k->string)));
+}
+
+/* The function from a list of bytes to a byte array, by way of an array. */
+static LeanTerm of_bytes(LeanKernel *k, LeanTerm list) {
+    const LeanDecl *family = lean_find(k, k->byte_array), *array = lean_find(k, k->array_of_list);
+    if (!family || family->kind != LD_FAMILY || width(k, family->ctors) != 1 ||
+        !array || array->kind != LD_CTOR || width(k, array->params) != 1) return 0;
+    LeanTerm u = LEAN_TUPLE(k, k->zero), byte = mono(k, k->byte), whole = mono(k, k->byte_array);
+    LeanTerm bytes = app(k, constant(k, array->family, u), byte);
+    LeanTerm type = lean_instantiate(k, array->type, array->params, u);
+    if (tag(k, type) != L_PI || domain(k, type) != sort(k, succ(k, k->zero)) ||
+        lean_open(k, type, byte) != arrow(k, list_of(k, byte), bytes) ||
+        !declared(k, part(k, family->ctors, 0), arrow(k, bytes, whole))) return 0;
+    return app(k, mono(k, part(k, family->ctors, 0)), app2(k, constant(k, array->name, u), byte, list));
+}
+
+static bool bytes_installed(LeanKernel *k) {
+    return elements(k, k->byte, k->byte_of_nat) &&
+           declared(k, k->byte_array, sort(k, succ(k, k->zero))) && of_bytes(k, k->prop);
+}
+
 LeanTerm lean_literal_type(LeanKernel *k, LeanTerm source) {
     if (!lean_naturals_installed(k)) return 0;
-    if (tag(k, source) == L_NAT) return mono(k, k->nat);
-    return tag(k, source) == L_STRING && lean_strings_installed(k) ? mono(k, k->string) : 0;
+    switch (tag(k, source)) {
+    case L_NAT: return mono(k, k->nat);
+    case L_STRING: return lean_strings_installed(k) ? mono(k, k->string) : 0;
+    case L_BYTES: return k->version->has_byte_arrays && bytes_installed(k) ? mono(k, k->byte_array) : 0;
+    default: return 0;
+    }
 }
 
 static LeanTerm numeral(LeanKernel *k, uint32_t i) {
@@ -73,6 +104,42 @@ static LeanTerm characters(LeanKernel *k, LeanTerm value) {
         n = pos;
     }
     return app(k, mono(k, k->string_of_list), xs);
+}
+
+static LeanTerm bytes(LeanKernel *k, LeanTerm value) {
+    LeanTerm u = LEAN_TUPLE(k, k->zero), byte = mono(k, k->byte), of_nat = mono(k, k->byte_of_nat);
+    LeanTerm xs = app(k, constant(k, k->nil_ctor, u), byte);
+    LeanTerm cons = app(k, constant(k, k->cons, u), byte);
+    size_t n;
+    const uint8_t *s = (const uint8_t *)tc_bytes(k->terms, value, &n);
+    while (n) {
+        if (!lean_tick(k)) return 0;
+        xs = app2(k, cons, app(k, of_nat, numeral(k, s[--n])), xs);
+    }
+    return of_bytes(k, xs);
+}
+
+/* Byte literals and UTF-8 strings expose only their first projection.
+ * Projecting needs no eta. A conversion to a constructor needs eta. */
+LeanTerm lean_literal_payload(LeanKernel *k, LeanTerm src) {
+    if (!k->version->has_byte_arrays) return 0;
+    if (tag(k, src) == L_BYTES)
+        return lean_literal_type(k, src) ? second(k, bytes(k, first(k, src))) : 0;
+    if (tag(k, src) != L_STRING || !lean_literal_type(k, src) || !bytes_installed(k)) return 0;
+    LeanTerm type = lean_constructor_type(k, mono(k, k->string), k->string, 0);
+    if (tag(k, type) != L_PI || domain(k, type) != mono(k, k->byte_array)) return 0;
+    return LEAN_NODE(k, L_BYTES, first(k, src));
+}
+
+/* The declared String.ofList gives a typed inhabitant for the literal.
+ * To expose its UTF-8 data, also check that the inhabitant carries exactly
+ * those bytes. Never assume an encoding equation from the function name. */
+bool lean_encoding_check(LeanKernel *k, LeanTerm src, LeanTerm *from, LeanTerm *to) {
+    if (!k->version->has_byte_arrays || tag(k, src) != L_STRING || !lean_literal_payload(k, src)) return false;
+    LeanTerm text = characters(k, first(k, src));
+    *from = text ? projection(k, k->string, 0, text) : 0;
+    *to = bytes(k, first(k, src));
+    return *from && *to;
 }
 
 bool lean_decode_nat(LeanKernel *k, LeanTerm x, CettaBigInteger *out) {
@@ -403,6 +470,10 @@ static LeanTerm decreasing(LeanKernel *k, const char *function) {
 static bool bitwise(LeanKernel *k, const LeanDecl *d, unsigned op) {
     LeanTerm div = operation(k, DIV), mod = operation(k, MOD), add = operation(k, ADD);
     LeanTerm beq = operation(k, BEQ), decrease = decreasing(k, "bitwise");
+    /* A direct proof of halving replaces the generated theorem on
+     * some exports. It too must typecheck in the recursive call. */
+    bool direct = !decrease;
+    if (direct) decrease = named(k, "Nat.bitwise_rec_lemma");
     if (!div || !mod || !add || !beq || !decrease || tag(k, d->value) != L_APP ||
         first(k, d->value) != named(k, "Nat.bitwise")) return false;
     LeanTerm n = mono(k, k->nat), b = mono(k, k->boolean), combine = second(k, d->value);
@@ -438,7 +509,9 @@ static bool bitwise(LeanKernel *k, const LeanDecl *d, unsigned op) {
     x = var(k, 3);
     y = var(k, 2);
     LeanTerm next = app2(k, pack, app2(k, div, x, two), app2(k, div, y, two));
-    LeanTerm r = app2(k, var(k, 1), next, app3(k, decrease, x, y, var(k, 0)));
+    LeanTerm smaller = direct ? app2(k, decrease, x, var(k, 0)) :
+                                app3(k, decrease, x, y, var(k, 0));
+    LeanTerm r = app2(k, var(k, 1), next, smaller);
     LeanTerm twice = app2(k, add, r, r);
     LeanTerm low = app2(k, combine, app2(k, beq, app2(k, mod, x, two), one),
                          app2(k, beq, app2(k, mod, y, two), one));
@@ -686,9 +759,43 @@ void lean_recognize_arithmetic(LeanKernel *k, LeanDecl *d) {
             equations(k, d, i)) d->arithmetic = i;
 }
 
+/* ByteArray.size and getAsNat! can read a literal even without eta.
+ * Check the actual definition on the explicit constructor at this input.
+ * A matching name and type alone can never justify the computation. */
+static bool byte_operation(LeanKernel *k, const LeanDecl *d, uint32_t n) {
+    if (!k->version->has_byte_arrays || d->kind != LD_DEF || d->params != k->nil ||
+        !((d->name == k->byte_size && n == 1) || (d->name == k->byte_get && n == 2))) return false;
+    LeanTerm nat = mono(k, k->nat), arr = mono(k, k->byte_array);
+    return d->type == arrow(k, arr, n == 1 ? nat : arrow(k, nat, nat));
+}
+
+static LeanTerm read_byte(LeanKernel *k, LeanTerm call, LeanTerm fn, uint32_t n) {
+    LeanTerm literal = lean_arg(k, call, n-1);
+    if (tag(k, literal) != L_BYTES || !lean_literal_type(k, literal)) return 0;
+    LeanTerm value = first(k, literal);
+    size_t size;
+    const uint8_t *data = (const uint8_t *)tc_bytes(k->terms, value, &size);
+    if (size > UINT32_MAX) return 0;
+    uint32_t answer = (uint32_t)size;
+    if (n == 2) {
+        CettaBigInteger index;
+        cetta_big_init(&index);
+        int64_t i;
+        bool ok = lean_decode_nat(k, second(k, call), &index);
+        answer = ok && cetta_big_fits_i64(&index, &i) && i >= 0 && (uint64_t)i < size ? data[i] : 0;
+        cetta_big_free(&index);
+        if (!ok) return 0;
+    }
+    LeanTerm arg = bytes(k, value);
+    if (!arg) return 0;
+    LeanTerm application = app(k, fn, arg), result = numeral(k, answer);
+    if (n == 2) application = app(k, application, second(k, call));
+    return lean_observe(k, k->nil, application, result) ? result : 0;
+}
+
 bool lean_natural_operation(LeanKernel *k, const LeanDecl *d, uint32_t n) {
     if (d->name == k->nat_succ && d->kind == LD_CTOR) return n == 1 && lean_naturals_installed(k);
-    return d->arithmetic && n == lean_arithmetic_arity(d->arithmetic);
+    return d->arithmetic ? n == lean_arithmetic_arity(d->arithmetic) : byte_operation(k, d, n);
 }
 
 bool lean_is_addition(LeanKernel *k, LeanTerm term) {
@@ -699,12 +806,26 @@ bool lean_is_addition(LeanKernel *k, LeanTerm term) {
     return d && d->arithmetic == ADD;
 }
 
-/* Charge the output before constructing a power or a shifted numeral.
- * Equal enormous expressions can still close directly by reflexivity. */
+/* Nonzero powers cannot equal zero regardless of the natural exponent. */
+bool lean_power_nonzero(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    if (tag(k, b) != L_NAT || first(k, b) != small(k, 0) || tag(k, a) != L_APP ||
+        tag(k, second(k, a)) != L_NAT || tag(k, first(k, a)) != L_APP) return false;
+    LeanTerm x = second(k, first(k, a));
+    const LeanDecl *f = lean_root_decl(k, a);
+    return f && f->arithmetic == POW && tag(k, first(k, first(k, a))) == L_CONST &&
+           tag(k, x) == L_NAT && first(k, x) != small(k, 0);
+}
+
+/* Before allocating, bound every result in bits by the remaining work.
+ * Charge the rounded-up packed size in bytes against the cumulative
+ * budget, independent of the integer backend. One unit for zero bits
+ * covers the constant result x^0. Check before multiplying and round
+ * by division so neither the bit count nor the ceiling can overflow. */
 static bool output_fits(LeanKernel *k, uint64_t bits, uint64_t scale, uint64_t extra) {
-    if (extra > k->remaining || (scale && bits > (k->remaining-extra)/scale))
+    if (!k->remaining || extra > k->remaining || (scale && bits > (k->remaining-extra)/scale))
         return lean_give_up(k, LEAN_TOO_LARGE, "literal work");
-    uint64_t cost = bits * scale + extra;
+    uint64_t bound = bits * scale + extra;
+    uint64_t cost = bound ? 1 + (bound - 1) / 8 : 1;
     k->remaining -= cost;
     k->work += cost;
     return true;
@@ -712,7 +833,11 @@ static bool output_fits(LeanKernel *k, uint64_t bits, uint64_t scale, uint64_t e
 
 LeanTerm lean_natural_reduce(LeanKernel *k, LeanTerm source, bool expand) {
     if (expand && tag(k, source) == L_STRING)
-        return lean_literal_type(k, source) ? characters(k, first(k, source)) : 0;
+        return !k->version->has_byte_arrays && lean_literal_type(k, source) ? characters(k, first(k, source)) : 0;
+    if (expand && tag(k, source) == L_BYTES) {
+        const LeanDecl *d = lean_find(k, k->byte_array);
+        return d && (d->features & LEAN_ETA) && lean_literal_type(k, source) ? bytes(k, first(k, source)) : 0;
+    }
     CettaBigInteger x, y, z, one;
     cetta_big_init(&x);
     cetta_big_init(&y);
@@ -730,7 +855,12 @@ LeanTerm lean_natural_reduce(LeanKernel *k, LeanTerm source, bool expand) {
     LeanTerm head = lean_spine(k, source, &n);
     if (tag(k, head) != L_CONST || second(k, head) != k->nil) goto done;
     const LeanDecl *d = lean_find(k, first(k, head));
-    if (!d || !lean_natural_operation(k, d, n) || !lean_decode_nat(k, lean_arg(k, source, n-1), &x) ||
+    if (!d || !lean_natural_operation(k, d, n)) goto done;
+    if (d->kind == LD_DEF && !d->arithmetic) {
+        out = read_byte(k, source, head, n);
+        goto done;
+    }
+    if (!lean_decode_nat(k, lean_arg(k, source, n-1), &x) ||
         (n == 2 && !lean_decode_nat(k, second(k, source), &y))) goto done;
     LeanTerm boolean = 0;
     if (lean_compute_nat(k, d->arithmetic, d->radix, &x, &y, &z, &boolean))

@@ -16,9 +16,38 @@ typedef uint32_t LeanProof;
 
 typedef enum {
     L_NONE, L_VAR, L_SORT, L_CONST, L_APP, L_LAM, L_PI, L_LET, L_PROJ,
-    L_NAT, L_STRING, L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM, L_NAME,
+    L_NAT, L_STRING, L_BYTES, L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM, L_NAME,
     L_NUMBER, L_SCOPE, L_TAGS
 } LeanTag;
+
+/* The logic of Lean differs between its versions, and so does the format
+ * of an export, which tells them apart. Each difference stands in one table.
+ * A rule asks for the difference it depends on, never for a version. */
+typedef struct {
+    const char *format;
+    /* An inductive type declares what its values may be used for, and the
+     * declaration is checked. Otherwise the type itself decides, at each use. */
+    bool declares_features;
+    /* The quotient of a proposition is a type. */
+    bool quotient_is_data;
+    /* A recursion on a proof evaluates it, even the hidden one of a theorem. */
+    bool evaluates_proofs;
+    /* Arrays of bytes have literals. */
+    bool has_byte_arrays;
+    /* Eta for partial eliminators and types with unit-like fields. */
+    bool extended_eta;
+} LeanVersion;
+
+const LeanVersion *lean_version(const char *format);
+
+/* What a family may be used for. */
+enum {
+    LEAN_IMPREDICATIVE = 1,  /* a proposition with fields in any universe */
+    LEAN_K = 2,              /* its recursor needs no constructor */
+    LEAN_PROJECTIONS = 4,    /* each field can be projected */
+    LEAN_ETA = 8,            /* each value is the constructor at its fields */
+    LEAN_LARGE = 16          /* it eliminates into every universe */
+};
 
 typedef enum {
     LD_DEF, LD_THM, LD_OPAQUE, LD_AXIOM, LD_FAMILY, LD_CTOR, LD_REC, LD_QUOT
@@ -45,6 +74,7 @@ typedef struct {
     /* For each field of a constructor, zero if nothing after it mentions it. */
     LeanTerm field_uses;
     uint32_t num_params, indices, fields, ordinal, nested, motives, minors, height;
+    unsigned features;
     bool recursive, reflexive, singleton, hidden;
     unsigned arithmetic;
     LeanTerm radix;
@@ -68,18 +98,20 @@ typedef struct {
  * occurrences. An application of conversion to a typing always carries
  * the typing proof as well. Premises refer only to earlier nodes. */
 typedef enum {
-    LT_VAR, LT_SORT, LT_CONST, LT_PI, LT_LAM, LT_APP, LT_CONV, LT_LET,
+    LT_VAR, LT_SORT, LT_CONST, LT_PI, LT_LAM, LT_APP, LT_SPINE, LT_CONV, LT_LET,
     LT_PROJ, LT_WEAKEN, LT_CONTEXT, LT_LITERAL, LE_REFL, LE_WEAKEN, LE_SYMM, LE_TRANS, LE_SORT, LE_CONST,
     LE_APP, LE_PI, LE_LAM, LE_PROJ, LE_BETA, LE_ZETA, LE_LOOKUP,
     LE_DELTA, LE_IRREL, LE_ETA, LE_FIELD, LE_IOTA, LE_QUOT,
-    LE_STRUCT, LE_LITERAL, LE_COMPUTE, LE_OFFSET, LE_OBSERVE, LE_CONTEXT, LE_COUNT
+    LE_STRUCT, LE_LITERAL, LE_COMPUTE, LE_OFFSET, LE_OBSERVE, LE_CONTEXT, LE_UNIQUE, LE_COUNT
 } LeanJustification;
 
 enum { LE_FORWARD = 1, LE_BACKWARD = 2 };
 
-/* LT_APP may group consecutive applications. The first premise types the
- * function. Each remaining premise checks one argument, in source order. */
-enum { LEAN_PREMISES = 4, LEAN_ARGUMENTS = LEAN_PREMISES - 1 };
+/* Application premises type the function and then each argument in order.
+ * LT_APP keeps up to three arguments inline. For a longer prefix LT_SPINE
+ * holds the offset and length of the complete sequence in the graph's
+ * input array. No other step needs space for a wide sequence. */
+enum { LEAN_PREMISES = 4, LEAN_ARGUMENTS = LEAN_PREMISES - 1, LEAN_SPINE = 6 };
 
 typedef struct {
     /* A direction records which endpoint's formation suffices to
@@ -91,11 +123,14 @@ typedef struct {
 
 typedef struct {
     const TcTerms *terms;
+    const LeanVersion *version;
     size_t declarations;
     LeanTerm parameters;
     const LeanStep *nodes;
     size_t count;
     LeanProof root;
+    const LeanProof *inputs;
+    size_t input_count;
 } LeanEvidence;
 
 typedef struct {
@@ -121,6 +156,10 @@ typedef struct {
     /* Which constants of interest occur in a term. */
     TcTermMemo constants;
     LeanReads reads;
+    LeanProof *inputs;
+    size_t input_count, input_room;
+    const LeanProof *replay_inputs;
+    size_t replay_count;
 } LeanGraph;
 
 typedef enum { LEAN_NO_LIMIT, LEAN_SPENT, LEAN_TOO_LARGE } LeanLimit;
@@ -137,6 +176,8 @@ typedef struct {
     LeanTerm nat, nat_zero, nat_succ, boolean, yes, no;
     LeanTerm string, string_of_list, list, cons, nil_ctor, character, char_of_nat;
     LeanTerm eq, quot[4];
+    LeanTerm byte_array, byte_size, byte_get, byte, byte_of_nat, array_of_list;
+    const LeanVersion *version;
     uint8_t quot_seen;
     LeanTerm parameters;
     LeanDecl *decls;
@@ -144,8 +185,9 @@ typedef struct {
     TcTermMemo names, levels, instances, valid, head_cache, positions;
     LeanGraph graph;
     struct LeanEvaluation *evaluation;
+    struct LeanExpansion *expanding;
     CettaProofProgram program;
-    bool borrowed_terms, retain_equations;
+    bool borrowed_terms, retain_equations, group_products;
     CettaProofEngine engine;
     CettaLeanProfile policy;
     LeanVerdict status;
@@ -169,6 +211,7 @@ typedef struct {
      * a later declaration can still be wrong. */
     bool document;
     const char *doubt;
+    unsigned skipped_literals; /* Missing literal types declared outside the logic. */
     /* Does the declaration refer to a constant that is hidden, that is,
      * one that is opaque or an axiom or itself refers to such a one? */
     bool hidden;
@@ -311,12 +354,25 @@ static inline LeanTerm extend(LeanKernel *k, LeanTerm ctx, LeanTerm type) {
 static inline LeanTerm define_local(LeanKernel *k, LeanTerm ctx, LeanTerm type, LeanTerm value) {
     return LEAN_NODE(k, L_SCOPE, ctx, type, value);
 }
+/* Two variables of one type, beneath a context. */
+static inline LeanTerm extend_twice(LeanKernel *k, LeanTerm ctx, LeanTerm type) {
+    return extend(k, extend(k, ctx, type), lean_term(k, tc_binder_shift(k->binder, type, 1)));
+}
 static inline LeanTerm projection(LeanKernel *k, LeanTerm name, uint32_t i, LeanTerm object) {
     return LEAN_NODE(k, L_PROJ, name, small(k, i), object);
 }
 static inline const LeanDecl *lean_find(const LeanKernel *k, LeanTerm name) {
     uint32_t i = tc_memo_get(&k->names, name);
     return i && i <= k->count && k->decls[i-1].name == name ? &k->decls[i-1] : NULL;
+}
+/* A nested recursor has equations from the new block, but its major
+ * premise can belong to an earlier family. The equations may fire only
+ * if that family too permits computation. */
+static inline bool lean_recursor_computes(const LeanKernel *k, const LeanDecl *rec) {
+    if (!rec || rec->kind != LD_REC || !rec->rule_count) return false;
+    if (!k->version->declares_features) return true;
+    const LeanDecl *major = lean_find(k, rec->family);
+    return major && major->kind == LD_FAMILY && (major->features & LEAN_LARGE);
 }
 static inline const LeanStep *lean_step(const LeanKernel *k, LeanProof id) {
     const LeanStep *nodes = k->graph.replay ? k->graph.replay : k->graph.nodes;
@@ -404,6 +460,9 @@ LeanProof lean_derive(LeanKernel *, LeanQuestion, LeanTerm ctx, LeanTerm, LeanTe
 LeanProof lean_procedure(LeanKernel *, LeanQuestion, LeanTerm ctx, LeanTerm, LeanTerm,
                          LeanProof, LeanProof);
 LeanProof lean_issue(LeanKernel *, LeanStep);
+const LeanProof *lean_inputs(const LeanKernel *, const LeanStep *, unsigned *limit);
+LeanProof lean_application(LeanKernel *, LeanTerm context, LeanTerm call, LeanTerm type,
+                           const LeanProof *inputs, unsigned count);
 LeanProof lean_reuse_typing(LeanKernel *, LeanTerm context, LeanTerm term);
 LeanProof lean_reuse_conversion(LeanKernel *, LeanTerm context, LeanTerm a, LeanTerm b);
 bool lean_remember_typing(LeanKernel *, LeanTerm context, LeanTerm term, LeanProof);
@@ -422,6 +481,8 @@ LeanEvidence lean_evidence(const LeanKernel *, LeanProof);
 bool lean_replay(LeanKernel *, const LeanEvidence *, LeanTerm ctx, LeanTerm source, LeanTerm type);
 
 bool lean_projectable(LeanKernel *, const LeanDecl *family, const LeanDecl *ctor, LeanTerm levels);
+bool lean_gives_proofs_only(LeanKernel *, LeanTerm level);
+bool lean_eliminates_proof(LeanKernel *, const LeanDecl *rec, LeanTerm levels);
 LeanTerm lean_constructor_type(LeanKernel *, LeanTerm type, LeanTerm name, uint32_t index);
 LeanTerm lean_specialize(LeanKernel *, LeanTerm product, LeanTerm value, bool *dependent);
 LeanTerm lean_domain_after(LeanKernel *, LeanTerm product, const LeanTerm *values, uint32_t count);
@@ -434,6 +495,9 @@ LeanTerm lean_open_arguments(LeanKernel *, LeanTerm function, LeanTerm arguments
 LeanTerm lean_reduct(LeanKernel *, LeanJustification, LeanTerm context, LeanTerm source,
                       LeanProof premise, LeanProof equality);
 LeanTerm lean_literal_type(LeanKernel *, LeanTerm source);
+LeanTerm lean_literal_payload(LeanKernel *, LeanTerm source);
+bool lean_encoding_check(LeanKernel *, LeanTerm source, LeanTerm *from, LeanTerm *to);
+LeanProof lean_encoding_proof(LeanKernel *, LeanTerm source);
 bool lean_natural_operation(LeanKernel *, const LeanDecl *, uint32_t);
 bool lean_equality_installed(LeanKernel *);
 bool lean_is_addition(LeanKernel *, LeanTerm);

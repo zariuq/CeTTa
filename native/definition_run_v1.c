@@ -195,6 +195,17 @@ T *definition_text_of_integer(T *x) {
     mpz_clear(z);
     return r;
 }
+T *definition_text_append(T *left, T *right) {
+    size_t n, m;
+    const uint8_t *a = bytes_of(left, &n), *b = bytes_of(right, &m);
+    if (m > SIZE_MAX - n) stop("text too long");
+    uint8_t *joined = grow(NULL, n + m);
+    if (n) memcpy(joined, a, n);
+    if (m) memcpy(joined + n, b, m);
+    T *r = rc_atoms_bytes((uint16_t)k.text, joined, n + m);
+    free(joined);
+    return r;
+}
 T *definition_text_quoted(T *text) {
     size_t n, m = 0;
     const uint8_t *b = bytes_of(text, &n);

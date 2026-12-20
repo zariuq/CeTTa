@@ -184,6 +184,10 @@ static LeanTerm arguments(LeanKernel *k, LeanTerm e, unsigned which) {
         skip = d->indices + 1;
         n -= skip;
     } else if (which == FIELDS) {
+        if (tag(k, e) == L_STRING || tag(k, e) == L_BYTES) {
+            LeanTerm data = lean_literal_payload(k, e);
+            return data ? LEAN_TUPLE(k, data) : 0;
+        }
         if (!d || d->kind != LD_CTOR || count != d->num_params+d->fields) return 0;
         n = d->fields;
     }
@@ -317,9 +321,9 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     case LEVEL_INDEX: case LEVEL_U: case LABEL: return first(k, a);
     case LEVELS: return second(k, a);
     case HAS_NATURALS: return lean_naturals_installed(k);
-    case HAS_STRINGS: return lean_strings_installed(k);
+    case HAS_STRINGS: return lean_literal_type(k, a) != 0;
     case NAT_TYPE: return mono(k, k->nat);
-    case STRING_TYPE: return mono(k, k->string);
+    case STRING_TYPE: return lean_literal_type(k, a);
     }
 
     uint32_t u = interpret(i, g, proof_arg(p, term, 0));
@@ -354,11 +358,11 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
         const LeanDecl *d = declaration(k, lean_spine(k, u, &n));
         if (!lean_saturated(d, n)) return 0;
         if (op == AT_QUOT) return d->kind == LD_QUOT;
-        if (d->kind != LD_REC) return 0;
+        if (!lean_recursor_computes(k, d)) return 0;
         if (op == AT_REC) return 1;
         if (op == HAS_K) return d->singleton && d->rule_count == 1 && !d->rules[0].fields;
         const LeanDecl *r = lean_find(k, d->family);
-        return r && !r->recursive && !r->indices && width(k, r->ctors) == 1;
+        return r && (r->features & LEAN_ETA);
     }
     case MAY_UNFOLD: return lean_can_unfold(k, g, u, i->unfold, i->force);
     case AT_BETA:
@@ -374,7 +378,7 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     case ZERO_NUMERAL: return lean_zero_numeral(k, u);
     case ZERO_UNIT: {
         const LeanDecl *d = declaration(k, u);
-        return d && lean_right_unit_zero(d->arithmetic);
+        return d && (d->name == k->byte_get || lean_right_unit_zero(d->arithmetic));
     }
     case ADDITION: return lean_is_addition(k, u);
     case ARITHMETIC: {
@@ -402,7 +406,13 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     case GIVEN: case REQUIRE_TYPE: case BOTH: return interpret(i, g, proof_arg(p, term, 1));
     case WHNF: return lean_demand_head(k, g, u, i->force);
     case OPERAND: return lean_operand(k, g, u, i->force);
-    case DATA_HEAD: return lean_data_head(k, g, u, i->force);
+    case DATA_HEAD: {
+        uint32_t n;
+        LeanTerm h = i->question == LP_REC_HEAD ? lean_spine(k, a, &n) : 0;
+        const LeanDecl *rec = h && !k->version->evaluates_proofs ? declaration(k, h) : NULL;
+        if (rec && lean_eliminates_proof(k, rec, second(k, h))) return 0;
+        return lean_data_head(k, g, u, i->force);
+    }
     case DOMAIN: return tag(k, u) == L_PI ? domain(k, u) : 0;
     case IS_SORT: return tag(k, u) == L_SORT;
     case IS_PI: return tag(k, u) == L_PI;
@@ -415,7 +425,7 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     case IF_DATA: {
         LeanTerm sort = result(k, u);
         if (tag(k, sort) != L_SORT) return 0;
-        return interpret(i, g, proof_arg(p, term, lean_level_nonzero(k, first(k, sort)) ? 1 : 2));
+        return interpret(i, g, proof_arg(p, term, lean_gives_proofs_only(k, first(k, sort)) ? 2 : 1));
     }
     case CONSTRUCTOR: case ONLY_CASE: return lean_constructor(k, u, op == ONLY_CASE);
     case OPERATOR: {
@@ -439,7 +449,7 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
         return LEAN_TUPLE(k, d->params, op == TYPE_SCHEME ? d->type : d->value);
     }
     case AS_CTOR:
-        if (tag(k, u) != L_NAT && tag(k, u) != L_STRING) return u;
+        if (tag(k, u) != L_NAT && (k->version->has_byte_arrays || tag(k, u) != L_STRING)) return u;
         /* fall through */
     case EXPAND_LITERAL: return lean_natural_reduce(k, u, true);
     case AS_QUOT_MK: {
@@ -523,7 +533,7 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
     case OPEN_ALL: return lean_open_arguments(k, u, v);
     case METHOD_SCHEME: {
         const LeanDecl *d = lean_find(k, u);
-        const LeanEquation *eq = d && d->kind == LD_REC ? lean_method(d, v) : NULL;
+        const LeanEquation *eq = lean_recursor_computes(k, d) ? lean_method(d, v) : NULL;
         return eq ? LEAN_TUPLE(k, d->params, eq->value) : 0;
     }
     case AT_LEVELS: return lean_instantiate(k, first(k, u), part(k, u, 0), v);
@@ -537,6 +547,10 @@ static uint32_t interpret(Instance *i, LeanTerm g, TcTerm term) {
             op == FIELD_STEP ? LE_FIELD : op == OFFSET_STEP ? LE_OFFSET : LE_COMPUTE;
         LeanProof right = op == COMPUTE_TWO ? interpret(i, g, proof_arg(p, term, 2)) : 0;
         if (a == u || (op == COMPUTE_TWO && !right)) return 0;
+        if (op == FIELD_STEP && k->version->has_byte_arrays && tag(k, result(k, v)) == L_STRING) {
+            right = lean_encoding_proof(k, result(k, v));
+            if (!right) return 0;
+        }
         return lean_issue(k, (LeanStep){why,0,g,a,u,{v,right}});
     }
     case CHECK: {
@@ -633,7 +647,7 @@ LeanProof lean_synthesize(LeanKernel *k, LeanTerm ctx, LeanTerm term) {
     static const LeanQuestion method[] = {
         [L_VAR]=LP_VAR, [L_SORT]=LP_SORT, [L_CONST]=LP_CONST, [L_APP]=LP_APP,
         [L_PI]=LP_PI, [L_LAM]=LP_LAM, [L_LET]=LP_LET, [L_PROJ]=LP_PROJ,
-        [L_NAT]=LP_NAT, [L_STRING]=LP_STRING
+        [L_NAT]=LP_NAT, [L_STRING]=LP_STRING, [L_BYTES]=LP_STRING
     };
     Demand *stack = NULL;
     size_t size = 0, capacity = 0;
@@ -642,7 +656,7 @@ LeanProof lean_synthesize(LeanKernel *k, LeanTerm ctx, LeanTerm term) {
     while (lean_tick(k)) {
         LeanTerm g = goal.context, a = goal.term;
         LeanTag op = tag(k, a);
-        if (op < L_VAR || op > L_STRING) break;
+        if (op < L_VAR || op > L_BYTES) break;
         Demand next = {0};
         LeanProof proof;
         if (g != k->nil && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED) {

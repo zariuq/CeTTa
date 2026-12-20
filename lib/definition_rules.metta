@@ -41,6 +41,7 @@
       ("name-after"      (function ("Name" "Name") "definition_name_after" "another name; two names have different ones"))
       ("text-of-name"    (function ("Name" "Text") "definition_text_of_name" "the characters of a name"))
       ("text-of-integer" (function ("Integer" "Text") "definition_text_of_integer" "the decimal numeral of an integer"))
+      ("text-append"     (function ("Text" "Text" "Text") "definition_text_append" "the concatenation of two texts"))
       ("text-quoted"     (function ("Text" "Text") "definition_text_quoted"
                            "the text between quotation marks, a mark or a backslash in it behind a backslash"))
       ("int-less"     (function ("Integer" "Integer" "Bool") "definition_int_less"

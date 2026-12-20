@@ -1,0 +1,137 @@
+; Declarations: names, theorems, axioms, and the claims of lets.
+!(import! &self "lean_kernel_writer.metta")
+!(start)
+
+(= (A) (Const ("A") ()))
+(= (a) (Const ("a") ()))
+(= (b) (Const ("b") ()))
+(= (P) (Const ("P") ()))
+(= (p) (Const ("p") ()))
+(= (line $e) (typed () $e))
+!(assume ("A") 0 (Sort (Succ Zero)))
+!(assume ("a") 0 (A))
+!(assume ("b") 0 (A))
+!(assume ("P") 0 (Sort Zero))
+!(assume ("p") 0 (P))
+!(answers "a name for a" (collapse (give "def" ("a2") 0 (A) (a))) Accepted)
+!(answers "a name for A" (collapse (give "def" ("E") 0 (Sort (Succ Zero)) (A))) Accepted)
+!(answers "a name for P" (collapse (give "def" ("Q") 0 (Sort Zero) (P))) Accepted)
+(= (a2-is-a) (step (Equation (name ("a2")) 0 ())))
+(= (E-is-A) (step (Equation (name ("E")) 0 ())))
+(= (Q-is-P) (step (Equation (name ("Q")) 0 ())))
+
+; The kernel hears nothing new before a goal is proved. A test that has no right proof gives
+; the goal up.
+(= (give-up) (change-state! &kernel:asked Nothing))
+; WRONG shall be refused for the goal of a record, and RIGHT accepted afterwards.
+(= (tried $goal $wrong $right)
+   (let* (($_goal $goal) ($found (collapse (kernel:hear $wrong))) ($verdict (collapse (kernel:hear $right)))
+          ($_ (give-up)))
+     (if (== $found ()) $verdict wrong-proof-accepted)))
+(= (wrong $title $goal $wrong $right $answer) (verdict $title (== (tried $goal $wrong $right) ($answer))))
+(= (hopeless $title $goal $wrong)
+   (let* (($_goal $goal) ($found (collapse (kernel:hear $wrong))) ($_ (give-up))) (verdict $title (== $found ()))))
+
+; ---- Names.
+!(hopeless "a name that is taken" (axiom-record ("A") 0 (P)) (Proof (line (P)) () ()))
+!(hopeless "a definition with a name that is taken" (value-record "def" ("a") 0 (A) (b)) (Proof (line (A)) (line (b)) ()))
+!(hopeless "a name of the quotient" (axiom-record ("Quot" "mk") 0 (P)) (Proof (line (P)) () ()))
+!(hopeless "another one" (value-record "def" ("Quot") 0 (A) (a)) (Proof (line (A)) (line (a)) ()))
+!(answers "a name that only looks like it" (collapse (assume ("Quot" "other") 0 (A))) Accepted)
+
+; ---- Kinds that are not read.
+(= (fields $c $more)
+   (let* (($n (name ($c))) ($i (term (A))) ($j (term (a))))
+     (cons (JsonPair "levelParams" (JsonArray ())) (cons (JsonPair "name" $n) (cons (JsonPair "type" $i)
+       (cons (JsonPair "value" $j) $more))))))
+!(refused "an unsafe definition" (collapse (declare "def" (fields "k1" ((JsonPair "safety" "unsafe"))))))
+!(refused "a partial definition" (collapse (declare "def" (fields "k1" ((JsonPair "safety" "partial"))))))
+!(refused "an unsafe opaque constant" (collapse (declare "opaque" (fields "k1" ((JsonPair "isUnsafe" true))))))
+!(refused "a kind that is none" (collapse (declare "lemma" (fields "k1" ()))))
+!(refused "an unsafe axiom"
+  (collapse (let* (($n (name ("k1"))) ($i (term (A))))
+              (declare "axiom" ((JsonPair "isUnsafe" true) (JsonPair "levelParams" (JsonArray ())) (JsonPair "name" $n)
+                                (JsonPair "type" $i))))))
+
+; ---- Theorems. The first line is for the statement.
+(= (thm $c) (value-record "thm" ($c) 0 (P) (p)))
+(= (right-thm) (Proof (line (P)) (line (p)) ()))
+!(wrong "a theorem without a line for its statement" (thm "t1") (Proof () (line (p)) ()) (right-thm) Accepted)
+!(wrong "with a line for another statement" (thm "t2") (Proof (line (Const ("Q") ())) (line (p)) ()) (right-thm) Accepted)
+!(wrong "with an equation to it" (thm "t3") (Proof (Q-is-P) (line (p)) ()) (right-thm) Accepted)
+!(answers "with an equation from it"
+  (collapse (let $_goal (thm "t4") (kernel:hear (Proof (step (Symm (Q-is-P))) (line (p)) ())))) Accepted)
+!(hopeless "a theorem about data" (value-record "thm" ("t5") 0 (A) (a)) (Proof (line (A)) (line (a)) ()))
+!(answers "an implication, whose sort is written otherwise"
+  (collapse (give "thm" ("t6") 0 (Pi (P) (P)) (Lam (P) 0))) Accepted)
+
+; A line c = c : T through a function of a variable for a proof of P: it rests on this variable.
+(= (through $i $n)
+   (let* (($h (step (Var $n (line (P))))) ($k (step (Beta ($h) $i ($h))))) (step (Trans (step (Symm $k)) $k))))
+!(wrong "a statement that rests on an assumption" (thm "t7") (Proof (through (line (P)) 0) (line (p)) ()) (right-thm) Accepted)
+!(wrong "a proof that rests on an assumption" (thm "t8") (Proof (line (P)) (through (line (p)) 0) ()) (right-thm) Accepted)
+
+!(wrong "a value at another name of its type" (value-record "def" ("t9") 0 (A) (a))
+  (Proof (line (A)) (step (Conv (step (Symm (E-is-A))) (line (a)))) ()) (Proof (line (A)) (line (a)) ()) Accepted)
+
+; ---- The declared type of every value is a type.
+(= (a-value $kind $c) (value-record $kind ($c) 0 (A) (a)))
+(= (right-value) (Proof (line (A)) (line (a)) ()))
+!(wrong "a definition without a line for its type" (a-value "def" "s1") (Proof () (line (a)) ()) (right-value) Accepted)
+!(wrong "an opaque constant without one" (a-value "opaque" "s2") (Proof () (line (a)) ()) (right-value) Accepted)
+!(wrong "with a line for another type" (a-value "def" "s3") (Proof (line (P)) (line (a)) ()) (right-value) Accepted)
+!(wrong "with an equation to its type" (a-value "def" "s4") (Proof (E-is-A) (line (a)) ()) (right-value) Accepted)
+!(wrong "with a line that rests on an assumption" (a-value "def" "s5") (Proof (through (line (A)) 0) (line (a)) ()) (right-value) Accepted)
+!(answers "with an equation from its type"
+  (collapse (let $_goal (a-value "def" "s6") (kernel:hear (Proof (step (Symm (E-is-A))) (line (a)) ())))) Accepted)
+!(hopeless "a definition whose declared type is an element" (value-record "def" ("s7") 0 (a) (a)) (Proof (line (a)) (line (a)) ()))
+!(hopeless "a definition whose declared type is a function" (value-record "def" ("s8") 0 (Lam (A) 0) (a))
+  (Proof (line (Lam (A) 0)) (line (a)) ()))
+!(hopeless "a definition whose declared type reduces to a type, with a line for that"
+  (value-record "def" ("s9") 0 (App (Lam (Sort (Succ Zero)) 0) (A)) (a)) (Proof (line (A)) (line (a)) ()))
+
+; ---- Axioms.
+(= (axiom $c) (axiom-record ($c) 0 (A)))
+(= (right-axiom) (Proof (line (A)) () ()))
+!(wrong "an axiom without a line" (axiom "c1") (Proof () () ()) (right-axiom) Accepted)
+!(wrong "an axiom with a line for another type" (axiom "c2") (Proof (line (P)) () ()) (right-axiom) Accepted)
+!(hopeless "an axiom that is no type" (axiom-record ("c3") 0 (a)) (Proof (line (a)) () ()))
+
+; ---- Lets. (Let A V B) is let x : A := V in B.
+(= (with-let $c) (value-record "def" ($c) 0 (A) (Let (A) (a) 0)))
+(= (proof $ks) (Proof (line (A)) (line (a)) $ks))
+!(wrong "a let without a line for its value" (with-let "l1") (proof ()) (proof ((line (a)))) Accepted)
+!(wrong "a let in a second declaration" (with-let "l2") (proof ()) (proof ((line (a)))) Accepted)
+!(wrong "a let with a line for another value" (with-let "l3") (proof ((line (b)))) (proof ((line (a)))) Accepted)
+!(wrong "a let with a line too many" (with-let "l4") (proof ((line (a)) (line (a)))) (proof ((line (a)))) Accepted)
+!(wrong "with an equation to it" (with-let "l5") (proof ((a2-is-a))) (proof ((line (a)))) Accepted)
+!(answers "with an equation from it" (collapse (let $_goal (with-let "l6") (kernel:hear (proof ((step (Symm (a2-is-a)))))))) Accepted)
+!(wrong "with its value at another name of the type" (with-let "l7")
+  (proof ((step (Conv (step (Symm (E-is-A))) (line (a)))))) (proof ((line (a)))) Accepted)
+!(wrong "with a line that rests on an assumption" (with-let "l8") (proof ((through (line (a)) 0))) (proof ((line (a)))) Accepted)
+!(hopeless "a let of a wrong type, whose variable is not used"
+  (value-record "def" ("l9") 0 (A) (Let (A) (p) (a))) (proof ((line (p)))))
+; Below a binder the line may rest on the variable of the binder, and on no other.
+(= (x-line) (step (Var 0 (line (A)))))
+(= (function $c) (value-record "def" ($c) 0 (Pi (A) (A)) (Lam (A) (Let (A) 0 0))))
+(= (function-proof $k) (Proof (line (Pi (A) (A))) (line (Lam (A) 0)) ($k)))
+!(wrong "a let below a binder, with a further assumption" (function "m1") (function-proof (through (x-line) 1))
+  (function-proof (x-line)) Accepted)
+; It may also rest on a variable around the let that the value and the type do not mention:
+; here x around (let y : A := a in x), where a = a is proved by way of (fun z => a) x. A let
+; that mentions no variable at all is read without those around it.
+(= (by-way-of $i $x)
+   (let* (($z (step (Var 90 (line (A))))) ($k (step (Beta ($z) $i ($x))))) (step (Trans (step (Symm $k)) $k))))
+(= (around $c) (value-record "def" ($c) 0 (Pi (A) (A)) (Lam (A) (Let (A) (a) 1))))
+!(answers "a line that rests on a variable around the let"
+  (collapse (let* (($_goal (around "m4")) ($k (by-way-of (line (a)) (x-line)))) (kernel:hear (Proof (line (Pi (A) (A))) (line (Lam (A) 0)) ($k))))) Accepted)
+(= (by-itself $c) (value-record "def" ($c) 0 (Pi (A) (A)) (Lam (A) (Let (A) (a) 0))))
+!(wrong "the same for a let without variables" (by-itself "m6")
+  (Proof (line (Pi (A) (A))) (line (Lam (A) (a))) ((by-way-of (line (a)) (x-line))))
+  (Proof (line (Pi (A) (A))) (line (Lam (A) (a))) ((line (a)))) Accepted)
+!(wrong "the same for a let that is not below the variable" (with-let "m5") (proof ((by-way-of (line (a)) (x-line)))) (proof ((line (a)))) Accepted)
+!(wrong "a let in the type of an axiom" (axiom-record ("m2") 0 (Let (Sort (Succ Zero)) (A) 0)) (Proof (line (A)) () ())
+  (Proof (line (A)) () ((line (A)))) Accepted)
+!(wrong "a let in the type of a let" (value-record "def" ("m3") 0 (A) (Let (Let (Sort (Succ Zero)) (A) 0) (a) 0))
+  (proof ((line (a)))) (proof ((line (a)) (line (A)))) Accepted)
+!(summary declarations)

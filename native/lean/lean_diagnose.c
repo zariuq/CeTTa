@@ -53,6 +53,9 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         return mismatch(k, extend(k, g, domain(k, a)), body_of(k, a), body_of(k, b));
     }
     if (l == L_NAT && r == L_NAT) return conflict(k, rest, "conversion: different natural numbers");
+    if (l == r && (l == L_STRING || l == L_BYTES)) return conflict(k, rest, "conversion: different literals");
+    if (lean_power_nonzero(k, a, b) || lean_power_nonzero(k, b, a))
+        return conflict(k, rest, "conversion: positive natural power cannot equal zero");
     if ((l == L_NAT) != (r == L_NAT)) {
         LeanTerm literal = l == L_NAT ? a : b, other = literal == a ? b : a;
         const LeanDecl *c = lean_root_decl(k, other);
@@ -66,11 +69,24 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     }
     /* A literal can be compared through its expansion. Use the actual
      * comparison, since the spelling alone says nothing about ofList. */
-    if ((l == L_STRING) != (r == L_STRING)) {
-        LeanTerm literal = l == L_STRING ? a : b;
+    if ((l == L_STRING || l == L_BYTES) != (r == L_STRING || r == L_BYTES)) {
+        LeanTerm literal = l == L_STRING || l == L_BYTES ? a : b;
         LeanTerm other = literal == a ? b : a;
+        if (k->version->has_byte_arrays) {
+            const LeanDecl *d = lean_root_decl(k, other);
+            LeanTerm name = tag(k, literal) == L_STRING ? k->string : k->byte_array;
+            if (d && d->kind == LD_CTOR && d->family == name) {
+                const LeanDecl *family = lean_find(k, name);
+                if (family && !(family->features & LEAN_ETA))
+                    return conflict(k, rest, "conversion: literal and constructor without eta");
+                if (expansion(k, g, literal, LE_STRUCT))
+                    return conflict(k, rest, "conversion: literal fields disagree after eta expansion");
+            }
+        }
         return mismatch(k, g, expansion(k, g, literal, LE_LITERAL), other);
     }
+    if ((l == L_SORT && variable(k, g, b)) || (r == L_SORT && variable(k, g, a)))
+        return conflict(k, rest, "conversion: sort and neutral variable");
     if (variable(k, g, a) && variable(k, g, b))
         return conflict(k, rest, "conversion: different local variables");
     uint32_t m, n;
@@ -103,6 +119,9 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     if ((l == L_PI && (r == L_SORT || variable(k, g, b))) ||
         (r == L_PI && (l == L_SORT || variable(k, g, a))))
         return conflict(k, rest, "conversion: function type required on both sides");
+    if ((variable(k, g, a) && e && e->kind == LD_REC) ||
+        (variable(k, g, b) && d && d->kind == LD_REC))
+        return conflict(k, rest, "conversion: local variable and stuck recursor");
     if ((variable(k, g, a) && e && e->kind == LD_CTOR) ||
         (variable(k, g, b) && d && d->kind == LD_CTOR))
         return conflict(k, rest, "conversion: local variable does not reduce to constructor");
@@ -129,6 +148,13 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
     if (g != k->nil && tc_locally_closed(k->terms, term) == TC_DECIDED_ADMITTED) g = k->nil;
     LeanTerm a = first(k, term), b = second(k, term);
     switch (tag(k, term)) {
+    case L_NAT: case L_STRING: case L_BYTES: {
+        LeanTag kind = tag(k, term);
+        LeanTerm type_name = kind == L_NAT ? k->nat : kind == L_STRING ? k->string : k->byte_array;
+        if ((k->skipped_literals & (1u << kind)) && !lean_find(k, type_name))
+            return "literal type outside the safe prefix";
+        return NULL;
+    }
     case L_CONST: {
         const LeanDecl *decl = lean_find(k, a);
         if (!decl) return "constant not in the admitted prefix";
@@ -162,6 +188,7 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
         const LeanDecl *family = lean_find(k, a);
         if (!family || family->kind != LD_FAMILY || width(k, family->ctors) != 1)
             return "projection requires a single-constructor family";
+        if (!(family->features & LEAN_PROJECTIONS)) return "projection out of a type that declares none";
         if (lean_root_decl(k, t) != family) return "projection receiver has a different type";
         uint32_t i = index_of(k, b), dep;
         const LeanDecl *ctor = lean_find(k, part(k, family->ctors, 0));
@@ -171,7 +198,7 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
         LeanTerm sort = inferred(k, g, t);
         if (tag(k, sort) != L_SORT) sort = exposed(k, g, sort);
         if (sort && tag(k, sort) != L_SORT) return "type of a projection receiver must inhabit a sort";
-        if (!sort || lean_level_nonzero(k, first(k, sort))) return NULL;
+        if (!sort || !lean_gives_proofs_only(k, first(k, sort))) return NULL;
         if (dep != UINT32_MAX) {
             LeanTerm prev = projection(k, a, dep, obj);
             if (!inferred(k, g, prev)) return requirement(k, g, prev, 0);

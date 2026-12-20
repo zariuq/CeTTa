@@ -7,73 +7,19 @@
 ;   (law KEY VARS L R A)      L = R at A, for all values of the variables
 ;   (abbrev NAME TERM)        a name for a term
 ;   (unfold NAME TERM)        a definition, and an equal term to unfold it to
-; The reader asks for the keys, the types and the laws exactly as they stand
-; here. The terms are suggestions. They must have their types, and the laws must
-; follow from the declarations of the file, or the operation is not used.
+; The kernel asks for a licence for each family, for a line for each (have ..)
+; and for one for each (law ..), in this order, and for the types and the laws
+; exactly as they stand here. The keys, the terms, and the clauses (abbrev ..)
+; and (unfold ..) are suggestions for the search. If a law does not follow from
+; the declarations of the file, then the operation is not used.
 ; In a statement (all x A B) and (fun x A B) bind x, (at C LEVELS) takes a
 ; constant at universe levels, (proj S n E) is a field, and (argument n C ..) is
 ; the argument in the body of the definition C applied to the rest. A number is
 ; a successor of Nat.zero, and (lit N) is a literal.
 
-; The operations: the name of the step, the number of operands, the operand that
-; the definition looks at first, and the family.
-(= (literal:operation $name)
-   (case $name
-     (("add" (Operation "add" 2 1 add))
-      ("sub" (Operation "sub" 2 1 sub))
-      ("mul" (Operation "mul" 2 1 mul))
-      ("pow" (Operation "pow" 2 1 pow))
-      ("shiftLeft" (Operation "shiftLeft" 2 1 shiftLeft))
-      ("beq" (Operation "beq" 2 0 beq))
-      ("ble" (Operation "ble" 2 0 ble))
-      ("div" (Operation "div" 2 1 div))
-      ("mod" (Operation "mod" 2 0 modWrap))
-      ("modCore" (Operation "mod" 2 1 modCore))
-      ("gcd" (Operation "gcd" 2 0 gcd))
-      ("log2" (Operation "log2" 1 0 log2))
-      ("land" (Operation "land" 2 0 land))
-      ("lor" (Operation "lor" 2 0 lor))
-      ("xor" (Operation "xor" 2 0 xor))
-      ("shiftRight" (Operation "shiftRight" 2 1 shiftRight))
-      ($_ (empty)))))
-
-; The value, as the reader computes it. A power or a shift to the left pays
-; for the size of its result first.
-(= (literal:value $op $numbers $charge)
-   (if (== (size-atom $numbers) 1) (literal:unary $op (car-atom $numbers))
-       (literal:binary $op (index-atom $numbers 0) (index-atom $numbers 1) $charge)))
-
-(= (literal:unary $op $n)
-   (case $op (("log2" (Number (max 0 (- (integer:bit-length $n) 1)))))))
-
-(= (literal:binary $op $m $n $charge)
-   (case $op
-     (("add" (Number (+ $m $n)))
-      ("sub" (Number (max 0 (- $m $n))))
-      ("mul" (Number (* $m $n)))
-      ("pow" (Number (proof:power $m $n $charge)))
-      ("shiftLeft" (Number (if (== $m 0) 0 (let true ($charge $n) (integer:shift-left $m $n)))))
-      ("shiftRight" (Number (if (>= $n (integer:bit-length $m)) 0 (integer:shift-right $m $n))))
-      ("beq" (Truth (== $m $n)))
-      ("ble" (Truth (<= $m $n)))
-      ("div" (Number (if (== $n 0) 0 (/ (- $m (% $m $n)) $n))))
-      ("mod" (Number (literal:remainder $m $n)))
-      ("gcd" (Number (literal:gcd $m $n)))
-      ("land" (Number (integer:and $m $n)))
-      ("lor" (Number (integer:or $m $n)))
-      ("xor" (Number (integer:xor $m $n))))))
-
-(= (literal:remainder $m $n) (if (== $n 0) $m (% $m $n)))
-(= (literal:gcd $m $n) (if (== $m 0) $n (let $r (% $n $m) (literal:gcd $r $m))))
-
-; How Lean writes x < y, x <= y, x - y, x + y, 0 and 1.
-(= (literal:notation) (quote (
-  (lt ((at LT.lt (0)) Nat instLTNat))
-  (le ((at LE.le (0)) Nat instLENat))
-  (minus ((at HSub.hSub (0 0 0)) Nat Nat Nat ((at instHSub (0)) Nat instSubNat)))
-  (plus ((at HAdd.hAdd (0 0 0)) Nat Nat Nat ((at instHAdd (0)) Nat instAddNat)))
-  (zero ((at OfNat.ofNat (0)) Nat (lit 0) (instOfNatNat (lit 0))))
-  (one ((at OfNat.ofNat (0)) Nat (lit 1) (instOfNatNat (lit 1)))))))
+; The elements of two lists.
+(= (literal:append $xs $ys)
+   (case $xs ((() $ys) ((cons $x $more) (cons $x (literal:append $more $ys))))))
 
 ; ---- Recursion on the second operand.
 (= (literal:family add) (Family add Nat.add (quote (
@@ -183,8 +129,8 @@
 (= (literal:family div)
    (let* (($type (literal:go-type)) ($rest (literal:recursive-call))
           ($step (literal:compiled-step (quote (plus $rest one)) (quote zero)))
-          ($helpers (append (literal:subtracting) (literal:recursion-names))))
-     (Family div Nat.div (append $helpers (quote (
+          ($helpers (literal:append (literal:subtracting) (literal:recursion-names))))
+     (Family div Nat.div (literal:append $helpers (quote (
        (family add add)
        (have go () $type Nat.div.go)
        (unfold Nat.div.go._f $step)
@@ -203,8 +149,8 @@
 (= (literal:family modCore)
    (let* (($type (literal:go-type)) ($rest (literal:recursive-call))
           ($step (literal:compiled-step $rest x))
-          ($helpers (append (literal:subtracting) (literal:recursion-names))))
-     (Family modCore Nat.modCore (append $helpers (quote (
+          ($helpers (literal:append (literal:subtracting) (literal:recursion-names))))
+     (Family modCore Nat.modCore (literal:append $helpers (quote (
        (have go () $type Nat.modCore.go)
        (unfold Nat.modCore.go._f $step)
        (law top ((x Nat) (y Nat))
@@ -256,7 +202,7 @@
 ; gcd m n = gcd (n mod m) m, until m = 0.
 (= (literal:family gcd)
    (let $helpers (literal:well-founded)
-     (Family gcd Nat.gcd (append $helpers (quote (
+     (Family gcd Nat.gcd (literal:append $helpers (quote (
        (have fuelStep
          ((fuel Nat) (m Nat) (n Nat) (hf (ltP m (Nat.succ fuel))) (h (R Bool.false (eqP m 0))))
          (ltP (Nat.mod n m) fuel)
@@ -273,12 +219,13 @@
            (fun h (R Bool.true (eqP m 0)) n)
            (fun h (R Bool.false (eqP m 0)) (go fuel (Nat.mod n m) m (fuelStep fuel m n hf h)))) Nat)))))))
 
-; One bit of each number at a time. f is the operation on bits.
+; One bit of each number at a time. f is the operation on bits. Division comes first, because
+; some of its names, like ltSucc, mean something else here.
 (= (literal:family bitwise)
    (let* (($helpers (literal:well-founded))
           ($next (quote (go f fuel (Nat.div n 2) (Nat.div m 2) (fuelStep fuel n m hf h)))))
-     (Family bitwise Nat.bitwise (append $helpers (quote (
-       (family div div) (family cond ite)
+     (Family bitwise Nat.bitwise (cons (quote (family div div)) (literal:append $helpers (quote (
+       (family cond ite)
        (have fuelStep
          ((fuel Nat) (n Nat) (m Nat) (hf (ltP n (Nat.succ fuel))) (h (R Bool.false (eqP n 0))))
          (ltP (Nat.div n 2) fuel)
@@ -299,7 +246,7 @@
                (fun k (R Bool.true (eqP m 0)) (cond (f Bool.true Bool.false) n 0))
                (fun k (R Bool.false (eqP m 0))
                  (cond (f (Nat.beq (Nat.mod n 2) 1) (Nat.beq (Nat.mod m 2) 1))
-                   (Nat.add (Nat.add $next $next) 1) (Nat.add $next $next)))))) Nat)))))))
+                   (Nat.add (Nat.add $next $next) 1) (Nat.add $next $next)))))) Nat))))))))
 
 ; The three instances of Nat.bitwise, each with the table of its bits.
 (= (literal:of-bits $kind $constant $ff $ft $tf $tt) (Family $kind $constant (quote (

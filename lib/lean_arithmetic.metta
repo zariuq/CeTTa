@@ -20,12 +20,12 @@
    (let (Spine $f $head $args) (lean:spine $a ())
      (case $head
        (((NatValue $_n) (let (Typed $t $p) (lean:infer $head) (Reduced $head $t $p)))
-        ((Global ("Nat" "zero") $_s () $_t $_r) (lean:fold-number 0))
-        ((Global ("Nat" "succ") $_s () $_t $_r)
+        ((Global ("Nat" "zero") () $_t $_r) (lean:fold-number 0))
+        ((Global ("Nat" "succ") () $_t $_r)
          (let* (($x (car-atom $args)) ($inner (lean:ask (Evaluate $x)))
                 ((Reduced (NatValue $n) $_type $_proof) $inner))
            (lean:go-on (lean:change-argument $f $x $inner) (lean:fold-number (+ $n 1)))))
-        ((Global ("Nat" $name) $_s () $_t (Definition $_i $_h $_v))
+        ((Global ("Nat" $name) () $_t (Definition $_h $_v))
          (if (lean:is-operation $name $args)
              (let (Some $found) (lean:try (Compute $name $args)) $found)
              (lean:evaluate-next $a)))
@@ -36,7 +36,7 @@
      (lean:go-on (Reduced $w $t $p) (lean:ask (Evaluate $w)))))
 
 (= (lean:is-operation $name $args)
-   (case (collapse (literal:operation $name))
+   (case (collapse (lean:operation $name))
      ((((Operation $_op $arity $_first $_kind)) (== (size-atom $args) $arity))
       ($_ false))))
 
@@ -45,12 +45,12 @@
 ; that the definition looks at first comes first: if it is not a number, the
 ; others do not matter.
 (= (lean:compute $name $args)
-   (let* (((Operation $op $_arity $first $kind) (literal:operation $name))
+   (let* (((Operation $op $_arity $first $kind) (lean:operation $name))
           ($decisive (index-atom $args $first))
           ((Reduced (NatValue $_d) $_dt $_dp) (lean:ask (Evaluate $decisive)))
-          ((Operands $numbers $digits $equations) (lean:operands $args))
+          ((Operands $numbers $equations) (lean:operands $args))
           ((Some (Licensed $family $_names)) (lean:try (Family $kind)))
-          ($step (lean:save (append ("NatOp" $op) $digits) ((Closed $family))))
+          ($step (lean:save ("NatOp" $op $numbers) ($family)))
           ((Computed $value $type) (lean:value $op $numbers))
           ($c (lean:constant ("Nat" $name) ())) ($typed (lean:infer $c))
           ((Applied-to $term $literal $t $p) (lean:operands-changed $c $c $typed $args $equations)))
@@ -59,17 +59,16 @@
 
 ; The operands as numbers, and the equations that say so.
 (= (lean:operands $args)
-   (if (== $args ()) (Operands () () ())
+   (if (== $args ()) (Operands () ())
        (let* ((($x $others) (decons-atom $args)) ($equation (lean:ask (Evaluate $x)))
-              ((Reduced (NatValue $n) $_t $_p) $equation) ($text (str:number->string $n))
-              ((Operands $numbers $digits $equations) (lean:operands $others)))
-         (Operands (cons-atom $n $numbers) (cons-atom $text $digits)
-                   (cons-atom $equation $equations)))))
+              ((Reduced (NatValue $n) $_t $_p) $equation)
+              ((Operands $numbers $equations) (lean:operands $others)))
+         (Operands (cons-atom $n $numbers) (cons-atom $equation $equations)))))
 
 ; A power or a shift to the left pays for the size of its result, in words.
 (= (lean:value $op $numbers)
    (let $charge (|-> ($bits) (lean:charge (integer:shift-right $bits 6)))
-     (case (literal:value $op $numbers $charge)
+     (case (lean:result-of $op $numbers $charge)
        (((Number $n) (Computed (NatValue $n) (lean:constant ("Nat") ())))
         ((Truth $b) (Computed (lean:constant ("Bool" (if $b "true" "false")) ())
                               (lean:constant ("Bool") ())))))))
@@ -123,7 +122,7 @@
 ; The body of a definition applies something to arguments. Take the n-th.
 (= (lean:argument $n $name $inputs)
    (let* (($c (lean:constant (lean:name-of $name) ()))
-          ((Global $_c $_s $_ls $_t (Definition $_i $_h $body)) (lean:force $c))
+          ((Global $_c $_ls $_t (Definition $_h $body)) (lean:force $c))
           ((Spine $_f $_head $args) (lean:spine (lean:at $body $inputs) ())))
      (index-atom $args $n)))
 
@@ -170,13 +169,10 @@
 ; and prove one role for each. The result is the step that cites them, and what
 ; its names mean.
 (= (lean:prove-family $kind)
-   (let* (((Family $tag $constant $clauses) (literal:family $kind))
-          ($text (str:symbol->string $tag))
-          ($env (lean:each (|-> ($entry) (lean:abbreviation $entry)) (literal:notation)))
-          ((Proved $meanings $keys $refs) (lean:prove-clauses $clauses $env () ()))
-          ($data (if (== $constant None) ("Family" $text)
-                     (let $name (lean:name-of $constant) ("Family" $text (JsonArray $name))))))
-     (Licensed (lean:save $data ((Roles $keys $refs))) $meanings)))
+   (let* (((Family $_tag $_constant $clauses) (literal:family $kind))
+          ($env (lean:each (|-> ($entry) (lean:abbreviation $entry)) (lean:notation)))
+          ((Proved $meanings $keys $refs) (lean:prove-clauses $clauses $env () ())))
+     (Licensed (lean:save ("Family" $kind $keys) $refs) $meanings)))
 
 (= (lean:abbreviation ($x $e)) (Is $x (lean:statement () $e)))
 
@@ -208,8 +204,8 @@
        (Meant () ($key) ((lean:prove-law $env 0 () $vars $a $b $type)))))))
 
 (= (lean:answer-again $question $answer)
-   (let* (($rows (get-state &lean:answers)) ($old (collapse (lean:get &lean:answers $question)))
-          (true (lean:every (|-> ($data) (remove-atom $rows (row $question $data))) $old)))
+   (let* (($space (get-state &lean:answers)) ($old (collapse (lean:get &lean:answers $question)))
+          (true (lean:every (|-> ($data) (remove-atom $space (Entry $question $data))) $old)))
      (lean:add &lean:answers $question $answer)))
 
 ; All the variables of a clause, bound one after another.
@@ -229,3 +225,64 @@
               ($x (lean:variable $n (lean:statement $env $domain)))
               ($more (cons-atom (Is $name $x) $env)))
          (lean:prove-law $more (+ $n 1) (cons-atom $x $xs) $others $a $b $type))))
+
+; ---- What the search knows of the operations.
+; The operations: the name of the step, the number of operands, the operand that
+; the definition looks at first, and the family.
+(= (lean:operation $name)
+   (case $name
+     (("add" (Operation "add" 2 1 add))
+      ("sub" (Operation "sub" 2 1 sub))
+      ("mul" (Operation "mul" 2 1 mul))
+      ("pow" (Operation "pow" 2 1 pow))
+      ("shiftLeft" (Operation "shiftLeft" 2 1 shiftLeft))
+      ("beq" (Operation "beq" 2 0 beq))
+      ("ble" (Operation "ble" 2 0 ble))
+      ("div" (Operation "div" 2 1 div))
+      ("mod" (Operation "mod" 2 0 modWrap))
+      ("modCore" (Operation "mod" 2 1 modCore))
+      ("gcd" (Operation "gcd" 2 0 gcd))
+      ("log2" (Operation "log2" 1 0 log2))
+      ("land" (Operation "land" 2 0 land))
+      ("lor" (Operation "lor" 2 0 lor))
+      ("xor" (Operation "xor" 2 0 xor))
+      ("shiftRight" (Operation "shiftRight" 2 1 shiftRight))
+      ($_ (empty)))))
+
+; The value, as the reader computes it. A power or a shift to the left pays
+; for the size of its result first.
+(= (lean:result-of $op $numbers $charge)
+   (if (== (size-atom $numbers) 1) (lean:result-of-one $op (car-atom $numbers))
+       (lean:result-of-two $op (index-atom $numbers 0) (index-atom $numbers 1) $charge)))
+
+(= (lean:result-of-one $op $n)
+   (case $op (("log2" (Number (max 0 (- (integer:bit-length $n) 1)))))))
+
+(= (lean:result-of-two $op $m $n $charge)
+   (case $op
+     (("add" (Number (+ $m $n)))
+      ("sub" (Number (max 0 (- $m $n))))
+      ("mul" (Number (* $m $n)))
+      ("pow" (Number (proof:power $m $n $charge)))
+      ("shiftLeft" (Number (if (== $m 0) 0 (let true ($charge $n) (integer:shift-left $m $n)))))
+      ("shiftRight" (Number (if (>= $n (integer:bit-length $m)) 0 (integer:shift-right $m $n))))
+      ("beq" (Truth (== $m $n)))
+      ("ble" (Truth (<= $m $n)))
+      ("div" (Number (if (== $n 0) 0 (/ (- $m (% $m $n)) $n))))
+      ("mod" (Number (lean:remainder $m $n)))
+      ("gcd" (Number (lean:gcd $m $n)))
+      ("land" (Number (integer:and $m $n)))
+      ("lor" (Number (integer:or $m $n)))
+      ("xor" (Number (integer:xor $m $n))))))
+
+(= (lean:remainder $m $n) (if (== $n 0) $m (% $m $n)))
+(= (lean:gcd $m $n) (if (== $m 0) $n (let $r (% $n $m) (lean:gcd $r $m))))
+
+; How Lean writes x < y, x <= y, x - y, x + y, 0 and 1.
+(= (lean:notation) (quote (
+  (lt ((at LT.lt (0)) Nat instLTNat))
+  (le ((at LE.le (0)) Nat instLENat))
+  (minus ((at HSub.hSub (0 0 0)) Nat Nat Nat ((at instHSub (0)) Nat instSubNat)))
+  (plus ((at HAdd.hAdd (0 0 0)) Nat Nat Nat ((at instHAdd (0)) Nat instAddNat)))
+  (zero ((at OfNat.ofNat (0)) Nat (lit 0) (instOfNatNat (lit 0))))
+  (one ((at OfNat.ofNat (0)) Nat (lit 1) (instOfNatNat (lit 1)))))))

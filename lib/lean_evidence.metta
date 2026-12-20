@@ -1,11 +1,17 @@
-; Evidence-producing evaluation of Lean expressions. A Lam or Pi body is
-; a function of its bound term. A variable is a step of the evidence that
-; carries its level and its type, so a judgment is about terms alone and
-; needs no telescope. Only publication turns a variable into an index.
+; The search for proofs about Lean expressions. A Lam or Pi body is a function of its
+; bound term. A variable is a step of the proof that carries its level and its type, so
+; a judgment is about terms alone and needs no telescope.
 ;
-; Inference returns (Typed type proof). A proof is the address of a step.
-; A result becomes evidence only after independent replay.
-!(import! &self json)
+; Inference returns (Typed type proof). A proof is the address of a step, and steps are
+; data: nothing is written here. A writer gives them to a reader, lean_search.metta to the
+; kernel of lean_kernel.metta and lean_packets.metta to one that reads packets. Nothing
+; counts before the reader has checked it. A writer defines four functions:
+;   (writer:line SCOPE PREMISE)          the number of the line for a premise in a scope,
+;                                        which is printed if there is none yet
+;   (writer:tables)                      its tables about terms and steps
+;   (writer:formation T BUDGET)          the proof that it wants that T is a type, or ()
+;   (writer:lets US REFS CLAIMS BUDGET)  the proofs about the lets in the expressions REFS,
+;                                        where CLAIMS is what it knows about them
 !(import! &self "lean_arithmetic.metta")
 !(import! &self "proof/Scoped.metta")
 !(import! &self "proof/Lean.metta")
@@ -22,41 +28,41 @@
    (if (== $xs ()) true
        (let* ((($x $others) (decons-atom $xs)) (true ($f $x))) (lean:every $f $others))))
 
-; ---- Tables. A table is a space with one row for each key. The state with the
-; name of the table holds that space, so a table is started afresh by giving its
+; ---- Tables. A table is a space with one atom (Entry KEY DATA) for each key. The state
+; with the name of the table holds that space, so a table is started afresh by giving its
 ; name a new space. Each table has a space of its own: a change in one leaves the
 ; index of every other alone.
 (= (lean:get $table $key)
-   (let $rows (get-state $table) (match $rows (row $key $data) $data)))
+   (let $space (get-state $table) (match $space (Entry $key $data) $data)))
 
 (= (lean:add $table $key $data)
-   (let $rows (get-state $table) (add-atom $rows (row $key $data))))
+   (let $space (get-state $table) (add-atom $space (Entry $key $data))))
 
-; Write a key that has no row yet.
+; Write a key that has no entry yet.
 (= (lean:put $table $key $data)
    (let () (collapse (lean:get $table $key)) (lean:add $table $key $data)))
 
 (= (lean:renew $tables)
    (if (== $tables ()) true
-       (let* ((($table $others) (decons-atom $tables)) ($rows (new-space))
-              ($_ (change-state! $table $rows)))
+       (let* ((($table $others) (decons-atom $tables)) ($space (new-space))
+              ($_ (change-state! $table $space)))
          (lean:renew $others))))
 
-; Most tables remember a function: the row of a key holds (lean:make TABLE KEY),
-; which is computed when it is first asked for. Without a result there is no row.
+; Most tables remember a function: the entry of a key holds (lean:make TABLE KEY),
+; which is computed when it is first asked for. Without a result there is no entry.
 (= (lean:the $table $key)
    (case (collapse (lean:get $table $key))
      ((($known) $known)
       (() (let* (($new (lean:make $table $key)) ($_ (lean:add $table $key $new))) $new)))))
 
-; The tables of a proof: its terms, its steps and the questions it has answered.
-; A fact outlives its declaration, since constants are never withdrawn and a step
-; names everything it depends on.
+; The tables of a proof: its terms, its steps and the questions it has answered, and
+; those where the writer keeps something about a term or a step. A fact outlives its
+; declaration, since constants are never withdrawn and a step names everything it
+; depends on.
 (= (lean:new-proof)
    (let $_ (lean:renew (&lean:terms &lean:readings &lean:forms &lean:replaced &lean:addresses
-                        &lean:steps &lean:mentions &lean:variables &lean:answers &lean:refused
-                        &lean:published))
-     (change-state! &lean:next 0)))
+                        &lean:steps &lean:answers &lean:refused))
+     (let $_writer (lean:renew (writer:tables)) (change-state! &lean:next 0))))
 
 ; One supply of numbers serves the terms and the steps.
 (= (lean:number)
@@ -153,14 +159,31 @@
               ($rest (lean:replace-all $n $xs $others)))
          (cons-atom $new $rest))))
 
-; ---- Steps. A step holds data and references to its premises. It is found by its
-; content while searching and by its address afterwards. A premise is an address,
-; or one of these.
-;   (Under XS P)    P below binders for the variables XS, innermost first
-;   (Own PS)        premises about a function, read at the scope of the function
-;   (Closed P)      P without variables, read at the empty scope
-;   (Roles KEYS PS) premises with keys
-(= (lean:save $args $premises) (lean:the &lean:addresses (Step $args $premises)))
+; ---- Steps. A step holds a rule with its data, and its premises. It is found by its
+; content while searching and by its address afterwards. A premise is the address of a
+; step, or (Under XS P), the step P below binders for the variables XS, innermost first.
+; The rules with their premises are
+;   (Assume N A)          a variable of level N and type A
+;   ("SortEq" U V)        the sorts of two equal levels
+;   ("ConstEq" C US VS)   the constant C at equal levels
+;   ("DefEq" C K US)      a definition C and its value, with K = (), or the rule of the
+;                         recursor C for the constructor K
+;   ("App")               the function, the argument
+;   ("Lam") ("Pi")        the domain, the body
+;   ("Symm") ("Trans")    the equation, or both
+;   ("Conv")              the equation between the types, what has the first of them
+;   ("Betas")             the body of a function below all its binders, its arguments
+;   ("Eta")               the function
+;   ("ProofIrrel")        the proposition, its two proofs
+;   ("ProjEq" I)          the type of the structure, the structure, the types of those
+;                         earlier fields that must be propositions, the type of the field
+;   ("ProjBeta")          the projection, the field, the arguments of the constructor
+;   ("StructEta")         the element, the constructor applied to its projections
+;   ("NatLit" N) ("StrLit" S)         a literal
+;   ("NatExpand" N) ("StrExpand" S)   a literal and its constructor form
+;   ("NatOp" F NS)        an operation on the numbers NS: the laws of its family
+;   ("Family" KIND KEYS)  laws: what proves each clause that has a key, the last one first
+(= (lean:save $rule $premises) (lean:the &lean:addresses (Step $rule $premises)))
 
 (= (lean:make &lean:addresses $step)
    (let* (($address (lean:number)) ($_ (lean:add &lean:steps $address $step))) $address))
@@ -173,121 +196,22 @@
 (= (lean:type-of (Local $_n $address))
    (let (Step (Assume $_m $a) $_premises) (lean:get &lean:steps $address) $a))
 
-; The variables that a step mentions are those of its premises, except the ones
-; bound on the way.
-(= (lean:make &lean:mentions $address)
-   (let (Step $args $premises) (lean:get &lean:steps $address)
-     (case $args
-       (((Assume $n $_a) ((Local $n $address)))
-        ($_ (lean:mentioned-by $premises))))))
-
-(= (lean:mentioned-by $premises)
+; ---- Lines. A writer prints the steps that an answer rests on, each once and after its
+; premises, with the next free number.
+(= (lean:lines $scope $premises)
    (if (== $premises ()) ()
-       (let* ((($p $others) (decons-atom $premises)) ($xs (lean:mentioned $p))
-              ($ys (lean:mentioned-by $others)))
-         (unique-atom (append $xs $ys)))))
-
-(= (lean:mentioned $premise)
-   (case $premise
-     (((Under $xs $p) (subtraction-atom (lean:mentioned $p) $xs))
-      ((Own $ps) (lean:mentioned-by $ps))
-      ((Closed $_p) ())
-      ((Roles $_keys $ps) (lean:mentioned-by $ps))
-      ($_ (lean:the &lean:mentions $premise)))))
-
-; ---- Publication. Print exactly the steps that the answer rests on, premises
-; first, each with the next free address. The reader takes a step at one scope. So
-; a step is printed once, at the smallest scope that it can be read at: the
-; innermost variable there is one that it mentions. From a scope with k more
-; variables ["Weak",k,j] refers to line j of this graph, and ["Earlier",k,g,j] to line j
-; of graph g, one that was printed before in this file. A step without premises is as
-; short as that itself, so it is printed where it is used. A scope lists its
-; variables, innermost first.
-(= (lean:publish $root)
-   (let* (($_tables (lean:renew (&lean:printed &lean:lines))) ($_first (change-state! &lean:line 0))
-          ($_root (lean:printed () $root)) ($lines (get-state &lean:lines))
-          ($rows (collapse (match $lines (row $n $line) ($n (JsonArray $line)))))
-          ($next (+ (get-state &lean:graph) 1)) ($_graph (change-state! &lean:graph $next)))
-     (JsonArray (unkey-atom (msort $rows)))))
-
-; The address of a premise in print.
-(= (lean:printed $scope $premise)
-   (case $premise
-     (((Under $xs $p) (lean:printed (append $xs $scope) $p))
-      ((Closed $p) (lean:printed () $p))
-      ((Roles $keys $ps)
-       (let $places (lean:printed-all $scope $ps) (JsonObject (lean:keyed $keys $places))))
-      ($_ (lean:the &lean:printed (At $scope $premise))))))
-
-(= (lean:printed-all $scope $premises)
-   (if (== $premises ()) ()
-       (let* ((($p $others) (decons-atom $premises)) ($place (lean:printed $scope $p))
-              ($rest (lean:printed-all $scope $others)))
-         (cons-atom $place $rest))))
-
-(= (lean:keyed $keys $places)
-   (if (== $keys ()) ()
-       (let* ((($key $ks) (decons-atom $keys)) (($place $ps) (decons-atom $places))
-              ($text (str:symbol->string $key)) ($rest (lean:keyed $ks $ps)))
-         (cons-atom (JsonPair $text $place) $rest))))
-
-(= (lean:make &lean:printed (At $scope $address))
-   (let (Step $args $premises) (lean:get &lean:steps $address)
-     (if (== $premises ()) (lean:print (lean:short-line $scope $address $args))
-         (let* (($k (lean:unmentioned $scope (lean:the &lean:mentions $address)))
-                ((Line $g $j) (lean:the &lean:published (At (lean:without $k $scope) $address))))
-           (if (< $g (get-state &lean:graph)) (lean:print ("Earlier" $k $g $j))
-               (if (== $k 0) $j (lean:print ("Weak" $k $j))))))))
-
-; Where a step stands, at its own scope. If nowhere, print it now.
-(= (lean:make &lean:published (At $scope $address))
-   (let* (((Step $args $premises) (lean:get &lean:steps $address)) ($g (get-state &lean:graph))
-          ($places (lean:premises $scope $premises)) ($n (lean:print (append $args $places))))
-     (Line $g $n)))
-
-(= (lean:short-line $scope $address $args)
-   (case $args
-     (((Assume $n $_a) (let $i (proof:index $scope (Local $n $address)) ("Var" $i)))
-      ($_ $args))))
+       (let* ((($p $others) (decons-atom $premises)) ($i (writer:line $scope $p))
+              ($is (lean:lines $scope $others)))
+         (cons-atom $i $is))))
 
 (= (lean:print $line)
    (let* (($n (get-state &lean:line)) ($after (+ $n 1)) ($_next (change-state! &lean:line $after))
           ($_line (lean:add &lean:lines $n $line)))
      $n))
 
-; Premises about a function come first, after the number of variables that their
-; scope leaves out.
-(= (lean:premises $scope $premises)
-   (if (== $premises ()) ()
-       (case (car-atom $premises)
-         (((Own $ps)
-           (let* (($k (lean:unmentioned $scope (lean:mentioned-by $ps)))
-                  ($own (lean:printed-all (lean:without $k $scope) $ps))
-                  ($rest (lean:printed-all $scope (cdr-atom $premises))))
-             (cons-atom $k (append $own $rest))))
-          ($_ (lean:printed-all $scope $premises))))))
-
-; How many of the innermost variables of a scope are not mentioned.
-(= (lean:unmentioned $scope $mentioned)
-   (if (== $mentioned ()) (size-atom $scope)
-       (if (is-member (car-atom $scope) $mentioned) 0
-           (+ 1 (lean:unmentioned (cdr-atom $scope) $mentioned)))))
-
-(= (lean:without $k $scope)
-   (if (== $k 0) $scope (lean:without (- $k 1) (cdr-atom $scope))))
-
-; ---- Levels. Level values are kept intact in evidence. Simplification guides the
-; evaluator. Replay independently validates equivalence and scope.
-(= (lean:level-code $l)
-   (case $l
-     (((lean:zero) (JsonArray ("zero")))
-      ((lean:param $i) (JsonArray ("param" $i)))
-      ((lean:succ $u) (JsonArray ("succ" (lean:level-code $u))))
-      ((lean:max $u $v) (JsonArray ("max" (lean:level-code $u) (lean:level-code $v))))
-      ((lean:imax $u $v) (JsonArray ("imax" (lean:level-code $u) (lean:level-code $v)))))))
-
-(= (lean:levels-code $ls) (JsonArray (lean:each (|-> ($l) (lean:level-code $l)) $ls)))
-
+; ---- Levels. A step keeps them as they are. Simplification guides the evaluator, and
+; the reader decides about equivalence and scope on its own.
+;
 ; Read the same guarded maxima as the staged program, using finite sets
 ; of summands here. Keep the original levels in the witness.
 (= (lean:positive $u) (level:order (Below (lean:succ (lean:zero)) $u)))
@@ -305,7 +229,7 @@
                 (lean:levels-eq (cdr-atom $ls) (cdr-atom $ms))))))
 
 ; ---- Questions. Each is decided once. Only answers are kept, so a failed search
-; leaves no row, including a failure at the work limit.
+; leaves no entry, including a failure at the work limit.
 (= (lean:ask $question) (lean:the &lean:answers $question))
 
 (= (lean:make &lean:answers $question)
@@ -326,7 +250,7 @@
       ((Reduce $e) (lean:contraction $e))
       ((Whnf $e) (lean:normalize $e))
       ((Function $fn $count) (lean:open-function $fn $count))
-      ((Rule $rec $ctor $clause) (lean:open-rule $rec $ctor $clause))
+      ((Rule $rec $ctor $rhs) (lean:open-rule $rec $ctor $rhs))
       ((Determined $e) (lean:has-closed-form $e))
       ((Compute $name $args) (lean:compute $name $args))
       ((Evaluate $a) (lean:evaluate $a))
@@ -356,7 +280,7 @@
              ($_ None)))))))
 
 (= (lean:forget $question)
-   (let* (($refused (get-state &lean:refused)) ($_ (remove-atom $refused (row $question ()))))
+   (let* (($refused (get-state &lean:refused)) ($_ (remove-atom $refused (Entry $question ()))))
      (empty)))
 
 ; The same with a share of the allowance. If that runs out, the question is
@@ -382,12 +306,15 @@
    (case (Pair (lean:force $a) (lean:force $t))
      (((Pair (Lam $dom $body) (Pi $want $codomain))
        (if (lean:identical $dom $want)
-           (let* (((Typed (Sort $_u) $p) (lean:head (lean:infer $dom)))
+           (let* (($p (lean:as-type $dom))
                   ($x (lean:variable (max (lean:support $a) (lean:support $t)) $dom))
                   ((Typed $_type $q) (lean:check ($body $x) ($codomain $x))))
              (Typed $t (lean:save ("Lam") ($p (Under ($x) $q)))))
            (lean:fit (lean:infer $a) $t)))
       ($_ (lean:fit (lean:infer $a) $t)))))
+
+; The proof that a term is a type.
+(= (lean:as-type $a) (let (Typed (Sort $_u) $p) (lean:head (lean:infer $a)) $p))
 
 ; Transport the actual typing along a proved conversion. Both endpoints
 ; can be different from their normal forms.
@@ -437,9 +364,8 @@
 
 (= (lean:contraction $e)
    (case (lean:force $e)
-     (((Global $_c $_slot $ls $t (Definition $i $_h $v))
-       (let $levels (lean:levels-code $ls)
-         (Reduced $v $t (lean:save ("DefEq" $i 0 $levels) ()))))
+     (((Global $c $ls $t (Definition $_h $v))
+       (Reduced $v $t (lean:save ("DefEq" $c () $ls) ())))
       ((NatValue $n) (lean:expand-number $n))
       ((StrValue $s) (lean:expand-string $s))
       ((Proj $tn $i $s) (lean:project $tn $i $s))
@@ -447,11 +373,10 @@
        (let (Spine $f $head $args) (lean:spine $e ()) (lean:contract $f $head $args)))
       ($_ (empty)))))
 
-; Replay checks the installed declarations and computes the expansion.
+; The reader computes the same expansion.
 (= (lean:expand-number $n)
-   (let* (($t (lean:constant ("Nat") ())) ($v (lean:successor-form $n))
-          ($digits (str:number->string $n)))
-     (Reduced $v $t (lean:save ("NatExpand" $digits) ()))))
+   (let* (($t (lean:constant ("Nat") ())) ($v (lean:successor-form $n)))
+     (Reduced $v $t (lean:save ("NatExpand" $n) ()))))
 
 ; A string is its list of characters, built from the last one. The code points are
 ; Unicode scalar values, so a multibyte character contributes exactly one cons.
@@ -489,10 +414,10 @@
 (= (lean:contract $f $head $args)
    (case $head
      (((Lam $_a $_b) (lean:beta $f $args))
-      ((Global $_name $_s $_us $_t (Recursor $_block $n $i $_form))
+      ((Global $_name $_us $_t (Recursor $n $i $_form))
        (let* (($m (+ 1 (+ $n $i))) ((Split $front $others) (lean:split $m $args)))
          (lean:applied (lean:recurse $head $front) $others)))
-      ((Global ("Nat" $name) $_s () $_t (Definition $_i $_h $_v))
+      ((Global ("Nat" $name) () $_t (Definition $_h $_v))
        (if (lean:is-operation $name $args)
            (case (lean:try (Compute $name $args))
              (((Some $found) $found)
@@ -514,36 +439,33 @@
               ((Typed (Pi $a $b) $p) (lean:head $typed)) ((Typed $_a $q) (lean:check $x $a)))
          (lean:apply-equation (Typed ($b $x) (lean:save ("App") ($p $q))) $others))))
 
-; A function applied to arguments, as many as it has binders if there are so many:
-;   ["Betas", k, d1 .. dn, b, i1 .. in]
-; holds the proofs of the n domains and of the body, each below the binders before
-; it, and those of the n arguments. The function is typed once, at new variables
-; and at its own scope, for all its uses. Its scope leaves out k variables.
+; A function applied to arguments, as many as it has binders if there are so many. It is
+; typed once, at new variables and at its own scope, for all its uses.
 (= (lean:beta $fn $args)
    (let* (($m (size-atom $args))
           ((Opened $n $typing $type) (lean:ask (Function $fn $m)))
           ((Split $xs $others) (lean:split $n $args))
           ((Along $value $inputs) (lean:along $fn $xs))
           ($t (lean:replace (lean:support $fn) $xs $type))
-          ($p (lean:save ("Betas") (cons-atom (Own $typing) $inputs))))
+          ($p (lean:save ("Betas") (cons-atom $typing $inputs))))
      (lean:applied (Reduced $value $t $p) $others)))
 
 (= (lean:open-function $fn $count)
    (let* (($n (lean:support $fn))
-          ((Binders $xs $typing $body) (lean:open-binders $fn $n $count () ()))
+          ((Binders $xs $body) (lean:open-binders $fn $n $count ()))
           ((Typed $t $p) (lean:infer $body)))
-     (Opened (size-atom $xs) (append $typing ((Under $xs $p))) $t)))
+     (Opened (size-atom $xs) (Under $xs $p) $t)))
 
 ; Open up to COUNT binders at the levels from N on. XS are the variables so far,
-; innermost first, and TYPING the proofs of their types.
-(= (lean:open-binders $e $n $count $xs $typing)
-   (if (== $count 0) (Binders $xs $typing $e)
+; innermost first. The domain of each must be a type.
+(= (lean:open-binders $e $n $count $xs)
+   (if (== $count 0) (Binders $xs $e)
        (case (collapse (lean:binder $e))
          ((((Binder $a $b))
-           (let* (((Typed (Sort $_u) $p) (lean:head (lean:infer $a))) ($x (lean:variable $n $a))
-                  ($next (+ $n 1)) ($left (- $count 1)) ($proofs (append $typing ((Under $xs $p)))))
-             (lean:open-binders ($b $x) $next $left (cons-atom $x $xs) $proofs)))
-          (() (Binders $xs $typing $e))))))
+           (let* (($_p (lean:as-type $a)) ($x (lean:variable $n $a))
+                  ($next (+ $n 1)) ($left (- $count 1)))
+             (lean:open-binders ($b $x) $next $left (cons-atom $x $xs))))
+          (() (Binders $xs $e))))))
 
 (= (lean:binder $e)
    (case (lean:force $e)
@@ -567,19 +489,19 @@
 ; in all, then to indices and the major premise. Only the major premise needs
 ; evaluation, until it shows a constructor.
 (= (lean:recurse $rec $args)
-   (let* (((Global $name $_slot $_ls $_t (Recursor $_block $n $i $_form)) $rec)
+   (let* (((Global $name $_ls $_t (Recursor $n $i $_form)) $rec)
           ((Split $front $last) (lean:split (+ $n $i) $args)) ($major (car-atom $last))
           ((Spine $_f $head $cargs) (lean:spine $major ())))
      (case (lean:rule-for $name $head)
-       ((($clause)
+       ((($rhs)
          (let* (((Split $fixed $_indices) (lean:split $n $front)) ($subject (lean:apps $rec $args)))
-           (lean:use-rule $subject $rec $clause $fixed $head $cargs)))
+           (lean:use-rule $subject $rec $rhs $fixed $head $cargs)))
         (() (let $equation (if (== (lean:motion $major) Stuck) (lean:other-form $rec $front $major)
                                (lean:ask (Whnf $major)))
               (lean:change-argument (lean:apps $rec $front) $major $equation)))))))
 
 (= (lean:rule-for $recursor $head)
-   (collapse (let (Global $name $_s $_us $_t $_role) $head
+   (collapse (let (Global $name $_us $_t $_role) $head
                (lean:get &lean:clauses (At $recursor $name)))))
 
 ; From x = v to f x = f v.
@@ -592,14 +514,14 @@
 ; arguments and the fields of a constructor. It is typed once, and both functions
 ; are applied. If the parts of the subject are written otherwise than in the rule,
 ; prove them equal first.
-(= (lean:use-rule $subject $rec $clause $fixed $ctor $cargs)
-   (let* (((Global $name $_s $_us $_t (ConstructorOf $_family $np $_nf)) $ctor)
+(= (lean:use-rule $subject $rec $rhs $fixed $ctor $cargs)
+   (let* (((Global $name $_us $_t (ConstructorOf $_family $np $_nf)) $ctor)
           ((Split $_params $fields) (lean:split $np $cargs)) ($xs (append $fixed $fields))
           ((Equation $law $function $left $type $by-left $by-right)
-           (lean:ask (Rule $rec $name $clause)))
+           (lean:ask (Rule $rec $name $rhs)))
           ((Along $value $inputs) (lean:along $function $xs))
-          ($p (lean:save ("Betas") (cons-atom (Own $by-left) $inputs)))
-          ($q (lean:save ("Betas") (cons-atom (Own $by-right) $inputs)))
+          ($p (lean:save ("Betas") (cons-atom $by-left $inputs)))
+          ($q (lean:save ("Betas") (cons-atom $by-right $inputs)))
           ($back (lean:save ("Symm") ($p))) ($across (lean:apply-law $law $inputs))
           ($onward (lean:save ("Trans") ($across $q))) ($r (lean:save ("Trans") ($back $onward)))
           ($a (lean:replace 0 $xs $left)) ($t (lean:replace 0 $xs $type)))
@@ -613,25 +535,24 @@
        (let ($p $others) (decons-atom $inputs)
          (lean:apply-law (lean:save ("App") ($law $p)) $others))))
 
-(= (lean:open-rule $rec $ctor (Clause $number $rhs))
-   (let* (((Global $name $_slot $ls $_t (Recursor $block $n $i $_form)) $rec)
-          ((Declared $_0 $vars $_type $_role) (lean:get &lean:constants $name))
-          ((Declared $_s $_vs $_ct (ConstructorOf $_family $np $nf))
+(= (lean:open-rule $rec $ctor $rhs)
+   (let* (((Global $name $ls $_t (Recursor $n $i $_form)) $rec)
+          ((Declared $vars $_type $_role) (lean:get &lean:constants $name))
+          ((Declared $_vs $_ct (ConstructorOf $_family $np $nf))
            (lean:get &lean:constants $ctor))
           ($function (lean:right-side $name $vars $ls $rhs)) ($all (+ $n $nf))
-          ((Binders $xs $typing $right) (lean:open-binders $function 0 $all () ()))
+          ((Binders $xs $right) (lean:open-binders $function 0 $all ()))
           ((Split $fixed $fields) (lean:split $n (reverse $xs)))
           ($left (lean:left-side $rec $i $fixed $ctor $np $fields))
           ((Typed $t $p) (lean:infer $left)) ((Typed $_same $q) (lean:check $right $t))
-          ($levels (lean:levels-code $ls)) ($law (lean:save ("DefEq" $block $number $levels) ())))
-     (Equation $law $function $left $t
-       (append $typing ((Under $xs $p))) (append $typing ((Under $xs $q))))))
+          ($law (lean:save ("DefEq" $name $ctor $ls) ())))
+     (Equation $law $function $left $t (Under $xs $p) (Under $xs $q))))
 
 ; The recursor at a constructor. Its type says what the major premise belongs to,
 ; and so the parameters and levels of the constructor, whatever the indices are. The
 ; type of the constructor says which indices they are.
 (= (lean:left-side $rec $i $fixed $ctor $np $fields)
-   (let* (((Global $_name $_s $_ls $type $_role) $rec)
+   (let* (((Global $_name $_ls $type $_role) $rec)
           ((Binder $family $_b) (lean:skip $i (lean:at $type $fixed)))
           ($major (lean:apps (lean:constructor-at $family $ctor $np) $fields))
           ((Typed $t $_p) (lean:infer $major)) ((Spine $_f $_h $all) (lean:spine $t ()))
@@ -645,18 +566,18 @@
 
 ; A constructor applied to the parameters of a type that it can belong to.
 (= (lean:constructor-at $t $ctor $np)
-   (let* (((Spine $_f (Global $_tn $_s $us $_ft $_role) $args) (lean:spine $t ()))
+   (let* (((Spine $_f (Global $_tn $us $_ft $_role) $args) (lean:spine $t ()))
           ((Split $params $_indices) (lean:split $np $args)))
      (lean:apps (lean:constant $ctor $us) $params)))
 
 (= (lean:declared-type $name $ls)
-   (let (Global $_name $_slot $_ls $type $_role) (lean:force (lean:constant $name $ls)) $type))
+   (let (Global $_name $_ls $type $_role) (lean:force (lean:constant $name $ls)) $type))
 
 ; A stuck major premise can still be equal to a constructor, if its type has just
 ; one. Where rule K holds, the constructor without fields is the only candidate. An
 ; element of a structure is rebuilt from its projections.
 (= (lean:other-form $rec $front $x)
-   (let (Global $_name $_slot $_ls $_t (Recursor $_block $_n $_i $form)) $rec
+   (let (Global $_name $_ls $_t (Recursor $_n $_i $form)) $rec
      (case $form
        (((Only $ctor $np)
          (let* (((Typed $t $_p) (lean:exposed (lean:infer $x)))
@@ -684,7 +605,7 @@
 
 (= (lean:unfold-theorem $x)
    (let* (((Spine $_f $head $args) (lean:spine $x ()))
-          ((Global $_c $_s $_ls $_t (Theorem $us $value)) $head)
+          ((Global $_c $_ls $_t (Theorem $us $value)) $head)
           ($y (lean:apps (lean:pending $us () $value) $args))
           ((Typed $t $p) (lean:irrelevant $x $y)))
      (Reduced $y $t $p)))
@@ -696,7 +617,7 @@
 ; recursion comes to an end. It can be long, and equal inputs usually decide a
 ; comparison without it. So it waits until the declaration has failed.
 (= (lean:constructor-form $rec $ctor $np $front $x)
-   (let* (((Global $name $_s $ls $_t (Recursor $_block $n $_i $_form)) $rec)
+   (let* (((Global $name $ls $_t (Recursor $n $_i $_form)) $rec)
           (($u $us) (decons-atom $ls)) (false (== $u (lean:zero)))
           (true (lean:determined $x)) ((Split $_fixed $indices) (lean:split $n $front))
           ((Split $params $_others) (lean:split $np $front)) ($levels (cons-atom (lean:zero) $us))
@@ -717,7 +638,7 @@
                   (let (Reduced $v $_t $_p) (lean:ask (Whnf $e)) $v)))
           ((Spine $_f $head $args) (lean:spine $w ())))
      (case $head
-       (((Global $_c $_s $_ls $_type $_role) (lean:all-determined $args))
+       (((Global $_c $_ls $_type $_role) (lean:all-determined $args))
         ($_ false)))))
 
 (= (lean:all-determined $es)
@@ -782,7 +703,7 @@
 (= (lean:field-eq $tn $i $s $comparison)
    (let* (((Structure $ctor $np $ni $nf $_eta) (lean:get &lean:structures $tn)) (true (< $i $nf))
           ((Typed $t $r) (lean:exposed $comparison))
-          ((Spine $_f (Global $tn $_slot $ls $former $_role) $args) (lean:spine $t ()))
+          ((Spine $_f (Global $tn $ls $former $_role) $args) (lean:spine $t ()))
           (true (== (size-atom $args) (+ $np $ni))) ((Sort $l) (lean:force (lean:at $former $args)))
           ((Typed $_sort $p) (lean:check $t (Sort $l))) ($guard (not (lean:positive $l)))
           ((Split $params $_indices) (lean:split $np $args))
@@ -814,7 +735,7 @@
    (let* (((Structure $ctor $np $_ni $nf $_eta) (lean:get &lean:structures $tn))
           ((Spine $_f $head $args) (lean:spine $s ())))
      (case $head
-       (((Global $ctor $_slot $_us $ctype $_role)
+       (((Global $ctor $_us $ctype $_role)
          (let* ((true (== (size-atom $args) (+ $np $nf)))
                 ((Typed $t $p) (lean:infer (Proj $tn $i $s))) ($v (index-atom $args (+ $np $i)))
                 ((Typed $_v $q) (lean:check $v $t)) ((Along $_rest $ps) (lean:along $ctype $args)))
@@ -831,17 +752,13 @@
      (((Pair (Local $_n $step) (Local $_m $other))
        (let true (== $step $other) (Typed (lean:type-of $left) $step)))
       ((Pair (Sort $u) (Sort $v))
-       (let* ((true (lean:level-eq $u $v)) ($l (lean:level-code $u)) ($m (lean:level-code $v)))
-         (Typed (Sort (lean:succ $u)) (lean:save ("SortEq" $l $m) ()))))
-      ((Pair (Global $c $slot $ls $t $_r) (Global $d $_slot $ms $_t $_s))
-       (let* ((true (== $c $d)) (true (lean:levels-eq $ls $ms))
-              ($l (lean:levels-code $ls)) ($m (lean:levels-code $ms))
-              ($data (if (and (== $ls ()) (> $slot 0)) ("CitedConstant" $slot)
-                         ("ConstEq" (JsonArray $c) $l $m))))
-         (Typed $t (lean:save $data ()))))
+       (let true (lean:level-eq $u $v)
+         (Typed (Sort (lean:succ $u)) (lean:save ("SortEq" $u $v) ()))))
+      ((Pair (Global $c $ls $t $_r) (Global $d $ms $_t $_s))
+       (let* ((true (== $c $d)) (true (lean:levels-eq $ls $ms)))
+         (Typed $t (lean:save ("ConstEq" $c $ls $ms) ()))))
       ((Pair (NatValue $n) (NatValue $n))
-       (let $digits (str:number->string $n)
-         (Typed (lean:constant ("Nat") ()) (lean:save ("NatLit" $digits) ()))))
+       (Typed (lean:constant ("Nat") ()) (lean:save ("NatLit" $n) ())))
       ((Pair (StrValue $s) (StrValue $s))
        (Typed (lean:constant ("String") ()) (lean:save ("StrLit" $s) ())))
       ((Pair (Proj $tn $i $x) (Proj $tn $i $y)) (lean:field-eq $tn $i $x (lean:compare $x $y)))
@@ -872,7 +789,7 @@
        (let* (($a (lean:force $f)) ($b (lean:force $h)))
          (case (Pair $a $b)
            (((Pair (App $_f $_x) (App $_h $_y)) (lean:congruent $f $h $a $b))
-            ((Pair (Global $c $_i $_ls $_t $_l) (Global $c $_j $_ms $_u $_r))
+            ((Pair (Global $c $_ls $_t $_l) (Global $c $_ms $_u $_r))
              (lean:congruent $f $h $a $b))
             ($_ (lean:compare $f $h)))))))
 
@@ -888,7 +805,7 @@
         ($_ (lean:rebuild $x $t $p))))))
 
 (= (lean:rebuild $x $t $p)
-   (let* (((Spine $_f (Global $tn $_s $_ls $_ft $_role) $_args) (lean:spine $t ()))
+   (let* (((Spine $_f (Global $tn $_ls $_ft $_role) $_args) (lean:spine $t ()))
           ((Structure $ctor $np 0 $nf true) (lean:get &lean:structures $tn))
           ($rebuilt (lean:apps (lean:constructor-at $t $ctor $np) (lean:projections $tn $x $nf ())))
           ((Typed $_t $q) (lean:check $rebuilt $t)))
@@ -904,7 +821,7 @@
      (((Lam $_a $_b) true)
       ((App $_f $_x)
        (let (Spine $_g $head $args) (lean:spine $e ())
-         (case (collapse (let* (((Global $name $_i $_ls $_t (ConstructorOf $tn $_p $_n)) $head)
+         (case (collapse (let* (((Global $name $_ls $_t (ConstructorOf $tn $_p $_n)) $head)
                                 ((Structure $name $np 0 $nf true) (lean:get &lean:structures $tn)))
                            (== (size-atom $args) (+ $np $nf))))
            (((true) true)
@@ -939,7 +856,7 @@
             (if (lean:level-eq $l (lean:zero)) Proof
                 (let* (((Typed $s $_r) (lean:exposed (Typed $t $p)))
                        ((Spine $_f $head $_args) (lean:spine $s ())))
-                  (case (collapse (let (Global $tn $_i $_ls $_ft $_role) $head
+                  (case (collapse (let (Global $tn $_ls $_ft $_role) $head
                                     (lean:get &lean:structures $tn)))
                     ((((Structure $_ctor $_np 0 0 true)) Unit)
                      ($_ Data))))))))))
@@ -968,14 +885,14 @@
 ; x / y leads to Nat.div x y through its instance.
 (= (lean:motion $e)
    (case (lean:force $e)
-     (((Global $_c $_slot $_us $_t (Definition $_i $height $_v)) (Moves $height))
+     (((Global $_c $_us $_t (Definition $height $_v)) (Moves $height))
       ((NatValue $_n) Literal)
       ((StrValue $_text) Literal)
       ((Proj $tn $_i $s)
        (let* (((Structure $ctor $_np $_ni $_nf $_eta) (lean:get &lean:structures $tn))
               ((Spine $_f $head $_args) (lean:spine $s ())))
          (case $head
-           (((Global $ctor $_slot $_us $_t $_role) (lean:at-once))
+           (((Global $ctor $_us $_t $_role) (lean:at-once))
             ($_ (case (lean:motion-within $s)
                   (((Moves $_h) (lean:at-once))
                    ($motion $motion))))))))
@@ -983,7 +900,7 @@
        (let (Spine $_g $head $args) (lean:spine $e ())
          (case $head
            (((Lam $_d $_b) (lean:at-once))
-            ((Global $name $_s $_ls $_type (Recursor $_block $n $i $form))
+            ((Global $name $_ls $_type (Recursor $n $i $form))
              (let $m (+ $n $i)
                (if (> (size-atom $args) $m)
                    (lean:motion-of-major $e $name $form (index-atom $args $m)) Stuck)))
@@ -1032,8 +949,8 @@
 
 (= (lean:same-definition $a $b)
    (case (Pair (lean:spine $a ()) (lean:spine $b ()))
-     (((Pair (Spine $_f (Global $c $_i $_ls $_t (Definition $_k $_h $_v)) $xs)
-             (Spine $_g (Global $c $_j $_ms $_u $_r) $ys))
+     (((Pair (Spine $_f (Global $c $_ls $_t (Definition $_h $_v)) $xs)
+             (Spine $_g (Global $c $_ms $_u $_r) $ys))
        (== (size-atom $xs) (size-atom $ys)))
       ($_ false))))
 

@@ -63,12 +63,47 @@ search strategy unspecified.
               universe comparison build checked evidence. Declaration
               admission, inductive validation, arithmetic, observation
               of ground computations and the evidence consumer use C.
+
+              The --lang lean reader links all three procedures.
+              Native runs the C implementation. The existing --engine
+              metta stages lib/proof/Lean.metta, and derived stages the
+              compiled lib/proof/Lean.module. Both run their resulting
+              operations in the Lean interpreter in C. For a checker
+              that runs directly on terms in PeTTa, see Checking a Lean
+              export in PeTTa below. That driver reads format 3.1.0.
+
+              The linked reader uses meta.format.version. Format 3.1.0
+              includes Lean 4.36 exports. Format 3.2.0 selects the Lean
+              4.38 rules. Each inductive family declares impredicativity,
+              K, projections, eta and large elimination. The reader
+              checks these permissions against the block. A nested
+              recursor can have a checked equation that cannot fire
+              because the major premise's family lacks large elimination.
+
+              The 4.38 rules also change conversion and make a quotient
+              of a proposition a type. The first field of a string gives
+              its UTF-8 bytes. The first field of a byte array gives its
+              array data. Projection works without eta. Reconstructing
+              the literal from its fields requires eta for its family.
+
+              A transitional 3.1.0 export may declare all five features
+              in place of isReflexive on its first family, selecting the
+              4.38 rules before any declaration is admitted. A nonempty
+              history keeps its rules. Both --emit-mmb and --check-mmb
+              decline the 4.38 rules, including that transitional form.
+              The available receipt theory covers the earlier rules.
+
               --root selects the declaration for --explain. Dependencies
               describe that declaration. The input digest covers the
               complete accepted export. A - input reads standard input.
               Each new declaration extends the checked prefix atomically.
               The default work allowance renews at each admission.
               An explicit --steps allowance covers the entire input.
+              For a power or shift the predicted result in bits must
+              fit within the remaining allowance before allocation.
+              The cumulative charge is its packed byte bound, rounded
+              up to at least one unit. Earlier builds charged bits,
+              so their work counts on these inputs differ.
 
               On failure, --explain names the attempted declaration when
               known. For a conversion mismatch, comparison_heads shows
@@ -137,7 +172,7 @@ Direct PeTTa evaluation of Lean expressions
 The reference library reads a Lean export from standard input. Run it
 from the checkout with a work allowance per judgment.
 
-  ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_export.metta") !(lean:propose-compact 300000)' < proof.ndjson
+  ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_packets.metta") !(lean:propose 300000)' < proof.ndjson
 
 The PeTTa evaluator runs the procedures in lib/lean_evidence.metta on
 the actual terms. A binder body is a function. Calling it with a fresh
@@ -145,7 +180,8 @@ local opens the binder, while calling it with a value substitutes that
 value. The library uses the guarded maxima program above for level
 comparison. It builds equality graphs from the current telescope and
 previous declarations. For example, a quotient lift applies the same
-telescope specialization as a recursor. The four quotient records
+telescope specialization as a recursor. The steps of a proof are data
+until lib/lean_packets.metta writes them down. The four quotient records
 produce a single packet.
 
 The output consists of proposals, one packet of proof steps for each
@@ -182,6 +218,59 @@ The producer checks open equations before suggesting an arithmetic step.
 For example, if a function named Nat.add simply returns its first
 argument, the program unfolds that definition. It cannot cite addition
 to justify a different result.
+
+Checking a Lean export in PeTTa
+--------------------------------
+
+lib/lean_kernel.metta checks declarations and the conclusions of
+individual proof steps. The driver in lib/lean_check.metta accepts
+lean4export 3.1.0. To search and check a file, run this from the
+checkout.
+
+  ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_search.metta") !(search:main "proof.ndjson" 155000 false)'
+
+The number sets the work available per question. The last line and
+the process exit status describe the outcome.
+
+  (Verified 12)                       0  accepted 12 declarations
+  (Verified 12 (Assuming (("ax"))))   0  conditional on the extra axiom ax
+  (Refused 3 LINE)                    1  refused the record after 3 declarations
+  (Unproved 3 "thm" ("name"))         2  no accepted proof for this theorem
+  (Failed WHY)                        3  stopped before reaching a verdict
+
+A search that stops can report (Stopped PHASE) before Unproved.
+Unproved leaves the question open. A consumer requiring the standard
+axioms must also inspect the assumptions of a verified file.
+
+Use true to save the witnesses. The second command checks them against
+the original declarations with the kernel and driver alone.
+
+  ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_search.metta") !(search:main "proof.ndjson" 155000 true)' > proof.witnesses
+  ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_check.metta") !(check:main "proof.ndjson" "proof.witnesses")'
+
+This route relies on CeTTa, its input reader, the two PeTTa programs
+and the tables in lib/proof/StandardAxioms.metta and LiteralLaws.metta.
+It checks the statement and prerequisites for the three standard
+axioms. The staged --lang lean --engine metta route described above
+remains separate. The PeTTa driver has incomplete search coverage and
+a stricter projection check for structures whose sort can be Prop
+under some universe assignments and Type under others.
+
+The export search also writes proof packets for the Lean evidence
+reader. Build the matching leanEvidence executable from the updated
+MeTTapedia sources for live mode. A packet stores the identities of
+the variables a step mentions. A shared chain of binders lets the
+writer find the smallest usable scope without copying every enclosing
+variable into the key of each step. The reader checks the explicit
+weakening distances and the references to earlier proofs.
+
+Run make test-lean-metta-kernel for the direct checks. The separate
+test-lean-metta-kernel-faults target mutates the kernel and the driver
+and compares recorded runs with the Lean model of PeTTa. It reports
+counterexamples, source checks for scope and recursion, and expected
+unchanged results separately. An incomplete run alone never counts as
+a counterexample. The test-lean-metta-definition target compares replies
+with the executable language definition on the same decoded inputs.
 
 Checking related Lean files
 ---------------------------

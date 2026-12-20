@@ -177,7 +177,6 @@ Module PeTTaNames {
       "isUnstated.subtraction". |- "isUnstated"("subtraction"()) ~> "tt"();
       "isUnstated.str:byte-length". |- "isUnstated"("str:byte-length"()) ~> "tt"();
       "isUnstated.str:byte-slice". |- "isUnstated"("str:byte-slice"()) ~> "tt"();
-      "isUnstated.str:concat". |- "isUnstated"("str:concat"()) ~> "tt"();
       "isUnstated.str:join". |- "isUnstated"("str:join"()) ~> "tt"();
       "isUnstated.str:from-codepoints". |- "isUnstated"("str:from-codepoints"()) ~> "tt"();
       "isUnstated.other". h:Name |

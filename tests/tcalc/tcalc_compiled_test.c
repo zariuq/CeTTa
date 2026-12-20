@@ -265,8 +265,8 @@ static void binders(void) {
     /* Compare a simultaneous opening with successive removal of the
      * outermost remaining binder. Use the same variable at two depths.
      * The last reference belongs to the surrounding context. */
-    TcTerm supplied[] = {one, zero, closed, open, one};
-    for (uint32_t n = 0; n <= 5; ++n) {
+    TcTerm supplied[] = {one, zero, closed, open, one, open, zero};
+    for (uint32_t n = 0; n <= 7; ++n) {
         for (uint32_t i = 0; i <= n+2; ++i) {
             TcTerm ref = index_term(t, i);
             TcTerm under = tc_binder_term(t, TC_BINDER_LAMBDA, &ref, 1);
@@ -327,6 +327,35 @@ static void child_cursor(void) {
     assert(!tc_children(t, x).count);
     assert(tc_child(tc_children(t, root), 1) == a);
     tc_terms_free(t);
+}
+
+/* Another consumer can collect the result while every input stays
+ * live. Reuse its id for unrelated data before opening the same body. */
+static void recycled_opening(void) {
+    for (uint32_t count = 2; count <= 7; ++count) {
+        TcTerms *terms = tc_terms_new();
+        assert(terms);
+        TcBinder *binder = tc_binder_new(terms);
+        assert(binder);
+        TcTerm args[7];
+        for (uint32_t i = 0; i < count; ++i) args[i] = tc_integer(terms, 100 + i);
+        TcTerm key = symbol(terms, "pair");
+        TcTerm body = tc_expression(terms, (TcTerm[]){key, index_term(terms, count - 1),
+                                                     index_term(terms, 0)}, 3);
+        TcTerm first = tc_binder_instantiate(binder, body, args, count);
+        assert(first && first == tc_expression(terms, (TcTerm[]){key, args[0], args[count-1]}, 3));
+        assert(tc_binder_instantiate(binder, body, args, count) == first);
+        assert(tc_terms_collect(terms, first, NULL, 0));
+        assert(tc_integer(terms, 8000) == first);
+        TcTerm reopened = tc_binder_instantiate(binder, body, args, count);
+        assert(reopened && reopened != first);
+        assert(reopened == tc_expression(terms, (TcTerm[]){key, args[0], args[count-1]}, 3));
+        args[count-1] = args[0];
+        assert(tc_binder_instantiate(binder, body, args, count) ==
+               tc_expression(terms, (TcTerm[]){key, args[0], args[0]}, 3));
+        tc_binder_free(binder);
+        tc_terms_free(terms);
+    }
 }
 
 static void recycled_binder_info(void) {
@@ -448,6 +477,7 @@ int main(void) {
     inspect_binder_syntax();
     binders();
     recycled_binder_info();
+    recycled_opening();
     puts("PASS: compiled Transform firing, rollback, priority, and binder substitution");
     return 0;
 }

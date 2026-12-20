@@ -261,7 +261,7 @@ static bool selects(LeanKernel *k, LeanTerm a, LeanTerm b) {
     LeanTerm head = lean_spine(k, a, &m);
     if (tag(k, head) != L_CONST || lean_spine(k, b, &n) != head || m != n) return false;
     const LeanDecl *rec = lean_find(k, first(k, head));
-    if (!rec || rec->kind != LD_REC || !lean_saturated(rec, m)) return false;
+    if (!lean_recursor_computes(k, rec) || !lean_saturated(rec, m)) return false;
     const LeanDecl *family = lean_find(k, rec->family);
     return family && !family->recursive &&
            constructor(lean_root_decl(k, second(k, a))) &&
@@ -290,6 +290,25 @@ static LeanProof common(Comparison *s) {
     if (r && result(k, r) == s->a) return lean_symm(k, r);
     if (l && r && result(k, l) == result(k, r)) return lean_trans(k, l, lean_symm(k, r));
     if (s->similar && s->f == s->h && selects(k, result(k, l), result(k, r))) s->similar = false;
+    /* A chain of wrappers can discard arguments only at the end.
+     * Try exposing their common result before paying for congruence.
+     * A failed attempt leaves the original conversion available. */
+    if (s->initial && s->similar && l && r && tag(k, s->a) == L_APP) {
+        Attempt try = begin_attempt(k, k->attempt);
+        LeanProof out = 0;
+        while (l && r && lean_tick(k)) {
+            LeanTerm x = result(k, l), y = result(k, r);
+            const LeanDecl *next = lean_root_decl(k, x);
+            if (!definition(next) || next != lean_root_decl(k, y)) break;
+            l = extend_path(k, l, unfold(k, s->context, x));
+            r = extend_path(k, r, unfold(k, s->context, y));
+            if (l && r && result(k, l) == result(k, r)) {
+                out = lean_trans(k, l, lean_symm(k, r));
+                break;
+            }
+        }
+        if (!end_attempt(k, try)) return out;
+    }
     return 0;
 }
 
@@ -398,7 +417,7 @@ static bool ordinary(const LeanKernel *k, LeanTerm x) {
  * endpoints. Skip this trial when the declared codomain already exposes
  * a sort or a data family. A dependent result stays undecided. */
 static bool proof_candidate(LeanKernel *k, LeanTerm x, const LeanDecl *head) {
-    if (!ordinary(k, x) || tag(k, x) == L_NAT || tag(k, x) == L_STRING) return false;
+    if (!ordinary(k, x) || tag(k, x) == L_NAT || tag(k, x) == L_STRING || tag(k, x) == L_BYTES) return false;
     if (!head) return true;
     LeanTerm type = head->type;
     while (tag(k, type) == L_PI) type = body_of(k, type);
@@ -410,7 +429,7 @@ static LeanProof expand(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b,
     LeanQuestion question;
     switch (method) {
     case EXPAND_STRING:
-        if (tag(k, a) != L_STRING || tag(k, b) == L_STRING) return 0;
+        if ((tag(k, a) != L_STRING && tag(k, a) != L_BYTES) || tag(k, b) == tag(k, a)) return 0;
         question = LP_UNPACK;
         break;
     case EXPAND_NUMBER:
@@ -425,23 +444,111 @@ static LeanProof expand(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b,
     LeanProof p = expansion(k, g, a, question);
     if (!p) return 0;
     LeanTerm v = result(k, p);
-    LeanProof q = method == EXPAND_STRING && first(k, v) != first(k, b)
+    LeanProof q = method == EXPAND_STRING && (tag(k, a) == L_BYTES || first(k, v) != first(k, b))
                 ? lean_compare(k, g, v, b) : structural(k, g, v, b);
     return lean_trans(k, p, q);
 }
 
+/* Congruence of corresponding projections asks about the very two
+ * records we just expanded. Likewise, congruence of two functions
+ * applied to a fresh argument asks about the functions one binder down.
+ * Keep just that question open, in either order. */
+typedef struct LeanExpansion {
+    LeanTerm context, left, right;
+    struct LeanExpansion *parent;
+} LeanExpansion;
+
+bool lean_expanding(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
+    for (const LeanExpansion *e = k->expanding; e; e = e->parent) {
+        if (tag(k, x) != tag(k, e->left) && tag(k, x) != tag(k, e->right)) continue;
+        /* A later field can mention an earlier field under further
+         * binders. Only the same pair weakened along this very prefix
+         * would ask the parent again. */
+        LeanTerm prefix = g;
+        uint32_t depth = 0;
+        while (prefix != e->context && tag(k, prefix) == L_SCOPE) {
+            if (!lean_tick(k)) return true;
+            prefix = first(k, prefix);
+            ++depth;
+        }
+        if (prefix != e->context) continue;
+        LeanTerm l = depth ? lift(k, e->left, depth) : e->left;
+        LeanTerm r = depth ? lift(k, e->right, depth) : e->right;
+        if ((x == l && y == r) || (x == r && y == l)) return true;
+    }
+    return false;
+}
+
+/* Write both sides as the constructor at their fields, or as functions of
+ * a further argument, and compare the parts. */
+static LeanProof by_parts(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, LeanQuestion question) {
+    LeanProof l = expansion(k, g, a, question);
+    if (!l) return 0;
+    LeanProof r = expansion(k, g, b, question);
+    if (!r) return 0;
+    LeanTerm x = result(k, l), y = result(k, r);
+    LeanExpansion pending = {g, a, b, k->expanding};
+    k->expanding = &pending;
+    LeanProof parts = structural(k, g, x, y);
+    k->expanding = pending.parent;
+    return meet(k, l, parts, r);
+}
+
+/* Does the call wait for arguments with which it would compute? A record's
+ * constructor then meets eta, and so does a recursor on a record, or one
+ * that needs no constructor. */
+static bool waits(LeanKernel *k, const LeanDecl *d, LeanTerm a) {
+    if (!d || (d->kind != LD_CTOR && d->kind != LD_REC)) return false;
+    uint32_t n;
+    lean_spine(k, a, &n);
+    const LeanDecl *family = lean_find(k, d->family);
+    bool eta = family && (family->features & LEAN_ETA);
+    if (d->kind == LD_CTOR) return eta && n < d->num_params + d->fields;
+    return lean_recursor_computes(k, d) && (eta || d->singleton) &&
+           n <= d->num_params + d->motives + d->minors + d->indices;
+}
+
+/* Can the type have a single value? It may still have to be evaluated. */
+static bool single_valued(LeanKernel *k, LeanTerm type) {
+    while (tag(k, type) == L_PI) type = body_of(k, type);
+    uint32_t n;
+    LeanTag head = tag(k, lean_spine(k, type, &n));
+    const LeanDecl *d = lean_root_decl(k, type);
+    if (d && d->kind == LD_FAMILY) return d->features & LEAN_ETA;
+    return d ? d->kind == LD_DEF || d->kind == LD_REC : head != L_VAR && head != L_SORT;
+}
+
+/* All values of some types agree: of a record whose fields are proofs or
+ * have such a type themselves, and of a function into such a type. Compare
+ * two variables of the type, once, and take every other pair as an instance. */
 static LeanProof units(Comparison *s) {
     LeanKernel *k = s->k;
-    LeanTerm g = s->context;
-    if (constructor(s->f) || constructor(s->h) ||
-        !ordinary(k, s->a) || !ordinary(k, s->b)) return 0;
-    LeanProof l = expansion(k, g, s->a, LP_STRUCT);
-    if (!l) return 0;
-    const LeanDecl *ctor = lean_root_decl(k, result(k, l));
-    if (!ctor || ctor->fields) return 0;
-    LeanProof r = expansion(k, g, s->b, LP_STRUCT);
-    if (!r || lean_root_decl(k, result(k, r)) != ctor) return 0;
-    return meet(k, l, lean_compare(k, g, result(k, l), result(k, r)), r);
+    LeanTerm g = s->context, a = s->a, b = s->b;
+    if (!ordinary(k, a) || !ordinary(k, b)) return 0;
+    if (!k->version->extended_eta) {
+        if (constructor(s->f) || constructor(s->h)) return 0;
+        LeanProof l = expansion(k, g, a, LP_STRUCT);
+        if (!l) return 0;
+        const LeanDecl *ctor = lean_root_decl(k, result(k, l));
+        if (!ctor || ctor->fields) return 0;
+        LeanProof r = expansion(k, g, b, LP_STRUCT);
+        if (!r || lean_root_decl(k, result(k, r)) != ctor) return 0;
+        return meet(k, l, lean_compare(k, g, result(k, l), result(k, r)), r);
+    }
+    if (waits(k, s->f, a) || waits(k, s->h, b)) return by_parts(k, g, a, b, LP_ETA);
+    if (constructor(s->f) || constructor(s->h)) return 0;
+    LeanProof p = lean_expose(k, lean_infer(k, g, a), L_NONE);
+    if (!p || !single_valued(k, result(k, p))) return 0;
+    LeanTerm type = result(k, p), outer = first(k, g);
+    if (a == var(k, 1) && b == var(k, 0) && tag(k, outer) == L_SCOPE &&
+        type == lift(k, second(k, outer), 2) && g == extend_twice(k, first(k, outer), second(k, outer)))
+        return by_parts(k, g, a, b, tag(k, type) == L_PI ? LP_ETA : LP_STRUCT);
+    if (tc_locally_closed(k->terms, type) == TC_DECIDED_ADMITTED) outer = k->nil;
+    else outer = g;
+    LeanProof same = lean_compare(k, extend_twice(k, outer, type), var(k, 1), var(k, 0));
+    if (!same) return 0;
+    LeanProof q = lean_check(k, g, b, type);
+    return q ? PROVE(LE_UNIQUE, g, a, b, p, q, same) : 0;
 }
 
 static bool stuck(Comparison *s) {
@@ -474,6 +581,13 @@ static uint32_t operation(Comparison *s, unsigned op, LeanTerm u, LeanTerm v) {
     case OBSERVE: {
         if (!s->initial || tag(k, u) != L_APP ||
             !(tag(k, v) == L_NAT || (tag(k, v) == L_CONST && h && h->family == k->boolean))) return 0;
+        /* A strictly positive base raised to any natural power cannot
+         * be zero. The open recursion equations were checked when
+         * arithmetic was installed. Do not construct that power. */
+        if (lean_power_nonzero(k, u, v)) {
+            s->conflict = LEAN_TUPLE(k, u, v);
+            return 0;
+        }
         LeanProof p = lean_observation(k, g, u, v);
         /* Another value settles the question as well. */
         if (!p && !k->status && k->observed && k->observed != v) s->conflict = LEAN_TUPLE(k, k->observed, v);

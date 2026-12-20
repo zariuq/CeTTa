@@ -70,6 +70,7 @@ Module PeTTa {
       "&self". |- "&self" : Name;               "Number". |- "Number" : Name;
       "%Undefined%". |- "%Undefined%" : Name;
       "String". |- "String" : Name;             "Bool". |- "Bool" : Name;
+      "True". |- "True" : Name;                 "False". |- "False" : Name;
       "Variable". |- "Variable" : Name;         "Expression". |- "Expression" : Name;
       "Grounded". |- "Grounded" : Name;         "Symbol". |- "Symbol" : Name;
       -- the truth values are symbols
@@ -280,6 +281,9 @@ Module PeTTa {
       "removalNeedsValue". a:Atom |- "removalNeedsValue" a : Bool;
       "readCell". cs:Cells, name:Name |- "readCell" cs name : Found;
       "writeCell". cs:Cells, name:Name, a:Atom |- "writeCell" cs name a : Cells;
+      "applyIn". p:Program, h:Name, o:Operation, s:Store, vs:Atoms |- "applyIn" p h o s vs : Result;
+      "symbolKind". p:Program, h:Name |- "symbolKind" p h : Name;
+      "registered". n:Name |- "registered" n : Bool;
       "apply". o:Operation, s:Store, values:Atoms |- "apply" o s values : Result;
       "applyTwo". h:Name, x:Atom, y:Atom, s:Store |- "applyTwo" h x y s : Result;
       "applyOne". h:Name, x:Atom, s:Store |- "applyOne" h x s : Result;
@@ -332,6 +336,7 @@ Module PeTTa {
       "isMatch". a:Atom |- "isMatch" a : Bool;
       "isMatchList". xs:Atoms |- "isMatchList" xs : Bool;
       "bindsOrHides". h:Name, xs:Atoms |- "bindsOrHides" h xs : Bool;
+      "followedBy". v:Variables, w:Variables |- "followedBy" v w : Variables;
       "besides". v:Variables, w:Variables |- "besides" v w : Variables;
       "eitherOf". v:Variables, w:Variables |- "eitherOf" v w : Variables;
       "hidden". v:Variables |- "hidden" v : Variables;
@@ -592,7 +597,7 @@ Module PeTTa {
         "distinct"(h, "size-atom"()), "distinct"(h, "reverse"()), "distinct"(h, "get-type"()),
         "distinct"(h, "get-metatype"()), "distinct"(h, "sort-atom"()), "distinct"(h, "msort"()),
         "distinct"(h, "unique-atom"()), "distinct"(h, "superpose"()), "distinct"(h, "get-atoms"()),
-        "distinct"(h, "get-state"()), "distinct"(h, "new-space"()), "distinct"(h, "match"())
+        "distinct"(h, "get-state"()), "distinct"(h, "new-space"()), "distinct"(h, "match"()), "distinct"(h, "str:concat"())
         |- "kindOf"(h) ~> "ordinary"();
       "hasEquation.none". h:Name |- "hasEquation"("no-equation"(), h) ~> "ff"();
       "hasEquation.here". h:Name, ps:Atoms, body:Atom, es:Definitions
@@ -828,6 +833,47 @@ Module PeTTa {
         |- "writeCell"("cell"(other, c, cells), name, a) ~> "cell"(other, c, cells1);
 
       -- ══ primitive operations ═══════════════════════════════════════════════════════════════════
+      -- The metatype of a symbol can depend on the equations loaded by
+      -- the program. A signature alone does not register a function.
+      "applyIn.local". p:Program, h:Name, o:Operation, s:Store, vs:Atoms, r:Result |
+        "distinct"(h, "get-metatype"()), "apply"(o, s, vs) ~> r
+        |- "applyIn"(p, h, o, s, vs) ~> r;
+      "applyIn.metadata". p:Program, o:Operation, s:Store, vs:Atoms, a:Atom, r:Result |
+        "onlyOf"(vs) ~> "just"(a), "headOf"(vs) ~> "unheaded"(), "apply"(o, s, vs) ~> r
+        |- "applyIn"(p, "get-metatype"(), o, s, vs) ~> r;
+      "applyIn.arity". p:Program, o:Operation, s:Store, vs:Atoms, r:Result |
+        "onlyOf"(vs) ~> "nothing"(), "apply"(o, s, vs) ~> r
+        |- "applyIn"(p, "get-metatype"(), o, s, vs) ~> r;
+      "applyIn.registered". p:Program, o:Operation, s:Store, h:Name, t:Name |
+        "isUnstated"(h) ~> "ff"(), "symbolKind"(p, h) ~> t
+        |- "applyIn"(p, "get-metatype"(), o, s, "::"("symbol"(h), "[]"()))
+           ~> "ok"(s, "::"("symbol"(t), "[]"()));
+      "applyIn.unstated". p:Program, o:Operation, s:Store, h:Name |
+        "isUnstated"(h) ~> "tt"()
+        |- "applyIn"(p, "get-metatype"(), o, s, "::"("symbol"(h), "[]"())) ~> "error"("notStated"("symbol"(h)));
+      "symbolKind.builtin". p:Program, h:Name |
+        "registered"(h) ~> "tt"() |- "symbolKind"(p, h) ~> "Grounded"();
+      "symbolKind.defined". es:Definitions, ts:Signatures, h:Name |
+        "registered"(h) ~> "ff"(), "hasEquation"(es, h) ~> "tt"() |- "symbolKind"("program"(es, ts), h) ~> "Grounded"();
+      "symbolKind.data". es:Definitions, ts:Signatures, h:Name |
+        "registered"(h) ~> "ff"(), "hasEquation"(es, h) ~> "ff"() |- "symbolKind"("program"(es, ts), h) ~> "Symbol"();
+      "registered.primitive". h:Name, held:Held, o:Operation |
+        "distinct"(h, "new-space"()), "kindOf"(h) ~> "primitive"(held, o) |- "registered"(h) ~> "tt"();
+      "registered.space". |- "registered"("new-space"()) ~> "ff"();
+      "registered.io". h:Name | "kindOf"(h) ~> "input-output"() |- "registered"(h) ~> "tt"();
+      "registered.let". |- "registered"("let"()) ~> "tt"();
+      "registered.let*". |- "registered"("let*"()) ~> "tt"();
+      "registered.empty". |- "registered"("empty"()) ~> "tt"();
+      "registered.test". |- "registered"("test"()) ~> "tt"();
+      "registered.true". |- "registered"("true"()) ~> "tt"();
+      "registered.false". |- "registered"("false"()) ~> "tt"();
+      "registered.True". |- "registered"("True"()) ~> "tt"();
+      "registered.False". |- "registered"("False"()) ~> "tt"();
+      "registered.other". h:Name |
+        "kindOf"(h) ~> "ordinary"(), "distinct"(h, "let"()), "distinct"(h, "let*"()), "distinct"(h, "empty"()),
+        "distinct"(h, "test"()), "distinct"(h, "true"()), "distinct"(h, "false"()), "distinct"(h, "True"()), "distinct"(h, "False"())
+        |- "registered"(h) ~> "ff"();
+
       "apply.malformed". h:Name, s:Store, xs:Atoms |- "apply"("malformed"(h), s, xs) ~> "error"("invalidArguments"(h));
       "apply.new-space". self:Atoms, next:Integer, spaces:Spaces, cells:Cells, next1:Integer |
         "int-add"(next, "1"(), next1)
@@ -1040,8 +1086,6 @@ Module PeTTa {
       "isSpace.opaque". t:Text |- "isSpace"("opaque"(t)) ~> "ff"();
       "get-metatype.partial". v:Value, s:Store |
         "isPartial"(v) ~> "tt"() |- "applyOne"("get-metatype"(), "grounded"(v), s) ~> "ok"(s, "[]"());
-      "get-metatype.symbol". n:Name, s:Store
-        |- "applyOne"("get-metatype"(), "symbol"(n), s) ~> "error"("notStated"("symbol"("get-metatype"())));
       "get-type.int". i:Integer, s:Store
         |- "applyOne"("get-type"(), "grounded"("int"(i)), s) ~> "ok"(s, "::"("symbol"("Number"()), "[]"()));
       "get-type.string". t:Text, s:Store
@@ -1151,13 +1195,13 @@ Module PeTTa {
            ~> "moved"(w, "next"("branch"("fault"("invalidArguments"("eval"())), k)));
       "primitive". h:Name, held:Held, op:Operation, values:Atoms, vs:Atoms, s:Store, s1:Store, answers:Atoms, k:Frames,
           bs:Branches, p:Program, i:Atoms, o:Atoms, b:Bindings, n:Nat |
-        "kindOf"(h) ~> "primitive"(held, op), "reverseOnto"(values, "[]"()) ~> vs, "apply"(op, s, vs) ~> "ok"(s1, answers),
+        "kindOf"(h) ~> "primitive"(held, op), "reverseOnto"(values, "[]"()) ~> vs, "applyIn"(p, h, op, s, vs) ~> "ok"(s1, answers),
         "returnedBranches"(answers, k) ~> bs
         |- "LocalTransition"(p, "world"(s, i, o), "branch"("arguments"(b, "function"(h), "[]"(), values, n), k))
            ~> "moved"("world"(s1, i, o), "alternatives"(bs));
       "primitive_fault". h:Name, held:Held, op:Operation, values:Atoms, vs:Atoms, s:Store, r:Reason, p:Program, i:Atoms,
           o:Atoms, b:Bindings, n:Nat, k:Frames |
-        "kindOf"(h) ~> "primitive"(held, op), "reverseOnto"(values, "[]"()) ~> vs, "apply"(op, s, vs) ~> "error"(r)
+        "kindOf"(h) ~> "primitive"(held, op), "reverseOnto"(values, "[]"()) ~> vs, "applyIn"(p, h, op, s, vs) ~> "error"(r)
         |- "LocalTransition"(p, "world"(s, i, o), "branch"("arguments"(b, "function"(h), "[]"(), values, n), k))
            ~> "moved"("world"(s, i, o), "next"("branch"("fault"(r), k)));
       "equations". h:Name, values:Atoms, vs:Atoms, p:Program, k:Frames, mv:Movement, w:World, b:Bindings, n:Nat |
@@ -1702,6 +1746,12 @@ Module PeTTa {
       "usesAll.more". x:Atom, xs:Atoms, known:Atoms, v:Variables, w:Variables, u:Variables |
         "usesOf"(x, known) ~> v, "usesAll"(xs, known) ~> w, "besides"(v, w) ~> u |- "usesAll"("::"(x, xs), known) ~> u;
       -- parts that all run, and parts of which one runs or that do not see each other
+      -- The value has finished when a let binds its pattern or a case
+      -- selects an arm. Variables hidden inside that value cannot see a
+      -- later binding. They can still see bindings outside the whole form.
+      "followedBy". us:Atoms, hs:Atoms, is:Atoms, c:Bool, w:Variables, vs:Atoms, gs:Atoms, js:Atoms, d:Bool, ls:Atoms |
+        "besides"("variables"(us, "[]"(), is, c), w) ~> "variables"(vs, gs, js, d), "appendAtoms"(hs, gs) ~> ls
+        |- "followedBy"("variables"(us, hs, is, c), w) ~> "variables"(vs, ls, js, d);
       "besides". us:Atoms, hs:Atoms, is:Atoms, c:Bool, vs:Atoms, gs:Atoms, js:Atoms, d:Bool, as1:Atoms, all:Atoms, os:Atoms,
           others:Atoms, s1:Bool, s2:Bool, e:Bool, f:Bool, g:Bool, ws:Atoms, ls:Atoms, ks:Atoms |
         "appendAtoms"(hs, is) ~> as1, "appendAtoms"(us, as1) ~> all, "appendAtoms"(gs, js) ~> os, "appendAtoms"(vs, os) ~> others,
@@ -1728,7 +1778,7 @@ Module PeTTa {
         "isPair"(x) ~> "ff"(), "usesAll"("::"(x, "::"(body, rest)), known) ~> v
         |- "usesOfForm"("let*"(), "::"("expression"("::"(x, rest)), "::"(body, "[]"())), known) ~> v;
       "usesOfForm.case". value:Atom, cases:Atoms, known:Atoms, v:Variables, w:Variables, u:Variables |
-        "usesOf"(value, known) ~> v, "usesOfCases"(cases, known) ~> w, "besides"(v, w) ~> u
+        "usesOf"(value, known) ~> v, "usesOfCases"(cases, known) ~> w, "followedBy"(v, w) ~> u
         |- "usesOfForm"("case"(), "::"(value, "::"("expression"(cases), "[]"())), known) ~> u;
       "usesOfCases.none". known:Atoms |- "usesOfCases"("[]"(), known) ~> "variables"("[]"(), "[]"(), "[]"(), "ff"());
       "usesOfCases.more". pattern:Atom, body:Atom, rest:Atoms, known:Atoms, v:Variables, w:Variables, u:Variables |
@@ -1738,6 +1788,11 @@ Module PeTTa {
         "isPair"(x) ~> "ff"(), "usesAll"("::"(x, rest), known) ~> v |- "usesOfCases"("::"(x, rest), known) ~> v;
       "usesOfForm.match". space:Atom, pattern:Atom, body:Atom, known:Atoms, v:Variables |
         "usesOfBinder"(pattern, space, body, known) ~> v |- "usesOfForm"("match"(), "::"(space, "::"(pattern, "::"(body, "[]"()))), known) ~> v;
+      -- The second argument of removal is a pattern. Its fresh variables
+      -- participate in matching each row, and no binding leaves the call.
+      "usesOfForm.remove". space:Atom, pattern:Atom, known:Atoms, v:Variables |
+        "usesOfBinder"(pattern, space, "expression"("[]"()), known) ~> v
+        |- "usesOfForm"("remove-atom"(), "::"(space, "::"(pattern, "[]"())), known) ~> v;
       "usesOfForm.collapse". x:Atom, known:Atoms, v:Variables, w:Variables |
         "usesOf"(x, known) ~> v, "copied"(v) ~> w |- "usesOfForm"("collapse"(), "::"(x, "[]"()), known) ~> w;
       "usesOfForm.unique". x:Atom, known:Atoms, v:Variables, w:Variables |
@@ -1767,14 +1822,17 @@ Module PeTTa {
       "bindsOrHides.empty". xs:Atoms |- "bindsOrHides"("empty"(), xs) ~> "ff"();
       "bindsOrHides.test". xs:Atoms, x:Atom, y:Atom | "pairOf"(xs) ~> "pair"(x, y) |- "bindsOrHides"("test"(), xs) ~> "tt"();
       "bindsOrHides.test.other". xs:Atoms | "pairOf"(xs) ~> "no-pair"() |- "bindsOrHides"("test"(), xs) ~> "ff"();
+      "bindsOrHides.remove". xs:Atoms, r:Bool |
+        "isPair"("expression"(xs)) ~> r |- "bindsOrHides"("remove-atom"(), xs) ~> r;
       "bindsOrHides.other". h:Name, xs:Atoms, shape:Shape |
-        "distinct"(h, "test"()), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "ff"() |- "bindsOrHides"(h, xs) ~> "ff"();
+        "distinct"(h, "test"()), "distinct"(h, "remove-atom"()), "shapeOf"(h) ~> shape, "isForm"(shape) ~> "ff"()
+        |- "bindsOrHides"(h, xs) ~> "ff"();
       -- a form that binds the variables of its pattern in its body
       "usesOfBinder". pattern:Atom, value:Atom, body:Atom, known:Atoms, ps:Atoms, new:Atoms, v:Variables, inside:Atoms,
           us:Atoms, hs:Atoms, is:Atoms, c:Bool, js:Atoms, w:Variables |
         "variablesOf"(pattern, "[]"()) ~> ps, "notKnown"(ps, known) ~> new, "usesOfValue"(pattern, value, known) ~> v,
         "appendAtoms"(new, known) ~> inside, "usesOf"(body, inside) ~> "variables"(us, hs, is, c), "appendAtoms"(new, is) ~> js,
-        "besides"(v, "variables"(us, hs, js, c)) ~> w
+        "followedBy"(v, "variables"(us, hs, js, c)) ~> w
         |- "usesOfBinder"(pattern, value, body, known) ~> w;
       -- (let $k (match space pattern $k) body): what the match binds $k to is what it gives
       "usesOfValue.same". n:Name, space:Atom, pattern:Atom, known:Atoms, v:Variables |
@@ -2188,8 +2246,16 @@ Module PeTTa {
     }
   }
 
-  Theory Definition() {
+  Theory Core() {
     Evaluation(names.Unstated())
+  }
+  -- Without a linked string library this operation stays open.
+  Theory Definition() {
+    Core()
+    Rewrites {
+      "isUnstated.str:concat". |- "isUnstated"("str:concat"()) ~> "tt"();
+      "kindOf.str:concat". |- "kindOf"("str:concat"()) ~> "ordinary"();
+    }
   }
   theory Definition()
 }

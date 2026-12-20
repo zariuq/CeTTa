@@ -42,25 +42,44 @@ static uint32_t next_read(const LeanReads *r, ReadCursor *c) {
     return c->at == c->end ? UINT32_MAX : r->indices[c->at++];
 }
 
-static bool under_binder(const LeanStep *s, unsigned j) {
+/* The binders between a step and one of its premises. */
+static unsigned under_binders(const LeanStep *s, unsigned j) {
+    if (j == 2 && s->why == LE_UNIQUE) return 2;
     return (j == 1 && (s->why == LT_PI || s->why == LT_LAM ||
                        s->why == LE_PI || s->why == LE_LAM)) ||
            (j == 2 && s->why == LT_LET);
 }
 
+/* Only LT_SPINE has external inputs. Its length includes the function.
+ * During replay only the part of the array already encountered is visible. */
+const LeanProof *lean_inputs(const LeanKernel *k, const LeanStep *s, unsigned *limit) {
+    if (s->why != LT_SPINE) {
+        *limit = LEAN_PREMISES;
+        return s->premise;
+    }
+    const LeanGraph *g = &k->graph;
+    const LeanProof *inputs = g->replay ? g->replay_inputs : g->inputs;
+    size_t available = g->replay ? g->replay_count : g->input_count;
+    size_t start = s->premise[0], count = s->premise[1];
+    if (!inputs || count <= LEAN_PREMISES || count > LEAN_SPINE+1 ||
+        s->premise[2] || s->premise[3] || start > available || count > available-start) return NULL;
+    *limit = (unsigned)count;
+    return inputs+start;
+}
+
 /* Merge in ascending order, omitting the local that disappears on
  * leaving a binder. Read cursors are offsets, so growing the destination
  * never invalidates a premise. */
-static uint64_t deep_reads(LeanKernel *k, const LeanStep *s) {
+static uint64_t deep_reads(LeanKernel *k, const LeanStep *s,
+                           const LeanProof *ids, unsigned limit) {
     LeanReads *r = &k->graph.reads;
-    ReadCursor input[LEAN_PREMISES];
-    uint32_t next[LEAN_PREMISES], shift[LEAN_PREMISES];
+    ReadCursor input[LEAN_SPINE+1];
+    uint32_t next[LEAN_SPINE+1], shift[LEAN_SPINE+1];
     unsigned n = 0;
-    while (n < LEAN_PREMISES && s->premise[n]) {
-        input[n] = cursor(r, r->masks[s->premise[n]-1]);
-        shift[n] = under_binder(s, n);
-        next[n] = next_read(r, &input[n]);
-        if (shift[n] && !next[n]) next[n] = next_read(r, &input[n]);
+    while (n < limit && ids[n]) {
+        input[n] = cursor(r, r->masks[ids[n]-1]);
+        shift[n] = under_binders(s, n);
+        do next[n] = next_read(r, &input[n]); while (next[n] < shift[n]);
         ++n;
     }
     size_t start = r->used;
@@ -105,16 +124,19 @@ static uint64_t reads(LeanKernel *k, LeanProof proof) {
                 r->indices[r->used++] = i;
             }
         }
-        for (unsigned j = 0; j < LEAN_PREMISES && s->premise[j]; ++j) {
-            uint64_t child = r->masks[s->premise[j]-1];
+        unsigned limit;
+        const LeanProof *ids = lean_inputs(k, s, &limit);
+        if (!ids) return UINT64_MAX;
+        for (unsigned j = 0; j < limit && ids[j]; ++j) {
+            uint64_t child = r->masks[ids[j]-1];
             if (child & READ_LIST) {
                 /* Transport through an unchanged context slice or
                  * a symmetry can share the entire premise list. */
-                mask = !j && !s->premise[1] ? child : deep_reads(k, s);
+                mask = !j && !ids[1] ? child : deep_reads(k, s, ids, limit);
                 if (mask == UINT64_MAX) return mask;
                 break;
             }
-            mask |= child >> under_binder(s, j);
+            mask |= child >> under_binders(s, j);
         }
         r->masks[r->count++] = mask;
     }
@@ -159,8 +181,8 @@ static bool same_inputs(LeanKernel *k, LeanProof proof, LeanTerm a, LeanTerm b) 
  * ill-typed argument discarded by the body. A conversion that uses
  * such an expansion must therefore supply formation separately. */
 static uint8_t directions(const LeanKernel *k, const LeanStep *s) {
-    const LeanStep *p = lean_step(k, s->premise[0]), *q = lean_step(k, s->premise[1]);
     if (s->why <= LT_LITERAL) return 0;
+    const LeanStep *p = lean_step(k, s->premise[0]), *q = lean_step(k, s->premise[1]);
     switch (s->why) {
     case LE_REFL: case LE_SORT: case LE_CONST: case LE_IRREL: case LE_ETA: case LE_STRUCT:
         return LE_FORWARD | LE_BACKWARD;
@@ -177,11 +199,39 @@ bool lean_justify(LeanKernel *k, LeanProof proof, LeanTerm g, LeanTerm term, Lea
     return typing(p, g, term) && p->b == type;
 }
 
+/* Every premise must precede the application. Only products visible
+ * before substitution belong in this prefix. A product exposed by an
+ * argument needs a new application step. */
+static bool application(LeanKernel *k, const LeanStep *s, const LeanProof *ids, unsigned n) {
+    LeanTerm args[LEAN_SPINE], fn = s->a;
+    for (unsigned j = n; j; --j) {
+        if (tag(k, fn) != L_APP) return false;
+        args[j-1] = second(k, fn);
+        fn = first(k, fn);
+    }
+    const LeanStep *p = lean_step(k, ids[0]);
+    if (!typing(p, s->context, fn)) return false;
+    LeanTerm type = p->b;
+    for (unsigned j = 0; j < n; ++j) {
+        const LeanStep *arg = lean_step(k, ids[j+1]);
+        if (!typing(arg, s->context, args[j]) || tag(k, type) != L_PI ||
+            arg->b != tc_binder_instantiate(k->binder, domain(k, type), args, j))
+            return false;
+        type = body_of(k, type);
+    }
+    return s->b == tc_binder_instantiate(k->binder, type, args, n);
+}
+
 bool lean_validate(LeanKernel *k, const LeanStep *s) {
     LeanTerm g = s->context, a = s->a, b = s->b;
     size_t extent = tc_terms_extent(k->terms);
     if (!g || !a || !b || a >= extent || b >= extent || g >= extent ||
         (g != k->nil && tag(k, g) != L_SCOPE)) return false;
+    if (s->why == LT_SPINE) {
+        unsigned count;
+        const LeanProof *ids = lean_inputs(k, s, &count);
+        return ids && application(k, s, ids, count-1);
+    }
     const LeanStep *p = lean_step(k, s->premise[0]), *q = lean_step(k, s->premise[1]);
     const LeanStep *r = lean_step(k, s->premise[2]), *t = lean_step(k, s->premise[3]);
     for (unsigned i = 0; i < LEAN_PREMISES; ++i)
@@ -205,28 +255,8 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
         return !r && op == L_LAM && formation(k, p, g, domain(k, a)) &&
             typing(q, extend(k, g, domain(k, a)), body_of(k, a)) &&
             b == pi(k, domain(k, a), q->b);
-    case LT_APP: {
-        if (!q) return false;
-        /* Read the arguments from the subject. Check each premise in
-         * the original context against its own instantiated domain. */
-        unsigned n = t ? 3 : r ? 2 : 1;
-        LeanTerm args[LEAN_ARGUMENTS], fn = a;
-        for (unsigned j = n; j; --j) {
-            if (tag(k, fn) != L_APP) return false;
-            args[j-1] = second(k, fn);
-            fn = first(k, fn);
-        }
-        if (!typing(p, g, fn)) return false;
-        LeanTerm type = p->b;
-        for (unsigned j = 0; j < n; ++j) {
-            const LeanStep *arg = lean_step(k, s->premise[j+1]);
-            if (!typing(arg, g, args[j]) || tag(k, type) != L_PI ||
-                arg->b != tc_binder_instantiate(k->binder, domain(k, type), args, j))
-                return false;
-            type = body_of(k, type);
-        }
-        return b == tc_binder_instantiate(k->binder, type, args, n);
-    }
+    case LT_APP: return q && application(k, s, s->premise, t ? 3 : r ? 2 : 1);
+    case LT_SPINE: return false;
     case LT_CONV:
         return !t && typing(p, g, a) && conversion(q, g, p->b, b) &&
             (r ? formation(k, r, g, b) : (q->directions & LE_FORWARD));
@@ -238,7 +268,7 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
     case LT_PROJ: {
         if (op != L_PROJ || !typing(p, g, third(k, a)) || !formation(k, q, g, p->b))
             return false;
-        bool proof = !lean_level_nonzero(k, first(k, q->b));
+        bool proof = lean_gives_proofs_only(k, first(k, q->b));
         uint32_t dep = UINT32_MAX;
         LeanTerm expected = lean_field_type(k, p->a, p->b, first(k, a),
             index_of(k, second(k, a)), proof ? &dep : NULL);
@@ -257,7 +287,7 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
                p->a == a && p->b == b &&
                same_inputs(k, s->premise[0], p->context, g);
     case LT_LITERAL:
-        return !p && (op == L_NAT || op == L_STRING) && b == lean_literal_type(k, a);
+        return !p && (op == L_NAT || op == L_STRING || op == L_BYTES) && b == lean_literal_type(k, a);
     case LE_WEAKEN:
         return !q && g != k->nil && conversion(p, k->nil, a, b) &&
             tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED &&
@@ -298,12 +328,24 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
     case LE_IRREL:
         return typing(p, g, a) && typing(q, g, b) && conversion(r, g, p->b, q->b) &&
             typing(t, g, p->b) && t->b == k->prop;
+    case LE_UNIQUE: {
+        /* Two variables of the type agree, and so do any two values of it. */
+        if (!k->version->extended_eta || !typing(p, g, a) || !typing(q, g, b) || p->b != q->b || t)
+            return false;
+        bool closed = tc_locally_closed(k->terms, p->b) == TC_DECIDED_ADMITTED;
+        LeanTerm ctx = extend_twice(k, closed ? k->nil : g, p->b);
+        LeanTerm type = lift(k, p->b, 2);
+        return type && lean_lookup(k, ctx, 0, false) == type && lean_lookup(k, ctx, 1, false) == type &&
+               conversion(r, ctx, var(k, 1), var(k, 0));
+    }
     case LE_ETA:
         return !q && typing(p, g, a) && tag(k, p->b) == L_PI &&
             b == lam(k, domain(k, p->b), app(k, lift(k, a, 1), var(k, 0)));
     case LE_FIELD: case LE_IOTA: case LE_QUOT: case LE_COMPUTE: case LE_OFFSET:
-        if (!p || !(p->directions & LE_FORWARD) || (q && !(q->directions & LE_FORWARD)))
-            return false;
+        if (!p || !(p->directions & LE_FORWARD)) return false;
+        /* For a UTF-8 projection q compares two independently typed closed
+         * byte arrays. It never supplies the type of the second array. */
+        if (q && s->why != LE_FIELD && !(q->directions & LE_FORWARD)) return false;
         /* fall through */
     case LE_STRUCT: case LE_LITERAL:
         return !r && b == lean_reduct(k, s->why, g, a, s->premise[0], s->premise[1]);
@@ -334,6 +376,31 @@ LeanProof lean_issue(LeanKernel *k, LeanStep step) {
         return 0;
     }
     return record(k, step);
+}
+
+LeanProof lean_application(LeanKernel *k, LeanTerm ctx, LeanTerm call, LeanTerm type,
+                           const LeanProof *ids, unsigned count) {
+    if (!ids || count < 2 || count > LEAN_SPINE+1) return 0;
+    LeanStep step = {LT_APP,0,ctx,call,type,{0}};
+    if (count <= LEAN_PREMISES) {
+        for (unsigned j = 0; j < count; ++j) step.premise[j] = ids[j];
+        return lean_issue(k, step);
+    }
+    LeanGraph *g = &k->graph;
+    size_t start = g->input_count;
+    if (start > UINT32_MAX-count) {
+        lean_fail(k, LEAN_RESOURCE, "application inputs");
+        return 0;
+    }
+    if (!lean_reserve(k, (void **)&g->inputs, &g->input_room, start+count, sizeof(*ids))) return 0;
+    for (unsigned j = 0; j < count; ++j) g->inputs[start+j] = ids[j];
+    g->input_count += count;
+    step.why = LT_SPINE;
+    step.premise[0] = (uint32_t)start;
+    step.premise[1] = count;
+    LeanProof id = lean_issue(k, step);
+    if (!id) g->input_count = start;
+    return id;
 }
 
 /* Typing is keyed by its subject. Comparison is keyed by both endpoints,
@@ -374,12 +441,14 @@ LeanProof lean_observation(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
  * the expected judgment independently. A later declaration cannot be
  * cited even if the spelling and types in a proposed proof agree. */
 LeanEvidence lean_evidence(const LeanKernel *k, LeanProof root) {
-    return (LeanEvidence){k->terms, k->count, k->parameters, k->graph.nodes, k->graph.size, root};
+    return (LeanEvidence){k->terms, k->version, k->count, k->parameters, k->graph.nodes,
+                           k->graph.size, root, k->graph.inputs, k->graph.input_count};
 }
 
 bool lean_replay(LeanKernel *k, const LeanEvidence *e, LeanTerm ctx, LeanTerm source, LeanTerm type) {
     if (!e || !e->nodes || !e->root || e->root > e->count || e->count >= UINT32_MAX ||
-        k->terms != e->terms || k->count != e->declarations || k->parameters != e->parameters ||
+        k->terms != e->terms || k->version != e->version ||
+        k->count != e->declarations || k->parameters != e->parameters ||
         k->graph.replay || k->status) return false;
     size_t saved = k->graph.size;
     lean_end_evaluation(k);
@@ -387,17 +456,29 @@ bool lean_replay(LeanKernel *k, const LeanEvidence *e, LeanTerm ctx, LeanTerm so
      * coincide with those of the live graph. */
     k->graph.reads.count = k->graph.reads.used = 0;
     k->graph.replay = e->nodes;
+    k->graph.replay_inputs = e->inputs;
+    k->graph.replay_count = 0;
     k->graph.size = 0;
     bool ok = true;
     while (k->graph.size < e->count) {
         const LeanStep *s = &e->nodes[k->graph.size];
+        if (s->why == LT_SPINE) {
+            if (s->premise[0] != k->graph.replay_count ||
+                s->premise[1] > e->input_count - k->graph.replay_count) {
+                ok = false;
+                break;
+            }
+            k->graph.replay_count += s->premise[1];
+        }
         if (!lean_tick(k) || !lean_validate(k, s) || s->directions != directions(k, s)) {
             ok = false;
             break;
         }
         ++k->graph.size;
     }
-    ok = ok && lean_justify(k, e->root, ctx, source, type);
+    ok = ok && k->graph.replay_count == e->input_count && lean_justify(k, e->root, ctx, source, type);
+    k->graph.replay_inputs = NULL;
+    k->graph.replay_count = 0;
     k->graph.replay = NULL;
     k->graph.size = saved;
     k->graph.reads.count = k->graph.reads.used = 0;

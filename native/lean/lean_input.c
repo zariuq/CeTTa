@@ -45,7 +45,11 @@ static bool unusual_name(Reader *r) {
  * export without them, and nothing here checks them either. So the document
  * goes on without this one: a declaration that uses it is wrong, and
  * otherwise the document stays unsettled. */
-static bool unchecked(Reader *r) {
+static bool unchecked(Reader *r, LeanTerm name) {
+    LeanKernel *k = r->kernel;
+    if (name == k->nat) k->skipped_literals |= 1u << L_NAT;
+    if (name == k->string) k->skipped_literals |= 1u << L_STRING;
+    if (name == k->byte_array) k->skipped_literals |= 1u << L_BYTES;
     if (!r->kernel->doubt) r->kernel->doubt = "unsafe or partial declaration";
     r->outside = true;
     return false;
@@ -151,6 +155,27 @@ static LeanTerm read_level(Reader *r, Atom *a) {
         level_at(r, v->expr.elems[0]), level_at(r, v->expr.elems[1]));
 }
 
+/* The bytes of an array, each written as two lowercase hexadecimal digits. */
+static LeanTerm read_bytes(Reader *r, Atom *v) {
+    LeanKernel *k = r->kernel;
+    if (v->kind != ATOM_GROUNDED || v->ground.gkind != GV_STRING || atom_string_len(v) % 2) { bad(r); return 0; }
+    static const char digits[] = "0123456789abcdef";
+    const char *s = v->ground.sval;
+    size_t n = atom_string_len(v) / 2;
+    char *bytes = malloc(n + 1);
+    if (!bytes) { lean_fail(k, LEAN_RESOURCE, "byte array"); return 0; }
+    LeanTerm out = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const char *high = memchr(digits, s[2*i], 16), *low = memchr(digits, s[2*i+1], 16);
+        if (!high || !low) { bad(r); goto done; }
+        bytes[i] = (char)((high-digits) << 4 | (low-digits));
+    }
+    out = LEAN_NODE(k, L_BYTES, tc_string(k->terms, bytes, n));
+done:
+    free(bytes);
+    return out;
+}
+
 static LeanTerm read_expr(Reader *r, Atom *a) {
     LeanKernel *k = r->kernel;
     Atom *v;
@@ -179,6 +204,7 @@ static LeanTerm read_expr(Reader *r, Atom *a) {
         if (v->kind != ATOM_GROUNDED || v->ground.gkind != GV_STRING) { bad(r); return 0; }
         return LEAN_NODE(k, L_STRING, tc_string(k->terms, v->ground.sval, atom_string_len(v)));
     }
+    if ((v = field(a, "byteArrayVal"))) return read_bytes(r, v);
     bool let = field(a, "letE") != NULL;
     bool lambda = field(a, "lam") != NULL;
     v = field(a, let ? "letE" : lambda ? "lam" : "forallE");
@@ -197,6 +223,11 @@ static LeanTerm read_expr(Reader *r, Atom *a) {
                : LEAN_NODE(k, lambda ? L_LAM : L_PI, type, abstraction);
 }
 
+static const struct { const char *key; unsigned feature; } declared[] = {
+    {"isImpredicative", LEAN_IMPREDICATIVE}, {"isK", LEAN_K}, {"hasProjections", LEAN_PROJECTIONS},
+    {"hasEta", LEAN_ETA}, {"hasLargeElim", LEAN_LARGE}
+};
+
 static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj) {
     static const char *const keys[] = {
         [LD_DEF] = "name levelParams type value safety hints all",
@@ -209,7 +240,24 @@ static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj)
         [LD_QUOT] = "name levelParams type kind"
     };
     LeanKernel *k = r->kernel;
-    if (!fields(r, obj, keys[kind])) return false;
+    /* A transitional export can use the old header with the new family
+     * shape. Recognize it only before the very first declaration and
+     * require the complete shape. A prefix cannot change its logic. */
+    if (kind == LD_FAMILY) {
+        size_t count = 0, required = sizeof declared / sizeof *declared;
+        for (size_t i = 0; i < required; ++i) count += field(obj, declared[i].key) != NULL;
+        if (count && (count != required || field(obj, "isReflexive"))) return bad(r);
+        if (count && !k->version->declares_features) {
+            if (k->count) return lean_fail(k, LEAN_REFUSE, "mixed inductive features");
+            if (k->retain_equations) return lean_fail(k, LEAN_DECLINE, "receipt theory version");
+            k->version = lean_version("3.2.0");
+        } else if (!count && k->version->declares_features) {
+            return lean_fail(k, LEAN_REFUSE, "missing inductive features");
+        }
+    }
+    bool features = kind == LD_FAMILY && k->version->declares_features;
+    if (!fields(r, obj, features ? "name levelParams type isUnsafe numParams numIndices numNested all ctors isRec "
+                                   "isImpredicative isK hasProjections hasEta hasLargeElim" : keys[kind])) return false;
     *decl = (LeanDecl){.kind=kind, .name=name_at(r, field(obj, "name")),
         .params=vector(r, field(obj, "levelParams"), &r->names),
         .type=expr_at(r, field(obj, "type"))};
@@ -231,7 +279,7 @@ static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj)
     }
     if (kind == LD_DEF) {
         Atom *safety = field(obj, "safety");
-        if (is(safety, "unsafe") || is(safety, "partial")) return unchecked(r);
+        if (is(safety, "unsafe") || is(safety, "partial")) return unchecked(r, decl->name);
         if (!is(safety, "safe")) return lean_fail(k, LEAN_DECLINE, "unknown definition safety");
         Atom *hints = field(obj, "hints");
         if (is(hints, "abbrev")) decl->height = LEAN_ABBREVIATION;
@@ -243,7 +291,7 @@ static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj)
         Atom *flag = field(obj, "isUnsafe");
         bool unsafe = false;
         if ((flag || kind != LD_OPAQUE) && !boolean(flag, &unsafe)) return bad(r);
-        if (unsafe) return unchecked(r);
+        if (unsafe) return unchecked(r, decl->name);
     }
     if (kind == LD_AXIOM) return true;
     if (kind != LD_CTOR) decl->members = vector(r, field(obj, "all"), &r->names);
@@ -261,9 +309,15 @@ static bool declaration(Reader *r, LeanDecl *decl, LeanDeclKind kind, Atom *obj)
     if (!small_nat(r, field(obj, "numIndices"), &decl->indices)) return false;
     if (kind == LD_FAMILY) {
         decl->ctors = vector(r, field(obj, "ctors"), &r->names);
-        return !k->status && small_nat(r, field(obj, "numNested"), &decl->nested) &&
-               boolean(field(obj, "isRec"), &decl->recursive) &&
-               boolean(field(obj, "isReflexive"), &decl->reflexive);
+        if (k->status || !small_nat(r, field(obj, "numNested"), &decl->nested) ||
+            !boolean(field(obj, "isRec"), &decl->recursive)) return false;
+        if (!features) return boolean(field(obj, "isReflexive"), &decl->reflexive);
+        for (size_t i = 0; i < sizeof declared / sizeof *declared; ++i) {
+            bool holds;
+            if (!boolean(field(obj, declared[i].key), &holds)) return false;
+            if (holds) decl->features |= declared[i].feature;
+        }
+        return true;
     }
     Atom *rules = array(field(obj, "rules"));
     if (!rules || rules->expr.len > UINT32_MAX || !boolean(field(obj, "k"), &decl->singleton) ||
@@ -348,8 +402,13 @@ static bool consume(Reader *r, Atom *a, size_t line) {
     if (!obj || !obj->expr.len || obj->expr.len > 2 || !lean_tick(k)) return bad(r);
     if (!r->meta) {
         if (obj->expr.len != 1 || !field(a, "meta")) return bad(r);
-        if (!is(field(field(field(a, "meta"), "format"), "version"), "3.1.0"))
+        /* One history follows one version of the logic. */
+        const LeanVersion *version = lean_version(string(field(field(field(a, "meta"), "format"), "version")));
+        if (!version || (k->count && version != k->version))
             return lean_fail(k, LEAN_DECLINE, "export version");
+        if (k->retain_equations && version->declares_features)
+            return lean_fail(k, LEAN_DECLINE, "receipt theory version");
+        k->version = version;
         r->meta = true;
         return true;
     }
@@ -373,8 +432,9 @@ static bool consume(Reader *r, Atom *a, size_t line) {
         result = fields(r, a, "il param succ max imax") ? read_level(r, a) : 0;
     } else if (natural(field(a, "ie"), &id)) {
         table = &r->exprs;
-        result = fields(r, a, "ie bvar sort const app lam forallE letE natVal strVal proj")
-            ? read_expr(r, a) : 0;
+        result = fields(r, a, k->version->has_byte_arrays
+            ? "ie bvar sort const app lam forallE letE natVal strVal proj byteArrayVal"
+            : "ie bvar sort const app lam forallE letE natVal strVal proj") ? read_expr(r, a) : 0;
     } else return bad(r);
     if (!result || k->status) return bad(r);
     return append(r, table, id, result);
@@ -579,7 +639,7 @@ static bool same_declaration(const LeanDecl *a, const LeanDecl *b) {
     if (a->kind != b->kind || a->name != b->name || a->params != b->params ||
         a->type != b->type || a->value != b->value || a->family != b->family ||
         a->members != b->members || a->ctors != b->ctors || a->field_levels != b->field_levels || a->field_uses != b->field_uses ||
-        a->level != b->level || a->num_params != b->num_params ||
+        a->level != b->level || a->features != b->features || a->num_params != b->num_params ||
         a->indices != b->indices || a->fields != b->fields || a->ordinal != b->ordinal ||
         a->nested != b->nested || a->motives != b->motives || a->minors != b->minors ||
         a->recursive != b->recursive || a->reflexive != b->reflexive ||
@@ -609,7 +669,7 @@ static bool check_line(Stream *s, Atom *value, size_t line) {
         return false;
     }
     bool same = ok == other && a->status == b->status && a->count == b->count &&
-        a->checked == b->checked && a->quot_seen == b->quot_seen &&
+        a->checked == b->checked && a->quot_seen == b->quot_seen && a->version == b->version &&
         s->reader[0].pending_quot == s->reader[1].pending_quot;
     for (size_t i = before; same && i < a->count; ++i)
         same = same_declaration(a->decls+i, b->decls+i);
@@ -765,6 +825,8 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
         current->stack_budget = h->stack ? h->stack - (h->stack >> 4) : stack.budget_bytes;
         current->remaining = h->budget;
         current->retain_equations = opts->emit_mmb || opts->check_mmb;
+        /* An explicit work allowance observes the original step boundaries. */
+        current->group_products = h->per_declaration && !current->program.terms;
         current->work = current->proofs = 0;
         current->line = current->checked = 0;
         current->status = LEAN_ACCEPT;
@@ -773,6 +835,7 @@ LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpt
         current->limit = LEAN_NO_LIMIT;
         current->document = true;
         current->doubt = NULL;
+        current->skipped_literals = 0;
         Reader *r = &s.reader[i];
         r->kernel = current;
         if (!append(r, &r->names, 0, current->anonymous) ||

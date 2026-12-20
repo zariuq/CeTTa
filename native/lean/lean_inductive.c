@@ -64,7 +64,7 @@ typedef struct {
     struct { LeanTerm *names, *types; uint32_t count; } front;
     Family *families;
     uint32_t size, fresh;
-    bool recursive, reflexive, large, singleton;
+    bool recursive, reflexive, impredicative, large, singleton;
 } Inductive;
 
 static void *allocate(Inductive *b, size_t count, size_t size) {
@@ -503,8 +503,8 @@ static bool read_constructor(Inductive *b, uint32_t family, Constructor *c) {
     LeanTerm *field_uses = source && n ? allocate(b, n, sizeof(LeanTerm)) : NULL;
     if (source && n && (!field_levels || !field_uses)) return false;
     if (n && (!c->fields.items || !c->recursive)) return false;
-    bool check_large = b->source->families == 1 && b->source->constructors == 1 &&
-                       !lean_level_positive(k, b->result_level);
+    bool check_large = !k->version->declares_features && b->source->families == 1 &&
+                       b->source->constructors == 1 && !lean_level_positive(k, b->result_level);
     for (uint32_t i = 0; i < n; ++i) {
         LeanTerm written = domain(k, type), read = domain(k, rest), x = local(b);
         c->fields.items[i] = (Binding){x, local_domain(k, written)};
@@ -518,7 +518,7 @@ static bool read_constructor(Inductive *b, uint32_t family, Constructor *c) {
         LeanTerm level = source ? lean_level_of(k, own.context, domain(k, raw), &ty)
                                 : lean_level_of(k, scope.context, read, &ty);
         if (!level) return false;
-        if (!lean_level_eq(k, b->result_level, k->zero) && !lean_level_le(k, level, b->result_level))
+        if (!b->impredicative && !lean_level_le(k, level, b->result_level))
             return lean_fail(k, LEAN_REFUSE, "constructor universe");
         if (source) {
             field_levels[i] = field_universe(k, ty);
@@ -653,13 +653,52 @@ static LeanTerm elimination_name(LeanKernel *k) {
     }
 }
 
+/* What the families of a block declare must agree with each other and with
+ * their types. A family that a nested occurrence adds has the projections and
+ * the K of its container, and for the rest it is like the block. */
+static bool same_declared(Inductive *b) {
+    const LeanDecl *d = b->families[0].decl;
+    const unsigned shared = LEAN_IMPREDICATIVE | LEAN_LARGE;
+    for (uint32_t i = 1; i < b->source->families; ++i)
+        if ((b->families[i].decl->features ^ d->features) & shared) return false;
+    b->impredicative = d->features & LEAN_IMPREDICATIVE;
+    b->large = d->features & LEAN_LARGE;
+    b->singleton = d->features & LEAN_K;
+    return !b->impredicative || lean_level_eq(b->k, b->result_level, b->k->zero);
+}
+
+static bool declared_features(Inductive *b) {
+    LeanKernel *k = b->k;
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < b->size; ++i) {
+        const Family *f = b->families+i;
+        bool added = i >= b->source->families;
+        unsigned features = (added ? lean_find(k, f->name) : f->decl)->features;
+        if (!(features & LEAN_K) != !b->singleton) return false;
+        if ((features & LEAN_PROJECTIONS) && (f->count != 1 || f->indices.count || b->impredicative)) return false;
+        if (!added && (features & LEAN_ETA) && (!(features & LEAN_PROJECTIONS) || b->recursive)) return false;
+        total += f->count;
+    }
+    if (b->singleton && (b->size != 1 || total != 1 || b->families[0].ctors[0].fields.count ||
+                         !lean_level_eq(k, b->result_level, k->zero))) return false;
+    if (!b->large) return true;
+    if (b->impredicative) return false;
+    if (lean_level_positive(k, b->result_level)) return true;
+    /* A proposition hides which constructor its proof has and what it holds.
+     * Only one type with at most one constructor has neither to hide. */
+    return b->size == 1 && (!total || (total == 1 && (b->singleton || (b->families[0].decl->features & LEAN_ETA))));
+}
+
 static bool recursors(Inductive *b) {
     LeanKernel *k = b->k;
     if (b->size != b->source->recursors) return lean_fail(k, LEAN_REFUSE, "recursor count");
+    if (k->version->declares_features && !declared_features(b))
+        return lean_fail(k, LEAN_REFUSE, "declared features");
     for (uint32_t i = 0; i < b->source->families; ++i) {
         LeanDecl *d = &b->source->decls[i];
         if (d->nested != b->size-b->source->families || d->recursive != b->recursive ||
-            d->reflexive != b->reflexive) return lean_fail(k, LEAN_REFUSE, "inductive flags");
+            (!k->version->declares_features && d->reflexive != b->reflexive))
+            return lean_fail(k, LEAN_REFUSE, "inductive flags");
     }
     uint32_t total = 0;
     for (uint32_t i = 0; i < b->size; ++i) {
@@ -668,8 +707,11 @@ static bool recursors(Inductive *b) {
         if (!f->claim || total > UINT32_MAX - f->count) return lean_fail(k, LEAN_REFUSE, "recursor name");
         total += f->count;
     }
-    b->singleton = b->size == 1 && lean_level_eq(k, b->result_level, k->zero) &&
-        b->families[0].count == 1 && !b->families[0].ctors[0].fields.count;
+    if (!k->version->declares_features)
+        b->singleton = b->size == 1 && lean_level_eq(k, b->result_level, k->zero) &&
+            b->families[0].count == 1 && !b->families[0].ctors[0].fields.count;
+    /* Without large elimination a declared recursor computes nothing. */
+    bool computes = b->large || !k->version->declares_features;
     LeanTerm params = b->families[0].claim->params;
     if (width(k, params) != width(k, k->parameters) + b->large) return false;
     for (uint32_t j = 0; j < width(k, k->parameters); ++j)
@@ -703,12 +745,12 @@ static bool recursors(Inductive *b) {
         if (r->params != params || r->members != b->source->decls[0].members ||
             r->num_params != b->params.count || r->indices != f->indices.count ||
             r->motives != b->size || r->minors != total || r->singleton != b->singleton ||
-            r->rule_count != f->count) return lean_fail(k, LEAN_REFUSE, "recursor metadata");
+            r->rule_count != (computes ? f->count : 0)) return lean_fail(k, LEAN_REFUSE, "recursor metadata");
         LeanTerm body = app(k, apply(k, f->motive.var, f->indices), f->major.var);
         LeanTerm type = forall(k, f->major.var, f->major.type, body);
         type = close(b, L_PI, abstract(b, L_PI, f->indices, type));
         if (!type || type != r->type) return lean_fail(k, LEAN_REFUSE, "recursor type");
-        for (uint32_t j = 0; j < f->count; ++j) {
+        for (uint32_t j = 0; j < r->rule_count; ++j) {
             Constructor *ctor = f->ctors+j;
             LeanEquation *eq = r->rules+j;
             if (eq->constructor != ctor->name || eq->fields != ctor->fields.count ||
@@ -729,7 +771,7 @@ static bool well_typed(Inductive *b) {
     for (uint32_t i = 0; i < b->size; ++i) {
         Family *f = b->families+i;
         if (!lean_formation(k, f->claim->type, NULL, NULL)) return false;
-        for (uint32_t j = 0; j < f->count; ++j)
+        for (uint32_t j = 0; j < f->claim->rule_count; ++j)
             if (!lean_has_type(k, k->nil, f->claim->rules[j].value, equation_type(b, f, f->ctors+j))) return false;
     }
     return !k->status;
@@ -770,7 +812,7 @@ static bool construct(Inductive *b) {
         LeanTerm rest = open_params(b, &s, decl->type, i == 0);
         if (!rest) return lean_fail(k, LEAN_REFUSE, "inductive parameters");
         Family *f = &b->families[i];
-        f->decl = decl;
+        f->decl = f->claim = decl;
         f->name = name;
         f->mark = f->prefix = apply(k, constant(k, name, b->levels), b->params);
         f->rec_name = lean_suffix(k, name, "rec");
@@ -785,7 +827,17 @@ static bool construct(Inductive *b) {
     }
     if (total != source->constructors) return lean_fail(k, LEAN_REFUSE, "constructor count");
     b->size = source->families;
-    b->large = lean_level_positive(k, b->result_level) || (b->size == 1 && total <= 1);
+    if (k->version->declares_features) {
+        if (!same_declared(b)) return lean_fail(k, LEAN_REFUSE, "declared features");
+    } else {
+        b->impredicative = lean_level_eq(k, b->result_level, k->zero);
+        b->large = lean_level_positive(k, b->result_level) || (b->size == 1 && total <= 1);
+        for (uint32_t i = 0; i < source->families; ++i) {
+            LeanDecl *decl = b->families[i].claim;
+            if (width(k, decl->ctors) != 1) continue;
+            decl->features = LEAN_PROJECTIONS | (decl->recursive || decl->indices ? 0 : LEAN_ETA);
+        }
+    }
     /* A block is simultaneous. Use its declared family order, followed
      * by each family's constructors and finally the full recursor list.
      * The export can permute all three arrays independently. */
@@ -797,7 +849,7 @@ static bool construct(Inductive *b) {
             if (!read_constructor(b, i, &b->families[i].ctors[j])) return false;
     /* Several predicates eliminate only into Prop. The families that nested
      * occurrences add count like those of a mutual block. */
-    if (b->size > 1) b->large = lean_level_positive(k, b->result_level);
+    if (b->size > 1 && !k->version->declares_features) b->large = lean_level_positive(k, b->result_level);
     if (!recursors(b)) return false;
     for (uint32_t i = 0; i < source->families; ++i) {
         Family *f = b->families+i;

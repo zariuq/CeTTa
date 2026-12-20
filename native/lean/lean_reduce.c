@@ -88,9 +88,16 @@ LeanTerm lean_specialize(LeanKernel *k, LeanTerm product, LeanTerm value, bool *
     return next;
 }
 
-/* Every field of a record has a projection, except for a proposition
- * that holds data, such as Exists. Its data cannot be taken out. */
+/* A proposition that holds data, such as Exists, does not give it away.
+ * Where no declaration settles it, only proofs can be projected out of
+ * what may be a proposition. */
+bool lean_gives_proofs_only(LeanKernel *k, LeanTerm level) {
+    return !k->version->declares_features && !lean_level_nonzero(k, level);
+}
+
+/* Can every field of a record be projected? */
 bool lean_projectable(LeanKernel *k, const LeanDecl *family, const LeanDecl *ctor, LeanTerm levels) {
+    if (k->version->declares_features) return family->features & LEAN_PROJECTIONS;
     if (lean_level_nonzero(k, lean_instantiate(k, family->level, family->params, levels))) return true;
     for (uint32_t i = 0; i < ctor->fields; ++i) {
         LeanTerm level = lean_instantiate(k, part(k, ctor->field_levels, i), ctor->params, levels);
@@ -105,8 +112,8 @@ static const LeanDecl *single_ctor(LeanKernel *k, LeanTerm type, LeanTerm name,
     LeanTerm h = lean_spine(k, type, &n);
     if (tag(k, h) != L_CONST || first(k, h) != name) return NULL;
     const LeanDecl *d = lean_find(k, name);
-    if (!d || d->kind != LD_FAMILY || width(k, d->ctors) != 1 ||
-        n != d->num_params + d->indices || (structure && (d->recursive || d->indices))) return NULL;
+    if (!d || d->kind != LD_FAMILY || width(k, d->ctors) != 1 || n != d->num_params + d->indices ||
+        !(d->features & (structure ? LEAN_ETA : LEAN_PROJECTIONS))) return NULL;
     *levels = second(k, h);
     const LeanDecl *ctor = lean_find(k, part(k, d->ctors, 0));
     return ctor && ctor->kind == LD_CTOR && ctor->family == name &&
@@ -167,7 +174,8 @@ static LeanTerm structure_eta(LeanKernel *k, LeanTerm a, LeanTerm type) {
 }
 
 static LeanTerm constructor_form(LeanKernel *k, LeanTerm t) {
-    return tag(k, t) == L_NAT || tag(k, t) == L_STRING ? lean_natural_reduce(k, t, true) : t;
+    LeanTag op = tag(k, t);
+    return op == L_NAT || op == L_STRING || op == L_BYTES ? lean_natural_reduce(k, t, true) : t;
 }
 
 /* Given an application of an admitted recursor, the major premise's
@@ -176,7 +184,7 @@ static LeanTerm constructor_form(LeanKernel *k, LeanTerm t) {
 static LeanTerm iota(LeanKernel *k, const LeanDecl *rec, LeanTerm levels,
                      LeanTerm a, uint32_t arity, LeanTerm value) {
     uint32_t fixed = rec->num_params + rec->motives + rec->minors;
-    if (arity != fixed + rec->indices + 1) return 0;
+    if (arity != fixed + rec->indices + 1 || !lean_recursor_computes(k, rec)) return 0;
     uint32_t n;
     LeanTerm v = constructor_form(k, value), h = lean_spine(k, v, &n);
     if (tag(k, h) != L_CONST) return 0;
@@ -213,8 +221,21 @@ LeanTerm lean_reduct(LeanKernel *k, LeanJustification why, LeanTerm ctx, LeanTer
         return 0;
     }
     if (why == LE_FIELD) {
-        if (q || tag(k, a) != L_PROJ) return 0;
-        LeanTerm v = constructor_form(k, lean_converted(k, p, ctx, third(k, a)));
+        if (tag(k, a) != L_PROJ) return 0;
+        const LeanDecl *family = lean_find(k, first(k, a));
+        if (!family || family->kind != LD_FAMILY || !(family->features & LEAN_PROJECTIONS)) return 0;
+        LeanTerm obj = lean_converted(k, p, ctx, third(k, a));
+        if (k->version->has_byte_arrays && (tag(k, obj) == L_STRING || tag(k, obj) == L_BYTES)) {
+            if (index_of(k, second(k, a))) return 0;
+            if (tag(k, obj) == L_STRING) {
+                LeanTerm from, to;
+                if (family->name != k->string || !q || !lean_encoding_check(k, obj, &from, &to) ||
+                    lean_converted(k, q, k->nil, from) != to) return 0;
+            } else if (q || family->name != k->byte_array) return 0;
+            return lean_literal_payload(k, obj);
+        }
+        if (q) return 0;
+        LeanTerm v = constructor_form(k, obj);
         uint32_t n;
         LeanTerm h = lean_spine(k, v, &n);
         if (tag(k, h) != L_CONST) return 0;

@@ -32,6 +32,8 @@ SRC += native/lean/lean_receipt.c native/lean/lean_encoding.c native/lean/lean_m
        native/lean/lean_mm0_projection.c native/lean/lean_mm0_literal.c
 
 .PHONY: test-lean-authored test-lean-authored-nested test-lean-perf-ladder test-lean-evidence test-lean-kernel test-lean-receipts
+.PHONY: test-lean-metta-kernel test-lean-metta-kernel-faults test-lean-metta-definition
+.PHONY: test-lean-metta-proof lean-petta-definition-runner
 LEAN_EVIDENCE_CHECK = $(LEAN_TCALC_OBJ_DIR)/kernel-evidence.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,)
 test-lean-kernel: $(BIN)
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/lean/test_kernel_evidence.c \
@@ -48,6 +50,22 @@ test-lean-receipts: $(BIN)
 
 test-lean-evidence: $(BIN)
 	python3 tests/lean/check_evidence.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"
+
+test-lean-metta-kernel: $(BIN)
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/lean/metta_kernel/check_lean_text.py
+	python3 tests/lean/metta_kernel/check_lean_kernel.py "$(abspath $(BIN))"
+
+test-lean-metta-definition test-lean-metta-proof: lean-petta-definition-runner
+	python3 -B tests/lean/metta_kernel/check_definition.py "$(abspath $(BIN))" runtime/definitions/petta-text/run \
+		$(if $(filter test-lean-metta-proof,$@),--lean-package "$(abspath $(METTAPEDIA_LEAN_CHECKOUT))")
+
+lean-petta-definition-runner: $(BIN)
+	sh tools/definition_build.sh langdef/definitions/PeTTaText.module runtime/definitions/petta-text "$(abspath $(BIN))"
+
+test-lean-metta-kernel-faults: $(BIN)
+	python3 tests/lean/metta_kernel/check_lean_kernel.py "$(abspath $(BIN))" --broken
+	python3 tests/lean/metta_kernel/check_lean_kernel.py "$(abspath $(BIN))" \
+		--model "$(abspath $(METTAPEDIA_LEAN_CHECKOUT))/.lake/build/bin/pettaRun"
 
 test-lean-authored-nested: $(BIN)
 	python3 tests/lean/check_authored.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" --nested --telescopes

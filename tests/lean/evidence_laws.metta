@@ -3,7 +3,7 @@
 ; by record as an export would list it. A small reader below replays the
 ; proposed graphs. It shares no code with the program, gives each step one
 ; telescope and compares terms literally. A graph can cite lines of earlier ones.
-!(import! &self "../../lib/lean_export.metta")
+!(import! &self "../../lib/lean_packets.metta")
 
 ; ---- Writing a term as export records, each distinct term once.
 ; (At id) is a term already written, (C n) the n-th definition of the file. (N id)
@@ -90,7 +90,7 @@
 
 ; A file that begins with the given definitions.
 (= (file $definitions)
-   (let* (($_tables (lean:source)) ($out (new-space)) ($graphs (new-space))
+   (let* (($_tables (lean:start)) ($out (new-space)) ($graphs (new-space))
           ($_g (change-state! &graphs $graphs)) ($_n (change-state! &count 0))
           ($_ (map-atom ((named 1 "first") (named 2 "x") (named 3 "second") (named 4 "u")
                          (named 11 "one") (named 12 "two") (named 13 "three") (named 20 "N")
@@ -987,3 +987,18 @@
    (let $h (recursion (V 1) (V 0) (number $size))
      (Pair (P (prop) (P (prop) (P $h (V 2)))) (L (prop) (L (prop) (L $h (V 0)))))))
 !(test (growing-in (Numbers) ticks (4 8 16 32)) proposed)
+
+; A scope shares its tail. Two assumptions at one level still have different
+; identities. Hiding either must leave the other visible.
+(= (packet-scopes)
+   (let* (($_start (lean:start)) ($a (Local 0 7)) ($b (Local 3 8)) ($c (Local 3 9))
+          ($outer (lean:scope-cons $a ())) ($ab (lean:scope-cons $b $outer))
+          ($ac (lean:scope-cons $c $outer)) ($set (lean:scope-union $ab $ac))
+          ((Needed $k $rest) (lean:needed $ab $outer 0))
+          ((Needed $closed $none) (lean:needed $ac () 0)))
+     (Checks (== $outer $rest) $k $closed $none (== $ab $ac)
+             (== $set (lean:scope-union $ac $ab))
+             (== $ac (lean:hide-scope $set ($b)))
+             (== $ab (lean:hide-scope $set ($c)))
+             (lean:scope-index $ab $a) (collapse (lean:scope-index $ac $b)))))
+!(test (packet-scopes) (Checks true 1 2 () false true true true 1 ()))

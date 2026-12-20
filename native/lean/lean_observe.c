@@ -403,7 +403,7 @@ static inline Cell *delay(Observation *o, LeanTerm code, Cell *env) {
             if (v) return v;
         }
         return cell(o, FUNCTION, code, keep(env), NULL);
-    case L_CONST: case L_NAT: case L_STRING:
+    case L_CONST: case L_NAT: case L_STRING: case L_BYTES:
         env = NULL;
         if (o->cache) {
             Cell *v = shared(o, code, NULL);
@@ -591,6 +591,7 @@ static bool diagonal(Observation *o, const LeanDecl *rec, Cell *args) {
  * been transferred to the new spine. */
 static LeanTerm eliminate(Observation *o, const LeanDecl *d, Cell **pending) {
     LeanKernel *k = o->k;
+    if (!lean_recursor_computes(k, d)) return 0;
     Cell *args = *pending;
     uint32_t fixed = d->num_params + d->motives + d->minors;
     uint32_t major = fixed + d->indices;
@@ -693,7 +694,7 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
             release(o, value);
             break;
         }
-        case L_STRING:
+        case L_STRING: case L_BYTES:
             if (args) goto done;
             code = lean_natural_reduce(k, code, true);
             continue;

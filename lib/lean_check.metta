@@ -1,0 +1,222 @@
+; Check an export of Lean. The file is read here, line by line: the kernel hears every record
+; and says what a declaration asks to be proved. The proofs come from a source that is not
+; trusted, and the kernel decides. This file, the kernel and its two tables are all that is
+; trusted, besides the evaluator and what it offers for files, JSON and numerals.
+!(import! &self "lean_kernel.metta")
+!(import! &self str)
+!(import! &self json)
+!(import! &self fs)
+!(import! &self system)
+
+; ---- The protocol. These equations work on decoded records only: a file is the list of its
+; lines, (check:decoded LINE) is the data of a line, and (check:as-record DATA) what the
+; kernel hears of it. A source says what it likes:
+;   (witness:next SOURCE GOAL)   (Next W REST): W is the next that it says to prove GOAL, and
+;                                REST is the source after that
+; It is heard only as a step, as laws, or as what settles the goal. The records, and the end
+; of the file, are never taken from it.
+;
+; There is one verdict on every file:
+;   (Verified N)                    the kernel accepted its declarations, N of them
+;   (Verified N (Assuming NAMES))   the same, with these axioms, which are none of the library's
+;   (Unproved N KIND NAME)          N declarations were accepted, and this one is not proved
+;   (Refused N LINE)                N declarations were accepted, and LINE cannot be read. It is
+;                                   End if there is no declaration
+; Only the first two say that something is verified, and they are said after the last line.
+(= (check:verdict $lines $source)
+   (let $_ (kernel:start)
+     (case $lines
+       (((cons $line $more)
+         (case (collapse (check:version (check:decoded $line)))
+           (((cons "3.1.0" ()) (check:lines $more 0 $source)) ($_ (Refused 0 $line)))))
+        (() (Refused 0 End))))))
+
+; The first line says in which version of the format the file is written. Of a key that is
+; given twice here, the first counts.
+(= (check:version (JsonObject ((JsonPair "meta" $meta))))
+   (check:first (check:first $meta "format") "version"))
+(= (check:first (JsonObject $pairs) $key)
+   (let (cons $x $_others) (kernel:values $pairs $key) $x))
+
+; The lines that are left, after N declarations.
+(= (check:lines $lines $n $source)
+   (case $lines
+     ((() (check:end $n))
+      ((cons $line $more)
+       (case (collapse (kernel:hear (Record (check:as-record (check:decoded $line)))))
+         (((cons Stored ()) (check:lines $more $n $source))
+          ((cons $goal ())
+           (case (collapse (check:proof $goal $source))
+             (((cons (Proved $rest) ()) (check:lines $more (+ $n 1) $rest))
+              ($_ (Unproved $n (check:kind $goal) (check:name $goal))))))
+          ($_ (Refused $n $line))))))))
+
+(= (check:end $n)
+   (if (== $n 0) (Refused 0 End)
+       (case (collapse (kernel:hear End))
+         (((cons (Assuming ()) ()) (Verified $n))
+          ((cons (Assuming $cs) ())
+           (let $names (check:spelled-all $cs) (Verified $n (Assuming $names))))
+          ($_ (Refused $n End))))))
+
+; The source speaks until nothing is left to be proved.
+(= (check:proof $goal $source)
+   (if (== $goal Accepted) (Proved $source)
+       (let* (((Next $witness $rest) (kernel:only (collapse (witness:next $source $goal))))
+              ($left (check:after $witness $goal)))
+         (check:proof $left $rest))))
+
+; What is left to be proved of GOAL after WITNESS. Nothing else is said to the kernel.
+(= (check:after $witness $goal)
+   (case $witness
+     (((Step $_step) (let $_line (kernel:hear $witness) $goal))
+      ((Laws $_name $_roles) (let $_licence (kernel:hear $witness) $goal))
+      ((Types $_lines) (kernel:hear $witness))
+      ((Fields $_constructors $_containers) (kernel:hear $witness))
+      ((Proof $_type $_value $_lets) (kernel:hear $witness)))))
+
+; What a goal is about.
+(= (check:kind $goal)
+   (case $goal
+     (((Value $kind $_constant $_e $_claims) $kind)
+      ((Axiom $_constant $_claims) "axiom")
+      ($_ "inductive"))))
+(= (check:name $goal)
+   (case $goal
+     (((Value $_kind (Constant $c $_ps $_t) $_e $_claims) (check:spelled $c))
+      ((Axiom (Constant $c $_ps $_t) $_claims) (check:spelled $c))
+      ((Families (cons (Type $c $_constant $_ks $_says) $_types) $_records $_recs $_claims)
+       (check:spelled $c))
+      ($_ ()))))
+
+; A name as the list of its components.
+(= (check:spelled $c)
+   (if (== $c 0) ()
+       (let (cons (Pair $prefix $part) ())
+            (collapse (match &kernel:pairs (Pair $a $b $c) (Pair $a $b)))
+         (kernel:append (check:spelled $prefix) (cons $part ())))))
+(= (check:spelled-all $cs)
+   (case $cs
+     ((() ())
+      ((cons $c $more)
+       (let* (($name (check:spelled $c)) ($names (check:spelled-all $more)))
+         (cons $name $names))))))
+
+; ---- A record as the kernel reads it. Numerals are numbers and strings are lists of code
+; points. What says nothing to the kernel, like the names and kinds of binders, the hints and
+; the data of other tools, is checked here and left out.
+(= (check:as-record (JsonObject $pairs))
+   (let $read (check:payloads $pairs) (JsonObject $read)))
+(= (check:payloads $pairs)
+   (case $pairs
+     ((() ())
+      ((cons (JsonPair $tag $x) $more)
+       (let* (($y (check:payload $tag $x)) ($ys (check:payloads $more)))
+         (cons (JsonPair $tag $y) $ys))))))
+
+(= (check:payload $tag $x)
+   (case $tag
+     (("bvar" (if (check:is Index $x) $x (empty)))
+      ("natVal" (check:numeral $x))
+      ("strVal" (check:code-points $x))
+      ("lam" (check:binder $x))
+      ("forallE" (check:binder $x))
+      ("letE" (check:without "name" Name (check:without "nondep" Truth $x)))
+      ("mdata" (check:without "data" Data $x))
+      ("def" (check:without "all" Names (check:without "hints" Hints $x)))
+      ("thm" (check:without "all" Names $x))
+      ("opaque" (check:without "all" Names $x))
+      ("quot" (if (check:is Quotient-levels (check:field $x "levelParams")) $x (empty)))
+      ($_ $x))))
+(= (check:binder $x) (check:without "name" Name (check:without "binderInfo" Binder $x)))
+
+(= (check:field (JsonObject $pairs) $key) (kernel:only (kernel:values $pairs $key)))
+
+; X without its one value for KEY, which is as TEST says.
+(= (check:without $key $test $x)
+   (let* ((true (check:is $test (check:field $x $key))) ((JsonObject $pairs) $x)
+          ($others (check:others $pairs $key)))
+     (JsonObject $others)))
+(= (check:others $pairs $key)
+   (case $pairs
+     ((() ())
+      ((cons (JsonPair $key $_x) $more) (check:others $more $key))
+      ((cons $pair $more) (let $others (check:others $more $key) (cons $pair $others))))))
+
+(= (check:is $test $x)
+   (case $test
+     ((Name (case (collapse (kernel:at "in" $x)) (((cons $_name ()) true) ($_ false))))
+      (Names (case $x (((JsonArray $ids) (check:all Name $ids)) ($_ false))))
+      (Natural (if (kernel:do Ground $x) (kernel:do Natural $x) false))
+      (Index (if (check:is Natural $x) (< $x 1048576) false))
+      (Truth (if (== $x true) true (== $x false)))
+      (Data (case $x (((JsonObject $_pairs) true) ($_ false))))
+      (Binder (kernel:some (Is $x) ("default" "implicit" "strictImplicit" "instImplicit")))
+      (Hints (case $x (((JsonObject ((JsonPair "regular" $n))) (check:is Natural $n))
+                       ($_ (kernel:some (Is $x) ("opaque" "abbrev"))))))
+      (Quotient-levels (check:are-called ("u" "v") $x)))))
+(= (check:all $test $xs)
+   (case $xs
+     ((() true) ((cons $x $more) (if (check:is $test $x) (check:all $test $more) false)))))
+
+; The parameters of the quotient are called u, or u and v.
+(= (check:are-called $texts $x)
+   (case $x
+     (((JsonArray (cons $i ())) (check:is-called $i (index-atom $texts 0)))
+      ((JsonArray (cons $i (cons $j ())))
+       (if (check:is-called $i (index-atom $texts 0)) (check:is-called $j (index-atom $texts 1))
+           false))
+      ($_ false))))
+(= (check:is-called $id $text) (== (kernel:at "in" $id) (kernel:name (cons $text ()))))
+
+; ---- The world outside. The data of a line: its text is JSON. Numerals are texts of digits,
+; and strings are read by their code points.
+(= (check:decoded $line) (json:parse $line))
+(= (check:numeral $text) (let true (str:is-all-in digit $text) (str:string->number $text)))
+(= (check:code-points $text) (check:list (str:codepoint-values $text)))
+(= (check:list $xs)
+   (if (== (size-atom $xs) 0) ()
+       (let* (((cons $x $more) $xs) ($ys (check:list $more))) (cons $x $ys))))
+
+; What a source said before can be written down, one thing on each line. The source
+; (Written I) says it again from line I on, and nothing that searches is needed. The lines are
+; kept as (Line I TEXT).
+(= (witness:next (Written $i) $_goal)
+   (let* (((cons $text ()) (collapse (match &check:written (Line $i $x) $x)))
+          ((cons $witness ()) (collapse (catch (parse $text)))) ($next (+ $i 1)))
+     (Next $witness (Written $next))))
+
+; The verdict on a file with witnesses that are written in another. If one of them cannot be
+; read to its end, then nothing of it is, and the verdict is (Refused 0 (Unread PATH WHY)).
+(= (check:replay $export $witnesses)
+   (case (Pair (check:file $export) (check:file $witnesses))
+     (((Pair (Lines $lines) (Lines $said))
+       (let* (($_none (remove-atom &check:written (Line $_i $_text)))
+              ($_all (check:write &check:written 0 $said)))
+         (check:verdict $lines (Written 0))))
+      ((Pair (Lines $_lines) $unread) (Refused 0 $unread))
+      ((Pair $unread $_said) (Refused 0 $unread)))))
+(= (check:file $path)
+   (case (fs:read-lines $path)
+     (((Error $_call $why) (Unread $path $why)) ($lines (Lines $lines)))))
+(= (check:write $space $i $lines)
+   (case $lines
+     ((() true)
+      ((cons $line $more)
+       (let $_line (add-atom $space (Line $i $line)) (check:write $space (+ $i 1) $more))))))
+
+; The whole program: say the verdict, and leave with 0 if the file is verified, 1 if it is
+; refused and 2 if something is not proved. If the evaluator stops at a fault, then there is no
+; verdict on any part of the file: that is (Failed WHY), and the program leaves with 3.
+(= (check:main $export $witnesses)
+   (check:say (collapse (catch (check:replay $export $witnesses)))))
+(= (check:say $found)
+   (let* (($verdict (case $found
+                      (((cons (Error $_call $why) ()) (Failed $why))
+                       ((cons $one ()) $one)
+                       ($_ (Failed Undecided)))))
+          ($_said (println! $verdict))
+          ($status (case $verdict
+                     (((Verified $_n) 0) ((Verified $_n $_assuming) 0) ((Refused $_n $_line) 1)
+                      ((Unproved $_n $_kind $_name) 2) ($_ 3)))))
+     (system:exit $status)))

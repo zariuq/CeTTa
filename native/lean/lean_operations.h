@@ -36,6 +36,7 @@ enum {
 bool lean_propose_level_eq(LeanKernel *, LeanTerm, LeanTerm);
 LeanTerm lean_propose_product(LeanKernel *, LeanTerm, LeanTerm);
 LeanProof lean_program_head(LeanKernel *, LeanTerm, LeanTerm, bool, LeanTerm *);
+bool lean_expanding(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
 LeanProof lean_conversion(LeanKernel *, LeanTerm, LeanTerm, LeanTerm, LeanTerm *residual);
 LeanProof lean_proof_equality(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
 LeanProof lean_computation(LeanKernel *, LeanJustification, LeanTerm, LeanTerm, LeanProof, LeanProof);

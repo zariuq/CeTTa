@@ -1,0 +1,187 @@
+; The answer to a message does not depend on what was asked before, except through lines,
+; licences and declarations. Whether there is an answer is compared, and the line that a step
+; gives, read back as terms: the numbers of terms may differ.
+!(import! &self "lean_kernel_writer.metta")
+!(start)
+
+; ---- A line read back as terms.
+(= (tree $e)
+   (case (kernel:form $e)
+     (((App $f $a) (let* (($x (tree $f)) ($y (tree $a))) (Apply $x $y)))
+      ((Lam $a $b) (let* (($x (tree $a)) ($y (tree $b))) (Function $x $y)))
+      ((Pi $a $b) (let* (($x (tree $a)) ($y (tree $b))) (Product $x $y)))
+      ((Local $n $a) (let $x (tree $a) (Variable $n $x)))
+      ($form $form))))
+(= (scope-tree $s)
+   (case $s
+     ((() ())
+      ((cons (Free $n $x) $outer)
+       (let* (($y (tree $x)) ($ys (scope-tree $outer))) (cons (Free $n $y) $ys))))))
+(= (judgment $i)
+   (let* (((Proved $s $a $b $t) (kernel:line $i)) ($u (scope-tree $s)) ($x (tree $a)) ($y (tree $b)) ($z (tree $t)))
+     (Judgment $u $x $y $z)))
+(= (meaning $message)
+   (case (collapse (kernel:hear $message))
+     ((() Nothing)
+      ((cons $answer ())
+       (case $message (((Step $_step) (judgment $answer)) ((Laws $name $_roles) (Licensed $name)) ($_ Something)))))))
+
+; ---- A kernel that has heard nothing but some declarations and some steps: a type A with an
+; element a, F.{u} : Type u, and G.{u} : Type u := Sort u.
+(= (fresh)
+   (let* (($_s (kernel:start)) ($_i (change-state! &ids 1)))
+     (remove-atom &written (Written $_table $_what $_n))))
+(= (declared)
+   (let* (($_f (fresh)) ($_a (assume ("A") 0 (Sort (Succ Zero)))) ($_b (assume ("a") 0 (Const ("A") ())))
+          ($_c (assume ("F") 1 (Sort (Succ (Param 0)))))
+          ($_d (give "def" ("G") 1 (Sort (Succ (Param 0))) (Sort (Param 0))))
+          ($i (typed () (Const ("A") ()))) ($_j (typed () (Const ("a") ()))) ($x (step (Var 0 $i)))
+          ($_k (step (Bind Lam $x $i $x))) ($_l (step (Bind Pi $x $i $i))) ($_m (step (Equation (name ("G")) 0 (Zero)))))
+     true))
+
+; ---- The same message to a fresh kernel and after others.
+(= (after $messages $message)
+   (case $messages
+     ((() (meaning $message))
+      ((cons $first $more) (let $_answer (collapse (kernel:hear $first)) (after $more $message))))))
+(= (cold $message) (let $_d (declared) (after () $message)))
+(= (warm $messages $message) (let $_d (declared) (after $messages $message)))
+(= (alike $title $before $message $answered)
+   (let* (($x (cold $message)) ($y (warm $before $message)))
+     (verdict $title (and (== $x $y) (== $answered (not (== $x Nothing)))))))
+(= (number-of $x) (let* (($_d (declared)) ($_s (collapse (kernel:hear (Step (Sort $x $x)))))) (kernel:number $x)))
+(= (asks $before $asked)
+   (case $asked
+     ((() true)
+      ((cons (Pair $message $answered) $more)
+       (let* (($x (cold $message)) ($y (warm $before $message)))
+         (if (and (== $x $y) (== $answered (not (== $x Nothing)))) (asks $before $more)
+             (let $_w (println! (Asked $message cold $x warm $y)) false)))))))
+; LEVEL is right; its number says nothing, whether it was made before or not. This is so too
+; where the level does not matter for the comparison, as in IMax LEVEL Zero, which is Zero.
+(= (levels $title $level)
+   (let* (($n (number-of $level)) ($f (name ("F"))) ($g (name ("G"))) ($l (IMax $level Zero)) ($k (IMax $n Zero)))
+     (verdict $title
+       (asks ((Step (Sort $level $level)) (Step (Sort $l $l)) (Step (Const $f ($l) ($l))) (Step (Const $f ($level) ($level))))
+         ((Pair (Step (Sort $level $level)) true) (Pair (Step (Const $f ($level) ($level))) true) (Pair (Step (Equation $g 0 ($level))) true)
+          (Pair (Step (Sort $n $n)) false) (Pair (Step (Const $f ($n) ($n))) false) (Pair (Step (Const $f ($level) ($n))) false)
+          (Pair (Step (Const $f ($n) ($level))) false) (Pair (Step (Equation $g 0 ($n))) false)
+          (Pair (Step (Sort $l Zero)) true) (Pair (Step (Const $f (Zero) ($l))) true)
+          (Pair (Step (Sort $k Zero)) false) (Pair (Step (Sort Zero $k)) false)
+          (Pair (Step (Const $f ($k) (Zero))) false) (Pair (Step (Const $f (Zero) ($k))) false) (Pair (Step (Equation $g 0 ($k))) false))))))
+!(levels "the level one" (Succ Zero))
+!(levels "the successor of a parameter" (Succ (Param 0)))
+!(levels "a maximum" (Max (Param 0) (Succ Zero)))
+!(levels "a parameter" (Param 0))
+; In an empty kernel the level one gets the number 2.
+(= (alone $title $first $message)
+   (let* (($_f (fresh)) ($x (meaning $message)) ($_g (fresh)) ($right (meaning $first)) ($n (kernel:number (Succ Zero))) ($y (meaning $message)))
+     (verdict $title (and (== $n 2) (and (not (== $right Nothing)) (and (== $x Nothing) (== $y Nothing)))))))
+!(alone "a number where a sort has a level" (Step (Sort (Succ Zero) (Succ Zero))) (Step (Sort 2 2)))
+!(alone "in the second place only" (Step (Sort (Succ Zero) (Succ Zero))) (Step (Sort (Succ Zero) 2)))
+!(alone "a level with a number inside" (Step (Sort (Succ (Succ Zero)) (Succ (Succ Zero)))) (Step (Sort (Succ 2) (Succ 2))))
+!(alike "a level that is a list" ((Step (Sort Zero Zero))) (Step (Sort (Zero) (Zero))) false)
+!(alike "a level that is nothing" ((Step (Sort Zero Zero))) (Step (Sort () ())) false)
+; The number of a list in the place of the list.
+(= (number-after $messages $x) (let* (($_d (declared)) ($_a (after $messages End))) (kernel:number $x)))
+!(alike "the number of a list of levels" ((Step (Const (name ("F")) (Zero) (Zero))))
+  (Step (Const (name ("F")) (number-after () (Zero)) (number-after () (Zero)))) false)
+!(alike "the number of the empty list" ((Step (Const (name ("A")) () ()))) (Step (Const (name ("A")) 0 0)) false)
+
+; ---- The expressions in X, and X with the number of one of them in its place, wherever it
+; stands. Such a message says nothing, whatever was asked before.
+(= (inner $x) (if (== (get-metatype $x) Expression) (let $xs (inner-of $x) (cons $x $xs)) ()))
+(= (inner-of $xs) (case $xs ((() ()) ((cons $x $more) (let* (($a (inner $x)) ($b (inner-of $more))) (append $a $b))))))
+(= (with-number $x $part $n)
+   (if (== $x $part) $n (if (== (get-metatype $x) Expression) (each-with-number $x $part $n) $x)))
+(= (each-with-number $xs $part $n)
+   (case $xs ((() ()) ((cons $x $more) (let* (($y (with-number $x $part $n)) ($ys (each-with-number $more $part $n))) (cons $y $ys))))))
+
+; ---- A record that is refused leaves nothing behind: the right one is taken afterwards.
+(= (heard $title $wrong $right $answer)
+   (let* (($_f (fresh)) ($x (collapse (kernel:hear (Record $wrong)))) ($y (collapse (kernel:hear (Record $right)))))
+     (verdict $title (and (== $x ()) (== $y ($answer))))))
+(= (text-record $id $text) (JsonObject ((JsonPair "in" $id) (JsonPair "str" (JsonObject ((JsonPair "pre" 0) (JsonPair "str" $text)))))))
+!(heard "a number as a component that is a text" (text-record 1 5) (text-record 1 "5") Stored)
+!(heard "a list as one" (text-record 1 ("5")) (text-record 1 "5") Stored)
+!(heard "a truth value as one" (text-record 1 true) (text-record 1 "5") Stored)
+!(heard "a level of a name that is not there" (JsonObject ((JsonPair "il" 1) (JsonPair "param" 1))) (JsonObject ((JsonPair "il" 1) (JsonPair "succ" 0))) Stored)
+
+; ---- Random steps and laws, right ones and others, to one kernel after the other messages, and
+; each to a fresh one. Numbers of levels and of lists stand in the place of these now and then,
+; and one message in four is an earlier right one with a number for one of its expressions.
+!(change-state! &seed 271828182)
+(= (any $n) (let* (($s (get-state &seed)) ($t (% (* $s 48271) 2147483647)) ($_ (change-state! &seed $t))) (% $t $n)))
+; Only lines of the declarations, which both kernels have, or one that neither has.
+(= (a-line) (let* (($n (get-state &lines)) ($i (any (+ $n 1)))) (if (== $i $n) 999999 $i)))
+(= (some $what $k) (if (== $k 0) () (let* (($x (one-of $what)) ($xs (some $what (- $k 1)))) (cons $x $xs))))
+(= (one-of $what) (case $what ((Line (a-line)) (Level (a-level 3)))))
+(= (a-list $what) (let* (($k (any 3)) ($xs (some $what $k))) (if (== (any 9) 0) (kernel:number $xs) $xs)))
+(= (a-level $k)
+   (case (if (== $k 0) (any 3) (any 24))
+     ((0 Zero) (1 (Param 0)) (2 (Param 1))
+      (3 (let $l (a-level (- $k 1)) (Succ $l))) (4 (let $l (a-level (- $k 1)) (Succ $l)))
+      (5 (let* (($l (a-level (- $k 1))) ($m (a-level (- $k 1)))) (Max $l $m)))
+      (6 (let* (($l (a-level (- $k 1))) ($m (a-level (- $k 1)))) (IMax $l $m)))
+      (7 (let $l (a-level (- $k 1)) (kernel:number $l))) (8 (any 9)) (9 (let $l (a-level (- $k 1)) (cons $l ())))
+      ($n (index-atom (Zero (Param 0) (Succ Zero)) (% $n 3))))))
+(= (a-name) (index-atom (get-state &names) (any 5)))
+(= (a-number) (case (any 9) ((0 -1) (1 "1") (2 one) ($n (- $n 3)))))
+(= (a-message)
+   (let* (($i (a-line)) ($j (a-line)) ($k (a-line)) ($is (a-list Line)) ($js (a-list Line)) ($l (a-level 3)) ($m (a-level 2)) ($ls (a-list Level)) ($ms (a-list Level))
+          ($c (a-name)) ($n (a-number)))
+     (case (any 28)
+       ((0 (Step (Sort $l $l))) (1 (Step (Sort $l $l))) (2 (Step (Sort $l $m))) (3 (Step (Sort $m (Max $m $m))))
+        (4 (Step (Const $c $ls $ls))) (5 (Step (Const $c $ls $ls))) (6 (Step (Const $c $ls $ms))) (7 (Step (Equation $c 0 $ls))) (8 (Step (Equation $c 0 $ls)))
+        (9 (Step (Equation $c $i $ls))) (10 (Step (Var $n $i))) (11 (Step (Var $n $i))) (12 (Step (App $i $j))) (13 (Step (Bind Lam $i $j $k))) (14 (Step (Bind Pi $i $j $k)))
+        (15 (Step (Beta $is $j $js))) (16 (Step (Trans $i $j))) (17 (Step (Conv $i $j))) (18 (Step (Symm $i))) (19 (Step (Eta $i)))
+        (20 (Step (Successor $n))) (21 (Step (Characters $is $i))) (22 (Laws pred $is)) (23 (Step (Irrelevant $i $j $k)))
+        (24 (Step (Field $n $i $j $is $k))) (25 (Step (Project $i $j $is))) (26 (Step (Rebuild $i $j))) (27 (Step (Compute $i $is)))))))
+; An earlier message that had an answer, from case I on, with a number for one of the expressions
+; in its step.
+(= (an-earlier-one $i $count)
+   (case (collapse (match &cases (Case $i $m $x) (Pair $m $x)))
+     (((cons (Pair (Step $step) (Judgment $_s $_a $_b $_t)) ())
+       (let $parts (inner-of $step)
+         (if (== $parts ()) (an-earlier-one (+ $i 1) $count)
+             (let* (($part (index-atom $parts (any (size-atom $parts)))) ($other (with-number $step $part (kernel:number $part)))) (Step $other)))))
+      (() (a-message))
+      ($_ (an-earlier-one (+ $i 1) $count)))))
+(= (random-messages $k $count)
+   (if (== $k 0) true
+       (let* (($message (if (== $k $count) (a-message) (if (== (any 4) 0) (an-earlier-one (+ $k (+ 1 (any (- $count $k)))) $count) (a-message)))) ($x (meaning $message)) ($_c (add-atom &cases (Case $k $message $x)))) (random-messages (- $k 1) $count))))
+(= (the-same $k $answered)
+   (if (== $k 0) $answered
+       (let* (((cons (Pair $message $x) ()) (collapse (match &cases (Case $k $m $y) (Pair $m $y)))) ($y (cold $message))
+              ($_w (if (== $x $y) true (println! (Differs $message warm $x cold $y)))))
+         (if (== $x $y) (the-same (- $k 1) (if (== $x Nothing) $answered (+ $answered 1))) different))))
+(= (random-test $count)
+   (let* (($_d (declared)) ($n (get-state &kernel:line)) ($_l (change-state! &lines $n))
+          ($_n (change-state! &names ((name ("A")) (name ("a")) (name ("F")) (name ("G")) 77)))
+          ($_r (random-messages $count $count)) ($answered (the-same $count 0)))
+     (if (== $answered different) false (and (< 40 $answered) (< $answered (- $count 40))))))
+!(holds "random messages after others and alone" (collapse (random-test 400)))
+
+; ---- All that a search said about two exports: before each message the same one with a number for
+; one of its expressions, for each of them. None has an answer, and then the message has its own.
+; (A block has no use for the first two places of its proof, and does not look at them.)
+(= (none-answered $message $parts)
+   (case $parts
+     ((() true)
+      ((cons $part $more)
+       (let* (($n (kernel:number $part)) ($other (with-number $message $part $n)))
+         (if (== (collapse (kernel:hear $other)) ()) (none-answered $message $more)
+             (let $_w (println! (Answered $other)) false)))))))
+(= (again $message)
+   (let* (($ok (case $message (((Record $_r) true) ((Proof $_i $_j $ks) (none-answered $message (inner $ks)))
+                               ($_ (none-answered $message (inner $message)))))) ($_v (if $ok true (verdict $message false))))
+     (accepted-again $message)))
+!(fresh)
+!(change-state! &accepted 0)
+!(import! &self "data/shapes.metta")
+!(holds "what was said about the shapes" (collapse (<= 38 (get-state &accepted))))
+!(fresh)
+!(change-state! &accepted 0)
+!(import! &self "data/lets.metta")
+!(holds "what was said about the lets" (collapse (<= 23 (get-state &accepted))))
+!(summary warm)

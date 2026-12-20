@@ -5,6 +5,16 @@
 #include "eval.h"
 #include <string.h>
 
+const LeanVersion *lean_version(const char *format) {
+    static const LeanVersion versions[] = {
+        {.format="3.1.0", .evaluates_proofs=true},  /* Lean 4.29 to 4.37 */
+        {.format="3.2.0", .declares_features=true, .quotient_is_data=true, .has_byte_arrays=true, .extended_eta=true}  /* 4.38 */
+    };
+    for (size_t i = 0; format && i < sizeof versions / sizeof *versions; ++i)
+        if (!strcmp(format, versions[i].format)) return versions+i;
+    return NULL;
+}
+
 bool lean_fail(LeanKernel *k, LeanVerdict status, const char *reason) {
     if (k->status == LEAN_ACCEPT) {
         k->status = status;
@@ -73,6 +83,7 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEng
         [L_SORT]="lean:sort", [L_CONST]="lean:const", [L_APP]="lean:app",
         [L_LAM]="lean:lam", [L_PI]="lean:pi", [L_LET]="lean:let",
         [L_PROJ]="lean:proj", [L_NAT]="lean:natVal", [L_STRING]="lean:strVal",
+        [L_BYTES]="lean:byteArrayVal",
         [L_ZERO]="lean:zero", [L_SUCC]="lean:succ", [L_MAX]="lean:max",
         [L_IMAX]="lean:imax", [L_PARAM]="lean:param", [L_NAME]="lean:str",
         [L_NUMBER]="lean:num", [L_SCOPE]="lean:context"
@@ -82,6 +93,7 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEng
     *k = (LeanKernel){.engine = engine, .policy = opts->profile,
         .remaining = opts->max_steps, .attempt = LEAN_ATTEMPT,
         .stack_anchor = stack.anchor, .stack_budget = stack.budget_bytes};
+    k->version = lean_version("3.1.0");
     k->borrowed_terms = terms != NULL;
     k->terms = terms ? terms : tc_terms_new();
     if (!k->terms || !(k->binder = tc_binder_new(k->terms)))
@@ -112,6 +124,12 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEng
     k->list = lean_name(k, "List");
     k->cons = lean_name(k, "List.cons");
     k->nil_ctor = lean_name(k, "List.nil");
+    k->byte_array = lean_name(k, "ByteArray");
+    k->byte_size = lean_name(k, "ByteArray.size");
+    k->byte_get = lean_name(k, "ByteArray.getAsNat!");
+    k->byte = lean_name(k, "UInt8");
+    k->byte_of_nat = lean_name(k, "UInt8.ofNat");
+    k->array_of_list = lean_name(k, "Array.mk");
     k->eq = lean_name(k, "Eq");
     k->quot[0] = lean_name(k, "Quot");
     k->quot[1] = lean_name(k, "Quot.mk");
@@ -138,7 +156,7 @@ static void clear(TcTermMemo *memo) {
 void lean_begin(LeanKernel *k, LeanTerm parameters) {
     lean_end_evaluation(k);
     k->parameters = parameters;
-    k->graph.size = 0;
+    k->graph.size = k->graph.input_count = 0;
     k->graph.reads.count = k->graph.reads.used = 0;
     k->graph.formation = k->graph.witness = 0;
     clear(&k->graph.inferred);
@@ -155,6 +173,7 @@ void lean_begin(LeanKernel *k, LeanTerm parameters) {
 
 void lean_graph_free(LeanGraph *g) {
     free(g->nodes);
+    free(g->inputs);
     free(g->inferred.slots);
     free(g->compared.slots);
     free(g->blocked.slots);
@@ -265,7 +284,7 @@ static LeanTerm instantiate(LeanKernel *k, LeanTerm t, const LevelSubstitution *
         out = part(k, map->levels, i);
         if (!out) return 0;
     } else if (op != L_VAR && op != L_NAME && op != L_NUMBER && op != L_ZERO &&
-               op != L_NAT && op != L_STRING) {
+               op != L_NAT && op != L_STRING && op != L_BYTES) {
         uint32_t n = width(k, t);
         LeanTerm local[8];
         LeanTerm *args = n <= 8 ? local : malloc(n * sizeof(*args));

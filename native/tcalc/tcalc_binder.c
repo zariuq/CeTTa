@@ -6,7 +6,7 @@
 #include <string.h>
 
 enum { HAS_APPLICATION = 1, HAS_BUILDER = 2, RANGE_HIGH = 4, INFO_KNOWN = 8, HAS_LOCAL_NAME = 16 };
-enum { EDIT_CACHE_SIZE = 4096, SHORT_SPINE = 3 };
+enum { EDIT_CACHE_SIZE = 4096, SHORT_SPINE = 3, LONG_SPINE = 6 };
 
 typedef struct {
     uint64_t loose;
@@ -59,6 +59,9 @@ struct TcBinder {
     ProductWork products;
     EditEntry *substitutions, *shifts;
     InstanceEntry *instances;
+    /* A producer followed by its consumer often opens the same longer
+     * prefix twice. Keep just the last such exact substitution. */
+    struct { TcTerm body, args[LONG_SPINE], result; uint32_t count; } last;
     uint64_t collection;
 };
 
@@ -94,6 +97,7 @@ void tc_binder_forget_recycled(TcBinder *binder) {
         memset(binder->shifts, 0, EDIT_CACHE_SIZE * sizeof *binder->shifts);
     if (binder->instances)
         memset(binder->instances, 0, EDIT_CACHE_SIZE * sizeof *binder->instances);
+    binder->last.count = 0;
     binder->collection = binder->terms->collections;
 }
 
@@ -675,6 +679,10 @@ TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, 
             if (cached->body == body && cached->count == count &&
                 !memcmp(cached->args, args, count * sizeof(*args))) return cached->result;
         }
+    } else if (count <= LONG_SPINE) {
+        if (binder->collection != binder->terms->collections) tc_binder_forget_recycled(binder);
+        if (binder->last.body == body && binder->last.count == count &&
+            !memcmp(binder->last.args, args, count * sizeof(*args))) return binder->last.result;
     }
     for (uint32_t j = 0; j < count; ++j) if (!args[j]) return 0;
     BinderEdit edit = {.binder=binder, .arguments=args, .images=count, .scoped=true};
@@ -685,6 +693,11 @@ TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, 
         cached->count = count;
         cached->result = result;
         memcpy(cached->args, args, count * sizeof(*args));
+    } else if (result && count > SHORT_SPINE && count <= LONG_SPINE) {
+        binder->last.body = body;
+        binder->last.count = count;
+        binder->last.result = result;
+        memcpy(binder->last.args, args, count * sizeof(*args));
     }
     return result;
 }

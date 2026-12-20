@@ -1,0 +1,24 @@
+import "PeTTa.module" as petta
+
+-- The closed program has linked str:concat. Its text operands are already
+-- values. Other string services and the loading of files remain outside.
+Module PeTTaText {
+  Theory Definition() {
+    petta.Core()
+    Rewrites {
+      "isUnstated.str:concat". |- "isUnstated"("str:concat"()) ~> "ff"();
+      "kindOf.str:concat". |- "kindOf"("str:concat"()) ~> "primitive"("held-none"(), "binary"("str:concat"()));
+      "str:concat.texts". a:Text, b:Text, c:Text, s:Store |
+        "text-append"(a, b, c)
+        |- "applyTwo"("str:concat"(), "grounded"("string"(a)), "grounded"("string"(b)), s)
+           ~> "ok"(s, "::"("grounded"("string"(c)), "[]"()));
+      "str:concat.left". x:Atom, y:Atom, s:Store |
+        "isString"(x) ~> "ff"()
+        |- "applyTwo"("str:concat"(), x, y, s) ~> "error"("notStated"("symbol"("str:concat"())));
+      "str:concat.right". a:Text, y:Atom, s:Store |
+        "isString"(y) ~> "ff"()
+        |- "applyTwo"("str:concat"(), "grounded"("string"(a)), y, s) ~> "error"("notStated"("symbol"("str:concat"())));
+    }
+  }
+  theory Definition()
+}

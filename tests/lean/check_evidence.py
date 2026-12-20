@@ -171,7 +171,7 @@ def laws(binary):
 
 def proposals(binary, data, work=9000):
     out = run([binary, "--lang", "petta", "--no-results", "-e",
-               f'!(import! &self "lib/lean_export.metta") !(lean:propose-compact {work})'],
+               f'!(import! &self "lib/lean_packets.metta") !(lean:propose {work})'],
               stdin=data)
     lines = list(map(json.loads, out.splitlines()))
     require(lines, "no evidence or trailer")
@@ -330,6 +330,17 @@ def check_stream(replay, binary, source, app):
     run(dry, stdin=pack(app), contains=b"VERIFIED")
     run(dry, stdin=pack(app[:-1]), expect=2, contains=b"missing evidence")
     run(dry, stdin=pack(app + app[-1:]), expect=2, contains=b"unexpected proof")
+    # A caller may raise or lower the source tree budget during replay.
+    # This leaves work accounting and every receipt bound in force.
+    sized = [*replay, "--source-nodes", "2097152"]
+    run([*sized, "--check", source], stdin=pack(app), contains=b"VERIFIED")
+    run([*sized, "--live", binary, "9000", "-"], stdin=data, contains=b"VERIFIED")
+    run([*replay, "--source-nodes", "1", "--check", source],
+        stdin=pack(app), expect=2, contains=b"exceeds limit")
+    for args in ([], ["0", "--check", source], ["x", "--check", source],
+                 ["5", "base", source, "receipt"],
+                 ["5", "--live", binary, "9000", "-", "base", "out", "claim", "record"]):
+        run([*replay, "--source-nodes", *args], expect=2, contains=b"source node budget")
     run(live, stdin=data + b'{"bad":0}\n', expect=1, contains=b"REJECT")
     run([*replay, "--live", binary, "1", "-"], stdin=data, expect=2, contains=b"work allowance")
 

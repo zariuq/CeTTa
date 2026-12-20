@@ -183,7 +183,7 @@ static bool hash_expr(const LeanKernel *k, Hashes *h, LeanTerm term) {
         size_t before = stack.size;
 #define REQUIRE(t) do { LeanTerm item = (t); if (item && !tc_memo_get(&h->done, item)) ok &= push(&stack, item); } while (0)
         switch (kind) {
-        case L_VAR: case L_ZERO: case L_STRING: case L_NAT: break;
+        case L_VAR: case L_ZERO: case L_STRING: case L_BYTES: case L_NAT: break;
         case L_PARAM: case L_SUCC: case L_NUMBER: case L_NAME: case L_SORT: REQUIRE(x); break;
         case L_CONST:
             REQUIRE(x);
@@ -216,6 +216,7 @@ static bool hash_expr(const LeanKernel *k, Hashes *h, LeanTerm term) {
         case L_LET: v = mix(mix(mix(8, known(h,x)), known(h,y)), known(h,body_of(k,e))); break;
         case L_NAT: v = mix(9, low_word(k,x)); break;
         case L_STRING: v = bytes_hash(k, 10, x); break;
+        case L_BYTES: v = bytes_hash(k, 12, x); break;
         case L_PROJ: v = mix(mix(mix(11, known(h,x)), index_of(k,y)), known(h,third(k,e))); break;
         default: ok = false; continue;
         }
@@ -270,6 +271,11 @@ bool lean_collect(const LeanKernel *k, LeanReferences *r, LeanTerm x, bool trans
         case L_STRING:
             ok = push(r, k->string) && push(r, k->string_of_list) && push(r, k->character) &&
                  push(r, k->char_of_nat) && push(r, k->list) && push(r, k->cons) && push(r, k->nil_ctor);
+            /* fall through */
+        case L_BYTES:
+            if (tag(k, e) == L_BYTES || k->version->has_byte_arrays)
+                ok = ok && push(r, k->byte_array) && push(r, k->array_of_list) && push(r, k->byte) &&
+                     push(r, k->byte_of_nat) && push(r, k->list) && push(r, k->cons) && push(r, k->nil_ctor);
             /* fall through */
         case L_NAT: ok = ok && push(r, k->nat) && push(r, k->nat_zero) && push(r, k->nat_succ); break;
         case L_CONST: ok = push(r, first(k,e)); break;
@@ -370,6 +376,7 @@ LeanVerdict lean_history_check(LeanHistory *h, FILE *input, bool extend, LeanObs
     LeanKernel *k = h->kernels;
     size_t count = k->count, roots = h->size, collect_at = h->collect_at;
     uint8_t quot = k->quot_seen;
+    const LeanVersion *version = k->version;
     LeanVerdict verdict = lean_history_read(h, input, &(CettaLeanCliOpts){0});
     *out = (LeanObservation){.added=h->size-roots};
     if (verdict != LEAN_ACCEPT) {
@@ -384,6 +391,7 @@ LeanVerdict lean_history_check(LeanHistory *h, FILE *input, bool extend, LeanObs
         for (size_t j = 0; j < h->engines; ++j) {
             LeanKernel *engine = k+j;
             lean_restore(engine, count, quot);
+            engine->version = version;
             engine->status = LEAN_ACCEPT;
             engine->reason = NULL;
             engine->conflict = 0;

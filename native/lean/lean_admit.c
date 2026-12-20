@@ -75,6 +75,11 @@ static LeanTerm relation(LeanKernel *k, LeanTerm a) {
     return arrow(k, a, arrow(k, a, k->prop));
 }
 
+/* The universe of a quotient of a type in universe u. */
+static LeanTerm quotient_level(LeanKernel *k, LeanTerm u) {
+    return k->version->quotient_is_data ? LEAN_NODE(k, L_MAX, succ(k, k->zero), u) : u;
+}
+
 static LeanTerm quotient_type(LeanKernel *k, unsigned i, LeanTerm u, LeanTerm v) {
     LeanTerm a = local_name(k, 0), r = local_name(k, 1), b = local_name(k, 2);
     LeanTerm f = local_name(k, 3), x = local_name(k, 4), y = local_name(k, 5);
@@ -82,7 +87,7 @@ static LeanTerm quotient_type(LeanKernel *k, unsigned i, LeanTerm u, LeanTerm v)
     LeanTerm rest;
     switch (i) {
     case 0:
-        rest = sort(k, u);
+        rest = sort(k, quotient_level(k, u));
         break;
     case 1:
         rest = arrow(k, a, quot);
@@ -184,7 +189,7 @@ static bool axiom_allowed(LeanKernel *k, const LeanDecl *d) {
     if (!k->quot_seen) return false;
     LeanTerm quot = app2(k, at_level(k, k->quot[0], u), a, b);
     LeanTerm mk = app2(k, at_level(k, k->quot[1], u), a, b);
-    LeanTerm eq = app3(k, at_level(k, k->eq, u), quot, app(k, mk, x), app(k, mk, y));
+    LeanTerm eq = app3(k, at_level(k, k->eq, quotient_level(k, u)), quot, app(k, mk, x), app(k, mk, y));
     return d->type == forall(k, a, sort(k, u), forall(k, b, relation(k, a),
         forall(k, x, a, forall(k, y, a, arrow(k, app2(k, b, x, y), eq)))));
 }
