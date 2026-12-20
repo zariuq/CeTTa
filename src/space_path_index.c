@@ -653,6 +653,8 @@ static PathProjection path_project_atom(const CettaSpacePathIndex *index,
             return PATH_MISS;
         atom = atom->expr.elems[index->path[depth++]];
     }
+    if (index->kind == CETTA_SPACE_PATH_VARIABLE_KEY)
+        return PATH_MISS;  /* Image variables were retained as uncertain. */
     if (index->kind == CETTA_SPACE_PATH_TERM_KEY) {
         if (!path_exact_atom(atom))
             return PATH_UNCERTAIN;
@@ -810,6 +812,12 @@ static PathProjection path_project_column(const CettaSpacePathIndex *index,
     if (!header)
         return path_project_atom(index, term_universe_peek_atom(universe, id),
                                  index->path_len, key);
+    if (index->kind == CETTA_SPACE_PATH_VARIABLE_KEY) {
+        if (header->tag != ATOM_VAR)
+            return tu_hdr_is_carrier(universe, header) ? PATH_UNCERTAIN : PATH_MISS;
+        *key = var_id_mix(tu_var_id(universe, id));
+        return PATH_KEY;
+    }
     if (header->tag == ATOM_VAR)
         return PATH_UNCERTAIN;
     if (index->kind == CETTA_SPACE_PATH_TERM_KEY) {
@@ -2205,8 +2213,8 @@ void space_path_index_rent(Space *space, CettaCount occurrence_count) {
     *rent = occurrence_count > UINT64_MAX - *rent ? UINT64_MAX : *rent + occurrence_count;
 }
 
-bool space_path_index_lead_candidates(Space *space, Atom *pattern, bool build,
-                                      CettaIndex **out, CettaIndex *count) {
+static bool path_lead_candidates(Space *space, Atom *pattern, bool build,
+                                 bool rigid_variables, CettaIndex **out, CettaIndex *count) {
     SPACE_MAINTAIN(maintenance, space);
     space_dense_settle_for_pattern(space, pattern);
     if (!space || !space->native.universe || !out || !count || space->overlay_base ||
@@ -2224,6 +2232,17 @@ bool space_path_index_lead_candidates(Space *space, Atom *pattern, bool build,
     space->match_backend.native.path_query_depth++;
     if (!path_generation_current(space))
         space_path_indexes_retire(space);
+    if (rigid_variables && atom_has_vars(pattern)) {
+        for (CettaExprIndex p = 1u; p < pattern->expr.len; p++) {
+            const Atom *column = pattern->expr.elems[p];
+            if (!column || column->kind != ATOM_VAR)
+                continue;
+            CettaSpacePathIndex *index = path_index_for(space, CETTA_SPACE_PATH_VARIABLE_KEY,
+                                                        &p, 1u, true, build);
+            return index && path_candidates(space, index, pattern, var_id_mix(column->var_id),
+                                             true, out, count);
+        }
+    }
     if (build && pattern->expr.len > CETTA_INDEX_CHILD_TOKEN_LIMIT) {
         uint64_t key = 0u;
         CettaSpacePathIndex *wide = path_wide_index(space, pattern, &key, true);
@@ -2258,6 +2277,16 @@ bool space_path_index_lead_candidates(Space *space, Atom *pattern, bool build,
         return index && path_candidates(space, index, pattern, key, true, out, count);
     }
     return false;
+}
+
+bool space_path_index_lead_candidates(Space *space, Atom *pattern, bool build,
+                                      CettaIndex **out, CettaIndex *count) {
+    return path_lead_candidates(space, pattern, build, false, out, count);
+}
+
+bool space_path_index_equal_candidates(Space *space, Atom *term, bool build,
+                                       CettaIndex **out, CettaIndex *count) {
+    return path_lead_candidates(space, term, build, true, out, count);
 }
 
 bool space_path_index_posting_open(Space *space, const CettaSpacePostingRead *read,

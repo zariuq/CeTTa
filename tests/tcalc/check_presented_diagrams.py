@@ -309,7 +309,7 @@ def test_members(evaluate):
     wrong = renamed.replace("DerivedTemplate 1", "DerivedTemplate 2")
     bare, whole, fixed, short, carried, long, bad, unary = evaluate(
         "member-arity", action(constructor("(members bare)")), action(wrapped),
-        action(constructor("(collect bare)")), image(0), action(renamed, packed),
+        action(constructor("(collect bag bare)")), image(0), action(renamed, packed),
         image(7), action(wrong, packed), action(renamed))
     assert bare == '(Ok (variadic "Group" (HashBag "Item")))' and whole == f'(Ok {packed})', (bare, whole)
     assert fixed == unary == '(TransportPending carrier-image "Group")', (fixed, unary)

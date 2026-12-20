@@ -464,7 +464,51 @@ static void enumerated_roots(void) {
     tc_terms_free(t);
 }
 
+/* Each supplied argument can be read under different binder depths.
+ * A collision on the last argument is not enough for reuse. */
+static void simultaneous_arguments(void) {
+    TcTerms *terms = tc_terms_new();
+    TcBinder *binder = tc_binder_new(terms);
+    assert(terms && binder);
+    TcTerm zero = index_term(terms, 0), one = index_term(terms, 1);
+    TcTerm closed = tc_binder_term(terms, TC_BINDER_LAMBDA, &zero, 1);
+    TcTerm args[65];
+    for (unsigned j = 0; j < 65; ++j) args[j] = tc_integer(terms, 100 + j);
+    for (uint32_t count = 1; count <= 65; ++count) {
+        /* A loose index beyond the entire vector must still shift. */
+        assert(tc_binder_instantiate(binder, index_term(terms, count + 1), args, count) == one);
+        for (uint32_t j = 0; j < count; ++j) {
+            TcTerm ref = index_term(terms, count - 1 - j);
+            TcTerm under = index_term(terms, count - j);
+            TcTerm lambda = tc_binder_term(terms, TC_BINDER_LAMBDA, &under, 1);
+            TcTerm body = tc_expression(terms, (TcTerm[]){symbol(terms, "pair"), ref, lambda}, 3);
+            TcTerm original = args[j];
+            TcTerm values[] = {original, zero, closed, one, original};
+            for (unsigned i = 0; i < sizeof values / sizeof *values; ++i) {
+                args[j] = values[i];
+                TcTerm raised = values[i] == zero ? one :
+                    values[i] == one ? index_term(terms, 2) : values[i];
+                TcTerm result = tc_binder_term(terms, TC_BINDER_LAMBDA, &raised, 1);
+                TcTerm pair = tc_expression(terms,
+                    (TcTerm[]){symbol(terms, "pair"), values[i], result}, 3);
+                assert(tc_binder_instantiate(binder, body, args, count) == pair);
+                assert(tc_binder_instantiate(binder, ref, args, count) == values[i]);
+                assert(tc_binder_instantiate(binder, closed, args, count) == closed);
+                assert(tc_binder_instantiate(binder, body, args, count) == pair);
+            }
+            args[j] = 0;
+            assert(!tc_binder_instantiate(binder, closed, args, count));
+            assert(!tc_binder_instantiate(binder, zero, args, count));
+            assert(!tc_binder_instantiate(binder, body, args, count));
+            args[j] = original;
+        }
+    }
+    tc_binder_free(binder);
+    tc_terms_free(terms);
+}
+
 int main(void) {
+    simultaneous_arguments();
     child_cursor();
     term_index_survivors();
     pinned_recycled_parent();

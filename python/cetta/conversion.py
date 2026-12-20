@@ -15,11 +15,24 @@ from . import Callback, Symbol
 def _wire(x):
     if isinstance(x, Symbol):
         return x.name
-    if type(x) is int and x >= 0:
+    if type(x) is bool or (type(x) is int and x >= 0):
         return x
     if isinstance(x, tuple):
         return [_wire(t) for t in x]
     raise ValueError("outside scoped mathematical syntax")
+
+
+def _same_syntax(left, right):
+    """Equality on validated articles. A Boolean is not a level or index."""
+    if left is right:
+        return True
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, tuple):
+        return len(left) == len(right) and all(
+            _same_syntax(x, y) for x, y in zip(left, right)
+        )
+    return left == right
 
 
 class _Review:
@@ -106,7 +119,7 @@ class EquationPlan(_Review):
 def linked_payload(batch, lines):
     """Factor one identical scoped document, never a partial or inferred match."""
     if len(batch) < 2 or not all(
-        line != "null" and len(a) == 5 and a[1] == batch[0][1]
+        line != "null" and len(a) == 5 and _same_syntax(a[1], batch[0][1])
         for a, line in zip(batch, lines)
     ):
         return "\n".join(lines) + "\n"
@@ -132,7 +145,7 @@ def contract_payload(batch, lines):
     """Factor exactly the shared proof, fixed input and requested family."""
     if len(batch) < 2 or not all(
         line != "null" and isinstance(a, tuple) and len(a) == 7 and
-        a[0] == Symbol("EquationContract") and a[4:] == batch[0][4:]
+        a[0] == Symbol("EquationContract") and _same_syntax(a[4:], batch[0][4:])
         for a, line in zip(batch, lines)
     ):
         return "\n".join(lines) + "\n"
@@ -165,12 +178,65 @@ class Staging(_Review):
     verdicts = ("Established", "ChangedSource", "Unresolved", "Outside")
 
 
+def _article_wire(x):
+    """Keep source symbols apart from string-valued constructor labels."""
+    if isinstance(x, Symbol):
+        return {"symbol": x.name}
+    if type(x) is str or type(x) is bool or (type(x) is int and x >= 0):
+        return x
+    if isinstance(x, tuple):
+        return [_article_wire(t) for t in x]
+    raise ValueError("outside scoped inference syntax")
+
+
+class ConstructorReview(_Review):
+    """Replay named constructor readings against the receiving signature."""
+    default_name = "host:constructors"
+    verdicts = ("Unresolved", "Outside", "IndexLimit", "ExpansionLimit", "ExposureLimit")
+
+    @staticmethod
+    def _kind(article):
+        if isinstance(article, tuple):
+            if len(article) == 4 and article[0] in (Symbol("Constructor"), Symbol("Catalogue")):
+                return article[0].name
+            if (len(article) == 5 and article[0] == Symbol("Occurrence")
+                    and type(article[2]) is int and article[2] >= 0):
+                return "Occurrence"
+            if len(article) == 3 and article[0] == Symbol("Opening"):
+                return "Opening"
+        return None
+
+    def _line(self, article):
+        if self._kind(article) is None:
+            return "null"
+        return json.dumps(_article_wire(article), ensure_ascii=True, separators=(",", ":"))
+
+    def _accept(self, article, verdict):
+        if verdict in ("ConstructorChecked", "CatalogueChecked", "OccurrenceChecked"):
+            return self._kind(article) == verdict.removesuffix("Checked")
+        if verdict in ("LayerChecked", "DifferentResidual"):
+            return self._kind(article) == "Opening"
+        return super()._accept(article, verdict)
+
+
 class Formation(_Review):
     """Review declarations and clients in order over the natural-number basis."""
     default_name = "host:formation"
     verdicts = ("Formed", "Checked", "Abstracted", "Interpreted", "Computes", "Agrees", "ExpansionLimit",
+                "MaterialFamily", "MaterialMember", "WitnessMismatch", "IndexLimit",
                 "BadShape", "TooLarge", "Conflict",
                 "UnknownName", "Unresolved", "Outside")
+
+    def _accept(self, article, verdict):
+        kind = article[:1] if isinstance(article, tuple) else ()
+        limits = ("BadShape", "TooLarge", "Conflict", "UnknownName",
+                  "Unresolved", "ExpansionLimit", "Outside")
+        members = ("MaterialMember", "WitnessMismatch", "IndexLimit")
+        if kind == (Symbol("MaterialMember"),) or verdict in members:
+            return kind == (Symbol("MaterialMember"),) and verdict in members + limits
+        if kind == (Symbol("MaterialFamily"),) or verdict == "MaterialFamily":
+            return kind == (Symbol("MaterialFamily"),) and verdict in ("MaterialFamily",) + limits
+        return super()._accept(article, verdict)
 
 
 def kernel_payload(batch, lines):
@@ -185,7 +251,7 @@ def kernel_payload(batch, lines):
         return "\n".join(lines) + "\n"
     n = 0
     for row in zip(*(a[1] for a in batch)):
-        if not all(x == row[0] for x in row[1:]):
+        if not all(_same_syntax(x, row[0]) for x in row[1:]):
             break
         n += 1
     if n < 2:

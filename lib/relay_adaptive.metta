@@ -1,6 +1,6 @@
 !(import! &self relay_consultation)
 
-(: Direction (Inductive 0 (Sort 0) (Constructors (Left Direction) (Right Direction))))
+!(import! &self relay_direction)
 
 ; Sites are ordinals of the actual interactions, including choices.
 ; Neither the source traversal nor an unselected arm contributes one.

@@ -541,7 +541,7 @@
                       ($genSorts (LCons (cek:state-sort) (cek:kont-sorts $active)))
                       ($genGrules (cek:append (cek:sort-grules $active) (cek:frame-grules $strs)))
                       ($genCtors (cek:labels $genGrules)))
-                 (if (cek:any-member $genSorts $sorts)
+                 (if (cek:any-member (gslt:base-types $genSorts) (gslt:base-types $sorts))
                      (cek:refused "a generated CEK sort the module already declares" $genSorts)
                  (if (cek:any-member $genCtors (cek:labels $grules))
                      (cek:refused "a generated CEK constructor the module already declares" $genCtors)
@@ -561,7 +561,7 @@
                                     (none
                                      (Generated
                                        (language $name
-                                         (cek:append $sorts $genSorts)
+                                         (gslt:extend-sorts $sorts $genSorts)
                                          (cek:append $grules $genGrules)
                                          $eqs
                                          $all-rules)
@@ -725,10 +725,10 @@
                           ($hidden (cek:except (cek:rule-names $rs) $live)))
                      (case (cek:first-dup (cek:labels $added) (cek:labels $grammar))
                        (((some $bad) (cek:refused "a value-root control constructor already exists" $bad))
-                        (none (if (cek:any-member $addedSorts $ss) (cek:refused "a value-root work sort already exists" $addedSorts)
+                        (none (if (cek:any-member (gslt:base-types $addedSorts) (gslt:base-types $ss)) (cek:refused "a value-root work sort already exists" $addedSorts)
                           (case (cek:first-dup (cek:rule-names $all) $hidden)
                             ((none (case (cek:service-control (cek:premise-heads $rs $heads) $gs $rs $state $active $live)
-                               (((Ok $control) (Generated (language $n (cek:append $ss $addedSorts) (cek:append $grammar $added) $es $all) $control))
+                               (((Ok $control) (Generated (language $n (gslt:extend-sorts $ss $addedSorts) (cek:append $grammar $added) $es $all) $control))
                                 ($bad $bad))))
                              ((some $collision) (cek:refused "a value-root rule name collides with another rule" $collision))))))))))
                   ($bad $bad))))

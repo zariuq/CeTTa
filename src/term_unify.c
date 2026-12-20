@@ -56,6 +56,10 @@ static bool record_variable(const Atom *a, void *ctx) {
     return a->kind == ATOM_VAR && !cetta_var_map_lookup(support, a->var_id) &&
            !cetta_var_map_add(support, a->var_id, (Atom *)a);
 }
+static bool closed_branch(const Atom *a, void *unused) {
+    (void)unused;
+    return !atom_has_vars(a);
+}
 
 static bool extend_support(CettaVarMap *support, Atom *a) {
     if (!a || !atom_has_vars(a))
@@ -63,7 +67,7 @@ static bool extend_support(CettaVarMap *support, Atom *a) {
     if (a->kind == ATOM_VAR)
         return !record_variable(a, support);
     bool complete = false;
-    return !atom_graph_any_checked(a, record_variable, NULL, support, SIZE_MAX, &complete) &&
+    return !atom_graph_any_checked(a, record_variable, closed_branch, support, SIZE_MAX, &complete) &&
            complete;
 }
 
@@ -122,7 +126,8 @@ static Atom *seal_graph(Arena *arena, Atom *value, VarId binder, CettaTermConstr
             goto done;
         uint32_t node;
         if (!cetta_u64_index_find(&nodes, (uintptr_t)key, &node)) {
-            a = term_graph_open_compound(arena, a, names);
+            CettaTermGraphKind kind;
+            a = term_graph_open_labelled(arena, a, names, &kind);
             if (!a)
                 goto done;
             if (a->kind == ATOM_VAR) {
@@ -139,7 +144,7 @@ static Atom *seal_graph(Arena *arena, Atom *value, VarId binder, CettaTermConstr
                             goto done;
                     }
                 }
-            } else if (cetta_term_is_nil(a, names)) {
+            } else if (kind == CETTA_TERM_GRAPH_NIL) {
                 node = term_graph_add_nil(graph);
             } else if (a->kind == ATOM_EXPR) {
                 if (!a->expr.len || a->expr.len - 1 > UINT32_MAX ||
@@ -147,7 +152,7 @@ static Atom *seal_graph(Arena *arena, Atom *value, VarId binder, CettaTermConstr
                     goto done;
                 SymbolId name = a->expr.elems[0]->sym_id;
                 uint32_t arity = (uint32_t)(a->expr.len - 1);
-                node = name == names.cell && arity == 2
+                node = kind == CETTA_TERM_GRAPH_CELL
                            ? term_graph_add_cell(graph)
                            : term_graph_add_compound(graph, name, arity);
                 if (arity > SIZE_MAX - count ||
@@ -230,7 +235,7 @@ static CettaUnifyStatus refused(Undo *undo, BindingsBuilder *b, Arena *arena, At
     if (!resolved)
         return CETTA_UNIFY_CAPACITY;
     bool complete = false;
-    if (!atom_graph_any_checked(resolved, same_variable, NULL, &var->var_id, SIZE_MAX, &complete) ||
+    if (!atom_graph_any_checked(resolved, same_variable, closed_branch, &var->var_id, SIZE_MAX, &complete) ||
         !complete)
         return CETTA_UNIFY_CAPACITY;
     if (policy->cycles == CETTA_CYCLE_FAIL)
@@ -304,6 +309,17 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
     CettaTermMatchPair small[16], *work = small;
     size_t count = 0, cap = sizeof(small) / sizeof(*small);
     unsigned budget = policy->prefix;
+    /* A direct equation of two slots in one frame can point back to
+     * the lower slot. Repeatedly naming an existing variable then
+     * leaves its earlier reads short. Children of a matched head
+     * retain the caller's orientation for their whole traversal. */
+    if (left->kind == ATOM_VAR && right->kind == ATOM_VAR &&
+        cetta_frame_identity_eq(left->var_id.epoch, right->var_id.epoch) &&
+        left->var_id.base > right->var_id.base) {
+        Atom *prior = right;
+        right = left;
+        left = prior;
+    }
     CettaUnifyStatus result = CETTA_UNIFY_OK;
     for (;;) {
         Atom *original_left = left, *original_right = right;
@@ -368,14 +384,19 @@ CettaUnifyStatus cetta_unify_compounds(SearchContext *search, Atom *left, Atom *
                 }
                 if (atom_is_rational_value(left) || atom_is_rational_value(right)) {
                     checkpoint(&undo);
-                    left = term_graph_open_compound(a, left, policy->constructors);
-                    right = term_graph_open_compound(a, right, policy->constructors);
+                    CettaTermGraphKind x, y;
+                    left = term_graph_open_labelled(a, left, policy->constructors, &x);
+                    right = term_graph_open_labelled(a, right, policy->constructors, &y);
                     if (!left || !right) {
                         result = CETTA_UNIFY_INVALID;
                         break;
                     }
                     if (left->kind == ATOM_VAR || right->kind == ATOM_VAR)
                         continue;
+                    if (x != y) {
+                        result = CETTA_UNIFY_MISMATCH;
+                        break;
+                    }
                 }
                 if (left->kind != ATOM_EXPR || right->kind != ATOM_EXPR) {
                     if (left->kind == ATOM_EXPR || right->kind == ATOM_EXPR ||

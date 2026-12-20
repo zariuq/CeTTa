@@ -3,9 +3,9 @@ Corrected stable PeTTa
 
 The default --lang petta is stable PeTTa with accepted repairs and established
 semantic decisions. petta@stable-fixed is an alias for that same current
-contract. The historical 1.0.6 selector is retired; old commits and artifacts
-remain reproducibility references, not additional runtime profiles. Typed
-PeTTa remains opt-in.
+contract. The historical petta@1.0.6 spelling also selects the maintained
+version. Reproducing an older runtime requires the corresponding revision.
+Typed PeTTa remains opt-in.
 
 Library imports
 ---------------
@@ -49,6 +49,38 @@ being numbered does not make an observation an approved difference. Preserve
 DIFF-14's live declarations and DIFF-10's non-executable forward declarations.
 The accepted F5 type-confirmation repair and typed-partial repair supersede the
 older Undefined fallback and partial-codomain rejection observations.
+
+The b8ec177 reference includes late definitions, captured variables and
+typed function results. A creator runs once. A returned function carries
+the applicable, freshly instantiated contracts and its captured values.
+The konst and overlapping-result cases have separate checks in
+tests/support/returned_lambdas.json. They do not determine the semantics
+of other returned functions.
+
+Two later corrections apply separately to native PeTTa. In b33348c a
+case evaluates a pattern's calls only when a key answer reaches its
+arm. A mismatch tries the next arm. A pattern with no answer makes no
+comparison. A matched body with no answer still commits that choice.
+In fd445de a known direct call with excess inputs raises when reached,
+before running the new arguments. Effects of obtaining an earlier
+partial survive. Calls through variables and reduce keep their own
+dispatch rules.
+
+An equation containing a lambda remains inspectable and removable by
+its written terms. Its compiled closure belongs to the executable
+occurrence. Removing the equation leaves earlier captured values valid.
+
+Under DIFF-20 an entered native conjunctive match keeps one view of its
+space across all legs. Inserting a derived edge in the body cannot turn
+it into another premise of the same match. Under DIFF-22 a subsequent
+executable occurrence can use a definition installed earlier in its
+query. A saved read and the interpretation of a later call are separate.
+
+Running PeTTa's own Prolog source with --lang prolog --profile swi
+preserves the application's calls. Each dynamic predicate invocation
+fixes its own generation. A later invocation can therefore see a write
+that an earlier invocation cannot. Only a source that explicitly scopes
+those reads together requests one snapshot from the Prolog runtime.
 
 String literals
 ---------------

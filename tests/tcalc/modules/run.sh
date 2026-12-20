@@ -376,8 +376,17 @@ for m in "$gslt"/refused_*.module; do
     n=$(basename "$m" .module)
     printf '!(import! &self "%s/lib/tcalc_gslt.metta")\n!(tcalc:gslt-text "%s/%s" "" LNil reach)\n' \
         "$root" "$root" "$m" > "$gwork/$n.metta"
-    got=$("$bin" "$gwork/$n.metta" 2>&1 | tail -1)
-    if [ "$got" = "$(cat "$gslt/$n.expected")" ]; then grefused=$((grefused + 1)); else echo "FAIL: $n: $got"; fail=1; fi
+    expected=$gslt/$n.expected
+    if [ ! -s "$expected" ]; then
+        echo "FAIL: $n has no refusal oracle"
+        fail=1
+    elif got=$("$bin" "$gwork/$n.metta" 2>&1) &&
+         [ "$got" = "$(printf 'true\n'; cat "$expected")" ]; then
+        grefused=$((grefused + 1))
+    else
+        echo "FAIL: $n: $got"
+        fail=1
+    fi
 done
 echo "GSLT modules: $greached runs as expected, $grefused refusals as expected"
 

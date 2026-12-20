@@ -197,7 +197,7 @@
                       ($genGrules (LCons (grule (evlin:verdict-ctor) (evlin:verdict-sort) LNil none bare)
                                          (evlin:pred-grules $valSorts)))
                       ($genCtors (cek:labels $genGrules)))
-                 (if (cek:any-member $genSorts $sorts)
+                 (if (cek:any-member (gslt:base-types $genSorts) (gslt:base-types $sorts))
                      (evlin:refused "a generated evaluation sort the module already declares" $genSorts)
                  (if (cek:any-member $genCtors (cek:labels $grules))
                      (evlin:refused "a generated evaluation constructor the module already declares" $genCtors)
@@ -213,7 +213,7 @@
                                 (none
                                  (Generated
                                    (language $name
-                                     (cek:append $sorts $genSorts)
+                                     (gslt:extend-sorts $sorts $genSorts)
                                      (cek:append $grules $genGrules)
                                      $eqs
                                      $all-rules)))))))

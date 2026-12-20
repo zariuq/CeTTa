@@ -1,0 +1,60 @@
+; A lab has two models of a regulator. With only the membership
+; relation visible, a fixed point and a two-phase oscillation agree.
+!(import! &self relay_perspectives)
+!(bind! &lab (new-space))
+!(graph:sort &lab Phase)
+!(graph:role &lab Phase advances Phase bag)
+!(graph:node &lab fixed Phase warm)
+!(graph:node &lab a Phase warm)
+!(graph:node &lab b Phase cold)
+!(graph:attach &lab fixed advances 0 fixed)
+!(graph:attach &lab a advances 0 b)
+!(graph:attach &lab b advances 0 a)
+!(graph:note &lab (Occurrence a advances 0 b) Bea spectrum)
+!(bind! &snap (set:snapshot &lab Phase advances))
+!(bind! &finding (set:study &snap aczel Equal fixed a))
+!(set:review &lab aczel &finding)
+!(set:review &lab foundation &finding)
+!(set:at &snap fixed foundation)
+
+; A different experiment reads the label AFTER one step.
+(= (temperature $g $x)
+   (graph:payload $g (graph:members $g $x advances)))
+!(temperature &lab fixed)
+!(temperature &lab a)
+!(remove-atom &lab (quote (Note a advances 0 b Bea spectrum)))
+!(set:review &lab aczel &finding)
+!(bind! &after (set:snapshot &lab Phase advances))
+!(set:equal (set:at &after fixed aczel) (set:at &after a aczel))
+
+; Retain the answer as a typed vector AND an inspectable material
+; object. Reconstruct the vector from membership, not the original term.
+!(import! &self relay_material_vectors)
+!(bind! &readings
+    (let* (($x (== (temperature &lab fixed) warm))
+           ($y (== (temperature &lab a) warm)))
+        (set:encode-vector (Cons Bool (succ zero) $x (Cons Bool zero $y (Nil Bool))))))
+!(set:member (set:ordinal 0) &readings)
+!(set:member (set:ordinal 1) &readings)
+!(set:in-vector &readings 1)
+!(set:decode-vector &readings 2)
+
+; A checked two-reading report is still not authority to publish.
+; Protect this exact report in the live rule and consume the request.
+(= (report-rule $p)
+   (case (set:decode-vector $p 2)
+     (((Normal (Vec Bool $n) $v)
+       (quote (Requires (Has $v (Vec Bool $n))
+                 (Rule (take (Awaiting $p)) (Reported $v)))))
+      ($other $other))))
+!(bind! &desk (world:recorded (let $p &readings (quote ((Awaiting $p))))))
+!(bind! &permit (world:grant &desk (report-rule &readings)))
+!(bind! &pending (propose &permit))
+!(world:revoke &desk &permit)
+!(commit &permit &pending)
+!(bind! &fresh (world:grant &desk (report-rule &readings)))
+!(commit &fresh &pending)
+!(bind! &next (propose &fresh))
+!(commit &fresh &next)
+!(commit &fresh &next)
+!(world:facts &desk)

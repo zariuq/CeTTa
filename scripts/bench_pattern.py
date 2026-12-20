@@ -70,7 +70,7 @@ def main():
                                         for v in values)).encode()
             row = {'id': name, 'oracle': 'exact', 'normalizer': 'identity',
                    'expected_count': str(len(values) + 1),
-                   'expected_ordered_sha256': hashlib.sha256(expected).hexdigest(),
+                   'expected_normalized_sha256': hashlib.sha256(expected).hexdigest(),
                    'timeout_s': '180'}
             results = []
             case_output = args.output / f'{name}-{language}'

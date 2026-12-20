@@ -536,17 +536,17 @@
    (Notation (gslt:dedup-append $a $b) (gslt:dedup-append $left $right)))
 
 (= (literal:carriers $marked LNil) LNil)
-(= (literal:carriers $marked (LCons (item $origin $_ $body) $items))
+(= (literal:carriers $marked (LCons (item $origin $_key $body) $items))
    (let $tail (literal:carriers $marked $items)
      (case $body
-       (((dterm (grule $label $result (LCons (psimple $_ (tcoll $k $e)) LNil) $_ bare))
+       (((dterm (grule $label $result (LCons (psimple $_param (tcoll $k $e)) LNil) $_algebra bare))
          (LCons (CarrierDecl $origin $label $result $k $e (gslt:member $label $marked)) $tail))
         ($_ $tail)))))
 
 (= (literal:priority $kind $at LNil) False)
 (= (literal:priority $kind $at (LCons $decl $more))
    (case $decl
-     (((CarrierDecl $_ $_ $result $kind $element True)
+     (((CarrierDecl $_id $_name $result $kind $element True)
        (if (or (== $at (result $result)) (== $at (element $element))) True
            (literal:priority $kind $at $more)))
       ($_ (literal:priority $kind $at $more)))))
@@ -556,16 +556,16 @@
 ; asks us to resolve the alternatives before accepting the declaration.
 (= (literal:root $kind $row)
    (case $row
-     (((drewrite (rewrite $_ $_ $_ $left $right $_)) (literal:either $kind $left $right))
-      ((dequation (equation $_ $_ $_ $left $right $_)) (literal:either $kind $left $right))
+     (((drewrite (rewrite $_name $_mode $_premises $left $right $_context)) (literal:either $kind $left $right))
+      ((dequation (equation $_name $_mode $_premises $left $right $_context)) (literal:either $kind $left $right))
       ($_ False))))
 (= (literal:either $kind $left $right)
    (case ($left $right)
-     ((((coll $kind $_ $_) $_) True)
-      (($_ (coll $kind $_ $_)) True)
+     ((((coll $kind $_items $_tail) $_right) True)
+      (($_left (coll $kind $_items $_tail)) True)
       ($_ False))))
 (= (literal:competition $id $sort $k LNil) False)
-(= (literal:competition $id $sort $k (LCons (CarrierDecl $other $_ $target $kind $_ $_) $rest))
+(= (literal:competition $id $sort $k (LCons (CarrierDecl $other $_name $target $kind $_element $_marked) $rest))
    (if (and (not (== $id $other)) (and (== $sort $target) (== $k $kind))) True
        (literal:competition $id $sort $k $rest)))
 ; A type supplied by a field, a binder or a named endpoint determines
@@ -584,7 +584,7 @@
 (= (literal:contains $x)
    (if (== (get-metatype $x) Expression)
        (case $x
-         (((coll $_ $_ $_) True)
+         (((coll $_kind $_items $_tail) True)
           ($_ (literal:contains-any $x))))
        False))
 (= (literal:contains-any $xs)
@@ -1289,10 +1289,12 @@
    (let $parts (gslt:tuple-list (str:split "/" $path))
      (str:join "/" (gslt:list-to-tuple-r (gslt:drop-last $parts)))))
 (= (gslt:list-to-tuple LNil) ())
-(= (gslt:list-to-tuple (LCons $x $xs)) (cons-atom $x (gslt:list-to-tuple $xs)))
+(= (gslt:list-to-tuple (LCons $x $xs))
+   (let $tail (gslt:list-to-tuple $xs) (cons-atom $x $tail)))
 (= (gslt:tuple-list $t) (if (== $t ()) LNil (let ($h $rest) (decons-atom $t) (LCons $h (gslt:tuple-list $rest)))))
 (= (gslt:list-to-tuple-r LNil) ())
-(= (gslt:list-to-tuple-r (LCons $x $xs)) (cons-atom $x (gslt:list-to-tuple-r $xs)))
+(= (gslt:list-to-tuple-r (LCons $x $xs))
+   (let $tail (gslt:list-to-tuple-r $xs) (cons-atom $x $tail)))
 (= (gslt:drop-last LNil) LNil)
 (= (gslt:drop-last (LCons $x LNil)) LNil)
 (= (gslt:drop-last (LCons $x (LCons $y $ys))) (LCons $x (gslt:drop-last (LCons $y $ys))))

@@ -356,6 +356,15 @@ static CettaIndex sort_unique_cetta_index(CettaIndex *items, CettaIndex len) {
     return w;
 }
 
+static void reverse_positions(CettaIndex *positions, CettaIndex count) {
+    for (CettaIndex i = 0u; i < count / 2u; ++i) {
+        CettaIndex other = count - i - 1u;
+        CettaIndex saved = positions[i];
+        positions[i] = positions[other];
+        positions[other] = saved;
+    }
+}
+
 /* The candidate positions of a space of an ordered kind, each once, in the
  * order its plan reads them: a priority space's by rank, a log's by
  * insertion, the oldest first or, for a stack, the newest first. */
@@ -366,13 +375,8 @@ static CettaIndex native_atoms_in_kind_order(Space *s, CettaIndex *atom_indices,
         return len;
     }
     len = sort_unique_cetta_index(atom_indices, len);
-    if (atom_indices && space_reads_newest_first(s)) {
-        for (CettaIndex i = 0u, j = len ? len - 1u : 0u; i < j; i++, j--) {
-            CettaIndex atom_index = atom_indices[i];
-            atom_indices[i] = atom_indices[j];
-            atom_indices[j] = atom_index;
-        }
-    }
+    if (atom_indices && space_reads_newest_first(s))
+        reverse_positions(atom_indices, len);
     return len;
 }
 
@@ -9405,7 +9409,7 @@ static SpaceTransferResult transfer_bridge_logical_atoms_direct(Space *dst, Spac
     uint64_t logical = 0;
     uint64_t added = 0;
 
-    if (!transfer_space_can_try_bridge_atoms(dst) ||
+    if (space_entry_needs_occurrences(dst) || !transfer_space_can_try_bridge_atoms(dst) ||
         !transfer_space_can_try_bridge_atoms(src)) {
         return SPACE_TRANSFER_NEEDS_TEXT_FALLBACK;
     }
@@ -9629,7 +9633,8 @@ static bool pathmap_local_apply_text_chunk_direct(Space *s,
         *out_changed = 0;
     if (!s || s->match_backend.kind != SPACE_ENGINE_PATHMAP || space_is_ordered(s))
         return false;
-    if (s->match_backend.pathmap.bridge.bridge_unavailable ||
+    if (space_entry_needs_occurrences(s) ||
+        s->match_backend.pathmap.bridge.bridge_unavailable ||
         s->match_backend.pathmap.bridge.preserve_logical_order)
         return false;
     if (!(text || len == 0))
@@ -11891,6 +11896,8 @@ bool space_match_candidates_expression_coordinates64(
         return false;
     space_linearize(s);
     *count = native_candidates(s, &view.root, out);
+    if (*count > 1u && space_is_ordered(s))
+        *count = native_atoms_in_kind_order(s, *out, *count);
     return true;
 }
 

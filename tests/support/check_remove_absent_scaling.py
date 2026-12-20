@@ -51,21 +51,21 @@ REMOVALS = 128000
 LIVE = 512000
 
 
-def run(cetta, program, expected, timed=True):
+def run(cetta, program, expected, language="petta"):
     with tempfile.NamedTemporaryFile("w", suffix=".metta", delete=False) as f:
         f.write(program)
         path = f.name
     try:
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        result = subprocess.run([cetta, "--lang", "petta", path],
+        result = subprocess.run([cetta, "--lang", language, path],
                                 capture_output=True, text=True, timeout=600)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
     finally:
         os.unlink(path)
     lines = result.stdout.split()
     if result.returncode != 0 or lines != expected:
-        print(f"FAIL: exit {result.returncode}, answers {lines[:10]} against "
-              f"{expected}; {result.stderr[-200:]}")
+        print(f"FAIL: exit {result.returncode}, last answers {lines[-10:]} against "
+              f"{expected[-10:]}; {result.stderr[-200:]}")
         sys.exit(1)
     return (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
 
@@ -80,8 +80,43 @@ def removal_cost(cetta, n):
     return max(full - base, 0.0)
 
 
+def he_removals(cetta, n):
+    # HE erases one equal occurrence. An open row survives every ground
+    # removal, while an integral float can equal an integer. Include both
+    # when checking a duplicate after a sequence of unsuccessful removals.
+    program = ["!(bind! &s (new-space))"]
+    program.extend(f"!(add-atom &s (r {i}))" for i in range(n))
+    program.extend(["!(add-atom &s (r $x))", "!(add-atom &s (r 1))",
+                    "!(add-atom &s (r -1.0))"])
+    program.extend(f"!(remove-atom &s (r {n + i}))" for i in range(n))
+    expected = ["[()]"] * len(program)
+    for key, size in [(-1, n + 2), (1, n + 1), (1, n), (1, n)]:
+        program.extend([f"!(remove-atom &s (r {key}))",
+                        "!(let $rows (collapse (get-atoms &s)) (size-atom $rows))"])
+        expected.extend(["[()]", f"[{size}]"])
+    program.append("!(collapse (match &s (r 1) present))")
+    return run(cetta, "\n".join(program), expected + ["[(present)]"], "he")
+
+
+def he_variants(cetta, n):
+    # Each source line introduces fresh variables. No erasure can pick
+    # one of these equally good variants in preference to the others.
+    program = ("!(bind! &s (new-space))\n"
+               + "!(add-atom &s (edge $x 1))\n" * n
+               + "!(remove-atom &s (edge $x 1))\n" * n
+               + "!(let $rows (collapse (get-atoms &s)) (size-atom $rows))\n")
+    return run(cetta, program, ["[()]"] * (2 * n + 1) + [f"[{n}]"], "he")
+
+
 def main():
     cetta = sys.argv[1]
+    for measure, name in [(he_removals, "absent"), (he_variants, "ambiguous")]:
+        small = min(measure(cetta, 2048) for _ in range(3))
+        large = min(measure(cetta, 8192) for _ in range(3))
+        report = f"HE {name} removals at 4x size took {large:.3f}s against {small:.3f}s"
+        if large > 8 * max(small, 0.01):
+            sys.exit("FAIL: " + report)
+        print("PASS: " + report)
     n = 1000
     run(cetta, SETUP.format(n=n, padding=0) + DROP.format(m=n) + ANSWERS,
         ["done", "done", "done", str(n), "true", str(n + 1), "true", str(n),

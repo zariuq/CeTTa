@@ -69,22 +69,40 @@
                    (if (== $records (tptp:read-text $reader mixed $text))
                        (proof-records $records () False) False))))))
          False)))
-(= (no-certificate $file $fuel)
-   (case (gcc:certify $file TPTP:NoLibraryRoot (unrestricted) $fuel)
-     (((NoCertificate (NotRefuted saturated)) True)
-      ((NoCertificate (NotRefuted out-of-fuel)) True)
-      ($other False))))
+; Each named fixture below needs a genuine inference. Check both writers
+; on the same extracted proof, without fixing step order or variable names.
+(= (has-kind (fo-proof:steps-nil) $kind) False)
+(= (has-kind (fo-proof:steps-cons $step $rest) $kind)
+   (if (== (car-atom $step) $kind) True (has-kind $rest $kind)))
+(= (both-writers $file $policy $kind)
+   (let* (($problem (gct:problem $file TPTP:NoLibraryRoot))
+          ((fo-resolution:problem $source $clauses) $problem)
+          ($inputs (gcc:inputs derived $clauses))
+          ($plain (gcc:input-forms $inputs))
+          ($kb (gc:start-with $policy $plain))
+          ((refuted $roots) (gc:run $kb 400))
+          ($root (car-atom $roots))
+          ($proof (gcc:certificate $kb $inputs $source $root $problem))
+          ((Certified $_p (fo-proof:certificate $_s $steps $_last)) $proof))
+     (if (has-kind $steps $kind)
+         (if (verified $file (gcc:written derived $proof))
+             (verified $file (gcc:written optimized $proof)) False)
+         False)))
+
+(= (saturates $file)
+   (== (gcc:certify $file TPTP:NoLibraryRoot (unrestricted) 20)
+       (NoCertificate (NotRefuted saturated))))
 
 ; One end-to-end search per problem. The policy tests exercise selection,
 ; ordering and admissibility independently.
 !(law unrestricted-renaming (accepted (fixture "renaming_two_steps") (unrestricted)))
-!(law unrestricted-factoring (accepted (fixture "factoring_two_clauses") (unrestricted)))
+!(law unrestricted-factoring (both-writers (fixture "factoring_two_clauses") (unrestricted) fo-proof:factoring))
 !(law unrestricted-merging (accepted (fixture "merging_ground_four") (unrestricted)))
 !(law unrestricted-transitivity (accepted (fixture "equality_transitivity") (unrestricted)))
 !(law unrestricted-rewrite-from-a-variable (accepted (fixture "rewrite_from_variable") (unrestricted)))
 !(law unrestricted-contradictory-axioms (accepted (small "contradictory_axioms") (unrestricted)))
 !(law unrestricted-reflexivity (accepted (small "equality_reflexivity") (unrestricted)))
-!(law unrestricted-resolution-with-a-variable (accepted (small "equality_resolution_variable") (unrestricted)))
+!(law unrestricted-resolution-with-a-variable (both-writers (small "equality_resolution_variable") (unrestricted) fo-proof:equality-resolution))
 !(law unrestricted-symmetry (accepted (small "equality_symmetry") (unrestricted)))
 !(law unrestricted-congruence (accepted (small "equality_congruence") (unrestricted)))
 !(law unrestricted-paramodulation (accepted (small "equality_paramodulation") (unrestricted)))
@@ -95,11 +113,11 @@
 !(law ordered-factoring-copies (accepted (small "factoring_two_clauses_copy") (ordered)))
 !(law ordered-renaming-copy (accepted (small "renaming_two_steps_copy") (ordered)))
 !(law ordered-chain (accepted (small "chain_10") (ordered)))
-!(law ordered-every-element-is-a (accepted (small "every_element_is_a") (ordered)))
-!(law ordered-every-element-is-a-turned (accepted (small "every_element_is_a_turned") (ordered)))
+!(law ordered-every-element-is-a (both-writers (small "every_element_is_a") (ordered) fo-proof:equality-factoring))
+!(law ordered-every-element-is-a-turned (both-writers (small "every_element_is_a_turned") (ordered) fo-proof:equality-factoring))
 !(law ordered-quoted-name (accepted (small "quoted_name") (ordered)))
 !(law ordered-vanishing-variable (accepted (small "vanishing_variable") (ordered)))
-!(law ordered-syllogism (accepted (syllogism) (ordered)))
+!(law ordered-syllogism (both-writers (syllogism) (ordered) fo-proof:step))
 
 ; Two clauses are the same up to renaming and the order of their literals,
 ; and not when the variables are shared differently.
@@ -111,23 +129,36 @@
      (== (gcc:same-clause ((pos (tptp-lower:p $x)) (neg (tptp-lower:q $x))) $kept) False)))
 
 ; --------------------------------------------- no certificate without proof --
-!(law twin-consistent-axioms (no-certificate (small "consistent_axioms_satisfiable") 20))
-!(law twin-congruence (no-certificate (small "equality_congruence_satisfiable") 20))
-!(law twin-distinct-constants (no-certificate (small "equality_distinct_constants_satisfiable") 20))
-!(law twin-paramodulation (no-certificate (small "equality_paramodulation_satisfiable") 20))
+; Emptying the passive set is conclusive only for a complete policy.
+; Read one finite problem and vary only the restriction.
+!(let $problem (gct:problem (small "consistent_axioms_satisfiable") TPTP:NoLibraryRoot)
+   (let $_complete
+        (law twin-consistent-axioms
+          (== (gcc:certify-problem $problem (unrestricted) 20)
+              (NoCertificate (NotRefuted saturated))))
+     (law incomplete-search-exhausted
+       (== (gcc:certify-problem $problem (lightest none none no-variable-rewrites) 20)
+           (NoCertificate (NotRefuted exhausted))))))
+!(law twin-congruence (saturates (small "equality_congruence_satisfiable")))
+!(law twin-distinct-constants (saturates (small "equality_distinct_constants_satisfiable")))
+!(law twin-paramodulation (saturates (small "equality_paramodulation_satisfiable")))
 !(law twin-resolution-with-a-variable
-   (no-certificate (small "equality_resolution_variable_satisfiable") 20))
-!(law twin-symmetry (no-certificate (small "equality_symmetry_satisfiable") 20))
-!(law twin-transitivity (no-certificate (fixture "equality_transitivity_satisfiable") 20))
-!(law twin-factoring (no-certificate (fixture "factoring_two_clauses_satisfiable") 20))
-!(law twin-merging (no-certificate (fixture "merging_ground_three_satisfiable") 20))
-!(law twin-occurs-check (no-certificate (small "occurs_check_satisfiable") 20))
-!(law twin-renaming (no-certificate (fixture "renaming_two_steps_satisfiable") 8))
-!(law twin-from-a-longer-clause (no-certificate (small "superposition_from_nonunit_satisfiable") 20))
-!(law twin-into-a-longer-clause (no-certificate (small "superposition_into_nonunit_satisfiable") 20))
-!(law twin-unit-superposition (no-certificate (fixture "superposition_unit_satisfiable") 20))
-!(law twin-commutativity (no-certificate (fixture "commutativity_rewrite_satisfiable") 20))
-!(law twin-rewrite-from-a-variable (no-certificate (fixture "rewrite_from_variable_satisfiable") 20))
+   (saturates (small "equality_resolution_variable_satisfiable")))
+!(law twin-symmetry (saturates (small "equality_symmetry_satisfiable")))
+!(law twin-transitivity (saturates (fixture "equality_transitivity_satisfiable")))
+!(law twin-factoring (saturates (fixture "factoring_two_clauses_satisfiable")))
+!(law twin-merging (saturates (fixture "merging_ground_three_satisfiable")))
+!(law twin-occurs-check (saturates (small "occurs_check_satisfiable")))
+!(law twin-renaming
+   (== (gcc:certify (fixture "renaming_two_steps_satisfiable") TPTP:NoLibraryRoot (unrestricted) 8)
+       (NoCertificate (NotRefuted out-of-fuel))))
+!(law twin-from-a-longer-clause
+   (== (gcc:certify (small "superposition_from_nonunit_satisfiable") TPTP:NoLibraryRoot (ordered) 20)
+       (NoCertificate (NotRefuted saturated))))
+!(law twin-into-a-longer-clause (saturates (small "superposition_into_nonunit_satisfiable")))
+!(law twin-unit-superposition (saturates (fixture "superposition_unit_satisfiable")))
+!(law twin-commutativity (saturates (fixture "commutativity_rewrite_satisfiable")))
+!(law twin-rewrite-from-a-variable (saturates (fixture "rewrite_from_variable_satisfiable")))
 
 ; No certificate when interpreting the problem's truth values or constants
 ; changes its clause list, and the reason names which: a $false literal is

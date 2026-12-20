@@ -113,7 +113,18 @@
              (empty))))
       (LNil (empty)))))
 
-(= (gslt:base-types (DeclaredTypes $names $_ $_)) (gslt:base-types $names))
+; Generating constructors changes the term index. Keep the lexical
+; ownership, judgment telescopes and support of the guest language.
+(= (gslt:extend-sorts $types $added)
+   (case $types
+     (((PreparedTypes $raw $_index) (gslt:extend-sorts $raw $added))
+      ((DeclaredTypes $raw $sites $calls)
+       (DeclaredTypes (gslt:extend-sorts $raw $added) $sites $calls))
+      ((Supported $raw $extra $roots)
+       (Supported (gslt:extend-sorts $raw $added) $extra $roots))
+      ($names (gslt:append $names $added)))))
+
+(= (gslt:base-types (DeclaredTypes $names $_sites $_calls)) (gslt:base-types $names))
 (= (gslt:base-types LNil) LNil)
 (= (gslt:base-types (LCons $name $rest)) (LCons (tbase $name) (gslt:base-types $rest)))
 (= (gslt:base-types (Supported $names $sorts $roots))

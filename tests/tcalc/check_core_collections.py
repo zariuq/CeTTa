@@ -7,7 +7,7 @@ from pathlib import Path
 
 from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
-from guest_derivations import execute
+from guest_derivations import execute, forms
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -451,6 +451,44 @@ def frame_choices(binary, work):
             assert wrong.startswith("(proof invalid-witness "), wrong
 
 
+def nested_readings(binary, work):
+    # Both constructors return P. Only Par can contain A, only Store
+    # can contain B. Naming the outer operation fixes just that port.
+    source = work / "Nested.module"
+    source.write_text('''Module Choices {
+  Theory Nested() {
+    Types { P; D; }
+    Terms {
+      A . |- "a" : P;
+      B . |- "b" : D;
+      Par . xs:HashBag(P) |- "par" xs : P ![bare];
+      Store . xs:HashBag(D) |- "store" xs : P ![bare];
+    }
+    Rewrites {
+      Inner . |- {{"A"()}} ~> {{"B"()}};
+      Wrap . |- "Par"({{"A"()}}) ~> "Par"({{"B"()}});
+    }
+  }
+  theory Nested()
+}''')
+    [result] = driver(binary, work, "scope-nested", [
+        f'''!(let (gslt:language $lang) (gslt:read-module-theory {quote(source)} "Nested")
+                 (let (language $_n $_t $_ts $_es $rules) (gslt:clause-declarations $lang)
+                   (gslt:list-to-tuple $rules)))''',
+    ])
+    [rows] = forms(result)
+
+    def wrap(head, member):
+        bag = ('coll', 'bag', ('LCons', member, 'LNil'), 'none')
+        return ('apply', head, ('LCons', bag, 'LNil')) if head else bag
+
+    left = wrap('"Par"', ('apply', '"A"', 'LNil'))
+    right = wrap('"Store"', ('apply', '"B"', 'LNil'))
+    expected = [('rewrite', label, 'LNil', 'LNil', wrap(head, left), wrap(head, right), 'none')
+                for label, head in [('"Inner"', None), ('"Inner"', '"Par"'), ('"Wrap"', '"Par"')]]
+    assert sorted(rows) == sorted(expected), rows
+
+
 def declaration_scope(binary, work):
     """Later constructors cannot take over an earlier literal."""
     # The second branch also introduces a rule. Each arm keeps its own
@@ -511,6 +549,84 @@ def declaration_scope(binary, work):
     assert success.startswith("(compiled "), success
     assert "ambiguous collection literal" in conflict and all(f'"{name}"' in conflict for name in
                                                               ("Comm", "Store", "Par")), conflict
+    # The demand compiler needs one carrier per occurrence. Changing
+    # the join order must leave both endpoints in the declaring scope.
+    both = work / "Scope-both.module"
+    both.write_text(text.replace(' : D;', ' : D ![bare];'))
+    roots = [
+        '(= (root (apply $head $_args)) $head)',
+        '(= (root (coll $kind $_members $_rest)) $kind)',
+    ]
+    clauses = [
+        *roots,
+        '(= (pairs LNil) LNil)',
+        '''(= (pairs (LCons (rewrite $name $_types $_ps $left $right $_binding) $more))
+              (LCons ($name (root $left) (root $right)) (pairs $more)))''',
+        '''(= (read-pairs $source $theory)
+              (let (gslt:language $lang) (gslt:read-module-theory $source $theory)
+                (let (language $_name $_types $_terms $_laws $rules) (gslt:clause-declarations $lang)
+                  (gslt:list-to-tuple (pairs $rules)))))''',
+    ]
+    expected = []
+    left = [('"Comm"', head, head) for head in ('"Par"', 'bag')]
+    right = [('"Read"', head, head) for head in ('"Store"', 'bag')]
+    for mode, theory in outputs:
+        path = work / f"Scope-{mode}.module"
+        clauses.append(f'!(read-pairs {quote(path)} "{theory}")')
+        expected.append(left + right if theory in ("LR", "RL") else left)
+    clauses.append(f'!(read-pairs {quote(both)} "Local")')
+    expected.append([*left, ('"Comm"', '"Store"', '"Store"')])
+    answers = driver(binary, work, "scope-clauses", clauses)
+    for result, wanted in zip(answers, expected, strict=True):
+        [rows] = forms(result)
+        assert sorted(rows) == sorted(wanted), (result, wanted)
+
+    # The rest variable has its own address on each side. Selecting
+    # a named carrier inserts a port above both original addresses.
+    site = work / "Scope-binder.module"
+    site.write_text(text.replace('A . |- "a" : P;', 'A . |- "a" : P; Wrap . ^a.p:[P -> P] |- "wrap" p : P;'))
+    paths = driver(binary, work, "scope-addresses", [
+        *roots,
+        '''(= (addresses LNil) LNil)
+           (= (addresses (LCons (rewrite $_name $_types $_ps $left $_right
+                 (spec $_deps (LCons (occurrence "r" left $before LNil)
+                         (LCons (occurrence "r" right $after LNil) LNil)))) $more))
+              (LCons ((root $left) (gslt:list-to-tuple $before) (gslt:list-to-tuple $after))
+                (addresses $more)))''',
+        '(= (locate flat $p) $p)',
+        '(= (locate nested $p) (apply "Wrap" (LCons (lambda (some "a") $p) LNil)))',
+        '(= (slot flat $i) (LCons $i LNil))',
+        '(= (slot nested $i) (LCons 0 (LCons 0 (LCons $i LNil))))',
+        f'''(= (written $mode $index)
+            (let* (((gslt:language (language $n $t $ts $es (LCons (rewrite $label $ctx $ps $l $r none) LNil)))
+                      (gslt:read-module-theory {quote(site)} "Added"))
+                   ($binding (spec (LCons ("r" LNil) LNil)
+                              (LCons (occurrence "r" left (slot $mode $index) LNil)
+                               (LCons (occurrence "r" right (slot $mode 1) LNil) LNil)))))
+              (language $n $t $ts $es (LCons (rewrite $label $ctx $ps
+                (locate $mode $l) (locate $mode $r) $binding) LNil))))''',
+        '(= (placed $mode $index) (gslt:clause-declarations (written $mode $index)))',
+        '''(= (selected $mode)
+              (let (language $_n $_t $_terms $_es $rules) (placed $mode 2)
+                (gslt:list-to-tuple (addresses $rules))))''',
+        '!(selected flat)',
+        '!(selected nested)',
+        '!(gslt:bad-in (placed flat 0))',
+        '!(gslt:bad-in (placed nested 0))',
+        '!(gslt:compile-unchecked LNil (written flat 0) LNil)',
+        '!(gslt:compile-unchecked LNil (written nested 0) LNil)',
+        '!(collapse (match &gslt-term-index-store (ref-entry $i $k $vs) leaked))',
+        '!(collapse (match &gslt-term-index-store (ref-terms $i $ts) leaked))',
+    ])
+    [rows] = forms(paths[0])
+    assert sorted(rows) == [('"Par"', ('0', '2'), ('0', '1')), ('bag', ('2',), ('1',))], paths
+    [nested] = forms(paths[1])
+    assert nested == (('"Wrap"', ('0', '0', '0', '2'), ('0', '0', '0', '1')),), paths
+    for bad in paths[2:4]:
+        assert bad.startswith('(some (gslt:bad "a collection choice lost a declared occurrence" '), paths
+    assert paths[4:6] == ['(Refusal declaredBinding "Comm")'] * 2, paths
+    assert paths[6:] == ["()", "()"], paths
+
     for (mode, theory), out in outputs.items():
         pg = out.read_text()
         for head, sort in (("Par", "P"), ("Store", "P" if mode == "implicit" else "D")):
@@ -606,6 +722,7 @@ def main():
         roles(binary, work, kind)
         laws(binary, work, kind)
     declaration_scope(binary, work)
+    nested_readings(binary, work)
     typed_arguments(binary, work)
     relation_fields(binary, work)
     repeated_visits(binary, work)

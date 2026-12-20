@@ -411,6 +411,14 @@ static void petta_parsed_number_clear(PeTTaParsedNumber *parsed) {
     parsed->kind = PETTA_PARSED_NONE;
 }
 
+/* A successful integer parse already establishes the decimal grammar.
+ * Narrow directly when possible. A long spelling, including leading zeroes,
+ * still goes through full normalization before choosing a storage kind. */
+static bool petta_integer_i64(const char *digits, int64_t *value) {
+    const size_t limit = sizeof("-9223372036854775808");
+    return strnlen(digits, limit) < limit && cetta_bigint_text_fits_i64(digits, value);
+}
+
 Atom *cetta_petta_number_parse_atom(
     Arena *arena, const uint8_t *bytes, size_t length,
     CettaPeTTaNumberGrammar grammar) {
@@ -419,9 +427,13 @@ Atom *cetta_petta_number_parse_atom(
         return NULL;
     Atom *result = NULL;
     switch (parsed.kind) {
-    case PETTA_PARSED_INTEGER:
-        result = atom_bigint(arena, parsed.canonical);
+    case PETTA_PARSED_INTEGER: {
+        int64_t value;
+        result = petta_integer_i64(parsed.canonical, &value)
+            ? atom_int(arena, value)
+            : atom_bigint(arena, parsed.canonical);
         break;
+    }
     case PETTA_PARSED_FLOAT:
         result = atom_float(arena, parsed.floating);
         break;
@@ -443,9 +455,13 @@ AtomId cetta_petta_number_parse_id(
         return CETTA_ATOM_ID_NONE;
     AtomId result = CETTA_ATOM_ID_NONE;
     switch (parsed.kind) {
-    case PETTA_PARSED_INTEGER:
-        result = tu_intern_bigint(universe, parsed.canonical);
+    case PETTA_PARSED_INTEGER: {
+        int64_t value;
+        result = petta_integer_i64(parsed.canonical, &value)
+            ? tu_intern_int(universe, value)
+            : tu_intern_bigint(universe, parsed.canonical);
         break;
+    }
     case PETTA_PARSED_FLOAT:
         result = tu_intern_float(universe, parsed.floating);
         break;

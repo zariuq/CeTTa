@@ -23,12 +23,13 @@ struct PlCollector {
     Atom *row;
     Atom *const *inputs;
     Vector records, representatives;
-    bool findall, set;
+    size_t owned_begin;
+    bool findall, set, open_records;
 };
 static Collector *open_collection(Pl *p) {
     Collector **slot = p->run.collecting ? &p->run.collecting->next : &p->collections;
     if (!*slot) {
-        Collector *c = pl_alloc(&p->db, sizeof(Collector));
+        Collector *c = pl_alloc(pl_local(p), sizeof(Collector));
         c->parent = p->run.collecting;
         if (!arena_try_init_detached(&c->saved))
             pl_exhausted();
@@ -36,6 +37,8 @@ static Collector *open_collection(Pl *p) {
         *slot = c;
     }
     Collector *c = p->run.collecting = *slot;
+    c->destination = NULL;
+    c->open_records = false;
     c->key = NULL;
     c->retry = NULL;
     c->row = NULL;
@@ -58,6 +61,10 @@ static void close_answers(Collector *c) {
     }
 }
 void pl_prune(Pl *p, size_t depth) {
+    if (p->run.work_depth > depth)
+        pl_work_end(p);
+    if (p->run.producer)
+        pl_tables_prune(p, depth);
     while (p->run.collecting && p->run.collecting->depth > depth) {
         Collector *c = p->run.collecting;
         close_answers(c);
@@ -71,8 +78,11 @@ void pl_prune(Pl *p, size_t depth) {
 }
 size_t pl_collected_bytes(const Collector *active) {
     size_t bytes = 0;
-    for (const Collector *c = active; c; c = c->parent)
+    for (const Collector *c = active; c; c = c->parent) {
         bytes += arena_accounted_live_bytes(&c->saved);
+        if (c->answers && !c->destination)
+            bytes += arena_accounted_live_bytes(&c->answers->arena);
+    }
     return bytes;
 }
 void pl_free_collections(Pl *p) {
@@ -109,10 +119,12 @@ static int compare(Pl *p, Term *a, Term *b, bool key) {
  * in first-occurrence order. Its slot order is their standard order. */
 static int label_rank(CettaTermLabel label, Pl *p) {
     Atom *v = label.leaf;
-    if (!v && !label.arity && label.name == p->lists.nil && p->lists.nil_is_term)
-        return 7;
-    if (!v || v->kind == ATOM_SYMBOL)
-        return label.arity ? 9 : 8;
+    if (label.kind == CETTA_TERM_GRAPH_NIL)
+        return p->lists.nil_is_term ? 7 : 8;
+    if (!v)
+        return 9;
+    if (v->kind == ATOM_SYMBOL)
+        return 8;
     if (v->kind == ATOM_VAR)
         return 0;
     if (v->ground.gkind == GV_BIGINT) {
@@ -125,14 +137,37 @@ static int label_rank(CettaTermLabel label, Pl *p) {
         return 6;
     return v->ground.gkind == GV_FLOAT ? 1 : v->ground.gkind == GV_INT ? 3 : 5;
 }
+typedef struct {
+    Pl *p;
+    struct PlVariableOrder *ages;
+    bool active;
+    Atom *earlier, *later;
+} TermOrder;
+static const Atom *order_input(void *ctx, const Atom *x) {
+    return pl_scan_resolve(((TermOrder *)ctx)->p, x);
+}
 static int compare_labels(CettaTermLabel a, CettaTermLabel b, void *ctx) {
-    Pl *p = ctx;
+    TermOrder *order = ctx;
+    Pl *p = order->p;
     int rank = label_rank(a, p), other = label_rank(b, p);
     if (rank != other)
         return rank - other;
     Atom *x = a.leaf, *y = b.leaf;
     switch (rank) {
-    case 0: return var_id_cmp(x->var_id, y->var_id);
+    case 0: {
+        if (order->active && !var_id_eq(x->var_id, y->var_id)) {
+            /* The first unequal leaves decide. Observe their ages
+             * after returning the graph traversal's scratch storage. */
+            order->earlier = x;
+            order->later = y;
+            return 1;
+        }
+        if (!order->ages)
+            return var_id_cmp(x->var_id, y->var_id);
+        size_t i = pl_variable_age(order->ages, x->var_id);
+        size_t j = pl_variable_age(order->ages, y->var_id);
+        return (i > j) - (i < j);
+    }
     case 1: return pl_real_order(p, x->ground.fval, y->ground.fval);
     case 2:
     case 4: return cetta_bigint_compare_cstr(atom_bigint_cstr(x), atom_bigint_cstr(y));
@@ -145,41 +180,72 @@ static int compare_labels(CettaTermLabel a, CettaTermLabel b, void *ctx) {
         return symbol_compare(p->symbols, x ? x->sym_id : a.name, y ? y->sym_id : b.name);
     }
 }
-static int compare_images(Pl *p, Atom *a, Atom *b) {
+static int compare_images(TermOrder *order, Atom *a, Atom *b) {
     if (a == b)
         return 0;
     if (a->kind != ATOM_EXPR && b->kind != ATOM_EXPR && !atom_is_rational_value(a) &&
         !atom_is_rational_value(b))
-        return compare_labels((CettaTermLabel){.leaf = a}, (CettaTermLabel){.leaf = b}, p);
-    CettaTermOrder r =
-        term_graph_compare_compounds(a, b, p->lists, PL_ORDER_PREFIX, compare_labels, p);
-    if (r < CETTA_TERM_ORDER_LESS || r > CETTA_TERM_ORDER_GREATER)
+        return compare_labels((CettaTermLabel){.leaf = a}, (CettaTermLabel){.leaf = b}, order);
+    CettaTermOrder r = term_graph_compare_under(
+        a, b, order->p->lists, PL_ORDER_PREFIX, compare_labels,
+        order->active ? order_input : NULL, order);
+    if (r < CETTA_TERM_ORDER_LESS || r > CETTA_TERM_ORDER_GREATER) {
         pl_exhausted();
+    }
     return r;
 }
-static int compare_cells(Pl *p, const void *left, const void *right, bool key) {
-    return compare(p, *(Term *const *)left, *(Term *const *)right, key);
+int pl_compare_images(Pl *p, Atom *a, Atom *b) {
+    return compare_images(&(TermOrder){.p = p}, a, b);
 }
-static int compare_records(Pl *p, const void *left, const void *right, bool key) {
+int pl_compare_active(Pl *p, Atom *a, Atom *b) {
+    if (p->run.scan->equations) {
+        a = pl_ordered_image(p, a);
+        b = pl_ordered_image(p, b);
+    } else {
+        if (a->kind == ATOM_VAR)
+            a = (Atom *)pl_scan_resolve(p, a);
+        if (b->kind == ATOM_VAR)
+            b = (Atom *)pl_scan_resolve(p, b);
+    }
+    if (a == b || (!atom_has_vars(a) && !atom_has_vars(b)))
+        return pl_compare_images(p, a, b);
+    TermOrder order = {.p = p, .active = true};
+    int result = compare_images(&order, a, b);
+    if (!order.earlier)
+        return result;
+    struct PlVariableOrder *ages = pl_variable_order(p);
+    uint32_t i = pl_variable_age(ages, order.earlier->var_id);
+    uint32_t j = pl_variable_age(ages, order.later->var_id);
+    return (i > j) - (i < j);
+}
+static int compare_cells(TermOrder *ctx, const void *left, const void *right, bool key) {
+    return compare(ctx->p, *(Term *const *)left, *(Term *const *)right, key);
+}
+static int compare_records(TermOrder *ctx, const void *left, const void *right, bool key) {
     Atom *a = *(Atom *const *)left, *b = *(Atom *const *)right;
-    return key ? compare_images(p, a->expr.elems[1], b->expr.elems[1]) : compare_images(p, a, b);
+    return key ? compare_images(ctx, a->expr.elems[1], b->expr.elems[1]) : compare_images(ctx, a, b);
 }
-typedef int (*Compare)(Pl *, const void *, const void *, bool);
+typedef int (*Compare)(TermOrder *, const void *, const void *, bool);
 
 /* One stable merge for term vectors and answer vectors. A key sort
  * preserves proof order within each group. */
 static inline size_t order(Pl *p, void *items, size_t n, size_t size, Compare cmp, bool key,
-                           bool unique) {
+                           bool unique, bool live) {
     if (n < 2)
         return n;
     unsigned char *a = items;
     unsigned char *work = pl_raw(p->heap, n * size);
+    TermOrder ctx = {.p = p};
+    /* A sort observes one substitution. Rank its variables once for
+     * the entire merge, preserving the original values and aliases. */
+    if (live)
+        ctx.ages = pl_variable_order(p);
     for (size_t width = 1; width < n; width *= 2) {
         for (size_t l = 0; l < n; l += 2 * width) {
             size_t mid = l + width < n ? l + width : n, end = l + 2 * width < n ? l + 2 * width : n;
             size_t i = l, j = mid;
             for (size_t k = l; k < end; k++) {
-                size_t at = j == end || (i < mid && cmp(p, a + i * size, a + j * size, key) <= 0)
+                size_t at = j == end || (i < mid && cmp(&ctx, a + i * size, a + j * size, key) <= 0)
                                 ? i++
                                 : j++;
                 memcpy(work + k * size, a + at * size, size);
@@ -187,11 +253,9 @@ static inline size_t order(Pl *p, void *items, size_t n, size_t size, Compare cm
         }
         memcpy(a, work, n * size);
     }
-    if (!unique)
-        return n;
-    size_t used = 1;
-    for (size_t i = 1; i < n; i++)
-        if (cmp(p, a + (used - 1) * size, a + i * size, false)) {
+    size_t used = unique ? 1 : n;
+    for (size_t i = used; i < n; i++)
+        if (cmp(&ctx, a + (used - 1) * size, a + i * size, false)) {
             if (used != i)
                 memcpy(a + used * size, a + i * size, size);
             ++used;
@@ -199,7 +263,13 @@ static inline size_t order(Pl *p, void *items, size_t n, size_t size, Compare cm
     return used;
 }
 size_t pl_sort(Pl *p, Term **a, size_t n, bool key, bool unique) {
-    return order(p, a, n, sizeof(*a), compare_cells, key, unique);
+    return order(p, a, n, sizeof(*a), compare_cells, key, unique, false);
+}
+size_t pl_sort_active(Pl *p, Atom **a, size_t n, bool key, bool unique) {
+    bool live = false;
+    for (size_t i = 0; i < n && !live; ++i)
+        live = atom_has_vars(key ? a[i]->expr.elems[1] : a[i]);
+    return order(p, a, n, sizeof(*a), compare_records, key, unique, live);
 }
 
 /* The finishing alternative precedes every choice of the generator.
@@ -461,10 +531,10 @@ static bool emit_images(Pl *p, Goal *g, Collector *c, size_t first) {
     Atom *key = NULL;
     if (c->key) {
         if (g->op == FINISH_BAG)
-            order(p, a, n, sizeof(*a), compare_records, true, false);
+            order(p, a, n, sizeof(*a), compare_records, true, false, false);
         key = a[first]->expr.elems[1];
         end = first + 1;
-        while (end < n && !compare_images(p, key, a[end]->expr.elems[1]))
+        while (end < n && !pl_compare_images(p, key, a[end]->expr.elems[1]))
             ++end;
         if (end < n) {
             Goal *more =
@@ -489,7 +559,7 @@ static bool emit_images(Pl *p, Goal *g, Collector *c, size_t first) {
             a[i] = a[i]->expr.elems[2];
     }
     if (c->set)
-        end = first + order(p, a + first, end - first, sizeof(*a), compare_records, false, true);
+        end = first + order(p, a + first, end - first, sizeof(*a), compare_records, false, true, false);
     for (size_t i = first; i < end; i++)
         record_variables(s, a[i]);
     Atom *list = cetta_term_nil(pool, s->constructors);
@@ -526,7 +596,7 @@ static bool start(Pl *p, Goal *g) {
             pl_fill(key, 0, keys, count);
         pl_drop(keys);
     }
-    if (pl_tag(generator) != FUNCTOR)
+    if (!pl_callable(generator))
         return pl_type(p, "callable", generator);
     generator = pl_goal_term(p, generator);
     Term *output = arg(call, 2);
@@ -541,15 +611,44 @@ static bool start(Pl *p, Goal *g) {
     p->run.todo = pl_goal(p, pl_opcode(p, generator), generator, save, g->handler, p->run.depth);
     return true;
 }
+/* Keep small collections in the reusable scratch arena. Beyond one
+ * block, give each fresh solution its own graph in a common answer
+ * store. Ground answers can move into the result as a single owner.
+ * Open answers must be freshened at publication in proof order. */
+static Term *save_packet(Pl *p, Collector *c) {
+    if (!c->findall || c->open_records || c->saved.live_bytes < ARENA_BLOCK_SIZE)
+        return pl_copy(p, &c->saved, c->packet, false);
+    if (!c->answers) {
+        CettaAnswerStorageAccount *account = NULL;
+        c->answers = cetta_answer_storage_new(&account);
+        cetta_answer_storage_account_release(account);
+        if (!c->answers)
+            pl_exhausted();
+        arena_set_block_growth(&c->answers->arena, ARENA_BLOCK_SIZE);
+        c->owned_begin = c->records.len;
+    }
+    uint64_t before = p->serial;
+    Term *packet = pl_copy_answer(p, &c->answers->arena, c->packet,
+                                  &p->run.choices[c->depth - 1].mark);
+    c->open_records = before != p->serial;
+    return packet;
+}
+
 static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
     Term **a = c->records.items;
     size_t n = c->records.len;
     if (c->findall) {
-        /* Solutions already have disjoint variables. Copy each graph in
-         * proof order without building keys or copying a temporary spine. */
+        size_t copy = n;
+        if (c->answers && !c->open_records) {
+            size_t bytes = arena_accounted_live_bytes(&c->answers->arena);
+            if (!arena_retain_owner_sized(p->heap, c->answers, cetta_answer_storage_retain,
+                                          cetta_answer_storage_release, bytes))
+                pl_exhausted();
+            copy = c->owned_begin;
+        }
         Term *list, **tail = &list;
         for (size_t i = 0; i < n; i++) {
-            *tail = cons(p, pl_copy(p, p->heap, a[i], false), NULL);
+            *tail = cons(p, i < copy ? pl_copy(p, p->heap, a[i], false) : a[i], NULL);
             tail = pl_arg_slot(*tail, 1);
         }
         *tail = nil(p);
@@ -580,13 +679,13 @@ bool pl_collection(Pl *p, Goal *g) {
         return start(p, g);
     Collector *c = g->op == TRY_BAG ? g->retry.data : g->collector;
     if (g->op == SAVE_SOLUTION) {
-        if (c->answers) {
+        if (c->destination) {
             capture(p, g, c);
             p->run.todo = c->retry;
             c->retry = NULL;
             return p->run.todo != NULL;
         }
-        Term *packet = pl_copy(p, &c->saved, c->packet, false);
+        Term *packet = save_packet(p, c);
         if (!c->findall) {
             size_t count;
             Term **vars = pl_vars(p, arg(packet, 0), NULL, &count);
@@ -601,12 +700,12 @@ bool pl_collection(Pl *p, Goal *g) {
         append(c, &c->records, packet);
         return false;
     }
-    if (!c->answers && g->op == FINISH_BAG && !c->findall)
+    if (!c->destination && g->op == FINISH_BAG && !c->findall)
         pl_sort(p, c->records.items, c->records.len, true, false);
     size_t first = g->op == TRY_BAG ? g->retry.pos : 0;
     size_t before = p->heap->live_bytes;
-    bool success = c->answers ? emit_images(p, g, c, first) : emit(p, g, c, first);
-    if (success && !c->answers && !p->run.answers_end &&
+    bool success = c->destination ? emit_images(p, g, c, first) : emit(p, g, c, first);
+    if (success && !c->destination && !p->run.answers_end &&
         p->heap->live_bytes > before && p->heap->live_bytes - before >= (1u << 20))
         p->run.answers_end = p->heap->live_bytes;
     if (p->run.depth < c->depth)

@@ -11,7 +11,7 @@ test-prolog: $(BIN) $(PROLOG_SESSION_TEST)
 $(PROLOG_SESSION_TEST): tests/prolog/session.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) \
 		$(LDFLAGS) -Wl,--wrap=arena_try_reserve,--wrap=realloc,--wrap=malloc \
-		-Wl,--wrap=term_graph_match_compounds,--wrap=cetta_unify_compounds,--wrap=pl_import_frames
+		-Wl,--wrap=term_graph_match_compounds,--wrap=cetta_unify_compounds
 
 test-all: test-prolog
 
@@ -72,13 +72,31 @@ test-prolog-provider: $(BIN)
 # Keep the two links in separate configurations and the public binary intact.
 PROLOG_PETTA_RESULTS ?= runtime/prolog-petta-examples
 PROLOG_PETTA_TRACE := runtime/prolog-petta-trace-$(BUILD_OBJ_TAG)
+PROLOG_PETTA_BC ?=
+PROLOG_PETTA_PROOF_ARGS ?=
 
 .PHONY: test-prolog-petta-examples test-prolog-petta-native bench-prolog-petta
 test-prolog-petta-examples bench-prolog-petta:
 	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=0 \
 		PROLOG_PETTA_TIMING=$(if $(filter bench-prolog-petta,$@),1,0) test-prolog-petta-native
+ifneq ($(strip $(PROLOG_PETTA_BC)),)
+	$(if $(filter bench-prolog-petta,$@),@$(MAKE) --no-print-directory bench-prolog-petta-proofs)
+endif
+
+# The same translator runs on SWI and on CeTTa without the foreign library.
+# Native PeTTa supplies a third observation of the original MeTTa program.
+.PHONY: bench-prolog-petta-proofs prolog-petta-proofs
+bench-prolog-petta-proofs:
+	@test -n "$(strip $(PROLOG_PETTA_BC))" || \
+		{ echo 'set PROLOG_PETTA_BC to ai-mathematician/phase2/bc'; exit 1; }
+	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=0 prolog-petta-proofs
 
 ifeq ($(LIB_PROLOG_ENABLED),0)
+prolog-petta-proofs: $(CONFIG_BIN) petta-corpus-root
+	@python3 -B benchmarks/prolog/petta_proofs.py --native "$(CONFIG_BIN)" \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --bc-dir "$(PROLOG_PETTA_BC)" --load \
+		--out "$(PROLOG_PETTA_RESULTS)/proofs.json" $(PROLOG_PETTA_PROOF_ARGS)
+
 test-prolog-petta-native: $(CONFIG_BIN) petta-corpus-root
 	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=1 \
 		PROLOG_PETTA_CANDIDATE="$(CONFIG_BIN)" test-prolog-petta-compare
@@ -128,11 +146,16 @@ endif
 
 # Exercise the original application through its Prolog entry point.
 # This comparison is independent of the two --lang petta providers.
-.PHONY: test-prolog-petta-programs prolog-petta-programs
-test-prolog-petta-programs:
-	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=0 prolog-petta-programs
+.PHONY: test-prolog-petta-programs prolog-petta-programs test-prolog-petta-upstream prolog-petta-upstream
+test-prolog-petta-programs test-prolog-petta-upstream:
+	@$(MAKE) --no-print-directory BUILD=cpython ENABLE_LIB_PROLOG=0 $(patsubst test-%,%,$@)
 
 ifeq ($(LIB_PROLOG_ENABLED),0)
+prolog-petta-upstream: $(CONFIG_BIN) petta-corpus-root
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py --upstream \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/upstream" \
+		--native "$(CONFIG_BIN)"
+
 prolog-petta-programs: $(CONFIG_BIN) petta-corpus-root
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/programs" \

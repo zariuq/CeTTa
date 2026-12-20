@@ -1684,6 +1684,91 @@ static bool he_literal_split(Space *space, const Atom *pattern, const Atom *valu
         modes[0] == HE_MACRO_ARGUMENT_WRITTEN && !he_dtt_types_unfinished();
 }
 
+/* A function at an equation's producer boundary delivers its immediate
+ * return to the ordinary return continuation. The same form in a value
+ * position denotes syntax. The producer law is in MeTTapedia,
+ * Mettapedia/Languages/MeTTa/HE/ImmediateEquationReturn.lean (equations). */
+static Atom *he_immediate_return(const Atom *body) {
+    if (atom_head_symbol_id(body) != g_builtin_syms.function ||
+        body->expr.len != 2u || atom_is_he_evaluated(body))
+        return NULL;
+    Atom *step = body->expr.elems[1];
+    return atom_head_symbol_id(step) == g_builtin_syms.return_text &&
+            step->expr.len == 2u && !atom_is_he_evaluated(step)
+        ? step->expr.elems[1] : NULL;
+}
+
+/* A fixed outer constructor cannot become a delimiter by substitution.
+ * A variable or a computed head needs the ordinary return continuation.
+ * The admission walk still checks the payload and all its callees. */
+static Atom *he_return_payload(const Atom *body) {
+    Atom *value = he_immediate_return(body);
+    if (!value || value->kind == ATOM_VAR || atom_is_he_evaluated(value))
+        return NULL;
+    if (value->kind == ATOM_EXPR && value->expr.len) {
+        SymbolId head = atom_head_symbol_id(value);
+        if (head == SYMBOL_ID_NONE || head == g_builtin_syms.function ||
+            head == g_builtin_syms.return_text)
+            return NULL;
+    }
+    return value;
+}
+
+static bool he_equation_body_view(Space *space, const Atom *lhs, const Atom *source,
+                                   Atom **body, const PettaPlanNode **plan) {
+    Atom *value = he_return_payload(source);
+    if (!value || space_head_declares_type(space, atom_head_symbol_id(lhs)))
+        return false;
+    Atom *payload = *body == source ? value : he_return_payload(*body);
+    if (!payload || payload->kind != value->kind ||
+        (value->kind == ATOM_EXPR && (payload->expr.len != value->expr.len ||
+         atom_head_symbol_id(payload) != atom_head_symbol_id(value))))
+        return false;
+    *body = payload;
+    *plan = petta_plan_child(petta_plan_child(*plan, 1u), 1u);
+    return true;
+}
+
+static bool he_return_control_signature(HeExecutionAdmission *admission, SymbolId head) {
+    if (eval_space_has_equations(admission->space, head))
+        return false;
+    Atom **types = NULL;
+    uint32_t count = eval_get_atom_types_profiled(admission->space,
+        admission->arena, atom_symbol_id(admission->arena, head), &types);
+    bool valid = count == 1u && is_function_type(types[0]) && types[0]->expr.len == 3u;
+    if (valid) {
+        Atom *in = types[0]->expr.elems[1], *out = types[0]->expr.elems[2];
+        valid = head == g_builtin_syms.function
+            ? he_execution_type_name(in, "Atom") && he_execution_type_name(out, "Atom")
+            : in->kind == ATOM_VAR && out->kind == ATOM_VAR && var_id_eq(in->var_id, out->var_id);
+    }
+    free(types);
+    return valid;
+}
+
+static bool he_return_controls_valid(HeExecutionAdmission *admission) {
+    static _Thread_local struct {
+        SpaceTheoryToken token;
+        uint64_t authority;
+        bool valid;
+    } memo;
+    Space *space = admission->space;
+    uint64_t authority = he_execution_authority_generation();
+    if (authority && authority == memo.authority && memo.token.space == space &&
+        space_theory_token_is_current(memo.token))
+        return memo.valid;
+    SpaceTheoryToken start = space_theory_token(space);
+    bool valid = he_return_control_signature(admission, g_builtin_syms.function) &&
+                 he_return_control_signature(admission, g_builtin_syms.return_text);
+    if (authority && space_theory_token_cacheable(start) &&
+        space_theory_token_is_current(start)) {
+        memo.token = start;
+        memo.authority = authority;
+        memo.valid = valid;
+    }
+    return valid;
+}
+
 static bool he_execution_binding_source(HeExecutionAdmission *admission,
                                          Atom *pattern, Atom *producer) {
     return (!admission->stream && he_literal_split(admission->space, pattern, producer)) ||
@@ -2003,9 +2088,17 @@ static bool he_execution_source_admitted(HeExecutionAdmission *admission,
                     /* Pattern constants can become callable values through
                      * a fresh match binding, just as body constants can. */
                     if (step != SPACE_EQUATION_CURSOR_ITEM ||
-                        !space_rule_occurrence_resolve(id, eval_admitted_rule_forms(), &occurrence) ||
-                        !he_binding_order_holds(admission, occurrence.lhs,
-                                                occurrence.rhs) ||
+                        !space_rule_occurrence_resolve(id, eval_admitted_rule_forms(), &occurrence))
+                        return false;
+                    Atom *test = admission->stream ? NULL : he_return_payload(occurrence.rhs);
+                    if (test) {
+                        if (space_head_declares_type(admission->space, head) ||
+                            he_equation_introduces_variables(occurrence.lhs, test) ||
+                            !he_return_controls_valid(admission))
+                            return false;
+                        occurrence.rhs = test;
+                    }
+                    if (!he_binding_order_holds(admission, occurrence.lhs, occurrence.rhs) ||
                         !he_execution_push_pattern(admission, occurrence.lhs,
                                                    head) ||
                         !he_execution_push(admission, occurrence.rhs))
@@ -3377,6 +3470,16 @@ static HeReturnProvenance he_return_call(HeReturnAnalysis *analysis, SymbolId he
                 valid = he_return_bind(&env, parameter, arguments[i]);
             }
             total |= general;
+            if (!analysis->prepared && !declared) {
+                Atom *test = he_return_payload(occurrence.rhs);
+                if (test) {
+                    if (analysis->reads) {
+                        space_theory_reads_note(analysis->reads, g_builtin_syms.function);
+                        space_theory_reads_note(analysis->reads, g_builtin_syms.return_text);
+                    }
+                    occurrence.rhs = test;
+                }
+            }
             HeReturnProvenance branch = valid
                 ? he_return_rhs(analysis, occurrence.rhs, &env, depth + 1u)
                 : HE_RETURN_UNKNOWN;
@@ -3423,17 +3526,9 @@ static HeReturnProvenance he_return_call(HeReturnAnalysis *analysis, SymbolId he
  * answers the call has. Follow distinct variable parameters with either
  * no signature or a single scalar signature returning Bool. The caller
  * independently checks every argument and its returned value. */
-static bool he_prepared_comparison(HeReturnAnalysis *analysis,
-    const HeReturnEnvironment *env, const Atom *key) {
-    if (!analysis->prepared || !key || atom_is_he_evaluated(key))
-        return false;
-    if (key->kind == ATOM_VAR) {
-        const HeReturnVariable *slot = he_return_lookup(env, key->var_id);
-        return slot && slot->comparison;
-    }
-    Space *space = analysis->space;
+static bool he_follows_comparison(Space *space, const Atom *key, size_t *steps) {
     /* ComparisonDelivery.follow. A cycle or incomplete lookup declines. */
-    for (unsigned i = 0u; i < 32u && ++analysis->steps <= 32768u; i++) {
+    for (unsigned i = 0u; i < 32u && ++(*steps) <= 32768u; i++) {
         SymbolId head = atom_head_symbol_id(key);
         if (head == SYMBOL_ID_NONE || atom_is_he_evaluated(key))
             return false;
@@ -3458,20 +3553,29 @@ static bool he_prepared_comparison(HeReturnAnalysis *analysis,
          * direct return here, leaving chains to the delivery analysis. */
         if (atom_head_symbol_id(key) == g_builtin_syms.function &&
             key->expr.len == 2u && !atom_is_he_evaluated(key)) {
-            const Atom *step = key->expr.elems[1];
-            if (atom_head_symbol_id(step) != g_builtin_syms.return_text ||
-                step->expr.len != 2u || atom_is_he_evaluated(step))
+            key = he_immediate_return(key);
+            if (!key)
                 return false;
-            key = step->expr.elems[1];
         }
         /* The body of a successful let or let* supplies its result. The
          * caller separately verifies the producers and their bindings. */
-        while (++analysis->steps <= 32768u && !atom_is_he_evaluated(key) &&
+        while (++(*steps) <= 32768u && !atom_is_he_evaluated(key) &&
                ((atom_head_symbol_id(key) == g_builtin_syms.let && key->expr.len == 4u) ||
                 (atom_head_symbol_id(key) == g_builtin_syms.let_star && key->expr.len == 3u)))
             key = key->expr.elems[key->expr.len - 1u];
     }
     return false;
+}
+
+static bool he_prepared_comparison(HeReturnAnalysis *analysis,
+    const HeReturnEnvironment *env, const Atom *key) {
+    if (!analysis->prepared || !key || atom_is_he_evaluated(key))
+        return false;
+    if (key->kind == ATOM_VAR) {
+        const HeReturnVariable *slot = he_return_lookup(env, key->var_id);
+        return slot && slot->comparison;
+    }
+    return he_follows_comparison(analysis->space, key, &analysis->steps);
 }
 
 static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
@@ -4765,18 +4869,31 @@ static bool he_open_operation_plain(void *context, Space *space, Atom *expr) {
     uint8_t computed[3] = {0u, 0u, 0u};
     Atom *formals[3] = {NULL, NULL, NULL};
     uint8_t batches[3] = {0u, 0u, 0u};
+    bool equality = expr->expr.elems[0]->sym_id == g_builtin_syms.op_eq;
+    bool boolean_peer = false;
     for (CettaExprIndex i = 1u; i < 3u; i++) {
         const Atom *argument = expr->expr.elems[i];
         computed[i] = argument->kind == ATOM_EXPR && argument->expr.len != 0u;
-        if (computed[i] && !he_open_numeric_result(space, argument))
-            return false;
+        if (computed[i] && !he_open_numeric_result(space, argument)) {
+            /* A Boolean literal fixes both formals of equality. Follow
+             * the other operand to a comparison. The normal written
+             * check below still decides the call, and a stuck operand
+             * or class conflict retains the host's diagnostic. */
+            const Atom *peer = expr->expr.elems[3u - i];
+            size_t steps = 0u;
+            if (!equality || peer->kind != ATOM_GROUNDED ||
+                peer->ground.gkind != GV_BOOL || atom_is_he_evaluated(peer) ||
+                !he_follows_comparison(space, argument, &steps))
+                return false;
+            boolean_peer = true;
+        }
     }
     if (!computed[1] && !computed[2]) {
         /* No evaluation intervenes between the written check and the
          * operation on these values. The host checks the same operands. */
         return true;
     }
-    if (expr->expr.elems[0]->sym_id == g_builtin_syms.op_eq) {
+    if (equality && !boolean_peer) {
         for (CettaExprIndex i = 1u; i < 3u; i++)
             if (!computed[i] && !he_numeric_literal(expr->expr.elems[i]))
                 return false;

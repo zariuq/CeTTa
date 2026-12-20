@@ -264,6 +264,21 @@ static bool convert(Pl *p, Term *x, Term *list, bool codes, TextKind kind) {
     Term *value = pl_read_number(p, buf);
     return value && unify(p, x, value);
 }
+Atom *pl_input_string(Pl *p, Term *input) {
+    if (is_atom(input))
+        input = pl_string_text(p, pl_name(input));
+    else if (pl_is_cell(p, input) || pl_is_nil(p, input)) {
+        Term *text = variable(p);
+        if (!convert(p, text, input, true, TEXT_STRING))
+            return NULL;
+        input = deref(text);
+    }
+    if (pl_tag(input) == PL_TEXT_STRING)
+        return pl_leaf_atom(input);
+    pl_type(p, "string", input);
+    return NULL;
+}
+
 bool pl_text(Pl *p, Goal *g, bool *found) {
     Term *t = deref(g->term);
     Term *a = pl_arity(t) ? arg(t, 0) : NULL, *b = pl_arity(t) > 1 ? arg(t, 1) : NULL;

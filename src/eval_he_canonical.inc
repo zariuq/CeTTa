@@ -1806,12 +1806,35 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
     }
     Atom *pattern = expr_arg(frame->atom, frame->control.first);
     Atom *body = expr_arg(frame->atom, frame->control.last);
+    /* Keep all witnesses on the rooted frame. Only one continuation
+     * runs at a time, and resuming it must not reread a changed Space. */
+    if (!frame->work.len && pattern->kind != ATOM_VAR &&
+        (atom_has_identity_grounded(value) || atom_has_identity_grounded(pattern))) {
+        __attribute__((cleanup(binding_set_free))) BindingSet paths = {0};
+        if (he_space_matches(a, value, pattern, &source->env, &paths)) {
+            if (!paths.len) return;
+            for (CettaCount i = 0u; i < paths.len; ++i)
+                outcome_set_add_move(&frame->work, value, &paths.items[i]);
+        }
+    }
+    bool witnessed = frame->work.len != 0u;
+    const Bindings *seed = &source->env;
+    if (witnessed) {
+        single &= frame->work.len == 1u;
+        seed = &frame->work.items[frame->path_index++].env;
+        if (frame->path_index < frame->work.len)
+            --frame->index;
+    }
     BindingsBuilder matched;
-    if (!bindings_builder_init(&matched, &source->env))
-        return;
-    bool admitted = pattern->kind == ATOM_VAR
+    bool ready = bindings_builder_init(&matched, seed);
+    if (witnessed && frame->path_index == frame->work.len) {
+        outcome_set_clear(&frame->work);
+        frame->path_index = 0u;
+    }
+    if (!ready) return;
+    bool admitted = witnessed || (pattern->kind == ATOM_VAR
         ? bindings_builder_add_var_fresh(&matched, pattern, value)
-        : match_atoms_builder(value, pattern, &matched, a);
+        : match_atoms_builder(value, pattern, &matched, a));
     if (admitted) {
         Bindings visible;
         if (bindings_project_body_visible_env(a, body,

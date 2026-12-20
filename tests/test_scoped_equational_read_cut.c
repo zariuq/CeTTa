@@ -158,7 +158,13 @@ static int64_t eval_int_once(Space *s, Arena *arena, const char *src, int fuel) 
     eval_set_default_fuel(fuel);
     ResultSet rs;
     result_set_init(&rs);
-    eval_top(s, arena, expr, &rs);
+    /* A counted read must resolve its receiver through the same
+     * registry binding as the program that requests it. */
+    Registry registry;
+    registry_init(&registry);
+    registry_bind_id(&registry, g_builtin_syms.self, atom_space(arena, s));
+    eval_top_with_registry(s, arena, arena, &registry, expr, &rs);
+    registry_free(&registry);
     eval_set_default_fuel(prev_fuel);
     assert(rs.len == 1u && rs.items[0] &&
            rs.items[0]->kind == ATOM_GROUNDED &&
@@ -166,6 +172,42 @@ static int64_t eval_int_once(Space *s, Arena *arena, const char *src, int fuel) 
     int64_t val = rs.items[0]->ground.ival;
     result_set_free(&rs);
     return val;
+}
+
+/* Keep the parsed question and caller fixed while changing only the
+ * receiver. An ordinary call with no registry must bypass a warm entry. */
+static void verify_count_receivers(Space *caller, Arena *scratch, Arena *persistent,
+                                   const char *query, int64_t count) {
+    Space other;
+    space_init_with_universe(&other, caller->native.universe);
+    space_add(&other, parse_one_atom(scratch, "(rel 77 p q)"));
+    Registry registry;
+    registry_init(&registry);
+    Atom *expr = parse_one_atom(scratch, query);
+    int prior = eval_get_default_fuel();
+    eval_set_default_fuel(-1);
+    Space *receivers[] = {caller, &other, &other, NULL, caller, NULL};
+    for (size_t i = 0; i < sizeof(receivers) / sizeof(*receivers); ++i) {
+        Space *self = receivers[i];
+        ResultSet rs;
+        result_set_init(&rs);
+        uint64_t hits = eval_count_region_cache_hits();
+        if (self) {
+            registry_bind_id(&registry, g_builtin_syms.self, atom_space(persistent, self));
+            eval_top_with_registry(caller, scratch, persistent, &registry, expr, &rs);
+            if (i && receivers[i - 1] == self)
+                assert(eval_count_region_cache_hits() == hits + 1u);
+        } else {
+            eval_top(caller, scratch, expr, &rs);
+            assert(eval_count_region_cache_hits() == hits);
+        }
+        Atom *expected = atom_int(scratch, self == &other ? 1 : count);
+        assert(rs.len == 1u && atom_eq(rs.items[0], expected));
+        result_set_free(&rs);
+    }
+    eval_set_default_fuel(prior);
+    registry_free(&registry);
+    space_free(&other);
 }
 
 static void verify_head_scoped_count_region_cache(void) {
@@ -229,6 +271,7 @@ static void verify_head_scoped_count_region_cache(void) {
     assert(eval_int_once(&s, &scratch, q, 1000) == 5);
     assert(eval_count_region_cache_hits() == 3u);
 
+    verify_count_receivers(&s, &scratch, &persistent, q, 5);
     eval_count_region_cache_reset();
     space_free(&s);
     term_universe_free(&universe);

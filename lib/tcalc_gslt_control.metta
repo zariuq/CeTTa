@@ -275,7 +275,7 @@
                     ($end (format-args "{}End" ($j))) ($cons (format-args "{}Agenda" ($j)))
                     ($run (format-args "{}Run" ($j))) ($done (format-args "{}Done" ($j)))
                     ($finish (format-args "{}Finish" ($j))) ($names (Names $j $y $goals $cons $run)))
-               (if (control:any-member (LCons $goals (LCons $state LNil)) $sorts)
+               (if (control:any-member (gslt:base-types (LCons $goals (LCons $state LNil))) (gslt:base-types $sorts))
                    (control:refused "a generated sort the module already declares" (Pt $goals $state))
                (if (control:any-member (LCons $end (LCons $cons (LCons $run (LCons $done LNil)))) (control:labels $grules))
                    (control:refused "a generated constructor the module already declares" (Pt $end $cons $run $done))
@@ -291,7 +291,7 @@
                              (((some $dup) (control:refused "a generated rule name collides with another rule" $dup))
                               (none
                                (Generated
-                                 (language $name (control:append $sorts (LCons $goals (LCons $state LNil)))
+                                 (language $name (gslt:extend-sorts $sorts (LCons $goals (LCons $state LNil)))
                                    (control:append $grules
                                      (LCons (grule $end $goals LNil none bare)
                                      (LCons (grule $cons $goals (LCons (psimple "goal" (tbase $jsort)) (LCons (psimple "rest" (tbase $goals)) LNil)) none bare)

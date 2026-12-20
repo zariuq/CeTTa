@@ -193,6 +193,158 @@ static void test_he_type_policy_component(Arena *arena) {
     puts("PASS: HE type interface preserves demands, wildcard refinement and ordered applicability paths");
 }
 
+typedef struct {
+    Space *space;
+    Arena *arena;
+    unsigned probes, scans, solves;
+    bool one_row_only;
+} TupleInference;
+
+static uint32_t tuple_probe(void *context, Atom *subject, Atom ***types,
+                            bool first_suffices, bool *shortened) {
+    TupleInference *inference = context;
+    ++inference->probes;
+    CettaHeTupleRead read = {.first_suffices = first_suffices || inference->one_row_only};
+    uint32_t count = space_he_type_answers_for(inference->space, inference->arena,
+                                               subject, types, &read);
+    *shortened = read.shortened;
+    if (!read.shortened) ++inference->scans;
+    else assert(count == 1u);
+    return count;
+}
+
+static uint32_t tuple_scan(void *context, Atom *subject, Atom ***types) {
+    TupleInference *inference = context;
+    ++inference->scans;
+    return space_he_type_answers(inference->space, inference->arena, subject, types);
+}
+
+static uint32_t tuple_solve(void *context, Arena *arena, Atom *call,
+                            Atom *signature, Atom ***types) {
+    TupleInference *inference = context;
+    ++inference->solves;
+    return space_he_call_types(inference->space, arena, call, signature, types);
+}
+
+/* The contract and rejection checks are semantic. The probe, scan and
+ * solve counts separately guard the cost of obtaining those answers. */
+static void test_tuple_applicability(Arena *arena) {
+    Space space;
+    space_init(&space);
+    Atom *colon = atom_symbol_id(arena, g_builtin_syms.colon);
+    Atom *arrow = atom_symbol_id(arena, g_builtin_syms.arrow);
+    Atom *any = atom_undefined_type(arena);
+    Atom *t = atom_var(arena, "$tuple-type");
+    Atom *a = atom_symbol(arena, "A"), *b = atom_symbol(arena, "B");
+    Atom *ab = atom_expr2(arena, a, b), *bb = atom_expr2(arena, b, b);
+    Atom *field = atom_expr(arena, (Atom *[]){atom_symbol(arena, "field")}, 1u);
+    Atom *right = atom_symbol(arena, "right");
+    Atom *row = atom_expr2(arena, field, right);
+    Atom *earlier = atom_symbol(arena, "earlier");
+    space_add(&space, atom_expr3(arena, colon, field, atom_expr2(arena, arrow, a)));
+    space_add(&space, atom_expr3(arena, colon, field, b));
+    space_add(&space, atom_expr3(arena, colon, field, a));
+    space_add(&space, atom_expr3(arena, colon, right, b));
+    space_add(&space, atom_expr3(arena, colon, earlier, ab));
+    space_add(&space, atom_expr3(arena, colon, earlier, bb));
+
+    TupleInference inference = {.space = &space, .arena = arena};
+    HeTypeApplicationServices services = {
+        .context = &inference, .infer = tuple_scan, .infer_prefix = tuple_probe,
+        .first_applicable = true, .depth_first_errors = true,
+    };
+    HeTypeErrors errors;
+    HeTypeContracts contracts;
+    he_type_errors_init(&errors);
+    he_type_contracts_init(&contracts);
+    Atom *op = atom_symbol(arena, "choose");
+    Atom *call = atom_expr2(arena, op, row);
+    Atom *both = atom_expr3(arena, arrow, t, t);
+    /* A head arrow is not the first tuple coordinate. */
+    assert(he_type_call_applicable(arena, call, both, any, false,
+                                  &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
+    assert(inference.probes == 1u && !inference.scans);
+    assert(!errors.len && contracts.len == 1u && atom_eq(contracts.items[0], bb));
+    he_type_contracts_free(&contracts);
+
+    /* The next formal is independent. A shared type variable instead
+     * needs the rest of the product when only the later row fits. */
+    Atom *two = atom_expr3(arena, op, row, earlier);
+    Atom *independent = atom_expr(arena,
+        (Atom *[]){arrow, t, atom_symbol(arena, "Atom"), b}, 4u);
+    assert(he_type_call_applicable(arena, two, independent, any, false,
+                                  &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
+    assert(!errors.len && contracts.len == 1u && atom_eq(contracts.items[0], b));
+    assert(inference.probes == 2u && !inference.scans);
+    he_type_contracts_free(&contracts);
+
+    Atom *related = atom_expr(arena, (Atom *[]){arrow, t, t, t}, 4u);
+    Atom *only_ab = atom_symbol(arena, "only-ab");
+    space_add(&space, atom_expr3(arena, colon, only_ab, ab));
+    two = atom_expr3(arena, op, row, only_ab);
+    assert(he_type_call_applicable(arena, two, related, any, false,
+                                  &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
+    assert(!errors.len && contracts.len == 1u && atom_eq(contracts.items[0], ab));
+    he_type_contracts_free(&contracts);
+    inference.scans = 0u;
+
+    /* With at least two types per field, exhaustive enumeration cannot
+     * fit in a uint32_t. An existential read can still return a witness. */
+    Atom *fields[34], **types = NULL;
+    for (size_t j = 0; j < 34; ++j) fields[j] = field;
+    Atom *wide = atom_expr(arena, fields, 34u);
+    CettaHeTupleRead read = {.all = true};
+    assert(!space_he_type_answers_for(&space, arena, wide, &types, &read));
+    assert(read.exhausted && !read.shortened && !types);
+    read = (CettaHeTupleRead){.first_suffices = true};
+    assert(space_he_type_answers_for(&space, arena, wide, &types, &read) == 1u);
+    assert(!read.exhausted && read.shortened && types[0]->expr.len == 34u);
+    free(types);
+
+    /* A later return constraint can disqualify an earlier match. The
+     * entire search must run before solving for a different signature. */
+    services.call_types = tuple_solve;
+    assert(he_type_call_applicable(arena, call, both, ab, false,
+                                  &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
+    assert(inference.scans && !inference.solves);
+    assert(!errors.len && contracts.len == 1u && atom_eq(contracts.items[0], ab));
+    services.call_types = NULL;
+    he_type_contracts_free(&contracts);
+    assert(he_type_call_applicable(arena, call, both, a, false,
+                                  &services, &errors, &contracts) == HE_TYPE_INAPPLICABLE);
+    assert(errors.len == 2u && !contracts.len);
+    he_type_errors_free(&errors);
+
+    /* Simulate a provider that cannot represent the remaining rows.
+     * Failure on just the first row cannot become a negative answer. */
+    inference.one_row_only = true;
+    assert(he_type_call_applicable(arena, call, both, ab, false,
+                                  &services, &errors, &contracts) == HE_TYPE_APPLICATION_INCOMPLETE);
+    assert(!errors.len && !contracts.len);
+    inference.one_row_only = false;
+
+    /* The older path's second choice precedes the newer path's first.
+     * Probing once per parent would choose BB instead of AB. */
+    inference.probes = 0u;
+    Atom *pair = atom_expr3(arena, op, earlier, row);
+    assert(he_type_call_applicable(arena, pair, related, any, false,
+                                  &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
+    assert(!inference.probes && !errors.len && contracts.len == 1u);
+    assert(atom_eq(contracts.items[0], ab));
+    he_type_contracts_free(&contracts);
+
+    services.first_applicable = false;
+    assert(he_type_call_applicable(arena, call, both, any, false,
+                                  &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
+    assert(!inference.probes && !errors.len && contracts.len == 2u);
+    assert(atom_eq(contracts.items[0], bb) && atom_eq(contracts.items[1], ab));
+    he_type_contracts_free(&contracts);
+    he_type_errors_free(&errors);
+    space_free(&space);
+    puts("PASS: HE tuple type probes preserve the first complete path and full rejection");
+}
+
+
 int main(void) {
     Arena persistent;
     TermUniverse universe;
@@ -212,6 +364,7 @@ int main(void) {
     g_var_intern = &variables;
     space_init_with_universe(&space, &universe);
     test_he_type_policy_component(&persistent);
+    test_tuple_applicability(&persistent);
 
     const CettaHeTypingCoreDirectServiceV1 *core_service =
         &cetta_he_typing_core_direct_service_v1;

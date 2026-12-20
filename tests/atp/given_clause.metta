@@ -13,8 +13,8 @@
    (if (== $holds True) (println! (pass $name)) (println! (fail $name))))
 
 ; A run is refuted only when its proof ends in the empty clause and every
-; step that is not an input holds; saturated and out-of-fuel are the other
-; answers a law accepts.
+; step that is not an input holds. A passive set emptied under an incomplete
+; policy, a saturated set and a search cut short have distinct verdicts.
 (= (verdict $strategy $fuel $clauses) (verdict-with ($strategy none none) $fuel $clauses))
 (= (verdict-with $policy $fuel $clauses)
    (let $kb (gc:start-with $policy $clauses)
@@ -36,9 +36,6 @@
    (if (== $rule input) True (== (gc:holds $kb $rule $parents $clause) hit)))
 (= (refutes $strategy $fuel $clauses) (== (verdict $strategy $fuel $clauses) refuted))
 (= (saturates $strategy $fuel $clauses) (== (verdict $strategy $fuel $clauses) saturated))
-(= (never-refutes $strategy $fuel $clauses)
-   (let $v (verdict $strategy $fuel $clauses)
-     (if (== $v saturated) True (== $v out-of-fuel))))
 (= (refused $answer) (case $answer (((Refused $why) True) ($other False))))
 (= (count $list) (size-atom $list))
 ; A space of the unrestricted calculus, and the judge on a clause as written.
@@ -101,8 +98,12 @@
    (((pos (eq (f $x) (g $x)))) ((neg (q (f a))) (pos r)) ((pos (q (g a)))))))
 !(law superposition-from-a-longer-clause (refutes lightest 120
    (((pos (eq a b)) (pos (eq c d))) ((pos (p a))) ((neg (p b))) ((pos (p c))) ((neg (p d))))))
-!(law superposition-from-a-longer-clause-twin (never-refutes lightest 20
-   (((pos (eq a b)) (pos (eq c d))) ((pos (p a))) ((neg (p b))) ((pos (p c))))))
+; An unrestricted search may saturate before the bound. Refusal,
+; incomplete-policy exhaustion and malformed results remain failures.
+!(law superposition-from-a-longer-clause-twin
+   (case (verdict lightest 20
+           (((pos (eq a b)) (pos (eq c d))) ((pos (p a))) ((neg (p b))) ((pos (p c)))))
+     ((saturated True) (out-of-fuel True) ($other False))))
 ; Every element equals a, so b equals c: the rewrite starts at the variable
 ; side of X = a.  The twin says this only of the values of f.
 (= (all-a) (((pos (eq $x a))) ((pos (p b))) ((neg (p c)))))

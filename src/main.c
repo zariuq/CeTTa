@@ -2543,17 +2543,17 @@ static bool main_check_declaration_block_head_seals(
 static MainPettaBlockLoadResult main_petta_load_declaration_block(
     CettaLibraryContext *libraries, Space *space, Registry *registry,
     TermUniverse *universe, AtomId *atom_ids, int atom_count) {
-    cetta_petta_prepare_document_forms(
-        space, universe, atom_ids, atom_count);
-    PettaDeclarationBlock *block =
-        petta_program_declaration_block_new(
-            libraries ? libraries->petta_program : NULL,
-            universe, atom_ids, atom_count);
-    if (!block)
-        return MAIN_PETTA_BLOCK_LOAD_FAILED;
-    bool ok = true;
     Arena diagnostic_arena;
     arena_init(&diagnostic_arena);
+    AtomId *code = cetta_petta_prepare_declarations(
+        space, universe, atom_ids, atom_count, &diagnostic_arena);
+    PettaDeclarationBlock *block = petta_program_declaration_block_new(
+        libraries ? libraries->petta_program : NULL, universe, code, atom_count);
+    if (!block) {
+        arena_free(&diagnostic_arena);
+        return MAIN_PETTA_BLOCK_LOAD_FAILED;
+    }
+    bool ok = true;
     if (atom_count > 0)
         space_dense_prepare_adds(space, atom_ids, (CettaCount)atom_count);
     if (!main_check_declaration_block_head_seals(
@@ -2591,9 +2591,9 @@ static MainPettaBlockLoadResult main_petta_load_declaration_block(
             break;
         }
         space_add_atom_id(space, atom_ids[index]);
-        ok = petta_program_note_add(
-            libraries ? libraries->petta_program : NULL,
-            space, source, plan);
+        ok = cetta_library_petta_publish(
+            libraries, space, registry, NULL, source,
+            code[index] == atom_ids[index] ? CETTA_ATOM_ID_NONE : code[index], plan);
     }
     arena_free(&diagnostic_arena);
     petta_program_declaration_block_free(block);

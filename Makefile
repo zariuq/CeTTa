@@ -537,6 +537,7 @@ LIB_PROLOG_CONFIG_ID := disabled
 LIB_PROLOG_RPATH :=
 LIB_PROLOG_SRC := src/petta_libpl_stub.c native/prolog/provider.c
 endif
+LIB_PROLOG_SRC += src/petta_predicate_delay.c
 HTTP_ENABLED := 0
 HTTP_PROVIDER_CURL := 0
 HTTP_PROVIDER_EMSCRIPTEN := 0
@@ -7422,7 +7423,7 @@ ifeq ($(ENABLE_PATHMAP_SPACE),1)
 			tests/test_pathmap_backend_primary_destructive_abi.c \
 			$(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) \
 			src/subst_tree.c src/term_canon.c src/variant_shape.c \
-			src/variant_instance.c src/term_universe.c src/shared_transition.c \
+			src/variant_instance.c src/term_universe.c \
 			$(GROUNDED_STANDALONE_SRC) src/native_sha256.c \
 			src/search_machine.c $(SPACE_STANDALONE_SRC) \
 			$(SHARED_TRANSITION_STANDALONE_SRC) \
@@ -27539,7 +27540,7 @@ test-petta-type-policy: $(BIN)
 				actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
 					--lang petta $$profile tests/petta/$$fixture.metta); \
 				expected_file=tests/petta/$$fixture.expected; \
-				if [ "$(LIB_PROLOG_ENABLED)" != 1 ] && \
+				if [ -z "$$profile" ] && [ "$(LIB_PROLOG_ENABLED)" != 1 ] && \
 					[ -f tests/petta/$$fixture.disabled.expected ]; then \
 					expected_file=tests/petta/$$fixture.disabled.expected; \
 				fi; \
@@ -31179,7 +31180,7 @@ test-all: test-he-value-marks
 test-prepared-bound-heads: $(BIN) tests/support/check_prepared_bound_heads.py \
 		tests/support/prepared_bound_heads_expected.json
 	@$(CETTA_SCRIPT_RUN_ENV) PYTHONDONTWRITEBYTECODE=1 python3 \
-		tests/support/check_prepared_bound_heads.py ./$(BIN) --lanes petta,he,he-native
+		tests/support/check_prepared_bound_heads.py ./$(BIN) --lanes petta,he,he-native --jobs $(MAIN_CORPUS_JOBS)
 
 # Prime's lane runs with Prime's suite, in the build with Prime.
 .PHONY: test-prepared-bound-heads-prime
@@ -32345,7 +32346,7 @@ test-petta-conjunction-reads-one-state: $(BIN)
 		done; \
 	done; \
 	echo "PASS: a conjunctive match reads its space as it stood at the call, on the tier and in the machine, in both profiles"
-	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_conjunction_entry_reads.py ./$(BIN) --programs 300
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_conjunction_entry_reads.py ./$(BIN) --programs 300 $(if $(filter 1,$(ENABLE_PATHMAP_SPACE)),--pathmap)
 
 .PHONY: test-petta-host-answer-in-call-tail
 test-petta-semantics: test-petta-host-answer-in-call-tail
@@ -48975,7 +48976,6 @@ test-fs-write-standard-stream: $(BIN) tests/fs_write_standard_stream.metta tests
 	fi
 
 .PHONY: test-petta-imported-host-bridges
-ifeq ($(LIB_PROLOG_ENABLED),1)
 test-petta-imported-host-bridges: $(BIN) \
   tests/petta/libpl_native_return_data.metta tests/petta/libpl_native_return_data.expected
 	@set -eu; \
@@ -48990,14 +48990,9 @@ test-petta-imported-host-bridges: $(BIN) \
 	$(CETTA_BIN_INVOKE) --lang petta tests/petta/imported_swrite.metta > "$$actual"; \
 	diff -u tests/petta/imported_swrite.expected "$$actual"; \
 	echo "PASS: imported Prolog eval and swrite host bridges"
-else
-test-petta-imported-host-bridges:
-	@echo "test-petta-imported-host-bridges requires ENABLE_LIB_PROLOG=1" >&2
-	@exit 1
-endif
 
 .PHONY: test-petta-imported-python-host-bridge
-ifeq ($(ENABLE_CPYTHON)$(LIB_PROLOG_ENABLED),11)
+ifeq ($(ENABLE_CPYTHON),1)
 test-petta-imported-python-host-bridge: $(BIN)
 	@set -eu; \
 	actual=$$(mktemp "$(BOOTSTRAP_TMPDIR)/petta-imported-python-host.XXXXXX"); \
@@ -49008,13 +49003,13 @@ test-petta-imported-python-host-bridge: $(BIN)
 	echo "PASS: imported Prolog to Python callback boundary"
 else
 test-petta-imported-python-host-bridge:
-	@echo "test-petta-imported-python-host-bridge requires BUILD=cpython and ENABLE_LIB_PROLOG=1" >&2
+	@echo "test-petta-imported-python-host-bridge requires BUILD=cpython" >&2
 	@exit 1
 endif
 
-test-petta-search-machine: test-petta-imported-host-bridges
-ifeq ($(ENABLE_CPYTHON)$(LIB_PROLOG_ENABLED),11)
-test-petta-libpl: test-petta-imported-python-host-bridge
+test-petta-search-machine: test-petta-imported-host-bridges test-petta-libpl-callback-source
+ifeq ($(ENABLE_CPYTHON),1)
+test-petta-libpl test-prolog-provider: test-petta-imported-python-host-bridge
 endif
 
 # The native result protocol distinguishes a missing answer, a completed
@@ -50132,11 +50127,7 @@ test-petta-comparison-authority: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_comparison_authority.py ./$(BIN) --library $(LIB_PROLOG_ENABLED)
 
 test-petta-libpl-callback-source: $(BIN)
-ifeq ($(LIB_PROLOG_ENABLED),1)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_libpl_callback_source.py ./$(BIN)
-else
-	@echo "SKIP: Prolog callback source entry (embedded Prolog disabled)"
-endif
 
 ifeq ($(LIB_PROLOG_ENABLED),1)
 PETTA_CALLBACK_PROBE = runtime/libpl_callback_probe-$(BUILD_OBJ_TAG).so
@@ -50163,9 +50154,6 @@ endif
 test-petta-libpl: test-petta-libpl-concurrent-arity
 test-petta-libpl-concurrent-arity: $(BIN)
 	@set -eu; \
-	if [ "$(LIB_PROLOG_ENABLED)" != 1 ]; then \
-		echo "SKIP: concurrent Prolog callbacks (embedded Prolog disabled)"; exit 0; \
-	fi; \
 	expected=$$(cat tests/petta/libpl_callback_concurrent_arity.expected); \
 	for run in $$(seq 1 40); do \
 		status=0; actual=$$(timeout 60 $(CETTA_BIN_INVOKE) --lang petta \
@@ -50188,11 +50176,28 @@ $(TMETTA_RUNTIME_TEST): tests/tmetta/test_runtime.c $(EMBED_RUNTIME_OBJ) $(BRIDG
 		-Wl,--wrap=cetta_native_handle_alloc -Wl,--wrap=match_atoms -Wl,--wrap=match_atoms_builder \
 		-Wl,--wrap=atom_deep_copy_session_new -Wl,--wrap=atom_deep_copy_session_copy
 .PHONY: test-relay test-relay-clauses test-relay-workloads
+.PHONY: test-relay-ambient-hotg relay-theories test-relay-theories test-relay-views
+test-relay-views: all
+	@python3 -B tests/relay/check_views.py --binary ./$(BIN)
+
+relay-theories: all
+	@python3 -B tools/relay_theories.py --binary ./$(BIN)
+
+test-relay-theories: all
+	@python3 -B tools/relay_theories.py --binary ./$(BIN) --check
+	@python3 -B tests/relay/check_theories.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_stocks.py --binary ./$(BIN)
+
+test-relay-ambient-hotg: all
+	@test -n "$(RELAY_MEGALODON)" || { echo "Set RELAY_MEGALODON to the Megalodon source directory."; exit 2; }
+	@python3 -B tests/relay/check_ambient_hotg.py --binary ./$(BIN) --megalodon "$(RELAY_MEGALODON)"
+
 test-relay-clauses: all
 	@python3 -B tests/relay/compare_provers.py --binary ./$(BIN) --offline --fuel 12 --model-size 2 --cover-budget 80
 
-test-relay: all test-relay-proof-ports test-relay-clauses
+test-relay: all test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses
 	@python3 -B tests/relay/conformance.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_firing_observations.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_automatic.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_receipt_origins.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_lean_mm0.py --binary ./$(BIN)

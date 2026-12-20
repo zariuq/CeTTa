@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include "atom.h"
 #include "space.h"
+#include "space_match_scan.h"
 #include "symbol.h"
 
 static int compare_index(const void *left, const void *right) {
@@ -51,6 +52,33 @@ static void compare(Space *space, Arena *arena, Atom **parts, CettaExprLen len) 
     assert(!(view.root.structural_facts & ATOM_STRUCTURAL_OWNER_CLOSED));
     free(ordinary); free(borrowed);
 }
+
+/* Equal values on either side of the import boundary still have
+ * distinct coordinates, regardless of how each cursor enumerates them. */
+static void check_module_positions(Space *space, Arena *arena, Atom **parts) {
+    CettaIndex imported = space_length64(space);
+    assert(imported > 32u && space_mark_imported_prefix(space));
+    for (CettaIndex i = 0u; i < 32u; ++i)
+        space_add_atom_id(space, space_get_atom_id_at64(space, i));
+    CettaIndex *slots = NULL, count = 0u;
+    assert(space_match_candidates_expression_coordinates64(space, parts, 3u, &slots, &count));
+    qsort(slots, count, sizeof *slots, compare_index);
+    assert(count == imported + 32u);
+    Atom *query = atom_expr(arena, parts, 3u);
+    SpaceMatchScan scan;
+    assert(space_match_scan_open(&scan, space, arena, query,
+        SPACE_MATCH_SCAN_MODULE_ORDER, NULL) == SPACE_MATCH_CURSOR_READY);
+    SpaceMatchScanOccurrence occurrence;
+    for (CettaIndex i = 0u; i < count; ++i) {
+        assert(space_match_scan_next_occurrence(&scan, &occurrence) == SPACE_MATCH_SCAN_OCCURRENCE);
+        assert(slots[i] == i);
+        assert(occurrence.index == (i < 32u ? imported + i : i - 32u));
+    }
+    assert(space_match_scan_next_occurrence(&scan, &occurrence) == SPACE_MATCH_SCAN_END);
+    space_match_scan_release(&scan);
+    free(slots);
+}
+
 int main(void) {
     SymbolTable symbols; symbol_table_init(&symbols);
     symbol_table_init_builtins(&symbols, &g_builtin_syms); g_symbols = &symbols;
@@ -104,6 +132,7 @@ int main(void) {
     CettaIndex *unchanged = (CettaIndex *)&invalid, count = 123;
     assert(!space_match_candidates_expression_coordinates64(NULL, open, 3, &unchanged, &count));
     assert(unchanged == (CettaIndex *)&invalid && count == 123);
+    check_module_positions(space, &arena, open);
     space_free(space);term_universe_free(&universe);arena_free(&arena);symbol_table_free(&symbols);
     puts("PASS: borrowed candidate coordinates preserve ordered occurrences against a full scan, repeated variables, changed coordinates, deep/nested patterns and allocation marks");
 }

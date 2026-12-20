@@ -5674,41 +5674,37 @@ AtomId tu_intern_string(TermUniverse *universe, const char *value) {
     return term_universe_string_record(universe, value, strlen(value), true);
 }
 
+/* A typed integer already has a canonical spelling. External text still
+ * enters through tu_intern_bigint, and small values share the int64 table. */
 static AtomId term_universe_bigint_record(TermUniverse *universe,
-                                          const char *value, bool insert) {
-    if (!value)
-        return CETTA_ATOM_ID_NONE;
-    char *canonical = cetta_bigint_canonicalize_owned(value);
+                                          const char *canonical, bool insert) {
     if (!canonical)
         return CETTA_ATOM_ID_NONE;
+    size_t length = strlen(canonical);
+    if (length > (size_t)UINT32_MAX - 1u)
+        return CETTA_ATOM_ID_NONE;
     int64_t small = 0;
-    if (cetta_bigint_text_fits_i64(canonical, &small)) {
-        free(canonical);
+    if (length <= sizeof("-9223372036854775808") - 1u &&
+        cetta_bigint_text_fits_i64(canonical, &small))
         return insert ? tu_intern_int_locked(universe, small)
                       : term_universe_lookup_integer(universe, small, NULL);
-    }
-    size_t len_sz = strlen(canonical);
-    if (len_sz > (size_t)UINT32_MAX - 1u) {
-        free(canonical);
-        return CETTA_ATOM_ID_NONE;
-    }
-    uint32_t len = (uint32_t)len_sz;
+    uint32_t len = (uint32_t)length;
     CettaTermHdr hdr = {0};
     hdr.tag = (uint8_t)ATOM_GROUNDED;
     hdr.subtag = (uint8_t)GV_BIGINT;
     hdr.arity_or_len = len > UINT16_MAX ? UINT16_MAX : (uint16_t)len;
     hdr.aux32 = term_universe_aux_make(len, false);
     hdr.hash32 = term_universe_hash_bigint_value(canonical);
-    AtomId id = term_universe_leaf_record(universe, &hdr,
-                                          (const uint8_t *)canonical,
-                                          len + 1u, insert);
-    free(canonical);
-    return id;
+    return term_universe_leaf_record(universe, &hdr, (const uint8_t *)canonical,
+                                     len + 1u, insert);
 }
 
 AtomId tu_intern_bigint(TermUniverse *universe, const char *value) {
     TU_SECTION(universe);
-    return term_universe_bigint_record(universe, value, true);
+    char *canonical = cetta_bigint_canonicalize_owned(value);
+    AtomId id = term_universe_bigint_record(universe, canonical, true);
+    free(canonical);
+    return id;
 }
 
 static AtomId term_universe_rational_record(TermUniverse *universe,
@@ -6970,7 +6966,7 @@ static Atom *term_universe_copy_atom_impl(const TermUniverse *universe,
                                 tu_string_len(universe, id));
             break;
         case GV_BIGINT:
-            out = atom_bigint(dst, tu_bigint_cstr(universe, id));
+            out = atom_bigint_from_record(dst, tu_bigint_cstr(universe, id));
             break;
         case GV_RATIONAL:
             out = atom_rational(dst, tu_rational_cstr(universe, id));
@@ -8119,7 +8115,7 @@ static inline __attribute__((always_inline)) Atom *term_universe_decode_atom(
             return atom_string_n(dst, (const char *)payload,
                                  term_universe_aux_data(hdr));
         case GV_BIGINT:
-            return atom_bigint(dst, (const char *)payload);
+            return atom_bigint_from_record(dst, (const char *)payload);
         case GV_RATIONAL:
             return atom_rational(dst, (const char *)payload);
         case GV_SPACE:

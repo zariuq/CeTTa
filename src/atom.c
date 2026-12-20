@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "atom.h"
+#include "arena_inline.h"
 #include "state_cell.h"
 #include "u64_index.h"
 #pragma weak state_cell_lease_into
@@ -59,13 +60,17 @@ Atom *term_graph_open_value(Arena *arena, Atom *atom) __attribute__((weak));
 #endif
 
 struct CettaBigInt {
-    /* Arithmetic values stay in GMP limb form.  Decimal text is an output/
-     * hashing cache, materialized at most once instead of on every numeric
-     * operation. */
+    /* A leaf starts with limbs, decimal text, or both. Each cached view
+     * is immutable once published. Large payloads have an owner shared
+     * by all arenas holding that value. */
     _Atomic(char *) text;
 #if CETTA_BUILD_WITH_GMP
-    mpz_t value;
-    bool has_value;
+    union {
+        mpz_t value;
+        _Atomic(mpz_ptr) parsed;
+    };
+    bool has_value; /* Inline limbs. Otherwise a retained leaf owns parsed. */
+    bool retained;
 #endif
 };
 
@@ -1421,9 +1426,18 @@ static void arena_identity_certificate_release(void *token) {
         (uint32_t)(uintptr_t)token, 0u);
 }
 
+#if CETTA_BUILD_WITH_GMP
+static void bigint_release(void *p);
+#endif
+
 bool arena_owner_is_atomic_storage(void *owner, void (*release)(void *)) {
-    return owner && release && (release == atom_string_storage_release ||
-                                release == arena_identity_certificate_release);
+    if (!owner || !release)
+        return false;
+#if CETTA_BUILD_WITH_GMP
+    if (release == bigint_release)
+        return true;
+#endif
+    return release == atom_string_storage_release || release == arena_identity_certificate_release;
 }
 
 bool arena_retain_identity_certificate(Arena *keeper, const Arena *source,
@@ -2526,6 +2540,13 @@ static uint32_t atom_flags_for_internal_tag(int64_t tag);
 static uint32_t atom_structural_facts_for_internal_tag(int64_t tag);
 static uint32_t atom_structural_facts_for_grounded_kind(GroundedKind gkind);
 static uint32_t atom_flags_for_symbol_id(SymbolId sym_id);
+
+static uint32_t atom_structural_facts_for_symbol(SymbolId id) {
+    bool check = !g_builtin_syms.empty || !g_builtin_syms.not_reducible ||
+                 atom_symbol_is_he_return_marker(id);
+    return ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_OF_EVERY_CHILD |
+           (check ? ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER : 0u);
+}
 static inline __attribute__((always_inline)) uint32_t
 atom_flags_from_children(uint32_t arena_id, uint32_t older_id, Atom **elems,
                          CettaExprLen len, uint32_t *structural_facts_out);
@@ -2547,7 +2568,7 @@ static bool atom_hashcons_graph_admitted(const Atom *atom) {
     switch (atom->kind) {
     case ATOM_SYMBOL:
         expected = atom_flags_for_symbol_id(atom->sym_id);
-        expected_structural_facts |= ATOM_STRUCTURAL_OF_EVERY_CHILD;
+        expected_structural_facts = atom_structural_facts_for_symbol(atom->sym_id);
         break;
     case ATOM_VAR:
         if (var_id_is_none(atom->var_id) ||
@@ -3535,9 +3556,7 @@ void *arena_alloc(Arena *a, size_t size) {
     size = (size + 7) & ~(size_t)7;
     if (!a->head || size > a->head->capacity - a->head->used)
         if (!arena_grow(a, size)) return NULL;
-    void *ptr = a->head->data + a->head->used;
-    a->head->used += size;
-    a->live_bytes += size;
+    void *ptr = arena_take_aligned(a, size);
     arena_runtime_note_alloc(a, size);
     return ptr;
 }
@@ -3599,6 +3618,32 @@ bool cetta_bigint_text_fits_i64(const char *text, int64_t *out) {
     return true;
 }
 
+#if CETTA_BUILD_WITH_GMP
+static mpz_srcptr bigint_ready(const CettaBigInt *big) {
+    if (big->has_value)
+        return big->value;
+    return big->retained
+        ? atomic_load_explicit(&big->parsed, memory_order_acquire) : NULL;
+}
+#endif
+
+/* Integer leaves have already been normalized. Comparing them requires
+ * neither a parse of a decimal nor formatting two arithmetic results. */
+bool atom_bigint_equal(const Atom *a, const Atom *b) {
+    if (!a || !b || a->kind != ATOM_GROUNDED || b->kind != ATOM_GROUNDED ||
+        a->ground.gkind != GV_BIGINT || b->ground.gkind != GV_BIGINT ||
+        !a->ground.bigint || !b->ground.bigint)
+        return false;
+#if CETTA_BUILD_WITH_GMP
+    mpz_srcptr x = bigint_ready(a->ground.bigint);
+    mpz_srcptr y = bigint_ready(b->ground.bigint);
+    if (x && y)
+        return mpz_cmp(x, y) == 0;
+#endif
+    const char *left = atom_bigint_cstr(a), *right = atom_bigint_cstr(b);
+    return left && right && strcmp(left, right) == 0;
+}
+
 int cetta_bigint_compare_cstr(const char *lhs, const char *rhs) {
     char *lc = cetta_bigint_canonicalize_owned(lhs);
     char *rc = cetta_bigint_canonicalize_owned(rhs);
@@ -3654,62 +3699,130 @@ static void cetta_bigint_clear_arena(void *ptr) {
     if (big->has_value) {
         mpz_clear(big->value);
         big->has_value = false;
+    } else if (big->retained) {
+        mpz_ptr number = atomic_load_explicit(&big->parsed, memory_order_acquire);
+        if (number) {
+            mpz_clear(number);
+            free(number);
+        }
     }
 #endif
+}
+
+/* For a stored decimal, wait for an arithmetic use before parsing large
+ * inputs. A match, a copy or a publication often needs only the spelling. */
+enum { BIGINT_RETAIN_TEXT_BYTES = 4096u, BIGINT_RETAIN_LIMB_BYTES = 2048u };
+
+#if CETTA_BUILD_WITH_GMP
+typedef struct {
+    CettaBigInt big;
+    _Atomic(size_t) references;
+    size_t bytes;
+} RetainedBigInt;
+
+static void bigint_retain(void *p) {
+    RetainedBigInt *owner = p;
+    size_t before = atomic_fetch_add_explicit(&owner->references, 1u,
+                                              memory_order_relaxed);
+    if (before == SIZE_MAX)
+        abort();
+}
+
+static void bigint_release(void *p) {
+    RetainedBigInt *owner = p;
+    if (atomic_fetch_sub_explicit(&owner->references, 1u, memory_order_acq_rel) == 1u) {
+        cetta_bigint_clear_arena(&owner->big);
+        free(owner);
+    }
+}
+
+static bool bigint_attach(Arena *a, RetainedBigInt *owner) {
+    return arena_retain_owner_sized(a, owner, bigint_retain, bigint_release, owner->bytes);
+}
+
+static CettaBigInt *bigint_allocate(Arena *a, bool shared) {
+    if (shared) {
+        RetainedBigInt *owner = cetta_malloc(sizeof(*owner));
+        if (!owner) return NULL;
+        atomic_init(&owner->references, 1u);
+        owner->big.retained = true;
+        return &owner->big;
+    }
+    CettaBigInt *big = arena_alloc(a, sizeof(*big));
+    if (big) big->retained = false;
+    return big;
+}
+#endif
+
+/* Registration transfers the creator's reference. An arena pays for a
+ * large payload once, including any view that can be filled later. */
+static CettaBigInt *bigint_register(Arena *a, CettaBigInt *big, size_t bytes) {
+#if CETTA_BUILD_WITH_GMP
+    if (big->retained) {
+        RetainedBigInt *owner = (RetainedBigInt *)big;
+        owner->bytes = bytes + sizeof(*owner);
+        bool held = bigint_attach(a, owner);
+        bigint_release(owner);
+        return held ? big : NULL;
+    }
+#endif
+    arena_account_external_bytes(a, bytes);
+    if (!arena_register_finalizer(a, cetta_bigint_clear_arena, big)) {
+        cetta_bigint_clear_arena(big); return NULL;
+    }
+    return big;
 }
 
 static CettaBigInt *cetta_bigint_new_arena(Arena *a, const char *canonical) {
-    CettaBigInt *big = arena_alloc(a, sizeof(CettaBigInt));
+    size_t length = strlen(canonical);
+    size_t bytes = length + 1u;
+#if CETTA_BUILD_WITH_GMP
+    CettaBigInt *big = bigint_allocate(a, length >= BIGINT_RETAIN_TEXT_BYTES);
+#else
+    CettaBigInt *big = arena_alloc(a, sizeof(*big));
+#endif
     if (!big) return NULL;
     char *text = strdup(canonical);
     if (!text) {
+#if CETTA_BUILD_WITH_GMP
+        if (big->retained)
+            free((RetainedBigInt *)big);
+#endif
         if (cetta_native_memory_recover && cetta_native_memory_recover()) return NULL;
-        cetta_oom(strlen(canonical) + 1u);
+        cetta_oom(length + 1u);
     }
-    arena_account_external_bytes(a, strlen(canonical) + 1u);
     atomic_init(&big->text, text);
 #if CETTA_BUILD_WITH_GMP
-    mpz_init_set_str(big->value, canonical, 10);
-    big->has_value = true;
-    arena_account_external_bytes(
-        a, mpz_size(big->value) * sizeof(mp_limb_t));
-#endif
-    if (!arena_register_finalizer(a, cetta_bigint_clear_arena, big)) {
-        cetta_bigint_clear_arena(big); return NULL;
+    big->has_value = !big->retained;
+    if (big->retained) {
+        atomic_init(&big->parsed, NULL);
+        /* Four bits per decimal digit, rounded up to whole limbs. */
+        bytes += length / 2u + sizeof(mpz_t) + 2u * sizeof(mp_limb_t);
+    } else {
+        mpz_init_set_str(big->value, canonical, 10);
+        bytes += mpz_size(big->value) * sizeof(mp_limb_t);
     }
-    return big;
+#endif
+    return bigint_register(a, big, bytes);
 }
 
 #if CETTA_BUILD_WITH_GMP
-static CettaBigInt *cetta_bigint_new_arena_from_mpz(
-    Arena *a, const mpz_t value) {
-    CettaBigInt *big = arena_alloc(a, sizeof(CettaBigInt));
+static CettaBigInt *bigint_numeric(Arena *a, mpz_srcptr copy, mpz_ptr take) {
+    mpz_srcptr value = take ? take : copy;
+    size_t bytes = mpz_size(value) * sizeof(mp_limb_t);
+    CettaBigInt *big = bigint_allocate(a, bytes >= BIGINT_RETAIN_LIMB_BYTES);
     if (!big) return NULL;
+    if (big->retained)
+        bytes += mpz_sizeinbase(value, 10) + 2u;
     atomic_init(&big->text, NULL);
-    mpz_init_set(big->value, value);
-    big->has_value = true;
-    arena_account_external_bytes(
-        a, mpz_size(big->value) * sizeof(mp_limb_t));
-    if (!arena_register_finalizer(a, cetta_bigint_clear_arena, big)) {
-        cetta_bigint_clear_arena(big); return NULL;
+    if (take) {
+        mpz_init(big->value);
+        mpz_swap(big->value, take);
+    } else {
+        mpz_init_set(big->value, value);
     }
-    return big;
-}
-
-static CettaBigInt *cetta_bigint_new_arena_take_mpz(
-    Arena *a, mpz_t value) {
-    CettaBigInt *big = arena_alloc(a, sizeof(CettaBigInt));
-    if (!big) return NULL;
-    atomic_init(&big->text, NULL);
-    mpz_init(big->value);
-    mpz_swap(big->value, value);
     big->has_value = true;
-    arena_account_external_bytes(
-        a, mpz_size(big->value) * sizeof(mp_limb_t));
-    if (!arena_register_finalizer(a, cetta_bigint_clear_arena, big)) {
-        cetta_bigint_clear_arena(big); return NULL;
-    }
-    return big;
+    return bigint_register(a, big, bytes);
 }
 #endif
 
@@ -3722,6 +3835,7 @@ static CettaBigInt *cetta_bigint_new_owned_from_text(const char *canonical) {
 #if CETTA_BUILD_WITH_GMP
     mpz_init_set_str(big->value, canonical, 10);
     big->has_value = true;
+    big->retained = false;
 #endif
     return big;
 }
@@ -3736,6 +3850,7 @@ static CettaBigInt *cetta_bigint_new_owned_from_mpz(const char *canonical,
     atomic_init(&big->text, text);
     mpz_init_set(big->value, value);
     big->has_value = true;
+    big->retained = false;
     return big;
 }
 #endif
@@ -4518,7 +4633,7 @@ void atom_init_symbol(Atom *target, SymbolId sym_id) {
         .flags = atom_flags_for_symbol_id(sym_id),
         .var_id = VAR_ID_NONE,
         .sym_id = sym_id,
-        .structural_facts = ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_OF_EVERY_CHILD,
+        .structural_facts = atom_structural_facts_for_symbol(sym_id),
     };
 }
 
@@ -4882,6 +4997,24 @@ static inline Atom atom_grounded_leaf(const Arena *a, GroundedKind gkind) {
     };
 }
 
+/* Only for a canonical GV_BIGINT. The arena owns its copy independently
+ * of the input record, including after collection and epoch turnover. */
+Atom *atom_bigint_from_record(Arena *a, const char *digits) {
+    if (!a || !digits)
+        return NULL;
+#if defined(CETTA_TEST_HOOKS) && !defined(NDEBUG)
+    const char *magnitude = digits + (*digits == '-');
+    assert(*magnitude && (*magnitude != '0' || !strcmp(digits, "0")));
+    assert(magnitude[strspn(magnitude, "0123456789")] == '\0');
+#endif
+    Atom *at = arena_alloc(a, sizeof(*at));
+    if (!at)
+        return NULL;
+    *at = atom_grounded_leaf(a, GV_BIGINT);
+    at->ground.bigint = cetta_bigint_new_arena(a, digits);
+    return at->ground.bigint ? at : NULL;
+}
+
 Atom *atom_bigint(Arena *a, const char *val) {
     char *canonical = cetta_bigint_canonicalize_owned(val);
     if (!canonical)
@@ -4908,13 +5041,9 @@ Atom *atom_bigint(Arena *a, const char *val) {
         free(canonical);
         return shared;
     }
-    Atom *at = arena_alloc(a, sizeof(Atom));
-    if (!at) { free(canonical); return NULL; }
-    *at = temp;
-    at->arena_id = a->identity;
-    at->ground.bigint = cetta_bigint_new_arena(a, canonical);
+    Atom *at = atom_bigint_from_record(a, canonical);
     free(canonical);
-    return at->ground.bigint ? at : NULL;
+    return at;
 }
 
 const char *atom_bigint_cstr(const Atom *atom) {
@@ -4933,7 +5062,7 @@ const char *atom_bigint_cstr(const Atom *atom) {
         char *expected = NULL;
         if (!atomic_compare_exchange_strong_explicit(
                 &big->text, &expected, materialized,
-                memory_order_release, memory_order_acquire)) {
+                memory_order_acq_rel, memory_order_acquire)) {
             free(materialized);
             text = expected;
         } else {
@@ -4949,11 +5078,20 @@ Atom *atom_bigint_copy(Arena *a, const Atom *atom) {
         atom->ground.gkind != GV_BIGINT || !atom->ground.bigint)
         return NULL;
 #if CETTA_BUILD_WITH_GMP
-    if (atom->ground.bigint->has_value)
-        return atom_bigint_from_mpz(a, atom->ground.bigint->value);
+    CettaBigInt *big = atom->ground.bigint;
+    if (big->retained) {
+        if (!bigint_attach(a, (RetainedBigInt *)big)) return NULL;
+        Atom *at = arena_alloc(a, sizeof(*at));
+        if (!at) return NULL;
+        *at = atom_grounded_leaf(a, GV_BIGINT);
+        at->ground.bigint = big;
+        return at;
+    }
+    if (big->has_value)
+        return atom_bigint_from_mpz(a, big->value);
 #endif
     const char *text = atom_bigint_cstr(atom);
-    return text ? atom_bigint(a, text) : NULL;
+    return text ? atom_bigint_from_record(a, text) : NULL;
 }
 
 #if CETTA_BUILD_WITH_GMP
@@ -4961,9 +5099,9 @@ bool atom_bigint_get_mpz(const Atom *atom, mpz_t out) {
     if (!atom || atom->kind != ATOM_GROUNDED ||
         atom->ground.gkind != GV_BIGINT || !atom->ground.bigint)
         return false;
-    CettaBigInt *big = atom->ground.bigint;
-    if (big->has_value) {
-        mpz_set(out, big->value);
+    mpz_srcptr value = atom_bigint_mpz_view(atom);
+    if (value) {
+        mpz_set(out, value);
         return true;
     }
     const char *text = atom_bigint_cstr(atom);
@@ -4972,11 +5110,29 @@ bool atom_bigint_get_mpz(const Atom *atom, mpz_t out) {
 
 mpz_srcptr atom_bigint_mpz_view(const Atom *atom) {
     if (!atom || atom->kind != ATOM_GROUNDED ||
-        atom->ground.gkind != GV_BIGINT || !atom->ground.bigint ||
-        !atom->ground.bigint->has_value) {
+        atom->ground.gkind != GV_BIGINT || !atom->ground.bigint)
+        return NULL;
+    CettaBigInt *big = atom->ground.bigint;
+    mpz_srcptr ready = bigint_ready(big);
+    if (ready || !big->retained)
+        return ready;
+    /* Publish a complete number. A racing reader either wins or disposes
+     * of its private copy before using the winner. */
+    mpz_ptr value = NULL;
+    mpz_ptr fresh = cetta_malloc(sizeof(mpz_t));
+    if (!fresh)
+        return NULL;
+    if (mpz_init_set_str(fresh, atom_bigint_cstr(atom), 10) != 0) {
+        mpz_clear(fresh);
+        free(fresh);
         return NULL;
     }
-    return atom->ground.bigint->value;
+    if (atomic_compare_exchange_strong_explicit(
+            &big->parsed, &value, fresh, memory_order_acq_rel, memory_order_acquire))
+        return fresh;
+    mpz_clear(fresh);
+    free(fresh);
+    return value;
 }
 
 Atom *atom_bigint_from_mpz(Arena *a, const mpz_t value) {
@@ -4994,7 +5150,7 @@ Atom *atom_bigint_from_mpz(Arena *a, const mpz_t value) {
     /* Arithmetic values are deliberately not hash-consed.  A growing numeric
      * loop produces unique leaves; interning them forces decimal hashing and
      * retains the entire history. */
-    at->ground.bigint = cetta_bigint_new_arena_from_mpz(a, value);
+    at->ground.bigint = bigint_numeric(a, value, NULL);
     return at->ground.bigint ? at : NULL;
 }
 
@@ -5015,7 +5171,7 @@ Atom *atom_bigint_take_mpz(Arena *a, mpz_t value) {
     at = arena_alloc(a, sizeof(Atom));
     if (!at) goto reset;
     *at = atom_grounded_leaf(a, GV_BIGINT);
-    at->ground.bigint = cetta_bigint_new_arena_take_mpz(a, value);
+    at->ground.bigint = bigint_numeric(a, NULL, value);
     if (at->ground.bigint) return at; /* mpz_swap emptied value */
     at = NULL;
 reset:
@@ -7375,8 +7531,7 @@ bool cetta_he_numbers_equal(const Atom *left, const Atom *right, bool exact) {
         case GV_FLOAT:
             return left->ground.fval == right->ground.fval;
         case GV_BIGINT:
-            return cetta_bigint_compare_cstr(atom_bigint_cstr(left),
-                                            atom_bigint_cstr(right)) == 0;
+            return atom_bigint_equal(left, right);
         case GV_RATIONAL:
             return cetta_rational_compare_cstr(atom_rational_cstr(left),
                                                atom_rational_cstr(right)) == 0;
@@ -7920,8 +8075,7 @@ static bool atom_compare_driver(Atom *left, Atom *right,
                                a->ground.slen) == 0;
                 break;
             case GV_BIGINT:
-                equal = cetta_bigint_compare_cstr(atom_bigint_cstr(a),
-                                                 atom_bigint_cstr(b)) == 0;
+                equal = atom_bigint_equal(a, b);
                 break;
             case GV_RATIONAL:
                 equal = cetta_rational_compare_cstr(atom_rational_cstr(a),
@@ -8153,9 +8307,12 @@ double cetta_number_value_double(const Atom *atom) {
         break;
     case GV_BIGINT:
 #if CETTA_BUILD_WITH_GMP
-        if (atom->ground.bigint && atom->ground.bigint->has_value) {
-            value = mpz_get_d(atom->ground.bigint->value);
-            break;
+        {
+            mpz_srcptr big = atom_bigint_mpz_view(atom);
+            if (big) {
+                value = mpz_get_d(big);
+                break;
+            }
         }
 #endif
         value = strtod(atom_bigint_cstr(atom), NULL);

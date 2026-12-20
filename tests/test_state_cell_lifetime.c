@@ -1427,13 +1427,28 @@ static void uncovered_unknown_and_summary_refusal(void) {
 static void uncovered_atomic_and_historical_summaries(void) {
     Arena input; arena_init_detached(&input);
     char bytes[8192]; memset(bytes, 's', sizeof(bytes));
+    StateCell *child = state_cell_managed_new(integer_image(19, 1, false));
+    char digits[8192];
+    memset(digits, '8', sizeof(digits) - 1u);
+    digits[sizeof(digits) - 1u] = '\0';
+    Atom *number = atom_bigint(&input, digits);
+    Atom *pair = atom_expr2(&input, number, atom_state(&input, child));
     for (unsigned canonical = 0u; canonical < 2u; canonical++) {
         StateCellImage *image = state_cell_image_prepare(
             atom_string_n(&input, bytes, sizeof(bytes)), NULL, canonical);
         assert(image && image->mutable_leaves_complete && !image->mutable_leaf_count);
+        assert(!image->may_reference_resources);
+        state_cell_image_release(image);
+        image = state_cell_image_prepare(number, NULL, canonical);
+        assert(image && image->mutable_leaves_complete && !image->mutable_leaf_count);
+        assert(!image->may_reference_resources);
+        state_cell_image_release(image);
+        image = state_cell_image_prepare(pair, NULL, canonical);
+        assert(image && image->mutable_leaves_complete && image->mutable_leaf_count == 1u &&
+               image->mutable_leaves[0] == child);
+        assert(image->may_reference_resources);
         state_cell_image_release(image);
     }
-    StateCell *child = state_cell_managed_new(integer_image(19, 1, false));
     StateCellImage *historical = uncovered_reference(child, true);
     StateCell *container = state_cell_managed_new(historical); assert(container);
     StateCellSnapshot old;
@@ -1454,7 +1469,7 @@ static void uncovered_atomic_and_historical_summaries(void) {
     arena_free(&input); empty_registry();
     assert(!arena_owner_is_atomic_storage((void *)(uintptr_t)1u, authority_release) &&
         !arena_owner_is_atomic_storage(NULL, authority_release));
-    puts("PASS: String and name-only owners certify no mutable edges; canonical wrappers and exact historical images retain their mutable leaves");
+    puts("PASS: strings, integers and name-only owners have no mutable edges, and wrappers and historical images retain their mutable leaves");
 }
 
 

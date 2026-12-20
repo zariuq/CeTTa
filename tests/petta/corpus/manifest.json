@@ -1,6 +1,6 @@
 {
   "schema": "cetta-petta-corpus-v3",
-  "base": "stable-fixed@e4e345fb43e60e2f93b420b566c440bae461833f",
+  "base": "stable-fixed@b8ec1770b8ac6508cfb8efd2eb76b18cc1c95593",
   "entries": [
     {"name": "add_atom_fun_space.metta", "mode": "self-check", "timeout": 60},
     {"name": "and_or.metta", "mode": "self-check", "timeout": 60},
@@ -24,7 +24,6 @@
     {"name": "constanthead.metta", "mode": "self-check", "timeout": 60},
     {"name": "curry.metta", "mode": "self-check", "timeout": 60},
     {"name": "cut.metta", "mode": "self-check", "timeout": 60},
-    {"name": "definition_order.metta", "mode": "self-check", "timeout": 60},
     {"name": "empty.metta", "mode": "self-check", "timeout": 60},
     {"name": "empty_space_read.metta", "mode": "self-check", "timeout": 60},
     {"name": "eval.metta", "mode": "self-check", "timeout": 60},
@@ -78,6 +77,7 @@
     {"name": "iter.metta", "mode": "self-check", "timeout": 60},
     {"name": "lambda.metta", "mode": "self-check", "timeout": 60},
     {"name": "lambda_fresh_names.metta", "mode": "self-check", "timeout": 60},
+    {"name": "late_definitions.metta", "mode": "self-check", "timeout": 60},
     {"name": "let_superpose_if_case.metta", "mode": "self-check", "timeout": 60},
     {"name": "letext.metta", "mode": "self-check", "timeout": 60},
     {"name": "letlet.metta", "mode": "self-check", "timeout": 60},

@@ -13,6 +13,14 @@ from check import bag
 from check_adaptive import adaptive
 from check_reports import reports
 from check_study_revision import revisions as study_revisions
+from check_ambient import ambient
+from check_trinity import trinity_readings
+from check_layers import layers
+from check_catalogue import occurrences
+from check_sketches import sketches
+from check_sessions import sessions
+from check_reply_rank import ranks
+from check_waves import waves
 from check_consultation import consultation
 
 
@@ -4495,6 +4503,14 @@ def main():
     join_counts(r)
     superposition(r)
     trinity(r)
+    trinity_readings(r)
+    layers(r)
+    occurrences(r)
+    sketches(r)
+    sessions(r)
+    ranks(r)
+    waves(r)
+    ambient(r)
     streams(r)
     coherent(r)
     charts(r)

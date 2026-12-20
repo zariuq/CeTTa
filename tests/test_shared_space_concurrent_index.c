@@ -291,6 +291,54 @@ static void assert_concurrent_snapshot(Space *space, Arena *scratch,
     cetta_shared_transition_scope_leave();
 }
 
+/* The two publishers have disjoint write guards. Each contributes a
+ * copy of the same value to the reader's view. */
+static void check_composed_read(TermUniverse *universe, const AtomId *ids,
+                                AtomId optional, Atom *pattern) {
+    Space importer, members[2];
+    space_init_with_universe(&importer, universe);
+    pthread_t workers[2];
+    WriterTask tasks[2];
+    pthread_barrier_t start;
+    assert(!pthread_barrier_init(&start, NULL, 3));
+    for (size_t i = 0; i < 2; ++i) {
+        seed_space(&members[i], universe, ids, optional);
+        assert(space_add_dependency(&importer, &members[i]));
+        tasks[i] = (WriterTask){.space = &members[i], .optional_id = optional,
+                                 .start = &start, .names = cetta_name_context_current()};
+    }
+    SpaceEntry entry;
+    assert(space_entry_open(&importer, &entry));
+    for (size_t i = 0; i < 2; ++i)
+        assert(!pthread_create(&workers[i], NULL, writer_main, &tasks[i]));
+    cetta_shared_transition_scope_enter();
+    int status = pthread_barrier_wait(&start);
+    assert(!status || status == PTHREAD_BARRIER_SERIAL_THREAD);
+    for (size_t n = 0; n < READER_ROUNDS; ++n) {
+        Atom **items;
+        CettaCount count;
+        assert(space_entry_candidates(&entry, pattern, &items, &count));
+        unsigned copies = 0;
+        for (size_t i = 0; i < count; ++i)
+            copies += atom_eq(pattern, items[i]);
+        free(items);
+        assert(copies == 2);
+        sched_yield();
+    }
+    for (size_t i = 0; i < 2; ++i) {
+        assert(!pthread_join(workers[i], NULL) && tasks[i].ok);
+        CETTA_SCOPED_SPACE_WRITE(end, &members[i]);
+        assert(space_remove_atom_id(&members[i], optional));
+    }
+    assert(space_entry_added(&entry, optional) == -2);
+    space_entry_close(&entry);
+    cetta_shared_transition_scope_leave();
+    assert(!pthread_barrier_destroy(&start));
+    space_free(&importer);
+    for (size_t i = 0; i < 2; ++i)
+        space_free(&members[i]);
+}
+
 int main(void) {
     SymbolTable symbols;
     Arena persistent;
@@ -327,7 +375,9 @@ int main(void) {
     optional_id = term_universe_store_atom_id(
         &universe, NULL, atom(&construction, atom_symbol, OPTIONAL_VALUE));
     assert(optional_id != CETTA_ATOM_ID_NONE);
-    assert(term_universe_get_atom(&universe, optional_id) != NULL);
+    Atom *optional = term_universe_get_atom(&universe, optional_id);
+    assert(optional);
+    check_composed_read(&universe, base_ids, optional_id, optional);
     query = atom_query(&persistent, atom_symbol, value_spelling);
     stable_exact_pattern = term_universe_get_atom(&universe, base_ids[0]);
     assert(stable_exact_pattern != NULL);

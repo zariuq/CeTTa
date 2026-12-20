@@ -2429,19 +2429,21 @@ static bool lexical_completion_interrupt(void *context) {
 /* Both lowerings receive the same fresh parameter sequence. The retained
  * variant owns unchanged source nodes that ABT opening can still borrow. */
 static unsigned lexical_source_controls(void) {
-    const uint32_t arities[] = {1u, 2u, 4u, 64u};
+    enum { WIDEST = 129 };
+    const uint32_t arities[] = {1u, 2u, 4u, 64u, 65u, WIDEST};
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
     cetta_library_context_init_for_language_profile(library, CETTA_LANGUAGE_PETTA, NULL);
     eval_set_library_context(library);
     unsigned checks = 0u;
-    for (size_t shape = 0u; shape < 4u; shape++) {
+    for (size_t shape = 0u; shape < sizeof arities / sizeof *arities; shape++) {
         uint32_t arity = arities[shape];
         Arena input, retained, temporary;
         arena_init_detached(&input);
         arena_init_detached(&retained);
         arena_init_detached(&temporary);
-        Atom *parameters[64], *fields[69], *arguments[64], *expected_fields[69];
+        Atom *parameters[WIDEST], *arguments[WIDEST];
+        Atom *fields[WIDEST + 5], *expected_fields[WIDEST + 5];
         fields[0] = atom_symbol(&input, "LexicalFields");
         expected_fields[0] = atom_symbol(&retained, "LexicalFields");
         for (uint32_t index = 0u; index < arity; index++) {
@@ -2485,9 +2487,9 @@ static unsigned lexical_source_controls(void) {
         assert(atom_eq(observed, expected));
         PettaLexicalSource refused;
         assert(!petta_open_lexical_source(&temporary, callable, 0u, "__lexical_arg", &refused));
-        assert(!petta_open_lexical_source(&temporary, callable, 65u, "__lexical_arg", &refused));
-        assert(!petta_open_lexical_source(&temporary, callable,
-            arity == 64u ? 63u : arity + 1u, "__lexical_arg", &refused));
+        assert(!petta_open_lexical_source(&temporary, callable, arity + 1u, "__lexical_arg", &refused));
+        if (arity > 1u)
+            assert(!petta_open_lexical_source(&temporary, callable, arity - 1u, "__lexical_arg", &refused));
         bindings_free(&borrowed_values);
         Bindings close_capture;
         bindings_init(&close_capture);
@@ -2503,11 +2505,9 @@ static unsigned lexical_source_controls(void) {
         Space space;
         space_init_with_universe(&space, &universe);
         PettaEvalMachineContext context = {.library_context = library, .fuel = -1};
-        /* Register code with one answer has two parameter slots; a wider
-         * callable runs as the open cursor's own program. */
         void *compiled = petta_eval_open_prepare_pure_callable(
             &context, &space, &retained, closed_callable, arity);
-        assert(!compiled == (arity > 2u));
+        assert(compiled);
         /* Mutation makes a missing ownership copy fail even without a
          * sanitizer; freeing the loan also checks every retained leaf. */
         assert(borrowed.body->kind == ATOM_EXPR && borrowed.body->expr.len == arity + 5u);
@@ -2525,18 +2525,19 @@ static unsigned lexical_source_controls(void) {
         assert(bindings_add_var(&close_capture, expected_capture, atom_string(&retained, "capture")));
         Atom *closed_expected = bindings_apply_if_vars(&close_capture, &retained, expected);
         CettaCallOutcome result = {0};
-        if (compiled) {
-            assert(petta_eval_open_execute_pure_callable(&context, compiled, &retained,
-                arguments, arity, &result));
-            assert(result.kind == CETTA_CALL_VALUE &&
-                result.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE &&
-                atom_eq(result.term, closed_expected));
-            petta_eval_open_release_pure_callable(&context, compiled);
-        } else {
+        assert(!petta_eval_open_execute_pure_callable(&context, compiled, &retained,
+            arguments, arity - 1u, &result));
+        assert(petta_eval_open_execute_pure_callable(&context, compiled, &retained,
+            arguments, arity, &result));
+        assert(result.kind == CETTA_CALL_VALUE &&
+            result.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE &&
+            atom_eq(result.term, closed_expected));
+        petta_eval_open_release_pure_callable(&context, compiled);
+        if (wide_callable) {
             /* The wide callable applied on the machine answers its record
              * once; its arguments here are numbers, which evaluate to
              * themselves. */
-            Atom *places[65], *record_fields[69];
+            Atom *places[WIDEST + 1], *record_fields[WIDEST + 5];
             places[0] = wide_callable;
             for (uint32_t index = 0u; index < arity; index++)
                 places[index + 1u] = atom_int(&retained, (int64_t)index + 100);
@@ -3241,9 +3242,9 @@ static unsigned scalar_callable_admission(void) {
     assert(!petta_eval_open_execute_pure_callable(&context, compiled, &owner,
         arguments, 1u, &result));
     assert(!result.term && prepared_calls == 0u && prepared_attempts == 0u);
-    assert(!cetta_prepared_pure_program_execute_controlled(
+    assert(!cetta_prepared_pure_program_execute_arguments(
         ((PettaPreparedCallable *)compiled)->program, &owner,
-        arguments[0], arguments[0], NULL, NULL, &result));
+        arguments, 1u, NULL, NULL, &result));
     assert(arena_accounted_live_bytes(&owner) == stale_live);
     petta_eval_open_release_pure_callable(&context, compiled);
     unsigned checks = 6u;
@@ -3263,8 +3264,8 @@ static unsigned scalar_callable_admission(void) {
         checks += 2u;
     }
     unsigned polls = 0u;
-    assert(cetta_prepared_pure_program_execute_controlled(((PettaPreparedCallable *)compiled)->program, &owner,
-        arguments[0], arguments[0], lexical_completion_interrupt, &polls, &result));
+    assert(cetta_prepared_pure_program_execute_arguments(((PettaPreparedCallable *)compiled)->program, &owner,
+        arguments, 1u, lexical_completion_interrupt, &polls, &result));
     assert(result.kind == CETTA_CALL_INTERRUPTED && polls == 1u);
     checks += 2u;
     petta_eval_open_release_pure_callable(&context, compiled);
@@ -3634,26 +3635,38 @@ static unsigned he_source_refusal_controls(void) {
     PreparedPureCacheEntry *kept = context.prepared_pure_cache.entries;
     assert(kept && kept->program);
     uint64_t generation = context.prepared_pure_cache.entry_generation;
-    for (unsigned marker = 0u; marker < 2u; marker++) {
-        Atom *value = marker
-            ? atom_symbol_id(&source, g_builtin_syms.not_reducible)
-            : atom_symbol(&source, "ordinary-source-leaf");
+    for (unsigned marker = 0u; marker < 3u; marker++) {
+        Atom *value = marker == 0u ? atom_symbol(&source, "ordinary-source-leaf") :
+            atom_symbol_id(&source, marker == 1u ? g_builtin_syms.not_reducible : g_builtin_syms.empty);
         for (unsigned depth = 0u; depth < 8u; depth++)
             value = atom_expr3(&source, atom_symbol(&source, "SourceGraph"), value, value);
         Atom *input = atom_expr2(&source, call->expr.elems[0], value);
         PreparedPureClosedCallPlan plan;
         source_graph_allocation_failures = 0u;
         source_graph_allocation_fail = true;
-        assert(!prepared_pure_closed_call_plan(&space, &source, input, -1, true,
+        /* With complete, marker-free evidence no graph walk is needed.
+         * Otherwise a failed inspection must decline without poisoning the cache. */
+        assert(atom_may_hold_he_return_marker(input) == (marker != 0u));
+        if (!marker) {
+            assert(prepared_pure_closed_call_plan(&space, &source, input, -1, true,
+                &context.prepared_pure_cache, &plan));
+            assert(source_graph_allocation_fail && !source_graph_allocation_failures);
+            checks++;
+        }
+        Atom unknown = *input;
+        unknown.structural_facts = 0u;
+        assert(!prepared_pure_closed_call_plan(&space, &source, &unknown, -1, true,
             &context.prepared_pure_cache, &plan));
         assert(!source_graph_allocation_fail && source_graph_allocation_failures == 1u &&
             context.prepared_pure_cache.entries == kept &&
             context.prepared_pure_cache.entry_generation == generation);
+        assert(prepared_pure_closed_call_plan(&space, &source, &unknown, -1, true,
+            &context.prepared_pure_cache, &plan) == !marker);
         assert(prepared_pure_closed_call_plan(&space, &source, input, -1, true,
             &context.prepared_pure_cache, &plan) == !marker);
         assert(context.prepared_pure_cache.entries == kept &&
             context.prepared_pure_cache.entry_generation == generation);
-        checks += 2u;
+        checks += 3u;
     }
     outcome_set_free(&result);
     prepared_pure_program_cache_free(&context.prepared_pure_cache);
@@ -3695,6 +3708,33 @@ static unsigned graph_consumer_refusal_controls(void) {
     unsigned refusals = inspection_refusals;
     FreeVarSet support;
     free_var_set_init(&support);
+    /* The carrier has no syntax variables. Its saved substitution
+     * contributes support even under a child with no visible variables. */
+    Atom *x = atom_var_with_id(&source, "captured", fresh_var_id());
+    Atom *y = atom_var_with_id(&source, "outside", fresh_var_id());
+    Bindings image;
+    bindings_init(&image);
+    assert(bindings_add_var(&image, x, atom_int(&source, 9)));
+    Atom *saved = bindings_capture_value(&source, &image);
+    bindings_free(&image);
+    assert(saved);
+    Atom *child = atom_expr2(&source, data, saved);
+    assert(!atom_has_vars(child) && !structural_support_empty(child, NULL));
+    assert(structural_support_empty(data, NULL));
+    Atom *mixed = atom_expr3(&source, child, y, child);
+    FreeVarSet reference;
+    free_var_set_init(&reference);
+    bool support_complete = false;
+    assert(!atom_graph_any_checked(mixed, collect_structural_var_failed, NULL,
+        &reference, SIZE_MAX, &support_complete) && support_complete);
+    assert(collect_structural_vars(mixed, &support));
+    assert(reference.len == 2u && support.len == reference.len);
+    for (size_t i = 0u; i < reference.len; ++i)
+        assert(var_id_eq(support.items[i].var_id, reference.items[i].var_id));
+    free_var_set_free(&reference);
+    free_var_set_free(&support);
+    free_var_set_init(&support);
+    checks++;
     inspection_refuse_root = variables;
     assert(!collect_structural_vars(variables, &support) && !support.len);
     assert(collect_structural_vars(variables, &support) && support.len == 1u);
@@ -7115,25 +7155,21 @@ static unsigned program_operand_controls(void) {
             CettaCallOutcome returned = cetta_call_failure();
             CettaOpenEquationStep step = cetta_open_equation_cursor_next(cursor,
                 query_count ? query_variables : NULL, &returned, NULL);
-            if (kind == 2u && arity > 64u) {
-                assert(step == CETTA_OPEN_EQUATION_HOST && !probe.calls && !probe.prepares);
+            assert(step == CETTA_OPEN_EQUATION_ANSWER && returned.kind == CETTA_CALL_VALUE &&
+                returned.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE);
+            if (kind == 2u) {
+                assert(atom_eq(returned.term, fixture_atom(&answers, "(readln!)")) &&
+                    probe.calls == 1u && probe.prepares == 1u && !probe.inquiries);
             } else {
-                assert(step == CETTA_OPEN_EQUATION_ANSWER && returned.kind == CETTA_CALL_VALUE &&
-                    returned.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE);
-                if (kind == 2u) {
-                    assert(atom_eq(returned.term, fixture_atom(&answers, "(readln!)")) &&
-                        probe.calls == 1u && probe.prepares == 1u && !probe.inquiries);
-                } else {
-                    assert(returned.term->kind == ATOM_EXPR &&
-                        returned.term->expr.len == arity + 1u &&
-                        atom_eq(returned.term->expr.elems[0], head));
-                    program_operand_check(&probe, returned.term->expr.elems + 1u, arity);
-                    assert(probe.inquiries == (kind == 1u) && !probe.calls && !probe.prepares);
-                }
-                assert(cetta_open_equation_cursor_next(cursor,
-                    query_count ? query_variables : NULL, &returned, NULL) ==
-                    CETTA_OPEN_EQUATION_EXHAUSTED && probe.calls == (kind == 2u));
+                assert(returned.term->kind == ATOM_EXPR &&
+                    returned.term->expr.len == arity + 1u &&
+                    atom_eq(returned.term->expr.elems[0], head));
+                program_operand_check(&probe, returned.term->expr.elems + 1u, arity);
+                assert(probe.inquiries == (kind == 1u) && !probe.calls && !probe.prepares);
             }
+            assert(cetta_open_equation_cursor_next(cursor,
+                query_count ? query_variables : NULL, &returned, NULL) ==
+                CETTA_OPEN_EQUATION_EXHAUSTED && probe.calls == (kind == 2u));
             cetta_open_equation_cursor_close(cursor);
             assert(probe.releases == probe.prepares);
             arena_free(&answers);
@@ -7146,7 +7182,7 @@ static unsigned program_operand_controls(void) {
     eval_set_library_context(NULL);
     cetta_library_context_free(library);
     free(library);
-    printf("PASS: %u common-plan operand controls preserve ordered fields, sharing, data readback and wide refusal\n", checks);
+    printf("PASS: %u common-plan operand controls preserve ordered fields, sharing, data readback and wide calls\n", checks);
     return checks;
 }
 
@@ -7346,18 +7382,8 @@ static unsigned callable_signature_reuse_controls(void) {
     return 12u;
 }
 
-/* Real lexical compilation and native entry, followed by the search
- * machine's ordinary host completion of the retained OEM packet. */
-/* An equation as a document's equations are prepared before they are
- * planned: each written lambda of its body becomes a callable value. */
-static void add_document_equation(Space *space, Arena *owner, const char *text) {
-    Atom *form = fixture_atom(owner, text);
-    Atom *scoped = petta_scope_lambda_children(owner, form, 2u, 0u, 0u);
-    assert(scoped && scoped->kind == ATOM_EXPR && scoped->expr.len == 3u);
-    Atom *body = petta_call_output_closure(owner, scoped->expr.elems[2], 0u);
-    assert(body);
-    Atom *equation = body == scoped->expr.elems[2] ? scoped
-        : atom_expr3(owner, scoped->expr.elems[0], scoped->expr.elems[1], body);
+static void add_document_equation(Space *space, Atom *equation) {
+    assert(equation && equation->kind == ATOM_EXPR && equation->expr.len == 3u);
     PettaProgram *program = g_library_context->petta_program;
     const PettaPlanNode *plan = petta_program_plan_dynamic_add(program, equation);
     assert(plan);
@@ -7379,8 +7405,11 @@ static unsigned dispatch_raise_controls(void) {
     eval_set_library_context(library);
     Arena source;
     arena_init(&source);
+    TermUniverse universe;
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &source);
     Space space;
-    space_init(&space);
+    space_init_with_universe(&space, &universe);
     const char *definitions[] = {
         "(= (raise-inner $x $n) (Inner $x $n $n))",
         "(= (raise-direct $x) (let $v (__cetta_lib_json_parse_v1 $x) (pair $v $v)))",
@@ -7393,8 +7422,17 @@ static unsigned dispatch_raise_controls(void) {
         "(= (raise-alternative) after)",
         "(= (raise-native-head) (let $f __cetta_lib_json_parse_v1 ($f 1)))",
     };
-    for (size_t index = 0u; index < sizeof(definitions) / sizeof(*definitions); index++)
-        add_document_equation(&space, &source, definitions[index]);
+    /* Resolve lexical roles for the entire declaration block before
+     * planning any definition, as the document loader does. */
+    enum { count = sizeof(definitions) / sizeof(*definitions) };
+    AtomId ids[count];
+    for (size_t i = 0; i < count; ++i) {
+        ids[i] = term_universe_store_atom_id(&universe, &source, fixture_atom(&source, definitions[i]));
+        assert(ids[i] != CETTA_ATOM_ID_NONE);
+    }
+    cetta_petta_prepare_document_forms(&space, &universe, ids, count);
+    for (size_t i = 0; i < count; ++i)
+        add_document_equation(&space, term_universe_get_atom(&universe, ids[i]));
     const struct { const char *query, *value; bool dispatched; } cases[] = {
         {"(raise-direct 1)", "(pair 7 7)", false},
         {"(raise-written)", "7", false},
@@ -7470,6 +7508,7 @@ static unsigned dispatch_raise_controls(void) {
     }
     prepared_fixture = false;
     space_free(&space);
+    term_universe_free(&universe);
     arena_free(&source);
     eval_set_library_context(NULL);
     cetta_library_context_free(library);

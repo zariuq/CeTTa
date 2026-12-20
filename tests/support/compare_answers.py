@@ -414,7 +414,11 @@ def compare_petta(program, expected, actual, cetta):
 
 
 def compare_he(program, expected, actual):
-    forms = [form for _, form, query in top_level_forms(Path(program).read_text()) if query]
+    return compare_he_source(Path(program).read_text(), expected, actual)
+
+
+def compare_he_source(source, expected, actual):
+    forms = [form for _, form, query in top_level_forms(source) if query]
     kinds = [is_collapse(form) for form in forms]
     want, got = expected.splitlines(), actual.splitlines()
     if len(want) != len(got):

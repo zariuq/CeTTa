@@ -183,11 +183,64 @@ def petta_sorted(items):
     return "(" + " ".join(sorted(items, key=key)) + ")"
 
 
+def check_revisions(binary, path, engines):
+    """Vary the bag's storage order and change the backend inside a match."""
+    for before, after in itertools.product(engines, repeat=2):
+        switch = f"(space-set-match-backend! $s {after})" if after != before else "True"
+        lines = [
+            "(= (pairs $s) (match $s (, (edge $x $y) (edge $y $z)) (edge $x $z)))",
+            "(= (common $s) (match $s (, (left $x) (right $x)) $x))",
+            f"(= (derive $s $e) (let $_ {switch} (add-atom $s $e)))",
+            f"(= (change $s $x) (let $_ {switch} (let $_a (remove-atom $s (left b)) "
+            "(let $_b (add-atom $s (right b)) $x))))",
+            "(= (inside $s) (match $s (, (left $x) (right $x)) (change $s $x)))",
+            "(= (extend $s) (match $s (, (edge $x $y) (edge $y $z)) (derive $s (edge $x $z))))",
+        ]
+        def cases(prefix, facts):
+            for i, order in enumerate(itertools.permutations(facts)):
+                for place in ("caller", "inside"):
+                    s = f"&{prefix}{i}-{place}"
+                    lines.extend([f"!(bind! {s} (new-space))",
+                                  f"!(space-set-match-backend! {s} {before})"])
+                    lines.extend(f"!(add-atom {s} ({row}))" for row in order)
+                    yield s, place
+
+        for s, place in cases("edges", ("edge a b", "edge b c", "edge c d")):
+            form = f"(let $e (pairs {s}) (derive {s} $e))" if place == "caller" else f"(extend {s})"
+            lines.extend([f"!(test (size-atom (collapse {form})) 2)",
+                          f"!(test (sort-atom (collapse (match {s} (edge $x $y) ($x $y)))) "
+                          "((a b) (a c) (b c) (b d) (c d)))"])
+        for s, place in cases("times", ("left a", "left b", "right a")):
+            form = f"(let $x (common {s}) (change {s} $x))" if place == "caller" else f"(inside {s})"
+            lines.extend([f"!(test (collapse {form}) (a))", f"!(test (collapse (common {s})) (a))"])
+        # Three equal rows give 3³ proofs. A partial removal leaves two
+        # unrelated occurrences. Reconstruct each erased copy exactly once.
+        lines += ["!(bind! &copies (new-space))",
+                  f"!(space-set-match-backend! &copies {before})",
+                  *(["!(add-atom &copies (r 1 1))"] * 3),
+                  "!(add-atom &copies (r 1 0))", "!(add-atom &copies (r 0 0))",
+                  "!(test (size-atom (collapse (match &copies (, (r $x $x) (r $x $x) (r $x $x)) "
+                  "(let $_ (remove-atom &copies (r $x 1)) ($x))))) 28)",
+                  "!(test (sort-atom (collapse (match &copies (r $x $y) ($x $y)))) ((0 0) (1 0)))"]
+        checks = sum(form.startswith("!(test ") for form in lines)
+        with open(path, "w") as out:
+            out.write("\n".join(lines) + "\n")
+        for reference in ("", "1"):
+            result = subprocess.run([binary, "--lang", "petta", "--profile", "extended", path],
+                                    text=True, capture_output=True, timeout=120,
+                                    env=dict(os.environ, CETTA_OPEN_EQUATIONS_REFERENCE=reference))
+            if result.returncode or "Error" in result.stdout or result.stdout.count("✅") != checks:
+                failed = [line for line in result.stdout.splitlines() if "❌" in line or "Error" in line]
+                raise SystemExit(f"{before} to {after}, reference={reference!r}: "
+                                 f"{failed[:2]} {result.stderr[-500:]}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("cetta")
     parser.add_argument("--programs", type=int, default=300)
     parser.add_argument("--seed", type=int, default=2026111201)
+    parser.add_argument("--pathmap", action="store_true", help="Include the PathMap backend")
     args = parser.parse_args()
     rng = random.Random(args.seed)
     checked = 0
@@ -197,6 +250,10 @@ def main():
     union_programs = 0
     with tempfile.TemporaryDirectory() as work:
         path = os.path.join(work, "program.metta")
+        engines = ["native", "native-candidate-exact"]
+        if args.pathmap:
+            engines.append("pathmap")
+        check_revisions(args.cetta, path, engines)
         while checked < args.programs:
             made = program_and_model(rng)
             if not made:

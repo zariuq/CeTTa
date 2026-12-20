@@ -496,10 +496,10 @@ static void image_release_owner(void *owner) {
     state_cell_image_release(owner);
 }
 
-static void image_has_owner(void *context, void *owner, void (*release)(void *)) {
-    (void)owner;
-    (void)release;
-    *(bool *)context = true;
+static void image_note_resource_owner(void *context, void *owner, void (*release)(void *)) {
+    /* Retained immutable data contributes bytes but no edges to other states. */
+    if (!arena_owner_is_atomic_storage(owner, release))
+        *(bool *)context = true;
 }
 
 static bool atom_may_reference_resources(const Atom *atom) {
@@ -735,7 +735,7 @@ StateCellImage *state_cell_image_prepare(Atom *value, Atom *content_type,
             image->syntax.external_bytes - image->syntax.retained_resource_bytes)));
     image->may_reference_resources = atom_may_reference_resources(image->value) ||
         atom_may_reference_resources(image->content_type);
-    arena_visit_retained_owners(&image->syntax, image_has_owner,
+    arena_visit_retained_owners(&image->syntax, image_note_resource_owner,
         &image->may_reference_resources);
     pthread_mutex_lock(&registry_mutex);
     image->next = images;

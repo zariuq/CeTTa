@@ -8,6 +8,11 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/syscall.h>
@@ -150,6 +155,45 @@ static inline _Noreturn void cetta_proc_child_exec(const char *program,
         char *const argv[], char *const env[], const char *cwd,
         int in, int out, int err, int report) {
     cetta_proc_child_exec_group(program, argv, env, cwd, in, out, err, report, 1);
+}
+
+static inline bool cetta_proc_find_program(const char *name, char *out,
+                                 size_t out_size) {
+    if (strchr(name, '/')) {
+        int n = snprintf(out, out_size, "%s", name);
+        return n > 0 && (size_t)n < out_size && access(out, X_OK) == 0;
+    }
+    const char *path = getenv("PATH");
+    if (!path || !*path)
+        path = "/usr/local/bin:/usr/bin:/bin";
+    for (const char *entry = path;;) {
+        const char *colon = strchr(entry, ':');
+        size_t length = colon ? (size_t)(colon - entry) : strlen(entry);
+        int n = length
+            ? snprintf(out, out_size, "%.*s/%s", (int)length, entry, name)
+            : snprintf(out, out_size, "./%s", name);
+        if (n > 0 && (size_t)n < out_size && access(out, X_OK) == 0)
+            return true;
+        if (!colon)
+            return false;
+        entry = colon + 1;
+    }
+}
+
+/* Launch in the caller's process group. The caller owns all descriptors
+ * and the child. An exec closes the close-on-exec report descriptor. */
+static inline pid_t cetta_proc_start(const char *program, char *const argv[],
+        char *const env[], const char *cwd, int in, int out, int err, int report) {
+    sigset_t blocked, previous;
+    sigfillset(&blocked);
+    int rc = pthread_sigmask(SIG_SETMASK, &blocked, &previous);
+    if (rc) { errno = rc; return -1; }
+    pid_t pid = fork();
+    if (pid == 0)
+        cetta_proc_child_exec_group(program, argv, env, cwd ? cwd : ".",
+                                    in, out, err, report, 0);
+    pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    return pid;
 }
 
 #endif

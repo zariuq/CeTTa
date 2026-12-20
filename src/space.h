@@ -1658,8 +1658,8 @@ void space_head_snapshot_release(SpaceHeadSnapshot *snapshot);
  * journals the atoms it adds and removes, and nothing while none is.  A
  * reader of a space written since it began reads the space as it is, less
  * the atoms added since and with the atoms removed since: nothing is
- * copied.  The writes are those of the space the reader names and, for a
- * module's own view, of the storage it shows.
+ * copied.  The writes include the visible contribution of each imported
+ * module and, for a module's own view, the storage it shows.
  *
  * The point a reader began at is data (space_entry_point) that an evaluator
  * carries from one pattern to the next, as it carries bindings.  A hold
@@ -1679,6 +1679,8 @@ typedef struct {
 /* Begin reading S as it stands now, and hold it.  False, with nothing
  * begun, when out of memory. */
 bool space_entry_open(Space *s, SpaceEntry *entry);
+/* An opaque count of edits cannot update a held occurrence view. */
+bool space_entry_needs_occurrences(const Space *space);
 /* Begin reading S as it stands now without holding it: a reader that
  * reads at the point holds it again (space_entry_reacquire) before the
  * space's next write. */
@@ -1712,9 +1714,8 @@ bool space_entry_written(const SpaceEntry *entry);
  * names: also true when S is not the space it began on or its journal is
  * gone. */
 bool space_entry_written_at(Space *s, const SpaceEntry *entry);
-/* Whether a write was made since the reader began that the journal does
- * not itemize (a backend's own rewrite, a change to an imported module):
- * the space as it stood then cannot be read. */
+/* An unitemized rewrite, a changed overlay base or an allocation failure
+ * can make the original observation unavailable. */
 bool space_entry_lost(const SpaceEntry *entry);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
@@ -1731,8 +1732,8 @@ bool space_entry_removed_each(const SpaceEntry *entry, Atom *pattern,
  * began, as the universe's atoms in a malloc'd array: those it holds now,
  * less the copies of atoms added since, with the atoms removed since.
  * False, counted as lost, when the space as it stood cannot be read (a
- * write the journal does not itemize) or out of memory; the reader then
- * reads the space as it is. */
+ * write the journal does not itemize) or out of memory. A caller requiring
+ * a consistent view must propagate the refusal. */
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                             Atom ***out, CettaCount *out_len);
 
@@ -2452,6 +2453,18 @@ Atom *normalize_type_expr_head(Arena *a, Atom *ty);
  * when nothing types it; none when every typing is an application error. */
 uint32_t space_he_type_answers(Space *s, Arena *a, Atom *atom,
                                Atom ***out_types);
+
+/* An exhaustive read needs every occurrence. A first-success read can
+ * take the first tuple when sufficient, or try it if the full product
+ * exceeds capacity. Neither truncation nor exhaustion proves rejection. */
+typedef struct {
+    bool first_suffices;
+    bool all;
+    bool shortened;
+    bool exhausted;
+} CettaHeTupleRead;
+uint32_t space_he_type_answers_for(Space *s, Arena *a, Atom *atom,
+                                   Atom ***out_types, CettaHeTupleRead *read);
 /* Only for diagnosing an operator with no valid typing. The caller frees
  * the array. Rejected arrows are never get-type results. */
 bool space_he_diagnostic_arrows(Space *s, Arena *a, Atom *head,

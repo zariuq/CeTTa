@@ -1,16 +1,6 @@
 #include "activation.h"
 #include <assert.h>
 
-Goal *pl_goal(Pl *p, Op op, Term *t, Goal *rest, Handler *handler, size_t cut) {
-    Goal *g = pl_raw(p->heap, sizeof(*g));
-    g->op = op;
-    g->conditional = false;
-    g->term = t;
-    g->next = rest;
-    g->handler = handler;
-    g->cut = cut;
-    return g;
-}
 static Goal *invoke(Pl *p, Term *t, Goal *rest, Handler *h, size_t cut) {
     return pl_goal(p, pl_opcode(p, t), t, rest, h, cut);
 }
@@ -38,9 +28,10 @@ Goal *pl_cell_goals(Pl *p, Goal *first) {
             *tail = g->compiled.code ? execute(p, g->compiled.code, g->compiled.frame->cells, NULL,
                                                g->handler, g->cut)
                                      : invoke(p, g->compiled.imported, NULL, g->handler, g->cut);
-        } else if (g->op == SAVE_SOLUTION) {
-            *tail = pl_goal(p, SAVE_SOLUTION, g->imported_capture, NULL, g->handler, g->cut);
-            (*tail)->collector = g->collector;
+        } else if (g->op == SAVE_SOLUTION || g->op == TABLE_SAVE || g->op == TABLE_JOIN) {
+            *tail = pl_goal(p, g->op, g->imported_capture, NULL, g->handler, g->cut);
+            if (g->op == SAVE_SOLUTION)
+                (*tail)->collector = g->collector;
         } else {
             assert(g->op == CUT || g->op == COMMIT || g->op == PRUNE_ELSE || g->op == REJECT ||
                    g->op == FAIL || g->op == SUCCEED);
@@ -72,8 +63,11 @@ static Goal *child(Pl *p, Goal *g, bool right, Goal *next, size_t cut) {
 void pl_choice(Pl *p, Goal *resume) {
     if (p->run.scan && p->run.projection)
         resume = pl_scan_save(p, resume);
-    Choice c = {mark(p), resume};
-    PUSH(p->run.choices, p->run.depth, p->run.capacity, c);
+    if (p->run.depth == p->run.capacity)
+        p->run.choices = pl_grow(p->run.choices, &p->run.capacity, sizeof(Choice), false);
+    Choice *next = &p->run.choices[p->run.depth++];
+    next->mark = mark(p);
+    next->resume = resume;
 }
 /* A retry has just restored and popped its choice. Advance its cursor
  * in place before allocating or binding anything for the next answer. */
@@ -99,10 +93,6 @@ void pl_retry(Pl *p, Goal *current, uint64_t pos, void *data) {
 /* An environment query enumerates the set at entry. Later changes are
  * visible to a new call. A retry holds only immutable terms, with shared
  * variables in the arguments enforced by ordinary unification. */
-struct PlRow {
-    Row *next;
-    Term *values[3];
-};
 void pl_add_row(Pl *p, Rows *rows, Term *a, Term *b, Term *c) {
     Row *row = pl_raw(p->heap, sizeof(*row));
     *row = (Row){NULL, {a, b, c}};
@@ -136,11 +126,13 @@ static bool backtrack(Pl *p) {
     for (Goal *m = p->run.cleanup; m; m = m->cleanup.outer)
         if (m->cleanup.returned > p->run.depth)
             m->cleanup.returned = 0;
-    pl_reset(p, c->mark);
     if (!c->resume || c->resume->op != RESTORE_ATOMS)
         PL_OBSERVE(p, PL_SEEN_CELL_ROLLBACK);
+    /* Restoring a slot inspects its outgoing value. Release the
+     * clause arenas it can refer to only after the trail is undone. */
     p->run.todo =
         c->resume && c->resume->op == RESTORE_ATOMS ? pl_scan_restore(p, c->resume) : c->resume;
+    pl_reset(p, c->mark);
     return true;
 }
 bool pl_dispatch(Pl *p, Goal *g, Cursor cursor, size_t cut) {
@@ -201,9 +193,6 @@ static void restore_handler(Pl *p, Handler *h, bool memory) {
         p->error = p->memory_error;
     pl_prune(p, h->depth);
     p->error = NULL;
-    pl_reset(p, h->mark);
-    if (memory)
-        arena_release_spare(p->heap, 0);
     if (h->checkpoint) {
         Scan *s = p->run.scan;
         if (h->original)
@@ -212,6 +201,9 @@ static void restore_handler(Pl *p, Handler *h, bool memory) {
         if (memory)
             arena_release_spare(&s->terms, 0);
     }
+    pl_reset(p, h->mark);
+    if (memory)
+        arena_release_spare(p->heap, 0);
 }
 
 /* A flat throw and catcher in the same activation can pass their
@@ -288,7 +280,7 @@ static Term *checked_action(Pl *p, Term *action) {
     Term *plain = pl_strip_module(p, action, &module);
     if (!plain)
         return NULL;
-    if (pl_tag(plain) != FUNCTOR) {
+    if (!pl_callable(plain)) {
         pl_type(p, "callable", plain);
         return NULL;
     }
@@ -359,7 +351,7 @@ static bool arm_cleanup(Pl *p, Goal *g) {
     p->context_arity = n;
     Name module = NULL;
     cleanup = pl_strip_module(p, cleanup, &module);
-    if (!cleanup || pl_tag(cleanup) != FUNCTOR)
+    if (!cleanup || !pl_callable(cleanup))
         return cleanup && pl_type(p, "callable", cleanup);
     size_t depth = p->run.depth + 1;
     Goal *rest = g->next;
@@ -674,27 +666,41 @@ static Goal *called(Pl *p, Goal *g, Term *term, Goal *rest) {
     target->cut = p->run.depth;
     return target;
 }
-/* Neither an arithmetic instruction nor a conjunction pushes a
+static bool test_operand(Code *code, Term **slots) {
+    Term *value = raw_arg(code->term, 0);
+    if (pl_tag(value) == VARIABLE)
+        value = deref(slots[pl_variable_id(value)]);
+    Tag tag = pl_arity(value) ? PL_NULLARY : pl_tag(value);
+    return (code->supply.accepted & (1u << tag)) != 0;
+}
+static bool consecutive(Pl *p, Code *code, PlFrame *f) {
+    if (p->run.delays.service)
+        return false;
+    return code->op == ARITHMETIC ||
+           (f ? !f->pending && pl_static_term(code)
+              : code->op == CALL && code->supply.kind == PL_SUPPLY_TEST);
+}
+/* Neither a deterministic term operation nor a conjunction pushes a
  * choice. When the allowance covers both transitions, the remainder
  * can stay in the code tree until we reach an observable boundary. */
-static bool arithmetic_prefix(Pl *p, Goal *g, int64_t *budget) {
+static bool direct_prefix(Pl *p, Goal *g, int64_t *budget) {
     Code *code = g->compiled.code;
     PlFrame *frame = g->compiled.frame;
     Term **slots = frame ? NULL : g->compiled.slots;
     for (;;) {
         /* The caller has already charged the conjunction. */
-        ++p->run.steps;
-        if (*budget > 0)
-            --*budget;
-        Term *t = code->left->term;
-        if (!(frame ? pl_frame_arithmetic(p, t, frame) : pl_arithmetic(p, t, slots)))
+        pl_charge_step(p, budget);
+        Code *left = code->left;
+        bool ok = left->op == ARITHMETIC
+                    ? (frame ? pl_frame_arithmetic(p, left->term, frame)
+                             : pl_arithmetic(p, left->term, slots))
+                    : (frame ? pl_run_primitive(p, left, frame) : test_operand(left, slots));
+        if (!ok)
             return false;
         code = code->right;
-        if (code->op != BOTH || code->left->op != ARITHMETIC || (*budget >= 0 && *budget < 2))
+        if (code->op != BOTH || !consecutive(p, code->left, frame) || (*budget >= 0 && *budget < 2))
             break;
-        ++p->run.steps;
-        if (*budget > 0)
-            --*budget;
+        pl_charge_step(p, budget);
     }
     p->run.todo = frame ? pl_shared_code(p, code, frame, g->next, g->cut)
                         : execute(p, code, slots, g->next, g->handler, g->cut);
@@ -707,8 +713,9 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     p->run.todo = g->next;
     switch (g->op) {
     case BOTH: {
-        if (!t && g->compiled.code && g->compiled.code->left->op == ARITHMETIC && *budget)
-            return arithmetic_prefix(p, g, budget);
+        if (!t && g->compiled.code && *budget &&
+            consecutive(p, g->compiled.code->left, g->compiled.frame))
+            return direct_prefix(p, g, budget);
         Goal *right = child(p, g, true, g->next, g->cut);
         p->run.todo = child(p, g, false, right, g->cut);
         return true;
@@ -871,8 +878,11 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
         }
         if (g->op == IDENTICAL || g->op == DISTINCT)
             return (pl_compare(p, a, b) == 0) == (g->op == IDENTICAL);
-        if (g->op == COPY_TERM)
+        if (g->op == COPY_TERM) {
+            if (p->run.delays.service)
+                return pl_copy_attributes(p, a, b, NULL);
             return unify(p, b, pl_copy(p, p->heap, a, false));
+        }
         PL_OBSERVE(p, PL_SEEN_CELL_UNIFY);
         return pl_unify(p, a, b, g->op == CHECK_UNIFY);
     }
@@ -882,7 +892,8 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
         return t ? pl_arithmetic(p, t, NULL)
                  : pl_arithmetic(p, g->compiled.code->term, g->compiled.slots);
     case MATCH_ATOMS: return pl_scan_step(p, g);
-    case BUILD_OUTPUT: return pl_build_step(p, g);
+    case INSPECT_ATOMS: return pl_inspect_step(p, g);
+    case BUILD_OUTPUT: return pl_build_step(p, g, budget);
     case ENTER_ATOMS:
     case RESTORE_ATOMS: abort();
     case TRY_CLAUSE: return pl_dispatch(p, g, g->cursor, g->cut);
@@ -890,6 +901,12 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     case FINISH_BAG:
     case SAVE_SOLUTION:
     case TRY_BAG: return pl_collection(p, g);
+    case TABLE_ENTER: return pl_table_call(p, g, g->table.predicate);
+    case TABLE_SAVE:
+    case TABLE_JOIN:
+    case TABLE_FINISH:
+    case TABLE_NEXT: return pl_table_step(p, g);
+    case WORK_STEP: return pl_work_step(p, g, budget);
     case NEXT_SPLIT: return pl_next_split(p, g);
     case NEXT_ROW: return next_row(p, g, g->row);
     case RETRY_BUILTIN: {
@@ -912,6 +929,8 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
         if (pred && pred->defined) {
             if (pred->meta_arguments)
                 return pl_call_meta_predicate(p, g, pred, NULL, t);
+            if (pred->tabled)
+                return pl_table_call(p, g, pred);
             return pl_dispatch(p, g, pl_cursor(p, pred, t), p->run.depth);
         }
         if (p->autoload &&
@@ -1032,14 +1051,12 @@ static PlStatus advance(Pl *p, int64_t budget) {
         }
         if (!budget)
             return PL_PENDING;
-        if (budget > 0)
-            budget--;
-        p->run.steps++;
+        pl_charge_step(p, &budget);
         p->run.step_handler = current->handler;
         if (current->op == ENTER_ATOMS)
             current = pl_scan_prepare(p, current);
         if (current->op == CALL && (p->heap->live_bytes > p->collect_after || pl_reclaim_due(p)))
-            current = pl_compact_tail(p, current);
+            current = pl_compact_tail(p, current, false);
         PL_OBSERVE_STEP(p, current);
         Handler *scope = current->handler;
         if (!step(p, current, &budget)) {
@@ -1058,7 +1075,9 @@ static PlStatus advance(Pl *p, int64_t budget) {
                     }
                     /* Only an explicit ball escaping every catch becomes a
                      * system error. Preserve the ball for the host diagnostic. */
-                    if (thrown)
+                    /* An enclosing host catches the original ball. Only
+                     * an uncaught top-level throw gets the ISO wrapper. */
+                    if (thrown && !p->host)
                         p->error = binary(p, "error", atom(p, "system_error"),
                                           unary(p, "uncaught", p->error));
                     p->run.finished = true;
@@ -1114,7 +1133,10 @@ static PlStatus resume(Pl *p, int64_t budget) {
 PlStatus cetta_prolog_next(Pl *p, int64_t budget) {
     if (p->suspended)
         return PL_PENDING;
-    if (!p->run.scan || g_symbols == p->symbols)
+    /* A meta-call or table lookup can reach the term graph even when
+     * the caller entered with mutable arguments. Use the session's
+     * symbol and variable identities for every such transition. */
+    if (g_symbols == p->symbols)
         return resume(p, budget);
     CettaTermDomainScope scope = {0};
     if (!cetta_term_domain_enter(p->domain, &scope)) {

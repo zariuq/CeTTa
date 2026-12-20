@@ -148,7 +148,7 @@ typedef enum {
      * result position whose typed partial application also binds $evidence
      * to the declaration instances it leaves standing.  Only the PeTTa
      * search machine makes one, inside a head it evaluates
-     * (petta_machine_try_staged_typed_call); it is never a value. */
+     * (petta_machine_try_staged_call). It is never a value. */
     CETTA_INTERNAL_TAG_PETTA_TYPE_EVIDENCE = 13,
     CETTA_INTERNAL_TAG_TCALC_LAMBDA = 14,
     CETTA_INTERNAL_TAG_TCALC_BOUND = 15,
@@ -295,6 +295,9 @@ static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
  * once per path to each.  It folds as the symbolic fact does, and a
  * hand-built atom leaves it unset. */
 #define ATOM_STRUCTURAL_EXACT UINT32_C(0x00010000)
+/* A symbol in this tree may be an HE call-return marker. On a
+ * symbol made before the builtin table is ready, keep the full check. */
+#define ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER UINT32_C(0x00020000)
 /* The facts an expression has exactly when every child has them. */
 #define ATOM_STRUCTURAL_OF_EVERY_CHILD (ATOM_STRUCTURAL_SYMBOLIC | ATOM_STRUCTURAL_EXACT)
 /* HE's evaluated mark at every node: the expression carries the mark and
@@ -321,7 +324,7 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                        ATOM_STRUCTURAL_HAS_PETTA_NONLIST +
                        ATOM_STRUCTURAL_OWNER_CLOSED + ATOM_STRUCTURAL_STRING_STORAGE +
                        ATOM_STRUCTURAL_HAS_HE_EVALUATED + ATOM_STRUCTURAL_SYMBOLIC +
-                       ATOM_STRUCTURAL_EXACT +
+                       ATOM_STRUCTURAL_EXACT + ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER +
                        ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT +
                        ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE ==
                    (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_INTERNAL_TAG |
@@ -333,7 +336,7 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                     ATOM_STRUCTURAL_HAS_PETTA_NONLIST |
                     ATOM_STRUCTURAL_OWNER_CLOSED | ATOM_STRUCTURAL_STRING_STORAGE |
                     ATOM_STRUCTURAL_HAS_HE_EVALUATED | ATOM_STRUCTURAL_SYMBOLIC |
-                    ATOM_STRUCTURAL_EXACT |
+                    ATOM_STRUCTURAL_EXACT | ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER |
                     ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT |
                     ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE),
                "structural fact bits overlap");
@@ -771,6 +774,16 @@ static inline void atom_header_copy(Atom *dst, const Atom *src) {
     memcpy((char *)dst + after, (const char *)src + after,
            sizeof(Atom) - after);
     dst->flags &= ~ATOM_FLAG_STORED_ORIGIN;
+}
+
+static inline bool atom_symbol_is_he_return_marker(SymbolId id) {
+    return id == g_builtin_syms.not_reducible || id == g_builtin_syms.empty;
+}
+
+static inline bool atom_may_hold_he_return_marker(const Atom *atom) {
+    return !atom || (atom->structural_facts &
+        (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER))
+            != ATOM_STRUCTURAL_FACTS_VALID;
 }
 
 static inline bool atom_is_he_evaluated(const Atom *atom) {
@@ -1394,7 +1407,11 @@ Atom *atom_var_with_presentation(Arena *a, SymbolId spelling,
 Atom *atom_var_like(Arena *a, Atom *source, VarId id);
 Atom *atom_int(Arena *a, int64_t val);
 Atom *atom_bigint(Arena *a, const char *val);
+/* The payload of a GV_BIGINT record is canonical and outside int64.
+ * Source text must enter through atom_bigint for validation and narrowing. */
+Atom *atom_bigint_from_record(Arena *a, const char *digits);
 const char *atom_bigint_cstr(const Atom *atom);
+bool  atom_bigint_equal(const Atom *a, const Atom *b);
 Atom *atom_bigint_copy(Arena *a, const Atom *atom);
 #if CETTA_BUILD_WITH_GMP
 bool  atom_bigint_get_mpz(const Atom *atom, mpz_t out);

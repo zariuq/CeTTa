@@ -61,7 +61,10 @@
      (fo-resolution:clauses-cons (clause 6 (two (positive (atom "p" (a))) (positive (atom "p" (b)))))
      (fo-resolution:clauses-cons (clause 7 (one (negative (equation (app "f" (a)) (app "f" (b))))))
      (fo-resolution:clauses-cons (clause 8 (two (positive (equation (c) (d))) (positive (equation (b) (e)))))
-       (fo-resolution:clauses-nil)))))))))))
+     (fo-resolution:clauses-cons (clause 9 (one (positive (equation (app "f" (variable (occurrence 9) "U")) (b)))))
+     (fo-resolution:clauses-cons (clause 10 (two (positive (equation (variable (occurrence 10) "U") (d)))
+                                                (positive (equation (c) (e)))))
+       (fo-resolution:clauses-nil)))))))))))))
 (= (inputs) (tptp-resolution-example:check:inputs (clauses) ()))
 
 (= (run $steps) (tptp-resolution-example:check:steps (inputs) $steps 0))
@@ -93,6 +96,11 @@
                          (bind2 (identity (occurrence 0) "X") (z) (identity (occurrence 0) "Y") (z)))
                        1 (one (positive (atom "p" (a))))))
              ConclusionDoesNotMatch))
+
+!(law factoring-instance-missing
+   (rejected (single (fo-proof:factoring (derived 0) (parent (input 0) 0 (keep))
+                       1 (one (positive (atom "p" (z))))))
+             FactoredLiteralsDiffer))
 
 ; ------------------------------------------------- equality resolution --
 !(law equality-resolution-accepted
@@ -128,12 +136,38 @@
                        (parent (input 3) 0 (keep)) (at2 0 0) (none)))
              NotAPositiveEquation))
 
+; A deeper position selects a rather than f(a). The other pair changes
+; only the substitution on the equation f(U) = b.
+!(law superposition-position-deeper
+   (rejected (single (rewrite (left) (fo-proof:position-cons 0 (at2 0 0))
+                              (one (positive (atom "q" (app "g" (b)))))))
+             RewrittenSubtermDiffers))
+(= (rewrite-instance $sub)
+   (fo-proof:superposition (derived 0) (parent (input 9) 0 $sub) (left)
+     (parent (input 3) 0 (keep)) (at2 0 0) (one (positive (atom "q" (app "g" (b)))))))
+!(law superposition-instance
+   (accepted (single (rewrite-instance (bind (identity (occurrence 9) "U") (a))))))
+!(law superposition-instance-missing
+   (rejected (single (rewrite-instance (keep))) RewrittenSubtermDiffers))
+
 ; -------------------------------------------------- equality factoring --
 ; c = d | c = e gives d != e | c = e.
 !(law equality-factoring-accepted
    (accepted (single (fo-proof:equality-factoring (derived 0) (parent (input 4) 0 (keep))
                        (left) 1 (left)
                        (two (negative (equation (d) (e))) (positive (equation (c) (e))))))))
+!(law equality-factoring-turned-second
+   (rejected (single (fo-proof:equality-factoring (derived 0) (parent (input 4) 0 (keep))
+                       (left) 1 (right)
+                       (two (negative (equation (d) (e))) (positive (equation (c) (e))))))
+             EquationLeftSidesDiffer))
+(= (factor-equations $sub)
+   (fo-proof:equality-factoring (derived 0) (parent (input 10) 0 $sub) (left) 1 (left)
+     (two (negative (equation (d) (e))) (positive (equation (c) (e))))))
+!(law equality-factoring-instance
+   (accepted (single (factor-equations (bind (identity (occurrence 10) "U") (c))))))
+!(law equality-factoring-instance-missing
+   (rejected (single (factor-equations (keep))) EquationLeftSidesDiffer))
 !(law equality-factoring-sides-differ
    (rejected (single (fo-proof:equality-factoring (derived 0) (parent (input 8) 0 (keep))
                        (left) 1 (left)

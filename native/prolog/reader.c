@@ -143,9 +143,12 @@ void pl_operators(Pl *p) {
                 {200, "xfy", "^"},
                 {200, "fy", "+ - \\"}};
     if (p->profile == CETTA_PROFILE_PROLOG_SWI) {
+        pl_op(p, 1105, "xfy", "|");
         pl_op(p, 1050, "xfy", "*->");
         pl_op(p, 1150, "fx", "meta_predicate");
         pl_op(p, 1150, "fx", "thread_local");
+        pl_op(p, 1150, "fx", "table");
+        pl_op(p, 700, "xfx", "as");
         pl_op(p, 600, "xfy", ":");
         pl_op(p, 400, "yfx", "xor");
         pl_op(p, 700, "xfx", "=@=");
@@ -344,10 +347,11 @@ static void quoted(Reader *r, int q, bool mapped) {
             if (literal_peek(r, mapped) != q)
                 return;
             literal_take(r, mapped);
-        } else if (c == EOF || c == '\n') {
+        } else if (c == EOF || (c == '\n' && !pl_swi(r->p))) {
             syntax(r, "unterminated_quote");
             return;
-        } else if (c == 0xc0 || c < 32 || c == 127) {
+        } else if (c == 0xc0 || c == 127 || (c < 32 &&
+                   !(pl_swi(r->p) && (c == '\n' || c == '\t' || c == '\r')))) {
             /* The internal spelling of zero is never a source byte sequence. */
             syntax(r, "character");
             continue;
@@ -664,6 +668,8 @@ static Term *application(Reader *r, Name name) {
     size_t n = 0, cap = sizeof(local) / sizeof(*local);
     do {
         advance(r);
+        if (!n && r->kind == ')' && pl_swi(r->p))
+            break;
         Term *t = parse(r, 999, false);
         if (!t)
             goto done;
@@ -680,7 +686,7 @@ static Term *application(Reader *r, Name name) {
         pl_error(r->p, "representation_error", "max_arity", NULL);
         goto done;
     }
-    out = pl_named(r->p, name, (unsigned)n);
+    out = pl_application(r->p, name, (unsigned)n);
     pl_fill(out, 0, args, n);
 done:
     if (args != local)
@@ -748,6 +754,7 @@ static Term *expression(Reader *r, int max, bool immediate) {
         break;
     case NAME: {
         Name name = r->text;
+        bool literal = r->quoted && pl_swi(p);
         if (comma(r)) {
             syntax(r, "operand");
             return NULL;
@@ -755,6 +762,8 @@ static Term *expression(Reader *r, int max, bool immediate) {
         advance(r);
         if (r->kind == '(' && !r->gap)
             lhs = application(r, name);
+        else if (literal)
+            lhs = pl_named(p, name, 0);
         else if (!strcmp(name, "-") && numeric_token(r)) {
             lhs = read_numeric(r, true);
             advance(r);
@@ -788,6 +797,10 @@ static Term *expression(Reader *r, int max, bool immediate) {
         return NULL;
     while (r->kind == NAME || (r->kind == '|' && max > 1000)) {
         Name name = r->kind == '|' ? intern(p, "|") : r->text;
+        /* In SWI, quotes disable operator syntax. Comma and bar also
+         * serve as punctuation between complete expressions. */
+        if (r->quoted && pl_swi(p) && strcmp(name, ",") && strcmp(name, "|"))
+            break;
         Operator *op = lookup(p, name, 1);
         if (!op)
             op = lookup(p, name, 2);
@@ -845,6 +858,7 @@ Term *pl_read(Pl *p, Input *in, Vars *vars) {
     Reader reader = {
         .in = in, .p = p, .vars = vars, .conversions = p->conversion ? p->conversions : NULL};
     advance(&reader);
+    in->term_line = reader.line;
     if (in->file && ferror(in->file))
         pl_error(p, "system_error", NULL, NULL);
     Term *t = NULL;

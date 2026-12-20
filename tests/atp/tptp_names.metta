@@ -10,54 +10,59 @@
    (if $holds (println! (pass $name)) (println! (fail $name))))
 
 (= (path $name) (str:concat "tests/atp/tptp_names/" (str:concat $name ".p")))
-(= (outcome $name $fuel)
-   (case (gct:prove (path $name) lightest $fuel) (((refuted $steps) refuted) ($other $other))))
-(= (refutes $name $fuel) (== (outcome $name $fuel) refuted))
-(= (never-refutes $name $fuel) (let $o (outcome $name $fuel) (if (== $o saturated) True (== $o out-of-fuel))))
+(= (refutation-result $verdict)
+   (case $verdict (((refuted $steps) True) ($other False))))
+(= (refutes $name $fuel)
+   (refutation-result (gct:prove (path $name) lightest $fuel)))
 
-; The spelling of the argument of the literal of clause I, and of a symbol.
+; Every satisfiable fixture here saturates within its budget. A refusal
+; or an incomplete search is a different observation.
+(= (saturates-file $name $fuel) (== (gct:prove (path $name) lightest $fuel) saturated))
+(= (saturates $clauses $fuel)
+   (case $clauses
+     (((NoProblem $why) False)
+      ((Refused $why) False)
+      ($input (== (gc:prove lightest $input $fuel) saturated)))))
+
+; Inspect spellings and search the very same clauses from one reading.
 (= (nth $i $items) (let ($first $rest) (decons-atom $items) (if (== $i 0) $first (nth (- $i 1) $rest))))
 (= (spelling $symbol) (str:symbol->string $symbol))
-(= (argument-spelling $name $i)
-   (let $clause (nth $i (gct:clauses (path $name)))
+(= (argument-spelling $clauses $i)
+   (let $clause (nth $i $clauses)
      (let ($sign $atom) (nth 0 $clause)
        (spelling (nth 1 $atom)))))
 
 ; ---------------------------------------- names with MeTTa's delimiters --
 ; E: Satisfiable.  The two names differ, and the prover does not identify them.
-!(law semicolon-kept (== (argument-spelling "semicolon" 0) "tptp-quoted:x;1"))
-!(law semicolon-distinct (never-refutes "semicolon" 20))
-!(law space-kept (== (argument-spelling "space" 1) "tptp-quoted:a c"))
-!(law space-distinct (never-refutes "space" 20))
-!(law parenthesis-kept (== (argument-spelling "parenthesis" 0) "tptp-quoted:f(b)"))
-!(law parenthesis-distinct (never-refutes "parenthesis" 20))
-!(law double-quote-kept (== (argument-spelling "double_quote" 1) "tptp-quoted:x\"2"))
-!(law double-quote-distinct (never-refutes "double_quote" 20))
-!(law delimiters-kept (== (argument-spelling "delimiters" 5) "tptp-quoted: "))
-!(law delimiters-distinct (never-refutes "delimiters" 40))
+!(let $clauses (gct:clauses (path "semicolon"))
+   (let $_spelled (law semicolon-kept (== (argument-spelling $clauses 0) "tptp-quoted:x;1"))
+     (law semicolon-distinct (saturates $clauses 20))))
+!(let $clauses (gct:clauses (path "space"))
+   (let $_spelled (law space-kept (== (argument-spelling $clauses 1) "tptp-quoted:a c"))
+     (law space-distinct (saturates $clauses 20))))
+!(let $clauses (gct:clauses (path "parenthesis"))
+   (let $_spelled (law parenthesis-kept (== (argument-spelling $clauses 0) "tptp-quoted:f(b)"))
+     (law parenthesis-distinct (saturates $clauses 20))))
+!(let $clauses (gct:clauses (path "double_quote"))
+   (let $_spelled (law double-quote-kept (== (argument-spelling $clauses 1) "tptp-quoted:x\"2"))
+     (law double-quote-distinct (saturates $clauses 20))))
+!(let $clauses (gct:clauses (path "delimiters"))
+   (let $_spelled (law delimiters-kept (== (argument-spelling $clauses 5) "tptp-quoted: "))
+     (law delimiters-distinct (saturates $clauses 40))))
 ; E: Unsatisfiable.  The same name twice is one name.
 !(law semicolon-same (refutes "semicolon_same" 20))
 !(law quoted-lower-same
-   (and (== (argument-spelling "quoted_lower_same" 0) "tptp-lower:abc")
-        (refutes "quoted_lower_same" 20)))
+   (let $clauses (gct:clauses (path "quoted_lower_same"))
+     (and (== (argument-spelling $clauses 0) "tptp-lower:abc")
+          (refutation-result (gc:prove lightest $clauses 20)))))
 ; Very long quoted names (4,000 letters, a space and a digit): E: Satisfiable
 ; when they differ in the last character, Unsatisfiable when they are the same.
-!(law long-kept (== (str:byte-length (argument-spelling "long" 0)) 4014))
-!(law long-distinct (never-refutes "long" 20))
+!(let $clauses (gct:clauses (path "long"))
+   (let $_spelled (law long-kept (== (str:byte-length (argument-spelling $clauses 0)) 4014))
+     (law long-distinct (saturates $clauses 20))))
 !(law long-same (refutes "long_same" 20))
 
 ; -------------------------------------------- names that MeTTa defines --
-; E: Satisfiable.  p(records(a)) and ~p(a): records is a function of lib_tptp
-; under the old prefix; here it stays a name and nothing is evaluated.
-!(law library-name-kept
-   (let $clause (nth 0 (gct:clauses (path "library_names")))
-     (let ($sign $atom) (nth 0 $clause)
-       (let $term (nth 1 $atom)
-         (and (== (spelling (car-atom $term)) "tptp-lower:records")
-              (== (size-atom $term) 2))))))
-!(law library-names-distinct (never-refutes "library_names" 20))
-!(law library-names-more (never-refutes "library_names_more" 40))
-!(law keywords (never-refutes "keywords" 40))
 ; No name the adapter made has an equation in the loaded program; the same
 ; test finds the equation of a lib_tptp function, so it sees the program.
 (= (fresh-arguments $n)
@@ -86,14 +91,29 @@
    (if (== $clause ()) ()
        (let (($sign $atom) $rest) (decons-atom $clause)
          (let $more (literal-atoms $rest) (cons-atom $atom $more)))))
-(= (undefined-heads $name)
-   (let $hs (clause-heads (gct:clauses (path $name)))
+(= (undefined-heads $clauses)
+   (let $hs (clause-heads $clauses)
      (== (collapse (let (Head $s $n) (superpose $hs)
                      (if (== $s eq) (empty) (if (defined $s $n) $s (empty)))))
          ())))
-!(law names-not-defined
-   (and (undefined-heads "library_names")
-        (and (undefined-heads "library_names_more") (undefined-heads "keywords"))))
+; E: Satisfiable.  p(records(a)) and ~p(a): records is a function of lib_tptp
+; under the old prefix; here it stays a name and nothing is evaluated.
+(= (first-term $clauses)
+   (let ($sign $atom) (nth 0 (nth 0 $clauses))
+     (nth 1 $atom)))
+!(let* (($named (gct:clauses (path "library_names")))
+        ($more (gct:clauses (path "library_names_more")))
+        ($keywords (gct:clauses (path "keywords")))
+        ($term (first-term $named))
+        ($_spelled (law library-name-kept
+                    (and (== (spelling (car-atom $term)) "tptp-lower:records")
+                         (== (size-atom $term) 2))))
+        ($_named (law library-names-distinct (saturates $named 20)))
+        ($_more (law library-names-more (saturates $more 40)))
+        ($_keywords (law keywords (saturates $keywords 40))))
+   (law names-not-defined
+     (and (undefined-heads $named)
+          (and (undefined-heads $more) (undefined-heads $keywords)))))
 !(law definedness-test-sees-the-program (defined tptp:print 1))
 
 ; ---------------------------------------------------------- numbers --
@@ -114,15 +134,18 @@
 
 ; ------------------------------------------------------ $true, $false --
 ; E: Unsatisfiable.
-!(law false-clause (refutes "false" 5))
+!(let $clauses (gct:clauses (path "false"))
+   (let $_empty (law false-is-the-empty-clause (== $clauses (())))
+     (law false-clause
+       (refutation-result (gc:prove lightest $clauses 5)))))
 !(law not-true-clause (refutes "not_true" 5))
 !(law p-or-false (refutes "p_or_false" 20))
 !(law not-true-or-p (refutes "not_true_or_p" 20))
-!(law false-is-the-empty-clause (== (gct:clauses (path "false")) (())))
 ; E: Satisfiable: a clause with $true or ~$false is true and is left out.
-!(law true-or-p (never-refutes "true_or_p" 20))
-!(law not-false-or-p (never-refutes "not_false_or_p" 20))
-!(law true-clause-left-out (let $clauses (gct:clauses (path "true_or_p")) (== (size-atom $clauses) 1)))
+!(let $clauses (gct:clauses (path "true_or_p"))
+   (let $_omitted (law true-clause-left-out (== (size-atom $clauses) 1))
+     (law true-or-p (saturates $clauses 20))))
+!(law not-false-or-p (saturates-file "not_false_or_p" 20))
 ; E: Theorem: fof $true => p with conjecture p.
 !(law fof-true-implies (refutes "fof_true_implies" 60))
 
@@ -150,16 +173,16 @@
 ; Satisfiable twins: E and Vampire: Satisfiable (do_neq, do_same,
 ; distinct_sat); no engine status, satisfiable by reading (num_same,
 ; object_number_sat).
-!(law distinct-objects-unequal-twin (never-refutes "do_neq" 20))
-!(law distinct-objects-equal-twin (never-refutes "do_same" 20))
-!(law numbers-equal-twin (never-refutes "num_same" 20))
-!(law distinct-predicate-twin (never-refutes "distinct_sat" 20))
-!(law object-and-number-twin (never-refutes "object_number_sat" 20))
+!(law distinct-objects-equal-twin (saturates-file "do_same" 20))
+!(law numbers-equal-twin (saturates-file "num_same" 20))
+!(law distinct-predicate-twin (saturates-file "distinct_sat" 20))
+!(law object-and-number-twin (saturates-file "object_number_sat" 20))
 ; The disequation is added once per pair, and only for the constants a problem holds.
-!(law disequations-added
-   (let $clauses (gct:clauses (path "do_neq"))
-     (== $clauses (((neg (eq (tptp-distinct "a") (tptp-distinct "b"))))
-                   ((neg (eq (tptp-distinct "a") (tptp-distinct "b"))))))))
+!(let $clauses (gct:clauses (path "do_neq"))
+   (let $_twin (law distinct-objects-unequal-twin (saturates $clauses 20))
+     (law disequations-added
+       (== $clauses (((neg (eq (tptp-distinct "a") (tptp-distinct "b"))))
+                     ((neg (eq (tptp-distinct "a") (tptp-distinct "b")))))))))
 ; A rational or real number is refused by name: equality by value is not read.
 !(law rational-refused
    (== (gct:clauses (path "rational")) (Refused (UninterpretedNumber rational "1/2"))))

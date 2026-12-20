@@ -659,7 +659,7 @@
 ; fields can come before that constructor. Language parameters are
 ; local to their declaration and never introduce global categories.
 (= (scheme:result-categories LNil) LNil)
-(= (scheme:result-categories (LCons (grule $_ $category $_ $tag $_) $rest))
+(= (scheme:result-categories (LCons (grule $_label $category $_params $tag $_rep) $rest))
    (let $tail (scheme:result-categories $rest)
      (case $tag
        ((none (LCons $category $tail))
@@ -673,7 +673,7 @@
 (= (scheme:builtins)
    (gslt:tuple-list ("Ident" "Integer" "Double" "String" "Char")))
 (= (scheme:referenced-sorts LNil) LNil)
-(= (scheme:referenced-sorts (LCons (grule $_ $_ $params $tag $_) $rest))
+(= (scheme:referenced-sorts (LCons (grule $_label $_category $params $tag $_rep) $rest))
    (let $tail (scheme:referenced-sorts $rest)
      (case $tag
        ((none (gslt:append (gslt:params-sorts $params) $tail))

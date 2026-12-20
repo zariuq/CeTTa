@@ -34,7 +34,7 @@ FATAL = re.compile(
     r"(^|\n)(?:ERROR:|Error in|\(Error(?:\s|\))|Stack limit exceeded|Assertion .*failed|"
     r"Segmentation fault|Out of memory|Killed(?:\n|$))"
 )
-VARIABLE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*")
+ANSWER_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[^\s()]+')
 # The setup directive's value: PeTTa leaves translatePredicate's value
 # unbound, printed $_N by SWI-PeTTa and $VN by CeTTa.
 OCCURS_SETUP = re.compile(
@@ -398,11 +398,13 @@ def alpha_normalize(line: str) -> str:
 
     def replace(match: re.Match[str]) -> str:
         token = match.group(0)
+        if not token.startswith("$"):
+            return token
         if token not in names:
             names[token] = f"$V{len(names)}"
         return names[token]
 
-    return VARIABLE.sub(replace, line)
+    return ANSWER_TOKEN.sub(replace, line)
 
 
 def unwrap_result_bag(line: str) -> list[str]:
@@ -450,8 +452,12 @@ def normalize(raw: bytes, kind: str) -> bytes:
         lines = [result for line in lines for result in unwrap_result_bag(line)]
         if kind == "mutation-results":
             lines = [line for line in lines if line not in {"()", "true"}]
-    elif kind == "identity-alpha":
+    elif kind in {"identity-alpha", "bag-alpha"}:
         lines = [alpha_normalize(line) for line in lines]
+        if kind == "bag-alpha":
+            # Each line is a separate answer. Preserve its aliases and
+            # every duplicate, but ignore enumeration order.
+            lines.sort()
     elif kind != "identity":
         raise ValueError(f"unknown normalizer: {kind}")
     return (("\n".join(lines) + "\n") if lines else "").encode("utf-8")
@@ -708,12 +714,14 @@ def qualify(row: dict[str, str], results: list[dict[str, object]]) -> None:
                     f"count oracle failed for {engine} on {row['id']}: "
                     f"expected {expected_count}, got {count}"
                 )
-    expected_sha = row["expected_ordered_sha256"]
+    expected_sha = row["expected_normalized_sha256"]
+    if row["normalizer"] == "bag-alpha" and expected_sha == "-":
+        raise RuntimeError(f"missing content oracle for {row['id']}")
     if expected_sha != "-":
         for engine, (_, actual, _) in references.items():
             if actual != expected_sha:
                 raise RuntimeError(
-                    f"ordered SHA-256 oracle failed for {engine} on {row['id']}: "
+                    f"normalized SHA-256 oracle failed for {engine} on {row['id']}: "
                     f"expected {expected_sha}, got {actual}"
                 )
     if row["oracle"] in {"exact", "cross-engine"}:
@@ -724,7 +732,7 @@ def qualify(row: dict[str, str], results: list[dict[str, object]]) -> None:
                 for engine, value in references.items()
             )
             raise RuntimeError(
-                f"ordered cross-engine oracle failed on {row['id']}: {summary}"
+                f"normalized cross-engine oracle failed on {row['id']}: {summary}"
             )
 
 

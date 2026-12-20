@@ -55,6 +55,87 @@ def main():
     check(r"X=f(X,[],A), Y=f(Y,'[]',B), X\=@=Y, copy_term(X,C), C=@=X,"
           r"findall(K,tagged([],K),[nil]),findall(K,tagged('[]',K),[atom])",
           "tagged([],nil). tagged('[]',atom).")
+    check(r"X=loop(X,Y),freeze(Y,integer(Y)),frozen(X,B),garbage_collect,frozen(X,A),"
+          r"B=@=A,copy_term(X,M,R),M=loop(M,Z),R=[freeze(Z,user:integer(Z))],Z=word,"
+          r"\+ Y=word,Y=3,frozen(X,true)")
+    check(r"freeze(X,integer(X)),copy_term(X,Y),attvar(Y),copy_term_nat(X,Z),"
+          r"\+attvar(Z),\+Y=word,X=4,Y=3")
+    check(r"dif(X,f(Y)),copy_term(X-Y,A-B),\+ A=f(B),A=f(2),B=3,"
+          r"X=f(Z),\+ Z=Y,Y=5,Z=6,dif(loop(X),loop(Y))")
+    check(r"findall(X-Y,(dif(X,Y),member(X,[a,b]),member(Y,[a,b])),[a-b,b-a]),"
+          r"X=cycle(X),Y=cycle(Y),\+dif(X,Y),dif(X,other(Y))")
+    check(r"dif(X,1),garbage_collect,frozen(X,dif(X,1)),"
+          r"(X=1;X=2),X==2,frozen(X,true)")
+    check(r"empty_heap(H),add_to_heap(H,3,t(X),H1),get_from_heap(H1,K,V,R),"
+          r"heap_size(R,0),K==3,X=ok,V==t(ok),ord_union([1,3],[2,3],[1,2,3])",
+          ":- use_module(library(heaps)).")
+    check(r"put_attr(X,test,x(X,Y)),copy_term(X,Z),get_attr(Z,test,x(Z,B)),"
+          r"Y\==B,del_attr(Z,test),\+attvar(Z),attvar(X)")
+    check(r"del_attrs(atom),del_attrs(_),put_attr(X,m,a),put_attr(X,n,b),"
+          r"(del_attrs(X),\+attvar(X),fail;get_attr(X,m,a),get_attr(X,n,b)),"
+          r"del_attrs(X),X=bound")
+    check(r"freeze(X,fail),del_attrs(X),\+attvar(X),X=ok")
+    check(r"dif(X,Y),del_attrs(X),\+attvar(X),attvar(Y),\+ (X=a,Y=a),X=a,Y=b")
+    check(r"subtract([b,a,b,c],[a],[b,b,c]),numlist(2,5,[2,3,4,5]),\+numlist(2,1,_)",
+          ":- use_module(library(lists)).")
+    check(r"freeze(X,integer(X)),freeze(X,atom(X)),copy_term(X,Z,G),"
+          r"G=[freeze(Z,user:integer(Z)),freeze(Z,user:atom(Z))],"
+          r"frozen(X,(freeze(X,user:atom(X)),freeze(X,user:integer(X))))")
+    check(r"assertz(item(a),Ref),assertz(item(b)),"
+          r"findall(N,(item(N),retractall(item(_)),assertz(item(c)),garbage_collect_clauses),"
+          r"[a,b]),\+erase(Ref),findall(N,item(N),[c])")
+    check(r"assertz(item(a)),assertz(item(b)),db_snapshot_scope(S,"
+          r"(retractall(item(_)),assertz(item(c)),garbage_collect_clauses,"
+          r"findall(X,db_snapshot_call(S,item(X)),[a,b]))),findall(X,item(X),[c])")
+    check(r"atom_concat(unique,atom,Y),X=f(X,Y),garbage_collect_atoms,"
+          r"once((current_atom(K),K==Y)),X=f(X,Y),\+current_atom([]),\+current_atom(1)")
+    check(r"gensym(base,X),gensym(base,Y),reset_gensym(base),gensym(base,A),"
+          r"X==base1,Y==base2,A==X")
+    tests = (":- begin_tests(group). value(7). test(good) :- assertion(value(7)). "
+             "test(no,fail) :- value(4). test(exc,throws(ball)) :- throw(ball). "
+             "test(bind,X==7) :- value(X). test(bad) :- fail. :- end_tests(group).")
+    check("run_tests(group:[good,no,exc,bind])", tests, output="4 passed, 0 failed\n")
+    check(r"\+ run_tests(group:bad)", tests, output="FAILED group:bad failed\n0 passed, 1 failed\n")
+    check("true", ":- begin_tests(missing). test(x) :- true.", error="syntax_error(end_tests)")
+    check(r"compound(f()),callable(f()),\+atom(f()),\+atomic(f()),f()\==f,"
+          r"f()\=@=f,copy_term(f(),F),F==f(),\+arg(1,F,_),call(true()),"
+          r"catch(functor(F,_,_),error(domain_error(compound_non_zero_arity,f()),_),true),"
+          r"catch(F=.._,error(domain_error(compound_non_zero_arity,f()),_),true),"
+          r"writeq([f(),f,'[]'(),[], '[]'])", output="[f(),f,'[]'(),[],'[]']")
+    check(r"compare(<,f(),f(1)),compare(>,f(1),f()),a @< a(),z @< a(),"
+          r"[] @< '[]','[]' @< '[]'(),f(1) \== f(),"
+          r"sort([a(),[],z,'[]',a,f(1),'[]'(),a()],L),"
+          r"setof(X,(X=a;X=a();X='[]'();X=[];X='[]';X=z;X=f(1)),L),writeq(L)",
+          output="[[],'[]',a,z,'[]'(),a(),f(1)]")
+    check(r"setof(X,(X=f();X=f;X='[]'();X=[];X='[]';X=f(0)),S),writeq(S)",
+          output="[[],'[]',f,'[]'(),f(),f(0)]")
+    check(r"[] \= '[]'(), '[]'() \= '[]', X=f(X,'[]'()),Y=f(Y,[]),X \= Y,"
+          r"copy_term(X,Z),arg(2,Z,C),C=='[]'(),keysort(['[]'()-1,[]-2,X-3],S),"
+          r"S==[[]-2,'[]'()-1,X-3],writeq(C)", output="'[]'()")
+    check(r"compound_name_arguments(A,f,[]),A==f(),compound_name_arity(A,f,0),"
+          r"compound_name_arguments(g(a,b),N,L),N==g,L==[a,b],"
+          r"compound_name_arity(B,g,2),B=g(X,Y),X\==Y,var(X),var(Y),"
+          r"catch(compound_name_arguments(a,_,_),error(type_error(compound,a),_),true),"
+          r"assertz(t('[]'())),assertz(t([])),assertz(t('[]')),findall(V,t(V),['[]'(),[],'[]']),"
+          r"assertz(z()),call(z()),clause(z(),true),\+retract(z()),retract(z),\+z")
+    check(r"findall(X,f(X),[g(),g,[], '[]'()]),\+f('[]'),f('[]'()),"
+          r"T=s(T,g()),arg(2,T,U),U==g()", "f(g()). f(g). f([]). f('[]'()).")
+    check("ops(P,Q,R),P=='/'(+,2),Q=='/'(-,1),R==1+2,"
+          "(a ',' b)==','(a,b),(a '|' b)=='|'(a,b)",
+          "ops('+'/2,'-'/1,'+'(1,2)).")
+    check("X = '-' 1", error="syntax_error")
+    check("X = a '+' b", error="syntax_error")
+    check("X = a 'join' b", ":- op(500,xfy,join).", error="syntax_error")
+    graphs = ":- use_module(library(ugraphs)). :- use_module(library(ordsets))."
+    check("vertices_edges_to_ugraph([e,c],[c-b,a-d,c-b],G),"
+          "G==[a-[d],b-[],c-[b],d-[],e-[]],ugraph_layers(G,[[a,c,e],[d,b]]),"
+          "top_sort(G,[a,c,e,d,b]),transpose_ugraph(G,T),edges(T,[b-c,d-a]),"
+          "neighbors(c,G,[b]),neighbours(a,G,[d]),reachable(e,G,[e])", graphs)
+    check(r"vertices_edges_to_ugraph([],[c-d,a-b,b-c,c-b],G),\+top_sort(G,_),"
+          r"reachable(c,G,F),transpose_ugraph(G,T),reachable(c,T,B),"
+          r"ord_intersection(F,B,[b,c]),ord_subtract(F,B,[d]),\+reachable(z,T,_)", graphs)
+    check(r"vertices_edges_to_ugraph([X,Y],[X-Y],G),neighbors(X,G,[Z]),Z==Y,"
+          r"\+ord_memberchk(Y,[X]),X\==Y,var(X),var(Y)", graphs)
     check(r'current_prolog_flag(double_quotes,string),string("a"),atomic("a"),'
           r'\+ atom("a"),"a" \== a,"a" \== [97],string_codes("aλ😀",[97,955,128512]),'
           r'string_codes(S,[0,955]),string_length(S,2),atom_string(A,S),atom_codes(A,[0,955])')
@@ -112,6 +193,51 @@ def main():
           r"E==out,event(external_exception(out))")
     check(r"setup_call_catcher_cleanup(true,(A=1;A=2),Why,assertz(end(Why))),!,"
           r"A==1,Why== !,findall(K,end(K),[!])")
+    check(r"\+ (b_setval(k,box(A)),b_getval(k,box(B)),A==B,B=one,fail),"
+          r"var(A),\+nb_current(k,_),catch(b_getval(k,_),error(existence_error(variable,k),_),true)")
+    check(r"b_setval(k,pair(X,X)),b_getval(k,pair(A,B)),A==X,B==X,"
+          r"findall(V,(member(N,[1,2]),b_setval(k,N),b_getval(k,V)),[1,2]),"
+          r"catch((b_setval(k,inner),throw(ball)),ball,nb_getval(k,pair(C,C))),"
+          r"X==C,once(b_setval(k,new)),b_getval(k,new)")
+    check(r"nb_setval(k,old),(b_setval(k,X),nb_setval(k,last),fail;true),nb_getval(k,last),"
+          r"(b_setval(k,b),nb_delete(k),b_setval(other,c),fail;true),"
+          r"\+nb_current(k,_),\+nb_current(other,_)")
+    check(r"b_setval(k,initial), (b_setval(k,changed),loop(15000),b_getval(k,changed),fail;true),"
+          r"b_getval(k,initial)", "loop(0):-!. loop(N):-M is N-1,loop(M).")
+    # A branch keeps a shared cyclic term and a continuation above an
+    # older alternative. Only its older bindings may survive retry.
+    check(r'Box=box(V),b_setval(root,Box),'
+          r'findall(N,(member(N,[a,b]),T=pair(W,W),R=ring(R,T,"label"),V=R,'
+          r'walk(8000,R,S),b_getval(root,box(Q)),Q==S,'
+          r'S=ring(S,pair(X,Y),"label"),X==Y,Y=N,W==N),[a,b]),'
+          r'b_getval(root,box(Z)),var(V),V==Z,'
+          r'catch((V=f(V),walk(8000,V,_),throw(stop)),stop,var(V)),var(V)',
+          "walk(0,X,X):-!. walk(N,X,Y):-M is N-1,walk(M,X,Z),Y=Z.")
+    # Saved solutions have separate mutable graphs even when the template
+    # is ground. An older alternative retains no bindings to the answers.
+    check(r"nb_setval(k,none),(findall(B,(between(1,12000,_),B=box([a])),Bs),"
+          r"nth1(9000,Bs,H),nth1(9001,Bs,J),nb_setarg(1,H,changed),J==box([a]),"
+          r"nb_linkval(k,H),walk(12000),fail;var(Bs),nb_getval(k,box(changed)))",
+          "walk(0):-!. walk(N):-M is N-1,walk(M).")
+    check(r"findall(R,(between(1,7000,N),R=ring(N,R)),Ls),"
+          r"nth1(6000,Ls,Q),Q=ring(6000,T),Q==T,"
+          r"findall(I-X,(between(1,4001,I),(I<4000->X=a;true)),Pairs),"
+          r"nth1(4000,Pairs,4000-A),nth1(4001,Pairs,4001-B),var(A),var(B),A\==B")
+    check(r"T=f(X),term_singletons(t(A,T,B,T,C,A),S),S==[B,C],"
+          r"term_singletons(t(A,A),[]),term_singletons(Y,[V]),Y==V,\+term_singletons(f(_),[]),"
+          r"R=s(R,Z),catch(term_singletons(R,_),error(representation_error(acyclic_term),_),true)")
+    check(r"same_length([a,b],L),L=[_,_],\+same_length([],[_]),"
+          r"must_be(list_or_partial_list,[x|V]),var(V),"
+          r"catch(must_be(list_or_partial_list,[x|a]),error(type_error(list,[x|a]),_),true),"
+          r"plus(2,3,5),plus(X,1,6),X==5,plus(5,Y,3),Y== -2,\+plus(1,1,3),"
+          r"catch(plus(_,_,1),error(instantiation_error,_),true),"
+          r"catch(plus(1,2,3.0),error(type_error(integer,3.0),_),true)")
+    check(r"findall(L,intersection([b,a,b,x],[a,b,c],L),[[b,a,b]]),"
+          r"intersection([Y,a],[a,b],Z),Y==a,Z==[a,a],\+intersection([b],[b],[])")
+    check(r"\+current_transaction(_),transaction(outer),\+current_transaction(_),"
+          r"snapshot(current_transaction(_)),\+current_transaction(_),"
+          r"catch(transaction(throw(x)),x,true),\+current_transaction(_)",
+          "outer :- snapshot(inner). inner :- findall(G,current_transaction(G),[inner,outer]).")
     check(r"nb_setval(k,f(A,A)),nb_getval(k,f(B,C)),B==C,A\==B,"
           r"nb_current(k,f(B,B)),nb_linkval(alias,box(B)),nb_getval(alias,Box),"
           r"nb_setarg(1,Box,done),nb_getval(alias,box(done)),"
@@ -123,6 +249,19 @@ def main():
           "push(K,V):-nb_current(K,Box),arg(1,Box,Old),nb_setarg(1,Box,[V|Old]).")
     check(r"findall(A,(X=seen(_),(nb_setarg(1,X,set),fail;arg(1,X,A))),[set]),"
           r"fresh(B),nb_setarg(1,B,b),B==box(b),fresh(C),C==box(a)", "fresh(box(a)).")
+    # A rule introduced after the choice can still observe the identity
+    # of a compound that existed before it. Undoing bindings keeps edits.
+    for declaration in ("", ":- dynamic act/1. "):
+        for update in ("nb_setarg(1,X,1)", "change(X)", "G=change(X),call(G)",
+                       "catch(change(X),_,fail)"):
+            check("run(B),B==box(1)",
+                  declaration + "change(X):-nb_setarg(1,X,1). "
+                  f"run(B):-B=box(0),(asserta((act(X):-{update})),act(B),fail;true).")
+        check("B=box(0),Rule=(act(X):-nb_linkval(alias,X)),"
+              "(assertz(Rule,Ref),act(B),erase(Ref),fail;true),"
+              "nb_getval(alias,Z),nb_setarg(1,Z,v),B==box(v)", declaration)
+    check("findall(X,(row(X),(X=a -> assertz(row(c)),retractall(row(b));true)),[a,b,a]),"
+          "findall(X,row(X),[a,a,c,c])", ":- dynamic row/1. row(a). row(b). row(a).")
     check(r"Y=box(old),nb_linkval(k,Y),nb_linkval(h,Y),nb_setval(c,Y),"
           r"nb_getval(k,T),nb_setarg(1,T,new),nb_getval(h,box(new)),nb_getval(c,box(old)),"
           r"findall(K,nb_current(K,_),Keys),sort(Keys,[c,h,k])")
@@ -273,6 +412,12 @@ def main():
           r"findall(X,p(X),[a,b,a,last])", data)
     check(r"transaction((assertz(t(v)),abolish(t/1),assertz(t(w)))),"
           r"findall(X,t(X),[w]),\+transaction((abolish(t/1),fail)),\+current_predicate(t/1)")
+    check(r"assertz(row(a),Old),assertz(row(a),New),erase(Old),garbage_collect_clauses,"
+          r"clause_property(Old,erased),clause_property(Old,predicate(user:row/1)),"
+          r"\+clause_property(New,erased),\+clause_property(New,file(_)),clause_property(New,fact),"
+          r"clause_property(Old,size(Bytes)),Bytes>0,clause(row(a),true,New)")
+    check(r"assertz((other:rule(X):-body(X)),Ref),clause_property(Ref,module(user)),"
+          r"clause_property(Ref,predicate(other:rule/1)),\+clause_property(Ref,fact)")
     for profile in ("iso", "iso-strict"):
         check("transaction(x),flag(a,b,c),snapshot(1),with_mutex(p,q),forall(a,b)",
               "transaction(x). flag(a,b,c). snapshot(1). with_mutex(p,q). forall(a,b).",
@@ -280,6 +425,8 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         module = Path(tmp) / "word.pl"
+        # A neighbouring directory can contain the unit's own submodules.
+        module.with_suffix("").mkdir()
         module.write_text(":- module(word,[pick/1,token//1]). pick(X):-hidden(X). hidden(red). "
                           "token(X) --> [X], {hidden(X)}.\n")
         main_file = Path(tmp) / "main.pl"
@@ -288,6 +435,28 @@ def main():
                              "hidden(blue).\n")
         check(r"findall(X,pick(X),[red]),hidden(blue),\+hidden(red),phrase(token(red),[red]),"
               r"\+phrase(token(blue),[blue]),predicate_property(pick(_),imported_from(word))", main_file)
+        check(r"source_file(word:pick(_),F),file_base_name(F,'word.pl'),"
+              r"findall(M,source_file(M:hidden(_),F),[word]),"
+              r"assertz(runtime(value)),\+source_file(runtime(_),_)", main_file)
+        sub = Path(tmp) / "included.pl"
+        sub.write_text("\n% a comment\nincluded(X) :-\n    hidden(X).\n")
+        main_file.write_text("hidden(value).\n:- include('included.pl').\n")
+        check(r"clause(included(_),_,Ref),clause_property(Ref,line_count(3)),"
+              r"clause_property(Ref,file(F)),file_base_name(F,'included.pl'),"
+              r"clause_property(Ref,source(S)),file_base_name(S,'main.pl')", main_file)
+        main_file.write_text(":- dynamic state/1. state(0). rule(X,s(X)). rule(X,t(X)). "
+                             "removed(early). :- flag(loads,A,A+1).\n")
+        # A reconsult keeps the identity of unchanged occurrences and runs
+        # the directives again. An entered call retains the previous code.
+        check("source_file(rule(_,_),File),clause(rule(_,s(_)),_,Ref),"
+              "assertz(state(1)),consult(File),clause(rule(_,s(_)),_,Ref),"
+              "findall(V,state(V),[0,1]),open(File,write,S),"
+              "write(S,':- dynamic state/1. state(0).\nrule(T,s(T)). rule(T,u(T)).\n"
+              ":- flag(loads,A,A+1).\n'),close(S),"
+              "findall(Z,(rule(a,Z),consult(File)),[s(a),t(a)]),"
+              "findall(Z,rule(a,Z),[s(a),u(a)]),clause(rule(_,s(_)),_,Ref),"
+              "clause_property(Ref,line_count(2)),"
+              r"\+current_predicate(removed/1),flag(loads,4,4)", main_file)
     # A captured output survives nested scopes. Only its first proof is
     # published, with no text leaking to the caller on other exit paths.
     check(r'findall(S,with_output_to(string(S),(write(a);write(b))),["a"]),'
@@ -307,6 +476,9 @@ def main():
           r'findall(T,sub_term(T,f(a,a)),[f(a,a),a,a])')
     check(r'X is 10/2,X==5,Y is 10.0/2,Y==5.0, Z is round(-1.5),Z == -2,'
           r'1.0Inf =:= inf, -1.0Inf < 0, 1.5NaN =\= 1.5NaN, ceil(3.1) =:= 4')
+    check(r"current_arithmetic_function(pi),current_arithmetic_function(ceil(_)),"
+          r"current_arithmetic_function(1+2),\+current_arithmetic_function(a),"
+          r"findall(1,(current_arithmetic_function(F),F=sin(_)),[1])")
     check(r'X=f(A,B,A),term_hash(X,H),var(H),numbervars(X,2,4),'
           r"X==f('$VAR'(2),'$VAR'(3),'$VAR'(2)),term_hash(X,I),integer(I),"
           r'Y=g(Y),term_size(Y,2),term_size(f(Y,Y),5)')
@@ -335,7 +507,7 @@ def main():
           r'maplist({N}/[X,Y]>>(Y is X+N),[1,2],[8,9]),'
           r'aggregate_all(sum(K),member(K,[1,4,5]),10),'
           r'findall(P-Q,concurrent_and(member(P,[x,y]),member(Q,[1,2])),[x-1,x-2,y-1,y-2]),'
-          r'catch(concurrent_forall(true,true,[threads(2)]),error(resource_error(threads),_),true)',
+          r'concurrent_forall(true,true,[threads(2)])',
           ":- use_module(library(apply)). :- use_module(library(yall)). "
           ":- use_module(library(aggregate)). :- use_module(library(thread)).")
     check(r'findall(L,findnsols(2,X,between(1,5,X),L),[[1,2],[3,4],[5]]),var(X),'
@@ -343,14 +515,121 @@ def main():
           r'findall(Y,distinct(member(Y,[b,a,a,b])),[b,a]),'
           r'findall(Y,offset(1,between(1,3,Y)),[2,3]),call_nth(member(A,[a,b,c]),2),A==b',
           ":- use_module(library(solution_sequences)).")
+    threads = (":- use_module(library(thread)). :- dynamic done/1. "
+               "spin:-spin. wait(early):-setup_call_cleanup(true,spin,assertz(done(early))). "
+               "wait(late). far(0):-!. far(N):- M is N-1,far(M).")
+    check(r"once(concurrent_and(member(X,[early,late]),wait(X),[threads(2)])),"
+          r"X==late,findall(Y,done(Y),[early])", threads)
+    check(r"once(concurrent_and(member(X,[early,late]),"
+          r"(X==early->with_mutex(first,spin);with_mutex(second,true)))),"
+          r"X==late,with_mutex(first,true)", threads)
+    check(r"catch(concurrent_and(member(X,[early,late]),"
+          r"(X==early->wait(X);throw(stop))),E,true),E==stop,findall(K,done(K),[early]),"
+          r"catch(concurrent_and(throw(bad),true),F,true),F==bad", threads)
+    check(r"findall(X-Y,concurrent_and(member(X,[a,b,a]),"
+          r"concurrent_and(member(Y,[2,1]),true)),L),msort(L,[a-1,a-1,a-2,a-2,b-1,b-2]),"
+          r"findall(Z,concurrent_and(Z=f(Z),cyclic_term(Z)),[T]),T=f(T),"
+          r"\+ concurrent_forall(between(1,20,N),N=\=11)", threads)
+    check(r"assertz(done(0)),concurrent_forall(between(1,8,N),"
+          r"with_mutex(k,(retract(done(V)),far(1800),W is V+N,assertz(done(W))))),"
+          r"findall(K,done(K),[36])", threads)
     check(r'list_to_assoc([4-a,2-b,3-c,5-d,6-e,1-f],D),put_assoc(3,D,x,E),'
           r'get_assoc(3,D,c),get_assoc(3,E,x),\+get_assoc(0,E,_),'
           r'assoc_to_list(E,[1-f,2-b,3-x,4-a,5-d,6-e]),'
           r'sum_list([1,2,3],6),max_list([1,3,2],3),min_list([3,1,2],1)')
     check(r'random_between(7,7,7),random(R),R>=0,R<1,process_id(P),integer(P),P>0',
           ":- use_module(library(random)). :- use_module(library(process)).")
+    # Ordinary proofs keep duplicates. Opt-in tabled calls have one
+    # result per variant, including missing answers on a recursive edge.
+    check(r"findall(X,edge(a,X),[b,b]),findall(Y,reach(a,Y),Xs),msort(Xs,[a,b,c]),"
+          r"predicate_property(reach(_,_),tabled),findall(T,loop(T),[]),"
+          r"abolish_all_tables,reach(a,c),untable(reach/2),"
+          r"\+predicate_property(reach(_,_),tabled)",
+          ":- table reach/2,loop/1. loop(T):-loop(T). "
+          "reach(S,T):-reach(S,V),edge(V,T). reach(S,T):-edge(S,T). "
+          "edge(a,b). edge(a,b). edge(b,c). edge(c,a).")
+    check(r"findall(X,p(X),Xs),findall(Y,q(Y),Ys),msort(Xs,[a,b]),msort(Ys,[a,b])",
+          ":- table p/1,q/1. p(X):-q(X). p(a). q(X):-p(X). q(b).")
+    check(r"findall(N,t:f(N),[7]),abolish_all_tables,t:f(7)",
+          ":- module(t,[f/1]). :- table f/1. f(N):-k(N). k(7). k(7).")
+    check(r"findall(V,p(V),Rows),length(Rows,2),member(t(A,B),Rows),A==B,"
+          r"member(t(C,D),Rows),C\==D,A\==C",
+          ":- table p/1. p(t(X,X)). p(t(Y,Y)). p(t(_,_)).")
+    check(r"open_string(':- table item/1.',S),load_files(user,[stream(S)]),close(S),"
+          r"assertz(item(1)),assertz(item(1)),findall(N,item(N),[1]),"
+          r"assertz(item(2)),findall(N,item(N),[1]),abolish_all_tables,"
+          r"findall(N,(item(N),abolish_all_tables),L),msort(L,[1,2])")
+    check(r"catch(p(_),stop,C=yes),C==yes,retractall(bad),"
+          r"findall(V,p(V),L),msort(L,[1,2])",
+          ":- dynamic bad/0. bad. :- table p/1. p(1). p(2):- (bad -> throw(stop); true).")
+    check(r"findall(X-D,dist(a,X,D),L),msort(L,[a-3,b-1,c-2]),"
+          r"catch(dist(a,b,1),error(uninstantiation_error(1),_),Seen=yes),Seen==yes",
+          ":- table dist(_,_,min). dist(A,B,D):-e(A,B,D). "
+          "dist(A,C,Z):-dist(A,B,X),e(B,C,Y),Z is X+Y. "
+          "e(a,c,8). e(a,b,1). e(b,c,1). e(c,a,1).")
+    check(r"findall(X-D,dist(X,D),L),msort(L,[a-4,b-6]),"
+          r"findall(X-D,(dist(X,D),abolish_all_tables),R),msort(R,[a-4,b-6])",
+          ":- table dist(index,max). dist(a,2). dist(b,6). dist(a,4). dist(b,3).")
+    check(r"findall(X-S,reach(S,X),L),msort(L,[a-[a,b],b-[a,b]])",
+          ":- table reach(lattice(join/3),_). join(A,B,C):-ord_union(A,B,C). "
+          "reach([Y],X):-edge(X,Y). reach(S,X):-edge(X,Y),reach(S,Y). edge(a,b). edge(b,a).")
+    check(r"findall(X,p(X),[b]),findall(Y,q(Y),[2])",
+          ":- table p(first),q(lattice(maximum)). p(b). p(a). "
+          "q(2). q(1). maximum(_,_,_):-fail.")
+    check(r'fib(32,2178309),with_output_to(string(S),writeln(done)),S=="done\n"',
+          ":- table fib/2 as variant. fib(N,V):- (N<2 -> V=N ;"
+          " A is N-1,B is N-2,fib(A,X),fib(B,Y),V is X+Y).")
+    check(r"sha_hash(abc,H,[algorithm(sha256)]),hash_atom(H,"
+          r"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad),"
+          r"sha_hash([97,98,99],H,[algorithm(sha256),encoding(octet)]),"
+          r"sha_hash([0,955],L,[algorithm(sha256)]),string_codes(S,[0,955]),"
+          r"sha_hash(S,L,[algorithm(sha256)]),"
+          r"catch(sha_hash(abc,_,[algorithm(no)]),error(domain_error(algorithm,no),_),Bad=yes),"
+          r"Bad==yes", ":- use_module(library(sha)).")
+    records = ":- use_module(library(fastrw))."
+    # External records from SWI-Prolog. The two variables of g/2 alias.
+    check(r"string_codes(D,[98,9,3,1,13,2,11,1,103,1,0,1,0]),"
+          r"fast_term_serialized(g(X,Y),D),X==Y,var(X),"
+          r"fast_term_serialized(g(X,X),A),A==D,"
+          r"fast_write_to_string(f(a),Bytes,[end]),"
+          r"Bytes==[114,8,2,13,1,11,1,102,11,1,97,end]", records)
+    check(r'X=f(X,A),T=t(X,A,[A|B],B,[],f(),"λ猫",-9223372036854775808,'
+          r'123456789012345678901234567890,-0.75),fast_term_serialized(T,D),'
+          r'fast_term_serialized(U,D),T=@=U,term_variables(U,[C,E]),C\==A,E\==B,'
+          r'string_codes(Short,[114,7,2,13,1]),\+ fast_term_serialized(_,Short)', records)
+    process = ":- use_module(library(process))."
+    check(r'open_string("first(1). first(2).",S),peek_code(S,102),'
+          r'load_files(user,[stream(S)]),is_stream(S),read(S,end_of_file),'
+          r'close(S),\+is_stream(S),findall(N,first(N),[1,2]),'
+          r'open_string([97,0,915],T),read_string(T,2,A),string_codes(A,[97,0]),'
+          r'read_string(T,M,"Γ"),M==1,read_string(T,K,""),K==0,close(T)')
+    check("open_string('',S),read_string(S,N,\"\"),N==0,close(S),"
+          r"catch(load_files(user,[stream(S)]),error(existence_error(stream,_),_),Hit=yes),"
+          r"Hit==yes,catch(open_string(123,_),error(type_error(string,123),_),Bad=yes),Bad==yes")
+    check(r"process_create(path(true),[],[process(A)]),"
+          r"process_create(path(false),[],[process(B)]),A\==B,"
+          r"process_wait(B,exit(1)),process_wait(A,exit(0)),"
+          r"catch(process_create(path(false),[],[]),error(process_error(_,exit(1)),_),Seen=yes),"
+          r"Seen==yes", process)
+    check(r"catch(process_create(path(no_such_petta_program),[],[]),"
+          r"error(existence_error(source_sink,path(no_such_petta_program)),_),Seen=yes),"
+          r"Seen==yes,catch(process_create(path(true),[],[bogus]),"
+          r"error(domain_error(process_option,bogus),_),Bad=yes),Bad==yes", process)
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
+        path = str(base / "terms").replace("'", "''")
+        check(f"open('{path}',write,S,[type(binary)]),"
+              "fast_write(S,X-X),fast_write(S,[a,b]),close(S),"
+              f"open('{path}',read,R,[type(binary)]),"
+              "fast_read(R,A-B),A==B,var(A),fast_read(R,[a,b]),"
+              "fast_read(R,end_of_file),close(R)", records)
+        destination = str(base / "child output").replace("'", "''")
+        check(f"open('{destination}',write,Out),"
+              rf"process_create(path(printf),['%s:%s','one two',['x',4]],"
+              f"[cwd('{base}'),stdin(null),stdout(stream(Out)),stderr(null),process(P)]),"
+              r"process_wait(P,exit(0)),close(Out)", process)
+        if (base / "child output").read_bytes() != b"one two:x4":
+            raise SystemExit("child arguments or stream redirection changed")
         script = base / "start here.pl"
         script.write_text(
             ":- initialization(write(now), now).\n"

@@ -1,5 +1,5 @@
 ; Entered collection, commitment and recovery scopes survive foreign dispatch.
-!(callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl"))))
+!(progn (import! &self (library lib_import)) (callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl")))))
 (= (receiver_prefix $x)
    (collapse (superpose
       ((Before a)

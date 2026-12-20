@@ -2623,6 +2623,128 @@ static void test_view_origin_law(void) {
     arena_free(&persistent);
 }
 
+#if CETTA_BUILD_WITH_GMP
+typedef struct {
+    pthread_barrier_t *barrier;
+    Atom *decimal, *binary;
+    mpz_srcptr number;
+    const char *text;
+} BigIntRead;
+
+static void *read_bigint_views(void *data) {
+    BigIntRead *read = data;
+    int wait = pthread_barrier_wait(read->barrier);
+    assert(wait == 0 || wait == PTHREAD_BARRIER_SERIAL_THREAD);
+    read->number = atom_bigint_mpz_view(read->decimal);
+    read->text = atom_bigint_cstr(read->binary);
+    return NULL;
+}
+
+/* First use of either view can race in different publication arenas. */
+static void test_bigint_views(Atom *decimal, const char *digits) {
+    Arena arithmetic, pending;
+    arena_init_detached(&arithmetic);
+    arena_init_detached(&pending);
+    mpz_t expected, value;
+    assert(mpz_init_set_str(expected, digits, 10) == 0);
+    mpz_init_set(value, expected);
+    Atom *moved = atom_bigint_take_mpz(&arithmetic, value);
+    assert(moved && mpz_sgn(value) == 0);
+    Atom *binary = atom_bigint_copy(&pending, moved);
+    arena_free(&arithmetic);
+
+    enum { READERS = 4 };
+    BigIntRead reads[READERS];
+    pthread_t workers[READERS];
+    pthread_barrier_t barrier;
+    assert(pthread_barrier_init(&barrier, NULL, READERS) == 0);
+    for (unsigned i = 0; i < READERS; i++) {
+        reads[i] = (BigIntRead){.barrier = &barrier, .decimal = decimal, .binary = binary};
+        assert(pthread_create(&workers[i], NULL, read_bigint_views, &reads[i]) == 0);
+    }
+    for (unsigned i = 0; i < READERS; i++) {
+        assert(pthread_join(workers[i], NULL) == 0);
+        assert(reads[i].number && mpz_cmp(reads[i].number, expected) == 0);
+        assert(reads[i].text && strcmp(reads[i].text, digits) == 0);
+        assert(reads[i].number == reads[0].number && reads[i].text == reads[0].text);
+    }
+    assert(pthread_barrier_destroy(&barrier) == 0);
+    assert(atom_bigint_get_mpz(decimal, value));
+    assert(mpz_cmp(value, expected) == 0);
+    assert(atom_bigint_equal(decimal, binary) && atom_eq(decimal, binary));
+    assert(atom_hash(decimal) == atom_hash(binary));
+    mpz_add_ui(value, value, 1u);
+    Atom *next = atom_bigint_from_mpz(&pending, value);
+    assert(!atom_bigint_equal(binary, next) && !atom_bigint_equal(decimal, next));
+    assert(mpz_cmp(atom_bigint_mpz_view(decimal), expected) == 0);
+    mpz_clears(value, expected, NULL);
+    arena_free(&pending);
+}
+#endif
+
+/* A copied integer may outlive its decoding epoch and the entire store. */
+static void test_bigint_epochs(void) {
+    Arena persistent, receiver;
+    TermUniverse universe;
+    arena_init(&persistent);
+    arena_init_detached(&receiver);
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &persistent);
+    assert(setenv("CETTA_DECODE_EPOCHS", "1", 1) == 0);
+    assert(setenv("CETTA_DECODE_EPOCH_KB", "1", 1) == 0);
+    assert(setenv("CETTA_DECODE_EPOCH_POISON", "1", 1) == 0);
+    assert(term_universe_enable_decode_epochs(&universe));
+
+    char input[8192 + 5] = "+000";
+    char *digits = input + 4;
+    for (size_t i = 0; i < 8192; i++)
+        digits[i] = (char)('1' + i % 9);
+    assert(tu_intern_bigint(&universe, "123x") == CETTA_ATOM_ID_NONE);
+    assert(tu_intern_bigint(&universe, "-") == CETTA_ATOM_ID_NONE);
+    assert(tu_intern_bigint(&universe, "-000") == tu_intern_int(&universe, 0));
+    assert(tu_intern_bigint(&universe, "+09223372036854775807") ==
+           tu_intern_int(&universe, INT64_MAX));
+    assert(tu_intern_bigint(&universe, "-09223372036854775808") ==
+           tu_intern_int(&universe, INT64_MIN));
+    AtomId positive = tu_intern_bigint(&universe, input);
+    assert(positive != CETTA_ATOM_ID_NONE && positive == tu_intern_bigint(&universe, digits));
+    input[0] = '-';
+    AtomId negative = tu_intern_bigint(&universe, input);
+    assert(negative != CETTA_ATOM_ID_NONE && negative != positive);
+    Atom *saved;
+    uint32_t first;
+    {
+        TERM_UNIVERSE_DECODE_RUN_SCOPE(holder);
+        Atom *view = term_universe_get_atom(&universe, positive);
+        assert(view && term_universe_identity_is_decoded(view->arena_id));
+        first = view->arena_id;
+        saved = atom_bigint_copy(&receiver, view);
+        assert(saved && saved != view && atom_eq(saved, view));
+        ArenaMark mark = arena_mark(&receiver);
+        Atom *repeat = atom_bigint_copy(&receiver, saved);
+        Atom *opposite = term_universe_get_atom(&universe, negative);
+        assert(opposite && opposite->arena_id != first);
+        assert(!atom_eq(repeat, opposite));
+        assert(atom_eq(opposite, atom_bigint(&receiver, input)));
+        arena_reset(&receiver, mark);
+    }
+    term_universe_decode_top_level_begin();
+    term_universe_decode_epochs_release();
+    assert(!term_universe_identity_is_decoded(first));
+    assert(strcmp(atom_bigint_cstr(saved), digits) == 0);
+    assert(term_universe_lookup_atom_id(&universe, saved) == positive);
+    assert(term_universe_store_atom_id(&universe, NULL, saved) == positive);
+    Atom *pinned = term_universe_get_pinned_atom(&universe, positive);
+    assert(pinned && atom_eq(saved, pinned));
+    term_universe_free(&universe);
+    arena_free(&persistent);
+    assert(strcmp(atom_bigint_cstr(saved), digits) == 0);
+#if CETTA_BUILD_WITH_GMP
+    test_bigint_views(saved, digits);
+#endif
+    arena_free(&receiver);
+}
+
 int main(void) {
     SymbolTable symbols;
     VarInternTable var_intern;
@@ -3506,6 +3628,7 @@ int main(void) {
     term_universe_free(&universe);
     arena_free(&scratch);
     arena_free(&persistent);
+    test_bigint_epochs();
     g_var_intern = NULL;
     var_intern_free(&var_intern);
     g_symbols = NULL;

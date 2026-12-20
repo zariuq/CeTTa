@@ -73,10 +73,12 @@ continues. Under --fuel that commit is one more transition, taken only
 when alternatives or cleanups remain. Neither the request nor the display
 decides which implementation runs the goal. For example, ancestor(alice,X)
 runs on the same shared activations as a query, inside once/1 or as an
-initializer. The SWI profile still declines a goal, parsed or structured,
-that can reach dynamic or meta predicates, module-qualified, unbound or
-extra-argument calls, or attribute and mutable-term operations. Such a
-goal runs on cells.
+initializer. The shared executor can select dynamic predicates, resolve
+module qualifiers and extend known closures. The SWI profile checks
+whether a goal may expose mutable term identity. Calls with unresolved
+effects, attributes or permanent field updates can still require cells.
+An editable session must also account for a new rule introduced by the
+host while the continuation is paused.
 
 In the SWI profile, a running goal that loads a unit with ensure_loaded/1,
 consult/1 or use_module/1,2, or calls a predicate that an autoload
@@ -86,8 +88,7 @@ first-answer calls on that goal's continuation, ahead of the rest of the
 goal or the retried call. A goal already running on cells stacks them
 there as once/1 calls. When admission would decline one of them, the rest
 of the computation moves to cells after the load, and they run there as
-once/1 calls. A module unit's goals that call its own predicates are
-module-qualified, so admission declines them. A load error, such as a
+once/1 calls. A load error, such as a
 missing file, is an exception of the loading goal. These goals differ
 from SWI-Prolog's. A directive or initializer of such a unit that fails
 makes the loading call fail, so the goal backtracks and the unit's
@@ -270,6 +271,12 @@ blanks_to_nl, eos, number and string_without. The readutil and pcre imports
 select the native file and regular expression operations. The latter
 requires PCRE2.
 
+The SWI reader accepts quoted operators as literal names in indicators
+such as '+'/2. Ordinary file lookup also tries the .pl suffix when a
+directory occupies the unsuffixed name. open_string/2 supplies a text
+input stream. load_files/2 accepts a stream option for loading from it.
+current_arithmetic_function/1 enumerates CeTTa's evaluable signatures.
+
 A user file can define a predicate of the profile's built-ins or libraries,
 as in SWI-Prolog. Only the 157 predicates that SWI-Prolog 10.1.21 marks as
 ISO, such as once/1, length/2 and write/1, are protected. A clause for one
@@ -278,9 +285,9 @@ PI). For example, a file may define between/3, forall/2, ignore/1, msort/2
 or member/2. Calls from user code then reach that definition, including
 clauses compiled before it, and an application module resolves through
 user to it. A library module, one loaded from lib/prolog, still reaches
-the built-in. Its calls to built-ins that a user file may redefine are
-module-qualified, so they run on cells, as its calls to its own predicates
-do. A control construct such as the soft cut is compiled and never calls
+the built-in. Calls into the library retain their lexical module, while
+meta arguments use their caller's context. A control construct such as
+the soft cut is compiled and never calls
 a user definition of its name. A retry continues the built-in that
 created it. Database operations treat an unprotected built-in's name like
 an undefined user predicate. clause/2 reports its clauses as private,
@@ -338,6 +345,12 @@ asserta/2, assertz/2, clause/3 and erase/1 share the occurrence identity
 used by the Space API. A reference remains a distinct, opaque value across
 copies and collections. It carries no pointer to a clause. An erased or
 foreign reference cannot erase a newly inserted copy of the same clause.
+clause_property/2 can still report an erased occurrence's predicate,
+body module and source site in the session that issued the reference.
+file/1 identifies the file containing the text. source/1 names the
+loading unit even for a textual include. Asserted clauses have neither.
+size/1 counts local storage for the occurrence and its compiled code,
+excluding the predicate indexes.
 
     db_snapshot_scope(S, (retract(row(a)), asserta(row(b)),
                           findall(X, db_snapshot_call(S,row(X)), Old),
@@ -408,7 +421,8 @@ cleanup. Closing a cursor or discarding a suspended continuation drains
 the pending cleanup code synchronously. As with other Prolog calls, the
 cleanup itself must terminate for this operation to return.
 
-Session-local nb_setval/2 stores a copy, while nb_linkval/2 retains the
+Session-local b_setval/2 follows the branch and is undone on retry.
+nb_setval/2 stores a copy, while nb_linkval/2 retains the
 supplied term. nb_getval/2 and nb_current/2 observe the current entry.
 nb_delete/1 removes a name. For example, after
 
@@ -421,8 +435,7 @@ roll back. A replacement can reuse the previous value as a list tail.
 Updates apply to live terms. Stored clause templates remain immutable.
 
 Calls that can expose mutable identity use the cell view before opening
-a reversible alternative. This includes conservative admission for
-dynamic and unresolved calls. Changed fields and named values join the
+a reversible alternative. Changed fields and named values join the
 ordinary query roots during collection. Young variables reached by
 these roots retain their undo records. At cursor close the surviving
 named values move as a single graph to preserve aliases across queries.
@@ -438,7 +451,9 @@ operations cover ~w, ~q, ~a, ~k, ~d, ~s, ~n and ~~.
 freeze/2, variable attributes and the integer relations in library(clpfd)
 use CeTTa's delay service. Watches belong to the query. A binding queues
 the suspended goals in registration order. Retry restores the watches and
-attribute values. The heap traversal preserves sharing between delayed
+attribute values. del_attrs/1 removes a variable's watches. A constraint
+that still watches another variable can wake from that variable in its
+original order. The heap traversal preserves sharing between delayed
 goals and other live terms. For example, after Y #= X+1, X=2 the result
 is Y=3. If both sides remain unresolved the constraint waits. Domain
 enumeration, general attribute copying and residual answer projection
@@ -446,11 +461,36 @@ remain outside this subset.
 
 The janus library uses CeTTa's Python adapter when available. It supports
 selected module and object calls, lists, scalars and retained objects.
-An unavailable Python runtime is reported on use. The current thread
-library uses a single worker. A request for additional workers raises
-a resource error. Thread-local predicates are session-local here.
-The process library supplies process_id/1. Process creation and recursive
-tabling remain separate work.
+An unavailable Python runtime is reported on use. The imported-library
+adapter and the native Python language evaluator have separate roles.
+
+library(thread) runs concurrent_and and concurrent_forall cooperatively.
+The generator and outstanding tests take turns on the thread advancing
+the session. The threads option bounds the work in flight. A nested call
+uses its current worker. Thread-local predicates are session-local.
+library(process) supports process_id/1, process_create/3 and process_wait/2.
+The session owns its children. The supported options cover process/1,
+cwd/1 and redirection of standard streams.
+
+Positive variant tabling uses the shared dependency scheduler and answer
+storage. A recursive call consumes the currently known answers. New
+answers reschedule dependents until the component stabilizes. Use table/1,
+untable/1 and abolish_all_tables/0 to control reuse. This implementation
+does not provide well-founded negation or incremental maintenance. Ordinary
+untabled predicates keep their depth-first order and duplicate proofs.
+
+library(ugraphs) handles ordered adjacency lists, transpose, reachability,
+layers and topological sorting. library(sha) provides sha_hash/3 and
+hash_atom/2. SHA-256 uses CeTTa's native provider. The remaining digest
+sizes use the optional host OpenSSL 3 library on Linux.
+
+library(fastrw) reads and writes SWI version 3 external records with
+64-bit word counts and little-endian 32-bit wide characters. It shares
+the codec with fast_term_serialized/2. The supported terms include
+Unicode atoms and strings, integers, floats, lists, ordinary variables,
+shared compounds and rational trees. Attributed variables, foreign
+objects, dictionaries and rational numbers are outside that format
+subset. This does not imply compatibility with a whole saved session.
 
 Execution and embedding
 -----------------------
@@ -581,7 +621,8 @@ as \+ (call(C), \+ call(A)), and ignore(G) runs as (call(G) -> true ;
 true). The ISO profiles have no ignore/1: a call raises the existence
 error of an unknown procedure.
 
-The shared operations include identity, type tests, copy_term/2,
+The shared operations include identity, term order, compare/3, sorting,
+type tests, copy_term/2,
 ground/1, acyclic_term/1, term_variables/2, subsumes_term/2, arg/3,
 functor/3 and =../2. The graph walk observes the first occurrence of
 each variable from left to right, even when a sealed node holds its
@@ -589,6 +630,12 @@ parameters in another order. Subsumption protects every variable in its
 second argument, including a variable shared with the first. A list can
 have an infinite element and a finite spine. An infinite spine itself
 is a list error for =../2.
+
+Term comparison resolves variables as it encounters them. When two
+different free variables meet, an ordered partition gives each alias
+class the age of its oldest member. A lookup can shorten a parent chain.
+These writes are undone with the joins on retry. Space aliases and
+delayed PeTTa goals also use ordered partitions.
 
 atom_length/2, atom_chars/2, atom_codes/2 and char_code/2 use the
 symbol table's UTF-8 byte spans. U+0000 counts as one character.
@@ -669,9 +716,11 @@ keep the current continuation. The writer sees a temporary view of the
 arguments and query names. Discarding that view leaves the stream's
 effects intact. Surviving variable labels move with their activation.
 
-Input, stream management, database editing predicates and some other
-built-ins still use cells. The machine transfers the substitution
-and unfinished instructions once on entry. An earlier alternative or
+Database edits and several stream operations now retain the shared
+continuation. A deterministic host operation can borrow the arguments
+and return closed outputs. For operations requiring the mutable
+executor the machine transfers the substitution and unfinished
+instructions once on entry. An earlier alternative or
 a protected operation can restore the shared frame. A thrown value
 crosses back to its saved handler without repeating any effects.
 The same transfer handles memory pressure when a choice or a
@@ -1112,6 +1161,7 @@ Qualification
     make BUILD=core ENABLE_LIB_PROLOG=0 bench-prolog-atoms
     make test-prolog-petta-examples PETTA_CORPUS_ROOT="$PETTA"
     make bench-prolog-petta PETTA_CORPUS_ROOT="$PETTA"
+    make bench-prolog-petta-proofs PETTA_CORPUS_ROOT="$PETTA" PROLOG_PETTA_BC="$AI_MATHEMATICIAN/phase2/bc"
     make probe-prolog-petta-coverage PETTA_CORPUS_ROOT="$PETTA"
     make BUILD=core ENABLE_LIB_PROLOG=0 bench-prolog-petta-reader PETTA_CORPUS_ROOT="$PETTA"
     make test-prolog-petta-conformance PETTA_CORPUS_ROOT="$PETTA"
@@ -1255,6 +1305,34 @@ include process startup and exclude fixture preparation. Each run must
 succeed and agree on the program output. Local repository and embedding
 fixtures exercise the import path with deterministic inputs.
 
+With PROLOG_PETTA_BC set, bench-prolog-petta also runs the backward
+chainer. The separate bench-prolog-petta-proofs target runs it alone.
+Use phase2/bc from https://github.com/yenat/ai-mathematician and keep
+the sibling phase2/metta checker available. Revision 94ea40180c0f
+contains the published comparison, which used patham9/PeTTa ee5cacb6a6ec.
+Use that revision for PETTA_CORPUS_ROOT to exercise the published pair,
+or the stable-fixed reference to compare the current translator. Later
+chainer versions change proof search. Compare identical inputs on all
+three runs.
+
+The original PeTTa translator runs on SWI and on CeTTa's swi profile
+without libswipl. Native petta@1.0.6 runs the same MeTTa program.
+Each process loads the library once. The empty batch measures loading.
+The other batches cover theorem indices 30 through 80 and 501 through
+518 at depth four, with 1,000 goals per theorem. Every run must agree
+on theorem order, outcome, depth, goal count and proof term. After the
+timed runs, verify.py checks the proofs against earlier declarations
+using the MeTTa kernel. The source checkout stays unchanged.
+
+The report in PROLOG_PETTA_RESULTS/proofs.json records runtime versions,
+translator and chainer source hashes, results, wall and CPU seconds and
+peak resident KiB. A complete run has a result in batches for every
+entry of expected_batches. For repeated runs
+or a single interval, use e.g. PROLOG_PETTA_PROOF_ARGS="--trials 3
+--range 30:80". Each trial rotates the order of the three engines.
+For the published chainer, add --reference with the path to its
+results/library_v3.jsonl to compare against the original records too.
+
 probe-prolog-petta-coverage runs the manifest on SWI-PeTTa itself.
 It uses the original launcher and a test-only coverage observer for
 the patched SWI 10.1.21 virtual machine. The REPL receives a halt
@@ -1371,10 +1449,8 @@ order and reports the median net instructions per extra query. Small
 differences can be dominated by process startup and address placement.
 
 The usual resident run measures a compiled goal inside a service loop.
-That loop reads each request with get_code/1, which has no shared
-implementation, so the resident run measures the goal on cells.
-Add --direct to measure new text queries against the loaded program,
-which run on shared activations. With an observation build as the
+That loop reads each request with get_code/1. Add --direct to measure
+new text queries against the loaded program. With an observation build as the
 executable, --representation runs each case once and reports where it
 ran: shared, started on cells, or moved to cells at a named operation.
 CeTTa uses its piped REPL and SWI runs a read_term loop that prints the

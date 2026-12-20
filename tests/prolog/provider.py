@@ -162,3 +162,33 @@ check_all(L,yes) :- forall(member(X,L),number(X)).
 
 print("PASS: PeTTa imports, aliases, strings, clause references, priority queues and host operations"
       + (f", day names in C.UTF-8 and {second[0]}" if second else ""))
+
+# A predicate callback can re-enter the same program and change the
+# relation its caller is reading. The outer cursor owns the old clauses.
+with tempfile.TemporaryDirectory() as work:
+    rule = Path(work) / "nested.pl"
+    rule.write_text("""
+:- dynamic slot/1.
+slot(a). slot(b). slot(b).
+nested(V) :- slot(X), eval([mutate,X], R), V=answer(X,R).
+mutator(X,X) :- ( X=a -> retractall(slot(b)), assertz(slot(c)), garbage_collect_clauses ; true).
+outer(R) :- eval([via,4],R).
+invoke(X,R) :- eval([sum3,X],R).
+bridge_enum(Y) :- eval([superpose,[1,2,2]], Y).
+stored(Y) :- slot(Y).
+""")
+    source = Path(work) / "nested.metta"
+    source.write_text(f"""!(import! &self (library lib_import))
+!(import_prolog_functions_from_file "{rule.as_posix()}" (nested mutator outer invoke bridge_enum stored))
+(= (mutate $x) (mutator $x))
+(= (via $x) (invoke $x))
+(= (sum3 $x) (+ $x 3))
+!(println! (collapse (nested)))
+!(println! (collapse (stored)))
+!(println! (outer))
+!(println! (collapse (bridge_enum)))
+""")
+    for setting in "01":
+        check(source, "((answer a a) (answer b b) (answer b b))\n(a c)\n7\n(1 2 2)\n",
+              setting, "1", True)
+print("PASS: nested Prolog callbacks retain their caller's view, aliases and duplicate proofs")

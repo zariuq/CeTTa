@@ -4,7 +4,9 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -13,7 +15,7 @@ sys.dont_write_bytecode = True
 from petta_examples import corpus, observe
 
 
-def run(engine, executable, work, base, check, entry, output):
+def run(engine, executable, work, base, check, entry, output, original=False):
     name = entry["name"]
     fixture = corpus.CONTROLLED_CASES.get(name)
     if fixture and fixture.get("mode") == "prefix":
@@ -23,7 +25,7 @@ def run(engine, executable, work, base, check, entry, output):
     start = time.time()
     result = corpus.run_example(
         engine, executable, work / engine, name, entry["timeout"], fixture=fixture,
-        overlay=check.overlays.get(name), scratch=work, clone_root=base)
+        overlay=None if original else check.overlays.get(name), scratch=work, clone_root=base)
     end = time.time()
     corpus.write_run_outputs(output / engine, name, result)
     try:
@@ -52,11 +54,68 @@ def compare(reference, candidate, entry):
                 swi_seconds=left.seconds, native_seconds=right.seconds)
 
 
+def upstream_units(root, args):
+    results = {}
+    for unit in ("parser_swrite", "new_space", "type_chains"):
+        source = root / "tests" / f"test_{unit}.pl"
+        count = len(re.findall(r"^test\(", source.read_text(), re.MULTILINE))
+        goal = "run_tests(type_chains)" if unit == "type_chains" else "run_tests"
+        cmd = [args.native, "--lang", "prolog", "--profile", "swi",
+               "--query", goal + ",halt.", source]
+        if unit == "new_space":
+            cmd.extend(["--", "--silent"])
+        proc = subprocess.run(cmd, cwd=root, stdin=subprocess.DEVNULL,
+                              text=True, capture_output=True, timeout=120)
+        if (not count or proc.returncode or proc.stderr or
+                proc.stdout.strip() != f"{count} passed, 0 failed"):
+            raise SystemExit(f"{unit} failed ({proc.returncode})\n{proc.stdout}{proc.stderr}")
+        results[unit] = count
+        print(f"{unit} PASS {count}", flush=True)
+    return results
+
+
+def upstream_examples(entries, args, check):
+    # Follow the selection and assertion protocol of the upstream test.sh.
+    # Execute one program at a time, retaining the local package fixture.
+    skip = {"repl.metta", "llm_cities.metta", "torch.metta", "greedy_chess.metta",
+            "git_import2.metta"}
+    results = {}
+    with tempfile.TemporaryDirectory(dir=args.out) as path:
+        work = Path(path)
+        corpus.copy_base(args.petta_dir, work / "prolog")
+        units = {} if args.case else upstream_units(work / "prolog", args)
+        for entry in entries:
+            name = entry["name"]
+            if name in skip:
+                continue
+            actual, _ = run("prolog", args.native, work, args.petta_dir, check, entry,
+                            args.out, original=True)
+            rows = [r for r in actual.stdout.splitlines() if "is " in r and " should " in r]
+            passed = sum("✅" in r for r in rows)
+            ok = actual.exit == 0 and passed > 0 and not any("❌" in r for r in rows)
+            results[name] = dict(exit=actual.exit, seconds=actual.seconds, passed=passed, ok=ok)
+            print(name, "PASS" if ok else "FAIL", passed, flush=True)
+    if not results:
+        raise SystemExit("No upstream self-checks selected")
+    (args.out / "upstream.json").write_text(json.dumps(
+        dict(base=check.manifest["base"], examples=results, units=units),
+        indent=2, sort_keys=True) + "\n")
+    if units:
+        print(f"{sum(units.values())} tests from {len(units)} Prolog suites")
+    failures = [name for name, result in results.items() if not result["ok"]]
+    print(f"{len(results)} unmodified PeTTa programs, "
+          f"{sum(r['passed'] for r in results.values())} successful assertions")
+    if failures:
+        raise SystemExit(f"Failed upstream self-checks: {failures}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("petta-dir", "native", "out"):
         parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--case", action="append", help="Run just this manifest entry. Repeatable.")
+    parser.add_argument("--upstream", action="store_true",
+                        help="Run the original test.sh suites and examples without invoking SWI.")
     args = parser.parse_args()
     base = args.petta_dir
     check = corpus.check_corpus(base, corpus.DEFAULT_MANIFEST, corpus.DEFAULT_OVERLAY_DIR,
@@ -66,8 +125,6 @@ def main():
         raise SystemExit(f"expected PeTTa at {revision}")
     if check.problems or check.entry_problems:
         raise SystemExit(str(check.problems or check.entry_problems))
-    if not shutil.which("swipl"):
-        raise SystemExit("the comparison requires the patched SWI-PeTTa reference")
     entries = check.manifest["entries"]
     if args.case:
         requested = set(args.case)
@@ -76,6 +133,10 @@ def main():
             raise SystemExit(f"unknown examples {sorted(missing)}")
         entries = [e for e in entries if e["name"] in requested]
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.upstream:
+        return upstream_examples(entries, args, check)
+    if not shutil.which("swipl"):
+        raise SystemExit("the comparison needs SWI-Prolog")
     results = {}
     counts = Counter()
     with tempfile.TemporaryDirectory(dir=args.out) as path:

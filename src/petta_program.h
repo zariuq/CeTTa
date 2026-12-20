@@ -472,10 +472,12 @@ bool petta_program_form_id_may_affect_metadata(const TermUniverse *universe,
                                                AtomId id);
 /* Observe one already-admitted Space addition.  Data outside the program
  * projection is accepted without copying; equations and declarations are
- * retained in the program-owned catalog. */
+ * retained in the program-owned catalog. STORAGE is NULL when the loader
+ * already pinned the source. ROOT receives the new equation's identity,
+ * or zero for data and type declarations. */
 bool petta_program_observe_addition(
     PettaProgram *program, Space *space, Arena *storage,
-    Atom *atom, const PettaPlanNode *plan);
+    Atom *atom, AtomId code, const PettaPlanNode *plan, uint64_t *root);
 
 /* Build a revision-pinned occurrence catalog directly from the live Space.
  * This is the common ingress for evaluators whose document reader does not
@@ -508,6 +510,7 @@ bool petta_program_head_applies_at_any_arity(SymbolId head);
  */
 bool petta_program_predeclare_equation(
     PettaProgram *program, Space *space, Atom *atom);
+bool petta_program_source_arity(PettaProgram *, Space *, SymbolId, CettaExprLen);
 
 /*
  * SWI-PeTTa's fun/1 for `head` beyond its builtins, in `space` (the
@@ -621,6 +624,26 @@ void petta_plan_mark_let_scope(const Atom *root, const Atom *lhs,
 bool petta_program_note_add(
     PettaProgram *program, Space *space, Atom *atom,
     const PettaPlanNode *plan);
+
+/* A translator can itself change the space. Visit stable source occurrences
+ * outside the catalog lock, then publish only to the same occurrence.
+ * A missing name can become callable at parse time. A registered rule
+ * additionally needs an installed equation at the given call width. */
+typedef struct PettaPendingCall {
+    SymbolId head;
+    CettaExprLen width; /* zero watches the name alone */
+    struct PettaPendingCall *next;
+} PettaPendingCall;
+typedef struct {
+    uint64_t root;
+    Atom *source;
+    const PettaPlanNode *plan;
+    Atom *executable;
+    PettaPendingCall *pending;
+} PettaRuleTranslation;
+typedef bool (*PettaTranslateRules)(void *, PettaRuleTranslation *);
+bool petta_program_translate_rules(PettaProgram *program, Space *space,
+        uint64_t added, PettaTranslateRules translate, void *context);
 void petta_program_note_remove_all(
     PettaProgram *program, Space *space, Atom *atom);
 void petta_program_note_remove_one(

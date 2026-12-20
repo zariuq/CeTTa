@@ -25,20 +25,48 @@
 (= (ev:survives $proof $live)
    (let (Proof $p $s) (ev:derive $proof)
       (if (ev:subset $s $live) (Proof $p $s) (fail))))
+(= (ev:closed $x)
+   (case (scope:generalize $x) (((Contextual 0 $term) True) ($open False))))
 (= (ev:formed $proof)
+   (if (ev:closed $proof) (ev:shape $proof) False))
+(= (ev:shape $proof)
    (case $proof
      (((Given $id) True)
-      ((Via $edge $p) (ev:formed $p))
-      ((Either $p $q) (and (ev:formed $p) (ev:formed $q)))
-      ((Both $p $q) (and (ev:formed $p) (ev:formed $q)))
+      ((Via $edge $p) (ev:shape $p))
+      ((Either $p $q) (and (ev:shape $p) (ev:shape $q)))
+      ((Both $p $q) (and (ev:shape $p) (ev:shape $q)))
       ($else False))))
+
+; Only the Boolean observer may stop at the first successful choice.
+; A leaf reader is supplied by the interpretation, not by the input.
+(= (ev:test $leaf $context $p)
+   (case $p
+     (((Both $a $b)
+        (if (ev:test $leaf $context $a) (ev:test $leaf $context $b) False))
+      ((Either $a $b)
+        (if (ev:test $leaf $context $a) True (ev:test $leaf $context $b)))
+      ($atom ($leaf $context $atom)))))
+(= (ev:available $live $p)
+   (case $p
+     (((Given $id) (ev:has $live $id))
+      ((Via $edge $q)
+        (if (ev:has $live $edge) (ev:test ev:available $live $q) False)))))
+(= (ev:ways $proof $live)
+   (case $proof
+     (((Given $id) (if (ev:has $live $id) 1 0))
+      ((Via $edge $p) (if (ev:has $live $edge) (ev:ways $p $live) 0))
+      ((Either $p $q) (+ (ev:ways $p $live) (ev:ways $q $live)))
+      ((Both $p $q) (* (ev:ways $p $live) (ev:ways $q $live))))))
+(= (ev:cut $proof $live)
+   (if (== (get-metatype $live) Expression)
+      (and (ev:formed $proof) (ev:closed $live)) False))
 
 ; Zero is about this finite derivation family at this cut; the
 ; negated conclusion does not follow. A partial grammar is not closed.
 (= (ev:count $proof $live)
-   (if (ev:formed $proof) (count (reify (ev:survives $proof $live))) Unknown))
+   (if (ev:cut $proof $live) (ev:ways $proof $live) Unknown))
 (= (ev:holds $proof $live)
-   (case (ev:count $proof $live) ((Unknown Unknown) ($n (> $n 0)))))
+   (if (ev:cut $proof $live) (ev:test ev:available $live $proof) Unknown))
 (= (ev:support $proof)
    (let (Proof $p $s) (ev:derive $proof) $s))
 (= (ev:minimal $proof) (if (ev:formed $proof) (ev:reduce $proof) Unknown))
@@ -52,10 +80,16 @@
 ; A distribution is over complete joint availability states. Count
 ; a live state once, even when several proofs hold in it.
 (= (ev:mass $proof $states)
-   (if (ev:formed $proof)
-       (foldl-atom $states 0 $total (Weight $n $live)
-         (if (or (== $total Unknown) (< $n 0)) Unknown
-             (+ $total (if (ev:holds $proof $live) $n 0))))
+   (if (and (ev:formed $proof)
+            (and (ev:closed $states) (== (get-metatype $states) Expression)))
+       (foldl-atom $states 0 $total $row
+         (case $row
+           (((Weight $n $live)
+             (if (or (== $total Unknown) (not (== (get-metatype $live) Expression))) Unknown
+               (if (and (== (get-metatype $n) Grounded) (== (type:infer $n) (Typed Number)))
+                 (if (>= $n 0) (if (ev:test ev:available $live $proof) (+ $total $n) $total)
+                     Unknown) Unknown)))
+            ($bad Unknown))))
        Unknown))
 
 ; The ledger records identities. Its projection forgets neither which

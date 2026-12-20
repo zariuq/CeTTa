@@ -123,8 +123,7 @@ static bool eq_grounded_atoms(EqDialect dialect, const Atom *a, const Atom *b) {
         return atom_string_len(a) == atom_string_len(b) &&
                memcmp(a->ground.sval, b->ground.sval, atom_string_len(a)) == 0;
     case GV_BIGINT:
-        return cetta_bigint_compare_cstr(atom_bigint_cstr(a),
-                                        atom_bigint_cstr(b)) == 0;
+        return atom_bigint_equal(a, b);
     case GV_RATIONAL:
         return cetta_rational_compare_cstr(atom_rational_cstr(a),
                                            atom_rational_cstr(b)) == 0;

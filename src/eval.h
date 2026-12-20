@@ -258,8 +258,8 @@ void eval_top_with_registry_outcome(
     Space *s, Arena *a, Arena *persistent, Registry *r, Atom *expr,
     EvalOutcome *outcome, CettaPrimeNeedAnswerObserver observer,
     void *observer_context);
-/* Re-entrant callback used only by the optional PeTTa/libpl adapter. An
- * incomplete callback exports no partial atoms; completion is mandatory. */
+/* Re-entrant callback for both PeTTa predicate providers. An incomplete
+ * callback exports no partial atoms. */
 bool eval_petta_from_lib_prolog(Arena *a, Atom *expr, ResultSet *results,
                               CettaEvalCompletion *completion);
 /* Reclaim completed top-level temporaries. During a callback into an active
@@ -549,6 +549,10 @@ static inline void rb_set_free(ResultBindSet *rbs) { outcome_set_free(rbs); }
 
 bool cetta_petta_profile_admits_data_and_as_patterns(void);
 bool cetta_petta_data_op_applies(SymbolId head);
+/* A block stores the authored equations. Its executable forms alias
+ * ATOM_IDS unless the block has a lambda to close. */
+AtomId *cetta_petta_prepare_declarations(
+    Space *space, TermUniverse *universe, AtomId *atom_ids, int atom_count, Arena *arena);
 void cetta_petta_prepare_document_forms(
     Space *space, TermUniverse *universe, AtomId *atom_ids, int atom_count);
 bool cetta_petta_source_head_resolves_in_engine(SymbolId head, CettaExprLen nargs);

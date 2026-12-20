@@ -651,9 +651,30 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
             "(call-native func args)"), &frame->env);
         frame->phase = HE_INSTRUCTION_DONE;
     } else if (head == g_builtin_syms.unify && nargs == 4u) {
+        Atom *left = expr_arg(atom, 0), *right = expr_arg(atom, 1);
+        if (atom_has_identity_grounded(left) || atom_has_identity_grounded(right)) {
+            __attribute__((cleanup(binding_set_free))) BindingSet paths = {0};
+            if (he_space_matches(a, left, right, &frame->env, &paths)) {
+                /* Choose before running any continuation. A successful
+                 * branch can subsequently produce zero answers. */
+                if (!paths.len && !eval_unwinding())
+                    outcome_set_add(os, expr_arg(atom, 3), &frame->env);
+                for (CettaCount i = 0u; i < paths.len && !eval_unwinding(); ++i) {
+                    Bindings *row = &paths.items[i];
+                    Atom *answer = bindings_apply_if_vars(row, a, expr_arg(atom, 2));
+                    if (!answer) {
+                        eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+                        break;
+                    }
+                    outcome_set_add_move(os, answer, row);
+                }
+                he_instruction_pop(stack);
+                return;
+            }
+        }
         Bindings matched;
         bindings_init(&matched);
-        bool success = match_atoms(expr_arg(atom, 0), expr_arg(atom, 1), &matched, a);
+        bool success = match_atoms(left, right, &matched, a);
         if (success) {
             Bindings merged;
             const Bindings *effective = NULL;

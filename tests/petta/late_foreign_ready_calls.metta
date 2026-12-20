@@ -1,4 +1,4 @@
-!(callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl"))))
+!(progn (import! &self (library lib_import)) (callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl")))))
 (= (rejected_effect) (progn (println! forbidden_operand_replay) effect_result))
 (= (rejected_keep_item $item $acc) $item)
 (= (rejected_fold_ready $x)

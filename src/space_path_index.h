@@ -17,6 +17,8 @@ typedef enum {
     CETTA_SPACE_PATH_TERM_KEY,
     /* A projection of rigid columns after the head, mixed in column order. */
     CETTA_SPACE_PATH_PREFIX_KEY,
+    /* A variable's identity when comparing terms for equality. */
+    CETTA_SPACE_PATH_VARIABLE_KEY,
 } CettaSpacePathKeyKind;
 
 /* A path is a vector of expression-child positions. Each index belongs to
@@ -151,6 +153,10 @@ void space_path_index_rent(Space *space, CettaCount occurrence_count);
  * the Space keeps no such index. */
 bool space_path_index_lead_candidates(Space *space, Atom *pattern, bool build,
                                       CettaIndex **out, CettaIndex *count);
+/* Equality can also select by a variable's identity. Never use its candidates
+ * for unification or for equality up to renaming. */
+bool space_path_index_equal_candidates(Space *space, Atom *term, bool build,
+                                       CettaIndex **out, CettaIndex *count);
 typedef struct {
     SymbolId head;
     CettaExprLen length;

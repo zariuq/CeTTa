@@ -1,4 +1,5 @@
 #include "space_alias.h"
+#include "ordered_partition.h"
 #include "petta_semantics.h"
 #include "rule_binding.h"
 #include "space_match_scan.h"
@@ -347,24 +348,17 @@ static void alias_builder_free(AliasBuilder *b) {
     free(b->map);
 }
 
+static CettaOrderedPartition alias_classes(AliasNode *nodes) {
+    return (CettaOrderedPartition){.records = nodes, .stride = sizeof(*nodes),
+                                    .offset = offsetof(AliasNode, parent)};
+}
+
 static uint32_t alias_uf_find(AliasNode *nodes, uint32_t x) {
-    while (nodes[x].parent != x) {
-        nodes[x].parent = nodes[nodes[x].parent].parent;
-        x = nodes[x].parent;
-    }
-    return x;
+    return cetta_class_first(alias_classes(nodes), x);
 }
 
 static bool alias_uf_union(AliasNode *nodes, uint32_t a, uint32_t b) {
-    a = alias_uf_find(nodes, a);
-    b = alias_uf_find(nodes, b);
-    if (a == b)
-        return false;
-    if (a < b)
-        nodes[b].parent = a;
-    else
-        nodes[a].parent = b;
-    return true;
+    return cetta_classes_join(alias_classes(nodes), a, b);
 }
 
 static bool alias_builder_map_grow(AliasBuilder *b) {

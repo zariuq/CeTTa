@@ -7,7 +7,7 @@ static Term *extend(Pl *p, Term *term, Term *in, Term *out) {
     Name module = NULL;
     if (!(term = pl_strip_module(p, term, &module)))
         return NULL;
-    if (pl_tag(term) != FUNCTOR) {
+    if (!pl_callable(term)) {
         pl_type(p, "callable", term);
         return NULL;
     }

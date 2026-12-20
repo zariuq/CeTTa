@@ -278,10 +278,41 @@
    (case (gslt:representatives-refusal (gslt:policy search $policies) $policies $lang)
      (((some $refusal) $refusal)
       (none (gslt:compile-unchecked $policies $lang $supply)))))
+; Every collection in a declaration has an address in its formation.
+; Commit to the whole view, including operands of a named application.
+(= (gslt:clause-declaration (language $n $sorts $terms $es $rs) $decl)
+   (let* ((($kind $name $types $ps $l $r $b) $decl)
+          ($key ($kind $name)))
+     (case (gslt:lookup-type (literal:scopes $sorts) $key)
+       ((none $decl)
+        ((some $_owners)
+         (let $local (literal:at (language $n $sorts $terms $es $rs) $key)
+           (case (literal:formation $key (if (== $kind equation) homogeneous rewrite) $local $types $ps $l $r)
+             (((gslt:bad $reason $where) (gslt:bad $reason ($name $where)))
+              ((Formation $_source $_target $_ctx $left $right)
+               ($kind $name $types (gslt:step-premises select (gslt:language-term-index $local) $ps)
+                 (gslt:pattern-in-view keep $left left 0 LNil $l)
+                 (gslt:pattern-in-view keep $right right 0 LNil $r) $b))))))))))
+
+; A reader without notation scopes can enumerate raw declarations.
+; A scoped module supplies its own table of visible carriers and calls.
+(= (gslt:clause-declarations (language $name $types $terms $laws $rules))
+   (let $lang (language $name $types $terms $laws $rules)
+     (if (== (literal:scopes $types) LNil)
+         (gslt:form-declarations $lang)
+         (let $prepared (gslt:open-prepared-language $lang)
+           (gslt:finish-prepared-language $prepared
+             (collapse (language $name $types $terms
+               (gslt:declarations-by gslt:clause-declaration $prepared $laws)
+               (gslt:declarations-by gslt:clause-declaration $prepared $rules))))))))
+
 (= (gslt:compile-unchecked $policies $lang $supply)
-   (let $formed (gslt:form-declarations $lang)
+   (let $formed (gslt:clause-declarations $lang)
      (case (gslt:bad-in $formed)
-       (((some (gslt:bad $why $where)) (Refusal formation $where))
+       (((some (gslt:bad "ambiguous collection literal" $where)) (Refusal literalAmbiguity $where))
+        ((some (gslt:bad "a collection choice lost a declared occurrence" ($name $_use)))
+         (Refusal declaredBinding $name))
+        ((some (gslt:bad $why $where)) (Refusal formation $where))
         (none
           (case (gslt:clauses-of $policies (gslt:erase-language (gslt:with-declarations $formed)) $supply)
             (((Ok $clauses)
@@ -598,6 +629,7 @@
 ; ---- the compiled program ----
 ; a refusal by its class (DemandRules.Refusal), with the reason and the name of the declaration
 (= (gslt:refusal-reason formation) "no collection formation for the declaration")
+(= (gslt:refusal-reason literalAmbiguity) "ambiguous collection literal")
 (= (gslt:refusal-reason premises) "premises of a shape the clauses do not read")
 (= (gslt:refusal-reason binderNames) "a right side with binder names")
 (= (gslt:refusal-reason restOfResult) "a rest of a right side that cannot be spliced")

@@ -1,0 +1,71 @@
+; Attach typed positions to ranked ports of a graph.
+!(import! &self relay_occurs)
+!(import! &self relay_graph)
+!(import! &self relay_relations)
+
+; A snapshot is one query of an existing graph. Rank is local to
+; (source,role); two identical target values can have distinct ranks.
+(= (hop:triples $g $role) (match $g (Port $i $role $r $y) ($i $r $y)))
+(= (hop:formed $rows)
+   (if (and (ev:closed $rows) (== (get-metatype $rows) Expression))
+     (let $keys (foldl-atom $rows () $seen $row
+       (if (== $seen Invalid) Invalid
+         (case $row
+           ((($x $i $y)
+              (if (and (set:nat $x) (and (set:nat $i) (set:nat $y)))
+                 (if (ev:has $seen ($x $i)) Invalid (cons-atom ($x $i) $seen))
+                 Invalid))
+            ($bad Invalid)))))
+       (not (== $keys Invalid))) False))
+(= (hop:snapshot $g $role)
+   (if (ev:closed $role)
+      (let $rows (answers (quote (hop:triples $g $role)))
+         (if (hop:formed $rows) (Ports $role $rows) (Invalid ports)))
+      (Invalid role)))
+(= (hop:relation (Ports $role $rows) $budget)
+   (if (hop:formed $rows)
+      (relation:slice (map-atom $rows ($x $i $y) ($x $y)) $budget)
+      (Invalid ports)))
+
+(= (hop:type) (quote (Sigma source Nat (Sigma rank Nat Nat))))
+(= (hop:entry ($x $i $y)) (Pair (nat:term $x) (Pair (nat:term $i) (nat:term $y))))
+(= (hop:list $rows)
+   (let $a (hop:type)
+      (foldl-atom (reverse $rows) (nil $a) $tail $r (cons $a (hop:entry $r) $tail))))
+
+(= (hop:witness (Ports $role $rows) $n)
+   (if (and (hop:formed $rows) (set:index $n (size-atom $rows)))
+     (let* (($e (index-atom $rows $n)) ($a (hop:type)) ($table (hop:list $rows))
+            ($proof (hop:path $a (hop:entry $e) $table $n)))
+       (Through $role $e $proof))
+     (Outside occurrence)))
+(= (hop:claim (Ports $role $rows) (Through $tag $row $proof))
+   (if (and (== $role $tag) (and (hop:formed $rows) (hop:formed (cons-atom $row ()))))
+     (let* (($a (hop:type)) ($entry (hop:entry $row)) ($table (hop:list $rows)))
+        (quote (Has $proof (Occurs $a $entry $table))))
+     (Outside snapshot)))
+(= (hop:check $ports $witness)
+   (case (hop:claim $ports $witness)
+     (((Has $p (Occurs $a $v $vs))
+        (case (type:normal (Ref position-of $a $v $vs $p))
+           (((Normal Nat $answer) (let $i (nat:read $answer)
+               (if (== $i Unresolved) (Unresolved position) (Position $i))))
+            ($problem $problem))))
+      ($bad $bad))))
+
+; A change in the enclosing table normally changes the type of the
+; proof. Look for its stated triple and build a new path. This operation
+; says nothing about continued authority or the identity of a receipt.
+(= (hop:rebuild $old $now $witness)
+   (case (hop:check $old $witness)
+     (((Position $i)
+       (let* (((Through $name $row $proof) $witness) ((Ports $role $rows) $now))
+         (if (and (== $name $role) (hop:formed $rows))
+           (let $j (set:pos $rows $row)
+             (if (== $j Missing) (Withdrawn $row)
+               (let $next (hop:witness $now $j)
+                 (case (hop:check $now $next)
+                   (((Position $k) (Rebuilt $k $next))
+                    ($bad $bad))))))
+           (Outside snapshot))))
+      ($bad $bad))))

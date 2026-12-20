@@ -6,7 +6,7 @@ from pathlib import Path
 
 from cetta import Engine, Symbol
 from cetta.conversion import Formation
-from check_lean_induction import ROOT, alterations, articles
+from check_lean_induction import ROOT, alterations, articles, pair_projection, panel
 
 
 def packet(rows, *clients, budget=128):
@@ -27,6 +27,30 @@ def family_tests():
                 continue  # the engine checks the scope before invoking a host
             expected = "BadShape" if change.startswith("path") else "Conflict"
             yield change, packet([(Symbol("WithPaths"), raw, changed)]), expected
+
+
+def material(article, budget=128):
+    _, name, (decl, params, kind, (ctors, *entries)) = article
+    bare = (Symbol(":"), name, (decl, params, kind, (ctors, *(r[:2] for r in entries))))
+    return (Symbol("MaterialFamily"), budget, (Symbol("WithPaths"), bare, article))
+
+
+def joint_tests():
+    for article in [*articles(), panel()]:
+        if article[1] == Symbol("Nat"):
+            # The signature receiver already supplies Nat.
+            yield "duplicate-base", material(article), "Conflict"
+            continue
+        yield "joint", material(article), "MaterialFamily"
+        yield "joint-no-fuel", material(article, 0), "Unresolved"
+        if article[1] == Symbol("Level"):
+            changed = pair_projection(article)
+            yield "wrong-projection", material(changed), "Unresolved"
+            head, n, (tag, row, _) = material(article)
+            yield "other-source", (head, n, (tag, row, changed)), "Conflict"
+        if article[1] == Symbol("Stream"):
+            op, key, (d, n, (pi, small, _), cs) = article
+            yield "lowered-sort", material((op, key, (d, n, (pi, small, small), cs))), "TooLarge"
 
 
 def declarations():
@@ -183,6 +207,140 @@ def revision_tests(e):
         yield "revision", article, expected
 
 
+def computed_fields():
+    with Engine(language="relay") as e:
+        e.import_("relay_formation")
+        e.import_("relay_binary_depth")
+        ds, = e.eval("(formation:paths (formation:source (quote (halves half Depth Halvings))))").to_python()
+        _, pair, pick, depth, pending = ds
+        yield "applied reference", packet(ds[1:], budget=512), "Formed"
+        yield "computed index", packet([pair, pick, depth[1], pending[1]], budget=512), "Formed"
+
+        def change(t, fn):
+            if t == (Symbol("Ref"), Symbol("half")):
+                return fn
+            return tuple(change(x, fn) for x in t) if isinstance(t, tuple) else t
+
+        for fn in (Symbol("half"), (Symbol("Ref"), Symbol("halves"))):
+            report = change(depth[2], fn)
+            if report == depth[2]:
+                raise AssertionError("index reference not found")
+            wrong = depth[:2] + (report,)
+            yield "different reference", packet([pair, pick, wrong], budget=512), "Conflict"
+
+        def using(body=pick, row=depth, allowance=1000):
+            return Symbol("Using"), allowance, (ds[0], pair, body, row)
+
+        def family(rows):
+            return Symbol("MaterialFamily"), 512, rows
+
+        def member(rows, proof, target, visits=100):
+            return (Symbol("MaterialMember"), 512, rows, visits, (Symbol("Has"), proof, target))
+
+        # One family, two different transparent index maps.
+        opaque = pick[:2] + ((Symbol("Opaque"), *pick[2][1:]),)
+        def select(body):
+            return pick[:2] + ((pick[2][0], pick[2][1], quote(e, body)),)
+
+        up = select("(fn n (Snd (Ref halves n)))")
+        invalid = select("(fn n (Ref halves n))")
+        yield "open projection", family(using()), "MaterialFamily"
+        yield "other projection", family(using(up)), "MaterialFamily"
+        yield "hidden projection", family(using(opaque)), "Outside"
+        yield "incorrect projection", family(using(invalid)), "Unresolved"
+        yield "no expansion", family(using(allowance=0)), "ExpansionLimit"
+        yield "missing expansion bound", family(ds[:4]), "Outside"
+
+        short = quote(e, "(halve (succ zero) zero small-one)")
+        long = quote(e, "(halve (succ zero) (succ zero) (halve zero zero small-one))")
+        bad = quote(e, "(halve (succ zero) zero small-zero)")
+        a = quote(e, "(Depth (succ (succ (succ zero))) (succ zero))")
+        b = quote(e, "(Depth (succ (succ (succ zero))) (succ (succ zero)))")
+        for method, proof, answer in ((pick, short, a), (up, long, b)):
+            for term, goal in ((short, a), (long, b), (bad, a), (short, b), (long, a)):
+                expected = "MaterialMember" if (term, goal) == (proof, answer) else "WitnessMismatch"
+                yield "same fields", member(using(method), term, goal), expected
+        yield "projection hidden", member(using(opaque), short, a), "Outside"
+        yield "annotation not erased", member(using(), (Symbol("Ann"), b, short), a), "Outside"
+        yield "partial constructor", member(using(), short[:-1], a), "BadShape"
+        yield "argument as goal", member(using(), short, short), "Outside"
+        yield "unexpanded", member(using(allowance=0), short, a), "ExpansionLimit"
+        yield "undeclared", member(using(), Symbol("new-base"), a), "UnknownName"
+        yield "no family", member(depth, short, a), "UnknownName"
+        # This term executes eight setup nodes and six per successor.
+        yield "one visit short", member(using(), short, a, 25), "IndexLimit"
+        yield "exact visit budget", member(using(), short, a, 26), "MaterialMember"
+
+        # Check the proof that a live computation kept while paused.
+        work, = e.eval("(depth:resume (depth:start 65) 2)").to_python()
+        tag, n, rest, count, trace = work
+        if tag != Symbol("Prefix") or rest != quote(e, "(succ " * 16 + "zero" + ")" * 16):
+            raise AssertionError(work)
+        result = Symbol("Halvings"), n, rest, count
+        rows = using(row=pending)
+        cost = (8 + 6 * 65) + (8 + 6 * 32)
+        yield "paused", member(rows, trace, result, cost), "MaterialMember"
+        yield "spent visits", member(rows, trace, result, cost - 1), "IndexLimit"
+        yield "changed meaning", member(using(up, pending), trace, result, 1000), "WitnessMismatch"
+        yield "wrong remainder", member(rows, trace, (result[0], n, n, count), 1000), "WitnessMismatch"
+
+        # Both subtrees must check at the specified, different indices.
+        split = quote(e, """(: Split (Inductive 0 (Pi i Nat (Sort 0))
+            (Constructors (left-leaf (Pi n Nat (Split n))) (right-leaf (Pi n Nat (Split n)))
+              (fork-at (Pi i Nat (Pi l (Split i) (Pi r (Split (succ i)) (Split i))))))))""")
+        goal = quote(e, "(Split zero)")
+        for left, right in (("left-leaf", "right-leaf"), ("right-leaf", "left-leaf")):
+            for x, y, expected in (("zero", "(succ zero)", "MaterialMember"),
+                                   ("zero", "zero", "WitnessMismatch"),
+                                   ("(succ zero)", "(succ zero)", "WitnessMismatch")):
+                word = quote(e, f"(fork-at zero ({left} {x}) ({right} {y}))")
+                yield "two branches", member(split, word, goal, 0), expected
+
+
+def coupled_edits():
+    # Keep one literal constructor expression while the two programs
+    # move independently. Expected answers come from integer arithmetic.
+    with Engine(language="relay") as e:
+        e.load(ROOT / "examples/relay/measurement_revision.metta")
+        for sender, si in (("one", 1), ("two", 2)):
+            for receiver, ri in (("one", 1), ("two", 2)):
+                block, = e.eval(f"""(let (Answers ($all))
+                    (module:query (route-module {sender} {receiver}) (quote (type:declarations)))
+                    (formation:project $all (quote (provide expectIndex Route))))""").to_python()
+                for n in (0, 3, 5):
+                    raw = "(succ " * n + "zero" + ")" * n
+                    root = quote(e, f"(finish {raw} (entry {raw}))")
+                    leaf = quote(e, f"(entry {raw})")
+                    for term, k, holds in ((root, n, si == ri), (root, n+1, False),
+                                           (leaf, n+1, si == 1), (leaf, n+2, si == 2)):
+                        result = quote(e, "(Route " + "(succ " * k + "zero" + ")" * k + ")")
+                        article = (Symbol("MaterialMember"), 256, (Symbol("Using"), 512, block),
+                                   128, (Symbol("Has"), term, result))
+                        yield "coupled edits", article, "MaterialMember" if holds else "WitnessMismatch"
+
+
+def indexed_by_lists():
+    with Engine(language="relay") as e:
+        e.import_("relay_formation")
+        e.import_("relay_port_paths")
+        block, = e.eval("(formation:paths (formation:source (quote (List Occurs))))").to_python()
+        _, first, second = block
+        joint = Symbol("MaterialFamily"), 256
+        yield "after list", (*joint, block), "MaterialFamily"
+        yield "without list", (*joint, second), "UnknownName"
+        yield "reordered import", (*joint, (block[0], second, first)), "UnknownName"
+        yield "missing paths", (*joint, (block[0], first[1], second[1])), "MaterialFamily"
+        # This is a legitimate datatype with compatible nil and cons.
+        # It isn't the list basis: it has an additional inhabitant.
+        other = quote(e, """(: List (Inductive 1 (Pi A (Sort 0) (Sort 0)) (Constructors
+             (nil (Pi A (Sort 0) (List A)))
+             (cons (Pi A (Sort 0) (Pi x A (Pi t (List A) (List A)))))
+             (extra (Pi A (Sort 0) (List A))))))""")
+        yield "more constructors", packet([other, second[1]]), "Formed"
+        yield "different basis", (*joint, (block[0], other, second)), "Outside"
+        yield "changed source", (*joint, (block[0], (first[0], other, first[2]), second)), "Conflict"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lean-project", required=True, type=Path)
@@ -190,8 +348,21 @@ def main():
     args = parser.parse_args()
     command = args.lean_command or ["lake", "env", "lean", "--run", "scripts/relay_formation.lean"]
     checks = list(family_tests())
+    checks.extend(joint_tests())
+    checks.extend(indexed_by_lists())
+    checks.extend(coupled_edits())
+    checks.extend(computed_fields())
     with Engine(language="relay") as e:
         reader = Formation(e, command, "formation", cwd=args.lean_project, timeout=180)
+        if (reader._accept((Symbol("Formation"),), "MaterialFamily")
+                or reader._accept((Symbol("MaterialFamily"),), "Formed")):
+            raise AssertionError("a single judgment cannot discharge the combined request")
+        for request in ("Formation", "MaterialFamily", "MaterialMember"):
+            for answer in ("Checked", "MaterialFamily", "MaterialMember", "WitnessMismatch", "IndexLimit"):
+                appropriate = {"Checked": "Formation", "MaterialFamily": "MaterialFamily"}.get(
+                    answer, "MaterialMember")
+                if reader._accept((Symbol(request),), answer) != (request == appropriate):
+                    raise AssertionError((request, answer))
         seen = e.load(ROOT / "examples" / "relay" / "family_review.metta").to_python()
         if (seen[-7] != Symbol("Formed") or seen[-4] != Symbol("Checked")
                 or seen[-2:] != [Symbol("Agrees"), Symbol("Unresolved")]):
@@ -227,7 +398,27 @@ def main():
         live, = e.eval(ask).to_python()
         if live[:2] != (Symbol("Audited"), "formation") or live[2][0][-1] != Symbol("Checked"):
             raise AssertionError(live)
+        material_ask = '(formation:material host:formation "formation" 128 Program)'
+        e.import_("relay_port_paths")
+        indexed = '(formation:material host:formation "formation" 256 (After List Occurs))'
+        seen, = e.eval(indexed).to_python()
+        if seen[:2] != (Symbol("Audited"), "formation") or seen[2][0][-1] != Symbol("MaterialFamily"):
+            raise AssertionError(seen)
+        live, = e.eval(material_ask).to_python()
+        if live[:2] != (Symbol("Audited"), "formation") or live[2][0][-1] != Symbol("MaterialFamily"):
+            raise AssertionError(live)
+        e.import_("relay_binary_depth")
+        proof_ask = """(formation:member host:formation "formation" 512
+          (Using 1000 (halves half Depth)) 26 (quote (halve (succ zero) zero small-one))
+          (quote (Depth (succ (succ (succ zero))) (succ zero))))"""
+        checked, = e.eval(proof_ask).to_python()
+        if checked[:2] != (Symbol("Audited"), "formation") or checked[2][0][-1] != Symbol("MaterialMember"):
+            raise AssertionError(checked)
         reader.withdraw()
+        if e.eval(proof_ask).to_python() != [Symbol("Unavailable")]:
+            raise AssertionError("witness review after withdrawal")
+        if e.eval(material_ask).to_python() != [Symbol("Unavailable")]:
+            raise AssertionError("joint reading after withdrawal")
         if e.eval(ask).to_python() != [Symbol("Unavailable")]:
             raise AssertionError("review after withdrawal")
         print("PASS signature formation:", dict(counts), "scope, live batch and withdrawal")

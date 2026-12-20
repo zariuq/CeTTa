@@ -43,4 +43,27 @@
 !(assertEqual (repr (let (Error $e $c) (catch (pow-math 18446744073709551616 100000000000)) $e)) "(resource_error memory)")
 !(assertEqual (repr (let (Error $e $c) (catch (% 18446744073709551616 1.5)) $e)) "(type_error integer 1.5)")
 
-!(println! (PettaArithBigV1Summary 38 38 0))
+; Source tokens may include a sign or padding. Narrow only a parsed integer.
+!(assertEqual (+ +00007 1) 8)
+!(assertEqual (- -00000 1) -1)
+!(assertEqual (+ +00000000000000000000007 1) 8)
+!(assertEqual (+ -9223372036854775808 1) -9223372036854775807)
+!(assertEqual (+ 009223372036854775808 1) 9223372036854775809)
+!(assertEqual (repr 42x) "42x")
+
+; A recomputed key must keep each occurrence, in order, even after a
+; stored result is used in arithmetic.
+(= (integer-rows $n)
+   (let* (($s (new-space)) ($other (+ $n 1))
+          ($_a (add-atom $s (row (key $n) left-row)))
+          ($_b (add-atom $s (row (key $other) neighbor)))
+          ($_c (add-atom $s (row (key 7) short-row)))
+          ($_d (add-atom $s (row (key $n) right-row)))
+          ($again (- $other 1))
+          ($found (collapse (match $s (row (key $again) $r) $r)))
+          ($short-row (collapse (match $s (row (key 7) $r) $r)))
+          ($next (match $s (row (key $x) neighbor) $x)))
+     ($found $short-row (- $next $n))))
+!(assertEqual (integer-rows (pow-math 2 17000)) ((left-row right-row) (short-row) 1))
+
+!(println! (PettaArithBigV1Summary 45 45 0))

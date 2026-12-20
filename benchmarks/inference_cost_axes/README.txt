@@ -105,8 +105,8 @@ cannot exclude a row. A remaining alias check can still reject it.
 Set CETTA_NESTED_LEAD_REFERENCE=1, CETTA_OPEN_QUERY_KEYS_REFERENCE=1
 or CETTA_RIGID_PATH_REFERENCE=1 to disable each selection independently.
 Use CETTA_NATIVE_QUERY_REFERENCE=1 for the ordinary query route.
-make test-contextual-keys compares answers, order and multiplicity across
-edits. With ENABLE_RUNTIME_STATS=1 it also checks which routes ran.
+make test-contextual-keys compares answer multisets across edits and
+checks repeated variables in shared subterms. With ENABLE_RUNTIME_STATS=1 it also checks which routes ran.
 Eager relation storage can already serve some probes without a path index.
 
 make test-count-preflight checks that a count-only consumer never

@@ -6,6 +6,8 @@ import random
 import subprocess
 import sys
 
+from compare_answers import compare_he_source
+
 
 DEFINITIONS = """
 (= (scan $key $xs)
@@ -24,9 +26,11 @@ DEFINITIONS = """
 """
 
 
-def run(binary, profile, source, reference=False, fuel=None):
+def run(binary, profile, source, reference=False, fuel=None, shared=None):
     env = dict(os.environ, CETTA_PREPARED_PURE_REFERENCE=str(int(reference)),
                CETTA_PREPARED_PURE_DEBUG=str(int(not reference)))
+    if shared is not None:
+        env["CETTA_HE_SHARED_EXECUTION"] = str(int(shared))
     args = [binary, "--lang", "he", *profile]
     if fuel is not None:
         args += ["--fuel", str(fuel)]
@@ -37,11 +41,106 @@ def run(binary, profile, source, reference=False, fuel=None):
     return (r.returncode, r.stdout.splitlines()), r.stderr
 
 
+def same_answers(source, expected, actual):
+    return (expected[0] == actual[0] and
+            compare_he_source(source, "\n".join(expected[1]), "\n".join(actual[1]))[0])
+
+
+def check_fuel(binary, profile, source, answer):
+    # Both implementations must finish with the right result when given
+    # enough fuel. A shorter run may finish or explicitly exhaust its budget.
+    for shared in (False, True):
+        statuses = set()
+        for fuel in (1, 8, 16, 32, 128, 1024):
+            actual, trace = run(binary, profile, source, fuel=fuel, shared=shared)
+            if actual[0] == 1 and not actual[1] and "fuel-exhausted" in trace:
+                statuses.add("exhausted")
+            elif same_answers(source, (0, [answer]), actual) and "fuel-exhausted" not in trace:
+                statuses.add("complete")
+            else:
+                raise AssertionError((profile, shared, fuel, actual, trace[-300:]))
+        if statuses != {"exhausted", "complete"}:
+            raise AssertionError((profile, shared, statuses))
+
+
+def check_tuple_types(binary, profile):
+    def compare(source, expected):
+        for shared in (False, True):
+            actual, _ = run(binary, profile, source, shared=shared)
+            if not same_answers(source, expected, actual):
+                raise AssertionError((profile, source, shared, actual, expected))
+
+    item = """(: item (-> Atom P))
+(: item (-> Atom Q))
+"""
+    row = "((item a) (item a))"
+    errors = " ".join(
+        f"(Error (absent {row}) (BadArgType 1 (Z Z) ({x} {y})))"
+        for x in "PQ" for y in "PQ"
+    )
+    # The first type fails. A later one runs the body exactly once.
+    # A total miss reports every rejected occurrence.
+    compare(item + f"""(: later (-> (Q P) Symbol))
+(= (later $x) (let $_ (add-atom &self touched) ok))
+!(collapse (later {row}))
+!(collapse (match &self touched seen))
+(: absent (-> (Z Z) Symbol))
+(= (absent $x) (let $_ (add-atom &self raised) no))
+!(collapse (absent {row}))
+!(collapse (match &self raised seen))
+!(collapse (get-type {row}))
+!(remove-atom &self (: item (-> Atom P)))
+!(collapse (get-type {row}))
+!(add-atom &self (: item (-> Atom P)))
+!(collapse (get-type {row}))
+!(collapse (later {row}))""",
+            (0, ["[(ok)]", "[(seen)]", f"[({errors})]", "[()]",
+                 "[((P P) (P Q) (Q P) (Q Q))]", "[()]", "[((Q Q))]", "[()]",
+                 "[((Q Q) (Q P) (P Q) (P P))]", "[(ok)]"]))
+
+    # Duplicate field types produce separate tuple derivations.
+    rows = " ".join(f"({x} {y})" for x in "PQP" for y in "PQP")
+    compare(f"""(: (item a) P)
+(: (item a) Q)
+(: (item a) P)
+!(collapse (get-type {row}))
+!(== {row} ())
+!(== () {row})""", (0, [f"[({rows})]", "[False]", "[False]"]))
+
+    # Round-trip one value. The first two occurrences must still alias
+    # and the third must remain independent, whatever their fresh names.
+    observed = f"""(: marker (-> Atom))
+(= (marker) (symbol $v $v $u))
+!(== {row} ())
+!(let $w (marker) (let $s (repr $w) (parse $s)))"""
+    result = ["[False]", "[(symbol $a $a $b)]"]
+    compare(item + observed, (0, result))
+    compare(item + f"""(: pick (-> $t Bool))
+(= (pick $v) True)
+!(pick {row})
+""" + observed, (0, ["[True]", *result]))
+
+    # A late empty coordinate cancels even a very wide partial product.
+    fields = " ".join(["(item a)"] * 48)
+    if "he-dtt" not in profile:
+        compare(item + f"!(collapse (get-type ({fields} (missing a))))", (0, ["[(%Undefined%)]"]))
+        check_fuel(binary, profile, item + f"""(: wide (-> $t Bool Bool))
+(= (wide $x $y) $y)
+!(wide ({fields}) True)""", "[True]")
+
+    call = item + f"""(: trial (-> (P P) Bool))
+(= (trial $x) True)
+!(trial {row})"""
+    check_fuel(binary, profile, call, "[True]")
+    print("PASS HE tuple typings", *profile, "including rejection, edits, effects and fuel")
+
+
 def check(binary, profile):
-    def compare(source, expected=None, fuel=None):
-        actual, trace = run(binary, profile, source, fuel=fuel)
-        reference, _ = run(binary, profile, source, True, fuel)
-        if actual != reference or (expected is not None and actual[1] != expected):
+    def compare(source, expected=None):
+        actual, trace = run(binary, profile, source)
+        reference, _ = run(binary, profile, source, True)
+        if (not same_answers(source, reference, actual) or
+                (expected is not None and not same_answers(source, (0, expected), actual))):
             raise AssertionError((profile, source[:180], actual, reference, expected))
         return trace
 
@@ -91,8 +190,7 @@ def check(binary, profile):
                !(1 2)""",
             ["[False]", "[(Pair (1 2) (9))]", "[True]", "[(9)]", "[(1 2)]",
              "[((9))]", "[()]", "[False]", "[(1 2)]"])
-    for fuel in [2, 12, 1000]:
-        compare("!(sum-list (1 2 3 4))", fuel=fuel)
+    check_fuel(binary, profile, "!(sum-list (1 2 3 4))", "[10]")
 
     rng = random.Random(20261216)
     queries, answers = [], []
@@ -109,3 +207,5 @@ def check(binary, profile):
 if __name__ == "__main__":
     for lane in [[], ["--profile", "extended"], ["--profile", "he-dtt"]]:
         check(str(Path(sys.argv[1]).absolute()), lane)
+        check_tuple_types(str(Path(sys.argv[1]).absolute()), lane)
+    check_tuple_types(str(Path(sys.argv[1]).absolute()), ["--profile", "he-compat"])

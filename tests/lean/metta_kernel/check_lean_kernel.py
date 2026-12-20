@@ -385,7 +385,7 @@ def unbound_uses(path, source):
 
 
 MINIMUM = {
-    'lean_kernel_universe_names': 12, 'lean_kernel_parameter_scope': 10,
+    'lean_kernel_universe_names': 22, 'lean_kernel_parameter_scope': 10,
     'lean_kernel_admission': 15, 'lean_kernel_restart': 3, 'lean_check_messages': 4,
     'lean_kernel_axioms': 1, 'lean_kernel_blocks': 96, 'lean_kernel_declarations': 49,
     'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 4,

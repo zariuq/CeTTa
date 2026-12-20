@@ -1,5 +1,4 @@
--- After an export renames Elem to Proc, a rule that declares Elem for a variable at a Proc position
--- gives the variable two sorts.
+-- Exporting Elem as Proc leaves the old name undeclared in Machine.
 Module Exporting {
   Theory Toggle() {
     Types { Elem; }

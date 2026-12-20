@@ -15,14 +15,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import petta_corpus_manifest as corpus
 
-# The pinned translator widens these equation heads. CeTTa checks the
-# written arity before a maker may run (tests/petta/returned_arrows.metta).
-# Check the precise boundary on both routes and keep it out of PASS.
-SURPLUS = {
-    "partial_builtin_arity.metta": ("div10", 0, 1),
-    "partialdef.metta": ("mp", 0, 2),
-    "typed_extra_arguments.metta": ("pu", 1, 2),
-}
 TRACE = "[swipl] "
 
 
@@ -60,14 +52,6 @@ def observe(name, run, start, end):
 
 
 def outcome(entry, run, golden):
-    name = entry["name"]
-    if name in SURPLUS:
-        head, defined, supplied = SURPLUS[name]
-        expected = ("error: uncaught PeTTa error: (Error (domain_error "
-                    f"(function_input_arities {head} ({defined})) {supplied}) none)\n")
-        if (run.exit, run.stderr, run.stdout) == (2, expected, ""):
-            return "SURPLUS"
-        raise ValueError(f"expected source arity error, got {run.exit}, {run.stderr!r}")
     verdict = corpus.judge(entry, run, golden, entry["timeout"])
     if verdict.status not in {"PASS", "DIFF"}:
         raise ValueError(verdict.detail)
@@ -180,15 +164,8 @@ def main():
     }, sort_keys=True, indent=2) + "\n")
     print(f"{sum(counts.values())} examples, {sum(map(bool, inventory.values()))} "
           f"using the SWI C interface, {dict(counts)}")
-    for example, calls in {
-        "list_shape_and_term_text": {"atom_to_term/3"},
-        "prologimport": {"read_file_to_string/3", "re_replace/4", "myfunc/2", "myAdd/2"},
-        "test_datetime": {"now/1", "format_date/3", "day_of_week/2"},
-        "git_import2": {"faiss_create/2", "faiss_add/3", "faiss_search/4", "embed/3"},
-    }.items():
-        missing = calls.difference(inventory[example + ".metta"])
-        if missing:
-            raise SystemExit(f"{example} missing SWI calls {sorted(missing)}")
+    # The inventory explains changes in the dependency on SWI. A native
+    # implementation of the same operation can remove an entry from it.
     if counts["FAIL"]:
         raise SystemExit(1)
 

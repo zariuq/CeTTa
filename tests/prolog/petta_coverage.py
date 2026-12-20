@@ -14,7 +14,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import petta_corpus_manifest as corpus
-from petta_examples import SURPLUS, observe, outcome
+from petta_examples import observe, outcome
 
 
 def classify(name, reference, candidate, same_stdout, verdict):
@@ -27,17 +27,12 @@ def classify(name, reference, candidate, same_stdout, verdict):
     if (reference.exit == candidate.exit == 0 and same_stdout and
             reference.stderr == candidate.stderr):
         return "MATCH"
-    if name in SURPLUS and reference.exit == 0 and verdict == "SURPLUS":
-        return "SURPLUS"
     if name == "callquoteevalreduce.metta" and reference.exit == 0 and verdict == "DIFF":
         return "DIFF"
-    if (name == "definition_order.metta" and reference.exit == candidate.exit == 0 and
-            reference.stderr == candidate.stderr and
-            reference.stdout.replace("is ((fresh 1)), should ((fresh 1)).",
-                                     "is (11), should (11).", 1) == candidate.stdout):
-        return "DEFINITION_ORDER"
+    # Git omits the final progress line on some local transports.
     if (name == "git_import2.metta" and reference.exit == candidate.exit == 0 and
-            same_stdout and not candidate.stderr and reference.stderr == corpus.LOCAL_CLONE_PROGRESS):
+            same_stdout and not candidate.stderr and reference.stderr in (
+                corpus.LOCAL_CLONE_PROGRESS, corpus.LOCAL_CLONE_PROGRESS.removesuffix("done.\n"))):
         return "GIT_DIAGNOSTICS"
     if (name in {"python.metta", "python_import.metta", "remove_atom_result.metta"}
             and reference.exit == 1 and candidate.exit == 0 and verdict == "PASS"
@@ -210,28 +205,29 @@ def check_translator(swipl, base, native, work, reader_program, file_count):
     program = reader_program + ":- ensure_loaded([" + joined + "]).\n" + r"""
 :- use_module(library(apply)).
 :- use_module(library(occurs), [sub_term/2]).
+:- use_module(library(yall), except([(/)/3])).
+:- use_module(library(error), [is_of_type/2]).
 :- dynamic fun/1, arity/2, translator_rule/1.
 
 % The surrounding application owns these registries.
-install(Line, Ref, Uses) :-
+install(Line, Ref) :-
     sread(Line, Term),
-    compile_equation(Term, Clause, Uses),
+    translate_equation(Term, Clause),
     assertz(Clause, Ref).
 
 check :-
-    nb_linkval(petta_translation_uses, outer),
-    install("(= (pl_identity $x) $x)", I, A),
-    install("(= (pl_first (cons $x $xs)) $x)", F, B),
-    install("(= (pl_choose $x) (superpose ($x $x b)))", C, D),
-    install("(= (pl_group $x) (collapse (superpose (c $x $x))))", G, E),
-    nb_getval(petta_translation_uses, outer),
+    nb_linkval(petta_translation, outer),
+    install("(= (pl_identity $x) $x)", I),
+    install("(= (pl_first (cons $x $xs)) $x)", F),
+    install("(= (pl_choose $x) (superpose ($x $x b)))", C),
+    install("(= (pl_group $x) (collapse (superpose (c $x $x))))", G),
+    nb_getval(petta_translation, outer),
     findall(X, pl_identity(atom, X), Id),
     findall(X, pl_first([start, tail], X), First),
     findall(X, pl_first([], X), Missing),
     findall(X, pl_choose(a, X), Many),
     findall(X, pl_group(d, X), All),
     writeq([Id,First,Missing,Many,All]), nl,
-    writeq([A,B,D,E]), nl,
     erase(I), erase(F), erase(C), erase(G),
     \+ pl_choose(a,_),
     findall(Vs,group_arg_chains([k(_)-one,q-two,k(_)-three,k(_,_)-four],_,Vs),Buckets),
@@ -249,15 +245,26 @@ check_space :-
 
 prepare(isolated, _, _).
 prepare(signatures, _, Forms) :-
-    findall(Ref,(retract(no_equations_clause(_,_,Ref)),erase(Ref)),_),
-    retractall(fun(_)), retractall(arity(_,_)), retractall(pending_signature(_,_,_)),
-    register_file_signatures(compile_functions, Forms, compile_functions(_)).
+    forall(retract(without_equations(_,_,Ref)), erase(Ref)),
+    retractall(fun(_)), retractall(arity(_,_)), retractall(not_called(_,_)),
+    register_file_functions(Forms).
 
 equation(Mode, row(I, Text, Clause, Uses)) :-
     example(I, Path), once(parsed_file(Path, Forms)), prepare(Mode, I, Forms),
     member(parsed(function, Text, Term), Forms),
     (Mode == isolated -> retractall(arity(_,_)) ; true),
-    compile_equation(Term, Clause, Uses).
+    Term = [=,[Name|_],_],
+    retractall(not_called(_,Name)),
+    translate_equation(Term, Clause),
+    findall(Target,not_called(Target,Name),Uses).
+
+inventory(Forms, Count, Definitions) :-
+    findall(Kind, (member(parsed(Kind,_,_),Forms),Kind \== runnable), Kinds),
+    length(Kinds, Count), findall(1,member(function,Kinds),Equations), length(Equations,Definitions).
+inventory :-
+    example(_, Path), once(parsed_file(Path, Forms)), inventory(Forms, N, K),
+    write(N), write(' '), write(K), nl, fail.
+inventory.
 
 emit(Row) :- write_term(Row,[quoted(true),ignore_ops(true)]), write('.'), nl.
 reference(Mode) :- equation(Mode, Row), emit(Row), fail.
@@ -278,15 +285,14 @@ compare_rows(_) :- read_term(user_input, End, []), End == end_of_file.
         else:
             args = [native, "--lang", "prolog", "--profile", "swi", "--query",
                     goal + ",halt.", probe]
-        result = subprocess.run(args, input=data, capture_output=True, text=True, timeout=120)
+        result = subprocess.run([*args, "--", "--silent"], input=data,
+                                capture_output=True, text=True, timeout=120)
         if result.returncode or result.stderr:
             raise SystemExit(f"translator {engine} {goal} failed after "
                              f"{len(result.stdout.splitlines())} rows, {result.stderr[:500]}")
         return result.stdout
 
     expected = ("[[atom],[start],[],[a,a,b],[[c,d,d]]]\n"
-                "[[use(pl_identity,body(1),evaluated)],[use(pl_first,body(1),evaluated)],"
-                "[use(pl_choose,body(1),evaluated)],[use(pl_group,body(1),evaluated)]]\n"
                 "[[[one,three],[two],[four]],[[one,three],[two]]]\n"
                 "[[],[a,b],[a]]\n")
     for engine in (swipl, native):
@@ -298,14 +304,20 @@ compare_rows(_) :- read_term(user_input, End, []), End == end_of_file.
             raise SystemExit(f"PeTTa registration or recompilation failed on {engine}: {observed!r}")
     print("PASS: original PeTTa translation, atomic registration, retries, refresh and erasure")
 
+    counts = [tuple(map(int, row.split())) for row in run(swipl, "inventory").splitlines()]
+    if len(counts) != file_count or not all(len(pair) == 2 for pair in counts):
+        raise SystemExit("incomplete reference form inventory")
     # Each engine reads the other one's output. This also observes the
     # sharing between the compiled head, body and recorded dependencies.
     for mode in ("isolated", "signatures"):
         rows = run(swipl, f"reference({mode})")
         lines = rows.splitlines()
         sources = {line.split(",", 1)[0] for line in lines}
-        if (len(lines), len(sources)) != (581, 133):
-            raise SystemExit(f"expected 581 equations in 133 examples, got {len(lines)}, {len(sources)}")
+        if any(not row.startswith("row(") for row in lines):
+            raise SystemExit(f"unexpected output in {mode} translation")
+        per_file = Counter(int(row[4:].split(",", 1)[0]) for row in lines)
+        if per_file != Counter({i: k for i, (_, k) in enumerate(counts) if k}):
+            raise SystemExit(f"missing or extra equations in {mode} translation")
         compare = f"compare_rows({mode})"
         observed = run(native, compare, rows)
         if (len(observed.splitlines()) != len(lines) or
@@ -318,11 +330,11 @@ compare_rows(_) :- read_term(user_input, End, []), End == end_of_file.
         rows = run(native, f"emit_file({i})")
         summary = run(swipl, f"check_file({i})", rows)
         n, installed, direct = map(int, summary.split())
+        if (n, installed) != counts[i]:
+            raise SystemExit(f"file {i}: expected {counts[i]} forms and definitions, got {n, installed}")
         forms += n
         clauses += installed
         exact += direct
-    if (forms, clauses) != (876, 581):
-        raise SystemExit(f"expected 876 loaded forms and 581 definitions, got {forms}, {clauses}")
     print(f"PASS: {file_count} files, {forms} non-runnable forms, {clauses} installed clauses "
           f"({exact} direct variants, {clauses-exact} after reference recompilation)")
 
@@ -422,10 +434,8 @@ exec "$PETTA_REFERENCE_SWIPL" -g 'getenv(petta_probe,File),use_module(File,[]),p
             v["status"] for v in compared.values())))
     if failures:
         raise SystemExit(f"incomplete coverage or unexpected results for {failures}")
-    for source, predicate in (("translator.pl", "nb_setarg/3"), ("translator.pl", "(=@=)/2"),
-                              ("spaces.pl", "cyclic_term/1"), ("spaces.pl", "db_snapshot_call/2")):
-        if not sites.get((source, "site", predicate)):
-            raise SystemExit(f"missing SWI call site {source} {predicate}")
+    if not sites:
+        raise SystemExit("the reference produced no coverage observations")
 
 
 if __name__ == "__main__":

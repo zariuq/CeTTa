@@ -4,8 +4,27 @@
  * The existing term heap owns both named roots and query variables. */
 static Globals *state(Pl *p) {
     if (!p->globals)
-        p->globals = pl_alloc(&p->db, sizeof(*p->globals));
+        p->globals = pl_alloc(pl_local(p), sizeof(*p->globals));
     return p->globals;
+}
+
+/* A permanent write (including deletion and reuse of a name slot) cuts
+ * the chain of reversible assignments to that slot alone. */
+void pl_finish_assignments(Globals *gs, size_t mark, bool commit) {
+    while (gs->assignments > mark) {
+        PlAssignment a = gs->history[gs->assignments - 1];
+        if (a.entry->assignment == gs->assignments && !commit) {
+            a.entry->value = a.previous;
+            a.entry->assignment = a.older;
+            --gs->count;
+        } else {
+            if (a.entry->assignment == gs->assignments)
+                a.entry->assignment = 0;
+            if (a.previous)
+                --gs->count;
+        }
+        --gs->assignments;
+    }
 }
 
 void pl_forget_updates(Globals *gs) {
@@ -130,27 +149,38 @@ bool pl_global_builtin(Pl *p, Term *call, Goal *goal) {
         if (entry && entry->value) {
             --gs->count;
             entry->value = NULL;
+            entry->assignment = 0;
         }
         return true;
     }
     Term *value = arg(call, 1);
-    if (current || has(call, "nb_getval", 2)) {
+    if (current || has(call, "nb_getval", 2) || has(call, "b_getval", 2)) {
         if (!entry || !entry->value)
             return current ? false : pl_error(p, "existence_error", "variable", key);
         return unify(p, value, entry->value);
     }
     gs = state(p);
-    Term *stored = has(call, "nb_linkval", 2) ? value : pl_copy(p, p->heap, value, false);
+    bool reversible = has(call, "b_setval", 2);
+    Term *stored = reversible || has(call, "nb_linkval", 2)
+                       ? value : pl_store_value(p, value, entry ? entry->value : NULL);
     if (!entry)
         entry = empty;
     if (!entry) {
-        entry = pl_alloc(&p->db, sizeof(*entry));
+        entry = pl_alloc(pl_local(p), sizeof(*entry));
         entry->next = gs->names;
         gs->names = entry;
     }
-    pl_freeze_values(p);
-    if (!entry->value)
+    if (reversible) {
+        PlAssignment saved = {entry, entry->value, entry->assignment};
+        PL_PUSH(gs->history, gs->assignments, gs->room, saved, false);
+        entry->assignment = gs->assignments;
         ++gs->count;
+    } else {
+        entry->assignment = 0;
+        if (!entry->value)
+            ++gs->count;
+    }
+    pl_freeze_values(p);
     entry->name = pl_name(key);
     entry->value = stored;
     return true;

@@ -6,7 +6,7 @@
 #include <string.h>
 
 enum { HAS_APPLICATION = 1, HAS_BUILDER = 2, RANGE_HIGH = 4, INFO_KNOWN = 8, HAS_LOCAL_NAME = 16 };
-enum { EDIT_CACHE_SIZE = 4096, SHORT_SPINE = 3, LONG_SPINE = 6 };
+enum { EDIT_CACHE_SIZE = 4096, SHORT_SPINE = 3, WIDE_SLOTS = 64 };
 
 typedef struct {
     uint64_t loose;
@@ -15,6 +15,14 @@ typedef struct {
 
 typedef struct { TcTerm body; uint32_t parameter; TcTerm result; } EditEntry;
 typedef struct { TcTerm body, args[SHORT_SPINE], result; uint32_t count; } InstanceEntry;
+/* Short keys fit inline. Longer keys share a bounded append-only buffer.
+ * On rollover discard the directory before reusing its storage. */
+typedef struct { TcTerm body, result; uint32_t start, count; } WideEntry;
+typedef struct {
+    WideEntry entries[WIDE_SLOTS];
+    uint32_t used;
+    TcTerm arguments[EDIT_CACHE_SIZE];
+} WideCache;
 
 typedef struct {
     TcTerm term;
@@ -59,9 +67,7 @@ struct TcBinder {
     ProductWork products;
     EditEntry *substitutions, *shifts;
     InstanceEntry *instances;
-    /* A producer followed by its consumer often opens the same longer
-     * prefix twice. Keep just the last such exact substitution. */
-    struct { TcTerm body, args[LONG_SPINE], result; uint32_t count; } last;
+    WideCache *wide;
     uint64_t collection;
 };
 
@@ -75,6 +81,7 @@ static void release_work(TcBinder *binder) {
     free(binder->substitutions);
     free(binder->shifts);
     free(binder->instances);
+    free(binder->wide);
     free(binder->info_frames);
     free(binder->substitution.frames);
     free(binder->substitution.arguments);
@@ -97,7 +104,10 @@ void tc_binder_forget_recycled(TcBinder *binder) {
         memset(binder->shifts, 0, EDIT_CACHE_SIZE * sizeof *binder->shifts);
     if (binder->instances)
         memset(binder->instances, 0, EDIT_CACHE_SIZE * sizeof *binder->instances);
-    binder->last.count = 0;
+    if (binder->wide) {
+        memset(binder->wide->entries, 0, sizeof binder->wide->entries);
+        binder->wide->used = 0;
+    }
     binder->collection = binder->terms->collections;
 }
 
@@ -668,8 +678,26 @@ TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, Tc
 TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, uint32_t count) {
     if (!count) return body;
     if (!args || !body) return 0;
-    if (count == 1) return args[0] ? tc_binder_substitute(binder, body, args[0]) : 0;
+    for (uint32_t j = 0; j < count; ++j) if (!args[j]) return 0;
+    /* These reads need no traversal and cannot evict a substitution. */
+    const TcNode *node = binder->terms->node + body;
+    /* Index zero denotes the last argument. If every loose index is
+     * covered, earlier arguments cannot affect a substitution or a shift. */
+    if (node->binder_flags & INFO_KNOWN) {
+        uint64_t loose = saved_info(node).loose;
+        if (!loose) return body;
+        if (loose < count) {
+            args += count - loose;
+            count = (uint32_t)loose;
+        }
+    }
+    if (node->length == 2 && tc_binder_tag(binder->terms, body) == TC_BINDER_INDEX) {
+        uint64_t index = (uint64_t)binder->terms->node[binder->terms->item[node->start + 1]].value;
+        if (index < count) return args[count - 1 - index];
+    }
+    if (count == 1) return tc_binder_substitute(binder, body, args[0]);
     InstanceEntry *cached = NULL;
+    WideEntry *wide = NULL;
     if (count <= SHORT_SPINE) {
         uint32_t slot = edit_index(binder, body, args[count-1]);
         if (!binder->instances)
@@ -679,12 +707,16 @@ TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, 
             if (cached->body == body && cached->count == count &&
                 !memcmp(cached->args, args, count * sizeof(*args))) return cached->result;
         }
-    } else if (count <= LONG_SPINE) {
-        if (binder->collection != binder->terms->collections) tc_binder_forget_recycled(binder);
-        if (binder->last.body == body && binder->last.count == count &&
-            !memcmp(binder->last.args, args, count * sizeof(*args))) return binder->last.result;
+    } else if (count <= EDIT_CACHE_SIZE) {
+        uint32_t slot = edit_index(binder, body, args[count-1]) & (WIDE_SLOTS - 1);
+        if (!binder->wide)
+            binder->wide = calloc(1, sizeof *binder->wide);
+        if (binder->wide) {
+            wide = binder->wide->entries + slot;
+            if (wide->body == body && wide->count == count &&
+                !memcmp(binder->wide->arguments + wide->start, args, count * sizeof(*args))) return wide->result;
+        }
     }
-    for (uint32_t j = 0; j < count; ++j) if (!args[j]) return 0;
     BinderEdit edit = {.binder=binder, .arguments=args, .images=count, .scoped=true};
     TcTerm result = edit_term(&edit, body, 0);
     free(edit.memo.slots);
@@ -693,11 +725,15 @@ TcTerm tc_binder_instantiate(TcBinder *binder, TcTerm body, const TcTerm *args, 
         cached->count = count;
         cached->result = result;
         memcpy(cached->args, args, count * sizeof(*args));
-    } else if (result && count > SHORT_SPINE && count <= LONG_SPINE) {
-        binder->last.body = body;
-        binder->last.count = count;
-        binder->last.result = result;
-        memcpy(binder->last.args, args, count * sizeof(*args));
+    } else if (result && wide) {
+        WideCache *cache = binder->wide;
+        if (cache->used > EDIT_CACHE_SIZE - count) {
+            memset(cache->entries, 0, sizeof cache->entries);
+            cache->used = 0;
+        }
+        *wide = (WideEntry){body, result, cache->used, count};
+        memcpy(cache->arguments + cache->used, args, count * sizeof(*args));
+        cache->used += count;
     }
     return result;
 }

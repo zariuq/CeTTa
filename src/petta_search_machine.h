@@ -330,6 +330,8 @@ typedef struct {
      * is neither leaves the call itself, branches unevaluated, as its value.
      * PeTTa takes any other condition value as false. */
     bool if_keeps_undecided_call;
+    /* Use the same body projection as the compiled equation entry. */
+    CettaEquationBodyView equation_body_view;
     /* Whether a collected tuple would evaluate further where a binder
      * instantiates it, as HE evaluates it there: the machine declines its
      * run at such a tuple.  Set only for a run that can be declined and
@@ -768,6 +770,9 @@ typedef struct {
      * registering nothing.  NULL: it defines none. */
     bool (*foreign_predicate_defined)(
         void *context, SymbolId name, CettaExprLen arity);
+    /* A program function with no current equation may have live rows
+     * asserted for the same source arity in the predicate store. */
+    bool (*source_predicate)(void *context, Space *space, SymbolId name, CettaExprLen arity);
     /* Whether NAME at ARITY arguments is a function of PeTTa's library
      * still as the library defines it, no Prolog the program ran having
      * redefined it.  NULL: the session has no such library. */

@@ -666,6 +666,10 @@ bool cetta_library_lookup_explicit_mork_bridge(CettaLibraryContext *ctx,
                                                CettaMorkSpaceHandle **bridge_out);
 bool cetta_library_petta_translator_rule_contains(
     CettaLibraryContext *ctx, SymbolId head);
+/* Publish one occurrence, or reconsider pending rules after a batch of
+ * predeclarations (added == NULL). */
+bool cetta_library_petta_publish(CettaLibraryContext *ctx, Space *space,
+        Registry *registry, Arena *storage, Atom *added, AtomId code, const PettaPlanNode *plan);
 bool cetta_library_petta_translator_rule_set(
     CettaLibraryContext *ctx, SymbolId head, bool enabled);
 uint64_t cetta_library_petta_translator_rule_revision(

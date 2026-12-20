@@ -7,6 +7,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/support"))
+from compare_answers import answers_equal, compare_he_source, is_collapse, top_level_forms
 
 
 PROFILES = {"he": ["he"], "he-dtt": ["he", "--profile", "he-dtt"], "petta": ["petta"]}
@@ -147,6 +151,23 @@ def execute(binary, profile, source, flags, stats, fuel=None):
     return (result.returncode, result.stdout, errors), {k: int(v) for k, v in counts.items()}
 
 
+def agrees(dialect, source, expected, actual):
+    if actual == expected:
+        return True
+    if actual[0] != expected[0] or actual[2] != expected[2]:
+        return False
+    code = source.read_text() if isinstance(source, Path) else source
+    if dialect != "petta":
+        return compare_he_source(code, expected[1], actual[1])[0]
+    # The PeTTa fixtures publish one line per query. Compare a collapse
+    # as a bag while keeping the sequence of distinct observations.
+    queries = [form for _, form, query in top_level_forms(code) if query]
+    want, got = expected[1].splitlines(), actual[1].splitlines()
+    return len(queries) == len(want) == len(got) and all(
+        answers_equal([a], [b], collapse=is_collapse(q))
+        for q, a, b in zip(queries, want, got))
+
+
 def guard_cases():
     # A bad later argument prevents the first argument's write in HE.
     # PeTTa's strict argument evaluation has already published that write.
@@ -184,6 +205,98 @@ def guard_cases():
 
 
 def he_controls():
+    # A Boolean on either side fixes the type of the other operand.
+    # Preserve the helper's alternative results across edits.
+    yield "boolean-peer", """!(bind! &rows (new-space))
+!(add-atom &rows (col 1))
+!(add-atom &rows (col 3))
+(= (threshold $x) (> $x 2))
+(= (eligible $x) (threshold $x))
+(= (accept) (match &rows (col $x) (case (== (eligible $x) True) ((True $x)))))
+(= (reject) (match &rows (col $x) (case (== False (eligible $x)) ((True $x)))))
+!(accept)
+!(reject)
+!(add-atom &self (= (threshold 3) True))
+!(accept)
+!(remove-atom &self (= (threshold 3) True))
+!(add-atom &self (= (threshold 3) False))
+!(accept)
+!(reject)
+!(remove-atom &self (= (threshold 3) False))
+!(add-atom &self (: eligible (-> Number Atom)))
+!(collapse (accept))
+!(collapse (reject))
+!(remove-atom &self (: eligible (-> Number Atom)))
+!(accept)
+!(reject)""", {}, (
+        "[()]\n" * 3 + "[3]\n[1]\n[()]\n[3, 3]\n[()]\n[()]\n[3]\n[1, 3]\n" +
+        "[()]\n" * 5 + "[3]\n[1]\n")
+
+    # Two equal rows are two occurrences. A second successful equation
+    # doubles their contribution. An Atom range keeps the payload as data.
+    rows = "[4, 4, 6]\n"
+    doubled = "[4, 4, 4, 4, 6]\n"
+    yield "returned-row-comparison", """!(bind! &rows (new-space))
+!(add-atom &rows (col 1))
+!(add-atom &rows (col 3))
+!(add-atom &rows (col 3))
+!(add-atom &rows (col 5))
+(= (eligible $x) (function (return (> $x 2))))
+(= (proxy $v) (eligible $v))
+(= (visit) (match &rows (col $v) (case (eligible $v) ((True (+ $v 1))))))
+(= (nested) (match &rows (col $v) (case (proxy $v) ((True (+ $v 1))))))
+!(visit)
+!(visit)
+!(nested)
+!(add-atom &self (= (eligible 3) True))
+!(visit)
+!(nested)
+!(remove-atom &self (= (eligible 3) True))
+!(visit)
+!(add-atom &self (: eligible (-> Number Atom)))
+!(collapse (visit))
+!(eligible 3)
+!(remove-atom &self (: eligible (-> Number Atom)))
+!(visit)
+!(eligible 3)
+!(function (return (> 3 2)))""", {}, (
+        "[()]\n" * 5 + rows * 3 + "[()]\n" + doubled * 2 + "[()]\n" + rows +
+        "[()]\n[()]\n[(> 3 2)]\n[()]\n" + rows + "[True]\n[(> 3 2)]\n")
+
+    yield "return-demands", """(= (eligible $x) (function (return (> $x 2))))
+!(eligible 3)
+!(function (return (> 3 2)))
+(: held (-> Number Atom))
+(= (held $x) (function (return (> $x 2))))
+!(held 3)
+(= (arithmetic $x) (function (return (+ $x 2))))
+!(arithmetic 3)
+!(function (return (+ 3 2)))
+(= (choose $x) (function (return (if (> $x 2) (arithmetic $x) 0))))
+!(choose 3)
+!(choose 0)
+(= (dup $x) (function (return (superpose ($x $x)))))
+!(dup 9)
+(= (deliver $x) (function (return (function (return (+ $x 2))))))
+!(deliver 3)
+(= (touch $x) (function (return (add-atom &self (hit $x)))))
+!(touch 3)
+!(match &self (hit $k) $k)""", {}, (
+        "[True]\n[(> 3 2)]\n[(> 3 2)]\n[5]\n[(+ 3 2)]\n"
+        "[5]\n[0]\n[9, 9]\n[(+ 3 2)]\n[()]\n[3]\n")
+
+    yield "return-control-edits", """(= (inc $x) (function (return (+ $x 2))))
+!(inc 3)
+!(add-atom &self (= (return $x) 15))
+!(inc 3)
+!(remove-atom &self (= (return $x) 15))
+!(inc 3)
+!(add-atom &self (= (function $x) 17))
+!(inc 3)
+!(remove-atom &self (= (function $x) 17))
+!(inc 3)""", {}, (
+        "[5]\n" + "[()]\n[5]\n" * 4)
+
     # An equation delivers the returned syntax to the enclosing demand.
     # A second equation invalidates a single-definition comparison plan.
     for name, body in (("return", "(function (return (> $x 2)))"),
@@ -274,7 +387,7 @@ def check_conflicts(binary):
             direct, _ = execute(binary, dialect, source, {}, False)
             replay, _ = execute(binary, dialect, source, {"CETTA_HE_RECHECK_CONFLICTS": "1"}, False)
             reference, _ = execute(binary, dialect, source, CANONICAL, False)
-            if not (exact == direct == replay == reference):
+            if not all(agrees(dialect, source, exact, x) for x in (direct, replay, reference)):
                 raise AssertionError((dialect, "typed conflict", exact, direct, replay, reference))
             count += 3
     return count
@@ -297,7 +410,7 @@ def check_refusal_heads(binary):
     for dialect in ("he", "he-dtt"):
         direct, _ = execute(binary, dialect, source, {}, False)
         reference, _ = execute(binary, dialect, source, CANONICAL, False)
-        if not direct == reference == exact:
+        if not all(agrees(dialect, source, exact, x) for x in (direct, reference)):
             raise AssertionError((dialect, "refusal heads", direct, reference))
     return 4
 
@@ -358,16 +471,18 @@ def check_guards(binary):
                           {"CETTA_HE_STRUCTURAL_REFERENCE": "1"},
                           {"CETTA_PREPARED_PURE_CODE_REFERENCE": "1"}):
                 result, _ = execute(binary, dialect, source, flags, False)
-                if result != exact:
+                if not agrees(dialect, source, exact, result):
                     raise AssertionError((name, dialect, flags, exact, result))
                 total += 1
     for name, source, prefix, suffix in he_controls():
         for dialect in ("he", "he-dtt"):
             exact = (0, prefix.get(dialect, "") + suffix, "")
             for flags in ({}, CANONICAL, {"CETTA_HE_SCALAR_REFERENCE": "1"},
+                          {"CETTA_OPEN_EQUATIONS_REFERENCE": "1",
+                           "CETTA_PREPARED_PURE_REFERENCE": "1"},
                           {"CETTA_PREPARED_PURE_CODE_REFERENCE": "1"}):
                 result, _ = execute(binary, dialect, source, flags, False)
-                if result != exact:
+                if not agrees(dialect, source, exact, result):
                     raise AssertionError((name, dialect, flags, exact, result))
                 total += 1
     # The importer retains the prepared plan while the provider changes.
@@ -441,15 +556,15 @@ def main():
             else:
                 value = expected[dialect] if isinstance(expected, dict) else expected
                 exact = (0, (value if dialect == "petta" else f"[{value}]") + "\n", "")
-                if ref != exact:
+                if not agrees(dialect, source, exact, ref):
                     raise AssertionError((name, dialect, "oracle", exact, ref))
             if args.baseline:
                 old, previous = execute(args.baseline.resolve(strict=True), dialect, source,
                                         {}, args.baseline_stats)
-                if old != ref:
+                if not agrees(dialect, source, ref, old):
                     raise AssertionError((name, dialect, "baseline", old, ref))
             actual, counts = execute(binary, dialect, source, {}, args.stats)
-            if actual != ref:
+            if not agrees(dialect, source, ref, actual):
                 raise AssertionError((name, dialect, "default", actual, ref))
             if not args.program and name in {
                     "walk", "repeat", "head-remainder", "choice", "typed-operand", "named-loop",
@@ -457,7 +572,7 @@ def main():
                 for flag in ("CETTA_HE_STRUCTURAL_REFERENCE", "CETTA_HE_SCALAR_REFERENCE",
                              "CETTA_PREPARED_PURE_CODE_REFERENCE"):
                     other, _ = execute(binary, dialect, source, {flag: "1"}, False)
-                    if other != ref:
+                    if not agrees(dialect, source, ref, other):
                         raise AssertionError((name, dialect, flag, other, ref))
             if args.stats:
                 if not counts:

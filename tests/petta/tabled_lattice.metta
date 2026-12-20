@@ -4,7 +4,8 @@
 ;; Against SWI's mode-directed tabling (min, max, lattice(J/3)), on fixed and
 ;; seeded random graphs, the same arcs asserted to both.
 !(import! &self (library lib_tabling))
-!(callPredicate (Predicate (consult "tests/petta/fixtures/tabled_lattice.pl")))
+!(import! &self (library lib_import))
+!(callPredicate (Predicate (quote (consult "tests/petta/fixtures/tabled_lattice.pl"))))
 
 (= (arc a) (b 1))
 (= (arc a) (c 4))

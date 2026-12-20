@@ -168,6 +168,12 @@ static inline Op pl_binary_opcode(Name name) {
 static inline bool is_atom(Term *t) {
     return t->tag == FUNCTOR && !t->arity;
 }
+static inline bool pl_compound(const Term *t) {
+    return t->arity || t->tag == PL_NULLARY;
+}
+static inline bool pl_callable(const Term *t) {
+    return t->tag == FUNCTOR || t->tag == PL_NULLARY;
+}
 static inline bool file_name(Term *t) {
     return is_atom(t) && !strstr(t->name, "\xc0\x80");
 }
@@ -248,11 +254,31 @@ static inline Term *pl_named(Pl *p, Name interned, unsigned n) {
     t->name = interned;
     return t;
 }
+/* call/N extends the inner application. Neither an explicit module
+ * qualifier nor any part of the argument graph is an extra argument. */
+static inline Term *pl_extend_call(Arena *pool, Term *plain, Term *call) {
+    unsigned extra = pl_arity(call) - 1;
+    if (pl_arity(plain) > PL_MAX_ARITY - extra)
+        return NULL;
+    Term *result = cell(pool, FUNCTOR, pl_arity(plain) + extra);
+    result->name = pl_name(plain);
+    pl_fill(result, 0, pl_children(plain), pl_arity(plain));
+    pl_fill(result, pl_arity(plain), pl_children(call) + 1, extra);
+    return result;
+}
 static inline Term *functor(Pl *p, Name name, unsigned n) {
     return pl_named(p, intern(p, name), n);
 }
 static inline Term *atom(Pl *p, Name name) {
     return functor(p, name, 0);
+}
+/* In the SWI profile f and f() denote distinct data. Only a goal
+ * position forgets this distinction when entering the predicate f/0. */
+static inline Term *pl_application(Pl *p, Name name, unsigned arity) {
+    Term *t = pl_named(p, name, arity);
+    if (!arity)
+        t->tag = PL_NULLARY;
+    return t;
 }
 static inline Term *unary(Pl *p, Name name, Term *x) {
     Term *t = functor(p, name, 1);

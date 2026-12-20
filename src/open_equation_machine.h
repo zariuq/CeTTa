@@ -63,6 +63,12 @@ struct PettaProgram;
 struct PettaPlanNode;
 typedef struct CettaInvocation CettaInvocation;
 
+/* A dialect may expose a subexpression of an evaluated equation body.
+ * The decision reads the authored syntax. The expression and its borrowed
+ * plan move together, with the original match, bindings and continuation. */
+typedef bool (*CettaEquationBodyView)(Space *space, const Atom *lhs,
+    const Atom *source, Atom **body, const struct PettaPlanNode **plan);
+
 /* The host authorities the compiler consults. */
 typedef struct {
     void *context;
@@ -84,6 +90,7 @@ typedef struct {
     /* This entry returns its substituted RHS as data, as CALL_READY_DATA
      * does. Calls made by an evaluated body keep their own occurrence plans. */
     bool entry_body_is_data;
+    CettaEquationBodyView equation_body_view;
     /* Whether an expression inside an equation head is a relational
      * occurrence, evaluated after the structural match with its value
      * unified with the query subterm, rather than data.  It mirrors the

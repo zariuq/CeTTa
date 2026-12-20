@@ -270,6 +270,9 @@ typedef struct {
     void *context;
     const void *root;
     CettaCallResultPolicy result_policy;
+    /* Applying a symbol supplied as a value can enter an ordinary pure
+     * equation on ready operands. Recheck live redirects on every reuse. */
+    bool (*value_head_admitted)(Space *space, SymbolId head);
     CettaPreparedPureSourceRoleFn role;
     CettaPreparedPureSourceComputationFn computation;
     CettaPreparedPureSourceChildFn child;
@@ -305,6 +308,22 @@ typedef struct {
 CettaPreparedPureProgram *cetta_prepared_pure_program_compile(
     Space *space, Atom *expression,
     VarId accumulator_var, VarId item_var,
+    CettaGsltPureCallMode call_mode,
+    CettaPreparedPureBooleanValue boolean_value,
+    CettaPreparedPureConstructValue construct_value,
+    CettaPreparedPureConstructsExpression constructs_expression,
+    CettaPreparedPureOpaqueValue opaque_value,
+    CettaPreparedPureRegisterViewFn register_view,
+    CettaPreparedPureExpressionViewFn expression_view,
+    CettaPreparedPurePatternViewFn pattern_view,
+    const CettaPreparedPureSourceView *source_view,
+    bool total_structural_equality,
+    CettaMatchDecisionSemanticIdentity match_decision_semantics);
+
+/* The parameter vector is borrowed for compilation only. */
+CettaPreparedPureProgram *cetta_prepared_pure_program_compile_parameters(
+    Space *space, Atom *expression,
+    const VarId *parameters, uint32_t parameter_count,
     CettaGsltPureCallMode call_mode,
     CettaPreparedPureBooleanValue boolean_value,
     CettaPreparedPureConstructValue construct_value,
@@ -439,6 +458,13 @@ bool cetta_prepared_pure_program_execute(
 bool cetta_prepared_pure_program_execute_controlled(
     CettaPreparedPureProgram *program, Arena *arena,
     Atom *accumulator, Atom *item,
+    CettaPreparedPureInterruptPollFn interrupt_poll,
+    void *interrupt_context, CettaCallOutcome *outcome);
+
+/* A new vector of ready values is supplied at each invocation. */
+bool cetta_prepared_pure_program_execute_arguments(
+    CettaPreparedPureProgram *program, Arena *arena,
+    Atom *const *arguments, uint32_t argument_count,
     CettaPreparedPureInterruptPollFn interrupt_poll,
     void *interrupt_context, CettaCallOutcome *outcome);
 

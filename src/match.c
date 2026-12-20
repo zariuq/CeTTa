@@ -13344,8 +13344,7 @@ static bool simple_match_leaf(Atom *pattern, Atom *target) {
         case GV_BOOL:   return pattern->ground.bval == target->ground.bval;
         case GV_STRING: return atom_string_equal(pattern, target);
         case GV_BIGINT:
-            return cetta_bigint_compare_cstr(atom_bigint_cstr(pattern),
-                                            atom_bigint_cstr(target)) == 0;
+            return atom_bigint_equal(pattern, target);
         case GV_RATIONAL:
             return cetta_rational_compare_cstr(atom_rational_cstr(pattern),
                                                atom_rational_cstr(target)) == 0;
@@ -16995,10 +16994,9 @@ bool match_stored_grounded_equal(Atom *left,
                    left, rhs, tu_string_len(candidate_universe, right_id));
     }
     case GV_BIGINT: {
+        const char *lhs = atom_bigint_cstr(left);
         const char *rhs = tu_bigint_cstr(candidate_universe, right_id);
-        return tu_ground_kind(candidate_universe, right_id) == GV_BIGINT &&
-               rhs &&
-               cetta_bigint_compare_cstr(atom_bigint_cstr(left), rhs) == 0;
+        return lhs && rhs && strcmp(lhs, rhs) == 0;
     }
     case GV_RATIONAL: {
         const char *rhs = tu_rational_cstr(candidate_universe, right_id);

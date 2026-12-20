@@ -153,6 +153,11 @@ bool cetta_delay_bound(CettaDelayService *service, uint32_t trail_mark,
  * delayed goals. */
 bool cetta_delay_withdraw(CettaDelayService *service, uint32_t trail_mark,
                           VarId var);
+/* Remove this variable from each suspended goal's watch set. Goals
+ * with another watch retain their original queue order. Losing the
+ * last watch withdraws a goal without running it. */
+bool cetta_delay_unwatch(CettaDelayService *service, uint32_t trail_mark,
+                         VarId var);
 /* Take the oldest woken goal; false when the queue is empty. */
 bool cetta_delay_take_woken(CettaDelayService *service, uint32_t trail_mark,
                             CettaDelayGoal *goal);

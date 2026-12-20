@@ -7,6 +7,47 @@
 #include "lib_prolog.h"
 #include "petta_semantics.h"
 
+/* A value already demanded as a Predicate carries the internal
+ * compound tag. A woken goal can also have the source wrapper. */
+static inline bool petta_libpl_predicate_body(Atom *value, Atom **body) {
+    if (!value || !body)
+        return false;
+    if (atom_petta_prolog_compound_body(value, body) || atom_prolog_compound_body(value, body))
+        return true;
+    if (value->kind != ATOM_EXPR || value->expr.len != 2 ||
+        !atom_is_symbol(value->expr.elems[0], "Predicate"))
+        return false;
+    *body = value->expr.elems[1];
+    return *body != NULL;
+}
+
+static inline Atom *petta_libpl_error(Arena *arena, Atom *thrown) {
+    Atom *head = atom_symbol(arena, "Error");
+    if (!thrown || !head)
+        return NULL;
+    Atom *compound = NULL;
+    if (atom_petta_prolog_compound_body(thrown, &compound) && compound)
+        thrown = compound;
+    if (thrown->kind == ATOM_EXPR && thrown->expr.len == 3u &&
+        atom_is_symbol(thrown->expr.elems[0], "error")) {
+        return atom_expr3(arena, head,
+                          thrown->expr.elems[1], thrown->expr.elems[2]);
+    }
+    return atom_expr2(arena, head, thrown);
+}
+
+/* A predicate call inherits just the delayed goals connected to its
+ * arguments. Each answer replaces those goals with its own residuals. */
+typedef struct PettaLibplDelay {
+    const CettaDelayService *service;
+    Atom *carried;
+    Atom **carried_vars;
+    size_t carried_len;
+} PettaLibplDelay;
+
+bool petta_libpl_delay_collect(PettaLibplDelay *, Arena *, const Bindings *, Atom *);
+bool petta_libpl_delay_packet(const PettaLibplDelay *, Arena *, Atom *, Atom **);
+
 PeTTaNamedArity petta_libpl_named_arity(
     CettaLibPrologRuntime *runtime, SymbolId head,
     CettaExprLen supplied);
@@ -118,6 +159,8 @@ void petta_libpl_warn_redefined(
  * not started defines none, and is not started to say so. */
 bool petta_libpl_predicate_defined(
     CettaLibPrologRuntime *runtime, SymbolId name, size_t arity);
+/* Only a live, local dynamic definition can supply an absent equation. */
+bool petta_libpl_dynamic_rows(CettaLibPrologRuntime *, SymbolId, size_t);
 
 /* Whether NAME/ARITY is a function PeTTa's library defines, its predicate
  * still the library's own: no Prolog the program ran (a consult, an

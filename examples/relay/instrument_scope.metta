@@ -1,0 +1,26 @@
+; Each query inside independent has its own schematic variable.
+; The query written directly in the traversal shares its instrument.
+; All six readings can agree on one source only if it serves every key.
+(samples north a)
+(samples north b)
+(samples north c)
+(samples north d)
+(samples north e)
+(samples north f)
+(samples south a)
+(samples south b)
+(samples south c)
+(samples south d)
+(samples south e)
+(samples south f)
+(= (independent $k) (match &self (samples $instrument $k) $instrument))
+(= (same-source $keys)
+   (count (reify (map-atom $keys $k
+       (match &self (samples $instrument $k) $instrument)))))
+(= (all-sources $keys) (count (reify (map-atom $keys $k (independent $k)))))
+!(all-sources (a b c d e f))
+!(same-source (a b c d e f))
+!(remove-atom &self (quote (samples north a)))
+!(remove-atom &self (quote (samples south b)))
+!(all-sources (a b c d e f))
+!(same-source (a b c d e f))

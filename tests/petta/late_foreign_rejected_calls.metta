@@ -1,4 +1,4 @@
-!(callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl"))))
+!(progn (import! &self (library lib_import)) (callPredicate (Predicate (quote (consult "tests/petta/fixtures/late_foreign_continuation.pl")))))
 (= (reject_fold_step $item $acc) (let $acc $item $acc))
 (= (reject_fold_tail $x)
   (progn (import_prolog_function cold_dif)

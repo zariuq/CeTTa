@@ -1,5 +1,6 @@
 ; Binding declarations read from binder names, and the forward and converse clauses read under them.
-; docs/tcalc.md, section 11.  Imported by lib/tcalc_gslt.metta.
+; See docs/tcalc.md, section 11. Imported by lib/tcalc_gslt.metta.
+; The demand and direct compilers share the rule formations and lexical carrier choices.
 ;
 ; An equation's binder names give each metavariable its dependencies: the binders around its first
 ; occurrence on the matched side, by name, and at each occurrence the bound variables of those
@@ -820,3 +821,195 @@
      (and (gslt:canonical $r)
      (and (gslt:context-first-occur (gslt:instance-context $rule) $l)
           (gslt:all-binding-checks $rule $scope (gslt:names $l))))))))
+
+; A literal endpoint is checked at the sort of the other endpoint
+; when that sort admits the notation. A query may still ask about
+; a change of sort, and a named operation specifies its own sort.
+(= (gslt:literal-sort $terms $kind $expected $choices)
+   (if (== (gslt:collection-roles $terms $kind (some $expected)) LNil)
+       (gslt:choose-formation $choices) $expected))
+
+(= (gslt:formation-pair $mode $terms $lhs $rhs $left $right $base)
+   (let* (($domain (gslt:dedup (gslt:append $left (gslt:append $right $base))))
+          ($inputs (if (== $left LNil) $domain $left))
+          ($outputs (if (== $right LNil) $domain $right)))
+     (case ($mode $lhs $rhs)
+       (((homogeneous $_source $_target) (let $sort (gslt:choose-formation $domain) ($sort $sort)))
+        ((rewrite $_left (coll $k $_items $_tail))
+         (let $input (gslt:choose-formation $inputs)
+           ($input (gslt:literal-sort $terms $k $input $outputs))))
+        ((rewrite (coll $k $_items $_tail) $_right)
+         (let $output (gslt:choose-formation $outputs)
+           ((gslt:literal-sort $terms $k $output $inputs) $output)))
+        ($_mode ((gslt:choose-formation $inputs) (gslt:choose-formation $outputs)))))))
+
+(= (gslt:formation-context $terms $types $premises $bound $lhs $rhs)
+   (gslt:reading-context (schema $types $premises $lhs $rhs)
+     (gslt:append (gslt:occurrences $terms $bound unsorted $lhs)
+                  (gslt:occurrences $terms $bound unsorted $rhs))))
+
+; A bare transition endpoint may be the only occurrence of a variable.
+; At that position the result can have any supplied root sort, including
+; sorts different from the one determined by the subject.
+(= (gslt:end-variable $term)
+   (case $term (((fvar $name) (LCons $name LNil)) ($other LNil))))
+(= (gslt:open-ports LNil) LNil)
+(= (gslt:open-ports (LCons $p $ps))
+   (let $tail (gslt:open-ports $ps)
+     (case $p
+       (((step $x $y) (gslt:append (gslt:end-variable $x) (gslt:append (gslt:end-variable $y) $tail)))
+        ((path $x $y) (gslt:append (gslt:end-variable $x) (gslt:append (gslt:end-variable $y) $tail)))
+        ($other $tail)))))
+
+(= (gslt:complete-ports $domain $open $context LNil) $context)
+(= (gslt:complete-ports $domain $open $context (LCons $name $names))
+   (if (== (gslt:lookup-type $context $name) none)
+       (if (gslt:member $name $open)
+           (let $sort (gslt:choose-formation $domain)
+             (gslt:complete-ports $domain $open (gslt:append $context (LCons ($name $sort) LNil)) $names))
+           (empty))
+       (gslt:complete-ports $domain $open $context $names)))
+
+(= (gslt:available-contexts $mode $sorts $terms $rs (schema $ctx $ps $l $r) $found)
+   (let* (($schema (schema $ctx $ps $l $r))
+          ($open (if (== $mode directional) (gslt:open-ports $ps) LNil)))
+     (if (or (== $open LNil) (gslt:has-indexed $terms))
+         (gslt:oks (gslt:checked-readings $mode $terms $rs $schema $found))
+         (let* (($rows (gslt:premises-readings $mode $terms $rs $schema $found $ps))
+                ($contexts (gslt:oks (gslt:check-readings-open $schema $rows)))
+                ($variables (gslt:schema-variables $schema)))
+           (gslt:tuple-list (collapse
+             (gslt:complete-ports (gslt:root-types $sorts) $open (gslt:choose-formation $contexts) $variables)))))))
+
+; A variable that occurs only between two relation calls can get its sort
+; from another rule of the presentation. Keep local readings when available.
+(= (gslt:formation-contexts $mode (language $name $types $terms $laws $rules) $schema $occurrences)
+   (let* (($raw (gslt:unwrap-types $types))
+          ($idx (gslt:language-term-index (language $name $types $terms $laws $rules)))
+          ($declared (gslt:declared-calls $types))
+          ($local (gslt:available-contexts $mode $raw $idx (CallContext $declared LNil) $schema $occurrences)))
+     (if (or (not (== $local LNil)) (== (gslt:schema-calls $schema) LNil)) $local
+         (case (case $idx
+                 (((TermIndexRef $_id $_names $_terms $_index (some $pre)) $pre)
+                  ((TermIndexRef $_id $_names $_terms $_index none) (Err no-calls))
+                  ($plain (gslt:infer-signatures $idx (gslt:append $laws $rules)))))
+           (((Ok $signatures) (gslt:available-contexts $mode $raw $idx (CallContext $declared $signatures)
+                                                       $schema $occurrences))
+            ($other LNil))))))
+
+(= (gslt:rule-formation $mode $calls $language $types $premises $bound $lhs $rhs)
+   (let* (($terms (gslt:language-term-index $language))
+          ($left-sorts (gslt:formation-candidates $language $types $bound $lhs))
+          ($right-sorts (gslt:formation-candidates $language $types $bound $rhs))
+          ($seed (if (or (== $left-sorts LNil) (== $right-sorts LNil))
+                     (gslt:formation-context $terms $types $premises $bound $lhs $rhs) $types))
+          ($sources (gslt:dedup (if (== $left-sorts LNil)
+                                    (gslt:formation-candidates $language $seed $bound $lhs) $left-sorts)))
+          ($targets (gslt:dedup (if (== $right-sorts LNil)
+                                    (gslt:formation-candidates $language $seed $bound $rhs) $right-sorts)))
+          ($base (if (or (== $mode homogeneous) (or (== $sources LNil) (== $targets LNil)))
+                     (gslt:root-types (gslt:language-types $language)) LNil))
+          (($source $target) (gslt:formation-pair $mode $terms $lhs $rhs $sources $targets $base)))
+     (gslt:formation-at $mode $calls $language $types $premises $bound $lhs $rhs $source $target)))
+
+; At matching literal roots, pass the chosen head into the output.
+; The children and any remainders still have their own formation sites.
+(= (gslt:result-annotations $mode $language $context $bound $target $lhs $rhs $left)
+   (case ($mode $lhs $rhs)
+     ((($how (coll $k $_items $_tail) (coll $k $xs $rest))
+       (if (or (== $how rewrite) (== $how homogeneous))
+           (let (some $role) (gslt:lookup-type $left LNil)
+             (gslt:collection-annotations $language $context $bound LNil $k $xs $rest $role))
+           (gslt:carrier-annotations $language $context $bound LNil $target $rhs)))
+      ($_other (gslt:carrier-annotations $language $context $bound LNil $target $rhs)))))
+
+; Inferred and ascribed endpoints share one occurrence context. In
+; particular the same free name cannot be assigned two different sorts.
+(= (gslt:formation-at $mode $calls $language $types $premises $bound $lhs $rhs $source $target)
+   (let* (($terms (gslt:language-term-index $language))
+          ($occurrences (gslt:append (gslt:occurrences $terms $bound $source $lhs)
+                                    (gslt:occurrences $terms $bound $target $rhs)))
+          ($context (gslt:choose-formation (gslt:dedup
+                      (gslt:formation-contexts $calls $language (schema $types $premises $lhs $rhs) $occurrences))))
+          ($left (gslt:carrier-annotations $language $context $bound LNil $source $lhs))
+          ($right (gslt:result-annotations $mode $language $context $bound $target $lhs $rhs $left)))
+     (Formation $source $target $context $left $right)))
+
+; Ambiguity is a property of the successful formations at a literal
+; root. A structural argument of a named application has its own sort.
+(= (literal:head $owners $view)
+   (case (gslt:lookup-type $view LNil)
+     (((some (Operation $name $_arguments))
+       (case (gslt:lookup-type $owners $name)
+         (((some marked) LNil) ((some $_owner) (LCons $name LNil)) (none LNil))))
+      ($_other LNil))))
+(= (literal:preferred $owners LNil) LNil)
+(= (literal:preferred $owners (LCons (Formation $s $t $ctx $left $right) $rest))
+   (let* (($tail (literal:preferred $owners $rest))
+          ($head (gslt:lookup-type $left LNil))
+          ($typed (case $head
+            (((some (Operation $name $_arguments)) (== (gslt:lookup-type $owners $name) (some by-sort)))
+             ($_other False)))))
+     (if $typed $tail (LCons (Formation $s $t $ctx $left $right) $tail))))
+(= (literal:heads $owners $side LNil) LNil)
+(= (literal:heads $owners $side (LCons (Formation $_source $_target $_context $left $right) $rest))
+   (gslt:dedup-append (literal:head $owners (if (== $side left) $left $right))
+                     (literal:heads $owners $side $rest)))
+(= (literal:ambiguous $owners $side $term $forms)
+   (case $term
+     (((coll $_kind $_items $_tail)
+       (let $heads (literal:heads $owners $side $forms)
+         (case $heads
+           (((LCons $_first (LCons $_second $_more)) (some (gslt:bad "ambiguous collection literal" ($side $heads))))
+            ($_fewer none)))))
+      ($_other none))))
+(= (literal:checked $terms $owners $lhs $rhs LNil)
+   (case (gslt:bad-in ((gslt:rekind (diagnose $owners) $terms none $lhs)
+                       (gslt:rekind (diagnose $owners) $terms none $rhs)))
+     (((some $bad) $bad) (none (empty)))))
+(= (literal:checked $terms $owners $lhs $rhs (LCons $first $rest))
+   (let* (($all (LCons $first $rest))
+          ($forms (case ($lhs $rhs)
+                    ((((coll $k $_ls $_lt) (coll $k $_rs $_rt)) (literal:preferred $owners $all))
+                     ($_other $all)))))
+     (literal:unambiguous $owners $lhs $rhs $forms)))
+(= (literal:unambiguous $owners $lhs $rhs $forms)
+   (case (literal:ambiguous $owners left $lhs $forms)
+     (((some $bad) $bad)
+      (none (case (literal:ambiguous $owners right $rhs $forms)
+              (((some $bad) $bad) (none (gslt:choose-formation $forms))))))))
+(= (literal:formation $key $mode (language $name $sorts $terms $eqs $rules) $types $premises $lhs $rhs)
+   (let $lang (language $name $sorts $terms $eqs $rules)
+     (case (gslt:lookup-type (literal:scopes $sorts) $key)
+       (((some (LCons $x (LCons $y $ys)))
+         (literal:checked (gslt:language-term-index $lang) (LCons $x (LCons $y $ys)) $lhs $rhs
+            (gslt:tuple-list (collapse (gslt:rule-formation $mode directional $lang $types $premises LNil $lhs $rhs)))))
+        ($_other (gslt:rule-formation $mode directional $lang $types $premises LNil $lhs $rhs))))))
+
+; Both compilers place the selected collection heads at their original
+; addresses. One keeps the binding declaration, the other applies its
+; arguments at the individual occurrences.
+(= (gslt:variable-in-view keep $side $path $name $depth) (fvar $name))
+(= (gslt:pattern-in-view $mode $view $side $depth $path $term)
+   (case $term
+     (((fvar $name) (gslt:variable-in-view $mode $side $path $name $depth))
+      ((apply $head $args) (apply $head (gslt:arguments-in-view $mode $view $side $depth $path 0 $args)))
+      ((lambda $name $body)
+       (lambda $name (gslt:pattern-in-view $mode $view $side (+ $depth 1) (gslt:append $path (LCons 0 LNil)) $body)))
+      ((mlambda $arity $names $body)
+       (mlambda $arity $names (gslt:pattern-in-view $mode $view $side (+ $depth $arity)
+                         (gslt:append $path (LCons 0 LNil)) $body)))
+      ((subst $body $value)
+       (subst (gslt:pattern-in-view $mode $view $side (+ $depth 1) (gslt:append $path (LCons 0 LNil)) $body)
+              (gslt:pattern-in-view $mode $view $side $depth (gslt:append $path (LCons 1 LNil)) $value)))
+      ((coll $kind $members $rest)
+       (let $literal (coll $kind (gslt:arguments-in-view $mode $view $side $depth $path 0 $members) $rest)
+         (case (gslt:lookup-type $view $path)
+           (((some (Operation $head $element)) (apply $head (LCons $literal LNil)))
+            ($other $literal)))))
+      ($other $term))))
+
+(= (gslt:arguments-in-view $mode $view $side $depth $path $port LNil) LNil)
+(= (gslt:arguments-in-view $mode $view $side $depth $path $port (LCons $term $rest))
+   (LCons (gslt:pattern-in-view $mode $view $side $depth (gslt:append $path (LCons $port LNil)) $term)
+     (gslt:arguments-in-view $mode $view $side $depth $path (+ $port 1) $rest)))

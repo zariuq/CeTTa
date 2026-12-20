@@ -160,7 +160,7 @@
       "file": "tests/petta/typed_acceptance/repros/53_structural_component_mismatch.metta",
       "id": "53_structural_component_mismatch|strict",
       "source_root": "candidate",
-      "source_sha256": "7ffd671a414c3f8921992009f4cac4f0e36b7493138d2977634dadf06049fd59"
+      "source_sha256": "806bfc61662a3beeac263fe11a4939e104fe5709ea792922a660155142ec53a8"
     },
     {
       "arguments": [
@@ -818,7 +818,7 @@
       "file": "tests/petta/typed_acceptance/repros/38_deferred_runtime_classifier_reestablish.metta",
       "id": "38_deferred_runtime_classifier_reestablish|default",
       "source_root": "candidate",
-      "source_sha256": "867a92eba139452b0855d64a0b185fedb638158187521753b409189ee3b12bc3"
+      "source_sha256": "a8df384addb3a581a1a0768e85b0df833d992d3811eebb9cfc3023f6a04ba27b"
     },
     {
       "arguments": [

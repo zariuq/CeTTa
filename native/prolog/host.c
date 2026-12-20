@@ -2,15 +2,24 @@
 #define _GNU_SOURCE
 #include "internal.h"
 #include "petta_runtime.h"
+#include "petta_priority_heap.h"
 #include <time.h>
 #include <errno.h>
 #include "utf8.h"
+#include "native_sha256.h"
 #include "text_source.h"
 #include "src/library.h"
 #include "library_fs.h"
+#include "proc_child.h"
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <locale.h>
+
+#if defined(__linux__)
+#include <pthread.h>
+#include <dlfcn.h>
+#endif
 
 #if defined(__has_include)
 #if __has_include(<pcre2.h>) && !defined(__EMSCRIPTEN__)
@@ -20,6 +29,90 @@
 #include <dlfcn.h>
 #endif
 #endif
+
+/* The same SHA-256 provider is available in every CeTTa build.
+ * The other digest sizes can use the host's OpenSSL 3 provider. */
+#if defined(__linux__)
+typedef struct ossl_lib_ctx_st DigestContext;
+static int (*digest)(DigestContext *, const char *, const char *, const void *,
+                     size_t, unsigned char *, size_t *);
+static void load_digests(void) {
+    void *lib = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL);
+    if (lib) {
+        digest = dlsym(lib, "EVP_Q_digest");
+        if (!digest)
+            dlclose(lib);
+    }
+}
+#endif
+static bool sha_hash(Pl *p, Term *call) {
+    Term *method = arg(call, 0), *encoding = arg(call, 1), *data = arg(call, 2);
+    if (pl_tag(method) == VARIABLE || pl_tag(encoding) == VARIABLE || pl_tag(data) == VARIABLE)
+        return pl_instantiation(p);
+    bool octets = has(encoding, "octet", 0);
+    if (!octets && !has(encoding, "utf8", 0))
+        return pl_domain(p, "encoding", encoding);
+    if (!has(method, "sha1", 0) && !has(method, "sha224", 0) && !has(method, "sha256", 0) &&
+        !has(method, "sha384", 0) && !has(method, "sha512", 0))
+        return pl_domain(p, "algorithm", method);
+    Name text = NULL;
+    size_t size;
+    if (is_atom(data) || pl_tag(data) == PL_TEXT_STRING) {
+        text = pl_as_text(p, data);
+        size = strlen(text);
+    } else if (pl_is_cell(p, data) || pl_is_nil(p, data)) {
+        if (!pl_items(p, data, false, NULL, &size))
+            return false;
+    } else
+        return pl_type(p, "string", data);
+
+    ArenaMark mark = arena_mark(&p->scratch);
+    if (size > SIZE_MAX / 4)
+        pl_exhausted();
+    uint8_t *bytes = pl_raw(&p->scratch, size ? 4 * size : 1);
+    size_t len = 0;
+    bool codes = !text && size && !is_atom(arg(data, 0));
+    while (text ? *text != 0 : pl_is_cell(p, data)) {
+        int c;
+        if (text)
+            c = pl_code(&text);
+        else {
+            c = pl_character(p, arg(data, 0), codes);
+            data = arg(data, 1);
+        }
+        if (c < 0 || (octets && c > 255)) {
+            arena_reset(&p->scratch, mark);
+            return p->error ? false : pl_error(p, "representation_error", "encoding", NULL);
+        }
+        if (octets)
+            bytes[len++] = (uint8_t)c;
+        else
+            len += cetta_utf8_encode(c, bytes + len);
+    }
+    uint8_t hash[64];
+    size_t n = 0;
+    if (has(method, "sha256", 0)) {
+        CettaNativeSha256 state;
+        cetta_native_sha256_init(&state);
+        cetta_native_sha256_update(&state, bytes, len);
+        cetta_native_sha256_finish(&state, hash);
+        n = 32;
+    } else {
+#if defined(__linux__)
+        static pthread_once_t once = PTHREAD_ONCE_INIT;
+        pthread_once(&once, load_digests);
+        if (digest && !digest(NULL, pl_name(method), NULL, bytes, len, hash, &n))
+            n = 0;
+#endif
+    }
+    arena_reset(&p->scratch, mark);
+    if (!n)
+        return pl_error(p, "existence_error", "digest", method);
+    Term *result = nil(p);
+    while (n)
+        result = cons(p, integer(p, hash[--n]), result);
+    return unify(p, arg(call, 3), result);
+}
 
 static bool number(Pl *p, Term *x, double *out) {
     if (pl_tag(x) == INTEGER)
@@ -124,7 +217,195 @@ static locale_t time_locale(Pl *p) {
     }
     return (locale_t)p->time_locale;
 }
+/* A pid is an observation, not permission to wait for an arbitrary host
+ * child. The session owns each child until process_wait or shutdown.
+ * Starting a process is an effect and survives a logical retry. */
+typedef struct PlProcess {
+    pid_t pid;
+    struct PlProcess *next;
+} PlProcess;
+
+static int finish_process(PlProcess **link, bool cancel) {
+    PlProcess *child = *link;
+    *link = child->next;
+    pid_t pid = child->pid;
+    free(child);
+    int status;
+    pid_t got;
+    do got = waitpid(pid, &status, cancel ? WNOHANG : 0); while (got < 0 && errno == EINTR);
+    if (!got) {
+        kill(pid, SIGKILL);
+        do got = waitpid(pid, &status, 0); while (got < 0 && errno == EINTR);
+    }
+    return got == pid ? status : -1;
+}
+
+static Term *process_status(Pl *p, int status) {
+    if (status < 0)
+        return NULL;
+    if (WIFEXITED(status))
+        return unary(p, "exit", integer(p, WEXITSTATUS(status)));
+    if (WIFSIGNALED(status))
+        return unary(p, "killed", integer(p, WTERMSIG(status)));
+    return NULL;
+}
+
+static bool wait_process(Pl *p, Term *id, Term *out) {
+    if (pl_tag(id) != INTEGER)
+        return pl_type(p, "integer", id);
+    if (pl_i64(id) < 1)
+        return pl_domain(p, "not_less_than_one", id);
+    PlProcess **link = &p->processes;
+    while (*link && (*link)->pid != pl_i64(id))
+        link = &(*link)->next;
+    Term *status = *link ? process_status(p, finish_process(link, false)) : NULL;
+    return status ? unify(p, out, status) : pl_error(p, "system_error", NULL, NULL);
+}
+
+static Name process_word(Pl *p, Term *term) {
+    Name text = has(term, "file", 1) ? pl_as_text(p, arg(term, 0)) : pl_atomic_text(p, term);
+    if (text && strstr(text, "\xc0\x80")) {
+        pl_domain(p, "zero_free_text", term);
+        return NULL;
+    }
+    return text;
+}
+
+static bool process_list(Pl *p, Term *list, size_t *n) {
+    Term *tail = pl_list_tail(list, n, true);
+    if (!tail)
+        return pl_type(p, "list", list);
+    return pl_is_nil(p, tail) || pl_instantiation(p);
+}
+
+static Name process_argument(Pl *p, Term *item) {
+    if (!has(item, "[|]", 2) && !pl_is_nil(p, item))
+        return process_word(p, item);
+    size_t n;
+    if (!process_list(p, item, &n))
+        return NULL;
+    Name *parts = pl_raw(p->heap, n * sizeof(*parts));
+    size_t size = 1;
+    for (size_t i = 0; i < n; ++i, item = arg(item, 1)) {
+        if (!(parts[i] = process_word(p, arg(item, 0))))
+            return NULL;
+        if (strlen(parts[i]) > SIZE_MAX - size)
+            pl_exhausted();
+        size += strlen(parts[i]);
+    }
+    char *result = pl_raw(p->heap, size), *end = result;
+    for (size_t i = 0; i < n; ++i)
+        end = stpcpy(end, parts[i]);
+    *end = 0;
+    return result;
+}
+
+extern char **environ;
+static bool create_process(Pl *p, Term *spec, Term *args, Term *opts) {
+    bool search = has(spec, "path", 1);
+    Name name = process_word(p, search ? arg(spec, 0) : spec);
+    if (!name)
+        return false;
+    char resolved[PATH_MAX];
+    if (search) {
+        if (!cetta_proc_find_program(name, resolved, sizeof resolved))
+            return pl_error(p, "existence_error", "source_sink", spec);
+        name = resolved;
+    }
+    size_t argc;
+    if (!process_list(p, args, &argc) || !process_list(p, opts, NULL))
+        return false;
+    if (argc > SIZE_MAX / sizeof(char *) - 2)
+        pl_exhausted();
+    char **argv = pl_raw(p->heap, (argc + 2) * sizeof(*argv));
+    argv[0] = (char *)name;
+    for (size_t i = 1; i <= argc; i++, args = arg(args, 1))
+        if (!(argv[i] = (char *)process_argument(p, arg(args, 0))))
+            return false;
+    argv[argc + 1] = NULL;
+    Name cwd = ".";
+    Term *id = NULL;
+    FILE *io[3] = {p->user_in->file, p->user_out->file, p->err};
+    for (; !pl_is_nil(p, opts); opts = arg(opts, 1)) {
+        Term *opt = arg(opts, 0);
+        if (pl_tag(opt) == VARIABLE)
+            return pl_instantiation(p);
+        if (has(opt, "process", 1)) {
+            id = arg(opt, 0);
+        } else if (has(opt, "cwd", 1)) {
+            if (!(cwd = process_word(p, arg(opt, 0))))
+                return false;
+        } else {
+            int k = has(opt, "stdin", 1) ? 0 : has(opt, "stdout", 1) ? 1 :
+                    has(opt, "stderr", 1) ? 2 : -1;
+            if (k < 0)
+                return pl_domain(p, "process_option", opt);
+            Term *v = arg(opt, 0);
+            if (has(v, "null", 0))
+                io[k] = NULL;
+            else if (has(v, "stream", 1)) {
+                Stream *s = pl_select_stream(p, arg(v, 0), k == 0, -1);
+                if (!s)
+                    return false;
+                io[k] = s->file;
+            } else if (!has(v, "std", 0))
+                return pl_domain(p, "process_option", opt);
+        }
+    }
+    int fd[3];
+    for (int i = 0; i < 3; i++) {
+        fd[i] = io[i] ? fileno(io[i]) : -1;
+        if (io[i] && (fd[i] < 0 || (i && fflush(io[i]))))
+            return pl_error(p, "system_error", NULL, NULL);
+    }
+    PlProcess *child = malloc(sizeof(*child));
+    if (!child)
+        pl_exhausted();
+    int report[2];
+    int sink = !io[1] || !io[2] ? open("/dev/null", O_WRONLY | O_CLOEXEC) : -1;
+    if (((!io[1] || !io[2]) && sink < 0) || pipe2(report, O_CLOEXEC)) {
+        if (sink >= 0)
+            close(sink);
+        free(child);
+        return pl_error(p, "system_error", NULL, NULL);
+    }
+    pid_t pid = cetta_proc_start(name, argv, environ, cwd, fd[0],
+                                 io[1] ? fd[1] : sink, io[2] ? fd[2] : sink, report[1]);
+    close(report[1]);
+    if (sink >= 0)
+        close(sink);
+    int error[2] = {0};
+    ssize_t n;
+    do n = read(report[0], error, sizeof error); while (n < 0 && errno == EINTR);
+    close(report[0]);
+    if (pid < 0) {
+        free(child);
+        return pl_error(p, "resource_error", "processes", NULL);
+    }
+    *child = (PlProcess){pid, p->processes};
+    p->processes = child;
+    if (n != 0) {
+        finish_process(&p->processes, true);
+        if (error[0] == CETTA_PROC_CHILD_EXEC && error[1] == ENOENT)
+            return pl_error(p, "existence_error", "source_sink", spec);
+        return pl_error(p, "system_error", NULL, NULL);
+    }
+    if (id) {
+        if (unify(p, id, integer(p, pid)))
+            return true;
+        finish_process(&p->processes, true);
+        return false;
+    }
+    int status = finish_process(&p->processes, false);
+    if (!status)
+        return true;
+    Term *out = process_status(p, status);
+    return out ? pl_error(p, "process_error", name, out) : pl_error(p, "system_error", NULL, NULL);
+}
+
 void pl_host_free(Pl *p) {
+    while (p->processes)
+        finish_process(&p->processes, true);
     if (p->time_locale)
         freelocale((locale_t)p->time_locale);
     p->time_locale = NULL;
@@ -340,6 +621,38 @@ static bool statistics(Pl *p, Term *key, Term *value) {
     return pl_tag(value) == VARIABLE ? unify(p, value, pl_list(p, pair + i, 2 - i)) : pl_is_nil(p, value);
 }
 
+static const struct {
+    const char *name;
+    unsigned arity;
+} heap_predicates[] = {{"empty_heap", 1},
+                       {"add_to_heap", 4},
+                       {"get_from_heap", 4},
+                       {"min_of_heap", 3},
+                       {"heap_size", 2}};
+bool pl_heap_op(const char *name, unsigned *arity) {
+    for (size_t i = 0; i < sizeof(heap_predicates) / sizeof(heap_predicates[0]); i++)
+        if (!strcmp(name, heap_predicates[i].name)) {
+            *arity = heap_predicates[i].arity;
+            return true;
+        }
+    return false;
+}
+
+static PlRelationResult heap_call(Arena *a, Atom **terms, unsigned n) {
+    PettaPriorityHeapAnswer answer;
+    switch (petta_priority_heap_relation(a, atom_expr(a, terms, n - 1), &answer)) {
+    case PETTA_PRIORITY_HEAP_NO_ANSWER: return PL_RELATION_FAIL;
+    case PETTA_PRIORITY_HEAP_DECLINED: return PL_RELATION_TYPE;
+    case PETTA_PRIORITY_HEAP_CAPACITY: return PL_RELATION_MEMORY;
+    case PETTA_PRIORITY_HEAP_ANSWER: break;
+    }
+    if (answer.key) {
+        terms[2] = answer.key;
+        terms[3] = answer.value;
+    }
+    terms[n - 1] = answer.result;
+    return PL_RELATION_OK;
+}
 unsigned pl_host_arity(Name name, unsigned libraries) {
     static const struct {
         Name name;
@@ -349,6 +662,8 @@ unsigned pl_host_arity(Name name, unsigned libraries) {
                       {"format_time", 3, 0},
                       {"read_file_to_string", 3, 0},
                       {"process_id", 1, PL_PROCESS},
+                      {"process_create", 3, PL_PROCESS},
+                      {"process_wait", 2, PL_PROCESS},
                       {"make_directory_path", 1, PL_FILESEX},
                       {"random_between", 3, PL_RANDOM},
                       {"atom_to_term", 3, 0},
@@ -369,6 +684,21 @@ unsigned pl_host_arity(Name name, unsigned libraries) {
 }
 bool pl_host_builtin(Pl *p, Term *call, unsigned libraries, bool *found) {
     *found = true;
+    if (has(call, "sha_hash", 4))
+        return sha_hash(p, call);
+    unsigned arity;
+    if ((libraries & PL_HEAPS) && pl_heap_op(pl_name(call), &arity) && arity == pl_arity(call)) {
+        switch (pl_petta_relation(p, p->heap, call, heap_call)) {
+        case PL_RELATION_MEMORY: pl_exhausted();
+        case PL_RELATION_FAIL: return false;
+        case PL_RELATION_TYPE: return pl_type(p, "heap", arg(call, 0));
+        case PL_RELATION_OK: return true;
+        }
+    }
+    if ((libraries & PL_PROCESS) && has(call, "process_create", 3))
+        return create_process(p, arg(call, 0), arg(call, 1), arg(call, 2));
+    if ((libraries & PL_PROCESS) && has(call, "process_wait", 2))
+        return wait_process(p, arg(call, 0), arg(call, 1));
     if ((libraries & PL_PROCESS) && has(call, "process_id", 1))
         return unify(p, arg(call, 0), integer(p, getpid()));
     if ((libraries & PL_FILESEX) && has(call, "make_directory_path", 1)) {

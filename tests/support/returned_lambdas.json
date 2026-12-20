@@ -1,4 +1,60 @@
 {
+  "duplicate-sources": {
+    "source": [
+      "(= (mk $x) (|-> ($y) (pair $x $y $x)))",
+      "(= (mk $a) (|-> ($b) (pair $a $b $a)))",
+      "!(collapse ((mk 1) 3))",
+      "!(add-atom &self (= (mk $k) (|-> ($z) (pair $k $z $k))))",
+      "!(collapse ((mk 2) 3))",
+      "!(collapse (match &self (= (mk $c) (|-> ($v) (pair $c $v $c))) found))",
+      "!(remove-atom &self (= (mk $u) (|-> ($w) (pair $u $w $u))))",
+      "!(collapse ((mk 2) 3))",
+      "!(collapse (match &self (= (mk $c) (|-> ($v) (pair $c $v $c))) found))"
+    ],
+    "answers": [
+      "((pair 1 3 1) (pair 1 3 1))", "true",
+      "((pair 2 3 2) (pair 2 3 2) (pair 2 3 2))", "(found found found)",
+      "true", "(((mk 2) 3))", "()"
+    ]
+  },
+  "equation-source": {
+    "source": [
+      "(= (n $x) (|-> ($y) (+ $x $y)))",
+      "(= (use $x) (map-atom (1 2) $z ((|-> ($y) (+ $x $y)) $z)))",
+      "!(collapse (match &self (= (n $c) (|-> ($a) (+ $c $a))) (let $c 4 (let $a 7 (Pair $c $a)))))",
+      "!(collapse ((n 4) 7))",
+      "!(let $f (n 8) (let $_ (remove-atom &self (= (n $a) (|-> ($b) (+ $a $b)))) ($f 1)))",
+      "!(collapse ((n 2) 5))",
+      "!(use 10)",
+      "!(remove-atom &self (= (use $x) (map-atom (1 2) $z ((|-> ($y) (+ $x $y)) $z))))",
+      "!(collapse (use 10))"
+    ],
+    "answers": ["((Pair 4 7))", "(11)", "9", "(((n 2) 5))", "(11 12)", "true", "((use 10))"]
+  },
+  "arrow-valued-expression": {
+    "source": [
+      "(: m (-> Number (-> Number Number)))",
+      "(: n (-> Number (-> Number Number)))",
+      "(: other (-> Number (-> String Number)))",
+      "(= (m $x) (n $x))",
+      "(= (m $x) (other $x))",
+      "(= (m $x) (unknown $x))",
+      "!(collapse (m 4))"
+    ],
+    "answers": ["((n 4))"]
+  },
+  "empty-application": {
+    "source": [
+      "(: f (-> Atom Atom %Undefined%))",
+      "(= (f $x $y) (got $x $y))",
+      "!(collapse ((f) (+ 1 2) (+ 3 4)))",
+      "(: g (-> Number Number Number))",
+      "(= (g $x $y) (+ $x $y))",
+      "!(collapse ((g) (+ 1 2) (+ 3 4)))",
+      "!(collapse ((g) wrong 3))"
+    ],
+    "answers": ["((got (+ 1 2) (+ 3 4)))", "(10)", "()"]
+  },
   "sealed": {
     "source": [
       "!(let $k (quote (+ 1 2)) (sealed ($z) (let $z a (Got $k $z))))",
@@ -276,5 +332,85 @@
       "!(collapse (match &self (hit $z) $z))"
     ],
     "answers": ["()", "(6)", "(3)"]
+  },
+  "overload-choice": {
+    "source": [
+      "(: maker (-> Number (-> Number Number)))",
+      "(: maker (-> String (-> String String)))",
+      "(= (maker $x) (|-> ($y) (let $_ (add-atom &self (used $y)) $y)))",
+      "!(collapse ((maker 2) 1))",
+      "!(collapse (let $f (maker \"a\") ($f \"b\")))",
+      "!(collapse ((maker 2) \"bad\"))",
+      "!(collapse ((maker \"a\") 1))",
+      "!(collapse (match &self (used $v) $v))",
+      "!(get-type (maker 1))",
+      "!(get-type (maker \"a\"))"
+    ],
+    "answers": ["(1)", "(\"b\")", "()", "()", "(1 \"b\")", "(-> Number Number)", "(-> String String)"]
+  },
+  "polymorphic-composition": {
+    "source": [
+      "(: compose (-> (-> $b $c) (-> $a $b) (-> $a $c)))",
+      "(= (compose $f $g) (|-> ($x) ($f ($g $x))))",
+      "(: inc (-> Number Number))",
+      "(= (inc $x) (+ $x 1))",
+      "!(collapse ((compose inc inc) 1))",
+      "!(collapse ((compose inc inc) \"bad\"))",
+      "(: flip (-> (-> $a $b $c) (-> $b $a $c)))",
+      "(= (flip $f) (|-> ($x $y) ($f $y $x)))",
+      "(: sub (-> Number Number Number))",
+      "(= (sub $x $y) (- $x $y))",
+      "!(collapse (((flip sub) 1) 10))"
+    ],
+    "answers": ["(3)", "()", "(9)"]
+  },
+  "polymorphic-constant": {
+    "source": [
+      "(: konst (-> $a (-> $b $a)))",
+      "(= (konst $x) (|-> ($y) $x))",
+      "!(collapse (let $f (konst 1) (Pair ($f 2) ($f \"s\"))))",
+      "!(collapse ((konst \"one\") 2))"
+    ],
+    "answers": ["((Pair 1 1))", "(\"one\")"]
+  },
+  "overlap-effect": {
+    "source": [
+      "(: mk (-> Number (-> Number Number)))",
+      "(: mk (-> Number (-> %Undefined% %Undefined%)))",
+      "(= (mk $x) (|-> ($y) (let $_ (add-atom &self (ran $y)) (+ $x $y))))",
+      "!(collapse ((mk 1) 2))",
+      "!(collapse (match &self (ran $v) $v))"
+    ],
+    "answers": ["(3)", "(2)"]
+  },
+  "overlap-prefix": {
+    "source": [
+      "(: mk (-> Number (-> Number Number Number)))",
+      "(: mk (-> Number (-> String String String)))",
+      "(= (mk $x) (|-> ($y $z) (let $_ (add-atom &self (ran $z)) $y)))",
+      "!(collapse (let $f ((mk 1) 2) ($f 3)))",
+      "!(collapse (((mk 1) \"ok\") \"ok\"))",
+      "!(collapse (((mk 1) \"bad\") 4))",
+      "!(collapse (match &self (ran $v) $v))"
+    ],
+    "answers": ["(2)", "(\"ok\")", "()", "(3 \"ok\")"]
+  },
+  "returned-late": {
+    "source": [
+      "(: mk (-> Number (-> Number Number)))",
+      "(: mk (-> String (-> String String)))",
+      "(= (ask $x) (mk $x))",
+      "!(collapse (ask 1))",
+      "(= (mk $x) (|-> ($y) $y))",
+      "!(collapse ((ask 1) 3))",
+      "!(remove-atom &self (= (mk $x) $body))",
+      "!(collapse (ask 1))",
+      "!(collapse (let (mk 99) (ask 1) (add-atom &self wrong)))",
+      "!(collapse (match &self wrong wrong))",
+      "!(add-atom &self (= (mk $x) (|-> ($y) $x)))",
+      "!(collapse ((ask 1) 3))",
+      "!(collapse ((ask \"a\") \"b\"))"
+    ],
+    "answers": ["((mk 1))", "(3)", "true", "((mk 1))", "()", "()", "true", "(1)", "(\"a\")"]
   }
 }

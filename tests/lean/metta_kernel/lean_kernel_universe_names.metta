@@ -43,4 +43,44 @@
           (collapse (next-u (("u") ("u_1") ("u_2") ("u_3") ("u_4")
                              ("u_5") ("u_6") ("u_7") ("u_8") ("u_9"))))
           (kernel:name ("u_10")))
+
+; The written names and their positional replacements must be in bijection.
+(= (one-level) ((Param 0)))
+(= (one-name) ((kernel:name ("u"))))
+!(answers "one name gets one position"
+          (collapse (kernel:renamed (one-name) (one-level)))
+          (Levels ((Param (kernel:name ("u")))) (one-level)))
+!(refused "a name without a position"
+          (collapse (kernel:renamed (one-name) ())))
+!(refused "a position without a name"
+          (collapse (kernel:renamed () (one-level))))
+!(refused "a repeated name with the right number of positions"
+          (collapse (kernel:renamed ((kernel:name ("u")) (kernel:name ("u"))) (kernel:params 2))))
+
+; A family in Prop with one universe parameter and one nullary constructor.
+; Change just the parameters carried by the submitted constant.
+(= (family-name) (kernel:name ("F")))
+(= (ctor-name) (kernel:name ("F" "mk")))
+(= (own-family $written)
+   (let* (($i (step (Sort Zero Zero))) ($t (kernel:do LeftOf $i)) ($c (family-name))
+          ($row (Type $c (Constant $c $written $t) ((ctor-name)) (Says ($c) 0 0 0 false false))))
+     (kernel:do (OwnFamily (one-level) ()) (Pair 0 (Pair $row $i)))))
+!(holds "the declared family at its universe parameter"
+  (collapse (let (Family $_h $e 0 Zero) (own-family (one-level))
+              (== (kernel:form $e) (Const (family-name) (one-level))))))
+!(refused "the family constant lost its universe parameter" (collapse (own-family ())))
+!(refused "the family constant uses the wrong position" (collapse (own-family ((Param 1)))))
+
+(= (own-ctor $written)
+   (let* (((Family $h $e 0 Zero) (own-family (one-level))) ($c (family-name)) ($k (ctor-name))
+          ($row (Ctor $k (Constant $k $written $e) $e 0 (Says $c 0 0))))
+     (kernel:do (OwnConstructor (one-level) () (Put -1 ($e) ($h)) ($row)) (Listed 0 $k $c 0))))
+!(holds "the constructor returns the local family"
+  (collapse (let* (((Constructor 0 $g 0 $t ()) (own-ctor (one-level)))
+                   ((Local 0 $type) (kernel:form $t)) ((Sort Zero) (kernel:form $type)))
+              (== (kernel:form $g) (Const (ctor-name) (one-level))))))
+!(refused "the constructor constant lost its universe parameter" (collapse (own-ctor ())))
+!(refused "the constructor constant uses the wrong position" (collapse (own-ctor ((Param 1)))))
+
+
 !(summary universe-names)

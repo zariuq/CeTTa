@@ -120,7 +120,9 @@
      (gslt:drop-last-code $rest)))
 (= (gslt:drop-last-code $codes)
    (if (== $codes ()) ()
-       (let ($h $t) (decons-atom $codes) (if (== $t ()) () (cons-atom $h (gslt:drop-last-code $t))))))
+       (let ($h $t) (decons-atom $codes)
+         (if (== $t ()) ()
+             (let $tail (gslt:drop-last-code $t) (cons-atom $h $tail))))))
 (= (gslt:label $atom)
    (case $atom (((LbnfAstNodeV1 $c $label $s $children) $label) ($other "?"))))
 (= (gslt:children $atom)
@@ -604,8 +606,8 @@
                         $list)))))
 (= (gslt:open-term-index-with $terms $sigs)
    (let* (($list (case $terms
-                   (((TermIndex $_ $_ $_ $raw) $raw)
-                    ((TermIndexRef $old $_ $_ $_ $_) (gslt:ref-all-terms $old))
+                   (((TermIndex $_map $_has $_bare $raw) $raw)
+                    ((TermIndexRef $old $_has $_bare $_other $_signatures) (gslt:ref-all-terms $old))
                     ($raw $raw))))
           ($id (gslt:ref-alloc-id))
           ((StrMap $cap $buckets) (gslt:str-map-build (gslt:term-pairs $list)))
@@ -615,7 +617,7 @@
 (= (gslt:open-term-index $terms) (gslt:open-term-index-with $terms none))
 (= (gslt:close-term-index $idx)
    (case $idx
-     (((TermIndexRef $id $_ $_ $_ $_)
+     (((TermIndexRef $id $_has $_bare $_other $_signatures)
        (let* (($entries (collapse (match &gslt-term-index-store (ref-entry $id $k $vs) (ref-entry $id $k $vs))))
               ($terms (collapse (match &gslt-term-index-store (ref-terms $id $ts) (ref-terms $id $ts))))
               ($_1 (gslt:ref-remove-all $entries))
@@ -1118,14 +1120,41 @@
             (gslt:represent-decls $types $terms $rest)))
       ((unknown $x $s) (gslt:bad "undeclared context sort" ($name $x $s))))))
 
+; Inserting a carrier adds edges to the paths of its members. Match
+; corresponding occurrences in order, including their binder names.
+(= (gslt:place-site $name $use $before $after)
+   (case ($before $after)
+     ((((LCons (site $x $side $from $scope) $more)
+        (LCons (site $x $side $to $scope) $rest))
+       (case $use
+         (((occurrence $x $side $from $args) (occurrence $x $side $to $args))
+          ($_ (gslt:place-site $name $use $more $rest)))))
+      ($_ (gslt:bad "a collection choice lost a declared occurrence" ($name $use))))))
+
+(= (gslt:place-sites $name LNil $before $after) LNil)
+(= (gslt:place-sites $name (LCons $use $uses) $before $after)
+   (LCons (gslt:place-site $name $use $before $after) (gslt:place-sites $name $uses $before $after)))
+(= (gslt:endpoint-sites $l $r)
+   (gslt:append (gslt:sites left LNil LNil $l) (gslt:sites right LNil LNil $r)))
+(= (gslt:place-selection $decl $formed)
+   (case $formed
+     ((($kind $name $types $ps $from $to (spec $deps $uses))
+       (let ($kind $name $types $_premises $l $r $_binding) $decl
+         ($kind $name $types $ps $from $to
+           (spec $deps (gslt:place-sites $name $uses (gslt:endpoint-sites $l $r) (gslt:endpoint-sites $from $to))))))
+      ($_ $formed))))
+
 ; Each rule occurrence can have several readings. Choices are local to
 ; the rule, including calls under binders. Never collapse across rows.
-(= (gslt:declaration-forms $terms LNil) LNil)
-(= (gslt:declaration-forms $terms (LCons $decl $more))
-   (let $cases (gslt:dedup (gslt:tuple-list (collapse (gslt:step-decl select $terms $decl))))
+(= (gslt:declaration-forms $terms $decls)
+   (gslt:declarations-by gslt:select-declaration $terms $decls))
+(= (gslt:select-declaration $terms $decl) (gslt:step-decl select $terms $decl))
+(= (gslt:declarations-by $read $env LNil) LNil)
+(= (gslt:declarations-by $read $env (LCons $decl $more))
+   (let $cases (gslt:dedup (gslt:tuple-list (collapse (gslt:place-selection $decl ($read $env $decl)))))
      (case $cases
        ((LNil (gslt:bad "no collection formation for the declaration" $decl))
-        ($forms (gslt:append $forms (gslt:declaration-forms $terms $more)))))))
+        ($forms (gslt:append $forms (gslt:declarations-by $read $env $more)))))))
 (= (gslt:has-collection-operation LNil) False)
 (= (gslt:has-collection-operation (LCons $rule $more))
    (if (== (gslt:bare-carrier $rule) none) (gslt:has-collection-operation $more) True))
@@ -1732,7 +1761,7 @@
 (= (literal:label (dinference $name $_ $_ $_)) (inference $name))
 
 (= (literal:labels LNil $owners) LNil)
-(= (literal:labels (LCons (CarrierDecl $origin $name $result $kind $_ $_) $rest) $owners)
+(= (literal:labels (LCons (CarrierDecl $origin $name $result $kind $_element $_marked) $rest) $owners)
    (let $tail (literal:labels $rest $owners)
      (case (gslt:lookup-type $owners $origin)
        ((none $tail)
@@ -1748,10 +1777,10 @@
          (LCons ((literal:label $body) (literal:labels $carriers $owners)) $tail))))))
 
 (= (gslt:call-telescopes LNil) LNil)
-(= (gslt:call-telescopes (LCons (djudgment $name $fields $_ $_) $rest))
+(= (gslt:call-telescopes (LCons (djudgment $name $fields $_arity $_observation) $rest))
    (LCons ($name $fields) (gslt:call-telescopes $rest)))
 
-(= (gslt:declared-types $types (gvalue $items $_ $_ $_ (Notation $marked $sites)) $eqs $rules)
+(= (gslt:declared-types $types (gvalue $items $_exports $_origins $_collections (Notation $marked $sites)) $eqs $rules)
    (let $calls (if (or (gslt:any-decl-calls $eqs) (gslt:any-decl-calls $rules))
                    (gslt:call-telescopes (gslt:items-of-kind judgment $items)) LNil)
      (if (and (== $sites LNil) (== $calls LNil)) $types
@@ -1762,15 +1791,15 @@
 (= (literal:scopes $types)
    (case $types
      (((PreparedTypes $raw $_) (literal:scopes $raw))
-      ((Supported $raw $_ $_) (literal:scopes $raw))
-      ((DeclaredTypes $_ $sites $_) $sites)
+      ((Supported $raw $_extra $_roots) (literal:scopes $raw))
+      ((DeclaredTypes $_raw $sites $_calls) $sites)
       ($_ LNil))))
 
 (= (gslt:declared-calls $types)
    (case $types
      (((PreparedTypes $raw $_) (gslt:declared-calls $raw))
-      ((Supported $raw $_ $_) (gslt:declared-calls $raw))
-      ((DeclaredTypes $_ $_ $calls) $calls)
+      ((Supported $raw $_extra $_roots) (gslt:declared-calls $raw))
+      ((DeclaredTypes $_raw $_sites $calls) $calls)
       ($_ LNil))))
 
 ; Change only the menu for an omitted constructor. All named constructors
@@ -1815,12 +1844,12 @@
 (= (gslt:unwrap-types $types)
    (case $types
      (((PreparedTypes $raw $_) (gslt:unwrap-types $raw))
-      ((DeclaredTypes $raw $_ $_) $raw)
+      ((DeclaredTypes $raw $_sites $_calls) $raw)
       ($plain $plain))))
 (= (gslt:language-types (language $name $types $terms $equations $rules)) (gslt:unwrap-types $types))
 (= (gslt:language-terms (language $name $types $terms $equations $rules))
    (case $types
-     (((PreparedTypes $_ (TermIndexRef $id $_ $_ $_ $_)) (gslt:ref-all-terms $id))
+     (((PreparedTypes $_raw (TermIndexRef $id $_has $_bare $_other $_signatures)) (gslt:ref-all-terms $id))
       ($_ $terms))))
 (= (gslt:language-term-index (language $name $types $terms $equations $rules))
    (case $types
@@ -1828,7 +1857,7 @@
       ($plain $terms))))
 (= (gslt:prepare-language (language $name $types $terms $equations $rules))
    (case $types
-     (((PreparedTypes $_ $_) (language $name $types $terms $equations $rules))
+     (((PreparedTypes $_raw $_idx) (language $name $types $terms $equations $rules))
       ($plain (language $name (PreparedTypes $plain (gslt:index-terms $terms)) $terms $equations $rules)))))
 (= (gslt:decl-has-calls $decl)
    (not (== (gslt:schema-calls (gslt:decl-schema $decl)) LNil)))
@@ -1839,16 +1868,16 @@
    (let* (($raw (literal:raw $types))
           ($all-terms (gslt:language-terms (language $name $types $terms $equations $rules)))
           ($base (gslt:open-term-index-with $all-terms none))
-          ((TermIndexRef $id $has $bare $nonstr $_) $base)
+          ((TermIndexRef $id $has $bare $nonstr $_signatures) $base)
           ($sigs (if (or (gslt:any-decl-calls $equations) (gslt:any-decl-calls $rules))
                      (some (gslt:infer-signatures $base (gslt:append $equations $rules)))
                      (case $types
-                       (((PreparedTypes $_ (TermIndexRef $_ $_ $_ $_ $prev)) $prev)
+                       (((PreparedTypes $_types (TermIndexRef $_old $_indexed $_carrier $_other $prev)) $prev)
                         ($_ none))))))
      (language $name (PreparedTypes $raw (TermIndexRef $id $has $bare $nonstr $sigs)) LNil LNil LNil)))
 (= (gslt:close-prepared-language $lang)
    (case $lang
-     (((language $_ (PreparedTypes $_ $idx) $_ $_ $_) (gslt:close-term-index $idx))
+     (((language $_name (PreparedTypes $_types $idx) $_terms $_eqs $_rules) (gslt:close-term-index $idx))
       ($_ ok))))
 (= (gslt:finish-prepared-language $lang $results)
    (let $_ (gslt:close-prepared-language $lang)
@@ -1909,10 +1938,10 @@
      done))
 
 (= (gslt:grammar-reload $path $text $category $tag $reason)
-   (let $_ (gslt:grammar-evict $category)
+   (let $_evicted (gslt:grammar-evict $category)
      (case (gslt:grammar-load-fresh $path $category $tag $reason)
        (((Ok $syn $handle)
-         (let $_ (add-atom &gslt-grammar-cache (grammar $category $path $text $syn $handle))
+         (let $_stored (add-atom &gslt-grammar-cache (grammar $category $path $text $syn $handle))
            (Cached $syn $handle)))
         ($refused $refused)))))
 

@@ -732,10 +732,10 @@ typedef struct {
 } TermView;
 
 typedef enum {
-    SHAPE_LEAF = 0,
-    SHAPE_NIL,
-    SHAPE_CELL,
-    SHAPE_COMPOUND,
+    SHAPE_LEAF = CETTA_TERM_GRAPH_LEAF,
+    SHAPE_NIL = CETTA_TERM_GRAPH_NIL,
+    SHAPE_CELL = CETTA_TERM_GRAPH_CELL,
+    SHAPE_COMPOUND = CETTA_TERM_GRAPH_COMPOUND,
 } TermShapeKind;
 
 typedef struct {
@@ -1057,17 +1057,35 @@ static bool term_match_visit(TermPairSet *seen, TermViewPair *local,
 static CettaTermLabel term_label(TermShape shape, const CettaTermConstructors *symbols) {
     SymbolId name = shape.kind == SHAPE_NIL ? symbols->nil :
                     shape.kind == SHAPE_CELL ? symbols->cell : shape.name;
-    return (CettaTermLabel){name, shape.arity, shape.leaf};
+    return (CettaTermLabel){name, shape.arity, shape.leaf, (CettaTermGraphKind)shape.kind};
+}
+
+static inline bool read_variable(TermView *view, CettaReadVariable read, void *context) {
+    const Atom *v;
+    if (view->kind == VIEW_ATOM)
+        v = view->ptr;
+    else if (view->kind == VIEW_NODE &&
+             term_graph_kind(view->ptr, view->index) == CETTA_TERM_GRAPH_LEAF)
+        v = term_graph_leaf(view->ptr, view->index);
+    else
+        return true;
+    if (!v || v->kind != ATOM_VAR)
+        return true;
+    const Atom *value = read(context, v);
+    if (!value)
+        return false;
+    *view = term_view_resolve(term_view_atom((Atom *)value));
+    return true;
 }
 
 /* Equal labels and a closed set of child pairs witness bisimulation
  * (RationalTermGraph.checkCertificate_sound). An ordered traversal
  * stops at the first differing label. Both traversals key a pair by
- * its views, including the environments of parameterized graphs. */
+ * its resolved views, including the environments of parameterized graphs. */
 static CettaTermMatchStatus compare_views(
         Atom *left, Atom *right, const CettaTermConstructors *symbols,
         bool (*leaf_eq)(Atom *, Atom *), CettaCompareLabels compare,
-        void *context, uint8_t prefix, int *order) {
+        CettaReadVariable read, void *context, uint8_t prefix, int *order) {
     if (!left || !right || (!leaf_eq && !compare))
         return CETTA_TERM_MATCH_INVALID;
     TermPairSet seen = {0};
@@ -1079,6 +1097,11 @@ static CettaTermMatchStatus compare_views(
         TermViewPair pair = stack[--len];
         pair.left = term_view_resolve(pair.left);
         pair.right = term_view_resolve(pair.right);
+        if (read && (!read_variable(&pair.left, read, context) ||
+                     !read_variable(&pair.right, read, context))) {
+            status = CETTA_TERM_MATCH_INVALID;
+            break;
+        }
         if (term_view_same(pair.left, pair.right))
             continue;
         TermShape a = term_match_shape(pair.left, symbols);
@@ -1138,21 +1161,33 @@ static CettaTermMatchStatus compare_views(
 
 bool term_graph_value_eq(Atom *left, Atom *right,
                          bool (*leaf_eq)(Atom *, Atom *)) {
-    return compare_views(left, right, NULL, leaf_eq, NULL, NULL, 0, NULL) == CETTA_TERM_MATCH_OK;
+    return compare_views(left, right, NULL, leaf_eq, NULL, NULL, NULL, 0, NULL) == CETTA_TERM_MATCH_OK;
 }
 
 CettaTermMatchStatus term_graph_equal_compounds(
         Atom *left, Atom *right, CettaTermConstructors constructors,
         bool (*leaf_eq)(Atom *, Atom *)) {
-    return compare_views(left, right, &constructors, leaf_eq, NULL, NULL, 0, NULL);
+    return term_graph_equal_under(left, right, constructors, leaf_eq, NULL, NULL);
+}
+
+CettaTermMatchStatus term_graph_equal_under(
+        Atom *left, Atom *right, CettaTermConstructors constructors,
+        bool (*leaf_eq)(Atom *, Atom *), CettaReadVariable read, void *context) {
+    return compare_views(left, right, &constructors, leaf_eq, NULL, read, context, 0, NULL);
 }
 
 CettaTermOrder term_graph_compare_compounds(
         Atom *left, Atom *right, CettaTermConstructors constructors,
         uint8_t prefix, CettaCompareLabels compare, void *context) {
+    return term_graph_compare_under(left, right, constructors, prefix, compare, NULL, context);
+}
+
+CettaTermOrder term_graph_compare_under(
+        Atom *left, Atom *right, CettaTermConstructors constructors,
+        uint8_t prefix, CettaCompareLabels compare, CettaReadVariable read, void *context) {
     int order = 0;
     CettaTermMatchStatus status = compare_views(
-        left, right, &constructors, NULL, compare, context, prefix, &order);
+        left, right, &constructors, NULL, compare, read, context, prefix, &order);
     if (status == CETTA_TERM_MATCH_NO_MEMORY)
         return CETTA_TERM_ORDER_NO_MEMORY;
     if (status == CETTA_TERM_MATCH_INVALID)
@@ -1413,11 +1448,17 @@ static Atom *term_view_value(Arena *arena, TermView view) {
 }
 
 Atom *term_graph_open_compound(Arena *arena, Atom *value, CettaTermConstructors syntax) {
+    return term_graph_open_labelled(arena, value, syntax, NULL);
+}
+
+Atom *term_graph_open_labelled(Arena *arena, Atom *value, CettaTermConstructors syntax,
+                               CettaTermGraphKind *kind) {
     if (!arena || !value) return NULL;
-    if (!atom_is_rational_value(value)) return value;
+    if (!kind && !atom_is_rational_value(value)) return value;
     TermView view = term_view_resolve(term_view_atom(value));
+    TermShape shape = term_match_shape(view, &syntax);
+    if (kind) *kind = (CettaTermGraphKind)shape.kind;
     if (view.kind == VIEW_ATOM) return (Atom *)view.ptr;
-    TermShape shape = term_view_shape(view);
     if (shape.kind == SHAPE_LEAF) return shape.leaf;
     if (shape.kind == SHAPE_NIL)
         return cetta_term_nil(arena, syntax);

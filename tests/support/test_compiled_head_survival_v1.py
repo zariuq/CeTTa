@@ -194,17 +194,92 @@ def test_tcalc_modules_defs_survive_unrelated_edits(cetta: str) -> None:
     root = Path(__file__).resolve().parents[2]
     mod_lib = root / "lib" / "tcalc_modules.metta"
     reach_mod = root / "tests" / "tcalc" / "modules" / "reach.module"
+    # The result must be actual program text on both visits. An empty
+    # search or two equal refusals cannot witness a successful reading.
     code = f"""
 !(import! &self "{mod_lib}")
 !(let $t1 (tcalc:module-text "{reach_mod}" "Calc")
-   (let $_ (add-atom &self (= (unrelated-memo 1) 42))
-     (let $_ (add-atom &self (= (unrelated-memo 2) 43))
+   (let $_one (add-atom &self (= (unrelated-memo 1) 42))
+     (let $_two (add-atom &self (= (unrelated-memo 2) 43))
        (let $t2 (tcalc:module-text "{reach_mod}" "Calc")
-         (== $t1 $t2)))))
+         (reading (get-type $t1) (> (str:byte-length $t1) 0) (== $t1 $t2))))))
+
+!(let (gslt:language $lang) (gslt:read-module-theory "{reach_mod}" "Calc")
+   (sorts (gslt:language-types $lang)))
+!(converted (gslt:list-to-tuple (LCons a (LCons b LNil)))
+             (gslt:directory "modules/inner/Calc.module")
+             (gslt:drop-last-code (42 43 44 45)))
+
+; n:b and n:d share a bucket at this capacity. Preserve every occurrence
+; of n:b in input order, even when the payload sizes differ.
+!(let $pairs (LCons ("n:b" (large (a (b c))))
+             (LCons ("n:d" other)
+             (LCons (9 ignored)
+             (LCons ("n:b" last)
+             (LCons ("n:b" last) LNil)))))
+   (let $m (gslt:str-map-build $pairs)
+     (rows (gslt:str-map-get $m "n:b") (gslt:str-map-get $m "n:d")
+           (gslt:str-map-get $m "absent") (gslt:str-map-get $m 9))))
 """
-    for lang in ("he", "petta"):
-        out = [l.strip() for l in run_cetta(cetta, lang, code).splitlines() if l.strip()]
-        assert out[-1] in ("True", "true"), f"{lang} tcalc_modules survival mismatch: {out}"
+    converted = '(converted (a b) "modules/inner" (42 43 44))'
+    rows = ("(rows (LCons (large (a (b c))) (LCons last (LCons last LNil))) "
+            "(LCons other LNil) LNil LNil)")
+    for lang, truth in (("he", "True"), ("petta", "true")):
+        out = run_cetta(cetta, lang, code).splitlines()
+        expected = [f"(reading String {truth} {truth})", '(sorts (LCons "Node" LNil))', converted, rows]
+        if lang == "petta":
+            expected.insert(0, "true")  # import
+        assert out == expected, f"{lang} module reading and indexed lookup mismatch: {out}"
+
+
+def test_tcalc_prepared_language_lifetime(cetta: str) -> None:
+    """Changing constructors keeps declaration metadata and drops the stale index.
+    Two readers can share a term index while retaining independent lifetimes."""
+    formation = Path(__file__).resolve().parents[2] / "lib" / "tcalc_gslt_formation.metta"
+    code = f"""
+!(import! &self "{formation}")
+(= (index-rows)
+   (LCons (grule "A" "T" LNil none bare)
+     (LCons (grule "B" "T" LNil none bare) LNil)))
+(= (test-language) (language "Example" (LCons "T" LNil) (index-rows) LNil LNil))
+!(let* (($raw (DeclaredTypes (LCons "T" LNil) scopes signatures))
+        ($types (Supported $raw (LCons (tbase "Extra") LNil) roots))
+        ($grown (gslt:extend-sorts (PreparedTypes $types saved) (LCons "K" LNil))))
+   (metadata (== $grown (Supported (DeclaredTypes (LCons "T" (LCons "K" LNil)) scopes signatures)
+                                    (LCons (tbase "Extra") LNil) roots))
+             (gslt:base-types $grown) (literal:scopes $grown) (gslt:declared-calls $grown)))
+!(gslt:call-telescopes (LCons (djudgment "J" (PortTelescope LNil fields) 1 observed) LNil))
+!(literal:labels (LCons (CarrierDecl src "Vector" "N" vec (tbase "T") False) LNil)
+                 (LCons (src named) LNil))
+!(let* (($open (gslt:open-prepared-language (test-language)))
+        ($before (gslt:language-terms $open))
+        ($same (== (gslt:prepare-language $open) $open))
+        ($_closed (gslt:close-prepared-language $open))
+        ($after (gslt:language-terms $open)))
+   (observations (== $before (index-rows)) $same (== $after LNil)))
+!(let* (($a (gslt:open-term-index (gslt:index-terms (index-rows))))
+        ($b (gslt:open-term-index $a))
+        ($rows (gslt:rules-of-label "A" $a))
+        ($_closedA (gslt:close-term-index $a))
+        ($revoked (gslt:rules-of-label "A" $a))
+        ($live (gslt:rules-of-label "A" $b))
+        ($_closedB (gslt:close-term-index $b)))
+   (readings $rows $revoked $live))
+"""
+    sorts = '(LCons (tbase "T") (LCons (tbase "K") (LCons (tbase "Extra") LNil)))'
+    row = '(LCons (grule "A" "T" LNil none bare) LNil)'
+    for lang, truth in (("he", "True"), ("petta", "true")):
+        expected = [
+            f"(metadata {truth} {sorts} scopes signatures)",
+            '(LCons ("J" (PortTelescope LNil fields)) LNil)',
+            '(LCons ("Vector" (named (some (tbase "N")) vec)) LNil)',
+            f"(observations {truth} {truth} {truth})",
+            f"(readings {row} LNil {row})",
+        ]
+        if lang == "petta":
+            expected.insert(0, "true")
+        out = run_cetta(cetta, lang, code).splitlines()
+        assert out == expected, f"{lang} prepared language mismatch: {out}"
 
 
 def main() -> int:
@@ -213,6 +288,7 @@ def main() -> int:
     test_live_reading_ruling(cetta)
     test_module_shared_reuse_across_importers(cetta)
     test_tcalc_modules_defs_survive_unrelated_edits(cetta)
+    test_tcalc_prepared_language_lifetime(cetta)
     print("PASS: test_compiled_head_survival_v1 (per-head survival, invalidation, live-reading, module reuse, tcalc_modules)")
     return 0
 

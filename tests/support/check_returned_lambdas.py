@@ -47,9 +47,18 @@ def examples():
 
 
 def closure_controls(binary, work):
-    """Reference answers from SWI-PeTTa d9240be and PR 339 d0ab2d5."""
+    """Reference and native contracts for captured and returned functions."""
     data = Path(__file__).with_name("returned_lambdas.json")
     cases = json.loads(data.read_text())
+    # Inspect, call and erase the same equations when loaded by import!.
+    source = cases["equation-source"]
+    declarations = [s for s in source["source"] if not s.startswith("!")]
+    (work / "makers.metta").write_text("\n".join(declarations) + "\n")
+    cases["imported-source"] = {
+        "source": ['!(import! &self "makers.metta")']
+                  + [s for s in source["source"] if s.startswith("!")],
+        "answers": ["true", *source["answers"]]
+    }
     for name, row in cases.items():
         file = work / (name + ".metta")
         file.write_text("\n".join(row["source"]) + "\n")
@@ -65,6 +74,14 @@ def closure_controls(binary, work):
             if not ok or p.returncode or p.stderr:
                 raise AssertionError((name, machine, want, got, p.returncode, p.stderr[-500:]))
     print(f"PASS {len(cases)} closure programs with the default machine and with it disabled")
+
+    previous = Path(__file__).resolve().parents[1] / "petta" / "definition_order_e4e345f.metta"
+    for mode in ("0", "1"):
+        p = subprocess.run([binary, "--lang", "petta", previous],
+                           capture_output=True, text=True,
+                           env=dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=mode))
+        if p.returncode or p.stderr or "❌" in p.stdout or p.stdout.count("✅") != 15:
+            raise AssertionError((previous.name, mode, p.returncode, p.stdout, p.stderr))
 
 
 def main():

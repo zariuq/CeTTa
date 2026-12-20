@@ -10,14 +10,12 @@
 
 !(import! &self str)
 
-(= (strmap:length LNil $acc) $acc)
-(= (strmap:length (LCons $_ $rest) $acc) (strmap:length $rest (+ $acc 1)))
-
 (= (strmap:reverse LNil $acc) $acc)
 (= (strmap:reverse (LCons $x $rest) $acc) (strmap:reverse $rest (LCons $x $acc)))
 
 (= (strmap:to-tuple LNil) ())
-(= (strmap:to-tuple (LCons $x $rest)) (cons-atom $x (strmap:to-tuple $rest)))
+(= (strmap:to-tuple (LCons $x $rest))
+   (let $tail (strmap:to-tuple $rest) (cons-atom $x $tail)))
 
 (= (strmap:pow2 $target $cap)
    (if (>= $cap $target) $cap (strmap:pow2 $target (* $cap 2))))
@@ -26,11 +24,17 @@
    (let $r (% (str:siphash13 0 0 $key) $cap)
      (if (< $r 0) (+ $r $cap) $r)))
 
-(= (strmap:tag $cap $pos LNil) LNil)
+; An entry's payload cannot be part of the sort key. HE can order
+; compound values by their size before comparing the first field.
+; Positions are strictly below the capacity, so each bucket has
+; its own interval and the ranks within it follow source order.
+(= (strmap:tag $cap $pos LNil) ())
 (= (strmap:tag $cap $pos (LCons ($k $v) $rest))
-   (if (== (get-type $k) String)
-       (LCons ((strmap:slot $k $cap) $pos $k $v) (strmap:tag $cap (+ $pos 1) $rest))
-       (strmap:tag $cap (+ $pos 1) $rest)))
+   (let $tail (strmap:tag $cap (+ $pos 1) $rest)
+     (if (== (get-type $k) String)
+         (let $rank (+ (* (strmap:slot $k $cap) $cap) $pos)
+           (cons-atom $rank $tail))
+         $tail)))
 
 ; Group entries within one hash bucket by full key equality, accumulating each
 ; key's values in reverse and restoring exact source order once per bucket.
@@ -44,26 +48,28 @@
 (= (strmap:finish-bucket (LCons ($k $vs) $rest))
    (LCons ($k (strmap:reverse $vs LNil)) (strmap:finish-bucket $rest)))
 
-(= (strmap:collect-slot $slot $sorted $idx $len $acc)
-   (if (>= $idx $len) (Pair $idx (strmap:finish-bucket $acc))
-       (let ($s $pos $k $v) (index-atom $sorted $idx)
-         (if (== $s $slot)
-             (strmap:collect-slot $slot $sorted (+ $idx 1) $len (strmap:group-push $k $v $acc))
-             (Pair $idx (strmap:finish-bucket $acc))))))
-
-(= (strmap:build-buckets $slot $cap $sorted $idx $len)
-   (if (>= $slot $cap) LNil
-       (let (Pair $next $bucket) (strmap:collect-slot $slot $sorted $idx $len LNil)
-         (LCons $bucket (strmap:build-buckets (+ $slot 1) $cap $sorted $next $len)))))
+; Each bucket ends just before LIMIT. A rank at or beyond this bound
+; stays at the cursor for the next bucket. END follows every input
+; rank and closes even the final run of empty buckets.
+(= (strmap:build-buckets $cap $end $entries $sorted $idx $limit $acc)
+   (if (> $limit $end) ()
+       (let $rank (index-atom $sorted $idx)
+         (if (< $rank $limit)
+             (let ($k $v) (index-atom $entries (% $rank $cap))
+               (strmap:build-buckets $cap $end $entries $sorted (+ $idx 1) $limit
+                 (strmap:group-push $k $v $acc)))
+             (let* (($bucket (strmap:finish-bucket $acc))
+                    ($tail (strmap:build-buckets $cap $end $entries $sorted $idx (+ $limit $cap) LNil)))
+               (cons-atom $bucket $tail))))))
 
 (= (gslt:str-map-build $pairs)
-   (let* (($n (strmap:length $pairs 0))
-          ($cap (strmap:pow2 (+ $n 1) 8))
-          ($tagged (strmap:to-tuple (strmap:tag $cap 0 $pairs)))
-          ($sorted (sort-atom $tagged))
-          ($len (size-atom $sorted))
-          ($buckets (strmap:to-tuple (strmap:build-buckets 0 $cap $sorted 0 $len))))
-     (StrMap $cap $buckets)))
+   (let* (($entries (strmap:to-tuple $pairs))
+          ($cap (strmap:pow2 (+ (size-atom $entries) 1) 8))
+          ($end (* $cap $cap))
+          ($tags (strmap:tag $cap 0 $pairs))
+          ($tagged (cons-atom $end $tags))
+          ($sorted (sort-atom $tagged)))
+     (StrMap $cap (strmap:build-buckets $cap $end $entries $sorted 0 $cap LNil))))
 
 (= (strmap:bucket-get $key LNil) LNil)
 (= (strmap:bucket-get $key (LCons ($k $vs) $rest))

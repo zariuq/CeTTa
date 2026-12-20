@@ -9,11 +9,15 @@ bool pl_term_operation(Name name, unsigned arity, Op op) {
         return pl_type_test_name(name) || !strcmp(name, "ground") ||
                !strcmp(name, "acyclic_term");
     case 2:
+        if (*name == '@')
+            return !strcmp(name, "@<") || !strcmp(name, "@=<") ||
+                   !strcmp(name, "@>") || !strcmp(name, "@>=");
         return op == ARITHMETIC || pl_binary_term_op(op) || !strcmp(name, "subsumes_term") ||
                !strcmp(name, "term_variables") || !strcmp(name, "atom_length") ||
                !strcmp(name, "atom_chars") || !strcmp(name, "atom_codes") ||
-               !strcmp(name, "char_code") || !strcmp(name, "=..");
-    case 3: return !strcmp(name, "arg") || !strcmp(name, "functor");
+               !strcmp(name, "char_code") || !strcmp(name, "=..") ||
+               !strcmp(name, "sort") || !strcmp(name, "keysort");
+    case 3: return !strcmp(name, "arg") || !strcmp(name, "functor") || !strcmp(name, "compare");
     default: return false;
     }
 }
@@ -41,15 +45,53 @@ static Atom *image(Pl *p, Atom *term) {
 /* Inspect a single constructor. A recursive child remains a graph
  * reference, so arg/3 never unfolds a list spine. */
 static Atom *open_term(Scan *s, Atom *value) {
+    const CettaTermGraphRef *ref = atom_term_graph_ref(value);
+    if (ref && term_graph_kind(ref->graph, ref->node) == CETTA_TERM_GRAPH_COMPOUND &&
+        !term_graph_arity(ref->graph, ref->node))
+        return value;
     Atom *node = term_graph_open_compound(&s->terms, value, s->constructors);
     if (!node)
         pl_exhausted();
     return node;
 }
+static bool nullary(Scan *s, const Atom *value) {
+    if (value->kind == ATOM_EXPR)
+        return value->expr.len == 1 && !cetta_term_is_nil(value, s->constructors);
+    const CettaTermGraphRef *ref = atom_term_graph_ref(value);
+    return ref && term_graph_kind(ref->graph, ref->node) == CETTA_TERM_GRAPH_COMPOUND &&
+           !term_graph_arity(ref->graph, ref->node);
+}
+static bool compound(Scan *s, const Atom *value) {
+    return value->kind == ATOM_EXPR ? !cetta_term_is_nil(value, s->constructors) : nullary(s, value);
+}
 static bool cycle(const Atom *a, void *unused) {
     (void)unused;
     const CettaTermGraphRef *ref = atom_term_graph_ref(a);
     return ref && term_graph_infinite(ref->graph, ref->node);
+}
+/* All compounds, including a zero-argument application, have the same
+ * truth values for the ISO type tests. */
+Tag pl_constructor_category(Scan *s, const Atom *v) {
+    switch (v->kind) {
+    case ATOM_VAR: return VARIABLE;
+    case ATOM_SYMBOL: return FUNCTOR;
+    case ATOM_EXPR: return cetta_term_is_nil(v, s->constructors) ? PL_NIL : PL_NULLARY;
+    case ATOM_GROUNDED:
+        if (v->ground.gkind == GV_INT)
+            return INTEGER;
+        if (v->ground.gkind == GV_FLOAT)
+            return REAL;
+        if (v->ground.gkind == GV_BIGINT)
+            return PL_BIGINT;
+        if (v->ground.gkind == GV_STRING)
+            return PL_TEXT_STRING;
+        if (v->ground.gkind == GV_FOREIGN || pl_is_reference(v))
+            return PL_OPAQUE;
+        if (nullary(s, v))
+            return PL_NULLARY;
+        pl_exhausted();
+    default: pl_exhausted();
+    }
 }
 static bool unary_test(Pl *p, Name name, Atom *x) {
     if (!strcmp(name, "ground"))
@@ -66,41 +108,25 @@ static bool unary_test(Pl *p, Name name, Atom *x) {
         return found == positive;
     }
     Atom *v = open_term(p->run.scan, resolved(p, x));
-    Tag tag;
-    if (v->kind == ATOM_EXPR && v->expr.len == 1)
-        return pl_type_test(name, PL_NIL, false) > 0;
-    switch (v->kind) {
-    case ATOM_VAR: tag = VARIABLE; break;
-    case ATOM_SYMBOL:
-    case ATOM_EXPR: tag = FUNCTOR; break;
-    case ATOM_GROUNDED:
-        if (v->ground.gkind == GV_INT)
-            tag = INTEGER;
-        else if (v->ground.gkind == GV_FLOAT)
-            tag = REAL;
-        else if (v->ground.gkind == GV_BIGINT)
-            tag = PL_BIGINT;
-        else if (pl_is_reference(v) || v->ground.gkind == GV_FOREIGN)
-            tag = PL_OPAQUE;
-        else if (v->ground.gkind == GV_STRING)
-            tag = PL_TEXT_STRING;
-        else
-            pl_exhausted();
-        break;
-    default: pl_exhausted();
-    }
+    Tag tag = pl_constructor_category(p->run.scan, v);
     if (!strcmp(name, "string"))
         return tag == PL_TEXT_STRING;
-    return pl_type_test(name, tag, v->kind == ATOM_EXPR) > 0;
+    return pl_type_test(name, tag, tag == PL_NULLARY) > 0;
 }
-static bool comparison(Scan *s, Atom *a, Atom *b, bool subsumes) {
+static const Atom *identity_input(void *ctx, const Atom *variable) {
+    return pl_scan_resolve(ctx, variable);
+}
+static bool comparison(Pl *p, Atom *a, Atom *b, bool subsumes) {
+    Scan *s = p->run.scan;
     CettaTermMatchStatus status;
     if (subsumes) {
-        CettaTermMatchPair pair = {a, b};
+        CettaTermMatchPair pair = {image(p, a), image(p, b)};
         CettaTermMatch images;
         status = term_graph_match_compounds(&s->terms, &pair, 1, CETTA_TERM_MATCH_FORWARD,
                                             s->constructors, s->equal, &images);
-    } else
+    } else if (atom_has_vars(a) || atom_has_vars(b))
+        status = term_graph_equal_under(a, b, s->constructors, s->equal, identity_input, p);
+    else
         status = term_graph_equal_compounds(a, b, s->constructors, s->equal);
     if (status == CETTA_TERM_MATCH_OK)
         return true;
@@ -224,6 +250,52 @@ bool pl_list_output(Pl *p, Atom *value) {
     size_t n;
     bool partial;
     return extent(p, value, image(p, value), &n, &partial);
+}
+static bool sortable_pair(Pl *p, Atom *item, bool open) {
+    if (item->kind == ATOM_VAR)
+        return open || pl_instantiation(p);
+    return (item->kind == ATOM_EXPR && item->expr.len == 3 &&
+            atom_is_symbol(item->expr.elems[0], "-")) || type_error(p, "pair", item);
+}
+static bool sorted(Pl *p, Atom *x, Atom *y, bool keys, bool unique) {
+    Scan *s = p->run.scan;
+    Atom *xs = pl_ordered_image(p, x), *ys;
+    size_t n, outputs;
+    bool partial;
+    if (!extent(p, x, xs, &n, &partial))
+        return false;
+    if (partial)
+        return pl_instantiation(p);
+    ys = image(p, y);
+    if (!extent(p, y, ys, &outputs, &partial))
+        return false;
+    if (n > SIZE_MAX / sizeof(Atom *))
+        pl_exhausted();
+    ArenaMark mark = arena_mark(&p->scratch);
+    Atom **items = n ? pl_raw(&p->scratch, n * sizeof(*items)) : NULL;
+    for (size_t i = 0; i < n; ++i) {
+        Atom *node = open_term(s, xs);
+        Atom *item = node->expr.elems[1];
+        items[i] = keys ? open_term(s, item) : item;
+        if (keys && !sortable_pair(p, items[i], false))
+            goto invalid;
+        xs = node->expr.elems[2];
+    }
+    for (size_t i = 0; keys && i < outputs; ++i) {
+        Atom *node = open_term(s, ys);
+        if (!sortable_pair(p, open_term(s, node->expr.elems[1]), true))
+            goto invalid;
+        ys = node->expr.elems[2];
+    }
+    n = pl_sort_active(p, items, n, keys, unique);
+    Atom *result = list(s, items, n);
+    arena_reset(&p->scratch, mark);
+    if (!result)
+        pl_exhausted();
+    return meet(s, y, result, CETTA_CYCLE_CLOSE);
+invalid:
+    arena_reset(&p->scratch, mark);
+    return false;
 }
 /* The shared term domain stores ordinary UTF-8 byte spans, including
  * U+0000. Only the reader and cell interface need escaped spellings. */
@@ -415,7 +487,7 @@ static bool construct(Pl *p, Atom *x, Atom *name, uint64_t n, Atom *items) {
     Scan *s = p->run.scan;
     if (name->kind == ATOM_VAR)
         return pl_instantiation(p);
-    if (name->kind == ATOM_EXPR && name->expr.len > 1)
+    if (compound(s, name))
         return type_error(p, n ? "atom" : "atomic", name);
     if (!n)
         return meet(s, x, name, CETTA_CYCLE_CLOSE);
@@ -461,7 +533,7 @@ static bool univ(Pl *p, Atom *x, Atom *y) {
         return construct(p, x, first, n - 1, cell->expr.elems[2]);
     }
     if (n && !partial) {
-        if (n == 1 && (first->kind == ATOM_EXPR && first->expr.len > 1))
+        if (n == 1 && compound(s, first))
             return type_error(p, "atomic", first);
         if (n > 1 && first->kind != ATOM_VAR && first->kind != ATOM_SYMBOL)
             return type_error(p, "atom", first);
@@ -484,22 +556,91 @@ static bool functor_op(Pl *p, Atom *x, Atom *y, Atom *z) {
         return type_error(p, "integer", z);
     if (z->ground.ival < 0)
         return pl_domain(p, "not_less_than_zero", pl_fault_culprit(p, z));
-    if (y->kind == ATOM_EXPR && y->expr.len > 1)
+    if (compound(s, y))
         return type_error(p, "atomic", y);
     return construct(p, x, y, z->ground.ival, NULL);
 }
-static bool argument(Pl *p, Atom *x, Atom *y, Atom *z) {
+static bool argument(Pl *p, Atom *x, Atom *y, Atom **out) {
     if (x->kind == ATOM_VAR || y->kind == ATOM_VAR)
         return pl_instantiation(p);
     if (x->kind != ATOM_GROUNDED || x->ground.gkind != GV_INT)
         return type_error(p, "integer", x);
-    if (y->kind != ATOM_EXPR || y->expr.len == 1)
+    if (!compound(p->run.scan, y))
         return type_error(p, "compound", y);
     int64_t i = x->ground.ival;
     if (i < 0)
         return pl_domain(p, "not_less_than_zero", pl_fault_culprit(p, x));
-    return i > 0 && (uint64_t)i < y->expr.len &&
-           meet(p->run.scan, z, y->expr.elems[i], CETTA_CYCLE_CLOSE);
+    if (i == 0 || y->kind != ATOM_EXPR || (uint64_t)i >= y->expr.len)
+        return false;
+    *out = y->expr.elems[i];
+    return true;
+}
+
+static Atom *pl_order_symbol(Pl *p, Atom *a, Atom *b) {
+    int cmp = pl_compare_active(p, a, b);
+    Atom *symbol = atom_symbol(&p->run.scan->terms, cmp < 0 ? "<" : cmp > 0 ? ">" : "=");
+    if (!symbol)
+        pl_exhausted();
+    return symbol;
+}
+
+static Atom *input(Pl *p, const Code *code, PlFrame *f, unsigned i) {
+    return i < 2 && code->literal[i] ? code->literal[i]
+                                     : pl_frame_atom(p, &p->run.scan->terms, raw_arg(code->term, i), f);
+}
+/* A fresh local with a single definition can borrow its input directly.
+ * The ordinary operation still handles aliases, tests and retries. */
+static bool supply_locals(Pl *p, const Code *code, PlFrame *f) {
+    Scan *s = p->run.scan;
+    Atom **out = f->slots + code->supply.first;
+    p->context = pl_name(code->term);
+    p->context_arity = pl_arity(code->term);
+    switch (code->supply.kind) {
+    case PL_SUPPLY_LEFT:
+    case PL_SUPPLY_RIGHT:
+        *out = input(p, code, f, code->supply.kind == PL_SUPPLY_LEFT);
+        return true;
+    case PL_SUPPLY_ORDER:
+        *out = pl_order_symbol(p, input(p, code, f, 1), input(p, code, f, 2));
+        return true;
+    case PL_SUPPLY_FIELD: {
+        Atom *i = open_term(s, resolved(p, input(p, code, f, 0)));
+        Atom *x = open_term(s, resolved(p, input(p, code, f, 1)));
+        return argument(p, i, x, out);
+    }
+    case PL_SUPPLY_FUNCTOR:
+    case PL_SUPPLY_PARTS: {
+        Atom *x = open_term(s, resolved(p, input(p, code, f, 0)));
+        if (x->kind == ATOM_VAR)
+            return pl_instantiation(p);
+        if (nullary(s, x))
+            return pl_domain(p, "compound_non_zero_arity", pl_fault_culprit(p, x));
+        unsigned n = x->kind == ATOM_EXPR && x->expr.len > 1 ? x->expr.len - 1 : 0;
+        out[0] = n ? x->expr.elems[0] : x;
+        out[1] = code->supply.kind == PL_SUPPLY_FUNCTOR
+                     ? atom_int(&s->terms, n)
+                     : list(s, n ? x->expr.elems + 1 : NULL, n);
+        if (!out[1])
+            pl_exhausted();
+        return true;
+    }
+    default: pl_exhausted();
+    }
+}
+
+bool pl_run_primitive(Pl *p, const Code *code, PlFrame *f) {
+    Term *t = code->term;
+    if (code->supply.kind == PL_SUPPLY_TEST) {
+        Scan *s = p->run.scan;
+        Atom *v = open_term(s, resolved(p, input(p, code, f, 0)));
+        return (code->supply.accepted & (1u << pl_constructor_category(s, v))) != 0;
+    }
+    if (code->supply.kind > PL_SUPPLY_STANDARD && !f->slots[code->supply.first])
+        return supply_locals(p, code, f);
+    Atom *args[3];
+    for (unsigned i = 0; i < pl_arity(t); ++i)
+        args[i] = input(p, code, f, i);
+    return pl_apply_term(p, pl_name(t), pl_arity(t), code->op, args);
 }
 
 bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
@@ -524,6 +665,27 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
     }
     if (op == COPY_TERM)
         return meet(s, y, pl_fresh_image(s, pl_ordered_image(p, x)), CETTA_CYCLE_CLOSE);
+    if (*name == '@') {
+        int cmp = pl_compare_active(p, x, y);
+        if (name[1] == '<')
+            return cmp < 0;
+        if (name[1] == '=')
+            return cmp <= 0;
+        return name[2] == '=' ? cmp >= 0 : cmp > 0;
+    }
+    if (arity == 3 && !strcmp(name, "compare")) {
+        Atom *test = resolved(p, x);
+        if (test->kind != ATOM_VAR) {
+            if (test->kind != ATOM_SYMBOL)
+                return type_error(p, "atom", test);
+            if (!atom_is_symbol(test, "<") && !atom_is_symbol(test, "=") &&
+                !atom_is_symbol(test, ">"))
+                return pl_domain(p, "order", pl_fault_culprit(p, test));
+        }
+        return meet(s, x, pl_order_symbol(p, y, args[2]), CETTA_CYCLE_CLOSE);
+    }
+    if (arity == 2 && (!strcmp(name, "sort") || !strcmp(name, "keysort") || !strcmp(name, "msort")))
+        return sorted(p, x, y, *name == 'k', *name == 's');
     if (op == CALL && (!strcmp(name, "=@=") || !strcmp(name, "\\=@=")))
         return pl_variant(p, image(p, x), image(p, y)) == (*name == '=');
     if (op == CALL && !strcmp(name, "variant_hash")) {
@@ -531,8 +693,7 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
         return meet(s, y, atom_int(&s->terms, hash), CETTA_CYCLE_CLOSE);
     }
     if (op == IDENTICAL || op == DISTINCT || !strcmp(name, "subsumes_term")) {
-        Atom *a = image(p, x), *b = image(p, y);
-        return comparison(s, a, b, op == CALL) != (op == DISTINCT);
+        return comparison(p, x, y, op == CALL) != (op == DISTINCT);
     }
     if (!strcmp(name, "term_variables")) {
         if (!pl_list_output(p, y))
@@ -543,6 +704,8 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
     if (arity == 2 && !strcmp(name, "atom_length"))
         return atom_length(p, x, y);
     Atom *a = open_term(s, resolved(p, x));
+    if ((!strcmp(name, "functor") || !strcmp(name, "=..")) && nullary(s, a))
+        return pl_domain(p, "compound_non_zero_arity", pl_fault_culprit(p, a));
     if (arity == 2) {
         if (!strcmp(name, "char_code"))
             return char_code(p, x, a, y);
@@ -551,7 +714,9 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
         return univ(p, a, y);
     }
     Atom *b = open_term(s, resolved(p, y));
-    if (!strcmp(name, "arg"))
-        return argument(p, a, b, args[2]);
+    if (!strcmp(name, "arg")) {
+        Atom *field;
+        return argument(p, a, b, &field) && meet(s, args[2], field, CETTA_CYCLE_CLOSE);
+    }
     return functor_op(p, a, b, open_term(s, resolved(p, args[2])));
 }

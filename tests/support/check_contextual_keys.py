@@ -102,6 +102,23 @@ def programs(seed, profile):
     count = f"!(let $xs (collapse (match &self {join} found)) (size-atom $xs))"
     yield "compound", "\n".join(facts + [query, count] * 2), [hits, sum(hits.values())] * 2
 
+    # Two positions share a deep subterm. The binding changes between
+    # firings, and a stored repeated variable must still agree in both.
+    if not seed:
+        def deep(value):
+            return "(wrap " * 72 + value + ")" * 72
+
+        facts = ["(input red)", "(input blue)", "(input red)",
+                 f"(twice {deep('red')} {deep('red')} hit)",
+                 f"(twice {deep('red')} {deep('blue')} miss)",
+                 f"(twice {deep('$v')} {deep('$v')} open)"]
+        x = deep("$x")
+        join = f"(, (input $x) (twice {x} {x} $tag))"
+        yield "shared", "\n".join(facts + [
+            f"!(collapse (match &self {join} $tag))",
+            f"!(let $xs (collapse (match &self {join} found)) (size-atom $xs))",
+        ]), [Counter(hit=2, open=3), 5]
+
     # A rigid leaf inside a non-ground pattern also narrows candidates.
     # An open binding from the first leg must still be allowed to specialize.
     facts = ["(key $k)", "(key k3)", "(key k3)"]

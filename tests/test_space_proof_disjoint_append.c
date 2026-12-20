@@ -228,12 +228,30 @@ static void append_views(TermUniverse *u, Arena *a, CettaProofImage *im, CettaPr
     SpaceOccurrenceCursor mid; space_occurrence_cursor_init_empty(&mid);
     assert(space_occurrence_cursor_init(&s, parse(a,"(final $x)"), &mid));
     AtomId second[] = {key(u,a,"(other 7)"), key(u,a,"(final 3)")};
+    SpaceEntry entry;
+    assert(space_entry_open(&s, &entry));
     assert(space_add_alpha_keys_batch(&s, second, 2u) && materializations == 0u);
     assert(s.native.len == 5u); proof_count(&s, a, l, 10u);
     assert(term_universe_collect(u, NULL));
     assert(cetta_proof_cursor_peek(proof, &budget, &pending) == CETTA_PROOF_ATOM && pending.token == pending_token);
     const char *mid_atoms[] = {"(final 1)","(final 2)"}; cursor_values(&mid, a, mid_atoms, 2u);
     space_occurrence_cursor_release(&mid);
+    Atom **answers = NULL;
+    CettaCount count = 0u;
+    assert(space_entry_candidates(&entry, parse(a,"(final $x)"), &answers, &count));
+    unsigned seen_final[2] = {0};
+    for (CettaCount i = 0u; i < count; ++i) {
+        Atom *answer = answers[i];
+        if (answer->kind != ATOM_EXPR || !answer->expr.len ||
+            !atom_is_symbol(answer->expr.elems[0], "final"))
+            continue;
+        if (atom_alpha_eq(answer, parse(a,mid_atoms[0]))) ++seen_final[0];
+        else if (atom_alpha_eq(answer, parse(a,mid_atoms[1]))) ++seen_final[1];
+        else assert(false);
+    }
+    assert(seen_final[0] == 1u && seen_final[1] == 1u);
+    free(answers);
+    space_entry_close(&entry);
     SpaceOccurrenceCursor now; space_occurrence_cursor_init_empty(&now);
     assert(space_occurrence_cursor_init(&s,parse(a,"(final $x)"),&now));
     const char *new_atoms[] = {"(final 1)","(final 2)","(final 3)"}; cursor_values(&now,a,new_atoms,3u);

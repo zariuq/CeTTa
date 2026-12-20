@@ -196,6 +196,38 @@ def check_fixed(binary):
     return True
 
 
+def check_wide_templates(binary):
+    # Both firings use the same code and different bindings, including
+    # repeated coordinates in data and distant operands in arithmetic.
+    with tempfile.TemporaryDirectory(prefix="cetta-transform-wide-") as work:
+        path = os.path.join(work, "wide.metta")
+        for width in (3, 65, 129):
+            middle, last = width // 2, width - 1
+            params = " ".join(f"$a{i}" for i in range(width))
+            lines = [LIBRARY_IMPORT, "!(bind! &r (new-space))"]
+            data, values = [], []
+            for first in (10, 30):
+                row = " ".join(str(i + first) for i in range(width))
+                lines.append(f"!(add-atom &r (entry {row}))")
+                x, y = first + middle, first + last
+                data.append(f"(data {y} {x} {first} {x})")
+                values.append(str(first + x * y))
+            lines.extend([f"!(transform &r (entry {params}) {body})" for body in
+                          (f"(data $a{last} $a{middle} $a0 $a{middle})",
+                           f"(+ $a0 (* $a{middle} $a{last}))")])
+            for library, reference in ((LIBRARY_IMPORT, False),
+                                       (LIBRARY_IMPORT, True), (SPECS_IMPORT, False)):
+                lines[0] = library
+                with open(path, "w") as stream:
+                    stream.write("\n".join(lines) + "\n")
+                status, output, errors = run(binary, path, reference)
+                answers = output.splitlines()
+                if (status or answers[:3] != ["true"] * 3 or
+                        sorted(answers[3:5]) != sorted(data) or
+                        sorted(answers[5:]) != sorted(values)):
+                    raise AssertionError((width, library, reference, output, errors))
+
+
 def check_native_fuel(binary):
     # Native work has its own grading. Compare completed runs to the authored
     # reference, not the number of helper reductions before its cutoff.
@@ -339,6 +371,7 @@ def main():
     binary = os.path.abspath(args.binary)
     if not check_fixed(binary) or not check_native_fuel(binary):
         return 1
+    check_wide_templates(binary)
     rng = random.Random(args.seed)
     with tempfile.TemporaryDirectory(prefix="cetta-transform-") as work:
         for number in range(args.programs):

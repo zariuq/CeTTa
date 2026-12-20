@@ -1000,7 +1000,7 @@ Atom *petta_semantics_arithmetic_operand_error(Arena *arena, Atom *value) {
 }
 
 /* context(Indicator, _), the indicator Name/Arity or Module:Name/Arity. */
-static Atom *petta_error_predicate_context(
+Atom *petta_semantics_predicate_context(
     Arena *arena, const char *module, const char *name, int64_t arity) {
     Atom *slash = atom_symbol(arena, "/");
     Atom *indicator = slash
@@ -1026,11 +1026,11 @@ Atom *petta_semantics_list_error(Arena *arena, SymbolId operation,
     PeTTaForm form = petta_semantics_form(operation);
     Atom *context = NULL;
     if (form == PETTA_FORM_LENGTH || operation == g_builtin_syms.size_atom)
-        context = petta_error_predicate_context(arena, NULL, "length", 2);
+        context = petta_semantics_predicate_context(arena, NULL, "length", 2);
     else if (form == PETTA_FORM_MSORT)
-        context = petta_error_predicate_context(arena, "system", "msort", 2);
+        context = petta_semantics_predicate_context(arena, "system", "msort", 2);
     else if (operation == g_builtin_syms.petta_sort)
-        context = petta_error_predicate_context(arena, "system", "sort", 2);
+        context = petta_semantics_predicate_context(arena, "system", "sort", 2);
     else if (form == PETTA_FORM_LIST_TO_SET || form == PETTA_FORM_APPEND)
         context = petta_error_unbound_context(arena);
     else
@@ -1079,7 +1079,7 @@ static Atom *petta_static_procedure_error_with_context(
         return NULL;
     Atom *formal = petta_modify_permission_formal(
         arena, "static_procedure", module, name, arity);
-    Atom *context = petta_error_predicate_context(
+    Atom *context = petta_semantics_predicate_context(
         arena, "system", predicate, predicate_arity);
     return petta_error_term(arena, formal, context);
 }
@@ -1096,7 +1096,7 @@ Atom *petta_semantics_private_procedure_error(
         return NULL;
     return petta_error_term(
         arena, petta_semantics_private_procedure_formal(arena, name, arity),
-        petta_error_predicate_context(arena, "system", predicate, 1));
+        petta_semantics_predicate_context(arena, "system", predicate, 1));
 }
 
 Atom *petta_semantics_static_procedure_error(
@@ -1134,7 +1134,7 @@ Atom *petta_semantics_import_into_error(
     return petta_error_term(
         arena,
         petta_semantics_import_into_formal(arena, destination, name, arity),
-        petta_error_predicate_context(arena, "system", "import", 1));
+        petta_semantics_predicate_context(arena, "system", "import", 1));
 }
 
 Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name) {
@@ -1145,7 +1145,7 @@ Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name) {
         atom_symbol(arena, "variable"), name);
     return petta_error_term(
         arena, formal,
-        petta_error_predicate_context(arena, "system", "nb_getval", 2));
+        petta_semantics_predicate_context(arena, "system", "nb_getval", 2));
 }
 
 bool petta_semantics_state_name(const Atom *name) {
@@ -1162,7 +1162,7 @@ Atom *petta_semantics_state_name_error(Arena *arena, Atom *name, bool write) {
                      atom_symbol(arena, "atom"), name);
     return petta_error_term(
         arena, formal,
-        petta_error_predicate_context(arena, "system", predicate, 2));
+        petta_semantics_predicate_context(arena, "system", predicate, 2));
 }
 
 Atom *petta_semantics_instantiation_error(
@@ -1171,7 +1171,7 @@ Atom *petta_semantics_instantiation_error(
         return NULL;
     return petta_error_term(
         arena, atom_symbol(arena, "instantiation_error"),
-        petta_error_predicate_context(arena, module, name, arity));
+        petta_semantics_predicate_context(arena, module, name, arity));
 }
 
 Atom *petta_semantics_remove_pattern_error(Arena *arena, Atom *pattern) {
@@ -1230,7 +1230,7 @@ Atom *petta_semantics_space_name_error(Arena *arena, Atom *location,
         : atom_expr3(arena, atom_symbol(arena, "type_error"),
                      atom_symbol(arena, "atom"), location);
     Atom *context = nonempty_expression
-        ? petta_error_predicate_context(arena, "system", "=..", 2)
+        ? petta_semantics_predicate_context(arena, "system", "=..", 2)
         : petta_error_unbound_context(arena);
     return petta_error_term(arena, formal, context);
 }
@@ -1267,7 +1267,7 @@ Atom *petta_semantics_space_atoms_error(Arena *arena, Atom *location) {
         : NULL;
     return petta_error_term(
         arena, formal,
-        petta_error_predicate_context(arena, "system", "current_predicate", 1));
+        petta_semantics_predicate_context(arena, "system", "current_predicate", 1));
 }
 
 Atom *petta_semantics_space_read_error(Arena *arena, Atom *location,
@@ -1410,7 +1410,7 @@ PeTTaPredicateTerm petta_semantics_predicate_term(
         break;
     }
     }
-    Atom *context = petta_error_predicate_context(arena, "system", "=..", 2);
+    Atom *context = petta_semantics_predicate_context(arena, "system", "=..", 2);
     *term = petta_error_term(arena, formal, context);
     return *term ? PETTA_PREDICATE_TERM_ERROR
                  : PETTA_PREDICATE_TERM_CAPACITY;
@@ -1453,7 +1453,7 @@ Atom *petta_semantics_cyclic_term_error(
     Atom *formal = representation_error && cyclic_term
         ? atom_expr2(arena, representation_error, cyclic_term) : NULL;
     Atom *context = name
-        ? petta_error_predicate_context(arena, module, name, arity)
+        ? petta_semantics_predicate_context(arena, module, name, arity)
         : petta_error_unbound_context(arena);
     return formal && context ? petta_error_term(arena, formal, context) : NULL;
 }
@@ -6068,11 +6068,14 @@ Atom *petta_semantics_partial_evidence(const Atom *partial) {
     return atom_petta_partial_evidence(partial);
 }
 
-Atom *petta_semantics_result_arrow(const Atom *value) {
-    Atom *evidence = atom_petta_partial_evidence(value);
-    return evidence && evidence->kind == ATOM_EXPR && evidence->expr.len >= 2u &&
-           atom_is_symbol_id(evidence->expr.elems[0], g_builtin_syms.arrow)
-        ? evidence : NULL;
+Atom *petta_semantics_result_arrows(const Atom *value) {
+    Atom *types = atom_petta_partial_evidence(value);
+    if (!types || types->kind != ATOM_EXPR || !types->expr.len)
+        return NULL;
+    Atom *first = types->expr.elems[0];
+    return first->kind == ATOM_EXPR && first->expr.len >= 2u &&
+           atom_is_symbol_id(first->expr.elems[0], g_builtin_syms.arrow)
+        ? types : NULL;
 }
 
 static bool petta_semantics_carries_partial_evidence_at(

@@ -1,9 +1,12 @@
 ; A read-only mathematical module has its own basis. Only mathematical
 ; declarations cross this boundary, never equations, grants or registries.
 (= (math:document $tail)
-   (let* (($defs (filter-atom (cdr-atom (type:declarations)) (: $label $body) (not (== $label Nat))))
-          ($reverse (foldl-atom $defs () $acc $e (cons-atom (Record $e) $acc))))
-     (cons-atom Source (foldl-atom $reverse $tail $a $r (cons-atom $r $a)))))
+   (let $defs (filter-atom (cdr-atom (type:declarations)) (: $label $body) (not (== $label Nat)))
+     (cons-atom Source
+       (if (== $tail ())
+          (map-atom $defs $e (quote (Record $e)))
+          (let $rev (foldl-atom $defs () $acc $e (cons-atom (quote (Record $e)) $acc))
+             (foldl-atom $rev $tail $a $r (cons-atom $r $a)))))))
 
 (= (math:freeze) (module:install (math:document ())))
 

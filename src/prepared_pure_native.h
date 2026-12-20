@@ -145,6 +145,21 @@ typedef struct {
 /* The most arguments a head of the fragment takes. */
 #define PPN_MAX_ARITY 16u
 
+/* A specialization records the symbol arguments that it uses as constants.
+ * A zero position carries no symbol. All incoming calls to a specialized
+ * body, including recursive calls, must agree on this projection. */
+typedef struct {
+    uint32_t arity;
+    uint32_t id[PPN_MAX_ARITY];
+} PpnSymbols;
+
+static inline bool ppn_symbols_agree(const PpnSymbols *a, const PpnSymbols *b) {
+    if (a->arity != b->arity) return false;
+    for (uint32_t i = 0; i < a->arity; ++i)
+        if (a->id[i] != b->id[i]) return false;
+    return true;
+}
+
 typedef struct {
     uint32_t arity;
     uint32_t first_op;   /* match_ops[first_op, +op_count) over the arguments */

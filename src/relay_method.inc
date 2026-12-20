@@ -22,14 +22,20 @@ static void relay_free_method(void *ptr) {
     free(f);
 }
 
-/* No input register is an expression in this fragment. Nested calling
- * sites have either one exact integer image or a general fallback. */
+/* Symbols can be carried through a call or select an admitted callee.
+ * Arithmetic and results still require integer operands. */
+typedef struct {
+    const TmEquation *equation;
+    PpnSymbols symbols;
+} RelayRule;
+
 typedef struct {
     const TmProgram *program;
     PpnView view;
     CettaEvalCStackBoundary stack;
-    const TmEquation **rules;
+    RelayRule *rules;
     const TmEquation *active;
+    PpnSymbols symbols;
     Atom *env;
     uint32_t registers;
     SymbolId *reads;
@@ -102,7 +108,8 @@ static int relay_integer_op(Atom *head) {
     return -1;
 }
 
-static bool relay_callee(RelayLower *l, Atom *head, uint32_t arity, uint32_t *index) {
+static bool relay_callee(RelayLower *l, Atom *head, uint32_t arity,
+                         const PpnSymbols *symbols, uint32_t *index) {
     if (!arity || arity > PPN_MAX_ARITY || primitive(head) != SYMBOL_ID_NONE ||
         tm_named(head, "App") || tm_named(head, "Lam") || tm_named(head, "Closure") ||
         relay_eliminator(head, arity) || relay_judgment_head(head, arity) ||
@@ -118,19 +125,38 @@ static bool relay_callee(RelayLower *l, Atom *head, uint32_t arity, uint32_t *in
     const TmEquation *eq = &l->program->equations[l->program->by_head[i].ordinal];
     if (!eq->projection || eq->left->expr.len != arity + 1u) return false;
     for (size_t j = 0; j < l->view.head_len; ++j) {
-        if (l->rules[j] == eq) { *index = (uint32_t)j; return true; }
+        if (l->rules[j].equation == eq) {
+            *index = (uint32_t)j;
+            return ppn_symbols_agree(&l->rules[j].symbols, symbols);
+        }
     }
-    const TmEquation **rules = relay_reserve(l->rules, sizeof *rules, &l->head_cap,
-                                             l->view.head_len + 1);
+    RelayRule *rules = relay_reserve(l->rules, sizeof *rules, &l->head_cap,
+                                     l->view.head_len + 1);
     if (!rules) return false;
     l->rules = rules;
     *index = (uint32_t)l->view.head_len;
-    rules[l->view.head_len++] = eq;
+    rules[l->view.head_len++] = (RelayRule){eq, *symbols};
     return true;
 }
 
 static PpnOperand relay_literal(Atom *x) {
     return (PpnOperand){.literal = true, .literal_type = PPN_TYPE_INT, .value = x->ground.ival};
+}
+
+static bool relay_formal(const RelayLower *l, const Atom *x, uint32_t *position) {
+    uint32_t slot;
+    if (!l->active || x->kind != ATOM_VAR ||
+        !bindings_frame_schema_find_slot(l->active->schema, x->var_id, &slot))
+        return false;
+    *position = l->active->projection[slot] - 1u;
+    return *position < PPN_MAX_ARITY;
+}
+
+static Atom *relay_call_head(const RelayLower *l, TmCode *code) {
+    Atom *head = code->head->source;
+    uint32_t position;
+    return relay_formal(l, head, &position) && l->symbols.id[position]
+        ? atom_symbol_canonical(l->symbols.id[position]) : head;
 }
 
 /* The de Bruijn indices of the outer lambda refer to actual captured
@@ -139,10 +165,9 @@ static bool relay_slot(RelayLower *l, TmCode *code, PpnOperand *operand) {
     Atom *x = code->source;
     if (relay_word(x)) { *operand = relay_literal(x); return true; }
     if (l->active) {
-        uint32_t slot;
-        if (x->kind != ATOM_VAR ||
-            !bindings_frame_schema_find_slot(l->active->schema, x->var_id, &slot)) return false;
-        *operand = (PpnOperand){.reg = l->active->projection[slot] - 1};
+        uint32_t position;
+        if (!relay_formal(l, x, &position) || l->symbols.id[position]) return false;
+        *operand = (PpnOperand){.reg = position};
         return true;
     }
     if (!relay_tagged(x, "idx") || x->expr.len != 2 || !relay_word(x->expr.elems[1])) return false;
@@ -168,10 +193,17 @@ static bool relay_lower_int(RelayLower *, TmCode *, PpnOperand *);
 
 static bool relay_put_call(RelayLower *l, TmCode *code, bool tail, PpnOperand *operand) {
     uint32_t index;
-    if (!relay_callee(l, code->head->source, code->arity, &index)) return false;
+    if (code->arity > PPN_MAX_ARITY) return false;
+    PpnSymbols symbols = {.arity = code->arity};
     PpnOperand args[PPN_MAX_ARITY];
-    for (uint32_t i = 0; i < code->arity; ++i)
-        if (!relay_lower_int(l, code->children[i], &args[i])) return false;
+    for (uint32_t i = 0; i < code->arity; ++i) {
+        uint32_t position;
+        if (relay_formal(l, code->children[i]->source, &position) && l->symbols.id[position]) {
+            symbols.id[i] = l->symbols.id[position];
+            args[i] = (PpnOperand){.reg = position};
+        } else if (!relay_lower_int(l, code->children[i], &args[i])) return false;
+    }
+    if (!relay_callee(l, relay_call_head(l, code), code->arity, &symbols, &index)) return false;
     PpnView *v = &l->view;
     PpnOperand *all = relay_reserve(v->args, sizeof *all, &l->arg_cap, v->arg_len + code->arity);
     if (!all) return false;
@@ -191,9 +223,10 @@ static bool relay_put_call(RelayLower *l, TmCode *code, bool tail, PpnOperand *o
 static bool relay_lower_int(RelayLower *l, TmCode *code, PpnOperand *operand) {
     if (!relay_lower_room(l)) return false;
     if (relay_slot(l, code, operand)) return true;
-    if (code->op != TM_CALL || !code->head ||
-        !relay_read_head(l, code->head->source, code->arity)) return false;
-    int op = relay_integer_op(code->head->source);
+    if (code->op != TM_CALL || !code->head) return false;
+    Atom *head = relay_call_head(l, code);
+    if (!relay_read_head(l, head, code->arity)) return false;
+    int op = relay_integer_op(head);
     if (op < 0) return relay_put_call(l, code, false, operand);
     PpnCode ins = {.kind = PPN_BINARY, .op = (uint8_t)op};
     if (op >= PPN_EQ || code->arity != 2 ||
@@ -221,8 +254,8 @@ static bool relay_lower_tail(RelayLower *l, TmCode *code) {
         return relay_lower_tail(l, code->children[2]);
     }
     if (code->op == TM_CALL && code->head && !relay_tagged(code->source, "idx") &&
-        relay_integer_op(code->head->source) < 0) {
-        if (!relay_read_head(l, code->head->source, code->arity)) return false;
+        relay_integer_op(relay_call_head(l, code)) < 0) {
+        if (!relay_read_head(l, relay_call_head(l, code), code->arity)) return false;
         return relay_put_call(l, code, true, NULL);
     }
     PpnCode ret = {.kind = PPN_RETURN};
@@ -265,7 +298,8 @@ static bool relay_lower_heads(RelayLower *l) {
     v->root_end = (uint32_t)v->code_len;
     /* l->rules can grow as new heads are discovered. */
     for (size_t j = 0; j < v->head_len; ++j) {
-        const TmEquation *eq = l->rules[j];
+        const TmEquation *eq = l->rules[j].equation;
+        l->symbols = l->rules[j].symbols;
         uint32_t arity = (uint32_t)eq->left->expr.len - 1;
         PpnMatchOp *ops = relay_reserve(v->match_ops, sizeof *ops, &l->match_cap,
                                         v->match_op_len + arity);
@@ -344,7 +378,7 @@ case PPN_CALL:
         n = 0;
         fields[n++] = atom_symbol(a, c->kind == PPN_CALL ? "Call" : "Tail");
         if (c->kind == PPN_CALL) fields[n++] = atom_int(a, c->dst);
-        fields[n++] = atom_symbol_id(a, tm_equation_head(l->rules[c->callee]->left));
+        fields[n++] = atom_symbol_id(a, tm_equation_head(l->rules[c->callee].equation->left));
         fields[n++] = atom_expr(a, args, c->argc);
         break;
     }
@@ -386,7 +420,7 @@ static Atom *relay_plan(Arena *a, RelayLower *l, Atom **reads) {
     *reads = blocks[1];
     for (size_t i = 0; i < v->head_len; ++i) {
         PpnEquation e = v->equations[i];
-        Atom *name = atom_symbol_id(a, tm_equation_head(l->rules[i]->left));
+        Atom *name = atom_symbol_id(a, tm_equation_head(l->rules[i].equation->left));
         blocks[i+3] = relay_block(a, l, name, e.arity, e.first_code, e.end_code);
         if (!blocks[i+3]) return NULL;
     }
@@ -456,6 +490,7 @@ struct RelayImage {
     PpnImage *image;
     SymbolId *reads;
     size_t read_len;
+    PpnSymbols symbols;
 };
 
 void tm_relay_image_drop(struct RelayImage *entry) {
@@ -468,10 +503,10 @@ void tm_relay_image_drop(struct RelayImage *entry) {
 /* Enter the already selected head with the supplied values. A single
  * tail instruction supplies the argument permutation; body discovery
  * and admission are the same as for an explicit method. */
-static bool relay_lower_entry(RelayLower *l, Atom *head, uint32_t arity) {
+static bool relay_lower_entry(RelayLower *l, Atom *head, uint32_t arity, const PpnSymbols *symbols) {
     uint32_t index;
     if (l->program->mixed.in_term_binders ||
-        !relay_read_head(l, head, arity) || !relay_callee(l, head, arity, &index))
+        !relay_read_head(l, head, arity) || !relay_callee(l, head, arity, symbols, &index))
         return false;
     PpnView *v = &l->view;
     v->args = relay_reserve(NULL, sizeof *v->args, &l->arg_cap, arity);
@@ -479,7 +514,7 @@ static bool relay_lower_entry(RelayLower *l, Atom *head, uint32_t arity) {
     v->root_arguments = v->root_registers = arity;
     v->arg_len = arity;
     for (uint32_t i = 0; i < arity; ++i) {
-        v->root_argument_types[i] = PPN_TYPE_INT;
+        v->root_argument_types[i] = symbols->id[i] ? PPN_TYPE_TERM : PPN_TYPE_INT;
         v->args[i] = (PpnOperand){.reg = i};
     }
     return relay_emit(l, (PpnCode){.kind = PPN_TAIL_CALL, .callee = index, .argc = arity}) &&
@@ -489,17 +524,17 @@ static bool relay_lower_entry(RelayLower *l, Atom *head, uint32_t arity) {
 /* No plan atoms or live values need to be retained. Symbols refer to
  * the same namespace as the immutable program owning this entry. */
 static struct RelayImage *relay_promote(TmProgram *p, TmEquation *eq, Atom *head,
-                                        uint32_t arity) {
+                                        uint32_t arity, const PpnSymbols *symbols) {
     RelayLower l = {.program = p};
     eval_c_stack_boundary_capture(&l.stack);
     struct RelayImage *entry = NULL;
-    if (relay_lower_entry(&l, head, arity)) {
+    if (relay_lower_entry(&l, head, arity, symbols)) {
         char why[256];
         PpnImage *image = ppn_compile(&l.view, why, sizeof why);
         if (image) {
             entry = malloc(sizeof *entry);
             if (entry) {
-                *entry = (struct RelayImage){eq, image, l.reads, l.read_len};
+                *entry = (struct RelayImage){eq, image, l.reads, l.read_len, *symbols};
                 l.reads = NULL;
                 tm_relay_image_drop(p->auto_method);
                 p->auto_method = entry;
@@ -509,7 +544,15 @@ static struct RelayImage *relay_promote(TmProgram *p, TmEquation *eq, Atom *head
     /* Failure to specialize is not failure of the equation. Even an
      * allocation or platform refusal must not restart compilation at
      * every recursive call. A new theory starts with fresh counters. */
-    if (!entry) eq->visits = UINT32_MAX;
+    if (!entry) {
+        /* A declined symbol binding says nothing about the next one. */
+        for (uint32_t i = 0; i < arity; ++i)
+            if (symbols->id[i]) {
+                relay_lower_drop(&l);
+                return NULL;
+            }
+        eq->visits = UINT32_MAX;
+    }
     relay_lower_drop(&l);
     return entry;
 }
@@ -539,6 +582,24 @@ static bool relay_native_run(TmMachine *m, TmBranch *b, PpnImage *image,
     return true;
 }
 
+/* The event interface is independent of diagnostic prose. Encode the
+ * symbol bytes so even quoted names cannot change record boundaries. */
+static void relay_route_event(const char *event, Atom *head, uint32_t arity) {
+    if (!ppn_debug_enabled()) return;
+    const char *name = atom_name_cstr(head);
+    const char *mode = getenv("CETTA_PREPARED_PURE_DEBUG");
+    if (!mode || strcmp(mode, "events")) {
+        fprintf(stderr, "relay equation: %s %s/%u\n", event, name, arity);
+        return;
+    }
+    flockfile(stderr);
+    fprintf(stderr, "relay.route.v1\t%s\t%u\t", event, arity);
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
+        fprintf(stderr, "%02x", (unsigned)*p);
+    fputc('\n', stderr);
+    funlockfile(stderr);
+}
+
 /* Count actual selected calls, not results and not elapsed time.
  * A hot region gets one cache entry on its immutable program. Replacing
  * that entry starts a new warm-up for the former owner. */
@@ -559,21 +620,28 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, TmEquation *eq, Atom *ca
     if (mode == PPN_AUTO_OFF) return true;
     uint32_t arity = (uint32_t)call->expr.len - 1;
     uint64_t args[PPN_MAX_ARITY];
+    PpnSymbols symbols = {.arity = arity};
     for (uint32_t i = 0; i < arity; ++i) {
         Atom *a = call->expr.elems[i+1];
-        if (!relay_word(a)) return true;
-        args[i] = (uint64_t)a->ground.ival;
+        if (a->kind == ATOM_SYMBOL) {
+            symbols.id[i] = a->sym_id;
+            args[i] = ppn_word_from_symbol(a->sym_id);
+        } else if (relay_word(a)) {
+            args[i] = (uint64_t)a->ground.ival;
+        } else return true;
     }
     TmProgram *p = m->program;
     struct RelayImage *entry = p->auto_method;
     Atom *head = call->expr.elems[0];
-    if (!entry || entry->entry != eq) {
+    if (!entry || entry->entry != eq || !ppn_symbols_agree(&entry->symbols, &symbols)) {
         if (mode != PPN_AUTO_EAGER && ++eq->visits < RELAY_WARM_ENTRIES) return true;
         eq->visits = 0;
-        entry = relay_promote(p, eq, head, arity);
-        if (!entry) return !tm_capacity_failed();
-        if (ppn_debug_enabled())
-            fprintf(stderr, "relay equation: compiled %s/%u\n", atom_name_cstr(head), arity);
+        entry = relay_promote(p, eq, head, arity, &symbols);
+        if (!entry) {
+            m->native_declined = p;
+            return !tm_capacity_failed();
+        }
+        relay_route_event("compiled", head, arity);
     }
     for (size_t j = 0; j < entry->read_len; ++j)
         if (registry_lookup_id(m->registry, entry->reads[j])) {
@@ -584,10 +652,9 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, TmEquation *eq, Atom *ca
         }
     if (!space_theory_token_matches_live_space(p->token, m->space)) return true;
     bool ok = relay_native_run(m, b, entry->image, args, arity, handled);
-    if (ok && ppn_debug_enabled())
-        fprintf(stderr, "relay equation: %s %s/%u\n", !*handled ? "declined" :
-            m->episode.completion == CETTA_EVAL_COMPLETE ? "native" : "interrupted",
-            atom_name_cstr(head), arity);
+    if (ok)
+        relay_route_event(!*handled ? "declined" :
+            m->episode.completion == CETTA_EVAL_COMPLETE ? "native" : "interrupted", head, arity);
     return ok;
 }
 

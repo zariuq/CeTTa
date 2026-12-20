@@ -49,22 +49,27 @@ def arities(binary, work, lib):
         '(gslt:interp-replace "X" "Y" $op) "X" (gslt:tuple-list $xs)))',
         '!(check-image (byname (LCons "p" LNil) (LCons "p" LNil)) (a))',
         '!(check-image (byname (LCons "p" LNil) (LCons "p" LNil)) (a b))',
+        '(= (bag-packing) (gslt:stage-packing binary (some (grule "Y" (tbase "Flag") '
+        '(LCons (psimple "xs" (tcoll bag (tbase "Point"))) LNil) LNil bare))))',
+        '!(check-image (bag-packing) (a b))',
+        '!(check-image (bag-packing) (a))',
         '!(check-image (collect bare) (a b))',
-        '!(check-image (collect bare) (a))',
         '!(check-image (members bare) (a b c))',
         '!(check-image (members bare) ())',
     ]
     script.write_text("\n".join(commands) + "\n")
     answers = run(binary, script).splitlines()
-    assert answers[0] == "true" and len(answers) == 1 + len(cases) + 6, answers
-    for (good, result), answer in zip(cases, answers[1:-6], strict=True):
+    assert answers[0] == "true" and len(answers) == 1 + len(cases) + 7, answers
+    for (good, result), answer in zip(cases, answers[1:-7], strict=True):
         if good:
             assert answer.startswith("(compiled ") and '("Link" $r $x)' in result.read_text(), (result.name, answer)
         else:
             assert answer.startswith('(gslt:refused "a replaced constructor has the wrong number of operands"'), answer
-    ordered, extra, packed, missing, many, empty = answers[-6:]
-    assert (ordered, packed, many, empty) == ('("Y" a)', '("Y" a b)', '("Y" a b c)', '("Y")'), answers[-6:]
-    assert extra.startswith("(gslt:bad ") and missing.startswith("(gslt:bad "), answers[-6:]
+    ordered, extra, packed, missing, malformed, many, empty = answers[-7:]
+    assert (ordered, packed, many, empty) == ('("Y" a)', '("Y" a b)', '("Y" a b c)', '("Y")'), answers[-7:]
+    assert extra.startswith('(gslt:bad "a transported constructor occurrence has the wrong arity"'), extra
+    assert missing.startswith('(gslt:bad "a transported binary constructor needs two operands"'), missing
+    assert malformed.startswith('(gslt:bad "this constructor replacement has no argument map"'), malformed
     print("Source arity verified for replacements in judgments, local assumptions, equations and rewrites.")
 
 
@@ -1317,6 +1322,31 @@ def binder_in_bag(binary, work, lib):
         assert reply[-1].startswith(f"(proof {expected} "), reply
 
 
+def packed_receipt(reply, normal=False):
+    """Two left slots become ordered conditional uses of First, each reopening Proc."""
+    proc = '"Proc"'
+    request, response = ('"Request"', '^0'), (reply, '^0')
+
+    def group(value):
+        return '"Pool"', value, ('"Empty"',)
+
+    def box(value):
+        return '"Box"', ('lam', ('"Pool"', value, request))
+
+    def lifted(site, before, after, end, inner):
+        premise = 'scope', ('sorts', proc), ('lam', ('step', proc, before, after, inner))
+        return 'witness', ('rewrite', '"First"', site, end, ('premises', premise))
+
+    # Checking contracts the unit, but both source choices are made
+    # against the written grouping even in the normalized reading.
+    left, right = (request, response) if normal else (group(request), group(response))
+    leaf = 'witness', ('rewrite', '"Advance"', ('at', ('in', request)), response)
+    inside = 'at', ('in', group(request)), ('choose', '1')
+    child = lifted(inside, request, response, right, leaf)
+    outside = 'at', ('in', box(group(request))), '0', '0', ('choose', '1', '0', '1')
+    return 'prove', proc, box(left), '~>', box(right), lifted(outside, left, right, box(right), child)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -1384,7 +1414,21 @@ def main():
          ($right ("Request" ("Marker"))))
    (unit (gslt:transport-transform-proof $route
      (prove "Proc" $right = $left (witness (symmetry $left (forward "Unit" (at) $right)))) "")))
-!(blocked-place (gslt:transport-transform-proof (replacement-route "" "Packed") (source-proof) ""))
+!(let* (($packed (replacement-route "" "Packed"))
+         ((CompiledRoute $_ $_ $closed) $packed)
+         ((CompiledRoute $_ $_ $open) (replacement-route "" "OpenPacked"))
+         ($left ("Box" (lam ("Pool" ("Request" ^0) ("Request" ^0)))))
+         ($right ("Box" (lam ("Pool" ("Reply" ^0) ("Request" ^0)))))
+         ($written (written-value ("Request" ^0)))
+         ($raw (prove "Proc" $left ~> $right
+                 (witness (rewrite "Advance" (at (in $written) 0 0 0 0) $right))))
+         ($stripped (prove "Proc" $left ~> $right
+                      (witness (rewrite "Advance" (at 0 0 0 0) $right)))))
+   (packed-access
+     (gslt:transport-transform-proof $packed (source-proof) "")
+     (gslt:run-stage-goal $closed (check-proof $raw) "")
+     (gslt:run-stage-goal $open (check-proof $raw) "")
+     (gslt:run-stage-goal $open (check-proof $stripped) "")))
 !(let* (((CompiledRoute $map $before $after) (replacement-route "" "OpenPacked"))
          ($left ("Box" (lam ("Pool" ("Request" ^0) ("Request" ^0)))))
          ($target ("Box" (lam ("Pool" ("Reply" ^0) ("Request" ^0)))))
@@ -1413,19 +1457,26 @@ def main():
      (prove "Item" $left = $right (witness (forward "ReplaceOne" (at 0) $right))) "")))
 ''')
     result = run(binary, script).splitlines()
+    from guest_derivations import forms
     [packed] = [line for line in result if line.startswith("(packed-results ")]
-    assert '(proof-reading ("Box" (lam ("Pool" ("Request" ^0) ("Request" ^0))))' in packed, packed
-    assert '(proof checked ' in packed and packed.count('(Transported (prove "Proc"') == 2, packed
-    assert packed.count('0 0 0 0)') >= 4, packed
-    assert '("Pool" ("Pool" ("Request" ^0) ("Empty")) ("Request" ^0))' in packed, packed
-    assert packed.count('"Response"') == 4, packed
-    assert "(same-reading true)" in packed, packed
+    [(_, first, (reading, verdict), composed, direct, agreement)] = forms(packed)
+    assert first == packed_receipt('"Reply"'), first
+    _, _, left, _, right, proof = packed_receipt('"Reply"', normal=True)
+    assert reading == ("proof-reading", left, right, proof) and verdict[:2] == ("proof", "checked"), packed
+    assert composed == ("Transported", packed_receipt('"Response"', normal=True)), composed
+    assert direct == ("Transported", packed_receipt('"Response"')), direct
+    assert agreement == ("same-reading", "true"), agreement
     [associate] = [line for line in result if line.startswith("(association ")]
     assert "(Transported " in associate and "(structural " in associate, associate
     [unit] = [line for line in result if line.startswith("(unit ")]
     assert "(Transported " in unit and '(symmetry ' in unit and '(forward "Unit" (at (in ' in unit, unit
-    [blocked] = [line for line in result if line.startswith("(blocked-place ")]
-    assert "(proof invalid-witness " in blocked, blocked
+    # Even without Member, First can cite the child. Direct descent
+    # needs both the Member permission and the written grouping.
+    [access] = [line for line in result if line.startswith("(packed-access ")]
+    [(_, framed, (closed,), (opened,), (stripped,))] = forms(access)
+    assert framed == ("Transported", first), framed
+    assert closed[:2] == stripped[:2] == ("proof", "invalid-witness"), access
+    assert opened[:2] == ("proof", "checked"), access
     [separation] = [line for line in result if line.startswith("(separation ")]
     assert separation.count("(proof invalid-witness ") == 4, separation
     [cut] = [line for line in result if line.startswith("(written-cut ")]

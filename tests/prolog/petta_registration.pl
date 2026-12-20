@@ -8,12 +8,11 @@ prepare_example(I, Count) :-
     findall(S, (member(parsed(Kind,S,_),Forms), Kind \== runnable), Lines),
     length(Lines, Count),
     atomic_list_concat(Lines, '\n', Input), atom_string(Input, String),
-    process_metta_string(String, [], '&self', compile_functions),
-    \+ pending_signature(_,_,_).
+    process_metta_string(String, [], '&self', compile_functions).
 
 installed(source(Term,Head,Body,Uses)) :-
     translated_from(Ref,Term), clause(Head,Body,Ref),
-    findall(use(F,Kind,Key),translation_use(F,Ref,Kind,Key),Uses).
+    Term = [=,[Name|_],_], findall(Target,not_called(Target,Name),Uses).
 
 space_image(rows(Primitives,Groups)) :-
     findall(X,space_primitive('&self',X),Primitives),
@@ -64,8 +63,9 @@ check_refresh :-
     writeq([Before,During,Removed,After]),nl.
 check_atomic :-
     retractall(silent(_)),assertz(silent(true)),
-    catch(process_metta_string("(= (pending_name $x) $x)\n(= (write) bad)", [], '&self', compile_functions),
+    catch(transaction(process_metta_string(
+              "(= (pending_name $x) $x)\n(= (write) bad)", [], '&self', compile_functions)),
           error(permission_error(modify,static_procedure,_),_),Denied=yes),
-    Denied==yes, \+pending_signature(_,_,_), \+fun(pending_name), \+arity(pending_name,_),
-    \+no_equations_clause(pending_name,_,_), \+translated_from(_,_),
+    Denied==yes, \+fun(pending_name), \+arity(pending_name,_),
+    \+without_equations(pending_name,_,_), \+translated_from(_,_),
     write(ok),nl.

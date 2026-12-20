@@ -1260,6 +1260,7 @@ static inline __attribute__((always_inline)) HeTypeApplicability he_type_call_fo
     if (!quiet)
         apply_order_init(&order);
     uint32_t level = 0u;
+    bool shortened = false;
     Atom *names[HE_TYPE_TELESCOPE_NAMES];
     Atom *named_arguments[HE_TYPE_TELESCOPE_NAMES];
     size_t named = 0u;
@@ -1352,7 +1353,28 @@ static inline __attribute__((always_inline)) HeTypeApplicability he_type_call_fo
              * Otherwise infer declared types and use ordinary refinement;
              * an undeclared subject can still have wildcard Undefined. */
             Atom **actual = NULL;
-            uint32_t count = services->infer(services->context, argument, &actual);
+            uint32_t count;
+            if (quiet && !initial && !dependent && paths.len == 1u &&
+                services->first_applicable && services->infer_prefix &&
+                !services->unfinished && argument && argument->kind == ATOM_EXPR) {
+                /* A fresh domain variable cannot affect later checks if it
+                 * is absent from their formals and any demanded result.
+                 * The first surviving path still supplies its own bindings. */
+                bool independent = expected && expected->kind == ATOM_VAR &&
+                    bindings_logically_empty(&paths.items[p]);
+                for (CettaExprIndex j = i + 2u; independent && j <= call.arity; ++j)
+                    independent = !cetta_observation_atom_contains_var(
+                        signature->expr.elems[j], expected->var_id);
+                if (independent && !he_type_is_wildcard(expected_result))
+                    independent = !cetta_observation_atom_contains_var(
+                        call.result_type, expected->var_id);
+                bool cut = false;
+                count = services->infer_prefix(services->context, argument, &actual,
+                                               independent, &cut);
+                shortened |= cut && !independent;
+            } else {
+                count = services->infer(services->context, argument, &actual);
+            }
             /* The errors with which the argument's enumeration was left
              * unfinished end its branch, after its types. */
             Atom **unfinished = NULL;
@@ -1560,7 +1582,9 @@ incomplete:
             ordered = apply_order_publish(&order, arena, expression, errors);
         apply_order_free(&order);
     }
-    if (!ordered) return HE_TYPE_APPLICATION_INCOMPLETE;
+    /* A rejected prefix cannot justify skipping a later choice. */
+    if (!ordered || (!accepted && shortened))
+        return HE_TYPE_APPLICATION_INCOMPLETE;
     return accepted ? HE_TYPE_APPLICABLE : HE_TYPE_INAPPLICABLE;
 }
 

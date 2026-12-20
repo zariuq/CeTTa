@@ -206,10 +206,10 @@ static bool inspect(Pl *p, Goal *g, Term *head, Term *body, Cursor cursor, bool 
     }
     Term **slots;
     PL_OBSERVE(p, PL_SEEN_CELL_HEAD);
-    if (!pl_match_head(p, c, head, &slots) || !unify(p, body, pl_instance(p, c->code->term, slots)))
+    if (!pl_match_head(p, c, head, &slots) || !unify(p, body, pl_instance(p, c->body, slots)))
         return false;
     Term *call = deref(g->term);
-    if (has(call, "clause", 3) && !unify(p, arg(call, 2), pl_reference(p, c->born)))
+    if (has(call, "clause", 3) && !unify(p, arg(call, 2), pl_reference(p, c)))
         return false;
     if (retract && c->died == UINT64_MAX) {
         /* A retry reports the old match but erases only that occurrence
@@ -224,27 +224,40 @@ static bool inspect(Pl *p, Goal *g, Term *head, Term *body, Cursor cursor, bool 
 bool pl_inspect(Pl *p, Goal *g, Term *head, Term *body, Cursor cursor) {
     return inspect(p, g, head, body, cursor, false);
 }
-static bool clauses(Pl *p, Goal *g, Term *head, Term *body, bool retract) {
-    Name module = NULL;
-    if (pl_swi(p) && !(head = pl_strip_module(p, head, &module)))
-        return false;
-    if (pl_tag(head) != FUNCTOR)
-        return pl_type(p, "callable", head);
-    Pred *pred = pl_pred_in(p, module, pl_name(head), pl_arity(head), false);
-    /* Without a definition the name may be a built-in. Its clauses are
+Pred *pl_clause_access(Pl *p, Name module, Name name, unsigned arity, bool retract) {
+    Pred *pred = pl_pred_in(p, module, name, arity, false);
+    /* With no definition the name may be a built-in. Its clauses are
      * private. Only a protected one is a static procedure to retract from. */
     bool builtin = !(pred && pred->defined) &&
-                   (retract ? pl_protected(p, pl_name(head), pl_arity(head))
-                            : pl_reserved(p, pl_name(head), pl_arity(head)));
+                   (retract ? pl_protected(p, name, arity) : pl_reserved(p, name, arity));
     if (builtin || (pred && pred->protected) ||
-        (pred && pred->defined && !pred->dynamic && (retract || !pl_swi(p))))
-        return pl_permission(p, retract ? "modify" : "access",
-                             retract ? "static_procedure" : "private_procedure",
-                             pl_indicator(p, pl_name(head), pl_arity(head)));
+        (pred && pred->defined && !pred->dynamic && (retract || !pl_swi(p)))) {
+        pl_permission(p, retract ? "modify" : "access",
+                      retract ? "static_procedure" : "private_procedure",
+                      pred ? pl_owner_indicator(p, pred) : pl_indicator(p, name, arity));
+        return NULL;
+    }
+    return pred;
+}
+static bool clauses(Pl *p, Goal *g, Name module, Term *head, Term *body, bool retract) {
+    if (pl_swi(p) && !(head = pl_strip_module(p, head, &module)))
+        return false;
+    /* A retry already owns its predicate and generation, even if a
+     * later definition of the same name is no longer accessible. */
+    if (g->op == RETRY_BUILTIN)
+        return inspect(p, g, head, body, (Cursor){0}, retract);
+    if (!retract && pl_tag(head) == PL_NULLARY)
+        head = pl_named(p, pl_name(head), 0);
+    if (!pl_callable(head))
+        return pl_type(p, "callable", head);
+    Pred *pred = pl_clause_access(p, module, pl_name(head), pl_arity(head), retract);
     if (!pred)
         return false;
-    Cursor cursor = g->op == RETRY_BUILTIN ? (Cursor){0} : pl_cursor(p, pred, head);
-    return inspect(p, g, head, body, cursor, retract);
+    /* retract/1 matches a stored head as data. A nullary goal was
+     * normalized to its atom on assertion, so f() cannot match it. */
+    if (retract && pl_tag(head) == PL_NULLARY)
+        return false;
+    return inspect(p, g, head, body, pl_cursor(p, pred, head), retract);
 }
 static bool check_operator(Pl *p, int priority, Name spec, Term *x) {
     if (!is_atom(x))
@@ -290,6 +303,7 @@ bool pl_type_test_name(Name name) {
     return type_test(name) != TEST_NONE;
 }
 int pl_type_test(Name name, Tag tag, bool compound) {
+    compound |= tag == PL_NULLARY;
     switch (type_test(name)) {
     case TEST_VAR: return tag == VARIABLE;
     case TEST_NONVAR: return tag != VARIABLE;
@@ -299,7 +313,7 @@ int pl_type_test(Name name, Tag tag, bool compound) {
     case TEST_ATOM: return tag == FUNCTOR && !compound;
     case TEST_ATOMIC: return !compound && tag != VARIABLE;
     case TEST_COMPOUND: return compound;
-    case TEST_CALLABLE: return tag == FUNCTOR;
+    case TEST_CALLABLE: return tag == FUNCTOR || tag == PL_NULLARY;
     case TEST_NONE: break;
     }
     return -1;
@@ -338,24 +352,27 @@ bool pl_builtin(Pl *p, Goal *g, bool *found) {
         p->run.todo = pl_goal(p, pl_opcode(p, a), a, cut, g->handler, p->run.depth);
         return true;
     }
-    if (has(t, "asserta", 1) || has(t, "assertz", 1) || (pl_swi(p) && has(t, "assert", 1)))
-        return pl_add(p, a, has(t, "asserta", 1), PL_ASSERT);
+    if (pl_assertion(p, pl_name(t), pl_arity(t))) {
+        if (b && pl_tag(b) != VARIABLE)
+            return pl_uninstantiation(p, b);
+        /* Allocate before publication, but bind afterwards. The
+         * reference variable can occur in the asserted template. */
+        Term *ref = b ? pl_reference(p, NULL) : NULL;
+        if (!pl_add(p, a, !strcmp(pl_name(t), "asserta"), PL_ASSERT))
+            return false;
+        if (!b)
+            return true;
+        pl_reference_published(p, ref);
+        return unify(p, b, ref);
+    }
     if (pl_swi(p)) {
-        if (has(t, "asserta", 2) || has(t, "assertz", 2)) {
-            if (pl_tag(b) != VARIABLE)
-                return pl_uninstantiation(p, b);
-            /* Allocate before publication, but bind afterwards. The
-             * reference variable can occur in the asserted template. */
-            Term *ref = pl_reference(p, p->generation + 1);
-            return pl_add(p, a, has(t, "asserta", 2), PL_ASSERT) && unify(p, b, ref);
-        }
         if (has(t, "erase", 1)) {
             Clause *cl = pl_dereference(p, a);
             if (!cl)
                 return false;
             if (!cl->owner->dynamic)
                 return pl_permission(p, "modify", "static_procedure",
-                                     pl_indicator(p, cl->owner->name, cl->owner->arity));
+                                     pl_owner_indicator(p, cl->owner));
             pl_retire(p, cl, ++p->generation);
             return true;
         }
@@ -367,38 +384,42 @@ bool pl_builtin(Pl *p, Goal *g, bool *found) {
             for (unsigned i = 0; i < cl->slots; ++i)
                 slots[i] = variable(p);
             Term *head = pl_instance(p, cl->head, slots);
-            if (cl->owner->module || has(a, ":", 2))
+            if ((cl->owner->module && pl_tag(a) == VARIABLE) || has(a, ":", 2))
                 head =
                     binary(p, ":", atom(p, cl->owner->module ? cl->owner->module : "user"), head);
-            return unify(p, a, head) && unify(p, b, pl_instance(p, cl->code->term, slots));
+            return unify(p, a, head) && unify(p, b, pl_instance(p, cl->body, slots));
         }
     }
     if (has(t, "clause", 2) || (pl_swi(p) && has(t, "clause", 3))) {
-        if (pl_tag(a) != FUNCTOR)
+        if (!pl_callable(a))
             return pl_type(p, "callable", a);
         /* The body argument is a pattern. Only assertion converts it
          * into an executable goal. */
-        if (pl_tag(b) != VARIABLE && pl_tag(b) != FUNCTOR)
+        if (pl_tag(b) != VARIABLE && !pl_callable(b))
             return pl_type(p, "callable", b);
-        return clauses(p, g, a, b, false);
+        return clauses(p, g, NULL, a, b, false);
     }
     if (has(t, "retract", 1)) {
-        if (has(a, ":-", 2))
-            return clauses(p, g, arg(a, 0), arg(a, 1), true);
-        return clauses(p, g, a, p->fact.term, true);
+        Name module = NULL;
+        if (pl_swi(p) && !(a = pl_strip_module(p, a, &module)))
+            return false;
+        bool rule = has(a, ":-", 2);
+        return clauses(p, g, module, rule ? arg(a, 0) : a,
+                       rule ? arg(a, 1) : p->fact.term, true);
     }
     if (has(t, "retractall", 1)) {
-        if (pl_tag(a) != FUNCTOR)
+        if (!pl_callable(a))
             return pl_type(p, "callable", a);
         Name module = NULL;
         if (pl_swi(p) && !(a = pl_strip_module(p, a, &module)))
             return false;
-        if (pl_tag(a) != FUNCTOR)
+        if (!pl_callable(a))
             return pl_type(p, "callable", a);
-        Pred *pred = pl_pred_in(p, module, pl_name(a), pl_arity(a), true);
-        if (pred->protected || (pred->defined && !pred->dynamic))
-            return pl_permission(p, "modify", "static_procedure",
-                                 pl_indicator(p, pl_name(a), pl_arity(a)));
+        if (pl_tag(a) == PL_NULLARY)
+            a = pl_named(p, pl_name(a), 0);
+        Pred *pred = pl_writable_predicate(p, module, pl_name(a), pl_arity(a));
+        if (!pred)
+            return false;
         pred->defined = true;
         pl_dynamic(p, pred);
         Cursor cur = pl_cursor(p, pred, a);
@@ -417,7 +438,7 @@ bool pl_builtin(Pl *p, Goal *g, bool *found) {
         if (!pred)
             return !p->error;
         if (pred->defined && !pred->dynamic)
-            return pl_permission(p, "modify", "static_procedure", a);
+            return pl_permission(p, "modify", "static_procedure", pl_owner_indicator(p, pred));
         pl_abolish(p, pred);
         return true;
     }

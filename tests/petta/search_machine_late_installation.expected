@@ -3,3 +3,23 @@
 (Later v)
 (Imported ((work-new 2) (taken (2) more-possible) (taken (2) more-possible)))
 (AfterImport (taken (4) more-possible))
+true
+true
+(Before 1)
+(triple 2 6 (emit-double 2))
+(triple 5 8 (emit-double 5))
+(found)
+(After 1)
+true
+true
+(Replaced 2)
+(other 1 10 1)
+(other 3 14 3)
+(5 7)
+(AfterCalls 2)
+true
+(unit)
+true
+(pair here now)
+(pair here now)
+(unit)
