@@ -34234,6 +34234,14 @@ petta_machine_build_activation_space_query(
                 }
                 return scalar_status;
             }
+            /* A comparison used as an argument crosses the same PeTTa
+             * value boundary as a result or a constructor field. */
+            bool truth;
+            if (petta_semantics_truth_value(argument, &truth)) {
+                argument = petta_machine_boolean_value(machine, truth);
+                if (!argument)
+                    return PETTA_ACTIVATION_CALL_VIEW_CAPACITY;
+            }
         } else if (argument_plan->role == PETTA_PLAN_VALUE ||
                    argument_plan->role == PETTA_PLAN_DATA) {
             /* VALUE stops authored demand; DATA owns its constructor and
