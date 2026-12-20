@@ -24548,19 +24548,20 @@ CettaIndex space_exact_match_indices_filed64(Space *s, Atom *atom,
     if (!s->native.universe)
         return 0;
     AtomId query_id = term_universe_lookup_atom_id(s->native.universe, atom);
-    if (query_id == CETTA_ATOM_ID_NONE)
-        return 0;
+    /* Freshly decoded spellings can equal stored occurrences even when
+     * the query itself has no id. Both lookup paths compare those by value. */
+    bool canonical = query_id != CETTA_ATOM_ID_NONE &&
+        tu_hdr(s->native.universe, query_id) != NULL;
     CettaIndex *matches = NULL;
     CettaIndex n = 0u;
     if (space_keeps_exact_index(s) && ensure_exact_index(s)) {
         n = exact_index_rows_equal(s->native.universe, &s->native.exact_idx,
-            query_id, tu_hdr(s->native.universe, query_id) != NULL, atom, &matches);
+            query_id, canonical, atom, &matches);
     } else if (s->native.len != 0u) {
         /* A strict space keeps no exact index: its occurrences answer, read in
          * turn, as they answer its every general match. */
         space_linearize(s);
         matches = cetta_malloc(sizeof(CettaIndex) * (size_t)s->native.len);
-        bool canonical = tu_hdr(s->native.universe, query_id) != NULL;
         for (CettaIndex i = 0u; matches && i < s->native.len; i++) {
             if (exact_row_equal(s->native.universe, space_get_atom_id_at64(s, i),
                                 query_id, canonical, atom))

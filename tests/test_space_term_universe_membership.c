@@ -2357,6 +2357,20 @@ static void test_runtime_symbol_membership(void) {
     assert(before.owned_count == after.owned_count &&
            before.data_count == after.data_count);
 
+    /* A strict space answers the same question without an exact index.
+     * The query can be a fresh spelling with no id of its own. */
+    Space strict;
+    space_init_with_universe(&strict, &universe);
+    space_set_strict(&strict, true);
+    for (CettaIndex i = 0u; i < 3u; i++)
+        space_add_atom_id(&strict, space_get_atom_id_at64(&space, i));
+    assert(space_contains_exact(&strict, query));
+    assert(!space_contains_exact(&strict, prefix_query));
+    assert(space_exact_match_indices64(&strict, query, &matches) == 2u);
+    assert(matches[0] == 0u && matches[1] == 2u);
+    free(matches);
+    space_free(&strict);
+
     /* A spelling retained before registration still matches numbered values.
        Duplicate rows may use both representations, in authored order. */
     SymbolId registered = atom_symbol_register_id(value);
