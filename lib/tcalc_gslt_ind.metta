@@ -17,6 +17,9 @@
 ; gslt:transport-transform-image accepts a receipt from the source diagram.
 ; gslt:search-transform-family enumerates concrete pieces or maps, and
 ; gslt:check-transform-family checks the exact piece, routes and evidence.
+; (refinements SHAPE) leaves the receiving cone open. Search visits
+; every cone with the whole question, even after an earlier cone checked.
+; (generated ARROWS) takes its finite set of origins from the question.
 ;
 ; A route acts on the source signature. Compare all sorts and judgment
 ; heads, and each constructor applied to a full list of rigid parameters.
@@ -42,10 +45,10 @@
                      (cons-atom (gslt:bound-index-atom (+ $index $depth)) (gslt:rigid-arguments $depth)))
          (gslt:proof-lambdas $body $depth))))
 
-(= (ind:arguments LNil $n) ())
-(= (ind:arguments (LCons $p $ps) $n)
-   (cons-atom (ind:formal (- $n 1) (gslt:slot-depth $p))
-              (ind:arguments $ps (- $n 1))))
+(= (ind:arguments $depth LNil $n) ())
+(= (ind:arguments $depth (LCons $p $ps) $n)
+   (cons-atom (ind:formal (- $n 1) ($depth $p))
+              (ind:arguments $depth $ps (- $n 1))))
 
 ; A bare collection has an arbitrary number of members. The collection
 ; sort identifies both the kind of carrier and the type of its elements.
@@ -53,17 +56,20 @@
 (= (ind:generators (LCons (grule $f $s $ps $a $r) $tail))
    (let* (($n (gslt:length $ps))
           ($op (case (gslt:bare-carrier (grule $f $s $ps $a $r))
-                 ((none (template $n (cons-atom $f (ind:arguments $ps $n))))
+                 ((none (template $n (cons-atom $f (ind:arguments gslt:slot-depth $ps $n))))
                   ((some ($kind $element))
                    (variadic $f (parse (gslt:transform-type (tcoll $kind $element)))))))))
      (LCons $op (ind:generators $tail))))
 
 (= (ind:judgments (StageProgram $stage (Presented $q $lang $named) $pg))
    (gslt:judgment-names (gslt:probe-declarations $named)))
+; A judgment can take a function, just as a constructor can. Inspect
+; its action on the formal applied to all the locally bound arguments.
 (= (ind:judgment-slots LNil) LNil)
 (= (ind:judgment-slots (LCons (djudgment $j $types $inputs $obs) $rest))
-   (let $n (gslt:length (gslt:port-types $types))
-     (LCons (predicate $j $n (gslt:rigid-arguments $n)) (ind:judgment-slots $rest))))
+   (let* (($ports (gslt:port-types $types)) ($n (gslt:length $ports)))
+     (LCons (predicate $j $n (ind:arguments gslt:telescope-depth $ports $n))
+            (ind:judgment-slots $rest))))
 
 (= (ind:identity (StageProgram $stage (Presented $q $lang $named) $pg))
    (Symbols (gslt:language-types $lang) (ind:generators (gslt:language-terms $lang))
@@ -383,8 +389,23 @@
           ($bad $bad))))
       ($bad $bad))))
 
+; A representative can be given on a larger finite part of the same
+; index. All the previous stages and all its requested squares must stay.
+(= (ind:contains-all $ys LNil) True)
+(= (ind:contains-all $ys (LCons $x $xs))
+   (and (gslt:member $x $ys) (ind:contains-all $ys $xs)))
+
+(= (ind:middle $left $right)
+   (if (== $left $right) True
+     (case (Pair $left $right)
+       (((Pair (fragment $a $arrows $is) (fragment $b $arrows2 $js))
+         (and (== $arrows $arrows2)
+           (and (ind:contains-all (gslt:receipt-fields stages $b) (gslt:receipt-fields stages $a))
+                (ind:contains-all (gslt:receipt-fields indices $js) (gslt:receipt-fields indices $is)))))
+        ($_ False)))))
+
 (= (ind:composition $first $second $library $profile)
-   (if (== (ind:presentation (ind:codomain $first)) (ind:presentation (ind:domain $second)))
+   (if (ind:middle (ind:presentation (ind:codomain $first)) (ind:presentation (ind:domain $second)))
        (case (ind:read $first $library $profile)
          (((Cocone $a $left $objects $edges $legs)
            (case (ind:read $second $library $profile)
@@ -820,6 +841,10 @@
 (= (ind:plan-ground $listing $library)
    (case $listing
      (((fixed $map) (Ok (with-argument ind:at-zero $map)))
+      ((refinements $shape)
+       (case (ind:cone-plan $shape $library)
+         (((Ok $choices) (Ok (with-argument ind:refinement (AtShape $shape $choices))))
+          ($bad $bad))))
       ((postcompose $prior $next)
        (case (ind:plan $prior $library)
          (((Ok $producer) (Ok (with-argument ind:postcompose (After $producer $next))))
@@ -911,7 +936,10 @@
           ($bad (gslt:refused "expected a path, judgment, sequent, observation, modal question, closed region or nonempty family of goals" $request))))))
 
 (= (ind:is-fixed $listing)
-   (case $listing (((fixed $_) True) ($_ False))))
+   (case $listing
+     (((fixed $_) True)
+      ((postcompose $prior $_) (ind:is-fixed $prior))
+      ($_ False))))
 
 (= (ind:single-needs $request)
    (case $request
@@ -928,23 +956,52 @@
 (= (ind:list-needs (LCons $q $rest))
    (ind:merge-needs (ind:single-needs $q) (ind:list-needs $rest)))
 
-(= (ind:question-needs $request)
+; Only the points of the question determine support. A constructor in a
+; quoted term that happens to look like a stage cannot add an origin.
+(= (ind:caller-sites LNil $more) $more)
+(= (ind:caller-sites (LCons $point $rest) $more)
+   (let (Ok $stage $_ $_ $_) (seq:point $point)
+     (LCons $stage (ind:caller-sites $rest $more))))
+
+(= (ind:sites LNil) LNil)
+(= (ind:sites (LCons $q $qs))
+   (let $tail (ind:sites $qs)
+     (case (ind:goal $q)
+       (((path (at $a $_ $_) (at $b $_ $_)) (LCons $a (LCons $b $tail)))
+        ((claim (at $a $_)) (LCons $a $tail))
+        ((region $a) (LCons $a $tail))
+        ((entails $given $claim)
+         (ind:caller-sites (LCons $claim (gslt:receipt-fields assumptions $given)) $tail))))))
+
+(= (ind:listing-for $listing $qs)
+   (case $listing
+     (((generated $arrows)
+       (let $stages (cons-atom stages (gslt:list-to-tuple (gslt:dedup (ind:sites $qs))))
+         (refinements (fragment $stages $arrows (indices)))))
+      ((postcompose $prior $next) (postcompose (ind:listing-for $prior $qs) $next))
+      ($_ $listing))))
+
+; Both search and replay derive the plan from the client's question.
+; A submitted answer cannot choose its own stages or route supplier.
+(= (ind:problem $listing $request $library)
    (case (ind:questions $request)
-     (((Ok single) (Ok (ind:single-needs $request)))
-      ((Ok $qs) (Ok (ind:list-needs $qs)))
+     (((Ok $queries)
+       (let* (($qs (if (== $queries single) (LCons $request LNil) $queries))
+              ($input (ind:listing-for $listing $qs)))
+         (case (ind:plan $input $library)
+           (((Ok $producer) (Ok $input $producer (ind:list-needs $qs)))
+            ($bad $bad)))))
       ($bad $bad))))
 
 (= (ind:step-safe-hop $stage $hop $library $profile)
    (case (gslt:route-arrow $stage $hop $library)
-     (((Ok $dest (extend $name)) (Ok $dest))
-      ((Ok $dest $written)
-       (case (Pair (gslt:stage-specification $stage) (gslt:stage-specification $dest))
-         (((Pair (Ok $a $from $_) (Ok $b $to $_))
-           (case (gslt:check-transform-map-in steps ($a $from) ($b $to) $library $written $profile)
-             (((TheoryMapWitnesses $_ $_ $_ $_) (Ok $dest))
+     (((Ok $dest $written)
+       (case (gslt:compile-probe-stage $stage $library)
+         (((Ok $source)
+           (case (gslt:checked-probe-action-in steps $source $dest $written $library $profile)
+             (((Ok $_ $_ $_) (Ok $dest))
               ($bad $bad))))
-          ((Pair (Ok $_ $_ $_) $bad) $bad)
-          ((Pair $bad $_) $bad))))
+          ($bad $bad))))
       ($bad $bad))))
 
 (= (ind:step-safe-route $stage LNil $library $profile) (Ok))
@@ -1000,38 +1057,51 @@
        (if (gslt:finite-arrows $arrows) (Ok (gslt:receipt-fields arrows $arrows)) none))
       ($_ none))))
 
-; Postcomposing a fixed choice still offers exactly one map. The ordinary
-; cone and observation checks apply at its actual receiving stage. An open
-; supply remains open even when its continuation is fixed.
-(= (ind:fixed-choice $listing)
-   (case $listing
-     (((postcompose $prior $_) (ind:fixed-choice $prior))
-      ($base (ind:is-fixed $base)))))
-
-(= (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
-   (if (or (and (not $beh) (not $cov)) (ind:fixed-choice $listing)) (Ok)
-       (case $listing
-         (((representatives $_ $_ $target)
-           (case (ind:target-finite-arrows $target)
-             (((Ok $arrows)
-               (case (if $cov
-                         (case (ind:check-cover-arrows $arrows $library $work)
-                           (((Ok) (Ok))
-                            ((TransportPending $k $v) (TransportPending $k $v))
-                            ((gslt:refused $why $info) (Uncertified $why))
-                            ($other (Uncertified "a covering observation on a family needs certified step-covering arrows"))))
-                         (Ok))
-                 (((Ok)
-                   (if $beh
-                       (case (ind:check-stage-arrows $arrows $library $work)
-                         (((Ok) (Ok))
-                          ((TransportPending $k $v) (TransportPending $k $v))
-                          ((gslt:refused $why $info) (Uncertified $why))
-                          ($other (Uncertified "a behavior observation on a family needs behavior-preserving arrows"))))
-                       (Ok)))
+; A path image can split a single step. With a finite receiving
+; presentation, check even the generators that the current witness
+; has not crossed. This includes the case of an empty route.
+(= (ind:check-declared-steps LNil $library $work) (Ok))
+(= (ind:check-declared-steps (LCons $entry $rest) $library $work)
+   (case $entry
+     (((arrow $from $hop)
+       (case (gslt:route-arrow $from $hop $library)
+         (((Ok $dest $_)
+           (case (gslt:at-probe (visit $dest (via)) $work)
+             (((Ok $budget $reading)
+               (case (ind:step-safe-hop $from $hop $library
+                       (gslt:route-profile (gslt:stage-profile $budget $reading)))
+                 (((Ok $_) (ind:check-declared-steps $rest $library $work))
                   ($bad $bad))))
-              ($other (Uncertified "a non-monotone observation requires a fixed map or a certified preserving family")))))
-          ($other (Uncertified "a non-monotone observation requires a fixed map or a certified preserving family"))))))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad (gslt:refused "expected a generating arrow" $bad)))))
+
+(= (ind:obligations (Needs $step $beh $cov) $arrows $library $work)
+   (case (if $step (ind:check-declared-steps $arrows $library $work) (Ok))
+     (((Ok)
+       (case (if $cov (ind:check-cover-arrows $arrows $library $work) (Ok))
+         (((Ok) (if $beh (ind:check-stage-arrows $arrows $library $work) (Ok)))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; A fixed map, including a fixed composite, asks about the final
+; receiving stage. On an open listing a positive observation is
+; conditional on the later maps preserving the steps used by its proof.
+(= (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
+   (if (or (ind:is-fixed $listing) (not (or $step (or $beh $cov)))) (Ok)
+     (let $complete (case (ind:receiving-shape $listing)
+                      (((some $target) (ind:target-finite-arrows $target))
+                       (none none)))
+       (case $complete
+         (((Ok $arrows)
+           (case (ind:obligations (Needs $step $beh $cov) $arrows $library $work)
+             (((Ok) (Ok))
+              ((TransportPending $k $v) (TransportPending $k $v))
+              ((gslt:refused $why $_) (Uncertified $why))
+              ($_ (Uncertified "the declared arrows do not certify this observation")))))
+          (none (if (or $beh $cov)
+                    (Uncertified "a non-monotone observation requires a fixed map or a certified preserving family")
+                    (Ok))))))))
 
 (= (ind:run-through $question $check-steps $known (instance $i $depth $map) $library $work)
    (case (ind:prepare $map $library $work)
@@ -1129,40 +1199,34 @@
             ($_ (not-yet $next))))))
       ($_ $result))))
 
-(= (gslt:search-transform-family $listing $question $library (rounds $first $last $unit))
-   (case (ind:question-needs $question)
-     (((Ok (Needs $step $beh $cov))
-       (case (ind:plan $listing $library)
-         (((Ok $producer)
-           (if (and (gslt:stage-search-natural $first) (gslt:stage-search-natural $last))
-               (case (gslt:stage-plan $unit)
-                 (((Ok $n $reading)
-                   (let $work (gslt:stage-allowance (* $n (+ 1 $last)) $reading)
-                     (ind:answer $question $library $work
-                      (case (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
-                       (((Ok)
-                         (let $query (through $question (and $step (not (ind:is-fixed $listing)))
-                                                (family:specified $listing))
-                           (gslt:stage-search (with-argument ind:sample $producer) $query $library (rounds $first $last $unit))))
-                        ((Uncertified $_) (not-yet (+ $last 1)))
-                        ((TransportPending $_ $_) (not-yet (+ $last 1)))
-                        ($bad $bad))))))
-                  ($bad $bad)))
-               (gslt:refused "stage search needs natural rounds and positive work" (rounds $first $last $unit))))
-          ($bad $bad))))
+(= (gslt:search-transform-family $input $question $library (rounds $first $last $unit))
+   (case (ind:problem $input $question $library)
+     (((Ok $listing $producer (Needs $step $beh $cov))
+       (if (and (gslt:stage-search-natural $first) (gslt:stage-search-natural $last))
+           (case (gslt:stage-plan $unit)
+             (((Ok $n $reading)
+               (let $work (gslt:stage-allowance (* $n (+ 1 $last)) $reading)
+                 (ind:answer $question $library $work
+                  (case (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
+                   (((Ok)
+                     (let $query (through $question (and $step (not (ind:is-fixed $listing)))
+                                            (family:specified $listing))
+                       (gslt:stage-search (with-argument ind:sample $producer) $query $library (rounds $first $last $unit))))
+                    ((Uncertified $_) (not-yet (+ $last 1)))
+                    ((TransportPending $_ $_) (not-yet (+ $last 1)))
+                    ($bad $bad))))))
+              ($bad $bad)))
+           (gslt:refused "stage search needs natural rounds and positive work" (rounds $first $last $unit))))
       ($bad $bad))))
 
 (: gslt:check-transform-family (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
-(= (gslt:check-transform-family $listing $question $receipt $library $work)
-   (case (ind:question-needs $question)
-     (((Ok (Needs $step $beh $cov))
-       (case (ind:plan $listing $library)
-         (((Ok $producer)
-           (case (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
-             (((Ok) (ind:check-family $producer (FamilyChecks (and $step (not (ind:is-fixed $listing)))
-                      (family:specified $listing)) $question $receipt $library $work))
-              ((Uncertified $why) (gslt:refused $why $question))
-              ($bad $bad))))
+(= (gslt:check-transform-family $input $question $receipt $library $work)
+   (case (ind:problem $input $question $library)
+     (((Ok $listing $producer (Needs $step $beh $cov))
+       (case (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
+         (((Ok) (ind:check-family $producer (FamilyChecks (and $step (not (ind:is-fixed $listing)))
+                  (family:specified $listing)) $question $receipt $library $work))
+          ((Uncertified $why) (gslt:refused $why $question))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -1330,10 +1394,60 @@
           ($bad $bad))))
       ($bad $bad))))
 
+; A finite question can get its proof at a later stage that is absent
+; from the original support. A written leg at that stage takes priority.
+; Otherwise try suffixes of the supplied routes. Each suffix has to type
+; check at the new origin and agree on every generator of every old origin.
+(= (ind:tails LNil $more) $more)
+(= (ind:tails (LCons $x $xs) $more)
+   (LCons (LCons $x $xs) (ind:tails $xs $more)))
+
+(= (ind:continuations LNil) (LCons LNil LNil))
+(= (ind:continuations (LCons ($_ (Leg $via $_)) $rest))
+   (ind:tails (gslt:receipt-fields via $via) (ind:continuations $rest)))
+
+(= (ind:agrees-through LNil $next $tail $tip $library $profile) True)
+(= (ind:agrees-through (LCons ($stage (Leg $via $_)) $rest) $next $tail $tip $library $profile)
+   (case (gslt:lookup-type $next $stage)
+     (((some (Leg $direct $wanted))
+       (let $path (gslt:append (gslt:receipt-fields via $via) $tail)
+         (let $route (cons-atom via (gslt:list-to-tuple $path))
+           (if (or (== $direct $route)
+                 (case (ind:action $stage $route $library $profile)
+                   (((Ok (StageProgram $end $_ $_) $got)
+                     (and (== $end $tip) (gslt:alpha-eq $got $wanted)))
+                    ($_ False))))
+               (ind:agrees-through $rest $next $tail $tip $library $profile)
+               False))))
+      (none False))))
+
+(= (ind:extend-witness LNil $from $legs $next $tip $library $profile)
+   (TransportPending representative $from))
+(= (ind:extend-witness (LCons $path $rest) $from $legs $next $tip $library $profile)
+   (let $via (cons-atom via (gslt:list-to-tuple $path))
+     (case (ind:action $from $via $library $profile)
+       (((Ok (StageProgram $end $_ $_) $_)
+         (if (and (== $end $tip) (ind:agrees-through $legs $next $path $tip $library $profile))
+             (ind:proof-route $from $path $library)
+             (ind:extend-witness $rest $from $legs $next $tip $library $profile)))
+        ($_ (ind:extend-witness $rest $from $legs $next $tip $library $profile))))))
+
+(= (ind:witness-leg $first $from $next $tip $library $profile)
+   (case (ind:proof-leg $next $from $library)
+     (((TransportPending representative $_)
+       (case (ind:read (ind:codomain $first) $library $profile)
+         (((Cocone $_ $at $stages $_ $legs)
+           (if (== $from $at)
+               (ind:extend-witness (gslt:dedup (ind:continuations $next))
+                 $from $legs $next $tip $library $profile)
+               (TransportPending representative $from)))
+          ($bad $bad))))
+      ($given $given))))
+
 (= (ind:transfer $first $second $question $records $library $profile $reading)
    (case (ind:composition $first $second $library (gslt:route-profile $profile))
      (((Composition $source $receiving (Cocone $scope $tip $objects $edges $legs))
-       (case (ind:proof-leg $receiving $source $library)
+       (case (ind:witness-leg $first $source $receiving $tip $library (gslt:route-profile $profile))
          (((Ok $start $hops)
            (ind:forward $question $records (Transfer $start $hops $tip $legs $reading) $library $profile))
           ($bad $bad))))
@@ -1381,6 +1495,57 @@
 (= (ind:enumerate (Choices $scope $stages $listing $edges $library) $rank)
    (index:propose $scope $stages $listing $edges $rank $library))
 
+; A finite set of origins needs a joint family of paths. At rank n
+; take words of length at most n from the first n generators. Emit
+; only the outer layer. The largest length or successor of an index
+; in any finite family gives a rank for that family. Two paths to
+; the same stage may have different actions, so keep both.
+(= (ind:outgoing $listing $i $limit $library)
+   (if (== $i $limit) LNil
+     (let $tail (ind:outgoing $listing (+ 1 $i) $limit $library)
+       (case (collapse (gslt:arrow-at $listing $i))
+         ((((some (arrow $from $hop)))
+           (case (gslt:hop-target $from $hop $library)
+             (((Ok $to) (LCons (edge $from $i $to (== (+ 1 $i) $limit)) $tail))
+              ($_ $tail))))
+          ($_ $tail))))))
+
+(= (ind:walk $edges $here $want $left $used $word)
+   (let $stop (superpose (True False))
+     (if $stop
+       (if (or (== $want none) (== $want (some $here)))
+           (arrive $here (cons-atom word (gslt:list-to-tuple (gslt:reverse $word)))
+                   (or $used (== $left 0)))
+           (empty))
+       (if (> $left 0)
+           (let (edge $from $i $to $last) (superpose $edges)
+             (if (== $from $here)
+                 (ind:walk $edges $to $want (- $left 1) (or $used $last) (LCons $i $word))
+                 (empty)))
+           (empty)))))
+
+(= (ind:joint $edges LNil $rank (some $tip) $used $words)
+   (if $used
+       (some (cone $tip (cons-atom routes (gslt:list-to-tuple (gslt:reverse $words)))))
+       (empty)))
+(= (ind:joint $edges (LCons $stage $rest) $rank $want $used $words)
+   (let (arrive $tip $word $at-rank) (ind:walk $edges $stage $want $rank $used LNil)
+     (ind:joint $edges $rest $rank (some $tip) $at-rank (LCons $word $words))))
+
+; The free fragment has no square proofs to enumerate. In a presented
+; index the existing enumerator also supplies the required equation uses.
+(= (ind:alternatives $choices $rank)
+   (case $choices
+     (((Choices (fragment (indices)) $stages $listing LNil $library)
+       (let $edges (gslt:list-to-tuple (ind:outgoing $listing 0 $rank $library))
+         (ind:joint $edges $stages $rank none False LNil)))
+      ($_ (ind:enumerate $choices $rank)))))
+
+(= (ind:refinement (AtShape $shape $choices) $rank)
+   (case (ind:alternatives $choices $rank)
+     (((some $cone) (some (ind:attach $shape $cone)))
+      ($other $other))))
+
 (= (ind:attach $shape $cone)
    (case $shape
      (((diagram $stages $arrows) (diagram $stages $arrows $cone))
@@ -1403,23 +1568,29 @@
      (((found $at $question $cone $proof) (found $cone))
       ($other $other))))
 
+; Ordinary cone search and joint questions check the same support.
+(= (ind:cone-plan $shape $library)
+   (case (ind:support (ind:codomain $shape))
+     (((Support $scope LNil $listing $edges)
+       (gslt:refused "a cone search needs at least one source stage" $shape))
+      ((Support $scope $objects $listing $edges)
+       (case (ind:load $objects $library)
+         (((Ok)
+           (case (ind:edges $objects $edges $library)
+             (((Ok) (Ok (Choices $scope $objects $listing $edges $library)))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+
 ; The action requested of a cone may require more than a commuting
 ; signature. Keep enumerating when that particular action fails.
 (= (ind:search-cones $shape $query $library (rounds $first $last $unit))
    (case (gslt:stage-plan $unit)
-     (((Ok $n $reading)
-       (case (ind:support (ind:codomain $shape))
-         (((Support $scope LNil $listing $edges)
-           (gslt:refused "a cone search needs at least one source stage" $shape))
-          ((Support $scope $objects $listing $edges)
-           (case (ind:load $objects $library)
-             (((Ok)
-               (case (ind:edges $objects $edges $library)
-                 (((Ok)
-                   (let $probes (with-argument ind:enumerate (Choices $scope $objects $listing $edges $library))
-                     (gslt:stage-search $probes $query $library (rounds $first $last $unit))))
-                  ($bad $bad))))
-              ($bad $bad))))
+     (((Ok $_ $_)
+       (case (ind:cone-plan $shape $library)
+         (((Ok $choices)
+           (gslt:stage-search (with-argument ind:enumerate $choices)
+                              $query $library (rounds $first $last $unit)))
           ($bad $bad))))
       ($bad $bad))))
 

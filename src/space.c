@@ -4427,10 +4427,14 @@ static bool space_occurrence_cursor_init_occurrences(Space *s, Atom *pattern,
         space_occurrence_cursor_flat_in_slot_order(s, cursor);
         return space_occurrence_cursor_capture(s, cursor);
     }
-    /* Occurrences removed by marks stay where they are and the cursor skips them.
-     * The cold scan and a position index being built read occurrences by logical
-     * position, so a marked Space takes the trie instead. */
+    /* Existing postings and the trie return physical slots. A cold scan
+     * or a fresh index needs logical positions, so wait for settlement. */
     bool marked = space_has_marks(s);
+    if (marked && space_path_index_marked_singleton(s, pattern, &cursor->flat,
+                                                    &cursor->flat_len)) {
+        cursor->flat_mode = true;
+        return space_occurrence_cursor_capture(s, cursor);
+    }
     bool leads = space_path_index_leads(pattern);
     bool indexed_first = !marked && leads && space_path_index_may_select(pattern) &&
         space_path_index_candidates(s, pattern, &cursor->flat, &cursor->flat_len);

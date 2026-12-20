@@ -1,0 +1,66 @@
+true
+true
+(ordinary ((out 7) (out 8) (out 7)))
+(selected ((out 7) (out 8) (out 7)))
+(above ((out 8)))
+(later (false true))
+(fixed-pattern ((open false true) (open true false)))
+(joint-choice ((free false true) (free true false)))
+(all-rows (false true))
+(one-row (false true))
+true
+(stale-single ())
+(waiting ((ticket)))
+(current ((use 9)))
+true
+true
+(separate (1) (7))
+(shared (1) (7))
+(in-caller (7))
+(fresh (1) (7 7))
+true
+true
+true
+(copies-solo (issued (1) ((done a red))))
+(copies-pair (issued (1 1) ((done a red) (done b red))))
+(second-solo (issued (1 1) ((done a red) (done a blue))))
+(second-pair (issued (1 1 1) ((done a red) (done a blue) (done b blue))))
+(only-pair (issued (1 1) ((done a red) (done b red))))
+(gone-pair (issued (1) ((done a red))))
+(open-copies (1 1))
+(links ((result a 7) (result b 7)))
+true
+(nested-count ((award a 2 12) (award b 1 11)))
+true
+(same-call ((live a 2)))
+(left ((task b)))
+(old-many (batch ((assign a red)) ((task b))))
+(new-many (batch ((assign a red)) ((task b))))
+(retained (batch ((assign a red) (assign b blue)) ()))
+(equal-twice (batch ((assign a red)) ((task b))))
+true
+(pruned ((fired a red)))
+(pending-job ((task b)))
+(order ((choice red) (tested red) (choice blue) (tested blue) (choice red) (tested red) (choice blue) (tested blue) (choice red) (choice blue) (tested red) (choice green)))
+true
+(keeps (1))
+(kept ((kept (box (later-code first)))))
+(also-held ((hello (later-code second))))
+(executions ())
+true
+(different ())
+(effects 2)
+(arrivals ((arrived a) (arrived b)))
+(recorded (a b a b))
+(left-choice ((answer U) (answer V)))
+(both-sides ((answer V)))
+(left-again ((answer V)))
+(left-pruned ())
+(left-under-once ((answer U)))
+(left-under-all ((answer U) (answer V)))
+(left-data ((seen U V)))
+(left-shared ((answer U)))
+(left-mismatch ())
+true
+(left-bound ((answer V)))
+(splits ((pair Z (S (S (S (S Z))))) (pair (S Z) (S (S (S Z)))) (pair (S (S Z)) (S (S Z))) (pair (S (S (S Z))) (S Z)) (pair (S (S (S (S Z)))) Z)))

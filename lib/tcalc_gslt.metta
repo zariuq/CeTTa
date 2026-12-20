@@ -71,13 +71,15 @@
       ((pmulti $ns $n $t) (case $arg (((mlambda $k LNil $b) True) ($x False)))))))
 (= (gslt:check-type $lang $mc $bound $p $expected)
    (case $p
-     (((bvar $i) (== (gslt:nth $bound $i) (some $expected)))
+     (((bvar $i) (gslt:bound-has-type $bound $i $expected))
       ((fvar $name) (== (gslt:meta $mc $bound $name) (some $expected)))
       ((apply $label $args) (gslt:check-apply $lang (gslt:language-terms $lang) $mc $bound $label $args $expected))
       ((lambda $o $body)
-       (case $expected (((tarrow $d $c) (gslt:check-type $lang $mc (LCons $d $bound) $body $c)) ($x False))))
+       (case (gslt:open-abstraction-sort $bound single $expected)
+         (((Opened $local $result) (gslt:check-type $lang $mc $local $body $result)) (none False))))
       ((mlambda $k $ns $body)
-       (case $expected (((tarrow (tmulti $d) $c) (gslt:check-type $lang $mc (gslt:replicate $k $d $bound) $body $c)) ($x False))))
+       (case (gslt:open-abstraction-sort $bound (multi $k) $expected)
+         (((Opened $local $result) (gslt:check-type $lang $mc $local $body $result)) (none False))))
       ((subst $body $repl) (gslt:check-subst $lang (gslt:language-types $lang) $mc $bound $body $repl $expected))
       ((coll $kind $elems $rest)
        (or (case $expected

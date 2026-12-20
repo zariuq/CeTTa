@@ -703,8 +703,7 @@ typedef struct {
 static inline bool path_exact_leaf(const CettaTermHdr *header) {
     return header->tag == ATOM_SYMBOL ||
         (header->tag == ATOM_GROUNDED &&
-         (header->subtag == GV_INT || header->subtag == GV_STRING ||
-          header->subtag == GV_BOOL));
+         atom_ground_kind_has_exact_key((GroundedKind)header->subtag));
 }
 
 static bool path_walk_exact(const TermUniverse *universe, AtomId id,
@@ -2698,6 +2697,54 @@ bool space_path_index_prefix_candidates_ids(Space *space, SymbolId head,
     return path_prefix_occurrences(space, index, head, len, key, out, count);
 }
 
+/* A trie and a posting can enumerate a bag in different orders. Taking
+ * at most one candidate preserves both orders, even for an open row.
+ * This only returns physical slots. Check the captured marks before
+ * reading their contents, which may already have been reclaimed. */
+bool space_path_index_marked_singleton(Space *space, Atom *pattern,
+                                        CettaIndex **out, CettaIndex *count) {
+    SPACE_MAINTAIN(maintenance, space);
+    if (!space_has_marks(space) || !pattern || pattern->kind != ATOM_EXPR ||
+        !out || !count || !path_generation_current(space) ||
+        atom_structural_may_have_list_carrier(pattern) ||
+        atom_structural_may_have_internal_tag(pattern))
+        return false;
+    bool headed = path_query_headed(pattern);
+    for (CettaExprIndex i = 1u; i < pattern->expr.len; ++i) {
+        Atom *column = pattern->expr.elems[i];
+        if (!space_path_index_term_key_admits(column))
+            continue;
+        CettaSpacePathIndex *index = path_index_find(
+            space, CETTA_SPACE_PATH_TERM_KEY, &i, 1u, headed);
+        if (!index)
+            continue;
+        PathPosting *rigid, *open;
+        CettaCount extra;
+        CettaCount n = path_offer(index, path_term_key(atom_hash(column)),
+                                  path_query_head(pattern), pattern->expr.len,
+                                  &rigid, &open, &extra);
+        if (n > 1u)
+            continue;
+        CettaIndex *slots = NULL;
+        if (n) {
+            PathPosting *one = rigid && rigid->len ? rigid
+                             : extra ? open : &index->uncertain;
+            slots = cetta_fallible_malloc(sizeof(*slots));
+            if (!slots)
+                return false;
+            slots[0] = posting_at(one, 0u);
+        }
+        path_budget_touch(index);
+        *out = slots;
+        *count = n;
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_LOOKUP);
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_CANDIDATE, n);
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_CANDIDATES, n);
+        return true;
+    }
+    return false;
+}
+
 bool space_path_index_existing_candidates(Space *space, Atom *pattern,
                                           CettaIndex **out, CettaIndex *count) {
     SPACE_MAINTAIN(maintenance, space);
@@ -2898,10 +2945,9 @@ void space_path_indexes_transport(Space *space, const CettaIndex *source_to_targ
 }
 
 /* An occurrence marked removed stays in the position indexes until the marks
- * settle.  While occurrences are marked the indexes have one reader, the existing
- * candidates, whose caller contracts the occurrences it answers to logical
- * positions and so drops the marked ones; every other reader declines a
- * marked space.  The settle's transport drops the marked occurrences from every
+ * settle. Existing postings give physical slots. A batch read contracts them
+ * to logical positions, and a cursor reads them through its captured marks.
+ * The settle's transport drops the marked occurrences from every
  * posting in one pass and corrects the counts of keyed and open occurrences.
  * Taking each occurrence out at its mark shifted the posting's later occurrences down a
  * slot, so removing a long posting's occurrences in ascending order cost its

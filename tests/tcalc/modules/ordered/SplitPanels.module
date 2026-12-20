@@ -1,0 +1,12 @@
+import "SplitRequests.module" as base
+Module SplitPanels {
+  Theory Editors() {
+    base.Jobs()
+    Rewrites {
+      OpenFile : if P ~> Q then "Seal"(P) ~> "Seal"(Q);
+      Lead : if P ~> Q then "Pair"(P,t) ~> "Pair"(Q,t);
+      Alternate : if P ~> Q then "Pair"(t,P) ~> "Pair"(t,Q);
+    }
+  }
+  theory Editors()
+}

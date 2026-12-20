@@ -490,7 +490,10 @@
    (case $head
      (((HashBag $type) (some bag))
       ((HashSet $type) (some set))
-      ($other (gslt:lookup-type (gslt:interp-collections $map) $head)))))
+      ; The lookup table also holds frame information and query types.
+      ; Only a bare carrier may request a reordering of term arguments.
+      ($other (case (gslt:lookup-type (gslt:interp-collections $map) $head)
+                (((some bag) (some bag)) ((some set) (some set)) ($_ none)))))))
 
 (= (gslt:stage-unordered-head $map $head) (not (== (gslt:stage-kind $map $head) none)))
 
@@ -700,17 +703,170 @@
             ((Ctor $_ (members (wrapped $_))) reindex)
             ((Ctor $_ (members (splice $_))) reindex)
             ((Ctor $_ (collect $_ $_)) reindex)
+            ((DerivedTemplate $_ $_) reindex)
             ($other changed))))))
 
 (= (gslt:for-replay (Interpretation $s $h $j $r $e $c) $target)
    (Interpretation $s $h $j $r $e (LCons (receiving-program $target) $c)))
 
+; A derived operation is applied by its template: the image of an
+; occurrence with operands is the redex (@apply F a ...), which the
+; receiving program reduces. The template's named binders take their
+; operands all at once. Below a binder of the body an operand's free
+; indices move one binder deeper, and a body binder whose name an
+; operand mentions is renamed first, so nothing is captured. An index of
+; the body that reaches a template binder takes its operand; one that
+; reaches past them moves out by the number of binders removed.
+(= (gslt:reduce-images LNil) LNil)
+(= (gslt:reduce-images (LCons $term $rest))
+   (LCons (gslt:reduce-image $term) (gslt:reduce-images $rest)))
+
+(= (gslt:reduce-image $term)
+   (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+       (let $parts (gslt:reduce-images (gslt:tuple-list $term))
+         (case $parts
+           (((LCons @apply (LCons $function $operands))
+             (case (gslt:apply-binders $function $operands)
+               (((some $reduct) (gslt:reduce-image $reduct))
+                (none (gslt:list-to-tuple $parts)))))
+            ($_ (gslt:list-to-tuple $parts)))))
+       $term))
+
+(= (gslt:apply-binders $function $operands)
+   (case (gslt:template-parameters $function $operands LNil)
+     (((some (TemplateParameters $params $body))
+       (some (gslt:substitute-operands $params LNil 0 $body)))
+      (none none))))
+
+; The template's binders with their operands, innermost first: the
+; binder an index 0 of the body reaches.
+(= (gslt:template-parameters $function LNil $params)
+   (some (TemplateParameters $params $function)))
+(= (gslt:template-parameters $function (LCons $operand $rest) $params)
+   (case (gslt:binder-form $function)
+     (((some (Binder $_ (some $name) $body))
+       (gslt:template-parameters $body $rest (LCons (TemplateParameter $name $operand) $params)))
+      ($_ none))))
+
+; $hidden holds the names that binders of the body rebind; $depth counts
+; the binders of the body crossed so far.
+(= (gslt:substitute-operands $params $hidden $depth $term)
+   (case (gslt:binder-form $term)
+     (((some (Binder $head (some $inner) $body))
+       (let $shadow (LCons $inner $hidden)
+         (if (gslt:operands-mention $inner $params)
+             (let $fresh (gslt:fresh-operand-label $inner $params $body)
+               (gslt:rebind (parse (str:concat $fresh "."))
+                 (gslt:substitute-operands $params $shadow (+ $depth 1)
+                   (gslt:rename-free $inner (parse $fresh) $body))))
+             (gslt:rebind $head (gslt:substitute-operands $params $shadow (+ $depth 1) $body)))))
+      ((some (Binder $head none $body))
+       (gslt:rebind $head (gslt:substitute-operands $params $hidden (+ $depth 1) $body)))
+      (none
+       (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+           (gslt:list-to-tuple
+             (gslt:substitute-operands-in $params $hidden $depth (gslt:tuple-list $term)))
+           (case (gslt:evidence-index $term)
+             (((some $index)
+               (if (< $index $depth) $term
+                   (gslt:operand-reached $params $depth (- $index $depth))))
+              (none
+               (if (and (== (get-metatype $term) Symbol)
+                        (not (gslt:hidden-name (repr $term) $hidden)))
+                   (case (gslt:operand-named (repr $term) $params)
+                     (((some $value) (gslt:shift-free $depth 0 $value))
+                      (none $term)))
+                   $term)))))))))
+
+(= (gslt:substitute-operands-in $params $hidden $depth LNil) LNil)
+(= (gslt:substitute-operands-in $params $hidden $depth (LCons $term $rest))
+   (LCons (gslt:substitute-operands $params $hidden $depth $term)
+          (gslt:substitute-operands-in $params $hidden $depth $rest)))
+
+(= (gslt:operand-reached LNil $depth $reach) (gslt:bound-index-atom (+ $depth $reach)))
+(= (gslt:operand-reached (LCons (TemplateParameter $_ $value) $rest) $depth $reach)
+   (if (== $reach 0) (gslt:shift-free $depth 0 $value)
+       (gslt:operand-reached $rest $depth (- $reach 1))))
+
+(= (gslt:operand-named $name LNil) none)
+(= (gslt:operand-named $name (LCons (TemplateParameter $label $value) $rest))
+   (if (== $label $name) (some $value) (gslt:operand-named $name $rest)))
+
+(= (gslt:hidden-name $name LNil) False)
+(= (gslt:hidden-name $name (LCons $label $rest))
+   (if (== $label $name) True (gslt:hidden-name $name $rest)))
+
+(= (gslt:operands-mention $name LNil) False)
+(= (gslt:operands-mention $name (LCons (TemplateParameter $_ $value) $rest))
+   (if (gslt:mentions-name $name $value) True (gslt:operands-mention $name $rest)))
+
+; A fresh name occurs in no operand and nowhere in the body, not even as
+; a binder, and is no template binder's name.
+(= (gslt:fresh-operand-label $label $params $body)
+   (let $next (str:concat $label "r")
+     (if (or (gslt:operands-mention $next $params)
+             (or (gslt:mentions-name $next $body)
+                 (or (gslt:mentions-name (str:concat $next ".") $body)
+                     (case (gslt:operand-named $next $params)
+                       (((some $_) True) (none False))))))
+         (gslt:fresh-operand-label $next $params $body)
+         $next)))
+
+; Rename the free occurrences of a name to one that occurs nowhere.
+(= (gslt:rename-free $old $new $term)
+   (case (gslt:binder-form $term)
+     (((some (Binder $head (some $inner) $body))
+       (if (== $inner $old) $term (gslt:rebind $head (gslt:rename-free $old $new $body))))
+      ((some (Binder $head none $body)) (gslt:rebind $head (gslt:rename-free $old $new $body)))
+      (none
+       (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+           (gslt:list-to-tuple (gslt:rename-free-in $old $new (gslt:tuple-list $term)))
+           (if (and (== (get-metatype $term) Symbol) (== (repr $term) $old)) $new $term))))))
+(= (gslt:rename-free-in $old $new LNil) LNil)
+(= (gslt:rename-free-in $old $new (LCons $term $rest))
+   (LCons (gslt:rename-free $old $new $term) (gslt:rename-free-in $old $new $rest)))
+
+(= (gslt:rebind $head $body) (cons-atom $head (cons-atom $body ())))
+
+; A de Bruijn index counts every enclosing binder, named or anonymous.
+(= (gslt:shift-free $by $cutoff $term)
+   (case (gslt:binder-form $term)
+     (((some (Binder $head $_ $body)) (gslt:rebind $head (gslt:shift-free $by (+ $cutoff 1) $body)))
+      (none
+       (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+           (gslt:list-to-tuple (gslt:shift-free-in $by $cutoff (gslt:tuple-list $term)))
+           (case (gslt:evidence-index $term)
+             (((some $index) (if (< $index $cutoff) $term (gslt:bound-index-atom (+ $index $by))))
+              (none $term))))))))
+(= (gslt:shift-free-in $by $cutoff LNil) LNil)
+(= (gslt:shift-free-in $by $cutoff (LCons $term $rest))
+   (LCons (gslt:shift-free $by $cutoff $term) (gslt:shift-free-in $by $cutoff $rest)))
+
+(= (gslt:mentions-name $name $term)
+   (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+       (gslt:mentions-name-in $name (gslt:tuple-list $term))
+       (and (== (get-metatype $term) Symbol) (== (repr $term) $name))))
+(= (gslt:mentions-name-in $name LNil) False)
+(= (gslt:mentions-name-in $name (LCons $term $rest))
+   (if (gslt:mentions-name $name $term) True (gslt:mentions-name-in $name $rest)))
+
+(= (gslt:any-redex LNil) False)
+(= (gslt:any-redex (LCons $term $rest))
+   (if (gslt:redex-in $term) True (gslt:any-redex $rest)))
+(= (gslt:redex-in $term)
+   (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+       (if (== (car-atom $term) @apply) True (gslt:any-redex (gslt:tuple-list $term)))
+       False))
+
 ; Map the original slots before the receiving carrier removes units,
 ; splices nested occurrences, orders its members and identifies set
-; elements. Several slots can now have the same source or target.
+; elements. Several slots can now have the same source or target. The
+; carrier orders reduced members, so the images are reduced first; an
+; image that stays a redex has no receiving order.
 (= (gslt:selection-plan $projection $map $owner $opened (Carrier $head $args $binders))
-   (let* (($images (gslt:stage-arguments-image $map $binders $opened False $args))
-          ($closed (gslt:list-to-tuple (gslt:close-stage-members $binders $images)))
+   (let* (($images (gslt:reduce-images (gslt:stage-arguments-image $map $binders $opened False $args)))
+          ($closed (if (gslt:any-redex $images) (gslt:bad choice-order $head)
+                       (gslt:list-to-tuple (gslt:close-stage-members $binders $images))))
           ($mapped (case (gslt:stage-constructor $map $head)
                   (((some $op)
                     (case (gslt:selection-action $op)
@@ -1268,6 +1424,50 @@
             ($bad $bad)))
          (cons-atom each-proof (gslt:list-to-tuple $images)))))
 
+; A guarded relation and its fact use the same complete target tuple.
+; A port template can change both the number and the types of its
+; fields. The receiving judgment supplies the target telescope.
+(= (gslt:query-sort-applications $scope $values LNil) LNil)
+(= (gslt:query-sort-applications $scope $values (LCons $type $more))
+   (let* (($text (gslt:transform-type-in $scope $type))
+          ($closed (parse (gslt:transform-text (gslt:close-names $scope (token $text)))))
+          ($sort (if (== $scope LNil) $closed (cons-atom @apply (cons-atom $closed $values)))))
+     (LCons $sort (gslt:query-sort-applications $scope $values $more))))
+
+(= (gslt:query-sorts (PortTelescope LNil $types) $values)
+   (gslt:query-sort-applications LNil () $types))
+(= (gslt:query-sorts (PortTelescope (LCons $first $rest) $types) $values)
+   (let* (($tel (PortTelescope (LCons $first $rest) $types))
+          ($instance (gslt:port-instance $tel (gslt:template-variables (gslt:length $values))))
+          ($scope (gslt:premise-scope object LNil $instance)))
+     (gslt:query-sort-applications $scope (gslt:list-to-tuple $values) $instance)))
+
+(= (gslt:query-fields $map $name $sorts $arguments)
+   (let $image (gslt:judgment-image $map $name)
+     (case $image
+       (((PortImage $target $_ $_ $_ $_)
+         (case (gslt:lookup-type (gslt:interp-collections $map) (QueryTypes $name))
+           (((some (Telescopes $_ $telescope))
+             (let* (($values (gslt:render-image-fields $image $arguments))
+                    ($types (gslt:query-sorts $telescope $values)))
+               (QueryFields $target (cons-atom sorts (gslt:list-to-tuple $types)) (gslt:list-to-tuple $values))))
+            (none (gslt:bad "a relation image needs its receiving telescope" $name)))))
+        ($target (QueryFields $target (gslt:stage-sort $map $sorts) (gslt:list-to-tuple $arguments)))))))
+
+(= (gslt:query-image $map $name $sorts $args)
+   (case (gslt:query-fields $map $name $sorts
+           (gslt:stage-arguments-image $map LNil 0 False (gslt:tuple-list $args)))
+     (((QueryFields $label $types $fields)
+       (cons-atom relation (cons-atom $label (cons-atom $types $fields))))
+      ($bad $bad))))
+
+(= (gslt:query-reply $map $name $sorts $tuple $binders)
+   (let $fields (gslt:receipt-fields tuple $tuple)
+     (case (gslt:query-fields $map $name $sorts
+             (gslt:stage-term-arguments $map $binders (gslt:length $binders) $fields))
+       (((QueryFields $label $types $values) (fact $label $types (cons-atom tuple $values)))
+        ($bad $bad)))))
+
 (= (gslt:stage-citation $map $claim $binders)
    (case $claim
      (((scope $sorts $body)
@@ -1289,10 +1489,7 @@
                (cons-atom witness (gslt:list-to-tuple
                  (gslt:stage-claims $map $binders (gslt:receipt-fields witness $witness))))
                (gslt:stage-witness $map $source $witness $binders)))))
-      ((fact $name $sorts $tuple)
-       (let ($tag $fields) (decons-atom $tuple)
-         (fact $name (gslt:stage-sort $map $sorts)
-           (cons-atom tuple (gslt:list-to-tuple (gslt:stage-term-arguments $map LNil 0 (gslt:tuple-list $fields)))))))
+      ((fact $name $sorts $tuple) (gslt:query-reply $map $name $sorts $tuple $binders))
       ((judgment $position) (judgment $position))
       ((inhabitant (scope $sorts $value))
        (inhabitant (scope (gslt:stage-sort $map $sorts) (gslt:stage-written-term $map $value))))

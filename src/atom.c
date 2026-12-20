@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "atom.h"
+#include "integer_payload.h"
 #include "arena_inline.h"
 #include "state_cell.h"
 #include "u64_index.h"
@@ -2252,6 +2253,27 @@ static uint32_t atom_hash_leaf_compute(Atom *a) {
             break;
         }
         case GV_BIGINT: {
+#if CETTA_PACK_NUMERALS
+            /* The transient hash-cons probe may have just a spelling.
+             * It must hash exactly as the later, limb-backed value. */
+            mpz_srcptr integer = atom_bigint_mpz_view(a);
+            size_t bytes = integer_payload_size(integer);
+            if (bytes) {
+                h = integer_magnitude_mix(h, integer, bytes);
+                break;
+            }
+            if (!integer) {
+                const char *text = atom_bigint_cstr(a);
+                if (text && strlen(text) >= CETTA_PACK_MIN_TEXT) {
+                    mpz_t parsed;
+                    mpz_init_set_str(parsed, text, 10);
+                    bytes = integer_payload_size(parsed);
+                    if (bytes) h = integer_magnitude_mix(h, parsed, bytes);
+                    mpz_clear(parsed);
+                    if (bytes) break;
+                }
+            }
+#endif
             for (const char *p = atom_bigint_cstr(a); p && *p; p++)
                 h = ((h << 5) + h) ^ (uint32_t)*p;
             break;
@@ -2700,12 +2722,9 @@ static inline uint64_t hashcons_slot_hash(Atom *atom) {
                 h, (const uint8_t *)atom->ground.sval,
                 atom->ground.slen);
             break;
-        case GV_BIGINT: {
-            const char *text = atom_bigint_cstr(atom);
-            h = hashcons_index_mix_span(
-                h, (const uint8_t *)text, strlen(text));
+        case GV_BIGINT:
+            /* The structural hash already includes the magnitude. */
             break;
-        }
         case GV_RATIONAL: {
             const char *text = atom_rational_cstr(atom);
             h = hashcons_index_mix_span(
@@ -4213,7 +4232,7 @@ static uint32_t atom_structural_facts_for_grounded_kind(
            (gkind == GV_STATE || gkind == GV_TERM_GRAPH
                 ? ATOM_STRUCTURAL_HAS_NAN : 0u) |
            (gkind == GV_TERM_GRAPH ? ATOM_STRUCTURAL_HAS_RATIONAL : 0u) |
-           (gkind == GV_INT || gkind == GV_STRING || gkind == GV_BOOL
+           (atom_ground_kind_has_exact_key(gkind)
                 ? ATOM_STRUCTURAL_EXACT : 0u);
 }
 
@@ -5085,6 +5104,7 @@ Atom *atom_bigint_copy(Arena *a, const Atom *atom) {
         if (!at) return NULL;
         *at = atom_grounded_leaf(a, GV_BIGINT);
         at->ground.bigint = big;
+        atom_hash_cache_adopt(at, atom_hash_cache_load(atom));
         return at;
     }
     if (big->has_value)

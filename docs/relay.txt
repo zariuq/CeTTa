@@ -1131,7 +1131,7 @@ compares six orders using PeTTaChainer's own pairwise revision rule.
     python3 -B benchmarks/relay/revision.py
 
 The round measurements require Linux perf and GNU time. Compare only
-policies with matching inputs and observation contracts. The stock
+policies with matching inputs and observation criteria. The stock
 test targets a closed fragment. Its speed relative to an exponential
 subset test does not predict speed on general programs.
 
@@ -1843,8 +1843,8 @@ its clauses take, but need not decrease. Duplicate names and forward
 references are refused. The translator accepts a limited pure language.
 In a signature, a lambda, a type or an argument of J, a call to a
 linked function becomes a checked Ref. The same linked type is used
-for the live contract and for the induction motive. A signature can
-mention earlier entries but not the function it declares. The contract
+for the runtime check and for the induction motive. A signature can
+mention earlier entries but not the function it declares. The type checker
 checks the returned body before its argument is available.
 In the induction method a recursive use instead calls the induction
 hypothesis. Neither rule admits an arbitrary live equation in a proof.

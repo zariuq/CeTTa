@@ -1,0 +1,42 @@
+Module IndexedGate {
+  Theory Base() {
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (n : Nat) : Nat;
+      }
+      TagValue parameters () indices (n : Nat) : Type {
+        Tag (n : Nat) : TagValue n;
+      }
+    }
+    Types { Test; }
+    Terms {
+      Job . |- "job" : Test;
+      Done . |- "done" : Test;
+      Pair . l:Test, r:Test |- "pair" l r : Test;
+      Under . ^x.p:[Test -> Test] |- "under" p : Test;
+    }
+    Rewrites {
+      Inside : if P ~> Q then "Under"(^.P) ~> "Under"(^.Q);
+      Second : if P ~> Q then "Pair"(x,P) ~> "Pair"(x,Q);
+    }
+    Judgments { finish(Test); }
+    Inferences { Finish . x:Test | [Test] x ~> "Done"() |- finish(x); }
+  }
+  Theory Source() {
+    Base()
+    Judgments { mark[n : Nat] -> [v : TagValue n]; }
+    Rewrites {
+      Call . | mark("Zero"(), "Tag"("Zero"())) |- "Job"() ~> "Done"();
+    }
+  }
+  Theory Target() {
+    Base()
+    Judgments { view[k : Nat] -> [t : TagValue k]; }
+    Rewrites {
+      Wrap . |- "Zero"() ~> "Tag"("Zero"());
+      Call . | view("Zero"(), "Tag"("Zero"())) |- "Job"() ~> "Done"();
+    }
+  }
+  theory Source()
+}

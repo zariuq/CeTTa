@@ -1,0 +1,8 @@
+import "SplitRequests.module" as base
+Module SplitInterface {
+  Theory Declared() {
+    base.Jobs()
+    Judgments { marked(T); approved(T); }
+  }
+  theory Declared()
+}

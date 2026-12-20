@@ -85,7 +85,7 @@ owner in both hosts. None of these controls establishes mid-syscall suspension.
 Data and host evaluation
 ------------------------
 The native publishes completed values. HE wrappers use the existing Atom
-result contract; PeTTa spellings are generated from the shared library source.
+result format; PeTTa spellings are generated from the shared library source.
 No native observation evaluates equations with the observation's constructor
 names. HE still interprets a caller's bare bound value in a computation
 position according to its ordinary semantics. To publish assembled data
@@ -159,7 +159,7 @@ For the complete primary-host delivery gate:
 
 This builds an isolated core executable with Python, Prolog, HTTP and GMP
 disabled, then checks native cursors, three-host text preparation, the complete
-HE/PeTTa checker, ownership, effects, module consumers and driver contracts. Independent
+HE/PeTTa checker, ownership, effects, module consumers and driver assumptions. Independent
 test oracles and build generators may use Python; the executable does not.
 Add ENABLE_SANITIZERS=1 CETTA_PROVENANCE_ASSERT=1 for instrumented checks.
 The gate includes test-text-streaming-v1 for HE, PeTTa and frozen Prime,

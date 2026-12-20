@@ -8,14 +8,23 @@
    (modal-question $frames $point $sign (quote $formula)))
 (= (ind:goal (modal-question $frames (at $origin $sort $term) $sign $formula)) (region $origin))
 
-; An arbitrary supplier can present a different finite piece at each
-; rank. A terminal stage of one such piece is local to that piece.
+; A receiving fragment needs at least one stage common to all its
+; choices. With no such stage, a supplier can introduce a different
+; isolated receiver at every rank, even with an empty generator list.
+(= (ind:receiving-shape $listing)
+   (case $listing
+     (((representatives $_ $_ (fragment (stages) $_ $_)) none)
+      ((representatives $_ $_ $target) (some $target))
+      ((refinements $shape) (some (ind:codomain $shape)))
+      ((postcompose $prior $next)
+       (if (family:specified $prior) (some (ind:presentation (ind:codomain $next))) none))
+      ($_ none))))
+
 (= (family:specified $listing)
    (case $listing
      (((fixed $_) True)
-      ((representatives $_ $_ $_) True)
       ((postcompose $prior $_) (family:specified $prior))
-      ($other False))))
+      ($other (not (== (ind:receiving-shape $other) none))))))
 
 ; A complete list of generators can certify that a visit has no
 ; further moves in the index. A self-loop counts as an outgoing

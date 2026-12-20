@@ -1,0 +1,28 @@
+Module Conversion {
+  Theory Client() {
+    Types { T; }
+    Terms {
+      A . |- "A" : T;
+      B . |- "B" : T;
+    }
+    Equations { Alias . |- "B"() = "A"(); }
+    Rewrites {
+      Use . | known("A"()) |- "A"() ~> "B"();
+      Parent . | "A"() ~> "B"() |- "B"() ~> "A"();
+    }
+  }
+  Theory Server() {
+    Types { T; }
+    Terms {
+      C . |- "C" : T;
+      D . |- "D" : T;
+      Wrap . x:T |- "wrap" x : T;
+    }
+    Equations { Alias . |- "D"() = "Wrap"("C"()); }
+    Rewrites {
+      Parent . | "Wrap"("C"()) ~> "D"() |- "D"() ~> "Wrap"("C"());
+      Use . | recorded("Wrap"("C"())) |- "Wrap"("C"()) ~> "D"();
+    }
+  }
+  theory Client()
+}

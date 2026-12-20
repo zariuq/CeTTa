@@ -89,6 +89,28 @@ def main():
             directive(term('collapse', term('match', '&q', 'wrong', 'yes'))),
             ['[()]', '[()]', '[()]', '[(yes)]', '[()]']),
     ]
+    # Restoring a substitution must neither query a Space contained in
+    # the call nor multiply the continuations by its current population.
+    for population in (0, 1, 3):
+        body = '!(bind! &s (new-space))\n' + ''.join(
+            f'!(add-atom &s (value {i}))\n' for i in range(population))
+        body += '''(= (grade-by $s 7) True)
+(= (grade-by $s 8) True)
+(= (grade-pair (pair $q $t) $x $y) (unify $x 7 (unify $y 8 True (empty)) (empty)))
+!(closed (collapse (transform &self (let True (grade-by &s 7)) done)))
+!(open (collapse (transform &self (let True (grade-by &s $x)) (ok $x))))
+!(nested (collapse (transform &self (let True (grade-pair (pair &s &s) $x $y)) (ok $x $y))))
+!(missing (collapse (transform &self (let True (grade-by &s 9)) done)))
+'''
+        cases.append((f'call arguments with {population} facts', body, ['[()]'] * (population + 1) + [
+            '[(closed (done))]', '[(open ((ok 7) (ok 8)))]', '[(nested ((ok 7 8)))]', '[(missing ())]']))
+    selection = ROOT / 'tests/he/transform_let_selection.metta'
+    source = selection.read_text()
+    include = directive(term('import!', '&self', '(library lib_transform)'))
+    assert source.count(include) == 1
+    expected = selection.with_suffix('.expected').read_text().splitlines()
+    assert expected[0] == '[()]'
+    cases.append(('solution, multiplicity and effects', source.replace(include, ''), expected[1:]))
     observations = 0
     for name, body, expected in cases:
         want = ['[()]', *expected]

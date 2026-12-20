@@ -7,6 +7,7 @@ from pathlib import Path
 
 from check_ind_maps import HERE, driver
 from check_signature_transfers import signature_transfers
+from guest_derivations import forms, display
 
 
 EXTRA = r'''
@@ -156,8 +157,8 @@ def test_observations(evaluate):
     # uncertified target listing cannot certify cover, whereas a
     # certified finite-arrow target replays both observations.
     family = "(ind-test:chosen)"
-    certified = "(representatives (ind-test:source) ind-test:merge-at-once (fragment (stages) (arrows) (indices)))"
-    certified_without = "(representatives (ind-test:source) ind-test:skip (fragment (stages) (arrows) (indices)))"
+    certified = "(representatives (ind-test:source) ind-test:merge-at-once (fragment (stages (ind-test:r 10)) (arrows) (indices)))"
+    certified_without = "(representatives (ind-test:source) ind-test:skip (fragment (stages (ind-test:r 10)) (arrows) (indices)))"
     goals = '''(together (observe declared same (ind-test:local "Start") (ind-test:local "Ready"))
         (cover declared presentation (ind-test:r 1)
           (points (point "Term" ("Box" (lam ("Start" ^0))))
@@ -387,6 +388,124 @@ def test_open(evaluate):
     assert checked.startswith("(Ok (sequent "), checked
     print("A transported assumption and a two-step derivation replay in one typed receiving context.")
 
+def test_refinements(evaluate):
+    """Derive one shared support from the problem and find a later witness."""
+    def search(listing, query, first=0, last=1):
+        return f"(gslt:search-transform-family {listing} {query} LNil (rounds {first} {last} 18000))"
+
+    def replay(listing, query, proof):
+        return f"(gslt:check-transform-family {listing} {query} {proof} LNil 24000)"
+
+    generated = "(generated growing:edge)"
+    shape = "(fragment (stages (growing:stage 0)) growing:edge (indices))"
+    given = f"(refinements {shape})"
+    path = "(between (growing:first) (growing:last))"
+    step = "(observe declared step (growing:first) (growing:last))"
+    pair = f"(together {path} {step})"
+    # The empty word forms a valid cone. It lacks the rule for both questions.
+    # A caller that stopped at the first cone would never discover Prepare.
+    empty, before, later, whole, explicit = evaluate("generated-support",
+        f"(gslt:search-transform-cone {shape} LNil (rounds 0 0 18000))",
+        search(generated, pair, last=0), search(generated, pair, first=1),
+        search(generated, pair), search(given, pair))
+    assert empty.startswith("(found (cone ") and "(routes (word))" in empty, empty
+    assert before == "(not-yet 1)" and later == whole == explicit, (before, later)
+    assert later.count("(at-probe ") == 2 and '(rewrite "Prepare"' in later, later
+    assert "(routes (word 0))" in later, later
+    closed = '(cover declared presentation (growing:stage 0) (points (point "Term" ("Start" ("Seed")))))'
+    good, unlisted, partial, future = evaluate("generated-replay",
+        replay(generated, pair, later), replay("(generated (arrows))", pair, later),
+        replay(generated, path, later), search(generated, closed))
+    assert good.startswith("(Ok (together "), good
+    assert unlisted.startswith("(gslt:refused ") and partial.startswith("(gslt:refused "), (unlisted, partial)
+    assert future == "(not-yet 2)", future
+
+    # The first point belongs to an assumption. Its stage must be included
+    # even when the conclusion only mentions the other stage.
+    src, dst = '(ind-test:t "UnderBinder")', '(ind-test:t "UnderTargetBinder")'
+    left = f'(at {src} (context (binding @0 "Even")) (even @0))'
+    right = f'(at {dst} (context (binding @0 "Nat")) (nat ("Step" ("Step" @0))))'
+    goal = f"(sequent-at (assumptions {left}) {right})"
+    # The support starts with the conclusion. Reverse its order by asking
+    # for the source judgment under its own assumption in the same batch.
+    goals = f"(together (sequent-at (assumptions {left}) {left}) {goal})"
+    [receipt] = evaluate("generated-sequent",
+        f"(let (along $_ (legs (via $hop)) $_) (ind-test:typed) "
+        + search(f"(generated (arrows (arrow {src} $hop)))", goals) + ")")
+    assert receipt.startswith("(found ") and "(assumption " in receipt, receipt
+    assert "(routes (word 0) (word))" in receipt, receipt
+    [verified] = evaluate("generated-sequent-replay",
+        f"(let (along $_ (legs (via $hop)) $_) (ind-test:typed) "
+        + replay(f"(generated (arrows (arrow {src} $hop)))", goals, receipt) + ")")
+    assert verified.startswith("(Ok (together "), verified
+    # Interleaved order and a repeated target force four distinct origins.
+    # At the first rank with the three required arrows, no extra coordinates
+    # are needed for the shorter routes or the zero-length leg.
+    family = "(together " + " ".join(
+        f'(between (at (growing:stage {j}) "Term" ("Start" ("Seed"))) '
+        f'(at (growing:stage 3) "Term" ("Ready" ("Seed"))))'
+        for j in (2, 1, 0)) + ")"
+    small, found = evaluate("generated-four-stages",
+        search(generated, family, 5, 5), search(generated, family, 6, 6))
+    assert small == "(not-yet 6)" and found.startswith("(found "), (small, found)
+    assert "(routes (word 2) (word) (word 1 2) (word 0 1 2))" in found, found
+    assert found.count("(at-probe ") == 3, found
+    ok, skipped = evaluate("generated-four-replay", replay(generated, family, found),
+        replay(generated, family, found.replace("(word 0 1 2)", "(word 0 2)", 1)))
+    assert ok.startswith("(Ok (together ") and not skipped.startswith("(Ok "), (ok, skipped)
+    print("A later cone answered both questions. Replay retained the common routes and open callers.")
+
+
+def test_indexed_gate(evaluate):
+    """The dependent non-table provider is actually used, including under a binder."""
+    source = json.dumps(str(HERE.parents[1] / "examples/IndexedGate.module"))
+
+    def stage_at(label, relation, index='("Zero")', reverse=False):
+        ty = f'("TagValue" {index})'
+        ins, outs = ('"Nat" 0', f'{ty} 1')
+        if reverse:
+            ins, outs = outs, ins
+        provider = f'(relation-step "{relation}" (sorts "Nat" {ty}) (from {ins}) (to {outs}))'
+        return f'(stage {source} "{label}" (relations {provider}))'
+
+    a, b = stage_at("Source", "mark"), stage_at("Target", "view")
+    before = '("Under" (x. ("Pair" x ("Job"))))'
+    after = '("Under" (y. ("Pair" y ("Done"))))'
+    request = (f'(together (between (at {a} "Test" {before}) (at {b} "Test" {after})) '
+               f'(judgment-at (at {a} (finish ("Job")))))')
+
+    def listing(dest, ports='(ports "port0" "port1")'):
+        act = f'(interpret (sorts) (operators) (judgments ("mark" "view" {ports})))'
+        return f'(generated (arrows (arrow {a} (to {dest} {act}))))'
+
+    def search(plan):
+        return f"(gslt:search-transform-family {plan} {request} LNil (rounds 1 1 18000))"
+
+    plan = listing(b)
+    plain, moved = evaluate("indexed-gate", search(listing(b, "")), search(plan))
+    for result in (plain, moved):
+        assert result.startswith("(found ") and "(routes (word 0) (word))" in result, result
+        assert '(rewrite "Call" (at 0 0 1)' in result and '(rewrite "Wrap"' in result, result
+        assert '(inference ' in result
+    # A claim of an arbitrary path at the new stage is insufficient.
+    [packet] = forms(moved)
+    one = display((*packet[:-1], packet[-1][:-1]))
+    wrong = moved.replace('(rewrite "Wrap"', '(rewrite "Call"', 1)
+    assert wrong != moved and one != moved
+    good, missing, altered = evaluate("indexed-gate-replay", *(
+        f"(gslt:check-transform-family {plan} {request} {item} LNil 24000)"
+        for item in (moved, one, wrong)))
+    assert good.startswith("(Ok (together ") and "(finish " in good, good
+    assert not missing.startswith("(Ok ") and not altered.startswith("(Ok "), (missing, altered)
+    for label, receiver in [("wrong-sort", stage_at("Target", "view", '("Succ" ("Zero"))')),
+                            ("reversed", stage_at("Target", "view", reverse=True))]:
+        # Retain exactly the receiving index and source nominal map, so
+        # endpoint membership alone cannot reject the bad implementation.
+        bad = request.replace(b, receiver)
+        [failed] = evaluate(f"indexed-gate-{label}", search(listing(receiver)).replace(request, bad))
+        assert failed == "(not-yet 2)", failed
+    print("A dependent step and its judgment ran together. The reversed and misindexed providers failed.")
+
 def test_assignment(evaluate):
     # The same two distinct input names can be interpreted by one caller.
     # A direct proof with those two names left distinct remains unavailable.
@@ -488,6 +607,8 @@ def main():
     test_operations(binary, work)
     signature_transfers(binary, work)
     test_growing(evaluate)
+    test_refinements(evaluate)
+    test_indexed_gate(evaluate)
     test_open(evaluate)
     test_assignment(evaluate)
     test_telescope(evaluate)

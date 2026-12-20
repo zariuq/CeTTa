@@ -1,5 +1,6 @@
 ; A probe names a common stage and gives a route from each endpoint.
 !(import! &self "tcalc_gslt_theory_maps.metta")
+!(import! &self "tcalc_gslt_provider_images.metta")
 !(import! &self "tcalc_gslt_input_positions.metta")
 !(import! &self "tcalc_gslt_values.metta")
 !(import! &self "tcalc_gslt_constructor_observation.metta")
@@ -24,7 +25,7 @@
              (((Compiled $rules $frames $source)
                (case (gslt:relation-environment $source $relations)
                  (((Ok $program) (Ok (StageProgram $stage (Presented $source $lang $named) $program) $scope))
-                  ($bad $bad))))
+                  ($bad (gslt:map-result $bad)))))
               ($bad $bad))))
           ($bad $bad))))
       ($bad $bad))))
@@ -102,17 +103,39 @@
    (let $terms (gslt:stage-term-arguments $map LNil 0 (gslt:receipt-fields tuple $tuple))
      (LCons (cons-atom tuple (gslt:list-to-tuple $terms)) (gslt:provider-tuples $map $rest))))
 
+; Interpret every row by the checked argument action used for a
+; premise citation. A table with no rows still supplies a signature.
+(= (gslt:provider-facts $map $name $sorts LNil) LNil)
+(= (gslt:provider-facts $map $name $sorts (LCons $tuple $more))
+   (LCons (gslt:query-reply $map $name $sorts $tuple LNil)
+          (gslt:provider-facts $map $name $sorts $more)))
+
+(= (gslt:provider-table $map $name $sorts $values)
+   (case (gslt:judgment-image $map $name)
+     (((PortImage $_ $_ $_ $_ $_)
+       (case (gslt:lookup-type (gslt:interp-collections $map) (QueryTypes $name))
+         (((some (Telescopes $source $receiving))
+           (ProjectedTable $map $name $sorts $source $receiving $values))
+          ($_ (TransportPending provider-telescope $name)))))
+      ($target
+       (cons-atom relation-table
+         (cons-atom $target (cons-atom (gslt:stage-sort $map $sorts)
+                              (gslt:list-to-tuple (gslt:provider-tuples $map $values)))))))))
+
 (= (gslt:provider-image $map $provider)
    (case $provider
-     (((collection-members $name $sorts) (collection-members $name (gslt:stage-sort $map $sorts)))
+     (((collection-members $name $sorts)
+       (case (gslt:judgment-image $map $name)
+         (((PortImage $_ $_ $_ $_ $_) (ProjectedMembers $map $name $sorts))
+          ($target (collection-members $target (gslt:stage-sort $map $sorts))))))
       ((relation-step $name $sorts $from $to)
-       (relation-step $name (gslt:stage-sort $map $sorts)
-                      (gslt:provider-end $map $from) (gslt:provider-end $map $to)))
+       (case (gslt:judgment-image $map $name)
+         (((PortImage $_ $_ $_ $_ $_) (ProjectedTransition $map $name $sorts $from $to))
+          ($target (relation-step $target (gslt:stage-sort $map $sorts)
+                     (gslt:provider-end $map $from) (gslt:provider-end $map $to))))))
       ($table
        (let (LCons $name (LCons $sorts $values)) (gslt:receipt-fields relation-table $table)
-         (cons-atom relation-table
-           (cons-atom $name (cons-atom (gslt:stage-sort $map $sorts)
-                                      (gslt:list-to-tuple (gslt:provider-tuples $map $values))))))))))
+         (gslt:provider-table $map $name $sorts $values))))))
 
 (= (gslt:provider-images $map LNil) LNil)
 (= (gslt:provider-images $map (LCons $head $tail))
@@ -130,30 +153,155 @@
      (if (and (== $kind relation-table) (== $actual relation-table))
          (let* (((LCons $name (LCons $sorts $tuples)) (gslt:tuple-list $need))
                 ((LCons $other (LCons $types $values)) (gslt:tuple-list $have)))
-           (and (== ($name $sorts) ($other $types)) (gslt:contains-tuples $tuples $values)))
-         (== $image $written))))
+           (and (gslt:alpha-eq ($name $sorts) ($other $types))
+                (gslt:contains-tuples (gslt:alpha-canon-list LNil $tuples)
+                                      (gslt:alpha-canon-list LNil $values))))
+         (gslt:alpha-eq $image $written))))
 
 (= (gslt:provides $image LNil) False)
 (= (gslt:provides $image (LCons $head $rest))
    (if (gslt:includes-provider $image $head) True (gslt:provides $image $rest)))
+
+; A relation declaration is indexed by both its name and its sort
+; vector. Split a nonempty image at these keys. Retain the order and
+; multiplicity of the rows at each key, including repeated replies.
+(= (gslt:partition-facts $key LNil) (Rows LNil LNil))
+(= (gslt:partition-facts $key (LCons (fact $head $types $tuple) $more))
+   (let (Rows $same $other) (gslt:partition-facts $key $more)
+     (if (gslt:alpha-eq $key ($head $types))
+         (Rows (LCons $tuple $same) $other)
+         (Rows $same (LCons (fact $head $types $tuple) $other)))))
+
+(= (gslt:provider-tables LNil) LNil)
+(= (gslt:provider-tables (LCons (fact $head $sorts $tuple) $more))
+   (let* (((Rows $same $other) (gslt:partition-facts ($head $sorts) $more))
+          ($rows (gslt:list-to-tuple (LCons $tuple $same)))
+          ($table (cons-atom relation-table (cons-atom $head (cons-atom $sorts $rows)))))
+     (LCons $table (gslt:provider-tables $other))))
+
+; To image a provider header, open its telescope on rigid indices.
+; A source index occurring in the sort vector can be read back from
+; that position. Reapply the entire source telescope to check repeated
+; occurrences and binding. Indices with no determined value stay open.
+(= (gslt:read-index $sorts $index LNil) (gslt:bound-index-atom $index))
+(= (gslt:read-index $sorts $index (LCons $path $more))
+   (case (gslt:equation-place $sorts $path 0 LNil)
+     (((EquationPlace $value $_ $_)
+       (if (== (gslt:free-index-depth $value 0) 0)
+           $value (gslt:read-index $sorts $index $more)))
+      ($_ (gslt:read-index $sorts $index $more)))))
+
+(= (gslt:table-indices $schema $sorts $count)
+   (if (== $count 0) LNil
+       (let* (($i (- $count 1))
+              ($places (gslt:equation-hole-paths $schema $i LNil)))
+         (LCons (gslt:read-index $sorts $i $places) (gslt:table-indices $schema $sorts $i)))))
+
+; Read the indices determined by the header once. The result retains
+; the rigid operands for checking operations on all possible tuples.
+(= (provider:header $map $name $sorts $source $target $profile)
+   (let* (($n (gslt:length (gslt:port-types $source)))
+          ($rigid (gslt:tuple-list (gslt:rigid-arguments $n))))
+     (case (gslt:table-shape $source $rigid $profile)
+       (((Ok $schema)
+         (let $indices (gslt:table-indices $schema $sorts $n)
+           (case (gslt:table-shape $source $indices $profile)
+             (((Ok $old)
+               (if (gslt:alpha-eq $old $sorts)
+                   (let* (($image (gslt:judgment-image $map $name))
+                          ($args (gslt:stage-term-arguments $map LNil 0 $indices))
+                          ($new (gslt:render-image-fields $image $args)))
+                     (case (gslt:table-shape $target $new $profile)
+                       (((Ok $types) (Ok (Header $image $types $rigid)))
+                        ($bad $bad))))
+                   (TransportPending source-provider-telescope ($name $sorts))))
+              ($bad $bad)))))
+        ($bad $bad)))))
+
+; A missing target index cannot be inferred by sampling an empty table.
+(= (gslt:empty-table $map $name $sorts $source $target $profile)
+   (case (provider:header $map $name $sorts $source $target $profile)
+     (((Ok (Header $image $types $_))
+       (if (== (gslt:free-index-depth $types 0) 0)
+           (Ok (LCons (relation-table (gslt:judgment-target $image) $types) LNil))
+           (TransportPending empty-provider-telescope $name)))
+      ($bad $bad))))
+
+; Native tables admit replies at a fixed signature. A port projection
+; derives its target signature from the fields, so it additionally
+; needs the source telescope to specialize to that signature. A reply
+; requiring an index conversion can still support an individual firing.
+; The conversion must not be inferred by a whole-stage image.
+(= (gslt:check-provider-rows $name $types $source LNil $index $profile) (Ok))
+(= (gslt:check-provider-rows $name $types $source (LCons $row $more) $index $profile)
+   (let $fields (gslt:receipt-fields tuple $row)
+     (if (== (gslt:length $fields) (gslt:length (gslt:port-types $source)))
+         (case (gslt:table-shape $source $fields $profile)
+           (((Ok $declared)
+             (if (gslt:alpha-eq $types $declared)
+                 (gslt:check-provider-rows $name $types $source $more (+ $index 1) $profile)
+                 (TransportPending source-provider-telescope ($name $index $types $declared))))
+            ($bad $bad)))
+         (TransportPending source-provider-arity ($name $index $types)))))
+
+(= (gslt:project-tables $map $name $sorts $source $target LNil $profile)
+   (gslt:empty-table $map $name $sorts $source $target $profile))
+(= (gslt:project-tables $map $name $sorts $source $target (LCons $row $more) $profile)
+   (let $entries (LCons $row $more)
+     (case (gslt:check-provider-rows $name $sorts $source $entries 0 $profile)
+       (((Ok)
+         (case (classes:applications (gslt:provider-facts $map $name $sorts $entries) $profile)
+           (((Ok $rows) (Ok (gslt:provider-tables $rows))) ($bad $bad))))
+        ($bad $bad)))))
+
+(= (gslt:provider-declarations $image $profile)
+   (gslt:provider-declarations-at $image none $profile))
+(= (gslt:provider-declarations-at $image $receiver $profile)
+   (case $image
+     (((ProjectedMembers $map $name $sorts) (provider:members $map $name $sorts $profile))
+      ((ProjectedTransition $map $name $sorts $from $to)
+       (provider:transition $map $name $sorts $from $to $receiver $profile))
+      ((ProjectedTable $map $name $sorts $source $target $values)
+       (gslt:project-tables $map $name $sorts $source $target $values $profile))
+      ((TransportPending $_ $_) $image)
+      ($_ (case (gslt:normalize-equation-term $image 0 $profile)
+            (((Ok $value) (Ok (LCons $value LNil))) ($bad $bad)))))))
+
+(= (gslt:check-declarations LNil $available) (Ok))
+(= (gslt:check-declarations (LCons $value $more) $available)
+   (if (gslt:provides $value $available) (gslt:check-declarations $more $available)
+       (gslt:refused "the receiving stage drops a relation declaration or fact" $value)))
 
 (= (gslt:check-providers LNil $available $profile) (Ok))
 (= (gslt:check-providers (LCons $image $rest) $available $profile)
    (case (gslt:bad-in $image)
      (((some $bad) $bad)
       (none
-       (case (gslt:normalize-equation-term $image 0 $profile)
-         (((Ok $value)
-           (if (gslt:provides $value $available) (gslt:check-providers $rest $available $profile)
-               (gslt:refused "the receiving stage drops a relation declaration or fact" $value)))
+       (case (gslt:provider-declarations-at $image (some $available) $profile)
+         (((Ok $tables)
+           (case (gslt:check-declarations $tables $available)
+             (((Ok) (gslt:check-providers $rest $available $profile)) ($bad $bad))))
           ($bad $bad)))))))
+
+; An index can contain a derived operation. At a typed boundary reduce
+; the applications introduced by its image, with the same scope and
+; work allowance as for a value. A saturated sort name needs no work.
+(= (gslt:sort-image $map $sort $profile)
+   (let $image (gslt:stage-sort $map $sort)
+     (case (gslt:bad-in $image)
+       ((none (if (== (get-metatype $image) Expression)
+                  (gslt:normalize-equation-term $image 0 $profile) (Ok $image)))
+        ((some $bad) $bad)))))
 
 (= (gslt:carry-probe-point $map $sort $term $program $profile)
    (let $image (gslt:stage-image $map $term LNil 0 False)
      (case (gslt:bad-in $image)
        ((none
          (case (gslt:normalize-equation-term $image 0 $profile)
-           (((Ok $value) (gslt:form-probe-point $program (gslt:stage-sort $map $sort) $value $profile))
+           (((Ok $value)
+             (case (gslt:sort-image $map $sort $profile)
+               (((Ok $type) (gslt:form-probe-point $program $type $value $profile))
+                ($bad $bad))))
             ($bad $bad))))
         ((some $bad) $bad)))))
 
@@ -190,13 +338,18 @@
    (case (gslt:checked-probe-action $stage $dest $written $library $profile)
      (((Ok $map $target $_) (Ok $map $target)) ($bad $bad))))
 
-(= (gslt:checked-probe-action (StageProgram $stage (Presented $source $lang $named) $program)
-                             $dest $written $library $profile)
+(= (gslt:checked-probe-action $source $dest $written $library $profile)
+   (gslt:checked-probe-action-in paths $source $dest $written $library $profile))
+
+; A question about one step and a provider using one step require
+; the same strengthening of the interpretation.
+(= (gslt:checked-probe-action-in $mode (StageProgram $stage (Presented $source $lang $named) $program)
+                                $dest $written $library $profile)
    (case (Pair (gslt:stage-specification $stage) (gslt:stage-specification $dest))
      (((Pair (Ok $file $from $relations) (Ok $target-file $to $target-relations))
        (case (gslt:probe-map
                (gslt:probe-action ($file $from) ($target-file $to) $written $library $profile
-                 (gslt:probe-strength (gslt:receipt-fields relations $relations))))
+                 (if (== $mode steps) steps (gslt:probe-strength (gslt:receipt-fields relations $relations)))))
          (((Ok $map $before $after $action)
            (case (gslt:compile-probe-stage $dest $library)
              (((Ok (StageProgram $name (Presented $target $new-lang $new-named) $text))
@@ -299,6 +452,60 @@
           ((Pair $bad $other) $bad))))
       ($bad (gslt:refused "expected a common stage and two routes" $bad)))))
 
+; A native path may retain a written collection while the observer uses
+; its canonical carrier. Normalize the submitted exterior in that same
+; program, then read the submitted proof itself. Never replace a chosen
+; ordinal with the proof of another occurrence at the same endpoint.
+(= (gslt:probe-coordinate $program $sort $value $profile)
+   (case (gslt:run-stage-goal $program (canonical $sort $value) (gslt:route-profile $profile))
+     ((((canonical-value $term) (canonical checked (work $_))) (Ok $term))
+      (((canonical refused (work $_))) (gslt:refused "the endpoint is not formed at its stage" $value))
+      ($_ (TransportPending stage-point ($sort $value))))))
+
+(= (gslt:probe-exterior $program (prove $s $x ~>* $y) $profile)
+   (let (Pair $from $to) (gslt:path-sorts $s)
+     (case (gslt:probe-coordinate $program $from $x $profile)
+       (((Ok $left)
+         (case (gslt:probe-coordinate $program $to $y $profile)
+           (((Ok $right) (Ok (prove $s $left ~>* $right))) ($bad $bad))))
+        ($bad $bad)))))
+
+; A computed judgment retains the written representative in its
+; sequent. Compare its checked root in the same program while keeping
+; the entire submitted derivation and all of its chosen premises.
+(= (gslt:probe-board $program $goal $claim $receipt $profile)
+   (if (or (gslt:map-section derivation $receipt) (gslt:map-section with-lemmas $receipt))
+       (case (gslt:computation-root $receipt)
+         (((Root $s $x ~>* $y $_ $_)
+           (case (gslt:probe-exterior $program (prove $s $x ~>* $y) $profile)
+             (((Ok $read)
+               (if (gslt:alpha-eq $goal $read) (Ok $claim)
+                   (gslt:refused "the computation proves a different exterior" $read)))
+              ($bad $bad))))
+          ($_ (TransportPending stage-reading $claim))))
+       (TransportPending stage-reading $claim)))
+
+(= (gslt:read-probe-witness $program $goal $claim $profile)
+   (case (gslt:run-stage-goal $program (read-proof $claim) $profile)
+     ((((proof-reading (prove $s $x ~>* $y $_)) (proof checked (work $_)))
+       (if (gslt:alpha-eq $goal (prove $s $x ~>* $y)) (Ok $claim)
+           (gslt:refused "the path has different endpoints from the probe" $claim)))
+      (((proof-reading $receipt) (proof checked (work $_)))
+       (gslt:probe-board $program $goal $claim $receipt $profile))
+      ($other (gslt:replay-failure stage-replay $claim
+                 "the path does not replay at the common stage" $other)))))
+
+(= (gslt:written-probe $program $goal $statement $claim $profile)
+   (case (gslt:probe-exterior $program $goal $profile)
+     (((Ok $requested)
+       (case (gslt:probe-exterior $program $statement $profile)
+         (((Ok $actual)
+           (if (gslt:alpha-eq $requested $actual)
+               (gslt:read-probe-witness $program $requested $claim $profile)
+               (gslt:refused "the path has different endpoints from the probe" $claim)))
+          ($bad $bad))))
+      ($bad $bad))))
+
 (= (gslt:check-probe-witness (StageGoal $program $goal) $claim $profile)
    (case $claim
      (((prove $sort $left ~>* $right $witness)
@@ -307,7 +514,7 @@
              ((((proof checked (work $w))) (Ok $claim))
               ($other (gslt:replay-failure stage-replay $claim
                          "the path does not replay at the common stage" $other))))
-           (gslt:refused "the path has different endpoints from the probe" $claim)))
+           (gslt:written-probe $program $goal (prove $sort $left ~>* $right) $claim $profile)))
       ($bad (gslt:refused "expected a native path claim" $bad)))))
 
 ; The reading belongs to the run. A replay may use more work but must

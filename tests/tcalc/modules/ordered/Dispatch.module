@@ -1,0 +1,78 @@
+Module Dispatch {
+  Theory Common() {
+    Types { T; Request; Reply; }
+    Terms {
+      Tie . x:T, y:T |- "tie" x y : T;
+      Box . ^v.p:[T -> T] |- "box" p : T;
+      Bag . xs:HashBag(T) |- "bag" "{" xs sep(",") "}" : T ![wrapped];
+      Sequence . xs:Vec(T) |- "sequence" "[" xs sep(",") "]" : T ![wrapped];
+      Set . xs:HashSet(T) |- "set" "{" xs sep(",") "}" : T ![wrapped];
+      Accept . x:T |- "accept" x : T;
+    }
+    Rewrites {
+      Body : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+    }
+  }
+  Theory Desk() {
+    Common()
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Ask . x:T |- "ask" x : Request;
+      Answer . x:T |- "answer" x : Reply;
+    }
+    Judgments {
+      bagMember(HashBag(T),T);
+      atMember(Vec(T),T);
+      setMember(HashSet(T),T);
+      route(T,T);
+    }
+    Rewrites {
+      Copy . x:T |- "Ask"(x) ~> "Answer"(x);
+      Pick . xs:HashBag(T), x:T, y:T | bagMember(xs,x), route(x,y)
+        |- "Bag"(xs) ~> "Accept"(y);
+      Next . xs:Vec(T), x:T, y:T | atMember(xs,x), route(x,y)
+        |- "Sequence"(xs) ~> "Accept"(y);
+      Find . xs:HashSet(T), x:T, y:T | setMember(xs,x), route(x,y)
+        |- "Set"(xs) ~> "Accept"(y);
+    }
+  }
+  Theory Counter() {
+    Common()
+    Terms {
+      Y . |- "y" : T;
+      Z . |- "z" : T;
+      Ticket . f:T, x:T |- "ticket" f x : Request;
+      Receipt . x:T |- "receipt" x : Reply;
+    }
+    Judgments {
+      inBag(HashBag(T),T);
+      inOrder(Vec(T),T);
+      inSet(HashSet(T),T);
+      verified(T,T,T);
+    }
+    Rewrites {
+      Confirm . x:T |- "Ticket"("Box"(^v."Tie"(v,x)),x) ~> "Receipt"(x);
+      Serve . xs:HashBag(T), x:T, y:T | inBag(xs,x), verified(y,"Box"(^v."Tie"(v,x)),x)
+        |- "Bag"(xs) ~> "Accept"(y);
+      Process . xs:Vec(T), x:T, y:T | inOrder(xs,x), verified(y,"Box"(^v."Tie"(v,x)),x)
+        |- "Sequence"(xs) ~> "Accept"(y);
+      Respond . xs:HashSet(T), x:T, y:T | inSet(xs,x), verified(y,"Box"(^v."Tie"(v,x)),x)
+        |- "Set"(xs) ~> "Accept"(y);
+    }
+  }
+  Theory Twins() {
+    Counter()
+    Judgments { copied(T,T,T); }
+    Rewrites {
+      Duplicate . x:T |- "Ticket"(x,x) ~> "Receipt"(x);
+      TwinBag . xs:HashBag(T), x:T, y:T | inBag(xs,x), copied(y,x,x)
+        |- "Bag"(xs) ~> "Accept"(y);
+      TwinSequence . xs:Vec(T), x:T, y:T | inOrder(xs,x), copied(y,x,x)
+        |- "Sequence"(xs) ~> "Accept"(y);
+      TwinSet . xs:HashSet(T), x:T, y:T | inSet(xs,x), copied(y,x,x)
+        |- "Set"(xs) ~> "Accept"(y);
+    }
+  }
+  theory Desk()
+}

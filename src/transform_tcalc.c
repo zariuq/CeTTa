@@ -297,8 +297,8 @@ static bool tftc_mutable_matching(const Atom *atom, void *unused) {
 }
 
 /* Ground state observations may compare contents while leaf matching uses
- * identity. They require the host's mutable observation contract rather
- * than one inert constant equality in the first-order adapter. */
+ * identity. Delegate those comparisons to the host, which can observe
+ * changes to the state. */
 static bool tftc_port_supported(TfTc *ctx, Atom *atom) {
     return tftc_admitted_graph(ctx, atom, tftc_mutable_matching);
 }

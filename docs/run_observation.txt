@@ -49,7 +49,7 @@ The header names this scope as thread-host-services. Foreign activity is
 recorded explicitly and requires its own declared effect interpretation.
 Uninstrumented foreign I/O and other threads are not certified by this scope.
 
-The final event carries the existing document contract status, unsettled query
+The final event carries the existing document validation status, unsettled query
 count, framing status and value-codec completeness. Consumers must check all of
 these. A matching answer prefix, two equally failed runs or an unobserved opaque
 value cannot establish successful composition. Output or observation I/O failure

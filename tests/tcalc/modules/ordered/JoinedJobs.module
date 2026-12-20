@@ -1,0 +1,28 @@
+import "SplitInterface.module" as jobs
+import "CheckedBatch.module" as batch
+Module JoinedJobs {
+  Theory Scoped() {
+    jobs.Declared()
+    Terms { Again . x:T |- "again" x : T; }
+    Equations { Change . x:T |- "Mid"(x) = "Again"(x); }
+    Rewrites {
+      Continue . x:T |- "Again"(x) ~> "Result"(x);
+      Finish . v:T, x:T, y:T |
+        "Again"(x) ~> "Result"(x), approved(y)
+        |- "Pending"(v,x,y) ~> "End"(v,x,y);
+    }
+  }
+  Theory Groups() {
+    batch.Target()
+    Terms { Again . x:T |- "again" x : T; }
+    Equations { Change . x:T |- "Middle"(x) = "Again"(x); }
+    Rewrites {
+      Continue . x:T |- "Again"(x) ~> "Result"(x);
+      Finish . xs:Vec(T) |
+        forAll(xs,x,approved(x)), forAll(xs,x,forAll(xs,y,approved(y))),
+        forAll(xs,x,"Again"(x) ~> "Result"(x))
+        |- "Pending"(xs) ~> "Good"(xs);
+    }
+  }
+  theory Scoped()
+}

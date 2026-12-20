@@ -2895,12 +2895,22 @@ static Atom *abt_named_run(AbtNamed *ctx, Atom *term) {
                 *task.destination = binding->value;
                 continue;
             }
+            /* A compound spelling is a single name when declared as a
+             * Form, bound in this scope, or explicitly substituted above.
+             * Otherwise (signal "X") can be an ordinary application with
+             * a name in its last field. Capture checks must still notice
+             * the whole spelling as a possible explicit binder. */
+            bool classify = current->kind == ATOM_EXPR ||
+                (ctx->mode == ABT_NAMED_FREE && !ctx->free_all);
+            bool declared = classify && abt_is_name(ctx->signature, current);
             if (ctx->mode == ABT_NAMED_FREE &&
-                (ctx->free_all || abt_is_name(ctx->signature, current)) &&
+                (ctx->free_all || declared) &&
                 !abt_named_record_free(ctx, current))
                 goto fail;
-            *task.destination = current;
-            continue;
+            if (current->kind != ATOM_EXPR || declared) {
+                *task.destination = current;
+                continue;
+            }
         }
         if (current->kind != ATOM_EXPR || current->expr.len == 0u) {
             *task.destination = current;
@@ -2956,8 +2966,10 @@ fail:
     return NULL;
 }
 
-/* Every name-shaped atom of term. */
-static bool abt_named_collect_names(AbtNameSet *set, Atom *term) {
+/* Avoid the spelling of an explicit binder as well as variables nested
+   under an ordinary head. A declared compound name is indivisible. */
+static bool abt_named_collect_names(const AbtSignature *signature,
+                                    AbtNameSet *set, Atom *term) {
     Atom **stack = cetta_malloc(sizeof(*stack) * 64u);
     size_t len = 0u, cap = 64u;
     bool ok = true;
@@ -2966,7 +2978,8 @@ static bool abt_named_collect_names(AbtNameSet *set, Atom *term) {
         Atom *atom = stack[--len];
         if (abt_name_shaped(atom)) {
             ok = abt_name_set_add(set, atom);
-            continue;
+            if (!ok || atom->kind != ATOM_EXPR || abt_is_name(signature, atom))
+                continue;
         }
         if (atom->kind != ATOM_EXPR) continue;
         if (atom->expr.len > cap - len) {
@@ -3005,9 +3018,9 @@ Atom *abt_avoid_capture(const AbtSignature *signature, Arena *arena, Atom *term,
     Atom *result = NULL;
     for (size_t i = 0; i < count; ++i) {
         if (!abt_named_free_set(signature, arena, values[i], &ctx.avoid) ||
-            !abt_named_collect_names(&ctx.used, values[i])) goto done;
+            !abt_named_collect_names(signature, &ctx.used, values[i])) goto done;
     }
-    if (abt_named_collect_names(&ctx.used, term)) result = abt_named_run(&ctx, term);
+    if (abt_named_collect_names(signature, &ctx.used, term)) result = abt_named_run(&ctx, term);
 done:
     abt_named_free(&ctx);
     return result;
@@ -3051,10 +3064,10 @@ Atom *abt_substitute(const AbtSignature *signature, Arena *arena,
         abt_name_set_init(&binding->free_names);
         if (!abt_named_free_set(signature, arena, binding->value,
                                 &binding->free_names) ||
-            !abt_named_collect_names(&ctx.used, binding->value))
+            !abt_named_collect_names(signature, &ctx.used, binding->value))
             goto done;
     }
-    if (!abt_named_collect_names(&ctx.used, term)) goto done;
+    if (!abt_named_collect_names(signature, &ctx.used, term)) goto done;
     result = abt_named_run(&ctx, term);
 
 done:
@@ -3081,7 +3094,7 @@ Atom *abt_rename_bound(const AbtSignature *signature, Arena *arena,
             goto done;
     }
     if (!abt_named_free_set(signature, arena, term, &ctx.avoid) ||
-        !abt_named_collect_names(&ctx.used, term))
+        !abt_named_collect_names(signature, &ctx.used, term))
         goto done;
     result = abt_named_run(&ctx, term);
 

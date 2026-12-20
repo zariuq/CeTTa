@@ -29874,6 +29874,37 @@ typedef struct {
     const char *refusal;   /* the error a refused mutation answers */
 } EvalLibraryHost;
 
+/* An inline observer consumes answers while their continuations are still
+ * suspended. A child always owns its answer set and the parent may reenter
+ * the evaluator. */
+typedef struct {
+    bool (*receive)(void *context, Arena *arena, Outcome *answer);
+    void *context;
+    CettaCount delivered;
+    bool stopped;
+} PettaInlineObserver;
+
+static bool petta_deliver_answers(PettaInlineObserver *observer, Arena *arena,
+                                  OutcomeSet *answers) {
+    while (observer->delivered < answers->len) {
+        Outcome *answer = &answers->items[observer->delivered++];
+        if (!observer->receive(observer->context, arena, answer)) {
+            observer->stopped = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool petta_eval_machine_observe(
+    Space *space, Arena *arena, Atom *expression, Atom *etype,
+    int fuel, const Bindings *outer_environment,
+    bool preserve_bindings, OutcomeSet *outcomes,
+    PettaRelationSafety prime_safety,
+    CettaSearchControllerPolicy requested_controller,
+    bool controller_requested, bool pattern_query_ready,
+    PettaInlineObserver *observer);
+
 static bool petta_eval_machine_run(
     Space *space, Arena *arena, Atom *expression, Atom *etype,
     int fuel, const Bindings *outer_environment,
@@ -30426,7 +30457,8 @@ static bool eval_transform_run_code(EvalLibraryHost *host, Arena *a, Atom *call,
                                     const Bindings *environment,
                                     Atom *reported, Atom *variables,
                                     Atom ***results_out, Atom ***givens_out,
-                                    size_t *len_out, Atom **error_out);
+                                    size_t *len_out, Atom **error_out,
+                                    PettaInlineObserver *observer);
 
 /* EXPRESSION run as the library runs code, (eval $code) with the code a
  * variable's value; VARIABLES and GIVENS_OUT as eval_transform_run_code. */
@@ -30434,21 +30466,23 @@ static bool eval_transform_evaluate_code(EvalLibraryHost *host, Arena *a,
                                          Atom *expression, Atom *variables,
                                          Atom ***results_out,
                                          Atom ***givens_out, size_t *len_out,
-                                         Atom **error_out);
+                                         Atom **error_out,
+                                         PettaInlineObserver *observer);
 
 static bool eval_transform_evaluate(void *context, Arena *a, Atom *expression,
                                     Atom ***results_out, size_t *len_out,
                                     Atom **error_out) {
     return eval_transform_evaluate_code(context, a, expression, NULL,
                                         results_out, NULL, len_out,
-                                        error_out);
+                                        error_out, NULL);
 }
 
 static bool eval_transform_evaluate_code(EvalLibraryHost *host, Arena *a,
                                          Atom *expression, Atom *variables,
                                          Atom ***results_out,
                                          Atom ***givens_out, size_t *len_out,
-                                         Atom **error_out) {
+                                         Atom **error_out,
+                                         PettaInlineObserver *observer) {
     *results_out = NULL;
     *len_out = 0u;
     *error_out = NULL;
@@ -30467,7 +30501,7 @@ static bool eval_transform_evaluate_code(EvalLibraryHost *host, Arena *a,
     }
     bool ran = eval_transform_run_code(host, a, call, &environment, expression,
                                        variables, results_out, givens_out,
-                                       len_out, error_out);
+                                       len_out, error_out, observer);
     bindings_free(&environment);
     return ran;
 }
@@ -30767,13 +30801,14 @@ static Atom *eval_transform_value_scope(Arena *a, Atom *expression,
 }
 
 /* The original code reads source variables through the firing's bindings. */
-static bool eval_transform_evaluate_bound(void *context, Arena *a,
+static bool eval_transform_bound_into(void *context, Arena *a,
                                           Atom *expression,
                                           const Bindings *bindings,
                                           Atom *variables,
                                           Atom ***results_out,
                                           Atom ***givens_out, size_t *len_out,
-                                          Atom **error_out) {
+                                          Atom **error_out,
+                                          PettaInlineObserver *observer) {
     EvalLibraryHost *host = context;
     *results_out = NULL;
     *len_out = 0u;
@@ -30787,7 +30822,7 @@ static bool eval_transform_evaluate_bound(void *context, Arena *a,
             ? eval_transform_value_scope(a, expression, bindings, true) : expression;
         return code && eval_transform_evaluate_code(host, a, code, variables,
                                                     results_out, givens_out,
-                                                    len_out, error_out);
+                                                    len_out, error_out, observer);
     }
     Atom *value = NULL;
     if (expression->kind == ATOM_EXPR && expression->expr.len != 0u && !variables &&
@@ -30803,14 +30838,73 @@ static bool eval_transform_evaluate_bound(void *context, Arena *a,
     Atom *code = eval_transform_value_scope(a, expression, bindings, false);
     return code && eval_transform_run_code(host, a, code, bindings, expression,
                                             variables, results_out, givens_out,
-                                            len_out, error_out);
+                                            len_out, error_out, observer);
+}
+
+static bool eval_transform_evaluate_bound(void *context, Arena *a,
+                                          Atom *expression,
+                                          const Bindings *bindings,
+                                          Atom *variables,
+                                          Atom ***results_out,
+                                          Atom ***givens_out, size_t *len_out,
+                                          Atom **error_out) {
+    return eval_transform_bound_into(context, a, expression, bindings, variables,
+                                     results_out, givens_out, len_out, error_out, NULL);
+}
+
+static Atom *eval_transform_given(Arena *a, Atom *variables, Outcome *outcome) {
+    /* A factored result has private slots in its skeleton, but the
+     * caller's variables are read under its ordinary environment. */
+    if (!variables || outcome->kind != CETTA_OUTCOME_INLINE)
+        return NULL;
+    return bindings_has_bound_values(&outcome->env)
+        ? bindings_apply_if_vars(&outcome->env, a, variables) : variables;
+}
+
+typedef struct {
+    Atom *variables;
+    CettaTransformReply reply;
+    void *data;
+} EvalTransformReplies;
+
+static bool eval_transform_deliver(void *context, Arena *a, Outcome *outcome) {
+    EvalTransformReplies *destination = context;
+    Atom *result = outcome_atom_materialize(a, outcome);
+    return result && destination->reply(destination->data, result,
+        eval_transform_given(a, destination->variables, outcome));
+}
+
+static bool eval_transform_visit_bound(void *context, Arena *a, Atom *expression,
+                                        const Bindings *bindings, Atom *variables,
+                                        CettaTransformReply reply, void *data,
+                                        Atom **error_out) {
+    /* A reply can extend and roll back the firing's builder. Its suspended
+     * producer must see the bindings as they were on entry. */
+    Bindings incoming;
+    if (!bindings_clone(&incoming, bindings))
+        return false;
+    EvalTransformReplies target = {variables, reply, data};
+    PettaInlineObserver observer = {
+        .receive = eval_transform_deliver, .context = &target};
+    Atom **values = NULL, **givens = NULL;
+    size_t len = 0u;
+    bool ok = eval_transform_bound_into(context, a, expression, &incoming,
+        variables, &values, variables ? &givens : NULL, &len, error_out, &observer);
+    /* A scalar guard finishes without entering the relational machine. */
+    for (size_t i = 0u; ok && i < len; i++)
+        ok = reply(data, values[i], givens ? givens[i] : NULL);
+    free(values);
+    free(givens);
+    bindings_free(&incoming);
+    return ok;
 }
 
 static bool eval_transform_run_code(EvalLibraryHost *host, Arena *a, Atom *call,
                                     const Bindings *environment,
                                     Atom *reported, Atom *variables,
                                     Atom ***results_out, Atom ***givens_out,
-                                    size_t *len_out, Atom **error_out) {
+                                    size_t *len_out, Atom **error_out,
+                                    PettaInlineObserver *observer) {
     if (givens_out)
         *givens_out = NULL;
     OutcomeSet outcomes;
@@ -30838,9 +30932,9 @@ static bool eval_transform_run_code(EvalLibraryHost *host, Arena *a, Atom *call,
     CettaEvalEpisode tracker;
     eval_completion_child_begin(&tracker);
     bool exporting = variables && givens_out;
-    bool handled = petta_eval_machine_run(host->root, a, call, NULL, host->fuel,
+    bool handled = petta_eval_machine_observe(host->root, a, call, NULL, host->fuel,
         environment, exporting, &outcomes, PETTA_RELATION_SAFETY_STATIC,
-        CETTA_SEARCH_CONTROLLER_INLINE_DEPTH_FIRST, false, false);
+        CETTA_SEARCH_CONTROLLER_INLINE_DEPTH_FIRST, false, false, observer);
     Atom *raise = petta_eval_take_raise();
     /* A run its code's error ended is complete: it has its outcome. */
     if (!handled && !raise && tracker.completion == CETTA_EVAL_COMPLETE)
@@ -30874,6 +30968,11 @@ static bool eval_transform_run_code(EvalLibraryHost *host, Arena *a, Atom *call,
         outcome_set_free(&outcomes);
         return false;
     }
+    if (observer) {
+        bool ok = !observer->stopped && petta_deliver_answers(observer, a, &outcomes);
+        outcome_set_free(&outcomes);
+        return ok;
+    }
     Atom **results = outcomes.len
         ? cetta_malloc(sizeof(Atom *) * (size_t)outcomes.len) : NULL;
     Atom **givens = exporting && outcomes.len
@@ -30884,15 +30983,9 @@ static bool eval_transform_run_code(EvalLibraryHost *host, Arena *a, Atom *call,
         Atom *result = outcome_atom_materialize(a, outcome);
         if (!result)
             continue;
-        /* The tuple read under the answer's bindings, as the answer is:
-         * NULL where they are kept apart from it (a shared variant). */
+        /* Read the tuple under the same bindings as the answer. */
         if (givens)
-            givens[len] = outcome->kind == CETTA_OUTCOME_INLINE &&
-                    !variant_instance_present(&outcome->variant)
-                ? (bindings_has_bound_values(&outcome->env)
-                       ? bindings_apply_if_vars(&outcome->env, a, variables)
-                       : variables)
-                : NULL;
+            givens[len] = eval_transform_given(a, variables, outcome);
         results[len++] = result;
     }
     outcome_set_free(&outcomes);
@@ -30947,6 +31040,58 @@ static bool eval_transform_evaluate_he(void *context, Arena *a,
     return true;
 }
 
+/* HE's result-only evaluation erases the solution for an open input.
+ * Bind once, then project the result and the caller's tuple together. */
+static bool eval_transform_evaluate_he_bound(
+        void *context, Arena *a, Atom *expression, const Bindings *bindings,
+        Atom *variables, Atom ***results_out, Atom ***givens_out,
+        size_t *len_out, Atom **error_out) {
+    EvalLibraryHost *host = context;
+    *error_out = NULL;
+    *results_out = NULL;
+    *len_out = 0u;
+    if (givens_out)
+        *givens_out = NULL;
+    Atom *call = bindings_apply_if_vars(bindings, a, expression);
+    if (!call)
+        return false;
+    if (!variables || !givens_out)
+        return eval_transform_evaluate_he(context, a, call,
+                                          results_out, len_out, error_out);
+    OutcomeSet answers;
+    outcome_set_init_with_owner(&answers, a);
+    metta_eval_bind(host->root, a, call, host->fuel, &answers);
+    if (eval_unwinding() || eval_cancel_check()) {
+        outcome_set_free(&answers);
+        *error_out = atom_error(a, call, atom_symbol(a, "TransformLetInterrupted"));
+        return false;
+    }
+    size_t n = answers.len, len = 0u;
+    Atom **values = n ? cetta_malloc(sizeof(Atom *) * n) : NULL;
+    Atom **givens = n ? cetta_malloc(sizeof(Atom *) * n) : NULL;
+    bool ok = !n || (values && givens);
+    for (size_t i = 0u; ok && i < n; i++) {
+        Outcome *answer = &answers.items[i];
+        Atom *value = outcome_atom_materialize(a, answer);
+        if (value && atom_is_legacy_empty_sentinel(value))
+            continue;
+        values[len] = value;
+        givens[len] = eval_transform_given(a, variables, answer);
+        ok = value && givens[len];
+        len++;
+    }
+    outcome_set_free(&answers);
+    if (!ok) {
+        free(values);
+        free(givens);
+        return false;
+    }
+    *results_out = values;
+    *givens_out = givens;
+    *len_out = len;
+    return true;
+}
+
 static bool eval_transform_spend(void *context, uint64_t work) {
     (void)context;
     if (eval_unwinding() || eval_cancel_check())
@@ -30980,7 +31125,8 @@ static CettaTransformHost eval_transform_host(
         .commit_take = eval_transform_commit_take,
         .discard_take = eval_transform_discard_take,
         .evaluate = he ? eval_transform_evaluate_he : eval_transform_evaluate,
-        .evaluate_bound = he ? NULL : eval_transform_evaluate_bound,
+        .evaluate_bound = he ? eval_transform_evaluate_he_bound : eval_transform_evaluate_bound,
+        .visit_bound = he ? NULL : eval_transform_visit_bound,
         .guard_filter = he ? NULL : eval_transform_guard_filter,
         .equation_check = he ? eval_transform_equation_check : NULL,
         .equation_value = he ? eval_transform_equation_value : NULL,
@@ -31043,7 +31189,7 @@ static bool eval_transform_first_instance(
     size_t len = 0u;
     Atom *error = NULL;
     bool evaluated = eval_transform_run_code(host->context, a, expression,
-        returned->environment, expression, NULL, &results, NULL, &len, &error);
+        returned->environment, expression, NULL, &results, NULL, &len, &error, NULL);
     if (!evaluated) {
         if (error) {
             Atom *owned = atom_deep_copy(a, error);
@@ -57582,6 +57728,7 @@ static CettaNativeQueryStatus petta_eval_transform_collect(
         .discard_take = eval_transform_discard_take,
         .evaluate = eval_transform_evaluate,
         .evaluate_bound = eval_transform_evaluate_bound,
+        .visit_bound = eval_transform_visit_bound,
         .guard_filter = eval_transform_guard_filter,
         .decide_firing = cetta_transform_tcalc_decide,
     };
@@ -61275,6 +61422,19 @@ static __attribute__((noinline)) bool petta_eval_machine_run(
     PettaRelationSafety prime_safety,
     CettaSearchControllerPolicy requested_controller,
     bool controller_requested, bool pattern_query_ready) {
+    return petta_eval_machine_observe(space, arena, expression, etype, fuel,
+        outer_environment, preserve_bindings, outcomes, prime_safety,
+        requested_controller, controller_requested, pattern_query_ready, NULL);
+}
+
+static __attribute__((noinline)) bool petta_eval_machine_observe(
+    Space *space, Arena *arena, Atom *expression, Atom *etype,
+    int fuel, const Bindings *outer_environment,
+    bool preserve_bindings, OutcomeSet *outcomes,
+    PettaRelationSafety prime_safety,
+    CettaSearchControllerPolicy requested_controller,
+    bool controller_requested, bool pattern_query_ready,
+    PettaInlineObserver *observer) {
     /* A run holds what it reads of the universe's decoded copies until it
      * ends, and then its results may carry them: the holder below keeps
      * their epochs (term_universe_decode_holder_pop). */
@@ -61621,6 +61781,10 @@ static __attribute__((noinline)) bool petta_eval_machine_run(
                 }
                 bindings_free(&environment);
                 if (ends_directive)
+                    break;
+                if (observer && !bounded_observation && !raised &&
+                    machine_outcomes == outcomes &&
+                    !petta_deliver_answers(observer, arena, machine_outcomes))
                     break;
                 if (bounded_observation &&
                     (!preferred.active ||

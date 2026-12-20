@@ -18,7 +18,7 @@ No common-subexpression elimination or floating reassociation is performed.
 Admission and refusal
 ---------------------
 
-The existing generated operation contracts must positively admit each
+The existing generated operation rules must positively admit each
 intrinsic. A bounded source traversal records every local read, including
 repeated occurrences, for register liveness. Postorder lowering emits fresh
 compact registers. The current realization selects multi-operation trees

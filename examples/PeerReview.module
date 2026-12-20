@@ -1,0 +1,85 @@
+Module PeerReview {
+  Theory Common() {
+    Types { Person; Paper; Reviewer; Topic; Track; Decision; Policy; Program; }
+    Terms {
+      Workshop . |- "workshop" : Track;
+      Journal . |- "journal" : Track;
+      ForPaper . ^p.f:[Paper -> Policy] |- "for" f : Program;
+      Assess . paper:Paper, reader:Reviewer |- "assess" paper reader : Decision;
+      Author . p:Paper |- "author" p : Person;
+      Subject . p:Paper |- "subject" p : Topic;
+      Exclude . owner:Person, reader:Reviewer, fallback:Decision
+        |- "exclude" owner reader fallback : Decision;
+      Expertise . field:Topic, reader:Reviewer |- "expertise" field reader : Decision;
+    }
+    Rewrites {
+      InPaper : if P ~> Q then "ForPaper"(^.P) ~> "ForPaper"(^.Q);
+    }
+  }
+  Theory Single() {
+    Common()
+    Terms { Review . track:Track, ^r.f:[Reviewer -> Decision] |- "review" track f : Policy; }
+    Rewrites {
+      Candidate : if P ~> Q then "Review"(t,^.P) ~> "Review"(t,^.Q);
+      Expand . p:Paper, r:Reviewer |- "Assess"(p,r) ~> "Exclude"("Author"(p),r,"Expertise"("Subject"(p),r));
+    }
+  }
+  Theory Panel() {
+    Common()
+    Terms {
+      Pair . track:Track, ^a.f:[Reviewer -> Decision], ^b.g:[Reviewer -> Decision] |- "pair" track f g : Policy;
+      Criteria . owner:Person, field:Topic, reader:Reviewer |- "criteria" owner field reader : Decision;
+    }
+    Rewrites {
+      Lead . t:Track, f:Reviewer -> Decision, g:Reviewer -> Decision, h:Reviewer -> Decision
+        | scopedStep([Reviewer], Decision, ?f[#0], ?g[#0])
+        |- "Pair"(t,^a.?f[a],^b.?h[b]) ~> "Pair"(t,^a.?g[a],^b.?h[b]);
+      Alternate . t:Track, f:Reviewer -> Decision, g:Reviewer -> Decision, h:Reviewer -> Decision
+        | scopedStep([Reviewer], Decision, ?f[#0], ?g[#0])
+        |- "Pair"(t,^a.?h[a],^b.?f[b]) ~> "Pair"(t,^a.?h[a],^b.?g[b]);
+      Extract . p:Paper, r:Reviewer |- "Assess"(p,r) ~> "Criteria"("Author"(p),"Subject"(p),r);
+      Prioritize . a:Person, field:Topic, r:Reviewer |- "Criteria"(a,field,r) ~> "Exclude"(a,r,"Expertise"(field,r));
+    }
+  }
+  Theory Trials() {
+    Panel()
+    Types { Report; }
+    Terms {
+      Mira . |- "mira" : Person;
+      Kai . |- "kai" : Person;
+      Sam . |- "sam" : Person;
+      Ecology . |- "ecology" : Topic;
+      Logic . |- "logic" : Topic;
+      Manuscript . author:Person, field:Topic |- "paper" author field : Paper;
+      Expert . name:Person, field:Topic |- "expert" name field : Reviewer;
+      Try . program:Program, paper:Paper, lead:Reviewer, alternate:Reviewer
+        |- "try" program paper lead alternate : Report;
+      Results . track:Track, lead:Decision, alternate:Decision |- "results" track lead alternate : Report;
+      Invite . name:Person |- "invite" name : Decision;
+      Recuse . name:Person |- "recuse" name : Decision;
+      OutsideField . name:Person |- "outside" name : Decision;
+    }
+    Judgments { independent(Person, Person); unrelated(Topic, Topic); }
+    Inferences {
+      Distinct . x:Person, y:Person | [Person] x /= y |- independent(x,y);
+      Different . x:Topic, y:Topic | [Topic] x /= y |- unrelated(x,y);
+    }
+    Rewrites {
+      Instantiate . t:Track, f:Paper -> Reviewer -> Decision, g:Paper -> Reviewer -> Decision,
+        p:Paper, a:Reviewer, b:Reviewer
+        |- "Try"("ForPaper"(^paper."Pair"(t,^l.?f[paper,l],^r.?g[paper,r])),p,a,b)
+           ~> "Results"(t,?f[p,a],?g[p,b]);
+      FirstResult : if P ~> Q then "Results"(t,P,b) ~> "Results"(t,Q,b);
+      SecondResult : if P ~> Q then "Results"(t,a,P) ~> "Results"(t,a,Q);
+      Self . a:Person, t:Topic, f:Topic, d:Decision
+        |- "Exclude"("Author"("Manuscript"(a,t)),"Expert"(a,f),d) ~> "Recuse"(a);
+      Other . a:Person, b:Person, t:Topic, f:Topic, d:Decision | independent(a,b)
+        |- "Exclude"("Author"("Manuscript"(a,t)),"Expert"(b,f),d) ~> d;
+      Qualified . a:Person, b:Person, t:Topic
+        |- "Expertise"("Subject"("Manuscript"(a,t)),"Expert"(b,t)) ~> "Invite"(b);
+      Unqualified . a:Person, b:Person, t:Topic, f:Topic | unrelated(t,f)
+        |- "Expertise"("Subject"("Manuscript"(a,t)),"Expert"(b,f)) ~> "OutsideField"(b);
+    }
+  }
+  theory Single()
+}

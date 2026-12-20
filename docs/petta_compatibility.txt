@@ -3,14 +3,14 @@ Corrected stable PeTTa
 
 The default --lang petta is stable PeTTa with accepted repairs and established
 semantic decisions. petta@stable-fixed is an alias for that same current
-contract. The historical petta@1.0.6 spelling also selects the maintained
+version. The historical petta@1.0.6 spelling also selects the maintained
 version. Reproducing an older runtime requires the corresponding revision.
 Typed PeTTa remains opt-in.
 
 Library imports
 ---------------
 
-The implicit prelude follows the pinned PeTTa contract. Additional library
+The implicit prelude follows the pinned PeTTa specification. Additional library
 names are qualified and require an import: `(str:starts-with "abc" "a")`
 is data before `!(import! &self str)` and returns true afterward. Importing
 one library does not open unrelated namespaces or unqualified aliases.
@@ -36,7 +36,7 @@ is checked by test-python-objects. The corresponding SWI-PeTTa repair is to
 encode boolean argument leaves as Janus boolean terms before the call; it is
 an upstream repair candidate, not a change to that repository here.
 
-Explicit language decisions take precedence over settled contracts, which take
+Explicit language decisions take precedence over settled specifications, which take
 precedence over observations of a pinned implementation. A new test or a new
 reference commit does not by itself establish the intended semantics.
 
@@ -52,7 +52,7 @@ older Undefined fallback and partial-codomain rejection observations.
 
 The b8ec177 reference includes late definitions, captured variables and
 typed function results. A creator runs once. A returned function carries
-the applicable, freshly instantiated contracts and its captured values.
+the applicable, freshly instantiated type declarations and its captured values.
 The konst and overlapping-result cases have separate checks in
 tests/support/returned_lambdas.json. They do not determine the semantics
 of other returned functions.
@@ -87,9 +87,9 @@ String literals
 
 The declared metta-literal-v1 projection preserves unknown escape spellings,
 reads byte and Unicode scalar escapes, and agrees with the portable module
-codec. This is an explicit CeTTa reading contract, not a claim that the
-pinned SWI-PeTTa source reader implements it. See string_literal_profiles.txt;
-raw source regions preserve guest text without applying this interpretation.
+codec. CeTTa specifies this behavior for its own reader. The pinned
+SWI-PeTTa reader can differ. See string_literal_profiles.txt. Raw source
+regions preserve guest text without applying this interpretation.
 
 Qualification
 -------------
@@ -156,7 +156,7 @@ Observation-level disposition
 
 The machine-readable ledger is tests/petta/corrected_stable_observations.json.
 It identifies the source hashes, observations, governing rules and native
-contract probes behind the former eleven-file report. It is not a file allowlist.
+conformance probes behind the former eleven-file report. It is not a file allowlist.
 
   Imports: source-relative resolution, duplicate/cycle completion and catchable
       missing/parse failures are repaired independently of the optional checker.

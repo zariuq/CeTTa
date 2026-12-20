@@ -119,6 +119,15 @@ typedef enum {
     GV_STRUCTURAL
 } GroundedKind;
 
+/* A rigid numeric coordinate must have exactly one representation among
+ * other rigid coordinates. GMP narrows arithmetic results through long.
+ * Keep bigints open on hosts where that can leave an int64 in a bigint.
+ * Floats and rationals always need the dialect's equality test. */
+static inline bool atom_ground_kind_has_exact_key(GroundedKind kind) {
+    return kind == GV_INT || kind == GV_STRING || kind == GV_BOOL ||
+           (kind == GV_BIGINT && sizeof(long) >= sizeof(int64_t));
+}
+
 typedef enum {
     CETTA_INTERNAL_TAG_PETTA_PROLOG_COMPOUND = 1,
     CETTA_INTERNAL_TAG_COUNTED_COLLECTION = 2,
@@ -290,7 +299,7 @@ static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
  * unset. */
 #define ATOM_STRUCTURAL_SYMBOLIC UINT32_C(0x00002000)
 /* Every leaf of the atom is a symbol, an integer, a string or a truth value,
- * so the atom is ground, no carrier, and equal to whatever it matches.  A
+ * so it is ground and matches another such tree only at its own key. A
  * reader needs no walk to know it, which a term of shared parts would make
  * once per path to each.  It folds as the symbolic fact does, and a
  * hand-built atom leaves it unset. */

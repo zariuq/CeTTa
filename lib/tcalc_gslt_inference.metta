@@ -34,12 +34,6 @@
    (let (some $field) (gslt:nth $fields $i)
      (LCons $field (gslt:select-ports $rest $fields))))
 
-(= (gslt:port-types (PortTelescope LNil $types)) $types)
-(= (gslt:port-types (PortTelescope (LCons $name $names) $types)) (gslt:indexed-types $types))
-(= (gslt:port-instance (PortTelescope LNil $types) $arguments) $types)
-(= (gslt:port-instance (PortTelescope (LCons $name $names) $types) $arguments)
-   (gslt:indexed-types (gslt:instantiate-sorts (LCons $name $names) $arguments $types)))
-
 (= (gslt:read-judgment-ports $chosen LNil) LNil)
 (= (gslt:read-judgment-ports $chosen (LCons (djudgment $name $telescope $arity $observation) $rest))
    (let* (($types (gslt:port-types $telescope))
@@ -118,7 +112,8 @@
      (((some (JudgmentPorts $name $telescope $inputs $outputs $observation))
        (if (or $read (== $observation ordinary))
            (if (== (+ (gslt:length $inputs) (gslt:length $outputs)) (gslt:length $arguments))
-               (let* (($values (gslt:inference-patterns (gslt:language-terms $lang) $context $arguments))
+               (let* (($values (gslt:port-patterns $telescope
+                                 (gslt:inference-patterns (gslt:language-terms $lang) $context $arguments)))
                       ($types (gslt:port-instance $telescope $values))
                       ($fields (gslt:inference-arguments $mode $lang $context $scope $types $values)))
                  (if (== $mode source) (judgment $head $fields)

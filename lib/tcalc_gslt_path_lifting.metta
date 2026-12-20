@@ -110,7 +110,7 @@
      (((proof-ref $id)
        (let (RuleImagesWithCitations $_ $table) $rules
          (case (gslt:lookup-type $table $id)
-           (((some (ProofUses $_ $_ $image)) (Ok $image))
+           (((some (ProofUses $_ $_ $image $_)) (Ok $image))
             (none (gslt:bad "an earlier citation is required" $id))))))
       ($inline (gslt:map-guard-premise $map $laws $rules LNil path $inline $profile)))))
 

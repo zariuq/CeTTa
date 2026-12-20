@@ -133,7 +133,7 @@ static void catalog_positives(void) {
               catalog.profile_name == NULL &&
               cetta_gslt_provider_catalog_validate_v1(
                   &catalog, error, sizeof(error)),
-          "native catalog contract admits no declared providers");
+          "the native catalog admits no declared providers");
     ok = catalog_decode(&arena,
         "(gslt-provider-catalog-v1 (name symbolic) (language example) "
         "(provider external 4294967295 example-symbolic-v1))",
@@ -144,7 +144,7 @@ static void catalog_positives(void) {
                      "example-symbolic-v1") == 0 &&
               cetta_gslt_provider_catalog_validate_v1(
                   &catalog, error, sizeof(error)),
-          "native catalog contract admits symbolic identity and uint32 arity");
+          "the native catalog admits symbolic identity and uint32 arity");
 
     char owned_source[] =
         "(gslt-provider-catalog-v1 (name owned) (language example) "

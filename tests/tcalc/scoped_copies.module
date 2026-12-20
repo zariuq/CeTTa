@@ -1,0 +1,33 @@
+Module ScopedCopies {
+  Theory Common() {
+    Types { T; U; }
+    Terms {
+      Outer . ^u.f:[U -> T] |- "outer" f : T;
+      Start . u:U, x:T |- "start" u x : T;
+      End . u:U, x:T |- "end" u x : T;
+    }
+    Rewrites { Outside : if p ~> q then "Outer"(^.p) ~> "Outer"(^.q); }
+  }
+  Theory Source() {
+    Common()
+    Terms { Copy . ^v.f:[T -> T] |- "copy" f : T; }
+    Rewrites {
+      Inside : if P ~> Q then "Copy"(^.P) ~> "Copy"(^.Q);
+      Move . u:U, x:T |- "Start"(u,x) ~> "End"(u,x);
+    }
+  }
+  Theory Target() {
+    Common()
+    Terms {
+      Both . ^a.f:[T -> T], ^b.g:[T -> T] |- "both" f g : T;
+      Mid . u:U, x:T |- "mid" u x : T;
+    }
+    Rewrites {
+      Lift . f:T -> T, g:T -> T | scopedStep([T], T, ?f[#0], ?g[#0])
+        |- "Both"(^a.?f[a],^b.?f[b]) ~> "Both"(^a.?g[a],^b.?g[b]);
+      First . u:U, x:T |- "Start"(u,x) ~> "Mid"(u,x);
+      Last . u:U, x:T |- "Mid"(u,x) ~> "End"(u,x);
+    }
+  }
+  theory Source()
+}

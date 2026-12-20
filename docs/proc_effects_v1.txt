@@ -59,7 +59,7 @@ death during process startup. Escaped process groups are adopted and reaped.
 Normal command exit also closes the scope and reaps leftover descendants.
 Target exit status, signal and exec failure are retained in a separate receipt;
 a missing or invalid receipt is a host failure, never successful execution.
-The default lifetime group preserves the existing process-group contract.
+The default lifetime group preserves the existing process-group behavior.
 This is lifetime management, not filesystem, network or hostile-code isolation.
 
 system:write takes stdout or stderr and bytes, without printing or decoding
@@ -82,7 +82,7 @@ alpha-equivalent closed body, dialect/profile, active libraries,
 source-program revision and provider capabilities. It
 does not memoize effects or their answers. Temporary/non-root spaces are not
 cached without a lifetime lease. Successful pure-program preparation has its
-own existing ownership and cache contracts.
+own existing ownership and cache rules.
 
 Examples: tests/effects_v1 contains two positive and one negative control for
 each capacity. Run:
@@ -100,7 +100,7 @@ The repository's pattern, relational, aggregation and occurrence mutation
 targets use this MeTTa gate. The Python gate remains a qualification oracle;
 mutation-source generators may still use Python.
 
-Existing completion and scoped-outcome formal contracts distinguish data,
+Existing completion and scoped-outcome formal specifications distinguish data,
 raised control, unfinished search and exhaustive zero-answer search. The
 kind-indexed failure model permits class handlers without erasing the original
 kind or cause. These are abstract semantic/protocol results, not a native C

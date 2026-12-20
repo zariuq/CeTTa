@@ -224,6 +224,10 @@ typedef struct {
     Atom *displaced;
 } CettaTransformMake;
 
+/* During proposal the continuation of an answer can itself touch the
+ * store. Returning false ends the walk with the visitor's error. */
+typedef bool (*CettaTransformReply)(void *data, Atom *value, Atom *given);
+
 typedef struct {
     void *context;
     CettaTransformDialect dialect;
@@ -270,34 +274,29 @@ typedef struct {
      * that names no space; true with *space_out NULL for a location that
      * holds no space yet, which reads as empty. */
     bool (*resolve_space)(void *context, Atom *space_ref, Space **space_out);
-    /* (remove-atom SPACE ATOM) and (add-atom SPACE ATOM) through the caller's
-     * contracts: NULL, or the error the builtin answers. */
+    /* Use the caller's remove-atom and add-atom operations. Each returns
+     * NULL on success or the error raised by the builtin. */
     Atom *(*remove_atom)(void *context, Atom *space_ref, Atom *atom);
     Atom *(*add_atom)(void *context, Atom *space_ref, Atom *atom);
-    /* Optional.  The refusal (add-atom SPACE ATOM) would answer, decided as
-     * its contract decides it but before anything is written: NULL where
-     * the contract admits the write as far as it can be known unwritten.  A
-     * firing into a space admits every atom it makes before it takes any;
-     * a make refused after its admission undoes the firing. */
+    /* Optional. Check whether add-atom would refuse ATOM before writing.
+     * Return NULL if no refusal can be detected yet. A firing checks
+     * every proposed addition before taking any atoms. If an addition
+     * then fails, the firing attempts to restore the previous contents. */
     Atom *(*admit_add)(void *context, Atom *space_ref, Atom *atom);
-    /* Optional.  The refusal a take of ATOM from SPACE would answer, decided
-     * as remove-atom's contract decides it but before anything is removed:
-     * NULL where the contract admits the removal as far as it can be known
-     * unremoved.  A firing admits every atom it takes before it takes any,
-     * so a take refused at its admission changes nothing: the store holds
-     * the same occurrences in the same positions.  A take refused after its
-     * admission restores the copies the commit took before it, through
-     * add_atom; a copy add_atom then refuses is named in the firing's error
+    /* Optional. Check whether remove-atom would refuse ATOM before
+     * removing it. Return NULL if no refusal can be detected yet.
+     * All takes pass this check before the first removal. A refusal here
+     * leaves the same occurrences in the same positions. On a later
+     * failure, add_atom restores copies already taken. The firing's error
+     * names any copies that could not be restored
      * (cetta_transform_error_undo_incomplete). */
     Atom *(*admit_take)(void *context, Atom *space_ref, Atom *atom);
-    /* Optional.  The refusal the atoms a firing makes into SPACE answer
-     * together, decided before anything is taken, as add-atom's contract
-     * decides each make for what SPACE will hold when it is made: once the
-     * firing's TAKES have left their spaces and the atoms it makes before
-     * that one have come (a map space refuses a key another atom holds,
-     * space_admits_firing).  Asked once admit_add has admitted every
-     * make; NULL where the makes are admitted as far as can be known
-     * unwritten.  EFFECTS, one for each make and each
+    /* Optional. After admit_add passes each addition, check them together
+     * before removing anything. Apply add-atom's rules to the contents
+     * SPACE would have after TAKES and each preceding addition. For
+     * example, a map space refuses a key another atom already holds
+     * (space_admits_firing). Return NULL if no refusal is detectable.
+     * EFFECTS, one for each make and each
      * CETTA_TRANSFORM_MAKE_ADDS when asked, says what an admitted make will
      * do, so that an undo restores exactly what it changed. */
     Atom *(*admit_makes)(void *context, Atom *space_ref, Atom *const *made,
@@ -341,6 +340,12 @@ typedef struct {
                            const Bindings *bindings, Atom *variables,
                            Atom ***results_out, Atom ***givens_out,
                            size_t *len_out, Atom **error_out);
+    /* Optional. Like evaluate_bound, but call REPLY for each solution
+     * before seeking its successor. Preserve joint variable identity
+     * between the returned value and its tuple of input bindings. */
+    bool (*visit_bound)(void *context, Arena *a, Atom *expression,
+                        const Bindings *bindings, Atom *variables,
+                        CettaTransformReply reply, void *data, Atom **error_out);
     /* Optional.  A let that is a test of integers, as the comparison a
      * join of the conjuncts before it can make while it joins
      * (CettaNativeQueryFilter): the let passes exactly where the

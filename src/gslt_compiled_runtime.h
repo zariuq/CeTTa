@@ -71,8 +71,8 @@ bool cetta_gslt_compiled_query_v1(
     CettaGsltHornResult *result,
     char *error, size_t error_size);
 
-/* Compiled-plan counterpart of the Horn provider seam.  The same registry
- * and finite-frontier contract are used by both realizations. */
+/* Compiled Horn queries use the same provider registry and finite
+ * frontier as the interpreter. */
 bool cetta_gslt_compiled_query_with_providers_v1(
     const CettaGsltCompiledProgram *program,
     const CettaGsltProviderRegistryV1 *providers,

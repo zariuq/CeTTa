@@ -62,14 +62,82 @@ space, as any import does.
 The native implementation uses these short internal names:
 
   tf:propose     enumerate candidates against the entry store
-  tf:cand        one candidate's matched-atom record
-  tf:inst        instantiate a branch from its matched atoms
+  tf:cand        one candidate's matched atoms and selected let answers
+  tf:inst        instantiate a branch from that record
   tf:fire        validate and fire one branch
   tf:fire-into   fire a branch and route its instances into a space
   tf:as          re-establish the pattern bindings for a matched atom
 
-Instantiation does not reserve an occurrence or freeze the store. Every branch
-rechecks its matched atoms when it fires.
+Instantiation does not reserve an occurrence or freeze the store. A branch
+needs current evidence for the atoms it claims. This can be the match itself
+when execution is uninterrupted, a retained selection at a still valid
+revision, or a fresh check of the selected claims. A fresh search for any
+qualifying match is a different operation.
+
+For example, after selecting x = 8 under x > 7, replacing 8 by 7 breaks
+the selection and the comparison. Replacing it by 9 keeps the comparison
+true but still breaks the selection. Time spent computing the comparison
+does not invalidate the match. A change to what it observed can do so,
+including a change made by code running on the same thread.
+
+An answer to a kernel let
+-------------------------
+
+    (= (grade 7) True)
+    (= (grade 8) True)
+    !(collapse (transform &s (let True (grade $x)) (out $x)))
+
+There are two answers, (out 7) and (out 8). The two True values agree.
+Their solutions for $x differ. Each proposal records the returned value
+and the instantiated call together, before matching the let pattern or
+asking the next question. Comparing the pair up to consistent variable
+renaming preserves sharing between the value and the call.
+
+PeTTa lets either operand of let supply bindings. For example, with
+two definitions (side U) = result and (side V) = result, a premise
+(let (side $x) result) offers U and V. When the left operand is a
+compound expression, Transform asks the ordinary PeTTa question
+(let (side $x) result True), keeping the joint bindings of both
+operands with each reply. A variable bound earlier still constrains
+the answer. HE reads the left operand as a pattern.
+
+Equal pairs have separate positions, counted from zero among copies of
+that pair in this invocation. Interleaving an unrelated answer leaves
+these positions unchanged. If three equal answers become two, only the
+first two positions can replay. This counts multiplicity. Distinguishing
+which derivation produced an identical pair needs explicit proof data.
+
+At firing, an open question must recover its selected pair and position.
+If 8 disappeared, a remaining solution for 7 cannot spend 8's ticket. A
+new search can propose 7. A closed calculation whose inputs changed can
+return a different value when both calls gave exactly one answer. For
+example, a collection can shrink from two rows to one between branches
+and its size then changes with it. If either call had several answers,
+the original value and its position must survive at the new input.
+An unchanged closed input still requires the selected answer. The rule
+concerns a kernel let. A let inside an all or once extension is evaluated
+with that extension.
+
+A kernel let can run code during both proposal and firing. A single
+thread can see a change between these phases through the code itself,
+an earlier branch or the consumer of an answer. Effects performed while
+answering a question can therefore remain even when a firing fails.
+PeTTa walks each answer's remaining conjuncts before asking its producer
+for the next answer during proposal. The guided question at firing gathers
+its current answers before selecting a position.
+
+HE gathers a question's answers before visiting its continuations in
+both phases. The distinction matters even with one thread. In the
+transform_let_selection tests, handling offer a records the observation
+that enables offer b. PeTTa can propose both answers in this invocation.
+HE has already finished proposing the answers to offer when it records a.
+The new answer b then needs a new search.
+
+An unmetered PeTTa run can reuse a successful built-in integer ordering
+test on identical inputs. The operator must still have its primitive
+meaning. Adding an equation for the operator invalidates this shortcut.
+The branch still checks its resource claims. With CETTA_TRANSFORM_TRACE=1
+the trace distinguishes evaluation from reuse.
 
 An ordinary pattern reads every match. Only an explicit take consumes rows.
 For example, (s b) matches both (s b) and (s $x). Each match has its own
@@ -100,8 +168,8 @@ those reference libraries; defining them does not reprogram the native engine.
 An authored override of the public transform operation is still honored.
 
 The candidates of a transform are the matches its space holds when the call
-begins. The evaluator continues their branches, rechecking each against the
-store left by previous firings: what a firing, or an answer's own code, writes
+begins. The evaluator continues their branches against the store left by
+previous firings. What a firing, or an answer's own code, writes
 meanwhile adds no candidate, and a candidate whose atoms have gone does not
 fire. A condition after a let whose code writes reads the space as that code
 left it. PeTTa and HE/extended provide outer once, which stops after the
@@ -220,8 +288,11 @@ HE source errors prevent the rest of that branch from taking atoms. Earlier
 source-level let effects remain visible. A failed destination write returns
 its Error, not a success count, and earlier completed takes remain visible.
 When a let source supplies ordinary values alongside errors, its ordinary
-values take precedence; when it supplies only errors, their multiplicity is
-preserved. Malformed recognized source forms report MalformedTransformSource
+values take precedence. At the kernel, an error-only question produces a
+branch per error. An all extension instead belongs to one firing. Its first
+source error stops the batch before any of the batch's takes and makes.
+Effects already performed while evaluating the questions remain visible.
+Malformed recognized source forms report MalformedTransformSource
 at the offending form rather than exposing an interpreted helper's stack.
 Space operands are resolved when their conjunct runs, after earlier bindings
 and effects.
@@ -229,7 +300,7 @@ and effects.
 Outer once stops later transform firings after the first answer. Computation
 inside the selected template retains ordinary HE evaluation behavior. In
 particular, HE's general once/superpose implementation can evaluate alternatives
-inside that computation eagerly; this is not a general lazy iterator contract.
+inside that computation eagerly. Only the outer firing stream stops early.
 
 Fuel
 ----
@@ -276,6 +347,6 @@ writes and monotone effects over individual
 budget boundaries, outer once, and nested code in both dialects/profiles.
 test-petta-transform compares completed metered runs to the authored reference
 across execution settings, while test-transform-he and test-transform-profiles
-check the HE/reference and profile contracts.
+compare HE with its reference and check each profile's behavior.
 
 The focused HE boundary gate is test-transform-he-boundaries.

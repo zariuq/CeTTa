@@ -189,7 +189,7 @@ reflexivity; parsing adds no axioms.
 The Lean semantic kernel, graph checker, seal policy, and the rule-module
 soundness files (RuleModuleBindings.lean, RuleModuleSoundness.lean,
 RuleModuleSemanticSoundness.lean, RuleModuleHoleSoundness.lean, and
-RuleModuleSpecSoundness.lean) retain their own source contracts. They refine
+RuleModuleSpecSoundness.lean) retain their own source semantics. They refine
 the module rules onto the Lean MM0 kernel; they are not a refinement proof of
 the C host implementation. The bundled upstream hol.mm0 presentation is not
 itself a checked translation to a native HOL Light theorem. That crossing

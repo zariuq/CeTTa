@@ -195,6 +195,18 @@ typedef enum {
                         * parts) */
 } TfKind;
 
+/* A kernel let can solve variables of its argument while returning
+ * the same value as another branch. Capture one pair (value, call) per
+ * answer, before matching its result pattern. Count the answers before
+ * the rest of the firing can reject any of them. */
+typedef enum {
+    TF_LET_UNGUIDED,
+    TF_LET_OPEN_CALL,
+    TF_LET_CLOSED_ONE,
+    TF_LET_CLOSED_MANY,
+    TF_LET_INTEGER_TEST,
+} TfLetChoice;
+
 typedef struct {
     TfKind kind;
     TfKind access;     /* TF_READ or TF_TAKE: how a matched atom is used */
@@ -210,9 +222,11 @@ typedef struct {
      * (exact), GUIDE is (tf:part ATOM PATH), the stored atom and the path its
      * proposal met. */
     bool part;
+    TfLetChoice choice;
     union {
         Atom *collection; /* collect: the collection pattern */
-        Atom *preferred;  /* guided let: proposal answer tried first */
+        Atom *preferred;  /* explicit tf:let-first operand */
+        Atom *answer;     /* selected let: (ordinal (value instantiated-call)) */
         Atom *guide;      /* guided part: (tf:part ATOM PATH) */
     };
     Atom *expression;  /* let: the code; a part: its address pattern */
@@ -226,7 +240,6 @@ typedef struct {
     bool has_all;
     bool has_bound;    /* an `all` or a `once` met: propose_len is set */
     bool has_let;
-    bool held_lets;
     bool has_parts;    /* a read or take of parts */
     Atom *default_space; /* the space a conjunct that names none reads */
 } TfPlan;
@@ -520,10 +533,10 @@ static bool tf_plan_list(const TfPlanner *planner, TfPlan *plan,
  * compiled once. A guide supplies only the concrete selection and its
  * binding equations. Refresh a space lookup for the current continuation. */
 static bool tf_plan_prepare(const TfPlanner *planner, TfPlan *plan, Atom *listed) {
-    plan->held_lets = planner->host->dialect == CETTA_TRANSFORM_DIALECT_HE &&
+    bool held = planner->host->dialect == CETTA_TRANSFORM_DIALECT_HE &&
         listed->kind == ATOM_EXPR && listed->expr.len == 2u &&
         atom_is_symbol_id(listed->expr.elems[0], atom_symbol_literal_id("tf:cs"));
-    if (plan->held_lets)
+    if (held)
         listed = listed->expr.elems[1];
     if (listed->kind != ATOM_EXPR ||
         !tf_plan_list(planner, plan, listed->expr.elems, listed->expr.len))
@@ -591,11 +604,29 @@ static bool tf_plan_select(const TfPlanner *planner, TfPlan *plan,
         TfConjunct c = prepared->items[i];
         Atom *bind = NULL, *value = NULL;
         if (i < prepared->propose_len) {
-            if (c.kind == TF_LET && !c.preferred && !prepared->held_lets) {
+            if (c.kind == TF_LET && !c.preferred) {
                 Atom *entry = tf_guide_entry(&guide);
                 if (!entry || !atom_is_symbol_id(entry->expr.elems[0], g_builtin_syms.let))
                     return false;
-                c.preferred = entry->expr.elems[2];
+                Atom *tag = entry->expr.elems[1];
+                if (atom_is_symbol_id(tag, atom_symbol_literal_id("tf:open")))
+                    c.choice = TF_LET_OPEN_CALL;
+                else if (atom_is_symbol_id(tag, atom_symbol_literal_id("tf:single")))
+                    c.choice = TF_LET_CLOSED_ONE;
+                else if (atom_is_symbol_id(tag, atom_symbol_literal_id("tf:many")))
+                    c.choice = TF_LET_CLOSED_MANY;
+                else if (atom_is_symbol_id(tag, atom_symbol_literal_id("tf:tested")))
+                    c.choice = TF_LET_INTEGER_TEST;
+                else
+                    return false;
+                c.answer = entry->expr.elems[2];
+                if (c.answer->kind != ATOM_EXPR || c.answer->expr.len != 2u ||
+                    c.answer->expr.elems[0]->kind != ATOM_GROUNDED ||
+                    c.answer->expr.elems[0]->ground.gkind != GV_INT ||
+                    c.answer->expr.elems[0]->ground.ival < 0 ||
+                    c.answer->expr.elems[1]->kind != ATOM_EXPR ||
+                    c.answer->expr.elems[1]->expr.len != 2u)
+                    return false;
             } else if (c.part) {
                 /* The part its proposal met: that stored atom, at that
                  * path, its pattern and address matched again there. */
@@ -700,6 +731,15 @@ typedef enum {
 
 typedef struct TfDestination TfDestination;
 
+/* Private until every enclosing question has reported its multiplicity.
+ * A proposal needs that information to distinguish one closed result from
+ * a choice. Only emit immutable terms after the walk has filled all slots. */
+typedef struct {
+    Atom **steps;
+    CettaExprLen len;
+    Atom *error;
+} TfProposal;
+
 typedef struct {
     const CettaTransformHost *host;
     Arena *scratch;
@@ -750,7 +790,7 @@ typedef struct {
     TfDestination *destination;
     struct TfAnswers *reads_answers; /* reads only: each kernel match's instance */
     CettaTransformCandidateCursor **reader; /* let go before the first write */
-    Atom **proposals;       /* (tf:cand GUIDE), in the answer arena */
+    TfProposal *proposals;
     size_t proposal_len, proposal_cap;
     Atom *answer;
     Atom *extension_basis;
@@ -1858,18 +1898,20 @@ static TfStatus tf_condition(TfFire *f, const TfConjunct *c, TfFound *found) {
     return tf_found_status(tf_each_query(f, c, tf_collect, found));
 }
 
-static TfStatus tf_record_proposal(TfFire *f, Atom *value) {
-    if (!value)
+static TfStatus tf_record_proposal(TfFire *f, TfProposal guide) {
+    if (!guide.steps && !guide.error)
         return f->effects ? TF_ERROR : TF_FAIL;
     if (f->proposal_len == f->proposal_cap) {
         size_t cap = f->proposal_cap ? f->proposal_cap * 2u : 16u;
-        Atom **items = cetta_realloc(f->proposals, cap * sizeof(*items));
+        if (cap < f->proposal_cap || cap > SIZE_MAX / sizeof(TfProposal))
+            return f->effects ? TF_ERROR : TF_FAIL;
+        TfProposal *items = cetta_realloc(f->proposals, cap * sizeof(*items));
         if (!items)
             return f->effects ? TF_ERROR : TF_FAIL;
         f->proposals = items;
         f->proposal_cap = cap;
     }
-    f->proposals[f->proposal_len++] = value;
+    f->proposals[f->proposal_len++] = guide;
     return TF_CONTINUE;
 }
 
@@ -1877,17 +1919,20 @@ static TfStatus tf_record_proposal(TfFire *f, Atom *value) {
  * firing, its first error stops that attempt, preserving earlier effects. */
 static TfStatus tf_semantic_error(TfFire *f, Atom *error) {
     if (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE && f->propose)
-        return tf_record_proposal(f, atom_deep_copy(f->answer_arena, error));
+        return tf_record_proposal(f, (TfProposal){
+            .error = atom_deep_copy(f->answer_arena, error)});
     f->error = error;
     return TF_ERROR;
 }
 
-static Atom *tf_proposal_atom(TfFire *f) {
+static TfProposal tf_guide(TfFire *f) {
     Arena *a = f->answer_arena;
     size_t n = f->entries.len;
-    Atom **guide = arena_alloc(a, sizeof(Atom *) * (n ? n : 1u));
+    if (n > SIZE_MAX / sizeof(Atom *) || (CettaExprLen)n != n)
+        return (TfProposal){0};
+    Atom **guide = arena_alloc(f->scratch, sizeof(Atom *) * (n ? n : 1u));
     if (!guide)
-        return NULL;
+        return (TfProposal){0};
     Atom *read = atom_symbol(a, "read"), *take = atom_symbol(a, "take");
     /* The transform's own space is named, not held: the branch that fires
      * a guide is given the space again (tf:fire), and a guide of names and
@@ -1899,6 +1944,10 @@ static Atom *tf_proposal_atom(TfFire *f) {
     Atom *here = NULL;
     for (size_t i = 0u; i < n; i++) {
         const TfEntry *e = &f->entries.items[i];
+        if (e->access == TF_LET) {
+            guide[i] = NULL; /* filled by the enclosing question */
+            continue;
+        }
         Atom *space_ref = NULL;
         if (own && (e->space_ref == own || atom_eq(e->space_ref, own))) {
             if (!here)
@@ -1907,8 +1956,7 @@ static Atom *tf_proposal_atom(TfFire *f) {
         } else {
             space_ref = atom_deep_copy(a, e->space_ref);
         }
-        Atom *mode = e->access == TF_LET ? atom_symbol(a, "let")
-            : e->access == TF_TAKE || e->access == TF_EDIT ? take : read;
+        Atom *mode = e->access == TF_TAKE || e->access == TF_EDIT ? take : read;
         Atom *atom = atom_deep_copy(a, e->atom);
         /* A part's: (tf:part ATOM PATH), the stored atom and the path. */
         if (atom && e->path) {
@@ -1917,21 +1965,48 @@ static Atom *tf_proposal_atom(TfFire *f) {
             atom = where[0] && where[2] ? atom_expr(a, where, 3u) : NULL;
         }
         Atom *triple[3] = {mode, space_ref, atom};
-        guide[i] = atom_expr(a, triple, 3u);
+        guide[i] = mode && space_ref && atom ? atom_expr(a, triple, 3u) : NULL;
         if (!guide[i])
-            return NULL;
+            return (TfProposal){0};
     }
+    return (TfProposal){.steps = guide, .len = (CettaExprLen)n};
+}
+
+static Atom *tf_guide_atom(Arena *a, TfProposal guide) {
+    if (!guide.steps)
+        return guide.error;
+    for (CettaExprLen i = 0u; i < guide.len; i++)
+        if (!guide.steps[i])
+            return NULL;
     Atom *candidate[2] = {atom_symbol(a, "tf:cand"),
-                       atom_expr(a, guide, (CettaExprLen)n)};
-    return candidate[1] ? atom_expr(a, candidate, 2u) : NULL;
+                         atom_expr(a, guide.steps, guide.len)};
+    return candidate[0] && candidate[1] ? atom_expr(a, candidate, 2u) : NULL;
+}
+
+static Atom *tf_proposal_atom(TfFire *f) {
+    return tf_guide_atom(f->answer_arena, tf_guide(f));
+}
+
+static Atom *tf_proposal_list(TfFire *f) {
+    const size_t n = f->proposal_len;
+    if (n > SIZE_MAX / sizeof(Atom *) || (CettaExprLen)n != n)
+        return NULL;
+    Atom **all = arena_alloc(f->scratch, sizeof(Atom *) * (n ? n : 1u));
+    if (!all)
+        return NULL;
+    for (size_t i = 0u; i < n; i++)
+        if (!(all[i] = tf_guide_atom(f->answer_arena, f->proposals[i])))
+            return NULL;
+    return atom_expr(f->answer_arena, all, (CettaExprLen)n);
 }
 
 /* A kernel match in the propose phase: (tf:cand GUIDE), GUIDE the atoms its
  * reads, takes and uniques matched as (MODE SPACE ATOM), in conjunct order.
- * PeTTa also records (let none VALUE) for each computed condition; SPACE is
+ * Record (let KIND (ORDINAL (VALUE CALL))) for each computed condition;
+ * the pair is copied together to preserve variable sharing. SPACE is
  * `tf:here` for its transform's own space. */
 static TfStatus tf_propose(TfFire *f) {
-    return tf_record_proposal(f, tf_proposal_atom(f));
+    return tf_record_proposal(f, tf_guide(f));
 }
 
 /* ── Demand-driven entry proposals ─────────────────────────────────────── */
@@ -2564,6 +2639,197 @@ static Atom *tf_unbound_tuple(TfFire *f, Atom *resolved) {
     return tuple;
 }
 
+/* Ranks count copies within a joint alpha class, local to this one
+ * invocation. Count before the result pattern or later checks filter
+ * anything. The hash selects a bucket only. */
+typedef struct TfLetClass {
+    Atom *answer;
+    size_t count;
+    struct TfLetClass *next;
+} TfLetClass;
+
+static bool tf_let_rank(Arena *arena, TfLetClass **classes, size_t len,
+                        Atom *answer, size_t *rank) {
+    if (len <= 1u) {
+        *rank = 0u;
+        return true;
+    }
+    TfLetClass **slot = &classes[cetta_term_key_of_atom(answer) % len];
+    for (TfLetClass *p = *slot; p; p = p->next) {
+        if (atom_alpha_eq(p->answer, answer)) {
+            *rank = p->count++;
+            return true;
+        }
+    }
+    TfLetClass *fresh = arena_alloc(arena, sizeof(*fresh));
+    if (!fresh)
+        return false;
+    *fresh = (TfLetClass){answer, 1u, *slot};
+    *slot = fresh;
+    *rank = 0u;
+    return true;
+}
+
+/* Revalidate the very answer that gave rise to this branch. Choosing a
+ * different substitution would silently replace the caller's proof.
+ * A closed calculation over changed inputs (e.g. a shrinking collection)
+ * may produce a new value when both evaluations had just one answer.
+ * For closed choices retain only the selected value. */
+static bool tf_let_replays(const TfConjunct *c, Atom *answer,
+                           bool closed, size_t count, size_t *seen) {
+    Atom *old = c->answer->expr.elems[1];
+    bool same;
+    if (c->choice != TF_LET_OPEN_CALL && closed &&
+        !atom_alpha_eq(old->expr.elems[1], answer->expr.elems[1]))
+        same = ((c->choice == TF_LET_CLOSED_ONE ||
+                 c->choice == TF_LET_INTEGER_TEST) && count == 1u) ||
+               atom_alpha_eq(old->expr.elems[0], answer->expr.elems[0]);
+    else
+        same = atom_alpha_eq(old, answer);
+    return same && (*seen)++ == (uint64_t)c->answer->expr.elems[0]->ground.ival;
+}
+
+typedef struct {
+    Atom *answer;
+    size_t first;
+} TfLetGroup;
+
+typedef struct {
+    TfFire *fire;
+    const TfConjunct *conjunct;
+    Atom *resolved, *unbound;
+    size_t at, slot;
+    bool integer_test;
+    TfLetGroup *groups;
+    size_t len, cap;
+    TfStatus status;
+} TfLetWalk;
+
+/* The filter recognizes the host's unshadowed comparison and a closed
+ * Boolean pattern. Two immediate integers exclude callbacks, arithmetic
+ * subexpressions, overflow and variable binding. Ask at BOTH cuts since a
+ * previous answer's continuation can install equations for the operator.
+ * A metered execution keeps its ordinary operation count. */
+static bool tf_integer_test(TfFire *f, const TfConjunct *c) {
+    CettaNativeQueryFilter filter;
+    if (!f->host->guard_filter || f->host->spend ||
+        f->host->dialect != CETTA_TRANSFORM_DIALECT_PETTA ||
+        !f->host->guard_filter(f->host->context, f->scratch,
+                               c->pattern, c->expression, &filter) ||
+        (filter.op != CETTA_NATIVE_FILTER_LESS &&
+         filter.op != CETTA_NATIVE_FILTER_NOT_LESS) ||
+        filter.left_as != CETTA_NATIVE_INT_VALUE ||
+        filter.right_as != CETTA_NATIVE_INT_VALUE)
+        return false;
+    Atom *sides[] = {filter.left, filter.right};
+    for (size_t i = 0u; i < 2u; i++) {
+        Atom *value = sides[i];
+        if (value && value->kind == ATOM_VAR)
+            value = tf_apply(f, value);
+        if (!value || value->kind != ATOM_GROUNDED || value->ground.gkind != GV_INT)
+            return false;
+    }
+    return true;
+}
+
+/* The tuple and value use the same substitution. Snapshot both before
+ * unifying the result with its pattern, which can further bind the tuple. */
+static Atom *tf_let_answer(TfLetWalk *walk, Atom *result) {
+    TfFire *f = walk->fire;
+    Atom *instance = walk->unbound
+        ? tf_apply(f, walk->conjunct->expression) : walk->resolved;
+    Atom *value = atom_has_vars(result) ? tf_apply(f, result) : result;
+    return value && instance ? atom_expr2(f->scratch, value, instance) : NULL;
+}
+
+static bool tf_let_match(TfFire *f, Atom *pattern, Atom *value) {
+    /* PeTTa can return private list carriers. HE uses structural matching. */
+    return f->host->dialect == CETTA_TRANSFORM_DIALECT_HE
+        ? tf_unify(f, pattern, value)
+        : petta_semantics_match_lowered_head(f->scratch, pattern, value, &f->builder);
+}
+
+/* Run the tail while this answer is current. The proposals of a single
+ * answer form a contiguous interval, possibly empty. Even an empty interval
+ * counts towards the question's multiplicity and the answer's rank. */
+static bool tf_visit_let(void *data, Atom *result, Atom *given) {
+    TfLetWalk *walk = data;
+    TfFire *f = walk->fire;
+    if (walk->len == walk->cap) {
+        size_t cap = walk->cap ? walk->cap * 2u : 4u;
+        if (cap < walk->cap || cap > SIZE_MAX / sizeof(TfLetGroup))
+            return false;
+        TfLetGroup *groups = cetta_realloc(walk->groups, cap * sizeof(*groups));
+        if (!groups)
+            return false;
+        walk->groups = groups;
+        walk->cap = cap;
+    }
+    uint32_t mark = bindings_builder_save(&f->builder);
+    if (walk->unbound && given && !tf_let_match(f, walk->unbound, given)) {
+        bindings_builder_rollback(&f->builder, mark);
+        return true;
+    }
+    Atom *answer = tf_let_answer(walk, result);
+    if (!answer) {
+        walk->status = TF_ERROR;
+    } else {
+        walk->groups[walk->len++] = (TfLetGroup){answer, f->proposal_len};
+        if (tf_let_match(f, walk->conjunct->pattern, result)) {
+            bool kept = tf_entries_push(&f->entries, (TfEntry){.access = TF_LET});
+            walk->status = kept ? tf_walk(f, walk->at + 1u) : TF_ERROR;
+            f->entries.len = walk->slot;
+        }
+    }
+    bindings_builder_rollback(&f->builder, mark);
+    return walk->status == TF_CONTINUE;
+}
+
+static TfStatus tf_label_let(TfLetWalk *walk) {
+    TfFire *f = walk->fire;
+    size_t n = walk->len;
+    if (!n)
+        return TF_CONTINUE;
+    TfLetClass **classes = NULL;
+    if (n > 1u) {
+        if (n > SIZE_MAX / sizeof(*classes) ||
+            !(classes = arena_alloc(f->scratch, n * sizeof(*classes))))
+            return TF_ERROR;
+        memset(classes, 0, n * sizeof(*classes));
+    }
+    const char *tag = atom_has_vars(walk->resolved) ? "tf:open"
+        : n > 1u ? "tf:many"
+        : walk->integer_test ? "tf:tested" : "tf:single";
+    Arena *a = f->answer_arena;
+    Atom *mode = atom_symbol(a, "let"), *kind = atom_symbol(a, tag);
+    for (size_t i = 0u; i < n; i++) {
+        TfLetGroup group = walk->groups[i];
+        size_t rank;
+        if (!tf_let_rank(f->scratch, classes, n, group.answer, &rank) ||
+            rank > INT64_MAX)
+            return TF_ERROR;
+        size_t end = i + 1u < n ? walk->groups[i + 1u].first : f->proposal_len;
+        if (group.first == end)
+            continue;
+        Atom *pos = atom_int(a, (int64_t)rank);
+        Atom *joint = atom_deep_copy(a, group.answer);
+        Atom *receipt = pos && joint ? atom_expr2(a, pos, joint) : NULL;
+        Atom *parts[] = {mode, kind, receipt};
+        Atom *step = mode && kind && receipt ? atom_expr(a, parts, 3u) : NULL;
+        if (!step)
+            return TF_ERROR;
+        for (size_t j = group.first; j < end; j++) {
+            TfProposal guide = f->proposals[j];
+            if (guide.error)
+                continue;
+            if (walk->slot >= guide.len || guide.steps[walk->slot])
+                return TF_ERROR;
+            guide.steps[walk->slot] = step;
+        }
+    }
+    return TF_CONTINUE;
+}
+
 static TfStatus tf_walk(TfFire *f, size_t at) {
     if (!tf_spend(f))
         return TF_INTERRUPTED;
@@ -2721,19 +2987,51 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         size_t result_len = 0u;
         Atom *error = NULL;
         bool evaluated;
-        /* PeTTa code holding a variable the firing has not bound may bind
-         * it, as the library's (eval $expression) does: each answer then
+        /* Code holding a variable the firing has not bound may bind
+         * it, as an ordinary let does. Each answer then
          * comes back with the values its evaluation gave those variables. */
         Atom *unbound = NULL;
         Atom **givens = NULL;
-        if ((f->host->dialect == CETTA_TRANSFORM_DIALECT_PETTA || f->host->environment) &&
-            f->host->evaluate_bound && atom_has_vars(c->expression)) {
-            Atom *resolved = tf_apply(f, c->expression);
+        Atom *resolved = c->expression;
+        if (f->host->evaluate_bound && atom_has_vars(c->expression)) {
+            resolved = tf_apply(f, c->expression);
             if (!resolved)
                 return f->effects ? TF_ERROR : TF_FAIL;
             if (atom_has_vars(resolved) &&
                 !(unbound = tf_unbound_tuple(f, resolved)))
                 return f->effects ? TF_ERROR : TF_FAIL;
+        }
+        bool he = f->host->dialect == CETTA_TRANSFORM_DIALECT_HE;
+        bool keep_answer = f->propose && !c->preferred;
+        TfLetWalk walk = {.fire = f, .conjunct = c, .resolved = resolved,
+                          .unbound = unbound, .at = at, .slot = f->entries.len};
+        if (keep_answer && !unbound)
+            walk.integer_test = tf_integer_test(f, c);
+        /* Only the run's private guide can set this choice. No submitted
+         * tf:fire syntax or tf:let-first preference confers that authority. */
+        if (c->choice == TF_LET_INTEGER_TEST && !unbound &&
+            atom_eq(resolved, c->answer->expr.elems[1]->expr.elems[1]) &&
+            tf_integer_test(f, c)) {
+            if (transform_trace())
+                fprintf(stderr, "[transform] reused integer test\n");
+            return tf_walk(f, at + 1u);
+        }
+        if (transform_trace())
+            fprintf(stderr, "[transform] evaluate let (%s)\n",
+                    f->propose ? "propose" : "fire");
+        if (keep_answer && !c->preferred && f->host->visit_bound &&
+            at + 1u < f->plan.propose_len) {
+            f->effects = true;
+            evaluated = f->host->visit_bound(f->host->context, f->scratch,
+                c->expression, tf_bindings(f), unbound, tf_visit_let, &walk, &error);
+            TfStatus status = walk.status;
+            if (status == TF_CONTINUE) {
+                if (!evaluated)
+                    f->error = error;
+                status = evaluated ? tf_label_let(&walk) : TF_ERROR;
+            }
+            free(walk.groups);
+            return status;
         }
         if (f->host->evaluate_bound) {
             f->effects = true;
@@ -2742,11 +3040,11 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
                 unbound, &results, unbound ? &givens : NULL, &result_len,
                 &error);
         } else {
-            Atom *code = tf_apply(f, c->expression);
-            if (!code)
+            resolved = tf_apply(f, c->expression);
+            if (!resolved)
                 return f->effects ? TF_ERROR : TF_FAIL;
             f->effects = true;
-            evaluated = f->host->evaluate(f->host->context, f->scratch, code,
+            evaluated = f->host->evaluate(f->host->context, f->scratch, resolved,
                                           &results, &result_len, &error);
         }
         if (!evaluated) {
@@ -2756,53 +3054,62 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
             return TF_ERROR;
         }
         TfStatus status = TF_CONTINUE;
-        bool he = f->host->dialect == CETTA_TRANSFORM_DIALECT_HE;
-        bool has_value = false;
+        size_t answer_count = he ? 0u : result_len;
         for (size_t i = 0u; he && i < result_len; i++)
-            has_value = has_value || !atom_is_error(results[i]);
-        Atom *preferred = c->preferred ? tf_apply(f, c->preferred) : NULL;
-        if (c->preferred && !preferred) {
+            answer_count += !atom_is_error(results[i]);
+        bool selected = c->choice != TF_LET_UNGUIDED;
+        walk.resolved = resolved;
+        bool closed = !atom_has_vars(resolved);
+        size_t seen = 0u;
+        Atom *preferred = !selected && c->preferred ? tf_apply(f, c->preferred) : NULL;
+        if (!selected && c->preferred && !preferred) {
             free(results);
             free(givens);
             return TF_ERROR;
         }
-        /* Recheck the code at firing time, preserving its order within the
-         * preferred and remaining answers, as the authored guided let does. */
+        /* Only the explicitly written tf:let-first form requests a
+         * preference. An internal proposal is an exact guided answer. */
         for (unsigned pass = 0u; pass < (preferred ? 2u : 1u); pass++) {
             for (size_t i = 0u; i < result_len && status == TF_CONTINUE; i++) {
                 if (preferred && atom_alpha_eq(preferred, results[i]) != (pass == 0u))
                     continue;
                 if (he && atom_is_error(results[i])) {
-                    if (!has_value)
+                    if (answer_count == 0u)
                         status = tf_semantic_error(f, results[i]);
                     continue;
                 }
-                uint32_t mark = bindings_builder_save(&f->builder);
-                /* Evaluated PeTTa values can hold private open-list carriers.
-                 * Unify those as lists, while authored constructor names remain
-                 * ordinary data. HE keeps its structural atom matching. */
-                bool matched = he
-                    ? tf_unify(f, c->pattern, results[i])
-                    : petta_semantics_match_lowered_head(
-                          f->scratch, c->pattern, results[i], &f->builder);
-                if (matched &&
-                    (!unbound || !givens || !givens[i] ||
-                     petta_semantics_match_lowered_head(
-                         f->scratch, unbound, givens[i], &f->builder))) {
-                    size_t before = f->entries.len;
-                    bool kept = true;
-                    if (f->propose && !he) {
-                        Atom *answer = tf_apply(f, results[i]);
-                        Atom *none = atom_symbol(f->scratch, "none");
-                        kept = answer && none && tf_entries_push(&f->entries,
-                            (TfEntry){.access = TF_LET, .space_ref = none, .atom = answer});
-                    }
-                    status = kept ? tf_walk(f, at + 1u) : TF_ERROR;
-                    f->entries.len = before;
+                if (keep_answer) {
+                    if (!tf_visit_let(&walk, results[i], givens ? givens[i] : NULL))
+                        status = walk.status == TF_CONTINUE ? TF_ERROR : walk.status;
+                    continue;
                 }
+                uint32_t mark = bindings_builder_save(&f->builder);
+                if (unbound && givens && givens[i] && !tf_let_match(f, unbound, givens[i])) {
+                    bindings_builder_rollback(&f->builder, mark);
+                    continue;
+                }
+                if (selected) {
+                    Atom *answer = tf_let_answer(&walk, results[i]);
+                    if (!answer) {
+                        bindings_builder_rollback(&f->builder, mark);
+                        status = TF_ERROR;
+                        break;
+                    }
+                    if (!tf_let_replays(c, answer, closed, answer_count, &seen)) {
+                        bindings_builder_rollback(&f->builder, mark);
+                        continue;
+                    }
+                }
+                if (tf_let_match(f, c->pattern, results[i]))
+                    status = tf_walk(f, at + 1u);
                 bindings_builder_rollback(&f->builder, mark);
+                if (selected)
+                    break;
             }
         }
+        if (keep_answer && status == TF_CONTINUE)
+            status = tf_label_let(&walk);
+        free(walk.groups);
         free(results);
         free(givens);
         return status;
@@ -3392,10 +3699,9 @@ bool cetta_transform_error_undo_incomplete(const Atom *error) {
     return atom_is_symbol((Atom *)reason, "TransformUndoIncomplete");
 }
 
-/* The copies this commit has taken, added back in the order they left
- * through the host's add-atom contract: every copy of the take groups before
- * group LAST, then DONE copies of LAST.  A copy the host does not take back
- * is noted in LOST. */
+/* Use the host's add-atom to put copies back in removal order. Restore
+ * every group before LAST, then DONE copies of LAST. Record any copy
+ * the host refuses in LOST. */
 static void tf_restore_taken(TfFire *f, const TfGroups *g, Atom **taken,
                              size_t last, size_t done, TfUndone *lost) {
     size_t copies = 0u, restored = 0u;
@@ -3834,10 +4140,9 @@ static TfStatus tf_edits_write(TfFire *f, const TfGroups *g, Atom **taken,
  *  - A prepared selection is complete before any removal and only publishes
  *    here; one that found too few copies failed validation and was discarded
  *    with its groups, so nothing left the store.
- *  - Every take is admitted before the first removal, as every make is (the
- *    host's admit_take): a refusal the removal's contract can decide before
- *    removing (a sealed head, a static atom, a name the space may not
- *    spell) is answered there and changes nothing.  The store holds the same
+ *  - Before the first removal, the host checks all additions and takes.
+ *    Its admit_take can already refuse a sealed head, a static atom or a
+ *    name the space cannot spell. The store then holds the same
  *    occurrences in the same positions, so a later read or `once` chooses as
  *    it chose before the refused firing.
  *  - Validation, admission and the removals read one version of the store:
@@ -3850,12 +4155,9 @@ static TfStatus tf_edits_write(TfFire *f, const TfGroups *g, Atom **taken,
  *    the firing answers the error: the store holds the same atoms, the
  *    restored copies after the atoms that stayed.  Their positions are not
  *    restored.
- *  - The copies go back through the host's add-atom, which is no part of the
- *    removal's admission and can refuse or fail in turn (a contract that
- *    admits an atom's removal and not its addition, a write the store
- *    cannot make): nothing reserved before the first removal covers that,
- *    so the undo is not made infallible.  A copy that does not go back is
- *    never dropped silently: the firing answers (Error TEMPLATE
+ *  - The host may allow removal and forbid reinsertion. A write may
+ *    also fail while restoring a copy. The firing reports losses as
+ *    (Error TEMPLATE
  *    (TransformUndoIncomplete CAUSE (lost (SPACE ATOM COPIES) ...) (left
  *    ...))), CAUSE the error it met, and each lost atom named with its
  *    space and its copies (tf_undo_incomplete). */
@@ -4020,9 +4322,8 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
             f->destination->effect_count = made_count;
         }
     }
-    /* The takes commit together: each is admitted before any is removed, so
-     * a take the removal's contract refuses leaves the store as it was, and
-     * the firing answers that refusal as remove-atom answers it. */
+    /* Check every take before the first removal. A refusal leaves the
+     * store unchanged and returns the same error as remove-atom. */
     for (size_t i = 0u; f->host->admit_take && i < g->len; i++) {
         const TfGroup *take = &g->groups[i];
         if (take->entry->access != TF_TAKE)
@@ -4889,7 +5190,7 @@ static CettaTransformOutcome cetta_transform_propose_impl(
             if (f.interrupted) {
                 outcome = CETTA_TRANSFORM_INTERRUPTED;
             } else if (status == TF_CONTINUE) {
-                *answer_out = atom_expr(a, f.proposals, (CettaExprLen)f.proposal_len);
+                *answer_out = tf_proposal_list(&f);
                 outcome = *answer_out ? CETTA_TRANSFORM_FIRED
                                       : (f.effects ? CETTA_TRANSFORM_ERROR
                                                    : CETTA_TRANSFORM_DECLINED);
@@ -5135,7 +5436,7 @@ static bool tf_vars(Atom *e, TfAtoms *vars) {
 }
 
 /* tf:source-vars */
-static bool tf_source_vars(Atom **cs, size_t len, TfAtoms *vars) {
+static bool tf_source_vars(Atom **cs, size_t len, TfAtoms *vars, bool *relational) {
     for (size_t i = 0u; i < len; i++) {
         Atom *c = cs[i];
         TfMode mode = tf_mode(c);
@@ -5144,11 +5445,14 @@ static bool tf_source_vars(Atom **cs, size_t len, TfAtoms *vars) {
             if (c->expr.len != (guided ? 4u : 3u) ||
                 !tf_vars(c->expr.elems[guided ? 2u : 1u], vars))
                 return false;
+            if (!guided && c->expr.elems[1]->kind == ATOM_EXPR &&
+                c->expr.elems[1]->expr.len)
+                *relational = true;
         } else if (mode == TF_MODE_ALL || mode == TF_MODE_ONCE) {
             Atom **inner;
             size_t inner_len;
             tf_conjuncts(c->expr.elems[1], &inner, &inner_len);
-            if (!tf_source_vars(inner ? inner : &c->expr.elems[1], inner_len, vars))
+            if (!tf_source_vars(inner ? inner : &c->expr.elems[1], inner_len, vars, relational))
                 return false;
         } else if (!tf_vars(c, vars)) {
             return false;
@@ -5209,7 +5513,10 @@ static Atom *tf_protect_template(Arena *a, const TfAtoms *vars, Atom *e) {
     return atom_expr(a, parts, e->expr.len);
 }
 
-/* tf:protect-lets */
+/* PeTTa evaluates both operands of an ordinary let. For a compound
+ * left operand, use that relation as the question, returning True per
+ * solution. Its two instantiated operands then travel together through
+ * the existing answer selection. A bound evaluator needs no quoting. */
 static bool tf_protect_lets(Arena *a, const TfAtoms *vars, Atom **cs, size_t len,
                             TfAtoms *out) {
     for (size_t i = 0u; i < len; i++) {
@@ -5219,7 +5526,16 @@ static bool tf_protect_lets(Arena *a, const TfAtoms *vars, Atom **cs, size_t len
             CettaExprLen count = mode == TF_MODE_LET_FIRST ? 4u : 3u;
             Atom *parts[4];
             memcpy(parts, c->expr.elems, sizeof(Atom *) * (size_t)count);
-            parts[count - 1u] = tf_protect(a, vars, parts[count - 1u]);
+            if (mode == TF_MODE_LET && parts[1]->kind == ATOM_EXPR && parts[1]->expr.len) {
+                Atom *yes = atom_true(a);
+                Atom *ask[4] = {parts[0], parts[1], parts[2], yes};
+                parts[1] = yes;
+                parts[2] = yes ? atom_expr(a, ask, 4u) : NULL;
+                if (!parts[2])
+                    return false;
+            }
+            if (vars)
+                parts[count - 1u] = tf_protect(a, vars, parts[count - 1u]);
             if (!parts[count - 1u] || !tf_atoms_push(out, atom_expr(a, parts, count)))
                 return false;
         } else if (mode == TF_MODE_ALL || mode == TF_MODE_ONCE) {
@@ -5463,11 +5779,13 @@ bool cetta_transform_prepare(Arena *work, Atom *sources, Atom *template_atom,
     size_t len = plain.len;
     Atom *instance = template_atom;
     if (ok && dialect == CETTA_TRANSFORM_DIALECT_PETTA) {
-        ok = tf_source_vars(plain.items, plain.len, &vars);
+        bool relational = false;
+        ok = tf_source_vars(plain.items, plain.len, &vars, &relational);
         /* Bound code reads source values through its environment. Quote
          * syntax inserted into a raw argument would become stored data. */
-        if (ok && !bound_code) {
-            ok = tf_protect_lets(work, &vars, plain.items, plain.len, &protected_cs);
+        if (ok && (!bound_code || relational)) {
+            ok = tf_protect_lets(work, bound_code ? NULL : &vars,
+                                 plain.items, plain.len, &protected_cs);
             items = protected_cs.items;
             len = protected_cs.len;
         }

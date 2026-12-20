@@ -124,16 +124,12 @@
       ((each $sort $collection $body)
        (each (gslt:stage-sort $map $sort) (gslt:stage-written-term $map $collection)
              (classes:condition $map $body)))
-      ((relation $name $sorts)
-       (relation (gslt:judgment-image $map $name) (gslt:stage-sort $map $sorts)))
       ($_ (let ($head $args) (decons-atom $goal)
             (case $head
               ((relation
                 (let* ((($name $more) (decons-atom $args))
                        (($sorts $terms) (decons-atom $more)))
-                  (cons-atom relation (cons-atom (gslt:judgment-image $map $name)
-                    (cons-atom (gslt:stage-sort $map $sorts)
-                      (gslt:list-to-tuple (gslt:stage-arguments-image $map LNil 0 False (gslt:tuple-list $terms))))))))
+                  (gslt:query-image $map $name $sorts $terms)))
                ($_ (if (gslt:stage-binder-head $head)
                        (cons-atom $head (cons-atom (classes:condition $map (car-atom $args)) ()))
                        (case $args
@@ -631,6 +627,19 @@
      (case (gslt:evaluate-proof-application $term (lam ^0) (cons-atom $body ()) $profile)
        (((Ok $value) (gslt:strip-equation-lambdas $value $ambient)) ($other $other)))))
 
+; A newly derived premise sees both the enclosing premise telescope
+; and any further binders crossed while locating this occurrence.
+(= (gslt:rule-sorts $map $frames)
+   (case (gslt:lookup-type (gslt:interp-collections $map) caller-domains)
+     ((none (gslt:place-sorts $map $frames LNil))
+      ((some $caller)
+       (case (gslt:place-sorts $map $frames LNil)
+         (((some $local)
+           (case (gslt:extend-caller $caller $local)
+             (((Pi $_ $_) none)
+              ($all (some (gslt:receipt-fields sorts $all))))))
+          (none none)))))))
+
 (= (gslt:instantiate-rule-image $map $frames (RuleImage $label $formals $proof)
      $left $right $ambient $profile)
    (gslt:instantiate-rule-image $map $frames
@@ -645,7 +654,7 @@
            (case (gslt:instantiate-rule-witness $label $formals $a $b $witness
                     $actual-left $actual-right $ambient $profile)
              (((Ok $body)
-               (case (gslt:place-sorts $map $frames LNil)
+               (case (gslt:rule-sorts $map $frames)
                  (((some $sorts)
                    (let $open (gslt:discharge-witness $given $sorts $body)
                      (case (gslt:bad-in $open) (((some $bad) $bad) (none (Ok $open))))))
@@ -669,7 +678,7 @@
    (let $tail (gslt:present-formals $rest $terms)
      (if (gslt:formal-use $name $terms) (LCons $name $tail) $tail)))
 
-(= (gslt:instantiate-rule-witness $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
+(= (gslt:rule-operands $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
    (let* (($formals (gslt:present-formals $declared ($a $b $witness)))
           ($variables (gslt:equation-variables $formals 0))
           ($patterns (gslt:equation-pattern (gslt:scope-zip $formals $variables) $ambient 0 (pair $a $b)))
@@ -681,14 +690,120 @@
                       ((gslt:transform-text $ports) (gslt:transform-text $conclusion)))))
      (case (gslt:tuple-list (gslt:run-stage-goal $matcher (query operands $actual) $profile))
        (((LCons (answer operands $tuple $evidence) $rest)
-         (let $values (gslt:receipt-fields arguments $tuple)
-           ; Reduce object applications in their own scopes. An
-           ; ordinary judgment can read a singleton tuple such as
-           ; the root address (at) as a symbol. Keep the proof syntax.
-           (classes:applications
-             (gslt:equation-substitution (gslt:scope-zip $formals $values) $ambient 0 $witness) $profile)))
+         (Ok (Operands $formals (gslt:receipt-fields arguments $tuple))))
         ((LCons (queried operands refused) $rest) (gslt:bad "the receiving operands do not instantiate the rule image" $label))
         ($other (TransportPending rule-image-operands $label))))))
+
+(= (gslt:instantiate-rule-witness $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
+   (case (gslt:rule-operands $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
+     (((Ok (Operands $formals $values))
+       ; Reduce object applications in their own scopes. An
+       ; ordinary judgment can read a singleton tuple such as
+       ; the root address (at) as a symbol. Keep the proof syntax.
+       (classes:applications
+         (gslt:equation-substitution (gslt:scope-zip $formals $values) $ambient 0 $witness) $profile))
+      ($bad $bad))))
+
+; The frame law along a child path. The operands are those of the whole
+; boundary, except the premise endpoints, which follow the child's path
+; one step at a time; each step discharges the law's premise.
+(= (gslt:instantiate-rule-image $map $frames
+     (RuleChain (RuleImage $label $formals (prove $sort $a $op $b $witness)) $ends $child $depth)
+     $actual-left $actual-right $ambient $profile)
+   (if (== $depth $ambient)
+       (case (gslt:rule-operands $label $formals $a $b $witness $actual-left $actual-right $ambient $profile)
+         (((Ok (Operands $present $values))
+           (case (gslt:rule-sorts $map $frames)
+             (((some $sorts)
+               (case (gslt:frame-chain $map $ends $child $sorts $profile)
+                 (((Ok $steps)
+                   (gslt:chain-witness (prove $sort $a $op $b $witness) $present $values $ends $steps
+                     $sorts $ambient $profile LNil))
+                  ($bad $bad))))
+              (none (TransportPending frame-domains $label)))))
+          ($bad $bad)))
+       (TransportPending guarded-scope-mapping $label)))
+
+(= (gslt:chain-operands LNil LNil $p $from $q $to) LNil)
+(= (gslt:chain-operands (LCons $name $names) (LCons $value $values) $p $from $q $to)
+   (LCons (if (== $name $p) $from (if (== $name $q) $to $value))
+     (gslt:chain-operands $names $values $p $from $q $to)))
+
+; Under a binding field the two formal operands are abstractions.
+; Close the proof once over that field and then over the caller.
+(= (gslt:frame-step $ends $from $to $proof $sorts)
+   (case $ends
+     (((ScopedEnds $slots $domain)
+       (FrameStep $slots (lam $from) (lam $to)
+         (gslt:close-premise $sorts (scope (sorts $domain) (lam $proof)))))
+      ($slots (FrameStep $slots $from $to (gslt:close-premise $sorts $proof))))))
+
+(= (gslt:chain-arguments $formals $values (Ends $p $q) $from $to $ambient)
+   (gslt:scope-zip $formals (gslt:chain-operands $formals $values
+     $p (gslt:proof-lambdas $from $ambient) $q (gslt:proof-lambdas $to $ambient))))
+
+(= (gslt:chain-witness $claim $formals $values $ends LNil $sorts $ambient $profile $done)
+   (Ok (cons-atom witness (gslt:list-to-tuple $done))))
+(= (gslt:chain-witness $claim $formals $values $ends (LCons $step $rest)
+     $sorts $ambient $profile $done)
+   (let* (((Pair $x $y) (case $step
+                         (((step $_ $x $y $_) (Pair $x $y))
+                          ((prove $_ $x $_ $y $_) (Pair $x $y)))))
+          ((FrameStep $slots $from $to $given) (gslt:frame-step $ends $x $y $step $sorts))
+          ($args (gslt:chain-arguments $formals $values $slots $from $to $ambient)))
+     (case (classes:applications (gslt:equation-substitution $args $ambient 0 $claim) $profile)
+       (((Ok $instance)
+         (let $piece (case $step
+                       (((prove $_ $_ = $_ $_)
+                         (gslt:chain-conversion $claim $formals $values $ends $step $instance $ambient $profile))
+                        ($_ (gslt:chain-use $instance $given $sorts))))
+           (case $piece
+             (((Ok $more)
+               (gslt:chain-witness $claim $formals $values $ends $rest $sorts $ambient $profile
+                 (gslt:append $done $more)))
+              ($bad $bad)))))
+        ($bad $bad)))))
+
+(= (gslt:chain-use (prove $s $left $op $right $body) $given $sorts)
+   (let $open (gslt:discharge-witness (LCons $given LNil) $sorts $body)
+     (case (gslt:bad-in $open)
+       (((some $bad) $bad)
+        (none (Ok (if (== $op ~>*) (gslt:receipt-fields witness $open)
+                      (LCons (prove $s $left ~> $right $open) LNil))))))))
+
+; A conversion supplies no firing to discharge a step hypothesis.
+; Mark the operand by a fresh index outside its telescope. Reducing
+; the same application exposes precisely its sites in the receiving
+; context, including occurrences in different binding fields.
+(= (gslt:weaken-operands LNil) LNil)
+(= (gslt:weaken-operands (LCons $value $rest))
+   (LCons (lam $value) (gslt:weaken-operands $rest)))
+
+(= (gslt:chain-conversion (prove $_ $a $_ $_ $_) $formals $values $ends $step
+     (prove $sort $left $_ $right $_) $ambient $profile)
+   (let* (($depth (case $ends (((ScopedEnds $_ $_) (+ $ambient 1)) ($_ $ambient))))
+          ($hole (gslt:bound-index-atom $depth))
+          ((FrameStep $slots $marker $_ $_) (gslt:frame-step $ends $hole $hole $step LNil))
+          ($args (gslt:chain-arguments $formals (gslt:weaken-operands $values) $slots $marker $marker (+ $ambient 1))))
+     (case (classes:applications (gslt:equation-substitution $args (+ $ambient 1) 0 $a) $profile)
+       (((Ok $context)
+         (gslt:convert-copies $sort $step $depth $left $right (gslt:equation-hole-paths $context $ambient LNil)
+           $ambient))
+        ($bad $bad)))))
+
+(= (gslt:convert-copies $sort $step $depth $current $target LNil $ambient)
+   (if (gslt:alpha-eq $current $target) (Ok LNil) (TransportPending conversion-endpoints ($current $target))))
+(= (gslt:convert-copies $sort (prove $inner $x = $y $proof) $depth $current $target (LCons $place $rest) $ambient)
+   (case (gslt:equation-place $current $place $ambient LNil)
+     (((EquationPlace $before $depth $frames)
+       (if (gslt:alpha-eq $before $x)
+           (let* (($step (prove $inner $x = $y $proof))
+                  ($part (gslt:lift-path-segment $frames $place $sort $step))
+                  ((prove $_ $_ = $next $_) $part))
+             (case (gslt:convert-copies $sort $step $depth $next $target $rest $ambient)
+               (((Ok $more) (Ok (LCons $part $more))) ($bad $bad))))
+           (TransportPending conversion-start $place)))
+      ($_ (TransportPending conversion-scope $place)))))
 
 (= (gslt:replace-equation-port $port $value (LCons $first $rest))
    (if (== $port 0) (LCons $value $rest)
@@ -893,12 +1008,13 @@
        (case (gslt:map-equation-claim $map $laws $rules $ambient $body $profile)
          (((Ok $image) (Ok (scope (gslt:stage-sort $map $sorts) $image))) ($other $other))))
       ((prove $sort $source = $target $witness)
-       (let* (($before (gslt:normalize-equation-term (gslt:stage-image $map $source LNil 0 False) $ambient $profile))
+       (let* (($type (gslt:stage-sort $map $sort))
+              ($before (gslt:normalize-equation-term (gslt:stage-image $map $source LNil 0 False) $ambient $profile))
               ($after (gslt:normalize-equation-term (gslt:stage-image $map $target LNil 0 False) $ambient $profile)))
          (case (Pair $before $after)
            (((Pair (Ok $a) (Ok $b))
              (case (gslt:carry-equation-path $map $laws $rules $source $a $type $ambient (gslt:receipt-fields witness $witness) $profile)
-               (((Ok $steps) (Ok (prove (gslt:stage-sort $map $sort) $a = $b (cons-atom witness (gslt:list-to-tuple $steps)))))
+               (((Ok $steps) (Ok (prove $type $a = $b (cons-atom witness (gslt:list-to-tuple $steps)))))
                 ($other $other))))
             ($other (TransportPending equation-endpoints $other))))))
       ($other
@@ -907,6 +1023,157 @@
            (case (gslt:map-equation-claim $map $laws $rules (+ $ambient 1) $body $profile)
              (((Ok $image) (Ok (cons-atom $head (cons-atom $image ())))) ($other $other))))
           (none (TransportPending equation-claim $claim))))))))
+
+; A fact in a rule image is an instantiated tuple. Normalize port
+; applications before giving it to Transform's proof checker.
+(= (gslt:map-query-reply $map $binders $fact $profile)
+   (let $reply (gslt:stage-citation $map $fact $binders)
+     (case (gslt:bad-in $reply)
+       (((some $bad) $bad)
+        (none (classes:applications $reply $profile))))))
+
+; A presented fact supplies one checked equality for every field in
+; declaration order. Interpret these proofs first, even for an input
+; not used by any receiving field.
+(= (gslt:query-equalities $map $laws $rules $depth LNil $profile) (Ok LNil))
+(= (gslt:query-equalities $map $laws $rules $depth (LCons $proof $more) $profile)
+   (case (gslt:map-equation-claim $map $laws $rules $depth $proof $profile)
+     (((Ok $first)
+       (case (gslt:query-equalities $map $laws $rules $depth $more $profile)
+         (((Ok $tail) (Ok (LCons $first $tail))) ($bad $bad))))
+      ($bad $bad))))
+
+; Congruence visits each occurrence of a port in the target template.
+; Weaken the proof through the binders crossed on that particular path.
+(= (gslt:query-moves $term $proof LNil) (Ok $term LNil))
+(= (gslt:query-moves $term $proof (LCons $place $more))
+   (case (gslt:equation-place $term $place 0 LNil)
+     (((EquationPlace $selected $depth $frames)
+       (let (prove $_ $x = $y $witness) (gslt:shift-free $depth 0 $proof)
+         (if (gslt:alpha-eq $selected $x)
+             (let* (($next (gslt:fill-equation-place $frames $y))
+                    ($edges (gslt:receipt-fields witness $witness))
+                    ($prefix (gslt:lift-equation-path $frames $place $edges)))
+               (case (gslt:query-moves $next $proof $more)
+                 (((Ok $end $tail) (Ok $end (gslt:append $prefix $tail))) ($bad $bad))))
+             (TransportPending query-occurrence ($place $selected $x)))))
+      ($bad $bad))))
+
+(= (gslt:query-at-ports $column $body LNil $index) (Ok $column LNil))
+(= (gslt:query-at-ports $column $body (LCons $proof $more) $index)
+   (let $places (gslt:equation-hole-paths $body $index LNil)
+     (case (gslt:query-moves $column $proof $places)
+       (((Ok $next $prefix)
+         (case (gslt:query-at-ports $next $body $more (- $index 1))
+           (((Ok $last $tail) (Ok $last (gslt:append $prefix $tail))) ($bad $bad))))
+        ($bad $bad)))))
+
+(= (gslt:query-columns $names $proofs LNil LNil LNil) (Ok LNil))
+(= (gslt:query-columns $names $proofs (LCons $field $more) (LCons $sort $types) (LCons $x $values))
+   (case (gslt:render-template object $names $field)
+     (((DerivedTemplate $n $template)
+       (case (gslt:strip-equation-lambdas $template $n)
+         (((Ok $body)
+           (case (gslt:query-at-ports $x $body $proofs (- $n 1))
+             (((Ok $y $edges)
+               (let $proof (prove $sort $x = $y (cons-atom witness (gslt:list-to-tuple $edges)))
+                 (case (gslt:query-columns $names $proofs $more $types $values)
+                   (((Ok $tail) (Ok (LCons $proof $tail))) ($bad $bad)))))
+              ($bad $bad))))
+          ($bad $bad))))
+      ($bad $bad))))
+
+; Check independently that lifting at the selected occurrences reached
+; the image of the supplied presentations, even if a template erases a
+; column or beta reduction changes the shape in which it was written.
+(= (gslt:query-ends LNil) LNil)
+(= (gslt:query-ends (LCons (prove $_ $_ = $end $_) $more))
+   (LCons $end (gslt:query-ends $more)))
+
+(= (gslt:table-shape $telescope $values $profile)
+   (let $types (gslt:query-sorts $telescope $values)
+     (classes:applications (cons-atom sorts (gslt:list-to-tuple $types)) $profile)))
+
+; Native field equalities have a single fixed sort. If changing an
+; earlier field moves a later field into a different fiber, a proof
+; relating the two indices does not by itself transport that field.
+(= (gslt:conversion-sorts $map $name $sorts $values $proofs $profile)
+   (case (gslt:lookup-type (gslt:interp-collections $map) (QueryTypes $name))
+     (((some (Telescopes $_ (PortTelescope LNil $_))) (Ok $proofs))
+      ((some (Telescopes $_ $target))
+       (case (gslt:table-shape $target $values $profile)
+         (((Ok $after)
+           (if (gslt:alpha-eq $sorts $after)
+               (Ok $proofs)
+               (TransportPending query-index-conversion
+                 ((gslt:edit-judgment-name $map $name) $sorts $after))))
+          ($bad $bad))))
+      (none (TransportPending provider-telescope $name)))))
+
+; Native presentations close each equality over the caller telescope.
+; Work on all fields in that same scope. A binder introduced by a port
+; template is additional to the caller, even for an unused conversion.
+(= (gslt:open-conversions $domains $arity LNil) (Ok LNil))
+(= (gslt:open-conversions $domains $arity (LCons $proof $more))
+   (let $one (case $proof
+          (((scope $sorts $body)
+            (if (gslt:alpha-eq $sorts $domains)
+                (gslt:strip-equation-lambdas $body $arity)
+                (TransportPending query-domain $sorts)))
+           ($_ (TransportPending query-domain $proof))))
+     (case $one
+       (((Ok $plain)
+         (case (gslt:open-conversions $domains $arity $more)
+           (((Ok $tail) (Ok (LCons $plain $tail))) ($bad $bad))))
+        ($bad $bad)))))
+
+(= (gslt:close-conversions $domains $arity LNil) LNil)
+(= (gslt:close-conversions $domains $arity (LCons $proof $more))
+   (LCons (scope $domains (gslt:proof-lambdas $proof $arity))
+          (gslt:close-conversions $domains $arity $more)))
+
+(= (gslt:converted-fields $map $name $sorts $tuple $proofs $profile)
+   (case $proofs
+     (((LCons (scope $domains $_) $_)
+       (let $arity (gslt:length (gslt:receipt-fields sorts $domains))
+         (case (gslt:open-conversions $domains $arity $proofs)
+           (((Ok $opened)
+             (case (gslt:project-conversions $map $name $sorts $tuple $opened $profile)
+               (((Ok $mapped) (Ok (gslt:close-conversions $domains $arity $mapped)))
+                ($bad $bad))))
+            ($bad $bad)))))
+      ($_ (gslt:project-conversions $map $name $sorts $tuple $proofs $profile)))))
+
+(= (gslt:project-conversions $map $name $sorts $tuple $proofs $profile)
+   (let $image (gslt:judgment-image $map $name)
+     (case $image
+       (((PortImage $_ $names $fields $_ $_)
+         (case (gslt:query-columns $names $proofs $fields
+                 (gslt:receipt-fields sorts $sorts) (gslt:receipt-fields tuple $tuple))
+           (((Ok $images)
+             (let $last (gslt:render-image-fields $image (gslt:query-ends $proofs))
+               (case (classes:applications $last $profile)
+                 (((Ok $expected)
+                   (if (gslt:alpha-eq (gslt:query-ends $images) $expected)
+                       (gslt:conversion-sorts $map $name $sorts $expected $images $profile)
+                       (TransportPending query-presentations $expected)))
+                  ($bad $bad)))))
+            ($bad $bad))))
+        ($_ (Ok $proofs))))))
+
+(= (gslt:converted-reply $map $name (fact $head $sorts $tuple) $proofs $profile)
+   (case (gslt:converted-fields $map $name $sorts $tuple $proofs $profile)
+     (((Ok $images) (Ok (cons-atom presented-fact
+        (cons-atom (fact $head $sorts $tuple) (gslt:list-to-tuple $images)))))
+      ($bad $bad))))
+
+(= (gslt:map-presented-query $map $laws $rules $binders $parts $profile)
+   (let (LCons (fact $name $sorts $tuple) $claims) (gslt:tuple-list $parts)
+     (case (gslt:map-query-reply $map $binders (fact $name $sorts $tuple) $profile)
+       (((Ok $fact)
+         (case (gslt:query-equalities $map $laws $rules (gslt:length $binders) $claims $profile)
+           (((Ok $proofs) (gslt:converted-reply $map $name $fact $proofs $profile)) ($bad $bad))))
+        ($bad $bad)))))
 
 ; Read proof syntax as data. A reverse equation edge has the same
 ; spelling as a list operation in the host language.

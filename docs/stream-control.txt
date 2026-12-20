@@ -1,7 +1,7 @@
 Demand-aware producers and consumers
 ====================================
 
-Observation contracts
+Observable behavior
 ---------------------
 
 The dialect adapter owns admission. An inactive or unimported operation remains
@@ -9,7 +9,7 @@ uninterpreted; it does not acquire streaming behavior merely because another
 profile has that operation. In particular, plain HE leaves `once` alone. HE and
 PeTTa retain their respective value and raise boundaries in every active route.
 
-The rows below describe the existing contracts that a shared implementation
+The rows below describe the existing rules that a shared implementation
 must preserve. "Prefix" includes all work needed to reach the first accepted
 answer, not merely the first candidate or firing. "Close" releases unused
 continuations and retained views; it does not execute them or undo earlier
@@ -21,7 +21,7 @@ bag, not a license to select a different first answer under an ordered policy.
 | `superpose` (HE/extended, PeTTa) | The operand is evaluated as the dialect requires before its choice frontier is available. Alternatives retain source order where an ordered observer requires it; a complete unordered bag need not acquire hash order as a new policy. | Each selected expression or completed value retains the adapter's environment and provenance. HE errors remain values subject to its completion policy; PeTTa raises remain control, not ordinary items. | First demand enters only the required prefix. Answerless branches can already have written. Closing skips optional later branches without rollback. |
 | `collapse` | It consumes the producer's complete frontier, and the collection is a bag unless a declared search policy fixes an order. It does not make the producer's operands lazy. | HE applies normal-value preference to its collected frontier; all-error collections retain error multiplicity. PeTTa copies each answer with its own variables and discards no duplicate. The collection has the collector's empty outer environment. | All demand exhausts the producer unless evaluation interrupts. `collapse(once(P))` contains at most one answer of P, while preserving effects of the branches run before it. |
 | `once` | It observes alternatives, not proposals: rejected candidates and answerless firings precede the answer. Required operand evaluation still occurs before the first alternative. | It returns one completed answer with that answer's retained bindings. Zero answers has the dialect's ordinary empty observation. HE error preference is not replaced by a global one-row limiter; PeTTa faults follow their handler. | Acceptance closes the residual producer and never runs its unused suffix. Earlier effects, including an invalid-destination failure after a take, remain in their established order. |
-| `foldall` (PeTTa lowering) and the shared fold worker | The generator is consumed in its established order. The step runs once per observed item; a no-answer step leaves the state unchanged in the PeTTa foldall contract. | PeTTa step answers replace the state in order until a step/generator error boundary. The HE/ordinary fold retains its single-result checks and answer/error distinction. Captured variables are installed before each step. | This is all-demand, not first-demand. An early fault stops later items but retains prior effects and the specified partial state. Specialized compiled folds keep explicit handoff and residual ownership. |
+| `foldall` (PeTTa lowering) and the shared fold worker | The generator is consumed in its established order. The step runs once per observed item; a no-answer step leaves the state unchanged in PeTTa's foldall. | PeTTa step answers replace the state in order until a step/generator error boundary. The HE/ordinary fold retains its single-result checks and answer/error distinction. Captured variables are installed before each step. | This is all-demand, not first-demand. An early fault stops later items but retains prior effects and the specified partial state. Specialized compiled folds keep explicit handoff and residual ownership. |
 | Existence and count observers | They perform the reads, joins and template evaluation their source semantics require. A ground exact membership specialization may omit work only when its admitted observation is equivalent. | Existence yields the dialect's truth/failure observation; counts include duplicates and retain their integer/result policy. Unknown comparison or producer heads remain data where required. | Existence may close after its deciding answer only where template evaluation is not separately required. Counting is all-demand. Neither turns an incomplete query into false or zero. |
 | Transform as producer | Entry reads/takes follow occurrence-cursor order and the current binding trail. `let` code and dynamic space resolution occur at their source positions; `all`, uniqueness and collection perform their required reads. | A proposal is not an answer. A validated firing supplies template instances, then caller/function/destination evaluation supplies answers with the established environments. HE error-valued proposals and PeTTa raises stay distinct. | First demand may stop after the first answer-producing firing. Earlier rejected candidates, takes, routing failures and answerless template evaluations remain effective. Closing never publishes an unused firing. |
 
@@ -143,7 +143,7 @@ and handled, so it cannot restart and repeat the published prefix.
 Independent calibration and negative controls
 ---------------------------------------------
 
-The Lean `Demand` and `SearchCursor` contracts supply the semantic controls:
+The Lean `Demand` and `SearchCursor` specifications supply the semantic controls:
 first answer after an answerless effectful prefix, `collapse(once(P))`,
 answer-order sensitivity, HE all-error multiplicity and later-success
 preference, PeTTa raise sequencing, and publish-then-close ownership. They do

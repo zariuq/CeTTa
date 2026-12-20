@@ -375,7 +375,7 @@ bool cetta_gslt_language_load_embedded_for_realization(
     if (strcmp(descriptor->term_abi, "finite-horn-quote-v1") != 0 ||
         strcmp(descriptor->observation, "bag") != 0)
         return language_error(error, error_size,
-                              "unsupported embedded GSLT language contract");
+                              "expected finite-horn-quote-v1 terms and bag observations");
     CettaGsltHornInput *inputs = cetta_malloc(
         sizeof(*inputs) * descriptor->semantic_source_count);
     for (size_t index = 0u; index < descriptor->semantic_source_count;

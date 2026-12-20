@@ -34,10 +34,10 @@
 ; fires if the atoms its reads and takes matched are still there when it runs, and
 ; its other conditions are evaluated then, each with its own variables free: absence
 ; and collections over the store at that moment, a unique counted again with its one
-; match the atom the proposal matched, and a let evaluated again, the answer its proposal
-; kept first (each answer of a kernel let is a branch of its own); a branch whose atom an
-; earlier branch took
-; fires nothing.  With reads alone and no `once`, a transform gives exactly the
+; match the atom the proposal matched, and a let evaluated again. Each answer
+; of a kernel let selects the value and the bindings that produced it together.
+; A branch whose atom an earlier branch took fires nothing.
+; With reads alone and no `once`, a transform gives exactly the
 ; answers `match` gives.  From the first `all` on, every extension of the branch's
 ; kernel match fires in the branch's one commit, so (, (all p) (all q)) is every
 ; pair, and a `once` after it is part of that extension.  From a `once` before any
@@ -152,17 +152,16 @@
    (tfs:route $comma $instances $destination))
 
 ; The kernel's matches against the store as it is when the transform is called, each
-; as (tfs:kmatch GUIDE): the atoms its read, take and unique conjuncts matched, in
-; conjunct order.  Each becomes one branch.
+; as (tfs:kmatch GUIDE). The guide records matched atoms and the selected
+; let answers in conjunct order. Each becomes one branch.
 (= (tfs:proposals $space $conjuncts $template)
    (collapse (tfs:walk $space $conjuncts () $template tfs:propose)))
 
 ; A branch's sources: the original conjuncts, each kernel read or take of a pattern
 ; P whose proposal matched the atom A becoming that access of A with (tf:as P A), and
-; a kernel unique followed by (tf:as P A).  A kernel let of a pattern P whose
-; proposal answered V becomes (tf:let-first V P E): the expression is evaluated again
-; and V is tried first.  Its other conditions are evaluated when it fires, each
-; with its own variables free.
+; a kernel unique followed by (tf:as P A). A kernel let becomes
+; (tf:let-first CHOICE P CODE SOURCE), carrying its selection to the live
+; evaluation of CODE. The other conditions retain their free variables.
 (= (tfs:guided $cs $guide)
    (if (== $cs ()) ()
      (let ($c $rest) (decons-atom $cs)
@@ -171,12 +170,11 @@
            (if (is-member $mode (absent collect))
                (let $more (tfs:guided $rest $guide) (cons-atom $c $more))
              (if (== $mode let)
-               ; the branch stands for the answer V its proposal kept: when it fires
-               ; the expression is evaluated again and V is tried first
                (let ($e $guide2) (decons-atom $guide)
-                 (let ($_let $_none $value) $e
-                   (let ($_l $pattern $expression) (tfs:parts $c)
-                     (let $again (cons-atom tf:let-first (tfs:triple $value $pattern $expression))
+                 (let ($_l $pattern $expression) (tfs:parts $c)
+                   (let $source (tfs:let-source $c $expression)
+                     (let $again (cons-atom tf:let-first
+                                   (cons-atom $e (tfs:triple $pattern $expression $source)))
                        (let $more (tfs:guided $rest $guide2) (cons-atom $again $more))))))
                (let (tfs:at $_m $_s $p) (tfs:locate-in $c)
                  (if (and (not (== $mode unique)) (tfs:part-pattern $p))
@@ -352,10 +350,22 @@
        (let $pc (tfs:protect-conjunct $vars $c)
          (let $pmore (tfs:protect-lets $vars $more) (cons-atom $pc $pmore))))))
 
+; A compound left operand can be a question with several solutions.
+; Ask the ordinary PeTTa let for the joint bindings of both operands.
+(= (tfs:prepare-let $vars $l $p $e)
+   (if (and (== (tfs:kind $p) Expression) (not (== $p ())))
+       (tfs:protect-let $vars $l True (cons-atom $l (tfs:triple $p $e True)))
+       (tfs:protect-let $vars $l $p $e)))
+
+(= (tfs:protect-let $vars $l $p $e)
+   (let $pe (tfs:protect-code $vars $e)
+     (if (== $pe $e) (tfs:triple $l $p $pe)
+         (cons-atom $l (tfs:triple $p $pe $e)))))
+
 (= (tfs:protect-conjunct $vars $c)
    (case (tfs:mode $c)
      ((let (let ($l $pattern $expression) (tfs:parts $c)
-             (let $pe (tfs:protect-code $vars $expression) (tfs:triple $l $pattern $pe))))
+             (tfs:prepare-let $vars $l $pattern $expression)))
       (all (let $inner (tfs:protect-lets $vars (tfs:conjuncts (car-atom (cdr-atom $c))))
                (let $wrapped (cons-atom , $inner) (cons-atom all (cons-atom $wrapped ())))))
       (once (let $inner (tfs:protect-lets $vars (tfs:conjuncts (car-atom (cdr-atom $c))))
@@ -492,24 +502,82 @@
    (let ($_as $p $a) (tfs:parts $c)
      (let $p $a (tfs:walk $space $rest $fp $template $phase))))
 
-; A kernel `let` chooses: each of its answers is a match of the kernel, so each is
-; a proposal of its own, and the proposal keeps the answer beside the atoms it
-; matched.
+; A protected let has an extra field holding the authored call. Compare
+; that call, since the protective bindings also mention unrelated inputs.
+(= (tfs:let-source $c $expression)
+   (if (== (size-atom $c) 3) $expression
+       (car-atom (cdr-atom (cdr-atom (cdr-atom $c))))))
+
+; Only a closed call supplied with source values may observe different
+; inputs on replay. An open call selects its instantiated arguments too.
 (= (tfs:let $space $c $rest $fp $template $phase)
    (let ($_l $pattern $expression) (tfs:parts $c)
-     (let $value (eval $expression)
-       (let $pattern $value
-         (let $fp2 (if (== $phase tfs:propose) (tfs:snoc $fp (tfs:triple let none $value)) $fp)
-           (tfs:walk $space $rest $fp2 $template $phase))))))
+     (if (== $phase tfs:propose)
+         (let $source (tfs:let-source $c $expression)
+           (let $closed (and (== (size-atom $c) 4) (== (tfs:vars $source ()) ()))
+             (tfs:observe $space $pattern $expression $source $closed $rest $fp $template)))
+         (let $value (eval $expression)
+           (let $pattern $value (tfs:walk $space $rest $fp $template $phase))))))
 
-; (tf:let-first V P E), a kernel let of a branch: the answers of E as they are when
-; the branch fires, those equal to the answer V its proposal kept first, the others
-; after them, each in the order E gives them.  The answers are collected to be put
-; in that order, and a collected answer is a copy: its variables are new.  So each
-; is collected beside the instance of E that gave it, and the chosen answer's
-; instance is met with E again.  The answer's variables are then E's, those of the
-; atoms the branch matched among them, and what E bound in giving the answer holds.
+; Capture value and call together, before the pattern can refine either.
+; Keep one group per answer, even when a later guard rejects it. Walk
+; that answer's continuation before asking for the next answer, so code
+; in the two conjuncts has its ordinary interleaving of effects.
+(= (tfs:observe $space $pattern $expression $source $closed $rest $fp $template)
+   (let $groups
+       (collapse
+         (let $value (eval $expression)
+           (let $answer (copy_term (tfs:answered $value $source))
+             (let $tails (collapse
+                           (let $pattern $value (tfs:walk $space $rest () $template tfs:propose)))
+               (tfs:group $answer $tails)))))
+     (let $kind (if $closed (if (== (size-atom $groups) 1) tfs:single tfs:several) tfs:fixed)
+       (let $ranked (tfs:rank-answers $kind $groups ())
+         (let (tfs:group $entry $tails) (superpose $ranked)
+           (let (tfs:kmatch $tail) (superpose $tails)
+             (tfs:kmatch (tfs:append $fp (cons-atom $entry $tail)))))))))
+
+; Count only preceding variants of this same joint answer. Other answers
+; can disappear or move without changing its ordinal in the class.
+(= (tfs:rank-answers $kind $groups $seen)
+   (if (== $groups ()) ()
+     (let ((tfs:group $answer $tails) $more) (decons-atom $groups)
+       (let $entry (tfs:choice $kind (tfs:occurrences $answer $seen) $answer)
+         (let $next (tfs:rank-answers $kind $more (cons-atom $answer $seen))
+           (cons-atom (tfs:group $entry $tails) $next))))))
+
+; Replay only the selected occurrence. Reunite the fresh call with its
+; source to restore variable sharing, then apply the pattern as usual.
 (= (tfs:let-first $space $c $rest $fp $template $phase)
+   (if (== (size-atom $c) 5)
+       (let ($_h $entry $pattern $expression $source) $c
+         (let $answers (collapse (let $value (eval $expression) (tfs:answered $value $source)))
+           (let (tfs:answered $value $instance) (tfs:selected $entry $source $answers)
+             (let $source $instance
+               (let $pattern $value (tfs:walk $space $rest $fp $template $phase))))))
+       (tfs:let-value $space $c $rest $fp $template $phase)))
+
+; Changed closed inputs may change the result of a function. This requires
+; a single answer at each cut. A choice still needs its selected value.
+(= (tfs:selected (tfs:choice $kind $rank $old) $source $answers)
+   (let (tfs:answered $first $input) $old
+     (if (and (not (== $kind tfs:fixed))
+              (and (not (=alpha $input $source)) (== (tfs:vars $source ()) ())))
+         (if (and (== $kind tfs:single) (== (size-atom $answers) 1))
+             (car-atom $answers)
+             (tfs:answer-at $rank (tfs:answered $first $source) $answers))
+         (tfs:answer-at $rank $old $answers))))
+
+(= (tfs:answer-at $rank $wanted $answers)
+   (if (== $answers ()) (empty)
+     (let ($one $rest) (decons-atom $answers)
+       (if (=alpha $one $wanted)
+           (if (== $rank 0) $one (tfs:answer-at (- $rank 1) $wanted $rest))
+           (tfs:answer-at $rank $wanted $rest)))))
+
+; An explicit (tf:let-first V P E) requests the original preference
+; by value alone. A guided kernel let always carries a choice instead.
+(= (tfs:let-value $space $c $rest $fp $template $phase)
    (let ($_h $first $pattern $expression) $c
      (let $answers (collapse (let $value (eval $expression) (tfs:answered $value $expression)))
        (let $ordered (tfs:append (tfs:answers-like True $first $answers)

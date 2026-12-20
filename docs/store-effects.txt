@@ -4,7 +4,7 @@ Store effects
 Scope
 -----
 
-This is the observation contract shared by public add-atom, public remove-atom,
+This is the specification of observable effects shared by public add-atom, public remove-atom,
 transform takes, and transform destination writes.  It is not a transaction
 around a whole firing.  Store construction, imports, maintained-view repair,
 backend materialization, and internal settling are not these operations; their
@@ -105,7 +105,7 @@ Transform destination write
     splitting and template evaluation remain above the store-effect boundary.
   Primitive effects
     Add each routed instance to the selected destination in order, using the
-    same addition contract as public add-atom.
+    same addition rule as public add-atom.
   Result and failure
     Return the dialect's instance answers or routed count.  A failed later
     destination write returns its existing error and retains completed takes
@@ -148,7 +148,7 @@ Fuel remains outside the primitive wrappers: one firing debit precedes all of
 its takes and destination writes, with no additional debit or fuel cutoff
 inside that ordered sequence.
 
-Implementation and contract map
+Implementation and governing rules
 -------------------------------
 
 Public addition
@@ -174,7 +174,7 @@ Public PeTTa removal
   validated logical positions and retained physical rows.  Other stores use
   REMOVE_MASK.  Native-query batches of exact removals call the thin
   space_remove_exact_ids wrapper, which is itself prepare/publish/dispose over
-  that same contract.  A dense fact that would be settled by mask contraction is
+  that same rule.  A dense fact that would be settled by mask contraction is
   folded into the mask during preparation, so there is no dense-then-mask
   partial publication.  petta_space_remove_effect_publish performs all
   post-publication specializer and program notifications.
@@ -219,11 +219,11 @@ Remaining low-level writes that are not these operations
   Token-space assert/erase manipulates clause registrations and token handles;
   these are distinct operations, not public add-atom/remove-atom.
   Collection add-atoms and private collection ingress are bulk operations with
-  their own result and admission contracts.  Prime type-declaration publication
+  their own result and admission rules.  Prime type-declaration publication
   is likewise a separate operation.  Ordered-space push/pop and MORK
   space stepping are also distinct operations.  Dense promotion/settling,
   mark settling, occurrence transport, index maintenance, and backend
-  materialization in space.c are representation work beneath these contracts,
+  materialization in space.c are representation work beneath these rules,
   not additional public-transform fallbacks.
 
 Synchronization and proof scope

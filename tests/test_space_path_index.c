@@ -320,6 +320,82 @@ static void test_open_erasure(TermUniverse *universe, Arena *arena) {
     space_free(&space);
 }
 
+/* A term posting is stored by physical slot. An old cursor must still
+ * see an occurrence removed after the cursor opened. A new one must
+ * skip it, even when it is the posting's only remaining slot. */
+static void test_marked_integer_terms(TermUniverse *universe, Arena *arena) {
+    SymbolId row = symbol_intern_cstr(g_symbols, "integer-key-row");
+    SymbolId wrap = symbol_intern_cstr(g_symbols, "integer-key-wrapper");
+    Atom *id = atom_var(arena, "integer-key-output");
+    Atom *number = atom_bigint(arena, "+0009223372036854775808");
+    Atom *large = nested(arena, wrap, number, 2u);
+    Atom *query = atom(arena, row, id, large);
+    Atom *missing = atom(arena, row, id, nested(arena, wrap,
+        atom_bigint(arena, "-9223372036854775809"), 2u));
+    assert(number->ground.gkind == GV_BIGINT);
+    assert(!space_path_index_term_key_admits(nested(arena, wrap,
+        atom_float(arena, 0x1p63), 2u)));
+    if (sizeof(long) < sizeof(int64_t)) {
+        assert(!space_path_index_term_key_admits(large));
+        return;
+    }
+    assert(space_path_index_term_key_admits(large));
+    for (unsigned variant = 0u; variant < 4u; ++variant) {
+        Space space;
+        space_init_with_universe(&space, universe);
+        space.kind = variant % 2 ? SPACE_KIND_STACK : SPACE_KIND_ATOM;
+        for (int i = 0; i < 128; ++i) {
+            Atom *n = i == 64 ? atom_bigint(arena, "9223372036854775808") :
+                i == 65 ? atom_int(arena, INT64_MAX) : atom_int(arena, i);
+            add(&space, atom(arena, row, atom_int(arena, i), nested(arena, wrap, n, 2u)));
+        }
+        if (variant == 1u)
+            add(&space, atom(arena, row, atom_int(arena, 128), large));
+        if (variant == 2u)
+            add(&space, atom(arena, row, atom_int(arena, 128), atom_var(arena, "open-field")));
+        if (variant == 3u)
+            add(&space, atom(arena, row, atom_int(arena, 128),
+                nested(arena, wrap, atom_float(arena, 0x1p63), 2u)));
+        CettaIndex *slots = NULL, count = 0;
+        assert(space_path_index_candidates(&space, query, &slots, &count));
+        free(slots);
+        slots = NULL;
+        assert(!space_path_index_marked_singleton(&space, query, &slots, &count));
+        assert(space_remove_logical_positions(&space, (CettaIndex[]){3u}, 1u));
+        assert(space_has_marks(&space));
+        if (variant) {
+            /* An exact duplicate or an open alternative must not be hidden. */
+            assert(!space_path_index_marked_singleton(&space, query, &slots, &count));
+            assert(space_path_index_marked_singleton(&space, missing, &slots, &count));
+            assert(count == (variant == 1u ? 0u : 1u));
+            if (count) assert(slots[0] == 128u);
+            free(slots);
+        } else {
+            assert(space_path_index_marked_singleton(&space, query, &slots, &count));
+            assert(count == 1u && slots[0] == 64u);
+            free(slots);
+            SpaceOccurrenceCursor old, current;
+            assert(space_occurrence_cursor_init(&space, query, &old));
+            assert(old.flat_mode && old.flat_len == 1u);
+            assert(space_remove_logical_positions(&space, (CettaIndex[]){63u}, 1u));
+            assert(space_occurrence_cursor_init(&space, query, &current));
+            CettaIndex position;
+            assert(space_occurrence_cursor_next(&old, &position, NULL) == SPACE_OCCURRENCE_CURSOR_ITEM);
+            assert(position == 63u);
+            assert(space_occurrence_cursor_next(&old, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
+            assert(space_occurrence_cursor_next(&current, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
+            space_occurrence_cursor_release(&old);
+            space_occurrence_cursor_release(&current);
+        }
+        compare_reference(&space, arena, query);
+        compare_reference(&space, arena, missing);
+        space_settle_marks(&space);
+        compare_reference(&space, arena, query);
+        space_free(&space);
+    }
+    puts("PASS: marked integer terms preserve open alternatives, duplicate order and captured visibility");
+}
+
 static void test_open_term_posting(TermUniverse *universe, Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
@@ -1375,6 +1451,7 @@ int main(void) {
     test_uncertain_atoms_keep_rigid_prefixes(&universe, &scratch);
     test_nested_prefix_admission(&universe, &scratch);
     test_open_erasure(&universe, &scratch);
+    test_marked_integer_terms(&universe, &scratch);
     test_open_term_posting(&universe, &scratch);
     test_nested_paths(&universe, &scratch);
     test_nested_lead_choice(&universe, &scratch);

@@ -270,6 +270,13 @@ def check_case(options, program, reading, declarations, index, selected):
     if len(answer) != 2 or not answer[-1].startswith(f"({prefix} proved "):
         raise ValueError(f"{label} proof {answer[-1:]}")
     witness = answer[0]
+    if selected.witness:
+        # A conversion can make two rules reach the same endpoint with
+        # different premises. Replay both proofs with their own citations.
+        original = run("discovered", f"{goal[:-1]} {witness})")
+        if len(original) != 1 or not original[0].startswith(f"({prefix} checked "):
+            raise ValueError(f"{label} discovered proof did not replay {original[-1:]}")
+        witness = selected.witness
     if selected.premise:
         if "(hypothesis 1)" not in witness:
             raise ValueError(f"{label} missing local assumption")
@@ -285,6 +292,8 @@ def check_case(options, program, reading, declarations, index, selected):
         raise ValueError(f"{label} missing required citations in {witness[:180]}")
     citation = "(rewrite " + json.dumps(label, ensure_ascii=False) + " (at"
     if citation not in witness:
+        if selected.witness:
+            raise ValueError(f"{label} supplied proof lacks the selected citation")
         # Two source rules can have the same endpoints. Require replay at
         # the selected occurrence even if search returned a different one.
         witness = re.sub(r'\(rewrite "(?:\\.|[^"\\])*" \(at', lambda _: citation, witness, count=1)
@@ -428,14 +437,22 @@ def authored_checks(options, oslf):
                  "event_maps", "modal_maps", "modal_transport_differential", "argument_maps",
                  "shared_derivations", "apart_images", "theory_maps", "derivation_transport",
                  "computed_transport", "proof_graph", "equation_images", "directed_images",
-                 "conditional_images", "guarded_images", "logical_framework"):
+                 "conditional_images", "guarded_images", "logical_framework",
+                 "scoped_copies", "peer_review", "ordered_schedules", "scheduled_joins",
+                 "firing_support", "query_routes", "provider_images", "indexed_providers",
+                 "indexed_transitions", "routed_audit", "context_permissions",
+                 "non_table_providers", "grouped_dispatch"):
         scripts[name] = []
     extras = {name: ["--gslt-source", source]
               for name in ("indexed_formation", "judgment_computation", "freshness_premises", "theory_maps",
                            "declared_equations")}
     extras["modal_transport_differential"] = ["--gslt-source", source, "--jobs", str(options.jobs)]
     extras["logical_framework"] = ["--lean-root", oslf.parent.parent]
+    for name in ("ordered_schedules", "scheduled_joins", "firing_support"):
+        extras[name] = ["--lean-source", oslf.parent.parent / "Mettapedia/GSLT/Compilation/Correctness"]
     extras["premised_gslt"] = ["--metta-core", modules / "MeTTaCore.module"]
+    if options.history_client is not None:
+        extras["micromath_stock"] = ["--client", options.history_client.resolve(strict=True)]
     if options.require_complete:
         scripts["calculator"] = []
         extras["calculator"] = ["--jobs", str(options.jobs)]
@@ -448,7 +465,7 @@ def authored_checks(options, oslf):
         for name in ("dedukti_gslt", "hol_gslt", "opentheory_gslt", "opentheory_controls",
                      "megalodon_gslt", "mm0_gslt",
                      "lean_gslt", "micromath_stock", "judgment_stages"):
-            extras[name] = ["--require-complete"]
+            extras.setdefault(name, []).append("--require-complete")
     work = options.work / "authored"
     work.mkdir(exist_ok=True)
     # Each suite owns its directory and log. Keep clients of the same
@@ -484,6 +501,7 @@ def main():
     parser.add_argument("--library", type=Path, action="append", default=[])
     parser.add_argument("--only", help="regular expression on the source path")
     parser.add_argument("--authored", action="store_true", help="also run the direct source and proof suites")
+    parser.add_argument("--history-client", type=Path, help="use this set history client for stock replay")
     parser.add_argument("--require-complete", action="store_true", help="also fail for individually identified gaps")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--suite-jobs", type=int, default=1,

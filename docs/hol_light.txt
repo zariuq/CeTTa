@@ -324,7 +324,7 @@ duplicate delivery, malformed streams and dropped/stale IDs. Host tests use
 an independent HOLR encoder and the actual CeTTa executable in each dialect.
 
 The next consumers must preserve the existing dialect elaboration and
-execution contracts. A .module realization needs a qualified mapping from its
+execution assumptions. A .module realization needs a qualified mapping from its
 presentation and dependencies to these operations; arbitrary rewrite rules
 must never become implicit HOL axioms. Fresh checking, prepared reuse,
 conversion, dispatch and retirement need separate performance measurements.

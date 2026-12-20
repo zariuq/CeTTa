@@ -9,7 +9,7 @@
 #include <assert.h>
 
 /* Fault only the compiler's working storage and the cursor resource boundary.
- * Source arenas and the runtime allocator keep their normal contract. */
+ * Source arenas and the runtime allocator behave as usual. */
 static bool fault_scope, fault_steps;
 static size_t fault_at, fault_calls;
 static bool compiler_refuses(void) {

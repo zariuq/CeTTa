@@ -5,7 +5,7 @@ The retained two-feature, /safe-aware experiment is now available separately:
 
   make BUILD=core ENABLE_LIB_PROLOG=0 CETTA_TEST_ISOLATED=1 demo-ic-pln-mvp
 
-See experiments/ic_pln_mvp/README.txt for its frozen-profile contract, native
+See experiments/ic_pln_mvp/README.txt for its frozen-profile specification, native
 replay capsule and known semantic limits. It reaches 2207 -> 2186 -> 2180 nodes
 on the unchanged real source. The stock-profile command below is deliberately
 unchanged: its narrower structural vocabulary still fails the second-feature

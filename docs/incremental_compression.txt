@@ -79,8 +79,8 @@ proposal family. Neither result asserts global incompressibility. Reconstruction
 returns (IC:Some source) or a refusal/unavailable result.
 
 Kernel operations are extract, expand, feature-cost, data-cost and, optionally,
-propose. They have a deterministic pure contract with natural costs and the
-IC:Some/IC:None boundary. The current qualified instances satisfy that contract;
+propose. They have a deterministic pure specification with natural costs and the
+IC:Some/IC:None boundary. The current qualified instances satisfy that specification;
 this interface does not prove arbitrary user-defined callbacks pure, total or
 single-valued. Multivalued inverses must expose branch choices as distinct
 proposals rather than hide a first-answer selection inside extraction.
@@ -294,7 +294,7 @@ ST1 and IC1 are explicit alternatives. The envelope and all payload bytes count.
 
 source-check independently reconstructs all three complete documents, checks
 them against the original observation and accepts only a strict reduction in
-complete artifact byte length. The ordinary resumable search uses this contract
+complete artifact byte length. The ordinary resumable search uses this rule
 under IC:SourceArchive; IC:ProgramArchive remains the intermediate archive model.
 An IC:SourceTemplate proposal contains archive, name, slots and patterns. Proposal
 construction cannot bypass source reconstruction or complete-cost acceptance.
@@ -529,7 +529,7 @@ the depth boundary, repeated-spine refusal and unused uninhabited parameters.
 Finite runtime conformance is separate from these algorithm laws.
 
 Owned fair search now reuses the existing generated structural-operation
-contracts for expression construction, deconstruction and concatenation. Binding
+rules for expression construction, deconstruction and concatenation. Binding
 patterns, like case patterns, are not executed by the relation-safety scan; their
 source values and bodies are still checked. Only the imported unary exact-integer
 observer receives native purity permission; physical value-kind classification
@@ -1040,7 +1040,7 @@ for each source argument. The resulting four-stack program has the original
 machine-transition count. Its context-preserving caller returns the original
 encoded input and result with the explicit word-copy bound above. Canonical
 halts are proved at admitted trList inputs. The context and retained-worker
-interfaces support that per-input contract without postulating clean behavior
+interfaces support that per-input guarantee without postulating clean behavior
 on arbitrary malformed stack words. Controls compare the original nine-step
 successor, its nine-step finite package and its 21-step context call, and recover
 an actual original run from the observed caller packet. Input encoding and
@@ -1334,7 +1334,7 @@ primitive-recursive bounded-stage approximations. They are monotone and
 eventually attain the value at each source; this gives no computable stopping
 test for the limiting value. The counting proof uses output determinism of
 the partial interpreter, not an arbitrary many-answer relation. Native source
-observations and branch alternatives retain their own declared contracts.
+observations and branch alternatives retain their own declared semantics.
 
 For every source length n and threshold m the exact density bound is
 
@@ -1738,7 +1738,7 @@ and strict complete-byte improvement. A smaller projected template archive
 does not by itself justify accepting the exported library.
 
 Learning returns the existing IC:PreparedSearch. ic:resume, ic:cancel and
-ic:release retain their usual ownership and completion contracts. Source-space
+ic:release retain their usual ownership and completion rules. Source-space
 revisions and the reader interpretation guard resumption. The best artifact
 starts as the original SIC1/ST1 source. A search with no cheaper library keeps
 that source; ic:export-library then reports NoLearnedLibrary. A valid LC1 export
@@ -1834,7 +1834,7 @@ langdef/tensor_program/Operators.module describes the operator signature.
 lib/petta/lib_tensor_program_module.metta projects its constructor sorts and
 argument slots, together with an explicit TP:Implementation recipe mapping,
 into the same TF1 family accepted by ordinary registration. The resulting
-contracts govern actual program admission and execution. Changed output sorts,
+rules govern actual program admission and execution. Changed output sorts,
 argument counts and binder fields are refused; parsed operator names and
 declared rewrites are not executed as host code. Plain clients need no module.
 
@@ -1902,7 +1902,7 @@ winner, so successive approximate fits cannot accumulate extra tolerance.
 
 These focused gates belong to the explicit IC command, not ordinary make test.
 Independent references cover complete TP1/NC1/NC2 bytes, typed recipes, module
-contracts, unfolded versus shared execution, fault dependencies, exact FIFO
+specifications, unfolded versus shared execution, fault dependencies, exact FIFO
 proposal order, resumed fitting and held-out prediction. Bounded discovery
 controls learn one scan, two composed scans, a square, matrix/vector regression
 from a declared finite coefficient bank and two-input comparison classification
@@ -2008,7 +2008,7 @@ model bytes, masks, approximation, resumed execution and new input lengths.
 They include a later improving scalar behind earlier rejected suggestions and
 a cheap endless competitor, forged cursor data, malformed paths, inconsistent
 zero products, masked arithmetic overflow and empty observations. Fixed-shape
-and input-shaped broadcasts retain their distinct contracts. The ordinary
+and input-shaped broadcasts retain their distinct semantics. The ordinary
 test suite is not expanded by these explicit IC targets.
 
 Contextual source helpers
@@ -2309,7 +2309,7 @@ They can be passed directly to mil:prime:typed-fill-vocabulary; the semantics
 works with the existing mil:consistent positive/negative example checker.
 ic:run-background returns MIL.SourceOutputs, retaining answer order and duplicate
 occurrences, or refuses a changed source view. Functional example checking keeps
-its existing contract: nonempty results, all equal to the expected value; it
+its existing criterion: nonempty results, all equal to the expected value; it
 does not turn that finite observation into a universal equivalence theorem.
 
 Raw helpers retain their original arity and ready/delayed port conventions.
@@ -2398,7 +2398,7 @@ refused. Display renaming is recounted in both source representations.
 The generated unary entry consumes one entered value. Its declaration is
 (-> Atom %Undefined%): Atom prevents source-shaped data from being evaluated
 as the argument; the ordinary return protocol executes the generated body.
-This is an argument-demand contract, not evidence of purity. Evaluate an
+Argument demand alone cannot establish purity. Evaluate an
 argument computation separately before passing its value. A multi-argument
 source helper receives (MIL.Args argument ...); a zero-argument helper receives
 (MIL.Args). Source quotation and ready/delayed ports retain their existing
@@ -2445,7 +2445,7 @@ approximation. Queries preserve input occurrence order and negative-only inputs
 are actually evaluated. Prediction returns IC:Predictions containing one answer
 bag per input occurrence. This is a finite-example criterion, not lossless source
 syntax compression, effect equivalence or a universal theorem about a program.
-The LC1/LC2/LM1 source-syntax compressor retains its separate exact contract.
+The LC1/LC2/LM1 source-syntax compressor retains its separate exact specification.
 
 Fitting admits the closed source family without println!, and refuses intrinsic
 heads masquerading as data constructors. It does not speculatively run effectful
@@ -2793,7 +2793,7 @@ transport is refused rather than silently filling sparse support.
   (ic:predict Numeric:ParameterizedPrograms checked-artifact new-inputs)
 
 Prepare ready tensor values before placing them in domain records. Preparation
-checks operator contracts, chronological references, sorts, the single root,
+checks operator rules, chronological references, sorts, the single root,
 distinct domain names, and complete parameter declarations. Repeated uses of
 a name share one slot and one assignment. Unused declarations are refused.
 Empty domains are valid empty regions; no domains supply one empty assignment.
@@ -2827,7 +2827,7 @@ materialized records with independent template execution. Record counts,
 references and repeated parameter identities are preserved. Physical codec
 admission and tensor storage implementations remain separate boundaries.
 Typed domain selection and template inference also establish the existing
-checked-DAG execution contract after instantiation; partial kernels retain
+checked-DAG execution specification after instantiation; partial kernels retain
 their ordinary failure results rather than gaining an assumed totality law.
 
   make test-tensor-program-parameters
@@ -2859,7 +2859,7 @@ strided views, empty shapes and scalar tensors use the same interface.
 
 TP:Where, TP:WhereBool and TP:WhereI64 give typed three-operand recipes for
 F64Tensor, BoolTensor and I64Tensor results. The authored operator module
-projects these same contracts. Existing TP1 recipes and ordinal positions
+projects these same rules. Existing TP1 recipes and ordinal positions
 are unchanged; new recipes are appended to the qualification family.
 
   make test-tensor-where
@@ -2934,7 +2934,7 @@ panel used seven paired runs of
 4,096 calls retain a median paired default-route ratio of about 1.017: the
 learned source is slightly slower, not faster. Peak child RSS is about 2% higher.
 Every sample is retained. This panel supplies no retained-heap accounting,
-verified compiler-admission result or same-contract bulk implementation; these
+verified compiler-admission result or bulk implementation with the same semantics; these
 are explicit omissions, not successful measurements. Native training extraction,
 checking and export process time is recorded separately by the qualification
 receipt. Exported helpers remain review candidates, not automatic source edits.

@@ -1,0 +1,49 @@
+import "QueryPorts.module" as permissions
+Module RoutedAudit {
+  Theory Desk() {
+    permissions.Caller()
+    Terms {
+      Probe . x:T |- "probe" x : T;
+      Stamp . x:T |- "stamp" x : T;
+      Dossier . x:T, t:Tag, xs:Vec(T) |- "dossier" x t "[" xs sep(",") "]" : T ![wrapped];
+      Report . x:T, t:Tag, xs:Vec(T) |- "report" x t "[" xs sep(",") "]" : T ![wrapped];
+    }
+    Rewrites {
+      Visit . x:T |- "Probe"(x) ~> "Stamp"(x);
+      Review . x:T, t:Tag, xs:Vec(T) |
+        "Probe"(x) ~> "Stamp"(x), "Run"("A"(),t) ~> "Out"(t),
+        forAll(xs,y,want(y,t)), forAll(xs,y,want(y,t))
+        |- "Dossier"(x,t,xs) ~> "Report"(x,t,xs);
+    }
+  }
+  Theory Panel() {
+    permissions.Receiver()
+    Terms {
+      Mid . x:T |- "mid" x : T;
+      Again . x:T |- "again" x : T;
+      Result . x:T |- "result" x : T;
+      Intake . x:T, t:Tag, xs:Vec(T) |- "intake" x t "[" xs sep(",") "]" : T ![wrapped];
+      Pending . x:T, t:Tag, xs:Vec(T) |- "pending" x t "[" xs sep(",") "]" : T ![wrapped];
+      Resume . x:T, t:Tag, xs:Vec(T) |- "resume" x t "[" xs sep(",") "]" : T ![wrapped];
+      Publish . x:T, t:Tag, xs:Vec(T) |- "publish" x t "[" xs sep(",") "]" : T ![wrapped];
+    }
+    Equations {
+      Advance . x:T |- "Mid"(x) = "Again"(x);
+      Reopen . x:T, t:Tag, xs:Vec(T) |- "Pending"(x,t,xs) = "Resume"(x,t,xs);
+    }
+    Rewrites {
+      PairReview . x:T |- "Pair"(x,x) ~> "Mid"(x);
+      Release . x:T |- "Again"(x) ~> "Result"(x);
+      CheckIn . x:T, t:Tag, xs:Vec(T) |
+        "Pair"(x,x) ~> "Mid"(x),
+        "Run"("Wrap"("C"()),t) ~> "Out"(t), "Run"("Wrap"("C"()),t) ~> "Out"(t),
+        forAll(xs,y,got(t,"Pair"(y,y),"Box"(^v."Pair"(v,y)),y))
+        |- "Intake"(x,t,xs) ~> "Pending"(x,t,xs);
+      CheckOut . x:T, t:Tag, xs:Vec(T) |
+        "Again"(x) ~> "Result"(x),
+        forAll(xs,y,got(t,"Pair"(y,y),"Box"(^v."Pair"(v,y)),y))
+        |- "Resume"(x,t,xs) ~> "Publish"(x,t,xs);
+    }
+  }
+  theory Desk()
+}

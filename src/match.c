@@ -4,6 +4,7 @@
 #include "binding/slot_store_internal.h"
 #include "stats.h"
 #include "term_universe.h"
+#include "integer_payload.h"
 #include "term_canon.h"
 #include "variant_shape.h"
 #include "native/kernel/pair.h"
@@ -16957,6 +16958,13 @@ bool match_stored_grounded_equal(Atom *left,
         return false;
     {
         int right_kind = tu_ground_kind(candidate_universe, right_id);
+        /* A stored bigint is outside int64. A computed bigint has
+         * the same guarantee when arithmetic narrows the full word.
+         * Neither disjoint case needs a decoded record. */
+        if ((left->ground.gkind == GV_INT && right_kind == GV_BIGINT) ||
+            (left->ground.gkind == GV_BIGINT && right_kind == GV_INT &&
+             atom_ground_kind_has_exact_key(GV_BIGINT)))
+            return false;
         if (left->ground.gkind != right_kind &&
             (left->ground.gkind == GV_BIGINT ||
              left->ground.gkind == GV_RATIONAL ||
@@ -16994,6 +17002,12 @@ bool match_stored_grounded_equal(Atom *left,
                    left, rhs, tu_string_len(candidate_universe, right_id));
     }
     case GV_BIGINT: {
+#if CETTA_PACK_NUMERALS
+        const CettaTermHdr *hdr = tu_hdr(candidate_universe, right_id);
+        if (hdr && !hdr->arity_or_len)
+            return integer_payload_matches(left, (const uint8_t *)(hdr + 1),
+                                           hdr->aux32 & CETTA_TERM_HDR_DATA_MASK);
+#endif
         const char *lhs = atom_bigint_cstr(left);
         const char *rhs = tu_bigint_cstr(candidate_universe, right_id);
         return lhs && rhs && strcmp(lhs, rhs) == 0;

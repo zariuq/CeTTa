@@ -12,7 +12,8 @@
           ((some $i) (gslt:index-of $ports $readings 0)))
      (case $ports
        (((JudgmentPorts $j (PortTelescope $names $types) $ins $outs ordinary)
-         (let* (($values (gslt:inference-patterns (gslt:language-terms $language) $context $args))
+         (let* (($values (gslt:port-patterns (PortTelescope $names $types)
+                          (gslt:inference-patterns (gslt:language-terms $language) $context $args)))
                 ($fields (gslt:inference-arguments unique $language $context LNil
                             (gslt:port-instance (PortTelescope $names $types) $values) $values)))
            (if (== $names LNil)

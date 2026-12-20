@@ -305,7 +305,7 @@ The Lean provider pins process-lifetime module code/constants. Its one-time Lean
 and scalar-codec initialization is annotated as a permanent allocation scope for LeakSanitizer;
 request allocations and owned parser/compiler/language resources remain checked.
 
-HE/PeTTa guest embedding is a subsequent package. Its contracts must separately
+HE/PeTTa guest embedding is a subsequent package. Its specifications must separately
 state read/print normalization, preservation of one same-dialect execution and
 cross-dialect preservation under an explicit adapter. Running a program twice
 is not generally idempotent. No such working presets are supplied here.

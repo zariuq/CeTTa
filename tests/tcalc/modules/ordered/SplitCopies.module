@@ -1,0 +1,17 @@
+import "SplitRequests.module" as base
+Module SplitCopies {
+  Theory Copied() {
+    base.Jobs()
+    Judgments { marked(T); approved(T); }
+    Rewrites {
+      RepeatedGuard . v:T, x:T, y:T |
+        "Pair"(x,x) ~> "Mid"(x), "Check"(v,y) ~> "Done"(), approved(y), approved(y)
+        |- "Start"(v,x,y) ~> "Pending"(v,x,y);
+      RepeatedBoth . v:T, x:T, y:T |
+        "Pair"(x,x) ~> "Mid"(x), "Pair"(x,x) ~> "Mid"(x),
+        "Check"(v,y) ~> "Done"(), approved(y), approved(y)
+        |- "Start"(v,x,y) ~> "Pending"(v,x,y);
+    }
+  }
+  theory Copied()
+}

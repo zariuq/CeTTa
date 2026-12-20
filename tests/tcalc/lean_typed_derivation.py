@@ -465,6 +465,24 @@ def exploratory(error):
     return error.stage == "typed-proposal" or (error.stage == "proposal" and error.verdict == "incomplete")
 
 
+@dataclass(frozen=True)
+class ProjectionInfo:
+    """Fields used by the ProjectionBeta rule of CheckedCalls."""
+    parameters: tuple
+    constructor: tuple
+    universes: tuple
+    fields: tuple
+    domains: tuple
+    result: tuple
+
+    @classmethod
+    def from_record(cls, record):
+        tag, _, parameters, _, _, constructor, universes, fields, _, _, domains, result = record
+        if tag != "sr.mk":
+            raise ValueError(f"unexpected structure descriptor {tag}")
+        return cls(parameters, constructor, universes, fields, domains, result)
+
+
 def declared_head(term):
     while term[0] == "e.app":
         term = term[1]
@@ -974,7 +992,7 @@ class TypedDerivation:
         if info.value[0] != "opt.some":
             return None
         try:
-            path = self.argument_path(ctx, item, info.value[2][5])
+            path = self.argument_path(ctx, item, ProjectionInfo.from_record(info.value[2]).constructor)
             if not path:
                 return self.projection_beta(ctx, x)
             proof = self.project(ctx, name, index, path)
@@ -1255,21 +1273,32 @@ class TypedDerivation:
         info = self.ask(("Opt", ("StructRec",)), "chk.structRec", self.k[3], name)
         if info.value[0] != "opt.some":
             return None
-        record = info.value[2]
-        nparams, constructor, nfields = record[2], record[5], record[8]
+        record = ProjectionInfo.from_record(info.value[2])
         spine = self.ask(("Pair", ("Expr",), ("Exprs",)), "e.spine", subject, ("es.nil",))
         head, args = spine.value[3:]
-        if head[:2] != ("e.const", constructor):
+        if head[:2] != ("e.const", record.constructor):
             return None
-        valid = self.ask("Bool", "nat.lt", index, nfields)
-        arity = self.ask("Nat", "nat.add", nparams, nfields)
+        valid = self.ask("Bool", "nat.lt", index, record.fields)
+        arity = self.ask("Nat", "nat.add", record.parameters, record.fields)
         length = self.ask("Nat", "es.len", args)
         if valid.value != truth(True) or arity.value != length.value:
             raise pending("the requested constructor field is out of range")
-        slot = self.ask("Nat", "nat.add", nparams, index)
+        slot = self.ask("Nat", "nat.add", record.parameters, index)
         found = self.ask(("Opt", ("Expr",)), "es.get", args, slot.value)
         if found.value[0] != "opt.some":
             raise pending("missing field in a fully applied constructor")
+        # A projection must check the complete constructor application,
+        # including the universe arguments and fields it will discard.
+        levels = head[2]
+        level_count = self.ask("Nat", "lvs.len", levels)
+        if level_count.value != record.universes:
+            raise pending("the constructor has the wrong number of universe arguments")
+        telescope = self.ask("Expr", "e.forallTel", record.domains, record.result)
+        specialized = self.ask("Expr", "e.instL", levels, telescope.value)
+        fuel = number(self.fuel)
+        walked = self.ask(RESULT, "chk.walk", self.k, fuel, ctx, ("gd.arg",), count(0), specialized.value, args)
+        if walked.value[0] != "res.ok":
+            raise pending("constructor arguments returned " + walked.value[0])
         y = found.value[2]
         # A previous congruence already types its endpoint. Cite that
         # exact path in reverse and forward to recover the diagonal.
@@ -1281,8 +1310,8 @@ class TypedDerivation:
         ty = left.term[5]
         right = self.cast(self.equal(ctx, y, y), ty)
         return self.compare(
-            "ProjectionBeta", ctx, x, y, ty, ("ev.field", left.term[6], right.term[6]),
-            info, spine, valid, arity, length, slot, found, left, right
+            "ProjectionBeta", ctx, x, y, ty, ("ev.field", fuel, left.term[6], right.term[6]),
+            info, spine, valid, arity, length, slot, found, level_count, telescope, specialized, walked, left, right
         )
 
     def projection(self, ctx, x, y):
@@ -1904,6 +1933,25 @@ def verify_projection(binary, program, name, constructor, location):
             binary, program, location / f"field{i}.refused", got, 30_000_000,
             change=(*got.term[:4], x if i else prop, *got.term[5:]),
         )
+
+    # Keep the first field fixed. The other field and every universe
+    # argument still participate in the typing of the application.
+    fewer_levels = "e.const", constructor, sequence("lvs", [ZERO])
+    for argument in [prop, universe, x, prop]:
+        fewer_levels = "e.app", fewer_levels, argument
+    for index, malformed, expected in (
+        (2, maker, "the requested constructor field is out of range"),
+        (0, maker[1], "the requested constructor field is out of range"),
+        (0, fewer_levels, "the constructor has the wrong number of universe arguments"),
+        (0, ("e.app", maker[1], x), "constructor arguments returned res.no"),
+    ):
+        try:
+            run.projection_beta(gamma, ("e.proj", name, count(index), malformed))
+        except ComputationError as reason:
+            if reason.stage != "typed-proposal" or str(reason) != expected:
+                raise
+        else:
+            raise AssertionError(f"unchecked projection, expected {expected}")
 
     # Abstract the second argument. The first is a local of the same
     # type, so omitting its lift would silently capture it as the second.

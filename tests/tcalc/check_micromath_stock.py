@@ -142,6 +142,11 @@ def main():
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     theory = compile_module(args.cetta.resolve(strict=True), module, work)
+    # The observer links the checkout's sources. Refresh its tools from
+    # the same sources so a format change cannot split the two readers.
+    if (upstream / "Makefile").is_file() and (args.require_complete or
+            all((upstream / tool).is_file() for tool in TOOLS)):
+        subprocess.run(["make", "-C", upstream, *TOOLS], check=True)
     missing = [tool for tool in TOOLS if not (upstream / tool).is_file()]
     if not args.client.is_file():
         missing.append("the tcalc_set_history test client")

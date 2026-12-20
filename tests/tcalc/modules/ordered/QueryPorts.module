@@ -1,0 +1,70 @@
+Module QueryPorts {
+  Theory Common() {
+    Types { T; Tag; }
+    Terms {
+      Blue . |- "blue" : Tag;
+      Audit . t:Tag, xs:Vec(T) |- "audit" t "[" xs sep(",") "]" : T ![wrapped];
+      Tie . x:T, y:T |- "tie" x y : T;
+      Run . x:T, t:Tag |- "run" x t : T;
+      Out . t:Tag |- "out" t : T;
+      Box . ^v.p:[T -> T] |- "box" p : T;
+    }
+    Rewrites {
+      Body : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+    }
+  }
+  Theory Caller() {
+    Common()
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+    }
+    Equations { Alias . |- "B"() = "A"(); }
+    Judgments { want(T,Tag); }
+    Rewrites {
+      Grant . x:T, t:Tag | want(x,t) |- "Run"(x,t) ~> "Out"(t);
+    }
+  }
+  Theory Receiver() {
+    Common()
+    Terms {
+      C . |- "c" : T;
+      D . |- "d" : T;
+      Wrap . x:T |- "wrap" x : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+    }
+    Equations { Rename . |- "D"() = "Wrap"("C"()); }
+    Judgments { got(Tag,T,T,T); }
+    Rewrites {
+      Issued . x:T, t:Tag |
+        got(t,"Pair"(x,x),"Box"(^v."Pair"(v,x)),x)
+        |- "Run"(x,t) ~> "Out"(t);
+    }
+  }
+  Theory AuditSource() {
+    Caller()
+    Rewrites {
+      Collect . t:Tag, xs:Vec(T) |
+        want("A"(),t), want("A"(),t), forAll(xs,x,want(x,t))
+        |- "Audit"(t,xs) ~> "Out"(t);
+    }
+  }
+  Theory AuditTarget() {
+    Receiver()
+    Rewrites {
+      Log . t:Tag, xs:Vec(T) |
+        got(t,"Pair"("Wrap"("C"()),"Wrap"("C"())),"Box"(^v."Pair"(v,"Wrap"("C"()))),"Wrap"("C"())),
+        got(t,"Pair"("Wrap"("C"()),"Wrap"("C"())),"Box"(^v."Pair"(v,"Wrap"("C"()))),"Wrap"("C"())),
+        forAll(xs,x,got(t,"Pair"(x,x),"Box"(^v."Pair"(v,x)),x))
+        |- "Audit"(t,xs) ~> "Out"(t);
+    }
+  }
+  Theory Published() {
+    Receiver()
+    Judgments { kept(T,Tag); }
+    Rewrites {
+      Publish . x:T, t:Tag | kept(x,t) |- "Run"(x,t) ~> "Out"(t);
+    }
+  }
+  theory Caller()
+}

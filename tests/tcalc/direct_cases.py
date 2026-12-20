@@ -114,6 +114,46 @@ TYPED_ENTRIES = {
 
 
 CASES = {
+    # These rules need a provider or a dependent sort to have a closed observation.
+    "fixtures/modules/ordered/Conversion": Case(
+        "Parent", '(prove "T" ("B") ~> ("A"))',
+        '(relation-table "known" (sorts "T") (tuple ("A")))',
+        '(prove "T" ("B") ~> ((Free "T") "other"))', citations=("Use",),
+        witness='(witness (rewrite "Parent" (at) ("A") (premises (step "T" ("A") ("B") '
+                '(witness (rewrite "Use" (at) ("B") (premises (fact "known" (sorts "T") '
+                '(tuple ("A"))))))))))'),
+    "fixtures/modules/ordered/ConversionInterface": Case(
+        "Use", '(prove "T" ("A") ~> ("B"))',
+        '(relation-table "known" (sorts "T") (tuple ("A")))',
+        '(prove "T" ((Free "T") "other") ~> ("B"))'),
+    "fixtures/modules/ordered/ConvertedJobs": Case(
+        "Launch", '(prove "T" ("Begin") ~> ("End"))',
+        '(relation-table "known" (sorts "T") (tuple ("A")))',
+        '(prove "T" ("Begin") ~> ("B"))'),
+    "fixtures/modules/ordered/ConvertedPhases": Case(
+        "Early", '(prove "T" ("Start") ~> ("Between"))',
+        '(relation-table "ready" (sorts "T") (tuple ("Twin" ("Seed") ("Seed"))))',
+        '(prove "T" ("Start") ~> ("Stop"))'),
+    "fixtures/modules/ordered/DependentRows": Case(
+        "Here", '(prove "Nat" ("Zero") ~> ("Succ" ("Zero")))',
+        '(relation-table "mark" (sorts "Nat") (tuple ("Zero")) (tuple ("Zero")))',
+        '(prove "Nat" ("Succ" ("Zero")) ~> ("Zero"))'),
+    "fixtures/modules/ordered/IndexedScopes": Case(
+        "Tag", '(canonical (Pi "Nat" (n. ("TagValue" n))) (i. ("Tag" i)))',
+        refused='(canonical (Pi "Nat" (n. ("TagValue" n))) (i. ("Tag" ("Zero"))))'),
+    "fixtures/modules/ordered/LocalLaws": Case(
+        "Under", '(prove "T" ("Start") ~> ("Pending"))',
+        '(relation-table "mark" (sorts "T") (tuple ("Box" (x. ("Tie" x ("Resume"))))))\n'
+        '(relation-table "recorded" (sorts "T"))\n(relation-table "trigger" (sorts "T"))',
+        '(prove "T" ("Start") ~> ("Start"))'),
+    "fixtures/modules/ordered/QueryIndices": Case(
+        "Call", '(prove "Nat" ("Zero") ~> ("Succ" ("Zero")))',
+        '(relation-table "mark" (sorts "Nat" ("TagValue" ("Zero"))) (tuple ("Zero") ("Tag" ("Zero"))))',
+        '(prove "Nat" ("Zero") ~> ("Zero"))'),
+    "fixtures/modules/ordered/QueryPorts": Case(
+        "Grant", '(prove "T" ("Run" ("A") ("Blue")) ~> ("Out" ("Blue")))',
+        '(relation-table "want" (sorts "T" "Tag") (tuple ("A") ("Blue")))',
+        '(prove "T" ("Run" ((Free "T") "other") ("Blue")) ~> ("Out" ("Blue")))'),
     "module/LeanKernel": Case(
         "E-SPINE",
         '(prove ("Pair" ("Expr") ("Exprs")) ("e.spine" ("e.app" ("e.sort" ("lv.zero")) '

@@ -50,7 +50,7 @@ NUMBERS = [str(i) for i in INTS] + FLOATS
 OPERATIONS = ["+", "-", "*", "/", "//", "%", "<", ">", "<=", ">=", "=="]
 
 
-def run(lines, reference):
+def run(lines, reference, trace=None):
     with tempfile.NamedTemporaryFile("w", suffix=".metta", delete=False) as f:
         f.write("\n".join(lines) + "\n")
         path = f.name
@@ -59,10 +59,15 @@ def run(lines, reference):
         env.pop("CETTA_TRANSFORM_LET_REFERENCE", None)
         if reference:
             env["CETTA_TRANSFORM_LET_REFERENCE"] = "1"
+        if trace is not None:
+            env["CETTA_TRANSFORM_TRACE"] = "1"
         p = subprocess.run([BINARY, "--lang", "petta", "--profile", "extended", path],
                            cwd=ROOT, env=env, capture_output=True, text=True, timeout=600)
     finally:
         os.unlink(path)
+    if trace is not None:
+        trace.extend(line for line in p.stderr.splitlines() if line in (
+            "[transform] reused integer test", "[transform] evaluate let (fire)"))
     return p.returncode, [l for l in p.stdout.splitlines() if l.startswith("(g ")], \
         p.stderr.strip().splitlines()[-1:]
 
@@ -136,10 +141,45 @@ def as_match_does(name, head, atoms, tests):
     return True
 
 
+def check_test_reuse(head):
+    """Unchanged inputs and a still primitive comparison are both necessary."""
+    for label, probe, answers, counts in [
+        ("same operands", [
+            "!(add-atom &s (row 8))",
+            "!(g (collapse (transform &s (, (take (row $x)) (let True (> $x 7))) (got $x))))",
+        ], ["(g ((got 8)))"], (1, 0)),
+        ("smaller collection", [
+            "!(add-atom &s (task a))",
+            "!(add-atom &s (task b))",
+            "(= (how-many $xs) (size-atom $xs))",
+            "!(g (collapse (transform &s (, (take (task $t)) (collect (task $u) $tasks)"
+            " (let $n (how-many $tasks)) (let True (> $n 1))) (got $t $n))))",
+            "!(g (collapse (get-atoms &s)))",
+        ], ["(g ((got a 2)))", "(g ((task b)))"], (1, 3)),
+        ("new equation before firing", [
+            "(= (change-op) (let $_ (add-atom &self (= (> 8 7) False)) True))",
+            "!(g (collapse (transform &s (, (let True (> 8 7)) (let True (change-op))) old)))",
+            "!(g (collapse (> 8 7)))",
+        ], ["(g (old))", "(g (true false false))"], (0, 2)),
+    ]:
+        trace = []
+        code, actual, _ = run(head + probe, False, trace)
+        other, reference, _ = run(head + probe, True)
+        observed = (trace.count("[transform] reused integer test"),
+                    trace.count("[transform] evaluate let (fire)"))
+        if code or other or actual != reference or actual != answers or observed != counts:
+            print("FAIL: comparison reuse", label, actual, reference, observed)
+            return False
+    print("PASS: integer guard reuse tracks both operands and operator definitions")
+    return True
+
+
 def main():
     global BINARY
     BINARY = os.path.abspath(sys.argv[1])
     head = ["!(import! &self (library lib_transform))", "!(bind! &s (new-space))"]
+    if not check_test_reuse(head):
+        return 1
     checked = 0
     for op in OPERATIONS:
         # A zero divisor raises, which ends the program on either route; a

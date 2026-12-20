@@ -3,7 +3,7 @@
  * does not meet its atom; absence and counts read through the store's cursor;
  * takes that must be distinct occurrences; tells; and each way the host can
  * answer (its policy refuses, it fails after effects, its view is invalidated,
- * it cancels), with the store unchanged wherever the contract says so. */
+ * it cancels). Check that refusals before commit leave the store intact. */
 #include "tcalc_core.h"
 #include "tcalc_syntax.h"
 

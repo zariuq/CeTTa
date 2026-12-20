@@ -286,7 +286,8 @@ bool tc_relation_endpoint(const TcTerms *terms, TcTerm form, TcRelationEndpoint 
     uint32_t length = tc_length(terms, form);
     if (length < 3) return false;
     TcTerm sort = tc_item(terms, form, 1), head = tc_item(terms, form, 2);
-    if (!tc_ground(terms, sort) || tc_has_binding(terms, sort)) return false;
+    /* Scope is checked once, when validating the relation declaration. */
+    if (!tc_ground(terms, sort)) return false;
     TcKind kind = tc_kind(terms, head);
     if (kind == TC_SYMBOL || kind == TC_STRING)
         *endpoint = (TcRelationEndpoint){.form = form, .sort = sort, .head = head, .first = 3, .count = length - 3};
@@ -338,6 +339,10 @@ static TcDecision check_relation_step(TcTerms *terms, const ProgramView *program
     TcRelationEndpoint input, output;
     if (!tc_form_head(terms, sorts, "sorts") || !tc_form_head(terms, from, "from") || !tc_form_head(terms, to, "to") ||
         !tc_relation_endpoint(terms, from, &input) || !tc_relation_endpoint(terms, to, &output)) return TC_DECIDED_DECLINED;
+    TcDecision closed = tc_locally_closed(terms, input.sort);
+    if (closed != TC_DECIDED_ADMITTED) return closed;
+    closed = tc_locally_closed(terms, output.sort);
+    if (closed != TC_DECIDED_ADMITTED) return closed;
     uint32_t arity = tc_length(terms, sorts) - 1;
     if (arity > UINT32_MAX - 3 || input.count > arity || output.count != arity - input.count) return TC_DECIDED_DECLINED;
     bool *seen = calloc(arity ? arity : 1, sizeof(*seen));
@@ -351,7 +356,11 @@ TcDecision tc_check_relation_definition(TcTerms *terms, const ProgramView *progr
                                         uint64_t *remaining) {
     if (tc_length(terms, definition) < 3) return TC_DECIDED_DECLINED;
     TcTerm sorts = tc_item(terms, definition, 2);
-    if (!tc_form_head(terms, sorts, "sorts") || tc_has_binding(terms, sorts)) return TC_DECIDED_DECLINED;
+    if (!tc_form_head(terms, sorts, "sorts")) return TC_DECIDED_DECLINED;
+    /* A dependent function in the key can bind indices of its own.
+     * The key is independent of the caller, including for an empty table. */
+    TcDecision closed = tc_locally_closed(terms, sorts);
+    if (closed != TC_DECIDED_ADMITTED) return closed;
     if (tc_form_head(terms, definition, "relation-step")) return check_relation_step(terms, program, definition);
     if (tc_form_head(terms, definition, "collection-members")) {
         if (tc_length(terms, definition) != 3 || tc_length(terms, sorts) != 3) return TC_DECIDED_DECLINED;

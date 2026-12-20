@@ -2682,6 +2682,72 @@ static void test_bigint_views(Atom *decimal, const char *digits) {
 }
 #endif
 
+#if CETTA_BUILD_WITH_GMP
+/* A decimal import, a limb-backed result and a decoded copy must name
+ * exactly the same integer through both record layouts. */
+static void test_integer_payloads(void) {
+    TermUniverse u;
+    Arena stored, values;
+    arena_init(&stored);
+    arena_init(&values);
+    term_universe_init(&u);
+    term_universe_set_persistent_arena(&u, &stored);
+    static const unsigned bits[] = {77, 8190, 8191, 8192, 8193, 8446, 16455, 65537};
+    mpz_t number;
+    mpz_init(number);
+    for (size_t j = 0; j < sizeof(bits) / sizeof(*bits); ++j) {
+        AtomId pair[2];
+        for (int negative = 0; negative < 2; ++negative) {
+            mpz_set_ui(number, 37);
+            mpz_setbit(number, bits[j]);
+            if (negative) mpz_neg(number, number);
+            Atom *value = atom_bigint_from_mpz(&values, number);
+            uint32_t hash = atom_hash(value);
+            AtomId id = term_universe_store_atom_id(&u, NULL, value);
+            pair[negative] = id;
+            assert(id != CETTA_ATOM_ID_NONE);
+            Atom *word = atom_int(&values, negative ? INT64_MIN : INT64_MAX);
+            AtomId small = term_universe_store_atom_id(&u, NULL, word);
+            assert(small != CETTA_ATOM_ID_NONE);
+            term_universe_diag_reset(&u);
+            assert(!match_stored_grounded_equal(word, &u, id));
+            assert(!match_stored_grounded_equal(value, &u, small));
+            if (atom_ground_kind_has_exact_key(GV_BIGINT))
+                assert(snapshot_term_universe_witnesses(&u).lazy_decode_count == 0);
+            const char *digits = atom_bigint_cstr(value);
+            assert(tu_intern_bigint(&u, digits) == id);
+            Atom *literal = atom_bigint(&values, digits);
+            assert(atom_hash(literal) == hash);
+            for (unsigned pass = 0; pass < 3; ++pass) {
+                if (pass) assert(term_universe_migrate_store_format(&u,
+                    pass == 1 ? TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1
+                              : TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1));
+                const CettaTermHdr *hdr = tu_hdr(&u, id);
+                assert(hdr && hdr->hash32 == hash);
+                assert(term_universe_lookup_atom_id(&u, value) == id);
+                assert(term_universe_lookup_atom_id(&u, literal) == id);
+                assert(term_universe_atom_id_eq(&u, id, value));
+                assert(match_stored_grounded_equal(literal, &u, id));
+                assert(!strcmp(tu_bigint_cstr(&u, id), digits));
+                Atom *copy = term_universe_copy_atom_epoch(
+                    &u, &values, id, (CettaFrameIdentity){17});
+                assert(copy && atom_bigint_equal(copy, value) && atom_hash(copy) == hash);
+            }
+            mpz_add_ui(number, number, 1);
+            Atom *other = atom_bigint_from_mpz(&values, number);
+            assert(!term_universe_atom_id_eq(&u, id, other));
+            assert(!match_stored_grounded_equal(other, &u, id));
+        }
+        assert(pair[0] != pair[1]);
+    }
+    mpz_clear(number);
+    term_universe_free(&u);
+    arena_free(&values);
+    arena_free(&stored);
+    puts("PASS: arithmetic and decimal integers agree across size, sign, copying and record migration");
+}
+#endif
+
 /* A copied integer may outlive its decoding epoch and the entire store. */
 static void test_bigint_epochs(void) {
     Arena persistent, receiver;
@@ -3629,6 +3695,9 @@ int main(void) {
     arena_free(&scratch);
     arena_free(&persistent);
     test_bigint_epochs();
+#if CETTA_BUILD_WITH_GMP
+    test_integer_payloads();
+#endif
     g_var_intern = NULL;
     var_intern_free(&var_intern);
     g_symbols = NULL;

@@ -184,6 +184,19 @@
              (gslt:bad "a declaration has two images" $name)))
         ($bad $bad)))))
 
+; Retain both checked telescopes for relation calls occurring
+; inside computations. Unlike an inference on a judgment mode, a
+; relation-table citation explicitly repeats the tuple's sort vector.
+(= (gslt:query-signatures $places $readings LNil) LNil)
+(= (gslt:query-signatures $places $readings (LCons ($name $image) $rest))
+   (let $tail (gslt:query-signatures $places $readings $rest)
+     (case $image
+       (((PortImage $to $_ $_ $_ $_)
+         (let* (((some (JudgmentPorts $_ $source $_ $_ $_)) (gslt:judgment-ports $name $places))
+                ((some (JudgmentPorts $_ $target $_ $_ $_)) (gslt:judgment-ports $to $readings)))
+           (LCons ((QueryTypes $name) (Telescopes $source $target)) $tail)))
+        ($_ $tail)))))
+
 (= (gslt:port-context $map LNil LNil) LNil)
 (= (gslt:port-context $map (LCons $n $ns) (LCons $t $ts))
    (LCons ($n (gslt:edit-annotation $map $t)) (gslt:port-context $map $ns $ts)))
@@ -889,7 +902,9 @@
                         ($closed (if (== $parser none) True (langdef:close-authored-parser $parser))))
                    (case (Pair $result $ports)
                      (((Pair (Ok $ops) (Ok $j))
-                       (case (gslt:literal-images (gslt:interp-syntax $s $ops $j) $before $after)
+                       (case (gslt:literal-images
+                               (Interpretation $s $ops $j LNil LNil (gslt:query-signatures $places $readings $j))
+                               $before $after)
                          (((gslt:bad $reason $detail) (gslt:bad $reason $detail))
                           ($valid (Ok $valid $readings)))))
                       ((Pair (Ok $_) $bad) $bad)

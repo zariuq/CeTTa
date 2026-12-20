@@ -6867,7 +6867,7 @@ test-comprehensive: test-abt-mutations
 test-abt: $(ABT_TEST_BIN) test-abt-mm2-boundary test-rhocalc-abt-substitution test-abt-default-signatures test-lib-parse-abt-bridge test-abt-integration-ledger
 	@result=$$(./$(ABT_TEST_BIN) 2>&1); \
 	printf '%s\n' "$$result"; \
-	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 200 200 0)')" -ne 1 ] || \
+	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 210 210 0)')" -ne 1 ] || \
 	   [ "$$(printf '%s\n' "$$result" | grep -Fxc 'PASS: iterative capture-avoiding ABT core')" -ne 1 ]; then \
 		echo "FAIL: ABT core exact summary absent or duplicated"; \
 		exit 1; \
@@ -33492,7 +33492,14 @@ test-transform-joins: $(BIN) tests/transform_joins.metta tests/transform_joins.e
 	done
 	@echo "PASS: transform joins answer once for each pair of copies sharing a key, and for no other, as the space was when the call began"
 
+.PHONY: test-transform-atlas
+test-transform-atlas: $(BIN) examples/atlas.metta tests/support/check_transform_atlas.py \
+		examples/nested_observatory.metta examples/observatory_experts.metta tests/tcalc/check_nested_observatory.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_atlas.py ./$(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/tcalc/check_nested_observatory.py ./$(BIN)
+
 .PHONY: test-transform-profiles
+test-transform-profiles: test-transform-atlas
 test-transform-profiles: test-builtin-policy-lookup $(BIN) lib/lib_transform.metta lib/petta/lib_transform.metta \
 	tests/transform_once_valid.metta tests/transform_once_valid.expected \
 	tests/he/transform_profile.metta tests/he/transform_profile.extended.expected tests/he/transform_profile.plain.expected \

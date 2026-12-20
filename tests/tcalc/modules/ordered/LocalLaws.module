@@ -1,0 +1,58 @@
+import "ConvertedJobs.module" as jobs
+import "ConvertedPhases.module" as target
+Module LocalLaws {
+  Theory Prefix() {
+    Types { Label; }
+    Terms {
+      Left . |- "left" : Label;
+      Right . |- "right" : Label;
+    }
+    Equations { Extra . |- "Left"() = "Right"(); }
+  }
+  Theory Earlier() {
+    jobs.Server()
+    Terms {
+      Box . ^v.p:[T -> T] |- "box" p : T;
+      Tie . x:T, y:T |- "tie" x y : T;
+    }
+    Judgments { mark(T); trigger(T); }
+    Equations {
+      Gate . | mark("Resume"()) |- "Start"() = "Stop"();
+      GateTwice . | mark("Resume"()), mark("Resume"()) |- "Start"() = "Stop"();
+    }
+    Rewrites {
+      Key . | mark("Resume"()) |- "Start"() ~> "Pending"();
+      Inside . | "Start"() ~> "Pending"() |- "Stop"() ~> "Start"();
+      Under . | mark("Box"(^v."Tie"(v,"Resume"()))) |- "Start"() ~> "Pending"();
+      Revoke . | mark("Pending"()) |- "Resume"() ~> "Start"();
+      Release . | trigger("Stop"()) |- "Start"() ~> "Pending"();
+      ReleaseTwice . | trigger("Stop"()) |- "Start"() ~> "Pending"();
+    }
+  }
+  Theory Moved() { (Prefix() \/ Earlier()) }
+  Theory Bare() {
+    (target.Final() \/ Prefix())
+    Terms {
+      Box . ^v.p:[T -> T] |- "box" p : T;
+      Tie . x:T, y:T |- "tie" x y : T;
+    }
+    Judgments { found(T); published(T); }
+    Equations {
+      Gate . | found("Resume"()) |- "Start"() = "Stop"();
+      GateTwice . | found("Resume"()), found("Resume"()) |- "Start"() = "Stop"();
+    }
+    Rewrites {
+      Key . | found("Resume"()) |- "Start"() ~> "Between"();
+      Inside . | "Start"() ~> "Between"() |- "Stop"() ~> "Start"();
+      Under . | found("Box"(^v."Tie"(v,"Resume"()))) |- "Start"() ~> "Between"();
+      Revoke . | found("Between"()) |- "Resume"() ~> "Start"();
+      Release . | published("Stop"()) |- "Start"() ~> "Between"();
+      ReleaseTwice . | published("Stop"()) |- "Start"() ~> "Between"();
+    }
+  }
+  Theory Equipped() {
+    Bare()
+    Equations { Access . |- "Between"() = "Resume"(); }
+  }
+  theory Earlier()
+}

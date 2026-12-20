@@ -774,13 +774,22 @@
    (format-args " (at {} {} ~> {}{}){}" ($sort (gslt:transform-text $lhs) (gslt:transform-text $rhs)
       (gslt:premise-suffix $premises) (gslt:transform-instance-text $rest))))
 
+(= (gslt:grouped-root $term)
+   (case $term
+     (((mlambda $_ $_ $_) True)
+      ((lambda $_ $body) (gslt:grouped-root $body))
+      ($_ False))))
+
 (= (gslt:transform-rewrite-text (rewrite $name $types $premises $lhs $rhs $binding) $instances)
    (case $instances
      ((LNil
        (case (gslt:bad-in ((gslt:edit-pattern (CheckRule $types) 0 $lhs)
                            (gslt:edit-pattern (CheckRule $types) 0 $rhs)))
          (((some (gslt:bad $why $where)) (gslt:refused $why ($name $where)))
-          (none (gslt:refused "the rewrite needs a source formation for its carrier occurrences" $name)))))
+          (none (gslt:refused
+            (if (or (gslt:grouped-root $lhs) (gslt:grouped-root $rhs))
+                "no grouped formation was found with a homogeneous domain and a result independent of the block"
+                "the rewrite needs a source formation for its carrier occurrences") $name)))))
       ($cases
        (case (gslt:bad-in $cases)
          ((none (Rewrite (format-args "(rewrite {}{})\n" ((repr $name) (gslt:transform-instance-text $cases)))))

@@ -12546,11 +12546,11 @@ static bool oem_unbound_cells(CettaOpenEquationCursor *cursor, Atom *root,
  * dispatched at run time, whose handler turns an error raised there into
  * the failure of that path.  Nested handlers are one handler
  * (DispatchErrorScope.recover_recover), so any such return decides.  The
- * returns are walked only where the host's policy recovers and the cursor
- * has made such a call, and only for a raise or a host goal. */
+ * receiver chain retains every such return and skips ordinary calls.
+ * Collection rebuilds it with the original order of the handlers. */
 static __attribute__((noinline, cold)) bool oem_returns_recover(
     const OemCont *cont) {
-    for (; cont; cont = cont->parent) {
+    for (cont = oem_receiver_cont(cont); cont; cont = cont->receiver_parent) {
         if (cont->recovers)
             return true;
     }

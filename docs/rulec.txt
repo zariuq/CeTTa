@@ -6,7 +6,7 @@ GrammarRuleV2, ScopedRewriteRuleV1; or that a front end writes, as the direct GS
 target does, section 8) and compiles every judgment of the module into a C procedure.
 The module stays the specification.  A binding table may give sorts a native representation and
 may answer judgments by generic components; the rules of every bound judgment stay compiled, as
-the contract, the check, and what another back end can compile instead.
+the specification, the check, and what another back end can compile instead.
 
 This file describes the IR, the checks, modes, decision DAGs, the C back end, representations,
 the component library and the binding table.  Sources: tools/rulec/compiler (the compiler, one file
@@ -355,7 +355,7 @@ its nominal sort when the underlying representation erases that distinction.
 5. The component library
 ------------------------
 
-Generic C, one header per component stating its contract and label; parameterised by tables rulec
+Generic C, one header per component stating its specification and label; parameterised by tables rulec
 generates from the signature (constructor ranks, argument sorts, order kinds) and by the
 parameters of a binding row (constructor ids).  Nothing in it depends on a particular module.
 
@@ -523,7 +523,7 @@ J(x, UNIT) = x, J(UNIT, y) = y, and canonicalizes argument order before any memo
 and a memo may bind one judgment of two arguments: the law answers fast-path cases before the
 tables are asked.
 
-The contract of a block is the judgment's rules.  LABEL:
+The rules of a judgment specify its block.  LABEL:
   proved   JUSTIFICATION names the theorems (the Lean files of Mettapedia: the HOLLight directory's
            RuleModule*.lean, Megalodon/RuleModuleBindings.lean);
   checked  every call compared with the rules in check mode, on the gates' corpora;
@@ -620,7 +620,7 @@ loop, the fields, the lists, the trailer and every refusal compiled from the rul
 (HOLRLoop, the safepoint) with pending wrappers.  Its instance exports the table cetta_holr_reader,
 through which the HOL Light module is fed every stream.
 
-To add a component: a header in native/rule_components with the contract and the label, the C file,
+To add a component: a header in native/rule_components with the specification and the label, the C file,
 a COMPONENT kind in rulec's bindings.c (the shape check) and emit_c.c (the glue), a line in this
 file.  Keep it generic: parameters come from the signature and the row, never from a module's
 names.

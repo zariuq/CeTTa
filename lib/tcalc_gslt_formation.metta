@@ -30,18 +30,37 @@
      (case $algebra
        (((indexed $ns $ts $out) $tail)
         ($plain (gslt:append (gslt:argument-types $params) $tail))))))
+; Each stored domain predates the binder it introduces. View all of
+; them at the current depth, also when inferring a missing body sort.
+(= (gslt:ambient-domains LNil $depth) LNil)
+(= (gslt:ambient-domains (LCons $type $more) $depth)
+   (LCons (gslt:lift-type 0 $depth $type) (gslt:ambient-domains $more (+ $depth 1))))
+
 (= (gslt:domain-sorts (language $name $types $terms $laws $rules) $context $bound)
-   (let* (($local (gslt:append (scheme:values $context) $bound))
+   (let* (($local (gslt:append (scheme:values $context) (gslt:ambient-domains $bound 1)))
           ($all-terms (gslt:language-terms (language $name $types $terms $laws $rules))))
      (gslt:dedup (gslt:append (gslt:base-types $types)
           (gslt:sort-support (gslt:append $local (gslt:constructor-sorts $all-terms)))))))
+
+; An arrow codomain has to weaken from the outer context. Lower only
+; the indices past the opening and check by weakening back. A single
+; abstraction can retain a genuine dependency as a product. A native
+; @bind block has one fixed codomain for the whole homogeneous group.
+(= (gslt:close-abstraction-sort $mode $arity $domain $result)
+   (let $outer (gslt:lift-type $arity (- 0 $arity) $result)
+     (if (gslt:same-type (gslt:lift-type 0 $arity $outer) $result)
+         (tarrow (if (== $mode multi) (tmulti $domain) $domain) $outer)
+         (case $mode
+           (((single $hint) (tpi (gslt:get-or $hint "i") $domain $result))
+            (multi (empty)))))))
+
 (= (gslt:abstraction-sort $lang $context $bound $mode $arity $body)
    (let* (($domain (gslt:choose-formation (gslt:domain-sorts $lang $context $bound)))
-          ($local (gslt:replicate $arity $domain $bound))
+          ($local (gslt:extend-domains $arity $domain $bound))
           ($bodies (gslt:formation-candidates $lang $context $local $body))
           ($result (gslt:choose-formation (if (== $bodies LNil)
                         (gslt:domain-sorts $lang $context $local) $bodies))))
-     (tarrow (if (== $mode multi) (tmulti $domain) $domain) $result)))
+     (gslt:close-abstraction-sort $mode $arity $domain $result)))
 
 (= (gslt:collection-domains $kind LNil) LNil)
 (= (gslt:collection-domains $kind (LCons $type $more))
@@ -52,7 +71,7 @@
    (case $pattern
      (((bvar $index) (gslt:option-list (gslt:bound-type $bound $index)))
       ((lambda $hint $body)
-       (gslt:tuple-list (collapse (gslt:abstraction-sort $lang $context $bound single 1 $body))))
+       (gslt:tuple-list (collapse (gslt:abstraction-sort $lang $context $bound (single $hint) 1 $body))))
       ((mlambda $arity $hints $body)
        (gslt:tuple-list (collapse (gslt:abstraction-sort $lang $context $bound multi $arity $body))))
       ((apply invoke (LCons $function $arguments))
@@ -172,26 +191,16 @@
                        (gslt:constructor-view $rule $path $fields))
                      (empty)))
                 (LNil (empty)))))))
-      ((bvar $index) (let (some $actual) (gslt:bound-type $bound $index)
-                        (if (gslt:same-type $actual $type) LNil (empty))))
+      ((bvar $index) (if (gslt:bound-has-type $bound $index $type) LNil (empty)))
       ((fvar $name) (let (some $actual) (gslt:lookup-type $context $name)
                        (if (gslt:same-type $actual $type)
                            (LCons ($path (FreeSort $type $bound)) LNil) (empty))))
       ((lambda $hint $body)
-       (case $type
-         (((tarrow (tmulti $domain) $codomain) (empty))
-          ((tarrow $domain $codomain)
-           (gslt:carrier-annotations $lang $context (LCons $domain $bound) (gslt:append $path (LCons 0 LNil))
-             (gslt:lift-type 0 1 $codomain) $body))
-          ((tpi $name $domain $codomain)
-           (gslt:carrier-annotations $lang $context (LCons $domain $bound) (gslt:append $path (LCons 0 LNil)) $codomain $body))
-          ($other (empty)))))
+       (let (Opened $local $result) (gslt:open-abstraction-sort $bound single $type)
+         (gslt:carrier-annotations $lang $context $local (gslt:append $path (LCons 0 LNil)) $result $body)))
       ((mlambda $arity $hints $body)
-       (case $type
-         (((tarrow (tmulti $domain) $codomain)
-           (gslt:carrier-annotations $lang $context (gslt:replicate $arity $domain $bound)
-             (gslt:append $path (LCons 0 LNil)) $codomain $body))
-          ($other (empty)))))
+       (let (Opened $local $result) (gslt:open-abstraction-sort $bound (multi $arity) $type)
+         (gslt:carrier-annotations $lang $context $local (gslt:append $path (LCons 0 LNil)) $result $body)))
       ((subst $body $value)
        (let* (($guesses (gslt:formation-candidates $lang $context $bound $value))
               ($domain (gslt:choose-formation

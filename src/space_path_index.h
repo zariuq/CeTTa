@@ -241,9 +241,15 @@ size_t space_path_index_prefix_bound(const Atom *pattern);
  * every prefix they key. */
 void space_path_indexes_retire_prefixes(Space *space);
 void space_path_indexes_note_add(Space *space, AtomId id, CettaIndex position);
+/* A trie and a posting can enumerate a bag in different orders. Taking
+ * at most one candidate preserves both orders, even for an open row.
+ * This only returns physical slots. Check the captured marks before
+ * reading their contents, which may already have been reclaimed. */
+bool space_path_index_marked_singleton(Space *space, Atom *pattern,
+                                        CettaIndex **out, CettaIndex *count);
 /* Candidates from an index that already serves this pattern's shape, as
  * physical slots, without building one and only when no open occurrence needs
- * refuting; false otherwise. Occurrences removed by mark have left the postings. */
+ * refuting. The reader must exclude marked slots. */
 bool space_path_index_existing_candidates(Space *space, Atom *pattern,
                                           CettaIndex **out, CettaIndex *count);
 void space_path_indexes_note_swap_remove(Space *space, CettaIndex removed_occurrence,
@@ -254,8 +260,7 @@ void space_path_indexes_note_swap_remove(Space *space, CettaIndex removed_occurr
  * SPACE_OCCURRENCE_COORDINATE_REMOVED); an index it cannot keep is retired. */
 void space_path_indexes_transport(Space *space, const CettaIndex *source_to_target,
                                   CettaCount source_len, CettaCount target_len);
-/* An occurrence removed by mark leaves its posting; occurrences keep their positions until
- * the contraction that settles the marks renumbers them. */
+/* A marked slot can remain in the posting until contraction. */
 void space_path_indexes_note_mark(Space *space, CettaIndex slot, AtomId id);
 /* After the prefix rewrite of a removal every index followed, the indexes
  * stamped `followed` take the Space's new prefix epoch. */

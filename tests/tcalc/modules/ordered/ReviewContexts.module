@@ -1,0 +1,47 @@
+Module ReviewContexts {
+  Theory Common() {
+    Types { T; Owner; }
+    Terms {
+      User . |- "user" : Owner;
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Box . ^v.p:[T -> T] |- "box" p : T;
+      Seal . ^v.p:[Owner -> T] |- "seal" p : T;
+      Tie . x:T, y:T |- "tie" x y : T;
+      Inspect . x:T, y:T |- "inspect" x y : T;
+      Done . x:T, y:T |- "done" x y : T;
+      Audit . x:T |- "audit" x : T;
+      Return . x:T |- "return" x : T;
+    }
+  }
+  Theory Earlier() {
+    Common()
+    Rewrites {
+      Author : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+      Reader : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+      Sealed : if S ~> U then "Seal"(^.S) ~> "Seal"(^.U);
+      Local . x:T, y:T |- "Inspect"(x,y) ~> "Done"(x,y);
+      Parent . x:T | "Box"(^v."Inspect"(v,x)) ~> "Box"(^v."Done"(v,x))
+        |- "Audit"(x) ~> "Return"(x);
+    }
+  }
+  Theory Later() {
+    Common()
+    Terms { Partial . x:T, y:T |- "partial" x y : T; }
+    Rewrites {
+      Wrapped : if S ~> U then "Seal"(^.S) ~> "Seal"(^.U);
+      Lead : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+      Peer : if S ~> U then "Box"(^.S) ~> "Box"(^.U);
+      Apply . x:T, y:T |- "Inspect"(x,y) ~> "Done"(x,y);
+      Report . x:T | "Box"(^v."Inspect"(v,x)) ~> "Box"(^v."Done"(v,x))
+        |- "Audit"(x) ~> "Return"(x);
+      Twice . x:T |
+        "Box"(^v."Inspect"(v,x)) ~> "Box"(^v."Done"(v,x)),
+        "Box"(^w."Inspect"(w,x)) ~> "Box"(^w."Done"(w,x))
+        |- "Audit"(x) ~> "Return"(x);
+      Open . x:T, y:T |- "Inspect"(x,y) ~> "Partial"(x,y);
+      Close . x:T, y:T |- "Partial"(x,y) ~> "Done"(x,y);
+    }
+  }
+  theory Earlier()
+}

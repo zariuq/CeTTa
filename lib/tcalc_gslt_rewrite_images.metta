@@ -292,24 +292,36 @@
 ; A derived context has a proof under the assumption of a child step.
 ; The occurrence of a child step in a proof is identified by its path,
 ; so index its open proof by the source head and the selected field.
-(= (gslt:derived-frame $direction $source $target $program $mapped $label
+(= (gslt:derived-frame $direction $source $map $program $frame $label
       $lhs $rhs $before $after $profile)
    (let $pending (TransportPending context-image $label)
      (case (Pair $lhs $rhs)
        (((Pair (apply $head $xs) (apply $head $ys))
          (case (gslt:transform-slot $before $after 0 (LCons $before (LCons $after LNil)) none $xs $ys)
            (((some ($i $kind))
-             (case (gslt:derive-conditional-image (if (== $direction ~>*) paths steps)
-                      (gslt:interp-empty) (FrameSource $target) $program (drewrite $mapped) $profile)
+             (case (gslt:frame-law $direction $source $map $program $frame $profile)
                (((some (LCons (ConditionalImage $label $formals (LCons $grade LNil) $claim) LNil))
                  (let $slot (gslt:context-assumption $source $head $xs $i $kind)
-                   (Ok (LCons (ContextImage $head $i $slot $grade (RuleImage $label $formals $claim)) LNil))))
+                   (Ok (LCons (ContextImage $head $i $slot $grade (RuleImage $label $formals $claim)
+                                (Ends $before $after)) LNil))))
                 ($other $pending))))
             (none $pending))))
         ($other $pending)))))
 
-(= (gslt:find-rule-image $name (LCons (ContextImage $head $i $slot $grade $law) $rest))
-   (if (== $name (FrameOf $head $i)) (some (ContextImage $head $i $slot $grade $law))
+; Form the premise in its source scope before applying the map. A copied
+; operand can be applied under a new binder in the template. Inferring
+; dependencies from the unreduced application would bind both variables.
+; Try a path assumption first, then a law under one step for induction.
+(= (gslt:frame-law $direction $source $map $program $frame $profile)
+   (let $lifted (gslt:derive-conditional-image (if (== $direction ~>*) paths steps)
+                  $map (FrameSource $source) $program $frame $profile)
+     (if (and (== $direction ~>*) (== $lifted none))
+         (gslt:derive-conditional-image path-conclusion
+           $map (FrameSource $source) $program $frame $profile)
+         $lifted)))
+
+(= (gslt:find-rule-image $name (LCons (ContextImage $head $i $slot $grade $law $ends) $rest))
+   (if (== $name (FrameOf $head $i)) (some (ContextImage $head $i $slot $grade $law $ends))
        (gslt:find-rule-image $name $rest)))
 
 (= (gslt:check-frame $direction $map $language (language $name $types $terms $eqs $rules) $program
@@ -322,7 +334,7 @@
      (if (or (and (not (== $direct LNil)) (gslt:all-member $direct $places))
              (gslt:keeps-context $direction $map $places $lhs $rhs $before $after $profile))
          (Ok LNil)
-         (gslt:derived-frame $direction $language $target $program $mapped $label $lhs $rhs $before $after $profile))))
+         (gslt:derived-frame $direction $language $map $program $source $label $lhs $rhs $before $after $profile))))
 
 (= (gslt:rewrite-image $direction $map $source $target $program $comparison
      (rewrite $label $types $premises $lhs $rhs $binding) $profile)
@@ -346,15 +358,20 @@
    (case $type (((sorts $a $b) (Pair $a $b)) ($other (Pair $type $type)))))
 
 ; An occurrence travels with its term image before the carrier is ordered.
-(= (gslt:guard-positions $map (Carrier $head $args $binders) $profile)
+(= (gslt:guard-values $map (Carrier $head $args $binders) $profile)
    (let* (($depth (gslt:length $binders))
           ($mapped (gslt:stage-arguments-image $map $binders $depth False $args))
           ($tuple (cons-atom tuple (gslt:list-to-tuple $mapped))))
      (case (gslt:normalize-equation-term $tuple $depth $profile)
-       (((Ok $values)
-         (case (gslt:carrier-positions $head $args (gslt:receipt-fields tuple $values) $binders $depth)
-           (((Positions $old $new) (Ok (Positions $old $new))) ($bad $bad))))
+       (((Ok $values) (Ok (gslt:receipt-fields tuple $values)))
         ($other $other)))))
+
+(= (gslt:guard-positions $map (Carrier $head $args $binders) $profile)
+   (case (gslt:guard-values $map (Carrier $head $args $binders) $profile)
+     (((Ok $values)
+       (case (gslt:carrier-positions $head $args $values $binders (gslt:length $binders))
+         (((Positions $old $new) (Ok (Positions $old $new))) ($bad $bad))))
+      ($other $other))))
 
 (= (gslt:map-guard-member $map (Carrier $head $args $binders) $index $profile)
    (if (gslt:stage-unordered-head $map $head)
@@ -412,10 +429,21 @@
              (((some $step) (some (cons-atom $head (cons-atom $step ())))) (none none))))
           (none none)))))))
 
+; A relation premise may cite a fact or a single native transition.
+; Its exact grade retains that choice through a shared proof reference.
+(= (gslt:cites-step $proof)
+   (case $proof
+     (((step $_ $_ $_ $_) True)
+      ((scope $_ $body) (gslt:cites-step $body))
+      ((matched $_ $body) (gslt:cites-step $body))
+      ($_ (case (gslt:binder-form $proof)
+            (((some (Binder $_ $_ $body)) (gslt:cites-step $body))
+             (none False)))))))
+
 (= (gslt:use-proof-image (RuleImagesWithCitations $rules $citations) $id $grade)
    (case (gslt:lookup-type $citations $id)
-     (((some (ProofUses $path $step $_))
-       (if (== $grade step) $step (Ok $path)))
+     (((some (ProofUses $path $step $_ $direct))
+       (if (or (== $grade step) (and (== $grade exact) $direct)) $step (Ok $path)))
       (none (gslt:bad "a proof reference needs an earlier checked image" $id)))))
 
 (= (gslt:map-guard-premise $map $laws $rules $binders $grade $proof $profile)
@@ -428,8 +456,9 @@
           ($bad $bad))))
       ((proof-ref $id) (gslt:use-proof-image $rules $id $grade))
       ((scope $sorts $body)
-       (case (gslt:map-guard-premise $map $laws $rules LNil $grade $body $profile)
-         (((Ok $image) (Ok (scope (gslt:stage-sort $map $sorts) $image))) ($other $other))))
+       (let $types (gslt:stage-sort $map $sorts)
+         (case (gslt:map-guard-premise (gslt:with-caller $map $types) $laws $rules LNil $grade $body $profile)
+           (((Ok $image) (Ok (scope $types $image))) ($other $other)))))
       ((step $type $left $right $witness)
        (let $path (gslt:map-path-claim $map $laws $rules (gslt:length $binders)
                      (prove $type $left ~> $right $witness) $profile)
@@ -439,6 +468,9 @@
                  (case (gslt:raw-step-reading $body)
                    (((some $step) (Ok $step)) (none (TransportPending raw-premise-step $body)))))
                 ($other $other))))))
+      ((prove $type $left = $right $witness)
+       (gslt:map-equation-claim $map $laws $rules (gslt:length $binders) $proof $profile))
+      ((fact $_ $_ $_) (gslt:map-query-reply $map $binders $proof $profile))
       ((prove $type $left ~>* $right $witness)
        (gslt:map-path-claim $map $laws $rules (gslt:length $binders)
          (prove $type $left ~>* $right $witness) $profile))
@@ -459,6 +491,7 @@
                             (gslt:replicate (gslt:length $members) $member-grade LNil) $members $profile)
                      (((Ok $images) (gslt:map-guard-each $map (gslt:read-carrier $carrier) $images $profile))
                       ($bad $bad)))))
+                (presented-fact (gslt:map-presented-query $map $laws $rules $binders $fields $profile))
                 ($leaf
                  (let $image (gslt:stage-citation $map $proof $binders)
                    (case (gslt:bad-in $image) (((some $bad) $bad) (none (Ok $image))))))))))))))))
@@ -567,6 +600,12 @@
 (= (gslt:place-path-witness (RuleApplication $law $given $depth) $frames $place $before $after $from $to $witness)
    (gslt:place-path-witness $law $frames $place $before $after $from $to $witness))
 
+; A chain's witness is the joined path of its steps' laws.
+(= (gslt:place-path-witness (RuleChain (RuleImage $name $formals (prove $type $left $direction $right $checked))
+     $ends $child $depth) $frames $place $before $after $from $to $witness)
+   (gslt:place-path-witness (RuleImage $name $formals (prove $type $left ~>* $right $checked))
+     $frames $place $before $after $from $to $witness))
+
 (= (gslt:fill-rewrite-image $map $law $current $target $from $to $ambient LNil $profile)
    (if (gslt:alpha-eq $current $target) (Ok LNil) (TransportPending rewrite-context ($current $target))))
 (= (gslt:fill-rewrite-image $map $law $current $target $from $to $ambient (LCons $place $rest) $profile)
@@ -592,12 +631,12 @@
        (let* ((($head $children) (decons-atom $source))
               ($field (gslt:append $prefix (LCons $i LNil))))
          (case (gslt:find-rule-image (FrameOf $head $i) $rules)
-           (((some (ContextImage $_ $_ (ValueField $type) $grade $law))
-             (UseFrame $prefix $field $tail $type none $grade $law))
-            ((some (ContextImage $_ $_ (BinderField $domain $type) $grade $law))
+           (((some (ContextImage $_ $_ (ValueField $type) $grade $law $ends))
+             (UseFrame $prefix $field $tail $type none $grade $law $ends))
+            ((some (ContextImage $_ $_ (BinderField $domain $type) $grade $law $ends))
              (case $tail
                (((LCons 0 $rest) (UseFrame $prefix (gslt:append $field (LCons 0 LNil))
-                                     $rest $type (some $domain) $grade $law))
+                                     $rest $type (some $domain) $grade $law $ends))
                 ($other (TransportPending body-position $field)))))
             (none
              (case (gslt:nth (gslt:tuple-list $children) $i)
@@ -613,39 +652,135 @@
        (gslt:first-derived-frame $rules $source LNil (gslt:context-path $address)))
       ($other none))))
 
-(= (gslt:child-address $address $rest)
-   (let (Pair $_ $selection) (gslt:split-choice (gslt:receipt-fields at $address))
-     (gslt:image-call-address (case $selection
-       ((none $rest) ((some $choice) (gslt:append $rest (LCons $choice LNil))))))))
+; A written representative (in W) names the subject as written. W is
+; equal to the subject modulo the collection laws. The edge is carried
+; as its plain edge on W, and the receiving step names the image of W.
+(= (gslt:written-split $address)
+   (case (gslt:context-path $address)
+     (((LCons (in $written) $path) (Written $written $path))
+      ($path (Plain $path)))))
 
-(= (gslt:child-edge (rewrite $label $address $value) $rest $target)
-   (rewrite $label (gslt:child-address $address $rest) $target))
-(= (gslt:child-edge (rewrite $label $address $value $premises) $rest $target)
-   (rewrite $label (gslt:child-address $address $rest) $target $premises))
+(= (gslt:plain-address $address)
+   (case (gslt:receipt-fields at $address)
+     (((LCons (in $written) $rest) (gslt:image-call-address $rest))
+      ($_ $address))))
 
-(= (gslt:frame-proof $map $laws $rules $source $ambient $edge
-     (UseFrame $prefix $field $rest $type $binder $grade $law) $profile)
+(= (gslt:edge-written $edge)
+   (case $edge
+     ((($action $label $address $value)
+       (case (gslt:written-split $address)
+         (((Written $written $path) (Written $written ($action $label (gslt:plain-address $address) $value)))
+          ($_ none))))
+      (($action $label $address $value $premises)
+       (case (gslt:written-split $address)
+         (((Written $written $path)
+           (Written $written ($action $label (gslt:plain-address $address) $value $premises)))
+          ($_ none))))
+      ($_ none))))
+
+(= (gslt:edge-address $edge)
+   (case $edge
+     ((($action $label $address $value) $address)
+      (($action $label $address $value $premises) $address)
+      ($_ (at)))))
+
+; The child of a derived frame is written in turn: its representative
+; is the part of W below the frame.
+(= (gslt:child-address $address $written $rest)
+   (let* (((Pair $_ $selection) (gslt:split-choice (gslt:receipt-fields at $address)))
+          ($ports (case $selection
+                    ((none $rest) ((some $choice) (gslt:append $rest (LCons $choice LNil)))))))
+     (gslt:image-call-address (case $written ((none $ports) ((some $part) (LCons (in $part) $ports)))))))
+
+(= (gslt:child-edge (rewrite $label $address $value) $written $rest $target)
+   (rewrite $label (gslt:child-address $address $written $rest) $target))
+(= (gslt:child-edge (rewrite $label $address $value $premises) $written $rest $target)
+   (rewrite $label (gslt:child-address $address $written $rest) $target $premises))
+
+; A binding field is opened one level inside the frame. The body
+; retains this depth. Matching the enclosing boundary consumes it once.
+(= (gslt:frame-proof $map $laws $rules $source $ambient $edge $written
+     (UseFrame $prefix $field $rest $type $binder $grade $law $ends))
    (case (Pair (gslt:equation-place $source $field $ambient LNil)
                (gslt:equation-place (gslt:equation-edge-end $edge) $field $ambient LNil))
      (((Pair (EquationPlace $x $depth $_) (EquationPlace $y $depth $_))
-       (let $child (step $type $x $y (witness (gslt:child-edge $edge $rest $y)))
-         (case (gslt:map-guard-premise $map $laws $rules (gslt:replicate $depth lam LNil)
-                  $grade $child $profile)
-           (((Ok $image)
-             (case $binder
-               ((none (Ok (RuleApplication $law (LCons $image LNil) $depth)))
-                ((some $domain)
-                 (let $scoped (scope (sorts (gslt:stage-sort $map $domain)) (lam $image))
-                   (Ok (RuleApplication $law (LCons $scoped LNil) (- $depth 1))))))))
-            ($bad $bad)))))
+       (let $child (step $type $x $y (witness (gslt:child-edge $edge (if $written (some $x) none) $rest $y)))
+         (let $body (FrameChild $laws $rules $grade $child $depth)
+           (case $binder
+             ((none (Ok (RuleChain $law $ends $body $depth)))
+              ((some $domain)
+               (Ok (RuleChain $law (ScopedEnds $ends (gslt:stage-sort $map $domain)) $body (- $depth 1)))))))))
       ($other (TransportPending child-position $field)))))
 
+; Map the child at each receiving site, once its caller domains are
+; known. Nested premises must reopen the caller and the field itself.
+; A path premise takes the entire image. A step premise uses its frame
+; proof once per firing. A conversion lifts by congruence at every copy.
+(= (gslt:frame-chain $map $ends (FrameChild $laws $rules $grade $child $depth) $sorts $profile)
+   (let* (($fields (case $ends
+                     (((ScopedEnds $_ $domain) (gslt:append $sorts (LCons $domain LNil)))
+                      ($_ $sorts))))
+          ($local (gslt:with-caller $map (cons-atom sorts (gslt:list-to-tuple $fields)))))
+     (case (gslt:map-guard-premise $local $laws $rules (gslt:replicate $depth lam LNil)
+             path $child $profile)
+       (((Ok $path)
+         (if (== $grade path) (Ok (LCons $path LNil))
+             (case (gslt:path-steps (Joins $map $fields $profile) $path)
+               (((some $steps) (Ok $steps))
+                (none (TransportPending raw-premise-step $path))))))
+        ($bad $bad)))))
+
+; Set contraction and flattening can change a representative at a join.
+; Check the empty conversion in the receiving program, under the entire
+; telescope. Never use a search for a proof with the requested endpoints.
+(= (gslt:join-ends (Joins $map $fields $profile) $sort $x $y)
+   (if (gslt:alpha-eq $x $y) True
+       (case (gslt:lookup-type (gslt:interp-collections $map) receiving-program)
+         (((some $program)
+           (let* (($n (gslt:length $fields))
+                  ($type (parse (lift:arrow $fields $sort)))
+                  ($claim (prove $type (gslt:proof-lambdas $x $n) = (gslt:proof-lambdas $y $n) (witness))))
+             (case (gslt:run-stage-goal $program (check-proof $claim) $profile)
+               ((((proof checked (work $_))) True) ($_ False)))))
+          (none False)))))
+
+; Keep conversion evidence. The declared relation must admit each
+; intermediate sort and joins must agree in the receiver.
+(= (gslt:path-steps $joins $path)
+   (case $path
+     (((prove $sort $a ~>* $b $witness)
+       (gslt:segment-steps $joins $sort $a $b (gslt:receipt-fields witness $witness)))
+      ($other none))))
+(= (gslt:segment-steps $joins $sort $a $b LNil)
+   (if (gslt:join-ends $joins $sort $a $b) (some LNil) none))
+(= (gslt:segment-steps $joins $sort $a $b (LCons $segment $rest))
+   (case $segment
+     (((prove $type $x $op $y $witness)
+       (if (and (== (gslt:path-annotation $type) (gslt:path-annotation $sort))
+                (and (gslt:join-ends $joins $sort $a $x) (or (== $op ~>) (== $op =))))
+           (case (gslt:segment-steps $joins $sort $y $b $rest)
+             (((some $steps)
+               (some (LCons (if (== $op ~>) (step $sort $x $y $witness) $segment) $steps)))
+              (none none)))
+           none))
+      ($other none))))
+
 (= (gslt:carry-path-action $map $laws $rules $source $before $after $from $to $ambient $edge $profile)
+   (case (gslt:edge-written $edge)
+     (((Written $written $plain)
+       (gslt:carry-edge-action $map $laws $rules $written $before $after $from $to $ambient $plain True $profile))
+      (none
+       (gslt:carry-edge-action $map $laws $rules $source $before $after $from $to $ambient $edge False $profile)))))
+
+(= (gslt:carry-edge-action $map $laws $rules $source $before $after $from $to $ambient $edge $written $profile)
    (let $frame (gslt:edge-frame $rules $source $edge)
      (case $frame
-       ((none (gslt:carry-direct-action $map $laws $rules $source $before $after $from $to $ambient $edge $profile))
-        ((UseFrame $prefix $_ $_ $_ $_ $_ $_)
-         (case (gslt:frame-proof $map $laws $rules $source $ambient $edge $frame $profile)
+       ((none
+         (if $written
+             (gslt:carry-written-action $map $laws $rules $source $before $after $from $to $ambient $edge $profile)
+             (gslt:carry-direct-action $map $laws $rules $source $before $after $from $to $ambient $edge $profile)))
+        ((UseFrame $prefix $_ $_ $_ $_ $_ $_ $_)
+         (case (gslt:frame-proof $map $laws $rules $source $ambient $edge $written $frame)
            (((Ok $image)
              (case (gslt:image-places $map $source $ambient $prefix $profile)
                (((Ok $places)
@@ -654,6 +789,90 @@
                 ($bad $bad))))
             ($bad $bad))))
         ($bad $bad)))))
+
+; The receiving place of a written edge, in the normal form used by the
+; step and as written in the image of W. A derived operation around the
+; place is applied first (gslt:reduce-image). When the image erases the
+; place, no receiving step acts there. When it copies the place, the
+; first receiving step acts at the first copy; the written image names
+; it when the copies are written at their normal-form places. Otherwise
+; (copies merged by the collection laws, or reordered) no written
+; occurrence is the place of one step, and the steps keep their
+; normal-form addresses.
+(= (gslt:written-place $map $written $path $ambient $profile)
+   (case (Pair (gslt:image-places $map $written $ambient $path $profile)
+               (gslt:equation-place $written $path $ambient LNil))
+     (((Pair (Ok LNil) $_) Erased)
+      ((Pair (Ok (LCons $place $copies)) (EquationPlace $part $depth $frames))
+       (let* (($image (gslt:reduce-image (gslt:stage-image $map $written LNil 0 False)))
+              ($context (gslt:reduce-image
+                          (gslt:stage-image $map (gslt:fill-equation-place $frames (gslt:bound-index-atom $depth))
+                            LNil 0 False))))
+         (if (or (gslt:written-redex $image) (gslt:written-redex $context))
+             (gslt:bad "an operation image does not bind its operands" $path)
+             (case (Pair $copies (gslt:equation-hole-paths $context $ambient LNil))
+               (((Pair LNil (LCons $holes LNil)) (WrittenPlace $place (LCons (in $image) $holes)))
+                ((Pair $_ (LCons $place $more))
+                 (if (== $more $copies) (WrittenPlace $place (LCons (in $image) $place)) Copied))
+                ($_ Copied))))))
+      ((Pair $bad $_) $bad))))
+
+(= (gslt:written-redex $term)
+   (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+       (let ($head $args) (decons-atom $term)
+         (if (== $head @apply) True (gslt:written-redexes (gslt:tuple-list $args))))
+       False))
+(= (gslt:written-redexes LNil) False)
+(= (gslt:written-redexes (LCons $term $rest))
+   (if (gslt:written-redex $term) True (gslt:written-redexes $rest)))
+
+(= (gslt:carry-written-action $map $laws $rules $written $before $after $from $to $ambient $edge $profile)
+   (case (gslt:written-place $map $written (gslt:context-path (gslt:edge-address $edge)) $ambient $profile)
+     (((WrittenPlace $place $ports)
+       (case (gslt:carry-direct-action $map $laws $rules $written $before $after $from $to $ambient $edge $profile)
+         (((PathPart $type $segments)
+           (case (gslt:written-segments $place $ports $segments)
+             (((Ok $kept) (PathPart $type $kept)) ($bad $bad))))
+          ($other $other))))
+      (Erased (gslt:carry-direct-action $map $laws $rules $written $before $after $from $to $ambient $edge $profile))
+      (Copied (gslt:carry-direct-action $map $laws $rules $written $before $after $from $to $ambient $edge $profile))
+      ($bad $bad))))
+
+; The first receiving step acts at the image of the source place. Its
+; address replaces that place by the written image of W and the place
+; in it. Later steps act on terms that W does not name. An edge whose
+; image needs no receiving step has no written place.
+(= (gslt:written-segments $place $ports LNil) (Ok LNil))
+(= (gslt:written-segments $place $ports (LCons (prove $sort $a $relation $b $witness) $rest))
+   (case (gslt:receipt-fields witness $witness)
+     ((LNil
+       (case (gslt:written-segments $place $ports $rest)
+         (((Ok $tail) (Ok (LCons (prove $sort $a $relation $b $witness) $tail))) ($bad $bad))))
+      ((LCons $edge $edges)
+       (case (gslt:written-edge $place $ports $edge)
+         (((Ok $first)
+           (Ok (LCons (prove $sort $a $relation $b (cons-atom witness (gslt:list-to-tuple (LCons $first $edges))))
+                      $rest)))
+          ($bad $bad)))))))
+
+; A first step that does not act inside the place keeps its normal-form
+; address.
+(= (gslt:written-edge $place $ports $edge)
+   (let $address (gslt:edge-address $edge)
+     (case (gslt:strip-prefix $place (gslt:receipt-fields at $address))
+       (((some $inside)
+         (let $moved (gslt:image-call-address (gslt:append $ports $inside))
+           (case $edge
+             ((($action $label $old $value) (Ok ($action $label $moved $value)))
+              (($action $label $old $value $premises) (Ok ($action $label $moved $value $premises)))
+              ($_ (Ok $edge))))))
+        (none (Ok $edge))))))
+
+(= (gslt:strip-prefix LNil $ports) (some $ports))
+(= (gslt:strip-prefix (LCons $p $prefix) $ports)
+   (case $ports
+     (((LCons $q $rest) (if (== $p $q) (gslt:strip-prefix $prefix $rest) none))
+      ($_ none))))
 
 (= (gslt:carry-rule-use $map $image $source $address $ambient $before $after $from $to $profile)
    (case (gslt:image-places $map $source $ambient (gslt:context-path $address) $profile)
@@ -726,8 +945,9 @@
 (= (gslt:map-path-claim $map $laws $rules $ambient $claim $profile)
    (case $claim
      (((scope $sorts $body)
-       (case (gslt:map-path-claim $map $laws $rules $ambient $body $profile)
-         (((Ok $image) (Ok (scope (gslt:stage-sort $map $sorts) $image))) ($other $other))))
+       (let $types (gslt:stage-sort $map $sorts)
+         (case (gslt:map-path-claim (gslt:with-caller $map $types) $laws $rules $ambient $body $profile)
+           (((Ok $image) (Ok (scope $types $image))) ($other $other)))))
       ((prove $sort $source $direction $target $witness)
        (let* (($type (gslt:stage-sort $map $sort))
               ($before (gslt:normalize-equation-term (gslt:stage-image $map $source LNil 0 False) $ambient $profile))
@@ -802,12 +1022,30 @@
              (((Ok $image) (Ok (cons-atom $head (cons-atom $image ())))) ($other $other))))
           (none (TransportPending proper-step-image $claim))))))))
 
+; The same native declaration reader checks the complete environment,
+; including empty tables, tuple formation and conflicting declarations
+; at one signature. Reading rule classes issues no query or proof search.
+; An absent result cannot stand in for an admitted program.
+(= (gslt:provider-status $program $declarations $answer)
+   (case $answer
+     ((((RuleClasses $_)) (Ok $program))
+      (((Error $_ "out of memory")) (TransportPending relation-program memory))
+      (((Error $_ $why)) (gslt:bad $why $declarations))
+      ($_ (TransportPending relation-program $declarations)))))
+
+(= (gslt:provider-program $program LNil) (Ok $program))
+(= (gslt:provider-program $program (LCons $decl $rest))
+   (if (or (gslt:map-section relation-table $decl)
+           (or (gslt:map-section relation-step $decl) (gslt:map-section collection-members $decl)))
+       (gslt:provider-program (format-args "{}{}\n" ($program (repr $decl))) $rest)
+       (gslt:bad "a proof environment needs relation declarations" $decl)))
+
 (= (gslt:with-relation-providers $program LNil) (Ok $program))
 (= (gslt:with-relation-providers $program (LCons $decl $rest))
-   (let $name (car-atom $decl)
-     (if (or (== $name relation-table) (or (== $name relation-step) (== $name collection-members)))
-         (gslt:with-relation-providers (format-args "{}{}\n" ($program (repr $decl))) $rest)
-         (gslt:bad "a proof environment needs relation declarations" $decl))))
+   (let $declarations (LCons $decl $rest)
+     (case (gslt:provider-program $program $declarations)
+       (((Ok $text) (gslt:provider-status $text $declarations (collapse (tcalc:rule-classes $text))))
+        ($bad $bad)))))
 
 ; Accept either an atom or the explicit reading of a literal.
 (: gslt:computation-input (-> Atom %Undefined%))
@@ -847,12 +1085,12 @@
                          (ComputationImages $laws $renames $source-modes $target-modes (RewriteImages $mode $rules)))
                          $after $observer $proofs)
            (gslt:carry-computation-receipt $kind $map $laws $rules $before $after $action $claim $profile)))
-        ((Pair (gslt:bad $why $detail) $other) (gslt:refused $why $detail))
-        ((Pair $first (gslt:bad $why $detail)) (gslt:refused $why $detail))))))
+        ((Pair (Ok $_) $bad) (gslt:map-result $bad))
+        ((Pair $bad $_) (gslt:map-result $bad))))))
 
 (= (gslt:relation-environment $program $relations)
    (if (== $relations relations) (Ok $program)
-       (if (== (car-atom $relations) relations)
+       (if (gslt:map-section relations $relations)
            (gslt:with-relation-providers $program (gslt:receipt-fields relations $relations))
            (gslt:bad "a proof environment needs a relations atom" $relations))))
 
@@ -866,16 +1104,17 @@
      (((Ok $image)
        (let* (($path-id (* $id 2))
               ($path (proof-ref $path-id))
+              ($direct (gslt:cites-step $body))
               ($new (LCons (ProofDefinition $path-id $image) $definitions)))
          (case (gslt:raw-step-reading $image)
            (((some $step)
              (let $step-id (+ $path-id 1)
                (gslt:map-proof-citations $map $laws
-                 (RuleImagesWithCitations $rules (LCons ($id (ProofUses $path (Ok (proof-ref $step-id)) $image)) $images))
+                 (RuleImagesWithCitations $rules (LCons ($id (ProofUses $path (Ok (proof-ref $step-id)) $image $direct)) $images))
                  $rest (+ $id 1) (LCons (ProofDefinition $step-id $step) $new) $profile)))
             (none (gslt:map-proof-citations $map $laws
                     (RuleImagesWithCitations $rules
-                      (LCons ($id (ProofUses $path (TransportPending raw-premise-step $image) $image)) $images))
+                      (LCons ($id (ProofUses $path (TransportPending raw-premise-step $image) $image $direct)) $images))
                     $rest (+ $id 1) $new $profile))))))
       ($bad $bad))))
 

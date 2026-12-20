@@ -959,6 +959,20 @@ static bool get_numeric_arg(Atom *a, NumArg *out) {
     return false;
 }
 
+/* An integer pair takes the exact operation below. Constructing a
+ * double first would print every large integer to decimal and parse
+ * it again, even for an equality test. Mixed operands and the math
+ * functions still request the original floating representation. */
+static bool get_binary_arg(Atom *a, Atom *other, NumArg *out) {
+    if (a && a->kind == ATOM_GROUNDED && a->ground.gkind == GV_BIGINT &&
+        other && other->kind == ATOM_GROUNDED &&
+        (other->ground.gkind == GV_INT || other->ground.gkind == GV_BIGINT)) {
+        *out = (NumArg){.is_bigint = true, .bigint = a};
+        return true;
+    }
+    return get_numeric_arg(a, out);
+}
+
 static bool get_numeric_arg_for_math(Atom *a, NumArg *out) {
     if (!get_numeric_arg(a, out))
         return false;
@@ -5352,8 +5366,8 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
         (rust_numbers && head_id == g_builtin_syms.numeric_eq))
         return NULL;
     NumArg na = {0}, nb = {0};
-    bool na_ok = get_numeric_arg(args[0], &na);
-    bool nb_ok = get_numeric_arg(args[1], &nb);
+    bool na_ok = get_binary_arg(args[0], args[1], &na);
+    bool nb_ok = get_binary_arg(args[1], args[0], &nb);
     if (petta && is_arith && (!na_ok || !nb_ok)) {
         /* SWI evaluates an operand such as pi or e, and raises its own
          * error for one it cannot evaluate: a non-numeric operand of

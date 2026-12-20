@@ -1,4 +1,5 @@
 #include "term_universe.h"
+#include "integer_payload.h"
 #include "match.h"
 #include "stats.h"
 #include "term_canon.h"
@@ -3878,8 +3879,29 @@ static uint64_t term_universe_record_payload_hash(
             h = term_universe_index_mix(
                 h, term_universe_aux_data(hdr) != 0u);
             break;
-        case GV_STRING:
         case GV_BIGINT:
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len) {
+                /* The structural hash already saw the magnitude. Mix
+                 * the entire sign and magnitude again, a word at a time,
+                 * for independent placement in the intern table. */
+                uint64_t span = UINT64_C(14695981039346656037);
+                while (payload_len >= sizeof(uint64_t)) {
+                    span ^= term_universe_load_u64(payload);
+                    span *= UINT64_C(1099511628211);
+                    payload += sizeof(uint64_t);
+                    payload_len -= sizeof(uint64_t);
+                }
+                while (payload_len--) {
+                    span ^= *payload++;
+                    span *= UINT64_C(1099511628211);
+                }
+                h = term_universe_index_mix(h, span);
+                break;
+            }
+            /* fall through */
+#endif
+        case GV_STRING:
         case GV_RATIONAL: {
             size_t logical_len = term_universe_aux_data(hdr);
             if (logical_len > payload_len)
@@ -5128,6 +5150,10 @@ const char *tu_bigint_cstr(const TermUniverse *universe, AtomId id) {
     if (hdr) {
         if (hdr->tag == ATOM_GROUNDED &&
             (GroundedKind)hdr->subtag == GV_BIGINT) {
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len)
+                return atom_bigint_cstr(term_universe_get_atom(universe, id));
+#endif
             return (const char *)term_universe_payload(universe, id);
         }
         return NULL;
@@ -5674,6 +5700,29 @@ AtomId tu_intern_string(TermUniverse *universe, const char *value) {
     return term_universe_string_record(universe, value, strlen(value), true);
 }
 
+#if CETTA_PACK_NUMERALS
+/* Decimal records have a positive spelling length. A zero length tag
+ * denotes one sign byte and exactly AUX bytes of little-endian magnitude.
+ * This keeps the same payload extent rule and the same copying and
+ * collection paths. Both wire and arithmetic inputs use the same test. */
+static AtomId term_universe_bigint_magnitude(TermUniverse *universe,
+                                             mpz_srcptr n, size_t bytes, bool insert) {
+    if (bytes > CETTA_TERM_HDR_DATA_MASK) return CETTA_ATOM_ID_NONE;
+    uint8_t *payload = cetta_malloc(bytes + 1u);
+    if (!payload) return CETTA_ATOM_ID_NONE;
+    payload[0] = (uint8_t)(mpz_sgn(n) < 0);
+    memcpy(payload + 1, integer_magnitude(n), bytes);
+    CettaTermHdr hdr = {.tag = ATOM_GROUNDED, .subtag = GV_BIGINT};
+    hdr.aux32 = term_universe_aux_make((uint32_t)bytes, false);
+    uint32_t h = term_universe_hash_mix(5381u, ATOM_GROUNDED);
+    h = term_universe_hash_mix(h, GV_BIGINT);
+    hdr.hash32 = ATOM_HASH_SPELL(integer_magnitude_mix(h, n, bytes));
+    AtomId id = term_universe_leaf_record(universe, &hdr, payload, bytes + 1u, insert);
+    free(payload);
+    return id;
+}
+#endif
+
 /* A typed integer already has a canonical spelling. External text still
  * enters through tu_intern_bigint, and small values share the int64 table. */
 static AtomId term_universe_bigint_record(TermUniverse *universe,
@@ -5684,6 +5733,17 @@ static AtomId term_universe_bigint_record(TermUniverse *universe,
     if (length > (size_t)UINT32_MAX - 1u)
         return CETTA_ATOM_ID_NONE;
     int64_t small = 0;
+#if CETTA_PACK_NUMERALS
+    if (length >= CETTA_PACK_MIN_TEXT) {
+        mpz_t number;
+        mpz_init_set_str(number, canonical, 10);
+        size_t bytes = integer_payload_size(number);
+        AtomId id = bytes ? term_universe_bigint_magnitude(universe, number, bytes, insert)
+                          : CETTA_ATOM_ID_NONE;
+        mpz_clear(number);
+        if (bytes) return id;
+    }
+#endif
     if (length <= sizeof("-9223372036854775808") - 1u &&
         cetta_bigint_text_fits_i64(canonical, &small))
         return insert ? tu_intern_int_locked(universe, small)
@@ -5697,6 +5757,15 @@ static AtomId term_universe_bigint_record(TermUniverse *universe,
     hdr.hash32 = term_universe_hash_bigint_value(canonical);
     return term_universe_leaf_record(universe, &hdr, (const uint8_t *)canonical,
                                      len + 1u, insert);
+}
+
+static AtomId term_universe_bigint_atom(TermUniverse *universe, const Atom *value, bool insert) {
+#if CETTA_PACK_NUMERALS
+    mpz_srcptr number = atom_bigint_mpz_view(value);
+    size_t bytes = integer_payload_size(number);
+    if (bytes) return term_universe_bigint_magnitude(universe, number, bytes, insert);
+#endif
+    return term_universe_bigint_record(universe, atom_bigint_cstr(value), insert);
 }
 
 AtomId tu_intern_bigint(TermUniverse *universe, const char *value) {
@@ -6129,7 +6198,7 @@ static AtomId term_universe_leaf_id(TermUniverse *universe, Atom *src,
             return term_universe_string_record(universe, src->ground.sval,
                                                src->ground.slen, true);
         case GV_BIGINT:
-            return term_universe_bigint_record(universe, atom_bigint_cstr(src), true);
+            return term_universe_bigint_atom(universe, src, true);
         case GV_RATIONAL:
             return term_universe_rational_record(universe, atom_rational_cstr(src), true);
         case GV_SPACE:
@@ -6876,7 +6945,7 @@ static size_t term_universe_copy_estimated_arena_bytes(
             bytes += tu_string_len(universe, id) + 1u;
             break;
         case GV_BIGINT:
-            text = tu_bigint_cstr(universe, id);
+            bytes += term_universe_aux_data(hdr) + 1u;
             break;
         case GV_RATIONAL:
             text = tu_rational_cstr(universe, id);
@@ -6966,6 +7035,13 @@ static Atom *term_universe_copy_atom_impl(const TermUniverse *universe,
                                 tu_string_len(universe, id));
             break;
         case GV_BIGINT:
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len) {
+                out = integer_payload_read(dst, (const uint8_t *)(hdr + 1),
+                                           term_universe_aux_data(hdr));
+                break;
+            }
+#endif
             out = atom_bigint_from_record(dst, tu_bigint_cstr(universe, id));
             break;
         case GV_RATIONAL:
@@ -7445,6 +7521,9 @@ static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
         }
         case GV_BIGINT: {
             uint32_t len = term_universe_aux_data(hdr);
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len) return integer_payload_matches(src, payload, len);
+#endif
             const char *text = atom_bigint_cstr(src);
             return strlen(text) == len &&
                    memcmp(text, payload, len) == 0;
@@ -7518,8 +7597,7 @@ static AtomId term_universe_lookup_stable_id_probing(
             return term_universe_string_record(records, src->ground.sval,
                                                src->ground.slen, false);
         case GV_BIGINT:
-            return term_universe_bigint_record(records, atom_bigint_cstr(src),
-                                               false);
+            return term_universe_bigint_atom(records, src, false);
         case GV_RATIONAL:
             return term_universe_rational_record(
                 records, atom_rational_cstr(src), false);
@@ -7944,7 +8022,7 @@ static AtomId term_universe_store_prepared_atom_id(TermUniverse *universe,
             return term_universe_string_record(universe, src->ground.sval,
                                                src->ground.slen, true);
         case GV_BIGINT:
-            return term_universe_bigint_record(universe, atom_bigint_cstr(src), true);
+            return term_universe_bigint_atom(universe, src, true);
         case GV_RATIONAL:
             return term_universe_rational_record(universe, atom_rational_cstr(src), true);
         case GV_SPACE:
@@ -8115,6 +8193,10 @@ static inline __attribute__((always_inline)) Atom *term_universe_decode_atom(
             return atom_string_n(dst, (const char *)payload,
                                  term_universe_aux_data(hdr));
         case GV_BIGINT:
+#if CETTA_PACK_NUMERALS
+            if (!hdr->arity_or_len)
+                return integer_payload_read(dst, payload, term_universe_aux_data(hdr));
+#endif
             return atom_bigint_from_record(dst, (const char *)payload);
         case GV_RATIONAL:
             return atom_rational(dst, (const char *)payload);

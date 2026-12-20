@@ -13,12 +13,12 @@ and four-digit Unicode escapes.
 A UTF-16 surrogate pair denotes its scalar. An isolated surrogate, unknown
 escape or incomplete numeric escape retains its spelling, including the
 backslash. Ordinary UTF-8 is retained. Byte escapes can represent NUL and
-non-UTF-8 bytes; callers requiring Unicode must check that separate contract.
+non-UTF-8 bytes; callers requiring Unicode must check that separate condition.
 
 Canonical MeTTa output escapes quotes and backslashes, uses \n, \r and \t,
 and writes other control bytes, DEL and invalid UTF-8 bytes as \xhh. Valid
 non-ASCII text remains readable UTF-8. Raw display modes retain their separate
-display contract. Readers accept more spellings than the canonical writer
+display format. Readers accept more spellings than the canonical writer
 emits. Portable module strings do not require codepoint-list expansion;
 the explicit module:codepoints input representation remains readable.
 

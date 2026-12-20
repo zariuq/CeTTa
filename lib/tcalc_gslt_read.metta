@@ -878,6 +878,31 @@
           ((Pair (tmulti $left) (tmulti $right)) (gslt:same-type $left $right))
           ((Pair (tbase $left) (tbase $right)) (== (gslt:erase $left) (gslt:erase $right)))
           ($other False)))))
+; A homogeneous group introduces its arguments from left to right.
+; Each domain is stored where that argument is introduced. An outer
+; variable is therefore one place farther away at the next argument.
+(= (gslt:extend-domains $arity $domain $bound)
+   (if (== $arity 0) $bound
+       (let $one (LCons $domain $bound)
+         (if (== $arity 1) $one
+             (gslt:extend-domains (- $arity 1) (gslt:lift-type 0 1 $domain) $one)))))
+
+; A product already contains a body in the extended context. The
+; result of an arrow belongs to the outer context and must be lifted
+; by the number of binders opened by this occurrence.
+(= (gslt:open-abstraction-sort $bound $mode $type)
+   (case ($mode $type)
+     (((single (tpi $_ $d $c)) (Opened (LCons $d $bound) $c))
+      ((single (tarrow (tmulti $_) $_)) none)
+      ((single (tarrow $d $c)) (Opened (LCons $d $bound) (gslt:lift-type 0 1 $c)))
+      (((multi $k) (tarrow (tmulti $d) $c))
+       (Opened (gslt:extend-domains $k $d $bound) (gslt:lift-type 0 $k $c)))
+      ($_ none))))
+
+(= (gslt:bound-has-type $bound $index $expected)
+   (case (gslt:bound-type $bound $index)
+     (((some $actual) (gslt:same-type $actual $expected)) (none False))))
+
 (= (gslt:bound-type $bound $index)
    (case (gslt:nth $bound $index)
      (((some $type) (some (gslt:lift-type 0 (+ $index 1) $type)))
@@ -923,8 +948,11 @@
       ((mlambda $k $ns $body)
        (let $depth (case $expected (((some $type) (gslt:telescope-depth $type)) (none 0)))
          (if (gslt:multi-opens $k $ns $depth)
-             (gslt:rekind $mode $terms $expected (gslt:nest-binders $ns $body))
-             (mlambda $k $ns (gslt:rekind $mode $terms (gslt:codomain $expected) $body)))))
+             (gslt:rekind $mode $terms $expected (gslt:expand-binders $k $ns $body))
+             (let $result (case $expected
+                     (((some (tarrow (tmulti $_) $c)) (some (gslt:lift-type 0 $k $c)))
+                      ($_ (gslt:codomain $expected))))
+               (mlambda $k $ns (gslt:rekind $mode $terms $result $body))))))
       ((subst $body $value) (subst (gslt:rekind $mode $terms $expected $body) (gslt:rekind $mode $terms none $value)))
       ((coll $k $elems $rest)
        (let* (($kind (case $expected (((some (tcoll $actual $element)) $actual) ($else $k))))
@@ -984,11 +1012,42 @@
 (= (gslt:wrap-binders $n $p) (if (> $n 0) (lambda none (gslt:wrap-binders (- $n 1) $p)) $p))
 (= (gslt:nest-binders LNil $body) $body)
 (= (gslt:nest-binders (LCons $n $ns) $body) (lambda (some $n) (gslt:nest-binders $ns $body)))
+(= (gslt:expand-binders $k $names $body)
+   (if (== $names LNil) (gslt:wrap-binders $k $body) (gslt:nest-binders $names $body)))
 (= (gslt:params-of $label $terms)
    (let $head (case $label (((instantiated $name $sorts) $name) ($other $label)))
      (case (gslt:rule-of $head $terms) (((some (grule $l $c $p $a $r)) $p) (none LNil)))))
 (= (gslt:multi-opens $k $ns $depth)
    (and (and (> $k 0) (<= $k $depth)) (or (== $ns LNil) (== (gslt:length $ns) $k))))
+(= (gslt:port-types (PortTelescope LNil $types)) $types)
+(= (gslt:port-types (PortTelescope (LCons $name $names) $types)) (gslt:indexed-types $types))
+(= (gslt:port-instance (PortTelescope LNil $types) $arguments) $types)
+(= (gslt:port-instance (PortTelescope (LCons $name $names) $types) $arguments)
+   (gslt:indexed-types (gslt:instantiate-sorts (LCons $name $names) $arguments $types)))
+
+; A declared judgment, like a constructor, can expect an ordinary
+; telescope at a field. In that position ^[a,b] abbreviates ^a.^b.
+; The depth stops at a variadic arrow. Leave a real block intact.
+; Open the written fields before substituting them into later sorts.
+(= (gslt:open-port-blocks $type $term)
+   (case $term
+     (((lambda $name $body)
+       (case (gslt:open-abstraction-sort LNil single $type)
+         (((Opened $_ $result) (lambda $name (gslt:open-port-blocks $result $body)))
+          (none $term))))
+      ((mlambda $k $names $body)
+       (case (gslt:open-abstraction-sort LNil (multi $k) $type)
+         (((Opened $_ $result) (mlambda $k $names (gslt:open-port-blocks $result $body)))
+          (none (if (gslt:multi-opens $k $names (gslt:telescope-depth $type))
+                    (gslt:open-port-blocks $type (gslt:expand-binders $k $names $body))
+                    $term)))))
+      ($_ $term))))
+(= (gslt:port-patterns $tel $args) (gslt:open-port-list (gslt:port-types $tel) $args))
+(= (gslt:open-port-list LNil $args) $args)
+(= (gslt:open-port-list (LCons $_ $_) LNil) LNil)
+(= (gslt:open-port-list (LCons $type $types) (LCons $arg $args))
+   (LCons (gslt:open-port-blocks $type $arg) (gslt:open-port-list $types $args)))
+
 ; A formal may be captured at several sites. The binders available
 ; everywhere are determined by the shallowest of those sites.
 (= (gslt:slot-depths $terms $here $field $p)
@@ -1019,7 +1078,7 @@
       ((mlambda $k $ns $b)
        (if (gslt:multi-opens $k $ns $depth)
            (let $body (gslt:eta $terms (gslt:under-slots $x $k) (- $depth $k) $b)
-             (if (== $ns LNil) (gslt:wrap-binders $k $body) (gslt:nest-binders $ns $body)))
+             (gslt:expand-binders $k $ns $body))
            (mlambda $k $ns (gslt:eta $terms (gslt:under-slots $x $k) 0 $b))))
       ((subst $b $v) (subst (gslt:eta $terms (gslt:under-slots $x 1) 0 $b) (gslt:eta $terms $x 0 $v)))
       ((coll $k $elems $rest) (coll $k (gslt:eta-list $terms $x $elems) $rest))
@@ -1080,6 +1139,7 @@
    (case $step
      ((substitutions (gslt:explicit-subst $p))
       (rekind (gslt:rekind notation $terms none $p))
+      ((rekind $_) (gslt:rekind notation $terms none $p))
       (select (gslt:rekind select $terms none $p)))))
 (= (gslt:step-list $step $terms LNil) LNil)
 (= (gslt:step-list $step $terms (LCons $p $ps)) (LCons (gslt:apply-step $step $terms $p) (gslt:step-list $step $terms $ps)))
@@ -1091,7 +1151,10 @@
       ((scoped $bs $ty $s $t) (scoped $bs $ty (gslt:apply-step $step $terms $s) (gslt:apply-step $step $terms $t)))
       ((scoped-path $bs $from $to $s $t)
        (scoped-path $bs $from $to (gslt:apply-step $step $terms $s) (gslt:apply-step $step $terms $t)))
-      ((query $r $args) (query $r (gslt:step-list $step $terms $args)))
+      ((query $r $args)
+       (let $telescope (case $step (((rekind $calls) (gslt:lookup-type $calls $r)) ($_ none)))
+         (query $r (gslt:step-list $step $terms
+            (case $telescope (((some $tel) (gslt:port-patterns $tel $args)) (none $args)))))))
       ((allof $c $x $body) (allof $c $x (gslt:step-premise $step $terms $body)))
       ($other $other))))
 (= (gslt:step-premises $step $terms LNil) LNil)
@@ -1113,11 +1176,15 @@
    (case (gslt:undeclared (gslt:base-sorts $t) $types)
      ((LNil (gslt:context-sorts $types $rest))
       ((LCons $s $_) (unknown $x $s)))))
-(= (gslt:represent-decls $types $terms LNil) LNil)
-(= (gslt:represent-decls $types $terms (LCons ($kind $name $ctx $ps $l $r $b) $rest))
+(= (gslt:represent-decls $types $terms $decls)
+   (let $calls (gslt:declared-calls $types)
+     (gslt:represent-decls-in (if (== $calls LNil) rekind (rekind $calls))
+         (gslt:unwrap-types $types) $terms $decls)))
+(= (gslt:represent-decls-in $step $types $terms LNil) LNil)
+(= (gslt:represent-decls-in $step $types $terms (LCons ($kind $name $ctx $ps $l $r $b) $rest))
    (case (gslt:context-sorts $types $ctx)
-     ((ok (LCons (gslt:step-decl rekind $terms (gslt:open-decl $terms ($kind $name $ctx $ps $l $r $b)))
-            (gslt:represent-decls $types $terms $rest)))
+     ((ok (LCons (gslt:step-decl $step $terms (gslt:open-decl $terms ($kind $name $ctx $ps $l $r $b)))
+            (gslt:represent-decls-in $step $types $terms $rest)))
       ((unknown $x $s) (gslt:bad "undeclared context sort" ($name $x $s))))))
 
 ; Inserting a carrier adds edges to the paths of its members. Match
@@ -1326,12 +1393,11 @@
          (((some $rule) (gslt:argument-occurrences $terms $bound $args (gslt:occurrence-params $rule $args)))
           (none (if (gslt:has-indexed $terms) (gslt:operand-occurrences $terms $bound $args) LNil)))))
       ((lambda $o $body)
-       (case $expected
-         (((tarrow $d $c) (gslt:occurrences $terms (LCons $d $bound) $c $body))
-          ((tpi $name $d $c) (gslt:occurrences $terms (LCons $d $bound) $c $body))
-          ($x LNil))))
+       (case (gslt:open-abstraction-sort $bound single $expected)
+         (((Opened $local $result) (gslt:occurrences $terms $local $result $body)) (none LNil))))
       ((mlambda $k $ns $body)
-       (case $expected (((tarrow (tmulti $d) $c) (gslt:occurrences $terms (gslt:replicate $k $d $bound) $c $body)) ($x LNil))))
+       (case (gslt:open-abstraction-sort $bound (multi $k) $expected)
+         (((Opened $local $result) (gslt:occurrences $terms $local $result $body)) (none LNil))))
       ((coll $kind $elems $rest)
        (case (gslt:collection-sort $terms $kind $expected)
          (((some ($actual $element))
@@ -1891,9 +1957,10 @@
      (((Flat $types $terms $eqs $rws)
        (let* (($implicit (gslt:dedup (gslt:undeclared (gslt:used-sorts $terms) $types)))
               ($known (gslt:append $types $implicit))
-              ($idx (gslt:index-terms $terms)))
-         (language $name (gslt:declared-types $known $value $eqs $rws)
-           $terms (gslt:represent-decls $known $idx $eqs) (gslt:represent-decls $known $idx $rws)))))))
+              ($idx (gslt:index-terms $terms))
+              ($declared (gslt:declared-types $known $value $eqs $rws)))
+         (language $name $declared $terms
+           (gslt:represent-decls $declared $idx $eqs) (gslt:represent-decls $declared $idx $rws)))))))
 ; the sorts of a language: its relations' signatures, then its equations' and rules' variables read with them
 (= (gslt:check $lang)
    (case (gslt:bad-in $lang)

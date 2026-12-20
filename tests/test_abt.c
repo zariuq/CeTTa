@@ -15,7 +15,7 @@
 
 enum {
     ABT_DEEP_TERM_DEPTH = CETTA_ABT_MUTATION == 0 ? 100000 : 1000,
-    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6 + 10,
+    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6 + 10 + 10,
 };
 
 static unsigned failures = 0;
@@ -1137,7 +1137,38 @@ static void test_named_binders(Arena *arena) {
     check_substitute(arena, &strings, "a string binder renames on capture",
                      "((\"Z\" \"X\"))", "(bnf lam (\"X\") (\"X\" \"Z\"))",
                      "(bnf lam (\"X1\") (\"X1\" \"X\"))");
+    check_free(arena, &strings, "a unary constructor exposes its string argument",
+               "(signal \"Z\")", "(\"Z\")");
+    check_substitute(arena, &strings, "replace the sole named argument",
+                     "((\"Z\" sky))", "(signal \"Z\")", "(signal sky)");
+    check_substitute(arena, &strings, "a closed head can have a named final field",
+                     "((\"Z\" (sky sea)))", "(state tag \"Z\")", "(state tag (sky sea))");
+    check_substitute(arena, &strings, "avoid capture inside an inserted application",
+                     "((\"Z\" (signal \"X\")))",
+                     "(bnf lam (\"X\") (pair (left \"X\") (right \"Z\")))",
+                     "(bnf lam (\"X1\") (pair (left \"X1\") (right (signal \"X\"))))");
+    check_apart(arena, &strings, "freshening sees strings below undeclared heads",
+                "(\"X\")", "(bnf lam (\"X\") (pair (left \"X\") (right \"X1\")))",
+                "(bnf lam (\"X2\") (pair (left \"X2\") (right \"X1\")))");
+    check_alpha(arena, &strings, "alpha traverses string-final applications",
+                "(bnf lam (\"X\") (signal \"X\"))",
+                "(bnf lam (\"Y\") (signal \"Y\"))", true);
+    check_alpha(arena, &strings, "a free field is different from a bound one",
+                "(bnf lam (\"X\") (signal \"X\"))",
+                "(bnf lam (\"Y\") (signal \"X\"))", false);
     abt_signature_free(&strings);
+
+    AbtSignature both;
+    abt_signature_init(&both);
+    CHECK(abt_signature_add_set(&both, sx(arena,
+              "(AbtSignatures (AbtNames (StringInitial \"A\" \"Z\") (Form var)))")),
+          "joint string and tagged name signature");
+    check_free(arena, &both, "a declared compound name remains atomic",
+               "(pair (var \"X\") (signal \"X\"))", "((var \"X\") \"X\")");
+    check_substitute(arena, &both, "a string does not open a tagged name",
+                     "((\"X\" sky))", "(pair (var \"X\") (signal \"X\"))",
+                     "(pair (var \"X\") (signal sky))");
+    abt_signature_free(&both);
 
     /* Admission and boundaries. */
     CHECK(!named_signature_admits(arena,

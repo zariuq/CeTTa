@@ -27,8 +27,9 @@
 ; atoms its reads and takes matched are still there: its absences and collections are
 ; those of the store at that moment, a unique is counted again with its one match the
 ; atom the proposal matched, and a branch whose atom an earlier branch took fires
-; nothing.  With
-; reads alone a transform gives exactly the answers `match` gives.  From the first
+; nothing. A kernel let selects the value, the bindings made by its call and
+; the occurrence among equal answers. With reads alone a transform gives
+; exactly the answers `match` gives.  From the first
 ; `all` on, every extension of the branch's kernel match fires in the branch's one
 ; commit, so (, (all p) (all q)) is every pair; from the first `once` on, the first
 ; extension that holds fires alone.  A footprint validates when each taken atom is
@@ -146,6 +147,32 @@
 (: tf:conjunct (-> Atom Atom Atom Atom Atom Atom %Undefined%))
 (: tf:once (-> Atom Atom Atom Atom Atom Atom %Undefined%))
 (: tf:all (-> Atom Atom Atom Atom Atom Atom %Undefined%))
+(: tf:pending (-> Atom Atom Atom TfData))
+(: tf:extensions (-> Atom Atom Atom Atom %Undefined%))
+(: tf:inst-let (-> Atom Atom Atom %Undefined%))
+(: tf:answered (-> Atom Atom TfData))
+(: tf:choice (-> Atom Atom Atom TfData))
+(: tf:held (-> Atom TfData))
+(: tf:answers (-> Atom %Undefined%))
+(: tf:restore-call (-> Atom Atom Atom %Undefined%))
+(: tf:rank-answers (-> Atom Atom Atom %Undefined%))
+(: tf:propose-let (-> Atom Atom Atom Atom Atom Atom %Undefined%))
+(: tf:replay-let (-> Atom Atom Atom Atom Atom Atom Atom Atom %Undefined%))
+(: tf:selected (-> Atom Atom Atom %Undefined%))
+(: tf:answer-at (-> Atom Atom Atom %Undefined%))
+(: tf:data (-> Atom Atom))
+(: tf:alpha-member (-> Atom Atom %Undefined%))
+(: tf:count (-> Atom Atom %Undefined%))
+(: tf:distinct-ground (-> Atom %Undefined%))
+(: tf:entry-valid (-> Atom Atom %Undefined%))
+(: tf:firing-instances (-> Atom %Undefined%))
+(: tf:footprint (-> Atom Atom %Undefined%))
+(: tf:keys (-> Atom %Undefined%))
+(: tf:parts-of (-> Atom %Undefined%))
+(: tf:proposal (-> Atom %Undefined%))
+(: tf:rev-onto (-> Atom Atom %Undefined%))
+(: tf:stored (-> Atom Atom %Undefined%))
+(: tf:valid (-> Atom Atom %Undefined%))
 (: tf:let (-> Atom Atom Atom Atom Atom Atom %Undefined%))
 (: tf:unique (-> Atom Atom Atom Atom Atom Atom %Undefined%))
 (: tf:collect (-> Atom Atom Atom Atom Atom Atom %Undefined%))
@@ -221,8 +248,8 @@
                       ($refusal $refusal))))))))))))
 
 ; The kernel's matches against the store as it is when the transform is called, each
-; as (tf:cand GUIDE): the atoms its read, take and unique conjuncts matched, in
-; conjunct order.  Each becomes one branch.
+; as (tf:cand GUIDE). A guide records the matched atoms and the chosen
+; let answers in conjunct order. Each becomes one branch.
 (= (tf:propose $space $conjuncts $template)
    (collapse (tf:walk $space $conjuncts () $template tf:propose)))
 
@@ -233,13 +260,15 @@
 ; P whose proposal matched the atom A becoming that access of A with (tf:as P A), and
 ; a kernel unique followed by (tf:as P A).  So the branch fires the match it stands
 ; for if those atoms are still there, and its other conditions are evaluated when it
-; fires, each with its own variables free.
+; fires, each with its own variables free. A guided let has one extra
+; field, its choice. The original expression is evaluated again.
 (= (tf:inst $cs $guide)
    (if (tf:nil $cs) (tf:cs ())
      (let ($c $rest) (decons-atom $cs)
        (let $mode (tf:mode $c)
          (if (if (== $mode tf:m-all) True (== $mode tf:m-once)) (tf:cs $cs)
-           (if (if (== $mode tf:m-absent) True (if (== $mode tf:m-collect) True (== $mode tf:m-let)))
+           (if (== $mode tf:m-let) (tf:inst-let $c $rest $guide)
+           (if (if (== $mode tf:m-absent) True (== $mode tf:m-collect))
                (let (tf:cs $more) (tf:inst $rest $guide)
                  (let $cs2 (cons-atom $c $more) (tf:cs $cs2)))
                (let (tf:at $_m $_s $p) (tf:locate-in $c)
@@ -255,20 +284,28 @@
                                (let $tail (cons-atom $as $more)
                                  (let $cs2 (cons-atom $c $tail) (tf:cs $cs2))))))))
                      (let ($e $guide2) (decons-atom $guide)
-                       (let ($use $s $a) $e
+                       (let (tf:p3 $use $s $a) (tf:parts $e)
                          (let $as (tf:triple tf:as $p $a)
                            (let (tf:cs $more) (tf:inst $rest $guide2)
                              (let $tail (cons-atom $as $more)
                                (if (== $mode tf:m-unique)
                                    (let $cs2 (cons-atom $c $tail) (tf:cs $cs2))
                                    (let $access (tf:triple $use $s $a)
-                                     (let $cs2 (cons-atom $access $tail) (tf:cs $cs2))))))))))))))))))
+                                     (let $cs2 (cons-atom $access $tail) (tf:cs $cs2)))))))))))))))))))
+
+(= (tf:inst-let $c $rest $guide)
+   (let ($entry $more) (decons-atom $guide)
+     (let ($head $fields) (decons-atom $c)
+       (let $selected (cons-atom $entry $fields)
+         (let $again (cons-atom $head $selected)
+           (let (tf:cs $tail) (tf:inst $rest $more)
+             (let $cs (cons-atom $again $tail) (tf:cs $cs))))))))
 
 ; A branch's read or take of a part: the stored atom and the path its proposal
 ; met, (MODE S (tf:part-at ATOM PATH (part:match P [A]))), matched again there.
 (= (tf:inst-part $c $p $rest $guide)
    (let ($e $guide2) (decons-atom $guide)
-     (let ($use $s $at) $e
+     (let (tf:p3 $use $s $at) (tf:parts $e)
        (let ($w $path) $at
          (let $word (if (== $use tf:part-take) take read)
            (let $t1 (cons-atom $p ())
@@ -284,7 +321,7 @@
    (if (== $n 0)
        (let $atoms (tf:rev-onto $acc ()) (tf:taken $atoms $guide))
        (let ($e $more) (decons-atom $guide)
-         (let ($_use $_s $a) $e
+         (let (tf:p3 $_use $_s $a) (tf:parts $e)
            (let $acc2 (cons-atom $a $acc) (tf:take-guide (- $n 1) $more $acc2))))))
 
 ; The pattern of a read, take or unique conjunct, without resolving its space.
@@ -338,22 +375,19 @@
 
 ;; ---- helpers -----------------------------------------------------------------------
 
-; Emptiness and groundness by inspection: HE's `==` evaluates its arguments, and
-; syntax or data must not run here.
+; Returning a list directly evaluates its elements in HE. Return syntax
+; through an Atom result until the route explicitly evaluates an instance.
+(= (tf:data $x) $x)
+
 (: tf:nil (-> Atom Bool))
 (= (tf:nil $x) (=alpha $x ()))
 
+; A ground term is unchanged by freshening all variables. Hold both
+; copies during identity comparison. In particular inspecting a source
+; containing an Error must neither run it nor report the Error.
 (: tf:ground (-> Atom Bool))
-(= (tf:ground $e)
-   (let $meta (get-metatype $e)
-     (if (== $meta Variable) False
-       (if (== $meta Expression) (tf:ground-each $e) True))))
-
-(: tf:ground-each (-> Atom Bool))
-(= (tf:ground-each $xs)
-   (if (tf:nil $xs) True
-     (let ($x $more) (decons-atom $xs)
-       (if (tf:ground $x) (tf:ground-each $more) False))))
+(= (tf:ground $term)
+   (let $other (sealed () (tf:held $term)) (== (tf:held $term) $other)))
 
 ; The first result, or none.
 (= (tf:first $results)
@@ -477,13 +511,13 @@
      (let $t2 (cons-atom $b $t1) (cons-atom $a $t2))))
 
 (= (tf:append $xs $ys)
-   (if (tf:nil $xs) $ys
+   (if (tf:nil $xs) (tf:data $ys)
      (let ($x $more) (decons-atom $xs)
        (let $tail (tf:append $more $ys) (cons-atom $x $tail)))))
 
 ; $xs reversed onto $acc.
 (= (tf:rev-onto $xs $acc)
-   (if (tf:nil $xs) $acc
+   (if (tf:nil $xs) (tf:data $acc)
      (let ($x $more) (decons-atom $xs)
        (let $acc2 (cons-atom $x $acc) (tf:rev-onto $more $acc2)))))
 
@@ -495,8 +529,10 @@
 (= (tf:walk $space $cs $fp $template $phase)
    (if (tf:nil $cs)
        (tf:finish $fp $template $phase)
-       (let ($c $rest) (decons-atom $cs)
-         (tf:conjunct $space $c $rest $fp $template $phase))))
+       (if (== $phase tf:extension)
+           (tf:pending $cs $fp $template)
+           (let ($c $rest) (decons-atom $cs)
+             (tf:conjunct $space $c $rest $fp $template $phase)))))
 
 (= (tf:finish $fp $template $phase)
    (if (== $phase tf:propose) (tf:proposal $fp)
@@ -531,21 +567,127 @@
      (let (tf:cs $inner) (tf:inner $c)
        (let (tf:cs $cs) (tf:splice $inner $rest)
          (if (== $phase tf:kernel)
-             (let $firings (collapse (tf:walk $space $cs () $template tf:extension))
-               (tf:batch $fp $firings))
+             (let $start (tf:walk $space $cs () $template tf:extension)
+               (let $todo (cons-atom $start ())
+                 (tf:extensions $space $fp $todo ())))
              (tf:walk $space $cs $fp $template $phase))))))
+
+; All extensions share one commit. Keep a depth-first list of suspended
+; walks. Only alternatives of the current conjunct compete under HE's
+; ordinary error filter. The first failed extension aborts the batch
+; before any later extension can run code.
+(= (tf:extensions $space $kernel $todo $done)
+   (if (tf:nil $todo)
+       (let $firings (tf:rev-onto $done ()) (tf:batch $kernel $firings))
+       (let ($job $more) (decons-atom $todo)
+         (case $job
+           (((tf:firing $_fp $_instance)
+             (let $ready (cons-atom $job $done)
+               (tf:extensions $space $kernel $more $ready)))
+            ((tf:pending $cs $fp $template)
+             (let ($c $rest) (decons-atom $cs)
+               (let $rows (collapse (tf:conjunct $space $c $rest $fp $template tf:extension))
+                 (let $next (tf:append $rows $more)
+                   (tf:extensions $space $kernel $next $done)))))
+            ($bad $bad))))))
 
 ; (tf:as P A): the branch's pattern P is the atom A its proposal matched.
 (= (tf:as-conj $space $c $rest $fp $template $phase)
    (let (tf:p3 $_as $p $a) (tf:parts $c)
-     (let $p $a (tf:walk $space $rest $fp $template $phase))))
+     (unify $p $a (tf:walk $space $rest $fp $template $phase) (empty))))
 
-; Run the source as an evaluation before matching its answers. This also
-; gives a written Error the same source-fault boundary as a computed Error.
 (= (tf:let $space $c $rest $fp $template $phase)
-   (let (tf:p3 $_l $pattern $expression) (tf:parts $c)
-     (let $value (metta $expression %Undefined% &self)
-       (let $pattern $value (tf:walk $space $rest $fp $template $phase)))))
+   (if (== (size-atom $c) 4)
+       (let ($_head $fields) (decons-atom $c)
+         (let (tf:p3 $choice $pattern $expression) (tf:parts $fields)
+           (tf:replay-let $space $choice $pattern $expression $rest $fp $template $phase)))
+       (let (tf:p3 $_l $pattern $expression) (tf:parts $c)
+         (if (== $phase tf:propose)
+             (tf:propose-let $space $pattern $expression $rest $fp $template)
+             (let $value $expression
+               (if-error $value $value
+                 (unify $pattern $value (tf:walk $space $rest $fp $template $phase) (empty))))))))
+
+; Evaluate in the caller's context. Naming &self inside this imported
+; library would hide the caller's equations. A written Error follows
+; the same path as a computed Error. Seal value and call together, so
+; their sharing survives renaming and later pattern constraints.
+(= (tf:answers $expression)
+   (collapse (let $value $expression
+               (if-error $value $value (sealed () (tf:answered $value $expression))))))
+
+; Restore the substitution made by a call. A closed operand is already
+; data. Matching two Spaces would instead enumerate their contents,
+; changing the multiplicity of the answer even for the same Space.
+(= (tf:restore-call $call $instance $then)
+   (if (tf:ground $call)
+       (if (=alpha $call $instance) $then (empty))
+       (if (== (get-metatype $call) Variable)
+           (unify $call $instance $then (empty))
+           (let ($x $xs) (decons-atom $call)
+             (let ($y $ys) (decons-atom $instance)
+               (tf:restore-call $x $y (tf:restore-call $xs $ys $then)))))))
+
+; Assign ranks before matching the let pattern. Only earlier variants
+; of the same joint answer count, separately for each invocation.
+(= (tf:rank-answers $kind $answers $seen)
+   (if (tf:nil $answers) ()
+     (let ($answer $more) (decons-atom $answers)
+       (let $rank (tf:occurrences $answer $seen)
+         (let $entry (tf:choice $kind $rank $answer)
+           (let $prior (cons-atom $answer $seen)
+             (let $next (tf:rank-answers $kind $more $prior) (cons-atom $entry $next))))))))
+
+; HE evaluates the source before visiting the continuations. If no
+; ordinary result survived, propagate its errors in their original order.
+; Match a fresh copy so the selected packet stays as it was at the call.
+(= (tf:propose-let $space $pattern $expression $rest $fp $template)
+   (let $answers (tf:answers $expression)
+     (if (tf:nil $answers) (empty)
+       (let ($first $_tail) (decons-atom $answers)
+         (if-error $first (superpose $answers)
+           (let $kind (if (tf:ground $expression)
+                          (if (== (size-atom $answers) 1) tf:single tf:several) tf:fixed)
+             (let $ranked (tf:rank-answers $kind $answers ())
+               (let $entry (superpose $ranked)
+                 (let (tf:choice $_kind $_rank $selection) $entry
+                   (let $own (sealed () $selection)
+                     (let (tf:answered $value $instance) $own
+                       (tf:restore-call $expression $instance
+                         (unify $pattern $value
+                           (let $fp2 (cons-atom $entry $fp)
+                             (tf:walk $space $rest $fp2 $template tf:propose))
+                           (empty))))))))))))))
+
+(= (tf:replay-let $space $choice $pattern $expression $rest $fp $template $phase)
+   (let $answers (tf:answers $expression)
+     (if (tf:nil $answers) (empty)
+       (let ($first $_tail) (decons-atom $answers)
+         (if-error $first (superpose $answers)
+           (let (tf:answered $value $instance) (tf:selected $choice $expression $answers)
+             (tf:restore-call $expression $instance
+               (unify $pattern $value (tf:walk $space $rest $fp $template $phase) (empty)))))))))
+
+; A new closed input may change the result of a function, for example
+; the size of a shrinking collection. This requires a singleton at
+; both calls. For choices, retain the result and its original rank.
+(= (tf:selected (tf:choice $kind $rank $old) $source $answers)
+   (let (tf:answered $first $input) $old
+     (if (if (== $kind tf:fixed) False
+           (if (=alpha $input $source) False (tf:ground $source)))
+         (if (if (== $kind tf:single) (== (size-atom $answers) 1) False)
+             (tf:first $answers)
+             (let $wanted (tf:answered $first $source)
+               (tf:answer-at $rank $wanted $answers)))
+         (tf:answer-at $rank $old $answers))))
+
+(= (tf:answer-at $rank $wanted $answers)
+   (if (tf:nil $answers) (empty)
+     (let ($one $rest) (decons-atom $answers)
+       (if (=alpha $one $wanted)
+           (if (== $rank 0) $one
+               (let $next (- $rank 1) (tf:answer-at $next $wanted $rest)))
+           (tf:answer-at $rank $wanted $rest)))))
 
 (= (tf:unique $space $c $rest $fp $template $phase)
    (let ($_u $args) (decons-atom $c)
@@ -811,7 +953,7 @@
 (= (tf:keys $fp)
    (if (tf:nil $fp) ()
      (let ($e $more) (decons-atom $fp)
-       (let ($_mode $s $a) $e
+       (let (tf:p3 $_mode $s $a) (tf:parts $e)
          (let $tail (tf:keys $more) (cons-atom ($a $s) $tail))))))
 
 ; The count, for footprints that repeat an atom or hold variables.
@@ -834,7 +976,7 @@
        (if (tf:entry-valid $e $all) (tf:valid $all $more) False))))
 
 (= (tf:entry-valid $e $all)
-   (let ($mode $s $a) $e
+   (let (tf:p3 $mode $s $a) (tf:parts $e)
      (if (== $mode take)
          (tf:copies-valid $s $a $all)
          (if (== $mode tf:part-take)
@@ -856,7 +998,7 @@
 (= (tf:edit-paths $s $w $all $acc)
    (if (tf:nil $all) (tf:rev-onto $acc ())
      (let ($e $more) (decons-atom $all)
-       (let ($mode $es $at) $e
+       (let (tf:p3 $mode $es $at) (tf:parts $e)
          (if (if (== $mode tf:part-take) (=alpha $es $s) False)
              (let ($ew $path) $at
                (if (=alpha $ew $w)
@@ -875,7 +1017,7 @@
 (= (tf:part-reads $s $w $all)
    (if (tf:nil $all) 0
      (let ($e $more) (decons-atom $all)
-       (let ($mode $es $at) $e
+       (let (tf:p3 $mode $es $at) (tf:parts $e)
          (let $n (tf:part-reads $s $w $more)
            (if (if (== $mode tf:part-read) (=alpha $es $s) False)
                (let ($ew $_path) $at (if (=alpha $ew $w) (+ $n 1) $n))
@@ -901,7 +1043,7 @@
        (if (tf:entry-valid-now $e $all) (tf:valid-now $all $more) False))))
 
 (= (tf:entry-valid-now $e $all)
-   (let ($mode $s $a) $e
+   (let (tf:p3 $mode $s $a) (tf:parts $e)
      (case $mode
        ((take (tf:entry-valid $e $all))
         (tf:part-take (tf:entry-valid $e $all))
@@ -963,7 +1105,7 @@
 (= (tf:part-takes $fp)
    (if (tf:nil $fp) ()
      (let ($e $more) (decons-atom $fp)
-       (let ($mode $_s $_a) $e
+       (let (tf:p3 $mode $_s $_a) (tf:parts $e)
          (let $tail (tf:part-takes $more)
            (if (== $mode tf:part-take) (cons-atom $e $tail) $tail))))))
 
@@ -973,7 +1115,7 @@
    (if (tf:nil $parts) $groups
      (let ($e $more) (decons-atom $parts)
        (let ($m $made2) (decons-atom $made)
-         (let ($_use $s $at) $e
+         (let (tf:p3 $_use $s $at) (tf:parts $e)
            (let ($w $path) $at
              (let $groups2 (tf:edit-join $groups $s $w $path $m)
                (tf:edit-groups $more $made2 $groups2))))))))
@@ -1089,7 +1231,7 @@
 (= (tf:taken-from $takes)
    (if (tf:nil $takes) ()
      (let ($e $more) (decons-atom $takes)
-       (let ($_m $s $a) $e
+       (let (tf:p3 $_m $s $a) (tf:parts $e)
          (let $last (cons-atom $a ())
            (let $pair (cons-atom $s $last)
              (let $tail (tf:taken-from $more) (cons-atom $pair $tail))))))))
@@ -1103,7 +1245,7 @@
 (= (tf:admit-takes $takes)
    (if (tf:nil $takes) tf:admitted
      (let ($e $more) (decons-atom $takes)
-       (let ($_m $s $a) $e
+       (let (tf:p3 $_m $s $a) (tf:parts $e)
          (let ($answer) (collapse (__cetta_lib_transform_admit remove-atom $s $a))
            (if-error $answer $answer (tf:admit-takes $more)))))))
 
@@ -1111,7 +1253,7 @@
 (= (tf:takes-of $fp)
    (if (tf:nil $fp) ()
      (let ($e $more) (decons-atom $fp)
-       (let ($mode $s $a) $e
+       (let (tf:p3 $mode $s $a) (tf:parts $e)
          (let $tail (tf:takes-of $more)
            (if (== $mode take) (cons-atom $e $tail) $tail))))))
 
@@ -1120,7 +1262,7 @@
 (= (tf:copies-taken $all $todo $done)
    (if (tf:nil $todo) ()
      (let ($e $more) (decons-atom $todo)
-       (let ($mode $s $a) $e
+       (let (tf:p3 $mode $s $a) (tf:parts $e)
          (if (and (== $mode take) (not (tf:alpha-member $e $done)))
              (let* (($n (tf:count $e $all))
                     ($done2 (cons-atom $e $done))
@@ -1129,7 +1271,7 @@
              (tf:copies-taken $all $more $done))))))
 
 (= (tf:repeat-onto $e $n $tail)
-   (if (<= $n 0) $tail
+   (if (<= $n 0) (tf:data $tail)
      (let $tail2 (tf:repeat-onto $e (- $n 1) $tail) (cons-atom $e $tail2))))
 
 ; Each copy of TAKES removed in turn; DONE the copies removed, newest first.  A
@@ -1138,7 +1280,7 @@
 (= (tf:take-all $takes $done)
    (if (tf:nil $takes) tf:took
      (let ($e $more) (decons-atom $takes)
-       (let ($_m $s $a) $e
+       (let (tf:p3 $_m $s $a) (tf:parts $e)
          (let ($removed) (collapse (remove-atom $s $a))
            (if-error $removed
              (let $order (tf:rev-onto $done ())
@@ -1149,7 +1291,7 @@
 (= (tf:add-each $entries)
    (if (tf:nil $entries) ()
      (let ($e $more) (decons-atom $entries)
-       (let ($_m $s $a) $e
+       (let (tf:p3 $_m $s $a) (tf:parts $e)
          (let $_x (add-atom $s $a) (tf:add-each $more))))))
 
 ; Each of ATOMS added to D in turn, the host asked first what each addition does in D
@@ -1223,7 +1365,7 @@
 ; other template its instances whole, by the template's own syntax, read before the
 ; firing binds its variables.  COMMA is that reading.
 (= (tf:split $comma $instances)
-   (if $comma (tf:parts-of $instances) $instances))
+   (if $comma (tf:parts-of $instances) (tf:data $instances)))
 
 (= (tf:parts-of $instances)
    (if (tf:nil $instances) ()

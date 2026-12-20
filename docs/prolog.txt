@@ -1418,7 +1418,7 @@ peak resident KiB for each engine. This benchmark uses GNU time.
 
 test-prolog-petta-conformance also compares each manifest entry with the SWI-free build of
 CeTTa's extended PeTTa profile. The comparison checks the exit
-status, output contract and diagnostics against the original
+status, output format and diagnostics against the original
 translator running on SWI. comparison.json distinguishes
 matches, the supervised REPL prefix, known differences and reference
 failures. An unexpected difference fails the test. The original

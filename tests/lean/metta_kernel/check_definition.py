@@ -127,7 +127,9 @@ def checked_proofs(report):
                 'FileDeclarations.receives', 'FileDeclarations.row_frame',
                 'FileDeclarations.file_reader', 'FileDeclarations.checker',
                 'FileDeclarations.report_P', 'FileDeclarations.quotientReader', 'FileDeclarations.compiled_admissions',
-                'Families.physical', 'Families.scheduled', 'Families.uniform', 'Families.parameters', 'Families.headers',
+                'Families.physical', 'Families.scheduled', 'Families.typedOwners',
+                'FileDeclarations.bound_admissions', 'Families.discovery', 'Families.containerInputs',
+                'Families.typedDiscovery', 'Families.typedConstructors', 'Families.uniform', 'Families.parameters', 'Families.headers',
                 'Families.ordered', 'Families.opens', 'ArithmeticLaws.schemes',
                 'ArithmeticLaws.driver', 'ArithmeticLaws.handles', 'ArithmeticLaws.settles'}
     permitted = {'propext', 'Classical.choice', 'Quot.sound'}

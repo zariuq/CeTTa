@@ -1,4 +1,4 @@
-; Compositional execution contracts shared by the evaluator and its
+; Compositional execution rules shared by the evaluator and its
 ; accelerators.  Native artifacts are compiled from these presentations;
 ; the general evaluator remains the semantic fallback outside a generated
 ; program's admitted fragment.
@@ -630,7 +630,7 @@
     (field prefix strong-atom-span)
     (field outcomes outcome-set))
   ; The typed dispatcher retains more than the argument machine itself while
-  ; a head or argument is evaluated: overload and return-contract arrays,
+  ; a head or argument is evaluated: overload and return-type arrays,
   ; accumulated errors, prior function results, and the caller's published
   ; outcomes.  This frame makes that complete continuation explicit before
   ; its lexical evaluator frame may be marked as precisely suspended.
@@ -708,7 +708,7 @@
          (prepared-pure-frame $continuations $values $slots))
        (union $values
               (slots-live-in $continuations $slots))))
-  ; Sealed contract this component implements:
+  ; The following results specify which roots this component must visit.
   ;   StoreReachability.omitted_root_loses_cell — omitting a class loses a
   ;     live cell (the mandatory negative fixture, via the skip-arm hook);
   ;   StoreCollectionAdvanced.local_reach_complete — evacuation from
