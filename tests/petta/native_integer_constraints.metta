@@ -46,3 +46,10 @@
 !(collapse (let* (($r (#+ $x 1)) ($_ (translatePredicate (#< $r 3))) ($x 5)) no))
 !(outcome (catch (#+ 1.5 2)))
 !(outcome (catch (#< a 2)))
+; A failed bound must be restored before the next value is tried.
+(= (check-bounds $n $v)
+   (if (== $n 0)
+       (let $v (superpose (4 0 1 4)) $v)
+       (let $_ (#< $v (+ $n 2))
+         (check-bounds (- $n 1) $v))))
+!(collapse (check-bounds 512 $x))

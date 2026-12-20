@@ -250,6 +250,18 @@ def main():
             count += 1
             assert projected[index] == expected[starts[index]:], (language, index, projected[index], expected)
 
+        # A first byte position and the first and last character positions
+        # can all differ. Last includes overlapping matches.
+        exact = [("aλaλa", "aλa"), ("é🌿🌿🌿", "🌿🌿"), ("a\0a\0a", "\0a"),
+                 ("aaaaa", "aaa"), ("aaab", "aab"), ("xy", ""), ("", "x")]
+        source = prefix
+        for text, needle in exact:
+            t, sub = raw(text.encode()), raw(needle.encode())
+            source += f'!(let* (($l (str:find-index {sub} {t})) ($r (str:rfind-index {sub} {t}))) ' \
+                      f'(function (return (Positions $l $r))))\n'
+        got = values(run(language, "exact-vectors", source))
+        assert got == [(Symbol("Positions"), t.find(q), t.rfind(q)) for t, q in exact], (language, got)
+
         source = prefix
         for index, (text, needle) in enumerate(search_cases):
             source += f'!(let $found (str:find-ascii-uncased {raw(text.encode("utf-8"))} {raw(needle.encode("ascii"))}) ' \

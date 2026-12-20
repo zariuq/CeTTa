@@ -13,6 +13,20 @@
  * one); on malformed input they report the byte offset of the first invalid
  * sequence instead of guessing.  Nothing here indexes characters in O(1). */
 
+/* Exact byte occurrences in increasing order. Both spans are borrowed
+ * and may include zero bytes. An empty pattern matches at every byte
+ * boundary, including the end. A cursor can be copied to resume a scan.
+ * A full scan costs linear time and constant additional space. */
+typedef struct {
+    const char *text, *pattern;
+    size_t length, width, at;
+    size_t cut, shift, border, known;
+} CettaByteMatches;
+
+CettaByteMatches cetta_byte_matches(const char *text, size_t length,
+                                    const char *pattern, size_t width);
+const char *cetta_byte_match_next(CettaByteMatches *matches, bool overlap);
+
 /* A growable byte buffer, NUL-terminated for C interoperation. */
 typedef struct {
     char *bytes;

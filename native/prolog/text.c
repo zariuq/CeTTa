@@ -1,4 +1,5 @@
-#include "internal.h"
+#include "activation.h"
+#include "string_ops.h"
 #include <ctype.h>
 
 int pl_character(Pl *p, Term *x, bool codes) {
@@ -121,9 +122,16 @@ static bool concat(Pl *p, Goal *g, Term *a, Term *b, Term *c) {
     }
     return unify(p, a, part(p, pl_name(c), s)) && unify(p, b, atom(p, s));
 }
-typedef struct {
-    const char **offsets;
+typedef struct PlSlice {
     size_t total, before, len;
+    size_t start, size, after;
+    bool string;
+    /* A supplied substring needs only the overlapping occurrence
+     * cursor and the code point position reached so far. Enumeration
+     * of all substrings instead indexes their possible endpoints. */
+    const char *scanned;
+    CettaByteMatches matches;
+    const char **offsets;
 } Slice;
 Name pl_as_text(Pl *p, Term *x) {
     if (is_atom(x))
@@ -140,7 +148,7 @@ static Term *string_part(Pl *p, Name start, Name end) {
     s[n] = 0;
     return pl_string_text(p, s);
 }
-static bool sub_text(Pl *p, Goal *g, Term *call, bool string) {
+static bool start_slice(Pl *p, Slice *s, Term *call, bool string) {
     Term *a = arg(call, 0), *b = arg(call, 1), *l = arg(call, 2), *after = arg(call, 3),
          *sub = arg(call, 4);
     if (!string && !is_atom(a))
@@ -162,53 +170,118 @@ static bool sub_text(Pl *p, Goal *g, Term *call, bool string) {
     Name pattern = pl_tag(sub) == VARIABLE ? NULL : pl_as_text(p, sub);
     if (!pattern && pl_tag(sub) != VARIABLE)
         return false;
-    Slice *s;
-    if (g->op == RETRY_BUILTIN)
-        s = g->retry.data;
-    else {
-        s = pl_alloc(p->heap, sizeof(*s));
-        s->total = length(input);
-        s->offsets = pl_raw(p->heap, (s->total + 1) * sizeof(*s->offsets));
-        const char *q = input;
-        s->offsets[0] = q;
-        for (size_t i = 0; i < s->total; i++) {
-            pl_code(&q);
-            s->offsets[i + 1] = q;
-        }
-        if (pl_tag(b) == INTEGER)
-            s->before = pl_i64(b);
+    s->string = string;
+    s->total = length(input);
+    for (unsigned i = 1; i <= 3; ++i) {
+        Term *n = arg(call, i);
+        if (pl_tag(n) == INTEGER && (uint64_t)pl_i64(n) > s->total)
+            return false;
     }
+    s->start = pl_tag(b) == INTEGER ? (size_t)pl_i64(b) : SIZE_MAX;
+    s->size = pl_tag(l) == INTEGER ? (size_t)pl_i64(l) : SIZE_MAX;
+    s->after = pl_tag(after) == INTEGER ? (size_t)pl_i64(after) : SIZE_MAX;
+    if (pattern) {
+        size_t k = length(pattern);
+        if (k > s->total || (s->size != SIZE_MAX && s->size != k))
+            return false;
+        s->len = k;
+        s->matches = cetta_byte_matches(input, strlen(input), pattern, strlen(pattern));
+        s->scanned = input;
+    } else {
+        s->offsets = pl_raw(p->heap, (s->total + 1) * sizeof(*s->offsets));
+        for (size_t i = 0; i < s->total; ++i) {
+            s->offsets[i] = input;
+            pl_code(&input);
+        }
+        s->offsets[s->total] = input;
+        if (s->start != SIZE_MAX)
+            s->before = s->start;
+    }
+    return true;
+}
+
+Goal *pl_slice_goal(Pl *p, Goal *g, Term *call, Atom *const *inputs, bool string) {
+    Goal *cursor = pl_goal(p, NEXT_SLICE, inputs ? NULL : call, g->next, g->handler, g->cut);
+    cursor->row_inputs = inputs;
+    cursor->slice = pl_alloc(p->heap, sizeof(*cursor->slice));
+    if (!start_slice(p, cursor->slice, call, string))
+        cursor->op = FAIL;
+    return cursor;
+}
+
+/* Return the next span, and whether a further start or length remains.
+ * A byte inside a multibyte character is never a starting position,
+ * even for the empty pattern. */
+static bool span(Slice *s, size_t *at, size_t *len, bool *more) {
     size_t n = s->total;
+    if (s->scanned) {
+        const char *hit;
+        while ((hit = cetta_byte_match_next(&s->matches, true))) {
+            while (s->scanned < hit) {
+                pl_code(&s->scanned);
+                ++s->before;
+            }
+            if (s->scanned != hit)
+                continue;
+            if (s->start != SIZE_MAX && s->before > s->start)
+                return false;
+            if ((s->start != SIZE_MAX && s->before != s->start) ||
+                (s->after != SIZE_MAX && s->after != n - s->before - s->len))
+                continue;
+            *at = s->before;
+            *len = s->len;
+            *more = s->start == SIZE_MAX && s->before < n;
+            return true;
+        }
+        return false;
+    }
     while (s->before <= n) {
         size_t i = s->before, k = s->len;
-        if (pl_tag(l) == INTEGER)
-            k = pl_i64(l);
-        else if (pattern)
-            k = length(pattern);
-        else if (pl_tag(after) == INTEGER)
-            k = n - i - (size_t)pl_i64(after);
-        if (pl_tag(l) == VARIABLE && !pattern && pl_tag(after) == VARIABLE && k < n - i)
-            s->len++;
+        if (s->size != SIZE_MAX)
+            k = s->size;
+        else if (s->after != SIZE_MAX) {
+            if (s->after > n - i)
+                return false;
+            k = n - i - s->after;
+        }
+        if (s->size == SIZE_MAX && s->after == SIZE_MAX && k < n - i)
+            ++s->len;
         else {
-            s->before = pl_tag(b) == INTEGER ? n + 1 : i + 1;
+            s->before = s->start == SIZE_MAX ? i + 1 : n + 1;
             s->len = 0;
         }
-        if (k > n - i)
+        if (k > n - i || (s->after != SIZE_MAX && s->after != n - i - k))
             continue;
-        if (pl_tag(after) == INTEGER && pl_i64(after) != (int64_t)(n - i - k))
-            continue;
-        const char *start = s->offsets[i], *end = s->offsets[i + k];
-        if (pattern &&
-            (strlen(pattern) != (size_t)(end - start) || memcmp(pattern, start, end - start)))
-            continue;
-        if (s->before <= n)
-            pl_retry(p, g, 0, s);
-        return unify(p, b, integer(p, i)) && unify(p, l, integer(p, k)) &&
-               unify(p, after, integer(p, n - i - k)) &&
-               (pattern ||
-                unify(p, sub, string ? string_part(p, start, end) : part(p, start, end)));
+        *at = i;
+        *len = k;
+        *more = s->before <= n;
+        return true;
     }
     return false;
+}
+
+bool pl_next_slice(Pl *p, Goal *g) {
+    Slice *s = g->slice;
+    size_t i, k;
+    bool more;
+    if (!span(s, &i, &k, &more))
+        return false;
+    if (more)
+        pl_choice(p, g);
+    if (!pl_match_column(p, g, 1, integer(p, i)) ||
+        !pl_match_column(p, g, 2, integer(p, k)) ||
+        !pl_match_column(p, g, 3, integer(p, s->total - i - k)))
+        return false;
+    if (s->scanned)
+        return true;
+    const char *start = s->offsets[i], *end = s->offsets[i + k];
+    Term *sub = s->string ? string_part(p, start, end) : part(p, start, end);
+    return pl_match_column(p, g, 4, sub);
+}
+
+static bool sub_text(Pl *p, Goal *g, Term *call, bool string) {
+    Goal *cursor = pl_slice_goal(p, g, call, NULL, string);
+    return cursor->op == NEXT_SLICE && pl_next_slice(p, cursor);
 }
 
 typedef enum { TEXT_ATOM, TEXT_NUMBER, TEXT_STRING } TextKind;

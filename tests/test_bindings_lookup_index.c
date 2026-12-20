@@ -328,6 +328,27 @@ static void test_sparse_frame_write_context_growth(Arena *arena) {
               bindings_builder_add_var_fresh(&builder, high, atom_int(arena, 9)) &&
               binding_is_int(&builder.current, high->var_id, 9),
           "rollback restores the sparse schema and permits an independent sibling write");
+    Atom *middle = atom_var_with_id(arena, "sparse-middle",
+                                    var_epoch_id(var_id_from_base(150u), epoch));
+    Atom *leaf_marker = atom_symbol(arena, "marker");
+    uint32_t older = bindings_builder_save(&builder);
+    bool wrote = bindings_builder_add_var_fresh(&builder, middle, leaf_marker) &&
+                 bindings_builder_add_var_fresh(&builder, low, middle);
+    BindingsBuilder sibling;
+    bool shared = wrote && bindings_builder_clone(&sibling, &builder);
+    bindings_builder_rollback(&builder, older);
+    CHECK(shared && !bindings_lookup_value_id(&builder.current, middle->var_id).skeleton &&
+              !bindings_lookup_value_id(&builder.current, low->var_id).skeleton &&
+              binding_is_int(&builder.current, high->var_id, 9) &&
+              atom_eq(bindings_apply(&sibling.current, arena, low), leaf_marker),
+          "rolling back several shifted coordinates preserves the captured aliases");
+    if (shared) {
+        bindings_builder_rollback(&sibling, mark);
+        CHECK(!bindings_has_bound_values(&sibling.current) &&
+                  binding_is_int(&builder.current, high->var_id, 9),
+              "the older rollback restores only the branch that requested it");
+        bindings_builder_free(&sibling);
+    }
     bindings_builder_free(&builder);
 }
 
@@ -1129,6 +1150,55 @@ static void test_manufactured_slot_lifecycle(void) {
           "projected dynamic slots retain aliases and syntax after source release");
     bindings_free(&projected);
     arena_free(&survivor);
+}
+
+/* The same dependency crosses two frames. A read before its publication
+ * and a read after rollback must agree, including the free variables. */
+static void test_framed_dependency_chain(Arena *arena) {
+    CETTA_FRAME_IDENTITY_SCOPE(owners);
+    CettaFrameIdentity frames[] = {cetta_frame_identity_scope_fresh(&owners),
+                                   cetta_frame_identity_scope_fresh(&owners)};
+    BindingsBuilder b;
+    if (!bindings_builder_init(&b, NULL)) {
+        CHECK(false, "initialize the framed dependency chain");
+        return;
+    }
+    Atom *slots[96];
+    bool ok = true;
+    for (unsigned i = 0; i < 96 && ok; ++i) {
+        slots[i] = bindings_builder_new_variable(&b, arena, frames[i % 2]);
+        ok = slots[i] != NULL;
+    }
+    if (ok) {
+        Atom *step = atom_symbol(arena, "step");
+        Atom *leaf = atom_symbol(arena, "leaf");
+        Atom *free_var = atom_var_with_id(arena, "free", fresh_var_id());
+        uint32_t base = bindings_builder_save(&b);
+        for (unsigned i = 0; i < 95 && ok; ++i) {
+            Atom *rhs = atom_expr3(arena, step, slots[i + 1], free_var);
+            ok = bindings_builder_add_var_fresh(&b, slots[i], rhs);
+        }
+        uint32_t nested = bindings_builder_save(&b);
+        CHECK(ok && !bindings_builder_add_var_fresh(&b, slots[95], slots[0]) &&
+                  !bindings_builder_add_var_fresh(&b, free_var, slots[0]) &&
+                  bindings_builder_add_var_fresh(&b, slots[95], leaf) &&
+                  atom_eq(bindings_apply(&b.current, arena, slots[94]),
+                          atom_expr3(arena, step, leaf, free_var)),
+              "both long and short back edges fail without consuming a free variable");
+        bindings_builder_rollback(&b, nested);
+        CHECK(!bindings_builder_add_var_fresh(&b, slots[95], slots[93]) &&
+                  atom_eq(bindings_apply(&b.current, arena, slots[94]),
+                          atom_expr3(arena, step, slots[95], free_var)),
+              "retry sees the open endpoint and the surviving dependencies");
+        bindings_builder_rollback(&b, base);
+        CHECK(bindings_builder_add_var_fresh(&b, slots[95], slots[0]) &&
+                  bindings_builder_add_var_fresh(&b, slots[0], leaf) &&
+                  atom_eq(bindings_apply(&b.current, arena, slots[95]), leaf),
+              "the reverse link becomes legal after rolling back the chain");
+    } else {
+        CHECK(false, "allocate both families of fresh variables");
+    }
+    bindings_builder_free(&b);
 }
 
 static void test_frame_index_cycle_bridge(Arena *arena) {
@@ -4628,6 +4698,7 @@ int main(void) {
     test_frame_slot_is_value_authority(&arena);
     test_frame_slot_promotion_lifetime();
     test_manufactured_slot_lifecycle();
+    test_framed_dependency_chain(&arena);
     test_frame_index_cycle_bridge(&arena);
     test_frame_only_merge_occurs_check(&arena);
     test_frame_schema_branch_lifetime(&arena);

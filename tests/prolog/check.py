@@ -224,6 +224,37 @@ def long_branches():
                  "stale", "ordered"]:
         succeeds(name + ".", walk + several)
 
+    # A unique outer clause can lead to two successful inner clauses.
+    # Both proof order and duplicate results survive the return chain.
+    guarded = ("fib(N,V):-N=<1,V=N. "
+               "fib(N,V):-N>1,A is N-1,fib(A,X),B is N-2,fib(B,Y),V is X+Y. "
+               "asc(N,V):-N>0,M is N-1,asc(M,X),V is X+1. "
+               "asc(N,V):-N=<0,V=1. asc(N,V):-N=:=0,2=V. "
+               "pairs(N,V):-N>0,M is N-1,pairs(M,X),pairs(M,Y),V is X+Y. "
+               "pairs(N,V):-N=:=0,V=1. pairs(N,V):-N=:=0,V=2. ")
+    succeeds("fib(21,10946),fib(1.0,1.0),fib(0+1,V),V==0+1.", guarded)
+    fails("fib(2,1.0).", guarded)
+    succeeds("catch((fib(_,_),fail),error(instantiation_error,_),true).", guarded)
+    succeeds("findall(X,asc(9000,X),[9001,9002]),findall(Y,pairs(1,Y),[2,3,3,4]).", guarded)
+    succeeds("asc(12000,X),X==12002.", guarded)
+    # A fresh result must still unify at the outer boundary. Repeated
+    # variables and an observable write before a comparison remain visible.
+    succeeds("findall(X,(step(2,X),step(X,X)),[1]).",
+             "step(N,N):-N=<1. step(N,X):-N>1,M is N-1,step(M,X).")
+    succeeds("choice(1,1),seen(a).", ":- dynamic seen/1. "
+             "choice(N,X):-assertz(seen(a)),N<0,X=0. choice(N,X):-N>=0,X=N.")
+
+    # Constructing the first output may expose only part of the head.
+    # Caller variables remain older than the fresh holes of later outputs.
+    shapes = ("shape(f(A),X,g(B,X),Y,h(C),row(A,B,C,Y)). "
+              "link(f(A),B,g(C),B,p(A,B,C)). ")
+    succeeds("shape(F,X,G,Y,H,row(A,B,C,D)), F==f(A),G==g(B,X),H==h(C),"
+             "A@<B,B@<C,X@<A,Y@<A,Y==D,X=first,Y=second,walk(16000,0,16000),"
+             "A@<B,B@<C,G==g(B,first),D==second.", walk + shapes)
+    succeeds("link(F,X,G,h(X),L),F=f(A),G=g(C),X=h(X),L==p(A,X,C),A\\==C.", shapes)
+    succeeds("T=box(A,X),assertz((shared_head(T,X,T,Y,Y):-X=Y)),"
+             "shared_head(P,V,Q,W,z),P==Q,P=box(U,K),K==V,U\\==A,W==z.")
+
     # Multiple groups, a repeated witness, and an effect before capture.
     groups = ("row(b,2). row(a,3). row(a,1). row(a,3). "
               "shared(g(X),pair(X,X,V)). shared(g(Y),pair(Y,Y,W)). ")
@@ -270,6 +301,19 @@ def long_branches():
 
 
 def stored_clauses():
+    # The meaning of the call can change after the caller was compiled.
+    succeeds("findall(Y,ask(Y),[box(a)]),asserta((entry(_,first):-!)),"
+             "findall(Y,ask(Y),[first]),abolish(entry/2),"
+             "assertz(entry(a,t)),assertz(entry(a,t)),findall(Y,ask(Y),[t,t]).",
+             ":- dynamic(entry/2). entry(X,box(X)). ask(Y):-entry(a,Y).")
+    # An inner cut or throw must leave the outer alternatives intact.
+    succeeds("findall(X,exposed(X),[right,after]),findall(X,moved(X),[a,b]).",
+             "sole(f(X),Y):-!,Y=X. exposed(X):- (A=left;A=right),sole(f(A),X),X==right. "
+             "exposed(after). moved(X):- (X=a;X=b),catch(single(X),foo(X),true). "
+             "single(A):-throw(foo(A)).")
+    succeeds(r"findall(X,pairs(X),[ok]),\+differ(_,_),findall(X,eq(2,X),[yes]).",
+             r"pairs(ok):-X=f(X,Y),Y=3,Z=f(Z,3),X==Z,X\==f(X,1). "
+             "differ(A,B):-A==B. eq(V,yes):-V==2.")
     # Keep an older read open through several rebuilds. The second old
     # row can be erased and reinserted with identical text but a new birth.
     source = (":- dynamic([row/2,tmp/1]). row(k,a). row(k,b). row(k,b). row(_,c). row(z,d). "
@@ -280,6 +324,39 @@ def stored_clauses():
                  "findall(X,row(k,X),[a,b,c,b]).", source)
     succeeds("findall(X,(retract(row(k,X)),update(X)),[a,b,b,c]),"
              "findall(X,row(k,X),[b]),row(z,d).", source)
+    # Variables before or at the distinguishing part admit a match.
+    # Removing a duplicate and adding a new front leave active reads intact.
+    nested = source + (
+        ":- dynamic(slot/2). slot(box(_,tag(2)),first). slot(_,any). "
+        "slot(box(_,tag(3)),other). slot(box(_,tag(2)),first). "
+        "slot(box(a,_),middle). slot(box(_,tag(_)),last). slot(leaf,short). "
+        "revise(first):-!,once(retract(slot(_,first))),"
+        "asserta(slot(box(_,tag(2)),front)),churn(1400). revise(_).")
+    for read in ["slot(box(a,tag(2)),X)", "clause(slot(box(a,tag(2)),X),true)"]:
+        succeeds(f"findall(X,({read},revise(X)),[first,any,first,middle,last]),"
+                 "findall(X,slot(box(a,tag(2)),X),[front,front,any,middle,last]),"
+                 "findall(X,slot(leaf,X),[any,short]).", nested)
+    succeeds("findall(X,slot(box(b,_),X),[first,any,other,first,last]),"
+             "findall(X,slot(box(b,tag(2.0)),X),[any,last]),"
+             "U=tag(U),findall(X,slot(box(b,U),X),[any,last]).", nested)
+    succeeds("abolish(slot/2),assertz(slot(different,x)),slot(different,x).", nested)
+    # Equal shapes can have different sharing. A cyclic question can
+    # match an open head even when every closed candidate is finite.
+    shapes = source + (
+        ":- dynamic(shape/2). tower(0,X,X):-!. "
+        "tower(N,X,[s,T]):-M is N-1,tower(M,X,T). "
+        "dag(0,X,X):-!. dag(N,X,p(T,T)):-M is N-1,dag(M,X,T). "
+        "test(ok):-tower(480,a,A),tower(480,b,B),tower(480,_,T),"
+        "assertz(shape(A,a)),asserta(shape(T,open)),assertz(shape(B,b)),"
+        "assertz(shape(A,a)),assertz(shape([s,_],any)),churn(750),"
+        "findall(V,shape(B,V),[open,b,any]),"
+        "findall(V,clause(shape(A,V),true),[open,a,a,any]),"
+        "findall(V,shape(T,V),[open,a,b,a,any]),"
+        "C=[s,C], findall(V,shape(C,V),[open,any]),"
+        "dag(42,x,D),dag(41,x,L),dag(41,x,R),"
+        "assertz(shape(p(L,R),pair)),assertz(shape(p(y,z),short)),"
+        "findall(V,shape(D,V),[pair]).")
+    succeeds("test(X).", shapes)
     # A running dynamic rule keeps its constants and body even after
     # abolish, including a choice in the middle of the compiled rule.
     succeeds("assertz((d(node(f(a)),V):-((V=1;V=2),abolish(d/2),churn(1500),V>0))),"
@@ -387,11 +464,26 @@ def terms():
                  "X31==step(P,X30),X0==base(P),var(P).")
         succeeds(f"(unify_with_occurs_check({right},{left}),P=a,fail;"
                  "var(P),var(X0),var(X15),var(X31)).")
+        succeeds(f"Saved=pair(X0,X31),(unify_with_occurs_check({left},{right}),"
+                 "Saved==pair(base(P),step(P,X30)),fail;"
+                 "Saved==pair(X0,X31),var(X0),var(X31),var(P)).")
+        succeeds(f"Saved=pair(X0,X31),unify_with_occurs_check({right},{left}),"
+                 "Saved==pair(base(P),step(P,X30)),var(P).")
+        fails(f"P=via(Z),Z=back(X31),unify_with_occurs_check({left},{right}).")
+        fails(f"X0=occupied,unify_with_occurs_check({right},{left}).")
         fails(f"unify_with_occurs_check({left},{cyclic}).")
         succeeds(f"{left}={cyclic},\\+ acyclic_term(X31).")
     # Repeated targets must agree, and an older edge can close a cycle.
     fails(f"unify_with_occurs_check({row(xs + ['X0'])},{row(images + ['other'])}).")
     fails(f"P=back(X31),unify_with_occurs_check({row(xs)},{row(images)}).")
+    # Alias a free list end across a discarded alternative. On retry the
+    # tail is free again and still precedes every newly introduced name.
+    succeeds("findall(T,(segment(L,T),repeat_join(1024,L,T),"
+             "(T=[a],L=[h,a];T=[b],L=[h,b])),[[a],[b]]).",
+             "segment([h|T],T). repeat_join(0,_,_):-!. "
+             "repeat_join(N,L,T):- (discard(_),fail;true), "
+             "tie(pair([h|U],U),pair(L,T)), T==U, var(T), T@<V, "
+             "M is N-1,repeat_join(M,L,T). discard(_). tie(X,X).")
 
     fails("unify_with_occurs_check(X,f(X)).")
     # A cycle through a collected answer, closed after a rational term was built.
@@ -576,6 +668,14 @@ def source_and_updates():
         run("--profile", profile, "--query", f"read({term}).", stdin=term + ".")
     succeeds("findall(A-B,atom_concat(A,B,ab),[''-ab,a-b,ab-'']).")
     succeeds("findall(P,sub_atom(abcabc,P,2,_,bc),[1,4]).")
+    succeeds("findall(I-A,sub_atom(aaa,I,I,A,a),[1-1]),"
+             "findall(I-L,sub_atom('aβaβa',I,L,I,'aβa'),[]).")
+    succeeds("findall(B-A,sub_atom('λλλλ',B,2,A,'λλ'),[0-2,1-1,2-0]),"
+             "findall(B,sub_atom('aλ🌿',B,0,_,''),[0,1,2,3]).")
+    succeeds("atom_codes(T,[955,0,955,0,955]),atom_codes(P,[955,0,955]),"
+             "findall(B-L,sub_atom(T,B,L,_,P),[0-3,2-3]).")
+    succeeds("findall(S,sub_atom(ab,_,_,_,S),['',a,ab,'',b,'']),"
+             "findall(S-A,sub_atom(aba,1,A,A,S),[b-1]).")
     succeeds("number_chars(3.3,['3','.','3']), number_codes(N,[52,50]), N==42.")
     for profile in ["iso", "iso-strict"]:
         run("--profile",profile,"--query",
@@ -929,6 +1029,7 @@ def shared_spaces():
             "(nested (a) (a b b) prolog:pending (prolog:answer (edge a z)) "
             "(prolog:answer (edge a b)) (prolog:answer (edge a b)) "
             "(prolog:answer (edge b z)) (z))",
+            "(proofs (left) ((by identity (both a b)) (by left a) (by right b)) (left right) ())",
         ]
         if language == "he":
             expected = [f"[{value}]" for value in expected]

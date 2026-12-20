@@ -16280,22 +16280,30 @@ CettaGsltQueryEffect space_query_static_effect_for_head(
     return (CettaGsltQueryEffect)(effect & ~SPACE_EFFECT_DYNAMIC_CALL);
 }
 
+/* Both indexes read a recorded binary application. Borrowing one header
+ * for the whole observation also keeps its kind, arity and operands
+ * together. Unrecorded values still use the caller's decoded view. */
+static bool space_binary_arguments_at_id(const Space *s, AtomId id, SymbolId head,
+                                         AtomId *left, AtomId *right) {
+    const TermUniverse *u = s ? s->native.universe : NULL;
+    if (!u || id == CETTA_ATOM_ID_NONE)
+        return false;
+    const CettaTermHdr *hdr = tu_hdr(u, id);
+    if (!hdr || hdr->tag != ATOM_EXPR || hdr->sym_or_head != head ||
+        (hdr->aux32 & CETTA_TERM_HDR_DATA_MASK) != 3u)
+        return false;
+    AtomId x = tu_child_from_header(u, hdr, 1);
+    AtomId y = tu_child_from_header(u, hdr, 2);
+    if (x == CETTA_ATOM_ID_NONE || y == CETTA_ATOM_ID_NONE)
+        return false;
+    *left = x;
+    *right = y;
+    return true;
+}
+
 static bool space_equation_child_ids_at_id(const Space *s, AtomId atom_id,
                                            AtomId *lhs_id_out, AtomId *rhs_id_out) {
-    if (!s || !s->native.universe || atom_id == CETTA_ATOM_ID_NONE)
-        return false;
-    if (!tu_hdr(s->native.universe, atom_id) ||
-        tu_kind(s->native.universe, atom_id) != ATOM_EXPR ||
-        tu_arity(s->native.universe, atom_id) != 3 ||
-        tu_head_sym(s->native.universe, atom_id) != g_builtin_syms.equals)
-        return false;
-    AtomId lhs_id = tu_child(s->native.universe, atom_id, 1);
-    AtomId rhs_id = tu_child(s->native.universe, atom_id, 2);
-    if (lhs_id == CETTA_ATOM_ID_NONE || rhs_id == CETTA_ATOM_ID_NONE)
-        return false;
-    *lhs_id_out = lhs_id;
-    *rhs_id_out = rhs_id;
-    return true;
+    return space_binary_arguments_at_id(s, atom_id, g_builtin_syms.equals, lhs_id_out, rhs_id_out);
 }
 
 static bool space_equation_children_at_id(const Space *s, AtomId atom_id,
@@ -16328,20 +16336,8 @@ static bool space_type_annotation_child_ids_at_id(const Space *s,
                                                   AtomId atom_id,
                                                   AtomId *subject_id_out,
                                                   AtomId *type_id_out) {
-    if (!s || !s->native.universe || atom_id == CETTA_ATOM_ID_NONE)
-        return false;
-    if (!tu_hdr(s->native.universe, atom_id) ||
-        tu_kind(s->native.universe, atom_id) != ATOM_EXPR ||
-        tu_arity(s->native.universe, atom_id) != 3 ||
-        tu_head_sym(s->native.universe, atom_id) != g_builtin_syms.colon)
-        return false;
-    AtomId subject_id = tu_child(s->native.universe, atom_id, 1);
-    AtomId type_id = tu_child(s->native.universe, atom_id, 2);
-    if (subject_id == CETTA_ATOM_ID_NONE || type_id == CETTA_ATOM_ID_NONE)
-        return false;
-    *subject_id_out = subject_id;
-    *type_id_out = type_id;
-    return true;
+    return space_binary_arguments_at_id(s, atom_id, g_builtin_syms.colon,
+                                        subject_id_out, type_id_out);
 }
 
 /* Equation indexes list their source ids as roots while their borrowed

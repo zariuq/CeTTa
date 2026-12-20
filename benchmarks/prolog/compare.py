@@ -124,6 +124,16 @@ queens = (Path(__file__).parent / "queens.pl").read_text() + count
 program += "".join(f"row(k({i % 7}),v({i}),{i}).\n" for i in range(n))
 program += "".join(f"edge({i},{i + 1}).\n" for i in range(n))
 program += "".join(f"item(key(k,pair(0,{i})),{i}).\n" for i in range(1,n+1))
+parts = "".join(f"lemma(node(A,tag({i})),A).\n" for i in range(1, n + 1)) + """
+lookup(0,S,S) :- !.
+lookup(I,S,X) :- lemma(node(I,tag(I)),V), V==I, !,
+                 T is S+V, J is I-1, lookup(J,T,X).
+"""
+part_sum = str(n * (n + 1) // 2)
+substring = count + f"""
+missing(ok) :- \\+ sub_atom('{'a' * (2*n)}',_,_,_,'{'a' * n}b').
+overlap(X) :- findall(B,sub_atom('{'a' * (2*n)}',B,_,_,'{'a' * n}'),L),count(L,0,X).
+"""
 steps = n * 100
 expected_sum = str(steps * (steps + 1) // 2)
 
@@ -148,6 +158,9 @@ cases = [
                            "total(V),true),[X])", expected_sum),
     ("structure", program, "findall(Y,row(k(0),v(Y),Y),L), count(L,0,X)", str((n+6)//7)),
     ("nested", program, f"nested({n}),X=ok", "ok"),
+    ("open_parts", parts, f"lookup({n},0,X)", part_sum),
+    ("substring_miss", substring, "missing(X)", "ok"),
+    ("substring_overlap", substring, "overlap(X)", str(n+1)),
     ("unify", program, f"unify_terms({n}),X=ok", "ok"),
     ("proof_chain", proof_chain(n, False), "proof,X=ok", "ok"),
     ("proof_chain_reverse", proof_chain(n, True), "proof,X=ok", "ok"),
@@ -199,6 +212,9 @@ distinct(X) :- setof(B,A^(edge(A,B);edge(A,B)),L), count(L,0,X).
         ("direct_all", family, "ancestor(alice,X)", ["bob", "david", "carol"]),
         ("direct_none", family, "ancestor(david,X)", []),
         ("direct_index", graph, f"edge({n-1},X)", [str(n)]),
+        ("direct_open_parts", parts, f"lookup({n},0,X)", [part_sum]),
+        ("direct_substring_miss", substring, "missing(X)", ["ok"]),
+        ("direct_substring_overlap", substring, "overlap(X)", [str(n+1)]),
         ("direct_join", graph, "two(0,X)", ["2"] if n > 1 else []),
         ("direct_walk", graph, "walk(0,X)", ["end"]),
         *((f"direct_{name}", collections, f"{name}(X)", [str(n)])
